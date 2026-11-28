@@ -5374,9 +5374,15 @@ static const DebugRegField scu_manid_fields[] = {
 	{"MANUF",	SCU_MANID_MANUF,	SCU_MANID_MANUF_SHIFT,	NULL,	0},
 };
 
+static const DebugRegValue scu_scu_chipid_chipd_values[] = {
+	{"PMB8875",	SCU_CHIPID_CHIPD_PMB8875},
+	{"PMB8876",	SCU_CHIPID_CHIPD_PMB8876},
+	{"PMB8877",	SCU_CHIPID_CHIPD_PMB8877},
+};
+
 static const DebugRegField scu_chipid_fields[] = {
-	{"CHREV",	SCU_CHIPID_CHREV,	SCU_CHIPID_CHREV_SHIFT,	NULL,	0},
-	{"CHIPD",	SCU_CHIPID_CHIPD,	SCU_CHIPID_CHIPD_SHIFT,	NULL,	0},
+	{"CHREV",	SCU_CHIPID_CHREV,	SCU_CHIPID_CHREV_SHIFT,	NULL,							0},
+	{"CHIPD",	SCU_CHIPID_CHIPD,	SCU_CHIPID_CHIPD_SHIFT,	scu_scu_chipid_chipd_values,	ARRAY_SIZE(scu_scu_chipid_chipd_values)},
 };
 
 static const DebugRegField scu_rtcif_fields[] = {

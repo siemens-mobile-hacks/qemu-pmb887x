@@ -6281,6 +6281,9 @@
 #define SCU_CHIPID_CHREV_SHIFT			0
 #define SCU_CHIPID_CHIPD				(0xFF << 8)
 #define SCU_CHIPID_CHIPD_SHIFT			8
+#define SCU_CHIPID_CHIPD_PMB8875		0x1A00
+#define SCU_CHIPID_CHIPD_PMB8876		0x1B00
+#define SCU_CHIPID_CHIPD_PMB8877		0x1C00
 
 /* Real Time Clock Interface Enable Register */
 #define SCU_RTCIF						0x64
