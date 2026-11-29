@@ -999,8 +999,10 @@ static const teak_tcg_fast_site_t *tcg_fast_lookup(teak_tcg_core_t *core) {
 	if (loop->block_repeat) {
 		uint8_t level = teak_block_repeat_slot(state->bcn);
 
+		/* PMB887X-WEB FIX (dsp bank loops): and the loop is this bank's (tcg_block_repeat_visible) */
 		if (!inside_repeat || state->bcn == 0 || state->bcn > TEAK_BLOCK_REPEAT_LEVELS || first == last ||
-			state->block_repeat_start[level] != first || state->block_repeat_end[level] != last)
+			state->block_repeat_start[level] != first || state->block_repeat_end[level] != last ||
+			!tcg_block_repeat_visible(core))
 			return NULL;
 	} else if (inside_repeat) {
 		uint32_t end = state->block_repeat_end[teak_block_repeat_slot(state->bcn)];

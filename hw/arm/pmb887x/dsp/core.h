@@ -383,6 +383,8 @@ struct teak_state_t {
 	uint32_t exit_request;
 	uint32_t block_repeat_start[TEAK_BLOCK_REPEAT_LEVELS];
 	uint32_t block_repeat_end[TEAK_BLOCK_REPEAT_LEVELS];
+	/* PMB887X-WEB FIX (dsp bank loops): the program bank each level was set up in */
+	uint32_t block_repeat_bank[TEAK_BLOCK_REPEAT_LEVELS];
 	uint32_t suspended_repeat_pc;
 	teak_exit_t exit_reason;
 	uint16_t r[8];
@@ -459,6 +461,9 @@ struct teak_tcg_core_t {
 	teak_memory_t memory;
 	uint64_t cache_id;
 	uint32_t program_context;
+	/* PMB887X-WEB FIX (dsp bank loops): the mapped program bank, and where the banked window starts */
+	uint32_t program_bank;
+	uint32_t program_bank_base;
 	uint32_t last_block_cycles;
 	uint32_t translation_error_address;
 	teak_translation_error_t translation_error;

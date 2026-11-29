@@ -72,6 +72,7 @@ static void dsp_runtime_update_program_context(dsp_runtime_t *runtime) {
 	uint32_t bank = runtime->active_program_bank == SIZE_MAX ? 0 : runtime->active_program_bank;
 	teak_tcg_set_program_context(&runtime->core,
 		runtime->program_generation * runtime->config->program_bank_count + bank);
+	teak_tcg_set_program_bank(&runtime->core, bank, runtime->config->program_bank_base);
 }
 
 static void dsp_runtime_map_program_bank(dsp_runtime_t *runtime, size_t bank) {
@@ -522,9 +523,10 @@ size_t dsp_runtime_run(dsp_runtime_t *runtime, size_t max_cycles, bool *deferred
 				runtime->core.state.lp, runtime->core.state.bcn);
 			if (runtime->core.state.lp) {
 				uint8_t slot = teak_block_repeat_slot(runtime->core.state.bcn);
-				DEBUG_LOG(&runtime->dbg, "active block repeat: slot=%u start=%04X end=%04X lc=%04X\n", slot,
-					runtime->core.state.block_repeat_start[slot], runtime->core.state.block_repeat_end[slot],
-					runtime->core.state.block_repeat_lc[slot]);
+				DEBUG_LOG(&runtime->dbg, "active block repeat: slot=%u start=%04X end=%04X lc=%04X bank=%u mapped=%u\n",
+					slot, runtime->core.state.block_repeat_start[slot], runtime->core.state.block_repeat_end[slot],
+					runtime->core.state.block_repeat_lc[slot], runtime->core.state.block_repeat_bank[slot],
+					runtime->core.program_bank);
 			}
 			runtime->halted = true;
 			break;

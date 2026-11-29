@@ -169,6 +169,7 @@ struct teak_tcg_chain_link_t {
 	uint32_t pc;
 	uint32_t program_context;
 	uint32_t block_repeat_end;
+	uint32_t block_repeat_bank;     /* PMB887X-WEB FIX (dsp bank loops) */
 	uint32_t instruction_count;
 	uint8_t block_repeat_active;
 	uint8_t block_repeat_level;
@@ -1880,6 +1881,25 @@ static const teak_tcg_block_cache_entry_t *tcg_find_cached_block(teak_tcg_core_t
 	return prefix;
 }
 
+/*
+ * PMB887X-WEB FIX (dsp bank loops): is the active loop the one the core runs into here? A loop whose
+ * body is in the banked window (PROG_PAGE, peripheral DSP_PAGE) belongs to the bank it was set up in.
+ * The x75 ROM's interrupt handler at 023E0 switches to bank 2 and calls E9C9 (03B0A..03B13) whatever
+ * bank-1 loop it interrupted; bank 2's F9EA..F9F7 then sits on bank 1's loop F9ED..F9F3 (bkrep at
+ * F9EB) and took its loop end (the DSP stopped on bank 2's rep at F9F2, a call's sound stuck).
+ * This is inferred from that ROM code and from real phones not breaking there, not documented hardware.
+ */
+static bool tcg_block_repeat_visible(const teak_tcg_core_t *core) {
+	const teak_state_t *state = &core->state;
+	uint8_t slot;
+
+	if (!state->lp)
+		return false;
+	slot = teak_block_repeat_slot(state->bcn);
+	return state->block_repeat_end[slot] < core->program_bank_base ||
+		state->block_repeat_bank[slot] == core->program_bank;
+}
+
 static uint8_t tcg_active_block_repeat_slots(const teak_state_t *state) {
 	return state->lp ? teak_block_repeat_slot(state->bcn) + 1 : 0;
 }
@@ -1916,7 +1936,7 @@ static inline QEMU_ALWAYS_INLINE bool tcg_cached_entry_matches(const teak_tcg_co
 	 * under every loop in the program.
 	 */
 	if (entry->level_free) {
-		if (!core->state.lp)
+		if (!tcg_block_repeat_visible(core))
 			return true;
 		uint8_t slot = teak_block_repeat_slot(level);
 		if (!tcg_block_overlaps(&entry->block, core->state.block_repeat_start[slot],
@@ -1924,7 +1944,7 @@ static inline QEMU_ALWAYS_INLINE bool tcg_cached_entry_matches(const teak_tcg_co
 			return true;
 	}
 	bool same_level = entry->block_repeat_level == level;
-	bool same_active = entry->block_repeat_active == core->state.lp;
+	bool same_active = entry->block_repeat_active == tcg_block_repeat_visible(core);
 	bool same_split = !entry->block.splits_block_repeat_end ||
 		entry->block.block_repeat_start == core->state.block_repeat_start[entry->block.block_repeat_slot];
 	return same_level && same_active && same_split &&
@@ -2010,7 +2030,7 @@ static void tcg_cache_block(
 	entry->program_context = core->program_context;
 	memcpy(entry->block_repeat_end, core->state.block_repeat_end, sizeof(entry->block_repeat_end));
 	entry->block_repeat_level = core->state.bcn;
-	entry->block_repeat_active = core->state.lp;
+	entry->block_repeat_active = tcg_block_repeat_visible(core);
 	entry->repeat_resume = block->repeat_resume;
 	/*
 	 * tcg_decode_block() reads the block-repeat state only for a repeat
@@ -2018,7 +2038,7 @@ static void tcg_cache_block(
 	 * emitted code takes it from the setup levels it recorded.
 	 */
 	uint8_t slot = teak_block_repeat_slot(core->state.bcn);
-	entry->level_free = !core->state.lp ||
+	entry->level_free = !tcg_block_repeat_visible(core) ||
 		!tcg_block_overlaps(block, core->state.block_repeat_start[slot], core->state.block_repeat_end[slot]);
 	if (block->ends_block_repeat || block->breaks_at_block_repeat_end || block->splits_block_repeat_end)
 		entry->level_free = false;
@@ -2148,6 +2168,11 @@ void teak_tcg_invalidate_all(teak_tcg_core_t *core) {
 
 void teak_tcg_set_program_context(teak_tcg_core_t *core, uint32_t context) {
 	core->program_context = context;
+}
+
+void teak_tcg_set_program_bank(teak_tcg_core_t *core, uint32_t bank, uint32_t bank_base) {
+	core->program_bank = bank;
+	core->program_bank_base = bank_base;
 }
 
 static bool tcg_alu_uses_multiply(teak_alu_operation_t operation) {
@@ -2678,6 +2703,9 @@ static void tcg_emit_block_repeat(const teak_insn_t *instruction, TCGv_i32 count
 			offsetof(teak_state_t, block_repeat_start) + slot * sizeof(uint32_t));
 		tcg_gen_st_i32(tcg_constant_i32(instruction->branch_target), tcg_env,
 			offsetof(teak_state_t, block_repeat_end) + slot * sizeof(uint32_t));
+		TCGv_i32 bank = tcg_temp_new_i32();
+		tcg_gen_ld_i32(bank, tcg_env, offsetof(teak_tcg_core_t, program_bank));
+		tcg_gen_st_i32(bank, tcg_env, offsetof(teak_state_t, block_repeat_bank) + slot * sizeof(uint32_t));
 	}
 	tcg_gen_st16_i32(count, tcg_env,
 		offsetof(teak_state_t, block_repeat_lc) + slot * sizeof(uint16_t));
@@ -5353,7 +5381,7 @@ static bool tcg_block_has_dynamic_cycles(const teak_tcg_block_t *block) {
  * it is the first word, hardware still loops and fetches the second word from the loop start.
  */
 static bool tcg_is_split_block_repeat_end(const teak_tcg_core_t *core, const teak_insn_t *instruction) {
-	if (!core->state.lp || instruction->words != 2)
+	if (!tcg_block_repeat_visible(core) || instruction->words != 2)
 		return false;
 	return instruction->address == tcg_active_block_repeat_end(&core->state);
 }
@@ -5426,7 +5454,8 @@ static bool tcg_decode_block(teak_tcg_core_t *core, teak_tcg_block_t *block, siz
 		}
 		if (movd_next_fetched && tcg_is_loop_control(instruction))
 			break;
-		bool invalid_repeat_body = core->state.lp && !tcg_active_block_repeat_instruction_valid(core, instruction);
+		bool invalid_repeat_body = tcg_block_repeat_visible(core) &&
+			!tcg_active_block_repeat_instruction_valid(core, instruction);
 		if (invalid_repeat_body) {
 			core->translation_error_address = instruction->address;
 			core->translation_error = TEAK_TRANSLATION_ERROR_BLOCK_REPEAT_BODY;
@@ -5521,7 +5550,7 @@ static bool tcg_decode_block(teak_tcg_core_t *core, teak_tcg_block_t *block, siz
 		}
 		if (instruction->opcode == TEAK_OP_BREAK)
 			return true;
-		if (core->state.lp && instruction_end == tcg_active_block_repeat_end(&core->state)) {
+		if (tcg_block_repeat_visible(core) && instruction_end == tcg_active_block_repeat_end(&core->state)) {
 			uint8_t bcn = core->state.bcn;
 			bool whole_body = bcn != 0 && bcn <= TEAK_BLOCK_REPEAT_LEVELS && !movd_next_fetched &&
 				block->pc == core->state.block_repeat_start[bcn - 1] && block->pc != instruction_end;
@@ -5835,6 +5864,8 @@ static void tcg_emit_branch_if_link_mismatch(TCGv_ptr link, bool check_mode, TCG
 	tcg_gen_brcondi_i32(TCG_COND_EQ, block_repeat_active, 0, block_repeat_checked);
 	tcg_emit_branch_if_link_field_differs_u32(link, offsetof(teak_tcg_chain_link_t, block_repeat_end),
 		offsetof(teak_state_t, block_repeat_end[0]), label);
+	tcg_emit_branch_if_link_field_differs_u32(link, offsetof(teak_tcg_chain_link_t, block_repeat_bank),
+		offsetof(teak_state_t, block_repeat_bank[0]), label);
 	gen_set_label(block_repeat_checked);
 }
 
@@ -6124,7 +6155,7 @@ static void tcg_emit_block(void *opaque) {
 static bool tcg_block_has_block_repeat_end(const teak_tcg_core_t *core, const teak_tcg_block_t *block) {
 	const teak_insn_t *last = &block->instructions[block->instruction_count - 1];
 
-	if (!core->state.lp)
+	if (!tcg_block_repeat_visible(core))
 		return false;
 	return last->address + last->words - 1 == tcg_active_block_repeat_end(&core->state);
 }
@@ -6836,6 +6867,7 @@ static void tcg_chain_exit_link(
 		.pc = state->pc,
 		.program_context = entry->program_context,
 		.block_repeat_end = state->lp ? state->block_repeat_end[0] : 0,
+		.block_repeat_bank = state->lp ? state->block_repeat_bank[0] : 0,
 		.instruction_count = entry->block.instruction_count,
 		.block_repeat_active = state->lp,
 		.block_repeat_level = state->bcn,

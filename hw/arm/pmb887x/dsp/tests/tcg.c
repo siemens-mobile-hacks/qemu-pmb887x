@@ -291,6 +291,54 @@ static void test_interrupt_block_repeat(void) {
 	g_assert_cmphex(core.state.maskable_interrupt_active, ==, 0);
 }
 
+#define TEST_BANKED_LOOP_BANK_BASE	0x40
+
+static void test_banked_loop_map(test_memory_t *program, teak_tcg_core_t *core, uint32_t bank) {
+	static const uint16_t bank_words[][4] = {
+		[1] = { 0x67D0, 0x67D0, 0x67D0, 0x67D0 }, /* inc a0 x4: the loop body. */
+		[2] = { 0x67D0, 0x67D0, 0x0C01, 0x67D0 }, /* inc a0; inc a0; rep 0x01u8; inc a0. */
+	};
+
+	memcpy(&program->words[TEST_BANKED_LOOP_BANK_BASE], bank_words[bank], sizeof(bank_words[bank]));
+	teak_tcg_set_program_context(core, bank);
+	teak_tcg_set_program_bank(core, bank, TEST_BANKED_LOOP_BANK_BASE);
+}
+
+/* A loop that ends in the banked window is the loop of the bank that set it up, not of the code another bank has there. */
+static void test_block_repeat_other_bank(void) {
+	test_memory_t program = {
+		.words = {
+			[0x3E] = 0x5C03, [0x3F] = 0x0043, /* bkrep 0x03, 0x0043. */
+			[0x44] = 0x4180, [0x45] = 0x0046, /* br 0x0046. */
+		},
+	};
+	test_memory_t data = {};
+	teak_tcg_core_t core = test_core_create(&program, &data);
+
+	test_banked_loop_map(&program, &core, 1);
+	core.state.pc = 0x3E;
+	g_assert_true(teak_tcg_execute_block(&core));
+	g_assert_cmphex(core.state.pc, ==, 0x40);
+	g_assert_cmphex(core.state.lp, ==, 1);
+	g_assert_cmphex(core.state.block_repeat_bank[0], ==, 1);
+
+	/* An interrupt maps bank 2 and runs its code at the same addresses: through the loop end, and a rep before it. */
+	test_banked_loop_map(&program, &core, 2);
+	test_execute_until(&core, 0x46, 16);
+	g_assert_cmphex(core.state.a[0], ==, 4);
+	g_assert_cmphex(core.state.lp, ==, 1);
+	g_assert_cmphex(core.state.bcn, ==, 1);
+	g_assert_cmphex(core.state.block_repeat_lc[0], ==, 3);
+
+	/* Back in bank 1, the loop runs its four passes. */
+	test_banked_loop_map(&program, &core, 1);
+	core.state.pc = 0x40;
+	test_execute_until(&core, 0x46, 32);
+	g_assert_cmphex(core.state.a[0], ==, 4 + 4 * 4);
+	g_assert_cmphex(core.state.lp, ==, 0);
+	g_assert_cmphex(core.state.bcn, ==, 0);
+}
+
 static void test_repeat_cycle_budget(void) {
 	test_memory_t program = {
 		.words = {
@@ -1713,6 +1761,7 @@ int main(int argc, char **argv) {
 	g_test_add_func("/pmb887x/dsp/tcg/pop-full-accumulator", test_pop_full_accumulator);
 	g_test_add_func("/pmb887x/dsp/tcg/long-block-repeat", test_long_block_repeat);
 	g_test_add_func("/pmb887x/dsp/tcg/interrupt-block-repeat", test_interrupt_block_repeat);
+	g_test_add_func("/pmb887x/dsp/tcg/block-repeat-other-bank", test_block_repeat_other_bank);
 	g_test_add_func("/pmb887x/dsp/tcg/repeat-cycle-budget", test_repeat_cycle_budget);
 	g_test_add_func("/pmb887x/dsp/tcg/batched-loop-wait-state-budget", test_batched_loop_wait_state_budget);
 	g_test_add_func("/pmb887x/dsp/tcg/batched-loop-exit-after-write", test_batched_loop_exit_after_write);
