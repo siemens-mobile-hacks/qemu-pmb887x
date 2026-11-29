@@ -773,6 +773,11 @@ static const pmb887x_cpu_module_gpio_t pmb8875_usart0_gpios[] = {
 	{"CTS",	PMB8875_GPIO_USART0_CTS,	0,	PMB887X_GPIO_DIR_IN,	PMB887X_GPIO_PULL_NONE},
 };
 
+static const pmb887x_cpu_module_dma_t pmb8875_usart0_dma[] = {
+	{"TX",	PMB887X_DMAC_BUS_AHB1,	0,	0},
+	{"RX",	PMB887X_DMAC_BUS_AHB1,	1,	0},
+};
+
 static const int pmb8875_ssc_irqs[] = {
 	PMB8875_SSC_TX_IRQ,
 	PMB8875_SSC_RX_IRQ,
@@ -1053,7 +1058,7 @@ static const pmb887x_cpu_module_gpio_t pmb8875_tpu_gpios[] = {
 
 static const pmb887x_cpu_module_t pmb8875_modules[] = {
 	{"EBU",		0x0014C004,	PMB8875_EBU_BASE,		"pmb887x-ebu",		"FSYS",		"",	NULL,					0,									NULL,					0,									NULL,				0},
-	{"USART0",	0x000044E2,	PMB8875_USART0_BASE,	"pmb887x-usart",	"FPI1",		"",	pmb8875_usart0_irqs,	ARRAY_SIZE(pmb8875_usart0_irqs),	pmb8875_usart0_gpios,	ARRAY_SIZE(pmb8875_usart0_gpios),	NULL,				0},
+	{"USART0",	0x000044E2,	PMB8875_USART0_BASE,	"pmb887x-usart",	"FPI1",		"",	pmb8875_usart0_irqs,	ARRAY_SIZE(pmb8875_usart0_irqs),	pmb8875_usart0_gpios,	ARRAY_SIZE(pmb8875_usart0_gpios),	pmb8875_usart0_dma,	ARRAY_SIZE(pmb8875_usart0_dma)},
 	{"SSC",		0x00004525,	PMB8875_SSC_BASE,		"pmb887x-ssc",		"FPI1",		"",	pmb8875_ssc_irqs,		ARRAY_SIZE(pmb8875_ssc_irqs),		pmb8875_ssc_gpios,		ARRAY_SIZE(pmb8875_ssc_gpios),		pmb8875_ssc_dma,	ARRAY_SIZE(pmb8875_ssc_dma)},
 	{"SIM",		0xF000C032,	PMB8875_SIM_BASE,		"pmb887x-sim",		"FPI1",		"",	pmb8875_sim_irqs,		ARRAY_SIZE(pmb8875_sim_irqs),		NULL,					0,									pmb8875_sim_dma,	ARRAY_SIZE(pmb8875_sim_dma)},
 	{"USART1",	0x000044E2,	PMB8875_USART1_BASE,	"pmb887x-usart",	"FPI1",		"",	pmb8875_usart1_irqs,	ARRAY_SIZE(pmb8875_usart1_irqs),	pmb8875_usart1_gpios,	ARRAY_SIZE(pmb8875_usart1_gpios),	pmb8875_usart1_dma,	ARRAY_SIZE(pmb8875_usart1_dma)},
