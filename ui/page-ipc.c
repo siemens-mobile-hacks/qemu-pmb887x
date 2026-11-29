@@ -14,6 +14,7 @@
 #include "qemu/osdep.h"
 
 #include "qemu/atomic.h"
+#include "qemu/audio.h"
 #include "qemu/bswap.h"
 #include "qemu/error-report.h"
 #include "qemu/main-loop.h"
@@ -52,6 +53,7 @@ enum {
     MSG_ACCESSORY   = 0x84,
     MSG_CARD        = 0x85,
     MSG_MIC         = 0x86,
+    MSG_MUTE        = 0x87,
     MSG_CHAN_IN     = 0x88,
     MSG_CHAN_OPEN   = 0x89,
 };
@@ -180,7 +182,7 @@ static void ipc_chan(uint8_t channel, const uint8_t *buf, size_t len)
 
 static uint32_t ipc_caps(void)
 {
-    uint32_t caps = PAGE_CAP_KEYS_TIMED;
+    uint32_t caps = PAGE_CAP_KEYS_TIMED | PAGE_CAP_MUTE;
 
     if (object_class_by_name(TYPE_ACCESSORY_CONNECTOR)) {
         caps |= PAGE_CAP_ACCESSORY;
@@ -490,6 +492,11 @@ static void ipc_handle(uint8_t type, const uint8_t *p, size_t len)
     }
     case MSG_MIC:
         ipc_mic(p, len);
+        break;
+    case MSG_MUTE:
+        if (len >= 1) {
+            audio_set_output_muted(p[0]);
+        }
         break;
     case MSG_CHAN_IN:
         if (len >= 1 && p[0] == CHAN_RELAY && (ipc.caps & PAGE_CAP_RELAY) &&

@@ -83,6 +83,7 @@ Bit     Name            Meaning
 0x0020  ``GSM_STATE``   ``STATUS``'s ``gsm_state``
 0x0040  ``BANKED``      ``STATUS``'s ``banked``
 0x0080  ``HALTS``       ``STATUS``'s ``halts``
+0x0100  ``MUTE``        ``MUTE``
 ======  ==============  ===================================================
 
 Bits 0x0004 to 0x0080 are features beyond the display and the keys.  Other
@@ -149,6 +150,7 @@ Type    Name             Payload
                          accessory connector (ASCII, under 64 bytes)
 0x85    ``CARD``         ``u32 seq``, ``u8 op``, ``u8[3] 0``, then a path
 0x86    ``MIC``          S16LE mono samples at 8 kHz
+0x87    ``MUTE``         ``u8 on``
 0x88    ``CHAN``         ``u8 channel``, then the bytes
 0x89    ``CHAN_OPEN``    ``u8 channel``, ``u8 open``
 ======  ===============  ==================================================
@@ -168,3 +170,9 @@ wait until it runs again.
 
 Keys sent before the machine exists are dropped, and so are edges beyond
 the 256 that can wait.
+
+``MUTE``
+~~~~~~~~
+
+Every mixing-engine output plays silence in place of the mix, at the same
+rate.  A voice opened with ``mixing-engine=off`` is not covered.

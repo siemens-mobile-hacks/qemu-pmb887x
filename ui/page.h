@@ -124,6 +124,7 @@ void page_core_init(void);
 #define PAGE_CAP_GSM_STATE      0x0020
 #define PAGE_CAP_BANKED         0x0040
 #define PAGE_CAP_HALTS          0x0080
+#define PAGE_CAP_MUTE           0x0100
 
 /* PageFeatures.card ops */
 #define PAGE_CARD_EJECT     1
