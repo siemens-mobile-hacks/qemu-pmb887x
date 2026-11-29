@@ -6,7 +6,7 @@
 # its port (qdev_bus_port_bind, bus_port_connect, sd_slot_* under sd_*:
 # sd_realize's blk_getlength polls a coroutine), sd.c runs the vCPU's block
 # I/O as a BH on the main loop (sd_wasm_blk_io_bh: all of sd_*/sdbus_*), and the page's
-# eject/insert (wasm_card_bh: QMP, the slot's "inserted" through
+# eject/insert (page_card_bh: QMP, the slot's "inserted" through
 # pmb887x_card_set_inserted; the card assist's held insert, cd_insert_bh;
 # qom-set on the assist, ca_*).  A stop while the vCPU waits on that BH runs
 # it from the shutdown's own waits (pause_all_vcpus, qemu_clock_enable under
@@ -88,6 +88,7 @@ monitor_*
 notifier_list_notify
 object_property_set*
 os_*
+page_card_bh
 pause_all_vcpus
 pl181_reset
 pmb887x_board_*
@@ -139,5 +140,4 @@ versatile_init
 vm_*
 vm_stop
 vpb_init
-wasm_card_bh
 worker_thread

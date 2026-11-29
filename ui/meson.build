@@ -94,7 +94,7 @@ ui_modules = {}
 
 if host_os == 'emscripten'
   wasm_ss = ss.source_set()
-  wasm_ss.add(when: [pixman], if_true: [files('wasm.c')])
+  wasm_ss.add(when: [pixman], if_true: [files('page.c', 'page-fork.c', 'page-wasm.c')])
   ui_modules += {'wasm' : wasm_ss}
 endif
 

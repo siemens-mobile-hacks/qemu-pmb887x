@@ -172,7 +172,7 @@ void qemu_notify_event(void)
  * Replace the poll with a timed futex wait that
  * qemu_notify_event()/aio_notify() wake.  The fd set is never
  * watched - measured over 950k polls during boot, no fd ever became
- * ready (all returns r==0); device input arrives via BHs (wasm.c
+ * ready (all returns r==0); device input arrives via BHs (ui/page.c
  * input ring) and chardev I/O is proxy-based, not poll-driven.
  */
 /*
