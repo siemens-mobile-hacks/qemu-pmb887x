@@ -2552,6 +2552,9 @@ endif
 config_host_data.set('CONFIG_SPICE', spice.found())
 config_host_data.set('CONFIG_X11', x11.found())
 config_host_data.set('CONFIG_DBUS_DISPLAY', dbus_display)
+# a UI in another process; an emscripten build runs inside its UI
+config_host_data.set('CONFIG_PAGE_DISPLAY',
+                     have_system and host_os != 'emscripten' and pixman.found())
 config_host_data.set('CONFIG_CFI', get_option('cfi'))
 config_host_data.set('CONFIG_SELINUX', selinux.found())
 config_host_data.set('CONFIG_XEN_BACKEND', xen.found())
