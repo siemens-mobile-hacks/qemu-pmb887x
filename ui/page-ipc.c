@@ -18,6 +18,7 @@
 
 #include "qemu/atomic.h"
 #include "qemu/audio.h"
+#include "qemu/audio-capture.h"
 #include "qemu/bswap.h"
 #include "qemu/error-report.h"
 #include "qemu/main-loop.h"
@@ -41,6 +42,9 @@
 #define PAGE_OUT_HIGH           (8 << 20)
 /* serial output before HELLO, kept for after it */
 #define PAGE_EARLY_MAX          (1 << 20)
+/* what REC_AUDIO carries of the mixed output */
+#define PAGE_REC_FREQ           44100
+#define PAGE_REC_CHANNELS       2
 
 enum {
     MSG_HELLO       = 0x01,
@@ -98,6 +102,9 @@ typedef struct PageIpc {
     uint32_t cmd_seq_done;
 
     QEMUBH *relay_bh;
+
+    AudioBackend *rec_be;
+    CaptureVoiceOut *rec_cap;
 } PageIpc;
 
 static PageIpc ipc;
@@ -183,7 +190,7 @@ static void ipc_chan(uint8_t channel, const uint8_t *buf, size_t len)
 
 static uint32_t ipc_caps(void)
 {
-    uint32_t caps = PAGE_CAP_KEYS_TIMED | PAGE_CAP_MUTE;
+    uint32_t caps = PAGE_CAP_KEYS_TIMED | PAGE_CAP_MUTE | PAGE_CAP_REC_AUDIO;
 
     if (object_class_by_name(TYPE_ACCESSORY_CONNECTOR)) {
         caps |= PAGE_CAP_ACCESSORY;
@@ -413,6 +420,62 @@ static void ipc_relay_bh(void *opaque)
 }
 
 /* ------------------------------------------------------------------ */
+/* REC: the mixed output as REC_AUDIO, for the page's recordings       */
+/* ------------------------------------------------------------------ */
+
+static void ipc_rec_notify(void *opaque, audcnotification_e cmd)
+{
+}
+
+static void ipc_rec_destroy(void *opaque)
+{
+}
+
+static void ipc_rec_capture(void *opaque, const void *buf, int size)
+{
+    uint8_t *p;
+
+    if (!ipc_room() || size <= 0) {
+        return;
+    }
+    p = ipc_msg(MSG_REC_AUDIO, 8 + size);
+    stl_le_p(p, PAGE_REC_FREQ);
+    stw_le_p(p + 4, PAGE_REC_CHANNELS);
+    stw_le_p(p + 6, 0);
+    memcpy(p + 8, buf, size);
+    ipc_flush();
+}
+
+/* a capture of the backend the board's sound plays through, as wavcapture */
+static void ipc_rec(bool on)
+{
+    static const struct audio_capture_ops ops = {
+        .notify = ipc_rec_notify,
+        .capture = ipc_rec_capture,
+        .destroy = ipc_rec_destroy,
+    };
+    struct audsettings as = {
+        .freq = PAGE_REC_FREQ,
+        .nchannels = PAGE_REC_CHANNELS,
+        .fmt = AUDIO_FORMAT_S16,
+        .big_endian = false,
+    };
+    Error *err = NULL;
+
+    if (on && !ipc.rec_cap) {
+        ipc.rec_be = audio_get_default_audio_be(&err);
+        if (!ipc.rec_be) {
+            error_report_err(err);
+            return;
+        }
+        ipc.rec_cap = audio_be_add_capture(ipc.rec_be, &as, &ops, &ipc);
+    } else if (!on && ipc.rec_cap) {
+        audio_be_del_capture(ipc.rec_be, ipc.rec_cap, &ipc);
+        ipc.rec_cap = NULL;
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* Input                                                               */
 /* ------------------------------------------------------------------ */
 
@@ -501,6 +564,11 @@ static void ipc_handle(uint8_t type, const uint8_t *p, size_t len)
     case MSG_MUTE:
         if (len >= 1) {
             audio_set_output_muted(p[0]);
+        }
+        break;
+    case MSG_REC:
+        if (len >= 1) {
+            ipc_rec(p[0]);
         }
         break;
     case MSG_CHAN_IN:
