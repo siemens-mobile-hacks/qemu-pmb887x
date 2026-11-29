@@ -44,7 +44,8 @@ message of length 0 or over 1 MiB, warns once, and goes on with the next.
 A receiver skips a message of a type it does not know.
 
 When more than 8 MiB of QEMU's output is unsent, the host has stopped
-reading: ``STATUS`` and ``CHAN 0`` are dropped until the backlog drains.
+reading: ``STATUS``, ``CHAN 0`` and ``REC_AUDIO`` are dropped until the
+backlog drains.
 Relay bytes (``CHAN 1``) wait for room instead, and ``FB`` is paced by
 credits.
 
@@ -61,6 +62,8 @@ Type    Name           Payload
                        ``0x00RRGGBB``, rows packed
 0x03    ``STATUS``     the 64-byte record below
 0x04    ``CHAN``       ``u8 channel`` (0 serial, 1 relay), then the bytes
+0x05    ``REC_AUDIO``  ``u32 frequency``, ``u16 channels``, ``u16 0``,
+                       then S16LE interleaved frames
 ======  =============  ====================================================
 
 ``HELLO`` comes first.  A reader takes its first 8 bytes and ignores what
@@ -84,6 +87,7 @@ Bit     Name            Meaning
 0x0040  ``BANKED``      ``STATUS``'s ``banked``
 0x0080  ``HALTS``       ``STATUS``'s ``halts``
 0x0100  ``MUTE``        ``MUTE``
+0x0200  ``REC_AUDIO``   ``REC`` and ``REC_AUDIO``
 ======  ==============  ===================================================
 
 Bits 0x0004 to 0x0080 are features beyond the display and the keys.  Other
@@ -136,6 +140,13 @@ Offset  Field                  Meaning
 are queued, and of the last ``KEY`` received once none is.  A host counts
 its queued keys as the last ``seq`` it sent minus ``key_seq_done``.
 
+``REC_AUDIO``
+~~~~~~~~~~~~~
+
+The mixed output of the default audio backend, 44100 Hz stereo, while
+``REC`` is on.  Frames come only while the guest's output voice runs; a gap
+is silence.
+
 Host to QEMU
 ------------
 
@@ -153,6 +164,7 @@ Type    Name             Payload
 0x87    ``MUTE``         ``u8 on``
 0x88    ``CHAN``         ``u8 channel``, then the bytes
 0x89    ``CHAN_OPEN``    ``u8 channel``, ``u8 open``
+0x8A    ``REC``          ``u8 on``
 ======  ===============  ==================================================
 
 ``CARD``, ``MIC``, ``CHAN`` and ``CHAN_OPEN`` belong to the features of
@@ -176,3 +188,10 @@ the 256 that can wait.
 
 Every mixing-engine output plays silence in place of the mix, at the same
 rate.  A voice opened with ``mixing-engine=off`` is not covered.
+``REC_AUDIO`` still gets the mix.
+
+``REC``
+~~~~~~~
+
+A capture of the default audio backend, the one the board's sound plays
+through, sent as ``REC_AUDIO`` until ``REC`` off.
