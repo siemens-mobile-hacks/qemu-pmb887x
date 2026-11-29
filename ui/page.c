@@ -136,6 +136,8 @@ static QEMUTimer *key_timer;
  */
 static void page_key_pump(void *opaque)
 {
+    bool handed = false;
+
     while (qatomic_load_acquire(&page_keys.tail) != page_keys.head) {
         unsigned int i = page_keys.head & (PAGE_KEY_RING_SIZE - 1);
         int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
@@ -148,7 +150,12 @@ static void page_key_pump(void *opaque)
         qemu_input_event_send_key_linux(NULL, page_keys.ring[i].lnx,
                                         page_keys.ring[i].down);
         qatomic_set(&page_keys.last_at, now);
+        qatomic_set(&page_keys.seq_handed, page_keys.ring[i].seq);
         qatomic_store_release(&page_keys.head, page_keys.head + 1);
+        handed = true;
+    }
+    if (handed && page_keys.drained_bh) {
+        qemu_bh_schedule(page_keys.drained_bh);
     }
 }
 
@@ -160,7 +167,7 @@ static void page_key_bh(void *opaque)
     }
 }
 
-void page_key_push(uint32_t lnx, bool down, int64_t after)
+void page_key_push(uint32_t lnx, bool down, int64_t after, uint32_t seq)
 {
     unsigned int tail, head;
     /*
@@ -189,6 +196,7 @@ void page_key_push(uint32_t lnx, bool down, int64_t after)
     }
     page_keys.ring[tail & (PAGE_KEY_RING_SIZE - 1)].lnx = lnx;
     page_keys.ring[tail & (PAGE_KEY_RING_SIZE - 1)].down = down;
+    page_keys.ring[tail & (PAGE_KEY_RING_SIZE - 1)].seq = seq;
     page_keys.ring[tail & (PAGE_KEY_RING_SIZE - 1)].after = after;
     /* release: publish the slot stores before the tail, so the consumer
      * can never observe the new tail with stale slot contents */
@@ -225,7 +233,7 @@ static void page_accessory_bh(void *opaque)
     Error *err = NULL;
 
     if (!connector) {
-        error_report("wasm: the board has no accessory connector");
+        error_report("page: the board has no accessory connector");
         return;
     }
     if (!object_property_set_str(connector, "accessory", name, &err)) {
@@ -242,6 +250,8 @@ void page_accessory_plug(const char *name)
     aio_bh_schedule_oneshot(qemu_get_aio_context(), page_accessory_bh,
                             g_strndup(name, PAGE_ACCESSORY_NAME_MAX - 1));
 }
+
+const PageFeatures *page_features;
 
 void page_core_init(void)
 {

@@ -1520,6 +1520,9 @@
 # @wasm: Render to a browser-controlled framebuffer via the wasm UI
 #     backend (emscripten builds only).
 #
+# @page: Drive the display, keys and the page's other controls over a
+#     chardev, for a UI in another process.  (Since 11.1)
+#
 # Since: 2.12
 ##
 { 'enum'    : 'DisplayType',
@@ -1533,9 +1536,25 @@
     { 'name': 'cocoa', 'if': 'CONFIG_COCOA' },
     { 'name': 'spice-app', 'if': 'CONFIG_SPICE' },
     { 'name': 'dbus', 'if': 'CONFIG_DBUS_DISPLAY' },
-    { 'name': 'wasm', 'if': 'CONFIG_WASM_UI' }
+    { 'name': 'wasm', 'if': 'CONFIG_WASM_UI' },
+    # PMB887X-WEB FEATURE (page display)
+    { 'name': 'page', 'if': 'CONFIG_PAGE_DISPLAY' }
   ]
 }
+
+##
+# @DisplayPage:
+#
+# Page display options.
+#
+# @chardev: the chardev the page protocol runs over
+#
+# Since: 11.1
+##
+# PMB887X-WEB FEATURE (page display)
+{ 'struct'  : 'DisplayPage',
+  'data'    : { 'chardev' : 'str' },
+  'if'      : 'CONFIG_PAGE_DISPLAY' }
 
 ##
 # @DisplayOptions:
@@ -1571,7 +1590,9 @@
       'egl-headless': { 'type': 'DisplayEGLHeadless',
                         'if': 'CONFIG_OPENGL' },
       'dbus': { 'type': 'DisplayDBus', 'if': 'CONFIG_DBUS_DISPLAY' },
-      'sdl': { 'type': 'DisplaySDL', 'if': 'CONFIG_SDL' }
+      'sdl': { 'type': 'DisplaySDL', 'if': 'CONFIG_SDL' },
+      # PMB887X-WEB FEATURE (page display)
+      'page': { 'type': 'DisplayPage', 'if': 'CONFIG_PAGE_DISPLAY' }
   }
 }
 

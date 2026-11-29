@@ -146,7 +146,7 @@ int32_t wasm_clock_banked(void)
 EMSCRIPTEN_KEEPALIVE
 void wasm_send_key(uint32_t lnx, int32_t down)
 {
-    page_key_push(lnx, down, -1);
+    page_key_push(lnx, down, -1, 0);
 }
 
 /*
@@ -157,7 +157,7 @@ void wasm_send_key(uint32_t lnx, int32_t down)
 EMSCRIPTEN_KEEPALIVE
 void wasm_send_key_after(uint32_t lnx, int32_t down, uint32_t after_us)
 {
-    page_key_push(lnx, down, (int64_t)after_us * 1000);
+    page_key_push(lnx, down, (int64_t)after_us * 1000, 0);
 }
 
 /* Exported to JS: edges queued and not yet handed to the guest. */

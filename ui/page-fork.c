@@ -15,6 +15,7 @@
 #include "qapi/error.h"
 #include "qapi/qapi-commands-block.h"
 #include "qom/object.h"
+#include "system/cpu-timers.h"
 #include "page.h"
 #include "page-fork.h"
 
@@ -141,7 +142,9 @@ int32_t page_gsm_state(void)
  * (hw/gsm/gsm-relay.c, doc/gsm-relay.md) talk to a relay server over a
  * chardev; a browser has no TCP, so the page boots "-chardev wasm-gsm,
  * id=gsmrelay -object gsm-bts,...,relay=gsmrelay" and carries the bytes
- * over a WebSocket (site/gsm-relay.js).  What the cell writes waits in
+ * over a WebSocket (site/gsm-relay.js); natively "-chardev page-relay" is
+ * the same link, carried as the protocol's CHAN 1 (ui/page-ipc.c).  What
+ * the cell writes waits in
  * relay_out until the page takes it with page_relay_take(); what the page
  * puts with page_relay_put() waits in relay_in for a bottom half that hands
  * it to the cell under the BQL.  The page says when its WebSocket opens or
@@ -176,6 +179,7 @@ static unsigned int relay_in_mark;      /* relay_in.tail at the last one */
 static unsigned int relay_gen_done;     /* the last one the cell was told of */
 static unsigned int relay_out_mark;     /* relay_out.tail when it was */
 static bool relay_is_open;      /* what the cell was told (BQL) */
+static QEMUBH *relay_notify_bh; /* a transport that is told of relay_out */
 
 static size_t byte_ring_push(PageByteRing *r, const uint8_t *data, size_t len)
 {
@@ -206,6 +210,8 @@ static size_t byte_ring_pop(PageByteRing *r, uint8_t *out, size_t max)
 
 static int page_relay_chr_write(Chardev *chr, const uint8_t *buf, int len)
 {
+    size_t n;
+
     /*
      * No page: dropped. A full ring (a page that has not read for a while)
      * takes what fits and says so; the cell keeps the rest and its frames
@@ -214,7 +220,11 @@ static int page_relay_chr_write(Chardev *chr, const uint8_t *buf, int len)
     if (!relay_is_open) {
         return len;
     }
-    return byte_ring_push(&relay_out, buf, len);
+    n = byte_ring_push(&relay_out, buf, len);
+    if (n && relay_notify_bh) {
+        qemu_bh_schedule(relay_notify_bh);
+    }
+    return n;
 }
 
 static void page_relay_bh(void *opaque)
@@ -275,12 +285,22 @@ static void page_relay_chr_class_init(ObjectClass *oc, const void *data)
     cc->chr_write = page_relay_chr_write;
 }
 
+/* one chardev per transport, named as the page boots it */
 static const TypeInfo page_relay_chr_types[] = {
+#ifdef CONFIG_WASM_UI
     {
         .name = "chardev-wasm-gsm",
         .parent = TYPE_CHARDEV,
         .class_init = page_relay_chr_class_init,
     },
+#endif
+#ifdef CONFIG_PAGE_DISPLAY
+    {
+        .name = "chardev-page-relay",
+        .parent = TYPE_CHARDEV,
+        .class_init = page_relay_chr_class_init,
+    },
+#endif
 };
 
 DEFINE_TYPES(page_relay_chr_types)
@@ -330,3 +350,90 @@ size_t page_relay_put(const uint8_t *data, size_t len)
     qemu_bh_schedule(relay_bh);
     return n;
 }
+
+/* ------------------------------------------------------------------ */
+/* The features, for a transport that cannot link against them        */
+/* ------------------------------------------------------------------ */
+
+static uint32_t page_fork_caps(void)
+{
+    uint32_t caps = PAGE_CAP_MIC | PAGE_CAP_BANKED;
+
+    if (object_class_by_name("pmb887x-card-assist")) {
+        caps |= PAGE_CAP_CARD;
+    }
+    if (object_class_by_name("gsm-bts")) {
+        caps |= PAGE_CAP_GSM_STATE | PAGE_CAP_RELAY;
+    }
+    return caps;
+}
+
+static void page_fork_card(unsigned int op, const char *path)
+{
+    switch (op) {
+    case PAGE_CARD_EJECT:
+        page_card_eject();
+        break;
+    case PAGE_CARD_INSERT:
+        page_card_insert(path);
+        break;
+    case PAGE_CARD_UNMOUNT:
+        page_card_unmount();
+        break;
+    }
+}
+
+static void page_fork_card_status(int32_t out[4])
+{
+    out[0] = qatomic_read(&pmb887x_card_state);
+    out[1] = qatomic_read(&pmb887x_card_writes);
+    out[2] = qatomic_read(&page_card_done);
+    out[3] = qatomic_read(&pmb887x_card_unmount_state);
+}
+
+static size_t page_fork_mic_put(const int16_t *samples, size_t count)
+{
+    return page_mic_put(samples, count);
+}
+
+/* under the BQL, read at once; the cell exists from the machine's start */
+static int32_t page_fork_gsm_state(void)
+{
+    static Object *bts;
+    static bool looked;
+
+    if (!looked) {
+        bts = object_resolve_path_type("", "gsm-bts", NULL);
+        looked = true;
+    }
+    return bts ? object_property_get_uint(bts, "ms-state", NULL) : -1;
+}
+
+static bool page_fork_clock_banked(void)
+{
+    return cpu_clock_banked();
+}
+
+static void page_fork_relay_notify(QEMUBH *bh)
+{
+    relay_notify_bh = bh;
+}
+
+static const PageFeatures page_fork_features = {
+    .caps = page_fork_caps,
+    .card = page_fork_card,
+    .card_status = page_fork_card_status,
+    .mic_put = page_fork_mic_put,
+    .gsm_state = page_fork_gsm_state,
+    .clock_banked = page_fork_clock_banked,
+    .relay_open = page_relay_open,
+    .relay_put = page_relay_put,
+    .relay_take = page_relay_take,
+    .relay_notify = page_fork_relay_notify,
+};
+
+static void page_fork_register(void)
+{
+    page_features = &page_fork_features;
+}
+type_init(page_fork_register);

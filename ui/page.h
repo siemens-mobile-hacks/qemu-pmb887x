@@ -66,12 +66,14 @@ typedef struct PageKeys {
     struct {
         uint32_t lnx;
         uint8_t down;
+        uint32_t seq;       /* the transport's number for the edge */
         int64_t after;      /* ns of guest time after the edge before, or -1 */
     } ring[PAGE_KEY_RING_SIZE];
     unsigned int head;      /* consumer (main loop) */
     unsigned int tail;      /* producer (the transport's thread) */
-    /* guest time the last edge was handed to the guest */
+    /* guest time the last edge was handed to the guest, and its seq */
     int64_t last_at;
+    uint32_t seq_handed;
     /*
      * Release-published once the machine exists (page_core_init).  A flag of
      * its own rather than an atomic read of a QEMUBH pointer: QEMUBH is
@@ -79,6 +81,8 @@ typedef struct PageKeys {
      * form (expr)+0.
      */
     int ready;
+    /* scheduled when the pump has emptied the queue, if a transport set it */
+    QEMUBH *drained_bh;
 } PageKeys;
 
 extern PageKeys page_keys;
@@ -101,7 +105,7 @@ static inline uint32_t page_keys_queued(void)
  * passed since the edge queued before it went to the guest, or at once for
  * @after < 0.  Dropped while the machine does not exist or the ring is full.
  */
-void page_key_push(uint32_t lnx, bool down, int64_t after);
+void page_key_push(uint32_t lnx, bool down, int64_t after, uint32_t seq);
 
 /* thread-safe shutdown request */
 void page_quit(void);
@@ -117,5 +121,52 @@ void page_accessory_plug(const char *name);
 
 /* Once at display init, before the console is looked up. */
 void page_core_init(void);
+
+/* What a qemu can do for the page (the protocol's HELLO caps) */
+#define PAGE_CAP_KEYS_TIMED     0x0001
+#define PAGE_CAP_ACCESSORY      0x0002
+#define PAGE_CAP_CARD           0x0004
+#define PAGE_CAP_MIC            0x0008
+#define PAGE_CAP_RELAY          0x0010
+#define PAGE_CAP_GSM_STATE      0x0020
+#define PAGE_CAP_BANKED         0x0040
+#define PAGE_CAP_HALTS          0x0080
+#define PAGE_CAP_MUTE           0x0100
+#define PAGE_CAP_REC_AUDIO      0x0200
+
+/* PageFeatures.card ops */
+#define PAGE_CARD_EJECT     1
+#define PAGE_CARD_INSERT    2
+#define PAGE_CARD_UNMOUNT   3
+
+/*
+ * Features a tree has beyond the core, for a transport that cannot link
+ * against them: this fork's register their table at startup
+ * (ui/page-fork.c); upstream's qemu has none, page_features stays NULL and
+ * the caps say so.  Each hook is called on the main loop under the BQL; a
+ * NULL hook is a feature the tree lacks.
+ */
+typedef struct PageFeatures {
+    /* the PAGE_CAP_* bits this table serves */
+    uint32_t (*caps)(void);
+    /* PAGE_CARD_*; @path for an insert */
+    void (*card)(unsigned int op, const char *path);
+    /* state, writes, done, unmount state (the card assist's) */
+    void (*card_status)(int32_t out[4]);
+    /* 8 kHz samples for the mic ADC; 0 samples flush */
+    size_t (*mic_put)(const int16_t *samples, size_t count);
+    /* gsm-bts ms-state, -1 without a cell */
+    int32_t (*gsm_state)(void);
+    bool (*clock_banked)(void);
+    uint64_t (*halts)(void);
+    /* the GSM relay link: as page_relay_* in ui/page-fork.h */
+    void (*relay_open)(bool open);
+    size_t (*relay_put)(const uint8_t *data, size_t len);
+    size_t (*relay_take)(uint8_t *out, size_t max);
+    /* @bh is scheduled when the cell wrote bytes relay_take can return */
+    void (*relay_notify)(QEMUBH *bh);
+} PageFeatures;
+
+extern const PageFeatures *page_features;
 
 #endif /* UI_PAGE_H */
