@@ -1375,7 +1375,9 @@ spice_headers = spice.partial_dependency(compile_args: true, includes: true)
 rt = not_found
 if host_os != 'windows'
   have_shm_open = cc.has_function('shm_open')
-  if not have_shm_open
+  # PMB887X-WEB ANDROID: bionic has no POSIX shm and no librt;
+  # qemu_shm_alloc() fails there (util/oslib-posix.c)
+  if not have_shm_open and cc.get_define('__ANDROID__') == ''
     rt = cc.find_library('rt', required: true)
   endif
 endif

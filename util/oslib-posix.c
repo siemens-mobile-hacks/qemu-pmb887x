@@ -982,6 +982,14 @@ void qemu_close_all_open_fd(const int *skip, unsigned int nskip)
     }
 }
 
+#ifdef __ANDROID__
+/* PMB887X-WEB ANDROID: bionic has no shm_open() */
+int qemu_shm_alloc(size_t size, Error **errp)
+{
+    error_setg_errno(errp, ENOSYS, "no POSIX shared memory on Android");
+    return -1;
+}
+#else
 int qemu_shm_alloc(size_t size, Error **errp)
 {
     g_autoptr(GString) shm_name = g_string_new(NULL);
@@ -1033,3 +1041,4 @@ int qemu_shm_alloc(size_t size, Error **errp)
 
     return fd;
 }
+#endif
