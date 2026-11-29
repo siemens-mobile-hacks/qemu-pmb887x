@@ -81,6 +81,7 @@ struct afe_state_t {
 	uint64_t clock_phase;
 	AudioLineBus *output_buses[AFE_OUTPUT_COUNT];
 	bool output_active[AFE_OUTPUT_COUNT];
+	uint64_t mic_position;	/* PMB887X-WEB FEATURE (mic): pmb887x_afe_mic_read() */
 };
 
 static bool afe_receive_active(const afe_state_t *state) {
@@ -331,7 +332,8 @@ static void afe_transmit_sample(afe_state_t *state) {
 			AFE_POWER_DOWN_SAMPLES[state->transmit_position]);
 	} else {
 		/* PMB887X-WEB FEATURE (mic): the mic ADC's input, silence by default (afe-mic.c) */
-		state->host.data_write(state->host.opaque, state->ram_base + state->transmit_position, pmb887x_afe_mic_next());
+		state->host.data_write(state->host.opaque, state->ram_base + state->transmit_position,
+			(uint16_t) pmb887x_afe_mic_read(&state->mic_position));
 	}
 
 	state->transmit_position++;

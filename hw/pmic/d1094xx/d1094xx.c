@@ -8,7 +8,11 @@
 #include "hw/audio/i2s.h"
 #include "hw/i2c/i2c.h"
 #include "system/debug-channel.h"
+#include "hw/arm/pmb887x/dsp/afe-mic.h"   /* PMB887X-WEB FEATURE (mic) */
 #include "regs.h"
+
+/* the mic ring (afe-mic.c) holds samples at the ADC's 8 kHz */
+#define D1094XX_MIC_RATE_HZ 8000
 
 #define TYPE_D1094XX "d1094xx"
 OBJECT_DECLARE_SIMPLE_TYPE(D1094XXState, D1094XX)
@@ -196,7 +200,12 @@ struct D1094XXState {
     uint8_t dac_mono_outputs;
     uint8_t dac_stereo_outputs;
     uint8_t output_gains[D1094XX_OUTPUT_COUNT];
-    bool i2s_capture_unimplemented_reported;
+    /* PMB887X-WEB FEATURE (mic): the I2S capture's format and resampling phase */
+    uint32_t capture_rate_hz;
+    uint32_t capture_channels;
+    uint32_t capture_phase;
+    uint64_t capture_mic_position;
+    int16_t capture_sample;
     bool on_pressed;
     qemu_irq on_off_out;
 };
@@ -321,14 +330,42 @@ static void d1094xx_i2s_write(I2SSink *sink, const int16_t *samples, size_t fram
     audio_router_write(&D1094XX(OBJECT(sink))->router, D1094XX_INPUT_DAC, 0, samples, frame_count);
 }
 
-static size_t d1094xx_i2s_read(I2SSource *source, int16_t *_samples, size_t _frame_capacity) {
+static void d1094xx_i2s_capture_configure(I2SSource *source, const I2SFormat *format) {
     D1094XXState *s = D1094XX(OBJECT(source));
 
-    if (!s->i2s_capture_unimplemented_reported) {
-        DEBUG_UNIMP(&s->dbg, "I2S capture\n");
-        s->i2s_capture_unimplemented_reported = true;
+    s->capture_rate_hz = format->sample_rate_hz;
+    s->capture_channels = format->channels;
+    s->capture_phase = 0;
+}
+
+/*
+ * PMB887X-WEB FEATURE (mic): the codec's ADC, which the x75 firmware records
+ * from (the sound recorder; calls take the AFE's ADC instead), hears the
+ * same microphone as the AFE (afe-mic.c). The ring is at 8 kHz; each frame
+ * of the I2S rate holds the latest sample, copied to every slot. ADC off =
+ * silence. With the AFE's ADC on too, both hear every sample.
+ */
+static size_t d1094xx_i2s_read(I2SSource *source, int16_t *samples,
+                               size_t frame_capacity) {
+    D1094XXState *s = D1094XX(OBJECT(source));
+    uint32_t channels = s->capture_channels ? s->capture_channels : 1;
+    uint32_t rate = s->capture_rate_hz ? s->capture_rate_hz : D1094XX_MIC_RATE_HZ;
+
+    if (s->regs[D1094XX_ADC_CONTROL] == 0) {
+        memset(samples, 0, frame_capacity * channels * sizeof(*samples));
+        return frame_capacity;
     }
-    return 0;
+    for (size_t i = 0; i < frame_capacity; i++) {
+        s->capture_phase += D1094XX_MIC_RATE_HZ;
+        while (s->capture_phase >= rate) {
+            s->capture_phase -= rate;
+            s->capture_sample = pmb887x_afe_mic_read(&s->capture_mic_position);
+        }
+        for (uint32_t c = 0; c < channels; c++) {
+            samples[i * channels + c] = s->capture_sample;
+        }
+    }
+    return frame_capacity;
 }
 
 static const uint8_t *d1094xx_get_reset_regs(uint32_t revision) {
@@ -384,7 +421,8 @@ static void d1094xx_reset(DeviceState *dev) {
     qemu_set_irq(s->on_off_out, !s->on_pressed);
     s->reg = 0;
     s->wcycle = 0;
-    s->i2s_capture_unimplemented_reported = false;
+    s->capture_phase = 0;
+    s->capture_sample = 0;
     audio_router_reset(&s->router);
 
     memcpy(s->regs, d1094xx_get_reset_regs(s->revision), sizeof(s->regs));
@@ -449,6 +487,7 @@ static void d1094xx_class_init(ObjectClass *klass, const void *_data) {
     target_class->send = d1094xx_send;
     sink_class->configure = d1094xx_i2s_configure;
     sink_class->write = d1094xx_i2s_write;
+    source_class->configure = d1094xx_i2s_capture_configure;
     source_class->read = d1094xx_i2s_read;
     audio_router_sink_class_init(AUDIO_LINE_SINK_CLASS(klass));
 }

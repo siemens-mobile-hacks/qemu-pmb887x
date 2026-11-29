@@ -2,8 +2,11 @@
 #ifndef HW_ARM_PMB887X_DSP_AFE_MIC_H
 #define HW_ARM_PMB887X_DSP_AFE_MIC_H
 
-/* the next 8 kHz sample for the mic ADC: PMB887X_MIC_FILE, else the live samples, else silence */
-uint16_t pmb887x_afe_mic_next(void);
+/*
+ * the next 8 kHz sample for an ADC that is at @position (its own counter, 0 when it starts):
+ * PMB887X_MIC_FILE, else the live samples, else silence
+ */
+int16_t pmb887x_afe_mic_read(uint64_t *position);
 
 /* live microphone (the browser page, ui/wasm.c): queue @count samples, returns how many were kept */
 size_t pmb887x_afe_mic_push(const int16_t *samples, size_t count);

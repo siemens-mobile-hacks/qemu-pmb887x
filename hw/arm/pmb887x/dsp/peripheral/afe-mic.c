@@ -1,7 +1,7 @@
 /*
  * PMB887X-WEB FEATURE (mic): what the AFE's microphone ADC hears, a file of the
  * fork. Upstream's afe.c feeds the ADC silence; its one hook here takes
- * pmb887x_afe_mic_next() instead.
+ * pmb887x_afe_mic_read() instead.
  */
 #include "qemu/osdep.h"
 #include "qemu/atomic.h"
@@ -61,7 +61,7 @@ static bool afe_mic_live_pop(int16_t *v) {
 	return true;
 }
 
-uint16_t pmb887x_afe_mic_next(void) {
+static int16_t afe_mic_source_next(void) {
 	int16_t live;
 
 	if (!afe_mic_loaded) {
@@ -75,9 +75,26 @@ uint16_t pmb887x_afe_mic_next(void) {
 		}
 	}
 	if (!afe_mic_count)
-		return afe_mic_live_pop(&live) ? (uint16_t) live : 0;
+		return afe_mic_live_pop(&live) ? live : 0;
 	const uint8_t *b = (const uint8_t *) &afe_mic_samples[afe_mic_pos];
 	int16_t v = (int16_t) (b[0] | (b[1] << 8));
 	afe_mic_pos = (afe_mic_pos + 1) % afe_mic_count;
-	return (uint16_t) v;
+	return v;
+}
+
+/*
+ * The AFE's ADC and the codec's (d1094xx.c) hear one microphone. Each keeps its own position in the samples taken
+ * from it, so two ADCs on at once both hear every sample instead of taking turns. Both run on the DSP's thread.
+ * An ADC further behind than the history (it was off) starts again at the newest sample.
+ */
+#define AFE_MIC_HISTORY 256     /* power of two */
+static int16_t afe_mic_history[AFE_MIC_HISTORY];
+static uint64_t afe_mic_taken;
+
+int16_t pmb887x_afe_mic_read(uint64_t *position) {
+	if (afe_mic_taken - *position >= AFE_MIC_HISTORY)
+		*position = afe_mic_taken;
+	if (*position == afe_mic_taken)
+		afe_mic_history[afe_mic_taken++ & (AFE_MIC_HISTORY - 1)] = afe_mic_source_next();
+	return afe_mic_history[(*position)++ & (AFE_MIC_HISTORY - 1)];
 }
