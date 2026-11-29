@@ -438,6 +438,18 @@ static size_t audio_pcm_hw_get_free(HWVoiceOut *hw)
         hw->info.bytes_per_frame;
 }
 
+/*
+ * A muted output plays silence in place of the mix, at the same rate: the
+ * voices are consumed as before, and captures still get the mix.  It is
+ * one switch for every backend, for a UI's Sound switch.
+ */
+static bool audio_output_muted;
+
+void audio_set_output_muted(bool muted)
+{
+    qatomic_set(&audio_output_muted, muted);
+}
+
 static void audio_pcm_hw_clip_out(HWVoiceOut *hw, void *pcm_buf, size_t len)
 {
     size_t clipped = 0;
@@ -449,7 +461,11 @@ static void audio_pcm_hw_clip_out(HWVoiceOut *hw, void *pcm_buf, size_t len)
         size_t samples_till_end_of_buf = hw->mix_buf.size - pos;
         size_t samples_to_clip = MIN(len, samples_till_end_of_buf);
 
-        hw->clip(dst, src, samples_to_clip);
+        if (qatomic_read(&audio_output_muted)) {
+            audio_pcm_info_clear_buf(&hw->info, dst, samples_to_clip);
+        } else {
+            hw->clip(dst, src, samples_to_clip);
+        }
 
         pos = (pos + samples_to_clip) % hw->mix_buf.size;
         len -= samples_to_clip;
