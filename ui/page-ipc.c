@@ -25,6 +25,7 @@
 #include "hw/misc/phone/accessory-connector.h"
 #include "qapi/error.h"
 #include "qom/object.h"
+#include "system/runstate.h"
 #include "ui/console.h"
 #include "page.h"
 
@@ -64,6 +65,7 @@ enum {
     MSG_CHAN_IN     = 0x88,
     MSG_CHAN_OPEN   = 0x89,
     MSG_REC         = 0x8A,
+    MSG_PAUSE       = 0x8B,
 };
 
 enum {
@@ -107,6 +109,8 @@ typedef struct PageIpc {
 
     AudioBackend *rec_be;
     CaptureVoiceOut *rec_cap;
+
+    bool paused;            /* stopped by PAUSE, so PAUSE off starts it */
 } PageIpc;
 
 static PageIpc ipc;
@@ -193,7 +197,8 @@ static void ipc_chan(uint8_t channel, const uint8_t *buf, size_t len)
 
 static uint32_t ipc_caps(void)
 {
-    uint32_t caps = PAGE_CAP_KEYS_TIMED | PAGE_CAP_MUTE | PAGE_CAP_REC_AUDIO;
+    uint32_t caps = PAGE_CAP_KEYS_TIMED | PAGE_CAP_MUTE | PAGE_CAP_REC_AUDIO |
+                    PAGE_CAP_PAUSE;
 
     if (object_class_by_name(TYPE_ACCESSORY_CONNECTOR)) {
         caps |= PAGE_CAP_ACCESSORY;
@@ -321,9 +326,17 @@ static void ipc_gfx_switch(DisplayChangeListener *dcl,
     }
 }
 
+/* paused: the refresh timer runs at the idle rate and polls nothing */
+static void ipc_refresh(DisplayChangeListener *dcl)
+{
+    if (!ipc.paused) {
+        page_refresh(dcl);
+    }
+}
+
 static const DisplayChangeListenerOps ipc_dcl_ops = {
     .dpy_name             = "page",
-    .dpy_refresh          = page_refresh,
+    .dpy_refresh          = ipc_refresh,
     .dpy_gfx_update       = ipc_gfx_update,
     .dpy_gfx_switch       = ipc_gfx_switch,
 };
@@ -492,6 +505,38 @@ static void ipc_rec(bool on)
     }
 }
 
+/*
+ * PAUSE is for a host whose window is away (an Android app off screen).
+ * The guest stops, and guest time with it, as on QMP's stop.  This side
+ * goes quiet too, or its timers would keep waking a paused qemu: a last
+ * STATUS with the stopped clock, then the STATUS timer off and this
+ * listener's refresh at the idle rate.  PAUSE off starts only a guest
+ * that PAUSE stopped.
+ */
+static void ipc_pause(bool on)
+{
+    if (on && runstate_is_running()) {
+        vm_stop(RUN_STATE_PAUSED);
+        ipc.paused = true;
+        ipc_status_send();
+        timer_del(ipc.status_timer);
+        if (ipc.dcl.ds) {
+            qemu_console_listener_set_refresh(&ipc.dcl,
+                                              GUI_REFRESH_INTERVAL_IDLE);
+        }
+    } else if (!on && ipc.paused) {
+        ipc.paused = false;
+        if (runstate_check(RUN_STATE_PAUSED)) {
+            vm_start();
+        }
+        if (ipc.dcl.ds) {
+            qemu_console_listener_set_refresh(&ipc.dcl,
+                                              PAGE_REFRESH_INTERVAL_MIN);
+        }
+        ipc_status_tick(NULL);
+    }
+}
+
 static void ipc_mic(const uint8_t *p, size_t len)
 {
     int16_t samples[1024];
@@ -582,6 +627,11 @@ static void ipc_handle(uint8_t type, const uint8_t *p, size_t len)
     case MSG_REC:
         if (len >= 1) {
             ipc_rec(p[0]);
+        }
+        break;
+    case MSG_PAUSE:
+        if (len >= 1) {
+            ipc_pause(p[0]);
         }
         break;
     case MSG_CHAN_IN:

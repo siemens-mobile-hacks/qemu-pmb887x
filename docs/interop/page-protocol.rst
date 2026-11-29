@@ -88,6 +88,7 @@ Bit     Name            Meaning
 0x0080  ``HALTS``       ``STATUS``'s ``halts``
 0x0100  ``MUTE``        ``MUTE``
 0x0200  ``REC_AUDIO``   ``REC`` and ``REC_AUDIO``
+0x0400  ``PAUSE``       ``PAUSE``
 ======  ==============  ===================================================
 
 Bits 0x0004 to 0x0080 are features beyond the display and the keys.  Other
@@ -168,6 +169,7 @@ Type    Name             Payload
 0x88    ``CHAN``         ``u8 channel``, then the bytes
 0x89    ``CHAN_OPEN``    ``u8 channel``, ``u8 open``
 0x8A    ``REC``          ``u8 on``
+0x8B    ``PAUSE``        ``u8 on``
 ======  ===============  ==================================================
 
 ``CARD``, ``MIC``, ``CHAN`` and ``CHAN_OPEN`` belong to the features of
@@ -198,3 +200,12 @@ rate.  A voice opened with ``mixing-engine=off`` is not covered.
 
 A capture of the default audio backend, the one the board's sound plays
 through, sent as ``REC_AUDIO`` until ``REC`` off.
+
+``PAUSE``
+~~~~~~~~~
+
+``PAUSE`` on stops the guest as QMP's ``stop`` does, and guest time with
+it.  ``PAUSE`` off starts a guest that ``PAUSE`` stopped, and nothing else.
+On ``PAUSE`` on QEMU sends a last ``STATUS`` with the stopped clock, then
+stops the periodic ``STATUS`` and the console poll until ``PAUSE`` off.  A
+command applied while paused still gets its ``STATUS``.

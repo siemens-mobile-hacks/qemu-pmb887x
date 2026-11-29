@@ -126,6 +126,7 @@ void page_core_init(void);
 #define PAGE_CAP_HALTS          0x0080
 #define PAGE_CAP_MUTE           0x0100
 #define PAGE_CAP_REC_AUDIO      0x0200
+#define PAGE_CAP_PAUSE          0x0400
 
 /* PageFeatures.card ops */
 #define PAGE_CARD_EJECT     1
