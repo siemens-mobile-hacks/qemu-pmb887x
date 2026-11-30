@@ -44,6 +44,9 @@
 #include "qemu/uuid.h"
 #include "system/reset.h"
 #include "system/runstate.h"
+#ifdef __ANDROID__
+#include "system/android-heap-tags.h"   /* PMB887X-WEB ANDROID */
+#endif
 #include "system/debug-channel.h"
 #include "system/runstate-action.h"
 #include "system/seccomp.h"
@@ -2866,6 +2869,9 @@ void qemu_init(int argc, char **argv)
     bool userconfig = true;
     FILE *vmstate_dump_file = NULL;
 
+#ifdef __ANDROID__
+    android_heap_tags_off();   /* PMB887X-WEB ANDROID */
+#endif
     qemu_add_opts(&qemu_drive_opts);
     qemu_add_drive_opts(&qemu_legacy_drive_opts);
     qemu_add_drive_opts(&qemu_common_drive_opts);

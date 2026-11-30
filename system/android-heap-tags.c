@@ -1,10 +1,13 @@
 /*
  * PMB887X-WEB ANDROID: Android 11 and later put a tag in the top byte of an
- * arm64 process's heap pointers.  Termux's qemu turns that off before
- * anything else (termux-packages, qemu patch 0016, after OpenJDK's), and so
- * does this one: a constructor that runs ahead of qemu's own, which register
- * modules and allocate at the default priority.  mallopt() from Android 12,
- * the private android_mallopt() on 11.
+ * arm64 process's heap pointers.  Termux's qemu turns that off first thing
+ * in qemu_init() (termux-packages, qemu patch 0016, after OpenJDK's), and so
+ * does this one, from the same place (system/vl.c).  Not earlier: run as a
+ * constructor ahead of qemu's own, it left the phone's firmware stopping
+ * with an EXIT in about one boot in three after the app was away and back
+ * (android-smoke's pause and capture on the Motorola; none in 24 rounds
+ * called from qemu_init()).  mallopt() from Android 12, the private
+ * android_mallopt() on 11.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -14,7 +17,9 @@
 #include <dlfcn.h>
 #include <malloc.h>
 
-static void __attribute__((constructor(101))) android_heap_tags_off(void)
+#include "system/android-heap-tags.h"
+
+void android_heap_tags_off(void)
 {
     void *libc;
     bool (*android_mallopt_fn)(int, void *, size_t);
