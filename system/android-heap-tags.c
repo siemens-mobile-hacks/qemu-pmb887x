@@ -2,12 +2,8 @@
  * PMB887X-WEB ANDROID: Android 11 and later put a tag in the top byte of an
  * arm64 process's heap pointers.  Termux's qemu turns that off first thing
  * in qemu_init() (termux-packages, qemu patch 0016, after OpenJDK's), and so
- * does this one, from the same place (system/vl.c).  Not earlier: run as a
- * constructor ahead of qemu's own, the phone's firmware stopped with an
- * EXIT far more often after the app was away and back (android-smoke's
- * pause and capture on the Motorola: 8 rounds in 20, against 2 in 34 from
- * qemu_init(); why is not known).  mallopt() from Android 12, the private
- * android_mallopt() on 11.
+ * does this one, from the same place (system/vl.c).  mallopt() from
+ * Android 12, the private android_mallopt() on 11.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
