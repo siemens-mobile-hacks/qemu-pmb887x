@@ -42,7 +42,10 @@
 #define PAGE_FB_HEADER          12
 #define PAGE_STATUS_SIZE        64
 #define PAGE_STATUS_PERIOD_MS   20
-/* unsent output past which a host has stopped reading: STATUS and CHAN wait */
+/*
+ * unsent output past which a host has stopped reading: STATUS, CHAN 0 and
+ * REC_AUDIO are dropped meanwhile, the relay's bytes wait in its ring
+ */
 #define PAGE_OUT_HIGH           (8 << 20)
 /* serial output before HELLO, kept for after it */
 #define PAGE_EARLY_MAX          (1 << 20)
@@ -111,6 +114,7 @@ typedef struct PageIpc {
     uint32_t cmd_seq_done;
 
     QEMUBH *relay_bh;
+    bool relay_waits;       /* relay_bh stopped for a backlog: flush resumes it */
 
     AudioBackend *rec_be;
     CaptureVoiceOut *rec_cap;
@@ -125,6 +129,7 @@ static PageIpc ipc;
 /* ------------------------------------------------------------------ */
 
 static void ipc_flush(void);
+static bool ipc_room(void);
 
 static gboolean ipc_out_ready(void *do_not_use, GIOCondition cond,
                               void *opaque)
@@ -167,6 +172,10 @@ static void ipc_flush(void)
     } else if (ipc.out_off >= PAGE_MSG_MAX) {
         g_byte_array_remove_range(ipc.out, 0, ipc.out_off);
         ipc.out_off = 0;
+    }
+    if (ipc.relay_waits && ipc_room()) {
+        ipc.relay_waits = false;
+        qemu_bh_schedule(ipc.relay_bh);
     }
 }
 
@@ -331,9 +340,17 @@ static void ipc_gfx_switch(DisplayChangeListener *dcl,
     }
 }
 
+/* paused, the screen keeps the slow poll PAUSE set */
+static void ipc_refresh(DisplayChangeListener *dcl)
+{
+    if (!ipc.paused) {
+        page_refresh(dcl);
+    }
+}
+
 static const DisplayChangeListenerOps ipc_dcl_ops = {
     .dpy_name             = "page",
-    .dpy_refresh          = page_refresh,
+    .dpy_refresh          = ipc_refresh,
     .dpy_gfx_update       = ipc_gfx_update,
     .dpy_gfx_switch       = ipc_gfx_switch,
 };
@@ -423,6 +440,7 @@ static void ipc_cmd_done(uint32_t seq)
 /* The relay link: bytes the cell wrote, out as CHAN 1                 */
 /* ------------------------------------------------------------------ */
 
+/* what does not fit behind a backlog waits in the ring until it drains */
 static void ipc_relay_bh(void *opaque)
 {
     uint8_t buf[4096];
@@ -432,6 +450,7 @@ static void ipc_relay_bh(void *opaque)
            (n = page_features->relay_take(buf, sizeof(buf)))) {
         ipc_chan(CHAN_RELAY, buf, n);
     }
+    ipc.relay_waits = ipc.state == IPC_UP && !ipc_room();
     ipc_flush();
 }
 
@@ -511,18 +530,30 @@ static void ipc_rec(bool on)
 /*
  * PAUSE: the host's window is away (an Android app off screen). The guest
  * stops and guest time with it, as QMP's stop: keys, sound and the cell
- * stand still with it.
+ * stand still with it. So does this side: one STATUS with the stopped
+ * clock, then none until PAUSE off, and the screen polled seldom.
  */
 static void ipc_pause(bool on)
 {
     if (on && runstate_is_running()) {
         vm_stop(RUN_STATE_PAUSED);
         ipc.paused = true;
+        ipc_status_send();
+        timer_del(ipc.status_timer);
+        if (ipc.dcl.ds) {
+            qemu_console_listener_set_refresh(&ipc.dcl,
+                                              GUI_REFRESH_INTERVAL_IDLE);
+        }
     } else if (!on && ipc.paused) {
         ipc.paused = false;
         if (runstate_check(RUN_STATE_PAUSED)) {
             vm_start();
         }
+        if (ipc.dcl.ds) {
+            qemu_console_listener_set_refresh(&ipc.dcl,
+                                              PAGE_REFRESH_INTERVAL_MIN);
+        }
+        ipc_status_tick(NULL);
     }
 }
 
