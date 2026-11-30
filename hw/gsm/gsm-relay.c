@@ -376,16 +376,17 @@ static int vn_submit_to_deliver(VNet *n, const uint8_t *t, size_t len, const uin
     uint8_t scts[7];
     size_t i = 2, alen, vp = 0, o = 0;
     uint8_t *d = n->sms;
-    time_t now = time(NULL);
-    struct tm tm;
+    /* GDateTime, not struct tm: Windows' has no tm_gmtoff */
+    g_autoptr(GDateTime) now = g_date_time_new_now_local();
     int f[6], tz;
 
-    localtime_r(&now, &tm);
-    f[0] = tm.tm_year % 100; f[1] = tm.tm_mon + 1; f[2] = tm.tm_mday;
-    f[3] = tm.tm_hour; f[4] = tm.tm_min; f[5] = tm.tm_sec;
+    f[0] = g_date_time_get_year(now) % 100; f[1] = g_date_time_get_month(now);
+    f[2] = g_date_time_get_day_of_month(now); f[3] = g_date_time_get_hour(now);
+    f[4] = g_date_time_get_minute(now); f[5] = g_date_time_get_second(now);
     for (int k = 0; k < 6; k++)
         scts[k] = (uint8_t) ((f[k] % 10) << 4 | f[k] / 10);
-    tz = (int) (tm.tm_gmtoff / 900);           /* quarter hours, sign in bit 3 of the first digit */
+    /* quarter hours, sign in bit 3 of the first digit */
+    tz = (int) (g_date_time_get_utc_offset(now) / (15 * G_TIME_SPAN_MINUTE));
     scts[6] = (uint8_t) (((abs(tz) % 10) << 4) | (abs(tz) / 10) | (tz < 0 ? 0x08 : 0));
 
     if (len >= 7 && (t[0] & 3) == 0 && len <= VN_SMS_MAX) {   /* SMS-DELIVER from the relay */
