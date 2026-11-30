@@ -1549,11 +1549,15 @@
 #
 # @chardev: the chardev the page protocol runs over
 #
+# @token-secret: ID of a secret object whose bytes HELLO carries, so
+#     that a host listening where other processes can connect (a
+#     loopback TCP port) knows its own qemu
+#
 # Since: 11.1
 ##
 # PMB887X-WEB FEATURE (page display)
 { 'struct'  : 'DisplayPage',
-  'data'    : { 'chardev' : 'str' },
+  'data'    : { 'chardev' : 'str', '*token-secret': 'str' },
   'if'      : 'CONFIG_PAGE_DISPLAY' }
 
 ##
