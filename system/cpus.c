@@ -600,10 +600,29 @@ bool bql_locked(void)
  * Plain __thread rather than the coroutine-safe TLS the bql_locked flag
  * uses: the flag is read and written only by the thread that owns the
  * lock, on the vCPU's device-access path, which is not coroutine code.
- * The pair calls pthread_mutex_* directly, past the profiling hook.
+ * The pair takes the lock under the QemuMutex directly, past the
+ * profiling hook.
  */
 static __thread bool bql_mmio_lazy;
 static int bql_wanted;
+
+static inline void bql_raw_lock(void)
+{
+#ifdef _WIN32
+    AcquireSRWLockExclusive(&bql.lock);
+#else
+    pthread_mutex_lock(&bql.lock);
+#endif
+}
+
+static inline void bql_raw_unlock(void)
+{
+#ifdef _WIN32
+    ReleaseSRWLockExclusive(&bql.lock);
+#else
+    pthread_mutex_unlock(&bql.lock);
+#endif
+}
 
 bool bql_wanted_by_other(void)
 {
@@ -615,7 +634,7 @@ void bql_release_lazy(void)
     if (unlikely(bql_mmio_lazy)) {
         bql_mmio_lazy = false;
         set_bql_locked(false);
-        pthread_mutex_unlock(&bql.lock);
+        bql_raw_unlock();
     }
 }
 
@@ -634,7 +653,7 @@ bool bql_lock_mmio(void)
             return false;
         }
     }
-    pthread_mutex_lock(&bql.lock);
+    bql_raw_lock();
     set_bql_locked(true);
     return true;
 }
@@ -655,7 +674,7 @@ void bql_unlock_mmio(void)
         return;
     }
     set_bql_locked(false);
-    pthread_mutex_unlock(&bql.lock);
+    bql_raw_unlock();
 }
 
 bool qemu_in_main_thread(void)
