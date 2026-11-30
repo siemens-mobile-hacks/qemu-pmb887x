@@ -511,6 +511,20 @@ win32_close_exception_handler(struct _EXCEPTION_RECORD *exception_record,
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
+#if defined(__x86_64__) && defined(__clang__)
+/*
+ * mingw's x86_64 __try1 ends on a ".text" directive.  Under LTO clang gives
+ * each function a section of its own, so the rest of the function goes to
+ * .text and its start falls through into padding (an int3) instead of the
+ * close.  Without the handler, as on aarch64 where mingw's macros are
+ * empty: the exception it catches comes only under a debugger.
+ */
+#undef __try1
+#undef __except1
+#define __try1(handler)
+#define __except1
+#endif
+
 #undef close
 int qemu_close_socket_osfhandle(int fd)
 {
