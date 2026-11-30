@@ -2279,7 +2279,7 @@ DEF("display", HAS_ARG, QEMU_OPTION_display,
     "             [,gl=on|core|es|off][,rendernode=<file>]\n"
 #endif
 #if defined(CONFIG_PAGE_DISPLAY)
-    "-display page,chardev=<id>\n"
+    "-display page,chardev=<id>[,token-secret=<id>]\n"
 #endif
     "-display none\n"
     "                select display backend type\n"
@@ -2411,13 +2411,15 @@ SRST
     ``vnc=<display>``
         Start a VNC server on display <display>
 
-    ``page,chardev=<id>``
+    ``page,chardev=<id>[,token-secret=<id>]``
         Drive the display and the keys over the character device
         ``id``, for a user interface that runs in another process:
         framed messages carry the changed parts of the screen, key
         edges timed in guest time, and status. Closing the stream
-        makes QEMU exit. The protocol is described in
-        :doc:`/interop/page-protocol`.
+        makes QEMU exit. With ``token-secret``, the first message
+        ends with the bytes of that secret object, so that a host
+        listening on a loopback TCP port knows the QEMU it started.
+        The protocol is described in :doc:`/interop/page-protocol`.
 
     ``none``
         Do not display video output. The guest will still see an

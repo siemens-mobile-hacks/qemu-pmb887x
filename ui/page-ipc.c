@@ -22,6 +22,7 @@
 #include "qemu/timer.h"
 #include "chardev/char.h"
 #include "chardev/char-fe.h"
+#include "crypto/secret_common.h"
 #include "hw/misc/phone/accessory-connector.h"
 #include "qapi/error.h"
 #include "qom/object.h"
@@ -42,6 +43,7 @@
 #define PAGE_OUT_HIGH           (8 << 20)
 /* serial output before HELLO, kept for after it */
 #define PAGE_EARLY_MAX          (1 << 20)
+#define PAGE_TOKEN_MAX          256
 /* what REC_AUDIO carries of the mixed output */
 #define PAGE_REC_FREQ           44100
 #define PAGE_REC_CHANNELS       2
@@ -83,6 +85,7 @@ typedef struct PageIpc {
     CharFrontend chr;
     PageIpcState state;
     uint32_t caps;
+    char *token;            /* HELLO's tail: the token-secret's bytes */
 
     GByteArray *out;
     size_t out_off;         /* written so far */
@@ -211,13 +214,17 @@ static uint32_t ipc_caps(void)
 
 static void ipc_hello(void)
 {
+    size_t token_len = ipc.token ? strlen(ipc.token) : 0;
     uint8_t *p;
 
     ipc.caps = ipc_caps();
-    p = ipc_msg(MSG_HELLO, 8);
+    p = ipc_msg(MSG_HELLO, 8 + token_len);
     stw_le_p(p, PAGE_PROTO_VERSION);
     stw_le_p(p + 2, 0);
     stl_le_p(p + 4, ipc.caps);
+    if (token_len) {
+        memcpy(p + 8, ipc.token, token_len);
+    }
     ipc.state = IPC_UP;
     if (ipc.early) {
         ipc_chan(CHAN_SERIAL, ipc.early->data, ipc.early->len);
@@ -750,6 +757,15 @@ static void page_ipc_display_init(DisplayState *ds, DisplayOptions *opts)
     if (!chr) {
         error_report("page display: no chardev '%s'", opts->u.page.chardev);
         exit(1);
+    }
+    if (opts->u.page.token_secret) {
+        ipc.token = qcrypto_secret_lookup_as_utf8(opts->u.page.token_secret,
+                                                  &error_fatal);
+        if (strlen(ipc.token) > PAGE_TOKEN_MAX) {
+            error_report("page display: the token is over %d bytes",
+                         PAGE_TOKEN_MAX);
+            exit(1);
+        }
     }
     ipc.out = g_byte_array_new();
     ipc.in = g_byte_array_new();

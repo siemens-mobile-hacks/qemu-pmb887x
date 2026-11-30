@@ -26,6 +26,15 @@ Lifecycle
 - When the stream closes, QEMU exits as on ``QUIT``, ``-no-shutdown`` or
   not, so a host that died leaves no emulator behind.
 
+A host that listens where other processes can connect, such as a loopback
+TCP port, names a secret object in ``token-secret``::
+
+  -object secret,id=tok,data=<token> \
+  -display page,chardev=pg,token-secret=tok
+
+``HELLO`` then ends with the secret's bytes (at most 256), and the host
+drops a connection whose ``HELLO`` does not end with them.
+
 ``-chardev page-serial,id=<id>`` sends what the guest writes to it as
 ``CHAN 0``, for ``-serial chardev:<id>``; input to it is ignored.  Output
 written before ``HELLO`` (up to 1 MiB) is kept and sent right after it.
@@ -56,6 +65,7 @@ QEMU to host
 Type    Name           Payload
 ======  =============  ====================================================
 0x01    ``HELLO``      ``u16 version`` (1), ``u16 0``, ``u32 caps``
+                       [, the token's bytes]
 0x02    ``FB``         ``u16 width``, ``u16 height`` (the console),
                        ``u16 x``, ``u16 y``, ``u16 w``, ``u16 h`` (the
                        rectangle), then ``w * h`` pixels as ``u32``
