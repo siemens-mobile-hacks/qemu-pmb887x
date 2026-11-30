@@ -98,6 +98,17 @@ void tcg_vcpu_timers_start(CPUState *cpu)
 
 static int64_t tcg_vcpu_timers_run_idle(CPUState *cpu)
 {
+    /*
+     * PMB887X-WEB: stopped (vm_stop, a reset), not waiting for an
+     * interrupt: the clock stays where the vCPU stopped until it runs
+     * again.  Released as for a guest in WFI, it would read the frozen host
+     * clock (up to the next timer), which is ahead of a guest behind real
+     * time: the vCPU would go on from there, and the DSP and the TPU would
+     * see time the ARM never ran.
+     */
+    if (cpu_is_stopped(cpu)) {
+        return -1;
+    }
     cpu_clock_owner_progress(false);
     qemu_clock_run_timers(QEMU_CLOCK_VIRTUAL);
     if (!cpu_thread_is_idle(cpu)) {
