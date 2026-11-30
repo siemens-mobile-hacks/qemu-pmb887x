@@ -34,5 +34,18 @@ config VHOST_USER_INPUT
 config LASIPS2
     select PS2
 
+config KEY_MATRIX
+    bool
+
+config KEY_SWITCH
+    bool
+
 config ROTARY_ENCODER
     bool
+
+config SLIDER_SENSOR
+    bool
+
+config SIEMENS_KEYPAD_EXPANDER
+    bool
+    depends on I2C

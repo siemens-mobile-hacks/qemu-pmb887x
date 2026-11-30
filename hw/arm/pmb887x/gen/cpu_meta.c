@@ -5374,9 +5374,15 @@ static const DebugRegField scu_manid_fields[] = {
 	{"MANUF",	SCU_MANID_MANUF,	SCU_MANID_MANUF_SHIFT,	NULL,	0},
 };
 
+static const DebugRegValue scu_scu_chipid_chipd_values[] = {
+	{"PMB8875",	SCU_CHIPID_CHIPD_PMB8875},
+	{"PMB8876",	SCU_CHIPID_CHIPD_PMB8876},
+	{"PMB8877",	SCU_CHIPID_CHIPD_PMB8877},
+};
+
 static const DebugRegField scu_chipid_fields[] = {
-	{"CHREV",	SCU_CHIPID_CHREV,	SCU_CHIPID_CHREV_SHIFT,	NULL,	0},
-	{"CHIPD",	SCU_CHIPID_CHIPD,	SCU_CHIPID_CHIPD_SHIFT,	NULL,	0},
+	{"CHREV",	SCU_CHIPID_CHREV,	SCU_CHIPID_CHREV_SHIFT,	NULL,							0},
+	{"CHIPD",	SCU_CHIPID_CHIPD,	SCU_CHIPID_CHIPD_SHIFT,	scu_scu_chipid_chipd_values,	ARRAY_SIZE(scu_scu_chipid_chipd_values)},
 };
 
 static const DebugRegField scu_rtcif_fields[] = {
@@ -10076,7 +10082,7 @@ static const pmb887x_cpu_meta_gpio_t pmb8875_gpios[] = {
 	{"PIN37",	"I2S1_TX",		"GPIO_PIN37_I2S1_TX",		PMB8875_GPIO_I2S1_TX},
 	{"PIN38",	"I2S1_WA0",		"GPIO_PIN38_I2S1_WA0",		PMB8875_GPIO_I2S1_WA0},
 	{"PIN39",	"PIN39",		"GPIO_PIN39",				PMB8875_GPIO_PIN39},
-	{"PIN40",	"PIN40",		"GPIO_PIN40",				PMB8875_GPIO_PIN40},
+	{"PIN40",	"I2S3_TX",		"GPIO_PIN40_I2S3_TX",		PMB8875_GPIO_I2S3_TX},
 	{"PIN41",	"PIN41",		"GPIO_PIN41",				PMB8875_GPIO_PIN41},
 	{"PIN42",	"PIN42",		"GPIO_PIN42",				PMB8875_GPIO_PIN42},
 	{"PIN43",	"T_OUT0",		"GPIO_PIN43_T_OUT0",		PMB8875_GPIO_T_OUT0},
