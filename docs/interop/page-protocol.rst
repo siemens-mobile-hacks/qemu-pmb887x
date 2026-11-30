@@ -62,7 +62,7 @@ Type    Name           Payload
                        ``0x00RRGGBB``, rows packed
 0x03    ``STATUS``     the 64-byte record below
 0x04    ``CHAN``       ``u8 channel`` (0 serial, 1 relay), then the bytes
-0x05    ``REC_AUDIO``  ``u32 frequency``, ``u16 channels``, ``u16 0``,
+0x05    ``REC_AUDIO``  ``u32 frequency``, ``u16 channels``, ``u16 flags``,
                        then S16LE interleaved frames
 ======  =============  ====================================================
 
@@ -146,6 +146,9 @@ its queued keys as the last ``seq`` it sent minus ``key_seq_done``.
 The mixed output of the default audio backend, 44100 Hz stereo, while
 ``REC`` is on.  Frames come only while the guest's output voice runs; a gap
 is silence.
+Flag 0x1, ``END``, says that the output voice stopped once its queue
+played out, and comes with no frames.  A host that plays the stream plays a
+short sound out on it instead of waiting for more.
 
 Host to QEMU
 ------------

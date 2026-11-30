@@ -44,6 +44,8 @@
 /* what REC_AUDIO carries of the mixed output */
 #define PAGE_REC_FREQ           44100
 #define PAGE_REC_CHANNELS       2
+/* REC_AUDIO flags: the output voice stopped (no frames come with it) */
+#define PAGE_REC_END            0x0001
 
 enum {
     MSG_HELLO       = 0x01,
@@ -420,8 +422,34 @@ static void ipc_relay_bh(void *opaque)
     ipc_flush();
 }
 
+static void ipc_rec_send(const void *buf, int size, uint16_t flags)
+{
+    uint8_t *p;
+
+    if (!ipc_room()) {
+        return;
+    }
+    p = ipc_msg(MSG_REC_AUDIO, 8 + size);
+    stl_le_p(p, PAGE_REC_FREQ);
+    stw_le_p(p + 4, PAGE_REC_CHANNELS);
+    stw_le_p(p + 6, flags);
+    if (size) {
+        memcpy(p + 8, buf, size);
+    }
+    ipc_flush();
+}
+
+/*
+ * DISABLE comes when the output voice stops, once its queue has played
+ * out.  A host that plays the stream cannot tell that from frames that
+ * are late, so END tells it to play what it has instead of waiting for
+ * more.
+ */
 static void ipc_rec_notify(void *opaque, audcnotification_e cmd)
 {
+    if (cmd == AUD_CNOTIFY_DISABLE) {
+        ipc_rec_send(NULL, 0, PAGE_REC_END);
+    }
 }
 
 static void ipc_rec_destroy(void *opaque)
@@ -430,17 +458,9 @@ static void ipc_rec_destroy(void *opaque)
 
 static void ipc_rec_capture(void *opaque, const void *buf, int size)
 {
-    uint8_t *p;
-
-    if (!ipc_room() || size <= 0) {
-        return;
+    if (size > 0) {
+        ipc_rec_send(buf, size, 0);
     }
-    p = ipc_msg(MSG_REC_AUDIO, 8 + size);
-    stl_le_p(p, PAGE_REC_FREQ);
-    stw_le_p(p + 4, PAGE_REC_CHANNELS);
-    stw_le_p(p + 6, 0);
-    memcpy(p + 8, buf, size);
-    ipc_flush();
 }
 
 /* a capture of the backend the board's sound plays through, as wavcapture */
