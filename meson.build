@@ -1373,12 +1373,14 @@ endif
 spice_headers = spice.partial_dependency(compile_args: true, includes: true)
 
 rt = not_found
+have_posix_shm = false
 if host_os != 'windows'
-  have_shm_open = cc.has_function('shm_open')
-  # PMB887X-WEB ANDROID: bionic has no POSIX shm and no librt;
-  # qemu_shm_alloc() fails there (util/oslib-posix.c)
-  if not have_shm_open and cc.get_define('__ANDROID__') == ''
-    rt = cc.find_library('rt', required: true)
+  have_posix_shm = cc.has_function('shm_open')
+  # PMB887X-WEB ANDROID: a host may have shm_open() in neither libc nor a
+  # librt (Android's bionic); qemu_shm_alloc() fails there
+  if not have_posix_shm
+    rt = cc.find_library('rt', required: false)
+    have_posix_shm = rt.found() and cc.has_function('shm_open', dependencies: rt)
   endif
 endif
 
@@ -2455,6 +2457,7 @@ config_host_data.set('CONFIG_GCOV', get_option('b_coverage'))
 config_host_data.set('CONFIG_LIBUDEV', libudev.found())
 config_host_data.set('CONFIG_LINUX', host_os == 'linux')
 config_host_data.set('CONFIG_POSIX', host_os != 'windows')
+config_host_data.set('CONFIG_POSIX_SHM', have_posix_shm)
 config_host_data.set('CONFIG_WIN32', host_os == 'windows')
 config_host_data.set('CONFIG_LZO', lzo.found())
 config_host_data.set('CONFIG_MPATH', mpathpersist.found())
