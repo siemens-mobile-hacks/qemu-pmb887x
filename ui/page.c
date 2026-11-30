@@ -3,8 +3,9 @@
  *  - the guest framebuffer, converted into a private XRGB8888 staging
  *    buffer, with adaptive refresh polling,
  *  - linux-keycode input, pushed into a single-producer/single-consumer
- *    ring and drained on the QEMU main loop via a bottom half, with a
- *    virtual-clock timer that spaces edges in guest time,
+ *    ring and drained under the BQL, by a bottom half on the main loop or
+ *    by a virtual-clock timer that spaces edges in guest time (on the vCPU
+ *    thread with vcpu-timers=on),
  *  - a quit request, through the thread-safe qemu_system_shutdown_request(),
  *  - the accessory plugged into the phone, swapped by a bottom half.
  *
@@ -120,9 +121,11 @@ static QEMUTimer *key_timer;
 /*
  * Why the ring + bottom half: a transport may push keys from a thread of
  * its own (the browser build's, from the browser's main thread, which must
- * never block), but qemu_input_event_send_* must run on the QEMU main loop
- * under the BQL. The lock-free SPSC ring hands the events over; the BH
- * drains them in QEMU's context.
+ * never block), but qemu_input_event_send_* must run under the BQL. The
+ * lock-free SPSC ring hands the events over; the BH, or the timer below,
+ * drains them in QEMU's context. Both hold the BQL, so the ring has one
+ * consumer at a time whichever thread the timer fires on (the vCPU's, with
+ * vcpu-timers=on).
  */
 
 /*

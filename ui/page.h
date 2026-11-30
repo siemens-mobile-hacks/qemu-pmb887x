@@ -60,7 +60,7 @@ static inline int page_refresh_poll(DisplayChangeListener *dcl, int interval)
 /* dpy_refresh: the console's own timer, on the main loop */
 void page_refresh(DisplayChangeListener *dcl);
 
-/* Key input: an SPSC ring filled by the transport, drained on the main loop */
+/* Key input: an SPSC ring filled by the transport, drained under the BQL */
 #define PAGE_KEY_RING_SIZE 256       /* power of two */
 
 typedef struct PageKeys {
@@ -70,7 +70,7 @@ typedef struct PageKeys {
         uint32_t seq;       /* the transport's number for the edge */
         int64_t after;      /* ns of guest time after the edge before, or -1 */
     } ring[PAGE_KEY_RING_SIZE];
-    unsigned int head;      /* consumer (main loop) */
+    unsigned int head;      /* consumer (under the BQL) */
     unsigned int tail;      /* producer (the transport's thread) */
     /* guest time the last edge was handed to the guest, and its seq */
     int64_t last_at;
