@@ -5,7 +5,7 @@
  *   qemu-system-arm ... -display page,chardev=pg \
  *       -chardev socket,id=pg,path=<sock>
  *
- * The page repo's doc/page-protocol.md specifies the stream: framed
+ * pmb887x-emu-web's doc/page-protocol.md specifies the stream: framed
  * messages (u32 length of type + payload, u8 type, payload; little-endian;
  * at most 1 MiB), HELLO first with the caps, FB rectangles paced by
  * credits, a 64-byte STATUS record, CHAN bytes of the serial and the relay.
@@ -13,7 +13,7 @@
  * listens where other processes can connect (a loopback TCP port, where
  * Windows has no Unix socket for it) takes only the qemu it started.
  * Everything here runs on the main loop under the BQL; keys go through the
- * core's ring and guest-time timer like the wasm exports' keys.
+ * core's ring and guest-time timer.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -457,9 +457,9 @@ static void ipc_rec_send(const void *buf, int size, uint16_t flags)
 }
 
 /*
- * The output voice stopped once its queue played out: the moment the wasm
- * ring's `streaming` drops (audio/wasmaudio.c), so a page that plays the
- * stream plays a short sound out whole instead of waiting for a cushion.
+ * The output voice stopped once its queue played out: a page that plays
+ * the stream plays a short sound out whole instead of waiting for a
+ * cushion.
  */
 static void ipc_rec_notify(void *opaque, audcnotification_e cmd)
 {

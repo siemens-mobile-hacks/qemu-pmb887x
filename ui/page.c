@@ -8,8 +8,8 @@
  *  - a quit request, through the thread-safe qemu_system_shutdown_request(),
  *  - the accessory plugged into the phone, swapped by a bottom half.
  *
- * The transports: ui/page-wasm.c (-display wasm, exports the page calls in
- * shared memory) and ui/page-ipc.c (-display page, a byte stream).
+ * The transport here is ui/page-ipc.c (-display page, a byte stream); the
+ * browser build of qemu-pmb887x has a second one, its wasm exports.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -118,11 +118,11 @@ static QEMUBH *key_bh;
 static QEMUTimer *key_timer;
 
 /*
- * Why the ring + bottom half: the wasm transport pushes keys from the
- * browser main thread, but qemu_input_event_send_* must run on the QEMU
- * main loop under the BQL. The lock-free SPSC ring hands the events over;
- * the BH drains them in QEMU's context. (A mutex would need cross-thread
- * blocking, which Asyncify cannot do on the JS main thread.)
+ * Why the ring + bottom half: a transport may push keys from a thread of
+ * its own (the browser build's, from the browser's main thread, which must
+ * never block), but qemu_input_event_send_* must run on the QEMU main loop
+ * under the BQL. The lock-free SPSC ring hands the events over; the BH
+ * drains them in QEMU's context.
  */
 
 /*
@@ -171,18 +171,10 @@ void page_key_push(uint32_t lnx, bool down, int64_t after, uint32_t seq)
 {
     unsigned int tail, head;
     /*
-     * A transport can deliver a key long before page_core_init() creates the
-     * bottom half: the wasm exports are callable from JS the moment the
-     * module instantiates, and the page's keypad is live from its first
-     * render, so a pointer resting where a key lands (or a touch during
-     * the boot) delivers a key event to a machine that does not exist yet.
-     *
-     * That used to take the whole module down.  With a NULL @bh,
-     * qemu_bh_schedule()'s atomic on bh->flags succeeds -- offset 40 is a
-     * perfectly valid wasm address -- so nothing catches it there; bh->ctx
-     * then reads address 0 and the list insert at ctx+184 traps with
-     * "memory access out of bounds".  A guest key press cannot be
-     * delivered before there is a guest, so drop it.
+     * A transport can deliver a key before page_core_init() creates the
+     * bottom half: a host sends keys as soon as it can, and a pointer
+     * resting on its keypad during the boot sends one.  A guest key press
+     * cannot be delivered before there is a guest, so drop it.
      */
     if (!page_machine_ready()) {
         return;

@@ -1,6 +1,7 @@
 /*
- * The page's display core (ui/page.c), shared by its transports: the wasm
- * exports (ui/page-wasm.c) and, natively, a byte stream (ui/page-ipc.c).
+ * The page's display core (ui/page.c), shared by its transports: a byte
+ * stream (ui/page-ipc.c, -display page) and, in the browser build of
+ * qemu-pmb887x (pmb887x-emu-web), the wasm exports.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -38,7 +39,7 @@ void page_gfx_switch(DisplayChangeListener *dcl,
  * Why polling (and why adaptive): the pmb887x LCD model has no dirty
  * interrupt — it only repaints while GraphicHwOps.gfx_update is called,
  * so the display goes stale unless we poll. Polling at max rate would
- * burn the single-threaded-ish browser main loop; the adaptive interval
+ * burn the main loop; the adaptive interval
  * backs off to 500 ms when nothing changed and spins up to ~60 fps as
  * soon as the guest animates (boot splash, menus).
  *
@@ -142,10 +143,11 @@ void page_core_init(void);
 
 /*
  * Features a tree has beyond the core, for a transport that cannot link
- * against them: this fork's register their table at startup
- * (ui/page-fork.c); upstream's qemu has none, page_features stays NULL and
- * the caps say so.  Each hook is called on the main loop under the BQL; a
- * NULL hook is a feature the tree lacks.
+ * against them: a tree that has them registers this table at startup (the
+ * browser build's fork does, for its card assist, mic, GSM relay and cell
+ * state).  Without one, page_features stays NULL and the caps say so.  Each
+ * hook is called on the main loop under the BQL; a NULL hook is a feature
+ * the tree lacks.
  */
 typedef struct PageFeatures {
     /* the PAGE_CAP_* bits this table serves */
@@ -160,7 +162,7 @@ typedef struct PageFeatures {
     int32_t (*gsm_state)(void);
     bool (*clock_banked)(void);
     uint64_t (*halts)(void);
-    /* the GSM relay link: as page_relay_* in ui/page-fork.h */
+    /* the GSM relay link: open, bytes in, bytes the cell wrote */
     void (*relay_open)(bool open);
     size_t (*relay_put)(const uint8_t *data, size_t len);
     size_t (*relay_take)(uint8_t *out, size_t max);
