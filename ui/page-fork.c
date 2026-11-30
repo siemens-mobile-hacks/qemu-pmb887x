@@ -100,9 +100,10 @@ void page_card_unmount(void)
 /* ------------------------------------------------------------------ */
 
 /*
- * WASM PORT (removable): the phone as the GSM cell sees it, for the page's
- * indicator: the gsm-bts object's read-only "ms-state" (GSM_BTS_MS_* in
- * hw/gsm/gsm-bts.h: 1 registered, 2 GPRS attached, 4 PDP context active).
+ * PMB887X-WEB FEATURE (page display): the phone as the GSM cell sees it,
+ * for the page's indicator: the gsm-bts object's read-only "ms-state"
+ * (GSM_BTS_MS_* in hw/gsm/gsm-bts.h: 1 registered, 2 GPRS attached, 4 PDP
+ * context active).
  * The object is read under the BQL in a bottom half; page_gsm_state()
  * returns what the last one read and asks for the next, so a caller
  * polling it once a second sees a change within two polls.

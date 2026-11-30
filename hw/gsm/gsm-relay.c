@@ -473,7 +473,7 @@ static void vn_l3_mm_rr(VNet *n, const uint8_t *m, size_t len) {
         vn_queue(n, 0, acc, sizeof(acc));
         vn_queue(n, 0, VN_MM_INFO, sizeof(VN_MM_INFO));
         vn_release(n);
-        n->bts->ms_state |= GSM_BTS_MS_REGISTERED; /* WASM PORT (removable) */
+        n->bts->ms_state |= GSM_BTS_MS_REGISTERED; /* PMB887X-WEB FEATURE (page display) */
     } else if (pd == GSM48_PD_MM && mt == 0x24) {           /* CM SERVICE REQUEST */
         static const uint8_t acc[] = { GSM48_PD_MM, 0x21 };
         static const uint8_t rej[] = { GSM48_PD_MM, 0x22, 0x20 };
@@ -497,7 +497,7 @@ static void vn_l3_mm_rr(VNet *n, const uint8_t *m, size_t len) {
             vn_release(n);
         }
     } else if (pd == GSM48_PD_MM && mt == 0x01) {           /* IMSI DETACH INDICATION */
-        n->bts->ms_state &= ~GSM_BTS_MS_REGISTERED; /* WASM PORT (removable) */
+        n->bts->ms_state &= ~GSM_BTS_MS_REGISTERED; /* PMB887X-WEB FEATURE (page display) */
         vn_release(n);
     } else if (pd == GSM48_PD_RR && mt == 0x27) {           /* PAGING RESPONSE */
         n->page_left = 0;

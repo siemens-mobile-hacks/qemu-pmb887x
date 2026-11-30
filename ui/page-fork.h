@@ -1,6 +1,6 @@
 /*
- * PMB887X-WEB FEATURE (card assist, mic, relay) and WASM PORT (removable)
- * (ms-state): what the page's transports reach of this fork's features
+ * PMB887X-WEB FEATURE (card assist, mic, relay, page display): what the
+ * page's transports reach of this fork's features
  * (ui/page-fork.c).  Upstream's qemu has none of them; ui/page.c and
  * ui/page-ipc.c never include this.
  *
