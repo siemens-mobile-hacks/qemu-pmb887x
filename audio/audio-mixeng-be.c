@@ -438,10 +438,11 @@ static size_t audio_pcm_hw_get_free(HWVoiceOut *hw)
         hw->info.bytes_per_frame;
 }
 
+/* PMB887X-WEB FEATURE (page display) */
 /*
- * PMB887X-WEB FEATURE (page display): the page's Sound switch.  A muted
- * output plays silence in place of the mix, at the same rate: the voices
- * are consumed as before, and captures still get the mix.
+ * A global output mute (a UI's Sound switch, -display page's MUTE).  A
+ * muted output plays silence in place of the mix, at the same rate: the
+ * voices are consumed as before, and captures still get the mix.
  */
 static bool audio_output_muted;
 
