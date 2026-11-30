@@ -24,8 +24,9 @@
 /* ------------------------------------------------------------------ */
 
 /*
- * WASM PORT (removable): the page boots with "-drive if=sd,format=raw,
- * file=<MEMFS path>" and syncs that image with a host folder. To change it
+ * PMB887X-WEB FEATURE (card assist): the page boots with "-drive if=sd,
+ * format=raw,file=<path>", its copy of the image (MEMFS on wasm, the run
+ * directory natively), and syncs that image with a host folder. To change it
  * under a running phone it ejects the card, waits until page_card_done has
  * counted it, reads or rewrites the file, and inserts it again by path.
  * Each runs as a bottom half under the BQL: the card leaves the sd-slot
