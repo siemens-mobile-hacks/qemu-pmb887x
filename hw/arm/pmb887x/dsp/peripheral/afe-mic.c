@@ -17,7 +17,7 @@ static size_t afe_mic_count, afe_mic_pos;
 static bool afe_mic_loaded;
 
 /*
- * Live microphone (the browser page's getUserMedia, ui/page-wasm.c wasm_mic_put): 8 kHz samples pushed by
+ * The page's microphone (ui/page-fork.h page_mic_put: wasm_mic_put on wasm, MIC natively): 8 kHz samples pushed by
  * another thread, one producer and one consumer. Used when there is no PMB887X_MIC_FILE; empty = silence.
  * The page sends at wall-clock pace and the ADC takes them at guest pace: more than AFE_MIC_LIVE_MAX
  * waiting (a guest slower than real time) and new ones are dropped, so the delay stays under 0.25 s.

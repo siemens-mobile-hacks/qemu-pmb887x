@@ -8,7 +8,7 @@
  */
 int16_t pmb887x_afe_mic_read(uint64_t *position);
 
-/* live microphone (the browser page, ui/page-wasm.c): queue @count samples, returns how many were kept */
+/* the page's microphone (ui/page-fork.h page_mic_put): queue @count samples, returns how many were kept */
 size_t pmb887x_afe_mic_push(const int16_t *samples, size_t count);
 
 /* the live microphone stopped: drop what it queued */
