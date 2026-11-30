@@ -14,7 +14,9 @@
 #include "qemu/main-loop.h"
 #include "qapi/error.h"
 #include "qapi/qapi-commands-block.h"
+#include "qemu/option.h"
 #include "qom/object.h"
+#include "system/blockdev.h"
 #include "system/cpu-timers.h"
 #include "page.h"
 #include "page-fork.h"
@@ -370,6 +372,19 @@ static uint32_t page_fork_caps(void)
     return caps;
 }
 
+/*
+ * The image the card was booted with: the only one a host's insert may name.
+ * Any other path would be opened read-write as the card, whatever file it
+ * is, or whatever a json: or protocol name makes of it.
+ */
+static bool page_fork_card_image(const char *path)
+{
+    DriveInfo *dinfo = drive_get(IF_SD, 0, 0);
+    const char *booted = dinfo ? qemu_opt_get(dinfo->opts, "file") : NULL;
+
+    return booted && !strcmp(path, booted);
+}
+
 static void page_fork_card(unsigned int op, const char *path)
 {
     switch (op) {
@@ -377,6 +392,11 @@ static void page_fork_card(unsigned int op, const char *path)
         page_card_eject();
         break;
     case PAGE_CARD_INSERT:
+        if (!page_fork_card_image(path)) {
+            error_report("page: a card insert names '%s', not the card's image",
+                         path);
+            break;
+        }
         page_card_insert(path);
         break;
     case PAGE_CARD_UNMOUNT:
