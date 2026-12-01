@@ -206,13 +206,22 @@ void qemu_clock_enable(QEMUClockType type, bool enabled)
 #ifdef __EMSCRIPTEN__
             /*
              * PMB887X-WEB WASM PORT: a timer on the vCPU thread may be
-             * waiting for a main-loop BH (hw/sd/sd.c sd_blk_io); on the main
-             * thread, run them meanwhile
+             * waiting for a main-loop BH (hw/sd/sd-wasm.c sd_wasm_blk_io);
+             * on the main thread, run them meanwhile.  The timer then needs
+             * the BQL to return, so it is let go between polls.
              */
             while (!qemu_event_is_set(&tl->timers_done_ev) &&
                    qemu_get_current_aio_context() == qemu_get_aio_context()) {
+                bool locked = bql_locked();
+
                 aio_poll(qemu_get_aio_context(), false);
+                if (locked) {
+                    bql_unlock();
+                }
                 g_usleep(1000);
+                if (locked) {
+                    bql_lock();
+                }
             }
 #endif
             qemu_event_wait(&tl->timers_done_ev);
