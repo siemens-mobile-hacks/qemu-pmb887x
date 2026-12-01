@@ -1375,9 +1375,8 @@ spice_headers = spice.partial_dependency(compile_args: true, includes: true)
 rt = not_found
 have_posix_shm = false
 if host_os != 'windows'
+  # shm_open() is in libc or in librt; Android's bionic has neither
   have_posix_shm = cc.has_function('shm_open')
-  # PMB887X-WEB ANDROID: a host may have shm_open() in neither libc nor a
-  # librt (Android's bionic); qemu_shm_alloc() fails there
   if not have_posix_shm
     rt = cc.find_library('rt', required: false)
     have_posix_shm = rt.found() and cc.has_function('shm_open', dependencies: rt)
@@ -2296,7 +2295,7 @@ if have_system
     'pipewire': pipewire.found(),
     'sdl': sdl.found(),
     'sndio': sndio.found(),
-    # WebAudio via a ring shared with the page; built in, no dependency
+    # WebAudio through a ring shared with the web page; no dependency
     'wasm': host_os == 'emscripten',
   }
   foreach k, v: audio_drivers_available
@@ -4708,7 +4707,9 @@ if have_tools
 
   if have_ivshmem
     subdir('contrib/ivshmem-client')
-    subdir('contrib/ivshmem-server')
+    if have_posix_shm
+      subdir('contrib/ivshmem-server')
+    endif
   endif
 
   if have_qemu_vnc

@@ -1,16 +1,17 @@
 /*
- * The page's display core: what every transport of the page shares.
- *  - the guest framebuffer, converted into a private XRGB8888 staging
- *    buffer, with adaptive refresh polling,
- *  - linux-keycode input, pushed into a single-producer/single-consumer
- *    ring and drained under the BQL, by a bottom half on the main loop or
- *    by a virtual-clock timer that spaces edges in guest time (on the vCPU
- *    thread with vcpu-timers=on),
- *  - a quit request, through the thread-safe qemu_system_shutdown_request(),
- *  - the accessory plugged into the phone, swapped by a bottom half.
+ * The core of -display page: what a transport of the page protocol needs
+ * from QEMU, whatever carries the bytes.
+ *  - the console, copied into an XRGB8888 staging buffer and polled at an
+ *    adaptive rate,
+ *  - key edges, queued in a ring and handed to the guest under the BQL, by
+ *    a bottom half or by a virtual-clock timer that spaces them in guest
+ *    time,
+ *  - a quit request,
+ *  - the accessory plugged into the board's connector, set by a bottom half.
  *
- * The transport here is ui/page-ipc.c (-display page, a byte stream); the
- * browser build of qemu-pmb887x has a second one, its wasm exports.
+ * ui/page-ipc.c is the transport over a chardev, a byte stream.  It calls
+ * from the main loop; the ring and the atomics are for a transport that
+ * calls from a thread of its own.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -25,15 +26,12 @@
 #include "hw/misc/phone/accessory-connector.h"
 #include "qapi/error.h"
 #include "qom/object.h"
+#include "system/runstate-action.h"
 #include "system/runstate.h"
 #include "ui/console.h"
 #include "ui/input.h"
 #include "ui/surface.h"
 #include "page.h"
-
-/* ------------------------------------------------------------------ */
-/* Framebuffer                                                         */
-/* ------------------------------------------------------------------ */
 
 PageFb page_fb;
 
@@ -48,7 +46,6 @@ static void page_fb_resize(int width, int height)
     qatomic_set(&page_fb.dirty, 1);
 }
 
-/* Copy the given region of the console surface into the staging buffer. */
 static void page_fb_blit(DisplaySurface *surface, int x, int y, int w, int h)
 {
     pixman_image_t *dst;
@@ -109,38 +106,37 @@ void page_refresh(DisplayChangeListener *dcl)
     }
 }
 
-/* ------------------------------------------------------------------ */
-/* Key input: SPSC ring filled by the transport, drained by BH         */
-/* ------------------------------------------------------------------ */
-
 PageKeys page_keys;
 
 static QEMUBH *key_bh;
 static QEMUTimer *key_timer;
 
 /*
- * Why the ring + bottom half: a transport may push keys from a thread of
- * its own (the browser build's, from the browser's main thread, which must
- * never block), but qemu_input_event_send_* must run under the BQL. The
- * lock-free SPSC ring hands the events over; the BH, or the timer below,
- * drains them in QEMU's context. Both hold the BQL, so the ring has one
- * consumer at a time whichever thread the timer fires on (the vCPU's, with
+ * A transport may push keys from a thread of its own, one that must not
+ * wait for the BQL, and qemu_input_event_send_key_linux() needs the BQL.
+ * So the pusher fills a lock-free ring, and the bottom half, or the timer
+ * below, empties it.  Both hold the BQL, so the ring has one consumer at a
+ * time whichever thread the timer fires on (the vCPU's with
  * vcpu-timers=on).
  */
 
 /*
  * An edge with a spacing waits on a QEMU_CLOCK_VIRTUAL timer until that
- * much guest time has passed since the edge before it.  The page types a
- * letter as taps a few tens of ms apart, and how fast the phone runs
- * against the page's clock varies with the host: timing them on the page
- * and handing them over as they come would let a late hand-over shorten a
- * hold or a gap the firmware then misses.  An edge that arrives late still
- * goes out at once; the ones after it keep their spacing from it.
+ * much guest time has passed since the edge before it.  A UI types a
+ * letter as taps a few tens of ms apart, and how fast the guest runs
+ * against the UI's clock varies with the host.  If the UI timed the edges
+ * and they were handed over as they came, a late one would shorten a hold
+ * or a gap, and the firmware would miss it.  An edge that arrives late
+ * still goes out at once; the ones after it keep their spacing from it.
  */
 static void page_key_pump(void *opaque)
 {
     bool handed = false;
 
+    /* the input layer drops keys for a stopped guest, so they wait here */
+    if (!runstate_is_running() && !runstate_check(RUN_STATE_SUSPENDED)) {
+        return;
+    }
     while (qatomic_load_acquire(&page_keys.tail) != page_keys.head) {
         unsigned int i = page_keys.head & (PAGE_KEY_RING_SIZE - 1);
         int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
@@ -164,20 +160,39 @@ static void page_key_pump(void *opaque)
 
 static void page_key_bh(void *opaque)
 {
-    /* an edge waiting on the timer keeps the ones behind it */
+    /* an edge waiting on the timer holds back the ones behind it */
     if (!timer_pending(key_timer)) {
         page_key_pump(NULL);
     }
+}
+
+static void page_vm_state_change(void *opaque, bool running, RunState state)
+{
+    int64_t now;
+
+    if (!running) {
+        return;
+    }
+    /*
+     * A loadvm can take guest time back past the last edge.  Spaced from
+     * there, the next edge, and a timer armed for it, would wait as long
+     * as the clock went back, so the spacing starts again from now.
+     */
+    now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    if (page_keys.last_at > now) {
+        qatomic_set(&page_keys.last_at, now);
+        timer_del(key_timer);
+    }
+    qemu_bh_schedule(key_bh);
 }
 
 void page_key_push(uint32_t lnx, bool down, int64_t after, uint32_t seq)
 {
     unsigned int tail, head;
     /*
-     * A transport can deliver a key before page_core_init() creates the
-     * bottom half: a host sends keys as soon as it can, and a pointer
-     * resting on its keypad during the boot sends one.  A guest key press
-     * cannot be delivered before there is a guest, so drop it.
+     * A transport on a thread of its own can push a key before
+     * page_core_init() has made the bottom half.  There is no guest to
+     * take it yet, so it is dropped.
      */
     if (!page_machine_ready()) {
         return;
@@ -187,38 +202,29 @@ void page_key_push(uint32_t lnx, bool down, int64_t after, uint32_t seq)
     head = qatomic_read(&page_keys.head);
 
     if (tail - head >= PAGE_KEY_RING_SIZE) {
-        return; /* full: drop */
+        return;
     }
     page_keys.ring[tail & (PAGE_KEY_RING_SIZE - 1)].lnx = lnx;
     page_keys.ring[tail & (PAGE_KEY_RING_SIZE - 1)].down = down;
     page_keys.ring[tail & (PAGE_KEY_RING_SIZE - 1)].seq = seq;
     page_keys.ring[tail & (PAGE_KEY_RING_SIZE - 1)].after = after;
-    /* release: publish the slot stores before the tail, so the consumer
-     * can never observe the new tail with stale slot contents */
+    /* release: the consumer must see the slot before it sees the new tail */
     qatomic_store_release(&page_keys.tail, tail + 1);
 
     qemu_bh_schedule(key_bh);
 }
 
-/* ------------------------------------------------------------------ */
-/* Quit: thread-safe shutdown request                                  */
-/* ------------------------------------------------------------------ */
-
 void page_quit(void)
 {
+    /* the host ends the run as QMP's quit does, -no-shutdown or not */
+    shutdown_action = SHUTDOWN_ACTION_POWEROFF;
     qemu_system_shutdown_request(SHUTDOWN_CAUSE_HOST_QMP_QUIT);
 }
 
-/* ------------------------------------------------------------------ */
-/* Accessory: what is plugged into the phone's system connector        */
-/* ------------------------------------------------------------------ */
-
 /*
- * A profile name of the board's accessory-connector ("headset-stereo", or
- * the unplugged one, "none"). The name is copied on the caller's thread, so
- * the caller may reuse its buffer at once; the QOM property is set by a
- * bottom half on the main loop, under the BQL. Replacing one accessory
- * with another goes through the connector's own unplugged gap.
+ * @opaque is the profile name, copied by page_accessory_plug().  The
+ * connector itself unplugs the old accessory for a moment before it plugs
+ * another, so setting the property is all it takes.
  */
 static void page_accessory_bh(void *opaque)
 {
@@ -238,7 +244,7 @@ static void page_accessory_bh(void *opaque)
 
 void page_accessory_plug(const char *name)
 {
-    /* the machine exists once the display does (see page_key_push) */
+    /* nothing to plug into before the machine exists */
     if (!page_machine_ready()) {
         return;
     }
@@ -252,6 +258,7 @@ void page_core_init(void)
 {
     key_bh = qemu_bh_new(page_key_bh, NULL);
     key_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, page_key_pump, NULL);
+    qemu_add_vm_change_state_handler(page_vm_state_change, NULL);
     /* release: pairs with the acquire in page_machine_ready() */
     qatomic_store_release(&page_keys.ready, 1);
 }

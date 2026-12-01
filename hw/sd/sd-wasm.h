@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* PMB887X-WEB WASM PORT: the card's block I/O from the vCPU thread (sd-wasm.c) */
+/* The card's block I/O from the vCPU thread on emscripten (sd-wasm.c) */
 #ifndef HW_SD_SD_WASM_H
 #define HW_SD_SD_WASM_H
 

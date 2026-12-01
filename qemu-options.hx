@@ -910,6 +910,9 @@ DEF("audiodev", HAS_ARG, QEMU_OPTION_audiodev,
 #ifdef CONFIG_DBUS_DISPLAY
     "-audiodev dbus,id=id[,prop=value[,...]]\n"
 #endif
+#ifdef CONFIG_AUDIO_WASM
+    "-audiodev wasm,id=id[,prop=value[,...]]\n"
+#endif
     "-audiodev wav,id=id[,prop=value[,...]]\n"
     "                path= path of wav file to record\n",
     QEMU_ARCH_ALL)
@@ -1117,6 +1120,12 @@ SRST
     Creates a backend that sends audio through SPICE. This backend
     requires ``-spice`` and automatically selected in that case, so
     usually you can ignore this option. This backend has no backend
+    specific properties.
+
+``-audiodev wasm,id=id[,prop=value[,...]]``
+    Creates a backend that writes the mixed output to a ring in shared
+    memory, which a web page plays. This backend is available only in
+    emscripten builds, where it is the default, and has no backend
     specific properties.
 
 ``-audiodev wav,id=id[,prop=value[,...]]``
@@ -2278,6 +2287,9 @@ DEF("display", HAS_ARG, QEMU_OPTION_display,
     "-display dbus[,addr=<dbusaddr>]\n"
     "             [,gl=on|core|es|off][,rendernode=<file>]\n"
 #endif
+#if defined(CONFIG_PAGE_DISPLAY)
+    "-display page,chardev=<id>[,token-secret=<id>]\n"
+#endif
     "-display none\n"
     "                select display backend type\n"
     "                The default display is equivalent to\n                "
@@ -2407,6 +2419,16 @@ SRST
 
     ``vnc=<display>``
         Start a VNC server on display <display>
+
+    ``page,chardev=<id>[,token-secret=<id>]``
+        Drive the display and the keys over the character device
+        ``id``, for a user interface that runs in another process:
+        framed messages carry the changed parts of the screen, key
+        edges timed in guest time, and status. Closing the stream
+        makes QEMU exit. With ``token-secret``, the first message
+        ends with the bytes of that secret object, so that a host
+        listening on a loopback TCP port knows the QEMU it started.
+        The protocol is described in :doc:`/interop/page-protocol`.
 
     ``none``
         Do not display video output. The guest will still see an
@@ -4128,6 +4150,9 @@ DEF("chardev", HAS_ARG, QEMU_OPTION_chardev,
 #if defined(CONFIG_DBUS_DISPLAY)
     "-chardev dbus,id=id,name=name[,mux=on|off][,logfile=PATH][,logappend=on|off]\n"
 #endif
+#if defined(CONFIG_PAGE_DISPLAY)
+    "-chardev page-serial,id=id\n"
+#endif
     , QEMU_ARCH_ALL
 )
 
@@ -4138,8 +4163,8 @@ The general form of a character device option is:
     Backend is one of: ``null``, ``socket``, ``udp``, ``msmouse``, ``hub``,
     ``vc``, ``ringbuf``, ``file``, ``pipe``, ``console``, ``serial``,
     ``pty``, ``stdio``, ``braille``, ``parallel``,
-    ``spicevmc``, ``spiceport``, ``dbus``. The specific backend will
-    determine the applicable options.
+    ``spicevmc``, ``spiceport``, ``dbus``, ``page-serial``. The specific
+    backend will determine the applicable options.
 
     Use ``-chardev help`` to print all available chardev backend types.
 
@@ -4467,6 +4492,14 @@ The available backends are:
 
     Export the character device on the D-Bus display interface, so that
     a D-Bus client can connect to it.
+
+``-chardev page-serial,id=id``
+    ``page-serial`` is only available when ``-display page`` is built
+    in.
+
+    Send what the guest writes to the ``-display page`` stream, as its
+    serial channel. Input is ignored. Output written before the stream
+    opens is kept, up to 1 MiB.
 ERST
 
 DEFHEADING()

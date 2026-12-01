@@ -192,10 +192,12 @@ static void cfi_flash_writeback_expire(void *opaque) {
 
 #ifdef __EMSCRIPTEN__
 /*
- * WASM PORT: the writeback starts block-layer coroutines, and a coroutine
- * switch on wasm unwinds every frame below it with Asyncify.  Timer
- * dispatch is not instrumented (the vCPU thread runs it for every virtual
- * timer), bottom halves are, so the timer only schedules the writeback.
+ * The writeback starts block-layer coroutines, and a coroutine switch on
+ * emscripten unwinds every frame below it with Asyncify.  A build can
+ * limit Asyncify to a list of functions (-sASYNCIFY_ONLY), and such a list
+ * has bottom halves on it but may leave out timer dispatch, which the
+ * vCPU thread runs for every virtual timer with vcpu-timers=on.  So the
+ * timer only schedules the writeback.
  */
 static void cfi_flash_writeback_timer(void *opaque) {
     aio_bh_schedule_oneshot(qemu_get_aio_context(), cfi_flash_writeback_expire, opaque);

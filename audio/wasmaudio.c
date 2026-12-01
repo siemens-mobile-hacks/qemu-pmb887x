@@ -3,11 +3,10 @@
  *
  * SPDX-License-Identifier: MIT
  *
- * The mixeng output lands in a single-producer/single-consumer ring that
- * lives in the wasm heap.  The page sees the same bytes (the heap is a
- * SharedArrayBuffer under -pthread), so an AudioWorklet on the audio render
- * thread drains the ring directly - no message passing per buffer, and
- * nothing to copy on the main thread.
+ * The mixeng output goes into a single-producer/single-consumer ring in
+ * the wasm heap.  The heap is a SharedArrayBuffer under -pthread, so the
+ * web page's AudioWorklet reads the ring on the audio render thread: no
+ * message per buffer, and nothing copied on the browser's main thread.
  *
  * The ring is static: its address never changes, so the page can map it once
  * before qemu has opened a voice.  Writes are paced on the host clock: a guest
@@ -17,8 +16,9 @@
  * samples.
  *
  * Devices write nothing while the guest is quiet, so the page cannot tell a
- * stream that ended from one that renders slowly by the write cursor alone:
- * @streaming drops once the last frame of a stream is in the ring.
+ * stream that ended from one that renders slowly by the write cursor alone.
+ * @streaming tells it: it drops when the mixeng turns the voice off, and no
+ * frames follow until the voice is turned on again.
  */
 
 #include "qemu/osdep.h"
@@ -42,17 +42,19 @@ struct AudioWasm {
 
 #define WASM_AUDIO_MAGIC        0x57534e44  /* "WSND" */
 #define WASM_AUDIO_MAX_CHANNELS 2
-/* Power of two, 5.4 s @ 48 kHz: room for the cushion audio-worklet.js banks
- * while the guest renders slower than real time. */
+/*
+ * Power of two, 5.5 s at 48 kHz: room for the cushion the player banks
+ * while the guest renders slower than real time.
+ */
 #define WASM_AUDIO_RING_FRAMES  262144
 
 /*
  * Header fields are int32 so the page can view them as one Int32Array and use
- * Atomics on the two cursors.  @read, @underruns and the playback stats (read
- * by tools, never by qemu) are written only by the consumer, @write and
- * @streaming only by the producer, @active only by the page.  Both cursors
- * are free-running frame counters; they wrap together, so the difference
- * stays correct as two's complement.
+ * Atomics on the two cursors.  The consumer writes @read, @underruns and the
+ * playback stats, which qemu never reads.  The producer writes @write and
+ * @streaming, and zeroes both cursors when it opens a voice.  The page
+ * writes @active.  Both cursors are free-running frame counters, so their
+ * difference is the fill level even after they wrap.
  */
 typedef struct WasmAudioRing {
     int32_t magic;
@@ -93,6 +95,7 @@ typedef struct WasmVoiceOut {
     HWVoiceOut hw;
     RateCtl rate;
     bool listening;
+    bool unpaced;       /* wasm_enable_out() writes the end of a stream */
     int64_t pace_start;
     uint64_t pace_frames;
 } WasmVoiceOut;
@@ -103,7 +106,7 @@ static void wasm_pace_start(WasmVoiceOut *w)
     w->pace_frames = 0;
 }
 
-/* Frames the host clock has made room for since the last write. */
+/* Frames that may be written now to keep pace with the host clock. */
 static size_t wasm_pace_room(WasmVoiceOut *w, uint32_t freq)
 {
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
@@ -129,23 +132,31 @@ static size_t wasm_write(HWVoiceOut *hw, void *buf, size_t len)
     size_t frames, room, n;
 
     if (listening != w->listening) {
-        /* The rate control only counts what the silent path consumed, so its
+        /*
+         * The rate control only counts what the silent path consumed, so its
          * debt grows for as long as the ring was carrying the audio instead.
-         * Restart it on the edge: otherwise the first muted buffer is asked
+         * Restart it on the edge: otherwise the first silent buffer is asked
          * to make up every second spent playing, swallows whatever it is
-         * offered, and only then resets itself. */
+         * offered, and only then resets itself.
+         */
         w->listening = listening;
         audio_rate_start(&w->rate);
         wasm_pace_start(w);
     }
 
     if (!listening) {
-        /* Nobody is listening: consume at the nominal rate so the guest's
-         * audio pipeline keeps draining instead of wedging. */
-        return audio_rate_get_bytes(&w->rate, &hw->info, len);
+        /*
+         * Nobody is listening: consume at the nominal rate so the guest's
+         * audio pipeline keeps draining instead of wedging.
+         */
+        return w->unpaced ? len
+                          : audio_rate_get_bytes(&w->rate, &hw->info, len);
     }
 
-    frames = MIN(len / bpf, wasm_pace_room(w, hw->info.freq));
+    frames = len / bpf;
+    if (!w->unpaced) {
+        frames = MIN(frames, wasm_pace_room(w, hw->info.freq));
+    }
     rd = qatomic_load_acquire(&ring->read);
     wr = ring->write;
     used = wr - rd;
@@ -156,7 +167,8 @@ static size_t wasm_write(HWVoiceOut *hw, void *buf, size_t len)
 
     n = 0;
     while (n < frames) {
-        size_t pos = (size_t) ((uint32_t) (wr + n) & (WASM_AUDIO_RING_FRAMES - 1));
+        size_t pos =
+            (size_t) ((uint32_t) (wr + n) & (WASM_AUDIO_RING_FRAMES - 1));
         size_t run = MIN(frames - n, WASM_AUDIO_RING_FRAMES - pos);
 
         memcpy(&ring->data[pos * ring->channels],
@@ -208,8 +220,9 @@ static void wasm_fini_out(HWVoiceOut *hw)
 }
 
 /*
- * The mixeng disables the voice only after the last device stopped and its
- * mixed frames were written, so a disable is the end of every stream.
+ * The mixeng turns the voice off once its last device has stopped and the
+ * mix has gone to the backend, and while the VM is stopped.  Either way no
+ * frames follow until it is turned on again, which is what @streaming says.
  */
 static void wasm_enable_out(HWVoiceOut *hw, bool enable)
 {
@@ -218,6 +231,18 @@ static void wasm_enable_out(HWVoiceOut *hw, bool enable)
     if (enable) {
         audio_rate_start(&w->rate);
         wasm_pace_start(w);
+    } else if (!hw->enabled) {
+        /*
+         * The end of a stream.  The mixeng does not run the buffer again,
+         * and the pacing may have left the stream's last frames in it:
+         * they go into the ring now, or they would open the next stream.
+         * A VM stop comes here with hw->enabled set and keeps them for the
+         * resume.
+         */
+        w->unpaced = true;
+        audio_generic_run_buffer_out(hw);
+        w->unpaced = false;
+        hw->pending_emul = 0;
     }
     qatomic_store_release(&wasm_audio_ring.streaming, enable);
 }

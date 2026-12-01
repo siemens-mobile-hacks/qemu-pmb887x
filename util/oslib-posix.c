@@ -983,10 +983,10 @@ void qemu_close_all_open_fd(const int *skip, unsigned int nskip)
 }
 
 #ifndef CONFIG_POSIX_SHM
-/* PMB887X-WEB ANDROID: a host without shm_open() (Android's bionic) */
 int qemu_shm_alloc(size_t size, Error **errp)
 {
-    error_setg_errno(errp, ENOSYS, "no POSIX shared memory on this host");
+    error_setg_errno(errp, ENOSYS,
+                     "POSIX shared memory is not available on this host");
     return -1;
 }
 #else

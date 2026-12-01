@@ -1520,8 +1520,8 @@
 # @wasm: Render to a browser-controlled framebuffer via the wasm UI
 #     backend (emscripten builds only).
 #
-# @page: Drive the display, keys and the page's other controls over a
-#     chardev, for a UI in another process.  (Since 11.1)
+# @page: Drive the display and the keys over a chardev, for a UI in
+#     another process.  (Since 11.2)
 #
 # Since: 2.12
 ##
@@ -1551,9 +1551,9 @@
 #
 # @token-secret: ID of a secret object whose bytes HELLO carries, so
 #     that a host listening where other processes can connect (a
-#     loopback TCP port) knows its own qemu
+#     loopback TCP port) knows the QEMU it started
 #
-# Since: 11.1
+# Since: 11.2
 ##
 # PMB887X-WEB FEATURE (page display)
 { 'struct'  : 'DisplayPage',

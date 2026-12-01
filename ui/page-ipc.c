@@ -1,19 +1,13 @@
 /*
- * -display page: the page's display core (ui/page.c) over a byte stream,
- * for a page that drives a native qemu from another process.
+ * -display page: the display and the keys of a machine over a chardev, for
+ * a user interface in another process.
  *
  *   qemu-system-arm ... -display page,chardev=pg \
  *       -chardev socket,id=pg,path=<sock>
  *
- * pmb887x-emu-web's doc/page-protocol.md specifies the stream: framed
- * messages (u32 length of type + payload, u8 type, payload; little-endian;
- * at most 1 MiB), HELLO first with the caps, FB rectangles paced by
- * credits, a 64-byte STATUS record, CHAN bytes of the serial and the relay.
- * With token-secret=, HELLO ends with the secret's bytes: a host that
- * listens where other processes can connect (a loopback TCP port, where
- * Windows has no Unix socket for it) takes only the qemu it started.
- * Everything here runs on the main loop under the BQL; keys go through the
- * core's ring and guest-time timer.
+ * docs/interop/page-protocol.rst specifies the stream.  The state below has
+ * no lock of its own: everything here runs under the BQL.  Keys go through
+ * ui/page.c's ring and guest-time timer.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -114,7 +108,7 @@ typedef struct PageIpc {
     uint32_t cmd_seq_done;
 
     QEMUBH *relay_bh;
-    bool relay_waits;       /* relay_bh stopped for a backlog: flush resumes it */
+    bool relay_waits;       /* relay_bh stopped for a backlog */
 
     AudioBackend *rec_be;
     CaptureVoiceOut *rec_cap;
@@ -123,10 +117,6 @@ typedef struct PageIpc {
 } PageIpc;
 
 static PageIpc ipc;
-
-/* ------------------------------------------------------------------ */
-/* Output                                                              */
-/* ------------------------------------------------------------------ */
 
 static void ipc_flush(void);
 static bool ipc_room(void);
@@ -139,7 +129,7 @@ static gboolean ipc_out_ready(void *do_not_use, GIOCondition cond,
     return G_SOURCE_REMOVE;
 }
 
-/* writes what the stream takes now, and waits for it to take the rest */
+/* writes what the stream takes now; a watch calls back for the rest */
 static void ipc_flush(void)
 {
     while (ipc.out_off < ipc.out->len) {
@@ -241,12 +231,10 @@ static void ipc_hello(void)
         g_byte_array_free(ipc.early, true);
         ipc.early = NULL;
     }
+    /* what the guest drew before the stream opened has not gone out yet */
+    qemu_bh_schedule(ipc.fb_bh);
     ipc_flush();
 }
-
-/* ------------------------------------------------------------------ */
-/* FB                                                                  */
-/* ------------------------------------------------------------------ */
 
 static void ipc_fb_dirty(int x, int y, int w, int h)
 {
@@ -278,6 +266,11 @@ static void ipc_fb_bh(void *opaque)
 
     if (ipc.state != IPC_UP || !ipc.credits || !page_fb.data ||
         ipc.dx0 >= ipc.dx1) {
+        return;
+    }
+    if (page_fb.width > UINT16_MAX || page_fb.height > UINT16_MAX) {
+        /* FB's sizes are u16: a console this large is not sent */
+        ipc.dx1 = ipc.dx0;
         return;
     }
     x = MAX(ipc.dx0, 0);
@@ -340,7 +333,7 @@ static void ipc_gfx_switch(DisplayChangeListener *dcl,
     }
 }
 
-/* paused, the screen keeps the slow poll PAUSE set */
+/* paused: the refresh timer runs at the idle rate and polls nothing */
 static void ipc_refresh(DisplayChangeListener *dcl)
 {
     if (!ipc.paused) {
@@ -354,10 +347,6 @@ static const DisplayChangeListenerOps ipc_dcl_ops = {
     .dpy_gfx_update       = ipc_gfx_update,
     .dpy_gfx_switch       = ipc_gfx_switch,
 };
-
-/* ------------------------------------------------------------------ */
-/* STATUS                                                              */
-/* ------------------------------------------------------------------ */
 
 /*
  * Every KEY up to this seq has been handed to the phone or dropped: the
@@ -399,7 +388,7 @@ static void ipc_status_fill(uint8_t *r)
             f->clock_banked();
 }
 
-/* when a field changed since the last one sent */
+/* sends a STATUS only when a field changed since the last one */
 static void ipc_status_send(void)
 {
     uint8_t r[PAGE_STATUS_SIZE];
@@ -436,11 +425,10 @@ static void ipc_cmd_done(uint32_t seq)
     qemu_bh_schedule(ipc.status_bh);
 }
 
-/* ------------------------------------------------------------------ */
-/* The relay link: bytes the cell wrote, out as CHAN 1                 */
-/* ------------------------------------------------------------------ */
-
-/* what does not fit behind a backlog waits in the ring until it drains */
+/*
+ * The relay link: bytes the cell wrote go out as CHAN 1.  What does not
+ * fit behind a backlog waits in the ring until it drains.
+ */
 static void ipc_relay_bh(void *opaque)
 {
     uint8_t buf[4096];
@@ -453,10 +441,6 @@ static void ipc_relay_bh(void *opaque)
     ipc.relay_waits = ipc.state == IPC_UP && !ipc_room();
     ipc_flush();
 }
-
-/* ------------------------------------------------------------------ */
-/* REC: the mixed output as REC_AUDIO, for the page's recordings       */
-/* ------------------------------------------------------------------ */
 
 static void ipc_rec_send(const void *buf, int size, uint16_t flags)
 {
@@ -476,9 +460,10 @@ static void ipc_rec_send(const void *buf, int size, uint16_t flags)
 }
 
 /*
- * The output voice stopped once its queue played out: a page that plays
- * the stream plays a short sound out whole instead of waiting for a
- * cushion.
+ * DISABLE comes when the output voice stops, once its queue has played
+ * out.  A host that plays the stream cannot tell that from frames that
+ * are late, so END tells it to play what it has instead of waiting for
+ * more.
  */
 static void ipc_rec_notify(void *opaque, audcnotification_e cmd)
 {
@@ -528,10 +513,12 @@ static void ipc_rec(bool on)
 }
 
 /*
- * PAUSE: the host's window is away (an Android app off screen). The guest
- * stops and guest time with it, as QMP's stop: keys, sound and the cell
- * stand still with it. So does this side: one STATUS with the stopped
- * clock, then none until PAUSE off, and the screen polled seldom.
+ * PAUSE is for a host whose window is away (an Android app off screen).
+ * The guest stops, and guest time with it, as on QMP's stop.  This side
+ * goes quiet too, or its timers would keep waking a paused qemu: a last
+ * STATUS with the stopped clock, then the STATUS timer off and this
+ * listener's refresh at the idle rate.  PAUSE off starts only a guest
+ * that PAUSE stopped.
  */
 static void ipc_pause(bool on)
 {
@@ -556,10 +543,6 @@ static void ipc_pause(bool on)
         ipc_status_tick(NULL);
     }
 }
-
-/* ------------------------------------------------------------------ */
-/* Input                                                               */
-/* ------------------------------------------------------------------ */
 
 static void ipc_mic(const uint8_t *p, size_t len)
 {
@@ -727,7 +710,7 @@ static void ipc_event(void *opaque, QEMUChrEvent event)
         /* a host that went away must not leave an orphaned emulator */
         if (ipc.state != IPC_CLOSED) {
             ipc.state = IPC_CLOSED;
-            qemu_system_shutdown_request(SHUTDOWN_CAUSE_HOST_QMP_QUIT);
+            page_quit();
         }
         break;
     default:
@@ -735,10 +718,7 @@ static void ipc_event(void *opaque, QEMUChrEvent event)
     }
 }
 
-/* ------------------------------------------------------------------ */
-/* -chardev page-serial: guest output as CHAN 0                        */
-/* ------------------------------------------------------------------ */
-
+/* -chardev page-serial: what the guest writes goes out as CHAN 0 */
 static int page_serial_write(Chardev *chr, const uint8_t *buf, int len)
 {
     if (ipc.state == IPC_BEFORE) {
@@ -768,10 +748,6 @@ static const TypeInfo page_serial_type = {
     .parent = TYPE_CHARDEV,
     .class_init = page_serial_class_init,
 };
-
-/* ------------------------------------------------------------------ */
-/* -display page                                                       */
-/* ------------------------------------------------------------------ */
 
 static void page_ipc_display_init(DisplayState *ds, DisplayOptions *opts)
 {
@@ -813,8 +789,10 @@ static void page_ipc_display_init(DisplayState *ds, DisplayOptions *opts)
               qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + PAGE_STATUS_PERIOD_MS);
 
     /*
-     * listen on the first (graphic) console: the phone LCD.  None with
-     * -machine none, which a host runs to read HELLO's caps.
+     * Console 0 is the machine's first graphic console when it has one:
+     * graphic consoles are numbered before text ones.  A run without any
+     * console, such as -machine none -monitor none to read HELLO's caps, gets
+     * no listener.
      */
     con = qemu_console_lookup_by_index(0);
     if (!con) {

@@ -469,6 +469,9 @@
 #
 # @jack: JACK audio backend (since 5.1)
 #
+# @wasm: a ring in shared memory that a web page plays, in
+#     emscripten builds (since 11.2)
+#
 # Since: 4.0
 ##
 { 'enum': 'AudiodevDriver',

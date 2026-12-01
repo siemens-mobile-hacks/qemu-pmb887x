@@ -1,7 +1,6 @@
 /*
- * The page's display core (ui/page.c), shared by its transports: a byte
- * stream (ui/page-ipc.c, -display page) and, in the browser build of
- * qemu-pmb887x (pmb887x-emu-web), the wasm exports.
+ * The core of -display page (ui/page.c), as its transports see it.
+ * ui/page-ipc.c is the transport over a chardev.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -12,16 +11,15 @@
 #include "ui/console.h"
 
 /*
- * The console, converted into a private XRGB8888 staging buffer.  Why a
- * copy instead of the console surface: a transport reads a fixed linear
- * layout at a stable address, while the pixman surface's format, layout and
- * stride are an implementation detail and can change per guest mode switch.
+ * The console, copied into a staging buffer that is always XRGB8888 with
+ * no row padding.  A transport reads it without knowing the surface's
+ * pixman format and stride, which change with the guest's video mode.
  */
 typedef struct PageFb {
     int32_t width;
     int32_t height;
     int32_t stride;         /* bytes per row of the staging buffer */
-    int32_t dirty;          /* 1 => staging buffer changed since last take */
+    int32_t dirty;          /* set on every change, for a reader that polls */
     uint64_t updates;       /* total blits (refresh-rate control) */
     uint8_t *data;          /* XRGB8888, width*height*4 */
 } PageFb;
@@ -36,12 +34,11 @@ void page_gfx_switch(DisplayChangeListener *dcl,
 #define PAGE_REFRESH_INTERVAL_MAX  500   /* idle polling        */
 
 /*
- * Why polling (and why adaptive): the pmb887x LCD model has no dirty
- * interrupt — it only repaints while GraphicHwOps.gfx_update is called,
- * so the display goes stale unless we poll. Polling at max rate would
- * burn the main loop; the adaptive interval
- * backs off to 500 ms when nothing changed and spins up to ~60 fps as
- * soon as the guest animates (boot splash, menus).
+ * One poll of the console.  A display model that redraws only when polled
+ * (GraphicHwOps.gfx_update), as the pmb887x LCD does, goes stale without
+ * it.  The interval halves down to 16 ms while the picture changes and
+ * doubles up to 500 ms while it does not, so an idle screen costs two
+ * polls a second.
  *
  * Returns the interval to poll at next, after one at @interval.
  */
@@ -57,7 +54,7 @@ static inline int page_refresh_poll(DisplayChangeListener *dcl, int interval)
     return MIN(interval * 2, PAGE_REFRESH_INTERVAL_MAX);
 }
 
-/* dpy_refresh: the console's own timer, on the main loop */
+/* dpy_refresh: the display's refresh timer calls it, on the main loop */
 void page_refresh(DisplayChangeListener *dcl);
 
 /* Key input: an SPSC ring filled by the transport, drained under the BQL */
@@ -75,12 +72,7 @@ typedef struct PageKeys {
     /* guest time the last edge was handed to the guest, and its seq */
     int64_t last_at;
     uint32_t seq_handed;
-    /*
-     * Release-published once the machine exists (page_core_init).  A flag of
-     * its own rather than an atomic read of a QEMUBH pointer: QEMUBH is
-     * opaque, and qatomic's typeof_strip_qual() needs a complete type to
-     * form (expr)+0.
-     */
+    /* set once page_core_init() has run: the machine exists */
     int ready;
     /* scheduled when the pump has emptied the queue, if a transport set it */
     QEMUBH *drained_bh;
@@ -120,10 +112,10 @@ void page_quit(void);
  */
 void page_accessory_plug(const char *name);
 
-/* Once at display init, before the console is looked up. */
+/* Once, at display init. */
 void page_core_init(void);
 
-/* What a qemu can do for the page (the protocol's HELLO caps) */
+/* The protocol's HELLO caps: what this QEMU can do for the UI */
 #define PAGE_CAP_KEYS_TIMED     0x0001
 #define PAGE_CAP_ACCESSORY      0x0002
 #define PAGE_CAP_CARD           0x0004
@@ -142,23 +134,22 @@ void page_core_init(void);
 #define PAGE_CARD_UNMOUNT   3
 
 /*
- * Features a tree has beyond the core, for a transport that cannot link
- * against them: a tree that has them registers this table at startup (the
- * browser build's fork does, for its card assist, mic, GSM relay and cell
- * state).  Without one, page_features stays NULL and the caps say so.  Each
- * hook is called on the main loop under the BQL; a NULL hook is a feature
- * the tree lacks.
+ * Features beyond the core that the protocol has messages for: a memory
+ * card, a mic, a GSM relay, the cell's state.  A tree that has them
+ * registers this table at startup; without one page_features stays NULL
+ * and the caps say so.  Each hook is called on the main loop under the
+ * BQL; a NULL hook is a feature the tree lacks.
  */
 typedef struct PageFeatures {
     /* the PAGE_CAP_* bits this table serves */
     uint32_t (*caps)(void);
     /* PAGE_CARD_*; @path for an insert */
     void (*card)(unsigned int op, const char *path);
-    /* state, writes, done, unmount state (the card assist's) */
+    /* STATUS's four card fields: state, writes, done, unmount state */
     void (*card_status)(int32_t out[4]);
     /* 8 kHz samples for the mic ADC; 0 samples flush */
     size_t (*mic_put)(const int16_t *samples, size_t count);
-    /* gsm-bts ms-state, -1 without a cell */
+    /* the cell's state for STATUS, -1 without a cell */
     int32_t (*gsm_state)(void);
     bool (*clock_banked)(void);
     uint64_t (*halts)(void);
