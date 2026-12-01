@@ -910,6 +910,9 @@ DEF("audiodev", HAS_ARG, QEMU_OPTION_audiodev,
 #ifdef CONFIG_DBUS_DISPLAY
     "-audiodev dbus,id=id[,prop=value[,...]]\n"
 #endif
+#ifdef CONFIG_AUDIO_WASM
+    "-audiodev wasm,id=id[,prop=value[,...]]\n"
+#endif
     "-audiodev wav,id=id[,prop=value[,...]]\n"
     "                path= path of wav file to record\n",
     QEMU_ARCH_ALL)
@@ -1117,6 +1120,12 @@ SRST
     Creates a backend that sends audio through SPICE. This backend
     requires ``-spice`` and automatically selected in that case, so
     usually you can ignore this option. This backend has no backend
+    specific properties.
+
+``-audiodev wasm,id=id[,prop=value[,...]]``
+    Creates a backend that writes the mixed output to a ring in shared
+    memory, which a web page plays. This backend is available only in
+    emscripten builds, where it is the default, and has no backend
     specific properties.
 
 ``-audiodev wav,id=id[,prop=value[,...]]``
