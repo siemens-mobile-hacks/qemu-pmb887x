@@ -9,7 +9,7 @@
  *  - the staging framebuffer, read by JS directly from the wasm heap (a
  *    "dirty" flag guards redraws),
  *  - linux-keycode input into the core's key ring,
- *  - a quit request,
+ *  - a quit request, and a pause that stops and starts the guest,
  *  - the accessory plugged into the phone,
  *  - the memory card, the microphone and the GSM relay link,
  *  - a network port on the GSM cell's hub, with a ring each way,
@@ -29,6 +29,7 @@
 #include "net/hub.h"
 #include "net/net.h"
 #include "system/cpu-timers.h"
+#include "system/runstate.h"
 #include "ui/console.h"
 #include "console-priv.h"
 #include "page.h"
@@ -157,10 +158,86 @@ int64_t wasm_key_last_at(void)
 /* Quit: thread-safe shutdown request                                  */
 /* ------------------------------------------------------------------ */
 
+/* set at quit: a pause request from then on is dropped (wasm_pause_bh) */
+static int pause_quit;
+
 EMSCRIPTEN_KEEPALIVE
 void wasm_quit(void)
 {
+    qatomic_set_mb(&pause_quit, 1);
     page_quit();
+}
+
+/* ------------------------------------------------------------------ */
+/* Pause: stop and start the guest, as QMP's stop and cont do          */
+/* ------------------------------------------------------------------ */
+
+/*
+ * vm_stop() and vm_start() need the BQL and the main loop, and the page
+ * calls from its own thread.  So the page leaves its latest wish here and
+ * a bottom half acts on it: however the calls interleave, the guest ends
+ * up as the last one asked.
+ */
+static int pause_wanted;
+static int pause_held;      /* stopped by wasm_pause(), so it may start it */
+
+static void wasm_pause_bh(void *opaque)
+{
+    static bool busy;
+
+    /*
+     * vm_stop() drains the block layer, and while it waits the main loop
+     * runs its bottom halves: this one again, if the page changed its mind
+     * meanwhile.  A start from in there would leave the guest running with
+     * pause_held set, so the inner call leaves the new wish to this loop,
+     * which reads it again once vm_stop() returns.
+     */
+    if (busy) {
+        return;
+    }
+    busy = true;
+    /*
+     * After a quit, qemu_cleanup() drains the block layer too.  A guest
+     * started from there would run on while its devices are torn down.
+     */
+    while (!qatomic_read(&pause_quit)) {
+        if (qatomic_read(&pause_wanted) && runstate_is_running()) {
+            vm_stop(RUN_STATE_PAUSED);
+            qatomic_set(&pause_held, 1);
+        } else if (!qatomic_read(&pause_wanted) && pause_held) {
+            qatomic_set(&pause_held, 0);
+            if (runstate_check(RUN_STATE_PAUSED)) {
+                vm_start();
+            }
+        } else {
+            break;
+        }
+    }
+    busy = false;
+}
+
+/*
+ * Exported to JS: stop (1) or start (0) the guest; 0 while there is no
+ * machine yet or after wasm_quit(), else 1.  It acts later, on the main
+ * loop: a guest not running then is left alone, and 0 starts only a guest
+ * that this stopped.
+ */
+EMSCRIPTEN_KEEPALIVE
+int32_t wasm_pause(int32_t on)
+{
+    if (!page_machine_ready() || qatomic_read(&pause_quit)) {
+        return 0;
+    }
+    qatomic_set(&pause_wanted, !!on);
+    aio_bh_schedule_oneshot(qemu_get_aio_context(), wasm_pause_bh, NULL);
+    return 1;
+}
+
+/* Exported to JS: 1 while the guest is stopped by wasm_pause(). */
+EMSCRIPTEN_KEEPALIVE
+int32_t wasm_paused(void)
+{
+    return qatomic_read(&pause_held);
 }
 
 /* ------------------------------------------------------------------ */
