@@ -74,9 +74,9 @@ void cpu_clock_owner_shorten_budget(void);
 /*
  * PMB887X-WEB FEATURE (deterministic clock): real time leaves the clock.
  * The owner's position stands in for the host clock, a waiting guest's
- * clock jumps to its next timer (as -icount sleep=off) and budgets end on
- * the exact cycle a timer is due, so a run depends only on its guest
- * cycles - and on the I/O threads' input, as under icount.
+ * clock jumps to its next timer and budgets end on the exact cycle a timer
+ * is due, so a run depends only on its guest cycles - and on the I/O
+ * threads' input.
  */
 void cpu_clock_set_deterministic(void);
 

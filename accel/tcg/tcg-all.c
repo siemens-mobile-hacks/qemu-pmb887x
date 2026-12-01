@@ -382,7 +382,7 @@ static void tcg_accel_class_init(ObjectClass *oc, const void *data)
         "With vcpu-timers: keep real time out of the clock - never wait for "
         "it, jump to the next timer while the guest waits, end each budget "
         "on the exact cycle a timer is due - and charge no I-cache misses, "
-        "for runs that repeat exactly (as -icount sleep=off)");
+        "for runs that repeat exactly");
 
     object_class_property_add_bool(oc, "cross-page-links",
                                    tcg_get_cross_page_links,
