@@ -98,10 +98,10 @@ if host_os == 'emscripten'
   ui_modules += {'wasm' : wasm_ss}
 endif
 
-# PMB887X-WEB FEATURE (page display): -display page, the page over a chardev;
-# page-fork.c (this fork's card, mic, relay, ms-state) where the board is built
 if config_host_data.get('CONFIG_PAGE_DISPLAY')
   system_ss.add(files('page.c', 'page-ipc.c'))
+  # PMB887X-WEB FEATURE: page-fork.c (this fork's card, mic, relay,
+  # ms-state) where the board is built
   system_ss.add(when: 'CONFIG_PMB887X', if_true: files('page-fork.c'))
 endif
 

@@ -2569,7 +2569,8 @@ config_host_data.set('CONFIG_SPICE', spice.found())
 config_host_data.set('CONFIG_X11', x11.found())
 config_host_data.set('CONFIG_DBUS_DISPLAY', dbus_display)
 config_host_data.set('CONFIG_WASM_UI', host_os == 'emscripten')
-# PMB887X-WEB FEATURE (page display): -display page, ui/page-ipc.c
+# PMB887X-WEB FEATURE (page display)
+# a UI in another process; an emscripten build runs inside its UI
 config_host_data.set('CONFIG_PAGE_DISPLAY',
                      have_system and host_os != 'emscripten' and pixman.found())
 config_host_data.set('CONFIG_CFI', get_option('cfi'))

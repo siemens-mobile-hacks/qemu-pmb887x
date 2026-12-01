@@ -501,8 +501,8 @@ int32_t wasm_mic_put(int32_t count)
 /*
  * WASM PORT FAST PATH (removable): the refresh as a timer of the virtual
  * clock, where the vCPU thread runs those (qemu_virtual_timers_on_vcpu).
- * The console's own timer runs on the main loop under the BQL, which the
- * vCPU takes thousands of times a second: on a phone, whose scheduler
+ * The display's refresh timer runs on the main loop under the BQL, which
+ * the vCPU takes thousands of times a second: on a phone, whose scheduler
  * keeps the main loop on a slow core, the vCPU waited out every refresh
  * (3.3 % of its time on a Pixel 8 Pro, and the wake after it).  On its
  * own thread the refresh meets nobody.  It follows guest time, so a
@@ -536,7 +536,7 @@ static const DisplayChangeListenerOps wasm_dcl_ops = {
     .dpy_gfx_switch       = page_gfx_switch,
 };
 
-/* no dpy_refresh: the console then keeps no timer of its own */
+/* no dpy_refresh: the display then runs no refresh timer for it */
 static const DisplayChangeListenerOps wasm_vcpu_dcl_ops = {
     .dpy_name             = "wasm",
     .dpy_gfx_update       = page_gfx_update,
