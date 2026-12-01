@@ -13,7 +13,7 @@
  * The paths that leave a TB part-way through what its prologue charged
  * (the back-edge, the deferred exits, inlining and the PSR continuation)
  * decline a CF_USE_ICOUNT TB.  No run uses icount for speed any more, and
- * a plain TB keeps the budget exact without handing any of it back.
+ * a plain TB keeps icount's budget exact without handing any of it back.
  */
 
 /*

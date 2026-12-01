@@ -2667,8 +2667,10 @@ static void tcg_out_tb_start(TCGContext *s)
     w64_uleb32_p5(s, 0);                    /* i64: frame (patched) */
     w64_u8(s, 0x7e);
 
-    /* prologue: per-TB-entry accounting, inline.  wasm_guest_insns +=
-     * tb->icount (a plain RMW: only this vCPU thread writes it) */
+    /*
+     * prologue: wasm_guest_insns += tb->icount, a plain read-modify-write
+     * because only this vCPU thread writes it
+     */
     w64_const_addr(s, (uintptr_t)&wasm_guest_insns);
     w64_u8(s, 0x29);  w64_memarg(s, 3, 0);            /* i64.load */
     w64_const_i64(s, s->gen_tb->icount);
