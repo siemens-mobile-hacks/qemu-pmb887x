@@ -191,11 +191,10 @@ static bool w64_goto_ptr(DisasContext *s, uint32_t condexec)
 }
 
 /*
- * Move the per-TB-entry instruction counter, for the paths that make one
+ * Move the per-TB-entry instruction counters, for the paths that make one
  * entry stop meaning "tb->icount instructions ran": negative where an
  * early exit skipped some, positive where a loop pass re-ran the body
- * without coming back through the prologue.  Nothing to do unless that
- * counter is being charged inline.
+ * without coming back through the prologue.
  */
 static void w64_acct_add(DisasContext *s, void *acct, int insns)
 {
@@ -212,15 +211,12 @@ static void w64_acct_add(DisasContext *s, void *acct, int insns)
 
 static void w64_acct_charge(DisasContext *s, int insns)
 {
-    uint64_t *acct = w64_tb_acct_insns();
     int64_t *ls = w64_ls_count();
 
     if (!insns) {
         return;
     }
-    if (acct) {
-        w64_acct_add(s, acct, insns);
-    }
+    w64_acct_add(s, w64_tb_acct_insns(), insns);
     if (ls) {
         w64_acct_add(s, ls, insns);
     }

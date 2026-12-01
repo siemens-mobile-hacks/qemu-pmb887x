@@ -26,13 +26,9 @@
 #include "qemu/error-report.h"
 #include "qemu/main-loop.h"
 #include "qemu/timer.h"
-#include "exec/icount.h"
-#include "hw/core/cpu.h"
 #include "net/hub.h"
 #include "net/net.h"
-#include "qemu/seqlock.h"
 #include "system/cpu-timers.h"
-#include "system/cpu-timers-internal.h"
 #include "ui/console.h"
 #include "console-priv.h"
 #include "page.h"
@@ -81,36 +77,19 @@ uint64_t wasm_fb_updates(void)
     return page_fb.updates;
 }
 
-/*
- * Guest instructions executed on a board without icount, counted by the
- * wasm64 TB prologue (w64_acct_addr).  Under icount the count is exact in
- * the icount state and wasm_insns() reads it there instead.
- */
+/* Guest instructions executed, counted by the wasm64 TB prologue. */
 #ifndef wasm_guest_insns
 uint64_t wasm_guest_insns;
 #endif
 
 /*
- * Guest instructions executed so far.  Under icount: the finished
- * slices in timers_state.qemu_icount plus what the running slice has
- * consumed of its budget (the same arithmetic as icount_get_executed).
- * This is read from the JS main thread while the vCPU runs, so it is a
- * racy snapshot that can be off by up to one slice at a slice boundary
- * - adequate for the 0.5-1 s progress meters that use it.
+ * Guest instructions executed so far.  This is read from the JS main
+ * thread while the vCPU runs, so it is a racy snapshot - adequate for the
+ * 0.5-1 s progress meters that use it.
  */
 EMSCRIPTEN_KEEPALIVE
 uint64_t wasm_insns(void)
 {
-    if (icount_enabled()) {
-        CPUState *cpu = first_cpu;
-        int64_t slice = 0;
-
-        if (cpu) {
-            slice = cpu->icount_budget -
-                    (cpu->neg.icount_decr.u16.low + cpu->icount_extra);
-        }
-        return qatomic_read(&timers_state.qemu_icount) + slice;
-    }
     return wasm_guest_insns;
 }
 

@@ -360,9 +360,8 @@ bool w64_tidx_left(void);
 void w64_exec_unwound(void);
 
 /*
- * The per-TB-entry guest-instruction counter, when one is charged from
- * the prologue, else NULL.  A frontend that exits a TB early subtracts
- * what it skipped.
+ * The per-TB-entry guest-instruction counter the prologue charges.  A
+ * frontend that exits a TB early subtracts what it skipped.
  */
 uint64_t *w64_tb_acct_insns(void);
 
@@ -372,12 +371,9 @@ int64_t *w64_ls_count(void);
 /* Add @insns to both, as the prologue would; negative hands them back. */
 static inline void w64_acct_adjust(int64_t insns)
 {
-    uint64_t *acct = w64_tb_acct_insns();
     int64_t *ls = w64_ls_count();
 
-    if (acct) {
-        *acct += insns;
-    }
+    *w64_tb_acct_insns() += insns;
     if (ls) {
         *ls += insns;
     }

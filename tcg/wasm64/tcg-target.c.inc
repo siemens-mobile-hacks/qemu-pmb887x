@@ -14,7 +14,6 @@
 #include "wasm64.h"
 #include "w64-interp.h"
 #include "system/cpu-timers.h"      /* wasm_guest_insns */
-#include "exec/icount.h"            /* icount_enabled() */
 
 /* ------------------------------------------------------------------ */
 /* per-TB assembly state                                              */
@@ -237,16 +236,6 @@ static void w64_pcc_call(TCGContext *s)
 static int w64_scr(TCGType t)
 {
     return t == TCG_TYPE_I32 ? W64_L_SCR32 : W64_L_SCR0;
-}
-
-/*
- * The guest-instruction counter the page reads (wasm_guest_insns) is kept
- * by the prologue only on a board without icount; under icount the count
- * is exact in the icount state and wasm_insns() derives it there.
- */
-static bool w64_guest_insns_inline(void)
-{
-    return !icount_enabled();
 }
 
 /* The lockstep fold is armed per process (w64_ls_armed).  An unarmed
@@ -2609,12 +2598,11 @@ static const TCGOutOpDivRem outop_divu2 = {
 /*
  * wasm_guest_insns, for a frontend that emits an early TB exit: the
  * prologue prepays tb->icount at entry, so an exit that skips
- * instructions hands them back here the same way it hands back
- * icount_decr.  NULL while nothing charges the counter per entry.
+ * instructions hands them back here.
  */
 uint64_t *w64_tb_acct_insns(void)
 {
-    return w64_guest_insns_inline() ? &wasm_guest_insns : NULL;
+    return &wasm_guest_insns;
 }
 
 static void tcg_out_tb_start(TCGContext *s)
@@ -2679,19 +2667,16 @@ static void tcg_out_tb_start(TCGContext *s)
     w64_uleb32_p5(s, 0);                    /* i64: frame (patched) */
     w64_u8(s, 0x7e);
 
-    /* prologue: per-TB-entry accounting, inline */
-    if (w64_guest_insns_inline()) {
-        /* wasm_guest_insns += icount (a plain RMW: only this vCPU thread
-         * writes it) */
-        w64_const_addr(s, (uintptr_t)&wasm_guest_insns);
-        w64_u8(s, 0x29);  w64_memarg(s, 3, 0);        /* i64.load */
-        w64_const_i64(s, s->gen_tb->icount);
-        w64_u8(s, 0x7c);                              /* i64.add */
-        w64_local_set(s, W64_L_SCR0);
-        w64_const_addr(s, (uintptr_t)&wasm_guest_insns);
-        w64_local_get(s, W64_L_SCR0);
-        w64_u8(s, 0x37);  w64_memarg(s, 3, 0);        /* i64.store */
-    }
+    /* prologue: per-TB-entry accounting, inline.  wasm_guest_insns +=
+     * tb->icount (a plain RMW: only this vCPU thread writes it) */
+    w64_const_addr(s, (uintptr_t)&wasm_guest_insns);
+    w64_u8(s, 0x29);  w64_memarg(s, 3, 0);            /* i64.load */
+    w64_const_i64(s, s->gen_tb->icount);
+    w64_u8(s, 0x7c);                                  /* i64.add */
+    w64_local_set(s, W64_L_SCR0);
+    w64_const_addr(s, (uintptr_t)&wasm_guest_insns);
+    w64_local_get(s, W64_L_SCR0);
+    w64_u8(s, 0x37);  w64_memarg(s, 3, 0);            /* i64.store */
 
     if (w64_ls_armed()) {
         /* if (w64_ls_on) w64_lockstep_account(icount) — the lockstep

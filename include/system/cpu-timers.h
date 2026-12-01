@@ -89,7 +89,7 @@ void cpus_set_virtual_clock(int64_t new_time);
 int64_t cpus_get_elapsed_ticks(void);
 
 #ifdef __EMSCRIPTEN__
-/* guest instructions run on a board without icount (ui/page-wasm.c) */
+/* guest instructions run, counted by wasm64's TB prologue (ui/page-wasm.c) */
 #ifdef CONFIG_TCG_WASM64
 /* WASM PORT FAST PATH (removable): where every TB's prologue reaches it for nothing */
 #include "qemu/w64-low.h"

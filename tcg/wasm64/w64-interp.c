@@ -21,7 +21,6 @@
 #include "exec/helper-head.h.inc"
 #include "tcg/tcg-ldst.h"
 #include "system/cpu-timers.h"
-#include "exec/icount.h"
 #include "exec/translation-block.h"
 #include "wasm64.h"
 #include "w64-interp.h"
@@ -138,9 +137,7 @@ static uint32_t w64_interp_run(const struct w64_irec *r, uintptr_t env,
 /* the emitted prologue's per-TB-entry accounting, in C */
 static void w64_interp_acct(uint32_t icount)
 {
-    if (!icount_enabled()) {
-        wasm_guest_insns += icount;
-    }
+    wasm_guest_insns += icount;
     if (w64_ls_on) {
         w64_lockstep_account(icount);
     }
