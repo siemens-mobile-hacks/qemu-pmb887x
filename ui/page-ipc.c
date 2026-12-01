@@ -104,6 +104,7 @@ typedef struct PageIpc {
     QEMUBH *status_bh;
     uint8_t status_last[PAGE_STATUS_SIZE];
     bool status_sent;
+    bool status_due;        /* the next STATUS goes out even if unchanged */
     uint32_t key_seq_received;
     uint32_t cmd_seq_done;
 
@@ -388,7 +389,7 @@ static void ipc_status_fill(uint8_t *r)
             f->clock_banked();
 }
 
-/* sends a STATUS only when a field changed since the last one */
+/* sends a STATUS only when a field changed since the last one, or is due */
 static void ipc_status_send(void)
 {
     uint8_t r[PAGE_STATUS_SIZE];
@@ -397,11 +398,13 @@ static void ipc_status_send(void)
         return;
     }
     ipc_status_fill(r);
-    if (ipc.status_sent && !memcmp(r, ipc.status_last, sizeof(r))) {
+    if (ipc.status_sent && !ipc.status_due &&
+        !memcmp(r, ipc.status_last, sizeof(r))) {
         return;
     }
     memcpy(ipc.status_last, r, sizeof(r));
     ipc.status_sent = true;
+    ipc.status_due = false;
     memcpy(ipc_msg(MSG_STATUS, sizeof(r)), r, sizeof(r));
     ipc_flush();
 }
@@ -515,17 +518,20 @@ static void ipc_rec(bool on)
 /*
  * PAUSE is for a host whose window is away (an Android app off screen).
  * The guest stops, and guest time with it, as on QMP's stop.  This side
- * goes quiet too, or its timers would keep waking a paused qemu: a last
- * STATUS with the stopped clock, then the STATUS timer off and this
- * listener's refresh at the idle rate.  PAUSE off starts only a guest
- * that PAUSE stopped.
+ * goes quiet too, or its timers would keep waking a paused qemu: the STATUS
+ * timer off and this listener's refresh at the idle rate.  PAUSE off starts
+ * only a guest that PAUSE stopped.
+ *
+ * Either way the host hears back at once, as after any command, and even
+ * when nothing in the record changed: just after vm_start() the clock
+ * still reads what it was held at, and a host waiting for the report would
+ * otherwise wait for the next tick.
  */
 static void ipc_pause(bool on)
 {
     if (on && runstate_is_running()) {
         vm_stop(RUN_STATE_PAUSED);
         ipc.paused = true;
-        ipc_status_send();
         timer_del(ipc.status_timer);
         if (ipc.dcl.ds) {
             qemu_console_listener_set_refresh(&ipc.dcl,
@@ -540,8 +546,12 @@ static void ipc_pause(bool on)
             qemu_console_listener_set_refresh(&ipc.dcl,
                                               PAGE_REFRESH_INTERVAL_MIN);
         }
-        ipc_status_tick(NULL);
+        timer_mod(ipc.status_timer,
+                  qemu_clock_get_ms(QEMU_CLOCK_REALTIME) +
+                  PAGE_STATUS_PERIOD_MS);
     }
+    ipc.status_due = true;
+    qemu_bh_schedule(ipc.status_bh);
 }
 
 static void ipc_mic(const uint8_t *p, size_t len)

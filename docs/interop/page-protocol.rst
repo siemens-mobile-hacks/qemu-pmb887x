@@ -216,6 +216,8 @@ through, sent as ``REC_AUDIO`` until ``REC`` off.
 
 ``PAUSE`` on stops the guest as QMP's ``stop`` does, and guest time with
 it.  ``PAUSE`` off starts a guest that ``PAUSE`` stopped, and nothing else.
-On ``PAUSE`` on QEMU sends a last ``STATUS`` with the stopped clock, then
-stops the periodic ``STATUS`` and the console poll until ``PAUSE`` off.  A
-command applied while paused still gets its ``STATUS``.
+Both send a ``STATUS`` at once, as other commands do, even when no field
+changed: on ``PAUSE`` on it carries the stopped clock, and on ``PAUSE`` off
+the clock the guest starts from.  Paused, QEMU sends no periodic ``STATUS``
+and stops the console poll until ``PAUSE`` off.  A command applied while
+paused still gets its ``STATUS``.
