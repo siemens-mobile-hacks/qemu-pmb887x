@@ -1364,10 +1364,13 @@ endif
 spice_headers = spice.partial_dependency(compile_args: true, includes: true)
 
 rt = not_found
+have_posix_shm = false
 if host_os != 'windows'
-  have_shm_open = cc.has_function('shm_open')
-  if not have_shm_open
-    rt = cc.find_library('rt', required: true)
+  # shm_open() is in libc or in librt; Android's bionic has neither
+  have_posix_shm = cc.has_function('shm_open')
+  if not have_posix_shm
+    rt = cc.find_library('rt', required: false)
+    have_posix_shm = rt.found() and cc.has_function('shm_open', dependencies: rt)
   endif
 endif
 
@@ -2283,6 +2286,8 @@ if have_system
     'pipewire': pipewire.found(),
     'sdl': sdl.found(),
     'sndio': sndio.found(),
+    # WebAudio through a ring shared with the web page; no dependency
+    'wasm': host_os == 'emscripten',
   }
   foreach k, v: audio_drivers_available
     config_host_data.set('CONFIG_AUDIO_' + k.to_upper(), v)
@@ -2290,7 +2295,7 @@ if have_system
 
   # Default to native drivers first, OSS second, SDL third
   audio_drivers_priority = \
-    [ 'pa', 'coreaudio', 'dsound', 'sndio', 'oss' ] + \
+    [ 'wasm', 'pa', 'coreaudio', 'dsound', 'sndio', 'oss' ] + \
     (host_os == 'linux' ? [] : [ 'sdl' ])
   audio_drivers_default = []
   foreach k: audio_drivers_priority
@@ -2442,6 +2447,7 @@ config_host_data.set('CONFIG_GCOV', get_option('b_coverage'))
 config_host_data.set('CONFIG_LIBUDEV', libudev.found())
 config_host_data.set('CONFIG_LINUX', host_os == 'linux')
 config_host_data.set('CONFIG_POSIX', host_os != 'windows')
+config_host_data.set('CONFIG_POSIX_SHM', have_posix_shm)
 config_host_data.set('CONFIG_WIN32', host_os == 'windows')
 config_host_data.set('CONFIG_LZO', lzo.found())
 config_host_data.set('CONFIG_MPATH', mpathpersist.found())
@@ -2552,6 +2558,9 @@ endif
 config_host_data.set('CONFIG_SPICE', spice.found())
 config_host_data.set('CONFIG_X11', x11.found())
 config_host_data.set('CONFIG_DBUS_DISPLAY', dbus_display)
+# a UI in another process; an emscripten build runs inside its UI
+config_host_data.set('CONFIG_PAGE_DISPLAY',
+                     have_system and host_os != 'emscripten' and pixman.found())
 config_host_data.set('CONFIG_CFI', get_option('cfi'))
 config_host_data.set('CONFIG_SELINUX', selinux.found())
 config_host_data.set('CONFIG_XEN_BACKEND', xen.found())
@@ -4683,7 +4692,9 @@ if have_tools
 
   if have_ivshmem
     subdir('contrib/ivshmem-client')
-    subdir('contrib/ivshmem-server')
+    if have_posix_shm
+      subdir('contrib/ivshmem-server')
+    endif
   endif
 
   if have_qemu_vnc
