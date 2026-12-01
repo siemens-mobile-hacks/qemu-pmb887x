@@ -29,7 +29,8 @@
  * the generated code has charged the next pass.  The helper runs further
  * passes in C when they are plain RAM stores on one page and change nothing
  * but the destination, charging every pass exactly as the back-edge would
- * (icount, the cycle budget, the guest-instruction and lockstep counters).
+ * (the cycle budget, the guest-instruction and lockstep counters).  Under
+ * icount there is no back-edge (w64_back_edge declines), so no call.
  *
  * Most rows are a few passes long, so a row costs two TB entries as well:
  * the loop's TB runs on into the tail, whose blt leaves for the head's TB
@@ -39,8 +40,8 @@
  * chain into each other, the helper also runs the last pass, the tail, the
  * head and the next row's passes, row after row, charging both TB entries
  * as their prologues and exits would.  It does that only when none of the
- * budget checks on the way would leave, and never with icount or the
- * lockstep fold.  With four TLB probes and a register write-back per row,
+ * budget checks on the way would leave, and never with the lockstep
+ * fold.  With four TLB probes and a register write-back per row,
  * that cost as much as the two TBs it replaced, so the loop keeps the
  * rectangle's state in locals, probes once per page and writes back once.
  *
@@ -153,7 +154,6 @@ static bool w64_fill_row(CPUARMState *env, const W64Fill *f, int64_t *cap)
     CPUState *cs = env_cpu(env);
     unsigned width = f->width;
     uint32_t dst = env->regs[f->rd], src = env->regs[f->rp];
-    int32_t budget = (int32_t)qatomic_read(&cs->neg.icount_decr.u32);
     uint8_t *hd;
     const uint8_t *hs;
     uint32_t v;
@@ -164,14 +164,12 @@ static bool w64_fill_row(CPUARMState *env, const W64Fill *f, int64_t *cap)
     if (rest <= 0) {
         return rest == 0;
     }
-    if (budget < 0 || (dst & (width - 1)) || (src & 3)) {
+    if ((int32_t)qatomic_read(&cs->neg.icount_decr.u32) < 0 ||
+        (dst & (width - 1)) || (src & 3)) {
         return false;
     }
     k = MIN(rest, *cap);
     k = MIN(k, (TARGET_PAGE_SIZE - (dst & ~TARGET_PAGE_MASK)) / width);
-    if (f->desc & W64_FILL_ICOUNT) {
-        k = MIN(k, budget / f->insns);
-    }
     if (f->desc & W64_FILL_CYCLES) {
         /* each pass: count += taken; exit unless limit - count > 0; prepay */
         int32_t left = (int32_t)(cs->neg.cycle_limit - cs->neg.cycle_count) -
@@ -200,9 +198,6 @@ static bool w64_fill_row(CPUARMState *env, const W64Fill *f, int64_t *cap)
     env->regs[f->rc] += k;
     w64_fill_cmp(env, env->regs[f->rc], env->regs[f->rn]);
 
-    if (f->desc & W64_FILL_ICOUNT) {
-        cs->neg.icount_decr.u16.low = budget - k * f->insns;
-    }
     if (f->desc & W64_FILL_CYCLES) {
         cs->neg.cycle_count += k * (f->taken + f->cycles);
     }
@@ -237,7 +232,7 @@ static const TranslationBlock *w64_rect_head(const TranslationBlock *row,
 {
     const TranslationBlock *head;
 
-    if (row->w64_rect.kind != W64_RECT_ROW || (f->desc & W64_FILL_ICOUNT) ||
+    if (row->w64_rect.kind != W64_RECT_ROW ||
         w64_ls_count() || w64_interp_running()) {
         return NULL;
     }
@@ -245,8 +240,7 @@ static const TranslationBlock *w64_rect_head(const TranslationBlock *row,
     if (head == NULL || head->w64_rect.kind != W64_RECT_HEAD ||
         head->pc != row->w64_rect.dest || head->w64_rect.dest != row->pc ||
         head->w64_rect.regs != (f->rc | f->rn << 4) ||
-        ((tb_cflags(head) ^ tb_cflags(row)) &
-         (CF_COUNT_CYCLES | CF_USE_ICOUNT)) ||
+        ((tb_cflags(head) ^ tb_cflags(row)) & CF_COUNT_CYCLES) ||
         w64_rect_link(head) != row) {
         return NULL;
     }
@@ -492,25 +486,18 @@ void HELPER(w64_blit)(CPUARMState *env, uint32_t lit, uint32_t desc,
     uint32_t key = env->regs[0], alt = env->regs[7], imm = desc & 0xff;
     uint32_t sstep = env->regs[12], dstep, colour;
     uint32_t slot = env->regs[13] + ((desc >> 8) & 0xff) * 4;
-    int32_t budget = (int32_t)qatomic_read(&cs->neg.icount_decr.u32);
     /* passes whose bne is still taken */
     uint32_t k = env->regs[5] - 1, done = 0;
     uint32_t n_imm = 0, n_lit = 0, n_key = 0;
     const uint8_t *hslot, *hlit;
     uint64_t skipped;
 
-    if (k == 0 || budget < 0 || arm_cpu_data_is_big_endian(env) ||
+    if (k == 0 || (int32_t)qatomic_read(&cs->neg.icount_decr.u32) < 0 ||
+        arm_cpu_data_is_big_endian(env) ||
         ((src | dst | sstep) & 1) || (slot & 3)) {
         return;
     }
     k = MIN(k, W64_FILL_MAX_PASSES);
-    if (desc & W64_FILL_ICOUNT) {
-        /* w64_refund() hands nothing back once a device saw the clock */
-        if (cs->neg.can_do_io) {
-            return;
-        }
-        k = MIN(k, budget / insns);
-    }
     if (desc & W64_FILL_CYCLES) {
         /* each pass: count += its branches; exit unless limit - count > 0;
          * prepay -- with the dearest pixel every time */
@@ -589,9 +576,6 @@ void HELPER(w64_blit)(CPUARMState *env, uint32_t lit, uint32_t desc,
     skipped = (uint64_t)n_imm * W64_BLIT_SKIP_IMM +
               (uint64_t)n_lit * W64_BLIT_SKIP_LITERAL +
               (uint64_t)n_key * W64_BLIT_SKIP_KEY;
-    if (desc & W64_FILL_ICOUNT) {
-        cs->neg.icount_decr.u16.low = budget - done * insns + skipped;
-    }
     if (desc & W64_FILL_CYCLES) {
         cs->neg.cycle_count += done * (cycles + taken) + n_imm * cyc_imm +
                                n_lit * cyc_lit + n_key * cyc_key;

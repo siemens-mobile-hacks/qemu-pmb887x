@@ -9,6 +9,11 @@
  * for each row.  The LDM/STM block path (R8) is in translate-w64-block.c.inc,
  * after the decoder it takes its arguments from.  The hooks in translate.c
  * are under #ifdef CONFIG_TCG_WASM64.
+ *
+ * The paths that leave a TB part-way through what its prologue charged
+ * (the back-edge, the deferred exits, inlining and the PSR continuation)
+ * decline a CF_USE_ICOUNT TB.  No run uses icount for speed any more, and
+ * a plain TB keeps the budget exact without handing any of it back.
  */
 
 /*
@@ -317,9 +322,6 @@ static void w64_fill_match(DisasContext *s)
         return;
     }
     desc = rv | rp << 4 | rd << 8 | rc << 12 | rn << 16 | lg << 20;
-    if (tb_cflags(s->base.tb) & CF_USE_ICOUNT) {
-        desc |= W64_FILL_ICOUNT;
-    }
     if (tb_cflags(s->base.tb) & CF_COUNT_CYCLES) {
         desc |= W64_FILL_CYCLES;
     }
@@ -388,9 +390,6 @@ static void w64_blit_match(DisasContext *s)
         return;
     }
     desc = (w[6] & 0xff) | (w[11] & 0xff) << 8;
-    if (tb_cflags(s->base.tb) & CF_USE_ICOUNT) {
-        desc |= W64_FILL_ICOUNT;
-    }
     if (cyc) {
         desc |= W64_FILL_CYCLES;
     }
@@ -439,7 +438,7 @@ static void w64_rect_match(DisasContext *s)
     int i;
 
     memset(r, 0, sizeof(*r));
-    if (!s->thumb || (tb_cflags(s->base.tb) & CF_USE_ICOUNT)) {
+    if (!s->thumb) {
         return;
     }
     if (desc) {
@@ -516,9 +515,6 @@ static bool w64_back_edge(DisasContext *s, int64_t diff)
 {
     intptr_t off32 = offsetof(CPUState, neg.icount_decr.u32) -
                      sizeof(CPUState);
-    intptr_t off16 = offsetof(CPUState, neg.icount_decr.u16.low) -
-                     sizeof(CPUState);
-    bool icount = tb_cflags(s->base.tb) & CF_USE_ICOUNT;
     vaddr pc_save = s->pc_save;
     bool conditional;
     TCGv_i32 count;
@@ -527,7 +523,8 @@ static bool w64_back_edge(DisasContext *s, int64_t diff)
     if (s->pc_curr + diff != s->base.pc_first ||
         tcg_ctx->exitreq_label == NULL || s->condexec_mask || s->eci ||
         unlikely(s->ss_active) ||
-        (tb_cflags(s->base.tb) & (CF_SINGLE_STEP | CF_MEMORY_TIMING))) {
+        (tb_cflags(s->base.tb) &
+         (CF_SINGLE_STEP | CF_MEMORY_TIMING | CF_USE_ICOUNT))) {
         return false;
     }
     /* blx to the TB's start runs the other instruction set; MVE's LE needs
@@ -558,13 +555,7 @@ static bool w64_back_edge(DisasContext *s, int64_t diff)
     gen_update_pc(s, diff);
     count = tcg_temp_new_i32();
     tcg_gen_ld_i32(count, tcg_env, off32);
-    if (icount) {
-        tcg_gen_subi_i32(count, count, s->base.num_insns);
-    }
     tcg_gen_brcondi_i32(TCG_COND_LT, count, 0, exit);
-    if (icount) {
-        tcg_gen_st16_i32(count, tcg_env, off16);
-    }
     w64_charge_cycles(s, exit);
     w64_acct_charge(s, s->base.num_insns);
     if (conditional) {
@@ -594,7 +585,8 @@ static bool w64_defer_taken(DisasContext *s, int64_t diff)
     }
     if (!s->condjmp || s->w64_ft_n >= W64_FT_MAX ||
         s->condexec_mask || s->eci || unlikely(s->ss_active) ||
-        (tb_cflags(s->base.tb) & (CF_SINGLE_STEP | CF_MEMORY_TIMING))) {
+        (tb_cflags(s->base.tb) &
+         (CF_SINGLE_STEP | CF_MEMORY_TIMING | CF_USE_ICOUNT))) {
         return false;
     }
     s->w64_ft[s->w64_ft_n].label = gen_disas_label(s);
@@ -612,41 +604,17 @@ static bool w64_defer_taken(DisasContext *s, int64_t diff)
 }
 
 /*
- * Hand back what the prologue prepaid for instructions not run - unless
- * can_do_io says a device may already have read the prepaid clock in this
- * TB: a refund after that would move the clock the device saw *backwards*.
- * The translator clears can_do_io before the first instruction and sets it
- * only before the last one, which no deferred exit is, and a mid-TB MMIO
- * access rewinds the TB (cpu_io_recompile).  When it is set anyway the
- * instructions are left charged - time runs one TB ahead - and the guest
- * instruction count stays exact.
+ * Hand back what the prologue prepaid for instructions not run: the
+ * guest-instruction counters, and the cycles.  No device can have read
+ * the prepaid clock: a mid-TB access rewinds the TB (cpu_io_recompile),
+ * and the last instruction, the only one with can_do_io, is past every
+ * deferred exit.
  */
 static void w64_refund(DisasContext *dc, int skipped, int cycles)
 {
-    if (skipped > 0 && (tb_cflags(dc->base.tb) & CF_USE_ICOUNT)) {
-        intptr_t off = offsetof(CPUState, neg.icount_decr.u16.low) -
-                       sizeof(CPUState);
-        intptr_t cdi = offsetof(CPUState, neg.can_do_io) - sizeof(CPUState);
-        TCGv_i32 c = tcg_temp_new_i32();
-        TCGv_i32 seen = tcg_temp_new_i32();
-        TCGv_i32 r = tcg_temp_new_i32();
-
-        tcg_gen_ld8u_i32(seen, tcg_env, cdi);
-        tcg_gen_movcond_i32(TCG_COND_EQ, r, seen, tcg_constant_i32(0),
-                            tcg_constant_i32(skipped), tcg_constant_i32(0));
-        tcg_gen_ld16u_i32(c, tcg_env, off);
-        tcg_gen_add_i32(c, c, r);
-        tcg_gen_st16_i32(c, tcg_env, off);
-    }
     if (skipped > 0) {
         w64_acct_charge(dc, -skipped);
     }
-    /*
-     * Without icount no device reads a prepaid clock: a mid-TB access
-     * rewinds the TB (cpu_io_recompile), and the last
-     * instruction, the only one with can_do_io, is past every deferred
-     * exit.  So the cycles go back unconditionally.
-     */
     if (cycles > 0 && (tb_cflags(dc->base.tb) & CF_COUNT_CYCLES)) {
         intptr_t oc = offsetof(CPUState, neg.cycle_count) - sizeof(CPUState);
         TCGv_i32 c = tcg_temp_new_i32();
@@ -856,8 +824,8 @@ static bool w64_inl_pick_page(DisasContext *s, vaddr dest, uint8_t *on_page)
  * carries straight on at the target.
  *
  * This is the callee-inlining machinery with the call taken out -- the
- * target is static, so there is no guard, no miss path and no icount
- * refund; only the bookkeeping that makes a second stream safe.  The
+ * target is static, so there is no guard, no miss path and no refund;
+ * only the bookkeeping that makes a second stream safe.  The
  * bytes between the branch and its target cost nothing, because from here
  * the page is invalidated by the hull of what was actually translated on
  * it (translation-block.h w64_inl) rather than by a linear span.
@@ -923,8 +891,8 @@ static bool w64_inline_call(DisasContext *s, int64_t diff)
     }
     if (db->is_jmp != DISAS_NEXT ||
         s->eci || unlikely(s->ss_active) ||
-        (tb_cflags(tb) &
-         (CF_SINGLE_STEP | CF_COUNT_MASK | CF_MEMORY_TIMING)) ||
+        (tb_cflags(tb) & (CF_SINGLE_STEP | CF_COUNT_MASK |
+                          CF_MEMORY_TIMING | CF_USE_ICOUNT)) ||
         s->pc_save == -1 ||
         arm_dc_feature(s, ARM_FEATURE_M) ||
         s->w64_thumb != s->thumb) {
@@ -1141,16 +1109,8 @@ static void w64_emit_deferred_taken(DisasContext *dc)
         set_disas_label(dc, dc->w64_loop_exit);
         w64_refund(dc, dc->base.num_insns - dc->w64_loop_insns,
                    w64_cycles(dc) - dc->w64_loop_cycles);
-        /*
-         * The refund leaves the cycle budget unspent again, which an
-         * exit-requested return would take for icount's: leave as from
-         * the end of a TB, the pc already written.
-         */
-        if (tb_cflags(dc->base.tb) & CF_USE_ICOUNT) {
-            tcg_gen_br(tcg_ctx->exitreq_label);
-        } else {
-            tcg_gen_exit_tb(NULL, 0);
-        }
+        /* leave as from the end of a TB, the pc already written */
+        tcg_gen_exit_tb(NULL, 0);
     }
     for (unsigned i = 0; i < dc->w64_ft_n; i++) {
         int skipped = dc->base.num_insns - dc->w64_ft[i].insns;
@@ -1208,7 +1168,7 @@ static bool w64_psr_can_continue(DisasContext *s)
 
     if (s->base.is_jmp != DISAS_NEXT ||
         s->eci || unlikely(s->ss_active) || s->pc_save == -1 ||
-        (tb_cflags(tb) & (CF_SINGLE_STEP | CF_COUNT_MASK))) {
+        (tb_cflags(tb) & (CF_SINGLE_STEP | CF_COUNT_MASK | CF_USE_ICOUNT))) {
         return false;
     }
     if (s->condjmp || s->condexec_mask) {

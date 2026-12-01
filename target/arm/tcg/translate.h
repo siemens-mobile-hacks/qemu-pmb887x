@@ -138,7 +138,7 @@ typedef struct DisasContext {
      * continues into the fall-through, so both basic blocks share one TB.
      * @dest is the branch target, @insns the instruction count at the
      * branch -- the difference from the final count is what the taken
-     * path has to hand back to icount_decr, because the TB charges for
+     * path has to hand back (w64_refund), because the TB charges for
      * every instruction it contains the moment it is entered.
      * @w64_slots is the set of goto_tb slots already spent by this TB;
      * each deferred path takes one that is left, or goto_ptr if none is.
@@ -155,8 +155,8 @@ typedef struct DisasContext {
     DisasLabel w64_loop;
     /*
      * A back-edge that is a brcond's taken arm leaves the rest of the TB
-     * after the loop, so its interrupt exit has to hand back the icount
-     * the TB prologue prepaid for that tail.  @w64_loop_insns is the loop
+     * after the loop, so its interrupt exit has to hand back what the TB
+     * prologue prepaid for that tail.  @w64_loop_insns is the loop
      * body's length, 0 when no such exit was emitted.
      */
     DisasLabel w64_loop_exit;
