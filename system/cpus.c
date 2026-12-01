@@ -47,7 +47,6 @@
 #include "system/runstate.h"
 #include "migration/misc.h"
 #include "system/cpu-timers.h"
-#include "exec/icount.h"
 #include "system/whpx.h"
 #include "hw/core/boards.h"
 #include "hw/core/hw-error.h"
@@ -665,10 +664,9 @@ void bql_unlock_mmio(void)
      * nothing bounds the hold.  A waiter only bumps bql_wanted (and one
      * re-locking in a cond wait not even that), which the vCPU reads when
      * it comes back to cpu_exec_loop(); chained TBs do not, and only the
-     * end of an icount slice or a vcpu-timers budget brings it back.
+     * end of a vcpu-timers budget brings it back.
      */
-    if (likely(current_cpu &&
-               (qemu_virtual_timers_on_vcpu || icount_enabled()) &&
+    if (likely(current_cpu && qemu_virtual_timers_on_vcpu &&
                !bql_wanted_by_other())) {
         bql_mmio_lazy = true;
         return;

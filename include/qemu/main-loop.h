@@ -297,15 +297,14 @@ void bql_update_status(bool locked);
  * hook, for the MMIO dispatch path.  bql_lock_mmio() returns true if it
  * took the lock; only then may bql_unlock_mmio() be called.
  *
- * On a vCPU thread under icount or vcpu-timers, bql_unlock_mmio() keeps
- * the lock while no other thread wants it, and the next bql_lock_mmio()
- * finds it held.  The hold ends when the next bql_lock_mmio(), a pass of
+ * On a vCPU thread under vcpu-timers, bql_unlock_mmio() keeps the lock
+ * while no other thread wants it, and the next bql_lock_mmio() finds it
+ * held.  The hold ends when the next bql_lock_mmio(), a pass of
  * cpu_exec_loop() or (wasm64) an exception return sees
  * bql_wanted_by_other() and calls bql_release_lazy(), when the thread's
  * own bql_lock() adopts it or bql_unlock() drops it, and at the latest at
- * the end of the icount slice or the vcpu-timers budget.  Chained TBs
- * come back to none of the others, so without either mode the lock is
- * always released.
+ * the end of the vcpu-timers budget.  Chained TBs come back to none of
+ * the others, so without vcpu-timers the lock is always released.
  */
 bool bql_lock_mmio(void);
 void bql_unlock_mmio(void);
