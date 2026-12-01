@@ -44,6 +44,7 @@
 #include "qemu/uuid.h"
 #include "system/reset.h"
 #include "system/runstate.h"
+#include "system/android-heap-tags.h"
 #include "system/debug-channel.h"
 #include "system/runstate-action.h"
 #include "system/seccomp.h"
@@ -2866,6 +2867,7 @@ void qemu_init(int argc, char **argv)
     bool userconfig = true;
     FILE *vmstate_dump_file = NULL;
 
+    android_heap_tags_off();
     qemu_add_opts(&qemu_drive_opts);
     qemu_add_drive_opts(&qemu_legacy_drive_opts);
     qemu_add_drive_opts(&qemu_common_drive_opts);

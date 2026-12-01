@@ -40,3 +40,8 @@ system_ss.add(when: 'CONFIG_DEVICE_TREE',
 if host_os == 'linux'
   system_ss.add(files('async-teardown.c'))
 endif
+
+# host_os is 'linux' on Android too, so ask the compiler
+if cc.get_define('__ANDROID__') != ''
+  system_ss.add(files('android-heap-tags.c'))
+endif
