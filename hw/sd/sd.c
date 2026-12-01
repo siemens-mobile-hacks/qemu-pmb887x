@@ -1014,16 +1014,14 @@ static void sd_cardchange(void *opaque, bool load, Error **errp)
         trace_sdcard_ejected();
     }
 
-#ifdef __EMSCRIPTEN__
     /*
-     * sd_wasm_blk_io() holds the card while it waits.  If the slot let the
-     * card go meanwhile, the drive still calls back here for a card that
-     * has no bus.
+     * A card the sd-slot has let go has no bus, but its drive still calls
+     * back here: the page takes the card out of the slot before it ejects
+     * the drive, and on wasm sd_wasm_blk_io() can hold the card meanwhile.
      */
     if (!qdev_get_parent_bus(dev)) {
         return;
     }
-#endif
     sdbus = SD_BUS(qdev_get_parent_bus(dev));
     sdbus_set_inserted(sdbus, inserted);
     if (inserted) {
