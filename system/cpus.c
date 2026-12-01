@@ -715,7 +715,7 @@ void bql_lock_impl(const char *file, int line)
 
 /*
  * PMB887X-WEB WASM PORT: give the BQL up for a wait and take it back as it
- * was (hw/sd/sd.c sd_blk_io).  A plain bql_unlock()/bql_lock() would turn a
+ * was (hw/sd/sd-wasm.c sd_wasm_blk_io).  A plain bql_unlock()/bql_lock() would turn a
  * deferred hold, which the MMIO path that found it held will not give back,
  * into an ordinary one that nobody gives back.
  */
@@ -819,7 +819,7 @@ void pause_all_vcpus(void)
 #ifdef __EMSCRIPTEN__
         /*
          * PMB887X-WEB WASM PORT: a vCPU may be waiting for a main-loop BH
-         * (hw/sd/sd.c sd_blk_io), which only this thread can run
+         * (hw/sd/sd-wasm.c sd_wasm_blk_io), which only this thread can run
          */
         qemu_cond_timedwait_bql(&qemu_pause_cond, 10);
         aio_poll(qemu_get_aio_context(), false);
