@@ -2,6 +2,7 @@
 
 #include "hw/audio/audio-line.h"
 #include "hw/arm/pmb887x/dsp/peripheral/internal.h"
+#include "hw/arm/pmb887x/dsp/afe-mic.h"   /* PMB887X-WEB FEATURE (mic) */
 #include "hw/arm/pmb887x/gen/dsp.h"
 
 #define AFE_REGISTER_COUNT	(TEAK_AFE_RINGCTRL + 1)
@@ -80,6 +81,7 @@ struct afe_state_t {
 	uint64_t clock_phase;
 	AudioLineBus *output_buses[AFE_OUTPUT_COUNT];
 	bool output_active[AFE_OUTPUT_COUNT];
+	uint64_t mic_position;	/* PMB887X-WEB FEATURE (mic): pmb887x_afe_mic_read() */
 };
 
 static bool afe_receive_active(const afe_state_t *state) {
@@ -329,7 +331,9 @@ static void afe_transmit_sample(afe_state_t *state) {
 		state->host.data_write(state->host.opaque, state->ram_base + state->transmit_position,
 			AFE_POWER_DOWN_SAMPLES[state->transmit_position]);
 	} else {
-		state->host.data_write(state->host.opaque, state->ram_base + state->transmit_position, 0);
+		/* PMB887X-WEB FEATURE (mic): the mic ADC's input, silence by default (afe-mic.c) */
+		state->host.data_write(state->host.opaque, state->ram_base + state->transmit_position,
+			(uint16_t) pmb887x_afe_mic_read(&state->mic_position));
 	}
 
 	state->transmit_position++;

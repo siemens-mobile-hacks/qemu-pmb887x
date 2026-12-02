@@ -383,6 +383,8 @@ struct teak_state_t {
 	uint32_t exit_request;
 	uint32_t block_repeat_start[TEAK_BLOCK_REPEAT_LEVELS];
 	uint32_t block_repeat_end[TEAK_BLOCK_REPEAT_LEVELS];
+	/* PMB887X-WEB FIX (dsp bank loops): the program bank each level was set up in */
+	uint32_t block_repeat_bank[TEAK_BLOCK_REPEAT_LEVELS];
 	uint32_t suspended_repeat_pc;
 	teak_exit_t exit_reason;
 	uint16_t r[8];
@@ -459,6 +461,9 @@ struct teak_tcg_core_t {
 	teak_memory_t memory;
 	uint64_t cache_id;
 	uint32_t program_context;
+	/* PMB887X-WEB FIX (dsp bank loops): the mapped program bank, and where the banked window starts */
+	uint32_t program_bank;
+	uint32_t program_bank_base;
 	uint32_t last_block_cycles;
 	uint32_t translation_error_address;
 	teak_translation_error_t translation_error;
@@ -471,6 +476,8 @@ struct teak_tcg_core_t {
 	uint32_t batch_block_cycles;
 	uint32_t batch_cycles_remaining;
 	uint32_t chain_cycle_limit;
+	/* Where tcg_execute_cached_slice() stops starting blocks; 0 outside it. */
+	uint32_t chain_slice_limit;
 	uint32_t repeat_stop_repc;
 	uint32_t chain_exit_pc;
 	uint64_t cache_fast_hits;
@@ -478,10 +485,15 @@ struct teak_tcg_core_t {
 	uint64_t cache_compiles;
 	uint64_t jit_entries;
 	uint64_t chain_links;
+	/* the block cache entry the last chain link went to, valid while the
+	 * cache epoch is still chain_prev_epoch */
+	void *chain_prev;
+	uint32_t chain_prev_epoch;
 	uint64_t chain_interrupts;
 	uint64_t chain_exit_stops;
 	uint64_t chain_budget_stops;
 	uint64_t chain_cache_stops;
+	uint64_t fast_runs;
 	bool synchronization_valid;
 	teak_data_map_t data_map;
 };

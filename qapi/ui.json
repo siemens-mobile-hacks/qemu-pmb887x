@@ -1517,6 +1517,9 @@
 #
 # @dbus: Start a D-Bus service for the display.  (Since 7.0)
 #
+# @wasm: Render to a browser-controlled framebuffer via the wasm UI
+#     backend (emscripten builds only).
+#
 # @page: Drive the display and the keys over a chardev, for a UI in
 #     another process.  (Since 11.2)
 #
@@ -1533,6 +1536,8 @@
     { 'name': 'cocoa', 'if': 'CONFIG_COCOA' },
     { 'name': 'spice-app', 'if': 'CONFIG_SPICE' },
     { 'name': 'dbus', 'if': 'CONFIG_DBUS_DISPLAY' },
+    { 'name': 'wasm', 'if': 'CONFIG_WASM_UI' },
+    # PMB887X-WEB FEATURE (page display)
     { 'name': 'page', 'if': 'CONFIG_PAGE_DISPLAY' }
   ]
 }
@@ -1550,6 +1555,7 @@
 #
 # Since: 11.2
 ##
+# PMB887X-WEB FEATURE (page display)
 { 'struct'  : 'DisplayPage',
   'data'    : { 'chardev' : 'str', '*token-secret': 'str' },
   'if'      : 'CONFIG_PAGE_DISPLAY' }
@@ -1589,6 +1595,7 @@
                         'if': 'CONFIG_OPENGL' },
       'dbus': { 'type': 'DisplayDBus', 'if': 'CONFIG_DBUS_DISPLAY' },
       'sdl': { 'type': 'DisplaySDL', 'if': 'CONFIG_SDL' },
+      # PMB887X-WEB FEATURE (page display)
       'page': { 'type': 'DisplayPage', 'if': 'CONFIG_PAGE_DISPLAY' }
   }
 }
