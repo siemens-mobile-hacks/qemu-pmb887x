@@ -324,7 +324,7 @@ void cpu_clock_owner_shorten_budget(void)
     if (!cycles) {
         return;
     }
-    deadline = qemu_clock_expire_time_ns(QEMU_CLOCK_VIRTUAL);
+    deadline = qatomic_read(&qemu_virtual_clock_cap);
     limit = qatomic_read(cycles) + cpu_clock_owner_budget(deadline);
     old = qatomic_read(cycle_limit);
     while ((int32_t)(limit - old) < 0) {
