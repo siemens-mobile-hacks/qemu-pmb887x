@@ -300,32 +300,25 @@ void cpu_clock_owner_limit_lag(void)
                          &timers_state.vm_clock_lock);
 }
 
-static uint32_t cpu_clock_owner_budget(int64_t deadline)
+static uint32_t cpu_clock_owner_budget(int64_t until)
 {
     uint32_t cycle_ps = qatomic_read(&cpu_clock_cycle_ps);
     int64_t position = cpu_clock_owner_position();
-    int64_t until = cpu_get_real_clock() + CPU_CLOCK_OWNER_LEAD_NS;
-    uint64_t cycles;
+    uint64_t cycles = muldiv64(MAX(until - position, 0), 1000, cycle_ps);
 
-    if (deadline >= 0) {
-        until = MIN(until, deadline);
-    }
-    cycles = muldiv64(MAX(until - position, 0), 1000, cycle_ps);
     return MAX(MIN(cycles, CPU_CLOCK_BUDGET_MAX), CPU_CLOCK_BUDGET_MIN);
 }
 
-void cpu_clock_owner_shorten_budget(void)
+static void cpu_clock_owner_lower_limit(int64_t until)
 {
     uint32_t *cycles = qatomic_load_acquire(&cpu_clock_owner_cycles);
     uint32_t *cycle_limit = qatomic_read(&cpu_clock_owner_cycle_limit);
-    int64_t deadline;
     uint32_t limit, old;
 
     if (!cycles) {
         return;
     }
-    deadline = qatomic_read(&qemu_virtual_clock_cap);
-    limit = qatomic_read(cycles) + cpu_clock_owner_budget(deadline);
+    limit = qatomic_read(cycles) + cpu_clock_owner_budget(until);
     old = qatomic_read(cycle_limit);
     while ((int32_t)(limit - old) < 0) {
         uint32_t seen = qatomic_cmpxchg(cycle_limit, old, limit);
@@ -337,13 +330,28 @@ void cpu_clock_owner_shorten_budget(void)
     }
 }
 
-void cpu_clock_owner_start_budget(void)
+/*
+ * Within a running slice the real clock and the position only grow, so on the
+ * owner only an earlier timer deadline can lower the limit set at the start.
+ */
+void cpu_clock_owner_shorten_budget(void)
+{
+    int64_t until = qatomic_read(&qemu_virtual_clock_cap);
+
+    if (!cpu_clock_owner) {
+        until = MIN(until, cpu_get_real_clock() + CPU_CLOCK_OWNER_LEAD_NS);
+    }
+    cpu_clock_owner_lower_limit(until);
+}
+
+void cpu_clock_owner_start_budget(int64_t real)
 {
     qatomic_set(cpu_clock_owner_cycle_limit,
                 qatomic_read(cpu_clock_owner_cycles) + CPU_CLOCK_BUDGET_MAX);
     /* Then a limit lowered meanwhile cannot be missed. */
     smp_mb();
-    cpu_clock_owner_shorten_budget();
+    cpu_clock_owner_lower_limit(MIN(qatomic_read(&qemu_virtual_clock_cap),
+                                    real + CPU_CLOCK_OWNER_LEAD_NS));
 }
 
 /*
