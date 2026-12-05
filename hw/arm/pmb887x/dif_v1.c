@@ -735,7 +735,7 @@ static void dif_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
 	}
 }
 
-static void dif_event_handler(void *opaque, int event_id, int level) {
+static void dif_event_handler(void *opaque, uint32_t _events, int _level) {
 	pmb887x_dif_t *p = opaque;
 	dif_trigger_dma(p);
 }

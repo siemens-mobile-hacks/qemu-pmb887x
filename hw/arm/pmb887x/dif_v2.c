@@ -1538,14 +1538,13 @@ static int dif_irq_router(void *opaque, int event_id) {
 	return 0;
 }
 
-static void dif_event_handler(void *opaque, int event_id, int level) {
+static void dif_event_handler(void *opaque, uint32_t events, int level) {
 	pmb887x_dif_t *p = opaque;
-	uint32_t mask = 1 << event_id;
-	if (level == 0 && (mask & FIFO_ICR_MASK) != 0) {
-		dif_fifo_clr_req(p, mask);
+	if (level == 0 && (events & FIFO_ICR_MASK) != 0) {
+		dif_fifo_clr_req(p, events);
 		dif_schedule(p);
 	}
-	if ((mask & pmb887x_srb_get_dmae(&p->srb)) != 0)
+	if ((events & pmb887x_srb_get_dmae(&p->srb)) != 0)
 		dif_trigger_dma(p);
 }
 
