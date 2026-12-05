@@ -587,7 +587,6 @@ static void dsp_ram_write(void *opaque, hwaddr haddr, uint64_t value, unsigned s
 	dsp_sync_access(p);
 
 	dsp_runtime_shared_write_bytes(p->runtime, haddr, value, size);
-	dsp_schedule_sync(p);
 }
 
 static const MemoryRegionOps ram_io_ops = {
