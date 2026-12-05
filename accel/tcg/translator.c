@@ -182,7 +182,6 @@ TBLookupLink *translator_lookup_link_new(DisasContextBase *db)
     }
 
     TBLookupLink *link = g_new0(TBLookupLink, 1);
-    link->cs_base = db->tb->cs_base;
     g_ptr_array_add(translator_lookup_links, link);
     return link;
 }

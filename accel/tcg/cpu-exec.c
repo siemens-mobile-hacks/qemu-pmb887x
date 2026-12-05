@@ -420,9 +420,7 @@ const void *HELPER(lookup_tb_ptr)(CPUArchState *env)
 }
 
 static bool tb_lookup_link_can_reuse(CPUState *cpu,
-                                     const TranslationBlock *tb,
-                                     const TCGTBCPUState *s,
-                                     const TBLookupLink *link)
+                                     const TranslationBlock *tb)
 {
     if (!QTAILQ_EMPTY(&cpu->breakpoints)) {
         return false;
@@ -430,10 +428,7 @@ static bool tb_lookup_link_can_reuse(CPUState *cpu,
     if (qemu_loglevel_mask(CPU_LOG_TB_CPU | CPU_LOG_EXEC)) {
         return false;
     }
-    if (tb_cflags(tb) & CF_MEMORY_TIMING) {
-        return false;
-    }
-    return s->cs_base == link->cs_base;
+    return !(tb_cflags(tb) & CF_MEMORY_TIMING);
 }
 
 const void *HELPER(lookup_tb_ptr_link)(CPUArchState *env, void *opaque)
@@ -447,10 +442,11 @@ const void *HELPER(lookup_tb_ptr_link)(CPUArchState *env, void *opaque)
     if (tb == NULL) {
         return tcg_code_gen_epilogue;
     }
-    if (tb_lookup_link_can_reuse(cpu, tb, &s, link)) {
+    if (tb_lookup_link_can_reuse(cpu, tb)) {
         link->generation = generation;
         link->code = tb->tc.ptr;
         link->pc = s.pc;
+        link->cs_base = s.cs_base;
         link->flags = s.flags;
     }
     return tb->tc.ptr;

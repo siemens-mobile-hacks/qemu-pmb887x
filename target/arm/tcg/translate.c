@@ -1317,7 +1317,8 @@ static void gen_goto_ptr(void)
 
 /*
  * The TB flags are constant within a TB, so an indirect jump that does not
- * change them reaches a TB whose flags differ only in the Thumb bit.
+ * change them reaches a TB whose flags2, its cs_base, differ only in the
+ * Thumb bit.
  */
 static void gen_linked_goto_ptr(DisasContext *s)
 {
@@ -1333,22 +1334,26 @@ static void gen_linked_goto_ptr(DisasContext *s)
         return;
     }
 
-    CPUARMTBFlags arm_flags = { .flags = s->base.tb->flags };
+    CPUARMTBFlags arm_flags = {
+        .flags = s->base.tb->flags,
+        .flags2 = s->base.tb->cs_base,
+    };
     DP_TBFLAG_AM32(arm_flags, CONDEXEC, 0);
     CPUARMTBFlags thumb_flags = arm_flags;
     DP_TBFLAG_AM32(arm_flags, THUMB, 0);
     DP_TBFLAG_AM32(thumb_flags, THUMB, 1);
 
     TCGv_i64 pc = tcg_temp_new_i64();
-    TCGv_i32 thumb = tcg_temp_new_i32();
-    TCGv_i32 flags = tcg_temp_new_i32();
+    TCGv_i64 thumb = tcg_temp_new_i64();
+    TCGv_i64 cs_base = tcg_temp_new_i64();
 
     tcg_gen_extu_i32_i64(pc, cpu_R[15]);
-    tcg_gen_ld8u_i32(thumb, tcg_env, offsetof(CPUARMState, thumb));
-    tcg_gen_movcond_i32(TCG_COND_NE, flags, thumb, tcg_constant_i32(0),
-                        tcg_constant_i32(thumb_flags.flags),
-                        tcg_constant_i32(arm_flags.flags));
-    tcg_gen_linked_lookup_and_goto_ptr(link, pc, flags);
+    tcg_gen_ld8u_i64(thumb, tcg_env, offsetof(CPUARMState, thumb));
+    tcg_gen_movcond_i64(TCG_COND_NE, cs_base, thumb, tcg_constant_i64(0),
+                        tcg_constant_i64(thumb_flags.flags2),
+                        tcg_constant_i64(arm_flags.flags2));
+    tcg_gen_linked_lookup_and_goto_ptr(link, pc, cs_base,
+                                       tcg_constant_i32(arm_flags.flags));
 }
 
 /* This will end the TB but doesn't guarantee we'll return to
