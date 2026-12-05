@@ -87,6 +87,8 @@ struct pmb887x_dif_t {
 	QEMUBH *rx_refill_bh;
 	bool in_schedule;
 	bool transfer_pending;
+	bool has_schedule_time;
+	int64_t schedule_time_ps;
 
 	bool tx_fifo_req;
 	bool rx_fifo_req;
@@ -239,8 +241,16 @@ static inline bool dif_is_pbc_enabled(pmb887x_dif_t *p) {
 	return (p->pbccon & DIFv2_PBCCON_PBBCONV_MODE) != 0;
 }
 
-static int64_t dif_get_now_ps(void) {
-	return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) * 1000;
+static int64_t dif_get_now_ps(pmb887x_dif_t *p) {
+	if (p->in_schedule && p->has_schedule_time)
+		return p->schedule_time_ps;
+
+	int64_t now_ps = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) * 1000;
+	if (p->in_schedule) {
+		p->schedule_time_ps = now_ps;
+		p->has_schedule_time = true;
+	}
+	return now_ps;
 }
 
 /* bsp dif-v2-timings: a parallel bus word takes ((ACCESSCYCLE - 1) mod 32) + 2 module clock cycles. */
@@ -255,7 +265,7 @@ static uint64_t dif_get_bus_word_ps(pmb887x_dif_t *p) {
 }
 
 static void dif_retire_tx_bus(pmb887x_dif_t *p) {
-	int64_t now_ps = dif_get_now_ps();
+	int64_t now_ps = dif_get_now_ps(p);
 	while (p->tx_bus_count != 0 && p->tx_bus_end_ps[p->tx_bus_first] <= now_ps) {
 		p->tx_bus_first = (p->tx_bus_first + 1) % FIFO_SIZE;
 		p->tx_bus_count--;
@@ -289,7 +299,7 @@ static void dif_occupy_tx_bus(pmb887x_dif_t *p, uint64_t word_ps) {
 		return;
 
 	g_assert(p->tx_bus_count < FIFO_SIZE);
-	int64_t end_ps = MAX(p->tx_bus_free_ps, dif_get_now_ps()) + words * word_ps;
+	int64_t end_ps = MAX(p->tx_bus_free_ps, dif_get_now_ps(p)) + words * word_ps;
 	p->tx_bus_end_ps[(p->tx_bus_first + p->tx_bus_count) % FIFO_SIZE] = end_ps;
 	p->tx_bus_count++;
 	p->tx_bus_free_ps = end_ps;
@@ -354,6 +364,7 @@ static void dif_schedule(pmb887x_dif_t *p) {
 		return;
 
 	p->in_schedule = true;
+	p->has_schedule_time = false;
 	while (p->transfer_pending) {
 		p->transfer_pending = false;
 		dif_work(p);
