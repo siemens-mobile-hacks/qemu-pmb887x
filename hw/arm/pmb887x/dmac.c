@@ -19,6 +19,7 @@
 #define DMAC_CHANNELS		8
 #define DMAC_REQUESTS		16
 #define DMAC_FIFO_SIZE		16
+#define DMAC_MAX_BURST_BYTES	(256 * sizeof(uint32_t))
 #define DMAC_MAX_TRANSFER_BYTES	((DMAC_CH_CONTROL_TRANSFER_SIZE >> DMAC_CH_CONTROL_TRANSFER_SIZE_SHIFT) * sizeof(uint32_t))
 #define DMAC_MAX_BURSTS_PER_PASS	10240
 
@@ -45,7 +46,7 @@ struct pmb887x_dmac_ch_t {
 	uint32_t fifo_bytes;
 	uint32_t delivered_byte_remainder;
 	bool is_source_address_final;
-	uint8_t fifo[DMAC_FIFO_SIZE];
+	uint8_t fifo[DMAC_MAX_BURST_BYTES];
 };
 
 struct pmb887x_dmac_pending_request_t {
@@ -412,9 +413,9 @@ static void dmac_transfer_memory(pmb887x_dmac_t *p, pmb887x_dmac_ch_t *ch, uint3
 	dmac_transfer_advance(p, ch, burst_size);
 }
 
-static void dmac_fifo_fill(pmb887x_dmac_t *p, pmb887x_dmac_ch_t *ch, uint32_t max_source_count) {
+static void dmac_fifo_fill(pmb887x_dmac_t *p, pmb887x_dmac_ch_t *ch, uint32_t max_source_count, uint32_t fifo_size) {
 	uint32_t src_width = dmac_get_width((ch->control & DMAC_CH_CONTROL_S_WIDTH) >> DMAC_CH_CONTROL_S_WIDTH_SHIFT);
-	uint32_t fifo_capacity = (DMAC_FIFO_SIZE - ch->fifo_bytes) / src_width;
+	uint32_t fifo_capacity = (fifo_size - ch->fifo_bytes) / src_width;
 	uint32_t source_count = MIN(max_source_count, fifo_capacity);
 
 	if (dmac_is_dmac_flow_controller(ch->config & DMAC_CH_CONFIG_FLOW_CTRL)) {
@@ -444,17 +445,18 @@ static void dmac_fifo_fill(pmb887x_dmac_t *p, pmb887x_dmac_ch_t *ch, uint32_t ma
 }
 
 static void dmac_fifo_drain(pmb887x_dmac_t *p, pmb887x_dmac_ch_t *ch, uint32_t bytes) {
-	uint8_t buffer[DMAC_FIFO_SIZE] QEMU_ALIGNED(4) = { 0 };
+	uint8_t buffer[DMAC_MAX_BURST_BYTES] QEMU_ALIGNED(4);
 	uint32_t src_width = dmac_get_width((ch->control & DMAC_CH_CONTROL_S_WIDTH) >> DMAC_CH_CONTROL_S_WIDTH_SHIFT);
 	uint32_t dst_width = dmac_get_width((ch->control & DMAC_CH_CONTROL_D_WIDTH) >> DMAC_CH_CONTROL_D_WIDTH_SHIFT);
 	enum device_endian dst_endian = dmac_master_endian(p, (ch->control & DMAC_CH_CONTROL_D_AHB2) != 0);
 	uint32_t remaining_bytes = ch->fifo_bytes - bytes;
+	uint32_t count = DIV_ROUND_UP(bytes, dst_width);
 	memcpy(buffer, ch->fifo, bytes);
+	memset(buffer + bytes, 0, count * dst_width - bytes);
 	memmove(ch->fifo, ch->fifo + bytes, remaining_bytes);
 	ch->fifo_bytes -= bytes;
 
 	ch->dst_addr &= ~(dst_width - 1);
-	uint32_t count = DIV_ROUND_UP(bytes, dst_width);
 	if (dst_endian == DEVICE_BIG_ENDIAN && dst_width > 1)
 		dmac_swap_byte_order(buffer, dst_width, count);
 
@@ -513,6 +515,19 @@ static void dmac_transfer_source_to_memory(pmb887x_dmac_t *p, pmb887x_dmac_ch_t 
 	dmac_transfer_advance(p, ch, source_count);
 }
 
+static bool dmac_is_source_direct(pmb887x_dmac_t *p, pmb887x_dmac_ch_t *ch, uint32_t bytes) {
+	if (!(ch->control & DMAC_CH_CONTROL_SI))
+		return false;
+
+	hwaddr start = ch->src_addr & ~(hwaddr) (sizeof(uint32_t) - 1);
+	hwaddr size = ROUND_UP(ch->src_addr + bytes, sizeof(uint32_t)) - start;
+	hwaddr mapped_size = size;
+	hwaddr offset;
+	MemoryRegion *mr = address_space_translate(&p->downstream_as, start, &offset, &mapped_size, false,
+		MEMTXATTRS_UNSPECIFIED);
+	return mapped_size >= size && memory_access_is_direct(mr, false, MEMTXATTRS_UNSPECIFIED);
+}
+
 static bool dmac_transfer_memory_to_destination(
 	pmb887x_dmac_t *p,
 	pmb887x_dmac_ch_t *ch,
@@ -522,12 +537,15 @@ static bool dmac_transfer_memory_to_destination(
 	uint32_t src_width = dmac_get_width((ch->control & DMAC_CH_CONTROL_S_WIDTH) >> DMAC_CH_CONTROL_S_WIDTH_SHIFT);
 	uint32_t dst_width = dmac_get_width((ch->control & DMAC_CH_CONTROL_D_WIDTH) >> DMAC_CH_CONTROL_D_WIDTH_SHIFT);
 	uint32_t remaining_bytes = destination_count * dst_width;
+	uint32_t source_bytes = ROUND_UP(remaining_bytes, src_width);
+	bool is_burst_staged = source_bytes > DMAC_FIFO_SIZE && dmac_is_source_direct(p, ch, source_bytes);
+	uint32_t fifo_size = is_burst_staged ? source_bytes : DMAC_FIFO_SIZE;
 	while (remaining_bytes > 0 && (ch->config & DMAC_CH_CONFIG_ENABLE)) {
 		if (ch->fifo_bytes == 0) {
 			if ((ch->config & DMAC_CH_CONFIG_HALT))
 				break;
 			uint32_t source_count = DIV_ROUND_UP(remaining_bytes, src_width);
-			dmac_fifo_fill(p, ch, prefetch_after_transfer ? UINT32_MAX : source_count);
+			dmac_fifo_fill(p, ch, prefetch_after_transfer ? UINT32_MAX : source_count, fifo_size);
 			if (ch->fifo_bytes == 0)
 				break;
 		}
@@ -538,7 +556,7 @@ static bool dmac_transfer_memory_to_destination(
 	}
 
 	if (prefetch_after_transfer && (ch->config & DMAC_CH_CONFIG_ENABLE) && !(ch->config & DMAC_CH_CONFIG_HALT))
-		dmac_fifo_fill(p, ch, UINT32_MAX);
+		dmac_fifo_fill(p, ch, UINT32_MAX, DMAC_FIFO_SIZE);
 	return remaining_bytes == 0 || !(ch->config & DMAC_CH_CONFIG_ENABLE);
 }
 
@@ -640,7 +658,7 @@ static void dmac_run_per2per_destination(
 			if (source.count > capacity)
 				return;
 
-			dmac_fifo_fill(p, ch, source.count);
+			dmac_fifo_fill(p, ch, source.count, DMAC_FIFO_SIZE);
 			dmac_ack_request(p, source.request, src_sel, src_periph);
 		}
 		if (ch->fifo_bytes < destination_bytes)
@@ -677,7 +695,7 @@ static void dmac_last_source_capture(
 	uint32_t capacity = (DMAC_FIFO_SIZE - ch->fifo_bytes) / src_width;
 	uint32_t count = MIN(ch->remaining_source_count, capacity);
 	if (count) {
-		dmac_fifo_fill(p, ch, count);
+		dmac_fifo_fill(p, ch, count, DMAC_FIFO_SIZE);
 		ch->remaining_source_count -= count;
 	}
 	if (ch->remaining_source_count || ch->is_source_address_final)
@@ -730,7 +748,7 @@ static void dmac_run_per2per_source(
 			if (source.count > capacity)
 				return;
 
-			dmac_fifo_fill(p, ch, source.count);
+			dmac_fifo_fill(p, ch, source.count, DMAC_FIFO_SIZE);
 			dmac_fifo_drain(p, ch, MIN(destination_bytes, ch->fifo_bytes));
 			dmac_ack_request(p, source.request, src_sel, src_periph);
 			dmac_ack_request(p, &p->breq, dst_sel, dst_periph);
