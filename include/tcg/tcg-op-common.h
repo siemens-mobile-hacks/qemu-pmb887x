@@ -108,6 +108,28 @@ void tcg_gen_lookup_and_goto_ptr(void);
 void tcg_gen_linked_lookup_and_goto_ptr(TBLookupLink *link, TCGv_i64 pc,
                                         TCGv_i64 cs_base, TCGv_i32 flags);
 
+/**
+ * tcg_gen_return_link_push() - remember the return address of a call
+ * @link: Link of the return address, or NULL if the TB has no links
+ *
+ * Push @link onto the return link ring of the CPU, overwriting the oldest
+ * entry when the ring is full.
+ */
+void tcg_gen_return_link_push(TBLookupLink *link);
+
+/**
+ * tcg_gen_return_lookup_and_goto_ptr() - return through the return link ring
+ * @pc: Guest address of the target TB
+ * @cs_base: cs_base of the target TB
+ * @flags: TB flags of the target TB
+ *
+ * Pop the latest link from the return link ring and behave as
+ * tcg_gen_linked_lookup_and_goto_ptr() with it, or as
+ * tcg_gen_lookup_and_goto_ptr() when the ring has none.
+ */
+void tcg_gen_return_lookup_and_goto_ptr(TCGv_i64 pc, TCGv_i64 cs_base,
+                                        TCGv_i32 flags);
+
 void tcg_gen_plugin_cb(unsigned from);
 void tcg_gen_plugin_mem_cb(TCGv_i64 addr, unsigned meminfo);
 

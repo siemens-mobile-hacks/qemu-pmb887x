@@ -352,15 +352,22 @@ typedef union IcountDecr {
     } u16;
 } IcountDecr;
 
+#define TB_RETURN_LINKS 16
+
 /**
  * CPUNegativeOffsetState: Elements of CPUState most efficiently accessed
  *                         from CPUArchState, via small negative offsets.
+ * @return_link_top: Latest entry of @return_links.
+ * @return_links: Ring of lookup links of the return addresses of the latest
+ *                calls, before @tlb to keep the TLB close to CPUArchState.
  * @can_do_io: True if memory-mapped IO is allowed.
  * @plugin_mem_cbs: active plugin memory callbacks
  * @plugin_mem_value_low: 64 lower bits of latest accessed mem value.
  * @plugin_mem_value_high: 64 higher bits of latest accessed mem value.
  */
 typedef struct CPUNegativeOffsetState {
+    uint32_t return_link_top;
+    TBLookupLink *return_links[TB_RETURN_LINKS];
     CPUTLB tlb;
 #ifdef CONFIG_PLUGIN
     /*

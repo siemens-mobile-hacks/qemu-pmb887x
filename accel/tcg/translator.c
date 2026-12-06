@@ -15,6 +15,7 @@
 #include "accel/tcg/cpu-mmu-index.h"
 #include "exec/target_page.h"
 #include "exec/translator.h"
+#include "hw/core/cpu.h"
 #include "accel/tcg/memory-timing.h"
 #include "exec/plugin-gen.h"
 #include "tcg/tcg-op-common.h"
@@ -169,12 +170,15 @@ bool translator_use_goto_tb(DisasContextBase *db, vaddr dest)
 
 static GPtrArray *translator_lookup_links;
 
+bool translator_use_lookup_links(DisasContextBase *db)
+{
+    return tcg_cross_page_links &&
+           !(tb_cflags(db->tb) & (CF_PCREL | CF_MEMORY_TIMING | CF_NO_GOTO_TB));
+}
+
 TBLookupLink *translator_lookup_link_new(DisasContextBase *db)
 {
-    if (!tcg_cross_page_links) {
-        return NULL;
-    }
-    if (tb_cflags(db->tb) & (CF_PCREL | CF_MEMORY_TIMING | CF_NO_GOTO_TB)) {
+    if (!translator_use_lookup_links(db)) {
         return NULL;
     }
     if (translator_lookup_links == NULL) {
@@ -186,8 +190,21 @@ TBLookupLink *translator_lookup_link_new(DisasContextBase *db)
     return link;
 }
 
+void translator_return_link_push(DisasContextBase *db)
+{
+    if (tcg_cross_page_links) {
+        tcg_gen_return_link_push(translator_lookup_link_new(db));
+    }
+}
+
 void translator_lookup_links_reset(void)
 {
+    CPUState *cpu;
+
+    CPU_FOREACH(cpu) {
+        cpu->neg.return_link_top = 0;
+        memset(cpu->neg.return_links, 0, sizeof(cpu->neg.return_links));
+    }
     if (translator_lookup_links != NULL) {
         g_ptr_array_set_size(translator_lookup_links, 0);
     }

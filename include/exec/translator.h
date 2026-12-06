@@ -167,11 +167,28 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
 bool translator_use_goto_tb(DisasContextBase *db, vaddr dest);
 
 /**
+ * translator_use_lookup_links
+ * @db: Disassembly context
+ *
+ * Return true if indirect exits of the current TB may use lookup links.
+ */
+bool translator_use_lookup_links(DisasContextBase *db);
+
+/**
+ * translator_return_link_push
+ * @db: Disassembly context
+ *
+ * Emit code that remembers the return address of the call being translated,
+ * for an indirect exit that returns with tcg_gen_return_lookup_and_goto_ptr().
+ */
+void translator_return_link_push(DisasContextBase *db);
+
+/**
  * translator_lookup_link_new
  * @db: Disassembly context
  *
- * Return a lookup link for an indirect exit of the current TB whose target
- * has the cs_base of the current TB, or NULL if such links are not used.
+ * Return a lookup link for an indirect exit of the current TB, or NULL if
+ * the TB does not use lookup links.
  */
 TBLookupLink *translator_lookup_link_new(DisasContextBase *db);
 

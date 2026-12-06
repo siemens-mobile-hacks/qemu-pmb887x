@@ -1320,8 +1320,7 @@ static void gen_goto_ptr(void)
  * change them reaches a TB whose flags2, its cs_base, differ only in the
  * Thumb bit.
  */
-static void gen_linked_goto_ptr_same_flags(DisasContext *s, TBLookupLink *link,
-                                           TCGv_i64 pc)
+static uint32_t gen_same_tb_flags(DisasContext *s, TCGv_i64 cs_base)
 {
     CPUARMTBFlags arm_flags = {
         .flags = s->base.tb->flags,
@@ -1333,14 +1332,12 @@ static void gen_linked_goto_ptr_same_flags(DisasContext *s, TBLookupLink *link,
     DP_TBFLAG_AM32(thumb_flags, THUMB, 1);
 
     TCGv_i64 thumb = tcg_temp_new_i64();
-    TCGv_i64 cs_base = tcg_temp_new_i64();
 
     tcg_gen_ld8u_i64(thumb, tcg_env, offsetof(CPUARMState, thumb));
     tcg_gen_movcond_i64(TCG_COND_NE, cs_base, thumb, tcg_constant_i64(0),
                         tcg_constant_i64(thumb_flags.flags2),
                         tcg_constant_i64(arm_flags.flags2));
-    tcg_gen_linked_lookup_and_goto_ptr(link, pc, cs_base,
-                                       tcg_constant_i32(arm_flags.flags));
+    return arm_flags.flags;
 }
 
 /*
@@ -1349,12 +1346,10 @@ static void gen_linked_goto_ptr_same_flags(DisasContext *s, TBLookupLink *link,
  * write leaves VECLEN and VECSTRIDE as this TB has them.  PSTATE__SS is left
  * out, so an active single step only misses the link.
  */
-static void gen_linked_goto_ptr_env_flags(DisasContext *s, TBLookupLink *link,
-                                          TCGv_i64 pc)
+static TCGv_i32 gen_env_tb_flags(DisasContext *s, TCGv_i64 cs_base)
 {
     uint64_t vec_mask = R_TBFLAG_A32_VECLEN_MASK | R_TBFLAG_A32_VECSTRIDE_MASK;
     TCGv_i32 flags = tcg_temp_new_i32();
-    TCGv_i64 cs_base = tcg_temp_new_i64();
     TCGv_i64 field = tcg_temp_new_i64();
     TCGv_i32 fpexc = tcg_temp_new_i32();
 
@@ -1376,29 +1371,42 @@ static void gen_linked_goto_ptr_env_flags(DisasContext *s, TBLookupLink *link,
     tcg_gen_ld32u_i64(field, tcg_env, offsetof(CPUARMState, condexec_bits));
     tcg_gen_deposit_i64(cs_base, cs_base, field, R_TBFLAG_AM32_CONDEXEC_SHIFT,
                         R_TBFLAG_AM32_CONDEXEC_LENGTH);
-
-    tcg_gen_linked_lookup_and_goto_ptr(link, pc, cs_base, flags);
+    return flags;
 }
 
 static void gen_linked_goto_ptr(DisasContext *s)
 {
-    TBLookupLink *link = NULL;
+    bool use_links = !s->condexec_mask && !arm_dc_feature(s, ARM_FEATURE_M) &&
+                     translator_use_lookup_links(&s->base);
 
-    if (!s->condexec_mask && !arm_dc_feature(s, ARM_FEATURE_M)) {
-        link = translator_lookup_link_new(&s->base);
-    }
-    if (link == NULL) {
+    if (!use_links) {
         gen_goto_ptr();
         return;
     }
 
     TCGv_i64 pc = tcg_temp_new_i64();
+    TCGv_i64 cs_base = tcg_temp_new_i64();
+    TCGv_i32 flags;
 
     tcg_gen_extu_i32_i64(pc, cpu_R[15]);
     if (s->jump_changes_tb_flags) {
-        gen_linked_goto_ptr_env_flags(s, link, pc);
+        flags = gen_env_tb_flags(s, cs_base);
     } else {
-        gen_linked_goto_ptr_same_flags(s, link, pc);
+        flags = tcg_constant_i32(gen_same_tb_flags(s, cs_base));
+    }
+
+    if (s->jump_is_return) {
+        tcg_gen_return_lookup_and_goto_ptr(pc, cs_base, flags);
+    } else {
+        tcg_gen_linked_lookup_and_goto_ptr(translator_lookup_link_new(&s->base),
+                                           pc, cs_base, flags);
+    }
+}
+
+static void gen_return_link_push(DisasContext *s)
+{
+    if (!arm_dc_feature(s, ARM_FEATURE_M)) {
+        translator_return_link_push(&s->base);
     }
 }
 
@@ -3587,6 +3595,7 @@ static bool trans_BX(DisasContext *s, arg_BX *a)
         return false;
     }
     gen_bx_excret(s, load_reg(s, a->rm));
+    s->jump_is_return = a->rm == 14;
     return true;
 }
 
@@ -3621,6 +3630,7 @@ static bool trans_BLX_r(DisasContext *s, arg_BLX_r *a)
     }
     tmp = load_reg(s, a->rm);
     gen_pc_plus_diff(s, cpu_R[14], curr_insn_len(s) | s->thumb);
+    gen_return_link_push(s);
     gen_bx(s, tmp);
     return true;
 }
@@ -4068,6 +4078,9 @@ static bool op_load_ri(DisasContext *s, arg_ldst_ri *a,
      */
     op_addr_ri_post(s, a, addr);
     store_reg_from_load(s, a->rt, tmp);
+    if (a->rt == 15) {
+        s->jump_is_return = a->rn == 13;
+    }
     return true;
 }
 
@@ -5363,6 +5376,9 @@ static bool do_ldm(DisasContext *s, arg_ldst_block *a)
             store_pc_exc_ret(s, tmp);
         } else {
             store_reg_from_load(s, i, tmp);
+            if (i == 15) {
+                s->jump_is_return = a->rn == 13;
+            }
         }
 
         /* No need to add after the last transfer.  */
@@ -5490,6 +5506,7 @@ static bool trans_B_cond_thumb(DisasContext *s, arg_ci *a)
 static bool trans_BL(DisasContext *s, arg_i *a)
 {
     gen_pc_plus_diff(s, cpu_R[14], curr_insn_len(s) | s->thumb);
+    gen_return_link_push(s);
     gen_jmp(s, jmp_diff(s, a->imm));
     return true;
 }
@@ -5509,6 +5526,7 @@ static bool trans_BLX_i(DisasContext *s, arg_BLX_i *a)
         return false;
     }
     gen_pc_plus_diff(s, cpu_R[14], curr_insn_len(s) | s->thumb);
+    gen_return_link_push(s);
     store_cpu_field_constant(!s->thumb, thumb);
     /* This jump is computed from an aligned PC: subtract off the low bits. */
     gen_jmp(s, jmp_diff(s, a->imm - (s->pc_curr & 3)));
@@ -5529,6 +5547,7 @@ static bool trans_BL_suffix(DisasContext *s, arg_BL_suffix *a)
     assert(!arm_dc_feature(s, ARM_FEATURE_THUMB2));
     tcg_gen_addi_i32(tmp, cpu_R[14], (a->imm << 1) | 1);
     gen_pc_plus_diff(s, cpu_R[14], curr_insn_len(s) | 1);
+    gen_return_link_push(s);
     gen_bx(s, tmp);
     return true;
 }
@@ -5545,6 +5564,7 @@ static bool trans_BLX_suffix(DisasContext *s, arg_BLX_suffix *a)
     tcg_gen_addi_i32(tmp, cpu_R[14], a->imm << 1);
     tcg_gen_andi_i32(tmp, tmp, 0xfffffffc);
     gen_pc_plus_diff(s, cpu_R[14], curr_insn_len(s) | 1);
+    gen_return_link_push(s);
     gen_bx(s, tmp);
     return true;
 }
