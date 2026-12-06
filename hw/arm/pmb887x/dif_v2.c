@@ -911,14 +911,19 @@ static void dif_tx_from_fifo(pmb887x_dif_t *p) {
 	uint32_t align = dif_get_tx_align(p);
 	uint32_t lanes_per_entry = 4 / align;
 	uint32_t word_bits = dif_get_tx_word_bits(p);
+	bool is_inband = (p->perreg & DIFv2_PERREG_INBAND) != 0;
+	bool is_serial = dif_is_serial(p);
+	bool is_pbc_enabled = dif_is_pbc_enabled(p);
 
 	uint64_t bus_word_ps = dif_get_bus_word_ps(p);
 	QEMU_UNINITIALIZED uint32_t parallel_words[FIFO_SIZE * 4 * 4];
 	uint32_t parallel_word_count = 0;
+	uint32_t bsconf_word_count = 0;
+	bool is_color_converted = false;
 	while (fifo32_num_used(&p->tx_fifo) > 0) {
 		uint32_t value = fifo32_pop(&p->tx_fifo);
 		uint32_t tx_csreg = fifo32_pop(&p->tx_csreg_fifo);
-		if ((p->perreg & DIFv2_PERREG_INBAND) != 0) {
+		if (is_inband) {
 			uint32_t inband_csreg = dif_txd_control_to_csreg(value);
 
 			value = (value & ~DIFv2_TXD_BYTE3) | dif_csreg_to_txd_control(tx_csreg);
@@ -931,9 +936,11 @@ static void dif_tx_from_fifo(pmb887x_dif_t *p) {
 		bool is_csreg_changed = !p->is_tx_csreg_active || tx_csreg != p->tx_csreg;
 		p->tx_csreg = tx_csreg;
 		p->is_tx_csreg_active = true;
-		if (is_csreg_changed)
+		if (is_csreg_changed) {
 			dif_update_gpio_state(p);
-		uint32_t bsconf_word_count = dif_get_bsconf_word_count(p);
+			bsconf_word_count = dif_get_bsconf_word_count(p);
+			is_color_converted = (tx_csreg & DIFv2_CSREG_GRACMD) != 0;
+		}
 		uint32_t words_in_fifo_reg = MIN(lanes_per_entry, p->tx_words_remaining);
 		bool is_direct_write = p->state == DIF_STATE_NONE;
 
@@ -944,7 +951,6 @@ static void dif_tx_from_fifo(pmb887x_dif_t *p) {
 			words_in_fifo_reg = lanes_per_entry; // Direct TXD writes do not require TPS_CTRL.
 		if (p->state == DIF_STATE_NONE)
 			p->tx_words_preloaded += bsconf_word_count != 0 ? 1 : words_in_fifo_reg;
-		bool is_color_converted = (dif_get_transfer_csreg(p) & DIFv2_CSREG_GRACMD) != 0;
 
 		if (bsconf_word_count != 0) {
 			bool has_bus_words = false;
@@ -954,7 +960,7 @@ static void dif_tx_from_fifo(pmb887x_dif_t *p) {
 
 				if (is_color_converted)
 					lane_value = dif_convert_color(p, lane_value);
-				if (dif_is_pbc_enabled(p)) {
+				if (is_pbc_enabled) {
 					uint32_t converted;
 
 					if (!dif_convert_word(p, lane_value, &converted))
@@ -965,16 +971,15 @@ static void dif_tx_from_fifo(pmb887x_dif_t *p) {
 				}
 
 				has_bus_words = true;
-				for (uint32_t i = 0; i < bsconf_word_count; i++) {
-					uint16_t word = (lane_value >> (8 * i)) & 0xFF;
-
-					if (!dif_is_serial(p)) {
-						parallel_words[parallel_word_count++] = word;
-						p->tx_bus_words++;
-					} else if (!dif_send_word(p, word)) {
-						goto done;
-					}
+				if (!is_serial) {
+					for (uint32_t i = 0; i < bsconf_word_count; i++)
+						parallel_words[parallel_word_count++] = (lane_value >> (8 * i)) & 0xFF;
+					p->tx_bus_words += bsconf_word_count;
+					continue;
 				}
+				for (uint32_t i = 0; i < bsconf_word_count; i++)
+					if (!dif_send_word(p, (lane_value >> (8 * i)) & 0xFF))
+						goto done;
 			}
 			if (!has_bus_words)
 				continue;
@@ -1003,7 +1008,7 @@ static void dif_tx_from_fifo(pmb887x_dif_t *p) {
 		}
 	}
 
-	if (p->tx_words_remaining == 0 && dif_is_serial(p))
+	if (p->tx_words_remaining == 0 && is_serial)
 		dif_flush_rx_buffer(p);
 
 done:
@@ -1025,7 +1030,8 @@ static void dif_work(pmb887x_dif_t *p) {
 			dif_tx_fifo_req(p);
 		}
 	} else if (p->state == DIF_STATE_TX) {
-		dif_tx_from_fifo(p);
+		if (!fifo32_is_empty(&p->tx_fifo))
+			dif_tx_from_fifo(p);
 
 		if (p->tx_words_remaining == 0) {
 			DEBUG_LOG(&p->dbg, "transfer done\n");
