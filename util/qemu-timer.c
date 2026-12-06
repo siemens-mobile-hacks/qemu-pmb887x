@@ -574,6 +574,12 @@ bool timerlist_run_timers(QEMUTimerList *timer_list)
     if (!qatomic_read(&timer_list->active_timers)) {
         return false;
     }
+    if (qemu_virtual_timers_on_vcpu &&
+        timer_list == main_loop_tlg.tl[QEMU_CLOCK_VIRTUAL] &&
+        qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) <
+        qatomic_load_acquire(&qemu_virtual_clock_cap)) {
+        return false;
+    }
 
     qemu_event_reset(&timer_list->timers_done_ev);
     if (!timer_list->clock->enabled) {
