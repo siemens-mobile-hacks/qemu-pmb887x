@@ -445,7 +445,7 @@ static void dmac_fifo_fill(pmb887x_dmac_t *p, pmb887x_dmac_ch_t *ch, uint32_t ma
 }
 
 static void dmac_fifo_drain(pmb887x_dmac_t *p, pmb887x_dmac_ch_t *ch, uint32_t bytes) {
-	uint8_t buffer[DMAC_MAX_BURST_BYTES] QEMU_ALIGNED(4);
+	QEMU_UNINITIALIZED uint8_t buffer[DMAC_MAX_BURST_BYTES] QEMU_ALIGNED(4);
 	uint32_t src_width = dmac_get_width((ch->control & DMAC_CH_CONTROL_S_WIDTH) >> DMAC_CH_CONTROL_S_WIDTH_SHIFT);
 	uint32_t dst_width = dmac_get_width((ch->control & DMAC_CH_CONTROL_D_WIDTH) >> DMAC_CH_CONTROL_D_WIDTH_SHIFT);
 	enum device_endian dst_endian = dmac_master_endian(p, (ch->control & DMAC_CH_CONTROL_D_AHB2) != 0);

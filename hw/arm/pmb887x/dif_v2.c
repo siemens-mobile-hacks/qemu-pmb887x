@@ -913,7 +913,7 @@ static void dif_tx_from_fifo(pmb887x_dif_t *p) {
 	uint32_t word_bits = dif_get_tx_word_bits(p);
 
 	uint64_t bus_word_ps = dif_get_bus_word_ps(p);
-	uint32_t parallel_words[FIFO_SIZE * 4 * 4];
+	QEMU_UNINITIALIZED uint32_t parallel_words[FIFO_SIZE * 4 * 4];
 	uint32_t parallel_word_count = 0;
 	while (fifo32_num_used(&p->tx_fifo) > 0) {
 		uint32_t value = fifo32_pop(&p->tx_fifo);

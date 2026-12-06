@@ -368,7 +368,7 @@ void dsp_i2s_advance(dsp_device_t *device, size_t cycles) {
 		i2s_configure(state, true, sample_rate_hz, channels);
 
 		while (i2s_transmit_active(state) && frames != 0) {
-			int16_t samples[I2S_OUTPUT_BATCH_FRAMES * I2S_FRAME_SLOTS];
+			QEMU_UNINITIALIZED int16_t samples[I2S_OUTPUT_BATCH_FRAMES * I2S_FRAME_SLOTS];
 			size_t output_frames = 0;
 
 			while (i2s_transmit_active(state) && frames != 0 && output_frames < I2S_OUTPUT_BATCH_FRAMES) {
