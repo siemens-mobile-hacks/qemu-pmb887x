@@ -1320,20 +1320,9 @@ static void gen_goto_ptr(void)
  * change them reaches a TB whose flags2, its cs_base, differ only in the
  * Thumb bit.
  */
-static void gen_linked_goto_ptr(DisasContext *s)
+static void gen_linked_goto_ptr_same_flags(DisasContext *s, TBLookupLink *link,
+                                           TCGv_i64 pc)
 {
-    TBLookupLink *link = NULL;
-
-    bool keeps_tb_flags = !s->jump_changes_tb_flags && !s->condexec_mask;
-
-    if (keeps_tb_flags && !arm_dc_feature(s, ARM_FEATURE_M)) {
-        link = translator_lookup_link_new(&s->base);
-    }
-    if (link == NULL) {
-        gen_goto_ptr();
-        return;
-    }
-
     CPUARMTBFlags arm_flags = {
         .flags = s->base.tb->flags,
         .flags2 = s->base.tb->cs_base,
@@ -1343,17 +1332,74 @@ static void gen_linked_goto_ptr(DisasContext *s)
     DP_TBFLAG_AM32(arm_flags, THUMB, 0);
     DP_TBFLAG_AM32(thumb_flags, THUMB, 1);
 
-    TCGv_i64 pc = tcg_temp_new_i64();
     TCGv_i64 thumb = tcg_temp_new_i64();
     TCGv_i64 cs_base = tcg_temp_new_i64();
 
-    tcg_gen_extu_i32_i64(pc, cpu_R[15]);
     tcg_gen_ld8u_i64(thumb, tcg_env, offsetof(CPUARMState, thumb));
     tcg_gen_movcond_i64(TCG_COND_NE, cs_base, thumb, tcg_constant_i64(0),
                         tcg_constant_i64(thumb_flags.flags2),
                         tcg_constant_i64(arm_flags.flags2));
     tcg_gen_linked_lookup_and_goto_ptr(link, pc, cs_base,
                                        tcg_constant_i32(arm_flags.flags));
+}
+
+/*
+ * After a CPSR write the target flags are those of arm_get_tb_cpu_state():
+ * env->hflags, which the write rebuilt, with the uncached A32 fields.  A CPSR
+ * write leaves VECLEN and VECSTRIDE as this TB has them.  PSTATE__SS is left
+ * out, so an active single step only misses the link.
+ */
+static void gen_linked_goto_ptr_env_flags(DisasContext *s, TBLookupLink *link,
+                                          TCGv_i64 pc)
+{
+    uint64_t vec_mask = R_TBFLAG_A32_VECLEN_MASK | R_TBFLAG_A32_VECSTRIDE_MASK;
+    TCGv_i32 flags = tcg_temp_new_i32();
+    TCGv_i64 cs_base = tcg_temp_new_i64();
+    TCGv_i64 field = tcg_temp_new_i64();
+    TCGv_i32 fpexc = tcg_temp_new_i32();
+
+    tcg_gen_ld_i32(flags, tcg_env, offsetof(CPUARMState, hflags.flags));
+    tcg_gen_ld_i64(cs_base, tcg_env, offsetof(CPUARMState, hflags.flags2));
+    tcg_gen_andi_i64(cs_base, cs_base, ~vec_mask);
+    tcg_gen_ori_i64(cs_base, cs_base, s->base.tb->cs_base & vec_mask);
+
+    tcg_gen_ld_i32(fpexc, tcg_env,
+                   offsetof(CPUARMState, vfp.xregs[ARM_VFP_FPEXC]));
+    tcg_gen_extract_i32(fpexc, fpexc, 30, 1);
+    tcg_gen_extu_i32_i64(field, fpexc);
+    tcg_gen_shli_i64(field, field, R_TBFLAG_A32_VFPEN_SHIFT);
+    tcg_gen_or_i64(cs_base, cs_base, field);
+
+    tcg_gen_ld8u_i64(field, tcg_env, offsetof(CPUARMState, thumb));
+    tcg_gen_deposit_i64(cs_base, cs_base, field, R_TBFLAG_AM32_THUMB_SHIFT,
+                        R_TBFLAG_AM32_THUMB_LENGTH);
+    tcg_gen_ld32u_i64(field, tcg_env, offsetof(CPUARMState, condexec_bits));
+    tcg_gen_deposit_i64(cs_base, cs_base, field, R_TBFLAG_AM32_CONDEXEC_SHIFT,
+                        R_TBFLAG_AM32_CONDEXEC_LENGTH);
+
+    tcg_gen_linked_lookup_and_goto_ptr(link, pc, cs_base, flags);
+}
+
+static void gen_linked_goto_ptr(DisasContext *s)
+{
+    TBLookupLink *link = NULL;
+
+    if (!s->condexec_mask && !arm_dc_feature(s, ARM_FEATURE_M)) {
+        link = translator_lookup_link_new(&s->base);
+    }
+    if (link == NULL) {
+        gen_goto_ptr();
+        return;
+    }
+
+    TCGv_i64 pc = tcg_temp_new_i64();
+
+    tcg_gen_extu_i32_i64(pc, cpu_R[15]);
+    if (s->jump_changes_tb_flags) {
+        gen_linked_goto_ptr_env_flags(s, link, pc);
+    } else {
+        gen_linked_goto_ptr_same_flags(s, link, pc);
+    }
 }
 
 /* This will end the TB but doesn't guarantee we'll return to
