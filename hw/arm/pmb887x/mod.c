@@ -220,10 +220,8 @@ static void pmb887x_srb_set_events(pmb887x_srb_reg_t *reg, uint32_t events, int 
 		reg->last_state &= ~changed_irqs;
 	}
 
-	for (int i = 0; i < 32; i++) {
-		if ((changed_irqs & (1U << i)))
-			pmb887x_srb_set_irq(reg, i, level);
-	}
+	for (uint32_t pending = changed_irqs; pending != 0; pending &= pending - 1)
+		pmb887x_srb_set_irq(reg, ctz32(pending), level);
 
 	if (reg->event_handler)
 		reg->event_handler(reg->event_handler_opaque, events, level);
@@ -234,7 +232,9 @@ void pmb887x_srb_set_imsc(pmb887x_srb_reg_t *reg, uint32_t value) {
 	uint32_t new_enabled = value & ~reg->imsc;
 	reg->imsc = value;
 
-	for (int i = 0; i < 32; i++) {
+	uint32_t changed = (disabled & reg->last_state) | (new_enabled & reg->ris);
+	for (uint32_t pending = changed; pending != 0; pending &= pending - 1) {
+		int i = ctz32(pending);
 		uint32_t mask = 1U << i;
 
 		if ((disabled & mask) && (reg->last_state & mask)) {
