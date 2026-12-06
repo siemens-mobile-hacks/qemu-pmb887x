@@ -162,77 +162,96 @@ void lcd_set_transform(LCDState *lcd, bool flip_h_pins, bool flip_v_pins) {
         lcd->flip_vertical);
 }
 
-static void lcd_mark_dirty(LCDState *lcd, uint32_t column, uint32_t row) {
-    if (column < lcd->gram_x || row < lcd->gram_y)
+static void lcd_mark_dirty(LCDState *lcd, const LCDRect *gram_rect) {
+    int x1 = MAX(gram_rect->x1 - (int) lcd->gram_x, 0);
+    int y1 = MAX(gram_rect->y1 - (int) lcd->gram_y, 0);
+    int x2 = MIN(gram_rect->x2 - (int) lcd->gram_x, (int) lcd->width - 1);
+    int y2 = MIN(gram_rect->y2 - (int) lcd->gram_y, (int) lcd->height - 1);
+    if (x1 > x2 || y1 > y2)
         return;
 
-    uint32_t x = column - lcd->gram_x;
-    uint32_t y = row - lcd->gram_y;
-    if (x >= lcd->width || y >= lcd->height)
-        return;
-
-    lcd->dirty.x1 = MIN(lcd->dirty.x1, x);
-    lcd->dirty.y1 = MIN(lcd->dirty.y1, y);
-    lcd->dirty.x2 = MAX(lcd->dirty.x2, x);
-    lcd->dirty.y2 = MAX(lcd->dirty.y2, y);
+    lcd->dirty.x1 = MIN(lcd->dirty.x1, x1);
+    lcd->dirty.y1 = MIN(lcd->dirty.y1, y1);
+    lcd->dirty.x2 = MAX(lcd->dirty.x2, x2);
+    lcd->dirty.y2 = MAX(lcd->dirty.y2, y2);
 }
 
-static inline bool lcd_incr_ac_x(LCDState *lcd) {
+static inline bool lcd_incr_ac_x(const LCDState *lcd, int *x) {
     if (lcd->ac_x == LCD_AC_INC) {
-        lcd->buffer_x++;
-        if (lcd->buffer_x > lcd->window.x2) {
-            lcd->buffer_x = lcd->window.x1;
+        (*x)++;
+        if (*x > lcd->window.x2) {
+            *x = lcd->window.x1;
             return true;
         }
     } else {
-        lcd->buffer_x--;
-        if (lcd->buffer_x < lcd->window.x1) {
-            lcd->buffer_x = lcd->window.x2;
+        (*x)--;
+        if (*x < lcd->window.x1) {
+            *x = lcd->window.x2;
             return true;
         }
     }
     return false;
 }
 
-static inline bool lcd_incr_ac_y(LCDState *lcd) {
+static inline bool lcd_incr_ac_y(const LCDState *lcd, int *y) {
     if (lcd->ac_y == LCD_AC_INC) {
-        lcd->buffer_y++;
-        if (lcd->buffer_y > lcd->window.y2) {
-            lcd->buffer_y = lcd->window.y1;
+        (*y)++;
+        if (*y > lcd->window.y2) {
+            *y = lcd->window.y1;
             return true;
         }
     } else {
-        lcd->buffer_y--;
-        if (lcd->buffer_y < lcd->window.y1) {
-            lcd->buffer_y = lcd->window.y2;
+        (*y)--;
+        if (*y < lcd->window.y1) {
+            *y = lcd->window.y2;
             return true;
         }
     }
     return false;
 }
 
-static inline void lcd_incr_px(LCDState *lcd) {
+static inline void lcd_incr_px(const LCDState *lcd, int *x, int *y) {
     if (lcd->am == LCD_AM_VERTICAL) {
-        if (lcd_incr_ac_y(lcd))
-            lcd_incr_ac_x(lcd);
+        if (lcd_incr_ac_y(lcd, y))
+            lcd_incr_ac_x(lcd, x);
     } else {
-        if (lcd_incr_ac_x(lcd))
-            lcd_incr_ac_y(lcd);
+        if (lcd_incr_ac_x(lcd, x))
+            lcd_incr_ac_y(lcd, y);
     }
 }
 
-static void lcd_write_ram_byte(LCDState *lcd, uint8_t value) {
-    lcd->tmp_pixel = (lcd->tmp_pixel << 8) | value;
-    lcd->tmp_index++;
+static void lcd_write_ram_bytes(LCDState *lcd, uint32_t tail, uint32_t head) {
+    uint32_t (*decode_pixel)(uint32_t) = lcd->decode_pixel;
+    uint32_t pixel = lcd->tmp_pixel;
+    uint32_t pixel_bytes = lcd->tmp_index;
+    int x = lcd->buffer_x;
+    int y = lcd->buffer_y;
+    LCDRect written = { x, y, x, y };
+    bool has_written = false;
 
-    if (lcd->tmp_index == lcd->byte_pp) {
-        uint32_t index = lcd->buffer_y * lcd->gram_width + lcd->buffer_x;
-        lcd->gram[index] = lcd->decode_pixel(lcd->tmp_pixel);
-        lcd_mark_dirty(lcd, lcd->buffer_x, lcd->buffer_y);
-        lcd->tmp_pixel = 0;
-        lcd->tmp_index = 0;
-        lcd_incr_px(lcd);
+    for (; tail != head; tail++) {
+        pixel = (pixel << 8) | lcd->ram_queue[tail % LCD_RAM_QUEUE_SIZE];
+        pixel_bytes++;
+        if (pixel_bytes < lcd->byte_pp)
+            continue;
+
+        lcd->gram[y * lcd->gram_width + x] = decode_pixel(pixel);
+        written.x1 = MIN(written.x1, x);
+        written.y1 = MIN(written.y1, y);
+        written.x2 = MAX(written.x2, x);
+        written.y2 = MAX(written.y2, y);
+        has_written = true;
+        pixel = 0;
+        pixel_bytes = 0;
+        lcd_incr_px(lcd, &x, &y);
     }
+
+    lcd->tmp_pixel = pixel;
+    lcd->tmp_index = pixel_bytes;
+    lcd->buffer_x = x;
+    lcd->buffer_y = y;
+    if (has_written)
+        lcd_mark_dirty(lcd, &written);
 }
 
 static void *lcd_ram_writer_run(void *opaque) {
@@ -246,8 +265,8 @@ static void *lcd_ram_writer_run(void *opaque) {
         if (tail == head)
             continue;
 
-        for (; tail != head; tail++)
-            lcd_write_ram_byte(lcd, lcd->ram_queue[tail % LCD_RAM_QUEUE_SIZE]);
+        lcd_write_ram_bytes(lcd, tail, head);
+        tail = head;
 
         qemu_mutex_lock(&lcd->ram_queue_lock);
         qatomic_store_release(&lcd->ram_queue_tail, tail);
@@ -536,7 +555,7 @@ static uint32_t lcd_transfer(SSIPeripheral *dev, uint32_t data) {
             if (lcd->tmp_index == lcd->byte_pp) {
                 lcd->tmp_pixel = 0;
                 lcd->tmp_index = 0;
-                lcd_incr_px(lcd);
+                lcd_incr_px(lcd, &lcd->buffer_x, &lcd->buffer_y);
             }
             return value;
         }
