@@ -931,6 +931,13 @@ static inline bool cpu_handle_interrupt(CPUState *cpu,
      */
     if (unlikely(qatomic_load_acquire(&cpu->exit_request)) ||
         icount_exit_request(cpu) || cpu_cycle_budget_expired(cpu)) {
+#ifndef CONFIG_USER_ONLY
+        if (cpu_cycle_budget_expired(cpu) && qemu_virtual_timers_on_vcpu &&
+            cpu->exception_index == -1 && tcg_vcpu_timers_continue_exec(cpu)) {
+            *last_tb = NULL;
+            return false;
+        }
+#endif /* !CONFIG_USER_ONLY */
         if (cpu->exception_index == -1) {
             cpu->exception_index = EXCP_INTERRUPT;
         }

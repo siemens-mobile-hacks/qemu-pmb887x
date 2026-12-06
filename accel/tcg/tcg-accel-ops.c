@@ -150,6 +150,24 @@ bool tcg_vcpu_timers_prepare_exec(CPUState *cpu)
     return true;
 }
 
+bool tcg_vcpu_timers_continue_exec(CPUState *cpu)
+{
+    int64_t position, real;
+    bool can_continue;
+
+    bql_lock();
+    qemu_clock_run_timers(QEMU_CLOCK_VIRTUAL);
+    cpu_clock_owner_progress(false);
+    position = cpu_clock_owner_sync(&real);
+    can_continue = position - real < CPU_CLOCK_OWNER_LEAD_NS &&
+                   !qatomic_load_acquire(&cpu->exit_request);
+    if (can_continue) {
+        cpu_clock_owner_start_budget(position, real);
+    }
+    bql_unlock();
+    return can_continue;
+}
+
 static void tcg_cpu_reset_hold(CPUState *cpu)
 {
     tcg_flush_jmp_cache(cpu);
