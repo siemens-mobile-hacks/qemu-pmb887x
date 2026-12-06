@@ -346,12 +346,21 @@ static void cpu_clock_owner_lower_limit(int64_t position, int64_t until)
 /*
  * Within a running slice the real clock and the position only grow, so on the
  * owner only an earlier timer deadline can lower the limit set at the start.
+ * An expired limit cannot be lowered, and the owner starts its next budget
+ * from the cap after running the timers.
  */
 void cpu_clock_owner_shorten_budget(void)
 {
     int64_t until = qatomic_read(&qemu_virtual_clock_cap);
 
-    if (!cpu_clock_owner) {
+    if (cpu_clock_owner) {
+        uint32_t cycles = qatomic_read(cpu_clock_owner_cycles);
+        uint32_t limit = qatomic_read(cpu_clock_owner_cycle_limit);
+
+        if ((int32_t)(limit - cycles) <= 0) {
+            return;
+        }
+    } else {
         until = MIN(until, cpu_get_real_clock() + CPU_CLOCK_OWNER_LEAD_NS);
     }
     cpu_clock_owner_lower_limit(cpu_clock_owner_position(), until);
