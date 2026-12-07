@@ -330,16 +330,15 @@ static inline bool inc_counter(void *tb_ptr)
     return false;
 }
 
-static __thread struct WasmContext ctx = {
-    .tb_ptr = 0,
-    .stack = NULL,
-    .do_init = 1,
-    .buf128 = NULL,
-};
+/*
+ * A helper may run TCG code of another CPU model (a device emulating a DSP),
+ * so tcg_qemu_tb_exec() nests: each call keeps its context in its own frame.
+ */
+static __thread struct WasmContext *ctx;
 
 static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
 {
-    uint32_t *tb_ptr = get_tci_ptr(ctx.tb_ptr);
+    uint32_t *tb_ptr = get_tci_ptr(ctx->tb_ptr);
     tcg_target_ulong regs[TCG_TARGET_NB_REGS];
     uint64_t stack[(TCG_STATIC_CALL_ARGS_SIZE + TCG_STATIC_FRAME_SIZE)
                    / sizeof(uint64_t)];
@@ -628,13 +627,13 @@ static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
             break;
         case INDEX_op_exit_tb:
             tci_args_l(insn, tb_ptr, &ptr);
-            ctx.tb_ptr = 0;
+            ctx->tb_ptr = 0;
             return (uintptr_t)ptr;
         case INDEX_op_goto_tb:
             tci_args_l(insn, tb_ptr, &ptr);
             if (tb_ptr != *(void **)ptr) {
                 tb_ptr = *(void **)ptr;
-                ctx.tb_ptr = tb_ptr;
+                ctx->tb_ptr = tb_ptr;
                 if (inc_counter(tb_ptr)) {
                     return 0; /* enter to wasm TB */
                 }
@@ -645,11 +644,11 @@ static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
             tci_args_r(insn, &r0);
             ptr = (void *)regs[r0];
             if (!ptr) {
-                ctx.tb_ptr = 0;
+                ctx->tb_ptr = 0;
                 return 0;
             }
             tb_ptr = ptr;
-            ctx.tb_ptr = tb_ptr;
+            ctx->tb_ptr = tb_ptr;
             if (inc_counter(tb_ptr)) {
                 return 0; /* enter to wasm TB */
             }
@@ -804,36 +803,27 @@ static int thread_idx_max;
 static void init_wasm(void)
 {
     thread_idx = qatomic_fetch_inc(&thread_idx_max);
-    ctx.stack = g_malloc(TCG_STATIC_CALL_ARGS_SIZE + TCG_STATIC_FRAME_SIZE);
-    ctx.buf128 = g_malloc(16);
-    ctx.tci_tb_ptr = (uint32_t *)&tci_tb_ptr;
     init_wasm_js(&instance_done_gc);
 }
 
 static __thread bool initdone;
 
-uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
+static uintptr_t tcg_qemu_tb_exec_loop(void)
 {
-    if (!initdone) {
-        init_wasm();
-        initdone = true;
-    }
-    ctx.env = env;
-    ctx.tb_ptr = (void *)v_tb_ptr;
     while (true) {
         trysleep();
         uintptr_t res;
-        wasm_tb_func tb_func = get_instance_from_tb(ctx.tb_ptr);
+        wasm_tb_func tb_func = get_instance_from_tb(ctx->tb_ptr);
         if (tb_func) {
             /*
              * Call the Wasm instance
              */
-            res = call_wasm_tb(tb_func, &ctx);
-        } else if (!inc_counter(ctx.tb_ptr)) {
+            res = call_wasm_tb(tb_func, ctx);
+        } else if (!inc_counter(ctx->tb_ptr)) {
             /*
              * Run it on TCI because the counter value is small
              */
-            res = tcg_qemu_tb_exec_tci(env);
+            res = tcg_qemu_tb_exec_tci(ctx->env);
         } else if (!can_add_instance()) {
             /*
              * Too many instances has been created, try removing older
@@ -841,21 +831,50 @@ uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
              */
             remove_old_instances();
             check_gc_completion();
-            res = tcg_qemu_tb_exec_tci(env);
+            res = tcg_qemu_tb_exec_tci(ctx->env);
         } else {
             /*
              * Instantiate and run the Wasm module
              */
-            struct WasmTBHeader *header = (struct WasmTBHeader *)ctx.tb_ptr;
+            struct WasmTBHeader *header = (struct WasmTBHeader *)ctx->tb_ptr;
             tb_func = (wasm_tb_func)instantiate_wasm(header->wasm_ptr,
                                                      header->wasm_size,
                                                      header->import_ptr,
                                                      header->import_size);
-            add_instance(tb_func, ctx.tb_ptr);
-            res = call_wasm_tb(tb_func, &ctx);
+            add_instance(tb_func, ctx->tb_ptr);
+            res = call_wasm_tb(tb_func, ctx);
         }
-        if (!ctx.tb_ptr) {
+        if (!ctx->tb_ptr) {
             return res;
         }
     }
+}
+
+uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
+{
+    QEMU_UNINITIALIZED uint64_t stack[(TCG_STATIC_CALL_ARGS_SIZE +
+                                       TCG_STATIC_FRAME_SIZE) /
+                                      sizeof(uint64_t)];
+    QEMU_UNINITIALIZED uint64_t buf128[2] QEMU_ALIGNED(16);
+    struct WasmContext context = {
+        .tb_ptr = (void *)v_tb_ptr,
+        .tci_tb_ptr = &tci_tb_ptr,
+        .buf128 = buf128,
+        .env = env,
+        .stack = stack,
+        .do_init = 1,
+    };
+    struct WasmContext *outer = ctx;
+    uintptr_t outer_tci_tb_ptr = tci_tb_ptr;
+    uintptr_t res;
+
+    if (!initdone) {
+        init_wasm();
+        initdone = true;
+    }
+    ctx = &context;
+    res = tcg_qemu_tb_exec_loop();
+    ctx = outer;
+    tci_tb_ptr = outer_tci_tb_ptr;
+    return res;
 }
