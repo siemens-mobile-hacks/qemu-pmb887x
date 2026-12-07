@@ -1076,6 +1076,11 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
 
             cpu_loop_exec_tb(cpu, tb, s.pc, &last_tb, &tb_exit);
 
+            /* The TB ended with an exception: take it before interrupts */
+            if (unlikely(cpu->exception_index >= 0)) {
+                break;
+            }
+
             /* Try to align the host and virtual clocks
                if the guest is in advance */
             align_clocks(sc, cpu);
