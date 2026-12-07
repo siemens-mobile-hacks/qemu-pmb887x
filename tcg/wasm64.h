@@ -32,13 +32,40 @@ struct WasmContext {
     uint64_t *stack;
 
     /*
-     * Flag indicating whether to initialize the block index(1) or not(0).
+     * Flag indicating whether the TB starts from its beginning(1) or resumes
+     * from unwind_save when Asyncify rewinds it(0).
      */
     uint32_t do_init;
+
+    /*
+     * The registers and the block index of the TB that Asyncify unwinds,
+     * restored when it is rewound.
+     */
+    uint64_t unwind_save[TCG_TARGET_NB_REGS + 1];
 };
 
 /* Instantiated Wasm function of a TB */
 typedef uintptr_t (*wasm_tb_func)(struct WasmContext *);
+
+/* Wasm value type of a pointer */
+#define PTR_TYPE 0x7e
+
+/* Function index of the Asyncify status check, imported before the helpers */
+#define CHECK_UNWINDING_IDX 0
+
+/* Function index of the first helper */
+#define WASM_HELPER_IDX_START 1
+
+/* Width of the function index of a helper call, patched by the batch */
+#define WASM_CALL_FIXUP_SIZE 5
+
+static inline void write_fixed_leb128(uint8_t *p, uint32_t v)
+{
+    for (int i = 0; i < WASM_CALL_FIXUP_SIZE - 1; i++) {
+        p[i] = 0x80 | ((v >> (i * 7)) & 0x7f);
+    }
+    p[WASM_CALL_FIXUP_SIZE - 1] = v >> ((WASM_CALL_FIXUP_SIZE - 1) * 7);
+}
 
 static inline uintptr_t call_wasm_tb(wasm_tb_func f, struct WasmContext *ctx)
 {
@@ -65,16 +92,29 @@ struct WasmTBHeader {
     void *tci_ptr;
 
     /*
-     * Pointer to the region containing Wasm instructions.
+     * Body of the Wasm function of the TB: local declarations and code.
      */
-    void *wasm_ptr;
-    int wasm_size;
+    void *body_ptr;
+    int body_size;
 
     /*
-     * Pointer to the array containing imported function pointers.
+     * Offsets in the body of the WASM_CALL_FIXUP_SIZE-byte function indices
+     * of the helper calls, each holding WASM_HELPER_IDX_START plus the index
+     * of the helper in import_ptr.
      */
-    void *import_ptr;
-    int import_size;
+    void *call_fixup_ptr;
+    int call_fixup_num;
+
+    /*
+     * Wasm function types of the helpers, in the order of import_ptr.
+     */
+    void *type_ptr;
+
+    /*
+     * Function table indices of the helpers.
+     */
+    intptr_t *import_ptr;
+    int import_num;
 
     /*
      * Counter holds how many times the TB is executed before the instantiation

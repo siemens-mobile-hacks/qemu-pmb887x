@@ -24,10 +24,14 @@
 #include "tcg/helper-info.h"
 #include <ffi.h>
 #include <emscripten.h>
+#include "tcg-internal.h"
 #include "wasm64.h"
 
 /* TBs executed more than this value will be compiled to wasm */
 #define INSTANTIATE_NUM 1500
+
+/* TBs executed this many times join a batch, see BATCH_TB_MAX */
+#define STAGE_NUM 1
 
 #define EM_JS_PRE(ret, name, args, body...) EM_JS(ret, name, args, body)
 
@@ -39,10 +43,16 @@
 #define ENC_WASM_TABLE_IDX(i) i
 #endif
 
-EM_JS_PRE(void*, instantiate_wasm, (void *wasm_begin,
+/*
+ * Compiles the module of a batch and stores the function table index of the
+ * function of each TB, exported as "0", "1"..., to funcs.
+ */
+EM_JS_PRE(void, instantiate_batch, (void *wasm_begin,
                                     int wasm_size,
-                                    void *import_vec_begin,
-                                    int import_vec_size),
+                                    void *helpers,
+                                    int helper_num,
+                                    void *funcs,
+                                    int func_num),
 {
     const memory_v = new DataView(HEAP8.buffer);
     const wasm = HEAP8.subarray(DEC_PTR(wasm_begin),
@@ -51,9 +61,8 @@ EM_JS_PRE(void*, instantiate_wasm, (void *wasm_begin,
     helper.u = () => {
         return (Asyncify.state != Asyncify.State.Unwinding) ? 1 : 0;
     };
-    for (var i = 0; i < import_vec_size / 8; i++) {
-        const idx = memory_v.getBigInt64(
-            DEC_PTR(import_vec_begin) + i * 8, true);
+    for (var i = 0; i < helper_num; i++) {
+        const idx = memory_v.getBigInt64(DEC_PTR(helpers) + i * 8, true);
         helper[i] = wasmTable.get(ENC_WASM_TABLE_IDX(idx));
     }
     const mod = new WebAssembly.Module(new Uint8Array(wasm));
@@ -64,9 +73,10 @@ EM_JS_PRE(void*, instantiate_wasm, (void *wasm_begin,
             "helper" : helper,
     });
 
-    Module.__wasm_tb.inst_gc_registry.register(inst, "tbinstance");
-
-    return ENC_PTR(addFunction(inst.exports.start, 'ii'));
+    for (var i = 0; i < func_num; i++) {
+        const func = addFunction(inst.exports[i], 'ii');
+        memory_v.setBigInt64(DEC_PTR(funcs) + i * 8, BigInt(func), true);
+    }
 });
 
 __thread uintptr_t tci_tb_ptr;
@@ -686,54 +696,61 @@ static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
 }
 
 /*
+ * TBs are compiled in batches: a TB joins the open batch when it has run
+ * STAGE_NUM times, and the batch becomes one Wasm module when one of its TBs
+ * has run INSTANTIATE_NUM times or when it is full.
+ */
+#define BATCH_TB_MAX 256
+
+/*
  * The maximum number of instances that can exist simultaneously
  *
  * If this limit is reached and a new instance is required, older instances are
  * removed to allow creation of new ones without exceeding the browser's limit.
  */
-#define MAX_INSTANCES 12000
+#define MAX_INSTANCES 1024
+
+struct WasmBatch {
+    int num;
+
+    /* tcg_region_reset_count when the first TB joined */
+    unsigned int region_reset_count;
+
+    struct WasmInstanceInfo info[BATCH_TB_MAX];
+};
 
 static int instances_global;
 
-/* Avoid overwrapping of begin/end pointers */
-#define INSTANCES_BUF_MAX (MAX_INSTANCES + 1)
+/* The compiled batches from begin, followed by the open batch at end */
+#define BATCHES_BUF_MAX (MAX_INSTANCES + 1)
 
-static __thread struct WasmInstanceInfo instances[INSTANCES_BUF_MAX];
-static __thread int instances_begin;
-static __thread int instances_end;
+static __thread struct WasmBatch *batches;
+static __thread int batches_begin;
+static __thread int batches_end;
 
-static void add_instance(wasm_tb_func tb_func, void *tb_ptr)
-{
-    instances[instances_end].tb_func = tb_func;
-    instances[instances_end].tb_ptr = tb_ptr;
-    set_info_local(tb_ptr, &(instances[instances_end]));
-    instances_end  = (instances_end + 1) % INSTANCES_BUF_MAX;
-
-    qatomic_inc(&instances_global);
-}
-
-static __thread int instance_pending_gc;
-static __thread int instance_done_gc;
-
+/*
+ * Removes the functions of the older half of the batches.  The engine frees
+ * an instance when the garbage collector finds it unreachable; the vCPU
+ * thread does not wait for that, as it runs inside an RCU read-side
+ * critical section where it must not yield to the event loop.
+ */
 static void remove_old_instances(void)
 {
-    int num;
-    if (instance_pending_gc > 0) {
-        return;
-    }
-    if (instances_begin <= instances_end) {
-        num = instances_end - instances_begin;
-    } else {
-        num = instances_end + (INSTANCES_BUF_MAX - instances_begin);
-    }
-    /* removes the half of the oldest instances in the buffer */
-    num /= 2;
+    int compiled = (batches_end - batches_begin + BATCHES_BUF_MAX) %
+                   BATCHES_BUF_MAX;
+    int num = compiled / 2;
+
     for (int i = 0; i < num; i++) {
-        EM_ASM({ removeFunction($0); }, instances[instances_begin].tb_func);
-        instances[instances_begin].tb_ptr = NULL;
-        instances_begin = (instances_begin + 1) % INSTANCES_BUF_MAX;
+        struct WasmBatch *batch = &batches[batches_begin];
+
+        for (int j = 0; j < batch->num; j++) {
+            EM_ASM({ removeFunction($0); }, batch->info[j].tb_func);
+            batch->info[j].tb_ptr = NULL;
+        }
+        batch->num = 0;
+        batches_begin = (batches_begin + 1) % BATCHES_BUF_MAX;
     }
-    instance_pending_gc += num;
+    qatomic_sub(&instances_global, num);
 }
 
 static bool can_add_instance(void)
@@ -749,53 +766,326 @@ static wasm_tb_func get_instance_from_tb(void *tb_ptr)
     }
     if (elm->tb_ptr != tb_ptr) {
         /*
-         * This TB was instantiated before, but has been removed. Set counter to
-         * the max value so that this will be instantiated.
+         * This TB was instantiated before, but its batch has been removed or
+         * dropped: it joins a batch again like a new TB.
          */
-        set_counter_local(tb_ptr, INSTANTIATE_NUM);
+        set_counter_local(tb_ptr, 0);
         set_info_local(tb_ptr, NULL);
         return NULL;
     }
     return elm->tb_func;
 }
 
-static void check_gc_completion(void)
+static void drop_open_batch(void)
 {
-    if (instance_done_gc > 0) {
-        qatomic_sub(&instances_global, instance_done_gc);
-        instance_pending_gc -= instance_done_gc;
-        instance_done_gc = 0;
+    struct WasmBatch *batch = &batches[batches_end];
+
+    for (int i = 0; i < batch->num; i++) {
+        batch->info[i].tb_ptr = NULL;
+    }
+    batch->num = 0;
+}
+
+enum WasmSection {
+    WASM_SECTION_TYPE = 0x01,
+    WASM_SECTION_IMPORT = 0x02,
+    WASM_SECTION_FUNCTION = 0x03,
+    WASM_SECTION_EXPORT = 0x07,
+    WASM_SECTION_CODE = 0x0a,
+};
+
+static void wasm_out8(GByteArray *buf, uint8_t v)
+{
+    g_byte_array_append(buf, &v, 1);
+}
+
+static void wasm_out_leb128(GByteArray *buf, uint32_t v)
+{
+    do {
+        uint8_t b = v & 0x7f;
+
+        v >>= 7;
+        wasm_out8(buf, v ? (b | 0x80) : b);
+    } while (v);
+}
+
+static void wasm_out_name(GByteArray *buf, const char *name)
+{
+    size_t len = strlen(name);
+
+    wasm_out_leb128(buf, len);
+    g_byte_array_append(buf, (const guint8 *)name, len);
+}
+
+static void wasm_out_section(GByteArray *mod, enum WasmSection id,
+                             GByteArray *sec)
+{
+    wasm_out8(mod, id);
+    wasm_out_leb128(mod, sec->len);
+    g_byte_array_append(mod, sec->data, sec->len);
+}
+
+/* Size of a Wasm function type: 0x60, params and results of one byte each */
+static int wasm_func_type_size(const uint8_t *type)
+{
+    int params = type[1];
+
+    return 2 + params + 1 + type[2 + params];
+}
+
+enum WasmBatchType {
+    TB_TYPE_IDX,
+    CHECK_UNWINDING_TYPE_IDX,
+    HELPER_TYPE_IDX_START,
+};
+
+static const uint8_t batch_header[] = {
+    0x0, 0x61, 0x73, 0x6d, /* magic */
+    0x01, 0x0, 0x0, 0x0,   /* version */
+};
+
+static const uint8_t batch_fixed_types[] = {
+    0x60, 0x01, PTR_TYPE, 0x01, PTR_TYPE, /* TB_TYPE_IDX: TB function */
+    0x60, 0x00, 0x01, 0x7f,               /* CHECK_UNWINDING_TYPE_IDX */
+};
+
+static const uint8_t batch_memory_import[] = {
+    0x03, 0x65, 0x6e, 0x76,                   /* module: "env" */
+    0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, /* name: "memory" */
+#if defined(WASM64_MEMORY64_2)
+    /* 32bit memory is used for Emscripten's "-sMEMORY64=2" configuration. */
+    0x02, 0x03,                               /* shared mem */
+    0x00, 0x80, 0x80, 0x04,                   /* min: 0, max: 65536 pages */
+#else
+    /*
+     * 64bit memory is used for Emscripten's "-sMEMORY64=1" configuration.
+     * Note: the maximum 64bit memory size of the engine implementations is
+     * limited to 262144 pages(16GiB)
+     * https://webassembly.github.io/memory64/js-api/#limits
+     */
+    0x02, 0x07,                               /* shared mem(64bit) */
+    0x00, 0x80, 0x80, 0x10,                   /* min: 0, max: 262144 pages */
+#endif
+};
+
+/*
+ * The helpers and the helper types of a batch, each listed once.
+ */
+struct WasmBatchLink {
+    GHashTable *helper_idx;     /* table index of a helper -> helper number */
+    GArray *helpers;            /* helper number -> table index */
+    GArray *helper_types;       /* helper number -> type number */
+    GHashTable *type_idx;       /* GBytes of a type -> type number + 1 */
+    GByteArray *types;
+    int type_num;
+};
+
+static int batch_link_type(struct WasmBatchLink *link, const uint8_t *type)
+{
+    int size = wasm_func_type_size(type);
+    g_autoptr(GBytes) key = g_bytes_new(type, size);
+    int idx = GPOINTER_TO_INT(g_hash_table_lookup(link->type_idx, key));
+
+    if (idx) {
+        return idx - 1;
+    }
+    g_byte_array_append(link->types, type, size);
+    g_hash_table_insert(link->type_idx, g_bytes_ref(key),
+                        GINT_TO_POINTER(link->type_num + 1));
+    return link->type_num++;
+}
+
+static int batch_link_helper(struct WasmBatchLink *link, intptr_t func,
+                             const uint8_t *type)
+{
+    gpointer value;
+    int idx, type_idx;
+
+    if (g_hash_table_lookup_extended(link->helper_idx, (gpointer)func,
+                                     NULL, &value)) {
+        return GPOINTER_TO_INT(value);
+    }
+    idx = link->helpers->len;
+    type_idx = batch_link_type(link, type);
+    g_array_append_val(link->helpers, func);
+    g_array_append_val(link->helper_types, type_idx);
+    g_hash_table_insert(link->helper_idx, (gpointer)func, GINT_TO_POINTER(idx));
+    return idx;
+}
+
+static uint32_t read_fixed_leb128(const uint8_t *p)
+{
+    uint32_t v = 0;
+
+    for (int i = 0; i < WASM_CALL_FIXUP_SIZE; i++) {
+        v |= (uint32_t)(p[i] & 0x7f) << (i * 7);
+    }
+    return v;
+}
+
+/* Appends the body of the TB with its helper calls linked to the batch */
+static void batch_link_body(struct WasmBatchLink *link, GByteArray *code,
+                            struct WasmTBHeader *h)
+{
+    const uint8_t *type = h->type_ptr;
+    g_autofree int *helper_map = g_new(int, h->import_num);
+    uint8_t *body;
+
+    for (int i = 0; i < h->import_num; i++) {
+        helper_map[i] = batch_link_helper(link, h->import_ptr[i], type);
+        type += wasm_func_type_size(type);
+    }
+
+    wasm_out_leb128(code, h->body_size);
+    g_byte_array_append(code, h->body_ptr, h->body_size);
+    body = code->data + code->len - h->body_size;
+
+    for (int i = 0; i < h->call_fixup_num; i++) {
+        uint32_t ofs;
+        uint8_t *p;
+        int local;
+
+        memcpy(&ofs, (uint8_t *)h->call_fixup_ptr + i * sizeof(ofs),
+               sizeof(ofs));
+        p = body + ofs;
+        local = read_fixed_leb128(p) - WASM_HELPER_IDX_START;
+        write_fixed_leb128(p, WASM_HELPER_IDX_START + helper_map[local]);
     }
 }
 
-EM_JS_PRE(void, init_wasm_js, (void *instance_done_gc),
+static GByteArray *build_batch_module(struct WasmBatch *batch,
+                                      struct WasmBatchLink *link)
 {
-    Module.__wasm_tb = {
-        inst_gc_registry: new FinalizationRegistry((i) => {
-            if (i == "tbinstance") {
-                const memory_v = new DataView(HEAP8.buffer);
-                let v = memory_v.getInt32(DEC_PTR(instance_done_gc), true);
-                memory_v.setInt32(DEC_PTR(instance_done_gc), v + 1, true);
-            }
-        })
-    };
-});
+    g_autoptr(GByteArray) code = g_byte_array_new();
+    g_autoptr(GByteArray) sec = g_byte_array_new();
+    GByteArray *mod = g_byte_array_new();
 
-#define MAX_EXEC_NUM 50000
-static __thread int exec_cnt = MAX_EXEC_NUM;
-static inline void trysleep(void)
-{
-    /*
-     * Even during running TBs continuously, try to return the control
-     * to the browser periodically and allow browsers doing tasks.
-     */
-    if (--exec_cnt == 0) {
-        if (!can_add_instance()) {
-            emscripten_sleep(0);
-            check_gc_completion();
-        }
-        exec_cnt = MAX_EXEC_NUM;
+    wasm_out_leb128(code, batch->num);
+    for (int i = 0; i < batch->num; i++) {
+        batch_link_body(link, code, batch->info[i].tb_ptr);
     }
+
+    g_byte_array_append(mod, batch_header, sizeof(batch_header));
+
+    wasm_out_leb128(sec, HELPER_TYPE_IDX_START + link->type_num);
+    g_byte_array_append(sec, batch_fixed_types, sizeof(batch_fixed_types));
+    g_byte_array_append(sec, link->types->data, link->types->len);
+    wasm_out_section(mod, WASM_SECTION_TYPE, sec);
+
+    g_byte_array_set_size(sec, 0);
+    /* memory, the Asyncify status check and the helpers */
+    wasm_out_leb128(sec, 1 + WASM_HELPER_IDX_START + link->helpers->len);
+    g_byte_array_append(sec, batch_memory_import, sizeof(batch_memory_import));
+    wasm_out_name(sec, "helper");
+    wasm_out_name(sec, "u");
+    wasm_out8(sec, 0x00);
+    wasm_out_leb128(sec, CHECK_UNWINDING_TYPE_IDX);
+    for (int i = 0; i < link->helpers->len; i++) {
+        char name[16];
+
+        snprintf(name, sizeof(name), "%d", i);
+        wasm_out_name(sec, "helper");
+        wasm_out_name(sec, name);
+        wasm_out8(sec, 0x00);
+        wasm_out_leb128(sec, HELPER_TYPE_IDX_START +
+                        g_array_index(link->helper_types, int, i));
+    }
+    wasm_out_section(mod, WASM_SECTION_IMPORT, sec);
+
+    g_byte_array_set_size(sec, 0);
+    wasm_out_leb128(sec, batch->num);
+    for (int i = 0; i < batch->num; i++) {
+        wasm_out_leb128(sec, TB_TYPE_IDX);
+    }
+    wasm_out_section(mod, WASM_SECTION_FUNCTION, sec);
+
+    g_byte_array_set_size(sec, 0);
+    wasm_out_leb128(sec, batch->num);
+    for (int i = 0; i < batch->num; i++) {
+        char name[16];
+
+        snprintf(name, sizeof(name), "%d", i);
+        wasm_out_name(sec, name);
+        wasm_out8(sec, 0x00);
+        wasm_out_leb128(sec, WASM_HELPER_IDX_START + link->helpers->len + i);
+    }
+    wasm_out_section(mod, WASM_SECTION_EXPORT, sec);
+
+    wasm_out_section(mod, WASM_SECTION_CODE, code);
+    return mod;
+}
+
+/*
+ * Compiles the open batch and opens the next one.  Returns false if the
+ * batch cannot be compiled now: its TBs keep running on TCI.
+ */
+static bool close_batch(void)
+{
+    struct WasmBatch *batch = &batches[batches_end];
+    int next = (batches_end + 1) % BATCHES_BUF_MAX;
+    struct WasmBatchLink link;
+    wasm_tb_func funcs[BATCH_TB_MAX];
+
+    if (!can_add_instance() || next == batches_begin) {
+        remove_old_instances();
+        if (!can_add_instance()) {
+            return false;
+        }
+    }
+
+    link = (struct WasmBatchLink) {
+        .helper_idx = g_hash_table_new(NULL, NULL),
+        .helpers = g_array_new(false, false, sizeof(intptr_t)),
+        .helper_types = g_array_new(false, false, sizeof(int)),
+        .type_idx = g_hash_table_new_full(g_bytes_hash, g_bytes_equal,
+                                          (GDestroyNotify)g_bytes_unref,
+                                          NULL),
+        .types = g_byte_array_new(),
+    };
+    g_autoptr(GByteArray) mod = build_batch_module(batch, &link);
+    instantiate_batch(mod->data, mod->len, link.helpers->data,
+                      link.helpers->len, funcs, batch->num);
+    g_hash_table_destroy(link.helper_idx);
+    g_array_free(link.helpers, true);
+    g_array_free(link.helper_types, true);
+    g_hash_table_destroy(link.type_idx);
+    g_byte_array_free(link.types, true);
+
+    for (int i = 0; i < batch->num; i++) {
+        batch->info[i].tb_func = funcs[i];
+    }
+    qatomic_inc(&instances_global);
+
+    batches_end = next;
+    batches[batches_end].num = 0;
+    return true;
+}
+
+/* Puts the TB in the open batch, returns NULL if it cannot be compiled */
+static struct WasmInstanceInfo *stage_tb(void *tb_ptr)
+{
+    struct WasmBatch *batch = &batches[batches_end];
+    unsigned int reset_count = qatomic_read(&tcg_region_reset_count);
+    struct WasmInstanceInfo *info;
+
+    if (batch->num > 0 && batch->region_reset_count != reset_count) {
+        drop_open_batch();
+    }
+    if (batch->num == BATCH_TB_MAX) {
+        if (!close_batch()) {
+            return NULL;
+        }
+        batch = &batches[batches_end];
+    }
+    if (batch->num == 0) {
+        batch->region_reset_count = reset_count;
+    }
+
+    info = &batch->info[batch->num++];
+    info->tb_ptr = tb_ptr;
+    info->tb_func = NULL;
+    set_info_local(tb_ptr, info);
+    return info;
 }
 
 static int thread_idx_max;
@@ -803,7 +1093,7 @@ static int thread_idx_max;
 static void init_wasm(void)
 {
     thread_idx = qatomic_fetch_inc(&thread_idx_max);
-    init_wasm_js(&instance_done_gc);
+    batches = g_new0(struct WasmBatch, BATCHES_BUF_MAX);
 }
 
 static __thread bool initdone;
@@ -811,38 +1101,22 @@ static __thread bool initdone;
 static uintptr_t tcg_qemu_tb_exec_loop(void)
 {
     while (true) {
-        trysleep();
         uintptr_t res;
         wasm_tb_func tb_func = get_instance_from_tb(ctx->tb_ptr);
         if (tb_func) {
-            /*
-             * Call the Wasm instance
-             */
             res = call_wasm_tb(tb_func, ctx);
-        } else if (!inc_counter(ctx->tb_ptr)) {
-            /*
-             * Run it on TCI because the counter value is small
-             */
-            res = tcg_qemu_tb_exec_tci(ctx->env);
-        } else if (!can_add_instance()) {
-            /*
-             * Too many instances has been created, try removing older
-             * instances and keep running this TB on TCI
-             */
-            remove_old_instances();
-            check_gc_completion();
-            res = tcg_qemu_tb_exec_tci(ctx->env);
         } else {
-            /*
-             * Instantiate and run the Wasm module
-             */
-            struct WasmTBHeader *header = (struct WasmTBHeader *)ctx->tb_ptr;
-            tb_func = (wasm_tb_func)instantiate_wasm(header->wasm_ptr,
-                                                     header->wasm_size,
-                                                     header->import_ptr,
-                                                     header->import_size);
-            add_instance(tb_func, ctx->tb_ptr);
-            res = call_wasm_tb(tb_func, ctx);
+            struct WasmInstanceInfo *info = get_info_local(ctx->tb_ptr);
+            bool is_hot = inc_counter(ctx->tb_ptr);
+
+            if (!info && get_counter_local(ctx->tb_ptr) >= STAGE_NUM) {
+                info = stage_tb(ctx->tb_ptr);
+            }
+            if (info && is_hot && close_batch()) {
+                res = call_wasm_tb(info->tb_func, ctx);
+            } else {
+                res = tcg_qemu_tb_exec_tci(ctx->env);
+            }
         }
         if (!ctx->tb_ptr) {
             return res;

@@ -403,6 +403,9 @@ void tcg_region_initial_alloc(TCGContext *s)
     qemu_mutex_unlock(&region.lock);
 }
 
+/* Counts the resets of the code buffer, which free every TB */
+unsigned int tcg_region_reset_count;
+
 /* Call from a safe-work context */
 void tcg_region_reset_all(void)
 {
@@ -410,6 +413,7 @@ void tcg_region_reset_all(void)
     unsigned int i;
 
     qemu_mutex_lock(&region.lock);
+    qatomic_inc(&tcg_region_reset_count);
     region.current = 0;
     region.agg_size_full = 0;
 
