@@ -187,6 +187,7 @@ typedef enum {
     OPC_BR_IF = 0x0d,
     OPC_RETURN = 0x0f,
     OPC_CALL = 0x10,
+    OPC_RETURN_CALL_INDIRECT = 0x13,
     OPC_LOCAL_GET = 0x20,
     OPC_LOCAL_SET = 0x21,
     OPC_LOCAL_TEE = 0x22,
@@ -858,6 +859,67 @@ static void tcg_wasm_out_exit_tb(TCGContext *s, uintptr_t arg)
     tcg_wasm_out_op(s, OPC_RETURN);
 }
 
+/*
+ * Tail-calls the Wasm function that this thread compiled for the TB in
+ * TMP64_LOCAL_1_IDX, and falls through if there is none.  A TB entered with
+ * do_init set starts from its beginning, otherwise it resumes a rewind.
+ */
+static void tcg_wasm_out_tail_call_tb(TCGContext *s, bool do_init)
+{
+    intptr_t ofs;
+
+    /* info = header->info_ptr[thread_idx] */
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, TMP64_LOCAL_1_IDX);
+    ofs = tcg_wasm_out_norm_ptr(s, offsetof(struct WasmTBHeader, info_ptr));
+    tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
+    ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(thread_idx));
+    tcg_wasm_out_op_ldst(s, OPC_I32_LOAD, 0, ofs);
+    tcg_wasm_out_op(s, OPC_I64_EXTEND_I32_U);
+    tcg_wasm_out_op_const(s, OPC_I64_CONST, 3);
+    tcg_wasm_out_op(s, OPC_I64_SHL);
+    tcg_wasm_out_op(s, OPC_I64_ADD);
+    ofs = tcg_wasm_out_norm_ptr(s, 0);
+    tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_TEE, TMP64_LOCAL_0_IDX);
+    tcg_wasm_out_op(s, OPC_I64_EQZ);
+    tcg_wasm_out_op(s, OPC_I32_EQZ);
+    tcg_wasm_out_op_block(s, OPC_IF, BLOCK_NORET);
+
+    /* The batch may have been removed and its slot reused */
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, TMP64_LOCAL_0_IDX);
+    ofs = tcg_wasm_out_norm_ptr(s, offsetof(struct WasmInstanceInfo, tb_ptr));
+    tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, TMP64_LOCAL_1_IDX);
+    tcg_wasm_out_op(s, OPC_I64_EQ);
+    tcg_wasm_out_op_block(s, OPC_IF, BLOCK_NORET);
+
+    /* A staged TB has no function yet */
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, TMP64_LOCAL_0_IDX);
+    ofs = tcg_wasm_out_norm_ptr(s, offsetof(struct WasmInstanceInfo, tb_func));
+    tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_TEE, TMP64_LOCAL_0_IDX);
+    tcg_wasm_out_op(s, OPC_I64_EQZ);
+    tcg_wasm_out_op(s, OPC_I32_EQZ);
+    tcg_wasm_out_op_block(s, OPC_IF, BLOCK_NORET);
+
+    if (do_init) {
+        ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(do_init));
+        tcg_wasm_out_op_const(s, OPC_I32_CONST, 1);
+        tcg_wasm_out_op_ldst(s, OPC_I32_STORE, 0, ofs);
+    }
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, CTX_IDX);
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, TMP64_LOCAL_0_IDX);
+#if defined(WASM64_MEMORY64_2)
+    tcg_wasm_out_op(s, OPC_I32_WRAP_I64);
+#endif
+    tcg_wasm_out_op_idx(s, OPC_RETURN_CALL_INDIRECT, 0); /* TB type */
+    tcg_wasm_out8(s, 0);                                 /* table 0 */
+
+    tcg_wasm_out_op(s, OPC_END);
+    tcg_wasm_out_op(s, OPC_END);
+    tcg_wasm_out_op(s, OPC_END);
+}
+
 static void tcg_wasm_out_goto(TCGContext *s, TCGReg target, int block_depth)
 {
     intptr_t ofs;
@@ -878,10 +940,16 @@ static void tcg_wasm_out_goto(TCGContext *s, TCGReg target, int block_depth)
     tcg_wasm_out_op_idx(s, OPC_BR, block_depth); /* br to the top of loop */
     tcg_wasm_out_op(s, OPC_END);
 
-    /* Store the target TB to ctx.tb_ptr and return */
+    /*
+     * Store the target TB to ctx.tb_ptr, then tail-call it, or return to
+     * the caller which runs it on TCI or compiles it.
+     */
     ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(tb_ptr));
     tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(target));
     tcg_wasm_out_op_ldst(s, OPC_I64_STORE, 0, ofs);
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(target));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, TMP64_LOCAL_1_IDX);
+    tcg_wasm_out_tail_call_tb(s, true);
     tcg_wasm_out_op_const(s, OPC_I64_CONST, 0);
     tcg_wasm_out_op(s, OPC_RETURN);
 }
@@ -2627,6 +2695,21 @@ static void tcg_out_tb_start(TCGContext *s)
     tcg_wasm_out_op_const(s, OPC_I32_CONST, 0);
     tcg_wasm_out_op_ldst(s, OPC_I32_STORE, 0, ofs);
     tcg_wasm_out_op(s, OPC_ELSE);
+
+    /*
+     * Rewinding re-enters the TB that the caller called, which may have
+     * tail-called the TB that was running: resume that one instead.
+     */
+    ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(tb_ptr));
+    tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_TEE, TMP64_LOCAL_1_IDX);
+    tcg_wasm_out_op_const(s, OPC_I64_CONST, (uintptr_t)h);
+    tcg_wasm_out_op(s, OPC_I64_NE);
+    tcg_wasm_out_op_block(s, OPC_IF, BLOCK_NORET);
+    tcg_wasm_out_tail_call_tb(s, false);
+    tcg_wasm_out_op(s, OPC_UNREACHABLE);
+    tcg_wasm_out_op(s, OPC_END);
+
     for (int i = 0; i <= TCG_TARGET_NB_REGS; i++) {
         ofs = tcg_wasm_out_get_ctx(
             s, CTX_OFFSET(unwind_save) + i * sizeof(uint64_t));

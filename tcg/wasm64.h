@@ -42,6 +42,11 @@ struct WasmContext {
      * restored when it is rewound.
      */
     uint64_t unwind_save[TCG_TARGET_NB_REGS + 1];
+
+    /*
+     * Index of this thread in the per-thread arrays of a TB header.
+     */
+    uint32_t thread_idx;
 };
 
 /* Instantiated Wasm function of a TB */

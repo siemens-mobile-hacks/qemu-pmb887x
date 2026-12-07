@@ -69,6 +69,7 @@ EM_JS_PRE(void, instantiate_batch, (void *wasm_begin,
     const inst = new WebAssembly.Instance(mod, {
             "env" : {
                 "memory" : wasmMemory,
+                "table" : wasmTable,
             },
             "helper" : helper,
     });
@@ -868,6 +869,17 @@ static const uint8_t batch_memory_import[] = {
 #endif
 };
 
+/* The function table, which TBs tail-call each other through */
+static const uint8_t batch_table_import[] = {
+    0x03, 0x65, 0x6e, 0x76,                   /* module: "env" */
+    0x05, 0x74, 0x61, 0x62, 0x6c, 0x65,       /* name: "table" */
+#if defined(WASM64_MEMORY64_2)
+    0x01, 0x70, 0x00, 0x00,                   /* funcref table, min: 0 */
+#else
+    0x01, 0x70, 0x04, 0x00,                   /* funcref table64, min: 0 */
+#endif
+};
+
 /*
  * The helpers and the helper types of a batch, each listed once.
  */
@@ -973,9 +985,10 @@ static GByteArray *build_batch_module(struct WasmBatch *batch,
     wasm_out_section(mod, WASM_SECTION_TYPE, sec);
 
     g_byte_array_set_size(sec, 0);
-    /* memory, the Asyncify status check and the helpers */
-    wasm_out_leb128(sec, 1 + WASM_HELPER_IDX_START + link->helpers->len);
+    /* memory, table, the Asyncify status check and the helpers */
+    wasm_out_leb128(sec, 2 + WASM_HELPER_IDX_START + link->helpers->len);
     g_byte_array_append(sec, batch_memory_import, sizeof(batch_memory_import));
+    g_byte_array_append(sec, batch_table_import, sizeof(batch_table_import));
     wasm_out_name(sec, "helper");
     wasm_out_name(sec, "u");
     wasm_out8(sec, 0x00);
@@ -1146,6 +1159,7 @@ uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
         init_wasm();
         initdone = true;
     }
+    context.thread_idx = thread_idx;
     ctx = &context;
     res = tcg_qemu_tb_exec_loop();
     ctx = outer;
