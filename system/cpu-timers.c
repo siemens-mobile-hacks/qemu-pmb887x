@@ -120,6 +120,13 @@ static uint32_t *cpu_clock_owner_cycle_limit;
 static uint32_t cpu_clock_cycle_ps = CPU_CLOCK_PS_PER_S / (100 * 1000 * 1000);
 
 /*
+ * The raw clock does not decrease while cpu_clock_offset stays the same, so a
+ * position below its last reading is behind real time without a new reading.
+ */
+static int64_t cpu_clock_owner_last_raw = INT64_MIN;
+static int64_t cpu_clock_owner_last_offset;
+
+/*
  * A thread may read the running clock just before qemu_virtual_clock_cap
  * holds it: never return less than a time already returned, timer code
  * relies on the clock not going back.
@@ -304,12 +311,21 @@ static void cpu_clock_owner_limit_lag(int64_t position)
 int64_t cpu_clock_owner_sync(int64_t *real)
 {
     int64_t position = cpu_clock_owner_position();
-    int64_t raw = cpu_get_raw_clock();
+    int64_t raw;
 
+    if (position < cpu_clock_owner_last_raw &&
+        timers_state.cpu_clock_offset == cpu_clock_owner_last_offset) {
+        *real = MIN(position, qatomic_read(&qemu_virtual_clock_cap));
+        return position;
+    }
+
+    raw = cpu_get_raw_clock();
     if (position != INT64_MAX && raw - position > CPU_CLOCK_OWNER_LAG_MAX_NS) {
         cpu_clock_owner_limit_lag(position);
         raw = cpu_get_raw_clock();
     }
+    cpu_clock_owner_last_raw = raw;
+    cpu_clock_owner_last_offset = timers_state.cpu_clock_offset;
     *real = MIN(MIN(raw, position), qatomic_read(&qemu_virtual_clock_cap));
     return position;
 }
