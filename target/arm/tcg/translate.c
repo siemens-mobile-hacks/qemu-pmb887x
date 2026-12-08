@@ -5486,9 +5486,42 @@ static bool trans_CLRM(DisasContext *s, arg_CLRM *a)
  * Branch, branch with link
  */
 
+#define ARM_MAX_ABSORBED_JUMPS 8
+
+static bool arm_absorb_jump(DisasContext *s, int64_t diff)
+{
+    vaddr dest = s->pc_curr + diff;
+
+    if (diff <= 0 || !translator_is_same_page(&s->base, dest)) {
+        return false;
+    }
+    if (s->absorbed_jumps >= ARM_MAX_ABSORBED_JUMPS) {
+        return false;
+    }
+    if (s->ss_active || s->condjmp || s->condexec_mask) {
+        return false;
+    }
+    if (tb_cflags(s->base.tb) & CF_MEMORY_TIMING) {
+        return false;
+    }
+
+    s->absorbed_jumps++;
+    s->base.pc_next = dest;
+    s->arm9e_late = 0;
+    if (!s->thumb) {
+        int bound = -(dest | TARGET_PAGE_MASK) / 4;
+        s->base.max_insns = MIN(s->base.max_insns, s->base.num_insns + bound);
+    }
+    return true;
+}
+
 static bool trans_B(DisasContext *s, arg_i *a)
 {
-    gen_jmp(s, jmp_diff(s, a->imm));
+    int64_t diff = jmp_diff(s, a->imm);
+
+    if (!arm_absorb_jump(s, diff)) {
+        gen_jmp(s, diff);
+    }
     return true;
 }
 
@@ -5512,9 +5545,13 @@ static bool trans_B_cond_thumb(DisasContext *s, arg_ci *a)
 
 static bool trans_BL(DisasContext *s, arg_i *a)
 {
+    int64_t diff = jmp_diff(s, a->imm);
+
     gen_pc_plus_diff(s, cpu_R[14], curr_insn_len(s) | s->thumb);
     gen_return_link_push(s);
-    gen_jmp(s, jmp_diff(s, a->imm));
+    if (!arm_absorb_jump(s, diff)) {
+        gen_jmp(s, diff);
+    }
     return true;
 }
 

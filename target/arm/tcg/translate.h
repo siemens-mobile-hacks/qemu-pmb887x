@@ -65,6 +65,7 @@ typedef struct DisasContext {
     DisasLabel condlabel;
     bool arm9e_cycles;
     uint32_t arm9e_late;
+    int absorbed_jumps;
     /* Thumb-2 conditional execution bits.  */
     int condexec_mask;
     int condexec_cond;
