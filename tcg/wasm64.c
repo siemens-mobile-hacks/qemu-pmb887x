@@ -626,8 +626,8 @@ static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
             regs[r0] = ror32(regs[r1], regs[r2] & 31);
             break;
         case INDEX_op_br:
-            tci_args_l(insn, tb_ptr, &ptr);
-            tb_ptr = ptr;
+            /* Unlike exit_tb, offset 0 is the next instruction */
+            tb_ptr = (void *)tb_ptr + sextract32(insn, 12, 20);
             continue;
         case INDEX_op_brcond:
             tci_args_rl(insn, tb_ptr, &r0, &ptr);
