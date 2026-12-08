@@ -151,32 +151,49 @@ static int64_t cpu_clock_cycles_ns(uint32_t cycles, uint32_t cycle_ps)
     return (uint64_t)cycles * cycle_ps / 1000;
 }
 
-static int64_t cpu_clock_position_locked(uint32_t cycles)
+static int64_t cpu_clock_position_at(int64_t anchor, uint32_t anchor_cycles,
+                                     uint32_t cycle_ps, uint32_t cycles)
 {
-    if (cpu_clock_owner_anchor == INT64_MAX) {
+    if (anchor == INT64_MAX) {
         return INT64_MAX;
     }
-    return cpu_clock_owner_anchor +
-           cpu_clock_cycles_ns(cycles - cpu_clock_owner_anchor_cycles,
-                               cpu_clock_cycle_ps);
+    return anchor + cpu_clock_cycles_ns(cycles - anchor_cycles, cycle_ps);
+}
+
+static int64_t cpu_clock_position_locked(uint32_t cycles)
+{
+    return cpu_clock_position_at(cpu_clock_owner_anchor,
+                                 cpu_clock_owner_anchor_cycles,
+                                 cpu_clock_cycle_ps, cycles);
 }
 
 int64_t cpu_clock_owner_position(void)
 {
     uint32_t *cycles = qatomic_read(&cpu_clock_owner_cycles);
-    int64_t position;
+    int64_t anchor, position;
+    uint32_t anchor_cycles, cycle_ps, now;
     unsigned start;
 
     if (!cycles) {
         return INT64_MAX;
     }
-    start = seqlock_read_begin(&cpu_clock_owner_seq);
-    position = cpu_clock_position_locked(qatomic_read(cycles));
-    if (seqlock_read_retry(&cpu_clock_owner_seq, start)) {
-        qemu_mutex_lock(&cpu_clock_owner_lock);
-        position = cpu_clock_position_locked(qatomic_read(cycles));
-        qemu_mutex_unlock(&cpu_clock_owner_lock);
+
+    /*
+     * A seqlock read with acquire loads in place of read barriers, which
+     * Wasm only has as full fences.
+     */
+    start = qatomic_load_acquire(&cpu_clock_owner_seq.sequence);
+    anchor = qatomic_load_acquire(&cpu_clock_owner_anchor);
+    anchor_cycles = qatomic_load_acquire(&cpu_clock_owner_anchor_cycles);
+    cycle_ps = qatomic_load_acquire(&cpu_clock_cycle_ps);
+    now = qatomic_load_acquire(cycles);
+    if (!(start & 1) && qatomic_read(&cpu_clock_owner_seq.sequence) == start) {
+        return cpu_clock_position_at(anchor, anchor_cycles, cycle_ps, now);
     }
+
+    qemu_mutex_lock(&cpu_clock_owner_lock);
+    position = cpu_clock_position_locked(qatomic_read(cycles));
+    qemu_mutex_unlock(&cpu_clock_owner_lock);
     return position;
 }
 
