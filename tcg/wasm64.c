@@ -58,9 +58,6 @@ EM_JS_PRE(void, instantiate_batch, (void *wasm_begin,
     const wasm = HEAP8.subarray(DEC_PTR(wasm_begin),
                                 DEC_PTR(wasm_begin) + wasm_size);
     var helper = {};
-    helper.u = () => {
-        return (Asyncify.state != Asyncify.State.Unwinding) ? 1 : 0;
-    };
     for (var i = 0; i < helper_num; i++) {
         const idx = memory_v.getBigInt64(DEC_PTR(helpers) + i * 8, true);
         helper[i] = wasmTable.get(ENC_WASM_TABLE_IDX(idx));
@@ -344,6 +341,8 @@ static inline bool inc_counter(void *tb_ptr)
 /*
  * A helper may run TCG code of another CPU model (a device emulating a DSP),
  * so tcg_qemu_tb_exec() nests: each call keeps its context in its own frame.
+ * A longjmp out of the outermost call leaves ctx at a dead frame, which the
+ * next call replaces before any use.
  */
 static __thread struct WasmContext *ctx;
 
@@ -762,11 +761,6 @@ static bool can_add_instance(void)
     return qatomic_read(&instances_global) < MAX_INSTANCES;
 }
 
-static bool has_room_for_nested_batches(void)
-{
-    return compiled_batch_num() < MAX_INSTANCES * 3 / 4;
-}
-
 static wasm_tb_func get_instance_from_tb(void *tb_ptr)
 {
     struct WasmInstanceInfo *elm = get_info_local(tb_ptr);
@@ -844,7 +838,6 @@ static int wasm_func_type_size(const uint8_t *type)
 
 enum WasmBatchType {
     TB_TYPE_IDX,
-    CHECK_UNWINDING_TYPE_IDX,
     HELPER_TYPE_IDX_START,
 };
 
@@ -855,7 +848,6 @@ static const uint8_t batch_header[] = {
 
 static const uint8_t batch_fixed_types[] = {
     0x60, 0x01, PTR_TYPE, 0x01, PTR_TYPE, /* TB_TYPE_IDX: TB function */
-    0x60, 0x00, 0x01, 0x7f,               /* CHECK_UNWINDING_TYPE_IDX */
 };
 
 static const uint8_t batch_memory_import[] = {
@@ -971,8 +963,8 @@ static uint32_t batch_link_body(struct WasmBatchLink *link, GByteArray *code,
         memcpy(&ofs, (uint8_t *)h->call_fixup_ptr + i * sizeof(ofs),
                sizeof(ofs));
         p = body + ofs;
-        local = read_fixed_leb128(p) - WASM_HELPER_IDX_START;
-        write_fixed_leb128(p, WASM_HELPER_IDX_START + helper_map[local]);
+        local = read_fixed_leb128(p);
+        write_fixed_leb128(p, helper_map[local]);
     }
     return body - code->data;
 }
@@ -1018,7 +1010,7 @@ static GByteArray *build_batch_module(struct WasmBatch *batch,
     for (int i = 0; i < batch->num; i++) {
         body_ofs[i] = batch_link_body(link, code, batch->info[i].tb_ptr);
     }
-    func_idx_start = WASM_HELPER_IDX_START + link->helpers->len;
+    func_idx_start = link->helpers->len;
     for (int i = 0; i < batch->num; i++) {
         batch_link_jumps(batch, i, code->data + body_ofs[i], func_idx_start);
     }
@@ -1031,14 +1023,10 @@ static GByteArray *build_batch_module(struct WasmBatch *batch,
     wasm_out_section(mod, WASM_SECTION_TYPE, sec);
 
     g_byte_array_set_size(sec, 0);
-    /* memory, table, the Asyncify status check and the helpers */
-    wasm_out_leb128(sec, 2 + WASM_HELPER_IDX_START + link->helpers->len);
+    /* memory, table and the helpers */
+    wasm_out_leb128(sec, 2 + link->helpers->len);
     g_byte_array_append(sec, batch_memory_import, sizeof(batch_memory_import));
     g_byte_array_append(sec, batch_table_import, sizeof(batch_table_import));
-    wasm_out_name(sec, "helper");
-    wasm_out_name(sec, "u");
-    wasm_out8(sec, 0x00);
-    wasm_out_leb128(sec, CHECK_UNWINDING_TYPE_IDX);
     for (int i = 0; i < link->helpers->len; i++) {
         char name[16];
 
@@ -1066,7 +1054,7 @@ static GByteArray *build_batch_module(struct WasmBatch *batch,
         snprintf(name, sizeof(name), "%d", i);
         wasm_out_name(sec, name);
         wasm_out8(sec, 0x00);
-        wasm_out_leb128(sec, WASM_HELPER_IDX_START + link->helpers->len + i);
+        wasm_out_leb128(sec, link->helpers->len + i);
     }
     wasm_out_section(mod, WASM_SECTION_EXPORT, sec);
 
@@ -1086,14 +1074,6 @@ static bool close_batch(void)
     wasm_tb_func funcs[BATCH_TB_MAX];
 
     if (!can_add_instance() || next == batches_begin) {
-        /*
-         * An outer TB may tail-call a function of its batch directly, and
-         * Asyncify may rewind it: remove functions only when no TB runs.
-         * tcg_qemu_tb_exec() keeps room for the nested calls.
-         */
-        if (ctx->nested) {
-            return false;
-        }
         remove_old_instances();
         if (!can_add_instance()) {
             return false;
@@ -1171,7 +1151,7 @@ static uintptr_t tcg_qemu_tb_exec_loop(void)
         uintptr_t res;
         wasm_tb_func tb_func = get_instance_from_tb(ctx->tb_ptr);
         if (tb_func) {
-            res = call_wasm_tb(tb_func, ctx);
+            res = tb_func(ctx);
         } else {
             struct WasmInstanceInfo *info = get_info_local(ctx->tb_ptr);
             bool is_hot = inc_counter(ctx->tb_ptr);
@@ -1180,7 +1160,7 @@ static uintptr_t tcg_qemu_tb_exec_loop(void)
                 info = stage_tb(ctx->tb_ptr);
             }
             if (info && is_hot && close_batch()) {
-                res = call_wasm_tb(info->tb_func, ctx);
+                res = info->tb_func(ctx);
             } else {
                 res = tcg_qemu_tb_exec_tci(ctx->env);
             }
@@ -1203,7 +1183,6 @@ uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
         .buf128 = buf128,
         .env = env,
         .stack = stack,
-        .do_init = 1,
     };
     struct WasmContext *outer = ctx;
     uintptr_t outer_tci_tb_ptr = tci_tb_ptr;
@@ -1214,19 +1193,6 @@ uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
         initdone = true;
     }
     context.thread_idx = thread_idx;
-    /*
-     * The outer context lies above a nested one on the downward-growing
-     * stack.  A longjmp out of a TB skips the restore of ctx below and
-     * leaves it at a dead frame no higher than the next outermost call,
-     * which clears it on return.
-     */
-    context.nested = outer && (uintptr_t)&context < (uintptr_t)outer;
-    if (!context.nested) {
-        outer = NULL;
-        if (!has_room_for_nested_batches()) {
-            remove_old_instances();
-        }
-    }
     ctx = &context;
     res = tcg_qemu_tb_exec_loop();
     ctx = outer;
