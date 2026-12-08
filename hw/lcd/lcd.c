@@ -220,8 +220,36 @@ static inline void lcd_incr_px(const LCDState *lcd, int *x, int *y) {
     }
 }
 
+/* Writes the whole queued pixels that fit in the window row from x, which moves by step, and returns their count */
+static uint32_t lcd_write_ram_row(LCDState *lcd, uint32_t tail, uint32_t head, int x, int y, int step) {
+    uint32_t (*decode_pixel)(uint32_t) = lcd->decode_pixel;
+    uint32_t byte_pp = lcd->byte_pp;
+    int row_left = step > 0 ? lcd->window.x2 - x + 1 : x - lcd->window.x1 + 1;
+    uint32_t count = MIN((uint32_t) MAX(row_left, 0), (head - tail) / byte_pp);
+    uint32_t *dst = &lcd->gram[y * lcd->gram_width + x];
+
+    if (lcd->pixel_format == LCD_PIXEL_FORMAT_RGB565) {
+        for (uint32_t i = 0; i < count; i++, tail += 2) {
+            uint32_t pixel = (lcd->ram_queue[tail % LCD_RAM_QUEUE_SIZE] << 8) |
+                lcd->ram_queue[(tail + 1) % LCD_RAM_QUEUE_SIZE];
+            dst[(int) i * step] = lcd_format_rgb565_decode(pixel);
+        }
+        return count;
+    }
+
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t pixel = 0;
+        for (uint32_t b = 0; b < byte_pp; b++)
+            pixel = (pixel << 8) | lcd->ram_queue[tail++ % LCD_RAM_QUEUE_SIZE];
+        dst[(int) i * step] = decode_pixel(pixel);
+    }
+    return count;
+}
+
 static void lcd_write_ram_bytes(LCDState *lcd, uint32_t tail, uint32_t head) {
     uint32_t (*decode_pixel)(uint32_t) = lcd->decode_pixel;
+    bool row_order = lcd->am == LCD_AM_HORIZONTAL;
+    int step = lcd->ac_x == LCD_AC_INC ? 1 : -1;
     uint32_t pixel = lcd->tmp_pixel;
     uint32_t pixel_bytes = lcd->tmp_index;
     int x = lcd->buffer_x;
@@ -229,8 +257,26 @@ static void lcd_write_ram_bytes(LCDState *lcd, uint32_t tail, uint32_t head) {
     LCDRect written = { x, y, x, y };
     bool has_written = false;
 
-    for (; tail != head; tail++) {
-        pixel = (pixel << 8) | lcd->ram_queue[tail % LCD_RAM_QUEUE_SIZE];
+    while (tail != head) {
+        if (row_order && pixel_bytes == 0) {
+            uint32_t count = lcd_write_ram_row(lcd, tail, head, x, y, step);
+
+            if (count) {
+                int last_x = x + ((int) count - 1) * step;
+
+                tail += count * lcd->byte_pp;
+                written.x1 = MIN(written.x1, MIN(x, last_x));
+                written.y1 = MIN(written.y1, y);
+                written.x2 = MAX(written.x2, MAX(x, last_x));
+                written.y2 = MAX(written.y2, y);
+                has_written = true;
+                x = last_x;
+                lcd_incr_px(lcd, &x, &y);
+                continue;
+            }
+        }
+
+        pixel = (pixel << 8) | lcd->ram_queue[tail++ % LCD_RAM_QUEUE_SIZE];
         pixel_bytes++;
         if (pixel_bytes < lcd->byte_pp)
             continue;
