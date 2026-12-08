@@ -47,6 +47,11 @@ struct WasmContext {
      * Index of this thread in the per-thread arrays of a TB header.
      */
     uint32_t thread_idx;
+
+    /*
+     * Whether this call runs inside a TB of an outer tcg_qemu_tb_exec().
+     */
+    bool nested;
 };
 
 /* Instantiated Wasm function of a TB */
@@ -72,9 +77,32 @@ static inline void write_fixed_leb128(uint8_t *p, uint32_t v)
     p[WASM_CALL_FIXUP_SIZE - 1] = v >> ((WASM_CALL_FIXUP_SIZE - 1) * 7);
 }
 
+/* Size of the fixed-size header constant of a directly linked goto_tb */
+#define WASM_JMP_HEADER_SIZE 10
+
+static inline void write_fixed_sleb128_64(uint8_t *p, int64_t v)
+{
+    for (int i = 0; i < WASM_JMP_HEADER_SIZE - 1; i++) {
+        p[i] = 0x80 | ((v >> (i * 7)) & 0x7f);
+    }
+    /* bits 63..69: the sign bit, extended */
+    p[WASM_JMP_HEADER_SIZE - 1] = (v >> 63) & 0x7f;
+}
+
+/*
+ * A goto_tb site that a batch links directly: when the jump target slot
+ * holds the header at header_ofs in the body, the TB tail-calls the function
+ * at func_ofs.  Unlinked sites hold header 0, which no slot holds.
+ */
+struct WasmJmpFixup {
+    uintptr_t *slot;
+    uint32_t header_ofs;
+    uint32_t func_ofs;
+};
+
 static inline uintptr_t call_wasm_tb(wasm_tb_func f, struct WasmContext *ctx)
 {
-    ctx->do_init = 1; /* reset the block index (rewinding will skip this) */
+    ctx->do_init = 1; /* a fresh entry (rewinding skips this) */
     return f(ctx);
 }
 
@@ -109,6 +137,13 @@ struct WasmTBHeader {
      */
     void *call_fixup_ptr;
     int call_fixup_num;
+
+    /*
+     * The goto_tb sites, one per TranslationBlock.jmp_target_addr, with
+     * offsets in the body.
+     */
+    struct WasmJmpFixup jmp_fixups[2];
+    int jmp_fixup_num;
 
     /*
      * Wasm function types of the helpers, in the order of import_ptr.

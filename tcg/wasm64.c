@@ -729,6 +729,11 @@ static __thread struct WasmBatch *batches;
 static __thread int batches_begin;
 static __thread int batches_end;
 
+static int compiled_batch_num(void)
+{
+    return (batches_end - batches_begin + BATCHES_BUF_MAX) % BATCHES_BUF_MAX;
+}
+
 /*
  * Removes the functions of the older half of the batches.  The engine frees
  * an instance when the garbage collector finds it unreachable; the vCPU
@@ -737,9 +742,7 @@ static __thread int batches_end;
  */
 static void remove_old_instances(void)
 {
-    int compiled = (batches_end - batches_begin + BATCHES_BUF_MAX) %
-                   BATCHES_BUF_MAX;
-    int num = compiled / 2;
+    int num = compiled_batch_num() / 2;
 
     for (int i = 0; i < num; i++) {
         struct WasmBatch *batch = &batches[batches_begin];
@@ -757,6 +760,11 @@ static void remove_old_instances(void)
 static bool can_add_instance(void)
 {
     return qatomic_read(&instances_global) < MAX_INSTANCES;
+}
+
+static bool has_room_for_nested_batches(void)
+{
+    return compiled_batch_num() < MAX_INSTANCES * 3 / 4;
 }
 
 static wasm_tb_func get_instance_from_tb(void *tb_ptr)
@@ -935,9 +943,12 @@ static uint32_t read_fixed_leb128(const uint8_t *p)
     return v;
 }
 
-/* Appends the body of the TB with its helper calls linked to the batch */
-static void batch_link_body(struct WasmBatchLink *link, GByteArray *code,
-                            struct WasmTBHeader *h)
+/*
+ * Appends the body of the TB with its helper calls linked to the batch,
+ * returns the offset of the body in code
+ */
+static uint32_t batch_link_body(struct WasmBatchLink *link, GByteArray *code,
+                                struct WasmTBHeader *h)
 {
     const uint8_t *type = h->type_ptr;
     g_autofree int *helper_map = g_new(int, h->import_num);
@@ -963,6 +974,35 @@ static void batch_link_body(struct WasmBatchLink *link, GByteArray *code,
         local = read_fixed_leb128(p) - WASM_HELPER_IDX_START;
         write_fixed_leb128(p, WASM_HELPER_IDX_START + helper_map[local]);
     }
+    return body - code->data;
+}
+
+/*
+ * Links each goto_tb site of the TB whose target slot holds another TB of
+ * the batch to the function of that TB, and every other site to the TB
+ * itself with a header that never matches.
+ */
+static void batch_link_jumps(struct WasmBatch *batch, int idx, uint8_t *body,
+                             uint32_t func_idx_start)
+{
+    struct WasmTBHeader *h = batch->info[idx].tb_ptr;
+
+    for (int i = 0; i < h->jmp_fixup_num; i++) {
+        struct WasmJmpFixup *fixup = &h->jmp_fixups[i];
+        void *target = (void *)qatomic_read(fixup->slot);
+        uintptr_t header = 0;
+        int func = idx;
+
+        for (int j = 0; j < batch->num; j++) {
+            if (j != idx && batch->info[j].tb_ptr == target) {
+                header = (uintptr_t)target;
+                func = j;
+                break;
+            }
+        }
+        write_fixed_sleb128_64(body + fixup->header_ofs, header);
+        write_fixed_leb128(body + fixup->func_ofs, func_idx_start + func);
+    }
 }
 
 static GByteArray *build_batch_module(struct WasmBatch *batch,
@@ -971,10 +1011,16 @@ static GByteArray *build_batch_module(struct WasmBatch *batch,
     g_autoptr(GByteArray) code = g_byte_array_new();
     g_autoptr(GByteArray) sec = g_byte_array_new();
     GByteArray *mod = g_byte_array_new();
+    uint32_t body_ofs[BATCH_TB_MAX];
+    uint32_t func_idx_start;
 
     wasm_out_leb128(code, batch->num);
     for (int i = 0; i < batch->num; i++) {
-        batch_link_body(link, code, batch->info[i].tb_ptr);
+        body_ofs[i] = batch_link_body(link, code, batch->info[i].tb_ptr);
+    }
+    func_idx_start = WASM_HELPER_IDX_START + link->helpers->len;
+    for (int i = 0; i < batch->num; i++) {
+        batch_link_jumps(batch, i, code->data + body_ofs[i], func_idx_start);
     }
 
     g_byte_array_append(mod, batch_header, sizeof(batch_header));
@@ -1040,6 +1086,14 @@ static bool close_batch(void)
     wasm_tb_func funcs[BATCH_TB_MAX];
 
     if (!can_add_instance() || next == batches_begin) {
+        /*
+         * An outer TB may tail-call a function of its batch directly, and
+         * Asyncify may rewind it: remove functions only when no TB runs.
+         * tcg_qemu_tb_exec() keeps room for the nested calls.
+         */
+        if (ctx->nested) {
+            return false;
+        }
         remove_old_instances();
         if (!can_add_instance()) {
             return false;
@@ -1160,6 +1214,19 @@ uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
         initdone = true;
     }
     context.thread_idx = thread_idx;
+    /*
+     * The outer context lies above a nested one on the downward-growing
+     * stack.  A longjmp out of a TB skips the restore of ctx below and
+     * leaves it at a dead frame no higher than the next outermost call,
+     * which clears it on return.
+     */
+    context.nested = outer && (uintptr_t)&context < (uintptr_t)outer;
+    if (!context.nested) {
+        outer = NULL;
+        if (!has_room_for_nested_batches()) {
+            remove_old_instances();
+        }
+    }
     ctx = &context;
     res = tcg_qemu_tb_exec_loop();
     ctx = outer;
