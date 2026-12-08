@@ -265,7 +265,7 @@ static void *lcd_ram_writer_run(void *opaque) {
         if (tail == head)
             continue;
 
-        lcd_write_ram_bytes(lcd, tail, head);
+        lcd->write_ram_bytes(lcd, tail, head);
         tail = head;
 
         qemu_mutex_lock(&lcd->ram_queue_lock);
@@ -692,6 +692,7 @@ static void lcd_realize(SSIPeripheral *d, Error **errp) {
     fifo8_create(&lcd->fifo, LCD_CMD_MAX_PARAMS);
 
     lcd->ram_queue = g_new(uint8_t, LCD_RAM_QUEUE_SIZE);
+    lcd->write_ram_bytes = lcd_write_ram_bytes;
     qemu_mutex_init(&lcd->ram_queue_lock);
     qemu_cond_init(&lcd->ram_queue_drained);
     qemu_event_init(&lcd->ram_queue_ready, false);

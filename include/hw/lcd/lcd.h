@@ -105,6 +105,11 @@ struct LCDState {
      * before anything else reads or changes the state the writer uses.
      */
     QemuThread ram_writer;
+    /*
+     * The writer loop never returns, and a WebAssembly engine optimizes a function only when it is
+     * entered: called through this pointer, the pixel loop stays a function of its own.
+     */
+    void (*write_ram_bytes)(LCDState *lcd, uint32_t tail, uint32_t head);
     QemuMutex ram_queue_lock;
     QemuCond ram_queue_drained;
     QemuEvent ram_queue_ready;
