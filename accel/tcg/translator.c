@@ -153,6 +153,20 @@ void translator_count_cycles(DisasContextBase *db, uint32_t cycles,
     }
 }
 
+void translator_refund_cycles(uint32_t cycles)
+{
+    if (!cycles) {
+        return;
+    }
+
+    TCGv_i32 count = tcg_temp_new_i32();
+    intptr_t offset = offsetof(CPUState, neg.cycle_count) - sizeof(CPUState);
+
+    tcg_gen_ld_i32(count, tcg_env, offset);
+    tcg_gen_subi_i32(count, count, cycles);
+    tcg_gen_st_i32(count, tcg_env, offset);
+}
+
 bool translator_use_goto_tb(DisasContextBase *db, vaddr dest)
 {
     /* Suppress goto_tb if requested. */

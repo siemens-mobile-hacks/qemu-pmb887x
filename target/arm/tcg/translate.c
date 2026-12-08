@@ -1381,33 +1381,42 @@ static TCGv_i32 gen_env_tb_flags(DisasContext *s, TCGv_i64 cs_base)
     return flags;
 }
 
-static void gen_linked_goto_ptr(DisasContext *s)
+/* Leaves through a lookup link to the TB at the pc already written */
+static void gen_linked_goto(DisasContext *s, bool changes_tb_flags,
+                            bool is_return)
 {
-    bool use_links = !s->condexec_mask && !arm_dc_feature(s, ARM_FEATURE_M) &&
-                     translator_use_lookup_links(&s->base);
-
-    if (!use_links) {
-        gen_goto_ptr();
-        return;
-    }
-
     TCGv_i64 pc = tcg_temp_new_i64();
     TCGv_i64 cs_base = tcg_temp_new_i64();
     TCGv_i32 flags;
 
     tcg_gen_extu_i32_i64(pc, cpu_R[15]);
-    if (s->jump_changes_tb_flags) {
+    if (changes_tb_flags) {
         flags = gen_env_tb_flags(s, cs_base);
     } else {
         flags = tcg_constant_i32(gen_same_tb_flags(s, cs_base));
     }
 
-    if (s->jump_is_return) {
+    if (is_return) {
         tcg_gen_return_lookup_and_goto_ptr(pc, cs_base, flags);
     } else {
         tcg_gen_linked_lookup_and_goto_ptr(translator_lookup_link_new(&s->base),
                                            pc, cs_base, flags);
     }
+}
+
+static bool arm_use_lookup_links(DisasContext *s)
+{
+    return !arm_dc_feature(s, ARM_FEATURE_M) &&
+           translator_use_lookup_links(&s->base);
+}
+
+static void gen_linked_goto_ptr(DisasContext *s)
+{
+    if (s->condexec_mask || !arm_use_lookup_links(s)) {
+        gen_goto_ptr();
+        return;
+    }
+    gen_linked_goto(s, s->jump_changes_tb_flags, s->jump_is_return);
 }
 
 static void gen_return_link_push(DisasContext *s)
@@ -1432,6 +1441,7 @@ static void gen_goto_tb(DisasContext *s, unsigned tb_slot_idx, int64_t diff)
          * update to pc to the unlinked path.  A long chain of links
          * can thus avoid many updates to the PC.
          */
+        s->tb_slots_used |= 1u << tb_slot_idx;
         if (tb_cflags(s->base.tb) & CF_PCREL) {
             gen_update_pc(s, diff);
             tcg_gen_goto_tb(tb_slot_idx);
@@ -5488,6 +5498,22 @@ static bool trans_CLRM(DisasContext *s, arg_CLRM *a)
 
 #define ARM_MAX_ABSORBED_JUMPS 8
 
+/*
+ * Whether translation may carry on past a direct branch.  A TB that counts
+ * cycles charges them all on entry, which an exit before its end can take
+ * back; other TBs keep upstream behaviour.
+ */
+static bool arm_tb_can_continue(DisasContext *s)
+{
+    uint32_t cflags = tb_cflags(s->base.tb);
+
+    if (!(cflags & CF_COUNT_CYCLES) ||
+        (cflags & (CF_MEMORY_TIMING | CF_USE_ICOUNT | CF_SINGLE_STEP))) {
+        return false;
+    }
+    return !s->ss_active && !s->condexec_mask && !s->eci;
+}
+
 static bool arm_absorb_jump(DisasContext *s, int64_t diff)
 {
     vaddr dest = s->pc_curr + diff;
@@ -5498,10 +5524,7 @@ static bool arm_absorb_jump(DisasContext *s, int64_t diff)
     if (s->absorbed_jumps >= ARM_MAX_ABSORBED_JUMPS) {
         return false;
     }
-    if (s->ss_active || s->condjmp || s->condexec_mask) {
-        return false;
-    }
-    if (tb_cflags(s->base.tb) & CF_MEMORY_TIMING) {
+    if (s->condjmp || !arm_tb_can_continue(s)) {
         return false;
     }
 
@@ -5515,13 +5538,42 @@ static bool arm_absorb_jump(DisasContext *s, int64_t diff)
     return true;
 }
 
-static bool trans_B(DisasContext *s, arg_i *a)
+/*
+ * Sends the taken path of a conditional branch to an exit at the end of
+ * the TB, and lets translation carry on with the path not taken.
+ */
+static bool arm_defer_jump(DisasContext *s, int64_t diff)
 {
-    int64_t diff = jmp_diff(s, a->imm);
+    DisasDeferredExit *e;
 
-    if (!arm_absorb_jump(s, diff)) {
+    if (!s->condjmp || s->deferred_exit_num >= ARM_MAX_DEFERRED_EXITS) {
+        return false;
+    }
+    if (s->base.is_jmp != DISAS_NEXT && s->base.is_jmp != DISAS_TOO_MANY) {
+        return false;
+    }
+    if (!arm_tb_can_continue(s)) {
+        return false;
+    }
+
+    e = &s->deferred_exits[s->deferred_exit_num++];
+    e->label = gen_disas_label(s);
+    e->dest = s->pc_curr + diff;
+    e->cycles = s->base.num_insns + s->base.num_extra_cycles;
+    tcg_gen_br(e->label.label);
+    return true;
+}
+
+static void arm_jump(DisasContext *s, int64_t diff)
+{
+    if (!arm_absorb_jump(s, diff) && !arm_defer_jump(s, diff)) {
         gen_jmp(s, diff);
     }
+}
+
+static bool trans_B(DisasContext *s, arg_i *a)
+{
+    arm_jump(s, jmp_diff(s, a->imm));
     return true;
 }
 
@@ -5539,7 +5591,7 @@ static bool trans_B_cond_thumb(DisasContext *s, arg_ci *a)
     if (s->arm9e_cycles) {
         translator_count_cycles(&s->base, 2, true);
     }
-    gen_jmp(s, jmp_diff(s, a->imm));
+    arm_jump(s, jmp_diff(s, a->imm));
     return true;
 }
 
@@ -5549,9 +5601,7 @@ static bool trans_BL(DisasContext *s, arg_i *a)
 
     gen_pc_plus_diff(s, cpu_R[14], curr_insn_len(s) | s->thumb);
     gen_return_link_push(s);
-    if (!arm_absorb_jump(s, diff)) {
-        gen_jmp(s, diff);
-    }
+    arm_jump(s, diff);
     return true;
 }
 
@@ -7193,6 +7243,34 @@ static void arm9e_set_fetch_cycles(DisasContext *dc, CPUState *cpu,
                                 start / timing->line_bytes + 1;
 }
 
+/*
+ * The exits of the taken paths arm_defer_jump() sent to the end of the TB:
+ * each takes back the cycles of the instructions after its branch, then
+ * jumps through a goto_tb slot the TB has left, or through a lookup link.
+ */
+static void arm_gen_deferred_exits(DisasContext *dc)
+{
+    uint32_t cycles = dc->base.num_insns + dc->base.num_extra_cycles;
+
+    for (int i = 0; i < dc->deferred_exit_num; i++) {
+        DisasDeferredExit *e = &dc->deferred_exits[i];
+        int64_t diff = e->dest - dc->pc_curr;
+        unsigned slot = ctz32(~dc->tb_slots_used);
+
+        set_disas_label(dc, e->label);
+        translator_refund_cycles(cycles - e->cycles);
+        if (slot < ARRAY_SIZE(dc->base.tb->jmp_reset_offset)) {
+            gen_goto_tb(dc, slot, diff);
+        } else if (arm_use_lookup_links(dc)) {
+            gen_update_pc(dc, diff);
+            gen_linked_goto(dc, false, false);
+        } else {
+            gen_update_pc(dc, diff);
+            gen_goto_ptr();
+        }
+    }
+}
+
 static void arm_tr_tb_stop(DisasContextBase *dcbase, CPUState *cpu)
 {
     DisasContext *dc = container_of(dcbase, DisasContext, base);
@@ -7325,6 +7403,7 @@ static void arm_tr_tb_stop(DisasContextBase *dcbase, CPUState *cpu)
         }
     }
 
+    arm_gen_deferred_exits(dc);
     emit_delayed_exceptions(dc);
 }
 

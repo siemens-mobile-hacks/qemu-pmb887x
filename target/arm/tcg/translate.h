@@ -22,6 +22,19 @@ typedef struct DisasLabel {
 } DisasLabel;
 
 /*
+ * The taken path of a conditional branch that leaves from the end of the
+ * TB, while translation carries on with the path not taken.
+ */
+typedef struct DisasDeferredExit {
+    DisasLabel label;
+    vaddr dest;
+    /* CF_COUNT_CYCLES cycles of the instructions up to the branch */
+    uint32_t cycles;
+} DisasDeferredExit;
+
+#define ARM_MAX_DEFERRED_EXITS 4
+
+/*
  * Emit an exception call out of line.
  */
 typedef struct DisasDelayException {
@@ -66,6 +79,10 @@ typedef struct DisasContext {
     bool arm9e_cycles;
     uint32_t arm9e_late;
     int absorbed_jumps;
+    DisasDeferredExit deferred_exits[ARM_MAX_DEFERRED_EXITS];
+    int deferred_exit_num;
+    /* goto_tb slots the TB has used, one bit each */
+    unsigned tb_slots_used;
     /* Thumb-2 conditional execution bits.  */
     int condexec_mask;
     int condexec_cond;

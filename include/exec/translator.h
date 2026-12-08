@@ -204,6 +204,15 @@ void translator_count_cycles(DisasContextBase *db, uint32_t cycles,
                              bool dynamic);
 
 /**
+ * translator_refund_cycles:
+ * @cycles: CPU cycles the TB counted for instructions it does not execute
+ *
+ * Takes @cycles back from the CF_COUNT_CYCLES count when execution reaches
+ * this point of the TB, for an exit that leaves before its last instruction.
+ */
+void translator_refund_cycles(uint32_t cycles);
+
+/**
  * translator_io_start
  * @db: Disassembly context
  *
