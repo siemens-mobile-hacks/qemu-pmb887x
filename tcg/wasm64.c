@@ -790,6 +790,7 @@ static void drop_open_batch(void)
 }
 
 enum WasmSection {
+    WASM_SECTION_CUSTOM = 0x00,
     WASM_SECTION_TYPE = 0x01,
     WASM_SECTION_IMPORT = 0x02,
     WASM_SECTION_FUNCTION = 0x03,
@@ -997,6 +998,47 @@ static void batch_link_jumps(struct WasmBatch *batch, int idx, uint8_t *body,
     }
 }
 
+/*
+ * Writes the branch hinting custom section, which marks the hinted if
+ * instructions of the TBs as likely taken.
+ */
+static void wasm_out_branch_hints(GByteArray *mod, struct WasmBatch *batch,
+                                  uint32_t func_idx_start)
+{
+    g_autoptr(GByteArray) sec = g_byte_array_new();
+    int funcs = 0;
+
+    for (int i = 0; i < batch->num; i++) {
+        struct WasmTBHeader *h = batch->info[i].tb_ptr;
+
+        funcs += h->hint_num > 0;
+    }
+    if (!funcs) {
+        return;
+    }
+
+    wasm_out_name(sec, "metadata.code.branch_hint");
+    wasm_out_leb128(sec, funcs);
+    for (int i = 0; i < batch->num; i++) {
+        struct WasmTBHeader *h = batch->info[i].tb_ptr;
+
+        if (!h->hint_num) {
+            continue;
+        }
+        wasm_out_leb128(sec, func_idx_start + i);
+        wasm_out_leb128(sec, h->hint_num);
+        for (int j = 0; j < h->hint_num; j++) {
+            uint32_t ofs;
+
+            memcpy(&ofs, (uint8_t *)h->hint_ptr + j * sizeof(ofs), sizeof(ofs));
+            wasm_out_leb128(sec, ofs);
+            wasm_out_leb128(sec, 1);
+            wasm_out8(sec, 1);
+        }
+    }
+    wasm_out_section(mod, WASM_SECTION_CUSTOM, sec);
+}
+
 static GByteArray *build_batch_module(struct WasmBatch *batch,
                                       struct WasmBatchLink *link)
 {
@@ -1058,6 +1100,7 @@ static GByteArray *build_batch_module(struct WasmBatch *batch,
     }
     wasm_out_section(mod, WASM_SECTION_EXPORT, sec);
 
+    wasm_out_branch_hints(mod, batch, func_idx_start);
     wasm_out_section(mod, WASM_SECTION_CODE, code);
     return mod;
 }

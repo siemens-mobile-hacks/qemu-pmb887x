@@ -117,6 +117,13 @@ struct WasmTBHeader {
     int jmp_fixup_num;
 
     /*
+     * Offsets in the body of the if instructions likely to take the then
+     * branch, as uint32_t, in increasing order.
+     */
+    void *hint_ptr;
+    int hint_num;
+
+    /*
      * Wasm function types of the helpers, in the order of import_ptr.
      */
     void *type_ptr;
