@@ -4359,6 +4359,9 @@ endif
 
 traceable = []
 emulators = {}
+if host_os == 'emscripten'
+  wasm_asyncify_list = find_program('scripts/wasm-asyncify-list.py')
+endif
 foreach target : target_dirs
   config_target = config_target_mak[target]
   target_name = config_target['TARGET_NAME']
@@ -4567,13 +4570,38 @@ foreach target : target_dirs
       exe_name += '-unsigned'
     endif
 
+    exe_link_args = link_args
+    exe_link_depends = [block_syms, qemu_syms]
+    if host_os == 'emscripten'
+      # Asyncify instruments only the functions that can be on the stack of
+      # a coroutine (util/coroutine-wasm.c): those annotated coroutine_fn or
+      # coroutine_mixed_fn.  emcc drops the annotations from the modules it
+      # finishes, so a link that only runs wasm-ld finds them.
+      probe = executable(exe_name + '-probe', exe['sources'],
+                         c_args: c_args,
+                         dependencies: arch_deps + exe['dependencies'],
+                         objects: lib.extract_all_objects(recursive: true),
+                         link_args: link_args + ['--oformat=bare',
+                                                 '-Wno-experimental',
+                                                 '--profiling-funcs'],
+                         name_suffix: 'wasm',
+                         build_by_default: false)
+      asyncify_only = custom_target(exe_name + '.asyncify-only',
+                                    input: probe,
+                                    output: exe_name + '.asyncify-only',
+                                    command: [wasm_asyncify_list,
+                                              '@INPUT@', '@OUTPUT@'])
+      exe_link_args += ['-sASYNCIFY_ONLY=@' + asyncify_only.full_path()]
+      exe_link_depends += asyncify_only
+    endif
+
     emulator = executable(exe_name, exe['sources'],
                install: true,
                c_args: c_args,
                dependencies: arch_deps + exe['dependencies'],
                objects: lib.extract_all_objects(recursive: true),
-               link_depends: [block_syms, qemu_syms],
-               link_args: link_args,
+               link_depends: exe_link_depends,
+               link_args: exe_link_args,
                win_subsystem: exe['win_subsystem'])
 
     if host_os == 'darwin'
