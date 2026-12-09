@@ -79,6 +79,7 @@ struct pmb887x_dmac_t {
 
 	bool dmac_pending;
 	bool is_in_pass;
+	uint8_t *stream_data;
 	uint32_t config;
 	uint32_t sync;
 
@@ -485,13 +486,18 @@ static void dmac_fifo_drain(pmb887x_dmac_t *p, pmb887x_dmac_ch_t *ch, uint32_t b
 
 	bool is_increment = (ch->control & DMAC_CH_CONTROL_DI) != 0;
 	bool has_whole_transfers = (bytes % dst_width) == 0;
-	DMAStream *stream = dmac_get_stream(p, ch);
-	bool is_block_written = has_whole_transfers &&
-		dma_sink_write_block(&p->downstream_sink, ch->dst_addr, buffer, dst_width, count, is_increment, stream);
-	if (!is_block_written) {
-		for (uint32_t i = 0; i < count; i++) {
-			hwaddr addr = is_increment ? ch->dst_addr + i * dst_width : ch->dst_addr;
-			dmac_write(p, addr, buffer + i * dst_width, dst_width);
+	if (p->stream_data) {
+		memcpy(p->stream_data, buffer, count * dst_width);
+		p->stream_data += count * dst_width;
+	} else {
+		DMAStream *stream = dmac_get_stream(p, ch);
+		bool is_block_written = has_whole_transfers &&
+			dma_sink_write_block(&p->downstream_sink, ch->dst_addr, buffer, dst_width, count, is_increment, stream);
+		if (!is_block_written) {
+			for (uint32_t i = 0; i < count; i++) {
+				hwaddr addr = is_increment ? ch->dst_addr + i * dst_width : ch->dst_addr;
+				dmac_write(p, addr, buffer + i * dst_width, dst_width);
+			}
 		}
 	}
 	if (is_increment)
@@ -1333,6 +1339,18 @@ static bool dmac_stream_get_state(DMAStream *stream, DMAStreamState *state) {
 	return true;
 }
 
+static void dmac_stream_read_bursts(DMAStream *stream, uint8_t *data, uint32_t bursts) {
+	pmb887x_dmac_t *p = stream->controller;
+	pmb887x_dmac_ch_t *ch = &p->ch[stream - p->stream];
+	uint32_t dst_burst_size = dmac_get_burst_size((ch->control & DMAC_CH_CONTROL_DB_SIZE) >> DMAC_CH_CONTROL_DB_SIZE_SHIFT);
+	bool is_prefetching = (ch->config & DMAC_CH_CONFIG_FLOW_CTRL) == DMAC_CH_CONFIG_FLOW_CTRL_MEM2PER;
+
+	p->stream_data = data;
+	for (uint32_t i = 0; i < bursts; i++)
+		dmac_transfer_memory_to_destination(p, ch, dst_burst_size, is_prefetching);
+	p->stream_data = NULL;
+}
+
 static const MemoryRegionOps io_ops = {
 	.read			= dmac_io_read,
 	.write			= dmac_io_write,
@@ -1413,6 +1431,7 @@ static void dmac_realize(DeviceState *dev, Error **errp) {
 		p->stream[i] = (DMAStream) {
 			.controller = p,
 			.get_state = dmac_stream_get_state,
+			.read_bursts = dmac_stream_read_bursts,
 		};
 	}
 
