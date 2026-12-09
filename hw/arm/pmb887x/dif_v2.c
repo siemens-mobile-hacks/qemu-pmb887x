@@ -627,7 +627,8 @@ static bool dif_dma_write_block(
 	const uint8_t *data,
 	uint32_t width,
 	uint32_t count,
-	bool is_increment
+	bool is_increment,
+	DMAStream *_stream
 ) {
 	pmb887x_dif_t *p = PMB887X_DIF(sink);
 	if (mr != &p->mmio)

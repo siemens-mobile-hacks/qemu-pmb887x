@@ -38,7 +38,7 @@ static DMASink *dma_sink_cache_get_sink(DMASinkCache *cache, MemoryRegion *mr)
 
 bool dma_sink_write_block(DMASinkCache *cache, hwaddr addr,
                           const uint8_t *data, uint32_t width, uint32_t count,
-                          bool is_increment)
+                          bool is_increment, DMAStream *stream)
 {
     RCU_READ_LOCK_GUARD();
     hwaddr size = is_increment ? (hwaddr) width * count : width;
@@ -57,7 +57,7 @@ bool dma_sink_write_block(DMASinkCache *cache, hwaddr addr,
     }
 
     return cache->klass->write_block(sink, mr, offset, data, width, count,
-                                     is_increment);
+                                     is_increment, stream);
 }
 
 static const TypeInfo dma_sink_info = {

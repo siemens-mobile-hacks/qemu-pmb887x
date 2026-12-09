@@ -463,7 +463,7 @@ static void dmac_fifo_drain(pmb887x_dmac_t *p, pmb887x_dmac_ch_t *ch, uint32_t b
 	bool is_increment = (ch->control & DMAC_CH_CONTROL_DI) != 0;
 	bool has_whole_transfers = (bytes % dst_width) == 0;
 	bool is_block_written = has_whole_transfers &&
-		dma_sink_write_block(&p->downstream_sink, ch->dst_addr, buffer, dst_width, count, is_increment);
+		dma_sink_write_block(&p->downstream_sink, ch->dst_addr, buffer, dst_width, count, is_increment, NULL);
 	if (!is_block_written) {
 		for (uint32_t i = 0; i < count; i++) {
 			hwaddr addr = is_increment ? ch->dst_addr + i * dst_width : ch->dst_addr;

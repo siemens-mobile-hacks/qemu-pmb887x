@@ -12,6 +12,33 @@
 #define TYPE_DMA_SINK "dma-sink"
 typedef struct DMASink DMASink;
 typedef struct DMASinkClass DMASinkClass;
+typedef struct DMAStream DMAStream;
+typedef struct DMAStreamState DMAStreamState;
+
+struct DMAStreamState {
+    AddressSpace *as;
+    hwaddr source_addr;
+    hwaddr dest_addr;
+    uint32_t dest_width;
+    bool is_dest_increment;
+    uint32_t burst_bytes;
+    bool is_device_flow_controller;
+    /* Valid only when the controller ends the transfer */
+    uint32_t bursts_left;
+};
+
+/*
+ * A memory-to-device transfer of a DMA controller paced by device requests,
+ * owned by the controller for its whole life.
+ *
+ * @get_state describes the transfer, or returns false when the controller
+ * cannot promise that it reads increasing source addresses and that no other
+ * transfer of it writes outside RAM.
+ */
+struct DMAStream {
+    void *controller;
+    bool (*get_state)(DMAStream *stream, DMAStreamState *state);
+};
 
 DECLARE_CLASS_CHECKERS(DMASinkClass, DMA_SINK, TYPE_DMA_SINK)
 #define DMA_SINK(obj) INTERFACE_CHECK(DMASink, (obj), TYPE_DMA_SINK)
@@ -21,11 +48,12 @@ struct DMASinkClass {
     /*
      * Accepts @count transfers of @width bytes only when the result equals
      * @count sequential bus writes at the current time; returns false without
-     * side effects otherwise.
+     * side effects otherwise.  @stream is the transfer the block belongs to,
+     * or NULL.
      */
     bool (*write_block)(DMASink *sink, MemoryRegion *mr, hwaddr addr,
                         const uint8_t *data, uint32_t width, uint32_t count,
-                        bool is_increment);
+                        bool is_increment, DMAStream *stream);
 };
 
 typedef struct DMASinkCache {
@@ -41,6 +69,6 @@ void dma_sink_cache_init(DMASinkCache *cache, AddressSpace *as);
 /* Returns false when nothing was written and the caller must use the bus. */
 bool dma_sink_write_block(DMASinkCache *cache, hwaddr addr,
                           const uint8_t *data, uint32_t width, uint32_t count,
-                          bool is_increment);
+                          bool is_increment, DMAStream *stream);
 
 #endif
