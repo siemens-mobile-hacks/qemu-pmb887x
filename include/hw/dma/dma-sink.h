@@ -34,10 +34,15 @@ struct DMAStreamState {
  * @get_state describes the transfer, or returns false when the controller
  * cannot promise that it reads increasing source addresses and that no other
  * transfer of it writes outside RAM.
+ *
+ * @read_bursts moves the next @bursts bursts of the transfer into @data, as
+ * the controller would write them to the device on as many burst requests;
+ * the caller takes no more bursts than the last state allows.
  */
 struct DMAStream {
     void *controller;
     bool (*get_state)(DMAStream *stream, DMAStreamState *state);
+    void (*read_bursts)(DMAStream *stream, uint8_t *data, uint32_t bursts);
 };
 
 DECLARE_CLASS_CHECKERS(DMASinkClass, DMA_SINK, TYPE_DMA_SINK)
