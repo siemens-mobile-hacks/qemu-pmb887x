@@ -84,7 +84,7 @@ struct pmb887x_dif_t {
 	uint32_t pin_levels;
 	bool are_pins_driven;
 
-	QEMUBH *rx_refill_bh;
+	QEMUTimer *rx_refill_timer;
 	bool in_schedule;
 	bool transfer_pending;
 	bool has_schedule_time;
@@ -663,8 +663,12 @@ static void dif_fifo_read(pmb887x_dif_t *p, uint64_t *value) {
 	*value = fifo32_pop(&p->rx_fifo);
 	p->rx_words_in_fifo -= MIN(p->rx_words_in_fifo, 4 / dif_get_rx_align(p));
 
-	if (p->rx_words_remaining != 0 || p->rx_words_in_fifo == 0)
-		qemu_bh_schedule(p->rx_refill_bh);
+	bool needs_refill = p->rx_words_remaining != 0 || p->rx_words_in_fifo == 0;
+	if (needs_refill && !timer_pending(p->rx_refill_timer)) {
+		uint64_t stage_ps = (4 / dif_get_rx_align(p)) * dif_get_bus_word_ps(p);
+
+		timer_mod(p->rx_refill_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + DIV_ROUND_UP(stage_ps, 1000));
+	}
 }
 
 static bool dif_is_running(pmb887x_dif_t *p) {
@@ -1640,21 +1644,21 @@ static void dif_realize(DeviceState *dev, Error **errp) {
 	}
 	dif_update_mux(p);
 
-	p->rx_refill_bh = qemu_bh_new(dif_rx_refill, p);
+	p->rx_refill_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, dif_rx_refill, p);
 	p->tx_bus_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, dif_tx_bus_wake, p);
 }
 
 static void dif_unrealize(DeviceState *dev) {
 	pmb887x_dif_t *p = PMB887X_DIF(dev);
 
-	qemu_bh_delete(p->rx_refill_bh);
+	timer_free(p->rx_refill_timer);
 	timer_free(p->tx_bus_timer);
 }
 
 static void dif_reset(DeviceState *dev) {
 	pmb887x_dif_t *p = PMB887X_DIF(dev);
 
-	qemu_bh_cancel(p->rx_refill_bh);
+	timer_del(p->rx_refill_timer);
 
 	pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
 	pmb887x_srb_reset(&p->srb);
