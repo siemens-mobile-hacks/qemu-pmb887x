@@ -1343,8 +1343,12 @@ static void notdirty_write(CPUState *cpu, vaddr mem_vaddr, unsigned size,
                            CPUTLBEntryFull *full, uintptr_t retaddr)
 {
     ram_addr_t ram_addr = mem_vaddr + full->xlat_offset;
+    uint8_t clients = DIRTY_CLIENTS_NOCODE;
 
     trace_memory_notdirty_write_access(mem_vaddr, ram_addr, size);
+    if (physical_memory_handle_write_guards(ram_addr, size)) {
+        clients &= ~(1 << DIRTY_MEMORY_GUARD);
+    }
 
     if (!physical_memory_get_dirty_flag(ram_addr, DIRTY_MEMORY_CODE)) {
         tb_invalidate_phys_range_fast(cpu, ram_addr, size, retaddr);
@@ -1354,9 +1358,12 @@ static void notdirty_write(CPUState *cpu, vaddr mem_vaddr, unsigned size,
      * Set both VGA and migration bits for simplicity and to remove
      * the notdirty callback faster.
      */
-    physical_memory_set_dirty_range(ram_addr, size, DIRTY_CLIENTS_NOCODE);
+    physical_memory_set_dirty_range(ram_addr, size, clients);
 
-    /* We remove the notdirty callback only if the code has been flushed. */
+    /*
+     * We remove the notdirty callback only if the code has been flushed
+     * and no write guard is left on the page.
+     */
     if (!physical_memory_is_clean(ram_addr)) {
         trace_memory_notdirty_set_dirty(mem_vaddr);
         tlb_set_dirty(cpu, mem_vaddr);

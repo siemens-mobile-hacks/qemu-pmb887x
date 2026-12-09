@@ -876,6 +876,99 @@ void tlb_reset_dirty_range_all(ram_addr_t start, ram_addr_t length)
     }
 }
 
+static QLIST_HEAD(, PhysMemWriteGuard) write_guards =
+    QLIST_HEAD_INITIALIZER(write_guards);
+static bool is_write_guard_firing;
+
+bool physical_memory_guard_writes(PhysMemWriteGuard *guard, AddressSpace *as,
+                                  hwaddr addr, hwaddr length,
+                                  void (*fn)(void *opaque), void *opaque)
+{
+    hwaddr mapped_length = length;
+    hwaddr offset;
+    MemoryRegion *mr;
+
+    physical_memory_unguard_writes(guard);
+    if (!qemu_virtual_timers_on_vcpu) {
+        return false;
+    }
+    if (is_write_guard_firing) {
+        return false;
+    }
+    if (!length) {
+        return false;
+    }
+
+    RCU_READ_LOCK_GUARD();
+    mr = address_space_translate(as, addr, &offset, &mapped_length, true,
+                                 MEMTXATTRS_UNSPECIFIED);
+    if (mapped_length < length) {
+        return false;
+    }
+    if (!memory_access_is_direct(mr, true, MEMTXATTRS_UNSPECIFIED)) {
+        return false;
+    }
+    if (mr->ram_block->flags & RAM_RESIZEABLE) {
+        return false;
+    }
+
+    guard->start = memory_region_get_ram_addr(mr) + offset;
+    guard->length = length;
+    guard->fn = fn;
+    guard->opaque = opaque;
+    QLIST_INSERT_HEAD(&write_guards, guard, next);
+    physical_memory_test_and_clear_dirty(guard->start, length,
+                                         DIRTY_MEMORY_GUARD, NULL);
+    return true;
+}
+
+void physical_memory_unguard_writes(PhysMemWriteGuard *guard)
+{
+    if (guard->length) {
+        QLIST_REMOVE(guard, next);
+        guard->length = 0;
+    }
+}
+
+bool physical_memory_handle_write_guards(ram_addr_t addr, ram_addr_t length)
+{
+    ram_addr_t page_start = addr & TARGET_PAGE_MASK;
+    ram_addr_t page_end = TARGET_PAGE_ALIGN(addr + length);
+    PhysMemWriteGuard *guard;
+    bool is_fired;
+
+    if (QLIST_EMPTY(&write_guards)) {
+        return false;
+    }
+
+    BQL_LOCK_GUARD();
+    /* A callback may change the list, so every hit scans it again */
+    do {
+        is_fired = false;
+        QLIST_FOREACH(guard, &write_guards, next) {
+            if (addr < guard->start + guard->length &&
+                addr + length > guard->start) {
+                bool was_firing = is_write_guard_firing;
+
+                physical_memory_unguard_writes(guard);
+                is_write_guard_firing = true;
+                guard->fn(guard->opaque);
+                is_write_guard_firing = was_firing;
+                is_fired = true;
+                break;
+            }
+        }
+    } while (is_fired);
+
+    QLIST_FOREACH(guard, &write_guards, next) {
+        if (page_start < guard->start + guard->length &&
+            page_end > guard->start) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void physical_memory_dirty_bits_cleared(ram_addr_t start, ram_addr_t length)
 {
     if (tcg_enabled()) {
@@ -933,7 +1026,8 @@ bool physical_memory_is_clean(ram_addr_t addr)
     bool code = physical_memory_get_dirty_flag(addr, DIRTY_MEMORY_CODE);
     bool migration =
         physical_memory_get_dirty_flag(addr, DIRTY_MEMORY_MIGRATION);
-    return !(vga && code && migration);
+    return !(vga && code && migration &&
+             physical_memory_get_dirty_flag(addr, DIRTY_MEMORY_GUARD));
 }
 
 static bool physical_memory_all_dirty(ram_addr_t start, ram_addr_t length,
@@ -1044,6 +1138,10 @@ void physical_memory_set_dirty_range(ram_addr_t start, ram_addr_t length,
             }
             if (unlikely(mask & (1 << DIRTY_MEMORY_CODE))) {
                 bitmap_set_atomic(blocks[DIRTY_MEMORY_CODE]->blocks[idx],
+                                  offset, next - page);
+            }
+            if (unlikely(mask & (1 << DIRTY_MEMORY_GUARD))) {
+                bitmap_set_atomic(blocks[DIRTY_MEMORY_GUARD]->blocks[idx],
                                   offset, next - page);
             }
 
@@ -3283,6 +3381,8 @@ static MemTxResult flatview_write_continue_step(MemTxAttrs attrs,
         uint8_t *ram_ptr = qemu_ram_ptr_length(mr->ram_block, mr_addr, l,
                                                false, true);
 
+        physical_memory_handle_write_guards(
+            memory_region_get_ram_addr(mr) + mr_addr, *l);
         memmove(ram_ptr, buf, *l);
         invalidate_and_set_dirty(mr, mr_addr, *l);
 
