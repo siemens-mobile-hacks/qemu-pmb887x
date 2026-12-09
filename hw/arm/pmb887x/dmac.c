@@ -75,6 +75,7 @@ struct pmb887x_dmac_t {
 	pmb887x_srb_reg_t srb_err;
 
 	pmb887x_dmac_ch_t ch[DMAC_CHANNELS];
+	DMAStream stream[DMAC_CHANNELS];
 
 	bool dmac_pending;
 	bool is_in_pass;
@@ -228,6 +229,28 @@ static bool dmac_is_dmac_flow_controller(uint32_t flow_ctrl) {
 		default:
 			return false;
 	}
+}
+
+static bool dmac_is_destination_paced(const pmb887x_dmac_ch_t *ch) {
+	uint32_t flow_ctrl = ch->config & DMAC_CH_CONFIG_FLOW_CTRL;
+	return flow_ctrl == DMAC_CH_CONFIG_FLOW_CTRL_MEM2PER || flow_ctrl == DMAC_CH_CONFIG_FLOW_CTRL_MEM2PER_PER;
+}
+
+static bool dmac_is_stream(const pmb887x_dmac_ch_t *ch) {
+	return dmac_is_destination_paced(ch) && (ch->control & DMAC_CH_CONTROL_SI);
+}
+
+static DMAStream *dmac_get_stream(pmb887x_dmac_t *p, pmb887x_dmac_ch_t *ch) {
+	return dmac_is_stream(ch) ? &p->stream[ch->id] : NULL;
+}
+
+static bool dmac_is_ram_destination(pmb887x_dmac_t *p, const pmb887x_dmac_ch_t *ch) {
+	hwaddr length = 1;
+	hwaddr offset;
+
+	RCU_READ_LOCK_GUARD();
+	MemoryRegion *mr = address_space_translate(&p->downstream_as, ch->dst_addr, &offset, &length, true, MEMTXATTRS_UNSPECIFIED);
+	return memory_access_is_direct(mr, true, MEMTXATTRS_UNSPECIFIED);
 }
 
 static void dmac_update_final_addresses(pmb887x_dmac_ch_t *ch) {
@@ -462,8 +485,9 @@ static void dmac_fifo_drain(pmb887x_dmac_t *p, pmb887x_dmac_ch_t *ch, uint32_t b
 
 	bool is_increment = (ch->control & DMAC_CH_CONTROL_DI) != 0;
 	bool has_whole_transfers = (bytes % dst_width) == 0;
+	DMAStream *stream = dmac_get_stream(p, ch);
 	bool is_block_written = has_whole_transfers &&
-		dma_sink_write_block(&p->downstream_sink, ch->dst_addr, buffer, dst_width, count, is_increment, NULL);
+		dma_sink_write_block(&p->downstream_sink, ch->dst_addr, buffer, dst_width, count, is_increment, stream);
 	if (!is_block_written) {
 		for (uint32_t i = 0; i < count; i++) {
 			hwaddr addr = is_increment ? ch->dst_addr + i * dst_width : ch->dst_addr;
@@ -1271,6 +1295,44 @@ static void dmac_handle_signal_sel1_lbreq(void *opaque, int request, int level) 
 	dmac_handle_signal(p, &p->lbreq, 1, request, level);
 }
 
+static bool dmac_stream_get_state(DMAStream *stream, DMAStreamState *state) {
+	pmb887x_dmac_t *p = stream->controller;
+	pmb887x_dmac_ch_t *stream_ch = &p->ch[stream - p->stream];
+	uint32_t control = stream_ch->control;
+
+	if (!clock_is_enabled(p->clock))
+		return false;
+	if (!(p->config & DMAC_CONFIG_ENABLE) || !(stream_ch->config & DMAC_CH_CONFIG_ENABLE))
+		return false;
+	if (stream_ch->config & DMAC_CH_CONFIG_HALT)
+		return false;
+	if (!dmac_is_stream(stream_ch))
+		return false;
+	if (!dmac_has_valid_widths(control))
+		return false;
+
+	for (int i = 0; i < DMAC_CHANNELS; i++) {
+		pmb887x_dmac_ch_t *ch = &p->ch[i];
+		if (ch != stream_ch && (ch->config & DMAC_CH_CONFIG_ENABLE) && !dmac_is_ram_destination(p, ch))
+			return false;
+	}
+
+	uint32_t src_width = dmac_get_width((control & DMAC_CH_CONTROL_S_WIDTH) >> DMAC_CH_CONTROL_S_WIDTH_SHIFT);
+	uint32_t dst_width = dmac_get_width((control & DMAC_CH_CONTROL_D_WIDTH) >> DMAC_CH_CONTROL_D_WIDTH_SHIFT);
+	uint32_t dst_burst_size = dmac_get_burst_size((control & DMAC_CH_CONTROL_DB_SIZE) >> DMAC_CH_CONTROL_DB_SIZE_SHIFT);
+	uint32_t tx_size = (control & DMAC_CH_CONTROL_TRANSFER_SIZE) >> DMAC_CH_CONTROL_TRANSFER_SIZE_SHIFT;
+
+	state->as = &p->downstream_as;
+	state->source_addr = stream_ch->src_addr;
+	state->dest_addr = stream_ch->dst_addr;
+	state->dest_width = dst_width;
+	state->is_dest_increment = (control & DMAC_CH_CONTROL_DI) != 0;
+	state->burst_bytes = dst_burst_size * dst_width;
+	state->is_device_flow_controller = !dmac_is_dmac_flow_controller(stream_ch->config & DMAC_CH_CONFIG_FLOW_CTRL);
+	state->bursts_left = state->is_device_flow_controller ? 0 : tx_size * src_width / state->burst_bytes;
+	return true;
+}
+
 static const MemoryRegionOps io_ops = {
 	.read			= dmac_io_read,
 	.write			= dmac_io_write,
@@ -1346,8 +1408,13 @@ static void dmac_realize(DeviceState *dev, Error **errp) {
 	address_space_init(&p->downstream_as, p->downstream, "pl080-downstream");
 	dma_sink_cache_init(&p->downstream_sink, &p->downstream_as);
 
-	for (int i = 0; i < DMAC_CHANNELS; i++)
+	for (int i = 0; i < DMAC_CHANNELS; i++) {
 		p->ch[i].id = i;
+		p->stream[i] = (DMAStream) {
+			.controller = p,
+			.get_state = dmac_stream_get_state,
+		};
+	}
 
 	pmb887x_srb_init(&p->srb_err, &p->irq_err, 1);
 	pmb887x_srb_set_irq_router(&p->srb_err, p, dmac_err_irq_router);
