@@ -56,6 +56,7 @@ static void dif_update_mux(pmb887x_dif_t *p);
 static void dif_work(pmb887x_dif_t *p);
 static uint16_t dif_bus_transfer(pmb887x_dif_t *p, uint16_t value);
 static int64_t dif_tx_reserve_horizon(pmb887x_dif_t *p, int64_t wake_ns, uint32_t burst_stages);
+static bool dif_tx_run_hidden_bursts(pmb887x_dif_t *p);
 
 enum DIFIrqType {
 	DIF_RX_SINGLE_IRQ = 0,
@@ -623,6 +624,16 @@ static bool dif_can_write_tx_block(pmb887x_dif_t *p, uint32_t count) {
 	return p->tx_words_remaining > queued_words + (count - 1) * words_per_entry;
 }
 
+static void dif_tx_push_block(pmb887x_dif_t *p, hwaddr addr, const uint8_t *data, uint32_t count, bool is_increment) {
+	for (uint32_t i = 0; i < count; i++) {
+		hwaddr word_addr = is_increment ? addr + i * sizeof(uint32_t) : addr;
+		uint32_t value = ldl_le_p(data + i * sizeof(uint32_t));
+		DEBUG_IO_ACCESS(&p->dbg, memory_region_to_absolute_addr(&p->mmio, word_addr), word_addr, sizeof(uint32_t), value,
+			true, false, 0, 0);
+		dif_tx_fifo_push(p, value);
+	}
+}
+
 static bool dif_dma_write_block(
 	DMASink *sink,
 	MemoryRegion *mr,
@@ -645,12 +656,7 @@ static bool dif_dma_write_block(
 	if (!dif_can_write_tx_block(p, count))
 		return false;
 
-	for (uint32_t i = 0; i < count; i++) {
-		hwaddr word_addr = is_increment ? addr + i * width : addr;
-		uint32_t value = ldl_le_p(data + i * width);
-		DEBUG_IO_ACCESS(&p->dbg, memory_region_to_absolute_addr(mr, word_addr), word_addr, width, value, true, false, 0, 0);
-		dif_tx_fifo_push(p, value);
-	}
+	dif_tx_push_block(p, addr, data, count, is_increment);
 	dma_stream_reader_set_stream(&p->tx_reader, stream);
 	dif_schedule(p);
 	return true;
@@ -1080,7 +1086,10 @@ static void dif_rx_refill(void *opaque) {
 }
 
 static void dif_tx_bus_wake(void *opaque) {
-	dif_schedule(opaque);
+	pmb887x_dif_t *p = opaque;
+
+	if (!dif_tx_run_hidden_bursts(p))
+		dif_schedule(p);
 }
 
 static uint32_t dif_tx_count_hidden_bursts(pmb887x_dif_t *p, uint32_t burst_stages) {
@@ -1118,6 +1127,61 @@ static int64_t dif_tx_reserve_horizon(pmb887x_dif_t *p, int64_t wake_ns, uint32_
 	uint64_t burst_ps = (uint64_t) burst_stages * bus_words_per_entry * dif_get_bus_word_ps(p);
 	uint32_t bursts = dif_tx_count_hidden_bursts(p, burst_stages);
 	return dma_stream_reader_reserve_horizon(&p->tx_reader, wake_ns, burst_stages * sizeof(uint32_t), burst_ps, bursts);
+}
+
+static int64_t dif_tx_get_burst_wake_ns(pmb887x_dif_t *p, uint32_t burst_stages) {
+	uint32_t retiring_stages = burst_stages - (FIFO_SIZE - dif_get_tx_fifo_level(p));
+	if (p->tx_bus_count < retiring_stages)
+		return -1;
+
+	return DIV_ROUND_UP(p->tx_bus_end_ps[(p->tx_bus_first + retiring_stages - 1) % FIFO_SIZE], 1000);
+}
+
+/*
+ * Runs the bursts the TX stream feeds the bus with up to the batch end of the timer pass, each at its own guest
+ * time, as their bus wakes would run them one by one.
+ */
+static bool dif_tx_run_hidden_bursts(pmb887x_dif_t *p) {
+	uint32_t burst_stages = dif_get_tx_burst_size(p) / (4 / dif_get_tx_align(p));
+	int64_t wake_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+	int64_t end_ns = MIN(qemu_clock_get_batch_end_ns(), dif_tx_reserve_horizon(p, wake_ns, burst_stages));
+	DMAStream *stream = p->tx_reader.stream;
+	DMAStreamState state;
+
+	if (wake_ns >= end_ns || p->tx_fifo_req || p->in_schedule)
+		return false;
+	if (!stream->get_state(stream, &state))
+		return false;
+
+	QEMU_UNINITIALIZED uint8_t data[FIFO_SIZE * sizeof(uint32_t)];
+	hwaddr addr = state.dest_addr - memory_region_to_absolute_addr(&p->mmio, 0);
+	uint32_t bursts = 0;
+	p->in_schedule = true;
+	while (wake_ns >= 0 && wake_ns <= end_ns && dif_tx_count_hidden_bursts(p, burst_stages) != 0) {
+		p->schedule_time_ps = wake_ns * 1000;
+		p->has_schedule_time = true;
+		if (!dif_has_tx_fifo_free(p, burst_stages)) {
+			wake_ns = dif_tx_get_burst_wake_ns(p, burst_stages);
+			continue;
+		}
+
+		stream->read_bursts(stream, data, 1);
+		dif_tx_push_block(p, addr, data, burst_stages, state.is_dest_increment);
+		if (state.is_dest_increment)
+			addr += burst_stages * sizeof(uint32_t);
+		dif_tx_from_fifo(p);
+		bursts++;
+	}
+	p->in_schedule = false;
+	p->has_schedule_time = false;
+	if (bursts == 0)
+		return false;
+
+	if (p->transfer_pending || wake_ns < 0)
+		dif_schedule(p);
+	else
+		timer_mod_deferred_ns(p->tx_bus_timer, wake_ns, dif_tx_reserve_horizon(p, wake_ns, burst_stages));
+	return true;
 }
 
 static void dif_update_mux(pmb887x_dif_t *p) {
