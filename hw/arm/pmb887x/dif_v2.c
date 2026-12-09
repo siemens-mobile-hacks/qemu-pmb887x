@@ -19,6 +19,7 @@
 #include "hw/arm/pmb887x/gen/cpu_meta.h"
 #include "hw/arm/pmb887x/mod.h"
 #include "hw/dma/dma-sink.h"
+#include "hw/dma/dma-stream-reader.h"
 
 #define TYPE_PMB887X_DIF	"pmb887x-dif-v2"
 #define PMB887X_DIF(obj)	OBJECT_CHECK(pmb887x_dif_t, (obj), TYPE_PMB887X_DIF)
@@ -36,6 +37,7 @@
 #define DIF_RX_DMA_REQUESTS	( \
 	DIFv2_RIS_RXSREQ | DIFv2_RIS_RXBREQ | DIFv2_RIS_RXLSREQ | DIFv2_RIS_RXLBREQ \
 )
+#define DIF_TX_VISIBLE_END_BURSTS	2
 #define FIFO_ICR_MASK	( \
 	DIFv2_ICR_RXLSREQ | DIFv2_ICR_RXSREQ | \
 	DIFv2_ICR_RXLBREQ | DIFv2_ICR_RXBREQ | \
@@ -53,6 +55,7 @@ static void dif_tx_from_fifo(pmb887x_dif_t *p);
 static void dif_update_mux(pmb887x_dif_t *p);
 static void dif_work(pmb887x_dif_t *p);
 static uint16_t dif_bus_transfer(pmb887x_dif_t *p, uint16_t value);
+static int64_t dif_tx_reserve_horizon(pmb887x_dif_t *p, int64_t wake_ns, uint32_t burst_stages);
 
 enum DIFIrqType {
 	DIF_RX_SINGLE_IRQ = 0,
@@ -147,6 +150,7 @@ struct pmb887x_dif_t {
 	uint32_t tx_bus_words;
 	int64_t tx_bus_free_ps;
 	QEMUTimer *tx_bus_timer;
+	DMAStreamReader tx_reader;
 	Fifo32 rx_fifo;
 	uint32_t tx_csreg;
 	bool is_tx_csreg_active;
@@ -312,8 +316,7 @@ static void dif_wake_on_tx_fifo_free(pmb887x_dif_t *p, uint32_t stages) {
 
 	int64_t end_ps = p->tx_bus_end_ps[(p->tx_bus_first + retiring_stages - 1) % FIFO_SIZE];
 	int64_t wake_ns = DIV_ROUND_UP(end_ps, 1000);
-	if ((int64_t) timer_expire_time_ns(p->tx_bus_timer) != wake_ns)
-		timer_mod(p->tx_bus_timer, wake_ns);
+	timer_mod_deferred_ns(p->tx_bus_timer, wake_ns, dif_tx_reserve_horizon(p, wake_ns, stages));
 }
 
 static uint32_t dif_get_pin_levels(pmb887x_dif_t *p) {
@@ -628,7 +631,7 @@ static bool dif_dma_write_block(
 	uint32_t width,
 	uint32_t count,
 	bool is_increment,
-	DMAStream *_stream
+	DMAStream *stream
 ) {
 	pmb887x_dif_t *p = PMB887X_DIF(sink);
 	if (mr != &p->mmio)
@@ -648,11 +651,14 @@ static bool dif_dma_write_block(
 		DEBUG_IO_ACCESS(&p->dbg, memory_region_to_absolute_addr(mr, word_addr), word_addr, width, value, true, false, 0, 0);
 		dif_tx_fifo_push(p, value);
 	}
+	dma_stream_reader_set_stream(&p->tx_reader, stream);
 	dif_schedule(p);
 	return true;
 }
 
 static void dif_fifo_read(pmb887x_dif_t *p, uint64_t *value) {
+	/* The read pops the RX FIFO and may reset the kernel, so it changes the state like a write */
+	qemu_clock_revoke_deferred();
 	if (fifo32_is_empty(&p->rx_fifo)) {
 		DEBUG_LOG(&p->dbg, "RX FIFO underflow!\n");
 		pmb887x_srb_ext_set_isr(&p->srb_err, DIFv2_ERRIRQSS_RXFUFL);
@@ -1075,6 +1081,43 @@ static void dif_rx_refill(void *opaque) {
 
 static void dif_tx_bus_wake(void *opaque) {
 	dif_schedule(opaque);
+}
+
+static uint32_t dif_tx_count_hidden_bursts(pmb887x_dif_t *p, uint32_t burst_stages) {
+	bool is_streaming = p->state == DIF_STATE_TX || (p->state == DIF_STATE_NONE && dif_is_running(p));
+	bool is_rx_idle = p->rx_words_in_fifo == 0 && !p->rx_fifo_req;
+	bool is_plain_tx = !dif_is_serial(p) && !dif_is_pbc_enabled(p) && !(p->perreg & DIFv2_PERREG_INBAND);
+	/*
+	 * The stream serves each burst request in the pass of the wake that raised it, so a TX interrupt the
+	 * request raises is cleared at the same guest time, as it is without deferring.
+	 */
+	bool is_dma_only = (pmb887x_srb_get_dmae(&p->srb) & DIFv2_ISR_TXBREQ) != 0;
+
+	if (!is_streaming)
+		return 0;
+	if (!is_rx_idle)
+		return 0;
+	if (!is_plain_tx)
+		return 0;
+	if (!is_dma_only)
+		return 0;
+	if (p->state != DIF_STATE_TX)
+		return DMA_STREAM_READER_MAX_BURSTS;
+
+	uint32_t words_per_entry = 4 / dif_get_tx_align(p);
+	uint32_t queued_words = fifo32_num_used(&p->tx_fifo) * words_per_entry;
+	uint32_t burst_words = burst_stages * words_per_entry;
+	uint32_t tx_bursts = (p->tx_words_remaining - MIN(p->tx_words_remaining, queued_words)) / burst_words;
+	if (tx_bursts <= DIF_TX_VISIBLE_END_BURSTS)
+		return 0;
+	return MIN(DMA_STREAM_READER_MAX_BURSTS, tx_bursts - DIF_TX_VISIBLE_END_BURSTS);
+}
+
+static int64_t dif_tx_reserve_horizon(pmb887x_dif_t *p, int64_t wake_ns, uint32_t burst_stages) {
+	uint32_t bus_words_per_entry = (4 / dif_get_tx_align(p)) * MAX(dif_get_bsconf_word_count(p), 1);
+	uint64_t burst_ps = (uint64_t) burst_stages * bus_words_per_entry * dif_get_bus_word_ps(p);
+	uint32_t bursts = dif_tx_count_hidden_bursts(p, burst_stages);
+	return dma_stream_reader_reserve_horizon(&p->tx_reader, wake_ns, burst_stages * sizeof(uint32_t), burst_ps, bursts);
 }
 
 static void dif_update_mux(pmb887x_dif_t *p) {
@@ -1646,6 +1689,7 @@ static void dif_realize(DeviceState *dev, Error **errp) {
 
 	p->rx_refill_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, dif_rx_refill, p);
 	p->tx_bus_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, dif_tx_bus_wake, p);
+	dma_stream_reader_init(&p->tx_reader, &p->mmio, DIFv2_TXD, DIFv2_TXD + FIFO_IO_SIZE, sizeof(uint32_t));
 }
 
 static void dif_unrealize(DeviceState *dev) {
@@ -1653,12 +1697,14 @@ static void dif_unrealize(DeviceState *dev) {
 
 	timer_free(p->rx_refill_timer);
 	timer_free(p->tx_bus_timer);
+	dma_stream_reader_reset(&p->tx_reader);
 }
 
 static void dif_reset(DeviceState *dev) {
 	pmb887x_dif_t *p = PMB887X_DIF(dev);
 
 	timer_del(p->rx_refill_timer);
+	dma_stream_reader_reset(&p->tx_reader);
 
 	pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
 	pmb887x_srb_reset(&p->srb);
