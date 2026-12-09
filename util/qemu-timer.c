@@ -76,6 +76,23 @@ struct QEMUTimerList {
     /* Expiry of the timer whose callback is running, INT64_MAX if none. */
     int64_t running_expire;
 
+    /*
+     * With qemu_virtual_timers_on_vcpu, timers that a callback of this list
+     * arms for no later than its clock and before the sorted list, in expire
+     * order: they run right after it, with its clock.  Only BQL holders
+     * touch them.
+     */
+    QEMUTimer *due_timers;
+    int64_t running_time;
+    /*
+     * The timer whose callback runs, with the due timers it arms, and the
+     * same timer when they arm it again: it stays out of the sorted list
+     * until they return.
+     */
+    QEMUTimer *running_timer;
+    QEMUTimer *rerun_timer;
+    uint64_t rerun_epoch;
+
     /* lightweight method to mark the end of timerlist's running */
     QemuEvent timers_done_ev;
 };
@@ -140,25 +157,44 @@ static void qemu_clock_init(QEMUClockType type, QEMUTimerListNotifyCB *notify_cb
 }
 
 bool qemu_virtual_timers_on_vcpu;
+static __thread QEMUTimerList *running_timer_list;
+static __thread int64_t virtual_clock_override = -1;
+static __thread int64_t virtual_clock_running;
+static __thread bool is_virtual_timers_thread;
+/*
+ * Expiry of the earliest main_loop_tlg virtual timer among the deferred ones
+ * ahead of every eager one.
+ */
+static int64_t qemu_virtual_deferred_expire = INT64_MAX;
+uint64_t qemu_virtual_deferred_epoch;
+static bool qemu_virtual_has_horizons;
 int64_t qemu_virtual_clock_cap = INT64_MAX;
 int64_t qemu_virtual_clock_last;
 
 static void timerlist_publish_cap(QEMUTimerList *timer_list)
 {
-    int64_t expire;
+    int64_t expire, deferred_expire;
+    QEMUTimer *t;
 
     if (!qemu_virtual_timers_on_vcpu ||
         timer_list != main_loop_tlg.tl[QEMU_CLOCK_VIRTUAL]) {
         return;
     }
     expire = timer_list->running_expire;
-    if (timer_list->active_timers) {
-        expire = MIN(expire, timer_list->active_timers->expire_time);
+    deferred_expire = INT64_MAX;
+    for (t = timer_list->active_timers; t; t = t->next) {
+        if (t->horizon_time <= t->expire_time) {
+            expire = MIN(expire, t->expire_time);
+            break;
+        }
+        deferred_expire = MIN(deferred_expire, t->expire_time);
+        expire = MIN(expire, t->horizon_time);
     }
     if (expire != INT64_MAX) {
         expire = MAX(expire, qatomic_read(&qemu_virtual_clock_last));
     }
     qatomic_set(&qemu_virtual_clock_cap, expire);
+    qatomic_set(&qemu_virtual_deferred_expire, deferred_expire);
 }
 
 bool qemu_clock_use_for_deadline(QEMUClockType type)
@@ -404,6 +440,7 @@ void timer_init_full(QEMUTimer *ts,
     ts->scale = scale;
     ts->attributes = attributes;
     ts->expire_time = -1;
+    ts->horizon_time = -1;
 }
 
 void timer_deinit(QEMUTimer *ts)
@@ -412,11 +449,36 @@ void timer_deinit(QEMUTimer *ts)
     ts->timer_list = NULL;
 }
 
+static bool timer_is_behind(int64_t expire_time)
+{
+    return virtual_clock_override >= 0 && expire_time < virtual_clock_running;
+}
+
+static bool timer_del_due(QEMUTimerList *timer_list, QEMUTimer *ts)
+{
+    for (QEMUTimer **pt = &timer_list->due_timers; *pt; pt = &(*pt)->next) {
+        if (*pt == ts) {
+            *pt = ts->next;
+            ts->next = NULL;
+            return true;
+        }
+    }
+    return false;
+}
+
 static void timer_del_locked(QEMUTimerList *timer_list, QEMUTimer *ts)
 {
     QEMUTimer **pt, *t;
+    bool is_after_eager = false;
 
     ts->expire_time = -1;
+    if (timer_del_due(timer_list, ts)) {
+        return;
+    }
+    if (timer_list->rerun_timer == ts) {
+        timer_list->rerun_timer = NULL;
+        return;
+    }
     pt = &timer_list->active_timers;
     for(;;) {
         t = *pt;
@@ -424,11 +486,12 @@ static void timer_del_locked(QEMUTimerList *timer_list, QEMUTimer *ts)
             break;
         if (t == ts) {
             qatomic_set(pt, t->next);
-            if (pt == &timer_list->active_timers) {
+            if (!is_after_eager) {
                 timerlist_publish_cap(timer_list);
             }
             break;
         }
+        is_after_eager |= t->horizon_time <= t->expire_time;
         pt = &t->next;
     }
 }
@@ -444,6 +507,7 @@ static bool timer_mod_ns_locked(QEMUTimerList *timer_list,
                                 QEMUTimer *ts, int64_t expire_time)
 {
     QEMUTimer **pt, *t;
+    bool is_after_eager = false;
 
     /*
      * Normally during record-replay virtual clock timers and CPU work are
@@ -474,16 +538,18 @@ static bool timer_mod_ns_locked(QEMUTimerList *timer_list,
         if (!timer_expired_ns(t, expire_time)) {
             break;
         }
+        is_after_eager |= t->horizon_time <= t->expire_time;
         pt = &t->next;
     }
     ts->expire_time = MAX(expire_time, 0);
     ts->next = *pt;
     qatomic_set(pt, ts);
-    if (pt == &timer_list->active_timers) {
+    /* Behind deferred timers only, it may still bring the deadline forward */
+    if (!is_after_eager) {
         timerlist_publish_cap(timer_list);
     }
 
-    return pt == &timer_list->active_timers;
+    return !is_after_eager;
 }
 
 static void timerlist_rearm(QEMUTimerList *timer_list)
@@ -503,14 +569,60 @@ void timer_del(QEMUTimer *ts)
     }
 }
 
-/* modify the current timer so that it will be fired when current_time
-   >= expire_time. The corresponding callback will be called. */
-void timer_mod_ns(QEMUTimer *ts, int64_t expire_time)
+/*
+ * Inserts @ts into the due timers in expire order if it comes no later than
+ * the running callback and before the sorted list.
+ */
+static bool timer_arm_due(QEMUTimerList *timer_list, QEMUTimer *ts,
+                          int64_t expire_time)
+{
+    QEMUTimer **pt = &timer_list->due_timers;
+    QEMUTimer *head;
+
+    if (expire_time > timer_list->running_time) {
+        return false;
+    }
+    if (timer_pending(ts) && !timer_del_due(timer_list, ts)) {
+        timer_del(ts);
+    }
+    head = qatomic_read(&timer_list->active_timers);
+    if (head && head->expire_time <= expire_time) {
+        return false;
+    }
+    while (*pt && (*pt)->expire_time <= expire_time) {
+        pt = &(*pt)->next;
+    }
+    ts->expire_time = MAX(expire_time, 0);
+    ts->horizon_time = -1;
+    ts->next = *pt;
+    *pt = ts;
+    return true;
+}
+
+static void timer_mod_horizon_ns(QEMUTimer *ts, int64_t expire_time,
+                                 int64_t horizon_time)
 {
     QEMUTimerList *timer_list = ts->timer_list;
+    bool is_lagging = timer_is_behind(expire_time);
     bool rearm;
 
+    if (timer_list == running_timer_list &&
+        timer_arm_due(timer_list, ts, expire_time)) {
+        return;
+    }
+    if (timer_list == running_timer_list && ts == timer_list->running_timer &&
+        !timer_pending(ts)) {
+        ts->expire_time = MAX(expire_time, 0);
+        ts->horizon_time = horizon_time;
+        ts->is_lagging = is_lagging;
+        timer_list->rerun_timer = ts;
+        timer_list->rerun_epoch = qemu_virtual_deferred_epoch;
+        return;
+    }
+
     qemu_mutex_lock(&timer_list->active_timers_lock);
+    ts->horizon_time = horizon_time;
+    ts->is_lagging = is_lagging;
     timer_del_locked(timer_list, ts);
     rearm = timer_mod_ns_locked(timer_list, ts, expire_time);
     qemu_mutex_unlock(&timer_list->active_timers_lock);
@@ -518,6 +630,29 @@ void timer_mod_ns(QEMUTimer *ts, int64_t expire_time)
     if (rearm) {
         timerlist_rearm(timer_list);
     }
+}
+
+/* modify the current timer so that it will be fired when current_time
+   >= expire_time. The corresponding callback will be called. */
+void timer_mod_ns(QEMUTimer *ts, int64_t expire_time)
+{
+    timer_mod_horizon_ns(ts, expire_time, -1);
+}
+
+void timer_mod_deferred_ns(QEMUTimer *ts, int64_t expire_time,
+                           int64_t horizon_time)
+{
+    bool is_deferrable = qemu_virtual_timers_on_vcpu &&
+                         ts->timer_list == main_loop_tlg.tl[QEMU_CLOCK_VIRTUAL];
+    int64_t horizon = is_deferrable ? MAX(horizon_time, expire_time) : -1;
+
+    if (horizon > expire_time) {
+        qatomic_set(&qemu_virtual_has_horizons, true);
+    }
+    if (ts->expire_time == expire_time && ts->horizon_time == horizon) {
+        return;
+    }
+    timer_mod_horizon_ns(ts, expire_time, horizon);
 }
 
 /* modify the current timer so that it will be fired when current_time
@@ -533,6 +668,8 @@ void timer_mod_anticipate_ns(QEMUTimer *ts, int64_t expire_time)
             if (ts->expire_time != -1) {
                 timer_del_locked(timer_list, ts);
             }
+            ts->horizon_time = -1;
+            ts->is_lagging = timer_is_behind(expire_time);
             rearm = timer_mod_ns_locked(timer_list, ts, expire_time);
         } else {
             rearm = false;
@@ -563,22 +700,106 @@ bool timer_expired(const QEMUTimer *timer_head, int64_t current_time)
     return timer_expired_ns(timer_head, current_time * timer_head->scale);
 }
 
-bool timerlist_run_timers(QEMUTimerList *timer_list)
+/*
+ * The timer its callback armed again, if it runs right away: no other timer
+ * comes first.  Otherwise it goes into the sorted list.
+ */
+static QEMUTimer *timerlist_take_rerun(QEMUTimerList *timer_list,
+                                       int64_t current_time)
+{
+    QEMUTimer *ts;
+    bool rearm = false;
+
+    WITH_QEMU_LOCK_GUARD(&timer_list->active_timers_lock) {
+        QEMUTimer *head = timer_list->active_timers;
+
+        ts = timer_list->rerun_timer;
+        if (!ts) {
+            return NULL;
+        }
+        timer_list->rerun_timer = NULL;
+        if (ts->expire_time <= current_time &&
+            (!head || ts->expire_time < head->expire_time)) {
+            timer_list->running_expire = ts->expire_time;
+            timerlist_publish_cap(timer_list);
+            return ts;
+        }
+        if (timer_list->rerun_epoch != qemu_virtual_deferred_epoch) {
+            ts->horizon_time = -1;
+        }
+        rearm = timer_mod_ns_locked(timer_list, ts, ts->expire_time);
+    }
+    if (rearm) {
+        timerlist_rearm(timer_list);
+    }
+    return NULL;
+}
+
+/*
+ * Runs @timer, which expired at @expire_time, then the timers its callback
+ * arms for no later than its time, then @timer again while it is armed again
+ * and comes first.  A deferred or lagging timer sees the virtual clock at its
+ * own expiry, unless an earlier callback of the pass saw a later clock; the
+ * due timers see the clock of @timer.
+ */
+static void timerlist_run_with_due(QEMUTimerList *timer_list,
+                                   QEMUTimer *timer, int64_t current_time,
+                                   int64_t expire_time, bool is_late)
+{
+    QEMUTimer *ts;
+
+    running_timer_list = timer_list;
+    virtual_clock_running = current_time;
+    while (timer) {
+        timer_list->running_timer = timer;
+        timer_list->running_time = is_late ?
+            MAX(expire_time, timer_list->running_time) :
+            cpus_get_virtual_clock();
+        virtual_clock_override = is_late ? timer_list->running_time : -1;
+        timer->cb(timer->opaque);
+        while ((ts = timer_list->due_timers)) {
+            timer_list->due_timers = ts->next;
+            ts->next = NULL;
+            ts->expire_time = -1;
+            ts->cb(ts->opaque);
+        }
+        timer_list->running_timer = NULL;
+
+        timer = timerlist_take_rerun(timer_list, current_time);
+        if (timer) {
+            expire_time = timer->expire_time;
+            is_late = timer->horizon_time > timer->expire_time ||
+                      timer->is_lagging;
+            timer->expire_time = -1;
+            timer->horizon_time = -1;
+        }
+    }
+    virtual_clock_override = -1;
+    running_timer_list = NULL;
+}
+
+static bool timerlist_run_timers_until(QEMUTimerList *timer_list,
+                                       const int64_t *until)
 {
     QEMUTimer *ts;
     int64_t current_time;
     bool progress = false;
     QEMUTimerCB *cb;
     void *opaque;
+    int64_t expire_time;
+    bool is_late;
 
     if (!qatomic_read(&timer_list->active_timers)) {
         return false;
     }
     if (qemu_virtual_timers_on_vcpu &&
-        timer_list == main_loop_tlg.tl[QEMU_CLOCK_VIRTUAL] &&
-        qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) <
-        qatomic_load_acquire(&qemu_virtual_clock_cap)) {
-        return false;
+        timer_list == main_loop_tlg.tl[QEMU_CLOCK_VIRTUAL]) {
+        int64_t now = until ? *until : qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+        if (now < qatomic_load_acquire(&qemu_virtual_clock_cap) &&
+            now < qatomic_read(&qemu_virtual_deferred_expire)) {
+            return false;
+        }
     }
 
     qemu_event_reset(&timer_list->timers_done_ev);
@@ -614,7 +835,8 @@ bool timerlist_run_timers(QEMUTimerList *timer_list)
      * the checkpoint can be issued at a time until no timers are left and we are
      * done".
      */
-    current_time = qemu_clock_get_ns(timer_list->clock->type);
+    current_time = until ? *until : qemu_clock_get_ns(timer_list->clock->type);
+    timer_list->running_time = -1;
     qemu_mutex_lock(&timer_list->active_timers_lock);
     while ((ts = timer_list->active_timers)) {
         if (!timer_expired_ns(ts, current_time)) {
@@ -639,14 +861,23 @@ bool timerlist_run_timers(QEMUTimerList *timer_list)
         timer_list->active_timers = ts->next;
         timer_list->running_expire = ts->expire_time;
         timerlist_publish_cap(timer_list);
+        expire_time = ts->expire_time;
+        is_late = ts->horizon_time > ts->expire_time || ts->is_lagging;
         ts->next = NULL;
         ts->expire_time = -1;
+        ts->horizon_time = -1;
         cb = ts->cb;
         opaque = ts->opaque;
 
         /* run the callback (the timer list can be modified) */
         qemu_mutex_unlock(&timer_list->active_timers_lock);
-        cb(opaque);
+        if (qemu_virtual_timers_on_vcpu &&
+            timer_list == main_loop_tlg.tl[QEMU_CLOCK_VIRTUAL]) {
+            timerlist_run_with_due(timer_list, ts, current_time, expire_time,
+                                   is_late);
+        } else {
+            cb(opaque);
+        }
         qemu_mutex_lock(&timer_list->active_timers_lock);
         timer_list->running_expire = INT64_MAX;
         timerlist_publish_cap(timer_list);
@@ -658,6 +889,81 @@ bool timerlist_run_timers(QEMUTimerList *timer_list)
 out:
     qemu_event_set(&timer_list->timers_done_ev);
     return progress;
+}
+
+bool timerlist_run_timers(QEMUTimerList *timer_list)
+{
+    return timerlist_run_timers_until(timer_list, NULL);
+}
+
+static bool qemu_clock_is_guest_access(void)
+{
+    return !running_timer_list && is_virtual_timers_thread && bql_locked();
+}
+
+static void qemu_clock_run_deferred(void)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    if (now > qatomic_read(&qemu_virtual_deferred_expire)) {
+        int64_t until = now - 1;
+
+        timerlist_run_timers_until(main_loop_tlg.tl[QEMU_CLOCK_VIRTUAL],
+                                   &until);
+    }
+}
+
+static void qemu_clock_withdraw_horizons(void)
+{
+    QEMUTimerList *timer_list = main_loop_tlg.tl[QEMU_CLOCK_VIRTUAL];
+
+    WITH_QEMU_LOCK_GUARD(&timer_list->active_timers_lock) {
+        for (QEMUTimer *t = timer_list->active_timers; t; t = t->next) {
+            t->horizon_time = -1;
+        }
+        timerlist_publish_cap(timer_list);
+    }
+    qatomic_set(&qemu_virtual_has_horizons, false);
+    qemu_virtual_deferred_epoch++;
+    timerlist_rearm(timer_list);
+}
+
+void qemu_clock_catch_up(void)
+{
+    if (unlikely(qatomic_read(&qemu_virtual_deferred_expire) != INT64_MAX) &&
+        qemu_clock_is_guest_access()) {
+        qemu_clock_run_deferred();
+    }
+}
+
+void qemu_clock_revoke_deferred(void)
+{
+    if (unlikely(qatomic_read(&qemu_virtual_has_horizons)) &&
+        qemu_clock_is_guest_access()) {
+        qemu_clock_revoke_deferred_cb(NULL);
+    }
+}
+
+void qemu_clock_set_virtual_timers_thread(void)
+{
+    is_virtual_timers_thread = true;
+}
+
+void qemu_clock_revoke_deferred_cb(void *opaque)
+{
+    if (!qatomic_read(&qemu_virtual_has_horizons)) {
+        return;
+    }
+    if (qemu_clock_is_guest_access()) {
+        qemu_clock_run_deferred();
+    }
+    qemu_clock_withdraw_horizons();
+}
+
+bool qemu_clock_is_catching_up(void)
+{
+    return virtual_clock_override >= 0 &&
+           virtual_clock_override < cpus_get_virtual_clock();
 }
 
 bool qemu_clock_run_timers(QEMUClockType type)
@@ -723,6 +1029,9 @@ int64_t qemu_clock_get_ns(QEMUClockType type)
         return get_clock();
     default:
     case QEMU_CLOCK_VIRTUAL:
+        if (unlikely(virtual_clock_override >= 0)) {
+            return virtual_clock_override;
+        }
         return cpus_get_virtual_clock();
     case QEMU_CLOCK_HOST:
         return REPLAY_CLOCK(REPLAY_CLOCK_HOST, get_clock_realtime());

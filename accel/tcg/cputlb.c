@@ -1967,6 +1967,7 @@ static uint64_t int_ld_mmio_beN(CPUState *cpu, CPUTLBEntryFull *full,
         if (tcg_cflags_has(cpu, CF_MEMORY_TIMING)) {
             cpu->neg.cycle_count += memory_region_get_read_cycles(mr);
         }
+        qemu_clock_catch_up();
         r = memory_region_dispatch_read(mr, mr_offset, &val,
                                         this_mop, full->attrs);
         if (unlikely(r != MEMTX_OK)) {
@@ -2484,6 +2485,7 @@ static uint64_t int_st_mmio_leN(CPUState *cpu, CPUTLBEntryFull *full,
         this_size = 1 << this_mop;
         this_mop |= MO_LE;
 
+        qemu_clock_revoke_deferred();
         r = memory_region_dispatch_write(mr, mr_offset, val_le,
                                          this_mop, full->attrs);
         if (unlikely(r != MEMTX_OK)) {

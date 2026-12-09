@@ -92,6 +92,7 @@ void tcg_vcpu_timers_start(CPUState *cpu)
 {
     tcg_cflags_set(cpu, CF_COUNT_CYCLES | tcg_memory_timing_cflags());
     cpu_clock_set_owner(&cpu->neg.cycle_count, &cpu->neg.cycle_limit);
+    qemu_clock_set_virtual_timers_thread();
 }
 
 static int64_t tcg_vcpu_timers_next_ns(void)
