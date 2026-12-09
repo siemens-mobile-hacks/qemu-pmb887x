@@ -347,11 +347,17 @@ int64_t cpu_clock_owner_sync(int64_t *real)
     return position;
 }
 
+/* The first cycle count whose position is at or past @until */
 static uint32_t cpu_clock_owner_budget(int64_t position, int64_t until)
 {
     uint32_t cycle_ps = qatomic_read(&cpu_clock_cycle_ps);
-    uint64_t cycles = muldiv64(MAX(until - position, 0), 1000, cycle_ps);
+    int64_t delta = MAX(until - position, 0);
+    uint64_t cycles = muldiv64(delta, 1000, cycle_ps);
 
+    if (cycles < CPU_CLOCK_BUDGET_MAX &&
+        cpu_clock_cycles_ns(cycles, cycle_ps) < delta) {
+        cycles++;
+    }
     return MAX(MIN(cycles, CPU_CLOCK_BUDGET_MAX), CPU_CLOCK_BUDGET_MIN);
 }
 
