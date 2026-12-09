@@ -966,6 +966,27 @@ bool qemu_clock_is_catching_up(void)
            virtual_clock_override < cpus_get_virtual_clock();
 }
 
+int64_t qemu_clock_get_batch_end_ns(void)
+{
+    QEMUTimerList *timer_list = running_timer_list;
+    int64_t end_ns = virtual_clock_running;
+
+    if (!timer_list) {
+        return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    }
+    if (timer_list->due_timers) {
+        end_ns = MIN(end_ns, timer_list->due_timers->expire_time - 1);
+    }
+    WITH_QEMU_LOCK_GUARD(&timer_list->active_timers_lock) {
+        QEMUTimer *head = timer_list->active_timers;
+
+        if (head) {
+            end_ns = MIN(end_ns, head->expire_time - 1);
+        }
+    }
+    return end_ns;
+}
+
 bool qemu_clock_run_timers(QEMUClockType type)
 {
     return timerlist_run_timers(main_loop_tlg.tl[type]);

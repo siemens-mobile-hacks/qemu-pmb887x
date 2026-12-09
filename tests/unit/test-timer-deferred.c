@@ -26,9 +26,11 @@ struct TestTimer {
     int64_t rerun_step_ns;
     TestArm arms[MAX_ARMS];
     bool revokes_on_run;
+    bool reads_batch_end;
 };
 
 static int64_t test_clock_ns;
+static int64_t batch_end_ns;
 static TestEvent events[MAX_EVENTS];
 static int num_events;
 
@@ -58,6 +60,9 @@ static void test_timer_cb(void *opaque)
     }
     if (t->revokes_on_run) {
         qemu_clock_revoke_deferred_cb(NULL);
+    }
+    if (t->reads_batch_end) {
+        batch_end_ns = qemu_clock_get_batch_end_ns();
     }
     if (t->reruns_left > 0) {
         t->reruns_left--;
@@ -269,6 +274,28 @@ static void test_catch_up_clock_monotonic(void)
     assert_events("def", (int64_t[]) { 100, 300, 300 });
 }
 
+/* A callback may batch its events up to the pass time, but not past the next timer */
+static void test_batch_end(void)
+{
+    TestTimer d, e;
+
+    test_reset();
+    test_timer_init(&d, 'd');
+    test_timer_init(&e, 'e');
+    d.reads_batch_end = true;
+    timer_mod_deferred_ns(&d.timer, 100, 1000);
+    timer_mod_ns(&e.timer, 200);
+    test_clock_ns = 150;
+    qemu_clock_run_timers(QEMU_CLOCK_VIRTUAL);
+    g_assert_cmpint(batch_end_ns, ==, 150);
+
+    timer_mod_deferred_ns(&d.timer, 160, 1000);
+    test_clock_ns = 300;
+    qemu_clock_catch_up();
+    g_assert_cmpint(batch_end_ns, ==, 199);
+    timer_del(&e.timer);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -290,5 +317,6 @@ int main(int argc, char **argv)
     g_test_add_func("/timer-deferred/due-order", test_due_order);
     g_test_add_func("/timer-deferred/catch-up-clock-monotonic",
                     test_catch_up_clock_monotonic);
+    g_test_add_func("/timer-deferred/batch-end", test_batch_end);
     return g_test_run();
 }

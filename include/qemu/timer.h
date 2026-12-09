@@ -422,6 +422,18 @@ void qemu_clock_revoke_deferred_cb(void *opaque);
 bool qemu_clock_is_catching_up(void);
 
 /**
+ * qemu_clock_get_batch_end_ns:
+ *
+ * In a main_loop_tlg virtual timer callback with qemu_virtual_timers_on_vcpu,
+ * the guest time up to which the callback may handle its own later events in
+ * one go: no other timer runs and the vCPU writes no memory before it.
+ *
+ * Returns: the earliest of the time of the timer pass and the expiry of the
+ * next other timer minus 1 ns; outside a callback, the virtual clock.
+ */
+int64_t qemu_clock_get_batch_end_ns(void);
+
+/**
  * timerlist_notify:
  * @timer_list: the timer list to use
  *
