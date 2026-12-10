@@ -67,6 +67,10 @@ struct pmb887x_dmac_t {
 	MemoryRegion *downstream;
 	AddressSpace downstream_as;
 	DMASinkCache downstream_sink;
+	MemoryListener source_listener;
+	hwaddr source_start;
+	hwaddr source_end;
+	uint8_t *source_host;
 
 	qemu_irq irq_err;
 	qemu_irq irq_tc[DMAC_CHANNELS];
@@ -150,12 +154,49 @@ static void dmac_swap_byte_order(uint8_t *buffer, uint32_t width, uint32_t count
 	}
 }
 
+static void dmac_source_commit(MemoryListener *listener) {
+	pmb887x_dmac_t *p = container_of(listener, pmb887x_dmac_t, source_listener);
+
+	p->source_host = NULL;
+}
+
+static const uint8_t *dmac_get_direct_source(pmb887x_dmac_t *p, hwaddr addr, hwaddr size) {
+	bool is_cached = p->source_host && addr >= p->source_start && addr < p->source_end && size <= p->source_end - addr;
+	if (is_cached)
+		return p->source_host + (addr - p->source_start);
+
+	RCU_READ_LOCK_GUARD();
+	hwaddr mapped_size = UINT64_MAX - addr;
+	hwaddr offset;
+	MemoryRegion *mr = address_space_translate(&p->downstream_as, addr, &offset, &mapped_size, false,
+		MEMTXATTRS_UNSPECIFIED);
+	p->source_host = NULL;
+	if (!memory_access_is_direct(mr, false, MEMTXATTRS_UNSPECIFIED))
+		return NULL;
+	/* The translation of a ROM device does not stop at the end of its section */
+	if (!memory_region_is_ram(mr))
+		mapped_size = size;
+	if (mapped_size < size)
+		return NULL;
+
+	p->source_start = addr;
+	p->source_end = addr + mapped_size;
+	p->source_host = (uint8_t *) memory_region_get_ram_ptr(mr) + offset;
+	return p->source_host;
+}
+
 static void dmac_read(pmb887x_dmac_t *p, hwaddr addr, uint8_t *buffer, uint32_t width, uint32_t count, enum device_endian endian) {
 	if (endian == DEVICE_BIG_ENDIAN && width < sizeof(uint32_t)) {
 		for (uint32_t i = 0; i < count; i++) {
 			hwaddr transfer_addr = (addr + i * width) ^ (sizeof(uint32_t) - width);
 			address_space_read(&p->downstream_as, transfer_addr, MEMTXATTRS_UNSPECIFIED, buffer + i * width, width);
 		}
+		return;
+	}
+
+	const uint8_t *source = dmac_get_direct_source(p, addr, (hwaddr) width * count);
+	if (source) {
+		memcpy(buffer, source, width * count);
 	} else {
 		address_space_read(&p->downstream_as, addr, MEMTXATTRS_UNSPECIFIED, buffer, width * count);
 	}
@@ -475,21 +516,26 @@ static void dmac_fifo_drain(pmb887x_dmac_t *p, pmb887x_dmac_ch_t *ch, uint32_t b
 	enum device_endian dst_endian = dmac_master_endian(p, (ch->control & DMAC_CH_CONTROL_D_AHB2) != 0);
 	uint32_t remaining_bytes = ch->fifo_bytes - bytes;
 	uint32_t count = DIV_ROUND_UP(bytes, dst_width);
-	memcpy(buffer, ch->fifo, bytes);
-	memset(buffer + bytes, 0, count * dst_width - bytes);
+	bool has_whole_transfers = (bytes % dst_width) == 0;
+	bool is_swapped = dst_endian == DEVICE_BIG_ENDIAN && dst_width > 1;
+	bool is_stream_copy = p->stream_data && has_whole_transfers && !is_swapped;
+
+	if (is_stream_copy) {
+		memcpy(p->stream_data, ch->fifo, bytes);
+		p->stream_data += bytes;
+	} else {
+		memcpy(buffer, ch->fifo, bytes);
+		memset(buffer + bytes, 0, count * dst_width - bytes);
+	}
 	memmove(ch->fifo, ch->fifo + bytes, remaining_bytes);
 	ch->fifo_bytes -= bytes;
 
 	ch->dst_addr &= ~(dst_width - 1);
-	if (dst_endian == DEVICE_BIG_ENDIAN && dst_width > 1)
+	if (is_swapped)
 		dmac_swap_byte_order(buffer, dst_width, count);
 
 	bool is_increment = (ch->control & DMAC_CH_CONTROL_DI) != 0;
-	bool has_whole_transfers = (bytes % dst_width) == 0;
-	if (p->stream_data) {
-		memcpy(p->stream_data, buffer, count * dst_width);
-		p->stream_data += count * dst_width;
-	} else {
+	if (!p->stream_data) {
 		DMAStream *stream = dmac_get_stream(p, ch);
 		bool is_block_written = has_whole_transfers &&
 			dma_sink_write_block(&p->downstream_sink, ch->dst_addr, buffer, dst_width, count, is_increment, stream);
@@ -499,6 +545,9 @@ static void dmac_fifo_drain(pmb887x_dmac_t *p, pmb887x_dmac_ch_t *ch, uint32_t b
 				dmac_write(p, addr, buffer + i * dst_width, dst_width);
 			}
 		}
+	} else if (!is_stream_copy) {
+		memcpy(p->stream_data, buffer, count * dst_width);
+		p->stream_data += count * dst_width;
 	}
 	if (is_increment)
 		ch->dst_addr += count * dst_width;
@@ -551,11 +600,7 @@ static bool dmac_is_source_direct(pmb887x_dmac_t *p, pmb887x_dmac_ch_t *ch, uint
 
 	hwaddr start = ch->src_addr & ~(hwaddr) (sizeof(uint32_t) - 1);
 	hwaddr size = ROUND_UP(ch->src_addr + bytes, sizeof(uint32_t)) - start;
-	hwaddr mapped_size = size;
-	hwaddr offset;
-	MemoryRegion *mr = address_space_translate(&p->downstream_as, start, &offset, &mapped_size, false,
-		MEMTXATTRS_UNSPECIFIED);
-	return mapped_size >= size && memory_access_is_direct(mr, false, MEMTXATTRS_UNSPECIFIED);
+	return dmac_get_direct_source(p, start, size) != NULL;
 }
 
 static bool dmac_transfer_memory_to_destination(
@@ -1425,6 +1470,11 @@ static void dmac_realize(DeviceState *dev, Error **errp) {
 
 	address_space_init(&p->downstream_as, p->downstream, "pl080-downstream");
 	dma_sink_cache_init(&p->downstream_sink, &p->downstream_as);
+	p->source_listener = (MemoryListener) {
+		.name = "pmb887x-dmac-source",
+		.commit = dmac_source_commit,
+	};
+	memory_listener_register(&p->source_listener, &p->downstream_as);
 
 	for (int i = 0; i < DMAC_CHANNELS; i++) {
 		p->ch[i].id = i;
