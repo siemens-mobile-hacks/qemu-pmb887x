@@ -1019,7 +1019,8 @@ static void dif_tx_from_fifo(pmb887x_dif_t *p) {
 		}
 		dif_occupy_tx_bus(p, bus_word_ps);
 		if (p->tx_words_remaining != 0) {
-			dif_rx_fifo_req(p);
+			if (p->rx_words_in_fifo != 0)
+				dif_rx_fifo_req(p);
 			if (p->rx_fifo_req)
 				goto done;
 		}
