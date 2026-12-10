@@ -901,9 +901,13 @@ static void tlb_reset_dirty_range_locked(CPUTLBEntryFull *full, CPUTLBEntry *ent
                                          uintptr_t start, uintptr_t length)
 {
     const uintptr_t addr = ent->addr_write;
-    int flags = addr | full->slow_flags[MMU_DATA_STORE];
+    int flags = addr & (TLB_INVALID_MASK | TLB_NOTDIRTY);
 
-    flags &= TLB_INVALID_MASK | TLB_MMIO | TLB_DISCARD_WRITE | TLB_NOTDIRTY;
+    /* tlb_set_compare() sets TLB_FORCE_SLOW with any slow flag */
+    if (flags == 0 && (addr & TLB_FORCE_SLOW)) {
+        flags = full->slow_flags[MMU_DATA_STORE] &
+                (TLB_MMIO | TLB_DISCARD_WRITE);
+    }
     if (flags == 0) {
         uintptr_t host = (addr & TARGET_PAGE_MASK) + ent->addend;
         if ((host - start) < length) {
