@@ -1576,8 +1576,14 @@ static void tcg_remove_dead_flag_stores(void) {
 	}
 }
 
-static TranslationBlock *tcg_compile_block(uint32_t pc, uint16_t words, uint16_t instruction_count,
-	teak_tcg_emit_fn *emit, void *opaque, int *error
+static TranslationBlock *tcg_compile_block(
+	teak_tcg_core_t *core,
+	uint32_t pc,
+	uint16_t words,
+	uint16_t instruction_count,
+	teak_tcg_emit_fn *emit,
+	void *opaque,
+	int *error
 ) {
 	TranslationBlock *tb;
 	void *code;
@@ -1604,6 +1610,7 @@ static TranslationBlock *tcg_compile_block(uint32_t pc, uint16_t words, uint16_t
 	code_size = sigsetjmp(tcg_ctx->jmp_trans, 0);
 	if (code_size == 0) {
 		tcg_func_start(tcg_ctx);
+		tcg_ctx->tb_env = &core->state;
 		g_hash_table_remove_all(tcg_call_effects);
 		emit(opaque);
 		tcg_gen_exit_tb(NULL, 0);
@@ -5676,7 +5683,7 @@ static TranslationBlock *tcg_prepare_block(teak_tcg_core_t *core, teak_tcg_block
 			break;
 		}
 
-		tb = tcg_compile_block(block->pc, block->words, block->instruction_count, tcg_emit_block,
+		tb = tcg_compile_block(core, block->pc, block->words, block->instruction_count, tcg_emit_block,
 			block, &compile_error);
 		if (tb != NULL) {
 			tcg_cache_block(core, block, tb, tcg_block_mode);

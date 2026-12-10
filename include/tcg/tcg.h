@@ -384,6 +384,9 @@ struct TCGContext {
     /* Track which vCPU triggers events */
     CPUState *cpu;                      /* *_trans */
 
+    /* The only env the code being generated runs with, or NULL */
+    void *tb_env;
+
     /* These structures are private to tcg-target.c.inc.  */
     QSIMPLEQ_HEAD(, TCGLabelQemuLdst) ldst_labels;
     struct TCGLabelPoolData *pool_labels;

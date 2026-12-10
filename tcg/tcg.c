@@ -1927,6 +1927,7 @@ void tcg_prologue_init(void)
 void tcg_func_start(TCGContext *s)
 {
     tcg_pool_reset(s);
+    s->tb_env = NULL;
     s->nb_temps = s->nb_globals;
 
     /* No temps have been previously allocated for size or locality.  */
