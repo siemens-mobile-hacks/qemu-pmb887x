@@ -289,6 +289,8 @@ typedef struct CPUTLBDesc {
     /* maximum number of entries observed in the window */
     size_t window_max_entries;
     size_t n_used_entries;
+    /* TLB fills since the last flush, for qemu_virtual_timers_on_vcpu */
+    size_t n_fills;
     /*
      * For each of CPU_TLB_RAM_GROUPS equal index ranges, one bit per hashed
      * 64 KB block of host memory that its writable RAM entries may map.

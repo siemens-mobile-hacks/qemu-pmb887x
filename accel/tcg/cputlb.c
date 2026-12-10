@@ -281,6 +281,7 @@ static void tlb_mmu_resize_locked(CPUTLBDesc *desc, CPUTLBDescFast *fast,
 static void tlb_mmu_flush_locked(CPUTLBDesc *desc, CPUTLBDescFast *fast)
 {
     desc->n_used_entries = 0;
+    desc->n_fills = 0;
     memset(desc->ram_groups, 0, sizeof(desc->ram_groups));
     desc->large_page_addr = -1;
     desc->large_page_mask = -1;
@@ -1070,6 +1071,27 @@ static inline void tlb_set_compare(CPUTLBEntryFull *full, CPUTLBEntry *ent,
     full->slow_flags[access_type] = flags;
 }
 
+#define TLB_GROW_MAX_ENTRIES (1 << 14)
+
+/*
+ * A guest that rarely flushes its TLB never reaches the resize policy, which
+ * runs at flush time: double the table once it has refilled twice its size
+ * since the last flush.  The doubling flushes the table once.
+ */
+static void tlb_grow_on_fills(CPUState *cpu, int mmu_idx)
+{
+    CPUTLBDesc *desc = &cpu->neg.tlb.d[mmu_idx];
+    size_t n = tlb_n_entries(cpu_tlb_fast(cpu, mmu_idx));
+
+    if (++desc->n_fills <= 2 * n || n >= TLB_GROW_MAX_ENTRIES) {
+        return;
+    }
+    qemu_spin_lock(&cpu->neg.tlb.c.lock);
+    desc->window_max_entries = n;
+    tlb_flush_one_mmuidx_locked(cpu, mmu_idx, get_clock_realtime());
+    qemu_spin_unlock(&cpu->neg.tlb.c.lock);
+}
+
 /*
  * Add a new TLB entry. At most one entry for a given virtual address
  * is permitted. Only a single TARGET_PAGE_SIZE region is mapped, the
@@ -1094,6 +1116,9 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
 
     assert_cpu_is_self(cpu);
 
+    if (qemu_virtual_timers_on_vcpu) {
+        tlb_grow_on_fills(cpu, mmu_idx);
+    }
     if (full->lg_page_size <= TARGET_PAGE_BITS) {
         sz = TARGET_PAGE_SIZE;
     } else {
