@@ -828,10 +828,6 @@ void HELPER(cpsr_write_eret)(CPUARMState *env, uint32_t val)
         arm_call_el_change_hook(cpu);
         bql_unlock();
     }
-
-    if (cpu_test_interrupt(CPU(cpu), ~0)) {
-        qatomic_set(&CPU(cpu)->neg.icount_decr.u16.high, -1);
-    }
 }
 
 /* Access to user mode registers from privileged modes.  */

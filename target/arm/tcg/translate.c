@@ -1880,13 +1880,8 @@ static void gen_rfe(DisasContext *s, TCGv_i32 pc, TCGv_i32 cpsr)
      */
     translator_io_start(&s->base);
     gen_helper_cpsr_write_eret(tcg_env, cpsr);
-    if (s->ss_active) {
-        s->base.is_jmp = DISAS_EXIT;
-        return;
-    }
-    /* The helper requests an exit while an interrupt is pending */
-    gen_goto_ptr();
-    s->base.is_jmp = DISAS_NORETURN;
+    /* Must exit loop to check un-masked IRQs */
+    s->base.is_jmp = DISAS_EXIT;
 }
 
 /* Generate an old-style exception return. Marks pc as dead. */
