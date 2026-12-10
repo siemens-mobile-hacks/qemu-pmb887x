@@ -24,11 +24,13 @@ struct I2SRxBus {
 struct I2SSinkEndpoint {
     DeviceState parent_obj;
     I2SSink *sink;
+    I2SSinkClass *klass;
 };
 
 struct I2SSourceEndpoint {
     DeviceState parent_obj;
     I2SSource *source;
+    I2SSourceClass *klass;
 };
 
 I2STxBus *i2s_tx_bus_init(DeviceState *parent, const char *name)
@@ -49,6 +51,7 @@ static DeviceState *i2s_sink_port_create_endpoint(QDevBusPort *base,
     I2SSinkEndpoint *endpoint = I2S_SINK_ENDPOINT(dev);
 
     endpoint->sink = port->sink;
+    endpoint->klass = I2S_SINK_GET_CLASS(port->sink);
     return dev;
 }
 
@@ -68,6 +71,7 @@ static DeviceState *i2s_source_port_create_endpoint(QDevBusPort *base,
     I2SSourceEndpoint *endpoint = I2S_SOURCE_ENDPOINT(dev);
 
     endpoint->source = port->source;
+    endpoint->klass = I2S_SOURCE_GET_CLASS(port->source);
     return dev;
 }
 
@@ -89,11 +93,10 @@ void i2s_tx_configure(I2STxBus *bus, const I2SFormat *format)
         return;
     }
 
-    I2SSink *sink = I2S_SINK_ENDPOINT(child->child)->sink;
-    I2SSinkClass *klass = I2S_SINK_GET_CLASS(sink);
+    I2SSinkEndpoint *endpoint = I2S_SINK_ENDPOINT(child->child);
 
-    if (klass->configure != NULL) {
-        klass->configure(sink, format);
+    if (endpoint->klass->configure != NULL) {
+        endpoint->klass->configure(endpoint->sink, format);
     }
 }
 
@@ -106,11 +109,10 @@ void i2s_tx_write(I2STxBus *bus, const int16_t *samples,
         return;
     }
 
-    I2SSink *sink = I2S_SINK_ENDPOINT(child->child)->sink;
-    I2SSinkClass *klass = I2S_SINK_GET_CLASS(sink);
+    I2SSinkEndpoint *endpoint = I2S_SINK_ENDPOINT(child->child);
 
-    if (klass->write != NULL) {
-        klass->write(sink, samples, frame_count);
+    if (endpoint->klass->write != NULL) {
+        endpoint->klass->write(endpoint->sink, samples, frame_count);
     }
 }
 
@@ -124,11 +126,10 @@ void i2s_rx_configure(I2SRxBus *bus, const I2SFormat *format)
         return;
     }
 
-    I2SSource *source = I2S_SOURCE_ENDPOINT(child->child)->source;
-    I2SSourceClass *klass = I2S_SOURCE_GET_CLASS(source);
+    I2SSourceEndpoint *endpoint = I2S_SOURCE_ENDPOINT(child->child);
 
-    if (klass->configure != NULL) {
-        klass->configure(source, format);
+    if (endpoint->klass->configure != NULL) {
+        endpoint->klass->configure(endpoint->source, format);
     }
 }
 
@@ -141,14 +142,13 @@ size_t i2s_rx_read(I2SRxBus *bus, int16_t *samples,
         return 0;
     }
 
-    I2SSource *source = I2S_SOURCE_ENDPOINT(child->child)->source;
-    I2SSourceClass *klass = I2S_SOURCE_GET_CLASS(source);
+    I2SSourceEndpoint *endpoint = I2S_SOURCE_ENDPOINT(child->child);
 
-    if (klass->read == NULL) {
+    if (endpoint->klass->read == NULL) {
         return 0;
     }
 
-    return klass->read(source, samples, frame_capacity);
+    return endpoint->klass->read(endpoint->source, samples, frame_capacity);
 }
 
 static bool i2s_bus_check_address(BusState *bus, DeviceState *dev,
@@ -172,11 +172,10 @@ static void i2s_bus_class_init(ObjectClass *klass, const void *data)
 static void i2s_sink_endpoint_configure(DeviceState *dev,
                                         const I2SFormat *format)
 {
-    I2SSink *sink = I2S_SINK_ENDPOINT(dev)->sink;
-    I2SSinkClass *klass = I2S_SINK_GET_CLASS(sink);
+    I2SSinkEndpoint *endpoint = I2S_SINK_ENDPOINT(dev);
 
-    if (klass->configure != NULL) {
-        klass->configure(sink, format);
+    if (endpoint->klass->configure != NULL) {
+        endpoint->klass->configure(endpoint->sink, format);
     }
 }
 
@@ -199,11 +198,10 @@ static void i2s_sink_endpoint_unrealize(DeviceState *dev)
 static void i2s_source_endpoint_configure(DeviceState *dev,
                                           const I2SFormat *format)
 {
-    I2SSource *source = I2S_SOURCE_ENDPOINT(dev)->source;
-    I2SSourceClass *klass = I2S_SOURCE_GET_CLASS(source);
+    I2SSourceEndpoint *endpoint = I2S_SOURCE_ENDPOINT(dev);
 
-    if (klass->configure != NULL) {
-        klass->configure(source, format);
+    if (endpoint->klass->configure != NULL) {
+        endpoint->klass->configure(endpoint->source, format);
     }
 }
 
