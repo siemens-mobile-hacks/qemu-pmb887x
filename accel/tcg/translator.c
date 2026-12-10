@@ -167,6 +167,46 @@ void translator_refund_cycles(uint32_t cycles)
     tcg_gen_st_i32(count, tcg_env, offset);
 }
 
+bool translator_enter_far_page(CPUArchState *env, DisasContextBase *db,
+                               vaddr page)
+{
+#ifdef CONFIG_USER_ONLY
+    return false;
+#else
+    TranslationBlock *tb = db->tb;
+    tb_page_addr_t page1;
+    void *host;
+
+    if (tb->is_page1_far) {
+        return tb->page1_vaddr == page;
+    }
+    if (!tcg_cross_page_links || tb_page_addr0(tb) == -1 ||
+        db->host_addr[1] != NULL || db->plugin_enabled ||
+        !QTAILQ_EMPTY(&env_cpu(env)->breakpoints)) {
+        return false;
+    }
+    page1 = get_page_addr_code_hostp_nofault(env, page, &host);
+    if (page1 == -1) {
+        return false;
+    }
+    /* A translation restarted by tb_lock_page1() keeps the page locked */
+    if (tb_page_addr1(tb) != page1) {
+        if (tb_page_addr1(tb) != -1) {
+            return false;
+        }
+        tb_set_page_addr1(tb, page1);
+        tb_lock_page1(tb_page_addr0(tb), page1);
+    }
+    db->host_addr[1] = host;
+    tb->is_page1_far = true;
+    tb->page1_vaddr = page;
+    tb->page1_first = TARGET_PAGE_SIZE - 1;
+    tb->page1_last = 0;
+    tb_has_far_pages = true;
+    return true;
+#endif
+}
+
 bool translator_use_goto_tb(DisasContextBase *db, vaddr dest)
 {
     /* Suppress goto_tb if requested. */
@@ -253,6 +293,8 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
     db->record_start = 0;
     db->record_len = 0;
     db->code_mmuidx = cpu_mmu_index(cpu, true);
+    db->page0_end = pc;
+    tb->is_page1_far = false;
 
     ops->init_disas_context(db, cpu);
     tcg_debug_assert(db->is_jmp == DISAS_NEXT);  /* no early exit */
@@ -347,7 +389,11 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
     tcg_ctx->emit_before_op = NULL;
 
     /* May be used by disas_log or plugin callbacks. */
-    tb->size = db->pc_next - db->pc_first;
+    if (tb->is_page1_far) {
+        tb->size = db->page0_end - db->pc_first;
+    } else {
+        tb->size = db->pc_next - db->pc_first;
+    }
     tb->icount = db->num_insns;
 
     if (plugin_enabled) {
@@ -391,6 +437,20 @@ static bool translator_ld(CPUArchState *env, DisasContextBase *db,
 
     if (likely(((base ^ last) & TARGET_PAGE_MASK) == 0)) {
         /* Entire read is from the first page. */
+        db->page0_end = MAX(db->page0_end, last + 1);
+        goto do_read;
+    }
+
+    if (tb->is_page1_far) {
+        vaddr page = tb->page1_vaddr;
+
+        /* A TB with a far page reads no code across a page boundary */
+        assert(((page ^ pc) & TARGET_PAGE_MASK) == 0);
+        assert(((page ^ last) & TARGET_PAGE_MASK) == 0);
+        tb->page1_first = MIN(tb->page1_first, pc - page);
+        tb->page1_last = MAX(tb->page1_last, last - page);
+        host = db->host_addr[1];
+        base = page;
         goto do_read;
     }
 

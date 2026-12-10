@@ -77,6 +77,8 @@ struct DisasContextBase {
     uint32_t fetch_cycles;
     uint32_t fetch_line_count;
     int max_insns;
+    /* One past the last code byte translated on the first page. */
+    vaddr page0_end;
     bool plugin_enabled;
     bool fake_insn;
     uint8_t code_mmuidx;
@@ -165,6 +167,19 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
  * and the destination PC.
  */
 bool translator_use_goto_tb(DisasContextBase *db, vaddr dest);
+
+/**
+ * translator_enter_far_page
+ * @env: CPU state
+ * @db: Disassembly context
+ * @page: Virtual address of a code page
+ *
+ * Let the TB translate code on @page, which need not follow its first
+ * page: the code of a call that the TB runs inline.  The TB has one such
+ * page; return false if @page is not it and cannot become it.
+ */
+bool translator_enter_far_page(CPUArchState *env, DisasContextBase *db,
+                               vaddr page);
 
 /**
  * translator_use_lookup_links

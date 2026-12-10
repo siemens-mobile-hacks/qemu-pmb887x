@@ -555,6 +555,10 @@ static void tlb_flush_page_by_mmuidx_async_0(CPUState *cpu,
     tb_jmp_cache_clear_page(cpu, addr - TARGET_PAGE_SIZE);
     tb_jmp_cache_clear_page(cpu, addr);
     tb_unlink_cross_page_jumps();
+    /* A TB with a far page is cached under the pc of its first page */
+    if (tb_has_far_pages) {
+        tcg_flush_jmp_cache(cpu);
+    }
 }
 
 /**
@@ -744,8 +748,9 @@ static void tlb_flush_range_by_mmuidx_async_0(CPUState *cpu,
     /*
      * If the length is larger than the jump cache size, then it will take
      * longer to clear each entry individually than it will to clear it all.
+     * A TB with a far page is cached under the pc of its first page.
      */
-    if (d.len >= (TARGET_PAGE_SIZE * TB_JMP_CACHE_SIZE)) {
+    if (d.len >= (TARGET_PAGE_SIZE * TB_JMP_CACHE_SIZE) || tb_has_far_pages) {
         tcg_flush_jmp_cache(cpu);
         return;
     }
@@ -1571,6 +1576,23 @@ tb_page_addr_t get_page_addr_code_hostp(CPUArchState *env, vaddr addr,
     }
 
     return qemu_ram_addr_from_host_nofail(p);
+}
+
+tb_page_addr_t get_page_addr_code_hostp_nofault(CPUArchState *env, vaddr addr,
+                                                void **hostp)
+{
+    CPUTLBEntryFull *full;
+    int flags;
+
+    flags = probe_access_internal(env_cpu(env), addr, 1, MMU_INST_FETCH,
+                                  cpu_mmu_index(env_cpu(env), true), true,
+                                  hostp, &full, 0, false);
+    if ((flags & TLB_INVALID_MASK) || *hostp == NULL ||
+        full->lg_page_size < TARGET_PAGE_BITS) {
+        *hostp = NULL;
+        return -1;
+    }
+    return qemu_ram_addr_from_host_nofail(*hostp);
 }
 
 /* Load/store with atomicity primitives. */

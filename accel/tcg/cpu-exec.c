@@ -186,6 +186,16 @@ static bool tb_lookup_cmp(const void *p, const void *d)
              * is different for the new TB.  Therefore any exception raised
              * here by the faulting lookup is not premature.
              */
+#ifndef CONFIG_USER_ONLY
+            if (tb->is_page1_far) {
+                void *host;
+
+                /* The TB may leave before it reaches its far page */
+                phys_page1 = get_page_addr_code_hostp_nofault(
+                    desc->env, tb->page1_vaddr, &host);
+                return tb_phys_page1 == phys_page1;
+            }
+#endif
             virt_page1 = TARGET_PAGE_ALIGN(desc->s->pc);
             phys_page1 = get_page_addr_code(desc->env, virt_page1);
             if (tb_phys_page1 == phys_page1) {
@@ -690,7 +700,8 @@ static inline void tb_add_jump(TranslationBlock *tb, int n,
 
     qemu_spin_unlock(&tb_next->jmp_lock);
 
-    if (tcg_cross_page_links && ((tb->pc ^ tb_next->pc) & TARGET_PAGE_MASK)) {
+    if (tcg_cross_page_links && (((tb->pc ^ tb_next->pc) & TARGET_PAGE_MASK) ||
+                                 tb_next->is_page1_far)) {
         tb_record_cross_page_jump(tb, n);
     }
 
@@ -1060,7 +1071,7 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
              * direct jump to a TB spanning two pages because the mapping
              * for the second page can change.
              */
-            if (tb_page_addr1(tb) != -1) {
+            if (tb_page_addr1(tb) != -1 && !tb->is_page1_far) {
                 last_tb = NULL;
             }
 #endif
