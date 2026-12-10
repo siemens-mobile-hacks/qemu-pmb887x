@@ -5746,6 +5746,45 @@ static bool arm_defer_jump(DisasContext *s, int64_t diff)
     return true;
 }
 
+/*
+ * Brings the taken paths arm_defer_jump() sent to the end of the TB back
+ * into it at their target, the instruction about to start: each takes back
+ * the cycles of the instructions it skipped.  The paths join before the
+ * insn_start op, where the translator enables I/O for the last instruction,
+ * and only when the path not taken owes no ARM9E interlock stall there.
+ */
+static void arm_join_deferred_exits(DisasContext *s)
+{
+    vaddr pc = s->base.pc_next;
+    uint32_t cycles = s->base.num_insns - 1 + s->base.num_extra_cycles;
+
+    if (s->condexec_mask || s->eci || s->arm9e_late) {
+        return;
+    }
+    for (int i = 0; i < s->deferred_exit_num;) {
+        DisasDeferredExit *e = &s->deferred_exits[i];
+
+        if (e->dest != pc) {
+            i++;
+            continue;
+        }
+        if (s->pc_save != e->label.pc_save) {
+            gen_update_pc(s, e->label.pc_save - s->pc_curr);
+        }
+        if (cycles > e->cycles) {
+            TCGLabel *join = gen_new_label();
+
+            tcg_gen_br(join);
+            set_disas_label(s, e->label);
+            translator_refund_cycles(cycles - e->cycles);
+            gen_set_label(join);
+        } else {
+            set_disas_label(s, e->label);
+        }
+        *e = s->deferred_exits[--s->deferred_exit_num];
+    }
+}
+
 #define ARM_INLINE_CALLEE_MAX_INSNS 8
 
 /* Whether @insn may write the pc or branch, judged conservatively */
@@ -6994,6 +7033,8 @@ static void arm_tr_insn_start(DisasContextBase *dcbase, CPUState *cpu)
      */
     uint32_t condexec_bits;
     uint32_t pc_arg = dc->base.pc_next;
+
+    arm_join_deferred_exits(dc);
 
     if (tb_cflags(dcbase->tb) & CF_PCREL) {
         pc_arg &= ~TARGET_PAGE_MASK;
