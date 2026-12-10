@@ -23,17 +23,25 @@ void dma_sink_cache_init(DMASinkCache *cache, AddressSpace *as)
     memory_listener_register(&cache->listener, as);
 }
 
-static DMASink *dma_sink_cache_get_sink(DMASinkCache *cache, MemoryRegion *mr)
+static void dma_sink_cache_fill(DMASinkCache *cache, hwaddr addr, hwaddr size)
 {
-    if (cache->mr == mr) {
-        return cache->sink;
+    hwaddr mapped_size = UINT64_MAX - addr;
+    hwaddr offset;
+    MemoryRegion *mr = address_space_translate(cache->as, addr, &offset, &mapped_size, true, MEMTXATTRS_UNSPECIFIED);
+
+    /* The translation of MMIO does not stop at the end of its section */
+    if (!memory_region_is_ram(mr)) {
+        mapped_size = size;
     }
 
+    if (mr != cache->mr) {
+        cache->sink = (DMASink *) object_dynamic_cast(memory_region_owner(mr), TYPE_DMA_SINK);
+        cache->klass = cache->sink ? DMA_SINK_GET_CLASS(cache->sink) : NULL;
+    }
     cache->mr = mr;
-    cache->sink = (DMASink *) object_dynamic_cast(memory_region_owner(mr),
-                                                  TYPE_DMA_SINK);
-    cache->klass = cache->sink ? DMA_SINK_GET_CLASS(cache->sink) : NULL;
-    return cache->sink;
+    cache->start = addr;
+    cache->end = addr + mapped_size;
+    cache->start_offset = offset;
 }
 
 bool dma_sink_write_block(DMASinkCache *cache, hwaddr addr,
@@ -42,22 +50,21 @@ bool dma_sink_write_block(DMASinkCache *cache, hwaddr addr,
 {
     RCU_READ_LOCK_GUARD();
     hwaddr size = is_increment ? (hwaddr) width * count : width;
-    hwaddr mapped_size = size;
-    hwaddr offset;
-    MemoryRegion *mr = address_space_translate(cache->as, addr, &offset,
-                                               &mapped_size, true,
-                                               MEMTXATTRS_UNSPECIFIED);
-    if (mapped_size < size) {
+
+    bool is_cached = cache->mr && addr >= cache->start && addr < cache->end && size <= cache->end - addr;
+
+    if (!is_cached) {
+        dma_sink_cache_fill(cache, addr, size);
+        if (size > cache->end - addr) {
+            return false;
+        }
+    }
+    if (!cache->sink) {
         return false;
     }
 
-    DMASink *sink = dma_sink_cache_get_sink(cache, mr);
-    if (!sink) {
-        return false;
-    }
-
-    return cache->klass->write_block(sink, mr, offset, data, width, count,
-                                     is_increment, stream);
+    return cache->klass->write_block(cache->sink, cache->mr, cache->start_offset + (addr - cache->start),
+        data, width, count, is_increment, stream);
 }
 
 static const TypeInfo dma_sink_info = {

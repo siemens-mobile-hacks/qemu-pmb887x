@@ -61,10 +61,14 @@ struct DMASinkClass {
                         bool is_increment, DMAStream *stream);
 };
 
+/* [start, end) maps @mr from start_offset until the address space changes */
 typedef struct DMASinkCache {
     AddressSpace *as;
     MemoryListener listener;
     MemoryRegion *mr;
+    hwaddr start;
+    hwaddr end;
+    hwaddr start_offset;
     DMASink *sink;
     DMASinkClass *klass;
 } DMASinkCache;
