@@ -557,6 +557,55 @@ static void gen_sar(TCGv_i32 dest, TCGv_i32 t0, TCGv_i32 t1)
     tcg_gen_sar_i32(dest, t0, tmp1);
 }
 
+/*
+ * LSL, LSR and ASR shift a 64-bit value with the carry bit next to the result
+ * by an amount capped at 33.
+ */
+static void gen_arm_shift_reg_cc(TCGv_i32 var, int shiftop, TCGv_i32 shift)
+{
+    TCGv_i32 amount = tcg_temp_new_i32();
+    TCGv_i32 cf = tcg_temp_new_i32();
+    TCGv_i32 rotation = tcg_temp_new_i32();
+    TCGv_i64 wide = tcg_temp_new_i64();
+    TCGv_i64 wide_amount = tcg_temp_new_i64();
+
+    tcg_gen_andi_i32(amount, shift, 0xff);
+    tcg_gen_extu_i32_i64(wide_amount, amount);
+    tcg_gen_umin_i64(wide_amount, wide_amount, tcg_constant_i64(33));
+    switch (shiftop) {
+    case 0: /* LSL */
+        tcg_gen_extu_i32_i64(wide, var);
+        tcg_gen_shl_i64(wide, wide, wide_amount);
+        tcg_gen_extrl_i64_i32(var, wide);
+        tcg_gen_extrh_i64_i32(cf, wide);
+        tcg_gen_andi_i32(cf, cf, 1);
+        break;
+    case 1: /* LSR */
+    case 2: /* ASR */
+        if (shiftop == 1) {
+            tcg_gen_extu_i32_i64(wide, var);
+            tcg_gen_shli_i64(wide, wide, 1);
+            tcg_gen_shr_i64(wide, wide, wide_amount);
+        } else {
+            tcg_gen_ext_i32_i64(wide, var);
+            tcg_gen_shli_i64(wide, wide, 1);
+            tcg_gen_sar_i64(wide, wide, wide_amount);
+        }
+        tcg_gen_extrl_i64_i32(cf, wide);
+        tcg_gen_andi_i32(cf, cf, 1);
+        tcg_gen_shri_i64(wide, wide, 1);
+        tcg_gen_extrl_i64_i32(var, wide);
+        break;
+    case 3: /* ROR */
+        tcg_gen_andi_i32(rotation, amount, 0x1f);
+        tcg_gen_rotr_i32(var, var, rotation);
+        tcg_gen_shri_i32(cf, var, 31);
+        break;
+    }
+    tcg_gen_movcond_i32(TCG_COND_NE, cpu_CF, amount, tcg_constant_i32(0),
+                        cf, cpu_CF);
+}
+
 static void shifter_out_im(TCGv_i32 var, int shift)
 {
     tcg_gen_extract_i32(cpu_CF, var, shift, 1);
@@ -615,12 +664,7 @@ static inline void gen_arm_shift_reg(TCGv_i32 var, int shiftop,
                                      TCGv_i32 shift, int flags)
 {
     if (flags) {
-        switch (shiftop) {
-        case 0: gen_helper_shl_cc(var, tcg_env, var, shift); break;
-        case 1: gen_helper_shr_cc(var, tcg_env, var, shift); break;
-        case 2: gen_helper_sar_cc(var, tcg_env, var, shift); break;
-        case 3: gen_helper_ror_cc(var, tcg_env, var, shift); break;
-        }
+        gen_arm_shift_reg_cc(var, shiftop, shift);
     } else {
         switch (shiftop) {
         case 0:
@@ -5256,11 +5300,63 @@ static void op_addr_block_post(DisasContext *s, arg_ldst_block *a,
     }
 }
 
+#ifndef CONFIG_USER_ONLY
+static bool arm_block_is_direct(DisasContext *s)
+{
+    return s->be_data == MO_LE && !s->sctlr_b && !s->base.plugin_enabled;
+}
+
+/*
+ * Returns the host address of the @n words at @addr when the inline fast path
+ * of qemu_ld/st would take each of them, else branches to @slow.
+ */
+static TCGv_ptr gen_block_host_addr(DisasContext *s, TCGv_i32 addr, int n,
+                                    int mem_idx, bool is_store, TCGLabel *slow)
+{
+    int fast_ofs = offsetof(CPUNegativeOffsetState,
+                            tlb.f[mmuidx_to_fast_index(mem_idx)]) -
+                   sizeof(CPUNegativeOffsetState);
+    int cmp_ofs = is_store ? offsetof(CPUTLBEntry, addr_write)
+                           : offsetof(CPUTLBEntry, addr_read);
+    int low_ofs = HOST_BIG_ENDIAN ? sizeof(uintptr_t) - sizeof(uint32_t) : 0;
+    TCGv_i32 tmp = tcg_temp_new_i32();
+    TCGv_i32 cmp = tcg_temp_new_i32();
+    TCGv_i64 wide = tcg_temp_new_i64();
+    TCGv_ptr entry = tcg_temp_new_ptr();
+    TCGv_ptr table = tcg_temp_new_ptr();
+    TCGv_ptr guest_addr = tcg_temp_new_ptr();
+    TCGv_ptr host = tcg_temp_new_ptr();
+
+    tcg_gen_andi_i32(tmp, addr, ~TARGET_PAGE_MASK);
+    tcg_gen_brcondi_i32(TCG_COND_GTU, tmp, TARGET_PAGE_SIZE - 4 * n, slow);
+
+    tcg_gen_shri_i32(tmp, addr, TARGET_PAGE_BITS - CPU_TLB_ENTRY_BITS);
+    tcg_gen_ld_i32(cmp, tcg_env,
+                   fast_ofs + offsetof(CPUTLBDescFast, mask) + low_ofs);
+    tcg_gen_and_i32(tmp, tmp, cmp);
+    tcg_gen_extu_i32_i64(wide, tmp);
+    tcg_gen_trunc_i64_ptr(entry, wide);
+    tcg_gen_ld_ptr(table, tcg_env, fast_ofs + offsetof(CPUTLBDescFast, table));
+    tcg_gen_add_ptr(entry, entry, table);
+
+    tcg_gen_ld_i32(cmp, entry, cmp_ofs + low_ofs);
+    tcg_gen_andi_i32(tmp, addr, TARGET_PAGE_MASK | 3);
+    tcg_gen_brcond_i32(TCG_COND_NE, tmp, cmp, slow);
+
+    tcg_gen_ld_ptr(host, entry, offsetof(CPUTLBEntry, addend));
+    tcg_gen_extu_i32_i64(wide, addr);
+    tcg_gen_trunc_i64_ptr(guest_addr, wide);
+    tcg_gen_add_ptr(host, host, guest_addr);
+    return host;
+}
+#endif
+
 static bool op_stm(DisasContext *s, arg_ldst_block *a)
 {
     int i, j, n, list, mem_idx;
     bool user = a->u;
     TCGv_i32 addr, tmp;
+    TCGLabel *done = NULL;
 
     if (user) {
         /* STM (user) */
@@ -5290,6 +5386,24 @@ static bool op_stm(DisasContext *s, arg_ldst_block *a)
     addr = op_addr_block_pre(s, a, n);
     mem_idx = get_mem_index(s);
 
+#ifndef CONFIG_USER_ONLY
+    if (!user && arm_block_is_direct(s)) {
+        TCGLabel *slow = gen_new_label();
+        TCGv_ptr host;
+
+        done = gen_new_label();
+        host = gen_block_host_addr(s, addr, n, mem_idx, true, slow);
+        for (i = j = 0; i < 16; i++) {
+            if (list & (1 << i)) {
+                tcg_gen_st_i32(load_reg(s, i), host, 4 * j++);
+            }
+        }
+        tcg_gen_addi_i32(addr, addr, 4 * (n - 1));
+        tcg_gen_br(done);
+        gen_set_label(slow);
+    }
+#endif
+
     for (i = j = 0; i < 16; i++) {
         if (!(list & (1 << i))) {
             continue;
@@ -5307,6 +5421,9 @@ static bool op_stm(DisasContext *s, arg_ldst_block *a)
         if (++j != n) {
             tcg_gen_addi_i32(addr, addr, 4);
         }
+    }
+    if (done) {
+        gen_set_label(done);
     }
 
     op_addr_block_post(s, a, addr, n);
@@ -5336,6 +5453,7 @@ static bool do_ldm(DisasContext *s, arg_ldst_block *a)
     bool user = a->u;
     bool exc_return = false;
     TCGv_i32 addr, tmp, loaded_var;
+    TCGLabel *done = NULL;
 
     if (user) {
         /* LDM (user), LDM (exception return) */
@@ -5375,7 +5493,35 @@ static bool do_ldm(DisasContext *s, arg_ldst_block *a)
     addr = op_addr_block_pre(s, a, n);
     mem_idx = get_mem_index(s);
     loaded_base = false;
-    loaded_var = NULL;
+    loaded_var = tcg_temp_new_i32();
+
+#ifndef CONFIG_USER_ONLY
+    if (!user && !exc_return && arm_block_is_direct(s)) {
+        TCGLabel *slow = gen_new_label();
+        TCGv_ptr host;
+
+        done = gen_new_label();
+        host = gen_block_host_addr(s, addr, n, mem_idx, false, slow);
+        for (i = j = 0; i < 16; i++) {
+            if (!(list & (1 << i))) {
+                continue;
+            }
+            tmp = tcg_temp_new_i32();
+            tcg_gen_ld_i32(tmp, host, 4 * j++);
+            if (i == a->rn) {
+                tcg_gen_mov_i32(loaded_var, tmp);
+            } else {
+                store_reg_from_load(s, i, tmp);
+                if (i == 15) {
+                    s->jump_is_return = a->rn == 13;
+                }
+            }
+        }
+        tcg_gen_addi_i32(addr, addr, 4 * (n - 1));
+        tcg_gen_br(done);
+        gen_set_label(slow);
+    }
+#endif
 
     for (i = j = 0; i < 16; i++) {
         if (!(list & (1 << i))) {
@@ -5387,7 +5533,7 @@ static bool do_ldm(DisasContext *s, arg_ldst_block *a)
         if (user) {
             gen_helper_set_user_reg(tcg_env, tcg_constant_i32(i), tmp);
         } else if (i == a->rn) {
-            loaded_var = tmp;
+            tcg_gen_mov_i32(loaded_var, tmp);
             loaded_base = true;
         } else if (i == 15 && exc_return) {
             store_pc_exc_ret(s, tmp);
@@ -5402,6 +5548,9 @@ static bool do_ldm(DisasContext *s, arg_ldst_block *a)
         if (++j != n) {
             tcg_gen_addi_i32(addr, addr, 4);
         }
+    }
+    if (done) {
+        gen_set_label(done);
     }
 
     op_addr_block_post(s, a, addr, n);
