@@ -3650,10 +3650,43 @@ static bool trans_MSR_v7m(DisasContext *s, arg_MSR_v7m *a)
     return true;
 }
 
+/*
+ * The bx lr of an inlined call carries on after the call while lr returns
+ * there.
+ */
+static bool arm_inline_return(DisasContext *s)
+{
+    DisasReturnMiss *miss;
+
+    if (!s->is_in_inline_call || s->condjmp || s->condexec_mask) {
+        return false;
+    }
+
+    miss = &s->return_misses[s->return_miss_num++];
+    miss->label = gen_disas_label(s);
+    miss->cycles = s->base.num_insns + s->base.num_extra_cycles;
+    tcg_gen_brcondi_i32(TCG_COND_NE, cpu_R[14], s->inline_return | s->thumb,
+                        miss->label.label);
+
+    s->is_in_inline_call = false;
+    s->page_start = s->inline_caller_page;
+    s->base.pc_next = s->inline_return;
+    s->arm9e_late = 0;
+    s->base.max_insns = s->inline_max_insns;
+    if (!s->thumb) {
+        int bound = -(s->inline_return | TARGET_PAGE_MASK) / 4;
+        s->base.max_insns = MIN(s->base.max_insns, s->base.num_insns + bound);
+    }
+    return true;
+}
+
 static bool trans_BX(DisasContext *s, arg_BX *a)
 {
     if (!ENABLE_ARCH_4T) {
         return false;
+    }
+    if (a->rm == 14 && arm_inline_return(s)) {
+        return true;
     }
     gen_bx_excret(s, load_reg(s, a->rm));
     s->jump_is_return = a->rm == 14;
@@ -5713,6 +5746,96 @@ static bool arm_defer_jump(DisasContext *s, int64_t diff)
     return true;
 }
 
+#define ARM_INLINE_CALLEE_MAX_INSNS 8
+
+/* Whether @insn may write the pc or branch, judged conservatively */
+static bool arm_may_branch(bool is_thumb, uint32_t insn)
+{
+    if (is_thumb) {
+        return (insn & 0xf000) == 0xd000 ||  /* b<c>, svc */
+               (insn & 0xe000) == 0xe000 ||  /* b, 32-bit encodings */
+               (insn & 0xff00) == 0x4700 ||  /* bx, blx */
+               (insn & 0xff87) == 0x4487 ||  /* add pc, rm */
+               (insn & 0xff87) == 0x4687 ||  /* mov pc, rm */
+               (insn & 0xff00) == 0xbd00;    /* pop {..., pc} */
+    }
+    return (insn & 0x0e000000) == 0x0a000000 ||  /* b, bl */
+           (insn & 0x0e108000) == 0x08108000 ||  /* ldm {..., pc} */
+           (insn & 0x0000f000) == 0x0000f000 ||  /* rd or rt is pc */
+           (insn & 0x0f000000) == 0x0f000000;    /* svc */
+}
+
+/*
+ * Whether the code at @dest returns with bx lr after a few straight-line
+ * instructions.
+ */
+static bool arm_is_short_leaf(DisasContext *s, vaddr dest)
+{
+    uint32_t insn_len = s->thumb ? 2 : 4;
+    uint32_t bx_lr = s->thumb ? 0x4770 : 0xe12fff1e;
+
+    for (int i = 0; i < ARM_INLINE_CALLEE_MAX_INSNS; i++) {
+        vaddr pc = dest + i * insn_len;
+        uint32_t insn;
+        void *host;
+        int flags = probe_access_flags(s->env, pc, insn_len, MMU_INST_FETCH,
+                                       s->base.code_mmuidx, true, &host, 0);
+
+        if (s->sctlr_b || (flags & (TLB_INVALID_MASK | TLB_MMIO)) || !host) {
+            return false;
+        }
+        insn = s->thumb ? lduw_le_p(host) : ldl_le_p(host);
+        if (insn == bx_lr) {
+            return true;
+        }
+        if (arm_may_branch(s->thumb, insn)) {
+            return false;
+        }
+    }
+    return false;
+}
+
+/*
+ * Runs a direct call on inside the TB: the page of the callee becomes the
+ * far page of the TB, and the callee's bx lr comes back into it.
+ */
+static bool arm_inline_call(DisasContext *s, int64_t diff)
+{
+    vaddr dest = s->pc_curr + diff;
+    vaddr dest_page = dest & TARGET_PAGE_MASK;
+
+    if (s->is_in_inline_call || s->return_miss_num >= ARM_MAX_INLINE_CALLS) {
+        return false;
+    }
+    if (s->condjmp || !arm_tb_can_continue(s) ||
+        arm_dc_feature(s, ARM_FEATURE_M)) {
+        return false;
+    }
+    if (dest_page == s->page_start ||
+        !translator_is_same_page(&s->base, s->base.pc_next)) {
+        return false;
+    }
+    if (!arm_is_short_leaf(s, dest)) {
+        return false;
+    }
+    if (!translator_enter_far_page(s->env, &s->base, dest_page)) {
+        return false;
+    }
+
+    s->is_in_inline_call = true;
+    s->inline_return = s->base.pc_next;
+    s->inline_caller_page = s->page_start;
+    s->inline_max_insns = s->base.max_insns;
+    s->page_start = dest_page;
+    s->base.pc_next = dest;
+    s->arm9e_late = 0;
+    if (!s->thumb) {
+        int bound = -(dest | TARGET_PAGE_MASK) / 4;
+        s->base.max_insns = MIN(s->base.max_insns, s->base.num_insns + bound);
+    }
+    return true;
+}
+
 static void arm_jump(DisasContext *s, int64_t diff)
 {
     if (!arm_absorb_jump(s, diff) && !arm_defer_jump(s, diff)) {
@@ -5749,6 +5872,9 @@ static bool trans_BL(DisasContext *s, arg_i *a)
     int64_t diff = jmp_diff(s, a->imm);
 
     gen_pc_plus_diff(s, cpu_R[14], curr_insn_len(s) | s->thumb);
+    if (arm_inline_call(s, diff)) {
+        return true;
+    }
     gen_return_link_push(s);
     arm_jump(s, diff);
     return true;
@@ -6802,6 +6928,7 @@ static void arm_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
     dc->is_ldex = false;
 
     dc->page_start = dc->base.pc_first & TARGET_PAGE_MASK;
+    dc->env = env;
 
     /* If architectural single step active, limit to 1.  */
     if (dc->ss_active) {
@@ -7417,6 +7544,15 @@ static void arm_gen_deferred_exits(DisasContext *dc)
             gen_update_pc(dc, diff);
             gen_goto_ptr();
         }
+    }
+
+    for (int i = 0; i < dc->return_miss_num; i++) {
+        DisasReturnMiss *miss = &dc->return_misses[i];
+
+        set_disas_label(dc, miss->label);
+        translator_refund_cycles(cycles - miss->cycles);
+        gen_bx(dc, load_reg(dc, 14));
+        gen_goto_ptr();
     }
 }
 

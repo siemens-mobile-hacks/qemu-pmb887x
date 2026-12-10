@@ -34,6 +34,15 @@ typedef struct DisasDeferredExit {
 
 #define ARM_MAX_DEFERRED_EXITS 4
 
+/* The exit of an inlined call's return that finds lr changed */
+typedef struct DisasReturnMiss {
+    DisasLabel label;
+    /* CF_COUNT_CYCLES cycles of the instructions up to the return */
+    uint32_t cycles;
+} DisasReturnMiss;
+
+#define ARM_MAX_INLINE_CALLS 4
+
 /*
  * Emit an exception call out of line.
  */
@@ -81,6 +90,14 @@ typedef struct DisasContext {
     int absorbed_jumps;
     DisasDeferredExit deferred_exits[ARM_MAX_DEFERRED_EXITS];
     int deferred_exit_num;
+    /* The call the TB runs inline, if any, and where it returns to */
+    bool is_in_inline_call;
+    vaddr inline_return;
+    vaddr inline_caller_page;
+    int inline_max_insns;
+    DisasReturnMiss return_misses[ARM_MAX_INLINE_CALLS];
+    int return_miss_num;
+    CPUARMState *env;
     /* goto_tb slots the TB has used, one bit each */
     unsigned tb_slots_used;
     /* Thumb-2 conditional execution bits.  */
