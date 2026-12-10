@@ -1384,12 +1384,62 @@ static bool dmac_stream_get_state(DMAStream *stream, DMAStreamState *state) {
 	return true;
 }
 
+/*
+ * Bursts of a stream from little-endian RAM, read in one go: the bytes already in the FIFO go out first, the source
+ * follows, and a prefetching channel fills the FIFO again, as dmac_transfer_memory_to_destination ends burst by
+ * burst while the transfer does not end.
+ */
+static bool dmac_stream_copy_bursts(
+	pmb887x_dmac_t *p,
+	pmb887x_dmac_ch_t *ch,
+	uint8_t *data,
+	uint32_t bytes,
+	bool is_prefetching
+) {
+	uint32_t src_width = dmac_get_width((ch->control & DMAC_CH_CONTROL_S_WIDTH) >> DMAC_CH_CONTROL_S_WIDTH_SHIFT);
+	uint32_t dst_width = dmac_get_width((ch->control & DMAC_CH_CONTROL_D_WIDTH) >> DMAC_CH_CONTROL_D_WIDTH_SHIFT);
+	uint32_t tx_size = (ch->control & DMAC_CH_CONTROL_TRANSFER_SIZE) >> DMAC_CH_CONTROL_TRANSFER_SIZE_SHIFT;
+	bool is_dmac_flow_controller = dmac_is_dmac_flow_controller(ch->config & DMAC_CH_CONFIG_FLOW_CTRL);
+	bool is_little_endian = dmac_master_endian(p, (ch->control & DMAC_CH_CONTROL_S_AHB2) != 0) == DEVICE_LITTLE_ENDIAN &&
+		dmac_master_endian(p, (ch->control & DMAC_CH_CONTROL_D_AHB2) != 0) == DEVICE_LITTLE_ENDIAN;
+
+	if (!(ch->config & DMAC_CH_CONFIG_ENABLE) || (ch->config & DMAC_CH_CONFIG_HALT))
+		return false;
+	if (src_width != dst_width || !(ch->control & DMAC_CH_CONTROL_SI) || !is_little_endian)
+		return false;
+	if (ch->delivered_byte_remainder != 0 || ch->fifo_bytes > bytes || ch->fifo_bytes % src_width != 0)
+		return false;
+	if ((ch->src_addr | ch->dst_addr) & (src_width - 1))
+		return false;
+	uint32_t prefetch_bytes = is_prefetching ? DMAC_FIFO_SIZE : 0;
+	if (is_dmac_flow_controller && tx_size * src_width <= bytes + prefetch_bytes)
+		return false;
+
+	uint32_t source_bytes = bytes - ch->fifo_bytes;
+	const uint8_t *source = dmac_get_direct_source(p, ch->src_addr, source_bytes + prefetch_bytes);
+	if (!source)
+		return false;
+
+	memcpy(data, ch->fifo, ch->fifo_bytes);
+	memcpy(data + ch->fifo_bytes, source, source_bytes);
+	memcpy(ch->fifo, source + source_bytes, prefetch_bytes);
+	ch->fifo_bytes = prefetch_bytes;
+	ch->src_addr += source_bytes + prefetch_bytes;
+	if (ch->control & DMAC_CH_CONTROL_DI)
+		ch->dst_addr += bytes;
+	dmac_transfer_advance(p, ch, bytes / src_width);
+	return true;
+}
+
 static void dmac_stream_read_bursts(DMAStream *stream, uint8_t *data, uint32_t bursts) {
 	pmb887x_dmac_t *p = stream->controller;
 	pmb887x_dmac_ch_t *ch = &p->ch[stream - p->stream];
 	uint32_t dst_burst_size = dmac_get_burst_size((ch->control & DMAC_CH_CONTROL_DB_SIZE) >> DMAC_CH_CONTROL_DB_SIZE_SHIFT);
+	uint32_t dst_width = dmac_get_width((ch->control & DMAC_CH_CONTROL_D_WIDTH) >> DMAC_CH_CONTROL_D_WIDTH_SHIFT);
 	bool is_prefetching = (ch->config & DMAC_CH_CONFIG_FLOW_CTRL) == DMAC_CH_CONFIG_FLOW_CTRL_MEM2PER;
 
+	if (dmac_stream_copy_bursts(p, ch, data, bursts * dst_burst_size * dst_width, is_prefetching))
+		return;
 	p->stream_data = data;
 	for (uint32_t i = 0; i < bursts; i++)
 		dmac_transfer_memory_to_destination(p, ch, dst_burst_size, is_prefetching);
