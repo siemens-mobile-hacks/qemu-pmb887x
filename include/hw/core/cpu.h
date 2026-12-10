@@ -205,6 +205,7 @@ typedef uint32_t MMUIdxMap;
 
 /* Use a fully associative victim tlb of 8 entries. */
 #define CPU_VTLB_SIZE 8
+#define CPU_TLB_RAM_GROUPS 256
 
 /*
  * The full TLB entry, which is not accessed by generated TCG code,
@@ -288,6 +289,11 @@ typedef struct CPUTLBDesc {
     /* maximum number of entries observed in the window */
     size_t window_max_entries;
     size_t n_used_entries;
+    /*
+     * For each of CPU_TLB_RAM_GROUPS equal index ranges, one bit per hashed
+     * 64 KB block of host memory that its writable RAM entries may map.
+     */
+    uint64_t ram_groups[CPU_TLB_RAM_GROUPS];
     /* The next index to use in the tlb victim table.  */
     size_t vindex;
     /* The tlb victim table, in two parts.  */
