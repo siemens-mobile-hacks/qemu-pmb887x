@@ -26,6 +26,9 @@
 
 #define FIFO_IO_SIZE	0x3FFF
 #define FIFO_SIZE		16
+#define DIF_TX_ENTRY_MAX_BUS_WORDS	16
+#define DIF_TX_PASS_MAX_FIFOS	4
+#define DIF_TX_PASS_MAX_BUS_WORDS	(FIFO_SIZE * DIF_TX_ENTRY_MAX_BUS_WORDS * DIF_TX_PASS_MAX_FIFOS)
 #define PS_PER_S		1000000000000ULL
 #define DIF_PINS_POLARITY_MASK	( \
 	DIFv2_PERREG_CS1POL | DIFv2_PERREG_CS2POL | DIFv2_PERREG_CS3POL | \
@@ -190,7 +193,7 @@ struct dif_tx_pass_t {
 	uint32_t bsconf_word_count;
 	bool is_color_converted;
 	uint32_t parallel_word_count;
-	uint32_t parallel_words[FIFO_SIZE * 4 * 4];
+	uint32_t parallel_words[DIF_TX_PASS_MAX_BUS_WORDS];
 };
 
 static inline uint32_t dif_get_transfer_csreg(pmb887x_dif_t *p) {
@@ -1069,10 +1072,14 @@ static void dif_tx_pass_send_plain_entry(pmb887x_dif_t *p, dif_tx_pass_t *pass, 
 	dif_occupy_tx_bus(p, pass->bus_word_ps);
 }
 
-static void dif_tx_pass_finish(pmb887x_dif_t *p, dif_tx_pass_t *pass) {
+static void dif_tx_pass_flush(pmb887x_dif_t *p, dif_tx_pass_t *pass) {
 	if (pass->parallel_word_count != 0)
 		dif_send_parallel_words(p, pass->parallel_words, pass->parallel_word_count);
 	pass->parallel_word_count = 0;
+}
+
+static void dif_tx_pass_finish(pmb887x_dif_t *p, dif_tx_pass_t *pass) {
+	dif_tx_pass_flush(p, pass);
 	p->is_tx_csreg_active = false;
 	dif_update_gpio_state(p);
 }
@@ -1099,22 +1106,21 @@ static void dif_tx_from_fifo(pmb887x_dif_t *p) {
 	dif_tx_pass_finish(p, &pass);
 }
 
-static void dif_tx_send_block(pmb887x_dif_t *p, dif_tx_pass_t *pass, const uint8_t *data, uint32_t count) {
+static bool dif_tx_send_block(pmb887x_dif_t *p, dif_tx_pass_t *pass, const uint8_t *data, uint32_t count) {
 	uint32_t sent = 0;
 
-	while (sent < count) {
+	while (sent < count && !dif_tx_pass_is_plain(p, pass)) {
 		uint32_t value = ldl_le_p(data + sent * sizeof(uint32_t));
 
 		sent++;
-		if (dif_tx_pass_is_plain(p, pass)) {
-			dif_tx_pass_send_plain_entry(p, pass, value);
-			continue;
+		if (!dif_tx_pass_send_entry(p, pass, value, p->csreg)) {
+			dif_tx_push_words(p, data + sent * sizeof(uint32_t), count - sent);
+			return false;
 		}
-		if (!dif_tx_pass_send_entry(p, pass, value, p->csreg))
-			break;
 	}
-	dif_tx_push_words(p, data + sent * sizeof(uint32_t), count - sent);
-	dif_tx_pass_finish(p, pass);
+	for (; sent < count; sent++)
+		dif_tx_pass_send_plain_entry(p, pass, ldl_le_p(data + sent * sizeof(uint32_t)));
+	return true;
 }
 
 static void dif_work(pmb887x_dif_t *p) {
@@ -1252,8 +1258,12 @@ static bool dif_tx_run_hidden_bursts(pmb887x_dif_t *p) {
 		stream->read_bursts(stream, data, 1);
 		dif_tx_trace_block(p, addr, data, burst_stages, state.is_dest_increment);
 		if (fifo32_is_empty(&p->tx_fifo)) {
-			dif_tx_send_block(p, &pass, data, burst_stages);
+			if (DIF_TX_PASS_MAX_BUS_WORDS - pass.parallel_word_count < burst_stages * DIF_TX_ENTRY_MAX_BUS_WORDS)
+				dif_tx_pass_flush(p, &pass);
+			if (!dif_tx_send_block(p, &pass, data, burst_stages))
+				dif_tx_pass_finish(p, &pass);
 		} else {
+			dif_tx_pass_finish(p, &pass);
 			dif_tx_push_words(p, data, burst_stages);
 			dif_tx_from_fifo(p);
 		}
@@ -1261,6 +1271,7 @@ static bool dif_tx_run_hidden_bursts(pmb887x_dif_t *p) {
 			addr += burst_stages * sizeof(uint32_t);
 		bursts++;
 	}
+	dif_tx_pass_finish(p, &pass);
 	p->in_schedule = false;
 	p->has_schedule_time = false;
 	if (bursts == 0)
