@@ -20,6 +20,14 @@ run-test-armv6m-undef: QEMU_OPTS=-semihosting-config enable=on,target=native,cha
 
 ARM_TESTS+=test-armv6m-undef
 
+test-ldm-monitor-fiq: test-ldm-monitor-fiq.S
+	$(CC) -mfloat-abi=soft -nostdlib -static -Wl,--build-id=none,-Ttext=0x40200000 $< -o $@
+
+run-test-ldm-monitor-fiq: QEMU_OPTS= \
+	-nodefaults -M virt,secure=on,gic-version=2 -cpu cortex-a15 -accel tcg,vcpu-timers=on -semihosting -kernel
+
+ARM_TESTS+=test-ldm-monitor-fiq
+
 # These objects provide the basic boot code and helper functions for all tests
 CRT_OBJS=boot.o
 

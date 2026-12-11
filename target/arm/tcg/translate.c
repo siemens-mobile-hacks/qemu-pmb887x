@@ -1929,6 +1929,20 @@ static void store_pc_exc_ret(DisasContext *s, TCGv_i32 pc)
     tcg_gen_mov_i32(cpu_R[15], pc);
 }
 
+static void gen_exception_return_end(DisasContext *s)
+{
+    if (s->ss_active || arm_dc_feature(s, ARM_FEATURE_EL2) ||
+        arm_dc_feature(s, ARM_FEATURE_EL3) ||
+        (tb_cflags(s->base.tb) & (CF_COUNT_CYCLES | CF_USE_ICOUNT)) !=
+        CF_COUNT_CYCLES) {
+        s->base.is_jmp = DISAS_EXIT;
+        return;
+    }
+    /* The helper requests an exit while an unmasked interrupt is pending */
+    gen_goto_ptr();
+    s->base.is_jmp = DISAS_NORETURN;
+}
+
 /* Generate a v6 exception return.  Marks both values as dead.  */
 static void gen_rfe(DisasContext *s, TCGv_i32 pc, TCGv_i32 cpsr)
 {
@@ -1939,15 +1953,7 @@ static void gen_rfe(DisasContext *s, TCGv_i32 pc, TCGv_i32 cpsr)
      */
     translator_io_start(&s->base);
     gen_helper_cpsr_write_eret(tcg_env, cpsr);
-    if (s->ss_active ||
-        (tb_cflags(s->base.tb) & (CF_COUNT_CYCLES | CF_USE_ICOUNT)) !=
-        CF_COUNT_CYCLES) {
-        s->base.is_jmp = DISAS_EXIT;
-        return;
-    }
-    /* The helper requests an exit while an unmasked interrupt is pending */
-    gen_goto_ptr();
-    s->base.is_jmp = DISAS_NORETURN;
+    gen_exception_return_end(s);
 }
 
 /* Generate an old-style exception return. Marks pc as dead. */
@@ -5664,8 +5670,7 @@ static bool do_ldm(DisasContext *s, arg_ldst_block *a)
         tmp = load_cpu_field(spsr);
         translator_io_start(&s->base);
         gen_helper_cpsr_write_eret(tcg_env, tmp);
-        /* Must exit loop to check un-masked IRQs */
-        s->base.is_jmp = DISAS_EXIT;
+        gen_exception_return_end(s);
     }
     clear_eci_state(s);
     return true;
