@@ -7674,6 +7674,20 @@ static void arm_gen_deferred_exits(DisasContext *dc)
     }
 }
 
+/*
+ * A CPU without EL2 and EL3 takes an SVC in the TB and runs on into the
+ * vector.
+ */
+static bool arm_can_take_svc_in_tb(DisasContext *dc)
+{
+    return !arm_dc_feature(dc, ARM_FEATURE_EL2) &&
+           !arm_dc_feature(dc, ARM_FEATURE_EL3) &&
+           !arm_dc_feature(dc, ARM_FEATURE_M) &&
+           (tb_cflags(dc->base.tb) &
+            (CF_COUNT_CYCLES | CF_USE_ICOUNT | CF_SINGLE_STEP)) ==
+           CF_COUNT_CYCLES;
+}
+
 static void arm_tr_tb_stop(DisasContextBase *dcbase, CPUState *cpu)
 {
     DisasContext *dc = container_of(dcbase, DisasContext, base);
@@ -7782,6 +7796,13 @@ static void arm_tr_tb_stop(DisasContextBase *dcbase, CPUState *cpu)
             gen_helper_yield(tcg_env);
             break;
         case DISAS_SWI:
+            if (arm_can_take_svc_in_tb(dc)) {
+                gen_helper_take_svc(tcg_env,
+                                    tcg_constant_i32(syn_aa32_svc(dc->svc_imm,
+                                                                  dc->thumb)));
+                gen_goto_ptr();
+                break;
+            }
             gen_exception_at_tb_end(EXCP_SWI,
                                     syn_aa32_svc(dc->svc_imm, dc->thumb));
             break;

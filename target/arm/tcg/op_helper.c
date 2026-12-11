@@ -791,6 +791,11 @@ void HELPER(exception_at_tb_end)(CPUARMState *env, uint32_t excp,
     record_exception(env, excp, syndrome, exception_target_el(env));
 }
 
+void HELPER(take_svc)(CPUARMState *env, uint32_t syndrome)
+{
+    arm_take_svc_aarch32(env, syndrome);
+}
+
 uint32_t HELPER(cpsr_read)(CPUARMState *env)
 {
     return cpsr_read(env) & ~CPSR_EXEC;
