@@ -1939,8 +1939,15 @@ static void gen_rfe(DisasContext *s, TCGv_i32 pc, TCGv_i32 cpsr)
      */
     translator_io_start(&s->base);
     gen_helper_cpsr_write_eret(tcg_env, cpsr);
-    /* Must exit loop to check un-masked IRQs */
-    s->base.is_jmp = DISAS_EXIT;
+    if (s->ss_active ||
+        (tb_cflags(s->base.tb) & (CF_COUNT_CYCLES | CF_USE_ICOUNT)) !=
+        CF_COUNT_CYCLES) {
+        s->base.is_jmp = DISAS_EXIT;
+        return;
+    }
+    /* The helper requests an exit while an unmasked interrupt is pending */
+    gen_goto_ptr();
+    s->base.is_jmp = DISAS_NORETURN;
 }
 
 /* Generate an old-style exception return. Marks pc as dead. */

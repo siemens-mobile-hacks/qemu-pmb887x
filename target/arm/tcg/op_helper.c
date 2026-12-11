@@ -833,6 +833,8 @@ void HELPER(cpsr_write_eret)(CPUARMState *env, uint32_t val)
         arm_call_el_change_hook(cpu);
         bql_unlock();
     }
+
+    arm_request_unmasked_interrupt_exit(env);
 }
 
 /* Access to user mode registers from privileged modes.  */
