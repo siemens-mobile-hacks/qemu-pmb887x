@@ -43,6 +43,16 @@ typedef struct DisasReturnMiss {
 
 #define ARM_MAX_INLINE_CALLS 4
 
+/* The exit of a CPSR write that changed the TB flags or unmasked an interrupt */
+typedef struct DisasPsrExit {
+    DisasLabel label;
+    vaddr dest;
+    /* CF_COUNT_CYCLES cycles of the instructions up to the write */
+    uint32_t cycles;
+} DisasPsrExit;
+
+#define ARM_MAX_PSR_EXITS 4
+
 /*
  * Emit an exception call out of line.
  */
@@ -97,6 +107,8 @@ typedef struct DisasContext {
     int inline_max_insns;
     DisasReturnMiss return_misses[ARM_MAX_INLINE_CALLS];
     int return_miss_num;
+    DisasPsrExit psr_exits[ARM_MAX_PSR_EXITS];
+    int psr_exit_num;
     CPUARMState *env;
     /* goto_tb slots the TB has used, one bit each */
     unsigned tb_slots_used;

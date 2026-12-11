@@ -1625,6 +1625,58 @@ static void gen_lookup_tb_after_cpsr_write(DisasContext *s)
 
 static bool arm_tb_can_continue(DisasContext *s);
 
+/* Branches to @label when an interrupt request is not masked by I and F */
+static void gen_brcond_interrupt_unmasked(TCGLabel *label)
+{
+    TCGv_i32 request = tcg_temp_new_i32();
+    TCGv_i64 daif = tcg_temp_new_i64();
+    TCGv_i32 pstate = tcg_temp_new_i32();
+    TCGv_i32 masked_irq = tcg_temp_new_i32();
+    TCGv_i32 masked_fiq = tcg_temp_new_i32();
+
+    tcg_gen_ld_i32(request, tcg_env,
+                   offsetof(CPUState, interrupt_request) - sizeof(CPUState));
+    tcg_gen_ld_i64(daif, tcg_env, offsetof(CPUARMState, daif));
+    tcg_gen_extrl_i64_i32(pstate, daif);
+    tcg_gen_extract_i32(masked_irq, pstate, ctz32(PSTATE_I), 1);
+    tcg_gen_neg_i32(masked_irq, masked_irq);
+    tcg_gen_andi_i32(masked_irq, masked_irq, CPU_INTERRUPT_HARD);
+    tcg_gen_extract_i32(masked_fiq, pstate, ctz32(PSTATE_F), 1);
+    tcg_gen_neg_i32(masked_fiq, masked_fiq);
+    tcg_gen_andi_i32(masked_fiq, masked_fiq, CPU_INTERRUPT_FIQ);
+    tcg_gen_andc_i32(request, request, masked_irq);
+    tcg_gen_andc_i32(request, request, masked_fiq);
+    tcg_gen_brcondi_i32(TCG_COND_NE, request, 0, label);
+}
+
+/*
+ * A CPSR write that leaves the TB flags alone and unmasks no pending
+ * interrupt lets the TB carry on; otherwise it leaves through an exit that
+ * arm_gen_deferred_exits() emits at the end of the TB: to the main loop for
+ * the interrupt, to the TB for the new flags otherwise.
+ */
+static void gen_set_cpsr_in_tb(DisasContext *s, TCGv_i32 val, uint32_t mask)
+{
+    DisasPsrExit *e = &s->psr_exits[s->psr_exit_num++];
+    TCGv_i32 flags = tcg_temp_new_i32();
+    TCGv_i32 new_flags = tcg_temp_new_i32();
+    TCGv_i64 flags2 = tcg_temp_new_i64();
+    TCGv_i64 new_flags2 = tcg_temp_new_i64();
+
+    tcg_gen_ld_i32(flags, tcg_env, offsetof(CPUARMState, hflags.flags));
+    tcg_gen_ld_i64(flags2, tcg_env, offsetof(CPUARMState, hflags.flags2));
+    gen_set_cpsr(val, mask);
+
+    e->label = gen_disas_label(s);
+    e->dest = s->base.pc_next;
+    e->cycles = s->base.num_insns + s->base.num_extra_cycles;
+    tcg_gen_ld_i32(new_flags, tcg_env, offsetof(CPUARMState, hflags.flags));
+    tcg_gen_brcond_i32(TCG_COND_NE, new_flags, flags, e->label.label);
+    tcg_gen_ld_i64(new_flags2, tcg_env, offsetof(CPUARMState, hflags.flags2));
+    tcg_gen_brcond_i64(TCG_COND_NE, new_flags2, flags2, e->label.label);
+    gen_brcond_interrupt_unmasked(e->label.label);
+}
+
 /* Returns nonzero if access to the PSR is not permitted. Marks t0 as dead. */
 static int gen_set_psr(DisasContext *s, uint32_t mask, int spsr, TCGv_i32 t0)
 {
@@ -1643,6 +1695,8 @@ static int gen_set_psr(DisasContext *s, uint32_t mask, int spsr, TCGv_i32 t0)
         if (!arm_tb_can_continue(s)) {
             gen_lookup_tb(s);
         }
+    } else if (arm_tb_can_continue(s) && s->psr_exit_num < ARM_MAX_PSR_EXITS) {
+        gen_set_cpsr_in_tb(s, t0, mask);
     } else {
         gen_set_cpsr(t0, mask);
         gen_lookup_tb_after_cpsr_write(s);
@@ -7569,6 +7623,7 @@ static void arm9e_set_fetch_cycles(DisasContext *dc, CPUState *cpu,
  * The exits of the taken paths arm_defer_jump() sent to the end of the TB:
  * each takes back the cycles of the instructions after its branch, then
  * jumps through a goto_tb slot the TB has left, or through a lookup link.
+ * The exits of gen_set_cpsr_in_tb() and of inlined returns follow.
  */
 static void arm_gen_deferred_exits(DisasContext *dc)
 {
@@ -7590,6 +7645,23 @@ static void arm_gen_deferred_exits(DisasContext *dc)
             gen_update_pc(dc, diff);
             gen_goto_ptr();
         }
+    }
+
+    for (int i = 0; i < dc->psr_exit_num; i++) {
+        DisasPsrExit *e = &dc->psr_exits[i];
+        TCGLabel *interrupt = gen_new_label();
+
+        set_disas_label(dc, e->label);
+        translator_refund_cycles(cycles - e->cycles);
+        gen_update_pc(dc, e->dest - dc->pc_curr);
+        gen_brcond_interrupt_unmasked(interrupt);
+        if (arm_use_lookup_links(dc)) {
+            gen_linked_goto(dc, true, false);
+        } else {
+            gen_goto_ptr();
+        }
+        gen_set_label(interrupt);
+        tcg_gen_exit_tb(NULL, 0);
     }
 
     for (int i = 0; i < dc->return_miss_num; i++) {
