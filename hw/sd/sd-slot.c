@@ -21,12 +21,20 @@ struct SDSlot {
     BusState *card_bus;
     qemu_irq cd;
     uint32_t index;
+    char *card_type;
     bool is_inserted;
 };
 
 static DeviceState *sd_slot_create_card(QDevBusPort *port, Error **errp) {
     SDSlot *s = SD_SLOT(port->dev);
-    DeviceState *card = qdev_new(TYPE_SD_CARD);
+    bool is_mmc = s->card_type && !strcmp(s->card_type, "mmc");
+
+    if (s->card_type && !is_mmc && strcmp(s->card_type, "sd")) {
+        error_setg(errp, "unknown card type '%s', expected 'sd' or 'mmc'", s->card_type);
+        return NULL;
+    }
+
+    DeviceState *card = qdev_new(is_mmc ? TYPE_EMMC : TYPE_SD_CARD);
     DriveInfo *drive = drive_get(IF_SD, 0, s->index);
 
     if (drive)
@@ -110,6 +118,7 @@ static void sd_slot_reset(DeviceState *dev) {
 
 static const Property sd_slot_properties[] = {
     DEFINE_PROP_UINT32("index", SDSlot, index, 0),
+    DEFINE_PROP_STRING("card-type", SDSlot, card_type),
 };
 
 static void sd_slot_class_init(ObjectClass *klass, const void *_data) {
