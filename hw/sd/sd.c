@@ -1578,7 +1578,7 @@ static bool address_in_range(SDState *sd, const char *desc,
         qemu_log_mask(LOG_GUEST_ERROR,
                       "%s offset %"PRIu64" > card %"PRIu64" [%%%u]\n",
                       desc, addr, sd->size, length);
-        sd->card_status |= ADDRESS_ERROR;
+        sd->card_status |= sd_is_emmc(sd) ? OUT_OF_RANGE : ADDRESS_ERROR;
         return false;
     }
     return true;
