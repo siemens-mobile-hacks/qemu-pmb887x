@@ -1380,6 +1380,7 @@
     'tls-creds-x509',
     'tls-cipher-suites',
     'usb-slave-usbip',
+    'usb-slave-virtual',
     { 'name': 'x-remote-object', 'features': [ 'unstable' ] },
     { 'name': 'x-vfio-user-server', 'features': [ 'unstable' ] }
   ] }
