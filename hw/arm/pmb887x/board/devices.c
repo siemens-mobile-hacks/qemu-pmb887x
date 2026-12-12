@@ -21,6 +21,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/i2c/i2c.h"
 #include "hw/misc/phone/accessory-connector.h"
+#include "hw/usb/slave.h"
 #include "qapi/error.h"
 #include "system/reset.h"
 
@@ -213,6 +214,7 @@ static pmb887x_dev_t devices_meta[] = {
 	},
 
 	// System connector
+	{ .name = TYPE_USB_SLAVE_PORT },
 	{
 		.name = TYPE_ACCESSORY_CONNECTOR,
 		.props = {

@@ -7289,12 +7289,12 @@
 
 /* USB Frame Number High Register */
 #define USB_FRAME_NUMBER_HIGH									0x0C
-#define USB_FRAME_NUMBER_HIGH_VALUE								(0x7 << 0)		 // Frame number bits 10:8
+#define USB_FRAME_NUMBER_HIGH_VALUE								(0xF << 0)		 // Frame number bits 10:7
 #define USB_FRAME_NUMBER_HIGH_VALUE_SHIFT						0
 
 /* USB Frame Number Low Register */
 #define USB_FRAME_NUMBER_LOW									0x10
-#define USB_FRAME_NUMBER_LOW_VALUE								(0xFF << 0)		 // Frame number bits 7:0
+#define USB_FRAME_NUMBER_LOW_VALUE								(0x7F << 0)		 // Frame number bits 6:0
 #define USB_FRAME_NUMBER_LOW_VALUE_SHIFT						0
 
 /* USB Core Control Register */
@@ -7335,10 +7335,14 @@
 #define USB_EP_CONFIG_CONTROL_SHIFT								2
 #define USB_EP_CONFIG_IN										(1 << 3)		 // IN endpoint (read-only)
 #define USB_EP_CONFIG_IN_SHIFT									3
+#define USB_EP_CONFIG_TOGGLE									(1 << 4)		 // Data toggle of a non-isochronous endpoint
+#define USB_EP_CONFIG_TOGGLE_SHIFT								4
 #define USB_EP_CONFIG_NAK										(1 << 5)		 // Slot not armed; set when a transfer completes
 #define USB_EP_CONFIG_NAK_SHIFT									5
 #define USB_EP_CONFIG_STALL										(1 << 6)		 // Answer tokens with STALL
 #define USB_EP_CONFIG_STALL_SHIFT								6
+#define USB_EP_CONFIG_SETUP										(1 << 7)		 // EP0 OUT received a SETUP packet
+#define USB_EP_CONFIG_SETUP_SHIFT								7
 
 /* Endpoint Maximum Packet Size High Register, endpoints 0-10 */
 #define USB_EP_MAX_PACKET_HIGH0									0x80
@@ -7372,10 +7376,16 @@
 
 /* Global Interrupt Status Register (write one to clear) */
 #define USB_GLOBAL_INT_STATUS									0x180
+#define USB_GLOBAL_INT_STATUS_SOF								(1 << 0)		 // Start of frame received
+#define USB_GLOBAL_INT_STATUS_SOF_SHIFT							0
 #define USB_GLOBAL_INT_STATUS_EP0_OUT							(1 << 1)		 // EP0 OUT or SETUP packet received
 #define USB_GLOBAL_INT_STATUS_EP0_OUT_SHIFT						1
 #define USB_GLOBAL_INT_STATUS_EP0_IN							(1 << 2)		 // EP0 IN packet sent
 #define USB_GLOBAL_INT_STATUS_EP0_IN_SHIFT						2
+#define USB_GLOBAL_INT_STATUS_DMA0								(1 << 3)		 // Enabled DMA event of endpoints 1-8
+#define USB_GLOBAL_INT_STATUS_DMA0_SHIFT						3
+#define USB_GLOBAL_INT_STATUS_DMA1								(1 << 4)		 // Enabled DMA event of endpoints 9-10
+#define USB_GLOBAL_INT_STATUS_DMA1_SHIFT						4
 #define USB_GLOBAL_INT_STATUS_EVENT								(1 << 5)		 // Enabled USB event latched
 #define USB_GLOBAL_INT_STATUS_EVENT_SHIFT						5
 #define USB_GLOBAL_INT_STATUS_EP_READY_LOW						(1 << 6)		 // Enabled FIFO ready event of endpoints 0-7
@@ -7620,10 +7630,36 @@
 #define USB_EP_FIFO_SIZE_SIZE									(0x7 << 4)		 // FIFO size 16 << SIZE bytes; 0 = no FIFO
 #define USB_EP_FIFO_SIZE_SIZE_SHIFT								4
 
+/* DMA request thresholds in FIFO bytes for EP1/EP2 and EP3/EP4 */
+#define USB_DMA_THRESHOLD0										0x3C4
+#define USB_DMA_THRESHOLD1										0x3C8
+#define USB_DMA_THRESHOLD_IN									(0x7 << 0)		 // Min free
+#define USB_DMA_THRESHOLD_IN_SHIFT								0
+#define USB_DMA_THRESHOLD_IN_DISABLED							0x0
+#define USB_DMA_THRESHOLD_IN_BYTES_1							0x1
+#define USB_DMA_THRESHOLD_IN_BYTES_2							0x2
+#define USB_DMA_THRESHOLD_IN_BYTES_4							0x3
+#define USB_DMA_THRESHOLD_IN_BYTES_8							0x4
+#define USB_DMA_THRESHOLD_IN_BYTES_16							0x5
+#define USB_DMA_THRESHOLD_IN_BYTES_32							0x6
+#define USB_DMA_THRESHOLD_IN_BYTES_64							0x7
+#define USB_DMA_THRESHOLD_OUT									(0x7 << 4)		 // Min used
+#define USB_DMA_THRESHOLD_OUT_SHIFT								4
+#define USB_DMA_THRESHOLD_OUT_DISABLED							0x0
+#define USB_DMA_THRESHOLD_OUT_BYTES_1							0x10
+#define USB_DMA_THRESHOLD_OUT_BYTES_2							0x20
+#define USB_DMA_THRESHOLD_OUT_BYTES_4							0x30
+#define USB_DMA_THRESHOLD_OUT_BYTES_8							0x40
+#define USB_DMA_THRESHOLD_OUT_BYTES_16							0x50
+#define USB_DMA_THRESHOLD_OUT_BYTES_32							0x60
+#define USB_DMA_THRESHOLD_OUT_BYTES_64							0x70
+
 /* USB Frame Number Register */
 #define USB_FRAME_NUMBER										0x400
-#define USB_FRAME_NUMBER_VALUE									(0x7FF << 0)	 // Frame number
-#define USB_FRAME_NUMBER_VALUE_SHIFT							0
+#define USB_FRAME_NUMBER_LOW_BITS								(0x7F << 0)		 // Frame number bits 6:0
+#define USB_FRAME_NUMBER_LOW_BITS_SHIFT							0
+#define USB_FRAME_NUMBER_HIGH_BITS								(0xF << 8)		 // Frame number bits 10:7
+#define USB_FRAME_NUMBER_HIGH_BITS_SHIFT						8
 
 /* Packed GLOBAL and EVENT Interrupt Status Register (write one to clear) */
 #define USB_GLOBAL_EVENT_INT_STATUS								0x40C
@@ -7634,6 +7670,10 @@
 
 /* Packed DMA and Endpoint FIFO Ready Status Register */
 #define USB_DMA_EP_READY_INT_STATUS								0x410
+#define USB_DMA_EP_READY_INT_STATUS_DMA0						(0xFF << 0)		 // DMA0_INT_STATUS
+#define USB_DMA_EP_READY_INT_STATUS_DMA0_SHIFT					0
+#define USB_DMA_EP_READY_INT_STATUS_DMA1						(0x3 << 8)		 // DMA1_INT_STATUS
+#define USB_DMA_EP_READY_INT_STATUS_DMA1_SHIFT					8
 #define USB_DMA_EP_READY_INT_STATUS_EP_READY_LOW				(0xFF << 16)	 // EP_READY_INT_STATUS_LOW
 #define USB_DMA_EP_READY_INT_STATUS_EP_READY_LOW_SHIFT			16
 
