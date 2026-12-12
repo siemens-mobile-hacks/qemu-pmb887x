@@ -261,6 +261,7 @@ config PMB887X
     bool
     default y
     depends on TCG && ARM
+    select USB_SLAVE_PORT
     select ISO7816
     select GSM_SIM
     select DMA_SINK

@@ -1,3 +1,10 @@
+config USB_SLAVE_PORT
+    bool
+    select USB_SLAVE
+
+config USB_SLAVE
+    bool
+
 config USB
     bool
 
