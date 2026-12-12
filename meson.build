@@ -4119,6 +4119,18 @@ common_ss.add(hwcore)
 
 if have_system
   host_unit_tests += {
+    'usb-slave': {
+      'sources': files(
+        'tests/unit/test-usb-slave.c',
+        'hw/usb/slave.c',
+        'hw/usb/slave-port.c',
+        'hw/usb/slave-serial.c',
+        'hw/usb/slave-virtual.c',
+        'hw/usb/slave-cdc-acm.c',
+        'hw/usb/slave-pl2303.c',
+      ),
+      'dependencies': [qom, io, chardev, hwcore],
+    },
     'qdev': {
       'sources': files('tests/unit/test-qdev.c', 'hw/core/split-irq.c'),
       'dependencies': [qom, hwcore],
