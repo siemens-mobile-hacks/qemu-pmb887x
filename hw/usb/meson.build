@@ -4,6 +4,9 @@ system_ss.add(when: 'CONFIG_USB_SLAVE', if_true: files('slave.c'))
 system_ss.add(when: 'CONFIG_USB_SLAVE_PORT', if_true: files('slave-port.c'))
 system_ss.add(when: 'CONFIG_USB_SLAVE_USBIP', if_true: files('slave-usbip.c'))
 system_ss.add(when: 'CONFIG_USB_SLAVE_VIRTUAL', if_true: files('slave-virtual.c'))
+system_ss.add(when: 'CONFIG_USB_SLAVE_SERIAL', if_true: files('slave-serial.c'))
+system_ss.add(when: 'CONFIG_USB_SLAVE_CDC_ACM', if_true: files('slave-cdc-acm.c'))
+system_ss.add(when: 'CONFIG_USB_SLAVE_PL2303', if_true: files('slave-pl2303.c'))
 
 # usb subsystem core
 system_ss.add(when: 'CONFIG_USB', if_true: files(

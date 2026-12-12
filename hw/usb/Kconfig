@@ -1,3 +1,15 @@
+config USB_SLAVE_CDC_ACM
+    bool
+    select USB_SLAVE_SERIAL
+
+config USB_SLAVE_PL2303
+    bool
+    select USB_SLAVE_SERIAL
+
+config USB_SLAVE_SERIAL
+    bool
+    select USB_SLAVE_VIRTUAL
+
 config USB_SLAVE_VIRTUAL
     bool
     select USB_SLAVE
