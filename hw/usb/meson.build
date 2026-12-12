@@ -2,6 +2,7 @@ hw_usb_modules = {}
 
 system_ss.add(when: 'CONFIG_USB_SLAVE', if_true: files('slave.c'))
 system_ss.add(when: 'CONFIG_USB_SLAVE_PORT', if_true: files('slave-port.c'))
+system_ss.add(when: 'CONFIG_USB_SLAVE_USBIP', if_true: files('slave-usbip.c'))
 
 # usb subsystem core
 system_ss.add(when: 'CONFIG_USB', if_true: files(

@@ -1293,6 +1293,18 @@
             '*mux-port': 'uint16' } }
 
 ##
+# @UsbSlaveUsbipProperties:
+#
+# @listen: TCP address and port for USB/IP
+#
+# @auto-attach: Attach on enumeration (default: false)
+#
+# Since: 11.1
+##
+{ 'struct': 'UsbSlaveUsbipProperties',
+  'data': { 'listen': 'str', '*auto-attach': 'bool' } }
+
+##
 # @ObjectType:
 #
 # Features:
@@ -1367,6 +1379,7 @@
     'tls-creds-psk',
     'tls-creds-x509',
     'tls-cipher-suites',
+    'usb-slave-usbip',
     { 'name': 'x-remote-object', 'features': [ 'unstable' ] },
     { 'name': 'x-vfio-user-server', 'features': [ 'unstable' ] }
   ] }
@@ -1447,6 +1460,7 @@
       'tls-creds-psk':              'TlsCredsPskProperties',
       'tls-creds-x509':             'TlsCredsX509Properties',
       'tls-cipher-suites':          'TlsCredsProperties',
+      'usb-slave-usbip':            'UsbSlaveUsbipProperties',
       'x-remote-object':            'RemoteObjectProperties',
       'x-vfio-user-server':         'VfioUserServerProperties'
   } }

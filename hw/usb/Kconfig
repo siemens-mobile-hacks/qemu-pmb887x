@@ -5,6 +5,10 @@ config USB_SLAVE_PORT
 config USB_SLAVE
     bool
 
+config USB_SLAVE_USBIP
+    bool
+    select USB_SLAVE
+
 config USB
     bool
 
