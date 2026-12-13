@@ -287,6 +287,7 @@ config PMB887X
     select TEA5761UK
     select PMB6812
     select D1094XX
+    select UART_BUS
     select S1D13705
     select S1D13716
     select S1D13732
