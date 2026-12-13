@@ -20,6 +20,7 @@ struct SDSlot {
     QDevBusPort card_port;
     BusState *card_bus;
     qemu_irq cd;
+    qemu_irq present;
     uint32_t index;
     char *card_type;
     bool is_inserted;
@@ -70,6 +71,7 @@ static void sd_slot_update_cd(SDSlot *s) {
     bool is_card_present = s->card_port.bus && sdbus_get_inserted(SD_BUS(s->card_port.bus));
 
     qemu_set_irq(s->cd, !is_card_present);
+    qemu_set_irq(s->present, is_card_present);
 }
 
 static bool sd_slot_get_inserted(Object *obj, Error **_errp) {
@@ -102,6 +104,7 @@ static void sd_slot_init(Object *obj) {
     s->is_inserted = true;
     qdev_init_bus_port(DEVICE(obj), &s->card_port, "card", TYPE_SD_BUS, sd_slot_create_card);
     qdev_init_gpio_out_named(DEVICE(obj), &s->cd, "cd", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &s->present, "present", 1);
 }
 
 static void sd_slot_realize(DeviceState *dev, Error **_errp) {
