@@ -103,13 +103,13 @@ void i2s_tx_configure(I2STxBus *bus, const I2SFormat *format)
 void i2s_tx_write(I2STxBus *bus, const int16_t *samples,
                   size_t frame_count)
 {
-    BusChild *child = QTAILQ_FIRST(&BUS(bus)->children);
+    BusChild *child = QTAILQ_FIRST(&bus->parent_obj.children);
 
     if (!bus->configured || child == NULL) {
         return;
     }
 
-    I2SSinkEndpoint *endpoint = I2S_SINK_ENDPOINT(child->child);
+    I2SSinkEndpoint *endpoint = container_of(child->child, I2SSinkEndpoint, parent_obj);
 
     if (endpoint->klass->write != NULL) {
         endpoint->klass->write(endpoint->sink, samples, frame_count);
@@ -136,13 +136,13 @@ void i2s_rx_configure(I2SRxBus *bus, const I2SFormat *format)
 size_t i2s_rx_read(I2SRxBus *bus, int16_t *samples,
                    size_t frame_capacity)
 {
-    BusChild *child = QTAILQ_FIRST(&BUS(bus)->children);
+    BusChild *child = QTAILQ_FIRST(&bus->parent_obj.children);
 
     if (!bus->configured || child == NULL) {
         return 0;
     }
 
-    I2SSourceEndpoint *endpoint = I2S_SOURCE_ENDPOINT(child->child);
+    I2SSourceEndpoint *endpoint = container_of(child->child, I2SSourceEndpoint, parent_obj);
 
     if (endpoint->klass->read == NULL) {
         return 0;

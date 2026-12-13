@@ -489,7 +489,10 @@ case "$cpu" in
     CPU_CFLAGS="-m64"
     ;;
   wasm64)
-    CPU_CFLAGS="-m64 -sMEMORY64=$wasm64_memory64"
+    # Use native Wasm longjmp to avoid JS trampolines on the CPU loop.
+    # For emcc 4.0.10, tell LLVM explicitly to emit standard Wasm EH.
+    CPU_CFLAGS="-m64 -sMEMORY64=$wasm64_memory64 -sSUPPORT_LONGJMP=wasm"
+    CPU_CFLAGS="$CPU_CFLAGS -sWASM_LEGACY_EXCEPTIONS=0 -mllvm -wasm-use-legacy-eh=0"
     ;;
 esac
 

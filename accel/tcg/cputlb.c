@@ -106,6 +106,15 @@ static inline size_t sizeof_tlb(CPUTLBDescFast *fast)
 static inline uint64_t tlb_read_idx(const CPUTLBEntry *entry,
                                     MMUAccessType access_type)
 {
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): the packed comparators */
+    const uint32_t *ptr = access_type == MMU_DATA_STORE ? &entry->addr_write
+                                                        : &entry->addr_read;
+
+    if (access_type == MMU_INST_FETCH) {
+        return entry->addr_code;
+    }
+#else
     /* Do not rearrange the CPUTLBEntry structure members. */
     QEMU_BUILD_BUG_ON(offsetof(CPUTLBEntry, addr_read) !=
                       MMU_DATA_LOAD * sizeof(uintptr_t));
@@ -115,6 +124,7 @@ static inline uint64_t tlb_read_idx(const CPUTLBEntry *entry,
                       MMU_INST_FETCH * sizeof(uintptr_t));
 
     const uintptr_t *ptr = &entry->addr_idx[access_type];
+#endif
     /* ofs might correspond to .addr_write, so use qatomic_read */
     return qatomic_read(ptr);
 }
@@ -152,6 +162,10 @@ static void tb_jmp_cache_clear_page(CPUState *cpu, vaddr page_addr)
     CPUJumpCache *jc = cpu->tb_jmp_cache;
     int i, i0;
 
+    cpu_tb_key_gen_bump(cpu);
+#ifdef CONFIG_TCG_WASM64
+    tb_unlink_inlined();    /* as in tcg_flush_jmp_cache: a mapping moved */
+#endif
     if (unlikely(!jc)) {
         return;
     }
@@ -278,11 +292,65 @@ static void tlb_mmu_resize_locked(CPUTLBDesc *desc, CPUTLBDescFast *fast,
     }
 }
 
+/*
+ * One bit per 16 MB block of physical address space, folded into 64 bits
+ * (see CPUTLBDesc::phys_group).  The block size has to divide the ranges a
+ * topology commit reports - the Siemens flash banks are 32 MB, the LG
+ * (KE800/KE970) romd window 16 MB - or a commit against one bank would also
+ * match every entry of its neighbour: with 32 MB blocks every KE970 romd
+ * flip walked ~2 300 entries of the running code to drop ~1.4.
+ */
+static inline uint64_t tlb_phys_blk_bit(uint64_t blk)
+{
+    return 1ULL << ((blk ^ (blk >> 6)) & 63);
+}
+
+static inline uint64_t tlb_phys_bit(hwaddr pa)
+{
+    return tlb_phys_blk_bit(pa >> TLB_PHYS_BUCKET_BITS);
+}
+
+/* Record that entry @index of @desc now translates to @pa. */
+static inline void tlb_phys_note(CPUTLBDesc *desc, uintptr_t index, hwaddr pa)
+{
+    uint64_t bit = tlb_phys_bit(pa);
+
+    desc->phys_group[(index >> TLB_PHYS_GROUP_BITS) & (TLB_PHYS_GROUPS - 1)]
+        |= bit;
+    desc->phys_any |= bit;
+}
+
+static uint64_t tlb_phys_ranges_mask(const hwaddr *lo, const hwaddr *hi,
+                                     unsigned n)
+{
+    uint64_t mask = 0;
+    unsigned r;
+
+    for (r = 0; r < n; r++) {
+        hwaddr b, last;
+
+        if (hi[r] <= lo[r]) {
+            continue;
+        }
+        b = lo[r] >> TLB_PHYS_BUCKET_BITS;
+        last = (hi[r] - 1) >> TLB_PHYS_BUCKET_BITS;
+        if (last - b >= 63) {
+            return ~0ULL;
+        }
+        for (; b <= last; b++) {
+            mask |= tlb_phys_blk_bit(b);
+        }
+    }
+    return mask;
+}
+
 static void tlb_mmu_flush_locked(CPUTLBDesc *desc, CPUTLBDescFast *fast)
 {
+    memset(desc->ram_groups, 0, sizeof(desc->ram_groups));
+    desc->phys_any = 0;
+    memset(desc->phys_group, 0, sizeof(desc->phys_group));
     desc->n_used_entries = 0;
     desc->n_fills = 0;
-    memset(desc->ram_groups, 0, sizeof(desc->ram_groups));
     desc->large_page_addr = -1;
     desc->large_page_mask = -1;
     desc->vindex = 0;
@@ -331,6 +399,10 @@ void tlb_init(CPUState *cpu)
 
     /* All tlbs are initialized flushed. */
     cpu->neg.tlb.c.dirty = 0;
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): see CPUTLB */
+    cpu->neg.tlb.d = g_new0(CPUTLBDesc, NB_MMU_MODES);
+#endif
 
     for (i = 0; i < NB_MMU_MODES; i++) {
         tlb_mmu_init(&cpu->neg.tlb.d[i], cpu_tlb_fast(cpu, i), now);
@@ -349,6 +421,9 @@ void tlb_destroy(CPUState *cpu)
         g_free(fast->table);
         g_free(desc->fulltlb);
     }
+#ifdef CONFIG_TCG_WASM64
+    g_free(cpu->neg.tlb.d);
+#endif
 }
 
 /* flush_all_helper: run fn across all cpus
@@ -482,6 +557,118 @@ static inline bool tlb_flush_entry_locked(CPUTLBEntry *tlb_entry, vaddr page)
     return tlb_flush_entry_mask_locked(tlb_entry, page, -1);
 }
 
+/*
+ * Selective variant of tlb_flush() for memory topology commits
+ * (tcg_commit): drop only the entries that translate into one of the
+ * changed physical ranges [lo[i], hi[i]) reported by the commit's
+ * region_add/region_del listener callbacks.  A full tlb_flush() per commit
+ * would also drop every unrelated translation, to be refilled by page-table
+ * walks, and ROM devices flip their romd mode per flash command (C6).
+ *
+ * Entries outside the changed ranges translate to the same section
+ * content as before, so they stay valid - including entries installed
+ * against a previous FlatView variant that a romd commit recycled
+ * (system/memory.c keeps the variants alive; their dispatches and
+ * sections are only freed after tlb_flush() semantics would have
+ * dropped them, see tcg_commit's full-flush fallback).
+ */
+void tlb_flush_phys_ranges(CPUState *cpu,
+                           const hwaddr *lo, const hwaddr *hi,
+                           unsigned n)
+{
+    uint64_t req = tlb_phys_ranges_mask(lo, hi, n);
+    int mmu_idx;
+
+    assert_cpu_is_self(cpu);
+
+    if (!req) {
+        return;
+    }
+
+    qemu_spin_lock(&cpu->neg.tlb.c.lock);
+
+    for (mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
+        CPUTLBDesc *desc = &cpu->neg.tlb.d[mmu_idx];
+        CPUTLBDescFast *fast = cpu_tlb_fast(cpu, mmu_idx);
+        size_t nr = (fast->mask >> CPU_TLB_ENTRY_BITS) + 1;
+        size_t ngroup = nr >> TLB_PHYS_GROUP_BITS;
+        bool summarised = ngroup <= TLB_PHYS_GROUPS;
+        uint64_t any = 0;
+        size_t g, i;
+        unsigned r;
+
+        /*
+         * Nothing in this table translates into any of the changed
+         * buckets: one load decides it.  The summary is exact for every
+         * group a previous commit walked, so this is the common case
+         * once a romd flip has already dropped the flash entries.
+         */
+        if (summarised && !(desc->phys_any & req)) {
+            continue;
+        }
+
+        for (g = 0; g < MAX(ngroup, 1); g++) {
+            size_t base = g << TLB_PHYS_GROUP_BITS;
+            size_t end = MIN(base + (1 << TLB_PHYS_GROUP_BITS), nr);
+            uint64_t fresh = 0;
+
+            if (summarised) {
+                uint64_t gm = desc->phys_group[g];
+
+                if (!(gm & req)) {
+                    any |= gm;
+                    continue;
+                }
+            }
+            for (i = base; i < end; i++) {
+                CPUTLBEntry *te = &fast->table[i];
+                hwaddr pa;
+
+                if (tlb_entry_is_empty(te)) {
+                    continue;
+                }
+                pa = desc->fulltlb[i].phys_addr;
+                for (r = 0; r < n; r++) {
+                    if (pa >= lo[r] && pa < hi[r]) {
+                        memset(te, -1, sizeof(*te));
+                        tlb_n_used_entries_dec(cpu, mmu_idx);
+                        goto dropped;
+                    }
+                }
+                fresh |= tlb_phys_bit(pa);
+            dropped:;
+            }
+            if (summarised) {
+                desc->phys_group[g] = fresh;
+                any |= fresh;
+            }
+        }
+        for (i = 0; i < CPU_VTLB_SIZE; i++) {
+            CPUTLBEntry *te = &desc->vtable[i];
+            hwaddr pa;
+
+            if (tlb_entry_is_empty(te)) {
+                continue;
+            }
+            pa = desc->vfulltlb[i].phys_addr;
+            for (r = 0; r < n; r++) {
+                if (pa >= lo[r] && pa < hi[r]) {
+                    memset(te, -1, sizeof(*te));
+                    tlb_n_used_entries_dec(cpu, mmu_idx);
+                    goto vdropped;
+                }
+            }
+            any |= tlb_phys_bit(pa);
+        vdropped:;
+        }
+        if (summarised) {
+            desc->phys_any = any;
+        }
+    }
+
+    qemu_spin_unlock(&cpu->neg.tlb.c.lock);
+}
+
 /* Called with tlb_c.lock held */
 static void tlb_flush_vtlb_page_mask_locked(CPUState *cpu, int mmu_idx,
                                             vaddr page,
@@ -557,10 +744,6 @@ static void tlb_flush_page_by_mmuidx_async_0(CPUState *cpu,
     tb_jmp_cache_clear_page(cpu, addr - TARGET_PAGE_SIZE);
     tb_jmp_cache_clear_page(cpu, addr);
     tb_unlink_cross_page_jumps();
-    /* A TB with a far page is cached under the pc of its first page */
-    if (tb_has_far_pages) {
-        tcg_flush_jmp_cache(cpu);
-    }
 }
 
 /**
@@ -750,9 +933,8 @@ static void tlb_flush_range_by_mmuidx_async_0(CPUState *cpu,
     /*
      * If the length is larger than the jump cache size, then it will take
      * longer to clear each entry individually than it will to clear it all.
-     * A TB with a far page is cached under the pc of its first page.
      */
-    if (d.len >= (TARGET_PAGE_SIZE * TB_JMP_CACHE_SIZE) || tb_has_far_pages) {
+    if (d.len >= (TARGET_PAGE_SIZE * TB_JMP_CACHE_SIZE)) {
         tcg_flush_jmp_cache(cpu);
         return;
     }
@@ -1067,29 +1249,153 @@ static inline void tlb_set_compare(CPUTLBEntryFull *full, CPUTLBEntry *ent,
         address = -1;
         flags = 0;
     }
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): the packed comparators */
+    if (access_type == MMU_INST_FETCH) {
+        ent->addr_code = address;
+    } else if (access_type == MMU_DATA_STORE) {
+        ent->addr_write = address;
+        ent->addend_write = ent->addend;
+    } else {
+        ent->addr_read = address;
+        ent->addend_read = ent->addend;
+    }
+#else
     ent->addr_idx[access_type] = address;
+#endif
     full->slow_flags[access_type] = flags;
 }
 
-#define TLB_GROW_MAX_ENTRIES (1 << 14)
-
 /*
- * A guest that rarely flushes its TLB never reaches the resize policy, which
- * runs at flush time: double the table once it has refilled twice its size
- * since the last flush.  The doubling flushes the table once.
+ * Fill-time MMIO dispatch resolution: mirror what
+ * memory_region_dispatch_{read,write} would resolve per access for
+ * this section's leaf MemoryRegion, so the access path is one mask
+ * test + one indirect call.  Bits that cannot be resolved statically
+ * (accepts callbacks, ioeventfd writes, with-attrs ops, sizes outside
+ * the impl range) keep the mask empty and take the stock path.
  */
-static void tlb_grow_on_fills(CPUState *cpu, int mmu_idx)
+static void tlb_resolve_io_dispatch(CPUTLBEntryFull *full, MemoryRegion *mr)
 {
-    CPUTLBDesc *desc = &cpu->neg.tlb.d[mmu_idx];
-    size_t n = tlb_n_entries(cpu_tlb_fast(cpu, mmu_idx));
+    const MemoryRegionOps *ops;
+    unsigned min, max, s;
+    bool dev_be;
 
-    if (++desc->n_fills <= 2 * n || n >= TLB_GROW_MAX_ENTRIES) {
+    full->io_opaque = NULL;
+    full->io_read_fn = NULL;
+    full->io_write_fn = NULL;
+    full->io_rmask = 0;
+    full->io_wmask = 0;
+    full->io_swap = 0;
+    full->io_check_align = 0;
+    full->io_guard = NULL;
+    full->io_lo = 0;
+    full->io_len = UINT32_MAX;
+    full->io_off_delta = 0;
+
+    if (mr->alias || mr->ram) {
         return;
     }
-    qemu_spin_lock(&cpu->neg.tlb.c.lock);
-    desc->window_max_entries = n;
-    tlb_flush_one_mmuidx_locked(cpu, mmu_idx, get_clock_realtime());
-    qemu_spin_unlock(&cpu->neg.tlb.c.lock);
+    ops = mr->ops;
+    if (!ops || ops->valid.accepts) {
+        return;
+    }
+
+    min = ops->impl.min_access_size;
+    if (!min) {
+        min = 1;
+    }
+    max = ops->impl.max_access_size;
+    if (!max) {
+        max = 4;
+    }
+
+    for (s = 1; s <= 8; s <<= 1) {
+        if (s < min || s > max) {
+            continue;
+        }
+        if (ops->valid.max_access_size &&
+            (s > ops->valid.max_access_size ||
+             s < ops->valid.min_access_size)) {
+            continue;
+        }
+        if (ops->read) {
+            full->io_rmask |= 1u << s;
+        }
+        if (ops->write && !mr->ioeventfd_nb) {
+            full->io_wmask |= 1u << s;
+        }
+    }
+    if (!full->io_rmask && !full->io_wmask) {
+        return;
+    }
+
+    /*
+     * Endianness: adjust_endianness() swaps iff the access op's bswap
+     * bit differs from the device's.  The access sites always build
+     * MO_BE (read) / MO_LE (write) pieces, both host-relative constants.
+     */
+    dev_be = ops->endianness == DEVICE_BIG_ENDIAN ||
+             (ops->endianness == DEVICE_NATIVE_ENDIAN && target_big_endian());
+    /* The read pieces are assembled big-endian and the write pieces
+     * little-endian, so the host-independent form of "swap iff the op's
+     * bswap bit differs from the device's" is: bit 0 (reads) swaps on a
+     * little-endian device, bit 1 (writes) on a big-endian one.  (On a
+     * big-endian host MO_BE == 0, so deriving this from the MO_*
+     * constants would invert both bits there.) */
+    full->io_swap = (unsigned)!dev_be | ((unsigned)dev_be << 1);
+
+    full->io_opaque = mr->opaque;
+    full->io_read_fn = ops->read;
+    full->io_write_fn = ops->write;
+    full->io_check_align = !(ops->valid.unaligned && ops->impl.unaligned);
+
+    /* Same re-entrancy guard condition as access_with_adjusted_size(). */
+    if (mr->dev && !mr->disable_reentrancy_guard && !mr->ram_device &&
+        !mr->ram && !mr->rom_device && !mr->readonly) {
+        full->io_guard = &mr->dev->mem_reentrancy_guard.engaged_in_io;
+    }
+}
+
+/*
+ * A target page shared by several regions is filled with the *subpage
+ * container*: its ops re-enter the flatview on every access
+ * (subpage_read/_write -> address_space_read -> translate + dispatch),
+ * and its valid.accepts callback stops tlb_resolve_io_dispatch() from
+ * installing any direct call, so a device register smaller than a page
+ * pays two translations and two dispatches per access.  Small pmb887x
+ * devices such as the STM (0x30 bytes) sit in such pages.
+ *
+ * Resolve the leaf that backs the faulting offset once, at fill time,
+ * and record the run of offsets it covers.  The access path adds
+ * io_off_delta to reach the leaf's own offset and range-checks against
+ * the run, so an access to a different region in the same page simply
+ * keeps the container's stock path.  Valid only while the topology is
+ * unchanged, which is exactly the lifetime of a TLB entry (a commit
+ * flushes the affected pages, see tlb_flush_phys_ranges()).
+ */
+static void tlb_resolve_io_subpage(CPUTLBEntryFull *full,
+                                   MemoryRegionSection *section,
+                                   hwaddr mr_offset)
+{
+    MemoryRegionSection *leaf;
+    hwaddr container_base;
+    unsigned lo, len;
+
+    leaf = memory_region_subpage_leaf(section->mr, mr_offset, &lo, &len);
+    if (!leaf) {
+        return;
+    }
+    tlb_resolve_io_dispatch(full, leaf->mr);
+    if (!full->io_rmask && !full->io_wmask) {
+        return;   /* no fast path installed: the masks keep it unused */
+    }
+    container_base = section->offset_within_address_space
+                     - section->offset_within_region;
+    full->io_lo = lo;
+    full->io_len = len;
+    full->io_off_delta = (int64_t)leaf->offset_within_region
+                         + (int64_t)container_base
+                         - (int64_t)leaf->offset_within_address_space;
 }
 
 /*
@@ -1116,9 +1422,6 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
 
     assert_cpu_is_self(cpu);
 
-    if (qemu_virtual_timers_on_vcpu) {
-        tlb_grow_on_fills(cpu, mmu_idx);
-    }
     if (full->lg_page_size <= TARGET_PAGE_BITS) {
         sz = TARGET_PAGE_SIZE;
     } else {
@@ -1199,6 +1502,34 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
      */
     qemu_spin_lock(&tlb->c.lock);
 
+    /*
+     * Grow the TLB from the fill path (C5).  The resize policy in
+     * tlb_mmu_resize_locked only runs at flush time, so a guest that
+     * rarely flushes its TLB keeps the current size however hard it
+     * misses.  Once the fills since the last flush/resize exceed twice
+     * the table, double it (the resize flushes this mmu_idx, so the
+     * refill is paid once per doubling); capped well below
+     * CPU_TLB_DYN_MAX_BITS so a streaming working set cannot grow the
+     * table without bound.
+     */
+    desc->n_fills++;
+    {
+        size_t n = tlb_n_entries(cpu_tlb_fast(cpu, mmu_idx));
+
+        if (unlikely(desc->n_fills > 2 * n) &&
+            n < ((size_t)1 << TLB_FILL_GROW_MAX_BITS)) {
+            desc->window_max_entries = n;    /* rate 100 %: doubles */
+            tlb_flush_one_mmuidx_locked(cpu, mmu_idx, get_clock_realtime());
+            /* the flush forgot the large page recorded above */
+            if (full->lg_page_size > TARGET_PAGE_BITS) {
+                tlb_add_large_page(cpu, mmu_idx, addr,
+                                   (hwaddr)1 << full->lg_page_size);
+            }
+            index = tlb_index(cpu, mmu_idx, addr_page);
+            te = tlb_entry(cpu, mmu_idx, addr_page);
+        }
+    }
+
     /* Note that the tlb is no longer clean.  */
     tlb->c.dirty |= 1 << mmu_idx;
 
@@ -1237,7 +1568,12 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
     full = &desc->fulltlb[index];
     full->xlat_offset = iotlb - addr_page;
     full->section = section;
+    tlb_resolve_io_dispatch(full, section->mr);
+    if (unlikely(section->mr->subpage)) {
+        tlb_resolve_io_subpage(full, section, xlat + (addr - addr_page));
+    }
     full->phys_addr = paddr_page;
+    tlb_phys_note(desc, index, paddr_page);
 
     /* Now calculate the new entry */
     tn.addend = addend - addr_page;
@@ -1259,7 +1595,6 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
     }
     tlb_set_compare(full, &tn, addr_page, write_flags,
                     MMU_DATA_STORE, prot & PAGE_WRITE);
-
     if (is_ram && (prot & PAGE_WRITE)) {
         tlb_ram_note_locked(desc, cpu_tlb_fast(cpu, mmu_idx), index, addend);
     }
@@ -1398,7 +1733,16 @@ static bool victim_tlb_hit(CPUState *cpu, size_t mmu_idx, size_t index,
         CPUTLBEntry *vtlb = &cpu->neg.tlb.d[mmu_idx].vtable[vidx];
         uint64_t cmp = tlb_read_idx(vtlb, access_type);
 
-        if (cmp == page) {
+        /*
+         * Compare with the same masking as tlb_hit_page(): addr_idx
+         * carries TLB_FORCE_SLOW (every MMIO entry) and possibly
+         * TLB_NOTDIRTY above the page bits, and the unmasked compare
+         * used to reject those entries outright - the victim tlb never
+         * hit for MMIO, so two MMIO pages aliasing on one tlb index
+         * (easy with ARMv5 1K pages) re-walked the guest page tables
+         * on every single access.
+         */
+        if (tlb_hit_page(cmp, page)) {
             /* Found entry in victim tlb, swap tlb and iotlb.  */
             CPUTLBEntry tmptlb, *tlb = &cpu_tlb_fast(cpu, mmu_idx)->table[index];
 
@@ -1418,6 +1762,7 @@ static bool victim_tlb_hit(CPUState *cpu, size_t mmu_idx, size_t index,
             CPUTLBEntryFull *f2 = &cpu->neg.tlb.d[mmu_idx].vfulltlb[vidx];
             CPUTLBEntryFull tmpf;
             tmpf = *f1; *f1 = *f2; *f2 = tmpf;
+            tlb_phys_note(&cpu->neg.tlb.d[mmu_idx], index, f1->phys_addr);
             return true;
         }
     }
@@ -1656,23 +2001,6 @@ tb_page_addr_t get_page_addr_code_hostp(CPUArchState *env, vaddr addr,
     }
 
     return qemu_ram_addr_from_host_nofail(p);
-}
-
-tb_page_addr_t get_page_addr_code_hostp_nofault(CPUArchState *env, vaddr addr,
-                                                void **hostp)
-{
-    CPUTLBEntryFull *full;
-    int flags;
-
-    flags = probe_access_internal(env_cpu(env), addr, 1, MMU_INST_FETCH,
-                                  cpu_mmu_index(env_cpu(env), true), true,
-                                  hostp, &full, 0, false);
-    if ((flags & TLB_INVALID_MASK) || *hostp == NULL ||
-        full->lg_page_size < TARGET_PAGE_BITS) {
-        *hostp = NULL;
-        return -1;
-    }
-    return qemu_ram_addr_from_host_nofail(*hostp);
 }
 
 /* Load/store with atomicity primitives. */
@@ -2036,6 +2364,33 @@ static void *atomic_mmu_lookup(CPUState *cpu, vaddr addr, MemOpIdx oi,
  * We don't bother with this widened value for SOFTMMU_CODE_ACCESS.
  */
 
+static inline __attribute__((always_inline))
+uint64_t io_fast_bswap(uint64_t val, unsigned size)
+{
+    switch (size) {
+    case 2: return bswap16(val);
+    case 4: return bswap32(val);
+    case 8: return bswap64(val);
+    default: return val;
+    }
+}
+
+/*
+ * Is the fill-time resolved dispatch equivalent for this piece?  It is
+ * unless the entry resolved *through* a subpage container, in which case
+ * only the run of offsets backed by the resolved leaf may use it (see
+ * tlb_resolve_io_subpage()).  A leaf entry has io_lo = 0 and
+ * io_len = UINT32_MAX, so this is a subtract and two compares that
+ * always pass.
+ */
+static inline bool tlb_io_in_range(const CPUTLBEntryFull *full,
+                                   hwaddr mr_offset, unsigned size)
+{
+    uint64_t off = mr_offset - full->io_lo;
+
+    return off < full->io_len && size <= full->io_len - off;
+}
+
 /**
  * do_ld_mmio_beN:
  * @cpu: generic cpu state
@@ -2070,8 +2425,42 @@ static uint64_t int_ld_mmio_beN(CPUState *cpu, CPUTLBEntryFull *full,
             cpu->neg.cycle_count += memory_region_get_read_cycles(mr);
         }
         qemu_clock_catch_up();
-        r = memory_region_dispatch_read(mr, mr_offset, &val,
-                                        this_mop, full->attrs);
+        /* Fill-time resolved dispatch: one mask test + indirect call. */
+        hwaddr io_offset = mr_offset + full->io_off_delta;
+
+        if (likely((full->io_rmask & (1u << this_size)) &&
+                   tlb_io_in_range(full, mr_offset, this_size) &&
+                   (!full->io_check_align ||
+                    !(io_offset & (this_size - 1))))) {
+            bool *guard = full->io_guard;
+
+            if (unlikely(guard && *guard)) {
+                /* Re-entrant access: take the stock path for its
+                 * warn_report_once + MEMTX_ACCESS_ERROR semantics. */
+                r = memory_region_dispatch_read(mr, mr_offset, &val,
+                                                this_mop, full->attrs);
+            } else {
+                if (guard) {
+                    *guard = true;
+                }
+                val = full->io_read_fn(full->io_opaque, io_offset,
+                                       this_size);
+                if (guard) {
+                    *guard = false;
+                }
+                /* stock's accessor masks the piece to its access size;
+                 * a device returning 0xffffffff for a 2-byte read must
+                 * not corrupt the preceding piece of a split load */
+                val &= MAKE_64BIT_MASK(0, this_size * 8);
+                if (full->io_swap & 1) {
+                    val = io_fast_bswap(val, this_size);
+                }
+                r = MEMTX_OK;
+            }
+        } else {
+            r = memory_region_dispatch_read(mr, mr_offset, &val,
+                                            this_mop, full->attrs);
+        }
         if (unlikely(r != MEMTX_OK)) {
             io_failed(cpu, full, addr, this_size, type, mmu_idx, r, ra);
         }
@@ -2108,6 +2497,174 @@ static uint64_t do_ld_mmio_beN(CPUState *cpu, CPUTLBEntryFull *full,
     BQL_LOCK_GUARD();
     return int_ld_mmio_beN(cpu, full, ret_be, addr, size, mmu_idx,
                            type, ra, mr, mr_offset);
+}
+
+#ifdef CONFIG_TCG_WASM64
+/*
+ * A store to a RAM page that holds translated code, when no TB covers the
+ * bytes stored (C3).  Such a page keeps TLB_NOTDIRTY for as long as it
+ * holds any TB, so every store to it leaves the generated code; the
+ * generic route is mmu_lookup, mmu_watch_or_dirty and notdirty_write,
+ * which reads the CODE dirty bit and asks tb_page_covers whether to
+ * invalidate, and for data kept on code pages the answer is no.
+ *
+ * Take exactly that shape here: a TLB hit whose only flag is NOTDIRTY
+ * (so no TLB_FORCE_SLOW and no slow_flags), aligned, within one page,
+ * and code_mask clear for the bytes.  The dirty bits notdirty_write
+ * would set are still set; what is skipped is the lookup frames, the
+ * CODE bit read, and tb_page_covers.  Everything else returns false and
+ * takes the generic path.
+ */
+static inline __attribute__((always_inline))
+bool do_ram_notdirty_1p(CPUState *cpu, vaddr addr, MemOpIdx oi,
+                        unsigned size, uint64_t val)
+{
+    MemOp memop = get_memop(oi);
+    unsigned atom = memop & MO_ATOM_MASK;
+    unsigned a_mask = (1u << memop_alignment_bits(memop)) - 1;
+    unsigned s_mask = size - 1;
+    vaddr adj = a_mask >= s_mask ? 0 : s_mask - a_mask;
+    vaddr tlb_mask = (uint64_t)(int64_t)(int)TARGET_PAGE_MASK | a_mask;
+    uintptr_t mmu_idx = get_mmuidx(oi);
+    CPUTLBEntry *entry;
+    ram_addr_t ram_addr;
+
+    if (unlikely((memop & MO_BSWAP) ||
+                 (atom != MO_ATOM_NONE && atom != MO_ATOM_IFALIGN))) {
+        return false;
+    }
+    entry = tlb_entry(cpu, mmu_idx, addr);
+    if (tlb_read_idx(entry, MMU_DATA_STORE) !=
+        (((addr + adj) & tlb_mask) | TLB_NOTDIRTY)) {
+        return false;
+    }
+    ram_addr = addr +
+        cpu->neg.tlb.d[mmu_idx].fulltlb[tlb_index(cpu, mmu_idx, addr)]
+            .xlat_offset;
+    if (!tb_store_misses_code(ram_addr, size) ||
+        !physical_memory_get_dirty_flag(ram_addr, DIRTY_MEMORY_GUARD)) {
+        return false;
+    }
+    physical_memory_set_dirty_range(ram_addr, size, DIRTY_CLIENTS_NOCODE);
+    stn_he_p((void *)((uintptr_t)addr + entry->addend), size, val);
+    return true;
+}
+#else
+static inline bool do_ram_notdirty_1p(CPUState *cpu, vaddr addr,
+                                      MemOpIdx oi, unsigned size,
+                                      uint64_t val)
+{
+    return false;
+}
+#endif
+
+/*
+ * Fused single-piece MMIO load (C2).  The generic route from a guest load
+ * to a device callback is six frames that re-derive from each other
+ * (mmu_lookup/mmu_lookup1, do_ld_N, do_ld_mmio_beN, int_ld_mmio_beN), and
+ * firmware that polls device registers takes it at a high rate.
+ *
+ * Every one of those accesses is the same shape: a TLB hit on an I/O
+ * entry whose dispatch tlb_set_page_full() already resolved, naturally
+ * aligned, whole access inside one page, no other slow-path flag.  Do
+ * that shape here in one frame.  Anything else - a miss, a watchpoint,
+ * an unresolved or subpage-narrowed region, a split access - returns
+ * false and takes the generic path unchanged, so this adds conditions
+ * only to accesses it also completes.
+ *
+ * Returns the value ready for the caller to hand back, unlike
+ * do_ld_mmio_beN(): @caller_le is (memop & MO_BSWAP) == MO_LE, the swap
+ * the caller would apply to the big-endian-assembled result, and is
+ * combined here with the device's own swap, so a little-endian device
+ * read by a little-endian guest is not swapped twice.  @size is a literal
+ * at every call site (helper_ld*_mmu already assert it), so the mask
+ * tests, the alignment tests, the value mask and the swap all fold.
+ */
+static inline __attribute__((always_inline))
+bool do_ld_mmio_1p(CPUState *cpu, vaddr addr, MemOpIdx oi,
+                   uintptr_t ra, MMUAccessType type, uint64_t *out,
+                   unsigned size, bool caller_le)
+{
+    MemOp memop = get_memop(oi);
+    int mmu_idx = get_mmuidx(oi);
+    uintptr_t index = tlb_index(cpu, mmu_idx, addr);
+    CPUTLBEntry *entry = tlb_entry(cpu, mmu_idx, addr);
+    uint64_t tlb_addr = tlb_read_idx(entry, type);
+    CPUTLBEntryFull *full;
+    hwaddr mr_offset, io_offset;
+    unsigned a_bits;
+    uint64_t val;
+    bool *guard;
+    bool took_bql;
+
+    /*
+     * The shape mmu_lookup()/do_ld_N() would take to do_ld_mmio_beN():
+     * a valid entry (tlb_hit rejects TLB_INVALID_MASK), no TLB_NOTDIRTY,
+     * and TLB_MMIO as the *only* slow flag - so no watchpoint, no
+     * TLB_BSWAP, no TLB_CHECK_ALIGNED, no TLB_DISCARD_WRITE.
+     */
+    if (!tlb_hit(tlb_addr, addr) ||
+        (tlb_addr & (TLB_FLAGS_MASK & ~TLB_FORCE_SLOW))) {
+        return false;
+    }
+    full = &cpu->neg.tlb.d[mmu_idx].fulltlb[index];
+    if (full->slow_flags[type] != TLB_MMIO) {
+        return false;
+    }
+    /* One piece: what int_ld_mmio_beN's loop would do in a single turn. */
+    if (!(full->io_rmask & (1u << size)) || (addr & (size - 1))) {
+        return false;
+    }
+    /* mmu_lookup1() logs a guest error for these; let it. */
+    a_bits = memop_tlb_alignment_bits(memop, false);
+    if (addr & ((1 << a_bits) - 1)) {
+        return false;
+    }
+    mr_offset = full->xlat_offset + addr;
+    if (!tlb_io_in_range(full, mr_offset, size)) {
+        return false;
+    }
+    io_offset = mr_offset + full->io_off_delta;
+    if (full->io_check_align && (io_offset & (size - 1))) {
+        return false;
+    }
+
+    cpu->mem_io_pc = ra;
+    if (unlikely(!cpu->neg.can_do_io)) {
+        cpu_io_recompile(cpu, ra);
+    }
+
+    took_bql = bql_lock_mmio();
+
+    qemu_clock_catch_up();
+    guard = full->io_guard;
+    if (unlikely(guard && *guard)) {
+        /* Re-entrant: the stock path has the warn_report_once for it. */
+        if (took_bql) {
+            bql_unlock_mmio();
+        }
+        return false;
+    }
+    if (guard) {
+        *guard = true;
+    }
+    if (unlikely(tcg_cflags_has(cpu, CF_MEMORY_TIMING))) {
+        cpu->neg.cycle_count +=
+            memory_region_get_read_cycles(full->section->mr);
+    }
+    val = full->io_read_fn(full->io_opaque, io_offset, size);
+    if (guard) {
+        *guard = false;
+    }
+    if (took_bql) {
+        bql_unlock_mmio();
+    }
+    val &= MAKE_64BIT_MASK(0, size * 8);
+    if (((full->io_swap & 1) != 0) ^ caller_le) {
+        val = io_fast_bswap(val, size);
+    }
+    *out = val;
+    return true;
 }
 
 static Int128 do_ld16_mmio_beN(CPUState *cpu, CPUTLBEntryFull *full,
@@ -2417,8 +2974,12 @@ static uint8_t do_ld1_mmu(CPUState *cpu, vaddr addr, MemOpIdx oi,
 {
     MMULookupLocals l;
     bool crosspage;
+    uint64_t io;
 
     cpu_req_mo(cpu, TCG_MO_LD_LD | TCG_MO_ST_LD);
+    if (do_ld_mmio_1p(cpu, addr, oi, ra, access_type, &io, 1, false)) {
+        return io;
+    }
     crosspage = mmu_lookup(cpu, addr, oi, ra, access_type, &l);
     tcg_debug_assert(!crosspage);
 
@@ -2432,8 +2993,13 @@ static uint16_t do_ld2_mmu(CPUState *cpu, vaddr addr, MemOpIdx oi,
     bool crosspage;
     uint16_t ret;
     uint8_t a, b;
+    uint64_t io;
 
     cpu_req_mo(cpu, TCG_MO_LD_LD | TCG_MO_ST_LD);
+    if (do_ld_mmio_1p(cpu, addr, oi, ra, access_type, &io, 2,
+                      (get_memop(oi) & MO_BSWAP) == MO_LE)) {
+        return io;
+    }
     crosspage = mmu_lookup(cpu, addr, oi, ra, access_type, &l);
     if (likely(!crosspage)) {
         return do_ld_2(cpu, &l.page[0], l.mmu_idx, access_type, l.memop, ra);
@@ -2456,8 +3022,13 @@ static uint32_t do_ld4_mmu(CPUState *cpu, vaddr addr, MemOpIdx oi,
     MMULookupLocals l;
     bool crosspage;
     uint32_t ret;
+    uint64_t io;
 
     cpu_req_mo(cpu, TCG_MO_LD_LD | TCG_MO_ST_LD);
+    if (do_ld_mmio_1p(cpu, addr, oi, ra, access_type, &io, 4,
+                      (get_memop(oi) & MO_BSWAP) == MO_LE)) {
+        return io;
+    }
     crosspage = mmu_lookup(cpu, addr, oi, ra, access_type, &l);
     if (likely(!crosspage)) {
         return do_ld_4(cpu, &l.page[0], l.mmu_idx, access_type, l.memop, ra);
@@ -2477,8 +3048,13 @@ static uint64_t do_ld8_mmu(CPUState *cpu, vaddr addr, MemOpIdx oi,
     MMULookupLocals l;
     bool crosspage;
     uint64_t ret;
+    uint64_t io;
 
     cpu_req_mo(cpu, TCG_MO_LD_LD | TCG_MO_ST_LD);
+    if (do_ld_mmio_1p(cpu, addr, oi, ra, access_type, &io, 8,
+                      (get_memop(oi) & MO_BSWAP) == MO_LE)) {
+        return io;
+    }
     crosspage = mmu_lookup(cpu, addr, oi, ra, access_type, &l);
     if (likely(!crosspage)) {
         return do_ld_8(cpu, &l.page[0], l.mmu_idx, access_type, l.memop, ra);
@@ -2588,8 +3164,41 @@ static uint64_t int_st_mmio_leN(CPUState *cpu, CPUTLBEntryFull *full,
         this_mop |= MO_LE;
 
         qemu_clock_revoke_deferred();
-        r = memory_region_dispatch_write(mr, mr_offset, val_le,
-                                         this_mop, full->attrs);
+        /* Fill-time resolved dispatch: one mask test + indirect call. */
+        hwaddr io_offset = mr_offset + full->io_off_delta;
+
+        if (likely((full->io_wmask & (1u << this_size)) &&
+                   tlb_io_in_range(full, mr_offset, this_size) &&
+                   (!full->io_check_align ||
+                    !(io_offset & (this_size - 1))))) {
+            bool *guard = full->io_guard;
+
+            if (unlikely(guard && *guard)) {
+                r = memory_region_dispatch_write(mr, mr_offset, val_le,
+                                                 this_mop, full->attrs);
+            } else {
+                uint64_t tmp = val_le;
+
+                if (guard) {
+                    *guard = true;
+                }
+                /* stock's accessor masks the piece to its access size
+                 * before the device sees it */
+                tmp &= MAKE_64BIT_MASK(0, this_size * 8);
+                if (full->io_swap & 2) {
+                    tmp = io_fast_bswap(tmp, this_size);
+                }
+                full->io_write_fn(full->io_opaque, io_offset, tmp,
+                                  this_size);
+                if (guard) {
+                    *guard = false;
+                }
+                r = MEMTX_OK;
+            }
+        } else {
+            r = memory_region_dispatch_write(mr, mr_offset, val_le,
+                                             this_mop, full->attrs);
+        }
         if (unlikely(r != MEMTX_OK)) {
             io_failed(cpu, full, addr, this_size, MMU_DATA_STORE,
                       mmu_idx, r, ra);
@@ -2623,6 +3232,86 @@ static uint64_t do_st_mmio_leN(CPUState *cpu, CPUTLBEntryFull *full,
     BQL_LOCK_GUARD();
     return int_st_mmio_leN(cpu, full, val_le, addr, size, mmu_idx,
                            ra, mr, mr_offset);
+}
+
+/*
+ * Fused single-piece MMIO store, the mirror of do_ld_mmio_1p().  The
+ * S75 leans on this side hardest: at idle it is ~2.0M MMIO stores a
+ * second against ~1.2M loads.  @val is the guest's value as the helper
+ * received it, not the little-endian assembly do_st_mmio_leN() takes:
+ * @caller_le says which way the op wanted it, and that is combined with
+ * the device's own swap into the single swap that remains.
+ */
+static inline __attribute__((always_inline))
+bool do_st_mmio_1p(CPUState *cpu, vaddr addr, uint64_t val,
+                   MemOpIdx oi, uintptr_t ra,
+                   unsigned size, bool caller_le)
+{
+    MemOp memop = get_memop(oi);
+    int mmu_idx = get_mmuidx(oi);
+    uintptr_t index = tlb_index(cpu, mmu_idx, addr);
+    CPUTLBEntry *entry = tlb_entry(cpu, mmu_idx, addr);
+    uint64_t tlb_addr = tlb_read_idx(entry, MMU_DATA_STORE);
+    CPUTLBEntryFull *full;
+    hwaddr mr_offset, io_offset;
+    unsigned a_bits;
+    bool *guard;
+    bool took_bql;
+
+    if (!tlb_hit(tlb_addr, addr) ||
+        (tlb_addr & (TLB_FLAGS_MASK & ~TLB_FORCE_SLOW))) {
+        return false;
+    }
+    full = &cpu->neg.tlb.d[mmu_idx].fulltlb[index];
+    if (full->slow_flags[MMU_DATA_STORE] != TLB_MMIO) {
+        return false;
+    }
+    if (!(full->io_wmask & (1u << size)) || (addr & (size - 1))) {
+        return false;
+    }
+    a_bits = memop_tlb_alignment_bits(memop, false);
+    if (addr & ((1 << a_bits) - 1)) {
+        return false;
+    }
+    mr_offset = full->xlat_offset + addr;
+    if (!tlb_io_in_range(full, mr_offset, size)) {
+        return false;
+    }
+    io_offset = mr_offset + full->io_off_delta;
+    if (full->io_check_align && (io_offset & (size - 1))) {
+        return false;
+    }
+
+    cpu->mem_io_pc = ra;
+    if (unlikely(!cpu->neg.can_do_io)) {
+        cpu_io_recompile(cpu, ra);
+    }
+
+    took_bql = bql_lock_mmio();
+
+    qemu_clock_revoke_deferred();
+    guard = full->io_guard;
+    if (unlikely(guard && *guard)) {
+        if (took_bql) {
+            bql_unlock_mmio();
+        }
+        return false;
+    }
+    if (guard) {
+        *guard = true;
+    }
+    val &= MAKE_64BIT_MASK(0, size * 8);
+    if (((full->io_swap & 2) != 0) ^ !caller_le) {
+        val = io_fast_bswap(val, size);
+    }
+    full->io_write_fn(full->io_opaque, io_offset, val, size);
+    if (guard) {
+        *guard = false;
+    }
+    if (took_bql) {
+        bql_unlock_mmio();
+    }
+    return true;
 }
 
 static uint64_t do_st16_mmio_leN(CPUState *cpu, CPUTLBEntryFull *full,
@@ -2821,6 +3510,12 @@ static void do_st1_mmu(CPUState *cpu, vaddr addr, uint8_t val,
     bool crosspage;
 
     cpu_req_mo(cpu, TCG_MO_LD_ST | TCG_MO_ST_ST);
+    if (do_ram_notdirty_1p(cpu, addr, oi, 1, val)) {
+        return;
+    }
+    if (do_st_mmio_1p(cpu, addr, val, oi, ra, 1, true)) {
+        return;
+    }
     crosspage = mmu_lookup(cpu, addr, oi, ra, MMU_DATA_STORE, &l);
     tcg_debug_assert(!crosspage);
 
@@ -2835,6 +3530,13 @@ static void do_st2_mmu(CPUState *cpu, vaddr addr, uint16_t val,
     uint8_t a, b;
 
     cpu_req_mo(cpu, TCG_MO_LD_ST | TCG_MO_ST_ST);
+    if (do_ram_notdirty_1p(cpu, addr, oi, 2, val)) {
+        return;
+    }
+    if (do_st_mmio_1p(cpu, addr, val, oi, ra, 2,
+                      (get_memop(oi) & MO_BSWAP) == MO_LE)) {
+        return;
+    }
     crosspage = mmu_lookup(cpu, addr, oi, ra, MMU_DATA_STORE, &l);
     if (likely(!crosspage)) {
         do_st_2(cpu, &l.page[0], val, l.mmu_idx, l.memop, ra);
@@ -2857,6 +3559,13 @@ static void do_st4_mmu(CPUState *cpu, vaddr addr, uint32_t val,
     bool crosspage;
 
     cpu_req_mo(cpu, TCG_MO_LD_ST | TCG_MO_ST_ST);
+    if (do_ram_notdirty_1p(cpu, addr, oi, 4, val)) {
+        return;
+    }
+    if (do_st_mmio_1p(cpu, addr, val, oi, ra, 4,
+                      (get_memop(oi) & MO_BSWAP) == MO_LE)) {
+        return;
+    }
     crosspage = mmu_lookup(cpu, addr, oi, ra, MMU_DATA_STORE, &l);
     if (likely(!crosspage)) {
         do_st_4(cpu, &l.page[0], val, l.mmu_idx, l.memop, ra);
@@ -2878,6 +3587,13 @@ static void do_st8_mmu(CPUState *cpu, vaddr addr, uint64_t val,
     bool crosspage;
 
     cpu_req_mo(cpu, TCG_MO_LD_ST | TCG_MO_ST_ST);
+    if (do_ram_notdirty_1p(cpu, addr, oi, 8, val)) {
+        return;
+    }
+    if (do_st_mmio_1p(cpu, addr, val, oi, ra, 8,
+                      (get_memop(oi) & MO_BSWAP) == MO_LE)) {
+        return;
+    }
     crosspage = mmu_lookup(cpu, addr, oi, ra, MMU_DATA_STORE, &l);
     if (likely(!crosspage)) {
         do_st_8(cpu, &l.page[0], val, l.mmu_idx, l.memop, ra);

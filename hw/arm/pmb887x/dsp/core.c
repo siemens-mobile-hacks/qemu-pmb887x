@@ -122,6 +122,8 @@ static uint64_t teak_next_cache_id;
 static const uint16_t teak_zero_data_page[TEAK_DATA_PAGE_WORDS];
 
 QEMU_BUILD_BUG_ON(offsetof(teak_tcg_core_t, data_map) + sizeof(teak_data_map_t) != sizeof(teak_tcg_core_t));
+/* tcg_env points at the state; the JIT reaches core fields (program_bank, data_map) from it by offsetof(core) */
+QEMU_BUILD_BUG_ON(offsetof(teak_tcg_core_t, state) != 0);
 
 static teak_modulo_step_t teak_modulo_step(uint16_t modulo, int16_t step, bool enabled) {
 	if (!enabled)
@@ -179,11 +181,15 @@ void teak_tcg_reset(teak_tcg_core_t *core, uint32_t pc) {
 	teak_memory_t memory = core->memory;
 	uint64_t cache_id = core->cache_id;
 	uint32_t program_context = core->program_context;
+	uint32_t program_bank = core->program_bank;
+	uint32_t program_bank_base = core->program_bank_base;
 
 	memset(core, 0, offsetof(teak_tcg_core_t, data_map));
 	core->memory = memory;
 	core->cache_id = cache_id;
 	core->program_context = program_context;
+	core->program_bank = program_bank;
+	core->program_bank_base = program_bank_base;
 	core->state.pc = pc & TEAK_PROGRAM_ADDRESS_MASK;
 	core->state.sata = 1;
 	core->state.cpc = 1;

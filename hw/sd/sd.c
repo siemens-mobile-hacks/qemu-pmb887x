@@ -1001,6 +1001,10 @@ static void sd_cardchange(void *opaque, bool load, Error **errp)
         trace_sdcard_ejected();
     }
 
+    /* The page can detach the card before ejecting its drive. */
+    if (!qdev_get_parent_bus(dev)) {
+        return;
+    }
     sdbus = SD_BUS(qdev_get_parent_bus(dev));
     sdbus_set_inserted(sdbus, inserted);
     if (inserted) {

@@ -101,7 +101,7 @@ struct LCDState {
     uint32_t *gram; /* 0x00RRGGBB */
 
     /*
-     * GRAM write bytes are decoded by ram_writer. Only the BQL holder appends, and it drains the queue
+     * The writer and the draining producer decode GRAM bytes under ram_queue_lock. Only the BQL holder appends, and it drains the queue
      * before anything else reads or changes the state the writer uses.
      */
     QemuThread ram_writer;
@@ -111,7 +111,6 @@ struct LCDState {
      */
     void (*write_ram_bytes)(LCDState *lcd, uint32_t tail, uint32_t head);
     QemuMutex ram_queue_lock;
-    QemuCond ram_queue_drained;
     QemuEvent ram_queue_ready;
     uint8_t *ram_queue;
     uint32_t ram_queue_head;

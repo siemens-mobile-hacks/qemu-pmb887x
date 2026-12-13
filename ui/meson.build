@@ -92,8 +92,17 @@ system_ss.add(when: vnc, if_true: files('vnc-system.c'), if_false: files('vnc-st
 
 ui_modules = {}
 
+if host_os == 'emscripten'
+  wasm_ss = ss.source_set()
+  wasm_ss.add(when: [pixman], if_true: [files('page.c', 'page-fork.c', 'page-wasm.c')])
+  ui_modules += {'wasm' : wasm_ss}
+endif
+
 if config_host_data.get('CONFIG_PAGE_DISPLAY')
   system_ss.add(files('page.c', 'page-ipc.c'))
+  # PMB887X-WEB FEATURE: page-fork.c (this fork's card, mic, relay,
+  # ms-state) where the board is built
+  system_ss.add(when: 'CONFIG_PMB887X', if_true: files('page-fork.c'))
 endif
 
 if curses.found()

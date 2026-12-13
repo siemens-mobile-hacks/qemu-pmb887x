@@ -101,6 +101,8 @@ struct TCGLabel {
     bool present;
     bool has_value;
     uint16_t id;
+    /* WASM PORT FAST PATH (removable): branches to it are rarely taken */
+    bool cold;
     union {
         uintptr_t value;
         const tcg_insn_unit *value_ptr;
@@ -118,7 +120,11 @@ typedef struct TCGPool {
 
 #define TCG_POOL_CHUNK_SIZE 32768
 
-#define TCG_MAX_TEMPS 512
+/*
+ * Keep whole DSP repeat bodies eligible for batching.  The native
+ * reference needs the same block boundaries as the browser.
+ */
+#define TCG_MAX_TEMPS 1024
 #define TCG_MAX_INSNS 512
 
 /* when the size of the arguments of a called function is smaller than
@@ -383,9 +389,6 @@ struct TCGContext {
 
     /* Track which vCPU triggers events */
     CPUState *cpu;                      /* *_trans */
-
-    /* The only env the code being generated runs with, or NULL */
-    void *tb_env;
 
     /* These structures are private to tcg-target.c.inc.  */
     QSIMPLEQ_HEAD(, TCGLabelQemuLdst) ldst_labels;
@@ -939,7 +942,7 @@ static inline size_t tcg_current_code_size(TCGContext *s)
 #define TB_EXIT_IDXMAX    1
 #define TB_EXIT_REQUESTED 3
 
-#if defined(CONFIG_TCG_INTERPRETER) || defined(EMSCRIPTEN)
+#ifdef HAVE_TCG_QEMU_TB_EXEC
 uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *tb_ptr);
 #else
 typedef uintptr_t tcg_prologue_fn(CPUArchState *env, const void *tb_ptr);

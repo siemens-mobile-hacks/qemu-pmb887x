@@ -319,9 +319,12 @@ static uint32_t rtc_pack_cnt(uint32_t day_rel, uint32_t yday, uint32_t hour, uin
  * Power-on seed of CNT/REL, in the layout the firmware expects (the
  * "cnt-format" property, chosen per board):
  *
- *   calendar  sec/min/hour/yday packed into the 10/6/6/10-bit fields with
- *             REL set so each field wraps like a 60/60/24/365 calendar
- *             (LG firmware reads the fields directly);
+ *   calendar  sec/min/hour/yday packed into the 10/6/6/10-bit fields so
+ *             each wraps like a 60/60/24/365 calendar (LG firmware reads
+ *             the fields directly).  REL's day field is not a reload value
+ *             to that firmware but the year since 2000: its own Set date
+ *             writes it so, and a 0x400 - 365 there made Set date show
+ *             2000 and every weekday wrong;
  *   unix      one linear 32-bit seconds counter since the Unix epoch with
  *             REL = 0 so the fields carry into each other (Siemens firmware
  *             adds its own time-zone setting on top).  A calendar seed
@@ -339,7 +342,7 @@ static void rtc_init_datetime(pmb887x_rtc_t *p) {
 		bool leap = !(year % 4) && ((year % 100) || !(year % 400));
 		uint32_t day_rel = 0x400 - (leap ? 366 : 365);
 
-		p->rel = rtc_pack_cnt(day_rel, 0, 0, 0, 0);
+		p->rel = rtc_pack_cnt(year >= 2000 ? year - 2000 : 0, 0, 0, 0, 0);
 		p->cnt = rtc_pack_cnt(day_rel, tm.tm_yday, tm.tm_hour, tm.tm_min, tm.tm_sec);
 	} else {
 		p->rel = 0;

@@ -460,6 +460,28 @@ size_t dsp_i2s_get_cycles_until_receive_interrupt(const dsp_device_t *device) {
 	return DIV_ROUND_UP(remaining_phase, timing->cycle_phase);
 }
 
+/* WASM PORT FAST PATH (removable): for dsp_bus_get_horizon() */
+static size_t i2s_cycles_until_frame(const i2s_timing_t *timing, uint64_t phase) {
+	if (!timing->frame_phase)
+		return SIZE_MAX;
+	if (phase >= timing->frame_phase)
+		return 0;
+	return DIV_ROUND_UP(timing->frame_phase - phase, timing->cycle_phase);
+}
+
+size_t dsp_i2s_get_cycles_until_frame(const dsp_device_t *device) {
+	const i2s_state_t *state = device->state;
+	size_t cycles = SIZE_MAX;
+
+	if (i2s_transmit_active(state)) {
+		cycles = i2s_cycles_until_frame(&state->transmit_timing, state->transmit_phase);
+	}
+	if (i2s_receive_active(state)) {
+		cycles = MIN(cycles, i2s_cycles_until_frame(&state->receive_timing, state->receive_phase));
+	}
+	return cycles;
+}
+
 bool dsp_i2s_is_active(const dsp_device_t *device) {
 	const i2s_state_t *state = device->state;
 	return i2s_transmit_active(state) || i2s_receive_active(state);

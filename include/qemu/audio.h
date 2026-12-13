@@ -185,6 +185,7 @@ bool audio_be_set_dbus_server(AudioBackend *be,
 
 const char *audio_application_name(void);
 
+/* PMB887X-WEB FEATURE (page display) */
 /*
  * Play silence in place of the mixed output, which keeps its rate
  * (audio/audio-mixeng-be.c)

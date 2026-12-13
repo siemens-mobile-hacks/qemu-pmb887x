@@ -45,11 +45,13 @@ int64_t cpu_peek_clock(void);
  * period (cpu_clock_set_cpu_hz()) per CF_COUNT_CYCLES cycle; other threads
  * read real time bounded by the owner's position, so a slow host slows the
  * clock, which catches up while the guest waits. The owner waits while its
- * position leads real time by CPU_CLOCK_OWNER_LEAD_NS. The owner reads real
- * time only once its position reaches the previous reading, and each reading
- * limits the lag behind real time to CPU_CLOCK_OWNER_LAG_MAX_NS: after a longer
- * host stall the guest catches up at most twice that at full speed, then the
- * clock pauses.
+ * position leads real time by CPU_CLOCK_OWNER_LEAD_NS. Real time never leads
+ * the position by more than CPU_CLOCK_OWNER_LAG_MAX_NS: a longer host stall
+ * pauses the clock instead of making the guest catch it up at full speed -
+ * except before the guest time given to cpu_clock_set_bank() (the boot):
+ * there the guest catches up on all of it, which it does whenever it idles.
+ * A waiting guest's clock follows real time, except that with
+ * cpu_clock_set_idle_lead() its timers run in batches up to that far ahead.
  */
 #define CPU_CLOCK_OWNER_LEAD_NS (200 * SCALE_US)
 #define CPU_CLOCK_OWNER_LAG_MAX_NS (100 * SCALE_MS)
@@ -59,9 +61,22 @@ int64_t cpu_clock_owner_position(void);
 void cpu_clock_owner_progress(bool idle);
 void cpu_clock_owner_wake(void);
 int64_t cpu_clock_owner_sync(int64_t *real);
+void cpu_clock_set_bank(int64_t ns);
+bool cpu_clock_banked(void);
+void cpu_clock_set_idle_lead(int64_t ns);
+int64_t cpu_clock_owner_idle(int64_t deadline);
 int64_t cpu_get_real_clock(void);
 void cpu_clock_owner_start_budget(int64_t position, int64_t real);
 void cpu_clock_owner_shorten_budget(void);
+
+/*
+ * PMB887X-WEB FEATURE (deterministic clock): real time leaves the clock.
+ * The owner's position stands in for the host clock, a waiting guest's
+ * clock jumps to its next timer and budgets end on the exact cycle a timer
+ * is due, so a run depends only on its guest cycles - and on the I/O
+ * threads' input.
+ */
+void cpu_clock_set_deterministic(void);
 
 void qemu_timer_notify_cb(void *opaque, QEMUClockType type);
 
@@ -70,5 +85,18 @@ int64_t cpus_get_virtual_clock(void);
 int64_t cpus_peek_virtual_clock(void);
 void cpus_set_virtual_clock(int64_t new_time);
 int64_t cpus_get_elapsed_ticks(void);
+
+#ifdef __EMSCRIPTEN__
+/* guest instructions run, counted by wasm64's TB prologue (ui/page-wasm.c) */
+#ifdef CONFIG_TCG_WASM64
+/* WASM PORT FAST PATH (removable): where every TB's prologue reaches it for nothing */
+#include "qemu/w64-low.h"
+#define wasm_guest_insns (*(uint64_t *)(uintptr_t)W64_LOW_INSNS)
+#else
+extern uint64_t wasm_guest_insns;
+#endif
+/* times the vCPU went to sleep idle (ui/page-wasm.c) */
+extern uint64_t wasm_vcpu_idle_count;
+#endif
 
 #endif /* SYSTEM_CPU_TIMERS_H */

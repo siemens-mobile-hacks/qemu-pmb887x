@@ -20,11 +20,10 @@ if get_option('tcg_interpreter')
                       method: 'pkg-config')
   tcg_ss.add(libffi)
   tcg_ss.add(files('tci.c'))
-elif host_os == 'emscripten'
-  libffi = dependency('libffi', version: '>=3.0', required: true,
-                      method: 'pkg-config')
-  specific_ss.add(libffi)
-  specific_ss.add(files('wasm64.c'))
+endif
+
+if host_arch == 'wasm64'
+  tcg_ss.add(files('wasm64/wasm64.c', 'wasm64/w64-interp.c'))
 endif
 
 tcg_ss.add(when: libdw, if_true: files('debuginfo.c'))

@@ -70,6 +70,8 @@ void tcg_cpu_init_cflags(CPUState *cpu, bool parallel)
     cflags |= parallel ? CF_PARALLEL : 0;
     cflags |= icount_enabled() ? CF_USE_ICOUNT : 0;
     tcg_cflags_set(cpu, cflags);
+    /* Generation zero denotes an empty Wasm inline cache. */
+    cpu_tb_key_gen_bump(cpu);
 }
 
 void tcg_cpu_destroy(CPUState *cpu)
@@ -95,26 +97,32 @@ void tcg_vcpu_timers_start(CPUState *cpu)
     qemu_clock_set_virtual_timers_thread();
 }
 
-static int64_t tcg_vcpu_timers_next_ns(void)
-{
-    int64_t expire = qemu_clock_expire_time_ns(QEMU_CLOCK_VIRTUAL);
-
-    if (expire < 0) {
-        return -1;
-    }
-    return MAX(expire - qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), 0);
-}
-
 static int64_t tcg_vcpu_timers_run_idle(CPUState *cpu)
 {
+    /*
+     * PMB887X-WEB: stopped (vm_stop, a reset), not waiting for an
+     * interrupt: the clock stays where the vCPU stopped until it runs
+     * again.  Released as for a guest in WFI, it would read the frozen host
+     * clock (up to the next timer), which is ahead of a guest behind real
+     * time: the vCPU would go on from there, and the DSP and the TPU would
+     * see time the ARM never ran.
+     */
+    if (cpu_is_stopped(cpu)) {
+        return -1;
+    }
     cpu_clock_owner_progress(false);
     qemu_clock_run_timers(QEMU_CLOCK_VIRTUAL);
     if (!cpu_thread_is_idle(cpu)) {
         return 0;
     }
-    /* Interrupts are raised under the BQL, held until the thread sleeps. */
-    cpu_clock_owner_progress(true);
-    return tcg_vcpu_timers_next_ns();
+    /*
+     * Interrupts are raised under the BQL, held until the thread sleeps.
+     * The CPU cannot observe an intermediate DMA burst while asleep.
+     * Use the same horizon as a running vCPU so the device can drain
+     * the deferred bursts together, stopping at the first visible event.
+     */
+    int64_t deadline = qatomic_read(&qemu_virtual_clock_cap);
+    return cpu_clock_owner_idle(deadline == INT64_MAX ? -1 : deadline);
 }
 
 void tcg_vcpu_timers_wait_io_event(CPUState *cpu)
