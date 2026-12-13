@@ -285,9 +285,13 @@ static const DebugRegField d1094xx_switch_mux_3_fields[] = {
     { "VALUE",  D1094XX_SWITCH_MUX_3_VALUE, D1094XX_SWITCH_MUX_3_VALUE_SHIFT,   NULL,   0 },
 };
 
+static const DebugRegValue d1094xx_outport_control_fields_mode_values[] = {
+    { "OUTPUT", D1094XX_OUTPORT_CONTROL_MODE_OUTPUT },
+};
+
 static const DebugRegField d1094xx_outport_control_fields[] = {
-    { "MODE",   D1094XX_OUTPORT_CONTROL_MODE,   D1094XX_OUTPORT_CONTROL_MODE_SHIFT,     NULL,   0 },
-    { "LEVEL",  D1094XX_OUTPORT_CONTROL_LEVEL,  D1094XX_OUTPORT_CONTROL_LEVEL_SHIFT,    NULL,   0 },
+    { "MODE",   D1094XX_OUTPORT_CONTROL_MODE,   D1094XX_OUTPORT_CONTROL_MODE_SHIFT,     d1094xx_outport_control_fields_mode_values, ARRAY_SIZE(d1094xx_outport_control_fields_mode_values) },
+    { "LEVEL",  D1094XX_OUTPORT_CONTROL_LEVEL,  D1094XX_OUTPORT_CONTROL_LEVEL_SHIFT,    NULL,                                       0 },
 };
 
 static const DebugRegField d1094xx_sample_rate_fields[] = {

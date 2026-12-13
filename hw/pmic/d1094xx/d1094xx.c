@@ -200,6 +200,7 @@ struct D1094XXState {
     bool on_pressed;
     qemu_irq on_off_out;
     qemu_irq vregusb;
+    qemu_irq outport;
     qemu_irq pm_int;
     bool vbus;
 };
@@ -379,6 +380,12 @@ static uint8_t d1094xx_recv(I2CTarget *target) {
     return data;
 }
 
+static void d1094xx_update_outport(D1094XXState *s) {
+    uint8_t control = s->regs[D1094XX_OUTPORT_CONTROL];
+    bool output = (control & D1094XX_OUTPORT_CONTROL_MODE) == D1094XX_OUTPORT_CONTROL_MODE_OUTPUT;
+    qemu_set_irq(s->outport, output && (control & D1094XX_OUTPORT_CONTROL_LEVEL));
+}
+
 static int d1094xx_send(I2CTarget *target, uint8_t data) {
     D1094XXState *s = D1094XX(OBJECT(target));
 
@@ -389,6 +396,8 @@ static int d1094xx_send(I2CTarget *target, uint8_t data) {
         s->regs[s->reg] = data;
         if (s->reg == D1094XX_SUPPLY_ENABLE_2)
             qemu_set_irq(s->vregusb, (data & D1094XX_SUPPLY_ENABLE_2_VREGUSB_EN) != 0);
+        if (s->reg == D1094XX_OUTPORT_CONTROL)
+            d1094xx_update_outport(s);
         d1094xx_audio_register_write(s, s->reg, data);
         s->reg++;
     }
@@ -408,6 +417,7 @@ static void d1094xx_reset(DeviceState *dev) {
     audio_router_reset(&s->router);
 
     memcpy(s->regs, d1094xx_get_reset_regs(s->revision), sizeof(s->regs));
+    d1094xx_update_outport(s);
     qemu_set_irq(s->vregusb, (s->regs[D1094XX_SUPPLY_ENABLE_2] & D1094XX_SUPPLY_ENABLE_2_VREGUSB_EN) != 0);
     s->output_gains[D1094XX_OUTPUT_MONO] = D1094XX_GAIN_MUTE;
     s->output_gains[D1094XX_OUTPUT_STEREO] = D1094XX_GAIN_MUTE;
@@ -443,6 +453,7 @@ static void d1094xx_init(Object *obj) {
     qdev_init_gpio_in_named(dev, d1094xx_on_off_handler, "ON_OFF", 1);
     qdev_init_gpio_in_named(dev, d1094xx_set_vbus, "VBUS", 1);
     qdev_init_gpio_out_named(dev, &s->pm_int, "PM_INT", 1);
+    qdev_init_gpio_out_named(dev, &s->outport, "OUTPORT", 1);
     qdev_init_gpio_out_named(dev, &s->vregusb, "VREGUSB", 1);
     qdev_init_gpio_out_named(dev, &s->on_off_out, "ON_OFF_OUT", 1);
     i2c_target_port_init(&s->i2c_port, dev, "I2C", I2C_TARGET(obj), &s->i2c_address);
