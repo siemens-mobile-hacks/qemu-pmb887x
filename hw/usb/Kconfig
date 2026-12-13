@@ -1,3 +1,8 @@
+config USB_SLAVE_BLUETOOTH
+    bool
+    select USB_SLAVE
+    select HCI_TRANSPORT
+
 config USB_SLAVE_CDC_ACM
     bool
     select USB_SLAVE_SERIAL
