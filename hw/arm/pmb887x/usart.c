@@ -1,38 +1,28 @@
-/*
- * USART
- * */
 #include "qemu/osdep.h"
 #include "qapi/error.h"
 #include "hw/core/sysbus.h"
 #include "system/memory.h"
-#include "cpu.h"
-#include "qemu/main-loop.h"
 #include "hw/core/qdev-properties.h"
-#include "hw/core/qdev-properties-system.h"
-#include "chardev/char-fe.h"
-#include "chardev/char-serial.h"
+#include "hw/char/uart-bus.h"
+#include "qemu/timer.h"
 
 #include "hw/arm/pmb887x/gen/cpu_regs.h"
 #include "hw/arm/pmb887x/gen/cpu_meta.h"
 #include "hw/arm/pmb887x/mod.h"
-#include "qemu/fifo8.h"
 #include "qemu/fifo32.h"
 
 #define TYPE_PMB887X_USART	"pmb887x-usart"
 #define PMB887X_USART(obj)	OBJECT_CHECK(pmb887x_usart_t, (obj), TYPE_PMB887X_USART)
 
-#define USART_SEND_FULL_FIFO	1
 #define USART_FIFO_SIZE			8
 #define USART_AUTOBAUD_RATE	115200
 #define USART_AUTOBAUD_FRAME_BITS	10
-#define USART_RX_LINE_SIZE		4096
-#define USART_RX_LINE_REFILL_SIZE	(USART_RX_LINE_SIZE / 2)
 #define USART_FDV_SCALE			512
 #define USART_ABSTAT_MASK		(USART_ABSTAT_FCSDET | USART_ABSTAT_FCCDET | USART_ABSTAT_SCSDET | \
 	USART_ABSTAT_SCCDET | USART_ABSTAT_DETWAIT)
 #define USART_CON_HARDWARE_MODIFIED_MASK	(USART_CON_REN | USART_CON_PE | USART_CON_FE | USART_CON_OE)
 
-enum {
+enum usart_irq {
 	USART_IRQ_TX,
 	USART_IRQ_TBUF,
 	USART_IRQ_RX,
@@ -51,38 +41,32 @@ struct pmb887x_usart_t {
 	MemoryRegion mmio;
 	DebugChannel dbg;
 	uint32_t revision;
-	
+
 	pmb887x_clc_reg_t clc;
 	pmb887x_srb_reg_t srb;
 	qemu_irq irq[USART_IRQ_NR];
 
-	QEMUTimer *timer;
+	QEMUTimer *tx_timer;
 	QEMUTimer *tmo_timer;
-	QEMUTimer *rx_timer;
 	QEMUTimer *break_timer;
-	bool transfer_pending;
+	int64_t tx_frame_end_ns;
+	uint64_t tx_remaining_ns;
+	uint32_t tx_baud;
+	bool is_tx_busy;
 	bool autobaud_pending;
 	bool cts_input_active;
 	bool rxd_level;
 
-	CharFrontend chr;
-	guint watch_tag;
+	UARTBus uart;
 
-	Fifo8 rx_line;
-	int64_t rx_frame_end_ns;
-
-	// FIFO enabled
 	Fifo32 tx_fifo_buffered;
 	Fifo32 rx_fifo_buffered;
 
-	// FIFO disabled
 	Fifo32 tx_fifo_single;
 	Fifo32 rx_fifo_single;
 
-	// Pending frame to transmit
-	Fifo32 tx_buffer;
+	uint16_t tx_frame;
 
-	// Pointer to current FIFO
 	Fifo32 *rx_fifo;
 	Fifo32 *tx_fifo;
 
@@ -96,9 +80,7 @@ struct pmb887x_usart_t {
 	uint32_t abstat;
 	uint32_t rxfcon;
 	uint32_t txfcon;
-	uint32_t fstat;
 	uint32_t whbcon;
-	uint32_t whbabcon;
 	uint32_t fccon;
 	uint32_t fcstat;
 	uint32_t tmo;
@@ -115,9 +97,7 @@ struct pmb887x_usart_t {
 };
 
 static void usart_update_state(pmb887x_usart_t *p);
-static void usart_transmit_fifo(pmb887x_usart_t *p);
-static void usart_schedule_transmit(pmb887x_usart_t *p);
-static void usart_rx_line_start(pmb887x_usart_t *p);
+static void usart_tx_start(pmb887x_usart_t *p);
 
 static uint32_t usart_get_baud_rate(pmb887x_usart_t *p) {
 	uint64_t frequency = pmb887x_clc_get_hz(&p->clc);
@@ -244,14 +224,9 @@ static void usart_handle_dma(pmb887x_usart_t *p) {
 	qemu_set_irq(p->dmac_rx_breq, rx_request);
 }
 
-static void usart_tmo_timer_reset(void *opaque) {
+static void usart_tmo_timer_expire(void *opaque) {
 	pmb887x_usart_t *p = opaque;
 	pmb887x_srb_set_isr(&p->srb, USART_ISR_TMO);
-}
-
-static void usart_timer_reset(void *opaque) {
-	pmb887x_usart_t *p = opaque;
-	usart_transmit_fifo(p);
 }
 
 static bool usart_rts_is_active(pmb887x_usart_t *p) {
@@ -292,9 +267,8 @@ static void usart_flow_control_update(pmb887x_usart_t *p) {
 	if (pmb887x_clc_is_enabled(&p->clc) && cts_active != old_cts_active)
 		pmb887x_srb_set_isr(&p->srb, USART_ISR_CTS);
 
-	bool can_start = pmb887x_clc_is_enabled(&p->clc) && usart_cts_allows_transmit(p);
-	if (can_start && !p->transfer_pending && !fifo32_is_empty(p->tx_fifo))
-		usart_schedule_transmit(p);
+	if (!p->is_tx_busy && !fifo32_is_empty(p->tx_fifo))
+		usart_tx_start(p);
 }
 
 static void usart_update_state(pmb887x_usart_t *p) {
@@ -314,20 +288,13 @@ static void usart_update_state(pmb887x_usart_t *p) {
 	}
 
 	if (!pmb887x_clc_is_enabled(&p->clc)) {
-		fifo32_reset(&p->tx_buffer);
 		fifo32_reset(p->tx_fifo);
 		fifo32_reset(p->rx_fifo);
 		timer_del(p->tmo_timer);
-		timer_del(p->rx_timer);
 
-		if (p->transfer_pending) {
-			timer_del(p->timer);
-			p->transfer_pending = false;
-		}
-
-		if (p->watch_tag) {
-			g_source_remove(p->watch_tag);
-			p->watch_tag = 0;
+		if (p->is_tx_busy) {
+			timer_del(p->tx_timer);
+			p->is_tx_busy = false;
 		}
 	}
 
@@ -360,7 +327,7 @@ static void usart_update_state(pmb887x_usart_t *p) {
 	}
 
 	usart_flow_control_update(p);
-	usart_rx_line_start(p);
+	uart_bus_accept_input(&p->uart);
 }
 
 static bool usart_autobaud_receive(pmb887x_usart_t *p, uint8_t value) {
@@ -440,84 +407,76 @@ static bool usart_receive_frame(pmb887x_usart_t *p, uint8_t value) {
 	return true;
 }
 
-static int64_t usart_rx_frame_ns(pmb887x_usart_t *p) {
+static void usart_uart_receive(DeviceState *dev, uint8_t byte, uint32_t baud, int64_t frame_end_ns) {
+	pmb887x_usart_t *p = PMB887X_USART(dev);
+	if ((p->con & USART_CON_LB) || !(p->con & USART_CON_CON_R))
+		return;
+	if (baud != UART_BAUD_AUTO) {
+		uint32_t rate = usart_get_baud_rate(p);
+		if (!rate)
+			return;
+		if (rate < baud - baud / 20 || rate > baud + baud / 20) {
+			p->con |= USART_CON_FE;
+			return;
+		}
+	}
+	if (usart_receive_frame(p, byte))
+		usart_receive_complete(p, frame_end_ns);
+}
+
+static int64_t usart_rx_frame_ns(DeviceState *dev) {
+	pmb887x_usart_t *p = PMB887X_USART(dev);
+	if (!pmb887x_clc_get_hz(&p->clc) || p->autobaud_pending)
+		return 0;
 	if (p->abcon & USART_ABCON_ABEN)
 		return muldiv64(USART_AUTOBAUD_FRAME_BITS, NANOSECONDS_PER_SECOND, USART_AUTOBAUD_RATE);
-	return MAX(1, usart_baud_ticks_to_ns(p, usart_frame_bits(p)));
+	if (!(p->con & USART_CON_LB) && (p->con & USART_CON_REN) && fifo32_is_full(p->rx_fifo))
+		return 0;
+	return usart_baud_ticks_to_ns(p, usart_frame_bits(p));
 }
 
-static bool usart_rx_line_is_paused(pmb887x_usart_t *p) {
-	if (!pmb887x_clc_is_enabled(&p->clc) || p->autobaud_pending)
-		return true;
-	if (p->abcon & USART_ABCON_ABEN)
-		return false;
-	return (p->con & USART_CON_REN) != 0 && fifo32_is_full(p->rx_fifo);
-}
-
-static void usart_rx_line_start(pmb887x_usart_t *p) {
-	if (timer_pending(p->rx_timer) || fifo8_is_empty(&p->rx_line) || usart_rx_line_is_paused(p))
-		return;
-
-	int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-	p->rx_frame_end_ns = MAX(now, p->rx_frame_end_ns) + usart_rx_frame_ns(p);
-	timer_mod_ns(p->rx_timer, p->rx_frame_end_ns);
-}
-
-static void usart_rx_line_expire(void *opaque) {
-	pmb887x_usart_t *p = opaque;
-	int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-	bool host_blocked = fifo8_num_free(&p->rx_line) < USART_RX_LINE_REFILL_SIZE;
-	bool input_handled = false;
-	int64_t last_frame_end_ns;
-
-	do {
-		last_frame_end_ns = p->rx_frame_end_ns;
-		input_handled |= usart_receive_frame(p, fifo8_pop(&p->rx_line));
-		if (fifo8_is_empty(&p->rx_line) || usart_rx_line_is_paused(p))
-			break;
-		p->rx_frame_end_ns += usart_rx_frame_ns(p);
-	} while (p->rx_frame_end_ns <= now);
-
-	if (p->rx_frame_end_ns > now)
-		timer_mod_ns(p->rx_timer, p->rx_frame_end_ns);
-	if (input_handled)
-		usart_receive_complete(p, last_frame_end_ns);
-	if (host_blocked && fifo8_num_free(&p->rx_line) >= USART_RX_LINE_REFILL_SIZE)
-		qemu_chr_fe_accept_input(&p->chr);
-}
-
-static int usart_can_receive(void *opaque) {
-	pmb887x_usart_t *p = opaque;
-	uint32_t free_size = fifo8_num_free(&p->rx_line);
-	return free_size >= USART_RX_LINE_REFILL_SIZE ? free_size : 0;
-}
-
-static void usart_receive(void *opaque, const uint8_t *buf, int size) {
-	pmb887x_usart_t *p = opaque;
-	fifo8_push_all(&p->rx_line, buf, size);
-	usart_rx_line_start(p);
-}
-
-static void usart_schedule_transmit(pmb887x_usart_t *p) {
+static void usart_tx_load_frame(pmb887x_usart_t *p, int64_t start_ns) {
 	if (!usart_cts_allows_transmit(p))
 		return;
 
-	uint16_t word = fifo32_pop(p->tx_fifo);
-	fifo32_push(&p->tx_buffer, word);
-	p->transfer_pending = true;
-	int64_t frame_time_ns = usart_baud_ticks_to_ns(p, usart_frame_bits(p));
-	int64_t virtual = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-	timer_mod(p->timer, virtual + frame_time_ns);
+	uint32_t baud = usart_get_baud_rate(p);
+	if (!baud)
+		return;
+
+	int64_t frame_ns = muldiv64(usart_frame_bits(p), NANOSECONDS_PER_SECOND, baud);
+	p->tx_baud = baud;
+	p->tx_frame = fifo32_pop(p->tx_fifo);
+	p->tx_frame_end_ns = start_ns + frame_ns;
+	p->is_tx_busy = true;
 	if (usart_tb_irq(p))
 		pmb887x_srb_set_isr(&p->srb, USART_ISR_TB);
 	usart_handle_dma(p);
 }
 
-static gboolean usart_transmit_fifo_delayed(void *do_not_use, GIOCondition cond, void *opaque) {
+static void usart_tx_start(pmb887x_usart_t *p) {
+	usart_tx_load_frame(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+	if (p->is_tx_busy)
+		timer_mod_ns(p->tx_timer, p->tx_frame_end_ns);
+}
+
+static void usart_clock_changed(void *opaque) {
 	pmb887x_usart_t *p = opaque;
-	p->watch_tag = 0;
-	usart_transmit_fifo(p);
-	return false;
+	if (p->is_tx_busy) {
+		int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+		uint32_t baud = usart_get_baud_rate(p);
+		if (timer_pending(p->tx_timer) && p->tx_frame_end_ns > now) {
+			p->tx_remaining_ns = p->tx_frame_end_ns - now;
+			timer_del(p->tx_timer);
+		}
+		if (baud && !timer_pending(p->tx_timer)) {
+			p->tx_frame_end_ns = now + muldiv64(p->tx_remaining_ns, p->tx_baud, baud);
+			p->tx_baud = baud;
+			timer_mod_ns(p->tx_timer, p->tx_frame_end_ns);
+		}
+	} else if (!fifo32_is_empty(p->tx_fifo)) {
+		usart_tx_start(p);
+	}
+	uart_bus_accept_input(&p->uart);
 }
 
 static uint8_t usart_get_parity_bit(pmb887x_usart_t *p, uint8_t value) {
@@ -543,78 +502,34 @@ static uint16_t usart_loopback_frame(pmb887x_usart_t *p, uint16_t value) {
 	return value;
 }
 
-static void usart_transmit_fifo(pmb887x_usart_t *p) {
-	if (!p->transfer_pending)
-		return;
+static void usart_tx_timer(void *opaque) {
+	pmb887x_usart_t *p = opaque;
+	int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
-	p->transfer_pending = false;
-
-	uint32_t buffer[USART_FIFO_SIZE * 2] = { };
-	int buffer_size = 0;
-
-	// Next frame to transmit
-	if (!fifo32_is_empty(&p->tx_buffer)) {
-		buffer[0] = fifo32_pop(&p->tx_buffer);
-		buffer_size++;
-	}
-
-#ifdef USART_SEND_FULL_FIFO
-	// Also, we can send more data from FIFO
-	if ((p->con & USART_CON_LB) == 0) {
-		while (!fifo32_is_empty(p->tx_fifo))
-			buffer[buffer_size++] = fifo32_pop(p->tx_fifo);
-	}
-#endif
-
-	uint8_t bytes[ARRAY_SIZE(buffer)] = { };
-	for (int i = 0; i < buffer_size; i++)
-		bytes[i] = buffer[i];
-	int ret = qemu_chr_fe_write(&p->chr, bytes, buffer_size);
-
-	if ((p->con & USART_CON_LB) != 0) {
-		bool is_received = false;
-		if ((p->con & USART_CON_REN) != 0) {
-			for (int i = 0; i < buffer_size; i++) {
-				uint16_t frame = usart_loopback_frame(p, buffer[i]);
-				if ((p->con & USART_CON_M) == USART_CON_M_ASYNC_WAKE_UP_8BIT && (frame & BIT(8)) == 0)
-					continue;
+	while (p->is_tx_busy && p->tx_frame_end_ns <= now) {
+		if (!(p->con & USART_CON_LB)) {
+			uart_bus_send(&p->uart, p->tx_frame, p->tx_baud, p->tx_frame_end_ns);
+		} else if (p->con & USART_CON_REN) {
+			uint16_t frame = usart_loopback_frame(p, p->tx_frame);
+			if ((p->con & USART_CON_M) != USART_CON_M_ASYNC_WAKE_UP_8BIT || (frame & BIT(8))) {
 				usart_receive_word(p, frame);
-				is_received = true;
+				usart_receive_complete(p, p->tx_frame_end_ns);
 			}
 		}
-		if (is_received)
-			usart_receive_complete(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
-		ret = buffer_size;
-	}
 
-	// Transmission incomplete, schedule next transmission when char backend available again
-	int transmitted = MAX(0, ret);
-	if (transmitted < buffer_size) {
-		p->watch_tag = qemu_chr_fe_add_watch(&p->chr, G_IO_OUT | G_IO_HUP, usart_transmit_fifo_delayed, p);
-		if (p->watch_tag) {
-			fifo32_push(&p->tx_buffer, buffer[transmitted]);
-			if (transmitted + 1 < buffer_size)
-				fifo32_push_all(p->tx_fifo, buffer + transmitted + 1, buffer_size - transmitted - 1);
-			p->transfer_pending = true;
-		} else {
-			// QEMU char backend is not connected, data is lost
-			fifo32_reset(p->tx_fifo);
-			transmitted = buffer_size;
-		}
-	}
-
-	// Trigger IRQ/DMA if some data is transmitted
-	if (transmitted > 0) {
+		p->is_tx_busy = false;
 		if (usart_tb_irq(p))
 			pmb887x_srb_set_isr(&p->srb, USART_ISR_TB);
 		if (usart_tx_irq(p))
 			pmb887x_srb_set_isr(&p->srb, USART_ISR_TX);
 		usart_handle_dma(p);
+
+		if (!p->is_tx_busy && !fifo32_is_empty(p->tx_fifo))
+			usart_tx_load_frame(p, p->tx_frame_end_ns);
 	}
 
-	// If some data is still in the buffer, schedule transmission
-	if (!p->transfer_pending && !fifo32_is_empty(p->tx_fifo))
-		usart_schedule_transmit(p);
+	if (p->is_tx_busy)
+		timer_mod_ns(p->tx_timer, p->tx_frame_end_ns);
 }
 
 static void usart_write_txb(pmb887x_usart_t *p, uint16_t value) {
@@ -631,16 +546,16 @@ static void usart_write_txb(pmb887x_usart_t *p, uint16_t value) {
 
 	fifo32_push(p->tx_fifo, p->txb);
 
-	if (p->transfer_pending) {
+	if (p->is_tx_busy) {
 		if (usart_tb_irq(p))
 			pmb887x_srb_set_isr(&p->srb, USART_ISR_TB);
 		usart_handle_dma(p);
 	} else {
-		usart_schedule_transmit(p);
+		usart_tx_start(p);
 	}
 }
 
-static uint64_t usart_io_read(void *opaque, hwaddr haddr, unsigned size) {
+static uint64_t usart_io_read(void *opaque, hwaddr haddr, unsigned _size) {
 	pmb887x_usart_t *p = opaque;
 	uint64_t value = 0;
 
@@ -688,7 +603,7 @@ static uint64_t usart_io_read(void *opaque, hwaddr haddr, unsigned size) {
 				value = fifo32_pop(p->rx_fifo);
 				usart_flow_control_update(p);
 				if (is_full)
-					usart_rx_line_start(p);
+					uart_bus_accept_input(&p->uart);
 				if ((p->rxfcon & USART_RXFCON_RXTMEN) && !fifo32_is_empty(p->rx_fifo))
 					pmb887x_srb_set_isr(&p->srb, USART_ISR_RX);
 			} else {
@@ -725,9 +640,6 @@ static uint64_t usart_io_read(void *opaque, hwaddr haddr, unsigned size) {
 			break;
 
 		case USART_WHBABCON:
-			value = p->whbabcon;
-			break;
-
 		case USART_WHBABSTAT:
 			value = 0;
 			break;
@@ -776,7 +688,7 @@ static uint64_t usart_io_read(void *opaque, hwaddr haddr, unsigned size) {
 	return value;
 }
 
-static void usart_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
+static void usart_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned _size) {
 	pmb887x_usart_t *p = opaque;
 
 	if (haddr != USART_ID && haddr != USART_CLC) {
@@ -801,6 +713,7 @@ static void usart_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned 
 			bool baudrate_generator_start = (p->con & USART_CON_CON_R) == 0 && (value & USART_CON_CON_R) != 0;
 			p->con = (value & ~USART_CON_HARDWARE_MODIFIED_MASK) | (p->con & USART_CON_HARDWARE_MODIFIED_MASK);
 			usart_flow_control_update(p);
+			uart_bus_accept_input(&p->uart);
 			if (baudrate_generator_start)
 				DEBUG_LOG(&p->dbg, "baudrate=%u\n", usart_get_baud_rate(p));
 			break;
@@ -846,7 +759,7 @@ static void usart_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned 
 				p->autobaud_pending = false;
 				if (p->abcon & USART_ABCON_AUREN)
 					p->con &= ~USART_CON_REN;
-				usart_rx_line_start(p);
+				uart_bus_accept_input(&p->uart);
 			}
 			if (value & USART_WHBABCON_CLRABEN)
 				p->abcon &= ~USART_ABCON_ABEN;
@@ -870,7 +783,7 @@ static void usart_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned 
 			pmb887x_srb_set_icr(&p->srb, value);
 			if (value & USART_ICR_ABDET) {
 				p->autobaud_pending = false;
-				usart_rx_line_start(p);
+				uart_bus_accept_input(&p->uart);
 			}
 			break;
 
@@ -942,13 +855,13 @@ static void usart_handle_cts_input(void *opaque, int _id, int level) {
 	usart_flow_control_update(p);
 }
 
-static void usart_handle_dmac_tx_clr(void *opaque, int id, int level) {
+static void usart_handle_dmac_tx_clr(void *opaque, int _id, int level) {
 	pmb887x_usart_t *p = opaque;
 	p->dmac_tx_clr = level;
 	usart_handle_dma(p);
 }
 
-static void usart_handle_dmac_rx_clr(void *opaque, int id, int level) {
+static void usart_handle_dmac_rx_clr(void *opaque, int _id, int level) {
 	pmb887x_usart_t *p = opaque;
 	p->dmac_rx_clr = level;
 	usart_handle_dma(p);
@@ -957,14 +870,16 @@ static void usart_handle_dmac_rx_clr(void *opaque, int id, int level) {
 static void usart_init(Object *obj) {
 	DeviceState *dev = DEVICE(obj);
 	pmb887x_usart_t *p = PMB887X_USART(obj);
+	qbus_init(&p->uart, sizeof(p->uart), TYPE_UART_BUS, dev, "UART");
+	p->uart.receive = usart_uart_receive;
+	p->uart.rx_frame_ns = usart_rx_frame_ns;
 	pmb887x_clc_init(&p->clc, dev);
 	memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-usart", USART_IO_SIZE);
 	sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
-	
+
 	for (int i = 0; i < ARRAY_SIZE(p->irq); i++)
 		sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq[i]);
 
-	// DMAC
 	qdev_init_gpio_in_named(dev, usart_handle_dmac_tx_clr, "DMAC_TX_CLR", 1);
 	qdev_init_gpio_out_named(dev, &p->dmac_tx_breq, "DMAC_TX_BREQ", 1);
 
@@ -980,54 +895,41 @@ static void usart_init(Object *obj) {
 static void usart_realize(DeviceState *dev, Error **errp) {
 	pmb887x_usart_t *p = PMB887X_USART(dev);
 	pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_usart_regs);
-	
+
 	pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
-	
+
 	for (int i = 0; i < ARRAY_SIZE(p->irq); i++) {
 		if (!p->irq[i]) {
 			error_setg(errp, "%s: IRQ %d is not connected", object_get_typename(OBJECT(dev)), i);
 			return;
 		}
 	}
-	
+
 	fifo32_create(&p->tx_fifo_buffered, USART_FIFO_SIZE);
 	fifo32_create(&p->rx_fifo_buffered, USART_FIFO_SIZE);
-	
+
 	fifo32_create(&p->tx_fifo_single, 1);
 	fifo32_create(&p->rx_fifo_single, 1);
 
-	fifo32_create(&p->tx_buffer, 1);
-	fifo8_create(&p->rx_line, USART_RX_LINE_SIZE);
-
 	pmb887x_srb_init(&p->srb, p->irq, ARRAY_SIZE(p->irq));
 
-	p->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usart_timer_reset, p);
-	p->tmo_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usart_tmo_timer_reset, p);
-	p->rx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usart_rx_line_expire, p);
+	pmb887x_clc_set_callback(&p->clc, usart_clock_changed, p);
+	p->tx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usart_tx_timer, p);
+	p->tmo_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usart_tmo_timer_expire, p);
 	p->break_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usart_break_timer_expire, p);
 	p->tx_fifo = &p->tx_fifo_single;
 	p->rx_fifo = &p->rx_fifo_single;
 	usart_tx_fifo_config(p, 0);
 	usart_rx_fifo_config(p, 0);
 	usart_update_state(p);
-
-	qemu_chr_fe_set_handlers(&p->chr, usart_can_receive, usart_receive, NULL, NULL, p, NULL, true);
 }
 
 static void usart_unrealize(DeviceState *dev) {
 	pmb887x_usart_t *p = PMB887X_USART(dev);
 
-	qemu_chr_fe_set_handlers(&p->chr, NULL, NULL, NULL, NULL, NULL, NULL, true);
-	if (p->watch_tag) {
-		g_source_remove(p->watch_tag);
-		p->watch_tag = 0;
-	}
-	timer_free(p->timer);
-	timer_free(p->rx_timer);
+	timer_free(p->tx_timer);
 	timer_free(p->tmo_timer);
 	timer_free(p->break_timer);
-	fifo8_destroy(&p->rx_line);
-	fifo32_destroy(&p->tx_buffer);
 	pmb887x_srb_destroy(&p->srb);
 	fifo32_destroy(&p->tx_fifo_single);
 	fifo32_destroy(&p->rx_fifo_single);
@@ -1038,14 +940,9 @@ static void usart_unrealize(DeviceState *dev) {
 static void usart_reset(DeviceState *dev) {
 	pmb887x_usart_t *p = PMB887X_USART(dev);
 
-	timer_del(p->timer);
+	timer_del(p->tx_timer);
 	timer_del(p->tmo_timer);
-	timer_del(p->rx_timer);
 	timer_del(p->break_timer);
-	if (p->watch_tag) {
-		g_source_remove(p->watch_tag);
-		p->watch_tag = 0;
-	}
 
 	pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
 	pmb887x_srb_reset(&p->srb);
@@ -1054,11 +951,8 @@ static void usart_reset(DeviceState *dev) {
 	fifo32_reset(&p->rx_fifo_buffered);
 	fifo32_reset(&p->tx_fifo_single);
 	fifo32_reset(&p->rx_fifo_single);
-	fifo32_reset(&p->tx_buffer);
-	fifo8_reset(&p->rx_line);
-	p->rx_frame_end_ns = 0;
 
-	p->transfer_pending = false;
+	p->is_tx_busy = false;
 	p->autobaud_pending = false;
 	p->cts_input_active = false;
 
@@ -1072,9 +966,7 @@ static void usart_reset(DeviceState *dev) {
 	p->abstat = 0;
 	p->rxfcon = 1 << USART_RXFCON_RXFITL_SHIFT;
 	p->txfcon = 1 << USART_TXFCON_TXFITL_SHIFT;
-	p->fstat = 0;
 	p->whbcon = 0;
-	p->whbabcon = 0;
 	p->fccon = 0;
 	p->fcstat = 0;
 	p->tmo = 0;
@@ -1091,10 +983,9 @@ static void usart_reset(DeviceState *dev) {
 
 static const Property usart_properties[] = {
 	DEFINE_PROP_UINT32("revision", pmb887x_usart_t, revision, 0),
-    DEFINE_PROP_CHR("chardev", struct pmb887x_usart_t, chr),
 };
 
-static void usart_class_init(ObjectClass *klass, const void *data) {
+static void usart_class_init(ObjectClass *klass, const void *_data) {
 	DeviceClass *dc = DEVICE_CLASS(klass);
 	device_class_set_props(dc, usart_properties);
 	device_class_set_legacy_reset(dc, usart_reset);

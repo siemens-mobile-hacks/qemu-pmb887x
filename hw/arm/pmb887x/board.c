@@ -108,6 +108,20 @@ static void pmb887x_init_irq_names(DeviceState *vic) {
 	qdev_prop_set_array(vic, "irq-names", list);
 }
 
+static void pmb887x_connect_uarts(DeviceState *usart0, DeviceState *usart1, DeviceState *usif) {
+	DeviceState *ports[] = { usart0, usart1, usif };
+	for (size_t i = 0; i < ARRAY_SIZE(ports); i++) {
+		Chardev *chr = serial_hd(i);
+		if (!ports[i] || !chr)
+			continue;
+
+		BusState *bus = qdev_get_child_bus(ports[i], "UART");
+		DeviceState *bridge = qdev_new("uart-chardev");
+		qdev_prop_set_chr(bridge, "chardev", chr);
+		qdev_realize_and_unref(bridge, bus, &error_fatal);
+	}
+}
+
 static void pmb887x_init(MachineState *machine) {
 	const char *board_config_file = getenv("PMB887X_BOARD");
 	if (!board_config_file) {
@@ -269,18 +283,15 @@ static void pmb887x_init(MachineState *machine) {
 
 	// USART0
 	DeviceState *usart0 = pmb887x_new_cpu_module("USART0");
-	qdev_prop_set_chr(DEVICE(usart0), "chardev", serial_hd(0));
 	sysbus_realize_and_unref(SYS_BUS_DEVICE(usart0), &error_fatal);
 
 	// USART1
 	DeviceState *usart1 = pmb887x_new_cpu_module("USART1");
-	qdev_prop_set_chr(DEVICE(usart1), "chardev", serial_hd(1));
 	sysbus_realize_and_unref(SYS_BUS_DEVICE(usart1), &error_fatal);
 
-	// USIF (Bluetooth HCI transport, PMB8876 only)
+	DeviceState *usif = NULL;
 	if (pmb887x_board()->cpu == CPU_PMB8876) {
-		DeviceState *usif = pmb887x_new_cpu_module("USIF");
-		qdev_prop_set_chr(DEVICE(usif), "chardev", serial_hd(2));
+		usif = pmb887x_new_cpu_module("USIF");
 		sysbus_realize_and_unref(SYS_BUS_DEVICE(usif), &error_fatal);
 	}
 
@@ -378,6 +389,9 @@ static void pmb887x_init(MachineState *machine) {
 	pmb887x_board_gpio_init_fixed_inputs();
 	pmb887x_machine_t *pmb887x_machine = OBJECT_CHECK(pmb887x_machine_t, machine, TYPE_PMB887X_MACHINE);
 	pmb887x_board_init_devices(ebuc, pmb887x_machine->gsm_network);
+
+	pmb887x_connect_uarts(usart0, usart1, usif);
+
 	sysbus_realize_and_unref(SYS_BUS_DEVICE(ebuc), &error_fatal);
 	pmb887x_board_startup_init();
 

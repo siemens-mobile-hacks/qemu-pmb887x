@@ -4,8 +4,7 @@
 #include "hw/core/sysbus.h"
 #include "system/memory.h"
 #include "hw/core/qdev-properties.h"
-#include "hw/core/qdev-properties-system.h"
-#include "chardev/char-fe.h"
+#include "hw/char/uart-bus.h"
 #include "qemu/timer.h"
 
 #include "hw/arm/pmb887x/gen/cpu_regs.h"
@@ -55,7 +54,7 @@ struct pmb887x_usif_t {
 	MemoryRegion mmio;
 	DebugChannel dbg;
 	uint32_t revision;
-	CharFrontend chr;
+	UARTBus uart;
 
 	qemu_irq irq[USIF_IRQ_COUNT];
 	qemu_irq dmac_requests[8];
@@ -70,7 +69,6 @@ struct pmb887x_usif_t {
 
 	QEMUTimer *tx_timer;
 	QEMUTimer *rx_timeout_timer;
-	QEMUTimer *host_rx_timer;
 
 	uint32_t runctrl;
 	uint32_t mode_cfg;
@@ -89,6 +87,9 @@ struct pmb887x_usif_t {
 	bool is_tx_busy;
 	bool is_tx_requested;
 	int64_t tx_char_end_ns;
+	uint32_t tx_baud;
+	uint32_t tx_clock_hz;
+	uint64_t tx_remaining_ns;
 	uint32_t tx_word_char;
 	uint32_t tx_packet_chars;
 	uint32_t tx_unwritten_chars;
@@ -100,7 +101,6 @@ struct pmb887x_usif_t {
 	uint32_t rx_packet_chars;
 	uint32_t rx_word;
 	uint32_t rx_word_chars;
-	uint8_t host_rx_char;
 };
 
 static void usif_update_requests(pmb887x_usif_t *p);
@@ -148,7 +148,7 @@ static uint32_t usif_frame_bits(pmb887x_usif_t *p) {
 	return 1 + (data_bits != 0 ? data_bits : 32) + parity_bits + stop_bits;
 }
 
-static int64_t usif_bits_to_ns(pmb887x_usif_t *p, uint64_t bits) {
+static int64_t usif_bits_to_ns(pmb887x_usif_t *p, uint64_t bits, uint32_t *baud) {
 	uint32_t kernel_hz = pmb887x_clc_get_hz(&p->clc);
 	if (kernel_hz == 0 || bits == 0)
 		return 0;
@@ -156,15 +156,20 @@ static int64_t usif_bits_to_ns(pmb887x_usif_t *p, uint64_t bits) {
 	uint64_t bcrv = (p->bc_cfg & USIF_BC_CFG_BCRV) >> USIF_BC_CFG_BCRV_SHIFT;
 	uint64_t inc = (p->fdiv_cfg & USIF_FDIV_CFG_INC) >> USIF_FDIV_CFG_INC_SHIFT;
 	uint64_t dec = (p->fdiv_cfg & USIF_FDIV_CFG_DEC) >> USIF_FDIV_CFG_DEC_SHIFT;
-	uint64_t bit_clocks = bits * USIF_OVERSAMPLING * (bcrv + 1);
+	uint64_t divider = USIF_OVERSAMPLING * (bcrv + 1);
+	if (baud)
+		*baud = inc ? kernel_hz * inc / (divider * (inc + dec)) : kernel_hz / divider;
+
+	uint64_t bit_clocks = bits * divider;
 	int64_t ns = muldiv64(bit_clocks, NANOSECONDS_PER_SECOND, kernel_hz);
 	if (inc != 0)
 		ns = muldiv64(ns, inc + dec, inc);
 	return MAX(1, ns);
 }
 
-static int64_t usif_char_ns(pmb887x_usif_t *p) {
-	return usif_bits_to_ns(p, usif_frame_bits(p));
+static int64_t usif_char_ns(DeviceState *dev) {
+	pmb887x_usif_t *p = PMB887X_USIF(dev);
+	return usif_bits_to_ns(p, usif_frame_bits(p), NULL);
 }
 
 static void usif_update_dma(pmb887x_usif_t *p) {
@@ -255,14 +260,14 @@ static void usif_update_requests(pmb887x_usif_t *p) {
 	usif_rx_request(p);
 }
 
-static void usif_rx_timeout_restart(pmb887x_usif_t *p) {
+static void usif_rx_timeout_restart(pmb887x_usif_t *p, int64_t frame_end_ns) {
 	uint32_t timeout_bits = (p->ictmo_cfg & USIF_ICTMO_CFG_TMO) >> USIF_ICTMO_CFG_TMO_SHIFT;
-	int64_t timeout_ns = usif_bits_to_ns(p, timeout_bits);
+	int64_t timeout_ns = usif_bits_to_ns(p, timeout_bits, NULL);
 	if (timeout_ns == 0) {
 		timer_del(p->rx_timeout_timer);
 		return;
 	}
-	timer_mod_ns(p->rx_timeout_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + timeout_ns);
+	timer_mod_ns(p->rx_timeout_timer, frame_end_ns + timeout_ns);
 }
 
 static void usif_rx_end_packet(pmb887x_usif_t *p, bool is_timeout) {
@@ -293,7 +298,7 @@ static void usif_rx_store_char(pmb887x_usif_t *p, uint32_t value) {
 	p->rx_packet_chars++;
 }
 
-static void usif_rx_char(pmb887x_usif_t *p, uint32_t value) {
+static void usif_rx_char(pmb887x_usif_t *p, uint32_t value, int64_t frame_end_ns) {
 	if (!usif_is_running(p) || (p->mode_cfg & USIF_MODE_CFG_RXEN) == 0)
 		return;
 
@@ -307,7 +312,7 @@ static void usif_rx_char(pmb887x_usif_t *p, uint32_t value) {
 	if (p->rx_mrps != 0 && p->rx_packet_chars == p->rx_mrps) {
 		usif_rx_end_packet(p, false);
 	} else {
-		usif_rx_timeout_restart(p);
+		usif_rx_timeout_restart(p, frame_end_ns);
 	}
 	usif_update_requests(p);
 }
@@ -335,31 +340,26 @@ static void usif_tx_load_packet(pmb887x_usif_t *p) {
 	p->tps_ctrl = 0;
 }
 
-static bool usif_tx_can_shift(pmb887x_usif_t *p) {
+static bool usif_tx_load_char(pmb887x_usif_t *p, int64_t start_ns) {
 	if (!usif_is_running(p) || fifo32_is_empty(&p->tx_fifo))
 		return false;
 	if ((p->prtc_cfg & USIF_PRTC_CFG_FCIEN) != 0 && !usif_is_cts_active(p))
 		return false;
-	return usif_char_ns(p) != 0;
+
+	int64_t frame_ns = usif_bits_to_ns(p, usif_frame_bits(p), &p->tx_baud);
+	if (!frame_ns)
+		return false;
+	p->tx_clock_hz = pmb887x_clc_get_hz(&p->clc);
+	p->tx_char_end_ns = start_ns + frame_ns;
+	return true;
 }
 
 static void usif_tx_start(pmb887x_usif_t *p) {
-	if (p->is_tx_busy || !usif_tx_can_shift(p))
+	if (p->is_tx_busy || !usif_tx_load_char(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)))
 		return;
 
 	p->is_tx_busy = true;
-	p->tx_char_end_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + usif_char_ns(p);
 	timer_mod_ns(p->tx_timer, p->tx_char_end_ns);
-}
-
-static void usif_tx_output_char(pmb887x_usif_t *p, uint32_t value) {
-	if (usif_is_loopback(p)) {
-		usif_rx_char(p, value);
-		return;
-	}
-
-	uint8_t byte = value;
-	qemu_chr_fe_write(&p->chr, &byte, 1);
 }
 
 static void usif_tx_shift_char(pmb887x_usif_t *p) {
@@ -368,6 +368,9 @@ static void usif_tx_shift_char(pmb887x_usif_t *p) {
 	uint32_t word = fifo32_peek(&p->tx_fifo);
 	uint32_t value = (word >> (p->tx_word_char * char_bits)) & (uint32_t) MAKE_64BIT_MASK(0, char_bits);
 	bool is_packet_char = p->tx_packet_chars != 0;
+
+	if (!usif_is_loopback(p))
+		uart_bus_send(&p->uart, value, p->tx_baud, p->tx_char_end_ns);
 
 	p->tx_word_char++;
 	if (is_packet_char)
@@ -379,7 +382,8 @@ static void usif_tx_shift_char(pmb887x_usif_t *p) {
 		p->tx_word_char = 0;
 	}
 
-	usif_tx_output_char(p, value);
+	if (usif_is_loopback(p))
+		usif_rx_char(p, value, p->tx_char_end_ns);
 	if (is_packet_end) {
 		pmb887x_srb_ext_set_isr(&p->srb_pirq, USIF_PIRQSS_TXEND);
 		usif_tx_load_packet(p);
@@ -392,11 +396,7 @@ static void usif_tx_timer(void *opaque) {
 
 	while (p->is_tx_busy && p->tx_char_end_ns <= now) {
 		usif_tx_shift_char(p);
-		if (usif_tx_can_shift(p)) {
-			p->tx_char_end_ns += usif_char_ns(p);
-		} else {
-			p->is_tx_busy = false;
-		}
+		p->is_tx_busy = usif_tx_load_char(p, p->tx_char_end_ns);
 	}
 
 	if (p->is_tx_busy)
@@ -475,7 +475,7 @@ static void usif_config_write(pmb887x_usif_t *p, uint32_t *reg, uint32_t value, 
 	*reg = value & mask;
 }
 
-static int usif_irq_router(void *opaque, int event_id) {
+static int usif_irq_router(void *_opaque, int event_id) {
 	switch (BIT(event_id)) {
 		case USIF_RIS_RXLSREQ:
 		case USIF_RIS_RXSREQ:
@@ -514,7 +514,7 @@ static void usif_event_handler(void *opaque, uint32_t events, int level) {
 		usif_update_requests(p);
 }
 
-static uint64_t usif_io_read(void *opaque, hwaddr haddr, unsigned size) {
+static uint64_t usif_io_read(void *opaque, hwaddr haddr, unsigned _size) {
 	pmb887x_usif_t *p = opaque;
 	uint64_t value = 0;
 
@@ -610,7 +610,7 @@ static uint64_t usif_io_read(void *opaque, hwaddr haddr, unsigned size) {
 	return value;
 }
 
-static void usif_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
+static void usif_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned _size) {
 	pmb887x_usif_t *p = opaque;
 
 	switch (haddr) {
@@ -700,27 +700,13 @@ static const MemoryRegionOps io_ops = {
 	}
 };
 
-static int usif_can_receive(void *opaque) {
-	pmb887x_usif_t *p = opaque;
-	if (timer_pending(p->host_rx_timer) || usif_char_ns(p) == 0)
-		return 0;
-	return 1;
-}
-
-static void usif_receive(void *opaque, const uint8_t *buf, int size) {
-	pmb887x_usif_t *p = opaque;
-	p->host_rx_char = buf[0];
-	timer_mod_ns(p->host_rx_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + usif_char_ns(p));
-}
-
-static void usif_host_rx_timer(void *opaque) {
-	pmb887x_usif_t *p = opaque;
+static void usif_uart_receive(DeviceState *dev, uint8_t byte, uint32_t _baud, int64_t frame_end_ns) {
+	pmb887x_usif_t *p = PMB887X_USIF(dev);
 	if (!usif_is_loopback(p))
-		usif_rx_char(p, p->host_rx_char);
-	qemu_chr_fe_accept_input(&p->chr);
+		usif_rx_char(p, byte, frame_end_ns);
 }
 
-static void usif_handle_dmac_tx_clr(void *opaque, int id, int level) {
+static void usif_handle_dmac_tx_clr(void *opaque, int _id, int level) {
 	pmb887x_usif_t *p = opaque;
 	p->dmac_tx_clr = level != 0;
 	if (p->dmac_tx_clr)
@@ -728,7 +714,7 @@ static void usif_handle_dmac_tx_clr(void *opaque, int id, int level) {
 	usif_update_dma(p);
 }
 
-static void usif_handle_dmac_rx_clr(void *opaque, int id, int level) {
+static void usif_handle_dmac_rx_clr(void *opaque, int _id, int level) {
 	pmb887x_usif_t *p = opaque;
 	p->dmac_rx_clr = level != 0;
 	if (p->dmac_rx_clr)
@@ -738,14 +724,32 @@ static void usif_handle_dmac_rx_clr(void *opaque, int id, int level) {
 
 static void usif_clock_changed(void *opaque) {
 	pmb887x_usif_t *p = opaque;
-	usif_tx_start(p);
-	qemu_chr_fe_accept_input(&p->chr);
+	if (p->is_tx_busy) {
+		int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+		uint32_t hz = pmb887x_clc_get_hz(&p->clc);
+		if (timer_pending(p->tx_timer) && p->tx_char_end_ns > now) {
+			p->tx_remaining_ns = p->tx_char_end_ns - now;
+			timer_del(p->tx_timer);
+		}
+		if (hz && !timer_pending(p->tx_timer)) {
+			p->tx_char_end_ns = now + muldiv64(p->tx_remaining_ns, p->tx_clock_hz, hz);
+			p->tx_clock_hz = hz;
+			usif_bits_to_ns(p, usif_frame_bits(p), &p->tx_baud);
+			timer_mod_ns(p->tx_timer, p->tx_char_end_ns);
+		}
+	} else {
+		usif_tx_start(p);
+	}
+	uart_bus_accept_input(&p->uart);
 }
 
 static void usif_init(Object *obj) {
 	DeviceState *dev = DEVICE(obj);
 	pmb887x_usif_t *p = PMB887X_USIF(obj);
 	pmb887x_clc_init(&p->clc, dev);
+	qbus_init(&p->uart, sizeof(p->uart), TYPE_UART_BUS, dev, "UART");
+	p->uart.receive = usif_uart_receive;
+	p->uart.rx_frame_ns = usif_char_ns;
 	memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-usif", USIF_IO_SIZE);
 	sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 
@@ -762,7 +766,7 @@ static void usif_init(Object *obj) {
 	qdev_init_gpio_in_named(dev, usif_handle_dmac_rx_clr, "DMAC_RX_CLR", 1);
 }
 
-static void usif_realize(DeviceState *dev, Error **errp) {
+static void usif_realize(DeviceState *dev, Error **_errp) {
 	pmb887x_usif_t *p = PMB887X_USIF(dev);
 	pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_usif_regs);
 
@@ -778,15 +782,11 @@ static void usif_realize(DeviceState *dev, Error **errp) {
 
 	p->tx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usif_tx_timer, p);
 	p->rx_timeout_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usif_rx_timeout, p);
-	p->host_rx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usif_host_rx_timer, p);
-	qemu_chr_fe_set_handlers(&p->chr, usif_can_receive, usif_receive, NULL, NULL, p, NULL, true);
 }
 
 static void usif_unrealize(DeviceState *dev) {
 	pmb887x_usif_t *p = PMB887X_USIF(dev);
 
-	qemu_chr_fe_set_handlers(&p->chr, NULL, NULL, NULL, NULL, NULL, NULL, true);
-	timer_free(p->host_rx_timer);
 	timer_free(p->tx_timer);
 	timer_free(p->rx_timeout_timer);
 	fifo32_destroy(&p->tx_fifo);
@@ -799,7 +799,6 @@ static void usif_reset(DeviceState *dev) {
 
 	pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
 	usif_stop(p);
-	timer_del(p->host_rx_timer);
 	pmb887x_srb_reset(&p->srb);
 	pmb887x_srb_ext_reset(&p->srb_err);
 	pmb887x_srb_ext_reset(&p->srb_pirq);
@@ -825,10 +824,9 @@ static void usif_reset(DeviceState *dev) {
 
 static const Property usif_properties[] = {
 	DEFINE_PROP_UINT32("revision", pmb887x_usif_t, revision, 0),
-	DEFINE_PROP_CHR("chardev", pmb887x_usif_t, chr),
 };
 
-static void usif_class_init(ObjectClass *klass, const void *data) {
+static void usif_class_init(ObjectClass *klass, const void *_data) {
 	DeviceClass *dc = DEVICE_CLASS(klass);
 	device_class_set_props(dc, usif_properties);
 	device_class_set_legacy_reset(dc, usif_reset);
