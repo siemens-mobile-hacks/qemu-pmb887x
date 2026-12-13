@@ -27,9 +27,9 @@ enum usart_irq {
 	USART_IRQ_TBUF,
 	USART_IRQ_RX,
 	USART_IRQ_ERR,
-	USART_IRQ_CTS,
-	USART_IRQ_ABDET,
 	USART_IRQ_ABSTART,
+	USART_IRQ_ABDET,
+	USART_IRQ_CTS,
 	USART_IRQ_TMO,
 	USART_IRQ_NR
 };
@@ -405,6 +405,17 @@ static bool usart_receive_frame(pmb887x_usart_t *p, uint8_t value) {
 		return false;
 	usart_receive_word(p, value);
 	return true;
+}
+
+static void usart_rx_start(DeviceState *dev) {
+	pmb887x_usart_t *p = PMB887X_USART(dev);
+	uint32_t required = USART_ABCON_ABEN | USART_ABCON_ABDETEN | USART_ABCON_ABSTEN;
+	if ((p->abcon & required) != required || !(p->abstat & USART_ABSTAT_DETWAIT))
+		return;
+	if ((p->con & USART_CON_LB) || !(p->con & USART_CON_CON_R) || !pmb887x_clc_get_hz(&p->clc))
+		return;
+
+	pmb887x_srb_set_isr(&p->srb, USART_ISR_ABSTART);
 }
 
 static void usart_uart_receive(DeviceState *dev, uint8_t byte, uint32_t baud, int64_t frame_end_ns) {
@@ -871,6 +882,7 @@ static void usart_init(Object *obj) {
 	DeviceState *dev = DEVICE(obj);
 	pmb887x_usart_t *p = PMB887X_USART(obj);
 	qbus_init(&p->uart, sizeof(p->uart), TYPE_UART_BUS, dev, "UART");
+	p->uart.rx_start = usart_rx_start;
 	p->uart.receive = usart_uart_receive;
 	p->uart.rx_frame_ns = usart_rx_frame_ns;
 	pmb887x_clc_init(&p->clc, dev);
