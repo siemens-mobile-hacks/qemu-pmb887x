@@ -20,7 +20,7 @@
 #define W64_CONSTS 0
 #endif
 
-#define W64C_BITS 10
+#define W64C_BITS 11
 QEMU_BUILD_BUG_ON((1 << W64C_BITS) < 2 * TCG_MAX_TEMPS);
 
 typedef struct {

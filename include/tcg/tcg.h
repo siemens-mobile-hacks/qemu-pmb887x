@@ -120,7 +120,11 @@ typedef struct TCGPool {
 
 #define TCG_POOL_CHUNK_SIZE 32768
 
-#define TCG_MAX_TEMPS 512
+/*
+ * Keep whole DSP repeat bodies eligible for batching.  The native
+ * reference needs the same block boundaries as the browser.
+ */
+#define TCG_MAX_TEMPS 1024
 #define TCG_MAX_INSNS 512
 
 /* when the size of the arguments of a called function is smaller than
