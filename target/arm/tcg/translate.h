@@ -22,6 +22,38 @@ typedef struct DisasLabel {
 } DisasLabel;
 
 /*
+ * The taken path of a conditional branch that leaves from the end of the
+ * TB, while translation carries on with the path not taken.
+ */
+typedef struct DisasDeferredExit {
+    DisasLabel label;
+    vaddr dest;
+    /* CF_COUNT_CYCLES cycles of the instructions up to the branch */
+    uint32_t cycles;
+} DisasDeferredExit;
+
+#define ARM_MAX_DEFERRED_EXITS 4
+
+/* The exit of an inlined call's return that finds lr changed */
+typedef struct DisasReturnMiss {
+    DisasLabel label;
+    /* CF_COUNT_CYCLES cycles of the instructions up to the return */
+    uint32_t cycles;
+} DisasReturnMiss;
+
+#define ARM_MAX_INLINE_CALLS 4
+
+/* The exit of a CPSR write that changed the TB flags or unmasked an interrupt */
+typedef struct DisasPsrExit {
+    DisasLabel label;
+    vaddr dest;
+    /* CF_COUNT_CYCLES cycles of the instructions up to the write */
+    uint32_t cycles;
+} DisasPsrExit;
+
+#define ARM_MAX_PSR_EXITS 4
+
+/*
  * Emit an exception call out of line.
  */
 typedef struct DisasDelayException {
@@ -65,6 +97,21 @@ typedef struct DisasContext {
     DisasLabel condlabel;
     bool arm9e_cycles;
     uint32_t arm9e_late;
+    int absorbed_jumps;
+    DisasDeferredExit deferred_exits[ARM_MAX_DEFERRED_EXITS];
+    int deferred_exit_num;
+    /* The call the TB runs inline, if any, and where it returns to */
+    bool is_in_inline_call;
+    vaddr inline_return;
+    vaddr inline_caller_page;
+    int inline_max_insns;
+    DisasReturnMiss return_misses[ARM_MAX_INLINE_CALLS];
+    int return_miss_num;
+    DisasPsrExit psr_exits[ARM_MAX_PSR_EXITS];
+    int psr_exit_num;
+    CPUARMState *env;
+    /* goto_tb slots the TB has used, one bit each */
+    unsigned tb_slots_used;
     /* Thumb-2 conditional execution bits.  */
     int condexec_mask;
     int condexec_cond;
@@ -133,6 +180,8 @@ typedef struct DisasContext {
     bool pstate_ss;
     /* True if the final indirect jump also changes the TB flags. */
     bool jump_changes_tb_flags;
+    /* True if the final indirect jump returns from a call. */
+    bool jump_is_return;
     /* True if the insn just emitted was a load-exclusive instruction
      * (necessary for syndrome information for single step exceptions),
      * ie A64 LDX*, LDAX*, A32/T32 LDREX*, LDAEX*.

@@ -103,6 +103,7 @@ static int64_t cpu_get_raw_clock(void)
 #define CPU_CLOCK_PS_PER_S 1000000000000ULL
 #define CPU_CLOCK_BUDGET_MIN 64
 #define CPU_CLOCK_BUDGET_MAX (1u << 30)
+#define CPU_CLOCK_ANCHOR_CYCLES (1u << 31)
 
 /*
  * The owner and threads waking it write under the mutex; a reader that meets
@@ -117,6 +118,13 @@ static uint32_t cpu_clock_owner_anchor_cycles;
 static uint32_t *cpu_clock_owner_cycles;
 static uint32_t *cpu_clock_owner_cycle_limit;
 static uint32_t cpu_clock_cycle_ps = CPU_CLOCK_PS_PER_S / (100 * 1000 * 1000);
+
+/*
+ * The raw clock does not decrease while cpu_clock_offset stays the same, so a
+ * position below its last reading is behind real time without a new reading.
+ */
+static int64_t cpu_clock_owner_last_raw = INT64_MIN;
+static int64_t cpu_clock_owner_last_offset;
 
 /*
  * A thread may read the running clock just before qemu_virtual_clock_cap
@@ -143,32 +151,49 @@ static int64_t cpu_clock_cycles_ns(uint32_t cycles, uint32_t cycle_ps)
     return (uint64_t)cycles * cycle_ps / 1000;
 }
 
-static int64_t cpu_clock_position_locked(uint32_t cycles)
+static int64_t cpu_clock_position_at(int64_t anchor, uint32_t anchor_cycles,
+                                     uint32_t cycle_ps, uint32_t cycles)
 {
-    if (cpu_clock_owner_anchor == INT64_MAX) {
+    if (anchor == INT64_MAX) {
         return INT64_MAX;
     }
-    return cpu_clock_owner_anchor +
-           cpu_clock_cycles_ns(cycles - cpu_clock_owner_anchor_cycles,
-                               cpu_clock_cycle_ps);
+    return anchor + cpu_clock_cycles_ns(cycles - anchor_cycles, cycle_ps);
+}
+
+static int64_t cpu_clock_position_locked(uint32_t cycles)
+{
+    return cpu_clock_position_at(cpu_clock_owner_anchor,
+                                 cpu_clock_owner_anchor_cycles,
+                                 cpu_clock_cycle_ps, cycles);
 }
 
 int64_t cpu_clock_owner_position(void)
 {
     uint32_t *cycles = qatomic_read(&cpu_clock_owner_cycles);
-    int64_t position;
+    int64_t anchor, position;
+    uint32_t anchor_cycles, cycle_ps, now;
     unsigned start;
 
     if (!cycles) {
         return INT64_MAX;
     }
-    start = seqlock_read_begin(&cpu_clock_owner_seq);
-    position = cpu_clock_position_locked(qatomic_read(cycles));
-    if (seqlock_read_retry(&cpu_clock_owner_seq, start)) {
-        qemu_mutex_lock(&cpu_clock_owner_lock);
-        position = cpu_clock_position_locked(qatomic_read(cycles));
-        qemu_mutex_unlock(&cpu_clock_owner_lock);
+
+    /*
+     * A seqlock read with acquire loads in place of read barriers, which
+     * Wasm only has as full fences.
+     */
+    start = qatomic_load_acquire(&cpu_clock_owner_seq.sequence);
+    anchor = qatomic_load_acquire(&cpu_clock_owner_anchor);
+    anchor_cycles = qatomic_load_acquire(&cpu_clock_owner_anchor_cycles);
+    cycle_ps = qatomic_load_acquire(&cpu_clock_cycle_ps);
+    now = qatomic_load_acquire(cycles);
+    if (!(start & 1) && qatomic_read(&cpu_clock_owner_seq.sequence) == start) {
+        return cpu_clock_position_at(anchor, anchor_cycles, cycle_ps, now);
     }
+
+    qemu_mutex_lock(&cpu_clock_owner_lock);
+    position = cpu_clock_position_locked(qatomic_read(cycles));
+    qemu_mutex_unlock(&cpu_clock_owner_lock);
     return position;
 }
 
@@ -246,9 +271,14 @@ void cpu_clock_set_cpu_hz(uint64_t hz)
 
 void cpu_clock_owner_progress(bool idle)
 {
-    int64_t now = cpu_get_clock();
-    uint32_t cycles;
+    uint32_t cycles = qatomic_read(cpu_clock_owner_cycles);
+    int64_t now;
 
+    if (!idle && cpu_clock_owner_anchor != INT64_MAX &&
+        cycles - cpu_clock_owner_anchor_cycles < CPU_CLOCK_ANCHOR_CYCLES) {
+        return;
+    }
+    now = cpu_get_clock();
     qemu_mutex_lock(&cpu_clock_owner_lock);
     cycles = qatomic_read(cpu_clock_owner_cycles);
     if (idle) {
@@ -279,14 +309,8 @@ void cpu_clock_owner_wake(void)
 }
 
 /* Caller must hold BQL which serves as mutex for vm_clock_seqlock. */
-void cpu_clock_owner_limit_lag(void)
+static void cpu_clock_owner_limit_lag(int64_t position)
 {
-    int64_t position = cpu_clock_owner_position();
-
-    if (position == INT64_MAX ||
-        cpu_get_raw_clock() - position <= CPU_CLOCK_OWNER_LAG_MAX_NS) {
-        return;
-    }
     seqlock_write_lock(&timers_state.vm_clock_seqlock,
                        &timers_state.vm_clock_lock);
     if (timers_state.cpu_ticks_enabled) {
@@ -300,32 +324,53 @@ void cpu_clock_owner_limit_lag(void)
                          &timers_state.vm_clock_lock);
 }
 
-static uint32_t cpu_clock_owner_budget(int64_t deadline)
+/* Caller must hold BQL which serves as mutex for vm_clock_seqlock. */
+int64_t cpu_clock_owner_sync(int64_t *real)
+{
+    int64_t position = cpu_clock_owner_position();
+    int64_t raw;
+
+    if (position < cpu_clock_owner_last_raw &&
+        timers_state.cpu_clock_offset == cpu_clock_owner_last_offset) {
+        *real = MIN(position, qatomic_read(&qemu_virtual_clock_cap));
+        return position;
+    }
+
+    raw = cpu_get_raw_clock();
+    if (position != INT64_MAX && raw - position > CPU_CLOCK_OWNER_LAG_MAX_NS) {
+        cpu_clock_owner_limit_lag(position);
+        raw = cpu_get_raw_clock();
+    }
+    cpu_clock_owner_last_raw = raw;
+    cpu_clock_owner_last_offset = timers_state.cpu_clock_offset;
+    *real = MIN(MIN(raw, position), qatomic_read(&qemu_virtual_clock_cap));
+    return position;
+}
+
+/* The first cycle count whose position is at or past @until */
+static uint32_t cpu_clock_owner_budget(int64_t position, int64_t until)
 {
     uint32_t cycle_ps = qatomic_read(&cpu_clock_cycle_ps);
-    int64_t position = cpu_clock_owner_position();
-    int64_t until = cpu_get_real_clock() + CPU_CLOCK_OWNER_LEAD_NS;
-    uint64_t cycles;
+    int64_t delta = MAX(until - position, 0);
+    uint64_t cycles = muldiv64(delta, 1000, cycle_ps);
 
-    if (deadline >= 0) {
-        until = MIN(until, deadline);
+    if (cycles < CPU_CLOCK_BUDGET_MAX &&
+        cpu_clock_cycles_ns(cycles, cycle_ps) < delta) {
+        cycles++;
     }
-    cycles = muldiv64(MAX(until - position, 0), 1000, cycle_ps);
     return MAX(MIN(cycles, CPU_CLOCK_BUDGET_MAX), CPU_CLOCK_BUDGET_MIN);
 }
 
-void cpu_clock_owner_shorten_budget(void)
+static void cpu_clock_owner_lower_limit(int64_t position, int64_t until)
 {
     uint32_t *cycles = qatomic_load_acquire(&cpu_clock_owner_cycles);
     uint32_t *cycle_limit = qatomic_read(&cpu_clock_owner_cycle_limit);
-    int64_t deadline;
     uint32_t limit, old;
 
     if (!cycles) {
         return;
     }
-    deadline = qemu_clock_expire_time_ns(QEMU_CLOCK_VIRTUAL);
-    limit = qatomic_read(cycles) + cpu_clock_owner_budget(deadline);
+    limit = qatomic_read(cycles) + cpu_clock_owner_budget(position, until);
     old = qatomic_read(cycle_limit);
     while ((int32_t)(limit - old) < 0) {
         uint32_t seen = qatomic_cmpxchg(cycle_limit, old, limit);
@@ -337,13 +382,38 @@ void cpu_clock_owner_shorten_budget(void)
     }
 }
 
-void cpu_clock_owner_start_budget(void)
+/*
+ * Within a running slice the real clock and the position only grow, so on the
+ * owner only an earlier timer deadline can lower the limit set at the start.
+ * An expired limit cannot be lowered, and the owner starts its next budget
+ * from the cap after running the timers.
+ */
+void cpu_clock_owner_shorten_budget(void)
+{
+    int64_t until = qatomic_read(&qemu_virtual_clock_cap);
+
+    if (cpu_clock_owner) {
+        uint32_t cycles = qatomic_read(cpu_clock_owner_cycles);
+        uint32_t limit = qatomic_read(cpu_clock_owner_cycle_limit);
+
+        if ((int32_t)(limit - cycles) <= 0) {
+            return;
+        }
+    } else {
+        until = MIN(until, cpu_get_real_clock() + CPU_CLOCK_OWNER_LEAD_NS);
+    }
+    cpu_clock_owner_lower_limit(cpu_clock_owner_position(), until);
+}
+
+void cpu_clock_owner_start_budget(int64_t position, int64_t real)
 {
     qatomic_set(cpu_clock_owner_cycle_limit,
                 qatomic_read(cpu_clock_owner_cycles) + CPU_CLOCK_BUDGET_MAX);
     /* Then a limit lowered meanwhile cannot be missed. */
     smp_mb();
-    cpu_clock_owner_shorten_budget();
+    cpu_clock_owner_lower_limit(position,
+                                MIN(qatomic_read(&qemu_virtual_clock_cap),
+                                    real + CPU_CLOCK_OWNER_LEAD_NS));
 }
 
 /*

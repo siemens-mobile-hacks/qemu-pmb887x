@@ -556,11 +556,20 @@ static void emmc_set_ext_csd(SDState *sd, uint64_t size)
     sd->ext_csd[EXT_CSD_PART_CONFIG] = sd->boot_config;
 }
 
+static int emmc_csd_unit_shift(uint64_t size)
+{
+    /* Keep 1 KiB blocks and the largest multiplier when the image permits. */
+    return CLAMP(ctz64(size), HWBLOCK_SHIFT + 2, HWBLOCK_SHIFT + 1 + CMULT_SHIFT);
+}
+
 static void emmc_set_csd(SDState *sd, uint64_t size)
 {
     int hwblock_shift = HWBLOCK_SHIFT;
     uint32_t sectsize = (1 << (SECTOR_SHIFT + 1)) - 1;
     uint32_t wpsize = (1 << (WPGROUP_SHIFT + 1)) - 1;
+
+    uint32_t csize = 0xfff;
+    unsigned cmult = CMULT_SHIFT - 2;
 
     sd->csd[0] = (3 << 6) | (4 << 2); /* Spec v4.3 with EXT_CSD */
     sd->csd[1] = (1 << 3) | 6; /* Asynchronous data access time: 1ms */
@@ -568,22 +577,22 @@ static void emmc_set_csd(SDState *sd, uint64_t size)
     sd->csd[3] = (1 << 3) | 3;; /* Maximum bus clock frequency: 100MHz */
     sd->csd[4] = 0x0f;
     if (size <= 2 * GiB) {
-        /* use 1k blocks */
-        uint32_t csize1k = (size >> (CMULT_SHIFT + 10)) - 1;
-        sd->csd[5] = 0x5a;
-        sd->csd[6] = 0x80 | ((csize1k >> 10) & 0xf);
-        sd->csd[7] = (csize1k >> 2) & 0xff;
-    } else { /* >= 2GB : size stored in ext CSD, block addressing */
+        int shift = emmc_csd_unit_shift(size);
+        int read_bl_len = MIN(HWBLOCK_SHIFT + 1, shift - 2);
+
+        cmult = shift - read_bl_len - 2;
+        csize = size ? (size >> shift) - 1 : 0;
+        sd->csd[5] = 0x50 | read_bl_len;
+        sd->csd[6] = 0x80 | (csize >> 10);
+    } else {
         sd->csd[5] = 0x59;
         sd->csd[6] = 0x8f;
-        sd->csd[7] = 0xff;
         sd->ocr = FIELD_DP32(sd->ocr, OCR, CARD_CAPACITY, 1);
     }
-    sd->csd[8] = 0xff;
-    sd->csd[9] = 0xfc |     /* Max. write current */
-        ((CMULT_SHIFT - 2) >> 1);
-    sd->csd[10] = 0x40 |    /* Erase sector size */
-        (((CMULT_SHIFT - 2) << 7) & 0x80) | (sectsize >> 1);
+    sd->csd[7] = (csize >> 2) & 0xff;
+    sd->csd[8] = 0x3f | ((csize & 3) << 6);
+    sd->csd[9] = 0xfc | (cmult >> 1);
+    sd->csd[10] = 0x40 | ((cmult & 1) << 7) | (sectsize >> 1);
     sd->csd[11] = 0x00 |    /* Write protect group size */
         ((sectsize << 7) & 0x80) | wpsize;
     sd->csd[12] = 0x90 |    /* Write speed factor */
@@ -1614,7 +1623,7 @@ static bool address_in_range(SDState *sd, const char *desc,
         qemu_log_mask(LOG_GUEST_ERROR,
                       "%s offset %"PRIu64" > card %"PRIu64" [%%%u]\n",
                       desc, addr, sd->size, length);
-        sd->card_status |= ADDRESS_ERROR;
+        sd->card_status |= sd_is_emmc(sd) ? OUT_OF_RANGE : ADDRESS_ERROR;
         return false;
     }
     return true;
@@ -3215,8 +3224,17 @@ static void sd_realize(DeviceState *dev, Error **errp)
                                   "multiples of 512K", errp);
                 return;
             }
+        } else if (blk_size > 0 && sd_is_emmc(sd)) {
+            int shift = emmc_csd_unit_shift(blk_size);
+
+            if (!QEMU_IS_ALIGNED(blk_size, 1U << shift) ||
+                (blk_size >> shift) > 4096) {
+                sd_blk_size_error(sd, blk_size, MAX(2 * KiB, pow2ceil(blk_size)),
+                                  "representable in the MMC CSD", errp);
+                return;
+            }
         } else if (blk_size > 0 && !is_power_of_2(blk_size) &&
-                   (sd_is_emmc(sd) || blk_size > SDSC_CSIZE_MAX_CAPACITY ||
+                   (blk_size > SDSC_CSIZE_MAX_CAPACITY ||
                     !QEMU_IS_ALIGNED(blk_size, SDSC_CSIZE_UNIT))) {
             sd_blk_size_error(sd, blk_size, pow2ceil(blk_size), "a power of 2",
                               errp);

@@ -19,12 +19,16 @@
 #include "hw/arm/pmb887x/gen/cpu_meta.h"
 #include "hw/arm/pmb887x/mod.h"
 #include "hw/dma/dma-sink.h"
+#include "hw/dma/dma-stream-reader.h"
 
 #define TYPE_PMB887X_DIF	"pmb887x-dif-v2"
 #define PMB887X_DIF(obj)	OBJECT_CHECK(pmb887x_dif_t, (obj), TYPE_PMB887X_DIF)
 
 #define FIFO_IO_SIZE	0x3FFF
 #define FIFO_SIZE		16
+#define DIF_TX_ENTRY_MAX_BUS_WORDS	16
+#define DIF_TX_PASS_MAX_FIFOS	4
+#define DIF_TX_PASS_MAX_BUS_WORDS	(FIFO_SIZE * DIF_TX_ENTRY_MAX_BUS_WORDS * DIF_TX_PASS_MAX_FIFOS)
 #define PS_PER_S		1000000000000ULL
 #define DIF_PINS_POLARITY_MASK	( \
 	DIFv2_PERREG_CS1POL | DIFv2_PERREG_CS2POL | DIFv2_PERREG_CS3POL | \
@@ -36,6 +40,7 @@
 #define DIF_RX_DMA_REQUESTS	( \
 	DIFv2_RIS_RXSREQ | DIFv2_RIS_RXBREQ | DIFv2_RIS_RXLSREQ | DIFv2_RIS_RXLBREQ \
 )
+#define DIF_TX_VISIBLE_END_BURSTS	2
 #define FIFO_ICR_MASK	( \
 	DIFv2_ICR_RXLSREQ | DIFv2_ICR_RXSREQ | \
 	DIFv2_ICR_RXLBREQ | DIFv2_ICR_RXBREQ | \
@@ -44,6 +49,7 @@
 )
 
 typedef struct pmb887x_dif_t pmb887x_dif_t;
+typedef struct dif_tx_pass_t dif_tx_pass_t;
 
 static void dif_start_rx(pmb887x_dif_t *p);
 static void dif_start_tx(pmb887x_dif_t *p);
@@ -53,6 +59,8 @@ static void dif_tx_from_fifo(pmb887x_dif_t *p);
 static void dif_update_mux(pmb887x_dif_t *p);
 static void dif_work(pmb887x_dif_t *p);
 static uint16_t dif_bus_transfer(pmb887x_dif_t *p, uint16_t value);
+static int64_t dif_tx_reserve_horizon(pmb887x_dif_t *p, int64_t wake_ns, uint32_t burst_stages);
+static bool dif_tx_run_hidden_bursts(pmb887x_dif_t *p);
 
 enum DIFIrqType {
 	DIF_RX_SINGLE_IRQ = 0,
@@ -84,9 +92,11 @@ struct pmb887x_dif_t {
 	uint32_t pin_levels;
 	bool are_pins_driven;
 
-	QEMUBH *rx_refill_bh;
+	QEMUTimer *rx_refill_timer;
 	bool in_schedule;
 	bool transfer_pending;
+	bool has_schedule_time;
+	int64_t schedule_time_ps;
 
 	bool tx_fifo_req;
 	bool rx_fifo_req;
@@ -145,6 +155,7 @@ struct pmb887x_dif_t {
 	uint32_t tx_bus_words;
 	int64_t tx_bus_free_ps;
 	QEMUTimer *tx_bus_timer;
+	DMAStreamReader tx_reader;
 	Fifo32 rx_fifo;
 	uint32_t tx_csreg;
 	bool is_tx_csreg_active;
@@ -169,6 +180,20 @@ struct pmb887x_dif_t {
 	qemu_irq dmac_rx_lsreq;
 	uint32_t dma_requests;
 	bool are_dma_requests_driven;
+};
+
+struct dif_tx_pass_t {
+	uint32_t align;
+	uint32_t lanes_per_entry;
+	uint32_t word_bits;
+	bool is_inband;
+	bool is_serial;
+	bool is_pbc_enabled;
+	uint64_t bus_word_ps;
+	uint32_t bsconf_word_count;
+	bool is_color_converted;
+	uint32_t parallel_word_count;
+	uint32_t parallel_words[DIF_TX_PASS_MAX_BUS_WORDS];
 };
 
 static inline uint32_t dif_get_transfer_csreg(pmb887x_dif_t *p) {
@@ -239,8 +264,16 @@ static inline bool dif_is_pbc_enabled(pmb887x_dif_t *p) {
 	return (p->pbccon & DIFv2_PBCCON_PBBCONV_MODE) != 0;
 }
 
-static int64_t dif_get_now_ps(void) {
-	return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) * 1000;
+static int64_t dif_get_now_ps(pmb887x_dif_t *p) {
+	if (p->in_schedule && p->has_schedule_time)
+		return p->schedule_time_ps;
+
+	int64_t now_ps = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) * 1000;
+	if (p->in_schedule) {
+		p->schedule_time_ps = now_ps;
+		p->has_schedule_time = true;
+	}
+	return now_ps;
 }
 
 /* bsp dif-v2-timings: a parallel bus word takes ((ACCESSCYCLE - 1) mod 32) + 2 module clock cycles. */
@@ -255,7 +288,7 @@ static uint64_t dif_get_bus_word_ps(pmb887x_dif_t *p) {
 }
 
 static void dif_retire_tx_bus(pmb887x_dif_t *p) {
-	int64_t now_ps = dif_get_now_ps();
+	int64_t now_ps = dif_get_now_ps(p);
 	while (p->tx_bus_count != 0 && p->tx_bus_end_ps[p->tx_bus_first] <= now_ps) {
 		p->tx_bus_first = (p->tx_bus_first + 1) % FIFO_SIZE;
 		p->tx_bus_count--;
@@ -289,7 +322,7 @@ static void dif_occupy_tx_bus(pmb887x_dif_t *p, uint64_t word_ps) {
 		return;
 
 	g_assert(p->tx_bus_count < FIFO_SIZE);
-	int64_t end_ps = MAX(p->tx_bus_free_ps, dif_get_now_ps()) + words * word_ps;
+	int64_t end_ps = MAX(p->tx_bus_free_ps, dif_get_now_ps(p)) + words * word_ps;
 	p->tx_bus_end_ps[(p->tx_bus_first + p->tx_bus_count) % FIFO_SIZE] = end_ps;
 	p->tx_bus_count++;
 	p->tx_bus_free_ps = end_ps;
@@ -302,8 +335,7 @@ static void dif_wake_on_tx_fifo_free(pmb887x_dif_t *p, uint32_t stages) {
 
 	int64_t end_ps = p->tx_bus_end_ps[(p->tx_bus_first + retiring_stages - 1) % FIFO_SIZE];
 	int64_t wake_ns = DIV_ROUND_UP(end_ps, 1000);
-	if ((int64_t) timer_expire_time_ns(p->tx_bus_timer) != wake_ns)
-		timer_mod(p->tx_bus_timer, wake_ns);
+	timer_mod_deferred_ns(p->tx_bus_timer, wake_ns, dif_tx_reserve_horizon(p, wake_ns, stages));
 }
 
 static uint32_t dif_get_pin_levels(pmb887x_dif_t *p) {
@@ -354,6 +386,7 @@ static void dif_schedule(pmb887x_dif_t *p) {
 		return;
 
 	p->in_schedule = true;
+	p->has_schedule_time = false;
 	while (p->transfer_pending) {
 		p->transfer_pending = false;
 		dif_work(p);
@@ -609,6 +642,25 @@ static bool dif_can_write_tx_block(pmb887x_dif_t *p, uint32_t count) {
 	return p->tx_words_remaining > queued_words + (count - 1) * words_per_entry;
 }
 
+static void dif_tx_trace_block(pmb887x_dif_t *p, hwaddr addr, const uint8_t *data, uint32_t count, bool is_increment) {
+	for (uint32_t i = 0; i < count; i++) {
+		hwaddr word_addr = is_increment ? addr + i * sizeof(uint32_t) : addr;
+		uint32_t value = ldl_le_p(data + i * sizeof(uint32_t));
+		DEBUG_IO_ACCESS(&p->dbg, memory_region_to_absolute_addr(&p->mmio, word_addr), word_addr, sizeof(uint32_t), value,
+			true, false, 0, 0);
+	}
+}
+
+static void dif_tx_push_words(pmb887x_dif_t *p, const uint8_t *data, uint32_t count) {
+	for (uint32_t i = 0; i < count; i++)
+		dif_tx_fifo_push(p, ldl_le_p(data + i * sizeof(uint32_t)));
+}
+
+static void dif_tx_push_block(pmb887x_dif_t *p, hwaddr addr, const uint8_t *data, uint32_t count, bool is_increment) {
+	dif_tx_trace_block(p, addr, data, count, is_increment);
+	dif_tx_push_words(p, data, count);
+}
+
 static bool dif_dma_write_block(
 	DMASink *sink,
 	MemoryRegion *mr,
@@ -616,7 +668,8 @@ static bool dif_dma_write_block(
 	const uint8_t *data,
 	uint32_t width,
 	uint32_t count,
-	bool is_increment
+	bool is_increment,
+	DMAStream *stream
 ) {
 	pmb887x_dif_t *p = PMB887X_DIF(sink);
 	if (mr != &p->mmio)
@@ -630,17 +683,15 @@ static bool dif_dma_write_block(
 	if (!dif_can_write_tx_block(p, count))
 		return false;
 
-	for (uint32_t i = 0; i < count; i++) {
-		hwaddr word_addr = is_increment ? addr + i * width : addr;
-		uint32_t value = ldl_le_p(data + i * width);
-		DEBUG_IO_ACCESS(&p->dbg, memory_region_to_absolute_addr(mr, word_addr), word_addr, width, value, true, false, 0, 0);
-		dif_tx_fifo_push(p, value);
-	}
+	dif_tx_push_block(p, addr, data, count, is_increment);
+	dma_stream_reader_set_stream(&p->tx_reader, stream);
 	dif_schedule(p);
 	return true;
 }
 
 static void dif_fifo_read(pmb887x_dif_t *p, uint64_t *value) {
+	/* The read pops the RX FIFO and may reset the kernel, so it changes the state like a write */
+	qemu_clock_revoke_deferred();
 	if (fifo32_is_empty(&p->rx_fifo)) {
 		DEBUG_LOG(&p->dbg, "RX FIFO underflow!\n");
 		pmb887x_srb_ext_set_isr(&p->srb_err, DIFv2_ERRIRQSS_RXFUFL);
@@ -651,8 +702,12 @@ static void dif_fifo_read(pmb887x_dif_t *p, uint64_t *value) {
 	*value = fifo32_pop(&p->rx_fifo);
 	p->rx_words_in_fifo -= MIN(p->rx_words_in_fifo, 4 / dif_get_rx_align(p));
 
-	if (p->rx_words_remaining != 0 || p->rx_words_in_fifo == 0)
-		qemu_bh_schedule(p->rx_refill_bh);
+	bool needs_refill = p->rx_words_remaining != 0 || p->rx_words_in_fifo == 0;
+	if (needs_refill && !timer_pending(p->rx_refill_timer)) {
+		uint64_t stage_ps = (4 / dif_get_rx_align(p)) * dif_get_bus_word_ps(p);
+
+		timer_mod(p->rx_refill_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + DIV_ROUND_UP(stage_ps, 1000));
+	}
 }
 
 static bool dif_is_running(pmb887x_dif_t *p) {
@@ -893,113 +948,179 @@ static uint32_t dif_get_tx_lane(uint32_t value, uint32_t align, uint32_t lane) {
 	return (value >> (lane * lane_bits)) & dif_get_word_mask(lane_bits);
 }
 
+static void dif_tx_pass_init(pmb887x_dif_t *p, dif_tx_pass_t *pass) {
+	pass->align = dif_get_tx_align(p);
+	pass->lanes_per_entry = 4 / pass->align;
+	pass->word_bits = dif_get_tx_word_bits(p);
+	pass->is_inband = (p->perreg & DIFv2_PERREG_INBAND) != 0;
+	pass->is_serial = dif_is_serial(p);
+	pass->is_pbc_enabled = dif_is_pbc_enabled(p);
+	pass->bus_word_ps = dif_get_bus_word_ps(p);
+	pass->bsconf_word_count = 0;
+	pass->is_color_converted = false;
+	pass->parallel_word_count = 0;
+}
+
+static bool dif_tx_pass_send_entry(pmb887x_dif_t *p, dif_tx_pass_t *pass, uint32_t value, uint32_t tx_csreg) {
+	if (pass->is_inband) {
+		uint32_t inband_csreg = dif_txd_control_to_csreg(value);
+
+		value = (value & ~DIFv2_TXD_BYTE3) | dif_csreg_to_txd_control(tx_csreg);
+		tx_csreg = inband_csreg;
+	}
+	if (pass->parallel_word_count != 0 && tx_csreg != p->tx_csreg) {
+		dif_send_parallel_words(p, pass->parallel_words, pass->parallel_word_count);
+		pass->parallel_word_count = 0;
+	}
+	bool is_csreg_changed = !p->is_tx_csreg_active || tx_csreg != p->tx_csreg;
+	p->tx_csreg = tx_csreg;
+	p->is_tx_csreg_active = true;
+	if (is_csreg_changed) {
+		dif_update_gpio_state(p);
+		pass->bsconf_word_count = dif_get_bsconf_word_count(p);
+		pass->is_color_converted = (tx_csreg & DIFv2_CSREG_GRACMD) != 0;
+	}
+	uint32_t words_in_fifo_reg = MIN(pass->lanes_per_entry, p->tx_words_remaining);
+	bool is_direct_write = p->state == DIF_STATE_NONE;
+
+	if (p->state == DIF_STATE_TX)
+		p->is_tx_started = true;
+	p->tx_words_remaining -= words_in_fifo_reg;
+	if (words_in_fifo_reg == 0 && (pass->bsconf_word_count == 0 || is_direct_write))
+		words_in_fifo_reg = pass->lanes_per_entry; // Direct TXD writes do not require TPS_CTRL.
+	if (p->state == DIF_STATE_NONE)
+		p->tx_words_preloaded += pass->bsconf_word_count != 0 ? 1 : words_in_fifo_reg;
+
+	if (pass->bsconf_word_count != 0) {
+		bool has_bus_words = false;
+
+		for (uint32_t lane = 0; lane < pass->lanes_per_entry; lane++) {
+			uint32_t lane_value = dif_get_tx_lane(value, pass->align, lane);
+
+			if (pass->is_color_converted)
+				lane_value = dif_convert_color(p, lane_value);
+			if (pass->is_pbc_enabled) {
+				uint32_t converted;
+
+				if (!dif_convert_word(p, lane_value, &converted))
+					continue;
+				lane_value = converted;
+			} else {
+				lane_value = dif_mux(p, lane_value);
+			}
+
+			has_bus_words = true;
+			if (!pass->is_serial) {
+				for (uint32_t i = 0; i < pass->bsconf_word_count; i++)
+					pass->parallel_words[pass->parallel_word_count++] = (lane_value >> (8 * i)) & 0xFF;
+				p->tx_bus_words += pass->bsconf_word_count;
+				continue;
+			}
+			for (uint32_t i = 0; i < pass->bsconf_word_count; i++)
+				if (!dif_send_word(p, (lane_value >> (8 * i)) & 0xFF))
+					return false;
+		}
+		if (!has_bus_words)
+			return true;
+	} else {
+		if (pass->parallel_word_count != 0) {
+			dif_send_parallel_words(p, pass->parallel_words, pass->parallel_word_count);
+			pass->parallel_word_count = 0;
+		}
+		for (uint32_t lane = 0; lane < words_in_fifo_reg; lane++) {
+			uint32_t lane_value = dif_get_tx_lane(value, pass->align, lane);
+			uint32_t converted;
+
+			if (pass->is_color_converted)
+				lane_value = dif_convert_color(p, lane_value);
+			uint16_t word = lane_value & dif_get_word_mask(pass->word_bits);
+
+			if (dif_convert_word(p, word, &converted) && !dif_send_word(p, converted))
+				return false;
+		}
+	}
+	dif_occupy_tx_bus(p, pass->bus_word_ps);
+	if (p->tx_words_remaining != 0) {
+		if (p->rx_words_in_fifo != 0)
+			dif_rx_fifo_req(p);
+		if (p->rx_fifo_req)
+			return false;
+	}
+	return true;
+}
+
+static bool dif_tx_pass_is_plain(pmb887x_dif_t *p, dif_tx_pass_t *pass) {
+	bool is_plain_pass = !pass->is_inband && !pass->is_serial && !pass->is_pbc_enabled && pass->bsconf_word_count != 0;
+	bool is_same_csreg = p->is_tx_csreg_active && p->tx_csreg == p->csreg;
+	bool is_rx_idle = p->rx_words_in_fifo == 0 && !p->rx_fifo_req;
+
+	return is_plain_pass && is_same_csreg && is_rx_idle && p->state == DIF_STATE_TX;
+}
+
+static void dif_tx_pass_send_plain_entry(pmb887x_dif_t *p, dif_tx_pass_t *pass, uint32_t value) {
+	p->tx_words_remaining -= MIN(pass->lanes_per_entry, p->tx_words_remaining);
+	for (uint32_t lane = 0; lane < pass->lanes_per_entry; lane++) {
+		uint32_t lane_value = dif_get_tx_lane(value, pass->align, lane);
+
+		if (pass->is_color_converted)
+			lane_value = dif_convert_color(p, lane_value);
+		lane_value = dif_mux(p, lane_value);
+		for (uint32_t i = 0; i < pass->bsconf_word_count; i++)
+			pass->parallel_words[pass->parallel_word_count++] = (lane_value >> (8 * i)) & 0xFF;
+	}
+	p->tx_bus_words += pass->lanes_per_entry * pass->bsconf_word_count;
+	dif_occupy_tx_bus(p, pass->bus_word_ps);
+}
+
+static void dif_tx_pass_flush(pmb887x_dif_t *p, dif_tx_pass_t *pass) {
+	if (pass->parallel_word_count != 0)
+		dif_send_parallel_words(p, pass->parallel_words, pass->parallel_word_count);
+	pass->parallel_word_count = 0;
+}
+
+static void dif_tx_pass_finish(pmb887x_dif_t *p, dif_tx_pass_t *pass) {
+	dif_tx_pass_flush(p, pass);
+	p->is_tx_csreg_active = false;
+	dif_update_gpio_state(p);
+}
+
 static void dif_tx_from_fifo(pmb887x_dif_t *p) {
 	if (p->state != DIF_STATE_TX && p->state != DIF_STATE_NONE)
 		return;
 
-	uint32_t align = dif_get_tx_align(p);
-	uint32_t lanes_per_entry = 4 / align;
-	uint32_t word_bits = dif_get_tx_word_bits(p);
+	QEMU_UNINITIALIZED dif_tx_pass_t pass;
+	bool is_drained = true;
 
-	uint64_t bus_word_ps = dif_get_bus_word_ps(p);
-	uint32_t parallel_words[FIFO_SIZE * 4 * 4];
-	uint32_t parallel_word_count = 0;
+	dif_tx_pass_init(p, &pass);
 	while (fifo32_num_used(&p->tx_fifo) > 0) {
 		uint32_t value = fifo32_pop(&p->tx_fifo);
 		uint32_t tx_csreg = fifo32_pop(&p->tx_csreg_fifo);
-		if ((p->perreg & DIFv2_PERREG_INBAND) != 0) {
-			uint32_t inband_csreg = dif_txd_control_to_csreg(value);
 
-			value = (value & ~DIFv2_TXD_BYTE3) | dif_csreg_to_txd_control(tx_csreg);
-			tx_csreg = inband_csreg;
-		}
-		if (parallel_word_count != 0 && tx_csreg != p->tx_csreg) {
-			dif_send_parallel_words(p, parallel_words, parallel_word_count);
-			parallel_word_count = 0;
-		}
-		bool is_csreg_changed = !p->is_tx_csreg_active || tx_csreg != p->tx_csreg;
-		p->tx_csreg = tx_csreg;
-		p->is_tx_csreg_active = true;
-		if (is_csreg_changed)
-			dif_update_gpio_state(p);
-		uint32_t bsconf_word_count = dif_get_bsconf_word_count(p);
-		uint32_t words_in_fifo_reg = MIN(lanes_per_entry, p->tx_words_remaining);
-		bool is_direct_write = p->state == DIF_STATE_NONE;
-
-		if (p->state == DIF_STATE_TX)
-			p->is_tx_started = true;
-		p->tx_words_remaining -= words_in_fifo_reg;
-		if (words_in_fifo_reg == 0 && (bsconf_word_count == 0 || is_direct_write))
-			words_in_fifo_reg = lanes_per_entry; // Direct TXD writes do not require TPS_CTRL.
-		if (p->state == DIF_STATE_NONE)
-			p->tx_words_preloaded += bsconf_word_count != 0 ? 1 : words_in_fifo_reg;
-		bool is_color_converted = (dif_get_transfer_csreg(p) & DIFv2_CSREG_GRACMD) != 0;
-
-		if (bsconf_word_count != 0) {
-			bool has_bus_words = false;
-
-			for (uint32_t lane = 0; lane < lanes_per_entry; lane++) {
-				uint32_t lane_value = dif_get_tx_lane(value, align, lane);
-
-				if (is_color_converted)
-					lane_value = dif_convert_color(p, lane_value);
-				if (dif_is_pbc_enabled(p)) {
-					uint32_t converted;
-
-					if (!dif_convert_word(p, lane_value, &converted))
-						continue;
-					lane_value = converted;
-				} else {
-					lane_value = dif_mux(p, lane_value);
-				}
-
-				has_bus_words = true;
-				for (uint32_t i = 0; i < bsconf_word_count; i++) {
-					uint16_t word = (lane_value >> (8 * i)) & 0xFF;
-
-					if (!dif_is_serial(p)) {
-						parallel_words[parallel_word_count++] = word;
-						p->tx_bus_words++;
-					} else if (!dif_send_word(p, word)) {
-						goto done;
-					}
-				}
-			}
-			if (!has_bus_words)
-				continue;
-		} else {
-			if (parallel_word_count != 0) {
-				dif_send_parallel_words(p, parallel_words, parallel_word_count);
-				parallel_word_count = 0;
-			}
-			for (uint32_t lane = 0; lane < words_in_fifo_reg; lane++) {
-				uint32_t lane_value = dif_get_tx_lane(value, align, lane);
-				uint32_t converted;
-
-				if (is_color_converted)
-					lane_value = dif_convert_color(p, lane_value);
-				uint16_t word = lane_value & dif_get_word_mask(word_bits);
-
-				if (dif_convert_word(p, word, &converted) && !dif_send_word(p, converted))
-					goto done;
-			}
-		}
-		dif_occupy_tx_bus(p, bus_word_ps);
-		if (p->tx_words_remaining != 0) {
-			dif_rx_fifo_req(p);
-			if (p->rx_fifo_req)
-				goto done;
+		if (!dif_tx_pass_send_entry(p, &pass, value, tx_csreg)) {
+			is_drained = false;
+			break;
 		}
 	}
-
-	if (p->tx_words_remaining == 0 && dif_is_serial(p))
+	if (is_drained && p->tx_words_remaining == 0 && pass.is_serial)
 		dif_flush_rx_buffer(p);
+	dif_tx_pass_finish(p, &pass);
+}
 
-done:
-	if (parallel_word_count != 0)
-		dif_send_parallel_words(p, parallel_words, parallel_word_count);
-	p->is_tx_csreg_active = false;
-	dif_update_gpio_state(p);
+static bool dif_tx_send_block(pmb887x_dif_t *p, dif_tx_pass_t *pass, const uint8_t *data, uint32_t count) {
+	uint32_t sent = 0;
+
+	while (sent < count && !dif_tx_pass_is_plain(p, pass)) {
+		uint32_t value = ldl_le_p(data + sent * sizeof(uint32_t));
+
+		sent++;
+		if (!dif_tx_pass_send_entry(p, pass, value, p->csreg)) {
+			dif_tx_push_words(p, data + sent * sizeof(uint32_t), count - sent);
+			return false;
+		}
+	}
+	for (; sent < count; sent++)
+		dif_tx_pass_send_plain_entry(p, pass, ldl_le_p(data + sent * sizeof(uint32_t)));
+	return true;
 }
 
 static void dif_work(pmb887x_dif_t *p) {
@@ -1014,7 +1135,8 @@ static void dif_work(pmb887x_dif_t *p) {
 			dif_tx_fifo_req(p);
 		}
 	} else if (p->state == DIF_STATE_TX) {
-		dif_tx_from_fifo(p);
+		if (!fifo32_is_empty(&p->tx_fifo))
+			dif_tx_from_fifo(p);
 
 		if (p->tx_words_remaining == 0) {
 			DEBUG_LOG(&p->dbg, "transfer done\n");
@@ -1052,7 +1174,114 @@ static void dif_rx_refill(void *opaque) {
 }
 
 static void dif_tx_bus_wake(void *opaque) {
-	dif_schedule(opaque);
+	pmb887x_dif_t *p = opaque;
+
+	if (!dif_tx_run_hidden_bursts(p))
+		dif_schedule(p);
+}
+
+static uint32_t dif_tx_count_hidden_bursts(pmb887x_dif_t *p, uint32_t burst_stages) {
+	bool is_streaming = p->state == DIF_STATE_TX || (p->state == DIF_STATE_NONE && dif_is_running(p));
+	bool is_rx_idle = p->rx_words_in_fifo == 0 && !p->rx_fifo_req;
+	bool is_plain_tx = !dif_is_serial(p) && !dif_is_pbc_enabled(p) && !(p->perreg & DIFv2_PERREG_INBAND);
+	/*
+	 * The stream serves each burst request in the pass of the wake that raised it, so a TX interrupt the
+	 * request raises is cleared at the same guest time, as it is without deferring.
+	 */
+	bool is_dma_only = (pmb887x_srb_get_dmae(&p->srb) & DIFv2_ISR_TXBREQ) != 0;
+
+	if (!is_streaming)
+		return 0;
+	if (!is_rx_idle)
+		return 0;
+	if (!is_plain_tx)
+		return 0;
+	if (!is_dma_only)
+		return 0;
+	if (p->state != DIF_STATE_TX)
+		return DMA_STREAM_READER_MAX_BURSTS;
+
+	uint32_t words_per_entry = 4 / dif_get_tx_align(p);
+	uint32_t queued_words = fifo32_num_used(&p->tx_fifo) * words_per_entry;
+	uint32_t burst_words = burst_stages * words_per_entry;
+	uint32_t tx_bursts = (p->tx_words_remaining - MIN(p->tx_words_remaining, queued_words)) / burst_words;
+	if (tx_bursts <= DIF_TX_VISIBLE_END_BURSTS)
+		return 0;
+	return MIN(DMA_STREAM_READER_MAX_BURSTS, tx_bursts - DIF_TX_VISIBLE_END_BURSTS);
+}
+
+static int64_t dif_tx_reserve_horizon(pmb887x_dif_t *p, int64_t wake_ns, uint32_t burst_stages) {
+	uint32_t bus_words_per_entry = (4 / dif_get_tx_align(p)) * MAX(dif_get_bsconf_word_count(p), 1);
+	uint64_t burst_ps = (uint64_t) burst_stages * bus_words_per_entry * dif_get_bus_word_ps(p);
+	uint32_t bursts = dif_tx_count_hidden_bursts(p, burst_stages);
+	return dma_stream_reader_reserve_horizon(&p->tx_reader, wake_ns, burst_stages * sizeof(uint32_t), burst_ps, bursts);
+}
+
+static int64_t dif_tx_get_burst_wake_ns(pmb887x_dif_t *p, uint32_t burst_stages) {
+	uint32_t retiring_stages = burst_stages - (FIFO_SIZE - dif_get_tx_fifo_level(p));
+	if (p->tx_bus_count < retiring_stages)
+		return -1;
+
+	return DIV_ROUND_UP(p->tx_bus_end_ps[(p->tx_bus_first + retiring_stages - 1) % FIFO_SIZE], 1000);
+}
+
+/*
+ * Runs the bursts the TX stream feeds the bus with up to the batch end of the timer pass, each at its own guest
+ * time, as their bus wakes would run them one by one.
+ */
+static bool dif_tx_run_hidden_bursts(pmb887x_dif_t *p) {
+	uint32_t burst_stages = dif_get_tx_burst_size(p) / (4 / dif_get_tx_align(p));
+	int64_t wake_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+	int64_t end_ns = MIN(qemu_clock_get_batch_end_ns(), dif_tx_reserve_horizon(p, wake_ns, burst_stages));
+	DMAStream *stream = p->tx_reader.stream;
+	DMAStreamState state;
+
+	if (wake_ns >= end_ns || p->tx_fifo_req || p->in_schedule)
+		return false;
+	if (!stream->get_state(stream, &state))
+		return false;
+
+	QEMU_UNINITIALIZED uint8_t data[FIFO_SIZE * sizeof(uint32_t)];
+	QEMU_UNINITIALIZED dif_tx_pass_t pass;
+	hwaddr addr = state.dest_addr - memory_region_to_absolute_addr(&p->mmio, 0);
+	uint32_t bursts = 0;
+	dif_tx_pass_init(p, &pass);
+	p->in_schedule = true;
+	while (wake_ns >= 0 && wake_ns <= end_ns && dif_tx_count_hidden_bursts(p, burst_stages) != 0) {
+		p->schedule_time_ps = wake_ns * 1000;
+		p->has_schedule_time = true;
+		if (!dif_has_tx_fifo_free(p, burst_stages)) {
+			wake_ns = dif_tx_get_burst_wake_ns(p, burst_stages);
+			continue;
+		}
+
+		stream->read_bursts(stream, data, 1);
+		dif_tx_trace_block(p, addr, data, burst_stages, state.is_dest_increment);
+		if (fifo32_is_empty(&p->tx_fifo)) {
+			if (DIF_TX_PASS_MAX_BUS_WORDS - pass.parallel_word_count < burst_stages * DIF_TX_ENTRY_MAX_BUS_WORDS)
+				dif_tx_pass_flush(p, &pass);
+			if (!dif_tx_send_block(p, &pass, data, burst_stages))
+				dif_tx_pass_finish(p, &pass);
+		} else {
+			dif_tx_pass_finish(p, &pass);
+			dif_tx_push_words(p, data, burst_stages);
+			dif_tx_from_fifo(p);
+		}
+		if (state.is_dest_increment)
+			addr += burst_stages * sizeof(uint32_t);
+		bursts++;
+	}
+	dif_tx_pass_finish(p, &pass);
+	p->in_schedule = false;
+	p->has_schedule_time = false;
+	if (bursts == 0)
+		return false;
+
+	if (p->transfer_pending || wake_ns < 0)
+		dif_schedule(p);
+	else
+		timer_mod_deferred_ns(p->tx_bus_timer, wake_ns, dif_tx_reserve_horizon(p, wake_ns, burst_stages));
+	return true;
 }
 
 static void dif_update_mux(pmb887x_dif_t *p) {
@@ -1538,14 +1767,13 @@ static int dif_irq_router(void *opaque, int event_id) {
 	return 0;
 }
 
-static void dif_event_handler(void *opaque, int event_id, int level) {
+static void dif_event_handler(void *opaque, uint32_t events, int level) {
 	pmb887x_dif_t *p = opaque;
-	uint32_t mask = 1 << event_id;
-	if (level == 0 && (mask & FIFO_ICR_MASK) != 0) {
-		dif_fifo_clr_req(p, mask);
+	if (level == 0 && (events & FIFO_ICR_MASK) != 0) {
+		dif_fifo_clr_req(p, events);
 		dif_schedule(p);
 	}
-	if ((mask & pmb887x_srb_get_dmae(&p->srb)) != 0)
+	if ((events & pmb887x_srb_get_dmae(&p->srb)) != 0)
 		dif_trigger_dma(p);
 }
 
@@ -1623,21 +1851,24 @@ static void dif_realize(DeviceState *dev, Error **errp) {
 	}
 	dif_update_mux(p);
 
-	p->rx_refill_bh = qemu_bh_new(dif_rx_refill, p);
+	p->rx_refill_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, dif_rx_refill, p);
 	p->tx_bus_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, dif_tx_bus_wake, p);
+	dma_stream_reader_init(&p->tx_reader, &p->mmio, DIFv2_TXD, DIFv2_TXD + FIFO_IO_SIZE, sizeof(uint32_t));
 }
 
 static void dif_unrealize(DeviceState *dev) {
 	pmb887x_dif_t *p = PMB887X_DIF(dev);
 
-	qemu_bh_delete(p->rx_refill_bh);
+	timer_free(p->rx_refill_timer);
 	timer_free(p->tx_bus_timer);
+	dma_stream_reader_reset(&p->tx_reader);
 }
 
 static void dif_reset(DeviceState *dev) {
 	pmb887x_dif_t *p = PMB887X_DIF(dev);
 
-	qemu_bh_cancel(p->rx_refill_bh);
+	timer_del(p->rx_refill_timer);
+	dma_stream_reader_reset(&p->tx_reader);
 
 	pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
 	pmb887x_srb_reset(&p->srb);

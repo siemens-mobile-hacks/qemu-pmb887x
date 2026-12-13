@@ -28,6 +28,7 @@ typedef uintptr_t ram_addr_t;
 #define DIRTY_MEMORY_VGA       0
 #define DIRTY_MEMORY_CODE      1
 #define DIRTY_MEMORY_MIGRATION 2
-#define DIRTY_MEMORY_NUM       3        /* num of dirty bits */
+#define DIRTY_MEMORY_GUARD     3        /* physical_memory_guard_writes() */
+#define DIRTY_MEMORY_NUM       4        /* num of dirty bits */
 
 #endif

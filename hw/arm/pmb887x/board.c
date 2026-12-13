@@ -41,6 +41,10 @@
 
 #define TYPE_PMB887X_MACHINE MACHINE_TYPE_NAME("pmb887x")
 
+/* ARM926EJ-S TRM 2.3.2: write-back with lockdown format C, Harvard, 8 KB DCache, 4-way, 8-word lines */
+#define CTR_ICACHE_8K	0x1D112112
+#define CTR_ICACHE_16K	0x1D112152
+
 typedef struct pmb887x_machine_t pmb887x_machine_t;
 
 struct pmb887x_machine_t {
@@ -131,6 +135,8 @@ static void pmb887x_init(MachineState *machine) {
 	// PMB887X has no VFP coprocessor
 	if (object_property_find(cpuobj, "vfp"))
 		object_property_set_bool(cpuobj, "vfp", false, &error_fatal);
+
+	cpu->ctr = pmb887x_board()->cpu == CPU_PMB8876 ? CTR_ICACHE_16K : CTR_ICACHE_8K;
 
 	object_property_set_bool(cpuobj, "realized", false, &error_fatal);
 

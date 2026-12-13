@@ -499,15 +499,14 @@ static int usif_irq_router(void *opaque, int event_id) {
 	}
 }
 
-static void usif_event_handler(void *opaque, int event_id, int level) {
+static void usif_event_handler(void *opaque, uint32_t events, int level) {
 	pmb887x_usif_t *p = opaque;
-	uint32_t event = BIT(event_id);
-	bool is_request_cleared = level == 0 && (event & USIF_DMA_REQUESTS) != 0;
+	bool is_request_cleared = level == 0 && (events & USIF_DMA_REQUESTS) != 0;
 
 	if (is_request_cleared) {
-		if ((event & USIF_TX_REQUESTS) != 0)
+		if ((events & USIF_TX_REQUESTS) != 0)
 			p->is_tx_requested = false;
-		if ((event & USIF_RX_REQUESTS) != 0)
+		if ((events & USIF_RX_REQUESTS) != 0)
 			p->is_rx_requested = false;
 	}
 	usif_update_dma(p);

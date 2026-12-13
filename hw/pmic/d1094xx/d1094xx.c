@@ -199,6 +199,9 @@ struct D1094XXState {
     bool i2s_capture_unimplemented_reported;
     bool on_pressed;
     qemu_irq on_off_out;
+    qemu_irq vregusb;
+    qemu_irq pm_int;
+    bool vbus;
 };
 
 static bool d1094xx_output_is_enabled(const D1094XXState *s, D1094XXOutput output) {
@@ -348,6 +351,15 @@ static const uint8_t *d1094xx_get_reset_regs(uint32_t revision) {
     }
 }
 
+static void d1094xx_set_vbus(void *opaque, int _id, int level) {
+    D1094XXState *s = opaque;
+    if (s->vbus == (level != 0))
+        return;
+    s->vbus = level;
+    if (!(s->regs[D1094XX_IRQ_MASK_2] & D1094XX_IRQ_STATUS_2_USB_PRESENT))
+        qemu_irq_raise(s->pm_int);
+}
+
 static int d1094xx_event(I2CTarget *target, enum i2c_event _event) {
     D1094XX(OBJECT(target))->wcycle = 0;
     return 0;
@@ -357,6 +369,11 @@ static uint8_t d1094xx_recv(I2CTarget *target) {
     D1094XXState *s = D1094XX(OBJECT(target));
     uint8_t data = s->regs[s->reg];
 
+    if (s->reg == D1094XX_IRQ_STATUS_2) {
+        if (s->vbus)
+            data |= D1094XX_IRQ_STATUS_2_USB_PRESENT;
+        qemu_irq_lower(s->pm_int);
+    }
     DEBUG_IO_READ(&s->dbg, s->reg, 1, data);
     s->reg++;
     return data;
@@ -370,6 +387,8 @@ static int d1094xx_send(I2CTarget *target, uint8_t data) {
     } else {
         DEBUG_IO_WRITE(&s->dbg, s->reg, 1, data);
         s->regs[s->reg] = data;
+        if (s->reg == D1094XX_SUPPLY_ENABLE_2)
+            qemu_set_irq(s->vregusb, (data & D1094XX_SUPPLY_ENABLE_2_VREGUSB_EN) != 0);
         d1094xx_audio_register_write(s, s->reg, data);
         s->reg++;
     }
@@ -382,12 +401,14 @@ static void d1094xx_reset(DeviceState *dev) {
     D1094XXState *s = D1094XX(dev);
 
     qemu_set_irq(s->on_off_out, !s->on_pressed);
+    qemu_irq_lower(s->pm_int);
     s->reg = 0;
     s->wcycle = 0;
     s->i2s_capture_unimplemented_reported = false;
     audio_router_reset(&s->router);
 
     memcpy(s->regs, d1094xx_get_reset_regs(s->revision), sizeof(s->regs));
+    qemu_set_irq(s->vregusb, (s->regs[D1094XX_SUPPLY_ENABLE_2] & D1094XX_SUPPLY_ENABLE_2_VREGUSB_EN) != 0);
     s->output_gains[D1094XX_OUTPUT_MONO] = D1094XX_GAIN_MUTE;
     s->output_gains[D1094XX_OUTPUT_STEREO] = D1094XX_GAIN_MUTE;
     for (size_t reg = 0; reg < ARRAY_SIZE(s->regs); reg++)
@@ -420,6 +441,9 @@ static void d1094xx_init(Object *obj) {
     D1094XXState *s = D1094XX(obj);
 
     qdev_init_gpio_in_named(dev, d1094xx_on_off_handler, "ON_OFF", 1);
+    qdev_init_gpio_in_named(dev, d1094xx_set_vbus, "VBUS", 1);
+    qdev_init_gpio_out_named(dev, &s->pm_int, "PM_INT", 1);
+    qdev_init_gpio_out_named(dev, &s->vregusb, "VREGUSB", 1);
     qdev_init_gpio_out_named(dev, &s->on_off_out, "ON_OFF_OUT", 1);
     i2c_target_port_init(&s->i2c_port, dev, "I2C", I2C_TARGET(obj), &s->i2c_address);
     i2s_sink_port_init(&s->i2s_rx_port, dev, "I2S_RX", I2S_SINK(obj));

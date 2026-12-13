@@ -108,7 +108,9 @@ static void sccu_cal_timer_reset(void *opaque) {
 }
 
 static void sccu_set_active_state(pmb887x_sccu_t *p) {
-	p->sccuclksta = SCCU_SCCUCLKSTA_CPUCLK | SCCU_SCCUCLKSTA_GSMCLK;
+	p->sccuclksta = SCCU_SCCUCLKSTA_CPUCLK;
+	if (!p->enabled)
+		p->sccuclksta |= SCCU_SCCUCLKSTA_GSMCLK;
 	p->sccumsta = SCCU_SCCUMSTA_UC_ON;
 }
 

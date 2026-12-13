@@ -106,6 +106,17 @@ struct TranslationBlock {
     uint32_t fetch_line_count;
     uint32_t fetch_mark;
 
+    /*
+     * With cross-page links, page_addr[1] may hold a page that is not the
+     * one after the first: the code of a call that the TB runs inline.  It
+     * is mapped at page1_vaddr, and the TB covers its bytes from
+     * page1_first to page1_last.
+     */
+    bool is_page1_far;
+    uint16_t page1_first;
+    uint16_t page1_last;
+    vaddr page1_vaddr;
+
     struct tb_tc tc;
 
     /*

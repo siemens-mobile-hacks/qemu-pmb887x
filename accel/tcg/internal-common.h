@@ -25,6 +25,7 @@ extern bool one_insn_per_tb;
  * and unlinked whenever the TLB is flushed.
  */
 extern bool tcg_cross_page_links;
+extern bool tb_has_far_pages;
 
 extern bool icount_align_option;
 
@@ -118,6 +119,15 @@ static inline tb_page_addr_t get_page_addr_code(CPUArchState *env,
     void *discard;
     return get_page_addr_code_hostp(env, addr, &discard);
 }
+
+#ifndef CONFIG_USER_ONLY
+/*
+ * Like get_page_addr_code_hostp(), but returns -1 instead of raising an
+ * exception when @addr cannot be fetched from.
+ */
+tb_page_addr_t get_page_addr_code_hostp_nofault(CPUArchState *env, vaddr addr,
+                                                void **hostp);
+#endif
 
 /*
  * Access to the various translations structures need to be serialised

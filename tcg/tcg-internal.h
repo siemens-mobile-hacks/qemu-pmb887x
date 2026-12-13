@@ -33,6 +33,7 @@ extern TCGContext tcg_init_ctx;
 extern TCGContext **tcg_ctxs;
 extern unsigned int tcg_cur_ctxs;
 extern unsigned int tcg_max_ctxs;
+extern unsigned int tcg_region_reset_count;
 
 #ifdef CONFIG_USER_ONLY
 #define tcg_use_softmmu false

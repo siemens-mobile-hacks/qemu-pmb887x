@@ -1293,6 +1293,30 @@
             '*mux-port': 'uint16' } }
 
 ##
+# @UsbSlaveUsbipProperties:
+#
+# @listen: TCP address and port for USB/IP
+#
+# @auto-attach: Attach on enumeration (default: false)
+#
+# Since: 11.1
+##
+{ 'struct': 'UsbSlaveUsbipProperties',
+  'data': { 'listen': 'str', '*auto-attach': 'bool' } }
+
+##
+# @UsbVirtualSerialProperties:
+#
+# @host: ID of the virtual USB host
+#
+# @path: Character device specification for the serial port
+#
+# Since: 11.1
+##
+{ 'struct': 'UsbVirtualSerialProperties',
+  'data': { 'host': 'str', 'path': 'str' } }
+
+##
 # @ObjectType:
 #
 # Features:
@@ -1367,6 +1391,9 @@
     'tls-creds-psk',
     'tls-creds-x509',
     'tls-cipher-suites',
+    'usb-slave-usbip',
+    'usb-slave-virtual',
+    'usb-virtual-serial',
     { 'name': 'x-remote-object', 'features': [ 'unstable' ] },
     { 'name': 'x-vfio-user-server', 'features': [ 'unstable' ] }
   ] }
@@ -1447,6 +1474,8 @@
       'tls-creds-psk':              'TlsCredsPskProperties',
       'tls-creds-x509':             'TlsCredsX509Properties',
       'tls-cipher-suites':          'TlsCredsProperties',
+      'usb-slave-usbip':            'UsbSlaveUsbipProperties',
+      'usb-virtual-serial':         'UsbVirtualSerialProperties',
       'x-remote-object':            'RemoteObjectProperties',
       'x-vfio-user-server':         'VfioUserServerProperties'
   } }

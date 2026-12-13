@@ -252,6 +252,13 @@ static void dsp_sync_access(dsp_state_t *p) {
 	}
 }
 
+static void dsp_sync_ram_access(dsp_state_t *p) {
+	p->comm_transition_pending = false;
+	dsp_account_time(p);
+	if (p->pending_cycles != 0)
+		dsp_sync_access(p);
+}
+
 static void dsp_arm_sync_timer(dsp_state_t *p) {
 	p->sync_deadline_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + DSP_SYNC_PERIOD_NS;
 	timer_mod(p->sync_timer, p->sync_deadline_ns);
@@ -572,8 +579,7 @@ static uint64_t dsp_ram_read(void *opaque, hwaddr haddr, unsigned size) {
 
 	if (!dsp_mcu_interface_is_enabled(p))
 		return 0;
-	p->comm_transition_pending = false;
-	dsp_sync_access(p);
+	dsp_sync_ram_access(p);
 	value = dsp_runtime_shared_read_bytes(p->runtime, haddr, size);
 	return value;
 }
@@ -583,11 +589,9 @@ static void dsp_ram_write(void *opaque, hwaddr haddr, uint64_t value, unsigned s
 
 	if (!dsp_mcu_interface_is_enabled(p))
 		return;
-	p->comm_transition_pending = false;
-	dsp_sync_access(p);
+	dsp_sync_ram_access(p);
 
 	dsp_runtime_shared_write_bytes(p->runtime, haddr, value, size);
-	dsp_schedule_sync(p);
 }
 
 static const MemoryRegionOps ram_io_ops = {

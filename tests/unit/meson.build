@@ -49,6 +49,7 @@ tests = {
   'test-qapi-util': [],
   'test-interval-tree': [],
   'test-envlist': [],
+  'test-timer-deferred': [],
 }
 
 if have_system or have_tools

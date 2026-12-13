@@ -377,6 +377,10 @@ elif host_os == 'windows'
   if compiler.get_id() == 'clang' and compiler.get_linker_id() != 'ld.lld'
     error('On windows, you need to use lld with clang - use msys2 clang64/clangarm64 env')
   endif
+elif host_os == 'emscripten'
+  if cpu == 'wasm64' and get_option('wasm64_32bit_address_limit')
+    qemu_common_flags += '-DWASM64_MEMORY64_2'
+  endif
 endif
 
 # Choose instruction set (currently x86-only)
@@ -864,6 +868,12 @@ elif host_os == 'openbsd'
     # Disable OpenBSD W^X if available
     emulator_link_args = cc.get_supported_link_arguments('-Wl,-z,wxneeded')
   endif
+elif host_os == 'emscripten'
+  # Emscripten uses the optimization flag also during the link time.
+  # https://emscripten.org/docs/optimizing/Optimizing-Code.html#how-emscripten-optimizes
+  if get_option('optimization') != 'plain'
+    emulator_link_args += ['-O' + get_option('optimization')]
+  endif
 endif
 
 ###############################################
@@ -922,10 +932,6 @@ if have_tcg
   if host_arch == 'unknown'
     if not get_option('tcg_interpreter')
       error('Unsupported CPU @0@, try --enable-tcg-interpreter'.format(cpu))
-    endif
-  elif host_arch == 'wasm64'
-    if not get_option('tcg_interpreter')
-      error('WebAssembly host requires --enable-tcg-interpreter')
     endif
   elif get_option('tcg_interpreter')
     warning('Use of the TCG interpreter is not recommended on this host')
@@ -4122,6 +4128,18 @@ common_ss.add(hwcore)
 
 if have_system
   host_unit_tests += {
+    'usb-slave': {
+      'sources': files(
+        'tests/unit/test-usb-slave.c',
+        'hw/usb/slave.c',
+        'hw/usb/slave-port.c',
+        'hw/usb/slave-serial.c',
+        'hw/usb/slave-virtual.c',
+        'hw/usb/slave-cdc-acm.c',
+        'hw/usb/slave-pl2303.c',
+      ),
+      'dependencies': [qom, io, chardev, hwcore],
+    },
     'qdev': {
       'sources': files('tests/unit/test-qdev.c', 'hw/core/split-irq.c'),
       'dependencies': [qom, hwcore],
@@ -4362,6 +4380,9 @@ endif
 
 traceable = []
 emulators = {}
+if host_os == 'emscripten'
+  wasm_asyncify_list = find_program('scripts/wasm-asyncify-list.py')
+endif
 foreach target : target_dirs
   config_target = config_target_mak[target]
   target_name = config_target['TARGET_NAME']
@@ -4570,13 +4591,38 @@ foreach target : target_dirs
       exe_name += '-unsigned'
     endif
 
+    exe_link_args = link_args
+    exe_link_depends = [block_syms, qemu_syms]
+    if host_os == 'emscripten'
+      # Asyncify instruments only the functions that can be on the stack of
+      # a coroutine (util/coroutine-wasm.c): those annotated coroutine_fn or
+      # coroutine_mixed_fn.  emcc drops the annotations from the modules it
+      # finishes, so a link that only runs wasm-ld finds them.
+      probe = executable(exe_name + '-probe', exe['sources'],
+                         c_args: c_args,
+                         dependencies: arch_deps + exe['dependencies'],
+                         objects: lib.extract_all_objects(recursive: true),
+                         link_args: link_args + ['--oformat=bare',
+                                                 '-Wno-experimental',
+                                                 '--profiling-funcs'],
+                         name_suffix: 'wasm',
+                         build_by_default: false)
+      asyncify_only = custom_target(exe_name + '.asyncify-only',
+                                    input: probe,
+                                    output: exe_name + '.asyncify-only',
+                                    command: [wasm_asyncify_list,
+                                              '@INPUT@', '@OUTPUT@'])
+      exe_link_args += ['-sASYNCIFY_ONLY=@' + asyncify_only.full_path()]
+      exe_link_depends += asyncify_only
+    endif
+
     emulator = executable(exe_name, exe['sources'],
                install: true,
                c_args: c_args,
                dependencies: arch_deps + exe['dependencies'],
                objects: lib.extract_all_objects(recursive: true),
-               link_depends: [block_syms, qemu_syms],
-               link_args: link_args,
+               link_depends: exe_link_depends,
+               link_args: exe_link_args,
                win_subsystem: exe['win_subsystem'])
 
     if host_os == 'darwin'

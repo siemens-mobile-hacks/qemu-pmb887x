@@ -55,6 +55,8 @@ struct GSMAir {
     bool uplink_active;
     uint32_t uplink_complete_frame;
     bool uplink_complete_valid;
+    /* gsm_air_transmit_until() before this virtual time changes nothing */
+    int64_t uplink_settled_until;
 };
 
 /**

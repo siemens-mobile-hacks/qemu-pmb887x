@@ -284,6 +284,13 @@ void generic_handle_interrupt(CPUState *cpu, int mask)
 void cpu_interrupt(CPUState *cpu, int mask)
 {
     g_assert(bql_locked());
+    if (unlikely(qemu_clock_is_catching_up())) {
+        bool is_cpu_idle = cpu_clock_owner_position() == INT64_MAX;
+
+        if (!is_cpu_idle) {
+            error_report_once("a deferred virtual timer interrupted the CPU late");
+        }
+    }
 
     cpus_accel->handle_interrupt(cpu, mask);
 }

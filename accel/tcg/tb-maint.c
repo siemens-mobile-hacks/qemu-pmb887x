@@ -58,6 +58,7 @@ typedef struct TBJump {
 } TBJump;
 
 bool tcg_cross_page_links;
+bool tb_has_far_pages;
 static QemuSpin tb_cross_page_jumps_lock;
 static GArray *tb_cross_page_jumps;
 
@@ -1222,6 +1223,9 @@ tb_invalidate_phys_page_range__locked(CPUState *cpu,
         tb_last = tb_start + tb->size - 1;
         if (n == 0) {
             tb_last = MIN(tb_last, tb_start | ~TARGET_PAGE_MASK);
+        } else if (tb->is_page1_far) {
+            tb_start = tb_page_addr1(tb) + tb->page1_first;
+            tb_last = tb_page_addr1(tb) + tb->page1_last;
         } else {
             tb_start = tb_page_addr1(tb);
             tb_last = tb_start + (tb_last & ~TARGET_PAGE_MASK);

@@ -92,6 +92,7 @@ void tcg_vcpu_timers_start(CPUState *cpu)
 {
     tcg_cflags_set(cpu, CF_COUNT_CYCLES | tcg_memory_timing_cflags());
     cpu_clock_set_owner(&cpu->neg.cycle_count, &cpu->neg.cycle_limit);
+    qemu_clock_set_virtual_timers_thread();
 }
 
 static int64_t tcg_vcpu_timers_next_ns(void)
@@ -121,32 +122,51 @@ void tcg_vcpu_timers_wait_io_event(CPUState *cpu)
     qemu_process_cpu_events_timed(cpu, tcg_vcpu_timers_run_idle);
 }
 
-static bool tcg_vcpu_timers_wait_for_clock(CPUState *cpu)
+static bool tcg_vcpu_timers_wait_for_clock(CPUState *cpu, int64_t *position,
+                                           int64_t *real)
 {
-    int64_t position, real, until;
+    int64_t until;
 
     cpu_clock_owner_progress(false);
-    cpu_clock_owner_limit_lag();
-    position = cpu_clock_owner_position();
-    real = cpu_get_real_clock();
-    if (position - real < CPU_CLOCK_OWNER_LEAD_NS) {
+    *position = cpu_clock_owner_sync(real);
+    if (*position - *real < CPU_CLOCK_OWNER_LEAD_NS) {
         return false;
     }
-    until = position - CPU_CLOCK_OWNER_LEAD_NS / 2;
+    until = *position - CPU_CLOCK_OWNER_LEAD_NS / 2;
     if (cpu_get_real_clock() < until) {
-        qemu_cpu_sleep_ns(cpu, MAX(until - real, CPU_CLOCK_OWNER_LEAD_NS / 2));
+        qemu_cpu_sleep_ns(cpu, MAX(until - *real, CPU_CLOCK_OWNER_LEAD_NS / 2));
     }
     return true;
 }
 
 bool tcg_vcpu_timers_prepare_exec(CPUState *cpu)
 {
+    int64_t position, real;
+
     qemu_clock_run_timers(QEMU_CLOCK_VIRTUAL);
-    if (tcg_vcpu_timers_wait_for_clock(cpu)) {
+    if (tcg_vcpu_timers_wait_for_clock(cpu, &position, &real)) {
         return false;
     }
-    cpu_clock_owner_start_budget();
+    cpu_clock_owner_start_budget(position, real);
     return true;
+}
+
+bool tcg_vcpu_timers_continue_exec(CPUState *cpu)
+{
+    int64_t position, real;
+    bool can_continue;
+
+    bql_lock();
+    qemu_clock_run_timers(QEMU_CLOCK_VIRTUAL);
+    cpu_clock_owner_progress(false);
+    position = cpu_clock_owner_sync(&real);
+    can_continue = position - real < CPU_CLOCK_OWNER_LEAD_NS &&
+                   !qatomic_load_acquire(&cpu->exit_request);
+    if (can_continue) {
+        cpu_clock_owner_start_budget(position, real);
+    }
+    bql_unlock();
+    return can_continue;
 }
 
 static void tcg_cpu_reset_hold(CPUState *cpu)

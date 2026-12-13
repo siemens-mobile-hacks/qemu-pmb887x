@@ -281,6 +281,8 @@ static void tlb_mmu_resize_locked(CPUTLBDesc *desc, CPUTLBDescFast *fast,
 static void tlb_mmu_flush_locked(CPUTLBDesc *desc, CPUTLBDescFast *fast)
 {
     desc->n_used_entries = 0;
+    desc->n_fills = 0;
+    memset(desc->ram_groups, 0, sizeof(desc->ram_groups));
     desc->large_page_addr = -1;
     desc->large_page_mask = -1;
     desc->vindex = 0;
@@ -555,6 +557,10 @@ static void tlb_flush_page_by_mmuidx_async_0(CPUState *cpu,
     tb_jmp_cache_clear_page(cpu, addr - TARGET_PAGE_SIZE);
     tb_jmp_cache_clear_page(cpu, addr);
     tb_unlink_cross_page_jumps();
+    /* A TB with a far page is cached under the pc of its first page */
+    if (tb_has_far_pages) {
+        tcg_flush_jmp_cache(cpu);
+    }
 }
 
 /**
@@ -744,8 +750,9 @@ static void tlb_flush_range_by_mmuidx_async_0(CPUState *cpu,
     /*
      * If the length is larger than the jump cache size, then it will take
      * longer to clear each entry individually than it will to clear it all.
+     * A TB with a far page is cached under the pc of its first page.
      */
-    if (d.len >= (TARGET_PAGE_SIZE * TB_JMP_CACHE_SIZE)) {
+    if (d.len >= (TARGET_PAGE_SIZE * TB_JMP_CACHE_SIZE) || tb_has_far_pages) {
         tcg_flush_jmp_cache(cpu);
         return;
     }
@@ -876,6 +883,41 @@ void tlb_unprotect_code(ram_addr_t ram_addr)
 }
 
 
+#define TLB_RAM_BLOCK_BITS 16
+
+static uint64_t tlb_ram_block_bit(uintptr_t block)
+{
+    return 1ULL << ((block ^ (block >> 6)) & 63);
+}
+
+static uint64_t tlb_ram_range_mask(uintptr_t start, uintptr_t length)
+{
+    uintptr_t first = start >> TLB_RAM_BLOCK_BITS;
+    uintptr_t last = (start + length - 1) >> TLB_RAM_BLOCK_BITS;
+    uint64_t mask = 0;
+
+    if (last - first >= 63) {
+        return -1;
+    }
+    for (uintptr_t block = first; block <= last; block++) {
+        mask |= tlb_ram_block_bit(block);
+    }
+    return mask;
+}
+
+static unsigned tlb_ram_group_shift(CPUTLBDescFast *fast)
+{
+    return MAX(ctz64(tlb_n_entries(fast)) - ctz32(CPU_TLB_RAM_GROUPS), 0);
+}
+
+/* Records that entry @index may map the host page at @host for writing */
+static void tlb_ram_note_locked(CPUTLBDesc *desc, CPUTLBDescFast *fast,
+                                uintptr_t index, uintptr_t host)
+{
+    desc->ram_groups[index >> tlb_ram_group_shift(fast)] |=
+        tlb_ram_block_bit(host >> TLB_RAM_BLOCK_BITS);
+}
+
 /*
  * Dirty write flag handling
  *
@@ -896,9 +938,13 @@ static void tlb_reset_dirty_range_locked(CPUTLBEntryFull *full, CPUTLBEntry *ent
                                          uintptr_t start, uintptr_t length)
 {
     const uintptr_t addr = ent->addr_write;
-    int flags = addr | full->slow_flags[MMU_DATA_STORE];
+    int flags = addr & (TLB_INVALID_MASK | TLB_NOTDIRTY);
 
-    flags &= TLB_INVALID_MASK | TLB_MMIO | TLB_DISCARD_WRITE | TLB_NOTDIRTY;
+    /* tlb_set_compare() sets TLB_FORCE_SLOW with any slow flag */
+    if (flags == 0 && (addr & TLB_FORCE_SLOW)) {
+        flags = full->slow_flags[MMU_DATA_STORE] &
+                (TLB_MMIO | TLB_DISCARD_WRITE);
+    }
     if (flags == 0) {
         uintptr_t host = (addr & TARGET_PAGE_MASK) + ent->addend;
         if ((host - start) < length) {
@@ -924,15 +970,21 @@ static inline void copy_tlb_helper_locked(CPUTLBEntry *d, const CPUTLBEntry *s)
 void tlb_reset_dirty(CPUState *cpu, uintptr_t start, uintptr_t length)
 {
     int mmu_idx;
+    uint64_t mask = tlb_ram_range_mask(start, length);
 
     qemu_spin_lock(&cpu->neg.tlb.c.lock);
     for (mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
         CPUTLBDesc *desc = &cpu->neg.tlb.d[mmu_idx];
         CPUTLBDescFast *fast = cpu_tlb_fast(cpu, mmu_idx);
+        unsigned int shift = tlb_ram_group_shift(fast);
         unsigned int n = tlb_n_entries(fast);
         unsigned int i;
 
         for (i = 0; i < n; i++) {
+            if (!(desc->ram_groups[i >> shift] & mask)) {
+                i |= (1u << shift) - 1;
+                continue;
+            }
             tlb_reset_dirty_range_locked(&desc->fulltlb[i], &fast->table[i],
                                          start, length);
         }
@@ -1019,6 +1071,27 @@ static inline void tlb_set_compare(CPUTLBEntryFull *full, CPUTLBEntry *ent,
     full->slow_flags[access_type] = flags;
 }
 
+#define TLB_GROW_MAX_ENTRIES (1 << 14)
+
+/*
+ * A guest that rarely flushes its TLB never reaches the resize policy, which
+ * runs at flush time: double the table once it has refilled twice its size
+ * since the last flush.  The doubling flushes the table once.
+ */
+static void tlb_grow_on_fills(CPUState *cpu, int mmu_idx)
+{
+    CPUTLBDesc *desc = &cpu->neg.tlb.d[mmu_idx];
+    size_t n = tlb_n_entries(cpu_tlb_fast(cpu, mmu_idx));
+
+    if (++desc->n_fills <= 2 * n || n >= TLB_GROW_MAX_ENTRIES) {
+        return;
+    }
+    qemu_spin_lock(&cpu->neg.tlb.c.lock);
+    desc->window_max_entries = n;
+    tlb_flush_one_mmuidx_locked(cpu, mmu_idx, get_clock_realtime());
+    qemu_spin_unlock(&cpu->neg.tlb.c.lock);
+}
+
 /*
  * Add a new TLB entry. At most one entry for a given virtual address
  * is permitted. Only a single TARGET_PAGE_SIZE region is mapped, the
@@ -1043,6 +1116,9 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
 
     assert_cpu_is_self(cpu);
 
+    if (qemu_virtual_timers_on_vcpu) {
+        tlb_grow_on_fills(cpu, mmu_idx);
+    }
     if (full->lg_page_size <= TARGET_PAGE_BITS) {
         sz = TARGET_PAGE_SIZE;
     } else {
@@ -1184,6 +1260,9 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
     tlb_set_compare(full, &tn, addr_page, write_flags,
                     MMU_DATA_STORE, prot & PAGE_WRITE);
 
+    if (is_ram && (prot & PAGE_WRITE)) {
+        tlb_ram_note_locked(desc, cpu_tlb_fast(cpu, mmu_idx), index, addend);
+    }
     copy_tlb_helper_locked(te, &tn);
     tlb_n_used_entries_inc(cpu, mmu_idx);
     qemu_spin_unlock(&tlb->c.lock);
@@ -1327,6 +1406,12 @@ static bool victim_tlb_hit(CPUState *cpu, size_t mmu_idx, size_t index,
             copy_tlb_helper_locked(&tmptlb, tlb);
             copy_tlb_helper_locked(tlb, vtlb);
             copy_tlb_helper_locked(vtlb, &tmptlb);
+            if (!(tlb->addr_write & TLB_INVALID_MASK)) {
+                tlb_ram_note_locked(&cpu->neg.tlb.d[mmu_idx],
+                                    cpu_tlb_fast(cpu, mmu_idx), index,
+                                    (tlb->addr_write & TARGET_PAGE_MASK) +
+                                    tlb->addend);
+            }
             qemu_spin_unlock(&cpu->neg.tlb.c.lock);
 
             CPUTLBEntryFull *f1 = &cpu->neg.tlb.d[mmu_idx].fulltlb[index];
@@ -1343,8 +1428,12 @@ static void notdirty_write(CPUState *cpu, vaddr mem_vaddr, unsigned size,
                            CPUTLBEntryFull *full, uintptr_t retaddr)
 {
     ram_addr_t ram_addr = mem_vaddr + full->xlat_offset;
+    uint8_t clients = DIRTY_CLIENTS_NOCODE;
 
     trace_memory_notdirty_write_access(mem_vaddr, ram_addr, size);
+    if (physical_memory_handle_write_guards(ram_addr, size)) {
+        clients &= ~(1 << DIRTY_MEMORY_GUARD);
+    }
 
     if (!physical_memory_get_dirty_flag(ram_addr, DIRTY_MEMORY_CODE)) {
         tb_invalidate_phys_range_fast(cpu, ram_addr, size, retaddr);
@@ -1354,9 +1443,12 @@ static void notdirty_write(CPUState *cpu, vaddr mem_vaddr, unsigned size,
      * Set both VGA and migration bits for simplicity and to remove
      * the notdirty callback faster.
      */
-    physical_memory_set_dirty_range(ram_addr, size, DIRTY_CLIENTS_NOCODE);
+    physical_memory_set_dirty_range(ram_addr, size, clients);
 
-    /* We remove the notdirty callback only if the code has been flushed. */
+    /*
+     * We remove the notdirty callback only if the code has been flushed
+     * and no write guard is left on the page.
+     */
     if (!physical_memory_is_clean(ram_addr)) {
         trace_memory_notdirty_set_dirty(mem_vaddr);
         tlb_set_dirty(cpu, mem_vaddr);
@@ -1564,6 +1656,23 @@ tb_page_addr_t get_page_addr_code_hostp(CPUArchState *env, vaddr addr,
     }
 
     return qemu_ram_addr_from_host_nofail(p);
+}
+
+tb_page_addr_t get_page_addr_code_hostp_nofault(CPUArchState *env, vaddr addr,
+                                                void **hostp)
+{
+    CPUTLBEntryFull *full;
+    int flags;
+
+    flags = probe_access_internal(env_cpu(env), addr, 1, MMU_INST_FETCH,
+                                  cpu_mmu_index(env_cpu(env), true), true,
+                                  hostp, &full, 0, false);
+    if ((flags & TLB_INVALID_MASK) || *hostp == NULL ||
+        full->lg_page_size < TARGET_PAGE_BITS) {
+        *hostp = NULL;
+        return -1;
+    }
+    return qemu_ram_addr_from_host_nofail(*hostp);
 }
 
 /* Load/store with atomicity primitives. */
@@ -1960,6 +2069,7 @@ static uint64_t int_ld_mmio_beN(CPUState *cpu, CPUTLBEntryFull *full,
         if (tcg_cflags_has(cpu, CF_MEMORY_TIMING)) {
             cpu->neg.cycle_count += memory_region_get_read_cycles(mr);
         }
+        qemu_clock_catch_up();
         r = memory_region_dispatch_read(mr, mr_offset, &val,
                                         this_mop, full->attrs);
         if (unlikely(r != MEMTX_OK)) {
@@ -2477,6 +2587,7 @@ static uint64_t int_st_mmio_leN(CPUState *cpu, CPUTLBEntryFull *full,
         this_size = 1 << this_mop;
         this_mop |= MO_LE;
 
+        qemu_clock_revoke_deferred();
         r = memory_region_dispatch_write(mr, mr_offset, val_le,
                                          this_mop, full->attrs);
         if (unlikely(r != MEMTX_OK)) {

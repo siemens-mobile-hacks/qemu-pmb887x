@@ -42,6 +42,7 @@ struct AudioLineSinkClass {
 struct AudioLineSinkPort {
     QDevBusPort parent;
     AudioLineSink *sink;
+    AudioLineSinkClass *klass;
 };
 
 AudioLineBus *audio_line_bus_init(DeviceState *parent, const char *name);

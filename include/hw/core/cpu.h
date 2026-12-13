@@ -205,6 +205,7 @@ typedef uint32_t MMUIdxMap;
 
 /* Use a fully associative victim tlb of 8 entries. */
 #define CPU_VTLB_SIZE 8
+#define CPU_TLB_RAM_GROUPS 256
 
 /*
  * The full TLB entry, which is not accessed by generated TCG code,
@@ -288,6 +289,13 @@ typedef struct CPUTLBDesc {
     /* maximum number of entries observed in the window */
     size_t window_max_entries;
     size_t n_used_entries;
+    /* TLB fills since the last flush, for qemu_virtual_timers_on_vcpu */
+    size_t n_fills;
+    /*
+     * For each of CPU_TLB_RAM_GROUPS equal index ranges, one bit per hashed
+     * 64 KB block of host memory that its writable RAM entries may map.
+     */
+    uint64_t ram_groups[CPU_TLB_RAM_GROUPS];
     /* The next index to use in the tlb victim table.  */
     size_t vindex;
     /* The tlb victim table, in two parts.  */
@@ -352,15 +360,22 @@ typedef union IcountDecr {
     } u16;
 } IcountDecr;
 
+#define TB_RETURN_LINKS 16
+
 /**
  * CPUNegativeOffsetState: Elements of CPUState most efficiently accessed
  *                         from CPUArchState, via small negative offsets.
+ * @return_link_top: Latest entry of @return_links.
+ * @return_links: Ring of lookup links of the return addresses of the latest
+ *                calls, before @tlb to keep the TLB close to CPUArchState.
  * @can_do_io: True if memory-mapped IO is allowed.
  * @plugin_mem_cbs: active plugin memory callbacks
  * @plugin_mem_value_low: 64 lower bits of latest accessed mem value.
  * @plugin_mem_value_high: 64 higher bits of latest accessed mem value.
  */
 typedef struct CPUNegativeOffsetState {
+    uint32_t return_link_top;
+    TBLookupLink *return_links[TB_RETURN_LINKS];
     CPUTLB tlb;
 #ifdef CONFIG_PLUGIN
     /*

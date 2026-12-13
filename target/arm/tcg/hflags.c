@@ -577,9 +577,61 @@ static CPUARMTBFlags rebuild_hflags_internal(CPUARMState *env)
     }
 }
 
+/*
+ * Without these features the A32 hflags depend only on the EL, SCTLR and
+ * CPSR; assert_hflags_rebuild_correctly() checks the result.
+ */
+static bool rebuild_hflags_a32_pre_v6(CPUARMState *env, CPUARMTBFlags *out)
+{
+    uint64_t general_features =
+        (1ULL << ARM_FEATURE_M) | (1ULL << ARM_FEATURE_AARCH64) |
+        (1ULL << ARM_FEATURE_EL2) | (1ULL << ARM_FEATURE_EL3) |
+        (1ULL << ARM_FEATURE_PMSA) | (1ULL << ARM_FEATURE_V6);
+    uint64_t sctlr = env->cp15.sctlr_el[1];
+    uint32_t cpsr = env->uncached_cpsr;
+    CPUARMTBFlags flags = {};
+    ARMMMUIdx mmu_idx;
+    int el;
+
+    if (env->features & general_features) {
+        return false;
+    }
+    el = arm_current_el(env);
+    if (el > 1) {
+        return false;
+    }
+
+    if (el == 0) {
+        mmu_idx = ARMMMUIdx_E10_0;
+    } else if (cpsr & CPSR_PAN) {
+        mmu_idx = ARMMMUIdx_E10_1_PAN;
+    } else {
+        mmu_idx = ARMMMUIdx_E10_1;
+    }
+    if ((sctlr & SCTLR_A) || !(sctlr & SCTLR_M)) {
+        DP_TBFLAG_ANY(flags, ALIGN_MEM, 1);
+    }
+    if (cpsr & CPSR_IL) {
+        DP_TBFLAG_ANY(flags, PSTATE__IL, 1);
+    }
+    if (sctlr & SCTLR_B) {
+        DP_TBFLAG_A32(flags, SCTLR__B, 1);
+    }
+    if (cpsr & CPSR_E) {
+        DP_TBFLAG_ANY(flags, BE_DATA, 1);
+    }
+    DP_TBFLAG_A32(flags, NS, 1);
+    DP_TBFLAG_ANY(flags, MMUIDX, arm_to_core_mmu_idx(mmu_idx));
+
+    *out = flags;
+    return true;
+}
+
 void arm_rebuild_hflags(CPUARMState *env)
 {
-    env->hflags = rebuild_hflags_internal(env);
+    if (!rebuild_hflags_a32_pre_v6(env, &env->hflags)) {
+        env->hflags = rebuild_hflags_internal(env);
+    }
 }
 
 /*

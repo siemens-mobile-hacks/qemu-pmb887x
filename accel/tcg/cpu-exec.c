@@ -186,6 +186,16 @@ static bool tb_lookup_cmp(const void *p, const void *d)
              * is different for the new TB.  Therefore any exception raised
              * here by the faulting lookup is not premature.
              */
+#ifndef CONFIG_USER_ONLY
+            if (tb->is_page1_far) {
+                void *host;
+
+                /* The TB may leave before it reaches its far page */
+                phys_page1 = get_page_addr_code_hostp_nofault(
+                    desc->env, tb->page1_vaddr, &host);
+                return tb_phys_page1 == phys_page1;
+            }
+#endif
             virt_page1 = TARGET_PAGE_ALIGN(desc->s->pc);
             phys_page1 = get_page_addr_code(desc->env, virt_page1);
             if (tb_phys_page1 == phys_page1) {
@@ -420,9 +430,7 @@ const void *HELPER(lookup_tb_ptr)(CPUArchState *env)
 }
 
 static bool tb_lookup_link_can_reuse(CPUState *cpu,
-                                     const TranslationBlock *tb,
-                                     const TCGTBCPUState *s,
-                                     const TBLookupLink *link)
+                                     const TranslationBlock *tb)
 {
     if (!QTAILQ_EMPTY(&cpu->breakpoints)) {
         return false;
@@ -430,10 +438,7 @@ static bool tb_lookup_link_can_reuse(CPUState *cpu,
     if (qemu_loglevel_mask(CPU_LOG_TB_CPU | CPU_LOG_EXEC)) {
         return false;
     }
-    if (tb_cflags(tb) & CF_MEMORY_TIMING) {
-        return false;
-    }
-    return s->cs_base == link->cs_base;
+    return !(tb_cflags(tb) & CF_MEMORY_TIMING);
 }
 
 const void *HELPER(lookup_tb_ptr_link)(CPUArchState *env, void *opaque)
@@ -447,10 +452,11 @@ const void *HELPER(lookup_tb_ptr_link)(CPUArchState *env, void *opaque)
     if (tb == NULL) {
         return tcg_code_gen_epilogue;
     }
-    if (tb_lookup_link_can_reuse(cpu, tb, &s, link)) {
+    if (tb_lookup_link_can_reuse(cpu, tb)) {
         link->generation = generation;
         link->code = tb->tc.ptr;
         link->pc = s.pc;
+        link->cs_base = s.cs_base;
         link->flags = s.flags;
     }
     return tb->tc.ptr;
@@ -694,7 +700,8 @@ static inline void tb_add_jump(TranslationBlock *tb, int n,
 
     qemu_spin_unlock(&tb_next->jmp_lock);
 
-    if (tcg_cross_page_links && ((tb->pc ^ tb_next->pc) & TARGET_PAGE_MASK)) {
+    if (tcg_cross_page_links && (((tb->pc ^ tb_next->pc) & TARGET_PAGE_MASK) ||
+                                 tb_next->is_page1_far)) {
         tb_record_cross_page_jump(tb, n);
     }
 
@@ -935,6 +942,13 @@ static inline bool cpu_handle_interrupt(CPUState *cpu,
      */
     if (unlikely(qatomic_load_acquire(&cpu->exit_request)) ||
         icount_exit_request(cpu) || cpu_cycle_budget_expired(cpu)) {
+#ifndef CONFIG_USER_ONLY
+        if (cpu_cycle_budget_expired(cpu) && qemu_virtual_timers_on_vcpu &&
+            cpu->exception_index == -1 && tcg_vcpu_timers_continue_exec(cpu)) {
+            *last_tb = NULL;
+            return false;
+        }
+#endif /* !CONFIG_USER_ONLY */
         if (cpu->exception_index == -1) {
             cpu->exception_index = EXCP_INTERRUPT;
         }
@@ -1057,7 +1071,7 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
              * direct jump to a TB spanning two pages because the mapping
              * for the second page can change.
              */
-            if (tb_page_addr1(tb) != -1) {
+            if (tb_page_addr1(tb) != -1 && !tb->is_page1_far) {
                 last_tb = NULL;
             }
 #endif
@@ -1072,6 +1086,11 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
             }
 
             cpu_loop_exec_tb(cpu, tb, s.pc, &last_tb, &tb_exit);
+
+            /* The TB ended with an exception: take it before interrupts */
+            if (unlikely(cpu->exception_index >= 0)) {
+                break;
+            }
 
             /* Try to align the host and virtual clocks
                if the guest is in advance */

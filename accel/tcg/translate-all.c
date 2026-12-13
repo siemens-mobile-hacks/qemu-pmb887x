@@ -340,6 +340,10 @@ static int setjmp_gen_code(CPUArchState *env, TranslationBlock *tb,
     assert(tb->size != 0);
     tcg_ctx->cpu = NULL;
     *max_insns = tb->icount;
+    /* Every vCPU runs the TBs, so only a lone vCPU fixes their env */
+    if (!CPU_NEXT(first_cpu)) {
+        tcg_ctx->tb_env = env;
+    }
 
     return tcg_gen_code(tcg_ctx, tb, pc);
 }

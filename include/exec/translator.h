@@ -77,6 +77,8 @@ struct DisasContextBase {
     uint32_t fetch_cycles;
     uint32_t fetch_line_count;
     int max_insns;
+    /* One past the last code byte translated on the first page. */
+    vaddr page0_end;
     bool plugin_enabled;
     bool fake_insn;
     uint8_t code_mmuidx;
@@ -167,11 +169,41 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
 bool translator_use_goto_tb(DisasContextBase *db, vaddr dest);
 
 /**
+ * translator_enter_far_page
+ * @env: CPU state
+ * @db: Disassembly context
+ * @page: Virtual address of a code page
+ *
+ * Let the TB translate code on @page, which need not follow its first
+ * page: the code of a call that the TB runs inline.  The TB has one such
+ * page; return false if @page is not it and cannot become it.
+ */
+bool translator_enter_far_page(CPUArchState *env, DisasContextBase *db,
+                               vaddr page);
+
+/**
+ * translator_use_lookup_links
+ * @db: Disassembly context
+ *
+ * Return true if indirect exits of the current TB may use lookup links.
+ */
+bool translator_use_lookup_links(DisasContextBase *db);
+
+/**
+ * translator_return_link_push
+ * @db: Disassembly context
+ *
+ * Emit code that remembers the return address of the call being translated,
+ * for an indirect exit that returns with tcg_gen_return_lookup_and_goto_ptr().
+ */
+void translator_return_link_push(DisasContextBase *db);
+
+/**
  * translator_lookup_link_new
  * @db: Disassembly context
  *
- * Return a lookup link for an indirect exit of the current TB whose target
- * has the cs_base of the current TB, or NULL if such links are not used.
+ * Return a lookup link for an indirect exit of the current TB, or NULL if
+ * the TB does not use lookup links.
  */
 TBLookupLink *translator_lookup_link_new(DisasContextBase *db);
 
@@ -185,6 +217,15 @@ TBLookupLink *translator_lookup_link_new(DisasContextBase *db);
  */
 void translator_count_cycles(DisasContextBase *db, uint32_t cycles,
                              bool dynamic);
+
+/**
+ * translator_refund_cycles:
+ * @cycles: CPU cycles the TB counted for instructions it does not execute
+ *
+ * Takes @cycles back from the CF_COUNT_CYCLES count when execution reaches
+ * this point of the TB, for an exit that leaves before its last instruction.
+ */
+void translator_refund_cycles(uint32_t cycles);
 
 /**
  * translator_io_start

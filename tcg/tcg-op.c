@@ -28,6 +28,7 @@
 #include "tcg/tcg-op-common.h"
 #include "exec/translation-block.h"
 #include "exec/plugin-gen.h"
+#include "hw/core/cpu.h"
 #include "tcg-internal.h"
 #include "tcg-has.h"
 
@@ -2621,7 +2622,90 @@ void tcg_gen_lookup_and_goto_ptr(void)
     tcg_temp_free_ptr(ptr);
 }
 
+/*
+ * Jump to the code of @link when it is current and matches @pc, @cs_base and
+ * @flags, otherwise look the TB up and update @link.  @link must stay valid
+ * across the branches, so it is a TB-lifetime temp or a constant.
+ */
+static void gen_link_lookup_and_goto_ptr(TCGv_ptr link, TCGv_i64 pc,
+                                         TCGv_i64 cs_base, TCGv_i32 flags)
+{
+    TCGv_i64 generation = tcg_temp_ebb_new_i64();
+    TCGv_i64 value = tcg_temp_ebb_new_i64();
+    TCGv_i32 link_flags = tcg_temp_ebb_new_i32();
+    TCGv_ptr ptr = tcg_temp_ebb_new_ptr();
+    TCGLabel *lookup = gen_new_label();
+
+    tcg_gen_ld_i64(generation, tcg_constant_ptr(&tb_lookup_link_generation),
+                   0);
+    tcg_gen_ld_i64(value, link, offsetof(TBLookupLink, generation));
+    tcg_gen_brcond_i64(TCG_COND_NE, generation, value, lookup);
+    tcg_gen_ld_i64(value, link, offsetof(TBLookupLink, pc));
+    tcg_gen_brcond_i64(TCG_COND_NE, pc, value, lookup);
+    tcg_gen_ld_i64(value, link, offsetof(TBLookupLink, cs_base));
+    tcg_gen_brcond_i64(TCG_COND_NE, cs_base, value, lookup);
+    tcg_gen_ld_i32(link_flags, link, offsetof(TBLookupLink, flags));
+    tcg_gen_brcond_i32(TCG_COND_NE, flags, link_flags, lookup);
+    tcg_gen_ld_ptr(ptr, link, offsetof(TBLookupLink, code));
+    tcg_gen_op1i(INDEX_op_goto_ptr, TCG_TYPE_PTR, tcgv_ptr_arg(ptr));
+
+    gen_set_label(lookup);
+    gen_helper_lookup_tb_ptr_link(ptr, tcg_env, link);
+    tcg_gen_op1i(INDEX_op_goto_ptr, TCG_TYPE_PTR, tcgv_ptr_arg(ptr));
+    tcg_temp_free_ptr(ptr);
+    tcg_temp_free_i32(link_flags);
+    tcg_temp_free_i64(value);
+    tcg_temp_free_i64(generation);
+}
+
 void tcg_gen_linked_lookup_and_goto_ptr(TBLookupLink *link, TCGv_i64 pc,
+                                        TCGv_i64 cs_base, TCGv_i32 flags)
+{
+    if (tcg_ctx->gen_tb->cflags & CF_NO_GOTO_PTR) {
+        tcg_gen_exit_tb(NULL, 0);
+        return;
+    }
+
+    plugin_gen_disable_mem_helpers();
+    gen_link_lookup_and_goto_ptr(tcg_constant_ptr(link), pc, cs_base, flags);
+}
+
+#define RETURN_LINK_TOP_OFS \
+    (offsetof(CPUState, neg.return_link_top) - sizeof(CPUState))
+#define RETURN_LINKS_OFS \
+    (offsetof(CPUState, neg.return_links) - sizeof(CPUState))
+
+QEMU_BUILD_BUG_ON(TB_RETURN_LINKS & (TB_RETURN_LINKS - 1));
+
+/* Return env plus the byte offset of ring entry @top. */
+static TCGv_ptr gen_return_link_slot(TCGv_i32 top)
+{
+    TCGv_ptr slot = tcg_temp_ebb_new_ptr();
+    TCGv_i32 offset = tcg_temp_ebb_new_i32();
+
+    tcg_gen_shli_i32(offset, top, ctz32(sizeof(TBLookupLink *)));
+    tcg_gen_ext_i32_ptr(slot, offset);
+    tcg_temp_free_i32(offset);
+    tcg_gen_add_ptr(slot, slot, tcg_env);
+    return slot;
+}
+
+void tcg_gen_return_link_push(TBLookupLink *link)
+{
+    TCGv_i32 top = tcg_temp_ebb_new_i32();
+
+    tcg_gen_ld_i32(top, tcg_env, RETURN_LINK_TOP_OFS);
+    tcg_gen_addi_i32(top, top, 1);
+    tcg_gen_andi_i32(top, top, TB_RETURN_LINKS - 1);
+    tcg_gen_st_i32(top, tcg_env, RETURN_LINK_TOP_OFS);
+
+    TCGv_ptr slot = gen_return_link_slot(top);
+    tcg_gen_st_ptr(tcg_constant_ptr(link), slot, RETURN_LINKS_OFS);
+    tcg_temp_free_ptr(slot);
+    tcg_temp_free_i32(top);
+}
+
+void tcg_gen_return_lookup_and_goto_ptr(TCGv_i64 pc, TCGv_i64 cs_base,
                                         TCGv_i32 flags)
 {
     if (tcg_ctx->gen_tb->cflags & CF_NO_GOTO_PTR) {
@@ -2629,35 +2713,30 @@ void tcg_gen_linked_lookup_and_goto_ptr(TBLookupLink *link, TCGv_i64 pc,
         return;
     }
 
-    TCGv_ptr link_ptr = tcg_constant_ptr(link);
-    TCGv_i64 generation = tcg_temp_ebb_new_i64();
-    TCGv_i64 link_generation = tcg_temp_ebb_new_i64();
-    TCGv_i64 link_pc = tcg_temp_ebb_new_i64();
-    TCGv_i32 link_flags = tcg_temp_ebb_new_i32();
-    TCGv_ptr ptr = tcg_temp_ebb_new_ptr();
-    TCGLabel *lookup = gen_new_label();
+    TCGv_i32 top = tcg_temp_ebb_new_i32();
+    TCGv_ptr link = tcg_temp_new_ptr();
+    TCGLabel *unlinked = gen_new_label();
 
     plugin_gen_disable_mem_helpers();
-    tcg_gen_ld_i64(generation, tcg_constant_ptr(&tb_lookup_link_generation),
-                   0);
-    tcg_gen_ld_i64(link_generation, link_ptr,
-                   offsetof(TBLookupLink, generation));
-    tcg_gen_brcond_i64(TCG_COND_NE, generation, link_generation, lookup);
-    tcg_gen_ld_i64(link_pc, link_ptr, offsetof(TBLookupLink, pc));
-    tcg_gen_brcond_i64(TCG_COND_NE, pc, link_pc, lookup);
-    tcg_gen_ld_i32(link_flags, link_ptr, offsetof(TBLookupLink, flags));
-    tcg_gen_brcond_i32(TCG_COND_NE, flags, link_flags, lookup);
-    tcg_gen_ld_ptr(ptr, link_ptr, offsetof(TBLookupLink, code));
-    tcg_gen_op1i(INDEX_op_goto_ptr, TCG_TYPE_PTR, tcgv_ptr_arg(ptr));
+    tcg_gen_ld_i32(top, tcg_env, RETURN_LINK_TOP_OFS);
+    TCGv_ptr slot = gen_return_link_slot(top);
+    tcg_gen_ld_ptr(link, slot, RETURN_LINKS_OFS);
+    tcg_gen_st_ptr(tcg_constant_ptr(NULL), slot, RETURN_LINKS_OFS);
+    tcg_temp_free_ptr(slot);
+    tcg_gen_subi_i32(top, top, 1);
+    tcg_gen_andi_i32(top, top, TB_RETURN_LINKS - 1);
+    tcg_gen_st_i32(top, tcg_env, RETURN_LINK_TOP_OFS);
+    tcg_temp_free_i32(top);
 
-    gen_set_label(lookup);
-    gen_helper_lookup_tb_ptr_link(ptr, tcg_env, link_ptr);
+    tcg_gen_brcondi_ptr(TCG_COND_EQ, link, 0, unlinked);
+    gen_link_lookup_and_goto_ptr(link, pc, cs_base, flags);
+
+    gen_set_label(unlinked);
+    TCGv_ptr ptr = tcg_temp_ebb_new_ptr();
+    gen_helper_lookup_tb_ptr(ptr, tcg_env);
     tcg_gen_op1i(INDEX_op_goto_ptr, TCG_TYPE_PTR, tcgv_ptr_arg(ptr));
     tcg_temp_free_ptr(ptr);
-    tcg_temp_free_i32(link_flags);
-    tcg_temp_free_i64(link_pc);
-    tcg_temp_free_i64(link_generation);
-    tcg_temp_free_i64(generation);
+    tcg_temp_free_ptr(link);
 }
 
 void tcg_gen_goto_ptr(TCGv_ptr ptr)

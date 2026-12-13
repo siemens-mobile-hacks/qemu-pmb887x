@@ -409,6 +409,8 @@ static inline int r14_bank_number(int mode)
 void arm_cpu_register(const ARMCPUInfo *info);
 
 void arm_do_plugin_vcpu_discon_cb(CPUState *cs, uint64_t from);
+void arm_take_svc_aarch32(CPUARMState *env, uint32_t syndrome);
+void arm_request_unmasked_interrupt_exit(CPUARMState *env);
 void register_cp_regs_for_features(ARMCPU *cpu);
 void arm_init_cpreg_list(ARMCPU *cpu);
 

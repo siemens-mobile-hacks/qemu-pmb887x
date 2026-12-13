@@ -84,6 +84,8 @@ typedef void QEMUTimerListNotifyCB(void *opaque, QEMUClockType type);
 
 struct QEMUTimer {
     int64_t expire_time;        /* in nanoseconds */
+    int64_t horizon_time;       /* see timer_mod_deferred_ns() */
+    bool is_lagging;            /* armed for a time the vCPU has passed */
     QEMUTimerList *timer_list;
     QEMUTimerCB *cb;
     void *opaque;
@@ -181,11 +183,17 @@ extern bool qemu_virtual_timers_on_vcpu;
 
 /*
  * With qemu_virtual_timers_on_vcpu, the virtual clock reads no later than the
- * expiry of the earliest pending main_loop_tlg virtual timer; INT64_MAX
- * otherwise.
+ * expiry of the earliest pending main_loop_tlg virtual timer, or the horizon
+ * of the deferred timers before it; INT64_MAX otherwise.
  */
 extern int64_t qemu_virtual_clock_cap;
 extern int64_t qemu_virtual_clock_last;
+/*
+ * Changes whenever the horizons of deferred timers are revoked: an owner may
+ * keep a horizon it computed while the epoch stays the same.  BQL holders
+ * only.
+ */
+extern uint64_t qemu_virtual_deferred_epoch;
 
 /**
  * qemu_clock_expire_time_ns:
@@ -346,6 +354,84 @@ int64_t timerlist_deadline_ns(QEMUTimerList *timer_list);
  * Returns: true if any timer expired
  */
 bool timerlist_run_timers(QEMUTimerList *timer_list);
+
+/**
+ * timer_mod_deferred_ns:
+ * @ts: the timer of a main_loop_tlg virtual clock
+ * @expire_time: the guest time of the event, in nanoseconds
+ * @horizon_time: no earlier than @expire_time
+ *
+ * With qemu_virtual_timers_on_vcpu, arms @ts for @expire_time but lets the
+ * vCPU run on until @horizon_time.  The owner promises that until then the
+ * callback, and the timers it arms, neither interrupt the CPU nor write RAM
+ * nor change anything else the guest sees other than through MMIO; what they
+ * read from RAM the owner guards with
+ * physical_memory_guard_writes(qemu_clock_revoke_deferred_cb).  The callback
+ * runs in the order of @expire_time with every other virtual timer: at the
+ * latest at @horizon_time, or earlier when the guest accesses MMIO, another
+ * timer expires or a guard fires; it and the timers it arms see the virtual
+ * clock at their own expiry.  A guest MMIO write or a guard revokes the
+ * horizon: the timer runs at @expire_time, and its owner decides again
+ * there.  Arming @ts again for the same times changes nothing.  Without
+ * qemu_virtual_timers_on_vcpu, @horizon_time is ignored.
+ */
+void timer_mod_deferred_ns(QEMUTimer *ts, int64_t expire_time,
+                           int64_t horizon_time);
+
+/**
+ * qemu_clock_catch_up:
+ *
+ * Runs the main_loop_tlg virtual timers that expired before now while a
+ * deferred timer is among them, on the vCPU thread outside timer callbacks:
+ * before the guest reads MMIO.
+ */
+void qemu_clock_catch_up(void);
+
+/**
+ * qemu_clock_revoke_deferred:
+ *
+ * qemu_clock_catch_up(), then the deferred timers lose their horizon: before
+ * the guest writes MMIO, which may change what they promised.
+ */
+void qemu_clock_revoke_deferred(void);
+
+/**
+ * qemu_clock_set_virtual_timers_thread:
+ *
+ * Marks the calling thread as the one that runs the virtual timers.
+ */
+void qemu_clock_set_virtual_timers_thread(void);
+
+/**
+ * qemu_clock_revoke_deferred_cb:
+ * @opaque: unused
+ *
+ * The write guard callback of deferred timers: like
+ * qemu_clock_revoke_deferred(), but the horizons go also when the write comes
+ * from a timer callback or another thread, which cannot catch up.  Called
+ * with the BQL held.
+ */
+void qemu_clock_revoke_deferred_cb(void *opaque);
+
+/**
+ * qemu_clock_is_catching_up:
+ *
+ * Returns: whether a timer callback runs with the virtual clock behind the
+ * vCPU.
+ */
+bool qemu_clock_is_catching_up(void);
+
+/**
+ * qemu_clock_get_batch_end_ns:
+ *
+ * In a main_loop_tlg virtual timer callback with qemu_virtual_timers_on_vcpu,
+ * the guest time up to which the callback may handle its own later events in
+ * one go: no other timer runs and the vCPU writes no memory before it.
+ *
+ * Returns: the earliest of the time of the timer pass and the expiry of the
+ * next other timer minus 1 ns; outside a callback, the virtual clock.
+ */
+int64_t qemu_clock_get_batch_end_ns(void);
 
 /**
  * timerlist_notify:
@@ -715,8 +801,8 @@ void timer_mod_anticipate(QEMUTimer *ts, int64_t expire_time);
  * timer_pending:
  * @ts: the timer
  *
- * Determines whether a timer is pending (i.e. is on the
- * active list of timers, whether or not it has not yet expired).
+ * Determines whether a timer is pending (i.e. is armed and waits to run,
+ * whether or not it has not yet expired).
  *
  * Returns: true if the timer is pending
  */
