@@ -484,6 +484,21 @@ static void tcp_chr_disconnect(Chardev *chr)
     qemu_mutex_unlock(&chr->chr_write_lock);
 }
 
+void qemu_chr_socket_quickack(Chardev *chr)
+{
+#ifdef TCP_QUICKACK
+    SocketChardev *s = (SocketChardev *)object_dynamic_cast(OBJECT(chr),
+                                                            TYPE_CHARDEV_SOCKET);
+    int enabled = 1;
+
+    if (s && s->sioc && s->addr->type == SOCKET_ADDRESS_TYPE_INET &&
+        setsockopt(s->sioc->fd, IPPROTO_TCP, TCP_QUICKACK,
+                   &enabled, sizeof(enabled)) < 0) {
+        warn_report_once("Cannot request immediate TCP ACK: %s", strerror(errno));
+    }
+#endif
+}
+
 static gboolean tcp_chr_read(QIOChannel *chan, GIOCondition cond, void *opaque)
 {
     Chardev *chr = CHARDEV(opaque);
