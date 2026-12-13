@@ -107,6 +107,10 @@ static int64_t tcg_vcpu_timers_next_ns(void)
 
 static int64_t tcg_vcpu_timers_run_idle(CPUState *cpu)
 {
+    if (cpu_is_stopped(cpu)) {
+        return -1;
+    }
+
     cpu_clock_owner_progress(false);
     qemu_clock_run_timers(QEMU_CLOCK_VIRTUAL);
     if (!cpu_thread_is_idle(cpu)) {
