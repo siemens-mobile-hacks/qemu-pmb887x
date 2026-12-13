@@ -1014,6 +1014,27 @@ static void usart_realize(DeviceState *dev, Error **errp) {
 	qemu_chr_fe_set_handlers(&p->chr, usart_can_receive, usart_receive, NULL, NULL, p, NULL, true);
 }
 
+static void usart_unrealize(DeviceState *dev) {
+	pmb887x_usart_t *p = PMB887X_USART(dev);
+
+	qemu_chr_fe_set_handlers(&p->chr, NULL, NULL, NULL, NULL, NULL, NULL, true);
+	if (p->watch_tag) {
+		g_source_remove(p->watch_tag);
+		p->watch_tag = 0;
+	}
+	timer_free(p->timer);
+	timer_free(p->rx_timer);
+	timer_free(p->tmo_timer);
+	timer_free(p->break_timer);
+	fifo8_destroy(&p->rx_line);
+	fifo32_destroy(&p->tx_buffer);
+	pmb887x_srb_destroy(&p->srb);
+	fifo32_destroy(&p->tx_fifo_single);
+	fifo32_destroy(&p->rx_fifo_single);
+	fifo32_destroy(&p->tx_fifo_buffered);
+	fifo32_destroy(&p->rx_fifo_buffered);
+}
+
 static void usart_reset(DeviceState *dev) {
 	pmb887x_usart_t *p = PMB887X_USART(dev);
 
@@ -1078,6 +1099,7 @@ static void usart_class_init(ObjectClass *klass, const void *data) {
 	device_class_set_props(dc, usart_properties);
 	device_class_set_legacy_reset(dc, usart_reset);
 	dc->realize = usart_realize;
+	dc->unrealize = usart_unrealize;
 }
 
 static const TypeInfo usart_info = {

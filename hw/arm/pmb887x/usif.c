@@ -782,6 +782,18 @@ static void usif_realize(DeviceState *dev, Error **errp) {
 	qemu_chr_fe_set_handlers(&p->chr, usif_can_receive, usif_receive, NULL, NULL, p, NULL, true);
 }
 
+static void usif_unrealize(DeviceState *dev) {
+	pmb887x_usif_t *p = PMB887X_USIF(dev);
+
+	qemu_chr_fe_set_handlers(&p->chr, NULL, NULL, NULL, NULL, NULL, NULL, true);
+	timer_free(p->host_rx_timer);
+	timer_free(p->tx_timer);
+	timer_free(p->rx_timeout_timer);
+	fifo32_destroy(&p->tx_fifo);
+	fifo32_destroy(&p->rx_fifo);
+	pmb887x_srb_destroy(&p->srb);
+}
+
 static void usif_reset(DeviceState *dev) {
 	pmb887x_usif_t *p = PMB887X_USIF(dev);
 
@@ -821,6 +833,7 @@ static void usif_class_init(ObjectClass *klass, const void *data) {
 	device_class_set_props(dc, usif_properties);
 	device_class_set_legacy_reset(dc, usif_reset);
 	dc->realize = usif_realize;
+	dc->unrealize = usif_unrealize;
 }
 
 static const TypeInfo usif_info = {

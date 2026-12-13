@@ -68,6 +68,7 @@ void pmb887x_src_update(pmb887x_src_reg_t *reg, uint32_t clear, uint32_t set);
 
 // Service Request Block
 void pmb887x_srb_init(pmb887x_srb_reg_t *reg, qemu_irq *irq, int irq_n);
+void pmb887x_srb_destroy(pmb887x_srb_reg_t *reg);
 void pmb887x_srb_reset(pmb887x_srb_reg_t *reg);
 void pmb887x_srb_set_irq_router(pmb887x_srb_reg_t *reg, void *opaque, int (*callback)(void *, int));
 void pmb887x_srb_set_event_handler(pmb887x_srb_reg_t *reg, void *opaque, void (*callback)(void *, uint32_t, int));
