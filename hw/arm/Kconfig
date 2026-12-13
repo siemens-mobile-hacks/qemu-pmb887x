@@ -288,6 +288,7 @@ config PMB887X
     select PMB6812
     select D1094XX
     select UART_BUS
+    select UART_CHARDEV
     select S1D13705
     select S1D13716
     select S1D13732

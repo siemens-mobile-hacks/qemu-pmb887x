@@ -4119,6 +4119,10 @@ common_ss.add(hwcore)
 
 if have_system
   host_unit_tests += {
+    'uart-bus': {
+      'sources': files('tests/unit/test-uart-bus.c', 'hw/char/uart-bus.c', 'hw/char/uart-chardev.c'),
+      'dependencies': [qom, io, chardev, hwcore],
+    },
     'usb-slave': {
       'sources': files(
         'tests/unit/test-usb-slave.c',
