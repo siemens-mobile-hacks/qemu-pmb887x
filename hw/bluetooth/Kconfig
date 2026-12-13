@@ -1,2 +1,7 @@
 config HCI_TRANSPORT
     bool
+
+config BRF6150
+    bool
+    select HCI_TRANSPORT
+    select UART_BUS
