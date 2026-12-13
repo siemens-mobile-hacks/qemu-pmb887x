@@ -6,6 +6,10 @@ config BRF6150
     select HCI_TRANSPORT
     select UART_BUS
 
+config HCI_LINUX
+    bool
+    select HCI_TRANSPORT
+
 config BTVIRT
     bool
     select HCI_TRANSPORT

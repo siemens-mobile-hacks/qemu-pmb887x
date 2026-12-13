@@ -167,9 +167,10 @@ static void btvirt_receive(const struct iovec *iov, int count, void *opaque) {
     qemu_bh_schedule(s->deliver);
 }
 
-static void btvirt_send(HCIChardev *controller, const uint8_t *packet, size_t size) {
+static bool btvirt_send(HCIChardev *controller, const uint8_t *packet, size_t size) {
     BTVirtChardev *s = BTVIRT_CHARDEV(controller);
     btdev_receive_h4(s->controller, packet, size);
+    return true;
 }
 
 static bool btvirt_set_address(HCIChardev *controller, const uint8_t address[6]) {

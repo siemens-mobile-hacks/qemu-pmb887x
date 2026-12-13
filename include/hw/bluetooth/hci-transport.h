@@ -39,7 +39,7 @@ struct HCIChardev {
 
 struct HCIChardevClass {
     ChardevClass parent_class;
-    void (*send)(HCIChardev *controller, const uint8_t *packet, size_t size);
+    bool (*send)(HCIChardev *controller, const uint8_t *packet, size_t size);
     bool (*set_address)(HCIChardev *controller, const uint8_t address[6]);
 };
 
@@ -58,6 +58,8 @@ struct HCITransport {
     IOCanReadHandler *capacity;
 };
 
+/** Return the H4 frame size, zero for an incomplete header or -1 for an unknown type. */
+int hci_packet_size(const uint8_t *packet, size_t available);
 void hci_transport_init(HCITransport *s, void *opaque, HCIReceive *receive, IOCanReadHandler *capacity);
 void hci_transport_cleanup(HCITransport *s);
 bool hci_transport_send(HCITransport *s, const uint8_t *packet, size_t size);

@@ -53,10 +53,8 @@ static gboolean hci_transport_writable(void *_opaque, GIOCondition condition, vo
 bool hci_transport_send(HCITransport *s, const uint8_t *packet, size_t size) {
     if (!qemu_chr_fe_backend_open(&s->chr))
         return false;
-    if (s->controller) {
-        HCI_CHARDEV_GET_CLASS(s->controller)->send(s->controller, packet, size);
-        return true;
-    }
+    if (s->controller)
+        return HCI_CHARDEV_GET_CLASS(s->controller)->send(s->controller, packet, size);
     if (size > fifo8_num_free(&s->outgoing))
         return false;
     fifo8_push_all(&s->outgoing, packet, size);
@@ -64,8 +62,10 @@ bool hci_transport_send(HCITransport *s, const uint8_t *packet, size_t size) {
 }
 
 bool hci_transport_set_address(HCITransport *s, uint16_t opcode, const uint8_t address[6]) {
-    if (s->controller)
-        return HCI_CHARDEV_GET_CLASS(s->controller)->set_address(s->controller, address);
+    if (s->controller) {
+        HCIChardevClass *hc = HCI_CHARDEV_GET_CLASS(s->controller);
+        return !hc->set_address || hc->set_address(s->controller, address);
+    }
     if (!s->address_extension)
         return true;
     if (s->address_opcode)
@@ -88,6 +88,20 @@ static int hci_transport_capacity(void *opaque) {
     return MIN(s->capacity(s->opaque), sizeof(s->remote) - s->remote_used);
 }
 
+int hci_packet_size(const uint8_t *packet, size_t available) {
+    if (!available)
+        return 0;
+    switch (packet[0]) {
+        case HCI_EVENT_PKT:
+            return available < 3 ? 0 : 3 + packet[2];
+        case HCI_ACLDATA_PKT:
+            return available < 5 ? 0 : 5 + lduw_le_p(packet + 3);
+        case HCI_SCODATA_PKT:
+            return available < 4 ? 0 : 4 + packet[3];
+    }
+    return -1;
+}
+
 static void hci_transport_receive(void *opaque, const uint8_t *buf, int size) {
     HCITransport *s = opaque;
     for (int i = 0; i < size; i++) {
@@ -97,20 +111,10 @@ static void hci_transport_receive(void *opaque, const uint8_t *buf, int size) {
         }
         uint8_t *packet = s->remote;
         packet[s->remote_used++] = buf[i];
-        size_t length;
-        if (packet[0] == HCI_EVENT_PKT) {
-            if (s->remote_used < 3)
-                continue;
-            length = 3 + packet[2];
-        } else if (packet[0] == HCI_ACLDATA_PKT) {
-            if (s->remote_used < 5)
-                continue;
-            length = 5 + lduw_le_p(packet + 3);
-        } else if (packet[0] == HCI_SCODATA_PKT) {
-            if (s->remote_used < 4)
-                continue;
-            length = 4 + packet[3];
-        } else {
+        int length = hci_packet_size(packet, s->remote_used);
+        if (!length)
+            continue;
+        if (length < 0) {
             error_report("Unexpected controller packet %02x", packet[0]);
             s->remote_used = 0;
             continue;

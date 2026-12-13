@@ -1,8 +1,12 @@
 system_ss.add(when: 'CONFIG_BRF6150', if_true: files('brf6150/brf6150.c', 'brf6150/regs.c'))
 system_ss.add(when: 'CONFIG_HCI_TRANSPORT', if_true: files('hci-transport.c'))
 
-if host_os == 'linux' and 'CONFIG_BTVIRT' in config_all_devices
-  bluez_src = '../../third_party/bluez'
+if host_os == 'linux'
+  system_ss.add(when: 'CONFIG_HCI_LINUX', if_true: files('hci-linux.c'))
+endif
+
+bluez_src = '../../third_party/bluez'
+if host_os == 'linux' and 'CONFIG_BTVIRT' in config_all_devices and fs.is_file(bluez_src / 'emulator/btdev.c')
   bluez_headers = include_directories(bluez_src, bluez_src / 'lib')
   btdev = static_library('btdev',
     bluez_src / 'emulator/btdev.c',
