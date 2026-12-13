@@ -17,6 +17,7 @@
 
 #define USIF_FIFO_STAGES	8
 #define USIF_OVERSAMPLING	16
+#define USIF_TX_START_TICKS	2
 #define USIF_RX_REQUESTS	(USIF_RIS_RXLSREQ | USIF_RIS_RXSREQ | USIF_RIS_RXLBREQ | USIF_RIS_RXBREQ)
 #define USIF_TX_REQUESTS	(USIF_RIS_TXLSREQ | USIF_RIS_TXSREQ | USIF_RIS_TXLBREQ | USIF_RIS_TXBREQ)
 #define USIF_DMA_REQUESTS	(USIF_RX_REQUESTS | USIF_TX_REQUESTS)
@@ -87,6 +88,9 @@ struct pmb887x_usif_t {
 	bool is_tx_busy;
 	bool is_tx_requested;
 	int64_t tx_char_end_ns;
+	int64_t bit_start_ns;
+	int64_t bit_period_ns;
+	int64_t clock_stop_ns;
 	uint32_t tx_baud;
 	uint32_t tx_clock_hz;
 	uint64_t tx_remaining_ns;
@@ -349,15 +353,23 @@ static bool usif_tx_load_char(pmb887x_usif_t *p, int64_t start_ns) {
 	int64_t frame_ns = usif_bits_to_ns(p, usif_frame_bits(p), &p->tx_baud);
 	if (!frame_ns)
 		return false;
-	p->tx_clock_hz = pmb887x_clc_get_hz(&p->clc);
 	p->tx_char_end_ns = start_ns + frame_ns;
 	return true;
 }
 
 static void usif_tx_start(pmb887x_usif_t *p) {
-	if (p->is_tx_busy || !usif_tx_load_char(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)))
+	if (p->is_tx_busy)
+		return;
+	int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+	if (!usif_tx_load_char(p, now))
 		return;
 
+	if (!(p->mode_cfg & USIF_MODE_CFG_SYNC)) {
+		/* E71: TXEND at 11.125 bit periods from RUN, or 10.625 after a half-bit idle. */
+		int64_t phase_ns = (now - p->bit_start_ns) % p->bit_period_ns;
+		p->tx_char_end_ns += p->bit_period_ns - phase_ns +
+			p->bit_period_ns * USIF_TX_START_TICKS / USIF_OVERSAMPLING;
+	}
 	p->is_tx_busy = true;
 	timer_mod_ns(p->tx_timer, p->tx_char_end_ns);
 }
@@ -450,6 +462,10 @@ static void usif_runctrl_write(pmb887x_usif_t *p, uint32_t value) {
 	if (was_running && !usif_is_running(p)) {
 		usif_stop(p);
 	} else if (!was_running && usif_is_running(p)) {
+		p->bit_start_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+		p->bit_period_ns = usif_bits_to_ns(p, 1, NULL);
+		p->clock_stop_ns = 0;
+		p->tx_clock_hz = pmb887x_clc_get_hz(&p->clc);
 		usif_tx_load_packet(p);
 		usif_update_requests(p);
 	}
@@ -724,22 +740,33 @@ static void usif_handle_dmac_rx_clr(void *opaque, int _id, int level) {
 
 static void usif_clock_changed(void *opaque) {
 	pmb887x_usif_t *p = opaque;
+	int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+	uint32_t hz = pmb887x_clc_get_hz(&p->clc);
+	if (usif_is_running(p) && !hz && !p->clock_stop_ns)
+		p->clock_stop_ns = now;
+	if (usif_is_running(p) && hz) {
+		int64_t elapsed_ns = (p->clock_stop_ns ? p->clock_stop_ns : now) - p->bit_start_ns;
+		int64_t phase_ns = p->bit_period_ns ? elapsed_ns % p->bit_period_ns : 0;
+		p->bit_start_ns = now - muldiv64(phase_ns, p->tx_clock_hz, hz);
+		p->bit_period_ns = usif_bits_to_ns(p, 1, NULL);
+		p->clock_stop_ns = 0;
+	}
+
 	if (p->is_tx_busy) {
-		int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-		uint32_t hz = pmb887x_clc_get_hz(&p->clc);
 		if (timer_pending(p->tx_timer) && p->tx_char_end_ns > now) {
 			p->tx_remaining_ns = p->tx_char_end_ns - now;
 			timer_del(p->tx_timer);
 		}
 		if (hz && !timer_pending(p->tx_timer)) {
 			p->tx_char_end_ns = now + muldiv64(p->tx_remaining_ns, p->tx_clock_hz, hz);
-			p->tx_clock_hz = hz;
 			usif_bits_to_ns(p, usif_frame_bits(p), &p->tx_baud);
 			timer_mod_ns(p->tx_timer, p->tx_char_end_ns);
 		}
 	} else {
 		usif_tx_start(p);
 	}
+	if (hz)
+		p->tx_clock_hz = hz;
 	uart_bus_accept_input(&p->uart);
 }
 
