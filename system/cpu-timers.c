@@ -118,6 +118,7 @@ static int64_t cpu_get_raw_clock(void)
 #define CPU_CLOCK_PS_PER_S 1000000000000ULL
 #define CPU_CLOCK_BUDGET_MIN 64
 #define CPU_CLOCK_BUDGET_MAX (1u << 30)
+#define CPU_CLOCK_ANCHOR_CYCLES (1u << 31)
 
 /*
  * The owner and threads waking it write under the mutex; a reader that meets
@@ -159,6 +160,11 @@ static int64_t cpu_clock_monotonic(int64_t time)
     return last;
 }
 
+static int64_t cpu_clock_cycles_ns(uint32_t cycles, uint32_t cycle_ps)
+{
+    return (uint64_t)cycles * cycle_ps / 1000;
+}
+
 /* ps since the anchor's ns */
 static uint64_t cpu_clock_anchor_ps_locked(uint32_t cycles)
 {
@@ -177,19 +183,32 @@ static int64_t cpu_clock_position_locked(uint32_t cycles)
 int64_t cpu_clock_owner_position(void)
 {
     uint32_t *cycles = qatomic_read(&cpu_clock_owner_cycles);
-    int64_t position;
+    int64_t anchor, position;
+    uint32_t anchor_cycles, cycle_ps, anchor_ps, now;
     unsigned start;
 
     if (!cycles) {
         return INT64_MAX;
     }
-    start = seqlock_read_begin(&cpu_clock_owner_seq);
-    position = cpu_clock_position_locked(qatomic_read(cycles));
-    if (seqlock_read_retry(&cpu_clock_owner_seq, start)) {
-        qemu_mutex_lock(&cpu_clock_owner_lock);
-        position = cpu_clock_position_locked(qatomic_read(cycles));
-        qemu_mutex_unlock(&cpu_clock_owner_lock);
+
+    /*
+     * A seqlock read with acquire loads in place of read barriers, which
+     * Wasm only has as full fences.
+     */
+    start = qatomic_load_acquire(&cpu_clock_owner_seq.sequence);
+    anchor = qatomic_load_acquire(&cpu_clock_owner_anchor);
+    anchor_cycles = qatomic_load_acquire(&cpu_clock_owner_anchor_cycles);
+    cycle_ps = qatomic_load_acquire(&cpu_clock_cycle_ps);
+    anchor_ps = qatomic_load_acquire(&cpu_clock_owner_anchor_ps);
+    now = qatomic_load_acquire(cycles);
+    if (!(start & 1) && qatomic_read(&cpu_clock_owner_seq.sequence) == start) {
+        uint64_t ps = (uint64_t)(now - anchor_cycles) * cycle_ps + anchor_ps;
+        return anchor == INT64_MAX ? INT64_MAX : anchor + ps / 1000;
     }
+
+    qemu_mutex_lock(&cpu_clock_owner_lock);
+    position = cpu_clock_position_locked(qatomic_read(cycles));
+    qemu_mutex_unlock(&cpu_clock_owner_lock);
     return position;
 }
 
@@ -304,7 +323,12 @@ static void cpu_clock_deterministic_reach(int64_t time)
 void cpu_clock_owner_progress(bool idle)
 {
     int64_t now;
-    uint32_t cycles;
+    uint32_t cycles = qatomic_read(cpu_clock_owner_cycles);
+
+    if (!idle && cpu_clock_owner_anchor != INT64_MAX &&
+        cycles - cpu_clock_owner_anchor_cycles < CPU_CLOCK_ANCHOR_CYCLES) {
+        return;
+    }
 
     if (idle && cpu_clock_deterministic) {
         /* the clock stops where the guest stopped */
@@ -363,7 +387,7 @@ void cpu_clock_set_idle_lead(int64_t ns)
     cpu_clock_idle_lead = ns;
 }
 
-void cpu_clock_owner_idle_advance(int64_t deadline)
+static void cpu_clock_owner_idle_advance(int64_t deadline)
 {
     qemu_mutex_lock(&cpu_clock_owner_lock);
     cpu_clock_owner_write(deadline, qatomic_read(cpu_clock_owner_cycles),
@@ -411,103 +435,66 @@ int64_t cpu_clock_owner_idle(int64_t deadline)
 }
 
 /*
- * For a virtual timer callback on an owner waiting for an interrupt, when
- * nothing else is due before @deadline: whether cpu_clock_owner_idle() would
- * move the clock to a timer at @deadline rather than sleep first.  The
- * callback can then do that timer's work at once, and move the clock with
- * cpu_clock_owner_idle_advance().
+ * The raw clock does not decrease while cpu_clock_offset stays the same, so a
+ * position below its last reading is behind real time without a new reading.
  */
-bool cpu_clock_owner_idle_reaches(int64_t deadline)
-{
-    if (!qemu_virtual_timers_on_vcpu || !cpu_clock_owner) {
-        return false;
-    }
-    if (cpu_clock_deterministic) {
-        return true;
-    }
-    if (!cpu_clock_idle_lead) {
-        return false;
-    }
-    if (deadline - cpu_clock_owner_idle_raw > cpu_clock_idle_lead) {
-        cpu_clock_owner_idle_raw = cpu_get_raw_clock();
-    }
-    return deadline - cpu_clock_owner_idle_raw <= cpu_clock_idle_lead;
-}
+static int64_t cpu_clock_owner_last_raw = INT64_MIN;
+static int64_t cpu_clock_owner_last_offset;
 
-/*
- * The owner's last host clock reading and its position at the time.  While
- * the position is still more than CPU_CLOCK_OWNER_LEAD_NS behind that
- * reading the guest is behind real time, so cpu_get_real_clock() is the
- * position itself and a fresh reading would change nothing - but it is a
- * call out to JavaScript on wasm, once per budget, and a compute-bound
- * guest is exactly the one that cannot spare it.  The reading is renewed
- * every CPU_CLOCK_OWNER_REREAD_NS of guest time anyway, so lag past
- * CPU_CLOCK_OWNER_LAG_MAX_NS is still dropped promptly.
- */
-#define CPU_CLOCK_OWNER_REREAD_NS (10 * SCALE_MS)
-static int64_t cpu_clock_owner_raw_seen;
-static int64_t cpu_clock_owner_raw_at;
-
-static int64_t cpu_clock_owner_raw(int64_t position)
+/* Caller must hold BQL which serves as mutex for vm_clock_seqlock. */
+static void cpu_clock_owner_limit_lag(int64_t position)
 {
-    if (cpu_clock_deterministic) {
-        if (position != INT64_MAX) {
-            cpu_clock_deterministic_reach(position);
+    seqlock_write_lock(&timers_state.vm_clock_seqlock,
+                       &timers_state.vm_clock_lock);
+    if (timers_state.cpu_ticks_enabled) {
+        int64_t lag = cpu_get_clock_locked() - position;
+
+        if (lag > CPU_CLOCK_OWNER_LAG_MAX_NS) {
+            timers_state.cpu_clock_offset -= lag - CPU_CLOCK_OWNER_LAG_MAX_NS;
         }
-        return cpu_get_raw_clock();
     }
-    if (position != INT64_MAX &&
-        cpu_clock_owner_raw_seen - position > CPU_CLOCK_OWNER_LEAD_NS &&
-        position - cpu_clock_owner_raw_at < CPU_CLOCK_OWNER_REREAD_NS) {
-        return cpu_clock_owner_raw_seen;
-    }
-    cpu_clock_owner_raw_seen = cpu_get_raw_clock();
-    cpu_clock_owner_raw_at = position;
-    return cpu_clock_owner_raw_seen;
+    seqlock_write_unlock(&timers_state.vm_clock_seqlock,
+                         &timers_state.vm_clock_lock);
 }
 
-/*
- * Caller must hold BQL which serves as mutex for vm_clock_seqlock.
- * Returns cpu_get_real_clock() as of the lag check: reading the host clock
- * is a call out to JavaScript on wasm, and the owner needs it once per
- * budget, not once per helper.
- */
-int64_t cpu_clock_owner_limit_lag(void)
+/* Caller must hold BQL which serves as mutex for vm_clock_seqlock. */
+int64_t cpu_clock_owner_sync(int64_t *real)
 {
     int64_t position = cpu_clock_owner_position();
-    int64_t raw = cpu_clock_owner_raw(position);
+    int64_t raw;
 
+    if (cpu_clock_deterministic && position != INT64_MAX) {
+        cpu_clock_deterministic_reach(position);
+    }
+    if (position < cpu_clock_owner_last_raw &&
+        timers_state.cpu_clock_offset == cpu_clock_owner_last_offset) {
+        *real = MIN(position, qatomic_read(&qemu_virtual_clock_cap));
+        return position;
+    }
+
+    raw = cpu_get_raw_clock();
     if (position != INT64_MAX && position >= cpu_clock_bank_end &&
         raw - position > CPU_CLOCK_OWNER_LAG_MAX_NS) {
-        seqlock_write_lock(&timers_state.vm_clock_seqlock,
-                           &timers_state.vm_clock_lock);
-        if (timers_state.cpu_ticks_enabled) {
-            int64_t lag = cpu_get_clock_locked() - position;
-
-            if (lag > CPU_CLOCK_OWNER_LAG_MAX_NS) {
-                timers_state.cpu_clock_offset -=
-                    lag - CPU_CLOCK_OWNER_LAG_MAX_NS;
-            }
-        }
-        seqlock_write_unlock(&timers_state.vm_clock_seqlock,
-                             &timers_state.vm_clock_lock);
-        cpu_clock_owner_raw_seen = 0;
-        raw = cpu_clock_owner_raw(position);
+        cpu_clock_owner_limit_lag(position);
+        raw = cpu_get_raw_clock();
     }
-    return MIN(MIN(raw, position), qatomic_read(&qemu_virtual_clock_cap));
+    cpu_clock_owner_last_raw = raw;
+    cpu_clock_owner_last_offset = timers_state.cpu_clock_offset;
+    *real = MIN(MIN(raw, position), qatomic_read(&qemu_virtual_clock_cap));
+    return position;
 }
 
-static uint32_t cpu_clock_owner_budget(int64_t deadline, int64_t real)
+/* The first cycle count whose position is at or past @until */
+static uint32_t cpu_clock_owner_budget(int64_t position, int64_t until)
 {
     uint32_t cycle_ps = qatomic_read(&cpu_clock_cycle_ps);
-    int64_t position = cpu_clock_owner_position();
-    int64_t until = real + CPU_CLOCK_OWNER_LEAD_NS;
-    uint64_t cycles;
+    int64_t delta = MAX(until - position, 0);
+    uint64_t cycles = muldiv64(delta, 1000, cycle_ps);
 
-    if (deadline >= 0) {
-        until = MIN(until, deadline);
+    if (cycles < CPU_CLOCK_BUDGET_MAX &&
+        cpu_clock_cycles_ns(cycles, cycle_ps) < delta) {
+        cycles++;
     }
-    cycles = muldiv64(MAX(until - position, 0), 1000, cycle_ps);
     return MAX(MIN(cycles, CPU_CLOCK_BUDGET_MAX), CPU_CLOCK_BUDGET_MIN);
 }
 
@@ -518,15 +505,10 @@ static uint32_t cpu_clock_owner_budget(int64_t deadline, int64_t real)
  * out to CPU_CLOCK_BUDGET_MIN, the timer would fire at a TB that depends
  * on when the budget began - on a kick, that is, a host-timed event.
  */
-static uint32_t cpu_clock_deterministic_limit(int64_t deadline, int64_t real,
-                                              uint32_t now)
+static uint32_t cpu_clock_deterministic_limit(int64_t until, uint32_t now)
 {
-    int64_t until = real + CPU_CLOCK_OWNER_LEAD_NS;
     uint32_t limit = now + 1;
 
-    if (deadline >= 0) {
-        until = MIN(until, deadline);
-    }
     qemu_mutex_lock(&cpu_clock_owner_lock);
     if (cpu_clock_owner_anchor != INT64_MAX &&
         until > cpu_clock_owner_anchor) {
@@ -548,22 +530,19 @@ static uint32_t cpu_clock_deterministic_limit(int64_t deadline, int64_t real,
     return limit;
 }
 
-static void cpu_clock_owner_shorten_budget_at(int64_t real)
+static void cpu_clock_owner_lower_limit(int64_t position, int64_t until)
 {
     uint32_t *cycles = qatomic_load_acquire(&cpu_clock_owner_cycles);
     uint32_t *cycle_limit = qatomic_read(&cpu_clock_owner_cycle_limit);
-    int64_t deadline;
     uint32_t limit, old;
 
     if (!cycles) {
         return;
     }
-    deadline = qemu_clock_expire_time_ns(QEMU_CLOCK_VIRTUAL);
     if (cpu_clock_deterministic) {
-        limit = cpu_clock_deterministic_limit(deadline, real,
-                                              qatomic_read(cycles));
+        limit = cpu_clock_deterministic_limit(until, qatomic_read(cycles));
     } else {
-        limit = qatomic_read(cycles) + cpu_clock_owner_budget(deadline, real);
+        limit = qatomic_read(cycles) + cpu_clock_owner_budget(position, until);
     }
     old = qatomic_read(cycle_limit);
     while ((int32_t)(limit - old) < 0) {
@@ -576,38 +555,43 @@ static void cpu_clock_owner_shorten_budget_at(int64_t real)
     }
 }
 
+/*
+ * Within a running slice the real clock and the position only grow, so on the
+ * owner only an earlier timer deadline can lower the limit set at the start.
+ * An expired limit cannot be lowered, and the owner starts its next budget
+ * from the cap after running the timers.
+ */
 void cpu_clock_owner_shorten_budget(void)
 {
-    if (!cpu_clock_owner) {
-        cpu_clock_owner_shorten_budget_at(cpu_get_real_clock());
-        return;
+    int64_t until = qatomic_read(&qemu_virtual_clock_cap);
+
+    if (cpu_clock_owner) {
+        uint32_t cycles = qatomic_read(cpu_clock_owner_cycles);
+        uint32_t limit = qatomic_read(cpu_clock_owner_cycle_limit);
+
+        if ((int32_t)(limit - cycles) <= 0) {
+            return;
+        }
+    } else {
+        until = MIN(until, cpu_get_real_clock() + CPU_CLOCK_OWNER_LEAD_NS);
     }
-    /*
-     * The owner arms timers by the thousand during a display refill.  Its
-     * budget already ends no later than real time and its position, as of
-     * the budget's start, plus the lead; both only move forward, so they
-     * cannot lower the limit now - only the new deadline and the cap can.
-     * A keeping-up guest stays within the lead of real time, where
-     * cpu_clock_owner_raw() reads the host clock (JavaScript) every call.
-     */
-    cpu_clock_owner_shorten_budget_at(
-        MIN(qatomic_read(&qemu_virtual_clock_cap),
-            INT64_MAX - CPU_CLOCK_OWNER_LEAD_NS));
+    cpu_clock_owner_lower_limit(cpu_clock_owner_position(), until);
 }
 
-void cpu_clock_set_deterministic(void)
-{
-    cpu_clock_deterministic = true;
-}
-
-/* @real: cpu_get_real_clock(), e.g. from cpu_clock_owner_limit_lag() */
-void cpu_clock_owner_start_budget(int64_t real)
+void cpu_clock_owner_start_budget(int64_t position, int64_t real)
 {
     qatomic_set(cpu_clock_owner_cycle_limit,
                 qatomic_read(cpu_clock_owner_cycles) + CPU_CLOCK_BUDGET_MAX);
     /* Then a limit lowered meanwhile cannot be missed. */
     smp_mb();
-    cpu_clock_owner_shorten_budget_at(real);
+    cpu_clock_owner_lower_limit(position,
+                                MIN(qatomic_read(&qemu_virtual_clock_cap),
+                                    real + CPU_CLOCK_OWNER_LEAD_NS));
+}
+
+void cpu_clock_set_deterministic(void)
+{
+    cpu_clock_deterministic = true;
 }
 
 /*

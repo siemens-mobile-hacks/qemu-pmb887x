@@ -33,3 +33,7 @@ config XLNX_CSU_DMA
 
 config DMA_SINK
     bool
+
+config DMA_STREAM_READER
+    bool
+    select DMA_SINK

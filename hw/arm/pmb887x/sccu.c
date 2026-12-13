@@ -108,7 +108,9 @@ static void sccu_cal_timer_reset(void *opaque) {
 }
 
 static void sccu_set_active_state(pmb887x_sccu_t *p) {
-	p->sccuclksta = SCCU_SCCUCLKSTA_CPUCLK | SCCU_SCCUCLKSTA_GSMCLK;
+	p->sccuclksta = SCCU_SCCUCLKSTA_CPUCLK;
+	if (!p->enabled)
+		p->sccuclksta |= SCCU_SCCUCLKSTA_GSMCLK;
 	p->sccumsta = SCCU_SCCUMSTA_UC_ON;
 }
 
@@ -285,16 +287,7 @@ static void sccu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned s
 				timer_mod(p->cal_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + duration);
 			}
 
-			/*
-			 * PMB887X-WEB UPSTREAM FIX: drop once upstream has it.
-			 * A CPU woken before the sleep timer ran out (by another
-			 * interrupt, or in the PREWUP ticks) finds the old sleep still
-			 * running; firmware never sends SLPSTP, it writes SLPEN again
-			 * and spins with IRQs off until GSMCLK drops. Start the new
-			 * sleep, or GSMCLK stays set for good.
-			 */
-			if ((value & SCCU_SLPCTRL_SLPEN) &&
-				(!p->enabled || (p->sccuclksta & SCCU_SCCUCLKSTA_GSMCLK)))
+			if ((value & SCCU_SLPCTRL_SLPEN) && !p->enabled)
 				sccu_start_sleep(p);
 
 			if ((value & SCCU_SLPCTRL_SLPSTP)) {

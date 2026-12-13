@@ -431,7 +431,7 @@ static void ssc_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
 	}
 }
 
-static void ssc_event_handler(void *opaque, int event_id, int level) {
+static void ssc_event_handler(void *opaque, uint32_t _events, int _level) {
 	pmb887x_ssc_t *p = opaque;
 	ssc_trigger_dma(p);
 }

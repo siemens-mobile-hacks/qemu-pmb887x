@@ -1227,9 +1227,9 @@ static void hmp_info_human_readable_text(Monitor *mon,
     monitor_puts(mon, info->human_readable_text);
 }
 
-static void handle_hmp_command_exec(Monitor *mon,
-                                    const HMPCommand *cmd,
-                                    QDict *qdict)
+static void coroutine_mixed_fn handle_hmp_command_exec(Monitor *mon,
+                                                       const HMPCommand *cmd,
+                                                       QDict *qdict)
 {
     if (cmd->cmd_info_hrt) {
         hmp_info_human_readable_text(mon,
@@ -1246,7 +1246,7 @@ typedef struct HandleHmpCommandCo {
     bool done;
 } HandleHmpCommandCo;
 
-static void handle_hmp_command_co(void *opaque)
+static void coroutine_fn handle_hmp_command_co(void *opaque)
 {
     HandleHmpCommandCo *data = opaque;
     handle_hmp_command_exec(data->mon, data->cmd, data->qdict);

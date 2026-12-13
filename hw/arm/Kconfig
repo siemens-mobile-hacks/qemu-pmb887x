@@ -261,9 +261,14 @@ config PMB887X
     bool
     default y
     depends on TCG && ARM
+    select USB_SLAVE_PORT
+    select USB_SLAVE_USBIP
+    select USB_SLAVE_CDC_ACM
+    select USB_SLAVE_PL2303
     select ISO7816
     select GSM_SIM
     select DMA_SINK
+    select DMA_STREAM_READER
     select SPEAKER
     select AUDIO_ROUTER
     select SPLIT_IRQ

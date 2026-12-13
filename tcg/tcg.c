@@ -116,12 +116,9 @@ static void tcg_register_jit_int(const void *buf, size_t size,
 
 /* Forward declarations for functions declared and used in tcg-target.c.inc. */
 static void tcg_out_tb_start(TCGContext *s);
+static int tcg_out_tb_end(TCGContext *s);
 static void tcg_out_ld(TCGContext *s, TCGType type, TCGReg ret, TCGReg arg1,
                        intptr_t arg2);
-#ifdef CONFIG_TCG_WASM64
-static void tcg_out_set_label(TCGContext *s, TCGLabel *l);
-static int tcg_out_tb_finalize(TCGContext *s);
-#endif
 static bool tcg_out_mov(TCGContext *s, TCGType type, TCGReg ret, TCGReg arg);
 static void tcg_out_movi(TCGContext *s, TCGType type,
                          TCGReg ret, tcg_target_long arg);
@@ -191,6 +188,7 @@ static void tcg_out_call(TCGContext *s, const tcg_insn_unit *target,
 static TCGReg tcg_target_call_oarg_reg(TCGCallReturnKind kind, int slot);
 static bool tcg_target_const_match(int64_t val, int ct,
                                    TCGType type, TCGCond cond, int vece);
+static void tcg_out_label_cb(TCGContext *s, TCGLabel *l);
 
 #ifndef CONFIG_USER_ONLY
 #define guest_base  ({ qemu_build_not_reached(); (uintptr_t)0; })
@@ -250,7 +248,7 @@ TCGv_env tcg_env;
 const void *tcg_code_gen_epilogue;
 ptrdiff_t tcg_splitwx_diff;
 
-#ifndef HAVE_TCG_QEMU_TB_EXEC
+#if !defined(CONFIG_TCG_INTERPRETER) && !defined(EMSCRIPTEN)
 tcg_prologue_fn *tcg_qemu_tb_exec;
 #endif
 
@@ -357,9 +355,7 @@ static void tcg_out_label(TCGContext *s, TCGLabel *l)
     tcg_debug_assert(!l->has_value);
     l->has_value = 1;
     l->u.value_ptr = tcg_splitwx_to_rx(s->code_ptr);
-#ifdef CONFIG_TCG_WASM64
-    tcg_out_set_label(s, l);
-#endif
+    tcg_out_label_cb(s, l);
 }
 
 TCGLabel *gen_new_label(void)
@@ -1415,7 +1411,7 @@ static TCGHelperInfo info_helper_st128_mmu = {
               | dh_typemask(ptr, 5)  /* uintptr_t ra */
 };
 
-#ifdef CONFIG_TCG_INTERPRETER
+#if defined(CONFIG_TCG_INTERPRETER) || defined(EMSCRIPTEN)
 static ffi_type *typecode_to_ffi(int argmask)
 {
     /*
@@ -1492,7 +1488,7 @@ static ffi_cif *init_ffi_layout(TCGHelperInfo *info)
 #else
 #define HELPER_INFO_INIT(I)      (&(I)->init)
 #define HELPER_INFO_INIT_VAL(I)  1
-#endif /* CONFIG_TCG_INTERPRETER */
+#endif /* CONFIG_TCG_INTERPRETER || EMSCRIPTEN */
 
 static inline bool arg_slot_reg_p(unsigned arg_slot)
 {
@@ -1860,7 +1856,7 @@ void tcg_prologue_init(void)
     s->code_buf = s->code_gen_ptr;
     s->data_gen_ptr = NULL;
 
-#ifndef HAVE_TCG_QEMU_TB_EXEC
+#if !defined(CONFIG_TCG_INTERPRETER) && !defined(EMSCRIPTEN)
     tcg_qemu_tb_exec = (tcg_prologue_fn *)tcg_splitwx_to_rx(s->code_ptr);
 #endif
 
@@ -1879,7 +1875,7 @@ void tcg_prologue_init(void)
     prologue_size = tcg_current_code_size(s);
     perf_report_prologue(s->code_gen_ptr, prologue_size);
 
-#ifndef CONFIG_TCG_INTERPRETER
+#if !defined(CONFIG_TCG_INTERPRETER) && !defined(EMSCRIPTEN)
     flush_idcache_range((uintptr_t)tcg_splitwx_to_rx(s->code_buf),
                         (uintptr_t)s->code_buf, prologue_size);
 #endif
@@ -1916,7 +1912,7 @@ void tcg_prologue_init(void)
         }
     }
 
-#ifndef HAVE_TCG_QEMU_TB_EXEC
+#if !defined(CONFIG_TCG_INTERPRETER) && !defined(EMSCRIPTEN)
     /*
      * Assert that goto_ptr is implemented completely, setting an epilogue.
      * For tci, we use NULL as the signal to return from the interpreter,
@@ -1928,11 +1924,10 @@ void tcg_prologue_init(void)
     tcg_region_prologue_set(s);
 }
 
-#include "const-table.c.inc"  /* WASM PORT FAST PATH (removable) */
-
 void tcg_func_start(TCGContext *s)
 {
     tcg_pool_reset(s);
+    s->tb_env = NULL;
     s->nb_temps = s->nb_globals;
 
     /* No temps have been previously allocated for size or locality.  */
@@ -1943,9 +1938,6 @@ void tcg_func_start(TCGContext *s)
         if (s->const_table[i]) {
             g_hash_table_remove_all(s->const_table[i]);
         }
-    }
-    if (W64_CONSTS) {  /* WASM PORT FAST PATH (removable) */
-        w64c_reset(s);
     }
 
     s->nb_ops = 0;
@@ -2248,9 +2240,6 @@ TCGTemp *tcg_constant_internal(TCGType type, int64_t val)
     GHashTable *h = s->const_table[type];
     TCGTemp *ts;
 
-    if (W64_CONSTS) {  /* WASM PORT FAST PATH (removable) */
-        return w64c_constant(s, type, val);
-    }
     if (h == NULL) {
         h = g_hash_table_new(g_int64_hash, g_int64_equal);
         s->const_table[type] = h;
@@ -3811,8 +3800,6 @@ static void la_cross_call(TCGContext *s, int nt)
     }
 }
 
-#include "la-touched.c.inc"  /* WASM PORT FAST PATH (removable) */
-
 /*
  * Liveness analysis: Verify the lifetime of TEMP_TB, and reduce
  * to TEMP_EBB, if possible.
@@ -3910,11 +3897,7 @@ liveness_pass_1(TCGContext *s)
     }
 
     /* ??? Should be redundant with the exit_tb that ends the TB.  */
-    if (LA_W64) {  /* WASM PORT FAST PATH (removable) */
-        la_w64_start(s, nb_globals, nb_temps);
-    } else {
-        la_func_end(s, nb_globals, nb_temps);
-    }
+    la_func_end(s, nb_globals, nb_temps);
 
     s->carry_live = false;
     QTAILQ_FOREACH_REVERSE_SAFE(op, &s->ops, link, op_prev) {
@@ -3980,11 +3963,7 @@ liveness_pass_1(TCGContext *s)
                 }
 
                 /* For all live registers, remove call-clobbered prefs.  */
-                if (LA_W64) {  /* WASM PORT FAST PATH (removable) */
-                    la_w64_cross_call(s);
-                } else {
-                    la_cross_call(s, nb_temps);
-                }
+                la_cross_call(s, nb_temps);
 
                 /*
                  * Input arguments are live for preceding opcodes.
@@ -4016,8 +3995,6 @@ liveness_pass_1(TCGContext *s)
                             break;
                         }
                         ts->state &= ~TS_DEAD;
-                        /* WASM PORT FAST PATH (removable) */
-                        la_w64_touch(s, ts);
                     }
                 }
 
@@ -4211,34 +4188,18 @@ liveness_pass_1(TCGContext *s)
             /* If end of basic block, update.  */
             if (def->flags & TCG_OPF_BB_EXIT) {
                 assert_carry_dead(s);
-                if (LA_W64) {  /* WASM PORT FAST PATH (removable) */
-                    la_w64_func_end(s, nb_globals);
-                } else {
-                    la_func_end(s, nb_globals, nb_temps);
-                }
+                la_func_end(s, nb_globals, nb_temps);
             } else if (def->flags & TCG_OPF_COND_BRANCH) {
                 assert_carry_dead(s);
-                if (LA_W64) {  /* WASM PORT FAST PATH (removable) */
-                    la_w64_bb_sync(s, nb_globals);
-                } else {
-                    la_bb_sync(s, nb_globals, nb_temps);
-                }
+                la_bb_sync(s, nb_globals, nb_temps);
             } else if (def->flags & TCG_OPF_BB_END) {
                 assert_carry_dead(s);
-                if (LA_W64) {  /* WASM PORT FAST PATH (removable) */
-                    la_w64_bb_end(s, nb_globals);
-                } else {
-                    la_bb_end(s, nb_globals, nb_temps);
-                }
+                la_bb_end(s, nb_globals, nb_temps);
             } else if (def->flags & TCG_OPF_SIDE_EFFECTS) {
                 assert_carry_dead(s);
                 la_global_sync(s, nb_globals);
                 if (def->flags & TCG_OPF_CALL_CLOBBER) {
-                    if (LA_W64) {  /* WASM PORT FAST PATH (removable) */
-                        la_w64_cross_call(s);
-                    } else {
-                        la_cross_call(s, nb_temps);
-                    }
+                    la_cross_call(s, nb_temps);
                 }
             }
 
@@ -4261,7 +4222,6 @@ liveness_pass_1(TCGContext *s)
                        all regs for the type.  */
                     *la_temp_pref(ts) = tcg_target_available_regs[ts->type];
                     ts->state &= ~TS_DEAD;
-                    la_w64_touch(s, ts);  /* WASM PORT FAST PATH (removable) */
                 }
             }
             if (def->flags & TCG_OPF_CARRY_IN) {
@@ -4277,8 +4237,6 @@ liveness_pass_1(TCGContext *s)
                 if (IS_DEAD_ARG(1)) {
                     *la_temp_pref(arg_temp(op->args[0]))
                         = *la_temp_pref(arg_temp(op->args[1]));
-                    /* WASM PORT FAST PATH (removable) */
-                    la_w64_touch(s, arg_temp(op->args[0]));
                 }
                 break;
 
@@ -4889,11 +4847,6 @@ static void sync_globals(TCGContext *s, TCGRegSet allocated_regs)
 static void tcg_reg_alloc_bb_end(TCGContext *s, TCGRegSet allocated_regs)
 {
     assert_carry_dead(s);
-    if (LA_W64_RA) {  /* WASM PORT FAST PATH (removable) */
-        la_w64_ra_bb_end(s, allocated_regs);
-        save_globals(s, allocated_regs);
-        return;
-    }
     for (int i = s->nb_globals; i < s->nb_temps; i++) {
         TCGTemp *ts = &s->temps[i];
 
@@ -4927,9 +4880,6 @@ static void tcg_reg_alloc_cbranch(TCGContext *s, TCGRegSet allocated_regs)
 {
     assert_carry_dead(s);
     sync_globals(s, allocated_regs);
-    if (LA_W64_RA) {  /* WASM PORT FAST PATH (removable) */
-        return;     /* the loop below only asserts */
-    }
 
     for (int i = s->nb_globals; i < s->nb_temps; i++) {
         TCGTemp *ts = &s->temps[i];
@@ -6806,17 +6756,15 @@ int tcg_gen_code(TCGContext *s, TranslationBlock *tb, uint64_t pc_start)
     if (i < 0) {
         return i;
     }
-#ifdef CONFIG_TCG_WASM64
-    /* the wasm64 backend assembles the module around the body */
-    if (tcg_out_tb_finalize(s) < 0) {
-        return -2;
-    }
-#endif
     if (!tcg_resolve_relocs(s)) {
         return -2;
     }
+    i = tcg_out_tb_end(s);
+    if (i < 0) {
+        return i;
+    }
 
-#ifndef CONFIG_TCG_INTERPRETER
+#if !defined(CONFIG_TCG_INTERPRETER) && !defined(EMSCRIPTEN)
     /* flush instruction cache */
     flush_idcache_range((uintptr_t)tcg_splitwx_to_rx(s->code_buf),
                         (uintptr_t)s->code_buf,

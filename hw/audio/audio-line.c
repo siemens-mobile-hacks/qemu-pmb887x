@@ -73,7 +73,7 @@ void audio_line_start(AudioLineBus *bus, unsigned stream,
     QTAILQ_FOREACH(kid, &BUS(bus)->children, sibling) {
         AudioLineSinkPort *port = audio_line_child_get_port(kid);
 
-        AUDIO_LINE_SINK_GET_CLASS(port->sink)->start(port, stream, format);
+        port->klass->start(port, stream, format);
     }
 }
 
@@ -85,7 +85,7 @@ void audio_line_stop(AudioLineBus *bus, unsigned stream)
     QTAILQ_FOREACH(kid, &BUS(bus)->children, sibling) {
         AudioLineSinkPort *port = audio_line_child_get_port(kid);
 
-        AUDIO_LINE_SINK_GET_CLASS(port->sink)->stop(port, stream);
+        port->klass->stop(port, stream);
     }
 }
 
@@ -99,7 +99,7 @@ void audio_line_set_gain(AudioLineBus *bus, unsigned stream, int gain_mb)
     QTAILQ_FOREACH(kid, &BUS(bus)->children, sibling) {
         AudioLineSinkPort *port = audio_line_child_get_port(kid);
 
-        AUDIO_LINE_SINK_GET_CLASS(port->sink)->set_gain(port, stream, gain_mb);
+        port->klass->set_gain(port, stream, gain_mb);
     }
 }
 
@@ -108,14 +108,8 @@ void audio_line_write(AudioLineBus *bus, unsigned stream,
 {
     BusChild *kid;
 
-    /*
-     * WASM PORT FAST PATH (removable): runs per sample block, so no checked
-     * casts and no interface class lookup, as in i2s_tx_write().
-     */
-    QTAILQ_FOREACH(kid, &bus->parent_obj.children, sibling) {
-        AudioLineSinkPort *port = container_of(kid->child,
-                                               AudioLineSinkEndpoint,
-                                               parent_obj)->port;
+    QTAILQ_FOREACH(kid, &BUS(bus)->children, sibling) {
+        AudioLineSinkPort *port = audio_line_child_get_port(kid);
 
         port->klass->write(port, stream, frames, frame_count);
     }
@@ -136,7 +130,7 @@ static void audio_line_sink_endpoint_realize(DeviceState *dev, Error **_errp)
 {
     AudioLineBus *bus = AUDIO_LINE_BUS(qdev_get_parent_bus(dev));
     AudioLineSinkPort *port = AUDIO_LINE_SINK_ENDPOINT(dev)->port;
-    AudioLineSinkClass *klass = AUDIO_LINE_SINK_GET_CLASS(port->sink);
+    AudioLineSinkClass *klass = port->klass;
 
     for (unsigned stream = 0; stream < bus->streams->len; stream++) {
         AudioLineStream *state = &g_array_index(bus->streams, AudioLineStream,
@@ -155,7 +149,7 @@ static void audio_line_sink_endpoint_unrealize(DeviceState *dev)
 {
     AudioLineBus *bus = AUDIO_LINE_BUS(qdev_get_parent_bus(dev));
     AudioLineSinkPort *port = AUDIO_LINE_SINK_ENDPOINT(dev)->port;
-    AudioLineSinkClass *klass = AUDIO_LINE_SINK_GET_CLASS(port->sink);
+    AudioLineSinkClass *klass = port->klass;
 
     for (unsigned stream = 0; stream < bus->streams->len; stream++) {
         AudioLineStream *state = &g_array_index(bus->streams, AudioLineStream,

@@ -38,9 +38,15 @@
 #define TEAK_TCG_COMPILE_MODE_WRITE	-4
 #define TEAK_TCG_CALL_NO_FLAG_READS	BIT(0)
 #define TEAK_TCG_CALL_NO_MODE_WRITES	BIT(1)
+#define TEAK_TCG_CALL_NO_REGISTER_ACCESS	BIT(2)
+#define TEAK_TCG_MAX_KNOWN_FIELDS	32
+#define TEAK_TCG_REGISTER_BYTES	128
 #define TEAK_TCG_PRECOMPILE_VALUES	128
 
 typedef struct teak_tcg_block_t teak_tcg_block_t;
+typedef struct teak_tcg_known_field_t teak_tcg_known_field_t;
+typedef struct teak_tcg_known_fields_t teak_tcg_known_fields_t;
+typedef struct teak_tcg_register_range_t teak_tcg_register_range_t;
 typedef struct teak_tcg_block_cache_entry_t teak_tcg_block_cache_entry_t;
 typedef struct teak_tcg_chain_link_t teak_tcg_chain_link_t;
 typedef struct teak_tcg_chain_exit_t teak_tcg_chain_exit_t;
@@ -150,11 +156,6 @@ struct teak_tcg_block_cache_entry_t {
 	bool fast;
 	uint32_t fast_epoch;
 	const void *code;
-#ifdef CONFIG_TCG_WASM64
-	/* the tagged table index of a landed tb, as of evict_epoch */
-	uintptr_t target;
-	uint32_t evict_epoch;
-#endif
 	/* list heads chained to from this entry, as of succ_epoch */
 	teak_tcg_block_cache_entry_t *succ[2];
 	uint32_t succ_epoch;
@@ -174,16 +175,30 @@ struct teak_tcg_chain_link_t {
 	uint8_t block_repeat_active;
 	uint8_t block_repeat_level;
 	teak_tcg_mode_t mode;
-#ifdef CONFIG_TCG_WASM64
-	/* code is a tagged table index, valid until a batch eviction */
-	uint32_t evict_epoch;
-#endif
 };
 
 struct teak_tcg_chain_exit_t {
 	teak_tcg_mode_t source_mode;
 	uint8_t next_link;
 	teak_tcg_chain_link_t links[TEAK_TCG_CHAIN_EXIT_LINKS];
+};
+
+struct teak_tcg_known_field_t {
+	size_t offset;
+	size_t size;
+	TCGTemp *value;
+	TCGType type;
+};
+
+struct teak_tcg_known_fields_t {
+	bool is_set;
+	size_t count;
+	teak_tcg_known_field_t fields[TEAK_TCG_MAX_KNOWN_FIELDS];
+};
+
+struct teak_tcg_register_range_t {
+	size_t first;
+	size_t end;
 };
 
 static teak_tcg_block_cache_entry_t *tcg_block_cache[TEAK_TCG_BLOCK_CACHE_ENTRIES];
@@ -223,6 +238,14 @@ static const size_t tcg_mode_offsets[] = {
 	offsetof(teak_state_t, sata),
 };
 
+static const teak_tcg_register_range_t tcg_register_ranges[] = {
+	{ offsetof(teak_state_t, a), offsetof(teak_state_t, trace_pc) },
+	{ offsetof(teak_state_t, r), offsetof(teak_state_t, repc) },
+	{ offsetof(teak_state_t, shift_value), offsetof(teak_state_t, mixp) },
+	{ offsetof(teak_state_t, fz), offsetof(teak_state_t, ie) },
+	{ offsetof(teak_state_t, product_extension), offsetof(teak_state_t, interrupt_mask) },
+};
+
 #define TEAK_TCG_ALL_FLAGS	((uint16_t) (BIT(ARRAY_SIZE(tcg_flag_offsets)) - 1))
 
 static const uint16_t teak_interrupt_vectors[] = { 0x0006, 0x000E, 0x0016, 0x0004 };
@@ -230,87 +253,6 @@ static const uint16_t teak_interrupt_vectors[] = { 0x0006, 0x000E, 0x0016, 0x000
 static void tcg_mark_call(uint32_t effects) {
 	g_hash_table_insert(tcg_call_effects, tcg_last_op(), GUINT_TO_POINTER(effects));
 }
-
-/*
- * Translator temps are TCG_TB temps, which TCG never frees, so a block runs
- * out of them long before it runs out of instructions. Only the delayed
- * transfer target outlives the instruction that computes it, so every other
- * temp is handed back at each instruction boundary and reused by the next one.
- */
-#define TEAK_TCG_POOL_TEMPS	256
-
-typedef struct teak_tcg_temp_pool_t {
-	TCGTemp *free[TCG_TYPE_COUNT][TEAK_TCG_POOL_TEMPS];
-	TCGTemp *used[TCG_TYPE_COUNT][TEAK_TCG_POOL_TEMPS];
-	unsigned free_count[TCG_TYPE_COUNT];
-	unsigned used_count[TCG_TYPE_COUNT];
-} teak_tcg_temp_pool_t;
-
-static teak_tcg_temp_pool_t tcg_temp_pool;
-
-static void tcg_temp_pool_reset(void) {
-	memset(tcg_temp_pool.free_count, 0, sizeof(tcg_temp_pool.free_count));
-	memset(tcg_temp_pool.used_count, 0, sizeof(tcg_temp_pool.used_count));
-}
-
-static void tcg_temp_pool_release(void) {
-	for (int type = 0; type < TCG_TYPE_COUNT; type++) {
-		while (tcg_temp_pool.used_count[type] != 0 && tcg_temp_pool.free_count[type] < TEAK_TCG_POOL_TEMPS) {
-			tcg_temp_pool.free[type][tcg_temp_pool.free_count[type]++] =
-				tcg_temp_pool.used[type][--tcg_temp_pool.used_count[type]];
-		}
-		tcg_temp_pool.used_count[type] = 0;
-	}
-}
-
-static void tcg_temp_pool_pin(TCGTemp *temp) {
-	unsigned *count = &tcg_temp_pool.used_count[temp->base_type];
-	TCGTemp **used = tcg_temp_pool.used[temp->base_type];
-
-	for (unsigned i = 0; i < *count; i++) {
-		if (used[i] == temp) {
-			used[i] = used[--*count];
-			return;
-		}
-	}
-}
-
-static TCGTemp *tcg_temp_pool_get(TCGType type, TCGTemp *(*allocate)(void)) {
-	TCGTemp *temp;
-
-	if (tcg_temp_pool.free_count[type] != 0)
-		temp = tcg_temp_pool.free[type][--tcg_temp_pool.free_count[type]];
-	else
-		temp = allocate();
-	if (tcg_temp_pool.used_count[type] < TEAK_TCG_POOL_TEMPS)
-		tcg_temp_pool.used[type][tcg_temp_pool.used_count[type]++] = temp;
-	return temp;
-}
-
-static TCGTemp *tcg_temp_allocate_i32(void) {
-	return tcgv_i32_temp((tcg_temp_new_i32)());
-}
-
-static TCGTemp *tcg_temp_allocate_i64(void) {
-	return tcgv_i64_temp((tcg_temp_new_i64)());
-}
-
-static TCGv_i32 tcg_pool_temp_new_i32(void) {
-	return temp_tcgv_i32(tcg_temp_pool_get(TCG_TYPE_I32, tcg_temp_allocate_i32));
-}
-
-static TCGv_i64 tcg_pool_temp_new_i64(void) {
-	return temp_tcgv_i64(tcg_temp_pool_get(TCG_TYPE_I64, tcg_temp_allocate_i64));
-}
-
-static TCGv_ptr tcg_pool_temp_new_ptr(void) {
-	QEMU_BUILD_BUG_ON(TCG_TYPE_PTR != TCG_TYPE_I64);
-	return temp_tcgv_ptr(tcg_temp_pool_get(TCG_TYPE_I64, tcg_temp_allocate_i64));
-}
-
-#define tcg_temp_new_i32 tcg_pool_temp_new_i32
-#define tcg_temp_new_i64 tcg_pool_temp_new_i64
-#define tcg_temp_new_ptr tcg_pool_temp_new_ptr
 
 /* WASM PORT FAST PATH (removable): P1 */
 static void tcg_fast_invalidate(void);
@@ -385,7 +327,7 @@ static void tcg_emit_data_read(TCGv_i32 result, TCGv_i32 address, teak_data_spac
 	gen_set_label(slow);
 	gen_helper_teak_tcg_data_read_at(result, tcg_env, address, tcg_memory_pc, tcg_memory_cycle,
 		tcg_constant_i32(access));
-	tcg_mark_call(TEAK_TCG_CALL_NO_FLAG_READS | TEAK_TCG_CALL_NO_MODE_WRITES);
+	tcg_mark_call(TEAK_TCG_CALL_NO_FLAG_READS | TEAK_TCG_CALL_NO_MODE_WRITES | TEAK_TCG_CALL_NO_REGISTER_ACCESS);
 	gen_set_label(done);
 }
 
@@ -402,7 +344,7 @@ static void tcg_emit_data_write(TCGv_i32 address, TCGv_i32 value) {
 	gen_set_label(slow);
 	gen_helper_teak_tcg_data_write_at(tcg_env, address, value, tcg_memory_pc, tcg_memory_cycle,
 		tcg_constant_i32(access));
-	tcg_mark_call(TEAK_TCG_CALL_NO_FLAG_READS | TEAK_TCG_CALL_NO_MODE_WRITES);
+	tcg_mark_call(TEAK_TCG_CALL_NO_FLAG_READS | TEAK_TCG_CALL_NO_MODE_WRITES | TEAK_TCG_CALL_NO_REGISTER_ACCESS);
 	gen_set_label(done);
 }
 
@@ -1360,45 +1302,6 @@ static void tcg_request_tb_flush(void) {
 	queue_tb_flush(first_cpu);
 }
 
-/*
- * Every instruction stores the registers it writes, its flags and the next
- * pc to the state, and a run of MACs overwrites them on every step. Drop the
- * state stores that every path overwrites before anything can observe them;
- * TCG's liveness then drops the computations that fed them.
- *
- * Observers are explicit loads from env, every exit from the block, and any
- * helper call except the data accessors. Those reach peripherals and the
- * runtime, which read nothing of the state but trace_pc, and the accessors
- * set that themselves before they use it.
- */
-#define TCG_STATE_WORDS	DIV_ROUND_UP(sizeof(teak_state_t), 64)
-
-typedef struct tcg_state_bytes_t {
-	uint64_t word[TCG_STATE_WORDS];
-} tcg_state_bytes_t;
-
-static unsigned tcg_env_access_size(TCGOp *op) {
-	switch (op->opc) {
-		case INDEX_op_ld8u:
-		case INDEX_op_ld8s:
-		case INDEX_op_st8:
-			return 1;
-		case INDEX_op_ld16u:
-		case INDEX_op_ld16s:
-		case INDEX_op_st16:
-			return 2;
-		case INDEX_op_ld32u:
-		case INDEX_op_ld32s:
-		case INDEX_op_st32:
-			return 4;
-		case INDEX_op_ld:
-		case INDEX_op_st:
-			return TCGOP_TYPE(op) == TCG_TYPE_I32 ? 4 : 8;
-		default:
-			return 0;
-	}
-}
-
 static uint16_t tcg_env_field_mask(const TCGOp *op, size_t size, const size_t *field_offsets, size_t field_count) {
 	if (arg_temp(op->args[1]) != tcgv_ptr_temp(tcg_env))
 		return 0;
@@ -1443,6 +1346,339 @@ static bool tcg_block_writes_mode(void) {
 			return true;
 	}
 	return false;
+}
+
+static bool tcg_is_register_field(size_t offset, size_t size) {
+	for (size_t i = 0; i < ARRAY_SIZE(tcg_register_ranges); i++) {
+		const teak_tcg_register_range_t *range = &tcg_register_ranges[i];
+
+		if (offset - range->first <= range->end - range->first && size <= range->end - offset)
+			return true;
+	}
+	return false;
+}
+
+static size_t tcg_env_load_size(const TCGOp *op) {
+	switch (op->opc) {
+		case INDEX_op_ld8u:
+		case INDEX_op_ld8s:
+			return 1;
+		case INDEX_op_ld16u:
+		case INDEX_op_ld16s:
+			return 2;
+		case INDEX_op_ld32u:
+		case INDEX_op_ld32s:
+			return 4;
+		case INDEX_op_ld:
+			return tcg_type_size(TCGOP_TYPE(op));
+		default:
+			return 0;
+	}
+}
+
+static bool tcg_is_env_access(const TCGOp *op) {
+	return arg_temp(op->args[1]) == tcgv_ptr_temp(tcg_env);
+}
+
+static void tcg_known_fields_forget_range(teak_tcg_known_fields_t *known, size_t offset, size_t size) {
+	size_t kept = 0;
+
+	for (size_t i = 0; i < known->count; i++) {
+		teak_tcg_known_field_t *field = &known->fields[i];
+		bool overlaps = field->offset < offset + size && offset < field->offset + field->size;
+
+		if (!overlaps)
+			known->fields[kept++] = *field;
+	}
+	known->count = kept;
+}
+
+static void tcg_known_fields_forget_value(teak_tcg_known_fields_t *known, TCGTemp *value) {
+	size_t kept = 0;
+
+	for (size_t i = 0; i < known->count; i++) {
+		if (known->fields[i].value != value)
+			known->fields[kept++] = known->fields[i];
+	}
+	known->count = kept;
+}
+
+static void tcg_known_fields_forget_block_values(teak_tcg_known_fields_t *known) {
+	size_t kept = 0;
+
+	for (size_t i = 0; i < known->count; i++) {
+		TCGTempKind kind = known->fields[i].value->kind;
+
+		if (kind == TEMP_TB || kind == TEMP_CONST)
+			known->fields[kept++] = known->fields[i];
+	}
+	known->count = kept;
+}
+
+static void tcg_known_fields_add(teak_tcg_known_fields_t *known, size_t offset, size_t size, TCGTemp *value,
+	TCGType type
+) {
+	tcg_known_fields_forget_range(known, offset, size);
+	if (known->count == TEAK_TCG_MAX_KNOWN_FIELDS)
+		return;
+	known->fields[known->count++] = (teak_tcg_known_field_t) {
+		.offset = offset,
+		.size = size,
+		.value = value,
+		.type = type,
+	};
+}
+
+static const teak_tcg_known_field_t *tcg_known_fields_find(const teak_tcg_known_fields_t *known, size_t offset,
+	size_t size
+) {
+	for (size_t i = 0; i < known->count; i++) {
+		const teak_tcg_known_field_t *field = &known->fields[i];
+
+		if (field->offset == offset && field->size == size)
+			return field;
+	}
+	return NULL;
+}
+
+static void tcg_known_fields_merge(teak_tcg_known_fields_t *destination, const teak_tcg_known_fields_t *source) {
+	if (!destination->is_set) {
+		*destination = *source;
+		return;
+	}
+
+	size_t kept = 0;
+	for (size_t i = 0; i < destination->count; i++) {
+		const teak_tcg_known_field_t *field = &destination->fields[i];
+		const teak_tcg_known_field_t *other = tcg_known_fields_find(source, field->offset, field->size);
+
+		if (other != NULL && other->value == field->value && other->type == field->type)
+			destination->fields[kept++] = *field;
+	}
+	destination->count = kept;
+}
+
+static void tcg_replace_forwarded_load(TCGOp *load, const teak_tcg_known_field_t *field) {
+	TCGTemp *output = arg_temp(load->args[0]);
+	unsigned bits = field->size * 8;
+	bool is_signed = load->opc == INDEX_op_ld8s || load->opc == INDEX_op_ld16s || load->opc == INDEX_op_ld32s;
+
+	tcg_ctx->emit_before_op = load;
+	if (field->type == TCG_TYPE_I64) {
+		if (bits == 64) {
+			tcg_gen_mov_i64(temp_tcgv_i64(output), temp_tcgv_i64(field->value));
+		} else if (is_signed) {
+			tcg_gen_sextract_i64(temp_tcgv_i64(output), temp_tcgv_i64(field->value), 0, bits);
+		} else {
+			tcg_gen_extract_i64(temp_tcgv_i64(output), temp_tcgv_i64(field->value), 0, bits);
+		}
+	} else {
+		if (bits == 32) {
+			tcg_gen_mov_i32(temp_tcgv_i32(output), temp_tcgv_i32(field->value));
+		} else if (is_signed) {
+			tcg_gen_sextract_i32(temp_tcgv_i32(output), temp_tcgv_i32(field->value), 0, bits);
+		} else {
+			tcg_gen_extract_i32(temp_tcgv_i32(output), temp_tcgv_i32(field->value), 0, bits);
+		}
+	}
+	tcg_ctx->emit_before_op = NULL;
+	tcg_op_remove(tcg_ctx, load);
+}
+
+static bool *tcg_find_backward_branch_labels(void) {
+	g_autofree bool *label_seen = g_new0(bool, tcg_ctx->nb_labels);
+	bool *backward = g_new0(bool, tcg_ctx->nb_labels);
+	TCGOp *op;
+
+	QTAILQ_FOREACH(op, &tcg_ctx->ops, link) {
+		const TCGOpDef *def = &tcg_op_defs[op->opc];
+
+		if (op->opc == INDEX_op_set_label) {
+			label_seen[arg_label(op->args[0])->id] = true;
+		} else if (op->opc == INDEX_op_br || (def->flags & TCG_OPF_COND_BRANCH) != 0) {
+			TCGLabel *label = arg_label(op->args[def->nb_args - 1]);
+
+			if (label_seen[label->id])
+				backward[label->id] = true;
+		}
+	}
+	return backward;
+}
+
+static void tcg_forward_register_loads(void) {
+	g_autofree teak_tcg_known_fields_t *label_known = g_new0(teak_tcg_known_fields_t, tcg_ctx->nb_labels);
+	g_autofree bool *backward = tcg_find_backward_branch_labels();
+	teak_tcg_known_fields_t known = { .is_set = true };
+	bool reachable = true;
+	TCGOp *op;
+	TCGOp *next;
+
+	QTAILQ_FOREACH_SAFE(op, &tcg_ctx->ops, link, next) {
+		const TCGOpDef *def = &tcg_op_defs[op->opc];
+
+		if (op->opc == INDEX_op_set_label) {
+			TCGLabel *label = arg_label(op->args[0]);
+			teak_tcg_known_fields_t *incoming = &label_known[label->id];
+
+			if (reachable)
+				tcg_known_fields_merge(incoming, &known);
+			known = incoming->is_set ? *incoming : (teak_tcg_known_fields_t) { .is_set = true };
+			if (backward[label->id])
+				known.count = 0;
+			tcg_known_fields_forget_block_values(&known);
+			reachable = true;
+			continue;
+		}
+
+		if (op->opc == INDEX_op_br || (def->flags & TCG_OPF_COND_BRANCH) != 0) {
+			TCGLabel *label = arg_label(op->args[def->nb_args - 1]);
+
+			if (reachable)
+				tcg_known_fields_merge(&label_known[label->id], &known);
+			if (op->opc == INDEX_op_br)
+				reachable = false;
+			continue;
+		}
+
+		if ((def->flags & TCG_OPF_BB_EXIT) != 0) {
+			reachable = false;
+			continue;
+		}
+
+		if (op->opc == INDEX_op_call) {
+			if ((tcg_call_get_effects(op) & TEAK_TCG_CALL_NO_REGISTER_ACCESS) == 0)
+				known.count = 0;
+			for (int i = 0; i < TCGOP_CALLO(op); i++)
+				tcg_known_fields_forget_value(&known, arg_temp(op->args[i]));
+			continue;
+		}
+
+		size_t load_size = tcg_env_load_size(op);
+		if (load_size != 0 && tcg_is_env_access(op)) {
+			size_t offset = op->args[2];
+			const teak_tcg_known_field_t *field = tcg_known_fields_find(&known, offset, load_size);
+
+			if (field != NULL && field->type == TCGOP_TYPE(op)) {
+				tcg_replace_forwarded_load(op, field);
+				continue;
+			}
+			tcg_known_fields_forget_value(&known, arg_temp(op->args[0]));
+			if (tcg_is_register_field(offset, load_size))
+				tcg_known_fields_add(&known, offset, load_size, arg_temp(op->args[0]), TCGOP_TYPE(op));
+			continue;
+		}
+
+		size_t store_size = tcg_store_size(op);
+		if (store_size != 0 && tcg_is_env_access(op)) {
+			size_t offset = op->args[2];
+
+			if (tcg_is_register_field(offset, store_size)) {
+				tcg_known_fields_add(&known, offset, store_size, arg_temp(op->args[0]), TCGOP_TYPE(op));
+			} else {
+				tcg_known_fields_forget_range(&known, offset, store_size);
+			}
+			continue;
+		}
+
+		for (int i = 0; i < def->nb_oargs; i++)
+			tcg_known_fields_forget_value(&known, arg_temp(op->args[i]));
+	}
+}
+
+static int tcg_register_byte_index(size_t offset) {
+	int index = 0;
+
+	for (size_t i = 0; i < ARRAY_SIZE(tcg_register_ranges); i++) {
+		const teak_tcg_register_range_t *range = &tcg_register_ranges[i];
+
+		if (offset - range->first < range->end - range->first) {
+			index += offset - range->first;
+			g_assert(index < TEAK_TCG_REGISTER_BYTES);
+			return index;
+		}
+		index += range->end - range->first;
+	}
+	return -1;
+}
+
+static void tcg_mark_register_bytes(unsigned long *live, size_t offset, size_t size, bool is_live) {
+	for (size_t i = 0; i < size; i++) {
+		int index = tcg_register_byte_index(offset + i);
+
+		if (index < 0)
+			continue;
+		if (is_live) {
+			set_bit(index, live);
+		} else {
+			clear_bit(index, live);
+		}
+	}
+}
+
+static bool tcg_register_bytes_are_dead(const unsigned long *live, size_t offset, size_t size) {
+	for (size_t i = 0; i < size; i++) {
+		int index = tcg_register_byte_index(offset + i);
+
+		if (index < 0 || test_bit(index, live))
+			return false;
+	}
+	return true;
+}
+
+static void tcg_remove_dead_register_stores(void) {
+	g_autofree unsigned long *label_live = bitmap_new(TEAK_TCG_REGISTER_BYTES * tcg_ctx->nb_labels);
+	DECLARE_BITMAP(live, TEAK_TCG_REGISTER_BYTES);
+	TCGOp *op;
+	TCGOp *previous;
+
+	bitmap_fill(label_live, TEAK_TCG_REGISTER_BYTES * tcg_ctx->nb_labels);
+	bitmap_fill(live, TEAK_TCG_REGISTER_BYTES);
+
+	QTAILQ_FOREACH_REVERSE_SAFE(op, &tcg_ctx->ops, link, previous) {
+		const TCGOpDef *def = &tcg_op_defs[op->opc];
+
+		if (op->opc == INDEX_op_set_label) {
+			unsigned long *at_label = label_live + BITS_TO_LONGS(TEAK_TCG_REGISTER_BYTES) * arg_label(op->args[0])->id;
+
+			bitmap_copy(at_label, live, TEAK_TCG_REGISTER_BYTES);
+			continue;
+		}
+		if (op->opc == INDEX_op_br || (def->flags & TCG_OPF_COND_BRANCH) != 0) {
+			TCGLabel *label = arg_label(op->args[def->nb_args - 1]);
+			const unsigned long *at_label = label_live + BITS_TO_LONGS(TEAK_TCG_REGISTER_BYTES) * label->id;
+
+			if (op->opc == INDEX_op_br) {
+				bitmap_copy(live, at_label, TEAK_TCG_REGISTER_BYTES);
+			} else {
+				bitmap_or(live, live, at_label, TEAK_TCG_REGISTER_BYTES);
+			}
+			continue;
+		}
+		if ((def->flags & TCG_OPF_BB_EXIT) != 0) {
+			bitmap_fill(live, TEAK_TCG_REGISTER_BYTES);
+			continue;
+		}
+		if (op->opc == INDEX_op_call) {
+			if ((tcg_call_get_effects(op) & TEAK_TCG_CALL_NO_REGISTER_ACCESS) == 0)
+				bitmap_fill(live, TEAK_TCG_REGISTER_BYTES);
+			continue;
+		}
+
+		size_t load_size = tcg_env_load_size(op);
+		if (load_size != 0 && tcg_is_env_access(op)) {
+			tcg_mark_register_bytes(live, op->args[2], load_size, true);
+			continue;
+		}
+
+		size_t store_size = tcg_store_size(op);
+		if (store_size == 0 || !tcg_is_env_access(op) || !tcg_is_register_field(op->args[2], store_size))
+			continue;
+		if (tcg_register_bytes_are_dead(live, op->args[2], store_size)) {
+			tcg_op_remove(tcg_ctx, op);
+			continue;
+		}
+		tcg_mark_register_bytes(live, op->args[2], store_size, false);
+	}
 }
 
 static void tcg_remove_dead_flag_stores(void) {
@@ -1504,219 +1740,24 @@ static void tcg_remove_dead_flag_stores(void) {
 	}
 }
 
-static bool tcg_env_store(TCGOp *op) {
-	return op->opc == INDEX_op_st8 || op->opc == INDEX_op_st16 ||
-		op->opc == INDEX_op_st32 || op->opc == INDEX_op_st;
-}
-
-/* The state bytes @op loads or stores; false if it accesses none. */
-static bool tcg_state_access(TCGOp *op, tcg_state_bytes_t *bytes) {
-	unsigned size = tcg_env_access_size(op);
-	bool any = false;
-
-	if (size == 0 || arg_temp(op->args[1]) != tcgv_ptr_temp(tcg_env))
-		return false;
-	memset(bytes, 0, sizeof(*bytes));
-	for (unsigned i = 0; i < size; i++) {
-		intptr_t byte = op->args[2] + i;
-
-		if (byte >= 0 && byte < (intptr_t) sizeof(teak_state_t)) {
-			bytes->word[byte / 64] |= BIT_ULL(byte % 64);
-			any = true;
-		}
-	}
-	return any;
-}
-
-static bool tcg_call_hides_state(TCGOp *op) {
-	void *func = tcg_call_func(op);
-
-	return func == (void *) helper_teak_tcg_data_read_at ||
-		func == (void *) helper_teak_tcg_data_write_at;
-}
-
-/* Backward liveness of the state bytes at one op; label_live holds the
- * state at every label, taken from the previous sweep. */
-static void tcg_state_live_before(TCGOp *op, tcg_state_bytes_t *live, const tcg_state_bytes_t *label_live) {
-	tcg_state_bytes_t bytes;
-
-	switch (op->opc) {
-		case INDEX_op_br:
-			*live = label_live[arg_label(op->args[0])->id];
-			return;
-		case INDEX_op_brcond:
-			for (unsigned i = 0; i < TCG_STATE_WORDS; i++)
-				live->word[i] |= label_live[arg_label(op->args[3])->id].word[i];
-			return;
-		case INDEX_op_exit_tb:
-		case INDEX_op_goto_tb:
-		case INDEX_op_goto_ptr:
-			memset(live, 0xff, sizeof(*live));
-			return;
-		case INDEX_op_call:
-			if (!tcg_call_hides_state(op))
-				memset(live, 0xff, sizeof(*live));
-			return;
-		default:
-			break;
-	}
-	if (!tcg_state_access(op, &bytes))
-		return;
-	for (unsigned i = 0; i < TCG_STATE_WORDS; i++) {
-		if (tcg_env_store(op))
-			live->word[i] &= ~bytes.word[i];
-		else
-			live->word[i] |= bytes.word[i];
-	}
-}
-
-static void tcg_remove_dead_state_stores(TCGContext *s) {
-	g_autofree tcg_state_bytes_t *label_live = g_new0(tcg_state_bytes_t, s->nb_labels);
-	tcg_state_bytes_t live;
-	TCGOp *op, *prev;
-	bool changed;
-
-	/* Labels start dead and only grow, so loops converge. */
-	do {
-		changed = false;
-		memset(&live, 0xff, sizeof(live));
-		QTAILQ_FOREACH_REVERSE(op, &s->ops, link) {
-			if (op->opc == INDEX_op_set_label) {
-				tcg_state_bytes_t *in = &label_live[arg_label(op->args[0])->id];
-
-				for (unsigned i = 0; i < TCG_STATE_WORDS; i++) {
-					if ((in->word[i] | live.word[i]) != in->word[i]) {
-						in->word[i] |= live.word[i];
-						changed = true;
-					}
-				}
-				live = *in;
-				continue;
-			}
-			tcg_state_live_before(op, &live, label_live);
-		}
-	} while (changed);
-
-	memset(&live, 0xff, sizeof(live));
-	QTAILQ_FOREACH_REVERSE_SAFE(op, &s->ops, link, prev) {
-		tcg_state_bytes_t bytes;
-
-		if (op->opc == INDEX_op_set_label) {
-			live = label_live[arg_label(op->args[0])->id];
-			continue;
-		}
-		if (tcg_env_store(op) && tcg_state_access(op, &bytes)) {
-			bool dead = true;
-
-			for (unsigned i = 0; i < TCG_STATE_WORDS; i++)
-				dead &= (bytes.word[i] & live.word[i]) == 0;
-			if (dead) {
-				tcg_op_remove(s, op);
-				continue;
-			}
-		}
-		tcg_state_live_before(op, &live, label_live);
-	}
-}
-
-/*
- * TCG keeps a TEMP_TB temp in memory at every branch, since it cannot see
- * whether the target reads it, and the temp pool reuses a few TEMP_TB temps
- * for every instruction: almost every value the block computes was stored
- * to the frame and never read. A TB-wide liveness over the labels finds the
- * temps no label is entered with a value of, which TCG may then treat as
- * TEMP_EBB, dead at every label.
- */
-static void tcg_demote_label_dead_temps(TCGContext *s) {
-	unsigned words = DIV_ROUND_UP(s->nb_temps, 64);
-	g_autofree uint64_t *label_live = g_new0(uint64_t, (size_t) s->nb_labels * words);
-	g_autofree uint64_t *live = g_new0(uint64_t, words);
-	g_autofree uint64_t *crossing = g_new0(uint64_t, words);
-	TCGOp *op;
-	bool changed;
-
-	/* Labels start dead and only grow, so loops converge. */
-	do {
-		changed = false;
-		memset(live, 0, words * sizeof(uint64_t));
-		QTAILQ_FOREACH_REVERSE(op, &s->ops, link) {
-			const TCGOpDef *def = &tcg_op_defs[op->opc];
-			unsigned nb_oargs, nb_iargs;
-			uint64_t *target = NULL;
-
-			switch (op->opc) {
-				case INDEX_op_set_label: {
-					uint64_t *in = label_live + (size_t) arg_label(op->args[0])->id * words;
-					for (unsigned i = 0; i < words; i++) {
-						if ((in[i] | live[i]) != in[i]) {
-							in[i] |= live[i];
-							changed = true;
-						}
-					}
-					continue;
-				}
-				case INDEX_op_br:
-					memcpy(live, label_live + (size_t) arg_label(op->args[0])->id * words, words * sizeof(uint64_t));
-					continue;
-				case INDEX_op_brcond:
-					target = label_live + (size_t) arg_label(op->args[3])->id * words;
-					break;
-				case INDEX_op_discard:
-					live[temp_idx(arg_temp(op->args[0])) / 64] &= ~BIT_ULL(temp_idx(arg_temp(op->args[0])) % 64);
-					continue;
-				case INDEX_op_call:
-					nb_oargs = TCGOP_CALLO(op);
-					nb_iargs = TCGOP_CALLI(op);
-					goto operands;
-				default:
-					break;
-			}
-			if (def->flags & TCG_OPF_BB_EXIT)
-				memset(live, 0, words * sizeof(uint64_t));
-			else if (def->flags & TCG_OPF_BB_END && target == NULL)
-				g_assert_not_reached();
-			nb_oargs = def->nb_oargs;
-			nb_iargs = def->nb_iargs;
-		operands:
-			if (target != NULL) {
-				for (unsigned i = 0; i < words; i++)
-					live[i] |= target[i];
-			}
-			for (unsigned i = 0; i < nb_oargs; i++) {
-				size_t index = temp_idx(arg_temp(op->args[i]));
-				live[index / 64] &= ~BIT_ULL(index % 64);
-			}
-			for (unsigned i = nb_oargs; i < nb_oargs + nb_iargs; i++) {
-				size_t index = temp_idx(arg_temp(op->args[i]));
-				live[index / 64] |= BIT_ULL(index % 64);
-			}
-		}
-	} while (changed);
-
-	for (size_t label = 0; label < s->nb_labels; label++) {
-		for (unsigned i = 0; i < words; i++)
-			crossing[i] |= label_live[label * words + i];
-	}
-	for (int i = s->nb_globals; i < s->nb_temps; i++) {
-		if (s->temps[i].kind == TEMP_TB && !(crossing[i / 64] & BIT_ULL(i % 64)))
-			s->temps[i].kind = TEMP_EBB;
-	}
-}
-
-static TranslationBlock *tcg_compile_block(uint32_t pc, uint16_t words, uint16_t instruction_count,
-	teak_tcg_emit_fn *emit, void *opaque, int *error
+static TranslationBlock *tcg_compile_block(
+	teak_tcg_core_t *core,
+	uint32_t pc,
+	uint16_t words,
+	uint16_t instruction_count,
+	teak_tcg_emit_fn *emit,
+	void *opaque,
+	int *error
 ) {
 	TranslationBlock *tb;
 	void *code;
 	int code_size;
-	bool next_region = false;
 
 	if (tcg_call_effects == NULL)
 		tcg_call_effects = g_hash_table_new(NULL, NULL);
 
 	*error = -1;
 	qemu_thread_jit_write();
-retry:
 	tb = tcg_tb_alloc(tcg_ctx);
 	if (tb == NULL) {
 		tcg_request_tb_flush();
@@ -1733,29 +1774,20 @@ retry:
 	code_size = sigsetjmp(tcg_ctx->jmp_trans, 0);
 	if (code_size == 0) {
 		tcg_func_start(tcg_ctx);
+		tcg_ctx->tb_env = &core->state;
 		g_hash_table_remove_all(tcg_call_effects);
 		emit(opaque);
 		tcg_gen_exit_tb(NULL, 0);
 		if (tcg_block_mode.specialized && tcg_block_writes_mode()) {
 			code_size = TEAK_TCG_COMPILE_MODE_WRITE;
 		} else {
+			tcg_forward_register_loads();
+			tcg_remove_dead_register_stores();
 			tcg_remove_dead_flag_stores();
-			tcg_remove_dead_state_stores(tcg_ctx);
-			tcg_demote_label_dead_temps(tcg_ctx);
 			code_size = tcg_gen_code(tcg_ctx, tb, pc);
 		}
 	}
 	tcg_ctx->gen_tb = NULL;
-	if (code_size == -1 && !next_region) {
-		/*
-		 * Past the highwater of the current region, not of the whole buffer:
-		 * give up the rest of it, and tcg_tb_alloc moves on to the next one,
-		 * failing above (with the flush) only when every region is used.
-		 */
-		next_region = true;
-		qatomic_set(&tcg_ctx->code_gen_ptr, tcg_ctx->code_gen_highwater);
-		goto retry;
-	}
 	if (code_size == -1) {
 		tcg_request_tb_flush();
 		*error = TEAK_TCG_COMPILE_RETRY;
@@ -1802,32 +1834,10 @@ static void tcg_remove_cached_entry(teak_tcg_block_cache_entry_t **link) {
 
 static bool tcg_is_block_repeat(const teak_insn_t *instruction);
 
-#ifdef CONFIG_TCG_WASM64
-static uint32_t tcg_block_cache_evict_epoch;
-
-/* An evicted batch took its blocks' code with it: they are compiled again. */
-static void tcg_drop_evicted_blocks(void) {
-	if (tcg_block_cache_evict_epoch == w64_evict_epoch)
-		return;
-	tcg_block_cache_evict_epoch = w64_evict_epoch;
-	for (size_t i = 0; i < ARRAY_SIZE(tcg_block_cache); i++) {
-		teak_tcg_block_cache_entry_t **link = &tcg_block_cache[i];
-		while (*link != NULL) {
-			if (w64_tc_evicted((*link)->code))
-				tcg_remove_cached_entry(link);
-			else
-				link = &(*link)->next;
-		}
-	}
-}
-#endif
 
 static void tcg_check_block_cache(void) {
 	unsigned int flush_count = qatomic_read(&tb_ctx.tb_flush_count);
 	if (tcg_block_cache_context == tcg_ctx && tcg_block_cache_flush_count == flush_count) {
-#ifdef CONFIG_TCG_WASM64
-		tcg_drop_evicted_blocks();
-#endif
 		return;
 	}
 	tcg_clear_block_cache();
@@ -2023,9 +2033,6 @@ static void tcg_cache_block(
 	/* WASM PORT FAST PATH (removable): P1 */
 	entry->fast_epoch = 0;
 	entry->fast = false;
-#ifdef CONFIG_TCG_WASM64
-	entry->evict_epoch = w64_evict_epoch - 1;
-#endif
 	entry->cache_id = core->cache_id;
 	entry->program_context = core->program_context;
 	memcpy(entry->block_repeat_end, core->state.block_repeat_end, sizeof(entry->block_repeat_end));
@@ -2580,7 +2587,6 @@ static void tcg_emit_mov_stack_register(uint8_t register_code) {
 	tcg_emit_mov_register_write(register_code, tcg_emit_stack_top_read());
 }
 
-static void tcg_emit_accumulator_value_flags(TCGv_i64 value);
 static size_t tcg_accumulator_register_offset(uint8_t register_code);
 static TCGv_i64 tcg_emit_shifted_product(void);
 static void tcg_emit_accumulator_test(uint8_t accumulator_index, bool ones, TCGv_i32 operand);
@@ -5831,14 +5837,6 @@ static void tcg_emit_branch_if_link_mismatch(TCGv_ptr link, bool check_mode, TCG
 	tcg_gen_ld_i64(cache_generation, tcg_constant_ptr(&tcg_block_cache_generation), 0);
 	tcg_gen_ld_i64(link_generation, link, offsetof(teak_tcg_chain_link_t, cache_generation));
 	tcg_gen_brcond_i64(TCG_COND_NE, cache_generation, link_generation, label);
-#ifdef CONFIG_TCG_WASM64
-	TCGv_i32 evict_epoch = tcg_temp_new_i32();
-	TCGv_i32 link_evict_epoch = tcg_temp_new_i32();
-
-	tcg_gen_ld_i32(evict_epoch, tcg_constant_ptr(&w64_evict_epoch), 0);
-	tcg_gen_ld_i32(link_evict_epoch, link, offsetof(teak_tcg_chain_link_t, evict_epoch));
-	tcg_gen_brcond_i32(TCG_COND_NE, evict_epoch, link_evict_epoch, label);
-#endif
 	tcg_emit_branch_if_link_field_differs_u32(link, offsetof(teak_tcg_chain_link_t, pc),
 		offsetof(teak_state_t, pc), label);
 	tcg_emit_branch_if_link_field_differs_u32(link, offsetof(teak_tcg_chain_link_t, program_context),
@@ -6074,7 +6072,6 @@ static void tcg_emit_block(void *opaque) {
 	bool can_batch_repeat_body = !can_batch && tcg_block_can_batch_repeat_body(block);
 	bool has_early_exit = false;
 
-	tcg_temp_pool_reset();
 	tcg_gen_st_i32(tcg_constant_i32(0), tcg_env, offsetof(teak_tcg_core_t, batch_iterations));
 	if (!tcg_block_has_dynamic_cycles(block))
 		tcg_gen_st_i32(tcg_constant_i32(block->instruction_count), tcg_env,
@@ -6088,7 +6085,6 @@ static void tcg_emit_block(void *opaque) {
 		teak_insn_t *instruction = &block->instructions[i];
 		uint8_t setup_level = block->block_repeat_setup_level[i];
 
-		tcg_temp_pool_release();
 		tcg_memory_pc = tcg_constant_i32(instruction->address);
 		tcg_memory_cycle = tcg_constant_i32(i);
 		tcg_memory_access = 0;
@@ -6097,7 +6093,6 @@ static void tcg_emit_block(void *opaque) {
 		tcg_gen_insn_start(instruction->address, 0, 0);
 		if (tcg_delayed_transfer_cycles(instruction) != 0) {
 			delayed_transfer_target = tcg_emit_delayed_transfer_target(instruction);
-			tcg_temp_pool_pin(tcgv_i32_temp(delayed_transfer_target));
 			delayed_transfer_interrupt = instruction->opcode == TEAK_OP_DELAYED_RETURN_INTERRUPT;
 		}
 		bool last = i + 1 == block->instruction_count;
@@ -6136,7 +6131,6 @@ static void tcg_emit_block(void *opaque) {
 			tcg_gen_brcondi_i32(TCG_COND_NE, interrupt_request, 0, early_exits[i]);
 		}
 	}
-	tcg_temp_pool_release();
 	if (can_batch)
 		tcg_emit_block_batch(block, loop, exit);
 	if (can_batch_repeat_body)
@@ -6231,15 +6225,8 @@ static TranslationBlock *tcg_prepare_block(teak_tcg_core_t *core, teak_tcg_block
 			break;
 		}
 
-#ifdef CONFIG_TCG_WASM64
-		/* cache entries are per core (cache_id), so the env address is a constant */
-		w64_tb_env = (uintptr_t) &core->state;
-#endif
-		tb = tcg_compile_block(block->pc, block->words, block->instruction_count, tcg_emit_block,
+		tb = tcg_compile_block(core, block->pc, block->words, block->instruction_count, tcg_emit_block,
 			block, &compile_error);
-#ifdef CONFIG_TCG_WASM64
-		w64_tb_env = 0;
-#endif
 		if (tb != NULL) {
 			tcg_cache_block(core, block, tb, tcg_block_mode);
 			/* WASM PORT FAST PATH (removable): P1 */
@@ -6861,9 +6848,6 @@ static void tcg_chain_exit_link(
 	*link = (teak_tcg_chain_link_t) {
 		.cache_generation = tcg_block_cache_generation,
 		.code = code,
-#ifdef CONFIG_TCG_WASM64
-		.evict_epoch = w64_evict_epoch,
-#endif
 		.pc = state->pc,
 		.program_context = entry->program_context,
 		.block_repeat_end = state->lp ? state->block_repeat_end[0] : 0,
@@ -6918,12 +6902,6 @@ void *HELPER(teak_tcg_chain)(
 		core->chain_cache_stops++;
 		return NULL;
 	}
-#ifdef CONFIG_TCG_WASM64
-	if (entry->evict_epoch != w64_evict_epoch && w64_tc_evicted(entry->code)) {
-		/* the slice loop drops it (tcg_drop_evicted_blocks) */
-		return NULL;
-	}
-#endif
 	/* WASM PORT FAST PATH (removable): P1 */
 	if (entry->fast_epoch != tcg_fast_map_epoch) {
 		entry->fast = tcg_fast_map[state->pc & TEAK_PROGRAM_ADDRESS_MASK] != 0;
@@ -6956,23 +6934,8 @@ void *HELPER(teak_tcg_chain)(
 	core->chain_links++;
 	core->chain_prev = entry;
 	core->chain_prev_epoch = tcg_block_cache_epoch;
-#ifdef CONFIG_TCG_WASM64
-	if (entry->evict_epoch != w64_evict_epoch) {
-		/* goto_ptr tail-calls a tagged table index (exec/translation-block.h) */
-		const uint32_t *desc = entry->code;
-
-		if (desc[W64_TCP_FIDX / 4] == 0)
-			return (void *) entry->code;
-		/* landed: stays so until a batch eviction */
-		entry->target = (uintptr_t) (W64_TIDX_TAG | desc[W64_TCP_TIDX / 4]);
-		entry->evict_epoch = w64_evict_epoch;
-	}
-	tcg_chain_exit_link(chain_exit, state, entry, (const void *) entry->target);
-	return (void *) entry->target;
-#else
 	tcg_chain_exit_link(chain_exit, state, entry, entry->code);
 	return (void *) entry->code;
-#endif
 }
 
 static bool tcg_execute_prepared_block(
@@ -7057,11 +7020,6 @@ static bool tcg_execute_slice_block(teak_tcg_core_t *core, const teak_tcg_block_
 			continue_block = false;
 		if (core->state.exit_reason != TEAK_EXIT_BRANCH)
 			continue_block = false;
-#ifdef CONFIG_TCG_WASM64
-		/* a batch that landed while the block ran may have evicted the block's own */
-		if (w64_tc_evicted(tb->tc.ptr))
-			continue_block = false;
-#endif
 
 		if (!continue_block)
 			break;
@@ -7099,10 +7057,6 @@ static bool tcg_execute_cached_slice(teak_tcg_core_t *core, teak_tcg_block_cache
 			break;
 		}
 
-#ifdef CONFIG_TCG_WASM64
-		/* a batch that landed while the block ran may have evicted the next block's */
-		tcg_drop_evicted_blocks();
-#endif
 		next = tcg_find_cached_entry_fast(core);
 		if (next == NULL)
 			break;
@@ -7164,9 +7118,6 @@ bool teak_tcg_execute_slice(teak_tcg_core_t *core, size_t max_cycles) {
 			continue;
 		}
 
-#ifdef CONFIG_TCG_WASM64
-		tcg_drop_evicted_blocks();
-#endif
 		entry = tcg_find_cached_entry_fast(core);
 		if (entry == NULL) {
 			if (core->last_block_cycles == 0)

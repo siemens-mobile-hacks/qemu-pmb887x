@@ -53,10 +53,6 @@
 #include "sdmmc-internal.h"
 #include "trace.h"
 #include "crypto/hmac.h"
-#ifdef __EMSCRIPTEN__
-#include "qemu/coroutine-core.h"
-#include "sd-wasm.h"
-#endif
 
 //#define DEBUG_SD 1
 
@@ -211,9 +207,6 @@ struct SDState {
     uint8_t dat_lines;
     bool cmd_line;
     char *preset_auth_key;
-#ifdef __EMSCRIPTEN__
-    bool wasm_inserted;     /* see sd_get_inserted() */
-#endif
 };
 
 static void sd_realize(DeviceState *dev, Error **errp);
@@ -556,11 +549,20 @@ static void emmc_set_ext_csd(SDState *sd, uint64_t size)
     sd->ext_csd[EXT_CSD_PART_CONFIG] = sd->boot_config;
 }
 
+static int emmc_csd_unit_shift(uint64_t size)
+{
+    /* Keep 1 KiB blocks and the largest multiplier when the image permits. */
+    return CLAMP(ctz64(size), HWBLOCK_SHIFT + 2, HWBLOCK_SHIFT + 1 + CMULT_SHIFT);
+}
+
 static void emmc_set_csd(SDState *sd, uint64_t size)
 {
     int hwblock_shift = HWBLOCK_SHIFT;
     uint32_t sectsize = (1 << (SECTOR_SHIFT + 1)) - 1;
     uint32_t wpsize = (1 << (WPGROUP_SHIFT + 1)) - 1;
+
+    uint32_t csize = 0xfff;
+    unsigned cmult = CMULT_SHIFT - 2;
 
     sd->csd[0] = (3 << 6) | (4 << 2); /* Spec v4.3 with EXT_CSD */
     sd->csd[1] = (1 << 3) | 6; /* Asynchronous data access time: 1ms */
@@ -568,22 +570,22 @@ static void emmc_set_csd(SDState *sd, uint64_t size)
     sd->csd[3] = (1 << 3) | 3;; /* Maximum bus clock frequency: 100MHz */
     sd->csd[4] = 0x0f;
     if (size <= 2 * GiB) {
-        /* use 1k blocks */
-        uint32_t csize1k = (size >> (CMULT_SHIFT + 10)) - 1;
-        sd->csd[5] = 0x5a;
-        sd->csd[6] = 0x80 | ((csize1k >> 10) & 0xf);
-        sd->csd[7] = (csize1k >> 2) & 0xff;
-    } else { /* >= 2GB : size stored in ext CSD, block addressing */
+        int shift = emmc_csd_unit_shift(size);
+        int read_bl_len = MIN(HWBLOCK_SHIFT + 1, shift - 2);
+
+        cmult = shift - read_bl_len - 2;
+        csize = size ? (size >> shift) - 1 : 0;
+        sd->csd[5] = 0x50 | read_bl_len;
+        sd->csd[6] = 0x80 | (csize >> 10);
+    } else {
         sd->csd[5] = 0x59;
         sd->csd[6] = 0x8f;
-        sd->csd[7] = 0xff;
         sd->ocr = FIELD_DP32(sd->ocr, OCR, CARD_CAPACITY, 1);
     }
-    sd->csd[8] = 0xff;
-    sd->csd[9] = 0xfc |     /* Max. write current */
-        ((CMULT_SHIFT - 2) >> 1);
-    sd->csd[10] = 0x40 |    /* Erase sector size */
-        (((CMULT_SHIFT - 2) << 7) & 0x80) | (sectsize >> 1);
+    sd->csd[7] = (csize >> 2) & 0xff;
+    sd->csd[8] = 0x3f | ((csize & 3) << 6);
+    sd->csd[9] = 0xfc | (cmult >> 1);
+    sd->csd[10] = 0x40 | ((cmult & 1) << 7) | (sectsize >> 1);
     sd->csd[11] = 0x00 |    /* Write protect group size */
         ((sectsize << 7) & 0x80) | wpsize;
     sd->csd[12] = 0x90 |    /* Write speed factor */
@@ -971,22 +973,7 @@ static void sd_reset(DeviceState *dev)
 
 static bool sd_get_inserted(SDState *sd)
 {
-#ifdef __EMSCRIPTEN__
-    /*
-     * blk_is_inserted() always runs a coroutine, which the vCPU thread
-     * cannot (see sd_blk_io()), and the controller asks for every
-     * command and data byte.  The main loop, where the medium changes
-     * (sd_cardchange(), sd_realize()), keeps the answer for the vCPU
-     * thread.
-     */
-    if (qemu_coroutine_current_thread_forbidden()) {
-        return sd->wasm_inserted;
-    }
-    sd->wasm_inserted = sd->blk && blk_is_inserted(sd->blk);
-    return sd->wasm_inserted;
-#else
     return sd->blk && blk_is_inserted(sd->blk);
-#endif
 }
 
 static bool sd_get_readonly(SDState *sd)
@@ -1014,11 +1001,7 @@ static void sd_cardchange(void *opaque, bool load, Error **errp)
         trace_sdcard_ejected();
     }
 
-    /*
-     * A card the sd-slot has let go has no bus, but its drive still calls
-     * back here: the page takes the card out of the slot before it ejects
-     * the drive, and on wasm sd_wasm_blk_io() can hold the card meanwhile.
-     */
+    /* The page can detach the card before ejecting its drive. */
     if (!qdev_get_parent_bus(dev)) {
         return;
     }
@@ -1152,24 +1135,11 @@ static const VMStateDescription sd_vmstate = {
     },
 };
 
-static int sd_blk_io(SDState *sd, int64_t addr, int64_t len, void *buf,
-                     bool is_write)
-{
-#ifdef __EMSCRIPTEN__
-    /* the vCPU thread cannot run the block layer's coroutines: sd-wasm.c */
-    if (qemu_coroutine_current_thread_forbidden()) {
-        return sd_wasm_blk_io(OBJECT(sd), sd->blk, addr, len, buf, is_write);
-    }
-#endif
-    return is_write ? blk_pwrite(sd->blk, addr, len, buf, 0)
-                    : blk_pread(sd->blk, addr, len, buf, 0);
-}
-
 static void sd_blk_read(SDState *sd, uint64_t addr, uint32_t len)
 {
     trace_sdcard_read_block(addr, len);
     addr += sd_part_offset(sd);
-    if (!sd->blk || sd_blk_io(sd, addr, len, sd->data, false) < 0) {
+    if (!sd->blk || blk_pread(sd->blk, addr, len, sd->data, 0) < 0) {
         fprintf(stderr, "sd_blk_read: read error on host side\n");
     }
 }
@@ -1178,7 +1148,7 @@ static void sd_blk_write(SDState *sd, uint64_t addr, uint32_t len)
 {
     trace_sdcard_write_block(addr, len);
     addr += sd_part_offset(sd);
-    if (!sd->blk || sd_blk_io(sd, addr, len, sd->data, true) < 0) {
+    if (!sd->blk || blk_pwrite(sd->blk, addr, len, sd->data, 0) < 0) {
         fprintf(stderr, "sd_blk_write: write error on host side\n");
     }
 }
@@ -1223,7 +1193,7 @@ static bool rpmb_calc_hmac(SDState *sd, const RPMBDataFrame *frame,
 
         offset = lduw_be_p(&frame->address) * RPMB_DATA_LEN + sd_part_offset(sd);
         do {
-            if (sd_blk_io(sd, offset, RPMB_DATA_LEN, buf, false) < 0) {
+            if (blk_pread(sd->blk, offset, RPMB_DATA_LEN, buf, 0) < 0) {
                 error_report("sd_blk_read: read error on host side");
                 success = false;
                 break;
@@ -1265,8 +1235,8 @@ static void emmc_rpmb_blk_read(SDState *sd, uint64_t addr, uint32_t len)
             curr_block -= sd->multi_blk_cnt;
         }
         addr = curr_block * RPMB_DATA_LEN + sd_part_offset(sd);
-        if (sd_blk_io(sd, addr, RPMB_DATA_LEN, sd->rpmb.result.data,
-                      false) < 0) {
+        if (blk_pread(sd->blk, addr, RPMB_DATA_LEN,
+                      sd->rpmb.result.data, 0) < 0) {
             error_report("sd_blk_read: read error on host side");
             memset(sd->rpmb.result.data, 0, sizeof(sd->rpmb.result.data));
             stw_be_p(&sd->rpmb.result.result,
@@ -1344,7 +1314,7 @@ static void emmc_rpmb_blk_write(SDState *sd, uint64_t addr, uint32_t len)
         }
         sd->rpmb.result.address = frame->address;
         addr = lduw_be_p(&frame->address) * RPMB_DATA_LEN + sd_part_offset(sd);
-        if (sd_blk_io(sd, addr, RPMB_DATA_LEN, frame->data, true) < 0) {
+        if (blk_pwrite(sd->blk, addr, RPMB_DATA_LEN, frame->data, 0) < 0) {
             error_report("sd_blk_write: write error on host side");
             stw_be_p(&sd->rpmb.result.result, RPMB_RESULT_WRITE_FAILURE);
         } else {
@@ -1612,7 +1582,7 @@ static bool address_in_range(SDState *sd, const char *desc,
         qemu_log_mask(LOG_GUEST_ERROR,
                       "%s offset %"PRIu64" > card %"PRIu64" [%%%u]\n",
                       desc, addr, sd->size, length);
-        sd->card_status |= ADDRESS_ERROR;
+        sd->card_status |= sd_is_emmc(sd) ? OUT_OF_RANGE : ADDRESS_ERROR;
         return false;
     }
     return true;
@@ -2556,7 +2526,7 @@ static size_t sd_do_command(SDState *sd, SDRequest *req,
     int rsplen;
     bool keeps_transfer;
 
-    if (!sd_get_inserted(sd)) {
+    if (!sd->blk || !blk_is_inserted(sd->blk)) {
         return 0;
     }
 
@@ -2741,7 +2711,7 @@ static size_t sd_write_data(SDState *sd, const void *buf, size_t length)
     int i;
     const uint8_t *value = buf;
 
-    if (!sd_get_inserted(sd)) {
+    if (!sd->blk || !blk_is_inserted(sd->blk)) {
         return length;
     }
 
@@ -2889,7 +2859,7 @@ static size_t sd_read_data(SDState *sd, void *buf, size_t length)
     uint32_t io_len;
     uint8_t *value = buf;
 
-    if (!sd_get_inserted(sd)) {
+    if (!sd->blk || !blk_is_inserted(sd->blk)) {
         memset(buf, dummy_byte, length);
         return length;
     }
@@ -3213,8 +3183,17 @@ static void sd_realize(DeviceState *dev, Error **errp)
                                   "multiples of 512K", errp);
                 return;
             }
+        } else if (blk_size > 0 && sd_is_emmc(sd)) {
+            int shift = emmc_csd_unit_shift(blk_size);
+
+            if (!QEMU_IS_ALIGNED(blk_size, 1U << shift) ||
+                (blk_size >> shift) > 4096) {
+                sd_blk_size_error(sd, blk_size, MAX(2 * KiB, pow2ceil(blk_size)),
+                                  "representable in the MMC CSD", errp);
+                return;
+            }
         } else if (blk_size > 0 && !is_power_of_2(blk_size) &&
-                   (sd_is_emmc(sd) || blk_size > SDSC_CSIZE_MAX_CAPACITY ||
+                   (blk_size > SDSC_CSIZE_MAX_CAPACITY ||
                     !QEMU_IS_ALIGNED(blk_size, SDSC_CSIZE_UNIT))) {
             sd_blk_size_error(sd, blk_size, pow2ceil(blk_size), "a power of 2",
                               errp);
@@ -3231,9 +3210,6 @@ static void sd_realize(DeviceState *dev, Error **errp)
         }
         blk_set_dev_ops(sd->blk, &sd_block_ops, sd);
     }
-#ifdef __EMSCRIPTEN__
-    sd_get_inserted(sd);    /* fills wasm_inserted */
-#endif
     if (!QEMU_IS_ALIGNED(sd->boot_part_size, 128 * KiB) ||
         sd->boot_part_size > 255 * 128 * KiB) {
         g_autofree char *size_str = size_to_str(sd->boot_part_size);

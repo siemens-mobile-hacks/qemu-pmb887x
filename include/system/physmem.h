@@ -94,6 +94,60 @@ uint64_t physical_memory_test_and_clear_dirty(ram_addr_t start,
                                               unsigned client,
                                               unsigned long *bmap);
 
+typedef struct PhysMemWriteGuard {
+    ram_addr_t start;
+    ram_addr_t length;
+    void (*fn)(void *opaque);
+    void *opaque;
+    QLIST_ENTRY(PhysMemWriteGuard) next;
+} PhysMemWriteGuard;
+
+/**
+ * physical_memory_guard_writes: call a function before writes to RAM
+ * @guard: zero-initialized or previously used guard of the caller
+ * @as: address space of the range
+ * @addr: first byte of the range in @as
+ * @length: length of the range
+ * @fn: called before a CPU store or a device write into the range lands,
+ *      once: the guard is removed first
+ * @opaque: argument of @fn
+ *
+ * The DIRTY_MEMORY_GUARD bits of the pages of the range are cleared, so CPU
+ * stores to them take the TLB notdirty slow path; this walks the TLBs only if
+ * a page was dirty.  Writes through a pointer from address_space_map() or
+ * probe_access*(), address_space_st*(), the cached and the ROM write paths
+ * are not seen.  Called with the BQL held.
+ *
+ * Returns: false, leaving @guard removed, without qemu_virtual_timers_on_vcpu,
+ * while a guard callback runs (the write that fired it lands only after the
+ * callback), or when the range is empty or not directly writable RAM of one
+ * fixed-size RAMBlock.
+ */
+bool physical_memory_guard_writes(PhysMemWriteGuard *guard, AddressSpace *as,
+                                  hwaddr addr, hwaddr length,
+                                  void (*fn)(void *opaque), void *opaque);
+
+/**
+ * physical_memory_unguard_writes: remove a write guard
+ * @guard: the guard
+ *
+ * Leaves the dirty bits as they are: a store then dirties its page on the
+ * slow path without calling anything.
+ */
+void physical_memory_unguard_writes(PhysMemWriteGuard *guard);
+
+/**
+ * physical_memory_handle_write_guards: fire the guards a write reaches
+ * @addr: the first byte of the write
+ * @length: the length of the write
+ *
+ * Calls the write guards that the write reaches, with the BQL held.
+ *
+ * Returns: whether another guard still covers a page of the write: a CPU
+ * store then must not mark the page dirty for DIRTY_MEMORY_GUARD.
+ */
+bool physical_memory_handle_write_guards(ram_addr_t addr, ram_addr_t length);
+
 DirtyBitmapSnapshot *
 physical_memory_snapshot_and_clear_dirty(MemoryRegion *mr, hwaddr offset,
                                          hwaddr length, unsigned client);

@@ -14,8 +14,6 @@
 #define LCD_CMD_MAX_PARAMS 256
 #define LCD_RAM_QUEUE_SIZE (64 * 1024)
 #define LCD_RAM_QUEUE_WAKE_BYTES (4 * 1024)
-#define LCD_RAM_WRITER_POLL_US 1000
-#define LCD_RAM_WRITER_IDLE_POLLS 50
 
 static uint32_t lcd_read_from_fifo(LCDState *lcd, uint32_t width);
 static void lcd_clear_fifo(LCDState *lcd);
@@ -164,131 +162,175 @@ void lcd_set_transform(LCDState *lcd, bool flip_h_pins, bool flip_v_pins) {
         lcd->flip_vertical);
 }
 
-static void lcd_mark_dirty(LCDState *lcd, uint32_t column, uint32_t row) {
-    if (column < lcd->gram_x || row < lcd->gram_y)
+static void lcd_mark_dirty(LCDState *lcd, const LCDRect *gram_rect) {
+    int x1 = MAX(gram_rect->x1 - (int) lcd->gram_x, 0);
+    int y1 = MAX(gram_rect->y1 - (int) lcd->gram_y, 0);
+    int x2 = MIN(gram_rect->x2 - (int) lcd->gram_x, (int) lcd->width - 1);
+    int y2 = MIN(gram_rect->y2 - (int) lcd->gram_y, (int) lcd->height - 1);
+    if (x1 > x2 || y1 > y2)
         return;
 
-    uint32_t x = column - lcd->gram_x;
-    uint32_t y = row - lcd->gram_y;
-    if (x >= lcd->width || y >= lcd->height)
-        return;
-
-    lcd->dirty.x1 = MIN(lcd->dirty.x1, x);
-    lcd->dirty.y1 = MIN(lcd->dirty.y1, y);
-    lcd->dirty.x2 = MAX(lcd->dirty.x2, x);
-    lcd->dirty.y2 = MAX(lcd->dirty.y2, y);
+    lcd->dirty.x1 = MIN(lcd->dirty.x1, x1);
+    lcd->dirty.y1 = MIN(lcd->dirty.y1, y1);
+    lcd->dirty.x2 = MAX(lcd->dirty.x2, x2);
+    lcd->dirty.y2 = MAX(lcd->dirty.y2, y2);
 }
 
-static inline bool lcd_incr_ac_x(LCDState *lcd) {
+static inline bool lcd_incr_ac_x(const LCDState *lcd, int *x) {
     if (lcd->ac_x == LCD_AC_INC) {
-        lcd->buffer_x++;
-        if (lcd->buffer_x > lcd->window.x2) {
-            lcd->buffer_x = lcd->window.x1;
+        (*x)++;
+        if (*x > lcd->window.x2) {
+            *x = lcd->window.x1;
             return true;
         }
     } else {
-        lcd->buffer_x--;
-        if (lcd->buffer_x < lcd->window.x1) {
-            lcd->buffer_x = lcd->window.x2;
+        (*x)--;
+        if (*x < lcd->window.x1) {
+            *x = lcd->window.x2;
             return true;
         }
     }
     return false;
 }
 
-static inline bool lcd_incr_ac_y(LCDState *lcd) {
+static inline bool lcd_incr_ac_y(const LCDState *lcd, int *y) {
     if (lcd->ac_y == LCD_AC_INC) {
-        lcd->buffer_y++;
-        if (lcd->buffer_y > lcd->window.y2) {
-            lcd->buffer_y = lcd->window.y1;
+        (*y)++;
+        if (*y > lcd->window.y2) {
+            *y = lcd->window.y1;
             return true;
         }
     } else {
-        lcd->buffer_y--;
-        if (lcd->buffer_y < lcd->window.y1) {
-            lcd->buffer_y = lcd->window.y2;
+        (*y)--;
+        if (*y < lcd->window.y1) {
+            *y = lcd->window.y2;
             return true;
         }
     }
     return false;
 }
 
-static inline void lcd_incr_px(LCDState *lcd) {
+static inline void lcd_incr_px(const LCDState *lcd, int *x, int *y) {
     if (lcd->am == LCD_AM_VERTICAL) {
-        if (lcd_incr_ac_y(lcd))
-            lcd_incr_ac_x(lcd);
+        if (lcd_incr_ac_y(lcd, y))
+            lcd_incr_ac_x(lcd, x);
     } else {
-        if (lcd_incr_ac_x(lcd))
-            lcd_incr_ac_y(lcd);
+        if (lcd_incr_ac_x(lcd, x))
+            lcd_incr_ac_y(lcd, y);
     }
 }
 
-static void lcd_write_ram_byte(LCDState *lcd, uint8_t value) {
-    lcd->tmp_pixel = (lcd->tmp_pixel << 8) | value;
-    lcd->tmp_index++;
+/* Writes the whole queued pixels that fit in the window row from x, which moves by step, and returns their count */
+static uint32_t lcd_write_ram_row(LCDState *lcd, uint32_t tail, uint32_t head, int x, int y, int step) {
+    uint32_t (*decode_pixel)(uint32_t) = lcd->decode_pixel;
+    uint32_t byte_pp = lcd->byte_pp;
+    int row_left = step > 0 ? lcd->window.x2 - x + 1 : x - lcd->window.x1 + 1;
+    uint32_t count = MIN((uint32_t) MAX(row_left, 0), (head - tail) / byte_pp);
+    uint32_t *dst = &lcd->gram[y * lcd->gram_width + x];
 
-    if (lcd->tmp_index == lcd->byte_pp) {
-        uint32_t index = lcd->buffer_y * lcd->gram_width + lcd->buffer_x;
-        lcd->gram[index] = lcd->decode_pixel(lcd->tmp_pixel);
-        lcd_mark_dirty(lcd, lcd->buffer_x, lcd->buffer_y);
-        lcd->tmp_pixel = 0;
-        lcd->tmp_index = 0;
-        lcd_incr_px(lcd);
+    if (lcd->pixel_format == LCD_PIXEL_FORMAT_RGB565) {
+        for (uint32_t i = 0; i < count; i++, tail += 2) {
+            uint32_t pixel = (lcd->ram_queue[tail % LCD_RAM_QUEUE_SIZE] << 8) |
+                lcd->ram_queue[(tail + 1) % LCD_RAM_QUEUE_SIZE];
+            dst[(int) i * step] = lcd_format_rgb565_decode(pixel);
+        }
+        return count;
     }
+
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t pixel = 0;
+        for (uint32_t b = 0; b < byte_pp; b++)
+            pixel = (pixel << 8) | lcd->ram_queue[tail++ % LCD_RAM_QUEUE_SIZE];
+        dst[(int) i * step] = decode_pixel(pixel);
+    }
+    return count;
 }
 
-/* Called with ram_queue_lock held. */
-static void lcd_write_queued_ram_bytes(LCDState *lcd) {
-    uint32_t head = qatomic_load_acquire(&lcd->ram_queue_head);
-    uint32_t tail = lcd->ram_queue_tail;
+static void lcd_write_ram_bytes(LCDState *lcd, uint32_t tail, uint32_t head) {
+    uint32_t (*decode_pixel)(uint32_t) = lcd->decode_pixel;
+    bool row_order = lcd->am == LCD_AM_HORIZONTAL;
+    int step = lcd->ac_x == LCD_AC_INC ? 1 : -1;
+    uint32_t pixel = lcd->tmp_pixel;
+    uint32_t pixel_bytes = lcd->tmp_index;
+    int x = lcd->buffer_x;
+    int y = lcd->buffer_y;
+    LCDRect written = { x, y, x, y };
+    bool has_written = false;
 
-    for (; tail != head; tail++)
-        lcd_write_ram_byte(lcd, lcd->ram_queue[tail % LCD_RAM_QUEUE_SIZE]);
-    qatomic_store_release(&lcd->ram_queue_tail, tail);
+    while (tail != head) {
+        if (row_order && pixel_bytes == 0) {
+            uint32_t count = lcd_write_ram_row(lcd, tail, head, x, y, step);
+
+            if (count) {
+                int last_x = x + ((int) count - 1) * step;
+
+                tail += count * lcd->byte_pp;
+                written.x1 = MIN(written.x1, MIN(x, last_x));
+                written.y1 = MIN(written.y1, y);
+                written.x2 = MAX(written.x2, MAX(x, last_x));
+                written.y2 = MAX(written.y2, y);
+                has_written = true;
+                x = last_x;
+                lcd_incr_px(lcd, &x, &y);
+                continue;
+            }
+        }
+
+        pixel = (pixel << 8) | lcd->ram_queue[tail++ % LCD_RAM_QUEUE_SIZE];
+        pixel_bytes++;
+        if (pixel_bytes < lcd->byte_pp)
+            continue;
+
+        lcd->gram[y * lcd->gram_width + x] = decode_pixel(pixel);
+        written.x1 = MIN(written.x1, x);
+        written.y1 = MIN(written.y1, y);
+        written.x2 = MAX(written.x2, x);
+        written.y2 = MAX(written.y2, y);
+        has_written = true;
+        pixel = 0;
+        pixel_bytes = 0;
+        lcd_incr_px(lcd, &x, &y);
+    }
+
+    lcd->tmp_pixel = pixel;
+    lcd->tmp_index = pixel_bytes;
+    lcd->buffer_x = x;
+    lcd->buffer_y = y;
+    if (has_written)
+        lcd_mark_dirty(lcd, &written);
 }
 
-/*
- * WASM PORT FAST PATH (removable): waking the writer cost the producer ~2 %
- * of the vCPU on the stopwatch (Atomics.notify, one per 4 KB), about as much
- * as writing the bytes itself.  So the writer only sleeps on the event when
- * the queue stays empty for LCD_RAM_WRITER_IDLE_POLLS polls; while it polls,
- * the event is not waited on and setting it wakes nobody.
- */
 static void *lcd_ram_writer_run(void *opaque) {
     LCDState *lcd = opaque;
-    unsigned idle_polls = LCD_RAM_WRITER_IDLE_POLLS;
+    uint32_t tail = 0;
 
     while (true) {
-        if (idle_polls >= LCD_RAM_WRITER_IDLE_POLLS) {
-            qemu_event_wait(&lcd->ram_queue_ready);
-            qemu_event_reset(&lcd->ram_queue_ready);
-            idle_polls = 0;
-        } else {
-            g_usleep(LCD_RAM_WRITER_POLL_US);
-        }
-        if (qatomic_load_acquire(&lcd->ram_queue_head) == qatomic_read(&lcd->ram_queue_tail)) {
-            idle_polls++;
+        qemu_event_wait(&lcd->ram_queue_ready);
+        qemu_event_reset(&lcd->ram_queue_ready);
+        uint32_t head = qatomic_load_acquire(&lcd->ram_queue_head);
+        if (tail == head)
             continue;
-        }
-        idle_polls = 0;
+
+        lcd->write_ram_bytes(lcd, tail, head);
+        tail = head;
+
         qemu_mutex_lock(&lcd->ram_queue_lock);
-        lcd_write_queued_ram_bytes(lcd);
+        qatomic_store_release(&lcd->ram_queue_tail, tail);
+        qemu_cond_broadcast(&lcd->ram_queue_drained);
         qemu_mutex_unlock(&lcd->ram_queue_lock);
     }
     return NULL;
 }
 
-/*
- * WASM PORT FAST PATH (removable): writes what the writer has not taken yet
- * here instead of waking it and waiting: a drain at a CD edge usually finds
- * it asleep below the wake threshold.
- */
 static void lcd_drain_ram_queue(LCDState *lcd) {
-    if (qatomic_load_acquire(&lcd->ram_queue_tail) == lcd->ram_queue_head)
+    uint32_t head = lcd->ram_queue_head;
+    if (qatomic_load_acquire(&lcd->ram_queue_tail) == head)
         return;
 
+    qemu_event_set(&lcd->ram_queue_ready);
     qemu_mutex_lock(&lcd->ram_queue_lock);
-    lcd_write_queued_ram_bytes(lcd);
+    while (qatomic_read(&lcd->ram_queue_tail) != head)
+        qemu_cond_wait(&lcd->ram_queue_drained, &lcd->ram_queue_lock);
     qemu_mutex_unlock(&lcd->ram_queue_lock);
 }
 
@@ -303,21 +345,6 @@ static void lcd_queue_ram_bytes(LCDState *lcd, const uint32_t *values, size_t co
 
     for (size_t i = 0; i < count; i++)
         lcd->ram_queue[(head + i) % LCD_RAM_QUEUE_SIZE] = values[i];
-    qatomic_store_release(&lcd->ram_queue_head, head + count);
-    if ((head + count) / LCD_RAM_QUEUE_WAKE_BYTES != head / LCD_RAM_QUEUE_WAKE_BYTES)
-        qemu_event_set(&lcd->ram_queue_ready);
-}
-
-/* WASM PORT FAST PATH (removable): a byte run from ssi_transfer_bytes() */
-static void lcd_queue_ram_byte_run(LCDState *lcd, const uint8_t *bytes, size_t count) {
-    uint32_t head = lcd->ram_queue_head;
-    if (head - qatomic_load_acquire(&lcd->ram_queue_tail) > LCD_RAM_QUEUE_SIZE - count)
-        lcd_drain_ram_queue(lcd);
-
-    uint32_t pos = head % LCD_RAM_QUEUE_SIZE;
-    size_t first = MIN(count, LCD_RAM_QUEUE_SIZE - pos);
-    memcpy(lcd->ram_queue + pos, bytes, first);
-    memcpy(lcd->ram_queue, bytes + first, count - first);
     qatomic_store_release(&lcd->ram_queue_head, head + count);
     if ((head + count) / LCD_RAM_QUEUE_WAKE_BYTES != head / LCD_RAM_QUEUE_WAKE_BYTES)
         qemu_event_set(&lcd->ram_queue_ready);
@@ -574,7 +601,7 @@ static uint32_t lcd_transfer(SSIPeripheral *dev, uint32_t data) {
             if (lcd->tmp_index == lcd->byte_pp) {
                 lcd->tmp_pixel = 0;
                 lcd->tmp_index = 0;
-                lcd_incr_px(lcd);
+                lcd_incr_px(lcd, &lcd->buffer_x, &lcd->buffer_y);
             }
             return value;
         }
@@ -605,18 +632,6 @@ static void lcd_transfer_block(SSIPeripheral *dev, const uint32_t *tx, uint32_t 
         if (rx)
             rx[i] = reply;
     }
-}
-
-/* WASM PORT FAST PATH (removable) */
-static void lcd_transfer_bytes(SSIPeripheral *dev, const uint8_t *tx, size_t count) {
-    LCDState *lcd = LCD(dev);
-    if (lcd_is_writing_ram(lcd) && count <= LCD_RAM_QUEUE_SIZE) {
-        lcd_queue_ram_byte_run(lcd, tx, count);
-        return;
-    }
-
-    for (size_t i = 0; i < count; i++)
-        lcd_transfer(dev, tx[i]);
 }
 
 static const GraphicHwOps lcd_gfx_ops = {
@@ -723,7 +738,9 @@ static void lcd_realize(SSIPeripheral *d, Error **errp) {
     fifo8_create(&lcd->fifo, LCD_CMD_MAX_PARAMS);
 
     lcd->ram_queue = g_new(uint8_t, LCD_RAM_QUEUE_SIZE);
+    lcd->write_ram_bytes = lcd_write_ram_bytes;
     qemu_mutex_init(&lcd->ram_queue_lock);
+    qemu_cond_init(&lcd->ram_queue_drained);
     qemu_event_init(&lcd->ram_queue_ready, false);
     qemu_thread_create(&lcd->ram_writer, "lcd-ram-writer", lcd_ram_writer_run, lcd, QEMU_THREAD_DETACHED);
 
@@ -766,7 +783,6 @@ static void lcd_class_init(ObjectClass *klass, const void *data) {
     k->realize = lcd_realize;
     k->transfer = lcd_transfer;
     k->transfer_block = lcd_transfer_block;
-    k->transfer_bytes = lcd_transfer_bytes;
     k->cs_polarity = SSI_CS_LOW;
 }
 

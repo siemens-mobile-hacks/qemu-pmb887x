@@ -409,6 +409,8 @@ static inline int r14_bank_number(int mode)
 void arm_cpu_register(const ARMCPUInfo *info);
 
 void arm_do_plugin_vcpu_discon_cb(CPUState *cs, uint64_t from);
+void arm_take_svc_aarch32(CPUARMState *env, uint32_t syndrome);
+void arm_request_unmasked_interrupt_exit(CPUARMState *env);
 void register_cp_regs_for_features(ARMCPU *cpu);
 void arm_init_cpreg_list(ARMCPU *cpu);
 
@@ -1582,15 +1584,6 @@ bool pmsav8_mpu_lookup(CPUARMState *env, uint32_t address,
                        ARMMMUFaultInfo *fi, uint32_t *mregion);
 
 void arm_log_exception(CPUState *cs);
-
-#ifdef CONFIG_TCG_WASM64
-/*
- * Take an SVC to EL1 from within the TB that executed it, on a core
- * without EL2/EL3 (translate.c DISAS_SWI, wasm64 only): the EXCP_SWI
- * case of arm_cpu_do_interrupt() without the dispatcher round trip.
- */
-void arm_take_svc_aarch32(CPUARMState *env, uint32_t syndrome);
-#endif
 
 /* Implementation of SysemuCPUOps::translate_for_debug */
 bool arm_cpu_translate_for_debug(CPUState *cs, vaddr addr,

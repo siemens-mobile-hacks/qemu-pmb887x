@@ -275,6 +275,7 @@ void gsm_air_reset(GSMAir *air) {
     air->noise_state = GSM_AIR_NOISE_SEED;
     timer_del(air->uplink_timer);
     air->uplink_active = false;
+    air->uplink_settled_until = 0;
 }
 
 void gsm_air_transmit(GSMAir *air, int64_t timestamp, bool symbol) {
@@ -312,6 +313,7 @@ void gsm_air_transmit(GSMAir *air, int64_t timestamp, bool symbol) {
         air->uplink_timeslot = timeslot;
         air->uplink_symbols = 0;
         air->uplink_active = true;
+        air->uplink_settled_until = 0;
         timer_mod(air->uplink_timer, muldiv64(delivery, GSM_QUARTER_SYMBOLS_PER_NS_DENOMINATOR,
             GSM_QUARTER_SYMBOLS_PER_NS_NUMERATOR));
     }
@@ -323,8 +325,16 @@ void gsm_air_transmit(GSMAir *air, int64_t timestamp, bool symbol) {
     air->uplink_symbols++;
 }
 
+static int64_t gsm_air_uplink_window_start(uint64_t window_frame) {
+    uint64_t quarter_symbols = window_frame * GSM_FRAME_QUARTER_SYMBOLS + GSM_UPLINK_DELAY_QUARTER_SYMBOLS -
+        GSM_UPLINK_LEAD_SYMBOLS * GSM_GMSK_SAMPLES_PER_SYMBOL;
+
+    return DIV_ROUND_UP(quarter_symbols * GSM_QUARTER_SYMBOLS_PER_NS_DENOMINATOR,
+        GSM_QUARTER_SYMBOLS_PER_NS_NUMERATOR);
+}
+
 void gsm_air_transmit_until(GSMAir *air, int64_t timestamp) {
-    if (air->network == NULL || timestamp < 0)
+    if (air->network == NULL || timestamp < 0 || timestamp < air->uplink_settled_until)
         return;
 
     uint64_t quarter_symbols = gsm_air_quarter_symbols(timestamp);
@@ -332,6 +342,7 @@ void gsm_air_transmit_until(GSMAir *air, int64_t timestamp) {
         return;
 
     uint64_t window_frame = gsm_air_uplink_window(quarter_symbols) / GSM_FRAME_QUARTER_SYMBOLS;
+    air->uplink_settled_until = gsm_air_uplink_window_start(window_frame + 1);
     if (air->uplink_active && air->uplink_frame_number != window_frame % GSM_HYPERFRAME_FRAMES)
         gsm_air_deliver_uplink(air);
 

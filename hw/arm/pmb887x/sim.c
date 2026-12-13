@@ -634,9 +634,9 @@ static void sim_handle_dmac_rx_clr(void *opaque, int id, int level) {
 	sim_update_dma_request(p);
 }
 
-static void sim_event_handler(void *opaque, int event_id, int level) {
+static void sim_event_handler(void *opaque, uint32_t events, int level) {
 	pmb887x_sim_t *p = opaque;
-	if (event_id != SIM_RIS_OK_SHIFT)
+	if (!(events & SIM_RIS_OK))
 		return;
 	if (!level) {
 		p->dma_event_pending = false;

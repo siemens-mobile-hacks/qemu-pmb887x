@@ -25,6 +25,7 @@ extern bool one_insn_per_tb;
  * and unlinked whenever the TLB is flushed.
  */
 extern bool tcg_cross_page_links;
+extern bool tb_has_far_pages;
 
 extern bool icount_align_option;
 
@@ -101,21 +102,6 @@ void tb_check_watchpoint(CPUState *cpu, uintptr_t retaddr);
 tb_page_addr_t get_page_addr_code_hostp(CPUArchState *env, vaddr addr,
                                         void **hostp);
 
-#ifdef CONFIG_TCG_WASM64
-void tb_unlink_inlined(void);
-void w64_inl_list_clear(void);
-/* the index of the guest instruction @host_pc unwinds to, or -1 */
-int w64_tb_insn_index(TranslationBlock *tb, uintptr_t host_pc);
-/* tb_add_jump: chains into a TB with an inlined callee page (tb-maint.c) */
-bool tb_w64_inl_link_begin(TranslationBlock *tb_next);
-void tb_w64_inl_link_add(bool inl, TranslationBlock *tb_next);
-void tb_w64_inl_link_end(bool inl);
-#else
-static inline bool tb_w64_inl_link_begin(TranslationBlock *t) { return false; }
-static inline void tb_w64_inl_link_add(bool inl, TranslationBlock *t) { }
-static inline void tb_w64_inl_link_end(bool inl) { }
-#endif
-
 /**
  * get_page_addr_code()
  * @env: CPUArchState
@@ -133,6 +119,15 @@ static inline tb_page_addr_t get_page_addr_code(CPUArchState *env,
     void *discard;
     return get_page_addr_code_hostp(env, addr, &discard);
 }
+
+#ifndef CONFIG_USER_ONLY
+/*
+ * Like get_page_addr_code_hostp(), but returns -1 instead of raising an
+ * exception when @addr cannot be fetched from.
+ */
+tb_page_addr_t get_page_addr_code_hostp_nofault(CPUArchState *env, vaddr addr,
+                                                void **hostp);
+#endif
 
 /*
  * Access to the various translations structures need to be serialised
@@ -160,12 +155,6 @@ void page_table_config_init(void);
 
 #ifndef CONFIG_USER_ONLY
 G_NORETURN void cpu_io_recompile(CPUState *cpu, uintptr_t retaddr);
-
-#ifdef __EMSCRIPTEN__
-/* MMIO barrier insns: single-insn TBs to avoid recurring io_recompile. */
-void wasm_add_io_barrier(vaddr pc);
-bool wasm_is_io_barrier(vaddr pc);
-#endif
 #endif /* CONFIG_USER_ONLY */
 
 void tb_phys_invalidate(TranslationBlock *tb, tb_page_addr_t page_addr);

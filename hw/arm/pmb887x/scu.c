@@ -52,6 +52,7 @@ struct pmb887x_scu_t {
 	uint32_t exti_edge;
 	uint32_t exti_filter;
 	bool exti_level[8];
+	bool pm_int;
 	uint32_t wdtcon0;
 	uint32_t wdtcon1;
 	uint32_t wdt_status;
@@ -568,6 +569,17 @@ static void scu_input_exti7_handler(void *opaque, int id, int level) {
 	scu_handle_exti_change(opaque, 7, level);
 }
 
+static void scu_pm_int_changed(void *opaque, int _id, int level) {
+	pmb887x_scu_t *p = opaque;
+	if (p->pm_int == (level != 0))
+		return;
+
+	p->pm_int = level;
+	uint32_t edge = level ? SCU_EXTI_EDGE_PM_INT_RISING : SCU_EXTI_EDGE_PM_INT_FALLING;
+	if (p->exti_edge & edge)
+		pmb887x_src_update(&p->service_src[0], 0, MOD_SRC_SETR);
+}
+
 static void scu_input_dsp_handler(void *opaque, int id, int level) {
 	pmb887x_scu_t *p = opaque;
 
@@ -619,6 +631,7 @@ static void scu_init(Object *obj) {
 	qdev_init_gpio_in_named(dev, scu_input_exti5_handler, "EXTI5", 1);
 	qdev_init_gpio_in_named(dev, scu_input_exti6_handler, "EXTI6", 1);
 	qdev_init_gpio_in_named(dev, scu_input_exti7_handler, "EXTI7", 1);
+	qdev_init_gpio_in_named(dev, scu_pm_int_changed, "PM_INT", 1);
 	qdev_init_gpio_in_named(dev, scu_input_dsp_handler, "DSP_INT", PMB887X_DSP_MCU_INT_COUNT);
 	qdev_init_gpio_out_named(dev, &p->dsp_reset, "DSP_RESET", 1);
 	qdev_init_gpio_out_named(dev, &p->usb_reset, "USB_RESET", 1);

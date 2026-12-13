@@ -366,7 +366,8 @@ static bool dif_dma_write_block(
 	const uint8_t *data,
 	uint32_t width,
 	uint32_t count,
-	bool is_increment
+	bool is_increment,
+	DMAStream *_stream
 ) {
 	pmb887x_dif_t *p = PMB887X_DIF(sink);
 	if (mr != &p->mmio)
@@ -735,7 +736,7 @@ static void dif_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
 	}
 }
 
-static void dif_event_handler(void *opaque, int event_id, int level) {
+static void dif_event_handler(void *opaque, uint32_t _events, int _level) {
 	pmb887x_dif_t *p = opaque;
 	dif_trigger_dma(p);
 }

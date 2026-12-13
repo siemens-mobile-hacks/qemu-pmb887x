@@ -2,6 +2,7 @@
 #include "qemu/osdep.h"
 #include "hw/audio/audio-router.h"
 #include "hw/i2c/i2c.h"
+#include "hw/core/irq.h"
 #include "system/debug-channel.h"
 #include "regs.h"
 
@@ -50,6 +51,11 @@ struct PMB6812State {
     AudioRouterInput audio_input;
     AudioLineBus *audio_output;
     AudioRouter router;
+    qemu_irq lusb;
+    qemu_irq pullup;
+    qemu_irq intout;
+    bool vbus;
+    bool vbh_frozen;
     uint8_t reg;
     uint8_t wcycle;
     uint8_t rcycle;
@@ -92,6 +98,26 @@ static void pmb6812_on_handler(void *opaque, int _n, int level) {
         s->lon_frozen = true;
 }
 
+static void pmb6812_update_vbh(PMB6812State *s) {
+    bool enabled = s->regs[PMB6812_INTCTRL2] & PMB6812_INTCTRL2_EIVBH;
+    bool high = s->vbus && (s->regs[PMB6812_USBCTRL] & PMB6812_USBCTRL_COMP2);
+    bool previous = s->regs[PMB6812_ISF] & PMB6812_ISF_VBH;
+    if (!enabled)
+        s->vbh_frozen = false;
+    if (!s->vbh_frozen && high != previous) {
+        s->regs[PMB6812_ISF] ^= PMB6812_ISF_VBH;
+        s->vbh_frozen = enabled;
+    }
+    bool rising = s->regs[PMB6812_INTCTRL1] & PMB6812_INTCTRL1_INTMD;
+    qemu_set_irq(s->intout, s->vbh_frozen == rising);
+}
+
+static void pmb6812_set_vbus(void *opaque, int _id, int level) {
+    PMB6812State *s = opaque;
+    s->vbus = level;
+    pmb6812_update_vbh(s);
+}
+
 static int pmb6812_event(I2CSlave *i2c, enum i2c_event event) {
     PMB6812State *s = PMB6812(i2c);
 
@@ -132,6 +158,11 @@ static uint8_t pmb6812_recv(I2CSlave *i2c) {
     if (is_register && s->reg == PMB6812_ISF) {
         s->lon_frozen = false;
         pmb6812_update_on_level(s);
+        if (s->vbh_frozen) {
+            s->vbh_frozen = false;
+            qemu_set_irq(s->intout, !(s->regs[PMB6812_INTCTRL1] & PMB6812_INTCTRL1_INTMD));
+            pmb6812_update_vbh(s);
+        }
     }
     s->rcycle++;
 
@@ -151,6 +182,12 @@ static uint8_t pmb6812_pec(uint8_t address_write, uint8_t reg, uint8_t value) {
     return crc;
 }
 
+static void pmb6812_usb_update(PMB6812State *s) {
+    uint8_t control = s->regs[PMB6812_USBCTRL];
+    qemu_set_irq(s->lusb, (control & PMB6812_USBCTRL_LUSBMD) != PMB6812_USBCTRL_LUSBMD_OFF);
+    qemu_set_irq(s->pullup, (control & PMB6812_USBCTRL_PULLUP) == PMB6812_USBCTRL_PULLUP_PULLUP);
+}
+
 static void pmb6812_write_reg(PMB6812State *s) {
     DEBUG_IO_WRITE(&s->dbg, s->reg, 1, s->wr_val);
     s->regs[s->reg] = s->wr_val;
@@ -161,6 +198,10 @@ static void pmb6812_write_reg(PMB6812State *s) {
         if (!s->lon_frozen)
             pmb6812_update_on_level(s);
     }
+    if (s->reg == PMB6812_USBCTRL)
+        pmb6812_usb_update(s);
+    if (s->reg == PMB6812_USBCTRL || s->reg == PMB6812_INTCTRL1 || s->reg == PMB6812_INTCTRL2)
+        pmb6812_update_vbh(s);
     if (s->reg == PMB6812_AUDCTRL)
         pmb6812_audio_update(s);
 }
@@ -206,6 +247,8 @@ static void pmb6812_reset(DeviceState *dev) {
     s->lon_frozen = false;
     memcpy(s->regs, PMB6812_RESET_REGS, sizeof(PMB6812_RESET_REGS));
     pmb6812_update_on_level(s);
+    pmb6812_usb_update(s);
+    pmb6812_update_vbh(s);
     audio_router_reset(&s->router);
     pmb6812_audio_update(s);
 }
@@ -223,6 +266,10 @@ static void pmb6812_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
     PMB6812State *s = PMB6812(obj);
 
+    qdev_init_gpio_in_named(dev, pmb6812_set_vbus, "VBUS", 1);
+    qdev_init_gpio_out_named(dev, &s->intout, "INTOUT", 1);
+    qdev_init_gpio_out_named(dev, &s->lusb, "LUSB", 1);
+    qdev_init_gpio_out_named(dev, &s->pullup, "PULLUP", 1);
     qdev_init_gpio_in_named(dev, pmb6812_on_handler, "ON", 1);
     s->audio_output = audio_line_bus_init(dev, "OUT");
     audio_router_init(&s->router, &s->audio_output, 1, 1, &s->dbg);

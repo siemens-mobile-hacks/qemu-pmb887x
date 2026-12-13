@@ -1,6 +1,5 @@
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
-#include "hw/core/irq.h"
 #include "hw/core/hw-error.h"
 #include "system/memory.h"
 #include "cpu.h"
@@ -20,6 +19,7 @@
 #define DMAC_CHANNELS		8
 #define DMAC_REQUESTS		16
 #define DMAC_FIFO_SIZE		16
+#define DMAC_MAX_BURST_BYTES	(256 * sizeof(uint32_t))
 #define DMAC_MAX_TRANSFER_BYTES	((DMAC_CH_CONTROL_TRANSFER_SIZE >> DMAC_CH_CONTROL_TRANSFER_SIZE_SHIFT) * sizeof(uint32_t))
 #define DMAC_MAX_BURSTS_PER_PASS	10240
 
@@ -46,21 +46,8 @@ struct pmb887x_dmac_ch_t {
 	uint32_t fifo_bytes;
 	uint32_t delivered_byte_remainder;
 	bool is_source_address_final;
-	uint8_t fifo[DMAC_FIFO_SIZE];
+	uint8_t fifo[DMAC_MAX_BURST_BYTES];
 };
-
-/*
- * WASM PORT FAST PATH (removable): D6, a bus range known to map to one region,
- * valid until dmac_memory_commit() drops it: whenever the memory listeners
- * commit, a ROMD mode flip included.
- */
-typedef struct {
-	hwaddr start;
-	hwaddr end;
-	MemoryRegion *mr;
-	hwaddr xlat;
-	uint8_t *host;
-} pmb887x_dmac_translation_t;
 
 struct pmb887x_dmac_pending_request_t {
 	pmb887x_dmac_request_t *request;
@@ -79,10 +66,11 @@ struct pmb887x_dmac_t {
 	QEMUTimer *timer;
 	MemoryRegion *downstream;
 	AddressSpace downstream_as;
-	MemoryListener downstream_listener;
-	pmb887x_dmac_translation_t read_translation;
-	pmb887x_dmac_translation_t sink_translation;
 	DMASinkCache downstream_sink;
+	MemoryListener source_listener;
+	hwaddr source_start;
+	hwaddr source_end;
+	uint8_t *source_host;
 
 	qemu_irq irq_err;
 	qemu_irq irq_tc[DMAC_CHANNELS];
@@ -91,12 +79,11 @@ struct pmb887x_dmac_t {
 	pmb887x_srb_reg_t srb_err;
 
 	pmb887x_dmac_ch_t ch[DMAC_CHANNELS];
+	DMAStream stream[DMAC_CHANNELS];
 
 	bool dmac_pending;
 	bool is_in_pass;
-	void (*catch_up)(void *opaque);
-	void *catch_up_opaque;
-	uint32_t raised_levels;
+	uint8_t *stream_data;
 	uint32_t config;
 	uint32_t sync;
 
@@ -167,54 +154,51 @@ static void dmac_swap_byte_order(uint8_t *buffer, uint32_t width, uint32_t count
 	}
 }
 
-/* WASM PORT FAST PATH (removable): D6, the FIFO's bus translations, cached */
-static bool dmac_translate(pmb887x_dmac_t *p, pmb887x_dmac_translation_t *translation, hwaddr addr, hwaddr size, bool is_write) {
-	if (addr >= translation->start && addr + size <= translation->end)
-		return true;
+static void dmac_source_commit(MemoryListener *listener) {
+	pmb887x_dmac_t *p = container_of(listener, pmb887x_dmac_t, source_listener);
 
-	MemoryRegionSection section = memory_region_find(p->downstream, addr, UINT64_MAX - addr);
-	if (!section.mr || section.offset_within_address_space != addr) {
-		if (section.mr)
-			memory_region_unref(section.mr);
-		*translation = (pmb887x_dmac_translation_t) { 0 };
-		return false;
-	}
-
-	MemoryRegion *mr = section.mr;
-	hwaddr xlat = section.offset_within_region + (addr - section.offset_within_address_space);
-	translation->start = addr;
-	translation->end = section.offset_within_address_space + int128_get64(section.size);
-	translation->mr = mr;
-	translation->xlat = xlat;
-	translation->host = memory_access_is_direct(mr, is_write, MEMTXATTRS_UNSPECIFIED) ?
-		(uint8_t *) memory_region_get_ram_ptr(mr) + xlat : NULL;
-	memory_region_unref(mr);
-	return addr + size <= translation->end;
+	p->source_host = NULL;
 }
 
-static void dmac_memory_commit(MemoryListener *listener) {
-	pmb887x_dmac_t *p = container_of(listener, pmb887x_dmac_t, downstream_listener);
-	p->read_translation = (pmb887x_dmac_translation_t) { 0 };
-	p->sink_translation = (pmb887x_dmac_translation_t) { 0 };
-}
+static const uint8_t *dmac_get_direct_source(pmb887x_dmac_t *p, hwaddr addr, hwaddr size) {
+	bool is_cached = p->source_host && addr >= p->source_start && addr < p->source_end && size <= p->source_end - addr;
+	if (is_cached)
+		return p->source_host + (addr - p->source_start);
 
-static void dmac_read_bytes(pmb887x_dmac_t *p, hwaddr addr, uint8_t *buffer, uint32_t size) {
-	pmb887x_dmac_translation_t *translation = &p->read_translation;
-	if (dmac_translate(p, translation, addr, size, false) && translation->host) {
-		memcpy(buffer, translation->host + (addr - translation->start), size);
-	} else {
-		address_space_read(&p->downstream_as, addr, MEMTXATTRS_UNSPECIFIED, buffer, size);
-	}
+	RCU_READ_LOCK_GUARD();
+	hwaddr mapped_size = UINT64_MAX - addr;
+	hwaddr offset;
+	MemoryRegion *mr = address_space_translate(&p->downstream_as, addr, &offset, &mapped_size, false,
+		MEMTXATTRS_UNSPECIFIED);
+	p->source_host = NULL;
+	if (!memory_access_is_direct(mr, false, MEMTXATTRS_UNSPECIFIED))
+		return NULL;
+	/* The translation of a ROM device does not stop at the end of its section */
+	if (!memory_region_is_ram(mr))
+		mapped_size = size;
+	if (mapped_size < size)
+		return NULL;
+
+	p->source_start = addr;
+	p->source_end = addr + mapped_size;
+	p->source_host = (uint8_t *) memory_region_get_ram_ptr(mr) + offset;
+	return p->source_host;
 }
 
 static void dmac_read(pmb887x_dmac_t *p, hwaddr addr, uint8_t *buffer, uint32_t width, uint32_t count, enum device_endian endian) {
 	if (endian == DEVICE_BIG_ENDIAN && width < sizeof(uint32_t)) {
 		for (uint32_t i = 0; i < count; i++) {
 			hwaddr transfer_addr = (addr + i * width) ^ (sizeof(uint32_t) - width);
-			dmac_read_bytes(p, transfer_addr, buffer + i * width, width);
+			address_space_read(&p->downstream_as, transfer_addr, MEMTXATTRS_UNSPECIFIED, buffer + i * width, width);
 		}
+		return;
+	}
+
+	const uint8_t *source = dmac_get_direct_source(p, addr, (hwaddr) width * count);
+	if (source) {
+		memcpy(buffer, source, width * count);
 	} else {
-		dmac_read_bytes(p, addr, buffer, width * count);
+		address_space_read(&p->downstream_as, addr, MEMTXATTRS_UNSPECIFIED, buffer, width * count);
 	}
 }
 
@@ -229,15 +213,8 @@ static void dmac_schedule(pmb887x_dmac_t *p) {
 		timer_mod(p->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 }
 
-static void dmac_catch_up(pmb887x_dmac_t *p);
-
-static void dmac_clock_update(void *opaque, ClockEvent event) {
+static void dmac_clock_update(void *opaque, ClockEvent _event) {
 	pmb887x_dmac_t *p = opaque;
-
-	if (event == ClockPreUpdate) {
-		dmac_catch_up(p);
-		return;
-	}
 
 	if (!clock_is_enabled(p->clock)) {
 		timer_del(p->timer);
@@ -294,6 +271,28 @@ static bool dmac_is_dmac_flow_controller(uint32_t flow_ctrl) {
 		default:
 			return false;
 	}
+}
+
+static bool dmac_is_destination_paced(const pmb887x_dmac_ch_t *ch) {
+	uint32_t flow_ctrl = ch->config & DMAC_CH_CONFIG_FLOW_CTRL;
+	return flow_ctrl == DMAC_CH_CONFIG_FLOW_CTRL_MEM2PER || flow_ctrl == DMAC_CH_CONFIG_FLOW_CTRL_MEM2PER_PER;
+}
+
+static bool dmac_is_stream(const pmb887x_dmac_ch_t *ch) {
+	return dmac_is_destination_paced(ch) && (ch->control & DMAC_CH_CONTROL_SI);
+}
+
+static DMAStream *dmac_get_stream(pmb887x_dmac_t *p, pmb887x_dmac_ch_t *ch) {
+	return dmac_is_stream(ch) ? &p->stream[ch->id] : NULL;
+}
+
+static bool dmac_is_ram_destination(pmb887x_dmac_t *p, const pmb887x_dmac_ch_t *ch) {
+	hwaddr length = 1;
+	hwaddr offset;
+
+	RCU_READ_LOCK_GUARD();
+	MemoryRegion *mr = address_space_translate(&p->downstream_as, ch->dst_addr, &offset, &length, true, MEMTXATTRS_UNSPECIFIED);
+	return memory_access_is_direct(mr, true, MEMTXATTRS_UNSPECIFIED);
 }
 
 static void dmac_update_final_addresses(pmb887x_dmac_ch_t *ch) {
@@ -479,9 +478,9 @@ static void dmac_transfer_memory(pmb887x_dmac_t *p, pmb887x_dmac_ch_t *ch, uint3
 	dmac_transfer_advance(p, ch, burst_size);
 }
 
-static void dmac_fifo_fill(pmb887x_dmac_t *p, pmb887x_dmac_ch_t *ch, uint32_t max_source_count) {
+static void dmac_fifo_fill(pmb887x_dmac_t *p, pmb887x_dmac_ch_t *ch, uint32_t max_source_count, uint32_t fifo_size) {
 	uint32_t src_width = dmac_get_width((ch->control & DMAC_CH_CONTROL_S_WIDTH) >> DMAC_CH_CONTROL_S_WIDTH_SHIFT);
-	uint32_t fifo_capacity = (DMAC_FIFO_SIZE - ch->fifo_bytes) / src_width;
+	uint32_t fifo_capacity = (fifo_size - ch->fifo_bytes) / src_width;
 	uint32_t source_count = MIN(max_source_count, fifo_capacity);
 
 	if (dmac_is_dmac_flow_controller(ch->config & DMAC_CH_CONFIG_FLOW_CTRL)) {
@@ -511,40 +510,44 @@ static void dmac_fifo_fill(pmb887x_dmac_t *p, pmb887x_dmac_ch_t *ch, uint32_t ma
 }
 
 static void dmac_fifo_drain(pmb887x_dmac_t *p, pmb887x_dmac_ch_t *ch, uint32_t bytes) {
-	uint8_t buffer[DMAC_FIFO_SIZE] QEMU_ALIGNED(4) = { 0 };
+	QEMU_UNINITIALIZED uint8_t buffer[DMAC_MAX_BURST_BYTES] QEMU_ALIGNED(4);
 	uint32_t src_width = dmac_get_width((ch->control & DMAC_CH_CONTROL_S_WIDTH) >> DMAC_CH_CONTROL_S_WIDTH_SHIFT);
 	uint32_t dst_width = dmac_get_width((ch->control & DMAC_CH_CONTROL_D_WIDTH) >> DMAC_CH_CONTROL_D_WIDTH_SHIFT);
 	enum device_endian dst_endian = dmac_master_endian(p, (ch->control & DMAC_CH_CONTROL_D_AHB2) != 0);
 	uint32_t remaining_bytes = ch->fifo_bytes - bytes;
-	memcpy(buffer, ch->fifo, bytes);
+	uint32_t count = DIV_ROUND_UP(bytes, dst_width);
+	bool has_whole_transfers = (bytes % dst_width) == 0;
+	bool is_swapped = dst_endian == DEVICE_BIG_ENDIAN && dst_width > 1;
+	bool is_stream_copy = p->stream_data && has_whole_transfers && !is_swapped;
+
+	if (is_stream_copy) {
+		memcpy(p->stream_data, ch->fifo, bytes);
+		p->stream_data += bytes;
+	} else {
+		memcpy(buffer, ch->fifo, bytes);
+		memset(buffer + bytes, 0, count * dst_width - bytes);
+	}
 	memmove(ch->fifo, ch->fifo + bytes, remaining_bytes);
 	ch->fifo_bytes -= bytes;
 
 	ch->dst_addr &= ~(dst_width - 1);
-	uint32_t count = DIV_ROUND_UP(bytes, dst_width);
-	if (dst_endian == DEVICE_BIG_ENDIAN && dst_width > 1)
+	if (is_swapped)
 		dmac_swap_byte_order(buffer, dst_width, count);
 
 	bool is_increment = (ch->control & DMAC_CH_CONTROL_DI) != 0;
-	bool has_whole_transfers = (bytes % dst_width) == 0;
-	/* WASM PORT FAST PATH (removable): D6, a translated sink */
-	pmb887x_dmac_translation_t *sink = &p->sink_translation;
-	bool is_block_written = false;
-	if (has_whole_transfers &&
-		dmac_translate(p, sink, ch->dst_addr, is_increment ? (hwaddr) dst_width * count : dst_width, true)) {
-		if (sink->host && is_increment) {
-			dmac_write(p, ch->dst_addr, buffer, dst_width * count);
-			is_block_written = true;
-		} else {
-			is_block_written = dma_sink_write_block_mr(&p->downstream_sink, sink->mr,
-				sink->xlat + (ch->dst_addr - sink->start), buffer, dst_width, count, is_increment);
+	if (!p->stream_data) {
+		DMAStream *stream = dmac_get_stream(p, ch);
+		bool is_block_written = has_whole_transfers &&
+			dma_sink_write_block(&p->downstream_sink, ch->dst_addr, buffer, dst_width, count, is_increment, stream);
+		if (!is_block_written) {
+			for (uint32_t i = 0; i < count; i++) {
+				hwaddr addr = is_increment ? ch->dst_addr + i * dst_width : ch->dst_addr;
+				dmac_write(p, addr, buffer + i * dst_width, dst_width);
+			}
 		}
-	}
-	if (!is_block_written) {
-		for (uint32_t i = 0; i < count; i++) {
-			hwaddr addr = is_increment ? ch->dst_addr + i * dst_width : ch->dst_addr;
-			dmac_write(p, addr, buffer + i * dst_width, dst_width);
-		}
+	} else if (!is_stream_copy) {
+		memcpy(p->stream_data, buffer, count * dst_width);
+		p->stream_data += count * dst_width;
 	}
 	if (is_increment)
 		ch->dst_addr += count * dst_width;
@@ -591,6 +594,15 @@ static void dmac_transfer_source_to_memory(pmb887x_dmac_t *p, pmb887x_dmac_ch_t 
 	dmac_transfer_advance(p, ch, source_count);
 }
 
+static bool dmac_is_source_direct(pmb887x_dmac_t *p, pmb887x_dmac_ch_t *ch, uint32_t bytes) {
+	if (!(ch->control & DMAC_CH_CONTROL_SI))
+		return false;
+
+	hwaddr start = ch->src_addr & ~(hwaddr) (sizeof(uint32_t) - 1);
+	hwaddr size = ROUND_UP(ch->src_addr + bytes, sizeof(uint32_t)) - start;
+	return dmac_get_direct_source(p, start, size) != NULL;
+}
+
 static bool dmac_transfer_memory_to_destination(
 	pmb887x_dmac_t *p,
 	pmb887x_dmac_ch_t *ch,
@@ -600,12 +612,15 @@ static bool dmac_transfer_memory_to_destination(
 	uint32_t src_width = dmac_get_width((ch->control & DMAC_CH_CONTROL_S_WIDTH) >> DMAC_CH_CONTROL_S_WIDTH_SHIFT);
 	uint32_t dst_width = dmac_get_width((ch->control & DMAC_CH_CONTROL_D_WIDTH) >> DMAC_CH_CONTROL_D_WIDTH_SHIFT);
 	uint32_t remaining_bytes = destination_count * dst_width;
+	uint32_t source_bytes = ROUND_UP(remaining_bytes, src_width);
+	bool is_burst_staged = source_bytes > DMAC_FIFO_SIZE && dmac_is_source_direct(p, ch, source_bytes);
+	uint32_t fifo_size = is_burst_staged ? source_bytes : DMAC_FIFO_SIZE;
 	while (remaining_bytes > 0 && (ch->config & DMAC_CH_CONFIG_ENABLE)) {
 		if (ch->fifo_bytes == 0) {
 			if ((ch->config & DMAC_CH_CONFIG_HALT))
 				break;
 			uint32_t source_count = DIV_ROUND_UP(remaining_bytes, src_width);
-			dmac_fifo_fill(p, ch, prefetch_after_transfer ? UINT32_MAX : source_count);
+			dmac_fifo_fill(p, ch, prefetch_after_transfer ? UINT32_MAX : source_count, fifo_size);
 			if (ch->fifo_bytes == 0)
 				break;
 		}
@@ -616,7 +631,7 @@ static bool dmac_transfer_memory_to_destination(
 	}
 
 	if (prefetch_after_transfer && (ch->config & DMAC_CH_CONFIG_ENABLE) && !(ch->config & DMAC_CH_CONFIG_HALT))
-		dmac_fifo_fill(p, ch, UINT32_MAX);
+		dmac_fifo_fill(p, ch, UINT32_MAX, DMAC_FIFO_SIZE);
 	return remaining_bytes == 0 || !(ch->config & DMAC_CH_CONFIG_ENABLE);
 }
 
@@ -718,7 +733,7 @@ static void dmac_run_per2per_destination(
 			if (source.count > capacity)
 				return;
 
-			dmac_fifo_fill(p, ch, source.count);
+			dmac_fifo_fill(p, ch, source.count, DMAC_FIFO_SIZE);
 			dmac_ack_request(p, source.request, src_sel, src_periph);
 		}
 		if (ch->fifo_bytes < destination_bytes)
@@ -755,7 +770,7 @@ static void dmac_last_source_capture(
 	uint32_t capacity = (DMAC_FIFO_SIZE - ch->fifo_bytes) / src_width;
 	uint32_t count = MIN(ch->remaining_source_count, capacity);
 	if (count) {
-		dmac_fifo_fill(p, ch, count);
+		dmac_fifo_fill(p, ch, count, DMAC_FIFO_SIZE);
 		ch->remaining_source_count -= count;
 	}
 	if (ch->remaining_source_count || ch->is_source_address_final)
@@ -808,7 +823,7 @@ static void dmac_run_per2per_source(
 			if (source.count > capacity)
 				return;
 
-			dmac_fifo_fill(p, ch, source.count);
+			dmac_fifo_fill(p, ch, source.count, DMAC_FIFO_SIZE);
 			dmac_fifo_drain(p, ch, MIN(destination_bytes, ch->fifo_bytes));
 			dmac_ack_request(p, source.request, src_sel, src_periph);
 			dmac_ack_request(p, &p->breq, dst_sel, dst_periph);
@@ -972,19 +987,11 @@ static const char *dmac_request_name(pmb887x_dmac_t *p, const pmb887x_dmac_reque
 	return "UNK";
 }
 
-/* WASM PORT FAST PATH (removable): D1, a lazy peripheral catches up first */
-static void dmac_catch_up(pmb887x_dmac_t *p) {
-	if (p->catch_up)
-		p->catch_up(p->catch_up_opaque);
-}
-
 static void dmac_handle_signal(pmb887x_dmac_t *p, pmb887x_dmac_request_t *request, int sel, int id, int level) {
 	if (request->level[sel][id] == level)
 		return;
 
-	dmac_catch_up(p);
 	DEBUG_LOG(&p->dbg, "%s request=%d, level=%d\n", dmac_request_name(p, request), id, level);
-	p->raised_levels += (level != 0) - (request->level[sel][id] != 0);
 	request->level[sel][id] = level;
 
 	if (level == 0) {
@@ -1005,7 +1012,6 @@ static void dmac_handle_signal(pmb887x_dmac_t *p, pmb887x_dmac_request_t *reques
 static uint64_t dmac_io_read(void *opaque, hwaddr haddr, unsigned _size) {
 	pmb887x_dmac_t *p = opaque;
 
-	dmac_catch_up(p);
 	uint64_t value = 0;
 
 	if (!clock_is_enabled(p->clock))
@@ -1152,7 +1158,6 @@ static uint64_t dmac_io_read(void *opaque, hwaddr haddr, unsigned _size) {
 static void dmac_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned _size) {
 	pmb887x_dmac_t *p = opaque;
 
-	dmac_catch_up(p);
 	if (!clock_is_enabled(p->clock))
 		return;
 
@@ -1268,14 +1273,12 @@ static void dmac_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned _
 }
 
 void pmb887x_dmac_set_sel(pmb887x_dmac_t *p, uint32_t value) {
-	dmac_catch_up(p);
 	for (int i = 0; i < DMAC_REQUESTS; i++)
 		p->sel[i] = (value & (1 << i)) ? 1 : 0;
 	dmac_schedule(p);
 }
 
 uint32_t pmb887x_dmac_get_sel(pmb887x_dmac_t *p) {
-	dmac_catch_up(p);
 	uint32_t value = 0;
 	for (int i = 0; i < DMAC_REQUESTS; i++)
 		value |= p->sel[i] << i;
@@ -1343,181 +1346,104 @@ static void dmac_handle_signal_sel1_lbreq(void *opaque, int request, int level) 
 	dmac_handle_signal(p, &p->lbreq, 1, request, level);
 }
 
-/* WASM PORT FAST PATH (removable): D3, down to pmb887x_dmac_serve_burst() */
-static bool dmac_has_pending_requests(const pmb887x_dmac_t *p) {
-	return p->raised_levels != 0 || p->sreq.soft || p->breq.soft || p->lsreq.soft || p->lbreq.soft;
-}
+static bool dmac_stream_get_state(DMAStream *stream, DMAStreamState *state) {
+	pmb887x_dmac_t *p = stream->controller;
+	pmb887x_dmac_ch_t *stream_ch = &p->ch[stream - p->stream];
+	uint32_t control = stream_ch->control;
 
-/* The one channel pmb887x_dmac_serve_burst() can serve on @line, if any. */
-static pmb887x_dmac_ch_t *dmac_get_served_channel(qemu_irq line) {
-	int sel;
-	if (line->handler == dmac_handle_signal_sel0_breq) {
-		sel = 0;
-	} else if (line->handler == dmac_handle_signal_sel1_breq) {
-		sel = 1;
-	} else {
-		return NULL;
-	}
+	if (!clock_is_enabled(p->clock))
+		return false;
+	if (!(p->config & DMAC_CONFIG_ENABLE) || !(stream_ch->config & DMAC_CH_CONFIG_ENABLE))
+		return false;
+	if (stream_ch->config & DMAC_CH_CONFIG_HALT)
+		return false;
+	if (!dmac_is_stream(stream_ch))
+		return false;
+	if (!dmac_has_valid_widths(control))
+		return false;
 
-	pmb887x_dmac_t *p = line->opaque;
-	int id = line->n;
-	if (p->sel[id] != sel || p->is_in_pass || p->dmac_pending || timer_pending(p->timer))
-		return NULL;
-	if (!clock_is_enabled(p->clock) || !(p->config & DMAC_CONFIG_ENABLE) || dmac_has_pending_requests(p))
-		return NULL;
-
-	pmb887x_dmac_ch_t *ch = NULL;
 	for (int i = 0; i < DMAC_CHANNELS; i++) {
-		pmb887x_dmac_ch_t *other = &p->ch[i];
-		if (!(other->config & DMAC_CH_CONFIG_ENABLE))
-			continue;
-		uint32_t flow_ctrl = other->config & DMAC_CH_CONFIG_FLOW_CTRL;
-		uint8_t src_periph = (other->config & DMAC_CH_CONFIG_SRC_PERIPH) >> DMAC_CH_CONFIG_SRC_PERIPH_SHIFT;
-		uint8_t dst_periph = (other->config & DMAC_CH_CONFIG_DST_PERIPH) >> DMAC_CH_CONFIG_DST_PERIPH_SHIFT;
-		if (flow_ctrl == DMAC_CH_CONFIG_FLOW_CTRL_MEM2MEM)
-			return NULL;
-		if (src_periph != id && dst_periph != id)
-			continue;
-		if (ch != NULL || dst_periph != id)
-			return NULL;
-		if (flow_ctrl != DMAC_CH_CONFIG_FLOW_CTRL_MEM2PER_PER && flow_ctrl != DMAC_CH_CONFIG_FLOW_CTRL_MEM2PER)
-			return NULL;
-		ch = other;
+		pmb887x_dmac_ch_t *ch = &p->ch[i];
+		if (ch != stream_ch && (ch->config & DMAC_CH_CONFIG_ENABLE) && !dmac_is_ram_destination(p, ch))
+			return false;
 	}
-	if (ch == NULL || (ch->config & DMAC_CH_CONFIG_HALT))
-		return NULL;
 
-	bool is_dmac_flow = (ch->config & DMAC_CH_CONFIG_FLOW_CTRL) == DMAC_CH_CONFIG_FLOW_CTRL_MEM2PER;
-	if (is_dmac_flow && (ch->control & DMAC_CH_CONTROL_TRANSFER_SIZE) == 0)
-		return NULL;
-	return ch;
-}
+	uint32_t src_width = dmac_get_width((control & DMAC_CH_CONTROL_S_WIDTH) >> DMAC_CH_CONTROL_S_WIDTH_SHIFT);
+	uint32_t dst_width = dmac_get_width((control & DMAC_CH_CONTROL_D_WIDTH) >> DMAC_CH_CONTROL_D_WIDTH_SHIFT);
+	uint32_t dst_burst_size = dmac_get_burst_size((control & DMAC_CH_CONTROL_DB_SIZE) >> DMAC_CH_CONTROL_DB_SIZE_SHIFT);
+	uint32_t tx_size = (control & DMAC_CH_CONTROL_TRANSFER_SIZE) >> DMAC_CH_CONTROL_TRANSFER_SIZE_SHIFT;
 
-/*
- * Serves a burst request, not the last one, of a memory-to-peripheral channel
- * (either side controlling the flow), as the pass raising the request line
- * would start, without the line and the pass: the peripheral calls it where it
- * would raise the line and nothing can run before that pass. A display refill
- * raises and clears the line once per word. Returns false, changing nothing,
- * unless that pass would move one burst on the one channel serving the
- * peripheral and do nothing else; after a partial burst it returns false and
- * the raised line leaves the rest to a pass.
- */
-bool pmb887x_dmac_serve_burst(qemu_irq line) {
-	pmb887x_dmac_ch_t *ch = dmac_get_served_channel(line);
-	if (ch == NULL)
-		return false;
-
-	pmb887x_dmac_t *p = line->opaque;
-	bool is_dmac_flow = (ch->config & DMAC_CH_CONFIG_FLOW_CTRL) == DMAC_CH_CONFIG_FLOW_CTRL_MEM2PER;
-
-	RCU_READ_LOCK_GUARD();
-	uint32_t dst_burst_size = dmac_get_burst_size((ch->control & DMAC_CH_CONTROL_DB_SIZE) >> DMAC_CH_CONTROL_DB_SIZE_SHIFT);
-	p->is_in_pass = true;
-	bool is_served = dmac_transfer_memory_to_destination(p, ch, dst_burst_size, is_dmac_flow);
-	p->is_in_pass = false;
-	if (p->dmac_pending) {
-		bool is_pass_cut = pmb887x_srb_get_ris(&p->srb_tc) || pmb887x_srb_get_ris(&p->srb_err);
-		timer_mod(p->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + (is_pass_cut ? 1 : 0));
-	}
-	return is_served;
-}
-
-/*
- * WASM PORT FAST PATH (removable): D2, down to pmb887x_dmac_get_bulk_source().
- *
- * The bursts pmb887x_dmac_serve_burst() would serve one after another on
- * @line while nothing else runs, for a peripheral-controlled transfer of
- * 32-bit words from RAM, of which the peripheral ends the last: 0 if the
- * channel moves data any other way.  *bulk is where the bursts go, one after
- * another if is_increment.
- */
-uint32_t pmb887x_dmac_count_bulk_bursts(qemu_irq line, pmb887x_dmac_bulk_t *bulk) {
-	pmb887x_dmac_ch_t *ch = dmac_get_served_channel(line);
-	if (ch == NULL)
-		return 0;
-
-	pmb887x_dmac_t *p = line->opaque;
-	uint32_t src_width = dmac_get_width((ch->control & DMAC_CH_CONTROL_S_WIDTH) >> DMAC_CH_CONTROL_S_WIDTH_SHIFT);
-	uint32_t dst_width = dmac_get_width((ch->control & DMAC_CH_CONTROL_D_WIDTH) >> DMAC_CH_CONTROL_D_WIDTH_SHIFT);
-	if ((ch->config & DMAC_CH_CONFIG_FLOW_CTRL) != DMAC_CH_CONFIG_FLOW_CTRL_MEM2PER_PER)
-		return 0;
-	if (src_width != sizeof(uint32_t) || dst_width != sizeof(uint32_t))
-		return 0;
-	if (!(ch->control & DMAC_CH_CONTROL_SI))
-		return 0;
-	if (ch->fifo_bytes != 0 || ch->delivered_byte_remainder != 0 || (ch->src_addr & 3) != 0 || (ch->dst_addr & 3) != 0)
-		return 0;
-
-	RCU_READ_LOCK_GUARD();
-	uint32_t burst_words = dmac_get_burst_size((ch->control & DMAC_CH_CONTROL_DB_SIZE) >> DMAC_CH_CONTROL_DB_SIZE_SHIFT);
-	uint32_t burst_bytes = burst_words * sizeof(uint32_t);
-	pmb887x_dmac_translation_t *source = &p->read_translation;
-	if (!dmac_translate(p, source, ch->src_addr, burst_bytes, false) || !source->host)
-		return 0;
-	pmb887x_dmac_translation_t *sink = &p->sink_translation;
-	if (!dmac_translate(p, sink, ch->dst_addr, dst_width, true) || sink->host)
-		return 0;
-
-	bulk->sink = sink->mr;
-	bulk->sink_addr = sink->xlat + (ch->dst_addr - sink->start);
-	bulk->burst_words = burst_words;
-	bulk->is_increment = (ch->control & DMAC_CH_CONTROL_DI) != 0;
-	uint32_t count = (source->end - ch->src_addr) / burst_bytes;
-	if (bulk->is_increment)
-		count = MIN(count, (sink->end - ch->dst_addr) / burst_bytes);
-	return count;
-}
-
-bool pmb887x_dmac_get_bulk_source(qemu_irq line, uint32_t count, ram_addr_t *start, ram_addr_t *length,
-	ram_addr_t *available) {
-	pmb887x_dmac_ch_t *ch = dmac_get_served_channel(line);
-	if (ch == NULL)
-		return false;
-
-	pmb887x_dmac_t *p = line->opaque;
-	uint32_t burst_words = dmac_get_burst_size((ch->control & DMAC_CH_CONTROL_DB_SIZE) >> DMAC_CH_CONTROL_DB_SIZE_SHIFT);
-	hwaddr bytes = (hwaddr) burst_words * count * sizeof(uint32_t);
-	pmb887x_dmac_translation_t *source = &p->read_translation;
-	if (!dmac_translate(p, source, ch->src_addr, bytes, false) || !source->host || !memory_region_is_ram(source->mr))
-		return false;
-	*start = memory_region_get_ram_addr(source->mr) + source->xlat + (ch->src_addr - source->start);
-	*length = bytes;
-	*available = source->end - ch->src_addr;
+	state->as = &p->downstream_as;
+	state->source_addr = stream_ch->src_addr;
+	state->dest_addr = stream_ch->dst_addr;
+	state->dest_width = dst_width;
+	state->is_dest_increment = (control & DMAC_CH_CONTROL_DI) != 0;
+	state->burst_bytes = dst_burst_size * dst_width;
+	state->is_device_flow_controller = !dmac_is_dmac_flow_controller(stream_ch->config & DMAC_CH_CONFIG_FLOW_CTRL);
+	state->bursts_left = state->is_device_flow_controller ? 0 : tx_size * src_width / state->burst_bytes;
 	return true;
 }
 
-/* WASM PORT FAST PATH (removable): D1, see dmac.h */
-void pmb887x_dmac_set_catch_up(qemu_irq line, void (*fn)(void *opaque), void *opaque) {
-	pmb887x_dmac_t *p = line->opaque;
-	g_assert(p->catch_up == NULL || p->catch_up == fn);
-	p->catch_up = fn;
-	p->catch_up_opaque = opaque;
+/*
+ * Bursts of a stream from little-endian RAM, read in one go: the bytes already in the FIFO go out first, the source
+ * follows, and a prefetching channel fills the FIFO again, as dmac_transfer_memory_to_destination ends burst by
+ * burst while the transfer does not end.
+ */
+static bool dmac_stream_copy_bursts(
+	pmb887x_dmac_t *p,
+	pmb887x_dmac_ch_t *ch,
+	uint8_t *data,
+	uint32_t bytes,
+	bool is_prefetching
+) {
+	uint32_t src_width = dmac_get_width((ch->control & DMAC_CH_CONTROL_S_WIDTH) >> DMAC_CH_CONTROL_S_WIDTH_SHIFT);
+	uint32_t dst_width = dmac_get_width((ch->control & DMAC_CH_CONTROL_D_WIDTH) >> DMAC_CH_CONTROL_D_WIDTH_SHIFT);
+	uint32_t tx_size = (ch->control & DMAC_CH_CONTROL_TRANSFER_SIZE) >> DMAC_CH_CONTROL_TRANSFER_SIZE_SHIFT;
+	bool is_dmac_flow_controller = dmac_is_dmac_flow_controller(ch->config & DMAC_CH_CONFIG_FLOW_CTRL);
+	bool is_little_endian = dmac_master_endian(p, (ch->control & DMAC_CH_CONTROL_S_AHB2) != 0) == DEVICE_LITTLE_ENDIAN &&
+		dmac_master_endian(p, (ch->control & DMAC_CH_CONTROL_D_AHB2) != 0) == DEVICE_LITTLE_ENDIAN;
+
+	if (!(ch->config & DMAC_CH_CONFIG_ENABLE) || (ch->config & DMAC_CH_CONFIG_HALT))
+		return false;
+	if (src_width != dst_width || !(ch->control & DMAC_CH_CONTROL_SI) || !is_little_endian)
+		return false;
+	if (ch->delivered_byte_remainder != 0 || ch->fifo_bytes > bytes || ch->fifo_bytes % src_width != 0)
+		return false;
+	if ((ch->src_addr | ch->dst_addr) & (src_width - 1))
+		return false;
+	uint32_t prefetch_bytes = is_prefetching ? DMAC_FIFO_SIZE : 0;
+	if (is_dmac_flow_controller && tx_size * src_width <= bytes + prefetch_bytes)
+		return false;
+
+	uint32_t source_bytes = bytes - ch->fifo_bytes;
+	const uint8_t *source = dmac_get_direct_source(p, ch->src_addr, source_bytes + prefetch_bytes);
+	if (!source)
+		return false;
+
+	memcpy(data, ch->fifo, ch->fifo_bytes);
+	memcpy(data + ch->fifo_bytes, source, source_bytes);
+	memcpy(ch->fifo, source + source_bytes, prefetch_bytes);
+	ch->fifo_bytes = prefetch_bytes;
+	ch->src_addr += source_bytes + prefetch_bytes;
+	if (ch->control & DMAC_CH_CONTROL_DI)
+		ch->dst_addr += bytes;
+	dmac_transfer_advance(p, ch, bytes / src_width);
+	return true;
 }
 
-/* WASM PORT FAST PATH (removable): D2, the counted bursts served in bulk */
-/* Serves @count of the bursts pmb887x_dmac_count_bulk_bursts() counted into @data, as the sink would get them. */
-void pmb887x_dmac_serve_bulk_bursts(qemu_irq line, uint8_t *data, uint32_t count) {
-	pmb887x_dmac_ch_t *ch = dmac_get_served_channel(line);
-	pmb887x_dmac_t *p = line->opaque;
-	g_assert(ch != NULL);
+static void dmac_stream_read_bursts(DMAStream *stream, uint8_t *data, uint32_t bursts) {
+	pmb887x_dmac_t *p = stream->controller;
+	pmb887x_dmac_ch_t *ch = &p->ch[stream - p->stream];
+	uint32_t dst_burst_size = dmac_get_burst_size((ch->control & DMAC_CH_CONTROL_DB_SIZE) >> DMAC_CH_CONTROL_DB_SIZE_SHIFT);
+	uint32_t dst_width = dmac_get_width((ch->control & DMAC_CH_CONTROL_D_WIDTH) >> DMAC_CH_CONTROL_D_WIDTH_SHIFT);
+	bool is_prefetching = (ch->config & DMAC_CH_CONFIG_FLOW_CTRL) == DMAC_CH_CONFIG_FLOW_CTRL_MEM2PER;
 
-	RCU_READ_LOCK_GUARD();
-	uint32_t burst_words = dmac_get_burst_size((ch->control & DMAC_CH_CONTROL_DB_SIZE) >> DMAC_CH_CONTROL_DB_SIZE_SHIFT);
-	uint32_t words = burst_words * count;
-	pmb887x_dmac_translation_t *source = &p->read_translation;
-	bool is_translated = dmac_translate(p, source, ch->src_addr, words * sizeof(uint32_t), false);
-	g_assert(is_translated && source->host);
-	memcpy(data, source->host + (ch->src_addr - source->start), words * sizeof(uint32_t));
-
-	enum device_endian src_endian = dmac_master_endian(p, (ch->control & DMAC_CH_CONTROL_S_AHB2) != 0);
-	enum device_endian dst_endian = dmac_master_endian(p, (ch->control & DMAC_CH_CONTROL_D_AHB2) != 0);
-	if (src_endian != dst_endian)
-		dmac_swap_byte_order(data, sizeof(uint32_t), words);
-	ch->src_addr += words * sizeof(uint32_t);
-	if ((ch->control & DMAC_CH_CONTROL_DI))
-		ch->dst_addr += words * sizeof(uint32_t);
-	dmac_transfer_advance(p, ch, words);
+	if (dmac_stream_copy_bursts(p, ch, data, bursts * dst_burst_size * dst_width, is_prefetching))
+		return;
+	p->stream_data = data;
+	for (uint32_t i = 0; i < bursts; i++)
+		dmac_transfer_memory_to_destination(p, ch, dst_burst_size, is_prefetching);
+	p->stream_data = NULL;
 }
 
 static const MemoryRegionOps io_ops = {
@@ -1540,7 +1466,7 @@ static void dmac_handle_reset(void *opaque, int _id, int level) {
 static void dmac_init(Object *obj) {
 	DeviceState *dev = DEVICE(obj);
 	pmb887x_dmac_t *p = PMB887X_DMAC(obj);
-	p->clock = qdev_init_clock_in(dev, "clk", dmac_clock_update, p, ClockPreUpdate | ClockUpdate);
+	p->clock = qdev_init_clock_in(dev, "clk", dmac_clock_update, p, ClockUpdate);
 	p->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, dmac_run_channels, p);
 	memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-dmac", DMAC_IO_SIZE);
 	sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
@@ -1593,15 +1519,21 @@ static void dmac_realize(DeviceState *dev, Error **errp) {
 	}
 
 	address_space_init(&p->downstream_as, p->downstream, "pl080-downstream");
-	p->downstream_listener = (MemoryListener) {
-		.name = "pmb887x-dmac",
-		.commit = dmac_memory_commit,
-	};
-	memory_listener_register(&p->downstream_listener, &p->downstream_as);
 	dma_sink_cache_init(&p->downstream_sink, &p->downstream_as);
+	p->source_listener = (MemoryListener) {
+		.name = "pmb887x-dmac-source",
+		.commit = dmac_source_commit,
+	};
+	memory_listener_register(&p->source_listener, &p->downstream_as);
 
-	for (int i = 0; i < DMAC_CHANNELS; i++)
+	for (int i = 0; i < DMAC_CHANNELS; i++) {
 		p->ch[i].id = i;
+		p->stream[i] = (DMAStream) {
+			.controller = p,
+			.get_state = dmac_stream_get_state,
+			.read_bursts = dmac_stream_read_bursts,
+		};
+	}
 
 	pmb887x_srb_init(&p->srb_err, &p->irq_err, 1);
 	pmb887x_srb_set_irq_router(&p->srb_err, p, dmac_err_irq_router);

@@ -1,6 +1,5 @@
 /*
- * emscripten fiber coroutine initialization code
- * based on coroutine-ucontext.c
+ * Emscripten coroutine backend
  *
  * Copyright (C) 2006  Anthony Liguori <anthony@codemonkey.ws>
  * Copyright (C) 2011  Kevin Wolf <kwolf@redhat.com>
@@ -19,135 +18,164 @@
  * License along with this library; if not, see <http://www.gnu.org/licenses/>.
  */
 
+/*
+ * QEMU coroutines are asymmetric: a coroutine only ever returns control to
+ * the coroutine that entered it.  This backend relies on that to keep
+ * Asyncify away from the caller's stack.  Entering a coroutine is a nested
+ * call that runs it on its own C stack, right on top of the caller's wasm
+ * frames.  A yield unwinds only the coroutine's own frames, back to that
+ * call, and re-entering the coroutine rewinds them on top of whatever stack
+ * enters it next.
+ *
+ * The caller's frames are never unwound, so they need no Asyncify support:
+ * a vCPU thread can enter a coroutine from a device access made by
+ * translated code, whose wasm functions are not instrumented.  Only the
+ * functions that can be on a coroutine's stack are: those annotated
+ * coroutine_fn or coroutine_mixed_fn (scripts/wasm-asyncify-list.py).
+ */
+
 #include "qemu/osdep.h"
 #include "qemu/coroutine_int.h"
 #include "qemu/coroutine-tls.h"
+#include "qemu/units.h"
 
+#include <emscripten.h>
 #include <emscripten/fiber.h>
-#include <emscripten/em_js.h>   /* PMB887X-WEB WASM PORT, as all the hunks below */
+#include <emscripten/stack.h>
 
-/* PMB887X-WEB WASM PORT: the vCPU thread's ban (coroutine-core.h) */
-static __thread bool co_forbidden_thread;
+#define COROUTINE_ASYNCIFY_STACK_SIZE (256 * KiB)
 
-void qemu_coroutine_forbid_current_thread(void)
-{
-    co_forbidden_thread = true;
-}
-
-bool qemu_coroutine_current_thread_forbidden(void)
-{
-    return co_forbidden_thread;
-}
-
-/*
- * PMB887X-WEB WASM PORT: QEMU_COSTACK=1 logs every distinct JS/wasm call stack at a coroutine
- * switch (Asyncify must instrument exactly these frames; the set feeds
- * -sASYNCIFY_ONLY).  Frames print as wasm-function[N], resolved with the
- * .symbols sidecar.
- */
-/* -1 = not yet probed, 0 = off, 1 = on (cached: this runs on every
- * coroutine switch) */
-static int8_t costack_debug = -1;
-
-EM_JS(void, wasm_costack_trace, (void), {
-    var lim = Error.stackTraceLimit;
-    Error.stackTraceLimit = 400;
-    var s = new Error().stack;
-    Error.stackTraceLimit = lim;
-    var key = s.replace(/:0x[0-9a-f]+[\x29]?/g, "").replace(/https?:[\x2f][\x2f][^ \x29]*[\x2f]/g, "");
-    if (!globalThis.__costacks) globalThis.__costacks = new Set();
-    if (!globalThis.__costacks.has(key)) {
-        globalThis.__costacks.add(key);
-        console.log("[qemu] COSTACK " + key.split("\n").slice(1).map(function (l) {
-            return l.trim().replace(/^at /, "");
-        }).join(" | "));
-    }
-});
-
-typedef struct {
+typedef struct CoroutineWasm {
     Coroutine base;
     void *stack;
     size_t stack_size;
 
     void *asyncify_stack;
-    size_t asyncify_stack_size;
+    asyncify_data_t asyncify;
 
+    /* C stack pointer of a suspended coroutine */
+    uintptr_t stack_ptr;
+    bool suspended;
+
+    /* how the coroutine last gave control back to its caller */
     CoroutineAction action;
+} CoroutineWasm;
 
-    emscripten_fiber_t fiber;
-} CoroutineEmscripten;
+/* compiler-rt: sets the C stack pointer (the counterpart of stackRestore) */
+void _emscripten_stack_restore(uintptr_t sp);
 
-/**
- * Per-thread coroutine bookkeeping
- */
 QEMU_DEFINE_STATIC_CO_TLS(Coroutine *, current);
-QEMU_DEFINE_STATIC_CO_TLS(CoroutineEmscripten *, leader);
-size_t leader_asyncify_stack_size = COROUTINE_STACK_SIZE;
+QEMU_DEFINE_STATIC_CO_TLS(CoroutineWasm *, leader);
 
-static void coroutine_trampoline(void *co_)
-{
-    Coroutine *co = co_;
-
-    while (true) {
-        co->entry(co->entry_arg);
-        qemu_coroutine_switch(co, co->caller, COROUTINE_TERMINATE);
+/*
+ * Runs or rewinds a coroutine through coroutine_wasm_run() and stops the
+ * unwind of a coroutine that yielded, before control returns to C.
+ */
+EM_JS(void, coroutine_wasm_call,
+      (CoroutineWasm *co, asyncify_data_t *rewind), {
+    if (rewind) {
+        Module.coroutineRewinding = true;
+        _asyncify_start_rewind(rewind);
     }
+    _coroutine_wasm_run(co);
+    if (Module.coroutineUnwinding) {
+        Module.coroutineUnwinding = false;
+        _asyncify_stop_unwind();
+    }
+});
+
+/*
+ * Starts the unwind of the running coroutine, or completes the rewind that
+ * resumes it.  This import is in ASYNCIFY_IMPORTS.
+ */
+EM_JS(void, coroutine_wasm_unwind, (asyncify_data_t *data), {
+    if (Module.coroutineRewinding) {
+        Module.coroutineRewinding = false;
+        _asyncify_stop_rewind();
+        return;
+    }
+    Module.coroutineUnwinding = true;
+    _asyncify_start_unwind(data);
+});
+
+void EMSCRIPTEN_KEEPALIVE coroutine_fn coroutine_wasm_run(CoroutineWasm *co);
+
+void coroutine_fn coroutine_wasm_run(CoroutineWasm *co)
+{
+    co->base.entry(co->base.entry_arg);
+    co->action = COROUTINE_TERMINATE;
+}
+
+static void coroutine_wasm_resume(CoroutineWasm *co)
+{
+    uintptr_t caller_base = emscripten_stack_get_base();
+    uintptr_t caller_end = emscripten_stack_get_end();
+    uintptr_t caller_sp = emscripten_stack_get_current();
+    void *stack_top = co->stack + co->stack_size;
+    asyncify_data_t *rewind = NULL;
+    uintptr_t sp = (uintptr_t)stack_top;
+
+    if (co->suspended) {
+        rewind = &co->asyncify;
+        sp = co->stack_ptr;
+        co->suspended = false;
+    }
+
+    emscripten_stack_set_limits(stack_top, co->stack);
+    _emscripten_stack_restore(sp);
+    coroutine_wasm_call(co, rewind);
+    _emscripten_stack_restore(caller_sp);
+    emscripten_stack_set_limits((void *)caller_base, (void *)caller_end);
+}
+
+static void coroutine_fn coroutine_wasm_suspend(CoroutineWasm *co)
+{
+    co->stack_ptr = emscripten_stack_get_current();
+    co->suspended = true;
+    co->asyncify.stack_ptr = co->asyncify_stack;
+    co->asyncify.stack_limit = co->asyncify_stack +
+                               COROUTINE_ASYNCIFY_STACK_SIZE;
+    coroutine_wasm_unwind(&co->asyncify);
 }
 
 Coroutine *qemu_coroutine_new(void)
 {
-    CoroutineEmscripten *co;
-
-    co = g_malloc0(sizeof(*co));
+    CoroutineWasm *co = g_new0(CoroutineWasm, 1);
 
     co->stack_size = COROUTINE_STACK_SIZE;
     co->stack = qemu_alloc_stack(&co->stack_size);
-
-    co->asyncify_stack_size = COROUTINE_STACK_SIZE;
-    co->asyncify_stack = g_malloc0(co->asyncify_stack_size);
-    emscripten_fiber_init(&co->fiber, coroutine_trampoline, &co->base,
-                          co->stack, co->stack_size, co->asyncify_stack,
-                          co->asyncify_stack_size);
+    co->asyncify_stack = g_malloc(COROUTINE_ASYNCIFY_STACK_SIZE);
 
     return &co->base;
 }
 
 void qemu_coroutine_delete(Coroutine *co_)
 {
-    CoroutineEmscripten *co = DO_UPCAST(CoroutineEmscripten, base, co_);
+    CoroutineWasm *co = DO_UPCAST(CoroutineWasm, base, co_);
 
     qemu_free_stack(co->stack, co->stack_size);
     g_free(co->asyncify_stack);
     g_free(co);
 }
 
-CoroutineAction qemu_coroutine_switch(Coroutine *from_, Coroutine *to_,
-                      CoroutineAction action)
+CoroutineAction coroutine_mixed_fn qemu_coroutine_switch(Coroutine *from_,
+                                                         Coroutine *to_,
+                                                         CoroutineAction action)
 {
-    CoroutineEmscripten *from = DO_UPCAST(CoroutineEmscripten, base, from_);
-    CoroutineEmscripten *to = DO_UPCAST(CoroutineEmscripten, base, to_);
+    CoroutineWasm *from = DO_UPCAST(CoroutineWasm, base, from_);
+    CoroutineWasm *to = DO_UPCAST(CoroutineWasm, base, to_);
 
-    if (co_forbidden_thread) {      /* PMB887X-WEB WASM PORT, to the COSTACK log */
-        /*
-         * Only the frames in configs/meson/asyncify-only.txt can be
-         * unwound; a vCPU thread stack (JIT'd TB frames, invoke_*
-         * wrappers) never can, so fail loudly instead of derailing.
-         */
-        fprintf(stderr, "qemu: coroutine switch on the vCPU thread "
-                "(not Asyncify-instrumented) — aborting\n");
-        wasm_costack_trace();   /* the stack that did it, as COSTACK */
-        abort();
-    }
     set_current(to_);
-    to->action = action;
-    if (unlikely(costack_debug) && costack_debug < 0) {
-        costack_debug = getenv("QEMU_COSTACK") != NULL;
+    if (action == COROUTINE_ENTER) {
+        coroutine_wasm_resume(to);
+        set_current(from_);
+        return to->action;
     }
-    if (unlikely(costack_debug > 0)) {
-        wasm_costack_trace();
-    }
-    emscripten_fiber_swap(&from->fiber, &to->fiber);
-    return from->action;
+
+    /* A yield: @from is the running coroutine and @to entered it. */
+    from->action = action;
+    coroutine_wasm_suspend(from);
+    return COROUTINE_ENTER;
 }
 
 Coroutine *qemu_coroutine_self(void)
@@ -155,18 +183,10 @@ Coroutine *qemu_coroutine_self(void)
     Coroutine *self = get_current();
 
     if (!self) {
-        CoroutineEmscripten *leaderp = get_leader();
+        CoroutineWasm *leaderp = get_leader();
+
         if (!leaderp) {
-            leaderp = g_malloc0(sizeof(*leaderp));
-            leaderp->asyncify_stack = g_malloc0(leader_asyncify_stack_size);
-            leaderp->asyncify_stack_size = leader_asyncify_stack_size;
-            emscripten_fiber_init_from_current_context(
-                &leaderp->fiber,
-                leaderp->asyncify_stack,
-                leaderp->asyncify_stack_size);
-            leaderp->stack = leaderp->fiber.stack_limit;
-            leaderp->stack_size =
-                leaderp->fiber.stack_base - leaderp->fiber.stack_limit;
+            leaderp = g_new0(CoroutineWasm, 1);
             set_leader(leaderp);
         }
         self = &leaderp->base;

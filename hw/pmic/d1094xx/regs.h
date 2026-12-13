@@ -35,6 +35,8 @@
 #define D1094XX_IRQ_STATUS_2_SUPPLY_SHORT_SHIFT             1
 #define D1094XX_IRQ_STATUS_2_UNEXP_CHARGE                   BIT(2)                   // Unexpected charging
 #define D1094XX_IRQ_STATUS_2_UNEXP_CHARGE_SHIFT             2
+#define D1094XX_IRQ_STATUS_2_USB_PRESENT                    BIT(4)                   // USB supply present
+#define D1094XX_IRQ_STATUS_2_USB_PRESENT_SHIFT              4
 #define D1094XX_IRQ_STATUS_2_VBATT_OV                       BIT(5)                   // Battery overvoltage
 #define D1094XX_IRQ_STATUS_2_VBATT_OV_SHIFT                 5
 

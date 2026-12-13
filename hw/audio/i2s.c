@@ -24,14 +24,12 @@ struct I2SRxBus {
 struct I2SSinkEndpoint {
     DeviceState parent_obj;
     I2SSink *sink;
-    /* WASM PORT FAST PATH (removable): D10, the class, cached at creation */
     I2SSinkClass *klass;
 };
 
 struct I2SSourceEndpoint {
     DeviceState parent_obj;
     I2SSource *source;
-    /* WASM PORT FAST PATH (removable): D10, the class, cached at creation */
     I2SSourceClass *klass;
 };
 
@@ -95,26 +93,23 @@ void i2s_tx_configure(I2STxBus *bus, const I2SFormat *format)
         return;
     }
 
-    I2SSink *sink = I2S_SINK_ENDPOINT(child->child)->sink;
-    I2SSinkClass *klass = I2S_SINK_GET_CLASS(sink);
+    I2SSinkEndpoint *endpoint = I2S_SINK_ENDPOINT(child->child);
 
-    if (klass->configure != NULL) {
-        klass->configure(sink, format);
+    if (endpoint->klass->configure != NULL) {
+        endpoint->klass->configure(endpoint->sink, format);
     }
 }
 
 void i2s_tx_write(I2STxBus *bus, const int16_t *samples,
                   size_t frame_count)
 {
-    BusChild *child = QTAILQ_FIRST(&bus->parent_obj.children);
+    BusChild *child = QTAILQ_FIRST(&BUS(bus)->children);
 
     if (!bus->configured || child == NULL) {
         return;
     }
 
-    /* WASM PORT FAST PATH (removable): D10, no checked casts per write */
-    I2SSinkEndpoint *endpoint = container_of(child->child, I2SSinkEndpoint,
-                                             parent_obj);
+    I2SSinkEndpoint *endpoint = I2S_SINK_ENDPOINT(child->child);
 
     if (endpoint->klass->write != NULL) {
         endpoint->klass->write(endpoint->sink, samples, frame_count);
@@ -131,26 +126,23 @@ void i2s_rx_configure(I2SRxBus *bus, const I2SFormat *format)
         return;
     }
 
-    I2SSource *source = I2S_SOURCE_ENDPOINT(child->child)->source;
-    I2SSourceClass *klass = I2S_SOURCE_GET_CLASS(source);
+    I2SSourceEndpoint *endpoint = I2S_SOURCE_ENDPOINT(child->child);
 
-    if (klass->configure != NULL) {
-        klass->configure(source, format);
+    if (endpoint->klass->configure != NULL) {
+        endpoint->klass->configure(endpoint->source, format);
     }
 }
 
 size_t i2s_rx_read(I2SRxBus *bus, int16_t *samples,
                    size_t frame_capacity)
 {
-    BusChild *child = QTAILQ_FIRST(&bus->parent_obj.children);
+    BusChild *child = QTAILQ_FIRST(&BUS(bus)->children);
 
     if (!bus->configured || child == NULL) {
         return 0;
     }
 
-    /* WASM PORT FAST PATH (removable): D10, no checked casts per read */
-    I2SSourceEndpoint *endpoint = container_of(child->child,
-                                               I2SSourceEndpoint, parent_obj);
+    I2SSourceEndpoint *endpoint = I2S_SOURCE_ENDPOINT(child->child);
 
     if (endpoint->klass->read == NULL) {
         return 0;
@@ -180,11 +172,10 @@ static void i2s_bus_class_init(ObjectClass *klass, const void *data)
 static void i2s_sink_endpoint_configure(DeviceState *dev,
                                         const I2SFormat *format)
 {
-    I2SSink *sink = I2S_SINK_ENDPOINT(dev)->sink;
-    I2SSinkClass *klass = I2S_SINK_GET_CLASS(sink);
+    I2SSinkEndpoint *endpoint = I2S_SINK_ENDPOINT(dev);
 
-    if (klass->configure != NULL) {
-        klass->configure(sink, format);
+    if (endpoint->klass->configure != NULL) {
+        endpoint->klass->configure(endpoint->sink, format);
     }
 }
 
@@ -207,11 +198,10 @@ static void i2s_sink_endpoint_unrealize(DeviceState *dev)
 static void i2s_source_endpoint_configure(DeviceState *dev,
                                           const I2SFormat *format)
 {
-    I2SSource *source = I2S_SOURCE_ENDPOINT(dev)->source;
-    I2SSourceClass *klass = I2S_SOURCE_GET_CLASS(source);
+    I2SSourceEndpoint *endpoint = I2S_SOURCE_ENDPOINT(dev);
 
-    if (klass->configure != NULL) {
-        klass->configure(source, format);
+    if (endpoint->klass->configure != NULL) {
+        endpoint->klass->configure(endpoint->source, format);
     }
 }
 

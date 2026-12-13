@@ -28,9 +28,6 @@
 #include "hw/arm/pmb887x/board/gpio.h"
 #include "hw/arm/pmb887x/board/cpu_module.h"
 #include "hw/arm/pmb887x/board/startup.h"
-#ifdef CONFIG_TCG_WASM64
-#include "qemu/w64-low.h"
-#endif
 #include "hw/block/cfi-flash.h"
 #include "hw/gsm/gsm-network.h"
 
@@ -43,6 +40,10 @@
 #include "hw/arm/pmb887x/tpu.h"
 
 #define TYPE_PMB887X_MACHINE MACHINE_TYPE_NAME("pmb887x")
+
+/* ARM926EJ-S TRM 2.3.2: write-back with lockdown format C, Harvard, 8 KB DCache, 4-way, 8-word lines */
+#define CTR_ICACHE_8K	0x1D112112
+#define CTR_ICACHE_16K	0x1D112152
 
 typedef struct pmb887x_machine_t pmb887x_machine_t;
 
@@ -125,16 +126,7 @@ static void pmb887x_init(MachineState *machine) {
 
 	MemoryRegion *sysmem = get_system_memory();
 
-#ifdef CONFIG_TCG_WASM64
-	/* WASM PORT FAST PATH (removable): the CPU object at the bottom of memory (qemu/w64-low.h) */
-	Object *cpuobj = w64_low_place(W64_LOW_CPU, sizeof(ARMCPU));
-	if (cpuobj != NULL)
-		object_initialize(cpuobj, sizeof(ARMCPU), machine->cpu_type);
-	else
-		cpuobj = object_new(machine->cpu_type);
-#else
 	Object *cpuobj = object_new(machine->cpu_type);
-#endif
 	ARMCPU *cpu = ARM_CPU(cpuobj);
 
 	if (object_property_find(cpuobj, "has_el3"))
@@ -143,6 +135,8 @@ static void pmb887x_init(MachineState *machine) {
 	// PMB887X has no VFP coprocessor
 	if (object_property_find(cpuobj, "vfp"))
 		object_property_set_bool(cpuobj, "vfp", false, &error_fatal);
+
+	cpu->ctr = pmb887x_board()->cpu == CPU_PMB8876 ? CTR_ICACHE_16K : CTR_ICACHE_8K;
 
 	object_property_set_bool(cpuobj, "realized", false, &error_fatal);
 
@@ -431,15 +425,6 @@ static void pmb887x_class_init(ObjectClass *oc, const void *data) {
 	mc->default_cpu_type = ARM_CPU_TYPE_NAME("arm926");
 	mc->default_ram_size = 16 * 1024 * 1024;
 	mc->tcg_auxiliary_threads = 1;
-#ifdef CONFIG_TCG_WASM64
-	/*
-	 * 4 KB pages: a TB may then run and branch across more of its code
-	 * (the firmware maps only 1 MB sections).  This is the only page-size
-	 * lever that runs before machine_memory_init() commits the size; see
-	 * arm_cpu_realizefn.
-	 */
-	mc->minimum_page_bits = 12;
-#endif
 	object_class_property_add_link(oc, "gsm-network", TYPE_GSM_NETWORK, offsetof(pmb887x_machine_t, gsm_network),
 		object_property_allow_set_link, OBJ_PROP_LINK_STRONG);
 	object_class_property_add_bool(oc, "quirks", pmb887x_get_quirks, pmb887x_set_quirks);

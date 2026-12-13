@@ -1,13 +1,20 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * Define target-specific memory model: wasm64 backend.
+ * Define target-specific memory model
+ *
+ * Based on tci/tcg-target-mo.h
+ *
+ * Copyright (c) 2009, 2011 Stefan Weil
  */
 
 #ifndef TCG_TARGET_MO_H
 #define TCG_TARGET_MO_H
 
-/* The host promises no ordering: TCG emits the barriers the guest needs,
- * and tcg_out_mb honours them with atomic.fence. */
+/*
+ * We could notice __x86_64__ or __s390x__ and reduce the barriers depending
+ * on the host.  But if you want performance, you use the normal backend.
+ * We prefer consistency across hosts on this.
+ */
 #define TCG_TARGET_DEFAULT_MO  0
 
 #endif

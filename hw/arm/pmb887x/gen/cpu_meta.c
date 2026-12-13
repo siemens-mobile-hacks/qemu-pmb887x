@@ -6484,8 +6484,10 @@ static const DebugRegField usb_ep_config_fields[] = {
 	{"ISO",		USB_EP_CONFIG_ISO,		USB_EP_CONFIG_ISO_SHIFT,		NULL,	0},
 	{"CONTROL",	USB_EP_CONFIG_CONTROL,	USB_EP_CONFIG_CONTROL_SHIFT,	NULL,	0},
 	{"IN",		USB_EP_CONFIG_IN,		USB_EP_CONFIG_IN_SHIFT,			NULL,	0},
+	{"TOGGLE",	USB_EP_CONFIG_TOGGLE,	USB_EP_CONFIG_TOGGLE_SHIFT,		NULL,	0},
 	{"NAK",		USB_EP_CONFIG_NAK,		USB_EP_CONFIG_NAK_SHIFT,		NULL,	0},
 	{"STALL",	USB_EP_CONFIG_STALL,	USB_EP_CONFIG_STALL_SHIFT,		NULL,	0},
+	{"SETUP",	USB_EP_CONFIG_SETUP,	USB_EP_CONFIG_SETUP_SHIFT,		NULL,	0},
 };
 
 static const DebugRegField usb_ep_max_packet_high_fields[] = {
@@ -6497,8 +6499,11 @@ static const DebugRegField usb_ep_max_packet_low_fields[] = {
 };
 
 static const DebugRegField usb_global_int_status_fields[] = {
+	{"SOF",				USB_GLOBAL_INT_STATUS_SOF,				USB_GLOBAL_INT_STATUS_SOF_SHIFT,			NULL,	0},
 	{"EP0_OUT",			USB_GLOBAL_INT_STATUS_EP0_OUT,			USB_GLOBAL_INT_STATUS_EP0_OUT_SHIFT,		NULL,	0},
 	{"EP0_IN",			USB_GLOBAL_INT_STATUS_EP0_IN,			USB_GLOBAL_INT_STATUS_EP0_IN_SHIFT,			NULL,	0},
+	{"DMA0",			USB_GLOBAL_INT_STATUS_DMA0,				USB_GLOBAL_INT_STATUS_DMA0_SHIFT,			NULL,	0},
+	{"DMA1",			USB_GLOBAL_INT_STATUS_DMA1,				USB_GLOBAL_INT_STATUS_DMA1_SHIFT,			NULL,	0},
 	{"EVENT",			USB_GLOBAL_INT_STATUS_EVENT,			USB_GLOBAL_INT_STATUS_EVENT_SHIFT,			NULL,	0},
 	{"EP_READY_LOW",	USB_GLOBAL_INT_STATUS_EP_READY_LOW,		USB_GLOBAL_INT_STATUS_EP_READY_LOW_SHIFT,	NULL,	0},
 	{"EP_READY_HIGH",	USB_GLOBAL_INT_STATUS_EP_READY_HIGH,	USB_GLOBAL_INT_STATUS_EP_READY_HIGH_SHIFT,	NULL,	0},
@@ -6628,8 +6633,36 @@ static const DebugRegField usb_ep_fifo_size_fields[] = {
 	{"SIZE",	USB_EP_FIFO_SIZE_SIZE,	USB_EP_FIFO_SIZE_SIZE_SHIFT,	NULL,	0},
 };
 
+static const DebugRegValue usb_usb_dma_threshold_in_values[] = {
+	{"DISABLED",	USB_DMA_THRESHOLD_IN_DISABLED},
+	{"BYTES_1",		USB_DMA_THRESHOLD_IN_BYTES_1},
+	{"BYTES_2",		USB_DMA_THRESHOLD_IN_BYTES_2},
+	{"BYTES_4",		USB_DMA_THRESHOLD_IN_BYTES_4},
+	{"BYTES_8",		USB_DMA_THRESHOLD_IN_BYTES_8},
+	{"BYTES_16",	USB_DMA_THRESHOLD_IN_BYTES_16},
+	{"BYTES_32",	USB_DMA_THRESHOLD_IN_BYTES_32},
+	{"BYTES_64",	USB_DMA_THRESHOLD_IN_BYTES_64},
+};
+
+static const DebugRegValue usb_usb_dma_threshold_out_values[] = {
+	{"DISABLED",	USB_DMA_THRESHOLD_OUT_DISABLED},
+	{"BYTES_1",		USB_DMA_THRESHOLD_OUT_BYTES_1},
+	{"BYTES_2",		USB_DMA_THRESHOLD_OUT_BYTES_2},
+	{"BYTES_4",		USB_DMA_THRESHOLD_OUT_BYTES_4},
+	{"BYTES_8",		USB_DMA_THRESHOLD_OUT_BYTES_8},
+	{"BYTES_16",	USB_DMA_THRESHOLD_OUT_BYTES_16},
+	{"BYTES_32",	USB_DMA_THRESHOLD_OUT_BYTES_32},
+	{"BYTES_64",	USB_DMA_THRESHOLD_OUT_BYTES_64},
+};
+
+static const DebugRegField usb_dma_threshold_fields[] = {
+	{"IN",	USB_DMA_THRESHOLD_IN,	USB_DMA_THRESHOLD_IN_SHIFT,		usb_usb_dma_threshold_in_values,	ARRAY_SIZE(usb_usb_dma_threshold_in_values)},
+	{"OUT",	USB_DMA_THRESHOLD_OUT,	USB_DMA_THRESHOLD_OUT_SHIFT,	usb_usb_dma_threshold_out_values,	ARRAY_SIZE(usb_usb_dma_threshold_out_values)},
+};
+
 static const DebugRegField usb_frame_number_fields[] = {
-	{"VALUE",	USB_FRAME_NUMBER_VALUE,	USB_FRAME_NUMBER_VALUE_SHIFT,	NULL,	0},
+	{"LOW_BITS",	USB_FRAME_NUMBER_LOW_BITS,	USB_FRAME_NUMBER_LOW_BITS_SHIFT,	NULL,	0},
+	{"HIGH_BITS",	USB_FRAME_NUMBER_HIGH_BITS,	USB_FRAME_NUMBER_HIGH_BITS_SHIFT,	NULL,	0},
 };
 
 static const DebugRegField usb_global_event_int_status_fields[] = {
@@ -6638,6 +6671,8 @@ static const DebugRegField usb_global_event_int_status_fields[] = {
 };
 
 static const DebugRegField usb_dma_ep_ready_int_status_fields[] = {
+	{"DMA0",			USB_DMA_EP_READY_INT_STATUS_DMA0,			USB_DMA_EP_READY_INT_STATUS_DMA0_SHIFT,			NULL,	0},
+	{"DMA1",			USB_DMA_EP_READY_INT_STATUS_DMA1,			USB_DMA_EP_READY_INT_STATUS_DMA1_SHIFT,			NULL,	0},
 	{"EP_READY_LOW",	USB_DMA_EP_READY_INT_STATUS_EP_READY_LOW,	USB_DMA_EP_READY_INT_STATUS_EP_READY_LOW_SHIFT,	NULL,	0},
 };
 
@@ -6821,6 +6856,8 @@ static const DebugReg usb_regs[] = {
 	{"EP_FIFO_SIZE8",					USB_EP_FIFO_SIZE8,						usb_ep_fifo_size_fields,					ARRAY_SIZE(usb_ep_fifo_size_fields)},
 	{"EP_FIFO_SIZE9",					USB_EP_FIFO_SIZE9,						usb_ep_fifo_size_fields,					ARRAY_SIZE(usb_ep_fifo_size_fields)},
 	{"EP_FIFO_SIZE10",					USB_EP_FIFO_SIZE10,						usb_ep_fifo_size_fields,					ARRAY_SIZE(usb_ep_fifo_size_fields)},
+	{"DMA_THRESHOLD0",					USB_DMA_THRESHOLD0,						usb_dma_threshold_fields,					ARRAY_SIZE(usb_dma_threshold_fields)},
+	{"DMA_THRESHOLD1",					USB_DMA_THRESHOLD1,						usb_dma_threshold_fields,					ARRAY_SIZE(usb_dma_threshold_fields)},
 	{"FRAME_NUMBER",					USB_FRAME_NUMBER,						usb_frame_number_fields,					ARRAY_SIZE(usb_frame_number_fields)},
 	{"GLOBAL_EVENT_INT_STATUS",			USB_GLOBAL_EVENT_INT_STATUS,			usb_global_event_int_status_fields,			ARRAY_SIZE(usb_global_event_int_status_fields)},
 	{"DMA_EP_READY_INT_STATUS",			USB_DMA_EP_READY_INT_STATUS,			usb_dma_ep_ready_int_status_fields,			ARRAY_SIZE(usb_dma_ep_ready_int_status_fields)},

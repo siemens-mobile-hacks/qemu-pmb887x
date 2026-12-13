@@ -79,9 +79,7 @@ uint64_t wasm_fb_updates(void)
 }
 
 /* Guest instructions executed, counted by the wasm64 TB prologue. */
-#ifndef wasm_guest_insns
 uint64_t wasm_guest_insns;
-#endif
 
 /*
  * Guest instructions executed so far.  This is read from the JS main

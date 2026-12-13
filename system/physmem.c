@@ -34,7 +34,6 @@
 
 #include "exec/cputlb.h"
 #include "exec/page-protection.h"
-#include "exec/tb-flush.h"
 #include "exec/target_page.h"
 #include "exec/translation-block.h"
 #include "hw/core/qdev.h"
@@ -161,8 +160,6 @@ static void io_mem_init(void);
 static void memory_map_init(void);
 static void tcg_log_global_after_sync(MemoryListener *listener);
 static void tcg_commit(MemoryListener *listener);
-static void tcg_region_changed(MemoryListener *listener,
-                               MemoryRegionSection *section);
 static bool ram_is_cpr_compatible(RAMBlock *rb);
 
 /**
@@ -175,23 +172,6 @@ typedef struct CPUAddressSpace {
     CPUState *cpu;
     AddressSpace *as;
     MemoryListener tcg_as_listener;
-    /*
-     * Physical ranges changed by the topology commit(s) since the last
-     * executed TLB flush, accumulated by the tcg listener's
-     * region_add/region_del callbacks so tcg_commit can flush only the
-     * affected entries instead of the whole TLB (see tlb_flush_phys_ranges).
-     * pend_all collapses to "flush everything" (range overflow, or a
-     * FlatView variant was recycled and entries may point into it).
-     */
-    hwaddr pend_lo[32];
-    hwaddr pend_hi[32];
-    unsigned pend_n;
-    bool pend_all;
-    /* the last commit changed real topology (not just romd mode):
-     * the jump cache must be cleared too - it is virtual-pc-indexed
-     * and tlb_flush_phys_ranges never touches it, so a remap could
-     * otherwise execute a TB translated from the old mapping */
-    bool jmp_flush;
 } CPUAddressSpace;
 
 struct DirtyBitmapSnapshot {
@@ -800,8 +780,6 @@ void cpu_address_space_init(CPUState *cpu, int asidx,
     newas->as = as;
     if (tcg_enabled()) {
         newas->tcg_as_listener.log_global_after_sync = tcg_log_global_after_sync;
-        newas->tcg_as_listener.region_add = tcg_region_changed;
-        newas->tcg_as_listener.region_del = tcg_region_changed;
         newas->tcg_as_listener.commit = tcg_commit;
         newas->tcg_as_listener.name = "tcg";
         memory_listener_register(&newas->tcg_as_listener, as);
@@ -894,8 +872,101 @@ void tlb_reset_dirty_range_all(ram_addr_t start, ram_addr_t length)
     assert(block == qemu_get_ram_block(end - 1));
     start1 = (uintptr_t)ramblock_ptr(block, start - block->offset);
     CPU_FOREACH(cpu) {
-        tlb_reset_dirty(cpu, start, start1, end - start);
+        tlb_reset_dirty(cpu, start1, end - start);
     }
+}
+
+static QLIST_HEAD(, PhysMemWriteGuard) write_guards =
+    QLIST_HEAD_INITIALIZER(write_guards);
+static bool is_write_guard_firing;
+
+bool physical_memory_guard_writes(PhysMemWriteGuard *guard, AddressSpace *as,
+                                  hwaddr addr, hwaddr length,
+                                  void (*fn)(void *opaque), void *opaque)
+{
+    hwaddr mapped_length = length;
+    hwaddr offset;
+    MemoryRegion *mr;
+
+    physical_memory_unguard_writes(guard);
+    if (!qemu_virtual_timers_on_vcpu) {
+        return false;
+    }
+    if (is_write_guard_firing) {
+        return false;
+    }
+    if (!length) {
+        return false;
+    }
+
+    RCU_READ_LOCK_GUARD();
+    mr = address_space_translate(as, addr, &offset, &mapped_length, true,
+                                 MEMTXATTRS_UNSPECIFIED);
+    if (mapped_length < length) {
+        return false;
+    }
+    if (!memory_access_is_direct(mr, true, MEMTXATTRS_UNSPECIFIED)) {
+        return false;
+    }
+    if (mr->ram_block->flags & RAM_RESIZEABLE) {
+        return false;
+    }
+
+    guard->start = memory_region_get_ram_addr(mr) + offset;
+    guard->length = length;
+    guard->fn = fn;
+    guard->opaque = opaque;
+    QLIST_INSERT_HEAD(&write_guards, guard, next);
+    physical_memory_test_and_clear_dirty(guard->start, length,
+                                         DIRTY_MEMORY_GUARD, NULL);
+    return true;
+}
+
+void physical_memory_unguard_writes(PhysMemWriteGuard *guard)
+{
+    if (guard->length) {
+        QLIST_REMOVE(guard, next);
+        guard->length = 0;
+    }
+}
+
+bool physical_memory_handle_write_guards(ram_addr_t addr, ram_addr_t length)
+{
+    ram_addr_t page_start = addr & TARGET_PAGE_MASK;
+    ram_addr_t page_end = TARGET_PAGE_ALIGN(addr + length);
+    PhysMemWriteGuard *guard;
+    bool is_fired;
+
+    if (QLIST_EMPTY(&write_guards)) {
+        return false;
+    }
+
+    BQL_LOCK_GUARD();
+    /* A callback may change the list, so every hit scans it again */
+    do {
+        is_fired = false;
+        QLIST_FOREACH(guard, &write_guards, next) {
+            if (addr < guard->start + guard->length &&
+                addr + length > guard->start) {
+                bool was_firing = is_write_guard_firing;
+
+                physical_memory_unguard_writes(guard);
+                is_write_guard_firing = true;
+                guard->fn(guard->opaque);
+                is_write_guard_firing = was_firing;
+                is_fired = true;
+                break;
+            }
+        }
+    } while (is_fired);
+
+    QLIST_FOREACH(guard, &write_guards, next) {
+        if (page_start < guard->start + guard->length &&
+            page_end > guard->start) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void physical_memory_dirty_bits_cleared(ram_addr_t start, ram_addr_t length)
@@ -955,7 +1026,8 @@ bool physical_memory_is_clean(ram_addr_t addr)
     bool code = physical_memory_get_dirty_flag(addr, DIRTY_MEMORY_CODE);
     bool migration =
         physical_memory_get_dirty_flag(addr, DIRTY_MEMORY_MIGRATION);
-    return !(vga && code && migration);
+    return !(vga && code && migration &&
+             physical_memory_get_dirty_flag(addr, DIRTY_MEMORY_GUARD));
 }
 
 static bool physical_memory_all_dirty(ram_addr_t start, ram_addr_t length,
@@ -1066,6 +1138,10 @@ void physical_memory_set_dirty_range(ram_addr_t start, ram_addr_t length,
             }
             if (unlikely(mask & (1 << DIRTY_MEMORY_CODE))) {
                 bitmap_set_atomic(blocks[DIRTY_MEMORY_CODE]->blocks[idx],
+                                  offset, next - page);
+            }
+            if (unlikely(mask & (1 << DIRTY_MEMORY_GUARD))) {
+                bitmap_set_atomic(blocks[DIRTY_MEMORY_GUARD]->blocks[idx],
                                   offset, next - page);
             }
 
@@ -2963,34 +3039,6 @@ static bool subpage_accepts(void *opaque, hwaddr addr,
                                  len, is_write, attrs);
 }
 
-MemoryRegionSection *memory_region_subpage_leaf(MemoryRegion *mr, hwaddr offset,
-                                                unsigned *lo, unsigned *len)
-{
-    AddressSpaceDispatch *d;
-    subpage_t *subpage;
-    unsigned idx, a, b;
-    uint16_t sec;
-
-    if (!mr->subpage || offset >= TARGET_PAGE_SIZE) {
-        return NULL;
-    }
-    subpage = container_of(mr, subpage_t, iomem);
-    d = flatview_to_dispatch(subpage->fv);
-    idx = SUBPAGE_IDX(offset);
-    sec = subpage->sub_section[idx];
-
-    for (a = idx; a > 0 && subpage->sub_section[a - 1] == sec; a--) {
-        continue;
-    }
-    for (b = idx; b + 1 < TARGET_PAGE_SIZE && subpage->sub_section[b + 1] == sec;
-         b++) {
-        continue;
-    }
-    *lo = a;
-    *len = b - a + 1;
-    return &d->map.sections[sec];
-}
-
 static const MemoryRegionOps subpage_ops = {
     .read_with_attrs = subpage_read,
     .write_with_attrs = subpage_write,
@@ -3128,53 +3176,9 @@ static void tcg_log_global_after_sync(MemoryListener *listener)
     }
 }
 
-/*
- * Record a physical range whose mapping changed, for the selective
- * flush at commit (both region_add and region_del count: an entry for
- * either the old or the new mapping must go).
- */
-static void tcg_region_changed(MemoryListener *listener,
-                                MemoryRegionSection *section)
-{
-    CPUAddressSpace *cpuas =
-        container_of(listener, CPUAddressSpace, tcg_as_listener);
-    Int128 sz = section->size;
-    hwaddr lo = section->offset_within_address_space;
-
-    if (cpuas->pend_all || int128_gethi(sz) || cpuas->pend_n == 32) {
-        cpuas->pend_all = true;
-        return;
-    }
-    cpuas->pend_lo[cpuas->pend_n] = lo;
-    cpuas->pend_hi[cpuas->pend_n] = lo + int128_getlo(sz);
-    cpuas->pend_n++;
-}
-
 static void tcg_commit_cpu(CPUState *cpu, run_on_cpu_data data)
 {
-    CPUAddressSpace *cpuas = data.host_ptr;
-
-    /*
-     * The topology of this AS changed.  Drop only the entries that
-     * translate into one of the changed ranges - a full tlb_flush()
-     * per commit would also discard every unrelated code/data
-     * translation and pay a page-table walk per page to get it back
-     * (ROM devices flip romd per flash command: tens of thousands of
-     * full TLB flushes per boot, each with a refill storm for the
-     * running code).
-     */
-    if (cpuas->pend_all) {
-        tlb_flush(cpu);
-    } else if (cpuas->pend_n) {
-        tlb_flush_phys_ranges(cpu, cpuas->pend_lo, cpuas->pend_hi,
-                              cpuas->pend_n);
-    }
-    if (cpuas->jmp_flush) {
-        tcg_flush_jmp_cache(cpu);
-        cpuas->jmp_flush = false;
-    }
-    cpuas->pend_n = 0;
-    cpuas->pend_all = false;
+    tlb_flush(cpu);
 }
 
 static void tcg_commit(MemoryListener *listener)
@@ -3187,21 +3191,6 @@ static void tcg_commit(MemoryListener *listener)
        reset the modified entries */
     cpuas = container_of(listener, CPUAddressSpace, tcg_as_listener);
     cpu = cpuas->cpu;
-
-    /*
-     * If a FlatView variant was recycled since the last flush, entries
-     * may point into its dispatch: those we cannot identify by range,
-     * so fall back to the full flush.  (Steady-state romd ping-pong
-     * never evicts from the variant stash - this triggers during the
-     * render-heavy boot phases only, where a full flush is what stock
-     * does anyway.)
-     */
-    if (memory_topology_views_recycled()) {
-        cpuas->pend_all = true;
-    }
-    if (memory_topology_commit_full()) {
-        cpuas->jmp_flush = true;
-    }
 
     /*
      * Queueing the work function will kick the cpu back to
@@ -3392,6 +3381,8 @@ static MemTxResult flatview_write_continue_step(MemTxAttrs attrs,
         uint8_t *ram_ptr = qemu_ram_ptr_length(mr->ram_block, mr_addr, l,
                                                false, true);
 
+        physical_memory_handle_write_guards(
+            memory_region_get_ram_addr(mr) + mr_addr, *l);
         memmove(ram_ptr, buf, *l);
         invalidate_and_set_dirty(mr, mr_addr, *l);
 

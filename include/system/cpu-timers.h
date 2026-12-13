@@ -60,15 +60,13 @@ void cpu_clock_set_owner(uint32_t *cycles, uint32_t *cycle_limit);
 int64_t cpu_clock_owner_position(void);
 void cpu_clock_owner_progress(bool idle);
 void cpu_clock_owner_wake(void);
-int64_t cpu_clock_owner_limit_lag(void);
+int64_t cpu_clock_owner_sync(int64_t *real);
 void cpu_clock_set_bank(int64_t ns);
 bool cpu_clock_banked(void);
 void cpu_clock_set_idle_lead(int64_t ns);
 int64_t cpu_clock_owner_idle(int64_t deadline);
-bool cpu_clock_owner_idle_reaches(int64_t deadline);
-void cpu_clock_owner_idle_advance(int64_t deadline);
 int64_t cpu_get_real_clock(void);
-void cpu_clock_owner_start_budget(int64_t real);
+void cpu_clock_owner_start_budget(int64_t position, int64_t real);
 void cpu_clock_owner_shorten_budget(void);
 
 /*
@@ -90,13 +88,7 @@ int64_t cpus_get_elapsed_ticks(void);
 
 #ifdef __EMSCRIPTEN__
 /* guest instructions run, counted by wasm64's TB prologue (ui/page-wasm.c) */
-#ifdef CONFIG_TCG_WASM64
-/* WASM PORT FAST PATH (removable): where every TB's prologue reaches it for nothing */
-#include "qemu/w64-low.h"
-#define wasm_guest_insns (*(uint64_t *)(uintptr_t)W64_LOW_INSNS)
-#else
 extern uint64_t wasm_guest_insns;
-#endif
 /* times the vCPU went to sleep idle (ui/page-wasm.c) */
 extern uint64_t wasm_vcpu_idle_count;
 #endif

@@ -352,6 +352,7 @@ static void test_modulator(void) {
 	dsp_bus_t *bus = test_bus_create(&host);
 
 	dsp_bus_reset(bus);
+	dsp_bus_set_ms_clock_hz(bus, 104000000);
 	g_assert_cmphex(dsp_bus_read(bus, TEST_MODULATOR_BASE + 6), ==, 0xFF);
 	dsp_bus_write(bus, TEST_MODULATOR_BASE, UINT16_MAX);
 	g_assert_cmphex(dsp_bus_read(bus, TEST_MODULATOR_BASE), ==, 0x071F);

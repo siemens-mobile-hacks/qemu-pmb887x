@@ -160,7 +160,7 @@ void pmb887x_srb_set_irq_router(pmb887x_srb_reg_t *reg, void *opaque, int (*call
 	reg->irq_router_opaque = opaque;
 }
 
-void pmb887x_srb_set_event_handler(pmb887x_srb_reg_t *reg, void *opaque, void (*callback)(void *, int, int)) {
+void pmb887x_srb_set_event_handler(pmb887x_srb_reg_t *reg, void *opaque, void (*callback)(void *, uint32_t, int)) {
 	reg->event_handler = callback;
 	reg->event_handler_opaque = opaque;
 }
@@ -205,31 +205,26 @@ static void pmb887x_srb_set_irq(pmb887x_srb_reg_t *reg, int n, int level) {
 	}
 }
 
-static void pmb887x_srb_set_event(pmb887x_srb_reg_t *reg, int n, int level) {
-	uint32_t mask = 1U << n;
-	bool has_irq = level != 0;
-	bool last_has_irq = (reg->last_state & mask) != 0;
-	
-	if (has_irq != last_has_irq) {
-		if (has_irq) {
-			if ((reg->imsc & mask)) {
-				pmb887x_srb_set_irq(reg, n, level);
-				reg->last_state |= mask;
-			}
-		} else {
-			pmb887x_srb_set_irq(reg, n, level);
-			reg->last_state &= ~mask;
-		}
-	}
-	
-	if (has_irq) {
-		reg->ris |= mask;
+static void pmb887x_srb_set_events(pmb887x_srb_reg_t *reg, uint32_t events, int level) {
+	if (!events)
+		return;
+
+	uint32_t changed_irqs;
+	if (level) {
+		reg->ris |= events;
+		changed_irqs = events & reg->imsc & ~reg->last_state;
+		reg->last_state |= changed_irqs;
 	} else {
-		reg->ris &= ~mask;
+		reg->ris &= ~events;
+		changed_irqs = events & reg->last_state;
+		reg->last_state &= ~changed_irqs;
 	}
 
+	for (uint32_t pending = changed_irqs; pending != 0; pending &= pending - 1)
+		pmb887x_srb_set_irq(reg, ctz32(pending), level);
+
 	if (reg->event_handler)
-		reg->event_handler(reg->event_handler_opaque, n, level);
+		reg->event_handler(reg->event_handler_opaque, events, level);
 }
 
 void pmb887x_srb_set_imsc(pmb887x_srb_reg_t *reg, uint32_t value) {
@@ -237,7 +232,9 @@ void pmb887x_srb_set_imsc(pmb887x_srb_reg_t *reg, uint32_t value) {
 	uint32_t new_enabled = value & ~reg->imsc;
 	reg->imsc = value;
 
-	for (int i = 0; i < 32; i++) {
+	uint32_t changed = (disabled & reg->last_state) | (new_enabled & reg->ris);
+	for (uint32_t pending = changed; pending != 0; pending &= pending - 1) {
+		int i = ctz32(pending);
 		uint32_t mask = 1U << i;
 
 		if ((disabled & mask) && (reg->last_state & mask)) {
@@ -253,19 +250,11 @@ void pmb887x_srb_set_imsc(pmb887x_srb_reg_t *reg, uint32_t value) {
 }
 
 void pmb887x_srb_set_icr(pmb887x_srb_reg_t *reg, uint32_t value) {
-	for (int i = 0; i < 32; i++) {
-		uint32_t mask = 1U << i;
-		if ((value & mask))
-			pmb887x_srb_set_event(reg, i, 0);
-	}
+	pmb887x_srb_set_events(reg, value, 0);
 }
 
 void pmb887x_srb_set_isr(pmb887x_srb_reg_t *reg, uint32_t value) {
-	for (int i = 0; i < 32; i++) {
-		uint32_t mask = 1U << i;
-		if ((value & mask))
-			pmb887x_srb_set_event(reg, i, 1);
-	}
+	pmb887x_srb_set_events(reg, value, 1);
 }
 
 void pmb887x_srb_set_dmae(pmb887x_srb_reg_t *reg, uint32_t value) {

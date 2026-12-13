@@ -8955,6 +8955,69 @@ static void take_aarch32_exception(CPUARMState *env, int new_mode,
     }
 }
 
+/*
+ * Requests a stop of the next TB when an interrupt request is not masked by
+ * PSTATE.I and PSTATE.F, or is of another kind.
+ */
+void arm_request_unmasked_interrupt_exit(CPUARMState *env)
+{
+    CPUState *cs = env_cpu(env);
+    uint32_t masked = 0;
+
+    if (env->daif & PSTATE_I) {
+        masked |= CPU_INTERRUPT_HARD;
+    }
+    if (env->daif & PSTATE_F) {
+        masked |= CPU_INTERRUPT_FIQ;
+    }
+    if (cpu_test_interrupt(cs, ~masked)) {
+        qatomic_set(&cs->neg.icount_decr.u16.high, -1);
+    }
+}
+
+/*
+ * Takes an SVC to AArch32 EL1 from generated code as arm_cpu_do_interrupt()
+ * does, for a CPU without EL2 and EL3.  An interrupt that is pending once
+ * the exception is taken stops the next TB, as a new entry would.
+ */
+void arm_take_svc_aarch32(CPUARMState *env, uint32_t syndrome)
+{
+    CPUState *cs = env_cpu(env);
+    ARMCPU *cpu = env_archcpu(env);
+    uint64_t last_pc = env->regs[15];
+    bool has_hooks = !QLIST_EMPTY(&cpu->pre_el_change_hooks) ||
+                     !QLIST_EMPTY(&cpu->el_change_hooks);
+    uint32_t addr = 0x08;
+
+    cs->exception_index = EXCP_SWI;
+    env->exception.syndrome = syndrome;
+    env->exception.target_el = 1;
+    arm_log_exception(cs);
+    qemu_log_mask(CPU_LOG_INT, "...from EL%d to EL1\n", arm_current_el(env));
+    qemu_log_mask(CPU_LOG_INT, "...with ESR 0x%x/0x%" PRIx64 "\n",
+                  syn_get_ec(env->exception.syndrome),
+                  env->exception.syndrome);
+    if (has_hooks) {
+        bql_lock();
+        arm_call_pre_el_change_hook(cpu);
+    }
+
+    if (A32_BANKED_CURRENT_REG_GET(env, sctlr) & SCTLR_V) {
+        addr += 0xffff0000;
+    } else {
+        addr += A32_BANKED_CURRENT_REG_GET(env, vbar);
+    }
+    take_aarch32_exception(env, ARM_CPU_MODE_SVC, CPSR_I, 0, addr);
+
+    if (has_hooks) {
+        arm_call_el_change_hook(cpu);
+        bql_unlock();
+    }
+    arm_do_plugin_vcpu_discon_cb(cs, last_pc);
+    cs->exception_index = -1;
+    arm_request_unmasked_interrupt_exit(env);
+}
+
 void arm_do_plugin_vcpu_discon_cb(CPUState *cs, uint64_t from)
 {
     switch (cs->exception_index) {
@@ -9721,70 +9784,6 @@ void arm_cpu_do_interrupt(CPUState *cs)
 
     arm_do_plugin_vcpu_discon_cb(cs, last_pc);
 }
-
-#ifdef CONFIG_TCG_WASM64
-/*
- * The EXCP_SWI case of the function above, for the TB that executed the
- * svc (translate.c DISAS_SWI) on a core without EL2/EL3: the target is
- * always EL1, so none of the PSCI, semihosting, hypervisor or monitor
- * paths can apply and the vector is the plain SVC slot.  The TB continues
- * into that vector through goto_ptr, which is why nothing here raises
- * CPU_INTERRUPT_EXITTB - that bit only stops cpu_exec_loop() patching a
- * jump into the handler, and there is no dispatcher iteration to patch
- * one.  What that iteration did check before the handler's first insn -
- * an interrupt left pending, which the entry may have unmasked (FIQ is
- * not masked by an SVC) - is kept by ending the next TB at its start
- * whenever anything is pending, exactly the kick cpu_interrupt() gives.
- *
- * The change hooks exist only on cores with a PMU or GICv3 cpuif; when a
- * qualifying core has them they run under bql_lock_mmio().
- */
-void arm_take_svc_aarch32(CPUARMState *env, uint32_t syndrome)
-{
-    CPUState *cs = env_cpu(env);
-    ARMCPU *cpu = env_archcpu(env);
-    uint64_t last_pc = env->regs[15];
-    uint32_t addr = 0x08;
-    bool hooks = !QLIST_EMPTY(&cpu->pre_el_change_hooks) ||
-                 !QLIST_EMPTY(&cpu->el_change_hooks);
-    bool took_bql = false;
-
-    cs->exception_index = EXCP_SWI;
-    env->exception.syndrome = syndrome;
-    env->exception.target_el = 1;
-
-    if (unlikely(qemu_loglevel_mask(CPU_LOG_INT))) {
-        arm_log_exception(cs);
-        qemu_log_mask(CPU_LOG_INT, "...from EL%d to EL1\n",
-                      arm_current_el(env));
-    }
-
-    if (unlikely(hooks)) {
-        took_bql = bql_lock_mmio();
-        arm_call_pre_el_change_hook(cpu);
-    }
-
-    if (A32_BANKED_CURRENT_REG_GET(env, sctlr) & SCTLR_V) {
-        addr += 0xffff0000;
-    } else {
-        addr += A32_BANKED_CURRENT_REG_GET(env, vbar);
-    }
-    take_aarch32_exception(env, ARM_CPU_MODE_SVC, CPSR_I, 0, addr);
-
-    if (unlikely(hooks)) {
-        arm_call_el_change_hook(cpu);
-        if (took_bql) {
-            bql_unlock_mmio();
-        }
-    }
-    cs->exception_index = -1;
-    arm_do_plugin_vcpu_discon_cb(cs, last_pc);
-
-    if (unlikely(qatomic_read(&cs->interrupt_request))) {
-        qatomic_set(&cs->neg.icount_decr.u16.high, -1);
-    }
-}
-#endif /* CONFIG_TCG_WASM64 */
 #endif /* !CONFIG_USER_ONLY */
 
 uint64_t arm_sctlr(CPUARMState *env, int el)
