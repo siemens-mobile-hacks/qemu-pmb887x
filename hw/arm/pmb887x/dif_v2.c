@@ -117,6 +117,11 @@ struct pmb887x_dif_t {
 	uint32_t mux_select_mask;
 	uint32_t mux_constant_bits;
 	uint32_t mux_byte_bits[4][256];
+	/* the selected bits as (value & mask0) | (value << lshift & lmask) | (value >> rshift & rmask) */
+	bool is_mux_shifts;
+	uint32_t mux_mask0;
+	uint8_t mux_lshift[2], mux_rshift[2];
+	uint32_t mux_lmask[2], mux_rmask[2];
 	bool is_mux_identity;
 	bool is_mux_stale;
 
@@ -193,7 +198,7 @@ struct dif_tx_pass_t {
 	uint32_t bsconf_word_count;
 	bool is_color_converted;
 	uint32_t parallel_word_count;
-	uint32_t parallel_words[DIF_TX_PASS_MAX_BUS_WORDS];
+	uint8_t parallel_words[DIF_TX_PASS_MAX_BUS_WORDS];
 };
 
 static inline uint32_t dif_get_transfer_csreg(pmb887x_dif_t *p) {
@@ -860,10 +865,10 @@ static bool dif_send_word(pmb887x_dif_t *p, uint16_t value) {
 	return true;
 }
 
-static void dif_send_parallel_words(pmb887x_dif_t *p, const uint32_t *words, uint32_t count) {
+static void dif_send_parallel_words(pmb887x_dif_t *p, const uint8_t *words, uint32_t count) {
 	DEBUG_LOG(&p->dbg, "BUS %u words cd=%d\n", count, (dif_get_transfer_csreg(p) & DIFv2_CSREG_CD) != 0);
 
-	ssi_transfer_block(p->bus, words, NULL, count);
+	ssi_transfer_bytes(p->bus, words, count);
 }
 
 static bool dif_convert_word(pmb887x_dif_t *p, uint16_t value, uint32_t *output) {
@@ -886,6 +891,39 @@ static bool dif_convert_word(pmb887x_dif_t *p, uint16_t value, uint32_t *output)
 	p->is_pbc_word_valid = false;
 	p->is_pbc_pair_completed = true;
 	return true;
+}
+
+static void dif_mux_entries(pmb887x_dif_t *p, uint8_t *data, uint32_t count) {
+	if (p->is_mux_stale)
+		dif_update_mux(p);
+	uint32_t select = p->mux_select_mask;
+	uint32_t constant = p->mux_constant_bits;
+	uint32_t invert = p->invert_bit;
+
+	if (p->is_mux_identity || (dif_get_transfer_csreg(p) & DIFv2_CSREG_CD) != 0) {
+		if (select == UINT32_MAX && constant == 0 && invert == 0)
+			return;
+		for (uint32_t n = 0; n < count; n++)
+			stl_le_p(data + n * sizeof(uint32_t), ((ldl_le_p(data + n * sizeof(uint32_t)) & select) | constant) ^ invert);
+		return;
+	}
+	if (p->is_mux_shifts) {
+		uint32_t mask0 = p->mux_mask0;
+		uint32_t lshift0 = p->mux_lshift[0], lshift1 = p->mux_lshift[1];
+		uint32_t rshift0 = p->mux_rshift[0], rshift1 = p->mux_rshift[1];
+		uint32_t lmask0 = p->mux_lmask[0], lmask1 = p->mux_lmask[1];
+		uint32_t rmask0 = p->mux_rmask[0], rmask1 = p->mux_rmask[1];
+		for (uint32_t n = 0; n < count; n++) {
+			uint32_t value = ldl_le_p(data + n * sizeof(uint32_t));
+			uint32_t selected = (value & mask0) |
+				((value << lshift0) & lmask0) | ((value << lshift1) & lmask1) |
+				((value >> rshift0) & rmask0) | ((value >> rshift1) & rmask1);
+			stl_le_p(data + n * sizeof(uint32_t), (selected | constant) ^ invert);
+		}
+		return;
+	}
+	for (uint32_t n = 0; n < count; n++)
+		stl_le_p(data + n * sizeof(uint32_t), dif_mux(p, ldl_le_p(data + n * sizeof(uint32_t))));
 }
 
 static bool dif_is_pbc_selection_valid(pmb887x_dif_t *p) {
@@ -1118,6 +1156,24 @@ static bool dif_tx_send_block(pmb887x_dif_t *p, dif_tx_pass_t *pass, const uint8
 			return false;
 		}
 	}
+	/* Each plain 32-bit entry emits four bytes in little-endian order.
+	 * Keep the per-entry bus deadlines while applying the mux in bulk. */
+	if (sent < count && pass->lanes_per_entry == 1 && pass->bsconf_word_count == 4 &&
+		!pass->is_color_converted) {
+		uint32_t entries = count - sent;
+		uint8_t *out = pass->parallel_words + pass->parallel_word_count;
+
+		memcpy(out, data + sent * sizeof(uint32_t), entries * sizeof(uint32_t));
+		dif_mux_entries(p, out, entries);
+		pass->parallel_word_count += entries * sizeof(uint32_t);
+		for (; sent < count; sent++) {
+			if (p->tx_words_remaining)
+				p->tx_words_remaining--;
+			p->tx_bus_words += 4;
+			dif_occupy_tx_bus(p, pass->bus_word_ps);
+		}
+		return true;
+	}
 	for (; sent < count; sent++)
 		dif_tx_pass_send_plain_entry(p, pass, ldl_le_p(data + sent * sizeof(uint32_t)));
 	return true;
@@ -1255,6 +1311,51 @@ static bool dif_tx_run_hidden_bursts(pmb887x_dif_t *p) {
 			continue;
 		}
 
+		/*
+		 * The stream reservation protects the source through end_ns.
+		 * For a plain four-byte transfer only the bus deadlines depend
+		 * on individual wakes. Advance them exactly as for single bursts
+		 * and let the stream copy the whole run into the output buffer.
+		 */
+		if (fifo32_is_empty(&p->tx_fifo) && dif_tx_pass_is_plain(p, &pass) &&
+			pass.lanes_per_entry == 1 && pass.bsconf_word_count == 4 &&
+			!pass.is_color_converted && pass.bus_word_ps && !p->tx_bus_words) {
+			uint32_t bytes = burst_stages * sizeof(uint32_t);
+			if (DIF_TX_PASS_MAX_BUS_WORDS - pass.parallel_word_count < bytes)
+				dif_tx_pass_flush(p, &pass);
+			uint32_t room = (DIF_TX_PASS_MAX_BUS_WORDS - pass.parallel_word_count) / bytes;
+			uint32_t limit = MIN(room, dif_tx_count_hidden_bursts(p, burst_stages));
+			uint32_t run = 0;
+			do {
+				for (uint32_t i = 0; i < burst_stages; i++) {
+					p->tx_bus_words = 4;
+					dif_occupy_tx_bus(p, pass.bus_word_ps);
+				}
+				run++;
+				if (run == limit)
+					break;
+				if (!dif_has_tx_fifo_free(p, burst_stages)) {
+					wake_ns = dif_tx_get_burst_wake_ns(p, burst_stages);
+					if (wake_ns < 0 || wake_ns > end_ns)
+						break;
+					p->schedule_time_ps = wake_ns * 1000;
+					if (!dif_has_tx_fifo_free(p, burst_stages))
+						break;
+				}
+			} while (true);
+
+			uint8_t *out = pass.parallel_words + pass.parallel_word_count;
+			stream->read_bursts(stream, out, run);
+			dif_tx_trace_block(p, addr, out, run * burst_stages, state.is_dest_increment);
+			dif_mux_entries(p, out, run * burst_stages);
+			pass.parallel_word_count += run * bytes;
+			p->tx_words_remaining -= run * burst_stages;
+			if (state.is_dest_increment)
+				addr += run * bytes;
+			bursts += run;
+			continue;
+		}
+
 		stream->read_bursts(stream, data, 1);
 		dif_tx_trace_block(p, addr, data, burst_stages, state.is_dest_increment);
 		if (fifo32_is_empty(&p->tx_fifo)) {
@@ -1316,6 +1417,33 @@ static void dif_update_mux(pmb887x_dif_t *p) {
 		} else if (p->bit_bcsel[i] == 1) {
 			p->mux_constant_bits |= (uint32_t) p->bit_bcreg[i] << i;
 		}
+	}
+
+	p->is_mux_shifts = true;
+	p->mux_mask0 = 0;
+	memset(p->mux_lshift, 0, sizeof(p->mux_lshift));
+	memset(p->mux_rshift, 0, sizeof(p->mux_rshift));
+	memset(p->mux_lmask, 0, sizeof(p->mux_lmask));
+	memset(p->mux_rmask, 0, sizeof(p->mux_rmask));
+	for (uint32_t i = 0; i < 32 && p->is_mux_shifts; i++) {
+		if ((p->mux_select_mask & (1U << i)) == 0)
+			continue;
+		int shift = (int) i - p->bit_mux[i];
+		uint8_t *shifts = shift > 0 ? p->mux_lshift : p->mux_rshift;
+		uint32_t *masks = shift > 0 ? p->mux_lmask : p->mux_rmask;
+		if (shift == 0) {
+			p->mux_mask0 |= 1U << i;
+			continue;
+		}
+		uint32_t k = 0;
+		while (k < 2 && masks[k] != 0 && shifts[k] != abs(shift))
+			k++;
+		if (k == 2) {
+			p->is_mux_shifts = false;
+			break;
+		}
+		shifts[k] = abs(shift);
+		masks[k] |= 1U << i;
 	}
 
 	uint32_t input_bit_outputs[32] = { 0 };

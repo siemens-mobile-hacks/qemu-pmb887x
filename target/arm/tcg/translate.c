@@ -31,9 +31,9 @@
 #include "exec/translator.h"
 #include "exec/tlb-flags.h"
 #include "system/memory.h"
-#include "system/cpu-timers.h"
 #include "accel/tcg/probe.h"
 #include "arm9e-cycles.h"
+#include "w64-fill.h"
 #include "helper.h"
 #include "helper-mve.h"
 
@@ -558,55 +558,6 @@ static void gen_sar(TCGv_i32 dest, TCGv_i32 t0, TCGv_i32 t1)
     tcg_gen_sar_i32(dest, t0, tmp1);
 }
 
-/*
- * LSL, LSR and ASR shift a 64-bit value with the carry bit next to the result
- * by an amount capped at 33.
- */
-static void gen_arm_shift_reg_cc(TCGv_i32 var, int shiftop, TCGv_i32 shift)
-{
-    TCGv_i32 amount = tcg_temp_new_i32();
-    TCGv_i32 cf = tcg_temp_new_i32();
-    TCGv_i32 rotation = tcg_temp_new_i32();
-    TCGv_i64 wide = tcg_temp_new_i64();
-    TCGv_i64 wide_amount = tcg_temp_new_i64();
-
-    tcg_gen_andi_i32(amount, shift, 0xff);
-    tcg_gen_extu_i32_i64(wide_amount, amount);
-    tcg_gen_umin_i64(wide_amount, wide_amount, tcg_constant_i64(33));
-    switch (shiftop) {
-    case 0: /* LSL */
-        tcg_gen_extu_i32_i64(wide, var);
-        tcg_gen_shl_i64(wide, wide, wide_amount);
-        tcg_gen_extrl_i64_i32(var, wide);
-        tcg_gen_extrh_i64_i32(cf, wide);
-        tcg_gen_andi_i32(cf, cf, 1);
-        break;
-    case 1: /* LSR */
-    case 2: /* ASR */
-        if (shiftop == 1) {
-            tcg_gen_extu_i32_i64(wide, var);
-            tcg_gen_shli_i64(wide, wide, 1);
-            tcg_gen_shr_i64(wide, wide, wide_amount);
-        } else {
-            tcg_gen_ext_i32_i64(wide, var);
-            tcg_gen_shli_i64(wide, wide, 1);
-            tcg_gen_sar_i64(wide, wide, wide_amount);
-        }
-        tcg_gen_extrl_i64_i32(cf, wide);
-        tcg_gen_andi_i32(cf, cf, 1);
-        tcg_gen_shri_i64(wide, wide, 1);
-        tcg_gen_extrl_i64_i32(var, wide);
-        break;
-    case 3: /* ROR */
-        tcg_gen_andi_i32(rotation, amount, 0x1f);
-        tcg_gen_rotr_i32(var, var, rotation);
-        tcg_gen_shri_i32(cf, var, 31);
-        break;
-    }
-    tcg_gen_movcond_i32(TCG_COND_NE, cpu_CF, amount, tcg_constant_i32(0),
-                        cf, cpu_CF);
-}
-
 static void shifter_out_im(TCGv_i32 var, int shift)
 {
     tcg_gen_extract_i32(cpu_CF, var, shift, 1);
@@ -661,11 +612,25 @@ static inline void gen_arm_shift_im(TCGv_i32 var, int shiftop,
     }
 };
 
+#ifdef CONFIG_TCG_WASM64
+/* translate-w64.c.inc */
+static void gen_shift_cc_w64(TCGv_i32 var, int shiftop, TCGv_i32 shift);
+#endif
+
 static inline void gen_arm_shift_reg(TCGv_i32 var, int shiftop,
                                      TCGv_i32 shift, int flags)
 {
     if (flags) {
-        gen_arm_shift_reg_cc(var, shiftop, shift);
+#ifdef CONFIG_TCG_WASM64
+        gen_shift_cc_w64(var, shiftop, shift);
+#else
+        switch (shiftop) {
+        case 0: gen_helper_shl_cc(var, tcg_env, var, shift); break;
+        case 1: gen_helper_shr_cc(var, tcg_env, var, shift); break;
+        case 2: gen_helper_sar_cc(var, tcg_env, var, shift); break;
+        case 3: gen_helper_ror_cc(var, tcg_env, var, shift); break;
+        }
+#endif
     } else {
         switch (shiftop) {
         case 0:
@@ -803,6 +768,9 @@ static inline void gen_bx(DisasContext *s, TCGv_i32 var)
     tcg_gen_andi_i32(var, var, 1);
     store_cpu_field(var, thumb);
     s->pc_save = -1;
+#ifdef CONFIG_TCG_WASM64
+    s->w64_thumb = -1;
+#endif
 }
 
 /*
@@ -1098,6 +1066,22 @@ static void gen_exception_el_v(int excp, uint32_t syndrome, TCGv_i32 tcg_el)
                                           tcg_constant_i32(syndrome), tcg_el);
 }
 
+#ifdef CONFIG_TCG_WASM64
+/*
+ * An SVC on a core without EL2/EL3 always targets EL1, so its full state
+ * is known at translate time and it can be taken inside the TB (see
+ * DISAS_SWI in arm_tr_tb_stop) rather than through cpu_loop_exit(), which
+ * on emscripten unwinds via a JS exception.
+ */
+static bool arm_excp_exit_ok(DisasContext *s)
+{
+    return !s->aarch64
+        && !arm_dc_feature(s, ARM_FEATURE_EL2)
+        && !arm_dc_feature(s, ARM_FEATURE_EL3)
+        && !arm_dc_feature(s, ARM_FEATURE_M);
+}
+#endif
+
 static void gen_exception_el(int excp, uint32_t syndrome, uint32_t target_el)
 {
     gen_exception_el_v(excp, syndrome, tcg_constant_i32(target_el));
@@ -1107,13 +1091,6 @@ static void gen_exception(int excp, uint32_t syndrome)
 {
     gen_helper_exception_with_syndrome(tcg_env, tcg_constant_i32(excp),
                                        tcg_constant_i32(syndrome));
-}
-
-static void gen_exception_at_tb_end(int excp, uint32_t syndrome)
-{
-    gen_helper_exception_at_tb_end(tcg_env, tcg_constant_i32(excp),
-                                   tcg_constant_i32(syndrome));
-    tcg_gen_exit_tb(NULL, 0);
 }
 
 static void gen_exception_insn_el_v(DisasContext *s, int64_t pc_diff,
@@ -1362,113 +1339,59 @@ void write_neon_element64(TCGv_i64 src, int reg, int ele, MemOp memop)
     }
 }
 
-static void gen_goto_ptr(void)
+#ifdef CONFIG_TCG_WASM64
+/* translate-w64.c.inc */
+static bool w64_goto_ptr(DisasContext *s, uint32_t condexec);
+#endif
+
+static void gen_goto_ptr(DisasContext *s, uint32_t condexec)
 {
+#ifdef CONFIG_TCG_WASM64
+    if (w64_goto_ptr(s, condexec)) {
+        return;
+    }
+#endif
     tcg_gen_lookup_and_goto_ptr();
 }
 
 /*
  * The TB flags are constant within a TB, so an indirect jump that does not
- * change them reaches a TB whose flags2, its cs_base, differ only in the
- * Thumb bit.
+ * change them reaches a TB whose flags differ only in the Thumb bit.
  */
-static uint32_t gen_same_tb_flags(DisasContext *s, TCGv_i64 cs_base)
+static void gen_linked_goto_ptr(DisasContext *s, uint32_t condexec)
 {
-    CPUARMTBFlags arm_flags = {
-        .flags = s->base.tb->flags,
-        .flags2 = s->base.tb->cs_base,
-    };
+    TBLookupLink *link = NULL;
+
+#ifndef CONFIG_TCG_WASM64
+    /* on wasm, the per-TB slot of gen_goto_ptr does the link's job */
+    bool keeps_tb_flags = !s->jump_changes_tb_flags && !s->condexec_mask;
+
+    if (keeps_tb_flags && !arm_dc_feature(s, ARM_FEATURE_M)) {
+        link = translator_lookup_link_new(&s->base);
+    }
+#endif
+    if (link == NULL) {
+        gen_goto_ptr(s, condexec);
+        return;
+    }
+
+    CPUARMTBFlags arm_flags = { .flags = s->base.tb->flags };
     DP_TBFLAG_AM32(arm_flags, CONDEXEC, 0);
     CPUARMTBFlags thumb_flags = arm_flags;
     DP_TBFLAG_AM32(arm_flags, THUMB, 0);
     DP_TBFLAG_AM32(thumb_flags, THUMB, 1);
 
-    TCGv_i64 thumb = tcg_temp_new_i64();
-
-    tcg_gen_ld8u_i64(thumb, tcg_env, offsetof(CPUARMState, thumb));
-    tcg_gen_movcond_i64(TCG_COND_NE, cs_base, thumb, tcg_constant_i64(0),
-                        tcg_constant_i64(thumb_flags.flags2),
-                        tcg_constant_i64(arm_flags.flags2));
-    return arm_flags.flags;
-}
-
-/*
- * After a CPSR write the target flags are those of arm_get_tb_cpu_state():
- * env->hflags, which the write rebuilt, with the uncached A32 fields.  A CPSR
- * write leaves VECLEN and VECSTRIDE as this TB has them.  PSTATE__SS is left
- * out, so an active single step only misses the link.
- */
-static TCGv_i32 gen_env_tb_flags(DisasContext *s, TCGv_i64 cs_base)
-{
-    uint64_t vec_mask = R_TBFLAG_A32_VECLEN_MASK | R_TBFLAG_A32_VECSTRIDE_MASK;
-    TCGv_i32 flags = tcg_temp_new_i32();
-    TCGv_i64 field = tcg_temp_new_i64();
-    TCGv_i32 fpexc = tcg_temp_new_i32();
-
-    tcg_gen_ld_i32(flags, tcg_env, offsetof(CPUARMState, hflags.flags));
-    tcg_gen_ld_i64(cs_base, tcg_env, offsetof(CPUARMState, hflags.flags2));
-    tcg_gen_andi_i64(cs_base, cs_base, ~vec_mask);
-    tcg_gen_ori_i64(cs_base, cs_base, s->base.tb->cs_base & vec_mask);
-
-    tcg_gen_ld_i32(fpexc, tcg_env,
-                   offsetof(CPUARMState, vfp.xregs[ARM_VFP_FPEXC]));
-    tcg_gen_extract_i32(fpexc, fpexc, 30, 1);
-    tcg_gen_extu_i32_i64(field, fpexc);
-    tcg_gen_shli_i64(field, field, R_TBFLAG_A32_VFPEN_SHIFT);
-    tcg_gen_or_i64(cs_base, cs_base, field);
-
-    tcg_gen_ld8u_i64(field, tcg_env, offsetof(CPUARMState, thumb));
-    tcg_gen_deposit_i64(cs_base, cs_base, field, R_TBFLAG_AM32_THUMB_SHIFT,
-                        R_TBFLAG_AM32_THUMB_LENGTH);
-    tcg_gen_ld32u_i64(field, tcg_env, offsetof(CPUARMState, condexec_bits));
-    tcg_gen_deposit_i64(cs_base, cs_base, field, R_TBFLAG_AM32_CONDEXEC_SHIFT,
-                        R_TBFLAG_AM32_CONDEXEC_LENGTH);
-    return flags;
-}
-
-/* Leaves through a lookup link to the TB at the pc already written */
-static void gen_linked_goto(DisasContext *s, bool changes_tb_flags,
-                            bool is_return)
-{
     TCGv_i64 pc = tcg_temp_new_i64();
-    TCGv_i64 cs_base = tcg_temp_new_i64();
-    TCGv_i32 flags;
+    TCGv_i32 thumb = tcg_temp_new_i32();
+    TCGv_i32 flags = tcg_temp_new_i32();
 
     tcg_gen_extu_i32_i64(pc, cpu_R[15]);
-    if (changes_tb_flags) {
-        flags = gen_env_tb_flags(s, cs_base);
-    } else {
-        flags = tcg_constant_i32(gen_same_tb_flags(s, cs_base));
-    }
-
-    if (is_return) {
-        tcg_gen_return_lookup_and_goto_ptr(pc, cs_base, flags);
-    } else {
-        tcg_gen_linked_lookup_and_goto_ptr(translator_lookup_link_new(&s->base),
-                                           pc, cs_base, flags);
-    }
-}
-
-static bool arm_use_lookup_links(DisasContext *s)
-{
-    return !arm_dc_feature(s, ARM_FEATURE_M) &&
-           translator_use_lookup_links(&s->base);
-}
-
-static void gen_linked_goto_ptr(DisasContext *s)
-{
-    if (s->condexec_mask || !arm_use_lookup_links(s)) {
-        gen_goto_ptr();
-        return;
-    }
-    gen_linked_goto(s, s->jump_changes_tb_flags, s->jump_is_return);
-}
-
-static void gen_return_link_push(DisasContext *s)
-{
-    if (!arm_dc_feature(s, ARM_FEATURE_M)) {
-        translator_return_link_push(&s->base);
-    }
+    tcg_gen_ld8u_i32(thumb, tcg_env, offsetof(CPUARMState, thumb));
+    tcg_gen_movcond_i32(TCG_COND_NE, flags, thumb, tcg_constant_i32(0),
+                        tcg_constant_i32(thumb_flags.flags),
+                        tcg_constant_i32(arm_flags.flags));
+    tcg_gen_linked_lookup_and_goto_ptr(link, pc,
+                                       tcg_constant_i64(s->base.tb->cs_base), flags);
 }
 
 /* This will end the TB but doesn't guarantee we'll return to
@@ -1477,6 +1400,9 @@ static void gen_return_link_push(DisasContext *s)
  */
 static void gen_goto_tb(DisasContext *s, unsigned tb_slot_idx, int64_t diff)
 {
+#ifdef CONFIG_TCG_WASM64
+    s->w64_slots |= 1 << tb_slot_idx;
+#endif
     if (translator_use_goto_tb(&s->base, s->pc_curr + diff)) {
         /*
          * For pcrel, the pc must always be up-to-date on entry to
@@ -1486,7 +1412,6 @@ static void gen_goto_tb(DisasContext *s, unsigned tb_slot_idx, int64_t diff)
          * update to pc to the unlinked path.  A long chain of links
          * can thus avoid many updates to the PC.
          */
-        s->tb_slots_used |= 1u << tb_slot_idx;
         if (tb_cflags(s->base.tb) & CF_PCREL) {
             gen_update_pc(s, diff);
             tcg_gen_goto_tb(tb_slot_idx);
@@ -1497,10 +1422,14 @@ static void gen_goto_tb(DisasContext *s, unsigned tb_slot_idx, int64_t diff)
         tcg_gen_exit_tb(s->base.tb, tb_slot_idx);
     } else {
         gen_update_pc(s, diff);
-        gen_goto_ptr();
+        gen_goto_ptr(s, 0);
     }
     s->base.is_jmp = DISAS_NORETURN;
 }
+
+#ifdef CONFIG_TCG_WASM64
+#include "translate-w64.c.inc"
+#endif
 
 /* Jump, specifying which TB number to use if we gen_goto_tb() */
 static void gen_jmp_tb(DisasContext *s, int64_t diff, int tbno)
@@ -1524,6 +1453,14 @@ static void gen_jmp_tb(DisasContext *s, int64_t diff, int tbno)
          *    gen_jmp();
          * on the second call to gen_jmp().
          */
+#ifdef CONFIG_TCG_WASM64
+        /* A counted block must return to the dispatcher at its limit. */
+        if (!(tb_cflags(s->base.tb) & CF_COUNT_MASK) &&
+            (w64_back_edge(s, diff) || w64_absorb(s, diff) ||
+             (tbno == 0 && w64_defer_taken(s, diff)))) {
+            return;
+        }
+#endif
         gen_goto_tb(s, tbno, diff);
         break;
     case DISAS_UPDATE_NOCHAIN:
@@ -1534,7 +1471,7 @@ static void gen_jmp_tb(DisasContext *s, int64_t diff, int tbno)
          * and don't chain to another TB.
          */
         gen_update_pc(s, diff);
-        gen_goto_ptr();
+        gen_goto_ptr(s, 0);
         s->base.is_jmp = DISAS_NORETURN;
         break;
     default:
@@ -1624,67 +1561,14 @@ static void gen_lookup_tb_after_cpsr_write(DisasContext *s)
     s->jump_changes_tb_flags = true;
 }
 
-static bool arm_tb_can_continue(DisasContext *s);
-
-/* Branches to @label when an interrupt request is not masked by I and F */
-static void gen_brcond_interrupt_unmasked(TCGLabel *label)
-{
-    TCGv_i32 request = tcg_temp_new_i32();
-    TCGv_i64 daif = tcg_temp_new_i64();
-    TCGv_i32 pstate = tcg_temp_new_i32();
-    TCGv_i32 masked_irq = tcg_temp_new_i32();
-    TCGv_i32 masked_fiq = tcg_temp_new_i32();
-
-    tcg_gen_ld_i32(request, tcg_env,
-                   offsetof(CPUState, interrupt_request) - sizeof(CPUState));
-    tcg_gen_ld_i64(daif, tcg_env, offsetof(CPUARMState, daif));
-    tcg_gen_extrl_i64_i32(pstate, daif);
-    tcg_gen_extract_i32(masked_irq, pstate, ctz32(PSTATE_I), 1);
-    tcg_gen_neg_i32(masked_irq, masked_irq);
-    tcg_gen_andi_i32(masked_irq, masked_irq, CPU_INTERRUPT_HARD);
-    tcg_gen_extract_i32(masked_fiq, pstate, ctz32(PSTATE_F), 1);
-    tcg_gen_neg_i32(masked_fiq, masked_fiq);
-    tcg_gen_andi_i32(masked_fiq, masked_fiq, CPU_INTERRUPT_FIQ);
-    tcg_gen_andc_i32(request, request, masked_irq);
-    tcg_gen_andc_i32(request, request, masked_fiq);
-    tcg_gen_brcondi_i32(TCG_COND_NE, request, 0, label);
-}
-
-/*
- * A CPSR write that leaves the TB flags alone and unmasks no pending
- * interrupt lets the TB carry on; otherwise it leaves through an exit that
- * arm_gen_deferred_exits() emits at the end of the TB: to the main loop for
- * the interrupt, to the TB for the new flags otherwise.
- */
-static void gen_set_cpsr_in_tb(DisasContext *s, TCGv_i32 val, uint32_t mask)
-{
-    DisasPsrExit *e = &s->psr_exits[s->psr_exit_num++];
-    TCGv_i32 flags = tcg_temp_new_i32();
-    TCGv_i32 new_flags = tcg_temp_new_i32();
-    TCGv_i64 flags2 = tcg_temp_new_i64();
-    TCGv_i64 new_flags2 = tcg_temp_new_i64();
-
-    tcg_gen_ld_i32(flags, tcg_env, offsetof(CPUARMState, hflags.flags));
-    tcg_gen_ld_i64(flags2, tcg_env, offsetof(CPUARMState, hflags.flags2));
-    gen_set_cpsr(val, mask);
-
-    e->label = gen_disas_label(s);
-    e->dest = s->base.pc_next;
-    e->cycles = s->base.num_insns + s->base.num_extra_cycles;
-#ifdef CONFIG_WASM_UI
-    e->insns = s->base.num_insns;
-#endif
-    tcg_gen_ld_i32(new_flags, tcg_env, offsetof(CPUARMState, hflags.flags));
-    tcg_gen_brcond_i32(TCG_COND_NE, new_flags, flags, e->label.label);
-    tcg_gen_ld_i64(new_flags2, tcg_env, offsetof(CPUARMState, hflags.flags2));
-    tcg_gen_brcond_i64(TCG_COND_NE, new_flags2, flags2, e->label.label);
-    gen_brcond_interrupt_unmasked(e->label.label);
-}
-
 /* Returns nonzero if access to the PSR is not permitted. Marks t0 as dead. */
 static int gen_set_psr(DisasContext *s, uint32_t mask, int spsr, TCGv_i32 t0)
 {
     TCGv_i32 tmp;
+
+#ifdef CONFIG_TCG_WASM64
+    return w64_gen_set_psr(s, mask, spsr, t0);
+#endif
     if (spsr) {
         /* ??? This is also undefined in system mode.  */
         if (IS_USER(s))
@@ -1695,12 +1579,7 @@ static int gen_set_psr(DisasContext *s, uint32_t mask, int spsr, TCGv_i32 t0)
         tcg_gen_andi_i32(t0, t0, mask);
         tcg_gen_or_i32(tmp, tmp, t0);
         store_cpu_field(tmp, spsr);
-        /* The SPSR is not an input of the TB flags */
-        if (!arm_tb_can_continue(s)) {
-            gen_lookup_tb(s);
-        }
-    } else if (arm_tb_can_continue(s) && s->psr_exit_num < ARM_MAX_PSR_EXITS) {
-        gen_set_cpsr_in_tb(s, t0, mask);
+        gen_lookup_tb(s);
     } else {
         gen_set_cpsr(t0, mask);
         gen_lookup_tb_after_cpsr_write(s);
@@ -1933,20 +1812,6 @@ static void store_pc_exc_ret(DisasContext *s, TCGv_i32 pc)
     tcg_gen_mov_i32(cpu_R[15], pc);
 }
 
-static void gen_exception_return_end(DisasContext *s)
-{
-    if (s->ss_active || arm_dc_feature(s, ARM_FEATURE_EL2) ||
-        arm_dc_feature(s, ARM_FEATURE_EL3) ||
-        (tb_cflags(s->base.tb) & (CF_COUNT_CYCLES | CF_USE_ICOUNT)) !=
-        CF_COUNT_CYCLES) {
-        s->base.is_jmp = DISAS_EXIT;
-        return;
-    }
-    /* The helper requests an exit while an unmasked interrupt is pending */
-    gen_goto_ptr();
-    s->base.is_jmp = DISAS_NORETURN;
-}
-
 /* Generate a v6 exception return.  Marks both values as dead.  */
 static void gen_rfe(DisasContext *s, TCGv_i32 pc, TCGv_i32 cpsr)
 {
@@ -1957,7 +1822,11 @@ static void gen_rfe(DisasContext *s, TCGv_i32 pc, TCGv_i32 cpsr)
      */
     translator_io_start(&s->base);
     gen_helper_cpsr_write_eret(tcg_env, cpsr);
-    gen_exception_return_end(s);
+    /* Must exit loop to check un-masked IRQs */
+    s->base.is_jmp = DISAS_EXIT;
+#ifdef CONFIG_TCG_WASM64
+    w64_eret_end_tb(s);
+#endif
 }
 
 /* Generate an old-style exception return. Marks pc as dead. */
@@ -2859,13 +2728,31 @@ static bool op_s_rxi_rot(DisasContext *s, arg_s_rri_rot *a,
     static bool trans_##NAME##_rxi(DisasContext *s, arg_s_rri_rot *a)   \
     { StoreRegKind k = (K); return op_s_rxi_rot(s, a, OP, L, k); }
 
+/*
+ * Canonical compare/test encodings have Rd == 0, but classic (pre-V7)
+ * cores only gate the register writeback on the opcode decode: A32
+ * TST/TEQ/CMP/CMN with any Rd 1..14 executes as the flag-only op on
+ * silicon (patched firmwares branch into such literal-pool words).
+ * Keep UNDEF for V7+ (deliberate strictness) and Rd == 15 (SPSR-restore
+ * form).  The trans_CMP/TST functions are shared by the A32/T16/T32
+ * decoders and Thumb delivers live register fields (T16 hi-reg CMP pc,
+ * rN), so only ARM state is tolerant.
+ */
+#define CMP_CHECK_RD(s, a) do {                                         \
+    if (!s->thumb && (a)->rd != 0 &&                                    \
+        ((a)->rd == 15 || arm_dc_feature((s), ARM_FEATURE_V7))) {       \
+        unallocated_encoding(s);                                        \
+        return true;                                                    \
+    }                                                                   \
+} while (0)
+
 #define DO_CMP2(NAME, OP, L)                                            \
     static bool trans_##NAME##_xrri(DisasContext *s, arg_s_rrr_shi *a)  \
-    { return op_s_rrr_shi(s, a, OP, L, STREG_NONE); }                   \
+    { CMP_CHECK_RD(s, a); return op_s_rrr_shi(s, a, OP, L, STREG_NONE); } \
     static bool trans_##NAME##_xrrr(DisasContext *s, arg_s_rrr_shr *a)  \
-    { return op_s_rrr_shr(s, a, OP, L, STREG_NONE); }                   \
+    { CMP_CHECK_RD(s, a); return op_s_rrr_shr(s, a, OP, L, STREG_NONE); } \
     static bool trans_##NAME##_xri(DisasContext *s, arg_s_rri_rot *a)   \
-    { return op_s_rri_rot(s, a, OP, L, STREG_NONE); }
+    { CMP_CHECK_RD(s, a); return op_s_rri_rot(s, a, OP, L, STREG_NONE); }
 
 DO_ANY3(AND, tcg_gen_and_i32, a->s, STREG_NORMAL)
 DO_ANY3(EOR, tcg_gen_xor_i32, a->s, STREG_NORMAL)
@@ -3661,6 +3548,7 @@ static bool trans_MSR_bank(DisasContext *s, arg_MSR_bank *a)
     return true;
 }
 
+
 static bool trans_MRS_reg(DisasContext *s, arg_MRS_reg *a)
 {
     TCGv_i32 tmp;
@@ -3675,8 +3563,12 @@ static bool trans_MRS_reg(DisasContext *s, arg_MRS_reg *a)
         }
         tmp = load_cpu_field(spsr);
     } else {
+#ifdef CONFIG_TCG_WASM64
+        tmp = w64_gen_cpsr_read();
+#else
         tmp = tcg_temp_new_i32();
         gen_helper_cpsr_read(tmp, tcg_env);
+#endif
     }
     store_reg(s, a->rd, tmp);
     return true;
@@ -3726,49 +3618,17 @@ static bool trans_MSR_v7m(DisasContext *s, arg_MSR_v7m *a)
     return true;
 }
 
-/*
- * The bx lr of an inlined call carries on after the call while lr returns
- * there.
- */
-static bool arm_inline_return(DisasContext *s)
-{
-    DisasReturnMiss *miss;
-
-    if (!s->is_in_inline_call || s->condjmp || s->condexec_mask) {
-        return false;
-    }
-
-    miss = &s->return_misses[s->return_miss_num++];
-    miss->label = gen_disas_label(s);
-    miss->cycles = s->base.num_insns + s->base.num_extra_cycles;
-#ifdef CONFIG_WASM_UI
-    miss->insns = s->base.num_insns;
-#endif
-    tcg_gen_brcondi_i32(TCG_COND_NE, cpu_R[14], s->inline_return | s->thumb,
-                        miss->label.label);
-
-    s->is_in_inline_call = false;
-    s->page_start = s->inline_caller_page;
-    s->base.pc_next = s->inline_return;
-    s->arm9e_late = 0;
-    s->base.max_insns = s->inline_max_insns;
-    if (!s->thumb) {
-        int bound = -(s->inline_return | TARGET_PAGE_MASK) / 4;
-        s->base.max_insns = MIN(s->base.max_insns, s->base.num_insns + bound);
-    }
-    return true;
-}
-
 static bool trans_BX(DisasContext *s, arg_BX *a)
 {
     if (!ENABLE_ARCH_4T) {
         return false;
     }
-    if (a->rm == 14 && arm_inline_return(s)) {
+#ifdef CONFIG_TCG_WASM64
+    if (w64_inline_return(s, a->rm)) {
         return true;
     }
+#endif
     gen_bx_excret(s, load_reg(s, a->rm));
-    s->jump_is_return = a->rm == 14;
     return true;
 }
 
@@ -3803,7 +3663,6 @@ static bool trans_BLX_r(DisasContext *s, arg_BLX_r *a)
     }
     tmp = load_reg(s, a->rm);
     gen_pc_plus_diff(s, cpu_R[14], curr_insn_len(s) | s->thumb);
-    gen_return_link_push(s);
     gen_bx(s, tmp);
     return true;
 }
@@ -4251,9 +4110,6 @@ static bool op_load_ri(DisasContext *s, arg_ldst_ri *a,
      */
     op_addr_ri_post(s, a, addr);
     store_reg_from_load(s, a->rt, tmp);
-    if (a->rt == 15) {
-        s->jump_is_return = a->rn == 13;
-    }
     return true;
 }
 
@@ -5412,55 +5268,8 @@ static void op_addr_block_post(DisasContext *s, arg_ldst_block *a,
     }
 }
 
-#ifndef CONFIG_USER_ONLY
-static bool arm_block_is_direct(DisasContext *s)
-{
-    return s->be_data == MO_LE && !s->sctlr_b && !s->base.plugin_enabled;
-}
-
-/*
- * Returns the host address of the @n words at @addr when the inline fast path
- * of qemu_ld/st would take each of them, else branches to @slow.
- */
-static TCGv_ptr gen_block_host_addr(DisasContext *s, TCGv_i32 addr, int n,
-                                    int mem_idx, bool is_store, TCGLabel *slow)
-{
-    int fast_ofs = offsetof(CPUNegativeOffsetState,
-                            tlb.f[mmuidx_to_fast_index(mem_idx)]) -
-                   sizeof(CPUNegativeOffsetState);
-    int cmp_ofs = is_store ? offsetof(CPUTLBEntry, addr_write)
-                           : offsetof(CPUTLBEntry, addr_read);
-    int low_ofs = HOST_BIG_ENDIAN ? sizeof(uintptr_t) - sizeof(uint32_t) : 0;
-    TCGv_i32 tmp = tcg_temp_new_i32();
-    TCGv_i32 cmp = tcg_temp_new_i32();
-    TCGv_i64 wide = tcg_temp_new_i64();
-    TCGv_ptr entry = tcg_temp_new_ptr();
-    TCGv_ptr table = tcg_temp_new_ptr();
-    TCGv_ptr guest_addr = tcg_temp_new_ptr();
-    TCGv_ptr host = tcg_temp_new_ptr();
-
-    tcg_gen_andi_i32(tmp, addr, ~TARGET_PAGE_MASK);
-    tcg_gen_brcondi_i32(TCG_COND_GTU, tmp, TARGET_PAGE_SIZE - 4 * n, slow);
-
-    tcg_gen_shri_i32(tmp, addr, TARGET_PAGE_BITS - CPU_TLB_ENTRY_BITS);
-    tcg_gen_ld_i32(cmp, tcg_env,
-                   fast_ofs + offsetof(CPUTLBDescFast, mask) + low_ofs);
-    tcg_gen_and_i32(tmp, tmp, cmp);
-    tcg_gen_extu_i32_i64(wide, tmp);
-    tcg_gen_trunc_i64_ptr(entry, wide);
-    tcg_gen_ld_ptr(table, tcg_env, fast_ofs + offsetof(CPUTLBDescFast, table));
-    tcg_gen_add_ptr(entry, entry, table);
-
-    tcg_gen_ld_i32(cmp, entry, cmp_ofs + low_ofs);
-    tcg_gen_andi_i32(tmp, addr, TARGET_PAGE_MASK | 3);
-    tcg_gen_brcond_i32(TCG_COND_NE, tmp, cmp, slow);
-
-    tcg_gen_ld_ptr(host, entry, offsetof(CPUTLBEntry, addend));
-    tcg_gen_extu_i32_i64(wide, addr);
-    tcg_gen_trunc_i64_ptr(guest_addr, wide);
-    tcg_gen_add_ptr(host, host, guest_addr);
-    return host;
-}
+#ifdef CONFIG_TCG_WASM64
+#include "translate-w64-block.c.inc"
 #endif
 
 static bool op_stm(DisasContext *s, arg_ldst_block *a)
@@ -5468,7 +5277,9 @@ static bool op_stm(DisasContext *s, arg_ldst_block *a)
     int i, j, n, list, mem_idx;
     bool user = a->u;
     TCGv_i32 addr, tmp;
-    TCGLabel *done = NULL;
+#ifdef CONFIG_TCG_WASM64
+    TCGLabel *w64_done;
+#endif
 
     if (user) {
         /* STM (user) */
@@ -5497,23 +5308,8 @@ static bool op_stm(DisasContext *s, arg_ldst_block *a)
 
     addr = op_addr_block_pre(s, a, n);
     mem_idx = get_mem_index(s);
-
-#ifndef CONFIG_USER_ONLY
-    if (!user && arm_block_is_direct(s)) {
-        TCGLabel *slow = gen_new_label();
-        TCGv_ptr host;
-
-        done = gen_new_label();
-        host = gen_block_host_addr(s, addr, n, mem_idx, true, slow);
-        for (i = j = 0; i < 16; i++) {
-            if (list & (1 << i)) {
-                tcg_gen_st_i32(load_reg(s, i), host, 4 * j++);
-            }
-        }
-        tcg_gen_addi_i32(addr, addr, 4 * (n - 1));
-        tcg_gen_br(done);
-        gen_set_label(slow);
-    }
+#ifdef CONFIG_TCG_WASM64
+    w64_done = w64_stm_fast(s, a, addr, n, mem_idx);
 #endif
 
     for (i = j = 0; i < 16; i++) {
@@ -5534,9 +5330,11 @@ static bool op_stm(DisasContext *s, arg_ldst_block *a)
             tcg_gen_addi_i32(addr, addr, 4);
         }
     }
-    if (done) {
-        gen_set_label(done);
+#ifdef CONFIG_TCG_WASM64
+    if (w64_done) {
+        gen_set_label(w64_done);
     }
+#endif
 
     op_addr_block_post(s, a, addr, n);
     clear_eci_state(s);
@@ -5565,7 +5363,10 @@ static bool do_ldm(DisasContext *s, arg_ldst_block *a)
     bool user = a->u;
     bool exc_return = false;
     TCGv_i32 addr, tmp, loaded_var;
-    TCGLabel *done = NULL;
+#ifdef CONFIG_TCG_WASM64
+    TCGv_i32 w64_base = NULL, w64_pc = NULL;
+    TCGLabel *w64_done;
+#endif
 
     if (user) {
         /* LDM (user), LDM (exception return) */
@@ -5605,34 +5406,10 @@ static bool do_ldm(DisasContext *s, arg_ldst_block *a)
     addr = op_addr_block_pre(s, a, n);
     mem_idx = get_mem_index(s);
     loaded_base = false;
-    loaded_var = tcg_temp_new_i32();
-
-#ifndef CONFIG_USER_ONLY
-    if (!user && !exc_return && arm_block_is_direct(s)) {
-        TCGLabel *slow = gen_new_label();
-        TCGv_ptr host;
-
-        done = gen_new_label();
-        host = gen_block_host_addr(s, addr, n, mem_idx, false, slow);
-        for (i = j = 0; i < 16; i++) {
-            if (!(list & (1 << i))) {
-                continue;
-            }
-            tmp = tcg_temp_new_i32();
-            tcg_gen_ld_i32(tmp, host, 4 * j++);
-            if (i == a->rn) {
-                tcg_gen_mov_i32(loaded_var, tmp);
-            } else {
-                store_reg_from_load(s, i, tmp);
-                if (i == 15) {
-                    s->jump_is_return = a->rn == 13;
-                }
-            }
-        }
-        tcg_gen_addi_i32(addr, addr, 4 * (n - 1));
-        tcg_gen_br(done);
-        gen_set_label(slow);
-    }
+    loaded_var = NULL;
+#ifdef CONFIG_TCG_WASM64
+    w64_done = w64_ldm_fast(s, a, addr, n, mem_idx, exc_return,
+                            &w64_base, &w64_pc);
 #endif
 
     for (i = j = 0; i < 16; i++) {
@@ -5641,19 +5418,25 @@ static bool do_ldm(DisasContext *s, arg_ldst_block *a)
         }
 
         tmp = tcg_temp_new_i32();
+#ifdef CONFIG_TCG_WASM64
+        if (w64_done && (i == a->rn || i == 15)) {
+            tmp = i == 15 ? w64_pc : w64_base;
+        }
+#endif
         gen_aa32_ld_i32(s, tmp, addr, mem_idx, MO_UL | MO_ALIGN);
         if (user) {
             gen_helper_set_user_reg(tcg_env, tcg_constant_i32(i), tmp);
         } else if (i == a->rn) {
-            tcg_gen_mov_i32(loaded_var, tmp);
+            loaded_var = tmp;
             loaded_base = true;
         } else if (i == 15 && exc_return) {
             store_pc_exc_ret(s, tmp);
+#ifdef CONFIG_TCG_WASM64
+        } else if (i == 15 && w64_done) {
+            /* after the arms meet */
+#endif
         } else {
             store_reg_from_load(s, i, tmp);
-            if (i == 15) {
-                s->jump_is_return = a->rn == 13;
-            }
         }
 
         /* No need to add after the last transfer.  */
@@ -5661,9 +5444,14 @@ static bool do_ldm(DisasContext *s, arg_ldst_block *a)
             tcg_gen_addi_i32(addr, addr, 4);
         }
     }
-    if (done) {
-        gen_set_label(done);
+#ifdef CONFIG_TCG_WASM64
+    if (w64_done) {
+        gen_set_label(w64_done);
+        if (list & (1 << 15)) {
+            store_reg_from_load(s, 15, w64_pc);
+        }
     }
+#endif
 
     op_addr_block_post(s, a, addr, n);
 
@@ -5677,7 +5465,11 @@ static bool do_ldm(DisasContext *s, arg_ldst_block *a)
         tmp = load_cpu_field(spsr);
         translator_io_start(&s->base);
         gen_helper_cpsr_write_eret(tcg_env, tmp);
-        gen_exception_return_end(s);
+        /* Must exit loop to check un-masked IRQs */
+        s->base.is_jmp = DISAS_EXIT;
+#ifdef CONFIG_TCG_WASM64
+        w64_eret_end_tb(s);
+#endif
     }
     clear_eci_state(s);
     return true;
@@ -5756,236 +5548,9 @@ static bool trans_CLRM(DisasContext *s, arg_CLRM *a)
  * Branch, branch with link
  */
 
-#define ARM_MAX_ABSORBED_JUMPS 8
-
-/*
- * Whether translation may carry on past a direct branch.  A TB that counts
- * cycles charges them all on entry, which an exit before its end can take
- * back; other TBs keep upstream behaviour.
- */
-static bool arm_tb_can_continue(DisasContext *s)
-{
-    uint32_t cflags = tb_cflags(s->base.tb);
-
-    if (!(cflags & CF_COUNT_CYCLES) ||
-        (cflags & (CF_MEMORY_TIMING | CF_USE_ICOUNT | CF_SINGLE_STEP))) {
-        return false;
-    }
-    return !s->ss_active && !s->condexec_mask && !s->eci;
-}
-
-static bool arm_absorb_jump(DisasContext *s, int64_t diff)
-{
-    vaddr dest = s->pc_curr + diff;
-
-    if (diff <= 0 || !translator_is_same_page(&s->base, dest)) {
-        return false;
-    }
-    if (s->absorbed_jumps >= ARM_MAX_ABSORBED_JUMPS) {
-        return false;
-    }
-    if (s->condjmp || !arm_tb_can_continue(s)) {
-        return false;
-    }
-
-    s->absorbed_jumps++;
-    s->base.pc_next = dest;
-    s->arm9e_late = 0;
-    if (!s->thumb) {
-        int bound = -(dest | TARGET_PAGE_MASK) / 4;
-        s->base.max_insns = MIN(s->base.max_insns, s->base.num_insns + bound);
-    }
-    return true;
-}
-
-/*
- * Sends the taken path of a conditional branch to an exit at the end of
- * the TB, and lets translation carry on with the path not taken.
- */
-static bool arm_defer_jump(DisasContext *s, int64_t diff)
-{
-    DisasDeferredExit *e;
-
-    if (!s->condjmp || s->deferred_exit_num >= ARM_MAX_DEFERRED_EXITS) {
-        return false;
-    }
-    if (s->base.is_jmp != DISAS_NEXT && s->base.is_jmp != DISAS_TOO_MANY) {
-        return false;
-    }
-    if (!arm_tb_can_continue(s)) {
-        return false;
-    }
-
-    e = &s->deferred_exits[s->deferred_exit_num++];
-    e->label = gen_disas_label(s);
-    e->dest = s->pc_curr + diff;
-    e->cycles = s->base.num_insns + s->base.num_extra_cycles;
-#ifdef CONFIG_WASM_UI
-    e->insns = s->base.num_insns;
-#endif
-    tcg_gen_br(e->label.label);
-    return true;
-}
-
-#ifdef CONFIG_WASM_UI
-/* Deferred exits skip part of the TB charged by translator_loop(). */
-static void arm_refund_insns(unsigned skipped)
-{
-    if (skipped) {
-        TCGv_ptr counter = tcg_constant_ptr(&wasm_guest_insns);
-        TCGv_i64 n = tcg_temp_new_i64();
-
-        tcg_gen_ld_i64(n, counter, 0);
-        tcg_gen_subi_i64(n, n, skipped);
-        tcg_gen_st_i64(n, counter, 0);
-    }
-}
-#endif
-
-/*
- * Brings the taken paths arm_defer_jump() sent to the end of the TB back
- * into it at their target, the instruction about to start: each takes back
- * the cycles of the instructions it skipped.  The paths join before the
- * insn_start op, where the translator enables I/O for the last instruction,
- * and only when the path not taken owes no ARM9E interlock stall there.
- */
-static void arm_join_deferred_exits(DisasContext *s)
-{
-    vaddr pc = s->base.pc_next;
-    uint32_t cycles = s->base.num_insns - 1 + s->base.num_extra_cycles;
-
-    if (s->condexec_mask || s->eci || s->arm9e_late) {
-        return;
-    }
-    for (int i = 0; i < s->deferred_exit_num;) {
-        DisasDeferredExit *e = &s->deferred_exits[i];
-
-        if (e->dest != pc) {
-            i++;
-            continue;
-        }
-        if (s->pc_save != e->label.pc_save) {
-            gen_update_pc(s, e->label.pc_save - s->pc_curr);
-        }
-        if (cycles > e->cycles) {
-            TCGLabel *join = gen_new_label();
-
-            tcg_gen_br(join);
-            set_disas_label(s, e->label);
-            translator_refund_cycles(cycles - e->cycles);
-#ifdef CONFIG_WASM_UI
-            arm_refund_insns(s->base.num_insns - 1 - e->insns);
-#endif
-            gen_set_label(join);
-        } else {
-            set_disas_label(s, e->label);
-        }
-        *e = s->deferred_exits[--s->deferred_exit_num];
-    }
-}
-
-#define ARM_INLINE_CALLEE_MAX_INSNS 8
-
-/* Whether @insn may write the pc or branch, judged conservatively */
-static bool arm_may_branch(bool is_thumb, uint32_t insn)
-{
-    if (is_thumb) {
-        return (insn & 0xf000) == 0xd000 ||  /* b<c>, svc */
-               (insn & 0xe000) == 0xe000 ||  /* b, 32-bit encodings */
-               (insn & 0xff00) == 0x4700 ||  /* bx, blx */
-               (insn & 0xff87) == 0x4487 ||  /* add pc, rm */
-               (insn & 0xff87) == 0x4687 ||  /* mov pc, rm */
-               (insn & 0xff00) == 0xbd00;    /* pop {..., pc} */
-    }
-    return (insn & 0x0e000000) == 0x0a000000 ||  /* b, bl */
-           (insn & 0x0e108000) == 0x08108000 ||  /* ldm {..., pc} */
-           (insn & 0x0000f000) == 0x0000f000 ||  /* rd or rt is pc */
-           (insn & 0x0f000000) == 0x0f000000;    /* svc */
-}
-
-/*
- * Whether the code at @dest returns with bx lr after a few straight-line
- * instructions.
- */
-static bool arm_is_short_leaf(DisasContext *s, vaddr dest)
-{
-    uint32_t insn_len = s->thumb ? 2 : 4;
-    uint32_t bx_lr = s->thumb ? 0x4770 : 0xe12fff1e;
-
-    for (int i = 0; i < ARM_INLINE_CALLEE_MAX_INSNS; i++) {
-        vaddr pc = dest + i * insn_len;
-        uint32_t insn;
-        void *host;
-        int flags = probe_access_flags(s->env, pc, insn_len, MMU_INST_FETCH,
-                                       s->base.code_mmuidx, true, &host, 0);
-
-        if (s->sctlr_b || (flags & (TLB_INVALID_MASK | TLB_MMIO)) || !host) {
-            return false;
-        }
-        insn = s->thumb ? lduw_le_p(host) : ldl_le_p(host);
-        if (insn == bx_lr) {
-            return true;
-        }
-        if (arm_may_branch(s->thumb, insn)) {
-            return false;
-        }
-    }
-    return false;
-}
-
-/*
- * Runs a direct call on inside the TB: the page of the callee becomes the
- * far page of the TB, and the callee's bx lr comes back into it.
- */
-static bool arm_inline_call(DisasContext *s, int64_t diff)
-{
-    /* AArch32 BL can wrap through zero. Use the same 32-bit address
-     * for the far-page lookup as for the instruction fetch. */
-    uint32_t dest = s->pc_curr + diff;
-    vaddr dest_page = dest & TARGET_PAGE_MASK;
-
-    if (s->is_in_inline_call || s->return_miss_num >= ARM_MAX_INLINE_CALLS) {
-        return false;
-    }
-    if (s->condjmp || !arm_tb_can_continue(s) ||
-        arm_dc_feature(s, ARM_FEATURE_M)) {
-        return false;
-    }
-    if (dest_page == s->page_start ||
-        !translator_is_same_page(&s->base, s->base.pc_next)) {
-        return false;
-    }
-    if (!arm_is_short_leaf(s, dest)) {
-        return false;
-    }
-    if (!translator_enter_far_page(s->env, &s->base, dest_page)) {
-        return false;
-    }
-
-    s->is_in_inline_call = true;
-    s->inline_return = s->base.pc_next;
-    s->inline_caller_page = s->page_start;
-    s->inline_max_insns = s->base.max_insns;
-    s->page_start = dest_page;
-    s->base.pc_next = dest;
-    s->arm9e_late = 0;
-    if (!s->thumb) {
-        int bound = -(dest | TARGET_PAGE_MASK) / 4;
-        s->base.max_insns = MIN(s->base.max_insns, s->base.num_insns + bound);
-    }
-    return true;
-}
-
-static void arm_jump(DisasContext *s, int64_t diff)
-{
-    if (!arm_absorb_jump(s, diff) && !arm_defer_jump(s, diff)) {
-        gen_jmp(s, diff);
-    }
-}
-
 static bool trans_B(DisasContext *s, arg_i *a)
 {
-    arm_jump(s, jmp_diff(s, a->imm));
+    gen_jmp(s, jmp_diff(s, a->imm));
     return true;
 }
 
@@ -6001,22 +5566,21 @@ static bool trans_B_cond_thumb(DisasContext *s, arg_ci *a)
     }
     arm_skip_unless(s, a->cond);
     if (s->arm9e_cycles) {
-        translator_count_cycles(&s->base, 2, true);
+        translator_count_cycles(&s->base, ARM9E_THUMB_BCOND_TAKEN_CYCLES, true);
     }
-    arm_jump(s, jmp_diff(s, a->imm));
+    gen_jmp(s, jmp_diff(s, a->imm));
     return true;
 }
 
 static bool trans_BL(DisasContext *s, arg_i *a)
 {
-    int64_t diff = jmp_diff(s, a->imm);
-
     gen_pc_plus_diff(s, cpu_R[14], curr_insn_len(s) | s->thumb);
-    if (arm_inline_call(s, diff)) {
+#ifdef CONFIG_TCG_WASM64
+    if (w64_inline_call(s, jmp_diff(s, a->imm))) {
         return true;
     }
-    gen_return_link_push(s);
-    arm_jump(s, diff);
+#endif
+    gen_jmp(s, jmp_diff(s, a->imm));
     return true;
 }
 
@@ -6035,8 +5599,10 @@ static bool trans_BLX_i(DisasContext *s, arg_BLX_i *a)
         return false;
     }
     gen_pc_plus_diff(s, cpu_R[14], curr_insn_len(s) | s->thumb);
-    gen_return_link_push(s);
     store_cpu_field_constant(!s->thumb, thumb);
+#ifdef CONFIG_TCG_WASM64
+    s->w64_thumb = !s->thumb;
+#endif
     /* This jump is computed from an aligned PC: subtract off the low bits. */
     gen_jmp(s, jmp_diff(s, a->imm - (s->pc_curr & 3)));
     return true;
@@ -6056,7 +5622,6 @@ static bool trans_BL_suffix(DisasContext *s, arg_BL_suffix *a)
     assert(!arm_dc_feature(s, ARM_FEATURE_THUMB2));
     tcg_gen_addi_i32(tmp, cpu_R[14], (a->imm << 1) | 1);
     gen_pc_plus_diff(s, cpu_R[14], curr_insn_len(s) | 1);
-    gen_return_link_push(s);
     gen_bx(s, tmp);
     return true;
 }
@@ -6073,7 +5638,6 @@ static bool trans_BLX_suffix(DisasContext *s, arg_BLX_suffix *a)
     tcg_gen_addi_i32(tmp, cpu_R[14], a->imm << 1);
     tcg_gen_andi_i32(tmp, tmp, 0xfffffffc);
     gen_pc_plus_diff(s, cpu_R[14], curr_insn_len(s) | 1);
-    gen_return_link_push(s);
     gen_bx(s, tmp);
     return true;
 }
@@ -6985,6 +6549,26 @@ static void arm_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
     dc->pc_save = dc->base.pc_first;
     dc->aarch64 = false;
     dc->thumb = EX_TBFLAG_AM32(tb_flags, THUMB);
+#ifdef CONFIG_TCG_WASM64
+    dc->w64_thumb = dc->thumb;
+    dc->w64_dynkey = false;
+    dc->w64_lc_sites = 0;
+    dc->w64_ft_n = 0;
+    dc->w64_slots = 0;
+    dc->w64_loop_insns = 0;
+    /* WASM PORT FAST PATH (removable): w64-fill.c */
+    dc->w64_fill_desc = 0;
+    dc->w64_rect_ft = -1;
+    dc->w64_join_n = 0;
+    dc->w64_inl_depth = 0;
+    dc->w64_inl_page = 0;
+    dc->w64_inl_tracked = false;
+    dc->w64_inl_miss_n = 0;
+    dc->w64_abs_rec = -1;
+    dc->w64_psr_miss_n = 0;
+    dc->w64_env = env;
+    w64_inl_pending_n = 0;
+#endif
     dc->be_data = EX_TBFLAG_ANY(tb_flags, BE_DATA) ? MO_BE : MO_LE;
     condexec = EX_TBFLAG_AM32(tb_flags, CONDEXEC);
     /*
@@ -7068,13 +6652,15 @@ static void arm_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
     dc->is_ldex = false;
 
     dc->page_start = dc->base.pc_first & TARGET_PAGE_MASK;
-    dc->env = env;
 
     /* If architectural single step active, limit to 1.  */
     if (dc->ss_active) {
         dc->base.max_insns = 1;
     }
 
+#ifdef CONFIG_TCG_WASM64
+    dc->w64_max_insns0 = dc->base.max_insns;
+#endif
     /* ARM is a fixed-length ISA.  Bound the number of insns to execute
        to those left on the page.  */
     if (!dc->thumb) {
@@ -7128,6 +6714,16 @@ static void arm_tr_tb_start(DisasContextBase *dcbase, CPUState *cpu)
     if (dc->condexec_mask || dc->condexec_cond) {
         store_cpu_field_constant(0, condexec_bits);
     }
+
+#ifdef CONFIG_TCG_WASM64
+    /*
+     * A guest loop whose body is one TB leaves that TB by tail-calling
+     * itself.  Name the top so a back-edge can branch here instead; TCG
+     * drops the label again if nothing does (reachable_code_pass).
+     */
+    dc->w64_loop = gen_disas_label(dc);
+    set_disas_label(dc, dc->w64_loop);
+#endif
 }
 
 static void arm_tr_insn_start(DisasContextBase *dcbase, CPUState *cpu)
@@ -7141,8 +6737,11 @@ static void arm_tr_insn_start(DisasContextBase *dcbase, CPUState *cpu)
     uint32_t condexec_bits;
     uint32_t pc_arg = dc->base.pc_next;
 
-    arm_join_deferred_exits(dc);
-
+#ifdef CONFIG_TCG_WASM64
+    if (dc->w64_ft_n) {
+        w64_try_join(dc, dc->base.pc_next);
+    }
+#endif
     if (tb_cflags(dcbase->tb) & CF_PCREL) {
         pc_arg &= ~TARGET_PAGE_MASK;
     }
@@ -7202,6 +6801,22 @@ static void arm_post_translate_insn(DisasContext *dc)
         gen_set_label(dc->condlabel.label);
         dc->condjmp = 0;
     }
+#ifdef CONFIG_TCG_WASM64
+    if (w64_inl_stream(dc)) {
+        if (!dc->w64_inl_tracked) {
+            w64_inl_track(dc, dc->base.pc_next - 1);
+        }
+        /*
+         * An inlined callee running off its page ends the TB; the Thumb
+         * translator makes the same check itself against page_start.
+         */
+        if (!dc->thumb && dc->base.is_jmp == DISAS_NEXT &&
+            dc->base.pc_next - dc->page_start >= TARGET_PAGE_SIZE) {
+            dc->base.is_jmp = DISAS_TOO_MANY;
+        }
+    }
+    dc->w64_inl_tracked = false;
+#endif
 }
 
 /* Load an instruction and return it in the standard little-endian order */
@@ -7345,6 +6960,12 @@ static void thumb_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
     }
     dc->base.pc_next = pc;
     dc->insn = insn;
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable) */
+    if (dc->base.num_insns <= ARRAY_SIZE(dc->w64_fill_words)) {
+        dc->w64_fill_words[dc->base.num_insns - 1] = is_16bit ? insn : 0xffff;
+    }
+#endif
 
     if (dc->arm9e_cycles) {
         uint32_t stall = arm9e_thumb_stall(&dc->arm9e_late, insn);
@@ -7677,93 +7298,25 @@ static void arm9e_set_fetch_cycles(DisasContext *dc, CPUState *cpu,
                                 start / timing->line_bytes + 1;
 }
 
-/*
- * The exits of the taken paths arm_defer_jump() sent to the end of the TB:
- * each takes back the cycles of the instructions after its branch, then
- * jumps through a goto_tb slot the TB has left, or through a lookup link.
- * The exits of gen_set_cpsr_in_tb() and of inlined returns follow.
- */
-static void arm_gen_deferred_exits(DisasContext *dc)
-{
-    uint32_t cycles = dc->base.num_insns + dc->base.num_extra_cycles;
-
-    for (int i = 0; i < dc->deferred_exit_num; i++) {
-        DisasDeferredExit *e = &dc->deferred_exits[i];
-        int64_t diff = e->dest - dc->pc_curr;
-        unsigned slot = ctz32(~dc->tb_slots_used);
-
-        set_disas_label(dc, e->label);
-        translator_refund_cycles(cycles - e->cycles);
-#ifdef CONFIG_WASM_UI
-        arm_refund_insns(dc->base.num_insns - e->insns);
-#endif
-        if (slot < ARRAY_SIZE(dc->base.tb->jmp_reset_offset)) {
-            gen_goto_tb(dc, slot, diff);
-        } else if (arm_use_lookup_links(dc)) {
-            gen_update_pc(dc, diff);
-            gen_linked_goto(dc, false, false);
-        } else {
-            gen_update_pc(dc, diff);
-            gen_goto_ptr();
-        }
-    }
-
-    for (int i = 0; i < dc->psr_exit_num; i++) {
-        DisasPsrExit *e = &dc->psr_exits[i];
-        TCGLabel *interrupt = gen_new_label();
-
-        set_disas_label(dc, e->label);
-        translator_refund_cycles(cycles - e->cycles);
-#ifdef CONFIG_WASM_UI
-        arm_refund_insns(dc->base.num_insns - e->insns);
-#endif
-        gen_update_pc(dc, e->dest - dc->pc_curr);
-        gen_brcond_interrupt_unmasked(interrupt);
-        if (arm_use_lookup_links(dc)) {
-            gen_linked_goto(dc, true, false);
-        } else {
-            gen_goto_ptr();
-        }
-        gen_set_label(interrupt);
-        tcg_gen_exit_tb(NULL, 0);
-    }
-
-    for (int i = 0; i < dc->return_miss_num; i++) {
-        DisasReturnMiss *miss = &dc->return_misses[i];
-
-        set_disas_label(dc, miss->label);
-        translator_refund_cycles(cycles - miss->cycles);
-#ifdef CONFIG_WASM_UI
-        arm_refund_insns(dc->base.num_insns - miss->insns);
-#endif
-        gen_bx(dc, load_reg(dc, 14));
-        gen_goto_ptr();
-    }
-}
-
-/*
- * A CPU without EL2 and EL3 takes an SVC in the TB and runs on into the
- * vector.
- */
-static bool arm_can_take_svc_in_tb(DisasContext *dc)
-{
-    return !arm_dc_feature(dc, ARM_FEATURE_EL2) &&
-           !arm_dc_feature(dc, ARM_FEATURE_EL3) &&
-           !arm_dc_feature(dc, ARM_FEATURE_M) &&
-           (tb_cflags(dc->base.tb) &
-            (CF_COUNT_CYCLES | CF_USE_ICOUNT | CF_SINGLE_STEP)) ==
-           CF_COUNT_CYCLES;
-}
-
 static void arm_tr_tb_stop(DisasContextBase *dcbase, CPUState *cpu)
 {
     DisasContext *dc = container_of(dcbase, DisasContext, base);
 
+#ifdef CONFIG_TCG_WASM64
+    w64_inl_close_records(dc);
+#endif
     if (dc->arm9e_cycles) {
         const TCGMemoryTiming *timing =
             tcg_memory_timing_get(tb_cflags(dc->base.tb));
 
-        if (dc->base.is_jmp == DISAS_TOO_MANY) {
+        /*
+         * Lookahead depends on when a TB was translated. A flash bank
+         * can switch out of ROMD between two translations of the same
+         * code, so a nonfaulting probe can miss on just one backend.
+         * Exclude speculative fetches from deterministic timing.
+         */
+        if (dc->base.is_jmp == DISAS_TOO_MANY &&
+            tcg_memory_timing_fetch_enabled()) {
             arm9e_count_fallthrough_stalls(dc, cpu);
         }
         if (timing) {
@@ -7788,8 +7341,7 @@ static void arm_tr_tb_stop(DisasContextBase *dcbase, CPUState *cpu)
         switch (dc->base.is_jmp) {
         case DISAS_SWI:
             gen_ss_advance(dc);
-            gen_exception_at_tb_end(EXCP_SWI,
-                                    syn_aa32_svc(dc->svc_imm, dc->thumb));
+            gen_exception(EXCP_SWI, syn_aa32_svc(dc->svc_imm, dc->thumb));
             break;
         case DISAS_HVC:
             gen_ss_advance(dc);
@@ -7821,6 +7373,10 @@ static void arm_tr_tb_stop(DisasContextBase *dcbase, CPUState *cpu)
             - Hardware watchpoints.
            Hardware breakpoints have already been handled and skip this code.
          */
+        /* memory holds what gen_set_condexec stored above, else 0 */
+        uint32_t condexec = dc->condexec_mask ?
+                            (dc->condexec_cond << 4) | (dc->condexec_mask >> 1) : 0;
+
         switch (dc->base.is_jmp) {
         case DISAS_NEXT:
         case DISAS_TOO_MANY:
@@ -7828,10 +7384,10 @@ static void arm_tr_tb_stop(DisasContextBase *dcbase, CPUState *cpu)
             break;
         case DISAS_UPDATE_NOCHAIN:
             gen_update_pc(dc, curr_insn_len(dc));
-            gen_goto_ptr();
+            gen_goto_ptr(dc, condexec);
             break;
         case DISAS_JUMP:
-            gen_linked_goto_ptr(dc);
+            gen_linked_goto_ptr(dc, condexec);
             break;
         case DISAS_UPDATE_EXIT:
             gen_update_pc(dc, curr_insn_len(dc));
@@ -7863,15 +7419,23 @@ static void arm_tr_tb_stop(DisasContextBase *dcbase, CPUState *cpu)
             gen_helper_yield(tcg_env);
             break;
         case DISAS_SWI:
-            if (arm_can_take_svc_in_tb(dc)) {
-                gen_helper_take_svc(tcg_env,
-                                    tcg_constant_i32(syn_aa32_svc(dc->svc_imm,
-                                                                  dc->thumb)));
-                gen_goto_ptr();
+#ifdef CONFIG_TCG_WASM64
+            if (arm_excp_exit_ok(dc)) {
+                /*
+                 * Take the exception here and continue into the vector
+                 * through goto_ptr: no exit to cpu_exec_loop() at all.
+                 * The helper writes mode, hflags, thumb and condexec, so
+                 * the lookup-cache key is fully dynamic, as after rfe.
+                 */
+                gen_helper_svc_inline(
+                    tcg_env,
+                    tcg_constant_i32(syn_aa32_svc(dc->svc_imm, dc->thumb)));
+                dc->w64_dynkey = true;
+                gen_goto_ptr(dc, 0);
                 break;
             }
-            gen_exception_at_tb_end(EXCP_SWI,
-                                    syn_aa32_svc(dc->svc_imm, dc->thumb));
+#endif
+            gen_exception(EXCP_SWI, syn_aa32_svc(dc->svc_imm, dc->thumb));
             break;
         case DISAS_HVC:
             gen_exception_el(EXCP_HVC, syn_aa32_hvc(dc->svc_imm), 2);
@@ -7885,6 +7449,9 @@ static void arm_tr_tb_stop(DisasContextBase *dcbase, CPUState *cpu)
     if (dc->condjmp) {
         /* "Condition failed" instruction codepath for the branch/trap insn */
         set_disas_label(dc, dc->condlabel);
+#ifdef CONFIG_TCG_WASM64
+        w64_key_static(dc);
+#endif
         gen_set_condexec(dc);
         if (unlikely(dc->ss_active)) {
             gen_update_pc(dc, curr_insn_len(dc));
@@ -7894,8 +7461,26 @@ static void arm_tr_tb_stop(DisasContextBase *dcbase, CPUState *cpu)
         }
     }
 
-    arm_gen_deferred_exits(dc);
+#ifdef CONFIG_TCG_WASM64
+    w64_rect_match(dc);     /* WASM PORT FAST PATH (removable) */
+    w64_emit_deferred_taken(dc);
+    w64_emit_inline_misses(dc);
+    w64_emit_psr_misses(dc);
+#endif
+
     emit_delayed_exceptions(dc);
+
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): what gen_tb_end patches in */
+    if (dc->w64_rect_ft == -2 &&
+        dc->base.num_insns + dc->base.num_extra_cycles <= UINT16_MAX) {
+        dc->w64_rect.cycles = (tb_cflags(dc->base.tb) & CF_COUNT_CYCLES) ?
+                              dc->base.num_insns + dc->base.num_extra_cycles : 0;
+        dc->base.tb->w64_rect = dc->w64_rect;
+    } else {
+        dc->base.tb->w64_rect.kind = 0;
+    }
+#endif
 }
 
 static const TranslatorOps arm_translator_ops = {

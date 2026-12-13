@@ -236,6 +236,9 @@ void HELPER(wasm_lockstep)(CPUARMState *env)
     if (!LS.f) {
         w64_ls_init();
     }
+    if (LS.stop) {
+        bql_release_lazy();
+    }
     if (LS.stop && !bql_locked()) {
         exit(0);
     }

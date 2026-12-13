@@ -156,6 +156,11 @@ struct teak_tcg_block_cache_entry_t {
 	bool fast;
 	uint32_t fast_epoch;
 	const void *code;
+#ifdef CONFIG_TCG_WASM64
+	/* the tagged table index of a landed tb, as of evict_epoch */
+	uintptr_t target;
+	uint32_t evict_epoch;
+#endif
 	/* list heads chained to from this entry, as of succ_epoch */
 	teak_tcg_block_cache_entry_t *succ[2];
 	uint32_t succ_epoch;
@@ -175,6 +180,10 @@ struct teak_tcg_chain_link_t {
 	uint8_t block_repeat_active;
 	uint8_t block_repeat_level;
 	teak_tcg_mode_t mode;
+#ifdef CONFIG_TCG_WASM64
+	/* code is a tagged table index, valid until a batch eviction */
+	uint32_t evict_epoch;
+#endif
 };
 
 struct teak_tcg_chain_exit_t {
@@ -1741,7 +1750,6 @@ static void tcg_remove_dead_flag_stores(void) {
 }
 
 static TranslationBlock *tcg_compile_block(
-	teak_tcg_core_t *core,
 	uint32_t pc,
 	uint16_t words,
 	uint16_t instruction_count,
@@ -1752,12 +1760,14 @@ static TranslationBlock *tcg_compile_block(
 	TranslationBlock *tb;
 	void *code;
 	int code_size;
+	volatile bool next_region = false;
 
 	if (tcg_call_effects == NULL)
 		tcg_call_effects = g_hash_table_new(NULL, NULL);
 
 	*error = -1;
 	qemu_thread_jit_write();
+retry:
 	tb = tcg_tb_alloc(tcg_ctx);
 	if (tb == NULL) {
 		tcg_request_tb_flush();
@@ -1774,7 +1784,6 @@ static TranslationBlock *tcg_compile_block(
 	code_size = sigsetjmp(tcg_ctx->jmp_trans, 0);
 	if (code_size == 0) {
 		tcg_func_start(tcg_ctx);
-		tcg_ctx->tb_env = &core->state;
 		g_hash_table_remove_all(tcg_call_effects);
 		emit(opaque);
 		tcg_gen_exit_tb(NULL, 0);
@@ -1788,6 +1797,16 @@ static TranslationBlock *tcg_compile_block(
 		}
 	}
 	tcg_ctx->gen_tb = NULL;
+	if (code_size == -1 && !next_region) {
+		/*
+		 * Past the highwater of the current region, not of the whole buffer:
+		 * give up the rest of it, and tcg_tb_alloc moves on to the next one,
+		 * failing above (with the flush) only when every region is used.
+		 */
+		next_region = true;
+		qatomic_set(&tcg_ctx->code_gen_ptr, tcg_ctx->code_gen_highwater);
+		goto retry;
+	}
 	if (code_size == -1) {
 		tcg_request_tb_flush();
 		*error = TEAK_TCG_COMPILE_RETRY;
@@ -1834,10 +1853,32 @@ static void tcg_remove_cached_entry(teak_tcg_block_cache_entry_t **link) {
 
 static bool tcg_is_block_repeat(const teak_insn_t *instruction);
 
+#ifdef CONFIG_TCG_WASM64
+static uint32_t tcg_block_cache_evict_epoch;
+
+/* An evicted batch took its blocks' code with it: they are compiled again. */
+static void tcg_drop_evicted_blocks(void) {
+	if (tcg_block_cache_evict_epoch == w64_evict_epoch)
+		return;
+	tcg_block_cache_evict_epoch = w64_evict_epoch;
+	for (size_t i = 0; i < ARRAY_SIZE(tcg_block_cache); i++) {
+		teak_tcg_block_cache_entry_t **link = &tcg_block_cache[i];
+		while (*link != NULL) {
+			if (w64_tc_evicted((*link)->code))
+				tcg_remove_cached_entry(link);
+			else
+				link = &(*link)->next;
+		}
+	}
+}
+#endif
 
 static void tcg_check_block_cache(void) {
 	unsigned int flush_count = qatomic_read(&tb_ctx.tb_flush_count);
 	if (tcg_block_cache_context == tcg_ctx && tcg_block_cache_flush_count == flush_count) {
+#ifdef CONFIG_TCG_WASM64
+		tcg_drop_evicted_blocks();
+#endif
 		return;
 	}
 	tcg_clear_block_cache();
@@ -2033,6 +2074,9 @@ static void tcg_cache_block(
 	/* WASM PORT FAST PATH (removable): P1 */
 	entry->fast_epoch = 0;
 	entry->fast = false;
+#ifdef CONFIG_TCG_WASM64
+	entry->evict_epoch = w64_evict_epoch - 1;
+#endif
 	entry->cache_id = core->cache_id;
 	entry->program_context = core->program_context;
 	memcpy(entry->block_repeat_end, core->state.block_repeat_end, sizeof(entry->block_repeat_end));
@@ -5837,6 +5881,14 @@ static void tcg_emit_branch_if_link_mismatch(TCGv_ptr link, bool check_mode, TCG
 	tcg_gen_ld_i64(cache_generation, tcg_constant_ptr(&tcg_block_cache_generation), 0);
 	tcg_gen_ld_i64(link_generation, link, offsetof(teak_tcg_chain_link_t, cache_generation));
 	tcg_gen_brcond_i64(TCG_COND_NE, cache_generation, link_generation, label);
+#ifdef CONFIG_TCG_WASM64
+	TCGv_i32 evict_epoch = tcg_temp_new_i32();
+	TCGv_i32 link_evict_epoch = tcg_temp_new_i32();
+
+	tcg_gen_ld_i32(evict_epoch, tcg_constant_ptr(&w64_evict_epoch), 0);
+	tcg_gen_ld_i32(link_evict_epoch, link, offsetof(teak_tcg_chain_link_t, evict_epoch));
+	tcg_gen_brcond_i32(TCG_COND_NE, evict_epoch, link_evict_epoch, label);
+#endif
 	tcg_emit_branch_if_link_field_differs_u32(link, offsetof(teak_tcg_chain_link_t, pc),
 		offsetof(teak_state_t, pc), label);
 	tcg_emit_branch_if_link_field_differs_u32(link, offsetof(teak_tcg_chain_link_t, program_context),
@@ -6225,8 +6277,15 @@ static TranslationBlock *tcg_prepare_block(teak_tcg_core_t *core, teak_tcg_block
 			break;
 		}
 
-		tb = tcg_compile_block(core, block->pc, block->words, block->instruction_count, tcg_emit_block,
+#ifdef CONFIG_TCG_WASM64
+		/* cache entries are per core (cache_id), so the env address is a constant */
+		w64_tb_env = (uintptr_t) &core->state;
+#endif
+		tb = tcg_compile_block(block->pc, block->words, block->instruction_count, tcg_emit_block,
 			block, &compile_error);
+#ifdef CONFIG_TCG_WASM64
+		w64_tb_env = 0;
+#endif
 		if (tb != NULL) {
 			tcg_cache_block(core, block, tb, tcg_block_mode);
 			/* WASM PORT FAST PATH (removable): P1 */
@@ -6848,6 +6907,9 @@ static void tcg_chain_exit_link(
 	*link = (teak_tcg_chain_link_t) {
 		.cache_generation = tcg_block_cache_generation,
 		.code = code,
+#ifdef CONFIG_TCG_WASM64
+		.evict_epoch = w64_evict_epoch,
+#endif
 		.pc = state->pc,
 		.program_context = entry->program_context,
 		.block_repeat_end = state->lp ? state->block_repeat_end[0] : 0,
@@ -6902,6 +6964,12 @@ void *HELPER(teak_tcg_chain)(
 		core->chain_cache_stops++;
 		return NULL;
 	}
+#ifdef CONFIG_TCG_WASM64
+	if (entry->evict_epoch != w64_evict_epoch && w64_tc_evicted(entry->code)) {
+		/* the slice loop drops it (tcg_drop_evicted_blocks) */
+		return NULL;
+	}
+#endif
 	/* WASM PORT FAST PATH (removable): P1 */
 	if (entry->fast_epoch != tcg_fast_map_epoch) {
 		entry->fast = tcg_fast_map[state->pc & TEAK_PROGRAM_ADDRESS_MASK] != 0;
@@ -6934,8 +7002,23 @@ void *HELPER(teak_tcg_chain)(
 	core->chain_links++;
 	core->chain_prev = entry;
 	core->chain_prev_epoch = tcg_block_cache_epoch;
+#ifdef CONFIG_TCG_WASM64
+	if (entry->evict_epoch != w64_evict_epoch) {
+		/* goto_ptr tail-calls a tagged table index (exec/translation-block.h) */
+		const uint32_t *desc = entry->code;
+
+		if (desc[W64_TCP_FIDX / 4] == 0)
+			return (void *) entry->code;
+		/* landed: stays so until a batch eviction */
+		entry->target = (uintptr_t) (W64_TIDX_TAG | desc[W64_TCP_TIDX / 4]);
+		entry->evict_epoch = w64_evict_epoch;
+	}
+	tcg_chain_exit_link(chain_exit, state, entry, (const void *) entry->target);
+	return (void *) entry->target;
+#else
 	tcg_chain_exit_link(chain_exit, state, entry, entry->code);
 	return (void *) entry->code;
+#endif
 }
 
 static bool tcg_execute_prepared_block(
@@ -7020,6 +7103,11 @@ static bool tcg_execute_slice_block(teak_tcg_core_t *core, const teak_tcg_block_
 			continue_block = false;
 		if (core->state.exit_reason != TEAK_EXIT_BRANCH)
 			continue_block = false;
+#ifdef CONFIG_TCG_WASM64
+		/* a batch that landed while the block ran may have evicted the block's own */
+		if (w64_tc_evicted(tb->tc.ptr))
+			continue_block = false;
+#endif
 
 		if (!continue_block)
 			break;
@@ -7057,6 +7145,10 @@ static bool tcg_execute_cached_slice(teak_tcg_core_t *core, teak_tcg_block_cache
 			break;
 		}
 
+#ifdef CONFIG_TCG_WASM64
+		/* a batch that landed while the block ran may have evicted the next block's */
+		tcg_drop_evicted_blocks();
+#endif
 		next = tcg_find_cached_entry_fast(core);
 		if (next == NULL)
 			break;
@@ -7118,6 +7210,9 @@ bool teak_tcg_execute_slice(teak_tcg_core_t *core, size_t max_cycles) {
 			continue;
 		}
 
+#ifdef CONFIG_TCG_WASM64
+		tcg_drop_evicted_blocks();
+#endif
 		entry = tcg_find_cached_entry_fast(core);
 		if (entry == NULL) {
 			if (core->last_block_cycles == 0)

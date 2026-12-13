@@ -70,6 +70,8 @@ void tcg_cpu_init_cflags(CPUState *cpu, bool parallel)
     cflags |= parallel ? CF_PARALLEL : 0;
     cflags |= icount_enabled() ? CF_USE_ICOUNT : 0;
     tcg_cflags_set(cpu, cflags);
+    /* Generation zero denotes an empty Wasm inline cache. */
+    cpu_tb_key_gen_bump(cpu);
 }
 
 void tcg_cpu_destroy(CPUState *cpu)
@@ -113,8 +115,14 @@ static int64_t tcg_vcpu_timers_run_idle(CPUState *cpu)
     if (!cpu_thread_is_idle(cpu)) {
         return 0;
     }
-    /* Interrupts are raised under the BQL, held until the thread sleeps. */
-    return cpu_clock_owner_idle(qemu_clock_expire_time_ns(QEMU_CLOCK_VIRTUAL));
+    /*
+     * Interrupts are raised under the BQL, held until the thread sleeps.
+     * The CPU cannot observe an intermediate DMA burst while asleep.
+     * Use the same horizon as a running vCPU so the device can drain
+     * the deferred bursts together, stopping at the first visible event.
+     */
+    int64_t deadline = qatomic_read(&qemu_virtual_clock_cap);
+    return cpu_clock_owner_idle(deadline == INT64_MAX ? -1 : deadline);
 }
 
 void tcg_vcpu_timers_wait_io_event(CPUState *cpu)

@@ -62,8 +62,8 @@ int exception_target_el(CPUARMState *env)
     return target_el;
 }
 
-static void record_exception(CPUARMState *env, uint32_t excp,
-                             uint64_t syndrome, uint32_t target_el)
+void raise_exception(CPUARMState *env, uint32_t excp,
+                     uint64_t syndrome, uint32_t target_el)
 {
     CPUState *cs = env_cpu(env);
 
@@ -84,13 +84,7 @@ static void record_exception(CPUARMState *env, uint32_t excp,
     cs->exception_index = excp;
     env->exception.syndrome = syndrome;
     env->exception.target_el = target_el;
-}
-
-void raise_exception(CPUARMState *env, uint32_t excp,
-                     uint64_t syndrome, uint32_t target_el)
-{
-    record_exception(env, excp, syndrome, target_el);
-    cpu_loop_exit(env_cpu(env));
+    cpu_loop_exit(cs);
 }
 
 void raise_exception_ra(CPUARMState *env, uint32_t excp, uint64_t syndrome,
@@ -802,25 +796,31 @@ void HELPER(exception_with_syndrome)(CPUARMState *env, uint32_t excp,
     raise_exception(env, excp, syndrome, exception_target_el(env));
 }
 
-void HELPER(exception_at_tb_end)(CPUARMState *env, uint32_t excp,
-                                 uint32_t syndrome)
-{
-    record_exception(env, excp, syndrome, exception_target_el(env));
-}
-
-void HELPER(take_svc)(CPUARMState *env, uint32_t syndrome)
-{
-    arm_take_svc_aarch32(env, syndrome);
-}
-
 uint32_t HELPER(cpsr_read)(CPUARMState *env)
 {
     return cpsr_read(env) & ~CPSR_EXEC;
 }
 
+/*
+ * On wasm64 the TB that wrote CPSR continues through goto_ptr rather than
+ * a plain exit (gen_set_psr / gen_rfe): if any interrupt is pending,
+ * including one this write unmasked, end the next TB at its start.
+ */
+static void cpsr_write_check_irq(CPUARMState *env)
+{
+#ifdef CONFIG_TCG_WASM64
+    CPUState *cs = env_cpu(env);
+
+    if (qatomic_read(&cs->interrupt_request)) {
+        qatomic_set(&cs->neg.icount_decr.u16.high, -1);
+    }
+#endif
+}
+
 void HELPER(cpsr_write)(CPUARMState *env, uint32_t val, uint32_t mask)
 {
     cpsr_write(env, val, mask, CPSRWriteByInstr);
+    cpsr_write_check_irq(env);
 }
 
 /* Write the CPSR for a 32-bit exception return */
@@ -828,14 +828,27 @@ void HELPER(cpsr_write_eret)(CPUARMState *env, uint32_t val)
 {
     ARMCPU *cpu = env_archcpu(env);
     uint32_t mask;
+    /*
+     * wasm64: the hook lists are empty on a core without a PMU or GICv3
+     * cpuif, so no BQL pair around them.  The return still has to end a
+     * hold that bql_unlock_mmio() deferred, as the pair's unlock did, or
+     * an idle spin entered by it keeps the BQL from the main loop until
+     * the budget ends.
+     */
+#ifdef CONFIG_TCG_WASM64
+    bool hooks = !QLIST_EMPTY(&cpu->pre_el_change_hooks) ||
+                 !QLIST_EMPTY(&cpu->el_change_hooks);
+#else
+    bool hooks = true;
+#endif
 
-    if (!QLIST_EMPTY(&cpu->pre_el_change_hooks)) {
+    if (hooks) {
         bql_lock();
         arm_call_pre_el_change_hook(cpu);
         bql_unlock();
     }
 
-    mask = aarch32_cpsr_valid_mask(env->features, &cpu->isar);
+    mask = aarch32_cpsr_valid_mask(env->features, &env_archcpu(env)->isar);
     cpsr_write(env, val, mask, CPSRWriteExceptionReturn);
 
     /* Generated code has already stored the new PC value, but
@@ -844,15 +857,29 @@ void HELPER(cpsr_write_eret)(CPUARMState *env, uint32_t val)
      * state. Do the masking now.
      */
     env->regs[15] &= (env->thumb ? ~1 : ~3);
+#ifndef CONFIG_TCG_WASM64
+    arm_rebuild_hflags(env);
+#endif
 
-    if (!QLIST_EMPTY(&cpu->el_change_hooks)) {
+    if (hooks) {
         bql_lock();
         arm_call_el_change_hook(cpu);
         bql_unlock();
     }
-
-    arm_request_unmasked_interrupt_exit(env);
+#ifdef CONFIG_TCG_WASM64
+    else {
+        bql_release_lazy();
+    }
+#endif
+    cpsr_write_check_irq(env);
 }
+
+#ifdef CONFIG_TCG_WASM64
+void HELPER(svc_inline)(CPUARMState *env, uint32_t syndrome)
+{
+    arm_take_svc_aarch32(env, syndrome);
+}
+#endif
 
 /* Access to user mode registers from privileged modes.  */
 uint32_t HELPER(get_user_reg)(CPUARMState *env, uint32_t regno)
@@ -1446,6 +1473,72 @@ void HELPER(pre_smc)(CPUARMState *env, uint32_t syndrome)
         (smd || !arm_feature(env, ARM_FEATURE_EL3))) {
         raise_exception(env, EXCP_UDEF, syn_uncategorized(),
                         exception_target_el(env));
+    }
+}
+
+/* ??? Flag setting arithmetic is awkward because we need to do comparisons.
+   The only way to do that in TCG is a conditional branch, which clobbers
+   all our temporaries.  For now implement these as helper functions.  */
+
+/* Similarly for variable shift instructions.  */
+
+uint32_t HELPER(shl_cc)(CPUARMState *env, uint32_t x, uint32_t i)
+{
+    int shift = i & 0xff;
+    if (shift >= 32) {
+        if (shift == 32)
+            env->CF = x & 1;
+        else
+            env->CF = 0;
+        return 0;
+    } else if (shift != 0) {
+        env->CF = (x >> (32 - shift)) & 1;
+        return x << shift;
+    }
+    return x;
+}
+
+uint32_t HELPER(shr_cc)(CPUARMState *env, uint32_t x, uint32_t i)
+{
+    int shift = i & 0xff;
+    if (shift >= 32) {
+        if (shift == 32)
+            env->CF = (x >> 31) & 1;
+        else
+            env->CF = 0;
+        return 0;
+    } else if (shift != 0) {
+        env->CF = (x >> (shift - 1)) & 1;
+        return x >> shift;
+    }
+    return x;
+}
+
+uint32_t HELPER(sar_cc)(CPUARMState *env, uint32_t x, uint32_t i)
+{
+    int shift = i & 0xff;
+    if (shift >= 32) {
+        env->CF = (x >> 31) & 1;
+        return (int32_t)x >> 31;
+    } else if (shift != 0) {
+        env->CF = (x >> (shift - 1)) & 1;
+        return (int32_t)x >> shift;
+    }
+    return x;
+}
+
+uint32_t HELPER(ror_cc)(CPUARMState *env, uint32_t x, uint32_t i)
+{
+    int shift1, shift;
+    shift1 = i & 0xff;
+    shift = shift1 & 0x1f;
+    if (shift == 0) {
+        if (shift1 != 0)
+            env->CF = (x >> 31) & 1;
+        return x;
+    } else {
+        env->CF = (x >> (shift - 1)) & 1;
+        return ((uint32_t)x >> shift) | (x << (32 - shift));
     }
 }
 
