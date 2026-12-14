@@ -49,4 +49,10 @@ void page_relay_open(bool open);
 size_t page_relay_take(uint8_t *out, size_t max);
 size_t page_relay_put(const uint8_t *data, size_t len);
 
+/* BRF6150 HCI stream */
+bool page_bt_ready(void);
+void page_bt_open(bool open);
+size_t page_bt_take(uint8_t *out, size_t max);
+size_t page_bt_put(const uint8_t *data, size_t len);
+
 #endif /* UI_PAGE_FORK_H */

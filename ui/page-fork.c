@@ -156,14 +156,11 @@ int32_t page_gsm_state(void)
  * OPENED/CLOSED.  Byte rings with one producer and one consumer each, like
  * the key ring.
  *
- * Every open or close is a new link, even a close and an open the bottom
- * half sees as one (the page redials within a stall): relay_gen counts
- * them, and the bottom half answers each new count with CLOSED (if the cell
- * had a link) and OPENED (if the page has one). Neither link's bytes reach
- * the other: relay_in is dropped up to relay_in_mark, where it stood at the
- * page's last open or close; the page takes nothing from relay_out until
- * the bottom half has caught up (relay_gen_done) and skips what the cell
- * wrote before it heard CLOSED (relay_out_mark).
+ * Each PageLink has independent rings and a generation counter. A close
+ * followed by an open during a stall still emits both events. Discard
+ * input before in_mark and output before out_mark so a new connection
+ * never receives stale bytes. The wasm-bt link carries the BRF6150 H4
+ * stream and uses the same open, close and backpressure semantics.
  */
 #define RELAY_RING_SIZE 65536   /* power of two */
 #define RELAY_CHUNK     4096
@@ -174,16 +171,27 @@ typedef struct {
     unsigned int tail;
 } PageByteRing;
 
-static PageByteRing relay_out, relay_in;
-static Chardev *relay_chr;
-static QEMUBH *relay_bh;
-static int relay_want_open;     /* what the page asked for */
-static unsigned int relay_gen;          /* the page's opens and closes */
-static unsigned int relay_in_mark;      /* relay_in.tail at the last one */
-static unsigned int relay_gen_done;     /* the last one the cell was told of */
-static unsigned int relay_out_mark;     /* relay_out.tail when it was */
-static bool relay_is_open;      /* what the cell was told (BQL) */
-static QEMUBH *relay_notify_bh; /* a transport that is told of relay_out */
+/* Independent streams so GSM and Bluetooth can run simultaneously. */
+typedef struct {
+    PageByteRing out, in;
+    Chardev *chr;
+    QEMUBH *bh;
+    int want_open;         /* what the page asked for */
+    unsigned int gen;          /* the page's opens and closes */
+    unsigned int in_mark;      /* in.tail at the last one */
+    unsigned int gen_done;     /* last generation seen by the guest */
+    unsigned int out_mark;     /* out.tail when it was */
+    bool is_open;      /* guest-visible state (BQL) */
+    QEMUBH *notify_bh; /* output notification for native IPC */
+} PageLink;
+
+static PageLink gsm, bluetooth;
+
+static PageLink *page_link(Chardev *chr)
+{
+    return !strcmp(object_get_typename(OBJECT(chr)), "chardev-wasm-bt")
+        ? &bluetooth : &gsm;
+}
 
 static size_t byte_ring_push(PageByteRing *r, const uint8_t *data, size_t len)
 {
@@ -214,6 +222,7 @@ static size_t byte_ring_pop(PageByteRing *r, uint8_t *out, size_t max)
 
 static int page_relay_chr_write(Chardev *chr, const uint8_t *buf, int len)
 {
+    PageLink *link = page_link(chr);
     size_t n;
 
     /*
@@ -221,49 +230,50 @@ static int page_relay_chr_write(Chardev *chr, const uint8_t *buf, int len)
      * takes what fits and says so; the cell keeps the rest and its frames
      * stay whole (gsm_relay_flush).
      */
-    if (!relay_is_open) {
+    if (!link->is_open) {
         return len;
     }
-    n = byte_ring_push(&relay_out, buf, len);
-    if (n && relay_notify_bh) {
-        qemu_bh_schedule(relay_notify_bh);
+    n = byte_ring_push(&link->out, buf, len);
+    if (n && link->notify_bh) {
+        qemu_bh_schedule(link->notify_bh);
     }
     return n;
 }
 
 static void page_relay_bh(void *opaque)
 {
+    PageLink *link = opaque;
     uint8_t chunk[RELAY_CHUNK];
-    unsigned int gen = qatomic_load_acquire(&relay_gen);
+    unsigned int gen = qatomic_load_acquire(&link->gen);
     size_t len;
 
-    if (!relay_chr) {
+    if (!link->chr) {
         return;
     }
-    if (gen != qatomic_read(&relay_gen_done)) {
-        unsigned int mark = qatomic_read(&relay_in_mark);
+    if (gen != qatomic_read(&link->gen_done)) {
+        unsigned int mark = qatomic_read(&link->in_mark);
 
-        if ((int) (mark - qatomic_read(&relay_in.head)) > 0) {
-            qatomic_store_release(&relay_in.head, mark);
+        if ((int) (mark - qatomic_read(&link->in.head)) > 0) {
+            qatomic_store_release(&link->in.head, mark);
         }
-        if (relay_is_open) {
-            relay_is_open = false;
-            qemu_chr_be_event(relay_chr, CHR_EVENT_CLOSED);
+        if (link->is_open) {
+            link->is_open = false;
+            qemu_chr_be_event(link->chr, CHR_EVENT_CLOSED);
         }
-        qatomic_set(&relay_out_mark, qatomic_read(&relay_out.tail));
-        if (qatomic_read(&relay_want_open)) {
-            relay_is_open = true;
-            qemu_chr_be_event(relay_chr, CHR_EVENT_OPENED);
+        qatomic_set(&link->out_mark, qatomic_read(&link->out.tail));
+        if (qatomic_read(&link->want_open)) {
+            link->is_open = true;
+            qemu_chr_be_event(link->chr, CHR_EVENT_OPENED);
         }
-        qatomic_store_release(&relay_gen_done, gen);
+        qatomic_store_release(&link->gen_done, gen);
     }
-    while (relay_is_open) {
-        size_t room = qemu_chr_be_can_write(relay_chr);
+    while (link->is_open) {
+        size_t room = qemu_chr_be_can_write(link->chr);
 
-        if (!room || !(len = byte_ring_pop(&relay_in, chunk, MIN(room, sizeof(chunk))))) {
+        if (!room || !(len = byte_ring_pop(&link->in, chunk, MIN(room, sizeof(chunk))))) {
             break;
         }
-        qemu_chr_be_write(relay_chr, chunk, len);
+        qemu_chr_be_write(link->chr, chunk, len);
     }
 }
 
@@ -271,20 +281,31 @@ static void page_relay_bh(void *opaque)
 static bool page_relay_chr_open(Chardev *chr, ChardevBackend *backend,
                                 Error **errp)
 {
-    if (relay_chr) {
+    PageLink *link = page_link(chr);
+
+    if (link->chr) {
         error_setg(errp, "only one %s chardev",
                    object_get_typename(OBJECT(chr)) + strlen("chardev-"));
         return false;
     }
-    relay_chr = chr;
-    relay_bh = qemu_bh_new(page_relay_bh, NULL);
+    link->chr = chr;
+    link->bh = qemu_bh_new(page_relay_bh, link);
     return true;
+}
+
+static void page_link_accept_input(Chardev *chr)
+{
+    PageLink *link = page_link(chr);
+    if (link->bh && qatomic_read(&link->in.head) != qatomic_read(&link->in.tail)) {
+        qemu_bh_schedule(link->bh);
+    }
 }
 
 static void page_relay_chr_class_init(ObjectClass *oc, const void *data)
 {
     ChardevClass *cc = CHARDEV_CLASS(oc);
 
+    cc->chr_accept_input = page_link_accept_input;
     cc->chr_open = page_relay_chr_open;
     cc->chr_write = page_relay_chr_write;
 }
@@ -293,6 +314,10 @@ static void page_relay_chr_class_init(ObjectClass *oc, const void *data)
 static const TypeInfo page_relay_chr_types[] = {
 #ifdef CONFIG_WASM_UI
     {
+        .name = "chardev-wasm-bt",
+        .parent = TYPE_CHARDEV,
+        .class_init = page_relay_chr_class_init,
+    }, {
         .name = "chardev-wasm-gsm",
         .parent = TYPE_CHARDEV,
         .class_init = page_relay_chr_class_init,
@@ -309,50 +334,84 @@ static const TypeInfo page_relay_chr_types[] = {
 
 DEFINE_TYPES(page_relay_chr_types)
 
-/* the machine has the chardev */
-bool page_relay_ready(void)
-{
-    return relay_bh != NULL;
-}
-
 /* The page's link to the relay is up or down. */
-void page_relay_open(bool open)
+static void page_link_open(PageLink *link, bool open)
 {
-    if (!relay_bh) {
+    if (!link->bh) {
         return;
     }
-    qatomic_set(&relay_in_mark, qatomic_read(&relay_in.tail));
-    qatomic_set(&relay_want_open, open);
-    qatomic_store_release(&relay_gen, relay_gen + 1);
-    qemu_bh_schedule(relay_bh);
+    qatomic_set(&link->in_mark, qatomic_read(&link->in.tail));
+    qatomic_set(&link->want_open, open);
+    qatomic_store_release(&link->gen, link->gen + 1);
+    qemu_bh_schedule(link->bh);
 }
 
 /* bytes for the relay, at most @max of them copied to @out; 0 if none */
-size_t page_relay_take(uint8_t *out, size_t max)
+static size_t page_link_take(PageLink *link, uint8_t *out, size_t max)
 {
     unsigned int mark;
 
-    if (qatomic_load_acquire(&relay_gen_done) != qatomic_read(&relay_gen)) {
+    if (qatomic_load_acquire(&link->gen_done) != qatomic_read(&link->gen)) {
         return 0;
     }
-    mark = qatomic_read(&relay_out_mark);
-    if ((int) (mark - qatomic_read(&relay_out.head)) > 0) {
-        qatomic_store_release(&relay_out.head, mark);
+    mark = qatomic_read(&link->out_mark);
+    if ((int) (mark - qatomic_read(&link->out.head)) > 0) {
+        qatomic_store_release(&link->out.head, mark);
     }
-    return byte_ring_pop(&relay_out, out, max);
+    return byte_ring_pop(&link->out, out, max);
 }
 
 /* hand the cell @len bytes; returns how many fit */
-size_t page_relay_put(const uint8_t *data, size_t len)
+static size_t page_link_put(PageLink *link, const uint8_t *data, size_t len)
 {
     size_t n;
 
-    if (!relay_bh || !len) {
+    if (!link->bh || !len) {
         return 0;
     }
-    n = byte_ring_push(&relay_in, data, len);
-    qemu_bh_schedule(relay_bh);
+    n = byte_ring_push(&link->in, data, len);
+    qemu_bh_schedule(link->bh);
     return n;
+}
+
+bool page_relay_ready(void)
+{
+    return gsm.bh != NULL;
+}
+
+void page_relay_open(bool open)
+{
+    page_link_open(&gsm, open);
+}
+
+size_t page_relay_take(uint8_t *out, size_t max)
+{
+    return page_link_take(&gsm, out, max);
+}
+
+size_t page_relay_put(const uint8_t *data, size_t len)
+{
+    return page_link_put(&gsm, data, len);
+}
+
+bool page_bt_ready(void)
+{
+    return bluetooth.bh != NULL;
+}
+
+void page_bt_open(bool open)
+{
+    page_link_open(&bluetooth, open);
+}
+
+size_t page_bt_take(uint8_t *out, size_t max)
+{
+    return page_link_take(&bluetooth, out, max);
+}
+
+size_t page_bt_put(const uint8_t *data, size_t len)
+{
+    return page_link_put(&bluetooth, data, len);
 }
 
 /* ------------------------------------------------------------------ */
@@ -438,7 +497,7 @@ static bool page_fork_clock_banked(void)
 
 static void page_fork_relay_notify(QEMUBH *bh)
 {
-    relay_notify_bh = bh;
+    gsm.notify_bh = bh;
 }
 
 static const PageFeatures page_fork_features = {

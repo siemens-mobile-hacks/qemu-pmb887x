@@ -517,6 +517,45 @@ int32_t wasm_gsmrelay_put(int32_t len)
     return page_relay_put(relay_buf, len);
 }
 
+static uint8_t bt_buf[RELAY_BUF_SIZE];
+
+/* Exported to JS: 1 once the machine has the chardev, else 0. */
+EMSCRIPTEN_KEEPALIVE
+int32_t wasm_bt_ready(void)
+{
+    return page_machine_ready() && page_bt_ready() ? 1 : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint8_t *wasm_bt_buf(void)
+{
+    return bt_buf;
+}
+
+/* Exported to JS: the page's link to the gateway is up (1) or down (0). */
+EMSCRIPTEN_KEEPALIVE
+void wasm_bt_open(int32_t open)
+{
+    page_bt_open(open);
+}
+
+/* Exported to JS: bytes for the gateway copied to bt_buf, 0 if none. */
+EMSCRIPTEN_KEEPALIVE
+int32_t wasm_bt_take(void)
+{
+    return page_bt_take(bt_buf, sizeof(bt_buf));
+}
+
+/* Exported to JS: hand the controller @len bytes of bt_buf; returns how many fit. */
+EMSCRIPTEN_KEEPALIVE
+int32_t wasm_bt_put(int32_t len)
+{
+    if (len <= 0 || len > RELAY_BUF_SIZE) {
+        return 0;
+    }
+    return page_bt_put(bt_buf, len);
+}
+
 /* ------------------------------------------------------------------ */
 /* Microphone: the page's getUserMedia into the phone's mic ADC        */
 /* ------------------------------------------------------------------ */
