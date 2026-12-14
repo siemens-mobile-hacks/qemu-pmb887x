@@ -292,7 +292,7 @@ static void brf6150_sco_transmit(void *opaque) {
     uint32_t bytes = MIN(fifo8_num_used(&s->microphone), packet[3]);
     if (bytes)
         fifo8_pop_buf(&s->microphone, packet + 4, bytes);
-    if (!hci_transport_send(&s->hci, packet, 4 + packet[3])) {
+    if (hci_transport_send(&s->hci, packet, 4 + packet[3]) != HCI_SEND_OK) {
         brf6150_sco_stop(s);
         return;
     }
@@ -562,7 +562,7 @@ static void brf6150_queue_packet(BRF6150State *s, const uint8_t *packet, size_t 
 }
 
 static bool brf6150_send_hci(BRF6150State *s, const uint8_t *packet, size_t size) {
-    if (hci_transport_send(&s->hci, packet, size))
+    if (hci_transport_send(&s->hci, packet, size) == HCI_SEND_OK)
         return true;
     static const uint8_t error[] = { HCI_EVENT_PKT, HCI_EV_HARDWARE_ERROR, 1, HCI_HARDWARE_FAILURE };
     brf6150_queue_packet(s, error, sizeof(error));
@@ -892,6 +892,14 @@ static bool brf6150_forward_command(BRF6150State *s, uint16_t opcode) {
                 return false;
             memset(s->command.data + s->command.length, 0, HCI_MAX_NAME_LENGTH - s->command.length);
             s->command.length = HCI_MAX_NAME_LENGTH;
+            break;
+        case HCI_OP_WRITE_CURRENT_IAC_LAP:
+            if (s->command.length != sizeof(s->settings.iac) || s->command.data[0] != 1)
+                return false;
+            break;
+        case HCI_OP_READ_CURRENT_IAC_LAP:
+        case HCI_OP_READ_PAGE_TIMEOUT:
+        case HCI_OP_WRITE_PG_TIMEOUT:
             break;
         case HCI_OP_WRITE_SCAN_ENABLE:
         case HCI_OP_WRITE_CLASS_OF_DEV:

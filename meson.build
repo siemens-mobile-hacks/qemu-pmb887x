@@ -4123,9 +4123,14 @@ if have_system
       'sources': files('tests/unit/test-uart-bus.c', 'hw/char/uart-bus.c', 'hw/char/uart-chardev.c'),
       'dependencies': [qom, io, chardev, hwcore],
     },
+    'bt-classic': {
+      'sources': files('tests/unit/test-bt-classic.c', 'hw/bluetooth/bt-classic.c'),
+    },
     'usb-slave': {
       'sources': files(
         'tests/unit/test-usb-slave.c',
+        'hw/bluetooth/hci-transport.c',
+        'hw/usb/slave-bluetooth.c',
         'hw/usb/slave.c',
         'hw/usb/slave-port.c',
         'hw/usb/slave-serial.c',

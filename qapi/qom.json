@@ -1293,6 +1293,19 @@
             '*mux-port': 'uint16' } }
 
 ##
+# @BtVhciProperties:
+#
+# @host: IPv4 interface address for discovery (default 127.0.0.1)
+#
+# @port: UDP discovery port (default 42615)
+#
+# Since: 11.1
+##
+{ 'struct': 'BtVhciProperties',
+  'data': { '*host': 'str', '*port': 'uint16' },
+  'if': 'CONFIG_LINUX' }
+
+##
 # @UsbSlaveBluetoothProperties:
 #
 # @host: USB slave host object
@@ -1346,6 +1359,7 @@
     'authz-listfile',
     'authz-pam',
     'authz-simple',
+    { 'name': 'bt-vhci', 'if': 'CONFIG_LINUX' },
     'can-bus',
     { 'name': 'can-host-socketcan',
       'if': 'CONFIG_LINUX' },
@@ -1433,6 +1447,8 @@
       'authz-listfile':             'AuthZListFileProperties',
       'authz-pam':                  'AuthZPAMProperties',
       'authz-simple':               'AuthZSimpleProperties',
+      'bt-vhci':                    { 'type': 'BtVhciProperties',
+                                      'if': 'CONFIG_LINUX' },
       'can-host-socketcan':         { 'type': 'CanHostSocketcanProperties',
                                       'if': 'CONFIG_LINUX' },
       'colo-compare':               'ColoCompareProperties',

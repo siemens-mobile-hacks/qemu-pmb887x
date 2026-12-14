@@ -9,6 +9,7 @@ enum hci_opcode {
     HCI_OP_CREATE_CONN = 0x0405,
     HCI_OP_DISCONNECT = 0x0406,
     HCI_OP_ADD_SCO = 0x0407,
+    HCI_OP_CREATE_CONN_CANCEL = 0x0408,
     HCI_OP_ACCEPT_CONN_REQ = 0x0409,
     HCI_OP_REJECT_CONN_REQ = 0x040A,
     HCI_OP_LINK_KEY_REPLY = 0x040B,
@@ -21,6 +22,7 @@ enum hci_opcode {
     HCI_OP_CHANGE_CONN_LINK_KEY = 0x0415,
     HCI_OP_MASTER_LINK_KEY = 0x0417,
     HCI_OP_REMOTE_NAME_REQ = 0x0419,
+    HCI_OP_REMOTE_NAME_CANCEL = 0x041A,
     HCI_OP_READ_REMOTE_FEATURES = 0x041B,
     HCI_OP_READ_REMOTE_EXT_FEATURES = 0x041C,
     HCI_OP_READ_REMOTE_VERSION = 0x041D,
@@ -115,6 +117,7 @@ enum hci_opcode {
     HCI_OP_READ_RSSI = 0x1405,
     HCI_OP_READ_AFH_CHANNEL_MAP = 0x1406,
     HCI_OP_READ_CLOCK = 0x1407,
+    HCI_OP_READ_ENCRYPTION_KEY_SIZE = 0x1408,
     HCI_OP_READ_LOOPBACK_MODE = 0x1801,
     HCI_OP_WRITE_LOOPBACK_MODE = 0x1802,
     HCI_OP_ENABLE_DUT_MODE = 0x1803,
@@ -134,18 +137,30 @@ enum hci_event_code {
     HCI_EV_CMD_COMPLETE = 0x0E,
     HCI_EV_CMD_STATUS = 0x0F,
     HCI_EV_HARDWARE_ERROR = 0x10,
+    HCI_EV_ROLE_CHANGE = 0x12,
     HCI_EV_NUM_COMP_PKTS = 0x13,
     HCI_EV_MODE_CHANGE = 0x14,
     HCI_EV_PIN_CODE_REQ = 0x16,
     HCI_EV_LINK_KEY_REQ = 0x17,
     HCI_EV_LINK_KEY_NOTIFY = 0x18,
     HCI_EV_MAX_SLOT_CHANGE = 0x1B,
+    HCI_EV_CLOCK_OFFSET = 0x1C,
     HCI_EV_INQUIRY_RESULT_WITH_RSSI = 0x22,
+    HCI_EV_REMOTE_EXT_FEATURES = 0x23,
 };
 
 enum hci_status {
+    HCI_ERROR_UNKNOWN_COMMAND = 0x01,
     HCI_ERROR_UNKNOWN_CONN_ID = 0x02,
+    HCI_ERROR_PAGE_TIMEOUT = 0x04,
+    HCI_ERROR_AUTH_FAILURE = 0x05,
+    HCI_ERROR_KEY_MISSING = 0x06,
+    HCI_ERROR_CONN_TIMEOUT = 0x08,
+    HCI_ERROR_CONN_LIMIT = 0x09,
+    HCI_ERROR_CONN_EXISTS = 0x0B,
+    HCI_ERROR_DISALLOWED = 0x0C,
     HCI_ERROR_REJ_BAD_ADDR = 0x0F,
+    HCI_ERROR_ACCEPT_TIMEOUT = 0x10,
     HCI_ERROR_INVALID_PARAMETERS = 0x12,
     HCI_ERROR_REMOTE_USER_TERM = 0x13,
     HCI_ERROR_REMOTE_POWER_OFF = 0x15,
@@ -281,3 +296,30 @@ enum hci_stored_link_keys {
 #define HCI_MAX_NAME_LENGTH 248
 #define HCI_MAX_EVENT_PLEN 255
 #define HCI_LINK_KEY_SIZE 16
+
+#define HCI_MAX_FRAME_SIZE 1030
+
+typedef struct HCICommand {
+    uint8_t type;
+    uint16_t opcode;
+    uint8_t length;
+    uint8_t data[255];
+} QEMU_PACKED HCICommand;
+
+typedef struct HCIComplete {
+    uint8_t type;
+    uint8_t event;
+    uint8_t length;
+    uint8_t credits;
+    uint16_t opcode;
+    uint8_t status;
+} QEMU_PACKED HCIComplete;
+
+_Static_assert(offsetof(HCICommand, data) == 4, "H4 command header size");
+_Static_assert(sizeof(HCIComplete) == 7, "H4 command complete header and status size");
+
+enum hci_send_result {
+    HCI_SEND_OK,
+    HCI_SEND_RETRY,
+    HCI_SEND_FAILED,
+};

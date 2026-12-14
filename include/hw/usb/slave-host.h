@@ -36,6 +36,7 @@ struct USBSlaveTransfer {
     bool zero_packet;
     void (*complete)(USBSlaveTransfer *transfer, int status);
     size_t actual;
+    bool started;
     USBSlaveStage stage;
     int64_t deadline_ns;
 };

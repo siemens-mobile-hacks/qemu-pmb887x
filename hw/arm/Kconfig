@@ -291,7 +291,8 @@ config PMB887X
     select UART_BUS
     select UART_CHARDEV
     select BRF6150
-    select BTVIRT
+    select HCI_VIRTUAL
+    select BT_VHCI
     select HCI_LINUX
     select S1D13705
     select S1D13716

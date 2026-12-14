@@ -11,6 +11,7 @@
 #include "chardev/char-serial.h"
 #include "qemu/timer.h"
 #include "system/cpu-timers.h"
+#include "hw/bluetooth/hci-transport.h"
 #include "hw/core/bus-port.h"
 #include "hw/core/irq.h"
 #include "hw/usb/slave-serial.h"
@@ -59,6 +60,7 @@ struct TestDevice {
     uint16_t frames;
     unsigned resets;
     unsigned setups;
+    unsigned cancellations;
     unsigned retries;
     unsigned writes;
     unsigned notifications;
@@ -87,7 +89,14 @@ static void test_reset(void *opaque);
 static void test_sof(void *opaque, uint16_t frame);
 static int test_packet(void *opaque, USBSlavePacket *packet);
 
+static void test_transfer_cancel(void *opaque, uint8_t endpoint) {
+    TestDevice *dev = opaque;
+    g_assert_cmphex(endpoint, ==, 0x81);
+    dev->cancellations++;
+}
+
 static const USBSlaveOps OPS = {
+    .cancel = test_transfer_cancel,
     .link_changed = test_link_changed,
     .reset = test_reset,
     .sof = test_sof,
@@ -436,17 +445,24 @@ static void test_cancel(void) {
     TestTransfer second = first;
     g_assert_true(usb_slave_submit(dev.host, &first.transfer));
     g_assert_true(usb_slave_submit(dev.host, &second.transfer));
+    advance_ns(100000);
+    usb_slave_cancel(dev.host, &second.transfer);
+    g_assert_cmpint(second.status, ==, USB_RET_REMOVE_FROM_QUEUE);
+    g_assert_cmpuint(dev.cancellations, ==, 0);
+
+    g_assert_true(usb_slave_submit(dev.host, &second.transfer));
     usb_slave_cancel(dev.host, &first.transfer);
+    g_assert_cmpuint(dev.cancellations, ==, 1);
     dev.stall = true;
     advance_ns(100000);
     g_assert_cmpuint(first.completions, ==, 1);
     g_assert_cmpint(first.status, ==, USB_RET_REMOVE_FROM_QUEUE);
-    g_assert_cmpuint(second.completions, ==, 1);
+    g_assert_cmpuint(second.completions, ==, 2);
     g_assert_cmpint(second.status, ==, USB_RET_STALL);
     g_assert_true(usb_slave_submit(dev.host, &second.transfer));
     usb_slave_host_reset(dev.host);
     g_assert_false(dev.connected);
-    g_assert_cmpuint(second.completions, ==, 2);
+    g_assert_cmpuint(second.completions, ==, 3);
     g_assert_cmpint(second.status, ==, USB_RET_NODEV);
     advance_ns(13000000);
     g_assert_true(dev.connected);
@@ -456,6 +472,69 @@ static void test_cancel(void) {
     g_assert_false(dev.connected);
     usb_slave_unbind(dev.host);
     object_unref(dev.host);
+}
+
+static bool test_bt_probe(void *opaque, const USBSlaveDescriptors *descriptors) {
+    TestDevice *dev = opaque;
+    dev->connected = descriptors->device[4] == 0xe0;
+    return dev->connected;
+}
+
+static enum hci_send_result test_bt_send(HCIChardev *_controller, const uint8_t *packet, size_t size) {
+    const uint8_t blocked[69] = { 2, 1, 0x20, 64, 0 };
+    if (size == sizeof(blocked)) {
+        g_assert_cmpmem(packet, size, blocked, sizeof(blocked));
+        return HCI_SEND_RETRY;
+    }
+    const uint8_t expected[] = { 2, 2, 0x20, 1, 0, 0xaa };
+    g_assert_cmpmem(packet, size, expected, sizeof(expected));
+    return HCI_SEND_OK;
+}
+
+static void test_bt_class_init(ObjectClass *klass, const void *_data) {
+    HCI_CHARDEV_CLASS(klass)->send = test_bt_send;
+}
+
+static const TypeInfo test_bt_info = {
+    .name = "chardev-test-bt",
+    .parent = TYPE_HCI_CHARDEV,
+    .class_init = test_bt_class_init,
+};
+
+static void test_bt_cancel(void) {
+    static const USBVirtualDriver DRIVER = { .probe = test_bt_probe, .disconnect = test_disconnected };
+    Object *root = object_get_objects_root();
+    Object *host = object_new_with_props(TYPE_USB_SLAVE_VIRTUAL, root, "usb-host", &error_abort, NULL);
+    TestDevice dev = { .host = USB_SLAVE_HOST(host) };
+    usb_virtual_register_driver(USB_SLAVE_VIRTUAL(host), &DRIVER, &dev);
+    Chardev *chr = qemu_chardev_new("hci", test_bt_info.name, NULL, NULL, &error_abort);
+    qemu_chr_be_event(chr, CHR_EVENT_OPENED);
+    Object *bt = object_new_with_props("usb-slave-bluetooth", root, "bt", &error_abort,
+        "host", "usb-host", "chardev", "hci", NULL);
+    advance_ns(114000000);
+    g_assert_true(dev.connected);
+
+    uint8_t blocked[68] = { 1, 0x20, 64, 0 };
+    TestTransfer first = { .transfer = {
+        .endpoint = 2, .data = blocked, .length = sizeof(blocked), .complete = test_complete,
+    } };
+    g_assert_true(usb_slave_submit(dev.host, &first.transfer));
+    advance_ns(2000000);
+    g_assert_cmpuint(first.transfer.actual, ==, 64);
+    usb_slave_cancel(dev.host, &first.transfer);
+    g_assert_cmpint(first.status, ==, USB_RET_REMOVE_FROM_QUEUE);
+
+    uint8_t next[] = { 2, 0x20, 1, 0, 0xaa };
+    TestTransfer second = { .transfer = {
+        .endpoint = 2, .data = next, .length = sizeof(next), .complete = test_complete,
+    } };
+    g_assert_true(usb_slave_submit(dev.host, &second.transfer));
+    advance_ns(2000000);
+    g_assert_cmpuint(second.completions, ==, 1);
+    g_assert_cmpint(second.status, ==, USB_RET_SUCCESS);
+    object_unparent(bt);
+    object_unparent(OBJECT(chr));
+    object_unparent(host);
 }
 
 static void test_reconnect(void) {
@@ -587,6 +666,7 @@ int main(int argc, char **argv) {
     rust_bql_mock_lock();
     module_call_init(MODULE_INIT_QOM);
     type_register_static(&test_controller_info);
+    type_register_static(&test_bt_info);
     Object *machine = object_property_add_new_container(object_get_root(), "machine");
     object_property_add_new_container(machine, "unattached");
     qemu_add_opts(&qemu_chardev_opts);
@@ -598,6 +678,7 @@ int main(int argc, char **argv) {
     g_test_add_data_func("/usb-slave/late-timer", GINT_TO_POINTER(1), test_duplex);
     g_test_add_func("/usb-slave/duplicate-in", test_duplicate_in);
     g_test_add_func("/usb-slave/cancel", test_cancel);
+    g_test_add_func("/usb-slave/bt-cancel", test_bt_cancel);
     g_test_add_func("/usb-slave/reconnect", test_reconnect);
     g_test_add_func("/usb-slave/invalid-config", test_invalid_config);
     return g_test_run();
