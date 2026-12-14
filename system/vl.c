@@ -1483,6 +1483,11 @@ static bool serial_parse(const char *devname, Error **errp)
     return true;
 }
 
+bool serial_hd_is_default(Chardev *chr)
+{
+    return default_serial && chr && serial_hd(0) == chr;
+}
+
 Chardev *serial_hd(int i)
 {
     assert(i >= 0);
@@ -1976,6 +1981,7 @@ static bool object_create_early(const char *type)
 
     /* Reason: property "chardev" */
     if (g_str_equal(type, "rng-egd") ||
+        g_str_equal(type, "usb-slave-bluetooth") ||
         g_str_equal(type, "qtest") ||
         g_str_equal(type, "monitor-hmp") ||
         g_str_equal(type, "monitor-qmp")) {

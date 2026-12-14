@@ -1,5 +1,6 @@
 #include "qemu/osdep.h"
 #include "qapi/error.h"
+#include "chardev/char.h"
 #include "cpu.h"
 #include "hw/core/sysbus.h"
 #include "hw/arm/boot.h"
@@ -109,6 +110,52 @@ static void pmb887x_init_irq_names(DeviceState *vic) {
 	for (uint32_t i = 0; i < count; i++)
 		qlist_append_str(list, names[i] ? names[i] : "");
 	qdev_prop_set_array(vic, "irq-names", list);
+}
+
+static void pmb887x_connect_uarts(DeviceState *usart0, DeviceState *usart1, DeviceState *usif) {
+	if (!usif && qemu_chr_find("USIF")) {
+		error_report("USIF is unavailable on this CPU");
+		exit(EXIT_FAILURE);
+	}
+
+	DeviceState *ports[] = { usart0, usart1, usif };
+	for (size_t i = 0; i < ARRAY_SIZE(ports); i++) {
+		DeviceState *port = ports[i];
+		if (!port)
+			continue;
+
+		Chardev *chr = qemu_chr_find(port->id);
+		BusState *bus = qdev_get_child_bus(port, "UART");
+		if (bus->num_children) {
+			if (chr) {
+				error_report("UART %s is already connected to a board device", port->id);
+				exit(EXIT_FAILURE);
+			}
+			continue;
+		}
+
+		Chardev *positional = serial_hd(i);
+		if (chr && positional && positional != chr && !serial_hd_is_default(positional)) {
+			error_report("UART %s has conflicting named and positional backends", port->id);
+			exit(EXIT_FAILURE);
+		}
+		if (chr) {
+			for (size_t j = 0; j < ARRAY_SIZE(ports); j++) {
+				if (j != i && serial_hd(j) == chr) {
+					error_report("UART %s is also assigned to -serial slot %zu", port->id, j);
+					exit(EXIT_FAILURE);
+				}
+			}
+		} else {
+			chr = positional;
+		}
+		if (!chr)
+			continue;
+
+		DeviceState *bridge = qdev_new("uart-chardev");
+		qdev_prop_set_chr(bridge, "chardev", chr);
+		qdev_realize_and_unref(bridge, bus, &error_fatal);
+	}
 }
 
 static void pmb887x_init(MachineState *machine) {
@@ -281,18 +328,15 @@ static void pmb887x_init(MachineState *machine) {
 
 	// USART0
 	DeviceState *usart0 = pmb887x_new_cpu_module("USART0");
-	qdev_prop_set_chr(DEVICE(usart0), "chardev", serial_hd(0));
 	sysbus_realize_and_unref(SYS_BUS_DEVICE(usart0), &error_fatal);
 
 	// USART1
 	DeviceState *usart1 = pmb887x_new_cpu_module("USART1");
-	qdev_prop_set_chr(DEVICE(usart1), "chardev", serial_hd(1));
 	sysbus_realize_and_unref(SYS_BUS_DEVICE(usart1), &error_fatal);
 
-	// USIF (Bluetooth HCI transport, PMB8876 only)
+	DeviceState *usif = NULL;
 	if (pmb887x_board()->cpu == CPU_PMB8876) {
-		DeviceState *usif = pmb887x_new_cpu_module("USIF");
-		qdev_prop_set_chr(DEVICE(usif), "chardev", serial_hd(2));
+		usif = pmb887x_new_cpu_module("USIF");
 		sysbus_realize_and_unref(SYS_BUS_DEVICE(usif), &error_fatal);
 	}
 
@@ -390,6 +434,9 @@ static void pmb887x_init(MachineState *machine) {
 	pmb887x_board_gpio_init_fixed_inputs();
 	pmb887x_machine_t *pmb887x_machine = OBJECT_CHECK(pmb887x_machine_t, machine, TYPE_PMB887X_MACHINE);
 	pmb887x_board_init_devices(ebuc, pmb887x_machine->gsm_network);
+
+	pmb887x_connect_uarts(usart0, usart1, usif);
+
 	sysbus_realize_and_unref(SYS_BUS_DEVICE(ebuc), &error_fatal);
 	pmb887x_board_startup_init();
 

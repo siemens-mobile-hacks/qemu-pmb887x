@@ -1,6 +1,7 @@
 #include "hw/arm/pmb887x/board/devices.h"
 
 #include "hw/block/cfi-flash.h"
+#include "hw/char/uart-bus.h"
 #include "hw/arm/pmb887x/board/accessory.h"
 #include "hw/arm/pmb887x/board/board.h"
 #include "hw/arm/pmb887x/board/gpio.h"
@@ -32,6 +33,7 @@ typedef struct pmb887x_dev_t pmb887x_dev_t;
 
 enum pmb887x_dev_bus_type_t {
 	DEV_BUS_NONE,
+	DEV_BUS_UART,
 	DEV_BUS_I2C,
 	DEV_BUS_SSI,
 	DEV_BUS_SIM,
@@ -186,6 +188,10 @@ static pmb887x_dev_t devices_meta[] = {
 		.props = {},
 	},
 
+	{
+		.name = "brf6150",
+	},
+
 	// Audio Codec
 	{
 		.name = "b00b10b",
@@ -290,6 +296,8 @@ static pmb887x_dev_bus_type_t bus_get_type(Object *dev) {
 	const char *typename = object_get_typename(dev);
 	if (strcmp(typename, "i2c-bus") == 0)
 		return DEV_BUS_I2C;
+	if (strcmp(typename, TYPE_UART_BUS) == 0)
+		return DEV_BUS_UART;
 	if (strcmp(typename, "SSI") == 0)
 		return DEV_BUS_SSI;
 	if (strcmp(typename, TYPE_PMB887X_SIM) == 0)
@@ -492,7 +500,15 @@ static void device_realize_from_config(GHashTable *devices, const char *id, toml
 	const char *bus_id = toml_table_get_string(table, "bus", NULL, false);
 	DeviceState *dev = g_hash_table_lookup(devices, id);
 
-	if (!bus_id) {
+	Object *bus = bus_id ? pmb887x_board_find_bus(devices, bus_id) : NULL;
+	pmb887x_dev_bus_type_t bus_type = bus ? bus_get_type(bus) : DEV_BUS_NONE;
+	bool is_uart_device = dev && object_dynamic_cast(OBJECT(dev), TYPE_UART_DEVICE);
+	if (is_uart_device != (bus_type == DEV_BUS_UART)) {
+		error_report("Device '%s' (%s) %s a UART bus", id, type, is_uart_device ? "requires" : "cannot use");
+		exit(EXIT_FAILURE);
+	}
+
+	if (!bus) {
 		if (object_dynamic_cast(OBJECT(dev), TYPE_SYS_BUS_DEVICE)) {
 			sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
 		} else {
@@ -501,9 +517,6 @@ static void device_realize_from_config(GHashTable *devices, const char *id, toml
 		}
 		return;
 	}
-
-	Object *bus = pmb887x_board_find_bus(devices, bus_id);
-	pmb887x_dev_bus_type_t bus_type = bus_get_type(bus);
 
 	switch (bus_type) {
 		case DEV_BUS_I2C: {
@@ -538,6 +551,7 @@ static void device_realize_from_config(GHashTable *devices, const char *id, toml
 			}
 			break;
 
+		case DEV_BUS_UART:
 		case DEV_BUS_MMICIF:
 			qdev_realize_and_unref(dev, BUS(bus), &error_fatal);
 			break;

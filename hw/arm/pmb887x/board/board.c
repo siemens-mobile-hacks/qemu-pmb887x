@@ -23,7 +23,7 @@ static struct {
 	[CPU_PMB8876] = { 0x10, 0x006025DB, 0x180121A5, 0x00071303 },
 };
 
-static toml_result_t load_board_config(const char *config_file, unsigned depth) {
+static void load_board_config(const char *config_file, unsigned depth, toml_result_t *config) {
 	if (depth > BOARD_CONFIG_MAX_EXTENDS) {
 		error_report("Board config %s: too many nested extends", config_file);
 		exit(EXIT_FAILURE);
@@ -35,27 +35,39 @@ static toml_result_t load_board_config(const char *config_file, unsigned depth) 
 		exit(EXIT_FAILURE);
 	}
 
-	const char *base_config_name = toml_table_get_string(board_config.toptab, "board.extends", NULL, false);
-	if (!base_config_name)
-		return board_config;
+	toml_datum_t bases = toml_seek(board_config.toptab, "board.extends");
+	if (bases.type != TOML_UNKNOWN) {
+		if (bases.type != TOML_STRING && bases.type != TOML_ARRAY)
+			toml_fail(bases, "board.extends must be a path or an array of paths");
 
-	g_autofree char *config_dir = g_path_get_dirname(config_file);
-	g_autofree char *base_config_file = g_build_filename(config_dir, base_config_name, NULL);
-	toml_result_t base_config = load_board_config(base_config_file, depth + 1);
-	toml_result_t merged_config = toml_merge(&base_config, &board_config);
+		g_autofree char *config_dir = g_path_get_dirname(config_file);
+		int count = bases.type == TOML_ARRAY ? bases.u.arr.size : 1;
+		for (int i = 0; i < count; i++) {
+			const char *name = bases.type == TOML_STRING ? bases.u.s : toml_array_get_string(bases, i, NULL, true);
+			g_autofree char *path = g_build_filename(config_dir, name, NULL);
+			load_board_config(path, depth + 1, config);
+		}
+	}
+
+	if (!config->ok) {
+		*config = board_config;
+		return;
+	}
+
+	toml_result_t merged_config = toml_merge(config, &board_config);
 	if (!merged_config.ok) {
 		error_report("Invalid board config %s: %s", config_file, merged_config.errmsg);
 		exit(EXIT_FAILURE);
 	}
-	toml_free(base_config);
+	toml_free(*config);
 	toml_free(board_config);
-	return merged_config;
+	*config = merged_config;
 }
 
 void pmb887x_board_init(const char *config_file) {
 	board = g_new0(pmb887x_board_t, 1);
 
-	board->config_result = load_board_config(config_file, 0);
+	load_board_config(config_file, 0, &board->config_result);
 	board->config = board->config_result.toptab;
 
 	board->vendor = toml_table_get_string(board->config, "board.vendor", NULL, true);

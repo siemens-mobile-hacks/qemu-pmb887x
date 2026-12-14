@@ -496,6 +496,8 @@
 #
 # @parallel: parallel host device
 #
+# @hci-linux: Linux Bluetooth controller (since 11.1)
+#
 # @pipe: pipes (since 1.5)
 #
 # @socket: stream socket
@@ -546,6 +548,7 @@
   'data': [ 'file',
             { 'name': 'serial', 'if': 'HAVE_CHARDEV_SERIAL' },
             { 'name': 'parallel', 'if': 'HAVE_CHARDEV_PARALLEL' },
+            { 'name': 'hci-linux', 'if': 'CONFIG_LINUX' },
             'pipe',
             'socket',
             'udp',
@@ -738,6 +741,8 @@
                         'if': 'HAVE_CHARDEV_SERIAL' },
             'parallel': { 'type': 'ChardevHostdevWrapper',
                           'if': 'HAVE_CHARDEV_PARALLEL' },
+            'hci-linux': { 'type': 'ChardevHostdevWrapper',
+                           'if': 'CONFIG_LINUX' },
             'pipe': 'ChardevHostdevWrapper',
             'socket': 'ChardevSocketWrapper',
             'udp': 'ChardevUdpWrapper',

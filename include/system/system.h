@@ -73,6 +73,7 @@ extern unsigned int nb_prom_envs;
 
 /* Return the Chardev for serial port i, or NULL if none */
 Chardev *serial_hd(int i);
+bool serial_hd_is_default(Chardev *chr);
 
 /* parallel ports */
 

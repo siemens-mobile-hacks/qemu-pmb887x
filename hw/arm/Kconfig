@@ -263,6 +263,7 @@ config PMB887X
     depends on TCG && ARM
     select USB_SLAVE_PORT
     select USB_SLAVE_USBIP
+    select USB_SLAVE_BLUETOOTH
     select USB_SLAVE_CDC_ACM
     select USB_SLAVE_PL2303
     select ISO7816
@@ -287,6 +288,11 @@ config PMB887X
     select TEA5761UK
     select PMB6812
     select D1094XX
+    select UART_BUS
+    select UART_CHARDEV
+    select BRF6150
+    select BTVIRT
+    select HCI_LINUX
     select S1D13705
     select S1D13716
     select S1D13732

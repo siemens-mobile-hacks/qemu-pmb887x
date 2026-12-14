@@ -909,6 +909,9 @@ QemuOptsList qemu_chardev_opts = {
             .name = "backend",
             .type = QEMU_OPT_STRING,
         },{
+            .name = "adapter",
+            .type = QEMU_OPT_STRING,
+        },{
             .name = "path",
             .type = QEMU_OPT_STRING,
         },{

@@ -142,6 +142,11 @@ void pmb887x_srb_init(pmb887x_srb_reg_t *reg, qemu_irq *irq, int irq_n) {
 	pmb887x_srb_reset(reg);
 }
 
+void pmb887x_srb_destroy(pmb887x_srb_reg_t *reg) {
+	g_free(reg->irq_events);
+	g_free(reg->last_irq_state);
+}
+
 void pmb887x_srb_reset(pmb887x_srb_reg_t *reg) {
 	for (int i = 0; i < reg->irq_n; i++) {
 		if (reg->last_irq_state[i])

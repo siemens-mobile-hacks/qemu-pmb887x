@@ -1317,6 +1317,18 @@
             '*mux-port': 'uint16' } }
 
 ##
+# @UsbSlaveBluetoothProperties:
+#
+# @host: USB slave host object
+#
+# @chardev: H4 controller connection
+#
+# Since: 11.1
+##
+{ 'struct': 'UsbSlaveBluetoothProperties',
+  'data': { 'host': 'str', 'chardev': 'str' } }
+
+##
 # @UsbSlaveUsbipProperties:
 #
 # @listen: TCP address and port for USB/IP
@@ -1416,6 +1428,7 @@
     'tls-creds-psk',
     'tls-creds-x509',
     'tls-cipher-suites',
+    'usb-slave-bluetooth',
     'usb-slave-usbip',
     'usb-slave-virtual',
     'usb-virtual-serial',
@@ -1500,6 +1513,7 @@
       'tls-creds-psk':              'TlsCredsPskProperties',
       'tls-creds-x509':             'TlsCredsX509Properties',
       'tls-cipher-suites':          'TlsCredsProperties',
+      'usb-slave-bluetooth':        'UsbSlaveBluetoothProperties',
       'usb-slave-usbip':            'UsbSlaveUsbipProperties',
       'usb-virtual-serial':         'UsbVirtualSerialProperties',
       'x-remote-object':            'RemoteObjectProperties',

@@ -509,16 +509,25 @@ static void usbip_start(UserCreatable *uc, Error **errp) {
         g_free(address->u.inet.host);
         address->u.inet.host = g_strdup("127.0.0.1");
     }
-    if (server->auto_attach && !strcmp(address->u.inet.port, "0")) {
-        error_setg(errp, "USB/IP auto-attach requires a fixed TCP port");
+    g_autoptr(QIONetListener) listener = qio_net_listener_new();
+    if (!strcmp(address->u.inet.port, "0")) {
+        g_autoptr(QIOChannelSocket) socket = qio_channel_socket_new();
+        if (qio_channel_socket_listen_sync(socket, address, 8, errp) < 0)
+            return;
+        qapi_free_SocketAddress(address);
+        address = qio_channel_socket_get_local_address(socket, errp);
+        if (!address)
+            return;
+        qio_net_listener_add(listener, socket);
+
+        const char *host = address->u.inet.host;
+        g_free(server->listen);
+        server->listen = g_strdup_printf(strchr(host, ':') ? "[%s]:%s" : "%s:%s", host, address->u.inet.port);
+        info_report("USB/IP listening on %s", server->listen);
+    } else if (qio_net_listener_open_sync(listener, address, 8, errp) < 0) {
         return;
     }
-    QIONetListener *listener = qio_net_listener_new();
-    if (qio_net_listener_open_sync(listener, address, 8, errp) < 0) {
-        object_unref(OBJECT(listener));
-        return;
-    }
-    server->listener = listener;
+    server->listener = g_steal_pointer(&listener);
     if (server->auto_attach) {
         const char *name = address->u.inet.host;
         if (!strcmp(name, "0.0.0.0")) {
@@ -529,7 +538,11 @@ static void usbip_start(UserCreatable *uc, Error **errp) {
         server->attach_host = g_strdup(name);
         server->attach_port = g_strdup(address->u.inet.port);
     }
-    qio_net_listener_set_client_func(listener, usbip_accept, server, NULL);
+    qio_net_listener_set_client_func(server->listener, usbip_accept, server, NULL);
+}
+
+static char *usbip_get_listen(Object *obj, Error **_errp) {
+    return g_strdup(USB_SLAVE_USBIP(obj)->listen);
 }
 
 static void usbip_set_listen(Object *obj, const char *listen, Error **errp) {
@@ -557,7 +570,7 @@ static void usbip_class_init(ObjectClass *klass, const void *_data) {
     hc->connected = usbip_connected;
     hc->disconnected = usbip_disconnected;
     ucc->complete = usbip_start;
-    object_class_property_add_str(klass, "listen", NULL, usbip_set_listen);
+    object_class_property_add_str(klass, "listen", usbip_get_listen, usbip_set_listen);
     object_class_property_add_bool(klass, "auto-attach", NULL, usbip_set_auto_attach);
 }
 
