@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "qemu/timer.h"
 #include "qapi/error.h"
 #include "hw/core/irq.h"
 #include "hw/core/sysbus.h"
@@ -13,6 +14,14 @@
 #define TYPE_D1094XX "d1094xx"
 OBJECT_DECLARE_SIMPLE_TYPE(D1094XXState, D1094XX)
 
+#define D1094XX_WDOG_MIN_NS (372LL * SCALE_MS)
+#define D1094XX_WDOG_PERIOD_NS (2954LL * SCALE_MS)
+
+#define D1094XX_CLICK_RATE_HZ 48000
+#define D1094XX_CLICK_WAKE_NS (2500 * SCALE_US)
+#define D1094XX_CLICK_IDLE_NS (950 * SCALE_MS)
+#define D1094XX_CLICK_BATCH_MS 2
+
 #define D1094XX_REG_COUNT (UINT8_MAX + 1)
 #define D1094XX_GAIN_MUTE 0x39
 #define D1094XX_GAIN_MAX_MB 1300
@@ -25,6 +34,7 @@ typedef struct D1094XXRouteValue D1094XXRouteValue;
 enum D1094XXInput {
     D1094XX_INPUT_DAC,
     D1094XX_INPUT_LINE,
+    D1094XX_INPUT_CLICK,
     D1094XX_INPUT_COUNT,
 };
 
@@ -176,6 +186,20 @@ static const uint8_t D1094BB_RESET_REGS[D1094XX_REG_COUNT] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 };
 
+static const uint32_t D1094XX_CLICK_FREQUENCIES[] = { 1460, 2881, 4377, 5762 };
+
+typedef struct D1094XXClick D1094XXClick;
+
+struct D1094XXClick {
+    QEMUTimer timer;
+    int64_t epoch_ns;
+    uint32_t frame;
+    int64_t start_ns;
+    int64_t end_ns;
+    int64_t phase_ncycles;
+    int64_t limit_ncycles;
+};
+
 struct D1094XXState {
     SysBusDevice parent_obj;
     DebugChannel dbg;
@@ -203,6 +227,11 @@ struct D1094XXState {
     qemu_irq outport;
     qemu_irq pm_int;
     bool vbus;
+    qemu_irq reset_n;
+    D1094XXClick click;
+    QEMUTimer watchdog;
+    int64_t watchdog_edge_ns;
+    bool watchdog_level;
 };
 
 static bool d1094xx_output_is_enabled(const D1094XXState *s, D1094XXOutput output) {
@@ -233,7 +262,7 @@ static void d1094xx_routes_update(D1094XXState *s) {
         bool output_enabled = d1094xx_output_is_enabled(s, output);
         int output_gain_mb = d1094xx_output_get_gain_mb(s, output);
 
-        for (D1094XXInput input = 0; input < D1094XX_INPUT_COUNT; input++) {
+        for (D1094XXInput input = 0; input < D1094XX_INPUT_CLICK; input++) {
             bool input_routed = (d1094xx_input_get_outputs(s, input) & BIT(output)) != 0;
 
             audio_router_set_route(&s->router, output, input, output_enabled && input_routed, output_gain_mb);
@@ -303,6 +332,119 @@ static void d1094xx_audio_register_write(D1094XXState *s, uint8_t reg, uint8_t v
     d1094xx_routes_update(s);
 }
 
+static int16_t d1094xx_click_sample(int64_t phase, int64_t limit, int64_t step, int duty) {
+    int64_t from = MAX(phase, 0);
+    int64_t to = MIN(phase + step, limit);
+    if (from >= to)
+        return 0;
+
+    int64_t width = to - from;
+    phase = from % NANOSECONDS_PER_SECOND;
+    int64_t high = duty * NANOSECONDS_PER_SECOND / 8;
+    int64_t end = phase + width;
+    int64_t pulse = MIN(end, high) - MIN(phase, high);
+    if (end > NANOSECONDS_PER_SECOND)
+        pulse += MIN(end - NANOSECONDS_PER_SECOND, high);
+
+    return (INT16_MAX * pulse + INT16_MIN * (width - pulse)) / step;
+}
+
+static void d1094xx_click_stop(D1094XXState *s, int64_t end_ns) {
+    s->click.end_ns = end_ns;
+    s->regs[D1094XX_MONO_CONTROL] &= ~D1094XX_MONO_CONTROL_KEY_CLICK_EN;
+    timer_del(&s->click.timer);
+    audio_router_stop(&s->router, D1094XX_INPUT_CLICK, 0);
+}
+
+static void d1094xx_click_render(D1094XXState *s, int64_t now) {
+    D1094XXClick *click = &s->click;
+    uint8_t gain = s->regs[D1094XX_AMPLIFIER_GAIN_2];
+    int hz = D1094XX_CLICK_FREQUENCIES[gain >> D1094XX_AMPLIFIER_GAIN_2_TONE_LEVEL_SHIFT];
+    int duty = 1 + (s->regs[D1094XX_TONE_CONTROL] >> D1094XX_TONE_CONTROL_MODULATION_SHIFT);
+    int64_t step = hz * NANOSECONDS_PER_SECOND / D1094XX_CLICK_RATE_HZ;
+    int64_t elapsed_ns = MIN(now, click->end_ns) - click->epoch_ns;
+    uint32_t last = DIV_ROUND_UP(elapsed_ns * D1094XX_CLICK_RATE_HZ, NANOSECONDS_PER_SECOND);
+    bool audible = (s->regs[D1094XX_MONO_CONTROL] & D1094XX_MONO_CONTROL_KEY_CLICK_EN) &&
+        (gain & D1094XX_AMPLIFIER_GAIN_2_GAIN) < D1094XX_GAIN_MUTE;
+
+    while (click->frame < last) {
+        int16_t frames[D1094XX_CLICK_RATE_HZ * D1094XX_CLICK_BATCH_MS / 1000] = { 0 };
+        size_t count = MIN(last - click->frame, ARRAY_SIZE(frames));
+        if (audible) {
+            for (size_t i = 0; i < count; i++) {
+                int64_t offset_ns = muldiv64(click->frame + i, NANOSECONDS_PER_SECOND, D1094XX_CLICK_RATE_HZ);
+                int64_t phase = click->phase_ncycles + (click->epoch_ns + offset_ns - click->start_ns) * hz;
+                frames[i] = d1094xx_click_sample(phase, click->limit_ncycles, step, duty);
+            }
+        }
+        audio_router_write(&s->router, D1094XX_INPUT_CLICK, 0, frames, count);
+        click->frame += count;
+    }
+
+    if (now >= click->end_ns)
+        d1094xx_click_stop(s, click->end_ns);
+}
+
+static void d1094xx_click_tick(void *opaque) {
+    D1094XXState *s = opaque;
+    D1094XXClick *click = &s->click;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    d1094xx_click_render(s, now);
+    if (now < click->end_ns)
+        timer_mod_ns(&click->timer, MIN(now + D1094XX_CLICK_BATCH_MS * SCALE_MS, click->end_ns));
+}
+
+static uint8_t d1094xx_click_write(D1094XXState *s, uint8_t reg, uint8_t value) {
+    D1094XXClick *click = &s->click;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    if (timer_pending(&click->timer))
+        d1094xx_click_render(s, now);
+    if (reg == D1094XX_TONE_CONTROL)
+        return value & (D1094XX_TONE_CONTROL_MODULATION | D1094XX_TONE_CONTROL_DURATION);
+
+    bool active = s->regs[D1094XX_MONO_CONTROL] & D1094XX_MONO_CONTROL_KEY_CLICK_EN;
+    uint8_t gain = s->regs[D1094XX_AMPLIFIER_GAIN_2];
+    if (reg == D1094XX_MONO_CONTROL) {
+        if (!(value & D1094XX_MONO_CONTROL_KEY_CLICK_EN)) {
+            if (active)
+                d1094xx_click_stop(s, now);
+            return value;
+        }
+        if (active)
+            return value;
+
+        int cycles = s->regs[D1094XX_TONE_CONTROL] & D1094XX_TONE_CONTROL_DURATION;
+        if (!cycles)
+            return value & ~D1094XX_MONO_CONTROL_KEY_CLICK_EN;
+
+        bool cold = !click->end_ns || now - click->end_ns >= D1094XX_CLICK_IDLE_NS;
+        click->start_ns = now + (cold ? D1094XX_CLICK_WAKE_NS : 0);
+        click->phase_ncycles = 0;
+        click->limit_ncycles = cycles * NANOSECONDS_PER_SECOND;
+        click->epoch_ns = now;
+        click->frame = 0;
+        AudioLineFormat format = { .sample_rate_hz = D1094XX_CLICK_RATE_HZ, .channels = 1, .burst = true };
+        audio_router_start(&s->router, D1094XX_INPUT_CLICK, 0, &format);
+    } else {
+        if (!active)
+            return value;
+        if (now > click->start_ns) {
+            int old_hz = D1094XX_CLICK_FREQUENCIES[gain >> D1094XX_AMPLIFIER_GAIN_2_TONE_LEVEL_SHIFT];
+            click->phase_ncycles += (now - click->start_ns) * old_hz;
+            click->start_ns = now;
+        }
+        gain = value;
+    }
+
+    int code = gain & D1094XX_AMPLIFIER_GAIN_2_GAIN;
+    int hz = D1094XX_CLICK_FREQUENCIES[gain >> D1094XX_AMPLIFIER_GAIN_2_TONE_LEVEL_SHIFT];
+    audio_router_set_gain(&s->router, D1094XX_INPUT_CLICK, 0, D1094XX_GAIN_MAX_MB - code * D1094XX_GAIN_STEP_MB);
+    click->end_ns = click->start_ns + DIV_ROUND_UP(click->limit_ncycles - click->phase_ncycles, hz);
+    timer_mod_ns(&click->timer, MIN(now + D1094XX_CLICK_BATCH_MS * SCALE_MS, click->end_ns));
+    return value;
+}
+
 static void d1094xx_on_off_handler(void *opaque, int _n, int level) {
     D1094XXState *s = opaque;
 
@@ -352,6 +494,47 @@ static const uint8_t *d1094xx_get_reset_regs(uint32_t revision) {
     }
 }
 
+static void d1094xx_watchdog_trip(D1094XXState *s, uint8_t reason) {
+    timer_del(&s->watchdog);
+    s->regs[D1094XX_TURNOFF_REASON] |= reason;
+    DEBUG_LOG(&s->dbg, "WDOG shutdown reason=%02X\n", reason);
+    qemu_irq_lower(s->reset_n);
+}
+
+static void d1094xx_watchdog_expire(void *opaque) {
+    d1094xx_watchdog_trip(opaque, D1094XX_TURNOFF_REASON_WATCHDOG_LATE);
+}
+
+static void d1094xx_watchdog_schedule(D1094XXState *s) {
+    uint8_t code = s->regs[D1094XX_POWER] & D1094XX_POWER_WDT_TIME;
+    timer_mod_ns(&s->watchdog, s->watchdog_edge_ns + (D1094XX_WDOG_PERIOD_NS << code));
+}
+
+static void d1094xx_watchdog_input(void *opaque, int _id, int level) {
+    D1094XXState *s = opaque;
+    if (s->watchdog_level == (level != 0))
+        return;
+
+    s->watchdog_level = level != 0;
+    if (device_is_in_reset(DEVICE(s)))
+        return;
+
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    if (timer_pending(&s->watchdog)) {
+        if (now >= timer_expire_time_ns(&s->watchdog)) {
+            d1094xx_watchdog_trip(s, D1094XX_TURNOFF_REASON_WATCHDOG_LATE);
+            return;
+        }
+        if (now - s->watchdog_edge_ns < D1094XX_WDOG_MIN_NS) {
+            d1094xx_watchdog_trip(s, D1094XX_TURNOFF_REASON_WATCHDOG_EARLY);
+            return;
+        }
+    }
+
+    s->watchdog_edge_ns = now;
+    d1094xx_watchdog_schedule(s);
+}
+
 static void d1094xx_set_vbus(void *opaque, int _id, int level) {
     D1094XXState *s = opaque;
     if (s->vbus == (level != 0))
@@ -370,10 +553,15 @@ static uint8_t d1094xx_recv(I2CTarget *target) {
     D1094XXState *s = D1094XX(OBJECT(target));
     uint8_t data = s->regs[s->reg];
 
-    if (s->reg == D1094XX_IRQ_STATUS_2) {
-        if (s->vbus)
-            data |= D1094XX_IRQ_STATUS_2_USB_PRESENT;
-        qemu_irq_lower(s->pm_int);
+    switch (s->reg) {
+        case D1094XX_IRQ_STATUS_2:
+            if (s->vbus)
+                data |= D1094XX_IRQ_STATUS_2_USB_PRESENT;
+            qemu_irq_lower(s->pm_int);
+            break;
+        case D1094XX_TURNOFF_REASON:
+            s->regs[s->reg] = 0;
+            break;
     }
     DEBUG_IO_READ(&s->dbg, s->reg, 1, data);
     s->reg++;
@@ -393,11 +581,26 @@ static int d1094xx_send(I2CTarget *target, uint8_t data) {
         s->reg = data;
     } else {
         DEBUG_IO_WRITE(&s->dbg, s->reg, 1, data);
+        switch (s->reg) {
+            case D1094XX_MONO_CONTROL:
+            case D1094XX_AMPLIFIER_GAIN_2:
+            case D1094XX_TONE_CONTROL:
+                data = d1094xx_click_write(s, s->reg, data);
+                break;
+        }
         s->regs[s->reg] = data;
-        if (s->reg == D1094XX_SUPPLY_ENABLE_2)
-            qemu_set_irq(s->vregusb, (data & D1094XX_SUPPLY_ENABLE_2_VREGUSB_EN) != 0);
-        if (s->reg == D1094XX_OUTPORT_CONTROL)
-            d1094xx_update_outport(s);
+        switch (s->reg) {
+            case D1094XX_POWER:
+                if (timer_pending(&s->watchdog))
+                    d1094xx_watchdog_schedule(s);
+                break;
+            case D1094XX_SUPPLY_ENABLE_2:
+                qemu_set_irq(s->vregusb, (data & D1094XX_SUPPLY_ENABLE_2_VREGUSB_EN) != 0);
+                break;
+            case D1094XX_OUTPORT_CONTROL:
+                d1094xx_update_outport(s);
+                break;
+        }
         d1094xx_audio_register_write(s, s->reg, data);
         s->reg++;
     }
@@ -414,9 +617,16 @@ static void d1094xx_reset(DeviceState *dev) {
     s->reg = 0;
     s->wcycle = 0;
     s->i2s_capture_unimplemented_reported = false;
+    timer_del(&s->click.timer);
+    s->click.end_ns = 0;
     audio_router_reset(&s->router);
+    audio_router_set_route(&s->router, D1094XX_OUTPUT_MONO, D1094XX_INPUT_CLICK, true, 0);
 
+    timer_del(&s->watchdog);
+    uint8_t reason = s->regs[D1094XX_TURNOFF_REASON];
     memcpy(s->regs, d1094xx_get_reset_regs(s->revision), sizeof(s->regs));
+    s->regs[D1094XX_TURNOFF_REASON] = reason;
+    qemu_irq_raise(s->reset_n);
     d1094xx_update_outport(s);
     qemu_set_irq(s->vregusb, (s->regs[D1094XX_SUPPLY_ENABLE_2] & D1094XX_SUPPLY_ENABLE_2_VREGUSB_EN) != 0);
     s->output_gains[D1094XX_OUTPUT_MONO] = D1094XX_GAIN_MUTE;
@@ -433,12 +643,16 @@ static void d1094xx_realize(DeviceState *dev, Error **errp) {
         return;
     }
 
+    s->regs[D1094XX_TURNOFF_REASON] = d1094xx_get_reset_regs(s->revision)[D1094XX_TURNOFF_REASON];
     debug_channel_init_device_regs(&s->dbg, dev, &d1094xx_debug_regs);
     DEBUG_LOG(&s->dbg, "PMIC revision: %02X\n", s->revision);
 }
 
 static void d1094xx_unrealize(DeviceState *dev) {
-    debug_channel_cleanup(&D1094XX(dev)->dbg);
+    D1094XXState *s = D1094XX(dev);
+    timer_del(&s->click.timer);
+    timer_del(&s->watchdog);
+    debug_channel_cleanup(&s->dbg);
 }
 
 static const Property d1094xx_properties[] = {
@@ -450,6 +664,10 @@ static void d1094xx_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
     D1094XXState *s = D1094XX(obj);
 
+    timer_init_ns(&s->click.timer, QEMU_CLOCK_VIRTUAL, d1094xx_click_tick, s);
+    timer_init_ns(&s->watchdog, QEMU_CLOCK_VIRTUAL, d1094xx_watchdog_expire, s);
+    qdev_init_gpio_in_named(dev, d1094xx_watchdog_input, "WDOG", 1);
+    qdev_init_gpio_out_named(dev, &s->reset_n, "RESET_N", 1);
     qdev_init_gpio_in_named(dev, d1094xx_on_off_handler, "ON_OFF", 1);
     qdev_init_gpio_in_named(dev, d1094xx_set_vbus, "VBUS", 1);
     qdev_init_gpio_out_named(dev, &s->pm_int, "PM_INT", 1);
@@ -466,7 +684,10 @@ static void d1094xx_init(Object *obj) {
 }
 
 static void d1094xx_finalize(Object *obj) {
-    audio_router_cleanup(&D1094XX(obj)->router);
+    D1094XXState *s = D1094XX(obj);
+    timer_deinit(&s->click.timer);
+    timer_deinit(&s->watchdog);
+    audio_router_cleanup(&s->router);
 }
 
 static void d1094xx_class_init(ObjectClass *klass, const void *_data) {

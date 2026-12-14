@@ -10,7 +10,9 @@
 #include "qobject/qlist.h"
 #include "qom/object.h"
 #include "system/address-spaces.h"
+#include "system/cpus.h"
 #include "system/reset.h"
+#include "system/runstate.h"
 #include "hw/core/loader.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/arm/machines-qom.h"
@@ -54,14 +56,14 @@ struct pmb887x_machine_t {
 	bool has_quirks;
 };
 
-static bool initial_cpu_reset = true;
+static bool power_on_reset = true;
+static bool wait_for_serial;
 
 static uint32_t pmb887x_get_initial_pc(void) {
 #if PMB887X_IO_BRIDGE
 	return 0x00400000;
 #else
-	const char *wait_for_serial = getenv("PMB887X_WAIT_FOR_SERIAL");
-	return wait_for_serial && strcmp(wait_for_serial, "1") == 0 ? 0x00082000 : 0x00000000;
+	return wait_for_serial ? 0x00082000 : 0x00000000;
 #endif
 }
 
@@ -74,8 +76,21 @@ static void pmb887x_cpu_reset(void *opaque) {
 	CPUState *cpu = opaque;
 
 	cpu_reset(cpu);
-	cpu_set_pc(cpu, initial_cpu_reset ? pmb887x_get_initial_pc() : 0x00000000);
-	initial_cpu_reset = false;
+	cpu_set_pc(cpu, power_on_reset ? pmb887x_get_initial_pc() : 0x00000000);
+	power_on_reset = false;
+}
+
+static void pmb887x_power_reset(void *_opaque, int _id, int level) {
+	if (level)
+		return;
+
+	if (wait_for_serial) {
+		power_on_reset = true;
+		qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+	} else {
+		cpu_stop_current();
+		qemu_system_shutdown_request(SHUTDOWN_CAUSE_GUEST_SHUTDOWN);
+	}
 }
 
 static void pmb887x_cpu_clock_update(void *opaque, ClockEvent _event) {
@@ -349,6 +364,7 @@ static void pmb887x_init(MachineState *machine) {
 
 	// System Control Unit
 	DeviceState *scu = pmb887x_new_cpu_module("SCU");
+	qdev_init_gpio_in_named(scu, pmb887x_power_reset, "RESET", 1);
 	if (has_memory_timing)
 		pmb887x_memory_timing_init(CPU(cpu), cgu, scu);
 	const char *stop_on_excp = getenv("QEMU_ARM_STOP_ON_EXCP");
@@ -432,7 +448,8 @@ static void pmb887x_init(MachineState *machine) {
 	pmb8876_io_bridge_set_vic(vic);
 #else
 	const char *wait_for_serial_flag = getenv("PMB887X_WAIT_FOR_SERIAL");
-	if (wait_for_serial_flag && strcmp(wait_for_serial_flag, "1") == 0) {
+	wait_for_serial = wait_for_serial_flag && strcmp(wait_for_serial_flag, "1") == 0;
+	if (wait_for_serial) {
 		uint8_t wait_for_serial_rom[] = {
 			0xf1, 0x04, 0xa0, 0xe3, 0x42, 0x1f, 0xa0, 0xe3, 0x00, 0x10, 0x80, 0xe5,
 			0x76, 0x1f, 0xa0, 0xe3, 0x18, 0x10, 0x80, 0xe5, 0x0c, 0x10, 0xa0, 0xe3,
