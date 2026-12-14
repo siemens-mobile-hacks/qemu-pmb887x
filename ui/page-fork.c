@@ -186,6 +186,7 @@ typedef struct {
 } PageLink;
 
 static PageLink gsm, bluetooth;
+static int bt_powered;
 
 static PageLink *page_link(Chardev *chr)
 {
@@ -310,13 +311,26 @@ static void page_relay_chr_class_init(ObjectClass *oc, const void *data)
     cc->chr_write = page_relay_chr_write;
 }
 
+#ifdef CONFIG_WASM_UI
+static void page_bt_power(Chardev *chr, int on)
+{
+    qatomic_set(&bt_powered, on);
+}
+
+static void page_bt_chr_class_init(ObjectClass *oc, const void *data)
+{
+    page_relay_chr_class_init(oc, data);
+    CHARDEV_CLASS(oc)->chr_set_fe_open = page_bt_power;
+}
+#endif
+
 /* one chardev per transport, named as the page boots it */
 static const TypeInfo page_relay_chr_types[] = {
 #ifdef CONFIG_WASM_UI
     {
         .name = "chardev-wasm-bt",
         .parent = TYPE_CHARDEV,
-        .class_init = page_relay_chr_class_init,
+        .class_init = page_bt_chr_class_init,
     }, {
         .name = "chardev-wasm-gsm",
         .parent = TYPE_CHARDEV,
@@ -396,7 +410,7 @@ size_t page_relay_put(const uint8_t *data, size_t len)
 
 bool page_bt_ready(void)
 {
-    return bluetooth.bh != NULL;
+    return bluetooth.bh != NULL && qatomic_read(&bt_powered);
 }
 
 void page_bt_open(bool open)
