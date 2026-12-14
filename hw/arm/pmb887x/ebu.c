@@ -38,6 +38,7 @@ struct pmb887x_ebu_t {
 	uint32_t revision;
 	MemoryRegion *cs[8];
 	MemoryRegion regions[8];
+	MemoryRegion writable_overlap[4];
 	pmb887x_ebu_user_data_t user_data[8];
 	pmb887x_clc_reg_t clc;
 	
@@ -53,6 +54,24 @@ struct pmb887x_ebu_t {
 	uint32_t sdrmod[2];
 };
 
+static void ebu_update_overlap(pmb887x_ebu_t *p, int cs) {
+	MemoryRegion *primary = &p->regions[cs];
+	MemoryRegion *mirror = &p->regions[cs + 4];
+	MemoryRegion *overlap = &p->writable_overlap[cs];
+	hwaddr start = MAX(primary->addr, mirror->addr);
+	hwaddr end = MIN(primary->addr + memory_region_size(primary), mirror->addr + memory_region_size(mirror));
+
+	if (!primary->enabled || !primary->discard_writes || !mirror->enabled || mirror->discard_writes || start >= end) {
+		memory_region_set_enabled(overlap, false);
+		return;
+	}
+
+	memory_region_set_alias_offset(overlap, primary->alias_offset + (start - primary->addr));
+	memory_region_set_size(overlap, end - start);
+	memory_region_set_address(overlap, start);
+	memory_region_set_enabled(overlap, true);
+}
+
 static void ebu_update_state(pmb887x_ebu_t *p) {
 	bool is_ebu_enabled = pmb887x_clc_is_enabled(&p->clc);
 	
@@ -64,39 +83,33 @@ static void ebu_update_state(pmb887x_ebu_t *p) {
 		uint32_t mask = (p->addrsel[i] & EBU_ADDRSEL_MASK) >> EBU_ADDRSEL_MASK_SHIFT;
 		
 		bool is_enabled = is_ebu_enabled && (p->addrsel[i] & EBU_ADDRSEL_REGENAB);
-		bool is_ram = p->cs[i] && memory_region_is_ram(p->cs[i]);
-		bool is_ro = is_ram && (p->buscon[i] & EBU_BUSCON_WRITE) != 0;
+		bool discard_writes = p->cs[i] && (p->buscon[i] & EBU_BUSCON_WRITE);
 		uint32_t addr = base << 12;
 		uint32_t size = (1 << (27 - mask));
 		
 		bool state_changed = memory_region_size(region) != size || region->addr != addr ||
-			region->enabled != is_enabled || region->readonly != is_ro;
+			region->enabled != is_enabled || region->discard_writes != discard_writes;
 		
 		if (state_changed) {
 			if (is_enabled && !region->enabled) {
-				DEBUG_LOG(&p->dbg, "CS%d enable region %08X-%08X%s [%dM]\n", i, addr, addr + size - 1, is_ro ? " [RO]" : " [RW]", size / 1024 / 1024);
+				DEBUG_LOG(&p->dbg, "CS%d enable region %08X-%08X%s [%dM]\n", i, addr, addr + size - 1, discard_writes ? " [RO]" : " [RW]", size / 1024 / 1024);
 			} else if (!is_enabled && region->enabled) {
 				DEBUG_LOG(&p->dbg, "CS%d disable region %08X-%08X [%dM]\n", i, addr, addr + size - 1, size / 1024 / 1024);
 			} else if (is_enabled) {
-				DEBUG_LOG(&p->dbg, "CS%d update region %08X-%08X%s [%dM]\n", i, addr, addr + size - 1, is_ro ? " [RO]" : " [RW]", size / 1024 / 1024);
-			}
-			
-			if (region->addr != addr && memory_region_is_mapped(region)) {
-				// Remove memory from CPU space
-				memory_region_del_subregion(get_system_memory(), region);
+				DEBUG_LOG(&p->dbg, "CS%d update region %08X-%08X%s [%dM]\n", i, addr, addr + size - 1, discard_writes ? " [RO]" : " [RW]", size / 1024 / 1024);
 			}
 			
 			memory_region_set_enabled(region, is_enabled);
 			memory_region_set_size(region, size);
 			if (p->cs[i])
 				memory_region_set_alias_offset(region, addr & (memory_region_size(p->cs[i]) - 1));
-			memory_region_set_readonly(region, is_ro);
-			
-			if (!memory_region_is_mapped(region)) {
-				// Add memory to CPU space
-				memory_region_add_subregion_overlap(get_system_memory(), addr, region, 1007 - i);
-			}
+			memory_region_set_discard_writes(region, discard_writes);
+			memory_region_set_address(region, addr);
 		}
+	}
+	for (int cs = 0; cs < 4; cs++) {
+		if (p->cs[cs] && p->cs[cs] == p->cs[cs + 4])
+			ebu_update_overlap(p, cs);
 	}
 	memory_region_transaction_commit();
 }
@@ -379,7 +392,17 @@ static void ebu_realize(DeviceState *dev, Error **errp) {
 			memory_region_init_io(&p->regions[i], OBJECT(dev), &unmapped_io_ops, &p->user_data[i], memory_region_name, 1 << 27);
 		}
 		
+		int priority = 1000 + (7 - i) * 2;
 		memory_region_set_enabled(&p->regions[i], false);
+		memory_region_add_subregion_overlap(get_system_memory(), 0, &p->regions[i], priority);
+
+		if (i < 4 && p->cs[i] && p->cs[i] == p->cs[i + 4]) {
+			MemoryRegion *overlap = &p->writable_overlap[i];
+			sprintf(memory_region_name, "EBU_CS%d_overlap", i);
+			memory_region_init_alias(overlap, OBJECT(dev), memory_region_name, p->cs[i], 0, 0);
+			memory_region_set_enabled(overlap, false);
+			memory_region_add_subregion_overlap(get_system_memory(), 0, overlap, priority + 1);
+		}
 	}
 }
 
