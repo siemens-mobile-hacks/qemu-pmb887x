@@ -90,7 +90,9 @@ struct ReservedRegion {
  * @size: the size of the section; will not exceed @mr's boundaries
  * @offset_within_address_space: the address of the first byte of the section
  *     relative to the region's address space
- * @readonly: writes to this section are ignored
+ * @readonly: RAM is mapped read-only
+ * @discard_writes: ignore guest writes through this mapping, including MMIO
+ * @tlb_write_flags: precomputed write flags in address space dispatch sections
  * @nonvolatile: this section is non-volatile
  * @unmergeable: this section should not get merged with adjacent sections
  */
@@ -101,8 +103,10 @@ struct MemoryRegionSection {
     hwaddr offset_within_region;
     hwaddr offset_within_address_space;
     bool readonly;
+    bool discard_writes;
     bool nonvolatile;
     bool unmergeable;
+    uint32_t tlb_write_flags;
 };
 
 typedef struct IOMMUTLBEntry IOMMUTLBEntry;
@@ -567,6 +571,7 @@ struct MemoryRegion {
     bool ram;
     bool subpage;
     bool readonly; /* For RAM regions */
+    bool discard_writes;
     bool nonvolatile;
     bool rom_device;
     bool flush_coalesced_mmio;
@@ -992,6 +997,7 @@ static inline bool MemoryRegionSection_eq(MemoryRegionSection *a,
            a->offset_within_address_space == b->offset_within_address_space &&
            int128_eq(a->size, b->size) &&
            a->readonly == b->readonly &&
+           a->discard_writes == b->discard_writes &&
            a->nonvolatile == b->nonvolatile;
 }
 
@@ -2006,6 +2012,16 @@ uint8_t memory_region_get_fetch_kind(MemoryRegion *mr);
  * @readonly: whether the region is to be ROM or RAM.
  */
 void memory_region_set_readonly(MemoryRegion *mr, bool readonly);
+
+/**
+ * memory_region_set_discard_writes: Suppress guest writes through a mapping.
+ *
+ * @mr: the region, container or alias to update
+ * @discard_writes: ignore writes to RAM and device callbacks when true
+ *
+ * Reads, ROM loading and debug accesses are unaffected.
+ */
+void memory_region_set_discard_writes(MemoryRegion *mr, bool discard_writes);
 
 /**
  * memory_region_set_nonvolatile: Turn a memory region non-volatile

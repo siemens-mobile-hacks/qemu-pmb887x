@@ -4536,7 +4536,16 @@ foreach target : target_dirs
                  c_args: c_args,
                  build_by_default: false)
 
-  foreach test_name, test_config : target_unit_tests.get(target, {})
+  target_tests = target_unit_tests.get(target, {})
+  if target == 'arm-softmmu'
+    target_tests += {
+      'memory-readonly': {
+        'config': 'CONFIG_TCG',
+        'sources': files('tests/unit/test-memory-readonly.c'),
+      },
+    }
+  endif
+  foreach test_name, test_config : target_tests
     required_config = test_config.get('config', '')
     if required_config != '' and required_config not in config_target
       continue

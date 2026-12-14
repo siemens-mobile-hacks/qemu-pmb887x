@@ -33,6 +33,7 @@
 #endif /* CONFIG_TCG */
 
 #include "exec/cputlb.h"
+#include "exec/tlb-flags.h"
 #include "exec/page-protection.h"
 #include "exec/target_page.h"
 #include "exec/translation-block.h"
@@ -402,7 +403,7 @@ address_space_translate_internal(AddressSpaceDispatch *d, hwaddr addr, hwaddr *x
  * memory region and then through the target address space.
  *
  * @iommu_mr: the IOMMU memory region that we start the translation from
- * @addr: the address to be translated through the MMU
+ * @section: mapping of the current IOMMU
  * @xlat: the translated address offset within the destination memory region.
  *        It cannot be %NULL.
  * @plen_out: valid read/write length of the translated address. It
@@ -420,6 +421,7 @@ address_space_translate_internal(AddressSpaceDispatch *d, hwaddr addr, hwaddr *x
  * part of flatview_do_translate and address_space_translate_cached.
  */
 static MemoryRegionSection address_space_translate_iommu(IOMMUMemoryRegion *iommu_mr,
+                                                         const MemoryRegionSection *section,
                                                          hwaddr *xlat,
                                                          hwaddr *plen_out,
                                                          hwaddr *page_mask_out,
@@ -428,7 +430,7 @@ static MemoryRegionSection address_space_translate_iommu(IOMMUMemoryRegion *iomm
                                                          AddressSpace **target_as,
                                                          MemTxAttrs attrs)
 {
-    MemoryRegionSection *section;
+    bool discard = false;
     hwaddr page_mask = (hwaddr)-1;
 
     do {
@@ -436,6 +438,13 @@ static MemoryRegionSection address_space_translate_iommu(IOMMUMemoryRegion *iomm
         IOMMUMemoryRegionClass *imrc = memory_region_get_iommu_class_nocheck(iommu_mr);
         int iommu_idx = 0;
         IOMMUTLBEntry iotlb;
+
+        if (is_write && !attrs.debug) {
+            hwaddr offset = addr - section->offset_within_region;
+            Int128 left = int128_sub(section->size, int128_make64(offset));
+            *plen_out = int128_get64(int128_min(left, int128_make64(*plen_out)));
+            discard |= section->discard_writes;
+        }
 
         if (imrc->attrs_to_index) {
             iommu_idx = imrc->attrs_to_index(iommu_mr, attrs);
@@ -464,7 +473,9 @@ static MemoryRegionSection address_space_translate_iommu(IOMMUMemoryRegion *iomm
     if (page_mask_out) {
         *page_mask_out = page_mask;
     }
-    return *section;
+    MemoryRegionSection target = *section;
+    target.discard_writes |= discard;
+    return target;
 
 unassigned:
     return (MemoryRegionSection) { .mr = &io_mem_unassigned };
@@ -514,7 +525,7 @@ static MemoryRegionSection flatview_do_translate(FlatView *fv,
 
     iommu_mr = memory_region_get_iommu(section->mr);
     if (unlikely(iommu_mr)) {
-        return address_space_translate_iommu(iommu_mr, xlat,
+        return address_space_translate_iommu(iommu_mr, section, xlat,
                                              plen_out, page_mask_out,
                                              is_write, is_mmio,
                                              target_as, attrs);
@@ -565,9 +576,10 @@ iotlb_fail:
 }
 
 /* Called from RCU critical section */
-MemoryRegion *flatview_translate(FlatView *fv, hwaddr addr, hwaddr *xlat,
-                                 hwaddr *plen, bool is_write,
-                                 MemTxAttrs attrs)
+static MemoryRegion *flatview_translate_access(FlatView *fv, hwaddr addr,
+                                               hwaddr *xlat, hwaddr *plen,
+                                               bool is_write, MemTxAttrs attrs,
+                                               bool *discard)
 {
     MemoryRegion *mr;
     MemoryRegionSection section;
@@ -577,6 +589,14 @@ MemoryRegion *flatview_translate(FlatView *fv, hwaddr addr, hwaddr *xlat,
     section = flatview_do_translate(fv, addr, xlat, plen, NULL,
                                     is_write, true, &as, attrs);
     mr = section.mr;
+    if (discard) {
+        *discard = is_write && section.discard_writes && !attrs.debug;
+        if (unlikely(*discard) && !memory_region_is_ram(mr)) {
+            hwaddr offset = *xlat - section.offset_within_region;
+            Int128 left = int128_sub(section.size, int128_make64(offset));
+            *plen = int128_get64(int128_min(left, int128_make64(*plen)));
+        }
+    }
 
     if (xen_map_cache_enabled() &&
         memory_access_is_direct(mr, is_write, attrs)) {
@@ -586,6 +606,13 @@ MemoryRegion *flatview_translate(FlatView *fv, hwaddr addr, hwaddr *xlat,
     }
 
     return mr;
+}
+
+MemoryRegion *flatview_translate(FlatView *fv, hwaddr addr, hwaddr *xlat,
+                                 hwaddr *plen, bool is_write,
+                                 MemTxAttrs attrs)
+{
+    return flatview_translate_access(fv, addr, xlat, plen, is_write, attrs, NULL);
 }
 
 #ifdef CONFIG_TCG
@@ -685,7 +712,8 @@ void tcg_iommu_init_notifier_list(CPUState *cpu)
 MemoryRegionSection *
 address_space_translate_for_iotlb(CPUState *cpu, int asidx, hwaddr orig_addr,
                                   hwaddr *xlat, hwaddr *plen,
-                                  MemTxAttrs attrs, int *prot)
+                                  MemTxAttrs attrs, int *prot,
+                                  const MemoryRegionSection **write_section)
 {
     MemoryRegionSection *section;
     IOMMUMemoryRegion *iommu_mr;
@@ -695,17 +723,12 @@ address_space_translate_for_iotlb(CPUState *cpu, int asidx, hwaddr orig_addr,
     hwaddr addr = orig_addr;
     AddressSpaceDispatch *d = address_space_to_dispatch(cpu->cpu_ases[asidx].as);
 
-    for (;;) {
-        section = address_space_translate_internal(d, addr, &addr, plen, false);
-
-        iommu_mr = memory_region_get_iommu(section->mr);
-        if (!iommu_mr) {
-            break;
-        }
-
+    section = address_space_translate_internal(d, addr, &addr, plen, false);
+    *write_section = section;
+    while ((iommu_mr = memory_region_get_iommu(section->mr))) {
         imrc = memory_region_get_iommu_class_nocheck(iommu_mr);
 
-        iommu_idx = imrc->attrs_to_index(iommu_mr, attrs);
+        iommu_idx = memory_region_iommu_attrs_to_index(iommu_mr, attrs);
         tcg_register_iommu_notifier(cpu, iommu_mr, iommu_idx);
         /* We need all the permissions, so pass IOMMU_NONE so the IOMMU
          * doesn't short-cut its translation table walk.
@@ -729,6 +752,10 @@ address_space_translate_for_iotlb(CPUState *cpu, int asidx, hwaddr orig_addr,
         }
 
         d = flatview_to_dispatch(address_space_to_flatview(iotlb.target_as));
+        section = address_space_translate_internal(d, addr, &addr, plen, false);
+        if (!(*write_section)->discard_writes) {
+            *write_section = section;
+        }
     }
 
     assert(!memory_region_is_iommu(section->mr));
@@ -746,6 +773,7 @@ translate_fail:
      */
     assert((orig_addr & ~TARGET_PAGE_MASK) == 0);
     *xlat = orig_addr;
+    *write_section = &d->map.sections[PHYS_SECTION_UNASSIGNED];
     return &d->map.sections[PHYS_SECTION_UNASSIGNED];
 }
 
@@ -1414,6 +1442,17 @@ static int subpage_register(subpage_t *mmio, uint32_t start, uint32_t end,
                             uint16_t section);
 static subpage_t *subpage_init(FlatView *fv, hwaddr base);
 
+static void phys_section_update_write_flags(MemoryRegionSection *section)
+{
+    bool ram = memory_region_is_ram(section->mr);
+    uint32_t flags = ram ? 0 : TLB_MMIO;
+
+    if (section->discard_writes || (ram && section->readonly)) {
+        flags = TLB_DISCARD_WRITE;
+    }
+    qatomic_set(&section->tlb_write_flags, flags);
+}
+
 static uint16_t phys_section_add(PhysPageMap *map,
                                  MemoryRegionSection *section)
 {
@@ -1423,6 +1462,7 @@ static uint16_t phys_section_add(PhysPageMap *map,
                                 map->sections_nb_alloc);
     }
     map->sections[map->sections_nb] = *section;
+    phys_section_update_write_flags(&map->sections[map->sections_nb]);
     memory_region_ref(section->mr);
     return map->sections_nb++;
 }
@@ -3128,6 +3168,7 @@ void address_space_dispatch_update_sections(
 
         if (i != PHYS_SECTION_UNASSIGNED && !section->mr->subpage) {
             update_section(fv, section);
+            phys_section_update_write_flags(section);
         }
     }
 }
@@ -3343,10 +3384,6 @@ static MemTxResult flatview_write_continue_step(MemTxAttrs attrs,
                                                 hwaddr len, hwaddr mr_addr,
                                                 hwaddr *l, MemoryRegion *mr)
 {
-    if (!flatview_access_allowed(mr, attrs, mr_addr, *l)) {
-        return MEMTX_ACCESS_ERROR;
-    }
-
     if (!memory_access_is_direct(mr, true, attrs)) {
         uint64_t val;
         MemTxResult result;
@@ -3390,50 +3427,34 @@ static MemTxResult flatview_write_continue_step(MemTxAttrs attrs,
     }
 }
 
-/* Called within RCU critical section.  */
-static MemTxResult flatview_write_continue(FlatView *fv, hwaddr addr,
-                                           MemTxAttrs attrs,
-                                           const void *ptr,
-                                           hwaddr len, hwaddr mr_addr,
-                                           hwaddr l, MemoryRegion *mr)
+/* Called from RCU critical section.  */
+static MemTxResult flatview_write(FlatView *fv, hwaddr addr, MemTxAttrs attrs,
+                                  const void *ptr, hwaddr len)
 {
     MemTxResult result = MEMTX_OK;
     const uint8_t *buf = ptr;
 
-    for (;;) {
-        result |= flatview_write_continue_step(attrs, buf, len, mr_addr, &l,
-                                               mr);
+    do {
+        hwaddr l = len, mr_addr;
+        bool discard;
+        MemoryRegion *mr = flatview_translate_access(fv, addr, &mr_addr, &l,
+                                                     true, attrs, &discard);
 
+        if (!flatview_access_allowed(mr, attrs, mr_addr, l)) {
+            if (buf == ptr) {
+                return MEMTX_ACCESS_ERROR;
+            }
+            result |= MEMTX_ACCESS_ERROR;
+        } else if (likely(!discard)) {
+            result |= flatview_write_continue_step(attrs, buf, len, mr_addr,
+                                                   &l, mr);
+        }
         len -= l;
         buf += l;
         addr += l;
-
-        if (!len) {
-            break;
-        }
-
-        l = len;
-        mr = flatview_translate(fv, addr, &mr_addr, &l, true, attrs);
-    }
+    } while (len);
 
     return result;
-}
-
-/* Called from RCU critical section.  */
-static MemTxResult flatview_write(FlatView *fv, hwaddr addr, MemTxAttrs attrs,
-                                  const void *buf, hwaddr len)
-{
-    hwaddr l;
-    hwaddr mr_addr;
-    MemoryRegion *mr;
-
-    l = len;
-    mr = flatview_translate(fv, addr, &mr_addr, &l, true, attrs);
-    if (!flatview_access_allowed(mr, attrs, mr_addr, l)) {
-        return MEMTX_ACCESS_ERROR;
-    }
-    return flatview_write_continue(fv, addr, attrs, buf, len,
-                                   mr_addr, l, mr);
 }
 
 static MemTxResult flatview_read_continue_step(MemTxAttrs attrs, uint8_t *buf,
@@ -3799,10 +3820,11 @@ flatview_extend_translation(FlatView *fv, hwaddr addr,
             return done;
         }
 
+        bool discard;
         len = target_len;
-        this_mr = flatview_translate(fv, addr, &xlat,
-                                     &len, is_write, attrs);
-        if (this_mr != mr || xlat != base + done) {
+        this_mr = flatview_translate_access(fv, addr, &xlat, &len,
+                                            is_write, attrs, &discard);
+        if (discard || this_mr != mr || xlat != base + done) {
             return done;
         }
     }
@@ -3835,9 +3857,11 @@ void *address_space_map(AddressSpace *as,
     l = len;
     RCU_READ_LOCK_GUARD();
     fv = address_space_to_flatview(as);
-    mr = flatview_translate(fv, addr, &xlat, &l, is_write, attrs);
+    bool discard;
+    mr = flatview_translate_access(fv, addr, &xlat, &l, is_write, attrs,
+                                   &discard);
 
-    if (!memory_access_is_direct(mr, is_write, attrs)) {
+    if (discard || !memory_access_is_direct(mr, is_write, attrs)) {
         size_t used = qatomic_read(&as->bounce_buffer_size);
         for (;;) {
             hwaddr alloc = MIN(as->max_bounce_buffer_size - used, l);
@@ -3934,7 +3958,7 @@ void physical_memory_unmap(void *buffer, hwaddr len,
 #define ARG1_DECL                AddressSpace *as
 #define ARG1                     as
 #define SUFFIX
-#define TRANSLATE(...)           address_space_translate(as, __VA_ARGS__)
+#define TRANSLATE(...)           flatview_translate_access(address_space_to_flatview(as), __VA_ARGS__)
 #define RCU_READ_LOCK(...)       rcu_read_lock()
 #define RCU_READ_UNLOCK(...)     rcu_read_unlock()
 #include "memory_ldst.c.inc"
@@ -3968,7 +3992,8 @@ int64_t address_space_cache_init(MemoryRegionCache *cache,
 
     mr = cache->mrs.mr;
     memory_region_ref(mr);
-    if (memory_access_is_direct(mr, is_write, MEMTXATTRS_UNSPECIFIED)) {
+    if (!(is_write && cache->mrs.discard_writes) &&
+        memory_access_is_direct(mr, is_write, MEMTXATTRS_UNSPECIFIED)) {
         /* We don't care about the memory attributes here as we're only
          * doing this if we found actual RAM, which behaves the same
          * regardless of attributes; so UNSPECIFIED is fine.
@@ -4019,7 +4044,7 @@ void address_space_cache_destroy(MemoryRegionCache *cache)
  */
 static inline MemoryRegion *address_space_translate_cached(
     const MemoryRegionCache *cache, hwaddr addr, hwaddr *xlat,
-    hwaddr *plen, bool is_write, MemTxAttrs attrs)
+    hwaddr *plen, bool is_write, MemTxAttrs attrs, bool *discard)
 {
     MemoryRegionSection section;
     MemoryRegion *mr;
@@ -4031,44 +4056,17 @@ static inline MemoryRegion *address_space_translate_cached(
 
     mr = cache->mrs.mr;
     iommu_mr = memory_region_get_iommu(mr);
-    if (!iommu_mr) {
-        /* MMIO region.  */
-        return mr;
+    const MemoryRegionSection *target = &cache->mrs;
+    if (iommu_mr) {
+        section = address_space_translate_iommu(iommu_mr, target, xlat, plen,
+                                                NULL, is_write, true,
+                                                &target_as, attrs);
+        target = &section;
     }
-
-    section = address_space_translate_iommu(iommu_mr, xlat, plen,
-                                            NULL, is_write, true,
-                                            &target_as, attrs);
-    return section.mr;
-}
-
-/* Called within RCU critical section.  */
-static MemTxResult address_space_write_continue_cached(MemTxAttrs attrs,
-                                                       const void *ptr,
-                                                       hwaddr len,
-                                                       hwaddr mr_addr,
-                                                       hwaddr l,
-                                                       MemoryRegion *mr)
-{
-    MemTxResult result = MEMTX_OK;
-    const uint8_t *buf = ptr;
-
-    for (;;) {
-        result |= flatview_write_continue_step(attrs, buf, len, mr_addr, &l,
-                                               mr);
-
-        len -= l;
-        buf += l;
-        mr_addr += l;
-
-        if (!len) {
-            break;
-        }
-
-        l = len;
+    if (discard) {
+        *discard = is_write && target->discard_writes && !attrs.debug;
     }
-
-    return result;
+    return target->mr;
 }
 
 /* Called within RCU critical section.  */
@@ -4107,7 +4105,7 @@ address_space_read_cached_slow(const MemoryRegionCache *cache, hwaddr addr,
 
     l = len;
     mr = address_space_translate_cached(cache, addr, &mr_addr, &l, false,
-                                        MEMTXATTRS_UNSPECIFIED);
+                                        MEMTXATTRS_UNSPECIFIED, NULL);
     return address_space_read_continue_cached(MEMTXATTRS_UNSPECIFIED,
                                               buf, len, mr_addr, l, mr);
 }
@@ -4119,14 +4117,11 @@ MemTxResult
 address_space_write_cached_slow(const MemoryRegionCache *cache, hwaddr addr,
                                     const void *buf, hwaddr len)
 {
-    hwaddr mr_addr, l;
-    MemoryRegion *mr;
+    hwaddr offset = cache->xlat - cache->mrs.offset_within_region;
+    hwaddr base = cache->mrs.offset_within_address_space + offset;
 
-    l = len;
-    mr = address_space_translate_cached(cache, addr, &mr_addr, &l, true,
-                                        MEMTXATTRS_UNSPECIFIED);
-    return address_space_write_continue_cached(MEMTXATTRS_UNSPECIFIED,
-                                               buf, len, mr_addr, l, mr);
+    return flatview_write(cache->fv, base + addr, MEMTXATTRS_UNSPECIFIED,
+                          buf, len);
 }
 
 #define ARG1_DECL                const MemoryRegionCache *cache

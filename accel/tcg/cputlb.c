@@ -1107,6 +1107,7 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
     CPUTLBDesc *desc = &tlb->d[mmu_idx];
     MemoryRegionSection *section;
     unsigned int index, read_flags, write_flags;
+    const MemoryRegionSection *write_section;
     uintptr_t addend;
     CPUTLBEntry *te, tn;
     hwaddr iotlb, xlat, sz, paddr_page;
@@ -1131,7 +1132,8 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
     prot = full->prot;
     asidx = cpu_asidx_from_attrs(cpu, full->attrs);
     section = address_space_translate_for_iotlb(cpu, asidx, paddr_page,
-                                                &xlat, &sz, full->attrs, &prot);
+                                                &xlat, &sz, full->attrs, &prot,
+                                                &write_section);
     assert(sz >= TARGET_PAGE_SIZE);
 
     tlb_debug("vaddr=%016" VADDR_PRIx " paddr=0x" HWADDR_FMT_plx
@@ -1164,7 +1166,7 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
          * the page is actually writable.
          */
         if (prot & PAGE_WRITE) {
-            if (section->readonly) {
+            if (write_section->tlb_write_flags & TLB_DISCARD_WRITE) {
                 write_flags |= TLB_DISCARD_WRITE;
             } else if (physical_memory_is_clean(iotlb)) {
                 write_flags |= TLB_NOTDIRTY;
@@ -1173,14 +1175,9 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
     } else {
         /* I/O or ROMD */
         iotlb = xlat;
-        /*
-         * Writes to romd devices must go through MMIO to enable write.
-         * Reads to romd devices go through the ram_ptr found above,
-         * but of course reads to I/O must go through MMIO.
-         */
-        write_flags |= TLB_MMIO;
+        write_flags |= write_section->tlb_write_flags;
         if (!is_romd) {
-            read_flags = write_flags;
+            read_flags |= TLB_MMIO;
         }
     }
 
