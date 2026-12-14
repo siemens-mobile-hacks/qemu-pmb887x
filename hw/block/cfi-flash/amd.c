@@ -10,6 +10,7 @@
 #define CFI_AMD_STATUS_WRITE_BUFFER_ABORT       BIT(1)
 #define CFI_AMD_STATUS_ERASE_TOGGLE             BIT(2)
 #define CFI_AMD_STATUS_ERASE_STARTED            BIT(3)
+#define CFI_AMD_STATUS_EXCEEDED_TIMING_LIMITS   BIT(5)
 #define CFI_AMD_STATUS_TOGGLE                   BIT(6)
 #define CFI_AMD_STATUS_DATA_POLLING             BIT(7)
 
@@ -41,6 +42,7 @@ typedef enum CFIAmdPriVersion CFIAmdPriVersion;
 typedef enum CFIAmdMode CFIAmdMode;
 typedef enum CFIAmdPending CFIAmdPending;
 typedef enum CFIAmdOperation CFIAmdOperation;
+typedef struct CFIAmdBufferWord CFIAmdBufferWord;
 typedef struct CFIAmdPart CFIAmdPart;
 typedef struct CFIAmdState CFIAmdState;
 
@@ -126,8 +128,16 @@ enum CFIAmdPending {
 enum CFIAmdOperation {
     CFI_AMD_OPERATION_NONE,
     CFI_AMD_OPERATION_PROGRAM,
+    CFI_AMD_OPERATION_ARRAY_PROGRAM,
+    CFI_AMD_OPERATION_PROGRAM_FAILING,
+    CFI_AMD_OPERATION_PROGRAM_FAILED,
     CFI_AMD_OPERATION_ERASE,
     CFI_AMD_OPERATION_BUFFER_ABORT,
+};
+
+struct CFIAmdBufferWord {
+    uint16_t value;
+    bool loaded;
 };
 
 struct CFIAmdPart {
@@ -147,13 +157,14 @@ struct CFIAmdPart {
     CFIFlashBlock *erase_block;
     bool erase_suspended;
     int64_t erase_remaining_ns;
-    bool program_suspended;
+    CFIAmdOperation suspended_program;
+    uint16_t suspended_polling_data;
     int64_t program_remaining_ns;
 
     CFIFlashBlock *buffer_block;
     uint32_t buffer_page;
     uint32_t buffer_loads;
-    uint16_t *buffer;
+    CFIAmdBufferWord *buffer;
 };
 
 struct CFIAmdState {
@@ -186,7 +197,7 @@ static const char *const CFI_AMD_MODE_NAMES[] = {
 
 static void cfi_amd_update_read_array(CFIAmdPart *ap) {
     ap->parent.read_array = ap->mode == CFI_AMD_MODE_READ_ARRAY && ap->operation == CFI_AMD_OPERATION_NONE &&
-        !ap->erase_suspended && !ap->program_suspended;
+        !ap->erase_suspended && ap->suspended_program == CFI_AMD_OPERATION_NONE;
 }
 
 static void cfi_amd_set_mode(CFIAmdPart *ap, CFIAmdMode mode) {
@@ -219,7 +230,8 @@ static void cfi_amd_operation_done(void *opaque) {
     DEBUG_LOG(&p->flash->dbg, "<%d> embedded operation finished\n", p->n);
     if (ap->operation == CFI_AMD_OPERATION_ERASE)
         ap->erase_block = NULL;
-    ap->operation = CFI_AMD_OPERATION_NONE;
+    ap->operation = ap->operation == CFI_AMD_OPERATION_PROGRAM_FAILING ?
+        CFI_AMD_OPERATION_PROGRAM_FAILED : CFI_AMD_OPERATION_NONE;
     cfi_amd_update_read_array(ap);
 }
 
@@ -242,13 +254,21 @@ static uint16_t cfi_amd_toggle(CFIAmdPart *ap, uint16_t bits) {
 static uint16_t cfi_amd_read_status(CFIAmdPart *ap, uint32_t offset) {
     CFIFlashPart *p = &ap->parent;
     uint16_t data_polling = ~ap->polling_data & CFI_AMD_STATUS_DATA_POLLING;
+    uint16_t array_status = data_polling | CFI_AMD_STATUS_ERASE_TOGGLE;
 
     switch (ap->operation) {
         case CFI_AMD_OPERATION_PROGRAM:
             return data_polling | cfi_amd_toggle(ap, CFI_AMD_STATUS_TOGGLE);
 
+        case CFI_AMD_OPERATION_ARRAY_PROGRAM:
+        case CFI_AMD_OPERATION_PROGRAM_FAILING:
+            return array_status | cfi_amd_toggle(ap, CFI_AMD_STATUS_TOGGLE);
+
+        case CFI_AMD_OPERATION_PROGRAM_FAILED:
+            return array_status | CFI_AMD_STATUS_EXCEEDED_TIMING_LIMITS | cfi_amd_toggle(ap, CFI_AMD_STATUS_TOGGLE);
+
         case CFI_AMD_OPERATION_BUFFER_ABORT:
-            return data_polling | CFI_AMD_STATUS_WRITE_BUFFER_ABORT | cfi_amd_toggle(ap, CFI_AMD_STATUS_TOGGLE);
+            return array_status | CFI_AMD_STATUS_WRITE_BUFFER_ABORT | cfi_amd_toggle(ap, CFI_AMD_STATUS_TOGGLE);
 
         case CFI_AMD_OPERATION_ERASE: {
             uint16_t toggle_bits = CFI_AMD_STATUS_TOGGLE;
@@ -420,6 +440,16 @@ static void cfi_amd_secsi_program(CFIAmdPart *ap, uint16_t *otp_data, uint32_t d
         (int64_t) flash->word_program_typical_us * SCALE_US);
 }
 
+static bool cfi_amd_program_and_verify_word(CFIFlashPart *p, CFIFlashBlock *blk, uint32_t offset, uint16_t value) {
+    cfi_flash_program(p, blk, offset, value, sizeof(value));
+    return cfi_flash_array_read(p, offset, sizeof(value)) == value;
+}
+
+static void cfi_amd_start_array_program(CFIAmdPart *ap, uint16_t polling_data, bool verified, uint32_t duration_us) {
+    CFIAmdOperation operation = verified ? CFI_AMD_OPERATION_ARRAY_PROGRAM : CFI_AMD_OPERATION_PROGRAM_FAILING;
+    cfi_amd_start_operation(ap, operation, polling_data, (int64_t) duration_us * SCALE_US);
+}
+
 static void cfi_amd_program_word(CFIAmdPart *ap, uint32_t offset, uint16_t value) {
     CFIFlashPart *p = &ap->parent;
 
@@ -437,12 +467,13 @@ static void cfi_amd_program_word(CFIAmdPart *ap, uint32_t offset, uint16_t value
         return;
     }
     DEBUG_LOG(&p->flash->dbg, "<%d> program word %04X to %08X\n", p->n, value, p->flash->offset + offset);
-    if (cfi_flash_program(p, blk, offset, value, sizeof(value)) == CFI_FLASH_PROTECTED) {
+    if (blk->protected) {
         DEBUG_LOG(&p->flash->dbg, "<%d> program in a protected sector ignored\n", p->n);
         return;
     }
-    cfi_amd_start_operation(ap, CFI_AMD_OPERATION_PROGRAM, value,
-        (int64_t) p->flash->word_program_typical_us * SCALE_US);
+
+    bool verified = cfi_amd_program_and_verify_word(p, blk, offset, value);
+    cfi_amd_start_array_program(ap, value, verified, p->flash->word_program_typical_us);
 }
 
 static void cfi_amd_buffer_abort(CFIAmdPart *ap, uint32_t offset, uint16_t value) {
@@ -461,7 +492,7 @@ static void cfi_amd_buffer_start(CFIAmdPart *ap, uint32_t offset) {
 
     ap->buffer_block = cfi_flash_part_find_block(p, offset);
     ap->buffer_page = offset & ~(page_size - 1);
-    memset(ap->buffer, 0xFF, page_size);
+    memset(ap->buffer, 0, page_size / 2 * sizeof(*ap->buffer));
     ap->pending = CFI_AMD_PENDING_BUFFER_COUNT;
     DEBUG_LOG(&p->flash->dbg, "<%d> write to buffer at page %08X\n", p->n, p->flash->offset + ap->buffer_page);
 }
@@ -485,16 +516,14 @@ static void cfi_amd_buffer_write(CFIAmdPart *ap, uint32_t offset, uint16_t value
                 cfi_amd_buffer_abort(ap, offset, value);
                 return;
             }
-            ap->buffer[(offset - ap->buffer_page) >> 1] = value;
+            ap->buffer[(offset - ap->buffer_page) >> 1] = (CFIAmdBufferWord) { value, true };
             ap->polling_data = value;
             if (--ap->buffer_loads == 0)
                 ap->pending = CFI_AMD_PENDING_BUFFER_CONFIRM;
             break;
 
         case CFI_AMD_PENDING_BUFFER_CONFIRM: {
-            bool confirmed = value == CFI_AMD_CMD_PROGRAM_BUFFER_TO_FLASH &&
-                cfi_amd_block_contains(p, ap->buffer_block, offset);
-            if (!confirmed) {
+            if (value != CFI_AMD_CMD_PROGRAM_BUFFER_TO_FLASH) {
                 cfi_amd_buffer_abort(ap, offset, ap->polling_data);
                 return;
             }
@@ -510,10 +539,16 @@ static void cfi_amd_buffer_write(CFIAmdPart *ap, uint32_t offset, uint16_t value
                 ap->pending = CFI_AMD_PENDING_NONE;
                 return;
             }
-            for (uint32_t i = 0; i < page_size / 2; i++)
-                cfi_flash_program(p, ap->buffer_block, ap->buffer_page + i * 2, ap->buffer[i], sizeof(ap->buffer[i]));
-            cfi_amd_start_operation(ap, CFI_AMD_OPERATION_PROGRAM, ap->polling_data,
-                (int64_t) p->flash->buffer_program_typical_us * SCALE_US);
+
+            bool verified = true;
+            for (uint32_t i = 0; i < page_size / 2; i++) {
+                if (!ap->buffer[i].loaded)
+                    continue;
+                uint32_t address = ap->buffer_page + i * 2;
+                if (!cfi_amd_program_and_verify_word(p, ap->buffer_block, address, ap->buffer[i].value))
+                    verified = false;
+            }
+            cfi_amd_start_array_program(ap, ap->polling_data, verified, p->flash->buffer_program_typical_us);
             break;
         }
 
@@ -594,8 +629,9 @@ static void cfi_amd_program_suspend(CFIAmdPart *ap) {
     DEBUG_LOG(&p->flash->dbg, "<%d> program suspend\n", p->n);
     ap->program_remaining_ns = timer_expire_time_ns(ap->timer) - qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     timer_del(ap->timer);
+    ap->suspended_program = ap->operation;
+    ap->suspended_polling_data = ap->polling_data;
     ap->operation = CFI_AMD_OPERATION_NONE;
-    ap->program_suspended = true;
     cfi_amd_update_read_array(ap);
 }
 
@@ -603,8 +639,9 @@ static void cfi_amd_program_resume(CFIAmdPart *ap) {
     CFIFlashPart *p = &ap->parent;
 
     DEBUG_LOG(&p->flash->dbg, "<%d> program resume\n", p->n);
-    ap->program_suspended = false;
-    cfi_amd_start_operation(ap, CFI_AMD_OPERATION_PROGRAM, ap->polling_data, MAX(ap->program_remaining_ns, 0));
+    CFIAmdOperation operation = ap->suspended_program;
+    ap->suspended_program = CFI_AMD_OPERATION_NONE;
+    cfi_amd_start_operation(ap, operation, ap->suspended_polling_data, MAX(ap->program_remaining_ns, 0));
 }
 
 static void cfi_amd_dyb_write(CFIAmdPart *ap, uint32_t offset, uint16_t value) {
@@ -990,6 +1027,8 @@ static void cfi_amd_write(CFIFlashPart *p, uint32_t offset, uint64_t value64, ui
 
     switch (ap->operation) {
         case CFI_AMD_OPERATION_PROGRAM:
+        case CFI_AMD_OPERATION_ARRAY_PROGRAM:
+        case CFI_AMD_OPERATION_PROGRAM_FAILING:
             if (value == CFI_AMD_CMD_PROGRAM_SUSPEND) {
                 cfi_amd_program_suspend(ap);
             } else {
@@ -1002,6 +1041,14 @@ static void cfi_amd_write(CFIFlashPart *p, uint32_t offset, uint64_t value64, ui
                 cfi_amd_erase_suspend(ap);
             } else {
                 DEBUG_LOG(&flash->dbg, "<%d> write %04X during erase ignored\n", p->n, value);
+            }
+            return;
+
+        case CFI_AMD_OPERATION_PROGRAM_FAILED:
+            chip_state->program_setup = false;
+            if (value == CFI_AMD_CMD_RESET) {
+                ap->operation = CFI_AMD_OPERATION_NONE;
+                cfi_amd_set_mode(ap, CFI_AMD_MODE_READ_ARRAY);
             }
             return;
 
@@ -1083,7 +1130,7 @@ static void cfi_amd_write(CFIFlashPart *p, uint32_t offset, uint64_t value64, ui
         cfi_amd_set_mode(ap, CFI_AMD_MODE_CFI_QUERY);
         return;
     }
-    if (value == CFI_AMD_CMD_PROGRAM_RESUME && ap->program_suspended) {
+    if (value == CFI_AMD_CMD_PROGRAM_RESUME && ap->suspended_program != CFI_AMD_OPERATION_NONE) {
         cfi_amd_program_resume(ap);
         return;
     }
@@ -1216,7 +1263,7 @@ static void cfi_amd_init(CFIFlashState *flash) {
     for (uint32_t i = 0; i < flash->parts_n; i++) {
         CFIAmdPart *ap = container_of(flash->parts[i], CFIAmdPart, parent);
         ap->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, cfi_amd_operation_done, ap);
-        ap->buffer = g_malloc(flash->write_buffer_size);
+        ap->buffer = g_new(CFIAmdBufferWord, flash->write_buffer_size / 2);
         ap->dyb_protected = g_new0(bool, flash->parts[i]->blocks_n);
         ap->ppb_protected = g_new0(bool, flash->parts[i]->blocks_n);
     }
@@ -1239,7 +1286,7 @@ static void cfi_amd_reset(CFIFlashState *flash) {
         ap->unlock_bypass = false;
         ap->erase_block = NULL;
         ap->erase_suspended = false;
-        ap->program_suspended = false;
+        ap->suspended_program = CFI_AMD_OPERATION_NONE;
         for (uint32_t j = 0; j < p->blocks_n; j++) {
             ap->dyb_protected[j] = flash->dyb_protected;
             cfi_amd_update_protection(ap, j);
