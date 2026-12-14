@@ -45,6 +45,12 @@ typedef struct SWVoiceOut SWVoiceOut;
 typedef struct SWVoiceIn SWVoiceIn;
 typedef struct CaptureVoiceOut CaptureVoiceOut;
 
+typedef enum AudioVoiceTiming {
+    AUDIO_TIMING_DEFAULT,
+    AUDIO_TIMING_PCM,
+    AUDIO_TIMING_BURST,
+} AudioVoiceTiming;
+
 typedef enum {
     AUD_CNOTIFY_ENABLE,
     AUD_CNOTIFY_DISABLE
@@ -121,6 +127,8 @@ SWVoiceOut *audio_be_open_out(
     audio_callback_fn callback_fn,
     const struct audsettings *settings);
 
+void audio_voice_set_timing(SWVoiceOut *sw, AudioVoiceTiming timing);
+bool audio_voice_is_mixing_burst(SWVoiceOut *sw);
 void audio_be_close_out(AudioBackend *be, SWVoiceOut *sw);
 size_t audio_be_write(AudioBackend *be, SWVoiceOut *sw, void *pcm_buf, size_t size);
 int  audio_be_get_buffer_size_out(AudioBackend *be, SWVoiceOut *sw);

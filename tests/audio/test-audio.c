@@ -8,11 +8,13 @@
 #include "qemu/main-loop.h"
 #include "qemu/audio.h"
 #include "qemu/log.h"
+#include "qemu/timer.h"
 #include "qapi/error.h"
 #include "trace/control.h"
 #include "glib.h"
 
 #include "audio/audio_int.h"
+#include "system/cpu-timers.h"
 
 #include <math.h>
 #ifdef CONFIG_SDL
@@ -504,6 +506,376 @@ static void test_audio_null_handling(void)
     audio_be_set_active_in(be, NULL, false);
 }
 
+static unsigned burst_flushes;
+
+static void test_flush_burst(HWVoiceOut *_hw)
+{
+    burst_flushes++;
+}
+
+static void test_audio_burst(void)
+{
+    AudioBackend *be = get_test_audio_backend();
+    AudioMixengBackend *mixer = AUDIO_MIXENG_BACKEND(be);
+    if (mixer->dev->driver != AUDIODEV_DRIVER_NONE ||
+        !audio_get_pdo_out(mixer->dev)->mixing_engine ||
+        audio_get_pdo_out(mixer->dev)->voices != 1) {
+        g_test_skip("Requires a single mixed null output");
+        return;
+    }
+
+    AudioMixengBackendClass *k = AUDIO_MIXENG_BACKEND_GET_CLASS(mixer);
+    void (*flush_burst)(HWVoiceOut *) = k->flush_burst;
+    struct audsettings as = default_test_settings;
+    as.freq = audio_get_pdo_out(mixer->dev)->frequency;
+    SWVoiceOut *pcm = audio_be_open_out(be, NULL, "pcm", NULL, dummy_audio_callback, &as);
+    SWVoiceOut *aux = audio_be_open_out(be, NULL, "aux", NULL, dummy_audio_callback, &as);
+    SWVoiceOut *tone = audio_be_open_out(be, NULL, "tone", NULL, dummy_audio_callback, &as);
+    struct audio_capture_ops ops = {
+        .notify = test_capture_notify,
+        .capture = test_capture_capture,
+        .destroy = test_capture_destroy,
+    };
+    int16_t music[] = { 2048, 1024, 4096, 2048 };
+    int16_t pulse[] = { 512, 512, -512, -512 };
+    const int16_t expected[] = {
+        512, 512, -512, -512,
+        2560, 1536, 3584, 1536,
+        4096, 2048, 8192, 4096,
+        4608, 2560, 4096, 2048,
+        2560, 1536, -512, -512,
+        512, 512, -512, -512,
+    };
+    int16_t samples[ARRAY_SIZE(expected) + CHANNELS];
+    TestCaptureState state = {
+        .captured_samples = samples,
+        .capture_buffer_size = sizeof(samples),
+    };
+    CaptureVoiceOut *cap = audio_be_add_capture(be, &as, &ops, &state);
+    size_t frame_bytes = CHANNELS * sizeof(int16_t);
+
+    g_assert_nonnull(pcm);
+    g_assert_nonnull(aux);
+    g_assert_nonnull(tone);
+    g_assert_nonnull(cap);
+    burst_flushes = 0;
+    k->flush_burst = test_flush_burst;
+    audio_voice_set_timing(tone, AUDIO_TIMING_BURST);
+    audio_be_set_active_out(be, pcm, true);
+    g_assert_false(audio_voice_is_mixing_burst(pcm));
+    audio_be_set_active_out(be, tone, true);
+    audio_be_write(be, tone, pulse, sizeof(pulse));
+    audio_be_set_active_out(be, tone, false);
+    g_assert_true(audio_voice_is_mixing_burst(pcm));
+    audio_run(mixer, "burst during PCM prefill");
+    g_assert_cmpuint(burst_flushes, ==, 1);
+    g_assert_cmpmem(samples, state.captured_bytes, pulse, sizeof(pulse));
+
+    audio_be_set_active_out(be, tone, true);
+    audio_be_write(be, tone, pulse, frame_bytes);
+    audio_be_write(be, pcm, music, sizeof(music));
+    audio_run(mixer, "first half of burst");
+    g_assert_true(audio_voice_is_mixing_burst(pcm));
+    audio_run(mixer, "waiting for second half");
+    g_assert_cmpuint(state.captured_bytes, ==, sizeof(pulse) + frame_bytes);
+    audio_be_write(be, tone, pulse + CHANNELS, frame_bytes);
+    audio_be_set_active_out(be, tone, false);
+    audio_run(mixer, "second half of burst");
+    g_assert_false(audio_voice_is_mixing_burst(pcm));
+    audio_be_set_active_out(be, aux, true);
+    audio_be_write(be, pcm, music, sizeof(music));
+    audio_run(mixer, "wait for next PCM input after burst");
+    audio_be_write(be, aux, music, sizeof(music));
+    audio_run(mixer, "mix both PCM inputs");
+    audio_be_set_active_out(be, aux, false);
+    g_assert_cmpuint(burst_flushes, ==, 1);
+    audio_run(mixer, "idle after PCM tail");
+    g_assert_cmpuint(burst_flushes, ==, 2);
+
+    audio_be_set_active_out(be, tone, true);
+    audio_be_write(be, tone, pulse, frame_bytes);
+    audio_be_set_active_out(be, tone, false);
+    audio_be_write(be, pcm, music, sizeof(music));
+    audio_be_set_active_out(be, aux, true);
+    audio_be_write(be, aux, music, frame_bytes);
+    audio_run(mixer, "PCM outlasts burst");
+    audio_run(mixer, "one PCM input underruns");
+    g_assert_cmpuint(burst_flushes, ==, 2);
+    audio_run(mixer, "both PCM inputs underrun");
+    g_assert_cmpuint(burst_flushes, ==, 3);
+    audio_run(mixer, "continued underrun");
+    g_assert_cmpuint(burst_flushes, ==, 3);
+    audio_be_set_active_out(be, aux, false);
+
+    audio_be_set_active_out(be, tone, true);
+    audio_be_write(be, tone, pulse, sizeof(pulse));
+    audio_be_write(be, pcm, music, frame_bytes);
+    audio_be_set_active_out(be, pcm, false);
+    audio_be_set_active_out(be, tone, false);
+    audio_run(mixer, "burst outlasts PCM");
+    g_assert_cmpuint(burst_flushes, ==, 4);
+    g_assert_cmpuint(state.captured_bytes, ==, sizeof(expected) - sizeof(pulse));
+
+    audio_run(mixer, "idle");
+    audio_be_set_active_out(be, tone, true);
+    audio_be_write(be, tone, pulse, sizeof(pulse));
+    audio_be_set_active_out(be, tone, false);
+    audio_run(mixer, "burst after PCM");
+    g_assert_cmpuint(burst_flushes, ==, 5);
+    g_assert_cmpmem(samples, state.captured_bytes, expected, sizeof(expected));
+
+    k->flush_burst = flush_burst;
+    audio_be_close_out(be, aux);
+    audio_be_close_out(be, tone);
+    audio_be_close_out(be, pcm);
+    audio_be_del_capture(be, cap, &state);
+}
+
+static void test_audio_burst_direct(void)
+{
+    AudioBackend *be = get_test_audio_backend();
+    AudioMixengBackend *mixer = AUDIO_MIXENG_BACKEND(be);
+    if (mixer->dev->driver != AUDIODEV_DRIVER_NONE ||
+        audio_get_pdo_out(mixer->dev)->mixing_engine) {
+        g_test_skip("Requires direct null output");
+        return;
+    }
+
+    AudioMixengBackendClass *k = AUDIO_MIXENG_BACKEND_GET_CLASS(mixer);
+    void (*flush_burst)(HWVoiceOut *) = k->flush_burst;
+    burst_flushes = 0;
+    k->flush_burst = test_flush_burst;
+    cpus_set_virtual_clock(0);
+    SWVoiceOut *tone = open_test_voice_out(be, "tone", NULL, dummy_audio_callback);
+    audio_voice_set_timing(tone, AUDIO_TIMING_BURST);
+
+    int16_t pulse[64 * CHANNELS] = { 4096, 4096 };
+    audio_be_set_active_out(be, tone, true);
+    cpus_set_virtual_clock(SCALE_MS);
+    size_t written = audio_be_write(be, tone, pulse, sizeof(pulse));
+    g_assert_cmpuint(written, ==, 44 * CHANNELS * sizeof(int16_t));
+    audio_run(mixer, "partial direct write");
+    g_assert_cmpuint(burst_flushes, ==, 0);
+
+    cpus_set_virtual_clock(2 * SCALE_MS);
+    size_t remaining = sizeof(pulse) - written;
+    g_assert_cmpuint(audio_be_write(be, tone, (uint8_t *)pulse + written, remaining), ==, remaining);
+    audio_be_set_active_out(be, tone, false);
+    audio_run(mixer, "direct burst ended");
+    g_assert_cmpuint(burst_flushes, ==, 1);
+    audio_be_set_active_out(be, tone, true);
+    audio_be_set_active_out(be, tone, false);
+    audio_run(mixer, "empty direct burst");
+    g_assert_cmpuint(burst_flushes, ==, 1);
+
+    audio_be_close_out(be, tone);
+    cpus_set_virtual_clock(-1);
+    k->flush_burst = flush_burst;
+}
+
+static void test_audio_burst_resample(void)
+{
+    AudioBackend *be = get_test_audio_backend();
+    AudioMixengBackend *mixer = AUDIO_MIXENG_BACKEND(be);
+    if (mixer->dev->driver != AUDIODEV_DRIVER_NONE ||
+        !audio_get_pdo_out(mixer->dev)->mixing_engine ||
+        audio_get_pdo_out(mixer->dev)->frequency != SAMPLE_RATE) {
+        g_test_skip("Requires mixed 44100 Hz null output");
+        return;
+    }
+
+    struct audsettings as = default_test_settings;
+    struct audio_capture_ops ops = {
+        .notify = test_capture_notify,
+        .capture = test_capture_capture,
+        .destroy = test_capture_destroy,
+    };
+    int16_t samples[256 * CHANNELS];
+    TestCaptureState state = {
+        .captured_samples = samples,
+        .capture_buffer_size = sizeof(samples),
+    };
+    CaptureVoiceOut *cap = audio_be_add_capture(be, &as, &ops, &state);
+    int16_t pulse[117 * CHANNELS];
+
+    as.freq = 48000;
+    SWVoiceOut *tone = audio_be_open_out(be, NULL, "tone", NULL, dummy_audio_callback, &as);
+    g_assert_nonnull(tone);
+    g_assert_nonnull(cap);
+    audio_voice_set_timing(tone, AUDIO_TIMING_BURST);
+
+    const int16_t levels[] = { 4096, -4096 };
+    for (size_t j = 0; j < ARRAY_SIZE(levels); j++) {
+        int16_t level = levels[j];
+        for (size_t i = 0; i < ARRAY_SIZE(pulse); i++) {
+            pulse[i] = level;
+        }
+        state.captured_bytes = 0;
+        audio_be_set_active_out(be, tone, true);
+        size_t first = 48 * CHANNELS;
+        audio_be_write(be, tone, pulse, first * sizeof(int16_t));
+        audio_run(mixer, "first millisecond");
+        audio_be_write(be, tone, pulse + first, sizeof(pulse) - first * sizeof(int16_t));
+        audio_be_set_active_out(be, tone, false);
+        audio_run(mixer, "resampled burst");
+        audio_run(mixer, "idle");
+        g_assert_cmpuint(state.captured_bytes, ==, 107 * CHANNELS * sizeof(int16_t));
+        for (size_t i = 0; i < state.captured_bytes / sizeof(int16_t); i++) {
+            g_assert_cmpint(abs(samples[i] - level), <=, 1);
+        }
+    }
+
+    audio_be_close_out(be, tone);
+    audio_be_del_capture(be, cap, &state);
+}
+
+static void write_test_burst(AudioBackend *be, SWVoiceOut *tone, int64_t start_ms)
+{
+    int16_t pulse[] = { 4096, 4096 };
+
+    cpus_set_virtual_clock(start_ms * SCALE_MS);
+    audio_be_set_active_out(be, tone, true);
+    g_assert_cmpuint(audio_be_write(be, tone, pulse, sizeof(pulse)), ==, sizeof(pulse));
+    audio_be_set_active_out(be, tone, false);
+}
+
+static void test_audio_burst_timing(void)
+{
+    AudioBackend *be = get_test_audio_backend();
+    AudioMixengBackend *mixer = AUDIO_MIXENG_BACKEND(be);
+    AudiodevPerDirectionOptions *out = audio_get_pdo_out(mixer->dev);
+    if (mixer->dev->driver != AUDIODEV_DRIVER_NONE || !out->mixing_engine ||
+        out->frequency != 48000 || out->voices != 1) {
+        g_test_skip("Requires a single mixed 48000 Hz null output");
+        return;
+    }
+
+    cpus_set_virtual_clock(0);
+    struct audsettings as = default_test_settings;
+    as.freq = out->frequency;
+    SWVoiceOut *pcm = audio_be_open_out(be, NULL, "pcm", NULL, dummy_audio_callback, &as);
+    SWVoiceOut *tone = audio_be_open_out(be, NULL, "tone", NULL, dummy_audio_callback, &as);
+    g_assert_nonnull(pcm);
+    g_assert_nonnull(tone);
+    audio_voice_set_timing(pcm, AUDIO_TIMING_PCM);
+    audio_voice_set_timing(tone, AUDIO_TIMING_BURST);
+
+    struct audio_capture_ops ops = {
+        .notify = test_capture_notify,
+        .capture = test_capture_capture,
+        .destroy = test_capture_destroy,
+    };
+    int16_t samples[1921][CHANNELS];
+    TestCaptureState state = {
+        .captured_samples = &samples[0][0],
+        .capture_buffer_size = sizeof(samples),
+    };
+    CaptureVoiceOut *cap = audio_be_add_capture(be, &as, &ops, &state);
+    g_assert_nonnull(cap);
+
+    int16_t music[960][CHANNELS];
+    for (size_t i = 0; i < ARRAY_SIZE(music); i++) {
+        music[i][0] = i;
+        music[i][1] = -((int)i);
+    }
+    audio_be_set_active_out(be, pcm, true);
+    g_assert_cmpuint(audio_be_write(be, pcm, music, sizeof(music)), ==, sizeof(music));
+    write_test_burst(be, tone, 5);
+    cpus_set_virtual_clock(10 * SCALE_MS);
+    audio_run(mixer, "pulse before first playback tick");
+    write_test_burst(be, tone, 13);
+    cpus_set_virtual_clock(20 * SCALE_MS);
+    audio_run(mixer, "pulse over buffered PCM");
+    g_assert_cmpuint(audio_be_write(be, pcm, music, sizeof(music)), ==, sizeof(music));
+    cpus_set_virtual_clock(24 * SCALE_MS);
+    audio_run(mixer, "short mixer interval");
+    write_test_burst(be, tone, 32);
+    cpus_set_virtual_clock(40 * SCALE_MS);
+    audio_run(mixer, "pulse after short mixer interval");
+
+    g_assert_cmpuint(state.captured_bytes, ==, 2 * sizeof(music));
+    for (size_t i = 0; i < 2 * ARRAY_SIZE(music); i++) {
+        int pulse = i == 240 || i == 624 || i == 1536 ? 4096 : 0;
+        for (size_t ch = 0; ch < CHANNELS; ch++) {
+            g_assert_cmpint(samples[i][ch], ==, music[i % ARRAY_SIZE(music)][ch] + pulse);
+        }
+    }
+    audio_be_close_out(be, pcm);
+    audio_be_close_out(be, tone);
+    audio_be_del_capture(be, cap, &state);
+    cpus_set_virtual_clock(-1);
+}
+
+static void test_audio_burst_wav(void)
+{
+    AudioBackend *be = get_test_audio_backend();
+    AudioMixengBackend *mixer = AUDIO_MIXENG_BACKEND(be);
+    if (mixer->dev->driver != AUDIODEV_DRIVER_WAV ||
+        !audio_get_pdo_out(mixer->dev)->mixing_engine ||
+        !mixer->dev->u.wav.preserve_burst_gaps ||
+        audio_get_pdo_out(mixer->dev)->frequency != SAMPLE_RATE) {
+        g_test_skip("Requires 44100 Hz WAV with preserve-burst-gaps");
+        return;
+    }
+
+    g_autofree char *path = NULL;
+    int fd = g_file_open_tmp("audio-burst-XXXXXX", &path, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    char *saved_path = mixer->dev->u.wav.path;
+    mixer->dev->u.wav.path = path;
+    cpus_set_virtual_clock(0);
+    SWVoiceOut *tone = open_test_voice_out(be, "tone", NULL, dummy_audio_callback);
+    SWVoiceOut *pcm = open_test_voice_out(be, "pcm", NULL, dummy_audio_callback);
+    audio_voice_set_timing(tone, AUDIO_TIMING_BURST);
+
+    write_test_burst(be, tone, 0);
+    cpus_set_virtual_clock(30 * SCALE_MS);
+    audio_run(mixer, "first burst");
+    write_test_burst(be, tone, 40);
+    cpus_set_virtual_clock(70 * SCALE_MS);
+    audio_run(mixer, "burst before disable");
+    cpus_set_virtual_clock(100 * SCALE_MS);
+    audio_run(mixer, "disable between bursts");
+
+    int16_t music[] = { 1024, 1024, 2048, 2048 };
+    write_test_burst(be, tone, 120);
+    audio_be_set_active_out(be, pcm, true);
+    audio_be_write(be, pcm, music, sizeof(music));
+    cpus_set_virtual_clock(130 * SCALE_MS);
+    audio_run(mixer, "burst mixed with PCM");
+    cpus_set_virtual_clock(150 * SCALE_MS);
+    audio_run(mixer, "idle after mixture");
+    write_test_burst(be, tone, 160);
+    audio_be_write(be, pcm, music, sizeof(music));
+    cpus_set_virtual_clock(170 * SCALE_MS);
+    audio_run(mixer, "second mixture");
+    write_test_burst(be, tone, 180);
+    cpus_set_virtual_clock(190 * SCALE_MS);
+    audio_run(mixer, "restart before idle");
+
+    audio_be_close_out(be, pcm);
+    audio_be_close_out(be, tone);
+    cpus_set_virtual_clock(-1);
+    mixer->dev->u.wav.path = saved_path;
+
+    g_autofree char *data = NULL;
+    size_t size;
+    g_assert_true(g_file_get_contents(path, &data, &size, NULL));
+    unlink(path);
+    int16_t expected[][CHANNELS] = {
+        [0] = { 4096, 4096 },
+        [1764] = { 4096, 4096 },
+        [5292] = { 5120, 5120 },
+        [5293] = { 2048, 2048 },
+        [7056] = { 5120, 5120 },
+        [7057] = { 2048, 2048 },
+        [7938] = { 4096, 4096 },
+    };
+    g_assert_cmpuint(size, >=, 44);
+    g_assert_cmpmem(data + 44, size - 44, expected, sizeof(expected));
+}
+
 static void test_audio_multiple_voices(void)
 {
     AudioBackend *be;
@@ -563,6 +935,7 @@ int main(int argc, char **argv)
 
     context = g_option_context_new("- QEMU audio test");
     g_option_context_add_main_entries(context, test_options, NULL);
+    g_option_context_set_ignore_unknown_options(context, true);
 
     if (!g_option_context_parse(context, &argc, &argv, &error)) {
         g_printerr("Option parsing failed: %s\n", error->message);
@@ -603,6 +976,11 @@ int main(int argc, char **argv)
     g_test_add_func("/audio/out/buffer-size", test_audio_out_buffer_size);
     g_test_add_func("/audio/out/volume", test_audio_out_volume);
     g_test_add_func("/audio/out/capture", test_audio_capture);
+    g_test_add_func("/audio/out/burst", test_audio_burst);
+    g_test_add_func("/audio/out/burst-direct", test_audio_burst_direct);
+    g_test_add_func("/audio/out/burst-resample", test_audio_burst_resample);
+    g_test_add_func("/audio/out/burst-wav", test_audio_burst_wav);
+    g_test_add_func("/audio/out/burst-timing", test_audio_burst_timing);
 
     g_test_add_func("/audio/in/active-state", test_audio_in_active_state);
     g_test_add_func("/audio/in/volume", test_audio_in_volume);

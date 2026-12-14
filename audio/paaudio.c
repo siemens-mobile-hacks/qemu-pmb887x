@@ -266,6 +266,42 @@ unlock_and_fail:
     return 0;
 }
 
+static void qpa_flush_burst(HWVoiceOut *hw)
+{
+    PAVoiceOut *p = (PAVoiceOut *)hw;
+    PAConnection *c = p->g->conn;
+    size_t stride = hw->info.bytes_per_frame;
+
+    pa_threaded_mainloop_lock(c->mainloop);
+    if (pa_stream_get_state(p->stream) != PA_STREAM_READY) {
+        pa_threaded_mainloop_unlock(c->mainloop);
+        return;
+    }
+
+    /* PipeWire can retain the last partial block even after a trigger. */
+    const pa_buffer_attr *attr = pa_stream_get_buffer_attr(p->stream);
+    size_t writable = pa_stream_writable_size(p->stream);
+    if (attr && writable != (size_t)-1) {
+        size_t frames = MIN(writable, attr->minreq) / stride;
+        if (frames) {
+            g_autofree void *silence = g_malloc_n(frames, stride);
+            audio_pcm_info_clear_buf(&hw->info, silence, frames);
+            if (pa_stream_write(p->stream, silence, frames * stride, NULL,
+                                0LL, PA_SEEK_RELATIVE) < 0) {
+                qpa_logerr(pa_context_errno(c->context), "pa_stream_write failed");
+            }
+        }
+    }
+
+    pa_operation *op = pa_stream_trigger(p->stream, NULL, NULL);
+    if (op) {
+        pa_operation_unref(op);
+    } else {
+        qpa_logerr(pa_context_errno(c->context), "pa_stream_trigger failed");
+    }
+    pa_threaded_mainloop_unlock(c->mainloop);
+}
+
 static size_t qpa_write(HWVoiceOut *hw, void *data, size_t length)
 {
     PAVoiceOut *p = (PAVoiceOut *) hw;
@@ -907,6 +943,7 @@ static void audio_pa_class_init(ObjectClass *klass, const void *data)
     k->buffer_get_free = qpa_buffer_get_free;
     k->get_buffer_out = qpa_get_buffer_out;
     k->put_buffer_out = qpa_put_buffer_out;
+    k->flush_burst = qpa_flush_burst;
     k->volume_out = qpa_volume_out;
 
     k->init_in = qpa_init_in;

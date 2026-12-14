@@ -430,12 +430,16 @@
 #
 # @path: name of the wav file to record (default 'qemu.wav')
 #
+# @preserve-burst-gaps: Record silence between playback bursts using
+#     virtual time (default false).
+#
 # Since: 4.0
 ##
 { 'struct': 'AudiodevWavOptions',
   'data': {
     '*in':   'AudiodevPerDirectionOptions',
     '*out':  'AudiodevPerDirectionOptions',
+    '*preserve-burst-gaps': 'bool',
     '*path': 'str' } }
 
 ##

@@ -31,7 +31,7 @@ void pcm_out_cleanup(PCMOut *_out)
 {
 }
 
-void pcm_out_set_format(PCMOut *out, uint32_t _rate_hz, uint32_t channels)
+void pcm_out_set_format(PCMOut *out, uint32_t _rate_hz, uint32_t channels, bool _burst)
 {
     out->channels = channels;
 }

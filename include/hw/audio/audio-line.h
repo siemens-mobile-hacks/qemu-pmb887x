@@ -27,6 +27,7 @@ DECLARE_CLASS_CHECKERS(AudioLineSinkClass, AUDIO_LINE_SINK,
 struct AudioLineFormat {
     uint32_t sample_rate_hz;
     uint32_t channels;
+    bool burst;
 };
 
 struct AudioLineSinkClass {

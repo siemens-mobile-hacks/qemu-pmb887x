@@ -13,6 +13,27 @@ static void pcm_out_drop_queue(PCMOut *out)
 {
     fifo8_reset(&out->fifo);
     out->playing = false;
+    out->next_frame = 0;
+}
+
+static void pcm_out_fill_gap(PCMOut *out) {
+    static const uint8_t silence[1024];
+    uint64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    uint64_t frame = muldiv64(now, out->rate_hz, NANOSECONDS_PER_SECOND);
+    size_t stride = out->channels * sizeof(int16_t);
+
+    if (fifo8_is_empty(&out->fifo)) {
+        out->next_frame = frame;
+        return;
+    }
+    while (out->next_frame < frame) {
+        size_t space = MIN(fifo8_num_free(&out->fifo), sizeof(silence));
+        size_t count = MIN(frame - out->next_frame, space / stride);
+        if (!count)
+            break;
+        fifo8_push_all(&out->fifo, silence, count * stride);
+        out->next_frame += count;
+    }
 }
 
 static void pcm_out_play(void *opaque, int free_bytes)
@@ -20,29 +41,33 @@ static void pcm_out_play(void *opaque, int free_bytes)
     PCMOut *out = opaque;
 
     assert(bql_locked());
-    while (free_bytes > 0) {
-        uint32_t queued = fifo8_num_used(&out->fifo);
+    if (!out->playing && out->active && !fifo8_is_empty(&out->fifo))
+        out->playing = audio_voice_is_mixing_burst(out->voice);
+    if (!out->playing) {
+        if (!out->active)
+            audio_be_set_active_out(out->be, out->voice, false);
+        return;
+    }
 
-        out->playing = queued != 0 &&
-                       (out->playing || queued >= out->prefill_bytes);
-        if (!out->playing) {
-            if (!out->active) {
-                audio_be_set_active_out(out->be, out->voice, false);
-            }
-            return;
-        }
-
-        uint32_t max = MIN(queued, (uint32_t) free_bytes);
+    while (free_bytes > 0 && !fifo8_is_empty(&out->fifo)) {
+        uint32_t max = MIN(fifo8_num_used(&out->fifo), (uint32_t) free_bytes);
         uint32_t size;
         const uint8_t *data = fifo8_peek_bufptr(&out->fifo, max, &size);
-        size_t written = audio_be_write(out->be, out->voice, (void *) data,
-                                        size);
-        if (written == 0) {
+        size_t written = audio_be_write(out->be, out->voice, (void *) data, size);
+        if (!written)
             return;
-        }
         fifo8_drop(&out->fifo, written);
         free_bytes -= written;
     }
+
+    if (!fifo8_is_empty(&out->fifo))
+        return;
+    if (out->active && (out->burst || !free_bytes))
+        return;
+
+    out->playing = false;
+    if (!out->active)
+        audio_be_set_active_out(out->be, out->voice, false);
 }
 
 void pcm_out_init(PCMOut *out, AudioBackend *be, const char *name,
@@ -75,7 +100,7 @@ void pcm_out_cleanup(PCMOut *out)
     }
 }
 
-void pcm_out_set_format(PCMOut *out, uint32_t rate_hz, uint32_t channels)
+void pcm_out_set_format(PCMOut *out, uint32_t rate_hz, uint32_t channels, bool burst)
 {
     struct audsettings settings = {
         .freq = rate_hz,
@@ -88,7 +113,7 @@ void pcm_out_set_format(PCMOut *out, uint32_t rate_hz, uint32_t channels)
     if (!out->has_fifo) {
         return;
     }
-    if (out->voice && out->rate_hz == rate_hz && out->channels == channels) {
+    if (out->voice && out->rate_hz == rate_hz && out->channels == channels && out->burst == burst) {
         return;
     }
 
@@ -97,15 +122,16 @@ void pcm_out_set_format(PCMOut *out, uint32_t rate_hz, uint32_t channels)
     pcm_out_drop_queue(out);
     out->rate_hz = rate_hz;
     out->channels = channels;
-    out->prefill_bytes = channels * sizeof(int16_t) * rate_hz *
-                         out->prefill_ms / 1000;
+    out->burst = burst;
+    out->prefill_bytes = burst ? 0 : channels * sizeof(int16_t) * rate_hz * out->prefill_ms / 1000;
     out->voice = audio_be_open_out(out->be, out->voice, out->name, out,
                                    pcm_out_play, &settings);
     if (!out->voice) {
         DEBUG_LOG(out->dbg, "cannot open audio voice %s\n", out->name);
         return;
     }
-    audio_be_set_active_out(out->be, out->voice, out->active);
+    audio_voice_set_timing(out->voice, burst ? AUDIO_TIMING_BURST : AUDIO_TIMING_PCM);
+    audio_be_set_active_out(out->be, out->voice, out->active && !burst);
 }
 
 void pcm_out_set_active(PCMOut *out, bool active)
@@ -116,6 +142,10 @@ void pcm_out_set_active(PCMOut *out, bool active)
     }
     out->active = active;
     if (!active || !out->voice) {
+        return;
+    }
+    if (out->burst) {
+        pcm_out_fill_gap(out);
         return;
     }
     pcm_out_drop_queue(out);
@@ -131,6 +161,7 @@ void pcm_out_stop(PCMOut *out)
     if (out->has_fifo) {
         pcm_out_drop_queue(out);
     }
+    out->active = false;
     out->rate_hz = 0;
     out->channels = 0;
 }
@@ -173,9 +204,8 @@ void pcm_out_write(PCMOut *out, const int16_t *frames, size_t frame_count)
     size_t size = count * sizeof(int16_t);
 
     assert(bql_locked());
-    if (out->channels == 0) {
+    if (!out->active || !out->voice || !frame_count)
         return;
-    }
     if (unlikely(debug_channel_is_enabled(out->dbg, DEBUG_CH_LOG))) {
         pcm_out_update_stats(out, frames, count);
     }
@@ -183,4 +213,11 @@ void pcm_out_write(PCMOut *out, const int16_t *frames, size_t frame_count)
         return;
     }
     fifo8_push_all(&out->fifo, (const uint8_t *) frames, size);
+    if (out->burst)
+        out->next_frame += frame_count;
+    if (!out->playing && fifo8_num_used(&out->fifo) >= out->prefill_bytes) {
+        out->playing = true;
+        if (out->burst)
+            audio_be_set_active_out(out->be, out->voice, true);
+    }
 }

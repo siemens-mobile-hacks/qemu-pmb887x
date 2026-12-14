@@ -19,6 +19,8 @@ typedef struct PCMOut {
     uint32_t channels;
     bool active;
     bool playing;
+    bool burst;
+    uint64_t next_frame;
     int64_t stats_deadline_ns;
     uint64_t stats_samples;
     uint64_t stats_nonzero;
@@ -29,7 +31,7 @@ typedef struct PCMOut {
 void pcm_out_init(PCMOut *out, AudioBackend *be, const char *name,
                   uint32_t prefill_ms, const DebugChannel *dbg);
 void pcm_out_cleanup(PCMOut *out);
-void pcm_out_set_format(PCMOut *out, uint32_t rate_hz, uint32_t channels);
+void pcm_out_set_format(PCMOut *out, uint32_t rate_hz, uint32_t channels, bool burst);
 void pcm_out_set_active(PCMOut *out, bool active);
 void pcm_out_stop(PCMOut *out);
 void pcm_out_write(PCMOut *out, const int16_t *frames, size_t frame_count);

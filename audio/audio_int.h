@@ -60,6 +60,11 @@ typedef struct HWVoiceOut {
     bool enabled;
     int poll_mode;
     bool pending_disable;
+    bool draining_burst;
+    bool burst_pending;
+    size_t burst_tail_frames;
+    bool pcm_running;
+    uint64_t next_pcm_frame;
     struct audio_pcm_info info;
 
     f_sample *clip;
@@ -102,6 +107,8 @@ struct SWVoiceOut {
     size_t total_hw_samples_mixed;
     bool active;
     bool empty;
+    AudioVoiceTiming timing;
+    size_t burst_gap_frames;
     HWVoiceOut *hw;
     char *name;
     struct mixeng_volume vol;
@@ -184,6 +191,8 @@ struct AudioMixengBackendClass {
     void   (*fini_out)(HWVoiceOut *hw);
     size_t (*write)   (HWVoiceOut *hw, void *buf, size_t size);
     void   (*run_buffer_out)(HWVoiceOut *hw);
+    size_t (*start_burst)(HWVoiceOut *hw);
+    void   (*flush_burst)(HWVoiceOut *hw);
     /*
      * Get the free output buffer size. This is an upper limit. The size
      * returned by function get_buffer_out may be smaller.

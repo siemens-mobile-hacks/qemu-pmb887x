@@ -89,7 +89,7 @@ static void speaker_start(AudioLineSinkPort *port, unsigned stream,
                                               stream);
 
     entry->channels = format->channels;
-    pcm_out_set_format(&entry->out, format->sample_rate_hz, format->channels);
+    pcm_out_set_format(&entry->out, format->sample_rate_hz, format->channels, format->burst);
     pcm_out_set_active(&entry->out, true);
 }
 

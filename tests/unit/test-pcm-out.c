@@ -10,15 +10,15 @@
 
 DEBUG_CHANNEL_INFO(test_info, .name = "test")
 
-void rust_bql_mock_lock(void);
-
-static struct {
+static struct test_audio_backend {
     int voice;
     audio_callback_fn callback;
     void *opaque;
     struct audsettings settings;
     int opens;
     bool active;
+    bool burst;
+    bool mixing_burst;
     size_t accept;
     GByteArray *played;
 } be;
@@ -40,6 +40,14 @@ SWVoiceOut *audio_be_open_out(AudioBackend *_be, SWVoiceOut *_sw,
     be.settings = *as;
     be.opens++;
     return (SWVoiceOut *) &be.voice;
+}
+
+void audio_voice_set_timing(SWVoiceOut *_sw, AudioVoiceTiming timing) {
+    be.burst = timing == AUDIO_TIMING_BURST;
+}
+
+bool audio_voice_is_mixing_burst(SWVoiceOut *_sw) {
+    return be.mixing_burst;
 }
 
 void audio_be_close_out(AudioBackend *_be, SWVoiceOut *_sw)
@@ -80,7 +88,7 @@ static void setup(PCMOut *out)
     be.active = false;
     g_byte_array_set_size(be.played, 0);
     pcm_out_init(out, NULL, "test", TEST_PREFILL_MS, &test_dbg);
-    pcm_out_set_format(out, TEST_RATE_HZ, 1);
+    pcm_out_set_format(out, TEST_RATE_HZ, 1, false);
     pcm_out_set_active(out, true);
 }
 
@@ -101,6 +109,50 @@ static void test_prefill(void)
     pcm_out_write(&out, frames + TEST_PREFILL_FRAMES, 2);
     play(64, 64);
     g_assert_cmpuint(be.played->len, ==, 0);
+    pcm_out_write(&out, frames, 1);
+    play(64, 64);
+    static const int16_t resumed[] = { 4, 5, 1 };
+    assert_played(resumed, TEST_PREFILL_FRAMES);
+
+    pcm_out_write(&out, frames, 2);
+    be.mixing_burst = true;
+    play(64, 64);
+    be.mixing_burst = false;
+    assert_played(frames, 2);
+    pcm_out_cleanup(&out);
+}
+
+static void test_burst(void) {
+    static const int16_t frames[] = { 1000, -1000 };
+    PCMOut out;
+
+    pcm_out_init(&out, NULL, "test", TEST_PREFILL_MS, &test_dbg);
+    pcm_out_set_format(&out, TEST_RATE_HZ, 1, true);
+    g_assert_true(be.burst);
+    pcm_out_set_active(&out, true);
+    g_assert_false(be.active);
+    pcm_out_write(&out, frames, 1);
+    pcm_out_set_active(&out, false);
+    pcm_out_set_active(&out, true);
+    pcm_out_write(&out, frames + 1, 1);
+    pcm_out_set_active(&out, false);
+    g_assert_true(be.active);
+    play(64, sizeof(int16_t));
+    g_assert_true(be.active);
+    play(sizeof(int16_t), sizeof(int16_t));
+    assert_played(frames, 2);
+    g_assert_false(be.active);
+
+    pcm_out_set_active(&out, true);
+    pcm_out_write(&out, frames, 1);
+    g_assert_true(be.active);
+    play(64, 64);
+    g_assert_true(be.active);
+    pcm_out_write(&out, frames + 1, 1);
+    pcm_out_set_active(&out, false);
+    play(64, 64);
+    assert_played(frames, 2);
+    g_assert_false(be.active);
     pcm_out_cleanup(&out);
 }
 
@@ -144,10 +196,10 @@ static void test_format(void)
 
     setup(&out);
     pcm_out_write(&out, stale, 3);
-    pcm_out_set_format(&out, TEST_RATE_HZ, 1);
+    pcm_out_set_format(&out, TEST_RATE_HZ, 1, false);
     g_assert_cmpint(be.opens, ==, 1);
 
-    pcm_out_set_format(&out, TEST_RATE_HZ, 2);
+    pcm_out_set_format(&out, TEST_RATE_HZ, 2, false);
     g_assert_cmpint(be.opens, ==, 2);
     g_assert_cmpint(be.settings.freq, ==, TEST_RATE_HZ);
     g_assert_cmpint(be.settings.nchannels, ==, 2);
@@ -160,7 +212,7 @@ static void test_format(void)
     pcm_out_stop(&out);
     g_assert_false(be.active);
     pcm_out_write(&out, frames, 3);
-    pcm_out_set_format(&out, TEST_RATE_HZ, 2);
+    pcm_out_set_format(&out, TEST_RATE_HZ, 2, false);
     play(64, 64);
     g_assert_cmpuint(be.played->len, ==, 0);
     pcm_out_cleanup(&out);
@@ -189,6 +241,7 @@ int main(int argc, char **argv)
     be.played = g_byte_array_new();
     debug_channel_init(&test_dbg, &test_info, "TEST");
     g_test_add_func("/pcm-out/prefill", test_prefill);
+    g_test_add_func("/pcm-out/burst", test_burst);
     g_test_add_func("/pcm-out/short-write", test_short_write);
     g_test_add_func("/pcm-out/active", test_active);
     g_test_add_func("/pcm-out/format", test_format);

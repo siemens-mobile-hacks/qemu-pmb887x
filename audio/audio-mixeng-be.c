@@ -391,43 +391,86 @@ static size_t audio_pcm_sw_read(SWVoiceIn *sw, void *buf, size_t buf_len)
 /*
  * Hard voice (playback)
  */
-static size_t audio_pcm_hw_find_min_out (HWVoiceOut *hw, int *nb_livep)
+static uint64_t audio_pcm_frame_now(HWVoiceOut *hw)
 {
-    SWVoiceOut *sw;
-    size_t m = SIZE_MAX;
-    int nb_live = 0;
-
-    for (sw = hw->sw_head.lh_first; sw; sw = sw->entries.le_next) {
-        if (sw->active || !sw->empty) {
-            m = MIN (m, sw->total_hw_samples_mixed);
-            nb_live += 1;
-        }
-    }
-
-    *nb_livep = nb_live;
-    return m;
+    uint64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    return muldiv64(now, hw->info.freq, NANOSECONDS_PER_SECOND);
 }
 
-static size_t audio_pcm_hw_get_live_out (HWVoiceOut *hw, int *nb_live)
+void audio_voice_set_timing(SWVoiceOut *sw, AudioVoiceTiming timing)
 {
-    size_t smin;
-    int nb_live1;
+    sw->timing = timing;
+    sw->burst_gap_frames = 0;
+}
 
-    smin = audio_pcm_hw_find_min_out (hw, &nb_live1);
-    if (nb_live) {
-        *nb_live = nb_live1;
-    }
+bool audio_voice_is_mixing_burst(SWVoiceOut *sw)
+{
+    SWVoiceOut *other;
 
-    if (nb_live1) {
-        size_t live = smin;
-
-        if (live > hw->mix_buf.size) {
-            audio_bug("live=%zu hw->mix_buf.size=%zu", live, hw->mix_buf.size);
-            return 0;
+    QLIST_FOREACH(other, &sw->hw->sw_head, entries) {
+        if (other->timing == AUDIO_TIMING_BURST && (other->active || !other->empty)) {
+            return true;
         }
-        return live;
     }
-    return 0;
+    return false;
+}
+
+static size_t audio_pcm_hw_get_live_out(HWVoiceOut *hw, int *nb_live)
+{
+    SWVoiceOut *sw;
+    size_t live = 0, longest = 0;
+    size_t ready = 0;
+    bool paced = false;
+    bool has_burst = false;
+    bool clocked_pcm = false;
+    int count = 0;
+
+    for (sw = hw->sw_head.lh_first; sw; sw = sw->entries.le_next) {
+        if (!sw->active && sw->empty) {
+            continue;
+        }
+        size_t mixed = sw->total_hw_samples_mixed;
+        live = count ? MIN(live, mixed) : mixed;
+        longest = MAX(longest, mixed);
+        bool burst = sw->timing == AUDIO_TIMING_BURST;
+        has_burst |= burst;
+        clocked_pcm |= sw->timing == AUDIO_TIMING_PCM && sw->active;
+        if (sw->active && (burst || mixed)) {
+            ready = paced ? MIN(ready, mixed) : mixed;
+            paced = true;
+        }
+        count++;
+    }
+
+    hw->draining_burst = hw->burst_pending && !paced;
+    if (has_burst) {
+        hw->burst_tail_frames = longest;
+    }
+    if (has_burst || hw->draining_burst) {
+        live = paced ? ready : longest;
+    } else if (!live) {
+        live = MIN(ready, hw->burst_tail_frames);
+    }
+
+    hw->pcm_running = clocked_pcm && longest && !hw->draining_burst;
+    if (clocked_pcm) {
+        uint64_t now = audio_pcm_frame_now(hw);
+        if (hw->pcm_running) {
+            live = MIN(live, now - hw->next_pcm_frame);
+        } else {
+            hw->next_pcm_frame = now;
+        }
+    }
+
+    if (nb_live) {
+        *nb_live = count;
+    }
+
+    if (live > hw->mix_buf.size) {
+        audio_bug("live=%zu hw->mix_buf.size=%zu", live, hw->mix_buf.size);
+        return 0;
+    }
+    return live;
 }
 
 static size_t audio_pcm_hw_get_free(HWVoiceOut *hw)
@@ -505,6 +548,14 @@ static size_t audio_pcm_sw_write(SWVoiceOut *sw, void *buf, size_t buf_len)
         return 0;
     }
 
+    if (sw->burst_gap_frames) {
+        size_t gap = MIN(sw->burst_gap_frames, hw->mix_buf.size - live);
+        sw->burst_gap_frames -= gap;
+        live += gap;
+        sw->total_hw_samples_mixed = live;
+        sw->empty = false;
+    }
+
     if (live == hw->mix_buf.size) {
         trace_audio_out_full(sw->name, live);
         return 0;
@@ -537,6 +588,13 @@ static size_t audio_pcm_sw_write(SWVoiceOut *sw, void *buf, size_t buf_len)
 
     sw->total_hw_samples_mixed += total_out;
     sw->empty = sw->total_hw_samples_mixed == 0;
+    if (total_out) {
+        if (sw->timing == AUDIO_TIMING_BURST) {
+            hw->burst_pending = true;
+        } else if (sw->timing == AUDIO_TIMING_PCM) {
+            hw->pcm_running = true;
+        }
+    }
 
     /*
      * Upsampling may leave one audio frame in the resample buffer. Decrement
@@ -642,9 +700,13 @@ static size_t audio_mixeng_backend_write(AudioBackend *be, SWVoiceOut *sw,
 
     if (audio_get_pdo_out(hw->s->dev)->mixing_engine) {
         return audio_pcm_sw_write(sw, buf, size);
-    } else {
-        return AUDIO_MIXENG_BACKEND_GET_CLASS(hw->s)->write(hw, buf, size);
     }
+
+    size_t written = AUDIO_MIXENG_BACKEND_GET_CLASS(hw->s)->write(hw, buf, size);
+    if (sw->timing == AUDIO_TIMING_BURST && written) {
+        hw->burst_pending = true;
+    }
+    return written;
 }
 
 static size_t audio_mixeng_backend_read(AudioBackend *be,
@@ -684,6 +746,34 @@ static int audio_mixeng_backend_get_buffer_size_out(AudioBackend *be, SWVoiceOut
     return sw->hw->samples * sw->hw->info.bytes_per_frame;
 }
 
+static void audio_pcm_sw_start_burst(SWVoiceOut *sw, AudioMixengBackendClass *k)
+{
+    HWVoiceOut *hw = sw->hw;
+    size_t offset = 0;
+
+    if (hw->enabled && hw->pcm_running) {
+        offset = audio_pcm_frame_now(hw) - hw->next_pcm_frame;
+    } else if (hw->enabled && k->start_burst) {
+        offset = k->start_burst(hw);
+    }
+
+    size_t mixed = sw->total_hw_samples_mixed;
+    sw->burst_gap_frames = offset > mixed ? offset - mixed : 0;
+    if (sw->rate) {
+        st_rate_reset(sw->rate);
+        sw->resample_buf.pos = 0;
+    }
+}
+
+static void audio_pcm_hw_flush_burst(HWVoiceOut *hw, AudioMixengBackendClass *k)
+{
+    if (k->flush_burst) {
+        k->flush_burst(hw);
+    }
+    hw->burst_pending = false;
+    hw->draining_burst = false;
+}
+
 static void audio_mixeng_backend_set_active_out(AudioBackend *be, SWVoiceOut *sw,
                                                 bool on)
 {
@@ -702,6 +792,11 @@ static void audio_mixeng_backend_set_active_out(AudioBackend *be, SWVoiceOut *sw
         if (on) {
             AudioMixengBackendClass *k = AUDIO_MIXENG_BACKEND_GET_CLASS(s);
 
+            if (sw->timing == AUDIO_TIMING_BURST) {
+                audio_pcm_sw_start_burst(sw, k);
+            } else if (sw->timing == AUDIO_TIMING_PCM && !hw->pcm_running) {
+                hw->next_pcm_frame = audio_pcm_frame_now(hw);
+            }
             hw->pending_disable = 0;
             if (!hw->enabled) {
                 hw->enabled = true;
@@ -722,6 +817,9 @@ static void audio_mixeng_backend_set_active_out(AudioBackend *be, SWVoiceOut *sw
                 }
 
                 hw->pending_disable = nb_active == 1;
+                if (hw->burst_pending && !audio_get_pdo_out(s->dev)->mixing_engine) {
+                    audio_pcm_hw_flush_burst(hw, AUDIO_MIXENG_BACKEND_GET_CLASS(s));
+                }
             }
         }
 
@@ -973,6 +1071,10 @@ static void audio_run_out(AudioMixengBackend *s)
             continue;
         }
 
+        if (!live && hw->draining_burst) {
+            audio_pcm_hw_flush_burst(hw, k);
+        }
+
         if (hw->pending_disable && !nb_live) {
             SWVoiceCap *sc;
 
@@ -999,6 +1101,13 @@ static void audio_run_out(AudioMixengBackend *s)
         prev_rpos = hw->mix_buf.pos;
         played = audio_pcm_hw_run_out(hw, live);
         replay_audio_out(&played);
+        if (hw->pcm_running) {
+            hw->next_pcm_frame += played;
+        }
+        hw->burst_tail_frames -= MIN(played, hw->burst_tail_frames);
+        if (hw->draining_burst && played == live) {
+            audio_pcm_hw_flush_burst(hw, k);
+        }
         if (hw->mix_buf.pos >= hw->mix_buf.size) {
             audio_bug("hw->mix_buf.pos=%zu hw->mix_buf.size=%zu played=%zu",
                       hw->mix_buf.pos, hw->mix_buf.size, played);
@@ -1016,13 +1125,12 @@ static void audio_run_out(AudioMixengBackend *s)
                 continue;
             }
 
-            if (played > sw->total_hw_samples_mixed) {
+            if (played > sw->total_hw_samples_mixed && sw->active && !sw->empty) {
                 audio_bug("played=%zu sw->total_hw_samples_mixed=%zu",
                           played, sw->total_hw_samples_mixed);
-                played = sw->total_hw_samples_mixed;
             }
 
-            sw->total_hw_samples_mixed -= played;
+            sw->total_hw_samples_mixed -= MIN(played, sw->total_hw_samples_mixed);
 
             if (!sw->total_hw_samples_mixed) {
                 sw->empty = true;

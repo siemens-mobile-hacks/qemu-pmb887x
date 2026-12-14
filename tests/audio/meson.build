@@ -18,8 +18,20 @@ if enable_modules
     modinfo_dep = declare_dependency(link_with: modinfo_lib)
 endif
 
-# manual audio test - not part of automated test suite
-# as it relies on audio system
-executable('test-audio',
+test_audio = executable('test-audio',
+    build_by_default: get_option('tests'),
     sources: [files('test-audio.c', 'audio-stubs.c'), dbus_display1],
     dependencies: [audio, qemuutil, modinfo_dep, gio, spice, sdl])
+
+test('audio-burst', test_audio, suite: ['unit'],
+     args: ['-a', 'none,out.voices=1,out.frequency=44100', '-p', '/audio/out/burst'])
+test('audio-burst-48000', test_audio, suite: ['unit'],
+     args: ['-a', 'none,out.voices=1,out.frequency=48000', '-p', '/audio/out/burst'])
+test('audio-burst-timing', test_audio, suite: ['unit'],
+     args: ['-a', 'none,out.voices=1,out.frequency=48000', '-p', '/audio/out/burst-timing'])
+test('audio-burst-direct', test_audio, suite: ['unit'],
+     args: ['-a', 'none,out.mixing-engine=off', '-p', '/audio/out/burst-direct'])
+test('audio-burst-resample', test_audio, suite: ['unit'],
+     args: ['-a', 'none,out.voices=1,out.frequency=44100', '-p', '/audio/out/burst-resample'])
+test('audio-burst-wav', test_audio, suite: ['unit'],
+     args: ['-a', 'wav,out.frequency=44100,preserve-burst-gaps=on', '-p', '/audio/out/burst-wav'])

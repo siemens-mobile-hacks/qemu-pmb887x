@@ -10,11 +10,24 @@
 #include "ui/dbus-module.h"
 #include "system/replay.h"
 #include "system/runstate.h"
+#include "system/cpu-timers.h"
 
 int using_spice;
 int using_dbus_display;
 
 struct QemuSpiceOps qemu_spice;
+
+static int64_t virtual_time_ns = -1;
+
+int64_t cpus_get_virtual_clock(void)
+{
+    return virtual_time_ns < 0 ? cpu_get_clock() : virtual_time_ns;
+}
+
+void cpus_set_virtual_clock(int64_t new_time)
+{
+    virtual_time_ns = new_time;
+}
 
 GQuark dbus_display_error_quark(void)
 {

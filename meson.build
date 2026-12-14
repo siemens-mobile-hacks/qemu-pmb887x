@@ -4790,6 +4790,8 @@ subdir('pyvenv')
 # supported by emscripten (e.g. fork and unix socket).
 if host_os != 'emscripten' and get_option('tests')
   subdir('tests')
+elif host_os != 'emscripten'
+  subdir('tests/audio')
 endif
 if gtk.found()
   subdir('po')

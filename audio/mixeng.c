@@ -476,17 +476,22 @@ struct rate {
  */
 void *st_rate_start (int inrate, int outrate)
 {
-    struct rate *rate = g_new0(struct rate, 1);
-
-    rate->opos = 0;
+    struct rate *rate = g_new(struct rate, 1);
 
     /* increment */
     rate->opos_inc = ((uint64_t) inrate << 32) / outrate;
+    st_rate_reset(rate);
+    return rate;
+}
 
+void st_rate_reset(void *opaque)
+{
+    struct rate *rate = opaque;
+
+    rate->opos = 0;
     rate->ipos = 0;
     rate->ilast.l = 0;
     rate->ilast.r = 0;
-    return rate;
 }
 
 #define NAME st_rate_flow_mix
