@@ -6,6 +6,8 @@
 #define CFI_INTEL_STATUS_PROGRAM_ERROR          BIT(4)
 #define CFI_INTEL_STATUS_BLOCK_ERASE_ERROR      BIT(5)
 #define CFI_INTEL_STATUS_READY                  BIT(7)
+#define CFI_INTEL_STATUS_OBJECT_REWRITE         BIT(8)
+#define CFI_INTEL_STATUS_CONTROL_VIOLATION      BIT(9)
 #define CFI_INTEL_STATUS_ERRORS                 (BIT(1) | BIT(3) | BIT(4) | BIT(5) | BIT(8) | BIT(9))
 #define CFI_INTEL_STATUS_SEQUENCE_ERROR         (CFI_INTEL_STATUS_PROGRAM_ERROR | CFI_INTEL_STATUS_BLOCK_ERASE_ERROR)
 
@@ -13,6 +15,9 @@
 #define CFI_INTEL_LOCK_STATUS_LOCKED_DOWN       BIT(1)
 #define CFI_INTEL_EFA_LOCK_STATUS_LOCKED        BIT(4)
 #define CFI_INTEL_EFA_LOCK_STATUS_LOCKED_DOWN   BIT(5)
+
+#define CFI_M18_REGION_SIZE 1024
+#define CFI_M18_HALF_SIZE 16
 
 #define CFI_INTEL_CONFIGURATION_MASK            0xFFFF
 
@@ -391,12 +396,57 @@ static void cfi_intel_block_erase(CFIIntelPart *ip, uint32_t offset) {
         ip->status |= CFI_INTEL_STATUS_BLOCK_LOCKED;
 }
 
+static bool cfi_intel_is_m18(const CFIFlashState *flash) {
+    return flash->algorithm == P_ID_INTEL_PERFORMANCE && flash->vid == 0x0089;
+}
+
+static uint16_t cfi_m18_program_error(CFIFlashPart *p, const CFIIntelBuffer *words, uint32_t count, bool buffered) {
+    bool has_data = false;
+    bool object_data = false;
+    for (uint32_t i = 0; i < count; i++) {
+        const CFIIntelBuffer *word = &words[i];
+        if (word->value == MAKE_64BIT_MASK(0, word->size * 8))
+            continue;
+
+        has_data = true;
+        if (word->offset & CFI_M18_HALF_SIZE) {
+            if (!buffered)
+                return CFI_INTEL_STATUS_PROGRAM_ERROR | CFI_INTEL_STATUS_CONTROL_VIOLATION | CFI_INTEL_STATUS_OBJECT_REWRITE;
+            object_data = true;
+        }
+    }
+    if (!has_data)
+        return 0;
+
+    uint32_t base = QEMU_ALIGN_DOWN(words[0].offset - p->offset, CFI_M18_REGION_SIZE);
+    const uint8_t *region = p->storage + base;
+    bool control = false;
+    for (uint32_t i = 0; i < CFI_M18_REGION_SIZE; i++) {
+        if (region[i] == 0xFF)
+            continue;
+        if (i & CFI_M18_HALF_SIZE)
+            return CFI_INTEL_STATUS_PROGRAM_ERROR | CFI_INTEL_STATUS_OBJECT_REWRITE;
+        control = true;
+    }
+    if (control && object_data)
+        return CFI_INTEL_STATUS_PROGRAM_ERROR | CFI_INTEL_STATUS_CONTROL_VIOLATION;
+    return 0;
+}
+
 static void cfi_intel_word_program(CFIIntelPart *ip, uint32_t offset, uint64_t value, uint32_t size) {
     CFIFlashPart *p = &ip->parent;
     CFIFlashBlock *blk = cfi_flash_part_find_block(p, offset);
 
     DEBUG_LOG(&p->flash->dbg, "<%d> program single word [%d]: %08"PRIX64" to %08X\n",
         p->n, size, value, p->flash->offset + offset);
+    if (!blk->protected && cfi_intel_is_m18(p->flash)) {
+        CFIIntelBuffer word = { offset, value, size };
+        uint16_t error = cfi_m18_program_error(p, &word, 1, false);
+        if (error) {
+            ip->status |= error;
+            return;
+        }
+    }
     if (cfi_flash_program(p, blk, offset, value, size) == CFI_FLASH_PROTECTED)
         ip->status |= CFI_INTEL_STATUS_BLOCK_LOCKED;
 }
@@ -466,9 +516,17 @@ static void cfi_intel_buffer_commit(CFIIntelPart *ip) {
     CFIFlashPart *p = &ip->parent;
     CFIFlashBlock *blk = cfi_flash_part_find_block(p, ip->cmd_addr);
 
+    uint16_t error = 0;
     if (blk->protected) {
-        ip->status |= CFI_INTEL_STATUS_BLOCK_LOCKED;
-    } else {
+        error = CFI_INTEL_STATUS_BLOCK_LOCKED;
+    } else if (cfi_intel_is_m18(p->flash)) {
+        uint32_t base = QEMU_ALIGN_DOWN(ip->buffer[0].offset, CFI_M18_REGION_SIZE);
+        for (uint32_t i = 0; i < ip->buffer_size; i++)
+            ip->buffer[i].offset = base | (ip->buffer[i].offset & (CFI_M18_REGION_SIZE - 1));
+        error = cfi_m18_program_error(p, ip->buffer, ip->buffer_size, true);
+    }
+
+    if (!error) {
         for (uint32_t i = 0; i < ip->buffer_size; i++)
             cfi_flash_program(p, blk, ip->buffer[i].offset, ip->buffer[i].value, ip->buffer[i].size);
     }
@@ -476,7 +534,7 @@ static void cfi_intel_buffer_commit(CFIIntelPart *ip) {
     cfi_intel_buffer_clear(ip);
     DEBUG_LOG(&p->flash->dbg, "<%d> confirm buffered program\n", p->n);
     ip->wcycle = 0;
-    ip->status |= CFI_INTEL_STATUS_READY;
+    ip->status |= CFI_INTEL_STATUS_READY | error;
 }
 
 static uint64_t cfi_intel_read(CFIFlashPart *p, uint32_t offset, uint32_t size) {
@@ -726,19 +784,23 @@ static void cfi_intel_write(CFIFlashPart *p, uint32_t offset, uint64_t value, ui
                 break;
 
             case CFI_INTEL_CMD_BUFFER_PROGRAM:
-            case CFI_INTEL_CMD_BUFFERED_PROGRAM:
+            case CFI_INTEL_CMD_BUFFERED_PROGRAM: {
                 valid_command = true;
                 if (!cfi_intel_buffer_address_in_block(ip, offset, size)) {
                     cfi_intel_buffer_abort(ip, offset);
-                } else {
-                    ip->buffer_size = (value & 0xFFFF) + 1;
-                    ip->buffer_index = 0;
-                    ip->buffer_end = 0;
-                    ip->buffer = g_new0(CFIIntelBuffer, ip->buffer_size);
-                    DEBUG_LOG(&p->flash->dbg, "<%d> buffered program %d words\n", p->n, ip->buffer_size);
-                    ip->wcycle++;
+                    break;
                 }
+
+                uint32_t count_mask = cfi_intel_is_m18(p->flash) ? 0x1FF : 0xFFFF;
+                uint32_t words = (value & count_mask) + 1;
+                ip->buffer_size = words;
+                ip->buffer_index = 0;
+                ip->buffer_end = 0;
+                ip->buffer = g_new0(CFIIntelBuffer, words);
+                DEBUG_LOG(&p->flash->dbg, "<%d> buffered program %u words\n", p->n, words);
+                ip->wcycle++;
                 break;
+            }
 
             case CFI_INTEL_CMD_WORD_PROGRAM_SETUP_ALTERNATE:
             case CFI_INTEL_CMD_WORD_PROGRAM_SETUP:
