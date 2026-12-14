@@ -1517,6 +1517,9 @@
 #
 # @dbus: Start a D-Bus service for the display.  (Since 7.0)
 #
+# @page: Drive the display and the keys over a chardev, for a UI in
+#     another process.  (Since 11.2)
+#
 # Since: 2.12
 ##
 { 'enum'    : 'DisplayType',
@@ -1529,9 +1532,27 @@
     { 'name': 'curses', 'if': 'CONFIG_CURSES' },
     { 'name': 'cocoa', 'if': 'CONFIG_COCOA' },
     { 'name': 'spice-app', 'if': 'CONFIG_SPICE' },
-    { 'name': 'dbus', 'if': 'CONFIG_DBUS_DISPLAY' }
+    { 'name': 'dbus', 'if': 'CONFIG_DBUS_DISPLAY' },
+    { 'name': 'page', 'if': 'CONFIG_PAGE_DISPLAY' }
   ]
 }
+
+##
+# @DisplayPage:
+#
+# Page display options.
+#
+# @chardev: the chardev the page protocol runs over
+#
+# @token-secret: ID of a secret object whose bytes HELLO carries, so
+#     that a host listening where other processes can connect (a
+#     loopback TCP port) knows the QEMU it started
+#
+# Since: 11.2
+##
+{ 'struct'  : 'DisplayPage',
+  'data'    : { 'chardev' : 'str', '*token-secret': 'str' },
+  'if'      : 'CONFIG_PAGE_DISPLAY' }
 
 ##
 # @DisplayOptions:
@@ -1567,7 +1588,8 @@
       'egl-headless': { 'type': 'DisplayEGLHeadless',
                         'if': 'CONFIG_OPENGL' },
       'dbus': { 'type': 'DisplayDBus', 'if': 'CONFIG_DBUS_DISPLAY' },
-      'sdl': { 'type': 'DisplaySDL', 'if': 'CONFIG_SDL' }
+      'sdl': { 'type': 'DisplaySDL', 'if': 'CONFIG_SDL' },
+      'page': { 'type': 'DisplayPage', 'if': 'CONFIG_PAGE_DISPLAY' }
   }
 }
 
