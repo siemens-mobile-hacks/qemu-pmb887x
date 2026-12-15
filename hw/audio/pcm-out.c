@@ -4,6 +4,7 @@
 #include "qemu/timer.h"
 #include "hw/audio/pcm-out.h"
 
+#define PCM_OUT_PACKET_TIMEOUT_MS 20
 #define PCM_OUT_MAX_RATE_HZ     48000
 #define PCM_OUT_MAX_CHANNELS    2
 #define PCM_OUT_FIFO_BYTES      (PCM_OUT_MAX_RATE_HZ * PCM_OUT_MAX_CHANNELS * \
@@ -14,15 +15,19 @@ static void pcm_out_drop_queue(PCMOut *out)
     fifo8_reset(&out->fifo);
     out->playing = false;
     out->next_frame = 0;
+    out->starting = true;
+    out->start_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 }
 
 static void pcm_out_fill_gap(PCMOut *out) {
     static const uint8_t silence[1024];
-    uint64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     uint64_t frame = muldiv64(now, out->rate_hz, NANOSECONDS_PER_SECOND);
     size_t stride = out->channels * sizeof(int16_t);
 
     if (fifo8_is_empty(&out->fifo)) {
+        out->starting = true;
+        out->start_ns = now;
         out->next_frame = frame;
         return;
     }
@@ -41,14 +46,22 @@ static void pcm_out_play(void *opaque, int free_bytes)
     PCMOut *out = opaque;
 
     assert(bql_locked());
-    if (!out->playing && out->active && !fifo8_is_empty(&out->fifo))
-        out->playing = audio_voice_is_mixing_burst(out->voice);
-    if (!out->playing) {
-        if (!out->active)
-            audio_be_set_active_out(out->be, out->voice, false);
+    if (out->active && !out->burst && fifo8_is_empty(&out->fifo)) {
+        uint64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        uint64_t frame = muldiv64(now, out->rate_hz, NANOSECONDS_PER_SECOND);
+        uint32_t timeout_ms = MAX(out->packet_ms, PCM_OUT_PACKET_TIMEOUT_MS);
+        uint64_t timeout = muldiv64(timeout_ms, out->rate_hz, 1000);
+        if (frame <= out->next_frame + timeout)
+            return;
+        out->starting = true;
+        out->playing = false;
+        audio_be_set_active_out(out->be, out->voice, false);
         return;
     }
+    if (out->active && !out->playing)
+        return;
 
+    out->starting = false;
     while (free_bytes > 0 && !fifo8_is_empty(&out->fifo)) {
         uint32_t max = MIN(fifo8_num_used(&out->fifo), (uint32_t) free_bytes);
         uint32_t size;
@@ -62,7 +75,7 @@ static void pcm_out_play(void *opaque, int free_bytes)
 
     if (!fifo8_is_empty(&out->fifo))
         return;
-    if (out->active && (out->burst || !free_bytes))
+    if (out->active && (!out->prefill_bytes || !free_bytes))
         return;
 
     out->playing = false;
@@ -100,8 +113,19 @@ void pcm_out_cleanup(PCMOut *out)
     }
 }
 
-void pcm_out_set_format(PCMOut *out, uint32_t rate_hz, uint32_t channels, bool burst)
-{
+static void pcm_out_start_stream(PCMOut *out) {
+    pcm_out_fill_gap(out);
+    if (!out->starting || out->burst || !out->packet_ms)
+        return;
+
+    audio_be_set_active_out(out->be, out->voice, true);
+    audio_voice_set_start(out->voice, out->start_ns, MAX(out->prefill_ms, out->packet_ms), out->buffer_ms);
+}
+
+void pcm_out_set_format(PCMOut *out, const AudioLineFormat *format) {
+    uint32_t rate_hz = format->sample_rate_hz;
+    uint32_t channels = format->channels;
+    bool burst = format->burst;
     struct audsettings settings = {
         .freq = rate_hz,
         .nchannels = channels,
@@ -113,6 +137,8 @@ void pcm_out_set_format(PCMOut *out, uint32_t rate_hz, uint32_t channels, bool b
     if (!out->has_fifo) {
         return;
     }
+    out->packet_ms = format->packet_ms;
+    out->buffer_ms = format->buffer_ms;
     if (out->voice && out->rate_hz == rate_hz && out->channels == channels && out->burst == burst) {
         return;
     }
@@ -123,7 +149,6 @@ void pcm_out_set_format(PCMOut *out, uint32_t rate_hz, uint32_t channels, bool b
     out->rate_hz = rate_hz;
     out->channels = channels;
     out->burst = burst;
-    out->prefill_bytes = burst ? 0 : channels * sizeof(int16_t) * rate_hz * out->prefill_ms / 1000;
     out->voice = audio_be_open_out(out->be, out->voice, out->name, out,
                                    pcm_out_play, &settings);
     if (!out->voice) {
@@ -131,7 +156,9 @@ void pcm_out_set_format(PCMOut *out, uint32_t rate_hz, uint32_t channels, bool b
         return;
     }
     audio_voice_set_timing(out->voice, burst ? AUDIO_TIMING_BURST : AUDIO_TIMING_PCM);
-    audio_be_set_active_out(out->be, out->voice, out->active && !burst);
+    audio_be_set_active_out(out->be, out->voice, false);
+    if (out->active)
+        pcm_out_start_stream(out);
 }
 
 void pcm_out_set_active(PCMOut *out, bool active)
@@ -141,15 +168,17 @@ void pcm_out_set_active(PCMOut *out, bool active)
         return;
     }
     out->active = active;
-    if (!active || !out->voice) {
+    if (!out->voice)
+        return;
+    if (!active) {
+        if (fifo8_is_empty(&out->fifo)) {
+            audio_be_set_active_out(out->be, out->voice, false);
+        } else if (out->burst && out->playing) {
+            audio_voice_drain_burst(out->voice);
+        }
         return;
     }
-    if (out->burst) {
-        pcm_out_fill_gap(out);
-        return;
-    }
-    pcm_out_drop_queue(out);
-    audio_be_set_active_out(out->be, out->voice, true);
+    pcm_out_start_stream(out);
 }
 
 void pcm_out_stop(PCMOut *out)
@@ -212,12 +241,29 @@ void pcm_out_write(PCMOut *out, const int16_t *frames, size_t frame_count)
     if (fifo8_num_free(&out->fifo) < size) {
         return;
     }
-    fifo8_push_all(&out->fifo, (const uint8_t *) frames, size);
-    if (out->burst)
-        out->next_frame += frame_count;
-    if (!out->playing && fifo8_num_used(&out->fifo) >= out->prefill_bytes) {
-        out->playing = true;
-        if (out->burst)
-            audio_be_set_active_out(out->be, out->voice, true);
+    if (out->starting) {
+        int64_t start_ns = out->start_ns;
+        uint32_t prefill_ms = out->burst ? 0 : MAX(out->prefill_ms, out->packet_ms);
+        out->starting = false;
+        if (!out->burst) {
+            int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+            uint32_t timeout_ms = MAX(out->packet_ms, PCM_OUT_PACKET_TIMEOUT_MS);
+            if (now - start_ns > (int64_t) timeout_ms * SCALE_MS) {
+                size_t queued = fifo8_num_used(&out->fifo) / (out->channels * sizeof(int16_t));
+                int64_t duration = muldiv64(queued + frame_count, NANOSECONDS_PER_SECOND, out->rate_hz);
+                start_ns = MAX(start_ns, now - duration);
+                out->next_frame = muldiv64(start_ns, out->rate_hz, NANOSECONDS_PER_SECOND) + queued;
+                out->starting = true;
+            }
+        }
+        audio_be_set_active_out(out->be, out->voice, true);
+        bool mixed = audio_voice_set_start(out->voice, start_ns, prefill_ms, out->buffer_ms);
+        out->prefill_bytes = mixed ? 0 : out->channels * sizeof(int16_t) * out->rate_hz * prefill_ms / 1000;
     }
+    fifo8_push_all(&out->fifo, (const uint8_t *) frames, size);
+    out->next_frame += frame_count;
+    if (!out->playing && fifo8_num_used(&out->fifo) >= out->prefill_bytes)
+        out->playing = true;
+    if (out->burst && out->playing)
+        audio_voice_push(out->voice);
 }

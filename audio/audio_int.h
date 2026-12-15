@@ -64,7 +64,13 @@ typedef struct HWVoiceOut {
     bool burst_pending;
     size_t burst_tail_frames;
     bool pcm_running;
+    bool starts_pending;
     uint64_t next_pcm_frame;
+    bool realtime;
+    bool realtime_started;
+    bool realtime_delivering;
+    uint64_t delivered_frames;
+    uint64_t drain_end;
     struct audio_pcm_info info;
 
     f_sample *clip;
@@ -108,7 +114,13 @@ struct SWVoiceOut {
     bool active;
     bool empty;
     AudioVoiceTiming timing;
-    size_t burst_gap_frames;
+    bool start_pending;
+    uint64_t start_frame;
+    size_t gap_frames;
+    size_t prefill_frames;
+    size_t buffer_frames;
+    uint64_t burst_anchor_frame;
+    int64_t burst_anchor_ns;
     HWVoiceOut *hw;
     char *name;
     struct mixeng_volume vol;
@@ -228,6 +240,7 @@ struct AudioMixengBackend {
     Audiodev *dev;
 
     QEMUTimer *ts;
+    QEMUTimer *realtime_ts;
     GTimer *run_timer;
     QLIST_HEAD (hw_in_listhead, HWVoiceIn) hw_head_in;
     QLIST_HEAD (hw_out_listhead, HWVoiceOut) hw_head_out;
@@ -249,6 +262,7 @@ void audio_pcm_init_info (struct audio_pcm_info *info, const struct audsettings 
 void audio_pcm_info_clear_buf (struct audio_pcm_info *info, void *buf, int len);
 
 void audio_run(AudioMixengBackend *s, const char *msg);
+void audio_run_realtime(AudioMixengBackend *s);
 
 typedef struct RateCtl {
     int64_t start_ticks;

@@ -12,10 +12,10 @@
 #define TYPE_SPEAKER "speaker"
 OBJECT_DECLARE_SIMPLE_TYPE(Speaker, SPEAKER)
 
-/* Covers sources that deliver bursts of about 20 ms plus the 10 ms audio mixer period. */
-#define SPEAKER_PREFILL_MS 60
+/* The audio mixer period; scaling a whole period at once keeps a source packet in one PCM write. */
+#define SPEAKER_PERIOD_MS 10
 #define SPEAKER_UNITY_GAIN_Q16 (1 << 16)
-#define SPEAKER_SCALE_SAMPLES 256
+#define SPEAKER_SCALE_SAMPLES (48000 * 2 * SPEAKER_PERIOD_MS / 1000)
 
 typedef struct SpeakerStream {
     PCMOut out;
@@ -55,7 +55,7 @@ static SpeakerStream *speaker_add_stream(Speaker *s, unsigned stream)
 
     entry->name = g_strdup_printf("%s.%u", name, stream);
     entry->gain_q16 = speaker_mb_to_q16(s->gain_mb);
-    pcm_out_init(&entry->out, NULL, entry->name, SPEAKER_PREFILL_MS, &s->dbg);
+    pcm_out_init(&entry->out, NULL, entry->name, SPEAKER_PERIOD_MS, &s->dbg);
     if (stream >= s->streams->len) {
         g_ptr_array_set_size(s->streams, stream + 1);
     }
@@ -89,7 +89,7 @@ static void speaker_start(AudioLineSinkPort *port, unsigned stream,
                                               stream);
 
     entry->channels = format->channels;
-    pcm_out_set_format(&entry->out, format->sample_rate_hz, format->channels, format->burst);
+    pcm_out_set_format(&entry->out, format);
     pcm_out_set_active(&entry->out, true);
 }
 

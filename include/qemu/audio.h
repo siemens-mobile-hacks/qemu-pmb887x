@@ -128,7 +128,9 @@ SWVoiceOut *audio_be_open_out(
     const struct audsettings *settings);
 
 void audio_voice_set_timing(SWVoiceOut *sw, AudioVoiceTiming timing);
-bool audio_voice_is_mixing_burst(SWVoiceOut *sw);
+bool audio_voice_set_start(SWVoiceOut *sw, int64_t start_ns, uint32_t prefill_ms, uint32_t buffer_ms);
+void audio_voice_push(SWVoiceOut *sw);
+void audio_voice_drain_burst(SWVoiceOut *sw);
 void audio_be_close_out(AudioBackend *be, SWVoiceOut *sw);
 size_t audio_be_write(AudioBackend *be, SWVoiceOut *sw, void *pcm_buf, size_t size);
 int  audio_be_get_buffer_size_out(AudioBackend *be, SWVoiceOut *sw);

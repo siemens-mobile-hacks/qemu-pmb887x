@@ -31,9 +31,9 @@ void pcm_out_cleanup(PCMOut *_out)
 {
 }
 
-void pcm_out_set_format(PCMOut *out, uint32_t _rate_hz, uint32_t channels, bool _burst)
+void pcm_out_set_format(PCMOut *out, const AudioLineFormat *format)
 {
-    out->channels = channels;
+    out->channels = format->channels;
 }
 
 void pcm_out_set_active(PCMOut *_out, bool _active)

@@ -28,6 +28,8 @@ struct AudioLineFormat {
     uint32_t sample_rate_hz;
     uint32_t channels;
     bool burst;
+    uint32_t packet_ms;
+    uint32_t buffer_ms;
 };
 
 struct AudioLineSinkClass {

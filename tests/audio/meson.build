@@ -20,7 +20,7 @@ endif
 
 test_audio = executable('test-audio',
     build_by_default: get_option('tests'),
-    sources: [files('test-audio.c', 'audio-stubs.c'), dbus_display1],
+    sources: [files('test-audio.c', 'audio-stubs.c', '../../hw/audio/pcm-out.c'), dbus_display1],
     dependencies: [audio, qemuutil, modinfo_dep, gio, spice, sdl])
 
 test('audio-burst', test_audio, suite: ['unit'],
@@ -35,3 +35,7 @@ test('audio-burst-resample', test_audio, suite: ['unit'],
      args: ['-a', 'none,out.voices=1,out.frequency=44100', '-p', '/audio/out/burst-resample'])
 test('audio-burst-wav', test_audio, suite: ['unit'],
      args: ['-a', 'wav,out.frequency=44100,preserve-burst-gaps=on', '-p', '/audio/out/burst-wav'])
+test('audio-realtime', test_audio, suite: ['unit'],
+     args: ['-a', 'none,out.voices=1,out.frequency=48000', '-p', '/audio/out/realtime'])
+test('audio-pcm-timing', test_audio, suite: ['unit'],
+     args: ['-a', 'none,out.voices=1,out.frequency=48000', '-p', '/audio/out/pcm'])
