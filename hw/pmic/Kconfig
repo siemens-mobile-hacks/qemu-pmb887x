@@ -2,6 +2,7 @@ config D1094XX
     bool
     depends on I2C
     select AUDIO_ROUTER
+    select PWM_BUS
 
 config PMB6812
     bool

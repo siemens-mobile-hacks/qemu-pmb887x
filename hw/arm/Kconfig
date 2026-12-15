@@ -272,6 +272,7 @@ config PMB887X
     select DMA_STREAM_READER
     select SPEAKER
     select AUDIO_ROUTER
+    select PWM_BUS
     select SPLIT_IRQ
     select ACCESSORY_CONNECTOR
     select ROTARY_ENCODER

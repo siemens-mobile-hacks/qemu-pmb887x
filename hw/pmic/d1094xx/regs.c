@@ -236,7 +236,8 @@ static const DebugRegField d1094xx_pp_route_2_fields[] = {
 };
 
 static const DebugRegField d1094xx_switch_mux_4_fields[] = {
-    { "VALUE",  D1094XX_SWITCH_MUX_4_VALUE, D1094XX_SWITCH_MUX_4_VALUE_SHIFT,   NULL,   0 },
+    { "SECOND_WORD",    D1094XX_SWITCH_MUX_4_SECOND_WORD,   D1094XX_SWITCH_MUX_4_SECOND_WORD_SHIFT, NULL,   0 },
+    { "FIRST_WORD",     D1094XX_SWITCH_MUX_4_FIRST_WORD,    D1094XX_SWITCH_MUX_4_FIRST_WORD_SHIFT,  NULL,   0 },
 };
 
 static const DebugRegField d1094xx_amplifier_gain_4_5_fields[] = {

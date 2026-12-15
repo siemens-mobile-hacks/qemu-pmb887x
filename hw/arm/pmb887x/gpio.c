@@ -6,6 +6,7 @@
 #include "system/memory.h"
 #include "hw/core/qdev-properties.h"
 #include "qapi/error.h"
+#include "qemu/timer.h"
 #include "cpu.h"
 
 #include "hw/arm/pmb887x/gen/cpu_meta.h"
@@ -20,6 +21,12 @@
 #define GPIOS_COUNT ((GPIO_PIN113 - GPIO_PIN0) / 4 + 1)
 
 typedef struct pmb887x_gpio_t pmb887x_gpio_t;
+typedef struct pmb887x_gpio_pwm_t pmb887x_gpio_pwm_t;
+
+struct pmb887x_gpio_pwm_t {
+	PWMBus *bus;
+	uint8_t mux;
+};
 
 struct pmb887x_gpio_t {
 	SysBusDevice parent_obj;
@@ -29,6 +36,7 @@ struct pmb887x_gpio_t {
 	
 	pmb887x_clc_reg_t clc;
 	uint32_t pins[GPIOS_COUNT];
+	pmb887x_gpio_pwm_t pwm[GPIOS_COUNT];
 	uint32_t mon_cr[4];
 	
 	bool input_state[8][GPIOS_COUNT];
@@ -56,9 +64,9 @@ static uint8_t gpio_get_mux_is(pmb887x_gpio_t *p, int pin) {
 }
 
 static uint8_t gpio_get_mux_os(pmb887x_gpio_t *p, int pin) {
-	if ((p->pins[pin] & GPIO_PS) == GPIO_PS_ALT && (p->pins[pin] & GPIO_OS) != GPIO_OS_NONE)
-		return ((p->pins[pin] & GPIO_OS) >> GPIO_OS_SHIFT);
-	return 0;
+	if ((p->pins[pin] & GPIO_PS) != GPIO_PS_ALT || (p->pins[pin] & GPIO_ENAQ) != GPIO_ENAQ_OUTPUT_ENABLED)
+		return 0;
+	return (p->pins[pin] & GPIO_OS) >> GPIO_OS_SHIFT;
 }
 
 static bool gpio_get_pad_level(pmb887x_gpio_t *p, int id) {
@@ -72,20 +80,31 @@ static bool gpio_get_pad_level(pmb887x_gpio_t *p, int id) {
 }
 
 static bool gpio_get_pin_level(pmb887x_gpio_t *p, int id) {
-	bool output_enabled = (p->pins[id] & GPIO_ENAQ) == GPIO_ENAQ_OUTPUT_ENABLED;
-
 	if ((p->pins[id] & GPIO_PS) == GPIO_PS_MANUAL) {
+		bool output_enabled = (p->pins[id] & GPIO_ENAQ) == GPIO_ENAQ_OUTPUT_ENABLED;
 		bool gpio_output = (p->pins[id] & GPIO_DIR) == GPIO_DIR_OUT && output_enabled;
 		return gpio_output ? (p->pins[id] & GPIO_DATA) == GPIO_DATA_HIGH : gpio_get_pad_level(p, id);
 	}
 
 	int pin_mux_os = gpio_get_mux_os(p, id);
-	return pin_mux_os != 0 && output_enabled ? p->input_state[pin_mux_os][id] : gpio_get_pad_level(p, id);
+	if (!pin_mux_os)
+		return gpio_get_pad_level(p, id);
+	if (pin_mux_os == p->pwm[id].mux)
+		return pwm_bus_source_level(p->pwm[id].bus, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+	return p->input_state[pin_mux_os][id];
 }
 
 static void gpio_sync_pin_state(pmb887x_gpio_t *p, int id) {
 	int pin_mux_is = gpio_get_mux_is(p, id);
 	bool pad_level = gpio_get_pin_level(p, id);
+
+	pmb887x_gpio_pwm_t *pwm = &p->pwm[id];
+	if (pwm->bus) {
+		PWMDrive drive = pad_level ? PWM_DRIVE_HIGH : PWM_DRIVE_LOW;
+		if (gpio_get_mux_os(p, id) == pwm->mux)
+			drive = PWM_DRIVE_SIGNAL;
+		pwm_bus_set_drive(pwm->bus, drive);
+	}
 
 	qemu_set_irq(p->pins_out[0][id], pad_level);
 	for (uint32_t mux = 1; mux < ARRAY_SIZE(p->pins_out); mux++) {
@@ -96,6 +115,14 @@ static void gpio_sync_pin_state(pmb887x_gpio_t *p, int id) {
 			qemu_set_irq(p->pins_out[mux][id], pull == PMB887X_GPIO_PULL_UP);
 		}
 	}
+}
+
+void pmb887x_gpio_connect_pwm(DeviceState *dev, int pin, int alt, PWMBus *bus) {
+	pmb887x_gpio_t *p = PMB887X_GPIO(dev);
+	g_assert(!p->pwm[pin].bus);
+	p->pwm[pin].bus = bus;
+	p->pwm[pin].mux = alt + 1;
+	gpio_sync_pin_state(p, pin);
 }
 
 void pmb887x_gpio_set_input_pull(DeviceState *dev, int pin, int alt, enum pmb887x_gpio_pull pull) {

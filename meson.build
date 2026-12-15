@@ -4152,6 +4152,10 @@ if have_system
       ),
       'dependencies': [qom, hwcore, libm],
     },
+    'pwm-bus': {
+      'sources': files('tests/unit/test-pwm-bus.c', 'hw/timer/pwm-bus.c'),
+      'dependencies': [qom, hwcore],
+    },
     'audio-router': {
       'sources': files(
         'tests/unit/test-audio-router.c',
@@ -4198,6 +4202,7 @@ if have_system
         'hw/audio/i2s.c',
         'hw/i2c/core.c',
         'hw/ssi/three-wire-serial.c',
+        'hw/timer/pwm-bus.c',
       ),
       'dependencies': [qom, hwcore],
     },

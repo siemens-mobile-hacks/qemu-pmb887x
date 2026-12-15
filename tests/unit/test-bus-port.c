@@ -7,6 +7,7 @@
 #include "hw/core/bus-port.h"
 #include "hw/i2c/i2c.h"
 #include "hw/ssi/three-wire-serial.h"
+#include "hw/timer/pwm-bus.h"
 #include "qapi/error.h"
 #include "qemu/module.h"
 
@@ -36,6 +37,9 @@ struct ProtocolTestDevice {
     I2SSourcePort i2s_source_port;
     ThreeWireSerialTargetPort serial_port;
     AudioLineSinkPort line_port;
+    PWMSinkPort pwm_port;
+    PWMSignal pwm;
+    unsigned pwm_updates;
     uint32_t i2c_address;
     enum i2c_event i2c_event;
     uint8_t i2c_sent;
@@ -264,11 +268,18 @@ static void protocol_line_write(AudioLineSinkPort *port, unsigned stream,
            dev->line_format.channels * sizeof(*frames));
 }
 
+static void protocol_pwm_update(PWMSinkPort *port, const PWMSignal *signal, int64_t _now_ns) {
+    ProtocolTestDevice *dev = PROTOCOL_TEST_DEVICE(port->parent.dev);
+    dev->pwm = *signal;
+    dev->pwm_updates++;
+}
+
 static void protocol_test_device_init(Object *obj)
 {
     ProtocolTestDevice *dev = PROTOCOL_TEST_DEVICE(obj);
 
     dev->i2c_address = 0x31;
+    pwm_sink_port_init(&dev->pwm_port, DEVICE(dev), "PWM", protocol_pwm_update);
     i2c_target_port_init(&dev->i2c_port, DEVICE(dev), "I2C",
                          I2C_TARGET(dev), &dev->i2c_address);
     i2s_sink_port_init(&dev->i2s_sink_port, DEVICE(dev), "I2S_RX",
@@ -831,6 +842,57 @@ static void test_i2c_unbind_during_transfer(void)
     object_destroy(OBJECT(bus_owner));
 }
 
+static void test_pwm_late_endpoint(void) {
+    DeviceState *owner = test_bus_owner_create();
+    PWMBus *bus = PWM_BUS(qbus_new(TYPE_PWM_BUS, owner, "CC"));
+    PWMSignal signal = { .epoch_ns = 100, .clock_hz = 1000000, .rise_ticks = 3, .high_ticks = 1, .period_ticks = 4 };
+    pwm_bus_set(bus, &signal, signal.epoch_ns);
+
+    ProtocolTestDevice *dev = PROTOCOL_TEST_DEVICE(qdev_new(TYPE_PROTOCOL_TEST_DEVICE));
+    qdev_realize(DEVICE(dev), NULL, &error_fatal);
+    qdev_bus_port_bind(DEVICE(dev), "PWM", BUS(bus), &error_fatal);
+    pwm_bus_set(bus, &signal, signal.epoch_ns);
+    g_assert_cmpuint(dev->pwm_updates, ==, 1);
+    g_assert_true(pwm_signal_level(&dev->pwm, 11100));
+
+    signal.epoch_ns = 1100;
+    pwm_bus_set(bus, &signal, signal.epoch_ns);
+    g_assert_false(pwm_signal_level(&dev->pwm, 11100));
+    g_assert_true(pwm_signal_level(&dev->pwm, 12100));
+    qdev_bus_port_bind(DEVICE(dev), "PWM", NULL, &error_fatal);
+    g_assert_false(pwm_signal_level(&dev->pwm, 12100));
+
+    object_destroy(OBJECT(dev));
+    object_destroy(OBJECT(owner));
+}
+
+static void test_pwm_drive(void) {
+    DeviceState *owner = test_bus_owner_create();
+    PWMBus *bus = PWM_BUS(qbus_new(TYPE_PWM_BUS, owner, "CC"));
+    PWMSignal signal = { .clock_hz = 1000000, .rise_ticks = 3, .high_ticks = 1, .period_ticks = 4 };
+    pwm_bus_set(bus, &signal, signal.epoch_ns);
+    pwm_bus_set_drive(bus, PWM_DRIVE_LOW);
+
+    ProtocolTestDevice *dev = PROTOCOL_TEST_DEVICE(qdev_new(TYPE_PROTOCOL_TEST_DEVICE));
+    object_property_set_link(OBJECT(dev), "port.PWM", OBJECT(bus), &error_fatal);
+    qdev_realize(DEVICE(dev), NULL, &error_fatal);
+    g_assert_false(pwm_signal_level(&dev->pwm, 3500));
+
+    signal.epoch_ns = 1000;
+    pwm_bus_set(bus, &signal, signal.epoch_ns);
+    g_assert_true(pwm_bus_source_level(bus, 4500));
+    g_assert_cmpuint(dev->pwm_updates, ==, 1);
+    pwm_bus_set_drive(bus, PWM_DRIVE_HIGH);
+    g_assert_true(pwm_signal_level(&dev->pwm, 5500));
+
+    pwm_bus_set_drive(bus, PWM_DRIVE_SIGNAL);
+    g_assert_false(pwm_signal_level(&dev->pwm, 7500));
+    g_assert_true(pwm_signal_level(&dev->pwm, 8500));
+
+    object_destroy(OBJECT(dev));
+    object_destroy(OBJECT(owner));
+}
+
 static void test_three_wire_serial_adapter(void)
 {
     DeviceState *bus_owner = test_bus_owner_create();
@@ -979,6 +1041,8 @@ int main(int argc, char **argv)
     g_test_add_func("/qdev/bus-port/i2c-adapter", test_i2c_adapter);
     g_test_add_func("/qdev/bus-port/i2c-unbind-during-transfer",
                     test_i2c_unbind_during_transfer);
+    g_test_add_func("/qdev/bus-port/pwm-late-endpoint", test_pwm_late_endpoint);
+    g_test_add_func("/qdev/bus-port/pwm-drive", test_pwm_drive);
     g_test_add_func("/qdev/bus-port/three-wire-serial-adapter",
                     test_three_wire_serial_adapter);
     g_test_add_func("/qdev/bus-port/i2c-defaults-and-address",
