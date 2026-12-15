@@ -204,7 +204,7 @@ static size_t protocol_i2s_read(I2SSource *source, int16_t *samples,
 }
 
 static void protocol_serial_set_strobe(ThreeWireSerialTarget *target,
-                                       bool asserted)
+                                       bool asserted, int64_t _timestamp)
 {
     ProtocolTestDevice *dev = PROTOCOL_TEST_DEVICE(OBJECT(target));
 
@@ -847,7 +847,7 @@ static void test_three_wire_serial_adapter(void)
                              &error_fatal);
     qdev_realize(DEVICE(second), NULL, &error_fatal);
 
-    three_wire_serial_set_strobe(bus, true);
+    three_wire_serial_set_strobe(bus, true, 100);
     g_assert_true(dev->serial_strobe_asserted);
 
     three_wire_serial_write(bus, 0xfffff868, 12);
@@ -862,7 +862,7 @@ static void test_three_wire_serial_adapter(void)
     g_assert_cmphex(second->serial_value[1], ==, 0x00e);
     g_assert_true(second->serial_strobe_asserted);
 
-    three_wire_serial_set_strobe(bus, false);
+    three_wire_serial_set_strobe(bus, false, 200);
     g_assert_false(dev->serial_strobe_asserted);
     g_assert_false(second->serial_strobe_asserted);
 
