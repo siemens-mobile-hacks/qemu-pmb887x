@@ -31,6 +31,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(D1094XXState, D1094XX)
 #define D1094XX_REG_COUNT (UINT8_MAX + 1)
 #define D1094XX_GAIN_MUTE 0x39
 #define D1094XX_GAIN_MAX_MB 1300
+/* At the same gain code the ringer and the key click are louder than the DAC, measured on the MONO output. */
+#define D1094XX_RINGIN_GAIN_MAX_MB (D1094XX_GAIN_MAX_MB + 1450)
+#define D1094XX_CLICK_GAIN_MAX_MB (D1094XX_GAIN_MAX_MB + 750)
 #define D1094XX_GAIN_STEP_MB 150
 
 typedef enum D1094XXInput D1094XXInput;
@@ -354,7 +357,7 @@ static void d1094xx_ringer_update(D1094XXState *s) {
     D1094XXRinger *ringer = &s->ringer;
     bool mono = s->regs[D1094XX_MONO_CONTROL] & D1094XX_MONO_CONTROL_RINGIN;
     bool stereo = s->regs[D1094XX_STEREO_CONTROL] & D1094XX_STEREO_CONTROL_RINGIN;
-    int gain = D1094XX_GAIN_MAX_MB - D1094XX_GAIN_STEP_MB * s->regs[D1094XX_AMPLIFIER_GAIN_0];
+    int gain = D1094XX_RINGIN_GAIN_MAX_MB - D1094XX_GAIN_STEP_MB * s->regs[D1094XX_AMPLIFIER_GAIN_0];
     audio_router_set_route(&s->router, D1094XX_OUTPUT_MONO, D1094XX_INPUT_RINGIN, mono, gain);
     audio_router_set_route(&s->router, D1094XX_OUTPUT_STEREO, D1094XX_INPUT_RINGIN, stereo, gain);
 
@@ -548,7 +551,7 @@ static uint8_t d1094xx_click_write(D1094XXState *s, uint8_t reg, uint8_t value) 
 
     int code = gain & D1094XX_AMPLIFIER_GAIN_2_GAIN;
     int hz = D1094XX_CLICK_FREQUENCIES[gain >> D1094XX_AMPLIFIER_GAIN_2_TONE_LEVEL_SHIFT];
-    audio_router_set_gain(&s->router, D1094XX_INPUT_CLICK, 0, D1094XX_GAIN_MAX_MB - code * D1094XX_GAIN_STEP_MB);
+    audio_router_set_gain(&s->router, D1094XX_INPUT_CLICK, 0, D1094XX_CLICK_GAIN_MAX_MB - code * D1094XX_GAIN_STEP_MB);
     click->end_ns = click->start_ns + DIV_ROUND_UP(click->limit_ncycles - click->phase_ncycles, hz);
     timer_mod_ns(&click->timer, MIN(now + D1094XX_CLICK_BATCH_MS * SCALE_MS, click->end_ns));
     return value;
