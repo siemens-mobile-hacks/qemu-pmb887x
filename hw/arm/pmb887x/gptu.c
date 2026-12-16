@@ -146,9 +146,13 @@ static void gptu_clock_update(void *opaque) {
 		return;
 
 	gptu_sync_timer(p);
-	gptu_update_freq(p);
-	gptu_rebuild_timers(p);
 	gptu_t2_sync_timer(p);
+	gptu_update_freq(p);
+	for (size_t i = 0; i < ARRAY_SIZE(p->timers); i++)
+		p->timers[i].start = 0;
+	for (size_t i = 0; i < ARRAY_SIZE(p->timers_t2); i++)
+		p->timers_t2[i].start = 0;
+	gptu_rebuild_timers(p);
 	gptu_t2_update_state(p);
 }
 
