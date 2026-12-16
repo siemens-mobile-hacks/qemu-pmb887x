@@ -249,7 +249,10 @@ struct D1094XXState {
     qemu_irq outport;
     qemu_irq pm_int;
     bool vbus;
+    bool vbus_event;
     bool charger;
+    bool charger_status;
+    bool charger_event;
     qemu_irq reset_n;
     D1094XXClick click;
     D1094XXRinger ringer;
@@ -695,13 +698,29 @@ static void d1094xx_watchdog_input(void *opaque, int _id, int level) {
     d1094xx_watchdog_schedule(s);
 }
 
+static void d1094xx_update_pm_int(D1094XXState *s) {
+    qemu_set_irq(s->pm_int, s->charger_event || s->vbus_event);
+}
+
+static void d1094xx_update_charger_event(D1094XXState *s) {
+    if (s->regs[D1094XX_IRQ_MASK_1] & D1094XX_IRQ_STATUS_1_CHARGER) {
+        s->charger_status = s->charger;
+        s->charger_event = false;
+    } else if (!s->charger_event && s->charger_status != s->charger) {
+        s->charger_status = s->charger;
+        s->charger_event = true;
+    }
+    d1094xx_update_pm_int(s);
+}
+
 static void d1094xx_set_vbus(void *opaque, int _id, int level) {
     D1094XXState *s = opaque;
     if (s->vbus == (level != 0))
         return;
     s->vbus = level;
     if (!(s->regs[D1094XX_IRQ_MASK_2] & D1094XX_IRQ_STATUS_2_USB_PRESENT))
-        qemu_irq_raise(s->pm_int);
+        s->vbus_event = true;
+    d1094xx_update_pm_int(s);
 }
 
 static bool d1094xx_get_charger(Object *obj, Error **_errp) {
@@ -713,8 +732,7 @@ static void d1094xx_set_charger(Object *obj, bool connected, Error **_errp) {
     if (s->charger == connected)
         return;
     s->charger = connected;
-    if (!(s->regs[D1094XX_IRQ_MASK_1] & D1094XX_IRQ_STATUS_1_CHARGER))
-        qemu_irq_raise(s->pm_int);
+    d1094xx_update_charger_event(s);
 }
 
 static int d1094xx_event(I2CTarget *target, enum i2c_event _event) {
@@ -728,13 +746,17 @@ static uint8_t d1094xx_recv(I2CTarget *target) {
 
     switch (s->reg) {
         case D1094XX_IRQ_STATUS_1:
-            if (s->charger)
+            if (s->charger_status)
                 data |= D1094XX_IRQ_STATUS_1_CHARGER;
+            s->charger_event = false;
+            d1094xx_update_pm_int(s);
+            d1094xx_update_charger_event(s);
             break;
         case D1094XX_IRQ_STATUS_2:
             if (s->vbus)
                 data |= D1094XX_IRQ_STATUS_2_USB_PRESENT;
-            qemu_irq_lower(s->pm_int);
+            s->vbus_event = false;
+            d1094xx_update_pm_int(s);
             break;
         case D1094XX_TURNOFF_REASON:
             s->regs[s->reg] = 0;
@@ -779,6 +801,9 @@ static int d1094xx_send(I2CTarget *target, uint8_t data) {
                 if (timer_pending(&s->watchdog))
                     d1094xx_watchdog_schedule(s);
                 break;
+            case D1094XX_IRQ_MASK_1:
+                d1094xx_update_charger_event(s);
+                break;
             case D1094XX_SUPPLY_ENABLE_2:
                 qemu_set_irq(s->vregusb, (data & D1094XX_SUPPLY_ENABLE_2_VREGUSB_EN) != 0);
                 break;
@@ -798,7 +823,10 @@ static void d1094xx_reset(DeviceState *dev) {
     D1094XXState *s = D1094XX(dev);
 
     qemu_set_irq(s->on_off_out, !s->on_pressed);
-    qemu_irq_lower(s->pm_int);
+    s->charger_status = s->charger;
+    s->charger_event = false;
+    s->vbus_event = false;
+    d1094xx_update_pm_int(s);
     s->reg = 0;
     s->wcycle = 0;
     s->i2s_channels = 0;
