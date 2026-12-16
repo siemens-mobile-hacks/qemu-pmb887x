@@ -22,6 +22,7 @@
 
 #include "hw/arm/pmb887x/board/dsp.h"
 #include "hw/arm/pmb887x/dsp.h"
+#include "hw/arm/pmb887x/sccu.h"
 #include "hw/arm/pmb887x/board/devices.h"
 #include "hw/arm/pmb887x/board/board.h"
 #include "hw/arm/pmb887x/board/timings/bus.h"
@@ -91,6 +92,10 @@ static void pmb887x_power_reset(void *_opaque, int _id, int level) {
 		cpu_stop_current();
 		qemu_system_shutdown_request(SHUTDOWN_CAUSE_GUEST_SHUTDOWN);
 	}
+}
+
+static void connect_wakeup_source(DeviceState *sccu, enum pmb887x_sccu_wakeup source, DeviceState *dev) {
+	qdev_connect_gpio_out_named(dev, "WAKEUP", 0, qdev_get_gpio_in_named(sccu, "WAKEUP", source));
 }
 
 static void pmb887x_cpu_clock_update(void *opaque, ClockEvent _event) {
@@ -363,7 +368,10 @@ static void pmb887x_init(MachineState *machine) {
 	// Standby Clock Control Unit
 	DeviceState *sccu = pmb887x_new_cpu_module("SCCU");
 	qdev_connect_clock_in(sccu, "clk32", qdev_get_clock_out(cgu, "RTC"));
+	object_property_set_link(OBJECT(sccu), "tpu", OBJECT(tpu), &error_fatal);
+	qdev_connect_gpio_out_named(sccu, "CLK_CPU_EN", 0, qdev_get_gpio_in_named(cgu, "CLK_CPU_EN", 0));
 	sysbus_realize_and_unref(SYS_BUS_DEVICE(sccu), &error_fatal);
+	qdev_connect_gpio_out_named(tpu, "SLPSTART", 0, qdev_get_gpio_in_named(sccu, "SLPSTART", 0));
 
 	// System Control Unit
 	DeviceState *scu = pmb887x_new_cpu_module("SCU");
@@ -433,6 +441,11 @@ static void pmb887x_init(MachineState *machine) {
 	// KEYPAD
 	DeviceState *keypad = pmb887x_new_cpu_module("KEYPAD");
 	sysbus_realize_and_unref(SYS_BUS_DEVICE(keypad), &error_fatal);
+
+	connect_wakeup_source(sccu, PMB887X_SCCU_WAKEUP_RTC, rtc);
+	connect_wakeup_source(sccu, PMB887X_SCCU_WAKEUP_KPD, keypad);
+	connect_wakeup_source(sccu, PMB887X_SCCU_WAKEUP_EXT, scu);
+	connect_wakeup_source(sccu, PMB887X_SCCU_WAKEUP_ICU, vic);
 
 	// External Bus Unit
 	DeviceState *ebuc = pmb887x_new_cpu_module("EBU");

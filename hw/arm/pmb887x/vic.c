@@ -51,6 +51,7 @@ struct pmb887x_vic_t {
 
 	qemu_irq parent_irq;
 	qemu_irq parent_fiq;
+	qemu_irq wakeup;
 	
 	int pending_irq;
 	int pending_fiq;
@@ -122,16 +123,19 @@ static void vic_update_state(pmb887x_vic_t *p) {
 	vic_update_pending(p);
 
 	bool is_irq_pending = p->pending_irq >= 0;
+	bool is_fiq_pending = p->pending_fiq >= 0;
+	if (p->is_irq_asserted == is_irq_pending && p->is_fiq_asserted == is_fiq_pending)
+		return;
+
 	if (p->is_irq_asserted != is_irq_pending) {
 		p->is_irq_asserted = is_irq_pending;
 		qemu_set_irq(p->parent_irq, is_irq_pending);
 	}
-
-	bool is_fiq_pending = p->pending_fiq >= 0;
 	if (p->is_fiq_asserted != is_fiq_pending) {
 		p->is_fiq_asserted = is_fiq_pending;
 		qemu_set_irq(p->parent_fiq, is_fiq_pending);
 	}
+	qemu_set_irq(p->wakeup, is_irq_pending || is_fiq_pending);
 }
 
 static void vic_irq_handler(void *opaque, int irq, int level) {
@@ -323,6 +327,7 @@ static void vic_init(Object *obj) {
 	qdev_init_gpio_in(DEVICE(obj), vic_irq_handler, IRQS_COUNT);
 	sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->parent_irq);
 	sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->parent_fiq);
+	qdev_init_gpio_out_named(DEVICE(obj), &p->wakeup, "WAKEUP", 1);
 }
 
 static void vic_reset(DeviceState *dev) {

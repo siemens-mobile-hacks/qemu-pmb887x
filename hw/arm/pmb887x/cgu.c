@@ -17,6 +17,7 @@
 #define TYPE_PMB887X_CGU	"pmb887x-cgu"
 #define PMB887X_CGU(obj)	OBJECT_CHECK(pmb887x_cgu_t, (obj), TYPE_PMB887X_CGU)
 #define PLL_LOCK_DELAY_NS	(10 * SCALE_US)
+#define CGU_STAT_STANDBY	BIT(0)
 
 typedef struct pmb887x_cgu_t pmb887x_cgu_t;
 
@@ -64,6 +65,7 @@ struct pmb887x_cgu_t {
 	qemu_irq gpio_clk32;
 	qemu_irq gpio_fpi2_pll_selected;
 	bool dsp_active;
+	bool standby;
 };
 
 static void cgu_update_state(struct pmb887x_cgu_t *p);
@@ -84,20 +86,37 @@ static void cgu_dsp_active_input(void *opaque, int _id, int level) {
 	p->dsp_active = level != 0;
 }
 
+static uint32_t cgu_get_osc_freq(pmb887x_cgu_t *p) {
+	return p->standby ? p->frtc : p->xtal;
+}
+
+static bool cgu_is_pll_locked(pmb887x_cgu_t *p) {
+	return p->locked && !p->standby;
+}
+
+static void cgu_handle_cpu_clock_enable(void *opaque, int _line, int level) {
+	pmb887x_cgu_t *p = opaque;
+
+	if (p->standby == !level)
+		return;
+	p->standby = !level;
+	cgu_update_state(p);
+}
+
 // Freq after PLL
 static uint32_t cgu_get_pll_core_freq(pmb887x_cgu_t *p) {
-	if ((p->osc & CGU_OSC_PLL_POWER_UP) == 0 || !p->locked)
+	if ((p->osc & CGU_OSC_PLL_POWER_UP) == 0 || !cgu_is_pll_locked(p))
 		return 0;
 
 	// fPLL = fOSC * (NDIV + 1) / (MDIV + 1)
 	uint32_t ndiv = (p->osc & CGU_OSC_NDIV) >> CGU_OSC_NDIV_SHIFT;
 	uint32_t mdiv = (p->osc & CGU_OSC_MDIV) >> CGU_OSC_MDIV_SHIFT;
-	return muldiv64(p->xtal, ndiv + 1, mdiv + 1);
+	return muldiv64(cgu_get_osc_freq(p), ndiv + 1, mdiv + 1);
 }
 
 static uint32_t cgu_get_pll_freq(pmb887x_cgu_t *p) {
 	if ((p->osc & CGU_OSC_PLL_BYPASS_N) == 0)
-		return p->xtal;
+		return cgu_get_osc_freq(p);
 
 	return cgu_get_pll_core_freq(p);
 }
@@ -150,7 +169,7 @@ static uint32_t cgu_get_ahb_freq(pmb887x_cgu_t *p) {
 	switch ((p->con1 & CGU_CON1_AHB_CLKSEL)) {
 		case CGU_CON1_AHB_CLKSEL_BYPASS:
 			// fAHB = fOSC
-			return p->xtal;
+			return cgu_get_osc_freq(p);
 		
 		case CGU_CON1_AHB_CLKSEL_PLL:
 			// fAHB = fPLL
@@ -174,7 +193,7 @@ static uint32_t cgu_get_ahb_freq(pmb887x_cgu_t *p) {
 static uint32_t cgu_get_dsp_freq(pmb887x_cgu_t *p) {
 	switch (p->con2 & CGU_CON2_DSP_CLKSEL) {
 		case CGU_CON2_DSP_CLKSEL_OSC:
-			return p->xtal;
+			return cgu_get_osc_freq(p);
 		case CGU_CON2_DSP_CLKSEL_PHASE1:
 			return cgu_get_phase_freq(p, 1);
 		case CGU_CON2_DSP_CLKSEL_PLL:
@@ -186,7 +205,7 @@ static uint32_t cgu_get_dsp_freq(pmb887x_cgu_t *p) {
 static uint32_t cgu_get_ms_freq(pmb887x_cgu_t *p) {
 	switch (p->con2 & CGU_CON2_MS_CLKSEL) {
 		case CGU_CON2_MS_CLKSEL_CLK_IN:
-			return p->xtal;
+			return cgu_get_osc_freq(p);
 		case CGU_CON2_MS_CLKSEL_PLL:
 			return cgu_get_pll_freq(p);
 	}
@@ -205,7 +224,7 @@ static uint32_t cgu_get_mmci_freq(pmb887x_cgu_t *p) {
 
 	switch (p->con3 & CGU_CON3_MMCI_CLKSEL) {
 		case CGU_CON3_MMCI_CLKSEL_OSC:
-			frequency = p->xtal;
+			frequency = cgu_get_osc_freq(p);
 			break;
 		case CGU_CON3_MMCI_CLKSEL_CLK32K:
 			frequency = p->frtc;
@@ -226,7 +245,7 @@ static uint32_t cgu_get_clk48m_freq(pmb887x_cgu_t *p) {
 
 	switch (p->con2 & CGU_CON2_CLK48M_CLKSEL) {
 		case CGU_CON2_CLK48M_CLKSEL_OSC:
-			frequency = p->xtal;
+			frequency = cgu_get_osc_freq(p);
 			break;
 		case CGU_CON2_CLK48M_CLKSEL_PHASE4:
 			frequency = cgu_get_phase_freq(p, 4);
@@ -244,7 +263,7 @@ static uint32_t cgu_get_ahb_per_freq(pmb887x_cgu_t *p) {
 
 	switch (p->con3 & CGU_CON3_AHB_PER_CLKSEL) {
 		case CGU_CON3_AHB_PER_CLKSEL_OSC:
-			return p->xtal;
+			return cgu_get_osc_freq(p);
 		case CGU_CON3_AHB_PER_CLKSEL_CLK32K:
 			return p->frtc;
 		case CGU_CON3_AHB_PER_CLKSEL_PLL_DIV_2:
@@ -268,7 +287,7 @@ static uint32_t cgu_get_sys_freq(pmb887x_cgu_t *p) {
 	}
 	
 	// fSYS = fOSC
-	return p->xtal;
+	return cgu_get_osc_freq(p);
 }
 
 static uint32_t cgu_get_fpi2_freq(pmb887x_cgu_t *p) {
@@ -280,13 +299,13 @@ static uint32_t cgu_get_fpi2_freq(pmb887x_cgu_t *p) {
 	if ((p->con1 & CGU_CON1_FPI2_OSC_DISABLE) != 0)
 		return 0;
 
-	return p->xtal;
+	return cgu_get_osc_freq(p);
 }
 
 static uint32_t cgu_get_fpi1_freq(pmb887x_cgu_t *p) {
 	switch (p->con1 & CGU_CON1_FPI1_CLKSEL) {
 		case CGU_CON1_FPI1_CLKSEL_OSC:
-			return p->xtal;
+			return cgu_get_osc_freq(p);
 		case CGU_CON1_FPI1_CLKSEL_CLK32K:
 			return p->frtc;
 		case CGU_CON1_FPI1_CLKSEL_PLL_DIV_2: {
@@ -301,7 +320,7 @@ static uint32_t cgu_get_fpi1_freq(pmb887x_cgu_t *p) {
 static uint32_t cgu_get_ebu_freq(pmb887x_cgu_t *p) {
 	switch (p->con2 & CGU_CON2_EBU_CLKSEL) {
 		case CGU_CON2_EBU_CLKSEL_OSC:
-			return p->xtal;
+			return cgu_get_osc_freq(p);
 		case CGU_CON2_EBU_CLKSEL_PLL:
 			return cgu_get_pll_freq(p);
 		case CGU_CON2_EBU_CLKSEL_PHASE1:
@@ -351,6 +370,7 @@ static void cgu_update_state(struct pmb887x_cgu_t *p) {
 	p->fcpu = new_fcpu;
 	p->fahb = new_fahb;
 
+	clock_update_hz(p->osc_clock, cgu_get_osc_freq(p));
 	clock_update_hz(p->sys_clock, new_fsys);
 	p->fpi2 = new_fpi2;
 	clock_update_hz(p->fpi2_clock, new_fpi2);
@@ -393,7 +413,8 @@ static uint64_t cgu_io_read(void *opaque, hwaddr haddr, unsigned size) {
 			break;
 		
 		case CGU_STAT:
-			value = (p->locked ? CGU_STAT_LOCK : 0) | (p->dsp_active ? CGU_STAT_DSP_CLK : 0);
+			value = (p->standby ? CGU_STAT_STANDBY : 0) | (cgu_is_pll_locked(p) ? CGU_STAT_LOCK : 0) |
+				(p->dsp_active ? CGU_STAT_DSP_CLK : 0);
 			break;
 		
 		case CGU_CON3:
@@ -477,6 +498,7 @@ static void cgu_init(Object *obj) {
 	qdev_init_gpio_out_named(dev, &p->gpio_clk32, "CLK32", 1);
 	qdev_init_gpio_out_named(dev, &p->gpio_fpi2_pll_selected, "FPI2_PLL_SELECTED", 1);
 	qdev_init_gpio_in_named(dev, cgu_dsp_active_input, "DSP_ACTIVE", 1);
+	qdev_init_gpio_in_named(dev, cgu_handle_cpu_clock_enable, "CLK_CPU_EN", 1);
 	p->osc_clock = qdev_init_clock_out(dev, "OSC");
 	p->rtc_clock = qdev_init_clock_out(dev, "RTC");
 	p->sys_clock = qdev_init_clock_out(dev, "FSYS");
@@ -501,7 +523,6 @@ static void cgu_reset(DeviceState *dev) {
 	pmb887x_src_reset(&p->src);
 
 	p->frtc = 32768;
-	clock_update_hz(p->osc_clock, p->xtal);
 	clock_update_hz(p->rtc_clock, p->frtc);
 	p->fsys = p->xtal;
 	p->osc = 0x01070001;
@@ -510,6 +531,7 @@ static void cgu_reset(DeviceState *dev) {
 	p->con2 = 0;
 	p->con3 = 0;
 	p->locked = true;
+	p->standby = false;
 	p->dsp_active = false;
 
 	cgu_update_state(p);

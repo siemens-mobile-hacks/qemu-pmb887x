@@ -5984,6 +5984,8 @@
 #define SCCU_HWWAKEUP_SIM_EN_SHIFT		10
 #define SCCU_HWWAKEUP_EXT_EN			(1 << 12)		 // Enable Wakeup by CAPCOM or External Interrupt Pins
 #define SCCU_HWWAKEUP_EXT_EN_SHIFT		12
+#define SCCU_HWWAKEUP_ICU_EN			(1 << 16)		 // Enable Wakeup by an Interrupt Request to the CPU
+#define SCCU_HWWAKEUP_ICU_EN_SHIFT		16
 
 /* Clock Status Register */
 #define SCCU_SCCUCLKSTA					0x40

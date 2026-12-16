@@ -35,6 +35,7 @@ struct pmb887x_scu_t {
 	pmb887x_src_reg_t exti_src[8];
 	
 	qemu_irq exti_irq[8];
+	qemu_irq exti_wakeup;
 	qemu_irq service_irq[5];
 	qemu_irq unk_irq[5];
 	qemu_irq module_reset[SCU_RST_REQ_I2C_SHIFT + 1];
@@ -536,8 +537,10 @@ static void scu_handle_exti_change(pmb887x_scu_t *p, unsigned id, int level) {
 	uint32_t edge_mode = (p->exti_edge >> (id * 2)) & SCU_EXTI_EDGE_EXT0;
 	uint32_t edge = input_level ? SCU_EXTI_EDGE_EXT0_RISING : SCU_EXTI_EDGE_EXT0_FALLING;
 	DEBUG_LOG(&p->dbg, "EXTI%u %s edge\n", id, input_level ? "rising" : "falling");
-	if (edge_mode & edge)
+	if (edge_mode & edge) {
 		pmb887x_src_update(&p->exti_src[id], 0, MOD_SRC_SETR);
+		qemu_irq_pulse(p->exti_wakeup);
+	}
 }
 
 static void scu_input_exti0_handler(void *opaque, int id, int level) {
@@ -629,6 +632,7 @@ static void scu_init(Object *obj) {
 	sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->unk_irq[3]);
 	sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->unk_irq[4]);
 
+	qdev_init_gpio_out_named(dev, &p->exti_wakeup, "WAKEUP", 1);
 	qdev_init_gpio_in_named(dev, scu_input_exti0_handler, "EXTI0", 1);
 	qdev_init_gpio_in_named(dev, scu_input_exti1_handler, "EXTI1", 1);
 	qdev_init_gpio_in_named(dev, scu_input_exti2_handler, "EXTI2", 1);

@@ -39,6 +39,7 @@ struct pmb887x_rtc_t {
 	pmb887x_clc_reg_t clc;
 	pmb887x_src_reg_t src;
 	qemu_irq irq;
+	qemu_irq wakeup;
 	QEMUTimer *timer;
 	
 	uint32_t ctrl;
@@ -71,6 +72,7 @@ static void rtc_raise_requests(pmb887x_rtc_t *p, uint32_t requests) {
 
 	if ((new_requests & enabled_requests)) {
 		p->ctrl |= RTC_CTRL_RTCINT;
+		qemu_irq_pulse(p->wakeup);
 		pmb887x_src_update(&p->src, 0, MOD_SRC_SETR);
 	}
 }
@@ -306,6 +308,7 @@ static void rtc_init(Object *obj) {
 	sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 	sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq);
 	qdev_init_gpio_in_named(DEVICE(obj), rtc_handle_reset, "MODULE_RESET", 1);
+	qdev_init_gpio_out_named(DEVICE(obj), &p->wakeup, "WAKEUP", 1);
 }
 
 static uint32_t rtc_pack_cnt(uint32_t day_rel, uint32_t yday, uint32_t hour, uint32_t min, uint32_t sec) {

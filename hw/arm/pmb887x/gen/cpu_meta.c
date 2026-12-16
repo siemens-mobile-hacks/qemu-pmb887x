@@ -5054,6 +5054,7 @@ static const DebugRegField sccu_hwwakeup_fields[] = {
 	{"KPD_EN",	SCCU_HWWAKEUP_KPD_EN,	SCCU_HWWAKEUP_KPD_EN_SHIFT,	NULL,	0},
 	{"SIM_EN",	SCCU_HWWAKEUP_SIM_EN,	SCCU_HWWAKEUP_SIM_EN_SHIFT,	NULL,	0},
 	{"EXT_EN",	SCCU_HWWAKEUP_EXT_EN,	SCCU_HWWAKEUP_EXT_EN_SHIFT,	NULL,	0},
+	{"ICU_EN",	SCCU_HWWAKEUP_ICU_EN,	SCCU_HWWAKEUP_ICU_EN_SHIFT,	NULL,	0},
 };
 
 static const DebugRegField sccu_sccuclksta_fields[] = {

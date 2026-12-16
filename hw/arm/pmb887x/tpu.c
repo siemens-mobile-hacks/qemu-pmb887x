@@ -122,6 +122,7 @@ struct pmb887x_tpu_t {
 	DeviceState *dsp;
 	ThreeWireSerialBus *rfssc_bus[TPU_RFSSC_STROBE_COUNT];
 	Clock *gsm_clock;
+	qemu_irq slpstart;
 	uint16_t gsm_signals;
 	
 	uint32_t gsmclk1;
@@ -167,6 +168,9 @@ struct pmb887x_tpu_t {
 	bool skip_extended;
 	bool offset_pending;
 	bool events_finished;
+	bool clock_stopped;
+	bool access_blocked;
+	int64_t stop_ns;
 	int32_t timing_advance;
 	uint32_t triggers;
 	
@@ -177,7 +181,8 @@ struct pmb887x_tpu_t {
 };
 
 static uint64_t tpu_get_elapsed_ticks(pmb887x_tpu_t *p) {
-	int64_t elapsed_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - p->start;
+	int64_t now = p->clock_stopped ? p->stop_ns : qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+	int64_t elapsed_ns = now - p->start;
 	return muldiv64(elapsed_ns, p->counter_input_hz, NANOSECONDS_PER_SECOND) / TPU_COUNTER_INPUT_DIVIDER;
 }
 
@@ -290,7 +295,7 @@ static uint32_t tpu_rfssc_wire_value(pmb887x_tpu_t *p, uint32_t value, uint8_t b
 }
 
 static void tpu_rfssc_schedule(pmb887x_tpu_t *p) {
-	if (p->rfssc_shifting || p->rfssc_start_pending) {
+	if (!p->clock_stopped && (p->rfssc_shifting || p->rfssc_start_pending)) {
 		timer_mod(p->rfssc_timer, p->rfssc_deadline);
 	} else {
 		timer_del(p->rfssc_timer);
@@ -375,6 +380,9 @@ static void tpu_rfssc_finish_word(pmb887x_tpu_t *p) {
 }
 
 static void tpu_rfssc_advance(pmb887x_tpu_t *p, int64_t now) {
+	if (p->clock_stopped)
+		return;
+
 	while ((p->rfssc_shifting || p->rfssc_start_pending) && p->rfssc_deadline <= now) {
 		if (p->rfssc_start_pending) {
 			p->rfssc_start_pending = false;
@@ -647,10 +655,11 @@ static void tpu_finish_frame(pmb887x_tpu_t *p) {
 		p->skip &= ~TPU_SKIP_SKIPN;
 		p->skip |= TPU_SKIP_SKIPC;
 	}
+	qemu_irq_pulse(p->slpstart);
 }
 
 static void tpu_update_timer(pmb887x_tpu_t *p) {
-	if (!p->enabled) {
+	if (!p->enabled || p->clock_stopped) {
 		timer_del(p->timer);
 		return;
 	}
@@ -685,6 +694,9 @@ static void tpu_apply_offset(pmb887x_tpu_t *p) {
 }
 
 static void tpu_update_state(pmb887x_tpu_t *p) {
+	if (p->clock_stopped)
+		return;
+
 	bool was_enabled = p->enabled;
 	if (was_enabled)
 		tpu_update_timer(p);
@@ -1112,6 +1124,72 @@ static const MemoryRegionOps io_ops = {
 	}
 };
 
+static MemTxResult tpu_stopped_read(void *opaque, hwaddr haddr, uint64_t *value, unsigned size, MemTxAttrs _attrs) {
+	pmb887x_tpu_t *p = opaque;
+
+	if (p->access_blocked || haddr >= TPU_RAM0) {
+		DEBUG_GUEST_ERROR(&p->dbg, "read of %03"PRIX64" without the GSM clock\n", haddr);
+		*value = 0;
+		return MEMTX_DECODE_ERROR;
+	}
+	*value = tpu_io_read(p, haddr, size);
+	return MEMTX_OK;
+}
+
+static MemTxResult tpu_stopped_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size, MemTxAttrs _attrs) {
+	pmb887x_tpu_t *p = opaque;
+
+	if (p->access_blocked) {
+		DEBUG_GUEST_ERROR(&p->dbg, "write of %03"PRIX64" without the GSM clock\n", haddr);
+		return MEMTX_DECODE_ERROR;
+	}
+	p->access_blocked = haddr != TPU_CLC;
+	tpu_io_write(p, haddr, value, size);
+	return MEMTX_OK;
+}
+
+static const MemoryRegionOps stopped_io_ops = {
+	.read_with_attrs	= tpu_stopped_read,
+	.write_with_attrs	= tpu_stopped_write,
+	.endianness			= DEVICE_NATIVE_ENDIAN,
+	.valid				= {
+		.min_access_size	= 1,
+		.max_access_size	= 4
+	}
+};
+
+int64_t pmb887x_tpu_stop_clock(DeviceState *dev) {
+	pmb887x_tpu_t *p = PMB887X_TPU(dev);
+
+	tpu_update_timer(p);
+	p->stop_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+	tpu_rfssc_advance(p, p->stop_ns);
+	p->clock_stopped = true;
+	timer_del(p->timer);
+	timer_del(p->rfssc_timer);
+	clock_update_hz(p->gsm_clock, 0);
+	if (p->mmio.ops == &io_ops)
+		memory_region_set_ops(&p->mmio, &stopped_io_ops, p);
+	return p->stop_ns;
+}
+
+void pmb887x_tpu_resume_clock(DeviceState *dev, int64_t resume_ns) {
+	pmb887x_tpu_t *p = PMB887X_TPU(dev);
+	if (!p->clock_stopped)
+		return;
+
+	int64_t stopped_ns = resume_ns - p->stop_ns;
+	p->clock_stopped = false;
+	p->access_blocked = false;
+	p->start += stopped_ns;
+	p->rfssc_deadline += stopped_ns;
+	if (p->mmio.ops == &stopped_io_ops)
+		memory_region_set_ops(&p->mmio, &io_ops, p);
+	clock_update_hz(p->gsm_clock, p->freq);
+	tpu_rfssc_schedule(p);
+	tpu_update_state(p);
+}
+
 static void tpu_init(Object *obj) {
 	pmb887x_tpu_t *p = PMB887X_TPU(obj);
 	pmb887x_clc_init(&p->clc, DEVICE(obj));
@@ -1134,6 +1212,7 @@ static void tpu_init(Object *obj) {
 		sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq[i]);
 	qdev_init_gpio_out_named(DEVICE(obj), p->gsm_outputs, "GSM", PMB887X_DSP_GSM_SIGNAL_COUNT);
 	p->gsm_clock = qdev_init_clock_out(DEVICE(obj), "GSM_CLOCK");
+	qdev_init_gpio_out_named(DEVICE(obj), &p->slpstart, "SLPSTART", 1);
 }
 
 static void tpu_realize(DeviceState *dev, Error **errp) {
@@ -1178,6 +1257,10 @@ static void tpu_reset(DeviceState *dev) {
 	pmb887x_tpu_t *p = PMB887X_TPU(dev);
 
 	timer_del(p->timer);
+	p->clock_stopped = false;
+	p->access_blocked = false;
+	if (p->mmio.ops == &stopped_io_ops)
+		memory_region_set_ops(&p->mmio, &io_ops, p);
 	tpu_rfssc_abort(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 
 	pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
