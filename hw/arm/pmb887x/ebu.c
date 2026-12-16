@@ -2,6 +2,7 @@
  * External Bus Unit
  * */
 #include "qemu/osdep.h"
+#include "qemu/timer.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/hw-error.h"
 #include "system/address-spaces.h"
@@ -16,6 +17,9 @@
 
 #define TYPE_PMB887X_EBU	"pmb887x-ebu"
 #define PMB887X_EBU(obj)	OBJECT_CHECK(struct pmb887x_ebu_t, (obj), TYPE_PMB887X_EBU)
+
+#define EBU_SELF_REFRESH_STATUS (EBU_SDRMREF_SELFRENST | EBU_SDRMREF_SELFREXST)
+#define EBU_SELF_REFRESH_EXIT_NS 150
 
 typedef struct pmb887x_ebu_t pmb887x_ebu_t;
 typedef struct pmb887x_ebu_regions_t pmb887x_ebu_regions_t;
@@ -52,6 +56,7 @@ struct pmb887x_ebu_t {
 	uint32_t sdrmcon[2];
 	uint32_t sdrmref[2];
 	uint32_t sdrmod[2];
+	int64_t self_refresh_exit_ns;
 };
 
 static void ebu_update_overlap(pmb887x_ebu_t *p, int cs) {
@@ -112,6 +117,17 @@ static void ebu_update_state(pmb887x_ebu_t *p) {
 			ebu_update_overlap(p, cs);
 	}
 	memory_region_transaction_commit();
+}
+
+static void ebu_write_sdrmref0(pmb887x_ebu_t *p, uint32_t value) {
+	uint32_t status = p->sdrmref[0] & EBU_SELF_REFRESH_STATUS;
+	if (value & EBU_SDRMREF_SELFREN) {
+		p->self_refresh_exit_ns = 0;
+		status = EBU_SDRMREF_SELFRENST;
+	} else if ((value & EBU_SDRMREF_SELFREX) && !p->self_refresh_exit_ns && status != EBU_SDRMREF_SELFREXST) {
+		p->self_refresh_exit_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + EBU_SELF_REFRESH_EXIT_NS;
+	}
+	p->sdrmref[0] = (value & ~EBU_SELF_REFRESH_STATUS) | status;
 }
 
 static uint64_t ebu_io_read(void *opaque, hwaddr haddr, unsigned size) {
@@ -191,8 +207,15 @@ static uint64_t ebu_io_read(void *opaque, hwaddr haddr, unsigned size) {
 			break;
 
 		case EBU_SDRMREF0:
+			if (p->self_refresh_exit_ns && qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) >= p->self_refresh_exit_ns) {
+				p->self_refresh_exit_ns = 0;
+				p->sdrmref[0] = (p->sdrmref[0] & ~EBU_SELF_REFRESH_STATUS) | EBU_SDRMREF_SELFREXST;
+			}
+			value = p->sdrmref[0];
+			break;
+
 		case EBU_SDRMREF1:
-			value = p->sdrmref[(haddr - EBU_SDRMREF0) / 8] | EBU_SDRMREF_SELFRENST | EBU_SDRMREF_SELFREXST;
+			value = p->sdrmref[1];
 			break;
 
 		case EBU_SDRSTAT0:
@@ -289,8 +312,11 @@ static void ebu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
 			break;
 
 		case EBU_SDRMREF0:
+			ebu_write_sdrmref0(p, value);
+			break;
+
 		case EBU_SDRMREF1:
-			p->sdrmref[(haddr - EBU_SDRMREF0) / 8] = value;
+			p->sdrmref[1] = value & ~EBU_SELF_REFRESH_STATUS;
 			break;
 
 		case EBU_SDRMOD0:
@@ -307,7 +333,8 @@ static void ebu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
 	pmb8876_io_bridge_read(haddr + p->mmio.addr, size);
 	#endif
 	
-	ebu_update_state(p);
+	if (haddr != EBU_SDRMREF0 && haddr != EBU_SDRMREF1)
+		ebu_update_state(p);
 }
 
 static const MemoryRegionOps io_ops = {
@@ -369,6 +396,7 @@ static void ebu_reset(DeviceState *dev) {
 	memset(p->buscon, 0, sizeof(p->buscon));
 	memset(p->busap, 0, sizeof(p->busap));
 	memset(p->sdrmcon, 0, sizeof(p->sdrmcon));
+	p->self_refresh_exit_ns = 0;
 	memset(p->sdrmref, 0, sizeof(p->sdrmref));
 	memset(p->sdrmod, 0, sizeof(p->sdrmod));
 
