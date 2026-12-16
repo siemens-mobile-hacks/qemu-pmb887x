@@ -4156,6 +4156,10 @@ if have_system
       'sources': files('tests/unit/test-pwm-bus.c', 'hw/timer/pwm-bus.c'),
       'dependencies': [qom, hwcore],
     },
+    'analog-wire': {
+      'sources': files('tests/unit/test-analog-wire.c', 'hw/misc/analog-wire.c'),
+      'dependencies': [qom, hwcore],
+    },
     'audio-router': {
       'sources': files(
         'tests/unit/test-audio-router.c',

@@ -275,6 +275,11 @@ config PMB887X
     select PWM_BUS
     select SPLIT_IRQ
     select ACCESSORY_CONNECTOR
+    select ANALOG_WIRE
+    select RESISTOR
+    select THERMISTOR
+    select BATTERY
+    select VOLTAGE_SOURCE
     select ROTARY_ENCODER
     select SIEMENS_KEYPAD_EXPANDER
     select SLIDER_SENSOR

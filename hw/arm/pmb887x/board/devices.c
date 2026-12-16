@@ -219,6 +219,35 @@ static pmb887x_dev_t devices_meta[] = {
 		.props = {},
 	},
 
+	// Analog circuits
+	{
+		.name = "battery",
+		.props = {
+			{ "voltage", DEV_PROP_UINT, true },
+			{ "bsi", DEV_PROP_UINT, false },
+		},
+	},
+	{
+		.name = "resistor",
+		.props = {
+			{ "value", DEV_PROP_UINT, true },
+		},
+	},
+	{
+		.name = "thermistor",
+		.props = {
+			{ "r25", DEV_PROP_UINT, true },
+			{ "beta", DEV_PROP_UINT, true },
+			{ "temperature", DEV_PROP_INT, false },
+		},
+	},
+	{
+		.name = "voltage-source",
+		.props = {
+			{ "voltage", DEV_PROP_UINT, true },
+		},
+	},
+
 	// System connector
 	{ .name = TYPE_USB_SLAVE_PORT },
 	{

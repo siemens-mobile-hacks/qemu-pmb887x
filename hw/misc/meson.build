@@ -9,6 +9,11 @@ system_ss.add(when: 'CONFIG_UNIMP', if_true: files('unimp.c'))
 system_ss.add(when: 'CONFIG_EMPTY_SLOT', if_true: files('empty_slot.c'))
 system_ss.add(when: 'CONFIG_LED', if_true: files('led.c'))
 system_ss.add(when: 'CONFIG_PVPANIC_COMMON', if_true: files('pvpanic.c'))
+system_ss.add(when: 'CONFIG_ANALOG_WIRE', if_true: files('analog-wire.c'))
+system_ss.add(when: 'CONFIG_RESISTOR', if_true: files('resistor/resistor.c'))
+system_ss.add(when: 'CONFIG_THERMISTOR', if_true: files('thermistor/thermistor.c'))
+system_ss.add(when: 'CONFIG_BATTERY', if_true: files('battery/battery.c'))
+system_ss.add(when: 'CONFIG_VOLTAGE_SOURCE', if_true: files('voltage-source/voltage-source.c'))
 
 # ARM devices
 system_ss.add(when: 'CONFIG_PL310', if_true: files('arm_l2x0.c'))
