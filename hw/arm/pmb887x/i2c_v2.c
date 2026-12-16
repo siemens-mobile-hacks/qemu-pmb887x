@@ -934,12 +934,13 @@ static void i2c_init(Object *obj) {
 	qdev_init_gpio_out_named(dev, &p->gpio_scl, "SCL", 1);
 	qdev_init_gpio_in_named(dev, i2c_handle_gpio_input, "SDA", 1);
 	qdev_init_gpio_out_named(dev, &p->gpio_sda, "SDA", 1);
-	qdev_init_gpio_in_named(dev, i2c_handle_reset, "RESET", 1);
+	qdev_init_gpio_in_named(dev, i2c_handle_reset, "MODULE_RESET", 1);
 }
 
 static void i2c_realize(DeviceState *dev, Error **errp) {
 	pmb887x_i2c_t *p = PMB887X_I2C(dev);
 	pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_i2cv2_regs);
+	pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
 	p->bus = i2c_init_bus(dev, TYPE_PMB887X_I2C);
 

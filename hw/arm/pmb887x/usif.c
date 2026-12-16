@@ -796,6 +796,7 @@ static void usif_init(Object *obj) {
 static void usif_realize(DeviceState *dev, Error **_errp) {
 	pmb887x_usif_t *p = PMB887X_USIF(dev);
 	pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_usif_regs);
+	pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
 	pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
 	pmb887x_clc_set_callback(&p->clc, usif_clock_changed, p);

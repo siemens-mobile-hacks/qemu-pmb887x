@@ -292,11 +292,11 @@ static const MemoryRegionOps io_ops = {
 	}
 };
 
-static void rtc_reset(DeviceState *dev);
+static void rtc_reset_counters(pmb887x_rtc_t *p);
 
 static void rtc_handle_reset(void *opaque, int _line, int level) {
 	if (level)
-		rtc_reset(DEVICE(opaque));
+		rtc_reset_counters(opaque);
 }
 
 static void rtc_init(Object *obj) {
@@ -305,7 +305,7 @@ static void rtc_init(Object *obj) {
 	memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-rtc", RTC_IO_SIZE);
 	sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 	sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq);
-	qdev_init_gpio_in_named(DEVICE(obj), rtc_handle_reset, "RESET", 1);
+	qdev_init_gpio_in_named(DEVICE(obj), rtc_handle_reset, "MODULE_RESET", 1);
 }
 
 static uint32_t rtc_pack_cnt(uint32_t day_rel, uint32_t yday, uint32_t hour, uint32_t min, uint32_t sec) {
@@ -347,12 +347,9 @@ static void rtc_init_datetime(pmb887x_rtc_t *p) {
 	}
 }
 
-static void rtc_reset(DeviceState *dev) {
-	pmb887x_rtc_t *p = PMB887X_RTC(dev);
-
+static void rtc_reset_counters(pmb887x_rtc_t *p) {
 	timer_del(p->timer);
 
-	pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
 	pmb887x_src_reset(&p->src);
 
 	p->ctrl = 0;
@@ -368,9 +365,17 @@ static void rtc_reset(DeviceState *dev) {
 	rtc_sync(p);
 }
 
+static void rtc_reset(DeviceState *dev) {
+	pmb887x_rtc_t *p = PMB887X_RTC(dev);
+
+	pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
+	rtc_reset_counters(p);
+}
+
 static void rtc_realize(DeviceState *dev, Error **errp) {
 	pmb887x_rtc_t *p = PMB887X_RTC(dev);
 	pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_rtc_regs);
+	pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 	
 	if (!p->irq) {
 		error_setg(errp, "%s: IRQ is not connected", object_get_typename(OBJECT(dev)));

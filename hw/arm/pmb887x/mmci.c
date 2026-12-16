@@ -9,6 +9,7 @@
 #include "hw/arm/pmb887x/gen/cpu_regs.h"
 #include "hw/arm/pmb887x/mod.h"
 #include "hw/arm/pmb887x/gen/cpu_meta.h"
+#include "hw/arm/pmb887x/mmci.h"
 
 #define TYPE_PMB887X_MMCI "pmb887x-mmci"
 #define PMB887X_MMCI(obj) OBJECT_CHECK(pmb887x_mmci_t, (obj), TYPE_PMB887X_MMCI)
@@ -22,6 +23,7 @@ struct pmb887x_mmci_t {
 	uint32_t revision;
 	pmb887x_clc_reg_t clc;
 	Clock *mclk;
+	qemu_irq kernel_reset;
 	qemu_irq gpio_dat0;
 	qemu_irq gpio_dat1;
 	qemu_irq gpio_dat2;
@@ -29,6 +31,10 @@ struct pmb887x_mmci_t {
 	qemu_irq gpio_cmd;
 	qemu_irq gpio_clk;
 };
+
+void pmb887x_mmci_clc_guard_mci(pmb887x_mmci_t *p, DebugChannel *dbg, MemoryRegion *mci_mmio) {
+	pmb887x_clc_guard_extra_mmio(&p->clc, dbg, mci_mmio, PMB887X_CLC_ZERO_READ_WHEN_OFF);
+}
 
 static uint64_t mmci_io_read(void *opaque, hwaddr haddr, unsigned size) {
 	pmb887x_mmci_t *p = opaque;
@@ -86,6 +92,16 @@ static void mmci_clock_changed(void *opaque) {
 	clock_update_hz(p->mclk, mclk_hz);
 }
 
+static void mmci_reset(DeviceState *dev);
+
+static void mmci_handle_reset(void *opaque, int _line, int level) {
+	pmb887x_mmci_t *p = opaque;
+
+	if (level)
+		mmci_reset(DEVICE(p));
+	qemu_set_irq(p->kernel_reset, level);
+}
+
 static void mmci_init(Object *obj) {
 	DeviceState *dev = DEVICE(obj);
 	pmb887x_mmci_t *p = PMB887X_MMCI(obj);
@@ -107,18 +123,21 @@ static void mmci_init(Object *obj) {
 	qdev_init_gpio_out_named(dev, &p->gpio_dat3, "DAT3", 1);
 	qdev_init_gpio_out_named(dev, &p->gpio_cmd, "CMD", 1);
 	qdev_init_gpio_out_named(dev, &p->gpio_clk, "CLK", 1);
+	qdev_init_gpio_in_named(dev, mmci_handle_reset, "MODULE_RESET", 1);
+	qdev_init_gpio_out_named(dev, &p->kernel_reset, "KERNEL_RESET", 1);
 }
 
 static void mmci_reset(DeviceState *dev) {
 	pmb887x_mmci_t *p = PMB887X_MMCI(dev);
 
-	pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
+	pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
 	mmci_clock_changed(p);
 }
 
 static void mmci_realize(DeviceState *dev, Error **_errp) {
 	pmb887x_mmci_t *p = PMB887X_MMCI(dev);
 	pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_mmci_regs);
+	pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
 	pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
 	pmb887x_clc_set_callback(&p->clc, mmci_clock_changed, p);

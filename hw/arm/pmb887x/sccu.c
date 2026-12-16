@@ -173,6 +173,10 @@ uint32_t pmb887x_sccu_clc_get(pmb887x_sccu_t *p) {
 	return pmb887x_clc_get(&p->clc);
 }
 
+void pmb887x_sccu_clc_guard_scu(pmb887x_sccu_t *p, DebugChannel *dbg, MemoryRegion *scu_mmio) {
+	pmb887x_clc_guard_mmio(&p->clc, dbg, scu_mmio, SCU_CLC);
+}
+
 void pmb887x_sccu_clc_set(pmb887x_sccu_t *p, uint32_t value) {
 	pmb887x_clc_set(&p->clc, value);
 	p->timer_freq = clock_get_hz(p->clock32) / sccu_get_nqtz(p);
@@ -352,6 +356,7 @@ static const MemoryRegionOps io_ops = {
 static void sccu_init(Object *obj) {
 	pmb887x_sccu_t *p = PMB887X_SCCU(obj);
 	pmb887x_clc_init(&p->clc, DEVICE(obj));
+	pmb887x_clc_set_flags(&p->clc, PMB887X_CLC_IGNORE_DISR);
 	p->clock32 = qdev_init_clock_in(DEVICE(obj), "clk32", NULL, NULL, 0);
 	memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-sccu", SCCU_IO_SIZE);
 	sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);

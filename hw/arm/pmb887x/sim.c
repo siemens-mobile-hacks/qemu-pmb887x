@@ -653,6 +653,13 @@ static void sim_clock_update(void *opaque) {
 		sim_schedule_tx(p);
 }
 
+static void sim_reset(DeviceState *dev);
+
+static void sim_handle_reset(void *opaque, int _line, int level) {
+	if (level)
+		sim_reset(DEVICE(opaque));
+}
+
 static void sim_init(Object *obj) {
 	DeviceState *dev = DEVICE(obj);
 	pmb887x_sim_t *p = PMB887X_SIM(obj);
@@ -676,11 +683,13 @@ static void sim_init(Object *obj) {
 	qdev_init_gpio_in_named(dev, sim_handle_dmac_rx_clr, "DMAC_RX_CLR", 1);
 	qdev_init_gpio_out_named(dev, &p->dmac_rx_breq, "DMAC_RX_BREQ", 1);
 	qdev_init_gpio_out_named(dev, &p->dmac_rx_lbreq, "DMAC_RX_LBREQ", 1);
+	qdev_init_gpio_in_named(dev, sim_handle_reset, "MODULE_RESET", 1);
 }
 
 static void sim_realize(DeviceState *dev, Error **errp) {
 	pmb887x_sim_t *p = PMB887X_SIM(dev);
 	pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_sim_regs);
+	pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 	pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
 	pmb887x_srb_init(&p->srb, p->irq, ARRAY_SIZE(p->irq));
 	pmb887x_srb_set_event_handler(&p->srb, p, sim_event_handler);

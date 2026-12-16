@@ -1122,8 +1122,8 @@ void memory_region_init_io(MemoryRegion *mr,
 /**
  * memory_region_set_ops: Replace the callbacks of an I/O memory region.
  *
- * Only for a region that no vCPU can access yet, as the two fields are not
- * replaced atomically.
+ * The two fields are not replaced atomically: no other thread may access the
+ * region during the call.
  *
  * @mr: the #MemoryRegion to be updated.
  * @ops: the new callbacks, or %NULL for unassigned memory.

@@ -607,13 +607,6 @@ static void i2c_handle_gpio_input(void *_opaque, int _id, int _level) {
 	// nothing
 }
 
-static void i2c_reset(DeviceState *dev);
-
-static void i2c_handle_reset(void *opaque, int _id, int level) {
-	if (level)
-		i2c_reset(DEVICE(opaque));
-}
-
 static void i2c_init(Object *obj) {
 	DeviceState *dev = DEVICE(obj);
 	pmb887x_i2c_t *p = PMB887X_I2C(obj);
@@ -631,12 +624,12 @@ static void i2c_init(Object *obj) {
 	qdev_init_gpio_out_named(dev, &p->gpio_scl, "SCL", 1);
 	qdev_init_gpio_in_named(dev, i2c_handle_gpio_input, "SDA", 1);
 	qdev_init_gpio_out_named(dev, &p->gpio_sda, "SDA", 1);
-	qdev_init_gpio_in_named(dev, i2c_handle_reset, "RESET", 1);
 }
 
 static void i2c_realize(DeviceState *dev, Error **_errp) {
 	pmb887x_i2c_t *p = PMB887X_I2C(dev);
 	pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_i2cv1_regs);
+	pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
 	pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
 

@@ -887,6 +887,7 @@ static void capcom_reset(DeviceState *dev) {
 static void capcom_realize(DeviceState *dev, Error **errp) {
 	pmb887x_capcom_t *p = PMB887X_CAPCOM(dev);
 	pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_capcom_regs);
+	pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
 	if (!clock_has_source(p->clc.clock)) {
 		error_setg(errp, "CAPCOM 'clk' input is not connected");

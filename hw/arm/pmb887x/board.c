@@ -309,14 +309,17 @@ static void pmb887x_init(MachineState *machine) {
 	DeviceState *afc = pmb887x_new_cpu_module("AFC");
 	sysbus_realize_and_unref(SYS_BUS_DEVICE(afc), &error_fatal);
 
+	DeviceState *mmci = NULL;
 	if (pmb887x_board()->cpu == CPU_PMB8876) {
 		// MMCI
-		DeviceState *mmci = pmb887x_new_cpu_module("MMCI");
+		mmci = pmb887x_new_cpu_module("MMCI");
 		sysbus_realize_and_unref(SYS_BUS_DEVICE(mmci), &error_fatal);
 
 		// Multimedia Card Interface
 		DeviceState *mci = pmb887x_new_cpu_module("MCI");
+		object_property_set_link(OBJECT(mci), "mmci", OBJECT(mmci), &error_fatal);
 		qdev_connect_clock_in(mci, "MCLK", qdev_get_clock_out(mmci, "MCLK"));
+		qdev_connect_gpio_out_named(mmci, "KERNEL_RESET", 0, qdev_get_gpio_in_named(mci, "MODULE_RESET", 0));
 		sysbus_realize_and_unref(SYS_BUS_DEVICE(mci), &error_fatal);
 
 		// Multi Media Controller Interface
@@ -378,10 +381,20 @@ static void pmb887x_init(MachineState *machine) {
 	object_property_set_uint(OBJECT(scu), "cpu_uid0", pmb887x_board()->cpu_uid[0], &error_fatal);
 	object_property_set_uint(OBJECT(scu), "cpu_uid1", pmb887x_board()->cpu_uid[1], &error_fatal);
 	object_property_set_uint(OBJECT(scu), "cpu_uid2", pmb887x_board()->cpu_uid[2], &error_fatal);
-	qdev_connect_gpio_out_named(scu, "DSP_RESET", 0, qdev_get_gpio_in_named(dsp, "RESET", 0));
-	qdev_connect_gpio_out_named(scu, "USB_RESET", 0, qdev_get_gpio_in_named(usb, "RESET", 0));
-	qdev_connect_gpio_out_named(scu, "DMAC_RESET", 0, qdev_get_gpio_in_named(dmac, "RESET", 0));
-	qdev_connect_gpio_out_named(scu, "I2C_RESET", 0, qdev_get_gpio_in_named(i2c, "RESET", 0));
+	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCU_RST_REQ_DSP_SHIFT, qdev_get_gpio_in_named(dsp, "MODULE_RESET", 0));
+	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCU_RST_REQ_USB_SHIFT, qdev_get_gpio_in_named(usb, "MODULE_RESET", 0));
+	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCU_RST_REQ_DMA1_SHIFT, qdev_get_gpio_in_named(dmac, "MODULE_RESET", 0));
+	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCU_RST_REQ_DMA2_SHIFT, qdev_get_gpio_in_named(dmac, "MODULE_RESET", 1));
+	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCU_RST_REQ_DMA3_SHIFT, qdev_get_gpio_in_named(dmac, "MODULE_RESET", 2));
+	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCU_RST_REQ_SSC0_SHIFT, qdev_get_gpio_in_named(ssc, "MODULE_RESET", 0));
+	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCU_RST_REQ_SIM_SHIFT, qdev_get_gpio_in_named(sim, "MODULE_RESET", 0));
+	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCU_RST_REQ_USART0_SHIFT, qdev_get_gpio_in_named(usart0, "MODULE_RESET", 0));
+	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCU_RST_REQ_USART1_SHIFT, qdev_get_gpio_in_named(usart1, "MODULE_RESET", 0));
+	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCU_RST_REQ_DISP_SHIFT, qdev_get_gpio_in_named(dif, "MODULE_RESET", 0));
+	if (pmb887x_board()->cpu == CPU_PMB8876) {
+		qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCU_RST_REQ_I2C_SHIFT, qdev_get_gpio_in_named(i2c, "MODULE_RESET", 0));
+		qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCU_RST_REQ_MMCI_SHIFT, qdev_get_gpio_in_named(mmci, "MODULE_RESET", 0));
+	}
 	for (int i = 0; i < PMB887X_DSP_INT_COUNT; i++)
 		qdev_connect_gpio_out_named(scu, "DSP_INT", i, qdev_get_gpio_in_named(dsp, "INT", i));
 	sysbus_realize_and_unref(SYS_BUS_DEVICE(scu), &error_fatal);
@@ -403,7 +416,7 @@ static void pmb887x_init(MachineState *machine) {
 	qdev_prop_set_string(rtc, "cnt-format",
 		toml_table_get_string(pmb887x_board()->config, "rtc.format", "unix", false));
 	sysbus_realize_and_unref(SYS_BUS_DEVICE(rtc), &error_fatal);
-	qdev_connect_gpio_out_named(scu, "RTC_RESET", 0, qdev_get_gpio_in_named(rtc, "RESET", 0));
+	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCU_RST_REQ_RTC_SHIFT, qdev_get_gpio_in_named(rtc, "MODULE_RESET", 0));
 
 	// GPTU0
 	DeviceState *gptu0 = pmb887x_new_cpu_module("GPTU0");
@@ -485,7 +498,6 @@ static void pmb887x_class_init(ObjectClass *oc, const void *data) {
 	mc->desc = "Generic PMB8875/PMB8876 board";
 	mc->init = pmb887x_init;
 	mc->block_default_type = IF_PFLASH;
-	mc->ignore_memory_transaction_failures = true;
 	mc->default_cpu_type = ARM_CPU_TYPE_NAME("arm926");
 	mc->default_ram_size = 16 * 1024 * 1024;
 	mc->tcg_auxiliary_threads = 1;

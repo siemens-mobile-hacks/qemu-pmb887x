@@ -767,6 +767,13 @@ static void dif_handle_dmac_rx_clr(void *opaque, int id, int level) {
 	dif_trigger_dma(p);
 }
 
+static void dif_reset(DeviceState *dev);
+
+static void dif_handle_reset(void *opaque, int _line, int level) {
+	if (level)
+		dif_reset(DEVICE(opaque));
+}
+
 static void dif_init(Object *obj) {
 	DeviceState *dev = DEVICE(obj);
 	pmb887x_dif_t *p = PMB887X_DIF(obj);
@@ -792,11 +799,13 @@ static void dif_init(Object *obj) {
 	qdev_init_gpio_out_named(dev, &p->gpio_rs, "RS", 1);
 	qdev_init_gpio_out_named(dev, &p->gpio_cs, "CS", 1);
 	qdev_init_gpio_out_named(dev, &p->gpio_reset, "RESET", 1);
+	qdev_init_gpio_in_named(dev, dif_handle_reset, "MODULE_RESET", 1);
 }
 
 static void dif_realize(DeviceState *dev, Error **errp) {
 	pmb887x_dif_t *p = PMB887X_DIF(dev);
 	pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_difv1_regs);
+	pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 	pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
 	pmb887x_srb_init(&p->srb, p->irq, ARRAY_SIZE(p->irq));
 	pmb887x_srb_set_event_handler(&p->srb, dev, dif_event_handler);

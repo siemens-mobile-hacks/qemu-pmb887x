@@ -377,6 +377,7 @@ static void gprscu_reset(DeviceState *dev) {
 static void gprscu_realize(DeviceState *dev, Error **errp) {
 	pmb887x_gprscu_t *p = PMB887X_GPRSCU(dev);
 	pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_gprscu_regs);
+	pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
 	for (size_t index = 0; index < ARRAY_SIZE(p->src); index++)
 		pmb887x_src_init(&p->src[index], p->irq[index]);

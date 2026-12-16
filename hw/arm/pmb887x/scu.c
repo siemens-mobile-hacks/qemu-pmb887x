@@ -37,11 +37,7 @@ struct pmb887x_scu_t {
 	qemu_irq exti_irq[8];
 	qemu_irq service_irq[5];
 	qemu_irq unk_irq[3];
-	qemu_irq dsp_reset;
-	qemu_irq usb_reset;
-	qemu_irq dmac_reset;
-	qemu_irq i2c_reset;
-	qemu_irq rtc_reset;
+	qemu_irq module_reset[SCU_RST_REQ_I2C_SHIFT + 1];
 	qemu_irq ebu_sync;
 	qemu_irq dsp_request[PMB887X_DSP_INT_COUNT];
 	
@@ -245,6 +241,11 @@ static int get_src_index_by_addr(hwaddr haddr) {
 	}
 }
 
+static void scu_request_module_resets(pmb887x_scu_t *p, uint32_t requests) {
+	for (size_t i = 0; i < ARRAY_SIZE(p->module_reset); i++)
+		qemu_set_irq(p->module_reset[i], (requests & BIT(i)) != 0);
+}
+
 static uint64_t scu_io_read(void *opaque, hwaddr haddr, unsigned size) {
 	pmb887x_scu_t *p = opaque;
 	
@@ -252,7 +253,7 @@ static uint64_t scu_io_read(void *opaque, hwaddr haddr, unsigned size) {
 	
 	switch (haddr) {
 		case SCU_CLC:
-			value = pmb887x_sccu_clc_get(p->sccu);
+			value = pmb887x_sccu_clc_get(p->sccu) | MOD_CLC_EDIS;
 			break;
 		
 		case SCU_ID:
@@ -406,11 +407,7 @@ static void scu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
 		
 		case SCU_RST_REQ:
 			p->rst_req = value;
-			qemu_set_irq(p->dsp_reset, value & SCU_RST_REQ_DSP);
-			qemu_set_irq(p->usb_reset, value & SCU_RST_REQ_USB);
-			qemu_set_irq(p->dmac_reset, value & (SCU_RST_REQ_DMA1 | SCU_RST_REQ_DMA2 | SCU_RST_REQ_DMA3));
-			qemu_set_irq(p->i2c_reset, value & SCU_RST_REQ_I2C);
-			qemu_set_irq(p->rtc_reset, (value & SCU_RST_REQ_RTC) && p->rtcif == 0xAA);
+			scu_request_module_resets(p, p->rtcif == 0xAA ? value : value & ~SCU_RST_REQ_RTC);
 			break;
 		
 		case SCU_WDTCON0:
@@ -633,11 +630,7 @@ static void scu_init(Object *obj) {
 	qdev_init_gpio_in_named(dev, scu_input_exti7_handler, "EXTI7", 1);
 	qdev_init_gpio_in_named(dev, scu_pm_int_changed, "PM_INT", 1);
 	qdev_init_gpio_in_named(dev, scu_input_dsp_handler, "DSP_INT", PMB887X_DSP_MCU_INT_COUNT);
-	qdev_init_gpio_out_named(dev, &p->dsp_reset, "DSP_RESET", 1);
-	qdev_init_gpio_out_named(dev, &p->usb_reset, "USB_RESET", 1);
-	qdev_init_gpio_out_named(dev, &p->dmac_reset, "DMAC_RESET", 1);
-	qdev_init_gpio_out_named(dev, &p->i2c_reset, "I2C_RESET", 1);
-	qdev_init_gpio_out_named(dev, &p->rtc_reset, "RTC_RESET", 1);
+	qdev_init_gpio_out_named(dev, p->module_reset, "MODULE_RESET", ARRAY_SIZE(p->module_reset));
 	qdev_init_gpio_out_named(dev, &p->ebu_sync, "EBU_SYNC", 1);
 	qdev_init_gpio_out_named(dev, p->dsp_request, "DSP_INT", ARRAY_SIZE(p->dsp_request));
 }
@@ -671,11 +664,7 @@ static void scu_reset(DeviceState *dev) {
 		reset_cause
 	);
 	p->rst_req = 0;
-	qemu_set_irq(p->dsp_reset, 0);
-	qemu_set_irq(p->usb_reset, 0);
-	qemu_set_irq(p->dmac_reset, 0);
-	qemu_set_irq(p->i2c_reset, 0);
-	qemu_set_irq(p->rtc_reset, 0);
+	scu_request_module_resets(p, 0);
 	p->rst_con = 0;
 
 	p->ebuclc = 0;
@@ -701,6 +690,7 @@ static void scu_reset(DeviceState *dev) {
 static void scu_realize(DeviceState *dev, Error **errp) {
 	pmb887x_scu_t *p = PMB887X_SCU(dev);
 	pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_scu_regs);
+	pmb887x_sccu_clc_guard_scu(p->sccu, &p->dbg, &p->mmio);
 
 	if (!clock_has_source(p->clock)) {
 		error_setg(errp, "pmb887x-scu: clk input is not connected");

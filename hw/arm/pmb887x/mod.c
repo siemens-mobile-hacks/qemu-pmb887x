@@ -7,6 +7,91 @@
 #include "hw/core/qdev.h"
 #include "system/debug-channel.h"
 
+static bool pmb887x_clc_guard_is_clc(pmb887x_clc_guard_t *guard, hwaddr haddr) {
+	return guard == &guard->clc->guard && haddr == guard->clc->offset;
+}
+
+static MemTxResult pmb887x_clc_guard_read(
+	void *opaque,
+	hwaddr haddr,
+	uint64_t *value,
+	unsigned size,
+	MemTxAttrs attrs
+) {
+	pmb887x_clc_guard_t *guard = opaque;
+	if (!pmb887x_clc_guard_is_clc(guard, haddr)) {
+		if (guard->flags & PMB887X_CLC_ABORT_READ_WHEN_OFF) {
+			DEBUG_GUEST_ERROR(guard->dbg, "read of %03"PRIX64" without the module clock\n", haddr);
+			*value = 0;
+			return MEMTX_DECODE_ERROR;
+		}
+		if (guard->flags & PMB887X_CLC_ZERO_READ_WHEN_OFF) {
+			*value = 0;
+			return MEMTX_OK;
+		}
+	}
+	if (!guard->full_ops->read)
+		return guard->full_ops->read_with_attrs(guard->full_opaque, haddr, value, size, attrs);
+	*value = guard->full_ops->read(guard->full_opaque, haddr, size);
+	return MEMTX_OK;
+}
+
+static MemTxResult pmb887x_clc_guard_write(
+	void *opaque,
+	hwaddr haddr,
+	uint64_t value,
+	unsigned size,
+	MemTxAttrs attrs
+) {
+	pmb887x_clc_guard_t *guard = opaque;
+	if (!pmb887x_clc_guard_is_clc(guard, haddr)) {
+		DEBUG_GUEST_ERROR(guard->dbg, "write of %03"PRIX64" = %08"PRIX64" without the module clock\n", haddr, value);
+		return MEMTX_DECODE_ERROR;
+	}
+	if (!guard->full_ops->write)
+		return guard->full_ops->write_with_attrs(guard->full_opaque, haddr, value, size, attrs);
+	guard->full_ops->write(guard->full_opaque, haddr, value, size);
+	return MEMTX_OK;
+}
+
+static void pmb887x_clc_guard_init(
+	pmb887x_clc_guard_t *guard,
+	pmb887x_clc_reg_t *reg,
+	DebugChannel *dbg,
+	MemoryRegion *mmio,
+	uint32_t flags
+) {
+	g_assert(!mmio->ops->valid.accepts);
+	guard->clc = reg;
+	guard->flags = flags;
+	guard->dbg = dbg;
+	guard->mmio = mmio;
+	guard->full_ops = mmio->ops;
+	guard->full_opaque = mmio->opaque;
+	guard->guarded_ops = *mmio->ops;
+	guard->guarded_ops.read = NULL;
+	guard->guarded_ops.write = NULL;
+	guard->guarded_ops.read_with_attrs = pmb887x_clc_guard_read;
+	guard->guarded_ops.write_with_attrs = pmb887x_clc_guard_write;
+}
+
+static void pmb887x_clc_guard_update(pmb887x_clc_guard_t *guard, bool disabled) {
+	if (!guard->mmio || (guard->mmio->ops == &guard->guarded_ops) == disabled)
+		return;
+
+	if (disabled) {
+		memory_region_set_ops(guard->mmio, &guard->guarded_ops, guard);
+	} else {
+		memory_region_set_ops(guard->mmio, guard->full_ops, guard->full_opaque);
+	}
+}
+
+static void pmb887x_clc_update_guards(pmb887x_clc_reg_t *reg) {
+	bool disabled = (reg->value & MOD_CLC_DISS) != 0;
+	pmb887x_clc_guard_update(&reg->guard, disabled);
+	pmb887x_clc_guard_update(&reg->extra_guard, disabled);
+}
+
 static uint32_t pmb887x_clc_calculate_hz(pmb887x_clc_reg_t *reg) {
 	if (!reg->clock || !clock_has_source(reg->clock))
 		hw_error("[%s] clk input is not connected\n", object_get_typename(OBJECT(reg->device)));
@@ -34,6 +119,21 @@ void pmb887x_clc_init(pmb887x_clc_reg_t *reg, DeviceState *dev) {
 	reg->value = 1U << MOD_CLC_RMC_SHIFT;
 	reg->device = dev;
 	reg->clock = qdev_init_clock_in(dev, "clk", pmb887x_clc_clock_update, reg, ClockUpdate);
+}
+
+void pmb887x_clc_set_flags(pmb887x_clc_reg_t *reg, uint32_t flags) {
+	reg->flags = flags;
+}
+
+void pmb887x_clc_guard_mmio(pmb887x_clc_reg_t *reg, DebugChannel *dbg, MemoryRegion *mmio, uint64_t clc_offset) {
+	pmb887x_clc_guard_init(&reg->guard, reg, dbg, mmio, reg->flags);
+	reg->offset = clc_offset;
+	pmb887x_clc_update_guards(reg);
+}
+
+void pmb887x_clc_guard_extra_mmio(pmb887x_clc_reg_t *reg, DebugChannel *dbg, MemoryRegion *mmio, uint32_t flags) {
+	pmb887x_clc_guard_init(&reg->extra_guard, reg, dbg, mmio, flags);
+	pmb887x_clc_update_guards(reg);
 }
 
 void pmb887x_clc_set_callback(pmb887x_clc_reg_t *reg, void (*callback)(void *), void *opaque) {
@@ -64,7 +164,10 @@ uint32_t pmb887x_clc_get(pmb887x_clc_reg_t *reg) {
 void pmb887x_clc_set(pmb887x_clc_reg_t *reg, uint32_t value) {
 	uint32_t old_value = reg->value;
 	uint32_t old_hz = reg->frequency_hz;
-	reg->value = (value & MOD_CLC_DISR) ? (value | MOD_CLC_DISS) : (value & ~MOD_CLC_DISS);
+	bool disr = (value & MOD_CLC_DISR) != 0 && (reg->flags & PMB887X_CLC_IGNORE_DISR) == 0;
+	bool disabled = disr || (value & MOD_CLC_RMC) == 0;
+	reg->value = disabled ? (value | MOD_CLC_DISS) : (value & ~MOD_CLC_DISS);
+	pmb887x_clc_update_guards(reg);
 	reg->frequency_hz = pmb887x_clc_calculate_hz(reg);
 	bool changed = old_value != reg->value || old_hz != reg->frequency_hz;
 	if (reg->callback && reg->device->realized && !device_is_in_reset(reg->device) && changed)

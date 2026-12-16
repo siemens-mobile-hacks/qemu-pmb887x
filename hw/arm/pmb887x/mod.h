@@ -3,11 +3,29 @@
 #include "hw/core/qdev-clock.h"
 #include "hw/core/irq.h"
 #include "qemu/debug-regs.h"
+#include "system/memory.h"
 
+typedef struct pmb887x_clc_guard_t pmb887x_clc_guard_t;
 typedef struct pmb887x_clc_reg_t pmb887x_clc_reg_t;
 typedef struct pmb887x_src_reg_t pmb887x_src_reg_t;
 typedef struct pmb887x_srb_reg_t pmb887x_srb_reg_t;
 typedef struct pmb887x_srb_ext_reg_t pmb887x_srb_ext_reg_t;
+
+enum pmb887x_clc_flag_t {
+	PMB887X_CLC_IGNORE_DISR = BIT(0),
+	PMB887X_CLC_ABORT_READ_WHEN_OFF = BIT(1),
+	PMB887X_CLC_ZERO_READ_WHEN_OFF = BIT(2),
+};
+
+struct pmb887x_clc_guard_t {
+	pmb887x_clc_reg_t *clc;
+	uint32_t flags;
+	DebugChannel *dbg;
+	MemoryRegion *mmio;
+	const MemoryRegionOps *full_ops;
+	void *full_opaque;
+	MemoryRegionOps guarded_ops;
+};
 
 struct pmb887x_clc_reg_t {
 	uint32_t value;
@@ -16,6 +34,10 @@ struct pmb887x_clc_reg_t {
 	uint32_t frequency_hz;
 	void (*callback)(void *);
 	void *callback_opaque;
+	pmb887x_clc_guard_t guard;
+	pmb887x_clc_guard_t extra_guard;
+	uint64_t offset;
+	uint32_t flags;
 };
 
 struct pmb887x_src_reg_t {
@@ -51,6 +73,7 @@ struct pmb887x_srb_ext_reg_t {
 
 // Clock Control Register
 void pmb887x_clc_init(pmb887x_clc_reg_t *reg, DeviceState *dev);
+void pmb887x_clc_set_flags(pmb887x_clc_reg_t *reg, uint32_t flags);
 void pmb887x_clc_set_callback(pmb887x_clc_reg_t *reg, void (*callback)(void *), void *opaque);
 uint8_t pmb887x_clc_get_rmc(pmb887x_clc_reg_t *reg);
 uint8_t pmb887x_clc_is_enabled(pmb887x_clc_reg_t *reg);
@@ -58,6 +81,8 @@ uint32_t pmb887x_clc_get_input_hz(pmb887x_clc_reg_t *reg);
 uint32_t pmb887x_clc_get_hz(pmb887x_clc_reg_t *reg);
 uint32_t pmb887x_clc_get(pmb887x_clc_reg_t *reg);
 void pmb887x_clc_set(pmb887x_clc_reg_t *reg, uint32_t value);
+void pmb887x_clc_guard_mmio(pmb887x_clc_reg_t *reg, DebugChannel *dbg, MemoryRegion *mmio, uint64_t clc_offset);
+void pmb887x_clc_guard_extra_mmio(pmb887x_clc_reg_t *reg, DebugChannel *dbg, MemoryRegion *mmio, uint32_t flags);
 
 // Service Routing Config
 void pmb887x_src_init(pmb887x_src_reg_t *reg, qemu_irq irq);

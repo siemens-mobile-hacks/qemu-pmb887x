@@ -333,6 +333,7 @@ static bool gpio_add_external_pulls(pmb887x_gpio_t *p, const uint32_t *pins, uin
 static void gpio_realize(DeviceState *dev, Error **errp) {
 	pmb887x_gpio_t *p = PMB887X_GPIO(dev);
 	pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_gpio_regs);
+	pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 	p->dbg.get_reg_suffix = gpio_debug_pin_suffix;
 
 	if (!gpio_add_external_pulls(p, p->pullup_pins, p->pullup_pins_count, true, errp))

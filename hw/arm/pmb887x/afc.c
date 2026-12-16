@@ -95,6 +95,7 @@ static void afc_reset(DeviceState *dev) {
 static void afc_realize(DeviceState *dev, Error **errp) {
 	pmb887x_afc_t *p = PMB887X_AFC(dev);
 	pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_afc_regs);
+	pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 }
 
 static const Property afc_properties[] = {

@@ -44,7 +44,7 @@ struct pmb887x_ebu_t {
 	MemoryRegion regions[8];
 	MemoryRegion writable_overlap[4];
 	pmb887x_ebu_user_data_t user_data[8];
-	pmb887x_clc_reg_t clc;
+	uint32_t clc;
 	
 	uint32_t con;
 	uint32_t bfcon;
@@ -78,8 +78,6 @@ static void ebu_update_overlap(pmb887x_ebu_t *p, int cs) {
 }
 
 static void ebu_update_state(pmb887x_ebu_t *p) {
-	bool is_ebu_enabled = pmb887x_clc_is_enabled(&p->clc);
-	
 	memory_region_transaction_begin();
 	for (int i = 0; i < 8; ++i) {
 		MemoryRegion *region = &p->regions[i];
@@ -87,7 +85,7 @@ static void ebu_update_state(pmb887x_ebu_t *p) {
 		uint32_t base = (p->addrsel[i] & EBU_ADDRSEL_BASE) >> EBU_ADDRSEL_BASE_SHIFT;
 		uint32_t mask = (p->addrsel[i] & EBU_ADDRSEL_MASK) >> EBU_ADDRSEL_MASK_SHIFT;
 		
-		bool is_enabled = is_ebu_enabled && (p->addrsel[i] & EBU_ADDRSEL_REGENAB);
+		bool is_enabled = (p->addrsel[i] & EBU_ADDRSEL_REGENAB) != 0;
 		bool discard_writes = p->cs[i] && (p->buscon[i] & EBU_BUSCON_WRITE);
 		uint32_t addr = base << 12;
 		uint32_t size = (1 << (27 - mask));
@@ -136,7 +134,7 @@ static uint64_t ebu_io_read(void *opaque, hwaddr haddr, unsigned size) {
 	uint64_t value = 0;
 	switch (haddr) {
 		case EBU_CLC:
-			value = pmb887x_clc_get(&p->clc);
+			value = p->clc;
 			break;
 
 		case EBU_ID:
@@ -245,7 +243,7 @@ static void ebu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
 	
 	switch (haddr) {
 		case EBU_CLC:
-			pmb887x_clc_set(&p->clc, value);
+			p->clc = value & MOD_CLC_DISR;
 			break;
 
 		case EBU_CON:
@@ -378,7 +376,7 @@ static const MemoryRegionOps unmapped_io_ops = {
 
 static void ebu_init(Object *obj) {
 	struct pmb887x_ebu_t *p = PMB887X_EBU(obj);
-	pmb887x_clc_init(&p->clc, DEVICE(obj));
+	qdev_init_clock_in(DEVICE(obj), "clk", NULL, NULL, 0);
 	memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-ebu", EBU_IO_SIZE);
 	sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 }
@@ -386,7 +384,7 @@ static void ebu_init(Object *obj) {
 static void ebu_reset(DeviceState *dev) {
 	pmb887x_ebu_t *p = PMB887X_EBU(dev);
 
-	pmb887x_clc_set(&p->clc, 0);
+	p->clc = 0;
 
 	p->con = 0;
 	p->bfcon = 0;
