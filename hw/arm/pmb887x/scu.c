@@ -36,6 +36,7 @@ struct pmb887x_scu_t {
 	
 	qemu_irq exti_irq[8];
 	qemu_irq exti_wakeup;
+	qemu_irq module_sleep;
 	qemu_irq service_irq[5];
 	qemu_irq unk_irq[5];
 	qemu_irq module_reset[SCU_RST_REQ_I2C_SHIFT + 1];
@@ -71,6 +72,7 @@ struct pmb887x_scu_t {
 	uint32_t boot_cfg;
 	uint32_t dsp_int;
 	uint32_t sleep_req;
+	bool modules_asleep;
 
 	pmb887x_dmac_t *dmac;
 	Clock *clock;
@@ -575,6 +577,23 @@ static void scu_input_exti7_handler(void *opaque, int id, int level) {
 	scu_handle_exti_change(opaque, 7, level);
 }
 
+static void scu_set_modules_asleep(pmb887x_scu_t *p, bool asleep) {
+	p->modules_asleep = asleep;
+	qemu_set_irq(p->module_sleep, asleep);
+}
+
+static void scu_handle_standbywfi(void *opaque, int _line, int level) {
+	pmb887x_scu_t *p = opaque;
+
+	if (level) {
+		if (p->sleep_req && p->cpu_type == CPU_PMB8876)
+			scu_set_modules_asleep(p, true);
+	} else if (p->modules_asleep) {
+		scu_set_modules_asleep(p, false);
+		p->sleep_req = 0;
+	}
+}
+
 static void scu_pm_int_changed(void *opaque, int _id, int level) {
 	pmb887x_scu_t *p = opaque;
 	if (p->pm_int == (level != 0))
@@ -633,6 +652,8 @@ static void scu_init(Object *obj) {
 	sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->unk_irq[4]);
 
 	qdev_init_gpio_out_named(dev, &p->exti_wakeup, "WAKEUP", 1);
+	qdev_init_gpio_out_named(dev, &p->module_sleep, "SLEEP", 1);
+	qdev_init_gpio_in_named(dev, scu_handle_standbywfi, "STANDBYWFI", 1);
 	qdev_init_gpio_in_named(dev, scu_input_exti0_handler, "EXTI0", 1);
 	qdev_init_gpio_in_named(dev, scu_input_exti1_handler, "EXTI1", 1);
 	qdev_init_gpio_in_named(dev, scu_input_exti2_handler, "EXTI2", 1);
@@ -691,6 +712,7 @@ static void scu_reset(DeviceState *dev) {
 	p->dsp_int = 0;
 	for (int i = 0; i < ARRAY_SIZE(p->dsp_request); i++)
 		qemu_set_irq(p->dsp_request[i], 0);
+	scu_set_modules_asleep(p, false);
 	p->sleep_req = 0;
 	p->pending_reset_cause = 0;
 

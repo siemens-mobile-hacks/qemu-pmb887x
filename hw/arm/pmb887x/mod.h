@@ -38,6 +38,7 @@ struct pmb887x_clc_reg_t {
 	pmb887x_clc_guard_t extra_guard;
 	uint64_t offset;
 	uint32_t flags;
+	bool sleeping;
 };
 
 struct pmb887x_src_reg_t {
@@ -74,6 +75,7 @@ struct pmb887x_srb_ext_reg_t {
 // Clock Control Register
 void pmb887x_clc_init(pmb887x_clc_reg_t *reg, DeviceState *dev);
 void pmb887x_clc_set_flags(pmb887x_clc_reg_t *reg, uint32_t flags);
+void pmb887x_clc_init_sleep_input(pmb887x_clc_reg_t *reg);
 void pmb887x_clc_set_callback(pmb887x_clc_reg_t *reg, void (*callback)(void *), void *opaque);
 uint8_t pmb887x_clc_get_rmc(pmb887x_clc_reg_t *reg);
 uint8_t pmb887x_clc_is_enabled(pmb887x_clc_reg_t *reg);

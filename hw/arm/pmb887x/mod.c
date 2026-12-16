@@ -96,6 +96,9 @@ static uint32_t pmb887x_clc_calculate_hz(pmb887x_clc_reg_t *reg) {
 	if (!reg->clock || !clock_has_source(reg->clock))
 		hw_error("[%s] clk input is not connected\n", object_get_typename(OBJECT(reg->device)));
 
+	if (reg->sleeping && !(reg->value & MOD_CLC_EDIS))
+		return 0;
+
 	uint32_t rmc = pmb887x_clc_get_rmc(reg);
 	if (!pmb887x_clc_is_enabled(reg) || rmc == 0)
 		return 0;
@@ -113,6 +116,17 @@ static void pmb887x_clc_clock_update(void *opaque, ClockEvent event) {
 	reg->frequency_hz = frequency_hz;
 	if (reg->callback && reg->device->realized && !device_is_in_reset(reg->device))
 		reg->callback(reg->callback_opaque);
+}
+
+static void pmb887x_clc_handle_sleep(void *opaque, int _line, int level) {
+	pmb887x_clc_reg_t *reg = opaque;
+
+	reg->sleeping = level != 0;
+	pmb887x_clc_clock_update(reg, ClockUpdate);
+}
+
+void pmb887x_clc_init_sleep_input(pmb887x_clc_reg_t *reg) {
+	qdev_init_gpio_in_named_with_opaque(reg->device, pmb887x_clc_handle_sleep, reg, "SLEEP", 1);
 }
 
 void pmb887x_clc_init(pmb887x_clc_reg_t *reg, DeviceState *dev) {

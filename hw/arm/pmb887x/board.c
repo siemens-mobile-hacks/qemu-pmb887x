@@ -434,6 +434,11 @@ static void pmb887x_init(MachineState *machine) {
 	DeviceState *gptu1 = pmb887x_new_cpu_module("GPTU1");
 	sysbus_realize_and_unref(SYS_BUS_DEVICE(gptu1), &error_fatal);
 
+	qdev_connect_gpio_out_named(DEVICE(cpu), "standby-wfi", 0, qdev_get_gpio_in_named(scu, "STANDBYWFI", 0));
+	DeviceState *sleeping_modules[] = { gptu0, gptu1, capcom0, capcom1 };
+	for (size_t i = 0; i < ARRAY_SIZE(sleeping_modules); i++)
+		pmb887x_qdev_connect_gpio_out(scu, "SLEEP", 0, qdev_get_gpio_in_named(sleeping_modules[i], "SLEEP", 0));
+
 	// ADC
 	DeviceState *adc = pmb887x_new_cpu_module("ADC");
 	sysbus_realize_and_unref(SYS_BUS_DEVICE(adc), &error_fatal);
