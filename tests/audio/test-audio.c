@@ -947,6 +947,84 @@ static void test_audio_realtime_burst(void)
     realtime_test_close(&t);
 }
 
+static void test_audio_realtime_burst_idle_output(void)
+{
+    RealtimeTest t;
+    if (!realtime_test_open(&t)) {
+        return;
+    }
+
+    int16_t silence[REALTIME_BUFFER_FRAMES] = { 0 };
+    int16_t pulse[REALTIME_BUFFER_FRAMES][CHANNELS];
+    int16_t click[REALTIME_BUFFER_FRAMES];
+    size_t first_size = 2 * sizeof(pulse[0]);
+    size_t rest_size = sizeof(pulse) - first_size;
+    for (size_t i = 0; i < ARRAY_SIZE(pulse); i++) {
+        pulse[i][0] = pulse[i][1] = click[i] = 1000 + i;
+    }
+
+    audio_be_set_active_out(t.be, t.tone, true);
+    g_assert_true(audio_voice_set_start(t.tone, 0, 0, 0));
+    g_assert_cmpuint(audio_be_write(t.be, t.tone, pulse, first_size), ==, first_size);
+    realtime_test_expect(&t, silence, REALTIME_BUFFER_FRAMES);
+    g_assert_cmpuint(audio_be_write(t.be, t.tone, pulse + 2, rest_size), ==, rest_size);
+    audio_be_set_active_out(t.be, t.tone, false);
+    realtime_test_expect(&t, click, REALTIME_BUFFER_FRAMES);
+
+    realtime_test_close(&t);
+}
+
+/* The host takes 10 ms blocks on its own clock, so the bursts start at different phases of a block. */
+static void test_audio_realtime_burst_interval(void)
+{
+    static const int BURSTS_MS[] = { 0, 198, 397, 595, 811, 992, 1191 };
+    static const int DELIVERY_MS = 10;
+    RealtimeTest t;
+    if (!realtime_test_open(&t)) {
+        return;
+    }
+
+    int16_t pulse[2][CHANNELS] = { { 4096, 4096 }, { 4096, 4096 } };
+    int64_t positions[ARRAY_SIZE(BURSTS_MS)];
+    size_t started = 0;
+    size_t found = 0;
+    int64_t frame = 0;
+    bool last_active = false;
+    for (int ms = 0; ms < 1300; ms++) {
+        cpus_set_virtual_clock(ms * SCALE_MS);
+        if (started < ARRAY_SIZE(BURSTS_MS) && ms == BURSTS_MS[started]) {
+            audio_be_set_active_out(t.be, t.tone, true);
+            g_assert_true(audio_voice_set_start(t.tone, ms * SCALE_MS, 0, 2 * DELIVERY_MS));
+            g_assert_cmpuint(audio_be_write(t.be, t.tone, pulse, sizeof(pulse)), ==, sizeof(pulse));
+            audio_be_set_active_out(t.be, t.tone, false);
+            started++;
+        }
+        audio_run(t.mixer, "test");
+        if (ms % DELIVERY_MS != 3) {
+            continue;
+        }
+
+        realtime_output_bytes = 0;
+        realtime_free_bytes = REALTIME_BUFFER_FRAMES * CHANNELS * sizeof(int16_t);
+        audio_run_realtime(t.mixer);
+        g_assert_cmpuint(realtime_output_bytes, ==, REALTIME_BUFFER_FRAMES * CHANNELS * sizeof(int16_t));
+        for (size_t i = 0; i < REALTIME_BUFFER_FRAMES; i++, frame++) {
+            bool active = realtime_output[i][0] != 0;
+            if (active && !last_active) {
+                g_assert_cmpuint(found, <, ARRAY_SIZE(positions));
+                positions[found++] = frame;
+            }
+            last_active = active;
+        }
+    }
+
+    g_assert_cmpuint(found, ==, ARRAY_SIZE(BURSTS_MS));
+    for (size_t i = 1; i < ARRAY_SIZE(BURSTS_MS); i++) {
+        g_assert_cmpint(positions[i] - positions[0], ==, (int64_t) BURSTS_MS[i] * REALTIME_RATE_HZ / 1000);
+    }
+    realtime_test_close(&t);
+}
+
 static void test_audio_realtime_late(void)
 {
     RealtimeTest t;
@@ -1407,6 +1485,8 @@ int main(int argc, char **argv)
     g_test_add_func("/audio/out/burst-wav", test_audio_burst_wav);
     g_test_add_func("/audio/out/burst-timing", test_audio_burst_timing);
     g_test_add_func("/audio/out/realtime/burst", test_audio_realtime_burst);
+    g_test_add_func("/audio/out/realtime/burst-idle-output", test_audio_realtime_burst_idle_output);
+    g_test_add_func("/audio/out/realtime/burst-interval", test_audio_realtime_burst_interval);
     g_test_add_func("/audio/out/realtime/late", test_audio_realtime_late);
 
     g_test_add_func("/audio/in/active-state", test_audio_in_active_state);

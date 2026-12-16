@@ -412,21 +412,31 @@ static size_t audio_pcm_sw_realtime_target(SWVoiceOut *sw)
     return sw->buffer_frames + (hw->realtime_delivering ? 0 : hw->samples);
 }
 
+/* A burst keeps its guest-time distance from the previous one while the output still has room to place it. */
+static size_t audio_pcm_sw_burst_offset(SWVoiceOut *sw, int64_t start_ns)
+{
+    HWVoiceOut *hw = sw->hw;
+    size_t target = audio_pcm_sw_realtime_target(sw);
+    uint64_t frame = sw->burst_anchor_frame +
+        muldiv64(start_ns - sw->burst_anchor_ns, hw->info.freq, NANOSECONDS_PER_SECOND);
+    uint64_t lead = frame > hw->delivered_frames ? frame - hw->delivered_frames : 0;
+
+    if (sw->total_hw_samples_mixed) {
+        return lead;
+    }
+    if (!hw->realtime_delivering || lead < target / 4 || lead > 2 * target) {
+        return target;
+    }
+    return lead;
+}
+
 static void audio_pcm_sw_start_realtime(SWVoiceOut *sw, int64_t start_ns)
 {
     HWVoiceOut *hw = sw->hw;
-    size_t offset;
+    size_t offset = audio_pcm_sw_realtime_target(sw);
 
-    if (sw->timing == AUDIO_TIMING_PCM) {
-        offset = audio_pcm_sw_realtime_target(sw);
-    } else if (sw->timing == AUDIO_TIMING_BURST && sw->total_hw_samples_mixed) {
-        uint64_t frame = sw->burst_anchor_frame +
-            muldiv64(start_ns - sw->burst_anchor_ns, hw->info.freq, NANOSECONDS_PER_SECOND);
-        offset = frame > hw->delivered_frames ? frame - hw->delivered_frames : 0;
-    } else {
-        offset = sw->buffer_frames;
-    }
     if (sw->timing == AUDIO_TIMING_BURST) {
+        offset = audio_pcm_sw_burst_offset(sw, start_ns);
         sw->burst_anchor_frame = hw->delivered_frames + offset;
         sw->burst_anchor_ns = start_ns;
     }
@@ -782,6 +792,8 @@ static size_t audio_pcm_sw_write(SWVoiceOut *sw, void *buf, size_t buf_len)
 }
 
 #define AUDIO_REALTIME_RING_MS 500
+/* Restarting the device between the key clicks of a held key would shift them. */
+#define AUDIO_REALTIME_IDLE_MS 2000
 
 static bool audio_is_realtime_out(AudioMixengBackend *s)
 {
@@ -1214,7 +1226,8 @@ static void audio_mix_realtime_out(HWVoiceOut *hw)
         pending = MAX(pending, sw->total_hw_samples_mixed);
     }
     if (pending) {
-        hw->drain_end = hw->delivered_frames + pending + hw->samples;
+        hw->drain_end = hw->delivered_frames + pending + hw->samples +
+            muldiv64(AUDIO_REALTIME_IDLE_MS, hw->info.freq, 1000);
     }
     if (hw->pending_disable && hw->delivered_frames >= hw->drain_end) {
         hw->realtime_started = false;

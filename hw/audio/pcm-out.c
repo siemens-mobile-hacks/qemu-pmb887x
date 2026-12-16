@@ -257,7 +257,9 @@ void pcm_out_write(PCMOut *out, const int16_t *frames, size_t frame_count)
             }
         }
         audio_be_set_active_out(out->be, out->voice, true);
-        bool mixed = audio_voice_set_start(out->voice, start_ns, prefill_ms, out->buffer_ms);
+        /* A burst has no prefill, so its buffer also covers the period in which the mixer hands frames over. */
+        uint32_t buffer_ms = out->buffer_ms + (out->burst ? out->prefill_ms : 0);
+        bool mixed = audio_voice_set_start(out->voice, start_ns, prefill_ms, buffer_ms);
         out->prefill_bytes = mixed ? 0 : out->channels * sizeof(int16_t) * out->rate_hz * prefill_ms / 1000;
     }
     fifo8_push_all(&out->fifo, (const uint8_t *) frames, size);
