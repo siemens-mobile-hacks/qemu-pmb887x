@@ -48,6 +48,7 @@ struct pmb887x_i2c_t {
 
 	I2CBus *bus;
 	QEMUTimer *timer;
+	int64_t timer_remaining_ns;
 	bool transfer_pending;
 
 	pmb887x_clc_reg_t clc;
@@ -285,6 +286,7 @@ static int64_t i2c_get_work_delay_ns(pmb887x_i2c_t *p) {
 static void i2c_timer_schedule(pmb887x_i2c_t *p) {
 	int64_t work_delay_ns = i2c_get_work_delay_ns(p);
 	p->transfer_pending = true;
+	p->timer_remaining_ns = 0;
 
 	if (work_delay_ns == 0) {
 		timer_del(p->timer);
@@ -771,8 +773,6 @@ static void i2c_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
 	switch (haddr) {
 		case I2Cv2_CLC:
 			pmb887x_clc_set(&p->clc, value);
-			if (p->transfer_pending)
-				i2c_timer_schedule(p);
 			break;
 
 		case I2Cv2_RUNCTRL:
@@ -913,10 +913,24 @@ static void i2c_event_handler(void *opaque, uint32_t events, int level) {
 	}
 }
 
+static void i2c_clock_changed(void *opaque) {
+	pmb887x_i2c_t *p = opaque;
+
+	if (pmb887x_clc_get_hz(&p->clc) == 0) {
+		pmb887x_clc_pause_timer(p->timer, &p->timer_remaining_ns);
+		return;
+	}
+
+	bool is_resumed = pmb887x_clc_resume_timer(p->timer, &p->timer_remaining_ns);
+	if (!is_resumed && p->transfer_pending && !timer_pending(p->timer))
+		i2c_timer_schedule(p);
+}
+
 static void i2c_init(Object *obj) {
 	DeviceState *dev = DEVICE(obj);
 	pmb887x_i2c_t *p = PMB887X_I2C(obj);
 	pmb887x_clc_init(&p->clc, dev);
+	pmb887x_clc_set_callback(&p->clc, i2c_clock_changed, p);
 	memory_region_init_io(&p->mmio, obj, &io_ops, p, TYPE_PMB887X_I2C, I2Cv2_IO_SIZE);
 	sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 
@@ -976,6 +990,7 @@ static void i2c_reset(DeviceState *dev) {
 	i2c_fifo_reset(p);
 
 	p->transfer_pending = false;
+	p->timer_remaining_ns = 0;
 	p->is_read = false;
 	p->addr = 0;
 	p->busy = false;

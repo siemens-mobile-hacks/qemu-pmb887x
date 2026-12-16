@@ -5,6 +5,7 @@
 #include "hw/arm/pmb887x/gen/cpu_regs.h"
 #include "hw/core/hw-error.h"
 #include "hw/core/qdev.h"
+#include "qemu/timer.h"
 #include "system/debug-channel.h"
 
 static bool pmb887x_clc_guard_is_clc(pmb887x_clc_guard_t *guard, hwaddr haddr) {
@@ -125,14 +126,11 @@ static void pmb887x_clc_handle_sleep(void *opaque, int _line, int level) {
 	pmb887x_clc_clock_update(reg, ClockUpdate);
 }
 
-void pmb887x_clc_init_sleep_input(pmb887x_clc_reg_t *reg) {
-	qdev_init_gpio_in_named_with_opaque(reg->device, pmb887x_clc_handle_sleep, reg, "SLEEP", 1);
-}
-
 void pmb887x_clc_init(pmb887x_clc_reg_t *reg, DeviceState *dev) {
 	reg->value = 1U << MOD_CLC_RMC_SHIFT;
 	reg->device = dev;
 	reg->clock = qdev_init_clock_in(dev, "clk", pmb887x_clc_clock_update, reg, ClockUpdate);
+	qdev_init_gpio_in_named_with_opaque(dev, pmb887x_clc_handle_sleep, reg, "SLEEP", 1);
 }
 
 void pmb887x_clc_set_flags(pmb887x_clc_reg_t *reg, uint32_t flags) {
@@ -148,6 +146,23 @@ void pmb887x_clc_guard_mmio(pmb887x_clc_reg_t *reg, DebugChannel *dbg, MemoryReg
 void pmb887x_clc_guard_extra_mmio(pmb887x_clc_reg_t *reg, DebugChannel *dbg, MemoryRegion *mmio, uint32_t flags) {
 	pmb887x_clc_guard_init(&reg->extra_guard, reg, dbg, mmio, flags);
 	pmb887x_clc_update_guards(reg);
+}
+
+void pmb887x_clc_pause_timer(QEMUTimer *timer, int64_t *remaining_ns) {
+	if (!timer_pending(timer))
+		return;
+
+	*remaining_ns = MAX(1, (int64_t) timer_expire_time_ns(timer) - qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+	timer_del(timer);
+}
+
+bool pmb887x_clc_resume_timer(QEMUTimer *timer, int64_t *remaining_ns) {
+	if (*remaining_ns == 0)
+		return false;
+
+	timer_mod(timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + *remaining_ns);
+	*remaining_ns = 0;
+	return true;
 }
 
 void pmb887x_clc_set_callback(pmb887x_clc_reg_t *reg, void (*callback)(void *), void *opaque) {

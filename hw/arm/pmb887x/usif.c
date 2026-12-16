@@ -70,6 +70,7 @@ struct pmb887x_usif_t {
 
 	QEMUTimer *tx_timer;
 	QEMUTimer *rx_timeout_timer;
+	int64_t rx_timeout_remaining_ns;
 
 	uint32_t runctrl;
 	uint32_t mode_cfg;
@@ -442,6 +443,7 @@ static void usif_rx_timeout(void *opaque) {
 static void usif_stop(pmb887x_usif_t *p) {
 	timer_del(p->tx_timer);
 	timer_del(p->rx_timeout_timer);
+	p->rx_timeout_remaining_ns = 0;
 	fifo32_reset(&p->tx_fifo);
 	fifo32_reset(&p->rx_fifo);
 	p->is_tx_busy = false;
@@ -750,6 +752,12 @@ static void usif_clock_changed(void *opaque) {
 		p->bit_start_ns = now - muldiv64(phase_ns, p->tx_clock_hz, hz);
 		p->bit_period_ns = usif_bits_to_ns(p, 1, NULL);
 		p->clock_stop_ns = 0;
+	}
+
+	if (hz) {
+		pmb887x_clc_resume_timer(p->rx_timeout_timer, &p->rx_timeout_remaining_ns);
+	} else {
+		pmb887x_clc_pause_timer(p->rx_timeout_timer, &p->rx_timeout_remaining_ns);
 	}
 
 	if (p->is_tx_busy) {

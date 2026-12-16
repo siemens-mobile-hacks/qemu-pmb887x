@@ -48,6 +48,7 @@ struct pmb887x_usart_t {
 
 	QEMUTimer *tx_timer;
 	QEMUTimer *tmo_timer;
+	int64_t tmo_remaining_ns;
 	QEMUTimer *break_timer;
 	int64_t tx_frame_end_ns;
 	uint64_t tx_remaining_ns;
@@ -291,6 +292,7 @@ static void usart_update_state(pmb887x_usart_t *p) {
 		fifo32_reset(p->tx_fifo);
 		fifo32_reset(p->rx_fifo);
 		timer_del(p->tmo_timer);
+		p->tmo_remaining_ns = 0;
 
 		if (p->is_tx_busy) {
 			timer_del(p->tx_timer);
@@ -472,6 +474,12 @@ static void usart_tx_start(pmb887x_usart_t *p) {
 
 static void usart_clock_changed(void *opaque) {
 	pmb887x_usart_t *p = opaque;
+	if (pmb887x_clc_get_hz(&p->clc) == 0) {
+		pmb887x_clc_pause_timer(p->tmo_timer, &p->tmo_remaining_ns);
+	} else {
+		pmb887x_clc_resume_timer(p->tmo_timer, &p->tmo_remaining_ns);
+	}
+
 	if (p->is_tx_busy) {
 		int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 		uint32_t baud = usart_get_baud_rate(p);
@@ -822,7 +830,7 @@ static const MemoryRegionOps io_ops = {
 static void usart_break_timer_expire(void *opaque) {
 	pmb887x_usart_t *p = opaque;
 	bool is_async = (p->con & USART_CON_M) != USART_CON_M_SYNC_8BIT;
-	if (!pmb887x_clc_is_enabled(&p->clc) || !is_async || (p->con & USART_CON_REN) == 0)
+	if (!pmb887x_clc_get_hz(&p->clc) || !is_async || (p->con & USART_CON_REN) == 0)
 		return;
 
 	DEBUG_LOG(&p->dbg, "break received\n");
@@ -954,6 +962,7 @@ static void usart_reset(DeviceState *dev) {
 	timer_del(p->tx_timer);
 	timer_del(p->tmo_timer);
 	timer_del(p->break_timer);
+	p->tmo_remaining_ns = 0;
 
 	pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
 	pmb887x_srb_reset(&p->srb);

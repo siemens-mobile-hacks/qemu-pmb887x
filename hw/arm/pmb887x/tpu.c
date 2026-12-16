@@ -659,7 +659,7 @@ static void tpu_finish_frame(pmb887x_tpu_t *p) {
 }
 
 static void tpu_update_timer(pmb887x_tpu_t *p) {
-	if (!p->enabled || p->clock_stopped) {
+	if (!p->enabled || p->freq == 0 || p->clock_stopped) {
 		timer_del(p->timer);
 		return;
 	}
@@ -735,7 +735,7 @@ static void tpu_update_state(pmb887x_tpu_t *p) {
 		p->triggers = 0;
 	}
 	
-	bool enabled = pmb887x_clc_is_enabled(&p->clc) && new_freq > 0 && (p->param & TPU_PARAM_TINI) != 0 && p->overflow >= 2;
+	bool enabled = pmb887x_clc_is_enabled(&p->clc) && (p->param & TPU_PARAM_TINI) != 0 && p->overflow >= 2;
 	if (p->counter_input_hz != new_input_hz) {
 		p->counter_input_hz = new_input_hz;
 		p->start = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);

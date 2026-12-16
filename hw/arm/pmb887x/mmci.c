@@ -85,10 +85,9 @@ static uint32_t mmci_get_mclk_divider(uint32_t rmc) {
 
 static void mmci_clock_changed(void *opaque) {
 	pmb887x_mmci_t *p = opaque;
-	uint32_t rmc = pmb887x_clc_get_rmc(&p->clc);
 	uint32_t mclk_hz = 0;
-	if (pmb887x_clc_is_enabled(&p->clc) && rmc != 0)
-		mclk_hz = pmb887x_clc_get_input_hz(&p->clc) / mmci_get_mclk_divider(rmc);
+	if (pmb887x_clc_get_hz(&p->clc) != 0)
+		mclk_hz = pmb887x_clc_get_input_hz(&p->clc) / mmci_get_mclk_divider(pmb887x_clc_get_rmc(&p->clc));
 	clock_update_hz(p->mclk, mclk_hz);
 }
 

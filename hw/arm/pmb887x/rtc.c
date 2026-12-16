@@ -141,13 +141,7 @@ static void rtc_advance(pmb887x_rtc_t *p, uint64_t ticks) {
 	p->t14 = reload | (count << RTC_T14_CNT_SHIFT);
 }
 
-static void rtc_sync(pmb887x_rtc_t *p) {
-	if (!(p->con & RTC_CON_RUN) || !pmb887x_clc_is_enabled(&p->clc)) {
-		p->start = 0;
-		timer_del(p->timer);
-		return;
-	}
-
+static void rtc_count_elapsed(pmb887x_rtc_t *p) {
 	int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 	if (!p->start)
 		p->start = now;
@@ -157,6 +151,16 @@ static void rtc_sync(pmb887x_rtc_t *p) {
 		rtc_advance(p, elapsed);
 		p->start += rtc_ticks_to_ns(p, elapsed);
 	}
+}
+
+static void rtc_sync(pmb887x_rtc_t *p) {
+	if (!(p->con & RTC_CON_RUN) || pmb887x_clc_get_hz(&p->clc) == 0) {
+		p->start = 0;
+		timer_del(p->timer);
+		return;
+	}
+
+	rtc_count_elapsed(p);
 
 	uint32_t count = (p->t14 & RTC_T14_CNT) >> RTC_T14_CNT_SHIFT;
 	uint64_t next = (p->con & (RTC_CON_T14DEC | RTC_CON_T14INC)) ? 1 : 0x10000 - count;
@@ -301,9 +305,18 @@ static void rtc_handle_reset(void *opaque, int _line, int level) {
 		rtc_reset_counters(opaque);
 }
 
+static void rtc_clock_changed(void *opaque) {
+	pmb887x_rtc_t *p = opaque;
+
+	if (p->start)
+		rtc_count_elapsed(p);
+	rtc_sync(p);
+}
+
 static void rtc_init(Object *obj) {
 	pmb887x_rtc_t *p = PMB887X_RTC(obj);
 	pmb887x_clc_init(&p->clc, DEVICE(obj));
+	pmb887x_clc_set_callback(&p->clc, rtc_clock_changed, p);
 	memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-rtc", RTC_IO_SIZE);
 	sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 	sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq);

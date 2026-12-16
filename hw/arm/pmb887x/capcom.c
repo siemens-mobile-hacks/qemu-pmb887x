@@ -832,7 +832,6 @@ static void capcom_init(Object *obj) {
 	DeviceState *dev = DEVICE(obj);
 	pmb887x_capcom_t *p = PMB887X_CAPCOM(obj);
 	pmb887x_clc_init(&p->clc, dev);
-	pmb887x_clc_init_sleep_input(&p->clc);
 	pmb887x_clc_set_callback(&p->clc, capcom_clock_update, p);
 	p->event_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, capcom_event_timer_expired, p);
 	memory_region_init_io(&p->mmio, obj, &capcom_io_ops, p, "pmb887x-capcom", CAPCOM_IO_SIZE);

@@ -154,6 +154,8 @@ struct pmb887x_dif_t {
 	uint32_t tx_bus_count;
 	uint32_t tx_bus_words;
 	int64_t tx_bus_free_ps;
+	int64_t tx_bus_stop_ps;
+	int64_t rx_refill_remaining_ns;
 	QEMUTimer *tx_bus_timer;
 	DMAStreamReader tx_reader;
 	Fifo32 rx_fifo;
@@ -301,6 +303,7 @@ static void dif_reset_tx_bus(pmb887x_dif_t *p) {
 	p->tx_bus_count = 0;
 	p->tx_bus_words = 0;
 	p->tx_bus_free_ps = 0;
+	p->tx_bus_stop_ps = 0;
 }
 
 static uint32_t dif_get_tx_fifo_level(pmb887x_dif_t *p) {
@@ -711,7 +714,7 @@ static void dif_fifo_read(pmb887x_dif_t *p, uint64_t *value) {
 }
 
 static bool dif_is_running(pmb887x_dif_t *p) {
-	return pmb887x_clc_is_enabled(&p->clc) && pmb887x_clc_get_rmc(&p->clc) && p->runctrl;
+	return pmb887x_clc_get_hz(&p->clc) != 0 && p->runctrl;
 }
 
 static void dif_start_tx(pmb887x_dif_t *p) {
@@ -1124,6 +1127,9 @@ static bool dif_tx_send_block(pmb887x_dif_t *p, dif_tx_pass_t *pass, const uint8
 }
 
 static void dif_work(pmb887x_dif_t *p) {
+	if (pmb887x_clc_get_hz(&p->clc) == 0)
+		return;
+
 	if (p->state == DIF_STATE_NONE) {
 		if (p->tps_ctrl > 0) {
 			dif_start_tx(p);
@@ -1547,10 +1553,6 @@ static void dif_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
 	switch (haddr) {
 		case DIFv2_CLC:
 			pmb887x_clc_set(&p->clc, value);
-			/* Enabling the kernel has to drain whatever was written to TXD while it
-			 * was stopped, the same way dif_v1 reschedules from its CLC handler. */
-			if (dif_is_running(p))
-				dif_schedule(p);
 			break;
 
 		case DIFv2_RUNCTRL:
@@ -1784,10 +1786,44 @@ static void dif_handle_reset(void *opaque, int _line, int level) {
 		dif_reset(DEVICE(opaque));
 }
 
+static void dif_stop_clock(pmb887x_dif_t *p) {
+	if (p->tx_bus_stop_ps != 0)
+		return;
+
+	dif_retire_tx_bus(p);
+	p->tx_bus_stop_ps = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) * 1000;
+	timer_del(p->tx_bus_timer);
+	pmb887x_clc_pause_timer(p->rx_refill_timer, &p->rx_refill_remaining_ns);
+}
+
+static void dif_start_clock(pmb887x_dif_t *p) {
+	if (p->tx_bus_stop_ps != 0) {
+		int64_t stopped_ps = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) * 1000 - p->tx_bus_stop_ps;
+		for (uint32_t i = 0; i < p->tx_bus_count; i++)
+			p->tx_bus_end_ps[(p->tx_bus_first + i) % FIFO_SIZE] += stopped_ps;
+		p->tx_bus_free_ps += stopped_ps;
+		p->tx_bus_stop_ps = 0;
+	}
+	pmb887x_clc_resume_timer(p->rx_refill_timer, &p->rx_refill_remaining_ns);
+	if (dif_is_running(p))
+		dif_schedule(p);
+}
+
+static void dif_clock_changed(void *opaque) {
+	pmb887x_dif_t *p = opaque;
+
+	if (pmb887x_clc_get_hz(&p->clc) == 0) {
+		dif_stop_clock(p);
+	} else {
+		dif_start_clock(p);
+	}
+}
+
 static void dif_init(Object *obj) {
 	DeviceState *dev = DEVICE(obj);
 	pmb887x_dif_t *p = PMB887X_DIF(obj);
 	pmb887x_clc_init(&p->clc, dev);
+	pmb887x_clc_set_callback(&p->clc, dif_clock_changed, p);
 	memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-dif-v2", DIFv2_IO_SIZE);
 	sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 
@@ -1877,6 +1913,7 @@ static void dif_reset(DeviceState *dev) {
 	pmb887x_dif_t *p = PMB887X_DIF(dev);
 
 	timer_del(p->rx_refill_timer);
+	p->rx_refill_remaining_ns = 0;
 	dma_stream_reader_reset(&p->tx_reader);
 
 	pmb887x_clc_set(&p->clc, MOD_CLC_DISR);

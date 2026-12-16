@@ -358,7 +358,6 @@ static void ssc_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
 	switch (haddr) {
 		case SSC_CLC:
 			pmb887x_clc_set(&p->clc, value);
-			ssc_update_transfer(p);
 			break;
 
 		case SSC_PISEL:
@@ -469,10 +468,24 @@ static void ssc_handle_reset(void *opaque, int _line, int level) {
 		ssc_reset(DEVICE(opaque));
 }
 
+static void ssc_clock_changed(void *opaque) {
+	pmb887x_ssc_t *p = opaque;
+
+	if (pmb887x_clc_get_hz(&p->clc) == 0) {
+		qemu_bh_cancel(p->transfer_bh);
+		timer_del(p->transfer_timer);
+	} else if (p->transfer_pending && !timer_pending(p->transfer_timer)) {
+		qemu_bh_schedule_idle(p->transfer_bh);
+	} else {
+		ssc_update_transfer(p);
+	}
+}
+
 static void ssc_init(Object *obj) {
 	DeviceState *dev = DEVICE(obj);
 	pmb887x_ssc_t *p = PMB887X_SSC(obj);
 	pmb887x_clc_init(&p->clc, dev);
+	pmb887x_clc_set_callback(&p->clc, ssc_clock_changed, p);
 	memory_region_init_io(&p->mmio, obj, &io_ops, p, TYPE_PMB887X_SSC, SSC_IO_SIZE);
 	sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 

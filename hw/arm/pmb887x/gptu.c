@@ -1197,7 +1197,6 @@ static const MemoryRegionOps io_ops = {
 static void gptu_init(Object *obj) {
 	pmb887x_gptu_t *p = PMB887X_GPTU(obj);
 	pmb887x_clc_init(&p->clc, DEVICE(obj));
-	pmb887x_clc_init_sleep_input(&p->clc);
 	pmb887x_clc_set_callback(&p->clc, gptu_clock_update, p);
 	memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-gptu", GPTU_IO_SIZE);
 	sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
