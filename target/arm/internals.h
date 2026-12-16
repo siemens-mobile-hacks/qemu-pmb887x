@@ -438,6 +438,9 @@ void arm_cpu_synchronize_from_tb(CPUState *cs, const TranslationBlock *tb);
 
 /* Our implementation of TCGCPUOps::cpu_exec_halt */
 bool arm_cpu_exec_halt(CPUState *cs);
+
+/* Drive the standby-wfi output. Takes the BQL if the output is connected. */
+void arm_cpu_set_standby_wfi(ARMCPU *cpu, bool level);
 int arm_cpu_mmu_index(CPUState *cs, bool ifetch);
 #endif /* CONFIG_TCG */
 

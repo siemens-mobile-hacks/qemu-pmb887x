@@ -25,6 +25,7 @@
 #include "exec/page-vary.h"
 #include "system/whpx.h"
 #include "target/arm/tcg/idau.h"
+#include "qemu/main-loop.h"
 #include "qemu/module.h"
 #include "qapi/error.h"
 #include "cpu.h"
@@ -37,6 +38,7 @@
 #include "exec/target_page.h"
 #include "hw/core/qdev-properties.h"
 #if !defined(CONFIG_USER_ONLY)
+#include "hw/core/irq.h"
 #include "hw/core/loader.h"
 #include "hw/core/boards.h"
 #include "hw/intc/arm_gicv5_stream.h"
@@ -883,6 +885,14 @@ static bool arm_cpu_internal_is_big_endian(CPUState *cs)
 }
 
 #ifdef CONFIG_TCG
+void arm_cpu_set_standby_wfi(ARMCPU *cpu, bool level)
+{
+    if (cpu->standby_wfi) {
+        BQL_LOCK_GUARD();
+        qemu_set_irq(cpu->standby_wfi, level);
+    }
+}
+
 bool arm_cpu_exec_halt(CPUState *cs)
 {
     bool leave_halt = cpu_has_work(cs);
@@ -895,6 +905,7 @@ bool arm_cpu_exec_halt(CPUState *cs)
         }
         /* clear the halt reason */
         cpu->env.halt_reason = NOT_HALTED;
+        arm_cpu_set_standby_wfi(cpu, false);
     }
     return leave_halt;
 }
@@ -1286,6 +1297,7 @@ static void arm_cpu_initfn(Object *obj)
                              "gicv3-maintenance-interrupt", 1);
     qdev_init_gpio_out_named(DEVICE(cpu), &cpu->pmu_interrupt,
                              "pmu-interrupt", 1);
+    qdev_init_gpio_out_named(DEVICE(cpu), &cpu->standby_wfi, "standby-wfi", 1);
 #endif
 
     /* DTB consumers generally don't in fact care what the 'compatible'

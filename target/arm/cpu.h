@@ -976,6 +976,8 @@ struct ArchCPU {
     qemu_irq gicv3_maintenance_interrupt;
     /* GPIO output for the PMU interrupt */
     qemu_irq pmu_interrupt;
+    /* GPIO output that stays high while the CPU sleeps in WFI */
+    qemu_irq standby_wfi;
 
     /* MemoryRegion to use for secure physical accesses */
     MemoryRegion *secure_memory;
