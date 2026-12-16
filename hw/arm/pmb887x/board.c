@@ -28,7 +28,6 @@
 #include "hw/arm/pmb887x/board/timings/bus.h"
 #include "hw/arm/pmb887x/board/timings/memory.h"
 #include "hw/arm/pmb887x/board/memory.h"
-#include "hw/arm/pmb887x/board/analog.h"
 #include "hw/arm/pmb887x/board/gpio.h"
 #include "hw/arm/pmb887x/board/cpu_module.h"
 #include "hw/arm/pmb887x/board/startup.h"
@@ -437,6 +436,7 @@ static void pmb887x_init(MachineState *machine) {
 	// ADC
 	DeviceState *adc = pmb887x_new_cpu_module("ADC");
 	sysbus_realize_and_unref(SYS_BUS_DEVICE(adc), &error_fatal);
+	pmb887x_tpu_set_adc(tpu, adc);
 
 	qdev_connect_gpio_out_named(DEVICE(cpu), "standby-wfi", 0, qdev_get_gpio_in_named(scu, "STANDBYWFI", 0));
 	DeviceState *sleeping_modules[] = {
@@ -469,7 +469,6 @@ static void pmb887x_init(MachineState *machine) {
 	}
 
 	pmb887x_cpu_modules_post_init();
-	pmb887x_board_init_analog();
 	pmb887x_board_gpio_init_fixed_inputs();
 	pmb887x_machine_t *pmb887x_machine = OBJECT_CHECK(pmb887x_machine_t, machine, TYPE_PMB887X_MACHINE);
 	pmb887x_board_init_devices(ebuc, pmb887x_machine->gsm_network);

@@ -14,6 +14,7 @@
 #include "hw/core/qdev-clock.h"
 #include "hw/ssi/three-wire-serial.h"
 
+#include "hw/arm/pmb887x/adc.h"
 #include "hw/arm/pmb887x/dsp.h"
 #include "hw/arm/pmb887x/dsp/signals.h"
 #include "hw/arm/pmb887x/gen/cpu_regs.h"
@@ -68,6 +69,7 @@
 #define TPU_EVENT_TRIGGER_MASK 0x00FFFFFF
 #define TPU_EVENT_TRIGGER_LOW_MASK 0x00000FFF
 #define TPU_EVENT_TRIGGER_HIGH_MASK 0x00FFF000
+#define TPU_EVENT_TRIGGER_ADCTRIG BIT(11)
 #define TPU_EVENT_DECODER_SHIFT 6
 #define TPU_EVENT_DECODER_MASK 0x1F
 #define TPU_EVENT_DECODER_EQON_SET 1
@@ -120,6 +122,7 @@ struct pmb887x_tpu_t {
 	qemu_irq rfstr[TPU_RFSSC_STROBE_COUNT];
 	qemu_irq gsm_outputs[PMB887X_DSP_GSM_SIGNAL_COUNT];
 	DeviceState *dsp;
+	DeviceState *adc;
 	ThreeWireSerialBus *rfssc_bus[TPU_RFSSC_STROBE_COUNT];
 	Clock *gsm_clock;
 	qemu_irq slpstart;
@@ -425,6 +428,12 @@ static void tpu_rf_control_trigger(pmb887x_tpu_t *p, int64_t event_time) {
 	tpu_rfssc_advance(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 }
 
+static void tpu_set_triggers(pmb887x_tpu_t *p, uint32_t triggers, int64_t timestamp_ns) {
+	p->triggers = triggers & TPU_EVENT_TRIGGER_MASK;
+	if (p->adc != NULL)
+		pmb887x_adc_set_trigger(p->adc, (p->triggers & TPU_EVENT_TRIGGER_ADCTRIG) != 0, timestamp_ns);
+}
+
 static void tpu_begin_event_frame(pmb887x_tpu_t *p) {
 	p->ceap = p->eapb;
 	p->events_finished = false;
@@ -533,29 +542,30 @@ static void tpu_execute_event(
 ) {
 	uint32_t timer_bits = ((control & TPU_EVENT_TIMER_BITS_HIGH_MASK) << 16) | timer_bits_low;
 	uint32_t old_triggers = p->triggers;
+	uint32_t new_triggers;
 	uint32_t high_triggers;
 	uint32_t decoder;
 
 	switch (control & TPU_EVENT_TYPE_MASK) {
 		case TPU_EVENT_TYPE_REPLACE:
-			p->triggers = timer_bits;
+			new_triggers = timer_bits;
 			break;
 
 		case TPU_EVENT_TYPE_SET:
 			high_triggers = (p->triggers | timer_bits) & TPU_EVENT_TRIGGER_HIGH_MASK;
-			p->triggers = (timer_bits & TPU_EVENT_TRIGGER_LOW_MASK) | high_triggers;
+			new_triggers = (timer_bits & TPU_EVENT_TRIGGER_LOW_MASK) | high_triggers;
 			break;
 
 		case TPU_EVENT_TYPE_CLEAR:
 			high_triggers = p->triggers & ~timer_bits & TPU_EVENT_TRIGGER_HIGH_MASK;
-			p->triggers = (timer_bits & TPU_EVENT_TRIGGER_LOW_MASK) | high_triggers;
+			new_triggers = (timer_bits & TPU_EVENT_TRIGGER_LOW_MASK) | high_triggers;
 			break;
 
 		default:
 			abort();
 	}
 
-	p->triggers &= TPU_EVENT_TRIGGER_MASK;
+	tpu_set_triggers(p, new_triggers, timestamp_ns);
 	decoder = (p->triggers >> TPU_EVENT_DECODER_SHIFT) & TPU_EVENT_DECODER_MASK;
 	uint32_t rf_trigger = (p->triggers & TPU_RF_TRIGGER_MASK);
 	DEBUG_LOG(&p->dbg, "event execute: event=%03X counter=%04X control=%04X action=%04X triggers=%06X->%06X decoder=%u rf=%u\n",
@@ -732,7 +742,7 @@ static void tpu_update_state(pmb887x_tpu_t *p) {
 		p->skip_extended = false;
 		tpu_begin_event_frame(p);
 		p->timing_advance = 0;
-		p->triggers = 0;
+		tpu_set_triggers(p, 0, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 	}
 	
 	bool enabled = pmb887x_clc_is_enabled(&p->clc) && (p->param & TPU_PARAM_TINI) != 0 && p->overflow >= 2;
@@ -763,7 +773,7 @@ static void tpu_update_state(pmb887x_tpu_t *p) {
 		p->tger = p->next_tger;
 		tpu_begin_event_frame(p);
 		p->timing_advance = 0;
-		p->triggers = 0;
+		tpu_set_triggers(p, 0, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 		p->start = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 		p->start_ticks = 0;
 		if (p->offset_pending)
@@ -1321,7 +1331,7 @@ static void tpu_reset(DeviceState *dev) {
 	p->offset_pending = false;
 	p->events_finished = false;
 	p->timing_advance = 0;
-	p->triggers = 0;
+	tpu_set_triggers(p, 0, now_ns);
 	p->L = 2;
 	p->K = 1;
 	p->unk = 0;
@@ -1353,6 +1363,10 @@ void pmb887x_tpu_set_dsp(DeviceState *dev, DeviceState *dsp) {
 	pmb887x_tpu_t *p = PMB887X_TPU(dev);
 
 	p->dsp = dsp;
+}
+
+void pmb887x_tpu_set_adc(DeviceState *dev, DeviceState *adc) {
+	PMB887X_TPU(dev)->adc = adc;
 }
 
 static void tpu_register_types(void) {

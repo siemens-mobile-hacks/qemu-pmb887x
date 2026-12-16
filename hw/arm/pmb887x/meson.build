@@ -61,7 +61,6 @@ arm_common_ss.add(when: 'CONFIG_PMB887X', if_true: files(
 
 	'board/accessory.c',
 	'board/dsp.c',
-	'board/analog.c',
 	'board/board.c',
 	'board/cpu_module.c',
 	'board/devices.c',

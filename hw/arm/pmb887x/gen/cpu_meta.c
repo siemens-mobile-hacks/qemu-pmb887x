@@ -60,7 +60,17 @@ static const DebugRegValue adc_adc_ctrl_mx_values[] = {
 	{"M9",		ADC_CTRL_MX_M9},
 	{"M10",		ADC_CTRL_MX_M10},
 	{"M0_M9_A",	ADC_CTRL_MX_M0_M9_A},
+	{"M1_M9_A",	ADC_CTRL_MX_M1_M9_A},
+	{"M2_M9_A",	ADC_CTRL_MX_M2_M9_A},
+	{"M8_M7_A",	ADC_CTRL_MX_M8_M7_A},
+	{"M1_M8_A",	ADC_CTRL_MX_M1_M8_A},
+	{"M2_M7_A",	ADC_CTRL_MX_M2_M7_A},
 	{"M0_M9_B",	ADC_CTRL_MX_M0_M9_B},
+	{"M1_M9_B",	ADC_CTRL_MX_M1_M9_B},
+	{"M2_M9_B",	ADC_CTRL_MX_M2_M9_B},
+	{"M1_M8_B",	ADC_CTRL_MX_M1_M8_B},
+	{"M8_M7_B",	ADC_CTRL_MX_M8_M7_B},
+	{"M2_M7_B",	ADC_CTRL_MX_M2_M7_B},
 };
 
 static const DebugRegValue adc_adc_ctrl_tc_values[] = {
@@ -106,7 +116,8 @@ static const DebugRegValue adc_adc_ctrl_mxref_values[] = {
 	{"M9",		ADC_CTRL_MXREF_M9},
 	{"M10",		ADC_CTRL_MXREF_M10},
 	{"M0_M9_A",	ADC_CTRL_MXREF_M0_M9_A},
-	{"M0_M9_B",	ADC_CTRL_MXREF_M0_M9_B},
+	{"M1_M9_A",	ADC_CTRL_MXREF_M1_M9_A},
+	{"M2_M9_A",	ADC_CTRL_MXREF_M2_M9_A},
 };
 
 static const DebugRegField adc_ctrl_fields[] = {

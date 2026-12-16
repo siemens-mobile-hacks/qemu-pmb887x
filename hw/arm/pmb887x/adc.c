@@ -2,11 +2,15 @@
  * ADC
  * */
 #include "qemu/osdep.h"
+
+#include <math.h>
+
 #include "hw/core/sysbus.h"
 #include "system/memory.h"
 #include "cpu.h"
 #include "qemu/timer.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/misc/analog-wire.h"
 
 #include "hw/arm/pmb887x/adc.h"
 #include "hw/arm/pmb887x/gen/cpu_regs.h"
@@ -16,45 +20,52 @@
 #define TYPE_PMB887X_ADC	"pmb887x-adc"
 #define PMB887X_ADC(obj)	OBJECT_CHECK(pmb887x_adc_t, (obj), TYPE_PMB887X_ADC)
 
-#define CPU_VCC_VOLTAGE		2650
-#define ADC_REF_VOLTAGE		1000
-#define ADC_MAX_VALUE		0x7FF
 #define ADC_ZERO_VALUE		0x800
+#define ADC_MAX_VALUE		0xFFF
+#define ADC_LSB_PER_VOLT	2075.0
+
+#define ADC_CURRENT_STEP_AMPERES		30e-6
+#define ADC_REFERENCE_CURRENT_AMPERES	60e-6
 
 /* Clock cycles after the K/L divider, measured by the adc-timing test */
 #define ADC_CONVERSION_CYCLES			449
 #define ADC_WAKEUP_CYCLES				373
 #define ADC_SAMPLE_CYCLES_PER_DIVIDER	32
 
-// Virtual ADC channels
-enum {
-	ADC_CH_M0			= 0x01,
-	ADC_CH_M1			= 0x02,
-	ADC_CH_M2			= 0x03,
-	ADC_CH_M7			= 0x08,
-	ADC_CH_M8			= 0x09,
-	ADC_CH_M9			= 0x10,
-	ADC_CH_M10			= 0x11,
-	ADC_CH_M0_M9_A		= 0x0C,
-	ADC_CH_M0_M9_B		= 0x18,
-};
-
-enum {
-	ADC_CH_TYPE_NORMAL,
-	ADC_CH_TYPE_DIFFERENTIAL,
-};
-
-typedef struct pmb887x_adc_ch_cfg_t pmb887x_adc_ch_cfg_t;
+typedef enum pmb887x_adc_input_t pmb887x_adc_input_t;
+typedef struct pmb887x_adc_amplifier_t pmb887x_adc_amplifier_t;
+typedef struct pmb887x_adc_mode_t pmb887x_adc_mode_t;
 typedef struct pmb887x_adc_t pmb887x_adc_t;
 
-struct pmb887x_adc_ch_cfg_t {
-	const char *name;
-	uint8_t gain; // 100 - 1.0
-	int8_t polarity_a;
-	int8_t polarity_b;
-	uint8_t type;
-	uint8_t input_a;
-	uint8_t input_b;
+enum pmb887x_adc_input_t {
+	ADC_INPUT_NONE,
+	ADC_INPUT_M0,
+	ADC_INPUT_M1,
+	ADC_INPUT_M2,
+	ADC_INPUT_M7,
+	ADC_INPUT_M8,
+	ADC_INPUT_M9,
+	ADC_INPUT_M10,
+	ADC_INPUT_COUNT,
+};
+
+/*
+ * The preamplifier loads every selected input with a resistor to its own bias
+ * voltage and joins the two inputs of a differential mode with another one.
+ * The values are fitted to measured hardware.
+ */
+struct pmb887x_adc_amplifier_t {
+	double gain;
+	double bias_volts;
+	double bias_ohms;
+	double cross_ohms;
+};
+
+struct pmb887x_adc_mode_t {
+	const pmb887x_adc_amplifier_t *amplifier;
+	pmb887x_adc_input_t input;
+	pmb887x_adc_input_t reference;
+	int polarity;
 };
 
 struct pmb887x_adc_t {
@@ -78,109 +89,95 @@ struct pmb887x_adc_t {
 	int64_t timer_remaining_ns;
 	int64_t wakeup_end_ns;
 	int64_t sample_start_ns;
+	int64_t sample_end_ns;
+	int64_t group_start_ns;
 	uint32_t sample_index;
 	bool is_converting;
+	bool is_reference_sample;
+	bool is_triggered;
 
-	pmb887x_adc_input_t inputs[PMB887X_ADC_MAX_INPUTS];
+	AnalogWire *wires[ADC_INPUT_COUNT];
 };
 
-// Known channels with known parameters
-static const pmb887x_adc_ch_cfg_t channels_cfg[0xFF] = {
-	[ADC_CH_M0] = {"+M0", 50, 1, 1, ADC_CH_TYPE_NORMAL, PMB887X_ADC_INPUT_M0, PMB887X_ADC_INPUT_M0},
-	[ADC_CH_M1] = {"+M1", 44, 1, 1, ADC_CH_TYPE_NORMAL, PMB887X_ADC_INPUT_M1, PMB887X_ADC_INPUT_M1},
-	[ADC_CH_M2] = {"+M2", 50, 1, 1, ADC_CH_TYPE_NORMAL, PMB887X_ADC_INPUT_M2, PMB887X_ADC_INPUT_M2},
-	[ADC_CH_M7] = {"-M7", 100, -1, -1, ADC_CH_TYPE_NORMAL, PMB887X_ADC_INPUT_M7, PMB887X_ADC_INPUT_M7},
-	[ADC_CH_M8] = {"-M8", 50, -1, -1, ADC_CH_TYPE_NORMAL, PMB887X_ADC_INPUT_M8, PMB887X_ADC_INPUT_M8},
-	[ADC_CH_M9] = {"-M9", 50, -1, -1, ADC_CH_TYPE_NORMAL, PMB887X_ADC_INPUT_M9, PMB887X_ADC_INPUT_M9},
-	[ADC_CH_M10] = {"-M10", 50, 1, 1, ADC_CH_TYPE_NORMAL, PMB887X_ADC_INPUT_M10, PMB887X_ADC_INPUT_M10},
-	[ADC_CH_M0_M9_A] = {"+M0,-M9(A)", 50, 1, -1, ADC_CH_TYPE_DIFFERENTIAL, PMB887X_ADC_INPUT_M0, PMB887X_ADC_INPUT_M9},
-	[ADC_CH_M0_M9_B] = {"+M0,-M9(B)", 100, 1, -1, ADC_CH_TYPE_DIFFERENTIAL, PMB887X_ADC_INPUT_M0, PMB887X_ADC_INPUT_M9},
+static const char *const INPUT_NAMES[ADC_INPUT_COUNT] = {
+	[ADC_INPUT_M0]	= "M0",
+	[ADC_INPUT_M1]	= "M1",
+	[ADC_INPUT_M2]	= "M2",
+	[ADC_INPUT_M7]	= "M7",
+	[ADC_INPUT_M8]	= "M8",
+	[ADC_INPUT_M9]	= "M9",
+	[ADC_INPUT_M10]	= "M10",
 };
 
-static int32_t adc_get_input_voltage(pmb887x_adc_t *p, uint8_t input_n, uint8_t current) {
-	const pmb887x_adc_input_t *input = &p->inputs[input_n];
+static const pmb887x_adc_amplifier_t SINGLE_A = { 0.5, 0.48, 538e3 };
+static const pmb887x_adc_amplifier_t SINGLE_B = { 1.0, 0.40, 597e3 };
+static const pmb887x_adc_amplifier_t SINGLE_M10 = { 0.4, 0.50, 131e3 };
+static const pmb887x_adc_amplifier_t DIFFERENTIAL_A = { 0.5, 0.60, 672e3, 2688e3 };
+static const pmb887x_adc_amplifier_t DIFFERENTIAL_B = { 1.0, 0.60, 896e3, 1792e3 };
 
-	switch (input->type) {
-		case PMB887X_ADC_INPUT_RESISTOR_DIV:
-			// INPUT -[ R1 ]- ADC_INPUT -[ R2 ]- GND
-			return (int) DIV_ROUND_UP(input->value * input->r2, (input->r1 + input->r2));
+static const pmb887x_adc_mode_t MODES[] = {
+	[ADC_CTRL_MX_M0]	= { &SINGLE_A, ADC_INPUT_M0, ADC_INPUT_NONE, 1 },
+	[ADC_CTRL_MX_M1]	= { &SINGLE_A, ADC_INPUT_M1, ADC_INPUT_NONE, 1 },
+	[ADC_CTRL_MX_M2]	= { &SINGLE_A, ADC_INPUT_M2, ADC_INPUT_NONE, 1 },
+	[ADC_CTRL_MX_M7]	= { &SINGLE_B, ADC_INPUT_M7, ADC_INPUT_NONE, -1 },
+	[ADC_CTRL_MX_M8]	= { &SINGLE_B, ADC_INPUT_M8, ADC_INPUT_NONE, -1 },
+	[ADC_CTRL_MX_M9]	= { &SINGLE_B, ADC_INPUT_M9, ADC_INPUT_NONE, -1 },
+	[ADC_CTRL_MX_M10]	= { &SINGLE_M10, ADC_INPUT_M10, ADC_INPUT_NONE, 1 },
+	[ADC_CTRL_MX_M0_M9_A]	= { &DIFFERENTIAL_A, ADC_INPUT_M0, ADC_INPUT_M9, 1 },
+	[ADC_CTRL_MX_M1_M9_A]	= { &DIFFERENTIAL_A, ADC_INPUT_M1, ADC_INPUT_M9, 1 },
+	[ADC_CTRL_MX_M2_M9_A]	= { &DIFFERENTIAL_A, ADC_INPUT_M2, ADC_INPUT_M9, 1 },
+	[ADC_CTRL_MX_M8_M7_A]	= { &DIFFERENTIAL_A, ADC_INPUT_M7, ADC_INPUT_M8, -1 },
+	[ADC_CTRL_MX_M1_M8_A]	= { &DIFFERENTIAL_A, ADC_INPUT_M1, ADC_INPUT_M8, 1 },
+	[ADC_CTRL_MX_M2_M7_A]	= { &DIFFERENTIAL_A, ADC_INPUT_M2, ADC_INPUT_M7, 1 },
+	[ADC_CTRL_MX_M0_M9_B]	= { &DIFFERENTIAL_B, ADC_INPUT_M0, ADC_INPUT_M9, 1 },
+	[ADC_CTRL_MX_M1_M9_B]	= { &DIFFERENTIAL_B, ADC_INPUT_M1, ADC_INPUT_M9, 1 },
+	[ADC_CTRL_MX_M2_M9_B]	= { &DIFFERENTIAL_B, ADC_INPUT_M2, ADC_INPUT_M9, 1 },
+	[ADC_CTRL_MX_M1_M8_B]	= { &DIFFERENTIAL_B, ADC_INPUT_M1, ADC_INPUT_M8, 1 },
+	[ADC_CTRL_MX_M8_M7_B]	= { &DIFFERENTIAL_B, ADC_INPUT_M7, ADC_INPUT_M8, -1 },
+	[ADC_CTRL_MX_M2_M7_B]	= { &DIFFERENTIAL_B, ADC_INPUT_M2, ADC_INPUT_M7, 1 },
+};
 
-		case PMB887X_ADC_INPUT_RESISTOR:
-			// ADC_INPUT -[ R1 ]- GND
-			return current ? (int) DIV_ROUND_UP(current * input->r1, 1000) : 0;
-
-		case PMB887X_ADC_INPUT_VOLTAGE:
-			return (int) input->value;
-
-		case PMB887X_ADC_INPUT_NONE:
-			// Not connected
-			break;
-
-		default:
-			g_assert_not_reached();
-	}
-
-	return current > 0 ? CPU_VCC_VOLTAGE : 0;
+static AnalogLoad adc_get_loaded_input(
+	pmb887x_adc_t *p,
+	pmb887x_adc_input_t input,
+	const pmb887x_adc_amplifier_t *amplifier,
+	double current
+) {
+	AnalogLoad load = analog_wire_get_load(p->wires[input], NULL);
+	load.conductance += 1.0 / amplifier->bias_ohms;
+	load.current += amplifier->bias_volts / amplifier->bias_ohms + current;
+	return load;
 }
 
-static uint16_t adc_get_ch_current(pmb887x_adc_t *p) {
-	switch ((p->con1 & ADC_CTRL_TC)) {
-		case ADC_CTRL_TC_I_30:		return 30;
-		case ADC_CTRL_TC_I_60:		return 60;
-		case ADC_CTRL_TC_I_90:		return 90;
-		case ADC_CTRL_TC_I_120:	return 120;
-		case ADC_CTRL_TC_I_150:	return 150;
-		case ADC_CTRL_TC_I_180:	return 180;
-		case ADC_CTRL_TC_I_210:	return 210;
-		default:					return 0;
-	}
+static double adc_get_amplifier_volts(pmb887x_adc_t *p, const pmb887x_adc_mode_t *mode) {
+	const pmb887x_adc_amplifier_t *amplifier = mode->amplifier;
+	uint32_t current_steps = (p->con1 & ADC_CTRL_TC) >> ADC_CTRL_TC_SHIFT;
+	double input_current = mode->input == ADC_INPUT_M10 ? 0 : current_steps * ADC_CURRENT_STEP_AMPERES;
+	AnalogLoad input = adc_get_loaded_input(p, mode->input, amplifier, input_current);
+	if (mode->reference == ADC_INPUT_NONE)
+		return input.current / input.conductance;
+
+	double reference_current = current_steps ? ADC_REFERENCE_CURRENT_AMPERES : 0;
+	AnalogLoad reference = adc_get_loaded_input(p, mode->reference, amplifier, reference_current);
+	double open_volts = input.current / input.conductance - reference.current / reference.conductance;
+	double source_ohms = 1.0 / input.conductance + 1.0 / reference.conductance;
+	return open_volts * amplifier->cross_ohms / (amplifier->cross_ohms + source_ohms);
 }
 
-static uint16_t adc_read_channel(pmb887x_adc_t *p) {
-	uint8_t ch = (p->con1 & ADC_CTRL_MX) >> ADC_CTRL_MX_SHIFT;
-	uint16_t current_a = adc_get_ch_current(p);
-	uint16_t current_b = adc_get_ch_current(p);
-	const pmb887x_adc_ch_cfg_t *cfg = &channels_cfg[ch];
-	
-	// On real hardware M9 has only 60 uA mode...
-	if (current_a > 0 && cfg->input_a == PMB887X_ADC_INPUT_M9)
-		current_a = 60;
-	if (current_b > 0 && cfg->input_b == PMB887X_ADC_INPUT_M9)
-		current_b = 60;
-	
-	int32_t input;
-	if (cfg->type == ADC_CH_TYPE_DIFFERENTIAL) {
-		int32_t input_a = adc_get_input_voltage(p, cfg->input_a, current_a) * cfg->polarity_a;
-		int32_t input_b = adc_get_input_voltage(p, cfg->input_b, current_b) * cfg->polarity_b;
-		input = input_a + input_b;
-	} else {
-		input = adc_get_input_voltage(p, cfg->input_a, current_a) * cfg->polarity_a;
+static uint16_t adc_measure(pmb887x_adc_t *p, uint32_t mx) {
+	const pmb887x_adc_mode_t *mode = mx < ARRAY_SIZE(MODES) ? &MODES[mx] : NULL;
+	if (!mode || !mode->amplifier) {
+		DEBUG_GUEST_ERROR(&p->dbg, "unsupported measurement mode %02X\n", mx);
+		return ADC_ZERO_VALUE;
 	}
-	
-	// Apply preamp gain
-	if (cfg->gain != 100)
-		input = DIV_ROUND_UP(input * cfg->gain, 100);
-	
-	// Clip value to [-1V, 1V]
-	input = MAX(-ADC_REF_VOLTAGE, MIN(ADC_REF_VOLTAGE, input));
-	
-	// Invert signal polarity
-	input = input * (p->con1 & ADC_CTRL_INV ? -1 : 1);
-	
-	// [-1V, 1V] -> [0V, 2V] -> [0, 0xFFF]
-	uint16_t adc_value = DIV_ROUND_UP(((input + ADC_REF_VOLTAGE) * 0xFFF), (ADC_REF_VOLTAGE * 2));
-	
-	if (current_a > 0) {
-		if (cfg->type == ADC_CH_TYPE_DIFFERENTIAL) {
-			DEBUG_LOG(&p->dbg, "ADC %02X (%s): input=%d mV, value=%03X%s (%duA, %duA)\n", ch, cfg->name, input, adc_value, (p->con1 & ADC_CTRL_INV ? " [INV]" : ""), current_a, current_b);
-		} else {
-			DEBUG_LOG(&p->dbg, "ADC %02X (%s): input=%d mV, value=%03X%s (%duA)\n", ch, cfg->name, input, adc_value, (p->con1 & ADC_CTRL_INV ? " [INV]" : ""), current_a);
-		}
-	} else {
-		DEBUG_LOG(&p->dbg, "ADC %02X (%s): input=%d mV, value=%03X%s (voltage)\n", ch, cfg->name, input, adc_value, (p->con1 & ADC_CTRL_INV ? " [INV]" : ""));
-	}
-	
-	return adc_value;
+
+	double volts = adc_get_amplifier_volts(p, mode);
+	int polarity = (p->con1 & ADC_CTRL_INV) ? -mode->polarity : mode->polarity;
+	long value = ADC_ZERO_VALUE + lrint(volts * mode->amplifier->gain * ADC_LSB_PER_VOLT) * polarity;
+	uint16_t data = CLAMP(value, 0, ADC_MAX_VALUE);
+	DEBUG_LOG(&p->dbg, "measure %s%s%s: %.1f mV, value=%03X\n", INPUT_NAMES[mode->input],
+		mode->reference ? "-" : "", mode->reference ? INPUT_NAMES[mode->reference] : "", volts * 1000, data);
+	return data;
 }
 
 static uint32_t adc_get_kernel_hz(pmb887x_adc_t *p) {
@@ -219,18 +216,23 @@ static bool adc_is_busy(pmb887x_adc_t *p) {
 
 static void adc_schedule_sample(pmb887x_adc_t *p, int64_t start_ns) {
 	p->sample_start_ns = start_ns;
+	p->sample_end_ns = start_ns + adc_cycles_to_ns(p, ADC_CONVERSION_CYCLES);
 	if (adc_get_kernel_hz(p) != 0)
-		timer_mod(p->timer, start_ns + adc_cycles_to_ns(p, ADC_CONVERSION_CYCLES));
+		timer_mod(p->timer, p->sample_end_ns);
 }
 
-static void adc_start_sequence(pmb887x_adc_t *p) {
-	int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-	if (p->is_converting || (p->con1 & ADC_CTRL_ENTRIG) || now < p->wakeup_end_ns)
+static void adc_start_group(pmb887x_adc_t *p, int64_t start_ns) {
+	p->group_start_ns = start_ns;
+	p->is_reference_sample = false;
+	adc_schedule_sample(p, start_ns);
+}
+
+static void adc_start_sequence(pmb887x_adc_t *p, int64_t start_ns) {
+	if (p->is_converting || !(p->con1 & ADC_CTRL_ADCON) || start_ns < p->wakeup_end_ns)
 		return;
 
 	p->is_converting = true;
-	p->sample_index = 0;
-	adc_schedule_sample(p, now);
+	adc_start_group(p, start_ns);
 }
 
 static void adc_stop_sequence(pmb887x_adc_t *p) {
@@ -239,40 +241,79 @@ static void adc_stop_sequence(pmb887x_adc_t *p) {
 	p->is_converting = false;
 }
 
-static void adc_sample_complete(void *opaque) {
-	pmb887x_adc_t *p = opaque;
-	uint32_t sample_cycles = adc_get_sample_cycles(p);
-	uint32_t last_index = (p->con1 & ADC_CTRL_BUFSIZE) >> ADC_CTRL_BUFSIZE_SHIFT;
-	bool is_last = p->sample_index == last_index;
-
-	p->data[p->sample_index] = adc_read_channel(p);
+static void adc_store_sample(pmb887x_adc_t *p, uint16_t value, bool is_last) {
+	p->data[p->sample_index] = value;
 	p->stat = (p->stat & ADC_STAT_READY) | p->sample_index;
 	if (is_last) {
 		p->stat |= ADC_STAT_READY;
 		pmb887x_src_update(&p->src[0], 0, MOD_SRC_SETR);
 	}
+	p->sample_index = is_last ? 0 : p->sample_index + 1;
+}
 
-	if (sample_cycles == 0 || (is_last && (p->con1 & ADC_CTRL_ENSTOP))) {
-		adc_stop_sequence(p);
+static void adc_complete_sample(pmb887x_adc_t *p) {
+	uint32_t mode = (p->con1 & ADC_CTRL_MX) >> ADC_CTRL_MX_SHIFT;
+	uint32_t reference_mode = (p->con1 & ADC_CTRL_MXREF) >> ADC_CTRL_MXREF_SHIFT;
+	bool is_last = p->sample_index == (p->con1 & ADC_CTRL_BUFSIZE) >> ADC_CTRL_BUFSIZE_SHIFT;
+
+	adc_store_sample(p, adc_measure(p, p->is_reference_sample ? reference_mode : mode), is_last);
+	if (reference_mode && !p->is_reference_sample && !is_last) {
+		p->is_reference_sample = true;
+		adc_schedule_sample(p, p->sample_end_ns);
 		return;
 	}
 
-	p->sample_index = is_last ? 0 : p->sample_index + 1;
-	adc_schedule_sample(p, p->sample_start_ns + adc_cycles_to_ns(p, sample_cycles));
+	uint32_t sample_cycles = adc_get_sample_cycles(p);
+	bool is_single_shot = sample_cycles == 0;
+	if ((p->con1 & ADC_CTRL_ENSTOP) && (is_single_shot || is_last)) {
+		p->sample_index = 0;
+		adc_stop_sequence(p);
+	} else if (is_single_shot) {
+		adc_stop_sequence(p);
+	} else {
+		adc_start_group(p, MAX(p->sample_end_ns, p->group_start_ns + adc_cycles_to_ns(p, sample_cycles)));
+	}
+}
+
+static void adc_complete_elapsed_samples(pmb887x_adc_t *p, int64_t time_ns) {
+	while (timer_pending(p->timer) && p->sample_end_ns <= time_ns)
+		adc_complete_sample(p);
+}
+
+static void adc_timer_callback(void *opaque) {
+	pmb887x_adc_t *p = opaque;
+	adc_complete_sample(p);
+	adc_complete_elapsed_samples(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+}
+
+void pmb887x_adc_set_trigger(DeviceState *dev, bool level, int64_t timestamp_ns) {
+	pmb887x_adc_t *p = PMB887X_ADC(dev);
+	bool is_rising_edge = level && !p->is_triggered;
+	p->is_triggered = level;
+	if (!is_rising_edge || !(p->con1 & ADC_CTRL_ENTRIG))
+		return;
+
+	adc_complete_elapsed_samples(p, timestamp_ns);
+	adc_start_sequence(p, timestamp_ns);
 }
 
 static void adc_write_ctrl(pmb887x_adc_t *p, uint32_t value) {
+	int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+	adc_complete_elapsed_samples(p, now);
+
 	bool was_converting = p->is_converting;
 	bool is_powered_up = !(p->con1 & ADC_CTRL_ADCON) && (value & ADC_CTRL_ADCON);
 	bool is_reconfigured = ((value ^ p->con1) & ~(ADC_CTRL_START | ADC_CTRL_ENSTOP)) != 0;
-	if (is_reconfigured)
+	if (is_reconfigured) {
 		adc_stop_sequence(p);
+		p->sample_index = 0;
+	}
 
 	p->con1 = value & ~ADC_CTRL_START;
 	if (is_powered_up)
-		p->wakeup_end_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + adc_cycles_to_ns(p, ADC_WAKEUP_CYCLES);
-	if ((value & ADC_CTRL_ADCON) && (value & ADC_CTRL_START) && !was_converting)
-		adc_start_sequence(p);
+		p->wakeup_end_ns = now + adc_cycles_to_ns(p, ADC_WAKEUP_CYCLES);
+	if ((value & ADC_CTRL_START) && !(value & ADC_CTRL_ENTRIG) && !was_converting)
+		adc_start_sequence(p, now);
 }
 
 static void adc_clock_changed(void *opaque) {
@@ -281,7 +322,10 @@ static void adc_clock_changed(void *opaque) {
 	if (adc_get_kernel_hz(p) == 0) {
 		pmb887x_clc_pause_timer(p->timer, &p->timer_remaining_ns);
 	} else if (pmb887x_clc_resume_timer(p->timer, &p->timer_remaining_ns)) {
-		p->sample_start_ns = (int64_t) timer_expire_time_ns(p->timer) - adc_cycles_to_ns(p, ADC_CONVERSION_CYCLES);
+		int64_t paused_start_ns = p->sample_start_ns;
+		p->sample_end_ns = timer_expire_time_ns(p->timer);
+		p->sample_start_ns = p->sample_end_ns - adc_cycles_to_ns(p, ADC_CONVERSION_CYCLES);
+		p->group_start_ns += p->sample_start_ns - paused_start_ns;
 	} else if (p->is_converting && !timer_pending(p->timer)) {
 		adc_schedule_sample(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 	}
@@ -301,11 +345,13 @@ static uint64_t adc_io_read(void *opaque, hwaddr haddr, unsigned size) {
 			break;
 
 		case ADC_STAT:
+			adc_complete_elapsed_samples(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 			value = p->stat | (adc_is_busy(p) ? ADC_STAT_BUSY : 0);
 			break;
 
 		case ADC_DATA0 ... ADC_DATA7: {
 			uint32_t index = (haddr - ADC_DATA0) / 4;
+			adc_complete_elapsed_samples(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 			value = p->data[index];
 			p->stat &= ~ADC_STAT_READY;
 			break;
@@ -374,11 +420,6 @@ static void adc_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
 	}
 }
 
-void pmb887x_adc_set_input(DeviceState *dev, uint32_t n, const pmb887x_adc_input_t *input) {
-	pmb887x_adc_t *p = PMB887X_ADC(dev);
-	memcpy(&p->inputs[n], input, sizeof(pmb887x_adc_input_t));
-}
-
 static const MemoryRegionOps io_ops = {
 	.read			= adc_io_read,
 	.write			= adc_io_write,
@@ -398,6 +439,9 @@ static void adc_init(Object *obj) {
 
 	for (size_t i = 0; i < ARRAY_SIZE(p->irq); i++)
 		sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq[i]);
+
+	for (size_t i = ADC_INPUT_M0; i < ADC_INPUT_COUNT; i++)
+		p->wires[i] = analog_wire_init(DEVICE(obj), INPUT_NAMES[i]);
 }
 
 static void adc_reset(DeviceState *dev) {
@@ -415,7 +459,10 @@ static void adc_reset(DeviceState *dev) {
 	p->stat = 0;
 	p->wakeup_end_ns = 0;
 	p->sample_start_ns = 0;
+	p->sample_end_ns = 0;
+	p->group_start_ns = 0;
 	p->sample_index = 0;
+	p->is_reference_sample = false;
 	memset(p->data, 0, sizeof(p->data));
 }
 
@@ -428,7 +475,7 @@ static void adc_realize(DeviceState *dev, Error **errp) {
 	
 	for (size_t i = 0; i < ARRAY_SIZE(p->irq); i++)
 		pmb887x_src_init(&p->src[i], p->irq[i]);
-	p->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, adc_sample_complete, p);
+	p->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, adc_timer_callback, p);
 }
 
 static void adc_unrealize(DeviceState *dev) {
