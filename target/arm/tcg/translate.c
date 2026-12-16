@@ -5911,7 +5911,7 @@ static bool arm_is_short_leaf(DisasContext *s, vaddr dest)
  */
 static bool arm_inline_call(DisasContext *s, int64_t diff)
 {
-    vaddr dest = s->pc_curr + diff;
+    uint32_t dest = s->pc_curr + diff;
     vaddr dest_page = dest & TARGET_PAGE_MASK;
 
     if (s->is_in_inline_call || s->return_miss_num >= ARM_MAX_INLINE_CALLS) {
