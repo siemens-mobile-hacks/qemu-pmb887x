@@ -792,8 +792,8 @@ static size_t audio_pcm_sw_write(SWVoiceOut *sw, void *buf, size_t buf_len)
 }
 
 #define AUDIO_REALTIME_RING_MS 500
-/* Restarting the device between the key clicks of a held key would shift them. */
-#define AUDIO_REALTIME_IDLE_MS 2000
+/* A restarted device shifts the first sounds, so it keeps running between key clicks. */
+#define AUDIO_REALTIME_IDLE_MS 60000
 
 static bool audio_is_realtime_out(AudioMixengBackend *s)
 {

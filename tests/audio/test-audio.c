@@ -1025,6 +1025,42 @@ static void test_audio_realtime_burst_interval(void)
     realtime_test_close(&t);
 }
 
+static void test_audio_realtime_idle_stop(void)
+{
+    static const int IDLE_BLOCKS = 60 * 1000 / REALTIME_BUFFER_MS;
+    RealtimeTest t;
+    if (!realtime_test_open(&t)) {
+        return;
+    }
+
+    int16_t silence[REALTIME_BUFFER_FRAMES] = { 0 };
+    int16_t pulse[2][CHANNELS] = { { 4096, 4096 }, { 4096, 4096 } };
+    audio_be_set_active_out(t.be, t.pcm, false);
+    audio_be_set_active_out(t.be, t.tone, true);
+    g_assert_true(audio_voice_set_start(t.tone, 0, 0, 0));
+    g_assert_cmpuint(audio_be_write(t.be, t.tone, pulse, sizeof(pulse)), ==, sizeof(pulse));
+    audio_be_set_active_out(t.be, t.tone, false);
+    audio_run(t.mixer, "test");
+
+    realtime_test_expect(&t, silence, REALTIME_BUFFER_FRAMES);
+    int16_t click[REALTIME_BUFFER_FRAMES] = { 4096, 4096 };
+    realtime_test_expect(&t, click, REALTIME_BUFFER_FRAMES);
+    for (int i = 0; i < IDLE_BLOCKS; i++) {
+        audio_run(t.mixer, "test");
+        realtime_test_expect(&t, silence, REALTIME_BUFFER_FRAMES);
+    }
+    for (int i = 0; i < 2; i++) {
+        audio_run(t.mixer, "test");
+        realtime_free_bytes = sizeof(silence);
+        realtime_output_bytes = 0;
+        audio_run_realtime(t.mixer);
+    }
+    g_assert_cmpuint(realtime_output_bytes, ==, 0);
+    g_assert_false(t.tone->hw->enabled);
+
+    realtime_test_close(&t);
+}
+
 static void test_audio_realtime_late(void)
 {
     RealtimeTest t;
@@ -1487,6 +1523,7 @@ int main(int argc, char **argv)
     g_test_add_func("/audio/out/realtime/burst", test_audio_realtime_burst);
     g_test_add_func("/audio/out/realtime/burst-idle-output", test_audio_realtime_burst_idle_output);
     g_test_add_func("/audio/out/realtime/burst-interval", test_audio_realtime_burst_interval);
+    g_test_add_func("/audio/out/realtime/idle-stop", test_audio_realtime_idle_stop);
     g_test_add_func("/audio/out/realtime/late", test_audio_realtime_late);
 
     g_test_add_func("/audio/in/active-state", test_audio_in_active_state);
