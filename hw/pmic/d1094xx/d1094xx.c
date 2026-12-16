@@ -249,6 +249,7 @@ struct D1094XXState {
     qemu_irq outport;
     qemu_irq pm_int;
     bool vbus;
+    bool charger;
     qemu_irq reset_n;
     D1094XXClick click;
     D1094XXRinger ringer;
@@ -703,6 +704,19 @@ static void d1094xx_set_vbus(void *opaque, int _id, int level) {
         qemu_irq_raise(s->pm_int);
 }
 
+static bool d1094xx_get_charger(Object *obj, Error **_errp) {
+    return D1094XX(obj)->charger;
+}
+
+static void d1094xx_set_charger(Object *obj, bool connected, Error **_errp) {
+    D1094XXState *s = D1094XX(obj);
+    if (s->charger == connected)
+        return;
+    s->charger = connected;
+    if (!(s->regs[D1094XX_IRQ_MASK_1] & D1094XX_IRQ_STATUS_1_CHARGER))
+        qemu_irq_raise(s->pm_int);
+}
+
 static int d1094xx_event(I2CTarget *target, enum i2c_event _event) {
     D1094XX(OBJECT(target))->wcycle = 0;
     return 0;
@@ -713,6 +727,10 @@ static uint8_t d1094xx_recv(I2CTarget *target) {
     uint8_t data = s->regs[s->reg];
 
     switch (s->reg) {
+        case D1094XX_IRQ_STATUS_1:
+            if (s->charger)
+                data |= D1094XX_IRQ_STATUS_1_CHARGER;
+            break;
         case D1094XX_IRQ_STATUS_2:
             if (s->vbus)
                 data |= D1094XX_IRQ_STATUS_2_USB_PRESENT;
@@ -870,6 +888,7 @@ static void d1094xx_class_init(ObjectClass *klass, const void *_data) {
     I2SSourceClass *source_class = I2S_SOURCE_CLASS(klass);
 
     device_class_set_props(dc, d1094xx_properties);
+    object_class_property_add_bool(klass, "charger", d1094xx_get_charger, d1094xx_set_charger);
     dc->realize = d1094xx_realize;
     dc->unrealize = d1094xx_unrealize;
     device_class_set_legacy_reset(dc, d1094xx_reset);
