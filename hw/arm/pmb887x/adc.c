@@ -5,7 +5,7 @@
 #include "hw/core/sysbus.h"
 #include "system/memory.h"
 #include "cpu.h"
-#include "qemu/main-loop.h"
+#include "qemu/timer.h"
 #include "hw/core/qdev-properties.h"
 
 #include "hw/arm/pmb887x/adc.h"
@@ -21,6 +21,11 @@
 #define ADC_MAX_VALUE		0x7FF
 #define ADC_ZERO_VALUE		0x800
 
+/* Clock cycles after the K/L divider, measured by the adc-timing test */
+#define ADC_CONVERSION_CYCLES			449
+#define ADC_WAKEUP_CYCLES				373
+#define ADC_SAMPLE_CYCLES_PER_DIVIDER	32
+
 // Virtual ADC channels
 enum {
 	ADC_CH_M0			= 0x01,
@@ -32,13 +37,6 @@ enum {
 	ADC_CH_M10			= 0x11,
 	ADC_CH_M0_M9_A		= 0x0C,
 	ADC_CH_M0_M9_B		= 0x18,
-};
-
-enum {
-	ADC_MEASURE_MODE_NONE,
-	ADC_MEASURE_MODE_SIGNLE,
-	ADC_MEASURE_MODE_TRIG,
-	ADC_MEASURE_MODE_CONTINUOUS,
 };
 
 enum {
@@ -65,8 +63,6 @@ struct pmb887x_adc_t {
 	DebugChannel dbg;
 	uint32_t revision;
 	
-	int measure_mode;
-	
 	qemu_irq irq[2];
 	
 	pmb887x_clc_reg_t clc;
@@ -77,7 +73,14 @@ struct pmb887x_adc_t {
 	uint32_t con1;
 	uint32_t stat;
 	uint16_t data[8];
-	
+
+	QEMUTimer *timer;
+	int64_t timer_remaining_ns;
+	int64_t wakeup_end_ns;
+	int64_t sample_start_ns;
+	uint32_t sample_index;
+	bool is_converting;
+
 	pmb887x_adc_input_t inputs[PMB887X_ADC_MAX_INPUTS];
 };
 
@@ -180,40 +183,108 @@ static uint16_t adc_read_channel(pmb887x_adc_t *p) {
 	return adc_value;
 }
 
-static void adc_start_conversion(pmb887x_adc_t *p) {
-	uint32_t bufsize = (p->con1 & ADC_CTRL_BUFSIZE) >> ADC_CTRL_BUFSIZE_SHIFT;
-	bool repetitive = (p->con1 & ADC_CTRL_FREQ) != ADC_CTRL_FREQ_SINGLE_SHOT;
-	uint32_t samples = repetitive ? bufsize + 1 : 1;
+static uint32_t adc_get_kernel_hz(pmb887x_adc_t *p) {
+	uint32_t module_hz = pmb887x_clc_get_hz(&p->clc);
+	uint32_t numerator = (p->pllcon & ADC_CLK_K) >> ADC_CLK_K_SHIFT;
+	uint32_t denominator = (p->pllcon & ADC_CLK_L) >> ADC_CLK_L_SHIFT;
 
-	p->stat = ADC_STAT_BUSY;
-	for (uint32_t i = 0; i < samples; i++)
-		p->data[i] = adc_read_channel(p);
+	if (denominator == 0)
+		return module_hz;
+	return muldiv64(module_hz, numerator, denominator);
+}
 
-	p->stat = repetitive ? samples - 1 : 0;
-	if (repetitive || bufsize == 0) {
+static int64_t adc_cycles_to_ns(pmb887x_adc_t *p, uint32_t cycles) {
+	uint32_t kernel_hz = adc_get_kernel_hz(p);
+	return kernel_hz ? muldiv64_round_up(cycles, NANOSECONDS_PER_SECOND, kernel_hz) : 0;
+}
+
+static uint32_t adc_get_sample_cycles(pmb887x_adc_t *p) {
+	switch (p->con1 & ADC_CTRL_FREQ) {
+		case ADC_CTRL_FREQ_DIV_640:	return 640 * ADC_SAMPLE_CYCLES_PER_DIVIDER;
+		case ADC_CTRL_FREQ_DIV_320:	return 320 * ADC_SAMPLE_CYCLES_PER_DIVIDER;
+		case ADC_CTRL_FREQ_DIV_160:	return 160 * ADC_SAMPLE_CYCLES_PER_DIVIDER;
+		case ADC_CTRL_FREQ_DIV_80:	return 80 * ADC_SAMPLE_CYCLES_PER_DIVIDER;
+		case ADC_CTRL_FREQ_DIV_40:	return 40 * ADC_SAMPLE_CYCLES_PER_DIVIDER;
+		case ADC_CTRL_FREQ_DIV_20:	return 20 * ADC_SAMPLE_CYCLES_PER_DIVIDER;
+		case ADC_CTRL_FREQ_DIV_15:	return 15 * ADC_SAMPLE_CYCLES_PER_DIVIDER;
+		default:					return 0;
+	}
+}
+
+static bool adc_is_busy(pmb887x_adc_t *p) {
+	if (!(p->con1 & ADC_CTRL_ADCON))
+		return true;
+	return p->is_converting && qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) >= p->sample_start_ns;
+}
+
+static void adc_schedule_sample(pmb887x_adc_t *p, int64_t start_ns) {
+	p->sample_start_ns = start_ns;
+	if (adc_get_kernel_hz(p) != 0)
+		timer_mod(p->timer, start_ns + adc_cycles_to_ns(p, ADC_CONVERSION_CYCLES));
+}
+
+static void adc_start_sequence(pmb887x_adc_t *p) {
+	int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+	if (p->is_converting || (p->con1 & ADC_CTRL_ENTRIG) || now < p->wakeup_end_ns)
+		return;
+
+	p->is_converting = true;
+	p->sample_index = 0;
+	adc_schedule_sample(p, now);
+}
+
+static void adc_stop_sequence(pmb887x_adc_t *p) {
+	timer_del(p->timer);
+	p->timer_remaining_ns = 0;
+	p->is_converting = false;
+}
+
+static void adc_sample_complete(void *opaque) {
+	pmb887x_adc_t *p = opaque;
+	uint32_t sample_cycles = adc_get_sample_cycles(p);
+	uint32_t last_index = (p->con1 & ADC_CTRL_BUFSIZE) >> ADC_CTRL_BUFSIZE_SHIFT;
+	bool is_last = p->sample_index == last_index;
+
+	p->data[p->sample_index] = adc_read_channel(p);
+	p->stat = (p->stat & ADC_STAT_READY) | p->sample_index;
+	if (is_last) {
 		p->stat |= ADC_STAT_READY;
 		pmb887x_src_update(&p->src[0], 0, MOD_SRC_SETR);
 	}
 
-	if (p->con1 & ADC_CTRL_ENSTOP)
-		p->con1 &= ~ADC_CTRL_START;
+	if (sample_cycles == 0 || (is_last && (p->con1 & ADC_CTRL_ENSTOP))) {
+		adc_stop_sequence(p);
+		return;
+	}
+
+	p->sample_index = is_last ? 0 : p->sample_index + 1;
+	adc_schedule_sample(p, p->sample_start_ns + adc_cycles_to_ns(p, sample_cycles));
 }
 
-static void adc_update_state(pmb887x_adc_t *p) {
-	uint32_t fadc = pmb887x_clc_get_hz(&p->clc);
-	bool is_enabled = fadc > 0;
-	
-	if ((p->con1 & ADC_CTRL_ENTRIG)) {
-		p->measure_mode = ADC_MEASURE_MODE_TRIG;
-	} else if ((p->con1 & ADC_CTRL_ENSTOP)) {
-		p->measure_mode = ADC_MEASURE_MODE_SIGNLE;
-	} else if ((p->con1 & ADC_CTRL_FREQ)) {
-		p->measure_mode = ADC_MEASURE_MODE_CONTINUOUS;
-	} else {
-		p->measure_mode = ADC_MEASURE_MODE_NONE;
+static void adc_write_ctrl(pmb887x_adc_t *p, uint32_t value) {
+	bool was_converting = p->is_converting;
+	bool is_powered_up = !(p->con1 & ADC_CTRL_ADCON) && (value & ADC_CTRL_ADCON);
+	bool is_reconfigured = ((value ^ p->con1) & ~(ADC_CTRL_START | ADC_CTRL_ENSTOP)) != 0;
+	if (is_reconfigured)
+		adc_stop_sequence(p);
+
+	p->con1 = value & ~ADC_CTRL_START;
+	if (is_powered_up)
+		p->wakeup_end_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + adc_cycles_to_ns(p, ADC_WAKEUP_CYCLES);
+	if ((value & ADC_CTRL_ADCON) && (value & ADC_CTRL_START) && !was_converting)
+		adc_start_sequence(p);
+}
+
+static void adc_clock_changed(void *opaque) {
+	pmb887x_adc_t *p = opaque;
+
+	if (adc_get_kernel_hz(p) == 0) {
+		pmb887x_clc_pause_timer(p->timer, &p->timer_remaining_ns);
+	} else if (pmb887x_clc_resume_timer(p->timer, &p->timer_remaining_ns)) {
+		p->sample_start_ns = (int64_t) timer_expire_time_ns(p->timer) - adc_cycles_to_ns(p, ADC_CONVERSION_CYCLES);
+	} else if (p->is_converting && !timer_pending(p->timer)) {
+		adc_schedule_sample(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 	}
-	
-	DEBUG_LOG(&p->dbg, "is_enabled=%d, fADC=%d, measure_mode=%d, start=%d\n", is_enabled, fadc, p->measure_mode, p->con1 & ADC_CTRL_START ? 1 : 0);
 }
 
 static uint64_t adc_io_read(void *opaque, hwaddr haddr, unsigned size) {
@@ -230,7 +301,7 @@ static uint64_t adc_io_read(void *opaque, hwaddr haddr, unsigned size) {
 			break;
 
 		case ADC_STAT:
-			value = p->stat;
+			value = p->stat | (adc_is_busy(p) ? ADC_STAT_BUSY : 0);
 			break;
 
 		case ADC_DATA0 ... ADC_DATA7: {
@@ -278,6 +349,7 @@ static void adc_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
 
 		case ADC_CLK:
 			p->pllcon = value;
+			adc_clock_changed(p);
 			break;
 
 		case ADC_ANA_CTRL:
@@ -285,9 +357,7 @@ static void adc_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
 			break;
 
 		case ADC_CTRL:
-			p->con1 = value;
-			if ((p->con1 & ADC_CTRL_ADCON) && (p->con1 & ADC_CTRL_START))
-				adc_start_conversion(p);
+			adc_write_ctrl(p, value);
 			break;
 
 		case ADC_SRC0:
@@ -302,8 +372,6 @@ static void adc_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
 			DEBUG_GUEST_ERROR(&p->dbg, "unknown reg write: %02"PRIX64" = %08"PRIX64"\n", haddr, value);
 			break;
 	}
-	
-	adc_update_state(p);
 }
 
 void pmb887x_adc_set_input(DeviceState *dev, uint32_t n, const pmb887x_adc_input_t *input) {
@@ -324,6 +392,7 @@ static const MemoryRegionOps io_ops = {
 static void adc_init(Object *obj) {
 	pmb887x_adc_t *p = PMB887X_ADC(obj);
 	pmb887x_clc_init(&p->clc, DEVICE(obj));
+	pmb887x_clc_set_callback(&p->clc, adc_clock_changed, p);
 	memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-adc", ADC_IO_SIZE);
 	sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 
@@ -334,19 +403,20 @@ static void adc_init(Object *obj) {
 static void adc_reset(DeviceState *dev) {
 	pmb887x_adc_t *p = PMB887X_ADC(dev);
 
+	adc_stop_sequence(p);
 	pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
 
 	for (size_t i = 0; i < ARRAY_SIZE(p->src); i++)
 		pmb887x_src_reset(&p->src[i]);
 
-	p->measure_mode = ADC_MEASURE_MODE_NONE;
 	p->pllcon = 0;
 	p->con0 = 0;
 	p->con1 = 0;
 	p->stat = 0;
+	p->wakeup_end_ns = 0;
+	p->sample_start_ns = 0;
+	p->sample_index = 0;
 	memset(p->data, 0, sizeof(p->data));
-
-	adc_update_state(p);
 }
 
 static void adc_realize(DeviceState *dev, Error **errp) {
@@ -358,8 +428,13 @@ static void adc_realize(DeviceState *dev, Error **errp) {
 	
 	for (size_t i = 0; i < ARRAY_SIZE(p->irq); i++)
 		pmb887x_src_init(&p->src[i], p->irq[i]);
-	
-	adc_update_state(p);
+	p->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, adc_sample_complete, p);
+}
+
+static void adc_unrealize(DeviceState *dev) {
+	pmb887x_adc_t *p = PMB887X_ADC(dev);
+
+	timer_free(p->timer);
 }
 
 static const Property adc_properties[] = {
@@ -371,6 +446,7 @@ static void adc_class_init(ObjectClass *klass, const void *data) {
 	device_class_set_props(dc, adc_properties);
 	device_class_set_legacy_reset(dc, adc_reset);
 	dc->realize = adc_realize;
+	dc->unrealize = adc_unrealize;
 }
 
 static const TypeInfo adc_info = {
