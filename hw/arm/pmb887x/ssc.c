@@ -7,7 +7,6 @@
 #include "hw/ssi/ssi.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/qdev-properties.h"
-#include "qemu/main-loop.h"
 #include "qemu/module.h"
 #include "qemu/timer.h"
 #include "qom/object.h"
@@ -22,6 +21,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(pmb887x_ssc_t, PMB887X_SSC);
 
 #define SSC_CON_STATUS		(SSC_CON_EN | SSC_CON_MS)
 #define FIFO_SIZE			32
+#define PS_PER_S			1000000000000ULL
 
 enum SSCIrqType {
 	SSC_IRQ_TX,
@@ -63,8 +63,9 @@ struct pmb887x_ssc_t {
 
 	Fifo32 *rx_fifo;
 	Fifo32 *tx_fifo;
-	QEMUBH *transfer_bh;
 	QEMUTimer *transfer_timer;
+	int64_t transfer_end_ps;
+	int64_t transfer_remaining_ps;
 	uint16_t tx_data;
 	bool transfer_pending;
 
@@ -185,12 +186,21 @@ static void ssc_transfer_word(pmb887x_ssc_t *p) {
 	ssc_update_rx_request(p);
 }
 
-static bool ssc_transfer_load(pmb887x_ssc_t *p) {
+static int64_t ssc_get_now_ps(void) {
+	return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) * 1000;
+}
+
+static uint64_t ssc_get_half_bit_ps(pmb887x_ssc_t *p) {
+	return ((p->br & SSC_BR_BR_VALUE) + 1) * PS_PER_S / pmb887x_clc_get_hz(&p->clc);
+}
+
+static bool ssc_transfer_load(pmb887x_ssc_t *p, int64_t start_ps) {
 	if (p->transfer_pending || !ssc_is_running(p) || fifo32_is_empty(p->tx_fifo))
 		return false;
 
 	p->tx_data = fifo32_pop(p->tx_fifo);
 	p->transfer_pending = true;
+	p->transfer_end_ps = start_ps + p->bits * 2 * ssc_get_half_bit_ps(p);
 	p->status |= SSC_CON_BSY;
 	ssc_update_tx_request(p);
 	return true;
@@ -198,35 +208,32 @@ static bool ssc_transfer_load(pmb887x_ssc_t *p) {
 
 static void ssc_transfer_complete(void *opaque) {
 	pmb887x_ssc_t *p = opaque;
+	int64_t now_ps = ssc_get_now_ps();
 
-	while (p->transfer_pending) {
+	while (p->transfer_pending && p->transfer_end_ps <= now_ps) {
 		p->transfer_pending = false;
-		if (!ssc_is_running(p))
-			break;
-
 		ssc_transfer_word(p);
-		if (!ssc_transfer_load(p))
-			break;
-		if (pmb887x_srb_get_ris(&p->srb) != 0) {
-			timer_mod(p->transfer_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 1);
-			break;
-		}
+		ssc_transfer_load(p, p->transfer_end_ps);
 	}
-	if (!p->transfer_pending)
+
+	if (p->transfer_pending) {
+		timer_mod(p->transfer_timer, DIV_ROUND_UP(p->transfer_end_ps, 1000));
+	} else {
 		p->status &= ~SSC_CON_BSY;
+	}
 }
 
 static void ssc_schedule_transfer(pmb887x_ssc_t *p) {
-	if (ssc_transfer_load(p))
-		qemu_bh_schedule_idle(p->transfer_bh);
+	if (p->transfer_pending || !ssc_is_running(p))
+		return;
+	if (ssc_transfer_load(p, ssc_get_now_ps() + ssc_get_half_bit_ps(p)))
+		timer_mod(p->transfer_timer, DIV_ROUND_UP(p->transfer_end_ps, 1000));
 }
 
 static void ssc_stop_transfer(pmb887x_ssc_t *p) {
-	if (p->transfer_pending) {
-		qemu_bh_cancel(p->transfer_bh);
-		timer_del(p->transfer_timer);
-		p->transfer_pending = false;
-	}
+	timer_del(p->transfer_timer);
+	p->transfer_pending = false;
+	p->transfer_remaining_ps = 0;
 	p->status &= ~SSC_CON_BSY;
 }
 
@@ -411,7 +418,7 @@ static void ssc_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
 
 		case SSC_ICR:
 			pmb887x_srb_set_icr(&p->srb, value);
-			if ((value & SSC_ICR_RX))
+			if ((value & SSC_ICR_RX) && (p->rxfcon & SSC_RXFCON_RXFEN))
 				ssc_update_rx_request(p);
 			break;
 
@@ -472,10 +479,14 @@ static void ssc_clock_changed(void *opaque) {
 	pmb887x_ssc_t *p = opaque;
 
 	if (pmb887x_clc_get_hz(&p->clc) == 0) {
-		qemu_bh_cancel(p->transfer_bh);
-		timer_del(p->transfer_timer);
-	} else if (p->transfer_pending && !timer_pending(p->transfer_timer)) {
-		qemu_bh_schedule_idle(p->transfer_bh);
+		if (timer_pending(p->transfer_timer)) {
+			p->transfer_remaining_ps = MAX(1, p->transfer_end_ps - ssc_get_now_ps());
+			timer_del(p->transfer_timer);
+		}
+	} else if (p->transfer_remaining_ps != 0) {
+		p->transfer_end_ps = ssc_get_now_ps() + p->transfer_remaining_ps;
+		p->transfer_remaining_ps = 0;
+		timer_mod(p->transfer_timer, DIV_ROUND_UP(p->transfer_end_ps, 1000));
 	} else {
 		ssc_update_transfer(p);
 	}
@@ -523,7 +534,6 @@ static void ssc_realize(DeviceState *dev, Error **errp) {
 
 	fifo32_create(&p->tx_fifo_single, 1);
 	fifo32_create(&p->rx_fifo_single, 1);
-	p->transfer_bh = qemu_bh_new(ssc_transfer_complete, p);
 	p->transfer_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ssc_transfer_complete, p);
 
 	ssc_set_fifo(p, SSC_FIFO_RX, false);
@@ -535,7 +545,6 @@ static void ssc_realize(DeviceState *dev, Error **errp) {
 static void ssc_unrealize(DeviceState *dev) {
 	pmb887x_ssc_t *p = PMB887X_SSC(dev);
 
-	qemu_bh_delete(p->transfer_bh);
 	timer_free(p->transfer_timer);
 }
 
