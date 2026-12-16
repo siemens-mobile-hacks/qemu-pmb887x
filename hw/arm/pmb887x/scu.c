@@ -572,8 +572,9 @@ static void scu_pm_int_changed(void *opaque, int _id, int level) {
 		return;
 
 	p->pm_int = level;
-	uint32_t edge = level ? SCU_EXTI_EDGE_PM_INT_RISING : SCU_EXTI_EDGE_PM_INT_FALLING;
-	if (p->exti_edge & edge)
+	uint32_t edge_shift = p->cpu_type == CPU_PMB8875 ? SCU_EXTI_EDGE_EXT5_SHIFT : SCU_EXTI_EDGE_PM_INT_SHIFT;
+	uint32_t edge = level ? SCU_EXTI_EDGE_EXT0_RISING : SCU_EXTI_EDGE_EXT0_FALLING;
+	if ((p->exti_edge >> edge_shift) & edge)
 		pmb887x_src_update(&p->service_src[0], 0, MOD_SRC_SETR);
 }
 
