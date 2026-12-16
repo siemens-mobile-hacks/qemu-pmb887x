@@ -384,24 +384,24 @@ static void pmb887x_init(MachineState *machine) {
 	object_property_set_link(OBJECT(scu), "brom_mirror", OBJECT(brom_mirror), &error_fatal);
 	object_property_set_link(OBJECT(scu), "sccu", OBJECT(sccu), &error_fatal);
 	object_property_set_link(OBJECT(scu), "dmac", OBJECT(dmac), &error_fatal);
-	object_property_set_uint(OBJECT(scu), "cpu_type", pmb887x_board()->cpu, &error_fatal);
-	object_property_set_uint(OBJECT(scu), "cpu_rev", pmb887x_board()->cpu_rev, &error_fatal);
+	uint32_t chip_number = pmb887x_board()->cpu == CPU_PMB8876 ? SCUv2_CHIPID_CHIPD_PMB8876 : SCUv2_CHIPID_CHIPD_PMB8875;
+	object_property_set_uint(OBJECT(scu), "chip_id", chip_number | pmb887x_board()->cpu_rev, &error_fatal);
 	object_property_set_uint(OBJECT(scu), "cpu_uid0", pmb887x_board()->cpu_uid[0], &error_fatal);
 	object_property_set_uint(OBJECT(scu), "cpu_uid1", pmb887x_board()->cpu_uid[1], &error_fatal);
 	object_property_set_uint(OBJECT(scu), "cpu_uid2", pmb887x_board()->cpu_uid[2], &error_fatal);
-	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCU_RST_REQ_DSP_SHIFT, qdev_get_gpio_in_named(dsp, "MODULE_RESET", 0));
-	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCU_RST_REQ_USB_SHIFT, qdev_get_gpio_in_named(usb, "MODULE_RESET", 0));
-	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCU_RST_REQ_DMA1_SHIFT, qdev_get_gpio_in_named(dmac, "MODULE_RESET", 0));
-	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCU_RST_REQ_DMA2_SHIFT, qdev_get_gpio_in_named(dmac, "MODULE_RESET", 1));
-	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCU_RST_REQ_DMA3_SHIFT, qdev_get_gpio_in_named(dmac, "MODULE_RESET", 2));
-	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCU_RST_REQ_SSC0_SHIFT, qdev_get_gpio_in_named(ssc, "MODULE_RESET", 0));
-	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCU_RST_REQ_SIM_SHIFT, qdev_get_gpio_in_named(sim, "MODULE_RESET", 0));
-	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCU_RST_REQ_USART0_SHIFT, qdev_get_gpio_in_named(usart0, "MODULE_RESET", 0));
-	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCU_RST_REQ_USART1_SHIFT, qdev_get_gpio_in_named(usart1, "MODULE_RESET", 0));
-	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCU_RST_REQ_DISP_SHIFT, qdev_get_gpio_in_named(dif, "MODULE_RESET", 0));
+	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_DSP_SHIFT, qdev_get_gpio_in_named(dsp, "MODULE_RESET", 0));
+	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_USB_SHIFT, qdev_get_gpio_in_named(usb, "MODULE_RESET", 0));
+	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_DMA1_SHIFT, qdev_get_gpio_in_named(dmac, "MODULE_RESET", 0));
+	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_DMA2_SHIFT, qdev_get_gpio_in_named(dmac, "MODULE_RESET", 1));
+	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_DMA3_SHIFT, qdev_get_gpio_in_named(dmac, "MODULE_RESET", 2));
+	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_SSC0_SHIFT, qdev_get_gpio_in_named(ssc, "MODULE_RESET", 0));
+	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_SIM_SHIFT, qdev_get_gpio_in_named(sim, "MODULE_RESET", 0));
+	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_USART0_SHIFT, qdev_get_gpio_in_named(usart0, "MODULE_RESET", 0));
+	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_USART1_SHIFT, qdev_get_gpio_in_named(usart1, "MODULE_RESET", 0));
+	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_DISP_SHIFT, qdev_get_gpio_in_named(dif, "MODULE_RESET", 0));
 	if (pmb887x_board()->cpu == CPU_PMB8876) {
-		qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCU_RST_REQ_I2C_SHIFT, qdev_get_gpio_in_named(i2c, "MODULE_RESET", 0));
-		qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCU_RST_REQ_MMCI_SHIFT, qdev_get_gpio_in_named(mmci, "MODULE_RESET", 0));
+		qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_I2C_SHIFT, qdev_get_gpio_in_named(i2c, "MODULE_RESET", 0));
+		qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_MMCI_SHIFT, qdev_get_gpio_in_named(mmci, "MODULE_RESET", 0));
 	}
 	for (int i = 0; i < PMB887X_DSP_INT_COUNT; i++)
 		qdev_connect_gpio_out_named(scu, "DSP_INT", i, qdev_get_gpio_in_named(dsp, "INT", i));
@@ -424,7 +424,7 @@ static void pmb887x_init(MachineState *machine) {
 	qdev_prop_set_string(rtc, "cnt-format",
 		toml_table_get_string(pmb887x_board()->config, "rtc.format", "unix", false));
 	sysbus_realize_and_unref(SYS_BUS_DEVICE(rtc), &error_fatal);
-	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCU_RST_REQ_RTC_SHIFT, qdev_get_gpio_in_named(rtc, "MODULE_RESET", 0));
+	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_RTC_SHIFT, qdev_get_gpio_in_named(rtc, "MODULE_RESET", 0));
 
 	// GPTU0
 	DeviceState *gptu0 = pmb887x_new_cpu_module("GPTU0");

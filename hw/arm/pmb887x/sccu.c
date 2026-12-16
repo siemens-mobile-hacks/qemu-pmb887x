@@ -285,7 +285,7 @@ uint32_t pmb887x_sccu_clc_get(pmb887x_sccu_t *p) {
 }
 
 void pmb887x_sccu_clc_guard_scu(pmb887x_sccu_t *p, DebugChannel *dbg, MemoryRegion *scu_mmio) {
-	pmb887x_clc_guard_mmio(&p->clc, dbg, scu_mmio, SCU_CLC);
+	pmb887x_clc_guard_mmio(&p->clc, dbg, scu_mmio, SCUv2_CLC);
 }
 
 void pmb887x_sccu_clc_set(pmb887x_sccu_t *p, uint32_t value) {
