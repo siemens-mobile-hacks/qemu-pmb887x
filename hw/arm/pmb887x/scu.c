@@ -31,12 +31,12 @@ struct pmb887x_scu_t {
 	uint32_t revision;
 	
 	pmb887x_src_reg_t service_src[5];
-	pmb887x_src_reg_t unk_src[3];
+	pmb887x_src_reg_t unk_src[5];
 	pmb887x_src_reg_t exti_src[8];
 	
 	qemu_irq exti_irq[8];
 	qemu_irq service_irq[5];
-	qemu_irq unk_irq[3];
+	qemu_irq unk_irq[5];
 	qemu_irq module_reset[SCU_RST_REQ_I2C_SHIFT + 1];
 	qemu_irq ebu_sync;
 	qemu_irq dsp_request[PMB887X_DSP_INT_COUNT];
@@ -236,6 +236,8 @@ static int get_src_index_by_addr(hwaddr haddr) {
 		case SCU_UNK0_SRC:		return 0;
 		case SCU_UNK1_SRC:		return 1;
 		case SCU_UNK2_SRC:		return 2;
+		case SCU_UNK3_SRC:		return 3;
+		case SCU_UNK4_SRC:		return 4;
 
 		default:				abort();
 	}
@@ -366,6 +368,8 @@ static uint64_t scu_io_read(void *opaque, hwaddr haddr, unsigned size) {
 		case SCU_UNK0_SRC:
 		case SCU_UNK1_SRC:
 		case SCU_UNK2_SRC:
+		case SCU_UNK3_SRC:
+		case SCU_UNK4_SRC:
 			value = pmb887x_src_get(&p->unk_src[get_src_index_by_addr(haddr)]);
 			break;
 
@@ -506,6 +510,8 @@ static void scu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
 		case SCU_UNK0_SRC:
 		case SCU_UNK1_SRC:
 		case SCU_UNK2_SRC:
+		case SCU_UNK3_SRC:
+		case SCU_UNK4_SRC:
 			pmb887x_src_set(&p->unk_src[get_src_index_by_addr(haddr)], value);
 		break;
 
@@ -620,6 +626,8 @@ static void scu_init(Object *obj) {
 	sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->unk_irq[0]);
 	sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->unk_irq[1]);
 	sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->unk_irq[2]);
+	sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->unk_irq[3]);
+	sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->unk_irq[4]);
 
 	qdev_init_gpio_in_named(dev, scu_input_exti0_handler, "EXTI0", 1);
 	qdev_init_gpio_in_named(dev, scu_input_exti1_handler, "EXTI1", 1);
@@ -704,8 +712,10 @@ static void scu_realize(DeviceState *dev, Error **errp) {
 	for (size_t i = 0; i < ARRAY_SIZE(p->service_src); i++)
 		pmb887x_src_init(&p->service_src[i], p->service_irq[i]);
 	
-	for (size_t i = 0; i < ARRAY_SIZE(p->unk_src); i++)
-		pmb887x_src_init(&p->unk_src[i], p->unk_irq[i]);
+	for (size_t i = 0; i < ARRAY_SIZE(p->unk_src); i++) {
+		if (p->unk_irq[i])
+			pmb887x_src_init(&p->unk_src[i], p->unk_irq[i]);
+	}
 	
 	p->wdt_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, scu_wdt_timer_reset, p);
 }

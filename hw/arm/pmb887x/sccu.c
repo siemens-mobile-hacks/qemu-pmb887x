@@ -20,8 +20,8 @@
 #define PMB887X_SCCU(obj)	OBJECT_CHECK(pmb887x_sccu_t, (obj), TYPE_PMB887X_SCCU)
 
 enum {
-	SCCU_IRQ_UNK = 0,
-	SCCU_IRQ_WAKE
+	SCCU_IRQ_WAKE = 0,
+	SCCU_IRQ_HWWUP
 };
 
 typedef struct pmb887x_sccu_t pmb887x_sccu_t;
@@ -184,8 +184,8 @@ void pmb887x_sccu_clc_set(pmb887x_sccu_t *p, uint32_t value) {
 
 static int sccu_get_reg_index(hwaddr haddr) {
 	switch (haddr) {
-		case SCCU_UNK_SRC:	return 0;
-		case SCCU_WAKE_SRC:	return 1;
+		case SCCU_WAKE_SRC:		return SCCU_IRQ_WAKE;
+		case SCCU_HWWUP_SRC:	return SCCU_IRQ_HWWUP;
 		default:			abort();
 	}
 }
@@ -245,7 +245,7 @@ static uint64_t sccu_io_read(void *opaque, hwaddr haddr, unsigned size) {
 			break;
 
 		case SCCU_WAKE_SRC:
-		case SCCU_UNK_SRC:
+		case SCCU_HWWUP_SRC:
 			value = pmb887x_src_get(&p->src[sccu_get_reg_index(haddr)]);
 			break;
 
@@ -333,7 +333,7 @@ static void sccu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned s
 			break;
 
 		case SCCU_WAKE_SRC:
-		case SCCU_UNK_SRC:
+		case SCCU_HWWUP_SRC:
 			pmb887x_src_set(&p->src[sccu_get_reg_index(haddr)], value);
 			break;
 
@@ -376,14 +376,13 @@ static void sccu_realize(DeviceState *dev, Error **errp) {
 
 	pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
 
-	for (int i = 0; i < ARRAY_SIZE(p->src); i++) {
-		if (!p->irq[i]) {
-			error_setg(errp, "%s: IRQ %d is not connected", object_get_typename(OBJECT(dev)), i);
-			return;
-		}
-
-		pmb887x_src_init(&p->src[i], p->irq[i]);
+	if (!p->irq[SCCU_IRQ_WAKE]) {
+		error_setg(errp, "%s: wakeup IRQ is not connected", object_get_typename(OBJECT(dev)));
+		return;
 	}
+	pmb887x_src_init(&p->src[SCCU_IRQ_WAKE], p->irq[SCCU_IRQ_WAKE]);
+	if (p->irq[SCCU_IRQ_HWWUP])
+		pmb887x_src_init(&p->src[SCCU_IRQ_HWWUP], p->irq[SCCU_IRQ_HWWUP]);
 
 	p->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, sccu_ptimer_reset, p);
 	p->cal_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, sccu_cal_timer_reset, p);

@@ -5078,7 +5078,7 @@ static const DebugRegField sccu_wake_src_fields[] = {
 	{"SETR",	MOD_SRC_SETR,	MOD_SRC_SETR_SHIFT,	NULL,	0},
 };
 
-static const DebugRegField sccu_unk_src_fields[] = {
+static const DebugRegField sccu_hwwup_src_fields[] = {
 	{"SRPN",	MOD_SRC_SRPN,	MOD_SRC_SRPN_SHIFT,	NULL,	0},
 	{"TOS",		MOD_SRC_TOS,	MOD_SRC_TOS_SHIFT,	NULL,	0},
 	{"SRE",		MOD_SRC_SRE,	MOD_SRC_SRE_SHIFT,	NULL,	0},
@@ -5101,7 +5101,7 @@ static const DebugReg sccu_regs[] = {
 	{"SCCUCLKSTA",	SCCU_SCCUCLKSTA,	sccu_sccuclksta_fields,	ARRAY_SIZE(sccu_sccuclksta_fields)},
 	{"SCCUMSTA",	SCCU_SCCUMSTA,		sccu_sccumsta_fields,	ARRAY_SIZE(sccu_sccumsta_fields)},
 	{"WAKE_SRC",	SCCU_WAKE_SRC,		sccu_wake_src_fields,	ARRAY_SIZE(sccu_wake_src_fields)},
-	{"UNK_SRC",		SCCU_UNK_SRC,		sccu_unk_src_fields,	ARRAY_SIZE(sccu_unk_src_fields)},
+	{"HWWUP_SRC",	SCCU_HWWUP_SRC,		sccu_hwwup_src_fields,	ARRAY_SIZE(sccu_hwwup_src_fields)},
 };
 
 const DebugRegs pmb887x_sccu_regs = {
@@ -5501,6 +5501,24 @@ static const DebugRegField scu_dsp_src_fields[] = {
 	{"SETR",	MOD_SRC_SETR,	MOD_SRC_SETR_SHIFT,	NULL,	0},
 };
 
+static const DebugRegField scu_unk3_src_fields[] = {
+	{"SRPN",	MOD_SRC_SRPN,	MOD_SRC_SRPN_SHIFT,	NULL,	0},
+	{"TOS",		MOD_SRC_TOS,	MOD_SRC_TOS_SHIFT,	NULL,	0},
+	{"SRE",		MOD_SRC_SRE,	MOD_SRC_SRE_SHIFT,	NULL,	0},
+	{"SRR",		MOD_SRC_SRR,	MOD_SRC_SRR_SHIFT,	NULL,	0},
+	{"CLRR",	MOD_SRC_CLRR,	MOD_SRC_CLRR_SHIFT,	NULL,	0},
+	{"SETR",	MOD_SRC_SETR,	MOD_SRC_SETR_SHIFT,	NULL,	0},
+};
+
+static const DebugRegField scu_unk4_src_fields[] = {
+	{"SRPN",	MOD_SRC_SRPN,	MOD_SRC_SRPN_SHIFT,	NULL,	0},
+	{"TOS",		MOD_SRC_TOS,	MOD_SRC_TOS_SHIFT,	NULL,	0},
+	{"SRE",		MOD_SRC_SRE,	MOD_SRC_SRE_SHIFT,	NULL,	0},
+	{"SRR",		MOD_SRC_SRR,	MOD_SRC_SRR_SHIFT,	NULL,	0},
+	{"CLRR",	MOD_SRC_CLRR,	MOD_SRC_CLRR_SHIFT,	NULL,	0},
+	{"SETR",	MOD_SRC_SETR,	MOD_SRC_SETR_SHIFT,	NULL,	0},
+};
+
 static const DebugRegField scu_unk0_src_fields[] = {
 	{"SRPN",	MOD_SRC_SRPN,	MOD_SRC_SRPN_SHIFT,	NULL,	0},
 	{"TOS",		MOD_SRC_TOS,	MOD_SRC_TOS_SHIFT,	NULL,	0},
@@ -5592,6 +5610,8 @@ static const DebugReg scu_regs[] = {
 	{"DSP_SRC1",	SCU_DSP_SRC1,		scu_dsp_src_fields,		ARRAY_SIZE(scu_dsp_src_fields)},
 	{"DSP_SRC2",	SCU_DSP_SRC2,		scu_dsp_src_fields,		ARRAY_SIZE(scu_dsp_src_fields)},
 	{"DSP_SRC3",	SCU_DSP_SRC3,		scu_dsp_src_fields,		ARRAY_SIZE(scu_dsp_src_fields)},
+	{"UNK3_SRC",	SCU_UNK3_SRC,		scu_unk3_src_fields,	ARRAY_SIZE(scu_unk3_src_fields)},
+	{"UNK4_SRC",	SCU_UNK4_SRC,		scu_unk4_src_fields,	ARRAY_SIZE(scu_unk4_src_fields)},
 	{"UNK0_SRC",	SCU_UNK0_SRC,		scu_unk0_src_fields,	ARRAY_SIZE(scu_unk0_src_fields)},
 	{"UNK1_SRC",	SCU_UNK1_SRC,		scu_unk1_src_fields,	ARRAY_SIZE(scu_unk1_src_fields)},
 	{"UNK2_SRC",	SCU_UNK2_SRC,		scu_unk2_src_fields,	ARRAY_SIZE(scu_unk2_src_fields)},
@@ -9769,7 +9789,6 @@ static const pmb887x_cpu_meta_irq_t pmb8876_irqs[] = {
 	{"SCU_DSP3",		PMB8876_SCU_DSP3_IRQ,		VIC_CON60},
 	{"SCU_UNK0",		PMB8876_SCU_UNK0_IRQ,		VIC_CON61},
 	{"SCU_UNK1",		PMB8876_SCU_UNK1_IRQ,		VIC_CON62},
-	{"SCCU_UNK",		PMB8876_SCCU_UNK_IRQ,		VIC_CON63},
 	{"SCU_UNK2",		PMB8876_SCU_UNK2_IRQ,		VIC_CON63},
 	{"SCCU_WAKE",		PMB8876_SCCU_WAKE_IRQ,		VIC_CON64},
 	{"CGU",				PMB8876_CGU_IRQ,			VIC_CON65},
@@ -10015,11 +10034,13 @@ static const pmb887x_cpu_meta_irq_t pmb8875_irqs[] = {
 	{"SCU_EXTI7",		PMB8875_SCU_EXTI7_IRQ,		VIC_CON55},
 	{"SCU_DSP2",		PMB8875_SCU_DSP2_IRQ,		VIC_CON56},
 	{"SCU_DSP3",		PMB8875_SCU_DSP3_IRQ,		VIC_CON57},
+	{"SCU_UNK3",		PMB8875_SCU_UNK3_IRQ,		VIC_CON58},
+	{"SCU_UNK4",		PMB8875_SCU_UNK4_IRQ,		VIC_CON59},
 	{"SCU_UNK0",		PMB8875_SCU_UNK0_IRQ,		VIC_CON60},
 	{"SCU_UNK1",		PMB8875_SCU_UNK1_IRQ,		VIC_CON61},
 	{"SCU_UNK2",		PMB8875_SCU_UNK2_IRQ,		VIC_CON62},
 	{"SCCU_WAKE",		PMB8875_SCCU_WAKE_IRQ,		VIC_CON63},
-	{"SCCU_UNK",		PMB8875_SCCU_UNK_IRQ,		VIC_CON64},
+	{"SCCU_HWWUP",		PMB8875_SCCU_HWWUP_IRQ,		VIC_CON64},
 	{"CGU",				PMB8875_CGU_IRQ,			VIC_CON65},
 	{"I2C_DATA",		PMB8875_I2C_DATA_IRQ,		VIC_CON66},
 	{"I2C_PROTO",		PMB8875_I2C_PROTO_IRQ,		VIC_CON67},

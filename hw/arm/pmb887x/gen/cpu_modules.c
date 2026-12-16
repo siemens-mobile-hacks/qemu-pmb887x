@@ -385,7 +385,6 @@ static const pmb887x_cpu_module_gpio_t pmb8876_cgu_gpios[] = {
 };
 
 static const int pmb8876_sccu_irqs[] = {
-	PMB8876_SCCU_UNK_IRQ,
 	PMB8876_SCCU_WAKE_IRQ
 };
 
@@ -946,7 +945,9 @@ static const int pmb8875_scu_irqs[] = {
 	PMB8875_SCU_DSP3_IRQ,
 	PMB8875_SCU_UNK0_IRQ,
 	PMB8875_SCU_UNK1_IRQ,
-	PMB8875_SCU_UNK2_IRQ
+	PMB8875_SCU_UNK2_IRQ,
+	PMB8875_SCU_UNK3_IRQ,
+	PMB8875_SCU_UNK4_IRQ
 };
 
 static const pmb887x_cpu_module_gpio_t pmb8875_scu_gpios[] = {
@@ -973,8 +974,8 @@ static const pmb887x_cpu_module_gpio_t pmb8875_cgu_gpios[] = {
 };
 
 static const int pmb8875_sccu_irqs[] = {
-	PMB8875_SCCU_UNK_IRQ,
-	PMB8875_SCCU_WAKE_IRQ
+	PMB8875_SCCU_WAKE_IRQ,
+	PMB8875_SCCU_HWWUP_IRQ
 };
 
 static const int pmb8875_rtc_irqs[] = {

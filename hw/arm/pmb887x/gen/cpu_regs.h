@@ -324,7 +324,6 @@
 #define PMB8876_SCU_DSP3_IRQ		60
 #define PMB8876_SCU_UNK0_IRQ		61
 #define PMB8876_SCU_UNK1_IRQ		62
-#define PMB8876_SCCU_UNK_IRQ		63
 #define PMB8876_SCU_UNK2_IRQ		63
 #define PMB8876_SCCU_WAKE_IRQ		64
 #define PMB8876_CGU_IRQ				65
@@ -626,11 +625,13 @@
 #define PMB8875_SCU_EXTI7_IRQ		55
 #define PMB8875_SCU_DSP2_IRQ		56
 #define PMB8875_SCU_DSP3_IRQ		57
+#define PMB8875_SCU_UNK3_IRQ		58
+#define PMB8875_SCU_UNK4_IRQ		59
 #define PMB8875_SCU_UNK0_IRQ		60
 #define PMB8875_SCU_UNK1_IRQ		61
 #define PMB8875_SCU_UNK2_IRQ		62
 #define PMB8875_SCCU_WAKE_IRQ		63
-#define PMB8875_SCCU_UNK_IRQ		64
+#define PMB8875_SCCU_HWWUP_IRQ		64
 #define PMB8875_CGU_IRQ				65
 #define PMB8875_I2C_DATA_IRQ		66
 #define PMB8875_I2C_PROTO_IRQ		67
@@ -6004,11 +6005,11 @@
 #define SCCU_SCCUMSTA_SHAP_ON			(1 << 4)		 // SCCU State Machine Is in Shaper On State (S5)
 #define SCCU_SCCUMSTA_SHAP_ON_SHIFT		4
 
-/* Service Routing Control Register */
+/* GSM Sleep Timer Wakeup Service Request Register */
 #define SCCU_WAKE_SRC					0xA0
 
-/* Service Routing Control Register */
-#define SCCU_UNK_SRC					0xA8
+/* Hardware Wakeup Service Request Register, set when a HWWAKEUP source ends the sleep */
+#define SCCU_HWWUP_SRC					0xA8
 
 
 // SCU [MOD_NUM=F040, MOD_REV=00, MOD_32BIT=C0]
@@ -6381,6 +6382,12 @@
 #define SCU_DSP_SRC1					0xD4
 #define SCU_DSP_SRC2					0xD8
 #define SCU_DSP_SRC3					0xDC
+
+/* Service Routing Control Register */
+#define SCU_UNK3_SRC					0xE0
+
+/* Service Routing Control Register */
+#define SCU_UNK4_SRC					0xE4
 
 /* Service Routing Control Register */
 #define SCU_UNK0_SRC					0xE8
