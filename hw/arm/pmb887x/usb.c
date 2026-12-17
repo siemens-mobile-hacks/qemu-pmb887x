@@ -1061,13 +1061,14 @@ static void usb_init(Object *obj) {
 	DeviceState *dev = DEVICE(obj);
 	pmb887x_usb_t *p = PMB887X_USB(obj);
 	pmb887x_clc_init(&p->clc, dev);
+	pmb887x_clc_set_flags(&p->clc, PMB887X_CLC_IGNORE_DISR | PMB887X_CLC_ABORT_READ_WHEN_OFF);
 	pmb887x_clc_set_callback(&p->clc, usb_clock_update, p);
 
 	memory_region_init_io(&p->mmio, obj, &usb_io_ops, p, TYPE_PMB887X_USB, USB_IO_SIZE);
 	sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 	sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq);
 	p->bus = usb_slave_bus_init(dev, "USB", &usb_ops, p);
-	qdev_init_gpio_in_named(dev, usb_reset_input, "RESET", 1);
+	qdev_init_gpio_in_named(dev, usb_reset_input, "MODULE_RESET", 1);
 	for (size_t i = 0; i < ARRAY_SIZE(p->dma); i++) {
 		pmb887x_usb_dma_t *dma = &p->dma[i];
 		dma->usb = p;
@@ -1089,6 +1090,7 @@ static void usb_reset(DeviceState *dev) {
 static void usb_realize(DeviceState *dev, Error **_errp) {
 	pmb887x_usb_t *p = PMB887X_USB(dev);
 	pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_usb_regs);
+	pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, USB_CLC);
 
 	p->bus_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usb_bus_timer_expired, p);
 	p->bus_reset_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usb_bus_reset_timer_expired, p);

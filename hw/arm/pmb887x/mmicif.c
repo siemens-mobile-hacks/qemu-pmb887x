@@ -352,7 +352,7 @@ static const MemoryRegionOps mmicif_mmap_ops = {
     .write = mmicif_mmap_write,
     .endianness = DEVICE_NATIVE_ENDIAN,
     .valid = {
-        .min_access_size = 2,
+        .min_access_size = 1,
         .max_access_size = 4,
     },
 };
@@ -393,7 +393,9 @@ static void mmicif_realize(DeviceState *dev, Error **errp) {
     pmb887x_mmicif_t *p = PMB887X_MMICIF(dev);
 
     pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_mmicif_regs);
+    pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
     debug_channel_attach_mr(&p->dbg, &p->mmap, MMICIF_MMAP_BASE);
+    pmb887x_clc_guard_extra_mmio(&p->clc, &p->dbg, &p->mmap, PMB887X_CLC_ABORT_READ_WHEN_OFF);
 }
 
 static const Property mmicif_properties[] = {

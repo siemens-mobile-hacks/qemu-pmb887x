@@ -10,19 +10,26 @@ typedef struct keyboard_key_t keyboard_key_t;
 struct keyboard_key_t {
 	const char *name;
 	QKeyCode qcode;
+	const char *preferred_key;
 };
 
 static const keyboard_key_t keyboard_map[] = {
 	{ "NAV_UP", Q_KEY_CODE_UP },
 	{ "NAV_RIGHT", Q_KEY_CODE_RIGHT },
 	{ "NAV_CENTER", Q_KEY_CODE_KP_ENTER },
+	{ "NAV_CENTER", Q_KEY_CODE_RET, "QWERTY_ENTER" },
+	{ "NAV_CENTER", Q_KEY_CODE_HOME },
 	{ "NAV_LEFT", Q_KEY_CODE_LEFT },
 	{ "NAV_DOWN", Q_KEY_CODE_DOWN },
 
 	{ "SOFT_LEFT", Q_KEY_CODE_F1 },
+	{ "SOFT_LEFT", Q_KEY_CODE_INSERT },
 	{ "SOFT_RIGHT", Q_KEY_CODE_F2 },
+	{ "SOFT_RIGHT", Q_KEY_CODE_PGUP },
 	{ "SEND", Q_KEY_CODE_F3 },
+	{ "SEND", Q_KEY_CODE_DELETE },
 	{ "END_CALL", Q_KEY_CODE_F4 },
+	{ "END_CALL", Q_KEY_CODE_PGDN },
 	{ "CLEAR", Q_KEY_CODE_BACKSPACE },
 
 	{ "MUSIC", Q_KEY_CODE_F5 },
@@ -88,7 +95,7 @@ static const keyboard_key_t keyboard_map[] = {
 	{ "QWERTY_Y", Q_KEY_CODE_Y },
 	{ "QWERTY_Z", Q_KEY_CODE_Z },
 	{ "QWERTY_SPACE", Q_KEY_CODE_SPC },
-	{ "QWERTY_SPACE_BACKSPACE", Q_KEY_CODE_DELETE },
+	{ "QWERTY_SPACE_LEFT", Q_KEY_CODE_TAB },
 	{ "QWERTY_BACKSPACE", Q_KEY_CODE_BACKSPACE },
 	{ "QWERTY_ENTER", Q_KEY_CODE_RET },
 	{ "QWERTY_SHIFT_LEFT", Q_KEY_CODE_SHIFT },
@@ -111,26 +118,36 @@ bool pmb887x_board_find_keycode(const char *name, QKeyCode *qcode) {
 	return false;
 }
 
-static size_t keyboard_append_key_codes(QList *codes, const char *name, toml_datum_t where) {
+static size_t keyboard_append_key_codes(QList *codes, const char *name, toml_datum_t keys) {
 	size_t count = 0;
 	for (size_t i = 0; i < ARRAY_SIZE(keyboard_map); i++) {
-		if (strcmp(name, keyboard_map[i].name) == 0) {
-			qlist_append_int(codes, keyboard_map[i].qcode);
-			count++;
-		}
+		const keyboard_key_t *key = &keyboard_map[i];
+		if (strcmp(name, key->name) != 0)
+			continue;
+		if (key->preferred_key && toml_table_get(keys, TOML_ARRAY, key->preferred_key, false).type != TOML_UNKNOWN)
+			continue;
+		qlist_append_int(codes, key->qcode);
+		count++;
 	}
 	if (count == 0)
-		toml_fail(where, "unknown key '%s'", name);
+		toml_fail(keys, "unknown key '%s'", name);
 	return count;
 }
 
-static void keyboard_add_contacts(QList *codes, QList *rows, QList *columns, const char *name, toml_datum_t contact) {
+static void keyboard_add_contacts(
+	QList *codes,
+	QList *rows,
+	QList *columns,
+	toml_datum_t keys,
+	const char *name,
+	toml_datum_t contact
+) {
 	if (contact.u.arr.size != 2)
 		toml_fail(contact, "key '%s' must be [out, in]", name);
 	uint32_t row = toml_array_get_uint32(contact, 0, 0, true);
 	uint32_t column = toml_array_get_uint32(contact, 1, 0, true);
 
-	size_t count = keyboard_append_key_codes(codes, name, contact);
+	size_t count = keyboard_append_key_codes(codes, name, keys);
 	for (size_t i = 0; i < count; i++) {
 		qlist_append_int(rows, row);
 		qlist_append_int(columns, column);
@@ -149,11 +166,11 @@ void pmb887x_board_key_matrix_configure(DeviceState *dev, toml_datum_t table) {
 		bool has_several_contacts = value.u.arr.size > 0 && value.u.arr.elem[0].type == TOML_ARRAY;
 
 		if (!has_several_contacts) {
-			keyboard_add_contacts(codes, rows, columns, name, value);
+			keyboard_add_contacts(codes, rows, columns, keys, name, value);
 			continue;
 		}
 		for (int j = 0; j < value.u.arr.size; j++)
-			keyboard_add_contacts(codes, rows, columns, name, toml_array_get(value, TOML_ARRAY, j, true));
+			keyboard_add_contacts(codes, rows, columns, keys, name, toml_array_get(value, TOML_ARRAY, j, true));
 	}
 	qdev_prop_set_array(dev, "key-codes", codes);
 	qdev_prop_set_array(dev, "key-rows", rows);

@@ -272,8 +272,15 @@ config PMB887X
     select DMA_STREAM_READER
     select SPEAKER
     select AUDIO_ROUTER
+    select PWM_BUS
     select SPLIT_IRQ
     select ACCESSORY_CONNECTOR
+    select ANALOG_WIRE
+    select RESISTOR
+    select VOLTAGE_DIVIDER
+    select THERMISTOR
+    select BATTERY
+    select VOLTAGE_SOURCE
     select ROTARY_ENCODER
     select SIEMENS_KEYPAD_EXPANDER
     select SLIDER_SENSOR
@@ -291,13 +298,15 @@ config PMB887X
     select UART_BUS
     select UART_CHARDEV
     select BRF6150
-    select BTVIRT
+    select HCI_VIRTUAL
+    select BT_VHCI
     select HCI_LINUX
     select S1D13705
     select S1D13716
     select S1D13732
     select JBT6K71
     select SSD1286
+    select S6B33B2
     select PCF8882
     select LH15KAH2
     select L2F50333T

@@ -5911,8 +5911,6 @@ static bool arm_is_short_leaf(DisasContext *s, vaddr dest)
  */
 static bool arm_inline_call(DisasContext *s, int64_t diff)
 {
-    /* AArch32 BL can wrap through zero. Use the same 32-bit address
-     * for the far-page lookup as for the instruction fetch. */
     uint32_t dest = s->pc_curr + diff;
     vaddr dest_page = dest & TARGET_PAGE_MASK;
 

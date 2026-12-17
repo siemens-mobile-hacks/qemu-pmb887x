@@ -9,6 +9,7 @@
 #include "hw/core/sysbus.h"
 #include "hw/sd/sd.h"
 
+#include "hw/arm/pmb887x/mmci.h"
 #include "hw/arm/pmb887x/gen/cpu_meta.h"
 #include "hw/arm/pmb887x/gen/cpu_regs.h"
 #include "hw/arm/pmb887x/mod.h"
@@ -66,6 +67,7 @@ struct pmb887x_mci_t {
 	SysBusDevice parent_obj;
 	MemoryRegion mmio;
 	DebugChannel dbg;
+	struct pmb887x_mmci_t *mmci;
 	Clock *mclk;
 	SDBus card_bus;
 	qemu_irq irq[2];
@@ -776,6 +778,13 @@ static const MemoryRegionOps mci_io_ops = {
 	},
 };
 
+static void mci_reset(DeviceState *dev);
+
+static void mci_handle_reset(void *opaque, int _line, int level) {
+	if (level)
+		mci_reset(DEVICE(opaque));
+}
+
 static void mci_init(Object *obj) {
 	DeviceState *dev = DEVICE(obj);
 	pmb887x_mci_t *p = PMB887X_MCI(obj);
@@ -802,12 +811,14 @@ static void mci_init(Object *obj) {
 	}
 	qdev_init_gpio_in_named(dev, mci_handle_dmac_tx_clr, "DMAC_TX_CLR", 1);
 	qdev_init_gpio_in_named(dev, mci_handle_dmac_rx_clr, "DMAC_RX_CLR", 1);
+	qdev_init_gpio_in_named(dev, mci_handle_reset, "MODULE_RESET", 1);
 }
 
 static void mci_realize(DeviceState *dev, Error **_errp) {
 	pmb887x_mci_t *p = PMB887X_MCI(dev);
 
 	pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_mci_regs);
+	pmb887x_mmci_clc_guard_mci(p->mmci, &p->dbg, &p->mmio);
 	fifo32_create(&p->fifo, MCI_FIFO_WORDS);
 	p->dma_request = MCI_DMA_NONE;
 	p->cmd_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, mci_cmd_timer, p);
@@ -846,6 +857,7 @@ static void mci_reset(DeviceState *dev) {
 
 static const Property mci_properties[] = {
 	DEFINE_PROP_UINT32("revision", pmb887x_mci_t, revision, 0),
+	DEFINE_PROP_LINK("mmci", pmb887x_mci_t, mmci, "pmb887x-mmci", struct pmb887x_mmci_t *),
 	DEFINE_PROP_UINT32("peripheral-id", pmb887x_mci_t, peripheral_id, 0),
 	DEFINE_PROP_BOOL("quirk_sync_on_datactrl", pmb887x_mci_t, quirk_sync_on_datactrl, false),
 };

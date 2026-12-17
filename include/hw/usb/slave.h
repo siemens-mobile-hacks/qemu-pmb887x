@@ -25,6 +25,7 @@ struct USBSlavePacket {
     uint8_t endpoint;
     uint8_t pid;
     bool data1;
+    bool transfer_start;
     uint8_t *data;
     size_t length;
 };
@@ -40,6 +41,7 @@ struct USBSlaveOps {
     void (*reset)(void *device);
     void (*sof)(void *device, uint16_t frame);
     int (*packet)(void *device, USBSlavePacket *packet);
+    void (*cancel)(void *device, uint8_t endpoint);
 };
 
 USBSlaveBus *usb_slave_bus_init(DeviceState *parent, const char *name, const USBSlaveOps *ops, void *device);

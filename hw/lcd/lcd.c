@@ -669,12 +669,14 @@ static void lcd_handle_wr(void *_opaque, int _n, int _level) {
 
 static void lcd_handle_cd(void *opaque, int _n, int level) {
     LCDState *lcd = LCD(opaque);
-    lcd_drain_ram_queue(lcd);
     bool old_cd = lcd->cd;
     bool new_cd = lcd->k->cd_polarity ? level == 1 : level == 0;
-    if (old_cd != new_cd)
-        DEBUG_LOG(&lcd->dbg, "CD %d -> %d [%s] fifo=%d\n", old_cd, new_cd, lcd_wr_state_name(lcd->wr_state),
-            fifo8_num_used(&lcd->fifo));
+    if (old_cd == new_cd)
+        return;
+
+    lcd_drain_ram_queue(lcd);
+    DEBUG_LOG(&lcd->dbg, "CD %d -> %d [%s] fifo=%d\n", old_cd, new_cd, lcd_wr_state_name(lcd->wr_state),
+        fifo8_num_used(&lcd->fifo));
     lcd_set_cd(lcd, new_cd);
 
     if (lcd->reset_active)

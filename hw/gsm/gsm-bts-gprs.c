@@ -153,6 +153,13 @@
 #define LLC_SAPIS 16U
 #define LLC_N201_U 500U
 #define LLC_QUEUE_SIZE 64U
+#define LLC_XID_LONG_LENGTH 0x80U
+#define LLC_XID_TYPE_SHIFT 2
+#define LLC_XID_TYPE_MASK 0x1FU
+#define LLC_XID_LENGTH_HIGH_MASK 0x03U
+#define LLC_XID_LENGTH_LOW_SHIFT 2
+#define LLC_XID_LENGTH_LOW_BITS 6
+#define LLC_XID_N201_U 5U
 #define LLC_MAX_BYTES (LLC_N201_U + LLC_UI_HEADER_BYTES + LLC_FCS_BYTES)
 
 #define GSM48_PD_GMM 0x08U
@@ -294,13 +301,14 @@ struct GSMBtsUplinkTbf {
     bool final_acknowledged;
     uint32_t unacknowledged_blocks;
     uint32_t idle_blocks;
-    GSMBtsMessage llc;
+    GSMBtsLlcFrame llc;
 };
 
 struct GSMBtsDownlinkTbf {
     GSMBtsDownlinkState state;
     uint8_t tfi;
     bool t3192_running;
+    bool is_confirmed;
     uint32_t start_frame;
     uint8_t vs;
     uint8_t va;
@@ -740,14 +748,40 @@ static void llc_handle_ui(GSMBts *bts, const uint8_t *frame, size_t length) {
     }
 }
 
+static void llc_xid_limit_n201_u(uint8_t *parameters, size_t length) {
+    size_t offset = 0;
+
+    while (offset < length) {
+        uint8_t header = parameters[offset++];
+        uint8_t type = (header >> LLC_XID_TYPE_SHIFT) & LLC_XID_TYPE_MASK;
+        size_t value_length = header & LLC_XID_LENGTH_HIGH_MASK;
+
+        if (header & LLC_XID_LONG_LENGTH) {
+            if (offset == length)
+                return;
+            value_length <<= LLC_XID_LENGTH_LOW_BITS;
+            value_length |= parameters[offset++] >> LLC_XID_LENGTH_LOW_SHIFT;
+        }
+        if (value_length > length - offset)
+            return;
+        if (type == LLC_XID_N201_U && value_length == sizeof(uint16_t))
+            stw_be_p(&parameters[offset], MIN(lduw_be_p(&parameters[offset]), LLC_N201_U));
+        offset += value_length;
+    }
+}
+
 static void llc_handle_xid(GSMBts *bts, const uint8_t *frame, size_t length) {
     uint8_t control = LLC_U | (frame[1] & LLC_U_PF) | LLC_U_XID;
 
     if (!llc_fcs_valid(frame, length, true))
         return;
 
-    llc_send_frame(bts, frame[0] & LLC_SAPI_MASK, &control, sizeof(control), &frame[LLC_U_HEADER_BYTES],
-        length - LLC_U_HEADER_BYTES - LLC_FCS_BYTES);
+    uint8_t parameters[LLC_MAX_BYTES];
+    size_t parameters_length = length - LLC_U_HEADER_BYTES - LLC_FCS_BYTES;
+
+    memcpy(parameters, &frame[LLC_U_HEADER_BYTES], parameters_length);
+    llc_xid_limit_n201_u(parameters, parameters_length);
+    llc_send_frame(bts, frame[0] & LLC_SAPI_MASK, &control, sizeof(control), parameters, parameters_length);
 }
 
 static void llc_handle_frame(GSMBts *bts, const uint8_t *frame, size_t length) {
@@ -859,7 +893,7 @@ static size_t rlc_uplink_decode_chunks(
 }
 
 static void rlc_uplink_deliver_block(GSMBts *bts, const uint8_t block[GSM_XCCH_BLOCK_BYTES]) {
-    GSMBtsMessage *llc = &bts->gprs->ul.llc;
+    GSMBtsLlcFrame *llc = &bts->gprs->ul.llc;
     GSMBtsRlcChunk chunks[RLC_MAX_CHUNKS];
     size_t chunk_count;
     size_t offset = rlc_uplink_decode_chunks(block, chunks, &chunk_count);
@@ -871,15 +905,13 @@ static void rlc_uplink_deliver_block(GSMBts *bts, const uint8_t block[GSM_XCCH_B
         size_t available = GSM_XCCH_BLOCK_BYTES - offset;
         size_t length = chunks[i].to_end ? available : MIN(chunks[i].length, available);
 
-        if (llc->length + length > sizeof(llc->data)) {
-            llc->length = 0;
-            return;
-        }
-        memcpy(&llc->data[llc->length], &block[offset], length);
+        if (llc->length + length <= sizeof(llc->data))
+            memcpy(&llc->data[llc->length], &block[offset], length);
         llc->length += length;
         offset += length;
         if (chunks[i].complete) {
-            llc_handle_frame(bts, llc->data, llc->length);
+            if (llc->length <= sizeof(llc->data))
+                llc_handle_frame(bts, llc->data, llc->length);
             llc->length = 0;
         }
     }
@@ -1080,7 +1112,7 @@ static void rlcmac_encode_uplink_assignment(
     rlcmac_put_control_header(&writer, false, usf);
     rlcmac_put_message_type(&writer, RLCMAC_DL_PACKET_UPLINK_ASSIGNMENT);
     gsm_bit_writer_put(&writer, CSN_ABSENT, 1);
-    if (gprs->dl.state == GSM_BTS_DL_ACTIVE) {
+    if (gprs->dl.is_confirmed) {
         rlcmac_put_global_tfi(&writer, RLCMAC_GLOBAL_TFI_DOWNLINK, gprs->dl.tfi);
     } else {
         rlcmac_put_tlli(&writer, gprs->tlli);
@@ -1231,6 +1263,7 @@ bool gsm_bts_gprs_handle_rach(GSMBts *bts, uint8_t ra, uint32_t frame_number) {
         default:
             return false;
     }
+    gprs->dl.released_recently = false;
     gsm_bts_ccch_enqueue(bts, message);
     return true;
 }
@@ -1392,6 +1425,7 @@ static void rlcmac_handle_downlink_ack(GSMBts *bts, GSMBitReader *reader, uint32
     if (tfi != dl->tfi)
         return;
 
+    dl->is_confirmed = true;
     dl->unanswered_polls = 0;
     if (final && dl->final_sent) {
         rlc_downlink_finish(bts, frame_number);

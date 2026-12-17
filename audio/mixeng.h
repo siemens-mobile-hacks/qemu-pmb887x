@@ -46,6 +46,7 @@ extern t_sample *mixeng_conv_float[2][2];
 extern f_sample *mixeng_clip_float[2][2];
 
 void *st_rate_start (int inrate, int outrate);
+void st_rate_reset(void *opaque);
 void st_rate_flow(void *opaque, st_sample *ibuf, st_sample *obuf,
                   size_t *isamp, size_t *osamp);
 void st_rate_flow_mix(void *opaque, st_sample *ibuf, st_sample *obuf,

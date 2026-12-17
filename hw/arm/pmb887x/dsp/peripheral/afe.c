@@ -21,6 +21,7 @@ static const uint16_t AFE_CONTROL_MASK = TEAK_AFE_BCON_MODE | TEAK_AFE_BCON_RXST
 
 #define AFE_DEFAULT_RATE_HZ	8000
 #define AFE_GAIN_STEP_MB	300
+#define AFE_OUTPUT_BUFFER_MS	60
 #define AFE_RING_POSITIONS	64
 #define AFE_MS_CLOCK_DIVIDER	13
 
@@ -178,6 +179,7 @@ static void afe_outputs_update(afe_state_t *state) {
 	AudioLineFormat format = {
 		.sample_rate_hz = afe_receive_sample_rate_hz(state),
 		.channels = afe_receive_is_stereo(state) ? 2 : 1,
+		.buffer_ms = AFE_OUTPUT_BUFFER_MS,
 	};
 
 	for (size_t i = 0; i < AFE_OUTPUT_COUNT; i++) {

@@ -35,7 +35,7 @@ uint64_t glue(address_space_ldm_internal, SUFFIX)(ARG1_DECL, MemOp mop,
     bool release_lock = false;
 
     RCU_READ_LOCK();
-    mr = TRANSLATE(addr, &addr1, &l, false, attrs);
+    mr = TRANSLATE(addr, &addr1, &l, false, attrs, NULL);
     if (l < size || !memory_access_is_direct(mr, false, attrs)) {
         release_lock |= prepare_mmio_access(mr);
 
@@ -77,10 +77,14 @@ void glue(address_space_stm_internal, SUFFIX)(ARG1_DECL, MemOp mop,
     hwaddr addr1;
     MemTxResult r;
     bool release_lock = false;
+    bool discard;
 
     RCU_READ_LOCK();
-    mr = TRANSLATE(addr, &addr1, &l, true, attrs);
-    if (l < size || !memory_access_is_direct(mr, true, attrs)) {
+    mr = TRANSLATE(addr, &addr1, &l, true, attrs, &discard);
+    if (discard) {
+        r = flatview_access_allowed(mr, attrs, addr1, size)
+            ? MEMTX_OK : MEMTX_ACCESS_ERROR;
+    } else if (l < size || !memory_access_is_direct(mr, true, attrs)) {
         release_lock |= prepare_mmio_access(mr);
         r = memory_region_dispatch_write(mr, addr1, val, mop, attrs);
     } else {

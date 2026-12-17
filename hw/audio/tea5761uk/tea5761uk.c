@@ -17,6 +17,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(TEA5761UKState, TEA5761UK)
 #define TEA5761UK_AUDIO_RATE_HZ 48000
 #define TEA5761UK_AUDIO_CHANNELS 2
 #define TEA5761UK_AUDIO_PERIOD_NS (10 * SCALE_MS)
+#define TEA5761UK_AUDIO_BUFFER_MS 60
 #define TEA5761UK_AUDIO_PERIOD_FRAMES (TEA5761UK_AUDIO_RATE_HZ / (NANOSECONDS_PER_SECOND / TEA5761UK_AUDIO_PERIOD_NS))
 #define TEA5761UK_NOISE_RMS (INT16_MAX / 10)
 
@@ -89,7 +90,12 @@ static bool tea5761uk_audio_is_active(const TEA5761UKState *s) {
 }
 
 static void tea5761uk_audio_update(TEA5761UKState *s) {
-    static const AudioLineFormat FORMAT = { TEA5761UK_AUDIO_RATE_HZ, TEA5761UK_AUDIO_CHANNELS };
+    static const AudioLineFormat FORMAT = {
+        .sample_rate_hz = TEA5761UK_AUDIO_RATE_HZ,
+        .channels = TEA5761UK_AUDIO_CHANNELS,
+        .packet_ms = TEA5761UK_AUDIO_PERIOD_NS / SCALE_MS,
+        .buffer_ms = TEA5761UK_AUDIO_BUFFER_MS,
+    };
     bool active = tea5761uk_audio_is_active(s);
 
     if (active == s->audio_active)

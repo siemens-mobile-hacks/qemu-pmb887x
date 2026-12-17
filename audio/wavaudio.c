@@ -42,12 +42,20 @@ typedef struct WAVVoiceOut {
     FILE *f;
     RateCtl rate;
     int total_samples;
+    bool burst_gap;
 } WAVVoiceOut;
 
 static size_t wav_write_out(HWVoiceOut *hw, void *buf, size_t len)
 {
     WAVVoiceOut *wav = (WAVVoiceOut *) hw;
-    int64_t bytes = audio_rate_get_bytes(&wav->rate, &hw->info, len);
+    int64_t bytes;
+
+    if (hw->draining_burst && hw->s->dev->u.wav.preserve_burst_gaps) {
+        bytes = len;
+        audio_rate_add_bytes(&wav->rate, bytes);
+    } else {
+        bytes = audio_rate_get_bytes(&wav->rate, &hw->info, len);
+    }
     assert(bytes % hw->info.bytes_per_frame == 0);
 
     if (bytes && fwrite(buf, bytes, 1, wav->f) != 1) {
@@ -55,6 +63,9 @@ static size_t wav_write_out(HWVoiceOut *hw, void *buf, size_t len)
                      bytes, strerror(errno));
     }
 
+    if (bytes) {
+        wav->burst_gap = false;
+    }
     wav->total_samples += bytes / hw->info.bytes_per_frame;
     return bytes;
 }
@@ -179,9 +190,54 @@ static void wav_enable_out(HWVoiceOut *hw, bool enable)
 {
     WAVVoiceOut *wav = (WAVVoiceOut *) hw;
 
-    if (enable) {
+    if (wav->burst_gap) {
+        uint16_t silence[2048];
+        size_t stride = hw->info.bytes_per_frame;
+        size_t frames = audio_rate_peek_bytes(&wav->rate, &hw->info) / stride;
+
+        audio_pcm_info_clear_buf(&hw->info, silence, sizeof(silence) / stride);
+        while (frames) {
+            size_t n = MIN(frames, sizeof(silence) / stride);
+            if (fwrite(silence, stride, n, wav->f) != n) {
+                error_report("wav: writing silence failed: %s", strerror(errno));
+                break;
+            }
+            wav->total_samples += n;
+            frames -= n;
+        }
+    }
+    if (enable || wav->burst_gap) {
         audio_rate_start(&wav->rate);
     }
+}
+
+static void wav_flush_burst(HWVoiceOut *hw)
+{
+    WAVVoiceOut *wav = (WAVVoiceOut *)hw;
+
+    if (hw->s->dev->u.wav.preserve_burst_gaps) {
+        audio_generic_run_buffer_out(hw);
+        wav->burst_gap = true;
+    }
+}
+
+static size_t wav_start_burst(HWVoiceOut *hw)
+{
+    WAVVoiceOut *wav = (WAVVoiceOut *)hw;
+
+    if (wav->burst_gap) {
+        wav_enable_out(hw, true);
+        return 0;
+    }
+    if (!hw->burst_pending || !hw->s->dev->u.wav.preserve_burst_gaps) {
+        return 0;
+    }
+
+    size_t elapsed = audio_rate_peek_bytes(&wav->rate, &hw->info);
+    if (elapsed <= hw->pending_emul) {
+        return 0;
+    }
+    return (elapsed - hw->pending_emul) / hw->info.bytes_per_frame;
 }
 
 static void audio_wav_class_init(ObjectClass *klass, const void *data)
@@ -199,6 +255,8 @@ static void audio_wav_class_init(ObjectClass *klass, const void *data)
     k->buffer_get_free = audio_generic_buffer_get_free;
     k->run_buffer_out = audio_generic_run_buffer_out;
     k->enable_out = wav_enable_out;
+    k->start_burst = wav_start_burst;
+    k->flush_burst = wav_flush_burst;
 }
 
 static const TypeInfo audio_types[] = {

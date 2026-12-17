@@ -23,45 +23,62 @@ static struct {
 	[CPU_PMB8876] = { 0x10, 0x006025DB, 0x180121A5, 0x00071303 },
 };
 
+static toml_result_t parse_config(const char *config_file) {
+	toml_result_t config = toml_parse_file_ex(config_file);
+	if (!config.ok) {
+		error_report("Invalid board config %s: %s", config_file, config.errmsg);
+		exit(EXIT_FAILURE);
+	}
+	return config;
+}
+
+static void merge_config(toml_result_t *config, toml_result_t layer, const char *layer_file) {
+	if (!config->ok) {
+		*config = layer;
+		return;
+	}
+
+	toml_result_t merged_config = toml_merge(config, &layer);
+	if (!merged_config.ok) {
+		error_report("Invalid board config %s: %s", layer_file, merged_config.errmsg);
+		exit(EXIT_FAILURE);
+	}
+	toml_free(*config);
+	toml_free(layer);
+	*config = merged_config;
+}
+
+static void load_mixin(const char *mixin_file, toml_result_t *config) {
+	toml_result_t mixin = parse_config(mixin_file);
+	toml_datum_t board_table = toml_seek(mixin.toptab, "board");
+	if (board_table.type != TOML_UNKNOWN)
+		toml_fail(board_table, "a mixin must not have a [board] table");
+	merge_config(config, mixin, mixin_file);
+}
+
 static void load_board_config(const char *config_file, unsigned depth, toml_result_t *config) {
 	if (depth > BOARD_CONFIG_MAX_EXTENDS) {
 		error_report("Board config %s: too many nested extends", config_file);
 		exit(EXIT_FAILURE);
 	}
 
-	toml_result_t board_config = toml_parse_file_ex(config_file);
-	if (!board_config.ok) {
-		error_report("Invalid board config %s: %s", config_file, board_config.errmsg);
-		exit(EXIT_FAILURE);
+	toml_result_t board_config = parse_config(config_file);
+	g_autofree char *config_dir = g_path_get_dirname(config_file);
+
+	const char *base = toml_table_get_string(board_config.toptab, "board.extends", NULL, false);
+	if (base) {
+		g_autofree char *base_file = g_build_filename(config_dir, base, NULL);
+		load_board_config(base_file, depth + 1, config);
 	}
 
-	toml_datum_t bases = toml_seek(board_config.toptab, "board.extends");
-	if (bases.type != TOML_UNKNOWN) {
-		if (bases.type != TOML_STRING && bases.type != TOML_ARRAY)
-			toml_fail(bases, "board.extends must be a path or an array of paths");
-
-		g_autofree char *config_dir = g_path_get_dirname(config_file);
-		int count = bases.type == TOML_ARRAY ? bases.u.arr.size : 1;
-		for (int i = 0; i < count; i++) {
-			const char *name = bases.type == TOML_STRING ? bases.u.s : toml_array_get_string(bases, i, NULL, true);
-			g_autofree char *path = g_build_filename(config_dir, name, NULL);
-			load_board_config(path, depth + 1, config);
-		}
+	toml_datum_t mixins = toml_table_get(board_config.toptab, TOML_ARRAY, "board.mixins", false);
+	int mixin_count = mixins.type == TOML_UNKNOWN ? 0 : mixins.u.arr.size;
+	for (int i = 0; i < mixin_count; i++) {
+		g_autofree char *mixin_file = g_build_filename(config_dir, toml_array_get_string(mixins, i, NULL, true), NULL);
+		load_mixin(mixin_file, config);
 	}
 
-	if (!config->ok) {
-		*config = board_config;
-		return;
-	}
-
-	toml_result_t merged_config = toml_merge(config, &board_config);
-	if (!merged_config.ok) {
-		error_report("Invalid board config %s: %s", config_file, merged_config.errmsg);
-		exit(EXIT_FAILURE);
-	}
-	toml_free(*config);
-	toml_free(board_config);
-	*config = merged_config;
+	merge_config(config, board_config, config_file);
 }
 
 void pmb887x_board_init(const char *config_file) {

@@ -19,10 +19,13 @@ struct SDSlot {
     DeviceState parent_obj;
     QDevBusPort card_port;
     BusState *card_bus;
+    SDBus unpowered_bus;
     qemu_irq cd;
-    qemu_irq present;
     uint32_t index;
     char *card_type;
+    bool is_cd_pull_up;
+    bool is_cd_active_high;
+    bool is_powered;
     bool is_inserted;
 };
 
@@ -68,10 +71,23 @@ static bool sd_slot_reopen_snapshot(SDSlot *s, Error **errp) {
 }
 
 static void sd_slot_update_cd(SDSlot *s) {
-    bool is_card_present = s->card_port.bus && sdbus_get_inserted(SD_BUS(s->card_port.bus));
+    DriveInfo *drive = drive_get(IF_SD, 0, s->index);
+    bool has_card = s->is_inserted && drive && blk_is_inserted(blk_by_legacy_dinfo(drive));
+    bool is_detected = has_card && (s->is_powered || !s->is_cd_pull_up);
 
-    qemu_set_irq(s->cd, !is_card_present);
-    qemu_set_irq(s->present, is_card_present);
+    qemu_set_irq(s->cd, is_detected == s->is_cd_active_high);
+}
+
+static void sd_slot_apply_power(SDSlot *s) {
+    SDBus *host_bus = SD_BUS(s->card_bus);
+
+    if (s->is_powered) {
+        sdbus_reparent_card(&s->unpowered_bus, host_bus);
+        return;
+    }
+    sdbus_reparent_card(host_bus, &s->unpowered_bus);
+    if (s->card_port.endpoint)
+        device_cold_reset(s->card_port.endpoint);
 }
 
 static bool sd_slot_get_inserted(Object *obj, Error **_errp) {
@@ -88,13 +104,26 @@ static void sd_slot_set_inserted(Object *obj, bool is_inserted, Error **errp) {
     if (is_inserted == s->is_inserted)
         return;
 
-    if (!is_inserted)
-        s->card_bus = s->card_port.bus;
     if (is_inserted && !sd_slot_reopen_snapshot(s, errp))
         return;
     if (!qdev_bus_port_bind(DEVICE(obj), "card", is_inserted ? s->card_bus : NULL, errp))
         return;
     s->is_inserted = is_inserted;
+    sd_slot_apply_power(s);
+    sd_slot_update_cd(s);
+}
+
+static void sd_slot_handle_power(void *opaque, int _n, int level) {
+    SDSlot *s = opaque;
+    bool is_powered = level;
+
+    if (is_powered == s->is_powered)
+        return;
+
+    s->is_powered = is_powered;
+    if (!DEVICE(s)->realized)
+        return;
+    sd_slot_apply_power(s);
     sd_slot_update_cd(s);
 }
 
@@ -102,12 +131,16 @@ static void sd_slot_init(Object *obj) {
     SDSlot *s = SD_SLOT(obj);
 
     s->is_inserted = true;
+    qbus_init(&s->unpowered_bus, sizeof(s->unpowered_bus), TYPE_SD_BUS, DEVICE(obj), "unpowered");
     qdev_init_bus_port(DEVICE(obj), &s->card_port, "card", TYPE_SD_BUS, sd_slot_create_card);
     qdev_init_gpio_out_named(DEVICE(obj), &s->cd, "cd", 1);
-    qdev_init_gpio_out_named(DEVICE(obj), &s->present, "present", 1);
+    qdev_init_gpio_in_named(DEVICE(obj), sd_slot_handle_power, "power", 1);
 }
 
 static void sd_slot_realize(DeviceState *dev, Error **_errp) {
+    SDSlot *s = SD_SLOT(dev);
+
+    s->card_bus = s->card_port.bus;
     qemu_register_resettable(OBJECT(dev));
 }
 
@@ -116,12 +149,17 @@ static void sd_slot_unrealize(DeviceState *dev) {
 }
 
 static void sd_slot_reset(DeviceState *dev) {
-    sd_slot_update_cd(SD_SLOT(dev));
+    SDSlot *s = SD_SLOT(dev);
+
+    sd_slot_apply_power(s);
+    sd_slot_update_cd(s);
 }
 
 static const Property sd_slot_properties[] = {
     DEFINE_PROP_UINT32("index", SDSlot, index, 0),
     DEFINE_PROP_STRING("card-type", SDSlot, card_type),
+    DEFINE_PROP_BOOL("cd-pull-up", SDSlot, is_cd_pull_up, false),
+    DEFINE_PROP_BOOL("cd-active-high", SDSlot, is_cd_active_high, false),
 };
 
 static void sd_slot_class_init(ObjectClass *klass, const void *_data) {
