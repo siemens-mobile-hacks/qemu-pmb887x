@@ -424,6 +424,7 @@ static void pmb887x_init(MachineState *machine) {
 		toml_table_get_string(pmb887x_board()->config, "rtc.format", "unix", false));
 	sysbus_realize_and_unref(SYS_BUS_DEVICE(rtc), &error_fatal);
 	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_RTC_SHIFT, qdev_get_gpio_in_named(rtc, "MODULE_RESET", 0));
+	qdev_connect_gpio_out_named(scu, "RTCIF", 0, qdev_get_gpio_in_named(rtc, "RTCIF", 0));
 
 	// GPTU0
 	DeviceState *gptu0 = pmb887x_new_cpu_module("GPTU0");

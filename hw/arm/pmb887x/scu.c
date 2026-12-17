@@ -25,6 +25,7 @@
 #define PMB887X_SCU(obj)	OBJECT_CHECK(pmb887x_scu_t, (obj), TYPE_PMB887X_SCU)
 #define PMB887X_SCU_CLASS(klass)	OBJECT_CLASS_CHECK(pmb887x_scu_class_t, (klass), TYPE_PMB887X_SCU)
 #define PMB887X_SCU_GET_CLASS(obj)	OBJECT_GET_CLASS(pmb887x_scu_class_t, (obj), TYPE_PMB887X_SCU)
+#define SCU_RTCIF_OPEN	0xAA
 
 typedef struct pmb887x_scu_version_t pmb887x_scu_version_t;
 typedef struct pmb887x_scu_class_t pmb887x_scu_class_t;
@@ -59,6 +60,7 @@ struct pmb887x_scu_t {
 	qemu_irq unk_irq[5];
 	qemu_irq module_reset[SCUv2_RST_REQ_I2C_SHIFT + 1];
 	qemu_irq ebu_sync;
+	qemu_irq rtc_interface;
 	qemu_irq dsp_request[PMB887X_DSP_INT_COUNT];
 	
 	uint32_t cpu_uid[3];
@@ -432,7 +434,7 @@ static void scu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
 		
 		case SCUv2_RST_REQ:
 			p->rst_req = value;
-			scu_request_module_resets(p, p->rtcif == 0xAA ? value : value & ~SCUv2_RST_REQ_RTC);
+			scu_request_module_resets(p, p->rtcif == SCU_RTCIF_OPEN ? value : value & ~SCUv2_RST_REQ_RTC);
 			break;
 		
 		case SCUv2_WDTCON0:
@@ -459,6 +461,7 @@ static void scu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
 		
 		case SCUv2_RTCIF:
 			p->rtcif = value;
+			qemu_set_irq(p->rtc_interface, value == SCU_RTCIF_OPEN);
 		break;
 		
 		case SCUv2_ROMAMCR:
@@ -689,6 +692,7 @@ static void scu_init(Object *obj) {
 	qdev_init_gpio_in_named(dev, scu_input_dsp_handler, "DSP_INT", PMB887X_DSP_MCU_INT_COUNT);
 	qdev_init_gpio_out_named(dev, p->module_reset, "MODULE_RESET", ARRAY_SIZE(p->module_reset));
 	qdev_init_gpio_out_named(dev, &p->ebu_sync, "EBU_SYNC", 1);
+	qdev_init_gpio_out_named(dev, &p->rtc_interface, "RTCIF", 1);
 	qdev_init_gpio_out_named(dev, p->dsp_request, "DSP_INT", ARRAY_SIZE(p->dsp_request));
 }
 
@@ -729,6 +733,7 @@ static void scu_reset(DeviceState *dev) {
 	p->ebuclc2 = 0;
 	qemu_set_irq(p->ebu_sync, 0);
 	p->rtcif = 0;
+	qemu_set_irq(p->rtc_interface, 0);
 	p->boot_flag = 0;
 	p->dmars = 0;
 	p->boot_cfg = 0;
