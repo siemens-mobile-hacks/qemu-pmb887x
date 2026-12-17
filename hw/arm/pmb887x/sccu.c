@@ -60,6 +60,7 @@ struct pmb887x_sccu_t {
 	int64_t sleep_start_ns;
 	uint64_t frame_ps;
 	uint32_t sleep_frames;
+	uint32_t end_frame;
 	uint32_t tdmout;
 	bool prewakeup;
 	bool refin_written;
@@ -111,6 +112,15 @@ static uint32_t sccu_get_finished_frames(pmb887x_sccu_t *p) {
 	return MIN(elapsed_ns * PS_PER_NS / p->frame_ps, p->sleep_frames - 1);
 }
 
+static void sccu_update_sleep_end(pmb887x_sccu_t *p) {
+	if (p->sleep_state != SLEEP_TIMER_RUNNING)
+		return;
+
+	bool is_stopping = (p->slpctrl & SCCU_SLPCTRL_SLPSTP) && p->sccumsta == SCCU_SCCUMSTA_UC_ON;
+	p->end_frame = is_stopping ? sccu_get_finished_frames(p) + 1 : p->sleep_frames;
+	timer_mod(p->sleep_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+}
+
 static uint32_t sccu_get_tdmout(pmb887x_sccu_t *p) {
 	return p->sleep_state == SLEEP_TIMER_RUNNING ? sccu_get_finished_frames(p) : p->tdmout;
 }
@@ -151,6 +161,7 @@ static void sccu_set_state(pmb887x_sccu_t *p, uint32_t state) {
 
 	timer_del(p->state_timer);
 	p->sccumsta = state;
+	sccu_update_sleep_end(p);
 	qemu_set_irq(p->clk_cpu_en, cpu_clock_enabled);
 }
 
@@ -204,8 +215,8 @@ static void sccu_state_timer_expired(void *opaque) {
 	sccu_set_state(p, SCCU_SCCUMSTA_UC_ON);
 
 	int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-	if (p->sleep_state == SLEEP_TIMER_RUNNING && now >= sccu_get_frame_end_ns(p, p->sleep_frames))
-		sccu_finish_sleep(p, p->sleep_frames - 1, now);
+	if (p->sleep_state == SLEEP_TIMER_RUNNING && now >= sccu_get_frame_end_ns(p, p->end_frame))
+		sccu_finish_sleep(p, p->end_frame - 1, now);
 }
 
 static void sccu_begin_sleep(pmb887x_sccu_t *p) {
@@ -214,7 +225,8 @@ static void sccu_begin_sleep(pmb887x_sccu_t *p) {
 	p->sleep_state = SLEEP_TIMER_RUNNING;
 	p->sleep_start_ns = pmb887x_tpu_stop_clock(p->tpu);
 	p->frame_ps = sccu_get_frame_ps(p);
-	p->sleep_frames = (p->slpctrl & SCCU_SLPCTRL_SLPSTP) ? 1 : p->tdmini + 1;
+	p->sleep_frames = p->tdmini + 1;
+	sccu_update_sleep_end(p);
 	sccu_enter_standby_later(p);
 	DEBUG_LOG(&p->dbg, "sleep timer start, %u frames\n", p->sleep_frames);
 }
@@ -233,12 +245,12 @@ static void sccu_sleep_timer_expired(void *opaque) {
 		sccu_wakeup(p);
 	}
 
-	int64_t end_ns = sccu_get_frame_end_ns(p, p->sleep_frames);
+	int64_t end_ns = sccu_get_frame_end_ns(p, p->end_frame);
 	bool oscillator_is_stable = (sccu_get_clock_status(p) & SCCU_SCCUCLKSTA_CPUCLK) != 0;
 	if (now < end_ns) {
 		timer_mod(p->sleep_timer, p->prewakeup ? end_ns : MIN(prewakeup_ns, end_ns));
 	} else if (oscillator_is_stable) {
-		sccu_finish_sleep(p, p->sleep_frames - 1, end_ns);
+		sccu_finish_sleep(p, p->end_frame - 1, end_ns);
 	}
 }
 
@@ -252,14 +264,6 @@ static void sccu_handle_slpstart(void *opaque, int _line, int level) {
 
 	if (level && p->sleep_state == SLEEP_TIMER_WAIT_FRAME)
 		sccu_start_sleep(p);
-}
-
-static void sccu_stop_sleep(pmb887x_sccu_t *p) {
-	if (p->sleep_state != SLEEP_TIMER_RUNNING)
-		return;
-
-	p->sleep_frames = sccu_get_finished_frames(p) + 1;
-	sccu_sleep_timer_expired(p);
 }
 
 static void sccu_handle_wakeup(void *opaque, int source, int level) {
@@ -417,7 +421,7 @@ static void sccu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned s
 
 			if ((value & SCCU_SLPCTRL_SLPSTP)) {
 				p->slpctrl |= SCCU_SLPCTRL_SLPSTP;
-				sccu_stop_sleep(p);
+				sccu_update_sleep_end(p);
 			}
 
 			if ((value & SCCU_SLPCTRL_SLPEN) && p->sleep_state == SLEEP_TIMER_IDLE) {
