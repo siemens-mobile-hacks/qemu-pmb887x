@@ -271,6 +271,8 @@ static pmb887x_dev_t devices_meta[] = {
 		.name = "sd-slot",
 		.props = {
 			{ "index", DEV_PROP_UINT, false },
+			{ "cd-pull-up", DEV_PROP_BOOL, false },
+			{ "cd-active-high", DEV_PROP_BOOL, false },
 		},
 	},
 
