@@ -10,6 +10,10 @@ config SSD1286
     bool
     select LCD
 
+config S6B33B2
+    bool
+    select LCD
+
 config PCF8882
     bool
     select LCD
