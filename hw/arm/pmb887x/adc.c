@@ -10,7 +10,7 @@
 #include "cpu.h"
 #include "qemu/timer.h"
 #include "hw/core/qdev-properties.h"
-#include "hw/misc/analog-wire.h"
+#include "hw/analog/analog-wire.h"
 
 #include "hw/arm/pmb887x/adc.h"
 #include "hw/arm/pmb887x/gen/cpu_regs.h"

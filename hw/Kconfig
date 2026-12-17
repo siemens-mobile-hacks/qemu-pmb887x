@@ -2,6 +2,7 @@
 source 9pfs/Kconfig
 source acpi/Kconfig
 source adc/Kconfig
+source analog/Kconfig
 source audio/Kconfig
 source block/Kconfig
 source bluetooth/Kconfig

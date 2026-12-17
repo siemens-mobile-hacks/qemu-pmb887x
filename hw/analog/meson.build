@@ -1,0 +1,6 @@
+system_ss.add(when: 'CONFIG_ANALOG_WIRE', if_true: files('analog-wire.c'))
+system_ss.add(when: 'CONFIG_RESISTOR', if_true: files('resistor/resistor.c'))
+system_ss.add(when: 'CONFIG_VOLTAGE_DIVIDER', if_true: files('voltage-divider/voltage-divider.c'))
+system_ss.add(when: 'CONFIG_THERMISTOR', if_true: files('thermistor/thermistor.c'))
+system_ss.add(when: 'CONFIG_BATTERY', if_true: files('battery/battery.c'))
+system_ss.add(when: 'CONFIG_VOLTAGE_SOURCE', if_true: files('voltage-source/voltage-source.c'))

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-#ifndef HW_MISC_ANALOG_WIRE_H
-#define HW_MISC_ANALOG_WIRE_H
+#ifndef HW_ANALOG_ANALOG_WIRE_H
+#define HW_ANALOG_ANALOG_WIRE_H
 
 #include "hw/core/bus-port.h"
 #include "qom/object.h"

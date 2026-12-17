@@ -4157,7 +4157,7 @@ if have_system
       'dependencies': [qom, hwcore],
     },
     'analog-wire': {
-      'sources': files('tests/unit/test-analog-wire.c', 'hw/misc/analog-wire.c'),
+      'sources': files('tests/unit/test-analog-wire.c', 'hw/analog/analog-wire.c'),
       'dependencies': [qom, hwcore],
     },
     'audio-router': {

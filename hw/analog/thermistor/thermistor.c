@@ -4,7 +4,7 @@
 #include <math.h>
 
 #include "hw/core/qdev-properties.h"
-#include "hw/misc/analog-wire.h"
+#include "hw/analog/analog-wire.h"
 #include "qapi/error.h"
 #include "qapi/visitor.h"
 

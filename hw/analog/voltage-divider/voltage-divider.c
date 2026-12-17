@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/core/qdev-properties.h"
-#include "hw/misc/analog-wire.h"
+#include "hw/analog/analog-wire.h"
 #include "qapi/error.h"
 
 #define TYPE_VOLTAGE_DIVIDER "voltage-divider"

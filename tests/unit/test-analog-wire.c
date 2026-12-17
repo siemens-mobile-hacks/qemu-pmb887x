@@ -2,7 +2,7 @@
 #include "qemu/osdep.h"
 
 #include "migration/vmstate.h"
-#include "hw/misc/analog-wire.h"
+#include "hw/analog/analog-wire.h"
 #include "qapi/error.h"
 #include "qemu/module.h"
 
