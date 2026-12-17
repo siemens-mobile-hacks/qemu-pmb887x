@@ -54,6 +54,19 @@ void analog_port_init(AnalogPort *port, DeviceState *dev, const char *name,
                       AnalogLoad (*get_load)(AnalogPort *port));
 
 /**
+ * analog_load_in_series - look at a load through a resistor
+ * @load: the load behind the resistor
+ * @ohms: the resistance
+ */
+AnalogLoad analog_load_in_series(AnalogLoad load, double ohms);
+
+/**
+ * analog_port_get_far_load - describe the rest of the wire of a port
+ * @port: the port, seeing nothing while it is unconnected
+ */
+AnalogLoad analog_port_get_far_load(const AnalogPort *port);
+
+/**
  * analog_port_get_load_through - look at the wire of a port through a resistor
  * @port: the far port of a two-pin device, grounded while it is unconnected
  * @ohms: the resistance of the device

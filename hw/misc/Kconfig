@@ -267,6 +267,10 @@ config RESISTOR
     bool
     select ANALOG_WIRE
 
+config VOLTAGE_DIVIDER
+    bool
+    select ANALOG_WIRE
+
 config THERMISTOR
     bool
     select ANALOG_WIRE

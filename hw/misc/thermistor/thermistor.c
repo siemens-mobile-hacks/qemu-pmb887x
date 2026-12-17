@@ -20,13 +20,15 @@ struct Thermistor {
     AnalogPort b;
     uint32_t r25;
     uint32_t beta;
+    uint32_t shunt;
     int32_t temperature;
 };
 
 static double thermistor_get_ohms(const Thermistor *s) {
     double nominal_kelvin = THERMISTOR_NOMINAL_CELSIUS + KELVIN_AT_0_CELSIUS;
     double kelvin = s->temperature + KELVIN_AT_0_CELSIUS;
-    return s->r25 * exp(s->beta * (1.0 / kelvin - 1.0 / nominal_kelvin));
+    double ohms = s->r25 * exp(s->beta * (1.0 / kelvin - 1.0 / nominal_kelvin));
+    return s->shunt ? 1.0 / (1.0 / ohms + 1.0 / s->shunt) : ohms;
 }
 
 static AnalogLoad thermistor_get_load_a(AnalogPort *port) {
@@ -64,6 +66,7 @@ static void thermistor_init(Object *obj) {
 static const Property thermistor_properties[] = {
     DEFINE_PROP_UINT32("r25", Thermistor, r25, 10000),
     DEFINE_PROP_UINT32("beta", Thermistor, beta, 3435),
+    DEFINE_PROP_UINT32("shunt", Thermistor, shunt, 0),
 };
 
 static void thermistor_class_init(ObjectClass *klass, const void *_data) {

@@ -234,10 +234,18 @@ static pmb887x_dev_t devices_meta[] = {
 		},
 	},
 	{
+		.name = "voltage-divider",
+		.props = {
+			{ "top", DEV_PROP_UINT, true },
+			{ "bottom", DEV_PROP_UINT, true },
+		},
+	},
+	{
 		.name = "thermistor",
 		.props = {
 			{ "r25", DEV_PROP_UINT, true },
 			{ "beta", DEV_PROP_UINT, true },
+			{ "shunt", DEV_PROP_UINT, false },
 			{ "temperature", DEV_PROP_INT, false },
 		},
 	},

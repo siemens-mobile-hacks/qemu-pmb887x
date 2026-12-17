@@ -51,18 +51,24 @@ AnalogLoad analog_wire_get_load(AnalogWire *wire, const AnalogPort *except) {
     return total;
 }
 
-AnalogLoad analog_port_get_load_through(const AnalogPort *port, double ohms) {
-    double resistance = MAX(ohms, ANALOG_MIN_OHMS);
-    if (!port->parent.endpoint)
-        return (AnalogLoad) { .conductance = 1.0 / resistance };
-
-    AnalogWire *wire = ANALOG_WIRE(qdev_get_parent_bus(port->parent.endpoint));
-    AnalogLoad far = analog_wire_get_load(wire, port);
-    double attenuation = 1.0 + far.conductance * resistance;
+AnalogLoad analog_load_in_series(AnalogLoad load, double ohms) {
+    double attenuation = 1.0 + load.conductance * MAX(ohms, ANALOG_MIN_OHMS);
     return (AnalogLoad) {
-        .conductance = far.conductance / attenuation,
-        .current = far.current / attenuation,
+        .conductance = load.conductance / attenuation,
+        .current = load.current / attenuation,
     };
+}
+
+AnalogLoad analog_port_get_far_load(const AnalogPort *port) {
+    if (!port->parent.endpoint)
+        return (AnalogLoad) { 0 };
+    return analog_wire_get_load(ANALOG_WIRE(qdev_get_parent_bus(port->parent.endpoint)), port);
+}
+
+AnalogLoad analog_port_get_load_through(const AnalogPort *port, double ohms) {
+    if (!port->parent.endpoint)
+        return (AnalogLoad) { .conductance = 1.0 / MAX(ohms, ANALOG_MIN_OHMS) };
+    return analog_load_in_series(analog_port_get_far_load(port), ohms);
 }
 
 static DeviceState *analog_create_endpoint(QDevBusPort *base, Error **_errp) {
