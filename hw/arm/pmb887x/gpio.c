@@ -153,7 +153,7 @@ static uint64_t gpio_io_read(void *opaque, hwaddr haddr, unsigned size) {
 		case GPIO_PIN0 ... GPIO_PIN113: {
 			uint32_t id = (haddr - GPIO_PIN0) / 4;
 			value = p->pins[id];
-			if ((value & GPIO_PS) == GPIO_PS_ALT || (value & GPIO_DIR) == GPIO_DIR_IN) {
+			if ((value & GPIO_DIR) == GPIO_DIR_IN) {
 				value &= ~GPIO_DATA;
 				value |= gpio_get_pin_level(p, id) ? GPIO_DATA_HIGH : GPIO_DATA_LOW;
 			}
