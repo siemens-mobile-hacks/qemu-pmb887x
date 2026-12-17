@@ -38,6 +38,7 @@ static const DebugRegField d1094xx_irq_mask_2_fields[] = {
 static const DebugRegField d1094xx_turnoff_reason_fields[] = {
     { "WATCHDOG_LATE",  D1094XX_TURNOFF_REASON_WATCHDOG_LATE,   D1094XX_TURNOFF_REASON_WATCHDOG_LATE_SHIFT,     NULL,   0 },
     { "WATCHDOG_EARLY", D1094XX_TURNOFF_REASON_WATCHDOG_EARLY,  D1094XX_TURNOFF_REASON_WATCHDOG_EARLY_SHIFT,    NULL,   0 },
+    { "POWEROFF",       D1094XX_TURNOFF_REASON_POWEROFF,        D1094XX_TURNOFF_REASON_POWEROFF_SHIFT,          NULL,   0 },
 };
 
 static const DebugRegField d1094xx_supply_enable_1_fields[] = {

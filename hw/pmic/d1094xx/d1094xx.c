@@ -657,15 +657,15 @@ static const uint8_t *d1094xx_get_reset_regs(uint32_t revision) {
     }
 }
 
-static void d1094xx_watchdog_trip(D1094XXState *s, uint8_t reason) {
+static void d1094xx_power_off(D1094XXState *s, uint8_t reason) {
     timer_del(&s->watchdog);
     s->regs[D1094XX_TURNOFF_REASON] |= reason;
-    DEBUG_LOG(&s->dbg, "WDOG shutdown reason=%02X\n", reason);
+    DEBUG_LOG(&s->dbg, "power-off reason=%02X\n", reason);
     qemu_irq_lower(s->reset_n);
 }
 
 static void d1094xx_watchdog_expire(void *opaque) {
-    d1094xx_watchdog_trip(opaque, D1094XX_TURNOFF_REASON_WATCHDOG_LATE);
+    d1094xx_power_off(opaque, D1094XX_TURNOFF_REASON_WATCHDOG_LATE);
 }
 
 static void d1094xx_watchdog_schedule(D1094XXState *s) {
@@ -685,11 +685,11 @@ static void d1094xx_watchdog_input(void *opaque, int _id, int level) {
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     if (timer_pending(&s->watchdog)) {
         if (now >= timer_expire_time_ns(&s->watchdog)) {
-            d1094xx_watchdog_trip(s, D1094XX_TURNOFF_REASON_WATCHDOG_LATE);
+            d1094xx_power_off(s, D1094XX_TURNOFF_REASON_WATCHDOG_LATE);
             return;
         }
         if (now - s->watchdog_edge_ns < D1094XX_WDOG_MIN_NS) {
-            d1094xx_watchdog_trip(s, D1094XX_TURNOFF_REASON_WATCHDOG_EARLY);
+            d1094xx_power_off(s, D1094XX_TURNOFF_REASON_WATCHDOG_EARLY);
             return;
         }
     }
@@ -798,8 +798,11 @@ static int d1094xx_send(I2CTarget *target, uint8_t data) {
         s->regs[s->reg] = data;
         switch (s->reg) {
             case D1094XX_POWER:
-                if (timer_pending(&s->watchdog))
+                if (data & D1094XX_POWER_POWEROFF) {
+                    d1094xx_power_off(s, D1094XX_TURNOFF_REASON_POWEROFF);
+                } else if (timer_pending(&s->watchdog)) {
                     d1094xx_watchdog_schedule(s);
+                }
                 break;
             case D1094XX_IRQ_MASK_1:
                 d1094xx_update_charger_event(s);

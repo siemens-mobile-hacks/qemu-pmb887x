@@ -58,6 +58,8 @@
 #define D1094XX_TURNOFF_REASON_WATCHDOG_LATE_SHIFT      1
 #define D1094XX_TURNOFF_REASON_WATCHDOG_EARLY           BIT(2)                   // Watchdog serviced too early
 #define D1094XX_TURNOFF_REASON_WATCHDOG_EARLY_SHIFT     2
+#define D1094XX_TURNOFF_REASON_POWEROFF                 BIT(3)                   // Shutdown requested by POWER.POWEROFF
+#define D1094XX_TURNOFF_REASON_POWEROFF_SHIFT           3
 
 /* Primary regulator enables */
 #define D1094XX_SUPPLY_ENABLE_1                         0x06
