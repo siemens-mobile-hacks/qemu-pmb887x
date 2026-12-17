@@ -146,9 +146,13 @@ static void gptu_clock_update(void *opaque) {
 		return;
 
 	gptu_sync_timer(p);
-	gptu_update_freq(p);
-	gptu_rebuild_timers(p);
 	gptu_t2_sync_timer(p);
+	gptu_update_freq(p);
+	for (size_t i = 0; i < ARRAY_SIZE(p->timers); i++)
+		p->timers[i].start = 0;
+	for (size_t i = 0; i < ARRAY_SIZE(p->timers_t2); i++)
+		p->timers_t2[i].start = 0;
+	gptu_rebuild_timers(p);
 	gptu_t2_update_state(p);
 }
 
@@ -1459,6 +1463,7 @@ static void gptu_init(Object *obj) {
 static void gptu_realize(DeviceState *dev, Error **errp) {
 	pmb887x_gptu_t *p = PMB887X_GPTU(dev);
 	pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_gptu_regs);
+	pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
 	pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
 

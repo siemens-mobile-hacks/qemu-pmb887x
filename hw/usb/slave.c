@@ -91,6 +91,7 @@ void usb_slave_set_attached(USBSlaveHost *host, bool attached) {
 
 static void usb_host_enqueue(USBSlavePipe *pipe, USBSlaveTransfer *transfer) {
     transfer->actual = 0;
+    transfer->started = false;
     transfer->stage = transfer->endpoint ? USB_SLAVE_DATA : USB_SLAVE_SETUP;
     g_queue_push_tail(&pipe->queue, transfer);
 }
@@ -116,6 +117,8 @@ void usb_slave_cancel(USBSlaveHost *host, USBSlaveTransfer *transfer) {
         host->active = NULL;
     if (!g_queue_remove(&pipe->queue, transfer))
         return;
+    if (transfer->started && host->ops->cancel)
+        host->ops->cancel(host->device, transfer->endpoint);
     transfer->complete(transfer, USB_RET_REMOVE_FROM_QUEUE);
     if (host->state == USB_ENUM_READY)
         usb_host_schedule(host);
@@ -320,6 +323,7 @@ static void usb_host_transaction(USBSlaveHost *host, int64_t now_ns) {
     uint8_t input_data[USB_FS_MAX_PACKET];
     USBSlavePacket packet = {
         .address = host->address,
+        .transfer_start = !transfer->started,
         .endpoint = transfer->endpoint & 0x7f,
         .length = usb_host_packet_size(pipe, transfer),
     };
@@ -340,6 +344,7 @@ static void usb_host_transaction(USBSlaveHost *host, int64_t now_ns) {
             break;
     }
 
+    transfer->started = true;
     size_t capacity = packet.length;
     int status = host->ops->packet(host->device, &packet);
     pipe->ready_ns = now_ns + pipe->interval_ns;

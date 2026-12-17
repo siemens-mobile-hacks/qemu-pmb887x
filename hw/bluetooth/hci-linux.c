@@ -101,16 +101,18 @@ static void hci_linux_write(void *opaque) {
     hci_linux_update(CHARDEV(s));
 }
 
-static bool hci_linux_send(HCIChardev *controller, const uint8_t *packet, size_t size) {
+static enum hci_send_result hci_linux_send(HCIChardev *controller, const uint8_t *packet, size_t size) {
     HCILinux *s = HCI_LINUX(controller);
     if (!s->outgoing.head && hci_linux_write_packet(s, packet, size))
-        return true;
-    if (s->fd < 0 || s->outgoing.length >= HCI_QUEUE_DEPTH)
-        return false;
+        return HCI_SEND_OK;
+    if (s->fd < 0)
+        return HCI_SEND_FAILED;
+    if (s->outgoing.length >= HCI_QUEUE_DEPTH)
+        return HCI_SEND_RETRY;
     g_queue_push_tail(&s->outgoing, g_bytes_new(packet, size));
     if (s->outgoing.length == 1)
         hci_linux_update(CHARDEV(s));
-    return true;
+    return HCI_SEND_OK;
 }
 
 static void hci_linux_parse(QemuOpts *opts, ChardevBackend *backend, Error **_errp) {

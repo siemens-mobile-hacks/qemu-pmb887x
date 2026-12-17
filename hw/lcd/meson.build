@@ -1,6 +1,7 @@
 system_ss.add(when: 'CONFIG_LCD', if_true: files('lcd.c', 'lcd-format.c'))
 system_ss.add(when: 'CONFIG_JBT6K71', if_true: files('jbt6k71/jbt6k71.c', 'jbt6k71/regs.c'))
 system_ss.add(when: 'CONFIG_SSD1286', if_true: files('ssd1286/ssd1286.c', 'ssd1286/regs.c'))
+system_ss.add(when: 'CONFIG_S6B33B2', if_true: files('s6b33b2/s6b33b2.c', 's6b33b2/regs.c'))
 system_ss.add(when: 'CONFIG_PCF8882', if_true: files('pcf8882/pcf8882.c', 'pcf8882/regs.c'))
 system_ss.add(when: 'CONFIG_LH15KAH2', if_true: files('lh15kah2/lh15kah2.c', 'lh15kah2/regs.c'))
 system_ss.add(when: 'CONFIG_L2F50333T', if_true: files('l2f50333t/l2f50333t.c'))

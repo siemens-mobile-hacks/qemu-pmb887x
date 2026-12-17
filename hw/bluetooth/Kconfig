@@ -10,6 +10,14 @@ config HCI_LINUX
     bool
     select HCI_TRANSPORT
 
-config BTVIRT
+config BT_CLASSIC
+    bool
+
+config HCI_VIRTUAL
     bool
     select HCI_TRANSPORT
+    select BT_CLASSIC
+
+config BT_VHCI
+    bool
+    select BT_CLASSIC

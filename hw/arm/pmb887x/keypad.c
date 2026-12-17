@@ -49,6 +49,7 @@ struct pmb887x_keypad_t {
 	pmb887x_src_reg_t src[KEYPAD_IRQS];
 	keypad_input_t inputs[KEYPAD_INPUTS];
 	qemu_irq outputs[KEYPAD_OUTPUTS];
+	qemu_irq wakeup;
 	QEMUTimer *scan_timer;
 	QEMUTimer *int2_timer;
 
@@ -112,6 +113,7 @@ static void keypad_handle_scan_timer(void *opaque) {
 		if (memcmp(port, p->port, sizeof(port)) != 0) {
 			memcpy(p->port, port, sizeof(port));
 			p->isr = KEYPAD_ISR_INT0;
+			qemu_irq_pulse(p->wakeup);
 			pmb887x_src_update(&p->src[KEYPAD_IRQ_INT0], 0, MOD_SRC_SETR);
 			timer_mod_ns(p->int2_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + keypad_get_int2_delay_ns(p));
 		}
@@ -223,6 +225,7 @@ static void keypad_init(Object *obj) {
 		g_autofree char *name = g_strdup_printf("OUT%u", i);
 		qdev_init_gpio_out_named(dev, &p->outputs[i], name, 1);
 	}
+	qdev_init_gpio_out_named(dev, &p->wakeup, "WAKEUP", 1);
 }
 
 static void keypad_realize(DeviceState *dev, Error **errp) {

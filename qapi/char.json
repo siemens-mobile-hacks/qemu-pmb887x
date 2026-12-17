@@ -496,6 +496,8 @@
 #
 # @parallel: parallel host device
 #
+# @hci-virtual: Virtual Bluetooth Classic controller (since 11.1)
+#
 # @hci-linux: Linux Bluetooth controller (since 11.1)
 #
 # @pipe: pipes (since 1.5)
@@ -548,6 +550,7 @@
   'data': [ 'file',
             { 'name': 'serial', 'if': 'HAVE_CHARDEV_SERIAL' },
             { 'name': 'parallel', 'if': 'HAVE_CHARDEV_PARALLEL' },
+            'hci-virtual',
             { 'name': 'hci-linux', 'if': 'CONFIG_LINUX' },
             'pipe',
             'socket',
@@ -725,6 +728,31 @@
   'data': { 'data': 'ChardevPty' } }
 
 ##
+# @ChardevHciVirtual:
+#
+# @host: IPv4 interface address for discovery (default 127.0.0.1)
+#
+# @port: UDP discovery port (default 42615)
+#
+# @random-address: Keep the initial random address (default false)
+#
+# Since: 11.1
+##
+{ 'struct': 'ChardevHciVirtual',
+  'data': { '*host': 'str', '*port': 'uint16', '*random-address': 'bool' },
+  'base': 'ChardevCommon' }
+
+##
+# @ChardevHciVirtualWrapper:
+#
+# @data: Virtual Bluetooth controller options
+#
+# Since: 11.1
+##
+{ 'struct': 'ChardevHciVirtualWrapper',
+  'data': { 'data': 'ChardevHciVirtual' } }
+
+##
 # @ChardevBackend:
 #
 # Configuration info for the new chardev backend.
@@ -741,6 +769,7 @@
                         'if': 'HAVE_CHARDEV_SERIAL' },
             'parallel': { 'type': 'ChardevHostdevWrapper',
                           'if': 'HAVE_CHARDEV_PARALLEL' },
+            'hci-virtual': 'ChardevHciVirtualWrapper',
             'hci-linux': { 'type': 'ChardevHostdevWrapper',
                            'if': 'CONFIG_LINUX' },
             'pipe': 'ChardevHostdevWrapper',

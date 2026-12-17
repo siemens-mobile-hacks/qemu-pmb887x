@@ -391,43 +391,220 @@ static size_t audio_pcm_sw_read(SWVoiceIn *sw, void *buf, size_t buf_len)
 /*
  * Hard voice (playback)
  */
-static size_t audio_pcm_hw_find_min_out (HWVoiceOut *hw, int *nb_livep)
+static uint64_t audio_pcm_frame_now(HWVoiceOut *hw)
 {
-    SWVoiceOut *sw;
-    size_t m = SIZE_MAX;
-    int nb_live = 0;
-
-    for (sw = hw->sw_head.lh_first; sw; sw = sw->entries.le_next) {
-        if (sw->active || !sw->empty) {
-            m = MIN (m, sw->total_hw_samples_mixed);
-            nb_live += 1;
-        }
-    }
-
-    *nb_livep = nb_live;
-    return m;
+    uint64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    return muldiv64(now, hw->info.freq, NANOSECONDS_PER_SECOND);
 }
 
-static size_t audio_pcm_hw_get_live_out (HWVoiceOut *hw, int *nb_live)
+void audio_voice_set_timing(SWVoiceOut *sw, AudioVoiceTiming timing)
 {
-    size_t smin;
-    int nb_live1;
+    sw->timing = timing;
+    sw->start_pending = false;
+    sw->gap_frames = 0;
+}
 
-    smin = audio_pcm_hw_find_min_out (hw, &nb_live1);
-    if (nb_live) {
-        *nb_live = nb_live1;
+/* The first delivery fills the whole device buffer at once, moving the output ahead by that much. */
+static size_t audio_pcm_sw_realtime_target(SWVoiceOut *sw)
+{
+    HWVoiceOut *hw = sw->hw;
+
+    return sw->buffer_frames + (hw->realtime_delivering ? 0 : hw->samples);
+}
+
+/* A burst keeps its guest-time distance from the previous one while the output still has room to place it. */
+static size_t audio_pcm_sw_burst_offset(SWVoiceOut *sw, int64_t start_ns)
+{
+    HWVoiceOut *hw = sw->hw;
+    size_t target = audio_pcm_sw_realtime_target(sw);
+    uint64_t frame = sw->burst_anchor_frame +
+        muldiv64(start_ns - sw->burst_anchor_ns, hw->info.freq, NANOSECONDS_PER_SECOND);
+    uint64_t lead = frame > hw->delivered_frames ? frame - hw->delivered_frames : 0;
+
+    if (sw->total_hw_samples_mixed) {
+        return lead;
+    }
+    if (!hw->realtime_delivering || lead < target / 4 || lead > 2 * target) {
+        return target;
+    }
+    return lead;
+}
+
+static void audio_pcm_sw_start_realtime(SWVoiceOut *sw, int64_t start_ns)
+{
+    HWVoiceOut *hw = sw->hw;
+    size_t offset = audio_pcm_sw_realtime_target(sw);
+
+    if (sw->timing == AUDIO_TIMING_BURST) {
+        offset = audio_pcm_sw_burst_offset(sw, start_ns);
+        sw->burst_anchor_frame = hw->delivered_frames + offset;
+        sw->burst_anchor_ns = start_ns;
     }
 
-    if (nb_live1) {
-        size_t live = smin;
+    size_t mixed = sw->total_hw_samples_mixed;
+    sw->gap_frames = offset > mixed ? offset - mixed : 0;
+    if (sw->rate) {
+        st_rate_reset(sw->rate);
+        sw->resample_buf.pos = 0;
+    }
+}
 
-        if (live > hw->mix_buf.size) {
-            audio_bug("live=%zu hw->mix_buf.size=%zu", live, hw->mix_buf.size);
-            return 0;
+bool audio_voice_set_start(SWVoiceOut *sw, int64_t start_ns, uint32_t prefill_ms, uint32_t buffer_ms)
+{
+    HWVoiceOut *hw = sw->hw;
+
+    if (!audio_get_pdo_out(sw->s->dev)->mixing_engine) {
+        return false;
+    }
+
+    if (hw->realtime) {
+        sw->buffer_frames = muldiv64(buffer_ms, hw->info.freq, 1000);
+        audio_pcm_sw_start_realtime(sw, start_ns);
+        return true;
+    }
+
+    sw->start_frame = muldiv64(start_ns, hw->info.freq, NANOSECONDS_PER_SECOND);
+    sw->prefill_frames = muldiv64(prefill_ms, hw->info.freq, 1000);
+    sw->start_pending = true;
+    hw->starts_pending = true;
+    return true;
+}
+
+static size_t audio_get_free(SWVoiceOut *sw);
+
+static void audio_pcm_sw_request(SWVoiceOut *sw)
+{
+    size_t free = st_rate_frames_in(sw->rate, audio_get_free(sw));
+
+    if (free > sw->resample_buf.pos) {
+        free = MIN(free, sw->resample_buf.size) - sw->resample_buf.pos;
+        sw->callback.fn(sw->callback.opaque, free * sw->info.bytes_per_frame);
+    }
+}
+
+void audio_voice_push(SWVoiceOut *sw)
+{
+    if (sw->hw->realtime && sw->active) {
+        audio_pcm_sw_request(sw);
+    }
+}
+
+void audio_voice_drain_burst(SWVoiceOut *sw)
+{
+    SWVoiceOut *other;
+
+    if (sw->hw->realtime) {
+        audio_voice_push(sw);
+        return;
+    }
+    if (!sw->s->timer_running || sw->hw->poll_mode) {
+        return;
+    }
+    QLIST_FOREACH(other, &sw->hw->sw_head, entries) {
+        if (other != sw && (other->active || !other->empty)) {
+            return;
         }
-        return live;
     }
-    return 0;
+    timer_mod_anticipate_ns(sw->s->ts, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+}
+
+static void audio_pcm_align_starts(HWVoiceOut *hw)
+{
+    SWVoiceOut *sw;
+
+    hw->starts_pending = false;
+    if (!hw->pcm_running) {
+        uint64_t first = audio_pcm_frame_now(hw);
+
+        QLIST_FOREACH(sw, &hw->sw_head, entries) {
+            if (sw->active && sw->start_pending) {
+                first = MIN(first, sw->start_frame);
+                hw->pcm_running |= sw->timing == AUDIO_TIMING_PCM;
+            }
+        }
+        if (hw->pcm_running) {
+            hw->next_pcm_frame = first;
+        }
+    }
+
+    QLIST_FOREACH(sw, &hw->sw_head, entries) {
+        if (!sw->start_pending) {
+            continue;
+        }
+        sw->start_pending = false;
+        if (sw->active && hw->pcm_running) {
+            uint64_t next = hw->next_pcm_frame + sw->total_hw_samples_mixed;
+            sw->gap_frames = sw->start_frame > next ? sw->start_frame - next : 0;
+        }
+    }
+}
+
+static size_t audio_pcm_hw_get_live_out(HWVoiceOut *hw, int *nb_live)
+{
+    SWVoiceOut *sw;
+    size_t live = 0, longest = 0;
+    size_t ready = 0;
+    bool paced = false;
+    bool has_burst = false;
+    bool clocked_pcm = false;
+    bool waiting_pcm = false;
+    size_t prefill = 0;
+    int count = 0;
+
+    for (sw = hw->sw_head.lh_first; sw; sw = sw->entries.le_next) {
+        if (!sw->active && sw->empty) {
+            continue;
+        }
+        size_t mixed = sw->total_hw_samples_mixed;
+        if (sw->timing == AUDIO_TIMING_PCM) {
+            if (sw->active) {
+                prefill = MAX(prefill, sw->prefill_frames);
+            }
+            if (!mixed) {
+                waiting_pcm |= sw->active && sw->prefill_frames;
+                continue;
+            }
+            clocked_pcm = true;
+        }
+        live = count ? MIN(live, mixed) : mixed;
+        longest = MAX(longest, mixed);
+        bool burst = sw->timing == AUDIO_TIMING_BURST;
+        has_burst |= burst;
+        if (sw->active && (burst || mixed)) {
+            ready = paced ? MIN(ready, mixed) : mixed;
+            paced = true;
+        }
+        count++;
+    }
+
+    hw->draining_burst = hw->burst_pending && !paced && !prefill;
+    if (has_burst) {
+        hw->burst_tail_frames = longest;
+    }
+    if (has_burst || hw->draining_burst) {
+        live = paced ? ready : longest;
+    } else if (!live) {
+        live = MIN(ready, hw->burst_tail_frames);
+    }
+
+    hw->pcm_running = clocked_pcm || waiting_pcm;
+    if (waiting_pcm) {
+        live = 0;
+    } else if (clocked_pcm) {
+        uint64_t now = audio_pcm_frame_now(hw);
+        uint64_t due = hw->next_pcm_frame + prefill;
+        live = now > due ? MIN(live, now - due) : 0;
+    }
+
+    if (nb_live) {
+        *nb_live = count;
+    }
+
+    if (live > hw->mix_buf.size) {
+        audio_bug("live=%zu hw->mix_buf.size=%zu", live, hw->mix_buf.size);
+        return 0;
+    }
+    return live;
 }
 
 static size_t audio_pcm_hw_get_free(HWVoiceOut *hw)
@@ -511,7 +688,7 @@ static void audio_pcm_sw_resample_out(SWVoiceOut *sw,
     }
 }
 
-static size_t audio_pcm_sw_write(SWVoiceOut *sw, void *buf, size_t buf_len)
+static size_t audio_pcm_sw_mix(SWVoiceOut *sw, void *buf, size_t buf_len)
 {
     HWVoiceOut *hw = sw->hw;
     size_t live, dead, hw_free, sw_max, fe_max;
@@ -523,13 +700,21 @@ static size_t audio_pcm_sw_write(SWVoiceOut *sw, void *buf, size_t buf_len)
         return 0;
     }
 
+    if (sw->gap_frames) {
+        size_t gap = MIN(sw->gap_frames, hw->mix_buf.size - live);
+        sw->gap_frames -= gap;
+        live += gap;
+        sw->total_hw_samples_mixed = live;
+        sw->empty = false;
+    }
+
     if (live == hw->mix_buf.size) {
         trace_audio_out_full(sw->name, live);
         return 0;
     }
 
     dead = hw->mix_buf.size - live;
-    hw_free = audio_pcm_hw_get_free(hw);
+    hw_free = hw->realtime ? hw->mix_buf.size : audio_pcm_hw_get_free(hw);
     hw_free = hw_free > live ? hw_free - live : 0;
     frames_out_max = MIN(dead, hw_free);
     sw_max = st_rate_frames_in(sw->rate, frames_out_max);
@@ -555,6 +740,13 @@ static size_t audio_pcm_sw_write(SWVoiceOut *sw, void *buf, size_t buf_len)
 
     sw->total_hw_samples_mixed += total_out;
     sw->empty = sw->total_hw_samples_mixed == 0;
+    if (total_out) {
+        if (sw->timing == AUDIO_TIMING_BURST) {
+            hw->burst_pending = true;
+        } else if (sw->timing == AUDIO_TIMING_PCM) {
+            hw->pcm_running = true;
+        }
+    }
 
     /*
      * Upsampling may leave one audio frame in the resample buffer. Decrement
@@ -576,6 +768,57 @@ static size_t audio_pcm_sw_write(SWVoiceOut *sw, void *buf, size_t buf_len)
                          total_in, sw->total_hw_samples_mixed);
 
     return total_in * sw->info.bytes_per_frame;
+}
+
+/*
+ * Input that would keep a stream more than half a buffer beyond its buffer
+ * is the backlog of a guest catching up after a stall; drop it.
+ */
+static size_t audio_pcm_sw_drop_backlog(SWVoiceOut *sw, size_t buf_len)
+{
+    HWVoiceOut *hw = sw->hw;
+    size_t target = audio_pcm_sw_realtime_target(sw);
+    size_t buffered = sw->total_hw_samples_mixed + sw->gap_frames;
+    size_t frames_in = buf_len / sw->info.bytes_per_frame;
+    size_t frames_out = muldiv64(frames_in, hw->info.freq, sw->info.freq);
+
+    if (buffered + frames_out <= target + sw->buffer_frames / 2) {
+        return 0;
+    }
+    size_t backlog = muldiv64(buffered + frames_out - target, sw->info.freq, hw->info.freq);
+    return MIN(backlog, frames_in) * sw->info.bytes_per_frame;
+}
+
+static size_t audio_pcm_sw_write(SWVoiceOut *sw, void *buf, size_t buf_len)
+{
+    HWVoiceOut *hw = sw->hw;
+
+    if (!hw->realtime) {
+        return audio_pcm_sw_mix(sw, buf, buf_len);
+    }
+
+    bool has_buffer = sw->timing == AUDIO_TIMING_PCM && sw->buffer_frames;
+    size_t written = has_buffer ? audio_pcm_sw_drop_backlog(sw, buf_len) : 0;
+    if (!written) {
+        written = audio_pcm_sw_mix(sw, buf, buf_len);
+    }
+    if (written && !hw->realtime_started) {
+        hw->realtime_started = true;
+        timer_mod(sw->s->realtime_ts, qemu_clock_get_ns(QEMU_CLOCK_REALTIME));
+    }
+    return written;
+}
+
+#define AUDIO_REALTIME_RING_MS 500
+/* A restarted device shifts the first sounds, so it keeps running between key clicks. */
+#define AUDIO_REALTIME_IDLE_MS 60000
+
+static bool audio_is_realtime_out(AudioMixengBackend *s)
+{
+    AudiodevDriver driver = s->dev->driver;
+
+    return audio_get_pdo_out(s->dev)->mixing_engine &&
+        driver != AUDIODEV_DRIVER_NONE && driver != AUDIODEV_DRIVER_WAV;
 }
 
 #define DAC
@@ -660,9 +903,13 @@ static size_t audio_mixeng_backend_write(AudioBackend *be, SWVoiceOut *sw,
 
     if (audio_get_pdo_out(hw->s->dev)->mixing_engine) {
         return audio_pcm_sw_write(sw, buf, size);
-    } else {
-        return AUDIO_MIXENG_BACKEND_GET_CLASS(hw->s)->write(hw, buf, size);
     }
+
+    size_t written = AUDIO_MIXENG_BACKEND_GET_CLASS(hw->s)->write(hw, buf, size);
+    if (sw->timing == AUDIO_TIMING_BURST && written) {
+        hw->burst_pending = true;
+    }
+    return written;
 }
 
 static size_t audio_mixeng_backend_read(AudioBackend *be,
@@ -702,6 +949,35 @@ static int audio_mixeng_backend_get_buffer_size_out(AudioBackend *be, SWVoiceOut
     return sw->hw->samples * sw->hw->info.bytes_per_frame;
 }
 
+static void audio_pcm_sw_start_burst(SWVoiceOut *sw, AudioMixengBackendClass *k)
+{
+    HWVoiceOut *hw = sw->hw;
+    size_t offset = 0;
+
+    if (hw->enabled && hw->pcm_running) {
+        uint64_t now = audio_pcm_frame_now(hw);
+        offset = now > hw->next_pcm_frame ? now - hw->next_pcm_frame : 0;
+    } else if (hw->enabled && k->start_burst) {
+        offset = k->start_burst(hw);
+    }
+
+    size_t mixed = sw->total_hw_samples_mixed;
+    sw->gap_frames = offset > mixed ? offset - mixed : 0;
+    if (sw->rate) {
+        st_rate_reset(sw->rate);
+        sw->resample_buf.pos = 0;
+    }
+}
+
+static void audio_pcm_hw_flush_burst(HWVoiceOut *hw, AudioMixengBackendClass *k)
+{
+    if (k->flush_burst) {
+        k->flush_burst(hw);
+    }
+    hw->burst_pending = false;
+    hw->draining_burst = false;
+}
+
 static void audio_mixeng_backend_set_active_out(AudioBackend *be, SWVoiceOut *sw,
                                                 bool on)
 {
@@ -720,6 +996,11 @@ static void audio_mixeng_backend_set_active_out(AudioBackend *be, SWVoiceOut *sw
         if (on) {
             AudioMixengBackendClass *k = AUDIO_MIXENG_BACKEND_GET_CLASS(s);
 
+            if (!hw->realtime && sw->timing == AUDIO_TIMING_BURST) {
+                audio_pcm_sw_start_burst(sw, k);
+            } else if (!hw->realtime && sw->timing == AUDIO_TIMING_PCM && !hw->pcm_running) {
+                hw->next_pcm_frame = audio_pcm_frame_now(hw);
+            }
             hw->pending_disable = 0;
             if (!hw->enabled) {
                 hw->enabled = true;
@@ -740,6 +1021,9 @@ static void audio_mixeng_backend_set_active_out(AudioBackend *be, SWVoiceOut *sw
                 }
 
                 hw->pending_disable = nb_active == 1;
+                if (hw->burst_pending && !audio_get_pdo_out(s->dev)->mixing_engine) {
+                    audio_pcm_hw_flush_burst(hw, AUDIO_MIXENG_BACKEND_GET_CLASS(s));
+                }
             }
         }
 
@@ -926,6 +1210,100 @@ static size_t audio_pcm_hw_run_out(HWVoiceOut *hw, size_t live)
     return clipped;
 }
 
+static void audio_disable_out(HWVoiceOut *hw)
+{
+    AudioMixengBackendClass *k = AUDIO_MIXENG_BACKEND_GET_CLASS(hw->s);
+    SWVoiceCap *sc;
+
+    trace_audio_out_disable();
+    hw->enabled = false;
+    hw->pending_disable = false;
+    if (k->enable_out) {
+        k->enable_out(hw, false);
+    }
+    for (sc = hw->cap_head.lh_first; sc; sc = sc->entries.le_next) {
+        sc->sw.active = false;
+        audio_recalc_and_notify_capture(sc->cap);
+    }
+}
+
+/*
+ * Realtime output: the voices mix ahead into the ring on the guest clock,
+ * and the main loop hands the ring to the backend on the host clock, so a
+ * stalled vCPU does not starve the host device.
+ */
+static void audio_mix_realtime_out(HWVoiceOut *hw)
+{
+    SWVoiceOut *sw;
+    size_t pending = 0;
+
+    QLIST_FOREACH(sw, &hw->sw_head, entries) {
+        if (sw->active) {
+            audio_pcm_sw_request(sw);
+        }
+        pending = MAX(pending, sw->total_hw_samples_mixed);
+    }
+    if (pending) {
+        hw->drain_end = hw->delivered_frames + pending + hw->samples +
+            muldiv64(AUDIO_REALTIME_IDLE_MS, hw->info.freq, 1000);
+    }
+    if (hw->pending_disable && hw->delivered_frames >= hw->drain_end) {
+        hw->realtime_started = false;
+        hw->realtime_delivering = false;
+        audio_disable_out(hw);
+    }
+}
+
+static void audio_deliver_realtime_out(HWVoiceOut *hw)
+{
+    size_t rpos = hw->mix_buf.pos;
+    size_t played = audio_pcm_hw_run_out(hw, MIN(audio_pcm_hw_get_free(hw), hw->mix_buf.size));
+    SWVoiceOut *sw;
+
+    if (!played) {
+        return;
+    }
+    audio_capture_mix_and_clear(hw, rpos, played);
+    hw->delivered_frames += played;
+    hw->realtime_delivering = true;
+    QLIST_FOREACH(sw, &hw->sw_head, entries) {
+        size_t mixed = sw->total_hw_samples_mixed;
+
+        sw->total_hw_samples_mixed -= MIN(mixed, played);
+        if (!sw->total_hw_samples_mixed) {
+            sw->empty = true;
+        }
+        bool overtaken = played > mixed && sw->active && !sw->gap_frames;
+        if (overtaken && sw->timing == AUDIO_TIMING_PCM && sw->buffer_frames) {
+            sw->gap_frames = sw->buffer_frames;
+        }
+    }
+}
+
+void audio_run_realtime(AudioMixengBackend *s)
+{
+    HWVoiceOut *hw = NULL;
+    bool running = false;
+
+    if (!runstate_is_running()) {
+        return;
+    }
+    while ((hw = audio_pcm_hw_find_any_enabled_out(s, hw))) {
+        if (hw->realtime_started) {
+            audio_deliver_realtime_out(hw);
+            running = true;
+        }
+    }
+    if (running) {
+        timer_mod(s->realtime_ts, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + s->period_ticks);
+    }
+}
+
+static void audio_realtime_timer(void *opaque)
+{
+    audio_run_realtime(opaque);
+}
+
 static void audio_run_out(AudioMixengBackend *s)
 {
     AudioMixengBackendClass *k = AUDIO_MIXENG_BACKEND_GET_CLASS(s);
@@ -961,6 +1339,14 @@ static void audio_run_out(AudioMixengBackend *s)
             continue;
         }
 
+        if (hw->realtime) {
+            audio_mix_realtime_out(hw);
+            continue;
+        }
+
+        if (hw->starts_pending) {
+            audio_pcm_align_starts(hw);
+        }
         for (sw = hw->sw_head.lh_first; sw; sw = sw->entries.le_next) {
             if (sw->active) {
                 size_t sw_free = audio_get_free(sw);
@@ -991,19 +1377,12 @@ static void audio_run_out(AudioMixengBackend *s)
             continue;
         }
 
-        if (hw->pending_disable && !nb_live) {
-            SWVoiceCap *sc;
+        if (!live && hw->draining_burst) {
+            audio_pcm_hw_flush_burst(hw, k);
+        }
 
-            trace_audio_out_disable();
-            hw->enabled = false;
-            hw->pending_disable = false;
-            if (k->enable_out) {
-                k->enable_out(hw, false);
-            }
-            for (sc = hw->cap_head.lh_first; sc; sc = sc->entries.le_next) {
-                sc->sw.active = false;
-                audio_recalc_and_notify_capture (sc->cap);
-            }
+        if (hw->pending_disable && !nb_live) {
+            audio_disable_out(hw);
             continue;
         }
 
@@ -1017,6 +1396,13 @@ static void audio_run_out(AudioMixengBackend *s)
         prev_rpos = hw->mix_buf.pos;
         played = audio_pcm_hw_run_out(hw, live);
         replay_audio_out(&played);
+        if (hw->pcm_running) {
+            hw->next_pcm_frame += played;
+        }
+        hw->burst_tail_frames -= MIN(played, hw->burst_tail_frames);
+        if (hw->draining_burst && played == live) {
+            audio_pcm_hw_flush_burst(hw, k);
+        }
         if (hw->mix_buf.pos >= hw->mix_buf.size) {
             audio_bug("hw->mix_buf.pos=%zu hw->mix_buf.size=%zu played=%zu",
                       hw->mix_buf.pos, hw->mix_buf.size, played);
@@ -1034,13 +1420,12 @@ static void audio_run_out(AudioMixengBackend *s)
                 continue;
             }
 
-            if (played > sw->total_hw_samples_mixed) {
+            if (played > sw->total_hw_samples_mixed && sw->active && !sw->empty) {
                 audio_bug("played=%zu sw->total_hw_samples_mixed=%zu",
                           played, sw->total_hw_samples_mixed);
-                played = sw->total_hw_samples_mixed;
             }
 
-            sw->total_hw_samples_mixed -= played;
+            sw->total_hw_samples_mixed -= MIN(played, sw->total_hw_samples_mixed);
 
             if (!sw->total_hw_samples_mixed) {
                 sw->empty = true;
@@ -1419,6 +1804,7 @@ static void audio_vm_change_state_handler (void *opaque, bool running,
         }
     }
     audio_reset_timer (s);
+    audio_run_realtime(s);
 }
 
 static const VMStateDescription vmstate_audio;
@@ -1475,6 +1861,7 @@ static void audio_mixeng_backend_init(Object *obj)
     QLIST_INIT(&s->hw_head_in);
     QLIST_INIT(&s->cap_head);
     s->ts = timer_new_ns(QEMU_CLOCK_VIRTUAL, audio_timer, s);
+    s->realtime_ts = timer_new_ns(QEMU_CLOCK_REALTIME, audio_realtime_timer, s);
     s->run_timer = g_timer_new();
 
     s->vmse = qemu_add_vm_change_state_handler(audio_vm_change_state_handler, s);
@@ -1525,6 +1912,10 @@ static void audio_mixeng_backend_finalize(Object *obj)
     if (s->ts) {
         timer_free(s->ts);
         s->ts = NULL;
+    }
+    if (s->realtime_ts) {
+        timer_free(s->realtime_ts);
+        s->realtime_ts = NULL;
     }
 
     g_clear_pointer(&s->run_timer, g_timer_destroy);

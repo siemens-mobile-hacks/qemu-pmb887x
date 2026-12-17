@@ -4144,9 +4144,14 @@ if have_system
       'sources': files('tests/unit/test-uart-bus.c', 'hw/char/uart-bus.c', 'hw/char/uart-chardev.c'),
       'dependencies': [qom, io, chardev, hwcore],
     },
+    'bt-classic': {
+      'sources': files('tests/unit/test-bt-classic.c', 'hw/bluetooth/bt-classic.c'),
+    },
     'usb-slave': {
       'sources': files(
         'tests/unit/test-usb-slave.c',
+        'hw/bluetooth/hci-transport.c',
+        'hw/usb/slave-bluetooth.c',
         'hw/usb/slave.c',
         'hw/usb/slave-port.c',
         'hw/usb/slave-serial.c',
@@ -4167,6 +4172,14 @@ if have_system
         'hw/audio/speaker.c',
       ),
       'dependencies': [qom, hwcore, libm],
+    },
+    'pwm-bus': {
+      'sources': files('tests/unit/test-pwm-bus.c', 'hw/timer/pwm-bus.c'),
+      'dependencies': [qom, hwcore],
+    },
+    'analog-wire': {
+      'sources': files('tests/unit/test-analog-wire.c', 'hw/analog/analog-wire.c'),
+      'dependencies': [qom, hwcore],
     },
     'audio-router': {
       'sources': files(
@@ -4214,6 +4227,7 @@ if have_system
         'hw/audio/i2s.c',
         'hw/i2c/core.c',
         'hw/ssi/three-wire-serial.c',
+        'hw/timer/pwm-bus.c',
       ),
       'dependencies': [qom, hwcore],
     },
@@ -4556,7 +4570,16 @@ foreach target : target_dirs
                  c_args: c_args,
                  build_by_default: false)
 
-  foreach test_name, test_config : target_unit_tests.get(target, {})
+  target_tests = target_unit_tests.get(target, {})
+  if target == 'arm-softmmu'
+    target_tests += {
+      'memory-readonly': {
+        'config': 'CONFIG_TCG',
+        'sources': files('tests/unit/test-memory-readonly.c'),
+      },
+    }
+  endif
+  foreach test_name, test_config : target_tests
     required_config = test_config.get('config', '')
     if required_config != '' and required_config not in config_target
       continue
@@ -4803,6 +4826,8 @@ subdir('pyvenv')
 # supported by emscripten (e.g. fork and unix socket).
 if host_os != 'emscripten' and get_option('tests')
   subdir('tests')
+elif host_os != 'emscripten'
+  subdir('tests/audio')
 endif
 if gtk.found()
   subdir('po')

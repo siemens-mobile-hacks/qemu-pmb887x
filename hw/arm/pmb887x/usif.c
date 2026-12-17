@@ -70,6 +70,7 @@ struct pmb887x_usif_t {
 
 	QEMUTimer *tx_timer;
 	QEMUTimer *rx_timeout_timer;
+	int64_t rx_timeout_remaining_ns;
 
 	uint32_t runctrl;
 	uint32_t mode_cfg;
@@ -442,6 +443,7 @@ static void usif_rx_timeout(void *opaque) {
 static void usif_stop(pmb887x_usif_t *p) {
 	timer_del(p->tx_timer);
 	timer_del(p->rx_timeout_timer);
+	p->rx_timeout_remaining_ns = 0;
 	fifo32_reset(&p->tx_fifo);
 	fifo32_reset(&p->rx_fifo);
 	p->is_tx_busy = false;
@@ -752,6 +754,12 @@ static void usif_clock_changed(void *opaque) {
 		p->clock_stop_ns = 0;
 	}
 
+	if (hz) {
+		pmb887x_clc_resume_timer(p->rx_timeout_timer, &p->rx_timeout_remaining_ns);
+	} else {
+		pmb887x_clc_pause_timer(p->rx_timeout_timer, &p->rx_timeout_remaining_ns);
+	}
+
 	if (p->is_tx_busy) {
 		if (timer_pending(p->tx_timer) && p->tx_char_end_ns > now) {
 			p->tx_remaining_ns = p->tx_char_end_ns - now;
@@ -796,6 +804,7 @@ static void usif_init(Object *obj) {
 static void usif_realize(DeviceState *dev, Error **_errp) {
 	pmb887x_usif_t *p = PMB887X_USIF(dev);
 	pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_usif_regs);
+	pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
 	pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
 	pmb887x_clc_set_callback(&p->clc, usif_clock_changed, p);

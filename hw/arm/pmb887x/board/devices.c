@@ -78,6 +78,7 @@ static pmb887x_dev_t devices_meta[] = {
 	// LCD
 	{ .name = "jbt6k71" },
 	{ .name = "ssd1286" },
+	{ .name = "s6b33b2" },
 	{ .name = "pcf8882" },
 	{ .name = "hx5050a" },
 	{ .name = "l2f50333t" },
@@ -219,6 +220,43 @@ static pmb887x_dev_t devices_meta[] = {
 		.props = {},
 	},
 
+	// Analog circuits
+	{
+		.name = "battery",
+		.props = {
+			{ "voltage", DEV_PROP_UINT, true },
+			{ "bsi", DEV_PROP_UINT, false },
+		},
+	},
+	{
+		.name = "resistor",
+		.props = {
+			{ "value", DEV_PROP_UINT, true },
+		},
+	},
+	{
+		.name = "voltage-divider",
+		.props = {
+			{ "top", DEV_PROP_UINT, true },
+			{ "bottom", DEV_PROP_UINT, true },
+		},
+	},
+	{
+		.name = "thermistor",
+		.props = {
+			{ "r25", DEV_PROP_UINT, true },
+			{ "beta", DEV_PROP_UINT, true },
+			{ "shunt", DEV_PROP_UINT, false },
+			{ "temperature", DEV_PROP_INT, false },
+		},
+	},
+	{
+		.name = "voltage-source",
+		.props = {
+			{ "voltage", DEV_PROP_UINT, true },
+		},
+	},
+
 	// System connector
 	{ .name = TYPE_USB_SLAVE_PORT },
 	{
@@ -234,6 +272,8 @@ static pmb887x_dev_t devices_meta[] = {
 		.name = "sd-slot",
 		.props = {
 			{ "index", DEV_PROP_UINT, false },
+			{ "cd-pull-up", DEV_PROP_BOOL, false },
+			{ "cd-active-high", DEV_PROP_BOOL, false },
 		},
 	},
 

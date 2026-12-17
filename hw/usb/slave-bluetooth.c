@@ -37,6 +37,7 @@ struct USBBluetooth {
     uint8_t configuration;
     uint8_t acl[HCI_MAX_FRAME_SIZE];
     size_t acl_used;
+    bool acl_pending;
     BTUSBInput events;
     BTUSBInput data;
 };
@@ -60,10 +61,50 @@ static int bt_usb_capacity(void *opaque) {
     return used < BT_USB_QUEUE_DEPTH ? BT_USB_QUEUE_DEPTH - used : 0;
 }
 
+static bool bt_usb_can_receive(void *opaque, uint8_t type) {
+    USBBluetooth *s = opaque;
+    BTUSBInput *input = type == HCI_EVENT_PKT ? &s->events : &s->data;
+    return input->packets.length < BT_USB_QUEUE_DEPTH;
+}
+
+static void bt_usb_clear_acl_out(USBBluetooth *s) {
+    s->acl_used = 0;
+    s->acl_pending = false;
+}
+
+static void bt_usb_flush_acl(void *opaque, uint16_t handle) {
+    USBBluetooth *s = opaque;
+    if (s->acl_used && !hci_transport_can_send_acl(&s->hci, s->acl, 1 + s->acl_used))
+        bt_usb_clear_acl_out(s);
+
+    BTUSBInput *input = &s->data;
+    GList *item = input->packets.head;
+    while (item) {
+        GList *next = item->next;
+        GBytes *frame = item->data;
+        const uint8_t *bytes = g_bytes_get_data(frame, NULL);
+        if (g_bytes_get_size(frame) && (lduw_le_p(bytes) & HCI_ACL_HANDLE_MASK) == handle) {
+            if (item == input->packets.head && input->position) {
+                input->position = 0;
+                item->data = g_bytes_new(NULL, 0);
+            } else {
+                g_queue_delete_link(&input->packets, item);
+            }
+            g_bytes_unref(frame);
+        }
+        item = next;
+    }
+}
+
 static void bt_usb_receive(void *opaque, const uint8_t *packet, size_t length) {
     USBBluetooth *s = opaque;
     if (packet[0] == HCI_SCODATA_PKT)
         return;
+    if (packet[0] == HCI_EVENT_PKT && length == sizeof(HCIComplete)) {
+        const HCIComplete *event = (const void *) packet;
+        if (event->event == HCI_EV_CMD_COMPLETE && le16_to_cpu(event->opcode) == HCI_OP_RESET && !event->status)
+            bt_usb_clear_acl_out(s);
+    }
     BTUSBInput *input = packet[0] == HCI_EVENT_PKT ? &s->events : &s->data;
     g_queue_push_tail(&input->packets, g_bytes_new(packet + 1, length - 1));
 }
@@ -138,12 +179,47 @@ static int bt_usb_control(USBBluetooth *s, USBSlavePacket *packet) {
     } else if (s->setup.type == USB_TYPE_CLASS) {
         if (s->position != s->length || s->length != BT_USB_COMMAND_HEADER + s->control[offsetof(HCICommand, length)])
             return USB_RET_STALL;
-        if (!hci_transport_send(&s->hci, s->control, 1 + s->length))
-            return USB_RET_NAK;
+        enum hci_send_result result = hci_transport_send(&s->hci, s->control, 1 + s->length);
+        if (result != HCI_SEND_OK)
+            return result == HCI_SEND_RETRY ? USB_RET_NAK : USB_RET_STALL;
     } else if (s->setup.request == USB_REQ_SET_CONFIGURATION) {
         s->configuration = le16_to_cpu(s->setup.value);
     }
     return USB_RET_SUCCESS;
+}
+
+static int bt_usb_acl_out(USBBluetooth *s, USBSlavePacket *packet) {
+    if (!packet->length)
+        return USB_RET_SUCCESS;
+    if (!packet->transfer_start && !s->acl_used)
+        return USB_RET_STALL;
+
+    if (!s->acl_pending) {
+        if (packet->length > sizeof(s->acl) - 1 - s->acl_used) {
+            s->acl_used = 0;
+            return USB_RET_STALL;
+        }
+        s->acl[0] = HCI_ACLDATA_PKT;
+        memcpy(s->acl + 1 + s->acl_used, packet->data, packet->length);
+        s->acl_used += packet->length;
+        size_t expected = hci_packet_size(s->acl, 1 + s->acl_used);
+        if (expected > sizeof(s->acl) || (expected && expected < 1 + s->acl_used)) {
+            s->acl_used = 0;
+            return USB_RET_STALL;
+        }
+        if (!expected || expected > 1 + s->acl_used) {
+            if (hci_transport_can_send_acl(&s->hci, s->acl, 1 + s->acl_used))
+                return USB_RET_SUCCESS;
+            s->acl_used = 0;
+            return USB_RET_STALL;
+        }
+    }
+    enum hci_send_result result = hci_transport_send(&s->hci, s->acl, 1 + s->acl_used);
+    s->acl_pending = result == HCI_SEND_RETRY;
+    if (s->acl_pending)
+        return USB_RET_NAK;
+    s->acl_used = 0;
+    return result == HCI_SEND_OK ? USB_RET_SUCCESS : USB_RET_STALL;
 }
 
 static int bt_usb_packet(void *opaque, USBSlavePacket *packet) {
@@ -172,34 +248,18 @@ static int bt_usb_packet(void *opaque, USBSlavePacket *packet) {
     }
     if (packet->endpoint != BT_USB_ACL || packet->pid != USB_TOKEN_OUT)
         return USB_RET_STALL;
-    if (packet->length > sizeof(s->acl) - 1 - s->acl_used) {
-        s->acl_used = 0;
-        return USB_RET_STALL;
-    }
-    s->acl[0] = HCI_ACLDATA_PKT;
-    if (packet->length)
-        memcpy(s->acl + 1 + s->acl_used, packet->data, packet->length);
-    size_t count = s->acl_used + packet->length;
-    if (count >= 4) {
-        size_t expected = 4 + lduw_le_p(s->acl + 3);
-        if (count > expected || expected >= sizeof(s->acl)) {
-            s->acl_used = 0;
-            return USB_RET_STALL;
-        }
-        if (count == expected) {
-            if (!hci_transport_send(&s->hci, s->acl, 1 + count))
-                return USB_RET_NAK;
-            count = 0;
-        }
-    }
-    s->acl_used = count;
-    return USB_RET_SUCCESS;
+    return bt_usb_acl_out(s, packet);
+}
+
+static void bt_usb_cancel(void *opaque, uint8_t endpoint) {
+    if (endpoint == BT_USB_ACL)
+        bt_usb_clear_acl_out(opaque);
 }
 
 static void bt_usb_reset(void *opaque) {
     USBBluetooth *s = opaque;
     s->configuration = 0;
-    s->acl_used = 0;
+    bt_usb_clear_acl_out(s);
     s->data.position = 0;
     s->events.position = 0;
     g_queue_clear_full(&s->data.packets, (GDestroyNotify) g_bytes_unref);
@@ -215,6 +275,7 @@ static const USBSlaveOps bt_usb_ops = {
     .reset = bt_usb_reset,
     .sof = bt_usb_sof,
     .packet = bt_usb_packet,
+    .cancel = bt_usb_cancel,
 };
 
 static void bt_usb_set_host(Object *obj, const char *path, Error **errp) {
@@ -248,6 +309,8 @@ static void bt_usb_complete(UserCreatable *uc, Error **errp) {
         return;
     s->bound = true;
     hci_transport_init(&s->hci, s, bt_usb_receive, bt_usb_capacity);
+    s->hci.can_receive = bt_usb_can_receive;
+    s->hci.flush_acl = bt_usb_flush_acl;
     usb_slave_set_attached(s->host, true);
 }
 

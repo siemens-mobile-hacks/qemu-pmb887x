@@ -50,21 +50,33 @@ static gboolean hci_transport_writable(void *_opaque, GIOCondition condition, vo
     return G_SOURCE_REMOVE;
 }
 
-bool hci_transport_send(HCITransport *s, const uint8_t *packet, size_t size) {
+enum hci_send_result hci_transport_send(HCITransport *s, const uint8_t *packet, size_t size) {
     if (!qemu_chr_fe_backend_open(&s->chr))
-        return false;
+        return HCI_SEND_FAILED;
     if (s->controller)
         return HCI_CHARDEV_GET_CLASS(s->controller)->send(s->controller, packet, size);
     if (size > fifo8_num_free(&s->outgoing))
-        return false;
+        return HCI_SEND_RETRY;
     fifo8_push_all(&s->outgoing, packet, size);
-    return hci_transport_flush(s);
+    return hci_transport_flush(s) ? HCI_SEND_OK : HCI_SEND_FAILED;
+}
+
+bool hci_transport_can_send_acl(HCITransport *s, const uint8_t *acl, size_t size) {
+    if (!s->controller)
+        return true;
+    HCIChardevClass *hc = HCI_CHARDEV_GET_CLASS(s->controller);
+    return !hc->can_send_acl || hc->can_send_acl(s->controller, acl, size);
 }
 
 bool hci_transport_set_address(HCITransport *s, uint16_t opcode, const uint8_t address[6]) {
     if (s->controller) {
         HCIChardevClass *hc = HCI_CHARDEV_GET_CLASS(s->controller);
-        return !hc->set_address || hc->set_address(s->controller, address);
+        if (!hc->set_address)
+            return true;
+        if (!hc->set_address(s->controller, opcode, address))
+            return false;
+        s->address_opcode = opcode;
+        return true;
     }
     if (!s->address_extension)
         return true;
@@ -77,7 +89,7 @@ bool hci_transport_set_address(HCITransport *s, uint16_t opcode, const uint8_t a
         .data = { ROOTCANAL_WRITE_BD_ADDR },
     };
     memcpy(command.data + 1, address, command.length - 1);
-    if (!hci_transport_send(s, (const uint8_t *) &command, offsetof(HCICommand, data) + command.length))
+    if (hci_transport_send(s, (const uint8_t *) &command, offsetof(HCICommand, data) + command.length) != HCI_SEND_OK)
         return false;
     s->address_opcode = opcode;
     return true;

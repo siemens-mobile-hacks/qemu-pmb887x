@@ -48,6 +48,7 @@ struct pmb887x_usart_t {
 
 	QEMUTimer *tx_timer;
 	QEMUTimer *tmo_timer;
+	int64_t tmo_remaining_ns;
 	QEMUTimer *break_timer;
 	int64_t tx_frame_end_ns;
 	uint64_t tx_remaining_ns;
@@ -271,6 +272,10 @@ static void usart_flow_control_update(pmb887x_usart_t *p) {
 		usart_tx_start(p);
 }
 
+static void usart_update_txd(pmb887x_usart_t *p) {
+	qemu_set_irq(p->gpio_txd, !p->is_tx_busy);
+}
+
 static void usart_update_state(pmb887x_usart_t *p) {
 	if (usart_is_rx_fifo_enabled(p)) {
 		if ((p->rxfcon & USART_RXFCON_RXFFLU)) {
@@ -291,10 +296,12 @@ static void usart_update_state(pmb887x_usart_t *p) {
 		fifo32_reset(p->tx_fifo);
 		fifo32_reset(p->rx_fifo);
 		timer_del(p->tmo_timer);
+		p->tmo_remaining_ns = 0;
 
 		if (p->is_tx_busy) {
 			timer_del(p->tx_timer);
 			p->is_tx_busy = false;
+			usart_update_txd(p);
 		}
 	}
 
@@ -459,6 +466,7 @@ static void usart_tx_load_frame(pmb887x_usart_t *p, int64_t start_ns) {
 	p->tx_frame = fifo32_pop(p->tx_fifo);
 	p->tx_frame_end_ns = start_ns + frame_ns;
 	p->is_tx_busy = true;
+	usart_update_txd(p);
 	if (usart_tb_irq(p))
 		pmb887x_srb_set_isr(&p->srb, USART_ISR_TB);
 	usart_handle_dma(p);
@@ -472,6 +480,12 @@ static void usart_tx_start(pmb887x_usart_t *p) {
 
 static void usart_clock_changed(void *opaque) {
 	pmb887x_usart_t *p = opaque;
+	if (pmb887x_clc_get_hz(&p->clc) == 0) {
+		pmb887x_clc_pause_timer(p->tmo_timer, &p->tmo_remaining_ns);
+	} else {
+		pmb887x_clc_resume_timer(p->tmo_timer, &p->tmo_remaining_ns);
+	}
+
 	if (p->is_tx_busy) {
 		int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 		uint32_t baud = usart_get_baud_rate(p);
@@ -539,6 +553,7 @@ static void usart_tx_timer(void *opaque) {
 			usart_tx_load_frame(p, p->tx_frame_end_ns);
 	}
 
+	usart_update_txd(p);
 	if (p->is_tx_busy)
 		timer_mod_ns(p->tx_timer, p->tx_frame_end_ns);
 }
@@ -569,11 +584,6 @@ static void usart_write_txb(pmb887x_usart_t *p, uint16_t value) {
 static uint64_t usart_io_read(void *opaque, hwaddr haddr, unsigned _size) {
 	pmb887x_usart_t *p = opaque;
 	uint64_t value = 0;
-
-	if (haddr != USART_ID && haddr != USART_CLC) {
-		if (!pmb887x_clc_is_enabled(&p->clc))
-			DEBUG_GUEST_ERROR(&p->dbg, "clock not enabled\n");
-	}
 
 	switch (haddr) {
 		case USART_CLC:
@@ -702,11 +712,6 @@ static uint64_t usart_io_read(void *opaque, hwaddr haddr, unsigned _size) {
 static void usart_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned _size) {
 	pmb887x_usart_t *p = opaque;
 
-	if (haddr != USART_ID && haddr != USART_CLC) {
-		if (!pmb887x_clc_is_enabled(&p->clc))
-			DEBUG_GUEST_ERROR(&p->dbg, "clock not enabled\n");
-	}
-
 	switch (haddr) {
 		case USART_CLC:
 			pmb887x_clc_set(&p->clc, value);
@@ -832,7 +837,7 @@ static const MemoryRegionOps io_ops = {
 static void usart_break_timer_expire(void *opaque) {
 	pmb887x_usart_t *p = opaque;
 	bool is_async = (p->con & USART_CON_M) != USART_CON_M_SYNC_8BIT;
-	if (!pmb887x_clc_is_enabled(&p->clc) || !is_async || (p->con & USART_CON_REN) == 0)
+	if (!pmb887x_clc_get_hz(&p->clc) || !is_async || (p->con & USART_CON_REN) == 0)
 		return;
 
 	DEBUG_LOG(&p->dbg, "break received\n");
@@ -878,6 +883,13 @@ static void usart_handle_dmac_rx_clr(void *opaque, int _id, int level) {
 	usart_handle_dma(p);
 }
 
+static void usart_reset(DeviceState *dev);
+
+static void usart_handle_reset(void *opaque, int _line, int level) {
+	if (level)
+		usart_reset(DEVICE(opaque));
+}
+
 static void usart_init(Object *obj) {
 	DeviceState *dev = DEVICE(obj);
 	pmb887x_usart_t *p = PMB887X_USART(obj);
@@ -902,11 +914,13 @@ static void usart_init(Object *obj) {
 	qdev_init_gpio_in_named(dev, usart_handle_cts_input, "CTS", 1);
 	qdev_init_gpio_out_named(dev, &p->gpio_txd, "TXD", 1);
 	qdev_init_gpio_out_named(dev, &p->gpio_rts, "RTS", 1);
+	qdev_init_gpio_in_named(dev, usart_handle_reset, "MODULE_RESET", 1);
 }
 
 static void usart_realize(DeviceState *dev, Error **errp) {
 	pmb887x_usart_t *p = PMB887X_USART(dev);
 	pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_usart_regs);
+	pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
 	pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
 
@@ -955,6 +969,7 @@ static void usart_reset(DeviceState *dev) {
 	timer_del(p->tx_timer);
 	timer_del(p->tmo_timer);
 	timer_del(p->break_timer);
+	p->tmo_remaining_ns = 0;
 
 	pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
 	pmb887x_srb_reset(&p->srb);
@@ -965,8 +980,8 @@ static void usart_reset(DeviceState *dev) {
 	fifo32_reset(&p->rx_fifo_single);
 
 	p->is_tx_busy = false;
+	usart_update_txd(p);
 	p->autobaud_pending = false;
-	p->cts_input_active = false;
 
 	p->pisel = 0;
 	p->con = 0;

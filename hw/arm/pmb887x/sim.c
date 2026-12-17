@@ -67,6 +67,8 @@ struct pmb887x_sim_t {
 	ISO7816Slot *card_slot;
 	QEMUTimer *tx_timer;
 	QEMUTimer *character_timer;
+	int64_t tx_remaining_ns;
+	int64_t character_remaining_ns;
 	Fifo8 t0_tx_fifo;
 
 	uint32_t con;
@@ -111,7 +113,7 @@ struct pmb887x_sim_t {
 };
 
 static bool sim_is_uart_running(pmb887x_sim_t *p) {
-	return pmb887x_clc_is_enabled(&p->clc) && pmb887x_clc_get_rmc(&p->clc) != 0 &&
+	return pmb887x_clc_get_hz(&p->clc) != 0 &&
 		(p->con & (SIM_CON_SIMEN | SIM_CON_UARTON)) == (SIM_CON_SIMEN | SIM_CON_UARTON);
 }
 
@@ -203,6 +205,8 @@ static void sim_character_timeout(void *opaque) {
 static void sim_t0_reset(pmb887x_sim_t *p, bool start) {
 	timer_del(p->tx_timer);
 	timer_del(p->character_timer);
+	p->tx_remaining_ns = 0;
+	p->character_remaining_ns = 0;
 	fifo8_reset(&p->t0_tx_fifo);
 	p->tx_pending = false;
 	p->rx_pending = false;
@@ -649,8 +653,23 @@ static void sim_event_handler(void *opaque, uint32_t events, int level) {
 static void sim_clock_update(void *opaque) {
 	pmb887x_sim_t *p = opaque;
 	sim_update_outputs(p);
-	if (p->tx_pending && !timer_pending(p->tx_timer))
+	if (sim_get_clock_hz(p) == 0) {
+		pmb887x_clc_pause_timer(p->tx_timer, &p->tx_remaining_ns);
+		pmb887x_clc_pause_timer(p->character_timer, &p->character_remaining_ns);
+		return;
+	}
+
+	pmb887x_clc_resume_timer(p->character_timer, &p->character_remaining_ns);
+	bool is_tx_resumed = pmb887x_clc_resume_timer(p->tx_timer, &p->tx_remaining_ns);
+	if (!is_tx_resumed && p->tx_pending && !timer_pending(p->tx_timer))
 		sim_schedule_tx(p);
+}
+
+static void sim_reset(DeviceState *dev);
+
+static void sim_handle_reset(void *opaque, int _line, int level) {
+	if (level)
+		sim_reset(DEVICE(opaque));
 }
 
 static void sim_init(Object *obj) {
@@ -676,11 +695,13 @@ static void sim_init(Object *obj) {
 	qdev_init_gpio_in_named(dev, sim_handle_dmac_rx_clr, "DMAC_RX_CLR", 1);
 	qdev_init_gpio_out_named(dev, &p->dmac_rx_breq, "DMAC_RX_BREQ", 1);
 	qdev_init_gpio_out_named(dev, &p->dmac_rx_lbreq, "DMAC_RX_LBREQ", 1);
+	qdev_init_gpio_in_named(dev, sim_handle_reset, "MODULE_RESET", 1);
 }
 
 static void sim_realize(DeviceState *dev, Error **errp) {
 	pmb887x_sim_t *p = PMB887X_SIM(dev);
 	pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_sim_regs);
+	pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 	pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
 	pmb887x_srb_init(&p->srb, p->irq, ARRAY_SIZE(p->irq));
 	pmb887x_srb_set_event_handler(&p->srb, p, sim_event_handler);
@@ -714,6 +735,8 @@ static void sim_reset(DeviceState *dev) {
 	p->sw1 = 0;
 	p->sw2 = 0;
 	p->tx_pending = false;
+	p->tx_remaining_ns = 0;
+	p->character_remaining_ns = 0;
 	p->rx_pending = false;
 	p->cc_io_input = false;
 	p->dmac_tx_clr = false;

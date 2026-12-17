@@ -433,6 +433,7 @@ struct FlatRange {
     uint8_t dirty_log_mask;
     bool romd_mode;
     bool readonly;
+    bool discard_writes;
     bool nonvolatile;
     bool unmergeable;
 };
@@ -450,6 +451,7 @@ section_from_flat_range(FlatRange *fr, FlatView *fv)
         .size = fr->addr.size,
         .offset_within_address_space = int128_get64(fr->addr.start),
         .readonly = fr->readonly,
+        .discard_writes = fr->discard_writes,
         .nonvolatile = fr->nonvolatile,
         .unmergeable = fr->unmergeable,
     };
@@ -462,6 +464,7 @@ static bool flatrange_equal(FlatRange *a, FlatRange *b)
         && a->offset_in_region == b->offset_in_region
         && a->romd_mode == b->romd_mode
         && a->readonly == b->readonly
+        && a->discard_writes == b->discard_writes
         && a->nonvolatile == b->nonvolatile
         && a->unmergeable == b->unmergeable;
 }
@@ -536,6 +539,7 @@ static bool can_merge(FlatRange *r1, FlatRange *r2)
         && r1->dirty_log_mask == r2->dirty_log_mask
         && r1->romd_mode == r2->romd_mode
         && r1->readonly == r2->readonly
+        && r1->discard_writes == r2->discard_writes
         && r1->nonvolatile == r2->nonvolatile
         && !r1->unmergeable && !r2->unmergeable;
 }
@@ -805,6 +809,7 @@ static void render_memory_region(FlatView *view,
                                  Int128 base,
                                  AddrRange clip,
                                  bool readonly,
+                                 bool discard_writes,
                                  bool nonvolatile,
                                  bool unmergeable)
 {
@@ -822,6 +827,7 @@ static void render_memory_region(FlatView *view,
 
     int128_addto(&base, int128_make64(mr->addr));
     readonly |= mr->readonly;
+    discard_writes |= mr->discard_writes;
     nonvolatile |= mr->nonvolatile;
     unmergeable |= mr->unmergeable;
 
@@ -837,14 +843,14 @@ static void render_memory_region(FlatView *view,
         int128_subfrom(&base, int128_make64(mr->alias->addr));
         int128_subfrom(&base, int128_make64(mr->alias_offset));
         render_memory_region(view, mr->alias, base, clip,
-                             readonly, nonvolatile, unmergeable);
+                             readonly, discard_writes, nonvolatile, unmergeable);
         return;
     }
 
     /* Render subregions in priority order. */
     QTAILQ_FOREACH(subregion, &mr->subregions, subregions_link) {
         render_memory_region(view, subregion, base, clip,
-                             readonly, nonvolatile, unmergeable);
+                             readonly, discard_writes, nonvolatile, unmergeable);
     }
 
     if (!mr->terminates) {
@@ -859,6 +865,7 @@ static void render_memory_region(FlatView *view,
     fr.dirty_log_mask = memory_region_get_dirty_log_mask(mr);
     fr.romd_mode = mr->romd_mode;
     fr.readonly = readonly;
+    fr.discard_writes = discard_writes;
     fr.nonvolatile = nonvolatile;
     fr.unmergeable = unmergeable;
 
@@ -910,6 +917,9 @@ void flatview_for_each_range(FlatView *fv, flatview_cb cb , void *opaque)
 static MemoryRegion *memory_region_get_flatview_root(MemoryRegion *mr)
 {
     while (mr->enabled) {
+        if (mr->discard_writes) {
+            return mr;
+        }
         if (mr->alias) {
             if (!mr->alias_offset && int128_ge(mr->size, mr->alias->size)) {
                 /* The alias is included in its entirety.  Use it as
@@ -983,6 +993,7 @@ static void flatview_update_dispatch_section(FlatView *view,
 
     assert(fr && fr->mr == section->mr);
     qatomic_set(&section->readonly, fr->readonly);
+    qatomic_set(&section->discard_writes, fr->discard_writes);
     qatomic_set(&section->nonvolatile, fr->nonvolatile);
 }
 
@@ -1003,6 +1014,7 @@ static void flatview_update_attributes(FlatView *view, FlatView *update)
         qatomic_set(&fr->dirty_log_mask, new_fr->dirty_log_mask);
         qatomic_set(&fr->romd_mode, new_fr->romd_mode);
         qatomic_set(&fr->readonly, new_fr->readonly);
+        qatomic_set(&fr->discard_writes, new_fr->discard_writes);
         qatomic_set(&fr->nonvolatile, new_fr->nonvolatile);
     }
 
@@ -1029,7 +1041,7 @@ static FlatView *generate_memory_topology(MemoryRegion *mr, FlatView *old_view)
     if (mr) {
         render_memory_region(view, mr, int128_zero(),
                              addrrange_make(int128_zero(), int128_2_64()),
-                             false, false, false);
+                             false, false, false, false);
     }
     flatview_simplify(view);
 
@@ -2745,6 +2757,16 @@ void memory_region_set_readonly(MemoryRegion *mr, bool readonly)
     }
 }
 
+void memory_region_set_discard_writes(MemoryRegion *mr, bool discard_writes)
+{
+    if (mr->discard_writes != discard_writes) {
+        memory_region_transaction_begin();
+        mr->discard_writes = discard_writes;
+        memory_region_update_pending |= mr->enabled;
+        memory_region_transaction_commit();
+    }
+}
+
 void memory_region_set_nonvolatile(MemoryRegion *mr, bool nonvolatile)
 {
     if (mr->nonvolatile != nonvolatile) {
@@ -3248,6 +3270,7 @@ static MemoryRegionSection memory_region_find_rcu(MemoryRegion *mr,
     ret.size = range.size;
     ret.offset_within_address_space = int128_get64(range.start);
     ret.readonly = fr->readonly;
+    ret.discard_writes = fr->discard_writes;
     ret.nonvolatile = fr->nonvolatile;
     return ret;
 }

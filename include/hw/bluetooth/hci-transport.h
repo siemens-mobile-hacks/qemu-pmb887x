@@ -4,27 +4,7 @@
 #include "chardev/char.h"
 #include "chardev/char-fe.h"
 #include "qemu/fifo8.h"
-
-#define HCI_MAX_FRAME_SIZE 1030
-
-typedef struct HCICommand {
-    uint8_t type;
-    uint16_t opcode;
-    uint8_t length;
-    uint8_t data[255];
-} QEMU_PACKED HCICommand;
-
-typedef struct HCIComplete {
-    uint8_t type;
-    uint8_t event;
-    uint8_t length;
-    uint8_t credits;
-    uint16_t opcode;
-    uint8_t status;
-} QEMU_PACKED HCIComplete;
-
-_Static_assert(offsetof(HCICommand, data) == 4, "H4 command header size");
-_Static_assert(sizeof(HCIComplete) == 7, "H4 command complete header and status size");
+#include "hw/bluetooth/bt-hci.h"
 
 typedef struct HCITransport HCITransport;
 typedef void HCIReceive(void *opaque, const uint8_t *packet, size_t size);
@@ -39,8 +19,9 @@ struct HCIChardev {
 
 struct HCIChardevClass {
     ChardevClass parent_class;
-    bool (*send)(HCIChardev *controller, const uint8_t *packet, size_t size);
-    bool (*set_address)(HCIChardev *controller, const uint8_t address[6]);
+    enum hci_send_result (*send)(HCIChardev *controller, const uint8_t *packet, size_t size);
+    bool (*can_send_acl)(HCIChardev *controller, const uint8_t *packet, size_t size);
+    bool (*set_address)(HCIChardev *controller, uint16_t opcode, const uint8_t address[6]);
 };
 
 struct HCITransport {
@@ -56,11 +37,14 @@ struct HCITransport {
     void *opaque;
     HCIReceive *receive;
     IOCanReadHandler *capacity;
+    bool (*can_receive)(void *opaque, uint8_t type);
+    void (*flush_acl)(void *opaque, uint16_t handle);
 };
 
 /** Return the H4 frame size, zero for an incomplete header or -1 for an unknown type. */
 int hci_packet_size(const uint8_t *packet, size_t available);
 void hci_transport_init(HCITransport *s, void *opaque, HCIReceive *receive, IOCanReadHandler *capacity);
 void hci_transport_cleanup(HCITransport *s);
-bool hci_transport_send(HCITransport *s, const uint8_t *packet, size_t size);
+enum hci_send_result hci_transport_send(HCITransport *s, const uint8_t *packet, size_t size);
+bool hci_transport_can_send_acl(HCITransport *s, const uint8_t *acl, size_t size);
 bool hci_transport_set_address(HCITransport *s, uint16_t opcode, const uint8_t address[6]);

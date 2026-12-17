@@ -205,6 +205,8 @@ static i2s_timing_t i2s_timing_compute(const i2s_state_t *state, bool transmit) 
 static void i2s_timing_update(i2s_state_t *state) {
 	state->transmit_timing = i2s_timing_compute(state, true);
 	state->receive_timing = i2s_timing_compute(state, false);
+	if (!i2s_transmit_active(state) || !state->transmit_timing.frame_phase)
+		i2s_configure(state, true, 0, 0);
 }
 
 static size_t i2s_advance_frames(const i2s_timing_t *timing, uint64_t *phase, size_t cycles) {
@@ -230,6 +232,7 @@ static void i2s_reset(dsp_device_t *device) {
 	uint32_t clock_hz = state->clock_hz;
 	uint32_t ms_clock_hz = state->ms_clock_hz;
 
+	i2s_configure(state, true, 0, 0);
 	memset(state, 0, sizeof(*state));
 	state->interrupt = interrupt;
 	state->host = host;
@@ -350,7 +353,7 @@ void dsp_i2s_set_ms_clock_hz(dsp_device_t *device, uint32_t frequency_hz) {
 void dsp_i2s_advance(dsp_device_t *device, size_t cycles) {
 	i2s_state_t *state = device->state;
 
-	if (i2s_transmit_active(state)) {
+	if (i2s_transmit_active(state) && state->transmit_timing.frame_phase) {
 		uint16_t configuration = state->registers[TEAK_I2S_TXCONF];
 		size_t frames = i2s_advance_frames(&state->transmit_timing, &state->transmit_phase, cycles);
 		uint32_t sample_rate_hz = state->transmit_timing.sample_rate_hz;
@@ -395,6 +398,8 @@ void dsp_i2s_advance(dsp_device_t *device, size_t cycles) {
 			}
 			i2s_tx_write(state->port.tx_bus, samples, output_frames);
 		}
+		if (!i2s_transmit_active(state))
+			i2s_configure(state, true, 0, 0);
 	}
 	if (i2s_receive_active(state)) {
 		size_t frames = i2s_advance_frames(&state->receive_timing, &state->receive_phase, cycles);

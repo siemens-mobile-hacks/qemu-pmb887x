@@ -87,6 +87,11 @@ static void glue(audio_pcm_hw_alloc_resources_, TYPE)(HW *hw)
 {
     if (glue(audio_get_pdo_, TYPE)(hw->s->dev)->mixing_engine) {
         size_t samples = hw->samples;
+#ifdef DAC
+        if (hw->realtime) {
+            samples = MAX(samples, muldiv64(AUDIO_REALTIME_RING_MS, hw->info.freq, 1000));
+        }
+#endif
         if (samples == 0) {
             audio_bug("Attempted to allocate empty buffer");
         }
@@ -319,6 +324,9 @@ static HW *glue(audio_pcm_hw_add_new_, TYPE)(AudioMixengBackend *s,
             [audio_format_to_index(hw->info.af)];
     }
 
+#ifdef DAC
+    hw->realtime |= audio_is_realtime_out(s);
+#endif
     glue(audio_pcm_hw_alloc_resources_, TYPE)(hw);
 
     QLIST_INSERT_HEAD (&s->glue (hw_head_, TYPE), hw, entries);

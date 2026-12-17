@@ -485,8 +485,6 @@ static uint64_t dsp_io_read(void *opaque, hwaddr haddr, unsigned size) {
 	switch (haddr) {
 		case DSP_CLC:
 			value = pmb887x_clc_get(&p->clc);
-			if (pmb887x_clc_get_rmc(&p->clc) == 0)
-				value |= MOD_CLC_DISS;
 			break;
 
 		case DSP_ID:
@@ -575,22 +573,15 @@ static const MemoryRegionOps io_ops = {
 
 static uint64_t dsp_ram_read(void *opaque, hwaddr haddr, unsigned size) {
 	dsp_state_t *p = opaque;
-	uint64_t value;
 
-	if (!dsp_mcu_interface_is_enabled(p))
-		return 0;
 	dsp_sync_ram_access(p);
-	value = dsp_runtime_shared_read_bytes(p->runtime, haddr, size);
-	return value;
+	return dsp_runtime_shared_read_bytes(p->runtime, haddr, size);
 }
 
 static void dsp_ram_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
 	dsp_state_t *p = opaque;
 
-	if (!dsp_mcu_interface_is_enabled(p))
-		return;
 	dsp_sync_ram_access(p);
-
 	dsp_runtime_shared_write_bytes(p->runtime, haddr, value, size);
 }
 
@@ -627,7 +618,7 @@ static void dsp_init(Object *obj) {
 	memory_region_init_io(&p->regs, obj, &io_ops, p, "pmb887x-dsp-regs", DSP_RAM0);
 	memory_region_add_subregion(&p->mmio, 0, &p->regs);
 	sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
-	qdev_init_gpio_in_named(DEVICE(obj), dsp_reset_input, "RESET", 1);
+	qdev_init_gpio_in_named(DEVICE(obj), dsp_reset_input, "MODULE_RESET", 1);
 	qdev_init_gpio_in_named(DEVICE(obj), dsp_interrupt_input, "INT", PMB887X_DSP_INT_COUNT);
 	qdev_init_gpio_out_named(DEVICE(obj), p->mcu_interrupts, "INT", ARRAY_SIZE(p->mcu_interrupts));
 	qdev_init_gpio_in_named(DEVICE(obj), dsp_input0, "DSPIN0", 1);
@@ -676,6 +667,7 @@ static void dsp_realize(DeviceState *dev, Error **errp) {
 	size_t shared_ram_size;
 
 	pmb887x_mod_debug_init(&p->dbg, dev, &p->regs, &pmb887x_dsp_regs);
+	pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->regs, 0);
 	if (p->config == NULL) {
 		error_setg(errp, "DSP configuration is not set");
 		return;
@@ -691,6 +683,7 @@ static void dsp_realize(DeviceState *dev, Error **errp) {
 	memory_region_init_io(&p->ram, OBJECT(dev), &ram_io_ops, p, "pmb887x-dsp-ram", shared_ram_size);
 	memory_region_add_subregion(&p->mmio, DSP_RAM0, &p->ram);
 	debug_channel_attach_mr(&p->dbg, &p->ram, DSP_RAM_BASE);
+	pmb887x_clc_guard_extra_mmio(&p->clc, &p->dbg, &p->ram, 0);
 	if (p->rom_version == 0)
 		p->rom_version = config->default_rom_version;
 

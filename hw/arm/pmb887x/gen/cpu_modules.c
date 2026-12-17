@@ -11,7 +11,7 @@ static const pmb887x_cpu_module_t pmb8878_modules[] = {
 	{"USB",		0xF047C012,	PMB8878_USB_BASE,		"pmb887x-usb",		"",	"",	NULL,	0,	NULL,	0,	NULL,	0},
 	{"VIC",		0x0031C011,	PMB8878_VIC_BASE,		"pmb887x-vic",		"",	"",	NULL,	0,	NULL,	0,	NULL,	0},
 	{"DMAC",	0x0A141080,	PMB8878_DMAC_BASE,		"pmb887x-dmac",		"",	"",	NULL,	0,	NULL,	0,	NULL,	0},
-	{"SCU",		0xF040C012,	PMB8878_SCU_BASE,		"pmb887x-scu",		"",	"",	NULL,	0,	NULL,	0,	NULL,	0},
+	{"SCU",		0xF040C012,	PMB8878_SCU_BASE,		"pmb887x-scu-v2",	"",	"",	NULL,	0,	NULL,	0,	NULL,	0},
 	{"CGU",		0x00000001,	PMB8878_CGU_BASE,		"pmb887x-cgu",		"",	"",	NULL,	0,	NULL,	0,	NULL,	0},
 	{"SCCU",	0x00000002,	PMB8878_SCCU_BASE,		"pmb887x-sccu",		"",	"",	NULL,	0,	NULL,	0,	NULL,	0},
 	{"RTC",		0xF049C011,	PMB8878_RTC_BASE,		"pmb887x-rtc",		"",	"",	NULL,	0,	NULL,	0,	NULL,	0},
@@ -316,6 +316,7 @@ static const int pmb8876_capcom1_irqs[] = {
 static const pmb887x_cpu_module_gpio_t pmb8876_capcom1_gpios[] = {
 	{"CC2",	PMB8876_GPIO_USART0_CTS,	2,	PMB887X_GPIO_DIR_IN,	PMB887X_GPIO_PULL_NONE},
 	{"CC6",	PMB8876_GPIO_DSPOUT0,		2,	PMB887X_GPIO_DIR_IN,	PMB887X_GPIO_PULL_NONE},
+	{"CC5",	PMB8876_GPIO_RF_STR1,		2,	PMB887X_GPIO_DIR_OUT,	PMB887X_GPIO_PULL_NONE},
 	{"CC3",	PMB8876_GPIO_CIF_RESET,		1,	PMB887X_GPIO_DIR_IN,	PMB887X_GPIO_PULL_NONE},
 };
 
@@ -371,6 +372,7 @@ static const pmb887x_cpu_module_gpio_t pmb8876_scu_gpios[] = {
 	{"EXTI4",	PMB8876_GPIO_RF_STR0,		1,	PMB887X_GPIO_DIR_IN,	PMB887X_GPIO_PULL_NONE},
 	{"EXTI4",	PMB8876_GPIO_CLKOUT0,		3,	PMB887X_GPIO_DIR_IN,	PMB887X_GPIO_PULL_NONE},
 	{"EXTI4",	PMB8876_GPIO_DIF_RD,		1,	PMB887X_GPIO_DIR_IN,	PMB887X_GPIO_PULL_NONE},
+	{"EXTI7",	PMB8876_GPIO_DIF_HD,		2,	PMB887X_GPIO_DIR_IN,	PMB887X_GPIO_PULL_NONE},
 	{"EXTI6",	PMB8876_GPIO_DIF_RESET2,	2,	PMB887X_GPIO_DIR_IN,	PMB887X_GPIO_PULL_NONE},
 	{"EXTI5",	PMB8876_GPIO_USIF_RXD_MRST,	1,	PMB887X_GPIO_DIR_IN,	PMB887X_GPIO_PULL_NONE},
 };
@@ -384,7 +386,6 @@ static const pmb887x_cpu_module_gpio_t pmb8876_cgu_gpios[] = {
 };
 
 static const int pmb8876_sccu_irqs[] = {
-	PMB8876_SCCU_UNK_IRQ,
 	PMB8876_SCCU_WAKE_IRQ
 };
 
@@ -582,14 +583,14 @@ static const pmb887x_cpu_module_t pmb8876_modules[] = {
 	{"CAPCOM0",	0x00005011,	PMB8876_CAPCOM0_BASE,	"pmb887x-capcom",	"FPI2",		"FPI2",		pmb8876_capcom0_irqs,	ARRAY_SIZE(pmb8876_capcom0_irqs),	pmb8876_capcom0_gpios,	ARRAY_SIZE(pmb8876_capcom0_gpios),	NULL,				0},
 	{"CAPCOM1",	0x00005011,	PMB8876_CAPCOM1_BASE,	"pmb887x-capcom",	"FPI2",		"FPI2",		pmb8876_capcom1_irqs,	ARRAY_SIZE(pmb8876_capcom1_irqs),	pmb8876_capcom1_gpios,	ARRAY_SIZE(pmb8876_capcom1_gpios),	NULL,				0},
 	{"GPIO",	0xF023C032,	PMB8876_GPIO_BASE,		"pmb887x-gpio",		"FPI2",		"FPI2",		NULL,					0,									pmb8876_gpio_gpios,		ARRAY_SIZE(pmb8876_gpio_gpios),		NULL,				0},
-	{"SCU",		0xF040C012,	PMB8876_SCU_BASE,		"pmb887x-scu",		"WDT",		"FPI2",		pmb8876_scu_irqs,		ARRAY_SIZE(pmb8876_scu_irqs),		pmb8876_scu_gpios,		ARRAY_SIZE(pmb8876_scu_gpios),		NULL,				0},
+	{"SCU",		0xF040C012,	PMB8876_SCU_BASE,		"pmb887x-scu-v2",	"WDT",		"FPI2",		pmb8876_scu_irqs,		ARRAY_SIZE(pmb8876_scu_irqs),		pmb8876_scu_gpios,		ARRAY_SIZE(pmb8876_scu_gpios),		NULL,				0},
 	{"CGU",		0x00000001,	PMB8876_CGU_BASE,		"pmb887x-cgu",		"",			"FPI2",		pmb8876_cgu_irqs,		ARRAY_SIZE(pmb8876_cgu_irqs),		pmb8876_cgu_gpios,		ARRAY_SIZE(pmb8876_cgu_gpios),		NULL,				0},
 	{"SCCU",	0x00000002,	PMB8876_SCCU_BASE,		"pmb887x-sccu",		"OSC",		"FPI2",		pmb8876_sccu_irqs,		ARRAY_SIZE(pmb8876_sccu_irqs),		NULL,					0,									NULL,				0},
 	{"RTC",		0xF049C011,	PMB8876_RTC_BASE,		"pmb887x-rtc",		"RTC",		"FPI2",		pmb8876_rtc_irqs,		ARRAY_SIZE(pmb8876_rtc_irqs),		NULL,					0,									NULL,				0},
 	{"GPTU0",	0x0001C011,	PMB8876_GPTU0_BASE,		"pmb887x-gptu",		"FPI2",		"FPI2",		pmb8876_gptu0_irqs,		ARRAY_SIZE(pmb8876_gptu0_irqs),		NULL,					0,									NULL,				0},
 	{"GPTU1",	0x0001C011,	PMB8876_GPTU1_BASE,		"pmb887x-gptu",		"FPI2",		"FPI2",		pmb8876_gptu1_irqs,		ARRAY_SIZE(pmb8876_gptu1_irqs),		NULL,					0,									NULL,				0},
 	{"STM",		0x0000C011,	PMB8876_STM_BASE,		"pmb887x-stm",		"FPI2",		"FPI2",		NULL,					0,									NULL,					0,									NULL,				0},
-	{"ADC",		0xF024C021,	PMB8876_ADC_BASE,		"pmb887x-adc",		"FSYS",		"FPI2",		pmb8876_adc_irqs,		ARRAY_SIZE(pmb8876_adc_irqs),		NULL,					0,									NULL,				0},
+	{"ADC",		0xF024C021,	PMB8876_ADC_BASE,		"pmb887x-adc",		"FPI2",		"FPI2",		pmb8876_adc_irqs,		ARRAY_SIZE(pmb8876_adc_irqs),		NULL,					0,									NULL,				0},
 	{"KEYPAD",	0xF046C021,	PMB8876_KEYPAD_BASE,	"pmb887x-keypad",	"",			"FPI2",		pmb8876_keypad_irqs,	ARRAY_SIZE(pmb8876_keypad_irqs),	pmb8876_keypad_gpios,	ARRAY_SIZE(pmb8876_keypad_gpios),	NULL,				0},
 	{"DSP",		0xF022C031,	PMB8876_DSP_BASE,		"pmb887x-dsp",		"DSP",		"FPI3",		NULL,					0,									pmb8876_dsp_gpios,		ARRAY_SIZE(pmb8876_dsp_gpios),		NULL,				0},
 	{"GPRSCU",	0xF003C022,	PMB8876_GPRSCU_BASE,	"pmb887x-gprscu",	"FSYS",		"FPI3",		pmb8876_gprscu_irqs,	ARRAY_SIZE(pmb8876_gprscu_irqs),	NULL,					0,									NULL,				0},
@@ -922,6 +923,7 @@ static const pmb887x_cpu_module_gpio_t pmb8875_capcom1_gpios[] = {
 	{"CC0",	PMB8875_GPIO_KP_IN5,		2,	PMB887X_GPIO_DIR_IN,	PMB887X_GPIO_PULL_NONE},
 	{"CC2",	PMB8875_GPIO_USART0_CTS,	2,	PMB887X_GPIO_DIR_IN,	PMB887X_GPIO_PULL_NONE},
 	{"CC6",	PMB8875_GPIO_DSPOUT0,		2,	PMB887X_GPIO_DIR_IN,	PMB887X_GPIO_PULL_NONE},
+	{"CC3",	PMB8875_GPIO_USART1_CTS,	2,	PMB887X_GPIO_DIR_IN,	PMB887X_GPIO_PULL_NONE},
 	{"CC7",	PMB8875_GPIO_SSC2_MRST,		2,	PMB887X_GPIO_DIR_IN,	PMB887X_GPIO_PULL_NONE},
 };
 
@@ -935,9 +937,6 @@ static const int pmb8875_scu_irqs[] = {
 	PMB8875_SCU_EXTI2_IRQ,
 	PMB8875_SCU_EXTI3_IRQ,
 	PMB8875_SCU_EXTI4_IRQ,
-	PMB8875_SCU_EXTI5_IRQ,
-	PMB8875_SCU_EXTI6_IRQ,
-	PMB8875_SCU_EXTI7_IRQ,
 	PMB8875_SCU_PM_INT_IRQ,
 	PMB8875_SCU_DSP0_IRQ,
 	PMB8875_SCU_DSP1_IRQ,
@@ -945,7 +944,9 @@ static const int pmb8875_scu_irqs[] = {
 	PMB8875_SCU_DSP3_IRQ,
 	PMB8875_SCU_UNK0_IRQ,
 	PMB8875_SCU_UNK1_IRQ,
-	PMB8875_SCU_UNK2_IRQ
+	PMB8875_SCU_UNK2_IRQ,
+	PMB8875_SCU_UNK3_IRQ,
+	PMB8875_SCU_UNK4_IRQ
 };
 
 static const pmb887x_cpu_module_gpio_t pmb8875_scu_gpios[] = {
@@ -972,8 +973,8 @@ static const pmb887x_cpu_module_gpio_t pmb8875_cgu_gpios[] = {
 };
 
 static const int pmb8875_sccu_irqs[] = {
-	PMB8875_SCCU_UNK_IRQ,
-	PMB8875_SCCU_WAKE_IRQ
+	PMB8875_SCCU_WAKE_IRQ,
+	PMB8875_SCCU_HWWUP_IRQ
 };
 
 static const int pmb8875_rtc_irqs[] = {
@@ -1089,7 +1090,7 @@ static const pmb887x_cpu_module_t pmb8875_modules[] = {
 	{"CAPCOM0",	0x00005003,	PMB8875_CAPCOM0_BASE,	"pmb887x-capcom",	"FPI2",		"",	pmb8875_capcom0_irqs,	ARRAY_SIZE(pmb8875_capcom0_irqs),	pmb8875_capcom0_gpios,	ARRAY_SIZE(pmb8875_capcom0_gpios),	NULL,				0},
 	{"CAPCOM1",	0x00005003,	PMB8875_CAPCOM1_BASE,	"pmb887x-capcom",	"FPI2",		"",	pmb8875_capcom1_irqs,	ARRAY_SIZE(pmb8875_capcom1_irqs),	pmb8875_capcom1_gpios,	ARRAY_SIZE(pmb8875_capcom1_gpios),	NULL,				0},
 	{"GPIO",	0xF023C000,	PMB8875_GPIO_BASE,		"pmb887x-gpio",		"FPI2",		"",	NULL,					0,									pmb8875_gpio_gpios,		ARRAY_SIZE(pmb8875_gpio_gpios),		NULL,				0},
-	{"SCU",		0xF040C000,	PMB8875_SCU_BASE,		"pmb887x-scu",		"WDT",		"",	pmb8875_scu_irqs,		ARRAY_SIZE(pmb8875_scu_irqs),		pmb8875_scu_gpios,		ARRAY_SIZE(pmb8875_scu_gpios),		NULL,				0},
+	{"SCU",		0xF040C000,	PMB8875_SCU_BASE,		"pmb887x-scu-v1",	"WDT",		"",	pmb8875_scu_irqs,		ARRAY_SIZE(pmb8875_scu_irqs),		pmb8875_scu_gpios,		ARRAY_SIZE(pmb8875_scu_gpios),		NULL,				0},
 	{"CGU",		0x00000001,	PMB8875_CGU_BASE,		"pmb887x-cgu",		"",			"",	pmb8875_cgu_irqs,		ARRAY_SIZE(pmb8875_cgu_irqs),		pmb8875_cgu_gpios,		ARRAY_SIZE(pmb8875_cgu_gpios),		NULL,				0},
 	{"SCCU",	0x00000002,	PMB8875_SCCU_BASE,		"pmb887x-sccu",		"OSC",		"",	pmb8875_sccu_irqs,		ARRAY_SIZE(pmb8875_sccu_irqs),		NULL,					0,									NULL,				0},
 	{"RTC",		0xF049C000,	PMB8875_RTC_BASE,		"pmb887x-rtc",		"RTC",		"",	pmb8875_rtc_irqs,		ARRAY_SIZE(pmb8875_rtc_irqs),		NULL,					0,									NULL,				0},
@@ -1097,7 +1098,7 @@ static const pmb887x_cpu_module_t pmb8875_modules[] = {
 	{"GPTU0",	0x0001C002,	PMB8875_GPTU0_BASE,		"pmb887x-gptu",		"FPI2",		"",	pmb8875_gptu0_irqs,		ARRAY_SIZE(pmb8875_gptu0_irqs),		NULL,					0,									NULL,				0},
 	{"GPTU1",	0x0001C002,	PMB8875_GPTU1_BASE,		"pmb887x-gptu",		"FPI2",		"",	pmb8875_gptu1_irqs,		ARRAY_SIZE(pmb8875_gptu1_irqs),		NULL,					0,									NULL,				0},
 	{"STM",		0x0000C002,	PMB8875_STM_BASE,		"pmb887x-stm",		"FPI2",		"",	NULL,					0,									NULL,					0,									NULL,				0},
-	{"ADC",		0xF024C010,	PMB8875_ADC_BASE,		"pmb887x-adc",		"FSYS",		"",	pmb8875_adc_irqs,		ARRAY_SIZE(pmb8875_adc_irqs),		NULL,					0,									NULL,				0},
+	{"ADC",		0xF024C010,	PMB8875_ADC_BASE,		"pmb887x-adc",		"FPI2",		"",	pmb8875_adc_irqs,		ARRAY_SIZE(pmb8875_adc_irqs),		NULL,					0,									NULL,				0},
 	{"KEYPAD",	0xF046C000,	PMB8875_KEYPAD_BASE,	"pmb887x-keypad",	"",			"",	pmb8875_keypad_irqs,	ARRAY_SIZE(pmb8875_keypad_irqs),	pmb8875_keypad_gpios,	ARRAY_SIZE(pmb8875_keypad_gpios),	NULL,				0},
 	{"DSP",		0xF022C010,	PMB8875_DSP_BASE,		"pmb887x-dsp",		"DSP",		"",	NULL,					0,									pmb8875_dsp_gpios,		ARRAY_SIZE(pmb8875_dsp_gpios),		NULL,				0},
 	{"GPRSCU",	0xF003C010,	PMB8875_GPRSCU_BASE,	"pmb887x-gprscu",	"FSYS",		"",	pmb8875_gprscu_irqs,	ARRAY_SIZE(pmb8875_gprscu_irqs),	NULL,					0,									NULL,				0},
