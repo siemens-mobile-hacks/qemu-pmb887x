@@ -78,6 +78,7 @@ static pmb887x_dev_t devices_meta[] = {
 	// LCD
 	{ .name = "jbt6k71" },
 	{ .name = "ssd1286" },
+	{ .name = "s6b33b2" },
 	{ .name = "pcf8882" },
 	{ .name = "hx5050a" },
 	{ .name = "l2f50333t" },
