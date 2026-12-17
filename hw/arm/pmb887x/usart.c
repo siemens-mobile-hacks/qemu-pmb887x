@@ -272,6 +272,10 @@ static void usart_flow_control_update(pmb887x_usart_t *p) {
 		usart_tx_start(p);
 }
 
+static void usart_update_txd(pmb887x_usart_t *p) {
+	qemu_set_irq(p->gpio_txd, !p->is_tx_busy);
+}
+
 static void usart_update_state(pmb887x_usart_t *p) {
 	if (usart_is_rx_fifo_enabled(p)) {
 		if ((p->rxfcon & USART_RXFCON_RXFFLU)) {
@@ -297,6 +301,7 @@ static void usart_update_state(pmb887x_usart_t *p) {
 		if (p->is_tx_busy) {
 			timer_del(p->tx_timer);
 			p->is_tx_busy = false;
+			usart_update_txd(p);
 		}
 	}
 
@@ -461,6 +466,7 @@ static void usart_tx_load_frame(pmb887x_usart_t *p, int64_t start_ns) {
 	p->tx_frame = fifo32_pop(p->tx_fifo);
 	p->tx_frame_end_ns = start_ns + frame_ns;
 	p->is_tx_busy = true;
+	usart_update_txd(p);
 	if (usart_tb_irq(p))
 		pmb887x_srb_set_isr(&p->srb, USART_ISR_TB);
 	usart_handle_dma(p);
@@ -547,6 +553,7 @@ static void usart_tx_timer(void *opaque) {
 			usart_tx_load_frame(p, p->tx_frame_end_ns);
 	}
 
+	usart_update_txd(p);
 	if (p->is_tx_busy)
 		timer_mod_ns(p->tx_timer, p->tx_frame_end_ns);
 }
@@ -973,6 +980,7 @@ static void usart_reset(DeviceState *dev) {
 	fifo32_reset(&p->rx_fifo_single);
 
 	p->is_tx_busy = false;
+	usart_update_txd(p);
 	p->autobaud_pending = false;
 
 	p->pisel = 0;
