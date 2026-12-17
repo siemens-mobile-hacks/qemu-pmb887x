@@ -210,6 +210,32 @@ static void test_invalidate_and_rehabilitate(void)
     gsm_sim_fs_destroy(&card.fs);
 }
 
+static void test_invalidated_binary(void)
+{
+    TestCard card;
+    const uint8_t data[] = { 0x12, 0x34 };
+
+    test_card_init(&card, true);
+    test_card_select(&card, TEST_DF);
+    test_card_select(&card, TEST_EF_PROTECTED);
+    card.fs.selected_file->invalidated = true;
+    card.fs.selected_file->access_when_invalidated = true;
+    g_assert_cmphex(test_card_read(&card), ==, GSM11_STATUS_ACCESS_DENIED);
+    gsm_sim_fs_update_binary(&card.fs, 0, data, sizeof(data), &card.response);
+    g_assert_cmphex(test_card_status(&card), ==, GSM11_STATUS_ACCESS_DENIED);
+
+    g_assert_cmphex(test_card_verify(&card, TEST_CHV1, PIN1), ==, GSM11_STATUS_SUCCESS);
+    gsm_sim_fs_update_binary(&card.fs, 0, data, sizeof(data), &card.response);
+    g_assert_cmphex(test_card_status(&card), ==, GSM11_STATUS_SUCCESS);
+    g_assert_cmphex(test_card_read(&card), ==, GSM11_STATUS_SUCCESS);
+    g_assert_cmpmem(card.response.data, sizeof(data), data, sizeof(data));
+    gsm_sim_fs_rehabilitate(&card.fs, &card.response);
+    g_assert_cmphex(test_card_status(&card), ==, GSM11_STATUS_ACCESS_DENIED);
+    test_card_select(&card, TEST_EF_PROTECTED);
+    g_assert_cmphex(card.response.data[TEST_EF_FILE_STATUS], ==, 0x04);
+    gsm_sim_fs_destroy(&card.fs);
+}
+
 static void test_increase_indicator(void)
 {
     TestCard card;
@@ -233,6 +259,7 @@ int main(int argc, char **argv)
     g_test_add_func("/smartcard/gsm-sim-fs/change-chv2", test_change_chv2);
     g_test_add_func("/smartcard/gsm-sim-fs/invalidate-and-rehabilitate",
                     test_invalidate_and_rehabilitate);
+    g_test_add_func("/smartcard/gsm-sim-fs/invalidated-binary", test_invalidated_binary);
     g_test_add_func("/smartcard/gsm-sim-fs/increase-indicator",
                     test_increase_indicator);
     return g_test_run();

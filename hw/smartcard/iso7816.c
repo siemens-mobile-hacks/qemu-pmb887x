@@ -299,7 +299,7 @@ static void iso7816_card_answer_to_reset(ISO7816Card *card)
     card->pps_allowed = true;
     card->clocks_per_etu = iso7816_fidi_to_clocks_per_etu(ISO7816_DEFAULT_FIDI);
     card->pps_clocks_per_etu = 0;
-    card->processing_ns = klass->atr_delay_ns;
+    card->processing_ns = card->atr_delay_ns;
     iso7816_card_trace_bytes(card, "ATR", atr, atr_size);
     iso7816_card_queue_bytes(card, atr, atr_size);
 }

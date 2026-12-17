@@ -12,7 +12,7 @@
 #define GSM_SIM_FS_CHARACTERISTICS 0x11
 #define GSM_SIM_FS_CHARACTERISTICS_CHV1_DISABLED 0x80
 #define GSM_SIM_FS_FILE_STATUS_VALID 0x01
-#define GSM_SIM_FS_FILE_STATUS_INVALIDATED 0x00
+#define GSM_SIM_FS_FILE_STATUS_ACCESS_WHEN_INVALIDATED 0x04
 #define GSM_SIM_FS_INCREASE_ALLOWED 0x40
 #define GSM_SIM_FS_SECRET_CODE_COUNT 9
 #define GSM_SIM_FS_SECRET_CODE_INITIALIZED 0x80
@@ -162,6 +162,20 @@ static bool gsm_sim_fs_is_allowed(GSMSimFS *fs, const GSMSimFile *file,
     }
 }
 
+static bool gsm_sim_file_is_present(GSMSimFS *fs, const GSMSimFile *file)
+{
+    if (!file->definition->hide_if_empty)
+        return !file->definition->optional_min_size || file->size;
+
+    for (size_t i = 0; i < fs->files_count; i++) {
+        const GSMSimFile *child = &fs->files[i];
+
+        if (child->definition->parent_id == file->definition->id && child->size)
+            return true;
+    }
+    return false;
+}
+
 static uint8_t gsm_sim_fs_count_children(GSMSimFS *fs, uint16_t parent_id,
                                          bool directories)
 {
@@ -171,7 +185,8 @@ static uint8_t gsm_sim_fs_count_children(GSMSimFS *fs, uint16_t parent_id,
         const GSMSimFile *file = &fs->files[i];
 
         if (file->definition->parent_id == parent_id &&
-            gsm_sim_file_is_directory(file) == directories) {
+            gsm_sim_file_is_directory(file) == directories &&
+            gsm_sim_file_is_present(fs, file)) {
             count++;
         }
     }
@@ -264,9 +279,10 @@ static uint8_t gsm_sim_fs_encode_ef(const GSMSimFile *file, uint8_t *response)
         gsm_sim_fs_encode_increase(file);
     memcpy(response + GSM_SIM_FS_RESPONSE_ACCESS, file->definition->access,
            GSM_SIM_FS_ACCESS_SIZE);
-    response[GSM_SIM_FS_RESPONSE_FILE_STATUS] =
-        file->invalidated ? GSM_SIM_FS_FILE_STATUS_INVALIDATED
-                          : GSM_SIM_FS_FILE_STATUS_VALID;
+    if (!file->invalidated)
+        response[GSM_SIM_FS_RESPONSE_FILE_STATUS] = GSM_SIM_FS_FILE_STATUS_VALID;
+    if (file->access_when_invalidated)
+        response[GSM_SIM_FS_RESPONSE_FILE_STATUS] |= GSM_SIM_FS_FILE_STATUS_ACCESS_WHEN_INVALIDATED;
     response[GSM_SIM_FS_RESPONSE_DATA_SIZE] = GSM_SIM_FS_EF_DATA_SIZE;
     response[GSM_SIM_FS_RESPONSE_EF_STRUCTURE] =
         gsm_sim_file_ef_structure(file);
@@ -322,6 +338,8 @@ void gsm_sim_fs_init(GSMSimFS *fs, const GSMSimFileDefinition *definitions,
         GSMSimFile *file = &fs->files[i];
 
         file->definition = definition;
+        if (definition->optional_min_size)
+            continue;
         file->size = definition->size;
         if (definition->size == 0) {
             continue;
@@ -351,7 +369,8 @@ GSMSimFile *gsm_sim_fs_find(GSMSimFS *fs, uint16_t id, uint16_t parent_id)
     for (size_t i = 0; i < fs->files_count; i++) {
         const GSMSimFileDefinition *definition = fs->files[i].definition;
 
-        if (definition->id == id && definition->parent_id == parent_id) {
+        if (definition->id == id && definition->parent_id == parent_id &&
+            gsm_sim_file_is_present(fs, &fs->files[i])) {
             return &fs->files[i];
         }
     }
@@ -437,7 +456,7 @@ static uint16_t gsm_sim_fs_validate_binary(GSMSimFS *fs,
     if (!gsm_sim_fs_is_allowed(fs, file, operation)) {
         return GSM11_STATUS_ACCESS_DENIED;
     }
-    if (file->invalidated) {
+    if (file->invalidated && !file->access_when_invalidated) {
         return GSM11_STATUS_INVALIDATION_CONTRADICTION;
     }
     if (offset >= file->size) {
@@ -544,7 +563,7 @@ static uint16_t gsm_sim_fs_validate_record(GSMSimFS *fs,
     if (!gsm_sim_fs_is_allowed(fs, file, operation)) {
         return GSM11_STATUS_ACCESS_DENIED;
     }
-    if (file->invalidated) {
+    if (file->invalidated && !file->access_when_invalidated) {
         return GSM11_STATUS_INVALIDATION_CONTRADICTION;
     }
     if (length != file->definition->record_size) {
@@ -662,7 +681,7 @@ static uint16_t gsm_sim_fs_validate_seek(GSMSimFS *fs, uint8_t type,
     if (!gsm_sim_fs_is_allowed(fs, file, GSM_SIM_FS_ACCESS_READ)) {
         return GSM11_STATUS_ACCESS_DENIED;
     }
-    if (file->invalidated) {
+    if (file->invalidated && !file->access_when_invalidated) {
         return GSM11_STATUS_INVALIDATION_CONTRADICTION;
     }
     if (type > GSM_SIM_FS_SEEK_TYPE_2 || mode > GSM_SIM_FS_SEEK_PREVIOUS) {

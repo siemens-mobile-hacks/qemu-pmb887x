@@ -89,6 +89,7 @@ struct ISO7816Card {
     uint32_t clocks_per_etu;
     uint32_t pps_clocks_per_etu;
     int64_t processing_ns;
+    int64_t atr_delay_ns;
 };
 
 struct ISO7816CardClass {
@@ -100,7 +101,6 @@ struct ISO7816CardClass {
     void (*exchange)(ISO7816Card *card, const uint8_t *command, size_t size,
                      uint32_t exchange_id);
     int64_t (*processing_ns)(ISO7816Card *card, const uint8_t *header);
-    int64_t atr_delay_ns;
 };
 
 void iso7816_card_complete(ISO7816Card *card, uint32_t exchange_id,

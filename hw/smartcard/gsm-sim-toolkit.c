@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "qemu/bswap.h"
 
 #include "hw/smartcard/gsm11.h"
+#include "gsm-sim-fs.h"
 #include "gsm-sim-toolkit.h"
 
 #define GSM_SIM_TOOLKIT_PROACTIVE_COMMAND_TAG 0xD0
@@ -13,6 +15,10 @@
 #define GSM_SIM_TOOLKIT_ITEM_TAG 0x8F
 #define GSM_SIM_TOOLKIT_ITEM_IDENTIFIER_TAG 0x10
 #define GSM_SIM_TOOLKIT_COMPREHENSION_REQUIRED 0x80
+#define GSM_SIM_TOOLKIT_FILE_LIST_TAG 0x92
+#define GSM_SIM_TOOLKIT_REFRESH 0x01
+#define GSM_SIM_TOOLKIT_FILE_PATH_SIZE 6
+#define GSM_SIM_TOOLKIT_REFRESH_MAX_FILES 2
 #define GSM_SIM_TOOLKIT_SET_UP_MENU 0x25
 #define GSM_SIM_TOOLKIT_DISPLAY_TEXT 0x21
 #define GSM_SIM_TOOLKIT_WAIT_FOR_USER 0x80
@@ -101,6 +107,39 @@ static void gsm_sim_toolkit_queue_menu(GSMSimToolkit *toolkit)
     gsm_sim_toolkit_write_text(&writer, GSM_SIM_TOOLKIT_ITEM_TAG,
                                GSM_SIM_TOOLKIT_INFO_ITEM,
                                GSM_SIM_TOOLKIT_INFO_TITLE);
+    if (toolkit->refresh_enabled) {
+        gsm_sim_toolkit_write_text(&writer, GSM_SIM_TOOLKIT_ITEM_TAG,
+                                   GSM_SIM_TOOLKIT_REFRESH_ITEM, "Refresh");
+        gsm_sim_toolkit_write_text(&writer, GSM_SIM_TOOLKIT_ITEM_TAG,
+                                   GSM_SIM_TOOLKIT_INIT_FILES_ITEM, "Init + files");
+        gsm_sim_toolkit_write_text(&writer, GSM_SIM_TOOLKIT_ITEM_TAG,
+                                   GSM_SIM_TOOLKIT_INIT_ITEM, "Init");
+        gsm_sim_toolkit_write_text(&writer, GSM_SIM_TOOLKIT_ITEM_TAG,
+                                   GSM_SIM_TOOLKIT_FULL_ITEM, "Full refresh");
+        gsm_sim_toolkit_write_text(&writer, GSM_SIM_TOOLKIT_ITEM_TAG,
+                                   GSM_SIM_TOOLKIT_RESET_ITEM, "Reset");
+    }
+    gsm_sim_toolkit_queue(toolkit, &writer);
+}
+
+void gsm_sim_toolkit_refresh(GSMSimToolkit *toolkit, enum GSMSimToolkitRefreshMode mode,
+                             uint16_t df, const uint16_t *ids, size_t count)
+{
+    GSMSimToolkitWriter writer;
+    gsm_sim_toolkit_start(toolkit, &writer, GSM_SIM_TOOLKIT_REFRESH, mode, GSM_SIM_TOOLKIT_DEVICE_ME);
+    if (mode == GSM_SIM_TOOLKIT_REFRESH_FILE_CHANGE || mode == GSM_SIM_TOOLKIT_REFRESH_INIT_FILES) {
+        uint8_t files[1 + GSM_SIM_TOOLKIT_FILE_PATH_SIZE * GSM_SIM_TOOLKIT_REFRESH_MAX_FILES];
+        g_assert(count && count <= GSM_SIM_TOOLKIT_REFRESH_MAX_FILES);
+        files[0] = count;
+        for (size_t i = 0; i < count; i++) {
+            uint8_t *path = files + 1 + GSM_SIM_TOOLKIT_FILE_PATH_SIZE * i;
+            stw_be_p(path, GSM_SIM_FS_MF_ID);
+            stw_be_p(path + 2, df);
+            stw_be_p(path + 4, ids[i]);
+        }
+        gsm_sim_toolkit_write(&writer, GSM_SIM_TOOLKIT_FILE_LIST_TAG, files,
+                              1 + GSM_SIM_TOOLKIT_FILE_PATH_SIZE * count);
+    }
     gsm_sim_toolkit_queue(toolkit, &writer);
 }
 
@@ -128,11 +167,13 @@ void gsm_sim_toolkit_reset(GSMSimToolkit *toolkit)
     toolkit->command_size = 0;
     toolkit->command_pending = false;
     toolkit->command_number = 0;
+    toolkit->refresh_enabled = false;
 }
 
-void gsm_sim_toolkit_terminal_profile(GSMSimToolkit *toolkit,
+void gsm_sim_toolkit_terminal_profile(GSMSimToolkit *toolkit, bool refresh,
                                       ISO7816Response *response)
 {
+    toolkit->refresh_enabled = refresh;
     gsm_sim_toolkit_queue_menu(toolkit);
     gsm_sim_toolkit_set_status(response, GSM11_STATUS_SUCCESS);
 }
