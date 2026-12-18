@@ -7,6 +7,7 @@
 #include "hw/audio/pcm-out.h"
 #include "hw/core/qdev.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/core/qdev-properties-system.h"
 #include "system/debug-channel.h"
 
 #define TYPE_SPEAKER "speaker"
@@ -29,6 +30,7 @@ struct Speaker {
     DeviceState parent_obj;
     DebugChannel dbg;
     AudioLineSinkPort input;
+    AudioBackend *audio_be;
     GPtrArray *streams;
     int32_t gain_mb;
 };
@@ -55,7 +57,7 @@ static SpeakerStream *speaker_add_stream(Speaker *s, unsigned stream)
 
     entry->name = g_strdup_printf("%s.%u", name, stream);
     entry->gain_q16 = speaker_mb_to_q16(s->gain_mb);
-    pcm_out_init(&entry->out, NULL, entry->name, SPEAKER_PERIOD_MS, &s->dbg);
+    pcm_out_init(&entry->out, s->audio_be, entry->name, SPEAKER_PERIOD_MS, &s->dbg);
     if (stream >= s->streams->len) {
         g_ptr_array_set_size(s->streams, stream + 1);
     }
@@ -186,6 +188,7 @@ static void speaker_unrealize(DeviceState *dev)
 }
 
 static const Property speaker_properties[] = {
+    DEFINE_AUDIO_PROPERTIES(Speaker, audio_be),
     DEFINE_PROP_INT32("gain", Speaker, gain_mb, 0),
 };
 
