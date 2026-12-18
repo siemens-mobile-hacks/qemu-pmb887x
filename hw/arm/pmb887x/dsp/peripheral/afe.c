@@ -1,5 +1,8 @@
 #include "qemu/osdep.h"
 
+#include <math.h>
+
+#include "hw/audio/audio-input.h"
 #include "hw/audio/audio-line.h"
 #include "hw/arm/pmb887x/dsp/peripheral/internal.h"
 #include "hw/arm/pmb887x/gen/dsp.h"
@@ -24,6 +27,12 @@ static const uint16_t AFE_CONTROL_MASK = TEAK_AFE_BCON_MODE | TEAK_AFE_BCON_RXST
 #define AFE_OUTPUT_BUFFER_MS	60
 #define AFE_RING_POSITIONS	64
 #define AFE_MS_CLOCK_DIVIDER	13
+#define AFE_TX_UNITY_GAIN_Q16	(1 << 16)
+#define AFE_V1_TX_GAIN_STEP_DB	6
+
+/* Measured talk-mode converter offsets; each is the same at every gain setting. */
+#define AFE_V1_TX_OFFSET		23
+#define AFE_V2_TX_OFFSET		-151
 
 static const uint16_t AFE_POWER_DOWN_SAMPLES[] = {
 	0x85EA, 0x85F3, 0xB12F, 0x8000, 0x9048, 0x8A3B, 0x81C2, 0x8BCF,
@@ -36,9 +45,23 @@ static const uint16_t AFE_POWER_DOWN_SAMPLES[] = {
 	0x85FB, 0x85E1, 0x85FA, 0x85E4, 0x85F5, 0x85EA, 0x85EF, 0x85F0,
 };
 
+typedef enum afe_input_id_t afe_input_id_t;
 typedef enum afe_output_id_t afe_output_id_t;
+typedef enum afe_version_t afe_version_t;
 typedef struct afe_output_t afe_output_t;
 typedef struct afe_state_t afe_state_t;
+typedef struct afe_transmit_control_t afe_transmit_control_t;
+
+enum afe_version_t {
+	AFE_VERSION_1 = 1,
+	AFE_VERSION_2 = 2,
+};
+
+enum afe_input_id_t {
+	AFE_INPUT_MIC1,
+	AFE_INPUT_MIC2,
+	AFE_INPUT_COUNT,
+};
 
 enum afe_output_id_t {
 	AFE_OUTPUT_LINE_OUT,
@@ -66,7 +89,16 @@ static const afe_output_t AFE_OUTPUTS[AFE_OUTPUT_COUNT] = {
 	},
 };
 
+struct afe_transmit_control_t {
+	bool powered_down;
+	bool talk;
+	bool input_enabled;
+	int gain_db;
+	int offset;
+};
+
 struct afe_state_t {
+	afe_version_t version;
 	uint16_t registers[AFE_REGISTER_COUNT];
 	dsp_device_t *interrupt;
 	dsp_host_t host;
@@ -81,6 +113,10 @@ struct afe_state_t {
 	uint64_t clock_phase;
 	AudioLineBus *output_buses[AFE_OUTPUT_COUNT];
 	bool output_active[AFE_OUTPUT_COUNT];
+	AudioInputBus *input_buses[AFE_INPUT_COUNT];
+	AudioInputBus *active_input;
+	uint32_t input_rate_hz;
+	int32_t input_gain_q16;
 };
 
 static bool afe_receive_active(const afe_state_t *state) {
@@ -196,32 +232,116 @@ static void afe_outputs_update(afe_state_t *state) {
 	}
 }
 
+static bool afe_transmit_is_rate_16_khz(const afe_state_t *state) {
+	return (state->registers[TEAK_AFE_BCON] & TEAK_AFE_BCON_TXRATE) == TEAK_AFE_BCON_TXRATE_KHZ_16;
+}
+
+static afe_transmit_control_t afe_transmit_decode_v1(uint16_t control) {
+	uint16_t mode = control & TEAK_AFEv1_VTXCTRL_TXMODE;
+	uint16_t gain_code = (control & TEAK_AFEv1_VTXCTRL_TXGAIN) >> TEAK_AFEv1_VTXCTRL_TXGAIN_SHIFT;
+
+	return (afe_transmit_control_t) {
+		.powered_down = mode == TEAK_AFEv1_VTXCTRL_TXMODE_POWER_DOWN,
+		.talk = mode == TEAK_AFEv1_VTXCTRL_TXMODE_TALK,
+		.input_enabled = (control & TEAK_AFEv1_VTXCTRL_TXINEN) != 0,
+		.gain_db = gain_code * AFE_V1_TX_GAIN_STEP_DB,
+		.offset = AFE_V1_TX_OFFSET,
+	};
+}
+
+static afe_transmit_control_t afe_transmit_decode_v2(uint16_t control) {
+	uint16_t mode = control & TEAK_AFEv2_VTXCTRL_TXMODE;
+	int gain_db = 0;
+
+	if (control & TEAK_AFEv2_VTXCTRL_TXGAIN0)
+		gain_db += 3;
+	if (control & TEAK_AFEv2_VTXCTRL_TXGAIN1)
+		gain_db += 6;
+	if (control & TEAK_AFEv2_VTXCTRL_TXGAIN2)
+		gain_db += 12;
+	if (control & TEAK_AFEv2_VTXCTRL_TXGAIN3)
+		gain_db += 24;
+	return (afe_transmit_control_t) {
+		.powered_down = mode == TEAK_AFEv2_VTXCTRL_TXMODE_POWER_DOWN,
+		.talk = mode == TEAK_AFEv2_VTXCTRL_TXMODE_TALK,
+		.input_enabled = (control & TEAK_AFEv2_VTXCTRL_VMIC) != TEAK_AFEv2_VTXCTRL_VMIC_POWER_DOWN,
+		.gain_db = gain_db,
+		.offset = AFE_V2_TX_OFFSET,
+	};
+}
+
+static afe_transmit_control_t afe_transmit_decode(const afe_state_t *state) {
+	uint16_t control = state->registers[TEAK_AFE_VTXCTRL];
+
+	switch (state->version) {
+		case AFE_VERSION_1:
+			return afe_transmit_decode_v1(control);
+		case AFE_VERSION_2:
+			return afe_transmit_decode_v2(control);
+	}
+	g_assert_not_reached();
+}
+
+static AudioInputBus *afe_input_get_selected(const afe_state_t *state, const afe_transmit_control_t *control) {
+	if (!afe_transmit_active(state) || !control->talk || !control->input_enabled)
+		return NULL;
+
+	switch (state->registers[TEAK_AFE_VTXCTRL] & TEAK_AFE_VTXCTRL_TXINSEL) {
+		case TEAK_AFE_VTXCTRL_TXINSEL_MIC1:
+			return state->input_buses[AFE_INPUT_MIC1];
+		case TEAK_AFE_VTXCTRL_TXINSEL_MIC2:
+			return state->input_buses[AFE_INPUT_MIC2];
+	}
+	return NULL;
+}
+
+static void afe_inputs_update(afe_state_t *state) {
+	afe_transmit_control_t control = afe_transmit_decode(state);
+	AudioInputBus *input = afe_input_get_selected(state, &control);
+	uint32_t rate_hz = afe_transmit_is_rate_16_khz(state) ? 16000 : 8000;
+
+	state->input_gain_q16 = lround(AFE_TX_UNITY_GAIN_Q16 * pow(10.0, control.gain_db / 20.0));
+	if (input == state->active_input && (input == NULL || rate_hz == state->input_rate_hz))
+		return;
+
+	if (state->active_input != NULL)
+		audio_input_stop(state->active_input);
+	if (input != NULL)
+		audio_input_start(input, rate_hz);
+	state->active_input = input;
+	state->input_rate_hz = rate_hz;
+}
+
 static void afe_reset(dsp_device_t *device) {
 	afe_state_t *state = device->state;
+	afe_version_t version = state->version;
 	dsp_device_t *interrupt = state->interrupt;
 	dsp_host_t host = state->host;
 	uint16_t ram_base = state->ram_base;
 	uint32_t clock_hz = state->clock_hz;
 	uint32_t ms_clock_hz = state->ms_clock_hz;
 	AudioLineBus *output_buses[AFE_OUTPUT_COUNT];
+	AudioInputBus *input_buses[AFE_INPUT_COUNT];
 
 	state->registers[TEAK_AFE_BCON] = 0;
 	afe_outputs_update(state);
+	afe_inputs_update(state);
 	memcpy(output_buses, state->output_buses, sizeof(output_buses));
+	memcpy(input_buses, state->input_buses, sizeof(input_buses));
 
 	memset(state, 0, sizeof(*state));
+	state->version = version;
 	state->interrupt = interrupt;
 	state->host = host;
 	state->ram_base = ram_base;
 	state->clock_hz = clock_hz;
 	state->ms_clock_hz = ms_clock_hz;
 	memcpy(state->output_buses, output_buses, sizeof(output_buses));
+	memcpy(state->input_buses, input_buses, sizeof(input_buses));
 }
 
 static size_t afe_transmit_sample_cycles(const afe_state_t *state) {
-	bool rate_16_khz = (state->registers[TEAK_AFE_BCON] & TEAK_AFE_BCON_TXRATE) ==
-		TEAK_AFE_BCON_TXRATE_KHZ_16;
-	return rate_16_khz ? 500 : 1000;
+	return afe_transmit_is_rate_16_khz(state) ? 500 : 1000;
 }
 
 static bool afe_write(dsp_device_t *device, uint16_t offset, uint32_t pc, uint16_t value) {
@@ -243,12 +363,18 @@ static bool afe_write(dsp_device_t *device, uint16_t offset, uint32_t pc, uint16
 				state->transmit_cycles = 0;
 			}
 			afe_outputs_update(state);
+			afe_inputs_update(state);
 			break;
 
 		case TEAK_AFE_VRXCTRL1:
 		case TEAK_AFE_VRXCTRL2:
 			state->registers[offset] = value;
 			afe_outputs_update(state);
+			break;
+
+		case TEAK_AFE_VTXCTRL:
+			state->registers[offset] = value;
+			afe_inputs_update(state);
 			break;
 
 		case TEAK_AFE_RWADDR:
@@ -278,14 +404,19 @@ dsp_device_t *afe_create(
 	dsp_device_t *interrupt,
 	const dsp_host_t *host,
 	AudioLineBus *ep_bus,
-	AudioLineBus *eppa_bus
+	AudioLineBus *eppa_bus,
+	AudioInputBus *mic1_bus,
+	AudioInputBus *mic2_bus
 ) {
 	afe_state_t *state = g_new0(afe_state_t, 1);
+	state->version = config->version;
 	state->interrupt = interrupt;
 	state->host = *host;
 	state->ram_base = config->ram_base;
 	state->output_buses[AFE_OUTPUT_LINE_OUT] = ep_bus;
 	state->output_buses[AFE_OUTPUT_POWER_AUDIO] = eppa_bus;
+	state->input_buses[AFE_INPUT_MIC1] = mic1_bus;
+	state->input_buses[AFE_INPUT_MIC2] = mic2_bus;
 	return dsp_device_create(config, parent, &afe_ops, state);
 }
 
@@ -322,17 +453,27 @@ static void afe_receive_word(afe_state_t *state) {
 		dsp_int_set_flags(state->interrupt, AFE_INTERRUPT_GROUP, TEAK_INT_FINTB0_VBRX);
 }
 
+static uint16_t afe_transmit_convert(afe_state_t *state) {
+	afe_transmit_control_t control = afe_transmit_decode(state);
+
+	if (control.powered_down)
+		return AFE_POWER_DOWN_SAMPLES[state->transmit_position];
+	if (!control.talk)
+		return 0;
+
+	int16_t input = 0;
+	if (state->active_input != NULL)
+		audio_input_read(state->active_input, &input, 1);
+
+	int64_t sample = (((int64_t) input * state->input_gain_q16) >> 16) + control.offset;
+	return (uint16_t) MIN(MAX(sample, INT16_MIN), INT16_MAX);
+}
+
 static void afe_transmit_sample(afe_state_t *state) {
 	uint16_t interrupt_position = state->registers[TEAK_AFE_INTPTR] >> TEAK_AFE_INTPTR_TXINTPTR_SHIFT;
-	bool power_down = (state->registers[TEAK_AFE_VTXCTRL] & TEAK_AFE_VTXCTRL_TXMODE) ==
-		TEAK_AFE_VTXCTRL_TXMODE_POWER_DOWN;
 
-	if (power_down) {
-		state->host.data_write(state->host.opaque, state->ram_base + state->transmit_position,
-			AFE_POWER_DOWN_SAMPLES[state->transmit_position]);
-	} else {
-		state->host.data_write(state->host.opaque, state->ram_base + state->transmit_position, 0);
-	}
+	state->host.data_write(state->host.opaque, state->ram_base + state->transmit_position,
+		afe_transmit_convert(state));
 
 	state->transmit_position++;
 	state->transmit_position &= TEAK_AFE_RWADDR_WRADDR >> TEAK_AFE_RWADDR_WRADDR_SHIFT;

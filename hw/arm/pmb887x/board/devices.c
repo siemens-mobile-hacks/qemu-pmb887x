@@ -211,6 +211,13 @@ static pmb887x_dev_t devices_meta[] = {
 			{ "gain", DEV_PROP_INT, false },
 		},
 	},
+	// Audio input
+	{
+		.name = "microphone",
+		.props = {
+			{ "gain", DEV_PROP_INT, false },
+		},
+	},
 	{
 		.name = "audio-switch",
 		.props = {},

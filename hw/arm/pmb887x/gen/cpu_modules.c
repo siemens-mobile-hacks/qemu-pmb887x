@@ -85,11 +85,12 @@ static const pmb887x_dsp_peripheral_config_t pmb8876_dsp_peripherals[] = {
 	{
 		.name = "AFE",
 		.type = PMB887X_DSP_PERIPHERAL_AFE,
+		.version = 2,
 		.base = 0xDE70,
 		.size = 0x0007,
 		.ram_base = PMB8876_TEAK_AFE_RAM_BASE,
 		.ram_size = PMB8876_TEAK_AFE_RAM_SIZE,
-		.regs = &pmb887x_dsp_afe_regs,
+		.regs = &pmb887x_dsp_afev2_regs,
 	},
 	{
 		.name = "BB",
@@ -668,11 +669,12 @@ static const pmb887x_dsp_peripheral_config_t pmb8875_dsp_peripherals[] = {
 	{
 		.name = "AFE",
 		.type = PMB887X_DSP_PERIPHERAL_AFE,
+		.version = 1,
 		.base = 0xE670,
 		.size = 0x0007,
 		.ram_base = PMB8875_TEAK_AFE_RAM_BASE,
 		.ram_size = PMB8875_TEAK_AFE_RAM_SIZE,
-		.regs = &pmb887x_dsp_afe_regs,
+		.regs = &pmb887x_dsp_afev1_regs,
 	},
 	{
 		.name = "BB",

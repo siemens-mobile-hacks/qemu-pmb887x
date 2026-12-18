@@ -54,6 +54,18 @@ void audio_line_write(AudioLineBus *bus, unsigned stream, const int16_t *frames,
 	line->last_sample = frames[frame_count * line->format.channels - 1];
 }
 
+void audio_input_start(AudioInputBus *bus, uint32_t _sample_rate_hz) {
+	g_assert_null(bus);
+}
+
+void audio_input_stop(AudioInputBus *bus) {
+	g_assert_null(bus);
+}
+
+void audio_input_read(AudioInputBus *bus, int16_t *_frames, size_t _frame_count) {
+	g_assert_null(bus);
+}
+
 bool iq_bus_has_source(const IQBus *bus) {
 	g_assert_null(bus);
 	return false;
@@ -171,7 +183,7 @@ static dsp_bus_t *test_bus_create(test_host_t *host) {
 		{ "MCS", PMB887X_DSP_PERIPHERAL_MCS, TEST_MCS_BASE, 0x06 },
 		{ "DSP", PMB887X_DSP_PERIPHERAL_DSP, TEST_DSP_BASE, 0x09 },
 		{ "MOD", PMB887X_DSP_PERIPHERAL_MODULATOR, TEST_MODULATOR_BASE, 0x0B },
-		{ "AFE", PMB887X_DSP_PERIPHERAL_AFE, TEST_AFE_BASE, 0x10 },
+		{ .name = "AFE", .type = PMB887X_DSP_PERIPHERAL_AFE, .base = TEST_AFE_BASE, .size = 0x10, .version = 2 },
 		{ "I2S1", PMB887X_DSP_PERIPHERAL_I2S, TEST_I2S_BASE, 0x0B },
 		{ "I2S3", PMB887X_DSP_PERIPHERAL_I2S_TX, TEST_I2S_TX_BASE, 0x0B },
 		{ "TIMER1", PMB887X_DSP_PERIPHERAL_TIMER1, TEST_TIMER1_BASE, 0x04 },

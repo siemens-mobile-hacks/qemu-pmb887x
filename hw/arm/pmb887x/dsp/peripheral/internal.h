@@ -95,7 +95,9 @@ dsp_device_t *afe_create(
 	dsp_device_t *interrupt,
 	const dsp_host_t *host,
 	AudioLineBus *ep_bus,
-	AudioLineBus *eppa_bus
+	AudioLineBus *eppa_bus,
+	AudioInputBus *mic1_bus,
+	AudioInputBus *mic2_bus
 );
 void afe_advance(dsp_device_t *device, size_t cycles);
 bool afe_is_active(const dsp_device_t *device);

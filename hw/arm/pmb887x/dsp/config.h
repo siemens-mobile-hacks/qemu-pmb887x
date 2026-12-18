@@ -40,6 +40,7 @@ struct pmb887x_dsp_peripheral_config_t {
 	uint16_t ram_base;
 	uint16_t ram_size;
 	const DebugRegs *regs;
+	uint8_t version;
 };
 
 struct pmb887x_dsp_config_t {

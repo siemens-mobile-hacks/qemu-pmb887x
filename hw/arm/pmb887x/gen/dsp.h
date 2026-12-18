@@ -1279,134 +1279,6 @@
 /* Branch metric reference 4 */
 #define	TEAK_CHDEC_REF_BR_BFLY7_REF4			0xF000
 #define	TEAK_CHDEC_REF_BR_BFLY7_REF4_SHIFT		12
-/* Interrupt pointer */
-#define	TEAK_AFE_INTPTR							0x00
-/* Receive ring-buffer interrupt position */
-#define	TEAK_AFE_INTPTR_RXINTPTR				0x003F
-#define	TEAK_AFE_INTPTR_RXINTPTR_SHIFT			0
-/* Transmit ring-buffer interrupt position */
-#define	TEAK_AFE_INTPTR_TXINTPTR				0x3F00
-#define	TEAK_AFE_INTPTR_TXINTPTR_SHIFT			8
-/* Read/write address (read-only) */
-#define	TEAK_AFE_RWADDR							0x01
-/* Receive ring-buffer read position */
-#define	TEAK_AFE_RWADDR_RDADDR					0x003F
-#define	TEAK_AFE_RWADDR_RDADDR_SHIFT			0
-/* Transmit ring-buffer write position */
-#define	TEAK_AFE_RWADDR_WRADDR					0x3F00
-#define	TEAK_AFE_RWADDR_WRADDR_SHIFT			8
-/* Buffer control register */
-#define	TEAK_AFE_BCON							0x02
-/* Audio front-end operation enable */
-#define	TEAK_AFE_BCON_MODE						0x0001
-#define	TEAK_AFE_BCON_MODE_SHIFT				0
-/* Receive path start */
-#define	TEAK_AFE_BCON_RXSTART					0x0002
-#define	TEAK_AFE_BCON_RXSTART_SHIFT				1
-/* Receive interpolation rate */
-#define	TEAK_AFE_BCON_RXRATE					0x001C
-#define	TEAK_AFE_BCON_RXRATE_SHIFT				2
-#define	TEAK_AFE_BCON_RXRATE_KHZ_8				0x0
-#define	TEAK_AFE_BCON_RXRATE_KHZ_16				0x4
-#define	TEAK_AFE_BCON_RXRATE_KHZ_31_746			0x8
-#define	TEAK_AFE_BCON_RXRATE_KHZ_44_444			0xC
-#define	TEAK_AFE_BCON_RXRATE_KHZ_47_619			0x10
-/* Transmit path start */
-#define	TEAK_AFE_BCON_TXSTART					0x0020
-#define	TEAK_AFE_BCON_TXSTART_SHIFT				5
-/* Transmit output rate */
-#define	TEAK_AFE_BCON_TXRATE					0x0040
-#define	TEAK_AFE_BCON_TXRATE_SHIFT				6
-#define	TEAK_AFE_BCON_TXRATE_KHZ_8				0x0
-#define	TEAK_AFE_BCON_TXRATE_KHZ_16				0x40
-/* Voice receive control register 1 */
-#define	TEAK_AFE_VRXCTRL1						0x03
-/* Earpiece power-save mode */
-#define	TEAK_AFE_VRXCTRL1_EPSAV					0x0004
-#define	TEAK_AFE_VRXCTRL1_EPSAV_SHIFT			2
-/* Earpiece buffer common-mode voltage */
-#define	TEAK_AFE_VRXCTRL1_VCMEPB				0x0070
-#define	TEAK_AFE_VRXCTRL1_VCMEPB_SHIFT			4
-/* Line-out buffer gain */
-#define	TEAK_AFE_VRXCTRL1_RXGAINSP				0x0180
-#define	TEAK_AFE_VRXCTRL1_RXGAINSP_SHIFT		7
-/* Power audio buffer gain */
-#define	TEAK_AFE_VRXCTRL1_RXGAINPA				0x0600
-#define	TEAK_AFE_VRXCTRL1_RXGAINPA_SHIFT		9
-/* Receive DAC dither control */
-#define	TEAK_AFE_VRXCTRL1_RXDITH				0xC000
-#define	TEAK_AFE_VRXCTRL1_RXDITH_SHIFT			14
-/* Voice receive control register 2 */
-#define	TEAK_AFE_VRXCTRL2						0x04
-/* Receive channel DAC enable */
-#define	TEAK_AFE_VRXCTRL2_RXDAC					0x0001
-#define	TEAK_AFE_VRXCTRL2_RXDAC_SHIFT			0
-/* Second receive channel DAC enable */
-#define	TEAK_AFE_VRXCTRL2_RXDAC2				0x0002
-#define	TEAK_AFE_VRXCTRL2_RXDAC2_SHIFT			1
-/* Line-out buffer ringer mode */
-#define	TEAK_AFE_VRXCTRL2_RINGSELSP				0x0004
-#define	TEAK_AFE_VRXCTRL2_RINGSELSP_SHIFT		2
-/* Power audio buffer ringer mode */
-#define	TEAK_AFE_VRXCTRL2_RINGSELPA				0x0008
-#define	TEAK_AFE_VRXCTRL2_RINGSELPA_SHIFT		3
-/* Power audio buffer mode, 0 is power down */
-#define	TEAK_AFE_VRXCTRL2_VEPPA					0x0030
-#define	TEAK_AFE_VRXCTRL2_VEPPA_SHIFT			4
-/* Line-out buffer enable */
-#define	TEAK_AFE_VRXCTRL2_VEPSP					0x0040
-#define	TEAK_AFE_VRXCTRL2_VEPSP_SHIFT			6
-/* Zero-detect enable */
-#define	TEAK_AFE_VRXCTRL2_ZERODETECT			0x0080
-#define	TEAK_AFE_VRXCTRL2_ZERODETECT_SHIFT		7
-/* Analog ringer mode select */
-#define	TEAK_AFE_VRXCTRL2_MODE					0x4000
-#define	TEAK_AFE_VRXCTRL2_MODE_SHIFT			14
-/* Voice transmit control register */
-#define	TEAK_AFE_VTXCTRL						0x05
-/* Transmit ADC dither enable */
-#define	TEAK_AFE_VTXCTRL_TXDITH					0x0001
-#define	TEAK_AFE_VTXCTRL_TXDITH_SHIFT			0
-/* 3 dB gain stage enable */
-#define	TEAK_AFE_VTXCTRL_TXGAIN0				0x0002
-#define	TEAK_AFE_VTXCTRL_TXGAIN0_SHIFT			1
-/* 6 dB gain stage enable */
-#define	TEAK_AFE_VTXCTRL_TXGAIN1				0x0004
-#define	TEAK_AFE_VTXCTRL_TXGAIN1_SHIFT			2
-/* 12 dB gain stage enable */
-#define	TEAK_AFE_VTXCTRL_TXGAIN2				0x0008
-#define	TEAK_AFE_VTXCTRL_TXGAIN2_SHIFT			3
-/* 24 dB gain stage enable */
-#define	TEAK_AFE_VTXCTRL_TXGAIN3				0x0010
-#define	TEAK_AFE_VTXCTRL_TXGAIN3_SHIFT			4
-/* Transmit analog operation mode */
-#define	TEAK_AFE_VTXCTRL_TXMODE					0x0060
-#define	TEAK_AFE_VTXCTRL_TXMODE_SHIFT			5
-#define	TEAK_AFE_VTXCTRL_TXMODE_POWER_DOWN		0x0
-#define	TEAK_AFE_VTXCTRL_TXMODE_TALK			0x20
-/* Transmit input source */
-#define	TEAK_AFE_VTXCTRL_TXINSEL				0x0700
-#define	TEAK_AFE_VTXCTRL_TXINSEL_SHIFT			8
-#define	TEAK_AFE_VTXCTRL_TXINSEL_MIC2			0x200
-#define	TEAK_AFE_VTXCTRL_TXINSEL_MIC1			0x400
-/* Microphone supply voltage */
-#define	TEAK_AFE_VTXCTRL_VMIC					0x1800
-#define	TEAK_AFE_VTXCTRL_VMIC_SHIFT				11
-#define	TEAK_AFE_VTXCTRL_VMIC_POWER_DOWN		0x0
-#define	TEAK_AFE_VTXCTRL_VMIC_VOLT_1_8			0x800
-#define	TEAK_AFE_VTXCTRL_VMIC_VOLT_2_0			0x1000
-#define	TEAK_AFE_VTXCTRL_VMIC_VOLT_2_2			0x1800
-/* Ringer control register */
-#define	TEAK_AFE_RINGCTRL						0x06
-/* Alternative ringer output enable */
-#define	TEAK_AFE_RINGCTRL_ALTRIN				0x0001
-#define	TEAK_AFE_RINGCTRL_ALTRIN_SHIFT			0
-/* Ringer input source */
-#define	TEAK_AFE_RINGCTRL_RINS					0x0006
-#define	TEAK_AFE_RINGCTRL_RINS_SHIFT			1
-#define	TEAK_AFE_RINGCTRL_RINS_CAPCOM0			0x0
-#define	TEAK_AFE_RINGCTRL_RINS_CAPCOM1			0x2
-#define	TEAK_AFE_RINGCTRL_RINS_ALTERNATIVE		0x4
 /* Control register */
 #define	TEAK_BB_CTRL							0x00
 /* Override hardware control and stop filter */
@@ -2633,6 +2505,145 @@
 /* Transmit ring-buffer interrupt position */
 #define	TEAK_I2S_TXINTADDR_TXINTPTR				0x003F
 #define	TEAK_I2S_TXINTADDR_TXINTPTR_SHIFT		0
+/* Interrupt pointer */
+#define	TEAK_AFE_INTPTR							0x00
+/* Receive ring-buffer interrupt position */
+#define	TEAK_AFE_INTPTR_RXINTPTR				0x003F
+#define	TEAK_AFE_INTPTR_RXINTPTR_SHIFT			0
+/* Transmit ring-buffer interrupt position */
+#define	TEAK_AFE_INTPTR_TXINTPTR				0x3F00
+#define	TEAK_AFE_INTPTR_TXINTPTR_SHIFT			8
+/* Read/write address (read-only) */
+#define	TEAK_AFE_RWADDR							0x01
+/* Receive ring-buffer read position */
+#define	TEAK_AFE_RWADDR_RDADDR					0x003F
+#define	TEAK_AFE_RWADDR_RDADDR_SHIFT			0
+/* Transmit ring-buffer write position */
+#define	TEAK_AFE_RWADDR_WRADDR					0x3F00
+#define	TEAK_AFE_RWADDR_WRADDR_SHIFT			8
+/* Buffer control register */
+#define	TEAK_AFE_BCON							0x02
+/* Audio front-end operation enable */
+#define	TEAK_AFE_BCON_MODE						0x0001
+#define	TEAK_AFE_BCON_MODE_SHIFT				0
+/* Receive path start */
+#define	TEAK_AFE_BCON_RXSTART					0x0002
+#define	TEAK_AFE_BCON_RXSTART_SHIFT				1
+/* Receive interpolation rate */
+#define	TEAK_AFE_BCON_RXRATE					0x001C
+#define	TEAK_AFE_BCON_RXRATE_SHIFT				2
+#define	TEAK_AFE_BCON_RXRATE_KHZ_8				0x0
+#define	TEAK_AFE_BCON_RXRATE_KHZ_16				0x4
+#define	TEAK_AFE_BCON_RXRATE_KHZ_31_746			0x8
+#define	TEAK_AFE_BCON_RXRATE_KHZ_44_444			0xC
+#define	TEAK_AFE_BCON_RXRATE_KHZ_47_619			0x10
+/* Transmit path start */
+#define	TEAK_AFE_BCON_TXSTART					0x0020
+#define	TEAK_AFE_BCON_TXSTART_SHIFT				5
+/* Transmit output rate */
+#define	TEAK_AFE_BCON_TXRATE					0x0040
+#define	TEAK_AFE_BCON_TXRATE_SHIFT				6
+#define	TEAK_AFE_BCON_TXRATE_KHZ_8				0x0
+#define	TEAK_AFE_BCON_TXRATE_KHZ_16				0x40
+/* Voice receive control register 1 */
+#define	TEAK_AFE_VRXCTRL1						0x03
+/* Earpiece power-save mode */
+#define	TEAK_AFE_VRXCTRL1_EPSAV					0x0004
+#define	TEAK_AFE_VRXCTRL1_EPSAV_SHIFT			2
+/* Earpiece buffer common-mode voltage */
+#define	TEAK_AFE_VRXCTRL1_VCMEPB				0x0070
+#define	TEAK_AFE_VRXCTRL1_VCMEPB_SHIFT			4
+/* Line-out buffer gain */
+#define	TEAK_AFE_VRXCTRL1_RXGAINSP				0x0180
+#define	TEAK_AFE_VRXCTRL1_RXGAINSP_SHIFT		7
+/* Power audio buffer gain */
+#define	TEAK_AFE_VRXCTRL1_RXGAINPA				0x0600
+#define	TEAK_AFE_VRXCTRL1_RXGAINPA_SHIFT		9
+/* Receive DAC dither control */
+#define	TEAK_AFE_VRXCTRL1_RXDITH				0xC000
+#define	TEAK_AFE_VRXCTRL1_RXDITH_SHIFT			14
+/* Voice receive control register 2 */
+#define	TEAK_AFE_VRXCTRL2						0x04
+/* Receive channel DAC enable */
+#define	TEAK_AFE_VRXCTRL2_RXDAC					0x0001
+#define	TEAK_AFE_VRXCTRL2_RXDAC_SHIFT			0
+/* Second receive channel DAC enable */
+#define	TEAK_AFE_VRXCTRL2_RXDAC2				0x0002
+#define	TEAK_AFE_VRXCTRL2_RXDAC2_SHIFT			1
+/* Line-out buffer ringer mode */
+#define	TEAK_AFE_VRXCTRL2_RINGSELSP				0x0004
+#define	TEAK_AFE_VRXCTRL2_RINGSELSP_SHIFT		2
+/* Power audio buffer ringer mode */
+#define	TEAK_AFE_VRXCTRL2_RINGSELPA				0x0008
+#define	TEAK_AFE_VRXCTRL2_RINGSELPA_SHIFT		3
+/* Power audio buffer mode, 0 is power down */
+#define	TEAK_AFE_VRXCTRL2_VEPPA					0x0030
+#define	TEAK_AFE_VRXCTRL2_VEPPA_SHIFT			4
+/* Line-out buffer enable */
+#define	TEAK_AFE_VRXCTRL2_VEPSP					0x0040
+#define	TEAK_AFE_VRXCTRL2_VEPSP_SHIFT			6
+/* Zero-detect enable */
+#define	TEAK_AFE_VRXCTRL2_ZERODETECT			0x0080
+#define	TEAK_AFE_VRXCTRL2_ZERODETECT_SHIFT		7
+/* Analog ringer mode select */
+#define	TEAK_AFE_VRXCTRL2_MODE					0x4000
+#define	TEAK_AFE_VRXCTRL2_MODE_SHIFT			14
+/* Voice transmit control register */
+#define	TEAK_AFE_VTXCTRL						0x05
+/* Transmit ADC dither enable */
+#define	TEAK_AFEv2_VTXCTRL_TXDITH				0x0001
+#define	TEAK_AFEv2_VTXCTRL_TXDITH_SHIFT			0
+/* Transmit gain in 6 dB steps */
+#define	TEAK_AFEv1_VTXCTRL_TXGAIN				0x000E
+#define	TEAK_AFEv1_VTXCTRL_TXGAIN_SHIFT			1
+/* 3 dB gain stage enable */
+#define	TEAK_AFEv2_VTXCTRL_TXGAIN0				0x0002
+#define	TEAK_AFEv2_VTXCTRL_TXGAIN0_SHIFT		1
+/* 6 dB gain stage enable */
+#define	TEAK_AFEv2_VTXCTRL_TXGAIN1				0x0004
+#define	TEAK_AFEv2_VTXCTRL_TXGAIN1_SHIFT		2
+/* 12 dB gain stage enable */
+#define	TEAK_AFEv2_VTXCTRL_TXGAIN2				0x0008
+#define	TEAK_AFEv2_VTXCTRL_TXGAIN2_SHIFT		3
+/* 24 dB gain stage enable */
+#define	TEAK_AFEv2_VTXCTRL_TXGAIN3				0x0010
+#define	TEAK_AFEv2_VTXCTRL_TXGAIN3_SHIFT		4
+/* Transmit analog operation mode */
+#define	TEAK_AFEv1_VTXCTRL_TXMODE				0x0030
+#define	TEAK_AFEv1_VTXCTRL_TXMODE_SHIFT			4
+#define	TEAK_AFEv1_VTXCTRL_TXMODE_POWER_DOWN	0x0
+#define	TEAK_AFEv1_VTXCTRL_TXMODE_TALK			0x10
+/* Transmit analog operation mode */
+#define	TEAK_AFEv2_VTXCTRL_TXMODE				0x0060
+#define	TEAK_AFEv2_VTXCTRL_TXMODE_SHIFT			5
+#define	TEAK_AFEv2_VTXCTRL_TXMODE_POWER_DOWN	0x0
+#define	TEAK_AFEv2_VTXCTRL_TXMODE_TALK			0x20
+/* Transmit input enable */
+#define	TEAK_AFEv1_VTXCTRL_TXINEN				0x0040
+#define	TEAK_AFEv1_VTXCTRL_TXINEN_SHIFT			6
+/* Transmit input source */
+#define	TEAK_AFE_VTXCTRL_TXINSEL				0x0700
+#define	TEAK_AFE_VTXCTRL_TXINSEL_SHIFT			8
+#define	TEAK_AFE_VTXCTRL_TXINSEL_MIC2			0x200
+#define	TEAK_AFE_VTXCTRL_TXINSEL_MIC1			0x400
+/* Microphone supply voltage */
+#define	TEAK_AFEv2_VTXCTRL_VMIC					0x1800
+#define	TEAK_AFEv2_VTXCTRL_VMIC_SHIFT			11
+#define	TEAK_AFEv2_VTXCTRL_VMIC_POWER_DOWN		0x0
+#define	TEAK_AFEv2_VTXCTRL_VMIC_VOLT_1_8		0x800
+#define	TEAK_AFEv2_VTXCTRL_VMIC_VOLT_2_0		0x1000
+#define	TEAK_AFEv2_VTXCTRL_VMIC_VOLT_2_2		0x1800
+/* Ringer control register */
+#define	TEAK_AFE_RINGCTRL						0x06
+/* Alternative ringer output enable */
+#define	TEAK_AFE_RINGCTRL_ALTRIN				0x0001
+#define	TEAK_AFE_RINGCTRL_ALTRIN_SHIFT			0
+/* Ringer input source */
+#define	TEAK_AFE_RINGCTRL_RINS					0x0006
+#define	TEAK_AFE_RINGCTRL_RINS_SHIFT			1
+#define	TEAK_AFE_RINGCTRL_RINS_CAPCOM0			0x0
+#define	TEAK_AFE_RINGCTRL_RINS_CAPCOM1			0x2
+#define	TEAK_AFE_RINGCTRL_RINS_ALTERNATIVE		0x4
 
 // PMB8875-specific TeakLite peripheral registers
 /* Data ROM page select */

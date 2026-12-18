@@ -9,6 +9,7 @@
 #include "qemu/timer.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-clock.h"
+#include "hw/audio/audio-input.h"
 #include "hw/audio/audio-line.h"
 #include "hw/audio/i2s.h"
 #include "hw/ssi/ssi.h"
@@ -92,6 +93,8 @@ struct dsp_state_t {
 	IQBus *iq_rx_bus;
 	AudioLineBus *afe_ep_bus;
 	AudioLineBus *afe_eppa_bus;
+	AudioInputBus *afe_mic1_bus;
+	AudioInputBus *afe_mic2_bus;
 	SSIBus *ssc_bus;
 };
 
@@ -614,6 +617,8 @@ static void dsp_init(Object *obj) {
 	p->iq_rx_bus = IQ_BUS(qbus_new(TYPE_IQ_BUS, DEVICE(obj), "IQ_RX"));
 	p->afe_ep_bus = audio_line_bus_init(DEVICE(obj), "AFE_EP");
 	p->afe_eppa_bus = audio_line_bus_init(DEVICE(obj), "AFE_EPPA");
+	p->afe_mic1_bus = audio_input_bus_init(DEVICE(obj), "AFE_MIC1");
+	p->afe_mic2_bus = audio_input_bus_init(DEVICE(obj), "AFE_MIC2");
 	memory_region_init(&p->mmio, obj, "pmb887x-dsp", DSP_IO_SIZE);
 	memory_region_init_io(&p->regs, obj, &io_ops, p, "pmb887x-dsp-regs", DSP_RAM0);
 	memory_region_add_subregion(&p->mmio, 0, &p->regs);
@@ -706,6 +711,8 @@ static void dsp_realize(DeviceState *dev, Error **errp) {
 		},
 		.afe_ep = p->afe_ep_bus,
 		.afe_eppa = p->afe_eppa_bus,
+		.afe_mic1 = p->afe_mic1_bus,
+		.afe_mic2 = p->afe_mic2_bus,
 	};
 	p->runtime = dsp_runtime_create(config, rom->program_rom, rom->data_rom,
 		p, dsp_notify_activity, dsp_notify_comm, dsp_get_time_ns, dsp_ssc_transfer, &ports, &p->dbg);

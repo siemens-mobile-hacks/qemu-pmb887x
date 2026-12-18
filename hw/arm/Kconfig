@@ -271,6 +271,7 @@ config PMB887X
     select DMA_SINK
     select DMA_STREAM_READER
     select SPEAKER
+    select MICROPHONE
     select AUDIO_ROUTER
     select PWM_BUS
     select SPLIT_IRQ
