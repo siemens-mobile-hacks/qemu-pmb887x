@@ -1,10 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "qemu/timer.h"
 #include "cfi-flash.h"
 
+#define CFI_INTEL_STATUS_OTHER_PARTITION_BUSY   BIT(0)
 #define CFI_INTEL_STATUS_BLOCK_LOCKED           BIT(1)
+#define CFI_INTEL_STATUS_PROGRAM_SUSPENDED      BIT(2)
 #define CFI_INTEL_STATUS_PROGRAM_ERROR          BIT(4)
 #define CFI_INTEL_STATUS_BLOCK_ERASE_ERROR      BIT(5)
+#define CFI_INTEL_STATUS_ERASE_SUSPENDED        BIT(6)
 #define CFI_INTEL_STATUS_READY                  BIT(7)
 #define CFI_INTEL_STATUS_OBJECT_REWRITE         BIT(8)
 #define CFI_INTEL_STATUS_CONTROL_VIOLATION      BIT(9)
@@ -40,6 +44,11 @@
 #define CFI_INTEL_PRI_ERASE_REGION_INFO_BYTES   4
 #define CFI_INTEL_PRI_V14_ERASE_REGION_BYTES    6
 #define CFI_INTEL_OTP_LOCK_SIZE                 sizeof(uint16_t)
+
+#define CFI_INTEL_DURATION_PERCENT_MIN          72
+#define CFI_INTEL_DURATION_PERCENT_SPREAD       17
+#define CFI_INTEL_DURATION_SPREAD_MULTIPLIER    2654435761U
+#define CFI_INTEL_SUSPEND_LATENCY_DIVISOR       4
 
 typedef enum CFIIntelCommand CFIIntelCommand;
 typedef enum CFIIntelIdentifier CFIIntelIdentifier;
@@ -86,6 +95,12 @@ enum CFIIntelIdentifier {
     CFI_INTEL_ID_ENHANCED_CONFIGURATION_REGISTER    = 0x06,
 };
 
+typedef enum CFIIntelOperation {
+    CFI_INTEL_OPERATION_NONE,
+    CFI_INTEL_OPERATION_PROGRAM,
+    CFI_INTEL_OPERATION_ERASE,
+} CFIIntelOperation;
+
 typedef struct CFIIntelBankRegion CFIIntelBankRegion;
 typedef struct CFIIntelBuffer CFIIntelBuffer;
 typedef struct CFIIntelPart CFIIntelPart;
@@ -119,11 +134,22 @@ struct CFIIntelPart {
     CFIIntelBuffer *buffer;
 
     bool *locked_down;
+
+    QEMUTimer *timer;
+    CFIIntelOperation operation;
+    int64_t operation_end_ns;
+    bool suspending;
+    bool program_suspended;
+    int64_t program_remaining_ns;
+    bool erase_suspended;
+    int64_t erase_remaining_ns;
+    CFIFlashBlock *erase_block;
 };
 
 struct CFIIntelState {
     uint16_t rcr;
     uint16_t ecr;
+    uint32_t operations;
     bool *efa_locked_down;
 };
 
@@ -149,6 +175,145 @@ static void cfi_intel_reset_part(CFIIntelPart *ip) {
     ip->cmd = 0;
     ip->wcycle = 0;
     p->read_array = true;
+}
+
+static int64_t cfi_intel_operation_ns(CFIFlashState *flash, int64_t typical_ns) {
+    CFIIntelState *chip_state = flash->cmdset_state;
+    uint32_t spread = (chip_state->operations++ * CFI_INTEL_DURATION_SPREAD_MULTIPLIER) >> 16;
+    uint32_t percent = CFI_INTEL_DURATION_PERCENT_MIN + spread % CFI_INTEL_DURATION_PERCENT_SPREAD;
+    return typical_ns * percent / 100;
+}
+
+static void cfi_intel_start_operation(CFIIntelPart *ip, CFIIntelOperation operation, int64_t duration_ns) {
+    ip->operation = operation;
+    ip->suspending = false;
+    ip->operation_end_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + duration_ns;
+    ip->status &= ~CFI_INTEL_STATUS_READY;
+    timer_mod(ip->timer, ip->operation_end_ns);
+}
+
+static void cfi_intel_operation_timer(void *opaque) {
+    CFIIntelPart *ip = opaque;
+    CFIFlashPart *p = &ip->parent;
+    int64_t remaining_ns = ip->operation_end_ns - qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    if (ip->suspending && remaining_ns > 0) {
+        DEBUG_LOG(&p->flash->dbg, "<%d> operation suspended, %"PRId64" ns left\n", p->n, remaining_ns);
+        if (ip->operation == CFI_INTEL_OPERATION_ERASE) {
+            ip->erase_suspended = true;
+            ip->erase_remaining_ns = remaining_ns;
+            ip->status |= CFI_INTEL_STATUS_ERASE_SUSPENDED;
+        } else {
+            ip->program_suspended = true;
+            ip->program_remaining_ns = remaining_ns;
+            ip->status |= CFI_INTEL_STATUS_PROGRAM_SUSPENDED;
+        }
+    } else {
+        DEBUG_LOG(&p->flash->dbg, "<%d> operation finished\n", p->n);
+    }
+    ip->operation = CFI_INTEL_OPERATION_NONE;
+    ip->suspending = false;
+    ip->status |= CFI_INTEL_STATUS_READY;
+}
+
+static CFIIntelPart *cfi_intel_find_busy_part(CFIFlashState *flash) {
+    for (uint32_t i = 0; i < flash->parts_n; i++) {
+        CFIIntelPart *ip = container_of(flash->parts[i], CFIIntelPart, parent);
+        if (ip->operation != CFI_INTEL_OPERATION_NONE)
+            return ip;
+    }
+    return NULL;
+}
+
+static uint16_t cfi_intel_status(CFIIntelPart *ip) {
+    CFIIntelPart *busy = cfi_intel_find_busy_part(ip->parent.flash);
+    if (!busy || busy == ip)
+        return ip->status;
+    return (ip->status & ~CFI_INTEL_STATUS_READY) | CFI_INTEL_STATUS_OTHER_PARTITION_BUSY;
+}
+
+static bool cfi_intel_block_is_erase_suspended(CFIFlashState *flash, const CFIFlashBlock *blk) {
+    for (uint32_t i = 0; i < flash->parts_n; i++) {
+        CFIIntelPart *ip = container_of(flash->parts[i], CFIIntelPart, parent);
+        if (ip->erase_suspended && ip->erase_block == blk)
+            return true;
+    }
+    return false;
+}
+
+static void cfi_intel_suspend(CFIFlashState *flash) {
+    CFIIntelPart *ip = cfi_intel_find_busy_part(flash);
+    if (!ip || ip->suspending)
+        return;
+
+    int64_t latency_ns = (int64_t) flash->word_program_typical_us * SCALE_US / CFI_INTEL_SUSPEND_LATENCY_DIVISOR;
+    ip->suspending = true;
+    ip->cmd = CFI_INTEL_CMD_READ_STATUS_REGISTER;
+    cfi_flash_part_leave_read_array(&ip->parent);
+    timer_mod(ip->timer, MIN(ip->operation_end_ns, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + latency_ns));
+}
+
+static void cfi_intel_resume(CFIFlashState *flash) {
+    if (cfi_intel_find_busy_part(flash))
+        return;
+
+    CFIIntelPart *program = NULL;
+    CFIIntelPart *erase = NULL;
+    for (uint32_t i = 0; i < flash->parts_n; i++) {
+        CFIIntelPart *ip = container_of(flash->parts[i], CFIIntelPart, parent);
+        if (ip->program_suspended)
+            program = ip;
+        if (ip->erase_suspended)
+            erase = ip;
+    }
+
+    CFIIntelPart *ip = program ? program : erase;
+    if (!ip)
+        return;
+
+    if (program) {
+        ip->program_suspended = false;
+        ip->status &= ~CFI_INTEL_STATUS_PROGRAM_SUSPENDED;
+        cfi_intel_start_operation(ip, CFI_INTEL_OPERATION_PROGRAM, ip->program_remaining_ns);
+    } else {
+        ip->erase_suspended = false;
+        ip->status &= ~CFI_INTEL_STATUS_ERASE_SUSPENDED;
+        cfi_intel_start_operation(ip, CFI_INTEL_OPERATION_ERASE, ip->erase_remaining_ns);
+    }
+    DEBUG_LOG(&ip->parent.flash->dbg, "<%d> operation resumed\n", ip->parent.n);
+    ip->cmd = CFI_INTEL_CMD_READ_STATUS_REGISTER;
+    cfi_flash_part_leave_read_array(&ip->parent);
+}
+
+/* Commands while the chip programs or erases: Figures 37 and 38 of the Intel L18 datasheet (251902-010). */
+static void cfi_intel_write_while_busy(CFIIntelPart *ip, uint32_t offset, uint64_t value) {
+    CFIFlashPart *p = &ip->parent;
+
+    switch (value) {
+        case CFI_INTEL_CMD_PROGRAM_ERASE_SUSPEND:
+            ip->cmd = CFI_INTEL_CMD_READ_STATUS_REGISTER;
+            cfi_intel_suspend(p->flash);
+            break;
+
+        case CFI_INTEL_CMD_READ_ARRAY:
+            ip->cmd = 0;
+            break;
+
+        case CFI_INTEL_CMD_READ_STATUS_REGISTER:
+            ip->cmd = value;
+            break;
+
+        case CFI_INTEL_CMD_CLEAR_STATUS_REGISTER:
+        case CFI_INTEL_CMD_CONFIRM:
+            break;
+
+        default:
+            DEBUG_GUEST_ERROR(&p->flash->dbg, "<%d> write %08"PRIX64" at %08X while the chip is busy ignored\n",
+                p->n, value, p->flash->offset + offset);
+            ip->cmd = CFI_INTEL_CMD_READ_STATUS_REGISTER;
+            break;
+    }
+    p->read_array = ip->cmd == 0;
 }
 
 static uint32_t cfi_intel_query_read(CFIIntelPart *ip, uint32_t offset) {
@@ -398,8 +563,13 @@ static void cfi_intel_block_erase(CFIIntelPart *ip, uint32_t offset) {
         cfi_intel_sequence_error(ip);
         return;
     }
-    if (cfi_flash_erase_block(p, blk) == CFI_FLASH_PROTECTED)
+    if (cfi_flash_erase_block(p, blk) == CFI_FLASH_PROTECTED) {
         ip->status |= CFI_INTEL_STATUS_LOCKED_ERASE;
+        return;
+    }
+    ip->erase_block = blk;
+    cfi_intel_start_operation(ip, CFI_INTEL_OPERATION_ERASE,
+        cfi_intel_operation_ns(p->flash, (int64_t) p->flash->block_erase_typical_ms * SCALE_MS));
 }
 
 static bool cfi_intel_has_program_regions(const CFIFlashState *flash) {
@@ -446,6 +616,10 @@ static void cfi_intel_word_program(CFIIntelPart *ip, uint32_t offset, uint64_t v
 
     DEBUG_LOG(&p->flash->dbg, "<%d> program single word [%d]: %08"PRIX64" to %08X\n",
         p->n, size, value, p->flash->offset + offset);
+    if (cfi_intel_block_is_erase_suspended(p->flash, blk)) {
+        ip->status |= CFI_INTEL_STATUS_PROGRAM_ERROR;
+        return;
+    }
     if (!blk->protected && cfi_intel_has_program_regions(p->flash)) {
         CFIIntelBuffer word = { offset, value, size };
         uint16_t error = cfi_intel_region_error(p, &word, 1, false);
@@ -454,8 +628,12 @@ static void cfi_intel_word_program(CFIIntelPart *ip, uint32_t offset, uint64_t v
             return;
         }
     }
-    if (cfi_flash_program(p, blk, offset, value, size) == CFI_FLASH_PROTECTED)
+    if (cfi_flash_program(p, blk, offset, value, size) == CFI_FLASH_PROTECTED) {
         ip->status |= CFI_INTEL_STATUS_LOCKED_PROGRAM;
+        return;
+    }
+    cfi_intel_start_operation(ip, CFI_INTEL_OPERATION_PROGRAM,
+        cfi_intel_operation_ns(p->flash, (int64_t) p->flash->word_program_typical_us * SCALE_US));
 }
 
 static bool cfi_intel_buffer_address_in_block(CFIIntelPart *ip, uint32_t offset, uint32_t size) {
@@ -526,6 +704,8 @@ static void cfi_intel_buffer_commit(CFIIntelPart *ip) {
     uint16_t error = 0;
     if (blk->protected) {
         error = CFI_INTEL_STATUS_LOCKED_PROGRAM;
+    } else if (cfi_intel_block_is_erase_suspended(p->flash, blk)) {
+        error = CFI_INTEL_STATUS_PROGRAM_ERROR;
     } else if (cfi_intel_has_program_regions(p->flash)) {
         uint32_t base = QEMU_ALIGN_DOWN(ip->buffer[0].offset, CFI_INTEL_REGION_SIZE);
         for (uint32_t i = 0; i < ip->buffer_size; i++)
@@ -538,11 +718,20 @@ static void cfi_intel_buffer_commit(CFIIntelPart *ip) {
             cfi_flash_program(p, blk, ip->buffer[i].offset, ip->buffer[i].value, ip->buffer[i].size);
     }
 
+    uint32_t words = ip->buffer_size;
     cfi_intel_buffer_clear(ip);
     DEBUG_LOG(&p->flash->dbg, "<%d> confirm buffered program\n", p->n);
     ip->cmd = CFI_INTEL_CMD_READ_STATUS_REGISTER;
     ip->wcycle = 0;
     ip->status |= CFI_INTEL_STATUS_READY | error;
+    if (error)
+        return;
+
+    int64_t buffer_ns = (int64_t) p->flash->buffer_program_typical_us * SCALE_US * words /
+        (p->flash->write_buffer_size / 2);
+    int64_t word_ns = (int64_t) p->flash->word_program_typical_us * SCALE_US;
+    cfi_intel_start_operation(ip, CFI_INTEL_OPERATION_PROGRAM,
+        cfi_intel_operation_ns(p->flash, MAX(buffer_ns, word_ns)));
 }
 
 static uint64_t cfi_intel_read(CFIFlashPart *p, uint32_t offset, uint32_t size) {
@@ -579,7 +768,7 @@ static uint64_t cfi_intel_read(CFIFlashPart *p, uint32_t offset, uint32_t size) 
         case CFI_INTEL_CMD_PROGRAM_SETUP:
         case CFI_INTEL_CMD_WORD_PROGRAM_SETUP:
         case CFI_INTEL_CMD_WORD_PROGRAM_SETUP_ALTERNATE:
-            value = ip->status;
+            value = cfi_intel_status(ip);
             break;
 
         default:
@@ -636,6 +825,11 @@ static bool cfi_intel_command_is_declared(const CFIFlashState *flash, uint64_t c
 static void cfi_intel_write(CFIFlashPart *p, uint32_t offset, uint64_t value, uint32_t size) {
     CFIIntelPart *ip = container_of(p, CFIIntelPart, parent);
     bool valid_command = false;
+
+    if (cfi_intel_find_busy_part(p->flash)) {
+        cfi_intel_write_while_busy(ip, offset, value);
+        return;
+    }
 
     if (ip->wcycle == 0) {
         if (!cfi_intel_command_is_declared(p->flash, value)) {
@@ -726,6 +920,12 @@ static void cfi_intel_write(CFIFlashPart *p, uint32_t offset, uint64_t value, ui
 
             case CFI_INTEL_CMD_PROGRAM_ERASE_SUSPEND:
                 DEBUG_LOG(&p->flash->dbg, "<%d> cmd suspend (%02"PRIX64")\n", p->n, value);
+                cfi_intel_suspend(p->flash);
+                break;
+
+            case CFI_INTEL_CMD_CONFIRM:
+                DEBUG_LOG(&p->flash->dbg, "<%d> cmd resume (%02"PRIX64")\n", p->n, value);
+                cfi_intel_resume(p->flash);
                 break;
 
             case CFI_INTEL_CMD_BLOCK_LOCK_SETUP:
@@ -780,10 +980,10 @@ static void cfi_intel_write(CFIFlashPart *p, uint32_t offset, uint64_t value, ui
 
             case CFI_INTEL_CMD_BLOCK_ERASE_SETUP:
                 if (value == CFI_INTEL_CMD_CONFIRM) {
-                    cfi_intel_block_erase(ip, offset);
                     valid_command = true;
                     ip->wcycle = 0;
                     ip->status |= CFI_INTEL_STATUS_READY;
+                    cfi_intel_block_erase(ip, offset);
                 }
                 break;
 
@@ -819,9 +1019,9 @@ static void cfi_intel_write(CFIFlashPart *p, uint32_t offset, uint64_t value, ui
             case CFI_INTEL_CMD_WORD_PROGRAM_SETUP:
             case CFI_INTEL_CMD_PROGRAM_SETUP:
                 valid_command = true;
-                cfi_intel_word_program(ip, offset, value, size);
                 ip->wcycle = 0;
                 ip->status |= CFI_INTEL_STATUS_READY;
+                cfi_intel_word_program(ip, offset, value, size);
                 break;
 
             case CFI_INTEL_CMD_EFA_PROGRAM_SETUP:
@@ -1051,6 +1251,7 @@ static void cfi_intel_init(CFIFlashState *flash) {
         CFIIntelPart *ip = container_of(p, CFIIntelPart, parent);
 
         ip->status = CFI_INTEL_STATUS_READY;
+        ip->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, cfi_intel_operation_timer, ip);
         ip->locked_down = g_new0(bool, p->blocks_n);
         for (uint32_t j = 0; j < p->blocks_n; j++)
             p->blocks[j].protected = true;
@@ -1067,6 +1268,11 @@ static void cfi_intel_reset(CFIFlashState *flash) {
         CFIFlashPart *p = flash->parts[i];
         CFIIntelPart *ip = container_of(p, CFIIntelPart, parent);
 
+        timer_del(ip->timer);
+        ip->operation = CFI_INTEL_OPERATION_NONE;
+        ip->suspending = false;
+        ip->program_suspended = false;
+        ip->erase_suspended = false;
         ip->status = CFI_INTEL_STATUS_READY;
         for (uint32_t j = 0; j < p->blocks_n; j++) {
             if (ip->locked_down[j]) {

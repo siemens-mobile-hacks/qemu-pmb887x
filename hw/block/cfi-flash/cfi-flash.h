@@ -174,6 +174,7 @@ uint32_t cfi_query_read_le(CFIQueryReader *r, uint32_t bytes);
 void cfi_query_skip(CFIQueryReader *r, uint32_t bytes);
 
 uint32_t cfi_flash_array_read(CFIFlashPart *p, uint32_t offset, uint32_t size);
+void cfi_flash_part_leave_read_array(CFIFlashPart *p);
 CFIFlashBlock *cfi_flash_part_find_block(CFIFlashPart *p, uint32_t offset);
 uint32_t cfi_flash_find_sector_size(CFIFlashPart *p, uint32_t offset);
 CFIFlashResult cfi_flash_program(CFIFlashPart *p, CFIFlashBlock *blk, uint32_t offset, uint32_t value, uint32_t size);

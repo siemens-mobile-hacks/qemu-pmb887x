@@ -62,6 +62,11 @@ static void cfi_flash_unmap_inactive_read_array(CFIFlashPart *p) {
     p->mmio_array_reads = 0;
 }
 
+void cfi_flash_part_leave_read_array(CFIFlashPart *p) {
+    p->read_array = false;
+    cfi_flash_unmap_inactive_read_array(p);
+}
+
 CFIFlashBlock *cfi_flash_part_find_block(CFIFlashPart *p, uint32_t offset) {
     offset -= p->offset;
     for (uint32_t i = 0; i < p->blocks_n; i++) {
