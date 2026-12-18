@@ -63,6 +63,9 @@ config SPEAKER
     bool
     select PCM_OUT
 
+config MICROPHONE
+    bool
+
 config AUDIO_ROUTER
     bool
 

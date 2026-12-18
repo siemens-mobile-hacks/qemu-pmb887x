@@ -4170,6 +4170,10 @@ if have_system
       ),
       'dependencies': [qom, hwcore],
     },
+    'audio-input': {
+      'sources': files('tests/unit/test-audio-input.c', 'hw/audio/audio-input.c'),
+      'dependencies': [qom, hwcore],
+    },
     'accessory-connector': {
       'sources': files(
         'tests/unit/test-accessory-connector.c',
