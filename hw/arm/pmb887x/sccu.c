@@ -32,6 +32,9 @@ enum {
 #define SCCU_WAIT_RESET ((3 << SCCU_WAIT_PREWUP_SHIFT) | (0x3F << SCCU_WAIT_WAIT_SHIFT))
 #define SCCU_REFERENCE_HZ 13000000
 #define SCCU_CALIBRATION_FRAMES 16
+#define SCCU_CALIBRATION_INTERVALS (SCCU_CALIBRATION_FRAMES * 8)
+#define SCCU_CALIBRATION_INTERVAL_CLOCKS 7500
+#define SCCU_CALIBRATION_REFOUT_MIN 16
 #define SCCU_SYNC_CLOCKS 3
 #define SCCU_WAIT_CLOCKS 4
 
@@ -142,17 +145,16 @@ static uint32_t sccu_get_clock_status(pmb887x_sccu_t *p) {
 
 static void sccu_cal_timer_reset(void *opaque) {
 	pmb887x_sccu_t *p = opaque;
-	uint32_t frtc = clock_get_hz(p->clock32);
-	uint32_t sccu_freq = sccu_get_calibration_hz(p);
-	uint64_t standby_cycles = (uint64_t) p->nqtz * SCCU_CALIBRATION_FRAMES * sccu_freq / frtc;
-	uint32_t refout = standby_cycles < 960000 ? 960000 - standby_cycles : 0;
-	uint32_t refpos = 128;
+	uint64_t reference_clocks = muldiv64((uint64_t) p->nqtz * SCCU_CALIBRATION_FRAMES,
+		sccu_get_calibration_hz(p), clock_get_hz(p->clock32));
+	uint64_t refpos = DIV_ROUND_UP(reference_clocks, SCCU_CALIBRATION_INTERVAL_CLOCKS);
+	uint64_t refout = refpos * SCCU_CALIBRATION_INTERVAL_CLOCKS - reference_clocks;
 
 	p->ref = ((refout << SCCU_REF_REFOUT_SHIFT) & SCCU_REF_REFOUT) |
 		((refpos << SCCU_REF_REFPOS_SHIFT) & SCCU_REF_REFPOS);
 	p->refin_written = false;
 	p->slpctrl &= ~(SCCU_SLPCTRL_REFEN | SCCU_SLPCTRL_REFERR);
-	if (refout <= 16 || refout > (SCCU_REF_REFOUT >> SCCU_REF_REFOUT_SHIFT))
+	if (refpos != SCCU_CALIBRATION_INTERVALS || refout <= SCCU_CALIBRATION_REFOUT_MIN)
 		p->slpctrl |= SCCU_SLPCTRL_REFERR;
 }
 
@@ -412,11 +414,9 @@ static void sccu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned s
 			}
 
 			if ((value & SCCU_SLPCTRL_REFEN) && !(status & SCCU_SLPCTRL_REFEN)) {
-				uint32_t sccu_freq = sccu_get_calibration_hz(p);
-				int64_t duration = (int64_t) muldiv64(16 * 60000, NANOSECONDS_PER_SECOND, sccu_freq);
-
+				uint32_t window_clocks = p->nqtz * SCCU_CALIBRATION_FRAMES + SCCU_SYNC_CLOCKS;
 				p->slpctrl = (p->slpctrl | SCCU_SLPCTRL_REFEN) & ~SCCU_SLPCTRL_REFERR;
-				timer_mod(p->cal_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + duration);
+				timer_mod(p->cal_timer, sccu_get_standby_edge_ns(p, window_clocks));
 			}
 
 			if ((value & SCCU_SLPCTRL_SLPSTP)) {
