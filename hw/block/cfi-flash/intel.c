@@ -45,9 +45,6 @@
 #define CFI_INTEL_PRI_V14_ERASE_REGION_BYTES    6
 #define CFI_INTEL_OTP_LOCK_SIZE                 sizeof(uint16_t)
 
-#define CFI_INTEL_DURATION_PERCENT_MIN          72
-#define CFI_INTEL_DURATION_PERCENT_SPREAD       17
-#define CFI_INTEL_DURATION_SPREAD_MULTIPLIER    2654435761U
 #define CFI_INTEL_SUSPEND_LATENCY_DIVISOR       4
 
 typedef enum CFIIntelCommand CFIIntelCommand;
@@ -149,7 +146,6 @@ struct CFIIntelPart {
 struct CFIIntelState {
     uint16_t rcr;
     uint16_t ecr;
-    uint32_t operations;
     bool *efa_locked_down;
 };
 
@@ -175,13 +171,6 @@ static void cfi_intel_reset_part(CFIIntelPart *ip) {
     ip->cmd = 0;
     ip->wcycle = 0;
     p->read_array = true;
-}
-
-static int64_t cfi_intel_operation_ns(CFIFlashState *flash, int64_t typical_ns) {
-    CFIIntelState *chip_state = flash->cmdset_state;
-    uint32_t spread = (chip_state->operations++ * CFI_INTEL_DURATION_SPREAD_MULTIPLIER) >> 16;
-    uint32_t percent = CFI_INTEL_DURATION_PERCENT_MIN + spread % CFI_INTEL_DURATION_PERCENT_SPREAD;
-    return typical_ns * percent / 100;
 }
 
 static void cfi_intel_start_operation(CFIIntelPart *ip, CFIIntelOperation operation, int64_t duration_ns) {
@@ -569,7 +558,7 @@ static void cfi_intel_block_erase(CFIIntelPart *ip, uint32_t offset) {
     }
     ip->erase_block = blk;
     cfi_intel_start_operation(ip, CFI_INTEL_OPERATION_ERASE,
-        cfi_intel_operation_ns(p->flash, (int64_t) p->flash->block_erase_typical_ms * SCALE_MS));
+        cfi_flash_operation_ns(p->flash, (int64_t) p->flash->block_erase_typical_ms * SCALE_MS));
 }
 
 static bool cfi_intel_has_program_regions(const CFIFlashState *flash) {
@@ -633,7 +622,7 @@ static void cfi_intel_word_program(CFIIntelPart *ip, uint32_t offset, uint64_t v
         return;
     }
     cfi_intel_start_operation(ip, CFI_INTEL_OPERATION_PROGRAM,
-        cfi_intel_operation_ns(p->flash, (int64_t) p->flash->word_program_typical_us * SCALE_US));
+        cfi_flash_operation_ns(p->flash, (int64_t) p->flash->word_program_typical_us * SCALE_US));
 }
 
 static bool cfi_intel_buffer_address_in_block(CFIIntelPart *ip, uint32_t offset, uint32_t size) {
@@ -731,7 +720,7 @@ static void cfi_intel_buffer_commit(CFIIntelPart *ip) {
         (p->flash->write_buffer_size / 2);
     int64_t word_ns = (int64_t) p->flash->word_program_typical_us * SCALE_US;
     cfi_intel_start_operation(ip, CFI_INTEL_OPERATION_PROGRAM,
-        cfi_intel_operation_ns(p->flash, MAX(buffer_ns, word_ns)));
+        cfi_flash_operation_ns(p->flash, MAX(buffer_ns, word_ns)));
 }
 
 static uint64_t cfi_intel_read(CFIFlashPart *p, uint32_t offset, uint32_t size) {

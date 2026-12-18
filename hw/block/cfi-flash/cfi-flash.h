@@ -131,6 +131,7 @@ struct CFIFlashState {
     bool writable;
     QEMUTimer *writeback_timer;
     uint32_t writeback_in_flight;
+    uint32_t timed_operations;
 
     uint16_t vid;
     uint16_t pid[CFI_FLASH_PID_WORDS];
@@ -175,6 +176,7 @@ void cfi_query_skip(CFIQueryReader *r, uint32_t bytes);
 
 uint32_t cfi_flash_array_read(CFIFlashPart *p, uint32_t offset, uint32_t size);
 void cfi_flash_part_leave_read_array(CFIFlashPart *p);
+int64_t cfi_flash_operation_ns(CFIFlashState *flash, int64_t typical_ns);
 CFIFlashBlock *cfi_flash_part_find_block(CFIFlashPart *p, uint32_t offset);
 uint32_t cfi_flash_find_sector_size(CFIFlashPart *p, uint32_t offset);
 CFIFlashResult cfi_flash_program(CFIFlashPart *p, CFIFlashBlock *blk, uint32_t offset, uint32_t value, uint32_t size);

@@ -22,6 +22,9 @@
 
 #define CFI_FLASH_WRITEBACK_PAGE_SIZE       4096
 #define CFI_FLASH_WRITEBACK_DELAY_MS        1000
+#define CFI_FLASH_DURATION_PERCENT_MIN      72
+#define CFI_FLASH_DURATION_PERCENT_SPREAD   17
+#define CFI_FLASH_DURATION_SPREAD_HASH      2654435761U
 
 #define CFI_FLASH_OTP_FACTORY_LOCK          BIT(0)
 
@@ -65,6 +68,12 @@ static void cfi_flash_unmap_inactive_read_array(CFIFlashPart *p) {
 void cfi_flash_part_leave_read_array(CFIFlashPart *p) {
     p->read_array = false;
     cfi_flash_unmap_inactive_read_array(p);
+}
+
+int64_t cfi_flash_operation_ns(CFIFlashState *flash, int64_t typical_ns) {
+    uint32_t spread = (flash->timed_operations++ * CFI_FLASH_DURATION_SPREAD_HASH) >> 16;
+    uint32_t percent = CFI_FLASH_DURATION_PERCENT_MIN + spread % CFI_FLASH_DURATION_PERCENT_SPREAD;
+    return typical_ns * percent / 100;
 }
 
 CFIFlashBlock *cfi_flash_part_find_block(CFIFlashPart *p, uint32_t offset) {
