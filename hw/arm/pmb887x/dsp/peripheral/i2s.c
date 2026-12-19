@@ -12,6 +12,7 @@
 #define I2S_CLOCK_DIVIDER_0		0
 #define I2S_CLOCK_DIVIDER_1		3
 #define I2S_TRANSMIT_FIFO_WORDS		4U
+#define I2S_PCM_WORD_CLOCKS		17U
 
 static const uint16_t I2S_CONTROL_MASK = TEAK_I2S_CTRL_I2SON | TEAK_I2S_CTRL_I2STXSTART |
 	TEAK_I2S_CTRL_I2SRXSTART | TEAK_I2S_CTRL_TXPCM | TEAK_I2S_CTRL_RXPCM | TEAK_I2S_CTRL_DAI_EN;
@@ -82,6 +83,11 @@ static uint32_t i2s_period_clocks(uint16_t configuration) {
 			return 32;
 	}
 	return 0;
+}
+
+static uint32_t i2s_pcm_word_clocks(uint16_t configuration, bool transmit) {
+	uint16_t long_pulse = transmit ? TEAK_I2S_TXCONF_WA0_LEN : TEAK_I2S_RXCONF_WA1_LEN;
+	return I2S_PCM_WORD_CLOCKS + ((configuration & long_pulse) ? 1 : 0);
 }
 
 static uint16_t i2s_positions_per_frame(bool pcm) {
@@ -188,7 +194,8 @@ static i2s_timing_t i2s_timing_compute(const i2s_state_t *state, bool transmit) 
 
 	uint32_t reference_hz = i2s_reference_hz(state, numerator_register);
 	uint16_t numerator = numerator_register & TEAK_I2S_NUM0_NUMERATOR;
-	uint32_t period_clocks = i2s_period_clocks(configuration);
+	bool pcm = transmit ? i2s_transmit_pcm(state) : i2s_receive_pcm(state);
+	uint32_t period_clocks = pcm ? i2s_pcm_word_clocks(configuration, transmit) : i2s_period_clocks(configuration);
 
 	if (reference_hz == 0 || numerator == 0 || denominator == 0 || period_clocks == 0)
 		return timing;
