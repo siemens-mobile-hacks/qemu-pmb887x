@@ -6,6 +6,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/audio/audio-input.h"
 #include "hw/audio/audio-router.h"
 #include "hw/audio/i2s.h"
 #include "hw/i2c/i2c.h"
@@ -35,6 +36,16 @@ OBJECT_DECLARE_SIMPLE_TYPE(D1094XXState, D1094XX)
 #define D1094XX_RINGIN_GAIN_MAX_MB (D1094XX_GAIN_MAX_MB + 1450)
 #define D1094XX_CLICK_GAIN_MAX_MB (D1094XX_GAIN_MAX_MB + 750)
 #define D1094XX_GAIN_STEP_MB 150
+/* MIC1 full scale is the ADC input at the highest gain codes; each lower code attenuates by one step. */
+#define D1094XX_MIC_PP_MAX_CODE 4
+#define D1094XX_MIC_PP_STEP_MB 600
+#define D1094XX_MIC_ROUTE_MAX_CODE 8
+#define D1094XX_MIC_ROUTE_STEP_MB 300
+/* Measured: about 1.5 LSB RMS of ADC noise at the lowest gain code; without it a weak tone only toggles the LSB. */
+#define D1094XX_ADC_NOISE_Q16 (3 * (1 << 16) / 2)
+#define D1094XX_ADC_NOISE_SEED 0x2545F491
+#define D1094XX_ADC_NOISE_UNIFORMS 12
+#define D1094XX_UNITY_GAIN_Q16 (1 << 16)
 
 typedef enum D1094XXInput D1094XXInput;
 typedef enum D1094XXOutput D1094XXOutput;
@@ -359,7 +370,11 @@ struct D1094XXState {
     uint32_t i2s_channels;
     uint8_t dac_stereo_outputs;
     uint8_t output_gains[D1094XX_OUTPUT_COUNT];
-    bool i2s_capture_unimplemented_reported;
+    AudioInputBus *mic1;
+    uint32_t capture_channels;
+    int64_t mic_gain_q16;
+    bool adc_enabled;
+    uint32_t adc_noise_state;
     bool on_pressed;
     qemu_irq on_off_out;
     qemu_irq power_on;
@@ -752,14 +767,53 @@ static void d1094xx_i2s_write(I2SSink *sink, const int16_t *samples, size_t fram
     }
 }
 
-static size_t d1094xx_i2s_read(I2SSource *source, int16_t *_samples, size_t _frame_capacity) {
+static void d1094xx_capture_configure(I2SSource *source, const I2SFormat *format) {
     D1094XXState *s = D1094XX(OBJECT(source));
 
-    if (!s->i2s_capture_unimplemented_reported) {
-        DEBUG_UNIMP(&s->dbg, "I2S capture\n");
-        s->i2s_capture_unimplemented_reported = true;
+    if (!format->sample_rate_hz || (format->channels != 1 && format->channels != 2)) {
+        if (s->capture_channels)
+            audio_input_stop(s->mic1);
+        s->capture_channels = 0;
+        return;
     }
-    return 0;
+    s->capture_channels = format->channels;
+    audio_input_start(s->mic1, format->sample_rate_hz);
+}
+
+static int64_t d1094xx_adc_noise_q16(D1094XXState *s) {
+    int64_t sum = 0;
+    for (int i = 0; i < D1094XX_ADC_NOISE_UNIFORMS; i++) {
+        uint32_t x = s->adc_noise_state;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        s->adc_noise_state = x;
+        sum += (int32_t) (x >> 16) - 0x8000;
+    }
+    return (sum * D1094XX_ADC_NOISE_Q16) >> 16;
+}
+
+static size_t d1094xx_capture_read(I2SSource *source, int16_t *samples, size_t frame_capacity) {
+    D1094XXState *s = D1094XX(OBJECT(source));
+    if (!s->capture_channels)
+        return 0;
+
+    for (size_t done = 0; done < frame_capacity;) {
+        int16_t mic[256];
+        size_t count = MIN(frame_capacity - done, ARRAY_SIZE(mic));
+        audio_input_read(s->mic1, mic, count);
+        for (size_t i = 0; i < count; i++) {
+            int64_t sample = 0;
+            if (s->adc_enabled) {
+                int64_t value_q16 = (mic[i] * s->mic_gain_q16) + d1094xx_adc_noise_q16(s);
+                sample = MIN(MAX((value_q16 + (1 << 15)) >> 16, INT16_MIN), INT16_MAX);
+            }
+            for (uint32_t channel = 0; channel < s->capture_channels; channel++)
+                samples[(done + i) * s->capture_channels + channel] = sample;
+        }
+        done += count;
+    }
+    return frame_capacity;
 }
 
 static const uint8_t *d1094xx_get_reset_regs(uint32_t revision) {
@@ -873,6 +927,32 @@ static void d1094xx_supply_log(D1094XXState *s, D1094XXSupply supply) {
     }
 }
 
+static void d1094xx_mic_update(D1094XXState *s) {
+    uint8_t amplifier = s->regs[D1094XX_PP_AMPLIFIER_1];
+    uint8_t input = s->regs[D1094XX_SWITCH_MUX_1] & D1094XX_SWITCH_MUX_1_PATH_1_INPUT;
+    s->adc_enabled = s->regs[D1094XX_ADC_CONTROL] & D1094XX_ADC_CONTROL_EN;
+    bool path_enabled = (amplifier & D1094XX_PP_AMPLIFIER_1_PATH_1_EN) &&
+        input == D1094XX_SWITCH_MUX_1_PATH_1_INPUT_MIC1 &&
+        s->adc_enabled &&
+        s->supply_states[D1094XX_SUPPLY_MICBIAS].on;
+
+    int64_t gain_q16 = 0;
+    if (path_enabled) {
+        int amplifier_code =
+            (amplifier & D1094XX_PP_AMPLIFIER_1_PATH_1_GAIN) >> D1094XX_PP_AMPLIFIER_1_PATH_1_GAIN_SHIFT;
+        int route_code = s->regs[D1094XX_PP_ROUTE_1] & D1094XX_PP_ROUTE_1_VALUE;
+        int gain_mb = ((amplifier_code - D1094XX_MIC_PP_MAX_CODE) * D1094XX_MIC_PP_STEP_MB) +
+            ((route_code - D1094XX_MIC_ROUTE_MAX_CODE) * D1094XX_MIC_ROUTE_STEP_MB);
+        gain_q16 = lround(D1094XX_UNITY_GAIN_Q16 * pow(10.0, gain_mb / 2000.0));
+    }
+    if (gain_q16 == s->mic_gain_q16)
+        return;
+
+    s->mic_gain_q16 = gain_q16;
+    DEBUG_LOG(&s->dbg, "microphone: %s, gain %.1f dB\n", path_enabled ? "on" : "off",
+        gain_q16 ? 20.0 * log10((double) gain_q16 / D1094XX_UNITY_GAIN_Q16) : 0.0);
+}
+
 static void d1094xx_supplies_update(D1094XXState *s) {
     for (D1094XXSupply supply = 0; supply < D1094XX_SUPPLY_COUNT; supply++) {
         const D1094XXSupplyInfo *info = &D1094XX_SUPPLIES[supply];
@@ -892,6 +972,7 @@ static void d1094xx_supplies_update(D1094XXState *s) {
         d1094xx_supply_log(s, supply);
     }
     s->supplies_logged = true;
+    d1094xx_mic_update(s);
 }
 
 static void d1094xx_enable_input(void *opaque, int _id, int level) {
@@ -1067,6 +1148,12 @@ static int d1094xx_send(I2CTarget *target, uint8_t data) {
             case D1094XX_OUTPORT_CONTROL:
                 d1094xx_update_outport(s);
                 break;
+            case D1094XX_PP_AMPLIFIER_1:
+            case D1094XX_SWITCH_MUX_1:
+            case D1094XX_PP_ROUTE_1:
+            case D1094XX_ADC_CONTROL:
+                d1094xx_mic_update(s);
+                break;
         }
         d1094xx_audio_register_write(s, s->reg, data);
         s->reg++;
@@ -1087,7 +1174,10 @@ static void d1094xx_reset(DeviceState *dev) {
     s->reg = 0;
     s->wcycle = 0;
     s->i2s_channels = 0;
-    s->i2s_capture_unimplemented_reported = false;
+    if (s->capture_channels)
+        audio_input_stop(s->mic1);
+    s->capture_channels = 0;
+    s->adc_noise_state = D1094XX_ADC_NOISE_SEED;
     timer_del(&s->click.timer);
     s->click.end_ns = 0;
     timer_del(&s->ringer.timer);
@@ -1163,6 +1253,7 @@ static void d1094xx_init(Object *obj) {
     i2c_target_port_init(&s->i2c_port, dev, "I2C", I2C_TARGET(obj), &s->i2c_address);
     i2s_sink_port_init(&s->i2s_rx_port, dev, "I2S_RX", I2S_SINK(obj));
     i2s_source_port_init(&s->i2s_tx_port, dev, "I2S_TX", I2S_SOURCE(obj));
+    s->mic1 = audio_input_bus_init(dev, "MIC1");
     s->output_buses[D1094XX_OUTPUT_MONO] = audio_line_bus_init(dev, "MONO");
     s->output_buses[D1094XX_OUTPUT_STEREO] = audio_line_bus_init(dev, "STEREO");
     audio_router_init(&s->router, s->output_buses, D1094XX_OUTPUT_COUNT, D1094XX_INPUT_COUNT, &s->dbg);
@@ -1193,7 +1284,8 @@ static void d1094xx_class_init(ObjectClass *klass, const void *_data) {
     target_class->send = d1094xx_send;
     sink_class->configure = d1094xx_i2s_configure;
     sink_class->write = d1094xx_i2s_write;
-    source_class->read = d1094xx_i2s_read;
+    source_class->configure = d1094xx_capture_configure;
+    source_class->read = d1094xx_capture_read;
     audio_router_sink_class_init(AUDIO_LINE_SINK_CLASS(klass));
 }
 
