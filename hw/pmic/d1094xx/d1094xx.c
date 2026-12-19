@@ -38,7 +38,12 @@ OBJECT_DECLARE_SIMPLE_TYPE(D1094XXState, D1094XX)
 
 typedef enum D1094XXInput D1094XXInput;
 typedef enum D1094XXOutput D1094XXOutput;
+typedef enum D1094XXSupply D1094XXSupply;
+typedef enum D1094XXEnableInput D1094XXEnableInput;
 typedef struct D1094XXRouteValue D1094XXRouteValue;
+typedef struct D1094XXSupplyInfo D1094XXSupplyInfo;
+typedef struct D1094XXSupplyState D1094XXSupplyState;
+typedef struct D1094XXEnablePin D1094XXEnablePin;
 
 enum D1094XXInput {
     D1094XX_INPUT_DAC_MONO,
@@ -55,12 +60,124 @@ enum D1094XXOutput {
     D1094XX_OUTPUT_COUNT,
 };
 
+enum D1094XXSupply {
+    D1094XX_SUPPLY_VREG1,
+    D1094XX_SUPPLY_VREG2A,
+    D1094XX_SUPPLY_VREG2B,
+    D1094XX_SUPPLY_VREG3,
+    D1094XX_SUPPLY_VREGMEM1,
+    D1094XX_SUPPLY_VREGMEM2,
+    D1094XX_SUPPLY_VSIMREGA,
+    D1094XX_SUPPLY_VSIMREGB,
+    D1094XX_SUPPLY_VAUDREGA,
+    D1094XX_SUPPLY_VAUDREGB,
+    D1094XX_SUPPLY_VREGUSB,
+    D1094XX_SUPPLY_USBHS1,
+    D1094XX_SUPPLY_BOOST_OUT,
+    D1094XX_SUPPLY_VBUCK,
+    D1094XX_SUPPLY_MICBIAS,
+    D1094XX_SUPPLY_VIBRA,
+    D1094XX_SUPPLY_VRF1,
+    D1094XX_SUPPLY_VRF2,
+    D1094XX_SUPPLY_VRF3,
+    D1094XX_SUPPLY_COUNT,
+};
+
+enum D1094XXEnableInput {
+    D1094XX_ENABLE_SLEEP1_N,
+    D1094XX_ENABLE_SLEEP2_N,
+    D1094XX_ENABLE_RF2EN,
+    D1094XX_ENABLE_RF3EN,
+    D1094XX_ENABLE_COUNT,
+};
+
 #define D1094XX_ROUTE_MONO BIT(D1094XX_OUTPUT_MONO)
 #define D1094XX_ROUTE_STEREO BIT(D1094XX_OUTPUT_STEREO)
 
 struct D1094XXRouteValue {
     uint8_t value;
     uint8_t outputs;
+};
+
+struct D1094XXSupplyInfo {
+    const char *name;
+    uint8_t level_reg;
+    uint8_t level_mask;
+    uint8_t level_shift;
+    uint16_t level_mv[8];
+};
+
+struct D1094XXSupplyState {
+    bool on;
+    uint8_t level;
+    bool register_control;
+};
+
+struct D1094XXEnablePin {
+    D1094XXState *s;
+    bool level;
+};
+
+static const D1094XXSupplyInfo D1094XX_SUPPLIES[D1094XX_SUPPLY_COUNT] = {
+    [D1094XX_SUPPLY_VREG1] = {
+        "VREG1", D1094XX_SUPPLY_VOLTAGE_1, D1094XX_SUPPLY_VOLTAGE_1_VREG1, D1094XX_SUPPLY_VOLTAGE_1_VREG1_SHIFT,
+        { 2650, 2900 },
+    },
+    [D1094XX_SUPPLY_VREG2A] = {
+        "VREG2A", D1094XX_SUPPLY_VOLTAGE_1, D1094XX_SUPPLY_VOLTAGE_1_VREG2A, D1094XX_SUPPLY_VOLTAGE_1_VREG2A_SHIFT,
+        { 0, 1300, 1400, 1500 },
+    },
+    [D1094XX_SUPPLY_VREG2B] = {
+        "VREG2B", D1094XX_SUPPLY_VOLTAGE_1, D1094XX_SUPPLY_VOLTAGE_1_VREG2B, D1094XX_SUPPLY_VOLTAGE_1_VREG2B_SHIFT,
+        { 0, 1300, 1400, 1500 },
+    },
+    [D1094XX_SUPPLY_VREG3] = {
+        "VREG3", D1094XX_SUPPLY_VOLTAGE_1, D1094XX_SUPPLY_VOLTAGE_1_VREG3, D1094XX_SUPPLY_VOLTAGE_1_VREG3_SHIFT,
+        { 2500, 2650 },
+    },
+    [D1094XX_SUPPLY_VREGMEM1] = {
+        "VREGMEM1", D1094XX_SUPPLY_VOLTAGE_2, D1094XX_SUPPLY_VOLTAGE_2_VREGMEM1,
+        D1094XX_SUPPLY_VOLTAGE_2_VREGMEM1_SHIFT, { 1800, 2500 },
+    },
+    [D1094XX_SUPPLY_VREGMEM2] = { "VREGMEM2" },
+    [D1094XX_SUPPLY_VSIMREGA] = {
+        "VSIMREGA", D1094XX_SUPPLY_VOLTAGE_2, D1094XX_SUPPLY_VOLTAGE_2_VSIMREGA,
+        D1094XX_SUPPLY_VOLTAGE_2_VSIMREGA_SHIFT, { 1800, 2900 },
+    },
+    [D1094XX_SUPPLY_VSIMREGB] = {
+        "VSIMREGB", D1094XX_SUPPLY_VOLTAGE_2, D1094XX_SUPPLY_VOLTAGE_2_VSIMREGB,
+        D1094XX_SUPPLY_VOLTAGE_2_VSIMREGB_SHIFT, { 1800, 2900 },
+    },
+    [D1094XX_SUPPLY_VAUDREGA] = { "VAUDREGA" },
+    [D1094XX_SUPPLY_VAUDREGB] = { "VAUDREGB" },
+    [D1094XX_SUPPLY_VREGUSB] = { "VREGUSB" },
+    [D1094XX_SUPPLY_USBHS1] = { "USBHS1" },
+    [D1094XX_SUPPLY_BOOST_OUT] = { "BOOST_OUT" },
+    [D1094XX_SUPPLY_VBUCK] = {
+        "VBUCK", D1094XX_SUPPLY_VOLTAGE_2, D1094XX_SUPPLY_VOLTAGE_2_VBUCK, D1094XX_SUPPLY_VOLTAGE_2_VBUCK_SHIFT,
+        { 1500, 2100 },
+    },
+    [D1094XX_SUPPLY_MICBIAS] = { "MICBIAS" },
+    [D1094XX_SUPPLY_VIBRA] = { "VIBRA" },
+    [D1094XX_SUPPLY_VRF1] = {
+        "VRF1", D1094XX_SUPPLY_VOLTAGE_3, D1094XX_SUPPLY_VOLTAGE_3_VRF1, D1094XX_SUPPLY_VOLTAGE_3_VRF1_SHIFT,
+        { 2500, 2700, 2850 },
+    },
+    [D1094XX_SUPPLY_VRF2] = {
+        "VRF2", D1094XX_SUPPLY_VOLTAGE_3, D1094XX_SUPPLY_VOLTAGE_3_VRF2, D1094XX_SUPPLY_VOLTAGE_3_VRF2_SHIFT,
+        { 1500, 2700, 2850 },
+    },
+    [D1094XX_SUPPLY_VRF3] = {
+        "VRF3", D1094XX_SUPPLY_VOLTAGE_3, D1094XX_SUPPLY_VOLTAGE_3_VRF3, D1094XX_SUPPLY_VOLTAGE_3_VRF3_SHIFT,
+        { 1800, 2700, 2850 },
+    },
+};
+
+static const char *const D1094XX_ENABLE_INPUT_NAMES[D1094XX_ENABLE_COUNT] = {
+    [D1094XX_ENABLE_SLEEP1_N] = "SLEEP1_N",
+    [D1094XX_ENABLE_SLEEP2_N] = "SLEEP2_N",
+    [D1094XX_ENABLE_RF2EN] = "RF2EN",
+    [D1094XX_ENABLE_RF3EN] = "RF3EN",
 };
 
 /* No datasheet: only register values written by firmware route scripts are known, not their bits. */
@@ -245,7 +362,12 @@ struct D1094XXState {
     bool i2s_capture_unimplemented_reported;
     bool on_pressed;
     qemu_irq on_off_out;
-    qemu_irq vregusb;
+    qemu_irq power_on;
+    qemu_irq supplies[D1094XX_SUPPLY_COUNT];
+    D1094XXSupplyState supply_states[D1094XX_SUPPLY_COUNT];
+    bool supplies_logged;
+    bool powered;
+    D1094XXEnablePin enable_pins[D1094XX_ENABLE_COUNT];
     qemu_irq outport;
     qemu_irq pm_int;
     bool vbus;
@@ -657,10 +779,135 @@ static const uint8_t *d1094xx_get_reset_regs(uint32_t revision) {
     }
 }
 
+static bool d1094xx_supply_has_register_control(const D1094XXState *s, D1094XXSupply supply) {
+    uint8_t control = s->regs[D1094XX_SUPPLY_ENABLE_3];
+    switch (supply) {
+        case D1094XX_SUPPLY_VRF1:
+            return (control & D1094XX_SUPPLY_ENABLE_3_VRF1_CONTROL) == D1094XX_SUPPLY_ENABLE_3_VRF1_CONTROL_REGISTER;
+        case D1094XX_SUPPLY_VRF2:
+            return (control & D1094XX_SUPPLY_ENABLE_3_VRF2_CONTROL) == D1094XX_SUPPLY_ENABLE_3_VRF2_CONTROL_REGISTER;
+        case D1094XX_SUPPLY_VRF3:
+            return (control & D1094XX_SUPPLY_ENABLE_3_VRF3_CONTROL) == D1094XX_SUPPLY_ENABLE_3_VRF3_CONTROL_REGISTER;
+        default:
+            return true;
+    }
+}
+
+static bool d1094xx_supply_is_on(const D1094XXState *s, D1094XXSupply supply) {
+    uint8_t enable_1 = s->regs[D1094XX_SUPPLY_ENABLE_1];
+    uint8_t enable_2 = s->regs[D1094XX_SUPPLY_ENABLE_2];
+    uint8_t enable_3 = s->regs[D1094XX_SUPPLY_ENABLE_3];
+
+    if (!s->powered)
+        return false;
+
+    switch (supply) {
+        case D1094XX_SUPPLY_VREG1:
+            return enable_1 & D1094XX_SUPPLY_ENABLE_1_VREG1_EN;
+        case D1094XX_SUPPLY_VREG2A:
+        case D1094XX_SUPPLY_VREG3:
+            return true;
+        case D1094XX_SUPPLY_VREG2B:
+            return enable_1 & D1094XX_SUPPLY_ENABLE_1_VREG2B_EN;
+        case D1094XX_SUPPLY_VREGMEM1:
+            return enable_1 & D1094XX_SUPPLY_ENABLE_1_VREGMEM1_EN;
+        case D1094XX_SUPPLY_VREGMEM2:
+            return enable_1 & D1094XX_SUPPLY_ENABLE_1_VREGMEM2_EN;
+        case D1094XX_SUPPLY_VSIMREGA:
+            return enable_1 & D1094XX_SUPPLY_ENABLE_1_VSIMREGA_EN;
+        case D1094XX_SUPPLY_VSIMREGB:
+            return enable_1 & D1094XX_SUPPLY_ENABLE_1_VSIMREGB_EN;
+        case D1094XX_SUPPLY_VAUDREGA:
+            return enable_1 & D1094XX_SUPPLY_ENABLE_1_VAUDREGA_EN;
+        case D1094XX_SUPPLY_VAUDREGB:
+            return enable_1 & D1094XX_SUPPLY_ENABLE_1_VAUDREGB_EN;
+        case D1094XX_SUPPLY_VREGUSB:
+            return enable_2 & D1094XX_SUPPLY_ENABLE_2_VREGUSB_EN;
+        case D1094XX_SUPPLY_USBHS1:
+            return enable_2 & D1094XX_SUPPLY_ENABLE_2_USBHS1_EN;
+        case D1094XX_SUPPLY_BOOST_OUT:
+            return s->revision == 0xAA && (enable_2 & D1094XX_SUPPLY_ENABLE_2_VBOOST_EN);
+        case D1094XX_SUPPLY_VBUCK:
+            return enable_2 & D1094XX_SUPPLY_ENABLE_2_VBUCK_EN;
+        case D1094XX_SUPPLY_MICBIAS:
+            if (s->revision == 0xDB)
+                return enable_2 & D1094XX_SUPPLY_ENABLE_2_MICBIAS_EN;
+            return s->regs[D1094XX_SWITCH_MUX_2] & D1094XX_SWITCH_MUX_2_MICBIAS_EN;
+        case D1094XX_SUPPLY_VIBRA:
+            return s->regs[D1094XX_VIBRA] != 0;
+        case D1094XX_SUPPLY_VRF1:
+            if (d1094xx_supply_has_register_control(s, supply))
+                return enable_3 & D1094XX_SUPPLY_ENABLE_3_VRF1_EN;
+            return s->enable_pins[D1094XX_ENABLE_SLEEP1_N].level ||
+                s->enable_pins[D1094XX_ENABLE_SLEEP2_N].level;
+        case D1094XX_SUPPLY_VRF2:
+            if (d1094xx_supply_has_register_control(s, supply))
+                return enable_3 & D1094XX_SUPPLY_ENABLE_3_VRF2_EN;
+            return s->enable_pins[D1094XX_ENABLE_RF2EN].level;
+        case D1094XX_SUPPLY_VRF3:
+            if (d1094xx_supply_has_register_control(s, supply))
+                return enable_3 & D1094XX_SUPPLY_ENABLE_3_VRF3_EN;
+            return s->enable_pins[D1094XX_ENABLE_RF3EN].level;
+        default:
+            g_assert_not_reached();
+    }
+}
+
+static void d1094xx_supply_log(D1094XXState *s, D1094XXSupply supply) {
+    const D1094XXSupplyInfo *info = &D1094XX_SUPPLIES[supply];
+    const D1094XXSupplyState *state = &s->supply_states[supply];
+    const char *control = "";
+    if (supply == D1094XX_SUPPLY_VRF1 || supply == D1094XX_SUPPLY_VRF2 || supply == D1094XX_SUPPLY_VRF3)
+        control = state->register_control ? ", register control" : ", pin control";
+
+    if (!info->level_mask) {
+        DEBUG_LOG(&s->dbg, "supply %s: %s%s\n", info->name, state->on ? "on" : "off", control);
+        return;
+    }
+
+    uint16_t level_mv = info->level_mv[state->level];
+    if (level_mv) {
+        DEBUG_LOG(&s->dbg, "supply %s: %s, %u mV%s\n", info->name, state->on ? "on" : "off", level_mv, control);
+    } else {
+        DEBUG_LOG(&s->dbg, "supply %s: %s, code %u%s\n", info->name, state->on ? "on" : "off", state->level, control);
+    }
+}
+
+static void d1094xx_supplies_update(D1094XXState *s) {
+    for (D1094XXSupply supply = 0; supply < D1094XX_SUPPLY_COUNT; supply++) {
+        const D1094XXSupplyInfo *info = &D1094XX_SUPPLIES[supply];
+        D1094XXSupplyState state = {
+            .on = d1094xx_supply_is_on(s, supply),
+            .level = (s->regs[info->level_reg] & info->level_mask) >> info->level_shift,
+            .register_control = d1094xx_supply_has_register_control(s, supply),
+        };
+        D1094XXSupplyState *last = &s->supply_states[supply];
+        bool changed = last->on != state.on || last->level != state.level ||
+            last->register_control != state.register_control;
+        if (s->supplies_logged && !changed)
+            continue;
+
+        *last = state;
+        qemu_set_irq(s->supplies[supply], state.on);
+        d1094xx_supply_log(s, supply);
+    }
+    s->supplies_logged = true;
+}
+
+static void d1094xx_enable_input(void *opaque, int _id, int level) {
+    D1094XXEnablePin *pin = opaque;
+    pin->level = level != 0;
+    if (!device_is_in_reset(DEVICE(pin->s)))
+        d1094xx_supplies_update(pin->s);
+}
+
 static void d1094xx_power_off(D1094XXState *s, uint8_t reason) {
     timer_del(&s->watchdog);
     s->regs[D1094XX_TURNOFF_REASON] |= reason;
     DEBUG_LOG(&s->dbg, "power-off reason=%02X\n", reason);
+    s->powered = false;
+    qemu_irq_lower(s->power_on);
+    d1094xx_supplies_update(s);
     qemu_irq_lower(s->reset_n);
 }
 
@@ -807,8 +1054,15 @@ static int d1094xx_send(I2CTarget *target, uint8_t data) {
             case D1094XX_IRQ_MASK_1:
                 d1094xx_update_charger_event(s);
                 break;
+            case D1094XX_SUPPLY_ENABLE_1:
             case D1094XX_SUPPLY_ENABLE_2:
-                qemu_set_irq(s->vregusb, (data & D1094XX_SUPPLY_ENABLE_2_USBHS1_EN) != 0);
+            case D1094XX_SUPPLY_ENABLE_3:
+            case D1094XX_SUPPLY_VOLTAGE_1:
+            case D1094XX_SUPPLY_VOLTAGE_2:
+            case D1094XX_SUPPLY_VOLTAGE_3:
+            case D1094XX_SWITCH_MUX_2:
+            case D1094XX_VIBRA:
+                d1094xx_supplies_update(s);
                 break;
             case D1094XX_OUTPORT_CONTROL:
                 d1094xx_update_outport(s);
@@ -846,7 +1100,10 @@ static void d1094xx_reset(DeviceState *dev) {
     s->regs[D1094XX_TURNOFF_REASON] = reason;
     qemu_irq_raise(s->reset_n);
     d1094xx_update_outport(s);
-    qemu_set_irq(s->vregusb, (s->regs[D1094XX_SUPPLY_ENABLE_2] & D1094XX_SUPPLY_ENABLE_2_USBHS1_EN) != 0);
+    s->powered = true;
+    qemu_irq_raise(s->power_on);
+    s->supplies_logged = false;
+    d1094xx_supplies_update(s);
     s->output_gains[D1094XX_OUTPUT_MONO] = D1094XX_GAIN_MUTE;
     s->output_gains[D1094XX_OUTPUT_STEREO] = D1094XX_GAIN_MUTE;
     for (size_t reg = 0; reg < ARRAY_SIZE(s->regs); reg++)
@@ -893,7 +1150,15 @@ static void d1094xx_init(Object *obj) {
     qdev_init_gpio_in_named(dev, d1094xx_set_vbus, "VBUS", 1);
     qdev_init_gpio_out_named(dev, &s->pm_int, "PM_INT", 1);
     qdev_init_gpio_out_named(dev, &s->outport, "OUTPORT", 1);
-    qdev_init_gpio_out_named(dev, &s->vregusb, "VREGUSB", 1);
+    qdev_init_gpio_out_named(dev, &s->power_on, "POWER_ON", 1);
+    for (D1094XXSupply supply = 0; supply < D1094XX_SUPPLY_COUNT; supply++)
+        qdev_init_gpio_out_named(dev, &s->supplies[supply], D1094XX_SUPPLIES[supply].name, 1);
+    for (D1094XXEnableInput input = 0; input < D1094XX_ENABLE_COUNT; input++) {
+        D1094XXEnablePin *pin = &s->enable_pins[input];
+        pin->s = s;
+        pin->level = input == D1094XX_ENABLE_SLEEP1_N || input == D1094XX_ENABLE_SLEEP2_N;
+        qdev_init_gpio_in_named_with_opaque(dev, d1094xx_enable_input, pin, D1094XX_ENABLE_INPUT_NAMES[input], 1);
+    }
     qdev_init_gpio_out_named(dev, &s->on_off_out, "ON_OFF_OUT", 1);
     i2c_target_port_init(&s->i2c_port, dev, "I2C", I2C_TARGET(obj), &s->i2c_address);
     i2s_sink_port_init(&s->i2s_rx_port, dev, "I2S_RX", I2S_SINK(obj));
