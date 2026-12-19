@@ -808,7 +808,7 @@ static int d1094xx_send(I2CTarget *target, uint8_t data) {
                 d1094xx_update_charger_event(s);
                 break;
             case D1094XX_SUPPLY_ENABLE_2:
-                qemu_set_irq(s->vregusb, (data & D1094XX_SUPPLY_ENABLE_2_VREGUSB_EN) != 0);
+                qemu_set_irq(s->vregusb, (data & D1094XX_SUPPLY_ENABLE_2_USBHS1_EN) != 0);
                 break;
             case D1094XX_OUTPORT_CONTROL:
                 d1094xx_update_outport(s);
@@ -846,7 +846,7 @@ static void d1094xx_reset(DeviceState *dev) {
     s->regs[D1094XX_TURNOFF_REASON] = reason;
     qemu_irq_raise(s->reset_n);
     d1094xx_update_outport(s);
-    qemu_set_irq(s->vregusb, (s->regs[D1094XX_SUPPLY_ENABLE_2] & D1094XX_SUPPLY_ENABLE_2_VREGUSB_EN) != 0);
+    qemu_set_irq(s->vregusb, (s->regs[D1094XX_SUPPLY_ENABLE_2] & D1094XX_SUPPLY_ENABLE_2_USBHS1_EN) != 0);
     s->output_gains[D1094XX_OUTPUT_MONO] = D1094XX_GAIN_MUTE;
     s->output_gains[D1094XX_OUTPUT_STEREO] = D1094XX_GAIN_MUTE;
     for (size_t reg = 0; reg < ARRAY_SIZE(s->regs); reg++)
