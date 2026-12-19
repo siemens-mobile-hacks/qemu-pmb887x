@@ -423,6 +423,7 @@ static uint8_t brf6150_vendor(BRF6150State *s, uint16_t opcode, uint8_t *reply, 
         case BRF6150_SET_SETTLING_TIME:
         case BRF6150_SET_CAYMAN_MODE:
         case BRF6150_SET_MAX_VOICE_CONNECTIONS:
+        case BRF6150_RESET_PCM_INTERFACE:
             DEBUG_UNIMP(&s->dbg, "Vendor command %04x\n", opcode);
             break;
         default:
