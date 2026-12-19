@@ -243,16 +243,18 @@ static void brf6150_idle(void *opaque) {
     brf6150_schedule_tx(s, s->idle_deadline_ns);
 }
 
+/*
+ * The PCM buffers survive pauses of the PCM interface: on the phone a host that restarts the interface every few words
+ * still sends and receives continuous audio. Closing the SCO link empties them.
+ */
 static void brf6150_pcm_configure_input(I2SSink *sink, const I2SFormat *format) {
     BRF6150State *s = BRF6150(sink);
     s->pcm_input_enabled = format->channels == 1 && format->sample_rate_hz == BRF6150_PCM_RATE_HZ;
-    fifo8_reset(&s->microphone);
 }
 
 static void brf6150_pcm_configure_output(I2SSource *source, const I2SFormat *format) {
     BRF6150State *s = BRF6150(source);
     s->pcm_output_enabled = format->channels == 1 && format->sample_rate_hz == BRF6150_PCM_RATE_HZ;
-    fifo8_reset(&s->speaker);
 }
 
 static void brf6150_pcm_write(I2SSink *sink, const int16_t *samples, size_t count) {
