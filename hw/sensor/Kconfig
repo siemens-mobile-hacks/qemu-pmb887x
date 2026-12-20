@@ -43,3 +43,11 @@ config ISL_PMBUS_VR
 config MAX31785
     bool
     depends on PMBUS
+
+config CAMERA_BUS
+    bool
+
+config OV9650
+    bool
+    depends on I2C
+    select CAMERA_BUS
