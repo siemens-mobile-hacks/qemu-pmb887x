@@ -31,7 +31,6 @@ typedef struct pmb887x_dev_t pmb887x_dev_t;
 
 enum pmb887x_dev_bus_type_t {
 	DEV_BUS_NONE,
-	DEV_BUS_SSI,
 	DEV_BUS_SIM,
 	DEV_BUS_EBU,
 	DEV_BUS_MMICIF,
@@ -54,8 +53,6 @@ struct pmb887x_dev_t {
 	char name[32];
 	pmb887x_dev_prop_t props[32];
 };
-
-static int global_cs_index = 0;
 
 static const pmb887x_dev_prop_t LCD_PROPS[] = {
 	{ "width", DEV_PROP_UINT, false },
@@ -353,8 +350,6 @@ Object *pmb887x_board_find_bus(GHashTable *devices, const char *name) {
 
 static pmb887x_dev_bus_type_t bus_get_type(Object *dev) {
 	const char *typename = object_get_typename(dev);
-	if (strcmp(typename, "SSI") == 0)
-		return DEV_BUS_SSI;
 	if (strcmp(typename, TYPE_PMB887X_SIM) == 0)
 		return DEV_BUS_SIM;
 	if (strcmp(typename, "pmb887x-ebu") == 0)
@@ -541,11 +536,6 @@ static void device_realize_from_config(GHashTable *devices, const char *id, toml
 	}
 
 	switch (bus_type) {
-		case DEV_BUS_SSI:
-			qdev_prop_set_uint8(dev, "cs", global_cs_index++);
-			qdev_realize_and_unref(dev, BUS(bus), &error_fatal);
-			break;
-
 		case DEV_BUS_SIM:
 			qdev_connect_clock_in(dev, "CLK", qdev_get_clock_out(DEVICE(bus), "CC_CLK"));
 			pmb887x_sim_connect_slot(PMB887X_SIM(bus), ISO7816_SLOT(dev));

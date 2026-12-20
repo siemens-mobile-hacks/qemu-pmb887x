@@ -5,6 +5,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/hw-error.h"
 #include "hw/ssi/ssi.h"
+#include "hw/ssi/ssi-port.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/qdev-properties.h"
 #include "qemu/module.h"
@@ -501,6 +502,12 @@ static void ssc_init(Object *obj) {
 	sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 
 	p->bus = ssi_create_bus(DEVICE(obj), TYPE_PMB887X_SSC);
+	static const char *const ssi_lines[SSI_SERIAL_PINS] = {
+		[SSI_SERIAL_PIN_SCLK] = "SCLK",
+		[SSI_SERIAL_PIN_MTSR] = "MTSR",
+		[SSI_SERIAL_PIN_MRST] = "MRST",
+	};
+	pin_group_add_bus(DEVICE(obj), "SSI", &ssi_serial_pin_protocol, ssi_lines, BUS(p->bus));
 
 	for (int i = 0; i < ARRAY_SIZE(p->irq); i++)
 		sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq[i]);

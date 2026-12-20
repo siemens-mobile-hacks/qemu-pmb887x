@@ -18,6 +18,7 @@
 
 typedef enum SSICSMode SSICSMode;
 
+#define TYPE_SSI_BUS "SSI"
 #define TYPE_SSI_PERIPHERAL "ssi-peripheral"
 OBJECT_DECLARE_TYPE(SSIPeripheral, SSIPeripheralClass,
                     SSI_PERIPHERAL)

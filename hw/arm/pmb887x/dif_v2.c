@@ -8,6 +8,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/hw-error.h"
 #include "hw/ssi/ssi.h"
+#include "hw/ssi/ssi-port.h"
 #include "hw/core/sysbus.h"
 #include "qemu/module.h"
 #include "qemu/main-loop.h"
@@ -1828,6 +1829,11 @@ static void dif_init(Object *obj) {
 	sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 
 	p->bus = ssi_create_bus(DEVICE(obj), TYPE_PMB887X_DIF);
+	static const char *const ssi_lines[SSI_PARALLEL_PINS] = {
+		[SSI_PARALLEL_PIN_WR] = "WR",
+		[SSI_PARALLEL_PIN_RD] = "RD",
+	};
+	pin_group_add_bus(DEVICE(obj), "SSI", &ssi_parallel_pin_protocol, ssi_lines, BUS(p->bus));
 
 	for (int i = 0; i < ARRAY_SIZE(p->irq); i++)
 		sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq[i]);

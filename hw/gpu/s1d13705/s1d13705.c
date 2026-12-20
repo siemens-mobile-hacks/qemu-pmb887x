@@ -2,7 +2,7 @@
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
 #include "hw/core/irq.h"
-#include "hw/ssi/ssi.h"
+#include "hw/ssi/ssi-port.h"
 #include "system/debug-channel.h"
 
 #define TYPE_S1D13705 "s1d13705"
@@ -36,9 +36,11 @@ enum {
 };
 
 struct S1D13705State {
-    SSIPeripheral parent_obj;
+    DeviceState parent_obj;
+    SSITargetPort ssi_port;
     DebugChannel dbg;
     SSIBus *bus;
+    bool selected;
     bool is_command;
 
     uint16_t request;
@@ -139,9 +141,11 @@ static uint32_t s1d13705_transfer_word(S1D13705State *s, uint32_t data) {
     return value;
 }
 
-static uint32_t s1d13705_transfer(SSIPeripheral *dev, uint32_t in) {
-    S1D13705State *s = S1D13705(dev);
+static uint32_t s1d13705_transfer(SSITarget *target, uint32_t in) {
+    S1D13705State *s = S1D13705(OBJECT(target));
 
+    if (!s->selected)
+        return 0;
     if (!s->is_command && s->lcd_data_bypass)
         return ssi_transfer(s->bus, in);
 
@@ -189,14 +193,17 @@ static void s1d13705_reset_handler(void *opaque, int _n, int level) {
     s->lcd_data_bypass = false;
 }
 
-static void s1d13705_realize(SSIPeripheral *ssi, Error **_errp) {
-    DeviceState *dev = DEVICE(ssi);
-    S1D13705State *s = S1D13705(ssi);
+static void s1d13705_cs_handler(void *opaque, int _n, int level) {
+    S1D13705(opaque)->selected = level == 0;
+}
+
+static void s1d13705_realize(DeviceState *dev, Error **_errp) {
+    S1D13705State *s = S1D13705(dev);
 
     debug_channel_init_device(&s->dbg, dev);
-    s->bus = ssi_create_bus(dev, "LCD");
     qdev_init_gpio_in_named(dev, s1d13705_sa0_handler, "SA0", 1);
     qdev_init_gpio_in_named(dev, s1d13705_reset_handler, "RESET", 1);
+    qdev_init_gpio_in_named(dev, s1d13705_cs_handler, "CS", 1);
     qdev_init_gpio_out_named(dev, &s->fpline, "FPLINE", 1);
 }
 
@@ -204,20 +211,34 @@ static void s1d13705_unrealize(DeviceState *dev) {
     debug_channel_cleanup(&S1D13705(dev)->dbg);
 }
 
-static void s1d13705_class_init(ObjectClass *klass, const void *_data) {
-    SSIPeripheralClass *k = SSI_PERIPHERAL_CLASS(klass);
+static void s1d13705_init(Object *obj) {
+    S1D13705State *s = S1D13705(obj);
 
-    DEVICE_CLASS(klass)->unrealize = s1d13705_unrealize;
-    k->realize = s1d13705_realize;
+    s->selected = true;
+    s->bus = ssi_create_bus(DEVICE(obj), "LCD");
+    ssi_target_port_init(&s->ssi_port, DEVICE(obj), "SSI", SSI_TARGET(obj));
+    ssi_target_port_add_serial_pins(&s->ssi_port, "SCLK", "SDI", "SDO");
+}
+
+static void s1d13705_class_init(ObjectClass *klass, const void *_data) {
+    SSITargetClass *k = SSI_TARGET_CLASS(klass);
+    DeviceClass *dc = DEVICE_CLASS(klass);
+
+    dc->realize = s1d13705_realize;
+    dc->unrealize = s1d13705_unrealize;
     k->transfer = s1d13705_transfer;
-    k->cs_polarity = SSI_CS_LOW;
 }
 
 static const TypeInfo s1d13705_info = {
     .name = TYPE_S1D13705,
-    .parent = TYPE_SSI_PERIPHERAL,
+    .parent = TYPE_DEVICE,
     .instance_size = sizeof(S1D13705State),
+    .instance_init = s1d13705_init,
     .class_init = s1d13705_class_init,
+    .interfaces = (const InterfaceInfo[]) {
+        { TYPE_SSI_TARGET },
+        { NULL },
+    },
 };
 
 static void s1d13705_register_types(void) {
