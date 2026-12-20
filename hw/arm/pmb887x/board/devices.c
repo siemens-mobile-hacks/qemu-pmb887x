@@ -483,76 +483,26 @@ static void device_init_nor_flash(DeviceState *ebuc, toml_datum_t table, const c
 	}
 }
 
-typedef struct pmb887x_dev_net_t pmb887x_dev_net_t;
-
-struct pmb887x_dev_net_t {
-	qemu_irq input;
-	uint32_t drivers;
-	uint32_t connected;
-	DeviceState *wired_and;
-};
-
-static int device_get_out_target_count(toml_datum_t gpio_out_tab, size_t i) {
-	toml_datum_t targets = gpio_out_tab.u.tab.value[i];
+static int device_get_line_target_count(toml_datum_t lines, size_t i) {
+	toml_datum_t targets = lines.u.tab.value[i];
 	return targets.type == TOML_ARRAY ? targets.u.arr.size : 1;
 }
 
-static const char *device_get_out_target(toml_datum_t gpio_out_tab, size_t i, int target) {
-	toml_datum_t targets = gpio_out_tab.u.tab.value[i];
+static const char *device_get_line_target(toml_datum_t lines, size_t i, int target) {
+	toml_datum_t targets = lines.u.tab.value[i];
 	if (targets.type == TOML_ARRAY)
 		return toml_array_get_string(targets, target, NULL, true);
-	return toml_table_get_string(gpio_out_tab, gpio_out_tab.u.tab.key[i], NULL, true);
+	return toml_table_get_string(lines, lines.u.tab.key[i], NULL, true);
 }
 
-static void device_count_net_drivers(GHashTable *nets, toml_datum_t table) {
-	toml_datum_t gpio_out_tab = toml_table_get(table, TOML_TABLE, "out", false);
-	if (gpio_out_tab.type == TOML_UNKNOWN)
+static void device_connect_lines_from_config(DeviceState *dev, toml_datum_t table, const char *key) {
+	toml_datum_t lines = toml_table_get(table, TOML_TABLE, key, false);
+	if (lines.type == TOML_UNKNOWN)
 		return;
 
-	for (size_t i = 0; i < gpio_out_tab.u.tab.size; i++) {
-		for (int j = 0; j < device_get_out_target_count(gpio_out_tab, i); j++) {
-			qemu_irq input = pmb887x_gpio_get_input(device_get_out_target(gpio_out_tab, i, j));
-			pmb887x_dev_net_t *net = g_hash_table_lookup(nets, input);
-			if (!net) {
-				net = g_new0(pmb887x_dev_net_t, 1);
-				net->input = input;
-				g_hash_table_insert(nets, input, net);
-			}
-			net->drivers++;
-		}
-	}
-}
-
-static qemu_irq device_get_net_driver_input(pmb887x_dev_net_t *net) {
-	if (net->drivers == 1)
-		return net->input;
-
-	if (!net->wired_and)
-		net->wired_and = pmb887x_gpio_new_wired_and(net->input, net->drivers);
-	return qdev_get_gpio_in(net->wired_and, net->connected++);
-}
-
-static void device_init_gpios_from_config(GHashTable *nets, DeviceState *dev, toml_datum_t table) {
-	toml_datum_t gpio_in_tab = toml_table_get(table, TOML_TABLE, "in", false);
-	toml_datum_t gpio_out_tab = toml_table_get(table, TOML_TABLE, "out", false);
-
-	if (gpio_in_tab.type != TOML_UNKNOWN) {
-		for (size_t i = 0; i < gpio_in_tab.u.tab.size; i++) {
-			g_autofree char *dev_pin_name = g_strdup_printf("%s:%s", dev->id, gpio_in_tab.u.tab.key[i]);
-			const char *per_pin_name = toml_table_get_string(gpio_in_tab, gpio_in_tab.u.tab.key[i], NULL, true);
-			pmb887x_gpio_connect(per_pin_name, dev_pin_name);
-		}
-	}
-
-	if (gpio_out_tab.type != TOML_UNKNOWN) {
-		for (size_t i = 0; i < gpio_out_tab.u.tab.size; i++) {
-			g_autofree char *dev_pin_name = g_strdup_printf("%s:%s", dev->id, gpio_out_tab.u.tab.key[i]);
-			for (int j = 0; j < device_get_out_target_count(gpio_out_tab, i); j++) {
-				qemu_irq input = pmb887x_gpio_get_input(device_get_out_target(gpio_out_tab, i, j));
-				pmb887x_dev_net_t *net = g_hash_table_lookup(nets, input);
-				pmb887x_gpio_connect_output(dev_pin_name, device_get_net_driver_input(net));
-			}
-		}
+	for (size_t i = 0; i < lines.u.tab.size; i++) {
+		for (int j = 0; j < device_get_line_target_count(lines, i); j++)
+			pmb887x_board_connect_line(dev, lines.u.tab.key[i], 0, device_get_line_target(lines, i, j));
 	}
 }
 
@@ -680,19 +630,15 @@ void pmb887x_board_init_devices(DeviceState *ebuc, Object *gsm_network) {
 		device_realize_from_config(devices, id, table);
 	}
 
-	GHashTable *nets = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
-	for (int i = 0; i < value.u.tab.size; i++) {
-		const char *id = value.u.tab.key[i];
-		if (g_hash_table_lookup(devices, id))
-			device_count_net_drivers(nets, toml_table_get(value, TOML_TABLE, id, true));
-	}
 	for (int i = 0; i < value.u.tab.size; i++) {
 		const char *id = value.u.tab.key[i];
 		DeviceState *dev = g_hash_table_lookup(devices, id);
-		if (dev)
-			device_init_gpios_from_config(nets, dev, toml_table_get(value, TOML_TABLE, id, true));
+		if (!dev)
+			continue;
+		toml_datum_t table = toml_table_get(value, TOML_TABLE, id, true);
+		device_connect_lines_from_config(dev, table, "in");
+		device_connect_lines_from_config(dev, table, "out");
 	}
-	g_hash_table_unref(nets);
 	g_hash_table_unref(devices);
 
 	DeviceState *flash_blk = qdev_find_recursive(sysbus_get_default(), "FULLFLASH");

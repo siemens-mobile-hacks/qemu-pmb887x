@@ -261,6 +261,7 @@ config PMB887X
     bool
     default y
     depends on TCG && ARM
+    select PINMUX
     select USB_SLAVE_PORT
     select USB_SLAVE_USBIP
     select USB_SLAVE_BLUETOOTH

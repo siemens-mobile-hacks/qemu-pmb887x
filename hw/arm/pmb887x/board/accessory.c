@@ -136,11 +136,9 @@ void pmb887x_board_accessory_configure(GHashTable *devices, DeviceState *dev, to
 	accessory_connector_set_profiles(ACCESSORY_CONNECTOR(dev), config.profiles, config.profile_count);
 
 	for (unsigned i = 0; i < config.inputs->len; i++)
-		pmb887x_gpio_connect_output(g_ptr_array_index(config.inputs, i), qdev_get_gpio_in_named(dev, "in", i));
-	for (unsigned i = 0; i < config.outputs->len; i++) {
-		qemu_irq input = pmb887x_gpio_get_input(g_ptr_array_index(config.outputs, i));
-		pmb887x_qdev_connect_gpio_out(dev, "out", i, input);
-	}
+		pmb887x_board_connect_line(dev, "in", i, g_ptr_array_index(config.inputs, i));
+	for (unsigned i = 0; i < config.outputs->len; i++)
+		pmb887x_board_connect_line(dev, "out", i, g_ptr_array_index(config.outputs, i));
 
 	g_autofree char *requested = object_property_get_str(OBJECT(dev), "accessory", &error_fatal);
 	if (!requested[0]) {

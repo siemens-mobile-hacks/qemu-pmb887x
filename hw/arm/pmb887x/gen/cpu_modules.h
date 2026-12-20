@@ -20,6 +20,8 @@ typedef struct pmb887x_cpu_module_dma_t pmb887x_cpu_module_dma_t;
 struct pmb887x_cpu_t {
 	const pmb887x_cpu_module_t *modules;
 	size_t modules_count;
+	const uint32_t *gpio_reset;
+	size_t gpio_reset_count;
 	const pmb887x_dsp_config_t *dsp_config;
 };
 

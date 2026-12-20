@@ -82,15 +82,23 @@ struct cpu_module_input_net_t {
 	DeviceState *wired_and;
 };
 
-static qemu_irq cpu_module_get_input(DeviceState *dev, GHashTable *nets, const pmb887x_cpu_module_gpio_t *gpio_link) {
-	qemu_irq dev_in = pmb887x_qdev_get_gpio_in(dev, gpio_link->name, 0);
+static void cpu_module_add_input(
+	DeviceState *gpio,
+	DeviceState *dev,
+	GHashTable *nets,
+	const pmb887x_cpu_module_gpio_t *gpio_link
+) {
 	cpu_module_input_net_t *net = g_hash_table_lookup(nets, gpio_link->name);
-	if (!net || net->pins == 1)
-		return dev_in;
+	if (!net || net->pins == 1) {
+		pmb887x_gpio_add_function(gpio, gpio_link->pin, gpio_link->alt, dev, gpio_link->name, 0,
+			PIN_PAD_INPUT, gpio_link->pull);
+		return;
+	}
 
 	if (!net->wired_and)
-		net->wired_and = pmb887x_gpio_new_wired_and(dev_in, net->pins);
-	return qdev_get_gpio_in(net->wired_and, net->connected++);
+		net->wired_and = pmb887x_gpio_new_wired_and(pmb887x_qdev_get_gpio_in(dev, gpio_link->name, 0), net->pins);
+	pmb887x_gpio_add_function(gpio, gpio_link->pin, gpio_link->alt, net->wired_and, NULL, net->connected++,
+		PIN_PAD_INPUT, gpio_link->pull);
 }
 
 static void cpu_module_connect_gpios(DeviceState *dev, const pmb887x_cpu_module_t *mod) {
@@ -113,23 +121,19 @@ static void cpu_module_connect_gpios(DeviceState *dev, const pmb887x_cpu_module_
 
 	for (int i = 0; i < mod->gpios_count; i++) {
 		const pmb887x_cpu_module_gpio_t *gpio_link = &mod->gpios[i];
-		char alt_name[16];
-		sprintf(alt_name, "pin_alt%d", gpio_link->alt);
 
 		if (gpio_link->directions & PMB887X_GPIO_DIR_OUT) {
 			BusState *bus = qdev_get_child_bus(dev, gpio_link->name);
 			if (bus && object_dynamic_cast(OBJECT(bus), TYPE_PWM_BUS)) {
 				pmb887x_gpio_connect_pwm(gpio, gpio_link->pin, gpio_link->alt, PWM_BUS(bus));
 			} else {
-				qemu_irq gpio_in = pmb887x_qdev_get_gpio_in(gpio, alt_name, gpio_link->pin);
-				pmb887x_qdev_connect_gpio_out(dev, gpio_link->name, 0, gpio_in);
+				pmb887x_gpio_add_function(gpio, gpio_link->pin, gpio_link->alt, dev, gpio_link->name, 0,
+					PIN_PAD_OUTPUT, PMB887X_GPIO_PULL_NONE);
 			}
 		}
 
-		if (gpio_link->directions & PMB887X_GPIO_DIR_IN) {
-			pmb887x_qdev_connect_gpio_out(gpio, alt_name, gpio_link->pin, cpu_module_get_input(dev, nets, gpio_link));
-			pmb887x_gpio_set_input_pull(gpio, gpio_link->pin, gpio_link->alt, gpio_link->pull);
-		}
+		if (gpio_link->directions & PMB887X_GPIO_DIR_IN)
+			cpu_module_add_input(gpio, dev, nets, gpio_link);
 	}
 }
 

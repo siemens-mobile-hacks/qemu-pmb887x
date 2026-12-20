@@ -29,6 +29,7 @@
 #include "hw/arm/pmb887x/board/timings/memory.h"
 #include "hw/arm/pmb887x/board/memory.h"
 #include "hw/arm/pmb887x/board/gpio.h"
+#include "hw/core/pinmux.h"
 #include "hw/arm/pmb887x/board/cpu_module.h"
 #include "hw/arm/pmb887x/board/startup.h"
 #include "hw/block/cfi-flash.h"
@@ -110,6 +111,27 @@ static void pmb887x_init_gpio_names(DeviceState *gpio) {
 		qlist_append_str(list, strcmp(name, cpu_info->gpios[i].name) ? name : "");
 	}
 	qdev_prop_set_array(gpio, "pin-names", list);
+
+	const pmb887x_cpu_t *cpu = pmb887x_cpu_get(board->cpu);
+	QList *reset = qlist_new();
+	for (size_t i = 0; i < cpu->gpio_reset_count; i++)
+		qlist_append_int(reset, cpu->gpio_reset[i]);
+	qdev_prop_set_array(gpio, "pin-reset", reset);
+}
+
+static void pmb887x_init_pad_nets(DeviceState *gpio) {
+	pmb887x_board_t *board = pmb887x_board();
+	const pmb887x_cpu_meta_t *cpu_info = pmb887x_get_cpu_meta(board->cpu);
+	board->nets = pin_net_list_new(qdev_get_machine(), "nets");
+
+	for (int i = 0; i < cpu_info->gpios_count; i++) {
+		const pmb887x_cpu_meta_gpio_t *cpu_gpio = &cpu_info->gpios[i];
+		g_autofree char *pad_name = g_strdup_printf("pad[%d]", cpu_gpio->id);
+		DeviceState *pad = DEVICE(object_resolve_path_component(OBJECT(gpio), pad_name));
+		PinNet *net = pin_net_list_get(board->nets, cpu_gpio->name);
+		pin_net_attach(net, pad, PIN_PAD_LINE, 0, &error_fatal);
+		pin_net_list_add_name(board->nets, net, cpu_gpio->func_name, &error_fatal);
+	}
 }
 
 static void pmb887x_init_irq_names(DeviceState *vic) {
@@ -271,8 +293,9 @@ static void pmb887x_init(MachineState *machine) {
 	// Port Control Logic
 	DeviceState *gpio = pmb887x_new_cpu_module("GPIO");
 	pmb887x_init_gpio_names(gpio);
-	pmb887x_board_gpio_init_pull_resistors(gpio);
 	sysbus_realize_and_unref(SYS_BUS_DEVICE(gpio), &error_fatal);
+	pmb887x_init_pad_nets(gpio);
+	pmb887x_board_nets_configure(pmb887x_board()->nets);
 
 	// System Timer
 	DeviceState *stm = pmb887x_new_cpu_module("STM");
@@ -474,9 +497,9 @@ static void pmb887x_init(MachineState *machine) {
 	}
 
 	pmb887x_cpu_modules_post_init();
-	pmb887x_board_gpio_init_fixed_inputs();
 	pmb887x_machine_t *pmb887x_machine = OBJECT_CHECK(pmb887x_machine_t, machine, TYPE_PMB887X_MACHINE);
 	pmb887x_board_init_devices(ebuc, pmb887x_machine->gsm_network);
+	pin_net_list_realize(pmb887x_board()->nets, &error_fatal);
 
 	pmb887x_connect_uarts(usart0, usart1, usif);
 

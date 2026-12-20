@@ -4,6 +4,7 @@
 #include "qemu/osdep.h"
 
 #include "hw/arm/pmb887x/gen/cpu_meta.h"
+#include "hw/core/pin-net.h"
 #include "hw/arm/pmb887x/utils/toml.h"
 
 typedef struct pmb887x_board_t pmb887x_board_t;
@@ -19,6 +20,7 @@ struct pmb887x_board_t {
 	toml_datum_t config;
 
 	const char **gpio_names;
+	PinNetList *nets;
 
 	uint32_t flash_offset;
 };

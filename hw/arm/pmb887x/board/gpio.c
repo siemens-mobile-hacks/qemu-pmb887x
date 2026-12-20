@@ -51,37 +51,6 @@ static const pmb887x_cpu_meta_gpio_t *find_cpu_gpio(const char *name) {
 	return NULL;
 }
 
-static int find_gpio_pin(const char *name) {
-	const pmb887x_board_t *board = pmb887x_board();
-	const pmb887x_cpu_meta_t *cpu_info = pmb887x_get_cpu_meta(board->cpu);
-	for (int i = 0; i < cpu_info->gpios_count; i++) {
-		if (strcmp(cpu_info->gpios[i].name, name) == 0 || strcmp(board->gpio_names[i], name) == 0)
-			return cpu_info->gpios[i].id;
-	}
-
-	const pmb887x_cpu_meta_gpio_t *cpu_gpio = find_cpu_gpio(name);
-	return cpu_gpio ? cpu_gpio->id : -1;
-}
-
-static DeviceState *find_gpio_line(const char *spec, const char **name, int *n) {
-	const char *separator = strchr(spec, ':');
-	if (!separator) {
-		*name = "pin";
-		*n = find_gpio_pin(spec);
-		if (*n < 0)
-			hw_error("GPIO pin '%s' not found", spec);
-		return find_qdev("GPIO");
-	}
-
-	g_autofree char *dev_id = g_strndup(spec, separator - spec);
-	DeviceState *dev = find_qdev(dev_id);
-	if (!dev)
-		hw_error("Device not found: %s", dev_id);
-	*name = separator + 1;
-	*n = 0;
-	return dev;
-}
-
 qemu_irq pmb887x_qdev_get_gpio_in(DeviceState *dev, const char *name, int n) {
 	if (!qdev_has_gpio_in_named(dev, name, n))
 		hw_error("GPIO input '%s[%d]' not found in '%s'", name, n, object_get_typename(OBJECT(dev)));
@@ -94,20 +63,6 @@ void pmb887x_qdev_connect_gpio_out(DeviceState *dev, const char *name, int n, qe
 	split_irq_connect_gpio_out(dev, name, n, gpio_in);
 }
 
-qemu_irq pmb887x_gpio_get_input(const char *spec) {
-	const char *name;
-	int n;
-	DeviceState *dev = find_gpio_line(spec, &name, &n);
-	return pmb887x_qdev_get_gpio_in(dev, name, n);
-}
-
-void pmb887x_gpio_connect_output(const char *output_spec, qemu_irq gpio_in) {
-	const char *name;
-	int n;
-	DeviceState *dev = find_gpio_line(output_spec, &name, &n);
-	pmb887x_qdev_connect_gpio_out(dev, name, n, gpio_in);
-}
-
 DeviceState *pmb887x_gpio_new_wired_and(qemu_irq output, uint32_t lines) {
 	DeviceState *wired_and = qdev_new("wired-and");
 	qdev_prop_set_uint32(wired_and, "num-lines", lines);
@@ -116,47 +71,82 @@ DeviceState *pmb887x_gpio_new_wired_and(qemu_irq output, uint32_t lines) {
 	return wired_and;
 }
 
-void pmb887x_gpio_connect(const char *output_spec, const char *input_spec) {
-	qemu_irq input = pmb887x_gpio_get_input(input_spec);
-
-	if (strcmp(output_spec, "GND") == 0) {
-		qemu_set_irq(input, 0);
-	} else {
-		pmb887x_gpio_connect_output(output_spec, input);
-	}
+static PinNet *board_find_net(PinNetList *nets, const char *name) {
+	PinNet *net = pin_net_list_find(nets, name);
+	if (!net)
+		hw_error("GPIO pin '%s' not found", name);
+	return net;
 }
 
-void pmb887x_board_gpio_init_pull_resistors(DeviceState *gpio) {
+static PinNet *board_get_device_line_net(PinNetList *nets, const char *spec) {
+	const char *separator = strchr(spec, ':');
+	g_autofree char *dev_id = g_strndup(spec, separator - spec);
+	DeviceState *dev = find_qdev(dev_id);
+	if (!dev)
+		hw_error("Device not found: %s", dev_id);
+	return pin_net_list_get_line(nets, dev, separator + 1, 0, &error_fatal);
+}
+
+static PinNet *board_get_net(const char *spec) {
+	PinNetList *nets = pmb887x_board()->nets;
+
+	if (strcmp(spec, "GND") == 0) {
+		PinNet *gnd = pin_net_list_get(nets, spec);
+		pin_net_tie(gnd, false);
+		return gnd;
+	}
+	if (strchr(spec, ':'))
+		return board_get_device_line_net(nets, spec);
+	return board_find_net(nets, spec);
+}
+
+void pmb887x_board_connect_line(DeviceState *dev, const char *line, int n, const char *spec) {
+	pin_net_attach(board_get_net(spec), dev, line, n, &error_fatal);
+}
+
+static void board_nets_add_name(PinNetList *nets, PinNet *net, const char *name) {
+	if (name[0])
+		pin_net_list_add_name(nets, net, name, &error_fatal);
+}
+
+static void board_nets_init_pulls(PinNetList *nets) {
 	toml_datum_t table = toml_table_get(pmb887x_board()->config, TOML_TABLE, "gpio.pull-resistors", false);
 	if (table.type == TOML_UNKNOWN)
 		return;
 
-	QList *pullup_pins = qlist_new();
-	QList *pulldown_pins = qlist_new();
 	for (size_t i = 0; i < table.u.tab.size; i++) {
 		const char *name = table.u.tab.key[i];
-		int pin = find_gpio_pin(name);
-		if (pin < 0)
-			hw_error("GPIO pin '%s' not found", name);
-
 		uint32_t level = toml_table_get_uint32(table, name, 0, true);
 		if (level > 1)
 			toml_fail(table.u.tab.value[i], "pull resistor level of '%s' must be 0 or 1", name);
-		qlist_append_int(level ? pullup_pins : pulldown_pins, pin);
+		pin_net_pull(board_find_net(nets, name), level);
 	}
-	qdev_prop_set_array(gpio, "pullup-pins", pullup_pins);
-	qdev_prop_set_array(gpio, "pulldown-pins", pulldown_pins);
 }
 
-void pmb887x_board_gpio_init_fixed_inputs(void) {
-	pmb887x_board_t *board = pmb887x_board();
-	toml_datum_t table = toml_table_get(board->config, TOML_TABLE, "gpio.inputs", false);
+/*
+ * Fixed board inputs, such as hardware ID straps, act as strong external
+ * resistors: the pad reads them as long as no output drives the net.
+ */
+static void board_nets_init_fixed_inputs(PinNetList *nets) {
+	toml_datum_t table = toml_table_get(pmb887x_board()->config, TOML_TABLE, "gpio.inputs", false);
 	if (table.type == TOML_UNKNOWN)
 		return;
 	for (size_t i = 0; i < table.u.tab.size; i++) {
-		uint32_t gpio_value = toml_table_get_uint32(table, table.u.tab.key[i], false, true);
-		qemu_set_irq(pmb887x_gpio_get_input(table.u.tab.key[i]), gpio_value);
+		const char *name = table.u.tab.key[i];
+		pin_net_pull(board_find_net(nets, name), toml_table_get_uint32(table, name, 0, true));
 	}
+}
+
+void pmb887x_board_nets_configure(PinNetList *nets) {
+	const pmb887x_board_t *board = pmb887x_board();
+	const pmb887x_cpu_meta_t *cpu_info = pmb887x_get_cpu_meta(board->cpu);
+
+	for (int i = 0; i < cpu_info->gpios_count; i++) {
+		const pmb887x_cpu_meta_gpio_t *cpu_gpio = &cpu_info->gpios[i];
+		board_nets_add_name(nets, pin_net_list_find(nets, cpu_gpio->name), board->gpio_names[cpu_gpio->id]);
+	}
+	board_nets_init_pulls(nets);
+	board_nets_init_fixed_inputs(nets);
 }
 
 void pmb887x_board_gpio_init(void) {
