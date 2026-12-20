@@ -1,5 +1,5 @@
 system_ss.add(files('model.c'))
-system_ss.add(files('i2s.c'))
+system_ss.add(when: 'CONFIG_I2S', if_true: files('i2s.c'))
 system_ss.add(files('audio-line.c'))
 system_ss.add(files('audio-input.c'))
 system_ss.add(when: 'CONFIG_AC97', if_true: files('ac97.c'))

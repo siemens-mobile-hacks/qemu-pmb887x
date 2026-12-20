@@ -783,6 +783,22 @@ static const MemoryRegionOps cif_io_ops = {
 	},
 };
 
+static void cif_handle_pin(void *_opaque, int _n, int _level) {
+}
+
+static void cif_init_pins(pmb887x_cif_t *p, DeviceState *dev) {
+	static const char *const lines[CAMERA_SIGNALS] = {
+		"PCLK", "HSYNC", "VSYNC", "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7",
+	};
+	const char *roles[CAMERA_PINS] = { NULL };
+
+	for (int i = 0; i < CAMERA_SIGNALS; i++) {
+		qdev_init_gpio_in_named(dev, cif_handle_pin, lines[i], 1);
+		roles[CAMERA_PIN_RECEIVER + i] = lines[i];
+	}
+	pin_group_add_bus(dev, "CAMERA", &camera_pin_protocol, roles, BUS(p->camera));
+}
+
 static void cif_init(Object *obj) {
 	pmb887x_cif_t *p = PMB887X_CIF(obj);
 	DeviceState *dev = DEVICE(obj);
@@ -794,6 +810,7 @@ static void cif_init(Object *obj) {
 	for (int i = 0; i < CIF_IRQ_COUNT; i++)
 		sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irqs[i]);
 	p->camera = camera_bus_init(dev, "CAMERA", &cif_camera_ops, p);
+	cif_init_pins(p, dev);
 }
 
 static void cif_reset(DeviceState *dev) {

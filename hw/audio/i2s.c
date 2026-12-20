@@ -83,6 +83,41 @@ void i2s_source_port_init(I2SSourcePort *port, DeviceState *dev,
                        i2s_source_port_create_endpoint);
 }
 
+const PinProtocol i2s_pin_protocol = {
+    .name = "I2S",
+    .roles = (const PinRole[I2S_PINS]) {
+        [I2S_PIN_DATA_OUT] = { "DATA_OUT", I2S_PIN_DATA_IN, PIN_ROLE_OUTPUT,
+                               true },
+        [I2S_PIN_DATA_IN] = { "DATA_IN", I2S_PIN_DATA_OUT, PIN_ROLE_INPUT,
+                              true },
+    },
+    .roles_count = I2S_PINS,
+};
+
+static void i2s_sink_port_handle_line(void *_opaque, int _n, int _level)
+{
+}
+
+void i2s_sink_port_add_pin(I2SSinkPort *port, const char *line)
+{
+    DeviceState *dev = port->parent.dev;
+    const char *lines[I2S_PINS] = { [I2S_PIN_DATA_IN] = line };
+
+    qdev_init_gpio_in_named(dev, i2s_sink_port_handle_line, line, 1);
+    pin_group_add_port(dev, port->parent.name, &i2s_pin_protocol, lines,
+                       port->parent.name);
+}
+
+void i2s_source_port_add_pin(I2SSourcePort *port, const char *line)
+{
+    DeviceState *dev = port->parent.dev;
+    const char *lines[I2S_PINS] = { [I2S_PIN_DATA_OUT] = line };
+
+    qdev_init_gpio_out_named(dev, &port->data_out, line, 1);
+    pin_group_add_port(dev, port->parent.name, &i2s_pin_protocol, lines,
+                       port->parent.name);
+}
+
 void i2s_tx_configure(I2STxBus *bus, const I2SFormat *format)
 {
     BusChild *child = QTAILQ_FIRST(&BUS(bus)->children);

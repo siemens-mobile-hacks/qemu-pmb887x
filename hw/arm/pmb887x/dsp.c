@@ -86,6 +86,7 @@ struct dsp_state_t {
 	bool syncing;
 	qemu_irq mcu_interrupts[PMB887X_DSP_MCU_INT_COUNT];
 	qemu_irq outputs[DSP_OUTPUT_COUNT];
+	qemu_irq i2s1_outputs[PMB887X_DSP_I2S_OUTPUT_COUNT];
 	qemu_irq i2s2_outputs[PMB887X_DSP_I2S_OUTPUT_COUNT];
 	qemu_irq active_output;
 	dsp_i2s_port_t i2s1;
@@ -471,7 +472,7 @@ static void dsp_gsm_input(void *opaque, int signal, int level) {
 		qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 }
 
-static void dsp_i2s2_input(void *_opaque, int _signal, int _level) {
+static void dsp_i2s_input(void *_opaque, int _signal, int _level) {
 	/* The GPIOs describe pin state; audio frames use the I2S bus. */
 }
 
@@ -604,6 +605,13 @@ static const MemoryRegionOps ram_io_ops = {
 	},
 };
 
+static void dsp_add_i2s_pin_groups(DeviceState *dev, dsp_i2s_port_t *port, const char *tx, const char *rx) {
+	const char *tx_lines[I2S_PINS] = { [I2S_PIN_DATA_OUT] = tx };
+	const char *rx_lines[I2S_PINS] = { [I2S_PIN_DATA_IN] = rx };
+	pin_group_add_bus(dev, tx, &i2s_pin_protocol, tx_lines, BUS(port->tx_bus));
+	pin_group_add_bus(dev, rx, &i2s_pin_protocol, rx_lines, BUS(port->rx_bus));
+}
+
 static void dsp_init(Object *obj) {
 	dsp_state_t *p = PMB887X_DSP(obj);
 
@@ -614,6 +622,8 @@ static void dsp_init(Object *obj) {
 	p->i2s1.rx_bus = i2s_rx_bus_init(DEVICE(obj), "I2S1_RX");
 	p->i2s2.tx_bus = i2s_tx_bus_init(DEVICE(obj), "I2S2_TX");
 	p->i2s2.rx_bus = i2s_rx_bus_init(DEVICE(obj), "I2S2_RX");
+	dsp_add_i2s_pin_groups(DEVICE(obj), &p->i2s1, "I2S1_TX", "I2S1_RX");
+	dsp_add_i2s_pin_groups(DEVICE(obj), &p->i2s2, "I2S2_TX", "I2S2_RX");
 	p->iq_rx_bus = IQ_BUS(qbus_new(TYPE_IQ_BUS, DEVICE(obj), "IQ_RX"));
 	p->afe_ep_bus = audio_line_bus_init(DEVICE(obj), "AFE_EP");
 	p->afe_eppa_bus = audio_line_bus_init(DEVICE(obj), "AFE_EPPA");
@@ -629,12 +639,17 @@ static void dsp_init(Object *obj) {
 	qdev_init_gpio_in_named(DEVICE(obj), dsp_input0, "DSPIN0", 1);
 	qdev_init_gpio_in_named(DEVICE(obj), dsp_input1, "DSPIN1", 1);
 	qdev_init_gpio_in_named(DEVICE(obj), dsp_gsm_input, "GSM", PMB887X_DSP_GSM_SIGNAL_COUNT);
-	qdev_init_gpio_in_named(DEVICE(obj), dsp_i2s2_input, "I2S2_RX", 1);
+	qdev_init_gpio_in_named(DEVICE(obj), dsp_i2s_input, "I2S1_RX", 1);
+	qdev_init_gpio_in_named(DEVICE(obj), dsp_i2s_input, "I2S1_WA0", 1);
+	qdev_init_gpio_in_named(DEVICE(obj), dsp_i2s_input, "I2S2_RX", 1);
 	p->gsm_clock = qdev_init_clock_in(DEVICE(obj), "GSM_CLOCK", NULL, p, 0);
 	p->ms_clock = qdev_init_clock_in(DEVICE(obj), "MS_CLOCK", dsp_ms_clock_update, p, ClockUpdate);
 	qdev_init_gpio_out_named(DEVICE(obj), &p->outputs[0], "DSPOUT0", 1);
 	qdev_init_gpio_out_named(DEVICE(obj), &p->outputs[1], "DSPOUT1", 1);
 	qdev_init_gpio_out_named(DEVICE(obj), &p->outputs[2], "DSPOUT2", 1);
+	qdev_init_gpio_out_named(DEVICE(obj), &p->i2s1_outputs[PMB887X_DSP_I2S_OUTPUT_CLK0], "I2S1_CLK0", 1);
+	qdev_init_gpio_out_named(DEVICE(obj), &p->i2s1_outputs[PMB887X_DSP_I2S_OUTPUT_TX], "I2S1_TX", 1);
+	qdev_init_gpio_out_named(DEVICE(obj), &p->i2s1_outputs[PMB887X_DSP_I2S_OUTPUT_WA0], "I2S1_WA0", 1);
 	qdev_init_gpio_out_named(DEVICE(obj), &p->i2s2_outputs[PMB887X_DSP_I2S_OUTPUT_CLK0], "I2S2_CLK0", 1);
 	qdev_init_gpio_out_named(DEVICE(obj), &p->i2s2_outputs[PMB887X_DSP_I2S_OUTPUT_TX], "I2S2_TX", 1);
 	qdev_init_gpio_out_named(DEVICE(obj), &p->i2s2_outputs[PMB887X_DSP_I2S_OUTPUT_WA0], "I2S2_WA0", 1);

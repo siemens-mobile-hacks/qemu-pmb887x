@@ -59,6 +59,10 @@ config VIRTIO_SND
 config PCM_OUT
     bool
 
+config I2S
+    bool
+    select PIN_GROUP
+
 config SPEAKER
     bool
     select PCM_OUT

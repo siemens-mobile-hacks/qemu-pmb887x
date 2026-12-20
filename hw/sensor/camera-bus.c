@@ -38,6 +38,46 @@ static CameraBus *camera_source_port_get_bus(CameraSourcePort *port) {
     return CAMERA_BUS(qdev_get_parent_bus(port->parent.endpoint));
 }
 
+const PinProtocol camera_pin_protocol = {
+    .name = "camera",
+    .roles = (const PinRole[CAMERA_PINS]) {
+        [CAMERA_SIGNAL_PCLK] = { "PCLK", CAMERA_PIN_RECEIVER + CAMERA_SIGNAL_PCLK, PIN_ROLE_OUTPUT, true },
+        [CAMERA_SIGNAL_HREF] = { "HREF", CAMERA_PIN_RECEIVER + CAMERA_SIGNAL_HREF, PIN_ROLE_OUTPUT, false },
+        [CAMERA_SIGNAL_VSYNC] = { "VSYNC", CAMERA_PIN_RECEIVER + CAMERA_SIGNAL_VSYNC, PIN_ROLE_OUTPUT, false },
+        [CAMERA_SIGNAL_D0] = { "D0", CAMERA_PIN_RECEIVER + CAMERA_SIGNAL_D0, PIN_ROLE_OUTPUT, true },
+        [CAMERA_SIGNAL_D0 + 1] = { "D1", CAMERA_PIN_RECEIVER + CAMERA_SIGNAL_D0 + 1, PIN_ROLE_OUTPUT, true },
+        [CAMERA_SIGNAL_D0 + 2] = { "D2", CAMERA_PIN_RECEIVER + CAMERA_SIGNAL_D0 + 2, PIN_ROLE_OUTPUT, true },
+        [CAMERA_SIGNAL_D0 + 3] = { "D3", CAMERA_PIN_RECEIVER + CAMERA_SIGNAL_D0 + 3, PIN_ROLE_OUTPUT, true },
+        [CAMERA_SIGNAL_D0 + 4] = { "D4", CAMERA_PIN_RECEIVER + CAMERA_SIGNAL_D0 + 4, PIN_ROLE_OUTPUT, true },
+        [CAMERA_SIGNAL_D0 + 5] = { "D5", CAMERA_PIN_RECEIVER + CAMERA_SIGNAL_D0 + 5, PIN_ROLE_OUTPUT, true },
+        [CAMERA_SIGNAL_D0 + 6] = { "D6", CAMERA_PIN_RECEIVER + CAMERA_SIGNAL_D0 + 6, PIN_ROLE_OUTPUT, true },
+        [CAMERA_SIGNAL_D0 + 7] = { "D7", CAMERA_PIN_RECEIVER + CAMERA_SIGNAL_D0 + 7, PIN_ROLE_OUTPUT, true },
+        [CAMERA_PIN_RECEIVER + CAMERA_SIGNAL_PCLK] = { "PCLK", CAMERA_SIGNAL_PCLK, PIN_ROLE_INPUT, true },
+        [CAMERA_PIN_RECEIVER + CAMERA_SIGNAL_HREF] = { "HREF", CAMERA_SIGNAL_HREF, PIN_ROLE_INPUT, false },
+        [CAMERA_PIN_RECEIVER + CAMERA_SIGNAL_VSYNC] = { "VSYNC", CAMERA_SIGNAL_VSYNC, PIN_ROLE_INPUT, false },
+        [CAMERA_PIN_RECEIVER + CAMERA_SIGNAL_D0] = { "D0", CAMERA_SIGNAL_D0, PIN_ROLE_INPUT, true },
+        [CAMERA_PIN_RECEIVER + CAMERA_SIGNAL_D0 + 1] = { "D1", CAMERA_SIGNAL_D0 + 1, PIN_ROLE_INPUT, true },
+        [CAMERA_PIN_RECEIVER + CAMERA_SIGNAL_D0 + 2] = { "D2", CAMERA_SIGNAL_D0 + 2, PIN_ROLE_INPUT, true },
+        [CAMERA_PIN_RECEIVER + CAMERA_SIGNAL_D0 + 3] = { "D3", CAMERA_SIGNAL_D0 + 3, PIN_ROLE_INPUT, true },
+        [CAMERA_PIN_RECEIVER + CAMERA_SIGNAL_D0 + 4] = { "D4", CAMERA_SIGNAL_D0 + 4, PIN_ROLE_INPUT, true },
+        [CAMERA_PIN_RECEIVER + CAMERA_SIGNAL_D0 + 5] = { "D5", CAMERA_SIGNAL_D0 + 5, PIN_ROLE_INPUT, true },
+        [CAMERA_PIN_RECEIVER + CAMERA_SIGNAL_D0 + 6] = { "D6", CAMERA_SIGNAL_D0 + 6, PIN_ROLE_INPUT, true },
+        [CAMERA_PIN_RECEIVER + CAMERA_SIGNAL_D0 + 7] = { "D7", CAMERA_SIGNAL_D0 + 7, PIN_ROLE_INPUT, true },
+    },
+    .roles_count = CAMERA_PINS,
+};
+
+void camera_source_port_add_pins(CameraSourcePort *port, const char *const lines[CAMERA_SIGNALS]) {
+    DeviceState *dev = port->parent.dev;
+    const char *roles[CAMERA_PINS] = { NULL };
+
+    for (int i = 0; i < CAMERA_SIGNALS; i++) {
+        qdev_init_gpio_out_named(dev, &port->pins[i], lines[i], 1);
+        roles[i] = lines[i];
+    }
+    pin_group_add_port(dev, port->parent.name, &camera_pin_protocol, roles, port->parent.name);
+}
+
 void camera_source_send_frame(CameraSourcePort *port, const CameraFrame *frame) {
     CameraBus *bus = camera_source_port_get_bus(port);
 

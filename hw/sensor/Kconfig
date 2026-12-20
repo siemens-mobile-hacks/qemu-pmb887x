@@ -46,6 +46,7 @@ config MAX31785
 
 config CAMERA_BUS
     bool
+    select PIN_GROUP
 
 config OV9650
     bool

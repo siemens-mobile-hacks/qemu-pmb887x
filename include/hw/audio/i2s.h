@@ -3,6 +3,7 @@
 #define HW_AUDIO_I2S_H
 
 #include "hw/core/bus-port.h"
+#include "hw/core/pin-group.h"
 #include "qom/object.h"
 
 /* TX and RX are named relative to the device that owns the bus. */
@@ -53,6 +54,7 @@ struct I2SSinkPort {
 struct I2SSourcePort {
     QDevBusPort parent;
     I2SSource *source;
+    qemu_irq data_out;
 };
 
 I2STxBus *i2s_tx_bus_init(DeviceState *parent, const char *name);
@@ -61,6 +63,23 @@ void i2s_sink_port_init(I2SSinkPort *port, DeviceState *dev,
                         const char *name, I2SSink *sink);
 void i2s_source_port_init(I2SSourcePort *port, DeviceState *dev,
                           const char *name, I2SSource *source);
+
+enum I2SPin {
+    I2S_PIN_DATA_OUT,
+    I2S_PIN_DATA_IN,
+    I2S_PINS,
+};
+
+extern const PinProtocol i2s_pin_protocol;
+
+/*
+ * Give a sink port the data input line @line, or a source port the data
+ * output line @line, and declare it as the port's pin group. Samples still
+ * travel on the I2S bus; the line carries no state of its own.
+ */
+void i2s_sink_port_add_pin(I2SSinkPort *port, const char *line);
+void i2s_source_port_add_pin(I2SSourcePort *port, const char *line);
+
 void i2s_tx_configure(I2STxBus *bus, const I2SFormat *format);
 void i2s_tx_write(I2STxBus *bus, const int16_t *samples, size_t frame_count);
 void i2s_rx_configure(I2SRxBus *bus, const I2SFormat *format);

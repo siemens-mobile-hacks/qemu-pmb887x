@@ -402,6 +402,9 @@ static const Property ov9650_properties[] = {
 };
 
 static void ov9650_init(Object *obj) {
+    static const char *const video_lines[CAMERA_SIGNALS] = {
+        "PCLK", "HREF", "VSYNC", "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7",
+    };
     OV9650State *s = OV9650(obj);
     DeviceState *dev = DEVICE(obj);
 
@@ -410,6 +413,7 @@ static void ov9650_init(Object *obj) {
     s->xclk = qdev_init_clock_in(dev, "XCLK", ov9650_xclk_update, s, ClockUpdate);
     qdev_init_gpio_in_named(dev, ov9650_handle_dvdd, "DVDD", 1);
     camera_source_port_init(&s->video, dev, "VIDEO");
+    camera_source_port_add_pins(&s->video, video_lines);
     i2c_target_port_init(&s->i2c_port, dev, "I2C", I2C_TARGET(obj), &s->i2c_address);
     i2c_target_port_add_pins(&s->i2c_port, "SCL", "SDA");
 }

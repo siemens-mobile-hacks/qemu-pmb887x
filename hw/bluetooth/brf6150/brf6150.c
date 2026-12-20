@@ -1162,6 +1162,8 @@ static void brf6150_init(Object *obj) {
     };
     i2s_sink_port_init(&s->pcm_in, DEVICE(obj), "PCM_IN", I2S_SINK(obj));
     i2s_source_port_init(&s->pcm_out, DEVICE(obj), "PCM_OUT", I2S_SOURCE(obj));
+    i2s_sink_port_add_pin(&s->pcm_in, "PCM_IN");
+    i2s_source_port_add_pin(&s->pcm_out, "PCM_OUT");
     fifo8_create(&s->microphone, BRF6150_PCM_BUFFER_BYTES);
     fifo8_create(&s->speaker, BRF6150_PCM_BUFFER_BYTES);
     timer_init_us(&s->boot_timer, QEMU_CLOCK_VIRTUAL, brf6150_boot_complete, s);

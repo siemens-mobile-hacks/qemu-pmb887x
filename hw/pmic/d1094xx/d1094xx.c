@@ -1255,6 +1255,8 @@ static void d1094xx_init(Object *obj) {
     i2c_target_port_add_pins(&s->i2c_port, "SCL", "SDA");
     i2s_sink_port_init(&s->i2s_rx_port, dev, "I2S_RX", I2S_SINK(obj));
     i2s_source_port_init(&s->i2s_tx_port, dev, "I2S_TX", I2S_SOURCE(obj));
+    i2s_sink_port_add_pin(&s->i2s_rx_port, "I2S_RX");
+    i2s_source_port_add_pin(&s->i2s_tx_port, "I2S_TX");
     s->mic1 = audio_input_bus_init(dev, "MIC1");
     s->output_buses[D1094XX_OUTPUT_MONO] = audio_line_bus_init(dev, "MONO");
     s->output_buses[D1094XX_OUTPUT_STEREO] = audio_line_bus_init(dev, "STEREO");
