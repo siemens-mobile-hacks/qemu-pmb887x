@@ -88,7 +88,8 @@ static void pmb887x_clc_guard_update(pmb887x_clc_guard_t *guard, bool disabled) 
 }
 
 static void pmb887x_clc_update_guards(pmb887x_clc_reg_t *reg) {
-	bool disabled = (reg->value & MOD_CLC_DISS) != 0;
+	bool is_gated_on_rmc = (reg->flags & PMB887X_CLC_GATE_ON_RMC) != 0;
+	bool disabled = is_gated_on_rmc ? (reg->value & MOD_CLC_RMC) == 0 : (reg->value & MOD_CLC_DISS) != 0;
 	pmb887x_clc_guard_update(&reg->guard, disabled);
 	pmb887x_clc_guard_update(&reg->extra_guard, disabled);
 }
@@ -194,8 +195,10 @@ void pmb887x_clc_set(pmb887x_clc_reg_t *reg, uint32_t value) {
 	uint32_t old_value = reg->value;
 	uint32_t old_hz = reg->frequency_hz;
 	bool disr = (value & MOD_CLC_DISR) != 0 && (reg->flags & PMB887X_CLC_IGNORE_DISR) == 0;
-	bool disabled = disr || (value & MOD_CLC_RMC) == 0;
-	reg->value = disabled ? (value | MOD_CLC_DISS) : (value & ~MOD_CLC_DISS);
+	bool is_stopped = (value & MOD_CLC_RMC) == 0;
+	bool is_gated_on_rmc = (reg->flags & PMB887X_CLC_GATE_ON_RMC) != 0;
+	bool reports_diss = is_gated_on_rmc ? disr && !is_stopped : disr || is_stopped;
+	reg->value = reports_diss ? (value | MOD_CLC_DISS) : (value & ~MOD_CLC_DISS);
 	pmb887x_clc_update_guards(reg);
 	reg->frequency_hz = pmb887x_clc_calculate_hz(reg);
 	bool changed = old_value != reg->value || old_hz != reg->frequency_hz;

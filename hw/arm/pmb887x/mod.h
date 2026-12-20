@@ -15,6 +15,7 @@ enum pmb887x_clc_flag_t {
 	PMB887X_CLC_IGNORE_DISR = BIT(0),
 	PMB887X_CLC_ABORT_READ_WHEN_OFF = BIT(1),
 	PMB887X_CLC_ZERO_READ_WHEN_OFF = BIT(2),
+	PMB887X_CLC_GATE_ON_RMC = BIT(3),
 };
 
 struct pmb887x_clc_guard_t {

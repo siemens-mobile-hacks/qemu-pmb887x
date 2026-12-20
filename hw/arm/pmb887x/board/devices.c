@@ -112,6 +112,12 @@ static pmb887x_dev_t devices_meta[] = {
 		.props = {},
 	},
 
+	// Camera sensor
+	{
+		.name = "ov9650",
+		.props = {},
+	},
+
 	// Input
 	{
 		.name = "rotary-encoder",
@@ -371,6 +377,29 @@ static void device_init_ports_from_config(GHashTable *devices, DeviceState *dev,
 		if (!object_property_find(OBJECT(dev), property_name))
 			hw_error("Device '%s' has no bus port '%s'", dev->id, name);
 		object_property_set_link(OBJECT(dev), property_name, bus, &error_fatal);
+	}
+}
+
+static void device_init_clocks_from_config(GHashTable *devices, DeviceState *dev, toml_datum_t table) {
+	toml_datum_t clocks = toml_table_get(table, TOML_TABLE, "clock", false);
+	if (clocks.type == TOML_UNKNOWN)
+		return;
+
+	for (size_t i = 0; i < clocks.u.tab.size; i++) {
+		const char *name = clocks.u.tab.key[i];
+		g_autofree char *source_name = g_strdup(toml_table_get_string(clocks, name, NULL, true));
+		char *output_name = strchr(source_name, ':');
+		if (output_name == NULL)
+			hw_error("Clock source '%s' must be DEVICE:OUTPUT", source_name);
+		*output_name++ = '\0';
+
+		DeviceState *source = device_find_by_id(devices, source_name);
+		if (source == NULL)
+			hw_error("Clock source device not found: %s", source_name);
+		Clock *output = qdev_get_clock_out(source, output_name);
+		if (output == NULL)
+			hw_error("Device '%s' has no clock output '%s'", source_name, output_name);
+		qdev_connect_clock_in(dev, name, output);
 	}
 }
 
@@ -634,6 +663,7 @@ void pmb887x_board_init_devices(DeviceState *ebuc, Object *gsm_network) {
 		if (dev == NULL)
 			continue;
 		device_init_ports_from_config(devices, dev, table);
+		device_init_clocks_from_config(devices, dev, table);
 		if (object_property_find(OBJECT(dev), "gsm-network"))
 			object_property_set_link(OBJECT(dev), "gsm-network", gsm_network, &error_fatal);
 		if (object_dynamic_cast(OBJECT(dev), TYPE_ACCESSORY_CONNECTOR))

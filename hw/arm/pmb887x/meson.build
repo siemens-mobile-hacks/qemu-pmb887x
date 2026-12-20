@@ -35,6 +35,7 @@ arm_common_ss.add(when: 'CONFIG_PMB887X', if_true: files(
 	'sim.c',
 	'mmci.c',
 	'mci.c',
+	'cif.c',
 	'mmicif.c',
 	'gptu.c',
 	'vic.c',

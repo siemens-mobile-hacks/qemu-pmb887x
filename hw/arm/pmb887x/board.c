@@ -330,6 +330,10 @@ static void pmb887x_init(MachineState *machine) {
 		DeviceState *mmicif = pmb887x_new_cpu_module("MMICIF");
 		sysbus_mmio_map(SYS_BUS_DEVICE(mmicif), 1, PMB8876_MMICIF_BASE + MMICIF_MMAP_BASE);
 		sysbus_realize_and_unref(SYS_BUS_DEVICE(mmicif), &error_fatal);
+
+		// Camera Interface
+		DeviceState *cif = pmb887x_new_cpu_module("CIF");
+		sysbus_realize_and_unref(SYS_BUS_DEVICE(cif), &error_fatal);
 	}
 
 	// SIM card interface

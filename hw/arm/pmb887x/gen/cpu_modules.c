@@ -488,6 +488,12 @@ static const pmb887x_cpu_module_gpio_t pmb8876_tpu_gpios[] = {
 	{"RFSTR0",	PMB8876_GPIO_RF_STR0,	0,	PMB887X_GPIO_DIR_OUT,	PMB887X_GPIO_PULL_NONE},
 };
 
+static const int pmb8876_cif_irqs[] = {
+	PMB8876_CIF_MBL_IRQ,
+	PMB8876_CIF_FRAME_IRQ,
+	PMB8876_CIF_ERR_IRQ
+};
+
 static const int pmb8876_dif_irqs[] = {
 	PMB8876_DIF_RX_SINGLE_IRQ,
 	PMB8876_DIF_RX_BURST_IRQ,
@@ -599,6 +605,7 @@ static const pmb887x_cpu_module_t pmb8876_modules[] = {
 	{"GPRSCU",	0xF003C022,	PMB8876_GPRSCU_BASE,	"pmb887x-gprscu",	"FSYS",		"FPI3",		pmb8876_gprscu_irqs,	ARRAY_SIZE(pmb8876_gprscu_irqs),	NULL,					0,									NULL,				0},
 	{"AFC",		0xF004C011,	PMB8876_AFC_BASE,		"pmb887x-afc",		"FSYS",		"FPI3",		NULL,					0,									NULL,					0,									NULL,				0},
 	{"TPU",		0xF021C012,	PMB8876_TPU_BASE,		"pmb887x-tpu",		"FSYS",		"FPI3",		pmb8876_tpu_irqs,		ARRAY_SIZE(pmb8876_tpu_irqs),		pmb8876_tpu_gpios,		ARRAY_SIZE(pmb8876_tpu_gpios),		NULL,				0},
+	{"CIF",		0xF052C012,	PMB8876_CIF_BASE,		"pmb887x-cif",		"AHB_PER",	"AHB_PER",	pmb8876_cif_irqs,		ARRAY_SIZE(pmb8876_cif_irqs),		NULL,					0,									NULL,				0},
 	{"DIF",		0xF043C012,	PMB8876_DIF_BASE,		"pmb887x-dif-v2",	"AHB_PER",	"AHB_PER",	pmb8876_dif_irqs,		ARRAY_SIZE(pmb8876_dif_irqs),		pmb8876_dif_gpios,		ARRAY_SIZE(pmb8876_dif_gpios),		pmb8876_dif_dma,	ARRAY_SIZE(pmb8876_dif_dma)},
 	{"MMCI",	0xF041C022,	PMB8876_MMCI_BASE,		"pmb887x-mmci",		"MMCI",		"AHB_PER",	NULL,					0,									pmb8876_mmci_gpios,		ARRAY_SIZE(pmb8876_mmci_gpios),		NULL,				0},
 	{"MCI",		0x00041180,	PMB8876_MCI_BASE,		"pmb887x-mci",		"",			"AHB_PER",	pmb8876_mci_irqs,		ARRAY_SIZE(pmb8876_mci_irqs),		NULL,					0,									pmb8876_mci_dma,	ARRAY_SIZE(pmb8876_mci_dma)},

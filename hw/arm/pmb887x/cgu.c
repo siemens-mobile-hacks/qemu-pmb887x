@@ -53,6 +53,7 @@ struct pmb887x_cgu_t {
 	Clock *mmci_clock;
 	Clock *clk48m_clock;
 	Clock *ahb_per_clock;
+	Clock *clkout2_clock;
 	Clock *cpu_clock;
 	Clock *ebu_clock;
 	
@@ -258,6 +259,13 @@ static uint32_t cgu_get_clk48m_freq(pmb887x_cgu_t *p) {
 	return frequency >> divider;
 }
 
+static uint32_t cgu_get_clkout2_freq(pmb887x_cgu_t *p) {
+	if ((p->con3 & CGU_CON3_CLKOUT2_EN) == 0)
+		return 0;
+	uint32_t divider = (p->con3 & CGU_CON3_CLKOUT2_CLKDIV) >> CGU_CON3_CLKOUT2_CLKDIV_SHIFT;
+	return cgu_get_phase_freq(p, 4) >> divider;
+}
+
 static uint32_t cgu_get_ahb_per_freq(pmb887x_cgu_t *p) {
 	uint32_t divider = (p->con3 & CGU_CON3_AHB_PER_CLKDIV) >> CGU_CON3_AHB_PER_CLKDIV_SHIFT;
 
@@ -386,6 +394,7 @@ static void cgu_update_state(struct pmb887x_cgu_t *p) {
 	clock_update_hz(p->mmci_clock, cgu_get_mmci_freq(p));
 	clock_update_hz(p->clk48m_clock, cgu_get_clk48m_freq(p));
 	clock_update_hz(p->ahb_per_clock, cgu_get_ahb_per_freq(p));
+	clock_update_hz(p->clkout2_clock, cgu_get_clkout2_freq(p));
 	clock_update_hz(p->cpu_clock, new_fcpu);
 	clock_update_hz(p->ebu_clock, cgu_get_ebu_freq(p));
 }
@@ -511,6 +520,7 @@ static void cgu_init(Object *obj) {
 	p->mmci_clock = qdev_init_clock_out(dev, "MMCI");
 	p->clk48m_clock = qdev_init_clock_out(dev, "CLK48M");
 	p->ahb_per_clock = qdev_init_clock_out(dev, "AHB_PER");
+	p->clkout2_clock = qdev_init_clock_out(dev, "CLKOUT2");
 	p->cpu_clock = qdev_init_clock_out(dev, "CPU");
 	p->ebu_clock = qdev_init_clock_out(dev, "EBU");
 	p->lock_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, cgu_pll_lock_timer_expired, p);
