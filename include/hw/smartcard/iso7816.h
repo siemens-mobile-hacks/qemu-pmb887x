@@ -4,7 +4,9 @@
 
 #include "qemu/debug-channel.h"
 #include "qemu/fifo8.h"
+#include "hw/core/bus-port.h"
 #include "hw/core/clock.h"
+#include "hw/core/pin-group.h"
 #include "hw/core/qdev.h"
 #include "hw/core/sysbus.h"
 
@@ -43,6 +45,28 @@ typedef struct ISO7816InterfaceOps {
 
 #define TYPE_ISO7816_BUS "iso7816-bus"
 
+/*
+ * A host bus is the card interface of a controller. A slot reaches it
+ * through its HOST port, which the pin group of its IO line binds to the
+ * controller wired to that line.
+ */
+#define TYPE_ISO7816_HOST_BUS "iso7816-host-bus"
+OBJECT_DECLARE_SIMPLE_TYPE(ISO7816HostBus, ISO7816_HOST_BUS)
+
+struct ISO7816HostBus {
+    BusState parent_obj;
+    const ISO7816InterfaceOps *ops;
+    void *opaque;
+};
+
+enum ISO7816Pin {
+    ISO7816_PIN_HOST_IO,
+    ISO7816_PIN_CARD_IO,
+    ISO7816_PINS,
+};
+
+extern const PinProtocol iso7816_pin_protocol;
+
 #define TYPE_ISO7816_SLOT "iso7816-slot"
 OBJECT_DECLARE_SIMPLE_TYPE(ISO7816Slot, ISO7816_SLOT)
 
@@ -52,14 +76,15 @@ struct ISO7816Slot {
     DebugChannel dbg;
     BusState *bus;
     Clock *clock;
-    const ISO7816InterfaceOps *interface;
-    void *interface_opaque;
+    QDevBusPort host_port;
+    qemu_irq io;
 };
 
-void iso7816_slot_connect(ISO7816Slot *slot, const ISO7816InterfaceOps *ops,
-                          void *opaque);
-void iso7816_slot_transmit(ISO7816Slot *slot, uint8_t value);
-void iso7816_slot_accept_input(ISO7816Slot *slot);
+ISO7816HostBus *iso7816_host_bus_init(DeviceState *parent, const char *name,
+                                      const ISO7816InterfaceOps *ops,
+                                      void *opaque);
+void iso7816_host_transmit(ISO7816HostBus *bus, uint8_t value);
+void iso7816_host_accept_input(ISO7816HostBus *bus);
 
 typedef enum ISO7816CardState {
     ISO7816_CARD_STATE_HEADER,

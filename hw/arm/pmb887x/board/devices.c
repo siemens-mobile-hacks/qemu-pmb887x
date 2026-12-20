@@ -31,7 +31,6 @@ typedef struct pmb887x_dev_t pmb887x_dev_t;
 
 enum pmb887x_dev_bus_type_t {
 	DEV_BUS_NONE,
-	DEV_BUS_SIM,
 	DEV_BUS_EBU,
 	DEV_BUS_MMICIF,
 };
@@ -350,8 +349,6 @@ Object *pmb887x_board_find_bus(GHashTable *devices, const char *name) {
 
 static pmb887x_dev_bus_type_t bus_get_type(Object *dev) {
 	const char *typename = object_get_typename(dev);
-	if (strcmp(typename, TYPE_PMB887X_SIM) == 0)
-		return DEV_BUS_SIM;
 	if (strcmp(typename, "pmb887x-ebu") == 0)
 		return DEV_BUS_EBU;
 	if (strcmp(typename, TYPE_PMB887X_MMICIF_BUS) == 0)
@@ -513,12 +510,6 @@ static void device_realize_from_config(GHashTable *devices, const char *id, toml
 	}
 
 	switch (bus_type) {
-		case DEV_BUS_SIM:
-			qdev_connect_clock_in(dev, "CLK", qdev_get_clock_out(DEVICE(bus), "CC_CLK"));
-			pmb887x_sim_connect_slot(PMB887X_SIM(bus), ISO7816_SLOT(dev));
-			sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
-			break;
-
 		case DEV_BUS_EBU:
 			if (strcmp(type, "sdram") == 0) {
 				uint32_t cs = toml_table_get_uint32(table, "ebu.cs", 0, true);

@@ -46,6 +46,13 @@ static ISO7816Slot *iso7816_card_get_slot(ISO7816Card *card)
     return ISO7816_SLOT(qdev_get_parent_bus(DEVICE(card))->parent);
 }
 
+static ISO7816HostBus *iso7816_slot_get_host(ISO7816Slot *slot)
+{
+    DeviceState *endpoint = slot->host_port.endpoint;
+
+    return endpoint ? ISO7816_HOST_BUS(qdev_get_parent_bus(endpoint)) : NULL;
+}
+
 static void iso7816_card_trace_bytes(ISO7816Card *card, const char *name,
                                      const uint8_t *data, size_t size)
 {
@@ -98,18 +105,17 @@ static void iso7816_card_queue_bytes(ISO7816Card *card, const uint8_t *data,
 static void iso7816_card_tx(void *opaque)
 {
     ISO7816Card *card = opaque;
-    ISO7816Slot *slot = iso7816_card_get_slot(card);
+    ISO7816HostBus *host = iso7816_slot_get_host(iso7816_card_get_slot(card));
 
-    if (!card->reset || fifo8_is_empty(&card->output)) {
+    if (!card->reset || fifo8_is_empty(&card->output) || !host) {
         return;
     }
-    if (!slot->interface->can_receive(slot->interface_opaque)) {
+    if (!host->ops->can_receive(host->opaque)) {
         iso7816_card_schedule_output(card);
         return;
     }
 
-    slot->interface->receive(slot->interface_opaque,
-                             fifo8_pop(&card->output));
+    host->ops->receive(host->opaque, fifo8_pop(&card->output));
     if (fifo8_is_empty(&card->output) && card->pps_clocks_per_etu != 0) {
         card->clocks_per_etu = card->pps_clocks_per_etu;
         card->pps_clocks_per_etu = 0;
@@ -319,29 +325,76 @@ static void iso7816_card_set_reset(ISO7816Card *card, bool active)
     }
 }
 
-void iso7816_slot_connect(ISO7816Slot *slot, const ISO7816InterfaceOps *ops,
-                          void *opaque)
+const PinProtocol iso7816_pin_protocol = {
+    .name = "ISO 7816",
+    .roles = (const PinRole[ISO7816_PINS]) {
+        [ISO7816_PIN_HOST_IO] = { "IO", ISO7816_PIN_CARD_IO,
+                                  PIN_ROLE_BIDIRECTIONAL, false },
+        [ISO7816_PIN_CARD_IO] = { "IO", ISO7816_PIN_HOST_IO,
+                                  PIN_ROLE_BIDIRECTIONAL, true },
+    },
+    .roles_count = ISO7816_PINS,
+};
+
+#define TYPE_ISO7816_HOST_ENDPOINT "iso7816-host-endpoint"
+OBJECT_DECLARE_SIMPLE_TYPE(ISO7816HostEndpoint, ISO7816_HOST_ENDPOINT)
+
+struct ISO7816HostEndpoint {
+    DeviceState parent_obj;
+    ISO7816Slot *slot;
+};
+
+ISO7816HostBus *iso7816_host_bus_init(DeviceState *parent, const char *name,
+                                      const ISO7816InterfaceOps *ops,
+                                      void *opaque)
 {
-    slot->interface = ops;
-    slot->interface_opaque = opaque;
+    ISO7816HostBus *bus = ISO7816_HOST_BUS(qbus_new(TYPE_ISO7816_HOST_BUS,
+                                                    parent, name));
+
+    bus->ops = ops;
+    bus->opaque = opaque;
+    return bus;
 }
 
-void iso7816_slot_transmit(ISO7816Slot *slot, uint8_t value)
+static ISO7816Card *iso7816_host_get_card(ISO7816HostBus *bus)
 {
-    ISO7816Card *card = iso7816_slot_get_card(slot);
+    BusChild *child = QTAILQ_FIRST(&BUS(bus)->children);
+
+    if (!child) {
+        return NULL;
+    }
+    return iso7816_slot_get_card(ISO7816_HOST_ENDPOINT(child->child)->slot);
+}
+
+void iso7816_host_transmit(ISO7816HostBus *bus, uint8_t value)
+{
+    ISO7816Card *card = iso7816_host_get_card(bus);
 
     if (card) {
         iso7816_card_receive(card, value);
     }
 }
 
-void iso7816_slot_accept_input(ISO7816Slot *slot)
+void iso7816_host_accept_input(ISO7816HostBus *bus)
 {
-    ISO7816Card *card = iso7816_slot_get_card(slot);
+    ISO7816Card *card = iso7816_host_get_card(bus);
 
     if (card) {
         iso7816_card_schedule_output(card);
     }
+}
+
+static DeviceState *iso7816_slot_create_host_endpoint(QDevBusPort *port,
+                                                      Error **_errp)
+{
+    DeviceState *dev = qdev_new(TYPE_ISO7816_HOST_ENDPOINT);
+
+    ISO7816_HOST_ENDPOINT(dev)->slot = ISO7816_SLOT(port->dev);
+    return dev;
+}
+
+static void iso7816_slot_handle_io(void *_opaque, int _line, int _level)
+{
 }
 
 static void iso7816_slot_set_reset(void *opaque, int line, int level)
@@ -357,20 +410,22 @@ static void iso7816_slot_init(Object *obj)
 {
     ISO7816Slot *slot = ISO7816_SLOT(obj);
     DeviceState *dev = DEVICE(obj);
+    const char *lines[ISO7816_PINS] = { [ISO7816_PIN_CARD_IO] = "IO" };
 
     qdev_init_gpio_in_named(dev, iso7816_slot_set_reset, "RST", 1);
     slot->clock = qdev_init_clock_in(dev, "CLK", NULL, NULL, 0);
     slot->bus = qbus_new(TYPE_ISO7816_BUS, dev, NULL);
+    qdev_init_gpio_in_named(dev, iso7816_slot_handle_io, "IO", 1);
+    qdev_init_gpio_out_named(dev, &slot->io, "IO", 1);
+    qdev_init_bus_port(dev, &slot->host_port, "HOST", TYPE_ISO7816_HOST_BUS,
+                       iso7816_slot_create_host_endpoint);
+    pin_group_add_port(dev, "HOST", &iso7816_pin_protocol, lines, "HOST");
 }
 
-static void iso7816_slot_realize(DeviceState *dev, Error **errp)
+static void iso7816_slot_realize(DeviceState *dev, Error **_errp)
 {
     ISO7816Slot *slot = ISO7816_SLOT(dev);
 
-    if (!slot->interface) {
-        error_setg(errp, "iso7816-slot: no card interface is connected");
-        return;
-    }
     debug_channel_init_device(&slot->dbg, dev);
 }
 
@@ -417,6 +472,12 @@ static void iso7816_bus_class_init(ObjectClass *klass, const void *data)
     BUS_CLASS(klass)->max_dev = 1;
 }
 
+static void iso7816_host_endpoint_class_init(ObjectClass *klass,
+                                             const void *data)
+{
+    DEVICE_CLASS(klass)->bus_type = TYPE_ISO7816_HOST_BUS;
+}
+
 static void iso7816_slot_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
@@ -440,6 +501,18 @@ static const TypeInfo iso7816_types[] = {
         .name = TYPE_ISO7816_BUS,
         .parent = TYPE_BUS,
         .class_init = iso7816_bus_class_init,
+    },
+    {
+        .name = TYPE_ISO7816_HOST_BUS,
+        .parent = TYPE_BUS,
+        .instance_size = sizeof(ISO7816HostBus),
+        .class_init = iso7816_bus_class_init,
+    },
+    {
+        .name = TYPE_ISO7816_HOST_ENDPOINT,
+        .parent = TYPE_DEVICE,
+        .instance_size = sizeof(ISO7816HostEndpoint),
+        .class_init = iso7816_host_endpoint_class_init,
     },
     {
         .name = TYPE_ISO7816_SLOT,

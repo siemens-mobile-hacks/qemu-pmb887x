@@ -78,6 +78,8 @@ struct pmb887x_usb_t {
 	uint32_t revision;
 
 	qemu_irq irq;
+	qemu_irq dplus;
+	qemu_irq dminus;
 	pmb887x_clc_reg_t clc;
 
 	USBSlaveBus *bus;
@@ -673,6 +675,9 @@ static void usb_reset_state(pmb887x_usb_t *p) {
 	p->event_status = USB_EVENT_INT_STATUS_RESET;
 }
 
+static void usb_handle_data_line(void *_opaque, int _id, int _level) {
+}
+
 static void usb_reset_input(void *opaque, int _id, int level) {
 	pmb887x_usb_t *p = opaque;
 
@@ -1068,6 +1073,15 @@ static void usb_init(Object *obj) {
 	sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 	sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq);
 	p->bus = usb_slave_bus_init(dev, "USB", &usb_ops, p);
+	static const char *const lines[USB_PINS] = {
+		[USB_PIN_DEVICE_DPLUS] = "DPLUS",
+		[USB_PIN_DEVICE_DMINUS] = "DMINUS",
+	};
+	qdev_init_gpio_in_named(dev, usb_handle_data_line, "DPLUS", 1);
+	qdev_init_gpio_in_named(dev, usb_handle_data_line, "DMINUS", 1);
+	qdev_init_gpio_out_named(dev, &p->dplus, "DPLUS", 1);
+	qdev_init_gpio_out_named(dev, &p->dminus, "DMINUS", 1);
+	pin_group_add_bus(dev, "USB", &usb_pin_protocol, lines, BUS(p->bus));
 	qdev_init_gpio_in_named(dev, usb_reset_input, "MODULE_RESET", 1);
 	for (size_t i = 0; i < ARRAY_SIZE(p->dma); i++) {
 		pmb887x_usb_dma_t *dma = &p->dma[i];

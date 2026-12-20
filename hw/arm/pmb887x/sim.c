@@ -64,7 +64,7 @@ struct pmb887x_sim_t {
 
 	pmb887x_clc_reg_t clc;
 	pmb887x_srb_reg_t srb;
-	ISO7816Slot *card_slot;
+	ISO7816HostBus *card_bus;
 	QEMUTimer *tx_timer;
 	QEMUTimer *character_timer;
 	int64_t tx_remaining_ns;
@@ -320,16 +320,6 @@ static const ISO7816InterfaceOps sim_card_interface_ops = {
 	.receive = sim_receive,
 };
 
-void pmb887x_sim_connect_slot(pmb887x_sim_t *p, ISO7816Slot *slot) {
-	p->card_slot = slot;
-	iso7816_slot_connect(slot, &sim_card_interface_ops, p);
-}
-
-static void sim_transmit(pmb887x_sim_t *p, uint8_t value) {
-	if (p->card_slot)
-		iso7816_slot_transmit(p->card_slot, value);
-}
-
 static void sim_t0_tx_advance(pmb887x_sim_t *p) {
 	if (p->t0_state == SIM_T0_STATE_HEADER) {
 		p->t0_header_size++;
@@ -359,7 +349,7 @@ static void sim_tx_complete(void *opaque) {
 	pmb887x_sim_t *p = opaque;
 
 	if (!fifo8_is_empty(&p->t0_tx_fifo)) {
-		sim_transmit(p, fifo8_pop(&p->t0_tx_fifo));
+		iso7816_host_transmit(p->card_bus, fifo8_pop(&p->t0_tx_fifo));
 		sim_t0_tx_advance(p);
 		if (!fifo8_is_empty(&p->t0_tx_fifo)) {
 			sim_schedule_tx(p);
@@ -373,7 +363,7 @@ static void sim_tx_complete(void *opaque) {
 	}
 
 	p->tx_pending = false;
-	sim_transmit(p, p->txb);
+	iso7816_host_transmit(p->card_bus, p->txb);
 	sim_raise_status(p, SIM_STAT_UARTOK);
 }
 
@@ -462,8 +452,7 @@ static uint64_t sim_io_read(void *opaque, hwaddr haddr, unsigned size) {
 			value = p->rxb;
 			p->rx_pending = false;
 			p->rx_last = false;
-			if (p->card_slot)
-				iso7816_slot_accept_input(p->card_slot);
+			iso7816_host_accept_input(p->card_bus);
 			sim_update_dma_request(p);
 			break;
 		case SIM_INS:
@@ -684,6 +673,9 @@ static void sim_init(Object *obj) {
 	for (size_t i = 0; i < ARRAY_SIZE(p->irq); i++)
 		sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq[i]);
 
+	const char *card_lines[ISO7816_PINS] = { [ISO7816_PIN_HOST_IO] = "CC_IO" };
+	p->card_bus = iso7816_host_bus_init(dev, "CARD", &sim_card_interface_ops, p);
+	pin_group_add_bus(dev, "CARD", &iso7816_pin_protocol, card_lines, BUS(p->card_bus));
 	qdev_init_gpio_in_named(dev, sim_handle_cc_io, "CC_IO", 1);
 	qdev_init_gpio_out_named(dev, &p->cc_io, "CC_IO", 1);
 	qdev_init_gpio_out_named(dev, &p->cc_rst, "CC_RST", 1);

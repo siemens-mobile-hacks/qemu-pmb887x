@@ -13,6 +13,7 @@ config SD
 config SD_SLOT
     bool
     select SD
+    select PIN_GROUP
 
 config SDHCI
     bool

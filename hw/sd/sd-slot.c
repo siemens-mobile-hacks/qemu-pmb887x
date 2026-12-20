@@ -5,6 +5,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/sd/sd.h"
+#include "hw/sd/sd-slot.h"
 #include "qapi/error.h"
 #include "qobject/qdict.h"
 #include "qemu/option.h"
@@ -21,6 +22,7 @@ struct SDSlot {
     BusState *card_bus;
     SDBus unpowered_bus;
     qemu_irq cd;
+    qemu_irq pins[SD_SIGNALS];
     uint32_t index;
     char *card_type;
     bool is_cd_pull_up;
@@ -79,6 +81,9 @@ static void sd_slot_update_cd(SDSlot *s) {
 }
 
 static void sd_slot_apply_power(SDSlot *s) {
+    if (!s->card_bus)
+        return;
+
     SDBus *host_bus = SD_BUS(s->card_bus);
 
     if (s->is_powered) {
@@ -127,6 +132,46 @@ static void sd_slot_handle_power(void *opaque, int _n, int level) {
     sd_slot_update_cd(s);
 }
 
+const PinProtocol sd_pin_protocol = {
+    .name = "SD",
+    .roles = (const PinRole[SD_PINS]) {
+        [SD_SIGNAL_CLK] = { "CLK", SD_PIN_CARD + SD_SIGNAL_CLK, PIN_ROLE_OUTPUT, false },
+        [SD_SIGNAL_CMD] = { "CMD", SD_PIN_CARD + SD_SIGNAL_CMD, PIN_ROLE_BIDIRECTIONAL, true },
+        [SD_SIGNAL_DAT0] = { "DAT0", SD_PIN_CARD + SD_SIGNAL_DAT0, PIN_ROLE_BIDIRECTIONAL, true },
+        [SD_SIGNAL_DAT0 + 1] = { "DAT1", SD_PIN_CARD + SD_SIGNAL_DAT0 + 1, PIN_ROLE_BIDIRECTIONAL, false },
+        [SD_SIGNAL_DAT0 + 2] = { "DAT2", SD_PIN_CARD + SD_SIGNAL_DAT0 + 2, PIN_ROLE_BIDIRECTIONAL, false },
+        [SD_SIGNAL_DAT0 + 3] = { "DAT3", SD_PIN_CARD + SD_SIGNAL_DAT0 + 3, PIN_ROLE_BIDIRECTIONAL, false },
+        [SD_PIN_CARD + SD_SIGNAL_CLK] = { "CLK", SD_SIGNAL_CLK, PIN_ROLE_INPUT, false },
+        [SD_PIN_CARD + SD_SIGNAL_CMD] = { "CMD", SD_SIGNAL_CMD, PIN_ROLE_BIDIRECTIONAL, true },
+        [SD_PIN_CARD + SD_SIGNAL_DAT0] = { "DAT0", SD_SIGNAL_DAT0, PIN_ROLE_BIDIRECTIONAL, true },
+        [SD_PIN_CARD + SD_SIGNAL_DAT0 + 1] = { "DAT1", SD_SIGNAL_DAT0 + 1, PIN_ROLE_BIDIRECTIONAL, false },
+        [SD_PIN_CARD + SD_SIGNAL_DAT0 + 2] = { "DAT2", SD_SIGNAL_DAT0 + 2, PIN_ROLE_BIDIRECTIONAL, false },
+        [SD_PIN_CARD + SD_SIGNAL_DAT0 + 3] = { "DAT3", SD_SIGNAL_DAT0 + 3, PIN_ROLE_BIDIRECTIONAL, false },
+    },
+    .roles_count = SD_PINS,
+};
+
+/*
+ * The card stays on the first host its pins can reach, whatever the pads
+ * select. Rebinding the port would recreate the card and lose its state,
+ * which a pad change does not do.
+ */
+static void sd_slot_link(DeviceState *dev, BusState *bus, unsigned _flow) {
+    SDSlot *s = SD_SLOT(dev);
+
+    if (s->card_bus)
+        return;
+
+    s->card_bus = bus;
+    if (s->is_inserted)
+        qdev_bus_port_bind(dev, "card", bus, &error_abort);
+    sd_slot_apply_power(s);
+    sd_slot_update_cd(s);
+}
+
+static void sd_slot_handle_pin(void *_opaque, int _n, int _level) {
+}
+
 static void sd_slot_init(Object *obj) {
     SDSlot *s = SD_SLOT(obj);
 
@@ -135,12 +180,19 @@ static void sd_slot_init(Object *obj) {
     qdev_init_bus_port(DEVICE(obj), &s->card_port, "card", TYPE_SD_BUS, sd_slot_create_card);
     qdev_init_gpio_out_named(DEVICE(obj), &s->cd, "cd", 1);
     qdev_init_gpio_in_named(DEVICE(obj), sd_slot_handle_power, "power", 1);
+
+    static const char *const pins[SD_SIGNALS] = { "CLK", "CMD", "DAT0", "DAT1", "DAT2", "DAT3" };
+    const char *lines[SD_PINS] = { NULL };
+    for (int i = 0; i < SD_SIGNALS; i++) {
+        qdev_init_gpio_in_named(DEVICE(obj), sd_slot_handle_pin, pins[i], 1);
+        if (i != SD_SIGNAL_CLK)
+            qdev_init_gpio_out_named(DEVICE(obj), &s->pins[i], pins[i], 1);
+        lines[SD_PIN_CARD + i] = pins[i];
+    }
+    pin_group_add_port_link(DEVICE(obj), "card", &sd_pin_protocol, lines, "card", sd_slot_link);
 }
 
 static void sd_slot_realize(DeviceState *dev, Error **_errp) {
-    SDSlot *s = SD_SLOT(dev);
-
-    s->card_bus = s->card_port.bus;
     qemu_register_resettable(OBJECT(dev));
 }
 

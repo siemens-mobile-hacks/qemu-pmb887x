@@ -30,6 +30,7 @@
 #include "hw/arm/pmb887x/board/memory.h"
 #include "hw/arm/pmb887x/board/gpio.h"
 #include "hw/core/pin-group.h"
+#include "hw/sd/sd-slot.h"
 #include "hw/core/pinmux.h"
 #include "hw/arm/pmb887x/board/cpu_module.h"
 #include "hw/arm/pmb887x/board/startup.h"
@@ -353,6 +354,8 @@ static void pmb887x_init(MachineState *machine) {
 		qdev_connect_clock_in(mci, "MCLK", qdev_get_clock_out(mmci, "MCLK"));
 		qdev_connect_gpio_out_named(mmci, "KERNEL_RESET", 0, qdev_get_gpio_in_named(mci, "MODULE_RESET", 0));
 		sysbus_realize_and_unref(SYS_BUS_DEVICE(mci), &error_fatal);
+		static const char *const mmci_lines[SD_PINS] = { "CLK", "CMD", "DAT0", "DAT1", "DAT2", "DAT3" };
+		pin_group_add_bus(mmci, "CARD", &sd_pin_protocol, mmci_lines, qdev_get_child_bus(mci, "CARD"));
 
 		// Multi Media Controller Interface
 		DeviceState *mmicif = pmb887x_new_cpu_module("MMICIF");

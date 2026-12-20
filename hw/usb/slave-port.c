@@ -2,6 +2,7 @@
 #include "qemu/osdep.h"
 #include "hw/core/bus-port.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/usb/slave.h"
 #include "hw/usb/slave-host.h"
 #include "qapi/error.h"
 #include "qemu/module.h"
@@ -27,6 +28,10 @@ struct USBSlavePort {
     USBSlaveHost *host;
     bool power;
     bool pullup;
+    bool vbus;
+    BusState *reachable_bus;
+    qemu_irq dplus;
+    qemu_irq dminus;
 };
 
 USBSlaveBus *usb_slave_bus_init(DeviceState *parent, const char *name, const USBSlaveOps *ops, void *device) {
@@ -106,6 +111,42 @@ static void usb_slave_port_set_pullup(void *opaque, int _id, int level) {
     usb_slave_port_update(port);
 }
 
+const PinProtocol usb_pin_protocol = {
+    .name = "USB",
+    .roles = (const PinRole[USB_PINS]) {
+        [USB_PIN_DEVICE_DPLUS] = { "D+", USB_PIN_PORT_DPLUS, PIN_ROLE_BIDIRECTIONAL, false },
+        [USB_PIN_DEVICE_DMINUS] = { "D-", USB_PIN_PORT_DMINUS, PIN_ROLE_BIDIRECTIONAL, false },
+        [USB_PIN_PORT_DPLUS] = { "D+", USB_PIN_DEVICE_DPLUS, PIN_ROLE_BIDIRECTIONAL, true },
+        [USB_PIN_PORT_DMINUS] = { "D-", USB_PIN_DEVICE_DMINUS, PIN_ROLE_BIDIRECTIONAL, true },
+    },
+    .roles_count = USB_PINS,
+};
+
+static void usb_slave_port_update_cable(USBSlavePort *port) {
+    BusState *bus = port->vbus ? port->reachable_bus : NULL;
+
+    if (port->device.bus != bus)
+        qdev_bus_port_bind(DEVICE(port), "device", bus, &error_abort);
+}
+
+static void usb_slave_port_link(DeviceState *dev, BusState *bus, unsigned _flow) {
+    USBSlavePort *port = USB_SLAVE_PORT(dev);
+
+    port->reachable_bus = bus;
+    usb_slave_port_update_cable(port);
+}
+
+static void usb_slave_port_set_vbus(void *opaque, int _id, int level) {
+    USBSlavePort *port = opaque;
+
+    port->vbus = level;
+    if (DEVICE(port)->realized)
+        usb_slave_port_update_cable(port);
+}
+
+static void usb_slave_port_handle_data(void *_opaque, int _id, int _level) {
+}
+
 static void usb_slave_port_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
     USBSlavePort *port = USB_SLAVE_PORT(obj);
@@ -114,6 +155,18 @@ static void usb_slave_port_init(Object *obj) {
     qdev_init_gpio_in_named(dev, usb_slave_port_set_power, "power", 1);
     qdev_init_gpio_in_named(dev, usb_slave_port_set_pullup, "pullup", 1);
     qdev_init_bus_port(dev, &port->device, "device", TYPE_USB_SLAVE_BUS, usb_slave_port_create_endpoint);
+
+    static const char *const lines[USB_PINS] = {
+        [USB_PIN_PORT_DPLUS] = "DPLUS",
+        [USB_PIN_PORT_DMINUS] = "DMINUS",
+    };
+    port->vbus = true;
+    qdev_init_gpio_in_named(dev, usb_slave_port_set_vbus, "VBUS", 1);
+    qdev_init_gpio_in_named(dev, usb_slave_port_handle_data, "DPLUS", 1);
+    qdev_init_gpio_in_named(dev, usb_slave_port_handle_data, "DMINUS", 1);
+    qdev_init_gpio_out_named(dev, &port->dplus, "DPLUS", 1);
+    qdev_init_gpio_out_named(dev, &port->dminus, "DMINUS", 1);
+    pin_group_add_port_link(dev, "device", &usb_pin_protocol, lines, "device", usb_slave_port_link);
 }
 
 static const Property usb_slave_port_properties[] = {

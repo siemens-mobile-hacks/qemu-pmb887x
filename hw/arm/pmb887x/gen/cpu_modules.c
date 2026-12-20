@@ -638,8 +638,13 @@ static const pmb887x_cpu_module_t pmb8876_modules[] = {
 };
 
 static const pmb887x_cpu_dedicated_pin_t pmb8876_dedicated_pins[] = {
-	{"RF_CLK",	"TPU",	"RFCLK"},
-	{"RF_DATA",	"TPU",	"RFDATA"},
+	{"CC_CLK",		"SIM",	"CC_CLK"},
+	{"CC_IO",		"SIM",	"CC_IO"},
+	{"CC_RST",		"SIM",	"CC_RST"},
+	{"RF_CLK",		"TPU",	"RFCLK"},
+	{"RF_DATA",		"TPU",	"RFDATA"},
+	{"USB_DMINUS",	"USB",	"DMINUS"},
+	{"USB_DPLUS",	"USB",	"DPLUS"},
 };
 
 static const uint32_t pmb8876_gpio_reset[] = {
@@ -1173,8 +1178,13 @@ static const pmb887x_cpu_module_t pmb8875_modules[] = {
 };
 
 static const pmb887x_cpu_dedicated_pin_t pmb8875_dedicated_pins[] = {
-	{"RF_CLK",	"TPU",	"RFCLK"},
-	{"RF_DATA",	"TPU",	"RFDATA"},
+	{"CC_CLK",		"SIM",	"CC_CLK"},
+	{"CC_IO",		"SIM",	"CC_IO"},
+	{"CC_RST",		"SIM",	"CC_RST"},
+	{"RF_CLK",		"TPU",	"RFCLK"},
+	{"RF_DATA",		"TPU",	"RFDATA"},
+	{"USB_DMINUS",	"USB",	"DMINUS"},
+	{"USB_DPLUS",	"USB",	"DPLUS"},
 };
 
 static const uint32_t pmb8875_gpio_reset[] = {
