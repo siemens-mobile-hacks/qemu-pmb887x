@@ -5,6 +5,7 @@
 #include "hw/audio/audio-line.h"
 #include "hw/audio/i2s.h"
 #include "hw/core/bus-port.h"
+#include "hw/core/irq.h"
 #include "hw/i2c/i2c.h"
 #include "hw/ssi/three-wire-serial.h"
 #include "hw/timer/pwm-bus.h"
@@ -866,28 +867,28 @@ static void test_pwm_late_endpoint(void) {
     object_destroy(OBJECT(owner));
 }
 
-static void test_pwm_drive(void) {
+static void test_pwm_pin_level(void) {
     DeviceState *owner = test_bus_owner_create();
     PWMBus *bus = PWM_BUS(qbus_new(TYPE_PWM_BUS, owner, "CC"));
     PWMSignal signal = { .clock_hz = 1000000, .rise_ticks = 3, .high_ticks = 1, .period_ticks = 4 };
     pwm_bus_set(bus, &signal, signal.epoch_ns);
-    pwm_bus_set_drive(bus, PWM_DRIVE_LOW);
 
     ProtocolTestDevice *dev = PROTOCOL_TEST_DEVICE(qdev_new(TYPE_PROTOCOL_TEST_DEVICE));
-    object_property_set_link(OBJECT(dev), "port.PWM", OBJECT(bus), &error_fatal);
+    pwm_sink_port_add_pin(&dev->pwm_port, "PWM_IN");
     qdev_realize(DEVICE(dev), NULL, &error_fatal);
+    qemu_irq line = qdev_get_gpio_in_named(DEVICE(dev), "PWM_IN", 0);
+
+    qemu_set_irq(line, 1);
+    g_assert_true(pwm_signal_level(&dev->pwm, 1500));
+
+    qdev_bus_port_bind(DEVICE(dev), "PWM", BUS(bus), &error_fatal);
+    g_assert_false(pwm_signal_level(&dev->pwm, 1500));
+    g_assert_true(pwm_signal_level(&dev->pwm, 3500));
+    qemu_set_irq(line, 0);
+    g_assert_true(pwm_signal_level(&dev->pwm, 3500));
+
+    qdev_bus_port_bind(DEVICE(dev), "PWM", NULL, &error_fatal);
     g_assert_false(pwm_signal_level(&dev->pwm, 3500));
-
-    signal.epoch_ns = 1000;
-    pwm_bus_set(bus, &signal, signal.epoch_ns);
-    g_assert_true(pwm_bus_source_level(bus, 4500));
-    g_assert_cmpuint(dev->pwm_updates, ==, 1);
-    pwm_bus_set_drive(bus, PWM_DRIVE_HIGH);
-    g_assert_true(pwm_signal_level(&dev->pwm, 5500));
-
-    pwm_bus_set_drive(bus, PWM_DRIVE_SIGNAL);
-    g_assert_false(pwm_signal_level(&dev->pwm, 7500));
-    g_assert_true(pwm_signal_level(&dev->pwm, 8500));
 
     object_destroy(OBJECT(dev));
     object_destroy(OBJECT(owner));
@@ -1042,7 +1043,7 @@ int main(int argc, char **argv)
     g_test_add_func("/qdev/bus-port/i2c-unbind-during-transfer",
                     test_i2c_unbind_during_transfer);
     g_test_add_func("/qdev/bus-port/pwm-late-endpoint", test_pwm_late_endpoint);
-    g_test_add_func("/qdev/bus-port/pwm-drive", test_pwm_drive);
+    g_test_add_func("/qdev/bus-port/pwm-pin-level", test_pwm_pin_level);
     g_test_add_func("/qdev/bus-port/three-wire-serial-adapter",
                     test_three_wire_serial_adapter);
     g_test_add_func("/qdev/bus-port/i2c-defaults-and-address",

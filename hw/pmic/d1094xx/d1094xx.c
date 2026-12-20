@@ -1232,6 +1232,7 @@ static void d1094xx_init(Object *obj) {
 
     timer_init_ns(&s->ringer.timer, QEMU_CLOCK_VIRTUAL, d1094xx_ringer_tick, s);
     pwm_sink_port_init(&s->ringer.input, dev, "RINGIN", d1094xx_ringin_update);
+    pwm_sink_port_add_pin(&s->ringer.input, "RINGIN");
     timer_init_ns(&s->click.timer, QEMU_CLOCK_VIRTUAL, d1094xx_click_tick, s);
     timer_init_ns(&s->watchdog, QEMU_CLOCK_VIRTUAL, d1094xx_watchdog_expire, s);
     qdev_init_gpio_in_named(dev, d1094xx_watchdog_input, "WDOG", 1);

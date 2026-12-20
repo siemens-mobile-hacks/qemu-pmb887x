@@ -21,6 +21,25 @@
 #define TYPE_PIN_PAD "pin-pad"
 OBJECT_DECLARE_SIMPLE_TYPE(PinPad, PIN_PAD)
 
+/*
+ * A device whose output line carries a waveform described on a bus, without
+ * an event per edge, reports the line level at a virtual time. A pad driven
+ * by such a line reads that level instead of the net level.
+ */
+#define TYPE_PIN_LEVEL_SOURCE "pin-level-source"
+
+typedef struct PinLevelSource PinLevelSource;
+typedef struct PinLevelSourceClass PinLevelSourceClass;
+
+DECLARE_CLASS_CHECKERS(PinLevelSourceClass, PIN_LEVEL_SOURCE, TYPE_PIN_LEVEL_SOURCE)
+#define PIN_LEVEL_SOURCE(obj) INTERFACE_CHECK(PinLevelSource, (obj), TYPE_PIN_LEVEL_SOURCE)
+
+struct PinLevelSourceClass {
+    InterfaceClass parent_class;
+    /* Returns -1 when @line[@n] is an ordinary output. */
+    int (*get_level)(PinLevelSource *source, const char *line, int n, int64_t now_ns);
+};
+
 #define PIN_PAD_LINE "PAD"
 #define PIN_PAD_NONE (-1)
 
@@ -77,7 +96,10 @@ bool pin_pad_add_function(
 void pin_pad_select(PinPad *pad, const PinPadSelection *selection);
 
 /**
- * pin_pad_get_level: the level of the net at @pad, -1 while undefined.
+ * pin_pad_get_level: the level at @pad, -1 while undefined.
+ *
+ * While a pin level source drives the pad, the level is the one it reports
+ * for the current virtual time; otherwise it is the level of the net.
  */
 int pin_pad_get_level(PinPad *pad);
 

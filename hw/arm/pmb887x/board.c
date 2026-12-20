@@ -29,6 +29,7 @@
 #include "hw/arm/pmb887x/board/timings/memory.h"
 #include "hw/arm/pmb887x/board/memory.h"
 #include "hw/arm/pmb887x/board/gpio.h"
+#include "hw/core/pin-group.h"
 #include "hw/core/pinmux.h"
 #include "hw/arm/pmb887x/board/cpu_module.h"
 #include "hw/arm/pmb887x/board/startup.h"
@@ -500,6 +501,7 @@ static void pmb887x_init(MachineState *machine) {
 	pmb887x_machine_t *pmb887x_machine = OBJECT_CHECK(pmb887x_machine_t, machine, TYPE_PMB887X_MACHINE);
 	pmb887x_board_init_devices(ebuc, pmb887x_machine->gsm_network);
 	pin_net_list_realize(pmb887x_board()->nets, &error_fatal);
+	pin_groups_resolve(pmb887x_board()->nets, &error_fatal);
 
 	pmb887x_connect_uarts(usart0, usart1, usif);
 

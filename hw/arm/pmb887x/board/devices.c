@@ -638,6 +638,7 @@ void pmb887x_board_init_devices(DeviceState *ebuc, Object *gsm_network) {
 		toml_datum_t table = toml_table_get(value, TOML_TABLE, id, true);
 		device_connect_lines_from_config(dev, table, "in");
 		device_connect_lines_from_config(dev, table, "out");
+		device_connect_lines_from_config(dev, table, "pins");
 	}
 	g_hash_table_unref(devices);
 

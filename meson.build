@@ -4162,7 +4162,14 @@ if have_system
       'dependencies': [qom, hwcore, libm],
     },
     'pwm-bus': {
-      'sources': files('tests/unit/test-pwm-bus.c', 'hw/timer/pwm-bus.c'),
+      'sources': files(
+        'tests/unit/test-pwm-bus.c',
+        'hw/core/pin-group.c',
+        'hw/core/pin-net.c',
+        'hw/core/pinmux.c',
+        'hw/core/split-irq.c',
+        'hw/timer/pwm-bus.c',
+      ),
       'dependencies': [qom, hwcore],
     },
     'analog-wire': {
@@ -4235,6 +4242,10 @@ if have_system
         'tests/unit/test-bus-port.c',
         'hw/audio/audio-line.c',
         'hw/audio/i2s.c',
+        'hw/core/pin-group.c',
+        'hw/core/pin-net.c',
+        'hw/core/pinmux.c',
+        'hw/core/split-irq.c',
         'hw/i2c/core.c',
         'hw/ssi/three-wire-serial.c',
         'hw/timer/pwm-bus.c',

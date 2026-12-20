@@ -68,3 +68,4 @@ config AVR_TIMER16
 
 config PWM_BUS
     bool
+    select PIN_GROUP

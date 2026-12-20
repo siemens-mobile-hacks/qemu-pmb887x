@@ -6,7 +6,6 @@
 #include "system/memory.h"
 #include "hw/core/qdev-properties.h"
 #include "qapi/error.h"
-#include "qemu/timer.h"
 #include "hw/core/irq.h"
 #include "hw/core/pinmux.h"
 #include "cpu.h"
@@ -23,12 +22,6 @@
 #define GPIOS_COUNT ((GPIO_PIN113 - GPIO_PIN0) / 4 + 1)
 
 typedef struct pmb887x_gpio_t pmb887x_gpio_t;
-typedef struct pmb887x_gpio_pwm_t pmb887x_gpio_pwm_t;
-
-struct pmb887x_gpio_pwm_t {
-	PWMBus *bus;
-	uint8_t mux;
-};
 
 struct pmb887x_gpio_t {
 	SysBusDevice parent_obj;
@@ -38,7 +31,6 @@ struct pmb887x_gpio_t {
 	
 	pmb887x_clc_reg_t clc;
 	uint32_t pins[GPIOS_COUNT];
-	pmb887x_gpio_pwm_t pwm[GPIOS_COUNT];
 	uint32_t mon_cr[4];
 
 	PinPad *pads[GPIOS_COUNT];
@@ -88,39 +80,12 @@ static PinPadSelection gpio_get_selection(uint32_t pin) {
 	};
 }
 
-static bool gpio_is_pwm_selected(pmb887x_gpio_t *p, int id) {
-	uint32_t pin = p->pins[id];
-	return p->pwm[id].bus &&
-		(pin & GPIO_PS) == GPIO_PS_ALT &&
-		(pin & GPIO_ENAQ) == GPIO_ENAQ_OUTPUT_ENABLED &&
-		gpio_get_output_alt(pin) == p->pwm[id].mux;
-}
-
-static bool gpio_get_pin_level(pmb887x_gpio_t *p, int id) {
-	if (gpio_is_pwm_selected(p, id))
-		return pwm_bus_source_level(p->pwm[id].bus, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
-	return pin_pad_get_level(p->pads[id]) > 0;
-}
 
 static void gpio_sync_pin_state(pmb887x_gpio_t *p, int id) {
 	PinPadSelection selection = gpio_get_selection(p->pins[id]);
 
 	qemu_set_irq(p->manual_out[id], (p->pins[id] & GPIO_DATA) == GPIO_DATA_HIGH);
 	pin_pad_select(p->pads[id], &selection);
-
-	if (p->pwm[id].bus) {
-		PWMDrive drive = PWM_DRIVE_SIGNAL;
-		if (!gpio_is_pwm_selected(p, id))
-			drive = pin_pad_get_level(p->pads[id]) > 0 ? PWM_DRIVE_HIGH : PWM_DRIVE_LOW;
-		pwm_bus_set_drive(p->pwm[id].bus, drive);
-	}
-}
-
-void pmb887x_gpio_connect_pwm(DeviceState *dev, int pin, int alt, PWMBus *bus) {
-	pmb887x_gpio_t *p = PMB887X_GPIO(dev);
-	g_assert(!p->pwm[pin].bus);
-	p->pwm[pin].bus = bus;
-	p->pwm[pin].mux = alt + 1;
 }
 
 void pmb887x_gpio_add_function(
@@ -173,7 +138,7 @@ static uint64_t gpio_io_read(void *opaque, hwaddr haddr, unsigned size) {
 			value = p->pins[id];
 			if ((value & GPIO_DIR) == GPIO_DIR_IN) {
 				value &= ~GPIO_DATA;
-				value |= gpio_get_pin_level(p, id) ? GPIO_DATA_HIGH : GPIO_DATA_LOW;
+				value |= pin_pad_get_level(p->pads[id]) > 0 ? GPIO_DATA_HIGH : GPIO_DATA_LOW;
 			}
 			break;
 		}

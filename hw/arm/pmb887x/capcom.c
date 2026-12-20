@@ -843,6 +843,7 @@ static void capcom_init(Object *obj) {
 		char name[8];
 		snprintf(name, sizeof(name), "CC%u", index);
 		p->outputs[index] = pwm_bus_init(dev, name, capcom_pwm_sinks_changed);
+		pwm_bus_add_pin(p->outputs[index]);
 		sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->channel_irq[index]);
 	}
 
@@ -925,6 +926,7 @@ static void capcom_class_init(ObjectClass *klass, const void *_data) {
 	device_class_set_legacy_reset(dc, capcom_reset);
 	dc->realize = capcom_realize;
 	dc->unrealize = capcom_unrealize;
+	PIN_LEVEL_SOURCE_CLASS(klass)->get_level = pwm_bus_get_line_level;
 }
 
 static const TypeInfo capcom_info = {
@@ -933,6 +935,10 @@ static const TypeInfo capcom_info = {
 	.instance_size = sizeof(pmb887x_capcom_t),
 	.instance_init = capcom_init,
 	.class_init = capcom_class_init,
+	.interfaces = (const InterfaceInfo[]) {
+		{ TYPE_PIN_LEVEL_SOURCE },
+		{ NULL },
+	},
 };
 
 static void capcom_register_types(void) {

@@ -9,6 +9,7 @@
 #include "hw/core/split-irq.h"
 #include "qapi/error.h"
 #include "qemu/module.h"
+#include "qemu/timer.h"
 
 typedef struct PinPadFunction PinPadFunction;
 
@@ -22,6 +23,7 @@ struct PinPadFunction {
     bool has_output;
     uint8_t output_level;
     Clock *clock;
+    PinLevelSource *level_source;
 };
 
 struct PinPad {
@@ -77,9 +79,15 @@ static int pin_pad_get_drive_level(PinPad *pad) {
     return output->output_level;
 }
 
+static PinPadFunction *pin_pad_get_driving_output(PinPad *pad) {
+    if (!pad->selection.output_enable)
+        return NULL;
+    return pin_pad_find_output(pad, pad->selection.output_alt);
+}
+
 static void pin_pad_update_clock(PinPad *pad) {
-    PinPadFunction *output = pin_pad_find_output(pad, pad->selection.output_alt);
-    bool driving = pad->selection.output_enable && output && output->clock;
+    PinPadFunction *output = pin_pad_get_driving_output(pad);
+    bool driving = output && output->clock;
 
     clock_update(pad->clock, driving ? clock_get(output->clock) : 0);
 }
@@ -169,6 +177,8 @@ bool pin_pad_add_function(
     }
     if (has_input)
         function.input = qdev_get_gpio_in_named(dev, line, n);
+    if (has_output && object_dynamic_cast(OBJECT(dev), TYPE_PIN_LEVEL_SOURCE))
+        function.level_source = PIN_LEVEL_SOURCE(dev);
     function.line = g_strdup(line);
     g_array_append_val(pad->functions, function);
     if (has_output && !function.clock) {
@@ -206,6 +216,16 @@ void pin_pad_add_notifier(PinPad *pad, Notifier *notifier) {
 }
 
 int pin_pad_get_level(PinPad *pad) {
+    PinPadFunction *output = pin_pad_get_driving_output(pad);
+
+    if (output && output->level_source) {
+        PinLevelSourceClass *klass = PIN_LEVEL_SOURCE_GET_CLASS(output->level_source);
+        int level = klass->get_level(output->level_source, output->line, output->n,
+            qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+
+        if (level >= 0)
+            return level;
+    }
     return pad->net_level;
 }
 
@@ -248,6 +268,11 @@ static void pin_pad_finalize(Object *obj) {
 }
 
 static const TypeInfo pin_pad_types[] = {
+    {
+        .name = TYPE_PIN_LEVEL_SOURCE,
+        .parent = TYPE_INTERFACE,
+        .class_size = sizeof(PinLevelSourceClass),
+    },
     {
         .name = TYPE_PIN_PAD,
         .parent = TYPE_DEVICE,

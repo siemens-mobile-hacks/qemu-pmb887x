@@ -123,13 +123,8 @@ static void cpu_module_connect_gpios(DeviceState *dev, const pmb887x_cpu_module_
 		const pmb887x_cpu_module_gpio_t *gpio_link = &mod->gpios[i];
 
 		if (gpio_link->directions & PMB887X_GPIO_DIR_OUT) {
-			BusState *bus = qdev_get_child_bus(dev, gpio_link->name);
-			if (bus && object_dynamic_cast(OBJECT(bus), TYPE_PWM_BUS)) {
-				pmb887x_gpio_connect_pwm(gpio, gpio_link->pin, gpio_link->alt, PWM_BUS(bus));
-			} else {
-				pmb887x_gpio_add_function(gpio, gpio_link->pin, gpio_link->alt, dev, gpio_link->name, 0,
-					PIN_PAD_OUTPUT, PMB887X_GPIO_PULL_NONE);
-			}
+			pmb887x_gpio_add_function(gpio, gpio_link->pin, gpio_link->alt, dev, gpio_link->name, 0,
+				PIN_PAD_OUTPUT, PMB887X_GPIO_PULL_NONE);
 		}
 
 		if (gpio_link->directions & PMB887X_GPIO_DIR_IN)
