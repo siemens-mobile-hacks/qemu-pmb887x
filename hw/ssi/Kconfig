@@ -9,6 +9,10 @@ config SIFIVE_SPI
 config SSI
     bool
 
+config THREE_WIRE_SERIAL
+    bool
+    select PIN_GROUP
+
 config XILINX_SPI
     bool
     select SSI

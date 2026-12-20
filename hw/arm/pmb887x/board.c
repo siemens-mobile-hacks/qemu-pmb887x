@@ -133,6 +133,10 @@ static void pmb887x_init_pad_nets(DeviceState *gpio) {
 		pin_net_attach(net, pad, PIN_PAD_LINE, 0, &error_fatal);
 		pin_net_list_add_name(board->nets, net, cpu_gpio->func_name, &error_fatal);
 	}
+
+	const pmb887x_cpu_t *cpu = pmb887x_cpu_get(board->cpu);
+	for (size_t i = 0; i < cpu->dedicated_pins_count; i++)
+		pin_net_list_get(board->nets, cpu->dedicated_pins[i].name);
 }
 
 static void pmb887x_init_irq_names(DeviceState *vic) {
@@ -500,6 +504,7 @@ static void pmb887x_init(MachineState *machine) {
 	pmb887x_cpu_modules_post_init();
 	pmb887x_machine_t *pmb887x_machine = OBJECT_CHECK(pmb887x_machine_t, machine, TYPE_PMB887X_MACHINE);
 	pmb887x_board_init_devices(ebuc, pmb887x_machine->gsm_network);
+	pmb887x_cpu_connect_dedicated_pins();
 	pin_net_list_realize(pmb887x_board()->nets, &error_fatal);
 	pin_groups_resolve(pmb887x_board()->nets, &error_fatal);
 

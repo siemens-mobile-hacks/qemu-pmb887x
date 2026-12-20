@@ -262,6 +262,7 @@ config PMB887X
     default y
     depends on TCG && ARM
     select PIN_GROUP
+    select THREE_WIRE_SERIAL
     select USB_SLAVE_PORT
     select USB_SLAVE_USBIP
     select USB_SLAVE_BLUETOOTH

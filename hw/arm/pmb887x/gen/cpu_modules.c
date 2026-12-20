@@ -24,6 +24,8 @@ static const pmb887x_cpu_module_t pmb8878_modules[] = {
 static const pmb887x_cpu_t pmb8878_cpu = {
 	.modules = pmb8878_modules,
 	.modules_count = ARRAY_SIZE(pmb8878_modules),
+	.dedicated_pins = NULL,
+	.dedicated_pins_count = 0,
 	.gpio_reset = NULL,
 	.gpio_reset_count = 0,
 	.dsp_config = NULL,
@@ -616,6 +618,11 @@ static const pmb887x_cpu_module_t pmb8876_modules[] = {
 	{"MMICIF",	0xF053C012,	PMB8876_MMICIF_BASE,	"pmb887x-mmicif",	"FSYS",		"AHB_PER",	NULL,					0,									NULL,					0,									NULL,				0},
 };
 
+static const pmb887x_cpu_dedicated_pin_t pmb8876_dedicated_pins[] = {
+	{"RF_CLK",	"TPU",	"RFCLK"},
+	{"RF_DATA",	"TPU",	"RFDATA"},
+};
+
 static const uint32_t pmb8876_gpio_reset[] = {
 	0xA100, 0xA100, 0xA100, 0xA100, 0xA100, 0xA100, 0xA100, 0xA100,
 	0xA100, 0xA100, 0xA100, 0xC100, 0xC100, 0xA100, 0xA100, 0xA100,
@@ -637,6 +644,8 @@ static const uint32_t pmb8876_gpio_reset[] = {
 static const pmb887x_cpu_t pmb8876_cpu = {
 	.modules = pmb8876_modules,
 	.modules_count = ARRAY_SIZE(pmb8876_modules),
+	.dedicated_pins = pmb8876_dedicated_pins,
+	.dedicated_pins_count = ARRAY_SIZE(pmb8876_dedicated_pins),
 	.gpio_reset = pmb8876_gpio_reset,
 	.gpio_reset_count = ARRAY_SIZE(pmb8876_gpio_reset),
 	.dsp_config = &pmb8876_dsp_config,
@@ -1140,6 +1149,11 @@ static const pmb887x_cpu_module_t pmb8875_modules[] = {
 	{"TPU",		0xF021C000,	PMB8875_TPU_BASE,		"pmb887x-tpu",		"FSYS",		"",	pmb8875_tpu_irqs,		ARRAY_SIZE(pmb8875_tpu_irqs),		pmb8875_tpu_gpios,		ARRAY_SIZE(pmb8875_tpu_gpios),		NULL,				0},
 };
 
+static const pmb887x_cpu_dedicated_pin_t pmb8875_dedicated_pins[] = {
+	{"RF_CLK",	"TPU",	"RFCLK"},
+	{"RF_DATA",	"TPU",	"RFDATA"},
+};
+
 static const uint32_t pmb8875_gpio_reset[] = {
 	0xA100, 0xA100, 0xA100, 0xA100, 0xA100, 0xA100, 0xA100, 0xA100,
 	0xA100, 0xA100, 0xA100, 0xC100, 0xC100, 0xA100, 0xA100, 0xA100,
@@ -1156,6 +1170,8 @@ static const uint32_t pmb8875_gpio_reset[] = {
 static const pmb887x_cpu_t pmb8875_cpu = {
 	.modules = pmb8875_modules,
 	.modules_count = ARRAY_SIZE(pmb8875_modules),
+	.dedicated_pins = pmb8875_dedicated_pins,
+	.dedicated_pins_count = ARRAY_SIZE(pmb8875_dedicated_pins),
 	.gpio_reset = pmb8875_gpio_reset,
 	.gpio_reset_count = ARRAY_SIZE(pmb8875_gpio_reset),
 	.dsp_config = &pmb8875_dsp_config,

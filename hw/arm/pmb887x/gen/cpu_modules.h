@@ -16,13 +16,22 @@ typedef struct pmb887x_cpu_t pmb887x_cpu_t;
 typedef struct pmb887x_cpu_module_t pmb887x_cpu_module_t;
 typedef struct pmb887x_cpu_module_gpio_t pmb887x_cpu_module_gpio_t;
 typedef struct pmb887x_cpu_module_dma_t pmb887x_cpu_module_dma_t;
+typedef struct pmb887x_cpu_dedicated_pin_t pmb887x_cpu_dedicated_pin_t;
 
 struct pmb887x_cpu_t {
 	const pmb887x_cpu_module_t *modules;
 	size_t modules_count;
+	const pmb887x_cpu_dedicated_pin_t *dedicated_pins;
+	size_t dedicated_pins_count;
 	const uint32_t *gpio_reset;
 	size_t gpio_reset_count;
 	const pmb887x_dsp_config_t *dsp_config;
+};
+
+struct pmb887x_cpu_dedicated_pin_t {
+	const char *name;
+	const char *module;
+	const char *line;
 };
 
 struct pmb887x_cpu_module_t {

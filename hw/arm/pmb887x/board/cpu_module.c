@@ -11,6 +11,7 @@
 
 #include "hw/core/hw-error.h"
 #include "hw/core/irq.h"
+#include "hw/core/pin-net.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/qdev.h"
@@ -42,11 +43,16 @@ static void cpu_module_set_quirks(DeviceState *dev, const char *name) {
 	}
 }
 
+static GHashTable *cpu_modules;
+
 DeviceState *pmb887x_new_cpu_module(const char *name) {
 	const pmb887x_cpu_module_t *mod = get_cpu_module_definition(name);
 
 	DeviceState *dev = qdev_new(mod->dev);
 	dev->id = g_strdup(name);
+	if (!cpu_modules)
+		cpu_modules = g_hash_table_new(g_str_hash, g_str_equal);
+	g_hash_table_insert(cpu_modules, dev->id, dev);
 	qdev_prop_set_uint32(dev, "revision", mod->id & MOD_ID_REV);
 	if (object_property_find(OBJECT(dev), "peripheral-id"))
 		qdev_prop_set_uint32(dev, "peripheral-id", mod->id);
@@ -186,5 +192,27 @@ void pmb887x_cpu_modules_post_init(void) {
 		DeviceState *dev = qdev_find_recursive(sysbus_get_default(), mod->name);
 		if (dev)
 			pmb887x_cpu_module_post_init(dev, mod);
+	}
+}
+
+static void cpu_module_count_net_member(PinNet *_net, DeviceState *_dev, const char *_line, int _n, void *opaque) {
+	(*(unsigned *) opaque)++;
+}
+
+void pmb887x_cpu_connect_dedicated_pins(void) {
+	const pmb887x_cpu_t *cpu = pmb887x_cpu_get(pmb887x_board()->cpu);
+
+	for (size_t i = 0; i < cpu->dedicated_pins_count; i++) {
+		const pmb887x_cpu_dedicated_pin_t *pin = &cpu->dedicated_pins[i];
+		PinNet *net = pin_net_list_get(pmb887x_board()->nets, pin->name);
+		unsigned members = 0;
+
+		pin_net_foreach_member(net, cpu_module_count_net_member, &members);
+		if (!members)
+			continue;
+
+		DeviceState *dev = g_hash_table_lookup(cpu_modules, pin->module);
+		g_assert(dev != NULL);
+		pin_net_attach(net, dev, pin->line, 0, &error_fatal);
 	}
 }

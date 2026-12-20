@@ -119,6 +119,8 @@ struct pmb887x_tpu_t {
 	qemu_irq irq[2];
 	qemu_irq gp_irq[TPU_GP_COUNT];
 	qemu_irq rfssc_irq;
+	qemu_irq rfclk;
+	qemu_irq rfdata;
 	qemu_irq rfstr[TPU_RFSSC_STROBE_COUNT];
 	qemu_irq gsm_outputs[PMB887X_DSP_GSM_SIGNAL_COUNT];
 	DeviceState *dsp;
@@ -1204,17 +1206,23 @@ static void tpu_init(Object *obj) {
 	pmb887x_tpu_t *p = PMB887X_TPU(obj);
 	pmb887x_clc_init(&p->clc, DEVICE(obj));
 	pmb887x_clc_set_callback(&p->clc, tpu_clock_update, p);
-	p->rfssc_bus[0] = three_wire_serial_bus_init(DEVICE(obj), "RFSSC0");
-	p->rfssc_bus[1] = three_wire_serial_bus_init(DEVICE(obj), "RFSSC1");
-	p->rfssc_bus[2] = three_wire_serial_bus_init(DEVICE(obj), "RFSSC2");
-	p->rfssc_bus[3] = three_wire_serial_bus_init(DEVICE(obj), "RFSSC3");
 	memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-tpu", TPU_IO_SIZE);
 	sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 	
 	sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->rfssc_irq);
-	for (size_t i = 0; i < ARRAY_SIZE(p->rfstr); i++) {
-		g_autofree char *name = g_strdup_printf("RFSTR%zu", i);
-		qdev_init_gpio_out_named(DEVICE(obj), &p->rfstr[i], name, 1);
+	qdev_init_gpio_out_named(DEVICE(obj), &p->rfclk, "RFCLK", 1);
+	qdev_init_gpio_out_named(DEVICE(obj), &p->rfdata, "RFDATA", 1);
+	for (size_t i = 0; i < TPU_RFSSC_STROBE_COUNT; i++) {
+		g_autofree char *bus_name = g_strdup_printf("RFSSC%zu", i);
+		g_autofree char *strobe = g_strdup_printf("RFSTR%zu", i);
+		const char *lines[THREE_WIRE_SERIAL_PINS] = {
+			[THREE_WIRE_SERIAL_PIN_CLK] = "RFCLK",
+			[THREE_WIRE_SERIAL_PIN_DATA] = "RFDATA",
+			[THREE_WIRE_SERIAL_PIN_STROBE] = strobe,
+		};
+		qdev_init_gpio_out_named(DEVICE(obj), &p->rfstr[i], strobe, 1);
+		p->rfssc_bus[i] = three_wire_serial_bus_init(DEVICE(obj), bus_name);
+		pin_group_add_bus(DEVICE(obj), bus_name, &three_wire_serial_pin_protocol, lines, BUS(p->rfssc_bus[i]));
 	}
 	for (size_t i = 0; i < ARRAY_SIZE(p->gp_irq); i++)
 		sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->gp_irq[i]);
