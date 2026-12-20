@@ -1,0 +1,107 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef HW_CORE_PIN_NET_H
+#define HW_CORE_PIN_NET_H
+
+#include "hw/core/qdev.h"
+
+/*
+ * A pin net is one electrical connection between named GPIO lines of
+ * devices. A device output line drives the net, a device input line
+ * receives its level; a line that exists as both is bidirectional.
+ *
+ * Drivers signal one of the levels below through qemu_set_irq(). Plain
+ * device outputs only use 0 and 1. Several strong drivers form a wired AND.
+ * Without a strong driver an external pull resistor of the net decides,
+ * then the weak levels that model the pull resistors inside pads. A released
+ * driver does not affect the net, and a net with no defined level keeps its
+ * last one.
+ */
+enum PinNetLevel {
+    PIN_NET_LOW = 0,
+    PIN_NET_HIGH = 1,
+    PIN_NET_WEAK_LOW = 2,
+    PIN_NET_WEAK_HIGH = 3,
+    PIN_NET_RELEASED = 4,
+};
+
+#define TYPE_PIN_NET "pin-net"
+OBJECT_DECLARE_SIMPLE_TYPE(PinNet, PIN_NET)
+
+#define TYPE_PIN_NET_LIST "pin-net-list"
+OBJECT_DECLARE_SIMPLE_TYPE(PinNetList, PIN_NET_LIST)
+
+/**
+ * pin_net_list_new: create the nets of @owner as its child @name.
+ */
+PinNetList *pin_net_list_new(Object *owner, const char *name);
+
+/**
+ * pin_net_list_get: return the net called @name, creating it if needed.
+ */
+PinNet *pin_net_list_get(PinNetList *list, const char *name);
+
+/**
+ * pin_net_list_find: return the net called @name or NULL.
+ */
+PinNet *pin_net_list_find(PinNetList *list, const char *name);
+
+/**
+ * pin_net_list_get_line: return the net of GPIO line @line[@n] of @dev.
+ *
+ * The net is named "ID:LINE" ("ID:LINE[N]" for @n > 0) after the device id,
+ * or after its canonical path when it has no id, and the line is attached
+ * when the net is created.
+ */
+PinNet *pin_net_list_get_line(PinNetList *list, DeviceState *dev, const char *line, int n, Error **errp);
+
+/**
+ * pin_net_list_add_name: make @name another name of @net.
+ */
+bool pin_net_list_add_name(PinNetList *list, PinNet *net, const char *name, Error **errp);
+
+/**
+ * pin_net_attach: connect GPIO line @line[@n] of @dev to @net.
+ *
+ * The line must exist as an input, an output or both, or be a clock of
+ * @dev (with @n 0). An output drives the net from now on; inputs receive its
+ * level once the list is realized. The one clock output of a net feeds all
+ * its clock inputs.
+ */
+bool pin_net_attach(PinNet *net, DeviceState *dev, const char *line, int n, Error **errp);
+
+/**
+ * pin_net_tie: tie @net to a fixed level, as a connection to GND or VCC.
+ */
+void pin_net_tie(PinNet *net, bool level);
+
+/**
+ * pin_net_pull: give @net an external pull resistor to @level.
+ *
+ * The external resistor is stronger than the pull resistors inside pads.
+ */
+void pin_net_pull(PinNet *net, bool level);
+
+/**
+ * pin_net_list_realize: validate and wire every net of @list.
+ *
+ * A net with receivers needs a driver, a tie or a pull, and a tied net
+ * cannot have drivers. Receivers get the current level of every net with a
+ * defined level, including levels its drivers set before.
+ */
+bool pin_net_list_realize(PinNetList *list, Error **errp);
+
+typedef void PinNetMemberFunc(PinNet *net, DeviceState *dev, const char *line, int n, void *opaque);
+
+/**
+ * pin_net_foreach_member: call @func for every line attached to @net.
+ */
+void pin_net_foreach_member(PinNet *net, PinNetMemberFunc *func, void *opaque);
+
+typedef void PinNetFunc(PinNet *net, void *opaque);
+
+/**
+ * pin_net_list_foreach: call @func once for every net of @list.
+ */
+void pin_net_list_foreach(PinNetList *list, PinNetFunc *func, void *opaque);
+
+#endif

@@ -136,6 +136,17 @@ Clock *qdev_get_clock_in(DeviceState *dev, const char *name)
     return ncl->clock;
 }
 
+Clock *qdev_find_clock(DeviceState *dev, const char *name, bool *output)
+{
+    NamedClockList *ncl = qdev_get_clocklist(dev, name);
+
+    if (!ncl) {
+        return NULL;
+    }
+    *output = ncl->output;
+    return ncl->clock;
+}
+
 Clock *qdev_get_clock_out(DeviceState *dev, const char *name)
 {
     NamedClockList *ncl;

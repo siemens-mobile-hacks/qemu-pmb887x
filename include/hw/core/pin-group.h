@@ -1,0 +1,108 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef HW_CORE_PIN_GROUP_H
+#define HW_CORE_PIN_GROUP_H
+
+#include "hw/core/pin-net.h"
+
+/*
+ * A pin group names the GPIO lines that carry one interface of a device.
+ * A controller declares a bus group for a bus it owns, a peripheral declares
+ * a port group for one of its bus ports. Both list their lines by the roles
+ * of the same protocol.
+ *
+ * After the nets are realized, pin_groups_resolve() follows the nets of
+ * every port group to the bus groups whose lines play the peer roles, either
+ * on the same net or as functions of a pad on it. Every pad selection then
+ * rebinds the port: a data direction is carried when the pads of its line
+ * select the controller function, and the port is bound to the first
+ * controller that carries at least one direction. A bidirectional data line
+ * carries both directions while its pad selects the controller input.
+ */
+
+enum PinRoleDirection {
+    PIN_ROLE_OUTPUT,
+    PIN_ROLE_INPUT,
+    PIN_ROLE_BIDIRECTIONAL,
+};
+
+typedef struct PinRole PinRole;
+
+struct PinRole {
+    const char *name;
+    int peer;
+    enum PinRoleDirection direction;
+    bool data;
+};
+
+typedef struct PinProtocol PinProtocol;
+
+struct PinProtocol {
+    const char *name;
+    const PinRole *roles;
+    unsigned roles_count;
+};
+
+#define TYPE_PIN_GROUP "pin-group"
+OBJECT_DECLARE_SIMPLE_TYPE(PinGroup, PIN_GROUP)
+
+/**
+ * pin_group_add_bus: declare that @bus of @dev is reached through @lines.
+ *
+ * @lines has one GPIO line name per role of @protocol, NULL for a role the
+ * device does not have.
+ */
+void pin_group_add_bus(
+    DeviceState *dev,
+    const char *name,
+    const PinProtocol *protocol,
+    const char *const *lines,
+    BusState *bus
+);
+
+/**
+ * pin_group_add_port: declare that bus port @port of @dev uses @lines.
+ */
+void pin_group_add_port(
+    DeviceState *dev,
+    const char *name,
+    const PinProtocol *protocol,
+    const char *const *lines,
+    const char *port
+);
+
+typedef void PinPortLinkFunc(DeviceState *dev, BusState *bus, unsigned flow);
+
+/**
+ * pin_group_add_port_link: like pin_group_add_port(), but for a port whose
+ * device decides itself when it is bound, for example on card insertion.
+ *
+ * Instead of binding the port, the resolver calls @link with the bus the
+ * pads currently reach and the directions they carry as a
+ * QDEV_BUS_PORT_FLOW_* mask. While the pads carry nothing, @flow is 0 and
+ * @bus is the first controller the lines can reach.
+ */
+void pin_group_add_port_link(
+    DeviceState *dev,
+    const char *name,
+    const PinProtocol *protocol,
+    const char *const *lines,
+    const char *port,
+    PinPortLinkFunc *link
+);
+
+/**
+ * pin_groups_resolve: link the port groups on @nets to their controllers.
+ *
+ * Fails when the lines of a port group reach no common controller.
+ */
+bool pin_groups_resolve(PinNetList *nets, Error **errp);
+
+/**
+ * pin_groups_bus_is_linked: whether a port group can reach @bus.
+ *
+ * Valid after pin_groups_resolve(). The port may not be bound yet, because
+ * the pads decide at run time.
+ */
+bool pin_groups_bus_is_linked(BusState *bus);
+
+#endif

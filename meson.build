@@ -4212,6 +4212,24 @@ if have_system
       ),
       'dependencies': [qom],
     },
+    'pin-net': {
+      'sources': files('tests/unit/test-pin-net.c', 'hw/core/pin-net.c', 'hw/core/split-irq.c'),
+      'dependencies': [qom, hwcore],
+    },
+    'pinmux': {
+      'sources': files('tests/unit/test-pinmux.c', 'hw/core/pinmux.c', 'hw/core/pin-net.c', 'hw/core/split-irq.c'),
+      'dependencies': [qom, hwcore],
+    },
+    'pin-group': {
+      'sources': files(
+        'tests/unit/test-pin-group.c',
+        'hw/core/pin-group.c',
+        'hw/core/pin-net.c',
+        'hw/core/pinmux.c',
+        'hw/core/split-irq.c',
+      ),
+      'dependencies': [qom, hwcore],
+    },
     'bus-port': {
       'sources': files(
         'tests/unit/test-bus-port.c',

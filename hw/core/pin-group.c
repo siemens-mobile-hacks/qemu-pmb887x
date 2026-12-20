@@ -1,0 +1,455 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "qemu/osdep.h"
+
+#include "hw/core/bus-port.h"
+#include "hw/core/pin-group.h"
+#include "hw/core/pinmux.h"
+#include "qapi/error.h"
+#include "qemu/module.h"
+
+typedef struct PinLinkPath PinLinkPath;
+typedef struct PinLink PinLink;
+typedef struct PinPortNotifier PinPortNotifier;
+
+struct PinLinkPath {
+    bool attached;
+    PinPad *pad;
+    int alt;
+};
+
+struct PinLink {
+    PinGroup *bus_group;
+    PinLinkPath *paths;
+};
+
+struct PinPortNotifier {
+    Notifier notifier;
+    PinGroup *port_group;
+};
+
+struct PinGroup {
+    Object parent_obj;
+    DeviceState *dev;
+    char *name;
+    const PinProtocol *protocol;
+    char **lines;
+    BusState *bus;
+    char *port;
+    PinPortLinkFunc *link;
+    GPtrArray *links;
+    GPtrArray *notifiers;
+    PinLink *active_link;
+    unsigned active_flow;
+    bool linked;
+};
+
+static PinGroup *pin_group_add(
+    DeviceState *dev,
+    const char *name,
+    const PinProtocol *protocol,
+    const char *const *lines,
+    BusState *bus,
+    const char *port
+) {
+    g_autofree char *child = g_strdup_printf("pin-group[%s]", name);
+    PinGroup *group = PIN_GROUP(object_new(TYPE_PIN_GROUP));
+
+    group->dev = dev;
+    group->name = g_strdup(name);
+    group->protocol = protocol;
+    group->lines = g_new0(char *, protocol->roles_count);
+    for (unsigned i = 0; i < protocol->roles_count; i++)
+        group->lines[i] = g_strdup(lines[i]);
+    group->bus = bus;
+    group->port = g_strdup(port);
+    object_property_add_child(OBJECT(dev), child, OBJECT(group));
+    object_unref(OBJECT(group));
+    return group;
+}
+
+void pin_group_add_bus(
+    DeviceState *dev,
+    const char *name,
+    const PinProtocol *protocol,
+    const char *const *lines,
+    BusState *bus
+) {
+    pin_group_add(dev, name, protocol, lines, bus, NULL);
+}
+
+void pin_group_add_port(
+    DeviceState *dev,
+    const char *name,
+    const PinProtocol *protocol,
+    const char *const *lines,
+    const char *port
+) {
+    pin_group_add(dev, name, protocol, lines, NULL, port);
+}
+
+void pin_group_add_port_link(
+    DeviceState *dev,
+    const char *name,
+    const PinProtocol *protocol,
+    const char *const *lines,
+    const char *port,
+    PinPortLinkFunc *link
+) {
+    pin_group_add(dev, name, protocol, lines, NULL, port)->link = link;
+}
+
+typedef struct PinGroupSearch PinGroupSearch;
+
+struct PinGroupSearch {
+    GPtrArray *groups;
+    bool ports;
+};
+
+static int pin_group_collect(Object *child, void *opaque) {
+    PinGroupSearch *search = opaque;
+    PinGroup *group = (PinGroup *) object_dynamic_cast(child, TYPE_PIN_GROUP);
+
+    if (group && (group->port != NULL) == search->ports)
+        g_ptr_array_add(search->groups, group);
+    return 0;
+}
+
+static GPtrArray *pin_group_list(DeviceState *dev, bool ports) {
+    PinGroupSearch search = {
+        .groups = g_ptr_array_new(),
+        .ports = ports,
+    };
+
+    object_child_foreach(OBJECT(dev), pin_group_collect, &search);
+    return search.groups;
+}
+
+static char *pin_line_key(DeviceState *dev, const char *line, int n) {
+    return g_strdup_printf("%p/%s/%d", dev, line, n);
+}
+
+typedef struct PinResolver PinResolver;
+
+struct PinResolver {
+    GHashTable *line_nets;
+    GHashTable *port_groups;
+    GPtrArray *port_order;
+};
+
+static void pin_resolver_add_member(PinNet *net, DeviceState *dev, const char *line, int n, void *opaque) {
+    PinResolver *resolver = opaque;
+    g_autoptr(GPtrArray) ports = pin_group_list(dev, true);
+
+    g_hash_table_insert(resolver->line_nets, pin_line_key(dev, line, n), net);
+    for (guint i = 0; i < ports->len; i++) {
+        if (g_hash_table_add(resolver->port_groups, ports->pdata[i]))
+            g_ptr_array_add(resolver->port_order, ports->pdata[i]);
+    }
+}
+
+static void pin_resolver_add_net(PinNet *net, void *opaque) {
+    pin_net_foreach_member(net, pin_resolver_add_member, opaque);
+}
+
+typedef struct PinCandidates PinCandidates;
+
+struct PinCandidates {
+    const PinProtocol *protocol;
+    int role;
+    GPtrArray *bus_groups;
+    GArray *paths;
+};
+
+static void pin_candidates_add(PinCandidates *candidates, DeviceState *dev, const char *line, PinPad *pad, int alt) {
+    g_autoptr(GPtrArray) buses = pin_group_list(dev, false);
+
+    for (guint i = 0; i < buses->len; i++) {
+        PinGroup *bus_group = buses->pdata[i];
+        const char *peer_line = bus_group->lines[candidates->role];
+
+        if (bus_group->protocol != candidates->protocol || !peer_line || strcmp(peer_line, line) != 0)
+            continue;
+
+        PinLinkPath path = {
+            .attached = true,
+            .pad = pad,
+            .alt = alt,
+        };
+        g_ptr_array_add(candidates->bus_groups, bus_group);
+        g_array_append_val(candidates->paths, path);
+    }
+}
+
+static void pin_candidates_add_pad_function(
+    PinPad *pad,
+    int alt,
+    DeviceState *dev,
+    const char *line,
+    int _n,
+    void *opaque
+) {
+    pin_candidates_add(opaque, dev, line, pad, alt);
+}
+
+static void pin_candidates_add_member(PinNet *_net, DeviceState *dev, const char *line, int _n, void *opaque) {
+    PinPad *pad = (PinPad *) object_dynamic_cast(OBJECT(dev), TYPE_PIN_PAD);
+
+    if (pad) {
+        pin_pad_foreach_function(pad, pin_candidates_add_pad_function, opaque);
+    } else {
+        pin_candidates_add(opaque, dev, line, NULL, 0);
+    }
+}
+
+static PinLink *pin_link_find(GPtrArray *links, PinGroup *bus_group) {
+    for (guint i = 0; i < links->len; i++) {
+        PinLink *link = links->pdata[i];
+
+        if (link->bus_group == bus_group)
+            return link;
+    }
+    return NULL;
+}
+
+static void pin_link_free(gpointer data) {
+    PinLink *link = data;
+
+    g_free(link->paths);
+    g_free(link);
+}
+
+static void pin_group_intersect_links(PinGroup *port_group, int role, PinNet *net, bool first) {
+    const PinProtocol *protocol = port_group->protocol;
+    PinCandidates candidates = {
+        .protocol = protocol,
+        .role = protocol->roles[role].peer,
+        .bus_groups = g_ptr_array_new(),
+        .paths = g_array_new(false, false, sizeof(PinLinkPath)),
+    };
+
+    pin_net_foreach_member(net, pin_candidates_add_member, &candidates);
+    if (first) {
+        for (guint i = 0; i < candidates.bus_groups->len; i++) {
+            if (pin_link_find(port_group->links, candidates.bus_groups->pdata[i]))
+                continue;
+            PinLink *link = g_new0(PinLink, 1);
+            link->bus_group = candidates.bus_groups->pdata[i];
+            link->paths = g_new0(PinLinkPath, protocol->roles_count);
+            g_ptr_array_add(port_group->links, link);
+        }
+    }
+
+    for (guint i = 0; i < port_group->links->len;) {
+        PinLink *link = port_group->links->pdata[i];
+        guint found;
+
+        if (!g_ptr_array_find(candidates.bus_groups, link->bus_group, &found)) {
+            g_ptr_array_remove_index(port_group->links, i);
+            continue;
+        }
+        link->paths[role] = g_array_index(candidates.paths, PinLinkPath, found);
+        i++;
+    }
+    g_ptr_array_free(candidates.bus_groups, true);
+    g_array_free(candidates.paths, true);
+}
+
+static bool pin_link_path_is_active(const PinLinkPath *path, enum PinRoleDirection bus_direction) {
+    if (!path->pad)
+        return true;
+
+    const PinPadSelection *selection = pin_pad_get_selection(path->pad);
+    switch (bus_direction) {
+        case PIN_ROLE_OUTPUT:
+            return selection->output_enable && selection->output_alt == path->alt;
+        case PIN_ROLE_INPUT:
+        case PIN_ROLE_BIDIRECTIONAL:
+            return selection->input_alt == path->alt;
+    }
+    g_assert_not_reached();
+}
+
+static unsigned pin_link_get_flow(PinGroup *port_group, PinLink *link) {
+    const PinProtocol *protocol = port_group->protocol;
+    unsigned flow = 0;
+
+    for (unsigned i = 0; i < protocol->roles_count; i++) {
+        const PinRole *role = &protocol->roles[i];
+        const PinRole *peer = &protocol->roles[role->peer];
+
+        if (!role->data || !link->paths[i].attached || !pin_link_path_is_active(&link->paths[i], peer->direction))
+            continue;
+        switch (role->direction) {
+            case PIN_ROLE_OUTPUT:
+                flow |= QDEV_BUS_PORT_FLOW_TO_BUS;
+                break;
+            case PIN_ROLE_INPUT:
+                flow |= QDEV_BUS_PORT_FLOW_TO_PORT;
+                break;
+            case PIN_ROLE_BIDIRECTIONAL:
+                flow |= QDEV_BUS_PORT_FLOW_ALL;
+                break;
+        }
+    }
+    return flow;
+}
+
+static void pin_group_update_port(PinGroup *port_group) {
+    PinLink *active = NULL;
+    unsigned flow = 0;
+
+    for (guint i = 0; i < port_group->links->len; i++) {
+        PinLink *link = port_group->links->pdata[i];
+        unsigned link_flow = pin_link_get_flow(port_group, link);
+
+        if (link_flow) {
+            active = link;
+            flow = link_flow;
+            break;
+        }
+    }
+    if (active == port_group->active_link && flow == port_group->active_flow)
+        return;
+
+    port_group->active_link = active;
+    port_group->active_flow = flow;
+    if (port_group->link) {
+        PinLink *reachable = active ? active : port_group->links->pdata[0];
+
+        port_group->link(port_group->dev, reachable->bus_group->bus, flow);
+        return;
+    }
+    qdev_bus_port_set_flow(port_group->dev, port_group->port, flow, &error_abort);
+    qdev_bus_port_bind(port_group->dev, port_group->port, active ? active->bus_group->bus : NULL, &error_abort);
+}
+
+static void pin_group_handle_pad(Notifier *notifier, void *_data) {
+    PinPortNotifier *port_notifier = container_of(notifier, PinPortNotifier, notifier);
+
+    pin_group_update_port(port_notifier->port_group);
+}
+
+static void pin_group_watch_pads(PinGroup *port_group) {
+    g_autoptr(GHashTable) watched = g_hash_table_new(NULL, NULL);
+
+    for (guint i = 0; i < port_group->links->len; i++) {
+        PinLink *link = port_group->links->pdata[i];
+
+        for (unsigned role = 0; role < port_group->protocol->roles_count; role++) {
+            PinPad *pad = link->paths[role].pad;
+
+            if (!pad || !g_hash_table_add(watched, pad))
+                continue;
+
+            PinPortNotifier *port_notifier = g_new0(PinPortNotifier, 1);
+            port_notifier->notifier.notify = pin_group_handle_pad;
+            port_notifier->port_group = port_group;
+            pin_pad_add_notifier(pad, &port_notifier->notifier);
+            g_ptr_array_add(port_group->notifiers, port_notifier);
+        }
+    }
+}
+
+static bool pin_group_resolve_port(PinGroup *port_group, PinResolver *resolver, Error **errp) {
+    const PinProtocol *protocol = port_group->protocol;
+    bool has_data = false;
+    bool first = true;
+
+    for (unsigned i = 0; i < protocol->roles_count; i++) {
+        if (!port_group->lines[i])
+            continue;
+
+        g_autofree char *key = pin_line_key(port_group->dev, port_group->lines[i], 0);
+        PinNet *net = g_hash_table_lookup(resolver->line_nets, key);
+        if (!net)
+            continue;
+        pin_group_intersect_links(port_group, i, net, first);
+        first = false;
+        has_data |= protocol->roles[i].data;
+    }
+    if (first)
+        return true;
+    if (!has_data) {
+        error_setg(errp, "Pin group '%s' of '%s' has no %s data line on a net",
+            port_group->name, object_get_typename(OBJECT(port_group->dev)), protocol->name);
+        return false;
+    }
+    if (!port_group->links->len) {
+        error_setg(errp, "Pin group '%s' of '%s' reaches no single %s controller",
+            port_group->name, object_get_typename(OBJECT(port_group->dev)), protocol->name);
+        return false;
+    }
+    for (guint i = 0; i < port_group->links->len; i++) {
+        PinLink *link = port_group->links->pdata[i];
+
+        link->bus_group->linked = true;
+    }
+    pin_group_watch_pads(port_group);
+    pin_group_update_port(port_group);
+    return true;
+}
+
+static int pin_group_find_linked_bus(Object *child, void *opaque) {
+    PinGroup *group = (PinGroup *) object_dynamic_cast(child, TYPE_PIN_GROUP);
+
+    return group && group->bus == opaque && group->linked;
+}
+
+bool pin_groups_bus_is_linked(BusState *bus) {
+    return object_child_foreach(OBJECT(bus->parent), pin_group_find_linked_bus, bus);
+}
+
+bool pin_groups_resolve(PinNetList *nets, Error **errp) {
+    PinResolver resolver = {
+        .line_nets = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL),
+        .port_groups = g_hash_table_new(NULL, NULL),
+        .port_order = g_ptr_array_new(),
+    };
+    bool ok = true;
+
+    pin_net_list_foreach(nets, pin_resolver_add_net, &resolver);
+    for (guint i = 0; i < resolver.port_order->len && ok; i++)
+        ok = pin_group_resolve_port(resolver.port_order->pdata[i], &resolver, errp);
+    g_hash_table_destroy(resolver.line_nets);
+    g_hash_table_destroy(resolver.port_groups);
+    g_ptr_array_free(resolver.port_order, true);
+    return ok;
+}
+
+static void pin_group_init(Object *obj) {
+    PinGroup *group = PIN_GROUP(obj);
+
+    group->links = g_ptr_array_new_with_free_func(pin_link_free);
+    group->notifiers = g_ptr_array_new();
+    group->active_flow = QDEV_BUS_PORT_FLOW_ALL;
+}
+
+static void pin_group_finalize(Object *obj) {
+    PinGroup *group = PIN_GROUP(obj);
+
+    for (guint i = 0; i < group->notifiers->len; i++) {
+        PinPortNotifier *port_notifier = group->notifiers->pdata[i];
+
+        notifier_remove(&port_notifier->notifier);
+        g_free(port_notifier);
+    }
+    g_ptr_array_free(group->notifiers, true);
+    g_ptr_array_free(group->links, true);
+    for (unsigned i = 0; i < group->protocol->roles_count; i++)
+        g_free(group->lines[i]);
+    g_free(group->lines);
+    g_free(group->port);
+    g_free(group->name);
+}
+
+static const TypeInfo pin_group_types[] = {
+    {
+        .name = TYPE_PIN_GROUP,
+        .parent = TYPE_OBJECT,
+        .instance_size = sizeof(PinGroup),
+        .instance_init = pin_group_init,
+        .instance_finalize = pin_group_finalize,
+    },
+};
+
+DEFINE_TYPES(pin_group_types)
