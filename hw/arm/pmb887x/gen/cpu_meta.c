@@ -1747,9 +1747,11 @@ static const DebugRegValue cif_cif_ctrl_mode_values[] = {
 
 static const DebugRegValue cif_cif_ctrl_format_values[] = {
 	{"YCBYCR422",	CIF_CTRL_FORMAT_YCBYCR422},
-	{"Y16",			CIF_CTRL_FORMAT_Y16},
+	{"YCBYCR420",	CIF_CTRL_FORMAT_YCBYCR420},
 	{"MBL420",		CIF_CTRL_FORMAT_MBL420},
+	{"UNK3",		CIF_CTRL_FORMAT_UNK3},
 	{"PLANAR420",	CIF_CTRL_FORMAT_PLANAR420},
+	{"UNK5",		CIF_CTRL_FORMAT_UNK5},
 	{"YCBCR444",	CIF_CTRL_FORMAT_YCBCR444},
 	{"NONE",		CIF_CTRL_FORMAT_NONE},
 };
@@ -1757,7 +1759,6 @@ static const DebugRegValue cif_cif_ctrl_format_values[] = {
 static const DebugRegValue cif_cif_ctrl_planes_values[] = {
 	{"ONE",		CIF_CTRL_PLANES_ONE},
 	{"THREE",	CIF_CTRL_PLANES_THREE},
-	{"LUMA",	CIF_CTRL_PLANES_LUMA},
 };
 
 static const DebugRegField cif_ctrl_fields[] = {
