@@ -894,6 +894,13 @@ static void usart_init(Object *obj) {
 	DeviceState *dev = DEVICE(obj);
 	pmb887x_usart_t *p = PMB887X_USART(obj);
 	qbus_init(&p->uart, sizeof(p->uart), TYPE_UART_BUS, dev, "UART");
+	static const char *const uart_lines[UART_PINS] = {
+		[UART_PIN_TXD] = "TXD",
+		[UART_PIN_RXD] = "RXD",
+		[UART_PIN_RTS] = "RTS",
+		[UART_PIN_CTS] = "CTS",
+	};
+	pin_group_add_bus(dev, "UART", &uart_pin_protocol, uart_lines, BUS(&p->uart));
 	p->uart.rx_start = usart_rx_start;
 	p->uart.receive = usart_uart_receive;
 	p->uart.rx_frame_ns = usart_rx_frame_ns;

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/audio/audio-router.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/i2c/i2c.h"
 #include "system/debug-channel.h"
 #include "regs.h"
@@ -53,7 +54,9 @@ static const int16_t LM4946_VOLUME_MB[] = {
 };
 
 struct LM4946State {
-    I2CSlave parent_obj;
+    DeviceState parent_obj;
+    I2CTargetPort i2c_port;
+    uint32_t i2c_address;
     DebugChannel dbg;
     AudioRouterInput phone_input;
     AudioRouterInput line_input;
@@ -80,16 +83,16 @@ static void lm4946_routes_update(LM4946State *s) {
     audio_router_update(&s->router);
 }
 
-static int lm4946_event(I2CSlave *_i2c, enum i2c_event _event) {
+static int lm4946_event(I2CTarget *_target, enum i2c_event _event) {
     return 0;
 }
 
-static uint8_t lm4946_recv(I2CSlave *_i2c) {
+static uint8_t lm4946_recv(I2CTarget *_target) {
     return 0;
 }
 
-static int lm4946_send(I2CSlave *i2c, uint8_t data) {
-    LM4946State *s = LM4946(i2c);
+static int lm4946_send(I2CTarget *target, uint8_t data) {
+    LM4946State *s = LM4946(OBJECT(target));
 
     if ((data & LM4946_COMMAND_3BIT) == LM4946_MONO_VOL) {
         s->mono_vol = data & LM4946_MONO_VOL_VOL;
@@ -140,16 +143,23 @@ static void lm4946_init(Object *obj) {
     audio_router_init(&s->router, s->output_buses, LM4946_OUTPUT_COUNT, LM4946_INPUT_COUNT, &s->dbg);
     audio_router_input_init(&s->phone_input, dev, "PHONE_IN", &s->router, LM4946_INPUT_PHONE);
     audio_router_input_init(&s->line_input, dev, "LINE_IN", &s->router, LM4946_INPUT_LINE);
+    i2c_target_port_init(&s->i2c_port, dev, "I2C", I2C_TARGET(obj), &s->i2c_address);
+    i2c_target_port_add_pins(&s->i2c_port, "SCL", "SDA");
 }
 
 static void lm4946_finalize(Object *obj) {
     audio_router_cleanup(&LM4946(obj)->router);
 }
 
+static const Property lm4946_properties[] = {
+    DEFINE_PROP_UINT32("addr", LM4946State, i2c_address, 0),
+};
+
 static void lm4946_class_init(ObjectClass *klass, const void *_data) {
     DeviceClass *dc = DEVICE_CLASS(klass);
-    I2CSlaveClass *k = I2C_SLAVE_CLASS(klass);
+    I2CTargetClass *k = I2C_TARGET_CLASS(klass);
 
+    device_class_set_props(dc, lm4946_properties);
     dc->realize = lm4946_realize;
     dc->unrealize = lm4946_unrealize;
     device_class_set_legacy_reset(dc, lm4946_reset);
@@ -161,12 +171,13 @@ static void lm4946_class_init(ObjectClass *klass, const void *_data) {
 
 static const TypeInfo lm4946_info = {
     .name = TYPE_LM4946,
-    .parent = TYPE_I2C_SLAVE,
+    .parent = TYPE_DEVICE,
     .instance_size = sizeof(LM4946State),
     .instance_init = lm4946_init,
     .instance_finalize = lm4946_finalize,
     .class_init = lm4946_class_init,
     .interfaces = (const InterfaceInfo[]) {
+        { TYPE_I2C_TARGET },
         { TYPE_AUDIO_LINE_SINK },
         { NULL },
     },

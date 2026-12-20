@@ -104,7 +104,8 @@ typedef struct BRF6150Link {
 } BRF6150Link;
 
 struct BRF6150State {
-    UARTDevice parent_obj;
+    DeviceState parent_obj;
+    UARTPort uart;
     DebugChannel dbg;
     qemu_irq rts;
     qemu_irq txd;
@@ -198,7 +199,7 @@ static bool brf6150_start_frame(BRF6150State *s, int64_t start_ns) {
         return false;
 
     s->tx_deadline_ns = start_ns + 10LL * NANOSECONDS_PER_SECOND / s->baud;
-    uart_start_frame(UART_DEVICE(s));
+    uart_port_start_frame(&s->uart);
     qemu_set_irq(s->txd, 0);
     qemu_set_irq(s->txd, 1);
     return true;
@@ -216,7 +217,7 @@ static void brf6150_tx(void *opaque) {
         int64_t end_ns = s->tx_deadline_ns;
         uint8_t byte = s->token ? s->token : fifo8_pop(&s->tx);
         s->token = 0;
-        uart_send(UART_DEVICE(s), byte, s->baud, end_ns);
+        uart_port_send(&s->uart, byte, s->baud, end_ns);
         if (fifo8_num_free(&s->tx) == HCI_MAX_FRAME_SIZE && s->hci.receive) {
             brf6150_flush_acl(s);
             qemu_chr_fe_accept_input(&s->hci.chr);
@@ -1060,8 +1061,8 @@ static void brf6150_handle_byte(BRF6150State *s, uint8_t byte, int64_t frame_end
     }
 }
 
-static void brf6150_receive(UARTDevice *dev, uint8_t byte, uint32_t baud, int64_t frame_end_ns) {
-    BRF6150State *s = BRF6150(dev);
+static void brf6150_receive(UARTPort *port, uint8_t byte, uint32_t baud, int64_t frame_end_ns) {
+    BRF6150State *s = container_of(port, BRF6150State, uart);
     if (!s->enabled || timer_pending(&s->boot_timer))
         return;
     if (baud < s->baud - s->baud / 20 || baud > s->baud + s->baud / 20)
@@ -1144,8 +1145,21 @@ static void brf6150_set_cts(void *opaque, int _id, int level) {
     brf6150_schedule_tx(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 }
 
+static const UARTPortOps brf6150_uart_ops = {
+    .receive = brf6150_receive,
+};
+
+static void brf6150_handle_rx_level(void *_opaque, int _n, int _level) {
+}
+
 static void brf6150_init(Object *obj) {
     BRF6150State *s = BRF6150(obj);
+    static const char *const uart_lines[UART_PINS] = {
+        [UART_PIN_TXD] = "TX_HCI",
+        [UART_PIN_RXD] = "RX_HCI",
+        [UART_PIN_RTS] = "RTS_HCI",
+        [UART_PIN_CTS] = "CTS_HCI",
+    };
     i2s_sink_port_init(&s->pcm_in, DEVICE(obj), "PCM_IN", I2S_SINK(obj));
     i2s_source_port_init(&s->pcm_out, DEVICE(obj), "PCM_OUT", I2S_SOURCE(obj));
     fifo8_create(&s->microphone, BRF6150_PCM_BUFFER_BYTES);
@@ -1162,6 +1176,9 @@ static void brf6150_init(Object *obj) {
     qdev_init_gpio_in_named(DEVICE(obj), brf6150_set_cts, "CTS_HCI", 1);
     qdev_init_gpio_out_named(DEVICE(obj), &s->txd, "TX_HCI", 1);
     qdev_init_gpio_out_named(DEVICE(obj), &s->rts, "RTS_HCI", 1);
+    qdev_init_gpio_in_named(DEVICE(obj), brf6150_handle_rx_level, "RX_HCI", 1);
+    uart_port_init(DEVICE(obj), &s->uart, "HCI", &brf6150_uart_ops);
+    pin_group_add_port(DEVICE(obj), "HCI", &uart_pin_protocol, uart_lines, "HCI");
     brf6150_set_reset(s, 0, 0);
 }
 
@@ -1208,7 +1225,6 @@ static void brf6150_class_init(ObjectClass *klass, const void *_data) {
     device_class_set_props(dc, brf6150_properties);
     dc->realize = brf6150_realize;
     dc->unrealize = brf6150_unrealize;
-    UART_DEVICE_CLASS(klass)->receive = brf6150_receive;
     I2S_SINK_CLASS(klass)->configure = brf6150_pcm_configure_input;
     I2S_SINK_CLASS(klass)->write = brf6150_pcm_write;
     I2S_SOURCE_CLASS(klass)->configure = brf6150_pcm_configure_output;
@@ -1217,7 +1233,7 @@ static void brf6150_class_init(ObjectClass *klass, const void *_data) {
 
 static const TypeInfo brf6150_type = {
     .name = TYPE_BRF6150,
-    .parent = TYPE_UART_DEVICE,
+    .parent = TYPE_DEVICE,
     .instance_size = sizeof(BRF6150State),
     .instance_init = brf6150_init,
     .instance_finalize = brf6150_finalize,

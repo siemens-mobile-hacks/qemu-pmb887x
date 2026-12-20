@@ -1252,6 +1252,7 @@ static void d1094xx_init(Object *obj) {
     }
     qdev_init_gpio_out_named(dev, &s->on_off_out, "ON_OFF_OUT", 1);
     i2c_target_port_init(&s->i2c_port, dev, "I2C", I2C_TARGET(obj), &s->i2c_address);
+    i2c_target_port_add_pins(&s->i2c_port, "SCL", "SDA");
     i2s_sink_port_init(&s->i2s_rx_port, dev, "I2S_RX", I2S_SINK(obj));
     i2s_source_port_init(&s->i2s_tx_port, dev, "I2S_TX", I2S_SOURCE(obj));
     s->mic1 = audio_input_bus_init(dev, "MIC1");

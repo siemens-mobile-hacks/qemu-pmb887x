@@ -165,7 +165,7 @@ static void pmb887x_connect_uarts(DeviceState *usart0, DeviceState *usart1, Devi
 
 		Chardev *chr = qemu_chr_find(port->id);
 		BusState *bus = qdev_get_child_bus(port, "UART");
-		if (bus->num_children) {
+		if (pin_groups_bus_is_linked(bus)) {
 			if (chr) {
 				error_report("UART %s is already connected to a board device", port->id);
 				exit(EXIT_FAILURE);

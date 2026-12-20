@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #pragma once
 
+#include "hw/core/bus-port.h"
+#include "hw/core/pin-group.h"
 #include "hw/core/qdev.h"
 
 #define UART_BAUD_AUTO 0
@@ -32,3 +34,35 @@ void uart_bus_accept_input(UARTBus *bus);
 void uart_start_frame(UARTDevice *dev);
 void uart_send(UARTDevice *dev, uint8_t byte, uint32_t baud, int64_t frame_end_ns);
 void uart_bus_send(UARTBus *bus, uint8_t byte, uint32_t baud, int64_t frame_end_ns);
+
+enum UARTPin {
+    UART_PIN_TXD,
+    UART_PIN_RXD,
+    UART_PIN_RTS,
+    UART_PIN_CTS,
+    UART_PINS,
+};
+
+extern const PinProtocol uart_pin_protocol;
+
+/*
+ * A UART port connects a device to a UART bus through a bus port. Bytes
+ * from the bus reach the device only while the port carries the direction
+ * to the port, and bytes from the device reach the bus only while it
+ * carries the direction to the bus.
+ */
+typedef struct UARTPort UARTPort;
+typedef struct UARTPortOps UARTPortOps;
+
+struct UARTPortOps {
+    void (*receive)(UARTPort *port, uint8_t byte, uint32_t baud, int64_t frame_end_ns);
+};
+
+struct UARTPort {
+    QDevBusPort port;
+    const UARTPortOps *ops;
+};
+
+void uart_port_init(DeviceState *dev, UARTPort *port, const char *name, const UARTPortOps *ops);
+void uart_port_start_frame(UARTPort *port);
+void uart_port_send(UARTPort *port, uint8_t byte, uint32_t baud, int64_t frame_end_ns);

@@ -1,7 +1,6 @@
 #include "hw/arm/pmb887x/board/devices.h"
 
 #include "hw/block/cfi-flash.h"
-#include "hw/char/uart-bus.h"
 #include "hw/arm/pmb887x/board/accessory.h"
 #include "hw/arm/pmb887x/board/board.h"
 #include "hw/arm/pmb887x/board/gpio.h"
@@ -20,7 +19,6 @@
 #include "hw/core/qdev.h"
 #include "qom/object.h"
 #include "hw/core/qdev-properties.h"
-#include "hw/i2c/i2c.h"
 #include "hw/misc/phone/accessory-connector.h"
 #include "hw/usb/slave.h"
 #include "qapi/error.h"
@@ -33,8 +31,6 @@ typedef struct pmb887x_dev_t pmb887x_dev_t;
 
 enum pmb887x_dev_bus_type_t {
 	DEV_BUS_NONE,
-	DEV_BUS_UART,
-	DEV_BUS_I2C,
 	DEV_BUS_SSI,
 	DEV_BUS_SIM,
 	DEV_BUS_EBU,
@@ -99,7 +95,9 @@ static pmb887x_dev_t devices_meta[] = {
 	},
 	{
 		.name = "pmb6812",
-		.props = {},
+		.props = {
+			{ "addr", DEV_PROP_UINT, true },
+		},
 	},
 	{
 		.name = TYPE_ISO7816_SLOT,
@@ -109,13 +107,17 @@ static pmb887x_dev_t devices_meta[] = {
 	// FM Radio
 	{
 		.name = "tea5761uk",
-		.props = {},
+		.props = {
+			{ "addr", DEV_PROP_UINT, true },
+		},
 	},
 
 	// Camera sensor
 	{
 		.name = "ov9650",
-		.props = {},
+		.props = {
+			{ "addr", DEV_PROP_UINT, true },
+		},
 	},
 
 	// Input
@@ -135,7 +137,9 @@ static pmb887x_dev_t devices_meta[] = {
 	},
 	{
 		.name = "siemens-keypad-expander",
-		.props = {},
+		.props = {
+			{ "addr", DEV_PROP_UINT, true },
+		},
 	},
 	{
 		.name = "slider-sensor",
@@ -207,7 +211,9 @@ static pmb887x_dev_t devices_meta[] = {
 	// Audio amplifier (LM4845/LM4946)
 	{
 		.name = "lm4946",
-		.props = {},
+		.props = {
+			{ "addr", DEV_PROP_UINT, true },
+		},
 	},
 
 	// Audio output
@@ -347,10 +353,6 @@ Object *pmb887x_board_find_bus(GHashTable *devices, const char *name) {
 
 static pmb887x_dev_bus_type_t bus_get_type(Object *dev) {
 	const char *typename = object_get_typename(dev);
-	if (strcmp(typename, "i2c-bus") == 0)
-		return DEV_BUS_I2C;
-	if (strcmp(typename, TYPE_UART_BUS) == 0)
-		return DEV_BUS_UART;
 	if (strcmp(typename, "SSI") == 0)
 		return DEV_BUS_SSI;
 	if (strcmp(typename, TYPE_PMB887X_SIM) == 0)
@@ -528,12 +530,6 @@ static void device_realize_from_config(GHashTable *devices, const char *id, toml
 
 	Object *bus = bus_id ? pmb887x_board_find_bus(devices, bus_id) : NULL;
 	pmb887x_dev_bus_type_t bus_type = bus ? bus_get_type(bus) : DEV_BUS_NONE;
-	bool is_uart_device = dev && object_dynamic_cast(OBJECT(dev), TYPE_UART_DEVICE);
-	if (is_uart_device != (bus_type == DEV_BUS_UART)) {
-		error_report("Device '%s' (%s) %s a UART bus", id, type, is_uart_device ? "requires" : "cannot use");
-		exit(EXIT_FAILURE);
-	}
-
 	if (!bus) {
 		if (object_dynamic_cast(OBJECT(dev), TYPE_SYS_BUS_DEVICE)) {
 			sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
@@ -545,13 +541,6 @@ static void device_realize_from_config(GHashTable *devices, const char *id, toml
 	}
 
 	switch (bus_type) {
-		case DEV_BUS_I2C: {
-			uint32_t addr = toml_table_get_uint32(table, "addr", 0, true);
-			qdev_prop_set_uint8(dev, "address", addr);
-			i2c_slave_realize_and_unref(I2C_SLAVE(dev), I2C_BUS(bus), &error_fatal);
-			break;
-		}
-
 		case DEV_BUS_SSI:
 			qdev_prop_set_uint8(dev, "cs", global_cs_index++);
 			qdev_realize_and_unref(dev, BUS(bus), &error_fatal);
@@ -577,7 +566,6 @@ static void device_realize_from_config(GHashTable *devices, const char *id, toml
 			}
 			break;
 
-		case DEV_BUS_UART:
 		case DEV_BUS_MMICIF:
 			qdev_realize_and_unref(dev, BUS(bus), &error_fatal);
 			break;

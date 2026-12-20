@@ -615,6 +615,11 @@ static void i2c_init(Object *obj) {
 	sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 
 	p->bus = i2c_init_bus(DEVICE(obj), NULL);
+	static const char *const i2c_lines[I2C_PINS] = {
+		[I2C_PIN_SCL] = "SCL",
+		[I2C_PIN_SDA] = "SDA",
+	};
+	pin_group_add_bus(dev, "I2C", &i2c_pin_protocol, i2c_lines, BUS(p->bus));
 	p->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, i2c_handle_timer, p);
 
 	for (int i = 0; i < ARRAY_SIZE(p->irq); i++)

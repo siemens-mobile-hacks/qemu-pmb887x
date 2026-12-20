@@ -2,6 +2,7 @@
 #define QEMU_I2C_H
 
 #include "hw/core/bus-port.h"
+#include "hw/core/pin-group.h"
 #include "qom/object.h"
 
 /* The QEMU I2C implementation only supports simple transfers that complete
@@ -120,6 +121,22 @@ I2CBus *i2c_init_bus(DeviceState *parent, const char *name);
 void i2c_target_port_init(I2CTargetPort *port, DeviceState *dev,
                           const char *name, I2CTarget *target,
                           const uint32_t *address);
+
+enum I2CPin {
+    I2C_PIN_SCL,
+    I2C_PIN_SDA,
+    I2C_PINS,
+};
+
+extern const PinProtocol i2c_pin_protocol;
+
+/*
+ * Give the target port @port the input lines @scl and @sda and declare them
+ * as its pin group, so the board connects the port through pin nets. The
+ * bytes still travel on the I2C bus; the lines carry no state of their own.
+ */
+void i2c_target_port_add_pins(I2CTargetPort *port, const char *scl,
+                              const char *sda);
 int i2c_bus_busy(I2CBus *bus);
 
 /**

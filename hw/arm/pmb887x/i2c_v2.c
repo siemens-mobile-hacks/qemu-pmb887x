@@ -957,6 +957,11 @@ static void i2c_realize(DeviceState *dev, Error **errp) {
 	pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
 	p->bus = i2c_init_bus(dev, TYPE_PMB887X_I2C);
+	static const char *const i2c_lines[I2C_PINS] = {
+		[I2C_PIN_SCL] = "SCL",
+		[I2C_PIN_SDA] = "SDA",
+	};
+	pin_group_add_bus(dev, "I2C", &i2c_pin_protocol, i2c_lines, BUS(p->bus));
 
 	pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
 

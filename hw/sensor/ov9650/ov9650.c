@@ -37,7 +37,9 @@ struct OV9650Render {
 };
 
 struct OV9650State {
-    I2CSlave parent_obj;
+    DeviceState parent_obj;
+    I2CTargetPort i2c_port;
+    uint32_t i2c_address;
     DebugChannel dbg;
     uint8_t regs[OV9650_REG_COUNT];
     uint8_t index;
@@ -307,8 +309,8 @@ static void ov9650_write(OV9650State *s, uint8_t reg, uint8_t value) {
         ov9650_request_render(s);
 }
 
-static int ov9650_event(I2CSlave *i2c, enum i2c_event event) {
-    OV9650State *s = OV9650(i2c);
+static int ov9650_event(I2CTarget *target, enum i2c_event event) {
+    OV9650State *s = OV9650(OBJECT(target));
 
     if (!s->is_powered)
         return -1;
@@ -318,16 +320,16 @@ static int ov9650_event(I2CSlave *i2c, enum i2c_event event) {
     return 0;
 }
 
-static uint8_t ov9650_recv(I2CSlave *i2c) {
-    OV9650State *s = OV9650(i2c);
+static uint8_t ov9650_recv(I2CTarget *target) {
+    OV9650State *s = OV9650(OBJECT(target));
     uint8_t value = s->regs[s->index];
 
     DEBUG_IO_READ(&s->dbg, s->index, 1, value);
     return value;
 }
 
-static int ov9650_send(I2CSlave *i2c, uint8_t data) {
-    OV9650State *s = OV9650(i2c);
+static int ov9650_send(I2CTarget *target, uint8_t data) {
+    OV9650State *s = OV9650(OBJECT(target));
 
     if (!s->has_index) {
         s->index = data;
@@ -395,6 +397,7 @@ static void ov9650_unrealize(DeviceState *dev) {
 }
 
 static const Property ov9650_properties[] = {
+    DEFINE_PROP_UINT32("addr", OV9650State, i2c_address, 0),
     DEFINE_PROP_LINK("videodev", OV9650State, videodev, TYPE_VIDEODEV, Videodev *),
 };
 
@@ -407,6 +410,8 @@ static void ov9650_init(Object *obj) {
     s->xclk = qdev_init_clock_in(dev, "XCLK", ov9650_xclk_update, s, ClockUpdate);
     qdev_init_gpio_in_named(dev, ov9650_handle_dvdd, "DVDD", 1);
     camera_source_port_init(&s->video, dev, "VIDEO");
+    i2c_target_port_init(&s->i2c_port, dev, "I2C", I2C_TARGET(obj), &s->i2c_address);
+    i2c_target_port_add_pins(&s->i2c_port, "SCL", "SDA");
 }
 
 static void ov9650_finalize(Object *obj) {
@@ -418,7 +423,7 @@ static void ov9650_finalize(Object *obj) {
 
 static void ov9650_class_init(ObjectClass *klass, const void *_data) {
     DeviceClass *dc = DEVICE_CLASS(klass);
-    I2CSlaveClass *k = I2C_SLAVE_CLASS(klass);
+    I2CTargetClass *k = I2C_TARGET_CLASS(klass);
 
     device_class_set_props(dc, ov9650_properties);
     device_class_set_legacy_reset(dc, ov9650_reset);
@@ -431,11 +436,15 @@ static void ov9650_class_init(ObjectClass *klass, const void *_data) {
 
 static const TypeInfo ov9650_info = {
     .name = TYPE_OV9650,
-    .parent = TYPE_I2C_SLAVE,
+    .parent = TYPE_DEVICE,
     .instance_size = sizeof(OV9650State),
     .instance_init = ov9650_init,
     .instance_finalize = ov9650_finalize,
     .class_init = ov9650_class_init,
+    .interfaces = (const InterfaceInfo[]) {
+        { TYPE_I2C_TARGET },
+        { NULL },
+    },
 };
 
 static void ov9650_register_types(void) {
