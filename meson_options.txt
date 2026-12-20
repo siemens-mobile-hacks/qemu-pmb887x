@@ -256,6 +256,8 @@ option('rutabaga_gfx', type : 'feature', value : 'auto',
        description: 'rutabaga_gfx support')
 option('png', type : 'feature', value : 'auto',
        description: 'PNG support with libpng')
+option('gstreamer', type : 'feature', value : 'auto',
+       description: 'GStreamer video input backend')
 option('vnc', type : 'feature', value : 'auto',
        description: 'VNC server')
 option('vnc_jpeg', type : 'feature', value : 'auto',

@@ -1306,6 +1306,47 @@
   'if': 'CONFIG_LINUX' }
 
 ##
+# @VideodevImageProperties:
+#
+# Properties for videodev-image objects.
+#
+# @file: PNG image that every frame shows, scaled to fill the frame
+#
+# Since: 11.1
+##
+{ 'struct': 'VideodevImageProperties',
+  'data': { 'file': 'str' },
+  'if': 'CONFIG_PNG' }
+
+##
+# @VideodevVideoProperties:
+#
+# Properties for videodev-video objects.
+#
+# @file: video or animation file that the frames show, played in guest
+#     time
+#
+# Since: 11.1
+##
+{ 'struct': 'VideodevVideoProperties',
+  'data': { 'file': 'str' },
+  'if': 'CONFIG_GSTREAMER' }
+
+##
+# @VideodevWebcamProperties:
+#
+# Properties for videodev-webcam objects.
+#
+# @source: gst-launch description of the live source, for example
+#     "v4l2src device=/dev/video2" (default: autovideosrc)
+#
+# Since: 11.1
+##
+{ 'struct': 'VideodevWebcamProperties',
+  'data': { '*source': 'str' },
+  'if': 'CONFIG_GSTREAMER' }
+
+##
 # @UsbSlaveBluetoothProperties:
 #
 # @host: USB slave host object
@@ -1421,6 +1462,9 @@
     'usb-slave-usbip',
     'usb-slave-virtual',
     'usb-virtual-serial',
+    { 'name': 'videodev-image', 'if': 'CONFIG_PNG' },
+    { 'name': 'videodev-video', 'if': 'CONFIG_GSTREAMER' },
+    { 'name': 'videodev-webcam', 'if': 'CONFIG_GSTREAMER' },
     { 'name': 'x-remote-object', 'features': [ 'unstable' ] },
     { 'name': 'x-vfio-user-server', 'features': [ 'unstable' ] }
   ] }
@@ -1506,6 +1550,12 @@
       'usb-slave-bluetooth':        'UsbSlaveBluetoothProperties',
       'usb-slave-usbip':            'UsbSlaveUsbipProperties',
       'usb-virtual-serial':         'UsbVirtualSerialProperties',
+      'videodev-image':             { 'type': 'VideodevImageProperties',
+                                      'if': 'CONFIG_PNG' },
+      'videodev-video':             { 'type': 'VideodevVideoProperties',
+                                      'if': 'CONFIG_GSTREAMER' },
+      'videodev-webcam':            { 'type': 'VideodevWebcamProperties',
+                                      'if': 'CONFIG_GSTREAMER' },
       'x-remote-object':            'RemoteObjectProperties',
       'x-vfio-user-server':         'VfioUserServerProperties'
   } }
