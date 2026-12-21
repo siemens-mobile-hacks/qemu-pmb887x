@@ -11,7 +11,7 @@
  *  - linux-keycode input into the core's key ring,
  *  - a quit request, and a pause that stops and starts the guest,
  *  - the accessory plugged into the phone,
- *  - the memory card, the microphone and the GSM relay link,
+ *  - the memory card, the microphone, the camera and the GSM relay link,
  *  - a network port on the GSM cell's hub, with a ring each way,
  *  - progress counters and the cell's state, read as racy snapshots or
  *    through a bottom half.
@@ -587,6 +587,30 @@ int32_t wasm_mic_put(int32_t count)
         return 0;
     }
     return page_mic_put(mic_buf, count);
+}
+
+/* ------------------------------------------------------------------ */
+/* Camera: the page's getUserMedia as the phone's (ui/page-camera.c)   */
+/* ------------------------------------------------------------------ */
+
+/* PAGE_CAMERA_* bits */
+EMSCRIPTEN_KEEPALIVE
+int32_t wasm_camera_state(void)
+{
+    return page_camera_state();
+}
+
+/* where a picture's RGB triplets go, or NULL; wasm_camera_put() sends it */
+EMSCRIPTEN_KEEPALIVE
+uint8_t *wasm_camera_buf(int32_t width, int32_t height)
+{
+    return width > 0 && height > 0 ? page_camera_buf(width, height) : NULL;
+}
+
+EMSCRIPTEN_KEEPALIVE
+void wasm_camera_put(void)
+{
+    page_camera_put();
 }
 
 /* ------------------------------------------------------------------ */
