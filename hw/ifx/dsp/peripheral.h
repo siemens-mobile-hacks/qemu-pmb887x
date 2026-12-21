@@ -7,7 +7,7 @@
 #include "hw/audio/audio-input.h"
 #include "hw/audio/audio-line.h"
 #include "hw/audio/i2s.h"
-#include "hw/ifx/dsp-config.h"
+#include "hw/ifx/dsp/config.h"
 #include "hw/ifx/dsp-signals.h"
 
 typedef struct DspBus DspBus;

@@ -2,8 +2,6 @@
 
 #include "qemu/osdep.h"
 
-#include "hw/ifx/dsp-config.h"
-
 enum {
 	PMB887X_DMAC_BUS_AHB1 = 0,
 	PMB887X_DMAC_BUS_AHB2,
@@ -31,7 +29,7 @@ struct pmb887x_cpu_t {
 	size_t dedicated_pins_count;
 	const uint32_t *gpio_reset;
 	size_t gpio_reset_count;
-	const IfxDspConfig *dsp_config;
+	uint16_t dsp_hardware_version;
 };
 
 struct pmb887x_cpu_dedicated_pin_t {

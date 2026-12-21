@@ -19,7 +19,7 @@
 #include "regs.h"
 #include "dsp-rom.h"
 #include "hw/ifx/dsp.h"
-#include "hw/ifx/dsp-config.h"
+#include "hw/ifx/dsp/config.h"
 #include "hw/ifx/dsp/peripheral/internal.h"
 #include "hw/ifx/mod.h"
 #include "hw/gsm/iq-bus.h"
@@ -57,6 +57,7 @@ struct IfxDsp {
     DebugChannel dbg;
     uint32_t revision;
     uint32_t rom_version;
+    uint16_t hardware_version;
     const IfxDspConfig *config;
     bool trace_boot_mode;
     IfxClc clc;
@@ -664,14 +665,10 @@ static void dsp_reset(DeviceState *dev) {
     dsp_reset_internal_state(p);
 }
 
-void ifx_dsp_set_config(DeviceState *dev, const IfxDspConfig *config) {
-    IfxDsp *p = IFX_DSP(dev);
-    p->config = config;
-}
-
 static const Property dsp_properties[] = {
     DEFINE_PROP_UINT32("revision", IfxDsp, revision, 0),
     DEFINE_PROP_UINT32("rom_version", IfxDsp, rom_version, 0),
+    DEFINE_PROP_UINT16("hardware-version", IfxDsp, hardware_version, 0),
     DEFINE_PROP_LINK("cpu", IfxDsp, cpu, TYPE_CPU, CPUState *),
 };
 
@@ -683,8 +680,9 @@ static void dsp_realize(DeviceState *dev, Error **errp) {
 
     ifx_mod_debug_init(&p->dbg, dev, &p->regs, &ifx_dsp_debug_regs);
     ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->regs, 0);
+    p->config = ifx_dsp_config_find(p->hardware_version);
     if (p->config == NULL) {
-        error_setg(errp, "DSP configuration is not set");
+        error_setg(errp, "DSP hardware version %04X is not supported", p->hardware_version);
         return;
     }
     if (p->cpu == NULL) {

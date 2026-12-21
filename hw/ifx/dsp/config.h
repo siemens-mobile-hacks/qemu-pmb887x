@@ -65,4 +65,6 @@ struct IfxDspConfig {
     size_t peripheral_count;
 };
 
+const IfxDspConfig *ifx_dsp_config_find(uint16_t hardware_version);
+
 #endif

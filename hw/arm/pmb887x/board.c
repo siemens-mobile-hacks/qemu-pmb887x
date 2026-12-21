@@ -317,7 +317,7 @@ static void pmb887x_init(MachineState *machine) {
 	DeviceState *dsp = pmb887x_new_cpu_module("DSP");
 	qdev_connect_clock_in(dsp, "MS_CLOCK", qdev_get_clock_out(cgu, "MS"));
 	object_property_set_link(OBJECT(dsp), "cpu", OBJECT(cpu), &error_fatal);
-	ifx_dsp_set_config(dsp, pmb887x_cpu_get(pmb887x_board()->cpu)->dsp_config);
+	qdev_prop_set_uint16(dsp, "hardware-version", pmb887x_cpu_get(pmb887x_board()->cpu)->dsp_hardware_version);
 	pmb887x_board_init_dsp(dsp);
 	qdev_connect_clock_in(dsp, "GSM_CLOCK", qdev_get_clock_out(tpu, "GSM_CLOCK"));
 	qdev_connect_gpio_out_named(dsp, "ACTIVE", 0,

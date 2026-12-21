@@ -46,6 +46,7 @@ dsp_peripheral_sources = files(
 )
 
 system_ss.add(when: 'CONFIG_IFX_DSP', if_true: dsp_core_sources + dsp_peripheral_sources + files(
+  'dsp/configs.c',
   'dsp/dsp.c',
   'dsp/dsp-rom.c',
   'dsp/peripheral/regs.c',
