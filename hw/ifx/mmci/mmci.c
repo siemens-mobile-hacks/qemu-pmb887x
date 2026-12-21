@@ -1,7 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/*
- * MMC interface wrapper
- */
 #include "qemu/osdep.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
