@@ -17,351 +17,351 @@
 #include "hw/arm/pmb887x/gen/cpu_meta.h"
 #include "hw/arm/pmb887x/mod.h"
 
-#define TYPE_PMB887X_RTC	"pmb887x-rtc"
-#define PMB887X_RTC(obj)	OBJECT_CHECK(pmb887x_rtc_t, (obj), TYPE_PMB887X_RTC)
-#define RTC_ISNC_ENABLES	(RTC_ISNC_T14IE | RTC_ISNC_RTC0IE | RTC_ISNC_RTC1IE | RTC_ISNC_RTC2IE | RTC_ISNC_RTC3IE | RTC_ISNC_ALARMIE)
-#define RTC_ISNC_REQUESTS	(RTC_ISNC_T14IR | RTC_ISNC_RTC0IR | RTC_ISNC_RTC1IR | RTC_ISNC_RTC2IR | RTC_ISNC_RTC3IR | RTC_ISNC_ALARMIR)
-#define RTC_ISNRC_REQUESTS	(RTC_ISNRC_T14 | RTC_ISNRC_RTC0 | RTC_ISNRC_RTC1 | RTC_ISNRC_RTC2 | RTC_ISNRC_RTC3 | RTC_ISNRC_ALARM)
+#define TYPE_PMB887X_RTC    "pmb887x-rtc"
+#define PMB887X_RTC(obj)    OBJECT_CHECK(pmb887x_rtc_t, (obj), TYPE_PMB887X_RTC)
+#define RTC_ISNC_ENABLES    (RTC_ISNC_T14IE | RTC_ISNC_RTC0IE | RTC_ISNC_RTC1IE | RTC_ISNC_RTC2IE | RTC_ISNC_RTC3IE | RTC_ISNC_ALARMIE)
+#define RTC_ISNC_REQUESTS   (RTC_ISNC_T14IR | RTC_ISNC_RTC0IR | RTC_ISNC_RTC1IR | RTC_ISNC_RTC2IR | RTC_ISNC_RTC3IR | RTC_ISNC_ALARMIR)
+#define RTC_ISNRC_REQUESTS  (RTC_ISNRC_T14 | RTC_ISNRC_RTC0 | RTC_ISNRC_RTC1 | RTC_ISNRC_RTC2 | RTC_ISNRC_RTC3 | RTC_ISNRC_ALARM)
 
-#define RTC_CNT_SEC_REL		964
-#define RTC_CNT_MIN_REL		4
-#define RTC_CNT_HOUR_REL	40
+#define RTC_CNT_SEC_REL     964
+#define RTC_CNT_MIN_REL     4
+#define RTC_CNT_HOUR_REL    40
 
 typedef struct pmb887x_rtc_t pmb887x_rtc_t;
 
 struct pmb887x_rtc_t {
-	SysBusDevice parent_obj;
-	MemoryRegion mmio;
-	DebugChannel dbg;
-	uint32_t revision;
-	char *cnt_format;
+    SysBusDevice parent_obj;
+    MemoryRegion mmio;
+    DebugChannel dbg;
+    uint32_t revision;
+    char *cnt_format;
 
-	pmb887x_clc_reg_t clc;
-	pmb887x_src_reg_t src;
-	qemu_irq irq;
-	qemu_irq wakeup;
-	QEMUTimer *timer;
-	
-	uint32_t ctrl;
-	uint32_t con;
-	uint32_t t14;
-	uint32_t cnt;
-	uint32_t rel;
-	uint32_t isnc;
-	uint32_t alarm;
-	bool is_interface_open;
-	bool is_counting;
-	int64_t start;
+    pmb887x_clc_reg_t clc;
+    pmb887x_src_reg_t src;
+    qemu_irq irq;
+    qemu_irq wakeup;
+    QEMUTimer *timer;
+
+    uint32_t ctrl;
+    uint32_t con;
+    uint32_t t14;
+    uint32_t cnt;
+    uint32_t rel;
+    uint32_t isnc;
+    uint32_t alarm;
+    bool is_interface_open;
+    bool is_counting;
+    int64_t start;
 };
 
 static uint32_t rtc_get_freq(pmb887x_rtc_t *p) {
-	uint32_t frtc = clock_get_hz(p->clc.clock);
-	return (p->con & RTC_CON_PRE) ? frtc / 8 : frtc;
+    uint32_t frtc = clock_get_hz(p->clc.clock);
+    return (p->con & RTC_CON_PRE) ? frtc / 8 : frtc;
 }
 
 static int64_t rtc_ticks_to_ns(pmb887x_rtc_t *p, uint64_t ticks) {
-	return muldiv64_round_up(ticks, NANOSECONDS_PER_SECOND, rtc_get_freq(p));
+    return muldiv64_round_up(ticks, NANOSECONDS_PER_SECOND, rtc_get_freq(p));
 }
 
 static uint32_t rtc_get_enabled_requests(pmb887x_rtc_t *p) {
-	return ((p->isnc & RTC_ISNC_ENABLES) << 1);
+    return ((p->isnc & RTC_ISNC_ENABLES) << 1);
 }
 
 static void rtc_raise_requests(pmb887x_rtc_t *p, uint32_t requests) {
-	uint32_t new_requests = (requests & ~(p->isnc & RTC_ISNC_REQUESTS));
-	uint32_t enabled_requests = rtc_get_enabled_requests(p);
-	p->isnc |= requests;
+    uint32_t new_requests = (requests & ~(p->isnc & RTC_ISNC_REQUESTS));
+    uint32_t enabled_requests = rtc_get_enabled_requests(p);
+    p->isnc |= requests;
 
-	if ((new_requests & enabled_requests)) {
-		p->ctrl |= RTC_CTRL_RTCINT;
-		qemu_irq_pulse(p->wakeup);
-		pmb887x_src_update(&p->src, 0, MOD_SRC_SETR);
-	}
+    if ((new_requests & enabled_requests)) {
+        p->ctrl |= RTC_CTRL_RTCINT;
+        qemu_irq_pulse(p->wakeup);
+        pmb887x_src_update(&p->src, 0, MOD_SRC_SETR);
+    }
 }
 
 static void rtc_increment_counter(pmb887x_rtc_t *p) {
-	static const uint8_t shifts[] = { 0, 10, 16, 22 };
-	static const uint8_t widths[] = { 10, 6, 6, 10 };
-	static const uint32_t requests[] = { RTC_ISNC_RTC0IR, RTC_ISNC_RTC1IR, RTC_ISNC_RTC2IR, RTC_ISNC_RTC3IR };
-	bool alarm = p->cnt == p->alarm;
-	uint32_t raised = 0;
-	bool carry = true;
+    static const uint8_t shifts[] = { 0, 10, 16, 22 };
+    static const uint8_t widths[] = { 10, 6, 6, 10 };
+    static const uint32_t requests[] = { RTC_ISNC_RTC0IR, RTC_ISNC_RTC1IR, RTC_ISNC_RTC2IR, RTC_ISNC_RTC3IR };
+    bool alarm = p->cnt == p->alarm;
+    uint32_t raised = 0;
+    bool carry = true;
 
-	for (int i = 0; i < 4 && carry; i++) {
-		uint32_t mask = (1U << widths[i]) - 1;
-		uint32_t value = (p->cnt >> shifts[i]) & mask;
+    for (int i = 0; i < 4 && carry; i++) {
+        uint32_t mask = (1U << widths[i]) - 1;
+        uint32_t value = (p->cnt >> shifts[i]) & mask;
 
-		if (value == mask) {
-			value = (p->rel >> shifts[i]) & mask;
-			raised |= requests[i];
-		} else {
-			value++;
-			carry = false;
-		}
+        if (value == mask) {
+            value = (p->rel >> shifts[i]) & mask;
+            raised |= requests[i];
+        } else {
+            value++;
+            carry = false;
+        }
 
-		p->cnt = (p->cnt & ~(mask << shifts[i])) | (value << shifts[i]);
-	}
+        p->cnt = (p->cnt & ~(mask << shifts[i])) | (value << shifts[i]);
+    }
 
-	if (alarm)
-		raised |= RTC_ISNC_ALARMIR;
-	if (raised)
-		rtc_raise_requests(p, raised);
+    if (alarm)
+        raised |= RTC_ISNC_ALARMIR;
+    if (raised)
+        rtc_raise_requests(p, raised);
 }
 
 static void rtc_t14_overflow(pmb887x_rtc_t *p) {
-	rtc_raise_requests(p, RTC_ISNC_T14IR);
-	rtc_increment_counter(p);
+    rtc_raise_requests(p, RTC_ISNC_T14IR);
+    rtc_increment_counter(p);
 }
 
 static void rtc_advance(pmb887x_rtc_t *p, uint64_t ticks) {
-	uint32_t count = (p->t14 & RTC_T14_CNT) >> RTC_T14_CNT_SHIFT;
-	uint32_t reload = (p->t14 & RTC_T14_REL) >> RTC_T14_REL_SHIFT;
+    uint32_t count = (p->t14 & RTC_T14_CNT) >> RTC_T14_CNT_SHIFT;
+    uint32_t reload = (p->t14 & RTC_T14_REL) >> RTC_T14_REL_SHIFT;
 
-	if (ticks && (p->con & RTC_CON_T14DEC)) {
-		count = (count - 1) & 0xFFFF;
-		p->con &= ~RTC_CON_T14DEC;
-	}
-	if (ticks && (p->con & RTC_CON_T14INC)) {
-		if (p->revision != 0 && count != 0xFFFF) {
-			count++;
-		}
-		p->con &= ~RTC_CON_T14INC;
-	}
+    if (ticks && (p->con & RTC_CON_T14DEC)) {
+        count = (count - 1) & 0xFFFF;
+        p->con &= ~RTC_CON_T14DEC;
+    }
+    if (ticks && (p->con & RTC_CON_T14INC)) {
+        if (p->revision != 0 && count != 0xFFFF) {
+            count++;
+        }
+        p->con &= ~RTC_CON_T14INC;
+    }
 
-	while (ticks) {
-		uint64_t distance = 0x10000 - count;
-		if (ticks < distance) {
-			count += ticks;
-			break;
-		}
+    while (ticks) {
+        uint64_t distance = 0x10000 - count;
+        if (ticks < distance) {
+            count += ticks;
+            break;
+        }
 
-		ticks -= distance;
-		count = reload;
-		rtc_t14_overflow(p);
-	}
+        ticks -= distance;
+        count = reload;
+        rtc_t14_overflow(p);
+    }
 
-	p->t14 = reload | (count << RTC_T14_CNT_SHIFT);
+    p->t14 = reload | (count << RTC_T14_CNT_SHIFT);
 }
 
 static bool rtc_can_count(pmb887x_rtc_t *p) {
-	bool is_oscillator_off = (p->ctrl & (RTC_CTRL_PU32K | RTC_CTRL_CLK32KEN)) == 0;
-	if (!(p->con & RTC_CON_RUN) || is_oscillator_off)
-		return false;
-	if (p->is_interface_open)
-		return pmb887x_clc_get_hz(&p->clc) != 0;
-	return (p->ctrl & RTC_CTRL_CLK_SEL) == 0;
+    bool is_oscillator_off = (p->ctrl & (RTC_CTRL_PU32K | RTC_CTRL_CLK32KEN)) == 0;
+    if (!(p->con & RTC_CON_RUN) || is_oscillator_off)
+        return false;
+    if (p->is_interface_open)
+        return pmb887x_clc_get_hz(&p->clc) != 0;
+    return (p->ctrl & RTC_CTRL_CLK_SEL) == 0;
 }
 
 static void rtc_count_elapsed(pmb887x_rtc_t *p) {
-	int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-	uint64_t elapsed = muldiv64(now - p->start, rtc_get_freq(p), NANOSECONDS_PER_SECOND);
-	if (elapsed) {
-		rtc_advance(p, elapsed);
-		p->start += rtc_ticks_to_ns(p, elapsed);
-	}
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    uint64_t elapsed = muldiv64(now - p->start, rtc_get_freq(p), NANOSECONDS_PER_SECOND);
+    if (elapsed) {
+        rtc_advance(p, elapsed);
+        p->start += rtc_ticks_to_ns(p, elapsed);
+    }
 }
 
 static void rtc_sync(pmb887x_rtc_t *p) {
-	bool was_counting = p->is_counting;
-	p->is_counting = rtc_can_count(p);
+    bool was_counting = p->is_counting;
+    p->is_counting = rtc_can_count(p);
 
-	if (was_counting) {
-		rtc_count_elapsed(p);
-	} else {
-		p->start = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-	}
+    if (was_counting) {
+        rtc_count_elapsed(p);
+    } else {
+        p->start = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    }
 
-	if (!p->is_counting) {
-		timer_del(p->timer);
-		return;
-	}
+    if (!p->is_counting) {
+        timer_del(p->timer);
+        return;
+    }
 
-	uint32_t count = (p->t14 & RTC_T14_CNT) >> RTC_T14_CNT_SHIFT;
-	uint64_t next = (p->con & (RTC_CON_T14DEC | RTC_CON_T14INC)) ? 1 : 0x10000 - count;
-	timer_mod(p->timer, p->start + rtc_ticks_to_ns(p, next));
+    uint32_t count = (p->t14 & RTC_T14_CNT) >> RTC_T14_CNT_SHIFT;
+    uint64_t next = (p->con & (RTC_CON_T14DEC | RTC_CON_T14INC)) ? 1 : 0x10000 - count;
+    timer_mod(p->timer, p->start + rtc_ticks_to_ns(p, next));
 }
 
 static void rtc_sync_handler(void *opaque) {
-	rtc_sync(opaque);
+    rtc_sync(opaque);
 }
 
 static bool rtc_is_retained_register(hwaddr haddr) {
-	return haddr >= RTC_CTRL && haddr <= RTC_ALARM;
+    return haddr >= RTC_CTRL && haddr <= RTC_ALARM;
 }
 
 static uint64_t rtc_io_read(void *opaque, hwaddr haddr, unsigned size) {
-	pmb887x_rtc_t *p = opaque;
-	if (!p->is_interface_open && rtc_is_retained_register(haddr))
-		return 0;
+    pmb887x_rtc_t *p = opaque;
+    if (!p->is_interface_open && rtc_is_retained_register(haddr))
+        return 0;
 
-	rtc_sync(p);
-	
-	uint64_t value = 0;
-	
-	switch (haddr) {
-		case RTC_CLC:
-			value = pmb887x_clc_get(&p->clc);
-			break;
-		
-		case RTC_ID:
-			value = 0xF049C000 | p->revision;
-			break;
-		
-		case RTC_CTRL:
-			value = p->ctrl;
-			break;
-		
-		case RTC_CON:
-			value = p->con | RTC_CON_ACCPOS;
-			break;
-		
-		case RTC_T14:
-			value = p->t14;
-			break;
-		
-		case RTC_CNT:
-			value = p->cnt;
-			break;
-		
-		case RTC_REL:
-			value = p->rel;
-			break;
-		
-		case RTC_ISNC:
-			value = p->isnc;
-			break;
-		
-		case RTC_ALARM:
-			value = p->alarm;
-			break;
-		
-		case RTC_ISNRC:
-			value = 0;
-			break;
-		
-		case RTC_SRC:
-			value = pmb887x_src_get(&p->src);
-			break;
-		
-		default:
-			DEBUG_GUEST_ERROR(&p->dbg, "unknown reg read: %02"PRIX64"\n", haddr);
-			break;
-	}
-	
-	return value;
+    rtc_sync(p);
+
+    uint64_t value = 0;
+
+    switch (haddr) {
+        case RTC_CLC:
+            value = pmb887x_clc_get(&p->clc);
+            break;
+
+        case RTC_ID:
+            value = 0xF049C000 | p->revision;
+            break;
+
+        case RTC_CTRL:
+            value = p->ctrl;
+            break;
+
+        case RTC_CON:
+            value = p->con | RTC_CON_ACCPOS;
+            break;
+
+        case RTC_T14:
+            value = p->t14;
+            break;
+
+        case RTC_CNT:
+            value = p->cnt;
+            break;
+
+        case RTC_REL:
+            value = p->rel;
+            break;
+
+        case RTC_ISNC:
+            value = p->isnc;
+            break;
+
+        case RTC_ALARM:
+            value = p->alarm;
+            break;
+
+        case RTC_ISNRC:
+            value = 0;
+            break;
+
+        case RTC_SRC:
+            value = pmb887x_src_get(&p->src);
+            break;
+
+        default:
+            DEBUG_GUEST_ERROR(&p->dbg, "unknown reg read: %02"PRIX64"\n", haddr);
+            break;
+    }
+
+    return value;
 }
 
 static void rtc_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
-	pmb887x_rtc_t *p = opaque;
-	if (!p->is_interface_open && rtc_is_retained_register(haddr))
-		return;
+    pmb887x_rtc_t *p = opaque;
+    if (!p->is_interface_open && rtc_is_retained_register(haddr))
+        return;
 
-	rtc_sync(p);
-	
-	switch (haddr) {
-		case RTC_CLC:
-			pmb887x_clc_set(&p->clc, value);
-			break;
-		
-		case RTC_CTRL:
-			p->ctrl = (p->ctrl & (RTC_CTRL_RTCINT | RTC_CTRL_RTCBAD)) |
-				(value & (RTC_CTRL_RTCOUTEN | RTC_CTRL_CLK32KEN | RTC_CTRL_PU32K | RTC_CTRL_CLK_SEL));
-			if (value & RTC_CTRL_CLR_RTCINT)
-				p->ctrl &= ~RTC_CTRL_RTCINT;
-			if (value & RTC_CTRL_CLR_RTCBAD)
-				p->ctrl &= ~RTC_CTRL_RTCBAD;
-			break;
-		
-		case RTC_CON:
-			p->con = value & (RTC_CON_RUN | RTC_CON_PRE | RTC_CON_T14DEC | RTC_CON_T14INC);
-			break;
-		
-		case RTC_T14:
-			p->t14 = value;
-			break;
-		
-		case RTC_CNT:
-			p->cnt = value;
-			break;
-		
-		case RTC_REL:
-			p->rel = value;
-			break;
-		
-		case RTC_ISNC:
-			p->isnc = (value & RTC_ISNC_ENABLES) | (p->isnc & value & RTC_ISNC_REQUESTS);
-			break;
-		
-		case RTC_ALARM:
-			p->alarm = value;
-			break;
+    rtc_sync(p);
 
-		case RTC_ISNRC:
-			p->isnc &= ~((value & RTC_ISNRC_REQUESTS) << 1);
-			break;
-		
-		case RTC_SRC:
-			pmb887x_src_set(&p->src, value);
-			break;
-		
-		default:
-			DEBUG_GUEST_ERROR(&p->dbg, "unknown reg write: %02"PRIX64" = %08"PRIX64"\n", haddr, value);
-			break;
-	}
+    switch (haddr) {
+        case RTC_CLC:
+            pmb887x_clc_set(&p->clc, value);
+            break;
 
-	rtc_sync(p);
+        case RTC_CTRL:
+            p->ctrl = (p->ctrl & (RTC_CTRL_RTCINT | RTC_CTRL_RTCBAD)) |
+                (value & (RTC_CTRL_RTCOUTEN | RTC_CTRL_CLK32KEN | RTC_CTRL_PU32K | RTC_CTRL_CLK_SEL));
+            if (value & RTC_CTRL_CLR_RTCINT)
+                p->ctrl &= ~RTC_CTRL_RTCINT;
+            if (value & RTC_CTRL_CLR_RTCBAD)
+                p->ctrl &= ~RTC_CTRL_RTCBAD;
+            break;
+
+        case RTC_CON:
+            p->con = value & (RTC_CON_RUN | RTC_CON_PRE | RTC_CON_T14DEC | RTC_CON_T14INC);
+            break;
+
+        case RTC_T14:
+            p->t14 = value;
+            break;
+
+        case RTC_CNT:
+            p->cnt = value;
+            break;
+
+        case RTC_REL:
+            p->rel = value;
+            break;
+
+        case RTC_ISNC:
+            p->isnc = (value & RTC_ISNC_ENABLES) | (p->isnc & value & RTC_ISNC_REQUESTS);
+            break;
+
+        case RTC_ALARM:
+            p->alarm = value;
+            break;
+
+        case RTC_ISNRC:
+            p->isnc &= ~((value & RTC_ISNRC_REQUESTS) << 1);
+            break;
+
+        case RTC_SRC:
+            pmb887x_src_set(&p->src, value);
+            break;
+
+        default:
+            DEBUG_GUEST_ERROR(&p->dbg, "unknown reg write: %02"PRIX64" = %08"PRIX64"\n", haddr, value);
+            break;
+    }
+
+    rtc_sync(p);
 }
 
 static const MemoryRegionOps io_ops = {
-	.read			= rtc_io_read,
-	.write			= rtc_io_write,
-	.endianness		= DEVICE_NATIVE_ENDIAN,
-	.valid			= {
-		.min_access_size	= 1,
-		.max_access_size	= 4
-	}
+    .read           = rtc_io_read,
+    .write          = rtc_io_write,
+    .endianness     = DEVICE_NATIVE_ENDIAN,
+    .valid          = {
+        .min_access_size    = 1,
+        .max_access_size    = 4
+    }
 };
 
 static void rtc_handle_module_reset(void *opaque, int _line, int level) {
-	pmb887x_rtc_t *p = opaque;
-	if (!level)
-		return;
+    pmb887x_rtc_t *p = opaque;
+    if (!level)
+        return;
 
-	rtc_sync(p);
-	pmb887x_src_reset(&p->src);
-	p->ctrl = RTC_CTRL_RTCBAD;
-	p->con = RTC_CON_RUN | RTC_CON_PRE;
-	p->t14 = 0;
-	p->cnt = 0;
-	p->rel = 0;
-	p->isnc = 0;
-	p->alarm = 0xFFFFFFFF;
-	rtc_sync(p);
+    rtc_sync(p);
+    pmb887x_src_reset(&p->src);
+    p->ctrl = RTC_CTRL_RTCBAD;
+    p->con = RTC_CON_RUN | RTC_CON_PRE;
+    p->t14 = 0;
+    p->cnt = 0;
+    p->rel = 0;
+    p->isnc = 0;
+    p->alarm = 0xFFFFFFFF;
+    rtc_sync(p);
 }
 
 static void rtc_handle_interface(void *opaque, int _line, int level) {
-	pmb887x_rtc_t *p = opaque;
-	p->is_interface_open = level != 0;
-	rtc_sync(p);
+    pmb887x_rtc_t *p = opaque;
+    p->is_interface_open = level != 0;
+    rtc_sync(p);
 }
 
 static void rtc_init(Object *obj) {
-	pmb887x_rtc_t *p = PMB887X_RTC(obj);
-	pmb887x_clc_init(&p->clc, DEVICE(obj));
-	pmb887x_clc_set_callback(&p->clc, rtc_sync_handler, p);
-	memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-rtc", RTC_IO_SIZE);
-	sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
-	sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq);
-	qdev_init_gpio_in_named(DEVICE(obj), rtc_handle_module_reset, "MODULE_RESET", 1);
-	qdev_init_gpio_in_named(DEVICE(obj), rtc_handle_interface, "RTCIF", 1);
-	qdev_init_gpio_out_named(DEVICE(obj), &p->wakeup, "WAKEUP", 1);
+    pmb887x_rtc_t *p = PMB887X_RTC(obj);
+    pmb887x_clc_init(&p->clc, DEVICE(obj));
+    pmb887x_clc_set_callback(&p->clc, rtc_sync_handler, p);
+    memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-rtc", RTC_IO_SIZE);
+    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
+    sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq);
+    qdev_init_gpio_in_named(DEVICE(obj), rtc_handle_module_reset, "MODULE_RESET", 1);
+    qdev_init_gpio_in_named(DEVICE(obj), rtc_handle_interface, "RTCIF", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->wakeup, "WAKEUP", 1);
 }
 
 static uint32_t rtc_pack_cnt(uint32_t day_rel, uint32_t yday, uint32_t hour, uint32_t min, uint32_t sec) {
-	return ((RTC_CNT_SEC_REL + sec) & 0x3FF) |
-		(((RTC_CNT_MIN_REL + min) & 0x3F) << 10) |
-		(((RTC_CNT_HOUR_REL + hour) & 0x3F) << 16) |
-		(((day_rel + yday) & 0x3FF) << 22);
+    return ((RTC_CNT_SEC_REL + sec) & 0x3FF) |
+        (((RTC_CNT_MIN_REL + min) & 0x3F) << 10) |
+        (((RTC_CNT_HOUR_REL + hour) & 0x3F) << 16) |
+        (((day_rel + yday) & 0x3FF) << 22);
 }
 
 /*
@@ -380,81 +380,81 @@ static uint32_t rtc_pack_cnt(uint32_t day_rel, uint32_t yday, uint32_t hour, uin
  * Both honour -rtc base=/clock= through qemu_get_timedate().
  */
 static void rtc_init_datetime(pmb887x_rtc_t *p) {
-	struct tm tm;
-	qemu_get_timedate(&tm, 0);
+    struct tm tm;
+    qemu_get_timedate(&tm, 0);
 
-	if (p->cnt_format && !strcmp(p->cnt_format, "calendar")) {
-		uint32_t year = 1900 + tm.tm_year;
-		bool leap = !(year % 4) && ((year % 100) || !(year % 400));
-		uint32_t day_rel = 0x400 - (leap ? 366 : 365);
+    if (p->cnt_format && !strcmp(p->cnt_format, "calendar")) {
+        uint32_t year = 1900 + tm.tm_year;
+        bool leap = !(year % 4) && ((year % 100) || !(year % 400));
+        uint32_t day_rel = 0x400 - (leap ? 366 : 365);
 
-		p->rel = rtc_pack_cnt(day_rel, 0, 0, 0, 0);
-		p->cnt = rtc_pack_cnt(day_rel, tm.tm_yday, tm.tm_hour, tm.tm_min, tm.tm_sec);
-	} else {
-		p->rel = 0;
-		p->cnt = mktimegm(&tm);
-	}
+        p->rel = rtc_pack_cnt(day_rel, 0, 0, 0, 0);
+        p->cnt = rtc_pack_cnt(day_rel, tm.tm_yday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+    } else {
+        p->rel = 0;
+        p->cnt = mktimegm(&tm);
+    }
 }
 
 static void rtc_init_retained_domain(pmb887x_rtc_t *p) {
-	p->ctrl = RTC_CTRL_PU32K | RTC_CTRL_CLK32KEN;
-	p->con = RTC_CON_RUN | RTC_CON_PRE;
-	uint32_t t14_start = (UINT16_MAX + 1) - rtc_get_freq(p);
-	p->t14 = ((t14_start << RTC_T14_CNT_SHIFT) | (t14_start << RTC_T14_REL_SHIFT));
-	p->alarm = 0xFFFFFFFF;
-	rtc_init_datetime(p);
+    p->ctrl = RTC_CTRL_PU32K | RTC_CTRL_CLK32KEN;
+    p->con = RTC_CON_RUN | RTC_CON_PRE;
+    uint32_t t14_start = (UINT16_MAX + 1) - rtc_get_freq(p);
+    p->t14 = ((t14_start << RTC_T14_CNT_SHIFT) | (t14_start << RTC_T14_REL_SHIFT));
+    p->alarm = 0xFFFFFFFF;
+    rtc_init_datetime(p);
 }
 
 static void rtc_reset(DeviceState *dev) {
-	pmb887x_rtc_t *p = PMB887X_RTC(dev);
+    pmb887x_rtc_t *p = PMB887X_RTC(dev);
 
-	pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
-	rtc_sync(p);
-	pmb887x_src_reset(&p->src);
+    pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
+    rtc_sync(p);
+    pmb887x_src_reset(&p->src);
 }
 
 static void rtc_realize(DeviceState *dev, Error **errp) {
-	pmb887x_rtc_t *p = PMB887X_RTC(dev);
-	pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_rtc_regs);
-	pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
-	
-	if (!p->irq) {
-		error_setg(errp, "%s: IRQ is not connected", object_get_typename(OBJECT(dev)));
-		return;
-	}
-	if (p->cnt_format && strcmp(p->cnt_format, "unix") && strcmp(p->cnt_format, "calendar")) {
-		error_setg(errp, "pmb887x-rtc: unknown cnt-format '%s' (unix|calendar)", p->cnt_format);
-		return;
-	}
+    pmb887x_rtc_t *p = PMB887X_RTC(dev);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_rtc_regs);
+    pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
-	pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
-	pmb887x_src_init(&p->src, p->irq);
-	p->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, rtc_sync_handler, p);
-	rtc_init_retained_domain(p);
-	rtc_sync(p);
+    if (!p->irq) {
+        error_setg(errp, "%s: IRQ is not connected", object_get_typename(OBJECT(dev)));
+        return;
+    }
+    if (p->cnt_format && strcmp(p->cnt_format, "unix") && strcmp(p->cnt_format, "calendar")) {
+        error_setg(errp, "pmb887x-rtc: unknown cnt-format '%s' (unix|calendar)", p->cnt_format);
+        return;
+    }
+
+    pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
+    pmb887x_src_init(&p->src, p->irq);
+    p->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, rtc_sync_handler, p);
+    rtc_init_retained_domain(p);
+    rtc_sync(p);
 }
 
 static const Property rtc_properties[] = {
-	DEFINE_PROP_UINT32("revision", pmb887x_rtc_t, revision, 0),
-	DEFINE_PROP_STRING("cnt-format", pmb887x_rtc_t, cnt_format),
+    DEFINE_PROP_UINT32("revision", pmb887x_rtc_t, revision, 0),
+    DEFINE_PROP_STRING("cnt-format", pmb887x_rtc_t, cnt_format),
 };
 
 static void rtc_class_init(ObjectClass *klass, const void *data) {
-	DeviceClass *dc = DEVICE_CLASS(klass);
-	device_class_set_props(dc, rtc_properties);
-	device_class_set_legacy_reset(dc, rtc_reset);
-	dc->realize = rtc_realize;
+    DeviceClass *dc = DEVICE_CLASS(klass);
+    device_class_set_props(dc, rtc_properties);
+    device_class_set_legacy_reset(dc, rtc_reset);
+    dc->realize = rtc_realize;
 }
 
 static const TypeInfo rtc_info = {
-    .name          	= TYPE_PMB887X_RTC,
-    .parent        	= TYPE_SYS_BUS_DEVICE,
-    .instance_size 	= sizeof(struct pmb887x_rtc_t),
-    .instance_init 	= rtc_init,
-    .class_init    	= rtc_class_init,
+    .name           = TYPE_PMB887X_RTC,
+    .parent         = TYPE_SYS_BUS_DEVICE,
+    .instance_size  = sizeof(struct pmb887x_rtc_t),
+    .instance_init  = rtc_init,
+    .class_init     = rtc_class_init,
 };
 
 static void rtc_register_types(void) {
-	type_register_static(&rtc_info);
+    type_register_static(&rtc_info);
 }
 type_init(rtc_register_types)

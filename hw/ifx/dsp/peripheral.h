@@ -15,41 +15,41 @@ typedef struct dsp_i2s_port_t dsp_i2s_port_t;
 typedef struct dsp_ports_t dsp_ports_t;
 typedef struct IQBus IQBus;
 
-#define DSP_I2S_COUNT	2
+#define DSP_I2S_COUNT   2
 
 struct dsp_i2s_port_t {
-	I2STxBus *tx_bus;
-	I2SRxBus *rx_bus;
+    I2STxBus *tx_bus;
+    I2SRxBus *rx_bus;
 };
 
 struct dsp_ports_t {
-	dsp_i2s_port_t i2s[DSP_I2S_COUNT];
-	AudioLineBus *afe_ep;
-	AudioLineBus *afe_eppa;
-	AudioInputBus *afe_mic1;
-	AudioInputBus *afe_mic2;
+    dsp_i2s_port_t i2s[DSP_I2S_COUNT];
+    AudioLineBus *afe_ep;
+    AudioLineBus *afe_eppa;
+    AudioInputBus *afe_mic1;
+    AudioInputBus *afe_mic2;
 };
 
 struct dsp_host_t {
-	void *opaque;
-	void *ssc_opaque;
-	void (*set_page)(void *opaque, uint16_t value);
-	void (*set_core_disabled)(void *opaque, bool disabled);
-	void (*set_interrupt_lines)(void *opaque, uint8_t lines);
-	void (*comm_changed)(void *opaque, uint16_t flags, bool set);
-	void (*events_changed)(void *opaque);
-	int64_t (*get_time_ns)(void *opaque);
-	uint32_t (*get_pc)(void *opaque);
-	uint16_t (*data_read)(void *opaque, uint16_t address);
-	void (*data_write)(void *opaque, uint16_t address, uint16_t value);
-	uint32_t (*ssc_transfer)(void *opaque, uint32_t value);
+    void *opaque;
+    void *ssc_opaque;
+    void (*set_page)(void *opaque, uint16_t value);
+    void (*set_core_disabled)(void *opaque, bool disabled);
+    void (*set_interrupt_lines)(void *opaque, uint8_t lines);
+    void (*comm_changed)(void *opaque, uint16_t flags, bool set);
+    void (*events_changed)(void *opaque);
+    int64_t (*get_time_ns)(void *opaque);
+    uint32_t (*get_pc)(void *opaque);
+    uint16_t (*data_read)(void *opaque, uint16_t address);
+    void (*data_write)(void *opaque, uint16_t address, uint16_t value);
+    uint32_t (*ssc_transfer)(void *opaque, uint32_t value);
 };
 
 dsp_bus_t *dsp_bus_create(
-	const pmb887x_dsp_config_t *config,
-	const dsp_host_t *host,
-	const dsp_ports_t *ports,
-	const DebugChannel *dbg
+    const pmb887x_dsp_config_t *config,
+    const dsp_host_t *host,
+    const dsp_ports_t *ports,
+    const DebugChannel *dbg
 );
 void dsp_bus_destroy(dsp_bus_t *bus);
 void dsp_bus_reset(dsp_bus_t *bus);
@@ -72,10 +72,10 @@ void dsp_bus_set_input(dsp_bus_t *bus, size_t index, bool level);
 void dsp_bus_set_iq_bus(dsp_bus_t *bus, IQBus *iq_bus);
 void dsp_bus_commit_transmit(dsp_bus_t *bus, int64_t idle_until_ns);
 void dsp_bus_set_gsm_signal(
-	dsp_bus_t *bus,
-	pmb887x_dsp_gsm_signal_t signal,
-	bool level,
-	int64_t timestamp_ns
+    dsp_bus_t *bus,
+    pmb887x_dsp_gsm_signal_t signal,
+    bool level,
+    int64_t timestamp_ns
 );
 uint16_t dsp_bus_get_outputs(dsp_bus_t *bus);
 uint16_t dsp_bus_take_output_events(dsp_bus_t *bus);

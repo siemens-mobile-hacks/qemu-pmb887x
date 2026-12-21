@@ -12,65 +12,65 @@ typedef struct pmb887x_srb_reg_t pmb887x_srb_reg_t;
 typedef struct pmb887x_srb_ext_reg_t pmb887x_srb_ext_reg_t;
 
 enum pmb887x_clc_flag_t {
-	PMB887X_CLC_IGNORE_DISR = BIT(0),
-	PMB887X_CLC_ABORT_READ_WHEN_OFF = BIT(1),
-	PMB887X_CLC_ZERO_READ_WHEN_OFF = BIT(2),
-	PMB887X_CLC_GATE_ON_RMC = BIT(3),
+    PMB887X_CLC_IGNORE_DISR = BIT(0),
+    PMB887X_CLC_ABORT_READ_WHEN_OFF = BIT(1),
+    PMB887X_CLC_ZERO_READ_WHEN_OFF = BIT(2),
+    PMB887X_CLC_GATE_ON_RMC = BIT(3),
 };
 
 struct pmb887x_clc_guard_t {
-	pmb887x_clc_reg_t *clc;
-	uint32_t flags;
-	DebugChannel *dbg;
-	MemoryRegion *mmio;
-	const MemoryRegionOps *full_ops;
-	void *full_opaque;
-	MemoryRegionOps guarded_ops;
+    pmb887x_clc_reg_t *clc;
+    uint32_t flags;
+    DebugChannel *dbg;
+    MemoryRegion *mmio;
+    const MemoryRegionOps *full_ops;
+    void *full_opaque;
+    MemoryRegionOps guarded_ops;
 };
 
 struct pmb887x_clc_reg_t {
-	uint32_t value;
-	Clock *clock;
-	DeviceState *device;
-	uint32_t frequency_hz;
-	void (*callback)(void *);
-	void *callback_opaque;
-	pmb887x_clc_guard_t guard;
-	pmb887x_clc_guard_t extra_guard;
-	uint64_t offset;
-	uint32_t flags;
-	bool sleeping;
+    uint32_t value;
+    Clock *clock;
+    DeviceState *device;
+    uint32_t frequency_hz;
+    void (*callback)(void *);
+    void *callback_opaque;
+    pmb887x_clc_guard_t guard;
+    pmb887x_clc_guard_t extra_guard;
+    uint64_t offset;
+    uint32_t flags;
+    bool sleeping;
 };
 
 struct pmb887x_src_reg_t {
-	uint32_t value;
-	qemu_irq irq;
-	bool last_irq_state;
+    uint32_t value;
+    qemu_irq irq;
+    bool last_irq_state;
 };
 
 struct pmb887x_srb_reg_t {
-	qemu_irq *irq;
-	int irq_n;
-	bool *last_irq_state;
-	uint32_t *irq_events;
-	
-	uint32_t last_state;
-	uint32_t imsc;
-	uint32_t ris;
-	uint32_t dmae;
-	
-	int (*irq_router)(void *, int);
-	void *irq_router_opaque;
+    qemu_irq *irq;
+    int irq_n;
+    bool *last_irq_state;
+    uint32_t *irq_events;
 
-	void (*event_handler)(void *, uint32_t, int);
-	void *event_handler_opaque;
+    uint32_t last_state;
+    uint32_t imsc;
+    uint32_t ris;
+    uint32_t dmae;
+
+    int (*irq_router)(void *, int);
+    void *irq_router_opaque;
+
+    void (*event_handler)(void *, uint32_t, int);
+    void *event_handler_opaque;
 };
 
 struct pmb887x_srb_ext_reg_t {
-	pmb887x_srb_reg_t *parent;
-	uint32_t events;
-	uint32_t imsc;
-	uint32_t ris;
+    pmb887x_srb_reg_t *parent;
+    uint32_t events;
+    uint32_t imsc;
+    uint32_t ris;
 };
 
 // Clock Control Register
@@ -126,8 +126,8 @@ void pmb887x_srb_ext_set_icr(pmb887x_srb_ext_reg_t *reg, uint32_t value);
 void pmb887x_srb_ext_set_isr(pmb887x_srb_ext_reg_t *reg, uint32_t value);
 
 void pmb887x_mod_debug_init(
-	DebugChannel *ch,
-	DeviceState *dev,
-	MemoryRegion *mmio,
-	const DebugRegs *regs
+    DebugChannel *ch,
+    DeviceState *dev,
+    MemoryRegion *mmio,
+    const DebugRegs *regs
 );

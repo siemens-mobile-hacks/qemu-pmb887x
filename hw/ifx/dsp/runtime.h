@@ -8,16 +8,16 @@
 typedef struct dsp_runtime_t dsp_runtime_t;
 
 dsp_runtime_t *dsp_runtime_create(
-	const pmb887x_dsp_config_t *config,
-	const uint8_t *program_rom,
-	const uint8_t *data_rom,
-	void *device_opaque,
-	void (*notify_activity)(void *opaque),
-	void (*notify_comm)(void *opaque, uint16_t flags, bool set),
-	int64_t (*get_time_ns)(void *opaque),
-	uint32_t (*ssc_transfer)(void *opaque, uint32_t value),
-	const dsp_ports_t *ports,
-	const DebugChannel *dbg
+    const pmb887x_dsp_config_t *config,
+    const uint8_t *program_rom,
+    const uint8_t *data_rom,
+    void *device_opaque,
+    void (*notify_activity)(void *opaque),
+    void (*notify_comm)(void *opaque, uint16_t flags, bool set),
+    int64_t (*get_time_ns)(void *opaque),
+    uint32_t (*ssc_transfer)(void *opaque, uint32_t value),
+    const dsp_ports_t *ports,
+    const DebugChannel *dbg
 );
 void dsp_runtime_destroy(dsp_runtime_t *runtime);
 void dsp_runtime_reset(dsp_runtime_t *runtime);
@@ -45,10 +45,10 @@ void dsp_runtime_set_input(dsp_runtime_t *runtime, size_t index, bool level);
 void dsp_runtime_set_iq_bus(dsp_runtime_t *runtime, IQBus *iq_bus);
 void dsp_runtime_commit_transmit(dsp_runtime_t *runtime, int64_t idle_until_ns);
 void dsp_runtime_set_gsm_signal(
-	dsp_runtime_t *runtime,
-	pmb887x_dsp_gsm_signal_t signal,
-	bool level,
-	int64_t timestamp_ns
+    dsp_runtime_t *runtime,
+    pmb887x_dsp_gsm_signal_t signal,
+    bool level,
+    int64_t timestamp_ns
 );
 uint16_t dsp_runtime_get_outputs(dsp_runtime_t *runtime);
 uint32_t dsp_runtime_get_pc(const dsp_runtime_t *runtime);
