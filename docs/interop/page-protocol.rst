@@ -99,6 +99,7 @@ Bit     Name            Meaning
 0x0100  ``MUTE``        ``MUTE``
 0x0200  ``REC_AUDIO``   ``REC`` and ``REC_AUDIO``
 0x0400  ``PAUSE``       ``PAUSE``
+0x0800  ``CAMERA``      ``CAMERA`` and ``STATUS``'s ``camera``
 ======  ==============  ===================================================
 
 Bits 0x0004 to 0x0080 are features beyond the display and the keys.  Other
@@ -144,7 +145,10 @@ Offset  Field                  Meaning
 40      ``i32 card[4]``        the card's state; -1, 0, 0, 0 without ``CARD``
 56      ``i32 gsm_state``      the cell's state; -1 without ``GSM_STATE``
 60      ``u8 banked``          0 without ``BANKED``
-61      ``u8[3]``              0
+61      ``u8 camera``          0x1 the guest's camera is on, 0x2 it has used
+                               the last picture; 0 without a
+                               ``videodev-page`` object
+62      ``u8[2]``              0
 ======  =====================  ============================================
 
 ``key_seq_done`` is the ``seq`` of the last edge handed over while edges
@@ -180,6 +184,8 @@ Type    Name             Payload
 0x89    ``CHAN_OPEN``    ``u8 channel``, ``u8 open``
 0x8A    ``REC``          ``u8 on``
 0x8B    ``PAUSE``        ``u8 on``
+0x8C    ``CAMERA``       ``u16 width``, ``u16 height``, ``u16 y``,
+                         ``u16 rows``, then ``width * rows`` RGB triplets
 ======  ===============  ==================================================
 
 ``CARD``, ``MIC``, ``CHAN`` and ``CHAN_OPEN`` belong to the features of
@@ -221,3 +227,16 @@ changed: on ``PAUSE`` on it carries the stopped clock, and on ``PAUSE`` off
 the clock the guest starts from.  Paused, QEMU sends no periodic ``STATUS``
 and stops the console poll until ``PAUSE`` off.  A command applied while
 paused still gets its ``STATUS``.
+
+``CAMERA``
+~~~~~~~~~~
+
+A picture for the guest's camera, taken with ``-object videodev-page,id=ID``
+on a board whose sensor reads a videodev.  A picture over the message limit
+goes as bands of whole rows, from the top and in order; it reaches the guest
+when the last row is in, and a band out of order drops it.  No side is over
+2048 pixels, and QEMU scales the picture and crops it to the sensor's shape.
+
+``STATUS``'s ``camera`` says when to open the host's camera and when to
+close it.  A host sends the next picture once 0x2 is set: the guest shows the
+last one until then, and pictures it has no time for are only copied.

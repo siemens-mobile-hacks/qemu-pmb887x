@@ -92,6 +92,9 @@ system_ss.add(when: vnc, if_true: files('vnc-system.c'), if_false: files('vnc-st
 
 ui_modules = {}
 
+# qapi/qom.json lists its object in every build
+system_ss.add(files('page-camera.c'))
+
 if host_os == 'emscripten'
   wasm_ss = ss.source_set()
   wasm_ss.add(when: [pixman], if_true: [files('page.c', 'page-fork.c', 'page-wasm.c')])
