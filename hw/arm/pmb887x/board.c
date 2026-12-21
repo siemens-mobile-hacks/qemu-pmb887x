@@ -13,6 +13,7 @@
 #include "system/cpus.h"
 #include "system/reset.h"
 #include "system/runstate.h"
+#include "hw/core/irq.h"
 #include "hw/core/loader.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/arm/machines-qom.h"
@@ -403,7 +404,7 @@ static void pmb887x_init(MachineState *machine) {
 
 	// System Control Unit
 	DeviceState *scu = pmb887x_new_cpu_module("SCU");
-	qdev_init_gpio_in_named(scu, pmb887x_power_reset, "RESET", 1);
+	qdev_connect_gpio_out_named(scu, "RESET_REQUEST", 0, qemu_allocate_irq(pmb887x_power_reset, NULL, 0));
 	if (pmb887x_machine->memory_timing)
 		pmb887x_memory_timing_init(CPU(cpu), cgu, scu);
 	object_property_set_bool(OBJECT(scu), "stop_on_watchdog", pmb887x_machine->stop_on_exception, &error_fatal);

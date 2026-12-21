@@ -53,6 +53,7 @@ struct IfxScu {
     qemu_irq module_reset[SCUv2_RST_REQ_I2C_SHIFT + 1];
     qemu_irq ebu_sync;
     qemu_irq rtc_interface;
+    qemu_irq reset_request;
     qemu_irq dsp_request[IFX_DSP_INT_COUNT];
 
     uint32_t cpu_uid[3];
@@ -647,6 +648,11 @@ static const MemoryRegionOps io_ops = {
     }
 };
 
+static void scu_handle_reset_pin(void *opaque, int _n, int level) {
+    IfxScu *p = opaque;
+    qemu_set_irq(p->reset_request, level);
+}
+
 static void scu_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
     IfxScu *p = IFX_SCU(obj);
@@ -682,6 +688,8 @@ static void scu_init(Object *obj) {
     qdev_init_gpio_out_named(dev, p->module_reset, "MODULE_RESET", ARRAY_SIZE(p->module_reset));
     qdev_init_gpio_out_named(dev, &p->ebu_sync, "EBU_SYNC", 1);
     qdev_init_gpio_out_named(dev, &p->rtc_interface, "RTCIF", 1);
+    qdev_init_gpio_in_named(dev, scu_handle_reset_pin, "RESET", 1);
+    qdev_init_gpio_out_named(dev, &p->reset_request, "RESET_REQUEST", 1);
     qdev_init_gpio_out_named(dev, p->dsp_request, "DSP_INT", ARRAY_SIZE(p->dsp_request));
 }
 
