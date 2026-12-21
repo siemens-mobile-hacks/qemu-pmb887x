@@ -6,13 +6,13 @@
 #include "hw/arm/pmb887x/gen/cpu_modules.h"
 #include "hw/arm/pmb887x/gen/cpu_regs.h"
 #include "hw/ifx/mod-regs.h"
-#include "hw/ifx/gpio.h"
 #include "hw/arm/pmb887x/utils/toml.h"
 #include "tomlc17.h"
 
 #include "hw/core/hw-error.h"
 #include "hw/core/irq.h"
 #include "hw/core/pin-net.h"
+#include "hw/core/pinmux.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/qdev.h"
@@ -89,6 +89,27 @@ struct cpu_module_input_net_t {
 	DeviceState *wired_and;
 };
 
+static void cpu_module_add_pad_function(
+	DeviceState *gpio,
+	int pin,
+	int alt,
+	DeviceState *module,
+	const char *line,
+	int n,
+	unsigned directions,
+	enum pmb887x_gpio_pull_t pull
+) {
+	static const int idle_levels[] = {
+		[PMB887X_GPIO_PULL_NONE] = -1,
+		[PMB887X_GPIO_PULL_UP] = 1,
+		[PMB887X_GPIO_PULL_DOWN] = 0,
+	};
+	g_autofree char *pad_name = g_strdup_printf("pad[%d]", pin);
+	PinPad *pad = PIN_PAD(object_resolve_path_component(OBJECT(gpio), pad_name));
+
+	pin_pad_add_function(pad, alt + 1, module, line, n, directions, idle_levels[pull], &error_fatal);
+}
+
 static void cpu_module_add_input(
 	DeviceState *gpio,
 	DeviceState *dev,
@@ -97,14 +118,14 @@ static void cpu_module_add_input(
 ) {
 	cpu_module_input_net_t *net = g_hash_table_lookup(nets, gpio_link->name);
 	if (!net || net->pins == 1) {
-		ifx_gpio_add_function(gpio, gpio_link->pin, gpio_link->alt, dev, gpio_link->name, 0,
+		cpu_module_add_pad_function(gpio, gpio_link->pin, gpio_link->alt, dev, gpio_link->name, 0,
 			PIN_PAD_INPUT, gpio_link->pull);
 		return;
 	}
 
 	if (!net->wired_and)
 		net->wired_and = pmb887x_gpio_new_wired_and(pmb887x_qdev_get_gpio_in(dev, gpio_link->name, 0), net->pins);
-	ifx_gpio_add_function(gpio, gpio_link->pin, gpio_link->alt, net->wired_and, NULL, net->connected++,
+	cpu_module_add_pad_function(gpio, gpio_link->pin, gpio_link->alt, net->wired_and, NULL, net->connected++,
 		PIN_PAD_INPUT, gpio_link->pull);
 }
 
@@ -115,7 +136,7 @@ static void cpu_module_connect_gpios(DeviceState *dev, const pmb887x_cpu_module_
 	g_autoptr(GHashTable) nets = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, g_free);
 	for (int i = 0; i < mod->gpios_count; i++) {
 		const pmb887x_cpu_module_gpio_t *gpio_link = &mod->gpios[i];
-		bool is_pulled_input = (gpio_link->directions & PMB887X_GPIO_DIR_IN) && gpio_link->pull != IFX_GPIO_PULL_NONE;
+		bool is_pulled_input = (gpio_link->directions & PMB887X_GPIO_DIR_IN) && gpio_link->pull != PMB887X_GPIO_PULL_NONE;
 		if (!is_pulled_input)
 			continue;
 		cpu_module_input_net_t *net = g_hash_table_lookup(nets, gpio_link->name);
@@ -130,8 +151,8 @@ static void cpu_module_connect_gpios(DeviceState *dev, const pmb887x_cpu_module_
 		const pmb887x_cpu_module_gpio_t *gpio_link = &mod->gpios[i];
 
 		if (gpio_link->directions & PMB887X_GPIO_DIR_OUT) {
-			ifx_gpio_add_function(gpio, gpio_link->pin, gpio_link->alt, dev, gpio_link->name, 0,
-				PIN_PAD_OUTPUT, IFX_GPIO_PULL_NONE);
+			cpu_module_add_pad_function(gpio, gpio_link->pin, gpio_link->alt, dev, gpio_link->name, 0,
+				PIN_PAD_OUTPUT, PMB887X_GPIO_PULL_NONE);
 		}
 
 		if (gpio_link->directions & PMB887X_GPIO_DIR_IN)

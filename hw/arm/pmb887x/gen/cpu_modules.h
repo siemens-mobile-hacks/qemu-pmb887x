@@ -3,7 +3,6 @@
 #include "qemu/osdep.h"
 
 #include "hw/ifx/dsp-config.h"
-#include "hw/ifx/gpio.h"
 
 enum {
 	PMB887X_DMAC_BUS_AHB1 = 0,
@@ -12,6 +11,12 @@ enum {
 
 #define PMB887X_GPIO_DIR_IN		(1 << 0)
 #define PMB887X_GPIO_DIR_OUT	(1 << 1)
+
+enum pmb887x_gpio_pull_t {
+	PMB887X_GPIO_PULL_NONE,
+	PMB887X_GPIO_PULL_UP,
+	PMB887X_GPIO_PULL_DOWN,
+};
 
 typedef struct pmb887x_cpu_t pmb887x_cpu_t;
 typedef struct pmb887x_cpu_module_t pmb887x_cpu_module_t;
@@ -58,7 +63,7 @@ struct pmb887x_cpu_module_gpio_t {
 	int pin;
 	int alt;
 	uint32_t directions;
-	enum IfxGpioPull pull;
+	enum pmb887x_gpio_pull_t pull;
 };
 
 struct pmb887x_cpu_module_dma_t {

@@ -7,7 +7,6 @@
 #include "hw/core/irq.h"
 #include "hw/core/pinmux.h"
 
-#include "hw/ifx/gpio.h"
 #include "hw/ifx/mod.h"
 #include "regs.h"
 
@@ -81,31 +80,6 @@ static void gpio_sync_pin_state(IfxGpio *p, int id) {
     pin_pad_select(p->pads[id], &selection);
 }
 
-void ifx_gpio_add_function(
-    DeviceState *dev,
-    int pin,
-    int alt,
-    DeviceState *module,
-    const char *line,
-    int n,
-    unsigned directions,
-    enum IfxGpioPull pull
-) {
-    IfxGpio *p = IFX_GPIO(dev);
-    int idle_level;
-    switch (pull) {
-        case IFX_GPIO_PULL_UP:
-            idle_level = 1;
-            break;
-        case IFX_GPIO_PULL_DOWN:
-            idle_level = 0;
-            break;
-        case IFX_GPIO_PULL_NONE:
-            idle_level = -1;
-            break;
-    }
-    pin_pad_add_function(p->pads[pin], alt + 1, module, line, n, directions, idle_level, &error_fatal);
-}
 
 static uint64_t gpio_io_read(void *opaque, hwaddr haddr, unsigned _size) {
     IfxGpio *p = opaque;
