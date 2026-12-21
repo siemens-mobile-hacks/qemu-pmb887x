@@ -21,6 +21,7 @@ struct PinNetMember {
 struct PinNet {
     Object parent_obj;
     char *name;
+    char *label;
     GArray *members;
     GArray *driver_levels;
     GPtrArray *drivers;
@@ -263,7 +264,13 @@ bool pin_net_list_add_name(PinNetList *list, PinNet *net, const char *name, Erro
         return false;
     }
     g_hash_table_insert(list->by_name, g_strdup(name), net);
+    g_free(net->label);
+    net->label = g_strdup(name);
     return true;
+}
+
+const char *pin_net_get_label(PinNet *net) {
+    return net->label ? net->label : net->name;
 }
 
 static void pin_net_init(Object *obj) {
@@ -287,6 +294,7 @@ static void pin_net_finalize(Object *obj) {
     g_array_free(net->driver_levels, true);
     g_ptr_array_free(net->receivers, true);
     g_free(net->name);
+    g_free(net->label);
 }
 
 static void pin_net_list_init(Object *obj) {

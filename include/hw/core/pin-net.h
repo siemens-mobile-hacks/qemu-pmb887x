@@ -60,6 +60,11 @@ PinNet *pin_net_list_get_line(PinNetList *list, DeviceState *dev, const char *li
 bool pin_net_list_add_name(PinNetList *list, PinNet *net, const char *name, Error **errp);
 
 /**
+ * pin_net_get_label: the name last added to @net, or its own name.
+ */
+const char *pin_net_get_label(PinNet *net);
+
+/**
  * pin_net_attach: connect GPIO line @line[@n] of @dev to @net.
  *
  * The line must exist as an input, an output or both, or be a clock of
