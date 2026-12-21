@@ -708,7 +708,7 @@ static void scu_init(Object *obj) {
         qdev_init_gpio_in_named(dev, EXTI_INPUT_HANDLERS[i], name, 1);
     }
     qdev_init_gpio_in_named(dev, scu_pm_int_changed, "PM_INT", 1);
-    qdev_init_gpio_in_named(dev, scu_input_dsp_handler, "DSP_INT", IFX_DSP_MCU_INT_COUNT);
+    qdev_init_gpio_in_named(dev, scu_input_dsp_handler, "DSP_TOMCU", IFX_DSP_MCU_INT_COUNT);
     for (size_t i = 0; i < ARRAY_SIZE(SCU_MODULE_RESETS); i++)
         qdev_init_gpio_out_named(dev, &p->module_reset[i], SCU_MODULE_RESETS[i].name, 1);
     qdev_init_gpio_out_named(dev, &p->ebu_sync, "EBU_SYNC", 1);

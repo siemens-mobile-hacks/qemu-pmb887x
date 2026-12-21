@@ -262,22 +262,31 @@ static void sccu_handle_slpstart(void *opaque, int _line, int level) {
         sccu_start_sleep(p);
 }
 
-static void sccu_handle_wakeup(void *opaque, int source, int level) {
-    static const uint32_t ENABLE_BITS[IFX_SCCU_WAKEUP_COUNT] = {
-        [IFX_SCCU_WAKEUP_RTC] = SCCU_HWWAKEUP_RTC_EN,
-        [IFX_SCCU_WAKEUP_KPD] = SCCU_HWWAKEUP_KPD_EN,
-        [IFX_SCCU_WAKEUP_EXT] = SCCU_HWWAKEUP_EXT_EN,
-        [IFX_SCCU_WAKEUP_ICU] = SCCU_HWWAKEUP_ICU_EN,
-    };
-    IfxSccu *p = opaque;
-    bool is_rising = level && !extract32(p->wakeup_levels, source, 1);
+static void sccu_handle_wakeup(IfxSccu *p, uint32_t source, int level) {
+    bool is_rising = level && !(p->wakeup_levels & source);
 
-    p->wakeup_levels = deposit32(p->wakeup_levels, source, 1, level != 0);
-    if (!is_rising || !(p->hwwakeup & ENABLE_BITS[source]) || p->sccumsta == SCCU_SCCUMSTA_UC_ON)
+    p->wakeup_levels = level ? (p->wakeup_levels | source) : (p->wakeup_levels & ~source);
+    if (!is_rising || !(p->hwwakeup & source) || p->sccumsta == SCCU_SCCUMSTA_UC_ON)
         return;
 
     ifx_src_update(&p->src[SCCU_IRQ_HWWUP], 0, MOD_SRC_SETR);
     sccu_wakeup(p);
+}
+
+static void sccu_handle_rtc_wakeup(void *opaque, int _n, int level) {
+    sccu_handle_wakeup(opaque, SCCU_HWWAKEUP_RTC_EN, level);
+}
+
+static void sccu_handle_kpd_wakeup(void *opaque, int _n, int level) {
+    sccu_handle_wakeup(opaque, SCCU_HWWAKEUP_KPD_EN, level);
+}
+
+static void sccu_handle_ext_wakeup(void *opaque, int _n, int level) {
+    sccu_handle_wakeup(opaque, SCCU_HWWAKEUP_EXT_EN, level);
+}
+
+static void sccu_handle_icu_wakeup(void *opaque, int _n, int level) {
+    sccu_handle_wakeup(opaque, SCCU_HWWAKEUP_ICU_EN, level);
 }
 
 uint32_t ifx_sccu_clc_get(IfxSccu *p) {
@@ -487,7 +496,10 @@ static void sccu_init(Object *obj) {
 
     qdev_init_gpio_out_named(DEVICE(obj), &p->clk_cpu_en, "CLK_CPU_EN", 1);
     qdev_init_gpio_in_named(DEVICE(obj), sccu_handle_slpstart, "SLPSTART", 1);
-    qdev_init_gpio_in_named(DEVICE(obj), sccu_handle_wakeup, "WAKEUP", IFX_SCCU_WAKEUP_COUNT);
+    qdev_init_gpio_in_named(DEVICE(obj), sccu_handle_rtc_wakeup, "RTC_WAKEUP", 1);
+    qdev_init_gpio_in_named(DEVICE(obj), sccu_handle_kpd_wakeup, "KPD_WAKEUP", 1);
+    qdev_init_gpio_in_named(DEVICE(obj), sccu_handle_ext_wakeup, "EXT_WAKEUP", 1);
+    qdev_init_gpio_in_named(DEVICE(obj), sccu_handle_icu_wakeup, "ICU_WAKEUP", 1);
 }
 
 static void sccu_realize(DeviceState *dev, Error **errp) {

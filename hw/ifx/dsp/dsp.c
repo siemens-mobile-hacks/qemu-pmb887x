@@ -631,7 +631,7 @@ static void dsp_init(Object *obj) {
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
     qdev_init_gpio_in_named(DEVICE(obj), dsp_reset_input, "MODULE_RESET", 1);
     qdev_init_gpio_in_named(DEVICE(obj), dsp_interrupt_input, "INT", IFX_DSP_INT_COUNT);
-    qdev_init_gpio_out_named(DEVICE(obj), p->mcu_interrupts, "INT", ARRAY_SIZE(p->mcu_interrupts));
+    qdev_init_gpio_out_named(DEVICE(obj), p->mcu_interrupts, "TOMCU", ARRAY_SIZE(p->mcu_interrupts));
     qdev_init_gpio_in_named(DEVICE(obj), dsp_input0, "DSPIN0", 1);
     qdev_init_gpio_in_named(DEVICE(obj), dsp_input1, "DSPIN1", 1);
     qdev_init_gpio_in_named(DEVICE(obj), dsp_gsm_input, "GSM", IFX_DSP_GSM_SIGNAL_COUNT);
