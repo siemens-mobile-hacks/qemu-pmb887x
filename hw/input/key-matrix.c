@@ -137,8 +137,8 @@ static void key_matrix_init(Object *obj) {
 
     s->high_columns = UINT32_MAX;
     for (uint32_t i = 0; i < KEY_MATRIX_LINES; i++) {
-        g_autofree char *in_name = g_strdup_printf("in%u", i);
-        g_autofree char *out_name = g_strdup_printf("out%u", i);
+        g_autofree char *in_name = g_strdup_printf("IN%u", i);
+        g_autofree char *out_name = g_strdup_printf("OUT%u", i);
 
         s->columns[i] = (KeyMatrixColumn) { s, i };
         qdev_init_gpio_in_named_with_opaque(dev, key_matrix_handle_column, &s->columns[i], in_name, 1);

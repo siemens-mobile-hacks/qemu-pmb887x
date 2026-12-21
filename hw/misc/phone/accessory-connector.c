@@ -227,9 +227,9 @@ void accessory_connector_set_profiles(AccessoryConnector *s,
     s->port_bound = g_new0(BusState *, s->port_count);
     s->input_levels = g_new0(bool, s->input_count);
     s->outputs = g_new0(qemu_irq, s->output_count);
-    qdev_init_gpio_in_named(dev, connector_input_changed, "in",
+    qdev_init_gpio_in_named(dev, connector_input_changed, "IN",
                             s->input_count);
-    qdev_init_gpio_out_named(dev, s->outputs, "out", s->output_count);
+    qdev_init_gpio_out_named(dev, s->outputs, "OUT", s->output_count);
 }
 
 static const ConnectorProfile *connector_find_profile(AccessoryConnector *s,

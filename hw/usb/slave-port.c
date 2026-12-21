@@ -126,7 +126,7 @@ static void usb_slave_port_update_cable(USBSlavePort *port) {
     BusState *bus = port->vbus ? port->reachable_bus : NULL;
 
     if (port->device.bus != bus)
-        qdev_bus_port_bind(DEVICE(port), "device", bus, &error_abort);
+        qdev_bus_port_bind(DEVICE(port), "DEVICE", bus, &error_abort);
 }
 
 static void usb_slave_port_link(DeviceState *dev, BusState *bus, unsigned _flow) {
@@ -152,9 +152,9 @@ static void usb_slave_port_init(Object *obj) {
     USBSlavePort *port = USB_SLAVE_PORT(obj);
     port->power = true;
     port->pullup = true;
-    qdev_init_gpio_in_named(dev, usb_slave_port_set_power, "power", 1);
-    qdev_init_gpio_in_named(dev, usb_slave_port_set_pullup, "pullup", 1);
-    qdev_init_bus_port(dev, &port->device, "device", TYPE_USB_SLAVE_BUS, usb_slave_port_create_endpoint);
+    qdev_init_gpio_in_named(dev, usb_slave_port_set_power, "POWER", 1);
+    qdev_init_gpio_in_named(dev, usb_slave_port_set_pullup, "PULLUP", 1);
+    qdev_init_bus_port(dev, &port->device, "DEVICE", TYPE_USB_SLAVE_BUS, usb_slave_port_create_endpoint);
 
     static const char *const lines[USB_PINS] = {
         [USB_PIN_PORT_DPLUS] = "DPLUS",
@@ -166,7 +166,7 @@ static void usb_slave_port_init(Object *obj) {
     qdev_init_gpio_in_named(dev, usb_slave_port_handle_data, "DMINUS", 1);
     qdev_init_gpio_out_named(dev, &port->dplus, "DPLUS", 1);
     qdev_init_gpio_out_named(dev, &port->dminus, "DMINUS", 1);
-    pin_group_add_port_link(dev, "device", &usb_pin_protocol, lines, "device", usb_slave_port_link);
+    pin_group_add_port_link(dev, "DEVICE", &usb_pin_protocol, lines, "DEVICE", usb_slave_port_link);
 }
 
 static const Property usb_slave_port_properties[] = {

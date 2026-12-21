@@ -46,8 +46,8 @@ static AnalogLoad test_resistor_get_load_b(AnalogPort *port) {
 
 static void test_resistor_init(Object *obj) {
     TestResistor *resistor = TEST_RESISTOR(obj);
-    analog_port_init(&resistor->a, DEVICE(obj), "a", test_resistor_get_load_a);
-    analog_port_init(&resistor->b, DEVICE(obj), "b", test_resistor_get_load_b);
+    analog_port_init(&resistor->a, DEVICE(obj), "A", test_resistor_get_load_a);
+    analog_port_init(&resistor->b, DEVICE(obj), "B", test_resistor_get_load_b);
 }
 
 static const TypeInfo test_types[] = {
@@ -74,9 +74,9 @@ static TestOwner *create_owner(void) {
 static bool create_resistor(double ohms, AnalogWire *a, AnalogWire *b, DeviceState **dev, Error **errp) {
     *dev = qdev_new(TYPE_TEST_RESISTOR);
     TEST_RESISTOR(*dev)->ohms = ohms;
-    qdev_bus_port_bind(*dev, "a", BUS(a), &error_abort);
+    qdev_bus_port_bind(*dev, "A", BUS(a), &error_abort);
     if (b)
-        qdev_bus_port_bind(*dev, "b", BUS(b), &error_abort);
+        qdev_bus_port_bind(*dev, "B", BUS(b), &error_abort);
     return qdev_realize(*dev, NULL, errp);
 }
 
@@ -130,7 +130,7 @@ static void test_divider_chain(void) {
     assert_wire(owner->middle, 1500, 2.0);
     assert_wire(owner->input, 2000, 2.0);
 
-    qdev_bus_port_bind(top, "a", NULL, &error_abort);
+    qdev_bus_port_bind(top, "A", NULL, &error_abort);
     assert_wire(owner->middle, 1200, 0);
     destroy_device(series);
     destroy_device(bottom);

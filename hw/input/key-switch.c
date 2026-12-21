@@ -63,7 +63,7 @@ static void key_switch_reset(DeviceState *dev) {
 static void key_switch_init(Object *obj) {
     KeySwitchState *s = KEY_SWITCH(obj);
 
-    qdev_init_gpio_out_named(DEVICE(obj), &s->out, "out", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &s->out, "OUT", 1);
 }
 
 static const Property key_switch_properties[] = {

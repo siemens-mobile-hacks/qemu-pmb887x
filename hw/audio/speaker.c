@@ -196,7 +196,7 @@ static void speaker_init(Object *obj)
 {
     Speaker *s = SPEAKER(obj);
 
-    audio_line_sink_port_init(&s->input, DEVICE(obj), "in",
+    audio_line_sink_port_init(&s->input, DEVICE(obj), "IN",
                               AUDIO_LINE_SINK(obj));
 }
 

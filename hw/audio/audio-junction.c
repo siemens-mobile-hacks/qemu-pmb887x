@@ -31,11 +31,11 @@ static void audio_junction_init(Object *obj)
 {
     AudioJunction *j = AUDIO_JUNCTION(obj);
 
-    j->output = audio_line_bus_init(DEVICE(obj), "out");
+    j->output = audio_line_bus_init(DEVICE(obj), "OUT");
     audio_router_init(&j->router, &j->output, 1, AUDIO_JUNCTION_INPUT_COUNT,
                       &j->dbg);
-    audio_router_input_init(&j->inputs[0], DEVICE(obj), "in0", &j->router, 0);
-    audio_router_input_init(&j->inputs[1], DEVICE(obj), "in1", &j->router, 1);
+    audio_router_input_init(&j->inputs[0], DEVICE(obj), "IN0", &j->router, 0);
+    audio_router_input_init(&j->inputs[1], DEVICE(obj), "IN1", &j->router, 1);
     audio_router_set_route(&j->router, 0, 0, true, 0);
     audio_router_set_route(&j->router, 0, 1, true, 0);
 }

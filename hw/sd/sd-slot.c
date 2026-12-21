@@ -111,7 +111,7 @@ static void sd_slot_set_inserted(Object *obj, bool is_inserted, Error **errp) {
 
     if (is_inserted && !sd_slot_reopen_snapshot(s, errp))
         return;
-    if (!qdev_bus_port_bind(DEVICE(obj), "card", is_inserted ? s->card_bus : NULL, errp))
+    if (!qdev_bus_port_bind(DEVICE(obj), "CARD", is_inserted ? s->card_bus : NULL, errp))
         return;
     s->is_inserted = is_inserted;
     sd_slot_apply_power(s);
@@ -164,7 +164,7 @@ static void sd_slot_link(DeviceState *dev, BusState *bus, unsigned _flow) {
 
     s->card_bus = bus;
     if (s->is_inserted)
-        qdev_bus_port_bind(dev, "card", bus, &error_abort);
+        qdev_bus_port_bind(dev, "CARD", bus, &error_abort);
     sd_slot_apply_power(s);
     sd_slot_update_cd(s);
 }
@@ -177,9 +177,9 @@ static void sd_slot_init(Object *obj) {
 
     s->is_inserted = true;
     qbus_init(&s->unpowered_bus, sizeof(s->unpowered_bus), TYPE_SD_BUS, DEVICE(obj), "unpowered");
-    qdev_init_bus_port(DEVICE(obj), &s->card_port, "card", TYPE_SD_BUS, sd_slot_create_card);
-    qdev_init_gpio_out_named(DEVICE(obj), &s->cd, "cd", 1);
-    qdev_init_gpio_in_named(DEVICE(obj), sd_slot_handle_power, "power", 1);
+    qdev_init_bus_port(DEVICE(obj), &s->card_port, "CARD", TYPE_SD_BUS, sd_slot_create_card);
+    qdev_init_gpio_out_named(DEVICE(obj), &s->cd, "CD", 1);
+    qdev_init_gpio_in_named(DEVICE(obj), sd_slot_handle_power, "POWER", 1);
 
     static const char *const pins[SD_SIGNALS] = { "CLK", "CMD", "DAT0", "DAT1", "DAT2", "DAT3" };
     const char *lines[SD_PINS] = { NULL };
@@ -189,7 +189,7 @@ static void sd_slot_init(Object *obj) {
             qdev_init_gpio_out_named(DEVICE(obj), &s->pins[i], pins[i], 1);
         lines[SD_PIN_CARD + i] = pins[i];
     }
-    pin_group_add_port_link(DEVICE(obj), "card", &sd_pin_protocol, lines, "card", sd_slot_link);
+    pin_group_add_port_link(DEVICE(obj), "CARD", &sd_pin_protocol, lines, "CARD", sd_slot_link);
 }
 
 static void sd_slot_realize(DeviceState *dev, Error **_errp) {

@@ -77,8 +77,8 @@ static void slider_sensor_init(Object *obj) {
     SliderSensorState *s = SLIDER_SENSOR(obj);
 
     s->is_open = true;
-    qdev_init_gpio_out_named(DEVICE(obj), &s->open_out, "open", 1);
-    qdev_init_gpio_out_named(DEVICE(obj), &s->closed_out, "closed", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &s->open_out, "OPEN", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &s->closed_out, "CLOSED", 1);
 }
 
 static const Property slider_sensor_properties[] = {

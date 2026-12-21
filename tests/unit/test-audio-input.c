@@ -36,7 +36,7 @@ static void test_source_read(AudioInputSourcePort *port, int16_t *frames, size_t
 static void test_source_init(Object *obj) {
     TestInputSource *source = TEST_INPUT_SOURCE(obj);
 
-    audio_input_source_port_init(&source->port, DEVICE(obj), "out", AUDIO_INPUT_SOURCE(obj));
+    audio_input_source_port_init(&source->port, DEVICE(obj), "OUT", AUDIO_INPUT_SOURCE(obj));
 }
 
 static void test_source_class_init(ObjectClass *oc, const void *_data) {
@@ -70,7 +70,7 @@ static DeviceState *test_owner_create(AudioInputBus **bus) {
     DeviceState *owner = qdev_new(TYPE_TEST_BUS_OWNER);
 
     qdev_realize(owner, NULL, &error_fatal);
-    *bus = audio_input_bus_init(owner, "in");
+    *bus = audio_input_bus_init(owner, "IN");
     return owner;
 }
 
@@ -78,7 +78,7 @@ static TestInputSource *test_source_create(AudioInputBus *bus, int16_t sample) {
     TestInputSource *source = TEST_INPUT_SOURCE(qdev_new(TYPE_TEST_INPUT_SOURCE));
 
     source->sample = sample;
-    object_property_set_link(OBJECT(source), "port.out", OBJECT(bus), &error_fatal);
+    object_property_set_link(OBJECT(source), "port.OUT", OBJECT(bus), &error_fatal);
     qdev_realize(DEVICE(source), NULL, &error_fatal);
     return source;
 }
