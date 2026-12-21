@@ -5,6 +5,7 @@
 #include "hw/arm/pmb887x/board/board.h"
 #include "hw/arm/pmb887x/board/keyboard.h"
 #include "hw/arm/pmb887x/utils/toml.h"
+#include "qapi/error.h"
 #include "qemu/error-report.h"
 #include "qemu/log.h"
 #include "qemu/timer.h"
@@ -13,7 +14,7 @@
 typedef struct pmb887x_startup_sequence_t pmb887x_startup_sequence_t;
 
 struct pmb887x_startup_sequence_t {
-	const char *name;
+	char *name;
 	QKeyCode keys[Q_KEY_CODE__MAX];
 	size_t keys_count;
 	uint32_t duration_ms;
@@ -47,9 +48,8 @@ void pmb887x_board_startup_init(void) {
 	if (startup.type == TOML_UNKNOWN)
 		return;
 
-	const char *scenario_name = getenv("PMB887X_STARTUP");
-	if (!scenario_name || !scenario_name[0])
-		scenario_name = "ONLINE";
+	g_autofree char *requested_name = object_property_get_str(OBJECT(qdev_get_machine()), "startup", &error_fatal);
+	const char *scenario_name = requested_name[0] ? requested_name : "ONLINE";
 
 	toml_datum_t scenario = toml_table_get(startup, TOML_TABLE, scenario_name, true);
 	toml_datum_t keys = toml_table_get(scenario, TOML_ARRAY, "keys", true);
@@ -86,7 +86,7 @@ void pmb887x_board_startup_init(void) {
 		startup_sequence.keys[startup_sequence.keys_count++] = qcode;
 	}
 
-	startup_sequence.name = scenario_name;
+	startup_sequence.name = g_strdup(scenario_name);
 	startup_sequence.duration_ms = (uint32_t) duration_seconds * 1000;
 	startup_sequence.activation_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, pmb887x_board_startup_activate, &startup_sequence);
 	startup_sequence.release_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, pmb887x_board_startup_release, &startup_sequence);

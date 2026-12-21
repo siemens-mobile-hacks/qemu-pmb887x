@@ -1124,6 +1124,7 @@ struct ArchCPU {
     uint64_t reset_cbar;
     uint32_t reset_auxcr;
     bool reset_hivecs;
+    bool stop_on_exception;
     uint8_t reset_l0gptsz;
 
     /*

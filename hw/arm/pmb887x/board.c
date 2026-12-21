@@ -40,7 +40,6 @@
 #include "hw/arm/pmb887x/gen/cpu_modules.h"
 #include "hw/arm/pmb887x/gen/cpu_regs.h"
 
-#include "hw/arm/pmb887x/io_bridge.h"
 #include "hw/arm/pmb887x/tpu.h"
 
 #define TYPE_PMB887X_MACHINE MACHINE_TYPE_NAME("pmb887x")
@@ -60,23 +59,19 @@ struct pmb887x_machine_t {
 	char *flash_otp0_file;
 	char *flash_otp1_file;
 	char *flash_efa_file;
+	char *board;
+	char *startup;
+	bool memory_timing;
+	bool wait_for_serial;
+	bool stop_on_exception;
 	bool has_quirks;
 };
 
 static bool power_on_reset = true;
-static bool wait_for_serial;
 
 static uint32_t pmb887x_get_initial_pc(void) {
-#if PMB887X_IO_BRIDGE
-	return 0x00400000;
-#else
-	return wait_for_serial ? 0x00082000 : 0x00000000;
-#endif
-}
-
-static bool pmb887x_has_memory_timing(void) {
-	const char *memory_timing = getenv("PMB887X_MEMORY_TIMING");
-	return memory_timing && strcmp(memory_timing, "1") == 0;
+	pmb887x_machine_t *machine = OBJECT_CHECK(pmb887x_machine_t, qdev_get_machine(), TYPE_PMB887X_MACHINE);
+	return machine->wait_for_serial ? 0x00082000 : 0x00000000;
 }
 
 static void pmb887x_cpu_reset(void *opaque) {
@@ -91,7 +86,8 @@ static void pmb887x_power_reset(void *_opaque, int _id, int level) {
 	if (level)
 		return;
 
-	if (wait_for_serial) {
+	pmb887x_machine_t *machine = OBJECT_CHECK(pmb887x_machine_t, qdev_get_machine(), TYPE_PMB887X_MACHINE);
+	if (machine->wait_for_serial) {
 		power_on_reset = true;
 		qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
 	} else {
@@ -160,14 +156,8 @@ static void pmb887x_init_irq_names(DeviceState *vic) {
 	qdev_prop_set_array(vic, "irq-names", list);
 }
 
-static void pmb887x_connect_uarts(DeviceState *usart0, DeviceState *usart1, DeviceState *usif) {
-	if (!usif && qemu_chr_find("USIF")) {
-		error_report("USIF is unavailable on this CPU");
-		exit(EXIT_FAILURE);
-	}
-
-	DeviceState *ports[] = { usart0, usart1, usif };
-	for (size_t i = 0; i < ARRAY_SIZE(ports); i++) {
+static void pmb887x_connect_uarts(DeviceState *const ports[], size_t count) {
+	for (size_t i = 0; i < count; i++) {
 		DeviceState *port = ports[i];
 		if (!port)
 			continue;
@@ -188,7 +178,7 @@ static void pmb887x_connect_uarts(DeviceState *usart0, DeviceState *usart1, Devi
 			exit(EXIT_FAILURE);
 		}
 		if (chr) {
-			for (size_t j = 0; j < ARRAY_SIZE(ports); j++) {
+			for (size_t j = 0; j < count; j++) {
 				if (j != i && serial_hd(j) == chr) {
 					error_report("UART %s is also assigned to -serial slot %zu", port->id, j);
 					exit(EXIT_FAILURE);
@@ -207,20 +197,13 @@ static void pmb887x_connect_uarts(DeviceState *usart0, DeviceState *usart1, Devi
 }
 
 static void pmb887x_init(MachineState *machine) {
-	const char *board_config_file = getenv("PMB887X_BOARD");
-	if (!board_config_file) {
-		error_report("Please, set board config with env PMB887X_BOARD=path/to/board.cfg");
+	pmb887x_machine_t *pmb887x_machine = OBJECT_CHECK(pmb887x_machine_t, machine, TYPE_PMB887X_MACHINE);
+	if (!pmb887x_machine->board) {
+		error_report("Please, set the board config with -machine pmb887x,board=path/to/board.toml");
 		exit(1);
 	}
 
-	bool has_memory_timing = pmb887x_has_memory_timing();
-
-	pmb887x_board_init(board_config_file);
-
-#if PMB887X_IO_BRIDGE
-	fprintf(stderr, "Waiting for IO bridge...\n");
-	pmb8876_io_bridge_init();
-#endif
+	pmb887x_board_init(pmb887x_machine->board);
 
 	MemoryRegion *sysmem = get_system_memory();
 
@@ -235,6 +218,7 @@ static void pmb887x_init(MachineState *machine) {
 		object_property_set_bool(cpuobj, "vfp", false, &error_fatal);
 
 	cpu->ctr = pmb887x_board()->cpu == CPU_PMB8876 ? CTR_ICACHE_16K : CTR_ICACHE_8K;
+	object_property_set_bool(cpuobj, "stop-on-exception", pmb887x_machine->stop_on_exception, &error_fatal);
 
 	object_property_set_bool(cpuobj, "realized", false, &error_fatal);
 
@@ -297,7 +281,7 @@ static void pmb887x_init(MachineState *machine) {
 	clock_set_callback(cpu_clock, pmb887x_cpu_clock_update, cpu_clock, ClockUpdate);
 	clock_set_source(cpu_clock, qdev_get_clock_out(cgu, "CPU"));
 	pmb887x_cpu_clock_update(cpu_clock, ClockUpdate);
-	if (has_memory_timing)
+	if (pmb887x_machine->memory_timing)
 		pmb887x_bus_init(cgu);
 
 	// Port Control Logic
@@ -387,6 +371,9 @@ static void pmb887x_init(MachineState *machine) {
 	if (pmb887x_board()->cpu == CPU_PMB8876) {
 		usif = pmb887x_new_cpu_module("USIF");
 		sysbus_realize_and_unref(SYS_BUS_DEVICE(usif), &error_fatal);
+	} else if (qemu_chr_find("USIF")) {
+		error_report("USIF is unavailable on this CPU");
+		exit(EXIT_FAILURE);
 	}
 
 	// DIF
@@ -414,11 +401,9 @@ static void pmb887x_init(MachineState *machine) {
 	// System Control Unit
 	DeviceState *scu = pmb887x_new_cpu_module("SCU");
 	qdev_init_gpio_in_named(scu, pmb887x_power_reset, "RESET", 1);
-	if (has_memory_timing)
+	if (pmb887x_machine->memory_timing)
 		pmb887x_memory_timing_init(CPU(cpu), cgu, scu);
-	const char *stop_on_excp = getenv("QEMU_ARM_STOP_ON_EXCP");
-	if (stop_on_excp && strcmp(stop_on_excp, "1") == 0)
-		object_property_set_bool(OBJECT(scu), "stop_on_watchdog", true, &error_fatal);
+	object_property_set_bool(OBJECT(scu), "stop_on_watchdog", pmb887x_machine->stop_on_exception, &error_fatal);
 	object_property_set_link(OBJECT(scu), "brom_mirror", OBJECT(brom_mirror), &error_fatal);
 	object_property_set_link(OBJECT(scu), "sccu", OBJECT(sccu), &error_fatal);
 	object_property_set_link(OBJECT(scu), "dmac", OBJECT(dmac), &error_fatal);
@@ -500,23 +485,18 @@ static void pmb887x_init(MachineState *machine) {
 	DeviceState *ebuc = pmb887x_new_cpu_module("EBU");
 
 	pmb887x_cpu_modules_post_init();
-	pmb887x_machine_t *pmb887x_machine = OBJECT_CHECK(pmb887x_machine_t, machine, TYPE_PMB887X_MACHINE);
 	pmb887x_board_init_devices(qdev_get_child_bus(ebuc, "EBU"), pmb887x_machine->gsm_network);
 	pmb887x_cpu_connect_dedicated_pins();
 	pin_net_list_realize(pmb887x_board()->nets, &error_fatal);
 	pin_groups_resolve(pmb887x_board()->nets, &error_fatal);
 
-	pmb887x_connect_uarts(usart0, usart1, usif);
+	DeviceState *uarts[] = { usart0, usart1, usif };
+	pmb887x_connect_uarts(uarts, ARRAY_SIZE(uarts));
 
 	sysbus_realize_and_unref(SYS_BUS_DEVICE(ebuc), &error_fatal);
 	pmb887x_board_startup_init();
 
-#if PMB887X_IO_BRIDGE
-	pmb8876_io_bridge_set_vic(vic);
-#else
-	const char *wait_for_serial_flag = getenv("PMB887X_WAIT_FOR_SERIAL");
-	wait_for_serial = wait_for_serial_flag && strcmp(wait_for_serial_flag, "1") == 0;
-	if (wait_for_serial) {
+	if (pmb887x_machine->wait_for_serial) {
 		uint8_t wait_for_serial_rom[] = {
 			0xf1, 0x04, 0xa0, 0xe3, 0x42, 0x1f, 0xa0, 0xe3, 0x00, 0x10, 0x80, 0xe5,
 			0x76, 0x1f, 0xa0, 0xe3, 0x18, 0x10, 0x80, 0xe5, 0x0c, 0x10, 0xa0, 0xe3,
@@ -528,7 +508,6 @@ static void pmb887x_init(MachineState *machine) {
 		};
 		rom_add_blob_fixed("BROM", wait_for_serial_rom, sizeof(wait_for_serial_rom), 0x00082000);
 	}
-#endif
 	cpu_set_pc(CPU(cpu), pmb887x_get_initial_pc());
 }
 
@@ -600,6 +579,50 @@ static void machine_set_flash_efa_file(Object *obj, const char *value, Error **_
 	machine->flash_efa_file = g_strdup(value);
 }
 
+static char *machine_get_board(Object *obj, Error **_errp) {
+	return g_strdup(OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->board ?: "");
+}
+
+static void machine_set_board(Object *obj, const char *value, Error **_errp) {
+	pmb887x_machine_t *machine = OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE);
+	g_free(machine->board);
+	machine->board = g_strdup(value);
+}
+
+static char *machine_get_startup(Object *obj, Error **_errp) {
+	return g_strdup(OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->startup ?: "");
+}
+
+static void machine_set_startup(Object *obj, const char *value, Error **_errp) {
+	pmb887x_machine_t *machine = OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE);
+	g_free(machine->startup);
+	machine->startup = g_strdup(value);
+}
+
+static bool machine_get_memory_timing(Object *obj, Error **_errp) {
+	return OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->memory_timing;
+}
+
+static void machine_set_memory_timing(Object *obj, bool value, Error **_errp) {
+	OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->memory_timing = value;
+}
+
+static bool machine_get_wait_for_serial(Object *obj, Error **_errp) {
+	return OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->wait_for_serial;
+}
+
+static void machine_set_wait_for_serial(Object *obj, bool value, Error **_errp) {
+	OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->wait_for_serial = value;
+}
+
+static bool machine_get_stop_on_exception(Object *obj, Error **_errp) {
+	return OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->stop_on_exception;
+}
+
+static void machine_set_stop_on_exception(Object *obj, bool value, Error **_errp) {
+	OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->stop_on_exception = value;
+}
+
 static void machine_instance_finalize(Object *obj) {
 	pmb887x_machine_t *machine = OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE);
 	g_free(machine->fullflash);
@@ -608,6 +631,8 @@ static void machine_instance_finalize(Object *obj) {
 	g_free(machine->flash_otp0_file);
 	g_free(machine->flash_otp1_file);
 	g_free(machine->flash_efa_file);
+	g_free(machine->board);
+	g_free(machine->startup);
 }
 
 static void pmb887x_instance_init(Object *obj) {
@@ -634,6 +659,12 @@ static void pmb887x_class_init(ObjectClass *oc, const void *data) {
 	object_class_property_add_str(oc, "flash-otp0-file", machine_get_flash_otp0_file, machine_set_flash_otp0_file);
 	object_class_property_add_str(oc, "flash-otp1-file", machine_get_flash_otp1_file, machine_set_flash_otp1_file);
 	object_class_property_add_str(oc, "flash-efa-file", machine_get_flash_efa_file, machine_set_flash_efa_file);
+	object_class_property_add_str(oc, "board", machine_get_board, machine_set_board);
+	object_class_property_add_str(oc, "startup", machine_get_startup, machine_set_startup);
+	object_class_property_add_bool(oc, "memory-timing", machine_get_memory_timing, machine_set_memory_timing);
+	object_class_property_add_bool(oc, "wait-for-serial", machine_get_wait_for_serial, machine_set_wait_for_serial);
+	object_class_property_add_bool(oc, "stop-on-exception", machine_get_stop_on_exception,
+		machine_set_stop_on_exception);
 }
 
 static const TypeInfo pmb887x_type = {
