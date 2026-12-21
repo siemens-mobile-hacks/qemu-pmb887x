@@ -2,6 +2,7 @@
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/hw-error.h"
+#include "system/debug-channel.h"
 #include "system/memory.h"
 #include "qapi/error.h"
 #include "qemu/bswap.h"
@@ -1513,7 +1514,8 @@ static int dmac_err_irq_router(void *_opaque, int _event_id) {
 
 static void dmac_realize(DeviceState *dev, Error **errp) {
     Pl080Dmac *p = PL080_DMAC(dev);
-    ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &pl080_dmac_debug_regs);
+    debug_channel_init_device_regs(&p->dbg, dev, &pl080_dmac_debug_regs);
+    debug_channel_attach_mr(&p->dbg, &p->mmio, 0);
 
     if (!clock_has_source(p->clock)) {
         error_setg(errp, "DMAC 'clk' input is not connected");
