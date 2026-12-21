@@ -1,4 +1,5 @@
-#include "hw/arm/pmb887x/board/timings/memory.h"
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "memory.h"
 
 #include "accel/tcg/memory-timing.h"
 #include "hw/core/clock.h"
@@ -14,31 +15,35 @@
  * A cost of the path through EBU in 1/1000 CPU cycles: CPU cycles, EBU cycles, and CPU cycles of the synchronizer
  * that SCU_EBUCLC2.FLAG1 enables. Fitted by bsp/unit cpu-timing over CPU, AHB and EBU clock combinations.
  */
-typedef struct {
+typedef struct Pmb887xEbuCost Pmb887xEbuCost;
+
+struct Pmb887xEbuCost {
     uint32_t cpu;
     uint32_t ebu;
     uint32_t sync;
-} pmb887x_ebu_cost_t;
+};
 
-typedef struct {
+typedef struct Pmb887xMemoryTiming Pmb887xMemoryTiming;
+
+struct Pmb887xMemoryTiming {
     CPUState *cpu;
     Clock *cpu_clock;
     Clock *ebu_clock;
     bool ebu_sync;
     TCGMemoryTiming timings[TCG_MEMORY_TIMING_MAX];
     unsigned timings_count;
-} pmb887x_memory_timing_t;
+};
 
-static const pmb887x_ebu_cost_t SDRAM_READ_FIRST = { 6960, 17200, 2240 };
-static const pmb887x_ebu_cost_t SDRAM_LINE = { 5040, 24610, 1690 };
-static const pmb887x_ebu_cost_t SDRAM_WRITE = { 1750, 8600, 1650 };
-static const pmb887x_ebu_cost_t SDRAM_WRITE_LINE = { 7200, 10750, 3550 };
-static const pmb887x_ebu_cost_t SDRAM_COPY = { 20100, 58880, 2440 };
-static const pmb887x_ebu_cost_t FLASH_CODE_FIRST = { 10080, 27700, 2040 };
-static const pmb887x_ebu_cost_t FLASH_READ_FIRST = { 6160, 26880, 2240 };
-static const pmb887x_ebu_cost_t FLASH_LINE = { 4290, 33250, 2200 };
+static const Pmb887xEbuCost SDRAM_READ_FIRST = { 6960, 17200, 2240 };
+static const Pmb887xEbuCost SDRAM_LINE = { 5040, 24610, 1690 };
+static const Pmb887xEbuCost SDRAM_WRITE = { 1750, 8600, 1650 };
+static const Pmb887xEbuCost SDRAM_WRITE_LINE = { 7200, 10750, 3550 };
+static const Pmb887xEbuCost SDRAM_COPY = { 20100, 58880, 2440 };
+static const Pmb887xEbuCost FLASH_CODE_FIRST = { 10080, 27700, 2040 };
+static const Pmb887xEbuCost FLASH_READ_FIRST = { 6160, 26880, 2240 };
+static const Pmb887xEbuCost FLASH_LINE = { 4290, 33250, 2200 };
 
-static uint32_t pmb887x_ebu_cost(const pmb887x_ebu_cost_t *cost, uint64_t cpu_hz, uint64_t ebu_hz, bool sync) {
+static uint32_t pmb887x_ebu_cost(const Pmb887xEbuCost *cost, uint64_t cpu_hz, uint64_t ebu_hz, bool sync) {
     return cost->cpu + cost->ebu * cpu_hz / ebu_hz + (sync ? cost->sync : 0);
 }
 
@@ -83,7 +88,7 @@ static TCGMemoryTiming pmb887x_memory_timing_from_clocks(uint64_t cpu_hz, uint64
 }
 
 /* Every clock combination seen gets a timing class of its own, so TBs keep the costs they were translated with. */
-static unsigned pmb887x_memory_timing_index(pmb887x_memory_timing_t *p, const TCGMemoryTiming *timing) {
+static unsigned pmb887x_memory_timing_index(Pmb887xMemoryTiming *p, const TCGMemoryTiming *timing) {
     for (unsigned i = 0; i < p->timings_count; i++) {
         if (memcmp(&p->timings[i], timing, sizeof(*timing)) == 0)
             return i;
@@ -96,7 +101,7 @@ static unsigned pmb887x_memory_timing_index(pmb887x_memory_timing_t *p, const TC
     return p->timings_count - 1;
 }
 
-static void pmb887x_memory_timing_update(pmb887x_memory_timing_t *p) {
+static void pmb887x_memory_timing_update(Pmb887xMemoryTiming *p) {
     uint64_t cpu_hz = clock_get_hz(p->cpu_clock);
     uint64_t ebu_hz = clock_get_hz(p->ebu_clock);
 
@@ -114,14 +119,14 @@ static void pmb887x_memory_timing_clock_update(void *opaque, ClockEvent _event) 
 }
 
 static void pmb887x_memory_timing_sync_input(void *opaque, int _n, int level) {
-    pmb887x_memory_timing_t *p = opaque;
+    Pmb887xMemoryTiming *p = opaque;
 
     p->ebu_sync = level != 0;
     pmb887x_memory_timing_update(p);
 }
 
 void pmb887x_memory_timing_init(CPUState *cpu, DeviceState *cgu, DeviceState *scu) {
-    pmb887x_memory_timing_t *p = g_new0(pmb887x_memory_timing_t, 1);
+    Pmb887xMemoryTiming *p = g_new0(Pmb887xMemoryTiming, 1);
 
     p->cpu = cpu;
     p->cpu_clock = clock_new(OBJECT(cgu), "memory-timing-cpu-clock");

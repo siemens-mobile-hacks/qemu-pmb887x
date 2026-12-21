@@ -1,6 +1,4 @@
-/*
- * ARM TCM
- * */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qapi/error.h"
 #include "hw/core/sysbus.h"
@@ -13,12 +11,10 @@
 
 
 #define TYPE_PMB887X_TCM    "pmb887x-tcm"
-#define PMB887X_TCM(obj)    OBJECT_CHECK(pmb887x_tcm_t, (obj), TYPE_PMB887X_TCM)
+OBJECT_DECLARE_SIMPLE_TYPE(Pmb887xTcm, PMB887X_TCM)
 #define DTCM_PHYS_BASE      (1ULL << 32)
 
-typedef struct pmb887x_tcm_t pmb887x_tcm_t;
-
-struct pmb887x_tcm_t {
+struct Pmb887xTcm {
     SysBusDevice parent_obj;
     MemoryRegion memory[2];
     uint32_t regs[2];
@@ -26,10 +22,7 @@ struct pmb887x_tcm_t {
     DebugChannel dbg;
 };
 
-/*
- *  TCM
- */
-static void tcm_update_state(pmb887x_tcm_t *p, int i) {
+static void tcm_update_state(Pmb887xTcm *p, int i) {
     char tcm_names[] = { 'D', 'I' };
     uint32_t base = p->regs[i] & 0xFFFFF000;
     uint32_t size = (p->regs[i] >> 2) & 0x1F;
@@ -60,17 +53,17 @@ static void tcm_update_state(pmb887x_tcm_t *p, int i) {
 }
 
 static uint64_t pmb8876_dtcm_read(CPUARMState *env, const ARMCPRegInfo *ri) {
-    pmb887x_tcm_t *p = ri->opaque;
+    Pmb887xTcm *p = ri->opaque;
     return p->regs[0];
 }
 
 static uint64_t pmb8876_itcm_read(CPUARMState *env, const ARMCPRegInfo *ri) {
-    pmb887x_tcm_t *p = ri->opaque;
+    Pmb887xTcm *p = ri->opaque;
     return p->regs[1];
 }
 
 static void pmb8876_dtcm_write(CPUARMState *env, const ARMCPRegInfo *ri, uint64_t value) {
-    pmb887x_tcm_t *p = ri->opaque;
+    Pmb887xTcm *p = ri->opaque;
     if (p->regs[0] != value) {
         p->regs[0] = value;
         tcm_update_state(p, 0);
@@ -78,7 +71,7 @@ static void pmb8876_dtcm_write(CPUARMState *env, const ARMCPRegInfo *ri, uint64_
 }
 
 static void pmb8876_itcm_write(CPUARMState *env, const ARMCPRegInfo *ri, uint64_t value) {
-    pmb887x_tcm_t *p = ri->opaque;
+    Pmb887xTcm *p = ri->opaque;
     if (p->regs[1] != value) {
         p->regs[1] = value;
         tcm_update_state(p, 1);
@@ -103,17 +96,17 @@ static const ARMCPRegInfo tcm_cp_reginfo[] = {
 };
 
 static const Property tcm_properties[] = {
-    DEFINE_PROP_LINK("cpu", pmb887x_tcm_t, cpu, TYPE_CPU, CPUState *),
+    DEFINE_PROP_LINK("cpu", Pmb887xTcm, cpu, TYPE_CPU, CPUState *),
 };
 
 static void tcm_init(Object *obj) {
-    pmb887x_tcm_t *p = PMB887X_TCM(obj);
+    Pmb887xTcm *p = PMB887X_TCM(obj);
     memory_region_init_ram(&p->memory[0], NULL, "BTCM", 8 * 1024, &error_fatal);
     memory_region_init_ram(&p->memory[1], NULL, "ATCM", 8 * 1024, &error_fatal);
 }
 
 static void tcm_reset(DeviceState *dev) {
-    pmb887x_tcm_t *p = PMB887X_TCM(dev);
+    Pmb887xTcm *p = PMB887X_TCM(dev);
 
     p->regs[0] = 0x10;
     p->regs[1] = 0x10;
@@ -122,7 +115,7 @@ static void tcm_reset(DeviceState *dev) {
 }
 
 static void tcm_realize(DeviceState *dev, Error **errp) {
-    pmb887x_tcm_t *p = PMB887X_TCM(dev);
+    Pmb887xTcm *p = PMB887X_TCM(dev);
     debug_channel_init_device(&p->dbg, dev);
     memory_region_add_subregion(p->cpu->memory, DTCM_PHYS_BASE, &p->memory[0]);
 
@@ -143,7 +136,7 @@ static void tcm_class_init(ObjectClass *klass, const void *data) {
 static const TypeInfo tcm_info = {
     .name           = TYPE_PMB887X_TCM,
     .parent         = TYPE_SYS_BUS_DEVICE,
-    .instance_size  = sizeof(struct pmb887x_tcm_t),
+    .instance_size  = sizeof(Pmb887xTcm),
     .instance_init  = tcm_init,
     .class_init     = tcm_class_init,
 };

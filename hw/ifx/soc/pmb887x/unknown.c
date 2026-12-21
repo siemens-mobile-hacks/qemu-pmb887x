@@ -1,17 +1,13 @@
-/*
- * Unknown memory
- * */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
 #include "system/memory.h"
 #include "system/debug-channel.h"
 
 #define TYPE_PMB887X_UNKNOWN    "pmb887x-unknown"
-#define PMB887X_UNKNOWN(obj)    OBJECT_CHECK(pmb887x_unknown_t, (obj), TYPE_PMB887X_UNKNOWN)
+OBJECT_DECLARE_SIMPLE_TYPE(Pmb887xUnknown, PMB887X_UNKNOWN)
 
-typedef struct pmb887x_unknown_t pmb887x_unknown_t;
-
-struct pmb887x_unknown_t {
+struct Pmb887xUnknown {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
@@ -43,13 +39,13 @@ static const MemoryRegionOps io_ops = {
 };
 
 static void unknown_init(Object *obj) {
-    pmb887x_unknown_t *p = PMB887X_UNKNOWN(obj);
+    Pmb887xUnknown *p = PMB887X_UNKNOWN(obj);
     memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-unknown", 0x100000000);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 }
 
 static void unknown_realize(DeviceState *dev, Error **errp) {
-    pmb887x_unknown_t *p = PMB887X_UNKNOWN(dev);
+    Pmb887xUnknown *p = PMB887X_UNKNOWN(dev);
 
     debug_channel_init_device(&p->dbg, dev);
     debug_channel_attach_mr(&p->dbg, &p->mmio, 0);
@@ -64,7 +60,7 @@ static void unknown_class_init(ObjectClass *klass, const void *data) {
 static const TypeInfo unknown_info = {
     .name           = TYPE_PMB887X_UNKNOWN,
     .parent         = TYPE_SYS_BUS_DEVICE,
-    .instance_size  = sizeof(struct pmb887x_unknown_t),
+    .instance_size  = sizeof(Pmb887xUnknown),
     .instance_init  = unknown_init,
     .class_init     = unknown_class_init,
 };
