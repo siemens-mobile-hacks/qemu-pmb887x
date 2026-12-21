@@ -112,6 +112,21 @@ void page_quit(void);
  */
 void page_accessory_plug(const char *name);
 
+/* page_camera_state(): the phone's camera is on; it has used the last picture */
+#define PAGE_CAMERA_ON          0x1
+#define PAGE_CAMERA_WANTS       0x2
+#define PAGE_CAMERA_MAX_SIDE    2048
+
+/*
+ * The camera (-object videodev-page).  A picture is 8-bit RGB triplets with
+ * no row padding: page_camera_buf() returns where one goes, or NULL for a
+ * size it does not take, and page_camera_put() hands it to the phone, which
+ * scales it.  Both on the transport's thread.
+ */
+int page_camera_state(void);
+uint8_t *page_camera_buf(uint32_t width, uint32_t height);
+void page_camera_put(void);
+
 /* Once, at display init. */
 void page_core_init(void);
 
@@ -127,6 +142,7 @@ void page_core_init(void);
 #define PAGE_CAP_MUTE           0x0100
 #define PAGE_CAP_REC_AUDIO      0x0200
 #define PAGE_CAP_PAUSE          0x0400
+#define PAGE_CAP_CAMERA         0x0800
 
 /* PageFeatures.card ops */
 #define PAGE_CARD_EJECT     1

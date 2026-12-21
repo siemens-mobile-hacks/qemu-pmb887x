@@ -49,6 +49,7 @@
 #define PAGE_REC_CHANNELS       2
 /* REC_AUDIO flags: the output voice stopped (no frames come with it) */
 #define PAGE_REC_END            0x0001
+#define PAGE_CAMERA_HEADER      8
 
 enum {
     MSG_HELLO       = 0x01,
@@ -68,6 +69,7 @@ enum {
     MSG_CHAN_OPEN   = 0x89,
     MSG_REC         = 0x8A,
     MSG_PAUSE       = 0x8B,
+    MSG_CAMERA      = 0x8C,
 };
 
 enum {
@@ -115,6 +117,9 @@ typedef struct PageIpc {
     CaptureVoiceOut *rec_cap;
 
     bool paused;            /* stopped by PAUSE, so PAUSE off starts it */
+
+    uint8_t *camera;        /* the picture CAMERA is filling, or NULL */
+    uint32_t camera_width, camera_height, camera_rows;
 } PageIpc;
 
 static PageIpc ipc;
@@ -202,7 +207,7 @@ static void ipc_chan(uint8_t channel, const uint8_t *buf, size_t len)
 static uint32_t ipc_caps(void)
 {
     uint32_t caps = PAGE_CAP_KEYS_TIMED | PAGE_CAP_MUTE | PAGE_CAP_REC_AUDIO |
-                    PAGE_CAP_PAUSE;
+                    PAGE_CAP_PAUSE | PAGE_CAP_CAMERA;
 
     if (object_class_by_name(TYPE_ACCESSORY_CONNECTOR)) {
         caps |= PAGE_CAP_ACCESSORY;
@@ -387,6 +392,7 @@ static void ipc_status_fill(uint8_t *r)
                      f->gsm_state() : -1);
     r[60] = (ipc.caps & PAGE_CAP_BANKED) && f->clock_banked &&
             f->clock_banked();
+    r[61] = page_camera_state();
 }
 
 /* sends a STATUS only when a field changed since the last one, or is due */
@@ -577,6 +583,43 @@ static void ipc_mic(const uint8_t *p, size_t len)
     }
 }
 
+/* a picture is over the message limit, so it comes as bands of rows in order */
+static void ipc_camera(const uint8_t *p, size_t len)
+{
+    uint32_t width, height, y, rows;
+    size_t row_bytes;
+
+    if (len < PAGE_CAMERA_HEADER) {
+        return;
+    }
+    width = lduw_le_p(p);
+    height = lduw_le_p(p + 2);
+    y = lduw_le_p(p + 4);
+    rows = lduw_le_p(p + 6);
+    row_bytes = (size_t)width * 3;
+
+    if (y == 0) {
+        ipc.camera = page_camera_buf(width, height);
+        ipc.camera_width = width;
+        ipc.camera_height = height;
+        ipc.camera_rows = 0;
+    }
+    if (!ipc.camera || width != ipc.camera_width ||
+        height != ipc.camera_height || y != ipc.camera_rows ||
+        !rows || rows > height - y ||
+        len - PAGE_CAMERA_HEADER != row_bytes * rows) {
+        ipc.camera = NULL;
+        return;
+    }
+    memcpy(ipc.camera + row_bytes * y, p + PAGE_CAMERA_HEADER,
+           row_bytes * rows);
+    ipc.camera_rows += rows;
+    if (ipc.camera_rows == height) {
+        ipc.camera = NULL;
+        page_camera_put();
+    }
+}
+
 static void ipc_handle(uint8_t type, const uint8_t *p, size_t len)
 {
     const PageFeatures *f = page_features;
@@ -635,6 +678,9 @@ static void ipc_handle(uint8_t type, const uint8_t *p, size_t len)
     }
     case MSG_MIC:
         ipc_mic(p, len);
+        break;
+    case MSG_CAMERA:
+        ipc_camera(p, len);
         break;
     case MSG_MUTE:
         if (len >= 1) {
