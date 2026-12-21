@@ -109,10 +109,16 @@ static void soc_init(Object *obj) {
     p->modules = g_new0(DeviceState *, chip->modules_count);
     for (size_t i = 0; i < chip->modules_count; i++) {
         const Pmb887xChipModule *mod = &chip->modules[i];
-        DeviceState *dev = qdev_new(mod->type);
+        DeviceState *dev;
 
+        if (mod->wrapper[0]) {
+            dev = DEVICE(object_resolve_path_component(OBJECT(soc_get_device(p, mod->wrapper)), "kernel"));
+            object_property_add_const_link(obj, mod->name, OBJECT(dev));
+        } else {
+            dev = qdev_new(mod->type);
+            object_property_add_child(obj, mod->name, OBJECT(dev));
+        }
         dev->id = g_strdup(mod->name);
-        object_property_add_child(obj, mod->name, OBJECT(dev));
         qdev_prop_set_uint32(dev, "revision", mod->id & MOD_ID_REV);
         if (object_property_find(OBJECT(dev), "peripheral-id"))
             qdev_prop_set_uint32(dev, "peripheral-id", mod->id);
@@ -184,7 +190,8 @@ static bool soc_init_memory(Pmb887xSoc *p, Error **errp) {
 static void soc_wire_module(Pmb887xSoc *p, const Pmb887xChipModule *mod, DeviceState *dev) {
     SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
 
-    sysbus_mmio_map(sbd, 0, mod->base);
+    if (!mod->wrapper[0])
+        sysbus_mmio_map(sbd, 0, mod->base);
     if (mod->bus[0])
         pmb887x_bus_add_region(mod->bus, sysbus_mmio_get_region(sbd, 0));
     if (mod->clock[0])
@@ -315,7 +322,7 @@ static void soc_wire_due(Pmb887xSoc *p, int index, bool realized) {
     }
 }
 
-static bool soc_realize_module(Pmb887xSoc *p, size_t index, Error **errp) {
+static void soc_prepare_module(Pmb887xSoc *p, size_t index) {
     const Pmb887xChip *chip = p->chip;
     const Pmb887xChipModule *mod = &chip->modules[index];
     DeviceState *dev = p->modules[index];
@@ -327,10 +334,25 @@ static bool soc_realize_module(Pmb887xSoc *p, size_t index, Error **errp) {
     }
     soc_configure_module(p, mod->name, dev);
     soc_wire_due(p, index, false);
-    if (!sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), errp))
+}
+
+/* A wrapper realizes the kernels that follow it in the module table. */
+static bool soc_realize_module(Pmb887xSoc *p, size_t index, Error **errp) {
+    const Pmb887xChip *chip = p->chip;
+    const char *name = chip->modules[index].name;
+    size_t end = index + 1;
+
+    while (end < chip->modules_count && strcmp(chip->modules[end].wrapper, name) == 0)
+        end++;
+
+    for (size_t i = index; i < end; i++)
+        soc_prepare_module(p, i);
+    if (!sysbus_realize_and_unref(SYS_BUS_DEVICE(p->modules[index]), errp))
         return false;
-    soc_start_module(p, mod->name, dev);
-    soc_wire_due(p, index, true);
+    for (size_t i = index; i < end; i++) {
+        soc_start_module(p, chip->modules[i].name, p->modules[i]);
+        soc_wire_due(p, i, true);
+    }
     return true;
 }
 
@@ -464,7 +486,7 @@ static void soc_realize(DeviceState *dev, Error **errp) {
     /* The EBU finds its memories through the pin nets, so it realizes after them. */
     size_t ebu = soc_get_index(p, "EBU");
     for (size_t i = 0; i < chip->modules_count; i++) {
-        if (i != ebu && !soc_realize_module(p, i, errp))
+        if (i != ebu && !chip->modules[i].wrapper[0] && !soc_realize_module(p, i, errp))
             return;
     }
 

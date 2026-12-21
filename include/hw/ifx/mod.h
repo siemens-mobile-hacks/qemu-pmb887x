@@ -38,6 +38,7 @@ struct IfxClc {
     void *callback_opaque;
     IfxClcGuard guard;
     IfxClcGuard extra_guard;
+    MemoryRegion *gated_mmio;
     uint64_t offset;
     uint32_t flags;
     bool sleeping;
@@ -88,6 +89,7 @@ uint32_t ifx_clc_get(IfxClc *reg);
 void ifx_clc_set(IfxClc *reg, uint32_t value);
 void ifx_clc_guard_mmio(IfxClc *reg, DebugChannel *dbg, MemoryRegion *mmio, uint64_t clc_offset);
 void ifx_clc_guard_extra_mmio(IfxClc *reg, DebugChannel *dbg, MemoryRegion *mmio, uint32_t flags);
+void ifx_clc_gate_mmio(IfxClc *reg, MemoryRegion *mmio);
 
 // Service Routing Config
 void ifx_src_init(IfxSrc *reg, qemu_irq irq);

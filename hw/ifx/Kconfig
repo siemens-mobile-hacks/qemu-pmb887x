@@ -52,6 +52,7 @@ config IFX_KEYPAD
 config IFX_MMCI
     bool
     select IFX_MOD
+    select PL180_MCI
     select PIN_GROUP
     select SD_SLOT
 
@@ -140,4 +141,3 @@ config PMB887X_SOC
     select IFX_USIF
     select IFX_VIC
     select PL080_DMAC
-    select PL180_MCI

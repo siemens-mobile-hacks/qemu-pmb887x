@@ -48,6 +48,7 @@ struct Pmb887xChipModule {
     uint32_t base;
     const char *clock;
     const char *bus;
+    const char *wrapper;
     const int *irqs;
     size_t irqs_count;
     const Pmb887xChipGpioFunction *gpios;

@@ -8,13 +8,11 @@
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
+#include "hw/amba/pl180-mci.h"
 #include "hw/sd/sd.h"
 #include "system/debug-channel.h"
 
 #include "regs.h"
-
-#define TYPE_PL180_MCI    "pl180-mci"
-OBJECT_DECLARE_SIMPLE_TYPE(Pl180Mci, PL180_MCI)
 
 #define MCI_FIFO_WORDS              16
 #define MCI_FIFO_HALF_WORDS         8

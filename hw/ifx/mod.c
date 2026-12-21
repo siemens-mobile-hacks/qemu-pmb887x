@@ -90,6 +90,8 @@ static void ifx_clc_update_guards(IfxClc *reg) {
     bool disabled = is_gated_on_rmc ? (reg->value & MOD_CLC_RMC) == 0 : (reg->value & MOD_CLC_DISS) != 0;
     ifx_clc_guard_update(&reg->guard, disabled);
     ifx_clc_guard_update(&reg->extra_guard, disabled);
+    if (reg->gated_mmio)
+        memory_region_set_enabled(reg->gated_mmio, !disabled);
 }
 
 static uint32_t ifx_clc_calculate_hz(IfxClc *reg) {
@@ -144,6 +146,11 @@ void ifx_clc_guard_mmio(IfxClc *reg, DebugChannel *dbg, MemoryRegion *mmio, uint
 
 void ifx_clc_guard_extra_mmio(IfxClc *reg, DebugChannel *dbg, MemoryRegion *mmio, uint32_t flags) {
     ifx_clc_guard_init(&reg->extra_guard, reg, dbg, mmio, flags);
+    ifx_clc_update_guards(reg);
+}
+
+void ifx_clc_gate_mmio(IfxClc *reg, MemoryRegion *mmio) {
+    reg->gated_mmio = mmio;
     ifx_clc_update_guards(reg);
 }
 

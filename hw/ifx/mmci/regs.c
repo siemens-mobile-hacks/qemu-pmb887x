@@ -22,9 +22,15 @@ static const DebugReg mmci_regs[] = {
     {"ID",  MMCI_ID,    mmci_id_fields,     ARRAY_SIZE(mmci_id_fields)},
 };
 
+static const DebugRegion mmci_regions[] = {
+    {"KERNEL",  MMCI_KERNEL_BASE,   0x7000},
+};
+
 const DebugRegs ifx_mmci_debug_regs = {
     .regs = mmci_regs,
     .count = ARRAY_SIZE(mmci_regs),
+    .regions = mmci_regions,
+    .regions_count = ARRAY_SIZE(mmci_regions),
     .reg_size = 4,
     .addr_digits = 8,
 };

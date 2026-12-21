@@ -60,13 +60,6 @@ static const Pmb887xChipGpioFunction pmb8876_dsp_gpios[] = {
 
 static const int pmb8876_gprscu_irqs[] = { 121, 122 };
 
-static const int pmb8876_mci_irqs[] = { 148, 149 };
-
-static const Pmb887xChipDma pmb8876_mci_dma[] = {
-    { "TX", 13, 1 },
-    { "RX", 6,  1 },
-};
-
 static const Pmb887xChipGpioFunction pmb8876_mmci_gpios[] = {
     { "CLK",    11,     4,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
     { "CMD",    12,     4,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
@@ -80,6 +73,13 @@ static const Pmb887xChipGpioFunction pmb8876_mmci_gpios[] = {
     { "CMD",    104,    0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
     { "DAT0",   105,    0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
     { "CLK",    106,    0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+};
+
+static const int pmb8876_mci_irqs[] = { 148, 149 };
+
+static const Pmb887xChipDma pmb8876_mci_dma[] = {
+    { "TX", 13, 1 },
+    { "RX", 6,  1 },
 };
 
 static const int pmb8876_cif_irqs[] = { 138, 139, 140 };
@@ -268,37 +268,37 @@ static const Pmb887xChipGpioFunction pmb8876_keypad_gpios[] = {
 };
 
 static const Pmb887xChipModule pmb8876_modules[] = {
-    { "VIC",        "ifx-vic",      0x0031C011, 0xF2800000, "",         "AHB",      NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
-    { "CGU",        "ifx-cgu",      0x00000001, 0xF4500000, "",         "FPI2",     pmb8876_cgu_irqs,       ARRAY_SIZE(pmb8876_cgu_irqs),       pmb8876_cgu_gpios,      ARRAY_SIZE(pmb8876_cgu_gpios),      NULL,               0 },
-    { "GPIO",       "ifx-gpio",     0xF023C032, 0xF4300000, "FPI2",     "FPI2",     NULL,                   0,                                  pmb8876_gpio_gpios,     ARRAY_SIZE(pmb8876_gpio_gpios),     NULL,               0 },
-    { "STM",        "ifx-stm",      0x0000C011, 0xF4B00000, "FPI2",     "FPI2",     NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
-    { "TPU",        "ifx-tpu",      0xF021C012, 0xF6400000, "FSYS",     "FPI3",     pmb8876_tpu_irqs,       ARRAY_SIZE(pmb8876_tpu_irqs),       pmb8876_tpu_gpios,      ARRAY_SIZE(pmb8876_tpu_gpios),      NULL,               0 },
-    { "DMAC",       "pl080-dmac",   0x0A141080, 0xF3000000, "DMA",      "ML-AHB",   pmb8876_dmac_irqs,      ARRAY_SIZE(pmb8876_dmac_irqs),      NULL,                   0,                                  NULL,               0 },
-    { "USB",        "ifx-usb",      0xF047C012, 0xF2200000, "CLK48M",   "FPI1",     pmb8876_usb_irqs,       ARRAY_SIZE(pmb8876_usb_irqs),       NULL,                   0,                                  pmb8876_usb_dma,    ARRAY_SIZE(pmb8876_usb_dma) },
-    { "DSP",        "ifx-dsp",      0xF022C031, 0xF6000000, "DSP",      "FPI3",     NULL,                   0,                                  pmb8876_dsp_gpios,      ARRAY_SIZE(pmb8876_dsp_gpios),      NULL,               0 },
-    { "GPRSCU",     "ifx-gprscu",   0xF003C022, 0xF6200000, "FSYS",     "FPI3",     pmb8876_gprscu_irqs,    ARRAY_SIZE(pmb8876_gprscu_irqs),    NULL,                   0,                                  NULL,               0 },
-    { "AFC",        "ifx-afc",      0xF004C011, 0xF6300000, "FSYS",     "FPI3",     NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
-    { "MCI",        "pl180-mci",    0x00041180, 0xF7301000, "",         "AHB_PER",  pmb8876_mci_irqs,       ARRAY_SIZE(pmb8876_mci_irqs),       NULL,                   0,                                  pmb8876_mci_dma,    ARRAY_SIZE(pmb8876_mci_dma) },
-    { "MMCI",       "ifx-mmci",     0xF041C022, 0xF7300000, "MMCI",     "AHB_PER",  NULL,                   0,                                  pmb8876_mmci_gpios,     ARRAY_SIZE(pmb8876_mmci_gpios),     NULL,               0 },
-    { "MMICIF",     "ifx-mmicif",   0xF053C012, 0xF8000000, "FSYS",     "AHB_PER",  NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
-    { "CIF",        "ifx-cif",      0xF052C012, 0xF7000000, "AHB_PER",  "AHB_PER",  pmb8876_cif_irqs,       ARRAY_SIZE(pmb8876_cif_irqs),       pmb8876_cif_gpios,      ARRAY_SIZE(pmb8876_cif_gpios),      NULL,               0 },
-    { "SIM",        "ifx-sim",      0xF000C032, 0xF1300000, "FPI1",     "FPI1",     pmb8876_sim_irqs,       ARRAY_SIZE(pmb8876_sim_irqs),       NULL,                   0,                                  pmb8876_sim_dma,    ARRAY_SIZE(pmb8876_sim_dma) },
-    { "USART0",     "ifx-usart",    0x000044F1, 0xF1000000, "FPI1",     "FPI1",     pmb8876_usart0_irqs,    ARRAY_SIZE(pmb8876_usart0_irqs),    pmb8876_usart0_gpios,   ARRAY_SIZE(pmb8876_usart0_gpios),   pmb8876_usart0_dma, ARRAY_SIZE(pmb8876_usart0_dma) },
-    { "USART1",     "ifx-usart",    0x000044F1, 0xF1800000, "FPI1",     "FPI1",     pmb8876_usart1_irqs,    ARRAY_SIZE(pmb8876_usart1_irqs),    pmb8876_usart1_gpios,   ARRAY_SIZE(pmb8876_usart1_gpios),   pmb8876_usart1_dma, ARRAY_SIZE(pmb8876_usart1_dma) },
-    { "USIF",       "ifx-usif",     0xF051C012, 0xF7500000, "MMCI",     "AHB_PER",  pmb8876_usif_irqs,      ARRAY_SIZE(pmb8876_usif_irqs),      NULL,                   0,                                  pmb8876_usif_dma,   ARRAY_SIZE(pmb8876_usif_dma) },
-    { "DIF",        "ifx-dif-v2",   0xF043C012, 0xF7100000, "AHB_PER",  "AHB_PER",  pmb8876_dif_irqs,       ARRAY_SIZE(pmb8876_dif_irqs),       pmb8876_dif_gpios,      ARRAY_SIZE(pmb8876_dif_gpios),      pmb8876_dif_dma,    ARRAY_SIZE(pmb8876_dif_dma) },
-    { "I2C",        "ifx-i2c-v2",   0xF057C012, 0xF7600000, "AHB_PER",  "AHB_PER",  pmb8876_i2c_irqs,       ARRAY_SIZE(pmb8876_i2c_irqs),       pmb8876_i2c_gpios,      ARRAY_SIZE(pmb8876_i2c_gpios),      pmb8876_i2c_dma,    ARRAY_SIZE(pmb8876_i2c_dma) },
-    { "SSC",        "ifx-ssc",      0x00004531, 0xF1100000, "FPI1",     "FPI1",     pmb8876_ssc_irqs,       ARRAY_SIZE(pmb8876_ssc_irqs),       NULL,                   0,                                  pmb8876_ssc_dma,    ARRAY_SIZE(pmb8876_ssc_dma) },
-    { "SCCU",       "ifx-sccu",     0x00000002, 0xF4600000, "FPI2",     "FPI2",     pmb8876_sccu_irqs,      ARRAY_SIZE(pmb8876_sccu_irqs),      NULL,                   0,                                  NULL,               0 },
-    { "SCU",        "ifx-scu-v2",   0xF040C012, 0xF4400000, "WDT",      "FPI2",     pmb8876_scu_irqs,       ARRAY_SIZE(pmb8876_scu_irqs),       pmb8876_scu_gpios,      ARRAY_SIZE(pmb8876_scu_gpios),      NULL,               0 },
-    { "CAPCOM0",    "ifx-capcom",   0x00005011, 0xF4000000, "FPI2",     "FPI2",     pmb8876_capcom0_irqs,   ARRAY_SIZE(pmb8876_capcom0_irqs),   pmb8876_capcom0_gpios,  ARRAY_SIZE(pmb8876_capcom0_gpios),  NULL,               0 },
-    { "CAPCOM1",    "ifx-capcom",   0x00005011, 0xF4100000, "FPI2",     "FPI2",     pmb8876_capcom1_irqs,   ARRAY_SIZE(pmb8876_capcom1_irqs),   pmb8876_capcom1_gpios,  ARRAY_SIZE(pmb8876_capcom1_gpios),  NULL,               0 },
-    { "RTC",        "ifx-rtc",      0xF049C011, 0xF4700000, "RTC",      "FPI2",     pmb8876_rtc_irqs,       ARRAY_SIZE(pmb8876_rtc_irqs),       NULL,                   0,                                  NULL,               0 },
-    { "GPTU0",      "ifx-gptu",     0x0001C011, 0xF4900000, "FPI2",     "FPI2",     pmb8876_gptu0_irqs,     ARRAY_SIZE(pmb8876_gptu0_irqs),     NULL,                   0,                                  NULL,               0 },
-    { "GPTU1",      "ifx-gptu",     0x0001C011, 0xF4A00000, "FPI2",     "FPI2",     pmb8876_gptu1_irqs,     ARRAY_SIZE(pmb8876_gptu1_irqs),     NULL,                   0,                                  NULL,               0 },
-    { "ADC",        "ifx-adc",      0xF024C021, 0xF4C00000, "FPI2",     "FPI2",     pmb8876_adc_irqs,       ARRAY_SIZE(pmb8876_adc_irqs),       NULL,                   0,                                  NULL,               0 },
-    { "KEYPAD",     "ifx-keypad",   0xF046C021, 0xF4D00000, "",         "FPI2",     pmb8876_keypad_irqs,    ARRAY_SIZE(pmb8876_keypad_irqs),    pmb8876_keypad_gpios,   ARRAY_SIZE(pmb8876_keypad_gpios),   NULL,               0 },
-    { "EBU",        "ifx-ebu",      0x0014C005, 0xF0000000, "FSYS",     "",         NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
+    { "VIC",        "ifx-vic",      0x0031C011, 0xF2800000, "",         "AHB",      "",     NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
+    { "CGU",        "ifx-cgu",      0x00000001, 0xF4500000, "",         "FPI2",     "",     pmb8876_cgu_irqs,       ARRAY_SIZE(pmb8876_cgu_irqs),       pmb8876_cgu_gpios,      ARRAY_SIZE(pmb8876_cgu_gpios),      NULL,               0 },
+    { "GPIO",       "ifx-gpio",     0xF023C032, 0xF4300000, "FPI2",     "FPI2",     "",     NULL,                   0,                                  pmb8876_gpio_gpios,     ARRAY_SIZE(pmb8876_gpio_gpios),     NULL,               0 },
+    { "STM",        "ifx-stm",      0x0000C011, 0xF4B00000, "FPI2",     "FPI2",     "",     NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
+    { "TPU",        "ifx-tpu",      0xF021C012, 0xF6400000, "FSYS",     "FPI3",     "",     pmb8876_tpu_irqs,       ARRAY_SIZE(pmb8876_tpu_irqs),       pmb8876_tpu_gpios,      ARRAY_SIZE(pmb8876_tpu_gpios),      NULL,               0 },
+    { "DMAC",       "pl080-dmac",   0x0A141080, 0xF3000000, "DMA",      "ML-AHB",   "",     pmb8876_dmac_irqs,      ARRAY_SIZE(pmb8876_dmac_irqs),      NULL,                   0,                                  NULL,               0 },
+    { "USB",        "ifx-usb",      0xF047C012, 0xF2200000, "CLK48M",   "FPI1",     "",     pmb8876_usb_irqs,       ARRAY_SIZE(pmb8876_usb_irqs),       NULL,                   0,                                  pmb8876_usb_dma,    ARRAY_SIZE(pmb8876_usb_dma) },
+    { "DSP",        "ifx-dsp",      0xF022C031, 0xF6000000, "DSP",      "FPI3",     "",     NULL,                   0,                                  pmb8876_dsp_gpios,      ARRAY_SIZE(pmb8876_dsp_gpios),      NULL,               0 },
+    { "GPRSCU",     "ifx-gprscu",   0xF003C022, 0xF6200000, "FSYS",     "FPI3",     "",     pmb8876_gprscu_irqs,    ARRAY_SIZE(pmb8876_gprscu_irqs),    NULL,                   0,                                  NULL,               0 },
+    { "AFC",        "ifx-afc",      0xF004C011, 0xF6300000, "FSYS",     "FPI3",     "",     NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
+    { "MMCI",       "ifx-mmci",     0xF041C022, 0xF7300000, "MMCI",     "AHB_PER",  "",     NULL,                   0,                                  pmb8876_mmci_gpios,     ARRAY_SIZE(pmb8876_mmci_gpios),     NULL,               0 },
+    { "MCI",        "pl180-mci",    0x00041180, 0xF7301000, "",         "AHB_PER",  "MMCI", pmb8876_mci_irqs,       ARRAY_SIZE(pmb8876_mci_irqs),       NULL,                   0,                                  pmb8876_mci_dma,    ARRAY_SIZE(pmb8876_mci_dma) },
+    { "MMICIF",     "ifx-mmicif",   0xF053C012, 0xF8000000, "FSYS",     "AHB_PER",  "",     NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
+    { "CIF",        "ifx-cif",      0xF052C012, 0xF7000000, "AHB_PER",  "AHB_PER",  "",     pmb8876_cif_irqs,       ARRAY_SIZE(pmb8876_cif_irqs),       pmb8876_cif_gpios,      ARRAY_SIZE(pmb8876_cif_gpios),      NULL,               0 },
+    { "SIM",        "ifx-sim",      0xF000C032, 0xF1300000, "FPI1",     "FPI1",     "",     pmb8876_sim_irqs,       ARRAY_SIZE(pmb8876_sim_irqs),       NULL,                   0,                                  pmb8876_sim_dma,    ARRAY_SIZE(pmb8876_sim_dma) },
+    { "USART0",     "ifx-usart",    0x000044F1, 0xF1000000, "FPI1",     "FPI1",     "",     pmb8876_usart0_irqs,    ARRAY_SIZE(pmb8876_usart0_irqs),    pmb8876_usart0_gpios,   ARRAY_SIZE(pmb8876_usart0_gpios),   pmb8876_usart0_dma, ARRAY_SIZE(pmb8876_usart0_dma) },
+    { "USART1",     "ifx-usart",    0x000044F1, 0xF1800000, "FPI1",     "FPI1",     "",     pmb8876_usart1_irqs,    ARRAY_SIZE(pmb8876_usart1_irqs),    pmb8876_usart1_gpios,   ARRAY_SIZE(pmb8876_usart1_gpios),   pmb8876_usart1_dma, ARRAY_SIZE(pmb8876_usart1_dma) },
+    { "USIF",       "ifx-usif",     0xF051C012, 0xF7500000, "MMCI",     "AHB_PER",  "",     pmb8876_usif_irqs,      ARRAY_SIZE(pmb8876_usif_irqs),      NULL,                   0,                                  pmb8876_usif_dma,   ARRAY_SIZE(pmb8876_usif_dma) },
+    { "DIF",        "ifx-dif-v2",   0xF043C012, 0xF7100000, "AHB_PER",  "AHB_PER",  "",     pmb8876_dif_irqs,       ARRAY_SIZE(pmb8876_dif_irqs),       pmb8876_dif_gpios,      ARRAY_SIZE(pmb8876_dif_gpios),      pmb8876_dif_dma,    ARRAY_SIZE(pmb8876_dif_dma) },
+    { "I2C",        "ifx-i2c-v2",   0xF057C012, 0xF7600000, "AHB_PER",  "AHB_PER",  "",     pmb8876_i2c_irqs,       ARRAY_SIZE(pmb8876_i2c_irqs),       pmb8876_i2c_gpios,      ARRAY_SIZE(pmb8876_i2c_gpios),      pmb8876_i2c_dma,    ARRAY_SIZE(pmb8876_i2c_dma) },
+    { "SSC",        "ifx-ssc",      0x00004531, 0xF1100000, "FPI1",     "FPI1",     "",     pmb8876_ssc_irqs,       ARRAY_SIZE(pmb8876_ssc_irqs),       NULL,                   0,                                  pmb8876_ssc_dma,    ARRAY_SIZE(pmb8876_ssc_dma) },
+    { "SCCU",       "ifx-sccu",     0x00000002, 0xF4600000, "FPI2",     "FPI2",     "",     pmb8876_sccu_irqs,      ARRAY_SIZE(pmb8876_sccu_irqs),      NULL,                   0,                                  NULL,               0 },
+    { "SCU",        "ifx-scu-v2",   0xF040C012, 0xF4400000, "WDT",      "FPI2",     "",     pmb8876_scu_irqs,       ARRAY_SIZE(pmb8876_scu_irqs),       pmb8876_scu_gpios,      ARRAY_SIZE(pmb8876_scu_gpios),      NULL,               0 },
+    { "CAPCOM0",    "ifx-capcom",   0x00005011, 0xF4000000, "FPI2",     "FPI2",     "",     pmb8876_capcom0_irqs,   ARRAY_SIZE(pmb8876_capcom0_irqs),   pmb8876_capcom0_gpios,  ARRAY_SIZE(pmb8876_capcom0_gpios),  NULL,               0 },
+    { "CAPCOM1",    "ifx-capcom",   0x00005011, 0xF4100000, "FPI2",     "FPI2",     "",     pmb8876_capcom1_irqs,   ARRAY_SIZE(pmb8876_capcom1_irqs),   pmb8876_capcom1_gpios,  ARRAY_SIZE(pmb8876_capcom1_gpios),  NULL,               0 },
+    { "RTC",        "ifx-rtc",      0xF049C011, 0xF4700000, "RTC",      "FPI2",     "",     pmb8876_rtc_irqs,       ARRAY_SIZE(pmb8876_rtc_irqs),       NULL,                   0,                                  NULL,               0 },
+    { "GPTU0",      "ifx-gptu",     0x0001C011, 0xF4900000, "FPI2",     "FPI2",     "",     pmb8876_gptu0_irqs,     ARRAY_SIZE(pmb8876_gptu0_irqs),     NULL,                   0,                                  NULL,               0 },
+    { "GPTU1",      "ifx-gptu",     0x0001C011, 0xF4A00000, "FPI2",     "FPI2",     "",     pmb8876_gptu1_irqs,     ARRAY_SIZE(pmb8876_gptu1_irqs),     NULL,                   0,                                  NULL,               0 },
+    { "ADC",        "ifx-adc",      0xF024C021, 0xF4C00000, "FPI2",     "FPI2",     "",     pmb8876_adc_irqs,       ARRAY_SIZE(pmb8876_adc_irqs),       NULL,                   0,                                  NULL,               0 },
+    { "KEYPAD",     "ifx-keypad",   0xF046C021, 0xF4D00000, "",         "FPI2",     "",     pmb8876_keypad_irqs,    ARRAY_SIZE(pmb8876_keypad_irqs),    pmb8876_keypad_gpios,   ARRAY_SIZE(pmb8876_keypad_gpios),   NULL,               0 },
+    { "EBU",        "ifx-ebu",      0x0014C005, 0xF0000000, "FSYS",     "",         "",     NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
 };
 
 static const Pmb887xChipPad pmb8876_pads[] = {
@@ -601,7 +601,6 @@ static const Pmb887xChipWire pmb8876_wires[] = {
     { PMB887X_CHIP_CONNECT, "SCCU",     "CLK_CPU_EN",           0,  "CGU",      "CLK_CPU_EN",   0 },
     { PMB887X_CHIP_CONNECT, "TPU",      "SLPSTART",             0,  "SCCU",     "SLPSTART",     0 },
     { PMB887X_CHIP_CONNECT, "SCU",      "RTCIF",                0,  "RTC",      "RTCIF",        0 },
-    { PMB887X_CHIP_CONNECT, "MMCI",     "KERNEL_RESET",         0,  "MCI",      "MODULE_RESET", 0 },
     { PMB887X_CHIP_CONNECT, "SCU",      "DSP_RESET",            0,  "DSP",      "MODULE_RESET", 0 },
     { PMB887X_CHIP_CONNECT, "SCU",      "USB_RESET",            0,  "USB",      "MODULE_RESET", 0 },
     { PMB887X_CHIP_CONNECT, "SCU",      "DMA1_RESET",           0,  "DMAC",     "MODULE_RESET", 0 },
@@ -642,14 +641,12 @@ static const Pmb887xChipWire pmb8876_wires[] = {
     { PMB887X_CHIP_CLOCK,   "CGU",      "MS",                   0,  "DSP",      "MS_CLOCK",     0 },
     { PMB887X_CHIP_CLOCK,   "TPU",      "GSM_CLOCK",            0,  "DSP",      "GSM_CLOCK",    0 },
     { PMB887X_CHIP_CLOCK,   "CGU",      "RTC",                  0,  "SCCU",     "clk32",        0 },
-    { PMB887X_CHIP_CLOCK,   "MMCI",     "MCLK",                 0,  "MCI",      "MCLK",         0 },
     { PMB887X_CHIP_LINK,    "DSP",      "cpu",                  0,  "CPU",      "",             0 },
     { PMB887X_CHIP_LINK,    "SCU",      "sccu",                 0,  "SCCU",     "",             0 },
     { PMB887X_CHIP_LINK,    "SCU",      "dmac",                 0,  "DMAC",     "",             0 },
     { PMB887X_CHIP_LINK,    "SCCU",     "tpu",                  0,  "TPU",      "",             0 },
     { PMB887X_CHIP_LINK,    "TPU",      "dsp",                  0,  "DSP",      "",             0 },
     { PMB887X_CHIP_LINK,    "TPU",      "adc",                  0,  "ADC",      "",             0 },
-    { PMB887X_CHIP_LINK,    "MMCI",     "mci",                  0,  "MCI",      "",             0 },
 };
 
 static const Pmb887xChipMmio pmb8876_mmio[] = {
@@ -865,32 +862,32 @@ static const Pmb887xChipGpioFunction pmb8875_keypad_gpios[] = {
 };
 
 static const Pmb887xChipModule pmb8875_modules[] = {
-    { "VIC",        "ifx-vic",      0x0031C001, 0xF2800000, "",         "", NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
-    { "CGU",        "ifx-cgu",      0x00000001, 0xF4500000, "",         "", pmb8875_cgu_irqs,       ARRAY_SIZE(pmb8875_cgu_irqs),       pmb8875_cgu_gpios,      ARRAY_SIZE(pmb8875_cgu_gpios),      NULL,               0 },
-    { "GPIO",       "ifx-gpio",     0xF023C000, 0xF4300000, "FPI2",     "", NULL,                   0,                                  pmb8875_gpio_gpios,     ARRAY_SIZE(pmb8875_gpio_gpios),     NULL,               0 },
-    { "STM",        "ifx-stm",      0x0000C002, 0xF4B00000, "FPI2",     "", NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
-    { "TPU",        "ifx-tpu",      0xF021C000, 0xF6400000, "FSYS",     "", pmb8875_tpu_irqs,       ARRAY_SIZE(pmb8875_tpu_irqs),       pmb8875_tpu_gpios,      ARRAY_SIZE(pmb8875_tpu_gpios),      NULL,               0 },
-    { "DMAC",       "pl080-dmac",   0x02041080, 0xF3000000, "DMA",      "", pmb8875_dmac_irqs,      ARRAY_SIZE(pmb8875_dmac_irqs),      NULL,                   0,                                  NULL,               0 },
-    { "USB",        "ifx-usb",      0xF047C000, 0xF2200000, "CLK48M",   "", pmb8875_usb_irqs,       ARRAY_SIZE(pmb8875_usb_irqs),       NULL,                   0,                                  pmb8875_usb_dma,    ARRAY_SIZE(pmb8875_usb_dma) },
-    { "DSP",        "ifx-dsp",      0xF022C010, 0xF6000000, "DSP",      "", NULL,                   0,                                  pmb8875_dsp_gpios,      ARRAY_SIZE(pmb8875_dsp_gpios),      NULL,               0 },
-    { "GPRSCU",     "ifx-gprscu",   0xF003C010, 0xF6200000, "FSYS",     "", pmb8875_gprscu_irqs,    ARRAY_SIZE(pmb8875_gprscu_irqs),    NULL,                   0,                                  NULL,               0 },
-    { "AFC",        "ifx-afc",      0xF004C000, 0xF6300000, "FSYS",     "", NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
-    { "SIM",        "ifx-sim",      0xF000C032, 0xF1300000, "FPI1",     "", pmb8875_sim_irqs,       ARRAY_SIZE(pmb8875_sim_irqs),       NULL,                   0,                                  pmb8875_sim_dma,    ARRAY_SIZE(pmb8875_sim_dma) },
-    { "USART0",     "ifx-usart",    0x000044E2, 0xF1000000, "FPI1",     "", pmb8875_usart0_irqs,    ARRAY_SIZE(pmb8875_usart0_irqs),    pmb8875_usart0_gpios,   ARRAY_SIZE(pmb8875_usart0_gpios),   pmb8875_usart0_dma, ARRAY_SIZE(pmb8875_usart0_dma) },
-    { "USART1",     "ifx-usart",    0x000044E2, 0xF1800000, "FPI1",     "", pmb8875_usart1_irqs,    ARRAY_SIZE(pmb8875_usart1_irqs),    pmb8875_usart1_gpios,   ARRAY_SIZE(pmb8875_usart1_gpios),   pmb8875_usart1_dma, ARRAY_SIZE(pmb8875_usart1_dma) },
-    { "DIF",        "ifx-dif-v1",   0xF043C000, 0xF1B00000, "FPI1",     "", pmb8875_dif_irqs,       ARRAY_SIZE(pmb8875_dif_irqs),       pmb8875_dif_gpios,      ARRAY_SIZE(pmb8875_dif_gpios),      pmb8875_dif_dma,    ARRAY_SIZE(pmb8875_dif_dma) },
-    { "I2C",        "ifx-i2c-v1",   0x00004604, 0xF4800000, "FPI2",     "", pmb8875_i2c_irqs,       ARRAY_SIZE(pmb8875_i2c_irqs),       pmb8875_i2c_gpios,      ARRAY_SIZE(pmb8875_i2c_gpios),      NULL,               0 },
-    { "SSC",        "ifx-ssc",      0x00004525, 0xF1100000, "FPI1",     "", pmb8875_ssc_irqs,       ARRAY_SIZE(pmb8875_ssc_irqs),       pmb8875_ssc_gpios,      ARRAY_SIZE(pmb8875_ssc_gpios),      pmb8875_ssc_dma,    ARRAY_SIZE(pmb8875_ssc_dma) },
-    { "SCCU",       "ifx-sccu",     0x00000002, 0xF4600000, "FPI2",     "", pmb8875_sccu_irqs,      ARRAY_SIZE(pmb8875_sccu_irqs),      NULL,                   0,                                  NULL,               0 },
-    { "SCU",        "ifx-scu-v1",   0xF040C000, 0xF4400000, "WDT",      "", pmb8875_scu_irqs,       ARRAY_SIZE(pmb8875_scu_irqs),       pmb8875_scu_gpios,      ARRAY_SIZE(pmb8875_scu_gpios),      NULL,               0 },
-    { "CAPCOM0",    "ifx-capcom",   0x00005003, 0xF4000000, "FPI2",     "", pmb8875_capcom0_irqs,   ARRAY_SIZE(pmb8875_capcom0_irqs),   pmb8875_capcom0_gpios,  ARRAY_SIZE(pmb8875_capcom0_gpios),  NULL,               0 },
-    { "CAPCOM1",    "ifx-capcom",   0x00005003, 0xF4100000, "FPI2",     "", pmb8875_capcom1_irqs,   ARRAY_SIZE(pmb8875_capcom1_irqs),   pmb8875_capcom1_gpios,  ARRAY_SIZE(pmb8875_capcom1_gpios),  NULL,               0 },
-    { "RTC",        "ifx-rtc",      0xF049C000, 0xF4700000, "RTC",      "", pmb8875_rtc_irqs,       ARRAY_SIZE(pmb8875_rtc_irqs),       NULL,                   0,                                  NULL,               0 },
-    { "GPTU0",      "ifx-gptu",     0x0001C002, 0xF4900000, "FPI2",     "", pmb8875_gptu0_irqs,     ARRAY_SIZE(pmb8875_gptu0_irqs),     NULL,                   0,                                  NULL,               0 },
-    { "GPTU1",      "ifx-gptu",     0x0001C002, 0xF4A00000, "FPI2",     "", pmb8875_gptu1_irqs,     ARRAY_SIZE(pmb8875_gptu1_irqs),     NULL,                   0,                                  NULL,               0 },
-    { "ADC",        "ifx-adc",      0xF024C010, 0xF4C00000, "FPI2",     "", pmb8875_adc_irqs,       ARRAY_SIZE(pmb8875_adc_irqs),       NULL,                   0,                                  NULL,               0 },
-    { "KEYPAD",     "ifx-keypad",   0xF046C000, 0xF4D00000, "",         "", pmb8875_keypad_irqs,    ARRAY_SIZE(pmb8875_keypad_irqs),    pmb8875_keypad_gpios,   ARRAY_SIZE(pmb8875_keypad_gpios),   NULL,               0 },
-    { "EBU",        "ifx-ebu",      0x0014C004, 0xF0000000, "FSYS",     "", NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
+    { "VIC",        "ifx-vic",      0x0031C001, 0xF2800000, "",         "", "", NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
+    { "CGU",        "ifx-cgu",      0x00000001, 0xF4500000, "",         "", "", pmb8875_cgu_irqs,       ARRAY_SIZE(pmb8875_cgu_irqs),       pmb8875_cgu_gpios,      ARRAY_SIZE(pmb8875_cgu_gpios),      NULL,               0 },
+    { "GPIO",       "ifx-gpio",     0xF023C000, 0xF4300000, "FPI2",     "", "", NULL,                   0,                                  pmb8875_gpio_gpios,     ARRAY_SIZE(pmb8875_gpio_gpios),     NULL,               0 },
+    { "STM",        "ifx-stm",      0x0000C002, 0xF4B00000, "FPI2",     "", "", NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
+    { "TPU",        "ifx-tpu",      0xF021C000, 0xF6400000, "FSYS",     "", "", pmb8875_tpu_irqs,       ARRAY_SIZE(pmb8875_tpu_irqs),       pmb8875_tpu_gpios,      ARRAY_SIZE(pmb8875_tpu_gpios),      NULL,               0 },
+    { "DMAC",       "pl080-dmac",   0x02041080, 0xF3000000, "DMA",      "", "", pmb8875_dmac_irqs,      ARRAY_SIZE(pmb8875_dmac_irqs),      NULL,                   0,                                  NULL,               0 },
+    { "USB",        "ifx-usb",      0xF047C000, 0xF2200000, "CLK48M",   "", "", pmb8875_usb_irqs,       ARRAY_SIZE(pmb8875_usb_irqs),       NULL,                   0,                                  pmb8875_usb_dma,    ARRAY_SIZE(pmb8875_usb_dma) },
+    { "DSP",        "ifx-dsp",      0xF022C010, 0xF6000000, "DSP",      "", "", NULL,                   0,                                  pmb8875_dsp_gpios,      ARRAY_SIZE(pmb8875_dsp_gpios),      NULL,               0 },
+    { "GPRSCU",     "ifx-gprscu",   0xF003C010, 0xF6200000, "FSYS",     "", "", pmb8875_gprscu_irqs,    ARRAY_SIZE(pmb8875_gprscu_irqs),    NULL,                   0,                                  NULL,               0 },
+    { "AFC",        "ifx-afc",      0xF004C000, 0xF6300000, "FSYS",     "", "", NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
+    { "SIM",        "ifx-sim",      0xF000C032, 0xF1300000, "FPI1",     "", "", pmb8875_sim_irqs,       ARRAY_SIZE(pmb8875_sim_irqs),       NULL,                   0,                                  pmb8875_sim_dma,    ARRAY_SIZE(pmb8875_sim_dma) },
+    { "USART0",     "ifx-usart",    0x000044E2, 0xF1000000, "FPI1",     "", "", pmb8875_usart0_irqs,    ARRAY_SIZE(pmb8875_usart0_irqs),    pmb8875_usart0_gpios,   ARRAY_SIZE(pmb8875_usart0_gpios),   pmb8875_usart0_dma, ARRAY_SIZE(pmb8875_usart0_dma) },
+    { "USART1",     "ifx-usart",    0x000044E2, 0xF1800000, "FPI1",     "", "", pmb8875_usart1_irqs,    ARRAY_SIZE(pmb8875_usart1_irqs),    pmb8875_usart1_gpios,   ARRAY_SIZE(pmb8875_usart1_gpios),   pmb8875_usart1_dma, ARRAY_SIZE(pmb8875_usart1_dma) },
+    { "DIF",        "ifx-dif-v1",   0xF043C000, 0xF1B00000, "FPI1",     "", "", pmb8875_dif_irqs,       ARRAY_SIZE(pmb8875_dif_irqs),       pmb8875_dif_gpios,      ARRAY_SIZE(pmb8875_dif_gpios),      pmb8875_dif_dma,    ARRAY_SIZE(pmb8875_dif_dma) },
+    { "I2C",        "ifx-i2c-v1",   0x00004604, 0xF4800000, "FPI2",     "", "", pmb8875_i2c_irqs,       ARRAY_SIZE(pmb8875_i2c_irqs),       pmb8875_i2c_gpios,      ARRAY_SIZE(pmb8875_i2c_gpios),      NULL,               0 },
+    { "SSC",        "ifx-ssc",      0x00004525, 0xF1100000, "FPI1",     "", "", pmb8875_ssc_irqs,       ARRAY_SIZE(pmb8875_ssc_irqs),       pmb8875_ssc_gpios,      ARRAY_SIZE(pmb8875_ssc_gpios),      pmb8875_ssc_dma,    ARRAY_SIZE(pmb8875_ssc_dma) },
+    { "SCCU",       "ifx-sccu",     0x00000002, 0xF4600000, "FPI2",     "", "", pmb8875_sccu_irqs,      ARRAY_SIZE(pmb8875_sccu_irqs),      NULL,                   0,                                  NULL,               0 },
+    { "SCU",        "ifx-scu-v1",   0xF040C000, 0xF4400000, "WDT",      "", "", pmb8875_scu_irqs,       ARRAY_SIZE(pmb8875_scu_irqs),       pmb8875_scu_gpios,      ARRAY_SIZE(pmb8875_scu_gpios),      NULL,               0 },
+    { "CAPCOM0",    "ifx-capcom",   0x00005003, 0xF4000000, "FPI2",     "", "", pmb8875_capcom0_irqs,   ARRAY_SIZE(pmb8875_capcom0_irqs),   pmb8875_capcom0_gpios,  ARRAY_SIZE(pmb8875_capcom0_gpios),  NULL,               0 },
+    { "CAPCOM1",    "ifx-capcom",   0x00005003, 0xF4100000, "FPI2",     "", "", pmb8875_capcom1_irqs,   ARRAY_SIZE(pmb8875_capcom1_irqs),   pmb8875_capcom1_gpios,  ARRAY_SIZE(pmb8875_capcom1_gpios),  NULL,               0 },
+    { "RTC",        "ifx-rtc",      0xF049C000, 0xF4700000, "RTC",      "", "", pmb8875_rtc_irqs,       ARRAY_SIZE(pmb8875_rtc_irqs),       NULL,                   0,                                  NULL,               0 },
+    { "GPTU0",      "ifx-gptu",     0x0001C002, 0xF4900000, "FPI2",     "", "", pmb8875_gptu0_irqs,     ARRAY_SIZE(pmb8875_gptu0_irqs),     NULL,                   0,                                  NULL,               0 },
+    { "GPTU1",      "ifx-gptu",     0x0001C002, 0xF4A00000, "FPI2",     "", "", pmb8875_gptu1_irqs,     ARRAY_SIZE(pmb8875_gptu1_irqs),     NULL,                   0,                                  NULL,               0 },
+    { "ADC",        "ifx-adc",      0xF024C010, 0xF4C00000, "FPI2",     "", "", pmb8875_adc_irqs,       ARRAY_SIZE(pmb8875_adc_irqs),       NULL,                   0,                                  NULL,               0 },
+    { "KEYPAD",     "ifx-keypad",   0xF046C000, 0xF4D00000, "",         "", "", pmb8875_keypad_irqs,    ARRAY_SIZE(pmb8875_keypad_irqs),    pmb8875_keypad_gpios,   ARRAY_SIZE(pmb8875_keypad_gpios),   NULL,               0 },
+    { "EBU",        "ifx-ebu",      0x0014C004, 0xF0000000, "FSYS",     "", "", NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
 };
 
 static const Pmb887xChipPad pmb8875_pads[] = {

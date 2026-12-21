@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "hw/amba/pl180-mci.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
 #include "hw/sd/sd-slot.h"
 #include "qapi/error.h"
+#include "system/debug-channel.h"
 
 #include "regs.h"
 #include "hw/ifx/mod.h"
@@ -14,13 +16,16 @@ OBJECT_DECLARE_SIMPLE_TYPE(IfxMmci, IFX_MMCI)
 
 struct IfxMmci {
     SysBusDevice parent_obj;
+    MemoryRegion window;
     MemoryRegion mmio;
+    MemoryRegion kernel_mmio;
+    MemoryRegion kernel_off_mmio;
     DebugChannel dbg;
     uint32_t revision;
-    SysBusDevice *mci;
+    DeviceState *kernel;
+    qemu_irq kernel_reset;
     IfxClc clc;
     Clock *mclk;
-    qemu_irq kernel_reset;
     qemu_irq gpio_dat0;
     qemu_irq gpio_dat1;
     qemu_irq gpio_dat2;
@@ -65,6 +70,33 @@ static const MemoryRegionOps mmci_io_ops = {
     },
 };
 
+static uint64_t mmci_kernel_off_read(void *_opaque, hwaddr _haddr, unsigned _size) {
+    return 0;
+}
+
+static MemTxResult mmci_kernel_off_write(
+    void *opaque,
+    hwaddr haddr,
+    uint64_t value,
+    unsigned _size,
+    MemTxAttrs _attrs
+) {
+    IfxMmci *p = opaque;
+
+    DEBUG_GUEST_ERROR(&p->dbg, "write of kernel %03"PRIX64" = %08"PRIX64" without the module clock\n", haddr, value);
+    return MEMTX_DECODE_ERROR;
+}
+
+static const MemoryRegionOps mmci_kernel_off_ops = {
+    .read = mmci_kernel_off_read,
+    .write_with_attrs = mmci_kernel_off_write,
+    .endianness = DEVICE_NATIVE_ENDIAN,
+    .valid = {
+        .min_access_size = 4,
+        .max_access_size = 4,
+    },
+};
+
 static void mmci_gpio_input(void *_opaque, int _id, int _level) {
 }
 
@@ -99,9 +131,23 @@ static void mmci_init(Object *obj) {
     IfxMmci *p = IFX_MMCI(obj);
 
     ifx_clc_init(&p->clc, dev);
-    p->mclk = qdev_init_clock_out(dev, "MCLK");
+    p->kernel = qdev_new(TYPE_PL180_MCI);
+    object_property_add_child(obj, "kernel", OBJECT(p->kernel));
+    object_unref(OBJECT(p->kernel));
+    p->kernel_reset = qdev_get_gpio_in_named(p->kernel, "MODULE_RESET", 0);
+    p->mclk = clock_new(obj, "mclk");
+    qdev_connect_clock_in(p->kernel, "MCLK", p->mclk);
+
+    MemoryRegion *kernel_mmio = sysbus_mmio_get_region(SYS_BUS_DEVICE(p->kernel), 0);
+    uint64_t kernel_size = memory_region_size(kernel_mmio);
+    memory_region_init(&p->window, obj, "ifx-mmci-window", MMCI_KERNEL_BASE + MMCI_KERNEL_SIZE);
     memory_region_init_io(&p->mmio, obj, &mmci_io_ops, p, "ifx-mmci", MMCI_IO_SIZE);
-    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
+    memory_region_add_subregion(&p->window, 0, &p->mmio);
+    memory_region_init_alias(&p->kernel_mmio, obj, "ifx-mmci-kernel", kernel_mmio, 0, kernel_size);
+    memory_region_add_subregion_overlap(&p->window, MMCI_KERNEL_BASE, &p->kernel_mmio, 1);
+    memory_region_init_io(&p->kernel_off_mmio, obj, &mmci_kernel_off_ops, p, "ifx-mmci-kernel-off", kernel_size);
+    memory_region_add_subregion(&p->window, MMCI_KERNEL_BASE, &p->kernel_off_mmio);
+    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->window);
 
     qdev_init_gpio_in_named(dev, mmci_gpio_input, "DAT0", 1);
     qdev_init_gpio_in_named(dev, mmci_gpio_input, "DAT1", 1);
@@ -116,7 +162,6 @@ static void mmci_init(Object *obj) {
     qdev_init_gpio_out_named(dev, &p->gpio_cmd, "CMD", 1);
     qdev_init_gpio_out_named(dev, &p->gpio_clk, "CLK", 1);
     qdev_init_gpio_in_named(dev, mmci_handle_reset, "MODULE_RESET", 1);
-    qdev_init_gpio_out_named(dev, &p->kernel_reset, "KERNEL_RESET", 1);
 }
 
 static void mmci_reset(DeviceState *dev) {
@@ -130,15 +175,14 @@ static void mmci_realize(DeviceState *dev, Error **errp) {
     static const char *const card_lines[SD_PINS] = { "CLK", "CMD", "DAT0", "DAT1", "DAT2", "DAT3" };
     IfxMmci *p = IFX_MMCI(dev);
 
-    if (!p->mci) {
-        error_setg(errp, "MMCI 'mci' link is not set");
+    if (!sysbus_realize(SYS_BUS_DEVICE(p->kernel), errp))
         return;
-    }
 
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_mmci_debug_regs);
+    debug_channel_attach_mr(&p->dbg, &p->kernel_off_mmio, MMCI_KERNEL_BASE);
     ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
-    ifx_clc_guard_extra_mmio(&p->clc, &p->dbg, sysbus_mmio_get_region(p->mci, 0), IFX_CLC_ZERO_READ_WHEN_OFF);
-    pin_group_add_bus(dev, "CARD", &sd_pin_protocol, card_lines, qdev_get_child_bus(DEVICE(p->mci), "CARD"));
+    ifx_clc_gate_mmio(&p->clc, &p->kernel_mmio);
+    pin_group_add_bus(dev, "CARD", &sd_pin_protocol, card_lines, qdev_get_child_bus(p->kernel, "CARD"));
 
     ifx_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
     ifx_clc_set_callback(&p->clc, mmci_clock_changed, p);
@@ -146,7 +190,6 @@ static void mmci_realize(DeviceState *dev, Error **errp) {
 
 static const Property mmci_properties[] = {
     DEFINE_PROP_UINT32("revision", IfxMmci, revision, 0),
-    DEFINE_PROP_LINK("mci", IfxMmci, mci, TYPE_SYS_BUS_DEVICE, SysBusDevice *),
 };
 
 static void mmci_class_init(ObjectClass *klass, const void *_data) {
