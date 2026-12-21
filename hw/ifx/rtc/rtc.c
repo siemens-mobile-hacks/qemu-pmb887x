@@ -5,7 +5,6 @@
 #include "hw/core/sysbus.h"
 #include "system/memory.h"
 #include "system/rtc.h"
-#include "cpu.h"
 #include "qapi/error.h"
 #include "qemu/timer.h"
 #include "qemu/main-loop.h"
@@ -13,9 +12,8 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-clock.h"
 
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
-#include "hw/arm/pmb887x/mod.h"
+#include "regs.h"
+#include "hw/ifx/mod.h"
 
 #define TYPE_PMB887X_RTC    "pmb887x-rtc"
 #define PMB887X_RTC(obj)    OBJECT_CHECK(pmb887x_rtc_t, (obj), TYPE_PMB887X_RTC)
@@ -415,7 +413,7 @@ static void rtc_reset(DeviceState *dev) {
 
 static void rtc_realize(DeviceState *dev, Error **errp) {
     pmb887x_rtc_t *p = PMB887X_RTC(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_rtc_regs);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_rtc_debug_regs);
     pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
     if (!p->irq) {

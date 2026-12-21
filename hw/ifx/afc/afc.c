@@ -6,9 +6,8 @@
 #include "system/memory.h"
 #include "hw/core/qdev-properties.h"
 
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/mod.h"
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
+#include "regs.h"
+#include "hw/ifx/mod.h"
 
 #define TYPE_PMB887X_AFC    "pmb887x-afc"
 #define PMB887X_AFC(obj)    OBJECT_CHECK(pmb887x_afc_t, (obj), TYPE_PMB887X_AFC)
@@ -94,7 +93,7 @@ static void afc_reset(DeviceState *dev) {
 
 static void afc_realize(DeviceState *dev, Error **errp) {
     pmb887x_afc_t *p = PMB887X_AFC(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_afc_regs);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_afc_debug_regs);
     pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 }
 

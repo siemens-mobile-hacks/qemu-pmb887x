@@ -1,6 +1,6 @@
 #include "qemu/osdep.h"
-#include "hw/arm/pmb887x/dsp/peripheral/internal.h"
-#include "hw/arm/pmb887x/gen/dsp.h"
+#include "hw/ifx/dsp/peripheral/internal.h"
+#include "hw/ifx/dsp/peripheral/regs.h"
 
 #define TIMER2_DIVIDER      96U
 #define TIMER_INTERRUPT_GROUP   2

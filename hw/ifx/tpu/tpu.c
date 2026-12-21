@@ -4,7 +4,6 @@
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
 #include "system/memory.h"
-#include "cpu.h"
 #include "qapi/error.h"
 #include "qemu/bitops.h"
 #include "qemu/timer.h"
@@ -14,13 +13,12 @@
 #include "hw/core/qdev-clock.h"
 #include "hw/ssi/three-wire-serial.h"
 
-#include "hw/arm/pmb887x/adc.h"
-#include "hw/arm/pmb887x/dsp.h"
-#include "hw/arm/pmb887x/dsp/signals.h"
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
-#include "hw/arm/pmb887x/mod.h"
-#include "hw/arm/pmb887x/tpu.h"
+#include "hw/ifx/adc.h"
+#include "hw/ifx/dsp.h"
+#include "hw/ifx/dsp-signals.h"
+#include "regs.h"
+#include "hw/ifx/mod.h"
+#include "hw/ifx/tpu.h"
 
 #define TYPE_PMB887X_TPU    "pmb887x-tpu"
 #define PMB887X_TPU(obj)    OBJECT_CHECK(pmb887x_tpu_t, (obj), TYPE_PMB887X_TPU)
@@ -1235,7 +1233,7 @@ static void tpu_init(Object *obj) {
 
 static void tpu_realize(DeviceState *dev, Error **errp) {
     pmb887x_tpu_t *p = PMB887X_TPU(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_tpu_regs);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_tpu_debug_regs);
     pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
     pmb887x_clc_set(&p->clc, MOD_CLC_DISR);

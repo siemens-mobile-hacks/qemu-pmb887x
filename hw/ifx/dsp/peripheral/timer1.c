@@ -1,7 +1,7 @@
 #include "qemu/osdep.h"
 
-#include "hw/arm/pmb887x/dsp/peripheral/internal.h"
-#include "hw/arm/pmb887x/gen/dsp.h"
+#include "hw/ifx/dsp/peripheral/internal.h"
+#include "hw/ifx/dsp/peripheral/regs.h"
 
 #define TIMER1_DIVIDER      384U
 #define TIMER1_RESTART_CYCLES   3U

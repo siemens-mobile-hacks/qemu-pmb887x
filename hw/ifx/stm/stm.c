@@ -4,7 +4,6 @@
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
 #include "system/memory.h"
-#include "cpu.h"
 #include "qapi/error.h"
 #include "qemu/timer.h"
 #include "qemu/main-loop.h"
@@ -12,9 +11,8 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-clock.h"
 
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
-#include "hw/arm/pmb887x/mod.h"
+#include "regs.h"
+#include "hw/ifx/mod.h"
 
 #define TYPE_PMB887X_STM    "pmb887x-stm"
 #define PMB887X_STM(obj)    OBJECT_CHECK(pmb887x_stm_t, (obj), TYPE_PMB887X_STM)
@@ -222,7 +220,7 @@ static void stm_reset(DeviceState *dev) {
 
 static void stm_realize(DeviceState *dev, Error **errp) {
     struct pmb887x_stm_t *p = PMB887X_STM(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_stm_regs);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_stm_debug_regs);
     pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
     pmb887x_clc_set(&p->clc, STM_CLC_RESET_VALUE);

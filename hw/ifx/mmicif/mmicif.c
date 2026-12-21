@@ -8,10 +8,9 @@
 #include "system/memory.h"
 #include "system/debug-channel.h"
 
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/mmicif.h"
-#include "hw/arm/pmb887x/mod.h"
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
+#include "regs.h"
+#include "hw/ifx/mmicif.h"
+#include "hw/ifx/mod.h"
 
 #define PMB887X_MMICIF(obj) OBJECT_CHECK(pmb887x_mmicif_t, (obj), TYPE_PMB887X_MMICIF)
 
@@ -392,7 +391,7 @@ static void mmicif_reset(DeviceState *dev) {
 static void mmicif_realize(DeviceState *dev, Error **errp) {
     pmb887x_mmicif_t *p = PMB887X_MMICIF(dev);
 
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_mmicif_regs);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_mmicif_debug_regs);
     pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
     debug_channel_attach_mr(&p->dbg, &p->mmap, MMICIF_MMAP_BASE);
     pmb887x_clc_guard_extra_mmio(&p->clc, &p->dbg, &p->mmap, PMB887X_CLC_ABORT_READ_WHEN_OFF);

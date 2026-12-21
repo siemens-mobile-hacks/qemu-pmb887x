@@ -2,8 +2,8 @@
 #include "qemu/atomic.h"
 #include "qemu/bitops.h"
 
-#include "hw/arm/pmb887x/dsp/peripheral/internal.h"
-#include "hw/arm/pmb887x/gen/dsp.h"
+#include "hw/ifx/dsp/peripheral/internal.h"
+#include "hw/ifx/dsp/peripheral/regs.h"
 
 #define DSP_OUTPUT_MASK (TEAK_DSP_DSPOUT_DSPOUT0 | TEAK_DSP_DSPOUT_DSPOUT1 | TEAK_DSP_DSPOUT_DSPOUT2)
 #define DSP_INPUT_COUNT 2

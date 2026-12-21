@@ -1,7 +1,7 @@
 #ifndef HW_ARM_PMB887X_DSP_TCG_H
 #define HW_ARM_PMB887X_DSP_TCG_H
 
-#include "hw/arm/pmb887x/dsp/core.h"
+#include "hw/ifx/dsp/core.h"
 
 void teak_tcg_request_interrupt(teak_tcg_core_t *core, uint8_t interrupt);
 void teak_tcg_set_interrupt(teak_tcg_core_t *core, uint8_t interrupt, bool level);

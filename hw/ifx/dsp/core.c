@@ -3,8 +3,8 @@
 #include "qemu/bitops.h"
 #include "qemu/host-utils.h"
 
-#include "hw/arm/pmb887x/dsp/core.h"
-#include "hw/arm/pmb887x/dsp/tcg.h"
+#include "hw/ifx/dsp/core.h"
+#include "hw/ifx/dsp/tcg.h"
 
 #define TEAK_OPCODE_MOV_IMM_REGISTER_MASK   0xFEE0U
 #define TEAK_OPCODE_MOV_IMM_B_ACCUMULATOR_MASK  0xFEE0U

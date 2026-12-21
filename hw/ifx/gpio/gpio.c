@@ -8,12 +8,10 @@
 #include "qapi/error.h"
 #include "hw/core/irq.h"
 #include "hw/core/pinmux.h"
-#include "cpu.h"
 
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
-#include "hw/arm/pmb887x/gpio.h"
-#include "hw/arm/pmb887x/mod.h"
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
+#include "hw/ifx/gpio.h"
+#include "hw/ifx/mod.h"
+#include "regs.h"
 
 #define TYPE_PMB887X_GPIO   "pmb887x-gpio"
 #define PMB887X_GPIO(obj)   OBJECT_CHECK(pmb887x_gpio_t, (obj), TYPE_PMB887X_GPIO)
@@ -229,7 +227,7 @@ static const char *gpio_debug_pin_suffix(const DebugChannel *ch, uint64_t offset
 
 static void gpio_realize(DeviceState *dev, Error **errp) {
     pmb887x_gpio_t *p = PMB887X_GPIO(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_gpio_regs);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_gpio_debug_regs);
     pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
     p->dbg.get_reg_suffix = gpio_debug_pin_suffix;
 

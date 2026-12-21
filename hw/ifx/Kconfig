@@ -1,0 +1,106 @@
+config IFX_MOD
+    bool
+
+config IFX_ADC
+    bool
+    select IFX_MOD
+
+config IFX_AFC
+    bool
+    select IFX_MOD
+
+config IFX_CAPCOM
+    bool
+    select IFX_MOD
+
+config IFX_CGU
+    bool
+    select IFX_MOD
+
+config IFX_CIF
+    bool
+    select IFX_MOD
+
+config IFX_DIF
+    bool
+    select IFX_MOD
+
+config IFX_EBU
+    bool
+    select IFX_MOD
+
+config IFX_GPIO
+    bool
+    select IFX_MOD
+
+config IFX_GPRSCU
+    bool
+    select IFX_MOD
+
+config IFX_GPTU
+    bool
+    select IFX_MOD
+
+config IFX_I2C
+    bool
+    select IFX_MOD
+
+config IFX_KEYPAD
+    bool
+    select IFX_MOD
+
+config IFX_MMCI
+    bool
+    select IFX_MOD
+
+config IFX_MMICIF
+    bool
+    select IFX_MOD
+
+config IFX_RTC
+    bool
+    select IFX_MOD
+
+config IFX_SCCU
+    bool
+    select IFX_MOD
+
+config IFX_SCU
+    bool
+    select IFX_MOD
+
+config IFX_SIM
+    bool
+    select IFX_MOD
+
+config IFX_SSC
+    bool
+    select IFX_MOD
+
+config IFX_STM
+    bool
+    select IFX_MOD
+
+config IFX_TPU
+    bool
+    select IFX_MOD
+
+config IFX_USART
+    bool
+    select IFX_MOD
+
+config IFX_USB
+    bool
+    select IFX_MOD
+
+config IFX_USIF
+    bool
+    select IFX_MOD
+
+config IFX_VIC
+    bool
+    select IFX_MOD
+
+config IFX_DSP
+    bool
+    select IFX_MOD

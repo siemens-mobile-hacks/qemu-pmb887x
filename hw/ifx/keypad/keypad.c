@@ -4,9 +4,8 @@
 #include "qapi/error.h"
 #include "qemu/timer.h"
 
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
-#include "hw/arm/pmb887x/mod.h"
+#include "regs.h"
+#include "hw/ifx/mod.h"
 
 #define TYPE_PMB887X_KEYPAD "pmb887x-keypad"
 #define PMB887X_KEYPAD(obj) OBJECT_CHECK(pmb887x_keypad_t, (obj), TYPE_PMB887X_KEYPAD)
@@ -231,7 +230,7 @@ static void keypad_init(Object *obj) {
 static void keypad_realize(DeviceState *dev, Error **errp) {
     pmb887x_keypad_t *p = PMB887X_KEYPAD(dev);
 
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_keypad_regs);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_keypad_debug_regs);
     for (size_t i = 0; i < ARRAY_SIZE(p->src); i++) {
         if (!p->irq[i]) {
             error_setg(errp, "%s: IRQ %zu is not connected", object_get_typename(OBJECT(dev)), i);

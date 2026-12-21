@@ -3,7 +3,7 @@
 
 #include <stdbool.h>
 
-#include "hw/arm/pmb887x/dsp/peripheral.h"
+#include "hw/ifx/dsp/peripheral.h"
 
 typedef struct dsp_runtime_t dsp_runtime_t;
 

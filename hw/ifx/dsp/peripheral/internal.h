@@ -1,7 +1,7 @@
 #ifndef HW_ARM_PMB887X_DSP_PERIPHERAL_INTERNAL_H
 #define HW_ARM_PMB887X_DSP_PERIPHERAL_INTERNAL_H
 
-#include "hw/arm/pmb887x/dsp/peripheral.h"
+#include "hw/ifx/dsp/peripheral.h"
 
 typedef struct dsp_device_t dsp_device_t;
 typedef struct dsp_device_ops_t dsp_device_ops_t;

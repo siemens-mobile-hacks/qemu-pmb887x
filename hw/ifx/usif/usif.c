@@ -7,9 +7,8 @@
 #include "hw/char/uart-bus.h"
 #include "qemu/timer.h"
 
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
-#include "hw/arm/pmb887x/mod.h"
+#include "regs.h"
+#include "hw/ifx/mod.h"
 #include "qemu/fifo32.h"
 
 #define TYPE_PMB887X_USIF   "pmb887x-usif"
@@ -803,7 +802,7 @@ static void usif_init(Object *obj) {
 
 static void usif_realize(DeviceState *dev, Error **_errp) {
     pmb887x_usif_t *p = PMB887X_USIF(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_usif_regs);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_usif_debug_regs);
     pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
     pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);

@@ -4,18 +4,16 @@
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
 #include "system/memory.h"
-#include "cpu.h"
 #include "qapi/error.h"
 #include "qemu/timer.h"
 #include "qemu/main-loop.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-clock.h"
 
-#include "hw/arm/pmb887x/sccu.h"
-#include "hw/arm/pmb887x/tpu.h"
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
-#include "hw/arm/pmb887x/mod.h"
+#include "hw/ifx/sccu.h"
+#include "hw/ifx/tpu.h"
+#include "regs.h"
+#include "hw/ifx/mod.h"
 
 #define TYPE_PMB887X_SCCU   "pmb887x-sccu"
 #define PMB887X_SCCU(obj)   OBJECT_CHECK(pmb887x_sccu_t, (obj), TYPE_PMB887X_SCCU)
@@ -290,8 +288,8 @@ uint32_t pmb887x_sccu_clc_get(pmb887x_sccu_t *p) {
     return pmb887x_clc_get(&p->clc);
 }
 
-void pmb887x_sccu_clc_guard_scu(pmb887x_sccu_t *p, DebugChannel *dbg, MemoryRegion *scu_mmio) {
-    pmb887x_clc_guard_mmio(&p->clc, dbg, scu_mmio, SCUv2_CLC);
+void pmb887x_sccu_clc_guard_scu(pmb887x_sccu_t *p, DebugChannel *dbg, MemoryRegion *scu_mmio, uint64_t clc_offset) {
+    pmb887x_clc_guard_mmio(&p->clc, dbg, scu_mmio, clc_offset);
 }
 
 void pmb887x_sccu_clc_set(pmb887x_sccu_t *p, uint32_t value) {
@@ -498,7 +496,7 @@ static void sccu_init(Object *obj) {
 
 static void sccu_realize(DeviceState *dev, Error **errp) {
     pmb887x_sccu_t *p = PMB887X_SCCU(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_sccu_regs);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_sccu_debug_regs);
 
     if (!clock_has_source(p->clock32)) {
         error_setg(errp, "pmb887x-sccu: clk32 input is not connected");

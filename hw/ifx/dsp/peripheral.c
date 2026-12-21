@@ -1,8 +1,8 @@
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
 
-#include "hw/arm/pmb887x/dsp/peripheral/internal.h"
-#include "hw/arm/pmb887x/gen/dsp.h"
+#include "hw/ifx/dsp/peripheral/internal.h"
+#include "hw/ifx/dsp/peripheral/regs.h"
 
 static void dsp_device_debug_print(const DebugChannel *ch, const DebugIoAccess *io, GString *out) {
     if (ch->io_format_opaque) {

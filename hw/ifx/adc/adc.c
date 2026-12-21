@@ -7,15 +7,13 @@
 
 #include "hw/core/sysbus.h"
 #include "system/memory.h"
-#include "cpu.h"
 #include "qemu/timer.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/analog/analog-wire.h"
 
-#include "hw/arm/pmb887x/adc.h"
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
-#include "hw/arm/pmb887x/mod.h"
+#include "hw/ifx/adc.h"
+#include "regs.h"
+#include "hw/ifx/mod.h"
 
 #define TYPE_PMB887X_ADC    "pmb887x-adc"
 #define PMB887X_ADC(obj)    OBJECT_CHECK(pmb887x_adc_t, (obj), TYPE_PMB887X_ADC)
@@ -468,7 +466,7 @@ static void adc_reset(DeviceState *dev) {
 
 static void adc_realize(DeviceState *dev, Error **errp) {
     pmb887x_adc_t *p = PMB887X_ADC(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_adc_regs);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_adc_debug_regs);
     pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
     pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);

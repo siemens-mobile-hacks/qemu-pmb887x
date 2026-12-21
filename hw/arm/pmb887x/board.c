@@ -21,8 +21,8 @@
 #include "system/cpu-timers.h"
 
 #include "hw/arm/pmb887x/board/dsp.h"
-#include "hw/arm/pmb887x/dsp.h"
-#include "hw/arm/pmb887x/sccu.h"
+#include "hw/ifx/dsp.h"
+#include "hw/ifx/sccu.h"
 #include "hw/arm/pmb887x/board/devices.h"
 #include "hw/arm/pmb887x/board/board.h"
 #include "hw/arm/pmb887x/board/timings/bus.h"
@@ -39,8 +39,11 @@
 #include "hw/arm/pmb887x/gen/cpu_meta.h"
 #include "hw/arm/pmb887x/gen/cpu_modules.h"
 #include "hw/arm/pmb887x/gen/cpu_regs.h"
+#include "hw/ifx/mmicif/regs.h"
+#include "hw/ifx/scu/regs-v2.h"
+#include "hw/ifx/vic/regs.h"
 
-#include "hw/arm/pmb887x/tpu.h"
+#include "hw/ifx/tpu.h"
 
 #define TYPE_PMB887X_MACHINE MACHINE_TYPE_NAME("pmb887x")
 

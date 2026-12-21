@@ -3,20 +3,19 @@
  * */
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
 #include "system/memory.h"
-#include "cpu.h"
 #include "qapi/error.h"
 #include "qemu/timer.h"
 #include "system/runstate.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-clock.h"
 
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
-#include "hw/arm/pmb887x/mod.h"
-#include "hw/arm/pmb887x/dsp.h"
-#include "hw/arm/pmb887x/dmac.h"
-#include "hw/arm/pmb887x/sccu.h"
+#include "regs-v1.h"
+#include "regs-v2.h"
+#include "hw/ifx/mod.h"
+#include "hw/ifx/dsp.h"
+#include "hw/amba/pl080-dmac.h"
+#include "hw/ifx/sccu.h"
 
 #define TYPE_PMB887X_SCU    "pmb887x-scu"
 #define TYPE_PMB887X_SCU_V1 "pmb887x-scu-v1"
@@ -749,7 +748,7 @@ static void scu_reset(DeviceState *dev) {
 static void scu_realize(DeviceState *dev, Error **errp) {
     pmb887x_scu_t *p = PMB887X_SCU(dev);
     pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, p->version->regs);
-    pmb887x_sccu_clc_guard_scu(p->sccu, &p->dbg, &p->mmio);
+    pmb887x_sccu_clc_guard_scu(p->sccu, &p->dbg, &p->mmio, SCUv2_CLC);
 
     if (!clock_has_source(p->clock)) {
         error_setg(errp, "pmb887x-scu: clk input is not connected");
@@ -783,14 +782,14 @@ static const Property scu_properties[] = {
 };
 
 static const pmb887x_scu_version_t SCU_V1 = {
-    .regs                   = &pmb887x_scuv1_regs,
+    .regs                   = &ifx_scuv1_debug_regs,
     .exti_count             = 5,
     .pm_int_edge_shift      = SCUv1_EXTI_EDGE_PM_INT_SHIFT,
     .stops_modules_on_wfi   = false,
 };
 
 static const pmb887x_scu_version_t SCU_V2 = {
-    .regs                   = &pmb887x_scuv2_regs,
+    .regs                   = &ifx_scuv2_debug_regs,
     .exti_count             = 8,
     .pm_int_edge_shift      = SCUv2_EXTI_EDGE_PM_INT_SHIFT,
     .stops_modules_on_wfi   = true,

@@ -7,12 +7,10 @@
 #include "system/memory.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-clock.h"
-#include "cpu.h"
 #include "qemu/timer.h"
 
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
-#include "hw/arm/pmb887x/mod.h"
+#include "regs.h"
+#include "hw/ifx/mod.h"
 
 #define TYPE_PMB887X_CGU    "pmb887x-cgu"
 #define PMB887X_CGU(obj)    OBJECT_CHECK(pmb887x_cgu_t, (obj), TYPE_PMB887X_CGU)
@@ -549,7 +547,7 @@ static void cgu_reset(DeviceState *dev) {
 
 static void cgu_realize(DeviceState *dev, Error **errp) {
     pmb887x_cgu_t *p = PMB887X_CGU(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_cgu_regs);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_cgu_debug_regs);
 
     if (!p->irq) {
         error_setg(errp, "%s: IRQ is not connected", object_get_typename(OBJECT(dev)));

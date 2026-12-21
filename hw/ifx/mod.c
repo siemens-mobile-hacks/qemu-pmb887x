@@ -1,8 +1,8 @@
 /*
  * Standart parts for all modules: CLC, SRB, SRC
  * */
-#include "hw/arm/pmb887x/mod.h"
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
+#include "hw/ifx/mod.h"
+#include "hw/ifx/mod-regs.h"
 #include "hw/core/hw-error.h"
 #include "hw/core/qdev.h"
 #include "qemu/timer.h"

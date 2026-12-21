@@ -1,6 +1,6 @@
 #include "qemu/osdep.h"
 
-#include "hw/arm/pmb887x/dsp/peripheral/internal.h"
+#include "hw/ifx/dsp/peripheral/internal.h"
 
 static void unknown_destroy(dsp_device_t *device) {
     (void) device;

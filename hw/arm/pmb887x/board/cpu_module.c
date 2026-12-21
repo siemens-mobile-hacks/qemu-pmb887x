@@ -5,7 +5,8 @@
 #include "hw/arm/pmb887x/board/gpio.h"
 #include "hw/arm/pmb887x/gen/cpu_modules.h"
 #include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/gpio.h"
+#include "hw/ifx/mod-regs.h"
+#include "hw/ifx/gpio.h"
 #include "hw/arm/pmb887x/utils/toml.h"
 #include "tomlc17.h"
 

@@ -11,10 +11,9 @@
 #include "hw/core/sysbus.h"
 #include "qapi/error.h"
 
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/mod.h"
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
-#include "hw/arm/pmb887x/sim.h"
+#include "regs.h"
+#include "hw/ifx/mod.h"
+#include "sim.h"
 
 #define SIM_IRQ_MASK (SIM_IMSC_ERR | SIM_IMSC_IN | SIM_IMSC_OK)
 #define SIM_EVENT_ENABLE_MASK ( \
@@ -692,7 +691,7 @@ static void sim_init(Object *obj) {
 
 static void sim_realize(DeviceState *dev, Error **errp) {
     pmb887x_sim_t *p = PMB887X_SIM(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_sim_regs);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_sim_debug_regs);
     pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
     pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
     pmb887x_srb_init(&p->srb, p->irq, ARRAY_SIZE(p->irq));

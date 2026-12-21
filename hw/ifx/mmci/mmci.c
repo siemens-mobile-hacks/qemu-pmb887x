@@ -6,10 +6,9 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
 
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/mod.h"
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
-#include "hw/arm/pmb887x/mmci.h"
+#include "regs.h"
+#include "hw/ifx/mod.h"
+#include "hw/ifx/mmci.h"
 
 #define TYPE_PMB887X_MMCI "pmb887x-mmci"
 #define PMB887X_MMCI(obj) OBJECT_CHECK(pmb887x_mmci_t, (obj), TYPE_PMB887X_MMCI)
@@ -135,7 +134,7 @@ static void mmci_reset(DeviceState *dev) {
 
 static void mmci_realize(DeviceState *dev, Error **_errp) {
     pmb887x_mmci_t *p = PMB887X_MMCI(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_mmci_regs);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_mmci_debug_regs);
     pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
     pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);

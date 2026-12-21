@@ -16,9 +16,8 @@
 #include "qom/object.h"
 #include "hw/core/qdev-properties.h"
 
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
-#include "hw/arm/pmb887x/mod.h"
+#include "regs-v2.h"
+#include "hw/ifx/mod.h"
 #include "hw/dma/dma-sink.h"
 #include "hw/dma/dma-stream-reader.h"
 
@@ -1879,7 +1878,7 @@ static void dif_init(Object *obj) {
 
 static void dif_realize(DeviceState *dev, Error **errp) {
     pmb887x_dif_t *p = PMB887X_DIF(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_difv2_regs);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_difv2_debug_regs);
     pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
     pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);

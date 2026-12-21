@@ -9,10 +9,9 @@
 #include "hw/core/sysbus.h"
 #include "hw/sd/sd.h"
 
-#include "hw/arm/pmb887x/mmci.h"
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/mod.h"
+#include "hw/ifx/mmci.h"
+#include "regs.h"
+#include "hw/ifx/mod.h"
 
 #define TYPE_PMB887X_MCI    "pmb887x-mci"
 #define PMB887X_MCI(obj)    OBJECT_CHECK(pmb887x_mci_t, (obj), TYPE_PMB887X_MCI)
@@ -817,7 +816,7 @@ static void mci_init(Object *obj) {
 static void mci_realize(DeviceState *dev, Error **_errp) {
     pmb887x_mci_t *p = PMB887X_MCI(dev);
 
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_mci_regs);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pl180_mci_debug_regs);
     pmb887x_mmci_clc_guard_mci(p->mmci, &p->dbg, &p->mmio);
     fifo32_create(&p->fifo, MCI_FIFO_WORDS);
     p->dma_request = MCI_DMA_NONE;

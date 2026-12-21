@@ -3,8 +3,8 @@
 #include "qemu/bitops.h"
 #include "qemu/timer.h"
 
-#include "hw/arm/pmb887x/dsp/peripheral/internal.h"
-#include "hw/arm/pmb887x/gen/dsp.h"
+#include "hw/ifx/dsp/peripheral/internal.h"
+#include "hw/ifx/dsp/peripheral/regs.h"
 #include "hw/gsm/iq-bus.h"
 
 #define MODULATOR_REGISTER_COUNT    (TEAK_MOD_UNKA + 1)

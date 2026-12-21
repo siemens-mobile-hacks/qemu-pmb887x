@@ -4,8 +4,8 @@
 
 #include "hw/audio/audio-input.h"
 #include "hw/audio/audio-line.h"
-#include "hw/arm/pmb887x/dsp/peripheral/internal.h"
-#include "hw/arm/pmb887x/gen/dsp.h"
+#include "hw/ifx/dsp/peripheral/internal.h"
+#include "hw/ifx/dsp/peripheral/regs.h"
 
 #define AFE_REGISTER_COUNT  (TEAK_AFE_RINGCTRL + 1)
 #define AFE_INTERRUPT_GROUP 1

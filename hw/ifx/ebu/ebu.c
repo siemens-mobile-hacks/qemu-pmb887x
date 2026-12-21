@@ -10,11 +10,9 @@
 #include "system/address-spaces.h"
 #include "system/memory.h"
 #include "hw/core/qdev-properties.h"
-#include "cpu.h"
 
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
-#include "hw/arm/pmb887x/mod.h"
+#include "regs.h"
+#include "hw/ifx/mod.h"
 
 #define TYPE_PMB887X_EBU    "pmb887x-ebu"
 #define PMB887X_EBU(obj)    OBJECT_CHECK(struct pmb887x_ebu_t, (obj), TYPE_PMB887X_EBU)
@@ -424,7 +422,7 @@ static bool ebu_find_memories(pmb887x_ebu_t *p, Error **errp) {
 
 static void ebu_realize(DeviceState *dev, Error **errp) {
     pmb887x_ebu_t *p = PMB887X_EBU(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_ebu_regs);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_ebu_debug_regs);
 
     if (!ebu_find_memories(p, errp))
         return;

@@ -8,9 +8,8 @@
 #include "system/debug-channel.h"
 #include "system/memory.h"
 
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/mod.h"
+#include "regs.h"
+#include "hw/ifx/mod.h"
 
 #define TYPE_PMB887X_CIF "pmb887x-cif"
 #define PMB887X_CIF(obj) OBJECT_CHECK(pmb887x_cif_t, (obj), TYPE_PMB887X_CIF)
@@ -852,7 +851,7 @@ static void cif_realize(DeviceState *dev, Error **errp) {
     pmb887x_srb_init(&p->srb, p->irqs, CIF_IRQ_COUNT);
     pmb887x_srb_ext_init(&p->errirq, &p->srb, CIF_ISR_ERR);
     p->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, cif_timer_cb, p);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_cif_regs);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_cif_debug_regs);
     pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, CIF_CLC);
 }
 

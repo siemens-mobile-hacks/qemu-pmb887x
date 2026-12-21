@@ -2,7 +2,12 @@
 
 #include "qemu/osdep.h"
 #include "hw/core/pinmux.h"
-#include "hw/arm/pmb887x/gen/cpu_modules.h"
+
+enum pmb887x_gpio_pull {
+    PMB887X_GPIO_PULL_NONE,
+    PMB887X_GPIO_PULL_UP,
+    PMB887X_GPIO_PULL_DOWN,
+};
 
 void pmb887x_gpio_add_function(
     DeviceState *dev,

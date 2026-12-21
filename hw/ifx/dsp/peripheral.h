@@ -6,8 +6,8 @@
 #include "hw/audio/audio-input.h"
 #include "hw/audio/audio-line.h"
 #include "hw/audio/i2s.h"
-#include "hw/arm/pmb887x/dsp/config.h"
-#include "hw/arm/pmb887x/dsp/signals.h"
+#include "hw/ifx/dsp-config.h"
+#include "hw/ifx/dsp-signals.h"
 
 typedef struct dsp_bus_t dsp_bus_t;
 typedef struct dsp_host_t dsp_host_t;

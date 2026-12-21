@@ -2,8 +2,8 @@
 #include "qemu/atomic.h"
 #include "qemu/bitops.h"
 
-#include "hw/arm/pmb887x/dsp/peripheral/internal.h"
-#include "hw/arm/pmb887x/gen/dsp.h"
+#include "hw/ifx/dsp/peripheral/internal.h"
+#include "hw/ifx/dsp/peripheral/regs.h"
 
 #define MCS_SEMAPHORE_COUNT 16
 #define MCS_SEMAPHORE_STATE_BITS    4

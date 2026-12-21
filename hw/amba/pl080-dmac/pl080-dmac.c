@@ -2,17 +2,15 @@
 #include "hw/core/sysbus.h"
 #include "hw/core/hw-error.h"
 #include "system/memory.h"
-#include "cpu.h"
 #include "qapi/error.h"
 #include "qemu/bswap.h"
 #include "qemu/main-loop.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-clock.h"
 
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
-#include "hw/arm/pmb887x/mod.h"
-#include "hw/arm/pmb887x/dmac.h"
+#include "regs.h"
+#include "hw/ifx/mod.h"
+#include "hw/amba/pl080-dmac.h"
 #include "hw/dma/dma-sink.h"
 
 #define DMAC_MULTIPLEXOR    2
@@ -1507,7 +1505,7 @@ static int dmac_err_irq_router(void *_opaque, int _event_id) {
 
 static void dmac_realize(DeviceState *dev, Error **errp) {
     pmb887x_dmac_t *p = PMB887X_DMAC(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_dmac_regs);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pl080_dmac_debug_regs);
 
     if (!clock_has_source(p->clock)) {
         error_setg(errp, "DMAC 'clk' input is not connected");

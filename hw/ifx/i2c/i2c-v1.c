@@ -4,15 +4,13 @@
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
 #include "system/memory.h"
-#include "cpu.h"
 #include "qemu/error-report.h"
 #include "qemu/timer.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/i2c/i2c.h"
 
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
-#include "hw/arm/pmb887x/mod.h"
+#include "regs-v1.h"
+#include "hw/ifx/mod.h"
 
 #define TYPE_PMB887X_I2C    "pmb887x-i2c-v1"
 OBJECT_DECLARE_SIMPLE_TYPE(pmb887x_i2c_t, PMB887X_I2C);
@@ -377,11 +375,11 @@ static uint64_t i2c_io_read(void *opaque, hwaddr haddr, unsigned size) {
     uint64_t value = 0;
 
     switch (haddr) {
-        case I2Cv2_CLC:
+        case I2Cv1_CLC:
             value = pmb887x_clc_get(&p->clc);
             break;
 
-        case I2Cv2_ID:
+        case I2Cv1_ID:
             value = 0x00004600 | p->revision;
             break;
 
@@ -442,7 +440,7 @@ static void i2c_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
     pmb887x_i2c_t *p = opaque;
 
     switch (haddr) {
-        case I2Cv2_CLC:
+        case I2Cv1_CLC:
             pmb887x_clc_set(&p->clc, value);
             i2c_update_syscon(p, p->syscon);
             break;
@@ -633,7 +631,7 @@ static void i2c_init(Object *obj) {
 
 static void i2c_realize(DeviceState *dev, Error **_errp) {
     pmb887x_i2c_t *p = PMB887X_I2C(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_i2cv1_regs);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_i2cv1_debug_regs);
     pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
     pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);

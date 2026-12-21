@@ -7,10 +7,10 @@
 #include "tcg/tcg-op-common.h"
 #include "tcg/perf.h"
 
-#include "hw/arm/pmb887x/dsp/tcg.h"
-#include "hw/arm/pmb887x/dsp/core.h"
+#include "hw/ifx/dsp/tcg.h"
+#include "hw/ifx/dsp/core.h"
 
-#define HELPER_H "hw/arm/pmb887x/dsp/tcg-helper.h"
+#define HELPER_H "hw/ifx/dsp/tcg-helper.h"
 #include "exec/helper-proto.h.inc"
 #include "exec/helper-gen.h.inc"
 
@@ -1129,7 +1129,7 @@ void HELPER(teak_tcg_alb_register)(void *opaque, uint32_t register_code, uint32_
         tcg_write_register(state, register_code, result);
 }
 
-#define HELPER_H "hw/arm/pmb887x/dsp/tcg-helper.h"
+#define HELPER_H "hw/ifx/dsp/tcg-helper.h"
 #include "exec/helper-info.c.inc"
 #undef HELPER_H
 

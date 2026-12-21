@@ -1,8 +1,8 @@
 #include "qemu/osdep.h"
 
-#include "hw/arm/pmb887x/gen/dsp.h"
+#include "hw/ifx/dsp/peripheral/regs.h"
 #include "hw/audio/audio-line.h"
-#include "hw/arm/pmb887x/dsp/peripheral.h"
+#include "hw/ifx/dsp/peripheral.h"
 #include "hw/gsm/iq-bus.h"
 #include "qemu/debug-channel.h"
 

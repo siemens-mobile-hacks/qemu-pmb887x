@@ -5,9 +5,8 @@
 #include "hw/core/sysbus.h"
 #include "system/memory.h"
 
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/mod.h"
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
+#include "regs.h"
+#include "hw/ifx/mod.h"
 
 #define TYPE_PMB887X_USB "pmb887x-usb"
 OBJECT_DECLARE_SIMPLE_TYPE(pmb887x_usb_t, PMB887X_USB)
@@ -1103,7 +1102,7 @@ static void usb_reset(DeviceState *dev) {
 
 static void usb_realize(DeviceState *dev, Error **_errp) {
     pmb887x_usb_t *p = PMB887X_USB(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_usb_regs);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_usb_debug_regs);
     pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, USB_CLC);
 
     p->bus_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usb_bus_timer_expired, p);

@@ -1,8 +1,8 @@
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
 #include "qemu/timer.h"
-#include "hw/arm/pmb887x/dsp/peripheral/internal.h"
-#include "hw/arm/pmb887x/gen/dsp.h"
+#include "hw/ifx/dsp/peripheral/internal.h"
+#include "hw/ifx/dsp/peripheral/regs.h"
 #include "hw/gsm/kasumi.h"
 
 #define CIPHER_REGISTER_COUNT   (TEAK_CIPH_KDATA4 + 1)

@@ -9,9 +9,8 @@
 #include "qemu/timer.h"
 #include "system/memory.h"
 
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/mod.h"
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
+#include "regs.h"
+#include "hw/ifx/mod.h"
 
 #define TYPE_PMB887X_CAPCOM "pmb887x-capcom"
 #define PMB887X_CAPCOM(obj) OBJECT_CHECK(pmb887x_capcom_t, (obj), TYPE_PMB887X_CAPCOM)
@@ -887,7 +886,7 @@ static void capcom_reset(DeviceState *dev) {
 
 static void capcom_realize(DeviceState *dev, Error **errp) {
     pmb887x_capcom_t *p = PMB887X_CAPCOM(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_capcom_regs);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_capcom_debug_regs);
     pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
     if (!clock_has_source(p->clc.clock)) {

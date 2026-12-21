@@ -1,6 +1,6 @@
 #include "qemu/osdep.h"
 
-#include "hw/arm/pmb887x/dsp/core.h"
+#include "hw/ifx/dsp/core.h"
 
 #define TEST_MEMORY_WORDS   226
 

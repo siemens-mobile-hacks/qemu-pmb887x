@@ -1,8 +1,8 @@
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
 
-#include "hw/arm/pmb887x/dsp/peripheral/internal.h"
-#include "hw/arm/pmb887x/gen/dsp.h"
+#include "hw/ifx/dsp/peripheral/internal.h"
+#include "hw/ifx/dsp/peripheral/regs.h"
 
 #define EQUALIZER_EDGE_STATES       8U
 #define EQUALIZER_GMSK_STATES       16U

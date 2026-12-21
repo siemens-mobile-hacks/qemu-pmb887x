@@ -4,7 +4,7 @@
 #include "hw/arm/pmb887x/board/board.h"
 #include "hw/arm/pmb887x/board/gpio.h"
 #include "hw/arm/pmb887x/board/keyboard.h"
-#include "hw/arm/pmb887x/dsp.h"
+#include "hw/ifx/dsp.h"
 #include "hw/arm/pmb887x/utils/toml.h"
 
 #include "tomlc17.h"

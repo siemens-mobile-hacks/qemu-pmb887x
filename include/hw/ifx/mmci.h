@@ -1,6 +1,6 @@
 #pragma once
 #include "qemu/osdep.h"
-#include "hw/arm/pmb887x/mod.h"
+#include "hw/ifx/mod.h"
 
 struct pmb887x_mmci_t;
 

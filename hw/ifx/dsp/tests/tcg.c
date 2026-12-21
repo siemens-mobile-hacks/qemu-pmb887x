@@ -4,8 +4,8 @@
 #include "qemu/units.h"
 #include "tcg/startup.h"
 
-#include "hw/arm/pmb887x/dsp/core.h"
-#include "hw/arm/pmb887x/dsp/tcg.h"
+#include "hw/ifx/dsp/core.h"
+#include "hw/ifx/dsp/tcg.h"
 
 #define TEST_MEMORY_WORDS   0x200
 #define TEST_Y_SPACE_BASE   0x100

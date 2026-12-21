@@ -1,9 +1,9 @@
 #include "qemu/osdep.h"
 #include "qemu/atomic.h"
 #include "qemu/bitops.h"
-#include "hw/arm/pmb887x/dsp/peripheral/internal.h"
-#include "hw/arm/pmb887x/dsp/tcg.h"
-#include "hw/arm/pmb887x/dsp/runtime.h"
+#include "hw/ifx/dsp/peripheral/internal.h"
+#include "hw/ifx/dsp/tcg.h"
+#include "hw/ifx/dsp/runtime.h"
 
 #define DSP_SLICE_CYCLES    4096
 #define DSP_RESET_VECTOR_WORDS  2

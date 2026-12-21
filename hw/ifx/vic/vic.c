@@ -4,15 +4,13 @@
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
 #include "system/memory.h"
-#include "cpu.h"
 #include "qapi/error.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/irq.h"
 #include "qemu/bitmap.h"
 
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
-#include "hw/arm/pmb887x/mod.h"
+#include "regs.h"
+#include "hw/ifx/mod.h"
 
 #define TYPE_PMB887X_VIC    "pmb887x-vic"
 #define PMB887X_VIC(obj)    OBJECT_CHECK(pmb887x_vic_t, (obj), TYPE_PMB887X_VIC)
@@ -345,7 +343,7 @@ static const char *vic_debug_irq_suffix(const DebugChannel *ch, uint64_t offset)
 
 static void vic_realize(DeviceState *dev, Error **errp) {
     pmb887x_vic_t *p = PMB887X_VIC(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_vic_regs);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_vic_debug_regs);
     p->dbg.get_reg_suffix = vic_debug_irq_suffix;
     vic_update_state(p);
 }

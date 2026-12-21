@@ -12,9 +12,8 @@
 #include "qemu/timer.h"
 #include "qom/object.h"
 
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
-#include "hw/arm/pmb887x/mod.h"
+#include "regs.h"
+#include "hw/ifx/mod.h"
 #include "qemu/fifo32.h"
 
 #define TYPE_PMB887X_SSC    "pmb887x-ssc"
@@ -530,7 +529,7 @@ static void ssc_init(Object *obj) {
 
 static void ssc_realize(DeviceState *dev, Error **errp) {
     pmb887x_ssc_t *p = PMB887X_SSC(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_ssc_regs);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_ssc_debug_regs);
     pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
     pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
     pmb887x_srb_init(&p->srb, p->irq, ARRAY_SIZE(p->irq));

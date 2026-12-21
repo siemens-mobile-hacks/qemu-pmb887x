@@ -5,16 +5,14 @@
 #include "hw/core/sysbus.h"
 #include "hw/core/hw-error.h"
 #include "system/memory.h"
-#include "cpu.h"
 #include "qemu/error-report.h"
 #include "qemu/timer.h"
 #include "qemu/main-loop.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/i2c/i2c.h"
 
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
-#include "hw/arm/pmb887x/mod.h"
+#include "regs-v2.h"
+#include "hw/ifx/mod.h"
 #include "qemu/fifo32.h"
 
 #define TYPE_PMB887X_I2C    "pmb887x-i2c-v2"
@@ -953,7 +951,7 @@ static void i2c_init(Object *obj) {
 
 static void i2c_realize(DeviceState *dev, Error **errp) {
     pmb887x_i2c_t *p = PMB887X_I2C(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_i2cv2_regs);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_i2cv2_debug_regs);
     pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
     p->bus = i2c_init_bus(dev, TYPE_PMB887X_I2C);

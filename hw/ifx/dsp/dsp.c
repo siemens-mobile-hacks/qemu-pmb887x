@@ -4,7 +4,7 @@
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
 #include "system/memory.h"
-#include "cpu.h"
+#include "hw/core/cpu.h"
 #include "qapi/error.h"
 #include "qemu/timer.h"
 #include "hw/core/qdev-properties.h"
@@ -16,16 +16,14 @@
 #include "system/runstate.h"
 #include "system/debug-channel.h"
 
-#include "hw/arm/pmb887x/dsp/runtime.h"
+#include "hw/ifx/dsp/runtime.h"
 
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/gen/dsp.h"
-#include "hw/arm/pmb887x/gen/dsp_rom.h"
-#include "hw/arm/pmb887x/dsp.h"
-#include "hw/arm/pmb887x/dsp/config.h"
-#include "hw/arm/pmb887x/dsp/peripheral/internal.h"
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
-#include "hw/arm/pmb887x/mod.h"
+#include "regs.h"
+#include "dsp-rom.h"
+#include "hw/ifx/dsp.h"
+#include "hw/ifx/dsp-config.h"
+#include "hw/ifx/dsp/peripheral/internal.h"
+#include "hw/ifx/mod.h"
 #include "hw/gsm/iq-bus.h"
 
 #define DSP_BOOT_DATA_OFFSET    2
@@ -686,7 +684,7 @@ static void dsp_realize(DeviceState *dev, Error **errp) {
     const pmb887x_dsp_rom_t *rom;
     size_t shared_ram_size;
 
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->regs, &pmb887x_dsp_regs);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->regs, &ifx_dsp_debug_regs);
     pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->regs, 0);
     if (p->config == NULL) {
         error_setg(errp, "DSP configuration is not set");

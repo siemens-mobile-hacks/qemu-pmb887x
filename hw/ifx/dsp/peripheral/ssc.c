@@ -1,9 +1,9 @@
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
 
-#include "hw/arm/pmb887x/dsp/peripheral/internal.h"
+#include "hw/ifx/dsp/peripheral/internal.h"
 #include "qemu/fifo32.h"
-#include "hw/arm/pmb887x/gen/dsp.h"
+#include "hw/ifx/dsp/peripheral/regs.h"
 
 #define SSC_FIFO_SIZE       32
 #define SSC_INTERRUPT_GROUP 1

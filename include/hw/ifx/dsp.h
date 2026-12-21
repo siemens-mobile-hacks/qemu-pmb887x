@@ -1,8 +1,8 @@
 #pragma once
 
 #include "hw/core/qdev.h"
-#include "hw/arm/pmb887x/dsp/config.h"
-#include "hw/arm/pmb887x/dsp/signals.h"
+#include "hw/ifx/dsp-config.h"
+#include "hw/ifx/dsp-signals.h"
 
 #define TYPE_PMB887X_DSP "pmb887x-dsp"
 

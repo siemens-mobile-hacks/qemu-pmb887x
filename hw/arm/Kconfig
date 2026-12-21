@@ -261,6 +261,34 @@ config PMB887X
     bool
     default y
     depends on TCG && ARM
+    select IFX_ADC
+    select IFX_AFC
+    select IFX_CAPCOM
+    select IFX_CGU
+    select IFX_CIF
+    select IFX_DIF
+    select IFX_DSP
+    select IFX_EBU
+    select IFX_GPIO
+    select IFX_GPRSCU
+    select IFX_GPTU
+    select IFX_I2C
+    select IFX_KEYPAD
+    select IFX_MMCI
+    select IFX_MMICIF
+    select IFX_RTC
+    select IFX_SCCU
+    select IFX_SCU
+    select IFX_SIM
+    select IFX_SSC
+    select IFX_STM
+    select IFX_TPU
+    select IFX_USART
+    select IFX_USB
+    select IFX_USIF
+    select IFX_VIC
+    select PL080_DMAC
+    select PL180_MCI
     select PIN_GROUP
     select MEMORY_BUS
     select AND_GATE

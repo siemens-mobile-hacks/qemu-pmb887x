@@ -6,15 +6,13 @@
 #include "hw/core/sysbus.h"
 #include "hw/core/hw-error.h"
 #include "system/memory.h"
-#include "cpu.h"
 #include "qemu/timer.h"
 #include "qemu/main-loop.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-clock.h"
 
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
-#include "hw/arm/pmb887x/mod.h"
+#include "regs.h"
+#include "hw/ifx/mod.h"
 
 #define TYPE_PMB887X_GPTU   "pmb887x-gptu"
 #define PMB887X_GPTU(obj)   OBJECT_CHECK(pmb887x_gptu_t, (obj), TYPE_PMB887X_GPTU)
@@ -1213,7 +1211,7 @@ static void gptu_init(Object *obj) {
 
 static void gptu_realize(DeviceState *dev, Error **errp) {
     pmb887x_gptu_t *p = PMB887X_GPTU(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_gptu_regs);
+    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_gptu_debug_regs);
     pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
     pmb887x_clc_set(&p->clc, MOD_CLC_DISR);

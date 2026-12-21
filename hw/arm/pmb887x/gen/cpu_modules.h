@@ -2,7 +2,8 @@
 
 #include "qemu/osdep.h"
 
-#include "hw/arm/pmb887x/dsp/config.h"
+#include "hw/ifx/dsp-config.h"
+#include "hw/ifx/gpio.h"
 
 enum {
 	PMB887X_DMAC_BUS_AHB1 = 0,
@@ -50,12 +51,6 @@ struct pmb887x_cpu_module_t {
 
 	const pmb887x_cpu_module_dma_t *dma;
 	size_t dma_count;
-};
-
-enum pmb887x_gpio_pull {
-	PMB887X_GPIO_PULL_NONE,
-	PMB887X_GPIO_PULL_UP,
-	PMB887X_GPIO_PULL_DOWN,
 };
 
 struct pmb887x_cpu_module_gpio_t {
