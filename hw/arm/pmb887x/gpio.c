@@ -13,7 +13,6 @@
 #include "hw/arm/pmb887x/gen/cpu_meta.h"
 #include "hw/arm/pmb887x/gpio.h"
 #include "hw/arm/pmb887x/mod.h"
-#include "hw/arm/pmb887x/io_bridge.h"
 #include "hw/arm/pmb887x/gen/cpu_regs.h"
 
 #define TYPE_PMB887X_GPIO	"pmb887x-gpio"
@@ -114,16 +113,11 @@ void pmb887x_gpio_add_function(
 	pin_pad_add_function(p->pads[pin], alt + 1, module, line, n, directions, idle_level, &error_fatal);
 }
 
-static uint64_t gpio_io_read(void *opaque, hwaddr haddr, unsigned size) {
+static uint64_t gpio_io_read(void *opaque, hwaddr haddr, unsigned _size) {
 	pmb887x_gpio_t *p = opaque;
 	
 	uint64_t value = 0;
 
-	#if PMB887X_IO_BRIDGE
-	value = pmb8876_io_bridge_read(haddr + p->mmio.addr, size);
-	return value;
-	#endif
-	
 	switch (haddr) {
 		case GPIO_CLC:
 			value = pmb887x_clc_get(&p->clc);
@@ -155,13 +149,8 @@ static uint64_t gpio_io_read(void *opaque, hwaddr haddr, unsigned size) {
 	return value;
 }
 
-static void gpio_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
+static void gpio_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned _size) {
 	pmb887x_gpio_t *p = opaque;
-	
-	#if PMB887X_IO_BRIDGE
-	pmb8876_io_bridge_write(haddr + p->mmio.addr, size, value);
-	return;
-	#endif
 	
 	switch (haddr) {
 		case GPIO_CLC:

@@ -53,7 +53,6 @@ arm_common_ss.add(when: 'CONFIG_PMB887X', if_true: files(
 	'keypad.c',
 	'tcm.c',
 	'unknown.c',
-	'io_bridge.c',
 
 	'gen/brom.c',
 	'gen/cpu_meta.c',

@@ -11,7 +11,6 @@
 #include "qemu/bitmap.h"
 
 #include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/io_bridge.h"
 #include "hw/arm/pmb887x/gen/cpu_meta.h"
 #include "hw/arm/pmb887x/mod.h"
 
@@ -29,7 +28,6 @@ struct pmb887x_vic_irq_t {
 	bool fiq;
 	uint8_t priority;
 	uint8_t level;
-	bool bridge;
 };
 
 struct pmb887x_vic_frame_t {
@@ -141,13 +139,6 @@ static void vic_update_state(pmb887x_vic_t *p) {
 static void vic_irq_handler(void *opaque, int irq, int level) {
 	pmb887x_vic_t *p = (pmb887x_vic_t *) opaque;
 	
-	#if PMB887X_IO_BRIDGE
-	if (level == 100000) {
-		p->irq_state[irq].bridge = true;
-		level = 1;
-	}
-	#endif
-	
 	bool was_asserted = p->irq_state[irq].level != 0;
 
 	vic_set_line_level(p, irq, level);
@@ -252,18 +243,11 @@ static uint64_t vic_io_read(void *opaque, hwaddr haddr, unsigned size) {
 	return value;
 }
 
-static void vic_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
+static void vic_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned _size) {
 	pmb887x_vic_t *p = opaque;
 	
 	switch (haddr) {
 		case VIC_IRQ_ACK:
-			#if PMB887X_IO_BRIDGE
-			if (p->irq_depth && p->irq_state[p->irq_frames[p->irq_depth - 1].irq].bridge) {
-				vic_set_line_level(p, p->irq_frames[p->irq_depth - 1].irq, 0);
-				pmb8876_io_bridge_write(haddr + p->mmio.addr, size, value);
-			}
-			#endif
-			
 			vic_ack_irq(p);
 		break;
 		
@@ -276,12 +260,6 @@ static void vic_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
 			uint32_t irq_n = (haddr - VIC_CON0) / 4;
 			p->irq_state[irq_n].fiq = (value & VIC_CON_FIQ) != 0;
 			p->irq_state[irq_n].priority = (value & VIC_CON_PRIORITY) >> VIC_CON_PRIORITY_SHIFT;
-			
-			#if PMB887X_IO_BRIDGE
-			if (irq_n != 22 && irq_n != 23 && irq_n != 24) {
-				pmb8876_io_bridge_write(haddr + p->mmio.addr, size, value);
-			}
-			#endif
 		}
 		break;
 		
@@ -338,7 +316,6 @@ static void vic_reset(DeviceState *dev) {
 		p->irq_state[i].fiq = false;
 		p->irq_state[i].priority = 0;
 		p->irq_state[i].level = 0;
-		p->irq_state[i].bridge = false;
 	}
 	bitmap_zero(p->asserted, IRQS_COUNT);
 

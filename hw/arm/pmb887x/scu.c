@@ -4,7 +4,6 @@
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
 #include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/io_bridge.h"
 #include "system/memory.h"
 #include "cpu.h"
 #include "qapi/error.h"
@@ -412,14 +411,11 @@ static uint64_t scu_io_read(void *opaque, hwaddr haddr, unsigned size) {
 	return value;
 }
 
-static void scu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
+static void scu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned _size) {
 	pmb887x_scu_t *p = opaque;
 	
 	switch (haddr) {
 		case SCUv2_CLC:
-			#if PMB887X_IO_BRIDGE
-			pmb8876_io_bridge_write(haddr + p->mmio.addr, size, value);
-			#endif
 			pmb887x_sccu_clc_set(p->sccu, value);
 		break;
 

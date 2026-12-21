@@ -13,7 +13,6 @@
 #include "cpu.h"
 
 #include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/arm/pmb887x/io_bridge.h"
 #include "hw/arm/pmb887x/gen/cpu_meta.h"
 #include "hw/arm/pmb887x/mod.h"
 
@@ -132,7 +131,7 @@ static void ebu_write_sdrmref0(pmb887x_ebu_t *p, uint32_t value) {
 	p->sdrmref[0] = (value & ~EBU_SELF_REFRESH_STATUS) | status;
 }
 
-static uint64_t ebu_io_read(void *opaque, hwaddr haddr, unsigned size) {
+static uint64_t ebu_io_read(void *opaque, hwaddr haddr, unsigned _size) {
 	pmb887x_ebu_t *p = opaque;
 	
 	uint64_t value = 0;
@@ -235,14 +234,10 @@ static uint64_t ebu_io_read(void *opaque, hwaddr haddr, unsigned size) {
 			break;
 	}
 	
-	#if PMB887X_IO_BRIDGE
-	pmb8876_io_bridge_write(haddr + p->mmio.addr, size, value);
-	#endif
-	
 	return value;
 }
 
-static void ebu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
+static void ebu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned _size) {
 	pmb887x_ebu_t *p = opaque;
 	
 	switch (haddr) {
@@ -330,10 +325,6 @@ static void ebu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
 			DEBUG_GUEST_ERROR(&p->dbg, "unknown reg write: %02"PRIX64" = %08"PRIX64"\n", haddr, value);
 			break;
 	}
-	
-	#if PMB887X_IO_BRIDGE
-	pmb8876_io_bridge_read(haddr + p->mmio.addr, size);
-	#endif
 	
 	if (haddr != EBU_SDRMREF0 && haddr != EBU_SDRMREF1)
 		ebu_update_state(p);

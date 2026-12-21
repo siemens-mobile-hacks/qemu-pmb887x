@@ -6,8 +6,6 @@
 #include "system/memory.h"
 #include "system/debug-channel.h"
 
-#include "hw/arm/pmb887x/io_bridge.h"
-
 #define TYPE_PMB887X_UNKNOWN	"pmb887x-unknown"
 #define PMB887X_UNKNOWN(obj)	OBJECT_CHECK(pmb887x_unknown_t, (obj), TYPE_PMB887X_UNKNOWN)
 
@@ -22,11 +20,6 @@ struct pmb887x_unknown_t {
 static uint64_t unknown_io_read(void *_opaque, hwaddr haddr, unsigned size) {
 	uint64_t value = 0;
 
-	#if PMB887X_IO_BRIDGE
-	value = pmb8876_io_bridge_read(haddr, size);
-	return value;
-	#endif
-
 	if (haddr == 0xF4C0001C)
 		value = 0;
 
@@ -36,10 +29,7 @@ static uint64_t unknown_io_read(void *_opaque, hwaddr haddr, unsigned size) {
 	return value;
 }
 
-static void unknown_io_write(void *_opaque, hwaddr haddr, uint64_t value, unsigned size) {
-#if PMB887X_IO_BRIDGE
-	pmb8876_io_bridge_write(haddr, size, value);
-#endif
+static void unknown_io_write(void *_opaque, hwaddr _haddr, uint64_t _value, unsigned _size) {
 }
 
 static const MemoryRegionOps io_ops = {
