@@ -269,7 +269,7 @@ static const Pmb887xChipDma pmb8876_i2c_dma[] = {
 
 static const Pmb887xChipModule pmb8876_modules[] = {
     { "VIC",        "ifx-vic",      0x0031C011, 0xF2800000, "",         "AHB",      "",     NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
-    { "CGU",        "ifx-cgu",      0x00000001, 0xF4500000, "",         "FPI2",     "",     pmb8876_cgu_irqs,       ARRAY_SIZE(pmb8876_cgu_irqs),       pmb8876_cgu_gpios,      ARRAY_SIZE(pmb8876_cgu_gpios),      NULL,               0 },
+    { "CGU",        "ifx-cgu",      0x00000000, 0xF4500000, "",         "FPI2",     "",     pmb8876_cgu_irqs,       ARRAY_SIZE(pmb8876_cgu_irqs),       pmb8876_cgu_gpios,      ARRAY_SIZE(pmb8876_cgu_gpios),      NULL,               0 },
     { "EBU",        "ifx-ebu",      0x0014C005, 0xF0000000, "FSYS",     "",         "",     NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
     { "USART0",     "ifx-usart",    0x000044F1, 0xF1000000, "FPI1",     "FPI1",     "",     pmb8876_usart0_irqs,    ARRAY_SIZE(pmb8876_usart0_irqs),    pmb8876_usart0_gpios,   ARRAY_SIZE(pmb8876_usart0_gpios),   pmb8876_usart0_dma, ARRAY_SIZE(pmb8876_usart0_dma) },
     { "SSC",        "ifx-ssc",      0x00004531, 0xF1100000, "FPI1",     "FPI1",     "",     pmb8876_ssc_irqs,       ARRAY_SIZE(pmb8876_ssc_irqs),       NULL,                   0,                                  pmb8876_ssc_dma,    ARRAY_SIZE(pmb8876_ssc_dma) },
@@ -281,7 +281,7 @@ static const Pmb887xChipModule pmb8876_modules[] = {
     { "CAPCOM1",    "ifx-capcom",   0x00005011, 0xF4100000, "FPI2",     "FPI2",     "",     pmb8876_capcom1_irqs,   ARRAY_SIZE(pmb8876_capcom1_irqs),   pmb8876_capcom1_gpios,  ARRAY_SIZE(pmb8876_capcom1_gpios),  NULL,               0 },
     { "GPIO",       "ifx-gpio",     0xF023C032, 0xF4300000, "FPI2",     "FPI2",     "",     NULL,                   0,                                  pmb8876_gpio_gpios,     ARRAY_SIZE(pmb8876_gpio_gpios),     NULL,               0 },
     { "SCU",        "ifx-scu-v2",   0xF040C012, 0xF4400000, "WDT",      "FPI2",     "",     pmb8876_scu_irqs,       ARRAY_SIZE(pmb8876_scu_irqs),       pmb8876_scu_gpios,      ARRAY_SIZE(pmb8876_scu_gpios),      NULL,               0 },
-    { "SCCU",       "ifx-sccu",     0x00000002, 0xF4600000, "FPI2",     "FPI2",     "",     pmb8876_sccu_irqs,      ARRAY_SIZE(pmb8876_sccu_irqs),      NULL,                   0,                                  NULL,               0 },
+    { "SCCU",       "ifx-sccu",     0x00000000, 0xF4600000, "FPI2",     "FPI2",     "",     pmb8876_sccu_irqs,      ARRAY_SIZE(pmb8876_sccu_irqs),      NULL,                   0,                                  NULL,               0 },
     { "RTC",        "ifx-rtc",      0xF049C011, 0xF4700000, "RTC",      "FPI2",     "",     pmb8876_rtc_irqs,       ARRAY_SIZE(pmb8876_rtc_irqs),       NULL,                   0,                                  NULL,               0 },
     { "GPTU0",      "ifx-gptu",     0x0001C011, 0xF4900000, "FPI2",     "FPI2",     "",     pmb8876_gptu0_irqs,     ARRAY_SIZE(pmb8876_gptu0_irqs),     NULL,                   0,                                  NULL,               0 },
     { "GPTU1",      "ifx-gptu",     0x0001C011, 0xF4A00000, "FPI2",     "FPI2",     "",     pmb8876_gptu1_irqs,     ARRAY_SIZE(pmb8876_gptu1_irqs),     NULL,                   0,                                  NULL,               0 },
@@ -864,7 +864,7 @@ static const Pmb887xChipGpioFunction pmb8875_dsp_gpios[] = {
 
 static const Pmb887xChipModule pmb8875_modules[] = {
     { "VIC",        "ifx-vic",      0x0031C001, 0xF2800000, "",         "", "", NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
-    { "CGU",        "ifx-cgu",      0x00000001, 0xF4500000, "",         "", "", pmb8875_cgu_irqs,       ARRAY_SIZE(pmb8875_cgu_irqs),       pmb8875_cgu_gpios,      ARRAY_SIZE(pmb8875_cgu_gpios),      NULL,               0 },
+    { "CGU",        "ifx-cgu",      0x00000000, 0xF4500000, "",         "", "", pmb8875_cgu_irqs,       ARRAY_SIZE(pmb8875_cgu_irqs),       pmb8875_cgu_gpios,      ARRAY_SIZE(pmb8875_cgu_gpios),      NULL,               0 },
     { "EBU",        "ifx-ebu",      0x0014C004, 0xF0000000, "FSYS",     "", "", NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
     { "USART0",     "ifx-usart",    0x000044E2, 0xF1000000, "FPI1",     "", "", pmb8875_usart0_irqs,    ARRAY_SIZE(pmb8875_usart0_irqs),    pmb8875_usart0_gpios,   ARRAY_SIZE(pmb8875_usart0_gpios),   pmb8875_usart0_dma, ARRAY_SIZE(pmb8875_usart0_dma) },
     { "SSC",        "ifx-ssc",      0x00004525, 0xF1100000, "FPI1",     "", "", pmb8875_ssc_irqs,       ARRAY_SIZE(pmb8875_ssc_irqs),       pmb8875_ssc_gpios,      ARRAY_SIZE(pmb8875_ssc_gpios),      pmb8875_ssc_dma,    ARRAY_SIZE(pmb8875_ssc_dma) },
@@ -877,7 +877,7 @@ static const Pmb887xChipModule pmb8875_modules[] = {
     { "CAPCOM1",    "ifx-capcom",   0x00005003, 0xF4100000, "FPI2",     "", "", pmb8875_capcom1_irqs,   ARRAY_SIZE(pmb8875_capcom1_irqs),   pmb8875_capcom1_gpios,  ARRAY_SIZE(pmb8875_capcom1_gpios),  NULL,               0 },
     { "GPIO",       "ifx-gpio",     0xF023C000, 0xF4300000, "FPI2",     "", "", NULL,                   0,                                  pmb8875_gpio_gpios,     ARRAY_SIZE(pmb8875_gpio_gpios),     NULL,               0 },
     { "SCU",        "ifx-scu-v1",   0xF040C000, 0xF4400000, "WDT",      "", "", pmb8875_scu_irqs,       ARRAY_SIZE(pmb8875_scu_irqs),       pmb8875_scu_gpios,      ARRAY_SIZE(pmb8875_scu_gpios),      NULL,               0 },
-    { "SCCU",       "ifx-sccu",     0x00000002, 0xF4600000, "FPI2",     "", "", pmb8875_sccu_irqs,      ARRAY_SIZE(pmb8875_sccu_irqs),      NULL,                   0,                                  NULL,               0 },
+    { "SCCU",       "ifx-sccu",     0x00000000, 0xF4600000, "FPI2",     "", "", pmb8875_sccu_irqs,      ARRAY_SIZE(pmb8875_sccu_irqs),      NULL,                   0,                                  NULL,               0 },
     { "RTC",        "ifx-rtc",      0xF049C000, 0xF4700000, "RTC",      "", "", pmb8875_rtc_irqs,       ARRAY_SIZE(pmb8875_rtc_irqs),       NULL,                   0,                                  NULL,               0 },
     { "I2C",        "ifx-i2c-v1",   0x00004604, 0xF4800000, "FPI2",     "", "", pmb8875_i2c_irqs,       ARRAY_SIZE(pmb8875_i2c_irqs),       pmb8875_i2c_gpios,      ARRAY_SIZE(pmb8875_i2c_gpios),      NULL,               0 },
     { "GPTU0",      "ifx-gptu",     0x0001C002, 0xF4900000, "FPI2",     "", "", pmb8875_gptu0_irqs,     ARRAY_SIZE(pmb8875_gptu0_irqs),     NULL,                   0,                                  NULL,               0 },
