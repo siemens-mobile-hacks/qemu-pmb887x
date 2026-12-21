@@ -7,8 +7,6 @@
 #include "hw/arm/pmb887x/board/keyboard.h"
 #include "hw/arm/pmb887x/board/memory.h"
 #include "hw/arm/pmb887x/dsp.h"
-#include "hw/arm/pmb887x/sim.h"
-#include "hw/lcd/lcd.h"
 #include "hw/arm/pmb887x/utils/toml.h"
 
 #include "tomlc17.h"
@@ -18,301 +16,47 @@
 #include "hw/core/bus-port.h"
 #include "hw/core/qdev.h"
 #include "qom/object.h"
-#include "hw/core/qdev-properties.h"
 #include "hw/misc/phone/accessory-connector.h"
-#include "hw/usb/slave.h"
 #include "qapi/error.h"
+#include "qobject/qbool.h"
+#include "qobject/qnum.h"
+#include "qobject/qstring.h"
+#include "qom/qom-qobject.h"
 #include "system/reset.h"
 
-typedef enum pmb887x_dev_prop_type_t pmb887x_dev_prop_type_t;
-typedef struct pmb887x_dev_prop_t pmb887x_dev_prop_t;
-typedef struct pmb887x_dev_t pmb887x_dev_t;
+typedef struct pmb887x_device_hook_t pmb887x_device_hook_t;
 
-enum pmb887x_dev_prop_type_t {
-	DEV_PROP_INT,
-	DEV_PROP_UINT,
-	DEV_PROP_STRING,
-	DEV_PROP_BOOL,
+struct pmb887x_device_hook_t {
+	const char *type;
+	const char *const *keys;
+	DeviceState *(*create)(const char *id, toml_datum_t table);
+	void (*configure)(GHashTable *devices, DeviceState *dev, toml_datum_t table);
 };
 
-struct pmb887x_dev_prop_t {
-	char name[32];
-	pmb887x_dev_prop_type_t type;
-	bool required;
-};
+static const char *const DEVICE_CONFIG_KEYS[] = { "type", "pins", "port", "props", NULL };
 
-struct pmb887x_dev_t {
-	char name[32];
-	pmb887x_dev_prop_t props[32];
-};
-
-static const pmb887x_dev_prop_t LCD_PROPS[] = {
-	{ "width", DEV_PROP_UINT, false },
-	{ "height", DEV_PROP_UINT, false },
-	{ "gram_width", DEV_PROP_UINT, false },
-	{ "gram_height", DEV_PROP_UINT, false },
-	{ "gram_x", DEV_PROP_UINT, false },
-	{ "gram_y", DEV_PROP_UINT, false },
-	{ "rotation", DEV_PROP_UINT, false },
-	{ "flip_horizontal", DEV_PROP_BOOL, false },
-	{ "flip_vertical", DEV_PROP_BOOL, false },
-	{ "bgr_filter", DEV_PROP_BOOL, false },
-};
-
-static pmb887x_dev_t devices_meta[] = {
-	// LCD
-	{ .name = "jbt6k71" },
-	{ .name = "ssd1286" },
-	{ .name = "s6b33b2" },
-	{ .name = "pcf8882" },
-	{ .name = "hx5050a" },
-	{ .name = "l2f50333t" },
-	{ .name = "l2f50126t" },
-	{ .name = "l2f50250" },
-	{ .name = "lh15kah2" },
-	{ .name = "lr38826" },
-	{ .name = "r61505" },
-	{ .name = "r63400" },
-
-	// PMIC
+static const pmb887x_device_hook_t DEVICE_HOOKS[] = {
 	{
-		.name = "d1094xx",
-		.props = {
-			{ "addr", DEV_PROP_UINT, true },
-			{ "revision", DEV_PROP_UINT, true },
-		},
+		.type = TYPE_CFI_FLASH,
+		.keys = (const char *const []) { "flash", NULL },
+		.create = pmb887x_board_create_nor_flash,
 	},
 	{
-		.name = "pmb6812",
-		.props = {
-			{ "addr", DEV_PROP_UINT, true },
-		},
+		.type = TYPE_ACCESSORY_CONNECTOR,
+		.keys = (const char *const []) { "accessories", "default", NULL },
+		.configure = pmb887x_board_accessory_configure,
 	},
 	{
-		.name = TYPE_ISO7816_SLOT,
-		.props = {},
-	},
-
-	// FM Radio
-	{
-		.name = "tea5761uk",
-		.props = {
-			{ "addr", DEV_PROP_UINT, true },
-		},
-	},
-
-	// Camera sensor
-	{
-		.name = "ov9650",
-		.props = {
-			{ "addr", DEV_PROP_UINT, true },
-		},
-	},
-
-	// Input
-	{
-		.name = "rotary-encoder",
-		.props = {
-			{ "steps", DEV_PROP_UINT, false },
-			{ "edge_us", DEV_PROP_UINT, false },
-			{ "repeat_delay_us", DEV_PROP_UINT, false },
-			{ "detent_us", DEV_PROP_UINT, false },
-		},
-	},
-
-	{
-		.name = "key-matrix",
-		.props = {},
+		.type = "key-matrix",
+		.keys = (const char *const []) { "keys", NULL },
+		.configure = pmb887x_board_key_matrix_configure,
 	},
 	{
-		.name = "siemens-keypad-expander",
-		.props = {
-			{ "addr", DEV_PROP_UINT, true },
-		},
-	},
-	{
-		.name = "slider-sensor",
-		.props = {
-			{ "open", DEV_PROP_BOOL, false },
-			{ "travel_ms", DEV_PROP_UINT, false },
-		},
-	},
-	{
-		.name = "key-switch",
-		.props = {},
-	},
-
-	// UMTS baseband
-	{
-		.name = "bcm2141",
-		.props = {},
-	},
-
-	// RF transceiver
-	{
-		.name = "bright-6pla",
-		.props = {},
-	},
-	{
-		.name = "hd155153np",
-		.props = {},
-	},
-	{
-		.name = "hd155155npeb",
-		.props = {},
-	},
-	{
-		.name = "hd155165bp",
-		.props = {},
-	},
-	{
-		.name = "pmb6270",
-		.props = {},
-	},
-	{
-		.name = "pmb6272",
-		.props = {},
-	},
-
-	// Gimmick
-	{
-		.name = "s1d13732",
-		.props = {},
-	},
-	{
-		.name = "s1d13705",
-		.props = {},
-	},
-	{
-		.name = "s1d13716",
-		.props = {},
-	},
-
-	{
-		.name = "brf6150",
-	},
-
-	// Audio Codec
-	{
-		.name = "b00b10b",
-		.props = {},
-	},
-	// Audio amplifier (LM4845/LM4946)
-	{
-		.name = "lm4946",
-		.props = {
-			{ "addr", DEV_PROP_UINT, true },
-		},
-	},
-
-	// Audio output
-	{
-		.name = "speaker",
-		.props = {
-			{ "gain", DEV_PROP_INT, false },
-		},
-	},
-	// Audio input
-	{
-		.name = "microphone",
-		.props = {
-			{ "gain", DEV_PROP_INT, false },
-		},
-	},
-	{
-		.name = "audio-switch",
-		.props = {},
-	},
-	{
-		.name = "audio-junction",
-		.props = {},
-	},
-
-	// Analog circuits
-	{
-		.name = "battery",
-		.props = {
-			{ "voltage", DEV_PROP_UINT, true },
-			{ "bsi", DEV_PROP_UINT, false },
-		},
-	},
-	{
-		.name = "resistor",
-		.props = {
-			{ "value", DEV_PROP_UINT, true },
-		},
-	},
-	{
-		.name = "voltage-divider",
-		.props = {
-			{ "top", DEV_PROP_UINT, true },
-			{ "bottom", DEV_PROP_UINT, true },
-		},
-	},
-	{
-		.name = "thermistor",
-		.props = {
-			{ "r25", DEV_PROP_UINT, true },
-			{ "beta", DEV_PROP_UINT, true },
-			{ "shunt", DEV_PROP_UINT, false },
-			{ "temperature", DEV_PROP_INT, false },
-		},
-	},
-	{
-		.name = "voltage-source",
-		.props = {
-			{ "voltage", DEV_PROP_UINT, true },
-		},
-	},
-
-	// System connector
-	{ .name = TYPE_USB_SLAVE_PORT },
-	{
-		.name = TYPE_ACCESSORY_CONNECTOR,
-		.props = {
-			{ "unplugged", DEV_PROP_STRING, false },
-			{ "replug-delay-ms", DEV_PROP_UINT, false },
-		},
-	},
-
-	// Memory card slot
-	{
-		.name = "sd-slot",
-		.props = {
-			{ "index", DEV_PROP_UINT, false },
-			{ "cd-pull-up", DEV_PROP_BOOL, false },
-			{ "cd-active-high", DEV_PROP_BOOL, false },
-		},
-	},
-
-	// NOR FLASH
-	{
-		.name = "cfi-flash",
-		.props = {},
-	},
-
-	{
-		.name = "and-gate",
-		.props = {},
-	},
-
-	// SDRAM
-	{
-		.name = "sdram",
-		.props = {
-			{ "size", DEV_PROP_UINT, true },
-		},
+		.type = "key-switch",
+		.keys = (const char *const []) { "key", "level", NULL },
+		.configure = pmb887x_board_key_switch_configure,
 	},
 };
-
-static const pmb887x_dev_t *dev_get_metadata(const char *name) {
-	for (size_t i = 0; i < ARRAY_SIZE(devices_meta); i++) {
-		if (strcasecmp(devices_meta[i].name, name) == 0)
-			return &devices_meta[i];
-	}
-	hw_error("Unknown device: %s", name);
-	return NULL;
-}
 
 static DeviceState *device_find_by_id(GHashTable *devices, const char *name) {
 	DeviceState *dev = g_hash_table_lookup(devices, name);
@@ -352,64 +96,59 @@ static void device_init_ports_from_config(GHashTable *devices, DeviceState *dev,
 	}
 }
 
-static void device_init_prop_from_config(DeviceState *dev, const pmb887x_dev_prop_t *prop, toml_datum_t table) {
-	if (!prop->required && toml_seek(table, prop->name).type == TOML_UNKNOWN)
+static const pmb887x_device_hook_t *device_find_hook(const char *type) {
+	for (size_t i = 0; i < ARRAY_SIZE(DEVICE_HOOKS); i++) {
+		if (strcmp(DEVICE_HOOKS[i].type, type) == 0)
+			return &DEVICE_HOOKS[i];
+	}
+	return NULL;
+}
+
+static void device_validate_config_keys(toml_datum_t table, const pmb887x_device_hook_t *hook) {
+	for (int i = 0; i < table.u.tab.size; i++) {
+		const char *key = table.u.tab.key[i];
+		if (g_strv_contains(DEVICE_CONFIG_KEYS, key))
+			continue;
+		if (hook && g_strv_contains(hook->keys, key))
+			continue;
+		toml_fail(table.u.tab.value[i], "Unknown device key '%s', device properties belong in 'props'", key);
+	}
+}
+
+static QObject *device_prop_value_to_qobject(toml_datum_t value) {
+	switch (value.type) {
+		case TOML_INT64:
+			return QOBJECT(qnum_from_int(value.u.int64));
+		case TOML_BOOLEAN:
+			return QOBJECT(qbool_from_bool(value.u.boolean));
+		case TOML_STRING:
+			return QOBJECT(qstring_from_str(value.u.s));
+		default:
+			toml_fail(value, "Device property must be an integer, a boolean or a string");
+	}
+}
+
+static void device_init_props_from_config(DeviceState *dev, toml_datum_t table) {
+	toml_datum_t props = toml_table_get(table, TOML_TABLE, "props", false);
+	if (props.type == TOML_UNKNOWN)
 		return;
 
-	switch (prop->type) {
-		case DEV_PROP_INT: {
-			int value = toml_table_get_int32(table, prop->name, -1, true);
-			qdev_prop_set_int32(dev, prop->name, value);
-			break;
-		}
-		case DEV_PROP_UINT: {
-			uint32_t value = toml_table_get_uint32(table, prop->name, 0, true);
-			qdev_prop_set_uint32(dev, prop->name, value);
-			break;
-		}
-		case DEV_PROP_STRING: {
-			const char *value = toml_table_get_string(table, prop->name, NULL, true);
-			qdev_prop_set_string(dev, prop->name, value);
-			break;
-		}
-		case DEV_PROP_BOOL: {
-			bool value = toml_table_get_bool(table, prop->name, false, true);
-			object_property_set_bool(OBJECT(dev), prop->name, value, &error_fatal);
-			break;
-		}
-	}
-}
+	for (int i = 0; i < props.u.tab.size; i++) {
+		const char *name = props.u.tab.key[i];
+		toml_datum_t value = props.u.tab.value[i];
+		ObjectProperty *prop = object_property_find(OBJECT(dev), name);
+		if (!prop)
+			toml_fail(value, "Device '%s' has no property '%s'", dev->id, name);
+		if (g_str_has_prefix(prop->type, "link<") || strcmp(name, "realized") == 0)
+			toml_fail(value, "Device property '%s' cannot be set from the board config", name);
 
-static void device_init_props_from_config(DeviceState *dev, const pmb887x_dev_t *meta, toml_datum_t table) {
-	if (object_dynamic_cast(OBJECT(dev), TYPE_LCD)) {
-		for (int i = 0; i < ARRAY_SIZE(LCD_PROPS); i++)
-			device_init_prop_from_config(dev, &LCD_PROPS[i], table);
+		QObject *qvalue = device_prop_value_to_qobject(value);
+		Error *err = NULL;
+		bool is_set = object_property_set_qobject(OBJECT(dev), name, qvalue, &err);
+		qobject_unref(qvalue);
+		if (!is_set)
+			toml_fail(value, "Device '%s' property '%s': %s", dev->id, name, error_get_pretty(err));
 	}
-	for (int i = 0; i < ARRAY_SIZE(meta->props); i++)
-		device_init_prop_from_config(dev, &meta->props[i], table);
-}
-
-static void device_get_nor_flash_pid(toml_datum_t table, uint32_t pid[PMB887X_NOR_FLASH_PID_WORDS]) {
-	toml_datum_t value = toml_seek(table, "flash.pid");
-	if (value.type != TOML_ARRAY) {
-		pid[0] = toml_table_get_uint32(table, "flash.pid", 0, true);
-		return;
-	}
-	if (value.u.arr.size == 0 || value.u.arr.size > PMB887X_NOR_FLASH_PID_WORDS)
-		toml_fail(value, "'flash.pid' must have 1 to %d device ID words", PMB887X_NOR_FLASH_PID_WORDS);
-	for (int i = 0; i < value.u.arr.size; i++)
-		pid[i] = toml_array_get_uint32(value, i, 0, true);
-}
-
-static DeviceState *device_create_nor_flash(toml_datum_t table, const char *id) {
-	pmb887x_board_t *board = pmb887x_board();
-	uint32_t vid = toml_table_get_uint32(table, "flash.vid", 0, true);
-	uint32_t pid[PMB887X_NOR_FLASH_PID_WORDS] = { 0 };
-	device_get_nor_flash_pid(table, pid);
-	bool dyb_protected = toml_table_get_bool(table, "flash.dyb_protected", false, false);
-	DeviceState *flash = pmb887x_board_create_nor_flash(id, vid, pid, board->flash_offset, dyb_protected);
-	board->flash_offset += memory_region_size(sysbus_mmio_get_region(SYS_BUS_DEVICE(flash), 0));
-	return flash;
 }
 
 static int device_get_line_target_count(toml_datum_t lines, size_t i) {
@@ -436,15 +175,24 @@ static void device_connect_pins_from_config(DeviceState *dev, toml_datum_t table
 }
 
 static DeviceState *device_create_from_config(const char *id, toml_datum_t table) {
-	const char *type = toml_table_get_string(table, "type", NULL, true);
-	const pmb887x_dev_t *meta = dev_get_metadata(type);
-	if (strcmp(type, "cfi-flash") == 0)
-		return device_create_nor_flash(table, id);
+	toml_datum_t type = toml_table_get(table, TOML_STRING, "type", true);
+	ObjectClass *klass = object_class_by_name(type.u.s);
+	if (!klass || !object_class_dynamic_cast(klass, TYPE_DEVICE) || object_class_is_abstract(klass))
+		toml_fail(type, "Unknown device type '%s'", type.u.s);
 
-	DeviceState *dev = qdev_new(type);
+	const pmb887x_device_hook_t *hook = device_find_hook(type.u.s);
+	device_validate_config_keys(table, hook);
+	if (hook && hook->create) {
+		toml_datum_t props = toml_seek(table, "props");
+		if (props.type != TOML_UNKNOWN)
+			toml_fail(props, "Device type '%s' does not take 'props'", type.u.s);
+		return hook->create(id, table);
+	}
+
+	DeviceState *dev = qdev_new(type.u.s);
 	dev->id = g_strdup(id);
 	object_property_add_child(machine_get_container("peripheral"), id, OBJECT(dev));
-	device_init_props_from_config(dev, meta, table);
+	device_init_props_from_config(dev, table);
 	return dev;
 }
 
@@ -488,12 +236,9 @@ void pmb887x_board_init_devices(BusState *memory_bus, Object *gsm_network) {
 		device_init_ports_from_config(devices, dev, table);
 		if (object_property_find(OBJECT(dev), "gsm-network"))
 			object_property_set_link(OBJECT(dev), "gsm-network", gsm_network, &error_fatal);
-		if (object_dynamic_cast(OBJECT(dev), TYPE_ACCESSORY_CONNECTOR))
-			pmb887x_board_accessory_configure(devices, dev, table);
-		if (object_dynamic_cast(OBJECT(dev), "key-matrix"))
-			pmb887x_board_key_matrix_configure(dev, table);
-		if (object_dynamic_cast(OBJECT(dev), "key-switch"))
-			pmb887x_board_key_switch_configure(dev, table);
+		const pmb887x_device_hook_t *hook = device_find_hook(object_get_typename(OBJECT(dev)));
+		if (hook && hook->configure)
+			hook->configure(devices, dev, table);
 	}
 
 	for (int i = 0; i < value.u.tab.size; i++)

@@ -154,7 +154,7 @@ static void keyboard_add_contacts(
 	}
 }
 
-void pmb887x_board_key_matrix_configure(DeviceState *dev, toml_datum_t table) {
+void pmb887x_board_key_matrix_configure(GHashTable *_devices, DeviceState *dev, toml_datum_t table) {
 	toml_datum_t keys = toml_table_get(table, TOML_TABLE, "keys", true);
 	QList *codes = qlist_new();
 	QList *rows = qlist_new();
@@ -177,7 +177,7 @@ void pmb887x_board_key_matrix_configure(DeviceState *dev, toml_datum_t table) {
 	qdev_prop_set_array(dev, "key-columns", columns);
 }
 
-void pmb887x_board_key_switch_configure(DeviceState *dev, toml_datum_t table) {
+void pmb887x_board_key_switch_configure(GHashTable *_devices, DeviceState *dev, toml_datum_t table) {
 	const char *name = toml_table_get_string(table, "key", NULL, true);
 	uint32_t level = toml_table_get_uint32(table, "level", 0, true);
 	if (level > 1)

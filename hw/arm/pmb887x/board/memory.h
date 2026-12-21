@@ -1,8 +1,7 @@
 #pragma once
 
 #include "qemu/osdep.h"
-
-#define PMB887X_NOR_FLASH_PID_WORDS 3
+#include "tomlc17.h"
 
 /* Memory kinds that index the code fetch and literal load costs of the board memory timings. */
 enum {
@@ -11,10 +10,4 @@ enum {
 	PMB887X_FETCH_SRAM,
 };
 
-DeviceState *pmb887x_board_create_nor_flash(
-	const char *id,
-	uint32_t vid,
-	const uint32_t pid[PMB887X_NOR_FLASH_PID_WORDS],
-	uint32_t offset,
-	bool dyb_protected
-);
+DeviceState *pmb887x_board_create_nor_flash(const char *id, toml_datum_t table);
