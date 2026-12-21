@@ -138,7 +138,7 @@ static bool soc_realize_cpu(Pmb887xSoc *p, Error **errp) {
     if (!qdev_realize(DEVICE(cpu), NULL, errp))
         return false;
 
-    DeviceState *tcm = qdev_new("pmb887x-tcm");
+    DeviceState *tcm = qdev_new("arm926-tcm");
     tcm->id = g_strdup("TCM");
     object_property_add_child(OBJECT(p), "TCM", OBJECT(tcm));
     object_property_set_link(OBJECT(tcm), "cpu", cpu, &error_abort);

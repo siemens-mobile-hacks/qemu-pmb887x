@@ -10,11 +10,11 @@
 #include "system/debug-channel.h"
 
 
-#define TYPE_PMB887X_TCM    "pmb887x-tcm"
-OBJECT_DECLARE_SIMPLE_TYPE(Pmb887xTcm, PMB887X_TCM)
+#define TYPE_ARM926_TCM     "arm926-tcm"
+OBJECT_DECLARE_SIMPLE_TYPE(Arm926Tcm, ARM926_TCM)
 #define DTCM_PHYS_BASE      (1ULL << 32)
 
-struct Pmb887xTcm {
+struct Arm926Tcm {
     SysBusDevice parent_obj;
     MemoryRegion memory[2];
     uint32_t regs[2];
@@ -22,7 +22,7 @@ struct Pmb887xTcm {
     DebugChannel dbg;
 };
 
-static void tcm_update_state(Pmb887xTcm *p, int i) {
+static void arm926_tcm_update_state(Arm926Tcm *p, int i) {
     char tcm_names[] = { 'D', 'I' };
     uint32_t base = p->regs[i] & 0xFFFFF000;
     uint32_t size = (p->regs[i] >> 2) & 0x1F;
@@ -52,33 +52,33 @@ static void tcm_update_state(Pmb887xTcm *p, int i) {
     }
 }
 
-static uint64_t pmb8876_dtcm_read(CPUARMState *env, const ARMCPRegInfo *ri) {
-    Pmb887xTcm *p = ri->opaque;
+static uint64_t arm926_tcm_dtcm_read(CPUARMState *_env, const ARMCPRegInfo *ri) {
+    Arm926Tcm *p = ri->opaque;
     return p->regs[0];
 }
 
-static uint64_t pmb8876_itcm_read(CPUARMState *env, const ARMCPRegInfo *ri) {
-    Pmb887xTcm *p = ri->opaque;
+static uint64_t arm926_tcm_itcm_read(CPUARMState *_env, const ARMCPRegInfo *ri) {
+    Arm926Tcm *p = ri->opaque;
     return p->regs[1];
 }
 
-static void pmb8876_dtcm_write(CPUARMState *env, const ARMCPRegInfo *ri, uint64_t value) {
-    Pmb887xTcm *p = ri->opaque;
+static void arm926_tcm_dtcm_write(CPUARMState *_env, const ARMCPRegInfo *ri, uint64_t value) {
+    Arm926Tcm *p = ri->opaque;
     if (p->regs[0] != value) {
         p->regs[0] = value;
-        tcm_update_state(p, 0);
+        arm926_tcm_update_state(p, 0);
     }
 }
 
-static void pmb8876_itcm_write(CPUARMState *env, const ARMCPRegInfo *ri, uint64_t value) {
-    Pmb887xTcm *p = ri->opaque;
+static void arm926_tcm_itcm_write(CPUARMState *_env, const ARMCPRegInfo *ri, uint64_t value) {
+    Arm926Tcm *p = ri->opaque;
     if (p->regs[1] != value) {
         p->regs[1] = value;
-        tcm_update_state(p, 1);
+        arm926_tcm_update_state(p, 1);
     }
 }
 
-static const ARMCPRegInfo tcm_cp_reginfo[] = {
+static const ARMCPRegInfo arm926_tcm_cp_reginfo[] = {
     {
         .name = "TCMTR", .cp = 15, .opc1 = 0, .crn = 0, .crm = 0, .opc2 = 2,
         .access = PL1_R, .type = (ARM_CP_CONST | ARM_CP_OVERRIDE), .resetvalue = 0x00010001,
@@ -86,62 +86,62 @@ static const ARMCPRegInfo tcm_cp_reginfo[] = {
     {
         .name = "DTCM", .cp = 15, .opc1 = 0, .crn = 9, .crm = 1, .opc2 = 0,
         .access = PL1_RW, .type = ARM_CP_IO,
-        .readfn = pmb8876_dtcm_read, .writefn = pmb8876_dtcm_write
+        .readfn = arm926_tcm_dtcm_read, .writefn = arm926_tcm_dtcm_write
     },
     {
         .name = "ITCM", .cp = 15, .opc1 = 0, .crn = 9, .crm = 1, .opc2 = 1,
         .access = PL1_RW, .type = ARM_CP_IO,
-        .readfn = pmb8876_itcm_read, .writefn = pmb8876_itcm_write
+        .readfn = arm926_tcm_itcm_read, .writefn = arm926_tcm_itcm_write
     },
 };
 
-static const Property tcm_properties[] = {
-    DEFINE_PROP_LINK("cpu", Pmb887xTcm, cpu, TYPE_CPU, CPUState *),
+static const Property arm926_tcm_properties[] = {
+    DEFINE_PROP_LINK("cpu", Arm926Tcm, cpu, TYPE_CPU, CPUState *),
 };
 
-static void tcm_init(Object *obj) {
-    Pmb887xTcm *p = PMB887X_TCM(obj);
+static void arm926_tcm_init(Object *obj) {
+    Arm926Tcm *p = ARM926_TCM(obj);
     memory_region_init_ram(&p->memory[0], NULL, "BTCM", 8 * 1024, &error_fatal);
     memory_region_init_ram(&p->memory[1], NULL, "ATCM", 8 * 1024, &error_fatal);
 }
 
-static void tcm_reset(DeviceState *dev) {
-    Pmb887xTcm *p = PMB887X_TCM(dev);
+static void arm926_tcm_reset(DeviceState *dev) {
+    Arm926Tcm *p = ARM926_TCM(dev);
 
     p->regs[0] = 0x10;
     p->regs[1] = 0x10;
-    tcm_update_state(p, 0);
-    tcm_update_state(p, 1);
+    arm926_tcm_update_state(p, 0);
+    arm926_tcm_update_state(p, 1);
 }
 
-static void tcm_realize(DeviceState *dev, Error **errp) {
-    Pmb887xTcm *p = PMB887X_TCM(dev);
+static void arm926_tcm_realize(DeviceState *dev, Error **errp) {
+    Arm926Tcm *p = ARM926_TCM(dev);
     debug_channel_init_device(&p->dbg, dev);
     memory_region_add_subregion(p->cpu->memory, DTCM_PHYS_BASE, &p->memory[0]);
 
-    for (int i = 0; i < ARRAY_SIZE(tcm_cp_reginfo); i++) {
-        ARMCPRegInfo cp_reg_info = tcm_cp_reginfo[i];
+    for (int i = 0; i < ARRAY_SIZE(arm926_tcm_cp_reginfo); i++) {
+        ARMCPRegInfo cp_reg_info = arm926_tcm_cp_reginfo[i];
         cp_reg_info.opaque = p;
         define_arm_cp_regs_len(ARM_CPU(p->cpu), &cp_reg_info, 1);
     }
 }
 
-static void tcm_class_init(ObjectClass *klass, const void *data) {
+static void arm926_tcm_class_init(ObjectClass *klass, const void *data) {
     DeviceClass *dc = DEVICE_CLASS(klass);
-    device_class_set_props(dc, tcm_properties);
-    device_class_set_legacy_reset(dc, tcm_reset);
-    dc->realize = tcm_realize;
+    device_class_set_props(dc, arm926_tcm_properties);
+    device_class_set_legacy_reset(dc, arm926_tcm_reset);
+    dc->realize = arm926_tcm_realize;
 }
 
-static const TypeInfo tcm_info = {
-    .name           = TYPE_PMB887X_TCM,
+static const TypeInfo arm926_tcm_info = {
+    .name           = TYPE_ARM926_TCM,
     .parent         = TYPE_SYS_BUS_DEVICE,
-    .instance_size  = sizeof(Pmb887xTcm),
-    .instance_init  = tcm_init,
-    .class_init     = tcm_class_init,
+    .instance_size  = sizeof(Arm926Tcm),
+    .instance_init  = arm926_tcm_init,
+    .class_init     = arm926_tcm_class_init,
 };
 
-static void tcm_register_types(void) {
-    type_register_static(&tcm_info);
+static void arm926_tcm_register_types(void) {
+    type_register_static(&arm926_tcm_info);
 }
-type_init(tcm_register_types)
+type_init(arm926_tcm_register_types)
