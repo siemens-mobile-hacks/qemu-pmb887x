@@ -6,8 +6,9 @@
 #include "hw/core/memory-bus.h"
 #include "hw/core/sysbus.h"
 #include "system/debug-channel.h"
-#include "hw/block/cfi-flash.h"
 #include "parts.h"
+
+#define TYPE_CFI_FLASH "cfi-flash"
 
 #define CFI_ADDR 0x10
 #define CFI_INDEX_MASK 0xFFF
@@ -114,12 +115,12 @@ struct CFIFlashState {
     MemoryRegion mmio;
     MemoryBusPort bus_port;
 
-    CFIFlashStorage *storage;
+    BlockBackend *blk;
     const CFIFlashChip *chip;
     const CFIFlashCommandSet *cmdset;
     void *cmdset_state;
 
-    char *name;
+    const char *name;
     char *otp0_file;
     char *otp1_file;
     char *efa_file;

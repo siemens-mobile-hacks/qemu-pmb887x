@@ -1,13 +1,17 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include <glib/gstdio.h>
 #include "qapi/error.h"
+#include "qapi/visitor.h"
 #include "qemu/error-report.h"
 #include "qemu/main-loop.h"
 #include "qemu/bitmap.h"
 #include "qemu/aio-wait.h"
 #include "system/runstate.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/core/qdev-properties-system.h"
 #include "hw/block/block.h"
+#include "system/block-backend.h"
 #include "cfi-flash.h"
 
 #define CFI_QUERY_MAGIC         0x595251
@@ -29,6 +33,13 @@
 #define CFI_FLASH_OTP_FACTORY_LOCK          BIT(0)
 
 static const char CFI_FLASH_FACTORY_SERIAL[] = { 'Q', 'E', 'M', 'U', '-', 'C', 'F', 'I' };
+
+typedef struct CFIFlashWrite CFIFlashWrite;
+
+struct CFIFlashWrite {
+    CFIFlashState *flash;
+    QEMUIOVector qiov;
+};
 
 static void cfi_flash_save_file(
     CFIFlashState *flash,
@@ -157,7 +168,9 @@ static void cfi_flash_side_file_save(
 }
 
 static void cfi_flash_writeback_done(void *opaque, int ret) {
-    CFIFlashState *flash = opaque;
+    CFIFlashWrite *write = opaque;
+    CFIFlashState *flash = write->flash;
+    g_free(write);
     flash->writeback_in_flight--;
     aio_wait_kick();
     if (ret < 0) {
@@ -175,9 +188,12 @@ static void cfi_flash_part_writeback_start(CFIFlashPart *p) {
 
         uint32_t storage_offset = page * CFI_FLASH_WRITEBACK_PAGE_SIZE;
         uint32_t size = MIN(end_page * CFI_FLASH_WRITEBACK_PAGE_SIZE, p->size) - storage_offset;
+        CFIFlashWrite *write = g_new(CFIFlashWrite, 1);
+        write->flash = p->flash;
+        qemu_iovec_init_buf(&write->qiov, p->storage + storage_offset, size);
         p->flash->writeback_in_flight++;
-        cfi_flash_storage_aio_pwrite(p->flash->storage, p->flash->offset + p->offset + storage_offset, size,
-            p->storage + storage_offset, cfi_flash_writeback_done, p->flash);
+        blk_aio_pwritev(p->flash->blk, p->flash->offset + p->offset + storage_offset, &write->qiov, 0,
+            cfi_flash_writeback_done, write);
 
         page = find_next_bit(p->dirty_pages, pages_n, end_page);
     }
@@ -404,6 +420,9 @@ static const MemoryRegionOps io_ops = {
 };
 
 static bool fill_data_from_hex(uint8_t *dst, size_t max_size, const char *src_hex) {
+    if (!src_hex)
+        return true;
+
     size_t length = strlen(src_hex);
 
     if (!length)
@@ -497,33 +516,18 @@ static void cfi_flash_save_file(
     DEBUG_LOG(&flash->dbg, "saved %s to %s [%08zX...%08zX]\n", region, path, offset, offset + size - 1);
 }
 
-static void cfi_flash_init_file_paths(CFIFlashState *flash) {
-    if (flash->storage && strcmp(flash->name, "FLASH0") == 0) {
-        const char *fullflash_file = cfi_flash_storage_filename(flash->storage);
-        if ((!flash->otp0_file || !flash->otp0_file[0]) && flash->otp0.size) {
-            g_free(flash->otp0_file);
-            flash->otp0_file = g_strdup_printf("%s.cfi-otp0", fullflash_file);
-        }
-        if ((!flash->otp1_file || !flash->otp1_file[0]) && flash->otp1.size) {
-            g_free(flash->otp1_file);
-            flash->otp1_file = g_strdup_printf("%s.cfi-otp1", fullflash_file);
-        }
-        if ((!flash->efa_file || !flash->efa_file[0]) && flash->efa_erase_regions_n) {
-            g_free(flash->efa_file);
-            flash->efa_file = g_strdup_printf("%s.cfi-efa", fullflash_file);
-        }
-    }
+static void cfi_flash_validate_region_file(
+    CFIFlashState *flash,
+    const char *path,
+    bool has_region,
+    const char *region
+) {
+    if (has_region || !path || !path[0])
+        return;
 
-    if (!flash->otp0.size && flash->otp0_file && flash->otp0_file[0]) {
-        cfi_flash_error(flash, "OTP0 file was provided, but this flash has no OTP0 region");
-        exit(1);
-    }
-    if (!flash->otp1.size && flash->otp1_file && flash->otp1_file[0]) {
-        cfi_flash_error(flash, "OTP1 file was provided, but this flash has no OTP1 region");
-        exit(1);
-    }
-    if (!flash->efa_erase_regions_n && flash->efa_file && flash->efa_file[0]) {
-        cfi_flash_error(flash, "EFA file was provided, but this flash has no EFA region");
+    GStatBuf st;
+    if (g_stat(path, &st) == 0 && st.st_size > 0) {
+        cfi_flash_error(flash, "%s file %s has data, but this flash has no %s region", region, path, region);
         exit(1);
     }
 }
@@ -580,8 +584,8 @@ static void cfi_flash_init_part(CFIFlashState *flash, const CFIFlashChipPart *pa
     DEBUG_LOG(&p->flash->dbg, "<%d> hw partition 0x%08X ... 0x%08X\n",
         p->n, p->flash->offset + p->offset, p->flash->offset + p->offset + p->size - 1);
 
-    if (flash->storage) {
-        int ret = cfi_flash_storage_pread(flash->storage, flash->offset + p->offset, p->size, p->storage);
+    if (flash->blk) {
+        int ret = blk_pread(flash->blk, flash->offset + p->offset, p->size, p->storage, 0);
         if (ret < 0) {
             cfi_flash_error(flash, "failed to read the initial flash content [offset=%08X, size=%08X]",
                 flash->offset + p->offset, p->size);
@@ -633,6 +637,16 @@ uint32_t cfi_query_read_le(CFIQueryReader *r, uint32_t bytes) {
     return value;
 }
 
+static bool cfi_flash_decode_device_size(const CFIFlashChip *chip, uint32_t *size) {
+    CFIQueryReader r = { .data = chip->cfi, .size = chip->cfi_size, .pos = CFI_DEVICE_SIZE - CFI_ADDR };
+    uint32_t size_shift = cfi_query_read_le(&r, 1);
+    if (r.overrun || size_shift >= 32)
+        return false;
+
+    *size = 1U << size_shift;
+    return true;
+}
+
 static bool cfi_flash_decode_cfi(CFIFlashState *flash) {
     const CFIFlashChip *chip = flash->chip;
     CFIQueryReader r = { .data = chip->cfi, .size = chip->cfi_size };
@@ -644,8 +658,6 @@ static bool cfi_flash_decode_cfi(CFIFlashState *flash) {
     uint32_t word_program_shift = cfi_query_read_le(&r, 1);
     uint32_t buffer_program_shift = cfi_query_read_le(&r, 1);
     uint32_t block_erase_shift = cfi_query_read_le(&r, 1);
-    r.pos = CFI_DEVICE_SIZE - CFI_ADDR;
-    uint32_t size_shift = cfi_query_read_le(&r, 1);
     r.pos = CFI_WRITE_BUFFER_SIZE - CFI_ADDR;
     uint32_t write_buffer_shift = cfi_query_read_le(&r, 2);
     r.pos = CFI_ERASE_REGIONS - CFI_ADDR;
@@ -654,8 +666,8 @@ static bool cfi_flash_decode_cfi(CFIFlashState *flash) {
         cfi_flash_error(flash, "invalid CFI query");
         return false;
     }
-    if (size_shift >= 32) {
-        cfi_flash_error(flash, "invalid CFI device size 2^%u", size_shift);
+    if (!cfi_flash_decode_device_size(chip, &flash->size)) {
+        cfi_flash_error(flash, "invalid CFI device size");
         return false;
     }
     if (word_program_shift >= 32 || buffer_program_shift >= 32 || block_erase_shift >= 32 ||
@@ -663,7 +675,6 @@ static bool cfi_flash_decode_cfi(CFIFlashState *flash) {
         cfi_flash_error(flash, "invalid CFI typical timeout or write buffer size");
         return false;
     }
-    flash->size = 1U << size_shift;
     flash->word_program_typical_us = word_program_shift ? 1U << word_program_shift : 0;
     flash->buffer_program_typical_us = buffer_program_shift ? 1U << buffer_program_shift : 0;
     flash->block_erase_typical_ms = block_erase_shift ? 1U << block_erase_shift : 0;
@@ -704,10 +715,28 @@ static const CFIFlashCommandSet *cfi_flash_get_cmdset(uint16_t algorithm) {
     }
 }
 
+static bool cfi_flash_attach_drive(CFIFlashState *flash, Error **errp) {
+    bool writable = blk_supports_write_perm(flash->blk);
+    uint64_t perm = BLK_PERM_CONSISTENT_READ | (writable ? BLK_PERM_WRITE : 0);
+    if (blk_set_perm(flash->blk, perm, BLK_PERM_ALL, errp) < 0)
+        return false;
+
+    int64_t drive_size = blk_getlength(flash->blk);
+    if ((int64_t) flash->offset + flash->size > drive_size) {
+        error_setg(errp, "drive size is 0x%08"PRIX64", the flash takes 0x%08X...0x%08X",
+            drive_size, flash->offset, flash->offset + flash->size - 1);
+        return false;
+    }
+
+    flash->writable = writable;
+    return true;
+}
+
 static void cfi_flash_realize(DeviceState *dev, Error **errp) {
     CFIFlashState *flash = CFI_FLASH(dev);
     debug_channel_init_device(&flash->dbg, dev);
     flash->dev = dev;
+    flash->name = dev->id;
     flash->otp0_fd = -1;
     flash->otp1_fd = -1;
     flash->efa_fd = -1;
@@ -729,8 +758,11 @@ static void cfi_flash_realize(DeviceState *dev, Error **errp) {
     }
     if (!flash->cmdset->decode_pri(flash))
         exit(1);
-    cfi_flash_init_file_paths(flash);
-    flash->writable = flash->storage && cfi_flash_storage_is_rw(flash->storage);
+    cfi_flash_validate_region_file(flash, flash->otp0_file, flash->otp0.size, "OTP0");
+    cfi_flash_validate_region_file(flash, flash->otp1_file, flash->otp1.size, "OTP1");
+    cfi_flash_validate_region_file(flash, flash->efa_file, flash->efa_erase_regions_n, "EFA");
+    if (flash->blk && !cfi_flash_attach_drive(flash, errp))
+        return;
     if (flash->writable) {
         flash->writeback_timer = timer_new_ms(QEMU_CLOCK_REALTIME, cfi_flash_writeback_expire, flash);
         qemu_add_vm_change_state_handler(cfi_flash_vm_state_change, flash);
@@ -741,6 +773,7 @@ static void cfi_flash_realize(DeviceState *dev, Error **errp) {
 
     char *mmio_name = g_strdup_printf("cfi-flash[%s]", flash->name);
     memory_region_init(&flash->mmio, OBJECT(flash->dev), mmio_name, flash->size);
+    memory_region_set_fetch_kind(&flash->mmio, MEMORY_FETCH_NOR_FLASH);
     g_free(mmio_name);
 
     // OTP0
@@ -816,14 +849,13 @@ void cfi_flash_error(CFIFlashState *flash, const char *format, ...) {
 }
 
 static const Property cfi_flash_properties[] = {
-    DEFINE_PROP_LINK("storage", CFIFlashState, storage, TYPE_CFI_FLASH_STORAGE, CFIFlashStorage *),
+    DEFINE_PROP_DRIVE("drive", CFIFlashState, blk),
+    DEFINE_PROP_UINT32("offset", CFIFlashState, offset, 0),
 
-    DEFINE_PROP_STRING("name", CFIFlashState, name),
     DEFINE_PROP_UINT16("vid", CFIFlashState, vid, 0),
     DEFINE_PROP_UINT16("pid", CFIFlashState, pid[0], 0),
     DEFINE_PROP_UINT16("pid2", CFIFlashState, pid[1], 0),
     DEFINE_PROP_UINT16("pid3", CFIFlashState, pid[2], 0),
-    DEFINE_PROP_UINT32("offset", CFIFlashState, offset, 0),
     DEFINE_PROP_BOOL("dyb-protected", CFIFlashState, dyb_protected, false),
     DEFINE_PROP_STRING("otp0-file", CFIFlashState, otp0_file),
     DEFINE_PROP_STRING("otp1-file", CFIFlashState, otp1_file),
@@ -836,12 +868,30 @@ static const Property cfi_flash_properties[] = {
     DEFINE_PROP_STRING("otp1-data", CFIFlashState, hex_otp1_data),
 };
 
+static void cfi_flash_get_size(Object *obj, Visitor *v, const char *name, void *_opaque, Error **errp) {
+    CFIFlashState *flash = CFI_FLASH(obj);
+    const CFIFlashChip *chip = cfi_flash_find_chip(flash->vid, flash->pid);
+    if (!chip) {
+        error_setg(errp, "unimplemented %04X:%04X:%04X:%04X", flash->vid, flash->pid[0], flash->pid[1],
+            flash->pid[2]);
+        return;
+    }
+
+    uint32_t size;
+    if (!cfi_flash_decode_device_size(chip, &size)) {
+        error_setg(errp, "invalid CFI device size");
+        return;
+    }
+    visit_type_uint32(v, name, &size, errp);
+}
+
 static void cfi_flash_class_init(ObjectClass *klass, const void *data) {
     DeviceClass *dc = DEVICE_CLASS(klass);
     device_class_set_props(dc, cfi_flash_properties);
     device_class_set_legacy_reset(dc, cfi_flash_device_reset);
     dc->realize = cfi_flash_realize;
     set_bit(DEVICE_CATEGORY_STORAGE, dc->categories);
+    object_class_property_add(klass, "size", "uint32", cfi_flash_get_size, NULL, NULL, NULL);
 }
 
 static const TypeInfo cfi_flash_info = {
