@@ -4,7 +4,6 @@
 #include "hw/arm/pmb887x/board/board.h"
 #include "hw/arm/pmb887x/board/gpio.h"
 #include "hw/arm/pmb887x/board/keyboard.h"
-#include "hw/ifx/dsp.h"
 #include "hw/arm/pmb887x/utils/toml.h"
 
 #include "tomlc17.h"
@@ -54,7 +53,10 @@ static const pmb887x_device_hook_t DEVICE_HOOKS[] = {
 
 static DeviceState *device_find_by_id(GHashTable *devices, const char *name) {
 	DeviceState *dev = g_hash_table_lookup(devices, name);
-	return dev != NULL ? dev : qdev_find_recursive(sysbus_get_default(), name);
+	if (dev)
+		return dev;
+	Object *soc_child = object_resolve_path_component(OBJECT(pmb887x_board()->soc), name);
+	return (DeviceState *) object_dynamic_cast(soc_child, TYPE_DEVICE);
 }
 
 Object *pmb887x_board_find_bus(GHashTable *devices, const char *name) {

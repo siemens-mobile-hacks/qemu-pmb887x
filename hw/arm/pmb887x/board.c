@@ -2,54 +2,31 @@
 #include "qapi/error.h"
 #include "chardev/char.h"
 #include "cpu.h"
-#include "hw/core/sysbus.h"
+#include "hw/core/qdev-properties.h"
+#include "hw/core/qdev-properties-system.h"
 #include "hw/arm/boot.h"
-#include "net/net.h"
 #include "hw/core/boards.h"
 #include "qemu/error-report.h"
-#include "qobject/qlist.h"
 #include "qom/object.h"
-#include "system/address-spaces.h"
 #include "system/cpus.h"
 #include "system/reset.h"
 #include "system/runstate.h"
+#include "system/system.h"
 #include "hw/core/irq.h"
 #include "hw/core/loader.h"
-#include "hw/core/qdev-clock.h"
 #include "hw/arm/machines-qom.h"
-#include "system/system.h"
-#include "target/arm/cpregs.h"
-#include "system/cpu-timers.h"
-
-#include "hw/arm/pmb887x/board/dsp.h"
-#include "hw/ifx/dsp.h"
-#include "hw/ifx/sccu.h"
-#include "hw/arm/pmb887x/board/devices.h"
-#include "hw/arm/pmb887x/board/board.h"
-#include "hw/arm/pmb887x/board/timings/bus.h"
-#include "hw/arm/pmb887x/board/timings/memory.h"
-#include "hw/arm/pmb887x/board/gpio.h"
 #include "hw/core/pin-group.h"
-#include "hw/core/pinmux.h"
-#include "hw/arm/pmb887x/board/cpu_module.h"
-#include "hw/arm/pmb887x/board/startup.h"
+#include "hw/core/pin-net.h"
 #include "hw/gsm/gsm-network.h"
+#include "hw/ifx/pmb887x.h"
 
-#include "hw/arm/pmb887x/gen/brom.h"
-#include "hw/arm/pmb887x/gen/cpu_meta.h"
-#include "hw/arm/pmb887x/gen/cpu_modules.h"
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
-#include "hw/ifx/mmicif/regs.h"
-#include "hw/ifx/scu/regs-v2.h"
-#include "hw/ifx/vic/regs.h"
-
-#include "hw/ifx/tpu.h"
+#include "hw/arm/pmb887x/board/board.h"
+#include "hw/arm/pmb887x/board/devices.h"
+#include "hw/arm/pmb887x/board/dsp.h"
+#include "hw/arm/pmb887x/board/gpio.h"
+#include "hw/arm/pmb887x/board/startup.h"
 
 #define TYPE_PMB887X_MACHINE MACHINE_TYPE_NAME("pmb887x")
-
-/* ARM926EJ-S TRM 2.3.2: write-back with lockdown format C, Harvard, 8 KB DCache, 4-way, 8-word lines */
-#define CTR_ICACHE_8K	0x1D112112
-#define CTR_ICACHE_16K	0x1D112152
 
 typedef struct pmb887x_machine_t pmb887x_machine_t;
 
@@ -99,64 +76,69 @@ static void pmb887x_power_reset(void *_opaque, int _id, int level) {
 	}
 }
 
-static void connect_wakeup_source(DeviceState *sccu, enum IfxSccuWakeup source, DeviceState *dev) {
-	qdev_connect_gpio_out_named(dev, "WAKEUP", 0, qdev_get_gpio_in_named(sccu, "WAKEUP", source));
+static DeviceState *pmb887x_soc_find(DeviceState *soc, const char *name) {
+	return (DeviceState *) object_dynamic_cast(object_resolve_path_component(OBJECT(soc), name), TYPE_DEVICE);
 }
 
-static void pmb887x_cpu_clock_update(void *opaque, ClockEvent _event) {
-	cpu_clock_set_cpu_hz(clock_get_hz(opaque));
-}
-
-static void pmb887x_init_gpio_names(DeviceState *gpio) {
+static DeviceState *pmb887x_soc_new(pmb887x_machine_t *machine) {
 	const pmb887x_board_t *board = pmb887x_board();
-	const pmb887x_cpu_meta_t *cpu_info = pmb887x_get_cpu_meta(board->cpu);
-	QList *list = qlist_new();
-	for (int i = 0; i < cpu_info->gpios_count; i++) {
-		const char *name = board->gpio_names[i];
-		qlist_append_str(list, strcmp(name, cpu_info->gpios[i].name) ? name : "");
-	}
-	qdev_prop_set_array(gpio, "pin-names", list);
-
-	const pmb887x_cpu_t *cpu = pmb887x_cpu_get(board->cpu);
-	QList *reset = qlist_new();
-	for (size_t i = 0; i < cpu->gpio_reset_count; i++)
-		qlist_append_int(reset, cpu->gpio_reset[i]);
-	qdev_prop_set_array(gpio, "pin-reset", reset);
-}
-
-static void pmb887x_init_pad_nets(DeviceState *gpio) {
-	pmb887x_board_t *board = pmb887x_board();
-	const pmb887x_cpu_meta_t *cpu_info = pmb887x_get_cpu_meta(board->cpu);
-	board->nets = pin_net_list_new(qdev_get_machine(), "nets");
-
-	for (int i = 0; i < cpu_info->gpios_count; i++) {
-		const pmb887x_cpu_meta_gpio_t *cpu_gpio = &cpu_info->gpios[i];
-		g_autofree char *pad_name = g_strdup_printf("pad[%d]", cpu_gpio->id);
-		DeviceState *pad = DEVICE(object_resolve_path_component(OBJECT(gpio), pad_name));
-		PinNet *net = pin_net_list_get(board->nets, cpu_gpio->name);
-		pin_net_attach(net, pad, PIN_PAD_LINE, 0, &error_fatal);
-		pin_net_list_add_name(board->nets, net, cpu_gpio->func_name, &error_fatal);
+	ObjectClass *klass = object_class_by_name(board->cpu_type);
+	if (!klass || !object_class_dynamic_cast(klass, TYPE_PMB887X_SOC) || object_class_is_abstract(klass)) {
+		error_report("Invalid CPU type: %s", board->cpu_type);
+		exit(EXIT_FAILURE);
 	}
 
-	const pmb887x_cpu_t *cpu = pmb887x_cpu_get(board->cpu);
-	for (size_t i = 0; i < cpu->dedicated_pins_count; i++)
-		pin_net_list_get(board->nets, cpu->dedicated_pins[i].name);
+	DeviceState *soc = qdev_new(board->cpu_type);
+	object_property_add_child(OBJECT(machine), "soc", OBJECT(soc));
+	object_unref(OBJECT(soc));
+
+	static const char *const ids[][2] = {
+		{ "board.cpu.rev", "revision" },
+		{ "board.cpu.uid0", "uid0" },
+		{ "board.cpu.uid1", "uid1" },
+		{ "board.cpu.uid2", "uid2" },
+	};
+	for (size_t i = 0; i < ARRAY_SIZE(ids); i++) {
+		toml_datum_t value = toml_table_get(board->config, TOML_INT64, ids[i][0], false);
+		if (value.type != TOML_UNKNOWN)
+			qdev_prop_set_uint32(soc, ids[i][1], toml_table_get_uint32(board->config, ids[i][0], 0, true));
+	}
+	qdev_prop_set_bit(soc, "memory-timing", machine->memory_timing);
+	qdev_prop_set_bit(soc, "stop-on-exception", machine->stop_on_exception);
+	return soc;
 }
 
-static void pmb887x_init_irq_names(DeviceState *vic) {
-	const pmb887x_cpu_meta_t *cpu = pmb887x_get_cpu_meta(pmb887x_board()->cpu);
-	uint32_t count = 0;
-	for (int i = 0; i < cpu->irqs_count; i++)
-		count = MAX(count, (cpu->irqs[i].addr - VIC_CON0) / 4 + 1);
+static void pmb887x_soc_set_quirks(DeviceState *soc) {
+	toml_datum_t quirks = toml_table_get(pmb887x_board()->config, TOML_TABLE, "quirks", false);
+	if (quirks.type == TOML_UNKNOWN)
+		return;
 
-	g_autofree const char **names = g_new0(const char *, count);
-	for (int i = 0; i < cpu->irqs_count; i++)
-		names[(cpu->irqs[i].addr - VIC_CON0) / 4] = cpu->irqs[i].name;
+	for (size_t i = 0; i < quirks.u.tab.size; i++) {
+		const char *module = quirks.u.tab.key[i];
+		toml_datum_t module_quirks = toml_table_get(quirks, TOML_TABLE, module, true);
+		DeviceState *dev = pmb887x_soc_find(soc, module);
+		if (!dev)
+			toml_fail(module_quirks, "Unknown SoC module '%s'", module);
 
-	QList *list = qlist_new();
-	for (uint32_t i = 0; i < count; i++)
-		qlist_append_str(list, names[i] ? names[i] : "");
-	qdev_prop_set_array(vic, "irq-names", list);
+		for (size_t j = 0; j < module_quirks.u.tab.size; j++) {
+			const char *quirk = module_quirks.u.tab.key[j];
+			g_autofree char *prop = g_strdup_printf("quirk_%s", quirk);
+			bool enabled = toml_table_get_bool(module_quirks, quirk, false, true);
+			object_property_set_bool(OBJECT(dev), prop, enabled, &error_fatal);
+		}
+	}
+}
+
+static void pmb887x_soc_configure(pmb887x_machine_t *machine, DeviceState *soc) {
+	if (machine->has_quirks)
+		pmb887x_soc_set_quirks(soc);
+
+	// [rtc] format = "unix" | "calendar": how the firmware reads CNT at
+	// power-on (see rtc.c); LG boards set calendar in their config.
+	qdev_prop_set_string(pmb887x_soc_find(soc, "RTC"), "cnt-format",
+		toml_table_get_string(pmb887x_board()->config, "rtc.format", "unix", false));
+	pmb887x_board_init_dsp(pmb887x_soc_find(soc, "DSP"));
+	qdev_connect_gpio_out_named(soc, "RESET_REQUEST", 0, qemu_allocate_irq(pmb887x_power_reset, NULL, 0));
 }
 
 static void pmb887x_connect_uarts(DeviceState *const ports[], size_t count) {
@@ -207,294 +189,30 @@ static void pmb887x_init(MachineState *machine) {
 	}
 
 	pmb887x_board_init(pmb887x_machine->board);
+	pmb887x_board_t *board = pmb887x_board();
 
-	MemoryRegion *sysmem = get_system_memory();
+	DeviceState *soc = pmb887x_soc_new(pmb887x_machine);
+	board->soc = soc;
+	board->nets = PIN_NET_LIST(object_resolve_path_component(OBJECT(soc), "nets"));
+	pmb887x_soc_configure(pmb887x_machine, soc);
 
-	Object *cpuobj = object_new(machine->cpu_type);
-	ARMCPU *cpu = ARM_CPU(cpuobj);
-
-	if (object_property_find(cpuobj, "has_el3"))
-		object_property_set_bool(cpuobj, "has_el3", false, &error_fatal);
-
-	// PMB887X has no VFP coprocessor
-	if (object_property_find(cpuobj, "vfp"))
-		object_property_set_bool(cpuobj, "vfp", false, &error_fatal);
-
-	cpu->ctr = pmb887x_board()->cpu == CPU_PMB8876 ? CTR_ICACHE_16K : CTR_ICACHE_8K;
-	object_property_set_bool(cpuobj, "stop-on-exception", pmb887x_machine->stop_on_exception, &error_fatal);
-
-	object_property_set_bool(cpuobj, "realized", false, &error_fatal);
-
-	qdev_realize(DEVICE(cpuobj), NULL, &error_fatal);
-	qemu_register_reset(pmb887x_cpu_reset, CPU(cpu));
-
-	// TCM
-	DeviceState *tcm = qdev_new("pmb887x-tcm");
-	tcm->id = g_strdup("TCM");
-	object_property_set_link(OBJECT(tcm), "cpu", OBJECT(cpu), &error_fatal);
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(tcm), &error_fatal);
-
-	// 0x00000000-0xFFFFFFFF (Unmapped IO access)
-	DeviceState *unknown_io = qdev_new("pmb887x-unknown");
-	unknown_io->id = g_strdup("UNKNOWN");
-	sysbus_mmio_map(SYS_BUS_DEVICE(unknown_io), 0, 0);
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(unknown_io), &error_fatal);
-
-	// 0x00800000 (Internal SRAM, 96k)
-	MemoryRegion *sram = g_new(MemoryRegion, 1);
-	memory_region_init_ram(sram, NULL, "SRAM", 0x18000, &error_fatal);
-	memory_region_set_fetch_kind(sram, MEMORY_FETCH_SRAM);
-	memory_region_add_subregion_overlap(sysmem, 0x00800000, sram, 1);
-
-	// Mirrors of SRAM
-	for (uint32_t i = 0x00000000; i < 0x00800000; i += 0x20000) {
-		char salias_name[64];
-		sprintf(salias_name, "SRAM_MIRROR_%X", i / 0x20000);
-		MemoryRegion *sram_alias = g_new(MemoryRegion, 1);
-		memory_region_init_alias(sram_alias, NULL, salias_name, sram, 0, memory_region_size(sram));
-		memory_region_add_subregion_overlap(sysmem, i, sram_alias, 1);
-	}
-
-	// 0x00400000 (BROM)
-	size_t brom_size;
-	const uint8_t *brom_data = pmb887x_get_brom_image(pmb887x_board()->cpu, &brom_size, pmb887x_board()->cpu_rev);
-	MemoryRegion *brom = g_new(MemoryRegion, 1);
-	memory_region_init_rom(brom, NULL, "BROM", brom_size, &error_fatal);
-	memory_region_add_subregion_overlap(sysmem, 0x00400000, brom, 1);
-
-	// Mirror of BROM at top of IO (enabled/disabled by SCU)
-	MemoryRegion *brom_mirror = g_new(MemoryRegion, 1);
-	memory_region_init_alias(brom_mirror, NULL, "BROM_MIRROR", brom, 0, memory_region_size(brom));
-	memory_region_set_enabled(brom_mirror, true);
-	memory_region_add_subregion_overlap(sysmem, 0x00000000, brom_mirror, 1);
-
-	rom_add_blob_fixed("BROM", brom_data, brom_size, 0x00400000);
-
-	// VIC
-	DeviceState *vic = pmb887x_new_cpu_module("VIC");
-	pmb887x_init_irq_names(vic);
-	sysbus_connect_irq(SYS_BUS_DEVICE(vic), 0, qdev_get_gpio_in(DEVICE(cpu), ARM_CPU_IRQ));
-	sysbus_connect_irq(SYS_BUS_DEVICE(vic), 1, qdev_get_gpio_in(DEVICE(cpu), ARM_CPU_FIQ));
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(vic), &error_fatal);
-
-	// CGU
-	DeviceState *cgu = pmb887x_new_cpu_module("CGU");
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(cgu), &error_fatal);
-	Clock *cpu_clock = clock_new(OBJECT(cgu), "cpu-clock");
-	clock_set_callback(cpu_clock, pmb887x_cpu_clock_update, cpu_clock, ClockUpdate);
-	clock_set_source(cpu_clock, qdev_get_clock_out(cgu, "CPU"));
-	pmb887x_cpu_clock_update(cpu_clock, ClockUpdate);
-	if (pmb887x_machine->memory_timing)
-		pmb887x_bus_init(cgu);
-
-	// Port Control Logic
-	DeviceState *gpio = pmb887x_new_cpu_module("GPIO");
-	pmb887x_init_gpio_names(gpio);
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(gpio), &error_fatal);
-	pmb887x_init_pad_nets(gpio);
-	pmb887x_board_nets_configure(pmb887x_board()->nets);
-
-	// System Timer
-	DeviceState *stm = pmb887x_new_cpu_module("STM");
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(stm), &error_fatal);
-	pmb887x_qdev_connect_gpio_out(cgu, "FPI2_PLL_SELECTED", 0,
-		qdev_get_gpio_in_named(stm, "RMC2_ENABLE", 0));
-
-	// Time Processing Unit
-	DeviceState *tpu = pmb887x_new_cpu_module("TPU");
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(tpu), &error_fatal);
-
-	// DMA Controller
-	DeviceState *dmac = pmb887x_new_cpu_module("DMAC");
-	object_property_set_link(OBJECT(dmac), "downstream", OBJECT(sysmem), &error_fatal);
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(dmac), &error_fatal);
-
-	// USB Device Controller
-	DeviceState *usb = pmb887x_new_cpu_module("USB");
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(usb), &error_fatal);
-
-	// DSP
-	DeviceState *dsp = pmb887x_new_cpu_module("DSP");
-	qdev_connect_clock_in(dsp, "MS_CLOCK", qdev_get_clock_out(cgu, "MS"));
-	object_property_set_link(OBJECT(dsp), "cpu", OBJECT(cpu), &error_fatal);
-	qdev_prop_set_uint16(dsp, "hardware-version", pmb887x_cpu_get(pmb887x_board()->cpu)->dsp_hardware_version);
-	pmb887x_board_init_dsp(dsp);
-	qdev_connect_clock_in(dsp, "GSM_CLOCK", qdev_get_clock_out(tpu, "GSM_CLOCK"));
-	qdev_connect_gpio_out_named(dsp, "ACTIVE", 0,
-		qdev_get_gpio_in_named(cgu, "DSP_ACTIVE", 0));
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(dsp), &error_fatal);
-	ifx_tpu_set_dsp(tpu, dsp);
-
-	// GPRS Ciphering Unit
-	DeviceState *gprscu = pmb887x_new_cpu_module("GPRSCU");
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(gprscu), &error_fatal);
-
-	// Automatic Frequency Correction
-	DeviceState *afc = pmb887x_new_cpu_module("AFC");
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(afc), &error_fatal);
-
-	DeviceState *mmci = NULL;
-	if (pmb887x_board()->cpu == CPU_PMB8876) {
-		// MMCI guards the MCI registers, so MCI is realized first
-		mmci = pmb887x_new_cpu_module("MMCI");
-		DeviceState *mci = pmb887x_new_cpu_module("MCI");
-		qdev_connect_clock_in(mci, "MCLK", qdev_get_clock_out(mmci, "MCLK"));
-		qdev_connect_gpio_out_named(mmci, "KERNEL_RESET", 0, qdev_get_gpio_in_named(mci, "MODULE_RESET", 0));
-		sysbus_realize_and_unref(SYS_BUS_DEVICE(mci), &error_fatal);
-		object_property_set_link(OBJECT(mmci), "mci", OBJECT(mci), &error_fatal);
-		sysbus_realize_and_unref(SYS_BUS_DEVICE(mmci), &error_fatal);
-
-		// Multi Media Controller Interface
-		DeviceState *mmicif = pmb887x_new_cpu_module("MMICIF");
-		sysbus_mmio_map(SYS_BUS_DEVICE(mmicif), 1, PMB8876_MMICIF_BASE + MMICIF_MMAP_BASE);
-		sysbus_realize_and_unref(SYS_BUS_DEVICE(mmicif), &error_fatal);
-
-		// Camera Interface
-		DeviceState *cif = pmb887x_new_cpu_module("CIF");
-		sysbus_realize_and_unref(SYS_BUS_DEVICE(cif), &error_fatal);
-	}
-
-	// SIM card interface
-	DeviceState *sim = pmb887x_new_cpu_module("SIM");
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(sim), &error_fatal);
-
-	// USART0
-	DeviceState *usart0 = pmb887x_new_cpu_module("USART0");
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(usart0), &error_fatal);
-
-	// USART1
-	DeviceState *usart1 = pmb887x_new_cpu_module("USART1");
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(usart1), &error_fatal);
-
-	DeviceState *usif = NULL;
-	if (pmb887x_board()->cpu == CPU_PMB8876) {
-		usif = pmb887x_new_cpu_module("USIF");
-		sysbus_realize_and_unref(SYS_BUS_DEVICE(usif), &error_fatal);
-	} else if (qemu_chr_find("USIF")) {
+	DeviceState *usif = pmb887x_soc_find(soc, "USIF");
+	if (!usif && qemu_chr_find("USIF")) {
 		error_report("USIF is unavailable on this CPU");
 		exit(EXIT_FAILURE);
 	}
 
-	// DIF
-	DeviceState *dif = pmb887x_new_cpu_module("DIF");
-	if (object_property_find(OBJECT(dif), "dmac"))
-		object_property_set_link(OBJECT(dif), "dmac", OBJECT(dmac), &error_fatal);
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(dif), &error_fatal);
+	pmb887x_board_nets_configure(board->nets);
+	pmb887x_board_init_devices(qdev_get_child_bus(pmb887x_soc_find(soc, "EBU"), "EBU"), pmb887x_machine->gsm_network);
+	qdev_realize(soc, NULL, &error_fatal);
 
-	// I2C
-	DeviceState *i2c = pmb887x_new_cpu_module("I2C");
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(i2c), &error_fatal);
-
-	// Synchronous Serial Controller
-	DeviceState *ssc = pmb887x_new_cpu_module("SSC");
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(ssc), &error_fatal);
-
-	// Standby Clock Control Unit
-	DeviceState *sccu = pmb887x_new_cpu_module("SCCU");
-	qdev_connect_clock_in(sccu, "clk32", qdev_get_clock_out(cgu, "RTC"));
-	object_property_set_link(OBJECT(sccu), "tpu", OBJECT(tpu), &error_fatal);
-	qdev_connect_gpio_out_named(sccu, "CLK_CPU_EN", 0, qdev_get_gpio_in_named(cgu, "CLK_CPU_EN", 0));
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(sccu), &error_fatal);
-	qdev_connect_gpio_out_named(tpu, "SLPSTART", 0, qdev_get_gpio_in_named(sccu, "SLPSTART", 0));
-
-	// System Control Unit
-	DeviceState *scu = pmb887x_new_cpu_module("SCU");
-	qdev_connect_gpio_out_named(scu, "RESET_REQUEST", 0, qemu_allocate_irq(pmb887x_power_reset, NULL, 0));
-	if (pmb887x_machine->memory_timing)
-		pmb887x_memory_timing_init(CPU(cpu), cgu, scu);
-	object_property_set_bool(OBJECT(scu), "stop_on_watchdog", pmb887x_machine->stop_on_exception, &error_fatal);
-	object_property_set_link(OBJECT(scu), "brom_mirror", OBJECT(brom_mirror), &error_fatal);
-	object_property_set_link(OBJECT(scu), "sccu", OBJECT(sccu), &error_fatal);
-	object_property_set_link(OBJECT(scu), "dmac", OBJECT(dmac), &error_fatal);
-	uint32_t chip_number = pmb887x_board()->cpu == CPU_PMB8876 ? SCUv2_CHIPID_CHIPD_PMB8876 : SCUv2_CHIPID_CHIPD_PMB8875;
-	object_property_set_uint(OBJECT(scu), "chip_id", chip_number | pmb887x_board()->cpu_rev, &error_fatal);
-	object_property_set_uint(OBJECT(scu), "cpu_uid0", pmb887x_board()->cpu_uid[0], &error_fatal);
-	object_property_set_uint(OBJECT(scu), "cpu_uid1", pmb887x_board()->cpu_uid[1], &error_fatal);
-	object_property_set_uint(OBJECT(scu), "cpu_uid2", pmb887x_board()->cpu_uid[2], &error_fatal);
-	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_DSP_SHIFT, qdev_get_gpio_in_named(dsp, "MODULE_RESET", 0));
-	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_USB_SHIFT, qdev_get_gpio_in_named(usb, "MODULE_RESET", 0));
-	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_DMA1_SHIFT, qdev_get_gpio_in_named(dmac, "MODULE_RESET", 0));
-	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_DMA2_SHIFT, qdev_get_gpio_in_named(dmac, "MODULE_RESET", 1));
-	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_DMA3_SHIFT, qdev_get_gpio_in_named(dmac, "MODULE_RESET", 2));
-	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_SSC0_SHIFT, qdev_get_gpio_in_named(ssc, "MODULE_RESET", 0));
-	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_SIM_SHIFT, qdev_get_gpio_in_named(sim, "MODULE_RESET", 0));
-	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_USART0_SHIFT, qdev_get_gpio_in_named(usart0, "MODULE_RESET", 0));
-	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_USART1_SHIFT, qdev_get_gpio_in_named(usart1, "MODULE_RESET", 0));
-	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_DISP_SHIFT, qdev_get_gpio_in_named(dif, "MODULE_RESET", 0));
-	if (pmb887x_board()->cpu == CPU_PMB8876) {
-		qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_I2C_SHIFT, qdev_get_gpio_in_named(i2c, "MODULE_RESET", 0));
-		qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_MMCI_SHIFT, qdev_get_gpio_in_named(mmci, "MODULE_RESET", 0));
-	}
-	for (int i = 0; i < IFX_DSP_INT_COUNT; i++)
-		qdev_connect_gpio_out_named(scu, "DSP_INT", i, qdev_get_gpio_in_named(dsp, "INT", i));
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(scu), &error_fatal);
-	for (int i = 0; i < IFX_DSP_MCU_INT_COUNT; i++)
-		qdev_connect_gpio_out_named(dsp, "INT", i, qdev_get_gpio_in_named(scu, "DSP_INT", i));
-
-	// CAPCOM0
-	DeviceState *capcom0 = pmb887x_new_cpu_module("CAPCOM0");
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(capcom0), &error_fatal);
-	
-	// CAPCOM1
-	DeviceState *capcom1 = pmb887x_new_cpu_module("CAPCOM1");
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(capcom1), &error_fatal);
-
-	// RTC
-	DeviceState *rtc = pmb887x_new_cpu_module("RTC");
-	// [rtc] format = "unix" | "calendar": how the firmware reads CNT at
-	// power-on (see rtc.c); LG boards set calendar in their config.
-	qdev_prop_set_string(rtc, "cnt-format",
-		toml_table_get_string(pmb887x_board()->config, "rtc.format", "unix", false));
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(rtc), &error_fatal);
-	qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_RTC_SHIFT, qdev_get_gpio_in_named(rtc, "MODULE_RESET", 0));
-	qdev_connect_gpio_out_named(scu, "RTCIF", 0, qdev_get_gpio_in_named(rtc, "RTCIF", 0));
-
-	// GPTU0
-	DeviceState *gptu0 = pmb887x_new_cpu_module("GPTU0");
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(gptu0), &error_fatal);
-	
-	// GPTU1
-	DeviceState *gptu1 = pmb887x_new_cpu_module("GPTU1");
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(gptu1), &error_fatal);
-
-	// ADC
-	DeviceState *adc = pmb887x_new_cpu_module("ADC");
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(adc), &error_fatal);
-	ifx_tpu_set_adc(tpu, adc);
-
-	qdev_connect_gpio_out_named(DEVICE(cpu), "standby-wfi", 0, qdev_get_gpio_in_named(scu, "STANDBYWFI", 0));
-	DeviceState *sleeping_modules[] = {
-		gptu0, gptu1, capcom0, capcom1, rtc, tpu, usart0, usart1, usif, ssc, sim, mmci, dif, i2c, adc,
-	};
-	for (size_t i = 0; i < ARRAY_SIZE(sleeping_modules); i++) {
-		if (sleeping_modules[i])
-			pmb887x_qdev_connect_gpio_out(scu, "SLEEP", 0, qdev_get_gpio_in_named(sleeping_modules[i], "SLEEP", 0));
-	}
-
-	// KEYPAD
-	DeviceState *keypad = pmb887x_new_cpu_module("KEYPAD");
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(keypad), &error_fatal);
-
-	connect_wakeup_source(sccu, IFX_SCCU_WAKEUP_RTC, rtc);
-	connect_wakeup_source(sccu, IFX_SCCU_WAKEUP_KPD, keypad);
-	connect_wakeup_source(sccu, IFX_SCCU_WAKEUP_EXT, scu);
-	connect_wakeup_source(sccu, IFX_SCCU_WAKEUP_ICU, vic);
-
-	// External Bus Unit
-	DeviceState *ebuc = pmb887x_new_cpu_module("EBU");
-
-	pmb887x_cpu_modules_post_init();
-	pmb887x_board_init_devices(qdev_get_child_bus(ebuc, "EBU"), pmb887x_machine->gsm_network);
-	pmb887x_cpu_connect_dedicated_pins();
-	pin_net_list_realize(pmb887x_board()->nets, &error_fatal);
-	pin_groups_resolve(pmb887x_board()->nets, &error_fatal);
-
-	DeviceState *uarts[] = { usart0, usart1, usif };
+	DeviceState *uarts[] = { pmb887x_soc_find(soc, "USART0"), pmb887x_soc_find(soc, "USART1"), usif };
 	pmb887x_connect_uarts(uarts, ARRAY_SIZE(uarts));
 
-	sysbus_realize_and_unref(SYS_BUS_DEVICE(ebuc), &error_fatal);
 	pmb887x_board_startup_init();
 
+	CPUState *cpu = CPU(object_resolve_path_component(OBJECT(soc), "cpu"));
+	qemu_register_reset(pmb887x_cpu_reset, cpu);
 	if (pmb887x_machine->wait_for_serial) {
 		uint8_t wait_for_serial_rom[] = {
 			0xf1, 0x04, 0xa0, 0xe3, 0x42, 0x1f, 0xa0, 0xe3, 0x00, 0x10, 0x80, 0xe5,
@@ -507,7 +225,7 @@ static void pmb887x_init(MachineState *machine) {
 		};
 		rom_add_blob_fixed("BROM", wait_for_serial_rom, sizeof(wait_for_serial_rom), 0x00082000);
 	}
-	cpu_set_pc(CPU(cpu), pmb887x_get_initial_pc());
+	cpu_set_pc(cpu, pmb887x_get_initial_pc());
 }
 
 static bool pmb887x_get_quirks(Object *obj, Error **_errp) {
@@ -645,7 +363,6 @@ static void pmb887x_class_init(ObjectClass *oc, const void *data) {
 	MachineClass *mc = MACHINE_CLASS(oc);
 	mc->desc = "Generic PMB8875/PMB8876 board";
 	mc->init = pmb887x_init;
-	mc->default_cpu_type = ARM_CPU_TYPE_NAME("arm926");
 	mc->default_ram_size = 16 * 1024 * 1024;
 	mc->tcg_auxiliary_threads = 1;
 	object_class_property_add_link(oc, "gsm-network", TYPE_GSM_NETWORK, offsetof(pmb887x_machine_t, gsm_network),
