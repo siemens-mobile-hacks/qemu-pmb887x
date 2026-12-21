@@ -13,7 +13,6 @@
 #include "regs.h"
 #include "hw/ifx/mod.h"
 
-#define TYPE_IFX_ADC    "ifx-adc"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxAdc, IFX_ADC)
 
 #define ADC_ZERO_VALUE      0x800

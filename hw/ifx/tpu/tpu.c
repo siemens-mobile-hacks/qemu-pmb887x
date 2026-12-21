@@ -1343,6 +1343,8 @@ static void tpu_reset(DeviceState *dev) {
 
 static const Property tpu_properties[] = {
     DEFINE_PROP_UINT32("revision", IfxTpu, revision, 0),
+    DEFINE_PROP_LINK("dsp", IfxTpu, dsp, TYPE_IFX_DSP, DeviceState *),
+    DEFINE_PROP_LINK("adc", IfxTpu, adc, TYPE_IFX_ADC, DeviceState *),
 };
 
 static void tpu_class_init(ObjectClass *klass, const void *_data) {
@@ -1360,16 +1362,6 @@ static const TypeInfo tpu_info = {
     .instance_init  = tpu_init,
     .class_init     = tpu_class_init,
 };
-
-void ifx_tpu_set_dsp(DeviceState *dev, DeviceState *dsp) {
-    IfxTpu *p = IFX_TPU(dev);
-
-    p->dsp = dsp;
-}
-
-void ifx_tpu_set_adc(DeviceState *dev, DeviceState *adc) {
-    IFX_TPU(dev)->adc = adc;
-}
 
 static void tpu_register_types(void) {
     type_register_static(&tpu_info);
