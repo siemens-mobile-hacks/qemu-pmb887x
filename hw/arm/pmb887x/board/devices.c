@@ -124,7 +124,7 @@ static QObject *device_prop_value_to_qobject(toml_datum_t value) {
 	}
 }
 
-static void device_init_props_from_config(DeviceState *dev, toml_datum_t table) {
+void pmb887x_board_init_device_props(DeviceState *dev, toml_datum_t table) {
 	toml_datum_t props = toml_table_get(table, TOML_TABLE, "props", false);
 	if (props.type == TOML_UNKNOWN)
 		return;
@@ -183,7 +183,7 @@ static DeviceState *device_create_from_config(const char *id, toml_datum_t table
 	DeviceState *dev = qdev_new(type.u.s);
 	dev->id = g_strdup(id);
 	object_property_add_child(machine_get_container("peripheral"), id, OBJECT(dev));
-	device_init_props_from_config(dev, table);
+	pmb887x_board_init_device_props(dev, table);
 	return dev;
 }
 

@@ -248,12 +248,12 @@ static void soc_configure_gpio(Pmb887xSoc *p, DeviceState *gpio) {
 static void soc_configure_scu(Pmb887xSoc *p, DeviceState *scu) {
     Object *obj = OBJECT(scu);
 
-    object_property_set_uint(obj, "chip_id", p->chip->chip_id | p->revision, &error_abort);
-    object_property_set_uint(obj, "cpu_uid0", p->uid[0], &error_abort);
-    object_property_set_uint(obj, "cpu_uid1", p->uid[1], &error_abort);
-    object_property_set_uint(obj, "cpu_uid2", p->uid[2], &error_abort);
-    object_property_set_bool(obj, "stop_on_watchdog", p->stop_on_exception, &error_abort);
-    object_property_set_link(obj, "brom_mount", OBJECT(&p->brom_mount), &error_abort);
+    object_property_set_uint(obj, "chip-id", p->chip->chip_id | p->revision, &error_abort);
+    object_property_set_uint(obj, "cpu-uid0", p->uid[0], &error_abort);
+    object_property_set_uint(obj, "cpu-uid1", p->uid[1], &error_abort);
+    object_property_set_uint(obj, "cpu-uid2", p->uid[2], &error_abort);
+    object_property_set_bool(obj, "stop-on-watchdog", p->stop_on_exception, &error_abort);
+    object_property_set_link(obj, "brom-mount", OBJECT(&p->brom_mount), &error_abort);
 }
 
 static void soc_attach_pads(Pmb887xSoc *p, DeviceState *gpio) {

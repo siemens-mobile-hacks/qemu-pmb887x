@@ -853,7 +853,7 @@ static void mci_reset(DeviceState *dev) {
 static const Property mci_properties[] = {
     DEFINE_PROP_UINT32("revision", Pl180Mci, revision, 0),
     DEFINE_PROP_UINT32("peripheral-id", Pl180Mci, peripheral_id, 0),
-    DEFINE_PROP_BOOL("quirk_sync_on_datactrl", Pl180Mci, quirk_sync_on_datactrl, false),
+    DEFINE_PROP_BOOL("quirk-sync-on-datactrl", Pl180Mci, quirk_sync_on_datactrl, false),
 };
 
 static void mci_class_init(ObjectClass *klass, const void *_data) {

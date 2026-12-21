@@ -798,14 +798,14 @@ static void scu_realize(DeviceState *dev, Error **errp) {
 
 static const Property scu_properties[] = {
     DEFINE_PROP_UINT32("revision", IfxScu, revision, 0),
-    DEFINE_PROP_UINT32("chip_id", IfxScu, chip_id, 0),
-    DEFINE_PROP_UINT32("cpu_uid0", IfxScu, cpu_uid[0], 0),
-    DEFINE_PROP_UINT32("cpu_uid1", IfxScu, cpu_uid[1], 0),
-    DEFINE_PROP_UINT32("cpu_uid2", IfxScu, cpu_uid[2], 0),
-    DEFINE_PROP_BOOL("stop_on_watchdog", IfxScu, stop_on_watchdog, false),
+    DEFINE_PROP_UINT32("chip-id", IfxScu, chip_id, 0),
+    DEFINE_PROP_UINT32("cpu-uid0", IfxScu, cpu_uid[0], 0),
+    DEFINE_PROP_UINT32("cpu-uid1", IfxScu, cpu_uid[1], 0),
+    DEFINE_PROP_UINT32("cpu-uid2", IfxScu, cpu_uid[2], 0),
+    DEFINE_PROP_BOOL("stop-on-watchdog", IfxScu, stop_on_watchdog, false),
     DEFINE_PROP_LINK("sccu", IfxScu, sccu, "ifx-sccu", struct IfxSccu *),
     DEFINE_PROP_LINK("dmac", IfxScu, dmac, "pl080-dmac", Pl080Dmac *),
-    DEFINE_PROP_LINK("brom_mount", IfxScu, brom_mount, TYPE_MEMORY_REGION, MemoryRegion *),
+    DEFINE_PROP_LINK("brom-mount", IfxScu, brom_mount, TYPE_MEMORY_REGION, MemoryRegion *),
 };
 
 static const IfxScuVersion SCU_V1 = {

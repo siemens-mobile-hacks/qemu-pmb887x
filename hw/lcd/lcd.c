@@ -651,14 +651,14 @@ static const GraphicHwOps lcd_gfx_ops = {
 static const Property lcd_props[] = {
     DEFINE_PROP_UINT32("width", LCDState, width, 240),
     DEFINE_PROP_UINT32("height", LCDState, height, 320),
-    DEFINE_PROP_UINT32("gram_width", LCDState, gram_width, 0),
-    DEFINE_PROP_UINT32("gram_height", LCDState, gram_height, 0),
-    DEFINE_PROP_UINT32("gram_x", LCDState, gram_x, 0),
-    DEFINE_PROP_UINT32("gram_y", LCDState, gram_y, 0),
+    DEFINE_PROP_UINT32("gram-width", LCDState, gram_width, 0),
+    DEFINE_PROP_UINT32("gram-height", LCDState, gram_height, 0),
+    DEFINE_PROP_UINT32("gram-x", LCDState, gram_x, 0),
+    DEFINE_PROP_UINT32("gram-y", LCDState, gram_y, 0),
     DEFINE_PROP_UINT32("rotation", LCDState, default_rotation, 0),
-    DEFINE_PROP_BOOL("flip_horizontal", LCDState, default_flip_horizontal, false),
-    DEFINE_PROP_BOOL("flip_vertical", LCDState, default_flip_vertical, false),
-    DEFINE_PROP_BOOL("bgr_filter", LCDState, bgr_filter, false),
+    DEFINE_PROP_BOOL("flip-horizontal", LCDState, default_flip_horizontal, false),
+    DEFINE_PROP_BOOL("flip-vertical", LCDState, default_flip_vertical, false),
+    DEFINE_PROP_BOOL("bgr-filter", LCDState, bgr_filter, false),
 };
 
 static void lcd_handle_rd(void *opaque, int _n, int level) {

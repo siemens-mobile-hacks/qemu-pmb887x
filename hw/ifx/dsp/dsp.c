@@ -668,7 +668,7 @@ static void dsp_reset(DeviceState *dev) {
 
 static const Property dsp_properties[] = {
     DEFINE_PROP_UINT32("revision", IfxDsp, revision, 0),
-    DEFINE_PROP_UINT32("rom_version", IfxDsp, rom_version, 0),
+    DEFINE_PROP_UINT32("rom-version", IfxDsp, rom_version, 0),
     DEFINE_PROP_UINT16("hardware-version", IfxDsp, hardware_version, 0),
     DEFINE_PROP_UINT16("default-rom-version", IfxDsp, default_rom_version, 0),
     DEFINE_PROP_LINK("cpu", IfxDsp, cpu, TYPE_CPU, CPUState *),
