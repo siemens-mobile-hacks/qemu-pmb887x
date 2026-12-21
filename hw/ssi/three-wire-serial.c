@@ -18,6 +18,25 @@ struct ThreeWireSerialEndpoint {
     ThreeWireSerialTarget *target;
 };
 
+const PinProtocol three_wire_serial_pin_protocol = {
+    .name = "three-wire serial",
+    .roles = (const PinRole[THREE_WIRE_SERIAL_PINS]) {
+        [THREE_WIRE_SERIAL_PIN_CLK] = { "CLK", THREE_WIRE_SERIAL_PIN_TARGET_CLK,
+            PIN_ROLE_OUTPUT, false },
+        [THREE_WIRE_SERIAL_PIN_DATA] = { "DATA", THREE_WIRE_SERIAL_PIN_TARGET_DATA,
+            PIN_ROLE_OUTPUT, false },
+        [THREE_WIRE_SERIAL_PIN_STROBE] = { "STROBE", THREE_WIRE_SERIAL_PIN_TARGET_STROBE,
+            PIN_ROLE_OUTPUT, false },
+        [THREE_WIRE_SERIAL_PIN_TARGET_CLK] = { "CLK", THREE_WIRE_SERIAL_PIN_CLK,
+            PIN_ROLE_INPUT, false },
+        [THREE_WIRE_SERIAL_PIN_TARGET_DATA] = { "DATA", THREE_WIRE_SERIAL_PIN_DATA,
+            PIN_ROLE_INPUT, true },
+        [THREE_WIRE_SERIAL_PIN_TARGET_STROBE] = { "STROBE", THREE_WIRE_SERIAL_PIN_STROBE,
+            PIN_ROLE_INPUT, false },
+    },
+    .roles_count = THREE_WIRE_SERIAL_PINS,
+};
+
 ThreeWireSerialBus *three_wire_serial_bus_init(DeviceState *parent,
                                                 const char *name)
 {
@@ -44,6 +63,32 @@ void three_wire_serial_target_port_init(ThreeWireSerialTargetPort *port,
     port->target = target;
     qdev_init_bus_port(dev, &port->parent, name, TYPE_THREE_WIRE_SERIAL_BUS,
                        three_wire_serial_target_port_create_endpoint);
+}
+
+static void three_wire_serial_target_port_handle_line(void *_opaque, int _n,
+                                                     int _level)
+{
+}
+
+void three_wire_serial_target_port_add_pins(ThreeWireSerialTargetPort *port,
+                                            const char *clk, const char *data,
+                                            const char *strobe)
+{
+    DeviceState *dev = port->parent.dev;
+    const char *lines[THREE_WIRE_SERIAL_PINS] = {
+        [THREE_WIRE_SERIAL_PIN_TARGET_CLK] = clk,
+        [THREE_WIRE_SERIAL_PIN_TARGET_DATA] = data,
+        [THREE_WIRE_SERIAL_PIN_TARGET_STROBE] = strobe,
+    };
+
+    qdev_init_gpio_in_named(dev, three_wire_serial_target_port_handle_line,
+                            clk, 1);
+    qdev_init_gpio_in_named(dev, three_wire_serial_target_port_handle_line,
+                            data, 1);
+    qdev_init_gpio_in_named(dev, three_wire_serial_target_port_handle_line,
+                            strobe, 1);
+    pin_group_add_port(dev, port->parent.name, &three_wire_serial_pin_protocol,
+                       lines, port->parent.name);
 }
 
 void three_wire_serial_set_strobe(ThreeWireSerialBus *bus, bool asserted,

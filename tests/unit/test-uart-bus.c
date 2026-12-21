@@ -189,6 +189,75 @@ static void test_uart(void) {
     object_unref(controller);
 }
 
+#define TYPE_TEST_UART_PEER "test-uart-peer"
+
+typedef struct TestUARTPeer TestUARTPeer;
+
+struct TestUARTPeer {
+    DeviceState parent_obj;
+    UARTPort port;
+    uint8_t received[4];
+    size_t count;
+};
+
+static void test_peer_receive(UARTPort *port, uint8_t byte, uint32_t _baud, int64_t _frame_end_ns) {
+    TestUARTPeer *peer = container_of(port, TestUARTPeer, port);
+    peer->received[peer->count++] = byte;
+}
+
+static const UARTPortOps test_peer_ops = {
+    .receive = test_peer_receive,
+};
+
+static void test_peer_init(Object *obj) {
+    TestUARTPeer *peer = (TestUARTPeer *) obj;
+    uart_port_init(DEVICE(obj), &peer->port, "HCI", &test_peer_ops);
+}
+
+static const TypeInfo test_uart_peer_info = {
+    .name = TYPE_TEST_UART_PEER,
+    .parent = TYPE_DEVICE,
+    .instance_size = sizeof(TestUARTPeer),
+    .instance_init = test_peer_init,
+};
+
+static void test_port_flow(void) {
+    DeviceState *controller = qdev_new(TYPE_TEST_UART);
+    qdev_realize(controller, NULL, &error_abort);
+    BusState *bus = qbus_new(TYPE_UART_BUS, controller, "UART");
+    UART_BUS(bus)->receive = test_receive;
+    DeviceState *dev = qdev_new(TYPE_TEST_UART_PEER);
+    TestUARTPeer *peer = (TestUARTPeer *) dev;
+    qdev_realize(dev, NULL, &error_abort);
+    qdev_bus_port_bind(dev, "HCI", bus, &error_abort);
+    count = 0;
+
+    uart_bus_send(UART_BUS(bus), 'A', 115200, 0);
+    uart_port_send(&peer->port, 'a', UART_BAUD_AUTO, 0);
+    g_assert_cmpmem(peer->received, peer->count, "A", 1);
+    g_assert_cmpmem(received, count, "a", 1);
+
+    qdev_bus_port_set_flow(dev, "HCI", QDEV_BUS_PORT_FLOW_TO_BUS, &error_abort);
+    uart_bus_send(UART_BUS(bus), 'B', 115200, 0);
+    uart_port_send(&peer->port, 'b', UART_BAUD_AUTO, 0);
+    g_assert_cmpmem(peer->received, peer->count, "A", 1);
+    g_assert_cmpmem(received, count, "ab", 2);
+
+    qdev_bus_port_set_flow(dev, "HCI", QDEV_BUS_PORT_FLOW_TO_PORT, &error_abort);
+    uart_bus_send(UART_BUS(bus), 'C', 115200, 0);
+    uart_port_send(&peer->port, 'c', UART_BAUD_AUTO, 0);
+    g_assert_cmpmem(peer->received, peer->count, "AC", 2);
+    g_assert_cmpmem(received, count, "ab", 2);
+
+    qdev_bus_port_bind(dev, "HCI", NULL, &error_abort);
+    uart_port_send(&peer->port, 'd', UART_BAUD_AUTO, 0);
+    g_assert_cmpmem(received, count, "ab", 2);
+    object_unparent(OBJECT(dev));
+    object_unref(dev);
+    object_unparent(OBJECT(controller));
+    object_unref(controller);
+}
+
 int main(int argc, char **argv) {
     g_test_init(&argc, &argv, NULL);
     qemu_virtual_timers_on_vcpu = true;
@@ -198,9 +267,11 @@ int main(int argc, char **argv) {
     rust_bql_mock_lock();
     module_call_init(MODULE_INIT_QOM);
     type_register_static(&test_uart_info);
+    type_register_static(&test_uart_peer_info);
     Object *machine = object_property_add_new_container(object_get_root(), "machine");
     object_property_add_new_container(machine, "unattached");
     qemu_add_opts(&qemu_chardev_opts);
     g_test_add_func("/uart/bridge", test_uart);
+    g_test_add_func("/uart/port-flow", test_port_flow);
     return g_test_run();
 }

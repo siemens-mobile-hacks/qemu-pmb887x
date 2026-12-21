@@ -2,6 +2,7 @@
 #ifndef HW_USB_SLAVE_H
 #define HW_USB_SLAVE_H
 
+#include "hw/core/pin-group.h"
 #include "hw/usb/usb.h"
 
 #define TYPE_USB_SLAVE_PORT "usb-slave-port"
@@ -45,6 +46,17 @@ struct USBSlaveOps {
 };
 
 USBSlaveBus *usb_slave_bus_init(DeviceState *parent, const char *name, const USBSlaveOps *ops, void *device);
+
+/* Roles of usb_pin_protocol: the device controller lines, then the cable lines of a usb-slave-port. */
+enum USBPin {
+    USB_PIN_DEVICE_DPLUS,
+    USB_PIN_DEVICE_DMINUS,
+    USB_PIN_PORT_DPLUS,
+    USB_PIN_PORT_DMINUS,
+    USB_PINS,
+};
+
+extern const PinProtocol usb_pin_protocol;
 void usb_slave_bus_set_enabled(USBSlaveBus *bus, bool enabled);
 
 #endif

@@ -35,3 +35,4 @@ config SWIM
 
 config CFI_FLASH
     bool
+    select MEMORY_BUS

@@ -2439,6 +2439,11 @@ static void arm_cpu_realizefn(DeviceState *dev, Error **errp)
 #endif
 
     register_cp_regs_for_features(cpu);
+#ifndef CONFIG_USER_ONLY
+    if (!arm926_tcm_realize(cpu, errp)) {
+        return;
+    }
+#endif
     arm_cpu_register_gdb_regs_for_features(cpu);
     arm_cpu_register_gdb_commands(cpu);
 
@@ -2539,6 +2544,7 @@ static const Property arm_cpu_properties[] = {
     DEFINE_PROP_BOOL("backcompat-cntfrq", ARMCPU, backcompat_cntfrq, false),
     DEFINE_PROP_BOOL("backcompat-pauth-default-use-qarma5", ARMCPU,
                       backcompat_pauth_default_use_qarma5, false),
+    DEFINE_PROP_BOOL("stop-on-exception", ARMCPU, stop_on_exception, false),
 };
 
 static const gchar *arm_gdb_arch_name(CPUState *cs)

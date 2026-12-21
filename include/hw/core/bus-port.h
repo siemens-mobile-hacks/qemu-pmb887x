@@ -13,7 +13,16 @@
  * property keeps the selected bus alive.
  * The link property can only be set before realize; qdev_bus_port_bind()
  * also rebinds the port of a realized device.
+ *
+ * The flow mask says which directions of the link carry data. Endpoints of
+ * protocols with separate directions drop the traffic of a direction that
+ * is not set. A new port carries both directions.
  */
+#define QDEV_BUS_PORT_FLOW_TO_BUS (1u << 0)
+#define QDEV_BUS_PORT_FLOW_TO_PORT (1u << 1)
+#define QDEV_BUS_PORT_FLOW_ALL \
+    (QDEV_BUS_PORT_FLOW_TO_BUS | QDEV_BUS_PORT_FLOW_TO_PORT)
+
 typedef DeviceState *QDevBusPortCreateEndpoint(QDevBusPort *port,
                                                Error **errp);
 
@@ -24,6 +33,7 @@ struct QDevBusPort {
     BusState *bus;
     DeviceState *endpoint;
     QDevBusPortCreateEndpoint *create_endpoint;
+    unsigned flow;
     QLIST_ENTRY(QDevBusPort) node;
 };
 
@@ -43,6 +53,12 @@ void qdev_finalize_bus_ports(DeviceState *dev);
  */
 bool qdev_bus_port_bind(DeviceState *dev, const char *name, BusState *bus,
                         Error **errp);
+
+/*
+ * Set the directions that the bus port @name of @dev carries.
+ */
+bool qdev_bus_port_set_flow(DeviceState *dev, const char *name, unsigned flow,
+                            Error **errp);
 
 /*
  * Check that @dev has the bus port @name and that it accepts @bus (any bus

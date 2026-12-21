@@ -2,7 +2,7 @@
 #include "qemu/osdep.h"
 #include "qemu/module.h"
 #include "hw/core/irq.h"
-#include "hw/ssi/ssi.h"
+#include "hw/ssi/ssi-port.h"
 #include "system/debug-channel.h"
 
 #define TYPE_B00B10B "b00b10b"
@@ -51,7 +51,9 @@ enum ISCMessageID {
 };
 
 struct B00B10BState {
-    SSIPeripheral parent_obj;
+    DeviceState parent_obj;
+    SSITargetPort ssi_port;
+    bool selected;
     DebugChannel dbg;
     uint32_t wcycle;
     B00B10BTransferState state;
@@ -147,9 +149,11 @@ static void b00b10b_handle_message(B00B10BState *p) {
     }
 }
 
-static uint32_t b00b10b_transfer(SSIPeripheral *dev, uint32_t in) {
-    B00B10BState *p = B00B10B(dev);
+static uint32_t b00b10b_transfer(SSITarget *target, uint32_t in) {
+    B00B10BState *p = B00B10B(OBJECT(target));
     uint32_t out = 0;
+    if (!p->selected)
+        return 0;
     if (p->state == B00B10B_STATE_NONE) {
         if (p->prev_byte == B00B10B_ISC_PADDING && in == B00B10B_ISC_START) {
             p->state = B00B10B_STATE_ISC_MESSAGE_HEADER;
@@ -221,7 +225,20 @@ static void b00b10b_handle_reset(void *opaque, int _n, int level) {
     }
 }
 
-static void b00b10b_realize(SSIPeripheral *d, Error **_errp) {
+static void b00b10b_handle_cs(void *opaque, int _n, int level) {
+    B00B10B(opaque)->selected = level == 0;
+}
+
+static void b00b10b_init(Object *obj) {
+    B00B10BState *p = B00B10B(obj);
+
+    p->selected = true;
+    qdev_init_gpio_in_named(DEVICE(obj), b00b10b_handle_cs, "CS", 1);
+    ssi_target_port_init(&p->ssi_port, DEVICE(obj), "SSI", SSI_TARGET(obj));
+    ssi_target_port_add_serial_pins(&p->ssi_port, "SCLK", "SDI", "SDO");
+}
+
+static void b00b10b_realize(DeviceState *d, Error **_errp) {
     B00B10BState *p = B00B10B(d);
     debug_channel_init_device(&p->dbg, DEVICE(d));
     qdev_init_gpio_in_named(DEVICE(d), b00b10b_handle_reset, "RESET", 1);
@@ -230,17 +247,21 @@ static void b00b10b_realize(SSIPeripheral *d, Error **_errp) {
 }
 
 static void b00b10b_class_init(ObjectClass *klass, const void *_data) {
-    SSIPeripheralClass *k = SSI_PERIPHERAL_CLASS(klass);
-    k->realize = b00b10b_realize;
+    SSITargetClass *k = SSI_TARGET_CLASS(klass);
+    DEVICE_CLASS(klass)->realize = b00b10b_realize;
     k->transfer = b00b10b_transfer;
-    k->cs_polarity = SSI_CS_LOW;
 }
 
 static const TypeInfo b00b10b_info = {
     .name          = TYPE_B00B10B,
-    .parent        = TYPE_SSI_PERIPHERAL,
+    .parent        = TYPE_DEVICE,
     .instance_size = sizeof(B00B10BState),
+    .instance_init = b00b10b_init,
     .class_init    = b00b10b_class_init,
+    .interfaces    = (const InterfaceInfo[]) {
+        { TYPE_SSI_TARGET },
+        { NULL },
+    },
 };
 
 static void b00b10b_register_types(void) {

@@ -2,7 +2,7 @@
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
 #include "hw/core/irq.h"
-#include "hw/ssi/ssi.h"
+#include "hw/ssi/ssi-port.h"
 #include "system/debug-channel.h"
 
 #define TYPE_S1D13732 "s1d13732"
@@ -62,7 +62,9 @@ enum {
 };
 
 struct S1D13732State {
-    SSIPeripheral parent_obj;
+    DeviceState parent_obj;
+    SSITargetPort ssi_port;
+    bool selected;
     DebugChannel dbg;
     SSIBus *bus;
     bool is_command;
@@ -81,6 +83,8 @@ struct S1D13732State {
     uint32_t cmd;
     uint32_t arg0;
     qemu_irq fpline;
+    qemu_irq fpsck;
+    qemu_irq fpso;
     qemu_irq fpdat[S1D13732_FPDAT_COUNT];
 };
 
@@ -264,8 +268,7 @@ static uint32_t s1d13732_transfer_word(S1D13732State *s, uint32_t data) {
     return value;
 }
 
-static uint32_t s1d13732_transfer(SSIPeripheral *dev, uint32_t in) {
-    S1D13732State *s = S1D13732(dev);
+static uint32_t s1d13732_transfer_byte(S1D13732State *s, uint32_t in) {
 
     if (s->reset_active)
         return 0;
@@ -285,16 +288,16 @@ static uint32_t s1d13732_transfer(SSIPeripheral *dev, uint32_t in) {
     return out;
 }
 
-static uint32_t s1d13732_transfer_raw(SSIPeripheral *dev, uint32_t in) {
-    bool selected = !dev->cs;
+static uint32_t s1d13732_transfer(SSITarget *target, uint32_t in) {
+    S1D13732State *s = S1D13732(OBJECT(target));
 
-    if (!selected && !S1D13732(dev)->lcd_data_bypass)
+    if (!s->selected && !s->lcd_data_bypass)
         return 0;
-    return s1d13732_transfer(dev, in);
+    return s1d13732_transfer_byte(s, in);
 }
 
 static void s1d13732_cs_handler(void *opaque, int _n, int level) {
-    SSI_PERIPHERAL(opaque)->cs = level != 0;
+    S1D13732(opaque)->selected = level == 0;
 }
 
 static void s1d13732_sa0_handler(void *opaque, int _n, int level) {
@@ -330,16 +333,14 @@ static void s1d13732_reset_handler(void *opaque, int _n, int level) {
     }
 }
 
-static void s1d13732_realize(SSIPeripheral *ssi, Error **_errp) {
+static void s1d13732_realize(DeviceState *dev, Error **_errp) {
     static const char *const FPDAT_NAMES[S1D13732_FPDAT_COUNT] = {
         "FPDAT0", "FPDAT1", "FPDAT2", "FPDAT3", "FPDAT4", "FPDAT5", "FPDAT6", "FPDAT7",
     };
-    DeviceState *dev = DEVICE(ssi);
-    S1D13732State *s = S1D13732(ssi);
+    S1D13732State *s = S1D13732(dev);
 
     debug_channel_init_device(&s->dbg, dev);
-    s->bus = ssi_create_bus(dev, "LCD2");
-    qdev_init_gpio_in_named(dev, s1d13732_cs_handler, SSI_GPIO_CS, 1);
+    qdev_init_gpio_in_named(dev, s1d13732_cs_handler, "CS", 1);
     qdev_init_gpio_in_named(dev, s1d13732_sa0_handler, "SA0", 1);
     qdev_init_gpio_in_named(dev, s1d13732_reset_handler, "RESET", 1);
     qdev_init_gpio_out_named(dev, &s->fpline, "FPLINE", 1);
@@ -351,23 +352,42 @@ static void s1d13732_unrealize(DeviceState *dev) {
     debug_channel_cleanup(&S1D13732(dev)->dbg);
 }
 
+static void s1d13732_init(Object *obj) {
+    S1D13732State *s = S1D13732(obj);
+
+    static const char *const lcd_lines[SSI_SERIAL_PINS] = {
+        [SSI_SERIAL_PIN_SCLK] = "FPSCK",
+        [SSI_SERIAL_PIN_MTSR] = "FPSO",
+    };
+
+    s->bus = ssi_create_bus(DEVICE(obj), "LCD2");
+    qdev_init_gpio_out_named(DEVICE(obj), &s->fpsck, "FPSCK", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &s->fpso, "FPSO", 1);
+    pin_group_add_bus(DEVICE(obj), "LCD2", &ssi_serial_pin_protocol, lcd_lines, BUS(s->bus));
+    ssi_target_port_init(&s->ssi_port, DEVICE(obj), "SSI", SSI_TARGET(obj));
+    ssi_target_port_add_serial_pins(&s->ssi_port, "SCK", "SI", "SO");
+}
+
 static void s1d13732_class_init(ObjectClass *klass, const void *_data) {
-    SSIPeripheralClass *k = SSI_PERIPHERAL_CLASS(klass);
+    SSITargetClass *k = SSI_TARGET_CLASS(klass);
     DeviceClass *dc = DEVICE_CLASS(klass);
 
     device_class_set_legacy_reset(dc, s1d13732_reset);
+    dc->realize = s1d13732_realize;
     dc->unrealize = s1d13732_unrealize;
-    k->realize = s1d13732_realize;
     k->transfer = s1d13732_transfer;
-    k->transfer_raw = s1d13732_transfer_raw;
-    k->cs_polarity = SSI_CS_LOW;
 }
 
 static const TypeInfo s1d13732_info = {
     .name = TYPE_S1D13732,
-    .parent = TYPE_SSI_PERIPHERAL,
+    .parent = TYPE_DEVICE,
     .instance_size = sizeof(S1D13732State),
+    .instance_init = s1d13732_init,
     .class_init = s1d13732_class_init,
+    .interfaces = (const InterfaceInfo[]) {
+        { TYPE_SSI_TARGET },
+        { NULL },
+    },
 };
 
 static void s1d13732_register_types(void) {

@@ -24,8 +24,8 @@
 #define D1094XX_IRQ_STATUS_1_CHARGER_SHIFT              0
 #define D1094XX_IRQ_STATUS_1_OVER_TEMP                  BIT(2)                   // PMIC overtemperature
 #define D1094XX_IRQ_STATUS_1_OVER_TEMP_SHIFT            2
-#define D1094XX_IRQ_STATUS_1_CHARGER_EVENT              BIT(3)                   // Charger status event
-#define D1094XX_IRQ_STATUS_1_CHARGER_EVENT_SHIFT        3
+#define D1094XX_IRQ_STATUS_1_CHARGE_MEASURED            BIT(3)                   // CHARGE_STATUS measurement complete
+#define D1094XX_IRQ_STATUS_1_CHARGE_MEASURED_SHIFT      3
 #define D1094XX_IRQ_STATUS_1_UV_AUDIO_REGA              BIT(5)                   // Audio regulator A undervoltage
 #define D1094XX_IRQ_STATUS_1_UV_AUDIO_REGA_SHIFT        5
 
@@ -54,12 +54,20 @@
 
 /* Latched shutdown reasons, cleared on read */
 #define D1094XX_TURNOFF_REASON                          0x05
+#define D1094XX_TURNOFF_REASON_VBATT_OV                 BIT(0)                   // Battery overvoltage
+#define D1094XX_TURNOFF_REASON_VBATT_OV_SHIFT           0
 #define D1094XX_TURNOFF_REASON_WATCHDOG_LATE            BIT(1)                   // Watchdog timeout expired
 #define D1094XX_TURNOFF_REASON_WATCHDOG_LATE_SHIFT      1
 #define D1094XX_TURNOFF_REASON_WATCHDOG_EARLY           BIT(2)                   // Watchdog serviced too early
 #define D1094XX_TURNOFF_REASON_WATCHDOG_EARLY_SHIFT     2
 #define D1094XX_TURNOFF_REASON_POWEROFF                 BIT(3)                   // Shutdown requested by POWER.POWEROFF
 #define D1094XX_TURNOFF_REASON_POWEROFF_SHIFT           3
+#define D1094XX_TURNOFF_REASON_UV_VREG1                 BIT(4)                   // VREG1 undervoltage
+#define D1094XX_TURNOFF_REASON_UV_VREG1_SHIFT           4
+#define D1094XX_TURNOFF_REASON_UV_VREG2A                BIT(5)                   // VREG2A undervoltage
+#define D1094XX_TURNOFF_REASON_UV_VREG2A_SHIFT          5
+#define D1094XX_TURNOFF_REASON_UV_VREG3                 BIT(6)                   // VREG3 undervoltage
+#define D1094XX_TURNOFF_REASON_UV_VREG3_SHIFT           6
 
 /* Primary regulator enables */
 #define D1094XX_SUPPLY_ENABLE_1                         0x06
@@ -67,69 +75,110 @@
 #define D1094XX_SUPPLY_ENABLE_1_VREG1_EN_SHIFT          0
 #define D1094XX_SUPPLY_ENABLE_1_VREG2B_EN               BIT(1)                   // Enable regulator VREG2B
 #define D1094XX_SUPPLY_ENABLE_1_VREG2B_EN_SHIFT         1
-#define D1094XX_SUPPLY_ENABLE_1_VSIMREGA_EN             BIT(2)                   // Enable SIM regulator A
-#define D1094XX_SUPPLY_ENABLE_1_VSIMREGA_EN_SHIFT       2
-#define D1094XX_SUPPLY_ENABLE_1_VSIMREGB_EN             BIT(3)                   // Enable SIM regulator B
-#define D1094XX_SUPPLY_ENABLE_1_VSIMREGB_EN_SHIFT       3
-#define D1094XX_SUPPLY_ENABLE_1_VAUDREGA_EN             BIT(4)                   // Enable audio regulator A
-#define D1094XX_SUPPLY_ENABLE_1_VAUDREGA_EN_SHIFT       4
-#define D1094XX_SUPPLY_ENABLE_1_VAUDREGB_EN             BIT(5)                   // Enable audio regulator B
-#define D1094XX_SUPPLY_ENABLE_1_VAUDREGB_EN_SHIFT       5
-#define D1094XX_SUPPLY_ENABLE_1_VREGMEM1_EN             BIT(6)                   // Enable memory regulator 1
-#define D1094XX_SUPPLY_ENABLE_1_VREGMEM1_EN_SHIFT       6
-#define D1094XX_SUPPLY_ENABLE_1_VREGMEM2_EN             BIT(7)                   // Enable memory regulator 2
-#define D1094XX_SUPPLY_ENABLE_1_VREGMEM2_EN_SHIFT       7
+#define D1094XX_SUPPLY_ENABLE_1_VREGMEM1_EN             BIT(2)                   // Enable memory regulator 1
+#define D1094XX_SUPPLY_ENABLE_1_VREGMEM1_EN_SHIFT       2
+#define D1094XX_SUPPLY_ENABLE_1_VREGMEM2_EN             BIT(3)                   // Enable memory regulator 2
+#define D1094XX_SUPPLY_ENABLE_1_VREGMEM2_EN_SHIFT       3
+#define D1094XX_SUPPLY_ENABLE_1_VSIMREGA_EN             BIT(4)                   // Enable SIM regulator A
+#define D1094XX_SUPPLY_ENABLE_1_VSIMREGA_EN_SHIFT       4
+#define D1094XX_SUPPLY_ENABLE_1_VSIMREGB_EN             BIT(5)                   // Enable SIM regulator B
+#define D1094XX_SUPPLY_ENABLE_1_VSIMREGB_EN_SHIFT       5
+#define D1094XX_SUPPLY_ENABLE_1_VAUDREGA_EN             BIT(6)                   // Enable audio regulator A
+#define D1094XX_SUPPLY_ENABLE_1_VAUDREGA_EN_SHIFT       6
+#define D1094XX_SUPPLY_ENABLE_1_VAUDREGB_EN             BIT(7)                   // Enable audio regulator B
+#define D1094XX_SUPPLY_ENABLE_1_VAUDREGB_EN_SHIFT       7
 
 /* Auxiliary regulator enables */
 #define D1094XX_SUPPLY_ENABLE_2                         0x07
-#define D1094XX_SUPPLY_ENABLE_2_VIBRA_EN                BIT(0)                   // Enable vibra supply
-#define D1094XX_SUPPLY_ENABLE_2_VIBRA_EN_SHIFT          0
-#define D1094XX_SUPPLY_ENABLE_2_VREGUSB_EN              BIT(1)                   // Enable USB regulator
-#define D1094XX_SUPPLY_ENABLE_2_VREGUSB_EN_SHIFT        1
+#define D1094XX_SUPPLY_ENABLE_2_VREGUSB_EN              BIT(0)                   // Enable USB regulator
+#define D1094XX_SUPPLY_ENABLE_2_VREGUSB_EN_SHIFT        0
+#define D1094XX_SUPPLY_ENABLE_2_USBHS1_EN               BIT(1)                   // Enable the USBHS1 output
+#define D1094XX_SUPPLY_ENABLE_2_USBHS1_EN_SHIFT         1
 #define D1094XX_SUPPLY_ENABLE_2_VBOOST_EN               BIT(2)                   // Enable VBOOST supply; integrated on D1601xx
 #define D1094XX_SUPPLY_ENABLE_2_VBOOST_EN_SHIFT         2
-#define D1094XX_SUPPLY_ENABLE_2_VLPREG_EN               BIT(4)                   // Enable low-power regulator on legacy D1094 revisions
-#define D1094XX_SUPPLY_ENABLE_2_VLPREG_EN_SHIFT         4
+#define D1094XX_SUPPLY_ENABLE_2_VBUCK_EN                BIT(3)                   // Enable the VBUCK step-down converter
+#define D1094XX_SUPPLY_ENABLE_2_VBUCK_EN_SHIFT          3
+#define D1094XX_SUPPLY_ENABLE_2_MICBIAS_EN              BIT(4)                   // Enable the microphone bias on legacy D1094 revisions
+#define D1094XX_SUPPLY_ENABLE_2_MICBIAS_EN_SHIFT        4
 
 /* RF regulator enables */
-#define D1094XX_RF_ENABLE                               0x08
-#define D1094XX_RF_ENABLE_VRF1_EN                       BIT(0)                   // Enable RF regulator 1
-#define D1094XX_RF_ENABLE_VRF1_EN_SHIFT                 0
-#define D1094XX_RF_ENABLE_VRF2_EN                       BIT(1)                   // Enable RF regulator 2
-#define D1094XX_RF_ENABLE_VRF2_EN_SHIFT                 1
-#define D1094XX_RF_ENABLE_VRF3_EN                       BIT(2)                   // Enable RF regulator 3
-#define D1094XX_RF_ENABLE_VRF3_EN_SHIFT                 2
+#define D1094XX_SUPPLY_ENABLE_3                         0x08
+#define D1094XX_SUPPLY_ENABLE_3_VRF1_EN                 BIT(0)                   // Enable RF regulator 1 under REGISTER control
+#define D1094XX_SUPPLY_ENABLE_3_VRF1_EN_SHIFT           0
+#define D1094XX_SUPPLY_ENABLE_3_VRF2_EN                 BIT(1)                   // Enable RF regulator 2 under REGISTER control
+#define D1094XX_SUPPLY_ENABLE_3_VRF2_EN_SHIFT           1
+#define D1094XX_SUPPLY_ENABLE_3_VRF3_EN                 BIT(2)                   // Enable RF regulator 3 under REGISTER control
+#define D1094XX_SUPPLY_ENABLE_3_VRF3_EN_SHIFT           2
+#define D1094XX_SUPPLY_ENABLE_3_VRF1_CONTROL            BIT(3)                   // RF regulator 1 switched by the SLEEP1_N and SLEEP2_N inputs or by VRF1_EN
+#define D1094XX_SUPPLY_ENABLE_3_VRF1_CONTROL_SHIFT      3
+#define D1094XX_SUPPLY_ENABLE_3_VRF1_CONTROL_PIN        0x0
+#define D1094XX_SUPPLY_ENABLE_3_VRF1_CONTROL_REGISTER   0x8
+#define D1094XX_SUPPLY_ENABLE_3_VRF2_CONTROL            BIT(4)                   // RF regulator 2 switched by the RF2EN input or by VRF2_EN
+#define D1094XX_SUPPLY_ENABLE_3_VRF2_CONTROL_SHIFT      4
+#define D1094XX_SUPPLY_ENABLE_3_VRF2_CONTROL_PIN        0x0
+#define D1094XX_SUPPLY_ENABLE_3_VRF2_CONTROL_REGISTER   0x10
+#define D1094XX_SUPPLY_ENABLE_3_VRF3_CONTROL            BIT(5)                   // RF regulator 3 switched by the RF3EN input or by VRF3_EN
+#define D1094XX_SUPPLY_ENABLE_3_VRF3_CONTROL_SHIFT      5
+#define D1094XX_SUPPLY_ENABLE_3_VRF3_CONTROL_PIN        0x0
+#define D1094XX_SUPPLY_ENABLE_3_VRF3_CONTROL_REGISTER   0x20
 
-/* Primary regulator modes and levels */
-#define D1094XX_SUPPLY_CONTROL_1                        0x09
-#define D1094XX_SUPPLY_CONTROL_1_VREG1_MODE             BIT(0)                   // VREG1 operating mode
-#define D1094XX_SUPPLY_CONTROL_1_VREG1_MODE_SHIFT       0
-#define D1094XX_SUPPLY_CONTROL_1_VREG2_LEVEL            MAKE_64BIT_MASK(1, 3)    // VREG2A and VREG2B voltage level
-#define D1094XX_SUPPLY_CONTROL_1_VREG2_LEVEL_SHIFT      1
-#define D1094XX_SUPPLY_CONTROL_1_VREG3_LEVEL            MAKE_64BIT_MASK(4, 3)    // VREG3 voltage level
-#define D1094XX_SUPPLY_CONTROL_1_VREG3_LEVEL_SHIFT      4
-#define D1094XX_SUPPLY_CONTROL_1_STEPDOWN_MODE          BIT(7)                   // Buck-converter operating mode
-#define D1094XX_SUPPLY_CONTROL_1_STEPDOWN_MODE_SHIFT    7
+/* Primary regulator voltages */
+#define D1094XX_SUPPLY_VOLTAGE_1                        0x09
+#define D1094XX_SUPPLY_VOLTAGE_1_VREG1                  BIT(0)                   // VREG1 voltage
+#define D1094XX_SUPPLY_VOLTAGE_1_VREG1_SHIFT            0
+#define D1094XX_SUPPLY_VOLTAGE_1_VREG1_2650MV           0x0
+#define D1094XX_SUPPLY_VOLTAGE_1_VREG1_2900MV           0x1
+#define D1094XX_SUPPLY_VOLTAGE_1_VREG2B                 MAKE_64BIT_MASK(1, 3)    // VREG2B voltage
+#define D1094XX_SUPPLY_VOLTAGE_1_VREG2B_SHIFT           1
+#define D1094XX_SUPPLY_VOLTAGE_1_VREG2B_1300MV          0x2
+#define D1094XX_SUPPLY_VOLTAGE_1_VREG2B_1400MV          0x4
+#define D1094XX_SUPPLY_VOLTAGE_1_VREG2B_1500MV          0x6
+#define D1094XX_SUPPLY_VOLTAGE_1_VREG2A                 MAKE_64BIT_MASK(4, 3)    // VREG2A voltage
+#define D1094XX_SUPPLY_VOLTAGE_1_VREG2A_SHIFT           4
+#define D1094XX_SUPPLY_VOLTAGE_1_VREG2A_1300MV          0x10
+#define D1094XX_SUPPLY_VOLTAGE_1_VREG2A_1400MV          0x20
+#define D1094XX_SUPPLY_VOLTAGE_1_VREG2A_1500MV          0x30
+#define D1094XX_SUPPLY_VOLTAGE_1_VREG3                  BIT(7)                   // VREG3 voltage
+#define D1094XX_SUPPLY_VOLTAGE_1_VREG3_SHIFT            7
+#define D1094XX_SUPPLY_VOLTAGE_1_VREG3_2500MV           0x0
+#define D1094XX_SUPPLY_VOLTAGE_1_VREG3_2650MV           0x80
 
-/* Regulator operating modes */
-#define D1094XX_SUPPLY_MODE                             0x0A
-#define D1094XX_SUPPLY_MODE_VSIMREGA_MODE               BIT(0)                   // SIM regulator A mode
-#define D1094XX_SUPPLY_MODE_VSIMREGA_MODE_SHIFT         0
-#define D1094XX_SUPPLY_MODE_VAUDREGA_MODE               BIT(1)                   // Audio regulator A mode
-#define D1094XX_SUPPLY_MODE_VAUDREGA_MODE_SHIFT         1
-#define D1094XX_SUPPLY_MODE_VAUDREGB_MODE               BIT(2)                   // Audio regulator B mode
-#define D1094XX_SUPPLY_MODE_VAUDREGB_MODE_SHIFT         2
+/* Secondary regulator voltages */
+#define D1094XX_SUPPLY_VOLTAGE_2                        0x0A
+#define D1094XX_SUPPLY_VOLTAGE_2_VREGMEM1               BIT(0)                   // Memory regulator 1 voltage
+#define D1094XX_SUPPLY_VOLTAGE_2_VREGMEM1_SHIFT         0
+#define D1094XX_SUPPLY_VOLTAGE_2_VREGMEM1_1800MV        0x0
+#define D1094XX_SUPPLY_VOLTAGE_2_VREGMEM1_2500MV        0x1
+#define D1094XX_SUPPLY_VOLTAGE_2_VSIMREGA               BIT(1)                   // SIM regulator A voltage
+#define D1094XX_SUPPLY_VOLTAGE_2_VSIMREGA_SHIFT         1
+#define D1094XX_SUPPLY_VOLTAGE_2_VSIMREGA_1800MV        0x0
+#define D1094XX_SUPPLY_VOLTAGE_2_VSIMREGA_2900MV        0x2
+#define D1094XX_SUPPLY_VOLTAGE_2_VSIMREGB               BIT(2)                   // SIM regulator B voltage
+#define D1094XX_SUPPLY_VOLTAGE_2_VSIMREGB_SHIFT         2
+#define D1094XX_SUPPLY_VOLTAGE_2_VSIMREGB_1800MV        0x0
+#define D1094XX_SUPPLY_VOLTAGE_2_VSIMREGB_2900MV        0x4
+#define D1094XX_SUPPLY_VOLTAGE_2_VBUCK                  BIT(3)                   // VBUCK step-down converter voltage
+#define D1094XX_SUPPLY_VOLTAGE_2_VBUCK_SHIFT            3
+#define D1094XX_SUPPLY_VOLTAGE_2_VBUCK_1500MV           0x0
+#define D1094XX_SUPPLY_VOLTAGE_2_VBUCK_2100MV           0x8
 
-/* RF regulator voltage selection */
-#define D1094XX_RF_VOLTAGE                              0x0B
-#define D1094XX_RF_VOLTAGE_VRF1_LEVEL                   MAKE_64BIT_MASK(0, 2)    // RF regulator 1 level
-#define D1094XX_RF_VOLTAGE_VRF1_LEVEL_SHIFT             0
-#define D1094XX_RF_VOLTAGE_VRF1_LEVEL_2850MV            0x2
-#define D1094XX_RF_VOLTAGE_VRF2_LEVEL                   MAKE_64BIT_MASK(2, 2)    // RF regulator 2 level
-#define D1094XX_RF_VOLTAGE_VRF2_LEVEL_SHIFT             2
-#define D1094XX_RF_VOLTAGE_VRF2_LEVEL_2850MV            0x8
-#define D1094XX_RF_VOLTAGE_VRF3_LEVEL                   MAKE_64BIT_MASK(4, 2)    // RF regulator 3 level
-#define D1094XX_RF_VOLTAGE_VRF3_LEVEL_SHIFT             4
+/* RF regulator voltages */
+#define D1094XX_SUPPLY_VOLTAGE_3                        0x0B
+#define D1094XX_SUPPLY_VOLTAGE_3_VRF1                   MAKE_64BIT_MASK(0, 2)    // RF regulator 1 voltage
+#define D1094XX_SUPPLY_VOLTAGE_3_VRF1_SHIFT             0
+#define D1094XX_SUPPLY_VOLTAGE_3_VRF1_2500MV            0x0
+#define D1094XX_SUPPLY_VOLTAGE_3_VRF1_2700MV            0x1
+#define D1094XX_SUPPLY_VOLTAGE_3_VRF1_2850MV            0x2
+#define D1094XX_SUPPLY_VOLTAGE_3_VRF2                   MAKE_64BIT_MASK(2, 2)    // RF regulator 2 voltage
+#define D1094XX_SUPPLY_VOLTAGE_3_VRF2_SHIFT             2
+#define D1094XX_SUPPLY_VOLTAGE_3_VRF2_1500MV            0x0
+#define D1094XX_SUPPLY_VOLTAGE_3_VRF2_2700MV            0x4
+#define D1094XX_SUPPLY_VOLTAGE_3_VRF2_2850MV            0x8
+#define D1094XX_SUPPLY_VOLTAGE_3_VRF3                   MAKE_64BIT_MASK(4, 2)    // RF regulator 3 voltage
+#define D1094XX_SUPPLY_VOLTAGE_3_VRF3_SHIFT             4
+#define D1094XX_SUPPLY_VOLTAGE_3_VRF3_1800MV            0x0
+#define D1094XX_SUPPLY_VOLTAGE_3_VRF3_2700MV            0x10
+#define D1094XX_SUPPLY_VOLTAGE_3_VRF3_2850MV            0x20
 
 /* LED channel enables */
 #define D1094XX_LIGHT_ENABLE                            0x0C
@@ -181,15 +230,17 @@
 
 /* LED outputs and PWM control */
 #define D1094XX_LIGHT_CONTROL                           0x14
-#define D1094XX_LIGHT_CONTROL_LED1_EN                   BIT(1)                   // Enable LED output 1
-#define D1094XX_LIGHT_CONTROL_LED1_EN_SHIFT             1
+#define D1094XX_LIGHT_CONTROL_LED1_EN                   BIT(0)                   // Enable LED output 1
+#define D1094XX_LIGHT_CONTROL_LED1_EN_SHIFT             0
+#define D1094XX_LIGHT_CONTROL_LED_PATTERN_EN            BIT(1)                   // Drive the LED outputs from LED_PATTERN_1..5
+#define D1094XX_LIGHT_CONTROL_LED_PATTERN_EN_SHIFT      1
 #define D1094XX_LIGHT_CONTROL_LED2_EN                   BIT(2)                   // Enable LED output 2
 #define D1094XX_LIGHT_CONTROL_LED2_EN_SHIFT             2
 #define D1094XX_LIGHT_CONTROL_PWM1_EN                   BIT(3)                   // Enable light PWM channel 1
 #define D1094XX_LIGHT_CONTROL_PWM1_EN_SHIFT             3
 #define D1094XX_LIGHT_CONTROL_PWM2_EN                   BIT(4)                   // Enable light PWM channel 2
 #define D1094XX_LIGHT_CONTROL_PWM2_EN_SHIFT             4
-#define D1094XX_LIGHT_CONTROL_MASTER_EN                 BIT(5)                   // Enable LIGHT block
+#define D1094XX_LIGHT_CONTROL_MASTER_EN                 BIT(5)                   // Light enable that firmware sets alone on old revisions; D1094ED drives LIGHT_PWM1 without it
 #define D1094XX_LIGHT_CONTROL_MASTER_EN_SHIFT           5
 
 /* D1601xx LED1/LED2 blink-pattern byte 1 */
@@ -270,38 +321,42 @@
 
 /* First push-pull amplifier route */
 #define D1094XX_PP_AMPLIFIER_1                          0x48
-#define D1094XX_PP_AMPLIFIER_1_PATH_1_SOURCE            MAKE_64BIT_MASK(0, 3)    // First path source
-#define D1094XX_PP_AMPLIFIER_1_PATH_1_SOURCE_SHIFT      0
+#define D1094XX_PP_AMPLIFIER_1_PATH_1_GAIN              MAKE_64BIT_MASK(0, 3)    // First path gain code from 0 to 4, 6 dB per step
+#define D1094XX_PP_AMPLIFIER_1_PATH_1_GAIN_SHIFT        0
 #define D1094XX_PP_AMPLIFIER_1_PATH_1_EN                BIT(3)                   // Enable first path
 #define D1094XX_PP_AMPLIFIER_1_PATH_1_EN_SHIFT          3
-#define D1094XX_PP_AMPLIFIER_1_PATH_2_SOURCE            MAKE_64BIT_MASK(4, 3)    // Second path source
-#define D1094XX_PP_AMPLIFIER_1_PATH_2_SOURCE_SHIFT      4
+#define D1094XX_PP_AMPLIFIER_1_PATH_2_GAIN              MAKE_64BIT_MASK(4, 3)    // Second path gain code from 0 to 4
+#define D1094XX_PP_AMPLIFIER_1_PATH_2_GAIN_SHIFT        4
 #define D1094XX_PP_AMPLIFIER_1_PATH_2_EN                BIT(7)                   // Enable second path
 #define D1094XX_PP_AMPLIFIER_1_PATH_2_EN_SHIFT          7
 
 /* Audio switch-mux path 1 */
 #define D1094XX_SWITCH_MUX_1                            0x49
-#define D1094XX_SWITCH_MUX_1_VALUE                      MAKE_64BIT_MASK(0, 8)    // Mux control value
-#define D1094XX_SWITCH_MUX_1_VALUE_SHIFT                0
+#define D1094XX_SWITCH_MUX_1_PATH_1_INPUT               MAKE_64BIT_MASK(0, 4)    // First push-pull path input
+#define D1094XX_SWITCH_MUX_1_PATH_1_INPUT_SHIFT         0
+#define D1094XX_SWITCH_MUX_1_PATH_1_INPUT_MIC1          0x2
+#define D1094XX_SWITCH_MUX_1_PATH_2_INPUT               MAKE_64BIT_MASK(4, 4)    // Second push-pull path input
+#define D1094XX_SWITCH_MUX_1_PATH_2_INPUT_SHIFT         4
+#define D1094XX_SWITCH_MUX_1_PATH_2_INPUT_MIC1          0x20
 
 /* First push-pull route selection */
 #define D1094XX_PP_ROUTE_1                              0x4A
-#define D1094XX_PP_ROUTE_1_VALUE                        MAKE_64BIT_MASK(0, 4)    // Route selection from 0 to 8
+#define D1094XX_PP_ROUTE_1_VALUE                        MAKE_64BIT_MASK(0, 4)    // Gain code from 0 to 8, 3 dB per step
 #define D1094XX_PP_ROUTE_1_VALUE_SHIFT                  0
 
 /* Audio ADC control */
 #define D1094XX_ADC_CONTROL                             0x4B
-#define D1094XX_ADC_CONTROL_VALUE                       MAKE_64BIT_MASK(0, 8)    // ADC control bits
-#define D1094XX_ADC_CONTROL_VALUE_SHIFT                 0
+#define D1094XX_ADC_CONTROL_EN                          BIT(6)                   // Enable the ADC
+#define D1094XX_ADC_CONTROL_EN_SHIFT                    6
 
 /* Second push-pull amplifier route */
 #define D1094XX_PP_AMPLIFIER_2                          0x4C
-#define D1094XX_PP_AMPLIFIER_2_PATH_1_SOURCE            MAKE_64BIT_MASK(0, 3)    // First path source
-#define D1094XX_PP_AMPLIFIER_2_PATH_1_SOURCE_SHIFT      0
+#define D1094XX_PP_AMPLIFIER_2_PATH_1_GAIN              MAKE_64BIT_MASK(0, 3)    // First path gain code from 0 to 4
+#define D1094XX_PP_AMPLIFIER_2_PATH_1_GAIN_SHIFT        0
 #define D1094XX_PP_AMPLIFIER_2_PATH_1_EN                BIT(3)                   // Enable first path
 #define D1094XX_PP_AMPLIFIER_2_PATH_1_EN_SHIFT          3
-#define D1094XX_PP_AMPLIFIER_2_PATH_2_SOURCE            MAKE_64BIT_MASK(4, 3)    // Second path source
-#define D1094XX_PP_AMPLIFIER_2_PATH_2_SOURCE_SHIFT      4
+#define D1094XX_PP_AMPLIFIER_2_PATH_2_GAIN              MAKE_64BIT_MASK(4, 3)    // Second path gain code from 0 to 4
+#define D1094XX_PP_AMPLIFIER_2_PATH_2_GAIN_SHIFT        4
 #define D1094XX_PP_AMPLIFIER_2_PATH_2_EN                BIT(7)                   // Enable second path
 #define D1094XX_PP_AMPLIFIER_2_PATH_2_EN_SHIFT          7
 
@@ -309,12 +364,12 @@
 #define D1094XX_SWITCH_MUX_2                            0x4D
 #define D1094XX_SWITCH_MUX_2_VALUE                      MAKE_64BIT_MASK(0, 6)    // Mux control value
 #define D1094XX_SWITCH_MUX_2_VALUE_SHIFT                0
-#define D1094XX_SWITCH_MUX_2_VLPREG_EN                  BIT(6)                   // Enable low-power regulator on later revisions
-#define D1094XX_SWITCH_MUX_2_VLPREG_EN_SHIFT            6
+#define D1094XX_SWITCH_MUX_2_MICBIAS_EN                 BIT(6)                   // Enable the microphone bias on later revisions
+#define D1094XX_SWITCH_MUX_2_MICBIAS_EN_SHIFT           6
 
 /* Second push-pull route selection */
 #define D1094XX_PP_ROUTE_2                              0x4E
-#define D1094XX_PP_ROUTE_2_VALUE                        MAKE_64BIT_MASK(0, 4)    // Route selection from 0 to 8
+#define D1094XX_PP_ROUTE_2_VALUE                        MAKE_64BIT_MASK(0, 4)    // Gain code from 0 to 8
 #define D1094XX_PP_ROUTE_2_VALUE_SHIFT                  0
 
 /* DAC-to-mono-output routing */

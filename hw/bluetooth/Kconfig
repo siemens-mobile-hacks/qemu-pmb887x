@@ -5,6 +5,8 @@ config BRF6150
     bool
     select HCI_TRANSPORT
     select UART_BUS
+    select PIN_GROUP
+    select I2S
 
 config HCI_LINUX
     bool

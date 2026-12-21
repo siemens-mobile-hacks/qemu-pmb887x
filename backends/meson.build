@@ -8,7 +8,10 @@ system_ss.add([files(
   'rng-egd.c',
   'rng.c',
   'confidential-guest-support.c',
+  'videodev.c',
 ), numa])
+system_ss.add(when: png, if_true: files('videodev-image.c'))
+system_ss.add(when: gstreamer, if_true: files('videodev-gst.c', 'videodev-video.c', 'videodev-webcam.c'))
 
 if host_os != 'windows'
   system_ss.add(files('rng-random.c'))

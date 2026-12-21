@@ -10,7 +10,7 @@
 #define UI_PAGE_FORK_H
 
 #include "hw/arm/pmb887x/card-assist.h"
-#include "hw/arm/pmb887x/dsp/afe-mic.h"
+#include "hw/audio/page-mic.h"
 
 /*
  * The memory card: eject, insert (an image path, at most
@@ -27,17 +27,17 @@ void page_card_insert(const char *path);
 void page_card_unmount(void);
 
 /*
- * The microphone: hand the AFE's mic ADC @count signed 16-bit samples at
+ * The microphone: hand the phone's mic inputs @count signed 16-bit samples at
  * 8 kHz; returns how many it kept. 0 = the mic stopped: what it queued is
  * dropped.
  */
 static inline size_t page_mic_put(const int16_t *samples, size_t count)
 {
     if (count == 0) {
-        pmb887x_afe_mic_flush();
+        pmb887x_mic_flush();
         return 0;
     }
-    return pmb887x_afe_mic_push(samples, count);
+    return pmb887x_mic_push(samples, count);
 }
 
 /* the cell's GSM_BTS_MS_* bits, as the last bottom half read them */

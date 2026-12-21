@@ -25,8 +25,8 @@ static AnalogLoad resistor_get_load_b(AnalogPort *port) {
 
 static void resistor_init(Object *obj) {
     Resistor *s = RESISTOR(obj);
-    analog_port_init(&s->a, DEVICE(obj), "a", resistor_get_load_a);
-    analog_port_init(&s->b, DEVICE(obj), "b", resistor_get_load_b);
+    analog_port_init(&s->a, DEVICE(obj), "A", resistor_get_load_a);
+    analog_port_init(&s->b, DEVICE(obj), "B", resistor_get_load_b);
 }
 
 static const Property resistor_properties[] = {

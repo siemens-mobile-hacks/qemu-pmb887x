@@ -129,6 +129,34 @@ void i2c_target_port_init(I2CTargetPort *port, DeviceState *dev,
                        i2c_target_port_create_endpoint);
 }
 
+const PinProtocol i2c_pin_protocol = {
+    .name = "I2C",
+    .roles = (const PinRole[I2C_PINS]) {
+        [I2C_PIN_SCL] = { "SCL", I2C_PIN_SCL, PIN_ROLE_BIDIRECTIONAL, true },
+        [I2C_PIN_SDA] = { "SDA", I2C_PIN_SDA, PIN_ROLE_BIDIRECTIONAL, true },
+    },
+    .roles_count = I2C_PINS,
+};
+
+static void i2c_target_port_handle_line(void *_opaque, int _n, int _level)
+{
+}
+
+void i2c_target_port_add_pins(I2CTargetPort *port, const char *scl,
+                              const char *sda)
+{
+    DeviceState *dev = port->parent.dev;
+    const char *lines[I2C_PINS] = {
+        [I2C_PIN_SCL] = scl,
+        [I2C_PIN_SDA] = sda,
+    };
+
+    qdev_init_gpio_in_named(dev, i2c_target_port_handle_line, scl, 1);
+    qdev_init_gpio_in_named(dev, i2c_target_port_handle_line, sda, 1);
+    pin_group_add_port(dev, port->parent.name, &i2c_pin_protocol, lines,
+                       port->parent.name);
+}
+
 void i2c_slave_set_address(I2CSlave *dev, uint8_t address)
 {
     dev->address = address;

@@ -154,7 +154,7 @@ static AccessoryConnector *create_connector(const AccessoryProfile *profiles,
 
     accessory_connector_set_profiles(connector, profiles, count);
     for (unsigned output = 0; output < OUTPUT_COUNT; output++) {
-        qdev_connect_gpio_out_named(DEVICE(connector), "out", output,
+        qdev_connect_gpio_out_named(DEVICE(connector), "OUT", output,
                                     outputs[output]);
     }
     g_free(outputs);
@@ -239,7 +239,7 @@ static void bench_select(TestBench *bench, const char *accessory)
 
 static void bench_set_input(TestBench *bench, int level)
 {
-    qemu_set_irq(qdev_get_gpio_in_named(DEVICE(bench->connector), "in", 0),
+    qemu_set_irq(qdev_get_gpio_in_named(DEVICE(bench->connector), "IN", 0),
                  level);
 }
 

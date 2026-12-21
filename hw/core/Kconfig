@@ -38,6 +38,24 @@ config REGISTER
 config SPLIT_IRQ
     bool
 
+config PIN_NET
+    bool
+    select SPLIT_IRQ
+
+config PINMUX
+    bool
+    select PIN_NET
+
+config PIN_GROUP
+    bool
+    select PINMUX
+
+config MEMORY_BUS
+    bool
+
+config AND_GATE
+    bool
+
 config EIF
     bool
     depends on LIBCBOR && GNUTLS

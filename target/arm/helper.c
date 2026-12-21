@@ -8650,8 +8650,7 @@ void arm_log_exception(CPUState *cs)
         qemu_log_mask(CPU_LOG_INT, "Taking exception %d [%s] on CPU %d\n",
                       idx, exc, cs->cpu_index);
         if (is_fatal) {
-            const char *need_stop = getenv("QEMU_ARM_STOP_ON_EXCP");
-            if (need_stop && strcmp(need_stop, "1") == 0) {
+            if (ARM_CPU(cs)->stop_on_exception) {
                 CPUARMState *env = cpu_env(cs);
                 fprintf(stderr, "Exception: %s, died at %08X (LR %08X)\n", exc, env->regs[15], env->regs[14]);
                 exit(0);

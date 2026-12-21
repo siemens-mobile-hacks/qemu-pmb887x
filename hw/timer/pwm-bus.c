@@ -9,8 +9,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(PWMEndpoint, PWM_ENDPOINT)
 struct PWMBus {
     BusState parent_obj;
     PWMSignal signal;
-    PWMDrive drive;
     void (*sinks_changed)(DeviceState *parent);
+    qemu_irq line;
 };
 
 struct PWMEndpoint {
@@ -87,10 +87,12 @@ bool pwm_bus_source_level(const PWMBus *bus, int64_t now_ns) {
     return pwm_signal_level(&bus->signal, now_ns);
 }
 
-static const PWMSignal *pwm_bus_get_output(const PWMBus *bus) {
-    if (bus->drive == PWM_DRIVE_SIGNAL)
-        return &bus->signal;
-    return bus->drive == PWM_DRIVE_HIGH ? &PWM_HIGH : &PWM_LOW;
+int pwm_bus_get_line_level(PinLevelSource *source, const char *line, int n, int64_t now_ns) {
+    BusState *bus = qdev_get_child_bus(DEVICE(source), line);
+
+    if (n || !bus || !object_dynamic_cast(OBJECT(bus), TYPE_PWM_BUS))
+        return -1;
+    return pwm_bus_source_level(PWM_BUS(bus), now_ns);
 }
 
 PWMBus *pwm_bus_init(DeviceState *parent, const char *name, void (*sinks_changed)(DeviceState *parent)) {
@@ -109,22 +111,13 @@ bool pwm_bus_has_sinks(PWMBus *bus) {
 }
 
 static void pwm_bus_notify(PWMBus *bus, int64_t now_ns) {
-    const PWMSignal *signal = pwm_bus_get_output(bus);
     BusChild *child;
     QTAILQ_FOREACH(child, &BUS(bus)->children, sibling) {
         if (!child->child->realized)
             continue;
         PWMSinkPort *port = PWM_ENDPOINT(child->child)->port;
-        port->update(port, signal, now_ns);
+        port->update(port, &bus->signal, now_ns);
     }
-}
-
-void pwm_bus_set_drive(PWMBus *bus, PWMDrive drive) {
-    if (bus->drive == drive)
-        return;
-
-    bus->drive = drive;
-    pwm_bus_notify(bus, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 }
 
 void pwm_bus_set(PWMBus *bus, const PWMSignal *signal, int64_t now_ns) {
@@ -137,8 +130,7 @@ void pwm_bus_set(PWMBus *bus, const PWMSignal *signal, int64_t now_ns) {
     }
 
     bus->signal = *signal;
-    if (bus->drive == PWM_DRIVE_SIGNAL)
-        pwm_bus_notify(bus, now_ns);
+    pwm_bus_notify(bus, now_ns);
 }
 
 static DeviceState *pwm_create_endpoint(QDevBusPort *base, Error **_errp) {
@@ -157,6 +149,40 @@ void pwm_sink_port_init(
     qdev_init_bus_port(dev, &port->parent, name, TYPE_PWM_BUS, pwm_create_endpoint);
 }
 
+const PinProtocol pwm_pin_protocol = {
+    .name = "PWM",
+    .roles = (const PinRole[PWM_PINS]) {
+        [PWM_PIN_OUT] = { "OUT", PWM_PIN_IN, PIN_ROLE_OUTPUT, false },
+        [PWM_PIN_IN] = { "IN", PWM_PIN_OUT, PIN_ROLE_INPUT, true },
+    },
+    .roles_count = PWM_PINS,
+};
+
+static void pwm_sink_port_handle_line(void *opaque, int _n, int level) {
+    PWMSinkPort *port = opaque;
+
+    port->line_level = level;
+    if (!port->parent.endpoint)
+        port->update(port, level ? &PWM_HIGH : &PWM_LOW, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+}
+
+void pwm_sink_port_add_pin(PWMSinkPort *port, const char *line) {
+    DeviceState *dev = port->parent.dev;
+    const char *lines[PWM_PINS] = { [PWM_PIN_IN] = line };
+
+    qdev_init_gpio_in_named_with_opaque(dev, pwm_sink_port_handle_line, port, line, 1);
+    pin_group_add_port(dev, port->parent.name, &pwm_pin_protocol, lines, port->parent.name);
+}
+
+void pwm_bus_add_pin(PWMBus *bus) {
+    DeviceState *dev = BUS(bus)->parent;
+    const char *name = BUS(bus)->name;
+    const char *lines[PWM_PINS] = { [PWM_PIN_OUT] = name };
+
+    qdev_init_gpio_out_named(dev, &bus->line, name, 1);
+    pin_group_add_bus(dev, name, &pwm_pin_protocol, lines, BUS(bus));
+}
+
 static void pwm_endpoint_set_connected(DeviceState *dev, bool connected) {
     PWMBus *bus = PWM_BUS(qdev_get_parent_bus(dev));
     PWMEndpoint *endpoint = PWM_ENDPOINT(dev);
@@ -164,8 +190,10 @@ static void pwm_endpoint_set_connected(DeviceState *dev, bool connected) {
     if (bus->sinks_changed && BUS(bus)->parent->realized)
         bus->sinks_changed(BUS(bus)->parent);
 
-    const PWMSignal *signal = connected ? pwm_bus_get_output(bus) : &PWM_LOW;
-    endpoint->port->update(endpoint->port, signal, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    PWMSinkPort *port = endpoint->port;
+    const PWMSignal *idle = port->line_level ? &PWM_HIGH : &PWM_LOW;
+    const PWMSignal *signal = connected ? &bus->signal : idle;
+    port->update(port, signal, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 }
 
 static void pwm_endpoint_realize(DeviceState *dev, Error **_errp) {

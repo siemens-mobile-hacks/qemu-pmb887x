@@ -261,6 +261,13 @@ config PMB887X
     bool
     default y
     depends on TCG && ARM
+    select PMB887X_SOC
+    select PIN_GROUP
+    select MEMORY_BUS
+    select AND_GATE
+    select SDRAM
+    select I2S
+    select THREE_WIRE_SERIAL
     select USB_SLAVE_PORT
     select USB_SLAVE_USBIP
     select USB_SLAVE_BLUETOOTH
@@ -271,6 +278,7 @@ config PMB887X
     select DMA_SINK
     select DMA_STREAM_READER
     select SPEAKER
+    select MICROPHONE
     select AUDIO_ROUTER
     select PWM_BUS
     select SPLIT_IRQ
@@ -293,6 +301,8 @@ config PMB887X
     select B00B10B
     select LM4946
     select TEA5761UK
+    select CAMERA_BUS
+    select OV9650
     select PMB6812
     select D1094XX
     select UART_BUS

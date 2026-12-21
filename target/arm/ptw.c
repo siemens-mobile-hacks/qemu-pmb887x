@@ -4092,13 +4092,14 @@ bool get_phys_addr(CPUARMState *env, vaddr address,
      * A TLB entry has one physical mapping for all access types. Restrict its
      * permissions so data and instruction accesses can select different backing.
      */
-    if (cpu->dtcm_size &&
-        result->f.phys_addr >= cpu->dtcm_base &&
-        result->f.phys_addr - cpu->dtcm_base < cpu->dtcm_size) {
+    uint32_t dtcm_region = env->cp15.c9_dtcm_region;
+    hwaddr dtcm_offset = result->f.phys_addr - (dtcm_region & ARM926_TCM_REGION_BASE_MASK);
+
+    if ((dtcm_region & ARM926_TCM_REGION_ENABLE) && dtcm_offset < cpu->dtcm_size) {
         if (access_type == MMU_INST_FETCH) {
             result->f.prot &= PAGE_EXEC;
         } else {
-            result->f.phys_addr = cpu->dtcm_phys_base + (result->f.phys_addr - cpu->dtcm_base);
+            result->f.phys_addr = ARM926_DTCM_BACKING_ADDR + dtcm_offset;
             result->f.prot &= PAGE_READ | PAGE_WRITE;
         }
     }

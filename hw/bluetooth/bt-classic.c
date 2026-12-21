@@ -9,6 +9,9 @@
 
 #define BT_ACL_MTU 1021
 #define BT_ACL_BUFFERS 8
+#define BT_SCO_MTU 64
+#define BT_SCO_BUFFERS 8
+#define BT_SCO_HANDLE_OFFSET 0x100
 #define BT_PROBE_INTERVAL_US 5000
 #define BT_ADDRESS_ATTEMPTS 3
 #define BT_RSSI (-20)
@@ -33,6 +36,13 @@ enum bt_link_state {
     BT_CONNECTED,
 };
 
+enum bt_sco_state {
+    BT_SCO_NONE,
+    BT_SCO_OUTGOING,
+    BT_SCO_INCOMING,
+    BT_SCO_CONNECTED,
+};
+
 enum bt_auth_phase {
     BT_AUTH_IDLE,
     BT_WAIT_HOST,
@@ -54,6 +64,7 @@ typedef struct BTLink {
     uint16_t supervision;
     uint8_t pending;
     enum bt_link_state state;
+    enum bt_sco_state sco;
     enum bt_auth_phase auth_phase;
     bool initiator;
     bool authenticated;
@@ -277,6 +288,18 @@ typedef struct BTACL {
     uint8_t data[BT_ACL_MTU];
 } QEMU_PACKED BTACL;
 
+typedef struct BTSCO {
+    uint8_t type;
+    uint16_t handle;
+    uint8_t length;
+    uint8_t data[BT_SCO_MTU];
+} QEMU_PACKED BTSCO;
+
+typedef struct BTAddSCO {
+    uint16_t handle;
+    uint16_t packet_types;
+} QEMU_PACKED BTAddSCO;
+
 _Static_assert(sizeof(BTHandleValue) == 3, "HCI handle and parameter");
 _Static_assert(sizeof(BTLinkSetting) == 4, "HCI handle and link setting");
 _Static_assert(sizeof(BTPeerValue) == 7, "HCI address and parameter");
@@ -290,8 +313,10 @@ _Static_assert(offsetof(BTRemoteInfo, data) == 3, "HCI remote information header
 _Static_assert(sizeof(BTConnection) == 11, "HCI Connection Complete");
 _Static_assert(sizeof(BTName) == HCI_MAX_EVENT_PLEN, "HCI Remote Name Request Complete");
 _Static_assert(offsetof(BTACL, data) == 5, "HCI ACL header");
+_Static_assert(offsetof(BTSCO, data) == 4, "HCI SCO header");
+_Static_assert(sizeof(BTAddSCO) == 4, "HCI Add SCO Connection");
 
-static const uint8_t features[8] = { 0x27, 0, 0, 0x40 };
+static const uint8_t features[8] = { 0x27, 0x28, 0x01, 0x40 };
 static const BTLocalVersion version = {
     .hci = 3,
     .revision = const_le16(1),
@@ -378,6 +403,31 @@ static BTLink *bt_handle(BTClassic *s, uint16_t handle) {
     return link->state == BT_CONNECTED ? link : NULL;
 }
 
+static BTLink *bt_sco_find(BTClassic *s, uint16_t handle) {
+    BTLink *link = bt_handle(s, handle - BT_SCO_HANDLE_OFFSET);
+    return link && link->sco == BT_SCO_CONNECTED ? link : NULL;
+}
+
+static void bt_sco_complete(BTLink *link, uint8_t status) {
+    link->sco = status ? BT_SCO_NONE : BT_SCO_CONNECTED;
+    BTConnection event = {
+        .status = status,
+        .handle = cpu_to_le16(link->handle + BT_SCO_HANDLE_OFFSET),
+        .peer = link->peer,
+        .type = SCO_LINK,
+    };
+    bt_event(link->controller, HCI_EV_CONN_COMPLETE, &event, sizeof(event));
+}
+
+static void bt_sco_end(BTLink *link, uint8_t reason) {
+    bool connected = link->sco == BT_SCO_CONNECTED;
+    link->sco = BT_SCO_NONE;
+    if (!connected)
+        return;
+    BTLinkEvent event = { 0, cpu_to_le16(link->handle + BT_SCO_HANDLE_OFFSET), reason };
+    bt_event(link->controller, HCI_EV_DISCONN_COMPLETE, &event, sizeof(event));
+}
+
 static BTLink *bt_link_new(BTClassic *s, BTAddress peer, uint32_t id, enum bt_link_state state) {
     if (s->probe_id)
         return NULL;
@@ -413,6 +463,7 @@ static void bt_link_release(BTLink *link) {
     bool connected = link->state == BT_CONNECTED;
     link->pending = 0;
     link->state = BT_IDLE;
+    link->sco = BT_SCO_NONE;
     if (connected && link->controller->flush_acl)
         link->controller->flush_acl(link->controller->opaque, link->handle);
 }
@@ -449,6 +500,7 @@ static void bt_link_end(BTLink *link, uint8_t reason) {
         bt_link_complete(link, reason);
         return;
     }
+    bt_sco_end(link, reason);
     BTLinkEvent event = { 0, cpu_to_le16(link->handle), reason };
     bt_link_release(link);
     bt_event(link->controller, HCI_EV_DISCONN_COMPLETE, &event, sizeof(event));
@@ -909,6 +961,38 @@ static void bt_receive(void *opaque, const BTMessage *message) {
         case BT_PING:
             bt_link_send(link, BT_PONG, NULL, 0);
             break;
+        case BT_SCO_REQUEST: {
+            if (len || link->sco != BT_SCO_NONE)
+                return;
+            link->sco = BT_SCO_INCOMING;
+            BTRequest request = { .peer = link->peer, .type = SCO_LINK };
+            bt_event(s, HCI_EV_CONN_REQUEST, &request, sizeof(request));
+            break;
+        }
+        case BT_SCO_ACCEPT:
+            if (!len && link->sco == BT_SCO_OUTGOING)
+                bt_sco_complete(link, 0);
+            break;
+        case BT_SCO_REJECT:
+            if (len == 1 && data[0] && link->sco == BT_SCO_OUTGOING)
+                bt_sco_complete(link, data[0]);
+            break;
+        case BT_SCO_DISCONNECT:
+            if (len == 1 && link->sco == BT_SCO_CONNECTED)
+                bt_sco_end(link, data[0] ? data[0] : HCI_ERROR_REMOTE_USER_TERM);
+            break;
+        case BT_SCO_DATA: {
+            if (len > BT_SCO_MTU || link->sco != BT_SCO_CONNECTED)
+                return;
+            BTSCO packet = {
+                .type = HCI_SCODATA_PKT,
+                .handle = cpu_to_le16(link->handle + BT_SCO_HANDLE_OFFSET),
+                .length = len,
+            };
+            memcpy(packet.data, data, len);
+            s->receive(s->opaque, (void *) &packet, offsetof(BTSCO, data) + len, id);
+            break;
+        }
         case BT_ACL: {
             if (len < 1 || len > BT_ACL_MTU + 1 || data[0] > 3)
                 return;
@@ -945,7 +1029,12 @@ static void bt_receive(void *opaque, const BTMessage *message) {
 
 static void bt_information(BTClassic *s, uint16_t op, const uint8_t *p, size_t len) {
     BTFeaturePage page = { 0 };
-    BTBuffers buffers = { .acl_size = cpu_to_le16(BT_ACL_MTU), .acl_count = cpu_to_le16(BT_ACL_BUFFERS) };
+    BTBuffers buffers = {
+        .acl_size = cpu_to_le16(BT_ACL_MTU),
+        .sco_size = BT_SCO_MTU,
+        .acl_count = cpu_to_le16(BT_ACL_BUFFERS),
+        .sco_count = cpu_to_le16(BT_SCO_BUFFERS),
+    };
     const void *value;
     size_t size;
     switch (op) {
@@ -1209,6 +1298,13 @@ static void bt_handle_command(BTClassic *s, uint16_t op, const uint8_t *p, size_
         bt_status(s, op, HCI_ERROR_INVALID_PARAMETERS);
         return;
     }
+    BTLink *sco = op == HCI_OP_DISCONNECT ? bt_sco_find(s, le16_to_cpu(param->handle)) : NULL;
+    if (sco) {
+        bt_status(s, op, 0);
+        if (bt_link_send(sco, BT_SCO_DISCONNECT, &param->value, 1))
+            bt_sco_end(sco, HCI_ERROR_LOCAL_HOST_TERM);
+        return;
+    }
     BTLink *link = bt_handle(s, le16_to_cpu(param->handle));
     if (!link) {
         bt_status(s, op, HCI_ERROR_UNKNOWN_CONN_ID);
@@ -1305,6 +1401,17 @@ static void bt_peer_command(BTClassic *s, uint16_t op, const uint8_t *p, size_t 
                 bt_status(s, op, HCI_ERROR_INVALID_PARAMETERS);
                 return;
             }
+            if (link && link->sco == BT_SCO_INCOMING) {
+                bt_status(s, op, 0);
+                if (op == HCI_OP_ACCEPT_CONN_REQ) {
+                    bt_link_send(link, BT_SCO_ACCEPT, NULL, 0);
+                    bt_sco_complete(link, 0);
+                } else {
+                    bt_link_send(link, BT_SCO_REJECT, &param->value, 1);
+                    bt_sco_complete(link, param->value);
+                }
+                return;
+            }
             if (!link || link->state != BT_INCOMING) {
                 bt_status(s, op, HCI_ERROR_UNKNOWN_CONN_ID);
                 return;
@@ -1392,6 +1499,26 @@ static void bt_link_control(BTClassic *s, uint16_t op, const uint8_t *p, size_t 
         case HCI_OP_SET_CONN_ENCRYPT:
             bt_handle_command(s, op, p, len);
             return;
+        case HCI_OP_ADD_SCO: {
+            const BTAddSCO *add = (const void *) p;
+            if (len != sizeof(*add)) {
+                bt_status(s, op, HCI_ERROR_INVALID_PARAMETERS);
+                return;
+            }
+            BTLink *link = bt_handle(s, le16_to_cpu(add->handle));
+            if (!link) {
+                bt_status(s, op, HCI_ERROR_UNKNOWN_CONN_ID);
+                return;
+            }
+            if (link->sco != BT_SCO_NONE) {
+                bt_status(s, op, HCI_ERROR_DISALLOWED);
+                return;
+            }
+            bt_status(s, op, 0);
+            link->sco = BT_SCO_OUTGOING;
+            bt_link_send(link, BT_SCO_REQUEST, NULL, 0);
+            return;
+        }
         case HCI_OP_READ_REMOTE_VERSION:
         case HCI_OP_READ_REMOTE_FEATURES:
         case HCI_OP_READ_REMOTE_EXT_FEATURES:
@@ -1446,6 +1573,15 @@ enum hci_send_result bt_classic_send(BTClassic *s, const uint8_t *packet, size_t
             return HCI_SEND_FAILED;
         bt_command(s, le16_to_cpu(cmd->opcode), cmd->data, cmd->length);
         return HCI_SEND_OK;
+    }
+    if (packet[0] == HCI_SCODATA_PKT) {
+        const BTSCO *sco = (const void *) packet;
+        if (size < offsetof(BTSCO, data) || size != offsetof(BTSCO, data) + sco->length || sco->length > BT_SCO_MTU)
+            return HCI_SEND_FAILED;
+        BTLink *link = bt_sco_find(s, le16_to_cpu(sco->handle) & HCI_ACL_HANDLE_MASK);
+        if (!link)
+            return HCI_SEND_FAILED;
+        return bt_link_send(link, BT_SCO_DATA, sco->data, sco->length) ? HCI_SEND_OK : HCI_SEND_FAILED;
     }
     if (packet[0] != HCI_ACLDATA_PKT || size < offsetof(BTACL, data) || size > sizeof(BTACL))
         return HCI_SEND_FAILED;

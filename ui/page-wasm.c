@@ -563,8 +563,8 @@ int32_t wasm_bt_put(int32_t len)
 /*
  * WASM PORT (removable): the page captures the microphone at 8 kHz
  * (site/mic.js), writes signed 16-bit samples to mic_buf and calls
- * wasm_mic_put(); the AFE model (hw/arm/pmb887x/dsp/peripheral/afe.c) takes
- * them as the mic ADC's input (afe-mic.c). Nothing put = silence, as before.
+ * wasm_mic_put(); the input lines (hw/audio/audio-input.c) take
+ * them as the mic ADC's input (hw/audio/page-mic.c). Nothing put = silence, as before.
  */
 
 #define MIC_BUF_SAMPLES 2048

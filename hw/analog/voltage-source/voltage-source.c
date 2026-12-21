@@ -29,7 +29,7 @@ static void voltage_source_set_voltage(Object *obj, Visitor *v, const char *name
 
 static void voltage_source_init(Object *obj) {
     VoltageSource *s = VOLTAGE_SOURCE(obj);
-    s->out = analog_wire_init(DEVICE(obj), "out");
+    s->out = analog_wire_init(DEVICE(obj), "OUT");
     analog_wire_set_source(s->out, 0, VOLTAGE_SOURCE_OHMS);
 }
 

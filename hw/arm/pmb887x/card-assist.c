@@ -71,7 +71,7 @@
 #include "system/address-spaces.h"
 #include "system/reset.h"
 
-#include "hw/arm/pmb887x/gen/cpu_regs.h"
+#include "hw/amba/pl180-mci/regs.h"
 #include "hw/arm/pmb887x/card-assist.h"
 
 #define TYPE_PMB887X_CARD_ASSIST "pmb887x-card-assist"

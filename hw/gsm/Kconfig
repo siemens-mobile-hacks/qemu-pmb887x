@@ -32,15 +32,19 @@ config GSM_OSMOTRX
 
 config BCM2141
     bool
+    select MEMORY_BUS
 
 config BRIGHT_6PLA
     bool
     select GSM_AIR
+    select THREE_WIRE_SERIAL
 
 config HD15515X
     bool
     select GSM_AIR
+    select THREE_WIRE_SERIAL
 
 config PMB627X
     bool
     select GSM_AIR
+    select THREE_WIRE_SERIAL

@@ -8,8 +8,7 @@
 
 #include "hw/core/cpu.h"
 #include "exec/translation-block.h"
-
-#define TCG_MEMORY_FETCH_KINDS 4
+#include "system/memory.h"
 
 /*
  * Costs of streaming memory traffic past the caches of a CPU, in 1/1000
@@ -24,9 +23,9 @@ typedef struct TCGMemoryTiming {
     uint32_t write_mcycles;
     uint32_t write_line_mcycles;
     uint32_t turnaround_mcycles;
-    uint32_t fetch_first_mcycles[TCG_MEMORY_FETCH_KINDS];
-    uint32_t data_first_mcycles[TCG_MEMORY_FETCH_KINDS];
-    uint32_t fetch_line_mcycles[TCG_MEMORY_FETCH_KINDS];
+    uint32_t fetch_first_mcycles[MEMORY_FETCH_KINDS];
+    uint32_t data_first_mcycles[MEMORY_FETCH_KINDS];
+    uint32_t fetch_line_mcycles[MEMORY_FETCH_KINDS];
     uint32_t fetch_cache_bytes;
     uint32_t fetch_recent_lines;
     uint32_t line_bytes;

@@ -67,7 +67,7 @@ static void test_sink_init(Object *obj)
 {
     TestLineSink *sink = TEST_LINE_SINK(obj);
 
-    audio_line_sink_port_init(&sink->port, DEVICE(obj), "in",
+    audio_line_sink_port_init(&sink->port, DEVICE(obj), "IN",
                               AUDIO_LINE_SINK(obj));
 }
 
@@ -116,15 +116,15 @@ static TestNode test_node_create(const char *type)
     };
 
     qdev_realize(t.owner, NULL, &error_fatal);
-    t.inputs[0] = audio_line_bus_init(t.owner, "in0");
-    t.inputs[1] = audio_line_bus_init(t.owner, "in1");
-    object_property_set_link(OBJECT(t.node), "port.in0", OBJECT(t.inputs[0]),
+    t.inputs[0] = audio_line_bus_init(t.owner, "IN0");
+    t.inputs[1] = audio_line_bus_init(t.owner, "IN1");
+    object_property_set_link(OBJECT(t.node), "port.IN0", OBJECT(t.inputs[0]),
                              &error_fatal);
-    object_property_set_link(OBJECT(t.node), "port.in1", OBJECT(t.inputs[1]),
+    object_property_set_link(OBJECT(t.node), "port.IN1", OBJECT(t.inputs[1]),
                              &error_fatal);
     qdev_realize(t.node, NULL, &error_fatal);
-    object_property_set_link(OBJECT(t.sink), "port.in",
-                             OBJECT(qdev_get_child_bus(t.node, "out")),
+    object_property_set_link(OBJECT(t.sink), "port.IN",
+                             OBJECT(qdev_get_child_bus(t.node, "OUT")),
                              &error_fatal);
     qdev_realize(DEVICE(t.sink), NULL, &error_fatal);
     return t;
@@ -173,7 +173,7 @@ static void test_switch(void)
     static const int16_t FRAME[] = { 300 };
     TestNode t = test_node_create("audio-switch");
     TestStream *streams = t.sink->streams;
-    qemu_irq select = qdev_get_gpio_in_named(t.node, "select", 0);
+    qemu_irq select = qdev_get_gpio_in_named(t.node, "SELECT", 0);
 
     audio_line_start(t.inputs[0], 0, &FORMAT_MONO);
     audio_line_start(t.inputs[1], 0, &FORMAT_STEREO);
