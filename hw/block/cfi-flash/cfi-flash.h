@@ -3,6 +3,7 @@
 
 #include "qemu/timer.h"
 #include "system/memory.h"
+#include "hw/core/memory-bus.h"
 #include "hw/core/sysbus.h"
 #include "system/debug-channel.h"
 #include "hw/block/cfi-flash.h"
@@ -111,6 +112,7 @@ struct CFIFlashState {
     DebugChannel dbg;
     DeviceState *dev;
     MemoryRegion mmio;
+    MemoryBusPort bus_port;
 
     CFIFlashStorage *storage;
     const CFIFlashChip *chip;

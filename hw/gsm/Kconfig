@@ -32,6 +32,7 @@ config GSM_OSMOTRX
 
 config BCM2141
     bool
+    select MEMORY_BUS
 
 config BRIGHT_6PLA
     bool

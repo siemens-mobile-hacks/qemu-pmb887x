@@ -11,9 +11,7 @@ enum {
 	PMB887X_FETCH_SRAM,
 };
 
-void pmb887x_board_ebu_connect(DeviceState *ebuc, int cs, MemoryRegion *region);
-MemoryRegion *pmb887x_board_create_sdram(const char *id, uint32_t size);
-MemoryRegion *pmb887x_board_create_nor_flash(
+DeviceState *pmb887x_board_create_nor_flash(
 	const char *id,
 	uint32_t vid,
 	const uint32_t pid[PMB887X_NOR_FLASH_PID_WORDS],

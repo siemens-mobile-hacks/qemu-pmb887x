@@ -3,6 +3,8 @@
  * */
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
+#include "hw/core/memory-bus.h"
+#include "qapi/error.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/hw-error.h"
 #include "system/address-spaces.h"
@@ -40,6 +42,8 @@ struct pmb887x_ebu_t {
 	MemoryRegion mmio;
 	DebugChannel dbg;
 	uint32_t revision;
+	MemoryBus *bus;
+	qemu_irq cs_lines[4];
 	MemoryRegion *cs[8];
 	MemoryRegion regions[8];
 	MemoryRegion writable_overlap[4];
@@ -379,6 +383,11 @@ static void ebu_init(Object *obj) {
 	qdev_init_clock_in(DEVICE(obj), "clk", NULL, NULL, 0);
 	memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-ebu", EBU_IO_SIZE);
 	sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
+	p->bus = MEMORY_BUS(qbus_new(TYPE_MEMORY_BUS, DEVICE(obj), "EBU"));
+	for (size_t i = 0; i < ARRAY_SIZE(p->cs_lines); i++) {
+		g_autofree char *name = g_strdup_printf("CS%zu", i);
+		qdev_init_gpio_out_named(DEVICE(obj), &p->cs_lines[i], name, 1);
+	}
 }
 
 static void ebu_reset(DeviceState *dev) {
@@ -401,9 +410,33 @@ static void ebu_reset(DeviceState *dev) {
 	ebu_update_state(p);
 }
 
+static void ebu_select(pmb887x_ebu_t *p, int selected) {
+	for (int i = 0; i < ARRAY_SIZE(p->cs_lines); i++)
+		qemu_set_irq(p->cs_lines[i], i != selected);
+}
+
+static bool ebu_find_memories(pmb887x_ebu_t *p, Error **errp) {
+	ERRP_GUARD();
+
+	/* Each chip select also answers in its mirror window CS + 4. */
+	for (int i = 0; i < ARRAY_SIZE(p->cs_lines); i++) {
+		g_autofree char *name = g_strdup_printf("CS%d", i);
+		ebu_select(p, i);
+		p->cs[i] = memory_bus_get_selected(p->bus, name, errp);
+		if (*errp)
+			return false;
+		p->cs[i + 4] = p->cs[i];
+	}
+	ebu_select(p, -1);
+	return true;
+}
+
 static void ebu_realize(DeviceState *dev, Error **errp) {
 	pmb887x_ebu_t *p = PMB887X_EBU(dev);
 	pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pmb887x_ebu_regs);
+
+	if (!ebu_find_memories(p, errp))
+		return;
 
 	for (int i = 0; i < 8; i++) {
 		char memory_region_name[32];
@@ -434,14 +467,6 @@ static void ebu_realize(DeviceState *dev, Error **errp) {
 
 static const Property ebu_properties[] = {
 	DEFINE_PROP_UINT32("revision", pmb887x_ebu_t, revision, 0),
-	DEFINE_PROP_LINK("cs0", pmb887x_ebu_t, cs[0], TYPE_MEMORY_REGION, MemoryRegion *),
-	DEFINE_PROP_LINK("cs1", pmb887x_ebu_t, cs[1], TYPE_MEMORY_REGION, MemoryRegion *),
-	DEFINE_PROP_LINK("cs2", pmb887x_ebu_t, cs[2], TYPE_MEMORY_REGION, MemoryRegion *),
-	DEFINE_PROP_LINK("cs3", pmb887x_ebu_t, cs[3], TYPE_MEMORY_REGION, MemoryRegion *),
-	DEFINE_PROP_LINK("cs4", pmb887x_ebu_t, cs[4], TYPE_MEMORY_REGION, MemoryRegion *),
-	DEFINE_PROP_LINK("cs5", pmb887x_ebu_t, cs[5], TYPE_MEMORY_REGION, MemoryRegion *),
-	DEFINE_PROP_LINK("cs6", pmb887x_ebu_t, cs[6], TYPE_MEMORY_REGION, MemoryRegion *),
-	DEFINE_PROP_LINK("cs7", pmb887x_ebu_t, cs[7], TYPE_MEMORY_REGION, MemoryRegion *),
 };
 
 static void ebu_class_init(ObjectClass *klass, const void *data) {

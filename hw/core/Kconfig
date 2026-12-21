@@ -50,6 +50,12 @@ config PIN_GROUP
     bool
     select PINMUX
 
+config MEMORY_BUS
+    bool
+
+config AND_GATE
+    bool
+
 config EIF
     bool
     depends on LIBCBOR && GNUTLS

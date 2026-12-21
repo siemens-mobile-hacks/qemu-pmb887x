@@ -788,6 +788,8 @@ static void cfi_flash_realize(DeviceState *dev, Error **errp) {
     flash->cmdset->init(flash);
 
     sysbus_init_mmio(SYS_BUS_DEVICE(flash->dev), &flash->mmio);
+    uint64_t words = memory_region_size(&flash->mmio) / sizeof(uint16_t);
+    memory_bus_port_init(&flash->bus_port, flash->dev, &flash->mmio, ctz64(words));
 }
 
 static void cfi_flash_device_reset(DeviceState *dev) {

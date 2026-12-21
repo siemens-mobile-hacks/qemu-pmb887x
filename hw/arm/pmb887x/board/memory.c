@@ -6,26 +6,7 @@
 #include "qapi/error.h"
 #include "hw/block/cfi-flash.h"
 
-void pmb887x_board_ebu_connect(DeviceState *ebuc, int cs, MemoryRegion *region) {
-	char cs_name[64];
-
-	// Main EBU_CSx
-	sprintf(cs_name, "cs%d", cs);
-	object_property_set_link(OBJECT(ebuc), cs_name, OBJECT(region), &error_fatal);
-
-	// Mirror EBU_CSx
-	sprintf(cs_name, "cs%d", cs + 4);
-	object_property_set_link(OBJECT(ebuc), cs_name, OBJECT(region), &error_fatal);
-}
-
-MemoryRegion *pmb887x_board_create_sdram(const char *id, uint32_t size) {
-	MemoryRegion *sdram = g_new(MemoryRegion, 1);
-	memory_region_init_ram(sdram, NULL, id, size, &error_fatal);
-	memory_region_set_fetch_kind(sdram, PMB887X_FETCH_SDRAM);
-	return sdram;
-}
-
-MemoryRegion *pmb887x_board_create_nor_flash(
+DeviceState *pmb887x_board_create_nor_flash(
 	const char *id,
 	uint32_t vid,
 	const uint32_t pid[PMB887X_NOR_FLASH_PID_WORDS],
@@ -59,5 +40,5 @@ MemoryRegion *pmb887x_board_create_nor_flash(
 
 	MemoryRegion *region = sysbus_mmio_get_region(SYS_BUS_DEVICE(flash), 0);
 	memory_region_set_fetch_kind(region, PMB887X_FETCH_FLASH);
-	return region;
+	return flash;
 }

@@ -506,7 +506,7 @@ static void pmb887x_init(MachineState *machine) {
 
 	pmb887x_cpu_modules_post_init();
 	pmb887x_machine_t *pmb887x_machine = OBJECT_CHECK(pmb887x_machine_t, machine, TYPE_PMB887X_MACHINE);
-	pmb887x_board_init_devices(ebuc, pmb887x_machine->gsm_network);
+	pmb887x_board_init_devices(qdev_get_child_bus(ebuc, "EBU"), pmb887x_machine->gsm_network);
 	pmb887x_cpu_connect_dedicated_pins();
 	pin_net_list_realize(pmb887x_board()->nets, &error_fatal);
 	pin_groups_resolve(pmb887x_board()->nets, &error_fatal);

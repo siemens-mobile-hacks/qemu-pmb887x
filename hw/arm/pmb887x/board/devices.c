@@ -16,6 +16,7 @@
 #include "hw/core/hw-error.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/sysbus.h"
+#include "hw/core/bus-port.h"
 #include "hw/core/qdev.h"
 #include "qom/object.h"
 #include "hw/core/qdev-properties.h"
@@ -31,7 +32,6 @@ typedef struct pmb887x_dev_t pmb887x_dev_t;
 
 enum pmb887x_dev_bus_type_t {
 	DEV_BUS_NONE,
-	DEV_BUS_EBU,
 	DEV_BUS_MMICIF,
 };
 
@@ -298,10 +298,17 @@ static pmb887x_dev_t devices_meta[] = {
 		.props = {},
 	},
 
+	{
+		.name = "and-gate",
+		.props = {},
+	},
+
 	// SDRAM
 	{
 		.name = "sdram",
-		.props = {},
+		.props = {
+			{ "size", DEV_PROP_UINT, true },
+		},
 	},
 };
 
@@ -349,8 +356,6 @@ Object *pmb887x_board_find_bus(GHashTable *devices, const char *name) {
 
 static pmb887x_dev_bus_type_t bus_get_type(Object *dev) {
 	const char *typename = object_get_typename(dev);
-	if (strcmp(typename, "pmb887x-ebu") == 0)
-		return DEV_BUS_EBU;
 	if (strcmp(typename, TYPE_PMB887X_MMICIF_BUS) == 0)
 		return DEV_BUS_MMICIF;
 	hw_error("Unknown bus type: %s", typename);
@@ -423,35 +428,15 @@ static void device_get_nor_flash_pid(toml_datum_t table, uint32_t pid[PMB887X_NO
 		pid[i] = toml_array_get_uint32(value, i, 0, true);
 }
 
-static void device_init_nor_flash(DeviceState *ebuc, toml_datum_t table, const char *id) {
+static DeviceState *device_create_nor_flash(toml_datum_t table, const char *id) {
 	pmb887x_board_t *board = pmb887x_board();
 	uint32_t vid = toml_table_get_uint32(table, "flash.vid", 0, true);
 	uint32_t pid[PMB887X_NOR_FLASH_PID_WORDS] = { 0 };
 	device_get_nor_flash_pid(table, pid);
 	bool dyb_protected = toml_table_get_bool(table, "flash.dyb_protected", false, false);
-	MemoryRegion *flash = pmb887x_board_create_nor_flash(id, vid, pid, board->flash_offset, dyb_protected);
-	uint32_t flash_size = memory_region_size(flash);
-	board->flash_offset += flash_size;
-
-	toml_datum_t windows = toml_table_get(table, TOML_ARRAY, "ebu.windows", false);
-	if (windows.type == TOML_UNKNOWN) {
-		pmb887x_board_ebu_connect(ebuc, toml_table_get_uint32(table, "ebu.cs", 0, true), flash);
-		return;
-	}
-
-	for (uint32_t i = 0; i < windows.u.arr.size; i++) {
-		toml_datum_t window_config = toml_array_get(windows, TOML_TABLE, i, true);
-		uint32_t cs = toml_table_get_uint32(window_config, "cs", 0, true);
-		uint32_t offset = toml_table_get_uint32(window_config, "offset", 0, true);
-		uint32_t size = toml_table_get_uint32(window_config, "size", 0, true);
-		if (!size || offset > flash_size || size > flash_size - offset)
-			toml_fail(window_config, "window 0x%08X+0x%08X is outside the 0x%08X byte flash", offset, size, flash_size);
-
-		g_autofree char *name = g_strdup_printf("%s.cs%u", id, cs);
-		MemoryRegion *window = g_new(MemoryRegion, 1);
-		memory_region_init_alias(window, NULL, name, flash, offset, size);
-		pmb887x_board_ebu_connect(ebuc, cs, window);
-	}
+	DeviceState *flash = pmb887x_board_create_nor_flash(id, vid, pid, board->flash_offset, dyb_protected);
+	board->flash_offset += memory_region_size(sysbus_mmio_get_region(SYS_BUS_DEVICE(flash), 0));
+	return flash;
 }
 
 static int device_get_line_target_count(toml_datum_t lines, size_t i) {
@@ -479,11 +464,9 @@ static void device_connect_lines_from_config(DeviceState *dev, toml_datum_t tabl
 
 static DeviceState *device_create_from_config(const char *id, toml_datum_t table) {
 	const char *type = toml_table_get_string(table, "type", NULL, true);
-	const char *bus_id = toml_table_get_string(table, "bus", NULL, false);
 	const pmb887x_dev_t *meta = dev_get_metadata(type);
-	bool is_ebu_memory = strcmp(type, "sdram") == 0 || strcmp(type, "cfi-flash") == 0;
-	if (bus_id && strcmp(bus_id, "EBU") == 0 && is_ebu_memory)
-		return NULL;
+	if (strcmp(type, "cfi-flash") == 0)
+		return device_create_nor_flash(table, id);
 
 	DeviceState *dev = qdev_new(type);
 	dev->id = g_strdup(id);
@@ -493,15 +476,18 @@ static DeviceState *device_create_from_config(const char *id, toml_datum_t table
 }
 
 static void device_realize_from_config(GHashTable *devices, const char *id, toml_datum_t table) {
-	const char *type = toml_table_get_string(table, "type", NULL, true);
 	const char *bus_id = toml_table_get_string(table, "bus", NULL, false);
 	DeviceState *dev = g_hash_table_lookup(devices, id);
+	if (dev->realized)
+		return;
 
 	Object *bus = bus_id ? pmb887x_board_find_bus(devices, bus_id) : NULL;
 	pmb887x_dev_bus_type_t bus_type = bus ? bus_get_type(bus) : DEV_BUS_NONE;
 	if (!bus) {
 		if (object_dynamic_cast(OBJECT(dev), TYPE_SYS_BUS_DEVICE)) {
 			sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+			if (object_dynamic_cast(OBJECT(dev), "sdram"))
+				memory_region_set_fetch_kind(sysbus_mmio_get_region(SYS_BUS_DEVICE(dev), 0), PMB887X_FETCH_SDRAM);
 		} else {
 			qdev_realize_and_unref(dev, NULL, &error_fatal);
 			qemu_register_resettable(OBJECT(dev));
@@ -510,20 +496,6 @@ static void device_realize_from_config(GHashTable *devices, const char *id, toml
 	}
 
 	switch (bus_type) {
-		case DEV_BUS_EBU:
-			if (strcmp(type, "sdram") == 0) {
-				uint32_t cs = toml_table_get_uint32(table, "ebu.cs", 0, true);
-				uint32_t size = toml_table_get_uint32(table, "ram.size", 0, true);
-				pmb887x_board_ebu_connect(DEVICE(bus), cs, pmb887x_board_create_sdram(id, size));
-			} else if (strcmp(type, "cfi-flash") == 0) {
-				device_init_nor_flash(DEVICE(bus), table, id);
-			} else {
-				uint32_t cs = toml_table_get_uint32(table, "ebu.cs", 0, true);
-				sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
-				pmb887x_board_ebu_connect(DEVICE(bus), cs, sysbus_mmio_get_region(SYS_BUS_DEVICE(dev), 0));
-			}
-			break;
-
 		case DEV_BUS_MMICIF:
 			qdev_realize_and_unref(dev, BUS(bus), &error_fatal);
 			break;
@@ -534,7 +506,7 @@ static void device_realize_from_config(GHashTable *devices, const char *id, toml
 	}
 }
 
-void pmb887x_board_init_devices(DeviceState *ebuc, Object *gsm_network) {
+void pmb887x_board_init_devices(BusState *memory_bus, Object *gsm_network) {
 	pmb887x_board_t *board = pmb887x_board();
 
 	toml_datum_t value = toml_table_get(board->config, TOML_TABLE, "peripheral", false);
@@ -542,22 +514,21 @@ void pmb887x_board_init_devices(DeviceState *ebuc, Object *gsm_network) {
 		return;
 
 	GHashTable *devices = g_hash_table_new(g_str_hash, g_str_equal);
-	g_hash_table_insert(devices, ebuc->id, ebuc);
 
 	for (int i = 0; i < value.u.tab.size; i++) {
 		const char *id = value.u.tab.key[i];
 		toml_datum_t table = toml_table_get(value, TOML_TABLE, id, true);
 		DeviceState *dev = device_create_from_config(id, table);
-		if (dev != NULL && !g_hash_table_insert(devices, dev->id, dev))
+		if (!g_hash_table_insert(devices, dev->id, dev))
 			hw_error("Duplicate device id: %s", id);
+		if (qdev_bus_port_check(dev, "BUS", memory_bus, NULL))
+			qdev_bus_port_bind(dev, "BUS", memory_bus, &error_fatal);
 	}
 
 	for (int i = 0; i < value.u.tab.size; i++) {
 		const char *id = value.u.tab.key[i];
 		toml_datum_t table = toml_table_get(value, TOML_TABLE, id, true);
 		DeviceState *dev = g_hash_table_lookup(devices, id);
-		if (dev == NULL)
-			continue;
 		device_init_ports_from_config(devices, dev, table);
 		if (object_property_find(OBJECT(dev), "gsm-network"))
 			object_property_set_link(OBJECT(dev), "gsm-network", gsm_network, &error_fatal);
@@ -578,8 +549,6 @@ void pmb887x_board_init_devices(DeviceState *ebuc, Object *gsm_network) {
 	for (int i = 0; i < value.u.tab.size; i++) {
 		const char *id = value.u.tab.key[i];
 		DeviceState *dev = g_hash_table_lookup(devices, id);
-		if (!dev)
-			continue;
 		toml_datum_t table = toml_table_get(value, TOML_TABLE, id, true);
 		device_connect_lines_from_config(dev, table, "in");
 		device_connect_lines_from_config(dev, table, "out");
