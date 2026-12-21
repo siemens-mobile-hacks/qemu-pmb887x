@@ -4139,6 +4139,10 @@ if have_system
       'sources': files(
         'tests/unit/test-usb-slave.c',
         'hw/bluetooth/hci-transport.c',
+        'hw/core/pin-group.c',
+        'hw/core/pin-net.c',
+        'hw/core/pinmux.c',
+        'hw/core/split-irq.c',
         'hw/usb/slave-bluetooth.c',
         'hw/usb/slave.c',
         'hw/usb/slave-port.c',
