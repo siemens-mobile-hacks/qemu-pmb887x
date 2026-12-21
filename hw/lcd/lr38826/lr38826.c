@@ -11,6 +11,11 @@ OBJECT_DECLARE_SIMPLE_TYPE(LR38826State, LR38826)
 
 #define LS020B8UD06_MAX_REGS    0x100
 
+static const LCDGeometry LR38826_GEOMETRY = {
+    .width = 132,
+    .height = 176,
+};
+
 static const uint16_t DEFAULT_REGS[] = {
     [0x001] = 0x0001,
     [0x003] = 0x6830,
@@ -93,6 +98,7 @@ static void lr38826_realize(LCDState *lcd, Error **_errp) {
 
 static void lr38826_class_init(ObjectClass *oc, const void *_data) {
     LCDClass *k = LCD_CLASS(oc);
+    k->geometry = &LR38826_GEOMETRY;
     k->cmd_width = 1;
     k->param_width = 1;
     k->cd_polarity = true;
