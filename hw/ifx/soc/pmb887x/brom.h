@@ -1,5 +1,6 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #pragma once
 
-#include "qemu/osdep.h"
+#include "chip.h"
 
-const uint8_t *pmb887x_get_brom_image(uint32_t cpu_id, size_t *size, uint32_t rev);
+const uint8_t *pmb887x_brom_find(const Pmb887xChip *chip, uint32_t revision, size_t *size);

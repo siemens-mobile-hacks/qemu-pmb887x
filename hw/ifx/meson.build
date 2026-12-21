@@ -75,4 +75,12 @@ target_unit_tests += {
   },
 }
 
-arm_common_ss.add(when: 'CONFIG_PMB887X_SOC', if_true: files('soc/pmb887x/chips.c'))
+arm_common_ss.add(when: 'CONFIG_PMB887X_SOC', if_true: files(
+  'soc/pmb887x/brom.c',
+  'soc/pmb887x/chips.c',
+  'soc/pmb887x/pmb887x.c',
+  'soc/pmb887x/tcm.c',
+  'soc/pmb887x/timings/bus.c',
+  'soc/pmb887x/timings/memory.c',
+  'soc/pmb887x/unknown.c',
+))
