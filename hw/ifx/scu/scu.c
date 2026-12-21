@@ -90,7 +90,7 @@ struct IfxScu {
     Pl080Dmac *dmac;
     Clock *clock;
     struct IfxSccu *sccu;
-    MemoryRegion *brom_mirror;
+    MemoryRegion *brom_mount;
     QEMUTimer *wdt_timer;
 };
 
@@ -228,8 +228,7 @@ static void scu_wdt_write_con0(IfxScu *p, uint32_t value) {
 }
 
 static void scu_update_state(IfxScu *p) {
-    // Mount BROM image to 0x00000000?
-    memory_region_set_enabled(p->brom_mirror, (p->romamcr & SCUv2_ROMAMCR_MOUNT_BROM) != 0);
+    memory_region_set_enabled(p->brom_mount, (p->romamcr & SCUv2_ROMAMCR_MOUNT_BROM) != 0);
 }
 
 static int get_src_index_by_addr(hwaddr haddr) {
@@ -780,7 +779,7 @@ static const Property scu_properties[] = {
     DEFINE_PROP_BOOL("stop_on_watchdog", IfxScu, stop_on_watchdog, false),
     DEFINE_PROP_LINK("sccu", IfxScu, sccu, "ifx-sccu", struct IfxSccu *),
     DEFINE_PROP_LINK("dmac", IfxScu, dmac, "pl080-dmac", Pl080Dmac *),
-    DEFINE_PROP_LINK("brom_mirror", IfxScu, brom_mirror, TYPE_MEMORY_REGION, MemoryRegion *),
+    DEFINE_PROP_LINK("brom_mount", IfxScu, brom_mount, TYPE_MEMORY_REGION, MemoryRegion *),
 };
 
 static const IfxScuVersion SCU_V1 = {

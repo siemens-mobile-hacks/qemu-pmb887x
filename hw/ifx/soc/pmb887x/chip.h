@@ -95,7 +95,6 @@ struct Pmb887xChip {
     uint32_t sram_mirrors_end;
     uint32_t sram_mirrors_step;
     uint32_t brom_base;
-    uint32_t brom_mirror_base;
     uint16_t dsp_hardware_version;
     const Pmb887xChipModule *modules;
     size_t modules_count;

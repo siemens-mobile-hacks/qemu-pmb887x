@@ -27,6 +27,7 @@
 #define CTR_ICACHE_8K   0x1D112112
 #define CTR_ICACHE_16K  0x1D112152
 #define PMB887X_TCM_SIZE (8 * KiB)
+#define ARM_RESET_VECTOR_BASE 0x00000000
 
 OBJECT_DECLARE_TYPE(Pmb887xSoc, Pmb887xSocClass, PMB887X_SOC)
 
@@ -44,7 +45,7 @@ struct Pmb887xSoc {
     MemoryRegion sram;
     MemoryRegion *sram_mirrors;
     MemoryRegion brom;
-    MemoryRegion brom_mirror;
+    MemoryRegion brom_mount;
     uint32_t revision;
     uint32_t uid[3];
     bool memory_timing;
@@ -173,9 +174,8 @@ static bool soc_init_memory(Pmb887xSoc *p, Error **errp) {
         return false;
     memory_region_add_subregion_overlap(sysmem, chip->brom_base, &p->brom, 1);
 
-    memory_region_init_alias(&p->brom_mirror, OBJECT(p), "BROM_MIRROR", &p->brom, 0, brom_size);
-    memory_region_set_enabled(&p->brom_mirror, true);
-    memory_region_add_subregion_overlap(sysmem, chip->brom_mirror_base, &p->brom_mirror, 1);
+    memory_region_init_alias(&p->brom_mount, OBJECT(p), "BROM_MOUNT", &p->brom, 0, brom_size);
+    memory_region_add_subregion_overlap(sysmem, ARM_RESET_VECTOR_BASE, &p->brom_mount, 1);
 
     rom_add_blob_fixed("BROM", brom_data, brom_size, chip->brom_base);
     return true;
@@ -246,7 +246,7 @@ static void soc_configure_scu(Pmb887xSoc *p, DeviceState *scu) {
     object_property_set_uint(obj, "cpu_uid1", p->uid[1], &error_abort);
     object_property_set_uint(obj, "cpu_uid2", p->uid[2], &error_abort);
     object_property_set_bool(obj, "stop_on_watchdog", p->stop_on_exception, &error_abort);
-    object_property_set_link(obj, "brom_mirror", OBJECT(&p->brom_mirror), &error_abort);
+    object_property_set_link(obj, "brom_mount", OBJECT(&p->brom_mount), &error_abort);
 }
 
 static void soc_attach_pads(Pmb887xSoc *p, DeviceState *gpio) {
