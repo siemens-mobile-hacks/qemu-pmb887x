@@ -7,7 +7,6 @@
 #include "hw/arm/pmb887x/board/keyboard.h"
 #include "hw/arm/pmb887x/board/memory.h"
 #include "hw/arm/pmb887x/dsp.h"
-#include "hw/arm/pmb887x/mmicif.h"
 #include "hw/arm/pmb887x/sim.h"
 #include "hw/lcd/lcd.h"
 #include "hw/arm/pmb887x/utils/toml.h"
@@ -26,14 +25,8 @@
 #include "system/reset.h"
 
 typedef enum pmb887x_dev_prop_type_t pmb887x_dev_prop_type_t;
-typedef enum pmb887x_dev_bus_type_t pmb887x_dev_bus_type_t;
 typedef struct pmb887x_dev_prop_t pmb887x_dev_prop_t;
 typedef struct pmb887x_dev_t pmb887x_dev_t;
-
-enum pmb887x_dev_bus_type_t {
-	DEV_BUS_NONE,
-	DEV_BUS_MMICIF,
-};
 
 enum pmb887x_dev_prop_type_t {
 	DEV_PROP_INT,
@@ -329,37 +322,17 @@ static DeviceState *device_find_by_id(GHashTable *devices, const char *name) {
 Object *pmb887x_board_find_bus(GHashTable *devices, const char *name) {
 	g_autofree char *device_name = g_strdup(name);
 	char *bus_name = strchr(device_name, ':');
-	DeviceState *dev;
+	if (bus_name == NULL)
+		hw_error("Bus '%s' must be DEVICE:BUS", name);
+	*bus_name++ = '\0';
 
-	if (bus_name != NULL) {
-		*bus_name = '\0';
-		bus_name++;
-	}
-	dev = device_find_by_id(devices, device_name);
+	DeviceState *dev = device_find_by_id(devices, device_name);
 	if (!dev)
 		hw_error("Bus device not found: %s", device_name);
-	if (bus_name != NULL) {
-		BusState *child_bus = qdev_get_child_bus(dev, bus_name);
-		if (!child_bus)
-			hw_error("Bus not found: %s", name);
-		return OBJECT(child_bus);
-	}
-
-	if (object_property_find(OBJECT(dev), "bus")) {
-		Object *bus_obj = object_property_get_link(OBJECT(dev), "bus", &error_fatal);
-		g_assert(bus_obj);
-		return bus_obj;
-	}
-
-	return OBJECT(dev);
-}
-
-static pmb887x_dev_bus_type_t bus_get_type(Object *dev) {
-	const char *typename = object_get_typename(dev);
-	if (strcmp(typename, TYPE_PMB887X_MMICIF_BUS) == 0)
-		return DEV_BUS_MMICIF;
-	hw_error("Unknown bus type: %s", typename);
-	return DEV_BUS_NONE;
+	BusState *bus = qdev_get_child_bus(dev, bus_name);
+	if (!bus)
+		hw_error("Bus not found: %s", name);
+	return OBJECT(bus);
 }
 
 static void device_init_ports_from_config(GHashTable *devices, DeviceState *dev, toml_datum_t table) {
@@ -451,8 +424,8 @@ static const char *device_get_line_target(toml_datum_t lines, size_t i, int targ
 	return toml_table_get_string(lines, lines.u.tab.key[i], NULL, true);
 }
 
-static void device_connect_lines_from_config(DeviceState *dev, toml_datum_t table, const char *key) {
-	toml_datum_t lines = toml_table_get(table, TOML_TABLE, key, false);
+static void device_connect_pins_from_config(DeviceState *dev, toml_datum_t table) {
+	toml_datum_t lines = toml_table_get(table, TOML_TABLE, "pins", false);
 	if (lines.type == TOML_UNKNOWN)
 		return;
 
@@ -475,34 +448,17 @@ static DeviceState *device_create_from_config(const char *id, toml_datum_t table
 	return dev;
 }
 
-static void device_realize_from_config(GHashTable *devices, const char *id, toml_datum_t table) {
-	const char *bus_id = toml_table_get_string(table, "bus", NULL, false);
-	DeviceState *dev = g_hash_table_lookup(devices, id);
+static void device_realize_from_config(DeviceState *dev) {
 	if (dev->realized)
 		return;
 
-	Object *bus = bus_id ? pmb887x_board_find_bus(devices, bus_id) : NULL;
-	pmb887x_dev_bus_type_t bus_type = bus ? bus_get_type(bus) : DEV_BUS_NONE;
-	if (!bus) {
-		if (object_dynamic_cast(OBJECT(dev), TYPE_SYS_BUS_DEVICE)) {
-			sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
-			if (object_dynamic_cast(OBJECT(dev), "sdram"))
-				memory_region_set_fetch_kind(sysbus_mmio_get_region(SYS_BUS_DEVICE(dev), 0), PMB887X_FETCH_SDRAM);
-		} else {
-			qdev_realize_and_unref(dev, NULL, &error_fatal);
-			qemu_register_resettable(OBJECT(dev));
-		}
-		return;
-	}
-
-	switch (bus_type) {
-		case DEV_BUS_MMICIF:
-			qdev_realize_and_unref(dev, BUS(bus), &error_fatal);
-			break;
-
-		default:
-			error_report("Invalid parent bus for device '%s'", id);
-			exit(EXIT_FAILURE);
+	if (object_dynamic_cast(OBJECT(dev), TYPE_SYS_BUS_DEVICE)) {
+		sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+		if (object_dynamic_cast(OBJECT(dev), "sdram"))
+			memory_region_set_fetch_kind(sysbus_mmio_get_region(SYS_BUS_DEVICE(dev), 0), PMB887X_FETCH_SDRAM);
+	} else {
+		qdev_realize_and_unref(dev, NULL, &error_fatal);
+		qemu_register_resettable(OBJECT(dev));
 	}
 }
 
@@ -540,19 +496,14 @@ void pmb887x_board_init_devices(BusState *memory_bus, Object *gsm_network) {
 			pmb887x_board_key_switch_configure(dev, table);
 	}
 
-	for (int i = 0; i < value.u.tab.size; i++) {
-		const char *id = value.u.tab.key[i];
-		toml_datum_t table = toml_table_get(value, TOML_TABLE, id, true);
-		device_realize_from_config(devices, id, table);
-	}
+	for (int i = 0; i < value.u.tab.size; i++)
+		device_realize_from_config(g_hash_table_lookup(devices, value.u.tab.key[i]));
 
 	for (int i = 0; i < value.u.tab.size; i++) {
 		const char *id = value.u.tab.key[i];
 		DeviceState *dev = g_hash_table_lookup(devices, id);
 		toml_datum_t table = toml_table_get(value, TOML_TABLE, id, true);
-		device_connect_lines_from_config(dev, table, "in");
-		device_connect_lines_from_config(dev, table, "out");
-		device_connect_lines_from_config(dev, table, "pins");
+		device_connect_pins_from_config(dev, table);
 	}
 	g_hash_table_unref(devices);
 

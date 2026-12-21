@@ -592,7 +592,6 @@ static void ssc_reset(DeviceState *dev) {
 
 static const Property ssc_properties[] = {
 	DEFINE_PROP_UINT32("revision", pmb887x_ssc_t, revision, 0),
-	DEFINE_PROP_LINK("bus", pmb887x_ssc_t, bus, "SSI", SSIBus *),
 };
 
 static void ssc_class_init(ObjectClass *klass, const void *data) {
