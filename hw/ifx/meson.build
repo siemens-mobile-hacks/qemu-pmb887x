@@ -74,3 +74,5 @@ target_unit_tests += {
     },
   },
 }
+
+arm_common_ss.add(when: 'CONFIG_PMB887X_SOC', if_true: files('soc/pmb887x/chips.c'))

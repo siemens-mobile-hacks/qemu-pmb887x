@@ -261,6 +261,7 @@ config PMB887X
     bool
     default y
     depends on TCG && ARM
+    select PMB887X_SOC
     select IFX_ADC
     select IFX_AFC
     select IFX_CAPCOM

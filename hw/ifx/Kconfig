@@ -106,3 +106,7 @@ config IFX_VIC
 config IFX_DSP
     bool
     select IFX_MOD
+
+config PMB887X_SOC
+    bool
+    depends on TCG && ARM
