@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "qemu/units.h"
 #include "qapi/error.h"
 #include "qobject/qlist.h"
 #include "cpu.h"
@@ -25,6 +26,7 @@
 /* ARM926EJ-S TRM 2.3.2: write-back with lockdown format C, Harvard, 8 KB DCache, 4-way, 8-word lines */
 #define CTR_ICACHE_8K   0x1D112112
 #define CTR_ICACHE_16K  0x1D112152
+#define PMB887X_TCM_SIZE (8 * KiB)
 
 OBJECT_DECLARE_TYPE(Pmb887xSoc, Pmb887xSocClass, PMB887X_SOC)
 
@@ -135,14 +137,9 @@ static bool soc_realize_cpu(Pmb887xSoc *p, Error **errp) {
         object_property_set_bool(cpu, "vfp", false, &error_abort);
     p->cpu->ctr = p->chip->icache_kb == 16 ? CTR_ICACHE_16K : CTR_ICACHE_8K;
     object_property_set_bool(cpu, "stop-on-exception", p->stop_on_exception, &error_abort);
-    if (!qdev_realize(DEVICE(cpu), NULL, errp))
-        return false;
-
-    DeviceState *tcm = qdev_new("arm926-tcm");
-    tcm->id = g_strdup("TCM");
-    object_property_add_child(OBJECT(p), "TCM", OBJECT(tcm));
-    object_property_set_link(OBJECT(tcm), "cpu", cpu, &error_abort);
-    return sysbus_realize_and_unref(SYS_BUS_DEVICE(tcm), errp);
+    object_property_set_uint(cpu, "itcm-size", PMB887X_TCM_SIZE, &error_abort);
+    object_property_set_uint(cpu, "dtcm-size", PMB887X_TCM_SIZE, &error_abort);
+    return qdev_realize(DEVICE(cpu), NULL, errp);
 }
 
 static bool soc_init_memory(Pmb887xSoc *p, Error **errp) {

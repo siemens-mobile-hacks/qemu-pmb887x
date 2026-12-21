@@ -47,6 +47,13 @@ static void arm926_initfn(Object *obj)
     cpu->isar.mvfr0 = FIELD_DP32(cpu->isar.mvfr0, MVFR0, FPSHVEC, 1);
     cpu->isar.mvfr0 = FIELD_DP32(cpu->isar.mvfr0, MVFR0, FPSP, 1);
     cpu->isar.mvfr0 = FIELD_DP32(cpu->isar.mvfr0, MVFR0, FPDP, 1);
+
+#ifndef CONFIG_USER_ONLY
+    object_property_add_uint32_ptr(obj, "itcm-size", &cpu->itcm_size,
+                                   OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint32_ptr(obj, "dtcm-size", &cpu->dtcm_size,
+                                   OBJ_PROP_FLAG_READWRITE);
+#endif
 }
 
 static void arm946_initfn(Object *obj)

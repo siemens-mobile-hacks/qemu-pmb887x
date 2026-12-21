@@ -422,6 +422,8 @@ typedef struct CPUArchState {
 
         uint32_t c9_insn; /* Cache lockdown registers.  */
         uint32_t c9_data;
+        uint32_t c9_itcm_region; /* ARM926EJ-S TCM region registers. */
+        uint32_t c9_dtcm_region;
         uint64_t c9_pmcr; /* performance monitor control register */
         uint64_t c9_pmcnten; /* perf monitor counter enables */
         uint64_t c9_pmovsr; /* perf monitor overflow status */
@@ -986,10 +988,11 @@ struct ArchCPU {
     MemoryRegion *tag_memory;
     MemoryRegion *secure_tag_memory;
 
-    /* Data TCM mapping supplied by the board. */
-    hwaddr dtcm_base;
-    hwaddr dtcm_size;
-    hwaddr dtcm_phys_base;
+    /* ARM926EJ-S TCM sizes in bytes, 0 when absent */
+    uint32_t itcm_size;
+    uint32_t dtcm_size;
+    MemoryRegion *itcm;
+    MemoryRegion *dtcm;
 
     /* For v8M, pointer to the IDAU interface provided by board/SoC */
     Object *idau;
