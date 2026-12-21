@@ -492,24 +492,24 @@ const DebugRegs ifx_dsp_cipher_debug_regs = {
     .addr_digits = 4,
 };
 
-static const DebugRegField dsp_dsp_id_fields[] = {
+static const DebugRegField dsp_dspv1_id_fields[] = {
     { "DSPID",  0x0000FFFF, 0,  NULL,   0 },
 };
 
-static const DebugRegField dsp_dsp_ctrl_fields[] = {
+static const DebugRegField dsp_dspv1_ctrl_fields[] = {
     { "DSPDIS", 0x00000001, 0,  NULL,   0 },
 };
 
-static const DebugRegField dsp_dsp_debug_fields[] = {
+static const DebugRegField dsp_dspv1_debug_fields[] = {
     { "OCEM",   0x00000002, 1,  NULL,   0 },
 };
 
-static const DebugRegField dsp_dsp_page_fields[] = {
+static const DebugRegField dsp_dspv1_page_fields[] = {
     { "DATA_PAGE",  0x00000001, 0,  NULL,   0 },
     { "PROG_PAGE",  0x00000002, 1,  NULL,   0 },
 };
 
-static const DebugRegField dsp_dsp_dspout_fields[] = {
+static const DebugRegField dsp_dspv1_dspout_fields[] = {
     { "DSPOUT0",    0x00000001, 0,  NULL,   0 },
     { "DSPOUT1",    0x00000002, 1,  NULL,   0 },
     { "DSPOUT2",    0x00000004, 2,  NULL,   0 },
@@ -521,40 +521,40 @@ static const DebugRegField dsp_dsp_dspout_fields[] = {
     { "MONIN4",     0x00000100, 8,  NULL,   0 },
 };
 
-static const DebugReg dsp_dsp_regs[] = {
-    { "ID",     0x0,    dsp_dsp_id_fields,      ARRAY_SIZE(dsp_dsp_id_fields) },
-    { "CTRL",   0x1,    dsp_dsp_ctrl_fields,    ARRAY_SIZE(dsp_dsp_ctrl_fields) },
-    { "DEBUG",  0x2,    dsp_dsp_debug_fields,   ARRAY_SIZE(dsp_dsp_debug_fields) },
-    { "PAGE",   0x3,    dsp_dsp_page_fields,    ARRAY_SIZE(dsp_dsp_page_fields) },
-    { "UNK6",   0x6,    NULL,                   0 },
-    { "DSPOUT", 0x8,    dsp_dsp_dspout_fields,  ARRAY_SIZE(dsp_dsp_dspout_fields) },
+static const DebugReg dsp_dspv1_regs[] = {
+    { "ID",     0x0,    dsp_dspv1_id_fields,        ARRAY_SIZE(dsp_dspv1_id_fields) },
+    { "CTRL",   0x1,    dsp_dspv1_ctrl_fields,      ARRAY_SIZE(dsp_dspv1_ctrl_fields) },
+    { "DEBUG",  0x2,    dsp_dspv1_debug_fields,     ARRAY_SIZE(dsp_dspv1_debug_fields) },
+    { "PAGE",   0x3,    dsp_dspv1_page_fields,      ARRAY_SIZE(dsp_dspv1_page_fields) },
+    { "UNK6",   0x6,    NULL,                       0 },
+    { "DSPOUT", 0x8,    dsp_dspv1_dspout_fields,    ARRAY_SIZE(dsp_dspv1_dspout_fields) },
 };
 
-const DebugRegs ifx_dsp_dsp_debug_regs = {
-    .regs = dsp_dsp_regs,
-    .count = ARRAY_SIZE(dsp_dsp_regs),
+const DebugRegs ifx_dsp_dspv1_debug_regs = {
+    .regs = dsp_dspv1_regs,
+    .count = ARRAY_SIZE(dsp_dspv1_regs),
     .reg_size = 1,
     .addr_digits = 4,
 };
 
-static const DebugRegField dsp_dsp_8876_id_fields[] = {
+static const DebugRegField dsp_dspv2_id_fields[] = {
     { "DSPID",  0x0000FFFF, 0,  NULL,   0 },
 };
 
-static const DebugRegField dsp_dsp_8876_ctrl_fields[] = {
+static const DebugRegField dsp_dspv2_ctrl_fields[] = {
     { "DSPDIS", 0x00000001, 0,  NULL,   0 },
 };
 
-static const DebugRegField dsp_dsp_8876_debug_fields[] = {
+static const DebugRegField dsp_dspv2_debug_fields[] = {
     { "OCEM",   0x00000002, 1,  NULL,   0 },
 };
 
-static const DebugRegField dsp_dsp_8876_page_fields[] = {
+static const DebugRegField dsp_dspv2_page_fields[] = {
     { "DATA_PAGE",  0x00000003, 0,  NULL,   0 },
     { "PROG_PAGE",  0x0000000C, 2,  NULL,   0 },
 };
 
-static const DebugRegField dsp_dsp_8876_dspout_fields[] = {
+static const DebugRegField dsp_dspv2_dspout_fields[] = {
     { "DSPOUT0",    0x00000001, 0,  NULL,   0 },
     { "DSPOUT1",    0x00000002, 1,  NULL,   0 },
     { "DSPOUT2",    0x00000004, 2,  NULL,   0 },
@@ -566,18 +566,18 @@ static const DebugRegField dsp_dsp_8876_dspout_fields[] = {
     { "MONIN4",     0x00000100, 8,  NULL,   0 },
 };
 
-static const DebugReg dsp_dsp_8876_regs[] = {
-    { "ID",     0x0,    dsp_dsp_8876_id_fields,     ARRAY_SIZE(dsp_dsp_8876_id_fields) },
-    { "CTRL",   0x1,    dsp_dsp_8876_ctrl_fields,   ARRAY_SIZE(dsp_dsp_8876_ctrl_fields) },
-    { "DEBUG",  0x2,    dsp_dsp_8876_debug_fields,  ARRAY_SIZE(dsp_dsp_8876_debug_fields) },
-    { "PAGE",   0x3,    dsp_dsp_8876_page_fields,   ARRAY_SIZE(dsp_dsp_8876_page_fields) },
+static const DebugReg dsp_dspv2_regs[] = {
+    { "ID",     0x0,    dsp_dspv2_id_fields,        ARRAY_SIZE(dsp_dspv2_id_fields) },
+    { "CTRL",   0x1,    dsp_dspv2_ctrl_fields,      ARRAY_SIZE(dsp_dspv2_ctrl_fields) },
+    { "DEBUG",  0x2,    dsp_dspv2_debug_fields,     ARRAY_SIZE(dsp_dspv2_debug_fields) },
+    { "PAGE",   0x3,    dsp_dspv2_page_fields,      ARRAY_SIZE(dsp_dspv2_page_fields) },
     { "UNK6",   0x6,    NULL,                       0 },
-    { "DSPOUT", 0x8,    dsp_dsp_8876_dspout_fields, ARRAY_SIZE(dsp_dsp_8876_dspout_fields) },
+    { "DSPOUT", 0x8,    dsp_dspv2_dspout_fields,    ARRAY_SIZE(dsp_dspv2_dspout_fields) },
 };
 
-const DebugRegs ifx_dsp_dsp_8876_debug_regs = {
-    .regs = dsp_dsp_8876_regs,
-    .count = ARRAY_SIZE(dsp_dsp_8876_regs),
+const DebugRegs ifx_dsp_dspv2_debug_regs = {
+    .regs = dsp_dspv2_regs,
+    .count = ARRAY_SIZE(dsp_dspv2_regs),
     .reg_size = 1,
     .addr_digits = 4,
 };

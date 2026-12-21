@@ -88,11 +88,12 @@ static const IfxDspPeripheralConfig pmb8876_dsp_peripherals[] = {
     {
         .name = "DSP",
         .type = IFX_DSP_PERIPHERAL_DSP,
+        .version = 2,
         .base = 0xDEA0,
         .size = 0x0009,
         .ram_base = 0x0000,
         .ram_size = 0x0000,
-        .regs = &ifx_dsp_dsp_8876_debug_regs,
+        .regs = &ifx_dsp_dspv2_debug_regs,
     },
     {
         .name = "MOD",
@@ -248,11 +249,12 @@ static const IfxDspPeripheralConfig pmb8875_dsp_peripherals[] = {
     {
         .name = "DSP",
         .type = IFX_DSP_PERIPHERAL_DSP,
+        .version = 1,
         .base = 0xE6A0,
         .size = 0x0009,
         .ram_base = 0x0000,
         .ram_size = 0x0000,
-        .regs = &ifx_dsp_dsp_debug_regs,
+        .regs = &ifx_dsp_dspv1_debug_regs,
     },
     {
         .name = "MOD",

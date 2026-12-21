@@ -1551,55 +1551,6 @@
 /* Release semaphore 15 */
 #define TEAK_MCS_MCU_SEMR_SEM15                 0x8000
 #define TEAK_MCS_MCU_SEMR_SEM15_SHIFT           15
-/* DSP identification register (read-only, hard-wired) */
-#define TEAK_DSP_ID                             0x00
-/* Hardware revision number */
-#define TEAK_DSP_ID_DSPID                       0xFFFF
-#define TEAK_DSP_ID_DSPID_SHIFT                 0
-/* DSP control register (write-only) */
-#define TEAK_DSP_CTRL                           0x01
-/* Disable the TeakLite core clock */
-#define TEAK_DSP_CTRL_DSPDIS                    0x0001
-#define TEAK_DSP_CTRL_DSPDIS_SHIFT              0
-/* DSP debug register */
-#define TEAK_DSP_DEBUG                          0x02
-/* OCEM peripheral clock status */
-#define TEAK_DSP_DEBUG_OCEM                     0x0002
-#define TEAK_DSP_DEBUG_OCEM_SHIFT               1
-/* Program and data ROM page register */
-#define TEAK_DSP_PAGE                           0x03
-#define TEAK_DSP_PAGE_DATA_PAGE_SHIFT           0
-/* Undocumented register used by Mask ROM 0604 and 0801 */
-#define TEAK_DSP_UNK6                           0x06
-/* DSP output register */
-#define TEAK_DSP_DSPOUT                         0x08
-/* DSP output pin 0 */
-#define TEAK_DSP_DSPOUT_DSPOUT0                 0x0001
-#define TEAK_DSP_DSPOUT_DSPOUT0_SHIFT           0
-/* DSP output pin 1 */
-#define TEAK_DSP_DSPOUT_DSPOUT1                 0x0002
-#define TEAK_DSP_DSPOUT_DSPOUT1_SHIFT           1
-/* DSP output pin 2 */
-#define TEAK_DSP_DSPOUT_DSPOUT2                 0x0004
-#define TEAK_DSP_DSPOUT_DSPOUT2_SHIFT           2
-/* Latched DSP input pin 0 */
-#define TEAK_DSP_DSPOUT_DSPIN0                  0x0008
-#define TEAK_DSP_DSPOUT_DSPIN0_SHIFT            3
-/* Latched DSP input pin 1 */
-#define TEAK_DSP_DSPOUT_DSPIN1                  0x0010
-#define TEAK_DSP_DSPOUT_DSPIN1_SHIFT            4
-/* Latched monitor input pin 1 */
-#define TEAK_DSP_DSPOUT_MONIN1                  0x0020
-#define TEAK_DSP_DSPOUT_MONIN1_SHIFT            5
-/* Latched monitor input pin 2 */
-#define TEAK_DSP_DSPOUT_MONIN2                  0x0040
-#define TEAK_DSP_DSPOUT_MONIN2_SHIFT            6
-/* Latched DSP_INT3 input */
-#define TEAK_DSP_DSPOUT_MONIN3                  0x0080
-#define TEAK_DSP_DSPOUT_MONIN3_SHIFT            7
-/* Latched DSP_INT4 input */
-#define TEAK_DSP_DSPOUT_MONIN4                  0x0100
-#define TEAK_DSP_DSPOUT_MONIN4_SHIFT            8
 /* Control register */
 #define TEAK_MOD_CTRL                           0x00
 /* Swap I and Q outputs */
@@ -2524,14 +2475,74 @@
 #define TEAK_AFE_RINGCTRL_RINS_CAPCOM0          0x0
 #define TEAK_AFE_RINGCTRL_RINS_CAPCOM1          0x2
 #define TEAK_AFE_RINGCTRL_RINS_ALTERNATIVE      0x4
+/* DSP identification register (read-only, hard-wired) */
+#define TEAK_DSP_ID                             0x00
+/* Hardware revision number */
+#define TEAK_DSP_ID_DSPID                       0xFFFF
+#define TEAK_DSP_ID_DSPID_SHIFT                 0
+/* DSP control register (write-only) */
+#define TEAK_DSP_CTRL                           0x01
+/* Disable the TeakLite core clock */
+#define TEAK_DSP_CTRL_DSPDIS                    0x0001
+#define TEAK_DSP_CTRL_DSPDIS_SHIFT              0
+/* DSP debug register */
+#define TEAK_DSP_DEBUG                          0x02
+/* OCEM peripheral clock status */
+#define TEAK_DSP_DEBUG_OCEM                     0x0002
+#define TEAK_DSP_DEBUG_OCEM_SHIFT               1
+/* Program and data ROM page register */
+#define TEAK_DSP_PAGE                           0x03
+/* Data ROM page select */
+#define TEAK_DSPv1_PAGE_DATA_PAGE               0x0001
+#define TEAK_DSPv1_PAGE_DATA_PAGE_SHIFT         0
+/* Data ROM page select */
+#define TEAK_DSPv2_PAGE_DATA_PAGE               0x0003
+#define TEAK_DSPv2_PAGE_DATA_PAGE_SHIFT         0
+/* Program ROM page select */
+#define TEAK_DSPv1_PAGE_PROG_PAGE               0x0002
+#define TEAK_DSPv1_PAGE_PROG_PAGE_SHIFT         1
+/* Program ROM page select */
+#define TEAK_DSPv2_PAGE_PROG_PAGE               0x000C
+#define TEAK_DSPv2_PAGE_PROG_PAGE_SHIFT         2
+/* Undocumented register used by Mask ROM 0604 and 0801 */
+#define TEAK_DSP_UNK6                           0x06
+/* DSP output register */
+#define TEAK_DSP_DSPOUT                         0x08
+/* DSP output pin 0 */
+#define TEAK_DSP_DSPOUT_DSPOUT0                 0x0001
+#define TEAK_DSP_DSPOUT_DSPOUT0_SHIFT           0
+/* DSP output pin 1 */
+#define TEAK_DSP_DSPOUT_DSPOUT1                 0x0002
+#define TEAK_DSP_DSPOUT_DSPOUT1_SHIFT           1
+/* DSP output pin 2 */
+#define TEAK_DSP_DSPOUT_DSPOUT2                 0x0004
+#define TEAK_DSP_DSPOUT_DSPOUT2_SHIFT           2
+/* Latched DSP input pin 0 */
+#define TEAK_DSP_DSPOUT_DSPIN0                  0x0008
+#define TEAK_DSP_DSPOUT_DSPIN0_SHIFT            3
+/* Latched DSP input pin 1 */
+#define TEAK_DSP_DSPOUT_DSPIN1                  0x0010
+#define TEAK_DSP_DSPOUT_DSPIN1_SHIFT            4
+/* Latched monitor input pin 1 */
+#define TEAK_DSP_DSPOUT_MONIN1                  0x0020
+#define TEAK_DSP_DSPOUT_MONIN1_SHIFT            5
+/* Latched monitor input pin 2 */
+#define TEAK_DSP_DSPOUT_MONIN2                  0x0040
+#define TEAK_DSP_DSPOUT_MONIN2_SHIFT            6
+/* Latched DSP_INT3 input */
+#define TEAK_DSP_DSPOUT_MONIN3                  0x0080
+#define TEAK_DSP_DSPOUT_MONIN3_SHIFT            7
+/* Latched DSP_INT4 input */
+#define TEAK_DSP_DSPOUT_MONIN4                  0x0100
+#define TEAK_DSP_DSPOUT_MONIN4_SHIFT            8
 
 extern const DebugRegs ifx_dsp_afev1_debug_regs;
 extern const DebugRegs ifx_dsp_afev2_debug_regs;
 extern const DebugRegs ifx_dsp_baseband_debug_regs;
 extern const DebugRegs ifx_dsp_channel_decoder_debug_regs;
 extern const DebugRegs ifx_dsp_cipher_debug_regs;
-extern const DebugRegs ifx_dsp_dsp_debug_regs;
-extern const DebugRegs ifx_dsp_dsp_8876_debug_regs;
+extern const DebugRegs ifx_dsp_dspv1_debug_regs;
+extern const DebugRegs ifx_dsp_dspv2_debug_regs;
 extern const DebugRegs ifx_dsp_equalizer_debug_regs;
 extern const DebugRegs ifx_dsp_i2s_debug_regs;
 extern const DebugRegs ifx_dsp_i2s_tx_debug_regs;
