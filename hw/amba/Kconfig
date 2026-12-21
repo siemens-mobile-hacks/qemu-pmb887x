@@ -4,5 +4,3 @@ config PL080_DMAC
 
 config PL180_MCI
     bool
-    select IFX_MOD
-    select IFX_MMCI

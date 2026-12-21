@@ -3,10 +3,11 @@
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
+#include "hw/sd/sd-slot.h"
+#include "qapi/error.h"
 
 #include "regs.h"
 #include "hw/ifx/mod.h"
-#include "hw/ifx/mmci.h"
 
 #define TYPE_IFX_MMCI "ifx-mmci"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxMmci, IFX_MMCI)
@@ -16,6 +17,7 @@ struct IfxMmci {
     MemoryRegion mmio;
     DebugChannel dbg;
     uint32_t revision;
+    SysBusDevice *mci;
     IfxClc clc;
     Clock *mclk;
     qemu_irq kernel_reset;
@@ -26,10 +28,6 @@ struct IfxMmci {
     qemu_irq gpio_cmd;
     qemu_irq gpio_clk;
 };
-
-void ifx_mmci_clc_guard_mci(IfxMmci *p, DebugChannel *dbg, MemoryRegion *mci_mmio) {
-    ifx_clc_guard_extra_mmio(&p->clc, dbg, mci_mmio, IFX_CLC_ZERO_READ_WHEN_OFF);
-}
 
 static uint64_t mmci_io_read(void *opaque, hwaddr haddr, unsigned size) {
     IfxMmci *p = opaque;
@@ -128,10 +126,19 @@ static void mmci_reset(DeviceState *dev) {
     mmci_clock_changed(p);
 }
 
-static void mmci_realize(DeviceState *dev, Error **_errp) {
+static void mmci_realize(DeviceState *dev, Error **errp) {
+    static const char *const card_lines[SD_PINS] = { "CLK", "CMD", "DAT0", "DAT1", "DAT2", "DAT3" };
     IfxMmci *p = IFX_MMCI(dev);
+
+    if (!p->mci) {
+        error_setg(errp, "MMCI 'mci' link is not set");
+        return;
+    }
+
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_mmci_debug_regs);
     ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
+    ifx_clc_guard_extra_mmio(&p->clc, &p->dbg, sysbus_mmio_get_region(p->mci, 0), IFX_CLC_ZERO_READ_WHEN_OFF);
+    pin_group_add_bus(dev, "CARD", &sd_pin_protocol, card_lines, qdev_get_child_bus(DEVICE(p->mci), "CARD"));
 
     ifx_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
     ifx_clc_set_callback(&p->clc, mmci_clock_changed, p);
@@ -139,6 +146,7 @@ static void mmci_realize(DeviceState *dev, Error **_errp) {
 
 static const Property mmci_properties[] = {
     DEFINE_PROP_UINT32("revision", IfxMmci, revision, 0),
+    DEFINE_PROP_LINK("mci", IfxMmci, mci, TYPE_SYS_BUS_DEVICE, SysBusDevice *),
 };
 
 static void mmci_class_init(ObjectClass *klass, const void *_data) {

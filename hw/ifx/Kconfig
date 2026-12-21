@@ -52,6 +52,8 @@ config IFX_KEYPAD
 config IFX_MMCI
     bool
     select IFX_MOD
+    select PIN_GROUP
+    select SD_SLOT
 
 config IFX_MMICIF
     bool

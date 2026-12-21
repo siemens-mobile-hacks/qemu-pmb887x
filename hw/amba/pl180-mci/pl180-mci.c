@@ -9,10 +9,9 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
 #include "hw/sd/sd.h"
+#include "system/debug-channel.h"
 
-#include "hw/ifx/mmci.h"
 #include "regs.h"
-#include "hw/ifx/mod.h"
 
 #define TYPE_PL180_MCI    "pl180-mci"
 OBJECT_DECLARE_SIMPLE_TYPE(Pl180Mci, PL180_MCI)
@@ -66,7 +65,6 @@ struct Pl180Mci {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    struct IfxMmci *mmci;
     Clock *mclk;
     SDBus card_bus;
     qemu_irq irq[2];
@@ -816,8 +814,8 @@ static void mci_init(Object *obj) {
 static void mci_realize(DeviceState *dev, Error **_errp) {
     Pl180Mci *p = PL180_MCI(dev);
 
-    ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &pl180_mci_debug_regs);
-    ifx_mmci_clc_guard_mci(p->mmci, &p->dbg, &p->mmio);
+    debug_channel_init_device_regs(&p->dbg, dev, &pl180_mci_debug_regs);
+    debug_channel_attach_mr(&p->dbg, &p->mmio, 0);
     fifo32_create(&p->fifo, MCI_FIFO_WORDS);
     p->dma_request = MCI_DMA_NONE;
     p->cmd_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, mci_cmd_timer, p);
@@ -856,7 +854,6 @@ static void mci_reset(DeviceState *dev) {
 
 static const Property mci_properties[] = {
     DEFINE_PROP_UINT32("revision", Pl180Mci, revision, 0),
-    DEFINE_PROP_LINK("mmci", Pl180Mci, mmci, "ifx-mmci", struct IfxMmci *),
     DEFINE_PROP_UINT32("peripheral-id", Pl180Mci, peripheral_id, 0),
     DEFINE_PROP_BOOL("quirk_sync_on_datactrl", Pl180Mci, quirk_sync_on_datactrl, false),
 };
