@@ -6,9 +6,9 @@
 typedef struct pmb887x_dsp_rom_t pmb887x_dsp_rom_t;
 
 struct pmb887x_dsp_rom_t {
-	uint16_t rom_version;
-	const uint8_t *program_rom;
-	const uint8_t *data_rom;
+    uint16_t rom_version;
+    const uint8_t *program_rom;
+    const uint8_t *data_rom;
 };
 
 const pmb887x_dsp_rom_t *pmb887x_dsp_rom_find(uint16_t rom_version);
