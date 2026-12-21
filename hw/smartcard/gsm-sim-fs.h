@@ -30,7 +30,10 @@ typedef struct GSMSimFileDefinition {
     uint16_t parent_id;
     GSMSimFileStructure structure;
     uint16_t size;
+    uint16_t optional_min_size;
+    bool hide_if_empty;
     uint8_t record_size;
+    uint8_t max_records;
     uint8_t fill;
     const uint8_t *content;
     uint8_t access[GSM_SIM_FS_ACCESS_SIZE];
@@ -42,6 +45,7 @@ typedef struct GSMSimFile {
     uint16_t size;
     uint8_t *data;
     bool invalidated;
+    bool access_when_invalidated;
 } GSMSimFile;
 
 typedef struct GSMSimCHV {

@@ -1951,6 +1951,14 @@ if get_option('png').allowed() and have_system
    png = dependency('libpng', version: '>=1.6.34', required: get_option('png'),
                     method: 'pkg-config')
 endif
+gstreamer = not_found
+if get_option('gstreamer').allowed() and have_system
+  gstreamer_app = dependency('gstreamer-app-1.0', required: get_option('gstreamer'), method: 'pkg-config')
+  gstreamer_video = dependency('gstreamer-video-1.0', required: get_option('gstreamer'), method: 'pkg-config')
+  if gstreamer_app.found() and gstreamer_video.found()
+    gstreamer = declare_dependency(dependencies: [gstreamer_app, gstreamer_video])
+  endif
+endif
 vnc = not_found
 jpeg = not_found
 sasl = not_found
@@ -2526,6 +2534,7 @@ config_host_data.set('CONFIG_VMNET', vmnet.found())
 config_host_data.set('CONFIG_VHOST_USER_BLK_SERVER', have_vhost_user_blk_server)
 config_host_data.set('CONFIG_VDUSE_BLK_EXPORT', have_vduse_blk_export)
 config_host_data.set('CONFIG_PNG', png.found())
+config_host_data.set('CONFIG_GSTREAMER', gstreamer.found())
 config_host_data.set('CONFIG_VNC', vnc.found())
 config_host_data.set('CONFIG_VNC_JPEG', jpeg.found())
 config_host_data.set('CONFIG_VNC_SASL', sasl.found())
@@ -4139,6 +4148,10 @@ if have_system
       'sources': files(
         'tests/unit/test-usb-slave.c',
         'hw/bluetooth/hci-transport.c',
+        'hw/core/pin-group.c',
+        'hw/core/pin-net.c',
+        'hw/core/pinmux.c',
+        'hw/core/split-irq.c',
         'hw/usb/slave-bluetooth.c',
         'hw/usb/slave.c',
         'hw/usb/slave-port.c',
@@ -4162,7 +4175,14 @@ if have_system
       'dependencies': [qom, hwcore, libm],
     },
     'pwm-bus': {
-      'sources': files('tests/unit/test-pwm-bus.c', 'hw/timer/pwm-bus.c'),
+      'sources': files(
+        'tests/unit/test-pwm-bus.c',
+        'hw/core/pin-group.c',
+        'hw/core/pin-net.c',
+        'hw/core/pinmux.c',
+        'hw/core/split-irq.c',
+        'hw/timer/pwm-bus.c',
+      ),
       'dependencies': [qom, hwcore],
     },
     'analog-wire': {
@@ -4179,11 +4199,19 @@ if have_system
       ),
       'dependencies': [qom, hwcore],
     },
+    'audio-input': {
+      'sources': files('tests/unit/test-audio-input.c', 'hw/audio/audio-input.c'),
+      'dependencies': [qom, hwcore],
+    },
     'accessory-connector': {
       'sources': files(
         'tests/unit/test-accessory-connector.c',
         'hw/audio/audio-line.c',
         'hw/audio/i2s.c',
+        'hw/core/pin-group.c',
+        'hw/core/pin-net.c',
+        'hw/core/pinmux.c',
+        'hw/core/split-irq.c',
         'hw/misc/phone/accessory-connector.c',
       ),
       'dependencies': [qom, hwcore],
@@ -4208,16 +4236,62 @@ if have_system
       ),
       'dependencies': [qom],
     },
+    'pin-net': {
+      'sources': files('tests/unit/test-pin-net.c', 'hw/core/pin-net.c', 'hw/core/split-irq.c'),
+      'dependencies': [qom, hwcore],
+    },
+    'pinmux': {
+      'sources': files('tests/unit/test-pinmux.c', 'hw/core/pinmux.c', 'hw/core/pin-net.c', 'hw/core/split-irq.c'),
+      'dependencies': [qom, hwcore],
+    },
+    'pin-group': {
+      'sources': files(
+        'tests/unit/test-pin-group.c',
+        'hw/core/pin-group.c',
+        'hw/core/pin-net.c',
+        'hw/core/pinmux.c',
+        'hw/core/split-irq.c',
+      ),
+      'dependencies': [qom, hwcore],
+    },
     'bus-port': {
       'sources': files(
         'tests/unit/test-bus-port.c',
         'hw/audio/audio-line.c',
         'hw/audio/i2s.c',
+        'hw/core/pin-group.c',
+        'hw/core/pin-net.c',
+        'hw/core/pinmux.c',
+        'hw/core/split-irq.c',
         'hw/i2c/core.c',
         'hw/ssi/three-wire-serial.c',
         'hw/timer/pwm-bus.c',
       ),
       'dependencies': [qom, hwcore],
+    },
+  }
+endif
+
+if have_system and png.found()
+  host_unit_tests += {
+    'videodev-image': {
+      'sources': files('tests/unit/test-videodev-image.c', 'backends/videodev.c', 'backends/videodev-image.c'),
+      'dependencies': [qom, png],
+    },
+  }
+endif
+
+if have_system and gstreamer.found()
+  host_unit_tests += {
+    'videodev-gstreamer': {
+      'sources': files(
+        'tests/unit/test-videodev-gstreamer.c',
+        'backends/videodev.c',
+        'backends/videodev-gst.c',
+        'backends/videodev-video.c',
+        'backends/videodev-webcam.c',
+      ),
+      'dependencies': [qom, gstreamer],
     },
   }
 endif
@@ -5106,6 +5180,7 @@ summary_info += {'GTK support':       gtk}
 summary_info += {'pixman':            pixman}
 summary_info += {'VTE support':       vte}
 summary_info += {'PNG support':       png}
+summary_info += {'GStreamer support': gstreamer}
 summary_info += {'VNC support':       vnc}
 if vnc.found()
   summary_info += {'VNC SASL support':  sasl}

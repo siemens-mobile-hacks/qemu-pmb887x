@@ -328,13 +328,13 @@ static void test_port(void) {
     DeviceState *port = qdev_new(TYPE_USB_SLAVE_PORT);
     object_property_set_link(OBJECT(port), "host", host, &error_abort);
     qdev_realize(port, NULL, &error_abort);
-    qemu_irq power = qdev_get_gpio_in_named(port, "power", 0);
-    qemu_irq pullup = qdev_get_gpio_in_named(port, "pullup", 0);
+    qemu_irq power = qdev_get_gpio_in_named(port, "POWER", 0);
+    qemu_irq pullup = qdev_get_gpio_in_named(port, "PULLUP", 0);
 
     usb_slave_bus_set_enabled(bus, true);
     g_assert_cmpint(dev.link, ==, USB_SLAVE_DISCONNECTED);
     qemu_irq_lower(power);
-    qdev_bus_port_bind(port, "device", usb, &error_abort);
+    qdev_bus_port_bind(port, "DEVICE", usb, &error_abort);
     advance_ns(113000000);
     g_assert_cmpuint(dev.resets, ==, 0);
     qemu_irq_lower(pullup);
@@ -348,7 +348,7 @@ static void test_port(void) {
     DeviceState *other = qdev_new(TYPE_USB_SLAVE_PORT);
     qdev_realize(other, NULL, &error_abort);
     Error *err = NULL;
-    g_assert_false(qdev_bus_port_bind(other, "device", usb, &err));
+    g_assert_false(qdev_bus_port_bind(other, "DEVICE", usb, &err));
     error_free(err);
 
     uint8_t buf[8];
@@ -357,17 +357,17 @@ static void test_port(void) {
     } };
     g_assert_true(usb_slave_submit(dev.host, &input.transfer));
     advance_ns(100000);
-    qdev_bus_port_bind(port, "device", NULL, &error_abort);
+    qdev_bus_port_bind(port, "DEVICE", NULL, &error_abort);
     g_assert_cmpint(dev.link, ==, USB_SLAVE_DISCONNECTED);
     g_assert_cmpint(input.status, ==, USB_RET_NODEV);
     g_assert_false(dev.connected);
     g_assert_false(user_creatable_del("usb-host", NULL));
 
-    qdev_bus_port_bind(other, "device", usb, &error_abort);
+    qdev_bus_port_bind(other, "DEVICE", usb, &error_abort);
     g_assert_cmpint(dev.link, ==, USB_SLAVE_DISCONNECTED);
     object_unparent(OBJECT(other));
     object_unref(other);
-    qdev_bus_port_bind(port, "device", usb, &error_abort);
+    qdev_bus_port_bind(port, "DEVICE", usb, &error_abort);
     advance_ns(113000000);
     g_assert_true(dev.connected);
     g_assert_cmpuint(input.completions, ==, 1);

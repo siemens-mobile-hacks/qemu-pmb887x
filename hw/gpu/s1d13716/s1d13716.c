@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/core/irq.h"
-#include "hw/ssi/ssi.h"
+#include "hw/ssi/ssi-port.h"
 #include "system/debug-channel.h"
 
 #define TYPE_S1D13716 "s1d13716"
@@ -21,7 +21,8 @@ enum {
 };
 
 struct S1D13716State {
-    SSIPeripheral parent_obj;
+    DeviceState parent_obj;
+    SSITargetPort ssi_port;
     DebugChannel dbg;
     SSIBus *bus;
 
@@ -38,10 +39,12 @@ struct S1D13716State {
     qemu_irq int_out;
     qemu_irq nscs_out;
     qemu_irq srs_out;
+    qemu_irq lcdsclk_out;
+    qemu_irq sdo_out;
 };
 
-static uint32_t s1d13716_transfer(SSIPeripheral *dev, uint32_t in) {
-    S1D13716State *s = S1D13716(dev);
+static uint32_t s1d13716_transfer(SSITarget *target, uint32_t in) {
+    S1D13716State *s = S1D13716(OBJECT(target));
     uint32_t response = 0;
 
     if (!s->cs_app && s->cs_lcd)
@@ -107,12 +110,10 @@ static void s1d13716_nreset_handler(void *opaque, int _n, int level) {
     s->cmd = 0;
 }
 
-static void s1d13716_realize(SSIPeripheral *ssi, Error **_errp) {
-    DeviceState *dev = DEVICE(ssi);
-    S1D13716State *s = S1D13716(ssi);
+static void s1d13716_realize(DeviceState *dev, Error **_errp) {
+    S1D13716State *s = S1D13716(dev);
 
     debug_channel_init_device(&s->dbg, dev);
-    s->bus = ssi_create_bus(dev, "LCD");
     qdev_init_gpio_in_named(dev, s1d13716_rs_handler, "RS", 1);
     qdev_init_gpio_in_named(dev, s1d13716_ncs_app_handler, "NCS_APP", 1);
     qdev_init_gpio_in_named(dev, s1d13716_ncs_lcd_handler, "NCS_LCD", 1);
@@ -126,20 +127,41 @@ static void s1d13716_unrealize(DeviceState *dev) {
     debug_channel_cleanup(&S1D13716(dev)->dbg);
 }
 
-static void s1d13716_class_init(ObjectClass *klass, const void *_data) {
-    SSIPeripheralClass *k = SSI_PERIPHERAL_CLASS(klass);
+static void s1d13716_init(Object *obj) {
+    S1D13716State *s = S1D13716(obj);
 
-    DEVICE_CLASS(klass)->unrealize = s1d13716_unrealize;
-    k->realize = s1d13716_realize;
+    static const char *const lcd_lines[SSI_SERIAL_PINS] = {
+        [SSI_SERIAL_PIN_SCLK] = "LCDSCLK",
+        [SSI_SERIAL_PIN_MTSR] = "SDO",
+    };
+
+    s->bus = ssi_create_bus(DEVICE(obj), "LCD");
+    qdev_init_gpio_out_named(DEVICE(obj), &s->lcdsclk_out, "LCDSCLK", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &s->sdo_out, "SDO", 1);
+    pin_group_add_bus(DEVICE(obj), "LCD", &ssi_serial_pin_protocol, lcd_lines, BUS(s->bus));
+    ssi_target_port_init(&s->ssi_port, DEVICE(obj), "SSI", SSI_TARGET(obj));
+    ssi_target_port_add_serial_pins(&s->ssi_port, "HSCLK", "HSDI", "HSDO");
+}
+
+static void s1d13716_class_init(ObjectClass *klass, const void *_data) {
+    SSITargetClass *k = SSI_TARGET_CLASS(klass);
+    DeviceClass *dc = DEVICE_CLASS(klass);
+
+    dc->realize = s1d13716_realize;
+    dc->unrealize = s1d13716_unrealize;
     k->transfer = s1d13716_transfer;
-    k->cs_polarity = SSI_CS_LOW;
 }
 
 static const TypeInfo s1d13716_info = {
     .name = TYPE_S1D13716,
-    .parent = TYPE_SSI_PERIPHERAL,
+    .parent = TYPE_DEVICE,
     .instance_size = sizeof(S1D13716State),
+    .instance_init = s1d13716_init,
     .class_init = s1d13716_class_init,
+    .interfaces = (const InterfaceInfo[]) {
+        { TYPE_SSI_TARGET },
+        { NULL },
+    },
 };
 
 static void s1d13716_register_types(void) {

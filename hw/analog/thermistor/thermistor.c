@@ -59,8 +59,8 @@ static void thermistor_set_temperature(Object *obj, Visitor *v, const char *name
 static void thermistor_init(Object *obj) {
     Thermistor *s = THERMISTOR(obj);
     s->temperature = THERMISTOR_NOMINAL_CELSIUS;
-    analog_port_init(&s->a, DEVICE(obj), "a", thermistor_get_load_a);
-    analog_port_init(&s->b, DEVICE(obj), "b", thermistor_get_load_b);
+    analog_port_init(&s->a, DEVICE(obj), "A", thermistor_get_load_a);
+    analog_port_init(&s->b, DEVICE(obj), "B", thermistor_get_load_b);
 }
 
 static const Property thermistor_properties[] = {

@@ -17,6 +17,7 @@ void qdev_init_bus_port(DeviceState *dev, QDevBusPort *port,
     port->name = g_strdup(name);
     port->bus_type = bus_type;
     port->create_endpoint = create_endpoint;
+    port->flow = QDEV_BUS_PORT_FLOW_ALL;
     QLIST_INSERT_HEAD(&dev->bus_ports, port, node);
 
     object_property_add_link(OBJECT(dev), property_name, bus_type,
@@ -144,6 +145,18 @@ static QDevBusPort *bus_port_find_compatible(DeviceState *dev,
         return NULL;
     }
     return port;
+}
+
+bool qdev_bus_port_set_flow(DeviceState *dev, const char *name, unsigned flow,
+                            Error **errp)
+{
+    QDevBusPort *port = bus_port_find_compatible(dev, name, NULL, errp);
+
+    if (!port) {
+        return false;
+    }
+    port->flow = flow;
+    return true;
 }
 
 bool qdev_bus_port_check(DeviceState *dev, const char *name, BusState *bus,

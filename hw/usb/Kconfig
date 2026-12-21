@@ -22,6 +22,7 @@ config USB_SLAVE_VIRTUAL
 config USB_SLAVE_PORT
     bool
     select USB_SLAVE
+    select PIN_GROUP
 
 config USB_SLAVE
     bool

@@ -56,6 +56,16 @@ Clock *qdev_init_clock_out(DeviceState *dev, const char *name);
 Clock *qdev_get_clock_in(DeviceState *dev, const char *name);
 
 /**
+ * qdev_find_clock:
+ * @dev: the device
+ * @name: the name of the clock
+ * @output: set to whether the clock is an output
+ *
+ * Get the clock @name of @dev, or NULL if @dev has no such clock.
+ */
+Clock *qdev_find_clock(DeviceState *dev, const char *name, bool *output);
+
+/**
  * qdev_get_clock_out:
  * @dev: the device which has the clock
  * @name: the name of the clock (can't be NULL).

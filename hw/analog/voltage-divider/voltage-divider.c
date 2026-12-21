@@ -31,8 +31,8 @@ static AnalogLoad voltage_divider_get_out_load(AnalogPort *port) {
 
 static void voltage_divider_init(Object *obj) {
     VoltageDivider *s = VOLTAGE_DIVIDER(obj);
-    analog_port_init(&s->in, DEVICE(obj), "in", voltage_divider_get_in_load);
-    analog_port_init(&s->out, DEVICE(obj), "out", voltage_divider_get_out_load);
+    analog_port_init(&s->in, DEVICE(obj), "IN", voltage_divider_get_in_load);
+    analog_port_init(&s->out, DEVICE(obj), "OUT", voltage_divider_get_out_load);
 }
 
 static void voltage_divider_realize(DeviceState *dev, Error **errp) {

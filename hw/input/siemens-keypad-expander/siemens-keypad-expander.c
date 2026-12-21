@@ -3,6 +3,7 @@
 #include "qemu/module.h"
 #include "qemu/timer.h"
 #include "hw/core/irq.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/i2c/i2c.h"
 #include "system/debug-channel.h"
 #include "regs.h"
@@ -24,7 +25,9 @@ typedef struct SiemensKeypadExpanderInput {
 } SiemensKeypadExpanderInput;
 
 struct SiemensKeypadExpanderState {
-    I2CSlave parent_obj;
+    DeviceState parent_obj;
+    I2CTargetPort i2c_port;
+    uint32_t i2c_address;
     DebugChannel dbg;
     SiemensKeypadExpanderInput px_in[SIEMENS_KEYPAD_EXPANDER_LINES];
     qemu_irq px_out[SIEMENS_KEYPAD_EXPANDER_LINES];
@@ -174,8 +177,8 @@ static void siemens_keypad_expander_start_read(SiemensKeypadExpanderState *s) {
     }
 }
 
-static int siemens_keypad_expander_event(I2CSlave *i2c, enum i2c_event event) {
-    SiemensKeypadExpanderState *s = SIEMENS_KEYPAD_EXPANDER(i2c);
+static int siemens_keypad_expander_event(I2CTarget *target, enum i2c_event event) {
+    SiemensKeypadExpanderState *s = SIEMENS_KEYPAD_EXPANDER(OBJECT(target));
 
     switch (event) {
         case I2C_START_SEND:
@@ -192,8 +195,8 @@ static int siemens_keypad_expander_event(I2CSlave *i2c, enum i2c_event event) {
     return 0;
 }
 
-static uint8_t siemens_keypad_expander_recv(I2CSlave *i2c) {
-    SiemensKeypadExpanderState *s = SIEMENS_KEYPAD_EXPANDER(i2c);
+static uint8_t siemens_keypad_expander_recv(I2CTarget *target) {
+    SiemensKeypadExpanderState *s = SIEMENS_KEYPAD_EXPANDER(OBJECT(target));
     uint8_t data = s->read_index < ARRAY_SIZE(s->read_buffer) ? s->read_buffer[s->read_index] : 0;
 
     DEBUG_IO_READ(&s->dbg, s->reg, 1, data);
@@ -201,8 +204,8 @@ static uint8_t siemens_keypad_expander_recv(I2CSlave *i2c) {
     return data;
 }
 
-static int siemens_keypad_expander_send(I2CSlave *i2c, uint8_t data) {
-    SiemensKeypadExpanderState *s = SIEMENS_KEYPAD_EXPANDER(i2c);
+static int siemens_keypad_expander_send(I2CTarget *target, uint8_t data) {
+    SiemensKeypadExpanderState *s = SIEMENS_KEYPAD_EXPANDER(OBJECT(target));
 
     if (s->write_index == 0) {
         s->reg = data;
@@ -254,12 +257,19 @@ static void siemens_keypad_expander_init(Object *obj) {
     }
     qdev_init_gpio_in_named(dev, siemens_keypad_expander_handle_px_reset, "PX_RESET", 1);
     qdev_init_gpio_out_named(dev, &s->int_out, "PX_INT_OUT", 1);
+    i2c_target_port_init(&s->i2c_port, dev, "I2C", I2C_TARGET(obj), &s->i2c_address);
+    i2c_target_port_add_pins(&s->i2c_port, "SCL", "SDA");
 }
+
+static const Property siemens_keypad_expander_properties[] = {
+    DEFINE_PROP_UINT32("addr", SiemensKeypadExpanderState, i2c_address, 0),
+};
 
 static void siemens_keypad_expander_class_init(ObjectClass *klass, const void *_data) {
     DeviceClass *dc = DEVICE_CLASS(klass);
-    I2CSlaveClass *k = I2C_SLAVE_CLASS(klass);
+    I2CTargetClass *k = I2C_TARGET_CLASS(klass);
 
+    device_class_set_props(dc, siemens_keypad_expander_properties);
     device_class_set_legacy_reset(dc, siemens_keypad_expander_reset);
     dc->realize = siemens_keypad_expander_realize;
     dc->unrealize = siemens_keypad_expander_unrealize;
@@ -270,10 +280,14 @@ static void siemens_keypad_expander_class_init(ObjectClass *klass, const void *_
 
 static const TypeInfo siemens_keypad_expander_info = {
     .name = TYPE_SIEMENS_KEYPAD_EXPANDER,
-    .parent = TYPE_I2C_SLAVE,
+    .parent = TYPE_DEVICE,
     .instance_size = sizeof(SiemensKeypadExpanderState),
     .instance_init = siemens_keypad_expander_init,
     .class_init = siemens_keypad_expander_class_init,
+    .interfaces = (const InterfaceInfo[]) {
+        { TYPE_I2C_TARGET },
+        { NULL },
+    },
 };
 
 static void siemens_keypad_expander_register_types(void) {

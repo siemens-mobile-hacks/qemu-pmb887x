@@ -7,6 +7,13 @@ static const DebugRegField brf6150_set_afh_classification_params_fields[] = {
     { "MIN_GOOD",       BRF6150_SET_AFH_CLASSIFICATION_PARAMS_MIN_GOOD,     BRF6150_SET_AFH_CLASSIFICATION_PARAMS_MIN_GOOD_SHIFT,       NULL,   0 },
 };
 
+static const DebugRegField brf6150_write_codec_config_fields[] = {
+    { "CLOCK_KHZ",  BRF6150_WRITE_CODEC_CONFIG_CLOCK_KHZ,   BRF6150_WRITE_CODEC_CONFIG_CLOCK_KHZ_SHIFT, NULL,   0 },
+    { "SLAVE",      BRF6150_WRITE_CODEC_CONFIG_SLAVE,       BRF6150_WRITE_CODEC_CONFIG_SLAVE_SHIFT,     NULL,   0 },
+    { "UNK17",      BRF6150_WRITE_CODEC_CONFIG_UNK17,       BRF6150_WRITE_CODEC_CONFIG_UNK17_SHIFT,     NULL,   0 },
+    { "UNK24",      BRF6150_WRITE_CODEC_CONFIG_UNK24,       BRF6150_WRITE_CODEC_CONFIG_UNK24_SHIFT,     NULL,   0 },
+};
+
 static const DebugRegValue brf6150_get_system_status_fields_chip_mode_values[] = {
     { "PALAU",  BRF6150_GET_SYSTEM_STATUS_CHIP_MODE_PALAU },
     { "TI",     BRF6150_GET_SYSTEM_STATUS_CHIP_MODE_TI },
@@ -198,7 +205,7 @@ static const DebugReg brf6150_regs[] = {
     { "SET_AFH_CLASSIFICATION_PARAMS",  BRF6150_SET_AFH_CLASSIFICATION_PARAMS,  brf6150_set_afh_classification_params_fields,   ARRAY_SIZE(brf6150_set_afh_classification_params_fields) },
     { "OVERRIDE_POWER",                 BRF6150_OVERRIDE_POWER,                 NULL,                                           0 },
     { "SET_PROTOCOL_MODE",              BRF6150_SET_PROTOCOL_MODE,              NULL,                                           0 },
-    { "WRITE_CODEC_CONFIG",             BRF6150_WRITE_CODEC_CONFIG,             NULL,                                           0 },
+    { "WRITE_CODEC_CONFIG",             BRF6150_WRITE_CODEC_CONFIG,             brf6150_write_codec_config_fields,              ARRAY_SIZE(brf6150_write_codec_config_fields) },
     { "SET_ACK_THRESHOLD",              BRF6150_SET_ACK_THRESHOLD,              NULL,                                           0 },
     { "SET_RF_PROFILE",                 BRF6150_SET_RF_PROFILE,                 NULL,                                           0 },
     { "SET_SETTLING_TIME",              BRF6150_SET_SETTLING_TIME,              NULL,                                           0 },

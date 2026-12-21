@@ -7599,7 +7599,7 @@ static void arm9e_set_fetch_cycles(DisasContext *dc, CPUState *cpu,
                                    dc->base.code_mmuidx, true, &host, 0);
     ram_addr_t offset;
     MemoryRegion *mr;
-    uint8_t kind;
+    MemoryFetchKind kind;
     uint64_t mcycles;
 
     if ((flags & TLB_INVALID_MASK) || !host) {

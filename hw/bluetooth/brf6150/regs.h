@@ -34,6 +34,14 @@
 
 /* Configure the ISLAND2 audio codec interface with a 14-byte record */
 #define BRF6150_WRITE_CODEC_CONFIG                              0xFE08
+#define BRF6150_WRITE_CODEC_CONFIG_CLOCK_KHZ                    MAKE_64BIT_MASK(0, 16)   // PCM clock in kHz
+#define BRF6150_WRITE_CODEC_CONFIG_CLOCK_KHZ_SHIFT              0
+#define BRF6150_WRITE_CODEC_CONFIG_SLAVE                        BIT(16)                  // Selects PCM slave mode (FFFFA5C8 bit 11, required by RESET_PCM_INTERFACE)
+#define BRF6150_WRITE_CODEC_CONFIG_SLAVE_SHIFT                  16
+#define BRF6150_WRITE_CODEC_CONFIG_UNK17                        BIT(17)                  // Copied to FFFFA5C8 bits 12 and 13
+#define BRF6150_WRITE_CODEC_CONFIG_UNK17_SHIFT                  17
+#define BRF6150_WRITE_CODEC_CONFIG_UNK24                        MAKE_64BIT_MASK(24, 5)   // Passed shifted left by 3 to the PCM clock setup at 0x24544
+#define BRF6150_WRITE_CODEC_CONFIG_UNK24_SHIFT                  24
 
 /* Set the completed packet acknowledgement threshold */
 #define BRF6150_SET_ACK_THRESHOLD                               0xFE0A

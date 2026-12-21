@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 
+#include "hw/core/memory-bus.h"
 #include "hw/core/irq.h"
 #include "hw/core/sysbus.h"
 #include "qemu/bswap.h"
@@ -76,6 +77,7 @@ enum Bcm2141Indication {
 struct Bcm2141 {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
+    MemoryBusPort bus_port;
     DebugChannel dbg;
     qemu_irq irq;
     Bcm2141State state;
@@ -250,6 +252,7 @@ static void bcm2141_init(Object *obj) {
 
     memory_region_init_io(&s->mmio, obj, &bcm2141_ops, s, TYPE_BCM2141, BCM2141_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->mmio);
+    memory_bus_port_init(&s->bus_port, DEVICE(obj), &s->mmio, 0);
     qdev_init_gpio_out_named(DEVICE(obj), &s->irq, "IRQ", 1);
 }
 

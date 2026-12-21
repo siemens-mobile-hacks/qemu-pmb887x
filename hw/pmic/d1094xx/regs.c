@@ -13,10 +13,10 @@ static const DebugRegField d1094xx_identification_fields[] = {
 };
 
 static const DebugRegField d1094xx_irq_status_1_fields[] = {
-    { "CHARGER",        D1094XX_IRQ_STATUS_1_CHARGER,       D1094XX_IRQ_STATUS_1_CHARGER_SHIFT,         NULL,   0 },
-    { "OVER_TEMP",      D1094XX_IRQ_STATUS_1_OVER_TEMP,     D1094XX_IRQ_STATUS_1_OVER_TEMP_SHIFT,       NULL,   0 },
-    { "CHARGER_EVENT",  D1094XX_IRQ_STATUS_1_CHARGER_EVENT, D1094XX_IRQ_STATUS_1_CHARGER_EVENT_SHIFT,   NULL,   0 },
-    { "UV_AUDIO_REGA",  D1094XX_IRQ_STATUS_1_UV_AUDIO_REGA, D1094XX_IRQ_STATUS_1_UV_AUDIO_REGA_SHIFT,   NULL,   0 },
+    { "CHARGER",            D1094XX_IRQ_STATUS_1_CHARGER,           D1094XX_IRQ_STATUS_1_CHARGER_SHIFT,         NULL,   0 },
+    { "OVER_TEMP",          D1094XX_IRQ_STATUS_1_OVER_TEMP,         D1094XX_IRQ_STATUS_1_OVER_TEMP_SHIFT,       NULL,   0 },
+    { "CHARGE_MEASURED",    D1094XX_IRQ_STATUS_1_CHARGE_MEASURED,   D1094XX_IRQ_STATUS_1_CHARGE_MEASURED_SHIFT, NULL,   0 },
+    { "UV_AUDIO_REGA",      D1094XX_IRQ_STATUS_1_UV_AUDIO_REGA,     D1094XX_IRQ_STATUS_1_UV_AUDIO_REGA_SHIFT,   NULL,   0 },
 };
 
 static const DebugRegField d1094xx_irq_status_2_fields[] = {
@@ -36,60 +36,136 @@ static const DebugRegField d1094xx_irq_mask_2_fields[] = {
 };
 
 static const DebugRegField d1094xx_turnoff_reason_fields[] = {
+    { "VBATT_OV",       D1094XX_TURNOFF_REASON_VBATT_OV,        D1094XX_TURNOFF_REASON_VBATT_OV_SHIFT,          NULL,   0 },
     { "WATCHDOG_LATE",  D1094XX_TURNOFF_REASON_WATCHDOG_LATE,   D1094XX_TURNOFF_REASON_WATCHDOG_LATE_SHIFT,     NULL,   0 },
     { "WATCHDOG_EARLY", D1094XX_TURNOFF_REASON_WATCHDOG_EARLY,  D1094XX_TURNOFF_REASON_WATCHDOG_EARLY_SHIFT,    NULL,   0 },
     { "POWEROFF",       D1094XX_TURNOFF_REASON_POWEROFF,        D1094XX_TURNOFF_REASON_POWEROFF_SHIFT,          NULL,   0 },
+    { "UV_VREG1",       D1094XX_TURNOFF_REASON_UV_VREG1,        D1094XX_TURNOFF_REASON_UV_VREG1_SHIFT,          NULL,   0 },
+    { "UV_VREG2A",      D1094XX_TURNOFF_REASON_UV_VREG2A,       D1094XX_TURNOFF_REASON_UV_VREG2A_SHIFT,         NULL,   0 },
+    { "UV_VREG3",       D1094XX_TURNOFF_REASON_UV_VREG3,        D1094XX_TURNOFF_REASON_UV_VREG3_SHIFT,          NULL,   0 },
 };
 
 static const DebugRegField d1094xx_supply_enable_1_fields[] = {
     { "VREG1_EN",       D1094XX_SUPPLY_ENABLE_1_VREG1_EN,       D1094XX_SUPPLY_ENABLE_1_VREG1_EN_SHIFT,     NULL,   0 },
     { "VREG2B_EN",      D1094XX_SUPPLY_ENABLE_1_VREG2B_EN,      D1094XX_SUPPLY_ENABLE_1_VREG2B_EN_SHIFT,    NULL,   0 },
+    { "VREGMEM1_EN",    D1094XX_SUPPLY_ENABLE_1_VREGMEM1_EN,    D1094XX_SUPPLY_ENABLE_1_VREGMEM1_EN_SHIFT,  NULL,   0 },
+    { "VREGMEM2_EN",    D1094XX_SUPPLY_ENABLE_1_VREGMEM2_EN,    D1094XX_SUPPLY_ENABLE_1_VREGMEM2_EN_SHIFT,  NULL,   0 },
     { "VSIMREGA_EN",    D1094XX_SUPPLY_ENABLE_1_VSIMREGA_EN,    D1094XX_SUPPLY_ENABLE_1_VSIMREGA_EN_SHIFT,  NULL,   0 },
     { "VSIMREGB_EN",    D1094XX_SUPPLY_ENABLE_1_VSIMREGB_EN,    D1094XX_SUPPLY_ENABLE_1_VSIMREGB_EN_SHIFT,  NULL,   0 },
     { "VAUDREGA_EN",    D1094XX_SUPPLY_ENABLE_1_VAUDREGA_EN,    D1094XX_SUPPLY_ENABLE_1_VAUDREGA_EN_SHIFT,  NULL,   0 },
     { "VAUDREGB_EN",    D1094XX_SUPPLY_ENABLE_1_VAUDREGB_EN,    D1094XX_SUPPLY_ENABLE_1_VAUDREGB_EN_SHIFT,  NULL,   0 },
-    { "VREGMEM1_EN",    D1094XX_SUPPLY_ENABLE_1_VREGMEM1_EN,    D1094XX_SUPPLY_ENABLE_1_VREGMEM1_EN_SHIFT,  NULL,   0 },
-    { "VREGMEM2_EN",    D1094XX_SUPPLY_ENABLE_1_VREGMEM2_EN,    D1094XX_SUPPLY_ENABLE_1_VREGMEM2_EN_SHIFT,  NULL,   0 },
 };
 
 static const DebugRegField d1094xx_supply_enable_2_fields[] = {
-    { "VIBRA_EN",   D1094XX_SUPPLY_ENABLE_2_VIBRA_EN,   D1094XX_SUPPLY_ENABLE_2_VIBRA_EN_SHIFT,     NULL,   0 },
     { "VREGUSB_EN", D1094XX_SUPPLY_ENABLE_2_VREGUSB_EN, D1094XX_SUPPLY_ENABLE_2_VREGUSB_EN_SHIFT,   NULL,   0 },
+    { "USBHS1_EN",  D1094XX_SUPPLY_ENABLE_2_USBHS1_EN,  D1094XX_SUPPLY_ENABLE_2_USBHS1_EN_SHIFT,    NULL,   0 },
     { "VBOOST_EN",  D1094XX_SUPPLY_ENABLE_2_VBOOST_EN,  D1094XX_SUPPLY_ENABLE_2_VBOOST_EN_SHIFT,    NULL,   0 },
-    { "VLPREG_EN",  D1094XX_SUPPLY_ENABLE_2_VLPREG_EN,  D1094XX_SUPPLY_ENABLE_2_VLPREG_EN_SHIFT,    NULL,   0 },
+    { "VBUCK_EN",   D1094XX_SUPPLY_ENABLE_2_VBUCK_EN,   D1094XX_SUPPLY_ENABLE_2_VBUCK_EN_SHIFT,     NULL,   0 },
+    { "MICBIAS_EN", D1094XX_SUPPLY_ENABLE_2_MICBIAS_EN, D1094XX_SUPPLY_ENABLE_2_MICBIAS_EN_SHIFT,   NULL,   0 },
 };
 
-static const DebugRegField d1094xx_rf_enable_fields[] = {
-    { "VRF1_EN",    D1094XX_RF_ENABLE_VRF1_EN,  D1094XX_RF_ENABLE_VRF1_EN_SHIFT,    NULL,   0 },
-    { "VRF2_EN",    D1094XX_RF_ENABLE_VRF2_EN,  D1094XX_RF_ENABLE_VRF2_EN_SHIFT,    NULL,   0 },
-    { "VRF3_EN",    D1094XX_RF_ENABLE_VRF3_EN,  D1094XX_RF_ENABLE_VRF3_EN_SHIFT,    NULL,   0 },
+static const DebugRegValue d1094xx_supply_enable_3_fields_vrf1_control_values[] = {
+    { "PIN",        D1094XX_SUPPLY_ENABLE_3_VRF1_CONTROL_PIN },
+    { "REGISTER",   D1094XX_SUPPLY_ENABLE_3_VRF1_CONTROL_REGISTER },
 };
 
-static const DebugRegField d1094xx_supply_control_1_fields[] = {
-    { "VREG1_MODE",     D1094XX_SUPPLY_CONTROL_1_VREG1_MODE,    D1094XX_SUPPLY_CONTROL_1_VREG1_MODE_SHIFT,      NULL,   0 },
-    { "VREG2_LEVEL",    D1094XX_SUPPLY_CONTROL_1_VREG2_LEVEL,   D1094XX_SUPPLY_CONTROL_1_VREG2_LEVEL_SHIFT,     NULL,   0 },
-    { "VREG3_LEVEL",    D1094XX_SUPPLY_CONTROL_1_VREG3_LEVEL,   D1094XX_SUPPLY_CONTROL_1_VREG3_LEVEL_SHIFT,     NULL,   0 },
-    { "STEPDOWN_MODE",  D1094XX_SUPPLY_CONTROL_1_STEPDOWN_MODE, D1094XX_SUPPLY_CONTROL_1_STEPDOWN_MODE_SHIFT,   NULL,   0 },
+static const DebugRegValue d1094xx_supply_enable_3_fields_vrf2_control_values[] = {
+    { "PIN",        D1094XX_SUPPLY_ENABLE_3_VRF2_CONTROL_PIN },
+    { "REGISTER",   D1094XX_SUPPLY_ENABLE_3_VRF2_CONTROL_REGISTER },
 };
 
-static const DebugRegField d1094xx_supply_mode_fields[] = {
-    { "VSIMREGA_MODE",  D1094XX_SUPPLY_MODE_VSIMREGA_MODE,  D1094XX_SUPPLY_MODE_VSIMREGA_MODE_SHIFT,    NULL,   0 },
-    { "VAUDREGA_MODE",  D1094XX_SUPPLY_MODE_VAUDREGA_MODE,  D1094XX_SUPPLY_MODE_VAUDREGA_MODE_SHIFT,    NULL,   0 },
-    { "VAUDREGB_MODE",  D1094XX_SUPPLY_MODE_VAUDREGB_MODE,  D1094XX_SUPPLY_MODE_VAUDREGB_MODE_SHIFT,    NULL,   0 },
+static const DebugRegValue d1094xx_supply_enable_3_fields_vrf3_control_values[] = {
+    { "PIN",        D1094XX_SUPPLY_ENABLE_3_VRF3_CONTROL_PIN },
+    { "REGISTER",   D1094XX_SUPPLY_ENABLE_3_VRF3_CONTROL_REGISTER },
 };
 
-static const DebugRegValue d1094xx_rf_voltage_fields_vrf1_level_values[] = {
-    { "2850MV", D1094XX_RF_VOLTAGE_VRF1_LEVEL_2850MV },
+static const DebugRegField d1094xx_supply_enable_3_fields[] = {
+    { "VRF1_EN",        D1094XX_SUPPLY_ENABLE_3_VRF1_EN,        D1094XX_SUPPLY_ENABLE_3_VRF1_EN_SHIFT,      NULL,                                               0 },
+    { "VRF2_EN",        D1094XX_SUPPLY_ENABLE_3_VRF2_EN,        D1094XX_SUPPLY_ENABLE_3_VRF2_EN_SHIFT,      NULL,                                               0 },
+    { "VRF3_EN",        D1094XX_SUPPLY_ENABLE_3_VRF3_EN,        D1094XX_SUPPLY_ENABLE_3_VRF3_EN_SHIFT,      NULL,                                               0 },
+    { "VRF1_CONTROL",   D1094XX_SUPPLY_ENABLE_3_VRF1_CONTROL,   D1094XX_SUPPLY_ENABLE_3_VRF1_CONTROL_SHIFT, d1094xx_supply_enable_3_fields_vrf1_control_values, ARRAY_SIZE(d1094xx_supply_enable_3_fields_vrf1_control_values) },
+    { "VRF2_CONTROL",   D1094XX_SUPPLY_ENABLE_3_VRF2_CONTROL,   D1094XX_SUPPLY_ENABLE_3_VRF2_CONTROL_SHIFT, d1094xx_supply_enable_3_fields_vrf2_control_values, ARRAY_SIZE(d1094xx_supply_enable_3_fields_vrf2_control_values) },
+    { "VRF3_CONTROL",   D1094XX_SUPPLY_ENABLE_3_VRF3_CONTROL,   D1094XX_SUPPLY_ENABLE_3_VRF3_CONTROL_SHIFT, d1094xx_supply_enable_3_fields_vrf3_control_values, ARRAY_SIZE(d1094xx_supply_enable_3_fields_vrf3_control_values) },
 };
 
-static const DebugRegValue d1094xx_rf_voltage_fields_vrf2_level_values[] = {
-    { "2850MV", D1094XX_RF_VOLTAGE_VRF2_LEVEL_2850MV },
+static const DebugRegValue d1094xx_supply_voltage_1_fields_vreg1_values[] = {
+    { "2650MV", D1094XX_SUPPLY_VOLTAGE_1_VREG1_2650MV },
+    { "2900MV", D1094XX_SUPPLY_VOLTAGE_1_VREG1_2900MV },
 };
 
-static const DebugRegField d1094xx_rf_voltage_fields[] = {
-    { "VRF1_LEVEL", D1094XX_RF_VOLTAGE_VRF1_LEVEL,  D1094XX_RF_VOLTAGE_VRF1_LEVEL_SHIFT,    d1094xx_rf_voltage_fields_vrf1_level_values,    ARRAY_SIZE(d1094xx_rf_voltage_fields_vrf1_level_values) },
-    { "VRF2_LEVEL", D1094XX_RF_VOLTAGE_VRF2_LEVEL,  D1094XX_RF_VOLTAGE_VRF2_LEVEL_SHIFT,    d1094xx_rf_voltage_fields_vrf2_level_values,    ARRAY_SIZE(d1094xx_rf_voltage_fields_vrf2_level_values) },
-    { "VRF3_LEVEL", D1094XX_RF_VOLTAGE_VRF3_LEVEL,  D1094XX_RF_VOLTAGE_VRF3_LEVEL_SHIFT,    NULL,                                           0 },
+static const DebugRegValue d1094xx_supply_voltage_1_fields_vreg2b_values[] = {
+    { "1300MV", D1094XX_SUPPLY_VOLTAGE_1_VREG2B_1300MV },
+    { "1400MV", D1094XX_SUPPLY_VOLTAGE_1_VREG2B_1400MV },
+    { "1500MV", D1094XX_SUPPLY_VOLTAGE_1_VREG2B_1500MV },
+};
+
+static const DebugRegValue d1094xx_supply_voltage_1_fields_vreg2a_values[] = {
+    { "1300MV", D1094XX_SUPPLY_VOLTAGE_1_VREG2A_1300MV },
+    { "1400MV", D1094XX_SUPPLY_VOLTAGE_1_VREG2A_1400MV },
+    { "1500MV", D1094XX_SUPPLY_VOLTAGE_1_VREG2A_1500MV },
+};
+
+static const DebugRegValue d1094xx_supply_voltage_1_fields_vreg3_values[] = {
+    { "2500MV", D1094XX_SUPPLY_VOLTAGE_1_VREG3_2500MV },
+    { "2650MV", D1094XX_SUPPLY_VOLTAGE_1_VREG3_2650MV },
+};
+
+static const DebugRegField d1094xx_supply_voltage_1_fields[] = {
+    { "VREG1",  D1094XX_SUPPLY_VOLTAGE_1_VREG1,     D1094XX_SUPPLY_VOLTAGE_1_VREG1_SHIFT,   d1094xx_supply_voltage_1_fields_vreg1_values,   ARRAY_SIZE(d1094xx_supply_voltage_1_fields_vreg1_values) },
+    { "VREG2B", D1094XX_SUPPLY_VOLTAGE_1_VREG2B,    D1094XX_SUPPLY_VOLTAGE_1_VREG2B_SHIFT,  d1094xx_supply_voltage_1_fields_vreg2b_values,  ARRAY_SIZE(d1094xx_supply_voltage_1_fields_vreg2b_values) },
+    { "VREG2A", D1094XX_SUPPLY_VOLTAGE_1_VREG2A,    D1094XX_SUPPLY_VOLTAGE_1_VREG2A_SHIFT,  d1094xx_supply_voltage_1_fields_vreg2a_values,  ARRAY_SIZE(d1094xx_supply_voltage_1_fields_vreg2a_values) },
+    { "VREG3",  D1094XX_SUPPLY_VOLTAGE_1_VREG3,     D1094XX_SUPPLY_VOLTAGE_1_VREG3_SHIFT,   d1094xx_supply_voltage_1_fields_vreg3_values,   ARRAY_SIZE(d1094xx_supply_voltage_1_fields_vreg3_values) },
+};
+
+static const DebugRegValue d1094xx_supply_voltage_2_fields_vregmem1_values[] = {
+    { "1800MV", D1094XX_SUPPLY_VOLTAGE_2_VREGMEM1_1800MV },
+    { "2500MV", D1094XX_SUPPLY_VOLTAGE_2_VREGMEM1_2500MV },
+};
+
+static const DebugRegValue d1094xx_supply_voltage_2_fields_vsimrega_values[] = {
+    { "1800MV", D1094XX_SUPPLY_VOLTAGE_2_VSIMREGA_1800MV },
+    { "2900MV", D1094XX_SUPPLY_VOLTAGE_2_VSIMREGA_2900MV },
+};
+
+static const DebugRegValue d1094xx_supply_voltage_2_fields_vsimregb_values[] = {
+    { "1800MV", D1094XX_SUPPLY_VOLTAGE_2_VSIMREGB_1800MV },
+    { "2900MV", D1094XX_SUPPLY_VOLTAGE_2_VSIMREGB_2900MV },
+};
+
+static const DebugRegValue d1094xx_supply_voltage_2_fields_vbuck_values[] = {
+    { "1500MV", D1094XX_SUPPLY_VOLTAGE_2_VBUCK_1500MV },
+    { "2100MV", D1094XX_SUPPLY_VOLTAGE_2_VBUCK_2100MV },
+};
+
+static const DebugRegField d1094xx_supply_voltage_2_fields[] = {
+    { "VREGMEM1",   D1094XX_SUPPLY_VOLTAGE_2_VREGMEM1,  D1094XX_SUPPLY_VOLTAGE_2_VREGMEM1_SHIFT,    d1094xx_supply_voltage_2_fields_vregmem1_values,    ARRAY_SIZE(d1094xx_supply_voltage_2_fields_vregmem1_values) },
+    { "VSIMREGA",   D1094XX_SUPPLY_VOLTAGE_2_VSIMREGA,  D1094XX_SUPPLY_VOLTAGE_2_VSIMREGA_SHIFT,    d1094xx_supply_voltage_2_fields_vsimrega_values,    ARRAY_SIZE(d1094xx_supply_voltage_2_fields_vsimrega_values) },
+    { "VSIMREGB",   D1094XX_SUPPLY_VOLTAGE_2_VSIMREGB,  D1094XX_SUPPLY_VOLTAGE_2_VSIMREGB_SHIFT,    d1094xx_supply_voltage_2_fields_vsimregb_values,    ARRAY_SIZE(d1094xx_supply_voltage_2_fields_vsimregb_values) },
+    { "VBUCK",      D1094XX_SUPPLY_VOLTAGE_2_VBUCK,     D1094XX_SUPPLY_VOLTAGE_2_VBUCK_SHIFT,       d1094xx_supply_voltage_2_fields_vbuck_values,       ARRAY_SIZE(d1094xx_supply_voltage_2_fields_vbuck_values) },
+};
+
+static const DebugRegValue d1094xx_supply_voltage_3_fields_vrf1_values[] = {
+    { "2500MV", D1094XX_SUPPLY_VOLTAGE_3_VRF1_2500MV },
+    { "2700MV", D1094XX_SUPPLY_VOLTAGE_3_VRF1_2700MV },
+    { "2850MV", D1094XX_SUPPLY_VOLTAGE_3_VRF1_2850MV },
+};
+
+static const DebugRegValue d1094xx_supply_voltage_3_fields_vrf2_values[] = {
+    { "1500MV", D1094XX_SUPPLY_VOLTAGE_3_VRF2_1500MV },
+    { "2700MV", D1094XX_SUPPLY_VOLTAGE_3_VRF2_2700MV },
+    { "2850MV", D1094XX_SUPPLY_VOLTAGE_3_VRF2_2850MV },
+};
+
+static const DebugRegValue d1094xx_supply_voltage_3_fields_vrf3_values[] = {
+    { "1800MV", D1094XX_SUPPLY_VOLTAGE_3_VRF3_1800MV },
+    { "2700MV", D1094XX_SUPPLY_VOLTAGE_3_VRF3_2700MV },
+    { "2850MV", D1094XX_SUPPLY_VOLTAGE_3_VRF3_2850MV },
+};
+
+static const DebugRegField d1094xx_supply_voltage_3_fields[] = {
+    { "VRF1",   D1094XX_SUPPLY_VOLTAGE_3_VRF1,  D1094XX_SUPPLY_VOLTAGE_3_VRF1_SHIFT,    d1094xx_supply_voltage_3_fields_vrf1_values,    ARRAY_SIZE(d1094xx_supply_voltage_3_fields_vrf1_values) },
+    { "VRF2",   D1094XX_SUPPLY_VOLTAGE_3_VRF2,  D1094XX_SUPPLY_VOLTAGE_3_VRF2_SHIFT,    d1094xx_supply_voltage_3_fields_vrf2_values,    ARRAY_SIZE(d1094xx_supply_voltage_3_fields_vrf2_values) },
+    { "VRF3",   D1094XX_SUPPLY_VOLTAGE_3_VRF3,  D1094XX_SUPPLY_VOLTAGE_3_VRF3_SHIFT,    d1094xx_supply_voltage_3_fields_vrf3_values,    ARRAY_SIZE(d1094xx_supply_voltage_3_fields_vrf3_values) },
 };
 
 static const DebugRegField d1094xx_light_enable_fields[] = {
@@ -136,11 +212,12 @@ static const DebugRegField d1094xx_light_pwm2_fields[] = {
 };
 
 static const DebugRegField d1094xx_light_control_fields[] = {
-    { "LED1_EN",    D1094XX_LIGHT_CONTROL_LED1_EN,      D1094XX_LIGHT_CONTROL_LED1_EN_SHIFT,    NULL,   0 },
-    { "LED2_EN",    D1094XX_LIGHT_CONTROL_LED2_EN,      D1094XX_LIGHT_CONTROL_LED2_EN_SHIFT,    NULL,   0 },
-    { "PWM1_EN",    D1094XX_LIGHT_CONTROL_PWM1_EN,      D1094XX_LIGHT_CONTROL_PWM1_EN_SHIFT,    NULL,   0 },
-    { "PWM2_EN",    D1094XX_LIGHT_CONTROL_PWM2_EN,      D1094XX_LIGHT_CONTROL_PWM2_EN_SHIFT,    NULL,   0 },
-    { "MASTER_EN",  D1094XX_LIGHT_CONTROL_MASTER_EN,    D1094XX_LIGHT_CONTROL_MASTER_EN_SHIFT,  NULL,   0 },
+    { "LED1_EN",        D1094XX_LIGHT_CONTROL_LED1_EN,          D1094XX_LIGHT_CONTROL_LED1_EN_SHIFT,        NULL,   0 },
+    { "LED_PATTERN_EN", D1094XX_LIGHT_CONTROL_LED_PATTERN_EN,   D1094XX_LIGHT_CONTROL_LED_PATTERN_EN_SHIFT, NULL,   0 },
+    { "LED2_EN",        D1094XX_LIGHT_CONTROL_LED2_EN,          D1094XX_LIGHT_CONTROL_LED2_EN_SHIFT,        NULL,   0 },
+    { "PWM1_EN",        D1094XX_LIGHT_CONTROL_PWM1_EN,          D1094XX_LIGHT_CONTROL_PWM1_EN_SHIFT,        NULL,   0 },
+    { "PWM2_EN",        D1094XX_LIGHT_CONTROL_PWM2_EN,          D1094XX_LIGHT_CONTROL_PWM2_EN_SHIFT,        NULL,   0 },
+    { "MASTER_EN",      D1094XX_LIGHT_CONTROL_MASTER_EN,        D1094XX_LIGHT_CONTROL_MASTER_EN_SHIFT,      NULL,   0 },
 };
 
 static const DebugRegField d1094xx_led_pattern_1_fields[] = {
@@ -203,14 +280,23 @@ static const DebugRegField d1094xx_vibra_fields[] = {
 };
 
 static const DebugRegField d1094xx_pp_amplifier_1_fields[] = {
-    { "PATH_1_SOURCE",  D1094XX_PP_AMPLIFIER_1_PATH_1_SOURCE,   D1094XX_PP_AMPLIFIER_1_PATH_1_SOURCE_SHIFT, NULL,   0 },
-    { "PATH_1_EN",      D1094XX_PP_AMPLIFIER_1_PATH_1_EN,       D1094XX_PP_AMPLIFIER_1_PATH_1_EN_SHIFT,     NULL,   0 },
-    { "PATH_2_SOURCE",  D1094XX_PP_AMPLIFIER_1_PATH_2_SOURCE,   D1094XX_PP_AMPLIFIER_1_PATH_2_SOURCE_SHIFT, NULL,   0 },
-    { "PATH_2_EN",      D1094XX_PP_AMPLIFIER_1_PATH_2_EN,       D1094XX_PP_AMPLIFIER_1_PATH_2_EN_SHIFT,     NULL,   0 },
+    { "PATH_1_GAIN",    D1094XX_PP_AMPLIFIER_1_PATH_1_GAIN, D1094XX_PP_AMPLIFIER_1_PATH_1_GAIN_SHIFT,   NULL,   0 },
+    { "PATH_1_EN",      D1094XX_PP_AMPLIFIER_1_PATH_1_EN,   D1094XX_PP_AMPLIFIER_1_PATH_1_EN_SHIFT,     NULL,   0 },
+    { "PATH_2_GAIN",    D1094XX_PP_AMPLIFIER_1_PATH_2_GAIN, D1094XX_PP_AMPLIFIER_1_PATH_2_GAIN_SHIFT,   NULL,   0 },
+    { "PATH_2_EN",      D1094XX_PP_AMPLIFIER_1_PATH_2_EN,   D1094XX_PP_AMPLIFIER_1_PATH_2_EN_SHIFT,     NULL,   0 },
+};
+
+static const DebugRegValue d1094xx_switch_mux_1_fields_path_1_input_values[] = {
+    { "MIC1",   D1094XX_SWITCH_MUX_1_PATH_1_INPUT_MIC1 },
+};
+
+static const DebugRegValue d1094xx_switch_mux_1_fields_path_2_input_values[] = {
+    { "MIC1",   D1094XX_SWITCH_MUX_1_PATH_2_INPUT_MIC1 },
 };
 
 static const DebugRegField d1094xx_switch_mux_1_fields[] = {
-    { "VALUE",  D1094XX_SWITCH_MUX_1_VALUE, D1094XX_SWITCH_MUX_1_VALUE_SHIFT,   NULL,   0 },
+    { "PATH_1_INPUT",   D1094XX_SWITCH_MUX_1_PATH_1_INPUT,  D1094XX_SWITCH_MUX_1_PATH_1_INPUT_SHIFT,    d1094xx_switch_mux_1_fields_path_1_input_values,    ARRAY_SIZE(d1094xx_switch_mux_1_fields_path_1_input_values) },
+    { "PATH_2_INPUT",   D1094XX_SWITCH_MUX_1_PATH_2_INPUT,  D1094XX_SWITCH_MUX_1_PATH_2_INPUT_SHIFT,    d1094xx_switch_mux_1_fields_path_2_input_values,    ARRAY_SIZE(d1094xx_switch_mux_1_fields_path_2_input_values) },
 };
 
 static const DebugRegField d1094xx_pp_route_1_fields[] = {
@@ -218,19 +304,19 @@ static const DebugRegField d1094xx_pp_route_1_fields[] = {
 };
 
 static const DebugRegField d1094xx_adc_control_fields[] = {
-    { "VALUE",  D1094XX_ADC_CONTROL_VALUE,  D1094XX_ADC_CONTROL_VALUE_SHIFT,    NULL,   0 },
+    { "EN", D1094XX_ADC_CONTROL_EN, D1094XX_ADC_CONTROL_EN_SHIFT,   NULL,   0 },
 };
 
 static const DebugRegField d1094xx_pp_amplifier_2_fields[] = {
-    { "PATH_1_SOURCE",  D1094XX_PP_AMPLIFIER_2_PATH_1_SOURCE,   D1094XX_PP_AMPLIFIER_2_PATH_1_SOURCE_SHIFT, NULL,   0 },
-    { "PATH_1_EN",      D1094XX_PP_AMPLIFIER_2_PATH_1_EN,       D1094XX_PP_AMPLIFIER_2_PATH_1_EN_SHIFT,     NULL,   0 },
-    { "PATH_2_SOURCE",  D1094XX_PP_AMPLIFIER_2_PATH_2_SOURCE,   D1094XX_PP_AMPLIFIER_2_PATH_2_SOURCE_SHIFT, NULL,   0 },
-    { "PATH_2_EN",      D1094XX_PP_AMPLIFIER_2_PATH_2_EN,       D1094XX_PP_AMPLIFIER_2_PATH_2_EN_SHIFT,     NULL,   0 },
+    { "PATH_1_GAIN",    D1094XX_PP_AMPLIFIER_2_PATH_1_GAIN, D1094XX_PP_AMPLIFIER_2_PATH_1_GAIN_SHIFT,   NULL,   0 },
+    { "PATH_1_EN",      D1094XX_PP_AMPLIFIER_2_PATH_1_EN,   D1094XX_PP_AMPLIFIER_2_PATH_1_EN_SHIFT,     NULL,   0 },
+    { "PATH_2_GAIN",    D1094XX_PP_AMPLIFIER_2_PATH_2_GAIN, D1094XX_PP_AMPLIFIER_2_PATH_2_GAIN_SHIFT,   NULL,   0 },
+    { "PATH_2_EN",      D1094XX_PP_AMPLIFIER_2_PATH_2_EN,   D1094XX_PP_AMPLIFIER_2_PATH_2_EN_SHIFT,     NULL,   0 },
 };
 
 static const DebugRegField d1094xx_switch_mux_2_fields[] = {
-    { "VALUE",      D1094XX_SWITCH_MUX_2_VALUE,     D1094XX_SWITCH_MUX_2_VALUE_SHIFT,       NULL,   0 },
-    { "VLPREG_EN",  D1094XX_SWITCH_MUX_2_VLPREG_EN, D1094XX_SWITCH_MUX_2_VLPREG_EN_SHIFT,   NULL,   0 },
+    { "VALUE",      D1094XX_SWITCH_MUX_2_VALUE,         D1094XX_SWITCH_MUX_2_VALUE_SHIFT,       NULL,   0 },
+    { "MICBIAS_EN", D1094XX_SWITCH_MUX_2_MICBIAS_EN,    D1094XX_SWITCH_MUX_2_MICBIAS_EN_SHIFT,  NULL,   0 },
 };
 
 static const DebugRegField d1094xx_pp_route_2_fields[] = {
@@ -315,10 +401,10 @@ static const DebugReg d1094xx_regs[] = {
     { "TURNOFF_REASON",     D1094XX_TURNOFF_REASON,     d1094xx_turnoff_reason_fields,      ARRAY_SIZE(d1094xx_turnoff_reason_fields) },
     { "SUPPLY_ENABLE_1",    D1094XX_SUPPLY_ENABLE_1,    d1094xx_supply_enable_1_fields,     ARRAY_SIZE(d1094xx_supply_enable_1_fields) },
     { "SUPPLY_ENABLE_2",    D1094XX_SUPPLY_ENABLE_2,    d1094xx_supply_enable_2_fields,     ARRAY_SIZE(d1094xx_supply_enable_2_fields) },
-    { "RF_ENABLE",          D1094XX_RF_ENABLE,          d1094xx_rf_enable_fields,           ARRAY_SIZE(d1094xx_rf_enable_fields) },
-    { "SUPPLY_CONTROL_1",   D1094XX_SUPPLY_CONTROL_1,   d1094xx_supply_control_1_fields,    ARRAY_SIZE(d1094xx_supply_control_1_fields) },
-    { "SUPPLY_MODE",        D1094XX_SUPPLY_MODE,        d1094xx_supply_mode_fields,         ARRAY_SIZE(d1094xx_supply_mode_fields) },
-    { "RF_VOLTAGE",         D1094XX_RF_VOLTAGE,         d1094xx_rf_voltage_fields,          ARRAY_SIZE(d1094xx_rf_voltage_fields) },
+    { "SUPPLY_ENABLE_3",    D1094XX_SUPPLY_ENABLE_3,    d1094xx_supply_enable_3_fields,     ARRAY_SIZE(d1094xx_supply_enable_3_fields) },
+    { "SUPPLY_VOLTAGE_1",   D1094XX_SUPPLY_VOLTAGE_1,   d1094xx_supply_voltage_1_fields,    ARRAY_SIZE(d1094xx_supply_voltage_1_fields) },
+    { "SUPPLY_VOLTAGE_2",   D1094XX_SUPPLY_VOLTAGE_2,   d1094xx_supply_voltage_2_fields,    ARRAY_SIZE(d1094xx_supply_voltage_2_fields) },
+    { "SUPPLY_VOLTAGE_3",   D1094XX_SUPPLY_VOLTAGE_3,   d1094xx_supply_voltage_3_fields,    ARRAY_SIZE(d1094xx_supply_voltage_3_fields) },
     { "LIGHT_ENABLE",       D1094XX_LIGHT_ENABLE,       d1094xx_light_enable_fields,        ARRAY_SIZE(d1094xx_light_enable_fields) },
     { "POWER",              D1094XX_POWER,              d1094xx_power_fields,               ARRAY_SIZE(d1094xx_power_fields) },
     { "CHARGE_CONTROL",     D1094XX_CHARGE_CONTROL,     d1094xx_charge_control_fields,      ARRAY_SIZE(d1094xx_charge_control_fields) },

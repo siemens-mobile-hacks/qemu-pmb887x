@@ -3,10 +3,12 @@
 
 #include "qemu/timer.h"
 #include "system/memory.h"
+#include "hw/core/memory-bus.h"
 #include "hw/core/sysbus.h"
 #include "system/debug-channel.h"
-#include "hw/block/cfi-flash.h"
 #include "parts.h"
+
+#define TYPE_CFI_FLASH "cfi-flash"
 
 #define CFI_ADDR 0x10
 #define CFI_INDEX_MASK 0xFFF
@@ -111,13 +113,14 @@ struct CFIFlashState {
     DebugChannel dbg;
     DeviceState *dev;
     MemoryRegion mmio;
+    MemoryBusPort bus_port;
 
-    CFIFlashStorage *storage;
+    BlockBackend *blk;
     const CFIFlashChip *chip;
     const CFIFlashCommandSet *cmdset;
     void *cmdset_state;
 
-    char *name;
+    const char *name;
     char *otp0_file;
     char *otp1_file;
     char *efa_file;
@@ -131,6 +134,7 @@ struct CFIFlashState {
     bool writable;
     QEMUTimer *writeback_timer;
     uint32_t writeback_in_flight;
+    uint32_t timed_operations;
 
     uint16_t vid;
     uint16_t pid[CFI_FLASH_PID_WORDS];
@@ -174,6 +178,8 @@ uint32_t cfi_query_read_le(CFIQueryReader *r, uint32_t bytes);
 void cfi_query_skip(CFIQueryReader *r, uint32_t bytes);
 
 uint32_t cfi_flash_array_read(CFIFlashPart *p, uint32_t offset, uint32_t size);
+void cfi_flash_part_leave_read_array(CFIFlashPart *p);
+int64_t cfi_flash_operation_ns(CFIFlashState *flash, int64_t typical_ns);
 CFIFlashBlock *cfi_flash_part_find_block(CFIFlashPart *p, uint32_t offset);
 uint32_t cfi_flash_find_sector_size(CFIFlashPart *p, uint32_t offset);
 CFIFlashResult cfi_flash_program(CFIFlashPart *p, CFIFlashBlock *blk, uint32_t offset, uint32_t value, uint32_t size);

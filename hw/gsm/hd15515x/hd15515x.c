@@ -229,6 +229,7 @@ static void hd15515x_init(Object *obj) {
     HD15515XState *p = HD15515X(obj);
 
     three_wire_serial_target_port_init(&p->serial_port, DEVICE(obj), "RFSSC", THREE_WIRE_SERIAL_TARGET(obj));
+    three_wire_serial_target_port_add_pins(&p->serial_port, "CLK", "SDATA", "LE");
     iq_source_port_init(&p->iq_port, DEVICE(obj), "IQ_TX", IQ_SOURCE(obj));
     gsm_air_init_uplink(&p->air);
 }

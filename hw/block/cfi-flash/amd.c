@@ -235,6 +235,28 @@ static void cfi_amd_operation_done(void *opaque) {
     cfi_amd_update_read_array(ap);
 }
 
+static bool cfi_amd_part_is_busy(const CFIAmdPart *ap) {
+    switch (ap->operation) {
+        case CFI_AMD_OPERATION_PROGRAM:
+        case CFI_AMD_OPERATION_ARRAY_PROGRAM:
+        case CFI_AMD_OPERATION_PROGRAM_FAILING:
+        case CFI_AMD_OPERATION_ERASE:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static bool cfi_amd_other_part_is_busy(const CFIAmdPart *ap) {
+    CFIFlashState *flash = ap->parent.flash;
+    for (uint32_t i = 0; i < flash->parts_n; i++) {
+        CFIAmdPart *part = container_of(flash->parts[i], CFIAmdPart, parent);
+        if (part != ap && cfi_amd_part_is_busy(part))
+            return true;
+    }
+    return false;
+}
+
 static bool cfi_amd_unlock_addr_is(CFIAmdState *chip_state, uint32_t offset, uint32_t addr) {
     if (!chip_state->address_sensitive_unlock)
         return true;
@@ -445,9 +467,9 @@ static bool cfi_amd_program_and_verify_word(CFIFlashPart *p, CFIFlashBlock *blk,
     return cfi_flash_array_read(p, offset, sizeof(value)) == value;
 }
 
-static void cfi_amd_start_array_program(CFIAmdPart *ap, uint16_t polling_data, bool verified, uint32_t duration_us) {
+static void cfi_amd_start_array_program(CFIAmdPart *ap, uint16_t polling_data, bool verified, int64_t typical_ns) {
     CFIAmdOperation operation = verified ? CFI_AMD_OPERATION_ARRAY_PROGRAM : CFI_AMD_OPERATION_PROGRAM_FAILING;
-    cfi_amd_start_operation(ap, operation, polling_data, (int64_t) duration_us * SCALE_US);
+    cfi_amd_start_operation(ap, operation, polling_data, cfi_flash_operation_ns(ap->parent.flash, typical_ns));
 }
 
 static void cfi_amd_program_word(CFIAmdPart *ap, uint32_t offset, uint16_t value) {
@@ -473,7 +495,7 @@ static void cfi_amd_program_word(CFIAmdPart *ap, uint32_t offset, uint16_t value
     }
 
     bool verified = cfi_amd_program_and_verify_word(p, blk, offset, value);
-    cfi_amd_start_array_program(ap, value, verified, p->flash->word_program_typical_us);
+    cfi_amd_start_array_program(ap, value, verified, (int64_t) p->flash->word_program_typical_us * SCALE_US);
 }
 
 static void cfi_amd_buffer_abort(CFIAmdPart *ap, uint32_t offset, uint16_t value) {
@@ -541,14 +563,18 @@ static void cfi_amd_buffer_write(CFIAmdPart *ap, uint32_t offset, uint16_t value
             }
 
             bool verified = true;
+            uint32_t words = 0;
             for (uint32_t i = 0; i < page_size / 2; i++) {
                 if (!ap->buffer[i].loaded)
                     continue;
                 uint32_t address = ap->buffer_page + i * 2;
                 if (!cfi_amd_program_and_verify_word(p, ap->buffer_block, address, ap->buffer[i].value))
                     verified = false;
+                words++;
             }
-            cfi_amd_start_array_program(ap, ap->polling_data, verified, p->flash->buffer_program_typical_us);
+            int64_t buffer_ns = (int64_t) p->flash->buffer_program_typical_us * SCALE_US * words / (page_size / 2);
+            int64_t word_ns = (int64_t) p->flash->word_program_typical_us * SCALE_US;
+            cfi_amd_start_array_program(ap, ap->polling_data, verified, MAX(buffer_ns, word_ns));
             break;
         }
 
@@ -572,7 +598,8 @@ static void cfi_amd_sector_erase(CFIAmdPart *ap, uint32_t offset) {
         return;
     }
     ap->erase_block = blk;
-    cfi_amd_start_operation(ap, CFI_AMD_OPERATION_ERASE, 0, (int64_t) p->flash->block_erase_typical_ms * SCALE_MS);
+    cfi_amd_start_operation(ap, CFI_AMD_OPERATION_ERASE, 0,
+        cfi_flash_operation_ns(p->flash, (int64_t) p->flash->block_erase_typical_ms * SCALE_MS));
 }
 
 static void cfi_amd_erase_suspend(CFIAmdPart *ap) {
@@ -615,7 +642,8 @@ static void cfi_amd_chip_erase(CFIAmdPart *ap) {
         }
     }
 
-    int64_t duration_ns = (int64_t) erased_blocks * flash->block_erase_typical_ms * SCALE_MS;
+    int64_t typical_ns = (int64_t) erased_blocks * flash->block_erase_typical_ms * SCALE_MS;
+    int64_t duration_ns = cfi_flash_operation_ns(flash, typical_ns);
     for (uint32_t i = 0; i < flash->parts_n; i++) {
         CFIAmdPart *part = container_of(flash->parts[i], CFIAmdPart, parent);
         part->erase_block = NULL;
@@ -1022,6 +1050,11 @@ static void cfi_amd_write(CFIFlashPart *p, uint32_t offset, uint64_t value64, ui
     if (size != 2) {
         DEBUG_GUEST_ERROR(&flash->dbg, "<%d> %u-byte write %08"PRIX64" at %08X\n", p->n, size, value64,
             flash->offset + offset);
+        return;
+    }
+
+    if (cfi_amd_other_part_is_busy(ap)) {
+        DEBUG_LOG(&flash->dbg, "<%d> write %04X while another bank is busy ignored\n", p->n, value);
         return;
     }
 

@@ -37,9 +37,9 @@ static void battery_set_voltage(Object *obj, Visitor *v, const char *name, void 
 
 static void battery_init(Object *obj) {
     Battery *s = BATTERY(obj);
-    s->vbat = analog_wire_init(DEVICE(obj), "vbat");
+    s->vbat = analog_wire_init(DEVICE(obj), "VBAT");
     analog_wire_set_source(s->vbat, 0, BATTERY_OHMS);
-    analog_port_init(&s->bsi, DEVICE(obj), "bsi", battery_get_bsi_load);
+    analog_port_init(&s->bsi, DEVICE(obj), "BSI", battery_get_bsi_load);
 }
 
 static const Property battery_properties[] = {

@@ -4,7 +4,7 @@
 #include "hw/core/qdev.h"
 #include "qapi-builtin-types.h"
 #include "qom/object.h"
-#include "hw/ssi/ssi.h"
+#include "hw/ssi/ssi-port.h"
 #include "ui/console.h"
 #include "qemu/thread.h"
 #include "qemu/debug-regs.h"
@@ -60,7 +60,9 @@ struct LCDGeometry {
 };
 
 struct LCDState {
-    SSIPeripheral parent;
+    DeviceState parent;
+    SSITargetPort ssi_port;
+    bool selected;
     LCDClass *k;
     DebugChannel dbg;
 
@@ -141,7 +143,7 @@ struct LCDState {
 };
 
 struct LCDClass {
-    SSIPeripheralClass parent_class;
+    DeviceClass parent_class;
     const LCDGeometry *geometry;
     const DebugRegs *debug_regs;
     uint16_t cmd_width;

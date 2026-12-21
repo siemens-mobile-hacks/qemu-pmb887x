@@ -1,0 +1,18 @@
+#pragma once
+
+// Common regs for all modules
+#define AMBA_PERIPH_ID0_PARTNUMBER0         (0xFF << 0)
+#define AMBA_PERIPH_ID0_PARTNUMBER0_SHIFT   0
+
+#define AMBA_PERIPH_ID1_PARTNUMBER1         (0xF << 0)
+#define AMBA_PERIPH_ID1_PARTNUMBER1_SHIFT   0
+#define AMBA_PERIPH_ID1_DESIGNER0           (0xFF << 4)
+#define AMBA_PERIPH_ID1_DESIGNER0_SHIFT     4
+
+#define AMBA_PERIPH_ID2_DESIGNER1           (0xF << 0)
+#define AMBA_PERIPH_ID2_DESIGNER1_SHIFT     0
+#define AMBA_PERIPH_ID2_REVISION            (0xFF << 4)
+#define AMBA_PERIPH_ID2_REVISION_SHIFT      4
+
+#define AMBA_PERIPH_ID3_CONFIGURATION       (0xFF << 0)
+#define AMBA_PERIPH_ID3_CONFIGURATION_SHIFT 0

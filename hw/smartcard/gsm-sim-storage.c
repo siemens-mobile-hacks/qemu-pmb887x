@@ -105,6 +105,8 @@ static QDict *gsm_sim_storage_save_file(const GSMSimFile *file)
     uint8_t record_size = file->definition->record_size;
 
     qdict_put_bool(dict, "invalidated", file->invalidated);
+    if (file->access_when_invalidated)
+        qdict_put_bool(dict, "access_when_invalidated", true);
     if (file->definition->structure == GSM_SIM_FILE_TRANSPARENT) {
         g_autofree char *data = gsm_sim_storage_hex(file->data, file->size);
 
@@ -135,7 +137,7 @@ GString *gsm_sim_storage_save(GSMSimFS *fs)
     for (size_t i = 0; i < fs->files_count; i++) {
         g_autofree char *path = NULL;
 
-        if (!gsm_sim_storage_is_saved(&fs->files[i])) {
+        if (!fs->files[i].size || !gsm_sim_storage_is_saved(&fs->files[i])) {
             continue;
         }
         path = gsm_sim_storage_path(fs, &fs->files[i]);
@@ -203,19 +205,26 @@ static bool gsm_sim_storage_load_records(GSMSimFile *file, QList *records,
                                          const char *path, Error **errp)
 {
     uint8_t record_size = file->definition->record_size;
-    size_t offset = 0;
-    QListEntry *entry;
-
-    if (qlist_size(records) * record_size != file->size) {
-        error_setg(errp, "gsm-sim: storage %s must have %u records", path,
-                   file->size / record_size);
+    size_t count = qlist_size(records);
+    uint8_t max_records = file->definition->max_records;
+    if (max_records) {
+        if (!count || count > max_records) {
+            error_setg(errp, "gsm-sim: storage %s must have 1 to %u records", path, max_records);
+            return false;
+        }
+    } else if (count != file->size / record_size) {
+        error_setg(errp, "gsm-sim: storage %s must have %u records", path, file->size / record_size);
         return false;
     }
+
+    g_autofree uint8_t *contents = g_malloc(count * record_size);
+    size_t offset = 0;
+    QListEntry *entry;
     QLIST_FOREACH_ENTRY(records, entry) {
         QString *record = qobject_to(QString, qlist_entry_obj(entry));
 
         if (!record || !gsm_sim_storage_unhex(qstring_get_str(record),
-                                              file->data + offset,
+                                              contents + offset,
                                               record_size)) {
             error_setg(errp,
                        "gsm-sim: storage %s records must contain %u hex bytes",
@@ -224,6 +233,9 @@ static bool gsm_sim_storage_load_records(GSMSimFile *file, QList *records,
         }
         offset += record_size;
     }
+    g_free(file->data);
+    file->data = g_steal_pointer(&contents);
+    file->size = offset;
     return true;
 }
 
@@ -232,16 +244,25 @@ static bool gsm_sim_storage_load_file(GSMSimFile *file, const QDict *dict,
 {
     QList *records;
 
-    file->invalidated = qdict_get_try_bool(dict, "invalidated", false);
     if (file->definition->structure == GSM_SIM_FILE_TRANSPARENT) {
         const char *data = qdict_get_try_str(dict, "data");
-
-        if (!data || !gsm_sim_storage_unhex(data, file->data, file->size)) {
-            error_setg(errp,
-                       "gsm-sim: storage %s data must contain %u hex bytes",
-                       path, file->size);
+        size_t size = file->size;
+        if (file->definition->optional_min_size) {
+            size = data ? strlen(data) / 2 : 0;
+            if (size < file->definition->optional_min_size || size > file->definition->size) {
+                error_setg(errp, "gsm-sim: storage %s data must contain %u to %u hex bytes",
+                           path, file->definition->optional_min_size, file->definition->size);
+                return false;
+            }
+        }
+        g_autofree uint8_t *contents = g_malloc(size);
+        if (!data || !gsm_sim_storage_unhex(data, contents, size)) {
+            error_setg(errp, "gsm-sim: storage %s data must contain %zu hex bytes", path, size);
             return false;
         }
+        g_free(file->data);
+        file->data = g_steal_pointer(&contents);
+        file->size = size;
         return true;
     }
 
@@ -286,9 +307,15 @@ static bool gsm_sim_storage_load_files(GSMSimFS *fs, const QDict *files,
             error_setg(errp, "gsm-sim: storage %s must be an object", path);
             return false;
         }
-        if (!gsm_sim_storage_load_file(file, dict, path, errp)) {
+        if (qdict_haskey(dict, "access_when_invalidated") &&
+            !qobject_to(QBool, qdict_get(dict, "access_when_invalidated"))) {
+            error_setg(errp, "gsm-sim: storage %s access_when_invalidated must be boolean", path);
             return false;
         }
+        if (!gsm_sim_storage_load_file(file, dict, path, errp))
+            return false;
+        file->invalidated = qdict_get_try_bool(dict, "invalidated", false);
+        file->access_when_invalidated = qdict_get_try_bool(dict, "access_when_invalidated", false);
     }
     return true;
 }

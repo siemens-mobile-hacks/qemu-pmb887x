@@ -2409,19 +2409,19 @@ uint32_t memory_region_get_read_cycles(MemoryRegion *mr)
     return 0;
 }
 
-void memory_region_set_fetch_kind(MemoryRegion *mr, uint8_t kind)
+void memory_region_set_fetch_kind(MemoryRegion *mr, MemoryFetchKind kind)
 {
     mr->fetch_kind = kind;
 }
 
-uint8_t memory_region_get_fetch_kind(MemoryRegion *mr)
+MemoryFetchKind memory_region_get_fetch_kind(MemoryRegion *mr)
 {
     for (; mr; mr = mr->container) {
         if (mr->fetch_kind) {
             return mr->fetch_kind;
         }
     }
-    return 0;
+    return MEMORY_FETCH_NONE;
 }
 
 void memory_region_set_readonly(MemoryRegion *mr, bool readonly)

@@ -2,6 +2,7 @@
 source 9pfs/Kconfig
 source acpi/Kconfig
 source adc/Kconfig
+source amba/Kconfig
 source analog/Kconfig
 source audio/Kconfig
 source block/Kconfig
@@ -18,6 +19,7 @@ source hyperv/Kconfig
 source i2c/Kconfig
 source i3c/Kconfig
 source ide/Kconfig
+source ifx/Kconfig
 source input/Kconfig
 source intc/Kconfig
 source ipack/Kconfig

@@ -17,10 +17,13 @@
 OBJECT_DECLARE_TYPE(GSMSim, GSMSimClass, GSM_SIM)
 
 #define GSM_SIM_SELECT_DATA_SIZE 2
-#define GSM_SIM_IMSI_DIGIT_COUNT 15
+#define GSM_SIM_TERMINAL_PROFILE_PROACTIVE_BYTE 2
+#define GSM_SIM_TERMINAL_PROFILE_REFRESH 0x80
+#define GSM_SIM_IMSI_MAX_DIGITS 15
 #define GSM_SIM_IMSI_BODY_SIZE 8
 #define GSM_SIM_IMSI_SIZE (1 + GSM_SIM_IMSI_BODY_SIZE)
-#define GSM_SIM_IMSI_IDENTITY_NIBBLE 0x09
+#define GSM_SIM_IMSI_TYPE 0x01
+#define GSM_SIM_IMSI_ODD 0x08
 #define GSM_SIM_BCD_HIGH_NIBBLE_SHIFT 4
 #define GSM_SIM_MCC_LENGTH 3
 #define GSM_SIM_OPERATOR_MIN_LENGTH (GSM_SIM_MCC_LENGTH + 2)
@@ -90,6 +93,14 @@ struct GSMSim {
     char *puk1;
     char *puk2;
     bool pin1_enabled;
+    bool refresh_menu;
+    char *atr_text;
+    uint32_t atr_delay_us;
+    uint32_t drop_record_command;
+    uint32_t drop_record_response;
+    uint8_t atr[ISO7816_MAX_ATR_SIZE];
+    size_t atr_size;
+    bool has_atr;
     char *storage;
 
     uint8_t ki[GSM_TEST_ALGORITHM_KI_SIZE];
@@ -108,6 +119,8 @@ enum {
     GSM_SIM_EF_ICCID = 0x2FE2,
     GSM_SIM_DF_TELECOM = 0x7F10,
     GSM_SIM_DF_GSM = 0x7F20,
+    GSM_SIM_DF_ORANGE = 0x7F40,
+    GSM_SIM_EF_DYNAMIC_FLAGS = 0x6F9F,
     GSM_SIM_EF_ADN = 0x6F3A,
     GSM_SIM_EF_FDN = 0x6F3B,
     GSM_SIM_EF_SMS = 0x6F3C,
@@ -120,6 +133,12 @@ enum {
     GSM_SIM_EF_EXT2 = 0x6F4B,
     GSM_SIM_EF_LP = 0x6F05,
     GSM_SIM_EF_IMSI = 0x6F07,
+    GSM_SIM_EF_CPHS_VMWF = 0x6F11,
+    GSM_SIM_EF_CPHS_CFF = 0x6F13,
+    GSM_SIM_EF_CPHS_ONS = 0x6F14,
+    GSM_SIM_EF_CPHS_CSP = 0x6F15,
+    GSM_SIM_EF_SPN = 0x6F46,
+    GSM_SIM_EF_CBMID = 0x6F48,
     GSM_SIM_EF_KC = 0x6F20,
     GSM_SIM_EF_PLMNSEL = 0x6F30,
     GSM_SIM_EF_HPLMN = 0x6F31,
@@ -190,6 +209,12 @@ static const GSMSimFileDefinition GSM_SIM_FILES[] = {
     { .id = GSM_SIM_DF_TELECOM, .parent_id = GSM_SIM_FS_MF_ID,
       .structure = GSM_SIM_FILE_DF },
 
+    { .id = GSM_SIM_DF_ORANGE, .parent_id = GSM_SIM_FS_MF_ID,
+      .structure = GSM_SIM_FILE_DF, .hide_if_empty = true },
+    { .id = GSM_SIM_EF_DYNAMIC_FLAGS, .parent_id = GSM_SIM_DF_ORANGE,
+      .structure = GSM_SIM_FILE_TRANSPARENT, .size = 1, .optional_min_size = 1,
+      .access = GSM_SIM_ACCESS_READ_CHV1_UPDATE_CHV1 },
+
     { .id = GSM_SIM_EF_LP, .parent_id = GSM_SIM_DF_GSM,
       .structure = GSM_SIM_FILE_TRANSPARENT,
       .size = 7, .fill = 0xFF,
@@ -199,6 +224,24 @@ static const GSMSimFileDefinition GSM_SIM_FILES[] = {
       .size = GSM_SIM_IMSI_SIZE, .fill = 0xFF,
       .access = GSM_SIM_ACCESS_READ_CHV1_UPDATE_ADM_REHABILITATE_CHV1,
       .generated = true },
+    { .id = GSM_SIM_EF_CPHS_VMWF, .parent_id = GSM_SIM_DF_GSM,
+      .structure = GSM_SIM_FILE_TRANSPARENT, .size = 2, .optional_min_size = 1,
+      .access = GSM_SIM_ACCESS_READ_CHV1_UPDATE_CHV1 },
+    { .id = GSM_SIM_EF_CPHS_CFF, .parent_id = GSM_SIM_DF_GSM,
+      .structure = GSM_SIM_FILE_TRANSPARENT, .size = 2, .optional_min_size = 1,
+      .access = GSM_SIM_ACCESS_READ_CHV1_UPDATE_CHV1 },
+    { .id = GSM_SIM_EF_CPHS_ONS, .parent_id = GSM_SIM_DF_GSM,
+      .structure = GSM_SIM_FILE_TRANSPARENT, .size = 254, .optional_min_size = 1,
+      .access = GSM_SIM_ACCESS_READ_CHV1_UPDATE_ADM },
+    { .id = GSM_SIM_EF_CPHS_CSP, .parent_id = GSM_SIM_DF_GSM,
+      .structure = GSM_SIM_FILE_TRANSPARENT, .size = 32, .optional_min_size = 2,
+      .access = GSM_SIM_ACCESS_READ_CHV1_UPDATE_CHV1 },
+    { .id = GSM_SIM_EF_SPN, .parent_id = GSM_SIM_DF_GSM,
+      .structure = GSM_SIM_FILE_TRANSPARENT, .size = 17, .optional_min_size = 17,
+      .access = GSM_SIM_ACCESS_READ_ALWAYS_UPDATE_ADM },
+    { .id = GSM_SIM_EF_CBMID, .parent_id = GSM_SIM_DF_GSM,
+      .structure = GSM_SIM_FILE_TRANSPARENT, .size = 254, .optional_min_size = 2,
+      .access = GSM_SIM_ACCESS_READ_CHV1_UPDATE_ADM },
     { .id = GSM_SIM_EF_KC, .parent_id = GSM_SIM_DF_GSM,
       .structure = GSM_SIM_FILE_TRANSPARENT,
       .size = sizeof(GSM_SIM_KC), .content = GSM_SIM_KC,
@@ -292,7 +335,7 @@ static const GSMSimFileDefinition GSM_SIM_FILES[] = {
       .access = GSM_SIM_ACCESS_READ_CHV1_UPDATE_CHV1 },
     { .id = GSM_SIM_EF_SMSP, .parent_id = GSM_SIM_DF_TELECOM,
       .structure = GSM_SIM_FILE_LINEAR_FIXED,
-      .size = sizeof(GSM_SIM_SMSP),
+      .size = sizeof(GSM_SIM_SMSP), .max_records = 254,
       .record_size = GSM_SIM_SMSP_RECORD_SIZE, .content = GSM_SIM_SMSP,
       .access = GSM_SIM_ACCESS_READ_CHV1_UPDATE_CHV1 },
     { .id = GSM_SIM_EF_SMSS, .parent_id = GSM_SIM_DF_TELECOM,
@@ -318,8 +361,13 @@ static const GSMSimFileDefinition GSM_SIM_FILES[] = {
 
 static const uint8_t *gsm_sim_get_atr(ISO7816Card *card, size_t *size)
 {
-    *size = sizeof(GSM_SIM_ATR);
-    return GSM_SIM_ATR;
+    GSMSim *sim = GSM_SIM(card);
+    if (!sim->has_atr) {
+        *size = sizeof(GSM_SIM_ATR);
+        return GSM_SIM_ATR;
+    }
+    *size = sim->atr_size;
+    return sim->atr;
 }
 
 static void gsm_sim_cold_reset(ISO7816Card *card)
@@ -485,17 +533,68 @@ static char *gsm_sim_describe(GSMSim *sim)
     return g_string_free(text, false);
 }
 
+static bool gsm_sim_write_storage(GSMSim *sim, Error **errp)
+{
+    g_autoptr(GString) json = gsm_sim_storage_save(&sim->fs);
+    g_autoptr(GError) error = NULL;
+
+    if (!g_file_set_contents(sim->storage, json->str, json->len, &error)) {
+        error_setg(errp, "gsm-sim: cannot write storage %s: %s", sim->storage,
+                   error->message);
+        return false;
+    }
+    return true;
+}
+
+static void gsm_sim_commit_storage(GSMSim *sim)
+{
+    Error *err = NULL;
+
+    if (!gsm_sim_write_storage(sim, &err)) {
+        error_report_err(err);
+    }
+}
+
 static void gsm_sim_envelope(GSMSim *sim, const uint8_t *data, uint16_t size,
                              ISO7816Response *response)
 {
-    g_autofree char *info = NULL;
-
-    if (gsm_sim_toolkit_envelope(data, size, response) !=
-        GSM_SIM_TOOLKIT_INFO_ITEM) {
-        return;
+    uint8_t item = gsm_sim_toolkit_envelope(data, size, response);
+    if (item == GSM_SIM_TOOLKIT_INFO_ITEM) {
+        g_autofree char *info = gsm_sim_describe(sim);
+        gsm_sim_toolkit_display_text(&sim->toolkit, info);
+    } else if (sim->toolkit.refresh_enabled) {
+        enum GSMSimToolkitRefreshMode mode;
+        switch (item) {
+        case GSM_SIM_TOOLKIT_REFRESH_ITEM:
+            mode = GSM_SIM_TOOLKIT_REFRESH_FILE_CHANGE;
+            break;
+        case GSM_SIM_TOOLKIT_INIT_FILES_ITEM:
+            mode = GSM_SIM_TOOLKIT_REFRESH_INIT_FILES;
+            break;
+        case GSM_SIM_TOOLKIT_INIT_ITEM:
+            mode = GSM_SIM_TOOLKIT_REFRESH_INIT;
+            break;
+        case GSM_SIM_TOOLKIT_RESET_ITEM:
+            gsm_sim_toolkit_refresh(&sim->toolkit, GSM_SIM_TOOLKIT_REFRESH_RESET, 0, NULL, 0);
+            return;
+        case GSM_SIM_TOOLKIT_FULL_ITEM:
+            mode = GSM_SIM_TOOLKIT_REFRESH_INIT_FULL;
+            break;
+        default:
+            return;
+        }
+        GSMSimFile *lp = gsm_sim_fs_find(&sim->fs, GSM_SIM_EF_LP, GSM_SIM_DF_GSM);
+        GSMSimFile *spn = gsm_sim_fs_find(&sim->fs, GSM_SIM_EF_SPN, GSM_SIM_DF_GSM);
+        const uint16_t ids[] = { GSM_SIM_EF_LP, GSM_SIM_EF_SPN };
+        lp->data[0] = lp->data[0] == 1 ? 0 : 1;
+        if (spn) {
+            spn->data[0] ^= 1;
+        }
+        gsm_sim_toolkit_refresh(&sim->toolkit, mode, GSM_SIM_DF_GSM, ids, spn ? 2 : 1);
+        if (sim->storage) {
+            gsm_sim_commit_storage(sim);
+        }
     }
-    info = gsm_sim_describe(sim);
-    gsm_sim_toolkit_display_text(&sim->toolkit, info);
 }
 
 static void gsm_sim_execute(GSMSim *sim, const uint8_t *command,
@@ -561,7 +660,10 @@ static void gsm_sim_execute(GSMSim *sim, const uint8_t *command,
         gsm_sim_fs_unblock_chv(fs, p2, data, size, response);
         break;
     case GSM11_INS_TERMINAL_PROFILE:
-        gsm_sim_toolkit_terminal_profile(&sim->toolkit, response);
+        gsm_sim_toolkit_terminal_profile(&sim->toolkit,
+            sim->refresh_menu && size > GSM_SIM_TERMINAL_PROFILE_PROACTIVE_BYTE &&
+                (data[GSM_SIM_TERMINAL_PROFILE_PROACTIVE_BYTE] & GSM_SIM_TERMINAL_PROFILE_REFRESH),
+            response);
         break;
     case GSM11_INS_FETCH:
         gsm_sim_toolkit_fetch(&sim->toolkit, p3, response);
@@ -597,27 +699,6 @@ static bool gsm_sim_changes_state(uint8_t instruction)
     }
 }
 
-static bool gsm_sim_write_storage(GSMSim *sim, Error **errp)
-{
-    g_autoptr(GString) json = gsm_sim_storage_save(&sim->fs);
-    g_autoptr(GError) error = NULL;
-
-    if (!g_file_set_contents(sim->storage, json->str, json->len, &error)) {
-        error_setg(errp, "gsm-sim: cannot write storage %s: %s", sim->storage,
-                   error->message);
-        return false;
-    }
-    return true;
-}
-
-static void gsm_sim_commit_storage(GSMSim *sim)
-{
-    Error *err = NULL;
-
-    if (!gsm_sim_write_storage(sim, &err)) {
-        error_report_err(err);
-    }
-}
 
 static void gsm_sim_exchange(ISO7816Card *card, const uint8_t *command,
                              size_t size, uint32_t exchange_id)
@@ -629,10 +710,23 @@ static void gsm_sim_exchange(ISO7816Card *card, const uint8_t *command,
         iso7816_response_set_status(&response,
                                     GSM11_STATUS_CLASS_NOT_SUPPORTED);
     } else {
+        if (sim->drop_record_command && command[ISO7816_OFFSET_INS] == GSM11_INS_UPDATE_RECORD) {
+            --sim->drop_record_command;
+            if (!sim->drop_record_command) {
+                return;
+            }
+        }
         gsm_sim_execute(sim, command, &response);
     }
     if (sim->storage && gsm_sim_changes_state(command[ISO7816_OFFSET_INS])) {
         gsm_sim_commit_storage(sim);
+    }
+    if (sim->drop_record_response && command[ISO7816_OFFSET_INS] == GSM11_INS_UPDATE_RECORD &&
+        ((response.sw1 << 8) | response.sw2) == GSM11_STATUS_SUCCESS) {
+        --sim->drop_record_response;
+        if (!sim->drop_record_response) {
+            return;
+        }
     }
     gsm_sim_toolkit_announce(&sim->toolkit, &response);
     iso7816_card_complete(card, exchange_id, &response);
@@ -641,12 +735,16 @@ static void gsm_sim_exchange(ISO7816Card *card, const uint8_t *command,
 static void gsm_sim_encode_imsi(const char *imsi,
                                 uint8_t encoded[GSM_SIM_IMSI_SIZE])
 {
-    encoded[0] = GSM_SIM_IMSI_BODY_SIZE;
-    encoded[1] = ((imsi[0] - '0') << GSM_SIM_BCD_HIGH_NIBBLE_SHIFT) |
-                 GSM_SIM_IMSI_IDENTITY_NIBBLE;
-    for (size_t digit = 1; digit < GSM_SIM_IMSI_DIGIT_COUNT; digit += 2) {
+    size_t digits = strlen(imsi);
+
+    memset(encoded, 0xFF, GSM_SIM_IMSI_SIZE);
+    encoded[0] = 1 + digits / 2;
+    encoded[1] = ((imsi[0] - '0') << GSM_SIM_BCD_HIGH_NIBBLE_SHIFT) | GSM_SIM_IMSI_TYPE;
+    if (digits & 1)
+        encoded[1] |= GSM_SIM_IMSI_ODD;
+    for (size_t digit = 1; digit < digits; digit += 2) {
         uint8_t low = imsi[digit] - '0';
-        uint8_t high = imsi[digit + 1] - '0';
+        uint8_t high = digit + 1 < digits ? imsi[digit + 1] - '0' : 0x0F;
 
         encoded[2 + digit / 2] = low | (high << GSM_SIM_BCD_HIGH_NIBBLE_SHIFT);
     }
@@ -674,11 +772,14 @@ static bool gsm_sim_validate_operator(const char *operator_code, Error **errp)
 static bool gsm_sim_validate_imsi(const char *imsi, const char *operator_code,
                                   Error **errp)
 {
-    if (!gsm_sim_is_decimal(imsi, GSM_SIM_IMSI_DIGIT_COUNT)) {
-        error_setg(errp, "gsm-sim: imsi must contain exactly 15 decimal digits");
+    size_t digits = strlen(imsi);
+    size_t prefix = strlen(operator_code);
+
+    if (digits <= prefix || digits > GSM_SIM_IMSI_MAX_DIGITS || !gsm_sim_is_decimal(imsi, digits)) {
+        error_setg(errp, "gsm-sim: imsi must contain %zu to %d decimal digits", prefix + 1, GSM_SIM_IMSI_MAX_DIGITS);
         return false;
     }
-    if (strncmp(imsi, operator_code, strlen(operator_code)) != 0) {
+    if (strncmp(imsi, operator_code, prefix) != 0) {
         error_setg(errp, "gsm-sim: imsi must start with the operator");
         return false;
     }
@@ -790,7 +891,7 @@ static void gsm_sim_realize(DeviceState *dev, Error **errp)
         return;
     }
     if (!sim->imsi) {
-        size_t subscriber_length = GSM_SIM_IMSI_DIGIT_COUNT -
+        size_t subscriber_length = GSM_SIM_IMSI_MAX_DIGITS -
                                    strlen(sim->operator_code);
         const char *subscriber = GSM_SIM_DEFAULT_SUBSCRIBER +
                                  strlen(GSM_SIM_DEFAULT_SUBSCRIBER) -
@@ -804,6 +905,7 @@ static void gsm_sim_realize(DeviceState *dev, Error **errp)
     if (!gsm_sim_parse_ki(sim, errp)) {
         return;
     }
+    ISO7816_CARD(sim)->atr_delay_ns = (int64_t) sim->atr_delay_us * SCALE_US;
     if (!gsm_sim_configure_chv(&sim->fs.chv1, "pin1", sim->pin1, "puk1",
                                sim->puk1, errp)) {
         return;
@@ -843,8 +945,45 @@ static const Property gsm_sim_properties[] = {
     DEFINE_PROP_STRING("puk1", GSMSim, puk1),
     DEFINE_PROP_STRING("puk2", GSMSim, puk2),
     DEFINE_PROP_BOOL("pin1-enabled", GSMSim, pin1_enabled, false),
+    DEFINE_PROP_UINT32("atr-delay-us", GSMSim, atr_delay_us, GSM_SIM_ATR_DELAY_US),
+    DEFINE_PROP_UINT32("drop-record-command", GSMSim, drop_record_command, 0),
+    DEFINE_PROP_UINT32("drop-record-response", GSMSim, drop_record_response, 0),
+    DEFINE_PROP_BOOL("refresh-menu", GSMSim, refresh_menu, false),
     DEFINE_PROP_STRING("storage", GSMSim, storage),
 };
+
+static char *gsm_sim_get_atr_text(Object *obj, Error **_errp)
+{
+    return g_strdup(GSM_SIM(obj)->atr_text ? GSM_SIM(obj)->atr_text : "");
+}
+
+static void gsm_sim_set_atr_text(Object *obj, const char *text, Error **errp)
+{
+    GSMSim *sim = GSM_SIM(obj);
+    uint8_t atr[ISO7816_MAX_ATR_SIZE];
+    size_t digits = strlen(text);
+    bool is_silent = !strcmp(text, "none");
+
+    if (!is_silent && ((digits & 1) || digits > 2 * sizeof(atr) ||
+                       strspn(text, "0123456789abcdefABCDEF") != digits)) {
+        error_setg(errp, "gsm-sim: atr must be empty, none or 1 to %d hex bytes", ISO7816_MAX_ATR_SIZE);
+        return;
+    }
+    size_t size = is_silent ? 0 : digits / 2;
+    for (size_t i = 0; i < size; i++)
+        atr[i] = (g_ascii_xdigit_value(text[2 * i]) << 4) | g_ascii_xdigit_value(text[2 * i + 1]);
+
+    memcpy(sim->atr, atr, size);
+    sim->atr_size = size;
+    sim->has_atr = is_silent || digits;
+    g_free(sim->atr_text);
+    sim->atr_text = g_strdup(text);
+}
+
+static void gsm_sim_finalize(Object *obj)
+{
+    g_free(GSM_SIM(obj)->atr_text);
+}
 
 static void gsm_sim_class_init(ObjectClass *klass, const void *data)
 {
@@ -856,12 +995,12 @@ static void gsm_sim_class_init(ObjectClass *klass, const void *data)
     device_class_set_parent_unrealize(dc, gsm_sim_unrealize,
                                       &sc->parent_unrealize);
     device_class_set_props(dc, gsm_sim_properties);
+    object_class_property_add_str(klass, "atr", gsm_sim_get_atr_text, gsm_sim_set_atr_text);
     cc->get_atr = gsm_sim_get_atr;
     cc->cold_reset = gsm_sim_cold_reset;
     cc->command_has_data = gsm_sim_command_has_data;
     cc->exchange = gsm_sim_exchange;
     cc->processing_ns = gsm_sim_processing_ns;
-    cc->atr_delay_ns = GSM_SIM_ATR_DELAY_US * SCALE_US;
 }
 
 static const TypeInfo gsm_sim_info = {
@@ -869,6 +1008,7 @@ static const TypeInfo gsm_sim_info = {
     .parent = TYPE_ISO7816_CARD,
     .instance_size = sizeof(GSMSim),
     .class_size = sizeof(GSMSimClass),
+    .instance_finalize = gsm_sim_finalize,
     .class_init = gsm_sim_class_init,
 };
 

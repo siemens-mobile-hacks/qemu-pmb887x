@@ -1888,6 +1888,13 @@ void define_gcs_cpregs(ARMCPU *cpu);
 /* Add the cpreg definitions for OMAP CP15 regs */
 void define_omap_cp_regs(ARMCPU *cpu);
 
+#define ARM926_TCM_REGION_ENABLE        (1 << 0)
+#define ARM926_TCM_REGION_BASE_MASK     0xfffff000
+#define ARM926_DTCM_BACKING_ADDR        (1ULL << 32)
+
+/* Create the ARM926EJ-S TCMs sized by the itcm-size and dtcm-size properties */
+bool arm926_tcm_realize(ARMCPU *cpu, Error **errp);
+
 /* Add the cpreg definitions for the GICv5 CPU interface */
 void define_gicv5_cpuif_regs(ARMCPU *cpu);
 

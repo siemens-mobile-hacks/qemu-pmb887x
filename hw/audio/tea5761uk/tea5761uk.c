@@ -3,6 +3,7 @@
 #include <math.h>
 #include "qemu/timer.h"
 #include "hw/audio/audio-line.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/i2c/i2c.h"
 #include "system/debug-channel.h"
 #include "regs.h"
@@ -22,7 +23,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(TEA5761UKState, TEA5761UK)
 #define TEA5761UK_NOISE_RMS (INT16_MAX / 10)
 
 struct TEA5761UKState {
-    I2CSlave parent_obj;
+    DeviceState parent_obj;
+    I2CTargetPort i2c_port;
+    uint32_t i2c_address;
     DebugChannel dbg;
     uint8_t regs[TEA5761UK_REG_COUNT];
     uint8_t read_index;
@@ -128,8 +131,8 @@ static void tea5761uk_finish_write(TEA5761UKState *s) {
     s->regs[TEA5761UK_INTREG_STATUS] |= TEA5761UK_INTREG_STATUS_FRRFLAG;
 }
 
-static int tea5761uk_event(I2CSlave *i2c, enum i2c_event event) {
-    TEA5761UKState *s = TEA5761UK(i2c);
+static int tea5761uk_event(I2CTarget *target, enum i2c_event event) {
+    TEA5761UKState *s = TEA5761UK(OBJECT(target));
 
     switch (event) {
         case I2C_START_SEND:
@@ -160,8 +163,8 @@ static int tea5761uk_event(I2CSlave *i2c, enum i2c_event event) {
     return 0;
 }
 
-static uint8_t tea5761uk_recv(I2CSlave *i2c) {
-    TEA5761UKState *s = TEA5761UK(i2c);
+static uint8_t tea5761uk_recv(I2CTarget *target) {
+    TEA5761UKState *s = TEA5761UK(OBJECT(target));
     uint8_t reg = s->read_index;
     uint8_t data = reg < ARRAY_SIZE(s->regs) ? s->regs[reg] : 0;
 
@@ -173,8 +176,8 @@ static uint8_t tea5761uk_recv(I2CSlave *i2c) {
     return data;
 }
 
-static int tea5761uk_send(I2CSlave *i2c, uint8_t data) {
-    TEA5761UKState *s = TEA5761UK(i2c);
+static int tea5761uk_send(I2CTarget *target, uint8_t data) {
+    TEA5761UKState *s = TEA5761UK(OBJECT(target));
     uint8_t index = s->write_index;
 
     if (index < ARRAY_SIZE(TEA5761UK_WRITE_REGS)) {
@@ -216,13 +219,22 @@ static void tea5761uk_unrealize(DeviceState *dev) {
 }
 
 static void tea5761uk_init(Object *obj) {
-    TEA5761UK(obj)->audio_output = audio_line_bus_init(DEVICE(obj), "OUT");
+    TEA5761UKState *s = TEA5761UK(obj);
+
+    s->audio_output = audio_line_bus_init(DEVICE(obj), "OUT");
+    i2c_target_port_init(&s->i2c_port, DEVICE(obj), "I2C", I2C_TARGET(obj), &s->i2c_address);
+    i2c_target_port_add_pins(&s->i2c_port, "SCL", "SDA");
 }
+
+static const Property tea5761uk_properties[] = {
+    DEFINE_PROP_UINT32("addr", TEA5761UKState, i2c_address, 0),
+};
 
 static void tea5761uk_class_init(ObjectClass *klass, const void *_data) {
     DeviceClass *dc = DEVICE_CLASS(klass);
-    I2CSlaveClass *k = I2C_SLAVE_CLASS(klass);
+    I2CTargetClass *k = I2C_TARGET_CLASS(klass);
 
+    device_class_set_props(dc, tea5761uk_properties);
     device_class_set_legacy_reset(dc, tea5761uk_reset);
     dc->realize = tea5761uk_realize;
     dc->unrealize = tea5761uk_unrealize;
@@ -233,10 +245,14 @@ static void tea5761uk_class_init(ObjectClass *klass, const void *_data) {
 
 static const TypeInfo tea5761uk_info = {
     .name = TYPE_TEA5761UK,
-    .parent = TYPE_I2C_SLAVE,
+    .parent = TYPE_DEVICE,
     .instance_size = sizeof(TEA5761UKState),
     .instance_init = tea5761uk_init,
     .class_init = tea5761uk_class_init,
+    .interfaces = (const InterfaceInfo[]) {
+        { TYPE_I2C_TARGET },
+        { NULL },
+    },
 };
 
 static void tea5761uk_register_types(void) {

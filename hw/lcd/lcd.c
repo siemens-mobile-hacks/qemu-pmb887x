@@ -571,8 +571,7 @@ void lcd_set_ram_mode(LCDState *lcd, bool flag) {
     lcd_clear_fifo(lcd);
 }
 
-static uint32_t lcd_transfer(SSIPeripheral *dev, uint32_t data) {
-    LCDState *lcd = LCD(dev);
+static uint32_t lcd_transfer_byte(LCDState *lcd, uint32_t data) {
     if (lcd_is_writing_ram(lcd)) {
         lcd_queue_ram_bytes(lcd, &data, 1);
         return 0;
@@ -618,8 +617,18 @@ static uint32_t lcd_transfer(SSIPeripheral *dev, uint32_t data) {
     return 0;
 }
 
-static void lcd_transfer_block(SSIPeripheral *dev, const uint32_t *tx, uint32_t *rx, size_t count) {
-    LCDState *lcd = LCD(dev);
+static uint32_t lcd_transfer(SSITarget *target, uint32_t data) {
+    LCDState *lcd = LCD(OBJECT(target));
+    return lcd->selected ? lcd_transfer_byte(lcd, data) : 0;
+}
+
+static void lcd_transfer_block(SSITarget *target, const uint32_t *tx, uint32_t *rx, size_t count) {
+    LCDState *lcd = LCD(OBJECT(target));
+    if (!lcd->selected) {
+        if (rx)
+            memset(rx, 0, count * sizeof(*rx));
+        return;
+    }
     if (lcd_is_writing_ram(lcd) && count <= LCD_RAM_QUEUE_SIZE) {
         lcd_queue_ram_bytes(lcd, tx, count);
         if (rx)
@@ -628,7 +637,7 @@ static void lcd_transfer_block(SSIPeripheral *dev, const uint32_t *tx, uint32_t 
     }
 
     for (size_t i = 0; i < count; i++) {
-        uint32_t reply = lcd_transfer(dev, tx[i]);
+        uint32_t reply = lcd_transfer_byte(lcd, tx[i]);
         if (rx)
             rx[i] = reply;
     }
@@ -697,6 +706,10 @@ static void lcd_handle_reset(void *opaque, int _n, int level) {
     DEBUG_LOG(&lcd->dbg, "reset: %s\n", reset_active ? "active" : "released");
 }
 
+static void lcd_handle_cs(void *opaque, int _n, int level) {
+    LCD(opaque)->selected = level == 0;
+}
+
 static void lcd_init(Object *obj) {
     LCDState *lcd = LCD(obj);
     const LCDGeometry *geometry = LCD_GET_CLASS(obj)->geometry;
@@ -709,14 +722,25 @@ static void lcd_init(Object *obj) {
         lcd->gram_y = geometry->gram_y;
     }
 
+    lcd->selected = true;
+
     DeviceState *dev = DEVICE(obj);
     qdev_init_gpio_in_named(dev, lcd_handle_rd, "RD", 1);
     qdev_init_gpio_in_named(dev, lcd_handle_wr, "WR", 1);
     qdev_init_gpio_in_named(dev, lcd_handle_cd, "CD", 1);
     qdev_init_gpio_in_named(dev, lcd_handle_reset, "RESET", 1);
+    qdev_init_gpio_in_named(dev, lcd_handle_cs, "CS", 1);
+
+    static const char *const parallel_lines[SSI_PARALLEL_PINS] = {
+        [SSI_PARALLEL_PIN_TARGET_WR] = "WR",
+        [SSI_PARALLEL_PIN_TARGET_RD] = "RD",
+    };
+    ssi_target_port_init(&lcd->ssi_port, dev, "SSI", SSI_TARGET(obj));
+    ssi_target_port_add_serial_pins(&lcd->ssi_port, "SCLK", "SDI", "SDO");
+    pin_group_add_port(dev, "SSI-parallel", &ssi_parallel_pin_protocol, parallel_lines, "SSI");
 }
 
-static void lcd_realize(SSIPeripheral *d, Error **errp) {
+static void lcd_realize(DeviceState *d, Error **errp) {
     LCDState *lcd = LCD(d);
     lcd->k = LCD_GET_CLASS(d);
     if (lcd->k->debug_regs) {
@@ -778,24 +802,27 @@ static void lcd_reset(DeviceState *dev) {
 }
 
 static void lcd_class_init(ObjectClass *klass, const void *data) {
-    SSIPeripheralClass *k = SSI_PERIPHERAL_CLASS(klass);
+    SSITargetClass *k = SSI_TARGET_CLASS(klass);
     DeviceClass *dc = DEVICE_CLASS(klass);
     device_class_set_props(dc, lcd_props);
     device_class_set_legacy_reset(dc, lcd_reset);
-    k->realize = lcd_realize;
+    dc->realize = lcd_realize;
     k->transfer = lcd_transfer;
     k->transfer_block = lcd_transfer_block;
-    k->cs_polarity = SSI_CS_LOW;
 }
 
 static const TypeInfo lcd_type_info = {
     .name           = TYPE_LCD,
-    .parent         = TYPE_SSI_PERIPHERAL,
+    .parent         = TYPE_DEVICE,
     .instance_init  = lcd_init,
     .instance_size  = sizeof(LCDState),
     .abstract       = true,
     .class_size     = sizeof(LCDClass),
     .class_init     = lcd_class_init,
+    .interfaces     = (const InterfaceInfo[]) {
+        { TYPE_SSI_TARGET },
+        { NULL },
+    },
 };
 
 static void lcd_register_types(void) {

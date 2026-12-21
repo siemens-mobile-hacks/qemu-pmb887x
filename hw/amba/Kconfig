@@ -1,0 +1,6 @@
+config PL080_DMAC
+    bool
+    select IFX_MOD
+
+config PL180_MCI
+    bool

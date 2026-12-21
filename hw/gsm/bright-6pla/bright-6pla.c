@@ -169,6 +169,7 @@ static void bright_6pla_init(Object *obj) {
     Bright6plaState *p = BRIGHT_6PLA(obj);
 
     three_wire_serial_target_port_init(&p->serial_port, DEVICE(obj), "RFSSC", THREE_WIRE_SERIAL_TARGET(obj));
+    three_wire_serial_target_port_add_pins(&p->serial_port, "CLK", "SDATA", "LE");
     iq_source_port_init(&p->iq_port, DEVICE(obj), "IQ_TX", IQ_SOURCE(obj));
     gsm_air_init_uplink(&p->air);
 }

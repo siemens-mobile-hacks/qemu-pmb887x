@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/audio/audio-router.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/i2c/i2c.h"
 #include "hw/core/irq.h"
 #include "system/debug-channel.h"
@@ -46,7 +47,9 @@ static const uint8_t PMB6812_RESET_REGS[PMB6812_REG_COUNT] = {
 };
 
 struct PMB6812State {
-    I2CSlave parent_obj;
+    DeviceState parent_obj;
+    I2CTargetPort i2c_port;
+    uint32_t i2c_address;
     DebugChannel dbg;
     AudioRouterInput audio_input;
     AudioLineBus *audio_output;
@@ -118,8 +121,8 @@ static void pmb6812_set_vbus(void *opaque, int _id, int level) {
     pmb6812_update_vbh(s);
 }
 
-static int pmb6812_event(I2CSlave *i2c, enum i2c_event event) {
-    PMB6812State *s = PMB6812(i2c);
+static int pmb6812_event(I2CTarget *target, enum i2c_event event) {
+    PMB6812State *s = PMB6812(OBJECT(target));
 
     switch (event) {
         case I2C_START_SEND:
@@ -140,8 +143,8 @@ static int pmb6812_event(I2CSlave *i2c, enum i2c_event event) {
     return 0;
 }
 
-static uint8_t pmb6812_recv(I2CSlave *i2c) {
-    PMB6812State *s = PMB6812(i2c);
+static uint8_t pmb6812_recv(I2CTarget *target) {
+    PMB6812State *s = PMB6812(OBJECT(target));
     bool is_confirmation = s->rcycle == 0 && s->confirmation_pending;
     bool is_register = !is_confirmation && s->rcycle == 0 && s->reg >= PMB6812_GEF1 && s->reg <= PMB6812_GEF2;
     uint8_t data = PMB6812_IDLE_BYTE;
@@ -206,8 +209,8 @@ static void pmb6812_write_reg(PMB6812State *s) {
         pmb6812_audio_update(s);
 }
 
-static int pmb6812_send(I2CSlave *i2c, uint8_t data) {
-    PMB6812State *s = PMB6812(i2c);
+static int pmb6812_send(I2CTarget *target, uint8_t data) {
+    PMB6812State *s = PMB6812(OBJECT(target));
 
     switch (s->wcycle++) {
         case PMB6812_WRITE_REG:
@@ -217,7 +220,7 @@ static int pmb6812_send(I2CSlave *i2c, uint8_t data) {
             s->wr_val = data;
             return 0;
         case PMB6812_WRITE_PEC: {
-            uint8_t expect = pmb6812_pec(i2c->address << 1, s->reg, s->wr_val);
+            uint8_t expect = pmb6812_pec(s->i2c_address << 1, s->reg, s->wr_val);
             s->confirmation_pending = true;
             if (data != expect) {
                 s->confirmation = ~data;
@@ -274,16 +277,23 @@ static void pmb6812_init(Object *obj) {
     s->audio_output = audio_line_bus_init(dev, "OUT");
     audio_router_init(&s->router, &s->audio_output, 1, 1, &s->dbg);
     audio_router_input_init(&s->audio_input, dev, "IN", &s->router, 0);
+    i2c_target_port_init(&s->i2c_port, dev, "I2C", I2C_TARGET(obj), &s->i2c_address);
+    i2c_target_port_add_pins(&s->i2c_port, "SCL", "SDA");
 }
 
 static void pmb6812_finalize(Object *obj) {
     audio_router_cleanup(&PMB6812(obj)->router);
 }
 
+static const Property pmb6812_properties[] = {
+    DEFINE_PROP_UINT32("addr", PMB6812State, i2c_address, 0),
+};
+
 static void pmb6812_class_init(ObjectClass *klass, const void *_data) {
     DeviceClass *dc = DEVICE_CLASS(klass);
-    I2CSlaveClass *k = I2C_SLAVE_CLASS(klass);
+    I2CTargetClass *k = I2C_TARGET_CLASS(klass);
 
+    device_class_set_props(dc, pmb6812_properties);
     device_class_set_legacy_reset(dc, pmb6812_reset);
     dc->realize = pmb6812_realize;
     dc->unrealize = pmb6812_unrealize;
@@ -295,12 +305,13 @@ static void pmb6812_class_init(ObjectClass *klass, const void *_data) {
 
 static const TypeInfo pmb6812_info = {
     .name = TYPE_PMB6812,
-    .parent = TYPE_I2C_SLAVE,
+    .parent = TYPE_DEVICE,
     .instance_size = sizeof(PMB6812State),
     .instance_init = pmb6812_init,
     .instance_finalize = pmb6812_finalize,
     .class_init = pmb6812_class_init,
     .interfaces = (const InterfaceInfo[]) {
+        { TYPE_I2C_TARGET },
         { TYPE_AUDIO_LINE_SINK },
         { NULL },
     },

@@ -1,0 +1,143 @@
+config IFX_MOD
+    bool
+
+config IFX_ADC
+    bool
+    select IFX_MOD
+
+config IFX_AFC
+    bool
+    select IFX_MOD
+
+config IFX_CAPCOM
+    bool
+    select IFX_MOD
+
+config IFX_CGU
+    bool
+    select IFX_MOD
+
+config IFX_CIF
+    bool
+    select IFX_MOD
+
+config IFX_DIF
+    bool
+    select IFX_MOD
+
+config IFX_EBU
+    bool
+    select IFX_MOD
+
+config IFX_GPIO
+    bool
+    select IFX_MOD
+
+config IFX_GPRSCU
+    bool
+    select IFX_MOD
+
+config IFX_GPTU
+    bool
+    select IFX_MOD
+
+config IFX_I2C
+    bool
+    select IFX_MOD
+
+config IFX_KEYPAD
+    bool
+    select IFX_MOD
+
+config IFX_MMCI
+    bool
+    select IFX_MOD
+    select PL180_MCI
+    select PIN_GROUP
+    select SD_SLOT
+
+config IFX_MMICIF
+    bool
+    select IFX_MOD
+
+config IFX_RTC
+    bool
+    select IFX_MOD
+
+config IFX_SCCU
+    bool
+    select IFX_MOD
+
+config IFX_SCU
+    bool
+    select IFX_MOD
+
+config IFX_SIM
+    bool
+    select IFX_MOD
+
+config IFX_SSC
+    bool
+    select IFX_MOD
+
+config IFX_STM
+    bool
+    select IFX_MOD
+
+config IFX_TPU
+    bool
+    select IFX_MOD
+
+config IFX_USART
+    bool
+    select IFX_MOD
+
+config IFX_USB
+    bool
+    select IFX_MOD
+
+config IFX_USIF
+    bool
+    select IFX_MOD
+
+config IFX_VIC
+    bool
+    select IFX_MOD
+
+config IFX_DSP
+    bool
+    select IFX_MOD
+
+config PMB887X_SOC
+    bool
+    depends on TCG && ARM
+    select SPLIT_IRQ
+    select WIRED_AND
+    select PIN_GROUP
+    select IFX_ADC
+    select IFX_AFC
+    select IFX_CAPCOM
+    select IFX_CGU
+    select IFX_CIF
+    select IFX_DIF
+    select IFX_DSP
+    select IFX_EBU
+    select IFX_GPIO
+    select IFX_GPRSCU
+    select IFX_GPTU
+    select IFX_I2C
+    select IFX_KEYPAD
+    select IFX_MMCI
+    select IFX_MMICIF
+    select IFX_RTC
+    select IFX_SCCU
+    select IFX_SCU
+    select IFX_SIM
+    select IFX_SSC
+    select IFX_STM
+    select IFX_TPU
+    select IFX_USART
+    select IFX_USB
+    select IFX_USIF
+    select IFX_VIC
+    select PL080_DMAC

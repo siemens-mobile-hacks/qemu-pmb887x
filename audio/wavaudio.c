@@ -23,6 +23,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/bswap.h"
 #include "qemu/module.h"
 #include "qemu/error-report.h"
 #include "qemu/audio.h"
@@ -44,6 +45,13 @@ typedef struct WAVVoiceOut {
     int total_samples;
     bool burst_gap;
 } WAVVoiceOut;
+
+typedef struct WAVVoiceIn {
+    HWVoiceIn hw;
+    int fd;
+    off_t data_offset;
+    RateCtl rate;
+} WAVVoiceIn;
 
 static size_t wav_write_out(HWVoiceOut *hw, void *buf, size_t len)
 {
@@ -240,14 +248,146 @@ static size_t wav_start_burst(HWVoiceOut *hw)
     return (elapsed - hw->pending_emul) / hw->info.bytes_per_frame;
 }
 
+static bool wav_read_exact(int fd, void *buf, size_t len)
+{
+    return read(fd, buf, len) == (ssize_t) len;
+}
+
+static off_t wav_read_header(int fd, struct audsettings *as)
+{
+    uint8_t riff[12];
+    bool have_format = false;
+
+    if (!wav_read_exact(fd, riff, sizeof(riff)) ||
+        memcmp(riff, "RIFF", 4) || memcmp(riff + 8, "WAVE", 4)) {
+        return -1;
+    }
+    for (;;) {
+        uint8_t chunk[8];
+        uint8_t format[16];
+        uint32_t size;
+        uint32_t freq;
+        uint16_t channels;
+
+        if (!wav_read_exact(fd, chunk, sizeof(chunk))) {
+            return -1;
+        }
+        size = ldl_le_p(chunk + 4);
+        if (!memcmp(chunk, "data", 4)) {
+            return have_format ? lseek(fd, 0, SEEK_CUR) : -1;
+        }
+        if (memcmp(chunk, "fmt ", 4)) {
+            if (lseek(fd, (off_t) size + (size & 1), SEEK_CUR) < 0) {
+                return -1;
+            }
+            continue;
+        }
+        if (size < sizeof(format) ||
+            !wav_read_exact(fd, format, sizeof(format)) ||
+            lduw_le_p(format) != 1 || lduw_le_p(format + 14) != 16) {
+            return -1;
+        }
+        channels = lduw_le_p(format + 2);
+        freq = ldl_le_p(format + 4);
+        if (channels < 1 || channels > 2 || freq < 1 || freq > INT_MAX) {
+            return -1;
+        }
+        *as = (struct audsettings) {
+            .freq = freq,
+            .nchannels = channels,
+            .fmt = AUDIO_FORMAT_S16,
+        };
+        have_format = true;
+        if (lseek(fd, size - sizeof(format) + (size & 1), SEEK_CUR) < 0) {
+            return -1;
+        }
+    }
+}
+
+static int wav_init_in(HWVoiceIn *hw, struct audsettings *as)
+{
+    WAVVoiceIn *wav = (WAVVoiceIn *) hw;
+    AudiodevWavOptions *wopts = &hw->s->dev->u.wav;
+    struct audsettings wav_as = audiodev_to_audsettings(wopts->in);
+
+    wav->fd = -1;
+    if (wopts->in_path) {
+        wav->fd = qemu_open_old(wopts->in_path, O_RDONLY | O_BINARY);
+        if (wav->fd < 0) {
+            error_report("wav: failed to open capture input '%s': %s",
+                         wopts->in_path, strerror(errno));
+            return -1;
+        }
+        wav->data_offset = wav_read_header(wav->fd, &wav_as);
+        if (wav->data_offset < 0) {
+            error_report("wav: capture input '%s' is not mono or stereo 16-bit PCM WAV",
+                         wopts->in_path);
+            close(wav->fd);
+            wav->fd = -1;
+            return -1;
+        }
+    }
+    wav_as.big_endian = false;
+    audio_pcm_init_info(&hw->info, &wav_as);
+    hw->samples = 1024;
+    audio_rate_start(&wav->rate);
+    return 0;
+}
+
+static void wav_fini_in(HWVoiceIn *hw)
+{
+    WAVVoiceIn *wav = (WAVVoiceIn *) hw;
+
+    if (wav->fd >= 0) {
+        close(wav->fd);
+        wav->fd = -1;
+    }
+}
+
+static size_t wav_read_in(HWVoiceIn *hw, void *buf, size_t size)
+{
+    WAVVoiceIn *wav = (WAVVoiceIn *) hw;
+    size_t stride = hw->info.bytes_per_frame;
+    int64_t bytes = audio_rate_get_bytes(&wav->rate, &hw->info, size);
+    ssize_t got = 0;
+
+    if (wav->fd >= 0 && bytes > 0) {
+        got = MAX(read(wav->fd, buf, bytes), 0);
+        if (got % stride) {
+            lseek(wav->fd, -(off_t) (got % stride), SEEK_CUR);
+            got -= got % stride;
+        }
+    }
+    audio_pcm_info_clear_buf(&hw->info, (uint8_t *) buf + got,
+                             (bytes - got) / stride);
+    return bytes;
+}
+
+static void wav_enable_in(HWVoiceIn *hw, bool enable)
+{
+    WAVVoiceIn *wav = (WAVVoiceIn *) hw;
+
+    if (!enable) {
+        return;
+    }
+    if (wav->fd >= 0) {
+        size_t stride = hw->info.bytes_per_frame;
+        off_t end = lseek(wav->fd, 0, SEEK_END);
+        off_t data = MAX(end, wav->data_offset) - wav->data_offset;
+
+        lseek(wav->fd, wav->data_offset + data / stride * stride, SEEK_SET);
+    }
+    audio_rate_start(&wav->rate);
+}
+
 static void audio_wav_class_init(ObjectClass *klass, const void *data)
 {
     AudioMixengBackendClass *k = AUDIO_MIXENG_BACKEND_CLASS(klass);
 
     k->max_voices_out = 1;
-    k->max_voices_in = 0;
+    k->max_voices_in = 1;
     k->voice_size_out = sizeof(WAVVoiceOut);
-    k->voice_size_in = 0;
+    k->voice_size_in = sizeof(WAVVoiceIn);
 
     k->init_out = wav_init_out;
     k->fini_out = wav_fini_out;
@@ -257,6 +397,12 @@ static void audio_wav_class_init(ObjectClass *klass, const void *data)
     k->enable_out = wav_enable_out;
     k->start_burst = wav_start_burst;
     k->flush_burst = wav_flush_burst;
+
+    k->init_in = wav_init_in;
+    k->fini_in = wav_fini_in;
+    k->read = wav_read_in;
+    k->run_buffer_in = audio_generic_run_buffer_in;
+    k->enable_in = wav_enable_in;
 }
 
 static const TypeInfo audio_types[] = {

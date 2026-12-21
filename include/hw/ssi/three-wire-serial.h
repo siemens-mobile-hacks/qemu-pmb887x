@@ -3,6 +3,7 @@
 #define HW_SSI_THREE_WIRE_SERIAL_H
 
 #include "hw/core/bus-port.h"
+#include "hw/core/pin-group.h"
 #include "qom/object.h"
 
 /*
@@ -40,11 +41,26 @@ struct ThreeWireSerialTargetPort {
     ThreeWireSerialTarget *target;
 };
 
+enum ThreeWireSerialPin {
+    THREE_WIRE_SERIAL_PIN_CLK,
+    THREE_WIRE_SERIAL_PIN_DATA,
+    THREE_WIRE_SERIAL_PIN_STROBE,
+    THREE_WIRE_SERIAL_PIN_TARGET_CLK,
+    THREE_WIRE_SERIAL_PIN_TARGET_DATA,
+    THREE_WIRE_SERIAL_PIN_TARGET_STROBE,
+    THREE_WIRE_SERIAL_PINS,
+};
+
+extern const PinProtocol three_wire_serial_pin_protocol;
+
 ThreeWireSerialBus *three_wire_serial_bus_init(DeviceState *parent,
                                                 const char *name);
 void three_wire_serial_target_port_init(ThreeWireSerialTargetPort *port,
                                         DeviceState *dev, const char *name,
                                         ThreeWireSerialTarget *target);
+void three_wire_serial_target_port_add_pins(ThreeWireSerialTargetPort *port,
+                                            const char *clk, const char *data,
+                                            const char *strobe);
 void three_wire_serial_set_strobe(ThreeWireSerialBus *bus, bool asserted,
                                   int64_t timestamp);
 void three_wire_serial_write(ThreeWireSerialBus *bus, uint32_t value,
