@@ -148,6 +148,7 @@ void gsm_bts_send_ethernet(GSMBts *bts, const uint8_t *frame, size_t size);
 
 void gsm_bts_gprs_init(GSMBts *bts);
 void gsm_bts_gprs_cleanup(GSMBts *bts);
+bool gsm_bts_gprs_take_ccch_block(GSMBts *bts, uint32_t frame_number, uint8_t block[GSM_XCCH_BLOCK_BYTES]);
 bool gsm_bts_gprs_handle_rach(GSMBts *bts, uint8_t ra, uint32_t frame_number);
 void gsm_bts_gprs_downlink_burst(GSMBts *bts, uint32_t frame_number, GSMBurst *burst);
 void gsm_bts_gprs_uplink_burst(GSMBts *bts, uint32_t frame_number, const GSMUplinkBurst *burst);

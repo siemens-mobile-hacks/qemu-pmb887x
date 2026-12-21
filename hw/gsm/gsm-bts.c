@@ -2,6 +2,7 @@
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
 #include "qemu/error-report.h"
+#include "qemu/main-loop.h"
 #include "qemu/module.h"
 #include "qemu/sockets.h"
 #include "qapi/error.h"
@@ -138,7 +139,7 @@
 #define SI13_SGSN_RELEASE_99 1
 #define GPRS_NMO_II 1
 #define GPRS_T3168_2000_MS 3
-#define GPRS_T3192_1500_MS 2
+#define GPRS_T3192_500_MS 0
 #define GPRS_DRX_TIMER_MAX_4_S 3
 #define GPRS_ACCESS_BURST_8_BIT 0
 #define GPRS_CONTROL_ACK_RLCMAC_BLOCK 1
@@ -495,7 +496,7 @@ static void gsm_bts_encode_si4(const GSMBts *_bts, uint8_t block[GSM_XCCH_BLOCK_
 static void gsm_bts_put_gprs_cell_options(GSMBitWriter *writer) {
     gsm_bit_writer_put(writer, GPRS_NMO_II, GPRS_NMO_BITS);
     gsm_bit_writer_put(writer, GPRS_T3168_2000_MS, GPRS_T3168_BITS);
-    gsm_bit_writer_put(writer, GPRS_T3192_1500_MS, GPRS_T3192_BITS);
+    gsm_bit_writer_put(writer, GPRS_T3192_500_MS, GPRS_T3192_BITS);
     gsm_bit_writer_put(writer, GPRS_DRX_TIMER_MAX_4_S, GPRS_DRX_TIMER_MAX_BITS);
     gsm_bit_writer_put(writer, GPRS_ACCESS_BURST_8_BIT, 1);
     gsm_bit_writer_put(writer, GPRS_CONTROL_ACK_RLCMAC_BLOCK, 1);
@@ -623,9 +624,10 @@ void gsm_bts_ccch_enqueue(GSMBts *bts, const uint8_t message[GSM_XCCH_BLOCK_BYTE
     bts->ccch_count++;
 }
 
-static void gsm_bts_ccch_dequeue(GSMBts *bts, uint8_t block[GSM_XCCH_BLOCK_BYTES]) {
+static void gsm_bts_ccch_dequeue(GSMBts *bts, uint32_t frame_number, uint8_t block[GSM_XCCH_BLOCK_BYTES]) {
     if (bts->ccch_count == 0) {
-        gsm_bts_encode_empty_paging(block);
+        if (!gsm_bts_gprs_take_ccch_block(bts, frame_number, block))
+            gsm_bts_encode_empty_paging(block);
         return;
     }
     memcpy(block, bts->ccch_queue[bts->ccch_head], GSM_XCCH_BLOCK_BYTES);
@@ -988,7 +990,7 @@ static uint8_t gsm_bts_ts0_transmit_block(
             gsm_bts_encode_bcch(bts, block_start, block);
             return GSMTAP_CHANNEL_BCCH;
         case GSM_BTS_TS0_CCCH:
-            gsm_bts_ccch_dequeue(bts, block);
+            gsm_bts_ccch_dequeue(bts, block_start, block);
             return GSMTAP_CHANNEL_CCCH;
         case GSM_BTS_TS0_SDCCH:
             gsm_bts_lapdm_transmit(&bts->lapdm, block);
@@ -1159,8 +1161,11 @@ static NetClientInfo gsm_bts_net_info = {
 };
 
 void gsm_bts_send_ethernet(GSMBts *bts, const uint8_t *frame, size_t size) {
-    if (bts->nic)
-        qemu_send_packet(qemu_get_queue(bts->nic), frame, size);
+    if (!bts->nic)
+        return;
+
+    qemu_send_packet(qemu_get_queue(bts->nic), frame, size);
+    qemu_notify_event();
 }
 
 static bool gsm_bts_open_gsmtap(GSMBts *bts, Error **errp) {
