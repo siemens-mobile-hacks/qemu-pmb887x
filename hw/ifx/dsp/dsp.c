@@ -57,6 +57,7 @@ struct IfxDsp {
     DebugChannel dbg;
     uint32_t revision;
     uint32_t rom_version;
+    uint16_t default_rom_version;
     uint16_t hardware_version;
     const IfxDspConfig *config;
     bool trace_boot_mode;
@@ -669,6 +670,7 @@ static const Property dsp_properties[] = {
     DEFINE_PROP_UINT32("revision", IfxDsp, revision, 0),
     DEFINE_PROP_UINT32("rom_version", IfxDsp, rom_version, 0),
     DEFINE_PROP_UINT16("hardware-version", IfxDsp, hardware_version, 0),
+    DEFINE_PROP_UINT16("default-rom-version", IfxDsp, default_rom_version, 0),
     DEFINE_PROP_LINK("cpu", IfxDsp, cpu, TYPE_CPU, CPUState *),
 };
 
@@ -698,7 +700,7 @@ static void dsp_realize(DeviceState *dev, Error **errp) {
     debug_channel_attach_mr(&p->dbg, &p->ram, DSP_RAM_BASE);
     ifx_clc_guard_extra_mmio(&p->clc, &p->dbg, &p->ram, 0);
     if (p->rom_version == 0)
-        p->rom_version = config->default_rom_version;
+        p->rom_version = p->default_rom_version;
 
     rom = ifx_dsp_rom_find(p->rom_version);
     if (rom == NULL) {
@@ -732,7 +734,7 @@ static void dsp_realize(DeviceState *dev, Error **errp) {
     p->vmstate = qdev_add_vm_change_state_handler(dev, dsp_vm_state_change, NULL, p);
     ifx_clc_set(&p->clc, MOD_CLC_DISR);
     dsp_reset_internal_state(p);
-    DEBUG_LOG(&p->dbg, "core initialized: cpu=%s revision=%02X rom_version=%04X\n", config->name, p->revision, p->rom_version);
+    DEBUG_LOG(&p->dbg, "core initialized: dsp=%s revision=%02X rom_version=%04X\n", config->name, p->revision, p->rom_version);
 }
 
 static void dsp_unrealize(DeviceState *dev) {

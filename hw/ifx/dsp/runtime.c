@@ -79,7 +79,7 @@ static void dsp_runtime_map_program_bank(DspRuntime *runtime, size_t bank) {
         return;
 
     if (bank >= config->program_bank_count) {
-        DEBUG_LOG(&runtime->dbg, "unknown program ROM bank: cpu=%s bank=%zu count=%zu\n", config->name, bank, config->program_bank_count);
+        DEBUG_LOG(&runtime->dbg, "unknown program ROM bank: dsp=%s bank=%zu count=%zu\n", config->name, bank, config->program_bank_count);
         return;
     }
 
@@ -111,7 +111,7 @@ static void dsp_runtime_map_data_bank(DspRuntime *runtime, size_t bank) {
         return;
 
     if (bank >= config->data_bank_count) {
-        DEBUG_LOG(&runtime->dbg, "unknown data ROM bank: cpu=%s bank=%zu count=%zu\n", config->name, bank, config->data_bank_count);
+        DEBUG_LOG(&runtime->dbg, "unknown data ROM bank: dsp=%s bank=%zu count=%zu\n", config->name, bank, config->data_bank_count);
         return;
     }
 
@@ -126,7 +126,7 @@ static void dsp_runtime_set_page(void *opaque, uint16_t page) {
     uint16_t page_mask = (program_page_mask | config->page_field_mask);
 
     if ((page & ~page_mask) != 0)
-        DEBUG_LOG(&runtime->dbg, "unknown DSP page bits: cpu=%s value=%04X unknown=%04X\n", config->name, page, (page & ~page_mask));
+        DEBUG_LOG(&runtime->dbg, "unknown DSP page bits: dsp=%s value=%04X unknown=%04X\n", config->name, page, (page & ~page_mask));
 
     dsp_runtime_map_program_bank(runtime, (page >> config->program_page_shift) & config->page_field_mask);
     dsp_runtime_map_data_bank(runtime, (page & config->page_field_mask));
@@ -505,7 +505,7 @@ size_t dsp_runtime_run(DspRuntime *runtime, size_t max_cycles, bool *deferred) {
             uint16_t word = teak_program_read(&runtime->core, pc);
             bool decoded = teak_decode(&runtime->core, pc, &instruction);
 
-            DEBUG_LOG(&runtime->dbg, "native execution stopped: cpu=%s pc=%05X opcode=%04X op=%u decoded=%u error=%u lp=%u bcn=%u\n",
+            DEBUG_LOG(&runtime->dbg, "native execution stopped: dsp=%s pc=%05X opcode=%04X op=%u decoded=%u error=%u lp=%u bcn=%u\n",
                 runtime->config->name, pc, word, instruction.opcode, decoded, runtime->core.translation_error,
                 runtime->core.state.lp, runtime->core.state.bcn);
             if (runtime->core.state.lp) {

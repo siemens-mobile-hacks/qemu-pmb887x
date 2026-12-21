@@ -46,7 +46,6 @@ struct IfxDspPeripheralConfig {
 
 struct IfxDspConfig {
     const char *name;
-    uint16_t default_rom_version;
     uint16_t hardware_version;
     uint16_t page_field_mask;
     uint8_t program_page_shift;

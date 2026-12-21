@@ -282,6 +282,7 @@ static void soc_configure_module(Pmb887xSoc *p, const char *name, DeviceState *d
         soc_configure_scu(p, dev);
     } else if (strcmp(name, "DSP") == 0) {
         qdev_prop_set_uint16(dev, "hardware-version", p->chip->dsp_hardware_version);
+        qdev_prop_set_uint16(dev, "default-rom-version", p->chip->dsp_rom_version);
     } else if (strcmp(name, "DMAC") == 0) {
         object_property_set_link(OBJECT(dev), "downstream", OBJECT(get_system_memory()), &error_abort);
     }
