@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
 
@@ -17,9 +18,9 @@
 #define CHANNEL_DECODER_TIMESTAMP_CYCLES 8U
 #define CHANNEL_DECODER_INTERRUPT_GROUP 0
 
-typedef enum channel_decoder_external_target_t channel_decoder_external_target_t;
+typedef enum ChannelDecoderExternalTarget ChannelDecoderExternalTarget;
 
-enum channel_decoder_external_target_t {
+enum ChannelDecoderExternalTarget {
     CHANNEL_DECODER_EXTERNAL_NONE,
     CHANNEL_DECODER_EXTERNAL_SIN01,
     CHANNEL_DECODER_EXTERNAL_SIN2,
@@ -28,10 +29,10 @@ enum channel_decoder_external_target_t {
     CHANNEL_DECODER_EXTERNAL_RAMW2,
 };
 
-typedef struct chdec_state_t chdec_state_t;
+typedef struct ChdecState ChdecState;
 
-struct chdec_state_t {
-    dsp_device_t *interrupt;
+struct ChdecState {
+    DspDevice *interrupt;
     uint16_t config2;
     uint16_t configured_count;
     uint16_t completed_count;
@@ -40,30 +41,30 @@ struct chdec_state_t {
     uint16_t sin01[CHANNEL_DECODER_INPUT_WORDS];
     uint16_t sin2[CHANNEL_DECODER_INPUT_WORDS];
     uint16_t trace[CHANNEL_DECODER_TRACE_WORDS];
-    channel_decoder_external_target_t external_target;
+    ChannelDecoderExternalTarget external_target;
     size_t external_pointer;
     size_t elapsed_cycles;
     uint8_t overflow_delay;
     bool active;
 };
 
-static void chdec_destroy(dsp_device_t *device) {
+static void chdec_destroy(DspDevice *device) {
     g_free(device->state);
 }
 
-static void chdec_reset_state(chdec_state_t *state) {
-    dsp_device_t *interrupt = state->interrupt;
+static void chdec_reset_state(ChdecState *state) {
+    DspDevice *interrupt = state->interrupt;
 
     memset(state, 0, sizeof(*state));
     state->interrupt = interrupt;
 }
 
-static void chdec_reset(dsp_device_t *device) {
-    chdec_state_t *state = device->state;
+static void chdec_reset(DspDevice *device) {
+    ChdecState *state = device->state;
     chdec_reset_state(state);
 }
 
-static void chdec_reset_operation(chdec_state_t *state) {
+static void chdec_reset_operation(ChdecState *state) {
     state->config2 &= CHANNEL_DECODER_CONF2_MODE_MASK;
     state->completed_count = 0;
     state->elapsed_cycles = 0;
@@ -71,7 +72,7 @@ static void chdec_reset_operation(chdec_state_t *state) {
     state->active = false;
 }
 
-static void chdec_select_external(chdec_state_t *state, uint16_t value) {
+static void chdec_select_external(ChdecState *state, uint16_t value) {
     if ((value & TEAK_CHDEC_CONF1_RES_DM_BASE) != 0) {
         if ((value & TEAK_CHDEC_CONF1_RES_RW1_RW2) != 0) {
             state->external_target = CHANNEL_DECODER_EXTERNAL_RAMW2;
@@ -91,15 +92,15 @@ static void chdec_select_external(chdec_state_t *state, uint16_t value) {
     state->external_pointer = 0;
 }
 
-static void chdec_start(chdec_state_t *state) {
+static void chdec_start(ChdecState *state) {
     state->completed_count = 0;
     state->elapsed_cycles = 0;
     state->overflow_delay = 0;
     state->active = true;
 }
 
-static bool chdec_read(dsp_device_t *device, uint16_t offset, uint32_t pc, uint16_t *value) {
-    chdec_state_t *state = device->state;
+static bool chdec_read(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t *value) {
+    ChdecState *state = device->state;
     bool reference_register = offset >= CHANNEL_DECODER_REFERENCE_BASE && offset < CHANNEL_DECODER_REFERENCE_END;
 
     switch (offset) {
@@ -128,8 +129,8 @@ static bool chdec_read(dsp_device_t *device, uint16_t offset, uint32_t pc, uint1
     return true;
 }
 
-static bool chdec_write(dsp_device_t *device, uint16_t offset, uint32_t pc, uint16_t value) {
-    chdec_state_t *state = device->state;
+static bool chdec_write(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t value) {
+    ChdecState *state = device->state;
     bool reference_register = offset >= CHANNEL_DECODER_REFERENCE_BASE && offset < CHANNEL_DECODER_REFERENCE_END;
 
     switch (offset) {
@@ -167,14 +168,14 @@ static bool chdec_write(dsp_device_t *device, uint16_t offset, uint32_t pc, uint
 }
 
 
-static const dsp_device_ops_t chdec_ops = {
+static const DspDeviceOps chdec_ops = {
     .destroy = chdec_destroy,
     .reset = chdec_reset,
     .read = chdec_read,
     .write = chdec_write,
 };
 
-static uint16_t *chdec_external_memory(chdec_state_t *state, size_t *word_count) {
+static uint16_t *chdec_external_memory(ChdecState *state, size_t *word_count) {
     switch (state->external_target) {
         case CHANNEL_DECODER_EXTERNAL_SIN01:
             *word_count = ARRAY_SIZE(state->sin01);
@@ -203,14 +204,14 @@ static uint16_t *chdec_external_memory(chdec_state_t *state, size_t *word_count)
     g_assert_not_reached();
 }
 
-static bool chdec_external_byte_mode(const chdec_state_t *state) {
+static bool chdec_external_byte_mode(const ChdecState *state) {
     bool sin01 = state->external_target == CHANNEL_DECODER_EXTERNAL_SIN01;
     bool sin2 = state->external_target == CHANNEL_DECODER_EXTERNAL_SIN2;
     return (sin01 || sin2) && (state->config2 & TEAK_CHDEC_CONF2_PC_DEC_1) != 0;
 }
 
-uint16_t chdec_external_read(dsp_device_t *device) {
-    chdec_state_t *state = device->state;
+uint16_t chdec_external_read(DspDevice *device) {
+    ChdecState *state = device->state;
     size_t word_count;
     uint16_t *memory = chdec_external_memory(state, &word_count);
     uint16_t value;
@@ -224,8 +225,8 @@ uint16_t chdec_external_read(dsp_device_t *device) {
     return value;
 }
 
-void chdec_external_write(dsp_device_t *device, uint16_t value) {
-    chdec_state_t *state = device->state;
+void chdec_external_write(DspDevice *device, uint16_t value) {
+    ChdecState *state = device->state;
     size_t word_count;
     uint16_t *memory = chdec_external_memory(state, &word_count);
 
@@ -245,7 +246,7 @@ static int16_t chdec_branch_metric(uint16_t reference, int8_t sin0, int8_t sin1,
     return metric;
 }
 
-static uint64_t chdec_step(chdec_state_t *state, size_t metric_count, int8_t sin0, int8_t sin1, int8_t sin2) {
+static uint64_t chdec_step(ChdecState *state, size_t metric_count, int8_t sin0, int8_t sin1, int8_t sin2) {
     size_t source_bank = state->completed_count & 1;
     size_t destination_bank = source_bank ^ 1;
     uint16_t *source = state->metrics[source_bank];
@@ -273,7 +274,7 @@ static uint64_t chdec_step(chdec_state_t *state, size_t metric_count, int8_t sin
     return decisions;
 }
 
-static void chdec_store_trace(chdec_state_t *state, size_t metric_count, uint64_t decisions) {
+static void chdec_store_trace(ChdecState *state, size_t metric_count, uint64_t decisions) {
     size_t offset;
 
     if (metric_count == 16) {
@@ -298,7 +299,7 @@ static bool chdec_overflow(const uint16_t *metrics, size_t metric_count) {
     return false;
 }
 
-static void chdec_apply_overflow_protection(chdec_state_t *state, size_t metric_count) {
+static void chdec_apply_overflow_protection(ChdecState *state, size_t metric_count) {
     uint16_t *destination = state->metrics[(state->completed_count & 1) ^ 1];
 
     if ((state->config2 & TEAK_CHDEC_CONF2_OFLOW_PROT) == 0)
@@ -317,14 +318,14 @@ static void chdec_apply_overflow_protection(chdec_state_t *state, size_t metric_
         state->overflow_delay = 2;
 }
 
-static void chdec_complete(chdec_state_t *state) {
+static void chdec_complete(ChdecState *state) {
     state->active = false;
     state->config2 &= ~TEAK_CHDEC_CONF2_DEC_ON;
 
     dsp_int_set_flags(state->interrupt, CHANNEL_DECODER_INTERRUPT_GROUP, TEAK_INT_FINTA0_CHADEC);
 }
 
-static void chdec_advance_timestamp(chdec_state_t *state) {
+static void chdec_advance_timestamp(ChdecState *state) {
     size_t metric_count = (state->config2 & TEAK_CHDEC_CONF2_DEC_64) != 0 ? 64 : 16;
     size_t input_offset = state->completed_count * 2;
     int8_t sin0 = state->sin01[input_offset];
@@ -341,8 +342,8 @@ static void chdec_advance_timestamp(chdec_state_t *state) {
         chdec_complete(state);
 }
 
-void chdec_advance(dsp_device_t *device, size_t cycles) {
-    chdec_state_t *state = device->state;
+void chdec_advance(DspDevice *device, size_t cycles) {
+    ChdecState *state = device->state;
 
     if (!state->active)
         return;
@@ -355,17 +356,17 @@ void chdec_advance(dsp_device_t *device, size_t cycles) {
     }
 }
 
-bool chdec_is_active(const dsp_device_t *device) {
-    const chdec_state_t *state = device->state;
+bool chdec_is_active(const DspDevice *device) {
+    const ChdecState *state = device->state;
     return state->active;
 }
 
-dsp_device_t *chdec_create(
-    const pmb887x_dsp_peripheral_config_t *config,
+DspDevice *chdec_create(
+    const IfxDspPeripheralConfig *config,
     const DebugChannel *parent,
-    dsp_device_t *interrupt
+    DspDevice *interrupt
 ) {
-    chdec_state_t *state = g_new0(chdec_state_t, 1);
+    ChdecState *state = g_new0(ChdecState, 1);
     state->interrupt = interrupt;
     return dsp_device_create(config, parent, &chdec_ops, state);
 }

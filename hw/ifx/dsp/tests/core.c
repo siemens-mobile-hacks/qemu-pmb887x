@@ -1,31 +1,32 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 
 #include "hw/ifx/dsp/core.h"
 
 #define TEST_MEMORY_WORDS   226
 
-typedef struct test_memory_t test_memory_t;
+typedef struct TestMemory TestMemory;
 
-struct test_memory_t {
+struct TestMemory {
     uint16_t words[TEST_MEMORY_WORDS];
 };
 
 static uint16_t test_memory_read(void *opaque, uint32_t address) {
-    test_memory_t *memory = opaque;
+    TestMemory *memory = opaque;
 
     g_assert_cmpuint(address, <, ARRAY_SIZE(memory->words));
     return memory->words[address];
 }
 
 static void test_memory_write(void *opaque, uint32_t address, uint16_t value) {
-    test_memory_t *memory = opaque;
+    TestMemory *memory = opaque;
 
     g_assert_cmpuint(address, <, ARRAY_SIZE(memory->words));
     memory->words[address] = value;
 }
 
-static teak_memory_space_t test_memory_space(test_memory_t *memory) {
-    teak_memory_space_t space = {
+static TeakMemorySpace test_memory_space(TestMemory *memory) {
+    TeakMemorySpace space = {
         .opaque = memory,
         .read = test_memory_read,
         .write = test_memory_write,
@@ -34,14 +35,14 @@ static teak_memory_space_t test_memory_space(test_memory_t *memory) {
 }
 
 static void test_reset(void) {
-    test_memory_t program = {};
-    test_memory_t data = {};
-    teak_memory_t memory = {
+    TestMemory program = {};
+    TestMemory data = {};
+    TeakMemory memory = {
         .program = test_memory_space(&program),
         .data = test_memory_space(&data),
         .y_space_base = TEAK_DATA_PAGE_WORDS,
     };
-    teak_tcg_core_t core;
+    TeakTcgCore core;
     teak_tcg_init(&core, &memory);
 
     memset(&core.state, 0xFF, sizeof(core.state));
@@ -90,14 +91,14 @@ static void test_reset(void) {
 }
 
 static void test_memory_spaces(void) {
-    test_memory_t program = {};
-    test_memory_t data = {};
-    teak_memory_t memory = {
+    TestMemory program = {};
+    TestMemory data = {};
+    TeakMemory memory = {
         .program = test_memory_space(&program),
         .data = test_memory_space(&data),
         .y_space_base = TEAK_DATA_PAGE_WORDS,
     };
-    teak_tcg_core_t core;
+    TeakTcgCore core;
     teak_tcg_init(&core, &memory);
 
     program.words[3] = 0x1234;
@@ -113,7 +114,7 @@ static void test_memory_spaces(void) {
 
 static void test_decode(void) {
     static const uint8_t accumulator_half_registers[] = { 18, 16, 19, 17, 26, 28, 27, 29 };
-    test_memory_t program = {
+    TestMemory program = {
         .words = {
             0x5E08, 0x0001, 0x4380, 0x4180, 0x2010, 0xFFFF, 0x0000, 0x67D0,
             0x77D0, 0x67E0, 0x6760, 0x6780, 0x6740, 0x6750, 0x6790, 0x6700,
@@ -177,15 +178,15 @@ static void test_decode(void) {
             0x93FC, 0x9EDF, 0xDAA3, 0xD6EB,
         },
     };
-    test_memory_t data = {};
-    teak_memory_t memory = {
+    TestMemory data = {};
+    TeakMemory memory = {
         .program = test_memory_space(&program),
         .data = test_memory_space(&data),
         .y_space_base = TEAK_DATA_PAGE_WORDS,
     };
-    teak_tcg_core_t core;
+    TeakTcgCore core;
     teak_tcg_init(&core, &memory);
-    teak_insn_t instruction;
+    TeakInsn instruction;
     const uint8_t moda_operations[] = { 0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15 };
     const uint8_t modb_operations[] = { 0, 1, 2, 3, 4, 5, 6 };
     const uint16_t short_extension_bases[] = { 0x2900, 0x2D00, 0x3900, 0x3D00 };
@@ -995,14 +996,14 @@ static void test_decode(void) {
     g_assert_cmpint(instruction.multiply_operation, ==, TEAK_MULTIPLY_MSU);
     g_assert_cmpuint(instruction.accumulator_index, ==, 1);
 
-    const teak_alu_operation_t operations[] = {
+    const TeakAluOperation operations[] = {
         TEAK_ALU_ADDH,
         TEAK_ALU_ADDL,
         TEAK_ALU_SUBH,
         TEAK_ALU_SUBL,
         TEAK_ALU_CMPU,
     };
-    const teak_opcode_t opcodes[] = {
+    const TeakOpcode opcodes[] = {
         TEAK_OP_ALU_DATA_IMM8_ACCUMULATOR,
         TEAK_OP_ALU_RN_STEP_ACCUMULATOR,
         TEAK_OP_ALU_REGISTER_ACCUMULATOR,
@@ -1496,7 +1497,7 @@ static void test_decode(void) {
 
     {
         static const uint8_t expected_registers[] = { 0, 4, 2, 5 };
-        static const teak_step_t expected_steps[] = {
+        static const TeakStep expected_steps[] = {
             TEAK_STEP_INCREASE,
             TEAK_STEP_DECREASE,
             TEAK_STEP_ZERO,
@@ -1707,8 +1708,8 @@ static void test_decode(void) {
 
 int main(int argc, char **argv) {
     g_test_init(&argc, &argv, NULL);
-    g_test_add_func("/pmb887x/dsp/tcg/reset", test_reset);
-    g_test_add_func("/pmb887x/dsp/tcg/memory-spaces", test_memory_spaces);
-    g_test_add_func("/pmb887x/dsp/tcg/decode", test_decode);
+    g_test_add_func("/ifx/dsp/tcg/reset", test_reset);
+    g_test_add_func("/ifx/dsp/tcg/memory-spaces", test_memory_spaces);
+    g_test_add_func("/ifx/dsp/tcg/decode", test_decode);
     return g_test_run();
 }

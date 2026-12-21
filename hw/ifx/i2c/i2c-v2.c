@@ -1,6 +1,4 @@
-/*
- * I2C
- * */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/hw-error.h"
@@ -15,8 +13,8 @@
 #include "hw/ifx/mod.h"
 #include "qemu/fifo32.h"
 
-#define TYPE_PMB887X_I2C    "pmb887x-i2c-v2"
-OBJECT_DECLARE_SIMPLE_TYPE(pmb887x_i2c_t, PMB887X_I2C);
+#define TYPE_IFX_I2C    "ifx-i2c-v2"
+OBJECT_DECLARE_SIMPLE_TYPE(IfxI2c, IFX_I2C)
 
 #define FIFO_IO_SIZE        0x3FFF
 #define FIFO_SIZE           8
@@ -24,12 +22,12 @@ OBJECT_DECLARE_SIMPLE_TYPE(pmb887x_i2c_t, PMB887X_I2C);
 
 #define FIFO_ICR_MASK       (I2Cv2_ICR_BREQ_INT | I2Cv2_ICR_LBREQ_INT | I2Cv2_ICR_SREQ_INT | I2Cv2_ICR_LSREQ_INT)
 
-typedef enum pmb887x_i2c_state_t {
+typedef enum IfxI2cState {
     I2C_STATE_NONE,
     I2C_STATE_MASTER_TX,
     I2C_STATE_MASTER_RX,
     I2C_STATE_MASTER_RESTART,
-} pmb887x_i2c_state_t;
+} IfxI2cState;
 
 enum {
     I2C_SINGLE_REQ_IRQ = 0,
@@ -38,7 +36,7 @@ enum {
     I2C_PROTOCOL_IRQ,
 };
 
-struct pmb887x_i2c_t {
+struct IfxI2c {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
@@ -49,12 +47,12 @@ struct pmb887x_i2c_t {
     int64_t timer_remaining_ns;
     bool transfer_pending;
 
-    pmb887x_clc_reg_t clc;
-    pmb887x_srb_reg_t srb;
-    pmb887x_srb_ext_reg_t srb_proto;
-    pmb887x_srb_ext_reg_t srb_err;
+    IfxClc clc;
+    IfxSrb srb;
+    IfxSrbExt srb_proto;
+    IfxSrbExt srb_err;
 
-    pmb887x_i2c_state_t state;
+    IfxI2cState state;
     Fifo32 fifo;
     uint32_t tx_staging;
     bool tx_staging_valid;
@@ -72,7 +70,7 @@ struct pmb887x_i2c_t {
     bool rx_unbounded;
     bool rx_overflow_pending;
     bool rx_packet_done;
-    pmb887x_i2c_state_t rx_next_state;
+    IfxI2cState rx_next_state;
 
     bool fifo_req;
     uint32_t tx_remaining;
@@ -99,12 +97,12 @@ struct pmb887x_i2c_t {
     qemu_irq gpio_sda;
 };
 
-static void i2c_work(pmb887x_i2c_t *p);
-static void i2c_transfer_done(pmb887x_i2c_t *p);
-static void i2c_transfer_error(pmb887x_i2c_t *p);
+static void i2c_work(IfxI2c *p);
+static void i2c_transfer_done(IfxI2c *p);
+static void i2c_transfer_error(IfxI2c *p);
 
-static inline bool i2c_is_running(pmb887x_i2c_t *p) {
-    return pmb887x_clc_is_enabled(&p->clc) && p->runctrl;
+static inline bool i2c_is_running(IfxI2c *p) {
+    return ifx_clc_is_enabled(&p->clc) && p->runctrl;
 }
 
 static int i2c_irq_router(void *opaque, int event_id) {
@@ -124,26 +122,26 @@ static int i2c_irq_router(void *opaque, int event_id) {
     }
 }
 
-static inline uint32_t i2c_get_rx_align(pmb887x_i2c_t *p) {
+static inline uint32_t i2c_get_rx_align(IfxI2c *p) {
     return 1 << ((p->fifocfg & I2Cv2_FIFOCFG_RXFA) >> I2Cv2_FIFOCFG_RXFA_SHIFT);
 }
 
-static inline uint32_t i2c_get_tx_align(pmb887x_i2c_t *p) {
+static inline uint32_t i2c_get_tx_align(IfxI2c *p) {
     return 1 << ((p->fifocfg & I2Cv2_FIFOCFG_TXFA) >> I2Cv2_FIFOCFG_TXFA_SHIFT);
 }
 
-static inline uint32_t i2c_get_rx_burst_size(pmb887x_i2c_t *p) {
+static inline uint32_t i2c_get_rx_burst_size(IfxI2c *p) {
     uint32_t bs = 1 << ((p->fifocfg & I2Cv2_FIFOCFG_RXBS) >> I2Cv2_FIFOCFG_RXBS_SHIFT);
     return bs * (4 / i2c_get_rx_align(p));
 }
 
-static uint32_t i2c_get_tx_burst_size(pmb887x_i2c_t *p) {
+static uint32_t i2c_get_tx_burst_size(IfxI2c *p) {
     uint32_t bs = 1 << ((p->fifocfg & I2Cv2_FIFOCFG_TXBS) >> I2Cv2_FIFOCFG_TXBS_SHIFT);
     return bs * (4 / i2c_get_tx_align(p));
 }
 
-static void i2c_trigger_dma(pmb887x_i2c_t *p) {
-    uint32_t requests = p->dmac_clr ? 0 : pmb887x_srb_get_ris_dma(&p->srb) & FIFO_ICR_MASK;
+static void i2c_trigger_dma(IfxI2c *p) {
+    uint32_t requests = p->dmac_clr ? 0 : ifx_srb_get_ris_dma(&p->srb) & FIFO_ICR_MASK;
 
     qemu_set_irq(p->dmac_sreq, (requests & I2Cv2_ISR_SREQ_INT) != 0);
     qemu_set_irq(p->dmac_breq, (requests & I2Cv2_ISR_BREQ_INT) != 0);
@@ -151,7 +149,7 @@ static void i2c_trigger_dma(pmb887x_i2c_t *p) {
     qemu_set_irq(p->dmac_lbreq, (requests & I2Cv2_ISR_LBREQ_INT) != 0);
 }
 
-static void i2c_fifo_req(pmb887x_i2c_t *p) {
+static void i2c_fifo_req(IfxI2c *p) {
     if (p->fifo_req)
         return;
 
@@ -171,18 +169,18 @@ static void i2c_fifo_req(pmb887x_i2c_t *p) {
         bool is_fc = (p->fifocfg & I2Cv2_FIFOCFG_TXFC) != 0;
         if (is_fc) {
             if (tx_remaining > burst_req_size) {
-                pmb887x_srb_set_isr(&p->srb, I2Cv2_ISR_BREQ_INT);
+                ifx_srb_set_isr(&p->srb, I2Cv2_ISR_BREQ_INT);
             } else if (tx_remaining == burst_req_size) {
-                pmb887x_srb_set_isr(&p->srb, I2Cv2_ISR_LBREQ_INT);
+                ifx_srb_set_isr(&p->srb, I2Cv2_ISR_LBREQ_INT);
             } else if (tx_remaining > single_req_size) {
-                pmb887x_srb_set_isr(&p->srb, I2Cv2_ISR_SREQ_INT);
+                ifx_srb_set_isr(&p->srb, I2Cv2_ISR_SREQ_INT);
             } else {
-                pmb887x_srb_set_isr(&p->srb, I2Cv2_ISR_LSREQ_INT);
+                ifx_srb_set_isr(&p->srb, I2Cv2_ISR_LSREQ_INT);
             }
             p->fifo_req = true;
         } else {
             if (fifo32_num_free(&p->fifo) >= burst_req_count) {
-                pmb887x_srb_set_isr(&p->srb, I2Cv2_ISR_BREQ_INT);
+                ifx_srb_set_isr(&p->srb, I2Cv2_ISR_BREQ_INT);
                 p->fifo_req = true;
             }
         }
@@ -197,9 +195,9 @@ static void i2c_fifo_req(pmb887x_i2c_t *p) {
         bool is_fc = (p->fifocfg & I2Cv2_FIFOCFG_RXFC) != 0;
         if (!is_fc || p->rx_unbounded) {
             if (p->rx_bytes_in_fifo >= burst_req_size) {
-                pmb887x_srb_set_isr(&p->srb, I2Cv2_ISR_BREQ_INT);
+                ifx_srb_set_isr(&p->srb, I2Cv2_ISR_BREQ_INT);
             } else {
-                pmb887x_srb_set_isr(&p->srb, I2Cv2_ISR_SREQ_INT);
+                ifx_srb_set_isr(&p->srb, I2Cv2_ISR_SREQ_INT);
             }
         } else {
             uint32_t rx_pending = p->rx_remaining + p->rx_bytes_in_fifo;
@@ -207,13 +205,13 @@ static void i2c_fifo_req(pmb887x_i2c_t *p) {
             uint32_t burst_req_count = burst_req_size / single_req_size;
 
             if (rx_pending > burst_req_size) {
-                pmb887x_srb_set_isr(&p->srb, I2Cv2_ISR_BREQ_INT);
+                ifx_srb_set_isr(&p->srb, I2Cv2_ISR_BREQ_INT);
             } else if (pending_req_count == burst_req_count) {
-                pmb887x_srb_set_isr(&p->srb, I2Cv2_ISR_LBREQ_INT);
+                ifx_srb_set_isr(&p->srb, I2Cv2_ISR_LBREQ_INT);
             } else if (rx_pending > single_req_size) {
-                pmb887x_srb_set_isr(&p->srb, I2Cv2_ISR_SREQ_INT);
+                ifx_srb_set_isr(&p->srb, I2Cv2_ISR_SREQ_INT);
             } else {
-                pmb887x_srb_set_isr(&p->srb, I2Cv2_ISR_LSREQ_INT);
+                ifx_srb_set_isr(&p->srb, I2Cv2_ISR_LSREQ_INT);
             }
         }
 
@@ -221,21 +219,21 @@ static void i2c_fifo_req(pmb887x_i2c_t *p) {
     }
 }
 
-static void i2c_fifo_clr_req(pmb887x_i2c_t *p) {
+static void i2c_fifo_clr_req(IfxI2c *p) {
     p->fifo_req = false;
 }
 
-static void i2c_rx_discard(pmb887x_i2c_t *p) {
+static void i2c_rx_discard(IfxI2c *p) {
     fifo32_reset(&p->fifo);
     p->rx_bytes_in_fifo = 0;
 }
 
-static void i2c_fifo_reset(pmb887x_i2c_t *p) {
+static void i2c_fifo_reset(IfxI2c *p) {
     fifo32_reset(&p->fifo);
     p->tx_staging_valid = false;
 }
 
-static void i2c_kernel_reset(pmb887x_i2c_t *p, pmb887x_i2c_state_t new_state) {
+static void i2c_kernel_reset(IfxI2c *p, IfxI2cState new_state) {
     p->state = new_state;
     p->addr_is_sent = false;
     p->tx_remaining = 0;
@@ -252,13 +250,13 @@ static void i2c_kernel_reset(pmb887x_i2c_t *p, pmb887x_i2c_state_t new_state) {
 }
 
 static void i2c_timer_reset(void *opaque) {
-    pmb887x_i2c_t *p = (pmb887x_i2c_t *) opaque;
+    IfxI2c *p = (IfxI2c *) opaque;
     p->transfer_pending = false;
     i2c_work(p);
 }
 
-static uint32_t i2c_get_baud_rate_hz(pmb887x_i2c_t *p) {
-    uint64_t kernel_clock_hz = pmb887x_clc_get_hz(&p->clc);
+static uint32_t i2c_get_baud_rate_hz(IfxI2c *p) {
+    uint64_t kernel_clock_hz = ifx_clc_get_hz(&p->clc);
     uint64_t dec = (p->fdivcfg & I2Cv2_FDIVCFG_DEC) >> I2Cv2_FDIVCFG_DEC_SHIFT;
     uint64_t inc = (p->fdivcfg & I2Cv2_FDIVCFG_INC) >> I2Cv2_FDIVCFG_INC_SHIFT;
 
@@ -272,7 +270,7 @@ static uint32_t i2c_get_baud_rate_hz(pmb887x_i2c_t *p) {
     return (kernel_clock_hz * inc) / scl_period_cycles_x_inc;
 }
 
-static int64_t i2c_get_work_delay_ns(pmb887x_i2c_t *p) {
+static int64_t i2c_get_work_delay_ns(IfxI2c *p) {
     uint32_t baud_rate_hz = i2c_get_baud_rate_hz(p);
 
     if (baud_rate_hz == 0)
@@ -281,7 +279,7 @@ static int64_t i2c_get_work_delay_ns(pmb887x_i2c_t *p) {
     return MAX(1, (int64_t) muldiv64_round_up(I2C_BYTE_SCL_PERIODS, NANOSECONDS_PER_SECOND, baud_rate_hz));
 }
 
-static void i2c_timer_schedule(pmb887x_i2c_t *p) {
+static void i2c_timer_schedule(IfxI2c *p) {
     int64_t work_delay_ns = i2c_get_work_delay_ns(p);
     p->transfer_pending = true;
     p->timer_remaining_ns = 0;
@@ -294,7 +292,7 @@ static void i2c_timer_schedule(pmb887x_i2c_t *p) {
     timer_mod(p->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + work_delay_ns);
 }
 
-static void i2c_fifo_write(pmb887x_i2c_t *p, uint64_t value) {
+static void i2c_fifo_write(IfxI2c *p, uint64_t value) {
     // if (p->state == I2C_STATE_MASTER_RX)
     //  hw_error("Wriring to FIFO in MASTER_RX is not allowed!");
 
@@ -307,7 +305,7 @@ static void i2c_fifo_write(pmb887x_i2c_t *p, uint64_t value) {
         }
 
         DEBUG_LOG(&p->dbg, "TX FIFO overflow!\n");
-        pmb887x_srb_ext_set_isr(&p->srb_err, I2Cv2_ERRIRQSS_TXF_OFL);
+        ifx_srb_ext_set_isr(&p->srb_err, I2Cv2_ERRIRQSS_TXF_OFL);
         return;
     }
 
@@ -315,10 +313,10 @@ static void i2c_fifo_write(pmb887x_i2c_t *p, uint64_t value) {
     i2c_timer_schedule(p);
 }
 
-static void i2c_fifo_read(pmb887x_i2c_t *p, uint64_t *value) {
+static void i2c_fifo_read(IfxI2c *p, uint64_t *value) {
     if (fifo32_is_empty(&p->fifo)) {
         DEBUG_LOG(&p->dbg, "RX FIFO underflow!\n");
-        pmb887x_srb_ext_set_isr(&p->srb_err, I2Cv2_ERRIRQSS_RXF_UFL);
+        ifx_srb_ext_set_isr(&p->srb_err, I2Cv2_ERRIRQSS_RXF_UFL);
         if (p->state != I2C_STATE_NONE)
             i2c_transfer_error(p);
         return;
@@ -331,7 +329,7 @@ static void i2c_fifo_read(pmb887x_i2c_t *p, uint64_t *value) {
         i2c_timer_schedule(p);
 }
 
-static bool i2c_tx_from_fifo(pmb887x_i2c_t *p) {
+static bool i2c_tx_from_fifo(IfxI2c *p) {
     uint32_t align = i2c_get_tx_align(p);
     while (fifo32_num_used(&p->fifo) > 0) {
         uint32_t value = fifo32_pop(&p->fifo);
@@ -384,18 +382,18 @@ static bool i2c_tx_from_fifo(pmb887x_i2c_t *p) {
     return true;
 }
 
-static void i2c_rx_to_fifo(pmb887x_i2c_t *p, uint32_t byte_limit) {
+static void i2c_rx_to_fifo(IfxI2c *p, uint32_t byte_limit) {
     uint32_t align = i2c_get_rx_align(p);
     uint32_t rx_remaining = p->rx_unbounded ? 4 / align : MIN(p->rx_remaining, i2c_get_rx_burst_size(p));
     rx_remaining = MIN(rx_remaining, byte_limit);
 
     if (fifo32_is_full(&p->fifo)) {
-        pmb887x_srb_ext_set_isr(&p->srb_err, I2Cv2_ERRIRQSS_RXF_OFL);
-        uint32_t request = pmb887x_srb_get_ris(&p->srb) & FIFO_ICR_MASK;
-        pmb887x_srb_set_icr(&p->srb, request);
+        ifx_srb_ext_set_isr(&p->srb_err, I2Cv2_ERRIRQSS_RXF_OFL);
+        uint32_t request = ifx_srb_get_ris(&p->srb) & FIFO_ICR_MASK;
+        ifx_srb_set_icr(&p->srb, request);
         i2c_fifo_reset(p);
         p->rx_bytes_in_fifo = 0;
-        pmb887x_srb_set_isr(&p->srb, I2Cv2_ISR_LBREQ_INT);
+        ifx_srb_set_isr(&p->srb, I2Cv2_ISR_LBREQ_INT);
         p->fifo_req = true;
         p->rx_overflow_pending = true;
         return;
@@ -426,7 +424,7 @@ static void i2c_rx_to_fifo(pmb887x_i2c_t *p, uint32_t byte_limit) {
     p->rx_bytes_in_fifo += bytes_read;
 }
 
-static void i2c_start_tx(pmb887x_i2c_t *p) {
+static void i2c_start_tx(IfxI2c *p) {
     if (!i2c_is_running(p))
         return;
 
@@ -434,7 +432,7 @@ static void i2c_start_tx(pmb887x_i2c_t *p) {
         if (!fifo32_is_empty(&p->fifo) || p->fifo_req)
             return;
 
-        pmb887x_i2c_state_t next_state = p->rx_next_state;
+        IfxI2cState next_state = p->rx_next_state;
         i2c_kernel_reset(p, next_state);
     }
 
@@ -452,7 +450,7 @@ static void i2c_start_tx(pmb887x_i2c_t *p) {
     }
 }
 
-static void i2c_handle_enddctrl(pmb887x_i2c_t *p, uint32_t value) {
+static void i2c_handle_enddctrl(IfxI2c *p, uint32_t value) {
     if (p->state == I2C_STATE_MASTER_RX && p->rx_packet_done) {
         if ((value & I2Cv2_ENDDCTRL_SETEND) && p->rx_next_state == I2C_STATE_MASTER_RESTART) {
             DEBUG_LOG(&p->dbg, "------ STOP ------\n");
@@ -475,8 +473,8 @@ static void i2c_handle_enddctrl(pmb887x_i2c_t *p, uint32_t value) {
     i2c_timer_schedule(p);
 }
 
-static void i2c_transfer_error(pmb887x_i2c_t *p) {
-    pmb887x_srb_ext_set_isr(&p->srb_proto, I2Cv2_PIRQSS_TX_END);
+static void i2c_transfer_error(IfxI2c *p) {
+    ifx_srb_ext_set_isr(&p->srb_proto, I2Cv2_PIRQSS_TX_END);
     DEBUG_LOG(&p->dbg, "------ STOP ------\n");
     i2c_end_transfer(p->bus);
     i2c_fifo_reset(p);
@@ -484,9 +482,9 @@ static void i2c_transfer_error(pmb887x_i2c_t *p) {
     i2c_timer_schedule(p);
 }
 
-static void i2c_transfer_done(pmb887x_i2c_t *p) {
+static void i2c_transfer_done(IfxI2c *p) {
     p->rpsstat = p->rx_total_bytes;
-    pmb887x_srb_ext_set_isr(&p->srb_proto, I2Cv2_PIRQSS_TX_END);
+    ifx_srb_ext_set_isr(&p->srb_proto, I2Cv2_PIRQSS_TX_END);
 
     if (p->enddctrl_end) {
         DEBUG_LOG(&p->dbg, "------ STOP ------\n");
@@ -506,9 +504,9 @@ static void i2c_transfer_done(pmb887x_i2c_t *p) {
     i2c_timer_schedule(p);
 }
 
-static void i2c_receive_done(pmb887x_i2c_t *p) {
+static void i2c_receive_done(IfxI2c *p) {
     p->rpsstat = p->rx_total_bytes;
-    pmb887x_srb_ext_set_isr(&p->srb_proto, I2Cv2_PIRQSS_TX_END);
+    ifx_srb_ext_set_isr(&p->srb_proto, I2Cv2_PIRQSS_TX_END);
     i2c_nack(p->bus);
 
     if (p->enddctrl_end) {
@@ -531,7 +529,7 @@ static void i2c_receive_done(pmb887x_i2c_t *p) {
     i2c_timer_schedule(p);
 }
 
-static void i2c_work(pmb887x_i2c_t *p) {
+static void i2c_work(IfxI2c *p) {
     if (!i2c_is_running(p))
         return;
 
@@ -547,7 +545,7 @@ static void i2c_work(pmb887x_i2c_t *p) {
             } else {
                 p->enddctrl_restart = true;
             }
-            pmb887x_srb_ext_set_isr(&p->srb_proto, I2Cv2_PIRQSS_NACK);
+            ifx_srb_ext_set_isr(&p->srb_proto, I2Cv2_PIRQSS_NACK);
             i2c_transfer_done(p);
             return;
         }
@@ -574,7 +572,7 @@ static void i2c_work(pmb887x_i2c_t *p) {
                 p->rx_unbounded = !rx_flow_control || packet_size == 0;
                 p->rx_remaining = p->rx_unbounded ? 0 : packet_size;
                 p->state = I2C_STATE_MASTER_RX;
-                pmb887x_srb_ext_set_isr(&p->srb_proto, I2Cv2_PIRQSS_RX);
+                ifx_srb_ext_set_isr(&p->srb_proto, I2Cv2_PIRQSS_RX);
                 i2c_fifo_clr_req(p);
             } else {
                 i2c_transfer_done(p);
@@ -631,13 +629,13 @@ static void i2c_work(pmb887x_i2c_t *p) {
 }
 
 static uint64_t i2c_io_read(void *opaque, hwaddr haddr, unsigned size) {
-    pmb887x_i2c_t *p = opaque;
+    IfxI2c *p = opaque;
 
     uint64_t value = 0;
 
     switch (haddr) {
         case I2Cv2_CLC:
-            value = pmb887x_clc_get(&p->clc);
+            value = ifx_clc_get(&p->clc);
             break;
 
         case I2Cv2_ID:
@@ -713,15 +711,15 @@ static uint64_t i2c_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case I2Cv2_IMSC:
-            value = pmb887x_srb_get_imsc(&p->srb);
+            value = ifx_srb_get_imsc(&p->srb);
             break;
 
         case I2Cv2_RIS:
-            value = pmb887x_srb_get_ris(&p->srb);
+            value = ifx_srb_get_ris(&p->srb);
             break;
 
         case I2Cv2_MIS:
-            value = pmb887x_srb_get_mis(&p->srb);
+            value = ifx_srb_get_mis(&p->srb);
             break;
 
         case I2Cv2_ICR:
@@ -730,11 +728,11 @@ static uint64_t i2c_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case I2Cv2_PIRQSS:
-            value = pmb887x_srb_ext_get_ris(&p->srb_proto);
+            value = ifx_srb_ext_get_ris(&p->srb_proto);
             break;
 
         case I2Cv2_PIRQSM:
-            value = pmb887x_srb_ext_get_imsc(&p->srb_proto);
+            value = ifx_srb_ext_get_imsc(&p->srb_proto);
             break;
 
         case I2Cv2_PIRQSC:
@@ -742,11 +740,11 @@ static uint64_t i2c_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case I2Cv2_ERRIRQSS:
-            value = pmb887x_srb_ext_get_mis(&p->srb_err);
+            value = ifx_srb_ext_get_mis(&p->srb_err);
             break;
 
         case I2Cv2_ERRIRQSM:
-            value = pmb887x_srb_ext_get_imsc(&p->srb_err);
+            value = ifx_srb_ext_get_imsc(&p->srb_err);
             break;
 
         case I2Cv2_ERRIRQSC:
@@ -766,11 +764,11 @@ static uint64_t i2c_io_read(void *opaque, hwaddr haddr, unsigned size) {
 }
 
 static void i2c_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
-    pmb887x_i2c_t *p = opaque;
+    IfxI2c *p = opaque;
 
     switch (haddr) {
         case I2Cv2_CLC:
-            pmb887x_clc_set(&p->clc, value);
+            ifx_clc_set(&p->clc, value);
             break;
 
         case I2Cv2_RUNCTRL:
@@ -824,37 +822,37 @@ static void i2c_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
             break;
 
         case I2Cv2_IMSC:
-            pmb887x_srb_set_imsc(&p->srb, value);
+            ifx_srb_set_imsc(&p->srb, value);
             break;
 
         case I2Cv2_ICR:
             value &= ~(I2Cv2_ICR_I2C_ERR_INT | I2Cv2_ICR_I2C_P_INT); // unclearable IRQ's
-            pmb887x_srb_set_icr(&p->srb, value);
+            ifx_srb_set_icr(&p->srb, value);
             break;
 
         case I2Cv2_ISR:
-            pmb887x_srb_set_isr(&p->srb, value);
+            ifx_srb_set_isr(&p->srb, value);
             break;
 
         case I2Cv2_PIRQSM:
-            pmb887x_srb_ext_set_imsc(&p->srb_proto, value);
+            ifx_srb_ext_set_imsc(&p->srb_proto, value);
             break;
 
         case I2Cv2_PIRQSC:
-            pmb887x_srb_ext_set_icr(&p->srb_proto, value);
+            ifx_srb_ext_set_icr(&p->srb_proto, value);
             break;
 
         case I2Cv2_ERRIRQSM:
-            pmb887x_srb_ext_set_imsc(&p->srb_err, value);
+            ifx_srb_ext_set_imsc(&p->srb_err, value);
             break;
 
         case I2Cv2_ERRIRQSC:
-            pmb887x_srb_ext_set_icr(&p->srb_err, value);
+            ifx_srb_ext_set_icr(&p->srb_err, value);
             break;
 
         case I2Cv2_DMAE:
             p->dma_control = value;
-            pmb887x_srb_set_dmae(&p->srb, value);
+            ifx_srb_set_dmae(&p->srb, value);
             i2c_trigger_dma(p);
             break;
 
@@ -886,19 +884,19 @@ static void i2c_handle_reset(void *opaque, int id, int level) {
 }
 
 static void i2c_handle_dmac_clr(void *opaque, int id, int level) {
-    pmb887x_i2c_t *p = opaque;
+    IfxI2c *p = opaque;
 
     p->dmac_clr = level;
     if (level) {
-        uint32_t request = pmb887x_srb_get_ris(&p->srb) & FIFO_ICR_MASK;
+        uint32_t request = ifx_srb_get_ris(&p->srb) & FIFO_ICR_MASK;
 
-        pmb887x_srb_set_icr(&p->srb, request);
+        ifx_srb_set_icr(&p->srb, request);
     }
     i2c_trigger_dma(p);
 }
 
 static void i2c_event_handler(void *opaque, uint32_t events, int level) {
-    pmb887x_i2c_t *p = opaque;
+    IfxI2c *p = opaque;
 
     i2c_trigger_dma(p);
     if (level == 0 && (events & FIFO_ICR_MASK) != 0) {
@@ -912,24 +910,24 @@ static void i2c_event_handler(void *opaque, uint32_t events, int level) {
 }
 
 static void i2c_clock_changed(void *opaque) {
-    pmb887x_i2c_t *p = opaque;
+    IfxI2c *p = opaque;
 
-    if (pmb887x_clc_get_hz(&p->clc) == 0) {
-        pmb887x_clc_pause_timer(p->timer, &p->timer_remaining_ns);
+    if (ifx_clc_get_hz(&p->clc) == 0) {
+        ifx_clc_pause_timer(p->timer, &p->timer_remaining_ns);
         return;
     }
 
-    bool is_resumed = pmb887x_clc_resume_timer(p->timer, &p->timer_remaining_ns);
+    bool is_resumed = ifx_clc_resume_timer(p->timer, &p->timer_remaining_ns);
     if (!is_resumed && p->transfer_pending && !timer_pending(p->timer))
         i2c_timer_schedule(p);
 }
 
 static void i2c_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
-    pmb887x_i2c_t *p = PMB887X_I2C(obj);
-    pmb887x_clc_init(&p->clc, dev);
-    pmb887x_clc_set_callback(&p->clc, i2c_clock_changed, p);
-    memory_region_init_io(&p->mmio, obj, &io_ops, p, TYPE_PMB887X_I2C, I2Cv2_IO_SIZE);
+    IfxI2c *p = IFX_I2C(obj);
+    ifx_clc_init(&p->clc, dev);
+    ifx_clc_set_callback(&p->clc, i2c_clock_changed, p);
+    memory_region_init_io(&p->mmio, obj, &io_ops, p, TYPE_IFX_I2C, I2Cv2_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 
     for (int i = 0; i < ARRAY_SIZE(p->irq); i++)
@@ -950,25 +948,25 @@ static void i2c_init(Object *obj) {
 }
 
 static void i2c_realize(DeviceState *dev, Error **errp) {
-    pmb887x_i2c_t *p = PMB887X_I2C(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_i2cv2_debug_regs);
-    pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
+    IfxI2c *p = IFX_I2C(dev);
+    ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_i2cv2_debug_regs);
+    ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
-    p->bus = i2c_init_bus(dev, TYPE_PMB887X_I2C);
+    p->bus = i2c_init_bus(dev, TYPE_IFX_I2C);
     static const char *const i2c_lines[I2C_PINS] = {
         [I2C_PIN_SCL] = "SCL",
         [I2C_PIN_SDA] = "SDA",
     };
     pin_group_add_bus(dev, "I2C", &i2c_pin_protocol, i2c_lines, BUS(p->bus));
 
-    pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
+    ifx_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
 
-    pmb887x_srb_init(&p->srb, p->irq, ARRAY_SIZE(p->irq));
-    pmb887x_srb_set_irq_router(&p->srb, p, i2c_irq_router);
-    pmb887x_srb_set_event_handler(&p->srb, p, i2c_event_handler);
+    ifx_srb_init(&p->srb, p->irq, ARRAY_SIZE(p->irq));
+    ifx_srb_set_irq_router(&p->srb, p, i2c_irq_router);
+    ifx_srb_set_event_handler(&p->srb, p, i2c_event_handler);
 
-    pmb887x_srb_ext_init(&p->srb_err, &p->srb, I2Cv2_ISR_I2C_ERR_INT);
-    pmb887x_srb_ext_init(&p->srb_proto, &p->srb, I2Cv2_ISR_I2C_P_INT);
+    ifx_srb_ext_init(&p->srb_err, &p->srb, I2Cv2_ISR_I2C_ERR_INT);
+    ifx_srb_ext_init(&p->srb_proto, &p->srb, I2Cv2_ISR_I2C_P_INT);
 
     fifo32_create(&p->fifo, FIFO_SIZE);
 
@@ -976,19 +974,19 @@ static void i2c_realize(DeviceState *dev, Error **errp) {
 }
 
 static void i2c_reset(DeviceState *dev) {
-    pmb887x_i2c_t *p = PMB887X_I2C(dev);
+    IfxI2c *p = IFX_I2C(dev);
 
     timer_del(p->timer);
     if (p->state != I2C_STATE_NONE)
         i2c_end_transfer(p->bus);
 
-    pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
-    pmb887x_srb_reset(&p->srb);
-    pmb887x_srb_ext_reset(&p->srb_proto);
-    pmb887x_srb_ext_reset(&p->srb_err);
-    pmb887x_srb_ext_set_imsc(&p->srb_proto, I2Cv2_PIRQSM_AM | I2Cv2_PIRQSM_GC | I2Cv2_PIRQSM_MC |
+    ifx_clc_set(&p->clc, MOD_CLC_DISR);
+    ifx_srb_reset(&p->srb);
+    ifx_srb_ext_reset(&p->srb_proto);
+    ifx_srb_ext_reset(&p->srb_err);
+    ifx_srb_ext_set_imsc(&p->srb_proto, I2Cv2_PIRQSM_AM | I2Cv2_PIRQSM_GC | I2Cv2_PIRQSM_MC |
         I2Cv2_PIRQSM_AL | I2Cv2_PIRQSM_NACK | I2Cv2_PIRQSM_TX_END | I2Cv2_PIRQSM_RX);
-    pmb887x_srb_ext_set_imsc(&p->srb_err,
+    ifx_srb_ext_set_imsc(&p->srb_err,
         I2Cv2_ERRIRQSM_RXF_UFL | I2Cv2_ERRIRQSM_RXF_OFL | I2Cv2_ERRIRQSM_TXF_UFL | I2Cv2_ERRIRQSM_TXF_OFL);
     i2c_fifo_reset(p);
 
@@ -1015,7 +1013,7 @@ static void i2c_reset(DeviceState *dev) {
 }
 
 static const Property i2c_properties[] = {
-    DEFINE_PROP_UINT32("revision", pmb887x_i2c_t, revision, 0),
+    DEFINE_PROP_UINT32("revision", IfxI2c, revision, 0),
 };
 
 static void i2c_class_init(ObjectClass *klass, const void *data) {
@@ -1026,9 +1024,9 @@ static void i2c_class_init(ObjectClass *klass, const void *data) {
 }
 
 static const TypeInfo i2c_info = {
-    .name           = TYPE_PMB887X_I2C,
+    .name           = TYPE_IFX_I2C,
     .parent         = TYPE_SYS_BUS_DEVICE,
-    .instance_size  = sizeof(pmb887x_i2c_t),
+    .instance_size  = sizeof(IfxI2c),
     .instance_init  = i2c_init,
     .class_init     = i2c_class_init,
 };

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
 #include "qemu/fifo32.h"
@@ -13,8 +14,8 @@
 #include "regs.h"
 #include "hw/ifx/mod.h"
 
-#define TYPE_PMB887X_MCI    "pmb887x-mci"
-#define PMB887X_MCI(obj)    OBJECT_CHECK(pmb887x_mci_t, (obj), TYPE_PMB887X_MCI)
+#define TYPE_PL180_MCI    "pl180-mci"
+OBJECT_DECLARE_SIMPLE_TYPE(Pl180Mci, PL180_MCI)
 
 #define MCI_FIFO_WORDS              16
 #define MCI_FIFO_HALF_WORDS         8
@@ -34,9 +35,8 @@
 #define MCI_FIFO_WINDOW_SIZE        0x4000
 #define MCI_MMIO_SIZE               (MCI_FIFO_WINDOW + MCI_FIFO_WINDOW_SIZE)
 
-typedef struct pmb887x_mci_t pmb887x_mci_t;
 
-enum mci_cpsm_state {
+enum MciCpsmState {
     MCI_CPSM_IDLE,
     MCI_CPSM_PEND,
     MCI_CPSM_SEND,
@@ -44,7 +44,7 @@ enum mci_cpsm_state {
     MCI_CPSM_RECEIVE,
 };
 
-enum mci_dpsm_state {
+enum MciDpsmState {
     MCI_DPSM_IDLE,
     MCI_DPSM_WAIT_R,
     MCI_DPSM_RECEIVE,
@@ -53,7 +53,7 @@ enum mci_dpsm_state {
     MCI_DPSM_BUSY,
 };
 
-enum mci_dma_request {
+enum MciDmaRequest {
     MCI_DMA_SREQ,
     MCI_DMA_LSREQ,
     MCI_DMA_BREQ,
@@ -62,11 +62,11 @@ enum mci_dma_request {
     MCI_DMA_NONE = MCI_DMA_REQUESTS,
 };
 
-struct pmb887x_mci_t {
+struct Pl180Mci {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    struct pmb887x_mmci_t *mmci;
+    struct IfxMmci *mmci;
     Clock *mclk;
     SDBus card_bus;
     qemu_irq irq[2];
@@ -93,7 +93,7 @@ struct pmb887x_mci_t {
     uint32_t itop;
     uint32_t card_clock_hz;
 
-    enum mci_cpsm_state cpsm;
+    enum MciCpsmState cpsm;
     QEMUTimer *cmd_timer;
     bool is_cmd_timed;
     int64_t cmd_start_ns;
@@ -101,7 +101,7 @@ struct pmb887x_mci_t {
     uint8_t card_response[16];
     size_t card_response_size;
 
-    enum mci_dpsm_state dpsm;
+    enum MciDpsmState dpsm;
     QEMUTimer *data_timer;
     bool is_data_timed;
     int64_t data_start_ns;
@@ -113,29 +113,29 @@ struct pmb887x_mci_t {
     uint32_t block_remaining;
     Fifo32 fifo;
 
-    enum mci_dma_request dma_request;
+    enum MciDmaRequest dma_request;
     bool dmac_tx_clr;
     bool dmac_rx_clr;
 };
 
-static bool mci_is_receiving(pmb887x_mci_t *p) {
+static bool mci_is_receiving(Pl180Mci *p) {
     return (p->datactrl & MCI_DATACTRL_DIRECTION) == MCI_DATACTRL_DIRECTION_READ;
 }
 
-static bool mci_is_stream(pmb887x_mci_t *p) {
+static bool mci_is_stream(Pl180Mci *p) {
     return (p->datactrl & MCI_DATACTRL_MODE) == MCI_DATACTRL_MODE_STREAM;
 }
 
-static int64_t mci_cycles_to_ns(pmb887x_mci_t *p, uint64_t cycles) {
+static int64_t mci_cycles_to_ns(Pl180Mci *p, uint64_t cycles) {
     return muldiv64(cycles, NANOSECONDS_PER_SECOND, p->card_clock_hz);
 }
 
-static uint64_t mci_data_cycles(pmb887x_mci_t *p, uint32_t bytes) {
+static uint64_t mci_data_cycles(Pl180Mci *p, uint32_t bytes) {
     uint32_t bus_width = (p->clock & MCI_CLOCK_WIDEBUS) != 0 ? 4 : 1;
     return bytes * 8 / bus_width;
 }
 
-static uint32_t mci_get_status(pmb887x_mci_t *p) {
+static uint32_t mci_get_status(Pl180Mci *p) {
     uint32_t status = p->status;
     if (p->cpsm != MCI_CPSM_IDLE)
         status |= MCI_STATUS_CMDACTIVE;
@@ -157,7 +157,7 @@ static uint32_t mci_get_status(pmb887x_mci_t *p) {
     return status;
 }
 
-static enum mci_dma_request mci_get_rx_dma_request(pmb887x_mci_t *p) {
+static enum MciDmaRequest mci_get_rx_dma_request(Pl180Mci *p) {
     uint32_t used = fifo32_num_used(&p->fifo);
     bool is_counter_zero = p->data_count == 0;
     if (used > MCI_FIFO_HALF_WORDS || (used == MCI_FIFO_HALF_WORDS && !is_counter_zero))
@@ -169,7 +169,7 @@ static enum mci_dma_request mci_get_rx_dma_request(pmb887x_mci_t *p) {
     return used > 1 ? MCI_DMA_SREQ : MCI_DMA_LSREQ;
 }
 
-static enum mci_dma_request mci_get_tx_dma_request(pmb887x_mci_t *p) {
+static enum MciDmaRequest mci_get_tx_dma_request(Pl180Mci *p) {
     uint32_t free_words = fifo32_num_free(&p->fifo);
     if (p->tx_unwritten_words >= MCI_FIFO_HALF_WORDS) {
         if (free_words < MCI_FIFO_HALF_WORDS)
@@ -182,8 +182,8 @@ static enum mci_dma_request mci_get_tx_dma_request(pmb887x_mci_t *p) {
 }
 
 /* The phone routes the single PL180 request set to both DMAC request lines of the module in either direction. */
-static void mci_set_dma_request(pmb887x_mci_t *p, enum mci_dma_request request) {
-    enum mci_dma_request old_request = p->dma_request;
+static void mci_set_dma_request(Pl180Mci *p, enum MciDmaRequest request) {
+    enum MciDmaRequest old_request = p->dma_request;
     if (request == old_request)
         return;
 
@@ -198,7 +198,7 @@ static void mci_set_dma_request(pmb887x_mci_t *p, enum mci_dma_request request) 
     }
 }
 
-static void mci_update_dma(pmb887x_mci_t *p) {
+static void mci_update_dma(Pl180Mci *p) {
     bool is_enabled = p->dpsm != MCI_DPSM_IDLE && (p->datactrl & MCI_DATACTRL_DMAENABLE) != 0;
     if (!is_enabled || p->dmac_tx_clr || p->dmac_rx_clr) {
         mci_set_dma_request(p, MCI_DMA_NONE);
@@ -209,14 +209,14 @@ static void mci_update_dma(pmb887x_mci_t *p) {
     mci_set_dma_request(p, mci_is_receiving(p) ? mci_get_rx_dma_request(p) : mci_get_tx_dma_request(p));
 }
 
-static void mci_update(pmb887x_mci_t *p) {
+static void mci_update(Pl180Mci *p) {
     uint32_t status = mci_get_status(p);
     qemu_set_irq(p->irq[0], (status & p->mask[0]) != 0);
     qemu_set_irq(p->irq[1], (status & p->mask[1]) != 0);
     mci_update_dma(p);
 }
 
-static void mci_cmd_arm(pmb887x_mci_t *p) {
+static void mci_cmd_arm(Pl180Mci *p) {
     if (p->card_clock_hz == 0) {
         timer_del(p->cmd_timer);
         return;
@@ -224,7 +224,7 @@ static void mci_cmd_arm(pmb887x_mci_t *p) {
     timer_mod_ns(p->cmd_timer, p->cmd_start_ns + mci_cycles_to_ns(p, p->cmd_cycles));
 }
 
-static void mci_cmd_schedule(pmb887x_mci_t *p, enum mci_cpsm_state state, int64_t start_ns, uint64_t cycles) {
+static void mci_cmd_schedule(Pl180Mci *p, enum MciCpsmState state, int64_t start_ns, uint64_t cycles) {
     p->cpsm = state;
     p->is_cmd_timed = true;
     p->cmd_start_ns = start_ns;
@@ -232,7 +232,7 @@ static void mci_cmd_schedule(pmb887x_mci_t *p, enum mci_cpsm_state state, int64_
     mci_cmd_arm(p);
 }
 
-static void mci_data_arm(pmb887x_mci_t *p) {
+static void mci_data_arm(Pl180Mci *p) {
     if (p->card_clock_hz == 0) {
         timer_del(p->data_timer);
         return;
@@ -240,7 +240,7 @@ static void mci_data_arm(pmb887x_mci_t *p) {
     timer_mod_ns(p->data_timer, p->data_start_ns + mci_cycles_to_ns(p, p->data_cycles));
 }
 
-static void mci_data_schedule(pmb887x_mci_t *p, enum mci_dpsm_state state, int64_t start_ns, uint64_t cycles) {
+static void mci_data_schedule(Pl180Mci *p, enum MciDpsmState state, int64_t start_ns, uint64_t cycles) {
     p->dpsm = state;
     p->is_data_timed = true;
     p->data_start_ns = start_ns;
@@ -248,12 +248,12 @@ static void mci_data_schedule(pmb887x_mci_t *p, enum mci_dpsm_state state, int64
     mci_data_arm(p);
 }
 
-static void mci_data_cancel(pmb887x_mci_t *p) {
+static void mci_data_cancel(Pl180Mci *p) {
     timer_del(p->data_timer);
     p->is_data_timed = false;
 }
 
-static void mci_data_stop(pmb887x_mci_t *p) {
+static void mci_data_stop(Pl180Mci *p) {
     mci_data_cancel(p);
     p->dpsm = MCI_DPSM_IDLE;
     p->is_data_start_pending = false;
@@ -262,18 +262,18 @@ static void mci_data_stop(pmb887x_mci_t *p) {
     fifo32_reset(&p->fifo);
 }
 
-static uint32_t mci_block_bytes(pmb887x_mci_t *p) {
+static uint32_t mci_block_bytes(Pl180Mci *p) {
     if (mci_is_stream(p))
         return p->data_count;
     uint32_t block_size = 1U << ((p->datactrl & MCI_DATACTRL_BLOCKSIZE) >> MCI_DATACTRL_BLOCKSIZE_SHIFT);
     return MIN(block_size, p->data_count);
 }
 
-static void mci_cmd_start(pmb887x_mci_t *p, int64_t now_ns) {
+static void mci_cmd_start(Pl180Mci *p, int64_t now_ns) {
     mci_cmd_schedule(p, MCI_CPSM_SEND, now_ns, MCI_COMMAND_BITS);
 }
 
-static void mci_receive_wait(pmb887x_mci_t *p, int64_t now_ns) {
+static void mci_receive_wait(Pl180Mci *p, int64_t now_ns) {
     if (p->data_count == 0) {
         p->dpsm = MCI_DPSM_WAIT_R;
         mci_data_cancel(p);
@@ -287,7 +287,7 @@ static void mci_receive_wait(pmb887x_mci_t *p, int64_t now_ns) {
     mci_data_schedule(p, MCI_DPSM_WAIT_R, now_ns, cycles);
 }
 
-static void mci_send_wait(pmb887x_mci_t *p, int64_t now_ns) {
+static void mci_send_wait(Pl180Mci *p, int64_t now_ns) {
     if (p->data_count == 0) {
         mci_data_stop(p);
         return;
@@ -301,7 +301,7 @@ static void mci_send_wait(pmb887x_mci_t *p, int64_t now_ns) {
         mci_data_cancel(p);
 }
 
-static void mci_handle_card_response_end(pmb887x_mci_t *p, int64_t now_ns) {
+static void mci_handle_card_response_end(Pl180Mci *p, int64_t now_ns) {
     bool is_waiting_card = p->dpsm == MCI_DPSM_WAIT_R && p->data_count != 0 && !p->is_data_start_pending;
     if (is_waiting_card && sdbus_data_ready(&p->card_bus)) {
         p->is_data_start_pending = true;
@@ -309,7 +309,7 @@ static void mci_handle_card_response_end(pmb887x_mci_t *p, int64_t now_ns) {
     }
 }
 
-static void mci_store_response(pmb887x_mci_t *p) {
+static void mci_store_response(Pl180Mci *p) {
     bool is_long = (p->command & MCI_COMMAND_LONGRSP) != 0;
     size_t expected_size = is_long ? 16 : 4;
     bool has_crc = sdbus_get_response_has_crc(&p->card_bus);
@@ -332,7 +332,7 @@ static void mci_store_response(pmb887x_mci_t *p) {
         p->status |= MCI_STATUS_CMDCRCFAIL;
 }
 
-static void mci_cmd_send_end(pmb887x_mci_t *p, int64_t now_ns) {
+static void mci_cmd_send_end(Pl180Mci *p, int64_t now_ns) {
     SDRequest request = {
         .cmd = p->command & MCI_COMMAND_CMDINDEX,
         .arg = p->argument,
@@ -363,7 +363,7 @@ static void mci_cmd_send_end(pmb887x_mci_t *p, int64_t now_ns) {
 }
 
 static void mci_cmd_timer(void *opaque) {
-    pmb887x_mci_t *p = opaque;
+    Pl180Mci *p = opaque;
     int64_t event_ns = p->cmd_start_ns + mci_cycles_to_ns(p, p->cmd_cycles);
     p->is_cmd_timed = false;
 
@@ -386,7 +386,7 @@ static void mci_cmd_timer(void *opaque) {
     mci_update(p);
 }
 
-static void mci_command_write(pmb887x_mci_t *p, uint32_t value) {
+static void mci_command_write(Pl180Mci *p, uint32_t value) {
     p->command = value;
     timer_del(p->cmd_timer);
     p->is_cmd_timed = false;
@@ -401,19 +401,19 @@ static void mci_command_write(pmb887x_mci_t *p, uint32_t value) {
         mci_cmd_start(p, now_ns);
 }
 
-static void mci_receive_start(pmb887x_mci_t *p, int64_t now_ns) {
+static void mci_receive_start(Pl180Mci *p, int64_t now_ns) {
     p->is_data_start_pending = false;
     p->block_remaining = mci_block_bytes(p);
     uint64_t cycles = 1 + mci_data_cycles(p, MIN(4, p->block_remaining));
     mci_data_schedule(p, MCI_DPSM_RECEIVE, now_ns, cycles);
 }
 
-static void mci_receive_discard_block(pmb887x_mci_t *p) {
+static void mci_receive_discard_block(Pl180Mci *p) {
     for (; p->block_remaining > 0; p->block_remaining--)
         sdbus_read_byte(&p->card_bus);
 }
 
-static void mci_receive_word(pmb887x_mci_t *p, int64_t now_ns) {
+static void mci_receive_word(Pl180Mci *p, int64_t now_ns) {
     uint32_t bytes = MIN(4, p->block_remaining);
     uint32_t word = 0;
     for (uint32_t i = 0; i < bytes; i++)
@@ -440,14 +440,14 @@ static void mci_receive_word(pmb887x_mci_t *p, int64_t now_ns) {
     }
 }
 
-static void mci_receive_block_end(pmb887x_mci_t *p, int64_t now_ns) {
+static void mci_receive_block_end(Pl180Mci *p, int64_t now_ns) {
     p->status |= MCI_STATUS_DATABLOCKEND;
     if (p->data_count == 0)
         p->status |= MCI_STATUS_DATAEND;
     mci_receive_wait(p, now_ns);
 }
 
-static uint32_t mci_send_fifo_word(pmb887x_mci_t *p) {
+static uint32_t mci_send_fifo_word(Pl180Mci *p) {
     uint32_t word = fifo32_pop(&p->fifo);
     uint32_t bytes = MIN(4, p->block_remaining);
     for (uint32_t i = 0; i < bytes; i++)
@@ -458,7 +458,7 @@ static uint32_t mci_send_fifo_word(pmb887x_mci_t *p) {
     return bytes;
 }
 
-static void mci_send_word(pmb887x_mci_t *p, int64_t now_ns) {
+static void mci_send_word(Pl180Mci *p, int64_t now_ns) {
     if (fifo32_is_empty(&p->fifo)) {
         p->status |= MCI_STATUS_TXUNDERRUN;
         mci_data_stop(p);
@@ -475,7 +475,7 @@ static void mci_send_word(pmb887x_mci_t *p, int64_t now_ns) {
         mci_data_schedule(p, MCI_DPSM_BUSY, now_ns, cycles + MCI_BLOCK_CRC_END_BITS + MCI_CRC_STATUS_CYCLES);
 }
 
-static void mci_send_block_end(pmb887x_mci_t *p, int64_t now_ns) {
+static void mci_send_block_end(Pl180Mci *p, int64_t now_ns) {
     if (!mci_is_stream(p))
         p->status |= MCI_STATUS_DATABLOCKEND;
     if (p->data_count == 0)
@@ -483,7 +483,7 @@ static void mci_send_block_end(pmb887x_mci_t *p, int64_t now_ns) {
     mci_send_wait(p, now_ns);
 }
 
-static void mci_data_event(pmb887x_mci_t *p, int64_t event_ns) {
+static void mci_data_event(Pl180Mci *p, int64_t event_ns) {
     p->is_data_timed = false;
     switch (p->dpsm) {
         case MCI_DPSM_WAIT_R:
@@ -521,7 +521,7 @@ static void mci_data_event(pmb887x_mci_t *p, int64_t event_ns) {
 }
 
 static void mci_data_timer(void *opaque) {
-    pmb887x_mci_t *p = opaque;
+    Pl180Mci *p = opaque;
     int64_t now_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
     do {
@@ -529,12 +529,12 @@ static void mci_data_timer(void *opaque) {
     } while (timer_pending(p->data_timer) && timer_expire_time_ns(p->data_timer) <= now_ns);
 }
 
-static bool mci_is_send_written(pmb887x_mci_t *p) {
+static bool mci_is_send_written(Pl180Mci *p) {
     bool is_sending = p->dpsm == MCI_DPSM_WAIT_S || p->dpsm == MCI_DPSM_SEND || p->dpsm == MCI_DPSM_BUSY;
     return is_sending && !mci_is_receiving(p) && p->tx_unwritten_words == 0;
 }
 
-static void mci_send_fifo_to_card(pmb887x_mci_t *p) {
+static void mci_send_fifo_to_card(Pl180Mci *p) {
     while (p->data_count > 0 && !fifo32_is_empty(&p->fifo)) {
         if (p->block_remaining == 0)
             p->block_remaining = mci_block_bytes(p);
@@ -542,7 +542,7 @@ static void mci_send_fifo_to_card(pmb887x_mci_t *p) {
     }
 }
 
-static void mci_datactrl_write(pmb887x_mci_t *p, uint32_t value) {
+static void mci_datactrl_write(Pl180Mci *p, uint32_t value) {
     /*
      * Quirk: the phone's firmware clears DATACTRL as soon as its transmit DMA channel completes, without waiting for
      * DataEnd. The phone aborts the transfer at that point too, but its slower CPU lets the FIFO drain to the card
@@ -567,7 +567,7 @@ static void mci_datactrl_write(pmb887x_mci_t *p, uint32_t value) {
         mci_send_wait(p, now_ns);
 }
 
-static uint32_t mci_fifo_read(pmb887x_mci_t *p) {
+static uint32_t mci_fifo_read(Pl180Mci *p) {
     if (p->dpsm == MCI_DPSM_IDLE || !mci_is_receiving(p) || fifo32_is_empty(&p->fifo))
         return 0;
 
@@ -577,7 +577,7 @@ static uint32_t mci_fifo_read(pmb887x_mci_t *p) {
     return word;
 }
 
-static void mci_fifo_write(pmb887x_mci_t *p, uint32_t value) {
+static void mci_fifo_write(Pl180Mci *p, uint32_t value) {
     if (p->dpsm == MCI_DPSM_IDLE || mci_is_receiving(p) || fifo32_is_full(&p->fifo))
         return;
 
@@ -588,7 +588,7 @@ static void mci_fifo_write(pmb887x_mci_t *p, uint32_t value) {
         mci_send_wait(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 }
 
-static uint32_t mci_get_card_clock_hz(pmb887x_mci_t *p) {
+static uint32_t mci_get_card_clock_hz(Pl180Mci *p) {
     bool is_powered = (p->power & MCI_POWER_CTRL) == MCI_POWER_CTRL_POWER_ON;
     if (!is_powered || (p->clock & MCI_CLOCK_ENABLE) == 0)
         return 0;
@@ -600,7 +600,7 @@ static uint32_t mci_get_card_clock_hz(pmb887x_mci_t *p) {
     return mclk_hz / (2 * (clkdiv + 1));
 }
 
-static void mci_update_card_clock(pmb887x_mci_t *p) {
+static void mci_update_card_clock(Pl180Mci *p) {
     uint32_t card_clock_hz = mci_get_card_clock_hz(p);
     if (card_clock_hz == p->card_clock_hz)
         return;
@@ -619,24 +619,24 @@ static void mci_update_card_clock(pmb887x_mci_t *p) {
 }
 
 static void mci_mclk_update(void *opaque, ClockEvent _event) {
-    pmb887x_mci_t *p = opaque;
+    Pl180Mci *p = opaque;
     mci_update_card_clock(p);
 }
 
 static void mci_handle_dmac_tx_clr(void *opaque, int _id, int level) {
-    pmb887x_mci_t *p = opaque;
+    Pl180Mci *p = opaque;
     p->dmac_tx_clr = level != 0;
     mci_update_dma(p);
 }
 
 static void mci_handle_dmac_rx_clr(void *opaque, int _id, int level) {
-    pmb887x_mci_t *p = opaque;
+    Pl180Mci *p = opaque;
     p->dmac_rx_clr = level != 0;
     mci_update_dma(p);
 }
 
 static uint64_t mci_io_read(void *opaque, hwaddr haddr, unsigned _size) {
-    pmb887x_mci_t *p = opaque;
+    Pl180Mci *p = opaque;
     uint64_t value = 0;
 
     switch (haddr) {
@@ -712,7 +712,7 @@ static uint64_t mci_io_read(void *opaque, hwaddr haddr, unsigned _size) {
 }
 
 static void mci_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned _size) {
-    pmb887x_mci_t *p = opaque;
+    Pl180Mci *p = opaque;
 
     switch (haddr) {
         case MCI_POWER:
@@ -786,9 +786,9 @@ static void mci_handle_reset(void *opaque, int _line, int level) {
 
 static void mci_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
-    pmb887x_mci_t *p = PMB887X_MCI(obj);
+    Pl180Mci *p = PL180_MCI(obj);
 
-    memory_region_init_io(&p->mmio, obj, &mci_io_ops, p, "pmb887x-mci", MCI_MMIO_SIZE);
+    memory_region_init_io(&p->mmio, obj, &mci_io_ops, p, "pl180-mci", MCI_MMIO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
     for (size_t i = 0; i < ARRAY_SIZE(p->irq); i++)
         sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq[i]);
@@ -814,10 +814,10 @@ static void mci_init(Object *obj) {
 }
 
 static void mci_realize(DeviceState *dev, Error **_errp) {
-    pmb887x_mci_t *p = PMB887X_MCI(dev);
+    Pl180Mci *p = PL180_MCI(dev);
 
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &pl180_mci_debug_regs);
-    pmb887x_mmci_clc_guard_mci(p->mmci, &p->dbg, &p->mmio);
+    ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &pl180_mci_debug_regs);
+    ifx_mmci_clc_guard_mci(p->mmci, &p->dbg, &p->mmio);
     fifo32_create(&p->fifo, MCI_FIFO_WORDS);
     p->dma_request = MCI_DMA_NONE;
     p->cmd_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, mci_cmd_timer, p);
@@ -825,7 +825,7 @@ static void mci_realize(DeviceState *dev, Error **_errp) {
 }
 
 static void mci_reset(DeviceState *dev) {
-    pmb887x_mci_t *p = PMB887X_MCI(dev);
+    Pl180Mci *p = PL180_MCI(dev);
 
     timer_del(p->cmd_timer);
     p->is_cmd_timed = false;
@@ -855,10 +855,10 @@ static void mci_reset(DeviceState *dev) {
 }
 
 static const Property mci_properties[] = {
-    DEFINE_PROP_UINT32("revision", pmb887x_mci_t, revision, 0),
-    DEFINE_PROP_LINK("mmci", pmb887x_mci_t, mmci, "pmb887x-mmci", struct pmb887x_mmci_t *),
-    DEFINE_PROP_UINT32("peripheral-id", pmb887x_mci_t, peripheral_id, 0),
-    DEFINE_PROP_BOOL("quirk_sync_on_datactrl", pmb887x_mci_t, quirk_sync_on_datactrl, false),
+    DEFINE_PROP_UINT32("revision", Pl180Mci, revision, 0),
+    DEFINE_PROP_LINK("mmci", Pl180Mci, mmci, "ifx-mmci", struct IfxMmci *),
+    DEFINE_PROP_UINT32("peripheral-id", Pl180Mci, peripheral_id, 0),
+    DEFINE_PROP_BOOL("quirk_sync_on_datactrl", Pl180Mci, quirk_sync_on_datactrl, false),
 };
 
 static void mci_class_init(ObjectClass *klass, const void *_data) {
@@ -870,9 +870,9 @@ static void mci_class_init(ObjectClass *klass, const void *_data) {
 }
 
 static const TypeInfo mci_info = {
-    .name = TYPE_PMB887X_MCI,
+    .name = TYPE_PL180_MCI,
     .parent = TYPE_SYS_BUS_DEVICE,
-    .instance_size = sizeof(pmb887x_mci_t),
+    .instance_size = sizeof(Pl180Mci),
     .instance_init = mci_init,
     .class_init = mci_class_init,
 };

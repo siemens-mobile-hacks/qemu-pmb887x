@@ -1,6 +1,4 @@
-/*
- * VIC
- * */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
 #include "system/memory.h"
@@ -12,34 +10,32 @@
 #include "regs.h"
 #include "hw/ifx/mod.h"
 
-#define TYPE_PMB887X_VIC    "pmb887x-vic"
-#define PMB887X_VIC(obj)    OBJECT_CHECK(pmb887x_vic_t, (obj), TYPE_PMB887X_VIC)
+#define TYPE_IFX_VIC    "ifx-vic"
+OBJECT_DECLARE_SIMPLE_TYPE(IfxVic, IFX_VIC)
 #define IRQS_COUNT          ((VIC_CON169 - VIC_CON0) / 4 + 1)
 #define VIC_FRAME_DEPTH     15
 
-typedef struct pmb887x_vic_irq_t pmb887x_vic_irq_t;
-typedef struct pmb887x_vic_frame_t pmb887x_vic_frame_t;
-typedef struct pmb887x_vic_t pmb887x_vic_t;
-
-struct pmb887x_vic_irq_t {
+typedef struct IfxVicIrq IfxVicIrq;
+typedef struct IfxVicFrame IfxVicFrame;
+struct IfxVicIrq {
     uint8_t id;
     bool fiq;
     uint8_t priority;
     uint8_t level;
 };
 
-struct pmb887x_vic_frame_t {
+struct IfxVicFrame {
     uint8_t irq;
     uint8_t priority;
 };
 
-struct pmb887x_vic_t {
+struct IfxVic {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
     uint32_t revision;
 
-    pmb887x_vic_irq_t irq_state[IRQS_COUNT];
+    IfxVicIrq irq_state[IRQS_COUNT];
     DECLARE_BITMAP(asserted, IRQS_COUNT);
 
     uint32_t fiq_con;
@@ -54,8 +50,8 @@ struct pmb887x_vic_t {
     bool is_irq_asserted;
     bool is_fiq_asserted;
 
-    pmb887x_vic_frame_t irq_frames[VIC_FRAME_DEPTH];
-    pmb887x_vic_frame_t fiq_frames[VIC_FRAME_DEPTH];
+    IfxVicFrame irq_frames[VIC_FRAME_DEPTH];
+    IfxVicFrame fiq_frames[VIC_FRAME_DEPTH];
     uint8_t irq_depth;
     uint8_t fiq_depth;
 
@@ -63,25 +59,25 @@ struct pmb887x_vic_t {
     uint32_t irq_names_count;
 };
 
-static uint32_t vic_get_nested_priority(pmb887x_vic_irq_t *line) {
+static uint32_t vic_get_nested_priority(IfxVicIrq *line) {
     if (!line->level)
         return 0;
     return (line->priority << 16) | (IRQS_COUNT - line->id);
 }
 
-static uint32_t vic_get_irq_mask_priority(pmb887x_vic_t *p) {
+static uint32_t vic_get_irq_mask_priority(IfxVic *p) {
     if (p->irq_depth)
         return p->irq_frames[p->irq_depth - 1].priority;
     return (p->irq_con & VIC_IRQ_CON_MASK_PRIORITY) >> VIC_IRQ_CON_MASK_PRIORITY_SHIFT;
 }
 
-static uint32_t vic_get_fiq_mask_priority(pmb887x_vic_t *p) {
+static uint32_t vic_get_fiq_mask_priority(IfxVic *p) {
     if (p->fiq_depth)
         return p->fiq_frames[p->fiq_depth - 1].priority;
     return (p->fiq_con & VIC_FIQ_CON_MASK_PRIORITY) >> VIC_FIQ_CON_MASK_PRIORITY_SHIFT;
 }
 
-static void vic_update_pending(pmb887x_vic_t *p) {
+static void vic_update_pending(IfxVic *p) {
     uint32_t irq_mask_priority = vic_get_irq_mask_priority(p);
     uint32_t fiq_mask_priority = vic_get_fiq_mask_priority(p);
     uint32_t irq_max_priority = 0;
@@ -91,7 +87,7 @@ static void vic_update_pending(pmb887x_vic_t *p) {
     p->pending_fiq = -1;
     int i = find_first_bit(p->asserted, IRQS_COUNT);
     for (; i < IRQS_COUNT; i = find_next_bit(p->asserted, IRQS_COUNT, i + 1)) {
-        pmb887x_vic_irq_t *line = &p->irq_state[i];
+        IfxVicIrq *line = &p->irq_state[i];
         uint32_t priority = vic_get_nested_priority(line);
 
         if (line->fiq) {
@@ -106,7 +102,7 @@ static void vic_update_pending(pmb887x_vic_t *p) {
     }
 }
 
-static void vic_set_line_level(pmb887x_vic_t *p, int irq, int level) {
+static void vic_set_line_level(IfxVic *p, int irq, int level) {
     p->irq_state[irq].level = level;
     if (level) {
         set_bit(irq, p->asserted);
@@ -115,7 +111,7 @@ static void vic_set_line_level(pmb887x_vic_t *p, int irq, int level) {
     }
 }
 
-static void vic_update_state(pmb887x_vic_t *p) {
+static void vic_update_state(IfxVic *p) {
     vic_update_pending(p);
 
     bool is_irq_pending = p->pending_irq >= 0;
@@ -135,7 +131,7 @@ static void vic_update_state(pmb887x_vic_t *p) {
 }
 
 static void vic_irq_handler(void *opaque, int irq, int level) {
-    pmb887x_vic_t *p = (pmb887x_vic_t *) opaque;
+    IfxVic *p = (IfxVic *) opaque;
 
     bool was_asserted = p->irq_state[irq].level != 0;
 
@@ -144,7 +140,7 @@ static void vic_irq_handler(void *opaque, int irq, int level) {
         vic_update_state(p);
 }
 
-static int vic_current_irq(pmb887x_vic_t *p) {
+static int vic_current_irq(IfxVic *p) {
     int irq = p->pending_irq;
 
     if (irq < 0 || p->irq_depth >= VIC_FRAME_DEPTH)
@@ -157,7 +153,7 @@ static int vic_current_irq(pmb887x_vic_t *p) {
     return irq;
 }
 
-static int vic_current_fiq(pmb887x_vic_t *p) {
+static int vic_current_fiq(IfxVic *p) {
     int irq = p->pending_fiq;
 
     if (irq < 0 || p->fiq_depth >= VIC_FRAME_DEPTH)
@@ -170,7 +166,7 @@ static int vic_current_fiq(pmb887x_vic_t *p) {
     return irq;
 }
 
-static void vic_ack_irq(pmb887x_vic_t *p) {
+static void vic_ack_irq(IfxVic *p) {
     if (p->irq_depth)
         p->irq_depth--;
     if (!p->irq_depth)
@@ -178,7 +174,7 @@ static void vic_ack_irq(pmb887x_vic_t *p) {
     vic_update_state(p);
 }
 
-static void vic_ack_fiq(pmb887x_vic_t *p) {
+static void vic_ack_fiq(IfxVic *p) {
     if (p->fiq_depth)
         p->fiq_depth--;
     if (!p->fiq_depth)
@@ -187,7 +183,7 @@ static void vic_ack_fiq(pmb887x_vic_t *p) {
 }
 
 static uint64_t vic_io_read(void *opaque, hwaddr haddr, unsigned size) {
-    pmb887x_vic_t *p = opaque;
+    IfxVic *p = opaque;
 
     uint64_t value = 0;
 
@@ -242,7 +238,7 @@ static uint64_t vic_io_read(void *opaque, hwaddr haddr, unsigned size) {
 }
 
 static void vic_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned _size) {
-    pmb887x_vic_t *p = opaque;
+    IfxVic *p = opaque;
 
     switch (haddr) {
         case VIC_IRQ_ACK:
@@ -288,8 +284,8 @@ static const MemoryRegionOps io_ops = {
 };
 
 static void vic_init(Object *obj) {
-    pmb887x_vic_t *p = PMB887X_VIC(obj);
-    memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-vic", VIC_IO_SIZE);
+    IfxVic *p = IFX_VIC(obj);
+    memory_region_init_io(&p->mmio, obj, &io_ops, p, "ifx-vic", VIC_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 
     p->pending_fiq = -1;
@@ -307,7 +303,7 @@ static void vic_init(Object *obj) {
 }
 
 static void vic_reset(DeviceState *dev) {
-    pmb887x_vic_t *p = PMB887X_VIC(dev);
+    IfxVic *p = IFX_VIC(dev);
 
     for (int i = 0; i < IRQS_COUNT; i++) {
         p->irq_state[i].id = i;
@@ -331,7 +327,7 @@ static void vic_reset(DeviceState *dev) {
 }
 
 static const char *vic_debug_irq_suffix(const DebugChannel *ch, uint64_t offset) {
-    const pmb887x_vic_t *p = container_of(ch, pmb887x_vic_t, dbg);
+    const IfxVic *p = container_of(ch, IfxVic, dbg);
     if (offset < VIC_CON0)
         return NULL;
 
@@ -342,15 +338,15 @@ static const char *vic_debug_irq_suffix(const DebugChannel *ch, uint64_t offset)
 }
 
 static void vic_realize(DeviceState *dev, Error **errp) {
-    pmb887x_vic_t *p = PMB887X_VIC(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_vic_debug_regs);
+    IfxVic *p = IFX_VIC(dev);
+    ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_vic_debug_regs);
     p->dbg.get_reg_suffix = vic_debug_irq_suffix;
     vic_update_state(p);
 }
 
 static const Property vic_properties[] = {
-    DEFINE_PROP_UINT32("revision", pmb887x_vic_t, revision, 0),
-    DEFINE_PROP_ARRAY("irq-names", pmb887x_vic_t, irq_names_count, irq_names, qdev_prop_string, char *),
+    DEFINE_PROP_UINT32("revision", IfxVic, revision, 0),
+    DEFINE_PROP_ARRAY("irq-names", IfxVic, irq_names_count, irq_names, qdev_prop_string, char *),
 };
 
 static void vic_class_init(ObjectClass *klass, const void *data) {
@@ -361,9 +357,9 @@ static void vic_class_init(ObjectClass *klass, const void *data) {
 }
 
 static const TypeInfo vic_info = {
-    .name           = TYPE_PMB887X_VIC,
+    .name           = TYPE_IFX_VIC,
     .parent         = TYPE_SYS_BUS_DEVICE,
-    .instance_size  = sizeof(pmb887x_vic_t),
+    .instance_size  = sizeof(IfxVic),
     .instance_init  = vic_init,
     .class_init     = vic_class_init,
 };

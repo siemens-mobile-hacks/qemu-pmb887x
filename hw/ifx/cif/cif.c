@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
 #include "hw/core/irq.h"
@@ -11,8 +12,8 @@
 #include "regs.h"
 #include "hw/ifx/mod.h"
 
-#define TYPE_PMB887X_CIF "pmb887x-cif"
-#define PMB887X_CIF(obj) OBJECT_CHECK(pmb887x_cif_t, (obj), TYPE_PMB887X_CIF)
+#define TYPE_IFX_CIF "ifx-cif"
+OBJECT_DECLARE_SIMPLE_TYPE(IfxCif, IFX_CIF)
 
 #define CIF_IRQ_COUNT           3
 #define CIF_ID_VALUE            0xF052C000
@@ -31,17 +32,16 @@
 #define CIF_BYTES_PER_PIXEL     2
 #define CIF_YCBCR444_BYTES      4
 
-typedef struct pmb887x_cif_t pmb887x_cif_t;
-typedef struct cif_job_t cif_job_t;
-typedef struct cif_color_t cif_color_t;
+typedef struct CifJob CifJob;
+typedef struct CifColor CifColor;
 
-struct cif_color_t {
+struct CifColor {
     uint8_t y;
     uint8_t cb;
     uint8_t cr;
 };
 
-struct cif_job_t {
+struct CifJob {
     CameraSignals signals;
     const uint8_t *data;
     int64_t start_ns;
@@ -73,14 +73,14 @@ struct cif_job_t {
     bool has_overrun;
 };
 
-struct pmb887x_cif_t {
+struct IfxCif {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
     qemu_irq irqs[CIF_IRQ_COUNT];
-    pmb887x_clc_reg_t clc;
-    pmb887x_srb_reg_t srb;
-    pmb887x_srb_ext_reg_t errirq;
+    IfxClc clc;
+    IfxSrb srb;
+    IfxSrbExt errirq;
     CameraBus *camera;
     QEMUTimer *timer;
     uint32_t revision;
@@ -112,12 +112,12 @@ struct pmb887x_cif_t {
     bool is_busy;
     bool is_stop_requested;
     bool is_job_active;
-    cif_job_t job;
+    CifJob job;
     uint8_t *line_buffer;
     size_t line_buffer_size;
 };
 
-static void cif_set_mode(pmb887x_cif_t *p, uint32_t mode) {
+static void cif_set_mode(IfxCif *p, uint32_t mode) {
     p->ctrl = (p->ctrl & ~CIF_CTRL_MODE) | mode;
 }
 
@@ -125,30 +125,30 @@ static bool cif_mode_writes(uint32_t mode) {
     return mode == CIF_CTRL_MODE_SINGLE || mode == CIF_CTRL_MODE_CONTINUOUS;
 }
 
-static int64_t cif_line_time_ns(const cif_job_t *job, uint32_t line) {
+static int64_t cif_line_time_ns(const CifJob *job, uint32_t line) {
     uint64_t pclks = (uint64_t) line * job->signals.line_pclks;
     return job->start_ns + muldiv64(pclks, NANOSECONDS_PER_SECOND, job->signals.pclk_hz);
 }
 
-static uint32_t cif_source_line(const cif_job_t *job, uint32_t out_line) {
+static uint32_t cif_source_line(const CifJob *job, uint32_t out_line) {
     return job->win_y + (uint32_t) (((uint64_t) out_line << CIF_SCALE_FRACTION_BITS) / job->vscale);
 }
 
-static uint32_t cif_source_column(const cif_job_t *job, uint32_t out_column) {
+static uint32_t cif_source_column(const CifJob *job, uint32_t out_column) {
     return job->win_x + (uint32_t) (((uint64_t) out_column << CIF_SCALE_FRACTION_BITS) / job->hscale);
 }
 
-static int64_t cif_out_line_done_ns(const cif_job_t *job, uint32_t out_line) {
+static int64_t cif_out_line_done_ns(const CifJob *job, uint32_t out_line) {
     return cif_line_time_ns(job, job->signals.first_active_line + cif_source_line(job, out_line) + 1);
 }
 
-static int64_t cif_frame_end_ns(const cif_job_t *job) {
+static int64_t cif_frame_end_ns(const CifJob *job) {
     return cif_line_time_ns(job, job->signals.first_active_line + job->signals.active_lines);
 }
 
-static cif_color_t cif_sample(const cif_job_t *job, uint32_t out_x, uint32_t out_y) {
+static CifColor cif_sample(const CifJob *job, uint32_t out_x, uint32_t out_y) {
     if (job->is_blank)
-        return (cif_color_t) { CIF_BLANK_Y, CIF_BLANK_C, CIF_BLANK_C };
+        return (CifColor) { CIF_BLANK_Y, CIF_BLANK_C, CIF_BLANK_C };
 
     uint32_t width = job->signals.active_width;
     uint32_t line = MIN(cif_source_line(job, out_y), job->signals.active_lines - 1);
@@ -161,7 +161,7 @@ static cif_color_t cif_sample(const cif_job_t *job, uint32_t out_x, uint32_t out
     uint32_t c_index = job->is_byte_shifted ? 0 : 1;
     uint32_t cb_index = job->is_chroma_swapped ? c_index + 2 : c_index;
     uint32_t cr_index = job->is_chroma_swapped ? c_index : c_index + 2;
-    cif_color_t color = {
+    CifColor color = {
         .y = pair[y_index + (column & 1) * 2],
         .cb = pair[cb_index],
         .cr = pair[cr_index],
@@ -175,8 +175,8 @@ static cif_color_t cif_sample(const cif_job_t *job, uint32_t out_x, uint32_t out
     return color;
 }
 
-static void cif_write(pmb887x_cif_t *p, uint32_t address, const uint8_t *data, uint32_t size) {
-    cif_job_t *job = &p->job;
+static void cif_write(IfxCif *p, uint32_t address, const uint8_t *data, uint32_t size) {
+    CifJob *job = &p->job;
     uint64_t end = (uint64_t) job->buf_y + job->buf_size;
 
     if (address < job->buf_y || address >= end)
@@ -187,7 +187,7 @@ static void cif_write(pmb887x_cif_t *p, uint32_t address, const uint8_t *data, u
         address_space_write(&address_space_memory, address, MEMTXATTRS_UNSPECIFIED, data, size);
 }
 
-static uint8_t *cif_get_line_buffer(pmb887x_cif_t *p, size_t size) {
+static uint8_t *cif_get_line_buffer(IfxCif *p, size_t size) {
     if (p->line_buffer_size < size) {
         p->line_buffer = g_realloc(p->line_buffer, size);
         p->line_buffer_size = size;
@@ -195,8 +195,8 @@ static uint8_t *cif_get_line_buffer(pmb887x_cif_t *p, size_t size) {
     return p->line_buffer;
 }
 
-static void cif_write_mbl420_pair(pmb887x_cif_t *p, uint32_t pair) {
-    cif_job_t *job = &p->job;
+static void cif_write_mbl420_pair(IfxCif *p, uint32_t pair) {
+    CifJob *job = &p->job;
     uint32_t width = job->out_width;
     uint32_t pair_bytes = width * 3;
     uint32_t base = job->buf_y + pair * pair_bytes;
@@ -213,7 +213,7 @@ static void cif_write_mbl420_pair(pmb887x_cif_t *p, uint32_t pair) {
     }
 
     for (uint32_t x = 0; x < width; x++) {
-        cif_color_t color = cif_sample(job, x, even);
+        CifColor color = cif_sample(job, x, even);
         uint8_t *block_data = &data[width + (x / CIF_MBL_BLOCK_PIXELS) * CIF_MBL_BLOCK_PIXELS * 2];
         data[x] = color.y;
         block_data[x % CIF_MBL_BLOCK_PIXELS] = cif_sample(job, x, even + 1).y;
@@ -226,15 +226,15 @@ static void cif_write_mbl420_pair(pmb887x_cif_t *p, uint32_t pair) {
     cif_write(p, base, data, pair_bytes);
 }
 
-static void cif_write_planar_line(pmb887x_cif_t *p, uint32_t y) {
-    cif_job_t *job = &p->job;
+static void cif_write_planar_line(IfxCif *p, uint32_t y) {
+    CifJob *job = &p->job;
     uint32_t width = job->out_width;
     uint8_t *data = cif_get_line_buffer(p, width * 2);
     uint8_t *cb = &data[width];
     uint8_t *cr = &data[width + width / 2];
 
     for (uint32_t x = 0; x < width; x++) {
-        cif_color_t color = cif_sample(job, x, y);
+        CifColor color = cif_sample(job, x, y);
         data[x] = color.y;
         if ((y & 1) == 0 && (x & 1) == 0) {
             cb[x / 2] = color.cb;
@@ -249,8 +249,8 @@ static void cif_write_planar_line(pmb887x_cif_t *p, uint32_t y) {
     }
 }
 
-static void cif_write_packed_line(pmb887x_cif_t *p, uint32_t y) {
-    cif_job_t *job = &p->job;
+static void cif_write_packed_line(IfxCif *p, uint32_t y) {
+    CifJob *job = &p->job;
     uint32_t width = job->out_width;
     bool is_ycbcr444 = job->format == CIF_CTRL_FORMAT_YCBCR444;
     bool has_chroma = job->format != CIF_CTRL_FORMAT_YCBYCR420 || (y & 1) != 0;
@@ -258,7 +258,7 @@ static void cif_write_packed_line(pmb887x_cif_t *p, uint32_t y) {
     uint8_t *data = cif_get_line_buffer(p, width * pixel_bytes);
 
     for (uint32_t x = 0; x < width; x++) {
-        cif_color_t color = cif_sample(job, x, y);
+        CifColor color = cif_sample(job, x, y);
         uint8_t *pixel = &data[x * pixel_bytes];
         if (is_ycbcr444) {
             pixel[0] = color.y;
@@ -273,8 +273,8 @@ static void cif_write_packed_line(pmb887x_cif_t *p, uint32_t y) {
     cif_write(p, job->buf_y + y * width * pixel_bytes, data, width * pixel_bytes);
 }
 
-static void cif_write_lines(pmb887x_cif_t *p, uint32_t last) {
-    cif_job_t *job = &p->job;
+static void cif_write_lines(IfxCif *p, uint32_t last) {
+    CifJob *job = &p->job;
 
     for (uint32_t y = job->written_lines; y < last; y++) {
         switch (job->format) {
@@ -302,7 +302,7 @@ static void cif_write_lines(pmb887x_cif_t *p, uint32_t last) {
     job->written_lines = MAX(job->written_lines, last);
 }
 
-static uint32_t cif_get_end_addr(const cif_job_t *job) {
+static uint32_t cif_get_end_addr(const CifJob *job) {
     if (job->format == CIF_CTRL_FORMAT_NONE)
         return job->buf_y & CIF_END_ADDR_MASK;
 
@@ -310,18 +310,18 @@ static uint32_t cif_get_end_addr(const cif_job_t *job) {
     return (job->buf_y + job->out_width * job->out_height * pixel_bytes - 1) & CIF_END_ADDR_MASK;
 }
 
-static bool cif_has_next_mbl(const cif_job_t *job) {
+static bool cif_has_next_mbl(const CifJob *job) {
     return job->lines_per_mbl != 0 && job->written_lines + job->lines_per_mbl <= job->out_height;
 }
 
-static int64_t cif_next_event_ns(const cif_job_t *job) {
+static int64_t cif_next_event_ns(const CifJob *job) {
     if (cif_has_next_mbl(job))
         return cif_out_line_done_ns(job, job->written_lines + job->lines_per_mbl - 1);
     return cif_frame_end_ns(job);
 }
 
-static void cif_finish_job(pmb887x_cif_t *p) {
-    cif_job_t *job = &p->job;
+static void cif_finish_job(IfxCif *p) {
+    CifJob *job = &p->job;
 
     p->is_job_active = false;
     p->line = job->has_lines ? job->signals.active_lines : 1;
@@ -331,9 +331,9 @@ static void cif_finish_job(pmb887x_cif_t *p) {
         uint32_t sources = CIF_ERRIRQSM_INPUT_END;
         if (job->has_overrun)
             sources |= CIF_ERRIRQSM_OVERRUN;
-        pmb887x_srb_ext_set_isr(&p->errirq, sources);
+        ifx_srb_ext_set_isr(&p->errirq, sources);
     }
-    pmb887x_srb_set_isr(&p->srb, CIF_ISR_FRAME);
+    ifx_srb_set_isr(&p->srb, CIF_ISR_FRAME);
 
     if (job->mode == CIF_CTRL_MODE_SINGLE || p->is_stop_requested) {
         cif_set_mode(p, CIF_CTRL_MODE_STOP);
@@ -343,8 +343,8 @@ static void cif_finish_job(pmb887x_cif_t *p) {
 }
 
 static void cif_timer_cb(void *opaque) {
-    pmb887x_cif_t *p = opaque;
-    cif_job_t *job = &p->job;
+    IfxCif *p = opaque;
+    CifJob *job = &p->job;
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
     while (p->is_job_active) {
@@ -356,7 +356,7 @@ static void cif_timer_cb(void *opaque) {
 
         if (cif_has_next_mbl(job)) {
             cif_write_lines(p, job->written_lines + job->lines_per_mbl);
-            pmb887x_srb_set_isr(&p->srb, CIF_ISR_MBL);
+            ifx_srb_set_isr(&p->srb, CIF_ISR_MBL);
         } else {
             cif_finish_job(p);
         }
@@ -382,7 +382,7 @@ static bool cif_planes_match_format(uint32_t format, uint32_t planes) {
     return planes != CIF_CTRL_PLANES_THREE;
 }
 
-static void cif_latch_geometry(pmb887x_cif_t *p, cif_job_t *job) {
+static void cif_latch_geometry(IfxCif *p, CifJob *job) {
     const CameraSignals *signals = &job->signals;
     bool is_windowed = (p->ctrl & CIF_CTRL_WIN_EN) != 0;
     bool is_scaled = (p->ctrl & CIF_CTRL_SCALE_EN) != 0;
@@ -398,18 +398,18 @@ static void cif_latch_geometry(pmb887x_cif_t *p, cif_job_t *job) {
     job->out_height = DIV_ROUND_UP((uint64_t) job->win_h * job->vscale, 1U << CIF_SCALE_FRACTION_BITS);
 }
 
-static bool cif_sees_frame(pmb887x_cif_t *p, const CameraSignals *signals) {
+static bool cif_sees_frame(IfxCif *p, const CameraSignals *signals) {
     bool is_vsync_high = (p->input_config & CIF_INPUT_CONFIG_VSYNC_POL) == CIF_INPUT_CONFIG_VSYNC_POL_HIGH;
 
     if ((p->input_config & CIF_INPUT_CONFIG_EN) == 0 || (p->unk10 & CIF_UNK10_INPUT_OFF) != 0)
         return false;
-    if (pmb887x_clc_get_hz(&p->clc) == 0)
+    if (ifx_clc_get_hz(&p->clc) == 0)
         return false;
     return is_vsync_high == signals->is_vsync_high;
 }
 
-static void cif_start_job(pmb887x_cif_t *p, int64_t start_ns) {
-    cif_job_t *job = &p->job;
+static void cif_start_job(IfxCif *p, int64_t start_ns) {
+    CifJob *job = &p->job;
     uint32_t input_mode = p->input_config & CIF_INPUT_CONFIG_MODE;
     bool is_sync_on_pclk = (p->input_config & CIF_INPUT_CONFIG_SYNC_PCLK) != 0;
     if (is_sync_on_pclk && p->source.is_pclk_gated) {
@@ -425,10 +425,10 @@ static void cif_start_job(pmb887x_cif_t *p, int64_t start_ns) {
     bool is_href_low = (p->input_config & CIF_INPUT_CONFIG_HREF_POL) == CIF_INPUT_CONFIG_HREF_POL_LOW;
     uint32_t order = p->input_config & CIF_INPUT_CONFIG_ORDER;
     bool is_cbcr_first = (p->input_config & CIF_INPUT_CONFIG_CBCR_FIRST) != 0;
-    uint32_t clock_hz = pmb887x_clc_get_hz(&p->clc);
+    uint32_t clock_hz = ifx_clc_get_hz(&p->clc);
     uint64_t pclk_hz = p->source.pclk_hz;
 
-    *job = (cif_job_t) {
+    *job = (CifJob) {
         .signals = p->source,
         .data = p->source_data,
         .start_ns = start_ns,
@@ -461,7 +461,7 @@ static void cif_start_job(pmb887x_cif_t *p, int64_t start_ns) {
 }
 
 static void cif_handle_frame(void *opaque, const CameraFrame *frame) {
-    pmb887x_cif_t *p = opaque;
+    IfxCif *p = opaque;
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
     p->has_source = true;
@@ -473,7 +473,7 @@ static void cif_handle_frame(void *opaque, const CameraFrame *frame) {
 }
 
 static void cif_handle_source_stop(void *opaque) {
-    pmb887x_cif_t *p = opaque;
+    IfxCif *p = opaque;
 
     p->has_source = false;
     p->is_job_active = false;
@@ -485,7 +485,7 @@ static const CameraReceiverOps cif_camera_ops = {
     .stop = cif_handle_source_stop,
 };
 
-static void cif_write_ctrl(pmb887x_cif_t *p, uint32_t value) {
+static void cif_write_ctrl(IfxCif *p, uint32_t value) {
     p->ctrl = value & CIF_CTRL_MASK;
     if ((p->ctrl & CIF_CTRL_MODE) == CIF_CTRL_MODE_STOP) {
         if (p->is_job_active) {
@@ -499,8 +499,8 @@ static void cif_write_ctrl(pmb887x_cif_t *p, uint32_t value) {
     p->is_stop_requested = false;
 }
 
-static uint32_t cif_get_line(pmb887x_cif_t *p) {
-    cif_job_t *job = &p->job;
+static uint32_t cif_get_line(IfxCif *p) {
+    CifJob *job = &p->job;
     if (!p->is_job_active)
         return p->line;
     if (!job->has_lines)
@@ -514,7 +514,7 @@ static uint32_t cif_get_line(pmb887x_cif_t *p) {
     return MIN(line - job->signals.first_active_line + 1, job->signals.active_lines);
 }
 
-static uint32_t cif_get_input_pins(pmb887x_cif_t *p) {
+static uint32_t cif_get_input_pins(IfxCif *p) {
     if ((p->unk10 & CIF_UNK10_INPUT_OFF) != 0 || !p->has_source)
         return 0;
 
@@ -534,12 +534,12 @@ static uint32_t cif_get_input_pins(pmb887x_cif_t *p) {
 }
 
 static MemTxResult cif_io_read(void *opaque, hwaddr haddr, uint64_t *data, unsigned size, MemTxAttrs _attrs) {
-    pmb887x_cif_t *p = opaque;
+    IfxCif *p = opaque;
     uint64_t value = 0;
 
     switch (haddr) {
         case CIF_CLC:
-            value = pmb887x_clc_get(&p->clc);
+            value = ifx_clc_get(&p->clc);
             break;
 
         case CIF_ID:
@@ -623,11 +623,11 @@ static MemTxResult cif_io_read(void *opaque, hwaddr haddr, uint64_t *data, unsig
             break;
 
         case CIF_ERRIRQSM:
-            value = pmb887x_srb_ext_get_imsc(&p->errirq);
+            value = ifx_srb_ext_get_imsc(&p->errirq);
             break;
 
         case CIF_ERRIRQSS:
-            value = pmb887x_srb_ext_get_ris(&p->errirq);
+            value = ifx_srb_ext_get_ris(&p->errirq);
             break;
 
         case CIF_ERRIRQSC:
@@ -636,15 +636,15 @@ static MemTxResult cif_io_read(void *opaque, hwaddr haddr, uint64_t *data, unsig
             break;
 
         case CIF_RIS:
-            value = pmb887x_srb_get_ris(&p->srb);
+            value = ifx_srb_get_ris(&p->srb);
             break;
 
         case CIF_IMSC:
-            value = pmb887x_srb_get_imsc(&p->srb);
+            value = ifx_srb_get_imsc(&p->srb);
             break;
 
         case CIF_MIS:
-            value = pmb887x_srb_get_mis(&p->srb);
+            value = ifx_srb_get_mis(&p->srb);
             break;
 
         default:
@@ -658,11 +658,11 @@ static MemTxResult cif_io_read(void *opaque, hwaddr haddr, uint64_t *data, unsig
 }
 
 static MemTxResult cif_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size, MemTxAttrs _attrs) {
-    pmb887x_cif_t *p = opaque;
+    IfxCif *p = opaque;
 
     switch (haddr) {
         case CIF_CLC:
-            pmb887x_clc_set(&p->clc, value);
+            ifx_clc_set(&p->clc, value);
             break;
 
         case CIF_UNK10:
@@ -733,26 +733,26 @@ static MemTxResult cif_io_write(void *opaque, hwaddr haddr, uint64_t value, unsi
             break;
 
         case CIF_ERRIRQSM:
-            pmb887x_srb_ext_set_imsc(&p->errirq, value & CIF_ERR_SOURCES);
+            ifx_srb_ext_set_imsc(&p->errirq, value & CIF_ERR_SOURCES);
             break;
 
         case CIF_ERRIRQSC:
-            pmb887x_srb_ext_set_icr(&p->errirq, value & CIF_ERR_SOURCES);
+            ifx_srb_ext_set_icr(&p->errirq, value & CIF_ERR_SOURCES);
             break;
 
         case CIF_IMSC:
-            pmb887x_srb_set_imsc(&p->srb, value & (CIF_IMSC_MBL | CIF_IMSC_FRAME | CIF_IMSC_ERR));
+            ifx_srb_set_imsc(&p->srb, value & (CIF_IMSC_MBL | CIF_IMSC_FRAME | CIF_IMSC_ERR));
             break;
 
         case CIF_MIS:
             break;
 
         case CIF_ICR:
-            pmb887x_srb_set_icr(&p->srb, value);
+            ifx_srb_set_icr(&p->srb, value);
             break;
 
         case CIF_ISR:
-            pmb887x_srb_set_isr(&p->srb, value & (CIF_ISR_MBL | CIF_ISR_FRAME | CIF_ISR_ERR));
+            ifx_srb_set_isr(&p->srb, value & (CIF_ISR_MBL | CIF_ISR_FRAME | CIF_ISR_ERR));
             break;
 
         case CIF_ID:
@@ -785,7 +785,7 @@ static const MemoryRegionOps cif_io_ops = {
 static void cif_handle_pin(void *_opaque, int _n, int _level) {
 }
 
-static void cif_init_pins(pmb887x_cif_t *p, DeviceState *dev) {
+static void cif_init_pins(IfxCif *p, DeviceState *dev) {
     static const char *const lines[CAMERA_SIGNALS] = {
         "PCLK", "HSYNC", "VSYNC", "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7",
     };
@@ -799,12 +799,12 @@ static void cif_init_pins(pmb887x_cif_t *p, DeviceState *dev) {
 }
 
 static void cif_init(Object *obj) {
-    pmb887x_cif_t *p = PMB887X_CIF(obj);
+    IfxCif *p = IFX_CIF(obj);
     DeviceState *dev = DEVICE(obj);
 
-    pmb887x_clc_init(&p->clc, dev);
-    pmb887x_clc_set_flags(&p->clc, PMB887X_CLC_GATE_ON_RMC | PMB887X_CLC_ABORT_READ_WHEN_OFF);
-    memory_region_init_io(&p->mmio, obj, &cif_io_ops, p, TYPE_PMB887X_CIF, CIF_IO_SIZE);
+    ifx_clc_init(&p->clc, dev);
+    ifx_clc_set_flags(&p->clc, IFX_CLC_GATE_ON_RMC | IFX_CLC_ABORT_READ_WHEN_OFF);
+    memory_region_init_io(&p->mmio, obj, &cif_io_ops, p, TYPE_IFX_CIF, CIF_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
     for (int i = 0; i < CIF_IRQ_COUNT; i++)
         sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irqs[i]);
@@ -813,15 +813,15 @@ static void cif_init(Object *obj) {
 }
 
 static void cif_reset(DeviceState *dev) {
-    pmb887x_cif_t *p = PMB887X_CIF(dev);
+    IfxCif *p = IFX_CIF(dev);
 
     timer_del(p->timer);
-    pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
+    ifx_clc_set(&p->clc, MOD_CLC_DISR);
     /* Power-on CLC reads DISR | DISS, unlike a later write of DISR with RMC = 0. */
     p->clc.value |= MOD_CLC_DISS;
-    pmb887x_srb_reset(&p->srb);
-    pmb887x_srb_ext_reset(&p->errirq);
-    pmb887x_srb_ext_set_imsc(&p->errirq, CIF_ERR_SOURCES);
+    ifx_srb_reset(&p->srb);
+    ifx_srb_ext_reset(&p->errirq);
+    ifx_srb_ext_set_imsc(&p->errirq, CIF_ERR_SOURCES);
     p->unk10 = 0;
     p->ctrl = 0;
     p->input_config = CIF_INPUT_CONFIG_HREF_POL_LOW | CIF_INPUT_CONFIG_VSYNC_POL_HIGH | CIF_INPUT_CONFIG_MODE_YUV;
@@ -846,17 +846,17 @@ static void cif_reset(DeviceState *dev) {
 }
 
 static void cif_realize(DeviceState *dev, Error **errp) {
-    pmb887x_cif_t *p = PMB887X_CIF(dev);
+    IfxCif *p = IFX_CIF(dev);
 
-    pmb887x_srb_init(&p->srb, p->irqs, CIF_IRQ_COUNT);
-    pmb887x_srb_ext_init(&p->errirq, &p->srb, CIF_ISR_ERR);
+    ifx_srb_init(&p->srb, p->irqs, CIF_IRQ_COUNT);
+    ifx_srb_ext_init(&p->errirq, &p->srb, CIF_ISR_ERR);
     p->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, cif_timer_cb, p);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_cif_debug_regs);
-    pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, CIF_CLC);
+    ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_cif_debug_regs);
+    ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, CIF_CLC);
 }
 
 static const Property cif_properties[] = {
-    DEFINE_PROP_UINT32("revision", pmb887x_cif_t, revision, 0),
+    DEFINE_PROP_UINT32("revision", IfxCif, revision, 0),
 };
 
 static void cif_class_init(ObjectClass *klass, const void *data) {
@@ -867,9 +867,9 @@ static void cif_class_init(ObjectClass *klass, const void *data) {
 }
 
 static const TypeInfo cif_info = {
-    .name = TYPE_PMB887X_CIF,
+    .name = TYPE_IFX_CIF,
     .parent = TYPE_SYS_BUS_DEVICE,
-    .instance_size = sizeof(pmb887x_cif_t),
+    .instance_size = sizeof(IfxCif),
     .instance_init = cif_init,
     .class_init = cif_class_init,
 };

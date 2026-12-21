@@ -1,6 +1,4 @@
-/*
- * Capture/Compare
- */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
@@ -12,18 +10,17 @@
 #include "regs.h"
 #include "hw/ifx/mod.h"
 
-#define TYPE_PMB887X_CAPCOM "pmb887x-capcom"
-#define PMB887X_CAPCOM(obj) OBJECT_CHECK(pmb887x_capcom_t, (obj), TYPE_PMB887X_CAPCOM)
+#define TYPE_IFX_CAPCOM "ifx-capcom"
+OBJECT_DECLARE_SIMPLE_TYPE(IfxCapcom, IFX_CAPCOM)
 
 #define CAPCOM_TIMER_COUNT  2
 #define CAPCOM_CHANNEL_COUNT    8
 
-typedef struct pmb887x_capcom_t pmb887x_capcom_t;
-typedef struct pmb887x_capcom_timer_t pmb887x_capcom_timer_t;
-typedef struct pmb887x_capcom_pwm_t pmb887x_capcom_pwm_t;
-typedef enum pmb887x_capcom_cc_mode_t pmb887x_capcom_cc_mode_t;
+typedef struct IfxCapcomTimer IfxCapcomTimer;
+typedef struct IfxCapcomPwm IfxCapcomPwm;
+typedef enum IfxCapcomCcMode IfxCapcomCcMode;
 
-struct pmb887x_capcom_timer_t {
+struct IfxCapcomTimer {
     uint16_t value;
     uint16_t reload;
     uint32_t frequency_hz;
@@ -32,13 +29,13 @@ struct pmb887x_capcom_timer_t {
     bool is_running;
 };
 
-struct pmb887x_capcom_pwm_t {
+struct IfxCapcomPwm {
     uint64_t frequency_millihz;
     uint16_t duty_per_mille;
     bool is_enabled;
 };
 
-struct pmb887x_capcom_t {
+struct IfxCapcom {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
@@ -49,12 +46,12 @@ struct pmb887x_capcom_t {
     qemu_irq channel_irq[CAPCOM_CHANNEL_COUNT];
     PWMBus *outputs[CAPCOM_CHANNEL_COUNT];
     uint32_t edge_pairs;
-    pmb887x_src_reg_t timer_src[CAPCOM_TIMER_COUNT];
-    pmb887x_src_reg_t channel_src[CAPCOM_CHANNEL_COUNT];
-    pmb887x_clc_reg_t clc;
+    IfxSrc timer_src[CAPCOM_TIMER_COUNT];
+    IfxSrc channel_src[CAPCOM_CHANNEL_COUNT];
+    IfxClc clc;
 
-    pmb887x_capcom_timer_t timers[CAPCOM_TIMER_COUNT];
-    pmb887x_capcom_pwm_t pwm[CAPCOM_CHANNEL_COUNT];
+    IfxCapcomTimer timers[CAPCOM_TIMER_COUNT];
+    IfxCapcomPwm pwm[CAPCOM_CHANNEL_COUNT];
     uint16_t compare[CAPCOM_CHANNEL_COUNT];
     bool period_fired[CAPCOM_CHANNEL_COUNT];
     bool input_level[CAPCOM_CHANNEL_COUNT];
@@ -70,7 +67,7 @@ struct pmb887x_capcom_t {
     uint32_t t01ocr;
 };
 
-enum pmb887x_capcom_cc_mode_t {
+enum IfxCapcomCcMode {
     CAPCOM_CC_MODE_DISABLED = 0,
     CAPCOM_CC_MODE_RISING_EDGE,
     CAPCOM_CC_MODE_FALLING_EDGE,
@@ -81,18 +78,18 @@ enum pmb887x_capcom_cc_mode_t {
     CAPCOM_CC_MODE_3,
 };
 
-static pmb887x_capcom_cc_mode_t capcom_channel_mode(const pmb887x_capcom_t *p, unsigned channel) {
+static IfxCapcomCcMode capcom_channel_mode(const IfxCapcom *p, unsigned channel) {
     unsigned shift = (channel % 4) * 4;
     return (p->ccm[channel / 4] >> shift) & 0x7;
 }
 
-static unsigned capcom_channel_timer(const pmb887x_capcom_t *p, unsigned channel) {
+static unsigned capcom_channel_timer(const IfxCapcom *p, unsigned channel) {
     unsigned shift = (channel % 4) * 4;
     return (p->ccm[channel / 4] >> (shift + 3)) & 0x1;
 }
 
-static bool capcom_compare_is_enabled(const pmb887x_capcom_t *p, unsigned channel) {
-    pmb887x_capcom_cc_mode_t mode = capcom_channel_mode(p, channel);
+static bool capcom_compare_is_enabled(const IfxCapcom *p, unsigned channel) {
+    IfxCapcomCcMode mode = capcom_channel_mode(p, channel);
 
     if (mode < CAPCOM_CC_MODE_0)
         return false;
@@ -104,7 +101,7 @@ static bool capcom_compare_is_enabled(const pmb887x_capcom_t *p, unsigned channe
     return true;
 }
 
-static bool capcom_double_compare_is_enabled(const pmb887x_capcom_t *p, unsigned pair) {
+static bool capcom_double_compare_is_enabled(const IfxCapcom *p, unsigned pair) {
     uint32_t drm = (p->drm >> (pair * 2)) & 0x3;
 
     if (drm == CAPCOM_DRM_DR0M_EN)
@@ -117,13 +114,13 @@ static bool capcom_double_compare_is_enabled(const pmb887x_capcom_t *p, unsigned
 }
 
 static void capcom_pwm_trace(
-    pmb887x_capcom_t *p,
+    IfxCapcom *p,
     unsigned channel,
     bool is_enabled,
     uint64_t frequency_millihz,
     uint16_t duty_per_mille
 ) {
-    pmb887x_capcom_pwm_t *pwm = &p->pwm[channel];
+    IfxCapcomPwm *pwm = &p->pwm[channel];
     bool unchanged = pwm->is_enabled == is_enabled &&
         pwm->frequency_millihz == frequency_millihz &&
         pwm->duty_per_mille == duty_per_mille;
@@ -143,9 +140,9 @@ static void capcom_pwm_trace(
     }
 }
 
-static PWMSignal capcom_paired_pwm(const pmb887x_capcom_t *p, unsigned pair) {
-    const pmb887x_capcom_timer_t *timer = &p->timers[capcom_channel_timer(p, pair)];
-    const pmb887x_capcom_timer_t *other = &p->timers[capcom_channel_timer(p, pair + 4)];
+static PWMSignal capcom_paired_pwm(const IfxCapcom *p, unsigned pair) {
+    const IfxCapcomTimer *timer = &p->timers[capcom_channel_timer(p, pair)];
+    const IfxCapcomTimer *other = &p->timers[capcom_channel_timer(p, pair + 4)];
     PWMSignal signal = { .initial_level = p->out & BIT(pair) };
     uint32_t period = (1U << 16) - timer->reload;
     uint32_t edges[2];
@@ -161,7 +158,7 @@ static PWMSignal capcom_paired_pwm(const pmb887x_capcom_t *p, unsigned pair) {
 
     for (unsigned i = 0; i < 2; i++) {
         unsigned channel = pair + i * 4;
-        const pmb887x_capcom_timer_t *source = i ? other : timer;
+        const IfxCapcomTimer *source = i ? other : timer;
         uint32_t compare = p->compare[channel];
         if (compare < source->reload || (p->sem & BIT(channel)) || !capcom_compare_is_enabled(p, channel))
             return signal;
@@ -194,9 +191,9 @@ static PWMSignal capcom_paired_pwm(const pmb887x_capcom_t *p, unsigned pair) {
     return signal;
 }
 
-static PWMSignal capcom_pwm_signal(const pmb887x_capcom_t *p, unsigned channel, bool paired) {
-    const pmb887x_capcom_timer_t *timer = &p->timers[capcom_channel_timer(p, channel)];
-    pmb887x_capcom_cc_mode_t mode = capcom_channel_mode(p, channel);
+static PWMSignal capcom_pwm_signal(const IfxCapcom *p, unsigned channel, bool paired) {
+    const IfxCapcomTimer *timer = &p->timers[capcom_channel_timer(p, channel)];
+    IfxCapcomCcMode mode = capcom_channel_mode(p, channel);
     bool level = p->out & BIT(channel);
     PWMSignal signal = { .initial_level = level };
     if (!timer->is_running || (mode != CAPCOM_CC_MODE_1 && mode != CAPCOM_CC_MODE_3))
@@ -253,7 +250,7 @@ static PWMSignal capcom_pwm_signal(const pmb887x_capcom_t *p, unsigned channel, 
     return signal;
 }
 
-static void capcom_pwm_outputs_update(pmb887x_capcom_t *p, int64_t now_ns) {
+static void capcom_pwm_outputs_update(IfxCapcom *p, int64_t now_ns) {
     p->edge_pairs = 0;
     for (unsigned channel = 0; channel < CAPCOM_CHANNEL_COUNT; channel++) {
         bool paired = capcom_double_compare_is_enabled(p, channel % 4);
@@ -279,14 +276,14 @@ static void capcom_pwm_outputs_update(pmb887x_capcom_t *p, int64_t now_ns) {
     }
 }
 
-static void capcom_timer_period_start(pmb887x_capcom_t *p, unsigned timer_index) {
+static void capcom_timer_period_start(IfxCapcom *p, unsigned timer_index) {
     for (unsigned channel = 0; channel < CAPCOM_CHANNEL_COUNT; channel++) {
         if (capcom_channel_timer(p, channel) == timer_index)
             p->period_fired[channel] = false;
     }
 }
 
-static uint32_t capcom_matching_channels(const pmb887x_capcom_t *p, unsigned timer_index) {
+static uint32_t capcom_matching_channels(const IfxCapcom *p, unsigned timer_index) {
     uint32_t matches = 0;
     uint16_t timer_value = p->timers[timer_index].value;
 
@@ -304,9 +301,9 @@ static uint32_t capcom_matching_channels(const pmb887x_capcom_t *p, unsigned tim
     return matches;
 }
 
-static void capcom_timer_event(pmb887x_capcom_t *p, unsigned timer_index, bool overflow) {
+static void capcom_timer_event(IfxCapcom *p, unsigned timer_index, bool overflow) {
     if (overflow) {
-        pmb887x_src_update(&p->timer_src[timer_index], 0, MOD_SRC_SETR);
+        ifx_src_update(&p->timer_src[timer_index], 0, MOD_SRC_SETR);
         capcom_timer_period_start(p, timer_index);
     }
 
@@ -315,7 +312,7 @@ static void capcom_timer_event(pmb887x_capcom_t *p, unsigned timer_index, bool o
         if (!(matches & BIT(channel)))
             continue;
 
-        pmb887x_src_update(&p->channel_src[channel], 0, MOD_SRC_SETR);
+        ifx_src_update(&p->channel_src[channel], 0, MOD_SRC_SETR);
         if (capcom_channel_mode(p, channel) >= CAPCOM_CC_MODE_2)
             p->period_fired[channel] = true;
         if (p->sem & BIT(channel))
@@ -364,8 +361,8 @@ static void capcom_timer_event(pmb887x_capcom_t *p, unsigned timer_index, bool o
     p->out = output;
 }
 
-static uint32_t capcom_timer_next_event_ticks(const pmb887x_capcom_t *p, unsigned timer_index) {
-    const pmb887x_capcom_timer_t *timer = &p->timers[timer_index];
+static uint32_t capcom_timer_next_event_ticks(const IfxCapcom *p, unsigned timer_index) {
+    const IfxCapcomTimer *timer = &p->timers[timer_index];
     uint32_t ticks = (1U << 16) - timer->value;
 
     for (unsigned channel = 0; channel < CAPCOM_CHANNEL_COUNT; channel++) {
@@ -382,8 +379,8 @@ static uint32_t capcom_timer_next_event_ticks(const pmb887x_capcom_t *p, unsigne
     return ticks;
 }
 
-static void capcom_timer_advance(pmb887x_capcom_t *p, unsigned timer_index, uint64_t ticks) {
-    pmb887x_capcom_timer_t *timer = &p->timers[timer_index];
+static void capcom_timer_advance(IfxCapcom *p, unsigned timer_index, uint64_t ticks) {
+    IfxCapcomTimer *timer = &p->timers[timer_index];
 
     while (ticks) {
         uint32_t overflow_ticks = (1U << 16) - timer->value;
@@ -410,8 +407,8 @@ static void capcom_timer_advance(pmb887x_capcom_t *p, unsigned timer_index, uint
     }
 }
 
-static void capcom_timer_sync(pmb887x_capcom_t *p, unsigned timer_index, int64_t now_ns) {
-    pmb887x_capcom_timer_t *timer = &p->timers[timer_index];
+static void capcom_timer_sync(IfxCapcom *p, unsigned timer_index, int64_t now_ns) {
+    IfxCapcomTimer *timer = &p->timers[timer_index];
     if (!timer->is_running) {
         timer->last_update_ns = now_ns;
         return;
@@ -428,7 +425,7 @@ static void capcom_timer_sync(pmb887x_capcom_t *p, unsigned timer_index, int64_t
     capcom_timer_advance(p, timer_index, ticks);
 }
 
-static void capcom_advance(pmb887x_capcom_t *p, int64_t now_ns) {
+static void capcom_advance(IfxCapcom *p, int64_t now_ns) {
     uint32_t previous = p->out;
 
     for (unsigned timer_index = 0; timer_index < CAPCOM_TIMER_COUNT; timer_index++)
@@ -443,15 +440,15 @@ static void capcom_advance(pmb887x_capcom_t *p, int64_t now_ns) {
     }
 }
 
-static void capcom_timer_state_update(pmb887x_capcom_t *p, unsigned timer_index, int64_t now_ns) {
-    pmb887x_capcom_timer_t *timer = &p->timers[timer_index];
+static void capcom_timer_state_update(IfxCapcom *p, unsigned timer_index, int64_t now_ns) {
+    IfxCapcomTimer *timer = &p->timers[timer_index];
     unsigned control_shift = timer_index * 8;
     unsigned input_shift = CAPCOM_T01CON_T0I_SHIFT + control_shift;
     uint32_t input = (p->t01con >> input_shift) & 0x7;
     bool timer_mode = !(p->t01con & (CAPCOM_T01CON_T0M << control_shift));
     bool run_requested = (p->t01con & (CAPCOM_T01CON_T0R << control_shift)) != 0;
     unsigned divider_shift = input + ((p->ioc & CAPCOM_IOC_STAG) ? 0 : 3);
-    uint32_t frequency_hz = pmb887x_clc_get_hz(&p->clc) >> divider_shift;
+    uint32_t frequency_hz = ifx_clc_get_hz(&p->clc) >> divider_shift;
     bool is_running = timer_mode && run_requested && frequency_hz != 0;
 
     if (timer->frequency_hz == frequency_hz && timer->is_running == is_running)
@@ -463,7 +460,7 @@ static void capcom_timer_state_update(pmb887x_capcom_t *p, unsigned timer_index,
     timer->is_running = is_running;
 }
 
-static bool capcom_timer_needs_wakeup(const pmb887x_capcom_t *p, unsigned timer_index) {
+static bool capcom_timer_needs_wakeup(const IfxCapcom *p, unsigned timer_index) {
     uint32_t timer_src = p->timer_src[timer_index].value;
     if (!(timer_src & MOD_SRC_SRR))
         return true;
@@ -488,18 +485,18 @@ static bool capcom_timer_needs_wakeup(const pmb887x_capcom_t *p, unsigned timer_
     return false;
 }
 
-static uint64_t capcom_timer_ticks_to_ns(const pmb887x_capcom_timer_t *timer, uint32_t ticks) {
+static uint64_t capcom_timer_ticks_to_ns(const IfxCapcomTimer *timer, uint32_t ticks) {
     uint64_t scaled_ticks = (uint64_t) ticks * NANOSECONDS_PER_SECOND;
     uint64_t remaining = scaled_ticks - timer->fractional_tick;
 
     return DIV_ROUND_UP(remaining, timer->frequency_hz);
 }
 
-static int64_t capcom_next_deadline_ns(const pmb887x_capcom_t *p) {
+static int64_t capcom_next_deadline_ns(const IfxCapcom *p) {
     int64_t deadline_ns = -1;
 
     for (unsigned timer_index = 0; timer_index < CAPCOM_TIMER_COUNT; timer_index++) {
-        const pmb887x_capcom_timer_t *timer = &p->timers[timer_index];
+        const IfxCapcomTimer *timer = &p->timers[timer_index];
         if (!timer->is_running)
             continue;
         if (!capcom_timer_needs_wakeup(p, timer_index))
@@ -514,7 +511,7 @@ static int64_t capcom_next_deadline_ns(const pmb887x_capcom_t *p) {
     return deadline_ns;
 }
 
-static void capcom_sync(pmb887x_capcom_t *p) {
+static void capcom_sync(IfxCapcom *p) {
     int64_t now_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     while (p->edge_pairs) {
         int64_t deadline_ns = capcom_next_deadline_ns(p);
@@ -525,7 +522,7 @@ static void capcom_sync(pmb887x_capcom_t *p) {
     capcom_advance(p, now_ns);
 }
 
-static void capcom_schedule(pmb887x_capcom_t *p) {
+static void capcom_schedule(IfxCapcom *p) {
     int64_t deadline_ns = capcom_next_deadline_ns(p);
     if (deadline_ns < 0) {
         timer_del(p->event_timer);
@@ -534,7 +531,7 @@ static void capcom_schedule(pmb887x_capcom_t *p) {
     }
 }
 
-static void capcom_state_update(pmb887x_capcom_t *p) {
+static void capcom_state_update(IfxCapcom *p) {
     int64_t now_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
     for (unsigned timer_index = 0; timer_index < CAPCOM_TIMER_COUNT; timer_index++)
@@ -544,20 +541,20 @@ static void capcom_state_update(pmb887x_capcom_t *p) {
 }
 
 static void capcom_event_timer_expired(void *opaque) {
-    pmb887x_capcom_t *p = opaque;
+    IfxCapcom *p = opaque;
     capcom_sync(p);
     capcom_schedule(p);
 }
 
 static void capcom_pwm_sinks_changed(DeviceState *dev) {
-    pmb887x_capcom_t *p = PMB887X_CAPCOM(dev);
+    IfxCapcom *p = IFX_CAPCOM(dev);
     capcom_sync(p);
     capcom_pwm_outputs_update(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
     capcom_schedule(p);
 }
 
 static void capcom_clock_update(void *opaque) {
-    pmb887x_capcom_t *p = opaque;
+    IfxCapcom *p = opaque;
     capcom_sync(p);
     capcom_state_update(p);
 }
@@ -580,18 +577,18 @@ static int capcom_channel_from_cc(hwaddr offset) {
     return (offset - CAPCOM_CC0) / sizeof(uint32_t);
 }
 
-static uint32_t capcom_register_read(pmb887x_capcom_t *p, hwaddr offset) {
+static uint32_t capcom_register_read(IfxCapcom *p, hwaddr offset) {
     int channel = capcom_channel_from_cc(offset);
     if (channel >= 0)
         return p->compare[channel];
 
     channel = capcom_channel_from_src(offset);
     if (channel >= 0)
-        return pmb887x_src_get(&p->channel_src[channel]);
+        return ifx_src_get(&p->channel_src[channel]);
 
     switch (offset) {
         case CAPCOM_CLC:
-            return pmb887x_clc_get(&p->clc);
+            return ifx_clc_get(&p->clc);
         case CAPCOM_PISEL:
             return p->pisel;
         case CAPCOM_ID:
@@ -628,9 +625,9 @@ static uint32_t capcom_register_read(pmb887x_capcom_t *p, hwaddr offset) {
         case CAPCOM_T01OCR:
             return p->t01ocr;
         case CAPCOM_T1_SRC:
-            return pmb887x_src_get(&p->timer_src[1]);
+            return ifx_src_get(&p->timer_src[1]);
         case CAPCOM_T0_SRC:
-            return pmb887x_src_get(&p->timer_src[0]);
+            return ifx_src_get(&p->timer_src[0]);
         default:
             DEBUG_GUEST_ERROR(&p->dbg, "unknown reg read: %02" PRIX64 "\n", offset);
             return 0;
@@ -638,7 +635,7 @@ static uint32_t capcom_register_read(pmb887x_capcom_t *p, hwaddr offset) {
 }
 
 static uint64_t capcom_io_read(void *opaque, hwaddr offset, unsigned size) {
-    pmb887x_capcom_t *p = opaque;
+    IfxCapcom *p = opaque;
 
     capcom_sync(p);
     uint32_t value = capcom_register_read(p, offset);
@@ -647,7 +644,7 @@ static uint64_t capcom_io_read(void *opaque, hwaddr offset, unsigned size) {
     return value;
 }
 
-static void capcom_ccm_set(pmb887x_capcom_t *p, unsigned index, uint32_t value) {
+static void capcom_ccm_set(IfxCapcom *p, unsigned index, uint32_t value) {
     uint32_t old_value = p->ccm[index];
     p->ccm[index] = value & 0xFFFF;
 
@@ -658,15 +655,15 @@ static void capcom_ccm_set(pmb887x_capcom_t *p, unsigned index, uint32_t value) 
     }
 }
 
-static void capcom_timer_value_set(pmb887x_capcom_t *p, unsigned timer_index, uint32_t value) {
-    pmb887x_capcom_timer_t *timer = &p->timers[timer_index];
+static void capcom_timer_value_set(IfxCapcom *p, unsigned timer_index, uint32_t value) {
+    IfxCapcomTimer *timer = &p->timers[timer_index];
 
     timer->value = value & 0xFFFF;
     timer->fractional_tick = 0;
     timer->last_update_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 }
 
-static void capcom_register_write(pmb887x_capcom_t *p, hwaddr offset, uint32_t value) {
+static void capcom_register_write(IfxCapcom *p, hwaddr offset, uint32_t value) {
     int channel = capcom_channel_from_cc(offset);
     if (channel >= 0) {
         p->compare[channel] = value & 0xFFFF;
@@ -675,13 +672,13 @@ static void capcom_register_write(pmb887x_capcom_t *p, hwaddr offset, uint32_t v
 
     channel = capcom_channel_from_src(offset);
     if (channel >= 0) {
-        pmb887x_src_set(&p->channel_src[channel], value);
+        ifx_src_set(&p->channel_src[channel], value);
         return;
     }
 
     switch (offset) {
         case CAPCOM_CLC:
-            pmb887x_clc_set(&p->clc, value);
+            ifx_clc_set(&p->clc, value);
             break;
         case CAPCOM_PISEL:
             p->pisel = value & 0x3F;
@@ -741,10 +738,10 @@ static void capcom_register_write(pmb887x_capcom_t *p, hwaddr offset, uint32_t v
             p->out &= ~value;
             break;
         case CAPCOM_T1_SRC:
-            pmb887x_src_set(&p->timer_src[1], value);
+            ifx_src_set(&p->timer_src[1], value);
             break;
         case CAPCOM_T0_SRC:
-            pmb887x_src_set(&p->timer_src[0], value);
+            ifx_src_set(&p->timer_src[0], value);
             break;
         default:
             DEBUG_GUEST_ERROR(&p->dbg, "unknown reg write: %02" PRIX64 " = %08" PRIX32 "\n", offset, value);
@@ -753,21 +750,21 @@ static void capcom_register_write(pmb887x_capcom_t *p, hwaddr offset, uint32_t v
 }
 
 static void capcom_io_write(void *opaque, hwaddr offset, uint64_t value, unsigned size) {
-    pmb887x_capcom_t *p = opaque;
+    IfxCapcom *p = opaque;
 
     capcom_sync(p);
     capcom_register_write(p, offset, (uint32_t) value);
     capcom_state_update(p);
 }
 
-static void capcom_handle_input_change(pmb887x_capcom_t *p, unsigned channel, int level) {
+static void capcom_handle_input_change(IfxCapcom *p, unsigned channel, int level) {
     bool input_level = level != 0;
     bool previous_level = p->input_level[channel];
     p->input_level[channel] = input_level;
     if (input_level == previous_level)
         return;
 
-    pmb887x_capcom_cc_mode_t mode = capcom_channel_mode(p, channel);
+    IfxCapcomCcMode mode = capcom_channel_mode(p, channel);
     bool rising_edge = !previous_level && input_level;
     bool falling_edge = previous_level && !input_level;
     bool capture = (mode == CAPCOM_CC_MODE_RISING_EDGE && rising_edge) ||
@@ -779,7 +776,7 @@ static void capcom_handle_input_change(pmb887x_capcom_t *p, unsigned channel, in
     capcom_sync(p);
     unsigned timer_index = capcom_channel_timer(p, channel);
     p->compare[channel] = p->timers[timer_index].value;
-    pmb887x_src_update(&p->channel_src[channel], 0, MOD_SRC_SETR);
+    ifx_src_update(&p->channel_src[channel], 0, MOD_SRC_SETR);
     DEBUG_LOG(&p->dbg, "CC%u captured T%u=%04X on %s edge\n", channel, timer_index, p->compare[channel],
         rising_edge ? "rising" : "falling");
     capcom_schedule(p);
@@ -829,11 +826,11 @@ static const MemoryRegionOps capcom_io_ops = {
 
 static void capcom_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
-    pmb887x_capcom_t *p = PMB887X_CAPCOM(obj);
-    pmb887x_clc_init(&p->clc, dev);
-    pmb887x_clc_set_callback(&p->clc, capcom_clock_update, p);
+    IfxCapcom *p = IFX_CAPCOM(obj);
+    ifx_clc_init(&p->clc, dev);
+    ifx_clc_set_callback(&p->clc, capcom_clock_update, p);
     p->event_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, capcom_event_timer_expired, p);
-    memory_region_init_io(&p->mmio, obj, &capcom_io_ops, p, "pmb887x-capcom", CAPCOM_IO_SIZE);
+    memory_region_init_io(&p->mmio, obj, &capcom_io_ops, p, "ifx-capcom", CAPCOM_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 
     for (unsigned index = 0; index < CAPCOM_TIMER_COUNT; index++)
@@ -857,7 +854,7 @@ static void capcom_init(Object *obj) {
 }
 
 static void capcom_reset(DeviceState *dev) {
-    pmb887x_capcom_t *p = PMB887X_CAPCOM(dev);
+    IfxCapcom *p = IFX_CAPCOM(dev);
     int64_t now_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
     timer_del(p->event_timer);
@@ -865,11 +862,11 @@ static void capcom_reset(DeviceState *dev) {
     memset(p->timers, 0, sizeof(p->timers));
     for (unsigned index = 0; index < CAPCOM_TIMER_COUNT; index++)
         p->timers[index].last_update_ns = now_ns;
-    pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
+    ifx_clc_set(&p->clc, MOD_CLC_DISR);
     for (unsigned index = 0; index < CAPCOM_TIMER_COUNT; index++)
-        pmb887x_src_reset(&p->timer_src[index]);
+        ifx_src_reset(&p->timer_src[index]);
     for (unsigned index = 0; index < CAPCOM_CHANNEL_COUNT; index++)
-        pmb887x_src_reset(&p->channel_src[index]);
+        ifx_src_reset(&p->channel_src[index]);
 
     memset(p->compare, 0, sizeof(p->compare));
     memset(p->period_fired, 0, sizeof(p->period_fired));
@@ -885,9 +882,9 @@ static void capcom_reset(DeviceState *dev) {
 }
 
 static void capcom_realize(DeviceState *dev, Error **errp) {
-    pmb887x_capcom_t *p = PMB887X_CAPCOM(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_capcom_debug_regs);
-    pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
+    IfxCapcom *p = IFX_CAPCOM(dev);
+    ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_capcom_debug_regs);
+    ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
     if (!clock_has_source(p->clc.clock)) {
         error_setg(errp, "CAPCOM 'clk' input is not connected");
@@ -899,24 +896,24 @@ static void capcom_realize(DeviceState *dev, Error **errp) {
             error_setg(errp, "CAPCOM timer IRQ %u is not connected", index);
             return;
         }
-        pmb887x_src_init(&p->timer_src[index], p->timer_irq[index]);
+        ifx_src_init(&p->timer_src[index], p->timer_irq[index]);
     }
     for (unsigned index = 0; index < CAPCOM_CHANNEL_COUNT; index++) {
         if (!p->channel_irq[index]) {
             error_setg(errp, "CAPCOM channel IRQ %u is not connected", index);
             return;
         }
-        pmb887x_src_init(&p->channel_src[index], p->channel_irq[index]);
+        ifx_src_init(&p->channel_src[index], p->channel_irq[index]);
     }
 }
 
 static void capcom_unrealize(DeviceState *dev) {
-    pmb887x_capcom_t *p = PMB887X_CAPCOM(dev);
+    IfxCapcom *p = IFX_CAPCOM(dev);
     timer_free(p->event_timer);
 }
 
 static const Property capcom_properties[] = {
-    DEFINE_PROP_UINT32("revision", pmb887x_capcom_t, revision, 0),
+    DEFINE_PROP_UINT32("revision", IfxCapcom, revision, 0),
 };
 
 static void capcom_class_init(ObjectClass *klass, const void *_data) {
@@ -929,9 +926,9 @@ static void capcom_class_init(ObjectClass *klass, const void *_data) {
 }
 
 static const TypeInfo capcom_info = {
-    .name = TYPE_PMB887X_CAPCOM,
+    .name = TYPE_IFX_CAPCOM,
     .parent = TYPE_SYS_BUS_DEVICE,
-    .instance_size = sizeof(pmb887x_capcom_t),
+    .instance_size = sizeof(IfxCapcom),
     .instance_init = capcom_init,
     .class_init = capcom_class_init,
     .interfaces = (const InterfaceInfo[]) {

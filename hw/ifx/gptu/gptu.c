@@ -1,6 +1,4 @@
-/*
- * GPTU (General Purpose Timer Unit)
- * */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qapi/error.h"
 #include "hw/core/sysbus.h"
@@ -14,8 +12,8 @@
 #include "regs.h"
 #include "hw/ifx/mod.h"
 
-#define TYPE_PMB887X_GPTU   "pmb887x-gptu"
-#define PMB887X_GPTU(obj)   OBJECT_CHECK(pmb887x_gptu_t, (obj), TYPE_PMB887X_GPTU)
+#define TYPE_IFX_GPTU   "ifx-gptu"
+OBJECT_DECLARE_SIMPLE_TYPE(IfxGptu, IFX_GPTU)
 
 #define GPTU_OVERFLOW   0x100
 #define GPTU_OUT_MASK   0xFF
@@ -48,17 +46,15 @@ enum {
     EV_SR11         = 15,
 };
 
-typedef struct pmb887x_gptu_ev_t pmb887x_gptu_ev_t;
-typedef struct pmb887x_gptu_timer_t pmb887x_gptu_timer_t;
-typedef struct pmb887x_gptu_timer_t2_t pmb887x_gptu_timer_t2_t;
-typedef struct pmb887x_gptu_t pmb887x_gptu_t;
-
-struct pmb887x_gptu_ev_t {
+typedef struct IfxGptuEv IfxGptuEv;
+typedef struct IfxGptuTimer IfxGptuTimer;
+typedef struct IfxGptuTimerT2 IfxGptuTimerT2;
+struct IfxGptuEv {
     int id;
     uint32_t mask;
 };
 
-struct pmb887x_gptu_timer_t {
+struct IfxGptuTimer {
     int id;
     int prev;
     bool enabled;
@@ -69,7 +65,7 @@ struct pmb887x_gptu_timer_t {
     uint64_t reload;
 };
 
-struct pmb887x_gptu_timer_t2_t {
+struct IfxGptuTimerT2 {
     bool enabled;
     bool oneshot;
     bool stopped;
@@ -77,7 +73,7 @@ struct pmb887x_gptu_timer_t2_t {
     int64_t counter;
 };
 
-struct pmb887x_gptu_t {
+struct IfxGptu {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
@@ -90,12 +86,12 @@ struct pmb887x_gptu_t {
     bool enabled;
     uint32_t freq;
 
-    pmb887x_clc_reg_t clc;
-    pmb887x_src_reg_t src[8];
+    IfxClc clc;
+    IfxSrc src[8];
 
-    pmb887x_gptu_timer_t timers[8];
-    pmb887x_gptu_timer_t2_t timers_t2[2];
-    pmb887x_gptu_ev_t events[16];
+    IfxGptuTimer timers[8];
+    IfxGptuTimerT2 timers_t2[2];
+    IfxGptuEv events[16];
     uint32_t events_ssr[2][2];
 
     int64_t next;
@@ -119,28 +115,28 @@ struct pmb887x_gptu_t {
     bool syncing_t2;
 };
 
-static void gptu_sync_timer(pmb887x_gptu_t *p);
-static void gptu_t2_sync_timer(pmb887x_gptu_t *p);
-static void gptu_t2_update_state(pmb887x_gptu_t *p);
-static void gptu_rebuild_timers(pmb887x_gptu_t *p);
+static void gptu_sync_timer(IfxGptu *p);
+static void gptu_t2_sync_timer(IfxGptu *p);
+static void gptu_t2_update_state(IfxGptu *p);
+static void gptu_rebuild_timers(IfxGptu *p);
 static void gptu_clock_update(void *opaque);
-static void gptu_t2_internal_trigger(pmb887x_gptu_t *p, int trigger_id, uint64_t count);
-static void gptu_t01_external_count(pmb887x_gptu_t *p, int cnt_id, uint64_t count);
+static void gptu_t2_internal_trigger(IfxGptu *p, int trigger_id, uint64_t count);
+static void gptu_t01_external_count(IfxGptu *p, int cnt_id, uint64_t count);
 
 /*
  * Common
  */
-static void gptu_update_freq(pmb887x_gptu_t *p) {
-    p->freq = pmb887x_clc_get_hz(&p->clc);
+static void gptu_update_freq(IfxGptu *p) {
+    p->freq = ifx_clc_get_hz(&p->clc);
     p->enabled = p->freq > 0;
 
     DEBUG_LOG(&p->dbg, "fgptu=%d %s\n", p->freq, p->enabled ? "[ON]" : "[OFF]");
 }
 
 static void gptu_clock_update(void *opaque) {
-    pmb887x_gptu_t *p = opaque;
+    IfxGptu *p = opaque;
 
-    if (pmb887x_clc_get_hz(&p->clc) == p->freq)
+    if (ifx_clc_get_hz(&p->clc) == p->freq)
         return;
 
     gptu_sync_timer(p);
@@ -154,27 +150,27 @@ static void gptu_clock_update(void *opaque) {
     gptu_t2_update_state(p);
 }
 
-static int64_t gptu_ticks_to_ns(pmb887x_gptu_t *p, uint64_t ticks) {
+static int64_t gptu_ticks_to_ns(IfxGptu *p, uint64_t ticks) {
     if (p->freq == 0)
         return INT64_MAX;
     return (int64_t) muldiv64(ticks, NANOSECONDS_PER_SECOND, p->freq);
 }
 
-static int64_t gptu_ticks_to_deadline_ns(pmb887x_gptu_t *p, uint64_t ticks) {
+static int64_t gptu_ticks_to_deadline_ns(IfxGptu *p, uint64_t ticks) {
     if (p->freq == 0)
         return INT64_MAX;
     return (int64_t) muldiv64_round_up(ticks, NANOSECONDS_PER_SECOND, p->freq);
 }
 
-static void gptu_trigger_ev_irq(pmb887x_gptu_t *p, int ev_id) {
-    pmb887x_gptu_ev_t *ev = &p->events[ev_id];
+static void gptu_trigger_ev_irq(IfxGptu *p, int ev_id) {
+    IfxGptuEv *ev = &p->events[ev_id];
     for (int i = 0; i < 8; i++) {
         if ((ev->mask) & (1 << i))
-            pmb887x_src_update(&p->src[i], 0, MOD_SRC_SETR);
+            ifx_src_update(&p->src[i], 0, MOD_SRC_SETR);
     }
 }
 
-static void gptu_toggle_output_source(pmb887x_gptu_t *p, int source, uint64_t count) {
+static void gptu_toggle_output_source(IfxGptu *p, int source, uint64_t count) {
     if ((count & 1) == 0)
         return;
 
@@ -198,7 +194,7 @@ static int gptu_get_ssr_ev(int id, int n) {
     hw_error("gptu_get_ssr_ev(%d, %d)", id, n);
 }
 
-static void gptu_update_events(pmb887x_gptu_t *p) {
+static void gptu_update_events(IfxGptu *p) {
     for (int i = 0; i < 16; i++) {
         p->events[i].id = i;
         p->events[i].mask = 0;
@@ -230,39 +226,39 @@ static void gptu_update_events(pmb887x_gptu_t *p) {
 /*
  * T2
  * */
-static bool gptu_t2_split(pmb887x_gptu_t *p) {
+static bool gptu_t2_split(IfxGptu *p) {
     return (p->t2con & GPTU_T2CON_T2SPLIT) != 0;
 }
 
-static int gptu_t2_logical_id(pmb887x_gptu_t *p, int timer_id) {
+static int gptu_t2_logical_id(IfxGptu *p, int timer_id) {
     return gptu_t2_split(p) ? timer_id : 0;
 }
 
-static int64_t gptu_t2_limit(pmb887x_gptu_t *p) {
+static int64_t gptu_t2_limit(IfxGptu *p) {
     return gptu_t2_split(p) ? 0x10000LL : 0x100000000LL;
 }
 
-static uint32_t gptu_t2_ctrl_shift(pmb887x_gptu_t *p, int timer_id) {
+static uint32_t gptu_t2_ctrl_shift(IfxGptu *p, int timer_id) {
     return gptu_t2_logical_id(p, timer_id) ? 16 : 0;
 }
 
-static uint32_t gptu_t2_csrc(pmb887x_gptu_t *p, int timer_id) {
+static uint32_t gptu_t2_csrc(IfxGptu *p, int timer_id) {
     return (p->t2con >> (gptu_t2_ctrl_shift(p, timer_id) + GPTU_T2CON_T2ACSRC_SHIFT)) & 3;
 }
 
-static uint32_t gptu_t2_cdir(pmb887x_gptu_t *p, int timer_id) {
+static uint32_t gptu_t2_cdir(IfxGptu *p, int timer_id) {
     return (p->t2con >> (gptu_t2_ctrl_shift(p, timer_id) + GPTU_T2CON_T2ACDIR_SHIFT)) & 3;
 }
 
-static uint32_t gptu_t2_cclr(pmb887x_gptu_t *p, int timer_id) {
+static uint32_t gptu_t2_cclr(IfxGptu *p, int timer_id) {
     return (p->t2con >> (gptu_t2_ctrl_shift(p, timer_id) + GPTU_T2CON_T2ACCLR_SHIFT)) & 3;
 }
 
-static uint32_t gptu_t2_cov(pmb887x_gptu_t *p, int timer_id) {
+static uint32_t gptu_t2_cov(IfxGptu *p, int timer_id) {
     return (p->t2con >> (gptu_t2_ctrl_shift(p, timer_id) + GPTU_T2CON_T2ACOV_SHIFT)) & 3;
 }
 
-static bool gptu_t2_count_down(pmb887x_gptu_t *p, int timer_id) {
+static bool gptu_t2_count_down(IfxGptu *p, int timer_id) {
     uint32_t cdir = gptu_t2_cdir(p, timer_id);
     if (cdir == 1)
         return true;
@@ -275,7 +271,7 @@ static bool gptu_t2_count_down(pmb887x_gptu_t *p, int timer_id) {
     return false;
 }
 
-static void gptu_t2_update_dir_status(pmb887x_gptu_t *p, int timer_id) {
+static void gptu_t2_update_dir_status(IfxGptu *p, int timer_id) {
     uint32_t dir_mask = gptu_t2_logical_id(p, timer_id) ?
         GPTU_T2CON_T2BDIR : GPTU_T2CON_T2ADIR;
     uint32_t cdir = gptu_t2_cdir(p, timer_id);
@@ -287,7 +283,7 @@ static void gptu_t2_update_dir_status(pmb887x_gptu_t *p, int timer_id) {
     }
 }
 
-static uint32_t gptu_t2_mrc(pmb887x_gptu_t *p, int timer_id, int rc_id) {
+static uint32_t gptu_t2_mrc(IfxGptu *p, int timer_id, int rc_id) {
     int logical_id = gptu_t2_logical_id(p, timer_id);
     uint32_t shift = logical_id ?
         (rc_id ? GPTU_T2RCCON_T2BMRC1_SHIFT : GPTU_T2RCCON_T2BMRC0_SHIFT) :
@@ -295,14 +291,14 @@ static uint32_t gptu_t2_mrc(pmb887x_gptu_t *p, int timer_id, int rc_id) {
     return (p->t2rccon >> shift) & 7;
 }
 
-static uint32_t gptu_t2_rc_get(pmb887x_gptu_t *p, int timer_id, int rc_id) {
+static uint32_t gptu_t2_rc_get(IfxGptu *p, int timer_id, int rc_id) {
     uint32_t value = rc_id ? p->t2rc1 : p->t2rc0;
     if (!gptu_t2_split(p))
         return value;
     return timer_id == 0 ? (value & 0xFFFF) : (value >> 16);
 }
 
-static void gptu_t2_rc_set(pmb887x_gptu_t *p, int timer_id, int rc_id, uint32_t value) {
+static void gptu_t2_rc_set(IfxGptu *p, int timer_id, int rc_id, uint32_t value) {
     uint32_t *reg = rc_id ? &p->t2rc1 : &p->t2rc0;
     if (!gptu_t2_split(p)) {
         *reg = value;
@@ -315,7 +311,7 @@ static void gptu_t2_rc_set(pmb887x_gptu_t *p, int timer_id, int rc_id, uint32_t 
     }
 }
 
-static bool gptu_t2_reload_for_ouv(pmb887x_gptu_t *p, int timer_id,
+static bool gptu_t2_reload_for_ouv(IfxGptu *p, int timer_id,
     bool overflow, uint32_t *reload) {
     uint32_t mrc1 = gptu_t2_mrc(p, timer_id, 1);
     uint32_t mrc0 = gptu_t2_mrc(p, timer_id, 0);
@@ -333,14 +329,14 @@ static bool gptu_t2_reload_for_ouv(pmb887x_gptu_t *p, int timer_id,
     return false;
 }
 
-static void gptu_t2_set_counter_value(pmb887x_gptu_t *p, int timer_id, uint32_t value) {
-    pmb887x_gptu_timer_t2_t *timer = &p->timers_t2[timer_id];
+static void gptu_t2_set_counter_value(IfxGptu *p, int timer_id, uint32_t value) {
+    IfxGptuTimerT2 *timer = &p->timers_t2[timer_id];
     int64_t limit = gptu_t2_limit(p);
     timer->counter = value % limit;
     timer->start = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 }
 
-static void gptu_t2_fire_ouv(pmb887x_gptu_t *p, int event_id, uint64_t count) {
+static void gptu_t2_fire_ouv(IfxGptu *p, int event_id, uint64_t count) {
     int ev_id = event_id ? EV_OUV_T2B : EV_OUV_T2A;
     int out_source = event_id ? 5 : 4;
 
@@ -359,8 +355,8 @@ static uint64_t gptu_t2_low_word_ouv_count(int64_t counter, bool down, uint64_t 
     return count + (remainder + low >= 0x10000);
 }
 
-static void gptu_t2_add_ticks(pmb887x_gptu_t *p, int timer_id, bool down, uint64_t ticks) {
-    pmb887x_gptu_timer_t2_t *timer = &p->timers_t2[timer_id];
+static void gptu_t2_add_ticks(IfxGptu *p, int timer_id, bool down, uint64_t ticks) {
+    IfxGptuTimerT2 *timer = &p->timers_t2[timer_id];
 
     if (!gptu_t2_split(p)) {
         uint64_t count = gptu_t2_low_word_ouv_count(timer->counter, down, ticks);
@@ -372,8 +368,8 @@ static void gptu_t2_add_ticks(pmb887x_gptu_t *p, int timer_id, bool down, uint64
     timer->counter += down ? -(int64_t) ticks : (int64_t) ticks;
 }
 
-static void gptu_t2_apply_ouv(pmb887x_gptu_t *p, int timer_id, bool overflow, uint64_t count) {
-    pmb887x_gptu_timer_t2_t *timer = &p->timers_t2[timer_id];
+static void gptu_t2_apply_ouv(IfxGptu *p, int timer_id, bool overflow, uint64_t count) {
+    IfxGptuTimerT2 *timer = &p->timers_t2[timer_id];
     int logical_id = gptu_t2_logical_id(p, timer_id);
     int event_id = gptu_t2_split(p) ? timer_id : 1;
     uint32_t reload = 0;
@@ -401,8 +397,8 @@ static void gptu_t2_apply_ouv(pmb887x_gptu_t *p, int timer_id, bool overflow, ui
     }
 }
 
-static uint64_t gptu_t2_ticks_to_ouv(pmb887x_gptu_t *p, int timer_id) {
-    pmb887x_gptu_timer_t2_t *timer = &p->timers_t2[timer_id];
+static uint64_t gptu_t2_ticks_to_ouv(IfxGptu *p, int timer_id) {
+    IfxGptuTimerT2 *timer = &p->timers_t2[timer_id];
     int64_t limit = gptu_t2_limit(p);
     uint32_t cov = gptu_t2_cov(p, timer_id);
 
@@ -421,8 +417,8 @@ static uint64_t gptu_t2_ticks_to_ouv(pmb887x_gptu_t *p, int timer_id) {
     return distance;
 }
 
-static void gptu_t2_advance_ticks(pmb887x_gptu_t *p, int timer_id, uint64_t ticks) {
-    pmb887x_gptu_timer_t2_t *timer = &p->timers_t2[timer_id];
+static void gptu_t2_advance_ticks(IfxGptu *p, int timer_id, uint64_t ticks) {
+    IfxGptuTimerT2 *timer = &p->timers_t2[timer_id];
 
     if (!timer->enabled || timer->stopped || ticks == 0)
         return;
@@ -453,7 +449,7 @@ static void gptu_t2_advance_ticks(pmb887x_gptu_t *p, int timer_id, uint64_t tick
     }
 }
 
-static void gptu_t2_sync_timer(pmb887x_gptu_t *p) {
+static void gptu_t2_sync_timer(IfxGptu *p) {
     if (p->syncing_t2)
         return;
 
@@ -473,7 +469,7 @@ static void gptu_t2_sync_timer(pmb887x_gptu_t *p) {
         if (!gptu_t2_split(p) && i == 0)
             continue;
 
-        pmb887x_gptu_timer_t2_t *timer = &p->timers_t2[i];
+        IfxGptuTimerT2 *timer = &p->timers_t2[i];
         gptu_t2_update_dir_status(p, i);
 
         if (!timer->enabled || timer->stopped) {
@@ -509,11 +505,11 @@ static void gptu_t2_sync_timer(pmb887x_gptu_t *p) {
     p->syncing_t2 = false;
 }
 
-static void gptu_t2_update_state(pmb887x_gptu_t *p) {
+static void gptu_t2_update_state(IfxGptu *p) {
     bool split = gptu_t2_split(p);
 
     for (int i = 0; i < 2; i++) {
-        pmb887x_gptu_timer_t2_t *timer = &p->timers_t2[i];
+        IfxGptuTimerT2 *timer = &p->timers_t2[i];
         int logical_id = split ? i : 0;
 
         if (!split && i == 0) {
@@ -536,7 +532,7 @@ static void gptu_t2_update_state(pmb887x_gptu_t *p) {
     gptu_t2_sync_timer(p);
 }
 
-static uint32_t gptu_t2_get_counter(pmb887x_gptu_t *p) {
+static uint32_t gptu_t2_get_counter(IfxGptu *p) {
     gptu_t2_sync_timer(p);
     if (gptu_t2_split(p)) {
         return (p->timers_t2[0].counter & 0xFFFF) |
@@ -545,7 +541,7 @@ static uint32_t gptu_t2_get_counter(pmb887x_gptu_t *p) {
     return p->timers_t2[1].counter;
 }
 
-static void gptu_t2_set_counter(pmb887x_gptu_t *p, uint32_t value) {
+static void gptu_t2_set_counter(IfxGptu *p, uint32_t value) {
     gptu_t2_sync_timer(p);
     if ((p->t2con & GPTU_T2CON_T2SPLIT)) {
         p->timers_t2[0].counter = value & 0xFFFF;
@@ -563,7 +559,13 @@ static void gptu_t2_set_counter(pmb887x_gptu_t *p, uint32_t value) {
     gptu_t2_sync_timer(p);
 }
 
-static bool gptu_t2_internal_input_matches_trigger(pmb887x_gptu_t *p, int timer_id, int is_shift, int edge_shift, int trigger_id) {
+static bool gptu_t2_internal_input_matches_trigger(
+    IfxGptu *p,
+    int timer_id,
+    int is_shift,
+    int edge_shift,
+    int trigger_id
+) {
     bool split = gptu_t2_split(p);
     uint32_t is = (!split || timer_id == 0) ? p->t2ais : p->t2bis;
     uint32_t es_shift = edge_shift + ((split && timer_id == 1) ? 16 : 0);
@@ -572,8 +574,8 @@ static bool gptu_t2_internal_input_matches_trigger(pmb887x_gptu_t *p, int timer_
     return edge == 0 && (source & 3) == trigger_id;
 }
 
-static void gptu_t2_handle_rc_event(pmb887x_gptu_t *p, int timer_id, int rc_id) {
-    pmb887x_gptu_timer_t2_t *timer = &p->timers_t2[timer_id];
+static void gptu_t2_handle_rc_event(IfxGptu *p, int timer_id, int rc_id) {
+    IfxGptuTimerT2 *timer = &p->timers_t2[timer_id];
     uint32_t mode = gptu_t2_mrc(p, timer_id, rc_id);
     bool down = gptu_t2_count_down(p, timer_id);
     bool reload = mode == 5 || (mode == 7 && (rc_id ? down : !down));
@@ -589,7 +591,7 @@ static void gptu_t2_handle_rc_event(pmb887x_gptu_t *p, int timer_id, int rc_id) 
         gptu_t2_set_counter_value(p, timer_id, 0);
 }
 
-static void gptu_t2_internal_trigger(pmb887x_gptu_t *p, int trigger_id, uint64_t count) {
+static void gptu_t2_internal_trigger(IfxGptu *p, int trigger_id, uint64_t count) {
     if (count == 0)
         return;
 
@@ -600,7 +602,7 @@ static void gptu_t2_internal_trigger(pmb887x_gptu_t *p, int trigger_id, uint64_t
         if (!gptu_t2_split(p) && i == 0)
             continue;
 
-        pmb887x_gptu_timer_t2_t *timer = &p->timers_t2[i];
+        IfxGptuTimerT2 *timer = &p->timers_t2[i];
         int logical_id = gptu_t2_logical_id(p, i);
 
         if (gptu_t2_internal_input_matches_trigger(p, i, GPTU_T2AIS_T2AIRC0_SHIFT, GPTU_T2ES_T2AERC0_SHIFT, trigger_id)) {
@@ -624,22 +626,22 @@ static void gptu_t2_internal_trigger(pmb887x_gptu_t *p, int trigger_id, uint64_t
 }
 
 static void gptu_t2_ptimer_reset(void *opaque) {
-    pmb887x_gptu_t *p = opaque;
+    IfxGptu *p = opaque;
     gptu_t2_sync_timer(p);
 }
 
 /*
  * T0/T1
  * */
-static uint32_t gptu_t01_input(pmb887x_gptu_t *p, int timer_id) {
+static uint32_t gptu_t01_input(IfxGptu *p, int timer_id) {
     return (p->t01irs >> (timer_id * 2)) & 3;
 }
 
-static bool gptu_t01_reload_own(pmb887x_gptu_t *p, int timer_id) {
+static bool gptu_t01_reload_own(IfxGptu *p, int timer_id) {
     return ((p->t01irs >> (16 + timer_id)) & 1) == 0;
 }
 
-static int gptu_t01_reload_source(pmb887x_gptu_t *p, int timer_id) {
+static int gptu_t01_reload_source(IfxGptu *p, int timer_id) {
     if (gptu_t01_reload_own(p, timer_id))
         return timer_id;
 
@@ -656,7 +658,7 @@ static int gptu_t01_reload_source(pmb887x_gptu_t *p, int timer_id) {
     }
 }
 
-static int gptu_t01_carry_source(pmb887x_gptu_t *p, int timer_id) {
+static int gptu_t01_carry_source(IfxGptu *p, int timer_id) {
     if ((timer_id % 4) != 0)
         return timer_id - 1;
     if (timer_id == 0)
@@ -664,15 +666,15 @@ static int gptu_t01_carry_source(pmb887x_gptu_t *p, int timer_id) {
     return (p->t01irs & GPTU_T01IRS_T1INC) ? 3 : 7;
 }
 
-static uint64_t gptu_t01_ticks_to_overflow(pmb887x_gptu_t *p, int timer_id) {
-    pmb887x_gptu_timer_t *timer = &p->timers[timer_id];
+static uint64_t gptu_t01_ticks_to_overflow(IfxGptu *p, int timer_id) {
+    IfxGptuTimer *timer = &p->timers[timer_id];
     return GPTU_OVERFLOW - (timer->counter & 0xFF);
 }
 
-static void gptu_t01_reload_event(pmb887x_gptu_t *p, int source_id, int depth);
-static void gptu_t01_add_ticks(pmb887x_gptu_t *p, int timer_id, uint64_t ticks, int depth);
+static void gptu_t01_reload_event(IfxGptu *p, int source_id, int depth);
+static void gptu_t01_add_ticks(IfxGptu *p, int timer_id, uint64_t ticks, int depth);
 
-static void gptu_t01_fire_outputs(pmb887x_gptu_t *p, int timer_id, uint64_t count) {
+static void gptu_t01_fire_outputs(IfxGptu *p, int timer_id, uint64_t count) {
     int group = timer_id / 4;
     int part = timer_id % 4;
 
@@ -697,7 +699,7 @@ static void gptu_t01_fire_outputs(pmb887x_gptu_t *p, int timer_id, uint64_t coun
     }
 }
 
-static void gptu_t01_overflow_event(pmb887x_gptu_t *p, int timer_id, uint64_t count, int depth) {
+static void gptu_t01_overflow_event(IfxGptu *p, int timer_id, uint64_t count, int depth) {
     int timer_group = timer_id / 4;
 
     if (depth > 16 || count == 0)
@@ -721,7 +723,7 @@ static void gptu_t01_overflow_event(pmb887x_gptu_t *p, int timer_id, uint64_t co
     }
 }
 
-static void gptu_t01_reload_event(pmb887x_gptu_t *p, int source_id, int depth) {
+static void gptu_t01_reload_event(IfxGptu *p, int source_id, int depth) {
     if (depth > 16)
         return;
 
@@ -733,8 +735,8 @@ static void gptu_t01_reload_event(pmb887x_gptu_t *p, int source_id, int depth) {
     }
 }
 
-static void gptu_t01_add_ticks(pmb887x_gptu_t *p, int timer_id, uint64_t ticks, int depth) {
-    pmb887x_gptu_timer_t *timer = &p->timers[timer_id];
+static void gptu_t01_add_ticks(IfxGptu *p, int timer_id, uint64_t ticks, int depth) {
+    IfxGptuTimer *timer = &p->timers[timer_id];
     uint64_t counter;
     uint64_t overflows;
 
@@ -767,7 +769,7 @@ static void gptu_t01_add_ticks(pmb887x_gptu_t *p, int timer_id, uint64_t ticks, 
     }
 }
 
-static void gptu_t01_external_count(pmb887x_gptu_t *p, int cnt_id, uint64_t count) {
+static void gptu_t01_external_count(IfxGptu *p, int cnt_id, uint64_t count) {
     uint32_t shift = cnt_id ? GPTU_T01IRS_T01IN1_SHIFT :
         GPTU_T01IRS_T01IN0_SHIFT;
     uint32_t source = (p->t01irs >> shift) & 3;
@@ -784,7 +786,7 @@ static void gptu_t01_external_count(pmb887x_gptu_t *p, int cnt_id, uint64_t coun
     }
 }
 
-static void gptu_sync_timer(pmb887x_gptu_t *p) {
+static void gptu_sync_timer(IfxGptu *p) {
     if (p->syncing_t01)
         return;
 
@@ -801,7 +803,7 @@ static void gptu_sync_timer(pmb887x_gptu_t *p) {
     bool has_enabled = false;
 
     for (int i = 0; i < 8; i++) {
-        pmb887x_gptu_timer_t *timer = &p->timers[i];
+        IfxGptuTimer *timer = &p->timers[i];
         uint32_t input = gptu_t01_input(p, i);
 
         if (!timer->enabled || input != INPUT_BYPASS) {
@@ -832,44 +834,44 @@ static void gptu_sync_timer(pmb887x_gptu_t *p) {
     p->syncing_t01 = false;
 }
 
-static uint32_t gptu_get_counter(pmb887x_gptu_t *p, int id, int size) {
+static uint32_t gptu_get_counter(IfxGptu *p, int id, int size) {
     gptu_sync_timer(p);
     uint32_t value = 0;
     for (int i = 0; i < size; i++) {
-        pmb887x_gptu_timer_t *timer = &p->timers[id * 4 + i];
+        IfxGptuTimer *timer = &p->timers[id * 4 + i];
         value |= (timer->counter & 0xFF) << (i * 8);
     }
     return value;
 }
 
-static void gptu_set_counter(pmb887x_gptu_t *p, int id, uint32_t value, int size) {
+static void gptu_set_counter(IfxGptu *p, int id, uint32_t value, int size) {
     gptu_sync_timer(p);
     for (int i = 0; i < size; i++) {
-        pmb887x_gptu_timer_t *timer = &p->timers[id * 4 + i];
+        IfxGptuTimer *timer = &p->timers[id * 4 + i];
         timer->counter = (value >> (i * 8)) & 0xFF;
         timer->start = 0;
     }
     gptu_sync_timer(p);
 }
 
-static uint32_t gptu_get_reload(pmb887x_gptu_t *p, int id, int size) {
+static uint32_t gptu_get_reload(IfxGptu *p, int id, int size) {
     uint32_t value = 0;
     for (int i = 0; i < size; i++) {
-        pmb887x_gptu_timer_t *timer = &p->timers[id * 4 + i];
+        IfxGptuTimer *timer = &p->timers[id * 4 + i];
         value |= timer->reload << (i * 8);
     }
     return value;
 }
 
-static void gptu_set_reload(pmb887x_gptu_t *p, int id, uint32_t value, int size) {
+static void gptu_set_reload(IfxGptu *p, int id, uint32_t value, int size) {
     gptu_sync_timer(p);
     for (int i = 0; i < size; i++) {
-        pmb887x_gptu_timer_t *timer = &p->timers[id * 4 + i];
+        IfxGptuTimer *timer = &p->timers[id * 4 + i];
         timer->reload = (value >> (i * 8)) & 0xFF;
     }
 }
 
-static void gptu_rebuild_timers(pmb887x_gptu_t *p) {
+static void gptu_rebuild_timers(IfxGptu *p) {
     for (int i = 0; i < 8; i++) {
         p->timers[i].id = i;
         p->timers[i].enabled = p->enabled && (p->t012run & (1 << i)) != 0;
@@ -881,18 +883,18 @@ static void gptu_rebuild_timers(pmb887x_gptu_t *p) {
 }
 
 static void gptu_ptimer_reset(void *opaque) {
-    pmb887x_gptu_t *p = opaque;
+    IfxGptu *p = opaque;
     gptu_sync_timer(p);
 }
 
 static uint64_t gptu_io_read(void *opaque, hwaddr haddr, unsigned size) {
-    pmb887x_gptu_t *p = opaque;
+    IfxGptu *p = opaque;
 
     uint64_t value = 0;
 
     switch (haddr) {
         case GPTU_CLC:
-            value = pmb887x_clc_get(&p->clc);
+            value = ifx_clc_get(&p->clc);
             break;
 
         case GPTU_ID:
@@ -1010,7 +1012,7 @@ static uint64_t gptu_io_read(void *opaque, hwaddr haddr, unsigned size) {
         case GPTU_SRC7:
             gptu_sync_timer(p);
             gptu_t2_sync_timer(p);
-            value = pmb887x_src_get(&p->src[(haddr - GPTU_SRC0) / 4]);
+            value = ifx_src_get(&p->src[(haddr - GPTU_SRC0) / 4]);
             break;
 
         default:
@@ -1022,11 +1024,11 @@ static uint64_t gptu_io_read(void *opaque, hwaddr haddr, unsigned size) {
 }
 
 static void gptu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
-    pmb887x_gptu_t *p = opaque;
+    IfxGptu *p = opaque;
 
     switch (haddr) {
         case GPTU_CLC:
-            pmb887x_clc_set(&p->clc, value);
+            ifx_clc_set(&p->clc, value);
             break;
 
         case GPTU_T01IRS:
@@ -1173,7 +1175,7 @@ static void gptu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned s
         case GPTU_SRC5:
         case GPTU_SRC6:
         case GPTU_SRC7:
-            pmb887x_src_update(&p->src[(haddr - GPTU_SRC0) / 4], 0, value);
+            ifx_src_update(&p->src[(haddr - GPTU_SRC0) / 4], 0, value);
             break;
 
         default:
@@ -1193,10 +1195,10 @@ static const MemoryRegionOps io_ops = {
 };
 
 static void gptu_init(Object *obj) {
-    pmb887x_gptu_t *p = PMB887X_GPTU(obj);
-    pmb887x_clc_init(&p->clc, DEVICE(obj));
-    pmb887x_clc_set_callback(&p->clc, gptu_clock_update, p);
-    memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-gptu", GPTU_IO_SIZE);
+    IfxGptu *p = IFX_GPTU(obj);
+    ifx_clc_init(&p->clc, DEVICE(obj));
+    ifx_clc_set_callback(&p->clc, gptu_clock_update, p);
+    memory_region_init_io(&p->mmio, obj, &io_ops, p, "ifx-gptu", GPTU_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 
     sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq[7]);
@@ -1210,18 +1212,18 @@ static void gptu_init(Object *obj) {
 }
 
 static void gptu_realize(DeviceState *dev, Error **errp) {
-    pmb887x_gptu_t *p = PMB887X_GPTU(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_gptu_debug_regs);
-    pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
+    IfxGptu *p = IFX_GPTU(dev);
+    ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_gptu_debug_regs);
+    ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
-    pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
+    ifx_clc_set(&p->clc, MOD_CLC_DISR);
 
     for (int i = 0; i < ARRAY_SIZE(p->src); i++) {
         if (!p->irq[i]) {
             error_setg(errp, "%s: IRQ %d is not connected", object_get_typename(OBJECT(dev)), i);
             return;
         }
-        pmb887x_src_init(&p->src[i], p->irq[i]);
+        ifx_src_init(&p->src[i], p->irq[i]);
     }
 
     p->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gptu_ptimer_reset, p);
@@ -1236,15 +1238,15 @@ static void gptu_realize(DeviceState *dev, Error **errp) {
 }
 
 static void gptu_reset(DeviceState *dev) {
-    pmb887x_gptu_t *p = PMB887X_GPTU(dev);
+    IfxGptu *p = IFX_GPTU(dev);
 
     timer_del(p->timer);
     timer_del(p->timer_t2);
 
-    pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
+    ifx_clc_set(&p->clc, MOD_CLC_DISR);
 
     for (size_t i = 0; i < ARRAY_SIZE(p->src); i++)
-        pmb887x_src_reset(&p->src[i]);
+        ifx_src_reset(&p->src[i]);
 
     p->enabled = false;
     p->freq = 0;
@@ -1279,7 +1281,7 @@ static void gptu_reset(DeviceState *dev) {
 }
 
 static const Property gptu_properties[] = {
-    DEFINE_PROP_UINT32("revision", pmb887x_gptu_t, revision, 0),
+    DEFINE_PROP_UINT32("revision", IfxGptu, revision, 0),
 };
 
 static void gptu_class_init(ObjectClass *klass, const void *data) {
@@ -1290,9 +1292,9 @@ static void gptu_class_init(ObjectClass *klass, const void *data) {
 }
 
 static const TypeInfo gptu_info = {
-    .name           = TYPE_PMB887X_GPTU,
+    .name           = TYPE_IFX_GPTU,
     .parent         = TYPE_SYS_BUS_DEVICE,
-    .instance_size  = sizeof(pmb887x_gptu_t),
+    .instance_size  = sizeof(IfxGptu),
     .instance_init  = gptu_init,
     .class_init     = gptu_class_init,
 };

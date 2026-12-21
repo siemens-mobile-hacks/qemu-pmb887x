@@ -1,6 +1,4 @@
-/*
- * SCCU
- * */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
 #include "system/memory.h"
@@ -15,8 +13,8 @@
 #include "regs.h"
 #include "hw/ifx/mod.h"
 
-#define TYPE_PMB887X_SCCU   "pmb887x-sccu"
-#define PMB887X_SCCU(obj)   OBJECT_CHECK(pmb887x_sccu_t, (obj), TYPE_PMB887X_SCCU)
+#define TYPE_IFX_SCCU   "ifx-sccu"
+OBJECT_DECLARE_SIMPLE_TYPE(IfxSccu, IFX_SCCU)
 
 enum {
     SCCU_IRQ_WAKE = 0,
@@ -36,16 +34,14 @@ enum {
 #define SCCU_SYNC_CLOCKS 3
 #define SCCU_WAIT_CLOCKS 4
 
-enum sleep_timer_state {
+enum SleepTimerState {
     SLEEP_TIMER_IDLE,
     SLEEP_TIMER_WAIT_FRAME,
     SLEEP_TIMER_STARTING,
     SLEEP_TIMER_RUNNING,
 };
 
-typedef struct pmb887x_sccu_t pmb887x_sccu_t;
-
-struct pmb887x_sccu_t {
+struct IfxSccu {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
@@ -54,10 +50,10 @@ struct pmb887x_sccu_t {
     qemu_irq irq[2];
     qemu_irq clk_cpu_en;
 
-    pmb887x_clc_reg_t clc;
-    pmb887x_src_reg_t src[2];
+    IfxClc clc;
+    IfxSrc src[2];
 
-    enum sleep_timer_state sleep_state;
+    enum SleepTimerState sleep_state;
     int64_t sleep_start_ns;
     uint64_t frame_ps;
     uint32_t sleep_frames;
@@ -86,34 +82,34 @@ struct pmb887x_sccu_t {
     DeviceState *tpu;
 };
 
-static uint32_t sccu_get_calibration_hz(pmb887x_sccu_t *p) {
+static uint32_t sccu_get_calibration_hz(IfxSccu *p) {
     /* Calibration currently ignores DISR and treats RMC=0 as /1. */
-    uint32_t rmc = pmb887x_clc_get_rmc(&p->clc);
+    uint32_t rmc = ifx_clc_get_rmc(&p->clc);
     return clock_get_hz(p->clc.clock) / (rmc ? rmc : 1);
 }
 
-static int64_t sccu_get_standby_edge_ns(pmb887x_sccu_t *p, uint32_t clocks) {
+static int64_t sccu_get_standby_edge_ns(IfxSccu *p, uint32_t clocks) {
     uint32_t hz = clock_get_hz(p->clock32);
     uint64_t now = muldiv64(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), hz, NANOSECONDS_PER_SECOND);
     return muldiv64_round_up(now + clocks, NANOSECONDS_PER_SECOND, hz);
 }
 
-static uint64_t sccu_get_frame_ps(pmb887x_sccu_t *p) {
+static uint64_t sccu_get_frame_ps(IfxSccu *p) {
     uint32_t refout = (p->ref & SCCU_REF_REFOUT) >> SCCU_REF_REFOUT_SHIFT;
     return MAX(p->nqtz, 1) * PS_PER_SECOND / clock_get_hz(p->clock32) +
         refout * PS_PER_SECOND / (SCCU_CALIBRATION_FRAMES * SCCU_REFERENCE_HZ);
 }
 
-static int64_t sccu_get_frame_end_ns(pmb887x_sccu_t *p, uint32_t frames) {
+static int64_t sccu_get_frame_end_ns(IfxSccu *p, uint32_t frames) {
     return p->sleep_start_ns + DIV_ROUND_UP(frames * p->frame_ps, PS_PER_NS);
 }
 
-static uint32_t sccu_get_finished_frames(pmb887x_sccu_t *p) {
+static uint32_t sccu_get_finished_frames(IfxSccu *p) {
     uint64_t elapsed_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - p->sleep_start_ns;
     return MIN(elapsed_ns * PS_PER_NS / p->frame_ps, p->sleep_frames - 1);
 }
 
-static void sccu_update_sleep_end(pmb887x_sccu_t *p) {
+static void sccu_update_sleep_end(IfxSccu *p) {
     if (p->sleep_state != SLEEP_TIMER_RUNNING)
         return;
 
@@ -122,17 +118,17 @@ static void sccu_update_sleep_end(pmb887x_sccu_t *p) {
     timer_mod(p->sleep_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 }
 
-static uint32_t sccu_get_tdmout(pmb887x_sccu_t *p) {
+static uint32_t sccu_get_tdmout(IfxSccu *p) {
     return p->sleep_state == SLEEP_TIMER_RUNNING ? sccu_get_finished_frames(p) : p->tdmout;
 }
 
-static uint32_t sccu_get_prewakeup_frame(pmb887x_sccu_t *p) {
+static uint32_t sccu_get_prewakeup_frame(IfxSccu *p) {
     uint32_t prewakeup_frames = ((p->wait & SCCU_WAIT_PREWUP) >> SCCU_WAIT_PREWUP_SHIFT) + 1;
     uint32_t sleep_frames = p->tdmini + 1;
     return sleep_frames - MIN(sleep_frames, prewakeup_frames);
 }
 
-static uint32_t sccu_get_clock_status(pmb887x_sccu_t *p) {
+static uint32_t sccu_get_clock_status(IfxSccu *p) {
     uint32_t status = 0;
     if ((p->sccumsta & (SCCU_SCCUMSTA_UC_ON | SCCU_SCCUMSTA_UC_OFF)))
         status |= SCCU_SCCUCLKSTA_CPUCLK;
@@ -142,7 +138,7 @@ static uint32_t sccu_get_clock_status(pmb887x_sccu_t *p) {
 }
 
 static void sccu_cal_timer_reset(void *opaque) {
-    pmb887x_sccu_t *p = opaque;
+    IfxSccu *p = opaque;
     uint64_t reference_clocks = muldiv64((uint64_t) p->nqtz * SCCU_CALIBRATION_FRAMES,
         sccu_get_calibration_hz(p), clock_get_hz(p->clock32));
     uint64_t refpos = DIV_ROUND_UP(reference_clocks, SCCU_CALIBRATION_INTERVAL_CLOCKS);
@@ -156,7 +152,7 @@ static void sccu_cal_timer_reset(void *opaque) {
         p->slpctrl |= SCCU_SLPCTRL_REFERR;
 }
 
-static void sccu_set_state(pmb887x_sccu_t *p, uint32_t state) {
+static void sccu_set_state(IfxSccu *p, uint32_t state) {
     bool cpu_clock_enabled = state == SCCU_SCCUMSTA_UC_ON || state == SCCU_SCCUMSTA_UC_OFF;
 
     timer_del(p->state_timer);
@@ -165,12 +161,12 @@ static void sccu_set_state(pmb887x_sccu_t *p, uint32_t state) {
     qemu_set_irq(p->clk_cpu_en, cpu_clock_enabled);
 }
 
-static void sccu_enter_standby_later(pmb887x_sccu_t *p) {
+static void sccu_enter_standby_later(IfxSccu *p) {
     if (p->sccumsta == SCCU_SCCUMSTA_UC_OFF && p->sleep_state == SLEEP_TIMER_RUNNING)
         timer_mod(p->state_timer, sccu_get_standby_edge_ns(p, SCCU_SYNC_CLOCKS));
 }
 
-static void sccu_wakeup(pmb887x_sccu_t *p) {
+static void sccu_wakeup(IfxSccu *p) {
     if (p->sccumsta == SCCU_SCCUMSTA_UC_OFF) {
         sccu_set_state(p, SCCU_SCCUMSTA_UC_ON);
     } else if (p->sccumsta == SCCU_SCCUMSTA_TCXO_OFF) {
@@ -182,7 +178,7 @@ static void sccu_wakeup(pmb887x_sccu_t *p) {
 }
 
 static void sccu_command_timer_expired(void *opaque) {
-    pmb887x_sccu_t *p = opaque;
+    IfxSccu *p = opaque;
     uint32_t command = p->scctrl;
 
     p->scctrl = 0;
@@ -196,17 +192,17 @@ static void sccu_command_timer_expired(void *opaque) {
     }
 }
 
-static void sccu_finish_sleep(pmb887x_sccu_t *p, uint32_t tdmout, int64_t resume_ns) {
+static void sccu_finish_sleep(IfxSccu *p, uint32_t tdmout, int64_t resume_ns) {
     timer_del(p->sleep_timer);
     p->sleep_state = SLEEP_TIMER_IDLE;
     p->tdmout = tdmout;
     p->prewakeup = false;
     p->slpctrl &= ~(SCCU_SLPCTRL_SLPEN | SCCU_SLPCTRL_SLPSTP);
-    pmb887x_tpu_resume_clock(p->tpu, resume_ns);
+    ifx_tpu_resume_clock(p->tpu, resume_ns);
 }
 
 static void sccu_state_timer_expired(void *opaque) {
-    pmb887x_sccu_t *p = opaque;
+    IfxSccu *p = opaque;
 
     if (p->sccumsta == SCCU_SCCUMSTA_UC_OFF) {
         sccu_set_state(p, SCCU_SCCUMSTA_TCXO_OFF);
@@ -219,11 +215,11 @@ static void sccu_state_timer_expired(void *opaque) {
         sccu_finish_sleep(p, p->end_frame - 1, now);
 }
 
-static void sccu_begin_sleep(pmb887x_sccu_t *p) {
+static void sccu_begin_sleep(IfxSccu *p) {
     if (p->refin_written)
         p->ref = (p->ref & ~SCCU_REF_REFOUT) | (p->refin << SCCU_REF_REFOUT_SHIFT);
     p->sleep_state = SLEEP_TIMER_RUNNING;
-    p->sleep_start_ns = pmb887x_tpu_stop_clock(p->tpu);
+    p->sleep_start_ns = ifx_tpu_stop_clock(p->tpu);
     p->frame_ps = sccu_get_frame_ps(p);
     p->sleep_frames = p->tdmini + 1;
     sccu_update_sleep_end(p);
@@ -232,7 +228,7 @@ static void sccu_begin_sleep(pmb887x_sccu_t *p) {
 }
 
 static void sccu_sleep_timer_expired(void *opaque) {
-    pmb887x_sccu_t *p = opaque;
+    IfxSccu *p = opaque;
 
     if (p->sleep_state == SLEEP_TIMER_STARTING)
         sccu_begin_sleep(p);
@@ -241,7 +237,7 @@ static void sccu_sleep_timer_expired(void *opaque) {
     int64_t prewakeup_ns = sccu_get_frame_end_ns(p, sccu_get_prewakeup_frame(p));
     if (now >= prewakeup_ns && !p->prewakeup) {
         p->prewakeup = true;
-        pmb887x_src_update(&p->src[SCCU_IRQ_WAKE], 0, MOD_SRC_SETR);
+        ifx_src_update(&p->src[SCCU_IRQ_WAKE], 0, MOD_SRC_SETR);
         sccu_wakeup(p);
     }
 
@@ -254,49 +250,49 @@ static void sccu_sleep_timer_expired(void *opaque) {
     }
 }
 
-static void sccu_start_sleep(pmb887x_sccu_t *p) {
+static void sccu_start_sleep(IfxSccu *p) {
     p->sleep_state = SLEEP_TIMER_STARTING;
     timer_mod(p->sleep_timer, sccu_get_standby_edge_ns(p, SCCU_SYNC_CLOCKS));
 }
 
 static void sccu_handle_slpstart(void *opaque, int _line, int level) {
-    pmb887x_sccu_t *p = opaque;
+    IfxSccu *p = opaque;
 
     if (level && p->sleep_state == SLEEP_TIMER_WAIT_FRAME)
         sccu_start_sleep(p);
 }
 
 static void sccu_handle_wakeup(void *opaque, int source, int level) {
-    static const uint32_t ENABLE_BITS[PMB887X_SCCU_WAKEUP_COUNT] = {
-        [PMB887X_SCCU_WAKEUP_RTC] = SCCU_HWWAKEUP_RTC_EN,
-        [PMB887X_SCCU_WAKEUP_KPD] = SCCU_HWWAKEUP_KPD_EN,
-        [PMB887X_SCCU_WAKEUP_EXT] = SCCU_HWWAKEUP_EXT_EN,
-        [PMB887X_SCCU_WAKEUP_ICU] = SCCU_HWWAKEUP_ICU_EN,
+    static const uint32_t ENABLE_BITS[IFX_SCCU_WAKEUP_COUNT] = {
+        [IFX_SCCU_WAKEUP_RTC] = SCCU_HWWAKEUP_RTC_EN,
+        [IFX_SCCU_WAKEUP_KPD] = SCCU_HWWAKEUP_KPD_EN,
+        [IFX_SCCU_WAKEUP_EXT] = SCCU_HWWAKEUP_EXT_EN,
+        [IFX_SCCU_WAKEUP_ICU] = SCCU_HWWAKEUP_ICU_EN,
     };
-    pmb887x_sccu_t *p = opaque;
+    IfxSccu *p = opaque;
     bool is_rising = level && !extract32(p->wakeup_levels, source, 1);
 
     p->wakeup_levels = deposit32(p->wakeup_levels, source, 1, level != 0);
     if (!is_rising || !(p->hwwakeup & ENABLE_BITS[source]) || p->sccumsta == SCCU_SCCUMSTA_UC_ON)
         return;
 
-    pmb887x_src_update(&p->src[SCCU_IRQ_HWWUP], 0, MOD_SRC_SETR);
+    ifx_src_update(&p->src[SCCU_IRQ_HWWUP], 0, MOD_SRC_SETR);
     sccu_wakeup(p);
 }
 
-uint32_t pmb887x_sccu_clc_get(pmb887x_sccu_t *p) {
-    return pmb887x_clc_get(&p->clc);
+uint32_t ifx_sccu_clc_get(IfxSccu *p) {
+    return ifx_clc_get(&p->clc);
 }
 
-void pmb887x_sccu_clc_guard_scu(pmb887x_sccu_t *p, DebugChannel *dbg, MemoryRegion *scu_mmio, uint64_t clc_offset) {
-    pmb887x_clc_guard_mmio(&p->clc, dbg, scu_mmio, clc_offset);
+void ifx_sccu_clc_guard_scu(IfxSccu *p, DebugChannel *dbg, MemoryRegion *scu_mmio, uint64_t clc_offset) {
+    ifx_clc_guard_mmio(&p->clc, dbg, scu_mmio, clc_offset);
 }
 
-void pmb887x_sccu_clc_set(pmb887x_sccu_t *p, uint32_t value) {
-    pmb887x_clc_set(&p->clc, value);
+void ifx_sccu_clc_set(IfxSccu *p, uint32_t value) {
+    ifx_clc_set(&p->clc, value);
 }
 
-static void sccu_sync_timer(QEMUTimer *timer, QEMUTimerCB *callback, pmb887x_sccu_t *p) {
+static void sccu_sync_timer(QEMUTimer *timer, QEMUTimerCB *callback, IfxSccu *p) {
     if (!timer_pending(timer) || !timer_expired(timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)))
         return;
 
@@ -304,7 +300,7 @@ static void sccu_sync_timer(QEMUTimer *timer, QEMUTimerCB *callback, pmb887x_scc
     callback(p);
 }
 
-static void sccu_sync(pmb887x_sccu_t *p) {
+static void sccu_sync(IfxSccu *p) {
     sccu_sync_timer(p->command_timer, sccu_command_timer_expired, p);
     sccu_sync_timer(p->sleep_timer, sccu_sleep_timer_expired, p);
     sccu_sync_timer(p->state_timer, sccu_state_timer_expired, p);
@@ -319,7 +315,7 @@ static int sccu_get_reg_index(hwaddr haddr) {
 }
 
 static uint64_t sccu_io_read(void *opaque, hwaddr haddr, unsigned size) {
-    pmb887x_sccu_t *p = opaque;
+    IfxSccu *p = opaque;
     sccu_sync(p);
 
     uint64_t value = 0;
@@ -375,7 +371,7 @@ static uint64_t sccu_io_read(void *opaque, hwaddr haddr, unsigned size) {
 
         case SCCU_WAKE_SRC:
         case SCCU_HWWUP_SRC:
-            value = pmb887x_src_get(&p->src[sccu_get_reg_index(haddr)]);
+            value = ifx_src_get(&p->src[sccu_get_reg_index(haddr)]);
             break;
 
         default:
@@ -387,7 +383,7 @@ static uint64_t sccu_io_read(void *opaque, hwaddr haddr, unsigned size) {
 }
 
 static void sccu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
-    pmb887x_sccu_t *p = opaque;
+    IfxSccu *p = opaque;
     sccu_sync(p);
 
     switch (haddr) {
@@ -459,7 +455,7 @@ static void sccu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned s
 
         case SCCU_WAKE_SRC:
         case SCCU_HWWUP_SRC:
-            pmb887x_src_set(&p->src[sccu_get_reg_index(haddr)], value);
+            ifx_src_set(&p->src[sccu_get_reg_index(haddr)], value);
             break;
 
         default:
@@ -479,11 +475,11 @@ static const MemoryRegionOps io_ops = {
 };
 
 static void sccu_init(Object *obj) {
-    pmb887x_sccu_t *p = PMB887X_SCCU(obj);
-    pmb887x_clc_init(&p->clc, DEVICE(obj));
-    pmb887x_clc_set_flags(&p->clc, PMB887X_CLC_IGNORE_DISR);
+    IfxSccu *p = IFX_SCCU(obj);
+    ifx_clc_init(&p->clc, DEVICE(obj));
+    ifx_clc_set_flags(&p->clc, IFX_CLC_IGNORE_DISR);
     p->clock32 = qdev_init_clock_in(DEVICE(obj), "clk32", NULL, NULL, 0);
-    memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-sccu", SCCU_IO_SIZE);
+    memory_region_init_io(&p->mmio, obj, &io_ops, p, "ifx-sccu", SCCU_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 
     for (int i = 0; i < ARRAY_SIZE(p->src); i++)
@@ -491,19 +487,19 @@ static void sccu_init(Object *obj) {
 
     qdev_init_gpio_out_named(DEVICE(obj), &p->clk_cpu_en, "CLK_CPU_EN", 1);
     qdev_init_gpio_in_named(DEVICE(obj), sccu_handle_slpstart, "SLPSTART", 1);
-    qdev_init_gpio_in_named(DEVICE(obj), sccu_handle_wakeup, "WAKEUP", PMB887X_SCCU_WAKEUP_COUNT);
+    qdev_init_gpio_in_named(DEVICE(obj), sccu_handle_wakeup, "WAKEUP", IFX_SCCU_WAKEUP_COUNT);
 }
 
 static void sccu_realize(DeviceState *dev, Error **errp) {
-    pmb887x_sccu_t *p = PMB887X_SCCU(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_sccu_debug_regs);
+    IfxSccu *p = IFX_SCCU(dev);
+    ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_sccu_debug_regs);
 
     if (!clock_has_source(p->clock32)) {
-        error_setg(errp, "pmb887x-sccu: clk32 input is not connected");
+        error_setg(errp, "ifx-sccu: clk32 input is not connected");
         return;
     }
 
-    pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
+    ifx_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
 
     if (!p->tpu) {
         error_setg(errp, "%s: tpu is not connected", object_get_typename(OBJECT(dev)));
@@ -513,9 +509,9 @@ static void sccu_realize(DeviceState *dev, Error **errp) {
         error_setg(errp, "%s: wakeup IRQ is not connected", object_get_typename(OBJECT(dev)));
         return;
     }
-    pmb887x_src_init(&p->src[SCCU_IRQ_WAKE], p->irq[SCCU_IRQ_WAKE]);
+    ifx_src_init(&p->src[SCCU_IRQ_WAKE], p->irq[SCCU_IRQ_WAKE]);
     if (p->irq[SCCU_IRQ_HWWUP])
-        pmb887x_src_init(&p->src[SCCU_IRQ_HWWUP], p->irq[SCCU_IRQ_HWWUP]);
+        ifx_src_init(&p->src[SCCU_IRQ_HWWUP], p->irq[SCCU_IRQ_HWWUP]);
 
     p->sleep_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, sccu_sleep_timer_expired, p);
     p->cal_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, sccu_cal_timer_reset, p);
@@ -524,15 +520,15 @@ static void sccu_realize(DeviceState *dev, Error **errp) {
 }
 
 static void sccu_reset(DeviceState *dev) {
-    pmb887x_sccu_t *p = PMB887X_SCCU(dev);
+    IfxSccu *p = IFX_SCCU(dev);
 
     timer_del(p->cal_timer);
     timer_del(p->command_timer);
 
-    pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
+    ifx_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
 
     for (size_t i = 0; i < ARRAY_SIZE(p->src); i++)
-        pmb887x_src_reset(&p->src[i]);
+        ifx_src_reset(&p->src[i]);
 
     p->spcr = 0;
     p->slpctrl = 0;
@@ -550,8 +546,8 @@ static void sccu_reset(DeviceState *dev) {
 }
 
 static const Property sccu_properties[] = {
-    DEFINE_PROP_UINT32("revision", pmb887x_sccu_t, revision, 0),
-    DEFINE_PROP_LINK("tpu", pmb887x_sccu_t, tpu, TYPE_DEVICE, DeviceState *),
+    DEFINE_PROP_UINT32("revision", IfxSccu, revision, 0),
+    DEFINE_PROP_LINK("tpu", IfxSccu, tpu, TYPE_DEVICE, DeviceState *),
 };
 
 static void sccu_class_init(ObjectClass *klass, const void *data) {
@@ -562,9 +558,9 @@ static void sccu_class_init(ObjectClass *klass, const void *data) {
 }
 
 static const TypeInfo sccu_info = {
-    .name           = TYPE_PMB887X_SCCU,
+    .name           = TYPE_IFX_SCCU,
     .parent         = TYPE_SYS_BUS_DEVICE,
-    .instance_size  = sizeof(struct pmb887x_sccu_t),
+    .instance_size  = sizeof(struct IfxSccu),
     .instance_init  = sccu_init,
     .class_init     = sccu_class_init,
 };

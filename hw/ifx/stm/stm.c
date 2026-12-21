@@ -1,6 +1,4 @@
-/*
- * System Timer (56 bit)
- * */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
 #include "system/memory.h"
@@ -14,19 +12,17 @@
 #include "regs.h"
 #include "hw/ifx/mod.h"
 
-#define TYPE_PMB887X_STM    "pmb887x-stm"
-#define PMB887X_STM(obj)    OBJECT_CHECK(pmb887x_stm_t, (obj), TYPE_PMB887X_STM)
+#define TYPE_IFX_STM    "ifx-stm"
+OBJECT_DECLARE_SIMPLE_TYPE(IfxStm, IFX_STM)
 #define STM_CLC_RESET_VALUE ((1U << MOD_CLC_RMC_SHIFT) | (1U << STM_CLC_RMC2_SHIFT))
 
-typedef struct pmb887x_stm_t pmb887x_stm_t;
-
-struct pmb887x_stm_t {
+struct IfxStm {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
     uint32_t revision;
 
-    pmb887x_clc_reg_t clc;
+    IfxClc clc;
     bool rmc2_enabled;
 
     QemuSeqLock seq;
@@ -44,7 +40,7 @@ static uint64_t stm_ns_to_ticks(uint64_t ns, uint32_t freq) {
     return seconds * freq + remainder_ns * freq / NANOSECONDS_PER_SECOND;
 }
 
-static int64_t stm_get_time(pmb887x_stm_t *p) {
+static int64_t stm_get_time(IfxStm *p) {
     int64_t time;
     unsigned start;
 
@@ -59,21 +55,21 @@ static int64_t stm_get_time(pmb887x_stm_t *p) {
     return time;
 }
 
-static uint32_t stm_get_frequency_hz(pmb887x_stm_t *p) {
-    if (!pmb887x_clc_is_enabled(&p->clc))
+static uint32_t stm_get_frequency_hz(IfxStm *p) {
+    if (!ifx_clc_is_enabled(&p->clc))
         return 0;
 
-    uint32_t divider = pmb887x_clc_get_rmc(&p->clc);
+    uint32_t divider = ifx_clc_get_rmc(&p->clc);
     if (divider == 0)
         return 0;
 
     if (p->rmc2_enabled)
-        divider += (pmb887x_clc_get(&p->clc) & STM_CLC_RMC2) >> STM_CLC_RMC2_SHIFT;
+        divider += (ifx_clc_get(&p->clc) & STM_CLC_RMC2) >> STM_CLC_RMC2_SHIFT;
 
     return clock_get_hz(p->clc.clock) / divider;
 }
 
-static void stm_update_state(pmb887x_stm_t *p) {
+static void stm_update_state(IfxStm *p) {
     uint32_t new_freq = stm_get_frequency_hz(p);
     bool new_enabled = new_freq > 0;
 
@@ -101,7 +97,7 @@ static void stm_clock_update(void *opaque) {
 }
 
 static void stm_handle_rmc2_enable(void *opaque, int line, int level) {
-    pmb887x_stm_t *p = opaque;
+    IfxStm *p = opaque;
     (void) line;
 
     p->rmc2_enabled = level;
@@ -109,12 +105,12 @@ static void stm_handle_rmc2_enable(void *opaque, int line, int level) {
 }
 
 static uint64_t stm_io_read(void *opaque, hwaddr haddr, unsigned size) {
-    pmb887x_stm_t *p = opaque;
+    IfxStm *p = opaque;
 
     uint64_t value = 0;
     switch (haddr) {
         case STM_CLC:
-            value = pmb887x_clc_get(&p->clc);
+            value = ifx_clc_get(&p->clc);
             break;
 
         case STM_ID:
@@ -169,13 +165,13 @@ static uint64_t stm_io_read(void *opaque, hwaddr haddr, unsigned size) {
 }
 
 static void stm_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
-    pmb887x_stm_t *p = opaque;
+    IfxStm *p = opaque;
 
     BQL_LOCK_GUARD();
 
     switch (haddr) {
         case STM_CLC:
-            pmb887x_clc_set(&p->clc, value);
+            ifx_clc_set(&p->clc, value);
             break;
 
         default:
@@ -195,20 +191,20 @@ static const MemoryRegionOps io_ops = {
 };
 
 static void stm_init(Object *obj) {
-    struct pmb887x_stm_t *p = PMB887X_STM(obj);
-    pmb887x_clc_init(&p->clc, DEVICE(obj));
-    pmb887x_clc_set_callback(&p->clc, stm_clock_update, p);
+    struct IfxStm *p = IFX_STM(obj);
+    ifx_clc_init(&p->clc, DEVICE(obj));
+    ifx_clc_set_callback(&p->clc, stm_clock_update, p);
     qdev_init_gpio_in_named(DEVICE(obj), stm_handle_rmc2_enable, "RMC2_ENABLE", 1);
     seqlock_init(&p->seq);
-    memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-stm", STM_IO_SIZE);
+    memory_region_init_io(&p->mmio, obj, &io_ops, p, "ifx-stm", STM_IO_SIZE);
     memory_region_enable_lockless_io(&p->mmio);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 }
 
 static void stm_reset(DeviceState *dev) {
-    pmb887x_stm_t *p = PMB887X_STM(dev);
+    IfxStm *p = IFX_STM(dev);
 
-    pmb887x_clc_set(&p->clc, STM_CLC_RESET_VALUE);
+    ifx_clc_set(&p->clc, STM_CLC_RESET_VALUE);
     seqlock_write_begin(&p->seq);
     p->enabled = false;
     p->start = 0;
@@ -219,17 +215,17 @@ static void stm_reset(DeviceState *dev) {
 }
 
 static void stm_realize(DeviceState *dev, Error **errp) {
-    struct pmb887x_stm_t *p = PMB887X_STM(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_stm_debug_regs);
-    pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
+    struct IfxStm *p = IFX_STM(dev);
+    ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_stm_debug_regs);
+    ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
-    pmb887x_clc_set(&p->clc, STM_CLC_RESET_VALUE);
+    ifx_clc_set(&p->clc, STM_CLC_RESET_VALUE);
 
     stm_update_state(p);
 }
 
 static const Property stm_properties[] = {
-    DEFINE_PROP_UINT32("revision", pmb887x_stm_t, revision, 0),
+    DEFINE_PROP_UINT32("revision", IfxStm, revision, 0),
 };
 
 static void stm_class_init(ObjectClass *klass, const void *data) {
@@ -240,9 +236,9 @@ static void stm_class_init(ObjectClass *klass, const void *data) {
 }
 
 static const TypeInfo stm_info = {
-    .name           = TYPE_PMB887X_STM,
+    .name           = TYPE_IFX_STM,
     .parent         = TYPE_SYS_BUS_DEVICE,
-    .instance_size  = sizeof(struct pmb887x_stm_t),
+    .instance_size  = sizeof(struct IfxStm),
     .instance_init  = stm_init,
     .class_init     = stm_class_init,
 };

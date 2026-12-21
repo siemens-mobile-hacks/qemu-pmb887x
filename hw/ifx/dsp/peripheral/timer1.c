@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 
 #include "hw/ifx/dsp/peripheral/internal.h"
@@ -7,25 +8,25 @@
 #define TIMER1_RESTART_CYCLES   3U
 #define TIMER_INTERRUPT_GROUP   2
 
-typedef struct timer1_state_t timer1_state_t;
+typedef struct Timer1State Timer1State;
 
-struct timer1_state_t {
+struct Timer1State {
     uint16_t control;
     uint16_t counter;
     uint16_t compare[2];
     size_t prescaler;
     size_t restart_cycles;
     bool restart_pending;
-    dsp_device_t *interrupt;
+    DspDevice *interrupt;
 };
 
-static void timer1_destroy(dsp_device_t *device) {
+static void timer1_destroy(DspDevice *device) {
     g_free(device->state);
 }
 
-static void timer1_reset(dsp_device_t *device) {
-    timer1_state_t *state = device->state;
-    dsp_device_t *interrupt = state->interrupt;
+static void timer1_reset(DspDevice *device) {
+    Timer1State *state = device->state;
+    DspDevice *interrupt = state->interrupt;
 
     memset(state, 0, sizeof(*state));
     state->interrupt = interrupt;
@@ -33,8 +34,8 @@ static void timer1_reset(dsp_device_t *device) {
     state->compare[1] = TEAK_TMR1_INT1_T1INT1;
 }
 
-static bool timer1_read(dsp_device_t *device, uint16_t offset, uint32_t pc, uint16_t *value) {
-    timer1_state_t *state = device->state;
+static bool timer1_read(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t *value) {
+    Timer1State *state = device->state;
 
     switch (offset) {
         case TEAK_TMR1_CTRL:
@@ -62,8 +63,8 @@ static bool timer1_read(dsp_device_t *device, uint16_t offset, uint32_t pc, uint
     return true;
 }
 
-static bool timer1_write(dsp_device_t *device, uint16_t offset, uint32_t pc, uint16_t value) {
-    timer1_state_t *state = device->state;
+static bool timer1_write(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t value) {
+    Timer1State *state = device->state;
 
     switch (offset) {
         case TEAK_TMR1_CTRL:
@@ -93,8 +94,8 @@ static bool timer1_write(dsp_device_t *device, uint16_t offset, uint32_t pc, uin
     return true;
 }
 
-void timer1_advance(dsp_device_t *device, size_t cycles) {
-    timer1_state_t *state = device->state;
+void timer1_advance(DspDevice *device, size_t cycles) {
+    Timer1State *state = device->state;
 
     if (state->restart_pending) {
         if (cycles < state->restart_cycles) {
@@ -134,24 +135,24 @@ void timer1_advance(dsp_device_t *device, size_t cycles) {
 }
 
 
-static const dsp_device_ops_t timer1_ops = {
+static const DspDeviceOps timer1_ops = {
     .destroy = timer1_destroy,
     .reset = timer1_reset,
     .read = timer1_read,
     .write = timer1_write,
 };
 
-dsp_device_t *timer1_create(
-    const pmb887x_dsp_peripheral_config_t *config,
+DspDevice *timer1_create(
+    const IfxDspPeripheralConfig *config,
     const DebugChannel *parent,
-    dsp_device_t *interrupt
+    DspDevice *interrupt
 ) {
-    timer1_state_t *state = g_new0(timer1_state_t, 1);
+    Timer1State *state = g_new0(Timer1State, 1);
     state->interrupt = interrupt;
     return dsp_device_create(config, parent, &timer1_ops, state);
 }
 
-bool timer1_is_active(const dsp_device_t *device) {
-    const timer1_state_t *state = device->state;
+bool timer1_is_active(const DspDevice *device) {
+    const Timer1State *state = device->state;
     return state->restart_pending || (state->control & TEAK_TMR1_CTRL_DT1ACT) != 0;
 }

@@ -1,21 +1,22 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #pragma once
 #include "qemu/osdep.h"
 #include "hw/ifx/mod.h"
 
-struct pmb887x_sccu_t;
+struct IfxSccu;
 
-enum pmb887x_sccu_wakeup {
-    PMB887X_SCCU_WAKEUP_RTC,
-    PMB887X_SCCU_WAKEUP_KPD,
-    PMB887X_SCCU_WAKEUP_EXT,
-    PMB887X_SCCU_WAKEUP_ICU,
-    PMB887X_SCCU_WAKEUP_COUNT,
+enum IfxSccuWakeup {
+    IFX_SCCU_WAKEUP_RTC,
+    IFX_SCCU_WAKEUP_KPD,
+    IFX_SCCU_WAKEUP_EXT,
+    IFX_SCCU_WAKEUP_ICU,
+    IFX_SCCU_WAKEUP_COUNT,
 };
 
-uint32_t pmb887x_sccu_clc_get(struct pmb887x_sccu_t *p);
-void pmb887x_sccu_clc_set(struct pmb887x_sccu_t *p, uint32_t value);
-void pmb887x_sccu_clc_guard_scu(
-    struct pmb887x_sccu_t *p,
+uint32_t ifx_sccu_clc_get(struct IfxSccu *p);
+void ifx_sccu_clc_set(struct IfxSccu *p, uint32_t value);
+void ifx_sccu_clc_guard_scu(
+    struct IfxSccu *p,
     DebugChannel *dbg,
     MemoryRegion *scu_mmio,
     uint64_t clc_offset

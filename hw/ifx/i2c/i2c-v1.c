@@ -1,6 +1,4 @@
-/*
- * I2C
- * */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
 #include "system/memory.h"
@@ -12,8 +10,8 @@
 #include "regs-v1.h"
 #include "hw/ifx/mod.h"
 
-#define TYPE_PMB887X_I2C    "pmb887x-i2c-v1"
-OBJECT_DECLARE_SIMPLE_TYPE(pmb887x_i2c_t, PMB887X_I2C);
+#define TYPE_IFX_I2C    "ifx-i2c-v1"
+OBJECT_DECLARE_SIMPLE_TYPE(IfxI2c, IFX_I2C)
 
 #define FIFO_SIZE 4
 #define I2C_BYTE_BITS 9
@@ -37,7 +35,7 @@ enum {
     I2C_PROTOCOL_IRQ,
 };
 
-struct pmb887x_i2c_t {
+struct IfxI2c {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
@@ -45,15 +43,15 @@ struct pmb887x_i2c_t {
 
     I2CBus *bus;
 
-    pmb887x_clc_reg_t clc;
+    IfxClc clc;
 
     int state;
 
     QEMUTimer *timer;
     qemu_irq irq[3];
-    pmb887x_src_reg_t end_src;
-    pmb887x_src_reg_t proto_src;
-    pmb887x_src_reg_t data_src;
+    IfxSrc end_src;
+    IfxSrc proto_src;
+    IfxSrc data_src;
 
     bool nack_received;
     uint32_t trx_cnt;
@@ -68,22 +66,22 @@ struct pmb887x_i2c_t {
     qemu_irq gpio_sda;
 };
 
-static bool i2c_is_running(pmb887x_i2c_t *p) {
-    return pmb887x_clc_is_enabled(&p->clc) &&
+static bool i2c_is_running(IfxI2c *p) {
+    return ifx_clc_is_enabled(&p->clc) &&
         (p->syscon & I2Cv1_SYSCON_MOD) == I2Cv1_SYSCON_MOD_MASTER;
 }
 
-static void i2c_update_syscon(pmb887x_i2c_t *p, uint32_t value) {
+static void i2c_update_syscon(IfxI2c *p, uint32_t value) {
     if ((p->syscon & I2Cv1_SYSCON_IRQD) && !(value & I2Cv1_SYSCON_IRQD)) {
         DEBUG_LOG(&p->dbg, "reset IRQD\n");
-        pmb887x_src_update(&p->data_src, 0, MOD_SRC_CLRR);
+        ifx_src_update(&p->data_src, 0, MOD_SRC_CLRR);
     }
     if (!(p->syscon & I2Cv1_SYSCON_IRQD) && (value & I2Cv1_SYSCON_IRQD))
         DEBUG_LOG(&p->dbg, "set IRQD\n");
 
     if ((p->syscon & I2Cv1_SYSCON_IRQE) && !(value & I2Cv1_SYSCON_IRQE)) {
         DEBUG_LOG(&p->dbg, "reset IRQE\n");
-        pmb887x_src_update(&p->end_src, 0, MOD_SRC_CLRR);
+        ifx_src_update(&p->end_src, 0, MOD_SRC_CLRR);
     }
     if (!(p->syscon & I2Cv1_SYSCON_IRQE) && (value & I2Cv1_SYSCON_IRQE))
         DEBUG_LOG(&p->dbg, "set IRQE\n");
@@ -104,15 +102,15 @@ static void i2c_update_syscon(pmb887x_i2c_t *p, uint32_t value) {
         DEBUG_LOG(&p->dbg, "set ***TRX***\n");
 
     if (!(p->syscon & I2Cv1_SYSCON_IRQD) && (value & I2Cv1_SYSCON_IRQD))
-        pmb887x_src_update(&p->data_src, 0, MOD_SRC_SETR);
+        ifx_src_update(&p->data_src, 0, MOD_SRC_SETR);
 
     if ((p->syscon & I2Cv1_SYSCON_IRQP) && !(value & I2Cv1_SYSCON_IRQP))
-        pmb887x_src_update(&p->proto_src, 0, MOD_SRC_CLRR);
+        ifx_src_update(&p->proto_src, 0, MOD_SRC_CLRR);
     if (!(p->syscon & I2Cv1_SYSCON_IRQP) && (value & I2Cv1_SYSCON_IRQP))
-        pmb887x_src_update(&p->proto_src, 0, MOD_SRC_SETR);
+        ifx_src_update(&p->proto_src, 0, MOD_SRC_SETR);
 
     if (!(p->syscon & I2Cv1_SYSCON_IRQE) && (value & I2Cv1_SYSCON_IRQE))
-        pmb887x_src_update(&p->end_src, 0, MOD_SRC_SETR);
+        ifx_src_update(&p->end_src, 0, MOD_SRC_SETR);
 
     uint32_t mode = value & I2Cv1_SYSCON_MOD;
     if (mode != I2Cv1_SYSCON_MOD_DISABLED && mode != I2Cv1_SYSCON_MOD_MASTER)
@@ -156,12 +154,12 @@ static void i2c_update_syscon(pmb887x_i2c_t *p, uint32_t value) {
     }
 }
 
-static uint32_t i2c_get_trx_size(pmb887x_i2c_t *p) {
+static uint32_t i2c_get_trx_size(IfxI2c *p) {
     return ((p->syscon & I2Cv1_SYSCON_CI) >> I2Cv1_SYSCON_CI_SHIFT) + 1;
 }
 
-static uint64_t i2c_get_bit_rate_hz(pmb887x_i2c_t *p) {
-    uint64_t module_hz = pmb887x_clc_get_hz(&p->clc);
+static uint64_t i2c_get_bit_rate_hz(IfxI2c *p) {
+    uint64_t module_hz = ifx_clc_get_hz(&p->clc);
     uint32_t brp = (p->buscon & I2Cv1_BUSCON_BRP) >> I2Cv1_BUSCON_BRP_SHIFT;
     uint32_t prediv;
 
@@ -184,7 +182,7 @@ static uint64_t i2c_get_bit_rate_hz(pmb887x_i2c_t *p) {
     return module_hz / (I2C_RECIPROCAL_DIVIDER * (brp + 1) * prediv);
 }
 
-static void i2c_schedule_work(pmb887x_i2c_t *p) {
+static void i2c_schedule_work(IfxI2c *p) {
     uint64_t bit_rate_hz = i2c_get_bit_rate_hz(p);
 
     if (timer_pending(p->timer) || bit_rate_hz == 0)
@@ -195,7 +193,7 @@ static void i2c_schedule_work(pmb887x_i2c_t *p) {
         muldiv64(bits, NANOSECONDS_PER_SECOND, bit_rate_hz));
 }
 
-static void i2c_stop_transfer(pmb887x_i2c_t *p, bool raise_end_irq) {
+static void i2c_stop_transfer(IfxI2c *p, bool raise_end_irq) {
     uint32_t clear = I2Cv1_SYSCON_BB | I2Cv1_SYSCON_BUM | I2Cv1_SYSCON_STP | I2Cv1_SYSCON_ACKDIS;
     uint32_t syscon = p->syscon & ~clear;
 
@@ -210,7 +208,7 @@ static void i2c_stop_transfer(pmb887x_i2c_t *p, bool raise_end_irq) {
     i2c_update_syscon(p, syscon);
 }
 
-static bool i2c_tx(pmb887x_i2c_t *p) {
+static bool i2c_tx(IfxI2c *p) {
     uint8_t byte = (p->rtb >> (p->trx_cnt * 8)) & 0xFF;
     bool nack;
 
@@ -247,7 +245,7 @@ static bool i2c_tx(pmb887x_i2c_t *p) {
     return !nack;
 }
 
-static void i2c_work(pmb887x_i2c_t *p) {
+static void i2c_work(IfxI2c *p) {
     if (!i2c_is_running(p))
         return;
 
@@ -370,13 +368,13 @@ static void i2c_work(pmb887x_i2c_t *p) {
 }
 
 static uint64_t i2c_io_read(void *opaque, hwaddr haddr, unsigned size) {
-    pmb887x_i2c_t *p = opaque;
+    IfxI2c *p = opaque;
 
     uint64_t value = 0;
 
     switch (haddr) {
         case I2Cv1_CLC:
-            value = pmb887x_clc_get(&p->clc);
+            value = ifx_clc_get(&p->clc);
             break;
 
         case I2Cv1_ID:
@@ -417,15 +415,15 @@ static uint64_t i2c_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case I2Cv1_END_SRC:
-            value = pmb887x_src_get(&p->end_src);
+            value = ifx_src_get(&p->end_src);
             break;
 
         case I2Cv1_PROTO_SRC:
-            value = pmb887x_src_get(&p->proto_src);
+            value = ifx_src_get(&p->proto_src);
             break;
 
         case I2Cv1_DATA_SRC:
-            value = pmb887x_src_get(&p->data_src);
+            value = ifx_src_get(&p->data_src);
             break;
 
         default:
@@ -437,11 +435,11 @@ static uint64_t i2c_io_read(void *opaque, hwaddr haddr, unsigned size) {
 }
 
 static void i2c_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
-    pmb887x_i2c_t *p = opaque;
+    IfxI2c *p = opaque;
 
     switch (haddr) {
         case I2Cv1_CLC:
-            pmb887x_clc_set(&p->clc, value);
+            ifx_clc_set(&p->clc, value);
             i2c_update_syscon(p, p->syscon);
             break;
 
@@ -570,15 +568,15 @@ static void i2c_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
         }
 
         case I2Cv1_END_SRC:
-            pmb887x_src_set(&p->end_src, value);
+            ifx_src_set(&p->end_src, value);
             break;
 
         case I2Cv1_PROTO_SRC:
-            pmb887x_src_set(&p->proto_src, value);
+            ifx_src_set(&p->proto_src, value);
             break;
 
         case I2Cv1_DATA_SRC:
-            pmb887x_src_set(&p->data_src, value);
+            ifx_src_set(&p->data_src, value);
             break;
 
         default:
@@ -607,9 +605,9 @@ static void i2c_handle_gpio_input(void *_opaque, int _id, int _level) {
 
 static void i2c_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
-    pmb887x_i2c_t *p = PMB887X_I2C(obj);
-    pmb887x_clc_init(&p->clc, dev);
-    memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-i2c-v1", I2Cv1_IO_SIZE);
+    IfxI2c *p = IFX_I2C(obj);
+    ifx_clc_init(&p->clc, dev);
+    memory_region_init_io(&p->mmio, obj, &io_ops, p, "ifx-i2c-v1", I2Cv1_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 
     p->bus = i2c_init_bus(DEVICE(obj), NULL);
@@ -630,29 +628,29 @@ static void i2c_init(Object *obj) {
 }
 
 static void i2c_realize(DeviceState *dev, Error **_errp) {
-    pmb887x_i2c_t *p = PMB887X_I2C(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_i2cv1_debug_regs);
-    pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
+    IfxI2c *p = IFX_I2C(dev);
+    ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_i2cv1_debug_regs);
+    ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
-    pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
+    ifx_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
 
-    pmb887x_src_init(&p->data_src, p->irq[0]);
-    pmb887x_src_init(&p->proto_src, p->irq[1]);
-    pmb887x_src_init(&p->end_src, p->irq[2]);
+    ifx_src_init(&p->data_src, p->irq[0]);
+    ifx_src_init(&p->proto_src, p->irq[1]);
+    ifx_src_init(&p->end_src, p->irq[2]);
 }
 
 static void i2c_reset(DeviceState *dev) {
-    pmb887x_i2c_t *p = PMB887X_I2C(dev);
+    IfxI2c *p = IFX_I2C(dev);
 
     timer_del(p->timer);
     if (p->state != I2C_STATE_NONE)
         i2c_end_transfer(p->bus);
 
-    pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
+    ifx_clc_set(&p->clc, MOD_CLC_DISR);
 
-    pmb887x_src_reset(&p->data_src);
-    pmb887x_src_reset(&p->proto_src);
-    pmb887x_src_reset(&p->end_src);
+    ifx_src_reset(&p->data_src);
+    ifx_src_reset(&p->proto_src);
+    ifx_src_reset(&p->end_src);
 
     p->state = I2C_STATE_NONE;
     p->nack_received = false;
@@ -666,7 +664,7 @@ static void i2c_reset(DeviceState *dev) {
 }
 
 static const Property i2c_properties[] = {
-    DEFINE_PROP_UINT32("revision", pmb887x_i2c_t, revision, 0),
+    DEFINE_PROP_UINT32("revision", IfxI2c, revision, 0),
 };
 
 static void i2c_class_init(ObjectClass *klass, const void *_data) {
@@ -677,9 +675,9 @@ static void i2c_class_init(ObjectClass *klass, const void *_data) {
 }
 
 static const TypeInfo i2c_info = {
-    .name           = TYPE_PMB887X_I2C,
+    .name           = TYPE_IFX_I2C,
     .parent         = TYPE_SYS_BUS_DEVICE,
-    .instance_size  = sizeof(pmb887x_i2c_t),
+    .instance_size  = sizeof(IfxI2c),
     .instance_init  = i2c_init,
     .class_init     = i2c_class_init,
 };

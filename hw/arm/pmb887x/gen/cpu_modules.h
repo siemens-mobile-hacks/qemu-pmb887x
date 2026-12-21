@@ -26,7 +26,7 @@ struct pmb887x_cpu_t {
 	size_t dedicated_pins_count;
 	const uint32_t *gpio_reset;
 	size_t gpio_reset_count;
-	const pmb887x_dsp_config_t *dsp_config;
+	const IfxDspConfig *dsp_config;
 };
 
 struct pmb887x_cpu_dedicated_pin_t {
@@ -58,7 +58,7 @@ struct pmb887x_cpu_module_gpio_t {
 	int pin;
 	int alt;
 	uint32_t directions;
-	enum pmb887x_gpio_pull pull;
+	enum IfxGpioPull pull;
 };
 
 struct pmb887x_cpu_module_dma_t {

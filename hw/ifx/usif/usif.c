@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/core/irq.h"
 #include "hw/core/hw-error.h"
@@ -11,8 +12,8 @@
 #include "hw/ifx/mod.h"
 #include "qemu/fifo32.h"
 
-#define TYPE_PMB887X_USIF   "pmb887x-usif"
-#define PMB887X_USIF(obj)   OBJECT_CHECK(pmb887x_usif_t, (obj), TYPE_PMB887X_USIF)
+#define TYPE_IFX_USIF   "ifx-usif"
+OBJECT_DECLARE_SIMPLE_TYPE(IfxUsif, IFX_USIF)
 
 #define USIF_FIFO_STAGES    8
 #define USIF_OVERSAMPLING   16
@@ -37,7 +38,7 @@
 #define USIF_TXFIFO_CFG_MASK    (USIF_TXFIFO_CFG_TXBS | USIF_TXFIFO_CFG_TXFA | USIF_TXFIFO_CFG_TXFC)
 #define USIF_RXFIFO_CFG_MASK    (USIF_RXFIFO_CFG_RXBS | USIF_RXFIFO_CFG_RXFA | USIF_RXFIFO_CFG_RXFC)
 
-enum usif_irq {
+enum UsifIrq {
     USIF_IRQ_RX_SINGLE,
     USIF_IRQ_RX_BURST,
     USIF_IRQ_TX,
@@ -47,9 +48,7 @@ enum usif_irq {
     USIF_IRQ_COUNT,
 };
 
-typedef struct pmb887x_usif_t pmb887x_usif_t;
-
-struct pmb887x_usif_t {
+struct IfxUsif {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
@@ -62,10 +61,10 @@ struct pmb887x_usif_t {
     bool dmac_tx_clr;
     bool dmac_rx_clr;
 
-    pmb887x_clc_reg_t clc;
-    pmb887x_srb_reg_t srb;
-    pmb887x_srb_ext_reg_t srb_err;
-    pmb887x_srb_ext_reg_t srb_pirq;
+    IfxClc clc;
+    IfxSrb srb;
+    IfxSrbExt srb_err;
+    IfxSrbExt srb_pirq;
 
     QEMUTimer *tx_timer;
     QEMUTimer *rx_timeout_timer;
@@ -107,21 +106,21 @@ struct pmb887x_usif_t {
     uint32_t rx_word_chars;
 };
 
-static void usif_update_requests(pmb887x_usif_t *p);
+static void usif_update_requests(IfxUsif *p);
 
-static bool usif_is_running(pmb887x_usif_t *p) {
+static bool usif_is_running(IfxUsif *p) {
     return (p->runctrl & USIF_RUNCTRL_RUN) != 0;
 }
 
-static bool usif_is_loopback(pmb887x_usif_t *p) {
+static bool usif_is_loopback(IfxUsif *p) {
     return (p->mode_cfg & USIF_MODE_CFG_LB) != 0;
 }
 
-static bool usif_is_cts_active(pmb887x_usif_t *p) {
+static bool usif_is_cts_active(IfxUsif *p) {
     return (p->prtc_cfg & USIF_PRTC_CFG_FCIINV) != 0;
 }
 
-static uint32_t usif_mss_stat(pmb887x_usif_t *p) {
+static uint32_t usif_mss_stat(IfxUsif *p) {
     return (p->fco ? USIF_MSS_STAT_FCO : 0) | (usif_is_cts_active(p) ? USIF_MSS_STAT_FCI : 0);
 }
 
@@ -129,31 +128,31 @@ static uint32_t usif_chars_per_word(uint32_t alignment) {
     return 4 >> MIN(alignment, 2);
 }
 
-static uint32_t usif_tx_chars_per_word(pmb887x_usif_t *p) {
+static uint32_t usif_tx_chars_per_word(IfxUsif *p) {
     return usif_chars_per_word((p->txfifo_cfg & USIF_TXFIFO_CFG_TXFA) >> USIF_TXFIFO_CFG_TXFA_SHIFT);
 }
 
-static uint32_t usif_rx_chars_per_word(pmb887x_usif_t *p) {
+static uint32_t usif_rx_chars_per_word(IfxUsif *p) {
     return usif_chars_per_word((p->rxfifo_cfg & USIF_RXFIFO_CFG_RXFA) >> USIF_RXFIFO_CFG_RXFA_SHIFT);
 }
 
-static uint32_t usif_tx_burst_words(pmb887x_usif_t *p) {
+static uint32_t usif_tx_burst_words(IfxUsif *p) {
     return 1 << ((p->txfifo_cfg & USIF_TXFIFO_CFG_TXBS) >> USIF_TXFIFO_CFG_TXBS_SHIFT);
 }
 
-static uint32_t usif_rx_burst_words(pmb887x_usif_t *p) {
+static uint32_t usif_rx_burst_words(IfxUsif *p) {
     return 1 << ((p->rxfifo_cfg & USIF_RXFIFO_CFG_RXBS) >> USIF_RXFIFO_CFG_RXBS_SHIFT);
 }
 
-static uint32_t usif_frame_bits(pmb887x_usif_t *p) {
+static uint32_t usif_frame_bits(IfxUsif *p) {
     uint32_t data_bits = (p->prtc_cfg & USIF_PRTC_CFG_CLEN) >> USIF_PRTC_CFG_CLEN_SHIFT;
     uint32_t parity_bits = (p->prtc_cfg & USIF_PRTC_CFG_PAR) != 0 ? 1 : 0;
     uint32_t stop_bits = (p->prtc_cfg & USIF_PRTC_CFG_STP2) != 0 ? 2 : 1;
     return 1 + (data_bits != 0 ? data_bits : 32) + parity_bits + stop_bits;
 }
 
-static int64_t usif_bits_to_ns(pmb887x_usif_t *p, uint64_t bits, uint32_t *baud) {
-    uint32_t kernel_hz = pmb887x_clc_get_hz(&p->clc);
+static int64_t usif_bits_to_ns(IfxUsif *p, uint64_t bits, uint32_t *baud) {
+    uint32_t kernel_hz = ifx_clc_get_hz(&p->clc);
     if (kernel_hz == 0 || bits == 0)
         return 0;
 
@@ -172,12 +171,12 @@ static int64_t usif_bits_to_ns(pmb887x_usif_t *p, uint64_t bits, uint32_t *baud)
 }
 
 static int64_t usif_char_ns(DeviceState *dev) {
-    pmb887x_usif_t *p = PMB887X_USIF(dev);
+    IfxUsif *p = IFX_USIF(dev);
     return usif_bits_to_ns(p, usif_frame_bits(p), NULL);
 }
 
-static void usif_update_dma(pmb887x_usif_t *p) {
-    uint32_t requests = pmb887x_srb_get_mis(&p->srb) & pmb887x_srb_get_dmae(&p->srb) & USIF_DMA_REQUESTS;
+static void usif_update_dma(IfxUsif *p) {
+    uint32_t requests = ifx_srb_get_mis(&p->srb) & ifx_srb_get_dmae(&p->srb) & USIF_DMA_REQUESTS;
     if (p->dmac_tx_clr)
         requests &= ~USIF_TX_REQUESTS;
     if (p->dmac_rx_clr)
@@ -191,7 +190,7 @@ static void usif_update_dma(pmb887x_usif_t *p) {
     }
 }
 
-static void usif_tx_request(pmb887x_usif_t *p) {
+static void usif_tx_request(IfxUsif *p) {
     if (p->is_tx_requested || !usif_is_running(p))
         return;
 
@@ -219,16 +218,16 @@ static void usif_tx_request(pmb887x_usif_t *p) {
     }
 
     p->is_tx_requested = true;
-    pmb887x_srb_set_isr(&p->srb, request);
+    ifx_srb_set_isr(&p->srb, request);
 }
 
-static uint32_t usif_rx_complete_words(pmb887x_usif_t *p) {
+static uint32_t usif_rx_complete_words(IfxUsif *p) {
     uint32_t words = fifo32_num_used(&p->rx_fifo);
     bool is_word_open = p->is_rx_packet_open && p->rx_word_chars < usif_rx_chars_per_word(p);
     return words - (is_word_open && words > 0 ? 1 : 0);
 }
 
-static void usif_rx_request(pmb887x_usif_t *p) {
+static void usif_rx_request(IfxUsif *p) {
     if (p->is_rx_requested || !usif_is_running(p))
         return;
 
@@ -256,15 +255,15 @@ static void usif_rx_request(pmb887x_usif_t *p) {
     }
 
     p->is_rx_requested = true;
-    pmb887x_srb_set_isr(&p->srb, request);
+    ifx_srb_set_isr(&p->srb, request);
 }
 
-static void usif_update_requests(pmb887x_usif_t *p) {
+static void usif_update_requests(IfxUsif *p) {
     usif_tx_request(p);
     usif_rx_request(p);
 }
 
-static void usif_rx_timeout_restart(pmb887x_usif_t *p, int64_t frame_end_ns) {
+static void usif_rx_timeout_restart(IfxUsif *p, int64_t frame_end_ns) {
     uint32_t timeout_bits = (p->ictmo_cfg & USIF_ICTMO_CFG_TMO) >> USIF_ICTMO_CFG_TMO_SHIFT;
     int64_t timeout_ns = usif_bits_to_ns(p, timeout_bits, NULL);
     if (timeout_ns == 0) {
@@ -274,21 +273,21 @@ static void usif_rx_timeout_restart(pmb887x_usif_t *p, int64_t frame_end_ns) {
     timer_mod_ns(p->rx_timeout_timer, frame_end_ns + timeout_ns);
 }
 
-static void usif_rx_end_packet(pmb887x_usif_t *p, bool is_timeout) {
+static void usif_rx_end_packet(IfxUsif *p, bool is_timeout) {
     p->rps_stat = p->rx_packet_chars;
     p->is_rx_packet_open = false;
     timer_del(p->rx_timeout_timer);
     if (is_timeout)
-        pmb887x_srb_ext_set_isr(&p->srb_pirq, USIF_PIRQSS_RXEND);
+        ifx_srb_ext_set_isr(&p->srb_pirq, USIF_PIRQSS_RXEND);
 }
 
-static void usif_rx_store_char(pmb887x_usif_t *p, uint32_t value) {
+static void usif_rx_store_char(IfxUsif *p, uint32_t value) {
     uint32_t chars_per_word = usif_rx_chars_per_word(p);
     bool is_word_full = p->rx_word_chars >= chars_per_word || fifo32_is_empty(&p->rx_fifo);
 
     if (is_word_full) {
         if (fifo32_is_full(&p->rx_fifo)) {
-            pmb887x_srb_ext_set_isr(&p->srb_err, USIF_ERRIRQSS_RXFOFL);
+            ifx_srb_ext_set_isr(&p->srb_err, USIF_ERRIRQSS_RXFOFL);
             return;
         }
         p->rx_word = value;
@@ -302,7 +301,7 @@ static void usif_rx_store_char(pmb887x_usif_t *p, uint32_t value) {
     p->rx_packet_chars++;
 }
 
-static void usif_rx_char(pmb887x_usif_t *p, uint32_t value, int64_t frame_end_ns) {
+static void usif_rx_char(IfxUsif *p, uint32_t value, int64_t frame_end_ns) {
     if (!usif_is_running(p) || (p->mode_cfg & USIF_MODE_CFG_RXEN) == 0)
         return;
 
@@ -321,12 +320,12 @@ static void usif_rx_char(pmb887x_usif_t *p, uint32_t value, int64_t frame_end_ns
     usif_update_requests(p);
 }
 
-static uint32_t usif_rx_read(pmb887x_usif_t *p) {
+static uint32_t usif_rx_read(IfxUsif *p) {
     if (!usif_is_running(p))
         return 0;
 
     if (fifo32_is_empty(&p->rx_fifo)) {
-        pmb887x_srb_ext_set_isr(&p->srb_err, USIF_ERRIRQSS_RXFUFL);
+        ifx_srb_ext_set_isr(&p->srb_err, USIF_ERRIRQSS_RXFUFL);
         return 0;
     }
 
@@ -335,7 +334,7 @@ static uint32_t usif_rx_read(pmb887x_usif_t *p) {
     return value;
 }
 
-static void usif_tx_load_packet(pmb887x_usif_t *p) {
+static void usif_tx_load_packet(IfxUsif *p) {
     if (!usif_is_running(p) || p->tx_packet_chars != 0 || p->tps_ctrl == 0)
         return;
 
@@ -344,7 +343,7 @@ static void usif_tx_load_packet(pmb887x_usif_t *p) {
     p->tps_ctrl = 0;
 }
 
-static bool usif_tx_load_char(pmb887x_usif_t *p, int64_t start_ns) {
+static bool usif_tx_load_char(IfxUsif *p, int64_t start_ns) {
     if (!usif_is_running(p) || fifo32_is_empty(&p->tx_fifo))
         return false;
     if ((p->prtc_cfg & USIF_PRTC_CFG_FCIEN) != 0 && !usif_is_cts_active(p))
@@ -357,7 +356,7 @@ static bool usif_tx_load_char(pmb887x_usif_t *p, int64_t start_ns) {
     return true;
 }
 
-static void usif_tx_start(pmb887x_usif_t *p) {
+static void usif_tx_start(IfxUsif *p) {
     if (p->is_tx_busy)
         return;
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
@@ -374,7 +373,7 @@ static void usif_tx_start(pmb887x_usif_t *p) {
     timer_mod_ns(p->tx_timer, p->tx_char_end_ns);
 }
 
-static void usif_tx_shift_char(pmb887x_usif_t *p) {
+static void usif_tx_shift_char(IfxUsif *p) {
     uint32_t chars_per_word = usif_tx_chars_per_word(p);
     uint32_t char_bits = 32 / chars_per_word;
     uint32_t word = fifo32_peek(&p->tx_fifo);
@@ -397,13 +396,13 @@ static void usif_tx_shift_char(pmb887x_usif_t *p) {
     if (usif_is_loopback(p))
         usif_rx_char(p, value, p->tx_char_end_ns);
     if (is_packet_end) {
-        pmb887x_srb_ext_set_isr(&p->srb_pirq, USIF_PIRQSS_TXEND);
+        ifx_srb_ext_set_isr(&p->srb_pirq, USIF_PIRQSS_TXEND);
         usif_tx_load_packet(p);
     }
 }
 
 static void usif_tx_timer(void *opaque) {
-    pmb887x_usif_t *p = opaque;
+    IfxUsif *p = opaque;
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
     while (p->is_tx_busy && p->tx_char_end_ns <= now) {
@@ -416,7 +415,7 @@ static void usif_tx_timer(void *opaque) {
     usif_update_requests(p);
 }
 
-static void usif_tx_write(pmb887x_usif_t *p, uint32_t value) {
+static void usif_tx_write(IfxUsif *p, uint32_t value) {
     if (!usif_is_running(p))
         return;
 
@@ -432,14 +431,14 @@ static void usif_tx_write(pmb887x_usif_t *p, uint32_t value) {
 }
 
 static void usif_rx_timeout(void *opaque) {
-    pmb887x_usif_t *p = opaque;
+    IfxUsif *p = opaque;
     if (!p->is_rx_packet_open)
         return;
     usif_rx_end_packet(p, true);
     usif_update_requests(p);
 }
 
-static void usif_stop(pmb887x_usif_t *p) {
+static void usif_stop(IfxUsif *p) {
     timer_del(p->tx_timer);
     timer_del(p->rx_timeout_timer);
     p->rx_timeout_remaining_ns = 0;
@@ -456,7 +455,7 @@ static void usif_stop(pmb887x_usif_t *p) {
     p->rx_word_chars = 0;
 }
 
-static void usif_runctrl_write(pmb887x_usif_t *p, uint32_t value) {
+static void usif_runctrl_write(IfxUsif *p, uint32_t value) {
     bool was_running = usif_is_running(p);
     p->runctrl = value & USIF_RUNCTRL_RUN;
 
@@ -466,25 +465,25 @@ static void usif_runctrl_write(pmb887x_usif_t *p, uint32_t value) {
         p->bit_start_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
         p->bit_period_ns = usif_bits_to_ns(p, 1, NULL);
         p->clock_stop_ns = 0;
-        p->tx_clock_hz = pmb887x_clc_get_hz(&p->clc);
+        p->tx_clock_hz = ifx_clc_get_hz(&p->clc);
         usif_tx_load_packet(p);
         usif_update_requests(p);
     }
 }
 
-static void usif_tps_write(pmb887x_usif_t *p, uint32_t value) {
+static void usif_tps_write(IfxUsif *p, uint32_t value) {
     p->tps_ctrl = value & USIF_TPS_CTRL_TPS;
     usif_tx_load_packet(p);
     usif_update_requests(p);
 }
 
-static void usif_mrps_write(pmb887x_usif_t *p, uint32_t value) {
+static void usif_mrps_write(IfxUsif *p, uint32_t value) {
     p->mrps_ctrl = value & USIF_MRPS_CTRL_MRPS;
     if (usif_is_running(p))
         p->rx_mrps = p->mrps_ctrl;
 }
 
-static void usif_config_write(pmb887x_usif_t *p, uint32_t *reg, uint32_t value, uint32_t mask) {
+static void usif_config_write(IfxUsif *p, uint32_t *reg, uint32_t value, uint32_t mask) {
     if (usif_is_running(p)) {
         DEBUG_GUEST_ERROR(&p->dbg, "configuration write while running\n");
         return;
@@ -512,12 +511,12 @@ static int usif_irq_router(void *_opaque, int event_id) {
         case USIF_RIS_PIRQ:
             return USIF_IRQ_PIRQ;
         default:
-            hw_error("[pmb887x-usif] unknown event: %d\n", event_id);
+            hw_error("[ifx-usif] unknown event: %d\n", event_id);
     }
 }
 
 static void usif_event_handler(void *opaque, uint32_t events, int level) {
-    pmb887x_usif_t *p = opaque;
+    IfxUsif *p = opaque;
     bool is_request_cleared = level == 0 && (events & USIF_DMA_REQUESTS) != 0;
 
     if (is_request_cleared) {
@@ -532,12 +531,12 @@ static void usif_event_handler(void *opaque, uint32_t events, int level) {
 }
 
 static uint64_t usif_io_read(void *opaque, hwaddr haddr, unsigned _size) {
-    pmb887x_usif_t *p = opaque;
+    IfxUsif *p = opaque;
     uint64_t value = 0;
 
     switch (haddr) {
         case USIF_CLC:
-            value = pmb887x_clc_get(&p->clc);
+            value = ifx_clc_get(&p->clc);
             break;
         case USIF_ID:
             value = 0xF051C000 | p->revision;
@@ -585,28 +584,28 @@ static uint64_t usif_io_read(void *opaque, hwaddr haddr, unsigned _size) {
             value = fifo32_num_used(&p->rx_fifo);
             break;
         case USIF_ERRIRQSM:
-            value = pmb887x_srb_ext_get_imsc(&p->srb_err);
+            value = ifx_srb_ext_get_imsc(&p->srb_err);
             break;
         case USIF_ERRIRQSS:
-            value = pmb887x_srb_ext_get_ris(&p->srb_err);
+            value = ifx_srb_ext_get_ris(&p->srb_err);
             break;
         case USIF_PIRQSM:
-            value = pmb887x_srb_ext_get_imsc(&p->srb_pirq);
+            value = ifx_srb_ext_get_imsc(&p->srb_pirq);
             break;
         case USIF_PIRQSS:
-            value = pmb887x_srb_ext_get_ris(&p->srb_pirq);
+            value = ifx_srb_ext_get_ris(&p->srb_pirq);
             break;
         case USIF_RIS:
-            value = pmb887x_srb_get_ris(&p->srb);
+            value = ifx_srb_get_ris(&p->srb);
             break;
         case USIF_IMSC:
-            value = pmb887x_srb_get_imsc(&p->srb);
+            value = ifx_srb_get_imsc(&p->srb);
             break;
         case USIF_MIS:
-            value = pmb887x_srb_get_mis(&p->srb);
+            value = ifx_srb_get_mis(&p->srb);
             break;
         case USIF_DMAE:
-            value = pmb887x_srb_get_dmae(&p->srb);
+            value = ifx_srb_get_dmae(&p->srb);
             break;
         case USIF_RXD:
             value = usif_rx_read(p);
@@ -628,11 +627,11 @@ static uint64_t usif_io_read(void *opaque, hwaddr haddr, unsigned _size) {
 }
 
 static void usif_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned _size) {
-    pmb887x_usif_t *p = opaque;
+    IfxUsif *p = opaque;
 
     switch (haddr) {
         case USIF_CLC:
-            pmb887x_clc_set(&p->clc, value);
+            ifx_clc_set(&p->clc, value);
             break;
         case USIF_RUNCTRL:
             usif_runctrl_write(p, value);
@@ -673,29 +672,29 @@ static void usif_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned _
             usif_mrps_write(p, value);
             break;
         case USIF_ERRIRQSM:
-            pmb887x_srb_ext_set_imsc(&p->srb_err, value & USIF_ERRIRQ_MASK);
+            ifx_srb_ext_set_imsc(&p->srb_err, value & USIF_ERRIRQ_MASK);
             break;
         case USIF_ERRIRQSC:
-            pmb887x_srb_ext_set_icr(&p->srb_err, value & USIF_ERRIRQ_MASK);
+            ifx_srb_ext_set_icr(&p->srb_err, value & USIF_ERRIRQ_MASK);
             break;
         case USIF_PIRQSM:
-            pmb887x_srb_ext_set_imsc(&p->srb_pirq, value & USIF_PIRQ_MASK);
+            ifx_srb_ext_set_imsc(&p->srb_pirq, value & USIF_PIRQ_MASK);
             break;
         case USIF_PIRQSC:
-            pmb887x_srb_ext_set_icr(&p->srb_pirq, value & USIF_PIRQ_MASK);
+            ifx_srb_ext_set_icr(&p->srb_pirq, value & USIF_PIRQ_MASK);
             break;
         case USIF_IMSC:
-            pmb887x_srb_set_imsc(&p->srb, value & USIF_ISR_MASK);
+            ifx_srb_set_imsc(&p->srb, value & USIF_ISR_MASK);
             usif_update_dma(p);
             break;
         case USIF_ICR:
-            pmb887x_srb_set_icr(&p->srb, value & USIF_ICR_MASK);
+            ifx_srb_set_icr(&p->srb, value & USIF_ICR_MASK);
             break;
         case USIF_ISR:
-            pmb887x_srb_set_isr(&p->srb, value & USIF_ISR_MASK);
+            ifx_srb_set_isr(&p->srb, value & USIF_ISR_MASK);
             break;
         case USIF_DMAE:
-            pmb887x_srb_set_dmae(&p->srb, value & USIF_DMA_REQUESTS);
+            ifx_srb_set_dmae(&p->srb, value & USIF_DMA_REQUESTS);
             usif_update_dma(p);
             break;
         case USIF_TXD:
@@ -718,31 +717,31 @@ static const MemoryRegionOps io_ops = {
 };
 
 static void usif_uart_receive(DeviceState *dev, uint8_t byte, uint32_t _baud, int64_t frame_end_ns) {
-    pmb887x_usif_t *p = PMB887X_USIF(dev);
+    IfxUsif *p = IFX_USIF(dev);
     if (!usif_is_loopback(p))
         usif_rx_char(p, byte, frame_end_ns);
 }
 
 static void usif_handle_dmac_tx_clr(void *opaque, int _id, int level) {
-    pmb887x_usif_t *p = opaque;
+    IfxUsif *p = opaque;
     p->dmac_tx_clr = level != 0;
     if (p->dmac_tx_clr)
-        pmb887x_srb_set_icr(&p->srb, USIF_TX_REQUESTS);
+        ifx_srb_set_icr(&p->srb, USIF_TX_REQUESTS);
     usif_update_dma(p);
 }
 
 static void usif_handle_dmac_rx_clr(void *opaque, int _id, int level) {
-    pmb887x_usif_t *p = opaque;
+    IfxUsif *p = opaque;
     p->dmac_rx_clr = level != 0;
     if (p->dmac_rx_clr)
-        pmb887x_srb_set_icr(&p->srb, USIF_RX_REQUESTS);
+        ifx_srb_set_icr(&p->srb, USIF_RX_REQUESTS);
     usif_update_dma(p);
 }
 
 static void usif_clock_changed(void *opaque) {
-    pmb887x_usif_t *p = opaque;
+    IfxUsif *p = opaque;
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-    uint32_t hz = pmb887x_clc_get_hz(&p->clc);
+    uint32_t hz = ifx_clc_get_hz(&p->clc);
     if (usif_is_running(p) && !hz && !p->clock_stop_ns)
         p->clock_stop_ns = now;
     if (usif_is_running(p) && hz) {
@@ -754,9 +753,9 @@ static void usif_clock_changed(void *opaque) {
     }
 
     if (hz) {
-        pmb887x_clc_resume_timer(p->rx_timeout_timer, &p->rx_timeout_remaining_ns);
+        ifx_clc_resume_timer(p->rx_timeout_timer, &p->rx_timeout_remaining_ns);
     } else {
-        pmb887x_clc_pause_timer(p->rx_timeout_timer, &p->rx_timeout_remaining_ns);
+        ifx_clc_pause_timer(p->rx_timeout_timer, &p->rx_timeout_remaining_ns);
     }
 
     if (p->is_tx_busy) {
@@ -779,12 +778,12 @@ static void usif_clock_changed(void *opaque) {
 
 static void usif_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
-    pmb887x_usif_t *p = PMB887X_USIF(obj);
-    pmb887x_clc_init(&p->clc, dev);
+    IfxUsif *p = IFX_USIF(obj);
+    ifx_clc_init(&p->clc, dev);
     qbus_init(&p->uart, sizeof(p->uart), TYPE_UART_BUS, dev, "UART");
     p->uart.receive = usif_uart_receive;
     p->uart.rx_frame_ns = usif_char_ns;
-    memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-usif", USIF_IO_SIZE);
+    memory_region_init_io(&p->mmio, obj, &io_ops, p, "ifx-usif", USIF_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 
     for (size_t i = 0; i < ARRAY_SIZE(p->irq); i++)
@@ -801,17 +800,17 @@ static void usif_init(Object *obj) {
 }
 
 static void usif_realize(DeviceState *dev, Error **_errp) {
-    pmb887x_usif_t *p = PMB887X_USIF(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_usif_debug_regs);
-    pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
+    IfxUsif *p = IFX_USIF(dev);
+    ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_usif_debug_regs);
+    ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
-    pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
-    pmb887x_clc_set_callback(&p->clc, usif_clock_changed, p);
-    pmb887x_srb_init(&p->srb, p->irq, ARRAY_SIZE(p->irq));
-    pmb887x_srb_set_irq_router(&p->srb, p, usif_irq_router);
-    pmb887x_srb_set_event_handler(&p->srb, p, usif_event_handler);
-    pmb887x_srb_ext_init(&p->srb_err, &p->srb, USIF_RIS_ERR);
-    pmb887x_srb_ext_init(&p->srb_pirq, &p->srb, USIF_RIS_PIRQ);
+    ifx_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
+    ifx_clc_set_callback(&p->clc, usif_clock_changed, p);
+    ifx_srb_init(&p->srb, p->irq, ARRAY_SIZE(p->irq));
+    ifx_srb_set_irq_router(&p->srb, p, usif_irq_router);
+    ifx_srb_set_event_handler(&p->srb, p, usif_event_handler);
+    ifx_srb_ext_init(&p->srb_err, &p->srb, USIF_RIS_ERR);
+    ifx_srb_ext_init(&p->srb_pirq, &p->srb, USIF_RIS_PIRQ);
     fifo32_create(&p->tx_fifo, USIF_FIFO_STAGES);
     fifo32_create(&p->rx_fifo, USIF_FIFO_STAGES);
 
@@ -820,25 +819,25 @@ static void usif_realize(DeviceState *dev, Error **_errp) {
 }
 
 static void usif_unrealize(DeviceState *dev) {
-    pmb887x_usif_t *p = PMB887X_USIF(dev);
+    IfxUsif *p = IFX_USIF(dev);
 
     timer_free(p->tx_timer);
     timer_free(p->rx_timeout_timer);
     fifo32_destroy(&p->tx_fifo);
     fifo32_destroy(&p->rx_fifo);
-    pmb887x_srb_destroy(&p->srb);
+    ifx_srb_destroy(&p->srb);
 }
 
 static void usif_reset(DeviceState *dev) {
-    pmb887x_usif_t *p = PMB887X_USIF(dev);
+    IfxUsif *p = IFX_USIF(dev);
 
-    pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
+    ifx_clc_set(&p->clc, MOD_CLC_DISR);
     usif_stop(p);
-    pmb887x_srb_reset(&p->srb);
-    pmb887x_srb_ext_reset(&p->srb_err);
-    pmb887x_srb_ext_reset(&p->srb_pirq);
-    pmb887x_srb_ext_set_imsc(&p->srb_err, 0);
-    pmb887x_srb_ext_set_imsc(&p->srb_pirq, 0);
+    ifx_srb_reset(&p->srb);
+    ifx_srb_ext_reset(&p->srb_err);
+    ifx_srb_ext_reset(&p->srb_pirq);
+    ifx_srb_ext_set_imsc(&p->srb_err, 0);
+    ifx_srb_ext_set_imsc(&p->srb_pirq, 0);
 
     p->runctrl = 0;
     p->mode_cfg = 0;
@@ -858,7 +857,7 @@ static void usif_reset(DeviceState *dev) {
 }
 
 static const Property usif_properties[] = {
-    DEFINE_PROP_UINT32("revision", pmb887x_usif_t, revision, 0),
+    DEFINE_PROP_UINT32("revision", IfxUsif, revision, 0),
 };
 
 static void usif_class_init(ObjectClass *klass, const void *_data) {
@@ -870,9 +869,9 @@ static void usif_class_init(ObjectClass *klass, const void *_data) {
 }
 
 static const TypeInfo usif_info = {
-    .name           = TYPE_PMB887X_USIF,
+    .name           = TYPE_IFX_USIF,
     .parent         = TYPE_SYS_BUS_DEVICE,
-    .instance_size  = sizeof(struct pmb887x_usif_t),
+    .instance_size  = sizeof(struct IfxUsif),
     .instance_init  = usif_init,
     .class_init     = usif_class_init,
 };

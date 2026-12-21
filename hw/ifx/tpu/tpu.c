@@ -1,6 +1,4 @@
-/*
- * Time Processing Unit
- * */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
 #include "system/memory.h"
@@ -20,8 +18,8 @@
 #include "hw/ifx/mod.h"
 #include "hw/ifx/tpu.h"
 
-#define TYPE_PMB887X_TPU    "pmb887x-tpu"
-#define PMB887X_TPU(obj)    OBJECT_CHECK(pmb887x_tpu_t, (obj), TYPE_PMB887X_TPU)
+#define TYPE_IFX_TPU    "ifx-tpu"
+OBJECT_DECLARE_SIMPLE_TYPE(IfxTpu, IFX_TPU)
 #define TPU_RAM_WORDS 1024
 #define TPU_RF_RAM_WORDS 512
 #define TPU_RF_CONTROL_RAM_BASE 64U /* X-Bus offset 0x080 */
@@ -92,16 +90,14 @@
 #define TPU_GSMCLK2_RESET (2U << TPU_GSMCLK2_L_SHIFT)
 #define TPU_COUNTER_INPUT_DIVIDER 6U
 
-typedef struct pmb887x_tpu_t pmb887x_tpu_t;
-
-struct pmb887x_tpu_t {
+struct IfxTpu {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
     uint32_t revision;
 
     // regs
-    pmb887x_clc_reg_t clc;
+    IfxClc clc;
     uint8_t ram[TPU_RAM_SIZE];
     uint32_t correction;
     uint32_t overflow;
@@ -110,9 +106,9 @@ struct pmb887x_tpu_t {
     uint32_t skip;
     uint32_t intr[2];
 
-    pmb887x_src_reg_t src[2];
-    pmb887x_src_reg_t gp_src[TPU_GP_COUNT];
-    pmb887x_src_reg_t rfssc_src;
+    IfxSrc src[2];
+    IfxSrc gp_src[TPU_GP_COUNT];
+    IfxSrc rfssc_src;
 
     qemu_irq irq[2];
     qemu_irq gp_irq[TPU_GP_COUNT];
@@ -120,7 +116,7 @@ struct pmb887x_tpu_t {
     qemu_irq rfclk;
     qemu_irq rfdata;
     qemu_irq rfstr[TPU_RFSSC_STROBE_COUNT];
-    qemu_irq gsm_outputs[PMB887X_DSP_GSM_SIGNAL_COUNT];
+    qemu_irq gsm_outputs[IFX_DSP_GSM_SIGNAL_COUNT];
     DeviceState *dsp;
     DeviceState *adc;
     ThreeWireSerialBus *rfssc_bus[TPU_RFSSC_STROBE_COUNT];
@@ -183,13 +179,13 @@ struct pmb887x_tpu_t {
     uint32_t unk;
 };
 
-static uint64_t tpu_get_elapsed_ticks(pmb887x_tpu_t *p) {
+static uint64_t tpu_get_elapsed_ticks(IfxTpu *p) {
     int64_t now = p->clock_stopped ? p->stop_ns : qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     int64_t elapsed_ns = now - p->start;
     return muldiv64(elapsed_ns, p->counter_input_hz, NANOSECONDS_PER_SECOND) / TPU_COUNTER_INPUT_DIVIDER;
 }
 
-static uint64_t tpu_get_counter(pmb887x_tpu_t *p) {
+static uint64_t tpu_get_counter(IfxTpu *p) {
     uint64_t counter = p->counter;
 
     if (p->enabled)
@@ -198,7 +194,7 @@ static uint64_t tpu_get_counter(pmb887x_tpu_t *p) {
     return counter;
 }
 
-static int64_t tpu_counter_time(pmb887x_tpu_t *p, uint32_t counter) {
+static int64_t tpu_counter_time(IfxTpu *p, uint32_t counter) {
     int64_t ticks = (int64_t) p->start_ticks + counter - p->counter;
     uint64_t input_clocks = (uint64_t) llabs(ticks) * TPU_COUNTER_INPUT_DIVIDER;
 
@@ -207,11 +203,11 @@ static int64_t tpu_counter_time(pmb887x_tpu_t *p, uint32_t counter) {
     return p->start + (int64_t) muldiv64_round_up(input_clocks, NANOSECONDS_PER_SECOND, p->counter_input_hz);
 }
 
-static int64_t tpu_run_irq(pmb887x_tpu_t *p, int64_t counter, int64_t next) {
+static int64_t tpu_run_irq(IfxTpu *p, int64_t counter, int64_t next) {
     for (int i = 0; i < 2; i++) {
         if (!(p->irq_fired & (1 << i))) {
             if (counter >= p->intr[i]) {
-                pmb887x_src_update(&p->src[i], 0, MOD_SRC_SETR);
+                ifx_src_update(&p->src[i], 0, MOD_SRC_SETR);
                 p->irq_fired |= (1 << i);
             } else {
                 next = MIN(next, tpu_counter_time(p, p->intr[i]));
@@ -221,13 +217,13 @@ static int64_t tpu_run_irq(pmb887x_tpu_t *p, int64_t counter, int64_t next) {
     return next;
 }
 
-static uint16_t tpu_ram_word_read(pmb887x_tpu_t *p, uint32_t index) {
+static uint16_t tpu_ram_word_read(IfxTpu *p, uint32_t index) {
     uint32_t offset = index * TPU_RAM_WORD_STRIDE;
 
     return p->ram[offset] | p->ram[offset + 1] << 8;
 }
 
-static bool tpu_rf_telegram_index(pmb887x_tpu_t *p, uint32_t trigger, uint32_t *index, uint32_t *limit) {
+static bool tpu_rf_telegram_index(IfxTpu *p, uint32_t trigger, uint32_t *index, uint32_t *limit) {
     if (!(p->rfcon1 & TPU_RFCON1_RAMTYPE)) {
         if (trigger < TPU_RF_TYPE1_TRIGGER_FIRST || trigger >= TPU_RF_TYPE1_TRIGGER_LIMIT)
             return false;
@@ -260,27 +256,27 @@ static uint32_t tpu_rf_telegram_control(uint16_t control, uint8_t bits) {
     return (rfcon2 | TPU_RFCON2_SSCEN);
 }
 
-static int64_t tpu_gsm_if_cycles_ns(pmb887x_tpu_t *p, uint32_t cycles) {
+static int64_t tpu_gsm_if_cycles_ns(IfxTpu *p, uint32_t cycles) {
     return muldiv64(cycles, NANOSECONDS_PER_SECOND, p->counter_input_hz);
 }
 
-static uint32_t tpu_rfssc_bit_cycles(pmb887x_tpu_t *p) {
+static uint32_t tpu_rfssc_bit_cycles(IfxTpu *p) {
     return (p->rfcon2 & TPU_RFCON2_SSCFB) ? TPU_RFSSC_BIT_CYCLES_3_25MHZ : TPU_RFSSC_BIT_CYCLES_6_5MHZ;
 }
 
-static void tpu_rfssc_drive_strobe(pmb887x_tpu_t *p, uint8_t strobe, bool asserted) {
+static void tpu_rfssc_drive_strobe(IfxTpu *p, uint8_t strobe, bool asserted) {
     bool active_high = (p->rfcon1 & (1U << strobe)) != 0;
     qemu_set_irq(p->rfstr[strobe], asserted == active_high);
 }
 
-static void tpu_rfssc_drive_idle_strobes(pmb887x_tpu_t *p) {
+static void tpu_rfssc_drive_idle_strobes(IfxTpu *p) {
     for (uint8_t strobe = 0; strobe < TPU_RFSSC_STROBE_COUNT; strobe++) {
         bool asserted = p->rfssc_strobe_asserted && p->rfssc_strobe == strobe;
         tpu_rfssc_drive_strobe(p, strobe, asserted);
     }
 }
 
-static void tpu_rfssc_release_strobe(pmb887x_tpu_t *p, int64_t timestamp) {
+static void tpu_rfssc_release_strobe(IfxTpu *p, int64_t timestamp) {
     if (!p->rfssc_strobe_asserted)
         return;
 
@@ -289,7 +285,7 @@ static void tpu_rfssc_release_strobe(pmb887x_tpu_t *p, int64_t timestamp) {
     three_wire_serial_set_strobe(p->rfssc_bus[p->rfssc_strobe], false, timestamp);
 }
 
-static uint32_t tpu_rfssc_wire_value(pmb887x_tpu_t *p, uint32_t value, uint8_t bits) {
+static uint32_t tpu_rfssc_wire_value(IfxTpu *p, uint32_t value, uint8_t bits) {
     uint32_t mask = MAKE_64BIT_MASK(0, bits);
     value &= mask;
     if (!(p->rfcon2 & TPU_RFCON2_SSCHB))
@@ -297,7 +293,7 @@ static uint32_t tpu_rfssc_wire_value(pmb887x_tpu_t *p, uint32_t value, uint8_t b
     return value;
 }
 
-static void tpu_rfssc_schedule(pmb887x_tpu_t *p) {
+static void tpu_rfssc_schedule(IfxTpu *p) {
     if (!p->clock_stopped && (p->rfssc_shifting || p->rfssc_start_pending)) {
         timer_mod(p->rfssc_timer, p->rfssc_deadline);
     } else {
@@ -305,7 +301,7 @@ static void tpu_rfssc_schedule(pmb887x_tpu_t *p) {
     }
 }
 
-static void tpu_rfssc_load_word(pmb887x_tpu_t *p, uint32_t value, uint8_t bits, int64_t timestamp) {
+static void tpu_rfssc_load_word(IfxTpu *p, uint32_t value, uint8_t bits, int64_t timestamp) {
     uint8_t strobe = (p->rfcon2 & TPU_RFCON2_SSCSB) >> TPU_RFCON2_SSCSB_SHIFT;
 
     if (p->rfssc_strobe_asserted && p->rfssc_strobe != strobe)
@@ -322,21 +318,21 @@ static void tpu_rfssc_load_word(pmb887x_tpu_t *p, uint32_t value, uint8_t bits, 
 
     p->rfssc_shifting = true;
     p->rfssc_deadline = timestamp + tpu_gsm_if_cycles_ns(p, bits * tpu_rfssc_bit_cycles(p));
-    pmb887x_src_update(&p->rfssc_src, 0, MOD_SRC_SETR);
+    ifx_src_update(&p->rfssc_src, 0, MOD_SRC_SETR);
 }
 
-static bool tpu_rfssc_can_load_buffer(pmb887x_tpu_t *p) {
+static bool tpu_rfssc_can_load_buffer(IfxTpu *p) {
     return p->rfssc_buffer_full && !p->rfssc_series && (p->rfcon2 & TPU_RFCON2_SSCEN) && p->counter_input_hz > 0;
 }
 
-static void tpu_rfssc_load_buffer(pmb887x_tpu_t *p, int64_t timestamp) {
+static void tpu_rfssc_load_buffer(IfxTpu *p, int64_t timestamp) {
     uint8_t bits = (p->rfcon2 & TPU_RFCON2_SSCBM) + 1;
 
     p->rfssc_buffer_full = false;
     tpu_rfssc_load_word(p, p->rfssc_tb, bits, timestamp);
 }
 
-static void tpu_rfssc_start_telegram(pmb887x_tpu_t *p, int64_t timestamp) {
+static void tpu_rfssc_start_telegram(IfxTpu *p, int64_t timestamp) {
     uint32_t word = TPU_RF_CONTROL_RAM_BASE + p->rfssc_series_index * TPU_RF_TELEGRAM_WORDS;
     uint16_t control = tpu_ram_word_read(p, word);
     uint32_t length = (control & TPU_RF_TELEGRAM_LENGTH_MASK) >> TPU_RF_TELEGRAM_LENGTH_SHIFT;
@@ -362,7 +358,7 @@ static void tpu_rfssc_start_telegram(pmb887x_tpu_t *p, int64_t timestamp) {
     tpu_rfssc_load_word(p, value, bits, timestamp);
 }
 
-static void tpu_rfssc_finish_word(pmb887x_tpu_t *p) {
+static void tpu_rfssc_finish_word(IfxTpu *p) {
     int64_t end = p->rfssc_deadline;
 
     p->rfssc_shifting = false;
@@ -382,7 +378,7 @@ static void tpu_rfssc_finish_word(pmb887x_tpu_t *p) {
     p->rfcon2 &= ~TPU_RFCON2_SSCEN;
 }
 
-static void tpu_rfssc_advance(pmb887x_tpu_t *p, int64_t now) {
+static void tpu_rfssc_advance(IfxTpu *p, int64_t now) {
     if (p->clock_stopped)
         return;
 
@@ -398,11 +394,11 @@ static void tpu_rfssc_advance(pmb887x_tpu_t *p, int64_t now) {
 }
 
 static void tpu_rfssc_timer_callback(void *opaque) {
-    pmb887x_tpu_t *p = opaque;
+    IfxTpu *p = opaque;
     tpu_rfssc_advance(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 }
 
-static void tpu_rfssc_abort(pmb887x_tpu_t *p, int64_t timestamp) {
+static void tpu_rfssc_abort(IfxTpu *p, int64_t timestamp) {
     p->rfssc_shifting = false;
     p->rfssc_start_pending = false;
     p->rfssc_series = false;
@@ -410,7 +406,7 @@ static void tpu_rfssc_abort(pmb887x_tpu_t *p, int64_t timestamp) {
     tpu_rfssc_schedule(p);
 }
 
-static void tpu_rf_control_trigger(pmb887x_tpu_t *p, int64_t event_time) {
+static void tpu_rf_control_trigger(IfxTpu *p, int64_t event_time) {
     uint32_t trigger = (p->triggers & TPU_RF_TRIGGER_MASK);
     uint32_t index;
     uint32_t limit;
@@ -428,33 +424,33 @@ static void tpu_rf_control_trigger(pmb887x_tpu_t *p, int64_t event_time) {
     tpu_rfssc_advance(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 }
 
-static void tpu_set_triggers(pmb887x_tpu_t *p, uint32_t triggers, int64_t timestamp_ns) {
+static void tpu_set_triggers(IfxTpu *p, uint32_t triggers, int64_t timestamp_ns) {
     p->triggers = triggers & TPU_EVENT_TRIGGER_MASK;
     if (p->adc != NULL)
-        pmb887x_adc_set_trigger(p->adc, (p->triggers & TPU_EVENT_TRIGGER_ADCTRIG) != 0, timestamp_ns);
+        ifx_adc_set_trigger(p->adc, (p->triggers & TPU_EVENT_TRIGGER_ADCTRIG) != 0, timestamp_ns);
 }
 
-static void tpu_begin_event_frame(pmb887x_tpu_t *p) {
+static void tpu_begin_event_frame(IfxTpu *p) {
     p->ceap = p->eapb;
     p->events_finished = false;
 }
 
 static void tpu_set_gsm_signal(
-    pmb887x_tpu_t *p,
-    pmb887x_dsp_gsm_signal_t signal,
+    IfxTpu *p,
+    IfxDspGsmSignal signal,
     bool level,
     int64_t timestamp_ns
 ) {
     static const char *const SIGNAL_NAMES[] = {
-        [PMB887X_DSP_GSM_SIGNAL_EQON] = "EQON",
-        [PMB887X_DSP_GSM_SIGNAL_MONON] = "MONON",
-        [PMB887X_DSP_GSM_SIGNAL_SCON] = "SCON",
-        [PMB887X_DSP_GSM_SIGNAL_FCON] = "FCON",
-        [PMB887X_DSP_GSM_SIGNAL_RXON] = "RXON",
-        [PMB887X_DSP_GSM_SIGNAL_TXON] = "TXON",
-        [PMB887X_DSP_GSM_SIGNAL_CODON] = "CODON",
-        [PMB887X_DSP_GSM_SIGNAL_FRAME] = "FRAME",
-        [PMB887X_DSP_GSM_SIGNAL_SYSMCU] = "SYSMCU",
+        [IFX_DSP_GSM_SIGNAL_EQON] = "EQON",
+        [IFX_DSP_GSM_SIGNAL_MONON] = "MONON",
+        [IFX_DSP_GSM_SIGNAL_SCON] = "SCON",
+        [IFX_DSP_GSM_SIGNAL_FCON] = "FCON",
+        [IFX_DSP_GSM_SIGNAL_RXON] = "RXON",
+        [IFX_DSP_GSM_SIGNAL_TXON] = "TXON",
+        [IFX_DSP_GSM_SIGNAL_CODON] = "CODON",
+        [IFX_DSP_GSM_SIGNAL_FRAME] = "FRAME",
+        [IFX_DSP_GSM_SIGNAL_SYSMCU] = "SYSMCU",
     };
     uint16_t mask = (uint16_t) BIT(signal);
 
@@ -468,73 +464,73 @@ static void tpu_set_gsm_signal(
     DEBUG_LOG(&p->dbg, "GSM signal: counter=%04X time=%" PRId64 " ns signal=%s level=%u\n", p->counter,
         timestamp_ns, SIGNAL_NAMES[signal], level);
     if (p->dsp != NULL)
-        pmb887x_dsp_set_gsm_signal(p->dsp, signal, level, timestamp_ns);
+        ifx_dsp_set_gsm_signal(p->dsp, signal, level, timestamp_ns);
     qemu_set_irq(p->gsm_outputs[signal], level);
 }
 
-static void tpu_decode_gsm_signal(pmb887x_tpu_t *p, uint32_t decoder, int64_t timestamp_ns) {
+static void tpu_decode_gsm_signal(IfxTpu *p, uint32_t decoder, int64_t timestamp_ns) {
     switch (decoder) {
         case TPU_EVENT_DECODER_EQON_SET:
-            tpu_set_gsm_signal(p, PMB887X_DSP_GSM_SIGNAL_EQON, true, timestamp_ns);
+            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_EQON, true, timestamp_ns);
             break;
 
         case TPU_EVENT_DECODER_MONON_SET:
-            tpu_set_gsm_signal(p, PMB887X_DSP_GSM_SIGNAL_MONON, true, timestamp_ns);
+            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_MONON, true, timestamp_ns);
             break;
 
         case TPU_EVENT_DECODER_SCON_SET:
-            tpu_set_gsm_signal(p, PMB887X_DSP_GSM_SIGNAL_SCON, true, timestamp_ns);
+            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_SCON, true, timestamp_ns);
             break;
 
         case TPU_EVENT_DECODER_FCON_SET:
-            tpu_set_gsm_signal(p, PMB887X_DSP_GSM_SIGNAL_FCON, true, timestamp_ns);
+            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_FCON, true, timestamp_ns);
             break;
 
         case TPU_EVENT_DECODER_RECEIVE_CLEAR:
-            tpu_set_gsm_signal(p, PMB887X_DSP_GSM_SIGNAL_EQON, false, timestamp_ns);
-            tpu_set_gsm_signal(p, PMB887X_DSP_GSM_SIGNAL_MONON, false, timestamp_ns);
-            tpu_set_gsm_signal(p, PMB887X_DSP_GSM_SIGNAL_SCON, false, timestamp_ns);
-            tpu_set_gsm_signal(p, PMB887X_DSP_GSM_SIGNAL_FCON, false, timestamp_ns);
+            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_EQON, false, timestamp_ns);
+            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_MONON, false, timestamp_ns);
+            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_SCON, false, timestamp_ns);
+            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_FCON, false, timestamp_ns);
             break;
 
         case TPU_EVENT_DECODER_RXON_SET:
-            tpu_set_gsm_signal(p, PMB887X_DSP_GSM_SIGNAL_RXON, true, timestamp_ns);
+            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_RXON, true, timestamp_ns);
             break;
 
         case TPU_EVENT_DECODER_RXON_CLEAR:
-            tpu_set_gsm_signal(p, PMB887X_DSP_GSM_SIGNAL_RXON, false, timestamp_ns);
+            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_RXON, false, timestamp_ns);
             break;
 
         case TPU_EVENT_DECODER_TXON_SET:
-            tpu_set_gsm_signal(p, PMB887X_DSP_GSM_SIGNAL_TXON, true, timestamp_ns);
+            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_TXON, true, timestamp_ns);
             break;
 
         case TPU_EVENT_DECODER_TXON_CLEAR:
-            tpu_set_gsm_signal(p, PMB887X_DSP_GSM_SIGNAL_TXON, false, timestamp_ns);
+            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_TXON, false, timestamp_ns);
             break;
 
         case TPU_EVENT_DECODER_FRAME:
-            tpu_set_gsm_signal(p, PMB887X_DSP_GSM_SIGNAL_FRAME, true, timestamp_ns);
-            tpu_set_gsm_signal(p, PMB887X_DSP_GSM_SIGNAL_FRAME, false, timestamp_ns);
+            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_FRAME, true, timestamp_ns);
+            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_FRAME, false, timestamp_ns);
             break;
 
         case TPU_EVENT_DECODER_SYSMCU:
-            tpu_set_gsm_signal(p, PMB887X_DSP_GSM_SIGNAL_SYSMCU, true, timestamp_ns);
-            tpu_set_gsm_signal(p, PMB887X_DSP_GSM_SIGNAL_SYSMCU, false, timestamp_ns);
+            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_SYSMCU, true, timestamp_ns);
+            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_SYSMCU, false, timestamp_ns);
             break;
 
         case TPU_EVENT_DECODER_CODON_SET:
-            tpu_set_gsm_signal(p, PMB887X_DSP_GSM_SIGNAL_CODON, true, timestamp_ns);
+            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_CODON, true, timestamp_ns);
             break;
 
         case TPU_EVENT_DECODER_CODON_CLEAR:
-            tpu_set_gsm_signal(p, PMB887X_DSP_GSM_SIGNAL_CODON, false, timestamp_ns);
+            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_CODON, false, timestamp_ns);
             break;
     }
 }
 
 static void tpu_execute_event(
-    pmb887x_tpu_t *p,
+    IfxTpu *p,
     uint32_t event,
     uint16_t control,
     uint16_t timer_bits_low,
@@ -573,10 +569,10 @@ static void tpu_execute_event(
     tpu_rf_control_trigger(p, timestamp_ns);
     tpu_decode_gsm_signal(p, decoder, timestamp_ns);
     if (decoder >= TPU_EVENT_GP_FIRST && decoder <= TPU_EVENT_GP_LAST)
-        pmb887x_src_update(&p->gp_src[decoder - TPU_EVENT_GP_FIRST], 0, MOD_SRC_SETR);
+        ifx_src_update(&p->gp_src[decoder - TPU_EVENT_GP_FIRST], 0, MOD_SRC_SETR);
 }
 
-static int64_t tpu_run_events(pmb887x_tpu_t *p, uint32_t counter, int64_t next) {
+static int64_t tpu_run_events(IfxTpu *p, uint32_t counter, int64_t next) {
     while (!p->events_finished && p->ceap < p->eapt) {
         if (p->ceap > TPU_TIMER_RAM_WORDS - TPU_EVENT_WORDS) {
             p->events_finished = true;
@@ -629,11 +625,11 @@ static int64_t tpu_run_events(pmb887x_tpu_t *p, uint32_t counter, int64_t next) 
     return next;
 }
 
-static uint32_t tpu_regular_frame_ticks(pmb887x_tpu_t *p) {
+static uint32_t tpu_regular_frame_ticks(IfxTpu *p) {
     return p->overflow + 1;
 }
 
-static void tpu_finish_frame(pmb887x_tpu_t *p) {
+static void tpu_finish_frame(IfxTpu *p) {
     uint32_t regular_frame_ticks = tpu_regular_frame_ticks(p);
     uint32_t final_counter = p->frame_ticks - 1;
     int64_t final_time_ns = tpu_counter_time(p, final_counter);
@@ -668,7 +664,7 @@ static void tpu_finish_frame(pmb887x_tpu_t *p) {
     qemu_irq_pulse(p->slpstart);
 }
 
-static void tpu_update_timer(pmb887x_tpu_t *p) {
+static void tpu_update_timer(IfxTpu *p) {
     if (!p->enabled || p->freq == 0 || p->clock_stopped) {
         timer_del(p->timer);
         return;
@@ -691,7 +687,7 @@ static void tpu_timer_callback(void *opaque) {
     tpu_update_timer(opaque);
 }
 
-static void tpu_apply_offset(pmb887x_tpu_t *p) {
+static void tpu_apply_offset(IfxTpu *p) {
     uint32_t offset = p->offset & TPU_OFFSET_VALUE;
 
     if (offset == 0)
@@ -703,7 +699,7 @@ static void tpu_apply_offset(pmb887x_tpu_t *p) {
     }
 }
 
-static void tpu_update_state(pmb887x_tpu_t *p) {
+static void tpu_update_state(IfxTpu *p) {
     if (p->clock_stopped)
         return;
 
@@ -712,7 +708,7 @@ static void tpu_update_state(pmb887x_tpu_t *p) {
         tpu_update_timer(p);
 
     // Input freq for module
-    uint32_t ftpu = pmb887x_clc_get_hz(&p->clc);
+    uint32_t ftpu = ifx_clc_get_hz(&p->clc);
 
     // Update clock
     if ((p->gsmclk3 & TPU_GSMCLK3_INIT) || (p->gsmclk3 & TPU_GSMCLK3_LOAD)) {
@@ -745,7 +741,7 @@ static void tpu_update_state(pmb887x_tpu_t *p) {
         tpu_set_triggers(p, 0, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
     }
 
-    bool enabled = pmb887x_clc_is_enabled(&p->clc) && (p->param & TPU_PARAM_TINI) != 0 && p->overflow >= 2;
+    bool enabled = ifx_clc_is_enabled(&p->clc) && (p->param & TPU_PARAM_TINI) != 0 && p->overflow >= 2;
     if (p->counter_input_hz != new_input_hz) {
         p->counter_input_hz = new_input_hz;
         p->start = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
@@ -757,7 +753,7 @@ static void tpu_update_state(pmb887x_tpu_t *p) {
         p->freq = new_freq;
         p->enabled = enabled;
         clock_update_hz(p->gsm_clock, p->freq);
-        DEBUG_LOG(&p->dbg, "input=%d, ftpu=%d, fcounter=%d [%s]\n", pmb887x_clc_get_input_hz(&p->clc), ftpu,
+        DEBUG_LOG(&p->dbg, "input=%d, ftpu=%d, fcounter=%d [%s]\n", ifx_clc_get_input_hz(&p->clc), ftpu,
             p->freq, p->enabled ? "ON" : "OFF");
     }
 
@@ -788,7 +784,7 @@ static void tpu_clock_update(void *opaque) {
     tpu_update_state(opaque);
 }
 
-static uint32_t tpu_ram_read(pmb887x_tpu_t *p, uint32_t offset, size_t size) {
+static uint32_t tpu_ram_read(IfxTpu *p, uint32_t offset, size_t size) {
     uint8_t *data = p->ram;
     offset -= TPU_RAM0;
     switch (size) {
@@ -799,7 +795,7 @@ static uint32_t tpu_ram_read(pmb887x_tpu_t *p, uint32_t offset, size_t size) {
     }
 }
 
-static void tpu_ram_write(pmb887x_tpu_t *p, uint32_t offset, uint32_t value, size_t size) {
+static void tpu_ram_write(IfxTpu *p, uint32_t offset, uint32_t value, size_t size) {
     uint8_t *data = p->ram;
     offset -= TPU_RAM0;
     switch (size) {
@@ -833,13 +829,13 @@ static void tpu_ram_write(pmb887x_tpu_t *p, uint32_t offset, uint32_t value, siz
 }
 
 static uint64_t tpu_io_read(void *opaque, hwaddr haddr, unsigned size) {
-    pmb887x_tpu_t *p = opaque;
+    IfxTpu *p = opaque;
 
     uint64_t value = 0;
 
     switch (haddr) {
         case TPU_CLC:
-            value = pmb887x_clc_get(&p->clc);
+            value = ifx_clc_get(&p->clc);
             break;
 
         case TPU_ID:
@@ -876,11 +872,11 @@ static uint64_t tpu_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case TPU_SRC0:
-            value = pmb887x_src_get(&p->src[0]);
+            value = ifx_src_get(&p->src[0]);
             break;
 
         case TPU_SRC1:
-            value = pmb887x_src_get(&p->src[1]);
+            value = ifx_src_get(&p->src[1]);
             break;
 
         case TPU_OFFSET:
@@ -941,7 +937,7 @@ static uint64_t tpu_io_read(void *opaque, hwaddr haddr, unsigned size) {
 
         case TPU_RFSSC_SRC:
             tpu_rfssc_advance(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
-            value = pmb887x_src_get(&p->rfssc_src);
+            value = ifx_src_get(&p->rfssc_src);
             break;
 
         case TPU_GP_SRC0:
@@ -949,7 +945,7 @@ static uint64_t tpu_io_read(void *opaque, hwaddr haddr, unsigned size) {
         case TPU_GP_SRC2:
         case TPU_GP_SRC3:
         case TPU_GP_SRC4:
-            value = pmb887x_src_get(&p->gp_src[(haddr - TPU_GP_SRC0) / 4]);
+            value = ifx_src_get(&p->gp_src[(haddr - TPU_GP_SRC0) / 4]);
             break;
 
         default:
@@ -961,11 +957,11 @@ static uint64_t tpu_io_read(void *opaque, hwaddr haddr, unsigned size) {
 }
 
 static void tpu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
-    pmb887x_tpu_t *p = (struct pmb887x_tpu_t *) opaque;
+    IfxTpu *p = (struct IfxTpu *) opaque;
 
     switch (haddr) {
         case TPU_CLC:
-            pmb887x_clc_set(&p->clc, value);
+            ifx_clc_set(&p->clc, value);
             break;
 
         case TPU_RFCON1:
@@ -1037,11 +1033,11 @@ static void tpu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
             break;
 
         case TPU_SRC0:
-            pmb887x_src_set(&p->src[0], value);
+            ifx_src_set(&p->src[0], value);
             break;
 
         case TPU_SRC1:
-            pmb887x_src_set(&p->src[1], value);
+            ifx_src_set(&p->src[1], value);
             break;
 
         case TPU_OFFSET:
@@ -1105,7 +1101,7 @@ static void tpu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
             break;
 
         case TPU_RFSSC_SRC:
-            pmb887x_src_set(&p->rfssc_src, value);
+            ifx_src_set(&p->rfssc_src, value);
             break;
 
         case TPU_GP_SRC0:
@@ -1113,7 +1109,7 @@ static void tpu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
         case TPU_GP_SRC2:
         case TPU_GP_SRC3:
         case TPU_GP_SRC4:
-            pmb887x_src_set(&p->gp_src[(haddr - TPU_GP_SRC0) / 4], value);
+            ifx_src_set(&p->gp_src[(haddr - TPU_GP_SRC0) / 4], value);
             break;
 
         default:
@@ -1135,7 +1131,7 @@ static const MemoryRegionOps io_ops = {
 };
 
 static MemTxResult tpu_stopped_read(void *opaque, hwaddr haddr, uint64_t *value, unsigned size, MemTxAttrs _attrs) {
-    pmb887x_tpu_t *p = opaque;
+    IfxTpu *p = opaque;
 
     if (p->access_blocked || haddr >= TPU_RAM0) {
         DEBUG_GUEST_ERROR(&p->dbg, "read of %03"PRIX64" without the GSM clock\n", haddr);
@@ -1147,7 +1143,7 @@ static MemTxResult tpu_stopped_read(void *opaque, hwaddr haddr, uint64_t *value,
 }
 
 static MemTxResult tpu_stopped_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size, MemTxAttrs _attrs) {
-    pmb887x_tpu_t *p = opaque;
+    IfxTpu *p = opaque;
 
     if (p->access_blocked) {
         DEBUG_GUEST_ERROR(&p->dbg, "write of %03"PRIX64" without the GSM clock\n", haddr);
@@ -1168,8 +1164,8 @@ static const MemoryRegionOps stopped_io_ops = {
     }
 };
 
-int64_t pmb887x_tpu_stop_clock(DeviceState *dev) {
-    pmb887x_tpu_t *p = PMB887X_TPU(dev);
+int64_t ifx_tpu_stop_clock(DeviceState *dev) {
+    IfxTpu *p = IFX_TPU(dev);
 
     tpu_update_timer(p);
     p->stop_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
@@ -1183,8 +1179,8 @@ int64_t pmb887x_tpu_stop_clock(DeviceState *dev) {
     return p->stop_ns;
 }
 
-void pmb887x_tpu_resume_clock(DeviceState *dev, int64_t resume_ns) {
-    pmb887x_tpu_t *p = PMB887X_TPU(dev);
+void ifx_tpu_resume_clock(DeviceState *dev, int64_t resume_ns) {
+    IfxTpu *p = IFX_TPU(dev);
     if (!p->clock_stopped)
         return;
 
@@ -1201,10 +1197,10 @@ void pmb887x_tpu_resume_clock(DeviceState *dev, int64_t resume_ns) {
 }
 
 static void tpu_init(Object *obj) {
-    pmb887x_tpu_t *p = PMB887X_TPU(obj);
-    pmb887x_clc_init(&p->clc, DEVICE(obj));
-    pmb887x_clc_set_callback(&p->clc, tpu_clock_update, p);
-    memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-tpu", TPU_IO_SIZE);
+    IfxTpu *p = IFX_TPU(obj);
+    ifx_clc_init(&p->clc, DEVICE(obj));
+    ifx_clc_set_callback(&p->clc, tpu_clock_update, p);
+    memory_region_init_io(&p->mmio, obj, &io_ops, p, "ifx-tpu", TPU_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 
     sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->rfssc_irq);
@@ -1226,25 +1222,25 @@ static void tpu_init(Object *obj) {
         sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->gp_irq[i]);
     for (size_t i = 0; i < ARRAY_SIZE(p->irq); i++)
         sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq[i]);
-    qdev_init_gpio_out_named(DEVICE(obj), p->gsm_outputs, "GSM", PMB887X_DSP_GSM_SIGNAL_COUNT);
+    qdev_init_gpio_out_named(DEVICE(obj), p->gsm_outputs, "GSM", IFX_DSP_GSM_SIGNAL_COUNT);
     p->gsm_clock = qdev_init_clock_out(DEVICE(obj), "GSM_CLOCK");
     qdev_init_gpio_out_named(DEVICE(obj), &p->slpstart, "SLPSTART", 1);
 }
 
 static void tpu_realize(DeviceState *dev, Error **errp) {
-    pmb887x_tpu_t *p = PMB887X_TPU(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_tpu_debug_regs);
-    pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
+    IfxTpu *p = IFX_TPU(dev);
+    ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_tpu_debug_regs);
+    ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
-    pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
-    pmb887x_src_init(&p->rfssc_src, p->rfssc_irq);
+    ifx_clc_set(&p->clc, MOD_CLC_DISR);
+    ifx_src_init(&p->rfssc_src, p->rfssc_irq);
 
     for (int i = 0; i < ARRAY_SIZE(p->src); i++) {
         if (!p->irq[i]) {
             error_setg(errp, "%s: INT%d IRQ is not connected", object_get_typename(OBJECT(dev)), i);
             return;
         }
-        pmb887x_src_init(&p->src[i], p->irq[i]);
+        ifx_src_init(&p->src[i], p->irq[i]);
     }
 
     for (int i = 0; i < ARRAY_SIZE(p->gp_src); i++) {
@@ -1252,7 +1248,7 @@ static void tpu_realize(DeviceState *dev, Error **errp) {
             error_setg(errp, "%s: INT_GP%d IRQ is not connected", object_get_typename(OBJECT(dev)), i);
             return;
         }
-        pmb887x_src_init(&p->gp_src[i], p->gp_irq[i]);
+        ifx_src_init(&p->gp_src[i], p->gp_irq[i]);
     }
 
     p->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, tpu_timer_callback, p);
@@ -1263,14 +1259,14 @@ static void tpu_realize(DeviceState *dev, Error **errp) {
 }
 
 static void tpu_unrealize(DeviceState *dev) {
-    pmb887x_tpu_t *p = PMB887X_TPU(dev);
+    IfxTpu *p = IFX_TPU(dev);
 
     timer_free(p->rfssc_timer);
     timer_free(p->timer);
 }
 
 static void tpu_reset(DeviceState *dev) {
-    pmb887x_tpu_t *p = PMB887X_TPU(dev);
+    IfxTpu *p = IFX_TPU(dev);
 
     timer_del(p->timer);
     p->clock_stopped = false;
@@ -1279,13 +1275,13 @@ static void tpu_reset(DeviceState *dev) {
         memory_region_set_ops(&p->mmio, &io_ops, p);
     tpu_rfssc_abort(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 
-    pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
+    ifx_clc_set(&p->clc, MOD_CLC_DISR);
 
-    pmb887x_src_reset(&p->rfssc_src);
+    ifx_src_reset(&p->rfssc_src);
     for (size_t i = 0; i < ARRAY_SIZE(p->src); i++)
-        pmb887x_src_reset(&p->src[i]);
+        ifx_src_reset(&p->src[i]);
     for (size_t i = 0; i < ARRAY_SIZE(p->gp_src); i++)
-        pmb887x_src_reset(&p->gp_src[i]);
+        ifx_src_reset(&p->gp_src[i]);
 
     memset(p->ram, 0, sizeof(p->ram));
     p->correction = 0;
@@ -1319,7 +1315,7 @@ static void tpu_reset(DeviceState *dev) {
     p->fade = TPU_FADE_RESET;
     p->irq_fired = 0;
     int64_t now_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-    for (size_t i = 0; i < PMB887X_DSP_GSM_SIGNAL_COUNT; i++)
+    for (size_t i = 0; i < IFX_DSP_GSM_SIGNAL_COUNT; i++)
         tpu_set_gsm_signal(p, i, false, now_ns);
 
     p->enabled = false;
@@ -1346,7 +1342,7 @@ static void tpu_reset(DeviceState *dev) {
 }
 
 static const Property tpu_properties[] = {
-    DEFINE_PROP_UINT32("revision", pmb887x_tpu_t, revision, 0),
+    DEFINE_PROP_UINT32("revision", IfxTpu, revision, 0),
 };
 
 static void tpu_class_init(ObjectClass *klass, const void *_data) {
@@ -1358,21 +1354,21 @@ static void tpu_class_init(ObjectClass *klass, const void *_data) {
 }
 
 static const TypeInfo tpu_info = {
-    .name           = TYPE_PMB887X_TPU,
+    .name           = TYPE_IFX_TPU,
     .parent         = TYPE_SYS_BUS_DEVICE,
-    .instance_size  = sizeof(struct pmb887x_tpu_t),
+    .instance_size  = sizeof(struct IfxTpu),
     .instance_init  = tpu_init,
     .class_init     = tpu_class_init,
 };
 
-void pmb887x_tpu_set_dsp(DeviceState *dev, DeviceState *dsp) {
-    pmb887x_tpu_t *p = PMB887X_TPU(dev);
+void ifx_tpu_set_dsp(DeviceState *dev, DeviceState *dsp) {
+    IfxTpu *p = IFX_TPU(dev);
 
     p->dsp = dsp;
 }
 
-void pmb887x_tpu_set_adc(DeviceState *dev, DeviceState *adc) {
-    PMB887X_TPU(dev)->adc = adc;
+void ifx_tpu_set_adc(DeviceState *dev, DeviceState *adc) {
+    IFX_TPU(dev)->adc = adc;
 }
 
 static void tpu_register_types(void) {

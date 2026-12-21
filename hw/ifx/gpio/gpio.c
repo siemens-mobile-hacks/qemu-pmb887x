@@ -1,6 +1,4 @@
-/*
- * Port Control Logic
- * */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
 #include "system/memory.h"
@@ -13,20 +11,18 @@
 #include "hw/ifx/mod.h"
 #include "regs.h"
 
-#define TYPE_PMB887X_GPIO   "pmb887x-gpio"
-#define PMB887X_GPIO(obj)   OBJECT_CHECK(pmb887x_gpio_t, (obj), TYPE_PMB887X_GPIO)
+#define TYPE_IFX_GPIO   "ifx-gpio"
+OBJECT_DECLARE_SIMPLE_TYPE(IfxGpio, IFX_GPIO)
 
 #define GPIOS_COUNT ((GPIO_PIN113 - GPIO_PIN0) / 4 + 1)
 
-typedef struct pmb887x_gpio_t pmb887x_gpio_t;
-
-struct pmb887x_gpio_t {
+struct IfxGpio {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
     uint32_t revision;
 
-    pmb887x_clc_reg_t clc;
+    IfxClc clc;
     uint32_t pins[GPIOS_COUNT];
     uint32_t mon_cr[4];
 
@@ -78,14 +74,14 @@ static PinPadSelection gpio_get_selection(uint32_t pin) {
 }
 
 
-static void gpio_sync_pin_state(pmb887x_gpio_t *p, int id) {
+static void gpio_sync_pin_state(IfxGpio *p, int id) {
     PinPadSelection selection = gpio_get_selection(p->pins[id]);
 
     qemu_set_irq(p->manual_out[id], (p->pins[id] & GPIO_DATA) == GPIO_DATA_HIGH);
     pin_pad_select(p->pads[id], &selection);
 }
 
-void pmb887x_gpio_add_function(
+void ifx_gpio_add_function(
     DeviceState *dev,
     int pin,
     int alt,
@@ -93,18 +89,18 @@ void pmb887x_gpio_add_function(
     const char *line,
     int n,
     unsigned directions,
-    enum pmb887x_gpio_pull pull
+    enum IfxGpioPull pull
 ) {
-    pmb887x_gpio_t *p = PMB887X_GPIO(dev);
+    IfxGpio *p = IFX_GPIO(dev);
     int idle_level;
     switch (pull) {
-        case PMB887X_GPIO_PULL_UP:
+        case IFX_GPIO_PULL_UP:
             idle_level = 1;
             break;
-        case PMB887X_GPIO_PULL_DOWN:
+        case IFX_GPIO_PULL_DOWN:
             idle_level = 0;
             break;
-        case PMB887X_GPIO_PULL_NONE:
+        case IFX_GPIO_PULL_NONE:
             idle_level = -1;
             break;
     }
@@ -112,13 +108,13 @@ void pmb887x_gpio_add_function(
 }
 
 static uint64_t gpio_io_read(void *opaque, hwaddr haddr, unsigned _size) {
-    pmb887x_gpio_t *p = opaque;
+    IfxGpio *p = opaque;
 
     uint64_t value = 0;
 
     switch (haddr) {
         case GPIO_CLC:
-            value = pmb887x_clc_get(&p->clc);
+            value = ifx_clc_get(&p->clc);
             break;
 
         case GPIO_ID:
@@ -148,11 +144,11 @@ static uint64_t gpio_io_read(void *opaque, hwaddr haddr, unsigned _size) {
 }
 
 static void gpio_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned _size) {
-    pmb887x_gpio_t *p = opaque;
+    IfxGpio *p = opaque;
 
     switch (haddr) {
         case GPIO_CLC:
-            pmb887x_clc_set(&p->clc, value);
+            ifx_clc_set(&p->clc, value);
             break;
 
         case GPIO_PIN0 ... GPIO_PIN113:
@@ -185,9 +181,9 @@ static const MemoryRegionOps io_ops = {
 
 static void gpio_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
-    pmb887x_gpio_t *p = PMB887X_GPIO(obj);
-    pmb887x_clc_init(&p->clc, dev);
-    memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-gpio", GPIO_IO_SIZE);
+    IfxGpio *p = IFX_GPIO(obj);
+    ifx_clc_init(&p->clc, dev);
+    memory_region_init_io(&p->mmio, obj, &io_ops, p, "ifx-gpio", GPIO_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
     DEBUG_LOG(&p->dbg, "gpio count: %d\n", GPIOS_COUNT);
 
@@ -198,9 +194,9 @@ static void gpio_init(Object *obj) {
 }
 
 static void gpio_reset(DeviceState *dev) {
-    pmb887x_gpio_t *p = PMB887X_GPIO(dev);
+    IfxGpio *p = IFX_GPIO(dev);
 
-    pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
+    ifx_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
     memset(p->mon_cr, 0, sizeof(p->mon_cr));
 
     for (uint32_t id = 0; id < GPIOS_COUNT; id++) {
@@ -215,7 +211,7 @@ static void gpio_reset(DeviceState *dev) {
 }
 
 static const char *gpio_debug_pin_suffix(const DebugChannel *ch, uint64_t offset) {
-    const pmb887x_gpio_t *p = container_of(ch, pmb887x_gpio_t, dbg);
+    const IfxGpio *p = container_of(ch, IfxGpio, dbg);
     if (offset < GPIO_PIN0 || offset > GPIO_PIN113)
         return NULL;
 
@@ -226,9 +222,9 @@ static const char *gpio_debug_pin_suffix(const DebugChannel *ch, uint64_t offset
 }
 
 static void gpio_realize(DeviceState *dev, Error **errp) {
-    pmb887x_gpio_t *p = PMB887X_GPIO(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_gpio_debug_regs);
-    pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
+    IfxGpio *p = IFX_GPIO(dev);
+    ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_gpio_debug_regs);
+    ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
     p->dbg.get_reg_suffix = gpio_debug_pin_suffix;
 
     for (int id = 0; id < GPIOS_COUNT; id++) {
@@ -237,7 +233,7 @@ static void gpio_realize(DeviceState *dev, Error **errp) {
         pin_pad_add_function(p->pads[id], GPIO_FUNCTION_MANUAL, dev, "MANUAL", id, PIN_PAD_OUTPUT, -1, &error_fatal);
     }
 
-    pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
+    ifx_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
     for (int id = 0; id < GPIOS_COUNT; id++) {
         p->pins[id] = GPIO_PS_MANUAL | GPIO_DIR_IN | GPIO_ENAQ_ON | GPIO_PDPU_PULLDOWN | GPIO_PPEN_PUSHPULL;
         gpio_sync_pin_state(p, id);
@@ -245,9 +241,9 @@ static void gpio_realize(DeviceState *dev, Error **errp) {
 }
 
 static const Property gpio_properties[] = {
-    DEFINE_PROP_UINT32("revision", pmb887x_gpio_t, revision, 0),
-    DEFINE_PROP_ARRAY("pin-names", pmb887x_gpio_t, pin_names_count, pin_names, qdev_prop_string, char *),
-    DEFINE_PROP_ARRAY("pin-reset", pmb887x_gpio_t, pin_reset_count, pin_reset, qdev_prop_uint32, uint32_t),
+    DEFINE_PROP_UINT32("revision", IfxGpio, revision, 0),
+    DEFINE_PROP_ARRAY("pin-names", IfxGpio, pin_names_count, pin_names, qdev_prop_string, char *),
+    DEFINE_PROP_ARRAY("pin-reset", IfxGpio, pin_reset_count, pin_reset, qdev_prop_uint32, uint32_t),
 };
 
 static void gpio_class_init(ObjectClass *klass, const void *data) {
@@ -258,9 +254,9 @@ static void gpio_class_init(ObjectClass *klass, const void *data) {
 }
 
 static const TypeInfo gpio_info = {
-    .name           = TYPE_PMB887X_GPIO,
+    .name           = TYPE_IFX_GPIO,
     .parent         = TYPE_SYS_BUS_DEVICE,
-    .instance_size  = sizeof(pmb887x_gpio_t),
+    .instance_size  = sizeof(IfxGpio),
     .instance_init  = gpio_init,
     .class_init     = gpio_class_init,
 };

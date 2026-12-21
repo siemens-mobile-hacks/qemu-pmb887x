@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/atomic.h"
 #include "qemu/bitops.h"
@@ -18,25 +19,25 @@
 #define E101_FINTB0_VALID_MASK  0x0FEF
 #define E001_FINTB0_I2S3TX  BIT(4)
 
-typedef struct dsp_int_state_t dsp_int_state_t;
+typedef struct DspIntState DspIntState;
 
-struct dsp_int_state_t {
+struct DspIntState {
     uint16_t flags[INTERRUPT_GROUP_COUNT];
     uint16_t enable[INTERRUPT_GROUP_COUNT];
     uint16_t mcu_events;
-    dsp_host_t host;
+    DspHost host;
 };
 
 static const uint8_t INTERRUPT_GROUP_LINES[] = { 0, 0, 1, 2 };
 
-static uint16_t dsp_int_valid_mask(const dsp_device_t *device, size_t group) {
+static uint16_t dsp_int_valid_mask(const DspDevice *device, size_t group) {
     if (group != 1)
         return UINT16_MAX;
-    return device->dsp_config->hardware_version == PMB887X_DSP_HW_VERSION_E001 ?
+    return device->dsp_config->hardware_version == IFX_DSP_HW_VERSION_E001 ?
         E001_FINTB0_VALID_MASK : E101_FINTB0_VALID_MASK;
 }
 
-static uint8_t dsp_int_compute_lines(const dsp_int_state_t *state) {
+static uint8_t dsp_int_compute_lines(const DspIntState *state) {
     uint8_t lines = 0;
 
     for (size_t group = 0; group < INTERRUPT_GROUP_COUNT; group++)
@@ -45,25 +46,25 @@ static uint8_t dsp_int_compute_lines(const dsp_int_state_t *state) {
     return lines;
 }
 
-static void dsp_int_update_lines(dsp_int_state_t *state) {
+static void dsp_int_update_lines(DspIntState *state) {
     if (state->host.set_interrupt_lines != NULL)
         state->host.set_interrupt_lines(state->host.opaque, dsp_int_compute_lines(state));
 }
 
-static void dsp_int_destroy(dsp_device_t *device) {
+static void dsp_int_destroy(DspDevice *device) {
     g_free(device->state);
 }
 
-static void dsp_int_reset(dsp_device_t *device) {
-    dsp_int_state_t *state = device->state;
+static void dsp_int_reset(DspDevice *device) {
+    DspIntState *state = device->state;
     memset(state->flags, 0, sizeof(state->flags));
     memset(state->enable, 0, sizeof(state->enable));
     qatomic_set(&state->mcu_events, 0);
     dsp_int_update_lines(state);
 }
 
-static bool dsp_int_read(dsp_device_t *device, uint16_t offset, uint32_t pc, uint16_t *value) {
-    dsp_int_state_t *state = device->state;
+static bool dsp_int_read(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t *value) {
+    DspIntState *state = device->state;
     *value = 0;
 
     switch (offset) {
@@ -95,8 +96,8 @@ static bool dsp_int_read(dsp_device_t *device, uint16_t offset, uint32_t pc, uin
     return true;
 }
 
-static bool dsp_int_write(dsp_device_t *device, uint16_t offset, uint32_t pc, uint16_t value) {
-    dsp_int_state_t *state = device->state;
+static bool dsp_int_write(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t value) {
+    DspIntState *state = device->state;
 
     switch (offset) {
         case TEAK_INT_TOMCU:
@@ -131,44 +132,44 @@ static bool dsp_int_write(dsp_device_t *device, uint16_t offset, uint32_t pc, ui
 }
 
 
-static const dsp_device_ops_t dsp_int_ops = {
+static const DspDeviceOps dsp_int_ops = {
     .destroy = dsp_int_destroy,
     .reset = dsp_int_reset,
     .read = dsp_int_read,
     .write = dsp_int_write,
 };
 
-dsp_device_t *dsp_int_create(
-    const pmb887x_dsp_peripheral_config_t *config,
+DspDevice *dsp_int_create(
+    const IfxDspPeripheralConfig *config,
     const DebugChannel *parent,
-    const dsp_host_t *host
+    const DspHost *host
 ) {
-    dsp_int_state_t *state = g_new0(dsp_int_state_t, 1);
+    DspIntState *state = g_new0(DspIntState, 1);
     state->host = *host;
     return dsp_device_create(config, parent, &dsp_int_ops, state);
 }
 
-uint8_t dsp_int_get_lines(dsp_device_t *device) {
-    dsp_int_state_t *state = device->state;
+uint8_t dsp_int_get_lines(DspDevice *device) {
+    DspIntState *state = device->state;
     return dsp_int_compute_lines(state);
 }
 
-uint16_t dsp_int_get_flags(dsp_device_t *device, size_t group) {
-    dsp_int_state_t *state = device->state;
+uint16_t dsp_int_get_flags(DspDevice *device, size_t group) {
+    DspIntState *state = device->state;
 
     g_assert(group < INTERRUPT_GROUP_COUNT);
     return qatomic_read(&state->flags[group]);
 }
 
-uint16_t dsp_int_get_pending_flags(dsp_device_t *device, size_t group) {
-    dsp_int_state_t *state = device->state;
+uint16_t dsp_int_get_pending_flags(DspDevice *device, size_t group) {
+    DspIntState *state = device->state;
 
     g_assert(group < INTERRUPT_GROUP_COUNT);
     return qatomic_read(&state->flags[group]) & qatomic_read(&state->enable[group]);
 }
 
-void dsp_int_set_request(dsp_device_t *device, size_t index, bool level) {
-    dsp_int_state_t *state = device->state;
+void dsp_int_set_request(DspDevice *device, size_t index, bool level) {
+    DspIntState *state = device->state;
     uint16_t mask;
 
     g_assert(index < MCU_REQUEST_COUNT);
@@ -180,8 +181,8 @@ void dsp_int_set_request(dsp_device_t *device, size_t index, bool level) {
     dsp_int_update_lines(state);
 }
 
-void dsp_int_set_flags(dsp_device_t *device, size_t group, uint16_t flags) {
-    dsp_int_state_t *state = device->state;
+void dsp_int_set_flags(DspDevice *device, size_t group, uint16_t flags) {
+    DspIntState *state = device->state;
 
     g_assert(group < INTERRUPT_GROUP_COUNT);
 
@@ -189,14 +190,14 @@ void dsp_int_set_flags(dsp_device_t *device, size_t group, uint16_t flags) {
     dsp_int_update_lines(state);
 }
 
-void dsp_int_set_i2s3_tx(dsp_device_t *device) {
-    uint16_t mask = device->dsp_config->hardware_version == PMB887X_DSP_HW_VERSION_E001 ?
+void dsp_int_set_i2s3_tx(DspDevice *device) {
+    uint16_t mask = device->dsp_config->hardware_version == IFX_DSP_HW_VERSION_E001 ?
         E001_FINTB0_I2S3TX : TEAK_INT_FINTB0_I2S3TX;
 
     dsp_int_set_flags(device, 1, mask);
 }
 
-uint16_t dsp_int_take_mcu_events(dsp_device_t *device) {
-    dsp_int_state_t *state = device->state;
+uint16_t dsp_int_take_mcu_events(DspDevice *device) {
+    DspIntState *state = device->state;
     return qatomic_xchg(&state->mcu_events, 0);
 }

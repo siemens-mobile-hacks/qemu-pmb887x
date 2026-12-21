@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/atomic.h"
 #include "qemu/bitops.h"
@@ -21,12 +22,12 @@
 #define E101_MOD_CTRL_RESET 0x0600
 #define E101_MOD_CTRL_MASK  0x071F
 
-typedef struct modulator_state_t modulator_state_t;
+typedef struct ModulatorState ModulatorState;
 
-struct modulator_state_t {
+struct ModulatorState {
     uint16_t registers[MODULATOR_REGISTER_COUNT];
-    dsp_device_t *interrupt;
-    dsp_host_t host;
+    DspDevice *interrupt;
+    DspHost host;
     IQBus *iq_bus;
     uint32_t clock_hz;
     uint32_t ms_clock_hz;
@@ -40,21 +41,21 @@ struct modulator_state_t {
     bool codon;
 };
 
-static bool modulator_is_mswact_set(const modulator_state_t *state) {
+static bool modulator_is_mswact_set(const ModulatorState *state) {
     return qatomic_read(&state->registers[TEAK_MOD_CTRL]) & TEAK_MOD_CTRL_MSWACT;
 }
 
 /* E001 sets MSTAT for MSWACT but reads RAM only while CODON is high, measured on hardware. */
-static bool modulator_active(const modulator_state_t *state) {
+static bool modulator_active(const ModulatorState *state) {
     return qatomic_read(&state->codon) || (state->mswact_starts_reads && modulator_is_mswact_set(state));
 }
 
-static int64_t modulator_next_word_ns(const modulator_state_t *state) {
+static int64_t modulator_next_word_ns(const ModulatorState *state) {
     uint64_t sent_cycles = state->words_sent * MODULATOR_MS_CYCLES_PER_WORD;
     return state->start_ns + MODULATOR_OUTPUT_DELAY_NS + muldiv64(sent_cycles, NANOSECONDS_PER_SECOND, state->ms_clock_hz);
 }
 
-static void modulator_read_word(modulator_state_t *state) {
+static void modulator_read_word(ModulatorState *state) {
     uint16_t address = state->position;
     uint16_t word = state->host.data_read(state->host.opaque, state->ram_base + address);
 
@@ -65,7 +66,7 @@ static void modulator_read_word(modulator_state_t *state) {
         dsp_int_set_flags(state->interrupt, MODULATOR_INTERRUPT_GROUP, TEAK_INT_FINTA0_MODU);
 }
 
-static void modulator_start(modulator_state_t *state, int64_t timestamp_ns) {
+static void modulator_start(ModulatorState *state, int64_t timestamp_ns) {
     state->position = 0;
     state->word_phase = 0;
     state->start_ns = timestamp_ns;
@@ -73,18 +74,18 @@ static void modulator_start(modulator_state_t *state, int64_t timestamp_ns) {
     modulator_read_word(state);
 }
 
-static uint64_t modulator_word_phase_period(const modulator_state_t *state) {
+static uint64_t modulator_word_phase_period(const ModulatorState *state) {
     return (uint64_t) state->clock_hz * MODULATOR_MS_CYCLES_PER_WORD;
 }
 
-static void modulator_destroy(dsp_device_t *device) {
+static void modulator_destroy(DspDevice *device) {
     g_free(device->state);
 }
 
-static void modulator_reset(dsp_device_t *device) {
-    modulator_state_t *state = device->state;
-    dsp_device_t *interrupt = state->interrupt;
-    dsp_host_t host = state->host;
+static void modulator_reset(DspDevice *device) {
+    ModulatorState *state = device->state;
+    DspDevice *interrupt = state->interrupt;
+    DspHost host = state->host;
     IQBus *iq_bus = state->iq_bus;
     uint32_t clock_hz = state->clock_hz;
     uint32_t ms_clock_hz = state->ms_clock_hz;
@@ -97,7 +98,7 @@ static void modulator_reset(dsp_device_t *device) {
     state->clock_hz = clock_hz;
     state->ms_clock_hz = ms_clock_hz;
     state->ram_base = ram_base;
-    if (device->dsp_config->hardware_version == PMB887X_DSP_HW_VERSION_E101) {
+    if (device->dsp_config->hardware_version == IFX_DSP_HW_VERSION_E101) {
         state->registers[TEAK_MOD_CTRL] = E101_MOD_CTRL_RESET;
         state->ctrl_mask = E101_MOD_CTRL_MASK;
         state->mswact_starts_reads = true;
@@ -109,8 +110,8 @@ static void modulator_reset(dsp_device_t *device) {
     state->registers[TEAK_MOD_ACQ] = 0x00FF;
 }
 
-static bool modulator_read(dsp_device_t *device, uint16_t offset, uint32_t pc, uint16_t *value) {
-    modulator_state_t *state = device->state;
+static bool modulator_read(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t *value) {
+    ModulatorState *state = device->state;
 
     switch (offset) {
         case TEAK_MOD_STAT:
@@ -130,8 +131,8 @@ static bool modulator_read(dsp_device_t *device, uint16_t offset, uint32_t pc, u
     return true;
 }
 
-static bool modulator_write(dsp_device_t *device, uint16_t offset, uint32_t pc, uint16_t value) {
-    modulator_state_t *state = device->state;
+static bool modulator_write(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t value) {
+    ModulatorState *state = device->state;
 
     switch (offset) {
         case TEAK_MOD_STAT:
@@ -173,7 +174,7 @@ static bool modulator_write(dsp_device_t *device, uint16_t offset, uint32_t pc, 
 }
 
 
-static const dsp_device_ops_t modulator_ops = {
+static const DspDeviceOps modulator_ops = {
     .destroy = modulator_destroy,
     .reset = modulator_reset,
     .read = modulator_read,
@@ -181,24 +182,24 @@ static const dsp_device_ops_t modulator_ops = {
 };
 
 uint16_t modulator_ram_stored_bits(uint16_t hardware_version) {
-    return hardware_version == PMB887X_DSP_HW_VERSION_E101 ? 0x000F : 0x0001;
+    return hardware_version == IFX_DSP_HW_VERSION_E101 ? 0x000F : 0x0001;
 }
 
-dsp_device_t *modulator_create(
-    const pmb887x_dsp_peripheral_config_t *config,
+DspDevice *modulator_create(
+    const IfxDspPeripheralConfig *config,
     const DebugChannel *parent,
-    dsp_device_t *interrupt,
-    const dsp_host_t *host
+    DspDevice *interrupt,
+    const DspHost *host
 ) {
-    modulator_state_t *state = g_new0(modulator_state_t, 1);
+    ModulatorState *state = g_new0(ModulatorState, 1);
     state->interrupt = interrupt;
     state->host = *host;
     state->ram_base = config->ram_base;
     return dsp_device_create(config, parent, &modulator_ops, state);
 }
 
-void modulator_set_codon(dsp_device_t *device, bool level, int64_t timestamp_ns) {
-    modulator_state_t *state = device->state;
+void modulator_set_codon(DspDevice *device, bool level, int64_t timestamp_ns) {
+    ModulatorState *state = device->state;
     bool was_active = modulator_active(state);
 
     qatomic_set(&state->codon, level);
@@ -206,24 +207,24 @@ void modulator_set_codon(dsp_device_t *device, bool level, int64_t timestamp_ns)
         modulator_start(state, timestamp_ns);
 }
 
-void modulator_set_iq_bus(dsp_device_t *device, IQBus *iq_bus) {
-    modulator_state_t *state = device->state;
+void modulator_set_iq_bus(DspDevice *device, IQBus *iq_bus) {
+    ModulatorState *state = device->state;
     state->iq_bus = iq_bus;
 }
 
-void modulator_set_clock_hz(dsp_device_t *device, uint32_t frequency_hz) {
-    modulator_state_t *state = device->state;
+void modulator_set_clock_hz(DspDevice *device, uint32_t frequency_hz) {
+    ModulatorState *state = device->state;
     state->clock_hz = frequency_hz;
     state->word_phase = 0;
 }
 
-void modulator_set_ms_clock_hz(dsp_device_t *device, uint32_t frequency_hz) {
-    modulator_state_t *state = device->state;
+void modulator_set_ms_clock_hz(DspDevice *device, uint32_t frequency_hz) {
+    ModulatorState *state = device->state;
     state->ms_clock_hz = frequency_hz;
 }
 
-void modulator_advance(dsp_device_t *device, size_t cycles) {
-    modulator_state_t *state = device->state;
+void modulator_advance(DspDevice *device, size_t cycles) {
+    ModulatorState *state = device->state;
     uint64_t period = modulator_word_phase_period(state);
 
     if (period == 0)
@@ -236,8 +237,8 @@ void modulator_advance(dsp_device_t *device, size_t cycles) {
     }
 }
 
-size_t modulator_get_cycles_until_interrupt(const dsp_device_t *device) {
-    const modulator_state_t *state = device->state;
+size_t modulator_get_cycles_until_interrupt(const DspDevice *device) {
+    const ModulatorState *state = device->state;
     uint64_t period = modulator_word_phase_period(state);
 
     if (period == 0 || state->ms_clock_hz == 0)
@@ -247,14 +248,14 @@ size_t modulator_get_cycles_until_interrupt(const dsp_device_t *device) {
     return DIV_ROUND_UP((words_before + 1U) * period - state->word_phase, state->ms_clock_hz);
 }
 
-void modulator_commit_transmit(dsp_device_t *device, int64_t idle_until_ns) {
-    modulator_state_t *state = device->state;
+void modulator_commit_transmit(DspDevice *device, int64_t idle_until_ns) {
+    ModulatorState *state = device->state;
     int64_t until_ns = modulator_active(state) ? modulator_next_word_ns(state) : idle_until_ns;
 
     iq_bus_transmit_until(state->iq_bus, until_ns);
 }
 
-bool modulator_is_active(const dsp_device_t *device) {
-    const modulator_state_t *state = device->state;
+bool modulator_is_active(const DspDevice *device) {
+    const ModulatorState *state = device->state;
     return modulator_active(state);
 }

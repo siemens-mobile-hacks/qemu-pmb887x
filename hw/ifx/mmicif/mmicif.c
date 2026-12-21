@@ -1,6 +1,4 @@
-/*
- * Multi Media Controller Interface
- */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qapi/error.h"
 #include "hw/core/qdev-properties.h"
@@ -12,27 +10,25 @@
 #include "hw/ifx/mmicif.h"
 #include "hw/ifx/mod.h"
 
-#define PMB887X_MMICIF(obj) OBJECT_CHECK(pmb887x_mmicif_t, (obj), TYPE_PMB887X_MMICIF)
+OBJECT_DECLARE_SIMPLE_TYPE(IfxMmicif, IFX_MMICIF)
 
 #define MMICIF_HOST_INDEX_OFFSET 0x00020000
 #define MMICIF_HOST_STATUS_OFFSET 0x000F0000
 #define MMICIF_HOST_STATUS_READ_READY (1U << 7)
 #define MMICIF_HOST_ADDRESS_MASK 0x00FFFFFF
 
-typedef struct pmb887x_mmicif_t pmb887x_mmicif_t;
-
-struct pmb887x_mmicif_bus_t {
+struct IfxMmicifBus {
     BusState parent_obj;
 };
 
-struct pmb887x_mmicif_t {
+struct IfxMmicif {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     MemoryRegion mmap;
     DebugChannel dbg;
-    pmb887x_mmicif_bus_t *bus;
+    IfxMmicifBus *bus;
     uint32_t revision;
-    pmb887x_clc_reg_t clc;
+    IfxClc clc;
     uint32_t config;
     uint32_t unk2c;
     uint32_t unk44;
@@ -52,48 +48,48 @@ struct pmb887x_mmicif_t {
     bool host_index_valid;
 };
 
-static DeviceState *mmicif_bus_get_device(pmb887x_mmicif_bus_t *bus) {
+static DeviceState *mmicif_bus_get_device(IfxMmicifBus *bus) {
     BusChild *child = QTAILQ_FIRST(&BUS(bus)->children);
     return child ? child->child : NULL;
 }
 
-bool pmb887x_mmicif_bus_config_read(pmb887x_mmicif_bus_t *bus, uint8_t index, uint8_t *value) {
+bool ifx_mmicif_bus_config_read(IfxMmicifBus *bus, uint8_t index, uint8_t *value) {
     DeviceState *dev = mmicif_bus_get_device(bus);
     if (!dev)
         return false;
 
-    pmb887x_mmicif_device_t *device = PMB887X_MMICIF_DEVICE(dev);
-    pmb887x_mmicif_device_class_t *klass = PMB887X_MMICIF_DEVICE_GET_CLASS(device);
+    IfxMmicifDevice *device = IFX_MMICIF_DEVICE(dev);
+    IfxMmicifDeviceClass *klass = IFX_MMICIF_DEVICE_GET_CLASS(device);
     return klass->config_read && klass->config_read(device, index, value);
 }
 
-bool pmb887x_mmicif_bus_config_write(pmb887x_mmicif_bus_t *bus, uint8_t index, uint8_t value) {
+bool ifx_mmicif_bus_config_write(IfxMmicifBus *bus, uint8_t index, uint8_t value) {
     DeviceState *dev = mmicif_bus_get_device(bus);
     if (!dev)
         return false;
 
-    pmb887x_mmicif_device_t *device = PMB887X_MMICIF_DEVICE(dev);
-    pmb887x_mmicif_device_class_t *klass = PMB887X_MMICIF_DEVICE_GET_CLASS(device);
+    IfxMmicifDevice *device = IFX_MMICIF_DEVICE(dev);
+    IfxMmicifDeviceClass *klass = IFX_MMICIF_DEVICE_GET_CLASS(device);
     return klass->config_write && klass->config_write(device, index, value);
 }
 
-bool pmb887x_mmicif_bus_read(pmb887x_mmicif_bus_t *bus, uint32_t address, uint32_t *value) {
+bool ifx_mmicif_bus_read(IfxMmicifBus *bus, uint32_t address, uint32_t *value) {
     DeviceState *dev = mmicif_bus_get_device(bus);
     if (!dev)
         return false;
 
-    pmb887x_mmicif_device_t *device = PMB887X_MMICIF_DEVICE(dev);
-    pmb887x_mmicif_device_class_t *klass = PMB887X_MMICIF_DEVICE_GET_CLASS(device);
+    IfxMmicifDevice *device = IFX_MMICIF_DEVICE(dev);
+    IfxMmicifDeviceClass *klass = IFX_MMICIF_DEVICE_GET_CLASS(device);
     return klass->read && klass->read(device, address, value);
 }
 
-bool pmb887x_mmicif_bus_write(pmb887x_mmicif_bus_t *bus, uint32_t address, uint32_t value) {
+bool ifx_mmicif_bus_write(IfxMmicifBus *bus, uint32_t address, uint32_t value) {
     DeviceState *dev = mmicif_bus_get_device(bus);
     if (!dev)
         return false;
 
-    pmb887x_mmicif_device_t *device = PMB887X_MMICIF_DEVICE(dev);
-    pmb887x_mmicif_device_class_t *klass = PMB887X_MMICIF_DEVICE_GET_CLASS(device);
+    IfxMmicifDevice *device = IFX_MMICIF_DEVICE(dev);
+    IfxMmicifDeviceClass *klass = IFX_MMICIF_DEVICE_GET_CLASS(device);
     return klass->write && klass->write(device, address, value);
 }
 
@@ -111,33 +107,33 @@ static void mmicif_bus_class_init(ObjectClass *klass, const void *data) {
 }
 
 static const TypeInfo mmicif_bus_info = {
-    .name = TYPE_PMB887X_MMICIF_BUS,
+    .name = TYPE_IFX_MMICIF_BUS,
     .parent = TYPE_BUS,
-    .instance_size = sizeof(pmb887x_mmicif_bus_t),
+    .instance_size = sizeof(IfxMmicifBus),
     .class_init = mmicif_bus_class_init,
 };
 
 static void mmicif_device_class_init(ObjectClass *klass, const void *data) {
     DeviceClass *dc = DEVICE_CLASS(klass);
-    dc->bus_type = TYPE_PMB887X_MMICIF_BUS;
+    dc->bus_type = TYPE_IFX_MMICIF_BUS;
 }
 
 static const TypeInfo mmicif_device_info = {
-    .name = TYPE_PMB887X_MMICIF_DEVICE,
+    .name = TYPE_IFX_MMICIF_DEVICE,
     .parent = TYPE_DEVICE,
-    .instance_size = sizeof(pmb887x_mmicif_device_t),
-    .class_size = sizeof(pmb887x_mmicif_device_class_t),
+    .instance_size = sizeof(IfxMmicifDevice),
+    .class_size = sizeof(IfxMmicifDeviceClass),
     .class_init = mmicif_device_class_init,
     .abstract = true,
 };
 
 static uint64_t mmicif_io_read(void *opaque, hwaddr haddr, unsigned size) {
-    pmb887x_mmicif_t *p = opaque;
+    IfxMmicif *p = opaque;
     uint64_t value = 0;
 
     switch (haddr) {
         case MMICIF_CLC:
-            value = pmb887x_clc_get(&p->clc);
+            value = ifx_clc_get(&p->clc);
             break;
 
         case MMICIF_ID:
@@ -196,11 +192,11 @@ static uint64_t mmicif_io_read(void *opaque, hwaddr haddr, unsigned size) {
 }
 
 static void mmicif_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
-    pmb887x_mmicif_t *p = opaque;
+    IfxMmicif *p = opaque;
 
     switch (haddr) {
         case MMICIF_CLC:
-            pmb887x_clc_set(&p->clc, value);
+            ifx_clc_set(&p->clc, value);
             break;
 
         case MMICIF_CONFIG:
@@ -271,7 +267,7 @@ static const MemoryRegionOps mmicif_io_ops = {
 };
 
 static uint64_t mmicif_mmap_read(void *opaque, hwaddr haddr, unsigned size) {
-    pmb887x_mmicif_t *p = opaque;
+    IfxMmicif *p = opaque;
     uint64_t value = UINT32_MAX;
     uint32_t mode = p->transfer_config & MMICIF_TRANSFER_CONFIG_MODE;
 
@@ -279,7 +275,7 @@ static uint64_t mmicif_mmap_read(void *opaque, hwaddr haddr, unsigned size) {
         value = p->host_status;
     } else if (p->host_index_valid) {
         uint8_t config_value;
-        if (pmb887x_mmicif_bus_config_read(p->bus, p->host_index, &config_value))
+        if (ifx_mmicif_bus_config_read(p->bus, p->host_index, &config_value))
             value = config_value;
         p->host_index_valid = false;
     } else if (p->host_address_valid && mode == MMICIF_TRANSFER_CONFIG_MODE_READ) {
@@ -291,7 +287,7 @@ static uint64_t mmicif_mmap_read(void *opaque, hwaddr haddr, unsigned size) {
             p->host_read_value_valid = false;
             success = true;
         } else {
-            success = pmb887x_mmicif_bus_read(p->bus, p->host_address, &endpoint_value);
+            success = ifx_mmicif_bus_read(p->bus, p->host_address, &endpoint_value);
             if (success)
                 value = endpoint_value;
         }
@@ -303,7 +299,7 @@ static uint64_t mmicif_mmap_read(void *opaque, hwaddr haddr, unsigned size) {
 }
 
 static void mmicif_mmap_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
-    pmb887x_mmicif_t *p = opaque;
+    IfxMmicif *p = opaque;
     uint32_t mode = p->transfer_config & MMICIF_TRANSFER_CONFIG_MODE;
 
     if (haddr == MMICIF_HOST_STATUS_OFFSET) {
@@ -324,7 +320,7 @@ static void mmicif_mmap_write(void *opaque, hwaddr haddr, uint64_t value, unsign
     }
 
     if (p->host_index_valid) {
-        pmb887x_mmicif_bus_config_write(p->bus, p->host_index, value);
+        ifx_mmicif_bus_config_write(p->bus, p->host_index, value);
         p->host_index_valid = false;
         return;
     }
@@ -334,7 +330,7 @@ static void mmicif_mmap_write(void *opaque, hwaddr haddr, uint64_t value, unsign
         p->host_address_valid = true;
         p->host_read_value_valid = false;
         if (mode == MMICIF_TRANSFER_CONFIG_MODE_READ) {
-            if (pmb887x_mmicif_bus_read(p->bus, p->host_address, &p->host_read_value)) {
+            if (ifx_mmicif_bus_read(p->bus, p->host_address, &p->host_read_value)) {
                 p->host_read_value_valid = true;
                 p->host_status |= MMICIF_HOST_STATUS_READ_READY;
             }
@@ -342,7 +338,7 @@ static void mmicif_mmap_write(void *opaque, hwaddr haddr, uint64_t value, unsign
         return;
     }
 
-    if (mode == MMICIF_TRANSFER_CONFIG_MODE_WRITE && pmb887x_mmicif_bus_write(p->bus, p->host_address, value))
+    if (mode == MMICIF_TRANSFER_CONFIG_MODE_WRITE && ifx_mmicif_bus_write(p->bus, p->host_address, value))
         p->host_address += sizeof(uint32_t);
 }
 
@@ -357,18 +353,18 @@ static const MemoryRegionOps mmicif_mmap_ops = {
 };
 
 static void mmicif_init(Object *obj) {
-    pmb887x_mmicif_t *p = PMB887X_MMICIF(obj);
-    pmb887x_clc_init(&p->clc, DEVICE(obj));
-    memory_region_init_io(&p->mmio, obj, &mmicif_io_ops, p, TYPE_PMB887X_MMICIF, MMICIF_IO_SIZE);
+    IfxMmicif *p = IFX_MMICIF(obj);
+    ifx_clc_init(&p->clc, DEVICE(obj));
+    memory_region_init_io(&p->mmio, obj, &mmicif_io_ops, p, TYPE_IFX_MMICIF, MMICIF_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
-    memory_region_init_io(&p->mmap, obj, &mmicif_mmap_ops, p, "pmb887x-mmicif-mmap", MMICIF_MMAP_SIZE);
+    memory_region_init_io(&p->mmap, obj, &mmicif_mmap_ops, p, "ifx-mmicif-mmap", MMICIF_MMAP_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmap);
-    p->bus = PMB887X_MMICIF_BUS(qbus_new(TYPE_PMB887X_MMICIF_BUS, DEVICE(obj), TYPE_PMB887X_MMICIF));
+    p->bus = IFX_MMICIF_BUS(qbus_new(TYPE_IFX_MMICIF_BUS, DEVICE(obj), TYPE_IFX_MMICIF));
 }
 
 static void mmicif_reset(DeviceState *dev) {
-    pmb887x_mmicif_t *p = PMB887X_MMICIF(dev);
-    pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
+    IfxMmicif *p = IFX_MMICIF(dev);
+    ifx_clc_set(&p->clc, MOD_CLC_DISR);
     p->config = 0;
     p->unk2c = 0;
     p->unk44 = 0;
@@ -389,17 +385,17 @@ static void mmicif_reset(DeviceState *dev) {
 }
 
 static void mmicif_realize(DeviceState *dev, Error **errp) {
-    pmb887x_mmicif_t *p = PMB887X_MMICIF(dev);
+    IfxMmicif *p = IFX_MMICIF(dev);
 
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_mmicif_debug_regs);
-    pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
+    ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_mmicif_debug_regs);
+    ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
     debug_channel_attach_mr(&p->dbg, &p->mmap, MMICIF_MMAP_BASE);
-    pmb887x_clc_guard_extra_mmio(&p->clc, &p->dbg, &p->mmap, PMB887X_CLC_ABORT_READ_WHEN_OFF);
+    ifx_clc_guard_extra_mmio(&p->clc, &p->dbg, &p->mmap, IFX_CLC_ABORT_READ_WHEN_OFF);
 }
 
 static const Property mmicif_properties[] = {
-    DEFINE_PROP_UINT32("revision", pmb887x_mmicif_t, revision, 0),
-    DEFINE_PROP_LINK("bus", pmb887x_mmicif_t, bus, TYPE_PMB887X_MMICIF_BUS, pmb887x_mmicif_bus_t *),
+    DEFINE_PROP_UINT32("revision", IfxMmicif, revision, 0),
+    DEFINE_PROP_LINK("bus", IfxMmicif, bus, TYPE_IFX_MMICIF_BUS, IfxMmicifBus *),
 };
 
 static void mmicif_class_init(ObjectClass *klass, const void *data) {
@@ -410,9 +406,9 @@ static void mmicif_class_init(ObjectClass *klass, const void *data) {
 }
 
 static const TypeInfo mmicif_info = {
-    .name = TYPE_PMB887X_MMICIF,
+    .name = TYPE_IFX_MMICIF,
     .parent = TYPE_SYS_BUS_DEVICE,
-    .instance_size = sizeof(pmb887x_mmicif_t),
+    .instance_size = sizeof(IfxMmicif),
     .instance_init = mmicif_init,
     .class_init = mmicif_class_init,
 };

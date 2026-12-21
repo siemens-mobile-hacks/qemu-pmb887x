@@ -1,6 +1,4 @@
-/*
- * Automatic Frequency Correction
- * */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
 #include "system/memory.h"
@@ -9,27 +7,25 @@
 #include "regs.h"
 #include "hw/ifx/mod.h"
 
-#define TYPE_PMB887X_AFC    "pmb887x-afc"
-#define PMB887X_AFC(obj)    OBJECT_CHECK(pmb887x_afc_t, (obj), TYPE_PMB887X_AFC)
+#define TYPE_IFX_AFC    "ifx-afc"
+OBJECT_DECLARE_SIMPLE_TYPE(IfxAfc, IFX_AFC)
 
-typedef struct pmb887x_afc_t pmb887x_afc_t;
-
-struct pmb887x_afc_t {
+struct IfxAfc {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    pmb887x_clc_reg_t clc;
+    IfxClc clc;
     uint32_t revision;
     uint32_t afcval;
 };
 
 static uint64_t afc_io_read(void *opaque, hwaddr haddr, unsigned size) {
-    pmb887x_afc_t *p = opaque;
+    IfxAfc *p = opaque;
     uint64_t value = 0;
 
     switch (haddr) {
         case AFC_CLC:
-            value = pmb887x_clc_get(&p->clc);
+            value = ifx_clc_get(&p->clc);
             break;
 
         case AFC_ID:
@@ -49,11 +45,11 @@ static uint64_t afc_io_read(void *opaque, hwaddr haddr, unsigned size) {
 }
 
 static void afc_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
-    pmb887x_afc_t *p = opaque;
+    IfxAfc *p = opaque;
 
     switch (haddr) {
         case AFC_CLC:
-            pmb887x_clc_set(&p->clc, value);
+            ifx_clc_set(&p->clc, value);
             break;
 
         case AFC_AFCVAL:
@@ -77,28 +73,28 @@ static const MemoryRegionOps afc_io_ops = {
 };
 
 static void afc_init(Object *obj) {
-    pmb887x_afc_t *p = PMB887X_AFC(obj);
-    pmb887x_clc_init(&p->clc, DEVICE(obj));
+    IfxAfc *p = IFX_AFC(obj);
+    ifx_clc_init(&p->clc, DEVICE(obj));
 
-    memory_region_init_io(&p->mmio, obj, &afc_io_ops, p, TYPE_PMB887X_AFC, AFC_IO_SIZE);
+    memory_region_init_io(&p->mmio, obj, &afc_io_ops, p, TYPE_IFX_AFC, AFC_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 }
 
 static void afc_reset(DeviceState *dev) {
-    pmb887x_afc_t *p = PMB887X_AFC(dev);
+    IfxAfc *p = IFX_AFC(dev);
 
-    pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
+    ifx_clc_set(&p->clc, MOD_CLC_DISR);
     p->afcval = 0;
 }
 
 static void afc_realize(DeviceState *dev, Error **errp) {
-    pmb887x_afc_t *p = PMB887X_AFC(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_afc_debug_regs);
-    pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
+    IfxAfc *p = IFX_AFC(dev);
+    ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_afc_debug_regs);
+    ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 }
 
 static const Property afc_properties[] = {
-    DEFINE_PROP_UINT32("revision", pmb887x_afc_t, revision, 0),
+    DEFINE_PROP_UINT32("revision", IfxAfc, revision, 0),
 };
 
 static void afc_class_init(ObjectClass *klass, const void *data) {
@@ -110,9 +106,9 @@ static void afc_class_init(ObjectClass *klass, const void *data) {
 }
 
 static const TypeInfo afc_info = {
-    .name = TYPE_PMB887X_AFC,
+    .name = TYPE_IFX_AFC,
     .parent = TYPE_SYS_BUS_DEVICE,
-    .instance_size = sizeof(pmb887x_afc_t),
+    .instance_size = sizeof(IfxAfc),
     .instance_init = afc_init,
     .class_init = afc_class_init,
 };

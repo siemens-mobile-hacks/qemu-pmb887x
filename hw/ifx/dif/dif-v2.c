@@ -1,7 +1,5 @@
-/*
- * Display Interface
- * */
-#define PMB887X_DIF_DUMP_BIT_MUX    0 // print bit mux config
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#define IFX_DIF_DUMP_BIT_MUX    0 // print bit mux config
 
 #include "qemu/osdep.h"
 #include "qemu/fifo32.h"
@@ -21,8 +19,8 @@
 #include "hw/dma/dma-sink.h"
 #include "hw/dma/dma-stream-reader.h"
 
-#define TYPE_PMB887X_DIF    "pmb887x-dif-v2"
-#define PMB887X_DIF(obj)    OBJECT_CHECK(pmb887x_dif_t, (obj), TYPE_PMB887X_DIF)
+#define TYPE_IFX_DIF    "ifx-dif-v2"
+OBJECT_DECLARE_SIMPLE_TYPE(IfxDif, IFX_DIF)
 
 #define FIFO_IO_SIZE    0x3FFF
 #define FIFO_SIZE       16
@@ -48,19 +46,18 @@
     DIFv2_ICR_TXLBREQ | DIFv2_ICR_TXBREQ \
 )
 
-typedef struct pmb887x_dif_t pmb887x_dif_t;
-typedef struct dif_tx_pass_t dif_tx_pass_t;
+typedef struct DifTxPass DifTxPass;
 
-static void dif_start_rx(pmb887x_dif_t *p);
-static void dif_start_tx(pmb887x_dif_t *p);
-static void dif_kernel_reset(pmb887x_dif_t *p, uint32_t new_state);
-static bool dif_is_running(pmb887x_dif_t *p);
-static void dif_tx_from_fifo(pmb887x_dif_t *p);
-static void dif_update_mux(pmb887x_dif_t *p);
-static void dif_work(pmb887x_dif_t *p);
-static uint16_t dif_bus_transfer(pmb887x_dif_t *p, uint16_t value);
-static int64_t dif_tx_reserve_horizon(pmb887x_dif_t *p, int64_t wake_ns, uint32_t burst_stages);
-static bool dif_tx_run_hidden_bursts(pmb887x_dif_t *p);
+static void dif_start_rx(IfxDif *p);
+static void dif_start_tx(IfxDif *p);
+static void dif_kernel_reset(IfxDif *p, uint32_t new_state);
+static bool dif_is_running(IfxDif *p);
+static void dif_tx_from_fifo(IfxDif *p);
+static void dif_update_mux(IfxDif *p);
+static void dif_work(IfxDif *p);
+static uint16_t dif_bus_transfer(IfxDif *p, uint16_t value);
+static int64_t dif_tx_reserve_horizon(IfxDif *p, int64_t wake_ns, uint32_t burst_stages);
+static bool dif_tx_run_hidden_bursts(IfxDif *p);
 
 enum DIFIrqType {
     DIF_RX_SINGLE_IRQ = 0,
@@ -75,7 +72,7 @@ enum DIFWorkState {
     DIF_STATE_RX,
 };
 
-struct pmb887x_dif_t {
+struct IfxDif {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
@@ -142,9 +139,9 @@ struct pmb887x_dif_t {
     uint32_t txfifo_cfg;
     uint32_t tps_ctrl;
 
-    pmb887x_clc_reg_t clc;
-    pmb887x_srb_reg_t srb;
-    pmb887x_srb_ext_reg_t srb_err;
+    IfxClc clc;
+    IfxSrb srb;
+    IfxSrbExt srb_err;
 
     Fifo32 tx_fifo;
     Fifo32 tx_csreg_fifo;
@@ -184,7 +181,7 @@ struct pmb887x_dif_t {
     bool are_dma_requests_driven;
 };
 
-struct dif_tx_pass_t {
+struct DifTxPass {
     uint32_t align;
     uint32_t lanes_per_entry;
     uint32_t word_bits;
@@ -198,33 +195,33 @@ struct dif_tx_pass_t {
     uint32_t parallel_words[DIF_TX_PASS_MAX_BUS_WORDS];
 };
 
-static inline uint32_t dif_get_transfer_csreg(pmb887x_dif_t *p) {
+static inline uint32_t dif_get_transfer_csreg(IfxDif *p) {
     return p->is_tx_csreg_active ? p->tx_csreg : p->csreg;
 }
 
-static inline uint32_t dif_get_rx_align(pmb887x_dif_t *p) {
+static inline uint32_t dif_get_rx_align(IfxDif *p) {
     return MIN(1 << ((p->rxfifo_cfg & DIFv2_RXFIFO_CFG_RXFA) >> DIFv2_RXFIFO_CFG_RXFA_SHIFT), 4);
 }
 
-static inline uint32_t dif_get_tx_align(pmb887x_dif_t *p) {
+static inline uint32_t dif_get_tx_align(IfxDif *p) {
     return MIN(1 << ((p->txfifo_cfg & DIFv2_TXFIFO_CFG_TXFA) >> DIFv2_TXFIFO_CFG_TXFA_SHIFT), 4);
 }
 
-static inline uint32_t dif_get_rx_burst_size(pmb887x_dif_t *p) {
+static inline uint32_t dif_get_rx_burst_size(IfxDif *p) {
     uint32_t bs = 1 << ((p->rxfifo_cfg & DIFv2_RXFIFO_CFG_RXBS) >> DIFv2_RXFIFO_CFG_RXBS_SHIFT);
     return bs * (4 / dif_get_rx_align(p));
 }
 
-static inline uint32_t dif_get_tx_burst_size(pmb887x_dif_t *p) {
+static inline uint32_t dif_get_tx_burst_size(IfxDif *p) {
     uint32_t bs = 1 << ((p->txfifo_cfg & DIFv2_TXFIFO_CFG_TXBS) >> DIFv2_TXFIFO_CFG_TXBS_SHIFT);
     return bs * (4 / dif_get_tx_align(p));
 }
 
-static inline bool dif_is_serial(pmb887x_dif_t *p) {
+static inline bool dif_is_serial(IfxDif *p) {
     return (p->perreg & DIFv2_PERREG_DIFPERMODE) == DIFv2_PERREG_DIFPERMODE_SERIAL;
 }
 
-static inline uint32_t dif_get_bsconf_word_count(pmb887x_dif_t *p) {
+static inline uint32_t dif_get_bsconf_word_count(IfxDif *p) {
     uint32_t csreg = dif_get_transfer_csreg(p);
 
     switch ((csreg & DIFv2_CSREG_BSCONF)) {
@@ -246,11 +243,11 @@ static inline uint32_t dif_get_bsconf_word_count(pmb887x_dif_t *p) {
     g_assert_not_reached();
 }
 
-static inline uint32_t dif_get_word_bits(pmb887x_dif_t *p) {
+static inline uint32_t dif_get_word_bits(IfxDif *p) {
     return ((p->con & DIFv2_CON_BM) >> DIFv2_CON_BM_SHIFT) + 1;
 }
 
-static inline uint32_t dif_get_tx_word_bits(pmb887x_dif_t *p) {
+static inline uint32_t dif_get_tx_word_bits(IfxDif *p) {
     if (!dif_is_serial(p))
         return 8;
 
@@ -262,11 +259,11 @@ static inline uint32_t dif_get_word_mask(uint32_t word_bits) {
     return word_bits >= 32 ? 0xFFFFFFFFU : (1U << word_bits) - 1;
 }
 
-static inline bool dif_is_pbc_enabled(pmb887x_dif_t *p) {
+static inline bool dif_is_pbc_enabled(IfxDif *p) {
     return (p->pbccon & DIFv2_PBCCON_PBBCONV_MODE) != 0;
 }
 
-static int64_t dif_get_now_ps(pmb887x_dif_t *p) {
+static int64_t dif_get_now_ps(IfxDif *p) {
     if (p->in_schedule && p->has_schedule_time)
         return p->schedule_time_ps;
 
@@ -279,8 +276,8 @@ static int64_t dif_get_now_ps(pmb887x_dif_t *p) {
 }
 
 /* bsp dif-v2-timings: a parallel bus word takes ((ACCESSCYCLE - 1) mod 32) + 2 module clock cycles. */
-static uint64_t dif_get_bus_word_ps(pmb887x_dif_t *p) {
-    uint32_t hz = pmb887x_clc_get_hz(&p->clc);
+static uint64_t dif_get_bus_word_ps(IfxDif *p) {
+    uint32_t hz = ifx_clc_get_hz(&p->clc);
     if (dif_is_serial(p) || hz == 0)
         return 0;
 
@@ -289,7 +286,7 @@ static uint64_t dif_get_bus_word_ps(pmb887x_dif_t *p) {
     return cycles * PS_PER_S / hz;
 }
 
-static void dif_retire_tx_bus(pmb887x_dif_t *p) {
+static void dif_retire_tx_bus(IfxDif *p) {
     int64_t now_ps = dif_get_now_ps(p);
     while (p->tx_bus_count != 0 && p->tx_bus_end_ps[p->tx_bus_first] <= now_ps) {
         p->tx_bus_first = (p->tx_bus_first + 1) % FIFO_SIZE;
@@ -297,7 +294,7 @@ static void dif_retire_tx_bus(pmb887x_dif_t *p) {
     }
 }
 
-static void dif_reset_tx_bus(pmb887x_dif_t *p) {
+static void dif_reset_tx_bus(IfxDif *p) {
     timer_del(p->tx_bus_timer);
     p->tx_bus_first = 0;
     p->tx_bus_count = 0;
@@ -306,11 +303,11 @@ static void dif_reset_tx_bus(pmb887x_dif_t *p) {
     p->tx_bus_stop_ps = 0;
 }
 
-static uint32_t dif_get_tx_fifo_level(pmb887x_dif_t *p) {
+static uint32_t dif_get_tx_fifo_level(IfxDif *p) {
     return fifo32_num_used(&p->tx_fifo) + p->tx_bus_count;
 }
 
-static bool dif_has_tx_fifo_free(pmb887x_dif_t *p, uint32_t stages) {
+static bool dif_has_tx_fifo_free(IfxDif *p, uint32_t stages) {
     if (FIFO_SIZE - dif_get_tx_fifo_level(p) >= stages)
         return true;
 
@@ -318,7 +315,7 @@ static bool dif_has_tx_fifo_free(pmb887x_dif_t *p, uint32_t stages) {
     return FIFO_SIZE - dif_get_tx_fifo_level(p) >= stages;
 }
 
-static void dif_occupy_tx_bus(pmb887x_dif_t *p, uint64_t word_ps) {
+static void dif_occupy_tx_bus(IfxDif *p, uint64_t word_ps) {
     uint32_t words = p->tx_bus_words;
     p->tx_bus_words = 0;
     if (word_ps == 0 || words == 0)
@@ -331,7 +328,7 @@ static void dif_occupy_tx_bus(pmb887x_dif_t *p, uint64_t word_ps) {
     p->tx_bus_free_ps = end_ps;
 }
 
-static void dif_wake_on_tx_fifo_free(pmb887x_dif_t *p, uint32_t stages) {
+static void dif_wake_on_tx_fifo_free(IfxDif *p, uint32_t stages) {
     uint32_t retiring_stages = stages - (FIFO_SIZE - dif_get_tx_fifo_level(p));
     if (p->tx_bus_count < retiring_stages)
         return;
@@ -341,7 +338,7 @@ static void dif_wake_on_tx_fifo_free(pmb887x_dif_t *p, uint32_t stages) {
     timer_mod_deferred_ns(p->tx_bus_timer, wake_ns, dif_tx_reserve_horizon(p, wake_ns, stages));
 }
 
-static uint32_t dif_get_pin_levels(pmb887x_dif_t *p) {
+static uint32_t dif_get_pin_levels(IfxDif *p) {
     uint32_t csreg = dif_get_transfer_csreg(p);
     uint32_t active_pins = (
         ((csreg & DIFv2_CSREG_CS1) ? DIFv2_PERREG_CS1POL : 0) |
@@ -353,7 +350,7 @@ static uint32_t dif_get_pin_levels(pmb887x_dif_t *p) {
     return ~(active_pins ^ p->perreg) & DIF_PINS_POLARITY_MASK;
 }
 
-static void dif_update_gpio_state(pmb887x_dif_t *p) {
+static void dif_update_gpio_state(IfxDif *p) {
     uint32_t pin_levels = dif_get_pin_levels(p);
     uint32_t changed_pins = p->are_pins_driven ? pin_levels ^ p->pin_levels : DIF_PINS_POLARITY_MASK;
     if (changed_pins == 0)
@@ -383,7 +380,7 @@ static void dif_update_gpio_state(pmb887x_dif_t *p) {
     }
 }
 
-static void dif_schedule(pmb887x_dif_t *p) {
+static void dif_schedule(IfxDif *p) {
     p->transfer_pending = true;
     if (p->in_schedule)
         return;
@@ -393,14 +390,14 @@ static void dif_schedule(pmb887x_dif_t *p) {
     while (p->transfer_pending) {
         p->transfer_pending = false;
         dif_work(p);
-        if (pmb887x_srb_get_ris(&p->srb) != 0)
+        if (ifx_srb_get_ris(&p->srb) != 0)
             break;
     }
     p->in_schedule = false;
 }
 
-static void dif_trigger_dma(pmb887x_dif_t *p) {
-    uint32_t requests = pmb887x_srb_get_ris_dma(&p->srb) & (DIF_TX_DMA_REQUESTS | DIF_RX_DMA_REQUESTS);
+static void dif_trigger_dma(IfxDif *p) {
+    uint32_t requests = ifx_srb_get_ris_dma(&p->srb) & (DIF_TX_DMA_REQUESTS | DIF_RX_DMA_REQUESTS);
     if (p->dmac_tx_clr)
         requests &= ~DIF_TX_DMA_REQUESTS;
     if (p->dmac_rx_clr)
@@ -432,7 +429,7 @@ static void dif_trigger_dma(pmb887x_dif_t *p) {
     }
 }
 
-static void dif_tx_fifo_req(pmb887x_dif_t *p) {
+static void dif_tx_fifo_req(IfxDif *p) {
     if (p->tx_fifo_req)
         return;
 
@@ -449,7 +446,7 @@ static void dif_tx_fifo_req(pmb887x_dif_t *p) {
             dif_wake_on_tx_fifo_free(p, burst_req_count);
             return;
         }
-        pmb887x_srb_set_isr(&p->srb, DIFv2_ISR_TXBREQ);
+        ifx_srb_set_isr(&p->srb, DIFv2_ISR_TXBREQ);
         p->tx_fifo_req = true;
         return;
     }
@@ -473,21 +470,21 @@ static void dif_tx_fifo_req(pmb887x_dif_t *p) {
 
     if (is_flow_controlled) {
         if (tx_words_remaining > burst_req_size) {
-            pmb887x_srb_set_isr(&p->srb, DIFv2_ISR_TXBREQ);
+            ifx_srb_set_isr(&p->srb, DIFv2_ISR_TXBREQ);
         } else if (pending_req_count == burst_req_count) {
-            pmb887x_srb_set_isr(&p->srb, DIFv2_ISR_TXLBREQ);
+            ifx_srb_set_isr(&p->srb, DIFv2_ISR_TXLBREQ);
         } else if (tx_words_remaining > single_req_size) {
-            pmb887x_srb_set_isr(&p->srb, DIFv2_ISR_TXSREQ);
+            ifx_srb_set_isr(&p->srb, DIFv2_ISR_TXSREQ);
         } else {
-            pmb887x_srb_set_isr(&p->srb, DIFv2_ISR_TXLSREQ);
+            ifx_srb_set_isr(&p->srb, DIFv2_ISR_TXLSREQ);
         }
     } else {
-        pmb887x_srb_set_isr(&p->srb, DIFv2_ISR_TXBREQ);
+        ifx_srb_set_isr(&p->srb, DIFv2_ISR_TXBREQ);
     }
     p->tx_fifo_req = true;
 }
 
-static void dif_rx_fifo_req(pmb887x_dif_t *p) {
+static void dif_rx_fifo_req(IfxDif *p) {
     if (p->state != DIF_STATE_TX && p->state != DIF_STATE_RX)
         return;
     if (p->rx_fifo_req)
@@ -508,35 +505,35 @@ static void dif_rx_fifo_req(pmb887x_dif_t *p) {
         if (!is_packet_complete) {
             if (p->rx_words_in_fifo < burst_req_size)
                 return;
-            pmb887x_srb_set_isr(&p->srb, DIFv2_ISR_RXBREQ);
+            ifx_srb_set_isr(&p->srb, DIFv2_ISR_RXBREQ);
         } else if (pending_req_count == burst_req_count) {
-            pmb887x_srb_set_isr(&p->srb, DIFv2_ISR_RXLBREQ);
+            ifx_srb_set_isr(&p->srb, DIFv2_ISR_RXLBREQ);
         } else if (p->rx_words_in_fifo > single_req_size) {
-            pmb887x_srb_set_isr(&p->srb, DIFv2_ISR_RXSREQ);
+            ifx_srb_set_isr(&p->srb, DIFv2_ISR_RXSREQ);
         } else {
-            pmb887x_srb_set_isr(&p->srb, DIFv2_ISR_RXLSREQ);
+            ifx_srb_set_isr(&p->srb, DIFv2_ISR_RXLSREQ);
         }
     } else if (p->rx_words_in_fifo >= burst_req_size) {
-        pmb887x_srb_set_isr(&p->srb, DIFv2_ISR_RXBREQ);
+        ifx_srb_set_isr(&p->srb, DIFv2_ISR_RXBREQ);
     } else {
-        pmb887x_srb_set_isr(&p->srb, DIFv2_ISR_RXSREQ);
+        ifx_srb_set_isr(&p->srb, DIFv2_ISR_RXSREQ);
     }
     p->rx_fifo_req = true;
 }
 
-static void dif_fifo_req(pmb887x_dif_t *p) {
+static void dif_fifo_req(IfxDif *p) {
     dif_tx_fifo_req(p);
     dif_rx_fifo_req(p);
 }
 
-static void dif_fifo_clr_req(pmb887x_dif_t *p, uint32_t mask) {
+static void dif_fifo_clr_req(IfxDif *p, uint32_t mask) {
     if ((mask & (DIFv2_ICR_TXLSREQ | DIFv2_ICR_TXSREQ | DIFv2_ICR_TXLBREQ | DIFv2_ICR_TXBREQ)) != 0)
         p->tx_fifo_req = false;
     if ((mask & (DIFv2_ICR_RXLSREQ | DIFv2_ICR_RXSREQ | DIFv2_ICR_RXLBREQ | DIFv2_ICR_RXBREQ)) != 0)
         p->rx_fifo_req = false;
 }
 
-static void dif_kernel_reset_state(pmb887x_dif_t *p, uint32_t new_state) {
+static void dif_kernel_reset_state(IfxDif *p, uint32_t new_state) {
     p->state = new_state;
     p->tx_words_remaining = 0;
     p->rx_words_remaining = 0;
@@ -546,19 +543,19 @@ static void dif_kernel_reset_state(pmb887x_dif_t *p, uint32_t new_state) {
     dif_update_gpio_state(p);
 }
 
-static void dif_kernel_reset(pmb887x_dif_t *p, uint32_t new_state) {
+static void dif_kernel_reset(IfxDif *p, uint32_t new_state) {
     dif_kernel_reset_state(p, new_state);
     dif_schedule(p);
 }
 
-static void dif_reset_rx_fifo(pmb887x_dif_t *p) {
+static void dif_reset_rx_fifo(IfxDif *p) {
     fifo32_reset(&p->rx_fifo);
     p->rx_words_in_fifo = 0;
     p->rx_buffer = 0;
     p->rx_buffer_word_count = 0;
 }
 
-static inline uint32_t dif_mux(pmb887x_dif_t *p, uint32_t value) {
+static inline uint32_t dif_mux(IfxDif *p, uint32_t value) {
     if (p->is_mux_stale)
         dif_update_mux(p);
 
@@ -575,7 +572,7 @@ static inline uint32_t dif_mux(pmb887x_dif_t *p, uint32_t value) {
     return ((selected & p->mux_select_mask) | p->mux_constant_bits) ^ p->invert_bit;
 }
 
-static uint32_t dif_convert_color(pmb887x_dif_t *p, uint32_t value) {
+static uint32_t dif_convert_color(IfxDif *p, uint32_t value) {
     int32_t input[3] = {
         value & 0xFF,
         (value >> 8) & 0xFF,
@@ -604,17 +601,17 @@ static uint32_t dif_convert_color(pmb887x_dif_t *p, uint32_t value) {
     return output;
 }
 
-static void dif_rx_from_bus(pmb887x_dif_t *p);
+static void dif_rx_from_bus(IfxDif *p);
 
-static void dif_tx_fifo_push(pmb887x_dif_t *p, uint32_t value) {
+static void dif_tx_fifo_push(IfxDif *p, uint32_t value) {
     fifo32_push(&p->tx_fifo, value);
     fifo32_push(&p->tx_csreg_fifo, p->csreg);
 }
 
-static void dif_fifo_write(pmb887x_dif_t *p, uint32_t value) {
+static void dif_fifo_write(IfxDif *p, uint32_t value) {
     if (!dif_has_tx_fifo_free(p, 1)) {
         DEBUG_LOG(&p->dbg, "TX FIFO overflow!\n");
-        pmb887x_srb_ext_set_isr(&p->srb_err, DIFv2_ERRIRQSS_TXFOFL);
+        ifx_srb_ext_set_isr(&p->srb_err, DIFv2_ERRIRQSS_TXFOFL);
         dif_kernel_reset(p, DIF_STATE_NONE);
         return;
     }
@@ -626,7 +623,7 @@ static void dif_fifo_write(pmb887x_dif_t *p, uint32_t value) {
     dif_schedule(p);
 }
 
-static bool dif_can_write_tx_block(pmb887x_dif_t *p, uint32_t count) {
+static bool dif_can_write_tx_block(IfxDif *p, uint32_t count) {
     if (dif_is_serial(p))
         return false;
     if (!p->tx_fifo_req)
@@ -645,7 +642,7 @@ static bool dif_can_write_tx_block(pmb887x_dif_t *p, uint32_t count) {
     return p->tx_words_remaining > queued_words + (count - 1) * words_per_entry;
 }
 
-static void dif_tx_trace_block(pmb887x_dif_t *p, hwaddr addr, const uint8_t *data, uint32_t count, bool is_increment) {
+static void dif_tx_trace_block(IfxDif *p, hwaddr addr, const uint8_t *data, uint32_t count, bool is_increment) {
     for (uint32_t i = 0; i < count; i++) {
         hwaddr word_addr = is_increment ? addr + i * sizeof(uint32_t) : addr;
         uint32_t value = ldl_le_p(data + i * sizeof(uint32_t));
@@ -654,12 +651,12 @@ static void dif_tx_trace_block(pmb887x_dif_t *p, hwaddr addr, const uint8_t *dat
     }
 }
 
-static void dif_tx_push_words(pmb887x_dif_t *p, const uint8_t *data, uint32_t count) {
+static void dif_tx_push_words(IfxDif *p, const uint8_t *data, uint32_t count) {
     for (uint32_t i = 0; i < count; i++)
         dif_tx_fifo_push(p, ldl_le_p(data + i * sizeof(uint32_t)));
 }
 
-static void dif_tx_push_block(pmb887x_dif_t *p, hwaddr addr, const uint8_t *data, uint32_t count, bool is_increment) {
+static void dif_tx_push_block(IfxDif *p, hwaddr addr, const uint8_t *data, uint32_t count, bool is_increment) {
     dif_tx_trace_block(p, addr, data, count, is_increment);
     dif_tx_push_words(p, data, count);
 }
@@ -674,7 +671,7 @@ static bool dif_dma_write_block(
     bool is_increment,
     DMAStream *stream
 ) {
-    pmb887x_dif_t *p = PMB887X_DIF(sink);
+    IfxDif *p = IFX_DIF(sink);
     if (mr != &p->mmio)
         return false;
     if (width != sizeof(uint32_t))
@@ -692,12 +689,12 @@ static bool dif_dma_write_block(
     return true;
 }
 
-static void dif_fifo_read(pmb887x_dif_t *p, uint64_t *value) {
+static void dif_fifo_read(IfxDif *p, uint64_t *value) {
     /* The read pops the RX FIFO and may reset the kernel, so it changes the state like a write */
     qemu_clock_revoke_deferred();
     if (fifo32_is_empty(&p->rx_fifo)) {
         DEBUG_LOG(&p->dbg, "RX FIFO underflow!\n");
-        pmb887x_srb_ext_set_isr(&p->srb_err, DIFv2_ERRIRQSS_RXFUFL);
+        ifx_srb_ext_set_isr(&p->srb_err, DIFv2_ERRIRQSS_RXFUFL);
         dif_kernel_reset(p, DIF_STATE_NONE);
         return;
     }
@@ -713,11 +710,11 @@ static void dif_fifo_read(pmb887x_dif_t *p, uint64_t *value) {
     }
 }
 
-static bool dif_is_running(pmb887x_dif_t *p) {
-    return pmb887x_clc_get_hz(&p->clc) != 0 && p->runctrl;
+static bool dif_is_running(IfxDif *p) {
+    return ifx_clc_get_hz(&p->clc) != 0 && p->runctrl;
 }
 
-static void dif_start_tx(pmb887x_dif_t *p) {
+static void dif_start_tx(IfxDif *p) {
     if (!dif_is_running(p) || p->state != DIF_STATE_NONE)
         return;
 
@@ -742,7 +739,7 @@ static void dif_start_tx(pmb887x_dif_t *p) {
     dif_schedule(p);
 }
 
-static void dif_start_rx(pmb887x_dif_t *p) {
+static void dif_start_rx(IfxDif *p) {
     if (!dif_is_running(p) || p->state != DIF_STATE_NONE)
         return;
 
@@ -767,7 +764,7 @@ static void dif_start_rx(pmb887x_dif_t *p) {
     dif_fifo_req(p);
 }
 
-static bool dif_push_rx_word(pmb887x_dif_t *p, uint16_t value) {
+static bool dif_push_rx_word(IfxDif *p, uint16_t value) {
     uint32_t align = dif_get_rx_align(p);
 
     p->rx_buffer |= ((uint32_t) value << (p->rx_buffer_word_count * align * 8));
@@ -778,7 +775,7 @@ static bool dif_push_rx_word(pmb887x_dif_t *p, uint16_t value) {
 
         if (fifo32_is_full(&p->rx_fifo)) {
             DEBUG_LOG(&p->dbg, "RX FIFO overflow!\n");
-            pmb887x_srb_ext_set_isr(&p->srb_err, DIFv2_ERRIRQSS_RXFOFL);
+            ifx_srb_ext_set_isr(&p->srb_err, DIFv2_ERRIRQSS_RXFOFL);
             dif_kernel_reset(p, DIF_STATE_NONE);
             return false;
         }
@@ -797,13 +794,13 @@ static bool dif_push_rx_word(pmb887x_dif_t *p, uint16_t value) {
     return true;
 }
 
-static bool dif_flush_rx_buffer(pmb887x_dif_t *p) {
+static bool dif_flush_rx_buffer(IfxDif *p) {
     if (p->rx_buffer_word_count != 0) {
         uint32_t received_words = p->rx_buffer_word_count;
 
         if (fifo32_is_full(&p->rx_fifo)) {
             DEBUG_LOG(&p->dbg, "RX FIFO overflow!\n");
-            pmb887x_srb_ext_set_isr(&p->srb_err, DIFv2_ERRIRQSS_RXFOFL);
+            ifx_srb_ext_set_isr(&p->srb_err, DIFv2_ERRIRQSS_RXFOFL);
             dif_kernel_reset(p, DIF_STATE_NONE);
             return false;
         }
@@ -822,7 +819,7 @@ static bool dif_flush_rx_buffer(pmb887x_dif_t *p) {
     return true;
 }
 
-static void dif_rx_from_bus(pmb887x_dif_t *p) {
+static void dif_rx_from_bus(IfxDif *p) {
     if (p->state != DIF_STATE_RX || (p->startlcdrd & DIFv2_STARTLCDRD_STARTREAD) == 0)
         return;
 
@@ -845,14 +842,14 @@ static void dif_rx_from_bus(pmb887x_dif_t *p) {
     }
 }
 
-static uint16_t dif_bus_transfer(pmb887x_dif_t *p, uint16_t value) {
+static uint16_t dif_bus_transfer(IfxDif *p, uint16_t value) {
     if (dif_is_serial(p) && (p->con & DIFv2_CON_LB) != 0)
         return value;
 
     return ssi_transfer(p->bus, value);
 }
 
-static bool dif_send_word(pmb887x_dif_t *p, uint16_t value) {
+static bool dif_send_word(IfxDif *p, uint16_t value) {
     DEBUG_LOG(&p->dbg, "BUS %03X cd=%d\n", value, (dif_get_transfer_csreg(p) & DIFv2_CSREG_CD) != 0);
 
     uint16_t received = dif_bus_transfer(p, value);
@@ -863,13 +860,13 @@ static bool dif_send_word(pmb887x_dif_t *p, uint16_t value) {
     return true;
 }
 
-static void dif_send_parallel_words(pmb887x_dif_t *p, const uint32_t *words, uint32_t count) {
+static void dif_send_parallel_words(IfxDif *p, const uint32_t *words, uint32_t count) {
     DEBUG_LOG(&p->dbg, "BUS %u words cd=%d\n", count, (dif_get_transfer_csreg(p) & DIFv2_CSREG_CD) != 0);
 
     ssi_transfer_block(p->bus, words, NULL, count);
 }
 
-static bool dif_convert_word(pmb887x_dif_t *p, uint16_t value, uint32_t *output) {
+static bool dif_convert_word(IfxDif *p, uint16_t value, uint32_t *output) {
     if (!dif_is_pbc_enabled(p)) {
         uint32_t word_mask = dif_get_word_mask(dif_get_tx_word_bits(p));
 
@@ -891,7 +888,7 @@ static bool dif_convert_word(pmb887x_dif_t *p, uint16_t value, uint32_t *output)
     return true;
 }
 
-static bool dif_is_pbc_selection_valid(pmb887x_dif_t *p) {
+static bool dif_is_pbc_selection_valid(IfxDif *p) {
     uint32_t word_bits = dif_get_tx_word_bits(p);
 
     for (uint32_t output_bit = 0; output_bit < word_bits; output_bit++) {
@@ -951,7 +948,7 @@ static uint32_t dif_get_tx_lane(uint32_t value, uint32_t align, uint32_t lane) {
     return (value >> (lane * lane_bits)) & dif_get_word_mask(lane_bits);
 }
 
-static void dif_tx_pass_init(pmb887x_dif_t *p, dif_tx_pass_t *pass) {
+static void dif_tx_pass_init(IfxDif *p, DifTxPass *pass) {
     pass->align = dif_get_tx_align(p);
     pass->lanes_per_entry = 4 / pass->align;
     pass->word_bits = dif_get_tx_word_bits(p);
@@ -964,7 +961,7 @@ static void dif_tx_pass_init(pmb887x_dif_t *p, dif_tx_pass_t *pass) {
     pass->parallel_word_count = 0;
 }
 
-static bool dif_tx_pass_send_entry(pmb887x_dif_t *p, dif_tx_pass_t *pass, uint32_t value, uint32_t tx_csreg) {
+static bool dif_tx_pass_send_entry(IfxDif *p, DifTxPass *pass, uint32_t value, uint32_t tx_csreg) {
     if (pass->is_inband) {
         uint32_t inband_csreg = dif_txd_control_to_csreg(value);
 
@@ -1052,7 +1049,7 @@ static bool dif_tx_pass_send_entry(pmb887x_dif_t *p, dif_tx_pass_t *pass, uint32
     return true;
 }
 
-static bool dif_tx_pass_is_plain(pmb887x_dif_t *p, dif_tx_pass_t *pass) {
+static bool dif_tx_pass_is_plain(IfxDif *p, DifTxPass *pass) {
     bool is_plain_pass = !pass->is_inband && !pass->is_serial && !pass->is_pbc_enabled && pass->bsconf_word_count != 0;
     bool is_same_csreg = p->is_tx_csreg_active && p->tx_csreg == p->csreg;
     bool is_rx_idle = p->rx_words_in_fifo == 0 && !p->rx_fifo_req;
@@ -1060,7 +1057,7 @@ static bool dif_tx_pass_is_plain(pmb887x_dif_t *p, dif_tx_pass_t *pass) {
     return is_plain_pass && is_same_csreg && is_rx_idle && p->state == DIF_STATE_TX;
 }
 
-static void dif_tx_pass_send_plain_entry(pmb887x_dif_t *p, dif_tx_pass_t *pass, uint32_t value) {
+static void dif_tx_pass_send_plain_entry(IfxDif *p, DifTxPass *pass, uint32_t value) {
     p->tx_words_remaining -= MIN(pass->lanes_per_entry, p->tx_words_remaining);
     for (uint32_t lane = 0; lane < pass->lanes_per_entry; lane++) {
         uint32_t lane_value = dif_get_tx_lane(value, pass->align, lane);
@@ -1075,23 +1072,23 @@ static void dif_tx_pass_send_plain_entry(pmb887x_dif_t *p, dif_tx_pass_t *pass, 
     dif_occupy_tx_bus(p, pass->bus_word_ps);
 }
 
-static void dif_tx_pass_flush(pmb887x_dif_t *p, dif_tx_pass_t *pass) {
+static void dif_tx_pass_flush(IfxDif *p, DifTxPass *pass) {
     if (pass->parallel_word_count != 0)
         dif_send_parallel_words(p, pass->parallel_words, pass->parallel_word_count);
     pass->parallel_word_count = 0;
 }
 
-static void dif_tx_pass_finish(pmb887x_dif_t *p, dif_tx_pass_t *pass) {
+static void dif_tx_pass_finish(IfxDif *p, DifTxPass *pass) {
     dif_tx_pass_flush(p, pass);
     p->is_tx_csreg_active = false;
     dif_update_gpio_state(p);
 }
 
-static void dif_tx_from_fifo(pmb887x_dif_t *p) {
+static void dif_tx_from_fifo(IfxDif *p) {
     if (p->state != DIF_STATE_TX && p->state != DIF_STATE_NONE)
         return;
 
-    QEMU_UNINITIALIZED dif_tx_pass_t pass;
+    QEMU_UNINITIALIZED DifTxPass pass;
     bool is_drained = true;
 
     dif_tx_pass_init(p, &pass);
@@ -1109,7 +1106,7 @@ static void dif_tx_from_fifo(pmb887x_dif_t *p) {
     dif_tx_pass_finish(p, &pass);
 }
 
-static bool dif_tx_send_block(pmb887x_dif_t *p, dif_tx_pass_t *pass, const uint8_t *data, uint32_t count) {
+static bool dif_tx_send_block(IfxDif *p, DifTxPass *pass, const uint8_t *data, uint32_t count) {
     uint32_t sent = 0;
 
     while (sent < count && !dif_tx_pass_is_plain(p, pass)) {
@@ -1126,8 +1123,8 @@ static bool dif_tx_send_block(pmb887x_dif_t *p, dif_tx_pass_t *pass, const uint8
     return true;
 }
 
-static void dif_work(pmb887x_dif_t *p) {
-    if (pmb887x_clc_get_hz(&p->clc) == 0)
+static void dif_work(IfxDif *p) {
+    if (ifx_clc_get_hz(&p->clc) == 0)
         return;
 
     if (p->state == DIF_STATE_NONE) {
@@ -1153,7 +1150,7 @@ static void dif_work(pmb887x_dif_t *p) {
                     (p->is_pbc_pair_completed && dif_is_pbc_selection_valid(p))
                 );
                 if (is_phase_error)
-                    pmb887x_srb_ext_set_isr(&p->srb_err, DIFv2_ERRIRQSS_PHASE);
+                    ifx_srb_ext_set_isr(&p->srb_err, DIFv2_ERRIRQSS_PHASE);
                 dif_fifo_req(p);
                 if (p->rx_words_remaining == 0 && p->rx_words_in_fifo == 0) {
                     p->state = DIF_STATE_NONE;
@@ -1180,13 +1177,13 @@ static void dif_rx_refill(void *opaque) {
 }
 
 static void dif_tx_bus_wake(void *opaque) {
-    pmb887x_dif_t *p = opaque;
+    IfxDif *p = opaque;
 
     if (!dif_tx_run_hidden_bursts(p))
         dif_schedule(p);
 }
 
-static uint32_t dif_tx_count_hidden_bursts(pmb887x_dif_t *p, uint32_t burst_stages) {
+static uint32_t dif_tx_count_hidden_bursts(IfxDif *p, uint32_t burst_stages) {
     bool is_streaming = p->state == DIF_STATE_TX || (p->state == DIF_STATE_NONE && dif_is_running(p));
     bool is_rx_idle = p->rx_words_in_fifo == 0 && !p->rx_fifo_req;
     bool is_plain_tx = !dif_is_serial(p) && !dif_is_pbc_enabled(p) && !(p->perreg & DIFv2_PERREG_INBAND);
@@ -1194,7 +1191,7 @@ static uint32_t dif_tx_count_hidden_bursts(pmb887x_dif_t *p, uint32_t burst_stag
      * The stream serves each burst request in the pass of the wake that raised it, so a TX interrupt the
      * request raises is cleared at the same guest time, as it is without deferring.
      */
-    bool is_dma_only = (pmb887x_srb_get_dmae(&p->srb) & DIFv2_ISR_TXBREQ) != 0;
+    bool is_dma_only = (ifx_srb_get_dmae(&p->srb) & DIFv2_ISR_TXBREQ) != 0;
 
     if (!is_streaming)
         return 0;
@@ -1216,14 +1213,14 @@ static uint32_t dif_tx_count_hidden_bursts(pmb887x_dif_t *p, uint32_t burst_stag
     return MIN(DMA_STREAM_READER_MAX_BURSTS, tx_bursts - DIF_TX_VISIBLE_END_BURSTS);
 }
 
-static int64_t dif_tx_reserve_horizon(pmb887x_dif_t *p, int64_t wake_ns, uint32_t burst_stages) {
+static int64_t dif_tx_reserve_horizon(IfxDif *p, int64_t wake_ns, uint32_t burst_stages) {
     uint32_t bus_words_per_entry = (4 / dif_get_tx_align(p)) * MAX(dif_get_bsconf_word_count(p), 1);
     uint64_t burst_ps = (uint64_t) burst_stages * bus_words_per_entry * dif_get_bus_word_ps(p);
     uint32_t bursts = dif_tx_count_hidden_bursts(p, burst_stages);
     return dma_stream_reader_reserve_horizon(&p->tx_reader, wake_ns, burst_stages * sizeof(uint32_t), burst_ps, bursts);
 }
 
-static int64_t dif_tx_get_burst_wake_ns(pmb887x_dif_t *p, uint32_t burst_stages) {
+static int64_t dif_tx_get_burst_wake_ns(IfxDif *p, uint32_t burst_stages) {
     uint32_t retiring_stages = burst_stages - (FIFO_SIZE - dif_get_tx_fifo_level(p));
     if (p->tx_bus_count < retiring_stages)
         return -1;
@@ -1235,7 +1232,7 @@ static int64_t dif_tx_get_burst_wake_ns(pmb887x_dif_t *p, uint32_t burst_stages)
  * Runs the bursts the TX stream feeds the bus with up to the batch end of the timer pass, each at its own guest
  * time, as their bus wakes would run them one by one.
  */
-static bool dif_tx_run_hidden_bursts(pmb887x_dif_t *p) {
+static bool dif_tx_run_hidden_bursts(IfxDif *p) {
     uint32_t burst_stages = dif_get_tx_burst_size(p) / (4 / dif_get_tx_align(p));
     int64_t wake_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     int64_t end_ns = MIN(qemu_clock_get_batch_end_ns(), dif_tx_reserve_horizon(p, wake_ns, burst_stages));
@@ -1248,7 +1245,7 @@ static bool dif_tx_run_hidden_bursts(pmb887x_dif_t *p) {
         return false;
 
     QEMU_UNINITIALIZED uint8_t data[FIFO_SIZE * sizeof(uint32_t)];
-    QEMU_UNINITIALIZED dif_tx_pass_t pass;
+    QEMU_UNINITIALIZED DifTxPass pass;
     hwaddr addr = state.dest_addr - memory_region_to_absolute_addr(&p->mmio, 0);
     uint32_t bursts = 0;
     dif_tx_pass_init(p, &pass);
@@ -1290,7 +1287,7 @@ static bool dif_tx_run_hidden_bursts(pmb887x_dif_t *p) {
     return true;
 }
 
-static void dif_update_mux(pmb887x_dif_t *p) {
+static void dif_update_mux(IfxDif *p) {
     p->is_mux_stale = false;
     p->mux_select_mask = 0;
     p->mux_constant_bits = 0;
@@ -1337,7 +1334,7 @@ static void dif_update_mux(pmb887x_dif_t *p) {
         }
     }
 
-#if PMB887X_DIF_DUMP_BIT_MUX
+#if IFX_DIF_DUMP_BIT_MUX
     g_autoptr(GString) mux_str = g_string_new("");
     g_autoptr(GString) bcsel_str = g_string_new("");
     g_autoptr(GString) bc_str = g_string_new("");
@@ -1353,11 +1350,11 @@ static void dif_update_mux(pmb887x_dif_t *p) {
     DEBUG_LOG(&p->dbg,
         "BMREGx = { %08X, %08X, %08X, %08X, %08X, %08X }\n",
         p->bmreg[0], p->bmreg[1], p->bmreg[2],
-        p->bmreg[3],p->bmreg[4], p->bmreg[5]
+        p->bmreg[3], p->bmreg[4], p->bmreg[5]
     );
     DEBUG_LOG(&p->dbg,
         "BCSELx = { %08X, %08X }, BCREG = %08X, INVERT_BIT = %08X\n",
-         p->bcsel[0], p->bcsel[1], p->bcreg, p->invert_bit
+        p->bcsel[0], p->bcsel[1], p->bcreg, p->invert_bit
     );
     DEBUG_LOG(&p->dbg, "   MUX: %s\n", mux_str->str);
     DEBUG_LOG(&p->dbg, " BCSEL: %s\n", bcsel_str->str);
@@ -1367,12 +1364,12 @@ static void dif_update_mux(pmb887x_dif_t *p) {
 }
 
 static uint64_t dif_io_read(void *opaque, hwaddr haddr, unsigned size) {
-    pmb887x_dif_t *p = opaque;
+    IfxDif *p = opaque;
 
     uint64_t value = 0;
     switch (haddr) {
         case DIFv2_CLC:
-            value = pmb887x_clc_get(&p->clc);
+            value = ifx_clc_get(&p->clc);
             break;
 
         case DIFv2_ID:
@@ -1499,11 +1496,11 @@ static uint64_t dif_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case DIFv2_ERRIRQSM:
-            value = pmb887x_srb_ext_get_imsc(&p->srb_err);
+            value = ifx_srb_ext_get_imsc(&p->srb_err);
             break;
 
         case DIFv2_ERRIRQSS:
-            value = pmb887x_srb_ext_get_mis(&p->srb_err);
+            value = ifx_srb_ext_get_mis(&p->srb_err);
             break;
 
         case DIFv2_ERRIRQSC:
@@ -1511,15 +1508,15 @@ static uint64_t dif_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case DIFv2_RIS:
-            value = pmb887x_srb_get_ris(&p->srb);
+            value = ifx_srb_get_ris(&p->srb);
             break;
 
         case DIFv2_IMSC:
-            value = pmb887x_srb_get_imsc(&p->srb);
+            value = ifx_srb_get_imsc(&p->srb);
             break;
 
         case DIFv2_MIS:
-            value = pmb887x_srb_get_mis(&p->srb);
+            value = ifx_srb_get_mis(&p->srb);
             break;
 
         case DIFv2_ICR:
@@ -1528,7 +1525,7 @@ static uint64_t dif_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case DIFv2_DMAE:
-            value = pmb887x_srb_get_dmae(&p->srb);
+            value = ifx_srb_get_dmae(&p->srb);
             break;
 
         case DIFv2_TXD ... (DIFv2_TXD + FIFO_IO_SIZE):
@@ -1548,11 +1545,11 @@ static uint64_t dif_io_read(void *opaque, hwaddr haddr, unsigned size) {
 }
 
 static void dif_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
-    pmb887x_dif_t *p = opaque;
+    IfxDif *p = opaque;
 
     switch (haddr) {
         case DIFv2_CLC:
-            pmb887x_clc_set(&p->clc, value);
+            ifx_clc_set(&p->clc, value);
             break;
 
         case DIFv2_RUNCTRL:
@@ -1684,27 +1681,27 @@ static void dif_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
             break;
 
         case DIFv2_ERRIRQSM:
-            pmb887x_srb_ext_set_imsc(&p->srb_err, value);
+            ifx_srb_ext_set_imsc(&p->srb_err, value);
             break;
 
         case DIFv2_ERRIRQSC:
-            pmb887x_srb_ext_set_icr(&p->srb_err, value);
+            ifx_srb_ext_set_icr(&p->srb_err, value);
             break;
 
         case DIFv2_IMSC:
-            pmb887x_srb_set_imsc(&p->srb, value);
+            ifx_srb_set_imsc(&p->srb, value);
             break;
 
         case DIFv2_ICR:
-            pmb887x_srb_set_icr(&p->srb, value);
+            ifx_srb_set_icr(&p->srb, value);
             break;
 
         case DIFv2_ISR:
-            pmb887x_srb_set_isr(&p->srb, value);
+            ifx_srb_set_isr(&p->srb, value);
             break;
 
         case DIFv2_DMAE:
-            pmb887x_srb_set_dmae(&p->srb, value);
+            ifx_srb_set_dmae(&p->srb, value);
             dif_trigger_dma(p);
             break;
 
@@ -1733,18 +1730,18 @@ static void dif_handle_gpio_data_input(void *opaque, int id, int level) {
 }
 
 static void dif_handle_dmac_tx_clr(void *opaque, int id, int level) {
-    pmb887x_dif_t *p = opaque;
+    IfxDif *p = opaque;
     p->dmac_tx_clr = level;
     if (level == 1)
-        pmb887x_srb_set_icr(&p->srb, DIFv2_ICR_TXSREQ | DIFv2_ICR_TXBREQ | DIFv2_ICR_TXLSREQ | DIFv2_ICR_TXLBREQ);
+        ifx_srb_set_icr(&p->srb, DIFv2_ICR_TXSREQ | DIFv2_ICR_TXBREQ | DIFv2_ICR_TXLSREQ | DIFv2_ICR_TXLBREQ);
     dif_trigger_dma(p);
 }
 
 static void dif_handle_dmac_rx_clr(void *opaque, int id, int level) {
-    pmb887x_dif_t *p = opaque;
+    IfxDif *p = opaque;
     p->dmac_rx_clr = level;
     if (level == 1)
-        pmb887x_srb_set_icr(&p->srb, DIFv2_ICR_RXSREQ | DIFv2_ICR_RXBREQ | DIFv2_ICR_RXLSREQ | DIFv2_ICR_RXLBREQ);
+        ifx_srb_set_icr(&p->srb, DIFv2_ICR_RXSREQ | DIFv2_ICR_RXBREQ | DIFv2_ICR_RXLSREQ | DIFv2_ICR_RXLBREQ);
     dif_trigger_dma(p);
 }
 
@@ -1770,12 +1767,12 @@ static int dif_irq_router(void *opaque, int event_id) {
 }
 
 static void dif_event_handler(void *opaque, uint32_t events, int level) {
-    pmb887x_dif_t *p = opaque;
+    IfxDif *p = opaque;
     if (level == 0 && (events & FIFO_ICR_MASK) != 0) {
         dif_fifo_clr_req(p, events);
         dif_schedule(p);
     }
-    if ((events & pmb887x_srb_get_dmae(&p->srb)) != 0)
+    if ((events & ifx_srb_get_dmae(&p->srb)) != 0)
         dif_trigger_dma(p);
 }
 
@@ -1786,17 +1783,17 @@ static void dif_handle_reset(void *opaque, int _line, int level) {
         dif_reset(DEVICE(opaque));
 }
 
-static void dif_stop_clock(pmb887x_dif_t *p) {
+static void dif_stop_clock(IfxDif *p) {
     if (p->tx_bus_stop_ps != 0)
         return;
 
     dif_retire_tx_bus(p);
     p->tx_bus_stop_ps = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) * 1000;
     timer_del(p->tx_bus_timer);
-    pmb887x_clc_pause_timer(p->rx_refill_timer, &p->rx_refill_remaining_ns);
+    ifx_clc_pause_timer(p->rx_refill_timer, &p->rx_refill_remaining_ns);
 }
 
-static void dif_start_clock(pmb887x_dif_t *p) {
+static void dif_start_clock(IfxDif *p) {
     if (p->tx_bus_stop_ps != 0) {
         int64_t stopped_ps = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) * 1000 - p->tx_bus_stop_ps;
         for (uint32_t i = 0; i < p->tx_bus_count; i++)
@@ -1804,15 +1801,15 @@ static void dif_start_clock(pmb887x_dif_t *p) {
         p->tx_bus_free_ps += stopped_ps;
         p->tx_bus_stop_ps = 0;
     }
-    pmb887x_clc_resume_timer(p->rx_refill_timer, &p->rx_refill_remaining_ns);
+    ifx_clc_resume_timer(p->rx_refill_timer, &p->rx_refill_remaining_ns);
     if (dif_is_running(p))
         dif_schedule(p);
 }
 
 static void dif_clock_changed(void *opaque) {
-    pmb887x_dif_t *p = opaque;
+    IfxDif *p = opaque;
 
-    if (pmb887x_clc_get_hz(&p->clc) == 0) {
+    if (ifx_clc_get_hz(&p->clc) == 0) {
         dif_stop_clock(p);
     } else {
         dif_start_clock(p);
@@ -1821,13 +1818,13 @@ static void dif_clock_changed(void *opaque) {
 
 static void dif_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
-    pmb887x_dif_t *p = PMB887X_DIF(obj);
-    pmb887x_clc_init(&p->clc, dev);
-    pmb887x_clc_set_callback(&p->clc, dif_clock_changed, p);
-    memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-dif-v2", DIFv2_IO_SIZE);
+    IfxDif *p = IFX_DIF(obj);
+    ifx_clc_init(&p->clc, dev);
+    ifx_clc_set_callback(&p->clc, dif_clock_changed, p);
+    memory_region_init_io(&p->mmio, obj, &io_ops, p, "ifx-dif-v2", DIFv2_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 
-    p->bus = ssi_create_bus(DEVICE(obj), TYPE_PMB887X_DIF);
+    p->bus = ssi_create_bus(DEVICE(obj), TYPE_IFX_DIF);
     static const char *const ssi_lines[SSI_PARALLEL_PINS] = {
         [SSI_PARALLEL_PIN_WR] = "WR",
         [SSI_PARALLEL_PIN_RD] = "RD",
@@ -1877,15 +1874,15 @@ static void dif_init(Object *obj) {
 }
 
 static void dif_realize(DeviceState *dev, Error **errp) {
-    pmb887x_dif_t *p = PMB887X_DIF(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_difv2_debug_regs);
-    pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
+    IfxDif *p = IFX_DIF(dev);
+    ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_difv2_debug_regs);
+    ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
-    pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
-    pmb887x_srb_init(&p->srb, p->irq, ARRAY_SIZE(p->irq));
-    pmb887x_srb_set_irq_router(&p->srb, p, dif_irq_router);
-    pmb887x_srb_set_event_handler(&p->srb, p, dif_event_handler);
-    pmb887x_srb_ext_init(&p->srb_err, &p->srb, DIFv2_ISR_ERR);
+    ifx_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
+    ifx_srb_init(&p->srb, p->irq, ARRAY_SIZE(p->irq));
+    ifx_srb_set_irq_router(&p->srb, p, dif_irq_router);
+    ifx_srb_set_event_handler(&p->srb, p, dif_event_handler);
+    ifx_srb_ext_init(&p->srb_err, &p->srb, DIFv2_ISR_ERR);
 
     dif_update_gpio_state(p);
 
@@ -1907,7 +1904,7 @@ static void dif_realize(DeviceState *dev, Error **errp) {
 }
 
 static void dif_unrealize(DeviceState *dev) {
-    pmb887x_dif_t *p = PMB887X_DIF(dev);
+    IfxDif *p = IFX_DIF(dev);
 
     timer_free(p->rx_refill_timer);
     timer_free(p->tx_bus_timer);
@@ -1915,16 +1912,16 @@ static void dif_unrealize(DeviceState *dev) {
 }
 
 static void dif_reset(DeviceState *dev) {
-    pmb887x_dif_t *p = PMB887X_DIF(dev);
+    IfxDif *p = IFX_DIF(dev);
 
     timer_del(p->rx_refill_timer);
     p->rx_refill_remaining_ns = 0;
     dma_stream_reader_reset(&p->tx_reader);
 
-    pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
-    pmb887x_srb_reset(&p->srb);
-    pmb887x_srb_ext_reset(&p->srb_err);
-    pmb887x_srb_ext_set_imsc(&p->srb_err, DIFv2_ERRIRQSM_RXFUFL | DIFv2_ERRIRQSM_RXFOFL |
+    ifx_clc_set(&p->clc, MOD_CLC_DISR);
+    ifx_srb_reset(&p->srb);
+    ifx_srb_ext_reset(&p->srb_err);
+    ifx_srb_ext_set_imsc(&p->srb_err, DIFv2_ERRIRQSM_RXFUFL | DIFv2_ERRIRQSM_RXFOFL |
         DIFv2_ERRIRQSM_TXFOFL | DIFv2_ERRIRQSM_PHASE);
     fifo32_reset(&p->tx_fifo);
     fifo32_reset(&p->tx_csreg_fifo);
@@ -1991,7 +1988,7 @@ static void dif_reset(DeviceState *dev) {
 }
 
 static const Property dif_properties[] = {
-    DEFINE_PROP_UINT32("revision", pmb887x_dif_t, revision, 0),
+    DEFINE_PROP_UINT32("revision", IfxDif, revision, 0),
 };
 
 static void dif_class_init(ObjectClass *klass, const void *data) {
@@ -2006,9 +2003,9 @@ static void dif_class_init(ObjectClass *klass, const void *data) {
 }
 
 static const TypeInfo dif_info = {
-    .name           = TYPE_PMB887X_DIF,
+    .name           = TYPE_IFX_DIF,
     .parent         = TYPE_SYS_BUS_DEVICE,
-    .instance_size  = sizeof(pmb887x_dif_t),
+    .instance_size  = sizeof(IfxDif),
     .instance_init  = dif_init,
     .class_init     = dif_class_init,
     .interfaces     = (const InterfaceInfo[]) {

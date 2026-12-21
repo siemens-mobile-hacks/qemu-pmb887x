@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu-main.h"
 #include "qemu/bitops.h"
@@ -23,26 +24,26 @@
 #define TEST_BLOCK_EQUIVALENCE_MODULO_LIMIT 0x20
 #define TEST_BLOCK_EQUIVALENCE_MAX_BLOCKS   (2 * TEST_BLOCK_EQUIVALENCE_INSTRUCTIONS)
 
-typedef struct test_memory_t test_memory_t;
+typedef struct TestMemory TestMemory;
 
-struct test_memory_t {
+struct TestMemory {
     uint16_t words[TEST_MEMORY_WORDS];
-    teak_tcg_core_t *exit_core_on_write;
+    TeakTcgCore *exit_core_on_write;
 };
 
-typedef struct test_cycle_log_t test_cycle_log_t;
+typedef struct TestCycleLog TestCycleLog;
 
-struct test_cycle_log_t {
-    test_memory_t data;
+struct TestCycleLog {
+    TestMemory data;
     size_t advanced_cycles;
     size_t store_cycles[TEST_CYCLE_LOG_STORES];
     size_t stores;
 };
 
-typedef struct test_block_equivalence_trace_t test_block_equivalence_trace_t;
+typedef struct TestBlockEquivalenceTrace TestBlockEquivalenceTrace;
 
-struct test_block_equivalence_trace_t {
-    teak_state_t states[TEST_BLOCK_EQUIVALENCE_INSTRUCTIONS + 1];
+struct TestBlockEquivalenceTrace {
+    TeakState states[TEST_BLOCK_EQUIVALENCE_INSTRUCTIONS + 1];
     bool recorded[TEST_BLOCK_EQUIVALENCE_INSTRUCTIONS + 1];
 };
 
@@ -90,14 +91,14 @@ static const uint16_t test_block_equivalence_pool[] = {
 };
 
 static uint16_t test_memory_read(void *opaque, uint32_t address) {
-    test_memory_t *memory = opaque;
+    TestMemory *memory = opaque;
 
     g_assert_cmpuint(address, <, ARRAY_SIZE(memory->words));
     return memory->words[address];
 }
 
 static void test_memory_write(void *opaque, uint32_t address, uint16_t value) {
-    test_memory_t *memory = opaque;
+    TestMemory *memory = opaque;
 
     g_assert_cmpuint(address, <, ARRAY_SIZE(memory->words));
     memory->words[address] = value;
@@ -105,8 +106,8 @@ static void test_memory_write(void *opaque, uint32_t address, uint16_t value) {
         memory->exit_core_on_write->state.exit_request = 1;
 }
 
-static teak_memory_space_t test_memory_space(test_memory_t *memory) {
-    teak_memory_space_t space = {
+static TeakMemorySpace test_memory_space(TestMemory *memory) {
+    TeakMemorySpace space = {
         .opaque = memory,
         .read = test_memory_read,
         .write = test_memory_write,
@@ -115,41 +116,41 @@ static teak_memory_space_t test_memory_space(test_memory_t *memory) {
     return space;
 }
 
-static teak_tcg_core_t test_core_create(test_memory_t *program, test_memory_t *data) {
-    teak_memory_t memory = {
+static TeakTcgCore test_core_create(TestMemory *program, TestMemory *data) {
+    TeakMemory memory = {
         .program = test_memory_space(program),
         .data = test_memory_space(data),
         .y_space_base = TEST_Y_SPACE_BASE,
     };
-    teak_tcg_core_t core;
+    TeakTcgCore core;
 
     teak_tcg_init(&core, &memory);
     return core;
 }
 
-static void test_core_map_data(teak_tcg_core_t *core, test_memory_t *data) {
+static void test_core_map_data(TeakTcgCore *core, TestMemory *data) {
     teak_data_map_read(core, 0, ARRAY_SIZE(data->words), data->words);
     teak_data_map_write(core, 0, ARRAY_SIZE(data->words), data->words);
 }
 
-static void test_execute_until(teak_tcg_core_t *core, uint16_t pc, size_t max_blocks) {
+static void test_execute_until(TeakTcgCore *core, uint16_t pc, size_t max_blocks) {
     for (size_t i = 0; i < max_blocks && core->state.pc != pc; i++)
         g_assert_true(teak_tcg_execute_block(core));
     g_assert_cmphex(core->state.pc, ==, pc);
 }
 
-static void test_execute_slices_until(teak_tcg_core_t *core, uint16_t pc, size_t max_slices) {
+static void test_execute_slices_until(TeakTcgCore *core, uint16_t pc, size_t max_slices) {
     for (size_t i = 0; i < max_slices && core->state.pc != pc; i++)
         g_assert_true(teak_tcg_execute_slice(core, 1000));
     g_assert_cmphex(core->state.pc, ==, pc);
 }
 
 static void test_mov_a0_b0(uint16_t opcode) {
-    test_memory_t program = {
+    TestMemory program = {
         .words = { opcode, 0x4180, 0x0003 },
     };
-    test_memory_t data = {};
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TestMemory data = {};
+    TeakTcgCore core = test_core_create(&program, &data);
 
     core.state.a[0] = 0x110101011ULL;
     g_assert_true(teak_tcg_execute_block(&core));
@@ -173,11 +174,11 @@ static void test_mov_full_accumulator_alias(void) {
 
 static void test_mov_immediate_product_high(void) {
     /* 0x5E0B 0x0090: mov 0x0090,p (TeakLite 4.41, mov ##long immediate,REG). */
-    test_memory_t program = {
+    TestMemory program = {
         .words = { 0x5E0B, 0x0090, 0x4180, 0x0004 },
     };
-    test_memory_t data = {};
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TestMemory data = {};
+    TeakTcgCore core = test_core_create(&program, &data);
 
     core.state.p[0] = 0x12345678;
     core.state.product_extension[0] = 1;
@@ -188,13 +189,13 @@ static void test_mov_immediate_product_high(void) {
 }
 
 static void test_pop_full_accumulator(void) {
-    test_memory_t program = {
+    TestMemory program = {
         .words = { 0x5E78, 0x4180, 0x0003 },
     };
-    test_memory_t data = {
+    TestMemory data = {
         .words = { [10] = 0x8001 },
     };
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TeakTcgCore core = test_core_create(&program, &data);
 
     core.state.sp = 10;
     g_assert_true(teak_tcg_execute_block(&core));
@@ -208,11 +209,11 @@ static void test_pop_full_accumulator(void) {
 }
 
 static void test_long_block_repeat(void) {
-    test_memory_t program = {
+    TestMemory program = {
         .words = { 0x5C02, 0x0014 },
     };
-    test_memory_t data = {};
-    teak_tcg_core_t core;
+    TestMemory data = {};
+    TeakTcgCore core;
 
     for (size_t i = 2; i <= 20; i++)
         program.words[i] = 0x67D0;
@@ -236,7 +237,7 @@ static void test_long_block_repeat(void) {
 }
 
 static void test_interrupt_block_repeat(void) {
-    test_memory_t program = {
+    TestMemory program = {
         .words = {
             [20] = 0x5D06, [21] = 0x0019, /* bkrep r7, 0x0019. */
             [22] = 0x67D0, /* inc a0. */
@@ -246,10 +247,10 @@ static void test_interrupt_block_repeat(void) {
             [26] = 0x45C0, /* reti true. */
         },
     };
-    test_memory_t data = {
+    TestMemory data = {
         .words = { [10] = 5 },
     };
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TeakTcgCore core = test_core_create(&program, &data);
 
     core.state.pc = 20;
     core.state.sp = 10;
@@ -275,15 +276,15 @@ static void test_interrupt_block_repeat(void) {
 }
 
 static void test_repeat_cycle_budget(void) {
-    test_memory_t program = {
+    TestMemory program = {
         .words = {
             0x0CFF, /* rep 0x00ffu8. */
             0x67D0, /* inc a0. */
             0x4180, 0x0002, /* br 0x0002. */
         },
     };
-    test_memory_t data = {};
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TestMemory data = {};
+    TeakTcgCore core = test_core_create(&program, &data);
 
     g_assert_true(teak_tcg_execute_slice(&core, 10));
     g_assert_cmpuint(core.last_block_cycles, ==, 10);
@@ -298,14 +299,14 @@ static void test_repeat_cycle_budget(void) {
 }
 
 static void test_batched_loop_wait_state_budget(void) {
-    test_memory_t program = {
+    TestMemory program = {
         .words = {
             0xD4B8, 0x0010, /* mov [0x0010] a0. */
             0x4180, 0x0000, /* br 0x0000. */
         },
     };
-    test_memory_t data = {};
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TestMemory data = {};
+    TeakTcgCore core = test_core_create(&program, &data);
 
     core.memory.wait_state_base = 0x10;
     core.memory.wait_state_size = 1;
@@ -315,15 +316,15 @@ static void test_batched_loop_wait_state_budget(void) {
 }
 
 static void test_repeated_instruction_without_repeat(void) {
-    test_memory_t program = {
+    TestMemory program = {
         .words = {
             0x0CFF, /* rep 0x00ffu8. */
             0x67D0, /* inc a0. */
             0x4180, 0x0002, /* br 0x0002. */
         },
     };
-    test_memory_t data = {};
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TestMemory data = {};
+    TeakTcgCore core = test_core_create(&program, &data);
 
     g_assert_true(teak_tcg_execute_slice(&core, 10));
     g_assert_cmphex(core.state.repeat_active, ==, 1);
@@ -337,7 +338,7 @@ static void test_repeated_instruction_without_repeat(void) {
 }
 
 static void test_interrupt_repeat_nested_repeat(void) {
-    test_memory_t program = {
+    TestMemory program = {
         .words = {
             0x0C1F, /* rep 0x001fu8. */
             0x67D0, /* inc a0. */
@@ -347,8 +348,8 @@ static void test_interrupt_repeat_nested_repeat(void) {
             [8] = 0x45C0, /* reti true. */
         },
     };
-    test_memory_t data = {};
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TestMemory data = {};
+    TeakTcgCore core = test_core_create(&program, &data);
 
     core.state.sp = 10;
     g_assert_true(teak_tcg_execute_slice(&core, 5));
@@ -371,7 +372,7 @@ static void test_interrupt_repeat_nested_repeat(void) {
 }
 
 static void test_interrupt_repeat_resumes_on_return(void) {
-    test_memory_t program = {
+    TestMemory program = {
         .words = {
             0x0C1F, /* rep 0x001fu8. */
             0x67D0, /* inc a0. */
@@ -379,8 +380,8 @@ static void test_interrupt_repeat_resumes_on_return(void) {
             [6] = 0x45C0, /* reti true. */
         },
     };
-    test_memory_t data = {};
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TestMemory data = {};
+    TeakTcgCore core = test_core_create(&program, &data);
 
     core.state.sp = 10;
     g_assert_true(teak_tcg_execute_slice(&core, 5));
@@ -403,7 +404,7 @@ static void test_interrupt_repeat_resumes_on_return(void) {
 }
 
 static void test_subroutine_block_repeat(void) {
-    test_memory_t program = {
+    TestMemory program = {
         .words = {
             [0] = 0x5E05, [1] = 0x0003, /* mov 0x0003, r5. */
             [2] = 0x5D05, [3] = 0x000C, /* bkrep r5, 0x000c. */
@@ -427,8 +428,8 @@ static void test_subroutine_block_repeat(void) {
             [29] = 0x4580, /* ret true. */
         },
     };
-    test_memory_t data = {};
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TestMemory data = {};
+    TeakTcgCore core = test_core_create(&program, &data);
 
     core.state.sp = 10;
     test_execute_until(&core, 15, 128);
@@ -440,11 +441,11 @@ static void test_subroutine_block_repeat(void) {
 }
 
 static void test_status_reserved_read_bits(void) {
-    test_memory_t program = {
+    TestMemory program = {
         .words = { 0x5809, 0x582A, 0x4180, 0x0004 },
     };
-    test_memory_t data = {};
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TestMemory data = {};
+    TeakTcgCore core = test_core_create(&program, &data);
 
     g_assert_true(teak_tcg_execute_block(&core));
     g_assert_cmphex(core.state.r[0], ==, 0x0300);
@@ -452,11 +453,11 @@ static void test_status_reserved_read_bits(void) {
 }
 
 static void test_multiply_status_register(void) {
-    test_memory_t program = {
+    TestMemory program = {
         .words = { 0x8048, 0x4180, 0x0003 },
     };
-    test_memory_t data = {};
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TestMemory data = {};
+    TeakTcgCore core = test_core_create(&program, &data);
 
     core.state.y[0] = 2;
     core.state.sat = 1;
@@ -488,11 +489,11 @@ static void test_product_bit_tests(void) {
     };
 
     for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
-        test_memory_t program = {
+        TestMemory program = {
             .words = { cases[i].opcode, 0x4180, 0x0003 }, /* opcode; br 0x0003. */
         };
-        test_memory_t data = {};
-        teak_tcg_core_t core = test_core_create(&program, &data);
+        TestMemory data = {};
+        TeakTcgCore core = test_core_create(&program, &data);
 
         core.state.p[0] = cases[i].product;
         core.state.product_extension[0] = cases[i].product_extension;
@@ -505,11 +506,11 @@ static void test_product_bit_tests(void) {
 }
 
 static void test_alu_status_register(void) {
-    test_memory_t program = {
+    TestMemory program = {
         .words = { 0x80A8, 0x4180, 0x0003 },
     };
-    test_memory_t data = {};
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TestMemory data = {};
+    TeakTcgCore core = test_core_create(&program, &data);
 
     core.state.sat = 1;
     core.state.ie = 1;
@@ -543,21 +544,21 @@ static void test_modulo_address(void) {
     for (size_t i = 0; i < ARRAY_SIZE(vectors); i++) {
         uint8_t address_register = vectors[i].address_register;
         int8_t step = vectors[i].step;
-        teak_step_t step_mode = step == 1 ? TEAK_STEP_INCREASE :
+        TeakStep step_mode = step == 1 ? TEAK_STEP_INCREASE :
             step == -1 ? TEAK_STEP_DECREASE : TEAK_STEP_PLUS_STEP;
         bool is_i_register = address_register < 4;
         uint16_t load_modulo = (is_i_register ? 0x0200U : 0x0A00U) | vectors[i].modulo;
         uint16_t load_step = (is_i_register ? 0xDB80U : 0xDF80U) | (step & 0x7F);
         uint16_t mov_data = 0x98C0U | step_mode << 3 | address_register;
-        test_memory_t program = {};
+        TestMemory program = {};
         size_t words = 0;
 
         program.words[words++] = load_modulo;
         if (step_mode == TEAK_STEP_PLUS_STEP)
             program.words[words++] = load_step;
         program.words[words] = mov_data;
-        test_memory_t data = {};
-        teak_tcg_core_t core = test_core_create(&program, &data);
+        TestMemory data = {};
+        TeakTcgCore core = test_core_create(&program, &data);
 
         core.memory.data.read = test_zero_data_read;
         core.state.r[address_register] = vectors[i].address;
@@ -568,13 +569,13 @@ static void test_modulo_address(void) {
 }
 
 static void test_dual_memory_spaces(void) {
-    test_memory_t program = {
+    TestMemory program = {
         .words = { 0xD000, 0x4180, 0x0003 },
     };
-    test_memory_t data = {
+    TestMemory data = {
         .words = { [0x10] = 0xFFFF, [TEST_Y_SPACE_BASE - 8] = 0x8001, [TEST_Y_SPACE_BASE] = 0x8001 },
     };
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TeakTcgCore core = test_core_create(&program, &data);
 
     test_core_map_data(&core, &data);
     core.state.r[0] = 0x10;
@@ -595,13 +596,13 @@ static void test_dual_memory_spaces(void) {
 }
 
 static void test_direct_data_read_write(void) {
-    test_memory_t program = {
+    TestMemory program = {
         .words = { 0x1B40, 0x1F41, 0x4180, 0x0004 },
     };
-    test_memory_t data = {
+    TestMemory data = {
         .words = { [0x10] = 0x8001 },
     };
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TeakTcgCore core = test_core_create(&program, &data);
 
     test_core_map_data(&core, &data);
     core.state.a[0] = 0xA55A;
@@ -613,12 +614,12 @@ static void test_direct_data_read_write(void) {
 }
 
 static void test_program_context_cache(void) {
-    test_memory_t program = {
+    TestMemory program = {
         /* inc a0; br 0x0003 always. */
         .words = { 0x67D0, 0x4180, 0x0003 },
     };
-    test_memory_t data = {};
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TestMemory data = {};
+    TeakTcgCore core = test_core_create(&program, &data);
 
     g_assert_true(teak_tcg_execute_block(&core));
     g_assert_cmphex(core.state.a[0], ==, 1);
@@ -641,15 +642,15 @@ static void test_program_context_cache(void) {
 }
 
 static void test_program_invalidation(void) {
-    test_memory_t program = {
+    TestMemory program = {
         .words = {
             0x67D0, /* inc a0. */
             0x67D0, /* inc a0. */
             0x4180, 0x0004, /* br 0x0004, true. */
         },
     };
-    test_memory_t data = {};
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TestMemory data = {};
+    TeakTcgCore core = test_core_create(&program, &data);
 
     g_assert_true(teak_tcg_execute_block(&core));
     g_assert_cmphex(core.state.a[0], ==, 2);
@@ -668,7 +669,7 @@ static uint64_t test_random_accumulator(void) {
     return (uint64_t) sextract64(value, 0, TEST_ACCUMULATOR_BITS);
 }
 
-static void test_block_equivalence_randomize(teak_state_t *state) {
+static void test_block_equivalence_randomize(TeakState *state) {
     state->a[0] = test_random_accumulator();
     state->a[1] = test_random_accumulator();
     state->b[0] = test_random_accumulator();
@@ -699,7 +700,7 @@ static void test_block_equivalence_randomize(teak_state_t *state) {
     teak_update_modulo_steps(state);
 }
 
-static void test_block_equivalence_assert_same(const teak_state_t *expected, const teak_state_t *actual) {
+static void test_block_equivalence_assert_same(const TeakState *expected, const TeakState *actual) {
     g_assert_cmphex(expected->a[0], ==, actual->a[0]);
     g_assert_cmphex(expected->a[1], ==, actual->a[1]);
     g_assert_cmphex(expected->b[0], ==, actual->b[0]);
@@ -729,10 +730,10 @@ static void test_block_equivalence_assert_same(const teak_state_t *expected, con
     g_assert_cmpuint(expected->interrupt_mask, ==, actual->interrupt_mask);
 }
 
-static uint16_t test_block_equivalence_program(const uint16_t *instructions, size_t stride, test_memory_t *program) {
+static uint16_t test_block_equivalence_program(const uint16_t *instructions, size_t stride, TestMemory *program) {
     uint16_t end = TEST_BLOCK_EQUIVALENCE_INSTRUCTIONS * stride;
 
-    *program = (test_memory_t) {};
+    *program = (TestMemory) {};
     for (size_t i = 0; i < TEST_BLOCK_EQUIVALENCE_INSTRUCTIONS; i++) {
         uint16_t address = i * stride;
 
@@ -750,14 +751,14 @@ static uint16_t test_block_equivalence_program(const uint16_t *instructions, siz
 static void test_block_equivalence_run(
     const uint16_t *instructions,
     size_t stride,
-    const teak_state_t *initial,
-    test_memory_t *data,
+    const TeakState *initial,
+    TestMemory *data,
     bool mapped,
-    test_block_equivalence_trace_t *trace
+    TestBlockEquivalenceTrace *trace
 ) {
-    test_memory_t program;
+    TestMemory program;
     uint16_t end = test_block_equivalence_program(instructions, stride, &program);
-    teak_tcg_core_t core = test_core_create(&program, data);
+    TeakTcgCore core = test_core_create(&program, data);
 
     if (mapped) {
         test_core_map_data(&core, data);
@@ -765,7 +766,7 @@ static void test_block_equivalence_run(
         data->exit_core_on_write = &core;
     }
     core.state = *initial;
-    *trace = (test_block_equivalence_trace_t) {};
+    *trace = (TestBlockEquivalenceTrace) {};
     for (size_t block = 0; block < TEST_BLOCK_EQUIVALENCE_MAX_BLOCKS && core.state.pc != end; block++) {
         g_assert_true(teak_tcg_execute_block(&core));
         g_assert_cmpuint(core.state.pc % stride, <=, 1);
@@ -781,8 +782,8 @@ static void test_block_equivalence_run(
 static void test_block_equivalence(void) {
     for (size_t iteration = 0; iteration < TEST_BLOCK_EQUIVALENCE_ITERATIONS; iteration++) {
         uint16_t instructions[TEST_BLOCK_EQUIVALENCE_INSTRUCTIONS];
-        test_memory_t empty_program = {};
-        test_memory_t data = {};
+        TestMemory empty_program = {};
+        TestMemory data = {};
         bool mapped = iteration % 2 == 0;
 
         for (size_t i = 0; i < ARRAY_SIZE(instructions); i++) {
@@ -792,13 +793,13 @@ static void test_block_equivalence(void) {
         }
         for (size_t i = 0; i < ARRAY_SIZE(data.words); i++)
             data.words[i] = g_test_rand_int();
-        teak_state_t initial = test_core_create(&empty_program, &data).state;
+        TeakState initial = test_core_create(&empty_program, &data).state;
         test_block_equivalence_randomize(&initial);
 
-        test_memory_t reference_data = data;
-        test_memory_t optimized_data = data;
-        test_block_equivalence_trace_t reference;
-        test_block_equivalence_trace_t optimized;
+        TestMemory reference_data = data;
+        TestMemory optimized_data = data;
+        TestBlockEquivalenceTrace reference;
+        TestBlockEquivalenceTrace optimized;
         test_block_equivalence_run(instructions, 1 + TEST_BRANCH_WORDS, &initial, &reference_data, mapped, &reference);
         test_block_equivalence_run(instructions, 1, &initial, &optimized_data, mapped, &optimized);
 
@@ -816,14 +817,14 @@ static void test_block_equivalence(void) {
 
 static void test_mode_keyed_cache(void) {
     static const uint64_t accumulated_products[TEST_PRODUCT_SHIFTS] = { 0x100, 0x80, 0x200, 0x400 };
-    test_memory_t program = {
+    TestMemory program = {
         .words = {
             0xD22A, /* mac [r4++] [r2++] a0 */
             0x4180, 0x0003, /* br 0x0003 */
         },
     };
-    test_memory_t data = {};
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TestMemory data = {};
+    TeakTcgCore core = test_core_create(&program, &data);
 
     for (uint8_t product_shift = 0; product_shift < ARRAY_SIZE(accumulated_products); product_shift++) {
         core.state.pc = 0;
@@ -844,8 +845,8 @@ static void test_mode_keyed_cache(void) {
 
 static void test_mode_keyed_chain(void) {
     static const uint64_t accumulated_products[TEST_PRODUCT_SHIFTS] = { 20, 10, 40, 80 };
-    test_memory_t program = {};
-    test_memory_t data = {};
+    TestMemory program = {};
+    TestMemory data = {};
     uint16_t end = TEST_MODE_KEYED_CHAIN_BLOCKS * (1 + TEST_BRANCH_WORDS);
 
     for (uint16_t block = 0; block < TEST_MODE_KEYED_CHAIN_BLOCKS; block++) {
@@ -857,7 +858,7 @@ static void test_mode_keyed_chain(void) {
     }
     for (size_t i = 0; i < ARRAY_SIZE(data.words); i++)
         data.words[i] = 2;
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TeakTcgCore core = test_core_create(&program, &data);
 
     test_core_map_data(&core, &data);
     for (uint8_t product_shift = 0; product_shift < TEST_PRODUCT_SHIFTS; product_shift++) {
@@ -877,8 +878,8 @@ static void test_mode_writing_chain(void) {
         0x4D80, /* load 0x0000 ps */
         0x4D82, /* load 0x0002 ps */
     };
-    test_memory_t program = {};
-    test_memory_t data = {};
+    TestMemory program = {};
+    TestMemory data = {};
     size_t block_words = 2 + TEST_BRANCH_WORDS;
     uint16_t end = TEST_MODE_KEYED_CHAIN_BLOCKS * block_words;
 
@@ -892,7 +893,7 @@ static void test_mode_writing_chain(void) {
     }
     for (size_t i = 0; i < ARRAY_SIZE(data.words); i++)
         data.words[i] = 2;
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TeakTcgCore core = test_core_create(&program, &data);
 
     test_core_map_data(&core, &data);
     for (size_t run = 0; run < 2; run++) {
@@ -908,7 +909,7 @@ static void test_mode_writing_chain(void) {
 
 static void test_mode_writing_chain_to_specialized(void) {
     static const uint64_t shifted_products[TEST_PRODUCT_SHIFTS] = { 4, 2, 8, 16 };
-    test_memory_t program = {
+    TestMemory program = {
         .words = {
             0x5920, /* mov r0 st1 */
             0x4180, 0x0003, /* br 0x0003 */
@@ -917,12 +918,12 @@ static void test_mode_writing_chain_to_specialized(void) {
             0x4180, 0x0007, /* br 0x0007 */
         },
     };
-    test_memory_t data = {};
+    TestMemory data = {};
     uint16_t end = 7;
 
     for (size_t i = 0; i < ARRAY_SIZE(data.words); i++)
         data.words[i] = 2;
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TeakTcgCore core = test_core_create(&program, &data);
 
     test_core_map_data(&core, &data);
     for (size_t run = 0; run < 2; run++) {
@@ -939,7 +940,7 @@ static void test_mode_writing_chain_to_specialized(void) {
     }
 }
 
-static void test_execute_cycles(teak_tcg_core_t *core, uint32_t cycles) {
+static void test_execute_cycles(TeakTcgCore *core, uint32_t cycles) {
     uint32_t executed = 0;
 
     while (executed < cycles) {
@@ -949,8 +950,8 @@ static void test_execute_cycles(teak_tcg_core_t *core, uint32_t cycles) {
     g_assert_cmpuint(executed, ==, cycles);
 }
 
-static teak_tcg_core_t test_two_block_loop_create(test_memory_t *program, test_memory_t *data) {
-    *program = (test_memory_t) {
+static TeakTcgCore test_two_block_loop_create(TestMemory *program, TestMemory *data) {
+    *program = (TestMemory) {
         .words = {
             0x67D0, /* inc a0. */
             0x4180, 0x0003, /* br 0x0003. */
@@ -958,7 +959,7 @@ static teak_tcg_core_t test_two_block_loop_create(test_memory_t *program, test_m
             0x4180, 0x0000, /* br 0x0000. */
         },
     };
-    teak_tcg_core_t core = test_core_create(program, data);
+    TeakTcgCore core = test_core_create(program, data);
 
     test_execute_cycles(&core, 40);
     core.state.pc = 0;
@@ -967,9 +968,9 @@ static teak_tcg_core_t test_two_block_loop_create(test_memory_t *program, test_m
 }
 
 static void test_linked_chain_invalidation(void) {
-    test_memory_t program;
-    test_memory_t data = {};
-    teak_tcg_core_t core = test_two_block_loop_create(&program, &data);
+    TestMemory program;
+    TestMemory data = {};
+    TeakTcgCore core = test_two_block_loop_create(&program, &data);
 
     program.words[3] = 0x67E0; /* dec a0. */
     teak_tcg_invalidate_program(&core, 3);
@@ -978,9 +979,9 @@ static void test_linked_chain_invalidation(void) {
 }
 
 static void test_linked_chain_cycle_budget(void) {
-    test_memory_t program;
-    test_memory_t data = {};
-    teak_tcg_core_t core = test_two_block_loop_create(&program, &data);
+    TestMemory program;
+    TestMemory data = {};
+    TeakTcgCore core = test_two_block_loop_create(&program, &data);
 
     g_assert_true(teak_tcg_execute_slice(&core, 9));
     g_assert_cmpuint(core.last_block_cycles, ==, 10);
@@ -989,7 +990,7 @@ static void test_linked_chain_cycle_budget(void) {
 }
 
 static void test_linked_block_repeat(void) {
-    test_memory_t program = {
+    TestMemory program = {
         .words = {
             0x5C14, 0x0003, /* bkrep 0x14, 0x0003. */
             0x67D0, /* inc a0. */
@@ -997,8 +998,8 @@ static void test_linked_block_repeat(void) {
             0x4180, 0x0004, /* br 0x0004. */
         },
     };
-    test_memory_t data = {};
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TestMemory data = {};
+    TeakTcgCore core = test_core_create(&program, &data);
 
     test_execute_slices_until(&core, 4, 16);
     g_assert_cmphex(core.state.a[0], ==, 42);
@@ -1007,15 +1008,15 @@ static void test_linked_block_repeat(void) {
 }
 
 static void test_linked_one_word_block_repeat(void) {
-    test_memory_t program = {
+    TestMemory program = {
         .words = {
             0x5C14, 0x0002, /* bkrep 0x14, 0x0002. */
             0x67D0, /* inc a0. */
             0x4180, 0x0003, /* br 0x0003. */
         },
     };
-    test_memory_t data = {};
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TestMemory data = {};
+    TeakTcgCore core = test_core_create(&program, &data);
 
     test_execute_slices_until(&core, 3, 16);
     g_assert_cmphex(core.state.a[0], ==, 20);
@@ -1048,13 +1049,13 @@ static void test_linked_interrupt_enable(void) {
     };
 
     for (size_t i = 0; i < ARRAY_SIZE(loops); i++) {
-        test_memory_t program = {
+        TestMemory program = {
             .words = { [6] = 0x4180, [7] = 0x0006 }, /* br 0x0006. */
         };
-        test_memory_t data = {};
+        TestMemory data = {};
 
         memcpy(&program.words[0x20], loops[i].words, sizeof(loops[i].words));
-        teak_tcg_core_t core = test_core_create(&program, &data);
+        TeakTcgCore core = test_core_create(&program, &data);
 
         core.state.pc = 0x20;
         core.state.sp = 0x10;
@@ -1074,13 +1075,13 @@ static void test_linked_interrupt_enable(void) {
 }
 
 static void test_cycle_log_advance(void *opaque, size_t cycles) {
-    test_cycle_log_t *log = opaque;
+    TestCycleLog *log = opaque;
 
     log->advanced_cycles += cycles;
 }
 
 static void test_cycle_log_write(void *opaque, uint32_t address, uint16_t value) {
-    test_cycle_log_t *log = opaque;
+    TestCycleLog *log = opaque;
 
     g_assert_cmpuint(address, <, ARRAY_SIZE(log->data.words));
     g_assert_cmpuint(log->stores, <, ARRAY_SIZE(log->store_cycles));
@@ -1089,7 +1090,7 @@ static void test_cycle_log_write(void *opaque, uint32_t address, uint16_t value)
 }
 
 static uint16_t test_cycle_log_read(void *opaque, uint32_t address) {
-    test_cycle_log_t *log = opaque;
+    TestCycleLog *log = opaque;
 
     g_assert_cmpuint(address, <, ARRAY_SIZE(log->data.words));
     return log->data.words[address];
@@ -1097,7 +1098,7 @@ static uint16_t test_cycle_log_read(void *opaque, uint32_t address) {
 
 static void test_linked_cycle_synchronization(void) {
     static const size_t expected_store_cycles[] = { 1, 3, 5, 7, 9, 11, 13, 15, 17, 19 };
-    test_memory_t program = {
+    TestMemory program = {
         .words = {
             0x67D0, /* inc a0. */
             0x1B40, /* mov a0l [r0]. */
@@ -1110,8 +1111,8 @@ static void test_linked_cycle_synchronization(void) {
             0x4180, 0x0009, /* br 0x0009. */
         },
     };
-    test_cycle_log_t log = {};
-    teak_memory_t memory = {
+    TestCycleLog log = {};
+    TeakMemory memory = {
         .program = test_memory_space(&program),
         .data = {
             .opaque = &log,
@@ -1125,7 +1126,7 @@ static void test_linked_cycle_synchronization(void) {
         .cycle_sensitive_size = 1,
     };
     uint32_t slice_cycles = 21;
-    teak_tcg_core_t core;
+    TeakTcgCore core;
 
     teak_tcg_init(&core, &memory);
     core.state.r[0] = TEST_CYCLE_SENSITIVE_ADDRESS;
@@ -1149,7 +1150,7 @@ static void test_linked_cycle_synchronization(void) {
 }
 
 static void test_precompile_bounded_indirect_dispatch(void) {
-    test_memory_t program = {
+    TestMemory program = {
         .words = {
             /* Isolate the mandatory interrupt-vector precompile roots. */
             [0x04] = 0x4180, 0x0004, /* br 0x0004, true. */
@@ -1171,10 +1172,10 @@ static void test_precompile_bounded_indirect_dispatch(void) {
             [0x2C] = 0x4180, 0x002C, /* br 0x002c, true. */
         },
     };
-    test_memory_t data = {
+    TestMemory data = {
         .words = { [0x30] = 0x10, [0x31] = 0x14, [0x32] = 0x18 },
     };
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TeakTcgCore core = test_core_create(&program, &data);
 
     test_core_map_data(&core, &data);
     teak_tcg_precompile_entry(&core, 0x20);
@@ -1189,16 +1190,16 @@ static void test_precompile_bounded_indirect_dispatch(void) {
 }
 
 static void test_direct_data_bank(void) {
-    test_memory_t program = {
+    TestMemory program = {
         /* mov [r1], a0; br 0x0003 always. */
         .words = { 0x1F41, 0x4180, 0x0003 },
     };
-    test_memory_t data = {
+    TestMemory data = {
         .words = { [0x10] = 0x1234 },
     };
     uint16_t first_bank[TEAK_DATA_PAGE_WORDS] = { [0x10] = 0xA55A };
     uint16_t second_bank[TEAK_DATA_PAGE_WORDS] = { [0x10] = 0xBEEF };
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TeakTcgCore core = test_core_create(&program, &data);
 
     test_core_map_data(&core, &data);
     teak_data_map_read(&core, 0, ARRAY_SIZE(first_bank), first_bank);
@@ -1213,14 +1214,14 @@ static void test_direct_data_bank(void) {
 }
 
 static void test_mov_data_shift_value(void) {
-    test_memory_t program = {
+    TestMemory program = {
         /* mov [r4++], sv */
         .words = { 0x1FEC, 0x4180, 0x0003 },
     };
-    test_memory_t data = {
+    TestMemory data = {
         .words = { [0x10] = 0xA55A },
     };
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TeakTcgCore core = test_core_create(&program, &data);
 
     core.state.r[4] = 0x10;
     g_assert_true(teak_tcg_execute_block(&core));
@@ -1229,13 +1230,13 @@ static void test_mov_data_shift_value(void) {
 }
 
 static void test_mov_accumulator_high_extension_unaffected(void) {
-    test_memory_t program = {
+    TestMemory program = {
         .words = { 0x6500, 0x4180, 0x0003 },
     };
-    test_memory_t data = {
+    TestMemory data = {
         .words = { 0x8000 },
     };
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TeakTcgCore core = test_core_create(&program, &data);
 
     core.state.a[0] = 0xFFFFFFFF00000000ULL;
     g_assert_true(teak_tcg_execute_block(&core));
@@ -1246,14 +1247,14 @@ static void test_mov_accumulator_high_extension_unaffected(void) {
 }
 
 static void test_alu_accumulator_masks(void) {
-    test_memory_t tst0_program = {
+    TestMemory tst0_program = {
         .words = { 0x88A0, 0x4180, 0x0003 },
     };
-    test_memory_t tst1_program = {
+    TestMemory tst1_program = {
         .words = { 0x8BA1, 0x4180, 0x0003 },
     };
-    test_memory_t data = {};
-    teak_tcg_core_t core = test_core_create(&tst0_program, &data);
+    TestMemory data = {};
+    TeakTcgCore core = test_core_create(&tst0_program, &data);
 
     core.state.a[0] = 0x00F0;
     core.state.r[0] = 0x0F00;
@@ -1270,11 +1271,11 @@ static void test_alu_accumulator_masks(void) {
 }
 
 static void test_multiply_subtract_status_register(void) {
-    test_memory_t program = {
+    TestMemory program = {
         .words = { 0x90A8, 0x4180, 0x0003 },
     };
-    test_memory_t data = {};
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TestMemory data = {};
+    TeakTcgCore core = test_core_create(&program, &data);
 
     core.state.a[0] = 100;
     core.state.p[0] = 10;
@@ -1288,13 +1289,13 @@ static void test_multiply_subtract_status_register(void) {
 }
 
 static void test_mov_stack_accumulator_low(void) {
-    test_memory_t program = {
+    TestMemory program = {
         .words = { 0x47FA, 0x4180, 0x0003 },
     };
-    test_memory_t data = {
+    TestMemory data = {
         .words = { [10] = 0xA55A },
     };
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TeakTcgCore core = test_core_create(&program, &data);
 
     core.state.a[0] = 0x123456789ULL;
     core.state.sp = 10;
@@ -1306,11 +1307,11 @@ static void test_mov_stack_accumulator_low(void) {
 }
 
 static void test_icr_reserved_read_bits(void) {
-    test_memory_t program = {
+    TestMemory program = {
         .words = { 0x4F8B, 0xD4D2, 0x4180, 0x0004 },
     };
-    test_memory_t data = {};
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TestMemory data = {};
+    TeakTcgCore core = test_core_create(&program, &data);
 
     g_assert_true(teak_tcg_execute_block(&core));
     g_assert_cmphex(core.state.a[0], ==, (uint64_t) (int64_t) (int16_t) 0xFF0B);
@@ -1319,11 +1320,11 @@ static void test_icr_reserved_read_bits(void) {
 }
 
 static void test_external_registers_disconnected(void) {
-    test_memory_t program = {
+    TestMemory program = {
         .words = { 0x2901, 0x0000, 0x0000, 0x5814, 0x4180, 0x0006 },
     };
-    test_memory_t data = {};
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TestMemory data = {};
+    TeakTcgCore core = test_core_create(&program, &data);
 
     g_assert_true(teak_tcg_execute_block(&core));
     g_assert_cmphex(core.state.r[0], ==, 0);
@@ -1331,13 +1332,13 @@ static void test_external_registers_disconnected(void) {
 }
 
 static void test_movr_b_destination(void) {
-    test_memory_t program = {
+    TestMemory program = {
         .words = { 0x8864, 0x8964, 0x4180, 0x0004 },
     };
-    test_memory_t data = {
+    TestMemory data = {
         .words = { [0x10] = 0x8001, [0x11] = 0x8001 },
     };
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TeakTcgCore core = test_core_create(&program, &data);
 
     core.state.r[0] = 0x10;
     core.state.b[0] = 0x123456789ULL;
@@ -1355,13 +1356,13 @@ static void test_delayed_interrupt_return(void) {
      * 0xD7C0 0x2102 0xD4BC 0x0010: retid; mov 2, a0l; mov a0l, [0x0010]. The store starts in the last delay cycle and
      * takes its address from P:000A, the return address (dsp-lle-delay-slot-overflow).
      */
-    test_memory_t program = {
+    TestMemory program = {
         .words = { 0xD7C0, 0x2102, 0xD4BC, 0x0010, [10] = 0x0020 },
     };
-    test_memory_t data = {
+    TestMemory data = {
         .words = { [5] = 10, [0x10] = 0xA55A },
     };
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TeakTcgCore core = test_core_create(&program, &data);
 
     core.state.sp = 5;
     core.state.maskable_interrupt_active = 1;
@@ -1378,13 +1379,13 @@ static void test_delayed_interrupt_return(void) {
 
 static void test_delayed_return_borrowed_word_invalidation(void) {
     /* 0xD780 0x2102 0xD4BC 0x0010: retd; mov 2, a0l; mov a0l, [P:000A] (the second word comes from P:000A). */
-    test_memory_t program = {
+    TestMemory program = {
         .words = { 0xD780, 0x2102, 0xD4BC, 0x0010, [10] = 0x0020 },
     };
-    test_memory_t data = {
+    TestMemory data = {
         .words = { [5] = 10 },
     };
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TeakTcgCore core = test_core_create(&program, &data);
 
     core.state.sp = 5;
     g_assert_true(teak_tcg_execute_block(&core));
@@ -1403,13 +1404,13 @@ static void test_delayed_return_borrowed_word_invalidation(void) {
 
 static void test_delayed_interrupt_return_exit_request(void) {
     /* 0xD7C0 0x2010 0x0000: retid; mov r0, [0x10]; nop. */
-    test_memory_t program = {
+    TestMemory program = {
         .words = { 0xD7C0, 0x2010, 0x0000 },
     };
-    test_memory_t data = {
+    TestMemory data = {
         .words = { [5] = 10 },
     };
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TeakTcgCore core = test_core_create(&program, &data);
 
     data.exit_core_on_write = &core;
     core.state.r[0] = 0xA55A;
@@ -1424,7 +1425,7 @@ static void test_delayed_interrupt_return_exit_request(void) {
 }
 
 static void test_exit_request_counts_executed_cycles(void) {
-    test_memory_t program = {
+    TestMemory program = {
         .words = {
             0x2010, /* mov r0, [0x10]. */
             0x0000, /* nop. */
@@ -1433,8 +1434,8 @@ static void test_exit_request_counts_executed_cycles(void) {
             0x4180, 0x0006, /* br 0x0006. */
         },
     };
-    test_memory_t data = {};
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TestMemory data = {};
+    TeakTcgCore core = test_core_create(&program, &data);
 
     data.exit_core_on_write = &core;
     g_assert_true(teak_tcg_execute_block(&core));
@@ -1444,13 +1445,13 @@ static void test_exit_request_counts_executed_cycles(void) {
 
 static void test_delayed_return_break(void) {
     /* 0xD780 0xD3C0 0x0000: retd; break; nop. */
-    test_memory_t program = {
+    TestMemory program = {
         .words = { 0xD780, 0xD3C0, 0x0000 },
     };
-    test_memory_t data = {
+    TestMemory data = {
         .words = { [5] = 10 },
     };
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TeakTcgCore core = test_core_create(&program, &data);
 
     core.state.sp = 5;
     core.state.lp = 1;
@@ -1466,13 +1467,13 @@ static void test_delayed_return_break(void) {
 
 static void test_delayed_return_stores(void) {
     /* 0xD780 0x3810 0x3811: retd; mov a0l, [page:0x10]; mov a0l, [page:0x11]. */
-    test_memory_t program = {
+    TestMemory program = {
         .words = { 0xD780, 0x3810, 0x3811 },
     };
-    test_memory_t data = {
+    TestMemory data = {
         .words = { [5] = 10, [0x10] = 0xA55A, [0x11] = 0x5AA5 },
     };
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TeakTcgCore core = test_core_create(&program, &data);
 
     core.state.a[0] = 0x1234;
     core.state.sp = 5;
@@ -1485,13 +1486,13 @@ static void test_delayed_return_stores(void) {
 
 static void test_nested_nmi_interrupt_return(void) {
     /* 0xD7C0 0x2102 0xD4BC 0x0010: retid; mov 2, a0l; mov a0l, [0x0010] with the address taken from P:000A. */
-    test_memory_t program = {
+    TestMemory program = {
         .words = { 0xD7C0, 0x2102, 0xD4BC, 0x0010, [10] = 0x0020 },
     };
-    test_memory_t data = {
+    TestMemory data = {
         .words = { [5] = 10, [0x10] = 0xA55A },
     };
-    teak_tcg_core_t core = test_core_create(&program, &data);
+    TeakTcgCore core = test_core_create(&program, &data);
 
     core.state.sp = 5;
     core.state.nmi_active = 1;
@@ -1511,55 +1512,55 @@ int main(int argc, char **argv) {
     tcg_prologue_init();
     tcg_register_thread();
 
-    g_test_add_func("/pmb887x/dsp/tcg/modulo-address", test_modulo_address);
-    g_test_add_func("/pmb887x/dsp/tcg/mov-full-accumulator", test_mov_full_accumulator);
-    g_test_add_func("/pmb887x/dsp/tcg/mov-full-accumulator-alias", test_mov_full_accumulator_alias);
-    g_test_add_func("/pmb887x/dsp/tcg/mov-immediate-product-high", test_mov_immediate_product_high);
-    g_test_add_func("/pmb887x/dsp/tcg/pop-full-accumulator", test_pop_full_accumulator);
-    g_test_add_func("/pmb887x/dsp/tcg/long-block-repeat", test_long_block_repeat);
-    g_test_add_func("/pmb887x/dsp/tcg/interrupt-block-repeat", test_interrupt_block_repeat);
-    g_test_add_func("/pmb887x/dsp/tcg/repeat-cycle-budget", test_repeat_cycle_budget);
-    g_test_add_func("/pmb887x/dsp/tcg/batched-loop-wait-state-budget", test_batched_loop_wait_state_budget);
-    g_test_add_func("/pmb887x/dsp/tcg/repeated-instruction-without-repeat", test_repeated_instruction_without_repeat);
-    g_test_add_func("/pmb887x/dsp/tcg/interrupt-repeat-nested-repeat", test_interrupt_repeat_nested_repeat);
-    g_test_add_func("/pmb887x/dsp/tcg/interrupt-repeat-resumes-on-return", test_interrupt_repeat_resumes_on_return);
-    g_test_add_func("/pmb887x/dsp/tcg/subroutine-block-repeat", test_subroutine_block_repeat);
-    g_test_add_func("/pmb887x/dsp/tcg/status-reserved-read-bits", test_status_reserved_read_bits);
-    g_test_add_func("/pmb887x/dsp/tcg/multiply-status-register", test_multiply_status_register);
-    g_test_add_func("/pmb887x/dsp/tcg/product-bit-tests", test_product_bit_tests);
-    g_test_add_func("/pmb887x/dsp/tcg/alu-status-register", test_alu_status_register);
-    g_test_add_func("/pmb887x/dsp/tcg/dual-memory-spaces", test_dual_memory_spaces);
-    g_test_add_func("/pmb887x/dsp/tcg/direct-data-read-write", test_direct_data_read_write);
-    g_test_add_func("/pmb887x/dsp/tcg/program-context-cache", test_program_context_cache);
-    g_test_add_func("/pmb887x/dsp/tcg/program-invalidation", test_program_invalidation);
-    g_test_add_func("/pmb887x/dsp/tcg/block-equivalence", test_block_equivalence);
-    g_test_add_func("/pmb887x/dsp/tcg/mode-keyed-cache", test_mode_keyed_cache);
-    g_test_add_func("/pmb887x/dsp/tcg/mode-keyed-chain", test_mode_keyed_chain);
-    g_test_add_func("/pmb887x/dsp/tcg/mode-writing-chain", test_mode_writing_chain);
-    g_test_add_func("/pmb887x/dsp/tcg/mode-writing-chain-to-specialized", test_mode_writing_chain_to_specialized);
-    g_test_add_func("/pmb887x/dsp/tcg/linked-chain-invalidation", test_linked_chain_invalidation);
-    g_test_add_func("/pmb887x/dsp/tcg/linked-chain-cycle-budget", test_linked_chain_cycle_budget);
-    g_test_add_func("/pmb887x/dsp/tcg/linked-block-repeat", test_linked_block_repeat);
-    g_test_add_func("/pmb887x/dsp/tcg/linked-one-word-block-repeat", test_linked_one_word_block_repeat);
-    g_test_add_func("/pmb887x/dsp/tcg/linked-interrupt-enable", test_linked_interrupt_enable);
-    g_test_add_func("/pmb887x/dsp/tcg/linked-cycle-synchronization", test_linked_cycle_synchronization);
-    g_test_add_func("/pmb887x/dsp/tcg/precompile-bounded-indirect-dispatch", test_precompile_bounded_indirect_dispatch);
-    g_test_add_func("/pmb887x/dsp/tcg/direct-data-bank", test_direct_data_bank);
-    g_test_add_func("/pmb887x/dsp/tcg/mov-data-shift-value", test_mov_data_shift_value);
-    g_test_add_func("/pmb887x/dsp/tcg/mov-accumulator-high-extension-unaffected", test_mov_accumulator_high_extension_unaffected);
-    g_test_add_func("/pmb887x/dsp/tcg/alu-accumulator-masks", test_alu_accumulator_masks);
-    g_test_add_func("/pmb887x/dsp/tcg/multiply-subtract-status-register", test_multiply_subtract_status_register);
-    g_test_add_func("/pmb887x/dsp/tcg/mov-stack-accumulator-low", test_mov_stack_accumulator_low);
-    g_test_add_func("/pmb887x/dsp/tcg/icr-reserved-read-bits", test_icr_reserved_read_bits);
-    g_test_add_func("/pmb887x/dsp/tcg/external-registers-disconnected", test_external_registers_disconnected);
-    g_test_add_func("/pmb887x/dsp/tcg/movr-b-destination", test_movr_b_destination);
-    g_test_add_func("/pmb887x/dsp/tcg/delayed-interrupt-return", test_delayed_interrupt_return);
-    g_test_add_func("/pmb887x/dsp/tcg/delayed-return-borrowed-word-invalidation",
+    g_test_add_func("/ifx/dsp/tcg/modulo-address", test_modulo_address);
+    g_test_add_func("/ifx/dsp/tcg/mov-full-accumulator", test_mov_full_accumulator);
+    g_test_add_func("/ifx/dsp/tcg/mov-full-accumulator-alias", test_mov_full_accumulator_alias);
+    g_test_add_func("/ifx/dsp/tcg/mov-immediate-product-high", test_mov_immediate_product_high);
+    g_test_add_func("/ifx/dsp/tcg/pop-full-accumulator", test_pop_full_accumulator);
+    g_test_add_func("/ifx/dsp/tcg/long-block-repeat", test_long_block_repeat);
+    g_test_add_func("/ifx/dsp/tcg/interrupt-block-repeat", test_interrupt_block_repeat);
+    g_test_add_func("/ifx/dsp/tcg/repeat-cycle-budget", test_repeat_cycle_budget);
+    g_test_add_func("/ifx/dsp/tcg/batched-loop-wait-state-budget", test_batched_loop_wait_state_budget);
+    g_test_add_func("/ifx/dsp/tcg/repeated-instruction-without-repeat", test_repeated_instruction_without_repeat);
+    g_test_add_func("/ifx/dsp/tcg/interrupt-repeat-nested-repeat", test_interrupt_repeat_nested_repeat);
+    g_test_add_func("/ifx/dsp/tcg/interrupt-repeat-resumes-on-return", test_interrupt_repeat_resumes_on_return);
+    g_test_add_func("/ifx/dsp/tcg/subroutine-block-repeat", test_subroutine_block_repeat);
+    g_test_add_func("/ifx/dsp/tcg/status-reserved-read-bits", test_status_reserved_read_bits);
+    g_test_add_func("/ifx/dsp/tcg/multiply-status-register", test_multiply_status_register);
+    g_test_add_func("/ifx/dsp/tcg/product-bit-tests", test_product_bit_tests);
+    g_test_add_func("/ifx/dsp/tcg/alu-status-register", test_alu_status_register);
+    g_test_add_func("/ifx/dsp/tcg/dual-memory-spaces", test_dual_memory_spaces);
+    g_test_add_func("/ifx/dsp/tcg/direct-data-read-write", test_direct_data_read_write);
+    g_test_add_func("/ifx/dsp/tcg/program-context-cache", test_program_context_cache);
+    g_test_add_func("/ifx/dsp/tcg/program-invalidation", test_program_invalidation);
+    g_test_add_func("/ifx/dsp/tcg/block-equivalence", test_block_equivalence);
+    g_test_add_func("/ifx/dsp/tcg/mode-keyed-cache", test_mode_keyed_cache);
+    g_test_add_func("/ifx/dsp/tcg/mode-keyed-chain", test_mode_keyed_chain);
+    g_test_add_func("/ifx/dsp/tcg/mode-writing-chain", test_mode_writing_chain);
+    g_test_add_func("/ifx/dsp/tcg/mode-writing-chain-to-specialized", test_mode_writing_chain_to_specialized);
+    g_test_add_func("/ifx/dsp/tcg/linked-chain-invalidation", test_linked_chain_invalidation);
+    g_test_add_func("/ifx/dsp/tcg/linked-chain-cycle-budget", test_linked_chain_cycle_budget);
+    g_test_add_func("/ifx/dsp/tcg/linked-block-repeat", test_linked_block_repeat);
+    g_test_add_func("/ifx/dsp/tcg/linked-one-word-block-repeat", test_linked_one_word_block_repeat);
+    g_test_add_func("/ifx/dsp/tcg/linked-interrupt-enable", test_linked_interrupt_enable);
+    g_test_add_func("/ifx/dsp/tcg/linked-cycle-synchronization", test_linked_cycle_synchronization);
+    g_test_add_func("/ifx/dsp/tcg/precompile-bounded-indirect-dispatch", test_precompile_bounded_indirect_dispatch);
+    g_test_add_func("/ifx/dsp/tcg/direct-data-bank", test_direct_data_bank);
+    g_test_add_func("/ifx/dsp/tcg/mov-data-shift-value", test_mov_data_shift_value);
+    g_test_add_func("/ifx/dsp/tcg/mov-accumulator-high-extension-unaffected", test_mov_accumulator_high_extension_unaffected);
+    g_test_add_func("/ifx/dsp/tcg/alu-accumulator-masks", test_alu_accumulator_masks);
+    g_test_add_func("/ifx/dsp/tcg/multiply-subtract-status-register", test_multiply_subtract_status_register);
+    g_test_add_func("/ifx/dsp/tcg/mov-stack-accumulator-low", test_mov_stack_accumulator_low);
+    g_test_add_func("/ifx/dsp/tcg/icr-reserved-read-bits", test_icr_reserved_read_bits);
+    g_test_add_func("/ifx/dsp/tcg/external-registers-disconnected", test_external_registers_disconnected);
+    g_test_add_func("/ifx/dsp/tcg/movr-b-destination", test_movr_b_destination);
+    g_test_add_func("/ifx/dsp/tcg/delayed-interrupt-return", test_delayed_interrupt_return);
+    g_test_add_func("/ifx/dsp/tcg/delayed-return-borrowed-word-invalidation",
         test_delayed_return_borrowed_word_invalidation);
-    g_test_add_func("/pmb887x/dsp/tcg/delayed-interrupt-return-exit-request", test_delayed_interrupt_return_exit_request);
-    g_test_add_func("/pmb887x/dsp/tcg/exit-request-counts-executed-cycles", test_exit_request_counts_executed_cycles);
-    g_test_add_func("/pmb887x/dsp/tcg/delayed-return-break", test_delayed_return_break);
-    g_test_add_func("/pmb887x/dsp/tcg/delayed-return-stores", test_delayed_return_stores);
-    g_test_add_func("/pmb887x/dsp/tcg/nested-nmi-interrupt-return", test_nested_nmi_interrupt_return);
+    g_test_add_func("/ifx/dsp/tcg/delayed-interrupt-return-exit-request", test_delayed_interrupt_return_exit_request);
+    g_test_add_func("/ifx/dsp/tcg/exit-request-counts-executed-cycles", test_exit_request_counts_executed_cycles);
+    g_test_add_func("/ifx/dsp/tcg/delayed-return-break", test_delayed_return_break);
+    g_test_add_func("/ifx/dsp/tcg/delayed-return-stores", test_delayed_return_stores);
+    g_test_add_func("/ifx/dsp/tcg/nested-nmi-interrupt-return", test_nested_nmi_interrupt_return);
     return g_test_run();
 }

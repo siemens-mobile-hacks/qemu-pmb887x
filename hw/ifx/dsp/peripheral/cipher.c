@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
 #include "qemu/timer.h"
@@ -34,12 +35,12 @@
 #define A52_R4_CLOCK1       0x000008
 #define A52_R4_CLOCK2       0x000080
 
-typedef struct cipher_state_t cipher_state_t;
+typedef struct CipherState CipherState;
 
-struct cipher_state_t {
+struct CipherState {
     uint16_t registers[CIPHER_REGISTER_COUNT];
-    dsp_device_t *interrupt;
-    dsp_host_t host;
+    DspDevice *interrupt;
+    DspHost host;
     QEMUTimer *timer;
     uint16_t ram_base;
     uint64_t cycles_remaining;
@@ -114,7 +115,7 @@ static uint8_t cipher_a52_output(const uint32_t registers[4]) {
         (registers[2] >> (A5_R3_LENGTH - 1)) ^ r1 ^ r2 ^ r3;
 }
 
-static void cipher_get_a512_key(const cipher_state_t *state, uint8_t key[8]) {
+static void cipher_get_a512_key(const CipherState *state, uint8_t key[8]) {
     for (size_t i = 0; i < 4; i++) {
         uint16_t word = state->registers[TEAK_CIPH_KEY0 + 3 - i];
         key[i * 2] = word >> 8;
@@ -122,14 +123,14 @@ static void cipher_get_a512_key(const cipher_state_t *state, uint8_t key[8]) {
     }
 }
 
-static uint32_t cipher_get_frame_count(const cipher_state_t *state) {
+static uint32_t cipher_get_frame_count(const CipherState *state) {
     uint32_t t1 = state->registers[TEAK_CIPH_SFNUM] & 0x07FF;
     uint32_t t2 = state->registers[TEAK_CIPH_TMOD26] & 0x001F;
     uint32_t t3 = state->registers[TEAK_CIPH_TMOD51] & 0x003F;
     return t1 << 11 | t3 << 5 | t2;
 }
 
-static void cipher_write_bit(cipher_state_t *state, uint16_t base, size_t bit, uint8_t value) {
+static void cipher_write_bit(CipherState *state, uint16_t base, size_t bit, uint8_t value) {
     uint16_t address = base + bit / 16;
     uint16_t word = state->host.data_read(state->host.opaque, address);
     uint16_t mask = (uint16_t) BIT(bit % 16);
@@ -143,7 +144,7 @@ static void cipher_write_bit(cipher_state_t *state, uint16_t base, size_t bit, u
     state->host.data_write(state->host.opaque, address, word);
 }
 
-static void cipher_a51_generate(cipher_state_t *state, size_t stream_bits) {
+static void cipher_a51_generate(CipherState *state, size_t stream_bits) {
     uint8_t key[8];
     uint32_t registers[3] = { 0, 0, 0 };
     uint32_t frame_count = cipher_get_frame_count(state);
@@ -177,7 +178,7 @@ static void cipher_a51_generate(cipher_state_t *state, size_t stream_bits) {
     }
 }
 
-static void cipher_a52_generate(cipher_state_t *state) {
+static void cipher_a52_generate(CipherState *state) {
     uint8_t key[8];
     uint32_t registers[4] = { 0, 0, 0, 0 };
     uint32_t frame_count = cipher_get_frame_count(state);
@@ -214,7 +215,7 @@ static void cipher_a52_generate(cipher_state_t *state) {
     }
 }
 
-static void cipher_a53_generate(cipher_state_t *state) {
+static void cipher_a53_generate(CipherState *state) {
     static const uint8_t key_registers[] = {
         TEAK_CIPH_KEY6, TEAK_CIPH_KEY7, TEAK_CIPH_KEY4, TEAK_CIPH_KEY5,
         TEAK_CIPH_KEY2, TEAK_CIPH_KEY3, TEAK_CIPH_KEY0, TEAK_CIPH_KEY1,
@@ -265,7 +266,7 @@ static size_t cipher_operation_cycles(uint16_t control) {
     return edge ? CIPHER_A512_EDGE_CYCLES : CIPHER_A512_GSM_CYCLES;
 }
 
-static void cipher_run(cipher_state_t *state) {
+static void cipher_run(CipherState *state) {
     uint16_t control = state->registers[TEAK_CIPH_CSTAT];
 
     if ((control & TEAK_CIPH_CSTAT_A53) != 0) {
@@ -284,9 +285,9 @@ static void cipher_run(cipher_state_t *state) {
     dsp_int_set_flags(state->interrupt, CIPHER_INTERRUPT_GROUP, TEAK_INT_FINT1_CIPH);
 }
 
-static void cipher_update(cipher_state_t *state);
+static void cipher_update(CipherState *state);
 
-static void cipher_schedule(cipher_state_t *state) {
+static void cipher_schedule(CipherState *state) {
     if (!state->active || state->clock_hz == 0) {
         timer_del(state->timer);
         return;
@@ -296,7 +297,7 @@ static void cipher_schedule(cipher_state_t *state) {
     timer_mod(state->timer, state->last_update_ns + MAX(delay_ns, 1));
 }
 
-static void cipher_update(cipher_state_t *state) {
+static void cipher_update(CipherState *state) {
     int64_t now = state->host.get_time_ns(state->host.opaque);
     uint64_t elapsed_ns = MAX(now - state->last_update_ns, 0);
     uint64_t scaled_cycles;
@@ -322,15 +323,15 @@ static void cipher_timer(void *opaque) {
     cipher_update(opaque);
 }
 
-static void cipher_destroy(dsp_device_t *device) {
-    cipher_state_t *state = device->state;
+static void cipher_destroy(DspDevice *device) {
+    CipherState *state = device->state;
 
     timer_free(state->timer);
     g_free(state);
 }
 
-static void cipher_reset(dsp_device_t *device) {
-    cipher_state_t *state = device->state;
+static void cipher_reset(DspDevice *device) {
+    CipherState *state = device->state;
     memset(state->registers, 0, sizeof(state->registers));
     state->cycles_remaining = 0;
     state->clock_remainder = 0;
@@ -339,8 +340,8 @@ static void cipher_reset(dsp_device_t *device) {
     timer_del(state->timer);
 }
 
-static bool cipher_read(dsp_device_t *device, uint16_t offset, uint32_t pc, uint16_t *value) {
-    cipher_state_t *state = device->state;
+static bool cipher_read(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t *value) {
+    CipherState *state = device->state;
     cipher_update(state);
 
     *value = offset < CIPHER_REGISTER_COUNT ? state->registers[offset] : 0;
@@ -349,8 +350,8 @@ static bool cipher_read(dsp_device_t *device, uint16_t offset, uint32_t pc, uint
     return true;
 }
 
-static bool cipher_write(dsp_device_t *device, uint16_t offset, uint32_t pc, uint16_t value) {
-    cipher_state_t *state = device->state;
+static bool cipher_write(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t value) {
+    CipherState *state = device->state;
     cipher_update(state);
 
     switch (offset) {
@@ -382,20 +383,20 @@ static bool cipher_write(dsp_device_t *device, uint16_t offset, uint32_t pc, uin
 }
 
 
-static const dsp_device_ops_t cipher_ops = {
+static const DspDeviceOps cipher_ops = {
     .destroy = cipher_destroy,
     .reset = cipher_reset,
     .read = cipher_read,
     .write = cipher_write,
 };
 
-dsp_device_t *cipher_create(
-    const pmb887x_dsp_peripheral_config_t *config,
+DspDevice *cipher_create(
+    const IfxDspPeripheralConfig *config,
     const DebugChannel *parent,
-    dsp_device_t *interrupt,
-    const dsp_host_t *host
+    DspDevice *interrupt,
+    const DspHost *host
 ) {
-    cipher_state_t *state = g_new0(cipher_state_t, 1);
+    CipherState *state = g_new0(CipherState, 1);
     state->interrupt = interrupt;
     state->host = *host;
     state->ram_base = config->ram_base;
@@ -404,14 +405,14 @@ dsp_device_t *cipher_create(
     return dsp_device_create(config, parent, &cipher_ops, state);
 }
 
-void cipher_set_clock_hz(dsp_device_t *device, uint32_t frequency_hz) {
-    cipher_state_t *state = device->state;
+void cipher_set_clock_hz(DspDevice *device, uint32_t frequency_hz) {
+    CipherState *state = device->state;
 
     cipher_update(state);
     state->clock_hz = frequency_hz;
     cipher_schedule(state);
 }
 
-void cipher_update_time(dsp_device_t *device) {
+void cipher_update_time(DspDevice *device) {
     cipher_update(device->state);
 }

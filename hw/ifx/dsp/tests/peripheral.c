@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 
 #include "hw/ifx/dsp/peripheral/regs.h"
@@ -19,34 +20,34 @@
 #define TEST_AFE_DAC_RING_OFFSET    0x40
 #define TEST_I2S_RX_RAM_BASE    (TEAK_I2S_RWADDR_RDADDR + 1U)
 
-typedef struct test_audio_line_t {
+typedef struct TestAudioLine {
     AudioLineFormat format;
     int gain_mb;
     size_t frame_count;
     int16_t last_sample;
-} test_audio_line_t;
+} TestAudioLine;
 
 /* The host-unit test replaces external frontends, never DSP model code. */
-static test_audio_line_t test_afe_ep_line;
-static test_audio_line_t test_afe_eppa_line;
+static TestAudioLine test_afe_ep_line;
+static TestAudioLine test_afe_eppa_line;
 
 void audio_line_start(AudioLineBus *bus, unsigned stream, const AudioLineFormat *format) {
     g_assert_cmpuint(stream, ==, 0);
-    ((test_audio_line_t *) bus)->format = *format;
+    ((TestAudioLine *) bus)->format = *format;
 }
 
 void audio_line_set_gain(AudioLineBus *bus, unsigned stream, int gain_mb) {
     g_assert_cmpuint(stream, ==, 0);
-    ((test_audio_line_t *) bus)->gain_mb = gain_mb;
+    ((TestAudioLine *) bus)->gain_mb = gain_mb;
 }
 
 void audio_line_stop(AudioLineBus *bus, unsigned stream) {
     g_assert_cmpuint(stream, ==, 0);
-    ((test_audio_line_t *) bus)->format = (AudioLineFormat) { };
+    ((TestAudioLine *) bus)->format = (AudioLineFormat) { };
 }
 
 void audio_line_write(AudioLineBus *bus, unsigned stream, const int16_t *frames, size_t frame_count) {
-    test_audio_line_t *line = (test_audio_line_t *) bus;
+    TestAudioLine *line = (TestAudioLine *) bus;
 
     g_assert_cmpuint(stream, ==, 0);
     g_assert_cmpuint(line->format.channels, !=, 0);
@@ -84,7 +85,7 @@ void iq_bus_transmit_until(IQBus *bus, int64_t _timestamp) {
     g_assert_null(bus);
 }
 
-typedef struct test_host_t {
+typedef struct TestHost {
     int64_t time_ns;
     uint16_t page;
     uint32_t pc;
@@ -101,50 +102,50 @@ typedef struct test_host_t {
     int16_t i2s_input[4];
     size_t i2s_input_frame_count;
     size_t i2s_input_position;
-} test_host_t;
+} TestHost;
 
 DEBUG_CHANNEL_INFO(test_dsp_info, .name = "dsp")
 
 static DebugChannel test_dsp_dbg;
 
 static void test_set_page(void *opaque, uint16_t value) {
-    test_host_t *host = opaque;
+    TestHost *host = opaque;
 
     host->page = value;
 }
 
 static uint32_t test_get_pc(void *opaque) {
-    test_host_t *host = opaque;
+    TestHost *host = opaque;
 
     return host->pc;
 }
 
 static void test_set_core_disabled(void *opaque, bool disabled) {
-    test_host_t *host = opaque;
+    TestHost *host = opaque;
 
     host->core_disabled = disabled;
 }
 
 static int64_t test_get_time_ns(void *opaque) {
-    test_host_t *host = opaque;
+    TestHost *host = opaque;
     return host->time_ns;
 }
 
 static uint16_t test_data_read(void *opaque, uint16_t address) {
-    test_host_t *host = opaque;
+    TestHost *host = opaque;
     host->data_read_count++;
     host->data_read_address = address;
     return address < ARRAY_SIZE(host->data) ? host->data[address] : 0;
 }
 
 static void test_data_write(void *opaque, uint16_t address, uint16_t value) {
-    test_host_t *host = opaque;
+    TestHost *host = opaque;
 
     if (address < ARRAY_SIZE(host->data))
         host->data[address] = value;
 }
 
-static void test_i2s_configure(test_host_t *host, bool transmit, const I2SFormat *format) {
+static void test_i2s_configure(TestHost *host, bool transmit, const I2SFormat *format) {
     host->i2s_sample_rate_hz = format->sample_rate_hz;
     host->i2s_channels = format->channels;
     host->i2s_configure_count++;
@@ -152,21 +153,21 @@ static void test_i2s_configure(test_host_t *host, bool transmit, const I2SFormat
 }
 
 void i2s_tx_configure(I2STxBus *bus, const I2SFormat *format) {
-    test_i2s_configure((test_host_t *) bus, true, format);
+    test_i2s_configure((TestHost *) bus, true, format);
 }
 
 void i2s_rx_configure(I2SRxBus *bus, const I2SFormat *format) {
-    test_i2s_configure((test_host_t *) bus, false, format);
+    test_i2s_configure((TestHost *) bus, false, format);
 }
 
 void i2s_tx_write(I2STxBus *bus, const int16_t *samples, size_t frame_count) {
-    test_host_t *host = (test_host_t *) bus;
+    TestHost *host = (TestHost *) bus;
     host->i2s_frame_count += frame_count;
     memcpy(host->i2s_output, samples, host->i2s_channels * sizeof(*samples));
 }
 
 size_t i2s_rx_read(I2SRxBus *bus, int16_t *samples, size_t frame_capacity) {
-    test_host_t *host = (test_host_t *) bus;
+    TestHost *host = (TestHost *) bus;
     size_t available_frames = host->i2s_input_position < host->i2s_input_frame_count ?
         host->i2s_input_frame_count - host->i2s_input_position : 0;
     size_t read_frames = MIN(frame_capacity, available_frames);
@@ -177,26 +178,26 @@ size_t i2s_rx_read(I2SRxBus *bus, int16_t *samples, size_t frame_capacity) {
     return read_frames;
 }
 
-static dsp_bus_t *test_bus_create(test_host_t *host) {
-    static const pmb887x_dsp_peripheral_config_t peripherals[] = {
-        { "INT", PMB887X_DSP_PERIPHERAL_INTERRUPT, TEST_INTERRUPT_BASE, 0x16 },
-        { "MCS", PMB887X_DSP_PERIPHERAL_MCS, TEST_MCS_BASE, 0x06 },
-        { "DSP", PMB887X_DSP_PERIPHERAL_DSP, TEST_DSP_BASE, 0x09 },
-        { "MOD", PMB887X_DSP_PERIPHERAL_MODULATOR, TEST_MODULATOR_BASE, 0x0B },
-        { .name = "AFE", .type = PMB887X_DSP_PERIPHERAL_AFE, .base = TEST_AFE_BASE, .size = 0x10, .version = 2 },
-        { "I2S1", PMB887X_DSP_PERIPHERAL_I2S, TEST_I2S_BASE, 0x0B },
-        { "I2S3", PMB887X_DSP_PERIPHERAL_I2S_TX, TEST_I2S_TX_BASE, 0x0B },
-        { "TIMER1", PMB887X_DSP_PERIPHERAL_TIMER1, TEST_TIMER1_BASE, 0x04 },
-        { "TIMER2", PMB887X_DSP_PERIPHERAL_TIMER2, TEST_TIMER2_BASE, 0x03 },
+static DspBus *test_bus_create(TestHost *host) {
+    static const IfxDspPeripheralConfig peripherals[] = {
+        { "INT", IFX_DSP_PERIPHERAL_INTERRUPT, TEST_INTERRUPT_BASE, 0x16 },
+        { "MCS", IFX_DSP_PERIPHERAL_MCS, TEST_MCS_BASE, 0x06 },
+        { "DSP", IFX_DSP_PERIPHERAL_DSP, TEST_DSP_BASE, 0x09 },
+        { "MOD", IFX_DSP_PERIPHERAL_MODULATOR, TEST_MODULATOR_BASE, 0x0B },
+        { .name = "AFE", .type = IFX_DSP_PERIPHERAL_AFE, .base = TEST_AFE_BASE, .size = 0x10, .version = 2 },
+        { "I2S1", IFX_DSP_PERIPHERAL_I2S, TEST_I2S_BASE, 0x0B },
+        { "I2S3", IFX_DSP_PERIPHERAL_I2S_TX, TEST_I2S_TX_BASE, 0x0B },
+        { "TIMER1", IFX_DSP_PERIPHERAL_TIMER1, TEST_TIMER1_BASE, 0x04 },
+        { "TIMER2", IFX_DSP_PERIPHERAL_TIMER2, TEST_TIMER2_BASE, 0x03 },
     };
-    static const pmb887x_dsp_config_t config = {
-        .hardware_version = PMB887X_DSP_HW_VERSION_E101,
+    static const IfxDspConfig config = {
+        .hardware_version = IFX_DSP_HW_VERSION_E101,
         .mmio_base = TEST_INTERRUPT_BASE,
         .mmio_size = 0x100,
         .peripherals = peripherals,
         .peripheral_count = ARRAY_SIZE(peripherals),
     };
-    const dsp_ports_t ports = {
+    const DspPorts ports = {
         .i2s = {
             {
                 .tx_bus = (I2STxBus *) host,
@@ -206,7 +207,7 @@ static dsp_bus_t *test_bus_create(test_host_t *host) {
         .afe_ep = (AudioLineBus *) &test_afe_ep_line,
         .afe_eppa = (AudioLineBus *) &test_afe_eppa_line,
     };
-    dsp_host_t peripheral_host = {
+    DspHost peripheral_host = {
         .opaque = host,
         .set_page = test_set_page,
         .set_core_disabled = test_set_core_disabled,
@@ -220,8 +221,8 @@ static dsp_bus_t *test_bus_create(test_host_t *host) {
 }
 
 static void test_timer_clock(void) {
-    test_host_t host = {};
-    dsp_bus_t *bus = test_bus_create(&host);
+    TestHost host = {};
+    DspBus *bus = test_bus_create(&host);
 
     dsp_bus_reset(bus);
     dsp_bus_write(bus, TEST_TIMER1_BASE + TEAK_TMR1_CTRL, TEAK_TMR1_CTRL_DT1ENA);
@@ -235,8 +236,8 @@ static void test_timer_clock(void) {
 }
 
 static void test_control(void) {
-    test_host_t host = { .page = UINT16_MAX, .pc = 0x1234 };
-    dsp_bus_t *bus = test_bus_create(&host);
+    TestHost host = { .page = UINT16_MAX, .pc = 0x1234 };
+    DspBus *bus = test_bus_create(&host);
 
     dsp_bus_reset(bus);
     g_assert_cmphex(host.page, ==, 0);
@@ -252,8 +253,8 @@ static void test_control(void) {
 }
 
 static void test_pads(void) {
-    test_host_t host = {};
-    dsp_bus_t *bus = test_bus_create(&host);
+    TestHost host = {};
+    DspBus *bus = test_bus_create(&host);
 
     dsp_bus_reset(bus);
     dsp_bus_write(bus, TEST_DSP_BASE + 8, 5);
@@ -280,8 +281,8 @@ static void test_pads(void) {
 }
 
 static void test_mcs(void) {
-    test_host_t host = {};
-    dsp_bus_t *bus = test_bus_create(&host);
+    TestHost host = {};
+    DspBus *bus = test_bus_create(&host);
 
     dsp_bus_reset(bus);
     dsp_bus_set_comm(bus, 3);
@@ -307,8 +308,8 @@ static void test_mcs(void) {
 }
 
 static void test_interrupt(void) {
-    test_host_t host = {};
-    dsp_bus_t *bus = test_bus_create(&host);
+    TestHost host = {};
+    DspBus *bus = test_bus_create(&host);
 
     dsp_bus_reset(bus);
     dsp_bus_write(bus, TEST_INTERRUPT_BASE + 1, 1);
@@ -324,8 +325,8 @@ static void test_interrupt(void) {
 }
 
 static void test_modulator(void) {
-    test_host_t host = {};
-    dsp_bus_t *bus = test_bus_create(&host);
+    TestHost host = {};
+    DspBus *bus = test_bus_create(&host);
 
     dsp_bus_reset(bus);
     g_assert_cmphex(dsp_bus_read(bus, TEST_MODULATOR_BASE + 6), ==, 0xFF);
@@ -337,7 +338,7 @@ static void test_modulator(void) {
 }
 
 static void test_afe_clock(void) {
-    static const struct receive_rate {
+    static const struct ReceiveRate {
         uint16_t rate;
         size_t word_cycles;
         uint32_t sample_rate_hz;
@@ -356,14 +357,14 @@ static void test_afe_clock(void) {
         { TEAK_AFE_BCON_TXRATE_KHZ_8, 1000 },
         { TEAK_AFE_BCON_TXRATE_KHZ_16, 500 },
     };
-    test_host_t host = {};
-    dsp_bus_t *bus = test_bus_create(&host);
+    TestHost host = {};
+    DspBus *bus = test_bus_create(&host);
 
     /* With these clocks one DSP cycle is one AFE cycle. */
     dsp_bus_set_clock_hz(bus, 8000000);
     dsp_bus_set_ms_clock_hz(bus, 104000000);
     host.data[TEST_AFE_DAC_RING_OFFSET] = 0x1234;
-    test_afe_ep_line = (test_audio_line_t) { };
+    test_afe_ep_line = (TestAudioLine) { };
     dsp_bus_reset(bus);
     dsp_bus_write(bus, TEST_AFE_BASE + TEAK_AFE_VRXCTRL2, TEAK_AFE_VRXCTRL2_RXDAC | TEAK_AFE_VRXCTRL2_VEPSP);
     dsp_bus_write(bus, TEST_AFE_BASE + TEAK_AFE_INTPTR, 0x3F3F);
@@ -450,15 +451,15 @@ static void test_afe_outputs(void) {
         { TEAK_AFE_VRXCTRL2_RXDAC | TEAK_AFE_VRXCTRL2_VEPPA | TEAK_AFE_VRXCTRL2_RINGSELPA, false, false },
         { TEAK_AFE_VRXCTRL2_RXDAC | TEAK_AFE_VRXCTRL2_VEPSP | TEAK_AFE_VRXCTRL2_VEPPA, true, true },
     };
-    test_host_t host = {};
-    dsp_bus_t *bus = test_bus_create(&host);
+    TestHost host = {};
+    DspBus *bus = test_bus_create(&host);
 
     dsp_bus_set_clock_hz(bus, 8000000);
     dsp_bus_set_ms_clock_hz(bus, 104000000);
     host.data[TEST_AFE_DAC_RING_OFFSET] = 0x1234;
     for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
-        test_afe_ep_line = (test_audio_line_t) { };
-        test_afe_eppa_line = (test_audio_line_t) { };
+        test_afe_ep_line = (TestAudioLine) { };
+        test_afe_eppa_line = (TestAudioLine) { };
         dsp_bus_reset(bus);
         dsp_bus_write(bus, TEST_AFE_BASE + TEAK_AFE_VRXCTRL2, cases[i].receive_control);
         dsp_bus_write(bus, TEST_AFE_BASE + TEAK_AFE_INTPTR, 0x3F3F);
@@ -486,8 +487,8 @@ static void test_afe_gain(void) {
         { 2, -600 },
         { 3, -900 },
     };
-    test_host_t host = {};
-    dsp_bus_t *bus = test_bus_create(&host);
+    TestHost host = {};
+    DspBus *bus = test_bus_create(&host);
     uint16_t receive_control = TEAK_AFE_VRXCTRL2_RXDAC | TEAK_AFE_VRXCTRL2_VEPSP | TEAK_AFE_VRXCTRL2_VEPPA;
 
     dsp_bus_reset(bus);
@@ -506,8 +507,8 @@ static void test_afe_gain(void) {
 }
 
 static void test_i2s_clock(void) {
-    test_host_t host = { .data = { 0x8000, 0 } };
-    dsp_bus_t *bus = test_bus_create(&host);
+    TestHost host = { .data = { 0x8000, 0 } };
+    DspBus *bus = test_bus_create(&host);
 
     dsp_bus_reset(bus);
     dsp_bus_set_clock_hz(bus, 26000000);
@@ -646,8 +647,8 @@ static void test_i2s_clock(void) {
 }
 
 static void test_i2s_tx_clock(void) {
-    test_host_t host = {};
-    dsp_bus_t *bus = test_bus_create(&host);
+    TestHost host = {};
+    DspBus *bus = test_bus_create(&host);
 
     dsp_bus_reset(bus);
     dsp_bus_set_clock_hz(bus, 26000000);
@@ -683,8 +684,8 @@ static void test_i2s_tx_clock(void) {
 }
 
 static void test_unknown(void) {
-    test_host_t host = {};
-    dsp_bus_t *bus = test_bus_create(&host);
+    TestHost host = {};
+    DspBus *bus = test_bus_create(&host);
 
     dsp_bus_reset(bus);
     dsp_bus_write(bus, TEST_UNKNOWN_BASE + 2, 0x1234);
@@ -697,17 +698,17 @@ static void test_unknown(void) {
 int main(int argc, char **argv) {
     g_test_init(&argc, &argv, NULL);
     debug_channel_init(&test_dsp_dbg, &test_dsp_info, "DSP");
-    g_test_add_func("/pmb887x/dsp/peripheral/control", test_control);
-    g_test_add_func("/pmb887x/dsp/peripheral/pads", test_pads);
-    g_test_add_func("/pmb887x/dsp/peripheral/mcs", test_mcs);
-    g_test_add_func("/pmb887x/dsp/peripheral/interrupt", test_interrupt);
-    g_test_add_func("/pmb887x/dsp/peripheral/modulator", test_modulator);
-    g_test_add_func("/pmb887x/dsp/peripheral/afe-clock", test_afe_clock);
-    g_test_add_func("/pmb887x/dsp/peripheral/afe-outputs", test_afe_outputs);
-    g_test_add_func("/pmb887x/dsp/peripheral/afe-gain", test_afe_gain);
-    g_test_add_func("/pmb887x/dsp/peripheral/i2s-clock", test_i2s_clock);
-    g_test_add_func("/pmb887x/dsp/peripheral/i2s-tx-clock", test_i2s_tx_clock);
-    g_test_add_func("/pmb887x/dsp/peripheral/timer-clock", test_timer_clock);
-    g_test_add_func("/pmb887x/dsp/peripheral/unknown", test_unknown);
+    g_test_add_func("/ifx/dsp/peripheral/control", test_control);
+    g_test_add_func("/ifx/dsp/peripheral/pads", test_pads);
+    g_test_add_func("/ifx/dsp/peripheral/mcs", test_mcs);
+    g_test_add_func("/ifx/dsp/peripheral/interrupt", test_interrupt);
+    g_test_add_func("/ifx/dsp/peripheral/modulator", test_modulator);
+    g_test_add_func("/ifx/dsp/peripheral/afe-clock", test_afe_clock);
+    g_test_add_func("/ifx/dsp/peripheral/afe-outputs", test_afe_outputs);
+    g_test_add_func("/ifx/dsp/peripheral/afe-gain", test_afe_gain);
+    g_test_add_func("/ifx/dsp/peripheral/i2s-clock", test_i2s_clock);
+    g_test_add_func("/ifx/dsp/peripheral/i2s-tx-clock", test_i2s_tx_clock);
+    g_test_add_func("/ifx/dsp/peripheral/timer-clock", test_timer_clock);
+    g_test_add_func("/ifx/dsp/peripheral/unknown", test_unknown);
     return g_test_run();
 }

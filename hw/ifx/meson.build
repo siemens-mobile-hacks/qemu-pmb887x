@@ -55,11 +55,11 @@ system_ss.add(when: 'CONFIG_IFX_DSP', if_true: dsp_core_sources + dsp_peripheral
 arm_common_ss.add(when: 'CONFIG_IFX_DSP', if_true: files('dsp/tcg.c'))
 
 host_unit_tests += {
-  'pmb887x-dsp-core': {
+  'ifx-dsp-core': {
     'sources': files('dsp/tests/core.c') + dsp_core_sources,
     'dependencies': [glib],
   },
-  'pmb887x-dsp-peripheral': {
+  'ifx-dsp-peripheral': {
     'sources': files('dsp/tests/peripheral.c', '../gsm/kasumi.c') + dsp_peripheral_sources,
     'dependencies': [glib],
   },
@@ -67,7 +67,7 @@ host_unit_tests += {
 
 target_unit_tests += {
   'arm-softmmu': {
-    'pmb887x-dsp-tcg': {
+    'ifx-dsp-tcg': {
       'sources': files('dsp/tests/tcg.c'),
       'config': 'CONFIG_IFX_DSP',
     },

@@ -5,7 +5,7 @@
 
 // STM [MOD_NUM=0000, MOD_REV=02, MOD_32BIT=C0]
 // STM [MOD_NUM=0000, MOD_REV=11, MOD_32BIT=C0]
-// System Timer (see STM in TC1766 datasheet)
+// System Timer with a 56-bit counter (see STM in TC1766 datasheet)
 #define STM_IO_SIZE         0x00100000
 /* Clock Control Register */
 #define STM_CLC             0x00

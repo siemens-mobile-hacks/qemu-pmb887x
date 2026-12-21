@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "accel/tcg/tb-context.h"
 #include "cpu.h"
@@ -42,18 +43,18 @@
 #define TEAK_TCG_REGISTER_BYTES 128
 #define TEAK_TCG_PRECOMPILE_VALUES  128
 
-typedef struct teak_tcg_block_t teak_tcg_block_t;
-typedef struct teak_tcg_known_field_t teak_tcg_known_field_t;
-typedef struct teak_tcg_known_fields_t teak_tcg_known_fields_t;
-typedef struct teak_tcg_register_range_t teak_tcg_register_range_t;
-typedef struct teak_tcg_block_cache_entry_t teak_tcg_block_cache_entry_t;
-typedef struct teak_tcg_chain_link_t teak_tcg_chain_link_t;
-typedef struct teak_tcg_chain_exit_t teak_tcg_chain_exit_t;
-typedef struct teak_tcg_mode_t teak_tcg_mode_t;
-typedef struct teak_tcg_swap_mapping_t teak_tcg_swap_mapping_t;
-typedef struct teak_tcg_precompile_node_t teak_tcg_precompile_node_t;
-typedef struct teak_tcg_precompile_state_t teak_tcg_precompile_state_t;
-typedef struct teak_tcg_precompile_value_t teak_tcg_precompile_value_t;
+typedef struct TeakTcgBlock TeakTcgBlock;
+typedef struct TeakTcgKnownField TeakTcgKnownField;
+typedef struct TeakTcgKnownFields TeakTcgKnownFields;
+typedef struct TeakTcgRegisterRange TeakTcgRegisterRange;
+typedef struct TeakTcgBlockCacheEntry TeakTcgBlockCacheEntry;
+typedef struct TeakTcgChainLink TeakTcgChainLink;
+typedef struct TeakTcgChainExit TeakTcgChainExit;
+typedef struct TeakTcgMode TeakTcgMode;
+typedef struct TeakTcgSwapMapping TeakTcgSwapMapping;
+typedef struct TeakTcgPrecompileNode TeakTcgPrecompileNode;
+typedef struct TeakTcgPrecompileState TeakTcgPrecompileState;
+typedef struct TeakTcgPrecompileValue TeakTcgPrecompileValue;
 typedef void teak_tcg_emit_fn(void *opaque);
 
 /*
@@ -62,41 +63,41 @@ typedef void teak_tcg_emit_fn(void *opaque);
  * on the normal decode-and-compile path, and compiled code is still subject to
  * the regular program-memory invalidation rules.
  */
-typedef enum teak_tcg_precompile_value_kind_t {
+typedef enum TeakTcgPrecompileValueKind {
     TEAK_TCG_PRECOMPILE_UNKNOWN,
     TEAK_TCG_PRECOMPILE_RANGE,
     TEAK_TCG_PRECOMPILE_SET,
-} teak_tcg_precompile_value_kind_t;
+} TeakTcgPrecompileValueKind;
 
-typedef enum teak_tcg_precompile_flags_source_t {
+typedef enum TeakTcgPrecompileFlagsSource {
     TEAK_TCG_PRECOMPILE_FLAGS_UNKNOWN,
     TEAK_TCG_PRECOMPILE_FLAGS_A0,
     TEAK_TCG_PRECOMPILE_FLAGS_A1,
-} teak_tcg_precompile_flags_source_t;
+} TeakTcgPrecompileFlagsSource;
 
-struct teak_tcg_precompile_value_t {
-    teak_tcg_precompile_value_kind_t kind;
+struct TeakTcgPrecompileValue {
+    TeakTcgPrecompileValueKind kind;
     int32_t minimum;
     int32_t maximum;
     uint16_t values[TEAK_TCG_PRECOMPILE_VALUES];
     uint8_t count;
 };
 
-struct teak_tcg_precompile_state_t {
-    teak_tcg_precompile_value_t a[2];
-    teak_tcg_precompile_value_t r[8];
-    teak_tcg_precompile_flags_source_t flags_source;
+struct TeakTcgPrecompileState {
+    TeakTcgPrecompileValue a[2];
+    TeakTcgPrecompileValue r[8];
+    TeakTcgPrecompileFlagsSource flags_source;
     int32_t comparison;
 };
 
-struct teak_tcg_precompile_node_t {
-    teak_tcg_precompile_state_t state;
+struct TeakTcgPrecompileNode {
+    TeakTcgPrecompileState state;
     uint16_t pc;
     bool queued;
     bool reached;
 };
 
-enum teak_tcg_accumulator_slot_t {
+enum TeakTcgAccumulatorSlot {
     TEAK_TCG_ACCUMULATOR_A0,
     TEAK_TCG_ACCUMULATOR_A1,
     TEAK_TCG_ACCUMULATOR_B0,
@@ -104,14 +105,14 @@ enum teak_tcg_accumulator_slot_t {
     TEAK_TCG_ACCUMULATOR_COUNT,
 };
 
-typedef enum teak_tcg_accumulator_slot_t teak_tcg_accumulator_slot_t;
+typedef enum TeakTcgAccumulatorSlot TeakTcgAccumulatorSlot;
 
-struct teak_tcg_swap_mapping_t {
-    teak_tcg_accumulator_slot_t destination_sources[TEAK_TCG_ACCUMULATOR_COUNT];
-    teak_tcg_accumulator_slot_t flags_source;
+struct TeakTcgSwapMapping {
+    TeakTcgAccumulatorSlot destination_sources[TEAK_TCG_ACCUMULATOR_COUNT];
+    TeakTcgAccumulatorSlot flags_source;
 };
 
-struct teak_tcg_block_t {
+struct TeakTcgBlock {
     uint32_t pc;
     uint16_t words;
     uint16_t instruction_count;
@@ -124,12 +125,12 @@ struct teak_tcg_block_t {
     uint32_t fetch_split_target;
     uint8_t block_repeat_slot;
     uint16_t block_repeat_start;
-    teak_insn_t block_repeat_loop_instruction;
+    TeakInsn block_repeat_loop_instruction;
     uint8_t block_repeat_setup_level[TEAK_TCG_MAX_BLOCK_INSTRUCTIONS];
-    teak_insn_t instructions[TEAK_TCG_MAX_BLOCK_INSTRUCTIONS];
+    TeakInsn instructions[TEAK_TCG_MAX_BLOCK_INSTRUCTIONS];
 };
 
-struct teak_tcg_mode_t {
+struct TeakTcgMode {
     bool specialized;
     uint8_t product_shift;
     uint8_t modulo_enable;
@@ -137,20 +138,20 @@ struct teak_tcg_mode_t {
     uint8_t sata;
 };
 
-struct teak_tcg_block_cache_entry_t {
-    teak_tcg_block_cache_entry_t *next;
+struct TeakTcgBlockCacheEntry {
+    TeakTcgBlockCacheEntry *next;
     uint64_t cache_id;
     uint32_t program_context;
     uint32_t block_repeat_end[TEAK_BLOCK_REPEAT_LEVELS];
     uint8_t block_repeat_level;
     bool block_repeat_active;
     bool repeat_resume;
-    teak_tcg_mode_t mode;
+    TeakTcgMode mode;
     TranslationBlock *tb;
-    teak_tcg_block_t block;
+    TeakTcgBlock block;
 };
 
-struct teak_tcg_chain_link_t {
+struct TeakTcgChainLink {
     uint64_t cache_generation;
     const void *code;
     uint32_t pc;
@@ -159,34 +160,34 @@ struct teak_tcg_chain_link_t {
     uint32_t instruction_count;
     uint8_t block_repeat_active;
     uint8_t block_repeat_level;
-    teak_tcg_mode_t mode;
+    TeakTcgMode mode;
 };
 
-struct teak_tcg_chain_exit_t {
-    teak_tcg_mode_t source_mode;
+struct TeakTcgChainExit {
+    TeakTcgMode source_mode;
     uint8_t next_link;
-    teak_tcg_chain_link_t links[TEAK_TCG_CHAIN_EXIT_LINKS];
+    TeakTcgChainLink links[TEAK_TCG_CHAIN_EXIT_LINKS];
 };
 
-struct teak_tcg_known_field_t {
+struct TeakTcgKnownField {
     size_t offset;
     size_t size;
     TCGTemp *value;
     TCGType type;
 };
 
-struct teak_tcg_known_fields_t {
+struct TeakTcgKnownFields {
     bool is_set;
     size_t count;
-    teak_tcg_known_field_t fields[TEAK_TCG_MAX_KNOWN_FIELDS];
+    TeakTcgKnownField fields[TEAK_TCG_MAX_KNOWN_FIELDS];
 };
 
-struct teak_tcg_register_range_t {
+struct TeakTcgRegisterRange {
     size_t first;
     size_t end;
 };
 
-static teak_tcg_block_cache_entry_t *tcg_block_cache[TEAK_TCG_BLOCK_CACHE_ENTRIES];
+static TeakTcgBlockCacheEntry *tcg_block_cache[TEAK_TCG_BLOCK_CACHE_ENTRIES];
 static uint64_t tcg_block_cache_generation = 1;
 static GPtrArray *tcg_chain_exits;
 static uint8_t tcg_borrowed_word_addresses[TEAK_TCG_BLOCK_CACHE_ENTRIES / 8];
@@ -196,34 +197,34 @@ static TCGv_i32 tcg_memory_pc;
 static TCGv_i32 tcg_memory_cycle;
 static uint32_t tcg_memory_access;
 static GHashTable *tcg_call_effects;
-static teak_tcg_mode_t tcg_block_mode;
+static TeakTcgMode tcg_block_mode;
 
 static const size_t tcg_flag_offsets[] = {
-    offsetof(teak_state_t, fz),
-    offsetof(teak_state_t, fm),
-    offsetof(teak_state_t, fn),
-    offsetof(teak_state_t, fv),
-    offsetof(teak_state_t, fe),
-    offsetof(teak_state_t, fc0),
-    offsetof(teak_state_t, fc1),
-    offsetof(teak_state_t, flm),
-    offsetof(teak_state_t, fvl),
-    offsetof(teak_state_t, fr),
+    offsetof(TeakState, fz),
+    offsetof(TeakState, fm),
+    offsetof(TeakState, fn),
+    offsetof(TeakState, fv),
+    offsetof(TeakState, fe),
+    offsetof(TeakState, fc0),
+    offsetof(TeakState, fc1),
+    offsetof(TeakState, flm),
+    offsetof(TeakState, fvl),
+    offsetof(TeakState, fr),
 };
 
 static const size_t tcg_mode_offsets[] = {
-    offsetof(teak_state_t, product_shift),
-    offsetof(teak_state_t, modulo_enable),
-    offsetof(teak_state_t, sat),
-    offsetof(teak_state_t, sata),
+    offsetof(TeakState, product_shift),
+    offsetof(TeakState, modulo_enable),
+    offsetof(TeakState, sat),
+    offsetof(TeakState, sata),
 };
 
-static const teak_tcg_register_range_t tcg_register_ranges[] = {
-    { offsetof(teak_state_t, a), offsetof(teak_state_t, trace_pc) },
-    { offsetof(teak_state_t, r), offsetof(teak_state_t, repc) },
-    { offsetof(teak_state_t, shift_value), offsetof(teak_state_t, mixp) },
-    { offsetof(teak_state_t, fz), offsetof(teak_state_t, ie) },
-    { offsetof(teak_state_t, product_extension), offsetof(teak_state_t, interrupt_mask) },
+static const TeakTcgRegisterRange tcg_register_ranges[] = {
+    { offsetof(TeakState, a), offsetof(TeakState, trace_pc) },
+    { offsetof(TeakState, r), offsetof(TeakState, repc) },
+    { offsetof(TeakState, shift_value), offsetof(TeakState, mixp) },
+    { offsetof(TeakState, fz), offsetof(TeakState, ie) },
+    { offsetof(TeakState, product_extension), offsetof(TeakState, interrupt_mask) },
 };
 
 #define TEAK_TCG_ALL_FLAGS  ((uint16_t) (BIT(ARRAY_SIZE(tcg_flag_offsets)) - 1))
@@ -246,8 +247,8 @@ static uint32_t tcg_register_write_effects(uint8_t register_code) {
     return tcg_is_status_register(register_code) ? 0 : TEAK_TCG_CALL_NO_MODE_WRITES;
 }
 
-static teak_tcg_mode_t tcg_mode_from_state(const teak_state_t *state) {
-    return (teak_tcg_mode_t) {
+static TeakTcgMode tcg_mode_from_state(const TeakState *state) {
+    return (TeakTcgMode) {
         .specialized = true,
         .product_shift = state->product_shift,
         .modulo_enable = state->modulo_enable,
@@ -256,7 +257,7 @@ static teak_tcg_mode_t tcg_mode_from_state(const teak_state_t *state) {
     };
 }
 
-static bool tcg_mode_is_compatible(teak_tcg_mode_t block_mode, teak_tcg_mode_t mode) {
+static bool tcg_mode_is_compatible(TeakTcgMode block_mode, TeakTcgMode mode) {
     if (!block_mode.specialized)
         return true;
     return block_mode.product_shift == mode.product_shift && block_mode.modulo_enable == mode.modulo_enable &&
@@ -287,11 +288,11 @@ static TCGv_ptr tcg_emit_data_word_pointer(TCGv_ptr page, TCGv_i32 address) {
     return pointer;
 }
 
-static void tcg_emit_data_read(TCGv_i32 result, TCGv_i32 address, teak_data_space_t space) {
+static void tcg_emit_data_read(TCGv_i32 result, TCGv_i32 address, TeakDataSpace space) {
     TCGLabel *slow = gen_new_label();
     TCGLabel *done = gen_new_label();
     uint32_t access = tcg_memory_access++;
-    TCGv_ptr page = tcg_emit_data_page(address, offsetof(teak_tcg_core_t, data_map.read_pages[space]));
+    TCGv_ptr page = tcg_emit_data_page(address, offsetof(TeakTcgCore, data_map.read_pages[space]));
 
     tcg_gen_brcondi_ptr(TCG_COND_EQ, page, 0, slow);
     tcg_gen_ld16u_i32(result, tcg_emit_data_word_pointer(page, address), 0);
@@ -308,7 +309,7 @@ static void tcg_emit_data_write(TCGv_i32 address, TCGv_i32 value) {
     TCGLabel *slow = gen_new_label();
     TCGLabel *done = gen_new_label();
     uint32_t access = tcg_memory_access++;
-    TCGv_ptr page = tcg_emit_data_page(address, offsetof(teak_tcg_core_t, data_map.write_pages));
+    TCGv_ptr page = tcg_emit_data_page(address, offsetof(TeakTcgCore, data_map.write_pages));
 
     tcg_gen_brcondi_ptr(TCG_COND_EQ, page, 0, slow);
     tcg_gen_st16_i32(value, tcg_emit_data_word_pointer(page, address), 0);
@@ -329,7 +330,7 @@ static void tcg_emit_data_write(TCGv_i32 address, TCGv_i32 value) {
     tcg_emit_data_read(result, address, TEAK_DATA_SPACE_Y)
 #define gen_helper_teak_tcg_data_write(env, address, value) tcg_emit_data_write(address, value)
 
-static uint16_t tcg_pack_shadow_st0(const teak_state_t *state) {
+static uint16_t tcg_pack_shadow_st0(const TeakState *state) {
     uint16_t limit = state->flm | state->fvl;
     uint16_t shadow = state->sat | (state->interrupt_mask & 3U) << 2 | state->fr << 4 | limit << 5;
     shadow |= state->fe << 6 | state->fc0 << 7 | state->fv << 8;
@@ -337,15 +338,15 @@ static uint16_t tcg_pack_shadow_st0(const teak_state_t *state) {
     return shadow;
 }
 
-static uint16_t tcg_pack_shadow_st1(const teak_state_t *state) {
+static uint16_t tcg_pack_shadow_st1(const TeakState *state) {
     return state->product_shift << 10;
 }
 
-static uint16_t tcg_pack_shadow_st2(const teak_state_t *state) {
+static uint16_t tcg_pack_shadow_st2(const TeakState *state) {
     return state->modulo_enable | (state->interrupt_mask & 4U) << 4 | state->s << 7;
 }
 
-static void tcg_restore_shadow_registers(teak_state_t *state) {
+static void tcg_restore_shadow_registers(TeakState *state) {
     uint8_t limit = state->shadow_st0 >> 5 & 1U;
     state->sat = state->shadow_st0 & 1U;
     state->interrupt_mask = state->shadow_st0 >> 2 & 3U;
@@ -365,7 +366,7 @@ static void tcg_restore_shadow_registers(teak_state_t *state) {
     teak_update_modulo_steps(state);
 }
 
-static void tcg_swap_context_registers(teak_state_t *state) {
+static void tcg_swap_context_registers(TeakState *state) {
     uint64_t accumulator = state->a[1];
     uint8_t page = state->page;
     state->a[1] = state->b[1];
@@ -374,7 +375,7 @@ static void tcg_swap_context_registers(teak_state_t *state) {
     state->alternate_page = page;
 }
 
-static void tcg_set_accumulator_value_flags(teak_state_t *state, uint64_t value) {
+static void tcg_set_accumulator_value_flags(TeakState *state, uint64_t value) {
     uint64_t canonical = value & TEAK_ACCUMULATOR_MASK;
     uint64_t signed32 = (uint64_t) (int64_t) (int32_t) canonical & TEAK_ACCUMULATOR_MASK;
     uint8_t bit31 = canonical >> 31 & 1U;
@@ -386,7 +387,7 @@ static void tcg_set_accumulator_value_flags(teak_state_t *state, uint64_t value)
     state->fn = state->fz || (!state->fe && bit31 != bit30);
 }
 
-static uint64_t *tcg_accumulator(teak_state_t *state, uint8_t accumulator) {
+static uint64_t *tcg_accumulator(TeakState *state, uint8_t accumulator) {
     uint64_t *bank = accumulator < 2 ? state->b : state->a;
     return &bank[accumulator & 1U];
 }
@@ -395,7 +396,7 @@ static int64_t tcg_sign_extend_accumulator(uint64_t value) {
     return (int64_t) (value << TEAK_ACCUMULATOR_HOST_SHIFT) >> TEAK_ACCUMULATOR_HOST_SHIFT;
 }
 
-static int64_t tcg_data_bus_saturate(teak_state_t *state, uint64_t value) {
+static int64_t tcg_data_bus_saturate(TeakState *state, uint64_t value) {
     int64_t signed_value = tcg_sign_extend_accumulator(value);
     bool representable = signed_value >= INT32_MIN && signed_value <= INT32_MAX;
     if (state->sat || representable)
@@ -410,7 +411,7 @@ static void tcg_set_accumulator_extension(uint64_t *accumulator, uint16_t extens
     *accumulator = (uint64_t) tcg_sign_extend_accumulator(value);
 }
 
-static uint16_t tcg_pack_st0(const teak_state_t *state) {
+static uint16_t tcg_pack_st0(const TeakState *state) {
     uint16_t limit = state->flm | state->fvl;
     uint16_t value = state->sat | state->ie << 1 | (state->interrupt_mask & 3U) << 2 | state->fr << 4;
     value |= limit << 5 | state->fe << 6 | state->fc0 << 7 | state->fv << 8;
@@ -419,16 +420,16 @@ static uint16_t tcg_pack_st0(const teak_state_t *state) {
     return value;
 }
 
-static uint16_t tcg_pack_st1(const teak_state_t *state) {
+static uint16_t tcg_pack_st1(const TeakState *state) {
     return TEAK_ST1_RESERVED_READ_BITS | state->page | state->product_shift << 10 |
         (state->a[1] >> 32 & 0xFU) << 12;
 }
 
-static uint32_t tcg_pending_interrupts(const teak_state_t *state) {
+static uint32_t tcg_pending_interrupts(const TeakState *state) {
     return qatomic_read(&state->pending_interrupts) | qatomic_read(&state->interrupt_lines);
 }
 
-static uint16_t tcg_pack_st2(const teak_state_t *state) {
+static uint16_t tcg_pack_st2(const TeakState *state) {
     uint16_t value = TEAK_ST2_RESERVED_READ_BITS | state->modulo_enable |
         (state->interrupt_mask & 4U) << 4 | state->s << 7;
     uint32_t pending = tcg_pending_interrupts(state);
@@ -439,11 +440,11 @@ static uint16_t tcg_pack_st2(const teak_state_t *state) {
     return value;
 }
 
-static uint16_t tcg_pack_icr(const teak_state_t *state) {
+static uint16_t tcg_pack_icr(const TeakState *state) {
     return 0xFF00U | state->nonmaskable_context | state->interrupt_context << 1 | state->lp << 4 | state->bcn << 5;
 }
 
-static void tcg_unpack_st0(teak_state_t *state, uint16_t value) {
+static void tcg_unpack_st0(TeakState *state, uint16_t value) {
     uint8_t limit = value >> 5 & 1U;
     uint8_t interrupt_mask = state->interrupt_mask & 4U;
     state->sat = value & 1U;
@@ -462,13 +463,13 @@ static void tcg_unpack_st0(teak_state_t *state, uint16_t value) {
     tcg_set_accumulator_extension(&state->a[0], value >> 12);
 }
 
-static void tcg_unpack_st1(teak_state_t *state, uint16_t value) {
+static void tcg_unpack_st1(TeakState *state, uint16_t value) {
     state->page = value;
     state->product_shift = value >> 10 & 3U;
     tcg_set_accumulator_extension(&state->a[1], value >> 12);
 }
 
-static void tcg_unpack_st2(teak_state_t *state, uint16_t value) {
+static void tcg_unpack_st2(TeakState *state, uint16_t value) {
     uint8_t interrupt_mask = state->interrupt_mask & 3U;
     state->modulo_enable = value & 0x3FU;
     interrupt_mask |= value >> 4 & 4U;
@@ -479,7 +480,7 @@ static void tcg_unpack_st2(teak_state_t *state, uint16_t value) {
     teak_update_modulo_steps(state);
 }
 
-static void tcg_unpack_icr(teak_state_t *state, uint16_t value) {
+static void tcg_unpack_icr(TeakState *state, uint16_t value) {
     state->nonmaskable_context = value & 1U;
     state->interrupt_context = value >> 1 & 7U;
     if ((value & 0x10U) != 0) {
@@ -488,7 +489,7 @@ static void tcg_unpack_icr(teak_state_t *state, uint16_t value) {
     }
 }
 
-static uint16_t tcg_read_special_register(const teak_state_t *state, teak_special_register_t special_register) {
+static uint16_t tcg_read_special_register(const TeakState *state, TeakSpecialRegister special_register) {
     switch (special_register) {
         case TEAK_SPECIAL_REPC:
             return state->repc;
@@ -504,7 +505,7 @@ static uint16_t tcg_read_special_register(const teak_state_t *state, teak_specia
     g_assert_not_reached();
 }
 
-static void tcg_write_special_register(teak_state_t *state, teak_special_register_t special_register, uint16_t value) {
+static void tcg_write_special_register(TeakState *state, TeakSpecialRegister special_register, uint16_t value) {
     switch (special_register) {
         case TEAK_SPECIAL_REPC:
             state->repc = value;
@@ -525,7 +526,7 @@ static void tcg_write_special_register(teak_state_t *state, teak_special_registe
     g_assert_not_reached();
 }
 
-static void tcg_context_store(teak_state_t *state) {
+static void tcg_context_store(TeakState *state) {
     state->shadow_st0 = tcg_pack_shadow_st0(state);
     state->shadow_st1 = tcg_pack_shadow_st1(state);
     state->shadow_st2 = tcg_pack_shadow_st2(state);
@@ -533,19 +534,19 @@ static void tcg_context_store(teak_state_t *state) {
     tcg_set_accumulator_value_flags(state, state->a[1]);
 }
 
-static void tcg_context_restore(teak_state_t *state) {
+static void tcg_context_restore(TeakState *state) {
     tcg_restore_shadow_registers(state);
     tcg_swap_context_registers(state);
 }
 
-void teak_tcg_request_interrupt(teak_tcg_core_t *core, uint8_t interrupt) {
+void teak_tcg_request_interrupt(TeakTcgCore *core, uint8_t interrupt) {
     g_assert(interrupt <= TEAK_INTERRUPT_NMI);
 
     qatomic_or(&core->state.pending_interrupts, BIT(interrupt));
     qatomic_set(&core->state.interrupt_request, 1);
 }
 
-void teak_tcg_set_interrupt(teak_tcg_core_t *core, uint8_t interrupt, bool level) {
+void teak_tcg_set_interrupt(TeakTcgCore *core, uint8_t interrupt, bool level) {
     g_assert(interrupt < TEAK_INTERRUPT_NMI);
 
     if (level) {
@@ -556,19 +557,19 @@ void teak_tcg_set_interrupt(teak_tcg_core_t *core, uint8_t interrupt, bool level
     }
 }
 
-void teak_tcg_update_irq_lines(teak_tcg_core_t *core, uint8_t lines) {
+void teak_tcg_update_irq_lines(TeakTcgCore *core, uint8_t lines) {
     lines &= 7U;
     qatomic_set(&core->state.interrupt_lines, lines);
     if (lines != 0)
         qatomic_set(&core->state.interrupt_request, 1);
 }
 
-void teak_tcg_request_exit(teak_tcg_core_t *core) {
+void teak_tcg_request_exit(TeakTcgCore *core) {
     qatomic_set(&core->state.exit_request, 1);
 }
 
-bool teak_tcg_service_interrupt(teak_tcg_core_t *core) {
-    teak_state_t *state = &core->state;
+bool teak_tcg_service_interrupt(TeakTcgCore *core) {
+    TeakState *state = &core->state;
     uint32_t pending;
     uint8_t interrupt;
     bool context_switch;
@@ -610,8 +611,8 @@ bool teak_tcg_service_interrupt(teak_tcg_core_t *core) {
     return true;
 }
 
-static uint16_t tcg_read_register(teak_state_t *state, uint8_t register_code) {
-    teak_tcg_core_t *core = container_of(state, teak_tcg_core_t, state);
+static uint16_t tcg_read_register(TeakState *state, uint8_t register_code) {
+    TeakTcgCore *core = container_of(state, TeakTcgCore, state);
     uint64_t accumulator;
 
     if (register_code < 6)
@@ -679,8 +680,8 @@ static void tcg_write_accumulator_half(uint64_t *accumulator, uint16_t value, bo
     *accumulator = (uint64_t) tcg_sign_extend_accumulator(canonical);
 }
 
-static void tcg_write_register(teak_state_t *state, uint8_t register_code, uint16_t value) {
-    teak_tcg_core_t *core = container_of(state, teak_tcg_core_t, state);
+static void tcg_write_register(TeakState *state, uint8_t register_code, uint16_t value) {
+    TeakTcgCore *core = container_of(state, TeakTcgCore, state);
 
     if (register_code < 6) {
         state->r[register_code] = value;
@@ -757,7 +758,7 @@ static void tcg_write_register(teak_state_t *state, uint8_t register_code, uint1
     tcg_write_accumulator_half(&state->a[register_code & 1U], value, register_code >= 28);
 }
 
-static void tcg_mov_write_register(teak_state_t *state, uint8_t register_code, uint16_t value) {
+static void tcg_mov_write_register(TeakState *state, uint8_t register_code, uint16_t value) {
     uint64_t *accumulator;
     bool high;
 
@@ -780,7 +781,7 @@ static void tcg_mov_write_register(teak_state_t *state, uint8_t register_code, u
     tcg_set_accumulator_value_flags(state, *accumulator);
 }
 
-static uint16_t tcg_mov_read_register(teak_state_t *state, uint8_t register_code) {
+static uint16_t tcg_mov_read_register(TeakState *state, uint8_t register_code) {
     uint64_t accumulator;
     bool high;
 
@@ -798,11 +799,11 @@ static uint16_t tcg_mov_read_register(teak_state_t *state, uint8_t register_code
     return high ? accumulator >> 16 : accumulator;
 }
 
-static bool tcg_alb_modifies_operand(teak_alb_operation_t operation) {
+static bool tcg_alb_modifies_operand(TeakAlbOperation operation) {
     return operation <= TEAK_ALB_ADDV || operation == TEAK_ALB_SUBV;
 }
 
-static uint16_t tcg_alb_result(teak_state_t *state, teak_alb_operation_t operation, uint16_t value, uint16_t mask) {
+static uint16_t tcg_alb_result(TeakState *state, TeakAlbOperation operation, uint16_t value, uint16_t mask) {
     uint32_t wide_result;
     uint16_t result;
 
@@ -841,7 +842,7 @@ static uint16_t tcg_alb_result(teak_state_t *state, teak_alb_operation_t operati
     return result;
 }
 
-static void tcg_synchronize_data_access(teak_tcg_core_t *core, uint32_t address, uint32_t cycle_offset, uint32_t access) {
+static void tcg_synchronize_data_access(TeakTcgCore *core, uint32_t address, uint32_t cycle_offset, uint32_t access) {
     if (address - core->memory.cycle_sensitive_base >= core->memory.cycle_sensitive_size)
         return;
 
@@ -868,14 +869,14 @@ static void tcg_synchronize_data_access(teak_tcg_core_t *core, uint32_t address,
         core->memory.advance_cycles(core->memory.cycle_opaque, cycles);
 }
 
-static void tcg_add_data_wait_cycles(teak_tcg_core_t *core, uint32_t address) {
+static void tcg_add_data_wait_cycles(TeakTcgCore *core, uint32_t address) {
     if (address - core->memory.wait_state_base >= core->memory.wait_state_size)
         return;
     core->wait_cycles += core->memory.wait_state_cycles;
     core->batch_cycles_remaining -= MIN(core->batch_cycles_remaining, core->memory.wait_state_cycles);
 }
 
-static bool tcg_mapped_data_read(teak_tcg_core_t *core, uint32_t address, uint16_t *value) {
+static bool tcg_mapped_data_read(TeakTcgCore *core, uint32_t address, uint16_t *value) {
     const uint16_t *page = core->data_map.read_pages[TEAK_DATA_SPACE_ALL][address / TEAK_DATA_PAGE_WORDS];
 
     if (page == NULL)
@@ -884,7 +885,7 @@ static bool tcg_mapped_data_read(teak_tcg_core_t *core, uint32_t address, uint16
     return true;
 }
 
-static bool tcg_mapped_data_write(teak_tcg_core_t *core, uint32_t address, uint16_t value) {
+static bool tcg_mapped_data_write(TeakTcgCore *core, uint32_t address, uint16_t value) {
     uint16_t *page = core->data_map.write_pages[address / TEAK_DATA_PAGE_WORDS];
 
     if (page == NULL)
@@ -894,8 +895,8 @@ static bool tcg_mapped_data_write(teak_tcg_core_t *core, uint32_t address, uint1
 }
 
 uint32_t HELPER(teak_tcg_data_read_at)(void *opaque, uint32_t address, uint32_t pc, uint32_t cycle_offset, uint32_t access) {
-    teak_state_t *state = opaque;
-    teak_tcg_core_t *core = container_of(state, teak_tcg_core_t, state);
+    TeakState *state = opaque;
+    TeakTcgCore *core = container_of(state, TeakTcgCore, state);
 
     state->trace_pc = pc;
     tcg_synchronize_data_access(core, address, cycle_offset, access);
@@ -906,8 +907,8 @@ uint32_t HELPER(teak_tcg_data_read_at)(void *opaque, uint32_t address, uint32_t 
 void HELPER(teak_tcg_data_write_at)(void *opaque, uint32_t address, uint32_t value, uint32_t pc,
     uint32_t cycle_offset, uint32_t access
 ) {
-    teak_state_t *state = opaque;
-    teak_tcg_core_t *core = container_of(state, teak_tcg_core_t, state);
+    TeakState *state = opaque;
+    TeakTcgCore *core = container_of(state, TeakTcgCore, state);
 
     state->trace_pc = pc;
     tcg_synchronize_data_access(core, address, cycle_offset, access);
@@ -916,14 +917,14 @@ void HELPER(teak_tcg_data_write_at)(void *opaque, uint32_t address, uint32_t val
 }
 
 uint32_t HELPER(teak_tcg_program_read)(void *opaque, uint32_t address) {
-    teak_state_t *state = opaque;
-    teak_tcg_core_t *core = container_of(state, teak_tcg_core_t, state);
+    TeakState *state = opaque;
+    TeakTcgCore *core = container_of(state, TeakTcgCore, state);
     return teak_program_read(core, address);
 }
 
 void HELPER(teak_tcg_program_write)(void *opaque, uint32_t address, uint32_t value) {
-    teak_state_t *state = opaque;
-    teak_tcg_core_t *core = container_of(state, teak_tcg_core_t, state);
+    TeakState *state = opaque;
+    TeakTcgCore *core = container_of(state, TeakTcgCore, state);
     uint16_t previous = teak_program_read(core, address);
     bool should_invalidate = true;
 
@@ -937,33 +938,33 @@ void HELPER(teak_tcg_program_write)(void *opaque, uint32_t address, uint32_t val
 }
 
 uint32_t HELPER(teak_tcg_register_read)(void *opaque, uint32_t register_code) {
-    teak_state_t *state = opaque;
+    TeakState *state = opaque;
     return tcg_read_register(state, (uint8_t) register_code);
 }
 
 void HELPER(teak_tcg_register_write)(void *opaque, uint32_t register_code, uint32_t value) {
-    teak_state_t *state = opaque;
+    TeakState *state = opaque;
     tcg_write_register(state, (uint8_t) register_code, (uint16_t) value);
 }
 
 uint32_t HELPER(teak_tcg_mov_register_read)(void *opaque, uint32_t register_code) {
-    teak_state_t *state = opaque;
+    TeakState *state = opaque;
     return tcg_mov_read_register(state, (uint8_t) register_code);
 }
 
 void HELPER(teak_tcg_mov_register_write)(void *opaque, uint32_t register_code, uint32_t value) {
-    teak_state_t *state = opaque;
+    TeakState *state = opaque;
     tcg_mov_write_register(state, (uint8_t) register_code, (uint16_t) value);
 }
 
 uint32_t HELPER(teak_tcg_special_register_read)(void *opaque, uint32_t special_register) {
-    teak_state_t *state = opaque;
-    return tcg_read_special_register(state, (teak_special_register_t) special_register);
+    TeakState *state = opaque;
+    return tcg_read_special_register(state, (TeakSpecialRegister) special_register);
 }
 
 void HELPER(teak_tcg_special_register_write)(void *opaque, uint32_t special_register, uint32_t value) {
-    teak_state_t *state = opaque;
-    tcg_write_special_register(state, (teak_special_register_t) special_register, (uint16_t) value);
+    TeakState *state = opaque;
+    tcg_write_special_register(state, (TeakSpecialRegister) special_register, (uint16_t) value);
 }
 
 void HELPER(teak_tcg_update_modulo_steps)(void *opaque) {
@@ -971,7 +972,7 @@ void HELPER(teak_tcg_update_modulo_steps)(void *opaque) {
 }
 
 void HELPER(teak_tcg_context_switch)(void *opaque, uint32_t restore) {
-    teak_state_t *state = opaque;
+    TeakState *state = opaque;
     if (restore) {
         tcg_context_restore(state);
     } else {
@@ -979,7 +980,7 @@ void HELPER(teak_tcg_context_switch)(void *opaque, uint32_t restore) {
     }
 }
 
-static void tcg_shift_bus(teak_state_t *state, uint64_t canonical, int16_t shift, uint8_t destination) {
+static void tcg_shift_bus(TeakState *state, uint64_t canonical, int16_t shift, uint8_t destination) {
     int64_t signed_value = tcg_sign_extend_accumulator(canonical);
     uint64_t result;
     uint8_t carry = 0;
@@ -1023,13 +1024,13 @@ static void tcg_shift_bus(teak_state_t *state, uint64_t canonical, int16_t shift
 }
 
 void HELPER(teak_tcg_shift_accumulator)(void *opaque, uint32_t source, uint32_t destination) {
-    teak_state_t *state = opaque;
+    TeakState *state = opaque;
     uint64_t canonical = *tcg_accumulator(state, source) & TEAK_ACCUMULATOR_MASK;
     tcg_shift_bus(state, canonical, (int16_t) state->shift_value, (uint8_t) destination);
 }
 
 void HELPER(teak_tcg_shift_value)(void *opaque, uint32_t source, uint32_t destination, uint32_t shift) {
-    teak_state_t *state = opaque;
+    TeakState *state = opaque;
     uint64_t canonical = (uint64_t) (int64_t) (int16_t) source & TEAK_ACCUMULATOR_MASK;
     tcg_shift_bus(state, canonical, (int16_t) shift, (uint8_t) destination);
 }
@@ -1037,9 +1038,9 @@ void HELPER(teak_tcg_shift_value)(void *opaque, uint32_t source, uint32_t destin
 void HELPER(teak_tcg_alb_memory)(void *opaque, uint32_t address, uint32_t mask, uint32_t operation,
     uint32_t pc, uint32_t cycle_offset, uint32_t access
 ) {
-    teak_state_t *state = opaque;
-    teak_tcg_core_t *core = container_of(state, teak_tcg_core_t, state);
-    teak_alb_operation_t alb_operation = (teak_alb_operation_t) operation;
+    TeakState *state = opaque;
+    TeakTcgCore *core = container_of(state, TeakTcgCore, state);
+    TeakAlbOperation alb_operation = (TeakAlbOperation) operation;
     uint16_t value;
     uint16_t result;
 
@@ -1053,7 +1054,7 @@ void HELPER(teak_tcg_alb_memory)(void *opaque, uint32_t address, uint32_t mask, 
         teak_data_write(core, address, result);
 }
 
-static uint16_t tcg_shifted_product_low(const teak_state_t *state) {
+static uint16_t tcg_shifted_product_low(const TeakState *state) {
     switch (state->product_shift) {
         case 1:
             return state->p[0] >> 1;
@@ -1070,7 +1071,7 @@ static uint16_t tcg_shifted_product_low(const teak_state_t *state) {
  * whole 36-bit aX with the mask sign-extended, takes C from bit 36 and Z and M from the low 16 bits; tst0 and tst1
  * test the 16-bit mask.
  */
-static void tcg_alb_accumulator(teak_state_t *state, teak_alb_operation_t operation, uint8_t index, uint16_t mask) {
+static void tcg_alb_accumulator(TeakState *state, TeakAlbOperation operation, uint8_t index, uint16_t mask) {
     uint64_t value = state->a[index] & TEAK_ACCUMULATOR_MASK;
     uint64_t operand = (uint64_t) (int64_t) (int16_t) mask & TEAK_ACCUMULATOR_MASK;
     uint64_t result;
@@ -1110,12 +1111,12 @@ static void tcg_alb_accumulator(teak_state_t *state, teak_alb_operation_t operat
 }
 
 uint32_t HELPER(teak_tcg_alb_value)(void *opaque, uint32_t value, uint32_t mask, uint32_t operation) {
-    return tcg_alb_result(opaque, (teak_alb_operation_t) operation, value, mask);
+    return tcg_alb_result(opaque, (TeakAlbOperation) operation, value, mask);
 }
 
 void HELPER(teak_tcg_alb_register)(void *opaque, uint32_t register_code, uint32_t mask, uint32_t operation) {
-    teak_state_t *state = opaque;
-    teak_alb_operation_t alb_operation = (teak_alb_operation_t) operation;
+    TeakState *state = opaque;
+    TeakAlbOperation alb_operation = (TeakAlbOperation) operation;
 
     if (register_code == 24 || register_code == 25) {
         tcg_alb_accumulator(state, alb_operation, register_code & 1U, mask);
@@ -1186,7 +1187,7 @@ static bool tcg_block_writes_mode(void) {
 
 static bool tcg_is_register_field(size_t offset, size_t size) {
     for (size_t i = 0; i < ARRAY_SIZE(tcg_register_ranges); i++) {
-        const teak_tcg_register_range_t *range = &tcg_register_ranges[i];
+        const TeakTcgRegisterRange *range = &tcg_register_ranges[i];
 
         if (offset - range->first <= range->end - range->first && size <= range->end - offset)
             return true;
@@ -1216,11 +1217,11 @@ static bool tcg_is_env_access(const TCGOp *op) {
     return arg_temp(op->args[1]) == tcgv_ptr_temp(tcg_env);
 }
 
-static void tcg_known_fields_forget_range(teak_tcg_known_fields_t *known, size_t offset, size_t size) {
+static void tcg_known_fields_forget_range(TeakTcgKnownFields *known, size_t offset, size_t size) {
     size_t kept = 0;
 
     for (size_t i = 0; i < known->count; i++) {
-        teak_tcg_known_field_t *field = &known->fields[i];
+        TeakTcgKnownField *field = &known->fields[i];
         bool overlaps = field->offset < offset + size && offset < field->offset + field->size;
 
         if (!overlaps)
@@ -1229,7 +1230,7 @@ static void tcg_known_fields_forget_range(teak_tcg_known_fields_t *known, size_t
     known->count = kept;
 }
 
-static void tcg_known_fields_forget_value(teak_tcg_known_fields_t *known, TCGTemp *value) {
+static void tcg_known_fields_forget_value(TeakTcgKnownFields *known, TCGTemp *value) {
     size_t kept = 0;
 
     for (size_t i = 0; i < known->count; i++) {
@@ -1239,7 +1240,7 @@ static void tcg_known_fields_forget_value(teak_tcg_known_fields_t *known, TCGTem
     known->count = kept;
 }
 
-static void tcg_known_fields_forget_block_values(teak_tcg_known_fields_t *known) {
+static void tcg_known_fields_forget_block_values(TeakTcgKnownFields *known) {
     size_t kept = 0;
 
     for (size_t i = 0; i < known->count; i++) {
@@ -1251,13 +1252,13 @@ static void tcg_known_fields_forget_block_values(teak_tcg_known_fields_t *known)
     known->count = kept;
 }
 
-static void tcg_known_fields_add(teak_tcg_known_fields_t *known, size_t offset, size_t size, TCGTemp *value,
+static void tcg_known_fields_add(TeakTcgKnownFields *known, size_t offset, size_t size, TCGTemp *value,
     TCGType type
 ) {
     tcg_known_fields_forget_range(known, offset, size);
     if (known->count == TEAK_TCG_MAX_KNOWN_FIELDS)
         return;
-    known->fields[known->count++] = (teak_tcg_known_field_t) {
+    known->fields[known->count++] = (TeakTcgKnownField) {
         .offset = offset,
         .size = size,
         .value = value,
@@ -1265,11 +1266,11 @@ static void tcg_known_fields_add(teak_tcg_known_fields_t *known, size_t offset, 
     };
 }
 
-static const teak_tcg_known_field_t *tcg_known_fields_find(const teak_tcg_known_fields_t *known, size_t offset,
+static const TeakTcgKnownField *tcg_known_fields_find(const TeakTcgKnownFields *known, size_t offset,
     size_t size
 ) {
     for (size_t i = 0; i < known->count; i++) {
-        const teak_tcg_known_field_t *field = &known->fields[i];
+        const TeakTcgKnownField *field = &known->fields[i];
 
         if (field->offset == offset && field->size == size)
             return field;
@@ -1277,7 +1278,7 @@ static const teak_tcg_known_field_t *tcg_known_fields_find(const teak_tcg_known_
     return NULL;
 }
 
-static void tcg_known_fields_merge(teak_tcg_known_fields_t *destination, const teak_tcg_known_fields_t *source) {
+static void tcg_known_fields_merge(TeakTcgKnownFields *destination, const TeakTcgKnownFields *source) {
     if (!destination->is_set) {
         *destination = *source;
         return;
@@ -1285,8 +1286,8 @@ static void tcg_known_fields_merge(teak_tcg_known_fields_t *destination, const t
 
     size_t kept = 0;
     for (size_t i = 0; i < destination->count; i++) {
-        const teak_tcg_known_field_t *field = &destination->fields[i];
-        const teak_tcg_known_field_t *other = tcg_known_fields_find(source, field->offset, field->size);
+        const TeakTcgKnownField *field = &destination->fields[i];
+        const TeakTcgKnownField *other = tcg_known_fields_find(source, field->offset, field->size);
 
         if (other != NULL && other->value == field->value && other->type == field->type)
             destination->fields[kept++] = *field;
@@ -1294,7 +1295,7 @@ static void tcg_known_fields_merge(teak_tcg_known_fields_t *destination, const t
     destination->count = kept;
 }
 
-static void tcg_replace_forwarded_load(TCGOp *load, const teak_tcg_known_field_t *field) {
+static void tcg_replace_forwarded_load(TCGOp *load, const TeakTcgKnownField *field) {
     TCGTemp *output = arg_temp(load->args[0]);
     unsigned bits = field->size * 8;
     bool is_signed = load->opc == INDEX_op_ld8s || load->opc == INDEX_op_ld16s || load->opc == INDEX_op_ld32s;
@@ -1342,9 +1343,9 @@ static bool *tcg_find_backward_branch_labels(void) {
 }
 
 static void tcg_forward_register_loads(void) {
-    g_autofree teak_tcg_known_fields_t *label_known = g_new0(teak_tcg_known_fields_t, tcg_ctx->nb_labels);
+    g_autofree TeakTcgKnownFields *label_known = g_new0(TeakTcgKnownFields, tcg_ctx->nb_labels);
     g_autofree bool *backward = tcg_find_backward_branch_labels();
-    teak_tcg_known_fields_t known = { .is_set = true };
+    TeakTcgKnownFields known = { .is_set = true };
     bool reachable = true;
     TCGOp *op;
     TCGOp *next;
@@ -1354,11 +1355,11 @@ static void tcg_forward_register_loads(void) {
 
         if (op->opc == INDEX_op_set_label) {
             TCGLabel *label = arg_label(op->args[0]);
-            teak_tcg_known_fields_t *incoming = &label_known[label->id];
+            TeakTcgKnownFields *incoming = &label_known[label->id];
 
             if (reachable)
                 tcg_known_fields_merge(incoming, &known);
-            known = incoming->is_set ? *incoming : (teak_tcg_known_fields_t) { .is_set = true };
+            known = incoming->is_set ? *incoming : (TeakTcgKnownFields) { .is_set = true };
             if (backward[label->id])
                 known.count = 0;
             tcg_known_fields_forget_block_values(&known);
@@ -1392,7 +1393,7 @@ static void tcg_forward_register_loads(void) {
         size_t load_size = tcg_env_load_size(op);
         if (load_size != 0 && tcg_is_env_access(op)) {
             size_t offset = op->args[2];
-            const teak_tcg_known_field_t *field = tcg_known_fields_find(&known, offset, load_size);
+            const TeakTcgKnownField *field = tcg_known_fields_find(&known, offset, load_size);
 
             if (field != NULL && field->type == TCGOP_TYPE(op)) {
                 tcg_replace_forwarded_load(op, field);
@@ -1425,7 +1426,7 @@ static int tcg_register_byte_index(size_t offset) {
     int index = 0;
 
     for (size_t i = 0; i < ARRAY_SIZE(tcg_register_ranges); i++) {
-        const teak_tcg_register_range_t *range = &tcg_register_ranges[i];
+        const TeakTcgRegisterRange *range = &tcg_register_ranges[i];
 
         if (offset - range->first < range->end - range->first) {
             index += offset - range->first;
@@ -1577,7 +1578,7 @@ static void tcg_remove_dead_flag_stores(void) {
 }
 
 static TranslationBlock *tcg_compile_block(
-    teak_tcg_core_t *core,
+    TeakTcgCore *core,
     uint32_t pc,
     uint16_t words,
     uint16_t instruction_count,
@@ -1643,10 +1644,10 @@ static TranslationBlock *tcg_compile_block(
 
 static void tcg_clear_block_cache(void) {
     for (size_t i = 0; i < ARRAY_SIZE(tcg_block_cache); i++) {
-        teak_tcg_block_cache_entry_t *entry = tcg_block_cache[i];
+        TeakTcgBlockCacheEntry *entry = tcg_block_cache[i];
 
         while (entry != NULL) {
-            teak_tcg_block_cache_entry_t *next = entry->next;
+            TeakTcgBlockCacheEntry *next = entry->next;
             g_free(entry);
             entry = next;
         }
@@ -1658,8 +1659,8 @@ static void tcg_clear_block_cache(void) {
     tcg_block_cache_generation++;
 }
 
-static void tcg_remove_cached_entry(teak_tcg_block_cache_entry_t **link) {
-    teak_tcg_block_cache_entry_t *entry = *link;
+static void tcg_remove_cached_entry(TeakTcgBlockCacheEntry **link) {
+    TeakTcgBlockCacheEntry *entry = *link;
 
     *link = entry->next;
     g_free(entry);
@@ -1675,7 +1676,7 @@ static void tcg_check_block_cache(void) {
     tcg_block_cache_flush_count = flush_count;
 }
 
-static bool tcg_cached_block_is_prefix(const teak_tcg_block_t *cached, const teak_tcg_block_t *block) {
+static bool tcg_cached_block_is_prefix(const TeakTcgBlock *cached, const TeakTcgBlock *block) {
     size_t instruction_bytes;
 
     if (cached->instruction_count >= block->instruction_count)
@@ -1695,10 +1696,10 @@ static bool tcg_cached_block_is_prefix(const teak_tcg_block_t *cached, const tea
         cached->instruction_count) == 0;
 }
 
-static const teak_tcg_block_cache_entry_t *tcg_find_cached_block(teak_tcg_core_t *core, teak_tcg_block_t *block) {
-    teak_tcg_mode_t mode = tcg_mode_from_state(&core->state);
-    teak_tcg_block_cache_entry_t *entry;
-    teak_tcg_block_cache_entry_t *prefix = NULL;
+static const TeakTcgBlockCacheEntry *tcg_find_cached_block(TeakTcgCore *core, TeakTcgBlock *block) {
+    TeakTcgMode mode = tcg_mode_from_state(&core->state);
+    TeakTcgBlockCacheEntry *entry;
+    TeakTcgBlockCacheEntry *prefix = NULL;
 
     tcg_check_block_cache();
     entry = tcg_block_cache[block->pc];
@@ -1721,7 +1722,7 @@ static const teak_tcg_block_cache_entry_t *tcg_find_cached_block(teak_tcg_core_t
     return prefix;
 }
 
-static uint8_t tcg_active_block_repeat_slots(const teak_state_t *state) {
+static uint8_t tcg_active_block_repeat_slots(const TeakState *state) {
     return state->lp ? teak_block_repeat_slot(state->bcn) + 1 : 0;
 }
 
@@ -1733,15 +1734,15 @@ static bool tcg_same_block_repeat_ends(const uint32_t *cached_ends, const uint32
     return true;
 }
 
-static inline QEMU_ALWAYS_INLINE teak_tcg_block_cache_entry_t *tcg_find_cached_entry_fast(teak_tcg_core_t *core) {
-    teak_tcg_block_cache_entry_t **head = &tcg_block_cache[core->state.pc];
-    teak_tcg_block_cache_entry_t **link = head;
+static inline QEMU_ALWAYS_INLINE TeakTcgBlockCacheEntry *tcg_find_cached_entry_fast(TeakTcgCore *core) {
+    TeakTcgBlockCacheEntry **head = &tcg_block_cache[core->state.pc];
+    TeakTcgBlockCacheEntry **link = head;
     uint8_t level = core->state.bcn;
     uint8_t active_slots = tcg_active_block_repeat_slots(&core->state);
-    teak_tcg_mode_t mode = tcg_mode_from_state(&core->state);
+    TeakTcgMode mode = tcg_mode_from_state(&core->state);
 
     while (*link != NULL) {
-        teak_tcg_block_cache_entry_t *entry = *link;
+        TeakTcgBlockCacheEntry *entry = *link;
         bool same_cache = entry->cache_id == core->cache_id;
         bool same_context = entry->program_context == core->program_context;
         bool same_level = entry->block_repeat_level == level;
@@ -1768,8 +1769,8 @@ static inline QEMU_ALWAYS_INLINE teak_tcg_block_cache_entry_t *tcg_find_cached_e
     return NULL;
 }
 
-static TranslationBlock *tcg_find_cached_block_fast(teak_tcg_core_t *core, teak_tcg_block_t *block) {
-    teak_tcg_block_cache_entry_t *entry = tcg_find_cached_entry_fast(core);
+static TranslationBlock *tcg_find_cached_block_fast(TeakTcgCore *core, TeakTcgBlock *block) {
+    TeakTcgBlockCacheEntry *entry = tcg_find_cached_entry_fast(core);
     if (entry == NULL)
         return NULL;
     *block = entry->block;
@@ -1777,12 +1778,12 @@ static TranslationBlock *tcg_find_cached_block_fast(teak_tcg_core_t *core, teak_
 }
 
 static void tcg_cache_block(
-    const teak_tcg_core_t *core,
-    const teak_tcg_block_t *block,
+    const TeakTcgCore *core,
+    const TeakTcgBlock *block,
     TranslationBlock *tb,
-    teak_tcg_mode_t mode
+    TeakTcgMode mode
 ) {
-    teak_tcg_block_cache_entry_t *entry = g_new(teak_tcg_block_cache_entry_t, 1);
+    TeakTcgBlockCacheEntry *entry = g_new(TeakTcgBlockCacheEntry, 1);
     entry->block = *block;
     entry->tb = tb;
     entry->cache_id = core->cache_id;
@@ -1797,9 +1798,9 @@ static void tcg_cache_block(
     tcg_block_cache_generation++;
 }
 
-static bool tcg_block_contains_address(const teak_tcg_block_t *block, uint16_t address) {
+static bool tcg_block_contains_address(const TeakTcgBlock *block, uint16_t address) {
     for (size_t i = 0; i < block->instruction_count; i++) {
-        const teak_insn_t *instruction = &block->instructions[i];
+        const TeakInsn *instruction = &block->instructions[i];
         if ((uint16_t) instruction->address == address)
             return true;
         if (instruction->words == 2 && (uint16_t) (instruction->address + 1) == address)
@@ -1812,7 +1813,7 @@ static void tcg_mark_borrowed_word(uint16_t address) {
     tcg_borrowed_word_addresses[address >> 3] |= BIT(address & 7U);
 }
 
-static bool tcg_block_borrows_word(const teak_tcg_block_t *block, uint16_t address, size_t words) {
+static bool tcg_block_borrows_word(const TeakTcgBlock *block, uint16_t address, size_t words) {
     bool loop_start = block->splits_block_repeat_end && (uint16_t) (block->block_repeat_start - address) < words;
     bool return_address = block->fetch_split && (uint16_t) (block->fetch_split_target - address) < words;
     return loop_start || return_address;
@@ -1825,9 +1826,9 @@ static void tcg_invalidate_borrowed_word(uint16_t address) {
         return;
     tcg_borrowed_word_addresses[address >> 3] &= ~bit;
     for (size_t i = 0; i < ARRAY_SIZE(tcg_block_cache); i++) {
-        teak_tcg_block_cache_entry_t **link = &tcg_block_cache[i];
+        TeakTcgBlockCacheEntry **link = &tcg_block_cache[i];
         while (*link != NULL) {
-            teak_tcg_block_cache_entry_t *entry = *link;
+            TeakTcgBlockCacheEntry *entry = *link;
             if (tcg_block_borrows_word(&entry->block, address, 1)) {
                 tcg_remove_cached_entry(link);
             } else {
@@ -1837,15 +1838,15 @@ static void tcg_invalidate_borrowed_word(uint16_t address) {
     }
 }
 
-void teak_tcg_invalidate_program(teak_tcg_core_t *core, uint32_t address) {
+void teak_tcg_invalidate_program(TeakTcgCore *core, uint32_t address) {
     uint16_t program_address = (uint16_t) address;
 
     tcg_check_block_cache();
     for (size_t distance = 0; distance < TEAK_TCG_MAX_BLOCK_INSTRUCTIONS * 2; distance++) {
         uint16_t start = program_address - distance;
-        teak_tcg_block_cache_entry_t **link = &tcg_block_cache[start];
+        TeakTcgBlockCacheEntry **link = &tcg_block_cache[start];
         while (*link != NULL) {
-            teak_tcg_block_cache_entry_t *entry = *link;
+            TeakTcgBlockCacheEntry *entry = *link;
             bool contains_address = tcg_block_contains_address(&entry->block, program_address);
             bool matching_entry = entry->cache_id == core->cache_id && contains_address;
             if (matching_entry) {
@@ -1858,17 +1859,17 @@ void teak_tcg_invalidate_program(teak_tcg_core_t *core, uint32_t address) {
     tcg_invalidate_borrowed_word(program_address);
 }
 
-void teak_tcg_invalidate_program_range(teak_tcg_core_t *core, uint32_t address, size_t words) {
+void teak_tcg_invalidate_program_range(TeakTcgCore *core, uint32_t address, size_t words) {
     uint16_t start = (uint16_t) address;
 
     tcg_check_block_cache();
     for (size_t i = 0; i < ARRAY_SIZE(tcg_block_cache); i++) {
-        teak_tcg_block_cache_entry_t **link = &tcg_block_cache[i];
+        TeakTcgBlockCacheEntry **link = &tcg_block_cache[i];
         while (*link != NULL) {
-            teak_tcg_block_cache_entry_t *entry = *link;
+            TeakTcgBlockCacheEntry *entry = *link;
             bool intersects = false;
             for (size_t j = 0; j < entry->block.instruction_count; j++) {
-                const teak_insn_t *instruction = &entry->block.instructions[j];
+                const TeakInsn *instruction = &entry->block.instructions[j];
                 uint16_t offset = (uint16_t) instruction->address - start;
                 intersects = offset < words || (instruction->words == 2 && (uint16_t) (offset + 1) < words);
                 if (intersects)
@@ -1885,12 +1886,12 @@ void teak_tcg_invalidate_program_range(teak_tcg_core_t *core, uint32_t address, 
     }
 }
 
-void teak_tcg_invalidate_all(teak_tcg_core_t *core) {
+void teak_tcg_invalidate_all(TeakTcgCore *core) {
     tcg_check_block_cache();
     for (size_t i = 0; i < ARRAY_SIZE(tcg_block_cache); i++) {
-        teak_tcg_block_cache_entry_t **link = &tcg_block_cache[i];
+        TeakTcgBlockCacheEntry **link = &tcg_block_cache[i];
         while (*link != NULL) {
-            teak_tcg_block_cache_entry_t *entry = *link;
+            TeakTcgBlockCacheEntry *entry = *link;
             if (entry->cache_id == core->cache_id) {
                 tcg_remove_cached_entry(link);
             } else {
@@ -1900,32 +1901,32 @@ void teak_tcg_invalidate_all(teak_tcg_core_t *core) {
     }
 }
 
-void teak_tcg_set_program_context(teak_tcg_core_t *core, uint32_t context) {
+void teak_tcg_set_program_context(TeakTcgCore *core, uint32_t context) {
     core->program_context = context;
 }
 
-static bool tcg_alu_uses_multiply(teak_alu_operation_t operation) {
+static bool tcg_alu_uses_multiply(TeakAluOperation operation) {
     return operation == TEAK_ALU_MSU || operation == TEAK_ALU_SQR ||
         operation == TEAK_ALU_SQRA;
 }
 
 
-static bool tcg_is_repeat(const teak_insn_t *instruction) {
+static bool tcg_is_repeat(const TeakInsn *instruction) {
     return instruction->opcode == TEAK_OP_REPEAT_IMMEDIATE ||
         instruction->opcode == TEAK_OP_REPEAT_REGISTER;
 }
 
-static bool tcg_is_block_repeat(const teak_insn_t *instruction) {
+static bool tcg_is_block_repeat(const TeakInsn *instruction) {
     return instruction->opcode == TEAK_OP_BLOCK_REPEAT_IMMEDIATE ||
         instruction->opcode == TEAK_OP_BLOCK_REPEAT_REGISTER;
 }
 
-static bool tcg_is_delayed_return(const teak_insn_t *instruction) {
+static bool tcg_is_delayed_return(const TeakInsn *instruction) {
     return instruction->opcode == TEAK_OP_DELAYED_RETURN ||
         instruction->opcode == TEAK_OP_DELAYED_RETURN_INTERRUPT;
 }
 
-static uint8_t tcg_delayed_transfer_cycles(const teak_insn_t *instruction) {
+static uint8_t tcg_delayed_transfer_cycles(const TeakInsn *instruction) {
     if (instruction->opcode == TEAK_OP_DELAYED_RETURN)
         return 2;
     if (instruction->opcode == TEAK_OP_DELAYED_RETURN_INTERRUPT)
@@ -1950,7 +1951,7 @@ static uint8_t tcg_delayed_transfer_cycles(const teak_insn_t *instruction) {
     }
 }
 
-static bool tcg_is_loop_control(const teak_insn_t *instruction) {
+static bool tcg_is_loop_control(const TeakInsn *instruction) {
     if (tcg_delayed_transfer_cycles(instruction) != 0)
         return true;
 
@@ -1981,13 +1982,13 @@ static bool tcg_is_loop_control(const teak_insn_t *instruction) {
     }
 }
 
-static bool tcg_can_repeat(const teak_insn_t *instruction) {
+static bool tcg_can_repeat(const TeakInsn *instruction) {
     if (instruction->words != 1)
         return false;
     return instruction->opcode == TEAK_OP_BREAK || !tcg_is_loop_control(instruction);
 }
 
-static uint8_t tcg_delay_slot_cycles(const teak_insn_t *instruction) {
+static uint8_t tcg_delay_slot_cycles(const TeakInsn *instruction) {
     switch (instruction->opcode) {
         case TEAK_OP_NOP:
         case TEAK_OP_MODA4_ACCUMULATOR:
@@ -2087,68 +2088,68 @@ static uint8_t tcg_delay_slot_cycles(const teak_insn_t *instruction) {
     }
 }
 
-static TCGLabel *tcg_emit_condition_skip(teak_condition_t condition) {
+static TCGLabel *tcg_emit_condition_skip(TeakCondition condition) {
     TCGv_i32 predicate = tcg_temp_new_i32();
     TCGv_i32 temporary = tcg_temp_new_i32();
     TCGLabel *skip = gen_new_label();
 
     switch (condition) {
         case TEAK_COND_EQ:
-            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(teak_state_t, fz));
+            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(TeakState, fz));
             break;
         case TEAK_COND_NEQ:
-            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(teak_state_t, fz));
+            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(TeakState, fz));
             tcg_gen_xori_i32(predicate, predicate, 1);
             break;
         case TEAK_COND_GT:
-            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(teak_state_t, fz));
-            tcg_gen_ld8u_i32(temporary, tcg_env, offsetof(teak_state_t, fm));
+            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(TeakState, fz));
+            tcg_gen_ld8u_i32(temporary, tcg_env, offsetof(TeakState, fm));
             tcg_gen_or_i32(predicate, predicate, temporary);
             tcg_gen_xori_i32(predicate, predicate, 1);
             break;
         case TEAK_COND_GE:
-            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(teak_state_t, fm));
+            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(TeakState, fm));
             tcg_gen_xori_i32(predicate, predicate, 1);
             break;
         case TEAK_COND_LT:
-            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(teak_state_t, fm));
+            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(TeakState, fm));
             break;
         case TEAK_COND_LE:
-            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(teak_state_t, fm));
-            tcg_gen_ld8u_i32(temporary, tcg_env, offsetof(teak_state_t, fz));
+            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(TeakState, fm));
+            tcg_gen_ld8u_i32(temporary, tcg_env, offsetof(TeakState, fz));
             tcg_gen_or_i32(predicate, predicate, temporary);
             break;
         case TEAK_COND_NN:
-            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(teak_state_t, fn));
+            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(TeakState, fn));
             tcg_gen_xori_i32(predicate, predicate, 1);
             break;
         case TEAK_COND_C:
-            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(teak_state_t, fc0));
+            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(TeakState, fc0));
             break;
         case TEAK_COND_V:
-            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(teak_state_t, fv));
+            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(TeakState, fv));
             break;
         case TEAK_COND_E:
-            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(teak_state_t, fe));
+            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(TeakState, fe));
             break;
         case TEAK_COND_L:
-            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(teak_state_t, flm));
-            tcg_gen_ld8u_i32(temporary, tcg_env, offsetof(teak_state_t, fvl));
+            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(TeakState, flm));
+            tcg_gen_ld8u_i32(temporary, tcg_env, offsetof(TeakState, fvl));
             tcg_gen_or_i32(predicate, predicate, temporary);
             break;
         case TEAK_COND_NR:
-            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(teak_state_t, fr));
+            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(TeakState, fr));
             tcg_gen_xori_i32(predicate, predicate, 1);
             break;
         case TEAK_COND_NIU0:
-            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(teak_state_t, iu[0]));
+            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(TeakState, iu[0]));
             tcg_gen_xori_i32(predicate, predicate, 1);
             break;
         case TEAK_COND_IU0:
-            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(teak_state_t, iu[0]));
+            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(TeakState, iu[0]));
             break;
         case TEAK_COND_IU1:
-            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(teak_state_t, iu[1]));
+            tcg_gen_ld8u_i32(predicate, tcg_env, offsetof(TeakState, iu[1]));
             break;
         default:
             g_assert_not_reached();
@@ -2161,10 +2162,10 @@ static size_t tcg_rn_old_offset(uint8_t register_code) {
     g_assert(register_code < 8);
 
     if (register_code < 6)
-        return offsetof(teak_state_t, r) + register_code * sizeof(uint16_t);
+        return offsetof(TeakState, r) + register_code * sizeof(uint16_t);
     if (register_code == 6)
-        return offsetof(teak_state_t, r) + 7 * sizeof(uint16_t);
-    return offsetof(teak_state_t, y);
+        return offsetof(TeakState, r) + 7 * sizeof(uint16_t);
+    return offsetof(TeakState, y);
 }
 
 static void tcg_emit_push_pc(uint32_t return_address) {
@@ -2174,8 +2175,8 @@ static void tcg_emit_push_pc(uint32_t return_address) {
     TCGv_i32 high = tcg_constant_i32(return_address >> 16);
     TCGLabel *done = gen_new_label();
 
-    tcg_gen_ld16u_i32(sp, tcg_env, offsetof(teak_state_t, sp));
-    tcg_gen_ld8u_i32(cpc, tcg_env, offsetof(teak_state_t, cpc));
+    tcg_gen_ld16u_i32(sp, tcg_env, offsetof(TeakState, sp));
+    tcg_gen_ld8u_i32(cpc, tcg_env, offsetof(TeakState, cpc));
     tcg_gen_subi_i32(sp, sp, 1);
     tcg_gen_andi_i32(sp, sp, 0xFFFFU);
     gen_helper_teak_tcg_data_write(tcg_env, sp, low);
@@ -2184,7 +2185,7 @@ static void tcg_emit_push_pc(uint32_t return_address) {
     tcg_gen_andi_i32(sp, sp, 0xFFFFU);
     gen_helper_teak_tcg_data_write(tcg_env, sp, high);
     gen_set_label(done);
-    tcg_gen_st16_i32(sp, tcg_env, offsetof(teak_state_t, sp));
+    tcg_gen_st16_i32(sp, tcg_env, offsetof(TeakState, sp));
 }
 
 static TCGv_i32 tcg_emit_pop_pc(uint16_t stack_adjust, bool update_stack) {
@@ -2196,8 +2197,8 @@ static TCGv_i32 tcg_emit_pop_pc(uint16_t stack_adjust, bool update_stack) {
     TCGLabel *two_words = gen_new_label();
     TCGLabel *done = gen_new_label();
 
-    tcg_gen_ld16u_i32(sp, tcg_env, offsetof(teak_state_t, sp));
-    tcg_gen_ld8u_i32(cpc, tcg_env, offsetof(teak_state_t, cpc));
+    tcg_gen_ld16u_i32(sp, tcg_env, offsetof(TeakState, sp));
+    tcg_gen_ld8u_i32(cpc, tcg_env, offsetof(TeakState, cpc));
     gen_helper_teak_tcg_data_read(first, tcg_env, sp);
     tcg_gen_addi_i32(sp, sp, 1);
     tcg_gen_andi_i32(sp, sp, 0xFFFFU);
@@ -2216,21 +2217,21 @@ static TCGv_i32 tcg_emit_pop_pc(uint16_t stack_adjust, bool update_stack) {
         tcg_gen_andi_i32(sp, sp, 0xFFFFU);
     }
     if (update_stack)
-        tcg_gen_st16_i32(sp, tcg_env, offsetof(teak_state_t, sp));
+        tcg_gen_st16_i32(sp, tcg_env, offsetof(TeakState, sp));
     return target;
 }
 
 static void tcg_emit_push_value(TCGv_i32 value) {
     TCGv_i32 sp = tcg_temp_new_i32();
 
-    tcg_gen_ld16u_i32(sp, tcg_env, offsetof(teak_state_t, sp));
+    tcg_gen_ld16u_i32(sp, tcg_env, offsetof(TeakState, sp));
     tcg_gen_subi_i32(sp, sp, 1);
     tcg_gen_andi_i32(sp, sp, 0xFFFFU);
     gen_helper_teak_tcg_data_write(tcg_env, sp, value);
-    tcg_gen_st16_i32(sp, tcg_env, offsetof(teak_state_t, sp));
+    tcg_gen_st16_i32(sp, tcg_env, offsetof(TeakState, sp));
 }
 
-static uint16_t tcg_instruction_end(const teak_insn_t *instruction) {
+static uint16_t tcg_instruction_end(const TeakInsn *instruction) {
     return (uint16_t) (instruction->address + instruction->words);
 }
 
@@ -2238,13 +2239,13 @@ static int tcg_plain_register_offset(uint8_t register_code) {
     if (register_code < 8)
         return tcg_rn_old_offset(register_code);
     if (register_code == 13)
-        return offsetof(teak_state_t, sp);
+        return offsetof(TeakState, sp);
     if (register_code == 31)
-        return offsetof(teak_state_t, shift_value);
+        return offsetof(TeakState, shift_value);
     return -1;
 }
 
-static TCGv_i32 tcg_emit_register_read(const teak_insn_t *instruction, uint8_t register_code) {
+static TCGv_i32 tcg_emit_register_read(const TeakInsn *instruction, uint8_t register_code) {
     TCGv_i32 value = tcg_temp_new_i32();
     int offset = tcg_plain_register_offset(register_code);
 
@@ -2259,7 +2260,7 @@ static TCGv_i32 tcg_emit_register_read(const teak_insn_t *instruction, uint8_t r
     return value;
 }
 
-static TCGv_i32 tcg_emit_mov_register_read(const teak_insn_t *instruction, uint8_t register_code) {
+static TCGv_i32 tcg_emit_mov_register_read(const TeakInsn *instruction, uint8_t register_code) {
     TCGv_i32 value = tcg_temp_new_i32();
     int offset = tcg_plain_register_offset(register_code);
 
@@ -2289,17 +2290,17 @@ static void tcg_emit_register_write(uint8_t register_code, TCGv_i32 value, bool 
     tcg_mark_call(tcg_register_write_effects(register_code));
 }
 
-static void tcg_emit_trap(const teak_insn_t *instruction) {
+static void tcg_emit_trap(const TeakInsn *instruction) {
     uint16_t return_address = tcg_instruction_end(instruction);
     tcg_emit_push_value(tcg_constant_i32(return_address));
-    tcg_gen_st16_i32(tcg_constant_i32(return_address), tcg_env, offsetof(teak_state_t, dvm));
-    tcg_gen_st8_i32(tcg_constant_i32(1), tcg_env, offsetof(teak_state_t, trap_active));
-    tcg_gen_st_i32(tcg_constant_i32(2), tcg_env, offsetof(teak_state_t, pc));
+    tcg_gen_st16_i32(tcg_constant_i32(return_address), tcg_env, offsetof(TeakState, dvm));
+    tcg_gen_st8_i32(tcg_constant_i32(1), tcg_env, offsetof(TeakState, trap_active));
+    tcg_gen_st_i32(tcg_constant_i32(2), tcg_env, offsetof(TeakState, pc));
     tcg_gen_st_i32(tcg_constant_i32(TEAK_EXIT_INTERRUPT), tcg_env,
-        offsetof(teak_state_t, exit_reason));
+        offsetof(TeakState, exit_reason));
 }
 
-static void tcg_emit_push_register(const teak_insn_t *instruction) {
+static void tcg_emit_push_register(const TeakInsn *instruction) {
     tcg_emit_push_value(tcg_emit_mov_register_read(instruction, instruction->register_code));
 }
 
@@ -2307,11 +2308,11 @@ static TCGv_i32 tcg_emit_pop_value(void) {
     TCGv_i32 sp = tcg_temp_new_i32();
     TCGv_i32 value = tcg_temp_new_i32();
 
-    tcg_gen_ld16u_i32(sp, tcg_env, offsetof(teak_state_t, sp));
+    tcg_gen_ld16u_i32(sp, tcg_env, offsetof(TeakState, sp));
     gen_helper_teak_tcg_data_read(value, tcg_env, sp);
     tcg_gen_addi_i32(sp, sp, 1);
     tcg_gen_andi_i32(sp, sp, 0xFFFFU);
-    tcg_gen_st16_i32(sp, tcg_env, offsetof(teak_state_t, sp));
+    tcg_gen_st16_i32(sp, tcg_env, offsetof(TeakState, sp));
     return value;
 }
 
@@ -2329,7 +2330,7 @@ static TCGv_i32 tcg_emit_stack_top_read(void) {
     TCGv_i32 sp = tcg_temp_new_i32();
     TCGv_i32 value = tcg_temp_new_i32();
 
-    tcg_gen_ld16u_i32(sp, tcg_env, offsetof(teak_state_t, sp));
+    tcg_gen_ld16u_i32(sp, tcg_env, offsetof(TeakState, sp));
     gen_helper_teak_tcg_data_read(value, tcg_env, sp);
     return value;
 }
@@ -2344,7 +2345,7 @@ static TCGv_i64 tcg_emit_shifted_product(void);
 static void tcg_emit_accumulator_test(uint8_t accumulator_index, bool ones, TCGv_i32 operand);
 static size_t tcg_ab_offset(uint8_t accumulator);
 
-static void tcg_emit_mov_register_register(const teak_insn_t *instruction) {
+static void tcg_emit_mov_register_register(const TeakInsn *instruction) {
     uint8_t source = instruction->register_code;
     uint8_t destination = instruction->destination_register_code;
     bool a_destination = destination >= 24 && destination <= 29;
@@ -2380,18 +2381,18 @@ static void tcg_emit_mov_b_accumulator(uint8_t accumulator_index, TCGv_i32 value
     tcg_gen_ext16s_i64(accumulator, accumulator);
     tcg_emit_accumulator_value_flags(accumulator);
     tcg_gen_st_i64(accumulator, tcg_env,
-        offsetof(teak_state_t, b) + accumulator_index * sizeof(uint64_t));
+        offsetof(TeakState, b) + accumulator_index * sizeof(uint64_t));
 }
 
-static void tcg_emit_mov_imm_b_accumulator(const teak_insn_t *instruction) {
+static void tcg_emit_mov_imm_b_accumulator(const TeakInsn *instruction) {
     tcg_emit_mov_b_accumulator(instruction->accumulator_index, tcg_constant_i32(instruction->expansion));
 }
 
-static void tcg_emit_mov_register_b_accumulator(const teak_insn_t *instruction) {
+static void tcg_emit_mov_register_b_accumulator(const TeakInsn *instruction) {
     if (instruction->register_code == 24 || instruction->register_code == 25) {
         TCGv_i64 accumulator = tcg_temp_new_i64();
-        size_t source_offset = offsetof(teak_state_t, a) + (instruction->register_code - 24) * sizeof(uint64_t);
-        size_t destination_offset = offsetof(teak_state_t, b) + instruction->accumulator_index * sizeof(uint64_t);
+        size_t source_offset = offsetof(TeakState, a) + (instruction->register_code - 24) * sizeof(uint64_t);
+        size_t destination_offset = offsetof(TeakState, b) + instruction->accumulator_index * sizeof(uint64_t);
 
         tcg_gen_ld_i64(accumulator, tcg_env, source_offset);
         tcg_emit_accumulator_value_flags(accumulator);
@@ -2414,7 +2415,7 @@ static void tcg_emit_multiply(TCGv_i32 x, bool unsigned_x, bool unsigned_y) {
     } else {
         tcg_gen_ext16s_i32(x_factor, x);
     }
-    tcg_gen_ld16u_i32(y, tcg_env, offsetof(teak_state_t, y[0]));
+    tcg_gen_ld16u_i32(y, tcg_env, offsetof(TeakState, y[0]));
     if (unsigned_y) {
         tcg_gen_ext16u_i32(y_factor, y);
     } else {
@@ -2426,49 +2427,49 @@ static void tcg_emit_multiply(TCGv_i32 x, bool unsigned_x, bool unsigned_y) {
     } else {
         tcg_gen_shri_i32(extension, product, 31);
     }
-    tcg_gen_st16_i32(x, tcg_env, offsetof(teak_state_t, x[0]));
-    tcg_gen_st_i32(product, tcg_env, offsetof(teak_state_t, p[0]));
-    tcg_gen_st8_i32(extension, tcg_env, offsetof(teak_state_t, product_extension[0]));
+    tcg_gen_st16_i32(x, tcg_env, offsetof(TeakState, x[0]));
+    tcg_gen_st_i32(product, tcg_env, offsetof(TeakState, p[0]));
+    tcg_gen_st8_i32(extension, tcg_env, offsetof(TeakState, product_extension[0]));
 }
 
-static void tcg_emit_multiply_operation(const teak_insn_t *instruction, TCGv_i32 x);
+static void tcg_emit_multiply_operation(const TeakInsn *instruction, TCGv_i32 x);
 
-static void tcg_emit_multiply_immediate(const teak_insn_t *instruction) {
+static void tcg_emit_multiply_immediate(const TeakInsn *instruction) {
     int16_t immediate = (int8_t) instruction->immediate;
     tcg_emit_multiply_operation(instruction, tcg_constant_i32(immediate));
 }
 
-static void tcg_emit_multiply_register(const teak_insn_t *instruction) {
+static void tcg_emit_multiply_register(const TeakInsn *instruction) {
     tcg_emit_multiply_operation(instruction, tcg_emit_mov_register_read(instruction, instruction->register_code));
 }
 
 static void tcg_emit_repeat(TCGv_i32 count) {
-    tcg_gen_st16_i32(count, tcg_env, offsetof(teak_state_t, repc));
-    tcg_gen_st8_i32(tcg_constant_i32(1), tcg_env, offsetof(teak_state_t, repeat_active));
+    tcg_gen_st16_i32(count, tcg_env, offsetof(TeakState, repc));
+    tcg_gen_st8_i32(tcg_constant_i32(1), tcg_env, offsetof(TeakState, repeat_active));
 }
 
-static void tcg_emit_repeat_register(const teak_insn_t *instruction) {
+static void tcg_emit_repeat_register(const TeakInsn *instruction) {
     tcg_emit_repeat(tcg_emit_register_read(instruction, instruction->register_code));
 }
 
-static void tcg_emit_block_repeat(const teak_insn_t *instruction, TCGv_i32 count, uint8_t level) {
+static void tcg_emit_block_repeat(const TeakInsn *instruction, TCGv_i32 count, uint8_t level) {
     uint8_t bcn = (level + 1) & TEAK_BLOCK_REPEAT_COUNTER_MASK;
     uint8_t slot = teak_block_repeat_slot(bcn);
 
     bool stores_addresses = bcn != 0 && bcn <= TEAK_BLOCK_REPEAT_LEVELS;
     if (stores_addresses) {
         tcg_gen_st_i32(tcg_constant_i32(tcg_instruction_end(instruction)), tcg_env,
-            offsetof(teak_state_t, block_repeat_start) + slot * sizeof(uint32_t));
+            offsetof(TeakState, block_repeat_start) + slot * sizeof(uint32_t));
         tcg_gen_st_i32(tcg_constant_i32(instruction->branch_target), tcg_env,
-            offsetof(teak_state_t, block_repeat_end) + slot * sizeof(uint32_t));
+            offsetof(TeakState, block_repeat_end) + slot * sizeof(uint32_t));
     }
     tcg_gen_st16_i32(count, tcg_env,
-        offsetof(teak_state_t, block_repeat_lc) + slot * sizeof(uint16_t));
-    tcg_gen_st8_i32(tcg_constant_i32(1), tcg_env, offsetof(teak_state_t, lp));
-    tcg_gen_st8_i32(tcg_constant_i32(bcn), tcg_env, offsetof(teak_state_t, bcn));
+        offsetof(TeakState, block_repeat_lc) + slot * sizeof(uint16_t));
+    tcg_gen_st8_i32(tcg_constant_i32(1), tcg_env, offsetof(TeakState, lp));
+    tcg_gen_st8_i32(tcg_constant_i32(bcn), tcg_env, offsetof(TeakState, bcn));
 }
 
-static void tcg_emit_block_repeat_register(const teak_insn_t *instruction, uint8_t level) {
+static void tcg_emit_block_repeat_register(const TeakInsn *instruction, uint8_t level) {
     tcg_emit_block_repeat(instruction, tcg_emit_register_read(instruction, instruction->register_code), level);
 }
 
@@ -2477,14 +2478,14 @@ static void tcg_emit_break(void) {
     TCGv_i32 lp = tcg_temp_new_i32();
     TCGLabel *inactive = gen_new_label();
 
-    tcg_gen_ld8u_i32(lp, tcg_env, offsetof(teak_state_t, lp));
+    tcg_gen_ld8u_i32(lp, tcg_env, offsetof(TeakState, lp));
     tcg_gen_brcondi_i32(TCG_COND_EQ, lp, 0, inactive);
-    tcg_gen_ld8u_i32(bcn, tcg_env, offsetof(teak_state_t, bcn));
+    tcg_gen_ld8u_i32(bcn, tcg_env, offsetof(TeakState, bcn));
     tcg_gen_subi_i32(bcn, bcn, 1);
     tcg_gen_andi_i32(bcn, bcn, TEAK_BLOCK_REPEAT_COUNTER_MASK);
-    tcg_gen_st8_i32(bcn, tcg_env, offsetof(teak_state_t, bcn));
+    tcg_gen_st8_i32(bcn, tcg_env, offsetof(TeakState, bcn));
     tcg_gen_setcondi_i32(TCG_COND_NE, lp, bcn, 0);
-    tcg_gen_st8_i32(lp, tcg_env, offsetof(teak_state_t, lp));
+    tcg_gen_st8_i32(lp, tcg_env, offsetof(TeakState, lp));
     gen_set_label(inactive);
 }
 
@@ -2492,12 +2493,12 @@ static void tcg_emit_break(void) {
  * break cannot be the last instruction (TeakLite 4.41, break <1>). Hardware first completes the loop iteration (loop
  * back, or pop when lc is 0) and then pops one more level for the break.
  */
-static void tcg_emit_break_at_block_repeat_end(const teak_insn_t *instruction) {
-    tcg_gen_st8_i32(tcg_constant_i32(1), tcg_env, offsetof(teak_state_t, block_repeat_break_pending));
-    tcg_gen_st_i32(tcg_constant_i32(tcg_instruction_end(instruction)), tcg_env, offsetof(teak_state_t, pc));
+static void tcg_emit_break_at_block_repeat_end(const TeakInsn *instruction) {
+    tcg_gen_st8_i32(tcg_constant_i32(1), tcg_env, offsetof(TeakState, block_repeat_break_pending));
+    tcg_gen_st_i32(tcg_constant_i32(tcg_instruction_end(instruction)), tcg_env, offsetof(TeakState, pc));
 }
 
-static void tcg_emit_control_transfer(const teak_insn_t *instruction, bool call) {
+static void tcg_emit_control_transfer(const TeakInsn *instruction, bool call) {
     uint16_t fallthrough = tcg_instruction_end(instruction);
     TCGv_i32 target_pc = tcg_constant_i32(instruction->branch_target);
     TCGv_i32 fallthrough_pc = tcg_constant_i32(fallthrough);
@@ -2509,8 +2510,8 @@ static void tcg_emit_control_transfer(const teak_insn_t *instruction, bool call)
     if (instruction->condition == TEAK_COND_TRUE) {
         if (call)
             tcg_emit_push_pc(fallthrough);
-        tcg_gen_st_i32(target_pc, tcg_env, offsetof(teak_state_t, pc));
-        tcg_gen_st_i32(branch_exit, tcg_env, offsetof(teak_state_t, exit_reason));
+        tcg_gen_st_i32(target_pc, tcg_env, offsetof(TeakState, pc));
+        tcg_gen_st_i32(branch_exit, tcg_env, offsetof(TeakState, exit_reason));
         return;
     }
 
@@ -2518,28 +2519,28 @@ static void tcg_emit_control_transfer(const teak_insn_t *instruction, bool call)
     done = gen_new_label();
     if (call)
         tcg_emit_push_pc(fallthrough);
-    tcg_gen_st_i32(target_pc, tcg_env, offsetof(teak_state_t, pc));
-    tcg_gen_st_i32(branch_exit, tcg_env, offsetof(teak_state_t, exit_reason));
+    tcg_gen_st_i32(target_pc, tcg_env, offsetof(TeakState, pc));
+    tcg_gen_st_i32(branch_exit, tcg_env, offsetof(TeakState, exit_reason));
     tcg_gen_br(done);
     gen_set_label(not_taken);
-    tcg_gen_st_i32(fallthrough_pc, tcg_env, offsetof(teak_state_t, pc));
-    tcg_gen_st_i32(no_exit, tcg_env, offsetof(teak_state_t, exit_reason));
+    tcg_gen_st_i32(fallthrough_pc, tcg_env, offsetof(TeakState, pc));
+    tcg_gen_st_i32(no_exit, tcg_env, offsetof(TeakState, exit_reason));
     gen_set_label(done);
 }
 
-static void tcg_emit_call_accumulator(const teak_insn_t *instruction) {
+static void tcg_emit_call_accumulator(const TeakInsn *instruction) {
     TCGv_i64 accumulator = tcg_temp_new_i64();
     TCGv_i32 target = tcg_temp_new_i32();
     uint16_t return_address = tcg_instruction_end(instruction);
-    size_t offset = offsetof(teak_state_t, a) + instruction->accumulator_index * sizeof(uint64_t);
+    size_t offset = offsetof(TeakState, a) + instruction->accumulator_index * sizeof(uint64_t);
 
     tcg_emit_push_pc(return_address);
     tcg_gen_ld_i64(accumulator, tcg_env, offset);
     tcg_gen_extrl_i64_i32(target, accumulator);
     tcg_gen_andi_i32(target, target, 0xFFFFU);
-    tcg_gen_st_i32(target, tcg_env, offsetof(teak_state_t, pc));
+    tcg_gen_st_i32(target, tcg_env, offsetof(TeakState, pc));
     tcg_gen_st_i32(tcg_constant_i32(TEAK_EXIT_BRANCH), tcg_env,
-        offsetof(teak_state_t, exit_reason));
+        offsetof(TeakState, exit_reason));
 }
 
 static void tcg_emit_repeat_resume(TCGv_i32 return_pc) {
@@ -2548,15 +2549,15 @@ static void tcg_emit_repeat_resume(TCGv_i32 return_pc) {
     TCGv_i32 repc = tcg_temp_new_i32();
     TCGLabel *done = gen_new_label();
 
-    tcg_gen_ld8u_i32(repeat_suspended, tcg_env, offsetof(teak_state_t, repeat_suspended));
+    tcg_gen_ld8u_i32(repeat_suspended, tcg_env, offsetof(TeakState, repeat_suspended));
     tcg_gen_brcondi_i32(TCG_COND_EQ, repeat_suspended, 0, done);
-    tcg_gen_ld_i32(suspended_repeat_pc, tcg_env, offsetof(teak_state_t, suspended_repeat_pc));
+    tcg_gen_ld_i32(suspended_repeat_pc, tcg_env, offsetof(TeakState, suspended_repeat_pc));
     tcg_gen_brcond_i32(TCG_COND_NE, return_pc, suspended_repeat_pc, done);
 
-    tcg_gen_ld16u_i32(repc, tcg_env, offsetof(teak_state_t, suspended_repc));
-    tcg_gen_st16_i32(repc, tcg_env, offsetof(teak_state_t, repc));
-    tcg_gen_st8_i32(tcg_constant_i32(1), tcg_env, offsetof(teak_state_t, repeat_active));
-    tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(teak_state_t, repeat_suspended));
+    tcg_gen_ld16u_i32(repc, tcg_env, offsetof(TeakState, suspended_repc));
+    tcg_gen_st16_i32(repc, tcg_env, offsetof(TeakState, repc));
+    tcg_gen_st8_i32(tcg_constant_i32(1), tcg_env, offsetof(TeakState, repeat_active));
+    tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(TeakState, repeat_suspended));
     gen_set_label(done);
 }
 
@@ -2567,18 +2568,18 @@ static void tcg_emit_interrupt_return_state(TCGv_i32 return_pc) {
 
     tcg_emit_repeat_resume(return_pc);
 
-    tcg_gen_ld8u_i32(trap_active, tcg_env, offsetof(teak_state_t, trap_active));
-    tcg_gen_ld8u_i32(nmi_active, tcg_env, offsetof(teak_state_t, nmi_active));
-    tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(teak_state_t, trap_active));
-    tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(teak_state_t, nmi_active));
+    tcg_gen_ld8u_i32(trap_active, tcg_env, offsetof(TeakState, trap_active));
+    tcg_gen_ld8u_i32(nmi_active, tcg_env, offsetof(TeakState, nmi_active));
+    tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(TeakState, trap_active));
+    tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(TeakState, nmi_active));
     tcg_gen_brcondi_i32(TCG_COND_NE, trap_active, 0, done);
-    tcg_gen_st8_i32(tcg_constant_i32(1), tcg_env, offsetof(teak_state_t, ie));
+    tcg_gen_st8_i32(tcg_constant_i32(1), tcg_env, offsetof(TeakState, ie));
     tcg_gen_brcondi_i32(TCG_COND_NE, nmi_active, 0, done);
-    tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(teak_state_t, maskable_interrupt_active));
+    tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(TeakState, maskable_interrupt_active));
     gen_set_label(done);
 }
 
-static void tcg_emit_return(const teak_insn_t *instruction) {
+static void tcg_emit_return(const TeakInsn *instruction) {
     uint16_t fallthrough = tcg_instruction_end(instruction);
     bool enable_interrupt = instruction->opcode == TEAK_OP_RETURN_INTERRUPT;
     bool restore_context = enable_interrupt && instruction->context_switch;
@@ -2592,28 +2593,28 @@ static void tcg_emit_return(const teak_insn_t *instruction) {
 
     if (instruction->condition == TEAK_COND_TRUE) {
         target_pc = tcg_emit_pop_pc(stack_adjust, true);
-        tcg_gen_st_i32(target_pc, tcg_env, offsetof(teak_state_t, pc));
+        tcg_gen_st_i32(target_pc, tcg_env, offsetof(TeakState, pc));
         if (enable_interrupt)
             tcg_emit_interrupt_return_state(target_pc);
         if (restore_context)
             gen_helper_teak_tcg_context_switch(tcg_env, tcg_constant_i32(1));
-        tcg_gen_st_i32(branch_exit, tcg_env, offsetof(teak_state_t, exit_reason));
+        tcg_gen_st_i32(branch_exit, tcg_env, offsetof(TeakState, exit_reason));
         return;
     }
 
     not_taken = tcg_emit_condition_skip(instruction->condition);
     done = gen_new_label();
     target_pc = tcg_emit_pop_pc(stack_adjust, true);
-    tcg_gen_st_i32(target_pc, tcg_env, offsetof(teak_state_t, pc));
+    tcg_gen_st_i32(target_pc, tcg_env, offsetof(TeakState, pc));
     if (enable_interrupt)
         tcg_emit_interrupt_return_state(target_pc);
     if (restore_context)
         gen_helper_teak_tcg_context_switch(tcg_env, tcg_constant_i32(1));
-    tcg_gen_st_i32(branch_exit, tcg_env, offsetof(teak_state_t, exit_reason));
+    tcg_gen_st_i32(branch_exit, tcg_env, offsetof(TeakState, exit_reason));
     tcg_gen_br(done);
     gen_set_label(not_taken);
-    tcg_gen_st_i32(fallthrough_pc, tcg_env, offsetof(teak_state_t, pc));
-    tcg_gen_st_i32(no_exit, tcg_env, offsetof(teak_state_t, exit_reason));
+    tcg_gen_st_i32(fallthrough_pc, tcg_env, offsetof(TeakState, pc));
+    tcg_gen_st_i32(no_exit, tcg_env, offsetof(TeakState, exit_reason));
     gen_set_label(done);
 }
 
@@ -2624,23 +2625,23 @@ static void tcg_emit_arithmetic_flags(TCGv_i64 value, TCGCond carry_condition, u
 
     tcg_gen_setcondi_i64(carry_condition, flag64, value, carry_value);
     tcg_gen_extrl_i64_i32(flag, flag64);
-    tcg_gen_st8_i32(flag, tcg_env, offsetof(teak_state_t, fc0));
+    tcg_gen_st8_i32(flag, tcg_env, offsetof(TeakState, fc0));
 
     tcg_gen_setcondi_i64(TCG_COND_EQ, flag64, value, overflow_value);
     tcg_gen_extrl_i64_i32(flag, flag64);
-    tcg_gen_st8_i32(flag, tcg_env, offsetof(teak_state_t, fv));
-    tcg_gen_ld8u_i32(temporary, tcg_env, offsetof(teak_state_t, fvl));
+    tcg_gen_st8_i32(flag, tcg_env, offsetof(TeakState, fv));
+    tcg_gen_ld8u_i32(temporary, tcg_env, offsetof(TeakState, fvl));
     tcg_gen_or_i32(temporary, temporary, flag);
-    tcg_gen_st8_i32(temporary, tcg_env, offsetof(teak_state_t, fvl));
+    tcg_gen_st8_i32(temporary, tcg_env, offsetof(TeakState, fvl));
 }
 
-static void tcg_emit_rotate(teak_moda_operation_t operation, TCGv_i64 value, TCGv_i64 result) {
+static void tcg_emit_rotate(TeakModaOperation operation, TCGv_i64 value, TCGv_i64 result) {
     TCGv_i64 old_carry64 = tcg_temp_new_i64();
     TCGv_i64 new_carry64 = tcg_temp_new_i64();
     TCGv_i32 old_carry = tcg_temp_new_i32();
     TCGv_i32 new_carry = tcg_temp_new_i32();
 
-    tcg_gen_ld8u_i32(old_carry, tcg_env, offsetof(teak_state_t, fc0));
+    tcg_gen_ld8u_i32(old_carry, tcg_env, offsetof(TeakState, fc0));
     tcg_gen_extu_i32_i64(old_carry64, old_carry);
     if (operation == TEAK_MODA_ROR) {
         tcg_gen_andi_i64(new_carry64, value, 1);
@@ -2654,7 +2655,7 @@ static void tcg_emit_rotate(teak_moda_operation_t operation, TCGv_i64 value, TCG
     tcg_gen_or_i64(result, result, old_carry64);
     tcg_gen_extrl_i64_i32(new_carry, new_carry64);
     tcg_gen_andi_i32(new_carry, new_carry, 1);
-    tcg_gen_st8_i32(new_carry, tcg_env, offsetof(teak_state_t, fc0));
+    tcg_gen_st8_i32(new_carry, tcg_env, offsetof(TeakState, fc0));
 }
 
 static void tcg_emit_shift_left(TCGv_i64 value, TCGv_i64 result, uint32_t amount) {
@@ -2670,7 +2671,7 @@ static void tcg_emit_shift_left(TCGv_i64 value, TCGv_i64 result, uint32_t amount
     TCGv_i32 latched_overflow = tcg_temp_new_i32();
     TCGv_i32 zero = tcg_constant_i32(0);
 
-    tcg_gen_ld8u_i32(shift_mode, tcg_env, offsetof(teak_state_t, s));
+    tcg_gen_ld8u_i32(shift_mode, tcg_env, offsetof(TeakState, s));
     tcg_gen_shli_i64(canonical, value, TEAK_ACCUMULATOR_HOST_SHIFT);
     tcg_gen_sari_i64(canonical, canonical, TEAK_ACCUMULATOR_HOST_SHIFT);
     tcg_gen_shli_i64(result, value, amount);
@@ -2680,19 +2681,19 @@ static void tcg_emit_shift_left(TCGv_i64 value, TCGv_i64 result, uint32_t amount
     tcg_gen_setcond_i64(TCG_COND_NE, overflow64, canonical, temporary64);
     tcg_gen_extrl_i64_i32(overflow, overflow64);
 
-    tcg_gen_ld8u_i32(actual_overflow, tcg_env, offsetof(teak_state_t, fv));
+    tcg_gen_ld8u_i32(actual_overflow, tcg_env, offsetof(TeakState, fv));
     tcg_gen_movcond_i32(TCG_COND_EQ, actual_overflow, shift_mode, zero, overflow, actual_overflow);
-    tcg_gen_st8_i32(actual_overflow, tcg_env, offsetof(teak_state_t, fv));
+    tcg_gen_st8_i32(actual_overflow, tcg_env, offsetof(TeakState, fv));
 
     tcg_gen_setcondi_i32(TCG_COND_EQ, arithmetic, shift_mode, 0);
     tcg_gen_and_i32(overflow, overflow, arithmetic);
-    tcg_gen_ld8u_i32(latched_overflow, tcg_env, offsetof(teak_state_t, fvl));
+    tcg_gen_ld8u_i32(latched_overflow, tcg_env, offsetof(TeakState, fvl));
     tcg_gen_or_i32(latched_overflow, latched_overflow, overflow);
-    tcg_gen_st8_i32(latched_overflow, tcg_env, offsetof(teak_state_t, fvl));
+    tcg_gen_st8_i32(latched_overflow, tcg_env, offsetof(TeakState, fvl));
 
     tcg_gen_extrl_i64_i32(carry, carry64);
     tcg_gen_andi_i32(carry, carry, 1);
-    tcg_gen_st8_i32(carry, tcg_env, offsetof(teak_state_t, fc0));
+    tcg_gen_st8_i32(carry, tcg_env, offsetof(TeakState, fc0));
 }
 
 static void tcg_emit_shift_right(TCGv_i64 value, TCGv_i64 result, uint32_t amount) {
@@ -2708,7 +2709,7 @@ static void tcg_emit_shift_right(TCGv_i64 value, TCGv_i64 result, uint32_t amoun
     TCGv_i32 actual_overflow = tcg_temp_new_i32();
     TCGv_i32 zero = tcg_constant_i32(0);
 
-    tcg_gen_ld8u_i32(shift_mode, tcg_env, offsetof(teak_state_t, s));
+    tcg_gen_ld8u_i32(shift_mode, tcg_env, offsetof(TeakState, s));
     tcg_gen_extu_i32_i64(shift_mode64, shift_mode);
     tcg_gen_shli_i64(canonical, value, TEAK_ACCUMULATOR_HOST_SHIFT);
     tcg_gen_sari_i64(canonical, canonical, TEAK_ACCUMULATOR_HOST_SHIFT);
@@ -2717,16 +2718,16 @@ static void tcg_emit_shift_right(TCGv_i64 value, TCGv_i64 result, uint32_t amoun
     tcg_gen_shri_i64(logical_result, value, amount);
     tcg_gen_movcond_i64(TCG_COND_EQ, result, shift_mode64, zero64, arithmetic_result, logical_result);
 
-    tcg_gen_ld8u_i32(overflow, tcg_env, offsetof(teak_state_t, fv));
+    tcg_gen_ld8u_i32(overflow, tcg_env, offsetof(TeakState, fv));
     tcg_gen_movcond_i32(TCG_COND_EQ, actual_overflow, shift_mode, zero, zero, overflow);
-    tcg_gen_st8_i32(actual_overflow, tcg_env, offsetof(teak_state_t, fv));
+    tcg_gen_st8_i32(actual_overflow, tcg_env, offsetof(TeakState, fv));
 
     tcg_gen_extrl_i64_i32(carry, carry64);
     tcg_gen_andi_i32(carry, carry, 1);
-    tcg_gen_st8_i32(carry, tcg_env, offsetof(teak_state_t, fc0));
+    tcg_gen_st8_i32(carry, tcg_env, offsetof(TeakState, fc0));
 }
 
-static void tcg_emit_shift(teak_moda_operation_t operation, TCGv_i64 value, TCGv_i64 result) {
+static void tcg_emit_shift(TeakModaOperation operation, TCGv_i64 value, TCGv_i64 result) {
     bool left = operation == TEAK_MODA_SHL || operation == TEAK_MODA_SHL4;
     bool four_bits = operation == TEAK_MODA_SHR4 || operation == TEAK_MODA_SHL4;
     uint32_t amount = four_bits ? 4 : 1;
@@ -2739,13 +2740,13 @@ static void tcg_emit_shift(teak_moda_operation_t operation, TCGv_i64 value, TCGv
 }
 
 static size_t tcg_ab_offset(uint8_t accumulator) {
-    size_t bank_offset = accumulator < 2 ? offsetof(teak_state_t, b) : offsetof(teak_state_t, a);
+    size_t bank_offset = accumulator < 2 ? offsetof(TeakState, b) : offsetof(TeakState, a);
     return bank_offset + (accumulator & 1U) * sizeof(uint64_t);
 }
 
 static TCGv_i32 tcg_emit_imm8_data_address(uint8_t memory_address);
-static TCGv_i32 tcg_emit_rn_address(uint8_t address_register, teak_step_t step_mode, bool disable_modulo);
-static void tcg_emit_modify_rn(const teak_insn_t *instruction);
+static TCGv_i32 tcg_emit_rn_address(uint8_t address_register, TeakStep step_mode, bool disable_modulo);
+static void tcg_emit_modify_rn(const TeakInsn *instruction);
 
 static void tcg_emit_shift_zero(TCGv_i64 value, TCGv_i64 result) {
     TCGv_i32 shift_mode = tcg_temp_new_i32();
@@ -2753,14 +2754,14 @@ static void tcg_emit_shift_zero(TCGv_i64 value, TCGv_i64 result) {
     TCGv_i32 zero = tcg_constant_i32(0);
 
     tcg_gen_mov_i64(result, value);
-    tcg_gen_st8_i32(zero, tcg_env, offsetof(teak_state_t, fc0));
-    tcg_gen_ld8u_i32(shift_mode, tcg_env, offsetof(teak_state_t, s));
-    tcg_gen_ld8u_i32(overflow, tcg_env, offsetof(teak_state_t, fv));
+    tcg_gen_st8_i32(zero, tcg_env, offsetof(TeakState, fc0));
+    tcg_gen_ld8u_i32(shift_mode, tcg_env, offsetof(TeakState, s));
+    tcg_gen_ld8u_i32(overflow, tcg_env, offsetof(TeakState, fv));
     tcg_gen_movcond_i32(TCG_COND_EQ, overflow, shift_mode, zero, zero, overflow);
-    tcg_gen_st8_i32(overflow, tcg_env, offsetof(teak_state_t, fv));
+    tcg_gen_st8_i32(overflow, tcg_env, offsetof(TeakState, fv));
 }
 
-static void tcg_emit_shift_immediate(const teak_insn_t *instruction) {
+static void tcg_emit_shift_immediate(const TeakInsn *instruction) {
     TCGv_i64 value = tcg_temp_new_i64();
     TCGv_i64 result = tcg_temp_new_i64();
     size_t source_offset = tcg_ab_offset(instruction->source_accumulator);
@@ -2782,7 +2783,7 @@ static void tcg_emit_shift_immediate(const teak_insn_t *instruction) {
     tcg_gen_st_i64(result, tcg_env, destination_offset);
 }
 
-static void tcg_emit_shift_conditional(const teak_insn_t *instruction) {
+static void tcg_emit_shift_conditional(const TeakInsn *instruction) {
     TCGv_i32 source = tcg_constant_i32(instruction->source_accumulator);
     TCGv_i32 destination = tcg_constant_i32(instruction->destination_accumulator);
     TCGLabel *skip = NULL;
@@ -2805,17 +2806,17 @@ static void tcg_emit_accumulator_value_flags(TCGv_i64 value) {
 
     tcg_gen_setcondi_i64(TCG_COND_EQ, flag64, value, 0);
     tcg_gen_extrl_i64_i32(zero, flag64);
-    tcg_gen_st8_i32(zero, tcg_env, offsetof(teak_state_t, fz));
+    tcg_gen_st8_i32(zero, tcg_env, offsetof(TeakState, fz));
 
     tcg_gen_shri_i64(flag64, value, TEAK_ACCUMULATOR_SIGN_BIT);
     tcg_gen_extrl_i64_i32(bits, flag64);
     tcg_gen_andi_i32(bits, bits, 1);
-    tcg_gen_st8_i32(bits, tcg_env, offsetof(teak_state_t, fm));
+    tcg_gen_st8_i32(bits, tcg_env, offsetof(TeakState, fm));
 
     tcg_gen_ext32s_i64(signed32, value);
     tcg_gen_setcond_i64(TCG_COND_NE, flag64, value, signed32);
     tcg_gen_extrl_i64_i32(extension, flag64);
-    tcg_gen_st8_i32(extension, tcg_env, offsetof(teak_state_t, fe));
+    tcg_gen_st8_i32(extension, tcg_env, offsetof(TeakState, fe));
 
     tcg_gen_shri_i64(flag64, value, 30);
     tcg_gen_extrl_i64_i32(bits, flag64);
@@ -2825,7 +2826,7 @@ static void tcg_emit_accumulator_value_flags(TCGv_i64 value) {
     tcg_gen_andi_i32(normalized, normalized, 1);
     tcg_gen_andc_i32(normalized, normalized, extension);
     tcg_gen_or_i32(normalized, normalized, zero);
-    tcg_gen_st8_i32(normalized, tcg_env, offsetof(teak_state_t, fn));
+    tcg_gen_st8_i32(normalized, tcg_env, offsetof(TeakState, fn));
 }
 
 static void tcg_emit_saturation(TCGv_i64 value, size_t disable_offset, bool block_disable) {
@@ -2856,13 +2857,13 @@ static void tcg_emit_saturation(TCGv_i64 value, size_t disable_offset, bool bloc
     tcg_gen_extu_i32_i64(condition64, condition);
     tcg_gen_movcond_i64(TCG_COND_NE, value, condition64, zero, saturated, value);
 
-    tcg_gen_ld8u_i32(flm, tcg_env, offsetof(teak_state_t, flm));
+    tcg_gen_ld8u_i32(flm, tcg_env, offsetof(TeakState, flm));
     tcg_gen_or_i32(flm, flm, condition);
-    tcg_gen_st8_i32(flm, tcg_env, offsetof(teak_state_t, flm));
+    tcg_gen_st8_i32(flm, tcg_env, offsetof(TeakState, flm));
 }
 
 static void tcg_emit_data_bus_saturation(TCGv_i64 value) {
-    tcg_emit_saturation(value, offsetof(teak_state_t, sat), tcg_block_mode.sat);
+    tcg_emit_saturation(value, offsetof(TeakState, sat), tcg_block_mode.sat);
 }
 
 static void tcg_emit_add_sub_flags(TCGv_i64 left, TCGv_i64 right, TCGv_i64 result, bool subtract) {
@@ -2875,7 +2876,7 @@ static void tcg_emit_add_sub_flags(TCGv_i64 left, TCGv_i64 right, TCGv_i64 resul
     tcg_gen_shri_i64(flag64, result, TEAK_ACCUMULATOR_BITS);
     tcg_gen_extrl_i64_i32(flag, flag64);
     tcg_gen_andi_i32(flag, flag, 1);
-    tcg_gen_st8_i32(flag, tcg_env, offsetof(teak_state_t, fc0));
+    tcg_gen_st8_i32(flag, tcg_env, offsetof(TeakState, fc0));
 
     if (subtract) {
         tcg_gen_not_i64(adjusted_right, right);
@@ -2889,18 +2890,18 @@ static void tcg_emit_add_sub_flags(TCGv_i64 left, TCGv_i64 right, TCGv_i64 resul
     tcg_gen_shri_i64(flag64, flag64, TEAK_ACCUMULATOR_SIGN_BIT);
     tcg_gen_extrl_i64_i32(flag, flag64);
     tcg_gen_andi_i32(flag, flag, 1);
-    tcg_gen_st8_i32(flag, tcg_env, offsetof(teak_state_t, fv));
-    tcg_gen_ld8u_i32(latched, tcg_env, offsetof(teak_state_t, fvl));
+    tcg_gen_st8_i32(flag, tcg_env, offsetof(TeakState, fv));
+    tcg_gen_ld8u_i32(latched, tcg_env, offsetof(TeakState, fvl));
     tcg_gen_or_i32(latched, latched, flag);
-    tcg_gen_st8_i32(latched, tcg_env, offsetof(teak_state_t, fvl));
+    tcg_gen_st8_i32(latched, tcg_env, offsetof(TeakState, fvl));
 }
 
 static void tcg_emit_accumulator_saturation(TCGv_i64 value) {
-    tcg_emit_saturation(value, offsetof(teak_state_t, sata), tcg_block_mode.sata);
+    tcg_emit_saturation(value, offsetof(TeakState, sata), tcg_block_mode.sata);
 }
 
-static void tcg_emit_alu_accumulator(const teak_insn_t *instruction, TCGv_i64 operand) {
-    size_t accumulator_offset = offsetof(teak_state_t, a) + instruction->accumulator_index * sizeof(uint64_t);
+static void tcg_emit_alu_accumulator(const TeakInsn *instruction, TCGv_i64 operand) {
+    size_t accumulator_offset = offsetof(TeakState, a) + instruction->accumulator_index * sizeof(uint64_t);
     TCGv_i64 value = tcg_temp_new_i64();
     TCGv_i64 normalized_operand = tcg_temp_new_i64();
     TCGv_i64 result = tcg_temp_new_i64();
@@ -2957,7 +2958,7 @@ static void tcg_emit_alu_accumulator(const teak_insn_t *instruction, TCGv_i64 op
     tcg_gen_st_i64(result, tcg_env, accumulator_offset);
 }
 
-static void tcg_emit_alu_immediate_accumulator(const teak_insn_t *instruction) {
+static void tcg_emit_alu_immediate_accumulator(const TeakInsn *instruction) {
     bool test_zero = instruction->alu_operation == TEAK_ALU_TST0;
     bool test_one = instruction->alu_operation == TEAK_ALU_TST1;
     if (test_zero || test_one) {
@@ -2965,7 +2966,7 @@ static void tcg_emit_alu_immediate_accumulator(const teak_insn_t *instruction) {
         return;
     }
 
-    size_t accumulator_offset = offsetof(teak_state_t, a) + instruction->accumulator_index * sizeof(uint64_t);
+    size_t accumulator_offset = offsetof(TeakState, a) + instruction->accumulator_index * sizeof(uint64_t);
     bool preserve_middle_byte = instruction->alu_operation == TEAK_ALU_AND && instruction->words == 1;
     if (!preserve_middle_byte) {
         tcg_emit_alu_accumulator(instruction, tcg_constant_i64(instruction->alu_operand));
@@ -2983,14 +2984,14 @@ static void tcg_emit_alu_immediate_accumulator(const teak_insn_t *instruction) {
     tcg_gen_st_i64(result, tcg_env, accumulator_offset);
 }
 
-static void tcg_emit_modify_accumulator(const teak_insn_t *instruction) {
+static void tcg_emit_modify_accumulator(const TeakInsn *instruction) {
     /* moda 0111 and modb 111 are reserved (TeakLite 4.41, moda, modb); hardware writes an ALU latch left unmodeled. */
     if (instruction->moda_operation == TEAK_MODA_RESERVED)
         return;
 
     bool b_accumulator = instruction->opcode == TEAK_OP_MODB3_ACCUMULATOR;
-    size_t accumulator_offset = b_accumulator ? offsetof(teak_state_t, b) :
-        offsetof(teak_state_t, a);
+    size_t accumulator_offset = b_accumulator ? offsetof(TeakState, b) :
+        offsetof(TeakState, a);
     TCGv_i64 value = tcg_temp_new_i64();
     TCGv_i64 result = tcg_temp_new_i64();
     accumulator_offset += instruction->accumulator_index * sizeof(uint64_t);
@@ -3041,7 +3042,7 @@ static void tcg_emit_modify_accumulator(const teak_insn_t *instruction) {
             break;
         case TEAK_MODA_COPY:
             tcg_gen_ld_i64(result, tcg_env,
-                offsetof(teak_state_t, a) + (instruction->accumulator_index ^ 1U) * sizeof(uint64_t));
+                offsetof(TeakState, a) + (instruction->accumulator_index ^ 1U) * sizeof(uint64_t));
             break;
         default:
             g_assert_not_reached();
@@ -3054,9 +3055,9 @@ static void tcg_emit_modify_accumulator(const teak_insn_t *instruction) {
     tcg_gen_st_i64(result, tcg_env, accumulator_offset);
 }
 
-static void tcg_emit_limit_accumulator(const teak_insn_t *instruction) {
-    size_t source_offset = offsetof(teak_state_t, a) + instruction->source_accumulator * sizeof(uint64_t);
-    size_t destination_offset = offsetof(teak_state_t, a) +
+static void tcg_emit_limit_accumulator(const TeakInsn *instruction) {
+    size_t source_offset = offsetof(TeakState, a) + instruction->source_accumulator * sizeof(uint64_t);
+    size_t destination_offset = offsetof(TeakState, a) +
         instruction->destination_accumulator * sizeof(uint64_t);
     TCGv_i64 value = tcg_temp_new_i64();
     TCGv_i64 result = tcg_temp_new_i64();
@@ -3072,9 +3073,9 @@ static void tcg_emit_limit_accumulator(const teak_insn_t *instruction) {
         tcg_constant_i64((int64_t) INT32_MIN), result);
     tcg_gen_setcond_i64(TCG_COND_NE, limited64, result, value);
     tcg_gen_extrl_i64_i32(limited, limited64);
-    tcg_gen_ld8u_i32(flm, tcg_env, offsetof(teak_state_t, flm));
+    tcg_gen_ld8u_i32(flm, tcg_env, offsetof(TeakState, flm));
     tcg_gen_or_i32(flm, flm, limited);
-    tcg_gen_st8_i32(flm, tcg_env, offsetof(teak_state_t, flm));
+    tcg_gen_st8_i32(flm, tcg_env, offsetof(TeakState, flm));
     tcg_emit_accumulator_value_flags(result);
     tcg_gen_st_i64(result, tcg_env, destination_offset);
 }
@@ -3088,7 +3089,7 @@ static TCGv_i64 tcg_emit_exponent_16(TCGv_i32 value) {
     return result;
 }
 
-static TCGv_i64 tcg_emit_exponent_source(const teak_insn_t *instruction) {
+static TCGv_i64 tcg_emit_exponent_source(const TeakInsn *instruction) {
     TCGv_i32 value16;
     TCGv_i64 value;
 
@@ -3097,7 +3098,7 @@ static TCGv_i64 tcg_emit_exponent_source(const teak_insn_t *instruction) {
             if (instruction->register_code == 24 || instruction->register_code == 25) {
                 value = tcg_temp_new_i64();
                 tcg_gen_ld_i64(value, tcg_env,
-                    offsetof(teak_state_t, a) + (instruction->register_code & 1U) * sizeof(uint64_t));
+                    offsetof(TeakState, a) + (instruction->register_code & 1U) * sizeof(uint64_t));
                 return value;
             }
             return tcg_emit_exponent_16(tcg_emit_register_read(instruction, instruction->register_code));
@@ -3105,7 +3106,7 @@ static TCGv_i64 tcg_emit_exponent_source(const teak_insn_t *instruction) {
         case TEAK_EXPONENT_B_ACCUMULATOR:
             value = tcg_temp_new_i64();
             tcg_gen_ld_i64(value, tcg_env,
-                offsetof(teak_state_t, b) + instruction->accumulator_index * sizeof(uint64_t));
+                offsetof(TeakState, b) + instruction->accumulator_index * sizeof(uint64_t));
             return value;
 
         case TEAK_EXPONENT_RN_STEP:
@@ -3117,7 +3118,7 @@ static TCGv_i64 tcg_emit_exponent_source(const teak_insn_t *instruction) {
     g_assert_not_reached();
 }
 
-static void tcg_emit_exponent(const teak_insn_t *instruction) {
+static void tcg_emit_exponent(const TeakInsn *instruction) {
     TCGv_i64 value = tcg_emit_exponent_source(instruction);
     TCGv_i64 inverted = tcg_temp_new_i64();
     TCGv_i64 sign = tcg_temp_new_i64();
@@ -3130,14 +3131,14 @@ static void tcg_emit_exponent(const teak_insn_t *instruction) {
     tcg_gen_movcond_i64(TCG_COND_NE, normalized, sign, tcg_constant_i64(0), inverted, value);
     tcg_gen_clzi_i64(exponent, normalized, 64);
     tcg_gen_subi_i64(exponent, exponent, 33);
-    tcg_gen_st16_i64(exponent, tcg_env, offsetof(teak_state_t, shift_value));
+    tcg_gen_st16_i64(exponent, tcg_env, offsetof(TeakState, shift_value));
     if (instruction->write_accumulator)
         tcg_gen_st_i64(exponent, tcg_env,
-            offsetof(teak_state_t, a) + instruction->destination_accumulator * sizeof(uint64_t));
+            offsetof(TeakState, a) + instruction->destination_accumulator * sizeof(uint64_t));
 }
 
-static void tcg_emit_division_step(const teak_insn_t *instruction) {
-    size_t accumulator_offset = offsetof(teak_state_t, a) + instruction->accumulator_index * sizeof(uint64_t);
+static void tcg_emit_division_step(const TeakInsn *instruction) {
+    size_t accumulator_offset = offsetof(TeakState, a) + instruction->accumulator_index * sizeof(uint64_t);
     TCGv_i32 divisor32 = tcg_temp_new_i32();
     TCGv_i64 divisor = tcg_temp_new_i64();
     TCGv_i64 value = tcg_temp_new_i64();
@@ -3162,14 +3163,14 @@ static void tcg_emit_division_step(const teak_insn_t *instruction) {
     tcg_gen_st_i64(result, tcg_env, accumulator_offset);
 }
 
-static void tcg_emit_normalize(const teak_insn_t *instruction) {
-    size_t accumulator_offset = offsetof(teak_state_t, a) + instruction->accumulator_index * sizeof(uint64_t);
+static void tcg_emit_normalize(const TeakInsn *instruction) {
+    size_t accumulator_offset = offsetof(TeakState, a) + instruction->accumulator_index * sizeof(uint64_t);
     TCGv_i32 normalized = tcg_temp_new_i32();
     TCGv_i64 value = tcg_temp_new_i64();
     TCGv_i64 result = tcg_temp_new_i64();
     TCGLabel *skip = gen_new_label();
 
-    tcg_gen_ld8u_i32(normalized, tcg_env, offsetof(teak_state_t, fn));
+    tcg_gen_ld8u_i32(normalized, tcg_env, offsetof(TeakState, fn));
     tcg_gen_brcondi_i32(TCG_COND_NE, normalized, 0, skip);
     tcg_gen_ld_i64(value, tcg_env, accumulator_offset);
     tcg_gen_andi_i64(value, value, TEAK_ACCUMULATOR_MASK);
@@ -3183,8 +3184,8 @@ static void tcg_emit_normalize(const teak_insn_t *instruction) {
     gen_set_label(skip);
 }
 
-static void tcg_emit_swap_accumulators(const teak_insn_t *instruction) {
-    static const teak_tcg_swap_mapping_t mappings[TEAK_SWAP_OPERATION_COUNT] = {
+static void tcg_emit_swap_accumulators(const TeakInsn *instruction) {
+    static const TeakTcgSwapMapping mappings[TEAK_SWAP_OPERATION_COUNT] = {
         [TEAK_SWAP_A0_B0] = {
             .destination_sources = { TEAK_TCG_ACCUMULATOR_B0, TEAK_TCG_ACCUMULATOR_A1,
                 TEAK_TCG_ACCUMULATOR_A0, TEAK_TCG_ACCUMULATOR_B1 },
@@ -3257,12 +3258,12 @@ static void tcg_emit_swap_accumulators(const teak_insn_t *instruction) {
         },
     };
     static const size_t offsets[TEAK_TCG_ACCUMULATOR_COUNT] = {
-        offsetof(teak_state_t, a),
-        offsetof(teak_state_t, a) + sizeof(uint64_t),
-        offsetof(teak_state_t, b),
-        offsetof(teak_state_t, b) + sizeof(uint64_t),
+        offsetof(TeakState, a),
+        offsetof(TeakState, a) + sizeof(uint64_t),
+        offsetof(TeakState, b),
+        offsetof(TeakState, b) + sizeof(uint64_t),
     };
-    const teak_tcg_swap_mapping_t *mapping = &mappings[instruction->swap_operation];
+    const TeakTcgSwapMapping *mapping = &mappings[instruction->swap_operation];
     TCGv_i64 values[TEAK_TCG_ACCUMULATOR_COUNT];
 
     for (size_t i = 0; i < ARRAY_SIZE(values); i++) {
@@ -3294,26 +3295,26 @@ static void tcg_emit_swap8(size_t left_offset, size_t right_offset) {
     tcg_gen_st8_i32(left, tcg_env, right_offset);
 }
 
-static void tcg_emit_bank_exchange(const teak_insn_t *instruction) {
+static void tcg_emit_bank_exchange(const TeakInsn *instruction) {
     if ((instruction->immediate & TEAK_BANK_CFGI) != 0) {
-        tcg_emit_swap8(offsetof(teak_state_t, stepi), offsetof(teak_state_t, stepib));
-        tcg_emit_swap16(offsetof(teak_state_t, modi), offsetof(teak_state_t, modib));
+        tcg_emit_swap8(offsetof(TeakState, stepi), offsetof(TeakState, stepib));
+        tcg_emit_swap16(offsetof(TeakState, modi), offsetof(TeakState, modib));
         gen_helper_teak_tcg_update_modulo_steps(tcg_env);
         tcg_mark_call(TEAK_TCG_CALL_NO_MODE_WRITES);
     }
     if ((instruction->immediate & TEAK_BANK_R4) != 0)
-        tcg_emit_swap16(offsetof(teak_state_t, r) + 4 * sizeof(uint16_t),
-            offsetof(teak_state_t, r4b));
+        tcg_emit_swap16(offsetof(TeakState, r) + 4 * sizeof(uint16_t),
+            offsetof(TeakState, r4b));
     if ((instruction->immediate & TEAK_BANK_R1) != 0)
-        tcg_emit_swap16(offsetof(teak_state_t, r) + sizeof(uint16_t),
-            offsetof(teak_state_t, r1b));
+        tcg_emit_swap16(offsetof(TeakState, r) + sizeof(uint16_t),
+            offsetof(TeakState, r1b));
     if ((instruction->immediate & TEAK_BANK_R0) != 0)
-        tcg_emit_swap16(offsetof(teak_state_t, r), offsetof(teak_state_t, r0b));
+        tcg_emit_swap16(offsetof(TeakState, r), offsetof(TeakState, r0b));
 }
 
-static void tcg_emit_minimum_maximum(const teak_insn_t *instruction) {
-    size_t accumulator_offset = offsetof(teak_state_t, a) + instruction->accumulator_index * sizeof(uint64_t);
-    size_t candidate_offset = offsetof(teak_state_t, a) + (instruction->accumulator_index ^ 1U) * sizeof(uint64_t);
+static void tcg_emit_minimum_maximum(const TeakInsn *instruction) {
+    size_t accumulator_offset = offsetof(TeakState, a) + instruction->accumulator_index * sizeof(uint64_t);
+    size_t candidate_offset = offsetof(TeakState, a) + (instruction->accumulator_index ^ 1U) * sizeof(uint64_t);
     TCGv_i32 candidate32 = tcg_temp_new_i32();
     TCGv_i32 predicate = tcg_temp_new_i32();
     TCGv_i32 mixp = tcg_temp_new_i32();
@@ -3323,7 +3324,7 @@ static void tcg_emit_minimum_maximum(const teak_insn_t *instruction) {
     TCGCond condition;
 
     TCGv_i32 r0 = tcg_temp_new_i32();
-    tcg_gen_ld16u_i32(r0, tcg_env, offsetof(teak_state_t, r[0]));
+    tcg_gen_ld16u_i32(r0, tcg_env, offsetof(TeakState, r[0]));
     TCGv_i32 pointer = tcg_emit_rn_address(instruction->address_register, instruction->step, false);
     if (instruction->memory_source) {
         gen_helper_teak_tcg_data_read(candidate32, tcg_env, pointer);
@@ -3353,10 +3354,10 @@ static void tcg_emit_minimum_maximum(const teak_insn_t *instruction) {
     tcg_gen_extrl_i64_i32(predicate, predicate64);
     tcg_gen_movcond_i64(TCG_COND_NE, current, predicate64, tcg_constant_i64(0), candidate, current);
     tcg_gen_st_i64(current, tcg_env, accumulator_offset);
-    tcg_gen_st8_i32(predicate, tcg_env, offsetof(teak_state_t, fm));
-    tcg_gen_ld16u_i32(mixp, tcg_env, offsetof(teak_state_t, mixp));
+    tcg_gen_st8_i32(predicate, tcg_env, offsetof(TeakState, fm));
+    tcg_gen_ld16u_i32(mixp, tcg_env, offsetof(TeakState, mixp));
     tcg_gen_movcond_i32(TCG_COND_NE, mixp, predicate, tcg_constant_i32(0), r0, mixp);
-    tcg_gen_st16_i32(mixp, tcg_env, offsetof(teak_state_t, mixp));
+    tcg_gen_st16_i32(mixp, tcg_env, offsetof(TeakState, mixp));
 }
 
 static bool tcg_is_accumulator_register(uint8_t register_code) {
@@ -3367,13 +3368,13 @@ static bool tcg_is_accumulator_register(uint8_t register_code) {
 
 static size_t tcg_accumulator_register_offset(uint8_t register_code) {
     if (register_code >= 16 && register_code <= 19)
-        return offsetof(teak_state_t, b) + (register_code & 1U) * sizeof(uint64_t);
+        return offsetof(TeakState, b) + (register_code & 1U) * sizeof(uint64_t);
 
     g_assert(register_code >= 24 && register_code <= 29);
-    return offsetof(teak_state_t, a) + (register_code & 1U) * sizeof(uint64_t);
+    return offsetof(TeakState, a) + (register_code & 1U) * sizeof(uint64_t);
 }
 
-static bool tcg_alu_sign_extends_16(teak_alu_operation_t operation) {
+static bool tcg_alu_sign_extends_16(TeakAluOperation operation) {
     switch (operation) {
         case TEAK_ALU_OR:
         case TEAK_ALU_AND:
@@ -3398,7 +3399,7 @@ static bool tcg_alu_sign_extends_16(teak_alu_operation_t operation) {
     g_assert_not_reached();
 }
 
-static bool tcg_alu_shifts_operand(teak_alu_operation_t operation) {
+static bool tcg_alu_shifts_operand(TeakAluOperation operation) {
     return operation == TEAK_ALU_ADDH || operation == TEAK_ALU_SUBH;
 }
 
@@ -3427,8 +3428,8 @@ static TCGv_i64 tcg_emit_shifted_product(void) {
     TCGv_i64 extension64 = tcg_temp_new_i64();
     TCGv_i64 result = tcg_temp_new_i64();
 
-    tcg_gen_ld32u_i64(product, tcg_env, offsetof(teak_state_t, p[0]));
-    tcg_gen_ld8u_i32(extension, tcg_env, offsetof(teak_state_t, product_extension[0]));
+    tcg_gen_ld32u_i64(product, tcg_env, offsetof(TeakState, p[0]));
+    tcg_gen_ld8u_i32(extension, tcg_env, offsetof(TeakState, product_extension[0]));
     tcg_gen_extu_i32_i64(extension64, extension);
     tcg_gen_muli_i64(extension64, extension64, 0xF00000000ULL);
     tcg_gen_or_i64(product, product, extension64);
@@ -3445,7 +3446,7 @@ static TCGv_i64 tcg_emit_shifted_product(void) {
     TCGLabel *shift_left_twice = gen_new_label();
     TCGLabel *done = gen_new_label();
 
-    tcg_gen_ld8u_i32(shift, tcg_env, offsetof(teak_state_t, product_shift));
+    tcg_gen_ld8u_i32(shift, tcg_env, offsetof(TeakState, product_shift));
     tcg_gen_brcondi_i32(TCG_COND_EQ, shift, 1, shift_right);
     tcg_gen_brcondi_i32(TCG_COND_EQ, shift, 2, shift_left);
     tcg_gen_brcondi_i32(TCG_COND_EQ, shift, 3, shift_left_twice);
@@ -3478,7 +3479,7 @@ static TCGv_i64 tcg_emit_aligned_product(void) {
  * REG cannot be aX in mac, msu or sqra (TeakLite 4.41, mac <3>, msu <3>, sqra <2>); hardware then adds or subtracts
  * the whole aX instead of the product.
  */
-static TCGv_i64 tcg_emit_multiply_addend(const teak_insn_t *instruction, bool aligned) {
+static TCGv_i64 tcg_emit_multiply_addend(const TeakInsn *instruction, bool aligned) {
     bool register_operand = instruction->opcode == TEAK_OP_MULTIPLY_REGISTER ||
         instruction->opcode == TEAK_OP_ALU_REGISTER_ACCUMULATOR;
     bool accumulator_register = instruction->register_code == 24 || instruction->register_code == 25;
@@ -3488,14 +3489,14 @@ static TCGv_i64 tcg_emit_multiply_addend(const teak_insn_t *instruction, bool al
         TCGv_i64 accumulator = tcg_temp_new_i64();
 
         tcg_gen_ld_i64(accumulator, tcg_env,
-            offsetof(teak_state_t, a) + (instruction->register_code & 1U) * sizeof(uint64_t));
+            offsetof(TeakState, a) + (instruction->register_code & 1U) * sizeof(uint64_t));
         return accumulator;
     }
     return aligned ? tcg_emit_aligned_product() : tcg_emit_shifted_product();
 }
 
-static void tcg_emit_multiply_operation(const teak_insn_t *instruction, TCGv_i32 x) {
-    teak_insn_t accumulator = *instruction;
+static void tcg_emit_multiply_operation(const TeakInsn *instruction, TCGv_i32 x) {
+    TeakInsn accumulator = *instruction;
     bool unsigned_x;
     bool unsigned_y;
 
@@ -3565,8 +3566,8 @@ static void tcg_emit_multiply_operation(const teak_insn_t *instruction, TCGv_i32
     tcg_emit_multiply(x, unsigned_x, unsigned_y);
 }
 
-static void tcg_emit_alu_multiply_operation(const teak_insn_t *instruction, TCGv_i32 operand) {
-    teak_insn_t multiply = *instruction;
+static void tcg_emit_alu_multiply_operation(const TeakInsn *instruction, TCGv_i32 operand) {
+    TeakInsn multiply = *instruction;
 
     switch (instruction->alu_operation) {
         case TEAK_ALU_MSU:
@@ -3586,12 +3587,12 @@ static void tcg_emit_alu_multiply_operation(const teak_insn_t *instruction, TCGv
     }
 
     if (instruction->alu_operation != TEAK_ALU_MSU)
-        tcg_gen_st16_i32(operand, tcg_env, offsetof(teak_state_t, y[0]));
+        tcg_gen_st16_i32(operand, tcg_env, offsetof(TeakState, y[0]));
     tcg_emit_multiply_operation(&multiply, operand);
 }
 
 static void tcg_emit_accumulator_test(uint8_t accumulator_index, bool ones, TCGv_i32 operand) {
-    size_t offset = offsetof(teak_state_t, a) + accumulator_index * sizeof(uint64_t);
+    size_t offset = offsetof(TeakState, a) + accumulator_index * sizeof(uint64_t);
     TCGv_i64 mask64 = tcg_temp_new_i64();
     TCGv_i32 mask = tcg_temp_new_i32();
     TCGv_i32 masked = tcg_temp_new_i32();
@@ -3606,7 +3607,7 @@ static void tcg_emit_accumulator_test(uint8_t accumulator_index, bool ones, TCGv
     } else {
         tcg_gen_setcondi_i32(TCG_COND_EQ, predicate, masked, 0);
     }
-    tcg_gen_st8_i32(predicate, tcg_env, offsetof(teak_state_t, fz));
+    tcg_gen_st8_i32(predicate, tcg_env, offsetof(TeakState, fz));
 }
 
 /*
@@ -3614,7 +3615,7 @@ static void tcg_emit_accumulator_test(uint8_t accumulator_index, bool ones, TCGv
  * sign-extended to 36 bits, and the 16-bit aXl mask is sign-extended to 36 bits.
  */
 static void tcg_emit_accumulator_product_test(uint8_t accumulator_index, bool ones) {
-    size_t offset = offsetof(teak_state_t, a) + accumulator_index * sizeof(uint64_t);
+    size_t offset = offsetof(TeakState, a) + accumulator_index * sizeof(uint64_t);
     TCGv_i64 product = tcg_emit_shifted_product();
     TCGv_i64 mask = tcg_temp_new_i64();
     TCGv_i64 predicate = tcg_temp_new_i64();
@@ -3628,10 +3629,10 @@ static void tcg_emit_accumulator_product_test(uint8_t accumulator_index, bool on
     } else {
         tcg_gen_setcondi_i64(TCG_COND_EQ, predicate, product, 0);
     }
-    tcg_gen_st8_i64(predicate, tcg_env, offsetof(teak_state_t, fz));
+    tcg_gen_st8_i64(predicate, tcg_env, offsetof(TeakState, fz));
 }
 
-static void tcg_emit_alu_register_accumulator(const teak_insn_t *instruction) {
+static void tcg_emit_alu_register_accumulator(const TeakInsn *instruction) {
     TCGv_i32 operand32;
     TCGv_i64 operand;
     bool sign_extend = tcg_alu_sign_extends_16(instruction->alu_operation);
@@ -3663,7 +3664,7 @@ static void tcg_emit_alu_register_accumulator(const teak_insn_t *instruction) {
     operand = tcg_temp_new_i64();
     if (instruction->register_code >= 24 && instruction->register_code <= 25) {
         uint8_t accumulator_index = instruction->register_code - 24;
-        size_t accumulator_offset = offsetof(teak_state_t, a) + accumulator_index * sizeof(uint64_t);
+        size_t accumulator_offset = offsetof(TeakState, a) + accumulator_index * sizeof(uint64_t);
 
         tcg_gen_ld_i64(operand, tcg_env, accumulator_offset);
         tcg_gen_andi_i64(operand, operand, TEAK_ACCUMULATOR_MASK);
@@ -3683,7 +3684,7 @@ static void tcg_emit_alu_register_accumulator(const teak_insn_t *instruction) {
 static TCGv_i32 tcg_emit_imm8_data_address(uint8_t memory_address) {
     TCGv_i32 address = tcg_temp_new_i32();
 
-    tcg_gen_ld8u_i32(address, tcg_env, offsetof(teak_state_t, page));
+    tcg_gen_ld8u_i32(address, tcg_env, offsetof(TeakState, page));
     tcg_gen_shli_i32(address, address, 8);
     tcg_gen_ori_i32(address, address, memory_address);
     return address;
@@ -3692,13 +3693,13 @@ static TCGv_i32 tcg_emit_imm8_data_address(uint8_t memory_address) {
 static TCGv_i32 tcg_emit_r7_address(int16_t offset) {
     TCGv_i32 address = tcg_temp_new_i32();
 
-    tcg_gen_ld16u_i32(address, tcg_env, offsetof(teak_state_t, r[7]));
+    tcg_gen_ld16u_i32(address, tcg_env, offsetof(TeakState, r[7]));
     tcg_gen_addi_i32(address, address, offset);
     tcg_gen_andi_i32(address, address, 0xFFFFU);
     return address;
 }
 
-static void tcg_emit_alu_data_accumulator(const teak_insn_t *instruction, TCGv_i32 address) {
+static void tcg_emit_alu_data_accumulator(const TeakInsn *instruction, TCGv_i32 address) {
     TCGv_i32 operand32 = tcg_temp_new_i32();
     TCGv_i64 operand = tcg_temp_new_i64();
     bool sign_extend = tcg_alu_sign_extends_16(instruction->alu_operation);
@@ -3724,35 +3725,35 @@ static void tcg_emit_alu_data_accumulator(const teak_insn_t *instruction, TCGv_i
     tcg_emit_alu_accumulator(instruction, operand);
 }
 
-static void tcg_emit_alu_data_imm8_accumulator(const teak_insn_t *instruction) {
+static void tcg_emit_alu_data_imm8_accumulator(const TeakInsn *instruction) {
     tcg_emit_alu_data_accumulator(instruction, tcg_emit_imm8_data_address(instruction->memory_address));
 }
 
-static void tcg_emit_alu_data_imm16_accumulator(const teak_insn_t *instruction) {
+static void tcg_emit_alu_data_imm16_accumulator(const TeakInsn *instruction) {
     tcg_emit_alu_data_accumulator(instruction, tcg_constant_i32(instruction->expansion));
 }
 
-static void tcg_emit_alu_r7_offset7_accumulator(const teak_insn_t *instruction) {
+static void tcg_emit_alu_r7_offset7_accumulator(const TeakInsn *instruction) {
     tcg_emit_alu_data_accumulator(instruction, tcg_emit_r7_address(instruction->memory_offset));
 }
 
-static void tcg_emit_alu_r7_offset16_accumulator(const teak_insn_t *instruction) {
+static void tcg_emit_alu_r7_offset16_accumulator(const TeakInsn *instruction) {
     tcg_emit_alu_data_accumulator(instruction, tcg_emit_r7_address(instruction->memory_offset));
 }
 
 static void tcg_emit_modulo_address(TCGv_i32 updated, TCGv_i32 address, TCGv_i32 step, uint8_t address_register,
-    teak_step_t step_mode
+    TeakStep step_mode
 ) {
-    size_t entry_offset = offsetof(teak_state_t, modulo_steps) +
-        (address_register * TEAK_MODULO_STEP_MODES + step_mode - TEAK_STEP_INCREASE) * sizeof(teak_modulo_step_t);
+    size_t entry_offset = offsetof(TeakState, modulo_steps) +
+        (address_register * TEAK_MODULO_STEP_MODES + step_mode - TEAK_STEP_INCREASE) * sizeof(TeakModuloStep);
     TCGv_i32 mask = tcg_temp_new_i32();
     TCGv_i32 boundary = tcg_temp_new_i32();
     TCGv_i32 wrap_target = tcg_temp_new_i32();
     TCGv_i32 low = tcg_temp_new_i32();
 
-    tcg_gen_ld_i32(mask, tcg_env, entry_offset + offsetof(teak_modulo_step_t, mask));
-    tcg_gen_ld_i32(boundary, tcg_env, entry_offset + offsetof(teak_modulo_step_t, boundary));
-    tcg_gen_ld_i32(wrap_target, tcg_env, entry_offset + offsetof(teak_modulo_step_t, wrap_target));
+    tcg_gen_ld_i32(mask, tcg_env, entry_offset + offsetof(TeakModuloStep, mask));
+    tcg_gen_ld_i32(boundary, tcg_env, entry_offset + offsetof(TeakModuloStep, boundary));
+    tcg_gen_ld_i32(wrap_target, tcg_env, entry_offset + offsetof(TeakModuloStep, wrap_target));
 
     tcg_gen_and_i32(low, address, mask);
     tcg_gen_add_i32(updated, low, step);
@@ -3768,8 +3769,8 @@ static bool tcg_may_use_modulo(uint8_t address_register) {
     return !tcg_block_mode.specialized || (tcg_block_mode.modulo_enable & BIT(address_register)) != 0;
 }
 
-static TCGv_i32 tcg_emit_rn_address(uint8_t address_register, teak_step_t step_mode, bool disable_modulo) {
-    size_t register_offset = offsetof(teak_state_t, r) + address_register * sizeof(uint16_t);
+static TCGv_i32 tcg_emit_rn_address(uint8_t address_register, TeakStep step_mode, bool disable_modulo) {
+    size_t register_offset = offsetof(TeakState, r) + address_register * sizeof(uint16_t);
     TCGv_i32 address = tcg_temp_new_i32();
 
     tcg_gen_ld16u_i32(address, tcg_env, register_offset);
@@ -3791,9 +3792,9 @@ static TCGv_i32 tcg_emit_rn_address(uint8_t address_register, teak_step_t step_m
             size_t step_offset;
 
             if (address_register < 4) {
-                step_offset = offsetof(teak_state_t, stepi);
+                step_offset = offsetof(TeakState, stepi);
             } else {
-                step_offset = offsetof(teak_state_t, stepj);
+                step_offset = offsetof(TeakState, stepj);
             }
             tcg_gen_ld8u_i32(step, tcg_env, step_offset);
             tcg_gen_shli_i32(step, step, 25);
@@ -3815,17 +3816,17 @@ static TCGv_i32 tcg_emit_rn_address(uint8_t address_register, teak_step_t step_m
     return address;
 }
 
-static void tcg_emit_modify_rn(const teak_insn_t *instruction) {
-    size_t register_offset = offsetof(teak_state_t, r) + instruction->address_register * sizeof(uint16_t);
+static void tcg_emit_modify_rn(const TeakInsn *instruction) {
+    size_t register_offset = offsetof(TeakState, r) + instruction->address_register * sizeof(uint16_t);
     TCGv_i32 value = tcg_temp_new_i32();
 
     tcg_emit_rn_address(instruction->address_register, instruction->step, instruction->disable_modulo);
     tcg_gen_ld16u_i32(value, tcg_env, register_offset);
     tcg_gen_setcondi_i32(TCG_COND_EQ, value, value, 0);
-    tcg_gen_st8_i32(value, tcg_env, offsetof(teak_state_t, fr));
+    tcg_gen_st8_i32(value, tcg_env, offsetof(TeakState, fr));
 }
 
-static void tcg_emit_multiply_rn_step(const teak_insn_t *instruction) {
+static void tcg_emit_multiply_rn_step(const TeakInsn *instruction) {
     TCGv_i32 address = tcg_emit_rn_address(instruction->address_register, instruction->step, instruction->disable_modulo);
     TCGv_i32 x = tcg_temp_new_i32();
 
@@ -3833,7 +3834,7 @@ static void tcg_emit_multiply_rn_step(const teak_insn_t *instruction) {
     tcg_emit_multiply_operation(instruction, x);
 }
 
-static void tcg_emit_multiply_data_imm8(const teak_insn_t *instruction) {
+static void tcg_emit_multiply_data_imm8(const TeakInsn *instruction) {
     TCGv_i32 address = tcg_emit_imm8_data_address(instruction->memory_address);
     TCGv_i32 x = tcg_temp_new_i32();
 
@@ -3841,16 +3842,16 @@ static void tcg_emit_multiply_data_imm8(const teak_insn_t *instruction) {
     tcg_emit_multiply_operation(instruction, x);
 }
 
-static void tcg_emit_multiply_rn_immediate(const teak_insn_t *instruction) {
+static void tcg_emit_multiply_rn_immediate(const TeakInsn *instruction) {
     TCGv_i32 address = tcg_emit_rn_address(instruction->address_register, instruction->step, instruction->disable_modulo);
     TCGv_i32 y = tcg_temp_new_i32();
 
     gen_helper_teak_tcg_data_read(y, tcg_env, address);
-    tcg_gen_st16_i32(y, tcg_env, offsetof(teak_state_t, y[0]));
+    tcg_gen_st16_i32(y, tcg_env, offsetof(TeakState, y[0]));
     tcg_emit_multiply_operation(instruction, tcg_constant_i32(instruction->expansion));
 }
 
-static void tcg_emit_multiply_dual_rn(const teak_insn_t *instruction) {
+static void tcg_emit_multiply_dual_rn(const TeakInsn *instruction) {
     TCGv_i32 y_address = tcg_emit_rn_address(instruction->y_address_register, instruction->y_step, false);
     TCGv_i32 x_address = tcg_emit_rn_address(instruction->address_register, instruction->step, false);
     TCGv_i32 y = tcg_temp_new_i32();
@@ -3858,18 +3859,18 @@ static void tcg_emit_multiply_dual_rn(const teak_insn_t *instruction) {
 
     gen_helper_teak_tcg_data_read_y(y, tcg_env, y_address);
     gen_helper_teak_tcg_data_read_xz(x, tcg_env, x_address);
-    tcg_gen_st16_i32(y, tcg_env, offsetof(teak_state_t, y[0]));
+    tcg_gen_st16_i32(y, tcg_env, offsetof(TeakState, y[0]));
     tcg_emit_multiply_operation(instruction, x);
 }
 
-static void tcg_emit_alu_rn_step_accumulator(const teak_insn_t *instruction) {
+static void tcg_emit_alu_rn_step_accumulator(const TeakInsn *instruction) {
     TCGv_i32 address = tcg_emit_rn_address(instruction->address_register, instruction->step, instruction->disable_modulo);
 
     tcg_emit_alu_data_accumulator(instruction, address);
 }
 
-static void tcg_emit_test_accumulator_data_imm8(const teak_insn_t *instruction) {
-    size_t accumulator_offset = offsetof(teak_state_t, a) + instruction->accumulator_index * sizeof(uint64_t);
+static void tcg_emit_test_accumulator_data_imm8(const TeakInsn *instruction) {
+    size_t accumulator_offset = offsetof(TeakState, a) + instruction->accumulator_index * sizeof(uint64_t);
     TCGv_i32 address = tcg_emit_imm8_data_address(instruction->memory_address);
     TCGv_i64 accumulator64 = tcg_temp_new_i64();
     TCGv_i32 accumulator = tcg_temp_new_i32();
@@ -3884,30 +3885,30 @@ static void tcg_emit_test_accumulator_data_imm8(const teak_insn_t *instruction) 
         tcg_gen_not_i32(operand, operand);
     tcg_gen_and_i32(result, accumulator, operand);
     tcg_gen_setcondi_i32(TCG_COND_EQ, result, result, 0);
-    tcg_gen_st8_i32(result, tcg_env, offsetof(teak_state_t, fz));
+    tcg_gen_st8_i32(result, tcg_env, offsetof(TeakState, fz));
 }
 
-static void tcg_emit_tstb_imm8(const teak_insn_t *instruction) {
+static void tcg_emit_tstb_imm8(const TeakInsn *instruction) {
     TCGv_i32 address = tcg_emit_imm8_data_address(instruction->memory_address);
     TCGv_i32 value = tcg_temp_new_i32();
 
     gen_helper_teak_tcg_data_read(value, tcg_env, address);
     tcg_gen_shri_i32(value, value, instruction->bit_index);
     tcg_gen_andi_i32(value, value, 1);
-    tcg_gen_st8_i32(value, tcg_env, offsetof(teak_state_t, fz));
+    tcg_gen_st8_i32(value, tcg_env, offsetof(TeakState, fz));
 }
 
-static void tcg_emit_tstb_rn_step(const teak_insn_t *instruction) {
+static void tcg_emit_tstb_rn_step(const TeakInsn *instruction) {
     TCGv_i32 address = tcg_emit_rn_address(instruction->address_register, instruction->step, instruction->disable_modulo);
     TCGv_i32 value = tcg_temp_new_i32();
 
     gen_helper_teak_tcg_data_read(value, tcg_env, address);
     tcg_gen_shri_i32(value, value, instruction->bit_index);
     tcg_gen_andi_i32(value, value, 1);
-    tcg_gen_st8_i32(value, tcg_env, offsetof(teak_state_t, fz));
+    tcg_gen_st8_i32(value, tcg_env, offsetof(TeakState, fz));
 }
 
-static void tcg_emit_tstb_register(const teak_insn_t *instruction) {
+static void tcg_emit_tstb_register(const TeakInsn *instruction) {
     TCGv_i32 value;
 
     /* tstb p: hardware tests the shifted p (TeakLite 4.41, 4.2.2 e), like the other p source operands. */
@@ -3916,16 +3917,16 @@ static void tcg_emit_tstb_register(const teak_insn_t *instruction) {
         tcg_gen_extrl_i64_i32(value, tcg_emit_shifted_product());
     } else if (instruction->register_code == 24) {
         value = tcg_temp_new_i32();
-        tcg_gen_ld16u_i32(value, tcg_env, offsetof(teak_state_t, r) + 6 * sizeof(uint16_t));
+        tcg_gen_ld16u_i32(value, tcg_env, offsetof(TeakState, r) + 6 * sizeof(uint16_t));
     } else {
         value = tcg_emit_register_read(instruction, instruction->register_code);
     }
     tcg_gen_shri_i32(value, value, instruction->bit_index);
     tcg_gen_andi_i32(value, value, 1);
-    tcg_gen_st8_i32(value, tcg_env, offsetof(teak_state_t, fz));
+    tcg_gen_st8_i32(value, tcg_env, offsetof(TeakState, fz));
 }
 
-static void tcg_emit_mov_data_imm8_register(const teak_insn_t *instruction) {
+static void tcg_emit_mov_data_imm8_register(const TeakInsn *instruction) {
     TCGv_i32 address = tcg_emit_imm8_data_address(instruction->memory_address);
     TCGv_i32 value = tcg_temp_new_i32();
 
@@ -3933,7 +3934,7 @@ static void tcg_emit_mov_data_imm8_register(const teak_insn_t *instruction) {
     tcg_emit_register_write(instruction->register_code, value, true);
 }
 
-static void tcg_emit_mov_data_imm8_accumulator(const teak_insn_t *instruction) {
+static void tcg_emit_mov_data_imm8_accumulator(const TeakInsn *instruction) {
     TCGv_i32 address = tcg_emit_imm8_data_address(instruction->memory_address);
     TCGv_i32 value = tcg_temp_new_i32();
     TCGv_i64 accumulator = tcg_temp_new_i64();
@@ -3945,8 +3946,8 @@ static void tcg_emit_mov_data_imm8_accumulator(const teak_insn_t *instruction) {
     tcg_gen_st_i64(accumulator, tcg_env, tcg_ab_offset(instruction->destination_accumulator));
 }
 
-static void tcg_emit_mov_data_imm8_accumulator_high_eu(const teak_insn_t *instruction) {
-    size_t offset = offsetof(teak_state_t, a) + instruction->accumulator_index * sizeof(uint64_t);
+static void tcg_emit_mov_data_imm8_accumulator_high_eu(const TeakInsn *instruction) {
+    size_t offset = offsetof(TeakState, a) + instruction->accumulator_index * sizeof(uint64_t);
     TCGv_i32 address = tcg_emit_imm8_data_address(instruction->memory_address);
     TCGv_i32 value = tcg_temp_new_i32();
     TCGv_i64 accumulator = tcg_temp_new_i64();
@@ -3964,15 +3965,15 @@ static void tcg_emit_mov_data_imm8_accumulator_high_eu(const teak_insn_t *instru
     tcg_gen_st_i64(accumulator, tcg_env, offset);
 }
 
-static void tcg_emit_mov_register_data_imm8(const teak_insn_t *instruction) {
+static void tcg_emit_mov_register_data_imm8(const TeakInsn *instruction) {
     TCGv_i32 address = tcg_emit_imm8_data_address(instruction->memory_address);
     TCGv_i32 value = tcg_emit_mov_register_read(instruction, instruction->register_code);
 
     gen_helper_teak_tcg_data_write(tcg_env, address, value);
 }
 
-static void tcg_emit_mov_data_r7_accumulator(const teak_insn_t *instruction) {
-    size_t offset = offsetof(teak_state_t, a) + instruction->accumulator_index * sizeof(uint64_t);
+static void tcg_emit_mov_data_r7_accumulator(const TeakInsn *instruction) {
+    size_t offset = offsetof(TeakState, a) + instruction->accumulator_index * sizeof(uint64_t);
     TCGv_i32 address = tcg_emit_r7_address(instruction->memory_offset);
     TCGv_i32 value = tcg_temp_new_i32();
     TCGv_i64 accumulator = tcg_temp_new_i64();
@@ -3984,7 +3985,7 @@ static void tcg_emit_mov_data_r7_accumulator(const teak_insn_t *instruction) {
     tcg_gen_st_i64(accumulator, tcg_env, offset);
 }
 
-static void tcg_emit_mov_accumulator_low_data_r7(const teak_insn_t *instruction) {
+static void tcg_emit_mov_accumulator_low_data_r7(const TeakInsn *instruction) {
     TCGv_i32 address = tcg_emit_r7_address(instruction->memory_offset);
     TCGv_i32 value = tcg_temp_new_i32();
 
@@ -3993,7 +3994,7 @@ static void tcg_emit_mov_accumulator_low_data_r7(const teak_insn_t *instruction)
     gen_helper_teak_tcg_data_write(tcg_env, address, value);
 }
 
-static void tcg_emit_mov_data_rn_step_register(const teak_insn_t *instruction) {
+static void tcg_emit_mov_data_rn_step_register(const TeakInsn *instruction) {
     if (instruction->register_code == 12)
         return;
 
@@ -4026,7 +4027,7 @@ static void tcg_emit_mov_data_rn_step_register(const teak_insn_t *instruction) {
     tcg_gen_st_i64(accumulator, tcg_env, accumulator_offset);
 }
 
-static void tcg_emit_mov_register_data_rn_step(const teak_insn_t *instruction) {
+static void tcg_emit_mov_register_data_rn_step(const TeakInsn *instruction) {
     bool full_accumulator = instruction->register_code == 24 || instruction->register_code == 25;
     bool accumulator_half = tcg_is_accumulator_register(instruction->register_code) && !full_accumulator;
     TCGv_i32 value;
@@ -4051,8 +4052,8 @@ static void tcg_emit_mov_register_data_rn_step(const teak_insn_t *instruction) {
     gen_helper_teak_tcg_data_write(tcg_env, address, value);
 }
 
-static void tcg_emit_mov_data_rn_step_b_accumulator(const teak_insn_t *instruction) {
-    size_t accumulator_offset = offsetof(teak_state_t, b) + instruction->accumulator_index * sizeof(uint64_t);
+static void tcg_emit_mov_data_rn_step_b_accumulator(const TeakInsn *instruction) {
+    size_t accumulator_offset = offsetof(TeakState, b) + instruction->accumulator_index * sizeof(uint64_t);
     TCGv_i32 address = tcg_emit_rn_address(instruction->address_register, instruction->step, instruction->disable_modulo);
     TCGv_i32 value = tcg_temp_new_i32();
     TCGv_i64 accumulator = tcg_temp_new_i64();
@@ -4079,45 +4080,45 @@ static void tcg_emit_mov_imm_st0(uint16_t value) {
     TCGv_i32 interrupt_mask = tcg_temp_new_i32();
     uint8_t limit = value >> 5 & 1U;
 
-    tcg_gen_st8_i32(tcg_constant_i32(value & 1U), tcg_env, offsetof(teak_state_t, sat));
-    tcg_gen_st8_i32(tcg_constant_i32(value >> 1 & 1U), tcg_env, offsetof(teak_state_t, ie));
-    tcg_gen_ld8u_i32(interrupt_mask, tcg_env, offsetof(teak_state_t, interrupt_mask));
+    tcg_gen_st8_i32(tcg_constant_i32(value & 1U), tcg_env, offsetof(TeakState, sat));
+    tcg_gen_st8_i32(tcg_constant_i32(value >> 1 & 1U), tcg_env, offsetof(TeakState, ie));
+    tcg_gen_ld8u_i32(interrupt_mask, tcg_env, offsetof(TeakState, interrupt_mask));
     tcg_gen_andi_i32(interrupt_mask, interrupt_mask, 4);
     tcg_gen_ori_i32(interrupt_mask, interrupt_mask, value >> 2 & 3U);
-    tcg_gen_st8_i32(interrupt_mask, tcg_env, offsetof(teak_state_t, interrupt_mask));
-    tcg_gen_st8_i32(tcg_constant_i32(value >> 4 & 1U), tcg_env, offsetof(teak_state_t, fr));
-    tcg_gen_st8_i32(tcg_constant_i32(limit), tcg_env, offsetof(teak_state_t, flm));
-    tcg_gen_st8_i32(tcg_constant_i32(limit), tcg_env, offsetof(teak_state_t, fvl));
-    tcg_gen_st8_i32(tcg_constant_i32(value >> 6 & 1U), tcg_env, offsetof(teak_state_t, fe));
-    tcg_gen_st8_i32(tcg_constant_i32(value >> 7 & 1U), tcg_env, offsetof(teak_state_t, fc0));
-    tcg_gen_st8_i32(tcg_constant_i32(value >> 8 & 1U), tcg_env, offsetof(teak_state_t, fv));
-    tcg_gen_st8_i32(tcg_constant_i32(value >> 9 & 1U), tcg_env, offsetof(teak_state_t, fn));
-    tcg_gen_st8_i32(tcg_constant_i32(value >> 10 & 1U), tcg_env, offsetof(teak_state_t, fm));
-    tcg_gen_st8_i32(tcg_constant_i32(value >> 11 & 1U), tcg_env, offsetof(teak_state_t, fz));
-    tcg_emit_accumulator_extension(offsetof(teak_state_t, a[0]), value >> 12);
+    tcg_gen_st8_i32(interrupt_mask, tcg_env, offsetof(TeakState, interrupt_mask));
+    tcg_gen_st8_i32(tcg_constant_i32(value >> 4 & 1U), tcg_env, offsetof(TeakState, fr));
+    tcg_gen_st8_i32(tcg_constant_i32(limit), tcg_env, offsetof(TeakState, flm));
+    tcg_gen_st8_i32(tcg_constant_i32(limit), tcg_env, offsetof(TeakState, fvl));
+    tcg_gen_st8_i32(tcg_constant_i32(value >> 6 & 1U), tcg_env, offsetof(TeakState, fe));
+    tcg_gen_st8_i32(tcg_constant_i32(value >> 7 & 1U), tcg_env, offsetof(TeakState, fc0));
+    tcg_gen_st8_i32(tcg_constant_i32(value >> 8 & 1U), tcg_env, offsetof(TeakState, fv));
+    tcg_gen_st8_i32(tcg_constant_i32(value >> 9 & 1U), tcg_env, offsetof(TeakState, fn));
+    tcg_gen_st8_i32(tcg_constant_i32(value >> 10 & 1U), tcg_env, offsetof(TeakState, fm));
+    tcg_gen_st8_i32(tcg_constant_i32(value >> 11 & 1U), tcg_env, offsetof(TeakState, fz));
+    tcg_emit_accumulator_extension(offsetof(TeakState, a[0]), value >> 12);
 }
 
 static void tcg_emit_mov_imm_st1(uint16_t value) {
-    tcg_gen_st8_i32(tcg_constant_i32(value & 0xFFU), tcg_env, offsetof(teak_state_t, page));
+    tcg_gen_st8_i32(tcg_constant_i32(value & 0xFFU), tcg_env, offsetof(TeakState, page));
     tcg_gen_st8_i32(tcg_constant_i32(value >> 10 & 3U), tcg_env,
-        offsetof(teak_state_t, product_shift));
-    tcg_emit_accumulator_extension(offsetof(teak_state_t, a[1]), value >> 12);
+        offsetof(TeakState, product_shift));
+    tcg_emit_accumulator_extension(offsetof(TeakState, a[1]), value >> 12);
 }
 
 static void tcg_emit_mov_imm_st2(uint16_t value) {
     TCGv_i32 interrupt_mask = tcg_temp_new_i32();
 
     tcg_gen_st8_i32(tcg_constant_i32(value & 0x3FU), tcg_env,
-        offsetof(teak_state_t, modulo_enable));
+        offsetof(TeakState, modulo_enable));
     gen_helper_teak_tcg_update_modulo_steps(tcg_env);
     tcg_mark_call(TEAK_TCG_CALL_NO_MODE_WRITES);
-    tcg_gen_ld8u_i32(interrupt_mask, tcg_env, offsetof(teak_state_t, interrupt_mask));
+    tcg_gen_ld8u_i32(interrupt_mask, tcg_env, offsetof(TeakState, interrupt_mask));
     tcg_gen_andi_i32(interrupt_mask, interrupt_mask, 3);
     tcg_gen_ori_i32(interrupt_mask, interrupt_mask, value >> 4 & 4U);
-    tcg_gen_st8_i32(interrupt_mask, tcg_env, offsetof(teak_state_t, interrupt_mask));
-    tcg_gen_st8_i32(tcg_constant_i32(value >> 7 & 1U), tcg_env, offsetof(teak_state_t, s));
-    tcg_gen_st8_i32(tcg_constant_i32(value >> 8 & 1U), tcg_env, offsetof(teak_state_t, ou[0]));
-    tcg_gen_st8_i32(tcg_constant_i32(value >> 9 & 1U), tcg_env, offsetof(teak_state_t, ou[1]));
+    tcg_gen_st8_i32(interrupt_mask, tcg_env, offsetof(TeakState, interrupt_mask));
+    tcg_gen_st8_i32(tcg_constant_i32(value >> 7 & 1U), tcg_env, offsetof(TeakState, s));
+    tcg_gen_st8_i32(tcg_constant_i32(value >> 8 & 1U), tcg_env, offsetof(TeakState, ou[0]));
+    tcg_gen_st8_i32(tcg_constant_i32(value >> 9 & 1U), tcg_env, offsetof(TeakState, ou[1]));
 }
 
 static void tcg_emit_mov_imm_accumulator(uint8_t register_code, uint16_t value) {
@@ -4133,24 +4134,24 @@ static void tcg_emit_mov_imm_accumulator(uint8_t register_code, uint16_t value) 
     }
     tcg_emit_accumulator_value_flags(accumulator);
     tcg_gen_st_i64(accumulator, tcg_env,
-        offsetof(teak_state_t, a) + accumulator_index * sizeof(uint64_t));
+        offsetof(TeakState, a) + accumulator_index * sizeof(uint64_t));
 }
 
 static void tcg_emit_mov_imm_icr(uint16_t value) {
     tcg_gen_st8_i32(tcg_constant_i32(value & 1U), tcg_env,
-        offsetof(teak_state_t, nonmaskable_context));
+        offsetof(TeakState, nonmaskable_context));
     tcg_gen_st8_i32(tcg_constant_i32(value >> 1 & 7U), tcg_env,
-        offsetof(teak_state_t, interrupt_context));
+        offsetof(TeakState, interrupt_context));
     if ((value & 0x10U) != 0) {
-        tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(teak_state_t, lp));
-        tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(teak_state_t, bcn));
+        tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(TeakState, lp));
+        tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(TeakState, bcn));
     }
 }
 
-static void tcg_emit_mov_data_imm16_accumulator(const teak_insn_t *instruction) {
+static void tcg_emit_mov_data_imm16_accumulator(const TeakInsn *instruction) {
     TCGv_i32 value = tcg_temp_new_i32();
     TCGv_i64 accumulator = tcg_temp_new_i64();
-    size_t offset = offsetof(teak_state_t, a) + instruction->accumulator_index * sizeof(uint64_t);
+    size_t offset = offsetof(TeakState, a) + instruction->accumulator_index * sizeof(uint64_t);
 
     gen_helper_teak_tcg_data_read(value, tcg_env, tcg_constant_i32(instruction->expansion));
     tcg_gen_extu_i32_i64(accumulator, value);
@@ -4159,10 +4160,10 @@ static void tcg_emit_mov_data_imm16_accumulator(const teak_insn_t *instruction) 
     tcg_gen_st_i64(accumulator, tcg_env, offset);
 }
 
-static void tcg_emit_mov_accumulator_low_data_imm16(const teak_insn_t *instruction) {
+static void tcg_emit_mov_accumulator_low_data_imm16(const TeakInsn *instruction) {
     TCGv_i64 accumulator = tcg_temp_new_i64();
     TCGv_i32 value = tcg_temp_new_i32();
-    size_t offset = offsetof(teak_state_t, a) + instruction->accumulator_index * sizeof(uint64_t);
+    size_t offset = offsetof(TeakState, a) + instruction->accumulator_index * sizeof(uint64_t);
 
     tcg_gen_ld_i64(accumulator, tcg_env, offset);
     tcg_emit_data_bus_saturation(accumulator);
@@ -4171,8 +4172,8 @@ static void tcg_emit_mov_accumulator_low_data_imm16(const teak_insn_t *instructi
     gen_helper_teak_tcg_data_write(tcg_env, tcg_constant_i32(instruction->expansion), value);
 }
 
-static TCGv_i32 tcg_emit_movp_accumulator_low_read(const teak_insn_t *instruction) {
-    size_t accumulator_offset = offsetof(teak_state_t, a) + instruction->accumulator_index * sizeof(uint64_t);
+static TCGv_i32 tcg_emit_movp_accumulator_low_read(const TeakInsn *instruction) {
+    size_t accumulator_offset = offsetof(TeakState, a) + instruction->accumulator_index * sizeof(uint64_t);
     TCGv_i64 accumulator = tcg_temp_new_i64();
     TCGv_i32 address = tcg_temp_new_i32();
     TCGv_i32 value = tcg_temp_new_i32();
@@ -4185,7 +4186,7 @@ static TCGv_i32 tcg_emit_movp_accumulator_low_read(const teak_insn_t *instructio
     return value;
 }
 
-static void tcg_emit_movp_accumulator_low_register(const teak_insn_t *instruction) {
+static void tcg_emit_movp_accumulator_low_register(const TeakInsn *instruction) {
     TCGv_i32 value;
 
     if (instruction->destination_register_code == 12)
@@ -4194,7 +4195,7 @@ static void tcg_emit_movp_accumulator_low_register(const teak_insn_t *instructio
     tcg_emit_register_write(instruction->destination_register_code, value, true);
 }
 
-static void tcg_emit_movp_rn_rn(const teak_insn_t *instruction) {
+static void tcg_emit_movp_rn_rn(const TeakInsn *instruction) {
     TCGv_i32 source_address = tcg_emit_rn_address(instruction->address_register, instruction->step, false);
     TCGv_i32 destination_address = tcg_emit_rn_address(instruction->destination_register_code,
         instruction->y_step, false);
@@ -4205,7 +4206,7 @@ static void tcg_emit_movp_rn_rn(const teak_insn_t *instruction) {
     gen_helper_teak_tcg_data_write(tcg_env, destination_address, value);
 }
 
-static void tcg_emit_movd_rn_rn(const teak_insn_t *instruction) {
+static void tcg_emit_movd_rn_rn(const TeakInsn *instruction) {
     TCGv_i32 source_address = tcg_emit_rn_address(instruction->address_register, instruction->step, false);
     TCGv_i32 destination_address = tcg_emit_rn_address(instruction->destination_register_code,
         instruction->y_step, false);
@@ -4216,47 +4217,47 @@ static void tcg_emit_movd_rn_rn(const teak_insn_t *instruction) {
     tcg_mark_call(TEAK_TCG_CALL_NO_MODE_WRITES);
 }
 
-static void tcg_emit_movs_result(const teak_insn_t *instruction, TCGv_i32 value, TCGv_i32 shift) {
+static void tcg_emit_movs_result(const TeakInsn *instruction, TCGv_i32 value, TCGv_i32 shift) {
     gen_helper_teak_tcg_shift_value(tcg_env, value,
         tcg_constant_i32(instruction->destination_accumulator), shift);
     tcg_mark_call(TEAK_TCG_CALL_NO_MODE_WRITES);
 }
 
-static void tcg_emit_movs_register(const teak_insn_t *instruction) {
+static void tcg_emit_movs_register(const TeakInsn *instruction) {
     TCGv_i32 value = tcg_emit_register_read(instruction, instruction->register_code);
     TCGv_i32 shift = tcg_temp_new_i32();
 
-    tcg_gen_ld16u_i32(shift, tcg_env, offsetof(teak_state_t, shift_value));
+    tcg_gen_ld16u_i32(shift, tcg_env, offsetof(TeakState, shift_value));
     tcg_emit_movs_result(instruction, value, shift);
 }
 
-static void tcg_emit_movs_rn_step(const teak_insn_t *instruction) {
+static void tcg_emit_movs_rn_step(const TeakInsn *instruction) {
     TCGv_i32 address = tcg_emit_rn_address(instruction->address_register, instruction->step, false);
     TCGv_i32 value = tcg_temp_new_i32();
     TCGv_i32 shift = tcg_temp_new_i32();
 
     gen_helper_teak_tcg_data_read(value, tcg_env, address);
-    tcg_gen_ld16u_i32(shift, tcg_env, offsetof(teak_state_t, shift_value));
+    tcg_gen_ld16u_i32(shift, tcg_env, offsetof(TeakState, shift_value));
     tcg_emit_movs_result(instruction, value, shift);
 }
 
-static void tcg_emit_movs_data_imm8(const teak_insn_t *instruction) {
+static void tcg_emit_movs_data_imm8(const TeakInsn *instruction) {
     TCGv_i32 value = tcg_temp_new_i32();
     TCGv_i32 shift = tcg_temp_new_i32();
 
     gen_helper_teak_tcg_data_read(value, tcg_env, tcg_emit_imm8_data_address(instruction->memory_address));
-    tcg_gen_ld16u_i32(shift, tcg_env, offsetof(teak_state_t, shift_value));
+    tcg_gen_ld16u_i32(shift, tcg_env, offsetof(TeakState, shift_value));
     tcg_emit_movs_result(instruction, value, shift);
 }
 
-static void tcg_emit_movsi_register(const teak_insn_t *instruction) {
+static void tcg_emit_movsi_register(const TeakInsn *instruction) {
     TCGv_i32 value = tcg_temp_new_i32();
 
     tcg_gen_ld16u_i32(value, tcg_env, tcg_rn_old_offset(instruction->register_code));
     tcg_emit_movs_result(instruction, value, tcg_constant_i32(instruction->shift));
 }
 
-static void tcg_emit_movr_full(const teak_insn_t *instruction, TCGv_i64 value) {
+static void tcg_emit_movr_full(const TeakInsn *instruction, TCGv_i64 value) {
     TCGv_i64 result = tcg_temp_new_i64();
     bool high_memory_operand = instruction->opcode == TEAK_OP_MOVR_RN_HIGH;
     bool b_destination = high_memory_operand && instruction->destination_accumulator < 2;
@@ -4272,14 +4273,14 @@ static void tcg_emit_movr_full(const teak_insn_t *instruction, TCGv_i64 value) {
         TCGv_i64 b1 = tcg_temp_new_i64();
 
         /* TeakLite I routes both B destinations from B1 while flags use the rounded operand. */
-        tcg_gen_ld_i64(b1, tcg_env, offsetof(teak_state_t, b[1]));
+        tcg_gen_ld_i64(b1, tcg_env, offsetof(TeakState, b[1]));
         tcg_gen_st_i64(b1, tcg_env, tcg_ab_offset(instruction->destination_accumulator));
         return;
     }
     tcg_gen_st_i64(result, tcg_env, tcg_ab_offset(instruction->destination_accumulator));
 }
 
-static void tcg_emit_movr_16(const teak_insn_t *instruction, TCGv_i32 value) {
+static void tcg_emit_movr_16(const TeakInsn *instruction, TCGv_i32 value) {
     TCGv_i32 result = tcg_temp_new_i32();
     TCGv_i32 carry = tcg_temp_new_i32();
     TCGv_i64 accumulator = tcg_temp_new_i64();
@@ -4287,15 +4288,15 @@ static void tcg_emit_movr_16(const teak_insn_t *instruction, TCGv_i32 value) {
     tcg_gen_addi_i32(result, value, 0x8000);
     tcg_gen_shri_i32(carry, result, 16);
     tcg_gen_andi_i32(carry, carry, 1);
-    tcg_gen_st8_i32(carry, tcg_env, offsetof(teak_state_t, fc0));
-    tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(teak_state_t, fv));
+    tcg_gen_st8_i32(carry, tcg_env, offsetof(TeakState, fc0));
+    tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(TeakState, fv));
     tcg_gen_andi_i32(result, result, 0xFFFFU);
     tcg_gen_extu_i32_i64(accumulator, result);
     tcg_emit_accumulator_value_flags(accumulator);
     tcg_gen_st_i64(accumulator, tcg_env, tcg_ab_offset(instruction->destination_accumulator));
 }
 
-static void tcg_emit_movr_register(const teak_insn_t *instruction) {
+static void tcg_emit_movr_register(const TeakInsn *instruction) {
     if (instruction->register_code == 11) {
         tcg_emit_movr_full(instruction, tcg_emit_shifted_product());
         return;
@@ -4304,7 +4305,7 @@ static void tcg_emit_movr_register(const teak_insn_t *instruction) {
         TCGv_i64 value = tcg_temp_new_i64();
 
         tcg_gen_ld_i64(value, tcg_env,
-            offsetof(teak_state_t, a) + (instruction->register_code & 1U) * sizeof(uint64_t));
+            offsetof(TeakState, a) + (instruction->register_code & 1U) * sizeof(uint64_t));
         tcg_emit_movr_full(instruction, value);
         return;
     }
@@ -4312,7 +4313,7 @@ static void tcg_emit_movr_register(const teak_insn_t *instruction) {
     tcg_emit_movr_16(instruction, tcg_emit_register_read(instruction, instruction->register_code));
 }
 
-static void tcg_emit_movr_rn_step(const teak_insn_t *instruction) {
+static void tcg_emit_movr_rn_step(const TeakInsn *instruction) {
     TCGv_i32 address = tcg_emit_rn_address(instruction->address_register, instruction->step, false);
     TCGv_i32 value = tcg_temp_new_i32();
 
@@ -4320,7 +4321,7 @@ static void tcg_emit_movr_rn_step(const teak_insn_t *instruction) {
     tcg_emit_movr_16(instruction, value);
 }
 
-static void tcg_emit_movr_rn_high(const teak_insn_t *instruction) {
+static void tcg_emit_movr_rn_high(const TeakInsn *instruction) {
     TCGv_i32 address = tcg_emit_rn_address(instruction->address_register, instruction->step, false);
     TCGv_i32 value32 = tcg_temp_new_i32();
     TCGv_i64 value = tcg_temp_new_i64();
@@ -4332,15 +4333,15 @@ static void tcg_emit_movr_rn_high(const teak_insn_t *instruction) {
     tcg_emit_movr_full(instruction, value);
 }
 
-static void tcg_emit_movr_b_accumulator(const teak_insn_t *instruction) {
+static void tcg_emit_movr_b_accumulator(const TeakInsn *instruction) {
     TCGv_i64 value = tcg_temp_new_i64();
 
     tcg_gen_ld_i64(value, tcg_env,
-        offsetof(teak_state_t, b) + instruction->source_accumulator * sizeof(uint64_t));
+        offsetof(TeakState, b) + instruction->source_accumulator * sizeof(uint64_t));
     tcg_emit_movr_full(instruction, value);
 }
 
-static void tcg_emit_alb_memory(const teak_insn_t *instruction, TCGv_i32 address) {
+static void tcg_emit_alb_memory(const TeakInsn *instruction, TCGv_i32 address) {
     TCGv_i32 mask = tcg_constant_i32(instruction->expansion);
     TCGv_i32 operation = tcg_constant_i32(instruction->alb_operation);
 
@@ -4349,18 +4350,18 @@ static void tcg_emit_alb_memory(const teak_insn_t *instruction, TCGv_i32 address
     tcg_mark_call(TEAK_TCG_CALL_NO_MODE_WRITES);
 }
 
-static void tcg_emit_alb_data_imm8(const teak_insn_t *instruction) {
+static void tcg_emit_alb_data_imm8(const TeakInsn *instruction) {
     tcg_emit_alb_memory(instruction, tcg_emit_imm8_data_address(instruction->memory_address));
 }
 
-static void tcg_emit_alb_rn_step(const teak_insn_t *instruction) {
+static void tcg_emit_alb_rn_step(const TeakInsn *instruction) {
     TCGv_i32 address = tcg_emit_rn_address(instruction->address_register, instruction->step, false);
 
     tcg_emit_alb_memory(instruction, address);
 }
 
 /* set, rst, chng, addv and subv cannot use pc (TeakLite 4.41, set <1>); hardware continues at the result. */
-static void tcg_emit_alb_pc(const teak_insn_t *instruction) {
+static void tcg_emit_alb_pc(const TeakInsn *instruction) {
     uint16_t next_pc = tcg_instruction_end(instruction);
     TCGv_i32 result = tcg_temp_new_i32();
 
@@ -4369,11 +4370,11 @@ static void tcg_emit_alb_pc(const teak_insn_t *instruction) {
     tcg_mark_call(TEAK_TCG_CALL_NO_MODE_WRITES);
     if (!tcg_alb_modifies_operand(instruction->alb_operation))
         return;
-    tcg_gen_st_i32(result, tcg_env, offsetof(teak_state_t, pc));
-    tcg_gen_st_i32(tcg_constant_i32(TEAK_EXIT_BRANCH), tcg_env, offsetof(teak_state_t, exit_reason));
+    tcg_gen_st_i32(result, tcg_env, offsetof(TeakState, pc));
+    tcg_gen_st_i32(tcg_constant_i32(TEAK_EXIT_BRANCH), tcg_env, offsetof(TeakState, exit_reason));
 }
 
-static void tcg_emit_alb_register(const teak_insn_t *instruction) {
+static void tcg_emit_alb_register(const TeakInsn *instruction) {
     TCGv_i32 register_code = tcg_constant_i32(instruction->register_code);
     TCGv_i32 mask = tcg_constant_i32(instruction->expansion);
     TCGv_i32 operation = tcg_constant_i32(instruction->alb_operation);
@@ -4382,7 +4383,7 @@ static void tcg_emit_alb_register(const teak_insn_t *instruction) {
     tcg_mark_call(tcg_register_write_effects(instruction->register_code));
 }
 
-static void tcg_emit_mov_imm_register(const teak_insn_t *instruction) {
+static void tcg_emit_mov_imm_register(const TeakInsn *instruction) {
     TCGv_i32 value = tcg_constant_i32(instruction->expansion);
 
     switch (instruction->register_code) {
@@ -4422,18 +4423,18 @@ static void tcg_emit_mov_imm_register(const teak_insn_t *instruction) {
 
         case 14:
             tcg_gen_st8_i32(tcg_constant_i32(instruction->expansion & 0x7FU), tcg_env,
-                offsetof(teak_state_t, stepi));
+                offsetof(TeakState, stepi));
             tcg_gen_st16_i32(tcg_constant_i32(instruction->expansion >> 7), tcg_env,
-                offsetof(teak_state_t, modi));
+                offsetof(TeakState, modi));
             gen_helper_teak_tcg_update_modulo_steps(tcg_env);
             tcg_mark_call(TEAK_TCG_CALL_NO_MODE_WRITES);
             break;
 
         case 15:
             tcg_gen_st8_i32(tcg_constant_i32(instruction->expansion & 0x7FU), tcg_env,
-                offsetof(teak_state_t, stepj));
+                offsetof(TeakState, stepj));
             tcg_gen_st16_i32(tcg_constant_i32(instruction->expansion >> 7), tcg_env,
-                offsetof(teak_state_t, modj));
+                offsetof(TeakState, modj));
             gen_helper_teak_tcg_update_modulo_steps(tcg_env);
             tcg_mark_call(TEAK_TCG_CALL_NO_MODE_WRITES);
             break;
@@ -4443,7 +4444,7 @@ static void tcg_emit_mov_imm_register(const teak_insn_t *instruction) {
         case 22:
         case 23:
             tcg_gen_st16_i32(value, tcg_env,
-                offsetof(teak_state_t, extension) + (instruction->register_code - 20) * sizeof(uint16_t));
+                offsetof(TeakState, extension) + (instruction->register_code - 20) * sizeof(uint16_t));
             break;
 
         case 24:
@@ -4460,11 +4461,11 @@ static void tcg_emit_mov_imm_register(const teak_insn_t *instruction) {
     }
 }
 
-static void tcg_emit_mov_short_register(const teak_insn_t *instruction) {
+static void tcg_emit_mov_short_register(const TeakInsn *instruction) {
     tcg_emit_register_write(instruction->register_code, tcg_constant_i32(instruction->immediate), true);
 }
 
-static void tcg_emit_mov_accumulator_accumulator(const teak_insn_t *instruction) {
+static void tcg_emit_mov_accumulator_accumulator(const TeakInsn *instruction) {
     TCGv_i64 value = tcg_temp_new_i64();
 
     tcg_gen_ld_i64(value, tcg_env, tcg_ab_offset(instruction->source_accumulator));
@@ -4472,7 +4473,7 @@ static void tcg_emit_mov_accumulator_accumulator(const teak_insn_t *instruction)
     tcg_gen_st_i64(value, tcg_env, tcg_ab_offset(instruction->destination_accumulator));
 }
 
-static void tcg_emit_mov_accumulator_low_special(const teak_insn_t *instruction) {
+static void tcg_emit_mov_accumulator_low_special(const TeakInsn *instruction) {
     static const uint8_t accumulator_low_registers[] = { 18, 19, 26, 27 };
     TCGv_i32 value = tcg_temp_new_i32();
 
@@ -4484,7 +4485,7 @@ static void tcg_emit_mov_accumulator_low_special(const teak_insn_t *instruction)
     tcg_mark_call(TEAK_TCG_CALL_NO_MODE_WRITES);
 }
 
-static void tcg_emit_mov_special_accumulator(const teak_insn_t *instruction) {
+static void tcg_emit_mov_special_accumulator(const TeakInsn *instruction) {
     TCGv_i32 value = tcg_temp_new_i32();
     TCGv_i64 accumulator = tcg_temp_new_i64();
 
@@ -4496,7 +4497,7 @@ static void tcg_emit_mov_special_accumulator(const teak_insn_t *instruction) {
     tcg_gen_st_i64(accumulator, tcg_env, tcg_ab_offset(instruction->destination_accumulator));
 }
 
-static void tcg_emit_mov_mixp_register(const teak_insn_t *instruction) {
+static void tcg_emit_mov_mixp_register(const TeakInsn *instruction) {
     TCGv_i32 value = tcg_temp_new_i32();
 
     if (instruction->destination_register_code == 12)
@@ -4506,7 +4507,7 @@ static void tcg_emit_mov_mixp_register(const teak_insn_t *instruction) {
     tcg_emit_register_write(instruction->destination_register_code, value, true);
 }
 
-static void tcg_emit_mov_register_special(const teak_insn_t *instruction) {
+static void tcg_emit_mov_register_special(const TeakInsn *instruction) {
     TCGv_i32 value = tcg_emit_mov_register_read(instruction, instruction->register_code);
 
     gen_helper_teak_tcg_special_register_write(tcg_env,
@@ -4514,17 +4515,17 @@ static void tcg_emit_mov_register_special(const teak_insn_t *instruction) {
     tcg_mark_call(TEAK_TCG_CALL_NO_MODE_WRITES);
 }
 
-static void tcg_emit_instruction(teak_insn_t *instruction, uint8_t block_repeat_level) {
+static void tcg_emit_instruction(TeakInsn *instruction, uint8_t block_repeat_level) {
     uint16_t next_pc = tcg_instruction_end(instruction);
 
     switch (instruction->opcode) {
         case TEAK_OP_NOP:
             break;
         case TEAK_OP_EINT:
-            tcg_gen_st8_i32(tcg_constant_i32(1), tcg_env, offsetof(teak_state_t, ie));
+            tcg_gen_st8_i32(tcg_constant_i32(1), tcg_env, offsetof(TeakState, ie));
             break;
         case TEAK_OP_DINT:
-            tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(teak_state_t, ie));
+            tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(TeakState, ie));
             break;
         case TEAK_OP_CONTEXT_STORE:
             gen_helper_teak_tcg_context_switch(tcg_env, tcg_constant_i32(0));
@@ -4534,30 +4535,30 @@ static void tcg_emit_instruction(teak_insn_t *instruction, uint8_t block_repeat_
             gen_helper_teak_tcg_context_switch(tcg_env, tcg_constant_i32(1));
             break;
         case TEAK_OP_LOAD_PAGE:
-            tcg_gen_st8_i32(tcg_constant_i32(instruction->immediate), tcg_env, offsetof(teak_state_t, page));
+            tcg_gen_st8_i32(tcg_constant_i32(instruction->immediate), tcg_env, offsetof(TeakState, page));
             break;
         case TEAK_OP_LOAD_STEPI:
-            tcg_gen_st8_i32(tcg_constant_i32(instruction->immediate), tcg_env, offsetof(teak_state_t, stepi));
+            tcg_gen_st8_i32(tcg_constant_i32(instruction->immediate), tcg_env, offsetof(TeakState, stepi));
             gen_helper_teak_tcg_update_modulo_steps(tcg_env);
             tcg_mark_call(TEAK_TCG_CALL_NO_MODE_WRITES);
             break;
         case TEAK_OP_LOAD_STEPJ:
-            tcg_gen_st8_i32(tcg_constant_i32(instruction->immediate), tcg_env, offsetof(teak_state_t, stepj));
+            tcg_gen_st8_i32(tcg_constant_i32(instruction->immediate), tcg_env, offsetof(TeakState, stepj));
             gen_helper_teak_tcg_update_modulo_steps(tcg_env);
             tcg_mark_call(TEAK_TCG_CALL_NO_MODE_WRITES);
             break;
         case TEAK_OP_LOAD_MODI:
-            tcg_gen_st16_i32(tcg_constant_i32(instruction->immediate), tcg_env, offsetof(teak_state_t, modi));
+            tcg_gen_st16_i32(tcg_constant_i32(instruction->immediate), tcg_env, offsetof(TeakState, modi));
             gen_helper_teak_tcg_update_modulo_steps(tcg_env);
             tcg_mark_call(TEAK_TCG_CALL_NO_MODE_WRITES);
             break;
         case TEAK_OP_LOAD_MODJ:
-            tcg_gen_st16_i32(tcg_constant_i32(instruction->immediate), tcg_env, offsetof(teak_state_t, modj));
+            tcg_gen_st16_i32(tcg_constant_i32(instruction->immediate), tcg_env, offsetof(TeakState, modj));
             gen_helper_teak_tcg_update_modulo_steps(tcg_env);
             tcg_mark_call(TEAK_TCG_CALL_NO_MODE_WRITES);
             break;
         case TEAK_OP_LOAD_PRODUCT_SHIFT:
-            tcg_gen_st8_i32(tcg_constant_i32(instruction->immediate), tcg_env, offsetof(teak_state_t, product_shift));
+            tcg_gen_st8_i32(tcg_constant_i32(instruction->immediate), tcg_env, offsetof(TeakState, product_shift));
             break;
         case TEAK_OP_SHIFT_IMMEDIATE:
             tcg_emit_shift_immediate(instruction);
@@ -4824,10 +4825,10 @@ static void tcg_emit_instruction(teak_insn_t *instruction, uint8_t block_repeat_
         default:
             g_assert_not_reached();
     }
-    tcg_gen_st_i32(tcg_constant_i32(next_pc), tcg_env, offsetof(teak_state_t, pc));
+    tcg_gen_st_i32(tcg_constant_i32(next_pc), tcg_env, offsetof(TeakState, pc));
 }
 
-static bool tcg_block_repeat_setup_valid(const teak_tcg_core_t *core, const teak_insn_t *instruction) {
+static bool tcg_block_repeat_setup_valid(const TeakTcgCore *core, const TeakInsn *instruction) {
     if (instruction->opcode != TEAK_OP_BLOCK_REPEAT_REGISTER)
         return true;
 
@@ -4835,11 +4836,11 @@ static bool tcg_block_repeat_setup_valid(const teak_tcg_core_t *core, const teak
     return !nested_lc;
 }
 
-static uint32_t tcg_active_block_repeat_end(const teak_state_t *state) {
+static uint32_t tcg_active_block_repeat_end(const TeakState *state) {
     return state->block_repeat_end[teak_block_repeat_slot(state->bcn)];
 }
 
-static bool tcg_active_block_repeat_instruction_valid(const teak_tcg_core_t *core, const teak_insn_t *instruction) {
+static bool tcg_active_block_repeat_instruction_valid(const TeakTcgCore *core, const TeakInsn *instruction) {
     uint8_t slot = teak_block_repeat_slot(core->state.bcn);
     uint32_t active_start = core->state.block_repeat_start[slot];
     uint32_t active_end = core->state.block_repeat_end[slot];
@@ -4854,7 +4855,7 @@ static bool tcg_active_block_repeat_instruction_valid(const teak_tcg_core_t *cor
     return true;
 }
 
-static bool tcg_is_interrupt_status_write(const teak_insn_t *instruction) {
+static bool tcg_is_interrupt_status_write(const TeakInsn *instruction) {
     uint8_t register_code;
 
     switch (instruction->opcode) {
@@ -4884,7 +4885,7 @@ static bool tcg_is_interrupt_status_write(const teak_insn_t *instruction) {
 }
 
 /* Interrupts are sampled this many instructions after eint or an st0/st2 write (TeakLite 4.41, Table 5B). */
-static uint8_t tcg_interrupt_status_delay(const teak_insn_t *instruction) {
+static uint8_t tcg_interrupt_status_delay(const TeakInsn *instruction) {
     switch (instruction->opcode) {
         case TEAK_OP_EINT:
             return 0;
@@ -4895,7 +4896,7 @@ static uint8_t tcg_interrupt_status_delay(const teak_insn_t *instruction) {
     }
 }
 
-static bool tcg_may_write_data(const teak_insn_t *instruction) {
+static bool tcg_may_write_data(const TeakInsn *instruction) {
     switch (instruction->opcode) {
         case TEAK_OP_ALB_DATA_IMM8:
         case TEAK_OP_ALB_RN_STEP:
@@ -4914,8 +4915,8 @@ static bool tcg_may_write_data(const teak_insn_t *instruction) {
     }
 }
 
-static bool tcg_block_can_batch(const teak_tcg_block_t *block) {
-    const teak_insn_t *instruction;
+static bool tcg_block_can_batch(const TeakTcgBlock *block) {
+    const TeakInsn *instruction;
 
     if (block->instruction_count == 0)
         return false;
@@ -4930,7 +4931,7 @@ static bool tcg_block_can_batch(const teak_tcg_block_t *block) {
     return instruction->branch_target == block->pc;
 }
 
-static bool tcg_block_has_dynamic_cycles(const teak_tcg_block_t *block) {
+static bool tcg_block_has_dynamic_cycles(const TeakTcgBlock *block) {
     return block->repeat_resume || tcg_is_repeat(&block->instructions[0]);
 }
 
@@ -4938,16 +4939,16 @@ static bool tcg_block_has_dynamic_cycles(const teak_tcg_block_t *block) {
  * The last block repeat address must be the second word of a two-word instruction (TeakLite 4.41, bkrep <3>). When
  * it is the first word, hardware still loops and fetches the second word from the loop start.
  */
-static bool tcg_is_split_block_repeat_end(const teak_tcg_core_t *core, const teak_insn_t *instruction) {
+static bool tcg_is_split_block_repeat_end(const TeakTcgCore *core, const TeakInsn *instruction) {
     if (!core->state.lp || instruction->words != 2)
         return false;
     return instruction->address == tcg_active_block_repeat_end(&core->state);
 }
 
 static void tcg_decode_block_repeat_split(
-    teak_tcg_core_t *core,
-    teak_tcg_block_t *block,
-    const teak_insn_t *instruction
+    TeakTcgCore *core,
+    TeakTcgBlock *block,
+    const TeakInsn *instruction
 ) {
     uint8_t slot = teak_block_repeat_slot(core->state.bcn);
     uint16_t start = core->state.block_repeat_start[slot];
@@ -4962,9 +4963,9 @@ static void tcg_decode_block_repeat_split(
     tcg_mark_borrowed_word(start);
 }
 
-static bool tcg_decode_fetch_split(teak_tcg_core_t *core, teak_tcg_block_t *block) {
+static bool tcg_decode_fetch_split(TeakTcgCore *core, TeakTcgBlock *block) {
     uint16_t target = core->state.fetch_split_target;
-    teak_insn_t *instruction = &block->instructions[0];
+    TeakInsn *instruction = &block->instructions[0];
 
     if (!teak_decode_with_expansion_address(core, block->pc, target, instruction)) {
         core->translation_error_address = block->pc;
@@ -4979,7 +4980,7 @@ static bool tcg_decode_fetch_split(teak_tcg_core_t *core, teak_tcg_block_t *bloc
     return true;
 }
 
-static bool tcg_decode_block(teak_tcg_core_t *core, teak_tcg_block_t *block, size_t max_instructions) {
+static bool tcg_decode_block(TeakTcgCore *core, TeakTcgBlock *block, size_t max_instructions) {
     uint16_t address;
     uint8_t delayed_transfer_cycles = 0;
     uint8_t interrupt_sample_delay = 0;
@@ -4996,7 +4997,7 @@ static bool tcg_decode_block(teak_tcg_core_t *core, teak_tcg_block_t *block, siz
 
     while (block->instruction_count < ARRAY_SIZE(block->instructions)) {
         uint16_t instruction_index = block->instruction_count;
-        teak_insn_t *instruction = &block->instructions[instruction_index];
+        TeakInsn *instruction = &block->instructions[instruction_index];
         uint32_t instruction_end;
         uint8_t transfer_cycles;
         uint8_t delay_slot_cycles;
@@ -5138,30 +5139,30 @@ static bool tcg_decode_block(teak_tcg_core_t *core, teak_tcg_block_t *block, siz
     return true;
 }
 
-static void tcg_emit_repeat_end(const teak_insn_t *instruction, TCGLabel *start, TCGLabel *exit) {
+static void tcg_emit_repeat_end(const TeakInsn *instruction, TCGLabel *start, TCGLabel *exit) {
     TCGv_i32 repc = tcg_temp_new_i32();
     TCGv_i32 stop_repc = tcg_temp_new_i32();
     TCGv_i32 block_cycles = tcg_temp_new_i32();
     TCGLabel *done = gen_new_label();
 
-    tcg_gen_ld16u_i32(repc, tcg_env, offsetof(teak_state_t, repc));
+    tcg_gen_ld16u_i32(repc, tcg_env, offsetof(TeakState, repc));
     tcg_gen_brcondi_i32(TCG_COND_EQ, repc, 0, done);
     tcg_gen_subi_i32(repc, repc, 1);
-    tcg_gen_st16_i32(repc, tcg_env, offsetof(teak_state_t, repc));
-    tcg_gen_ld_i32(stop_repc, tcg_env, offsetof(teak_tcg_core_t, repeat_stop_repc));
+    tcg_gen_st16_i32(repc, tcg_env, offsetof(TeakState, repc));
+    tcg_gen_ld_i32(stop_repc, tcg_env, offsetof(TeakTcgCore, repeat_stop_repc));
     tcg_gen_brcond_i32(TCG_COND_GEU, repc, stop_repc, start);
 
-    tcg_gen_ld_i32(block_cycles, tcg_env, offsetof(teak_tcg_core_t, batch_block_cycles));
+    tcg_gen_ld_i32(block_cycles, tcg_env, offsetof(TeakTcgCore, batch_block_cycles));
     tcg_gen_sub_i32(block_cycles, block_cycles, repc);
     tcg_gen_subi_i32(block_cycles, block_cycles, 1);
-    tcg_gen_st_i32(block_cycles, tcg_env, offsetof(teak_tcg_core_t, batch_block_cycles));
-    tcg_gen_st_i32(tcg_constant_i32(instruction->address), tcg_env, offsetof(teak_state_t, pc));
+    tcg_gen_st_i32(block_cycles, tcg_env, offsetof(TeakTcgCore, batch_block_cycles));
+    tcg_gen_st_i32(tcg_constant_i32(instruction->address), tcg_env, offsetof(TeakState, pc));
     tcg_gen_br(exit);
     gen_set_label(done);
-    tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(teak_state_t, repeat_active));
+    tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(TeakState, repeat_active));
 }
 
-static TCGv_i32 tcg_emit_delayed_transfer_target(const teak_insn_t *instruction) {
+static TCGv_i32 tcg_emit_delayed_transfer_target(const TeakInsn *instruction) {
     TCGv_i32 target;
 
     if (tcg_is_delayed_return(instruction))
@@ -5200,20 +5201,20 @@ static void tcg_emit_branch_if_interrupt_deliverable(TCGLabel *label) {
     TCGv_i32 interrupt_mask = tcg_temp_new_i32();
     TCGLabel *undeliverable = gen_new_label();
 
-    tcg_gen_ld_i32(pending, tcg_env, offsetof(teak_state_t, pending_interrupts));
-    tcg_gen_ld_i32(interrupt_lines, tcg_env, offsetof(teak_state_t, interrupt_lines));
+    tcg_gen_ld_i32(pending, tcg_env, offsetof(TeakState, pending_interrupts));
+    tcg_gen_ld_i32(interrupt_lines, tcg_env, offsetof(TeakState, interrupt_lines));
     tcg_gen_or_i32(pending, pending, interrupt_lines);
     tcg_gen_brcondi_i32(TCG_COND_EQ, pending, 0, undeliverable);
     tcg_gen_brcondi_i32(TCG_COND_TSTNE, pending, BIT(TEAK_INTERRUPT_NMI), label);
-    tcg_gen_ld8u_i32(ie, tcg_env, offsetof(teak_state_t, ie));
+    tcg_gen_ld8u_i32(ie, tcg_env, offsetof(TeakState, ie));
     tcg_gen_brcondi_i32(TCG_COND_EQ, ie, 0, undeliverable);
-    tcg_gen_ld8u_i32(interrupt_mask, tcg_env, offsetof(teak_state_t, interrupt_mask));
+    tcg_gen_ld8u_i32(interrupt_mask, tcg_env, offsetof(TeakState, interrupt_mask));
     tcg_gen_and_i32(pending, pending, interrupt_mask);
     tcg_gen_brcondi_i32(TCG_COND_TSTNE, pending, BIT(TEAK_INTERRUPT_NMI) - 1, label);
     gen_set_label(undeliverable);
 }
 
-static void tcg_emit_block_batch(const teak_tcg_block_t *block, TCGLabel *loop, TCGLabel *exit) {
+static void tcg_emit_block_batch(const TeakTcgBlock *block, TCGLabel *loop, TCGLabel *exit) {
     TCGv_i32 block_repeat_active = tcg_temp_new_i32();
     TCGv_i32 cycles_remaining = tcg_temp_new_i32();
     TCGv_i32 exit_reason = tcg_temp_new_i32();
@@ -5222,36 +5223,36 @@ static void tcg_emit_block_batch(const teak_tcg_block_t *block, TCGLabel *loop, 
     TCGv_i32 iterations = tcg_temp_new_i32();
     TCGv_i32 pc = tcg_temp_new_i32();
 
-    tcg_gen_ld_i32(iterations, tcg_env, offsetof(teak_tcg_core_t, batch_iterations));
+    tcg_gen_ld_i32(iterations, tcg_env, offsetof(TeakTcgCore, batch_iterations));
     tcg_gen_addi_i32(iterations, iterations, 1);
-    tcg_gen_st_i32(iterations, tcg_env, offsetof(teak_tcg_core_t, batch_iterations));
+    tcg_gen_st_i32(iterations, tcg_env, offsetof(TeakTcgCore, batch_iterations));
 
-    tcg_gen_ld_i32(exit_request, tcg_env, offsetof(teak_state_t, exit_request));
+    tcg_gen_ld_i32(exit_request, tcg_env, offsetof(TeakState, exit_request));
     tcg_gen_brcondi_i32(TCG_COND_NE, exit_request, 0, exit);
-    tcg_gen_ld_i32(interrupt_request, tcg_env, offsetof(teak_state_t, interrupt_request));
+    tcg_gen_ld_i32(interrupt_request, tcg_env, offsetof(TeakState, interrupt_request));
     tcg_gen_brcondi_i32(TCG_COND_NE, interrupt_request, 0, exit);
     tcg_emit_branch_if_interrupt_deliverable(exit);
-    tcg_gen_ld_i32(pc, tcg_env, offsetof(teak_state_t, pc));
+    tcg_gen_ld_i32(pc, tcg_env, offsetof(TeakState, pc));
     tcg_gen_brcondi_i32(TCG_COND_NE, pc, block->pc, exit);
-    tcg_gen_ld8u_i32(block_repeat_active, tcg_env, offsetof(teak_state_t, lp));
+    tcg_gen_ld8u_i32(block_repeat_active, tcg_env, offsetof(TeakState, lp));
     tcg_gen_brcondi_i32(TCG_COND_NE, block_repeat_active, 0, exit);
-    tcg_gen_ld_i32(exit_reason, tcg_env, offsetof(teak_state_t, exit_reason));
+    tcg_gen_ld_i32(exit_reason, tcg_env, offsetof(TeakState, exit_reason));
     tcg_gen_brcondi_i32(TCG_COND_NE, exit_reason, TEAK_EXIT_BRANCH, exit);
 
-    tcg_gen_ld_i32(cycles_remaining, tcg_env, offsetof(teak_tcg_core_t, batch_cycles_remaining));
+    tcg_gen_ld_i32(cycles_remaining, tcg_env, offsetof(TeakTcgCore, batch_cycles_remaining));
     tcg_gen_brcondi_i32(TCG_COND_LTU, cycles_remaining, 2 * block->instruction_count, exit);
     tcg_gen_subi_i32(cycles_remaining, cycles_remaining, block->instruction_count);
-    tcg_gen_st_i32(cycles_remaining, tcg_env, offsetof(teak_tcg_core_t, batch_cycles_remaining));
+    tcg_gen_st_i32(cycles_remaining, tcg_env, offsetof(TeakTcgCore, batch_cycles_remaining));
 
-    tcg_gen_st_i32(tcg_constant_i32(TEAK_EXIT_NONE), tcg_env, offsetof(teak_state_t, exit_reason));
+    tcg_gen_st_i32(tcg_constant_i32(TEAK_EXIT_NONE), tcg_env, offsetof(TeakState, exit_reason));
     tcg_gen_br(loop);
 }
 
-static teak_tcg_chain_exit_t *tcg_chain_exit_new(void) {
+static TeakTcgChainExit *tcg_chain_exit_new(void) {
     if (tcg_chain_exits == NULL)
         tcg_chain_exits = g_ptr_array_new_with_free_func(g_free);
 
-    teak_tcg_chain_exit_t *chain_exit = g_new0(teak_tcg_chain_exit_t, 1);
+    TeakTcgChainExit *chain_exit = g_new0(TeakTcgChainExit, 1);
     g_ptr_array_add(tcg_chain_exits, chain_exit);
     return chain_exit;
 }
@@ -5305,31 +5306,31 @@ static void tcg_emit_branch_if_link_mismatch(TCGv_ptr link, bool check_mode, TCG
     TCGLabel *block_repeat_checked = gen_new_label();
 
     tcg_gen_ld_i64(cache_generation, tcg_constant_ptr(&tcg_block_cache_generation), 0);
-    tcg_gen_ld_i64(link_generation, link, offsetof(teak_tcg_chain_link_t, cache_generation));
+    tcg_gen_ld_i64(link_generation, link, offsetof(TeakTcgChainLink, cache_generation));
     tcg_gen_brcond_i64(TCG_COND_NE, cache_generation, link_generation, label);
-    tcg_emit_branch_if_link_field_differs_u32(link, offsetof(teak_tcg_chain_link_t, pc),
-        offsetof(teak_state_t, pc), label);
-    tcg_emit_branch_if_link_field_differs_u32(link, offsetof(teak_tcg_chain_link_t, program_context),
-        offsetof(teak_tcg_core_t, program_context), label);
-    tcg_emit_branch_if_link_field_differs_u8(link, offsetof(teak_tcg_chain_link_t, block_repeat_level),
-        offsetof(teak_state_t, bcn), label);
-    tcg_emit_branch_if_link_field_differs_u8(link, offsetof(teak_tcg_chain_link_t, block_repeat_active),
-        offsetof(teak_state_t, lp), label);
+    tcg_emit_branch_if_link_field_differs_u32(link, offsetof(TeakTcgChainLink, pc),
+        offsetof(TeakState, pc), label);
+    tcg_emit_branch_if_link_field_differs_u32(link, offsetof(TeakTcgChainLink, program_context),
+        offsetof(TeakTcgCore, program_context), label);
+    tcg_emit_branch_if_link_field_differs_u8(link, offsetof(TeakTcgChainLink, block_repeat_level),
+        offsetof(TeakState, bcn), label);
+    tcg_emit_branch_if_link_field_differs_u8(link, offsetof(TeakTcgChainLink, block_repeat_active),
+        offsetof(TeakState, lp), label);
     if (check_mode) {
-        tcg_emit_branch_if_link_field_differs_u8(link, offsetof(teak_tcg_chain_link_t, mode.product_shift),
-            offsetof(teak_state_t, product_shift), label);
-        tcg_emit_branch_if_link_field_differs_u8(link, offsetof(teak_tcg_chain_link_t, mode.modulo_enable),
-            offsetof(teak_state_t, modulo_enable), label);
-        tcg_emit_branch_if_link_field_differs_u8(link, offsetof(teak_tcg_chain_link_t, mode.sat),
-            offsetof(teak_state_t, sat), label);
-        tcg_emit_branch_if_link_field_differs_u8(link, offsetof(teak_tcg_chain_link_t, mode.sata),
-            offsetof(teak_state_t, sata), label);
+        tcg_emit_branch_if_link_field_differs_u8(link, offsetof(TeakTcgChainLink, mode.product_shift),
+            offsetof(TeakState, product_shift), label);
+        tcg_emit_branch_if_link_field_differs_u8(link, offsetof(TeakTcgChainLink, mode.modulo_enable),
+            offsetof(TeakState, modulo_enable), label);
+        tcg_emit_branch_if_link_field_differs_u8(link, offsetof(TeakTcgChainLink, mode.sat),
+            offsetof(TeakState, sat), label);
+        tcg_emit_branch_if_link_field_differs_u8(link, offsetof(TeakTcgChainLink, mode.sata),
+            offsetof(TeakState, sata), label);
     }
 
-    tcg_gen_ld8u_i32(block_repeat_active, tcg_env, offsetof(teak_state_t, lp));
+    tcg_gen_ld8u_i32(block_repeat_active, tcg_env, offsetof(TeakState, lp));
     tcg_gen_brcondi_i32(TCG_COND_EQ, block_repeat_active, 0, block_repeat_checked);
-    tcg_emit_branch_if_link_field_differs_u32(link, offsetof(teak_tcg_chain_link_t, block_repeat_end),
-        offsetof(teak_state_t, block_repeat_end[0]), label);
+    tcg_emit_branch_if_link_field_differs_u32(link, offsetof(TeakTcgChainLink, block_repeat_end),
+        offsetof(TeakState, block_repeat_end[0]), label);
     gen_set_label(block_repeat_checked);
 }
 
@@ -5346,41 +5347,41 @@ static void tcg_emit_outermost_block_repeat_completion(TCGLabel *slow) {
     TCGLabel *pop = gen_new_label();
     TCGLabel *completed = gen_new_label();
 
-    tcg_gen_ld8u_i32(end_reached, tcg_env, offsetof(teak_state_t, block_repeat_end_reached));
+    tcg_gen_ld8u_i32(end_reached, tcg_env, offsetof(TeakState, block_repeat_end_reached));
     tcg_gen_brcondi_i32(TCG_COND_EQ, end_reached, 0, completed);
-    tcg_gen_ld8u_i32(block_repeat_active, tcg_env, offsetof(teak_state_t, lp));
-    tcg_gen_ld8u_i32(level, tcg_env, offsetof(teak_state_t, bcn));
+    tcg_gen_ld8u_i32(block_repeat_active, tcg_env, offsetof(TeakState, lp));
+    tcg_gen_ld8u_i32(level, tcg_env, offsetof(TeakState, bcn));
     tcg_gen_brcondi_i32(TCG_COND_NE, level, 1, slow);
     tcg_gen_brcondi_i32(TCG_COND_EQ, block_repeat_active, 0, slow);
-    tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(teak_state_t, block_repeat_end_reached));
+    tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(TeakState, block_repeat_end_reached));
 
-    tcg_gen_ld_i32(end, tcg_env, offsetof(teak_state_t, block_repeat_end[0]));
+    tcg_gen_ld_i32(end, tcg_env, offsetof(TeakState, block_repeat_end[0]));
     tcg_gen_addi_i32(next, end, 1);
     tcg_gen_andi_i32(next, next, 0xFFFFU);
-    tcg_gen_ld_i32(pc, tcg_env, offsetof(teak_state_t, pc));
+    tcg_gen_ld_i32(pc, tcg_env, offsetof(TeakState, pc));
     tcg_gen_brcond_i32(TCG_COND_NE, pc, next, completed);
 
-    tcg_gen_ld_i32(start, tcg_env, offsetof(teak_state_t, block_repeat_start[0]));
-    tcg_gen_ld16u_i32(lc, tcg_env, offsetof(teak_state_t, block_repeat_lc[0]));
+    tcg_gen_ld_i32(start, tcg_env, offsetof(TeakState, block_repeat_start[0]));
+    tcg_gen_ld16u_i32(lc, tcg_env, offsetof(TeakState, block_repeat_lc[0]));
     tcg_gen_brcondi_i32(TCG_COND_EQ, lc, 0, pop);
     tcg_gen_subi_i32(lc, lc, 1);
-    tcg_gen_st16_i32(lc, tcg_env, offsetof(teak_state_t, block_repeat_lc[0]));
+    tcg_gen_st16_i32(lc, tcg_env, offsetof(TeakState, block_repeat_lc[0]));
     tcg_gen_brcond_i32(TCG_COND_NE, start, end, loop_back);
     tcg_gen_brcondi_i32(TCG_COND_EQ, lc, 0, pop);
 
     gen_set_label(loop_back);
-    tcg_gen_st_i32(start, tcg_env, offsetof(teak_state_t, pc));
+    tcg_gen_st_i32(start, tcg_env, offsetof(TeakState, pc));
     tcg_gen_br(completed);
 
     gen_set_label(pop);
-    tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(teak_state_t, bcn));
-    tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(teak_state_t, lp));
+    tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(TeakState, bcn));
+    tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(TeakState, lp));
     gen_set_label(completed);
 }
 
 static void tcg_emit_linked_chain(
-    const teak_tcg_block_t *block,
-    teak_tcg_chain_exit_t *chain_exit,
+    const TeakTcgBlock *block,
+    TeakTcgChainExit *chain_exit,
     TCGv_i32 block_cycles,
     TCGLabel *slow
 ) {
@@ -5392,17 +5393,17 @@ static void tcg_emit_linked_chain(
     TCGv_ptr target = tcg_temp_new_ptr();
     TCGLabel *linked = gen_new_label();
 
-    tcg_emit_branch_if_nonzero_u32(offsetof(teak_tcg_core_t, wait_cycles), slow);
+    tcg_emit_branch_if_nonzero_u32(offsetof(TeakTcgCore, wait_cycles), slow);
     if (block->ends_block_repeat) {
         tcg_emit_outermost_block_repeat_completion(slow);
     } else {
-        tcg_emit_branch_if_nonzero_u8(offsetof(teak_state_t, block_repeat_end_reached), slow);
+        tcg_emit_branch_if_nonzero_u8(offsetof(TeakState, block_repeat_end_reached), slow);
     }
-    tcg_emit_branch_if_nonzero_u8(offsetof(teak_state_t, block_repeat_break_pending), slow);
-    tcg_emit_branch_if_nonzero_u32(offsetof(teak_state_t, exit_request), slow);
+    tcg_emit_branch_if_nonzero_u8(offsetof(TeakState, block_repeat_break_pending), slow);
+    tcg_emit_branch_if_nonzero_u32(offsetof(TeakState, exit_request), slow);
     tcg_emit_branch_if_interrupt_deliverable(slow);
-    tcg_emit_branch_if_nonzero_u8(offsetof(teak_state_t, repeat_active), slow);
-    tcg_emit_branch_if_nonzero_u8(offsetof(teak_state_t, fetch_split_pending), slow);
+    tcg_emit_branch_if_nonzero_u8(offsetof(TeakState, repeat_active), slow);
+    tcg_emit_branch_if_nonzero_u8(offsetof(TeakState, fetch_split_pending), slow);
 
     for (size_t i = 0; i < ARRAY_SIZE(chain_exit->links); i++) {
         TCGLabel *next_slot = gen_new_label();
@@ -5415,35 +5416,35 @@ static void tcg_emit_linked_chain(
     tcg_gen_br(slow);
     gen_set_label(linked);
 
-    tcg_gen_ld_i32(cycles, tcg_env, offsetof(teak_tcg_core_t, last_block_cycles));
+    tcg_gen_ld_i32(cycles, tcg_env, offsetof(TeakTcgCore, last_block_cycles));
     tcg_gen_add_i32(cycles, cycles, block_cycles);
-    tcg_gen_ld_i32(cycle_limit, tcg_env, offsetof(teak_tcg_core_t, chain_cycle_limit));
+    tcg_gen_ld_i32(cycle_limit, tcg_env, offsetof(TeakTcgCore, chain_cycle_limit));
     tcg_gen_brcond_i32(TCG_COND_LEU, cycle_limit, cycles, slow);
     tcg_gen_sub_i32(remaining_cycles, cycle_limit, cycles);
-    tcg_gen_ld_i32(target_instructions, link, offsetof(teak_tcg_chain_link_t, instruction_count));
+    tcg_gen_ld_i32(target_instructions, link, offsetof(TeakTcgChainLink, instruction_count));
     tcg_gen_brcond_i32(TCG_COND_LTU, remaining_cycles, target_instructions, slow);
 
-    tcg_gen_st_i32(cycles, tcg_env, offsetof(teak_tcg_core_t, last_block_cycles));
-    tcg_gen_st_i32(remaining_cycles, tcg_env, offsetof(teak_tcg_core_t, batch_cycles_remaining));
-    tcg_gen_st_i32(tcg_constant_i32(TEAK_EXIT_NONE), tcg_env, offsetof(teak_state_t, exit_reason));
+    tcg_gen_st_i32(cycles, tcg_env, offsetof(TeakTcgCore, last_block_cycles));
+    tcg_gen_st_i32(remaining_cycles, tcg_env, offsetof(TeakTcgCore, batch_cycles_remaining));
+    tcg_gen_st_i32(tcg_constant_i32(TEAK_EXIT_NONE), tcg_env, offsetof(TeakState, exit_reason));
 
-    tcg_gen_ld_ptr(target, link, offsetof(teak_tcg_chain_link_t, code));
+    tcg_gen_ld_ptr(target, link, offsetof(TeakTcgChainLink, code));
     tcg_gen_goto_ptr(target);
 }
 
-static void tcg_emit_block_chain(const teak_tcg_block_t *block, bool batched_loop) {
+static void tcg_emit_block_chain(const TeakTcgBlock *block, bool batched_loop) {
     TCGv_i32 block_cycles = tcg_temp_new_i32();
     TCGv_ptr next = tcg_temp_new_ptr();
-    teak_tcg_chain_exit_t *chain_exit = tcg_chain_exit_new();
+    TeakTcgChainExit *chain_exit = tcg_chain_exit_new();
     TCGLabel *slow = gen_new_label();
     TCGLabel *done = gen_new_label();
 
     chain_exit->source_mode = tcg_block_mode;
-    tcg_gen_ld_i32(block_cycles, tcg_env, offsetof(teak_tcg_core_t, batch_block_cycles));
+    tcg_gen_ld_i32(block_cycles, tcg_env, offsetof(TeakTcgCore, batch_block_cycles));
     if (batched_loop) {
         TCGv_i32 iterations = tcg_temp_new_i32();
 
-        tcg_gen_ld_i32(iterations, tcg_env, offsetof(teak_tcg_core_t, batch_iterations));
+        tcg_gen_ld_i32(iterations, tcg_env, offsetof(TeakTcgCore, batch_iterations));
         tcg_gen_mul_i32(block_cycles, block_cycles, iterations);
     }
     tcg_emit_linked_chain(block, chain_exit, block_cycles, slow);
@@ -5460,44 +5461,44 @@ static void tcg_emit_early_exit(TCGLabel *early_exit, uint32_t skipped_instructi
     TCGv_i32 block_cycles = tcg_temp_new_i32();
 
     gen_set_label(early_exit);
-    tcg_gen_ld_i32(block_cycles, tcg_env, offsetof(teak_tcg_core_t, batch_block_cycles));
+    tcg_gen_ld_i32(block_cycles, tcg_env, offsetof(TeakTcgCore, batch_block_cycles));
     tcg_gen_subi_i32(block_cycles, block_cycles, skipped_instructions);
-    tcg_gen_st_i32(block_cycles, tcg_env, offsetof(teak_tcg_core_t, batch_block_cycles));
+    tcg_gen_st_i32(block_cycles, tcg_env, offsetof(TeakTcgCore, batch_block_cycles));
     tcg_gen_br(exit);
 }
 
 static void tcg_emit_delayed_transfer_end(
-    const teak_tcg_block_t *block,
-    const teak_insn_t *last,
+    const TeakTcgBlock *block,
+    const TeakInsn *last,
     TCGv_i32 target,
     bool interrupt_return
 ) {
     if (block->splits_delayed_return_slot) {
-        tcg_gen_st_i32(tcg_constant_i32(tcg_instruction_end(last)), tcg_env, offsetof(teak_state_t, pc));
-        tcg_gen_st8_i32(tcg_constant_i32(1), tcg_env, offsetof(teak_state_t, fetch_split_pending));
-        tcg_gen_st_i32(target, tcg_env, offsetof(teak_state_t, fetch_split_target));
+        tcg_gen_st_i32(tcg_constant_i32(tcg_instruction_end(last)), tcg_env, offsetof(TeakState, pc));
+        tcg_gen_st8_i32(tcg_constant_i32(1), tcg_env, offsetof(TeakState, fetch_split_pending));
+        tcg_gen_st_i32(target, tcg_env, offsetof(TeakState, fetch_split_target));
     } else {
-        tcg_gen_st_i32(target, tcg_env, offsetof(teak_state_t, pc));
+        tcg_gen_st_i32(target, tcg_env, offsetof(TeakState, pc));
     }
     if (interrupt_return)
         tcg_emit_interrupt_return_state(target);
-    tcg_gen_st_i32(tcg_constant_i32(TEAK_EXIT_BRANCH), tcg_env, offsetof(teak_state_t, exit_reason));
+    tcg_gen_st_i32(tcg_constant_i32(TEAK_EXIT_BRANCH), tcg_env, offsetof(TeakState, exit_reason));
 }
 
-static void tcg_emit_fetch_split(const teak_tcg_block_t *block, teak_insn_t *instruction, uint8_t level) {
+static void tcg_emit_fetch_split(const TeakTcgBlock *block, TeakInsn *instruction, uint8_t level) {
     TCGv_i32 pc = tcg_temp_new_i32();
     TCGLabel *done = gen_new_label();
 
-    tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(teak_state_t, fetch_split_pending));
+    tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(TeakState, fetch_split_pending));
     tcg_emit_instruction(instruction, level);
-    tcg_gen_ld_i32(pc, tcg_env, offsetof(teak_state_t, pc));
+    tcg_gen_ld_i32(pc, tcg_env, offsetof(TeakState, pc));
     tcg_gen_brcondi_i32(TCG_COND_NE, pc, tcg_instruction_end(instruction), done);
-    tcg_gen_st_i32(tcg_constant_i32((uint16_t) (block->fetch_split_target + 1)), tcg_env, offsetof(teak_state_t, pc));
+    tcg_gen_st_i32(tcg_constant_i32((uint16_t) (block->fetch_split_target + 1)), tcg_env, offsetof(TeakState, pc));
     gen_set_label(done);
 }
 
-static void tcg_emit_block_repeat_split_end(teak_tcg_block_t *block, teak_insn_t *instruction, uint8_t level) {
-    size_t lc_offset = offsetof(teak_state_t, block_repeat_lc) + block->block_repeat_slot * sizeof(uint16_t);
+static void tcg_emit_block_repeat_split_end(TeakTcgBlock *block, TeakInsn *instruction, uint8_t level) {
+    size_t lc_offset = offsetof(TeakState, block_repeat_lc) + block->block_repeat_slot * sizeof(uint16_t);
     uint16_t loop_resume_pc = block->block_repeat_start + 1;
     TCGv_i32 lc = tcg_temp_new_i32();
     TCGv_i32 pc = tcg_temp_new_i32();
@@ -5509,9 +5510,9 @@ static void tcg_emit_block_repeat_split_end(teak_tcg_block_t *block, teak_insn_t
     tcg_gen_subi_i32(lc, lc, 1);
     tcg_gen_st16_i32(lc, tcg_env, lc_offset);
     tcg_emit_instruction(&block->block_repeat_loop_instruction, level);
-    tcg_gen_ld_i32(pc, tcg_env, offsetof(teak_state_t, pc));
+    tcg_gen_ld_i32(pc, tcg_env, offsetof(TeakState, pc));
     tcg_gen_brcondi_i32(TCG_COND_NE, pc, tcg_instruction_end(instruction), done);
-    tcg_gen_st_i32(tcg_constant_i32(loop_resume_pc), tcg_env, offsetof(teak_state_t, pc));
+    tcg_gen_st_i32(tcg_constant_i32(loop_resume_pc), tcg_env, offsetof(TeakState, pc));
     tcg_gen_br(done);
 
     gen_set_label(last_pass);
@@ -5521,7 +5522,7 @@ static void tcg_emit_block_repeat_split_end(teak_tcg_block_t *block, teak_insn_t
 }
 
 static void tcg_emit_block(void *opaque) {
-    teak_tcg_block_t *block = opaque;
+    TeakTcgBlock *block = opaque;
     TCGv_i32 delayed_transfer_target = NULL;
     TCGLabel *early_exits[TEAK_TCG_MAX_BLOCK_INSTRUCTIONS] = {};
     TCGLabel *exit = gen_new_label();
@@ -5532,17 +5533,17 @@ static void tcg_emit_block(void *opaque) {
     bool can_batch = tcg_block_can_batch(block);
     bool has_early_exit = false;
 
-    tcg_gen_st_i32(tcg_constant_i32(0), tcg_env, offsetof(teak_tcg_core_t, batch_iterations));
+    tcg_gen_st_i32(tcg_constant_i32(0), tcg_env, offsetof(TeakTcgCore, batch_iterations));
     if (!tcg_block_has_dynamic_cycles(block))
         tcg_gen_st_i32(tcg_constant_i32(block->instruction_count), tcg_env,
-            offsetof(teak_tcg_core_t, batch_block_cycles));
+            offsetof(TeakTcgCore, batch_block_cycles));
     if (can_batch) {
         loop = gen_new_label();
         gen_set_label(loop);
     }
 
     for (size_t i = 0; i < block->instruction_count; i++) {
-        teak_insn_t *instruction = &block->instructions[i];
+        TeakInsn *instruction = &block->instructions[i];
         uint8_t setup_level = block->block_repeat_setup_level[i];
 
         tcg_memory_pc = tcg_constant_i32(instruction->address);
@@ -5566,7 +5567,7 @@ static void tcg_emit_block(void *opaque) {
             tcg_emit_instruction(instruction, setup_level);
         }
         if (block->ends_block_repeat && last)
-            tcg_gen_st8_i32(tcg_constant_i32(1), tcg_env, offsetof(teak_state_t, block_repeat_end_reached));
+            tcg_gen_st8_i32(tcg_constant_i32(1), tcg_env, offsetof(TeakState, block_repeat_end_reached));
         if (tcg_is_repeat(instruction)) {
             repeat = gen_new_label();
             repeat_pending = true;
@@ -5585,9 +5586,9 @@ static void tcg_emit_block(void *opaque) {
 
             early_exits[i] = gen_new_label();
             has_early_exit = true;
-            tcg_gen_ld_i32(exit_request, tcg_env, offsetof(teak_state_t, exit_request));
+            tcg_gen_ld_i32(exit_request, tcg_env, offsetof(TeakState, exit_request));
             tcg_gen_brcondi_i32(TCG_COND_NE, exit_request, 0, early_exits[i]);
-            tcg_gen_ld_i32(interrupt_request, tcg_env, offsetof(teak_state_t, interrupt_request));
+            tcg_gen_ld_i32(interrupt_request, tcg_env, offsetof(TeakState, interrupt_request));
             tcg_gen_brcondi_i32(TCG_COND_NE, interrupt_request, 0, early_exits[i]);
         }
     }
@@ -5604,22 +5605,22 @@ static void tcg_emit_block(void *opaque) {
     tcg_emit_block_chain(block, can_batch);
 }
 
-static bool tcg_block_has_block_repeat_end(const teak_tcg_core_t *core, const teak_tcg_block_t *block) {
-    const teak_insn_t *last = &block->instructions[block->instruction_count - 1];
+static bool tcg_block_has_block_repeat_end(const TeakTcgCore *core, const TeakTcgBlock *block) {
+    const TeakInsn *last = &block->instructions[block->instruction_count - 1];
 
     if (!core->state.lp)
         return false;
     return last->address + last->words - 1 == tcg_active_block_repeat_end(&core->state);
 }
 
-static void tcg_pop_block_repeat(teak_state_t *state) {
+static void tcg_pop_block_repeat(TeakState *state) {
     if (!state->lp)
         return;
     state->bcn = (state->bcn - 1) & TEAK_BLOCK_REPEAT_COUNTER_MASK;
     state->lp = state->bcn != 0;
 }
 
-static void tcg_complete_block_repeat(teak_state_t *state) {
+static void tcg_complete_block_repeat(TeakState *state) {
     if (!state->lp)
         return;
 
@@ -5641,8 +5642,8 @@ static void tcg_complete_block_repeat(teak_state_t *state) {
     tcg_pop_block_repeat(state);
 }
 
-static uint32_t tcg_block_cycles(teak_tcg_core_t *core, const teak_tcg_block_t *block) {
-    const teak_insn_t *instruction = &block->instructions[0];
+static uint32_t tcg_block_cycles(TeakTcgCore *core, const TeakTcgBlock *block) {
+    const TeakInsn *instruction = &block->instructions[0];
     uint32_t cycles = block->instruction_count;
 
     if (instruction->opcode == TEAK_OP_REPEAT_IMMEDIATE)
@@ -5657,7 +5658,7 @@ static uint32_t tcg_block_cycles(teak_tcg_core_t *core, const teak_tcg_block_t *
     return cycles;
 }
 
-static TranslationBlock *tcg_prepare_block(teak_tcg_core_t *core, teak_tcg_block_t *block) {
+static TranslationBlock *tcg_prepare_block(TeakTcgCore *core, TeakTcgBlock *block) {
     TranslationBlock *tb;
     size_t max_instructions = TEAK_TCG_MAX_BLOCK_INSTRUCTIONS;
     int compile_error;
@@ -5675,7 +5676,7 @@ static TranslationBlock *tcg_prepare_block(teak_tcg_core_t *core, teak_tcg_block
         block->breaks_at_block_repeat_end = block->ends_block_repeat &&
             block->instructions[block->instruction_count - 1].opcode == TEAK_OP_BREAK;
 
-        const teak_tcg_block_cache_entry_t *cached = tcg_find_cached_block(core, block);
+        const TeakTcgBlockCacheEntry *cached = tcg_find_cached_block(core, block);
         if (cached != NULL) {
             tb = cached->tb;
             tcg_cache_block(core, block, tb, cached->mode);
@@ -5709,14 +5710,14 @@ static TranslationBlock *tcg_prepare_block(teak_tcg_core_t *core, teak_tcg_block
     return tb;
 }
 
-static void tcg_precompile_value_set(teak_tcg_precompile_value_t *value, uint16_t item) {
+static void tcg_precompile_value_set(TeakTcgPrecompileValue *value, uint16_t item) {
     value->kind = TEAK_TCG_PRECOMPILE_SET;
     value->values[0] = item;
     value->count = 1;
 }
 
-static bool tcg_precompile_value_merge(teak_tcg_precompile_value_t *destination,
-    const teak_tcg_precompile_value_t *source
+static bool tcg_precompile_value_merge(TeakTcgPrecompileValue *destination,
+    const TeakTcgPrecompileValue *source
 ) {
     if (destination->kind == TEAK_TCG_PRECOMPILE_UNKNOWN)
         return false;
@@ -5771,8 +5772,8 @@ static bool tcg_precompile_value_merge(teak_tcg_precompile_value_t *destination,
     return changed;
 }
 
-static bool tcg_precompile_state_merge(teak_tcg_precompile_state_t *destination,
-    const teak_tcg_precompile_state_t *source
+static bool tcg_precompile_state_merge(TeakTcgPrecompileState *destination,
+    const TeakTcgPrecompileState *source
 ) {
     bool changed = false;
 
@@ -5789,7 +5790,7 @@ static bool tcg_precompile_state_merge(teak_tcg_precompile_state_t *destination,
     return changed;
 }
 
-static teak_tcg_precompile_value_t *tcg_precompile_register(teak_tcg_precompile_state_t *state,
+static TeakTcgPrecompileValue *tcg_precompile_register(TeakTcgPrecompileState *state,
     uint8_t register_code
 ) {
     if (register_code < 6)
@@ -5801,7 +5802,7 @@ static teak_tcg_precompile_value_t *tcg_precompile_register(teak_tcg_precompile_
     return NULL;
 }
 
-static void tcg_precompile_value_add(teak_tcg_precompile_value_t *value, int32_t operand) {
+static void tcg_precompile_value_add(TeakTcgPrecompileValue *value, int32_t operand) {
     if (value->kind == TEAK_TCG_PRECOMPILE_SET) {
         for (size_t i = 0; i < value->count; i++)
             value->values[i] = (uint16_t) ((int16_t) value->values[i] + operand);
@@ -5820,8 +5821,8 @@ static void tcg_precompile_value_add(teak_tcg_precompile_value_t *value, int32_t
     value->maximum = maximum;
 }
 
-static void tcg_precompile_data_read(teak_tcg_core_t *core, const teak_tcg_precompile_value_t *address,
-    teak_tcg_precompile_value_t *result
+static void tcg_precompile_data_read(TeakTcgCore *core, const TeakTcgPrecompileValue *address,
+    TeakTcgPrecompileValue *result
 ) {
     uint16_t addresses[TEAK_TCG_PRECOMPILE_VALUES];
     size_t count;
@@ -5856,7 +5857,7 @@ static void tcg_precompile_data_read(teak_tcg_core_t *core, const teak_tcg_preco
     }
 }
 
-static void tcg_precompile_set_flags(teak_tcg_precompile_state_t *state, uint8_t accumulator_index,
+static void tcg_precompile_set_flags(TeakTcgPrecompileState *state, uint8_t accumulator_index,
     int32_t comparison
 ) {
     state->flags_source = accumulator_index == 0 ? TEAK_TCG_PRECOMPILE_FLAGS_A0 :
@@ -5864,11 +5865,11 @@ static void tcg_precompile_set_flags(teak_tcg_precompile_state_t *state, uint8_t
     state->comparison = comparison;
 }
 
-static void tcg_precompile_apply_instruction(teak_tcg_core_t *core, teak_tcg_precompile_state_t *state,
-    const teak_insn_t *instruction
+static void tcg_precompile_apply_instruction(TeakTcgCore *core, TeakTcgPrecompileState *state,
+    const TeakInsn *instruction
 ) {
-    teak_tcg_precompile_value_t *destination;
-    teak_tcg_precompile_value_t *source;
+    TeakTcgPrecompileValue *destination;
+    TeakTcgPrecompileValue *source;
 
     switch (instruction->opcode) {
         case TEAK_OP_MOV_IMM_REGISTER:
@@ -5887,7 +5888,7 @@ static void tcg_precompile_apply_instruction(teak_tcg_core_t *core, teak_tcg_pre
             destination = tcg_precompile_register(state, instruction->destination_register_code);
             source = tcg_precompile_register(state, instruction->register_code);
             if (destination != NULL)
-                *destination = source != NULL ? *source : (teak_tcg_precompile_value_t) {};
+                *destination = source != NULL ? *source : (TeakTcgPrecompileValue) {};
             state->flags_source = TEAK_TCG_PRECOMPILE_FLAGS_UNKNOWN;
             break;
 
@@ -5907,7 +5908,7 @@ static void tcg_precompile_apply_instruction(teak_tcg_core_t *core, teak_tcg_pre
             break;
 
         case TEAK_OP_MOV_DATA_IMM16_ACCUMULATOR: {
-            teak_tcg_precompile_value_t address = {};
+            TeakTcgPrecompileValue address = {};
 
             tcg_precompile_value_set(&address, instruction->expansion);
             tcg_precompile_data_read(core, &address, &state->a[instruction->accumulator_index]);
@@ -5986,7 +5987,7 @@ static void tcg_precompile_apply_instruction(teak_tcg_core_t *core, teak_tcg_pre
     }
 }
 
-static bool tcg_precompile_value_refine(teak_tcg_precompile_value_t *value, teak_condition_t condition,
+static bool tcg_precompile_value_refine(TeakTcgPrecompileValue *value, TeakCondition condition,
     int32_t comparison, bool taken
 ) {
     int32_t minimum = INT16_MIN;
@@ -6071,8 +6072,8 @@ static bool tcg_precompile_value_refine(teak_tcg_precompile_value_t *value, teak
     return output != 0;
 }
 
-static bool tcg_precompile_refine(teak_tcg_precompile_state_t *state, teak_condition_t condition, bool taken) {
-    teak_tcg_precompile_value_t *value;
+static bool tcg_precompile_refine(TeakTcgPrecompileState *state, TeakCondition condition, bool taken) {
+    TeakTcgPrecompileValue *value;
 
     switch (state->flags_source) {
         case TEAK_TCG_PRECOMPILE_FLAGS_A0:
@@ -6087,15 +6088,15 @@ static bool tcg_precompile_refine(teak_tcg_precompile_state_t *state, teak_condi
     return tcg_precompile_value_refine(value, condition, state->comparison, taken);
 }
 
-static void tcg_precompile_enqueue(teak_tcg_precompile_node_t **nodes, GQueue *queue, uint32_t address,
-    const teak_tcg_precompile_state_t *state
+static void tcg_precompile_enqueue(TeakTcgPrecompileNode **nodes, GQueue *queue, uint32_t address,
+    const TeakTcgPrecompileState *state
 ) {
     uint16_t pc = (uint16_t) address;
-    teak_tcg_precompile_node_t *node = nodes[pc];
+    TeakTcgPrecompileNode *node = nodes[pc];
     bool changed;
 
     if (node == NULL) {
-        node = g_new0(teak_tcg_precompile_node_t, 1);
+        node = g_new0(TeakTcgPrecompileNode, 1);
         node->pc = pc;
         nodes[pc] = node;
     }
@@ -6112,8 +6113,8 @@ static void tcg_precompile_enqueue(teak_tcg_precompile_node_t **nodes, GQueue *q
     }
 }
 
-static void tcg_precompile_enqueue_value(teak_tcg_precompile_node_t **nodes, GQueue *queue,
-    const teak_tcg_precompile_value_t *value, const teak_tcg_precompile_state_t *state
+static void tcg_precompile_enqueue_value(TeakTcgPrecompileNode **nodes, GQueue *queue,
+    const TeakTcgPrecompileValue *value, const TeakTcgPrecompileState *state
 ) {
     if (value->kind == TEAK_TCG_PRECOMPILE_SET) {
         for (size_t i = 0; i < value->count; i++)
@@ -6125,17 +6126,17 @@ static void tcg_precompile_enqueue_value(teak_tcg_precompile_node_t **nodes, GQu
     }
 }
 
-size_t teak_tcg_precompile_entry(teak_tcg_core_t *core, uint32_t entry) {
-    teak_tcg_precompile_node_t **nodes = g_new0(teak_tcg_precompile_node_t *,
+size_t teak_tcg_precompile_entry(TeakTcgCore *core, uint32_t entry) {
+    TeakTcgPrecompileNode **nodes = g_new0(TeakTcgPrecompileNode *,
         (size_t) TEAK_PROGRAM_ADDRESS_MASK + 1);
     bool *compiled = g_new0(bool, (size_t) TEAK_PROGRAM_ADDRESS_MASK + 1);
     GQueue *queue = g_queue_new();
-    teak_tcg_precompile_state_t initial_state = {};
+    TeakTcgPrecompileState initial_state = {};
     size_t blocks = 0;
 
     uint32_t saved_pc = core->state.pc;
     uint32_t saved_error_address = core->translation_error_address;
-    teak_translation_error_t saved_error = core->translation_error;
+    TeakTranslationError saved_error = core->translation_error;
     uint8_t saved_bcn = core->state.bcn;
     uint8_t saved_lp = core->state.lp;
     uint8_t saved_repeat_active = core->state.repeat_active;
@@ -6146,9 +6147,9 @@ size_t teak_tcg_precompile_entry(teak_tcg_core_t *core, uint32_t entry) {
         tcg_precompile_enqueue(nodes, queue, teak_interrupt_vectors[i], &initial_state);
 
     while (!g_queue_is_empty(queue)) {
-        teak_tcg_precompile_node_t *node = g_queue_pop_head(queue);
-        teak_tcg_block_t block;
-        teak_tcg_precompile_state_t state = node->state;
+        TeakTcgPrecompileNode *node = g_queue_pop_head(queue);
+        TeakTcgBlock block;
+        TeakTcgPrecompileState state = node->state;
 
         node->queued = false;
         core->state.pc = node->pc;
@@ -6166,14 +6167,14 @@ size_t teak_tcg_precompile_entry(teak_tcg_core_t *core, uint32_t entry) {
         }
         for (size_t i = 0; i < block.instruction_count; i++)
             tcg_precompile_apply_instruction(core, &state, &block.instructions[i]);
-        const teak_insn_t *last = &block.instructions[block.instruction_count - 1];
+        const TeakInsn *last = &block.instructions[block.instruction_count - 1];
         uint16_t fallthrough = (uint16_t) (last->address + last->words);
 
         switch (last->opcode) {
             case TEAK_OP_BRANCH_ABSOLUTE:
             case TEAK_OP_BRANCH_RELATIVE: {
-                teak_tcg_precompile_state_t taken = state;
-                teak_tcg_precompile_state_t not_taken = state;
+                TeakTcgPrecompileState taken = state;
+                TeakTcgPrecompileState not_taken = state;
 
                 if (last->condition == TEAK_COND_TRUE) {
                     tcg_precompile_enqueue(nodes, queue, last->branch_target, &state);
@@ -6236,8 +6237,8 @@ size_t teak_tcg_precompile_entry(teak_tcg_core_t *core, uint32_t entry) {
 }
 
 static uint32_t tcg_repeat_stop_repc(
-    const teak_tcg_core_t *core,
-    const teak_tcg_block_t *block,
+    const TeakTcgCore *core,
+    const TeakTcgBlock *block,
     uint32_t block_cycles,
     size_t max_cycles
 ) {
@@ -6255,7 +6256,7 @@ static uint32_t tcg_repeat_stop_repc(
     return iterations - stop_iterations;
 }
 
-static void tcg_flush_cycles(teak_tcg_core_t *core) {
+static void tcg_flush_cycles(TeakTcgCore *core) {
     assert(core->advanced_cycles <= core->last_block_cycles);
     uint32_t cycles = core->last_block_cycles - core->advanced_cycles;
 
@@ -6264,27 +6265,27 @@ static void tcg_flush_cycles(teak_tcg_core_t *core) {
     core->advanced_cycles = core->last_block_cycles;
 }
 
-static teak_tcg_chain_link_t *tcg_chain_exit_select_link(teak_tcg_chain_exit_t *chain_exit, uint32_t pc) {
+static TeakTcgChainLink *tcg_chain_exit_select_link(TeakTcgChainExit *chain_exit, uint32_t pc) {
     for (size_t i = 0; i < ARRAY_SIZE(chain_exit->links); i++) {
-        teak_tcg_chain_link_t *link = &chain_exit->links[i];
+        TeakTcgChainLink *link = &chain_exit->links[i];
         if (link->cache_generation == tcg_block_cache_generation && link->pc == pc)
             return link;
     }
     for (size_t i = 0; i < ARRAY_SIZE(chain_exit->links); i++) {
-        teak_tcg_chain_link_t *link = &chain_exit->links[i];
+        TeakTcgChainLink *link = &chain_exit->links[i];
         if (link->cache_generation != tcg_block_cache_generation)
             return link;
     }
 
-    teak_tcg_chain_link_t *link = &chain_exit->links[chain_exit->next_link];
+    TeakTcgChainLink *link = &chain_exit->links[chain_exit->next_link];
     chain_exit->next_link = (chain_exit->next_link + 1) % ARRAY_SIZE(chain_exit->links);
     return link;
 }
 
 static void tcg_chain_exit_link(
-    teak_tcg_chain_exit_t *chain_exit,
-    const teak_state_t *state,
-    const teak_tcg_block_cache_entry_t *entry
+    TeakTcgChainExit *chain_exit,
+    const TeakState *state,
+    const TeakTcgBlockCacheEntry *entry
 ) {
     if (state->repeat_active || state->fetch_split_pending)
         return;
@@ -6295,8 +6296,8 @@ static void tcg_chain_exit_link(
     if (chain_exit->source_mode.specialized)
         g_assert(tcg_mode_is_compatible(entry->mode, chain_exit->source_mode));
 
-    teak_tcg_chain_link_t *link = tcg_chain_exit_select_link(chain_exit, state->pc);
-    *link = (teak_tcg_chain_link_t) {
+    TeakTcgChainLink *link = tcg_chain_exit_select_link(chain_exit, state->pc);
+    *link = (TeakTcgChainLink) {
         .cache_generation = tcg_block_cache_generation,
         .code = entry->tb->tc.ptr,
         .pc = state->pc,
@@ -6315,9 +6316,9 @@ void *HELPER(teak_tcg_chain)(
     uint32_t block_pc,
     void *chain_exit
 ) {
-    teak_state_t *state = opaque;
-    teak_tcg_core_t *core = container_of(state, teak_tcg_core_t, state);
-    teak_tcg_block_cache_entry_t *entry;
+    TeakState *state = opaque;
+    TeakTcgCore *core = container_of(state, TeakTcgCore, state);
+    TeakTcgBlockCacheEntry *entry;
 
     g_assert(block_cycles != 0);
 
@@ -6365,8 +6366,8 @@ void *HELPER(teak_tcg_chain)(
 }
 
 static bool tcg_execute_prepared_block(
-    teak_tcg_core_t *core,
-    const teak_tcg_block_t *block,
+    TeakTcgCore *core,
+    const TeakTcgBlock *block,
     TranslationBlock *tb,
     size_t max_cycles
 ) {
@@ -6392,8 +6393,8 @@ static bool tcg_execute_prepared_block(
     return true;
 }
 
-bool teak_tcg_execute_block(teak_tcg_core_t *core) {
-    teak_tcg_block_t block;
+bool teak_tcg_execute_block(TeakTcgCore *core) {
+    TeakTcgBlock block;
     TranslationBlock *tb;
     uint32_t block_cycles;
 
@@ -6418,7 +6419,12 @@ bool teak_tcg_execute_block(teak_tcg_core_t *core) {
     return true;
 }
 
-static bool tcg_execute_slice_block(teak_tcg_core_t *core, const teak_tcg_block_t *block, TranslationBlock *tb, size_t max_cycles) {
+static bool tcg_execute_slice_block(
+    TeakTcgCore *core,
+    const TeakTcgBlock *block,
+    TranslationBlock *tb,
+    size_t max_cycles
+) {
     bool stable_block = !core->state.lp;
 
     do {
@@ -6451,9 +6457,9 @@ static bool tcg_execute_slice_block(teak_tcg_core_t *core, const teak_tcg_block_
     return true;
 }
 
-static bool tcg_execute_cached_slice(teak_tcg_core_t *core, teak_tcg_block_cache_entry_t *entry, size_t max_cycles) {
+static bool tcg_execute_cached_slice(TeakTcgCore *core, TeakTcgBlockCacheEntry *entry, size_t max_cycles) {
     while (true) {
-        teak_tcg_block_cache_entry_t *next;
+        TeakTcgBlockCacheEntry *next;
         size_t remaining_cycles = max_cycles - core->last_block_cycles;
 
         if (!tcg_execute_prepared_block(core, &entry->block, entry->tb, remaining_cycles))
@@ -6480,8 +6486,8 @@ static bool tcg_execute_cached_slice(teak_tcg_core_t *core, teak_tcg_block_cache
 }
 
 static bool __attribute__((noinline))
-tcg_execute_slice_slow(teak_tcg_core_t *core, size_t max_cycles) {
-    teak_tcg_block_t block;
+tcg_execute_slice_slow(TeakTcgCore *core, size_t max_cycles) {
+    TeakTcgBlock block;
     TranslationBlock *tb = tcg_prepare_block(core, &block);
 
     if (tb == NULL)
@@ -6489,8 +6495,8 @@ tcg_execute_slice_slow(teak_tcg_core_t *core, size_t max_cycles) {
     return tcg_execute_slice_block(core, &block, tb, max_cycles);
 }
 
-bool teak_tcg_execute_slice(teak_tcg_core_t *core, size_t max_cycles) {
-    teak_tcg_block_cache_entry_t *entry;
+bool teak_tcg_execute_slice(TeakTcgCore *core, size_t max_cycles) {
+    TeakTcgBlockCacheEntry *entry;
     bool success;
 
     assert(max_cycles != 0);

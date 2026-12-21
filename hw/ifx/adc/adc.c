@@ -1,6 +1,4 @@
-/*
- * ADC
- * */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 
 #include <math.h>
@@ -15,8 +13,8 @@
 #include "regs.h"
 #include "hw/ifx/mod.h"
 
-#define TYPE_PMB887X_ADC    "pmb887x-adc"
-#define PMB887X_ADC(obj)    OBJECT_CHECK(pmb887x_adc_t, (obj), TYPE_PMB887X_ADC)
+#define TYPE_IFX_ADC    "ifx-adc"
+OBJECT_DECLARE_SIMPLE_TYPE(IfxAdc, IFX_ADC)
 
 #define ADC_ZERO_VALUE      0x800
 #define ADC_MAX_VALUE       0xFFF
@@ -30,12 +28,11 @@
 #define ADC_WAKEUP_CYCLES               373
 #define ADC_SAMPLE_CYCLES_PER_DIVIDER   32
 
-typedef enum pmb887x_adc_input_t pmb887x_adc_input_t;
-typedef struct pmb887x_adc_amplifier_t pmb887x_adc_amplifier_t;
-typedef struct pmb887x_adc_mode_t pmb887x_adc_mode_t;
-typedef struct pmb887x_adc_t pmb887x_adc_t;
+typedef enum IfxAdcInput IfxAdcInput;
+typedef struct IfxAdcAmplifier IfxAdcAmplifier;
+typedef struct IfxAdcMode IfxAdcMode;
 
-enum pmb887x_adc_input_t {
+enum IfxAdcInput {
     ADC_INPUT_NONE,
     ADC_INPUT_M0,
     ADC_INPUT_M1,
@@ -52,21 +49,21 @@ enum pmb887x_adc_input_t {
  * voltage and joins the two inputs of a differential mode with another one.
  * The values are fitted to measured hardware.
  */
-struct pmb887x_adc_amplifier_t {
+struct IfxAdcAmplifier {
     double gain;
     double bias_volts;
     double bias_ohms;
     double cross_ohms;
 };
 
-struct pmb887x_adc_mode_t {
-    const pmb887x_adc_amplifier_t *amplifier;
-    pmb887x_adc_input_t input;
-    pmb887x_adc_input_t reference;
+struct IfxAdcMode {
+    const IfxAdcAmplifier *amplifier;
+    IfxAdcInput input;
+    IfxAdcInput reference;
     int polarity;
 };
 
-struct pmb887x_adc_t {
+struct IfxAdc {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
@@ -74,8 +71,8 @@ struct pmb887x_adc_t {
 
     qemu_irq irq[2];
 
-    pmb887x_clc_reg_t clc;
-    pmb887x_src_reg_t src[2];
+    IfxClc clc;
+    IfxSrc src[2];
 
     uint32_t pllcon;
     uint32_t con0;
@@ -107,13 +104,13 @@ static const char *const INPUT_NAMES[ADC_INPUT_COUNT] = {
     [ADC_INPUT_M10] = "M10",
 };
 
-static const pmb887x_adc_amplifier_t SINGLE_A = { 0.5, 0.48, 538e3 };
-static const pmb887x_adc_amplifier_t SINGLE_B = { 1.0, 0.40, 597e3 };
-static const pmb887x_adc_amplifier_t SINGLE_M10 = { 0.4, 0.50, 131e3 };
-static const pmb887x_adc_amplifier_t DIFFERENTIAL_A = { 0.5, 0.60, 672e3, 2688e3 };
-static const pmb887x_adc_amplifier_t DIFFERENTIAL_B = { 1.0, 0.60, 896e3, 1792e3 };
+static const IfxAdcAmplifier SINGLE_A = { 0.5, 0.48, 538e3 };
+static const IfxAdcAmplifier SINGLE_B = { 1.0, 0.40, 597e3 };
+static const IfxAdcAmplifier SINGLE_M10 = { 0.4, 0.50, 131e3 };
+static const IfxAdcAmplifier DIFFERENTIAL_A = { 0.5, 0.60, 672e3, 2688e3 };
+static const IfxAdcAmplifier DIFFERENTIAL_B = { 1.0, 0.60, 896e3, 1792e3 };
 
-static const pmb887x_adc_mode_t MODES[] = {
+static const IfxAdcMode MODES[] = {
     [ADC_CTRL_MX_M0]    = { &SINGLE_A, ADC_INPUT_M0, ADC_INPUT_NONE, 1 },
     [ADC_CTRL_MX_M1]    = { &SINGLE_A, ADC_INPUT_M1, ADC_INPUT_NONE, 1 },
     [ADC_CTRL_MX_M2]    = { &SINGLE_A, ADC_INPUT_M2, ADC_INPUT_NONE, 1 },
@@ -136,9 +133,9 @@ static const pmb887x_adc_mode_t MODES[] = {
 };
 
 static AnalogLoad adc_get_loaded_input(
-    pmb887x_adc_t *p,
-    pmb887x_adc_input_t input,
-    const pmb887x_adc_amplifier_t *amplifier,
+    IfxAdc *p,
+    IfxAdcInput input,
+    const IfxAdcAmplifier *amplifier,
     double current
 ) {
     AnalogLoad load = analog_wire_get_load(p->wires[input], NULL);
@@ -147,8 +144,8 @@ static AnalogLoad adc_get_loaded_input(
     return load;
 }
 
-static double adc_get_amplifier_volts(pmb887x_adc_t *p, const pmb887x_adc_mode_t *mode) {
-    const pmb887x_adc_amplifier_t *amplifier = mode->amplifier;
+static double adc_get_amplifier_volts(IfxAdc *p, const IfxAdcMode *mode) {
+    const IfxAdcAmplifier *amplifier = mode->amplifier;
     uint32_t current_steps = (p->con1 & ADC_CTRL_TC) >> ADC_CTRL_TC_SHIFT;
     double input_current = mode->input == ADC_INPUT_M10 ? 0 : current_steps * ADC_CURRENT_STEP_AMPERES;
     AnalogLoad input = adc_get_loaded_input(p, mode->input, amplifier, input_current);
@@ -162,8 +159,8 @@ static double adc_get_amplifier_volts(pmb887x_adc_t *p, const pmb887x_adc_mode_t
     return open_volts * amplifier->cross_ohms / (amplifier->cross_ohms + source_ohms);
 }
 
-static uint16_t adc_measure(pmb887x_adc_t *p, uint32_t mx) {
-    const pmb887x_adc_mode_t *mode = mx < ARRAY_SIZE(MODES) ? &MODES[mx] : NULL;
+static uint16_t adc_measure(IfxAdc *p, uint32_t mx) {
+    const IfxAdcMode *mode = mx < ARRAY_SIZE(MODES) ? &MODES[mx] : NULL;
     if (!mode || !mode->amplifier) {
         DEBUG_GUEST_ERROR(&p->dbg, "unsupported measurement mode %02X\n", mx);
         return ADC_ZERO_VALUE;
@@ -178,8 +175,8 @@ static uint16_t adc_measure(pmb887x_adc_t *p, uint32_t mx) {
     return data;
 }
 
-static uint32_t adc_get_kernel_hz(pmb887x_adc_t *p) {
-    uint32_t module_hz = pmb887x_clc_get_hz(&p->clc);
+static uint32_t adc_get_kernel_hz(IfxAdc *p) {
+    uint32_t module_hz = ifx_clc_get_hz(&p->clc);
     uint32_t numerator = (p->pllcon & ADC_CLK_K) >> ADC_CLK_K_SHIFT;
     uint32_t denominator = (p->pllcon & ADC_CLK_L) >> ADC_CLK_L_SHIFT;
 
@@ -188,12 +185,12 @@ static uint32_t adc_get_kernel_hz(pmb887x_adc_t *p) {
     return muldiv64(module_hz, numerator, denominator);
 }
 
-static int64_t adc_cycles_to_ns(pmb887x_adc_t *p, uint32_t cycles) {
+static int64_t adc_cycles_to_ns(IfxAdc *p, uint32_t cycles) {
     uint32_t kernel_hz = adc_get_kernel_hz(p);
     return kernel_hz ? muldiv64_round_up(cycles, NANOSECONDS_PER_SECOND, kernel_hz) : 0;
 }
 
-static uint32_t adc_get_sample_cycles(pmb887x_adc_t *p) {
+static uint32_t adc_get_sample_cycles(IfxAdc *p) {
     switch (p->con1 & ADC_CTRL_FREQ) {
         case ADC_CTRL_FREQ_DIV_640: return 640 * ADC_SAMPLE_CYCLES_PER_DIVIDER;
         case ADC_CTRL_FREQ_DIV_320: return 320 * ADC_SAMPLE_CYCLES_PER_DIVIDER;
@@ -206,26 +203,26 @@ static uint32_t adc_get_sample_cycles(pmb887x_adc_t *p) {
     }
 }
 
-static bool adc_is_busy(pmb887x_adc_t *p) {
+static bool adc_is_busy(IfxAdc *p) {
     if (!(p->con1 & ADC_CTRL_ADCON))
         return true;
     return p->is_converting && qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) >= p->sample_start_ns;
 }
 
-static void adc_schedule_sample(pmb887x_adc_t *p, int64_t start_ns) {
+static void adc_schedule_sample(IfxAdc *p, int64_t start_ns) {
     p->sample_start_ns = start_ns;
     p->sample_end_ns = start_ns + adc_cycles_to_ns(p, ADC_CONVERSION_CYCLES);
     if (adc_get_kernel_hz(p) != 0)
         timer_mod(p->timer, p->sample_end_ns);
 }
 
-static void adc_start_group(pmb887x_adc_t *p, int64_t start_ns) {
+static void adc_start_group(IfxAdc *p, int64_t start_ns) {
     p->group_start_ns = start_ns;
     p->is_reference_sample = false;
     adc_schedule_sample(p, start_ns);
 }
 
-static void adc_start_sequence(pmb887x_adc_t *p, int64_t start_ns) {
+static void adc_start_sequence(IfxAdc *p, int64_t start_ns) {
     if (p->is_converting || !(p->con1 & ADC_CTRL_ADCON) || start_ns < p->wakeup_end_ns)
         return;
 
@@ -233,23 +230,23 @@ static void adc_start_sequence(pmb887x_adc_t *p, int64_t start_ns) {
     adc_start_group(p, start_ns);
 }
 
-static void adc_stop_sequence(pmb887x_adc_t *p) {
+static void adc_stop_sequence(IfxAdc *p) {
     timer_del(p->timer);
     p->timer_remaining_ns = 0;
     p->is_converting = false;
 }
 
-static void adc_store_sample(pmb887x_adc_t *p, uint16_t value, bool is_last) {
+static void adc_store_sample(IfxAdc *p, uint16_t value, bool is_last) {
     p->data[p->sample_index] = value;
     p->stat = (p->stat & ADC_STAT_READY) | p->sample_index;
     if (is_last) {
         p->stat |= ADC_STAT_READY;
-        pmb887x_src_update(&p->src[0], 0, MOD_SRC_SETR);
+        ifx_src_update(&p->src[0], 0, MOD_SRC_SETR);
     }
     p->sample_index = is_last ? 0 : p->sample_index + 1;
 }
 
-static void adc_complete_sample(pmb887x_adc_t *p) {
+static void adc_complete_sample(IfxAdc *p) {
     uint32_t mode = (p->con1 & ADC_CTRL_MX) >> ADC_CTRL_MX_SHIFT;
     uint32_t reference_mode = (p->con1 & ADC_CTRL_MXREF) >> ADC_CTRL_MXREF_SHIFT;
     bool is_last = p->sample_index == (p->con1 & ADC_CTRL_BUFSIZE) >> ADC_CTRL_BUFSIZE_SHIFT;
@@ -273,19 +270,19 @@ static void adc_complete_sample(pmb887x_adc_t *p) {
     }
 }
 
-static void adc_complete_elapsed_samples(pmb887x_adc_t *p, int64_t time_ns) {
+static void adc_complete_elapsed_samples(IfxAdc *p, int64_t time_ns) {
     while (timer_pending(p->timer) && p->sample_end_ns <= time_ns)
         adc_complete_sample(p);
 }
 
 static void adc_timer_callback(void *opaque) {
-    pmb887x_adc_t *p = opaque;
+    IfxAdc *p = opaque;
     adc_complete_sample(p);
     adc_complete_elapsed_samples(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 }
 
-void pmb887x_adc_set_trigger(DeviceState *dev, bool level, int64_t timestamp_ns) {
-    pmb887x_adc_t *p = PMB887X_ADC(dev);
+void ifx_adc_set_trigger(DeviceState *dev, bool level, int64_t timestamp_ns) {
+    IfxAdc *p = IFX_ADC(dev);
     bool is_rising_edge = level && !p->is_triggered;
     p->is_triggered = level;
     if (!is_rising_edge || !(p->con1 & ADC_CTRL_ENTRIG))
@@ -295,7 +292,7 @@ void pmb887x_adc_set_trigger(DeviceState *dev, bool level, int64_t timestamp_ns)
     adc_start_sequence(p, timestamp_ns);
 }
 
-static void adc_write_ctrl(pmb887x_adc_t *p, uint32_t value) {
+static void adc_write_ctrl(IfxAdc *p, uint32_t value) {
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     adc_complete_elapsed_samples(p, now);
 
@@ -315,11 +312,11 @@ static void adc_write_ctrl(pmb887x_adc_t *p, uint32_t value) {
 }
 
 static void adc_clock_changed(void *opaque) {
-    pmb887x_adc_t *p = opaque;
+    IfxAdc *p = opaque;
 
     if (adc_get_kernel_hz(p) == 0) {
-        pmb887x_clc_pause_timer(p->timer, &p->timer_remaining_ns);
-    } else if (pmb887x_clc_resume_timer(p->timer, &p->timer_remaining_ns)) {
+        ifx_clc_pause_timer(p->timer, &p->timer_remaining_ns);
+    } else if (ifx_clc_resume_timer(p->timer, &p->timer_remaining_ns)) {
         int64_t paused_start_ns = p->sample_start_ns;
         p->sample_end_ns = timer_expire_time_ns(p->timer);
         p->sample_start_ns = p->sample_end_ns - adc_cycles_to_ns(p, ADC_CONVERSION_CYCLES);
@@ -330,12 +327,12 @@ static void adc_clock_changed(void *opaque) {
 }
 
 static uint64_t adc_io_read(void *opaque, hwaddr haddr, unsigned size) {
-    pmb887x_adc_t *p = opaque;
+    IfxAdc *p = opaque;
 
     uint64_t value = 0;
     switch (haddr) {
         case ADC_CLC:
-            value = pmb887x_clc_get(&p->clc);
+            value = ifx_clc_get(&p->clc);
             break;
 
         case ADC_ID:
@@ -368,11 +365,11 @@ static uint64_t adc_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case ADC_SRC0:
-            value = pmb887x_src_get(&p->src[0]);
+            value = ifx_src_get(&p->src[0]);
             break;
 
         case ADC_SRC1:
-            value = pmb887x_src_get(&p->src[1]);
+            value = ifx_src_get(&p->src[1]);
             break;
 
         default:
@@ -384,11 +381,11 @@ static uint64_t adc_io_read(void *opaque, hwaddr haddr, unsigned size) {
 }
 
 static void adc_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
-    pmb887x_adc_t *p = opaque;
+    IfxAdc *p = opaque;
 
     switch (haddr) {
         case ADC_CLC:
-            pmb887x_clc_set(&p->clc, value);
+            ifx_clc_set(&p->clc, value);
             break;
 
         case ADC_CLK:
@@ -405,11 +402,11 @@ static void adc_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
             break;
 
         case ADC_SRC0:
-            pmb887x_src_set(&p->src[0], value);
+            ifx_src_set(&p->src[0], value);
             break;
 
         case ADC_SRC1:
-            pmb887x_src_set(&p->src[1], value);
+            ifx_src_set(&p->src[1], value);
             break;
 
         default:
@@ -429,10 +426,10 @@ static const MemoryRegionOps io_ops = {
 };
 
 static void adc_init(Object *obj) {
-    pmb887x_adc_t *p = PMB887X_ADC(obj);
-    pmb887x_clc_init(&p->clc, DEVICE(obj));
-    pmb887x_clc_set_callback(&p->clc, adc_clock_changed, p);
-    memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-adc", ADC_IO_SIZE);
+    IfxAdc *p = IFX_ADC(obj);
+    ifx_clc_init(&p->clc, DEVICE(obj));
+    ifx_clc_set_callback(&p->clc, adc_clock_changed, p);
+    memory_region_init_io(&p->mmio, obj, &io_ops, p, "ifx-adc", ADC_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 
     for (size_t i = 0; i < ARRAY_SIZE(p->irq); i++)
@@ -443,13 +440,13 @@ static void adc_init(Object *obj) {
 }
 
 static void adc_reset(DeviceState *dev) {
-    pmb887x_adc_t *p = PMB887X_ADC(dev);
+    IfxAdc *p = IFX_ADC(dev);
 
     adc_stop_sequence(p);
-    pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
+    ifx_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
 
     for (size_t i = 0; i < ARRAY_SIZE(p->src); i++)
-        pmb887x_src_reset(&p->src[i]);
+        ifx_src_reset(&p->src[i]);
 
     p->pllcon = 0;
     p->con0 = 0;
@@ -465,25 +462,25 @@ static void adc_reset(DeviceState *dev) {
 }
 
 static void adc_realize(DeviceState *dev, Error **errp) {
-    pmb887x_adc_t *p = PMB887X_ADC(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_adc_debug_regs);
-    pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
+    IfxAdc *p = IFX_ADC(dev);
+    ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_adc_debug_regs);
+    ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
-    pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
+    ifx_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
 
     for (size_t i = 0; i < ARRAY_SIZE(p->irq); i++)
-        pmb887x_src_init(&p->src[i], p->irq[i]);
+        ifx_src_init(&p->src[i], p->irq[i]);
     p->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, adc_timer_callback, p);
 }
 
 static void adc_unrealize(DeviceState *dev) {
-    pmb887x_adc_t *p = PMB887X_ADC(dev);
+    IfxAdc *p = IFX_ADC(dev);
 
     timer_free(p->timer);
 }
 
 static const Property adc_properties[] = {
-    DEFINE_PROP_UINT32("revision", pmb887x_adc_t, revision, 0),
+    DEFINE_PROP_UINT32("revision", IfxAdc, revision, 0),
 };
 
 static void adc_class_init(ObjectClass *klass, const void *data) {
@@ -495,9 +492,9 @@ static void adc_class_init(ObjectClass *klass, const void *data) {
 }
 
 static const TypeInfo adc_info = {
-    .name           = TYPE_PMB887X_ADC,
+    .name           = TYPE_IFX_ADC,
     .parent         = TYPE_SYS_BUS_DEVICE,
-    .instance_size  = sizeof(pmb887x_adc_t),
+    .instance_size  = sizeof(IfxAdc),
     .instance_init  = adc_init,
     .class_init     = adc_class_init,
 };

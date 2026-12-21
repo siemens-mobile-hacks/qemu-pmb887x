@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
 
@@ -17,13 +18,13 @@ static const DebugIoFormat dsp_device_debug_format = {
     .print = dsp_device_debug_print,
 };
 
-dsp_device_t *dsp_device_create(
-    const pmb887x_dsp_peripheral_config_t *config,
+DspDevice *dsp_device_create(
+    const IfxDspPeripheralConfig *config,
     const DebugChannel *parent,
-    const dsp_device_ops_t *ops,
+    const DspDeviceOps *ops,
     void *state
 ) {
-    dsp_device_t *device = g_new0(dsp_device_t, 1);
+    DspDevice *device = g_new0(DspDevice, 1);
     device->config = config;
     device->ops = ops;
     device->state = state;
@@ -34,17 +35,17 @@ dsp_device_t *dsp_device_create(
     return device;
 }
 
-static void dsp_device_destroy(dsp_device_t *device) {
+static void dsp_device_destroy(DspDevice *device) {
     device->ops->destroy(device);
     debug_channel_cleanup(&device->dbg);
     g_free(device);
 }
 
-static dsp_device_t *dsp_bus_create_device(dsp_bus_t *bus, const pmb887x_dsp_peripheral_config_t *config) {
-    dsp_device_t *device;
+static DspDevice *dsp_bus_create_device(DspBus *bus, const IfxDspPeripheralConfig *config) {
+    DspDevice *device;
 
     switch (config->type) {
-        case PMB887X_DSP_PERIPHERAL_AFE:
+        case IFX_DSP_PERIPHERAL_AFE:
             g_assert(bus->interrupt != NULL);
 
             device = afe_create(config, bus->dbg, bus->interrupt, &bus->host,
@@ -52,88 +53,88 @@ static dsp_device_t *dsp_bus_create_device(dsp_bus_t *bus, const pmb887x_dsp_per
             bus->afe = device;
             return device;
 
-        case PMB887X_DSP_PERIPHERAL_BASEBAND:
+        case IFX_DSP_PERIPHERAL_BASEBAND:
             g_assert(bus->interrupt != NULL);
 
             device = baseband_create(config, bus->dbg, bus->interrupt, &bus->host);
             bus->baseband = device;
             return device;
 
-        case PMB887X_DSP_PERIPHERAL_DSP:
+        case IFX_DSP_PERIPHERAL_DSP:
             device = control_create(config, bus->dbg, &bus->host);
             bus->dsp = device;
             return device;
 
-        case PMB887X_DSP_PERIPHERAL_CIPHER:
+        case IFX_DSP_PERIPHERAL_CIPHER:
             g_assert(bus->interrupt != NULL);
 
             device = cipher_create(config, bus->dbg, bus->interrupt, &bus->host);
             bus->cipher = device;
             return device;
 
-        case PMB887X_DSP_PERIPHERAL_CHANNEL_DECODER:
+        case IFX_DSP_PERIPHERAL_CHANNEL_DECODER:
             g_assert(bus->interrupt != NULL);
 
             device = chdec_create(config, bus->dbg, bus->interrupt);
             bus->channel_decoder = device;
             return device;
 
-        case PMB887X_DSP_PERIPHERAL_EQUALIZER:
+        case IFX_DSP_PERIPHERAL_EQUALIZER:
             g_assert(bus->interrupt != NULL);
 
             device = equalizer_create(config, bus->dbg, bus->interrupt);
             bus->equalizer = device;
             return device;
 
-        case PMB887X_DSP_PERIPHERAL_INTERRUPT:
+        case IFX_DSP_PERIPHERAL_INTERRUPT:
             device = dsp_int_create(config, bus->dbg, &bus->host);
             bus->interrupt = device;
             return device;
 
-        case PMB887X_DSP_PERIPHERAL_I2S:
+        case IFX_DSP_PERIPHERAL_I2S:
             g_assert(bus->interrupt != NULL);
             g_assert(bus->i2s_count < ARRAY_SIZE(bus->i2s));
 
-            const dsp_i2s_port_t *i2s_port = &bus->ports.i2s[bus->i2s_count];
+            const DspI2sPort *i2s_port = &bus->ports.i2s[bus->i2s_count];
             uint16_t interrupt_flag = (uint16_t) BIT(bus->i2s_count * 2);
             device = dsp_i2s_create(config, bus->dbg, bus->interrupt, &bus->host, i2s_port, interrupt_flag);
             bus->i2s[bus->i2s_count++] = device;
             return device;
 
-        case PMB887X_DSP_PERIPHERAL_I2S_TX:
+        case IFX_DSP_PERIPHERAL_I2S_TX:
             g_assert(bus->interrupt != NULL);
 
             device = dsp_i2s_tx_create(config, bus->dbg, bus->interrupt);
             bus->i2s_tx = device;
             return device;
 
-        case PMB887X_DSP_PERIPHERAL_MCS:
+        case IFX_DSP_PERIPHERAL_MCS:
             device = mcs_create(config, bus->dbg, &bus->host);
             bus->mcs = device;
             return device;
 
-        case PMB887X_DSP_PERIPHERAL_MODULATOR:
+        case IFX_DSP_PERIPHERAL_MODULATOR:
             g_assert(bus->interrupt != NULL);
 
             device = modulator_create(config, bus->dbg, bus->interrupt, &bus->host);
             bus->modulator = device;
             return device;
 
-        case PMB887X_DSP_PERIPHERAL_SSC:
+        case IFX_DSP_PERIPHERAL_SSC:
             g_assert(bus->interrupt != NULL);
 
             device = ssc_create(config, bus->dbg, bus->interrupt, &bus->host);
             bus->ssc = device;
             return device;
 
-        case PMB887X_DSP_PERIPHERAL_TIMER1:
+        case IFX_DSP_PERIPHERAL_TIMER1:
             g_assert(bus->interrupt != NULL);
 
             device = timer1_create(config, bus->dbg, bus->interrupt);
             bus->timer1 = device;
             return device;
 
-        case PMB887X_DSP_PERIPHERAL_TIMER2:
+        case IFX_DSP_PERIPHERAL_TIMER2:
             g_assert(bus->interrupt != NULL);
 
             device = timer2_create(config, bus->dbg, bus->interrupt);
@@ -145,31 +146,31 @@ static dsp_device_t *dsp_bus_create_device(dsp_bus_t *bus, const pmb887x_dsp_per
     }
 }
 
-dsp_bus_t *dsp_bus_create(
-    const pmb887x_dsp_config_t *config,
-    const dsp_host_t *host,
-    const dsp_ports_t *ports,
+DspBus *dsp_bus_create(
+    const IfxDspConfig *config,
+    const DspHost *host,
+    const DspPorts *ports,
     const DebugChannel *dbg
 ) {
-    dsp_bus_t *bus = g_new0(dsp_bus_t, 1);
+    DspBus *bus = g_new0(DspBus, 1);
     bus->dbg = dbg;
     bus->device_count = config->peripheral_count;
     bus->host = *host;
     bus->ports = *ports;
-    bus->devices = g_new0(dsp_device_t *, bus->device_count);
+    bus->devices = g_new0(DspDevice *, bus->device_count);
     for (size_t i = 0; i < bus->device_count; i++) {
         bus->devices[i] = dsp_bus_create_device(bus, &config->peripherals[i]);
         bus->devices[i]->dsp_config = config;
     }
 
-    bus->fallback_config = (pmb887x_dsp_peripheral_config_t) {
+    bus->fallback_config = (IfxDspPeripheralConfig) {
         .name = "UNKNOWN",
         .base = config->mmio_base,
         .size = config->mmio_size,
     };
     bus->fallback = unknown_create(&bus->fallback_config, dbg);
 
-    bus->routes = g_new(dsp_route_t, config->mmio_size);
+    bus->routes = g_new(DspRoute, config->mmio_size);
     for (size_t offset = 0; offset < config->mmio_size; offset++) {
         bus->routes[offset].device = bus->fallback;
         bus->routes[offset].offset = offset;
@@ -189,7 +190,7 @@ dsp_bus_t *dsp_bus_create(
     return bus;
 }
 
-void dsp_bus_destroy(dsp_bus_t *bus) {
+void dsp_bus_destroy(DspBus *bus) {
     if (bus == NULL)
         return;
 
@@ -202,14 +203,14 @@ void dsp_bus_destroy(dsp_bus_t *bus) {
     g_free(bus);
 }
 
-void dsp_bus_reset(dsp_bus_t *bus) {
+void dsp_bus_reset(DspBus *bus) {
     qatomic_set(&bus->gsm_signals, 0);
     bus->fallback->ops->reset(bus->fallback);
     for (size_t i = 0; i < bus->device_count; i++)
         bus->devices[i]->ops->reset(bus->devices[i]);
 }
 
-void dsp_bus_set_clock_hz(dsp_bus_t *bus, uint32_t frequency_hz) {
+void dsp_bus_set_clock_hz(DspBus *bus, uint32_t frequency_hz) {
     if (bus->afe != NULL)
         afe_set_clock_hz(bus->afe, frequency_hz);
     if (bus->cipher != NULL)
@@ -222,7 +223,7 @@ void dsp_bus_set_clock_hz(dsp_bus_t *bus, uint32_t frequency_hz) {
         modulator_set_clock_hz(bus->modulator, frequency_hz);
 }
 
-void dsp_bus_set_ms_clock_hz(dsp_bus_t *bus, uint32_t frequency_hz) {
+void dsp_bus_set_ms_clock_hz(DspBus *bus, uint32_t frequency_hz) {
     if (bus->afe != NULL)
         afe_set_ms_clock_hz(bus->afe, frequency_hz);
     for (size_t i = 0; i < bus->i2s_count; i++)
@@ -233,12 +234,12 @@ void dsp_bus_set_ms_clock_hz(dsp_bus_t *bus, uint32_t frequency_hz) {
         modulator_set_ms_clock_hz(bus->modulator, frequency_hz);
 }
 
-void dsp_bus_update_time(dsp_bus_t *bus) {
+void dsp_bus_update_time(DspBus *bus) {
     if (bus->cipher != NULL)
         cipher_update_time(bus->cipher);
 }
 
-void dsp_bus_advance(dsp_bus_t *bus, size_t cycles) {
+void dsp_bus_advance(DspBus *bus, size_t cycles) {
     if (bus->afe != NULL && afe_is_active(bus->afe))
         afe_advance(bus->afe, cycles);
     if (bus->baseband != NULL && baseband_is_active(bus->baseband))
@@ -262,11 +263,11 @@ void dsp_bus_advance(dsp_bus_t *bus, size_t cycles) {
         timer2_advance(bus->timer2, cycles);
 }
 
-void dsp_bus_advance_idle(dsp_bus_t *bus, size_t cycles) {
+void dsp_bus_advance_idle(DspBus *bus, size_t cycles) {
     dsp_bus_advance(bus, cycles);
 }
 
-size_t dsp_bus_get_cycles_until_event(const dsp_bus_t *bus) {
+size_t dsp_bus_get_cycles_until_event(const DspBus *bus) {
     size_t cycles = SIZE_MAX;
 
     if (bus->afe != NULL && afe_is_active(bus->afe))
@@ -278,7 +279,7 @@ size_t dsp_bus_get_cycles_until_event(const dsp_bus_t *bus) {
     return cycles;
 }
 
-bool dsp_bus_needs_core_catchup(const dsp_bus_t *bus) {
+bool dsp_bus_needs_core_catchup(const DspBus *bus) {
     if (bus->baseband != NULL && baseband_is_active(bus->baseband))
         return true;
     if (bus->afe != NULL && afe_is_active(bus->afe))
@@ -299,7 +300,7 @@ bool dsp_bus_needs_core_catchup(const dsp_bus_t *bus) {
     return false;
 }
 
-uint16_t dsp_bus_read(dsp_bus_t *bus, uint16_t address) {
+uint16_t dsp_bus_read(DspBus *bus, uint16_t address) {
     size_t offset = address - bus->fallback_config.base;
     uint32_t pc = bus->host.get_pc(bus->host.opaque);
     uint16_t value;
@@ -310,7 +311,7 @@ uint16_t dsp_bus_read(dsp_bus_t *bus, uint16_t address) {
     return value;
 }
 
-void dsp_bus_write(dsp_bus_t *bus, uint16_t address, uint16_t value) {
+void dsp_bus_write(DspBus *bus, uint16_t address, uint16_t value) {
     size_t offset = address - bus->fallback_config.base;
     uint32_t pc = bus->host.get_pc(bus->host.opaque);
 
@@ -321,7 +322,7 @@ void dsp_bus_write(dsp_bus_t *bus, uint16_t address, uint16_t value) {
     bus->fallback->ops->write(bus->fallback, offset, pc, value);
 }
 
-uint16_t dsp_bus_external_read(dsp_bus_t *bus, size_t index) {
+uint16_t dsp_bus_external_read(DspBus *bus, size_t index) {
     if (index == 0 && bus->channel_decoder != NULL)
         return chdec_external_read(bus->channel_decoder);
     if (index == 1 && bus->equalizer != NULL)
@@ -329,30 +330,30 @@ uint16_t dsp_bus_external_read(dsp_bus_t *bus, size_t index) {
     return 0;
 }
 
-void dsp_bus_external_write(dsp_bus_t *bus, size_t index, uint16_t value) {
+void dsp_bus_external_write(DspBus *bus, size_t index, uint16_t value) {
     if (index == 0 && bus->channel_decoder != NULL)
         chdec_external_write(bus->channel_decoder, value);
     if (index == 1 && bus->equalizer != NULL)
         equalizer_external_write(bus->equalizer, value);
 }
 
-uint8_t dsp_bus_get_irq_lines(dsp_bus_t *bus) {
+uint8_t dsp_bus_get_irq_lines(DspBus *bus) {
     return dsp_int_get_lines(bus->interrupt);
 }
 
-uint16_t dsp_bus_get_irq_flags(dsp_bus_t *bus, size_t group) {
+uint16_t dsp_bus_get_irq_flags(DspBus *bus, size_t group) {
     return dsp_int_get_flags(bus->interrupt, group);
 }
 
-uint16_t dsp_bus_get_irq_pending_flags(dsp_bus_t *bus, size_t group) {
+uint16_t dsp_bus_get_irq_pending_flags(DspBus *bus, size_t group) {
     return dsp_int_get_pending_flags(bus->interrupt, group);
 }
 
-void dsp_bus_set_request(dsp_bus_t *bus, size_t index, bool level) {
+void dsp_bus_set_request(DspBus *bus, size_t index, bool level) {
     dsp_int_set_request(bus->interrupt, index, level);
 }
 
-void dsp_bus_set_input(dsp_bus_t *bus, size_t index, bool level) {
+void dsp_bus_set_input(DspBus *bus, size_t index, bool level) {
     int edge = control_set_input(bus->dsp, index, level);
     uint16_t flag;
 
@@ -362,28 +363,28 @@ void dsp_bus_set_input(dsp_bus_t *bus, size_t index, bool level) {
     dsp_int_set_flags(bus->interrupt, 2, flag);
 }
 
-void dsp_bus_set_iq_bus(dsp_bus_t *bus, IQBus *iq_bus) {
+void dsp_bus_set_iq_bus(DspBus *bus, IQBus *iq_bus) {
     if (bus->baseband != NULL)
         baseband_set_iq_bus(bus->baseband, iq_bus);
     if (bus->modulator != NULL)
         modulator_set_iq_bus(bus->modulator, iq_bus);
 }
 
-void dsp_bus_commit_transmit(dsp_bus_t *bus, int64_t idle_until_ns) {
+void dsp_bus_commit_transmit(DspBus *bus, int64_t idle_until_ns) {
     if (bus->modulator != NULL)
         modulator_commit_transmit(bus->modulator, idle_until_ns);
 }
 
 void dsp_bus_set_gsm_signal(
-    dsp_bus_t *bus,
-    pmb887x_dsp_gsm_signal_t signal,
+    DspBus *bus,
+    IfxDspGsmSignal signal,
     bool level,
     int64_t timestamp_ns
 ) {
     uint16_t mask;
     uint16_t old_signals;
 
-    g_assert(signal < PMB887X_DSP_GSM_SIGNAL_COUNT);
+    g_assert(signal < IFX_DSP_GSM_SIGNAL_COUNT);
 
     mask = (uint16_t) BIT(signal);
     old_signals = qatomic_read(&bus->gsm_signals);
@@ -395,13 +396,13 @@ void dsp_bus_set_gsm_signal(
         qatomic_and(&bus->gsm_signals, (uint16_t) ~mask);
     }
 
-    if (signal <= PMB887X_DSP_GSM_SIGNAL_RXON) {
+    if (signal <= IFX_DSP_GSM_SIGNAL_RXON) {
         if (bus->baseband != NULL)
             baseband_set_signal(bus->baseband, signal, level, timestamp_ns);
         return;
     }
 
-    if (signal == PMB887X_DSP_GSM_SIGNAL_CODON) {
+    if (signal == IFX_DSP_GSM_SIGNAL_CODON) {
         if (bus->modulator != NULL)
             modulator_set_codon(bus->modulator, level, timestamp_ns);
 
@@ -410,49 +411,49 @@ void dsp_bus_set_gsm_signal(
         return;
     }
 
-    if (signal == PMB887X_DSP_GSM_SIGNAL_FRAME && level)
+    if (signal == IFX_DSP_GSM_SIGNAL_FRAME && level)
         dsp_int_set_flags(bus->interrupt, 0, TEAK_INT_FINTA0_FRAME);
 
-    if (signal == PMB887X_DSP_GSM_SIGNAL_SYSMCU && level)
+    if (signal == IFX_DSP_GSM_SIGNAL_SYSMCU && level)
         dsp_int_set_flags(bus->interrupt, 1, TEAK_INT_FINTB0_SYSMCU);
 }
 
-uint16_t dsp_bus_get_outputs(dsp_bus_t *bus) {
+uint16_t dsp_bus_get_outputs(DspBus *bus) {
     return control_get_outputs(bus->dsp);
 }
 
-uint16_t dsp_bus_take_output_events(dsp_bus_t *bus) {
+uint16_t dsp_bus_take_output_events(DspBus *bus) {
     return control_take_output_events(bus->dsp);
 }
 
-uint16_t dsp_bus_get_comm(dsp_bus_t *bus) {
+uint16_t dsp_bus_get_comm(DspBus *bus) {
     return mcs_get_flags(bus->mcs);
 }
 
-void dsp_bus_set_comm(dsp_bus_t *bus, uint16_t value) {
+void dsp_bus_set_comm(DspBus *bus, uint16_t value) {
     mcs_set_flags(bus->mcs, value);
 }
 
-void dsp_bus_clear_comm(dsp_bus_t *bus, uint16_t value) {
+void dsp_bus_clear_comm(DspBus *bus, uint16_t value) {
     mcs_clear_flags(bus->mcs, value);
 }
 
-uint16_t dsp_bus_take_comm_clear(dsp_bus_t *bus) {
+uint16_t dsp_bus_take_comm_clear(DspBus *bus) {
     return mcs_take_clear(bus->mcs);
 }
 
-uint16_t dsp_bus_take_mcu_irqs(dsp_bus_t *bus) {
+uint16_t dsp_bus_take_mcu_irqs(DspBus *bus) {
     return dsp_int_take_mcu_events(bus->interrupt);
 }
 
-uint16_t dsp_bus_get_mcu_semaphores(dsp_bus_t *bus) {
+uint16_t dsp_bus_get_mcu_semaphores(DspBus *bus) {
     return mcs_get_mcu_semaphore_status(bus->mcs);
 }
 
-void dsp_bus_request_mcu_semaphores(dsp_bus_t *bus, uint16_t value) {
+void dsp_bus_request_mcu_semaphores(DspBus *bus, uint16_t value) {
     mcs_request_mcu_semaphores(bus->mcs, value);
 }
 
-void dsp_bus_release_mcu_semaphores(dsp_bus_t *bus, uint16_t value) {
+void dsp_bus_release_mcu_semaphores(DspBus *bus, uint16_t value) {
     mcs_release_mcu_semaphores(bus->mcs, value);
 }

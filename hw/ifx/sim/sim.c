@@ -1,6 +1,4 @@
-/*
- * PMB887x SIM card interface
- */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/fifo8.h"
 #include "qemu/module.h"
@@ -44,7 +42,7 @@ enum {
     SIM_IRQ_COUNT,
 };
 
-enum sim_t0_state_t {
+enum SimT0State {
     SIM_T0_STATE_IDLE,
     SIM_T0_STATE_HEADER,
     SIM_T0_STATE_PROCEDURE,
@@ -54,15 +52,15 @@ enum sim_t0_state_t {
     SIM_T0_STATE_SW2,
 };
 
-struct pmb887x_sim_t {
+struct IfxSim {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
     uint32_t revision;
     qemu_irq irq[SIM_IRQ_COUNT];
 
-    pmb887x_clc_reg_t clc;
-    pmb887x_srb_reg_t srb;
+    IfxClc clc;
+    IfxSrb srb;
     ISO7816HostBus *card_bus;
     QEMUTimer *tx_timer;
     QEMUTimer *character_timer;
@@ -94,7 +92,7 @@ struct pmb887x_sim_t {
     bool dmac_rx_clr;
     bool dma_event_pending;
     bool t0_tx_slot;
-    enum sim_t0_state_t t0_state;
+    enum SimT0State t0_state;
     uint16_t t0_header_size;
     uint16_t t0_data_size;
     uint16_t t0_data_transferred;
@@ -111,31 +109,31 @@ struct pmb887x_sim_t {
     qemu_irq dmac_rx_lbreq;
 };
 
-static bool sim_is_uart_running(pmb887x_sim_t *p) {
-    return pmb887x_clc_get_hz(&p->clc) != 0 &&
+static bool sim_is_uart_running(IfxSim *p) {
+    return ifx_clc_get_hz(&p->clc) != 0 &&
         (p->con & (SIM_CON_SIMEN | SIM_CON_UARTON)) == (SIM_CON_SIMEN | SIM_CON_UARTON);
 }
 
-static uint32_t sim_get_clock_hz(pmb887x_sim_t *p) {
-    return pmb887x_clc_get_hz(&p->clc) / SIM_CLOCK_DIVIDER;
+static uint32_t sim_get_clock_hz(IfxSim *p) {
+    return ifx_clc_get_hz(&p->clc) / SIM_CLOCK_DIVIDER;
 }
 
-static int64_t sim_etu_to_ns(pmb887x_sim_t *p, uint64_t etu) {
+static int64_t sim_etu_to_ns(IfxSim *p, uint64_t etu) {
     return muldiv64(etu * SIM_CLOCKS_PER_BRF_ETU * p->brf, NANOSECONDS_PER_SECOND, sim_get_clock_hz(p));
 }
 
-static bool sim_is_t0_running(pmb887x_sim_t *p) {
+static bool sim_is_t0_running(IfxSim *p) {
     return sim_is_uart_running(p) && (p->con & (SIM_CON_SIMT0 | SIM_CON_SIMRST)) == (SIM_CON_SIMT0 | SIM_CON_SIMRST);
 }
 
-static void sim_set_dma_request(pmb887x_sim_t *p, bool request, bool last) {
+static void sim_set_dma_request(IfxSim *p, bool request, bool last) {
     qemu_set_irq(p->dmac_tx_breq, request && !last);
     qemu_set_irq(p->dmac_rx_breq, request && !last);
     qemu_set_irq(p->dmac_tx_lbreq, request && last);
     qemu_set_irq(p->dmac_rx_lbreq, request && last);
 }
 
-static void sim_update_dma_request(pmb887x_sim_t *p) {
+static void sim_update_dma_request(IfxSim *p) {
     bool request;
     bool last = false;
     if (sim_is_t0_running(p)) {
@@ -144,7 +142,7 @@ static void sim_update_dma_request(pmb887x_sim_t *p) {
             !p->tx_pending && fifo8_is_empty(&p->t0_tx_fifo) && p->t0_tx_slot
         );
         request = !p->dmac_tx_clr && !p->dmac_rx_clr &&
-            (pmb887x_srb_get_dmae(&p->srb) & SIM_DMAE_OK) != 0 && (tx_ready || p->rx_pending);
+            (ifx_srb_get_dmae(&p->srb) & SIM_DMAE_OK) != 0 && (tx_ready || p->rx_pending);
 
         if (p->rx_pending)
             last = p->rx_last;
@@ -152,34 +150,34 @@ static void sim_update_dma_request(pmb887x_sim_t *p) {
             last = (uint16_t)(p->t0_data_size - p->t0_data_transferred) == 1;
     } else {
         request = !p->dmac_tx_clr && !p->dmac_rx_clr &&
-            p->dma_event_pending && (pmb887x_srb_get_dmae(&p->srb) & SIM_DMAE_OK) != 0;
+            p->dma_event_pending && (ifx_srb_get_dmae(&p->srb) & SIM_DMAE_OK) != 0;
     }
     sim_set_dma_request(p, request, last);
 }
 
-static void sim_update_outputs(pmb887x_sim_t *p) {
+static void sim_update_outputs(IfxSim *p) {
     bool enabled = (p->con & SIM_CON_SIMEN) != 0;
     qemu_set_irq(p->cc_rst, enabled && (p->con & SIM_CON_SIMRST) != 0);
     clock_update_hz(p->cc_clk, enabled && (p->con & SIM_CON_SIMON) != 0 ? sim_get_clock_hz(p) : 0);
     qemu_set_irq(p->cc_io, enabled && (p->con & SIM_CON_SIMIOL) != 0);
 }
 
-static void sim_raise_status(pmb887x_sim_t *p, uint32_t status) {
+static void sim_raise_status(IfxSim *p, uint32_t status) {
     p->stat |= status;
 
     if ((status & SIM_STAT_UARTOK) && (p->irqen & SIM_IRQEN_ENOKINT))
-        pmb887x_srb_set_isr(&p->srb, SIM_ISR_OK);
+        ifx_srb_set_isr(&p->srb, SIM_ISR_OK);
     if ((status & SIM_STAT_PARINT) && (p->irqen & SIM_IRQEN_ENPAR))
-        pmb887x_srb_set_isr(&p->srb, SIM_ISR_ERR);
+        ifx_srb_set_isr(&p->srb, SIM_ISR_ERR);
     if ((status & SIM_STAT_OVRRUN) && (p->irqen & SIM_IRQEN_ENOVR))
-        pmb887x_srb_set_isr(&p->srb, SIM_ISR_ERR);
+        ifx_srb_set_isr(&p->srb, SIM_ISR_ERR);
     if ((status & SIM_STAT_T0END) && (p->irqen & SIM_IRQEN_ENT0END))
-        pmb887x_srb_set_isr(&p->srb, SIM_ISR_ERR);
+        ifx_srb_set_isr(&p->srb, SIM_ISR_ERR);
     if ((status & SIM_STAT_CHTIMEOUT) && (p->irqen & SIM_IRQEN_ENCHTIMER))
-        pmb887x_srb_set_isr(&p->srb, SIM_ISR_ERR);
+        ifx_srb_set_isr(&p->srb, SIM_ISR_ERR);
 }
 
-static void sim_update_character_timer(pmb887x_sim_t *p) {
+static void sim_update_character_timer(IfxSim *p) {
     bool character_timer_enabled = (
         sim_is_t0_running(p) &&
         (p->t0_state == SIM_T0_STATE_PROCEDURE || p->t0_state == SIM_T0_STATE_RX_DATA ||
@@ -197,11 +195,11 @@ static void sim_update_character_timer(pmb887x_sim_t *p) {
 }
 
 static void sim_character_timeout(void *opaque) {
-    pmb887x_sim_t *p = opaque;
+    IfxSim *p = opaque;
     sim_raise_status(p, SIM_STAT_CHTIMEOUT);
 }
 
-static void sim_t0_reset(pmb887x_sim_t *p, bool start) {
+static void sim_t0_reset(IfxSim *p, bool start) {
     timer_del(p->tx_timer);
     timer_del(p->character_timer);
     p->tx_remaining_ns = 0;
@@ -218,7 +216,7 @@ static void sim_t0_reset(pmb887x_sim_t *p, bool start) {
     sim_update_dma_request(p);
 }
 
-static void sim_t0_finish(pmb887x_sim_t *p) {
+static void sim_t0_finish(IfxSim *p) {
     DEBUG_LOG(&p->dbg, "T=0 complete: SW=%02X%02X\n", p->sw1, p->sw2);
     timer_del(p->character_timer);
     p->t0_state = SIM_T0_STATE_HEADER;
@@ -230,7 +228,7 @@ static void sim_t0_finish(pmb887x_sim_t *p) {
     sim_update_dma_request(p);
 }
 
-static void sim_t0_receive(pmb887x_sim_t *p, uint8_t value) {
+static void sim_t0_receive(IfxSim *p, uint8_t value) {
     uint8_t instruction = p->ins & SIM_INS_INS;
     timer_del(p->character_timer);
 
@@ -290,12 +288,12 @@ static void sim_t0_receive(pmb887x_sim_t *p, uint8_t value) {
 }
 
 static bool sim_can_receive(void *opaque) {
-    pmb887x_sim_t *p = opaque;
+    IfxSim *p = opaque;
     return sim_is_uart_running(p) && !p->rx_pending;
 }
 
 static void sim_receive(void *opaque, uint8_t value) {
-    pmb887x_sim_t *p = opaque;
+    IfxSim *p = opaque;
 
     if (!sim_is_uart_running(p))
         return;
@@ -319,7 +317,7 @@ static const ISO7816InterfaceOps sim_card_interface_ops = {
     .receive = sim_receive,
 };
 
-static void sim_t0_tx_advance(pmb887x_sim_t *p) {
+static void sim_t0_tx_advance(IfxSim *p) {
     if (p->t0_state == SIM_T0_STATE_HEADER) {
         p->t0_header_size++;
         if (p->t0_header_size == ISO7816_HEADER_SIZE) {
@@ -337,7 +335,7 @@ static void sim_t0_tx_advance(pmb887x_sim_t *p) {
     }
 }
 
-static void sim_schedule_tx(pmb887x_sim_t *p) {
+static void sim_schedule_tx(IfxSim *p) {
     if (sim_get_clock_hz(p) == 0)
         return;
     int64_t character_ns = sim_etu_to_ns(p, SIM_CHARACTER_ETU + p->txspc);
@@ -345,7 +343,7 @@ static void sim_schedule_tx(pmb887x_sim_t *p) {
 }
 
 static void sim_tx_complete(void *opaque) {
-    pmb887x_sim_t *p = opaque;
+    IfxSim *p = opaque;
 
     if (!fifo8_is_empty(&p->t0_tx_fifo)) {
         iso7816_host_transmit(p->card_bus, fifo8_pop(&p->t0_tx_fifo));
@@ -366,7 +364,7 @@ static void sim_tx_complete(void *opaque) {
     sim_raise_status(p, SIM_STAT_UARTOK);
 }
 
-static void sim_t0_write_txb(pmb887x_sim_t *p, uint8_t value) {
+static void sim_t0_write_txb(IfxSim *p, uint8_t value) {
     if (fifo8_is_full(&p->t0_tx_fifo)) {
         sim_raise_status(p, SIM_STAT_OVRRUN);
         return;
@@ -385,7 +383,7 @@ static void sim_t0_write_txb(pmb887x_sim_t *p, uint8_t value) {
     }
 }
 
-static void sim_write_txb(pmb887x_sim_t *p, uint8_t value) {
+static void sim_write_txb(IfxSim *p, uint8_t value) {
     if (!sim_is_uart_running(p))
         return;
     if (sim_is_t0_running(p)) {
@@ -404,12 +402,12 @@ static void sim_write_txb(pmb887x_sim_t *p, uint8_t value) {
 }
 
 static uint64_t sim_io_read(void *opaque, hwaddr haddr, unsigned size) {
-    pmb887x_sim_t *p = opaque;
+    IfxSim *p = opaque;
     uint64_t value = 0;
 
     switch (haddr) {
         case SIM_CLC:
-            value = pmb887x_clc_get(&p->clc);
+            value = ifx_clc_get(&p->clc);
             break;
         case SIM_ID:
             value = 0xF000C000 | p->revision;
@@ -467,19 +465,19 @@ static uint64_t sim_io_read(void *opaque, hwaddr haddr, unsigned size) {
             value = p->sw2;
             break;
         case SIM_IMSC:
-            value = pmb887x_srb_get_imsc(&p->srb);
+            value = ifx_srb_get_imsc(&p->srb);
             break;
         case SIM_RIS:
-            value = pmb887x_srb_get_ris(&p->srb);
+            value = ifx_srb_get_ris(&p->srb);
             break;
         case SIM_MIS:
-            value = pmb887x_srb_get_mis(&p->srb);
+            value = ifx_srb_get_mis(&p->srb);
             break;
         case SIM_ICR:
         case SIM_ISR:
             break;
         case SIM_DMAE:
-            value = pmb887x_srb_get_dmae(&p->srb);
+            value = ifx_srb_get_dmae(&p->srb);
             break;
         default:
             DEBUG_GUEST_ERROR(&p->dbg, "unknown reg read: %02"PRIX64"\n", haddr);
@@ -490,12 +488,12 @@ static uint64_t sim_io_read(void *opaque, hwaddr haddr, unsigned size) {
 }
 
 static void sim_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
-    pmb887x_sim_t *p = opaque;
+    IfxSim *p = opaque;
 
     switch (haddr) {
         case SIM_CLC:
-            pmb887x_clc_set(&p->clc, value);
-            if (!pmb887x_clc_is_enabled(&p->clc))
+            ifx_clc_set(&p->clc, value);
+            if (!ifx_clc_is_enabled(&p->clc))
                 sim_t0_reset(p, false);
             sim_update_dma_request(p);
             break;
@@ -560,20 +558,20 @@ static void sim_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
             p->sw2 = value & SIM_SW2_SW2;
             break;
         case SIM_IMSC:
-            pmb887x_srb_set_imsc(&p->srb, value & SIM_IRQ_MASK);
+            ifx_srb_set_imsc(&p->srb, value & SIM_IRQ_MASK);
             break;
         case SIM_ICR:
-            pmb887x_srb_set_icr(&p->srb, value & SIM_IRQ_MASK);
+            ifx_srb_set_icr(&p->srb, value & SIM_IRQ_MASK);
             if ((value & SIM_ICR_OK))
                 p->stat &= ~SIM_STAT_UARTOK;
             if ((value & SIM_ICR_ERR))
                 p->stat &= ~(SIM_STAT_PARINT | SIM_STAT_OVRRUN | SIM_STAT_T0END | SIM_STAT_CHTIMEOUT);
             break;
         case SIM_ISR:
-            pmb887x_srb_set_isr(&p->srb, value & SIM_IRQ_MASK);
+            ifx_srb_set_isr(&p->srb, value & SIM_IRQ_MASK);
             break;
         case SIM_DMAE: {
-            pmb887x_srb_set_dmae(&p->srb, value & SIM_DMAE_OK);
+            ifx_srb_set_dmae(&p->srb, value & SIM_DMAE_OK);
             if ((value & SIM_DMAE_OK) == 0)
                 p->dma_event_pending = false;
             sim_update_dma_request(p);
@@ -602,53 +600,53 @@ static const MemoryRegionOps sim_io_ops = {
 };
 
 static void sim_handle_cc_io(void *opaque, int id, int level) {
-    pmb887x_sim_t *p = opaque;
+    IfxSim *p = opaque;
     p->cc_io_input = level != 0;
 }
 
 static void sim_handle_dmac_tx_clr(void *opaque, int id, int level) {
-    pmb887x_sim_t *p = opaque;
+    IfxSim *p = opaque;
     p->dmac_tx_clr = level != 0;
     if (level) {
         p->t0_tx_slot = false;
-        pmb887x_srb_set_icr(&p->srb, SIM_ICR_OK);
+        ifx_srb_set_icr(&p->srb, SIM_ICR_OK);
     }
     sim_update_dma_request(p);
 }
 
 static void sim_handle_dmac_rx_clr(void *opaque, int id, int level) {
-    pmb887x_sim_t *p = opaque;
+    IfxSim *p = opaque;
     p->dmac_rx_clr = level != 0;
     if (level) {
         p->t0_tx_slot = false;
-        pmb887x_srb_set_icr(&p->srb, SIM_ICR_OK);
+        ifx_srb_set_icr(&p->srb, SIM_ICR_OK);
     }
     sim_update_dma_request(p);
 }
 
 static void sim_event_handler(void *opaque, uint32_t events, int level) {
-    pmb887x_sim_t *p = opaque;
+    IfxSim *p = opaque;
     if (!(events & SIM_RIS_OK))
         return;
     if (!level) {
         p->dma_event_pending = false;
-    } else if ((pmb887x_srb_get_dmae(&p->srb) & SIM_DMAE_OK) != 0) {
+    } else if ((ifx_srb_get_dmae(&p->srb) & SIM_DMAE_OK) != 0) {
         p->dma_event_pending = true;
     }
     sim_update_dma_request(p);
 }
 
 static void sim_clock_update(void *opaque) {
-    pmb887x_sim_t *p = opaque;
+    IfxSim *p = opaque;
     sim_update_outputs(p);
     if (sim_get_clock_hz(p) == 0) {
-        pmb887x_clc_pause_timer(p->tx_timer, &p->tx_remaining_ns);
-        pmb887x_clc_pause_timer(p->character_timer, &p->character_remaining_ns);
+        ifx_clc_pause_timer(p->tx_timer, &p->tx_remaining_ns);
+        ifx_clc_pause_timer(p->character_timer, &p->character_remaining_ns);
         return;
     }
 
-    pmb887x_clc_resume_timer(p->character_timer, &p->character_remaining_ns);
-    bool is_tx_resumed = pmb887x_clc_resume_timer(p->tx_timer, &p->tx_remaining_ns);
+    ifx_clc_resume_timer(p->character_timer, &p->character_remaining_ns);
+    bool is_tx_resumed = ifx_clc_resume_timer(p->tx_timer, &p->tx_remaining_ns);
     if (!is_tx_resumed && p->tx_pending && !timer_pending(p->tx_timer))
         sim_schedule_tx(p);
 }
@@ -662,11 +660,11 @@ static void sim_handle_reset(void *opaque, int _line, int level) {
 
 static void sim_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
-    pmb887x_sim_t *p = PMB887X_SIM(obj);
-    pmb887x_clc_init(&p->clc, dev);
-    pmb887x_clc_set_callback(&p->clc, sim_clock_update, p);
+    IfxSim *p = IFX_SIM(obj);
+    ifx_clc_init(&p->clc, dev);
+    ifx_clc_set_callback(&p->clc, sim_clock_update, p);
 
-    memory_region_init_io(&p->mmio, obj, &sim_io_ops, p, TYPE_PMB887X_SIM, SIM_IO_SIZE);
+    memory_region_init_io(&p->mmio, obj, &sim_io_ops, p, TYPE_IFX_SIM, SIM_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 
     for (size_t i = 0; i < ARRAY_SIZE(p->irq); i++)
@@ -690,24 +688,24 @@ static void sim_init(Object *obj) {
 }
 
 static void sim_realize(DeviceState *dev, Error **errp) {
-    pmb887x_sim_t *p = PMB887X_SIM(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_sim_debug_regs);
-    pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
-    pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
-    pmb887x_srb_init(&p->srb, p->irq, ARRAY_SIZE(p->irq));
-    pmb887x_srb_set_event_handler(&p->srb, p, sim_event_handler);
+    IfxSim *p = IFX_SIM(dev);
+    ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_sim_debug_regs);
+    ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
+    ifx_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
+    ifx_srb_init(&p->srb, p->irq, ARRAY_SIZE(p->irq));
+    ifx_srb_set_event_handler(&p->srb, p, sim_event_handler);
     p->tx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, sim_tx_complete, p);
     p->character_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, sim_character_timeout, p);
     fifo8_create(&p->t0_tx_fifo, SIM_T0_TX_FIFO_SIZE);
 }
 
 static void sim_reset(DeviceState *dev) {
-    pmb887x_sim_t *p = PMB887X_SIM(dev);
+    IfxSim *p = IFX_SIM(dev);
 
     timer_del(p->tx_timer);
     timer_del(p->character_timer);
-    pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
-    pmb887x_srb_reset(&p->srb);
+    ifx_clc_set(&p->clc, MOD_CLC_DISR);
+    ifx_srb_reset(&p->srb);
 
     p->con = 0;
     p->brf = SIM_BRF_RESET;
@@ -747,7 +745,7 @@ static void sim_reset(DeviceState *dev) {
 }
 
 static void sim_finalize(Object *obj) {
-    pmb887x_sim_t *p = PMB887X_SIM(obj);
+    IfxSim *p = IFX_SIM(obj);
     if (p->tx_timer)
         timer_free(p->tx_timer);
     if (p->character_timer)
@@ -757,7 +755,7 @@ static void sim_finalize(Object *obj) {
 }
 
 static const Property sim_properties[] = {
-    DEFINE_PROP_UINT32("revision", pmb887x_sim_t, revision, 0),
+    DEFINE_PROP_UINT32("revision", IfxSim, revision, 0),
 };
 
 static void sim_class_init(ObjectClass *klass, const void *data) {
@@ -768,9 +766,9 @@ static void sim_class_init(ObjectClass *klass, const void *data) {
 }
 
 static const TypeInfo sim_info = {
-    .name = TYPE_PMB887X_SIM,
+    .name = TYPE_IFX_SIM,
     .parent = TYPE_SYS_BUS_DEVICE,
-    .instance_size = sizeof(pmb887x_sim_t),
+    .instance_size = sizeof(IfxSim),
     .instance_init = sim_init,
     .instance_finalize = sim_finalize,
     .class_init = sim_class_init,

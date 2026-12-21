@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/atomic.h"
 #include "qemu/bitops.h"
@@ -8,22 +9,22 @@
 #define DSP_OUTPUT_MASK (TEAK_DSP_DSPOUT_DSPOUT0 | TEAK_DSP_DSPOUT_DSPOUT1 | TEAK_DSP_DSPOUT_DSPOUT2)
 #define DSP_INPUT_COUNT 2
 
-typedef struct control_state_t control_state_t;
+typedef struct ControlState ControlState;
 
-struct control_state_t {
+struct ControlState {
     uint16_t page;
     uint16_t inputs;
     uint16_t outputs;
     uint16_t output_events;
-    dsp_host_t host;
+    DspHost host;
 };
 
-static void control_destroy(dsp_device_t *device) {
+static void control_destroy(DspDevice *device) {
     g_free(device->state);
 }
 
-static void control_reset(dsp_device_t *device) {
-    control_state_t *state = device->state;
+static void control_reset(DspDevice *device) {
+    ControlState *state = device->state;
     state->page = 0;
     qatomic_set(&state->outputs, 0);
     qatomic_set(&state->output_events, 0);
@@ -31,8 +32,8 @@ static void control_reset(dsp_device_t *device) {
     state->host.set_core_disabled(state->host.opaque, false);
 }
 
-static bool control_read(dsp_device_t *device, uint16_t offset, uint32_t pc, uint16_t *value) {
-    control_state_t *state = device->state;
+static bool control_read(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t *value) {
+    ControlState *state = device->state;
 
     switch (offset) {
         case TEAK_DSP_ID:
@@ -61,8 +62,8 @@ static bool control_read(dsp_device_t *device, uint16_t offset, uint32_t pc, uin
     return true;
 }
 
-static bool control_write(dsp_device_t *device, uint16_t offset, uint32_t pc, uint16_t value) {
-    control_state_t *state = device->state;
+static bool control_write(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t value) {
+    ControlState *state = device->state;
 
     switch (offset) {
         case TEAK_DSP_CTRL:
@@ -89,25 +90,25 @@ static bool control_write(dsp_device_t *device, uint16_t offset, uint32_t pc, ui
 }
 
 
-static const dsp_device_ops_t control_ops = {
+static const DspDeviceOps control_ops = {
     .destroy = control_destroy,
     .reset = control_reset,
     .read = control_read,
     .write = control_write,
 };
 
-dsp_device_t *control_create(
-    const pmb887x_dsp_peripheral_config_t *config,
+DspDevice *control_create(
+    const IfxDspPeripheralConfig *config,
     const DebugChannel *parent,
-    const dsp_host_t *host
+    const DspHost *host
 ) {
-    control_state_t *state = g_new0(control_state_t, 1);
+    ControlState *state = g_new0(ControlState, 1);
     state->host = *host;
     return dsp_device_create(config, parent, &control_ops, state);
 }
 
-int control_set_input(dsp_device_t *device, size_t index, bool level) {
-    control_state_t *state = device->state;
+int control_set_input(DspDevice *device, size_t index, bool level) {
+    ControlState *state = device->state;
     uint16_t mask;
     uint16_t old_inputs;
 
@@ -126,12 +127,12 @@ int control_set_input(dsp_device_t *device, size_t index, bool level) {
     return -1;
 }
 
-uint16_t control_get_outputs(dsp_device_t *device) {
-    control_state_t *state = device->state;
+uint16_t control_get_outputs(DspDevice *device) {
+    ControlState *state = device->state;
     return qatomic_read(&state->outputs);
 }
 
-uint16_t control_take_output_events(dsp_device_t *device) {
-    control_state_t *state = device->state;
+uint16_t control_take_output_events(DspDevice *device) {
+    ControlState *state = device->state;
     return qatomic_xchg(&state->output_events, 0);
 }

@@ -3,12 +3,12 @@
 
 #include <stdint.h>
 
-typedef struct pmb887x_dsp_rom_t pmb887x_dsp_rom_t;
+typedef struct IfxDspRom IfxDspRom;
 
-struct pmb887x_dsp_rom_t {
+struct IfxDspRom {
     uint16_t rom_version;
     const uint8_t *program_rom;
     const uint8_t *data_rom;
 };
 
-const pmb887x_dsp_rom_t *pmb887x_dsp_rom_find(uint16_t rom_version);
+const IfxDspRom *ifx_dsp_rom_find(uint16_t rom_version);

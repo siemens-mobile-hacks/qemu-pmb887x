@@ -97,14 +97,14 @@ static void cpu_module_add_input(
 ) {
 	cpu_module_input_net_t *net = g_hash_table_lookup(nets, gpio_link->name);
 	if (!net || net->pins == 1) {
-		pmb887x_gpio_add_function(gpio, gpio_link->pin, gpio_link->alt, dev, gpio_link->name, 0,
+		ifx_gpio_add_function(gpio, gpio_link->pin, gpio_link->alt, dev, gpio_link->name, 0,
 			PIN_PAD_INPUT, gpio_link->pull);
 		return;
 	}
 
 	if (!net->wired_and)
 		net->wired_and = pmb887x_gpio_new_wired_and(pmb887x_qdev_get_gpio_in(dev, gpio_link->name, 0), net->pins);
-	pmb887x_gpio_add_function(gpio, gpio_link->pin, gpio_link->alt, net->wired_and, NULL, net->connected++,
+	ifx_gpio_add_function(gpio, gpio_link->pin, gpio_link->alt, net->wired_and, NULL, net->connected++,
 		PIN_PAD_INPUT, gpio_link->pull);
 }
 
@@ -115,7 +115,7 @@ static void cpu_module_connect_gpios(DeviceState *dev, const pmb887x_cpu_module_
 	g_autoptr(GHashTable) nets = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, g_free);
 	for (int i = 0; i < mod->gpios_count; i++) {
 		const pmb887x_cpu_module_gpio_t *gpio_link = &mod->gpios[i];
-		bool is_pulled_input = (gpio_link->directions & PMB887X_GPIO_DIR_IN) && gpio_link->pull != PMB887X_GPIO_PULL_NONE;
+		bool is_pulled_input = (gpio_link->directions & PMB887X_GPIO_DIR_IN) && gpio_link->pull != IFX_GPIO_PULL_NONE;
 		if (!is_pulled_input)
 			continue;
 		cpu_module_input_net_t *net = g_hash_table_lookup(nets, gpio_link->name);
@@ -130,8 +130,8 @@ static void cpu_module_connect_gpios(DeviceState *dev, const pmb887x_cpu_module_
 		const pmb887x_cpu_module_gpio_t *gpio_link = &mod->gpios[i];
 
 		if (gpio_link->directions & PMB887X_GPIO_DIR_OUT) {
-			pmb887x_gpio_add_function(gpio, gpio_link->pin, gpio_link->alt, dev, gpio_link->name, 0,
-				PIN_PAD_OUTPUT, PMB887X_GPIO_PULL_NONE);
+			ifx_gpio_add_function(gpio, gpio_link->pin, gpio_link->alt, dev, gpio_link->name, 0,
+				PIN_PAD_OUTPUT, IFX_GPIO_PULL_NONE);
 		}
 
 		if (gpio_link->directions & PMB887X_GPIO_DIR_IN)

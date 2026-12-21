@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/atomic.h"
 #include "qemu/bitops.h"
@@ -44,21 +45,21 @@ static const int16_t BASEBAND_PHASE_Q[] = {
     0, 11314, BASEBAND_SIGNAL_AMPLITUDE, 11314,
 };
 
-typedef struct baseband_state_t baseband_state_t;
-typedef struct baseband_event_t baseband_event_t;
-typedef QTAILQ_HEAD(baseband_event_queue_t, baseband_event_t) baseband_event_queue_t;
+typedef struct BasebandState BasebandState;
+typedef struct BasebandEvent BasebandEvent;
+typedef QTAILQ_HEAD(BasebandEventQueue, BasebandEvent) BasebandEventQueue;
 
-struct baseband_event_t {
-    pmb887x_dsp_gsm_signal_t signal;
+struct BasebandEvent {
+    IfxDspGsmSignal signal;
     bool level;
     int64_t timestamp_ns;
-    QTAILQ_ENTRY(baseband_event_t) entry;
+    QTAILQ_ENTRY(BasebandEvent) entry;
 };
 
-struct baseband_state_t {
+struct BasebandState {
     const DebugChannel *dbg;
-    dsp_device_t *interrupt;
-    dsp_host_t host;
+    DspDevice *interrupt;
+    DspHost host;
     uint8_t normal_burst_phases[BASEBAND_NORMAL_BURST_SYMBOLS];
     uint8_t fcch_phases[BASEBAND_NORMAL_BURST_SYMBOLS];
     IQBus *iq_bus;
@@ -91,11 +92,11 @@ struct baseband_state_t {
     int16_t filter_history_q[BASEBAND_FILTER_HISTORY_SIZE];
     uint64_t filter_next_input_sample;
     uint8_t filter_position;
-    baseband_event_queue_t events;
+    BasebandEventQueue events;
 };
 
-static void baseband_clear_events(baseband_state_t *state) {
-    baseband_event_t *event;
+static void baseband_clear_events(BasebandState *state) {
+    BasebandEvent *event;
 
     while ((event = QTAILQ_FIRST(&state->events)) != NULL) {
         QTAILQ_REMOVE(&state->events, event, entry);
@@ -103,16 +104,16 @@ static void baseband_clear_events(baseband_state_t *state) {
     }
 }
 
-static void baseband_destroy(dsp_device_t *device) {
-    baseband_state_t *state = device->state;
+static void baseband_destroy(DspDevice *device) {
+    BasebandState *state = device->state;
 
     timer_free(state->full_timer);
     baseband_clear_events(state);
     g_free(device->state);
 }
 
-static void baseband_reset(dsp_device_t *device) {
-    baseband_state_t *state = device->state;
+static void baseband_reset(DspDevice *device) {
+    BasebandState *state = device->state;
 
     timer_del(state->full_timer);
     baseband_clear_events(state);
@@ -148,22 +149,22 @@ static void baseband_reset(dsp_device_t *device) {
         state->host.data_write(state->host.opaque, state->ram_base + i, 0);
 }
 
-static uint16_t baseband_get_output_clock_divisor(const baseband_state_t *state) {
+static uint16_t baseband_get_output_clock_divisor(const BasebandState *state) {
     uint16_t control = qatomic_read(&state->filter_control);
-    pmb887x_dsp_gsm_signal_t signal = qatomic_read(&state->job_signal);
+    IfxDspGsmSignal signal = qatomic_read(&state->job_signal);
 
-    if (signal == PMB887X_DSP_GSM_SIGNAL_MONON)
+    if (signal == IFX_DSP_GSM_SIGNAL_MONON)
         return BASEBAND_STANDARD_SAMPLE_CLOCK_DIVISOR;
 
     return (control & TEAK_BB_BRFILTER_CTRL_LENGTH) != 0 ?
         BASEBAND_NARROW_SAMPLE_CLOCK_DIVISOR : BASEBAND_STANDARD_SAMPLE_CLOCK_DIVISOR;
 }
 
-static uint16_t baseband_get_input_stride(const baseband_state_t *state) {
+static uint16_t baseband_get_input_stride(const BasebandState *state) {
     return baseband_get_output_clock_divisor(state) / BASEBAND_NARROW_SAMPLE_CLOCK_DIVISOR * qatomic_read(&state->rate_divisor);
 }
 
-static uint64_t baseband_input_samples_before(const baseband_state_t *state, int64_t now) {
+static uint64_t baseband_input_samples_before(const BasebandState *state, int64_t now) {
     int64_t elapsed = MAX(now - state->rx_start_time, 0);
 
     if (elapsed == 0)
@@ -174,7 +175,7 @@ static uint64_t baseband_input_samples_before(const baseband_state_t *state, int
     return DIV_ROUND_UP(sample_clocks, BASEBAND_NARROW_SAMPLE_CLOCK_DIVISOR);
 }
 
-static uint64_t baseband_words_at(const baseband_state_t *state, int64_t now) {
+static uint64_t baseband_words_at(const BasebandState *state, int64_t now) {
     int64_t elapsed = MAX(now - qatomic_read(&state->job_start_time), 0);
     uint16_t rate_divisor = qatomic_read(&state->rate_divisor);
     uint16_t sample_clock_divisor = baseband_get_output_clock_divisor(state);
@@ -198,7 +199,7 @@ static bool baseband_is_normal_burst_bit(size_t symbol) {
     return BASEBAND_TRAINING_SEQUENCE[training_symbol] == '1';
 }
 
-static size_t baseband_filter_get_half_length(const baseband_state_t *state) {
+static size_t baseband_filter_get_half_length(const BasebandState *state) {
     uint16_t control = qatomic_read(&state->filter_control);
     size_t half_length = ((control & TEAK_BB_BRFILTER_CTRL_LENGTH) >> TEAK_BB_BRFILTER_CTRL_LENGTH_SHIFT);
     size_t maximum = (control & BASEBAND_FILTER_CTRL_BRCFG) ?
@@ -207,7 +208,7 @@ static size_t baseband_filter_get_half_length(const baseband_state_t *state) {
     return MIN(half_length, maximum);
 }
 
-static void baseband_filter_push(baseband_state_t *state, IQSample sample) {
+static void baseband_filter_push(BasebandState *state, IQSample sample) {
     size_t mirror_position = state->filter_position + BASEBAND_FILTER_MAX_TAPS;
 
     state->filter_history_i[state->filter_position] = sample.i;
@@ -217,7 +218,7 @@ static void baseband_filter_push(baseband_state_t *state, IQSample sample) {
     state->filter_position = (state->filter_position + 1U) % BASEBAND_FILTER_MAX_TAPS;
 }
 
-static IQSample baseband_filter_output(baseband_state_t *state, size_t half_length) {
+static IQSample baseband_filter_output(BasebandState *state, size_t half_length) {
     size_t taps = half_length * 2U + 1U;
     size_t window_start = state->filter_position + BASEBAND_FILTER_MAX_TAPS - taps;
     const int16_t *window_i = &state->filter_history_i[window_start];
@@ -252,7 +253,7 @@ static IQSample baseband_filter_output(baseband_state_t *state, size_t half_leng
     return sample;
 }
 
-static void baseband_filter_start(baseband_state_t *state, int64_t now) {
+static void baseband_filter_start(BasebandState *state, int64_t now) {
     state->rx_start_time = now;
     state->job_first_input_sample = 0;
     state->filter_sample = (IQSample) { 0, 0 };
@@ -263,11 +264,11 @@ static void baseband_filter_start(baseband_state_t *state, int64_t now) {
     state->rx_active = true;
 }
 
-static void baseband_filter_stop(baseband_state_t *state) {
+static void baseband_filter_stop(BasebandState *state) {
     state->rx_active = false;
 }
 
-static void baseband_filter_advance(baseband_state_t *state, uint64_t target_input_sample) {
+static void baseband_filter_advance(BasebandState *state, uint64_t target_input_sample) {
     IQBus *iq_bus = qatomic_read(&state->iq_bus);
     uint64_t history_samples = BASEBAND_FILTER_MAX_TAPS - 1U;
     uint64_t first_needed = target_input_sample > history_samples ? target_input_sample - history_samples : 0;
@@ -290,7 +291,7 @@ static void baseband_filter_advance(baseband_state_t *state, uint64_t target_inp
     }
 }
 
-static IQSample baseband_filter_sample(baseband_state_t *state, uint64_t output_sample) {
+static IQSample baseband_filter_sample(BasebandState *state, uint64_t output_sample) {
     IQBus *iq_bus = qatomic_read(&state->iq_bus);
 
     if (!state->rx_active || !iq_bus_has_source(iq_bus))
@@ -319,9 +320,9 @@ static void baseband_init_symbol_phases(uint8_t phases[BASEBAND_NORMAL_BURST_SYM
     }
 }
 
-static uint16_t baseband_signal_word(baseband_state_t *state, uint64_t word) {
+static uint16_t baseband_signal_word(BasebandState *state, uint64_t word) {
     IQBus *iq_bus = qatomic_read(&state->iq_bus);
-    bool fcch = qatomic_read(&state->job_signal) == PMB887X_DSP_GSM_SIGNAL_FCON;
+    bool fcch = qatomic_read(&state->job_signal) == IFX_DSP_GSM_SIGNAL_FCON;
 
     if (iq_bus_has_source(iq_bus)) {
         uint64_t sample_index = word / BASEBAND_WORDS_PER_SAMPLE;
@@ -340,7 +341,7 @@ static uint16_t baseband_signal_word(baseband_state_t *state, uint64_t word) {
     return (uint16_t) sample;
 }
 
-static uint16_t baseband_publish_words(baseband_state_t *state, uint64_t words) {
+static uint16_t baseband_publish_words(BasebandState *state, uint64_t words) {
     uint64_t produced = qatomic_read(&state->produced_words);
     if (!qatomic_read(&state->job_active))
         return produced % BASEBAND_RING_WORDS;
@@ -360,11 +361,11 @@ static uint16_t baseband_publish_words(baseband_state_t *state, uint64_t words) 
     return pointer;
 }
 
-static uint16_t baseband_update_pointer(baseband_state_t *state, int64_t now) {
+static uint16_t baseband_update_pointer(BasebandState *state, int64_t now) {
     return baseband_publish_words(state, baseband_words_at(state, now));
 }
 
-static void baseband_schedule_interrupt(baseband_state_t *state, int64_t now) {
+static void baseband_schedule_interrupt(BasebandState *state, int64_t now) {
     int64_t deadline = BASEBAND_NO_DEADLINE;
 
     bool can_schedule = qatomic_read(&state->job_active) &&
@@ -392,8 +393,8 @@ static void baseband_schedule_interrupt(baseband_state_t *state, int64_t now) {
     }
 }
 
-static bool baseband_read(dsp_device_t *device, uint16_t offset, uint32_t pc, uint16_t *value) {
-    baseband_state_t *state = device->state;
+static bool baseband_read(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t *value) {
+    BasebandState *state = device->state;
 
     switch (offset) {
         case TEAK_BB_CTRL:
@@ -472,8 +473,8 @@ static bool baseband_read(dsp_device_t *device, uint16_t offset, uint32_t pc, ui
     return true;
 }
 
-static bool baseband_write(dsp_device_t *device, uint16_t offset, uint32_t pc, uint16_t value) {
-    baseband_state_t *state = device->state;
+static bool baseband_write(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t value) {
+    BasebandState *state = device->state;
 
     switch (offset) {
         case TEAK_BB_CTRL:
@@ -515,19 +516,19 @@ static bool baseband_write(dsp_device_t *device, uint16_t offset, uint32_t pc, u
 }
 
 
-static const dsp_device_ops_t baseband_ops = {
+static const DspDeviceOps baseband_ops = {
     .destroy = baseband_destroy,
     .reset = baseband_reset,
     .read = baseband_read,
     .write = baseband_write,
 };
 
-static uint16_t baseband_get_pending_flags(const baseband_state_t *state) {
+static uint16_t baseband_get_pending_flags(const BasebandState *state) {
     return dsp_int_get_pending_flags(state->interrupt, BASEBAND_INTERRUPT_GROUP) &
         (TEAK_INT_FINTA0_BBHI | TEAK_INT_FINTA0_BBLO | TEAK_INT_FINTA0_BB_FULL);
 }
 
-static void baseband_deliver_full(baseband_state_t *state, int64_t deadline) {
+static void baseband_deliver_full(BasebandState *state, int64_t deadline) {
     qatomic_set(&state->full_time, BASEBAND_NO_DEADLINE);
     qatomic_set(&state->startup_pointer_reads, 2);
     uint16_t pointer = baseband_update_pointer(state, deadline);
@@ -541,7 +542,7 @@ static void baseband_deliver_full(baseband_state_t *state, int64_t deadline) {
 }
 
 static void baseband_full_timer(void *opaque) {
-    baseband_state_t *state = opaque;
+    BasebandState *state = opaque;
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     int64_t deadline = qatomic_read(&state->full_time);
 
@@ -561,13 +562,13 @@ static void baseband_full_timer(void *opaque) {
         baseband_deliver_full(state, deadline);
 }
 
-dsp_device_t *baseband_create(
-    const pmb887x_dsp_peripheral_config_t *config,
+DspDevice *baseband_create(
+    const IfxDspPeripheralConfig *config,
     const DebugChannel *parent,
-    dsp_device_t *interrupt,
-    const dsp_host_t *host
+    DspDevice *interrupt,
+    const DspHost *host
 ) {
-    baseband_state_t *state = g_new0(baseband_state_t, 1);
+    BasebandState *state = g_new0(BasebandState, 1);
     state->interrupt = interrupt;
     state->host = *host;
     baseband_init_symbol_phases(state->normal_burst_phases, false);
@@ -578,26 +579,26 @@ dsp_device_t *baseband_create(
     state->full_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, baseband_full_timer, state);
     QTAILQ_INIT(&state->events);
 
-    dsp_device_t *device = dsp_device_create(config, parent, &baseband_ops, state);
+    DspDevice *device = dsp_device_create(config, parent, &baseband_ops, state);
     state->dbg = &device->dbg;
     return device;
 }
 
-static uint16_t baseband_status_mask(pmb887x_dsp_gsm_signal_t signal) {
+static uint16_t baseband_status_mask(IfxDspGsmSignal signal) {
     switch (signal) {
-        case PMB887X_DSP_GSM_SIGNAL_EQON:
+        case IFX_DSP_GSM_SIGNAL_EQON:
             return TEAK_BB_STATUS_EQON;
 
-        case PMB887X_DSP_GSM_SIGNAL_MONON:
+        case IFX_DSP_GSM_SIGNAL_MONON:
             return TEAK_BB_STATUS_MONON;
 
-        case PMB887X_DSP_GSM_SIGNAL_SCON:
+        case IFX_DSP_GSM_SIGNAL_SCON:
             return TEAK_BB_STATUS_SCON;
 
-        case PMB887X_DSP_GSM_SIGNAL_FCON:
+        case IFX_DSP_GSM_SIGNAL_FCON:
             return TEAK_BB_STATUS_FCON;
 
-        case PMB887X_DSP_GSM_SIGNAL_RXON:
+        case IFX_DSP_GSM_SIGNAL_RXON:
             return TEAK_BB_STATUS_RXON;
 
         default:
@@ -605,17 +606,17 @@ static uint16_t baseband_status_mask(pmb887x_dsp_gsm_signal_t signal) {
     }
 }
 
-static void baseband_apply_signal(dsp_device_t *device, pmb887x_dsp_gsm_signal_t signal, bool level, int64_t now) {
-    baseband_state_t *state = device->state;
+static void baseband_apply_signal(DspDevice *device, IfxDspGsmSignal signal, bool level, int64_t now) {
+    BasebandState *state = device->state;
     uint16_t mask = baseband_status_mask(signal);
     if (mask == 0)
         return;
 
     uint16_t old_status = qatomic_read(&state->status);
     bool old_level = (old_status & mask) != 0;
-    bool interrupt_signal = signal != PMB887X_DSP_GSM_SIGNAL_RXON;
+    bool interrupt_signal = signal != IFX_DSP_GSM_SIGNAL_RXON;
 
-    if (signal == PMB887X_DSP_GSM_SIGNAL_RXON && level != old_level) {
+    if (signal == IFX_DSP_GSM_SIGNAL_RXON && level != old_level) {
         if (level && (qatomic_read(&state->control) & TEAK_BB_CTRL_BB_STOP) == 0) {
             baseband_filter_start(state, now);
         } else if (!level) {
@@ -670,10 +671,10 @@ static void baseband_apply_signal(dsp_device_t *device, pmb887x_dsp_gsm_signal_t
 
         qatomic_and(&state->status, (uint16_t) ~mask);
 
-        if (signal == PMB887X_DSP_GSM_SIGNAL_RXON) {
+        if (signal == IFX_DSP_GSM_SIGNAL_RXON) {
             uint16_t preserved_control = TEAK_BB_CTRL_BBADAP_EN;
 
-            if (device->dsp_config->hardware_version == PMB887X_DSP_HW_VERSION_E101)
+            if (device->dsp_config->hardware_version == IFX_DSP_HW_VERSION_E101)
                 preserved_control |= BASEBAND_CTRL_UNDOCUMENTED;
             qatomic_and(&state->control, preserved_control);
         }
@@ -684,13 +685,13 @@ static void baseband_apply_signal(dsp_device_t *device, pmb887x_dsp_gsm_signal_t
 }
 
 void baseband_set_signal(
-    dsp_device_t *device,
-    pmb887x_dsp_gsm_signal_t signal,
+    DspDevice *device,
+    IfxDspGsmSignal signal,
     bool level,
     int64_t timestamp_ns
 ) {
-    baseband_state_t *state = device->state;
-    baseband_event_t *event = g_new(baseband_event_t, 1);
+    BasebandState *state = device->state;
+    BasebandEvent *event = g_new(BasebandEvent, 1);
 
     event->signal = signal;
     event->level = level;
@@ -698,12 +699,12 @@ void baseband_set_signal(
     QTAILQ_INSERT_TAIL(&state->events, event, entry);
 }
 
-void baseband_advance(dsp_device_t *device) {
-    baseband_state_t *state = device->state;
+void baseband_advance(DspDevice *device) {
+    BasebandState *state = device->state;
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
     while (baseband_get_pending_flags(state) == 0) {
-        baseband_event_t *event = QTAILQ_FIRST(&state->events);
+        BasebandEvent *event = QTAILQ_FIRST(&state->events);
         int64_t deadline = qatomic_read(&state->full_time);
         bool full_due = deadline != BASEBAND_NO_DEADLINE && deadline <= now &&
             (event == NULL || deadline <= event->timestamp_ns);
@@ -721,16 +722,16 @@ void baseband_advance(dsp_device_t *device) {
     }
 }
 
-bool baseband_is_active(const dsp_device_t *device) {
-    baseband_state_t *state = device->state;
+bool baseband_is_active(const DspDevice *device) {
+    BasebandState *state = device->state;
     int64_t deadline = qatomic_read(&state->full_time);
 
     return !QTAILQ_EMPTY(&state->events) ||
         (deadline != BASEBAND_NO_DEADLINE && deadline <= qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 }
 
-void baseband_set_iq_bus(dsp_device_t *device, IQBus *iq_bus) {
-    baseband_state_t *state = device->state;
+void baseband_set_iq_bus(DspDevice *device, IQBus *iq_bus) {
+    BasebandState *state = device->state;
 
     qatomic_set(&state->iq_bus, iq_bus);
 }

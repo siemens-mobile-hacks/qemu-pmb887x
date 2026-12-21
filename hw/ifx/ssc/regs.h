@@ -5,7 +5,7 @@
 
 // SSC [MOD_NUM=0045, MOD_REV=25, MOD_32BIT=00]
 // SSC [MOD_NUM=0045, MOD_REV=31, MOD_32BIT=00]
-// SSC (see SSC0 in lantiq)
+// SSC, an SPI controller (see SSC0 in lantiq)
 #define SSC_IO_SIZE             0x00100000
 /* Clock Control Register */
 #define SSC_CLC                 0x00

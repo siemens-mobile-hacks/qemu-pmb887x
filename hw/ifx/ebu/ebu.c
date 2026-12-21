@@ -1,6 +1,4 @@
-/*
- * External Bus Unit
- * */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
 #include "hw/core/memory-bus.h"
@@ -14,27 +12,26 @@
 #include "regs.h"
 #include "hw/ifx/mod.h"
 
-#define TYPE_PMB887X_EBU    "pmb887x-ebu"
-#define PMB887X_EBU(obj)    OBJECT_CHECK(struct pmb887x_ebu_t, (obj), TYPE_PMB887X_EBU)
+#define TYPE_IFX_EBU    "ifx-ebu"
+OBJECT_DECLARE_SIMPLE_TYPE(IfxEbu, IFX_EBU)
 
 #define EBU_SELF_REFRESH_STATUS (EBU_SDRMREF_SELFRENST | EBU_SDRMREF_SELFREXST)
 #define EBU_SELF_REFRESH_EXIT_NS 150
 
-typedef struct pmb887x_ebu_t pmb887x_ebu_t;
-typedef struct pmb887x_ebu_regions_t pmb887x_ebu_regions_t;
-typedef struct pmb887x_ebu_user_data_t pmb887x_ebu_user_data_t;
+typedef struct IfxEbuRegions IfxEbuRegions;
+typedef struct IfxEbuUserData IfxEbuUserData;
 
-struct pmb887x_ebu_regions_t {
+struct IfxEbuRegions {
     MemoryRegion memory;
     size_t addr;
 };
 
-struct pmb887x_ebu_user_data_t {
-    pmb887x_ebu_t *p;
+struct IfxEbuUserData {
+    IfxEbu *p;
     int cs;
 };
 
-struct pmb887x_ebu_t {
+struct IfxEbu {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
@@ -44,7 +41,7 @@ struct pmb887x_ebu_t {
     MemoryRegion *cs[8];
     MemoryRegion regions[8];
     MemoryRegion writable_overlap[4];
-    pmb887x_ebu_user_data_t user_data[8];
+    IfxEbuUserData user_data[8];
     uint32_t clc;
 
     uint32_t con;
@@ -60,7 +57,7 @@ struct pmb887x_ebu_t {
     int64_t self_refresh_exit_ns;
 };
 
-static void ebu_update_overlap(pmb887x_ebu_t *p, int cs) {
+static void ebu_update_overlap(IfxEbu *p, int cs) {
     MemoryRegion *primary = &p->regions[cs];
     MemoryRegion *mirror = &p->regions[cs + 4];
     MemoryRegion *overlap = &p->writable_overlap[cs];
@@ -78,7 +75,7 @@ static void ebu_update_overlap(pmb887x_ebu_t *p, int cs) {
     memory_region_set_enabled(overlap, true);
 }
 
-static void ebu_update_state(pmb887x_ebu_t *p) {
+static void ebu_update_state(IfxEbu *p) {
     memory_region_transaction_begin();
     for (int i = 0; i < 8; ++i) {
         MemoryRegion *region = &p->regions[i];
@@ -118,7 +115,7 @@ static void ebu_update_state(pmb887x_ebu_t *p) {
     memory_region_transaction_commit();
 }
 
-static void ebu_write_sdrmref0(pmb887x_ebu_t *p, uint32_t value) {
+static void ebu_write_sdrmref0(IfxEbu *p, uint32_t value) {
     uint32_t status = p->sdrmref[0] & EBU_SELF_REFRESH_STATUS;
     if (value & EBU_SDRMREF_SELFREN) {
         p->self_refresh_exit_ns = 0;
@@ -130,7 +127,7 @@ static void ebu_write_sdrmref0(pmb887x_ebu_t *p, uint32_t value) {
 }
 
 static uint64_t ebu_io_read(void *opaque, hwaddr haddr, unsigned _size) {
-    pmb887x_ebu_t *p = opaque;
+    IfxEbu *p = opaque;
 
     uint64_t value = 0;
     switch (haddr) {
@@ -236,7 +233,7 @@ static uint64_t ebu_io_read(void *opaque, hwaddr haddr, unsigned _size) {
 }
 
 static void ebu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned _size) {
-    pmb887x_ebu_t *p = opaque;
+    IfxEbu *p = opaque;
 
     switch (haddr) {
         case EBU_CLC:
@@ -339,7 +336,7 @@ static const MemoryRegionOps io_ops = {
 };
 
 static uint64_t ebu_unmapped_io_read(void *opaque, hwaddr haddr, unsigned size) {
-    pmb887x_ebu_user_data_t *user_data = opaque;
+    IfxEbuUserData *user_data = opaque;
 
     DEBUG_LOG(&user_data->p->dbg, "read[%d] undefined memory at %08"PRIX64" [CS%d]\n", size, user_data->p->regions[user_data->cs].addr + haddr, user_data->cs);
 
@@ -353,7 +350,7 @@ static uint64_t ebu_unmapped_io_read(void *opaque, hwaddr haddr, unsigned size) 
 }
 
 static void ebu_unmapped_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
-    pmb887x_ebu_user_data_t *user_data = opaque;
+    IfxEbuUserData *user_data = opaque;
     DEBUG_LOG(&user_data->p->dbg, "write[%d] undefined memory at %08"PRIX64" [CS%d]\n", size, user_data->p->regions[user_data->cs].addr + haddr, user_data->cs);
 }
 
@@ -368,9 +365,9 @@ static const MemoryRegionOps unmapped_io_ops = {
 };
 
 static void ebu_init(Object *obj) {
-    struct pmb887x_ebu_t *p = PMB887X_EBU(obj);
+    struct IfxEbu *p = IFX_EBU(obj);
     qdev_init_clock_in(DEVICE(obj), "clk", NULL, NULL, 0);
-    memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-ebu", EBU_IO_SIZE);
+    memory_region_init_io(&p->mmio, obj, &io_ops, p, "ifx-ebu", EBU_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
     p->bus = MEMORY_BUS(qbus_new(TYPE_MEMORY_BUS, DEVICE(obj), "EBU"));
     for (size_t i = 0; i < ARRAY_SIZE(p->cs_lines); i++) {
@@ -380,7 +377,7 @@ static void ebu_init(Object *obj) {
 }
 
 static void ebu_reset(DeviceState *dev) {
-    pmb887x_ebu_t *p = PMB887X_EBU(dev);
+    IfxEbu *p = IFX_EBU(dev);
 
     p->clc = 0;
 
@@ -399,12 +396,12 @@ static void ebu_reset(DeviceState *dev) {
     ebu_update_state(p);
 }
 
-static void ebu_select(pmb887x_ebu_t *p, int selected) {
+static void ebu_select(IfxEbu *p, int selected) {
     for (int i = 0; i < ARRAY_SIZE(p->cs_lines); i++)
         qemu_set_irq(p->cs_lines[i], i != selected);
 }
 
-static bool ebu_find_memories(pmb887x_ebu_t *p, Error **errp) {
+static bool ebu_find_memories(IfxEbu *p, Error **errp) {
     ERRP_GUARD();
 
     /* Each chip select also answers in its mirror window CS + 4. */
@@ -421,8 +418,8 @@ static bool ebu_find_memories(pmb887x_ebu_t *p, Error **errp) {
 }
 
 static void ebu_realize(DeviceState *dev, Error **errp) {
-    pmb887x_ebu_t *p = PMB887X_EBU(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_ebu_debug_regs);
+    IfxEbu *p = IFX_EBU(dev);
+    ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_ebu_debug_regs);
 
     if (!ebu_find_memories(p, errp))
         return;
@@ -455,7 +452,7 @@ static void ebu_realize(DeviceState *dev, Error **errp) {
 }
 
 static const Property ebu_properties[] = {
-    DEFINE_PROP_UINT32("revision", pmb887x_ebu_t, revision, 0),
+    DEFINE_PROP_UINT32("revision", IfxEbu, revision, 0),
 };
 
 static void ebu_class_init(ObjectClass *klass, const void *data) {
@@ -466,9 +463,9 @@ static void ebu_class_init(ObjectClass *klass, const void *data) {
 }
 
 static const TypeInfo ebu_info = {
-    .name           = TYPE_PMB887X_EBU,
+    .name           = TYPE_IFX_EBU,
     .parent         = TYPE_SYS_BUS_DEVICE,
-    .instance_size  = sizeof(pmb887x_ebu_t),
+    .instance_size  = sizeof(IfxEbu),
     .instance_init  = ebu_init,
     .class_init     = ebu_class_init,
 };

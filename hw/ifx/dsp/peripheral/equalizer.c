@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
 
@@ -32,9 +33,9 @@
 
 static const uint8_t EQUALIZER_SCRATCH_ORDER[EQUALIZER_EDGE_STATES] = { 0, 2, 4, 6, 1, 3, 5, 7 };
 
-typedef enum equalizer_external_target_t equalizer_external_target_t;
+typedef enum EqualizerExternalTarget EqualizerExternalTarget;
 
-enum equalizer_external_target_t {
+enum EqualizerExternalTarget {
     EQUALIZER_EXTERNAL_NONE,
     EQUALIZER_EXTERNAL_RX,
     EQUALIZER_EXTERNAL_BPAR,
@@ -48,15 +49,15 @@ enum equalizer_external_target_t {
     EQUALIZER_EXTERNAL_EB,
 };
 
-typedef struct equalizer_working_ram_t equalizer_working_ram_t;
+typedef struct EqualizerWorkingRam EqualizerWorkingRam;
 
-struct equalizer_working_ram_t {
+struct EqualizerWorkingRam {
     uint32_t words[EQUALIZER_WORKING_WORDS];
 };
 
-typedef struct equalizer_combiner_t equalizer_combiner_t;
+typedef struct EqualizerCombiner EqualizerCombiner;
 
-struct equalizer_combiner_t {
+struct EqualizerCombiner {
     uint8_t soft[EQUALIZER_COMBINER_SOFT_DELAY];
     uint8_t hard[EQUALIZER_COMBINER_HARD_DELAY];
     size_t soft_count;
@@ -64,10 +65,10 @@ struct equalizer_combiner_t {
     uint8_t last_output;
 };
 
-typedef struct equalizer_state_t equalizer_state_t;
+typedef struct EqualizerState EqualizerState;
 
-struct equalizer_state_t {
-    dsp_device_t *interrupt;
+struct EqualizerState {
+    DspDevice *interrupt;
     uint16_t config2;
     uint16_t operation_config;
     uint16_t configured_count;
@@ -76,7 +77,7 @@ struct equalizer_state_t {
     uint16_t signal_quality[16];
     uint32_t ram1[EQUALIZER_RAM1_ENTRIES];
     uint16_t ram2[EQUALIZER_RAM2_WORDS];
-    equalizer_working_ram_t working[2];
+    EqualizerWorkingRam working[2];
     int16_t metrics[EQUALIZER_GMSK_STATES];
     uint32_t paths[EQUALIZER_GMSK_STATES];
     uint32_t survivor_paths[2][EQUALIZER_GMSK_STATES];
@@ -86,8 +87,8 @@ struct equalizer_state_t {
     uint16_t gmsk_survivors[2][EQUALIZER_GMSK_SIDE_SYMBOLS];
     uint8_t gmsk_hard[2][EQUALIZER_GMSK_PATH_BITS + EQUALIZER_GMSK_SIDE_SYMBOLS];
     size_t gmsk_segment_start[2];
-    equalizer_combiner_t combiner[2];
-    equalizer_external_target_t external_target;
+    EqualizerCombiner combiner[2];
+    EqualizerExternalTarget external_target;
     size_t external_pointer;
     size_t external_bank;
     size_t working_source_bank[2];
@@ -103,24 +104,24 @@ struct equalizer_state_t {
     bool active;
 };
 
-static void equalizer_destroy(dsp_device_t *device) {
+static void equalizer_destroy(DspDevice *device) {
     g_free(device->state);
 }
 
-static void equalizer_reset_state(equalizer_state_t *state) {
-    dsp_device_t *interrupt = state->interrupt;
+static void equalizer_reset_state(EqualizerState *state) {
+    DspDevice *interrupt = state->interrupt;
 
     memset(state, 0, sizeof(*state));
     state->interrupt = interrupt;
     state->signal_quality_pointer = ARRAY_SIZE(state->signal_quality) - 1;
 }
 
-static void equalizer_reset(dsp_device_t *device) {
-    equalizer_state_t *state = device->state;
+static void equalizer_reset(DspDevice *device) {
+    EqualizerState *state = device->state;
     equalizer_reset_state(state);
 }
 
-static void equalizer_reset_operation(equalizer_state_t *state) {
+static void equalizer_reset_operation(EqualizerState *state) {
     state->config2 &= TEAK_EQ_CONF2_HW_ENA_EQ;
     state->operation_config = 0;
     state->configured_count = 0;
@@ -139,7 +140,7 @@ static void equalizer_reset_operation(equalizer_state_t *state) {
     state->active = false;
 }
 
-static void equalizer_reset_registers(equalizer_state_t *state) {
+static void equalizer_reset_registers(EqualizerState *state) {
     state->config2 = 0;
     state->operation_config = 0;
     state->configured_count = 0;
@@ -172,7 +173,7 @@ static void equalizer_reset_registers(equalizer_state_t *state) {
     state->active = false;
 }
 
-static void equalizer_select_external(equalizer_state_t *state, uint16_t value) {
+static void equalizer_select_external(EqualizerState *state, uint16_t value) {
     if ((value & TEAK_EQ_CONF1_RES_EB_BASE) != 0) {
         state->external_target = EQUALIZER_EXTERNAL_EB;
     } else if ((value & TEAK_EQ_CONF1_RES_EPL_BASE) != 0) {
@@ -202,12 +203,12 @@ static void equalizer_select_external(equalizer_state_t *state, uint16_t value) 
     state->external_high = false;
 }
 
-static uint16_t equalizer_working_read(const equalizer_state_t *state, size_t bank, size_t halfword) {
+static uint16_t equalizer_working_read(const EqualizerState *state, size_t bank, size_t halfword) {
     uint32_t value = state->working[bank].words[halfword / 2];
     return (halfword & 1) != 0 ? (value >> 16) : value;
 }
 
-static void equalizer_working_write(equalizer_state_t *state, size_t bank, size_t halfword, uint16_t value) {
+static void equalizer_working_write(EqualizerState *state, size_t bank, size_t halfword, uint16_t value) {
     uint32_t *word = &state->working[bank].words[halfword / 2];
 
     if ((halfword & 1) != 0) {
@@ -217,7 +218,7 @@ static void equalizer_working_write(equalizer_state_t *state, size_t bank, size_
     }
 }
 
-static bool equalizer_external_working(const equalizer_state_t *state, size_t *word_base, size_t *word_count) {
+static bool equalizer_external_working(const EqualizerState *state, size_t *word_base, size_t *word_count) {
     switch (state->external_target) {
         case EQUALIZER_EXTERNAL_EMR:
             *word_base = 0;
@@ -255,7 +256,7 @@ static bool equalizer_external_working(const equalizer_state_t *state, size_t *w
     g_assert_not_reached();
 }
 
-static void equalizer_compact_history(equalizer_state_t *state, size_t side, size_t state_count) {
+static void equalizer_compact_history(EqualizerState *state, size_t side, size_t state_count) {
     size_t history_count = state->side_history_count[side];
     size_t retained_count = EQUALIZER_TRAINING_SYMBOLS + 1;
 
@@ -268,7 +269,7 @@ static void equalizer_compact_history(equalizer_state_t *state, size_t side, siz
     state->side_history_count[side] = 0;
 }
 
-static void equalizer_start(equalizer_state_t *state) {
+static void equalizer_start(EqualizerState *state) {
     bool right = (state->config2 & TEAK_EQ_CONF2_EQ_RIGHT) != 0;
     bool edge = (state->config2 & TEAK_EQ_CONF2_EQ_EDGE) != 0;
     size_t side = right;
@@ -357,8 +358,8 @@ static void equalizer_start(equalizer_state_t *state) {
     state->active = true;
 }
 
-static bool equalizer_read(dsp_device_t *device, uint16_t offset, uint32_t pc, uint16_t *value) {
-    equalizer_state_t *state = device->state;
+static bool equalizer_read(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t *value) {
+    EqualizerState *state = device->state;
 
     switch (offset) {
         case TEAK_EQ_CONF2:
@@ -395,8 +396,8 @@ static bool equalizer_read(dsp_device_t *device, uint16_t offset, uint32_t pc, u
     return true;
 }
 
-static bool equalizer_write(dsp_device_t *device, uint16_t offset, uint32_t pc, uint16_t value) {
-    equalizer_state_t *state = device->state;
+static bool equalizer_write(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t value) {
+    EqualizerState *state = device->state;
 
     switch (offset) {
         case TEAK_EQ_CONF1:
@@ -433,14 +434,14 @@ static bool equalizer_write(dsp_device_t *device, uint16_t offset, uint32_t pc, 
 }
 
 
-static const dsp_device_ops_t equalizer_ops = {
+static const DspDeviceOps equalizer_ops = {
     .destroy = equalizer_destroy,
     .reset = equalizer_reset,
     .read = equalizer_read,
     .write = equalizer_write,
 };
 
-static uint32_t *equalizer_external_ram32(equalizer_state_t *state, size_t *word_count) {
+static uint32_t *equalizer_external_ram32(EqualizerState *state, size_t *word_count) {
     switch (state->external_target) {
         case EQUALIZER_EXTERNAL_RX:
             *word_count = EQUALIZER_RX_ENTRIES;
@@ -465,7 +466,7 @@ static uint32_t *equalizer_external_ram32(equalizer_state_t *state, size_t *word
     g_assert_not_reached();
 }
 
-static uint16_t *equalizer_external_ram16(equalizer_state_t *state, size_t *word_count) {
+static uint16_t *equalizer_external_ram16(EqualizerState *state, size_t *word_count) {
     switch (state->external_target) {
         case EQUALIZER_EXTERNAL_SOUT:
             *word_count = 128;
@@ -499,7 +500,7 @@ static uint8_t equalizer_apply_hard_sign(int8_t soft, bool negative) {
     return soft > 0 ? (uint8_t) soft : 1;
 }
 
-static uint8_t equalizer_combine_soft(const equalizer_state_t *state, size_t source) {
+static uint8_t equalizer_combine_soft(const EqualizerState *state, size_t source) {
     int8_t soft = (state->ram2[source / 2] >> ((source & 1) * 8));
     size_t hard_index = EQUALIZER_HARD_DELAY - EQUALIZER_SOFT_DELAY + source / 2;
     size_t bit = (source & 3);
@@ -508,13 +509,13 @@ static uint8_t equalizer_combine_soft(const equalizer_state_t *state, size_t sou
     return equalizer_apply_hard_sign(soft, negative);
 }
 
-static uint16_t equalizer_combine_pair(const equalizer_state_t *state, size_t high_source, size_t low_source) {
+static uint16_t equalizer_combine_pair(const EqualizerState *state, size_t high_source, size_t low_source) {
     uint8_t high = equalizer_combine_soft(state, high_source);
     uint8_t low = equalizer_combine_soft(state, low_source);
     return ((uint16_t) high << 8) | low;
 }
 
-static uint8_t equalizer_e001_combine_soft(const equalizer_state_t *state, int source) {
+static uint8_t equalizer_e001_combine_soft(const EqualizerState *state, int source) {
     int timestamp = source / 3;
     int bit = source % 3;
 
@@ -535,7 +536,7 @@ static uint8_t equalizer_e001_combine_soft(const equalizer_state_t *state, int s
     return equalizer_apply_hard_sign(soft, negative);
 }
 
-static uint16_t equalizer_e001_combined_read(const equalizer_state_t *state, size_t word, bool segment) {
+static uint16_t equalizer_e001_combined_read(const EqualizerState *state, size_t word, bool segment) {
     size_t group_word = word % 4;
 
     if ((!segment && group_word == 3) || (segment && group_word == 1))
@@ -553,7 +554,7 @@ static uint16_t equalizer_e001_combined_read(const equalizer_state_t *state, siz
     return ((uint16_t) high << 8) | low;
 }
 
-static uint8_t equalizer_gmsk_hard_bit(const equalizer_state_t *state, size_t side, int symbol) {
+static uint8_t equalizer_gmsk_hard_bit(const EqualizerState *state, size_t side, int symbol) {
     int index = symbol + (int) EQUALIZER_GMSK_PATH_BITS;
 
     if (index < 0 || index >= (int) ARRAY_SIZE(state->gmsk_hard[side]))
@@ -561,8 +562,8 @@ static uint8_t equalizer_gmsk_hard_bit(const equalizer_state_t *state, size_t si
     return state->gmsk_hard[side][index];
 }
 
-static uint8_t equalizer_gmsk_combine_next(equalizer_state_t *state, size_t side, size_t byte) {
-    equalizer_combiner_t *combiner = &state->combiner[side];
+static uint8_t equalizer_gmsk_combine_next(EqualizerState *state, size_t side, size_t byte) {
+    EqualizerCombiner *combiner = &state->combiner[side];
     size_t position = state->gmsk_segment_start[side] + byte;
     int hard_symbol = (int) position - EQUALIZER_GMSK_OUTPUT_LEAD - EQUALIZER_GMSK_STATE_BITS;
     uint8_t output = 0;
@@ -583,7 +584,7 @@ static uint8_t equalizer_gmsk_combine_next(equalizer_state_t *state, size_t side
     return output;
 }
 
-static uint16_t equalizer_gmsk_combined_read(equalizer_state_t *state, size_t word, bool right, bool segment) {
+static uint16_t equalizer_gmsk_combined_read(EqualizerState *state, size_t word, bool right, bool segment) {
     bool pair_word = segment ? word == 1 || (word >= 4 && (word & 1) == 0) : (word & 1) != 0;
     uint8_t first;
     uint8_t second;
@@ -601,15 +602,15 @@ static uint16_t equalizer_gmsk_combined_read(equalizer_state_t *state, size_t wo
     return right ? ((uint16_t) second << 8) | first : ((uint16_t) first << 8) | second;
 }
 
-static uint16_t equalizer_combined_read(dsp_device_t *device, size_t word) {
-    equalizer_state_t *state = device->state;
+static uint16_t equalizer_combined_read(DspDevice *device, size_t word) {
+    EqualizerState *state = device->state;
     uint16_t config = state->operation_config != 0 ? state->operation_config : state->config2;
     bool segment = (config & TEAK_EQ_CONF2_S_SEG) != 0;
     bool right = (config & TEAK_EQ_CONF2_EQ_RIGHT) != 0;
     bool edge = (config & TEAK_EQ_CONF2_EQ_EDGE) != 0;
     if (word >= EQUALIZER_COMBINED_WORDS)
         return 0;
-    if (device->dsp_config->hardware_version == PMB887X_DSP_HW_VERSION_E001 && edge)
+    if (device->dsp_config->hardware_version == IFX_DSP_HW_VERSION_E001 && edge)
         return equalizer_e001_combined_read(state, word, segment);
     if (!edge)
         return equalizer_gmsk_combined_read(state, word, right, (state->config2 & TEAK_EQ_CONF2_S_SEG) != 0);
@@ -651,8 +652,8 @@ static uint16_t equalizer_combined_read(dsp_device_t *device, size_t word) {
     return equalizer_combine_pair(state, word * 2 - 16, word * 2 - 14);
 }
 
-uint16_t equalizer_external_read(dsp_device_t *device) {
-    equalizer_state_t *state = device->state;
+uint16_t equalizer_external_read(DspDevice *device) {
+    EqualizerState *state = device->state;
     size_t word_count;
     uint16_t *ram16 = equalizer_external_ram16(state, &word_count);
 
@@ -717,8 +718,8 @@ uint16_t equalizer_external_read(dsp_device_t *device) {
     return value;
 }
 
-void equalizer_external_write(dsp_device_t *device, uint16_t value) {
-    equalizer_state_t *state = device->state;
+void equalizer_external_write(DspDevice *device, uint16_t value) {
+    EqualizerState *state = device->state;
     size_t word_count;
     uint16_t *ram16 = equalizer_external_ram16(state, &word_count);
 
@@ -845,7 +846,7 @@ static int16_t equalizer_scale_soft(int16_t value, uint16_t scale) {
     return scaled;
 }
 
-static void equalizer_write_soft(equalizer_state_t *state, size_t offset, int16_t value) {
+static void equalizer_write_soft(EqualizerState *state, size_t offset, int16_t value) {
     uint16_t *word = &state->ram2[offset / 2];
 
     if ((offset & 1) != 0) {
@@ -855,7 +856,7 @@ static void equalizer_write_soft(equalizer_state_t *state, size_t offset, int16_
     }
 }
 
-static uint16_t equalizer_branch_metric(const equalizer_state_t *state, size_t timestamp, uint32_t path, size_t next) {
+static uint16_t equalizer_branch_metric(const EqualizerState *state, size_t timestamp, uint32_t path, size_t next) {
     uint32_t received = state->ram1[EQUALIZER_BPAR_ENTRIES + timestamp % EQUALIZER_RX_ENTRIES];
     int16_t real = received;
     int16_t imaginary = (received >> 16);
@@ -883,7 +884,7 @@ static uint16_t equalizer_branch_metric(const equalizer_state_t *state, size_t t
 }
 
 static uint16_t equalizer_gmsk_branch_metric(
-    const equalizer_state_t *state,
+    const EqualizerState *state,
     size_t timestamp,
     uint32_t path,
     size_t branch
@@ -899,7 +900,7 @@ static uint16_t equalizer_gmsk_branch_metric(
     return ((distance >> 1) & 0x7FFF);
 }
 
-static void equalizer_edge_step(equalizer_state_t *state, size_t timestamp) {
+static void equalizer_edge_step(EqualizerState *state, size_t timestamp) {
     int16_t candidates[EQUALIZER_EDGE_STATES][EQUALIZER_EDGE_STATES];
     uint16_t branch_metrics[EQUALIZER_EDGE_STATES][EQUALIZER_EDGE_STATES];
     int16_t next_metrics[EQUALIZER_EDGE_STATES];
@@ -979,7 +980,7 @@ static void equalizer_edge_step(equalizer_state_t *state, size_t timestamp) {
     state->working_source_bank[side] = destination_bank;
 }
 
-static void equalizer_gmsk_step(equalizer_state_t *state, size_t timestamp) {
+static void equalizer_gmsk_step(EqualizerState *state, size_t timestamp) {
     int16_t next_metrics[EQUALIZER_GMSK_STATES];
     uint32_t next_paths[EQUALIZER_GMSK_STATES];
     uint16_t odd_survivors = 0;
@@ -1028,7 +1029,7 @@ static void equalizer_gmsk_step(equalizer_state_t *state, size_t timestamp) {
     state->working_source_bank[side] = destination_bank;
 }
 
-static void equalizer_gmsk_trace_back(equalizer_state_t *state, size_t side) {
+static void equalizer_gmsk_trace_back(EqualizerState *state, size_t side) {
     size_t symbol_count = MIN(state->side_processed_count[side], EQUALIZER_GMSK_SIDE_SYMBOLS);
     uint8_t *hard = state->gmsk_hard[side];
     size_t survivor = 0;
@@ -1051,7 +1052,7 @@ static void equalizer_gmsk_trace_back(equalizer_state_t *state, size_t side) {
         hard[EQUALIZER_GMSK_PATH_BITS - 1 - bit] = ((initial_path >> bit) & 1);
 }
 
-static void equalizer_gmsk_write_hard_output(equalizer_state_t *state, size_t side) {
+static void equalizer_gmsk_write_hard_output(EqualizerState *state, size_t side) {
     int first_symbol = (int) state->gmsk_segment_start[side] - EQUALIZER_GMSK_OUTPUT_LEAD - EQUALIZER_GMSK_STATE_BITS;
     size_t output_count = MIN(state->processed_count + EQUALIZER_GMSK_OUTPUT_LEAD, EQUALIZER_HOUT_WORDS);
 
@@ -1059,7 +1060,7 @@ static void equalizer_gmsk_write_hard_output(equalizer_state_t *state, size_t si
         state->ram2[128 + i] = equalizer_gmsk_hard_bit(state, side, first_symbol + (int) i);
 }
 
-static void equalizer_complete(equalizer_state_t *state) {
+static void equalizer_complete(EqualizerState *state) {
     bool right = (state->config2 & TEAK_EQ_CONF2_EQ_RIGHT) != 0;
     bool edge = (state->config2 & TEAK_EQ_CONF2_EQ_EDGE) != 0;
 
@@ -1077,7 +1078,7 @@ static void equalizer_complete(equalizer_state_t *state) {
     dsp_int_set_flags(state->interrupt, EQUALIZER_INTERRUPT_GROUP, TEAK_INT_FINTA0_EQ);
 }
 
-static void equalizer_advance_timestamp(equalizer_state_t *state) {
+static void equalizer_advance_timestamp(EqualizerState *state) {
     size_t count = state->configured_count == 0 ? 1 : state->configured_count;
 
     if ((state->config2 & TEAK_EQ_CONF2_EQ_EDGE) != 0) {
@@ -1093,8 +1094,8 @@ static void equalizer_advance_timestamp(equalizer_state_t *state) {
         equalizer_complete(state);
 }
 
-void equalizer_advance(dsp_device_t *device, size_t cycles) {
-    equalizer_state_t *state = device->state;
+void equalizer_advance(DspDevice *device, size_t cycles) {
+    EqualizerState *state = device->state;
 
     if (!state->active)
         return;
@@ -1112,17 +1113,17 @@ void equalizer_advance(dsp_device_t *device, size_t cycles) {
     }
 }
 
-bool equalizer_is_active(const dsp_device_t *device) {
-    const equalizer_state_t *state = device->state;
+bool equalizer_is_active(const DspDevice *device) {
+    const EqualizerState *state = device->state;
     return state->active;
 }
 
-dsp_device_t *equalizer_create(
-    const pmb887x_dsp_peripheral_config_t *config,
+DspDevice *equalizer_create(
+    const IfxDspPeripheralConfig *config,
     const DebugChannel *parent,
-    dsp_device_t *interrupt
+    DspDevice *interrupt
 ) {
-    equalizer_state_t *state = g_new0(equalizer_state_t, 1);
+    EqualizerState *state = g_new0(EqualizerState, 1);
     state->interrupt = interrupt;
     equalizer_reset_state(state);
     return dsp_device_create(config, parent, &equalizer_ops, state);

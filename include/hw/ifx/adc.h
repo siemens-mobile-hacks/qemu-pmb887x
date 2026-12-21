@@ -1,5 +1,6 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #pragma once
 
 #include "hw/core/qdev.h"
 
-void pmb887x_adc_set_trigger(DeviceState *dev, bool level, int64_t timestamp_ns);
+void ifx_adc_set_trigger(DeviceState *dev, bool level, int64_t timestamp_ns);

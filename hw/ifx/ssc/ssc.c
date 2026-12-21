@@ -1,6 +1,4 @@
-/*
- * SSC (SPI)
- * */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/core/irq.h"
 #include "hw/core/hw-error.h"
@@ -16,8 +14,8 @@
 #include "hw/ifx/mod.h"
 #include "qemu/fifo32.h"
 
-#define TYPE_PMB887X_SSC    "pmb887x-ssc"
-OBJECT_DECLARE_SIMPLE_TYPE(pmb887x_ssc_t, PMB887X_SSC);
+#define TYPE_IFX_SSC    "ifx-ssc"
+OBJECT_DECLARE_SIMPLE_TYPE(IfxSsc, IFX_SSC)
 
 #define SSC_CON_STATUS      (SSC_CON_EN | SSC_CON_MS)
 #define FIFO_SIZE           32
@@ -34,7 +32,7 @@ enum SSCFifoType {
     SSC_FIFO_TX
 };
 
-struct pmb887x_ssc_t {
+struct IfxSsc {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
@@ -72,8 +70,8 @@ struct pmb887x_ssc_t {
     uint32_t mask;
     uint32_t bits;
 
-    pmb887x_clc_reg_t clc;
-    pmb887x_srb_reg_t srb;
+    IfxClc clc;
+    IfxSrb srb;
     SSIBus *bus;
 
     qemu_irq gpio_sclk;
@@ -89,7 +87,7 @@ struct pmb887x_ssc_t {
     qemu_irq dmac_rx_breq;
 };
 
-static void ssc_reset_fifo(pmb887x_ssc_t *p, enum SSCFifoType fifo) {
+static void ssc_reset_fifo(IfxSsc *p, enum SSCFifoType fifo) {
     if (fifo == SSC_FIFO_RX) {
         fifo32_reset(p->rx_fifo);
     } else {
@@ -97,7 +95,7 @@ static void ssc_reset_fifo(pmb887x_ssc_t *p, enum SSCFifoType fifo) {
     }
 }
 
-static void ssc_set_fifo(pmb887x_ssc_t *p, enum SSCFifoType fifo, bool buffered) {
+static void ssc_set_fifo(IfxSsc *p, enum SSCFifoType fifo, bool buffered) {
     if (fifo == SSC_FIFO_RX) {
         p->rx_fifo = buffered ? &p->rx_fifo_buffered : &p->rx_fifo_single;
     } else {
@@ -106,8 +104,8 @@ static void ssc_set_fifo(pmb887x_ssc_t *p, enum SSCFifoType fifo, bool buffered)
     ssc_reset_fifo(p, fifo);
 }
 
-static void ssc_trigger_dma(pmb887x_ssc_t *p) {
-    uint32_t ris = pmb887x_srb_get_ris_dma(&p->srb);
+static void ssc_trigger_dma(IfxSsc *p) {
+    uint32_t ris = ifx_srb_get_ris_dma(&p->srb);
     if (p->dmac_tx_clr) {
         qemu_set_irq(p->dmac_tx_breq, 0);
     } else {
@@ -121,15 +119,15 @@ static void ssc_trigger_dma(pmb887x_ssc_t *p) {
     }
 }
 
-static bool ssc_is_running(pmb887x_ssc_t *p) {
-    return pmb887x_clc_get_hz(&p->clc) != 0 &&
+static bool ssc_is_running(IfxSsc *p) {
+    return ifx_clc_get_hz(&p->clc) != 0 &&
         (p->con & SSC_CON_EN) != 0 &&
         (p->con & SSC_CON_MS) == SSC_CON_MS_MASTER;
 }
 
-static void ssc_update_tx_request(pmb887x_ssc_t *p) {
+static void ssc_update_tx_request(IfxSsc *p) {
     if ((p->txfcon & SSC_TXFCON_TXTMEN)) {
-        pmb887x_srb_set_isr(&p->srb, SSC_ISR_TX);
+        ifx_srb_set_isr(&p->srb, SSC_ISR_TX);
         return;
     }
 
@@ -137,13 +135,13 @@ static void ssc_update_tx_request(pmb887x_ssc_t *p) {
         (p->txfcon & SSC_TXFCON_TXFITL) >> SSC_TXFCON_TXFITL_SHIFT :
         1;
     if (fifo32_num_used(p->tx_fifo) <= tx_level) {
-        pmb887x_srb_set_isr(&p->srb, SSC_ISR_TX);
+        ifx_srb_set_isr(&p->srb, SSC_ISR_TX);
     } else {
-        pmb887x_srb_set_icr(&p->srb, SSC_ICR_TX);
+        ifx_srb_set_icr(&p->srb, SSC_ICR_TX);
     }
 }
 
-static void ssc_update_rx_request(pmb887x_ssc_t *p) {
+static void ssc_update_rx_request(IfxSsc *p) {
     uint32_t rx_level = (p->rxfcon & SSC_RXFCON_RXFEN) ?
         (p->rxfcon & SSC_RXFCON_RXFITL) >> SSC_RXFCON_RXFITL_SHIFT :
         1;
@@ -152,13 +150,13 @@ static void ssc_update_rx_request(pmb887x_ssc_t *p) {
         fifo32_num_used(p->rx_fifo) >= rx_level;
 
     if (request) {
-        pmb887x_srb_set_isr(&p->srb, SSC_ISR_RX);
+        ifx_srb_set_isr(&p->srb, SSC_ISR_RX);
     } else {
-        pmb887x_srb_set_icr(&p->srb, SSC_ICR_RX);
+        ifx_srb_set_icr(&p->srb, SSC_ICR_RX);
     }
 }
 
-static void ssc_transfer_word(pmb887x_ssc_t *p) {
+static void ssc_transfer_word(IfxSsc *p) {
     p->status &= ~(SSC_CON_TE | SSC_CON_RE);
 
     uint16_t received = 0;
@@ -178,7 +176,7 @@ static void ssc_transfer_word(pmb887x_ssc_t *p) {
         if ((p->con & SSC_CON_REN)) {
             DEBUG_LOG(&p->dbg, "RX FIFO overflow\n");
             p->status |= SSC_CON_RE;
-            pmb887x_srb_set_isr(&p->srb, SSC_ISR_ERR);
+            ifx_srb_set_isr(&p->srb, SSC_ISR_ERR);
         }
         fifo32_pop(p->rx_fifo); // overwrite last fifo stage
     }
@@ -190,11 +188,11 @@ static int64_t ssc_get_now_ps(void) {
     return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) * 1000;
 }
 
-static uint64_t ssc_get_half_bit_ps(pmb887x_ssc_t *p) {
-    return ((p->br & SSC_BR_BR_VALUE) + 1) * PS_PER_S / pmb887x_clc_get_hz(&p->clc);
+static uint64_t ssc_get_half_bit_ps(IfxSsc *p) {
+    return ((p->br & SSC_BR_BR_VALUE) + 1) * PS_PER_S / ifx_clc_get_hz(&p->clc);
 }
 
-static bool ssc_transfer_load(pmb887x_ssc_t *p, int64_t start_ps) {
+static bool ssc_transfer_load(IfxSsc *p, int64_t start_ps) {
     if (p->transfer_pending || !ssc_is_running(p) || fifo32_is_empty(p->tx_fifo))
         return false;
 
@@ -207,7 +205,7 @@ static bool ssc_transfer_load(pmb887x_ssc_t *p, int64_t start_ps) {
 }
 
 static void ssc_transfer_complete(void *opaque) {
-    pmb887x_ssc_t *p = opaque;
+    IfxSsc *p = opaque;
     int64_t now_ps = ssc_get_now_ps();
 
     while (p->transfer_pending && p->transfer_end_ps <= now_ps) {
@@ -223,21 +221,21 @@ static void ssc_transfer_complete(void *opaque) {
     }
 }
 
-static void ssc_schedule_transfer(pmb887x_ssc_t *p) {
+static void ssc_schedule_transfer(IfxSsc *p) {
     if (p->transfer_pending || !ssc_is_running(p))
         return;
     if (ssc_transfer_load(p, ssc_get_now_ps() + ssc_get_half_bit_ps(p)))
         timer_mod(p->transfer_timer, DIV_ROUND_UP(p->transfer_end_ps, 1000));
 }
 
-static void ssc_stop_transfer(pmb887x_ssc_t *p) {
+static void ssc_stop_transfer(IfxSsc *p) {
     timer_del(p->transfer_timer);
     p->transfer_pending = false;
     p->transfer_remaining_ps = 0;
     p->status &= ~SSC_CON_BSY;
 }
 
-static void ssc_update_transfer(pmb887x_ssc_t *p) {
+static void ssc_update_transfer(IfxSsc *p) {
     if (ssc_is_running(p)) {
         ssc_schedule_transfer(p);
     } else {
@@ -245,12 +243,12 @@ static void ssc_update_transfer(pmb887x_ssc_t *p) {
     }
 }
 
-static uint16_t ssc_read_fifo(pmb887x_ssc_t *p) {
+static uint16_t ssc_read_fifo(IfxSsc *p) {
     if (fifo32_is_empty(p->rx_fifo)) {
         if ((p->con & SSC_CON_REN)) {
             DEBUG_LOG(&p->dbg, "RX FIFO underflow\n");
             p->status |= SSC_CON_RE;
-            pmb887x_srb_set_isr(&p->srb, SSC_ISR_ERR);
+            ifx_srb_set_isr(&p->srb, SSC_ISR_ERR);
         }
         return 0;
     }
@@ -259,12 +257,12 @@ static uint16_t ssc_read_fifo(pmb887x_ssc_t *p) {
     return value;
 }
 
-static void ssc_write_fifo(pmb887x_ssc_t *p, uint16_t value) {
+static void ssc_write_fifo(IfxSsc *p, uint16_t value) {
     if (fifo32_is_full(p->tx_fifo)) {
         if ((p->con & SSC_CON_TEN)) {
             DEBUG_LOG(&p->dbg, "TX FIFO underflow\n");
             p->status |= SSC_CON_TE;
-            pmb887x_srb_set_isr(&p->srb, SSC_ISR_ERR);
+            ifx_srb_set_isr(&p->srb, SSC_ISR_ERR);
         }
         fifo32_pop(p->tx_fifo); // overwrite last fifo stage
     }
@@ -273,7 +271,7 @@ static void ssc_write_fifo(pmb887x_ssc_t *p, uint16_t value) {
     ssc_schedule_transfer(p);
 }
 
-static void ssc_update_state(pmb887x_ssc_t *p) {
+static void ssc_update_state(IfxSsc *p) {
     uint32_t bits = ((p->con & SSC_CON_BM) >> SSC_CON_BM_SHIFT) + 1;
     p->bits = bits;
     p->mask = (1 << bits) - 1;
@@ -282,13 +280,13 @@ static void ssc_update_state(pmb887x_ssc_t *p) {
 }
 
 static uint64_t ssc_io_read(void *opaque, hwaddr haddr, unsigned size) {
-    pmb887x_ssc_t *p = opaque;
+    IfxSsc *p = opaque;
 
     uint64_t value = 0;
 
     switch (haddr) {
         case SSC_CLC:
-            value = pmb887x_clc_get(&p->clc);
+            value = ifx_clc_get(&p->clc);
             break;
 
         case SSC_PISEL:
@@ -331,15 +329,15 @@ static uint64_t ssc_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case SSC_IMSC:
-            value = pmb887x_srb_get_imsc(&p->srb);
+            value = ifx_srb_get_imsc(&p->srb);
             break;
 
         case SSC_RIS:
-            value = pmb887x_srb_get_ris(&p->srb);
+            value = ifx_srb_get_ris(&p->srb);
             break;
 
         case SSC_MIS:
-            value = pmb887x_srb_get_mis(&p->srb);
+            value = ifx_srb_get_mis(&p->srb);
             break;
 
         case SSC_ICR:
@@ -348,7 +346,7 @@ static uint64_t ssc_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case SSC_DMAE:
-            value = pmb887x_srb_get_dmae(&p->srb);
+            value = ifx_srb_get_dmae(&p->srb);
             break;
 
         default:
@@ -360,11 +358,11 @@ static uint64_t ssc_io_read(void *opaque, hwaddr haddr, unsigned size) {
 }
 
 static void ssc_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
-    pmb887x_ssc_t *p = opaque;
+    IfxSsc *p = opaque;
 
     switch (haddr) {
         case SSC_CLC:
-            pmb887x_clc_set(&p->clc, value);
+            ifx_clc_set(&p->clc, value);
             break;
 
         case SSC_PISEL:
@@ -413,21 +411,21 @@ static void ssc_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
         }
 
         case SSC_IMSC:
-            pmb887x_srb_set_imsc(&p->srb, value);
+            ifx_srb_set_imsc(&p->srb, value);
             break;
 
         case SSC_ICR:
-            pmb887x_srb_set_icr(&p->srb, value);
+            ifx_srb_set_icr(&p->srb, value);
             if ((value & SSC_ICR_RX) && (p->rxfcon & SSC_RXFCON_RXFEN))
                 ssc_update_rx_request(p);
             break;
 
         case SSC_ISR:
-            pmb887x_srb_set_isr(&p->srb, value);
+            ifx_srb_set_isr(&p->srb, value);
             break;
 
         case SSC_DMAE:
-            pmb887x_srb_set_dmae(&p->srb, value);
+            ifx_srb_set_dmae(&p->srb, value);
             ssc_trigger_dma(p);
             break;
 
@@ -438,7 +436,7 @@ static void ssc_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
 }
 
 static void ssc_event_handler(void *opaque, uint32_t _events, int _level) {
-    pmb887x_ssc_t *p = opaque;
+    IfxSsc *p = opaque;
     ssc_trigger_dma(p);
 }
 
@@ -457,13 +455,13 @@ static void ssc_handle_gpio_input(void *opaque, int id, int level) {
 }
 
 static void ssc_handle_dmac_tx_clr(void *opaque, int id, int level) {
-    pmb887x_ssc_t *p = opaque;
+    IfxSsc *p = opaque;
     p->dmac_tx_clr = level;
     ssc_trigger_dma(p);
 }
 
 static void ssc_handle_dmac_rx_clr(void *opaque, int id, int level) {
-    pmb887x_ssc_t *p = opaque;
+    IfxSsc *p = opaque;
     p->dmac_rx_clr = level;
     ssc_trigger_dma(p);
 }
@@ -476,9 +474,9 @@ static void ssc_handle_reset(void *opaque, int _line, int level) {
 }
 
 static void ssc_clock_changed(void *opaque) {
-    pmb887x_ssc_t *p = opaque;
+    IfxSsc *p = opaque;
 
-    if (pmb887x_clc_get_hz(&p->clc) == 0) {
+    if (ifx_clc_get_hz(&p->clc) == 0) {
         if (timer_pending(p->transfer_timer)) {
             p->transfer_remaining_ps = MAX(1, p->transfer_end_ps - ssc_get_now_ps());
             timer_del(p->transfer_timer);
@@ -494,13 +492,13 @@ static void ssc_clock_changed(void *opaque) {
 
 static void ssc_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
-    pmb887x_ssc_t *p = PMB887X_SSC(obj);
-    pmb887x_clc_init(&p->clc, dev);
-    pmb887x_clc_set_callback(&p->clc, ssc_clock_changed, p);
-    memory_region_init_io(&p->mmio, obj, &io_ops, p, TYPE_PMB887X_SSC, SSC_IO_SIZE);
+    IfxSsc *p = IFX_SSC(obj);
+    ifx_clc_init(&p->clc, dev);
+    ifx_clc_set_callback(&p->clc, ssc_clock_changed, p);
+    memory_region_init_io(&p->mmio, obj, &io_ops, p, TYPE_IFX_SSC, SSC_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 
-    p->bus = ssi_create_bus(DEVICE(obj), TYPE_PMB887X_SSC);
+    p->bus = ssi_create_bus(DEVICE(obj), TYPE_IFX_SSC);
     static const char *const ssi_lines[SSI_SERIAL_PINS] = {
         [SSI_SERIAL_PIN_SCLK] = "SCLK",
         [SSI_SERIAL_PIN_MTSR] = "MTSR",
@@ -528,12 +526,12 @@ static void ssc_init(Object *obj) {
 }
 
 static void ssc_realize(DeviceState *dev, Error **errp) {
-    pmb887x_ssc_t *p = PMB887X_SSC(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_ssc_debug_regs);
-    pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
-    pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
-    pmb887x_srb_init(&p->srb, p->irq, ARRAY_SIZE(p->irq));
-    pmb887x_srb_set_event_handler(&p->srb, dev, ssc_event_handler);
+    IfxSsc *p = IFX_SSC(dev);
+    ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_ssc_debug_regs);
+    ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
+    ifx_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
+    ifx_srb_init(&p->srb, p->irq, ARRAY_SIZE(p->irq));
+    ifx_srb_set_event_handler(&p->srb, dev, ssc_event_handler);
 
     fifo32_create(&p->tx_fifo_buffered, FIFO_SIZE);
     fifo32_create(&p->rx_fifo_buffered, FIFO_SIZE);
@@ -549,17 +547,17 @@ static void ssc_realize(DeviceState *dev, Error **errp) {
 }
 
 static void ssc_unrealize(DeviceState *dev) {
-    pmb887x_ssc_t *p = PMB887X_SSC(dev);
+    IfxSsc *p = IFX_SSC(dev);
 
     timer_free(p->transfer_timer);
 }
 
 static void ssc_reset(DeviceState *dev) {
-    pmb887x_ssc_t *p = PMB887X_SSC(dev);
+    IfxSsc *p = IFX_SSC(dev);
 
     ssc_stop_transfer(p);
-    pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
-    pmb887x_srb_reset(&p->srb);
+    ifx_clc_set(&p->clc, MOD_CLC_DISR);
+    ifx_srb_reset(&p->srb);
 
     p->pisel = 0;
     p->br = 0;
@@ -590,7 +588,7 @@ static void ssc_reset(DeviceState *dev) {
 }
 
 static const Property ssc_properties[] = {
-    DEFINE_PROP_UINT32("revision", pmb887x_ssc_t, revision, 0),
+    DEFINE_PROP_UINT32("revision", IfxSsc, revision, 0),
 };
 
 static void ssc_class_init(ObjectClass *klass, const void *data) {
@@ -602,9 +600,9 @@ static void ssc_class_init(ObjectClass *klass, const void *data) {
 }
 
 static const TypeInfo ssc_info = {
-    .name           = TYPE_PMB887X_SSC,
+    .name           = TYPE_IFX_SSC,
     .parent         = TYPE_SYS_BUS_DEVICE,
-    .instance_size  = sizeof(pmb887x_ssc_t),
+    .instance_size  = sizeof(IfxSsc),
     .instance_init  = ssc_init,
     .class_init     = ssc_class_init,
 };

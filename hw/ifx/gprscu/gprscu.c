@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
 #include "hw/core/qdev-properties.h"
@@ -9,8 +10,8 @@
 #include "hw/gsm/gea.h"
 #include "hw/gsm/kasumi.h"
 
-#define TYPE_PMB887X_GPRSCU "pmb887x-gprscu"
-#define PMB887X_GPRSCU(obj) OBJECT_CHECK(pmb887x_gprscu_t, (obj), TYPE_PMB887X_GPRSCU)
+#define TYPE_IFX_GPRSCU "ifx-gprscu"
+OBJECT_DECLARE_SIMPLE_TYPE(IfxGprscu, IFX_GPRSCU)
 
 #define GPRSCU_FIFO_SIZE 32
 #define GPRSCU_SEGMENT_LIST_SIZE 32
@@ -26,17 +27,15 @@
 #define GPRSCU_CON_COMMANDS (GPRSCU_CON_INIT | GPRSCU_CON_SEGMENT_START | GPRSCU_CON_SEGMENT_RESET)
 #define GPRSCU_SEGMENT_CONFIGURATION (GPRSCU_SEGMENT_LENGTH | GPRSCU_SEGMENT_CRC_CTRL | GPRSCU_SEGMENT_CIPH_CTRL)
 
-typedef struct pmb887x_gprscu_t pmb887x_gprscu_t;
-
-struct pmb887x_gprscu_t {
+struct IfxGprscu {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
     uint32_t revision;
 
     qemu_irq irq[2];
-    pmb887x_clc_reg_t clc;
-    pmb887x_src_reg_t src[2];
+    IfxClc clc;
+    IfxSrc src[2];
 
     uint32_t con;
     uint32_t segment;
@@ -64,18 +63,18 @@ struct pmb887x_gprscu_t {
     KGCore kgcore;
 };
 
-static void gprscu_update_crc(pmb887x_gprscu_t *p, uint8_t value) {
+static void gprscu_update_crc(IfxGprscu *p, uint8_t value) {
     p->crc ^= value;
     for (size_t bit = 0; bit < 8; bit++)
         p->crc = (p->crc >> 1) ^ ((p->crc & 1) != 0 ? GPRSCU_LLC_FCS_POLYNOMIAL : 0);
 }
 
-static void gprscu_update_fcs(pmb887x_gprscu_t *p, uint8_t value) {
+static void gprscu_update_fcs(IfxGprscu *p, uint8_t value) {
     gprscu_update_crc(p, value);
     p->fcs_byte = value;
 }
 
-static void gprscu_start_keystream(pmb887x_gprscu_t *p) {
+static void gprscu_start_keystream(IfxGprscu *p) {
     p->gea3 = (p->con & GPRSCU_CON_GEA3) != 0;
     if (p->gea3) {
         uint8_t key[KASUMI_KEY_BYTES];
@@ -91,7 +90,7 @@ static void gprscu_start_keystream(pmb887x_gprscu_t *p) {
     }
 }
 
-static uint8_t gprscu_process_byte(pmb887x_gprscu_t *p, uint8_t input, bool crc, bool cipher) {
+static uint8_t gprscu_process_byte(IfxGprscu *p, uint8_t input, bool crc, bool cipher) {
     uint8_t output = input;
 
     if (cipher)
@@ -101,7 +100,7 @@ static uint8_t gprscu_process_byte(pmb887x_gprscu_t *p, uint8_t input, bool crc,
     return output;
 }
 
-static uint8_t gprscu_receive_segment_byte(pmb887x_gprscu_t *p, uint8_t value) {
+static uint8_t gprscu_receive_segment_byte(IfxGprscu *p, uint8_t value) {
     uint32_t segment = p->segments[p->segment_index];
     uint8_t output = gprscu_process_byte(p, value, (segment & GPRSCU_SEGMENT_CRC_CTRL) != 0,
         (segment & GPRSCU_SEGMENT_CIPH_CTRL) != 0);
@@ -115,21 +114,21 @@ static uint8_t gprscu_receive_segment_byte(pmb887x_gprscu_t *p, uint8_t value) {
         p->segment_received = 0;
     } else if (p->segment_start_pending) {
         p->segment_start_pending = false;
-        pmb887x_src_update(&p->src[GPRSCU_SEGMENT_SRC], 0, MOD_SRC_SETR);
+        ifx_src_update(&p->src[GPRSCU_SEGMENT_SRC], 0, MOD_SRC_SETR);
     }
     return output;
 }
 
-static void gprscu_start_segment(pmb887x_gprscu_t *p) {
+static void gprscu_start_segment(IfxGprscu *p) {
     p->con &= ~GPRSCU_CON_SEGMENT_START;
     if (p->fifo_count != 0) {
-        pmb887x_src_update(&p->src[GPRSCU_SEGMENT_SRC], 0, MOD_SRC_SETR);
+        ifx_src_update(&p->src[GPRSCU_SEGMENT_SRC], 0, MOD_SRC_SETR);
     } else {
         p->segment_start_pending = true;
     }
 }
 
-static void gprscu_reset_segments(pmb887x_gprscu_t *p) {
+static void gprscu_reset_segments(IfxGprscu *p) {
     bool active = false;
     uint32_t active_segment = 0;
     if (p->segment_count != 0) {
@@ -150,7 +149,7 @@ static void gprscu_reset_segments(pmb887x_gprscu_t *p) {
     p->con &= ~GPRSCU_CON_SEGMENT_RESET;
 }
 
-static uint32_t gprscu_status(pmb887x_gprscu_t *p) {
+static uint32_t gprscu_status(IfxGprscu *p) {
     uint32_t value = p->fifo_count << GPRSCU_STAT_OUTPUT_COUNT_SHIFT;
     value |= (GPRSCU_FIFO_SIZE - p->fifo_count) << GPRSCU_STAT_INPUT_FREE_SHIFT;
     if (p->output_underrun)
@@ -158,7 +157,7 @@ static uint32_t gprscu_status(pmb887x_gprscu_t *p) {
     return value;
 }
 
-static uint64_t gprscu_read_data(pmb887x_gprscu_t *p, unsigned int size) {
+static uint64_t gprscu_read_data(IfxGprscu *p, unsigned int size) {
     if (p->fifo_count == 0) {
         p->output_underrun = true;
         return p->data_latch & MAKE_64BIT_MASK(0, size * 8);
@@ -172,13 +171,13 @@ static uint64_t gprscu_read_data(pmb887x_gprscu_t *p, unsigned int size) {
         p->segment_output_count++;
         if (p->segment_output_count == GPRSCU_FIFO_SIZE) {
             p->segment_output_count = 0;
-            pmb887x_src_update(&p->src[GPRSCU_SEGMENT_SRC], 0, MOD_SRC_SETR);
+            ifx_src_update(&p->src[GPRSCU_SEGMENT_SRC], 0, MOD_SRC_SETR);
         }
     }
     return p->data_latch & MAKE_64BIT_MASK(0, size * 8);
 }
 
-static void gprscu_write_data(pmb887x_gprscu_t *p, uint64_t value, unsigned int size) {
+static void gprscu_write_data(IfxGprscu *p, uint64_t value, unsigned int size) {
     if (p->fifo_count == GPRSCU_FIFO_SIZE)
         return;
 
@@ -202,7 +201,7 @@ static void gprscu_write_data(pmb887x_gprscu_t *p, uint64_t value, unsigned int 
     p->fifo_count++;
 }
 
-static void gprscu_initialize(pmb887x_gprscu_t *p) {
+static void gprscu_initialize(IfxGprscu *p) {
     p->segment_index = 0;
     p->segment_received = 0;
     p->segment_output_count = 0;
@@ -211,12 +210,12 @@ static void gprscu_initialize(pmb887x_gprscu_t *p) {
 }
 
 static uint64_t gprscu_io_read(void *opaque, hwaddr haddr, unsigned int size) {
-    pmb887x_gprscu_t *p = opaque;
+    IfxGprscu *p = opaque;
     uint64_t value = 0;
 
     switch (haddr) {
         case GPRSCU_CLC:
-            value = pmb887x_clc_get(&p->clc);
+            value = ifx_clc_get(&p->clc);
             break;
 
         case GPRSCU_ID:
@@ -256,7 +255,7 @@ static uint64_t gprscu_io_read(void *opaque, hwaddr haddr, unsigned int size) {
             break;
 
         case GPRSCU_SRC0 ... GPRSCU_SRC1:
-            value = pmb887x_src_get(&p->src[(haddr - GPRSCU_SRC0) / sizeof(uint32_t)]);
+            value = ifx_src_get(&p->src[(haddr - GPRSCU_SRC0) / sizeof(uint32_t)]);
             break;
 
         default:
@@ -268,11 +267,11 @@ static uint64_t gprscu_io_read(void *opaque, hwaddr haddr, unsigned int size) {
 }
 
 static void gprscu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned int size) {
-    pmb887x_gprscu_t *p = opaque;
+    IfxGprscu *p = opaque;
 
     switch (haddr) {
         case GPRSCU_CLC:
-            pmb887x_clc_set(&p->clc, value);
+            ifx_clc_set(&p->clc, value);
             break;
 
         case GPRSCU_CON:
@@ -318,7 +317,7 @@ static void gprscu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned
             break;
 
         case GPRSCU_SRC0 ... GPRSCU_SRC1:
-            pmb887x_src_set(&p->src[(haddr - GPRSCU_SRC0) / sizeof(uint32_t)], value);
+            ifx_src_set(&p->src[(haddr - GPRSCU_SRC0) / sizeof(uint32_t)], value);
             break;
 
         default:
@@ -338,21 +337,21 @@ static const MemoryRegionOps gprscu_io_ops = {
 };
 
 static void gprscu_init(Object *obj) {
-    pmb887x_gprscu_t *p = PMB887X_GPRSCU(obj);
-    pmb887x_clc_init(&p->clc, DEVICE(obj));
+    IfxGprscu *p = IFX_GPRSCU(obj);
+    ifx_clc_init(&p->clc, DEVICE(obj));
 
-    memory_region_init_io(&p->mmio, obj, &gprscu_io_ops, p, TYPE_PMB887X_GPRSCU, GPRSCU_IO_SIZE);
+    memory_region_init_io(&p->mmio, obj, &gprscu_io_ops, p, TYPE_IFX_GPRSCU, GPRSCU_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
     for (size_t index = 0; index < ARRAY_SIZE(p->irq); index++)
         sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq[index]);
 }
 
 static void gprscu_reset(DeviceState *dev) {
-    pmb887x_gprscu_t *p = PMB887X_GPRSCU(dev);
+    IfxGprscu *p = IFX_GPRSCU(dev);
 
-    pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
+    ifx_clc_set(&p->clc, MOD_CLC_DISR);
     for (size_t index = 0; index < ARRAY_SIZE(p->src); index++)
-        pmb887x_src_reset(&p->src[index]);
+        ifx_src_reset(&p->src[index]);
 
     p->con = 0;
     p->segment = 0;
@@ -374,17 +373,17 @@ static void gprscu_reset(DeviceState *dev) {
 }
 
 static void gprscu_realize(DeviceState *dev, Error **errp) {
-    pmb887x_gprscu_t *p = PMB887X_GPRSCU(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_gprscu_debug_regs);
-    pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
+    IfxGprscu *p = IFX_GPRSCU(dev);
+    ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_gprscu_debug_regs);
+    ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
-    pmb887x_src_init(&p->src[0], p->irq[1]);
-    pmb887x_src_init(&p->src[1], p->irq[0]);
+    ifx_src_init(&p->src[0], p->irq[1]);
+    ifx_src_init(&p->src[1], p->irq[0]);
     gprscu_reset(dev);
 }
 
 static const Property gprscu_properties[] = {
-    DEFINE_PROP_UINT32("revision", pmb887x_gprscu_t, revision, 0),
+    DEFINE_PROP_UINT32("revision", IfxGprscu, revision, 0),
 };
 
 static void gprscu_class_init(ObjectClass *klass, const void *data) {
@@ -396,9 +395,9 @@ static void gprscu_class_init(ObjectClass *klass, const void *data) {
 }
 
 static const TypeInfo gprscu_info = {
-    .name = TYPE_PMB887X_GPRSCU,
+    .name = TYPE_IFX_GPRSCU,
     .parent = TYPE_SYS_BUS_DEVICE,
-    .instance_size = sizeof(pmb887x_gprscu_t),
+    .instance_size = sizeof(IfxGprscu),
     .instance_init = gprscu_init,
     .class_init = gprscu_class_init,
 };

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * DSP
  */
@@ -33,7 +34,7 @@
 #define DSP_SYNC_PERIOD_NS  (100 * SCALE_US)
 #define DSP_RESET_START_CYCLES  512
 #define DSP_RUN_CYCLES      16384
-#define PMB887X_DSP(obj)    OBJECT_CHECK(dsp_state_t, (obj), TYPE_PMB887X_DSP)
+OBJECT_DECLARE_SIMPLE_TYPE(IfxDsp, IFX_DSP)
 
 enum {
     DSP_BOOT_PLOAD,
@@ -43,16 +44,15 @@ enum {
     DSP_BOOT_DREAD,
 };
 
-typedef struct dsp_state_t dsp_state_t;
-typedef struct dsp_events_t dsp_events_t;
+typedef struct DspEvents DspEvents;
 
-struct dsp_events_t {
+struct DspEvents {
     uint16_t interrupts;
     uint16_t output_events;
     uint16_t outputs;
 };
 
-struct dsp_state_t {
+struct IfxDsp {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     MemoryRegion regs;
@@ -60,10 +60,10 @@ struct dsp_state_t {
     DebugChannel dbg;
     uint32_t revision;
     uint32_t rom_version;
-    const pmb887x_dsp_config_t *config;
+    const IfxDspConfig *config;
     bool trace_boot_mode;
-    pmb887x_clc_reg_t clc;
-    dsp_runtime_t *runtime;
+    IfxClc clc;
+    DspRuntime *runtime;
     CPUState *cpu;
     QEMUTimer *sync_timer;
     VMChangeStateEntry *vmstate;
@@ -82,13 +82,13 @@ struct dsp_state_t {
     bool comm_transition_pending;
     bool sync_queued;
     bool syncing;
-    qemu_irq mcu_interrupts[PMB887X_DSP_MCU_INT_COUNT];
+    qemu_irq mcu_interrupts[IFX_DSP_MCU_INT_COUNT];
     qemu_irq outputs[DSP_OUTPUT_COUNT];
-    qemu_irq i2s1_outputs[PMB887X_DSP_I2S_OUTPUT_COUNT];
-    qemu_irq i2s2_outputs[PMB887X_DSP_I2S_OUTPUT_COUNT];
+    qemu_irq i2s1_outputs[IFX_DSP_I2S_OUTPUT_COUNT];
+    qemu_irq i2s2_outputs[IFX_DSP_I2S_OUTPUT_COUNT];
     qemu_irq active_output;
-    dsp_i2s_port_t i2s1;
-    dsp_i2s_port_t i2s2;
+    DspI2sPort i2s1;
+    DspI2sPort i2s2;
     IQBus *iq_rx_bus;
     AudioLineBus *afe_ep_bus;
     AudioLineBus *afe_eppa_bus;
@@ -99,31 +99,31 @@ struct dsp_state_t {
 
 static void dsp_clock_update(void *opaque);
 
-static bool dsp_mcu_interface_is_enabled(dsp_state_t *p) {
-    return pmb887x_clc_is_enabled(&p->clc) && pmb887x_clc_get_rmc(&p->clc) != 0;
+static bool dsp_mcu_interface_is_enabled(IfxDsp *p) {
+    return ifx_clc_is_enabled(&p->clc) && ifx_clc_get_rmc(&p->clc) != 0;
 }
 
-static void dsp_update_active_output(dsp_state_t *p) {
+static void dsp_update_active_output(IfxDsp *p) {
     bool active = dsp_runtime_is_running(p->runtime) && !dsp_runtime_is_idle(p->runtime);
 
     qemu_set_irq(p->active_output, active);
 }
 
-static void dsp_schedule_sync(dsp_state_t *p);
+static void dsp_schedule_sync(IfxDsp *p);
 
 static uint32_t dsp_ssc_transfer(void *opaque, uint32_t value) {
-    dsp_state_t *p = opaque;
+    IfxDsp *p = opaque;
     return ssi_transfer(p->ssc_bus, value);
 }
 
-static void dsp_take_events(dsp_state_t *p, dsp_events_t *events) {
+static void dsp_take_events(IfxDsp *p, DspEvents *events) {
     events->interrupts = dsp_runtime_take_mcu_irqs(p->runtime);
     events->output_events = dsp_runtime_take_output_events(p->runtime);
     events->outputs = dsp_runtime_get_outputs(p->runtime);
 }
 
-static void dsp_publish_events(dsp_state_t *p, const dsp_events_t *events) {
-    uint16_t interrupts = (events->interrupts & MAKE_64BIT_MASK(0, PMB887X_DSP_MCU_INT_COUNT));
+static void dsp_publish_events(IfxDsp *p, const DspEvents *events) {
+    uint16_t interrupts = (events->interrupts & MAKE_64BIT_MASK(0, IFX_DSP_MCU_INT_COUNT));
 
     for (size_t i = 0; i < ARRAY_SIZE(p->mcu_interrupts); i++)
         if ((interrupts & BIT(i)) != 0)
@@ -138,7 +138,7 @@ static int64_t dsp_get_time_ns(void *_opaque) {
     return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 }
 
-static void dsp_account_time(dsp_state_t *p) {
+static void dsp_account_time(IfxDsp *p) {
     int64_t now = dsp_get_time_ns(p);
     uint64_t elapsed = MAX(now - p->sync_time_ns, 0);
     uint64_t scaled_cycles = elapsed * p->clock_hz + p->cycle_remainder;
@@ -154,8 +154,8 @@ static void dsp_account_time(dsp_state_t *p) {
     p->cycle_remainder = scaled_cycles % NANOSECONDS_PER_SECOND;
 }
 
-static void dsp_sync(dsp_state_t *p) {
-    dsp_events_t events = {};
+static void dsp_sync(IfxDsp *p) {
+    DspEvents events = {};
     uint64_t cache_compiles = dsp_runtime_get_cache_compiles(p->runtime);
 
     dsp_account_time(p);
@@ -231,14 +231,14 @@ static void dsp_sync(dsp_state_t *p) {
 }
 
 static void dsp_sync_on_cpu(CPUState *_cpu, run_on_cpu_data data) {
-    dsp_state_t *p = data.host_ptr;
+    IfxDsp *p = data.host_ptr;
 
     p->sync_queued = false;
     if (!p->comm_transition_pending)
         dsp_sync(p);
 }
 
-static void dsp_schedule_sync(dsp_state_t *p) {
+static void dsp_schedule_sync(IfxDsp *p) {
     if (!p->vm_running || p->clock_hz == 0 || p->syncing || p->sync_queued)
         return;
 
@@ -246,7 +246,7 @@ static void dsp_schedule_sync(dsp_state_t *p) {
     async_run_on_cpu(p->cpu, dsp_sync_on_cpu, RUN_ON_CPU_HOST_PTR(p));
 }
 
-static void dsp_sync_access(dsp_state_t *p) {
+static void dsp_sync_access(IfxDsp *p) {
     if (current_cpu == p->cpu) {
         dsp_sync(p);
     } else {
@@ -254,20 +254,20 @@ static void dsp_sync_access(dsp_state_t *p) {
     }
 }
 
-static void dsp_sync_ram_access(dsp_state_t *p) {
+static void dsp_sync_ram_access(IfxDsp *p) {
     p->comm_transition_pending = false;
     dsp_account_time(p);
     if (p->pending_cycles != 0)
         dsp_sync_access(p);
 }
 
-static void dsp_arm_sync_timer(dsp_state_t *p) {
+static void dsp_arm_sync_timer(IfxDsp *p) {
     p->sync_deadline_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + DSP_SYNC_PERIOD_NS;
     timer_mod(p->sync_timer, p->sync_deadline_ns);
 }
 
 static void dsp_sync_timer(void *opaque) {
-    dsp_state_t *p = opaque;
+    IfxDsp *p = opaque;
 
     /*
      * Timers run in deadline order, so every TPU event before this deadline,
@@ -280,7 +280,7 @@ static void dsp_sync_timer(void *opaque) {
         dsp_arm_sync_timer(p);
 }
 
-static void dsp_update_timer(dsp_state_t *p) {
+static void dsp_update_timer(IfxDsp *p) {
     if (p->vm_running && p->clock_hz != 0) {
         dsp_arm_sync_timer(p);
     } else {
@@ -289,8 +289,8 @@ static void dsp_update_timer(dsp_state_t *p) {
 }
 
 static void dsp_clock_update(void *opaque) {
-    dsp_state_t *p = opaque;
-    uint32_t clock_hz = pmb887x_clc_get_input_hz(&p->clc);
+    IfxDsp *p = opaque;
+    uint32_t clock_hz = ifx_clc_get_input_hz(&p->clc);
 
     if (!dsp_mcu_interface_is_enabled(p) && dsp_runtime_is_idle(p->runtime))
         clock_hz = 0;
@@ -307,7 +307,7 @@ static void dsp_clock_update(void *opaque) {
 }
 
 static void dsp_ms_clock_update(void *opaque, ClockEvent _event) {
-    dsp_state_t *p = opaque;
+    IfxDsp *p = opaque;
     if (p->runtime == NULL)
         return;
     dsp_account_time(p);
@@ -316,7 +316,7 @@ static void dsp_ms_clock_update(void *opaque, ClockEvent _event) {
 }
 
 static void dsp_vm_state_change(void *opaque, bool running, RunState _state) {
-    dsp_state_t *p = opaque;
+    IfxDsp *p = opaque;
 
     dsp_account_time(p);
     p->vm_running = running;
@@ -325,7 +325,7 @@ static void dsp_vm_state_change(void *opaque, bool running, RunState _state) {
 }
 
 static void dsp_notify_activity(void *opaque) {
-    dsp_state_t *p = opaque;
+    IfxDsp *p = opaque;
 
     dsp_runtime_wake(p->runtime);
     dsp_update_active_output(p);
@@ -333,7 +333,7 @@ static void dsp_notify_activity(void *opaque) {
 }
 
 static void dsp_notify_comm(void *opaque, uint16_t flags, bool set) {
-    dsp_state_t *p = opaque;
+    IfxDsp *p = opaque;
     DEBUG_LOG(&p->dbg, "comm: flags=%04X set=%u pc=%05X time=%" PRId64 "\n", flags, set,
         dsp_runtime_get_pc(p->runtime), dsp_get_time_ns(p));
 
@@ -349,7 +349,7 @@ static void dsp_notify_comm(void *opaque, uint16_t flags, bool set) {
         dsp_arm_sync_timer(p);
 }
 
-static void dsp_reset_internal_state(dsp_state_t *p) {
+static void dsp_reset_internal_state(IfxDsp *p) {
     dsp_runtime_reset(p->runtime);
     p->comm_status = 0;
     p->comm_pending = 0;
@@ -365,7 +365,7 @@ static void dsp_reset_internal_state(dsp_state_t *p) {
 }
 
 static void dsp_reset_input(void *opaque, int _id, int level) {
-    dsp_state_t *p = opaque;
+    IfxDsp *p = opaque;
 
     if (!level)
         return;
@@ -397,7 +397,7 @@ static const char *dsp_boot_command_name(uint16_t command) {
     }
 }
 
-static void dsp_trace_command(dsp_state_t *p, size_t pipe) {
+static void dsp_trace_command(IfxDsp *p, size_t pipe) {
     if (p->trace_boot_mode) {
         uint16_t command = dsp_runtime_shared_read(p->runtime, DSP_BOOT_DATA_OFFSET);
         uint16_t address = dsp_runtime_shared_read(p->runtime, DSP_BOOT_DATA_OFFSET + 1);
@@ -423,7 +423,7 @@ static void dsp_trace_command(dsp_state_t *p, size_t pipe) {
 }
 
 static void dsp_interrupt_input(void *opaque, int id, int level) {
-    dsp_state_t *p = opaque;
+    IfxDsp *p = opaque;
 
     if (!level)
         return;
@@ -437,7 +437,7 @@ static void dsp_interrupt_input(void *opaque, int id, int level) {
     dsp_schedule_sync(p);
 }
 
-static void dsp_set_input(dsp_state_t *p, size_t index, int level) {
+static void dsp_set_input(IfxDsp *p, size_t index, int level) {
     p->comm_transition_pending = false;
     dsp_runtime_set_input(p->runtime, index, level != 0);
     dsp_schedule_sync(p);
@@ -451,13 +451,13 @@ static void dsp_input1(void *opaque, int _id, int level) {
     dsp_set_input(opaque, 1, level);
 }
 
-void pmb887x_dsp_set_gsm_signal(
+void ifx_dsp_set_gsm_signal(
     DeviceState *dev,
-    pmb887x_dsp_gsm_signal_t signal,
+    IfxDspGsmSignal signal,
     bool level,
     int64_t timestamp_ns
 ) {
-    dsp_state_t *p = PMB887X_DSP(dev);
+    IfxDsp *p = IFX_DSP(dev);
 
     p->comm_transition_pending = false;
     dsp_sync_access(p);
@@ -466,7 +466,7 @@ void pmb887x_dsp_set_gsm_signal(
 }
 
 static void dsp_gsm_input(void *opaque, int signal, int level) {
-    pmb887x_dsp_set_gsm_signal(DEVICE(opaque), signal, level != 0,
+    ifx_dsp_set_gsm_signal(DEVICE(opaque), signal, level != 0,
         qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 }
 
@@ -475,7 +475,7 @@ static void dsp_i2s_input(void *_opaque, int _signal, int _level) {
 }
 
 static uint64_t dsp_io_read(void *opaque, hwaddr haddr, unsigned size) {
-    dsp_state_t *p = opaque;
+    IfxDsp *p = opaque;
     uint64_t value = 0;
     bool observe_comm_transition = haddr == DSP_COM_STATUS && p->comm_transition_pending;
 
@@ -486,7 +486,7 @@ static uint64_t dsp_io_read(void *opaque, hwaddr haddr, unsigned size) {
 
     switch (haddr) {
         case DSP_CLC:
-            value = pmb887x_clc_get(&p->clc);
+            value = ifx_clc_get(&p->clc);
             break;
 
         case DSP_ID:
@@ -525,14 +525,14 @@ static uint64_t dsp_io_read(void *opaque, hwaddr haddr, unsigned size) {
 }
 
 static void dsp_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
-    dsp_state_t *p = opaque;
+    IfxDsp *p = opaque;
 
     p->comm_transition_pending = false;
     dsp_sync_access(p);
 
     switch (haddr) {
         case DSP_CLC:
-            pmb887x_clc_set(&p->clc, value);
+            ifx_clc_set(&p->clc, value);
             break;
 
         case DSP_COM_SET:
@@ -574,14 +574,14 @@ static const MemoryRegionOps io_ops = {
 };
 
 static uint64_t dsp_ram_read(void *opaque, hwaddr haddr, unsigned size) {
-    dsp_state_t *p = opaque;
+    IfxDsp *p = opaque;
 
     dsp_sync_ram_access(p);
     return dsp_runtime_shared_read_bytes(p->runtime, haddr, size);
 }
 
 static void dsp_ram_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
-    dsp_state_t *p = opaque;
+    IfxDsp *p = opaque;
 
     dsp_sync_ram_access(p);
     dsp_runtime_shared_write_bytes(p->runtime, haddr, value, size);
@@ -603,7 +603,7 @@ static const MemoryRegionOps ram_io_ops = {
     },
 };
 
-static void dsp_add_i2s_pin_groups(DeviceState *dev, dsp_i2s_port_t *port, const char *tx, const char *rx) {
+static void dsp_add_i2s_pin_groups(DeviceState *dev, DspI2sPort *port, const char *tx, const char *rx) {
     const char *tx_lines[I2S_PINS] = { [I2S_PIN_DATA_OUT] = tx };
     const char *rx_lines[I2S_PINS] = { [I2S_PIN_DATA_IN] = rx };
     pin_group_add_bus(dev, tx, &i2s_pin_protocol, tx_lines, BUS(port->tx_bus));
@@ -611,10 +611,10 @@ static void dsp_add_i2s_pin_groups(DeviceState *dev, dsp_i2s_port_t *port, const
 }
 
 static void dsp_init(Object *obj) {
-    dsp_state_t *p = PMB887X_DSP(obj);
+    IfxDsp *p = IFX_DSP(obj);
 
-    pmb887x_clc_init(&p->clc, DEVICE(obj));
-    pmb887x_clc_set_callback(&p->clc, dsp_clock_update, p);
+    ifx_clc_init(&p->clc, DEVICE(obj));
+    ifx_clc_set_callback(&p->clc, dsp_clock_update, p);
     p->ssc_bus = ssi_create_bus(DEVICE(obj), "SSC");
     p->i2s1.tx_bus = i2s_tx_bus_init(DEVICE(obj), "I2S1_TX");
     p->i2s1.rx_bus = i2s_rx_bus_init(DEVICE(obj), "I2S1_RX");
@@ -627,16 +627,16 @@ static void dsp_init(Object *obj) {
     p->afe_eppa_bus = audio_line_bus_init(DEVICE(obj), "AFE_EPPA");
     p->afe_mic1_bus = audio_input_bus_init(DEVICE(obj), "AFE_MIC1");
     p->afe_mic2_bus = audio_input_bus_init(DEVICE(obj), "AFE_MIC2");
-    memory_region_init(&p->mmio, obj, "pmb887x-dsp", DSP_IO_SIZE);
-    memory_region_init_io(&p->regs, obj, &io_ops, p, "pmb887x-dsp-regs", DSP_RAM0);
+    memory_region_init(&p->mmio, obj, "ifx-dsp", DSP_IO_SIZE);
+    memory_region_init_io(&p->regs, obj, &io_ops, p, "ifx-dsp-regs", DSP_RAM0);
     memory_region_add_subregion(&p->mmio, 0, &p->regs);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
     qdev_init_gpio_in_named(DEVICE(obj), dsp_reset_input, "MODULE_RESET", 1);
-    qdev_init_gpio_in_named(DEVICE(obj), dsp_interrupt_input, "INT", PMB887X_DSP_INT_COUNT);
+    qdev_init_gpio_in_named(DEVICE(obj), dsp_interrupt_input, "INT", IFX_DSP_INT_COUNT);
     qdev_init_gpio_out_named(DEVICE(obj), p->mcu_interrupts, "INT", ARRAY_SIZE(p->mcu_interrupts));
     qdev_init_gpio_in_named(DEVICE(obj), dsp_input0, "DSPIN0", 1);
     qdev_init_gpio_in_named(DEVICE(obj), dsp_input1, "DSPIN1", 1);
-    qdev_init_gpio_in_named(DEVICE(obj), dsp_gsm_input, "GSM", PMB887X_DSP_GSM_SIGNAL_COUNT);
+    qdev_init_gpio_in_named(DEVICE(obj), dsp_gsm_input, "GSM", IFX_DSP_GSM_SIGNAL_COUNT);
     qdev_init_gpio_in_named(DEVICE(obj), dsp_i2s_input, "I2S1_RX", 1);
     qdev_init_gpio_in_named(DEVICE(obj), dsp_i2s_input, "I2S1_WA0", 1);
     qdev_init_gpio_in_named(DEVICE(obj), dsp_i2s_input, "I2S2_RX", 1);
@@ -645,21 +645,21 @@ static void dsp_init(Object *obj) {
     qdev_init_gpio_out_named(DEVICE(obj), &p->outputs[0], "DSPOUT0", 1);
     qdev_init_gpio_out_named(DEVICE(obj), &p->outputs[1], "DSPOUT1", 1);
     qdev_init_gpio_out_named(DEVICE(obj), &p->outputs[2], "DSPOUT2", 1);
-    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s1_outputs[PMB887X_DSP_I2S_OUTPUT_CLK0], "I2S1_CLK0", 1);
-    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s1_outputs[PMB887X_DSP_I2S_OUTPUT_TX], "I2S1_TX", 1);
-    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s1_outputs[PMB887X_DSP_I2S_OUTPUT_WA0], "I2S1_WA0", 1);
-    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s2_outputs[PMB887X_DSP_I2S_OUTPUT_CLK0], "I2S2_CLK0", 1);
-    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s2_outputs[PMB887X_DSP_I2S_OUTPUT_TX], "I2S2_TX", 1);
-    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s2_outputs[PMB887X_DSP_I2S_OUTPUT_WA0], "I2S2_WA0", 1);
-    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s2_outputs[PMB887X_DSP_I2S_OUTPUT_CLK1], "I2S2_CLK1", 1);
-    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s2_outputs[PMB887X_DSP_I2S_OUTPUT_WA1], "I2S2_WA1", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s1_outputs[IFX_DSP_I2S_OUTPUT_CLK0], "I2S1_CLK0", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s1_outputs[IFX_DSP_I2S_OUTPUT_TX], "I2S1_TX", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s1_outputs[IFX_DSP_I2S_OUTPUT_WA0], "I2S1_WA0", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s2_outputs[IFX_DSP_I2S_OUTPUT_CLK0], "I2S2_CLK0", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s2_outputs[IFX_DSP_I2S_OUTPUT_TX], "I2S2_TX", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s2_outputs[IFX_DSP_I2S_OUTPUT_WA0], "I2S2_WA0", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s2_outputs[IFX_DSP_I2S_OUTPUT_CLK1], "I2S2_CLK1", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s2_outputs[IFX_DSP_I2S_OUTPUT_WA1], "I2S2_WA1", 1);
     qdev_init_gpio_out_named(DEVICE(obj), &p->active_output, "ACTIVE", 1);
 }
 
 static void dsp_reset(DeviceState *dev) {
-    dsp_state_t *p = PMB887X_DSP(dev);
+    IfxDsp *p = IFX_DSP(dev);
 
-    pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
+    ifx_clc_set(&p->clc, MOD_CLC_DISR);
     p->clock_hz = 0;
     dsp_runtime_set_clock_hz(p->runtime, 0);
     dsp_update_active_output(p);
@@ -667,25 +667,25 @@ static void dsp_reset(DeviceState *dev) {
     dsp_reset_internal_state(p);
 }
 
-void pmb887x_dsp_set_config(DeviceState *dev, const pmb887x_dsp_config_t *config) {
-    dsp_state_t *p = PMB887X_DSP(dev);
+void ifx_dsp_set_config(DeviceState *dev, const IfxDspConfig *config) {
+    IfxDsp *p = IFX_DSP(dev);
     p->config = config;
 }
 
 static const Property dsp_properties[] = {
-    DEFINE_PROP_UINT32("revision", dsp_state_t, revision, 0),
-    DEFINE_PROP_UINT32("rom_version", dsp_state_t, rom_version, 0),
-    DEFINE_PROP_LINK("cpu", dsp_state_t, cpu, TYPE_CPU, CPUState *),
+    DEFINE_PROP_UINT32("revision", IfxDsp, revision, 0),
+    DEFINE_PROP_UINT32("rom_version", IfxDsp, rom_version, 0),
+    DEFINE_PROP_LINK("cpu", IfxDsp, cpu, TYPE_CPU, CPUState *),
 };
 
 static void dsp_realize(DeviceState *dev, Error **errp) {
-    dsp_state_t *p = PMB887X_DSP(dev);
-    const pmb887x_dsp_config_t *config;
-    const pmb887x_dsp_rom_t *rom;
+    IfxDsp *p = IFX_DSP(dev);
+    const IfxDspConfig *config;
+    const IfxDspRom *rom;
     size_t shared_ram_size;
 
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->regs, &ifx_dsp_debug_regs);
-    pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->regs, 0);
+    ifx_mod_debug_init(&p->dbg, dev, &p->regs, &ifx_dsp_debug_regs);
+    ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->regs, 0);
     if (p->config == NULL) {
         error_setg(errp, "DSP configuration is not set");
         return;
@@ -698,20 +698,20 @@ static void dsp_realize(DeviceState *dev, Error **errp) {
     config = p->config;
 
     shared_ram_size = config->shared_size * sizeof(uint16_t);
-    memory_region_init_io(&p->ram, OBJECT(dev), &ram_io_ops, p, "pmb887x-dsp-ram", shared_ram_size);
+    memory_region_init_io(&p->ram, OBJECT(dev), &ram_io_ops, p, "ifx-dsp-ram", shared_ram_size);
     memory_region_add_subregion(&p->mmio, DSP_RAM0, &p->ram);
     debug_channel_attach_mr(&p->dbg, &p->ram, DSP_RAM_BASE);
-    pmb887x_clc_guard_extra_mmio(&p->clc, &p->dbg, &p->ram, 0);
+    ifx_clc_guard_extra_mmio(&p->clc, &p->dbg, &p->ram, 0);
     if (p->rom_version == 0)
         p->rom_version = config->default_rom_version;
 
-    rom = pmb887x_dsp_rom_find(p->rom_version);
+    rom = ifx_dsp_rom_find(p->rom_version);
     if (rom == NULL) {
         error_setg(errp, "DSP MASK ROM version %04X is not embedded", p->rom_version);
         return;
     }
 
-    const dsp_ports_t ports = {
+    const DspPorts ports = {
         .i2s = {
             {
                 .tx_bus = p->i2s1.tx_bus,
@@ -735,13 +735,13 @@ static void dsp_realize(DeviceState *dev, Error **errp) {
     p->sync_time_ns = dsp_get_time_ns(p);
 
     p->vmstate = qdev_add_vm_change_state_handler(dev, dsp_vm_state_change, NULL, p);
-    pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
+    ifx_clc_set(&p->clc, MOD_CLC_DISR);
     dsp_reset_internal_state(p);
     DEBUG_LOG(&p->dbg, "core initialized: cpu=%s revision=%02X rom_version=%04X\n", config->name, p->revision, p->rom_version);
 }
 
 static void dsp_unrealize(DeviceState *dev) {
-    dsp_state_t *p = PMB887X_DSP(dev);
+    IfxDsp *p = IFX_DSP(dev);
 
     qemu_del_vm_change_state_handler(p->vmstate);
     p->vmstate = NULL;
@@ -764,9 +764,9 @@ static void dsp_class_init(ObjectClass *klass, const void *_data) {
 }
 
 static const TypeInfo dsp_info = {
-    .name           = TYPE_PMB887X_DSP,
+    .name           = TYPE_IFX_DSP,
     .parent         = TYPE_SYS_BUS_DEVICE,
-    .instance_size  = sizeof(struct dsp_state_t),
+    .instance_size  = sizeof(struct IfxDsp),
     .instance_init  = dsp_init,
     .class_init     = dsp_class_init,
 };

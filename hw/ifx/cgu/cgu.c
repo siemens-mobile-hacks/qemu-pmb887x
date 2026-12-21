@@ -1,6 +1,4 @@
-/*
- * CGU
- * */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qapi/error.h"
 #include "hw/core/sysbus.h"
@@ -12,20 +10,18 @@
 #include "regs.h"
 #include "hw/ifx/mod.h"
 
-#define TYPE_PMB887X_CGU    "pmb887x-cgu"
-#define PMB887X_CGU(obj)    OBJECT_CHECK(pmb887x_cgu_t, (obj), TYPE_PMB887X_CGU)
+#define TYPE_IFX_CGU    "ifx-cgu"
+OBJECT_DECLARE_SIMPLE_TYPE(IfxCgu, IFX_CGU)
 #define PLL_LOCK_DELAY_NS   (10 * SCALE_US)
 #define CGU_STAT_STANDBY    BIT(0)
 
-typedef struct pmb887x_cgu_t pmb887x_cgu_t;
-
-struct pmb887x_cgu_t {
+struct IfxCgu {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
     uint32_t revision;
 
-    pmb887x_src_reg_t src;
+    IfxSrc src;
     qemu_irq irq;
     QEMUTimer *lock_timer;
     bool locked;
@@ -67,34 +63,34 @@ struct pmb887x_cgu_t {
     bool standby;
 };
 
-static void cgu_update_state(struct pmb887x_cgu_t *p);
+static void cgu_update_state(struct IfxCgu *p);
 
 static void cgu_pll_lock_timer_expired(void *opaque) {
-    pmb887x_cgu_t *p = opaque;
+    IfxCgu *p = opaque;
 
     if (!(p->osc & CGU_OSC_PLL_POWER_UP))
         return;
 
     p->locked = true;
     cgu_update_state(p);
-    pmb887x_src_update(&p->src, 0, MOD_SRC_SETR);
+    ifx_src_update(&p->src, 0, MOD_SRC_SETR);
 }
 
 static void cgu_dsp_active_input(void *opaque, int _id, int level) {
-    pmb887x_cgu_t *p = opaque;
+    IfxCgu *p = opaque;
     p->dsp_active = level != 0;
 }
 
-static uint32_t cgu_get_osc_freq(pmb887x_cgu_t *p) {
+static uint32_t cgu_get_osc_freq(IfxCgu *p) {
     return p->standby ? p->frtc : p->xtal;
 }
 
-static bool cgu_is_pll_locked(pmb887x_cgu_t *p) {
+static bool cgu_is_pll_locked(IfxCgu *p) {
     return p->locked && !p->standby;
 }
 
 static void cgu_handle_cpu_clock_enable(void *opaque, int _line, int level) {
-    pmb887x_cgu_t *p = opaque;
+    IfxCgu *p = opaque;
 
     if (p->standby == !level)
         return;
@@ -103,7 +99,7 @@ static void cgu_handle_cpu_clock_enable(void *opaque, int _line, int level) {
 }
 
 // Freq after PLL
-static uint32_t cgu_get_pll_core_freq(pmb887x_cgu_t *p) {
+static uint32_t cgu_get_pll_core_freq(IfxCgu *p) {
     if ((p->osc & CGU_OSC_PLL_POWER_UP) == 0 || !cgu_is_pll_locked(p))
         return 0;
 
@@ -113,14 +109,14 @@ static uint32_t cgu_get_pll_core_freq(pmb887x_cgu_t *p) {
     return muldiv64(cgu_get_osc_freq(p), ndiv + 1, mdiv + 1);
 }
 
-static uint32_t cgu_get_pll_freq(pmb887x_cgu_t *p) {
+static uint32_t cgu_get_pll_freq(IfxCgu *p) {
     if ((p->osc & CGU_OSC_PLL_BYPASS_N) == 0)
         return cgu_get_osc_freq(p);
 
     return cgu_get_pll_core_freq(p);
 }
 
-static uint32_t cgu_get_phase_freq(pmb887x_cgu_t *p, uint32_t phase) {
+static uint32_t cgu_get_phase_freq(IfxCgu *p, uint32_t phase) {
     uint32_t power_up;
     uint32_t bypass_n;
     uint32_t k1;
@@ -164,7 +160,7 @@ static uint32_t cgu_get_phase_freq(pmb887x_cgu_t *p, uint32_t phase) {
 }
 
 // Get AHB bus freq
-static uint32_t cgu_get_ahb_freq(pmb887x_cgu_t *p) {
+static uint32_t cgu_get_ahb_freq(IfxCgu *p) {
     switch ((p->con1 & CGU_CON1_AHB_CLKSEL)) {
         case CGU_CON1_AHB_CLKSEL_BYPASS:
             // fAHB = fOSC
@@ -189,7 +185,7 @@ static uint32_t cgu_get_ahb_freq(pmb887x_cgu_t *p) {
     return 0;
 }
 
-static uint32_t cgu_get_dsp_freq(pmb887x_cgu_t *p) {
+static uint32_t cgu_get_dsp_freq(IfxCgu *p) {
     switch (p->con2 & CGU_CON2_DSP_CLKSEL) {
         case CGU_CON2_DSP_CLKSEL_OSC:
             return cgu_get_osc_freq(p);
@@ -201,7 +197,7 @@ static uint32_t cgu_get_dsp_freq(pmb887x_cgu_t *p) {
     return 0;
 }
 
-static uint32_t cgu_get_ms_freq(pmb887x_cgu_t *p) {
+static uint32_t cgu_get_ms_freq(IfxCgu *p) {
     switch (p->con2 & CGU_CON2_MS_CLKSEL) {
         case CGU_CON2_MS_CLKSEL_CLK_IN:
             return cgu_get_osc_freq(p);
@@ -211,14 +207,14 @@ static uint32_t cgu_get_ms_freq(pmb887x_cgu_t *p) {
     return 0;
 }
 
-static uint32_t cgu_get_dma_freq(pmb887x_cgu_t *p) {
+static uint32_t cgu_get_dma_freq(IfxCgu *p) {
     if ((p->con3 & CGU_CON3_DMA_CLK_DISABLE) != 0)
         return 0;
 
     return cgu_get_pll_freq(p);
 }
 
-static uint32_t cgu_get_mmci_freq(pmb887x_cgu_t *p) {
+static uint32_t cgu_get_mmci_freq(IfxCgu *p) {
     uint32_t frequency;
 
     switch (p->con3 & CGU_CON3_MMCI_CLKSEL) {
@@ -239,7 +235,7 @@ static uint32_t cgu_get_mmci_freq(pmb887x_cgu_t *p) {
     return frequency >> divider;
 }
 
-static uint32_t cgu_get_clk48m_freq(pmb887x_cgu_t *p) {
+static uint32_t cgu_get_clk48m_freq(IfxCgu *p) {
     uint32_t frequency;
 
     switch (p->con2 & CGU_CON2_CLK48M_CLKSEL) {
@@ -257,14 +253,14 @@ static uint32_t cgu_get_clk48m_freq(pmb887x_cgu_t *p) {
     return frequency >> divider;
 }
 
-static uint32_t cgu_get_clkout2_freq(pmb887x_cgu_t *p) {
+static uint32_t cgu_get_clkout2_freq(IfxCgu *p) {
     if ((p->con3 & CGU_CON3_CLKOUT2_EN) == 0)
         return 0;
     uint32_t divider = (p->con3 & CGU_CON3_CLKOUT2_CLKDIV) >> CGU_CON3_CLKOUT2_CLKDIV_SHIFT;
     return cgu_get_phase_freq(p, 4) >> divider;
 }
 
-static uint32_t cgu_get_ahb_per_freq(pmb887x_cgu_t *p) {
+static uint32_t cgu_get_ahb_per_freq(IfxCgu *p) {
     uint32_t divider = (p->con3 & CGU_CON3_AHB_PER_CLKDIV) >> CGU_CON3_AHB_PER_CLKDIV_SHIFT;
 
     switch (p->con3 & CGU_CON3_AHB_PER_CLKSEL) {
@@ -279,7 +275,7 @@ static uint32_t cgu_get_ahb_per_freq(pmb887x_cgu_t *p) {
     }
 }
 
-static uint32_t cgu_get_sys_freq(pmb887x_cgu_t *p) {
+static uint32_t cgu_get_sys_freq(IfxCgu *p) {
     uint32_t freq = cgu_get_pll_freq(p);
     uint32_t clksel = p->con1 & CGU_CON1_FSYS_CLKSEL;
 
@@ -296,7 +292,7 @@ static uint32_t cgu_get_sys_freq(pmb887x_cgu_t *p) {
     return cgu_get_osc_freq(p);
 }
 
-static uint32_t cgu_get_fpi2_freq(pmb887x_cgu_t *p) {
+static uint32_t cgu_get_fpi2_freq(IfxCgu *p) {
     if ((p->con1 & CGU_CON1_FPI2_CLKSEL) == CGU_CON1_FPI2_CLKSEL_PLL) {
         uint32_t divider = (p->con1 & CGU_CON1_FPI2_CLKDIV) >> CGU_CON1_FPI2_CLKDIV_SHIFT;
 
@@ -308,7 +304,7 @@ static uint32_t cgu_get_fpi2_freq(pmb887x_cgu_t *p) {
     return cgu_get_osc_freq(p);
 }
 
-static uint32_t cgu_get_fpi1_freq(pmb887x_cgu_t *p) {
+static uint32_t cgu_get_fpi1_freq(IfxCgu *p) {
     switch (p->con1 & CGU_CON1_FPI1_CLKSEL) {
         case CGU_CON1_FPI1_CLKSEL_OSC:
             return cgu_get_osc_freq(p);
@@ -323,7 +319,7 @@ static uint32_t cgu_get_fpi1_freq(pmb887x_cgu_t *p) {
     }
 }
 
-static uint32_t cgu_get_ebu_freq(pmb887x_cgu_t *p) {
+static uint32_t cgu_get_ebu_freq(IfxCgu *p) {
     switch (p->con2 & CGU_CON2_EBU_CLKSEL) {
         case CGU_CON2_EBU_CLKSEL_OSC:
             return cgu_get_osc_freq(p);
@@ -344,7 +340,7 @@ static uint32_t cgu_get_ebu_freq(pmb887x_cgu_t *p) {
 }
 
 // CPU freq from AHB
-static uint32_t cgu_get_cpu_freq(pmb887x_cgu_t *p) {
+static uint32_t cgu_get_cpu_freq(IfxCgu *p) {
     uint32_t ahb_freq = cgu_get_ahb_freq(p);
     if ((p->con2 & CGU_CON2_CPU_DIV_EN)) {
         // fCPU = fAHB / (CPU_DIV + 1)
@@ -355,7 +351,7 @@ static uint32_t cgu_get_cpu_freq(pmb887x_cgu_t *p) {
     return ahb_freq;
 }
 
-static void cgu_update_state(struct pmb887x_cgu_t *p) {
+static void cgu_update_state(struct IfxCgu *p) {
     uint32_t new_fsys = cgu_get_sys_freq(p);
     uint32_t new_fpi2 = cgu_get_fpi2_freq(p);
     uint32_t new_fcpu = cgu_get_cpu_freq(p);
@@ -398,7 +394,7 @@ static void cgu_update_state(struct pmb887x_cgu_t *p) {
 }
 
 static uint64_t cgu_io_read(void *opaque, hwaddr haddr, unsigned size) {
-    pmb887x_cgu_t *p = opaque;
+    IfxCgu *p = opaque;
 
     uint64_t value = 0;
 
@@ -429,7 +425,7 @@ static uint64_t cgu_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case CGU_SRC:
-            value = pmb887x_src_get(&p->src);
+            value = ifx_src_get(&p->src);
             break;
 
         default:
@@ -441,7 +437,7 @@ static uint64_t cgu_io_read(void *opaque, hwaddr haddr, unsigned size) {
 }
 
 static void cgu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
-    pmb887x_cgu_t *p = opaque;
+    IfxCgu *p = opaque;
 
     switch (haddr) {
         case CGU_OSC: {
@@ -475,7 +471,7 @@ static void cgu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
             break;
 
         case CGU_SRC:
-            pmb887x_src_set(&p->src, value);
+            ifx_src_set(&p->src, value);
             break;
 
         default:
@@ -498,8 +494,8 @@ static const MemoryRegionOps io_ops = {
 
 static void cgu_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
-    pmb887x_cgu_t *p = PMB887X_CGU(obj);
-    memory_region_init_io(&p->mmio, obj, &io_ops, p, "pmb887x-cgu", CGU_IO_SIZE);
+    IfxCgu *p = IFX_CGU(obj);
+    memory_region_init_io(&p->mmio, obj, &io_ops, p, "ifx-cgu", CGU_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
     sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq);
     qdev_init_gpio_out_named(dev, &p->gpio_clk32, "CLK32", 1);
@@ -525,10 +521,10 @@ static void cgu_init(Object *obj) {
 }
 
 static void cgu_reset(DeviceState *dev) {
-    pmb887x_cgu_t *p = PMB887X_CGU(dev);
+    IfxCgu *p = IFX_CGU(dev);
 
     timer_del(p->lock_timer);
-    pmb887x_src_reset(&p->src);
+    ifx_src_reset(&p->src);
 
     p->frtc = 32768;
     clock_update_hz(p->rtc_clock, p->frtc);
@@ -546,15 +542,15 @@ static void cgu_reset(DeviceState *dev) {
 }
 
 static void cgu_realize(DeviceState *dev, Error **errp) {
-    pmb887x_cgu_t *p = PMB887X_CGU(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_cgu_debug_regs);
+    IfxCgu *p = IFX_CGU(dev);
+    ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_cgu_debug_regs);
 
     if (!p->irq) {
         error_setg(errp, "%s: IRQ is not connected", object_get_typename(OBJECT(dev)));
         return;
     }
 
-    pmb887x_src_init(&p->src, p->irq);
+    ifx_src_init(&p->src, p->irq);
 
     p->frtc = 32768;
     clock_set_hz(p->osc_clock, p->xtal);
@@ -573,9 +569,9 @@ static void cgu_realize(DeviceState *dev, Error **errp) {
 }
 
 static const Property cgu_properties[] = {
-    DEFINE_PROP_UINT32("revision", pmb887x_cgu_t, revision, 0),
-    DEFINE_PROP_UINT32("xtal", struct pmb887x_cgu_t, xtal, 26000000),
-    DEFINE_PROP_UINT32("hw-ns-throttle", struct pmb887x_cgu_t, hw_ns_div, 1),
+    DEFINE_PROP_UINT32("revision", IfxCgu, revision, 0),
+    DEFINE_PROP_UINT32("xtal", struct IfxCgu, xtal, 26000000),
+    DEFINE_PROP_UINT32("hw-ns-throttle", struct IfxCgu, hw_ns_div, 1),
 };
 
 static void cgu_class_init(ObjectClass *klass, const void *data) {
@@ -586,9 +582,9 @@ static void cgu_class_init(ObjectClass *klass, const void *data) {
 }
 
 static const TypeInfo cgu_info = {
-    .name           = TYPE_PMB887X_CGU,
+    .name           = TYPE_IFX_CGU,
     .parent         = TYPE_SYS_BUS_DEVICE,
-    .instance_size  = sizeof(struct pmb887x_cgu_t),
+    .instance_size  = sizeof(struct IfxCgu),
     .instance_init  = cgu_init,
     .class_init     = cgu_class_init,
 };

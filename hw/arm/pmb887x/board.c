@@ -99,7 +99,7 @@ static void pmb887x_power_reset(void *_opaque, int _id, int level) {
 	}
 }
 
-static void connect_wakeup_source(DeviceState *sccu, enum pmb887x_sccu_wakeup source, DeviceState *dev) {
+static void connect_wakeup_source(DeviceState *sccu, enum IfxSccuWakeup source, DeviceState *dev) {
 	qdev_connect_gpio_out_named(dev, "WAKEUP", 0, qdev_get_gpio_in_named(sccu, "WAKEUP", source));
 }
 
@@ -317,13 +317,13 @@ static void pmb887x_init(MachineState *machine) {
 	DeviceState *dsp = pmb887x_new_cpu_module("DSP");
 	qdev_connect_clock_in(dsp, "MS_CLOCK", qdev_get_clock_out(cgu, "MS"));
 	object_property_set_link(OBJECT(dsp), "cpu", OBJECT(cpu), &error_fatal);
-	pmb887x_dsp_set_config(dsp, pmb887x_cpu_get(pmb887x_board()->cpu)->dsp_config);
+	ifx_dsp_set_config(dsp, pmb887x_cpu_get(pmb887x_board()->cpu)->dsp_config);
 	pmb887x_board_init_dsp(dsp);
 	qdev_connect_clock_in(dsp, "GSM_CLOCK", qdev_get_clock_out(tpu, "GSM_CLOCK"));
 	qdev_connect_gpio_out_named(dsp, "ACTIVE", 0,
 		qdev_get_gpio_in_named(cgu, "DSP_ACTIVE", 0));
 	sysbus_realize_and_unref(SYS_BUS_DEVICE(dsp), &error_fatal);
-	pmb887x_tpu_set_dsp(tpu, dsp);
+	ifx_tpu_set_dsp(tpu, dsp);
 
 	// GPRS Ciphering Unit
 	DeviceState *gprscu = pmb887x_new_cpu_module("GPRSCU");
@@ -429,10 +429,10 @@ static void pmb887x_init(MachineState *machine) {
 		qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_I2C_SHIFT, qdev_get_gpio_in_named(i2c, "MODULE_RESET", 0));
 		qdev_connect_gpio_out_named(scu, "MODULE_RESET", SCUv2_RST_REQ_MMCI_SHIFT, qdev_get_gpio_in_named(mmci, "MODULE_RESET", 0));
 	}
-	for (int i = 0; i < PMB887X_DSP_INT_COUNT; i++)
+	for (int i = 0; i < IFX_DSP_INT_COUNT; i++)
 		qdev_connect_gpio_out_named(scu, "DSP_INT", i, qdev_get_gpio_in_named(dsp, "INT", i));
 	sysbus_realize_and_unref(SYS_BUS_DEVICE(scu), &error_fatal);
-	for (int i = 0; i < PMB887X_DSP_MCU_INT_COUNT; i++)
+	for (int i = 0; i < IFX_DSP_MCU_INT_COUNT; i++)
 		qdev_connect_gpio_out_named(dsp, "INT", i, qdev_get_gpio_in_named(scu, "DSP_INT", i));
 
 	// CAPCOM0
@@ -464,7 +464,7 @@ static void pmb887x_init(MachineState *machine) {
 	// ADC
 	DeviceState *adc = pmb887x_new_cpu_module("ADC");
 	sysbus_realize_and_unref(SYS_BUS_DEVICE(adc), &error_fatal);
-	pmb887x_tpu_set_adc(tpu, adc);
+	ifx_tpu_set_adc(tpu, adc);
 
 	qdev_connect_gpio_out_named(DEVICE(cpu), "standby-wfi", 0, qdev_get_gpio_in_named(scu, "STANDBYWFI", 0));
 	DeviceState *sleeping_modules[] = {
@@ -479,10 +479,10 @@ static void pmb887x_init(MachineState *machine) {
 	DeviceState *keypad = pmb887x_new_cpu_module("KEYPAD");
 	sysbus_realize_and_unref(SYS_BUS_DEVICE(keypad), &error_fatal);
 
-	connect_wakeup_source(sccu, PMB887X_SCCU_WAKEUP_RTC, rtc);
-	connect_wakeup_source(sccu, PMB887X_SCCU_WAKEUP_KPD, keypad);
-	connect_wakeup_source(sccu, PMB887X_SCCU_WAKEUP_EXT, scu);
-	connect_wakeup_source(sccu, PMB887X_SCCU_WAKEUP_ICU, vic);
+	connect_wakeup_source(sccu, IFX_SCCU_WAKEUP_RTC, rtc);
+	connect_wakeup_source(sccu, IFX_SCCU_WAKEUP_KPD, keypad);
+	connect_wakeup_source(sccu, IFX_SCCU_WAKEUP_EXT, scu);
+	connect_wakeup_source(sccu, IFX_SCCU_WAKEUP_ICU, vic);
 
 	// External Bus Unit
 	DeviceState *ebuc = pmb887x_new_cpu_module("EBU");

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 
 #include "hw/ifx/dsp/peripheral/internal.h"
@@ -17,20 +18,20 @@
 static const uint16_t I2S_CONTROL_MASK = TEAK_I2S_CTRL_I2SON | TEAK_I2S_CTRL_I2STXSTART |
     TEAK_I2S_CTRL_I2SRXSTART | TEAK_I2S_CTRL_TXPCM | TEAK_I2S_CTRL_RXPCM | TEAK_I2S_CTRL_DAI_EN;
 
-typedef struct i2s_timing_t i2s_timing_t;
-typedef struct i2s_state_t i2s_state_t;
+typedef struct I2sTiming I2sTiming;
+typedef struct I2sState I2sState;
 
-struct i2s_timing_t {
+struct I2sTiming {
     uint32_t sample_rate_hz;
     uint64_t cycle_phase;
     uint64_t frame_phase;
 };
 
-struct i2s_state_t {
+struct I2sState {
     uint16_t registers[I2S_REGISTER_COUNT];
-    dsp_device_t *interrupt;
-    dsp_host_t host;
-    dsp_i2s_port_t port;
+    DspDevice *interrupt;
+    DspHost host;
+    DspI2sPort port;
     uint16_t transmit_interrupt_flag;
     uint16_t transmit_position;
     uint16_t transmit_fifo_words;
@@ -44,23 +45,23 @@ struct i2s_state_t {
     uint32_t receive_channels;
     uint64_t transmit_phase;
     uint64_t receive_phase;
-    i2s_timing_t transmit_timing;
-    i2s_timing_t receive_timing;
+    I2sTiming transmit_timing;
+    I2sTiming receive_timing;
 };
 
-static bool i2s_transmit_active(const i2s_state_t *state) {
+static bool i2s_transmit_active(const I2sState *state) {
     uint16_t control = state->registers[TEAK_I2S_CTRL];
     uint16_t active = TEAK_I2S_CTRL_I2SON | TEAK_I2S_CTRL_I2STXSTART;
     return (control & active) == active;
 }
 
-static bool i2s_receive_active(const i2s_state_t *state) {
+static bool i2s_receive_active(const I2sState *state) {
     uint16_t control = state->registers[TEAK_I2S_CTRL];
     uint16_t active = TEAK_I2S_CTRL_I2SON | TEAK_I2S_CTRL_I2SRXSTART;
     return (control & active) == active;
 }
 
-static uint32_t i2s_reference_hz(const i2s_state_t *state, uint16_t numerator_register) {
+static uint32_t i2s_reference_hz(const I2sState *state, uint16_t numerator_register) {
     switch (numerator_register & TEAK_I2S_NUM0_FREF) {
         case TEAK_I2S_NUM0_FREF_MODULE_CLOCK:
             return state->clock_hz;
@@ -94,27 +95,27 @@ static uint16_t i2s_positions_per_frame(bool pcm) {
     return pcm ? 1 : I2S_FRAME_SLOTS;
 }
 
-static bool i2s_transmit_pcm(const i2s_state_t *state) {
+static bool i2s_transmit_pcm(const I2sState *state) {
     return (state->registers[TEAK_I2S_CTRL] & TEAK_I2S_CTRL_TXPCM) != 0;
 }
 
-static bool i2s_receive_pcm(const i2s_state_t *state) {
+static bool i2s_receive_pcm(const I2sState *state) {
     return (state->registers[TEAK_I2S_CTRL] & TEAK_I2S_CTRL_RXPCM) != 0;
 }
 
-static uint16_t i2s_transmit_frame_words(const i2s_state_t *state) {
+static uint16_t i2s_transmit_frame_words(const I2sState *state) {
     bool wide_slots = (state->registers[TEAK_I2S_TXCONF] & TEAK_I2S_TXCONF_WIDTH) != TEAK_I2S_TXCONF_WIDTH_BITS_16;
     uint16_t slot_words = wide_slots ? 2 : 1;
     return slot_words * i2s_positions_per_frame(i2s_transmit_pcm(state));
 }
 
-static uint16_t i2s_transmit_fifo_capacity(const i2s_state_t *state) {
+static uint16_t i2s_transmit_fifo_capacity(const I2sState *state) {
     uint16_t start_words = i2s_transmit_pcm(state) ? 1 : I2S_TRANSMIT_FIFO_WORDS;
     return MAX(start_words, i2s_transmit_frame_words(state));
 }
 
-static void i2s_transmit_fetch(dsp_device_t *device, uint16_t words) {
-    i2s_state_t *state = device->state;
+static void i2s_transmit_fetch(DspDevice *device, uint16_t words) {
+    I2sState *state = device->state;
 
     for (uint16_t i = 0; i < words && i2s_transmit_active(state); i++) {
         uint16_t address = device->config->ram_base + state->transmit_position;
@@ -128,15 +129,15 @@ static void i2s_transmit_fetch(dsp_device_t *device, uint16_t words) {
     }
 }
 
-static void i2s_transmit_fill(dsp_device_t *device) {
-    i2s_state_t *state = device->state;
+static void i2s_transmit_fill(DspDevice *device) {
+    I2sState *state = device->state;
     uint16_t capacity = i2s_transmit_fifo_capacity(state);
 
     if (state->transmit_fifo_words < capacity)
         i2s_transmit_fetch(device, capacity - state->transmit_fifo_words);
 }
 
-static void i2s_configure(i2s_state_t *state, bool transmit, uint32_t sample_rate_hz, uint32_t channels) {
+static void i2s_configure(I2sState *state, bool transmit, uint32_t sample_rate_hz, uint32_t channels) {
     if (transmit) {
         if (state->transmit_sample_rate_hz == sample_rate_hz && state->transmit_channels == channels)
             return;
@@ -160,7 +161,7 @@ static void i2s_configure(i2s_state_t *state, bool transmit, uint32_t sample_rat
     }
 }
 
-static bool i2s_divider_get(const i2s_state_t *state, bool transmit, uint16_t *numerator, uint16_t *denominator) {
+static bool i2s_divider_get(const I2sState *state, bool transmit, uint16_t *numerator, uint16_t *denominator) {
     uint16_t select;
     uint16_t divider;
 
@@ -183,11 +184,11 @@ static bool i2s_divider_get(const i2s_state_t *state, bool transmit, uint16_t *n
     return true;
 }
 
-static i2s_timing_t i2s_timing_compute(const i2s_state_t *state, bool transmit) {
+static I2sTiming i2s_timing_compute(const I2sState *state, bool transmit) {
     uint16_t configuration = state->registers[transmit ? TEAK_I2S_TXCONF : TEAK_I2S_RXCONF];
     uint16_t numerator_register;
     uint16_t denominator;
-    i2s_timing_t timing = {};
+    I2sTiming timing = {};
 
     if (!i2s_divider_get(state, transmit, &numerator_register, &denominator))
         return timing;
@@ -209,14 +210,14 @@ static i2s_timing_t i2s_timing_compute(const i2s_state_t *state, bool transmit) 
     return timing;
 }
 
-static void i2s_timing_update(i2s_state_t *state) {
+static void i2s_timing_update(I2sState *state) {
     state->transmit_timing = i2s_timing_compute(state, true);
     state->receive_timing = i2s_timing_compute(state, false);
     if (!i2s_transmit_active(state) || !state->transmit_timing.frame_phase)
         i2s_configure(state, true, 0, 0);
 }
 
-static size_t i2s_advance_frames(const i2s_timing_t *timing, uint64_t *phase, size_t cycles) {
+static size_t i2s_advance_frames(const I2sTiming *timing, uint64_t *phase, size_t cycles) {
     if (timing->frame_phase == 0)
         return 0;
 
@@ -226,15 +227,15 @@ static size_t i2s_advance_frames(const i2s_timing_t *timing, uint64_t *phase, si
     return frames;
 }
 
-static void i2s_destroy(dsp_device_t *device) {
+static void i2s_destroy(DspDevice *device) {
     g_free(device->state);
 }
 
-static void i2s_reset(dsp_device_t *device) {
-    i2s_state_t *state = device->state;
-    dsp_device_t *interrupt = state->interrupt;
-    dsp_host_t host = state->host;
-    dsp_i2s_port_t port = state->port;
+static void i2s_reset(DspDevice *device) {
+    I2sState *state = device->state;
+    DspDevice *interrupt = state->interrupt;
+    DspHost host = state->host;
+    DspI2sPort port = state->port;
     uint16_t transmit_interrupt_flag = state->transmit_interrupt_flag;
     uint32_t clock_hz = state->clock_hz;
     uint32_t ms_clock_hz = state->ms_clock_hz;
@@ -254,8 +255,8 @@ static void i2s_reset(dsp_device_t *device) {
     i2s_timing_update(state);
 }
 
-static bool i2s_register_read(dsp_device_t *device, uint16_t offset, uint32_t pc, uint16_t *value) {
-    i2s_state_t *state = device->state;
+static bool i2s_register_read(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t *value) {
+    I2sState *state = device->state;
 
     switch (offset) {
         case TEAK_I2S_RWADDR:
@@ -271,8 +272,8 @@ static bool i2s_register_read(dsp_device_t *device, uint16_t offset, uint32_t pc
     return true;
 }
 
-static bool i2s_register_write(dsp_device_t *device, uint16_t offset, uint32_t pc, uint16_t value) {
-    i2s_state_t *state = device->state;
+static bool i2s_register_write(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t value) {
+    I2sState *state = device->state;
 
     switch (offset) {
         case TEAK_I2S_CTRL:
@@ -312,22 +313,22 @@ static bool i2s_register_write(dsp_device_t *device, uint16_t offset, uint32_t p
 }
 
 
-static const dsp_device_ops_t i2s_ops = {
+static const DspDeviceOps i2s_ops = {
     .destroy = i2s_destroy,
     .reset = i2s_reset,
     .read = i2s_register_read,
     .write = i2s_register_write,
 };
 
-dsp_device_t *dsp_i2s_create(
-    const pmb887x_dsp_peripheral_config_t *config,
+DspDevice *dsp_i2s_create(
+    const IfxDspPeripheralConfig *config,
     const DebugChannel *parent,
-    dsp_device_t *interrupt,
-    const dsp_host_t *host,
-    const dsp_i2s_port_t *i2s_port,
+    DspDevice *interrupt,
+    const DspHost *host,
+    const DspI2sPort *i2s_port,
     uint16_t interrupt_flag
 ) {
-    i2s_state_t *state = g_new0(i2s_state_t, 1);
+    I2sState *state = g_new0(I2sState, 1);
     state->interrupt = interrupt;
     state->host = *host;
     state->port = *i2s_port;
@@ -335,8 +336,8 @@ dsp_device_t *dsp_i2s_create(
     return dsp_device_create(config, parent, &i2s_ops, state);
 }
 
-void dsp_i2s_set_clock_hz(dsp_device_t *device, uint32_t frequency_hz) {
-    i2s_state_t *state = device->state;
+void dsp_i2s_set_clock_hz(DspDevice *device, uint32_t frequency_hz) {
+    I2sState *state = device->state;
 
     if (state->clock_hz == frequency_hz)
         return;
@@ -346,8 +347,8 @@ void dsp_i2s_set_clock_hz(dsp_device_t *device, uint32_t frequency_hz) {
     i2s_timing_update(state);
 }
 
-void dsp_i2s_set_ms_clock_hz(dsp_device_t *device, uint32_t frequency_hz) {
-    i2s_state_t *state = device->state;
+void dsp_i2s_set_ms_clock_hz(DspDevice *device, uint32_t frequency_hz) {
+    I2sState *state = device->state;
 
     if (state->ms_clock_hz == frequency_hz)
         return;
@@ -357,8 +358,8 @@ void dsp_i2s_set_ms_clock_hz(dsp_device_t *device, uint32_t frequency_hz) {
     i2s_timing_update(state);
 }
 
-void dsp_i2s_advance(dsp_device_t *device, size_t cycles) {
-    i2s_state_t *state = device->state;
+void dsp_i2s_advance(DspDevice *device, size_t cycles) {
+    I2sState *state = device->state;
 
     if (i2s_transmit_active(state) && state->transmit_timing.frame_phase) {
         uint16_t configuration = state->registers[TEAK_I2S_TXCONF];
@@ -452,9 +453,9 @@ void dsp_i2s_advance(dsp_device_t *device, size_t cycles) {
     }
 }
 
-size_t dsp_i2s_get_cycles_until_receive_interrupt(const dsp_device_t *device) {
-    const i2s_state_t *state = device->state;
-    const i2s_timing_t *timing = &state->receive_timing;
+size_t dsp_i2s_get_cycles_until_receive_interrupt(const DspDevice *device) {
+    const I2sState *state = device->state;
+    const I2sTiming *timing = &state->receive_timing;
 
     if (!i2s_receive_active(state))
         return SIZE_MAX;
@@ -472,7 +473,7 @@ size_t dsp_i2s_get_cycles_until_receive_interrupt(const dsp_device_t *device) {
     return DIV_ROUND_UP(remaining_phase, timing->cycle_phase);
 }
 
-bool dsp_i2s_is_active(const dsp_device_t *device) {
-    const i2s_state_t *state = device->state;
+bool dsp_i2s_is_active(const DspDevice *device) {
+    const I2sState *state = device->state;
     return i2s_transmit_active(state) || i2s_receive_active(state);
 }

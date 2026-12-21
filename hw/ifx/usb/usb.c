@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
 #include "hw/usb/slave.h"
@@ -8,8 +9,8 @@
 #include "regs.h"
 #include "hw/ifx/mod.h"
 
-#define TYPE_PMB887X_USB "pmb887x-usb"
-OBJECT_DECLARE_SIMPLE_TYPE(pmb887x_usb_t, PMB887X_USB)
+#define TYPE_IFX_USB "ifx-usb"
+OBJECT_DECLARE_SIMPLE_TYPE(IfxUsb, IFX_USB)
 
 #define USB_ID_BASE 0xF047C000
 #define USB_ENDPOINT_COUNT 11
@@ -34,11 +35,11 @@ OBJECT_DECLARE_SIMPLE_TYPE(pmb887x_usb_t, PMB887X_USB)
 #define USB_REMOTE_WAKEUP_K_CYCLES 256000
 #define USB_BUS_RESET_DETECT_NS 14000
 
-typedef struct pmb887x_usb_slot_t pmb887x_usb_slot_t;
-typedef struct pmb887x_usb_endpoint_t pmb887x_usb_endpoint_t;
-typedef enum pmb887x_usb_bus_phase_t pmb887x_usb_bus_phase_t;
+typedef struct IfxUsbSlot IfxUsbSlot;
+typedef struct IfxUsbEndpoint IfxUsbEndpoint;
+typedef enum IfxUsbBusPhase IfxUsbBusPhase;
 
-enum pmb887x_usb_bus_phase_t {
+enum IfxUsbBusPhase {
     USB_BUS_OFF,
     USB_BUS_WAIT_SUSPEND,
     USB_BUS_WAIT_IDLE,
@@ -46,16 +47,16 @@ enum pmb887x_usb_bus_phase_t {
     USB_BUS_DRIVE_K,
 };
 
-typedef struct pmb887x_usb_dma_t pmb887x_usb_dma_t;
+typedef struct IfxUsbDma IfxUsbDma;
 
-struct pmb887x_usb_dma_t {
-    pmb887x_usb_t *usb;
+struct IfxUsbDma {
+    IfxUsb *usb;
     uint32_t slot;
     qemu_irq breq;
     bool pending;
 };
 
-struct pmb887x_usb_slot_t {
+struct IfxUsbSlot {
     uint16_t head;
     uint8_t config;
     uint8_t control;
@@ -63,14 +64,14 @@ struct pmb887x_usb_slot_t {
     bool armed;
 };
 
-struct pmb887x_usb_endpoint_t {
+struct IfxUsbEndpoint {
     uint8_t max_packet_high;
     uint8_t max_packet_low;
     uint8_t fifo_start;
     uint8_t fifo_size;
 };
 
-struct pmb887x_usb_t {
+struct IfxUsb {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
@@ -79,7 +80,7 @@ struct pmb887x_usb_t {
     qemu_irq irq;
     qemu_irq dplus;
     qemu_irq dminus;
-    pmb887x_clc_reg_t clc;
+    IfxClc clc;
 
     USBSlaveBus *bus;
     bool host_reset;
@@ -87,7 +88,7 @@ struct pmb887x_usb_t {
     uint16_t frame;
     USBSlaveSetup setup;
     uint8_t ram[256 * USB_FIFO_START_UNIT];
-    pmb887x_usb_dma_t dma[4];
+    IfxUsbDma dma[4];
     uint8_t threshold[2];
     uint8_t dma0_status;
     uint8_t dma1_status;
@@ -113,13 +114,13 @@ struct pmb887x_usb_t {
     uint8_t ep_done_enable_low;
     uint8_t ep_done_enable_high;
 
-    pmb887x_usb_slot_t slots[USB_SLOT_COUNT];
-    pmb887x_usb_endpoint_t endpoints[USB_ENDPOINT_COUNT];
+    IfxUsbSlot slots[USB_SLOT_COUNT];
+    IfxUsbEndpoint endpoints[USB_ENDPOINT_COUNT];
 
     bool resume;
     bool wakeup_started;
     bool suspended;
-    pmb887x_usb_bus_phase_t bus_phase;
+    IfxUsbBusPhase bus_phase;
     int64_t bus_phase_start_ns;
     uint32_t bus_phase_cycles;
     uint32_t bus_phase_hz;
@@ -139,13 +140,13 @@ static bool usb_slot_is_in(uint32_t slot) {
     return (USB_SLOT_CONFIG_RESET[slot] & USB_EP_CONFIG_IN) != 0;
 }
 
-static uint32_t usb_slot_fifo_bytes(pmb887x_usb_t *p, uint32_t slot) {
+static uint32_t usb_slot_fifo_bytes(IfxUsb *p, uint32_t slot) {
     uint32_t code = (p->endpoints[usb_slot_to_endpoint(slot)].fifo_size & USB_EP_FIFO_SIZE_SIZE) >>
         USB_EP_FIFO_SIZE_SIZE_SHIFT;
     return code ? USB_FIFO_SIZE_UNIT << code : 0;
 }
 
-static uint32_t usb_slot_get_count(pmb887x_usb_t *p, uint32_t slot) {
+static uint32_t usb_slot_get_count(IfxUsb *p, uint32_t slot) {
     uint32_t used_bytes = p->slots[slot].used_bytes;
     if (!usb_slot_is_in(slot))
         return used_bytes;
@@ -155,7 +156,7 @@ static uint32_t usb_slot_get_count(pmb887x_usb_t *p, uint32_t slot) {
     return MIN(free_bytes, USB_COUNT_MAX);
 }
 
-static uint32_t usb_slot_get_level(pmb887x_usb_t *p, uint32_t slot) {
+static uint32_t usb_slot_get_level(IfxUsb *p, uint32_t slot) {
     uint32_t size = usb_slot_fifo_bytes(p, slot);
     uint32_t used_bytes = p->slots[slot].used_bytes;
 
@@ -177,35 +178,35 @@ static uint32_t usb_slot_get_level(pmb887x_usb_t *p, uint32_t slot) {
     return level;
 }
 
-static uint32_t usb_slot_get_count_high(pmb887x_usb_t *p, uint32_t slot) {
+static uint32_t usb_slot_get_count_high(IfxUsb *p, uint32_t slot) {
     uint32_t value = ((usb_slot_get_count(p, slot) >> 8) & USB_EP_COUNT_HIGH_VALUE) | usb_slot_get_level(p, slot);
     if (p->slots[slot].armed)
         value |= USB_EP_COUNT_HIGH_ARMED;
     return value;
 }
 
-static uint32_t usb_slot_get_packed_count(pmb887x_usb_t *p, uint32_t slot) {
+static uint32_t usb_slot_get_packed_count(IfxUsb *p, uint32_t slot) {
     return (usb_slot_get_count_high(p, slot) << 8) | (usb_slot_get_count(p, slot) & USB_EP_COUNT_LOW_VALUE);
 }
 
-static bool usb_endpoint_is_enabled(pmb887x_usb_t *p, uint32_t endpoint) {
+static bool usb_endpoint_is_enabled(IfxUsb *p, uint32_t endpoint) {
     if (endpoint < USB_EP_LOW_COUNT)
         return (p->ep_enable_low & BIT(endpoint)) != 0;
     return (p->ep_enable_high & BIT(endpoint - USB_EP_LOW_COUNT)) != 0;
 }
 
-static void usb_update_irq(pmb887x_usb_t *p) {
+static void usb_update_irq(IfxUsb *p) {
     qemu_set_irq(p->irq, (p->global_status & p->global_enable) != 0);
 }
 
-static void usb_raise_event(pmb887x_usb_t *p, uint32_t events) {
+static void usb_raise_event(IfxUsb *p, uint32_t events) {
     p->event_status |= events;
     if (p->event_enable & events)
         p->global_status |= USB_GLOBAL_INT_STATUS_EVENT;
     usb_update_irq(p);
 }
 
-static void usb_raise_ep_ready(pmb887x_usb_t *p, uint32_t endpoint) {
+static void usb_raise_ep_ready(IfxUsb *p, uint32_t endpoint) {
     if (endpoint < USB_EP_LOW_COUNT) {
         p->ep_ready_status_low |= BIT(endpoint);
         if (p->ep_ready_enable_low & BIT(endpoint))
@@ -218,8 +219,8 @@ static void usb_raise_ep_ready(pmb887x_usb_t *p, uint32_t endpoint) {
     usb_update_irq(p);
 }
 
-static void usb_bus_timer_arm(pmb887x_usb_t *p) {
-    p->bus_phase_hz = pmb887x_clc_get_hz(&p->clc);
+static void usb_bus_timer_arm(IfxUsb *p) {
+    p->bus_phase_hz = ifx_clc_get_hz(&p->clc);
     if (p->bus_phase_hz == 0) {
         timer_del(p->bus_timer);
         return;
@@ -228,21 +229,21 @@ static void usb_bus_timer_arm(pmb887x_usb_t *p) {
     timer_mod(p->bus_timer, p->bus_phase_start_ns + duration_ns);
 }
 
-static void usb_bus_start_phase(pmb887x_usb_t *p, pmb887x_usb_bus_phase_t phase, uint32_t cycles) {
+static void usb_bus_start_phase(IfxUsb *p, IfxUsbBusPhase phase, uint32_t cycles) {
     p->bus_phase = phase;
     p->bus_phase_cycles = cycles;
     p->bus_phase_start_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     usb_bus_timer_arm(p);
 }
 
-static void usb_bus_drive_k(pmb887x_usb_t *p) {
+static void usb_bus_drive_k(IfxUsb *p) {
     p->suspended = false;
     p->wakeup_started = true;
     usb_bus_start_phase(p, USB_BUS_DRIVE_K, USB_REMOTE_WAKEUP_K_CYCLES);
 }
 
 static void usb_link_changed(void *opaque, USBSlaveLink link) {
-    pmb887x_usb_t *p = opaque;
+    IfxUsb *p = opaque;
     if (link != USB_SLAVE_ATTACHED)
         p->host_reset = false;
     if (link == USB_SLAVE_DISABLED)
@@ -256,13 +257,13 @@ static void usb_link_changed(void *opaque, USBSlaveLink link) {
     }
 }
 
-static void usb_bus_update(pmb887x_usb_t *p) {
+static void usb_bus_update(IfxUsb *p) {
     bool enabled = (p->cfg & USB_CFG_PHY_ENABLE) && (p->control & USB_CONTROL_ENABLE);
     usb_slave_bus_set_enabled(p->bus, enabled);
 }
 
 static void usb_bus_timer_expired(void *opaque) {
-    pmb887x_usb_t *p = opaque;
+    IfxUsb *p = opaque;
 
     switch (p->bus_phase) {
         case USB_BUS_WAIT_SUSPEND:
@@ -289,7 +290,7 @@ static void usb_bus_timer_expired(void *opaque) {
 }
 
 static void usb_clock_update(void *opaque) {
-    pmb887x_usb_t *p = opaque;
+    IfxUsb *p = opaque;
 
     bool timed = p->bus_phase == USB_BUS_WAIT_SUSPEND ||
         p->bus_phase == USB_BUS_WAIT_IDLE ||
@@ -304,7 +305,7 @@ static void usb_clock_update(void *opaque) {
     usb_bus_timer_arm(p);
 }
 
-static void usb_bus_reset(pmb887x_usb_t *p) {
+static void usb_bus_reset(IfxUsb *p) {
     p->ep0_status_out_pending = false;
     p->device_address &= USB_DEVICE_ADDRESS_ENABLE;
     p->ep_enable_low = BIT(0);
@@ -312,10 +313,10 @@ static void usb_bus_reset(pmb887x_usb_t *p) {
     usb_raise_event(p, USB_EVENT_INT_STATUS_RESET);
 }
 
-static void usb_dma_update(pmb887x_usb_t *p, uint32_t slot) {
+static void usb_dma_update(IfxUsb *p, uint32_t slot) {
     if (slot < 2 || slot >= 2 + ARRAY_SIZE(p->dma))
         return;
-    pmb887x_usb_dma_t *dma = &p->dma[slot - 2];
+    IfxUsbDma *dma = &p->dma[slot - 2];
     uint8_t threshold = p->threshold[(slot - 2) / 2];
     uint8_t code = usb_slot_is_in(slot) ? (threshold & USB_DMA_THRESHOLD_IN) :
         (threshold & USB_DMA_THRESHOLD_OUT) >> USB_DMA_THRESHOLD_OUT_SHIFT;
@@ -325,7 +326,7 @@ static void usb_dma_update(pmb887x_usb_t *p, uint32_t slot) {
     }
 }
 
-static void usb_reset_disabled_fifos(pmb887x_usb_t *p) {
+static void usb_reset_disabled_fifos(IfxUsb *p) {
     for (uint32_t slot = 2; slot < USB_SLOT_COUNT; slot++) {
         if (usb_endpoint_is_enabled(p, usb_slot_to_endpoint(slot)))
             continue;
@@ -337,7 +338,7 @@ static void usb_reset_disabled_fifos(pmb887x_usb_t *p) {
 }
 
 static void usb_dma_clear(void *opaque, int _id, int level) {
-    pmb887x_usb_dma_t *dma = opaque;
+    IfxUsbDma *dma = opaque;
     if (!level)
         return;
     dma->pending = false;
@@ -345,8 +346,8 @@ static void usb_dma_clear(void *opaque, int _id, int level) {
     usb_dma_update(dma->usb, dma->slot);
 }
 
-static void usb_fifo_transfer(pmb887x_usb_t *p, uint32_t slot, uint8_t *data, size_t length, bool write) {
-    pmb887x_usb_slot_t *s = &p->slots[slot];
+static void usb_fifo_transfer(IfxUsb *p, uint32_t slot, uint8_t *data, size_t length, bool write) {
+    IfxUsbSlot *s = &p->slots[slot];
     uint32_t size = usb_slot_fifo_bytes(p, slot);
     uint32_t base = p->endpoints[usb_slot_to_endpoint(slot)].fifo_start * USB_FIFO_START_UNIT;
     uint8_t *fifo = &p->ram[base & ~(size - 1)];
@@ -365,7 +366,7 @@ static void usb_fifo_transfer(pmb887x_usb_t *p, uint32_t slot, uint8_t *data, si
     usb_dma_update(p, slot);
 }
 
-static void usb_raise_packet(pmb887x_usb_t *p, uint32_t ep, bool in, bool done) {
+static void usb_raise_packet(IfxUsb *p, uint32_t ep, bool in, bool done) {
     if (!ep) {
         p->global_status |= in ? USB_GLOBAL_INT_STATUS_EP0_IN : USB_GLOBAL_INT_STATUS_EP0_OUT;
     } else if (ep <= 8) {
@@ -394,7 +395,7 @@ static void usb_raise_packet(pmb887x_usb_t *p, uint32_t ep, bool in, bool done) 
 }
 
 static void usb_host_reset(void *opaque) {
-    pmb887x_usb_t *p = opaque;
+    IfxUsb *p = opaque;
     p->host_reset = true;
     p->suspended = false;
     timer_del(p->bus_timer);
@@ -402,9 +403,9 @@ static void usb_host_reset(void *opaque) {
 }
 
 static void usb_host_sof(void *opaque, uint16_t frame) {
-    pmb887x_usb_t *p = opaque;
+    IfxUsb *p = opaque;
     p->host_reset = false;
-    if (!pmb887x_clc_get_hz(&p->clc))
+    if (!ifx_clc_get_hz(&p->clc))
         return;
     p->frame = frame;
     p->global_status |= USB_GLOBAL_INT_STATUS_SOF;
@@ -412,9 +413,9 @@ static void usb_host_sof(void *opaque, uint16_t frame) {
 }
 
 static int usb_host_packet(void *opaque, USBSlavePacket *packet) {
-    pmb887x_usb_t *p = opaque;
+    IfxUsb *p = opaque;
     uint32_t ep = packet->endpoint;
-    if (!pmb887x_clc_get_hz(&p->clc) || packet->address != (p->device_address & USB_DEVICE_ADDRESS_ADDRESS))
+    if (!ifx_clc_get_hz(&p->clc) || packet->address != (p->device_address & USB_DEVICE_ADDRESS_ADDRESS))
         return USB_RET_NAK;
     if (ep >= USB_ENDPOINT_COUNT || !usb_endpoint_is_enabled(p, ep))
         return USB_RET_NAK;
@@ -423,7 +424,7 @@ static int usb_host_packet(void *opaque, USBSlavePacket *packet) {
             return USB_RET_STALL;
         p->ep0_status_out_pending = false;
         memcpy(&p->setup, packet->data, sizeof(p->setup));
-        pmb887x_usb_slot_t *in = &p->slots[USB_EP0_IN_SLOT];
+        IfxUsbSlot *in = &p->slots[USB_EP0_IN_SLOT];
         in->armed = false;
         in->control &= ~USB_EP_CONTROL_COMMIT;
         in->config = USB_SLOT_CONFIG_RESET[USB_EP0_IN_SLOT] | USB_EP_CONFIG_TOGGLE;
@@ -435,14 +436,14 @@ static int usb_host_packet(void *opaque, USBSlavePacket *packet) {
 
     bool in = packet->pid == USB_TOKEN_IN;
     uint32_t slot = ep ? ep + 1 : (in ? USB_EP0_IN_SLOT : USB_EP0_OUT_SLOT);
-    pmb887x_usb_slot_t *s = &p->slots[slot];
+    IfxUsbSlot *s = &p->slots[slot];
     if (in != usb_slot_is_in(slot) || (s->config & USB_EP_CONFIG_STALL))
         return USB_RET_STALL;
     bool status_in = !ep && in && (!(p->setup.type & USB_DIR_IN) || !p->setup.length);
     if (!ep && (s->config & USB_EP_CONFIG_NAK) && (!in || status_in || !s->armed))
         return USB_RET_NAK;
 
-    pmb887x_usb_endpoint_t *endpoint = &p->endpoints[ep];
+    IfxUsbEndpoint *endpoint = &p->endpoints[ep];
     uint32_t mps = ((endpoint->max_packet_high & USB_EP_MAX_PACKET_HIGH_VALUE) << 8) | endpoint->max_packet_low;
     uint32_t size = usb_slot_fifo_bytes(p, slot);
     if (!mps || !size || s->used_bytes > size)
@@ -521,17 +522,17 @@ static const USBSlaveOps usb_ops = {
 };
 
 static void usb_bus_reset_timer_expired(void *opaque) {
-    pmb887x_usb_t *p = opaque;
+    IfxUsb *p = opaque;
 
     if (!(p->cfg & USB_CFG_PHY_ENABLE) && (p->control & USB_CONTROL_ENABLE))
         usb_bus_reset(p);
 }
 
-static void usb_bus_reset_detect_start(pmb887x_usb_t *p) {
+static void usb_bus_reset_detect_start(IfxUsb *p) {
     timer_mod(p->bus_reset_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + USB_BUS_RESET_DETECT_NS);
 }
 
-static uint32_t usb_get_line_state(pmb887x_usb_t *p) {
+static uint32_t usb_get_line_state(IfxUsb *p) {
     if (p->host_reset || !(p->cfg & USB_CFG_PHY_ENABLE))
         return USB_PHY_CONTROL_LINE_STATE_SE0;
     bool drive_enabled = p->revision == 0 || (p->cfg & USB_CFG_DRIVE_ENABLE);
@@ -540,7 +541,7 @@ static uint32_t usb_get_line_state(pmb887x_usb_t *p) {
     return USB_PHY_CONTROL_LINE_STATE_J;
 }
 
-static uint32_t usb_get_phy_control(pmb887x_usb_t *p) {
+static uint32_t usb_get_phy_control(IfxUsb *p) {
     uint32_t value = usb_get_line_state(p);
     if (p->suspended)
         value |= USB_PHY_CONTROL_SUSPEND;
@@ -551,7 +552,7 @@ static uint32_t usb_get_phy_control(pmb887x_usb_t *p) {
     return value;
 }
 
-static void usb_set_phy_control(pmb887x_usb_t *p, uint32_t value) {
+static void usb_set_phy_control(IfxUsb *p, uint32_t value) {
     p->resume = (value & USB_PHY_CONTROL_RESUME) != 0;
     if (!p->resume)
         return;
@@ -564,7 +565,7 @@ static void usb_set_phy_control(pmb887x_usb_t *p, uint32_t value) {
         usb_bus_drive_k(p);
 }
 
-static void usb_set_cfg(pmb887x_usb_t *p, uint32_t value) {
+static void usb_set_cfg(IfxUsb *p, uint32_t value) {
     bool phy_disabled = (p->cfg & USB_CFG_PHY_ENABLE) && !(value & USB_CFG_PHY_ENABLE);
 
     p->cfg = value;
@@ -573,14 +574,14 @@ static void usb_set_cfg(pmb887x_usb_t *p, uint32_t value) {
     usb_bus_update(p);
 }
 
-static void usb_slot_set_config(pmb887x_usb_t *p, uint32_t slot, uint32_t value) {
+static void usb_slot_set_config(IfxUsb *p, uint32_t slot, uint32_t value) {
     uint32_t fixed_bits = USB_EP_CONFIG_CONTROL | USB_EP_CONFIG_IN;
 
     p->slots[slot].config = (USB_SLOT_CONFIG_RESET[slot] & fixed_bits) | (value & ~fixed_bits);
 }
 
-static void usb_slot_set_control(pmb887x_usb_t *p, uint32_t slot, uint32_t value) {
-    pmb887x_usb_slot_t *s = &p->slots[slot];
+static void usb_slot_set_control(IfxUsb *p, uint32_t slot, uint32_t value) {
+    IfxUsbSlot *s = &p->slots[slot];
     uint32_t endpoint = usb_slot_to_endpoint(slot);
 
     s->control = value & ~(USB_EP_CONTROL_FLUSH | USB_EP_CONTROL_ARM);
@@ -603,7 +604,7 @@ static void usb_slot_set_control(pmb887x_usb_t *p, uint32_t slot, uint32_t value
     }
 }
 
-static void usb_reset_core(pmb887x_usb_t *p) {
+static void usb_reset_core(IfxUsb *p) {
     p->ep0_status_out_pending = false;
     for (uint32_t slot = 0; slot < USB_SLOT_COUNT; slot++) {
         p->slots[slot].config = USB_SLOT_CONFIG_RESET[slot];
@@ -627,7 +628,7 @@ static void usb_reset_core(pmb887x_usb_t *p) {
     usb_update_irq(p);
 }
 
-static void usb_set_control(pmb887x_usb_t *p, uint32_t value) {
+static void usb_set_control(IfxUsb *p, uint32_t value) {
     bool core_turned_on = !(p->control & USB_CONTROL_ENABLE) && (value & USB_CONTROL_ENABLE);
 
     p->control = value;
@@ -639,7 +640,7 @@ static void usb_set_control(pmb887x_usb_t *p, uint32_t value) {
     usb_bus_update(p);
 }
 
-static void usb_reset_state(pmb887x_usb_t *p) {
+static void usb_reset_state(IfxUsb *p) {
     timer_del(p->bus_timer);
     timer_del(p->bus_reset_timer);
     usb_slave_bus_set_enabled(p->bus, false);
@@ -678,17 +679,17 @@ static void usb_handle_data_line(void *_opaque, int _id, int _level) {
 }
 
 static void usb_reset_input(void *opaque, int _id, int level) {
-    pmb887x_usb_t *p = opaque;
+    IfxUsb *p = opaque;
 
     if (!level)
         return;
     usb_reset_state(p);
     if (p->revision == 0)
-        pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
+        ifx_clc_set(&p->clc, MOD_CLC_DISR);
 }
 
 static uint64_t usb_io_read(void *opaque, hwaddr haddr, unsigned _size) {
-    pmb887x_usb_t *p = opaque;
+    IfxUsb *p = opaque;
 
     bool core_register = haddr < USB_CLC && haddr != USB_CONTROL;
     if (core_register && !(p->control & USB_CONTROL_ENABLE))
@@ -738,7 +739,7 @@ static uint64_t usb_io_read(void *opaque, hwaddr haddr, unsigned _size) {
 
         case USB_EP_MAX_PACKET_HIGH0 ... USB_EP_MAX_PACKET_LOW10: {
             uint32_t offset = haddr - USB_EP_MAX_PACKET_HIGH0;
-            pmb887x_usb_endpoint_t *ep = &p->endpoints[offset / USB_EP_MAX_PACKET_STRIDE];
+            IfxUsbEndpoint *ep = &p->endpoints[offset / USB_EP_MAX_PACKET_STRIDE];
             switch (offset % USB_EP_MAX_PACKET_STRIDE) {
                 case USB_EP_MAX_PACKET_HIGH0 - USB_EP_MAX_PACKET_HIGH0:
                     return ep->max_packet_high;
@@ -814,7 +815,7 @@ static uint64_t usb_io_read(void *opaque, hwaddr haddr, unsigned _size) {
 
         case USB_EP_FIFO_START0 ... USB_EP_FIFO_SIZE10: {
             uint32_t offset = haddr - USB_EP_FIFO_START0;
-            pmb887x_usb_endpoint_t *ep = &p->endpoints[offset / USB_EP_FIFO_STRIDE];
+            IfxUsbEndpoint *ep = &p->endpoints[offset / USB_EP_FIFO_STRIDE];
             switch (offset % USB_EP_FIFO_STRIDE) {
                 case USB_EP_FIFO_START0 - USB_EP_FIFO_START0:
                     return ep->fifo_start;
@@ -853,7 +854,7 @@ static uint64_t usb_io_read(void *opaque, hwaddr haddr, unsigned _size) {
             return 0;
 
         case USB_CLC:
-            return pmb887x_clc_get(&p->clc);
+            return ifx_clc_get(&p->clc);
 
         case USB_CFG:
             return p->cfg;
@@ -866,7 +867,7 @@ static uint64_t usb_io_read(void *opaque, hwaddr haddr, unsigned _size) {
 }
 
 static void usb_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned _size) {
-    pmb887x_usb_t *p = opaque;
+    IfxUsb *p = opaque;
 
     switch (haddr) {
         case USB_EP_ENABLE_LOW:
@@ -909,7 +910,7 @@ static void usb_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned _s
 
         case USB_EP_MAX_PACKET_HIGH0 ... USB_EP_MAX_PACKET_LOW10: {
             uint32_t offset = haddr - USB_EP_MAX_PACKET_HIGH0;
-            pmb887x_usb_endpoint_t *ep = &p->endpoints[offset / USB_EP_MAX_PACKET_STRIDE];
+            IfxUsbEndpoint *ep = &p->endpoints[offset / USB_EP_MAX_PACKET_STRIDE];
             switch (offset % USB_EP_MAX_PACKET_STRIDE) {
                 case USB_EP_MAX_PACKET_HIGH0 - USB_EP_MAX_PACKET_HIGH0:
                     ep->max_packet_high = value;
@@ -1002,7 +1003,7 @@ static void usb_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned _s
         case USB_EP_FIFO_START0 ... USB_EP_FIFO_SIZE10: {
             uint32_t offset = haddr - USB_EP_FIFO_START0;
             uint32_t endpoint = offset / USB_EP_FIFO_STRIDE;
-            pmb887x_usb_endpoint_t *ep = &p->endpoints[endpoint];
+            IfxUsbEndpoint *ep = &p->endpoints[endpoint];
             switch (offset % USB_EP_FIFO_STRIDE) {
                 case USB_EP_FIFO_START0 - USB_EP_FIFO_START0:
                     ep->fifo_start = value;
@@ -1038,7 +1039,7 @@ static void usb_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned _s
             break;
 
         case USB_CLC:
-            pmb887x_clc_set(&p->clc, value);
+            ifx_clc_set(&p->clc, value);
             break;
 
         case USB_CFG:
@@ -1063,12 +1064,12 @@ static const MemoryRegionOps usb_io_ops = {
 
 static void usb_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
-    pmb887x_usb_t *p = PMB887X_USB(obj);
-    pmb887x_clc_init(&p->clc, dev);
-    pmb887x_clc_set_flags(&p->clc, PMB887X_CLC_IGNORE_DISR | PMB887X_CLC_ABORT_READ_WHEN_OFF);
-    pmb887x_clc_set_callback(&p->clc, usb_clock_update, p);
+    IfxUsb *p = IFX_USB(obj);
+    ifx_clc_init(&p->clc, dev);
+    ifx_clc_set_flags(&p->clc, IFX_CLC_IGNORE_DISR | IFX_CLC_ABORT_READ_WHEN_OFF);
+    ifx_clc_set_callback(&p->clc, usb_clock_update, p);
 
-    memory_region_init_io(&p->mmio, obj, &usb_io_ops, p, TYPE_PMB887X_USB, USB_IO_SIZE);
+    memory_region_init_io(&p->mmio, obj, &usb_io_ops, p, TYPE_IFX_USB, USB_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
     sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq);
     p->bus = usb_slave_bus_init(dev, "USB", &usb_ops, p);
@@ -1083,7 +1084,7 @@ static void usb_init(Object *obj) {
     pin_group_add_bus(dev, "USB", &usb_pin_protocol, lines, BUS(p->bus));
     qdev_init_gpio_in_named(dev, usb_reset_input, "MODULE_RESET", 1);
     for (size_t i = 0; i < ARRAY_SIZE(p->dma); i++) {
-        pmb887x_usb_dma_t *dma = &p->dma[i];
+        IfxUsbDma *dma = &p->dma[i];
         dma->usb = p;
         dma->slot = i + 2;
         g_autofree char *breq = g_strdup_printf("DMAC_EP%zu_BREQ", i + 1);
@@ -1094,16 +1095,16 @@ static void usb_init(Object *obj) {
 }
 
 static void usb_reset(DeviceState *dev) {
-    pmb887x_usb_t *p = PMB887X_USB(dev);
+    IfxUsb *p = IFX_USB(dev);
 
     usb_reset_state(p);
-    pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
+    ifx_clc_set(&p->clc, MOD_CLC_DISR);
 }
 
 static void usb_realize(DeviceState *dev, Error **_errp) {
-    pmb887x_usb_t *p = PMB887X_USB(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_usb_debug_regs);
-    pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, USB_CLC);
+    IfxUsb *p = IFX_USB(dev);
+    ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_usb_debug_regs);
+    ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, USB_CLC);
 
     p->bus_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usb_bus_timer_expired, p);
     p->bus_reset_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usb_bus_reset_timer_expired, p);
@@ -1111,13 +1112,13 @@ static void usb_realize(DeviceState *dev, Error **_errp) {
 }
 
 static void usb_unrealize(DeviceState *dev) {
-    pmb887x_usb_t *p = PMB887X_USB(dev);
+    IfxUsb *p = IFX_USB(dev);
     timer_free(p->bus_timer);
     timer_free(p->bus_reset_timer);
 }
 
 static const Property usb_properties[] = {
-    DEFINE_PROP_UINT32("revision", pmb887x_usb_t, revision, 0),
+    DEFINE_PROP_UINT32("revision", IfxUsb, revision, 0),
 };
 
 static void usb_class_init(ObjectClass *klass, const void *data) {
@@ -1130,9 +1131,9 @@ static void usb_class_init(ObjectClass *klass, const void *data) {
 }
 
 static const TypeInfo usb_info = {
-    .name = TYPE_PMB887X_USB,
+    .name = TYPE_IFX_USB,
     .parent = TYPE_SYS_BUS_DEVICE,
-    .instance_size = sizeof(pmb887x_usb_t),
+    .instance_size = sizeof(IfxUsb),
     .instance_init = usb_init,
     .class_init = usb_class_init,
 };

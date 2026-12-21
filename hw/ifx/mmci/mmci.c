@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * MMC interface wrapper
  */
@@ -10,17 +11,15 @@
 #include "hw/ifx/mod.h"
 #include "hw/ifx/mmci.h"
 
-#define TYPE_PMB887X_MMCI "pmb887x-mmci"
-#define PMB887X_MMCI(obj) OBJECT_CHECK(pmb887x_mmci_t, (obj), TYPE_PMB887X_MMCI)
+#define TYPE_IFX_MMCI "ifx-mmci"
+OBJECT_DECLARE_SIMPLE_TYPE(IfxMmci, IFX_MMCI)
 
-typedef struct pmb887x_mmci_t pmb887x_mmci_t;
-
-struct pmb887x_mmci_t {
+struct IfxMmci {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
     uint32_t revision;
-    pmb887x_clc_reg_t clc;
+    IfxClc clc;
     Clock *mclk;
     qemu_irq kernel_reset;
     qemu_irq gpio_dat0;
@@ -31,17 +30,17 @@ struct pmb887x_mmci_t {
     qemu_irq gpio_clk;
 };
 
-void pmb887x_mmci_clc_guard_mci(pmb887x_mmci_t *p, DebugChannel *dbg, MemoryRegion *mci_mmio) {
-    pmb887x_clc_guard_extra_mmio(&p->clc, dbg, mci_mmio, PMB887X_CLC_ZERO_READ_WHEN_OFF);
+void ifx_mmci_clc_guard_mci(IfxMmci *p, DebugChannel *dbg, MemoryRegion *mci_mmio) {
+    ifx_clc_guard_extra_mmio(&p->clc, dbg, mci_mmio, IFX_CLC_ZERO_READ_WHEN_OFF);
 }
 
 static uint64_t mmci_io_read(void *opaque, hwaddr haddr, unsigned size) {
-    pmb887x_mmci_t *p = opaque;
+    IfxMmci *p = opaque;
     uint64_t value = 0;
 
     switch (haddr) {
         case MMCI_CLC:
-            value = pmb887x_clc_get(&p->clc);
+            value = ifx_clc_get(&p->clc);
             break;
         case MMCI_ID:
             value = 0xF041C000 | p->revision;
@@ -52,11 +51,11 @@ static uint64_t mmci_io_read(void *opaque, hwaddr haddr, unsigned size) {
 }
 
 static void mmci_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
-    pmb887x_mmci_t *p = opaque;
+    IfxMmci *p = opaque;
 
     switch (haddr) {
         case MMCI_CLC:
-            pmb887x_clc_set(&p->clc, value);
+            ifx_clc_set(&p->clc, value);
             break;
     }
 }
@@ -83,17 +82,17 @@ static uint32_t mmci_get_mclk_divider(uint32_t rmc) {
 }
 
 static void mmci_clock_changed(void *opaque) {
-    pmb887x_mmci_t *p = opaque;
+    IfxMmci *p = opaque;
     uint32_t mclk_hz = 0;
-    if (pmb887x_clc_get_hz(&p->clc) != 0)
-        mclk_hz = pmb887x_clc_get_input_hz(&p->clc) / mmci_get_mclk_divider(pmb887x_clc_get_rmc(&p->clc));
+    if (ifx_clc_get_hz(&p->clc) != 0)
+        mclk_hz = ifx_clc_get_input_hz(&p->clc) / mmci_get_mclk_divider(ifx_clc_get_rmc(&p->clc));
     clock_update_hz(p->mclk, mclk_hz);
 }
 
 static void mmci_reset(DeviceState *dev);
 
 static void mmci_handle_reset(void *opaque, int _line, int level) {
-    pmb887x_mmci_t *p = opaque;
+    IfxMmci *p = opaque;
 
     if (level)
         mmci_reset(DEVICE(p));
@@ -102,11 +101,11 @@ static void mmci_handle_reset(void *opaque, int _line, int level) {
 
 static void mmci_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
-    pmb887x_mmci_t *p = PMB887X_MMCI(obj);
+    IfxMmci *p = IFX_MMCI(obj);
 
-    pmb887x_clc_init(&p->clc, dev);
+    ifx_clc_init(&p->clc, dev);
     p->mclk = qdev_init_clock_out(dev, "MCLK");
-    memory_region_init_io(&p->mmio, obj, &mmci_io_ops, p, "pmb887x-mmci", MMCI_IO_SIZE);
+    memory_region_init_io(&p->mmio, obj, &mmci_io_ops, p, "ifx-mmci", MMCI_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 
     qdev_init_gpio_in_named(dev, mmci_gpio_input, "DAT0", 1);
@@ -126,23 +125,23 @@ static void mmci_init(Object *obj) {
 }
 
 static void mmci_reset(DeviceState *dev) {
-    pmb887x_mmci_t *p = PMB887X_MMCI(dev);
+    IfxMmci *p = IFX_MMCI(dev);
 
-    pmb887x_clc_set(&p->clc, MOD_CLC_DISR);
+    ifx_clc_set(&p->clc, MOD_CLC_DISR);
     mmci_clock_changed(p);
 }
 
 static void mmci_realize(DeviceState *dev, Error **_errp) {
-    pmb887x_mmci_t *p = PMB887X_MMCI(dev);
-    pmb887x_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_mmci_debug_regs);
-    pmb887x_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
+    IfxMmci *p = IFX_MMCI(dev);
+    ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_mmci_debug_regs);
+    ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
-    pmb887x_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
-    pmb887x_clc_set_callback(&p->clc, mmci_clock_changed, p);
+    ifx_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
+    ifx_clc_set_callback(&p->clc, mmci_clock_changed, p);
 }
 
 static const Property mmci_properties[] = {
-    DEFINE_PROP_UINT32("revision", pmb887x_mmci_t, revision, 0),
+    DEFINE_PROP_UINT32("revision", IfxMmci, revision, 0),
 };
 
 static void mmci_class_init(ObjectClass *klass, const void *_data) {
@@ -154,9 +153,9 @@ static void mmci_class_init(ObjectClass *klass, const void *_data) {
 }
 
 static const TypeInfo mmci_info = {
-    .name = TYPE_PMB887X_MMCI,
+    .name = TYPE_IFX_MMCI,
     .parent = TYPE_SYS_BUS_DEVICE,
-    .instance_size = sizeof(pmb887x_mmci_t),
+    .instance_size = sizeof(IfxMmci),
     .instance_init = mmci_init,
     .class_init = mmci_class_init,
 };
