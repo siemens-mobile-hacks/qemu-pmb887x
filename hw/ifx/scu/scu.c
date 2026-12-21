@@ -30,6 +30,31 @@ struct IfxScuVersion {
     bool stops_modules_on_wfi;
 };
 
+typedef struct IfxScuModuleReset IfxScuModuleReset;
+
+struct IfxScuModuleReset {
+    const char *name;
+    uint32_t request;
+};
+
+static const IfxScuModuleReset SCU_MODULE_RESETS[] = {
+    { "DSP_RESET",      SCUv2_RST_REQ_DSP },
+    { "RTC_RESET",      SCUv2_RST_REQ_RTC },
+    { "USART0_RESET",   SCUv2_RST_REQ_USART0 },
+    { "SSC0_RESET",     SCUv2_RST_REQ_SSC0 },
+    { "SIM_RESET",      SCUv2_RST_REQ_SIM },
+    { "USART1_RESET",   SCUv2_RST_REQ_USART1 },
+    { "SSC1_RESET",     SCUv2_RST_REQ_SSC1 },
+    { "MMCI_RESET",     SCUv2_RST_REQ_MMCI },
+    { "DISP_RESET",     SCUv2_RST_REQ_DISP },
+    { "USB_RESET",      SCUv2_RST_REQ_USB },
+    { "DMA1_RESET",     SCUv2_RST_REQ_DMA1 },
+    { "DMA2_RESET",     SCUv2_RST_REQ_DMA2 },
+    { "DMA3_RESET",     SCUv2_RST_REQ_DMA3 },
+    { "FIRDA_RESET",    SCUv2_RST_REQ_FIRDA },
+    { "I2C_RESET",      SCUv2_RST_REQ_I2C },
+};
+
 struct IfxScuClass {
     SysBusDeviceClass parent_class;
     const IfxScuVersion *version;
@@ -50,7 +75,7 @@ struct IfxScu {
     qemu_irq module_sleep;
     qemu_irq service_irq[5];
     qemu_irq unk_irq[5];
-    qemu_irq module_reset[SCUv2_RST_REQ_I2C_SHIFT + 1];
+    qemu_irq module_reset[ARRAY_SIZE(SCU_MODULE_RESETS)];
     qemu_irq ebu_sync;
     qemu_irq rtc_interface;
     qemu_irq reset_request;
@@ -259,8 +284,8 @@ static int get_src_index_by_addr(hwaddr haddr) {
 }
 
 static void scu_request_module_resets(IfxScu *p, uint32_t requests) {
-    for (size_t i = 0; i < ARRAY_SIZE(p->module_reset); i++)
-        qemu_set_irq(p->module_reset[i], (requests & BIT(i)) != 0);
+    for (size_t i = 0; i < ARRAY_SIZE(SCU_MODULE_RESETS); i++)
+        qemu_set_irq(p->module_reset[i], (requests & SCU_MODULE_RESETS[i].request) != 0);
 }
 
 static uint64_t scu_io_read(void *opaque, hwaddr haddr, unsigned size) {
@@ -684,7 +709,8 @@ static void scu_init(Object *obj) {
     }
     qdev_init_gpio_in_named(dev, scu_pm_int_changed, "PM_INT", 1);
     qdev_init_gpio_in_named(dev, scu_input_dsp_handler, "DSP_INT", IFX_DSP_MCU_INT_COUNT);
-    qdev_init_gpio_out_named(dev, p->module_reset, "MODULE_RESET", ARRAY_SIZE(p->module_reset));
+    for (size_t i = 0; i < ARRAY_SIZE(SCU_MODULE_RESETS); i++)
+        qdev_init_gpio_out_named(dev, &p->module_reset[i], SCU_MODULE_RESETS[i].name, 1);
     qdev_init_gpio_out_named(dev, &p->ebu_sync, "EBU_SYNC", 1);
     qdev_init_gpio_out_named(dev, &p->rtc_interface, "RTCIF", 1);
     qdev_init_gpio_in_named(dev, scu_handle_reset_pin, "RESET", 1);
