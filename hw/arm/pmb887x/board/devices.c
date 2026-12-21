@@ -1,11 +1,9 @@
 #include "hw/arm/pmb887x/board/devices.h"
 
-#include "hw/block/cfi-flash.h"
 #include "hw/arm/pmb887x/board/accessory.h"
 #include "hw/arm/pmb887x/board/board.h"
 #include "hw/arm/pmb887x/board/gpio.h"
 #include "hw/arm/pmb887x/board/keyboard.h"
-#include "hw/arm/pmb887x/board/memory.h"
 #include "hw/arm/pmb887x/dsp.h"
 #include "hw/arm/pmb887x/utils/toml.h"
 
@@ -16,8 +14,10 @@
 #include "hw/core/bus-port.h"
 #include "hw/core/qdev.h"
 #include "qom/object.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/misc/phone/accessory-connector.h"
 #include "qapi/error.h"
+#include "block/block.h"
 #include "qobject/qbool.h"
 #include "qobject/qnum.h"
 #include "qobject/qstring.h"
@@ -29,7 +29,6 @@ typedef struct pmb887x_device_hook_t pmb887x_device_hook_t;
 struct pmb887x_device_hook_t {
 	const char *type;
 	const char *const *keys;
-	DeviceState *(*create)(const char *id, toml_datum_t table);
 	void (*configure)(GHashTable *devices, DeviceState *dev, toml_datum_t table);
 };
 
@@ -37,13 +36,8 @@ static const char *const DEVICE_CONFIG_KEYS[] = { "type", "pins", "port", "props
 
 static const pmb887x_device_hook_t DEVICE_HOOKS[] = {
 	{
-		.type = TYPE_CFI_FLASH,
-		.keys = (const char *const []) { "flash", NULL },
-		.create = pmb887x_board_create_nor_flash,
-	},
-	{
 		.type = TYPE_ACCESSORY_CONNECTOR,
-		.keys = (const char *const []) { "accessories", "default", NULL },
+		.keys = (const char *const []) { "accessories", NULL },
 		.configure = pmb887x_board_accessory_configure,
 	},
 	{
@@ -53,7 +47,7 @@ static const pmb887x_device_hook_t DEVICE_HOOKS[] = {
 	},
 	{
 		.type = "key-switch",
-		.keys = (const char *const []) { "key", "level", NULL },
+		.keys = (const char *const []) { "key", NULL },
 		.configure = pmb887x_board_key_switch_configure,
 	},
 };
@@ -141,6 +135,8 @@ static void device_init_props_from_config(DeviceState *dev, toml_datum_t table) 
 			toml_fail(value, "Device '%s' has no property '%s'", dev->id, name);
 		if (g_str_has_prefix(prop->type, "link<") || strcmp(name, "realized") == 0)
 			toml_fail(value, "Device property '%s' cannot be set from the board config", name);
+		if (qdev_find_global_prop(OBJECT(dev), name))
+			continue;
 
 		QObject *qvalue = device_prop_value_to_qobject(value);
 		Error *err = NULL;
@@ -180,14 +176,7 @@ static DeviceState *device_create_from_config(const char *id, toml_datum_t table
 	if (!klass || !object_class_dynamic_cast(klass, TYPE_DEVICE) || object_class_is_abstract(klass))
 		toml_fail(type, "Unknown device type '%s'", type.u.s);
 
-	const pmb887x_device_hook_t *hook = device_find_hook(type.u.s);
-	device_validate_config_keys(table, hook);
-	if (hook && hook->create) {
-		toml_datum_t props = toml_seek(table, "props");
-		if (props.type != TOML_UNKNOWN)
-			toml_fail(props, "Device type '%s' does not take 'props'", type.u.s);
-		return hook->create(id, table);
-	}
+	device_validate_config_keys(table, device_find_hook(type.u.s));
 
 	DeviceState *dev = qdev_new(type.u.s);
 	dev->id = g_strdup(id);
@@ -197,17 +186,53 @@ static DeviceState *device_create_from_config(const char *id, toml_datum_t table
 }
 
 static void device_realize_from_config(DeviceState *dev) {
-	if (dev->realized)
-		return;
-
 	if (object_dynamic_cast(OBJECT(dev), TYPE_SYS_BUS_DEVICE)) {
 		sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
-		if (object_dynamic_cast(OBJECT(dev), "sdram"))
-			memory_region_set_fetch_kind(sysbus_mmio_get_region(SYS_BUS_DEVICE(dev), 0), PMB887X_FETCH_SDRAM);
 	} else {
 		qdev_realize_and_unref(dev, NULL, &error_fatal);
 		qemu_register_resettable(OBJECT(dev));
 	}
+}
+
+static void device_set_machine_string(DeviceState *dev, const char *name, const char *machine_name) {
+	g_autofree char *value = object_property_get_str(OBJECT(qdev_get_machine()), machine_name, &error_fatal);
+	if (value[0])
+		object_property_set_str(OBJECT(dev), name, value, &error_fatal);
+}
+
+static void device_check_fullflash_size(const char *node, uint64_t flash_size) {
+	int64_t fullflash_size = bdrv_getlength(bdrv_lookup_bs(NULL, node, &error_fatal));
+	if (fullflash_size != flash_size)
+		hw_error("Invalid fullflash size=0x%08"PRIX64". Please, specify fullflash with size=0x%08"PRIX64,
+			fullflash_size, flash_size);
+}
+
+static void device_configure_fullflash_dies(GHashTable *devices) {
+	g_autofree char *node = object_property_get_str(OBJECT(qdev_get_machine()), "fullflash", &error_fatal);
+	uint64_t flash_size = 0;
+
+	for (int i = 0; ; i++) {
+		g_autofree char *id = g_strdup_printf("FLASH%d", i);
+		DeviceState *dev = g_hash_table_lookup(devices, id);
+		if (!dev)
+			break;
+
+		if (i == 0) {
+			device_set_machine_string(dev, "otp0-data", "flash-otp0");
+			device_set_machine_string(dev, "otp1-data", "flash-otp1");
+			device_set_machine_string(dev, "otp0-file", "flash-otp0-file");
+			device_set_machine_string(dev, "otp1-file", "flash-otp1-file");
+			device_set_machine_string(dev, "efa-file", "flash-efa-file");
+		}
+		if (node[0]) {
+			object_property_set_str(OBJECT(dev), "drive", node, &error_fatal);
+			object_property_set_uint(OBJECT(dev), "offset", flash_size, &error_fatal);
+		}
+		flash_size += object_property_get_uint(OBJECT(dev), "size", &error_fatal);
+	}
+
+	if (node[0])
+		device_check_fullflash_size(node, flash_size);
 }
 
 void pmb887x_board_init_devices(BusState *memory_bus, Object *gsm_network) {
@@ -225,8 +250,6 @@ void pmb887x_board_init_devices(BusState *memory_bus, Object *gsm_network) {
 		DeviceState *dev = device_create_from_config(id, table);
 		if (!g_hash_table_insert(devices, dev->id, dev))
 			hw_error("Duplicate device id: %s", id);
-		if (qdev_bus_port_check(dev, "BUS", memory_bus, NULL))
-			qdev_bus_port_bind(dev, "BUS", memory_bus, &error_fatal);
 	}
 
 	for (int i = 0; i < value.u.tab.size; i++) {
@@ -241,8 +264,14 @@ void pmb887x_board_init_devices(BusState *memory_bus, Object *gsm_network) {
 			hook->configure(devices, dev, table);
 	}
 
-	for (int i = 0; i < value.u.tab.size; i++)
-		device_realize_from_config(g_hash_table_lookup(devices, value.u.tab.key[i]));
+	device_configure_fullflash_dies(devices);
+
+	for (int i = 0; i < value.u.tab.size; i++) {
+		DeviceState *dev = g_hash_table_lookup(devices, value.u.tab.key[i]);
+		device_realize_from_config(dev);
+		if (qdev_bus_port_check(dev, "BUS", memory_bus, NULL))
+			qdev_bus_port_bind(dev, "BUS", memory_bus, &error_fatal);
+	}
 
 	for (int i = 0; i < value.u.tab.size; i++) {
 		const char *id = value.u.tab.key[i];
@@ -251,11 +280,4 @@ void pmb887x_board_init_devices(BusState *memory_bus, Object *gsm_network) {
 		device_connect_pins_from_config(dev, table);
 	}
 	g_hash_table_unref(devices);
-
-	DeviceState *flash_blk = qdev_find_recursive(sysbus_get_default(), "FULLFLASH");
-	if (flash_blk) {
-		int64_t total_flash_size = cfi_flash_storage_size(CFI_FLASH_STORAGE(flash_blk));
-		if (board->flash_offset != total_flash_size)
-			hw_error("Invalid fullflash size=0x%08"PRIX64". Please, specify fullflash with size=0x%08X", total_flash_size, board->flash_offset);
-	}
 }

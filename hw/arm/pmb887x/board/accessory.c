@@ -8,7 +8,6 @@
 
 #include "hw/core/qdev.h"
 #include "hw/misc/phone/accessory-connector.h"
-#include "qapi/error.h"
 
 typedef struct accessory_config_t accessory_config_t;
 
@@ -139,12 +138,6 @@ void pmb887x_board_accessory_configure(GHashTable *devices, DeviceState *dev, to
 		pmb887x_board_connect_line(dev, "IN", i, g_ptr_array_index(config.inputs, i));
 	for (unsigned i = 0; i < config.outputs->len; i++)
 		pmb887x_board_connect_line(dev, "OUT", i, g_ptr_array_index(config.outputs, i));
-
-	g_autofree char *requested = object_property_get_str(OBJECT(dev), "accessory", &error_fatal);
-	if (!requested[0]) {
-		const char *default_accessory = toml_table_get_string(table, "default", NULL, true);
-		object_property_set_str(OBJECT(dev), "accessory", default_accessory, &error_fatal);
-	}
 
 	accessory_config_free(&config);
 }

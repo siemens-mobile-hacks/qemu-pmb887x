@@ -179,12 +179,7 @@ void pmb887x_board_key_matrix_configure(GHashTable *_devices, DeviceState *dev, 
 
 void pmb887x_board_key_switch_configure(GHashTable *_devices, DeviceState *dev, toml_datum_t table) {
 	const char *name = toml_table_get_string(table, "key", NULL, true);
-	uint32_t level = toml_table_get_uint32(table, "level", 0, true);
-	if (level > 1)
-		toml_fail(table, "key switch level must be 0 or 1");
-
 	QList *codes = qlist_new();
 	keyboard_append_key_codes(codes, name, table);
 	qdev_prop_set_array(dev, "key-codes", codes);
-	qdev_prop_set_bit(dev, "level", level);
 }

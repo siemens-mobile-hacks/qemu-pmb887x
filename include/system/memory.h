@@ -1982,16 +1982,29 @@ void memory_region_set_read_cycles(MemoryRegion *mr, uint32_t cycles);
  */
 uint32_t memory_region_get_read_cycles(MemoryRegion *mr);
 
+/*
+ * Memory technologies whose instruction fetches cost differently. The memory
+ * timing of a machine gives the costs of each kind.
+ */
+typedef enum MemoryFetchKind {
+    MEMORY_FETCH_NONE,
+    MEMORY_FETCH_SDRAM,
+    MEMORY_FETCH_NOR_FLASH,
+    MEMORY_FETCH_SRAM,
+    MEMORY_FETCH_KINDS,
+} MemoryFetchKind;
+
 /**
  * memory_region_set_fetch_kind: Set how instruction fetches from a region cost
  *
  * A vCPU that counts cycles (CF_COUNT_CYCLES) looks up the cost of code it
- * fetches from the region and its subregions by @kind; kind 0 costs none.
+ * fetches from the region and its subregions by @kind; MEMORY_FETCH_NONE
+ * costs none.
  *
  * @mr: the region being updated.
- * @kind: the index into the fetch costs of the memory timing.
+ * @kind: the memory technology of the region.
  */
-void memory_region_set_fetch_kind(MemoryRegion *mr, uint8_t kind);
+void memory_region_set_fetch_kind(MemoryRegion *mr, MemoryFetchKind kind);
 
 /**
  * memory_region_get_fetch_kind: Get how instruction fetches from a region cost
@@ -2000,7 +2013,7 @@ void memory_region_set_fetch_kind(MemoryRegion *mr, uint8_t kind);
  *
  * @mr: the region code is fetched from.
  */
-uint8_t memory_region_get_fetch_kind(MemoryRegion *mr);
+MemoryFetchKind memory_region_get_fetch_kind(MemoryRegion *mr);
 
 /**
  * memory_region_set_readonly: Turn a memory region read-only (or read-write)

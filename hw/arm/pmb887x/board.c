@@ -27,14 +27,12 @@
 #include "hw/arm/pmb887x/board/board.h"
 #include "hw/arm/pmb887x/board/timings/bus.h"
 #include "hw/arm/pmb887x/board/timings/memory.h"
-#include "hw/arm/pmb887x/board/memory.h"
 #include "hw/arm/pmb887x/board/gpio.h"
 #include "hw/core/pin-group.h"
 #include "hw/sd/sd-slot.h"
 #include "hw/core/pinmux.h"
 #include "hw/arm/pmb887x/board/cpu_module.h"
 #include "hw/arm/pmb887x/board/startup.h"
-#include "hw/block/cfi-flash.h"
 #include "hw/gsm/gsm-network.h"
 
 #include "hw/arm/pmb887x/gen/brom.h"
@@ -56,6 +54,12 @@ typedef struct pmb887x_machine_t pmb887x_machine_t;
 struct pmb887x_machine_t {
 	MachineState parent_obj;
 	Object *gsm_network;
+	char *fullflash;
+	char *flash_otp0;
+	char *flash_otp1;
+	char *flash_otp0_file;
+	char *flash_otp1_file;
+	char *flash_efa_file;
 	bool has_quirks;
 };
 
@@ -252,7 +256,7 @@ static void pmb887x_init(MachineState *machine) {
 	// 0x00800000 (Internal SRAM, 96k)
 	MemoryRegion *sram = g_new(MemoryRegion, 1);
 	memory_region_init_ram(sram, NULL, "SRAM", 0x18000, &error_fatal);
-	memory_region_set_fetch_kind(sram, PMB887X_FETCH_SRAM);
+	memory_region_set_fetch_kind(sram, MEMORY_FETCH_SRAM);
 	memory_region_add_subregion_overlap(sysmem, 0x00800000, sram, 1);
 
 	// Mirrors of SRAM
@@ -495,15 +499,6 @@ static void pmb887x_init(MachineState *machine) {
 	// External Bus Unit
 	DeviceState *ebuc = pmb887x_new_cpu_module("EBU");
 
-	// Flash
-	DriveInfo *flash_dinfo = drive_get(IF_PFLASH, 0, 0);
-	if (flash_dinfo) {
-		DeviceState *flash_blk = qdev_new(TYPE_CFI_FLASH_STORAGE);
-		flash_blk->id = strdup("FULLFLASH");
-		qdev_prop_set_drive(flash_blk, "drive", blk_by_legacy_dinfo(flash_dinfo));
-		sysbus_realize_and_unref(SYS_BUS_DEVICE(flash_blk), &error_fatal);
-	}
-
 	pmb887x_cpu_modules_post_init();
 	pmb887x_machine_t *pmb887x_machine = OBJECT_CHECK(pmb887x_machine_t, machine, TYPE_PMB887X_MACHINE);
 	pmb887x_board_init_devices(qdev_get_child_bus(ebuc, "EBU"), pmb887x_machine->gsm_network);
@@ -545,6 +540,76 @@ static void pmb887x_set_quirks(Object *obj, bool value, Error **_errp) {
 	OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->has_quirks = value;
 }
 
+static char *machine_get_fullflash(Object *obj, Error **_errp) {
+	return g_strdup(OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->fullflash ?: "");
+}
+
+static void machine_set_fullflash(Object *obj, const char *value, Error **_errp) {
+	pmb887x_machine_t *machine = OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE);
+	g_free(machine->fullflash);
+	machine->fullflash = g_strdup(value);
+}
+
+static char *machine_get_flash_otp0(Object *obj, Error **_errp) {
+	return g_strdup(OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->flash_otp0 ?: "");
+}
+
+static void machine_set_flash_otp0(Object *obj, const char *value, Error **_errp) {
+	pmb887x_machine_t *machine = OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE);
+	g_free(machine->flash_otp0);
+	machine->flash_otp0 = g_strdup(value);
+}
+
+static char *machine_get_flash_otp1(Object *obj, Error **_errp) {
+	return g_strdup(OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->flash_otp1 ?: "");
+}
+
+static void machine_set_flash_otp1(Object *obj, const char *value, Error **_errp) {
+	pmb887x_machine_t *machine = OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE);
+	g_free(machine->flash_otp1);
+	machine->flash_otp1 = g_strdup(value);
+}
+
+static char *machine_get_flash_otp0_file(Object *obj, Error **_errp) {
+	return g_strdup(OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->flash_otp0_file ?: "");
+}
+
+static void machine_set_flash_otp0_file(Object *obj, const char *value, Error **_errp) {
+	pmb887x_machine_t *machine = OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE);
+	g_free(machine->flash_otp0_file);
+	machine->flash_otp0_file = g_strdup(value);
+}
+
+static char *machine_get_flash_otp1_file(Object *obj, Error **_errp) {
+	return g_strdup(OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->flash_otp1_file ?: "");
+}
+
+static void machine_set_flash_otp1_file(Object *obj, const char *value, Error **_errp) {
+	pmb887x_machine_t *machine = OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE);
+	g_free(machine->flash_otp1_file);
+	machine->flash_otp1_file = g_strdup(value);
+}
+
+static char *machine_get_flash_efa_file(Object *obj, Error **_errp) {
+	return g_strdup(OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->flash_efa_file ?: "");
+}
+
+static void machine_set_flash_efa_file(Object *obj, const char *value, Error **_errp) {
+	pmb887x_machine_t *machine = OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE);
+	g_free(machine->flash_efa_file);
+	machine->flash_efa_file = g_strdup(value);
+}
+
+static void machine_instance_finalize(Object *obj) {
+	pmb887x_machine_t *machine = OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE);
+	g_free(machine->fullflash);
+	g_free(machine->flash_otp0);
+	g_free(machine->flash_otp1);
+	g_free(machine->flash_otp0_file);
+	g_free(machine->flash_otp1_file);
+	g_free(machine->flash_efa_file);
+}
+
 static void pmb887x_instance_init(Object *obj) {
 	OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->has_quirks = true;
 }
@@ -556,7 +621,6 @@ static void pmb887x_class_init(ObjectClass *oc, const void *data) {
 	MachineClass *mc = MACHINE_CLASS(oc);
 	mc->desc = "Generic PMB8875/PMB8876 board";
 	mc->init = pmb887x_init;
-	mc->block_default_type = IF_PFLASH;
 	mc->default_cpu_type = ARM_CPU_TYPE_NAME("arm926");
 	mc->default_ram_size = 16 * 1024 * 1024;
 	mc->tcg_auxiliary_threads = 1;
@@ -564,6 +628,12 @@ static void pmb887x_class_init(ObjectClass *oc, const void *data) {
 		object_property_allow_set_link, OBJ_PROP_LINK_STRONG);
 	object_class_property_add_bool(oc, "quirks", pmb887x_get_quirks, pmb887x_set_quirks);
 	object_class_property_set_description(oc, "quirks", "Apply the quirks of the board config");
+	object_class_property_add_str(oc, "fullflash", machine_get_fullflash, machine_set_fullflash);
+	object_class_property_add_str(oc, "flash-otp0", machine_get_flash_otp0, machine_set_flash_otp0);
+	object_class_property_add_str(oc, "flash-otp1", machine_get_flash_otp1, machine_set_flash_otp1);
+	object_class_property_add_str(oc, "flash-otp0-file", machine_get_flash_otp0_file, machine_set_flash_otp0_file);
+	object_class_property_add_str(oc, "flash-otp1-file", machine_get_flash_otp1_file, machine_set_flash_otp1_file);
+	object_class_property_add_str(oc, "flash-efa-file", machine_get_flash_efa_file, machine_set_flash_efa_file);
 }
 
 static const TypeInfo pmb887x_type = {
@@ -571,6 +641,7 @@ static const TypeInfo pmb887x_type = {
 	.parent = TYPE_MACHINE,
 	.instance_size = sizeof(pmb887x_machine_t),
 	.instance_init = pmb887x_instance_init,
+	.instance_finalize = machine_instance_finalize,
 	.class_init = pmb887x_class_init,
 	.interfaces = arm_machine_interfaces,
 };

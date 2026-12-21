@@ -20,7 +20,9 @@ static void sdram_realize(DeviceState *dev, Error **errp) {
     Sdram *s = SDRAM(dev);
     g_autofree char *name = qdev_get_human_name(dev);
 
-    memory_region_init_ram(&s->ram, OBJECT(dev), name, s->size, errp);
+    if (!memory_region_init_ram(&s->ram, OBJECT(dev), name, s->size, errp))
+        return;
+    memory_region_set_fetch_kind(&s->ram, MEMORY_FETCH_SDRAM);
 }
 
 static void sdram_init(Object *obj) {

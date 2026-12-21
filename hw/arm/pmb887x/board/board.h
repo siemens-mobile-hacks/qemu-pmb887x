@@ -21,8 +21,6 @@ struct pmb887x_board_t {
 
 	const char **gpio_names;
 	PinNetList *nets;
-
-	uint32_t flash_offset;
 };
 
 void pmb887x_board_init(const char *config_file);

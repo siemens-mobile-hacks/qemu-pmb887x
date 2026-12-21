@@ -1,5 +1,4 @@
 #include "hw/arm/pmb887x/board/timings/memory.h"
-#include "hw/arm/pmb887x/board/memory.h"
 
 #include "accel/tcg/memory-timing.h"
 #include "hw/core/clock.h"
@@ -63,19 +62,19 @@ static TCGMemoryTiming pmb887x_memory_timing_from_clocks(uint64_t cpu_hz, uint64
 		.write_line_mcycles = write_line,
 		.turnaround_mcycles = copy > line + write_line ? copy - line - write_line : 0,
 		.fetch_first_mcycles = {
-			[PMB887X_FETCH_SDRAM] = read_first,
-			[PMB887X_FETCH_FLASH] = pmb887x_ebu_cost(&FLASH_CODE_FIRST, cpu_hz, ebu_hz, sync),
-			[PMB887X_FETCH_SRAM] = SRAM_LINE_MCYCLES,
+			[MEMORY_FETCH_SDRAM] = read_first,
+			[MEMORY_FETCH_NOR_FLASH] = pmb887x_ebu_cost(&FLASH_CODE_FIRST, cpu_hz, ebu_hz, sync),
+			[MEMORY_FETCH_SRAM] = SRAM_LINE_MCYCLES,
 		},
 		.data_first_mcycles = {
-			[PMB887X_FETCH_SDRAM] = read_first,
-			[PMB887X_FETCH_FLASH] = pmb887x_ebu_cost(&FLASH_READ_FIRST, cpu_hz, ebu_hz, sync),
-			[PMB887X_FETCH_SRAM] = SRAM_LINE_MCYCLES,
+			[MEMORY_FETCH_SDRAM] = read_first,
+			[MEMORY_FETCH_NOR_FLASH] = pmb887x_ebu_cost(&FLASH_READ_FIRST, cpu_hz, ebu_hz, sync),
+			[MEMORY_FETCH_SRAM] = SRAM_LINE_MCYCLES,
 		},
 		.fetch_line_mcycles = {
-			[PMB887X_FETCH_SDRAM] = line,
-			[PMB887X_FETCH_FLASH] = pmb887x_ebu_cost(&FLASH_LINE, cpu_hz, ebu_hz, sync) + rest,
-			[PMB887X_FETCH_SRAM] = SRAM_LINE_MCYCLES,
+			[MEMORY_FETCH_SDRAM] = line,
+			[MEMORY_FETCH_NOR_FLASH] = pmb887x_ebu_cost(&FLASH_LINE, cpu_hz, ebu_hz, sync) + rest,
+			[MEMORY_FETCH_SRAM] = SRAM_LINE_MCYCLES,
 		},
 		.fetch_cache_bytes = ICACHE_BYTES,
 		.fetch_recent_lines = FETCH_RECENT_LINES,
