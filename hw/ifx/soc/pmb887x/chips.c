@@ -8,103 +8,6 @@ static const Pmb887xChipGpioFunction pmb8876_cgu_gpios[] = {
     { "CLKOUT2",    89, 0,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
 };
 
-static const Pmb887xChipGpioFunction pmb8876_gpio_gpios[] = {
-    { "MON3",   3,  1,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
-    { "MON4",   7,  1,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
-    { "MON3",   13, 3,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
-    { "MON3",   20, 1,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
-    { "MON4",   22, 1,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
-    { "MON3",   38, 1,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
-    { "MON3",   40, 2,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
-    { "MON4",   41, 2,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
-    { "MON4",   53, 3,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
-    { "MON3",   54, 2,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
-    { "MON4",   55, 2,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
-    { "MON3",   78, 1,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
-    { "MON4",   79, 1,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
-};
-
-static const int pmb8876_tpu_irqs[] = { 113, 114, 115, 116, 117, 118, 119, 120 };
-
-static const Pmb887xChipGpioFunction pmb8876_tpu_gpios[] = {
-    { "RFSTR0", 56, 0,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
-};
-
-static const int pmb8876_dmac_irqs[] = { 35, 36, 37, 38, 39, 40, 41, 42, 43 };
-
-static const int pmb8876_usb_irqs[] = { 25 };
-
-static const Pmb887xChipDma pmb8876_usb_dma[] = {
-    { "EP1",    9,  0 },
-    { "EP2",    10, 0 },
-    { "EP3",    11, 0 },
-    { "EP4",    12, 0 },
-};
-
-static const Pmb887xChipGpioFunction pmb8876_dsp_gpios[] = {
-    { "DSPOUT0",    15,     0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
-    { "I2S2_CLK0",  31,     0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
-    { "I2S2_RX",    32,     0,  PMB887X_GPIO_DIR_IN,                        PMB887X_GPIO_PULL_NONE },
-    { "I2S2_TX",    33,     0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
-    { "I2S2_WA0",   34,     0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
-    { "I2S1_CLK0",  35,     0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
-    { "I2S1_RX",    36,     0,  PMB887X_GPIO_DIR_IN,                        PMB887X_GPIO_PULL_NONE },
-    { "I2S1_TX",    37,     0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
-    { "I2S1_WA0",   38,     0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
-    { "DSPIN0",     61,     0,  PMB887X_GPIO_DIR_IN,                        PMB887X_GPIO_PULL_NONE },
-    { "DSPOUT1",    62,     0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
-    { "DSPIN1",     63,     0,  PMB887X_GPIO_DIR_IN,                        PMB887X_GPIO_PULL_NONE },
-    { "I2S2_CLK1",  102,    0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
-    { "I2S2_WA1",   103,    0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
-};
-
-static const int pmb8876_gprscu_irqs[] = { 121, 122 };
-
-static const Pmb887xChipGpioFunction pmb8876_mmci_gpios[] = {
-    { "CLK",    11,     4,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
-    { "CMD",    12,     4,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
-    { "DAT0",   13,     4,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
-    { "DAT1",   39,     0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
-    { "CLK",    39,     5,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
-    { "DAT2",   40,     0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
-    { "DAT0",   40,     5,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
-    { "DAT3",   41,     0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
-    { "CMD",    41,     5,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
-    { "CMD",    104,    0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
-    { "DAT0",   105,    0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
-    { "CLK",    106,    0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
-};
-
-static const int pmb8876_mci_irqs[] = { 148, 149 };
-
-static const Pmb887xChipDma pmb8876_mci_dma[] = {
-    { "TX", 13, 1 },
-    { "RX", 6,  1 },
-};
-
-static const int pmb8876_cif_irqs[] = { 138, 139, 140 };
-
-static const Pmb887xChipGpioFunction pmb8876_cif_gpios[] = {
-    { "D0",     78, 0,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-    { "D1",     79, 0,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-    { "D2",     80, 0,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-    { "D3",     81, 0,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-    { "D4",     82, 0,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-    { "D5",     83, 0,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-    { "D6",     84, 0,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-    { "D7",     85, 0,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-    { "PCLK",   86, 0,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-    { "HSYNC",  87, 0,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-    { "VSYNC",  88, 0,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-};
-
-static const int pmb8876_sim_irqs[] = { 22, 23, 24 };
-
-static const Pmb887xChipDma pmb8876_sim_dma[] = {
-    { "TX", 8,  0 },
-    { "RX", 8,  0 },
-};
-
 static const int pmb8876_usart0_irqs[] = { 4, 5, 6, 7, 8, 9, 10, 11 };
 
 static const Pmb887xChipGpioFunction pmb8876_usart0_gpios[] = {
@@ -117,6 +20,20 @@ static const Pmb887xChipGpioFunction pmb8876_usart0_gpios[] = {
 static const Pmb887xChipDma pmb8876_usart0_dma[] = {
     { "TX", 0,  0 },
     { "RX", 1,  0 },
+};
+
+static const int pmb8876_ssc_irqs[] = { 12, 13, 14, 15 };
+
+static const Pmb887xChipDma pmb8876_ssc_dma[] = {
+    { "TX", 2,  0 },
+    { "RX", 3,  0 },
+};
+
+static const int pmb8876_sim_irqs[] = { 22, 23, 24 };
+
+static const Pmb887xChipDma pmb8876_sim_dma[] = {
+    { "TX", 8,  0 },
+    { "RX", 8,  0 },
 };
 
 static const int pmb8876_usart1_irqs[] = { 26, 27, 28, 29, 30, 31, 32, 33 };
@@ -134,58 +51,51 @@ static const Pmb887xChipDma pmb8876_usart1_dma[] = {
     { "RX", 7,  0 },
 };
 
-static const int pmb8876_usif_irqs[] = { 128, 129, 130, 131, 132, 133 };
+static const int pmb8876_usb_irqs[] = { 25 };
 
-static const Pmb887xChipDma pmb8876_usif_dma[] = {
-    { "TX", 10, 1 },
-    { "RX", 5,  1 },
+static const Pmb887xChipDma pmb8876_usb_dma[] = {
+    { "EP1",    9,  0 },
+    { "EP2",    10, 0 },
+    { "EP3",    11, 0 },
+    { "EP4",    12, 0 },
 };
 
-static const int pmb8876_dif_irqs[] = { 134, 135, 136, 137 };
+static const int pmb8876_dmac_irqs[] = { 35, 36, 37, 38, 39, 40, 41, 42, 43 };
 
-static const Pmb887xChipGpioFunction pmb8876_dif_gpios[] = {
-    { "D2",     23, 0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
-    { "D0",     24, 0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
-    { "CD",     25, 0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
-    { "CS1",    26, 0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
-    { "D1",     30, 0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
-    { "D3",     91, 0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
-    { "D4",     92, 0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
-    { "D5",     93, 0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
-    { "D6",     94, 0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
-    { "D7",     95, 0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
-    { "CS2",    96, 0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
-    { "WR",     97, 0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
-    { "RD",     98, 0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+static const int pmb8876_capcom0_irqs[] = { 72, 73, 74, 75, 76, 77, 78, 79, 80, 81 };
+
+static const Pmb887xChipGpioFunction pmb8876_capcom0_gpios[] = {
+    { "CC6",    13, 2,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+    { "CC7",    51, 2,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+    { "CC5",    58, 2,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+    { "CC4",    63, 2,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+    { "CC1",    77, 3,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
 };
 
-static const Pmb887xChipDma pmb8876_dif_dma[] = {
-    { "TX", 4,  0 },
-    { "RX", 5,  0 },
+static const int pmb8876_capcom1_irqs[] = { 82, 83, 84, 85, 86, 87, 88, 89, 90, 91 };
+
+static const Pmb887xChipGpioFunction pmb8876_capcom1_gpios[] = {
+    { "CC2",    14, 2,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+    { "CC6",    15, 2,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+    { "CC5",    57, 2,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
+    { "CC3",    90, 1,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
 };
 
-static const int pmb8876_i2c_irqs[] = { 155, 156, 157, 158 };
-
-static const Pmb887xChipGpioFunction pmb8876_i2c_gpios[] = {
-    { "SCL",    28, 0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
-    { "SDA",    29, 0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
-    { "SDA",    52, 1,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
-    { "SCL",    54, 3,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+static const Pmb887xChipGpioFunction pmb8876_gpio_gpios[] = {
+    { "MON3",   3,  1,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
+    { "MON4",   7,  1,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
+    { "MON3",   13, 3,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
+    { "MON3",   20, 1,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
+    { "MON4",   22, 1,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
+    { "MON3",   38, 1,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
+    { "MON3",   40, 2,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
+    { "MON4",   41, 2,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
+    { "MON4",   53, 3,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
+    { "MON3",   54, 2,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
+    { "MON4",   55, 2,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
+    { "MON3",   78, 1,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
+    { "MON4",   79, 1,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
 };
-
-static const Pmb887xChipDma pmb8876_i2c_dma[] = {
-    { "TX", 9,  1 },
-    { "RX", 9,  1 },
-};
-
-static const int pmb8876_ssc_irqs[] = { 12, 13, 14, 15 };
-
-static const Pmb887xChipDma pmb8876_ssc_dma[] = {
-    { "TX", 2,  0 },
-    { "RX", 3,  0 },
-};
-
-static const int pmb8876_sccu_irqs[] = { 64 };
 
 static const int pmb8876_scu_irqs[] = { 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63 };
 
@@ -211,24 +121,7 @@ static const Pmb887xChipGpioFunction pmb8876_scu_gpios[] = {
     { "EXTI5",  108,    1,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
 };
 
-static const int pmb8876_capcom0_irqs[] = { 72, 73, 74, 75, 76, 77, 78, 79, 80, 81 };
-
-static const Pmb887xChipGpioFunction pmb8876_capcom0_gpios[] = {
-    { "CC6",    13, 2,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-    { "CC7",    51, 2,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-    { "CC5",    58, 2,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-    { "CC4",    63, 2,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-    { "CC1",    77, 3,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-};
-
-static const int pmb8876_capcom1_irqs[] = { 82, 83, 84, 85, 86, 87, 88, 89, 90, 91 };
-
-static const Pmb887xChipGpioFunction pmb8876_capcom1_gpios[] = {
-    { "CC2",    14, 2,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-    { "CC6",    15, 2,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-    { "CC5",    57, 2,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
-    { "CC3",    90, 1,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-};
+static const int pmb8876_sccu_irqs[] = { 64 };
 
 static const int pmb8876_rtc_irqs[] = { 46 };
 
@@ -267,38 +160,145 @@ static const Pmb887xChipGpioFunction pmb8876_keypad_gpios[] = {
     { "IN5",    101,    1,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_UP },
 };
 
+static const int pmb8876_gprscu_irqs[] = { 121, 122 };
+
+static const int pmb8876_tpu_irqs[] = { 113, 114, 115, 116, 117, 118, 119, 120 };
+
+static const Pmb887xChipGpioFunction pmb8876_tpu_gpios[] = {
+    { "RFSTR0", 56, 0,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
+};
+
+static const Pmb887xChipGpioFunction pmb8876_dsp_gpios[] = {
+    { "DSPOUT0",    15,     0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "I2S2_CLK0",  31,     0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "I2S2_RX",    32,     0,  PMB887X_GPIO_DIR_IN,                        PMB887X_GPIO_PULL_NONE },
+    { "I2S2_TX",    33,     0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "I2S2_WA0",   34,     0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "I2S1_CLK0",  35,     0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "I2S1_RX",    36,     0,  PMB887X_GPIO_DIR_IN,                        PMB887X_GPIO_PULL_NONE },
+    { "I2S1_TX",    37,     0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "I2S1_WA0",   38,     0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "DSPIN0",     61,     0,  PMB887X_GPIO_DIR_IN,                        PMB887X_GPIO_PULL_NONE },
+    { "DSPOUT1",    62,     0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "DSPIN1",     63,     0,  PMB887X_GPIO_DIR_IN,                        PMB887X_GPIO_PULL_NONE },
+    { "I2S2_CLK1",  102,    0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "I2S2_WA1",   103,    0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+};
+
+static const int pmb8876_cif_irqs[] = { 138, 139, 140 };
+
+static const Pmb887xChipGpioFunction pmb8876_cif_gpios[] = {
+    { "D0",     78, 0,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+    { "D1",     79, 0,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+    { "D2",     80, 0,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+    { "D3",     81, 0,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+    { "D4",     82, 0,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+    { "D5",     83, 0,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+    { "D6",     84, 0,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+    { "D7",     85, 0,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+    { "PCLK",   86, 0,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+    { "HSYNC",  87, 0,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+    { "VSYNC",  88, 0,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+};
+
+static const int pmb8876_dif_irqs[] = { 134, 135, 136, 137 };
+
+static const Pmb887xChipGpioFunction pmb8876_dif_gpios[] = {
+    { "D2",     23, 0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "D0",     24, 0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "CD",     25, 0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "CS1",    26, 0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "D1",     30, 0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "D3",     91, 0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "D4",     92, 0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "D5",     93, 0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "D6",     94, 0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "D7",     95, 0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "CS2",    96, 0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "WR",     97, 0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "RD",     98, 0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+};
+
+static const Pmb887xChipDma pmb8876_dif_dma[] = {
+    { "TX", 4,  0 },
+    { "RX", 5,  0 },
+};
+
+static const Pmb887xChipGpioFunction pmb8876_mmci_gpios[] = {
+    { "CLK",    11,     4,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "CMD",    12,     4,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "DAT0",   13,     4,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "DAT1",   39,     0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "CLK",    39,     5,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "DAT2",   40,     0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "DAT0",   40,     5,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "DAT3",   41,     0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "CMD",    41,     5,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "CMD",    104,    0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "DAT0",   105,    0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "CLK",    106,    0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+};
+
+static const int pmb8876_mci_irqs[] = { 148, 149 };
+
+static const Pmb887xChipDma pmb8876_mci_dma[] = {
+    { "TX", 13, 1 },
+    { "RX", 6,  1 },
+};
+
+static const int pmb8876_usif_irqs[] = { 128, 129, 130, 131, 132, 133 };
+
+static const Pmb887xChipDma pmb8876_usif_dma[] = {
+    { "TX", 10, 1 },
+    { "RX", 5,  1 },
+};
+
+static const int pmb8876_i2c_irqs[] = { 155, 156, 157, 158 };
+
+static const Pmb887xChipGpioFunction pmb8876_i2c_gpios[] = {
+    { "SCL",    28, 0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "SDA",    29, 0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "SDA",    52, 1,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "SCL",    54, 3,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+};
+
+static const Pmb887xChipDma pmb8876_i2c_dma[] = {
+    { "TX", 9,  1 },
+    { "RX", 9,  1 },
+};
+
 static const Pmb887xChipModule pmb8876_modules[] = {
     { "VIC",        "ifx-vic",      0x0031C011, 0xF2800000, "",         "AHB",      "",     NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
     { "CGU",        "ifx-cgu",      0x00000001, 0xF4500000, "",         "FPI2",     "",     pmb8876_cgu_irqs,       ARRAY_SIZE(pmb8876_cgu_irqs),       pmb8876_cgu_gpios,      ARRAY_SIZE(pmb8876_cgu_gpios),      NULL,               0 },
-    { "GPIO",       "ifx-gpio",     0xF023C032, 0xF4300000, "FPI2",     "FPI2",     "",     NULL,                   0,                                  pmb8876_gpio_gpios,     ARRAY_SIZE(pmb8876_gpio_gpios),     NULL,               0 },
-    { "STM",        "ifx-stm",      0x0000C011, 0xF4B00000, "FPI2",     "FPI2",     "",     NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
-    { "TPU",        "ifx-tpu",      0xF021C012, 0xF6400000, "FSYS",     "FPI3",     "",     pmb8876_tpu_irqs,       ARRAY_SIZE(pmb8876_tpu_irqs),       pmb8876_tpu_gpios,      ARRAY_SIZE(pmb8876_tpu_gpios),      NULL,               0 },
-    { "DMAC",       "pl080-dmac",   0x0A141080, 0xF3000000, "DMA",      "ML-AHB",   "",     pmb8876_dmac_irqs,      ARRAY_SIZE(pmb8876_dmac_irqs),      NULL,                   0,                                  NULL,               0 },
-    { "USB",        "ifx-usb",      0xF047C012, 0xF2200000, "CLK48M",   "FPI1",     "",     pmb8876_usb_irqs,       ARRAY_SIZE(pmb8876_usb_irqs),       NULL,                   0,                                  pmb8876_usb_dma,    ARRAY_SIZE(pmb8876_usb_dma) },
-    { "DSP",        "ifx-dsp",      0xF022C031, 0xF6000000, "DSP",      "FPI3",     "",     NULL,                   0,                                  pmb8876_dsp_gpios,      ARRAY_SIZE(pmb8876_dsp_gpios),      NULL,               0 },
-    { "GPRSCU",     "ifx-gprscu",   0xF003C022, 0xF6200000, "FSYS",     "FPI3",     "",     pmb8876_gprscu_irqs,    ARRAY_SIZE(pmb8876_gprscu_irqs),    NULL,                   0,                                  NULL,               0 },
-    { "AFC",        "ifx-afc",      0xF004C011, 0xF6300000, "FSYS",     "FPI3",     "",     NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
-    { "MMCI",       "ifx-mmci",     0xF041C022, 0xF7300000, "MMCI",     "AHB_PER",  "",     NULL,                   0,                                  pmb8876_mmci_gpios,     ARRAY_SIZE(pmb8876_mmci_gpios),     NULL,               0 },
-    { "MCI",        "pl180-mci",    0x00041180, 0xF7301000, "",         "AHB_PER",  "MMCI", pmb8876_mci_irqs,       ARRAY_SIZE(pmb8876_mci_irqs),       NULL,                   0,                                  pmb8876_mci_dma,    ARRAY_SIZE(pmb8876_mci_dma) },
-    { "MMICIF",     "ifx-mmicif",   0xF053C012, 0xF8000000, "FSYS",     "AHB_PER",  "",     NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
-    { "CIF",        "ifx-cif",      0xF052C012, 0xF7000000, "AHB_PER",  "AHB_PER",  "",     pmb8876_cif_irqs,       ARRAY_SIZE(pmb8876_cif_irqs),       pmb8876_cif_gpios,      ARRAY_SIZE(pmb8876_cif_gpios),      NULL,               0 },
-    { "SIM",        "ifx-sim",      0xF000C032, 0xF1300000, "FPI1",     "FPI1",     "",     pmb8876_sim_irqs,       ARRAY_SIZE(pmb8876_sim_irqs),       NULL,                   0,                                  pmb8876_sim_dma,    ARRAY_SIZE(pmb8876_sim_dma) },
+    { "EBU",        "ifx-ebu",      0x0014C005, 0xF0000000, "FSYS",     "",         "",     NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
     { "USART0",     "ifx-usart",    0x000044F1, 0xF1000000, "FPI1",     "FPI1",     "",     pmb8876_usart0_irqs,    ARRAY_SIZE(pmb8876_usart0_irqs),    pmb8876_usart0_gpios,   ARRAY_SIZE(pmb8876_usart0_gpios),   pmb8876_usart0_dma, ARRAY_SIZE(pmb8876_usart0_dma) },
-    { "USART1",     "ifx-usart",    0x000044F1, 0xF1800000, "FPI1",     "FPI1",     "",     pmb8876_usart1_irqs,    ARRAY_SIZE(pmb8876_usart1_irqs),    pmb8876_usart1_gpios,   ARRAY_SIZE(pmb8876_usart1_gpios),   pmb8876_usart1_dma, ARRAY_SIZE(pmb8876_usart1_dma) },
-    { "USIF",       "ifx-usif",     0xF051C012, 0xF7500000, "MMCI",     "AHB_PER",  "",     pmb8876_usif_irqs,      ARRAY_SIZE(pmb8876_usif_irqs),      NULL,                   0,                                  pmb8876_usif_dma,   ARRAY_SIZE(pmb8876_usif_dma) },
-    { "DIF",        "ifx-dif-v2",   0xF043C012, 0xF7100000, "AHB_PER",  "AHB_PER",  "",     pmb8876_dif_irqs,       ARRAY_SIZE(pmb8876_dif_irqs),       pmb8876_dif_gpios,      ARRAY_SIZE(pmb8876_dif_gpios),      pmb8876_dif_dma,    ARRAY_SIZE(pmb8876_dif_dma) },
-    { "I2C",        "ifx-i2c-v2",   0xF057C012, 0xF7600000, "AHB_PER",  "AHB_PER",  "",     pmb8876_i2c_irqs,       ARRAY_SIZE(pmb8876_i2c_irqs),       pmb8876_i2c_gpios,      ARRAY_SIZE(pmb8876_i2c_gpios),      pmb8876_i2c_dma,    ARRAY_SIZE(pmb8876_i2c_dma) },
     { "SSC",        "ifx-ssc",      0x00004531, 0xF1100000, "FPI1",     "FPI1",     "",     pmb8876_ssc_irqs,       ARRAY_SIZE(pmb8876_ssc_irqs),       NULL,                   0,                                  pmb8876_ssc_dma,    ARRAY_SIZE(pmb8876_ssc_dma) },
-    { "SCCU",       "ifx-sccu",     0x00000002, 0xF4600000, "FPI2",     "FPI2",     "",     pmb8876_sccu_irqs,      ARRAY_SIZE(pmb8876_sccu_irqs),      NULL,                   0,                                  NULL,               0 },
-    { "SCU",        "ifx-scu-v2",   0xF040C012, 0xF4400000, "WDT",      "FPI2",     "",     pmb8876_scu_irqs,       ARRAY_SIZE(pmb8876_scu_irqs),       pmb8876_scu_gpios,      ARRAY_SIZE(pmb8876_scu_gpios),      NULL,               0 },
+    { "SIM",        "ifx-sim",      0xF000C032, 0xF1300000, "FPI1",     "FPI1",     "",     pmb8876_sim_irqs,       ARRAY_SIZE(pmb8876_sim_irqs),       NULL,                   0,                                  pmb8876_sim_dma,    ARRAY_SIZE(pmb8876_sim_dma) },
+    { "USART1",     "ifx-usart",    0x000044F1, 0xF1800000, "FPI1",     "FPI1",     "",     pmb8876_usart1_irqs,    ARRAY_SIZE(pmb8876_usart1_irqs),    pmb8876_usart1_gpios,   ARRAY_SIZE(pmb8876_usart1_gpios),   pmb8876_usart1_dma, ARRAY_SIZE(pmb8876_usart1_dma) },
+    { "USB",        "ifx-usb",      0xF047C012, 0xF2200000, "CLK48M",   "FPI1",     "",     pmb8876_usb_irqs,       ARRAY_SIZE(pmb8876_usb_irqs),       NULL,                   0,                                  pmb8876_usb_dma,    ARRAY_SIZE(pmb8876_usb_dma) },
+    { "DMAC",       "pl080-dmac",   0x0A141080, 0xF3000000, "DMA",      "ML-AHB",   "",     pmb8876_dmac_irqs,      ARRAY_SIZE(pmb8876_dmac_irqs),      NULL,                   0,                                  NULL,               0 },
     { "CAPCOM0",    "ifx-capcom",   0x00005011, 0xF4000000, "FPI2",     "FPI2",     "",     pmb8876_capcom0_irqs,   ARRAY_SIZE(pmb8876_capcom0_irqs),   pmb8876_capcom0_gpios,  ARRAY_SIZE(pmb8876_capcom0_gpios),  NULL,               0 },
     { "CAPCOM1",    "ifx-capcom",   0x00005011, 0xF4100000, "FPI2",     "FPI2",     "",     pmb8876_capcom1_irqs,   ARRAY_SIZE(pmb8876_capcom1_irqs),   pmb8876_capcom1_gpios,  ARRAY_SIZE(pmb8876_capcom1_gpios),  NULL,               0 },
+    { "GPIO",       "ifx-gpio",     0xF023C032, 0xF4300000, "FPI2",     "FPI2",     "",     NULL,                   0,                                  pmb8876_gpio_gpios,     ARRAY_SIZE(pmb8876_gpio_gpios),     NULL,               0 },
+    { "SCU",        "ifx-scu-v2",   0xF040C012, 0xF4400000, "WDT",      "FPI2",     "",     pmb8876_scu_irqs,       ARRAY_SIZE(pmb8876_scu_irqs),       pmb8876_scu_gpios,      ARRAY_SIZE(pmb8876_scu_gpios),      NULL,               0 },
+    { "SCCU",       "ifx-sccu",     0x00000002, 0xF4600000, "FPI2",     "FPI2",     "",     pmb8876_sccu_irqs,      ARRAY_SIZE(pmb8876_sccu_irqs),      NULL,                   0,                                  NULL,               0 },
     { "RTC",        "ifx-rtc",      0xF049C011, 0xF4700000, "RTC",      "FPI2",     "",     pmb8876_rtc_irqs,       ARRAY_SIZE(pmb8876_rtc_irqs),       NULL,                   0,                                  NULL,               0 },
     { "GPTU0",      "ifx-gptu",     0x0001C011, 0xF4900000, "FPI2",     "FPI2",     "",     pmb8876_gptu0_irqs,     ARRAY_SIZE(pmb8876_gptu0_irqs),     NULL,                   0,                                  NULL,               0 },
     { "GPTU1",      "ifx-gptu",     0x0001C011, 0xF4A00000, "FPI2",     "FPI2",     "",     pmb8876_gptu1_irqs,     ARRAY_SIZE(pmb8876_gptu1_irqs),     NULL,                   0,                                  NULL,               0 },
+    { "STM",        "ifx-stm",      0x0000C011, 0xF4B00000, "FPI2",     "FPI2",     "",     NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
     { "ADC",        "ifx-adc",      0xF024C021, 0xF4C00000, "FPI2",     "FPI2",     "",     pmb8876_adc_irqs,       ARRAY_SIZE(pmb8876_adc_irqs),       NULL,                   0,                                  NULL,               0 },
     { "KEYPAD",     "ifx-keypad",   0xF046C021, 0xF4D00000, "",         "FPI2",     "",     pmb8876_keypad_irqs,    ARRAY_SIZE(pmb8876_keypad_irqs),    pmb8876_keypad_gpios,   ARRAY_SIZE(pmb8876_keypad_gpios),   NULL,               0 },
-    { "EBU",        "ifx-ebu",      0x0014C005, 0xF0000000, "FSYS",     "",         "",     NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
+    { "GPRSCU",     "ifx-gprscu",   0xF003C022, 0xF6200000, "FSYS",     "FPI3",     "",     pmb8876_gprscu_irqs,    ARRAY_SIZE(pmb8876_gprscu_irqs),    NULL,                   0,                                  NULL,               0 },
+    { "AFC",        "ifx-afc",      0xF004C011, 0xF6300000, "FSYS",     "FPI3",     "",     NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
+    { "TPU",        "ifx-tpu",      0xF021C012, 0xF6400000, "FSYS",     "FPI3",     "",     pmb8876_tpu_irqs,       ARRAY_SIZE(pmb8876_tpu_irqs),       pmb8876_tpu_gpios,      ARRAY_SIZE(pmb8876_tpu_gpios),      NULL,               0 },
+    { "DSP",        "ifx-dsp",      0xF022C031, 0xF6000000, "DSP",      "FPI3",     "",     NULL,                   0,                                  pmb8876_dsp_gpios,      ARRAY_SIZE(pmb8876_dsp_gpios),      NULL,               0 },
+    { "CIF",        "ifx-cif",      0xF052C012, 0xF7000000, "AHB_PER",  "AHB_PER",  "",     pmb8876_cif_irqs,       ARRAY_SIZE(pmb8876_cif_irqs),       pmb8876_cif_gpios,      ARRAY_SIZE(pmb8876_cif_gpios),      NULL,               0 },
+    { "DIF",        "ifx-dif-v2",   0xF043C012, 0xF7100000, "AHB_PER",  "AHB_PER",  "",     pmb8876_dif_irqs,       ARRAY_SIZE(pmb8876_dif_irqs),       pmb8876_dif_gpios,      ARRAY_SIZE(pmb8876_dif_gpios),      pmb8876_dif_dma,    ARRAY_SIZE(pmb8876_dif_dma) },
+    { "MMCI",       "ifx-mmci",     0xF041C022, 0xF7300000, "MMCI",     "AHB_PER",  "",     NULL,                   0,                                  pmb8876_mmci_gpios,     ARRAY_SIZE(pmb8876_mmci_gpios),     NULL,               0 },
+    { "MCI",        "pl180-mci",    0x00041180, 0xF7301000, "",         "AHB_PER",  "MMCI", pmb8876_mci_irqs,       ARRAY_SIZE(pmb8876_mci_irqs),       NULL,                   0,                                  pmb8876_mci_dma,    ARRAY_SIZE(pmb8876_mci_dma) },
+    { "USIF",       "ifx-usif",     0xF051C012, 0xF7500000, "MMCI",     "AHB_PER",  "",     pmb8876_usif_irqs,      ARRAY_SIZE(pmb8876_usif_irqs),      NULL,                   0,                                  pmb8876_usif_dma,   ARRAY_SIZE(pmb8876_usif_dma) },
+    { "I2C",        "ifx-i2c-v2",   0xF057C012, 0xF7600000, "AHB_PER",  "AHB_PER",  "",     pmb8876_i2c_irqs,       ARRAY_SIZE(pmb8876_i2c_irqs),       pmb8876_i2c_gpios,      ARRAY_SIZE(pmb8876_i2c_gpios),      pmb8876_i2c_dma,    ARRAY_SIZE(pmb8876_i2c_dma) },
+    { "MMICIF",     "ifx-mmicif",   0xF053C012, 0xF8000000, "FSYS",     "AHB_PER",  "",     NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
 };
 
 static const Pmb887xChipPad pmb8876_pads[] = {
@@ -686,51 +686,6 @@ static const Pmb887xChipGpioFunction pmb8875_cgu_gpios[] = {
     { "CLK32",  61, 1,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
 };
 
-static const Pmb887xChipGpioFunction pmb8875_gpio_gpios[] = {
-    { "MON4",   7,  1,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
-};
-
-static const int pmb8875_tpu_irqs[] = { 113, 114, 115, 116, 117, 118, 119, 120 };
-
-static const Pmb887xChipGpioFunction pmb8875_tpu_gpios[] = {
-    { "RFSTR0", 56, 0,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
-};
-
-static const int pmb8875_dmac_irqs[] = { 35, 36, 37, 38, 39, 40, 41, 42, 43 };
-
-static const int pmb8875_usb_irqs[] = { 25 };
-
-static const Pmb887xChipDma pmb8875_usb_dma[] = {
-    { "EP1",    9,  0 },
-    { "EP2",    10, 0 },
-    { "EP3",    11, 0 },
-    { "EP4",    12, 0 },
-};
-
-static const Pmb887xChipGpioFunction pmb8875_dsp_gpios[] = {
-    { "DSPOUT0",    15, 0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
-    { "I2S2_CLK0",  31, 0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
-    { "I2S2_RX",    32, 0,  PMB887X_GPIO_DIR_IN,                        PMB887X_GPIO_PULL_NONE },
-    { "I2S2_TX",    33, 0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
-    { "I2S2_WA0",   34, 0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
-    { "I2S1_CLK0",  35, 0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
-    { "I2S1_RX",    36, 0,  PMB887X_GPIO_DIR_IN,                        PMB887X_GPIO_PULL_NONE },
-    { "I2S1_TX",    37, 0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
-    { "I2S1_WA0",   38, 0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
-    { "DSPIN0",     61, 0,  PMB887X_GPIO_DIR_IN,                        PMB887X_GPIO_PULL_NONE },
-    { "DSPOUT1",    62, 0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
-    { "DSPIN1",     63, 0,  PMB887X_GPIO_DIR_IN,                        PMB887X_GPIO_PULL_NONE },
-};
-
-static const int pmb8875_gprscu_irqs[] = { 121, 122 };
-
-static const int pmb8875_sim_irqs[] = { 22, 23, 24 };
-
-static const Pmb887xChipDma pmb8875_sim_dma[] = {
-    { "TX", 8,  0 },
-    { "RX", 8,  0 },
-};
-
 static const int pmb8875_usart0_irqs[] = { 4, 5, 6, 7, 8, 9, 10, 11 };
 
 static const Pmb887xChipGpioFunction pmb8875_usart0_gpios[] = {
@@ -743,6 +698,26 @@ static const Pmb887xChipGpioFunction pmb8875_usart0_gpios[] = {
 static const Pmb887xChipDma pmb8875_usart0_dma[] = {
     { "TX", 0,  0 },
     { "RX", 1,  0 },
+};
+
+static const int pmb8875_ssc_irqs[] = { 12, 13, 14, 15 };
+
+static const Pmb887xChipGpioFunction pmb8875_ssc_gpios[] = {
+    { "SCLK",   20, 0,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
+    { "MTSR",   21, 0,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
+    { "MRST",   22, 0,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+};
+
+static const Pmb887xChipDma pmb8875_ssc_dma[] = {
+    { "TX", 2,  0 },
+    { "RX", 3,  0 },
+};
+
+static const int pmb8875_sim_irqs[] = { 22, 23, 24 };
+
+static const Pmb887xChipDma pmb8875_sim_dma[] = {
+    { "TX", 8,  0 },
+    { "RX", 8,  0 },
 };
 
 static const int pmb8875_usart1_irqs[] = { 26, 27, 28, 29, 30, 31, 32, 33 };
@@ -775,43 +750,16 @@ static const Pmb887xChipDma pmb8875_dif_dma[] = {
     { "RX", 5,  0 },
 };
 
-static const int pmb8875_i2c_irqs[] = { 66, 67, 68 };
+static const int pmb8875_usb_irqs[] = { 25 };
 
-static const Pmb887xChipGpioFunction pmb8875_i2c_gpios[] = {
-    { "SCL",    28, 0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
-    { "SDA",    29, 0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+static const Pmb887xChipDma pmb8875_usb_dma[] = {
+    { "EP1",    9,  0 },
+    { "EP2",    10, 0 },
+    { "EP3",    11, 0 },
+    { "EP4",    12, 0 },
 };
 
-static const int pmb8875_ssc_irqs[] = { 12, 13, 14, 15 };
-
-static const Pmb887xChipGpioFunction pmb8875_ssc_gpios[] = {
-    { "SCLK",   20, 0,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
-    { "MTSR",   21, 0,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
-    { "MRST",   22, 0,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-};
-
-static const Pmb887xChipDma pmb8875_ssc_dma[] = {
-    { "TX", 2,  0 },
-    { "RX", 3,  0 },
-};
-
-static const int pmb8875_sccu_irqs[] = { 63, 64 };
-
-static const int pmb8875_scu_irqs[] = { 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 60, 61, 62, 58, 59 };
-
-static const Pmb887xChipGpioFunction pmb8875_scu_gpios[] = {
-    { "EXTI0",  0,  2,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-    { "EXTI0",  0,  6,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-    { "EXTI1",  7,  2,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-    { "EXTI1",  7,  6,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-    { "EXTI2",  11, 3,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-    { "EXTI3",  16, 3,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-    { "EXTI2",  29, 2,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-    { "EXTI2",  29, 6,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-    { "EXTI4",  56, 1,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-    { "EXTI4",  56, 5,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-    { "EXTI4",  58, 3,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
-};
+static const int pmb8875_dmac_irqs[] = { 35, 36, 37, 38, 39, 40, 41, 42, 43 };
 
 static const int pmb8875_capcom0_irqs[] = { 72, 73, 74, 75, 76, 77, 78, 79, 80, 81 };
 
@@ -831,7 +779,36 @@ static const Pmb887xChipGpioFunction pmb8875_capcom1_gpios[] = {
     { "CC5",    30, 2,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
 };
 
+static const Pmb887xChipGpioFunction pmb8875_gpio_gpios[] = {
+    { "MON4",   7,  1,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
+};
+
+static const int pmb8875_scu_irqs[] = { 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 60, 61, 62, 58, 59 };
+
+static const Pmb887xChipGpioFunction pmb8875_scu_gpios[] = {
+    { "EXTI0",  0,  2,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+    { "EXTI0",  0,  6,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+    { "EXTI1",  7,  2,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+    { "EXTI1",  7,  6,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+    { "EXTI2",  11, 3,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+    { "EXTI3",  16, 3,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+    { "EXTI2",  29, 2,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+    { "EXTI2",  29, 6,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+    { "EXTI4",  56, 1,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+    { "EXTI4",  56, 5,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+    { "EXTI4",  58, 3,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+};
+
+static const int pmb8875_sccu_irqs[] = { 63, 64 };
+
 static const int pmb8875_rtc_irqs[] = { 46 };
+
+static const int pmb8875_i2c_irqs[] = { 66, 67, 68 };
+
+static const Pmb887xChipGpioFunction pmb8875_i2c_gpios[] = {
+    { "SCL",    28, 0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "SDA",    29, 0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+};
 
 static const int pmb8875_gptu0_irqs[] = { 92, 93, 94, 95, 96, 97, 98, 99 };
 
@@ -861,33 +838,56 @@ static const Pmb887xChipGpioFunction pmb8875_keypad_gpios[] = {
     { "IN6",    31, 2,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_UP },
 };
 
+static const int pmb8875_gprscu_irqs[] = { 121, 122 };
+
+static const int pmb8875_tpu_irqs[] = { 113, 114, 115, 116, 117, 118, 119, 120 };
+
+static const Pmb887xChipGpioFunction pmb8875_tpu_gpios[] = {
+    { "RFSTR0", 56, 0,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
+};
+
+static const Pmb887xChipGpioFunction pmb8875_dsp_gpios[] = {
+    { "DSPOUT0",    15, 0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "I2S2_CLK0",  31, 0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "I2S2_RX",    32, 0,  PMB887X_GPIO_DIR_IN,                        PMB887X_GPIO_PULL_NONE },
+    { "I2S2_TX",    33, 0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "I2S2_WA0",   34, 0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "I2S1_CLK0",  35, 0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "I2S1_RX",    36, 0,  PMB887X_GPIO_DIR_IN,                        PMB887X_GPIO_PULL_NONE },
+    { "I2S1_TX",    37, 0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "I2S1_WA0",   38, 0,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "DSPIN0",     61, 0,  PMB887X_GPIO_DIR_IN,                        PMB887X_GPIO_PULL_NONE },
+    { "DSPOUT1",    62, 0,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "DSPIN1",     63, 0,  PMB887X_GPIO_DIR_IN,                        PMB887X_GPIO_PULL_NONE },
+};
+
 static const Pmb887xChipModule pmb8875_modules[] = {
     { "VIC",        "ifx-vic",      0x0031C001, 0xF2800000, "",         "", "", NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
     { "CGU",        "ifx-cgu",      0x00000001, 0xF4500000, "",         "", "", pmb8875_cgu_irqs,       ARRAY_SIZE(pmb8875_cgu_irqs),       pmb8875_cgu_gpios,      ARRAY_SIZE(pmb8875_cgu_gpios),      NULL,               0 },
-    { "GPIO",       "ifx-gpio",     0xF023C000, 0xF4300000, "FPI2",     "", "", NULL,                   0,                                  pmb8875_gpio_gpios,     ARRAY_SIZE(pmb8875_gpio_gpios),     NULL,               0 },
-    { "STM",        "ifx-stm",      0x0000C002, 0xF4B00000, "FPI2",     "", "", NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
-    { "TPU",        "ifx-tpu",      0xF021C000, 0xF6400000, "FSYS",     "", "", pmb8875_tpu_irqs,       ARRAY_SIZE(pmb8875_tpu_irqs),       pmb8875_tpu_gpios,      ARRAY_SIZE(pmb8875_tpu_gpios),      NULL,               0 },
-    { "DMAC",       "pl080-dmac",   0x02041080, 0xF3000000, "DMA",      "", "", pmb8875_dmac_irqs,      ARRAY_SIZE(pmb8875_dmac_irqs),      NULL,                   0,                                  NULL,               0 },
-    { "USB",        "ifx-usb",      0xF047C000, 0xF2200000, "CLK48M",   "", "", pmb8875_usb_irqs,       ARRAY_SIZE(pmb8875_usb_irqs),       NULL,                   0,                                  pmb8875_usb_dma,    ARRAY_SIZE(pmb8875_usb_dma) },
-    { "DSP",        "ifx-dsp",      0xF022C010, 0xF6000000, "DSP",      "", "", NULL,                   0,                                  pmb8875_dsp_gpios,      ARRAY_SIZE(pmb8875_dsp_gpios),      NULL,               0 },
-    { "GPRSCU",     "ifx-gprscu",   0xF003C010, 0xF6200000, "FSYS",     "", "", pmb8875_gprscu_irqs,    ARRAY_SIZE(pmb8875_gprscu_irqs),    NULL,                   0,                                  NULL,               0 },
-    { "AFC",        "ifx-afc",      0xF004C000, 0xF6300000, "FSYS",     "", "", NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
-    { "SIM",        "ifx-sim",      0xF000C032, 0xF1300000, "FPI1",     "", "", pmb8875_sim_irqs,       ARRAY_SIZE(pmb8875_sim_irqs),       NULL,                   0,                                  pmb8875_sim_dma,    ARRAY_SIZE(pmb8875_sim_dma) },
+    { "EBU",        "ifx-ebu",      0x0014C004, 0xF0000000, "FSYS",     "", "", NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
     { "USART0",     "ifx-usart",    0x000044E2, 0xF1000000, "FPI1",     "", "", pmb8875_usart0_irqs,    ARRAY_SIZE(pmb8875_usart0_irqs),    pmb8875_usart0_gpios,   ARRAY_SIZE(pmb8875_usart0_gpios),   pmb8875_usart0_dma, ARRAY_SIZE(pmb8875_usart0_dma) },
+    { "SSC",        "ifx-ssc",      0x00004525, 0xF1100000, "FPI1",     "", "", pmb8875_ssc_irqs,       ARRAY_SIZE(pmb8875_ssc_irqs),       pmb8875_ssc_gpios,      ARRAY_SIZE(pmb8875_ssc_gpios),      pmb8875_ssc_dma,    ARRAY_SIZE(pmb8875_ssc_dma) },
+    { "SIM",        "ifx-sim",      0xF000C032, 0xF1300000, "FPI1",     "", "", pmb8875_sim_irqs,       ARRAY_SIZE(pmb8875_sim_irqs),       NULL,                   0,                                  pmb8875_sim_dma,    ARRAY_SIZE(pmb8875_sim_dma) },
     { "USART1",     "ifx-usart",    0x000044E2, 0xF1800000, "FPI1",     "", "", pmb8875_usart1_irqs,    ARRAY_SIZE(pmb8875_usart1_irqs),    pmb8875_usart1_gpios,   ARRAY_SIZE(pmb8875_usart1_gpios),   pmb8875_usart1_dma, ARRAY_SIZE(pmb8875_usart1_dma) },
     { "DIF",        "ifx-dif-v1",   0xF043C000, 0xF1B00000, "FPI1",     "", "", pmb8875_dif_irqs,       ARRAY_SIZE(pmb8875_dif_irqs),       pmb8875_dif_gpios,      ARRAY_SIZE(pmb8875_dif_gpios),      pmb8875_dif_dma,    ARRAY_SIZE(pmb8875_dif_dma) },
-    { "I2C",        "ifx-i2c-v1",   0x00004604, 0xF4800000, "FPI2",     "", "", pmb8875_i2c_irqs,       ARRAY_SIZE(pmb8875_i2c_irqs),       pmb8875_i2c_gpios,      ARRAY_SIZE(pmb8875_i2c_gpios),      NULL,               0 },
-    { "SSC",        "ifx-ssc",      0x00004525, 0xF1100000, "FPI1",     "", "", pmb8875_ssc_irqs,       ARRAY_SIZE(pmb8875_ssc_irqs),       pmb8875_ssc_gpios,      ARRAY_SIZE(pmb8875_ssc_gpios),      pmb8875_ssc_dma,    ARRAY_SIZE(pmb8875_ssc_dma) },
-    { "SCCU",       "ifx-sccu",     0x00000002, 0xF4600000, "FPI2",     "", "", pmb8875_sccu_irqs,      ARRAY_SIZE(pmb8875_sccu_irqs),      NULL,                   0,                                  NULL,               0 },
-    { "SCU",        "ifx-scu-v1",   0xF040C000, 0xF4400000, "WDT",      "", "", pmb8875_scu_irqs,       ARRAY_SIZE(pmb8875_scu_irqs),       pmb8875_scu_gpios,      ARRAY_SIZE(pmb8875_scu_gpios),      NULL,               0 },
+    { "USB",        "ifx-usb",      0xF047C000, 0xF2200000, "CLK48M",   "", "", pmb8875_usb_irqs,       ARRAY_SIZE(pmb8875_usb_irqs),       NULL,                   0,                                  pmb8875_usb_dma,    ARRAY_SIZE(pmb8875_usb_dma) },
+    { "DMAC",       "pl080-dmac",   0x02041080, 0xF3000000, "DMA",      "", "", pmb8875_dmac_irqs,      ARRAY_SIZE(pmb8875_dmac_irqs),      NULL,                   0,                                  NULL,               0 },
     { "CAPCOM0",    "ifx-capcom",   0x00005003, 0xF4000000, "FPI2",     "", "", pmb8875_capcom0_irqs,   ARRAY_SIZE(pmb8875_capcom0_irqs),   pmb8875_capcom0_gpios,  ARRAY_SIZE(pmb8875_capcom0_gpios),  NULL,               0 },
     { "CAPCOM1",    "ifx-capcom",   0x00005003, 0xF4100000, "FPI2",     "", "", pmb8875_capcom1_irqs,   ARRAY_SIZE(pmb8875_capcom1_irqs),   pmb8875_capcom1_gpios,  ARRAY_SIZE(pmb8875_capcom1_gpios),  NULL,               0 },
+    { "GPIO",       "ifx-gpio",     0xF023C000, 0xF4300000, "FPI2",     "", "", NULL,                   0,                                  pmb8875_gpio_gpios,     ARRAY_SIZE(pmb8875_gpio_gpios),     NULL,               0 },
+    { "SCU",        "ifx-scu-v1",   0xF040C000, 0xF4400000, "WDT",      "", "", pmb8875_scu_irqs,       ARRAY_SIZE(pmb8875_scu_irqs),       pmb8875_scu_gpios,      ARRAY_SIZE(pmb8875_scu_gpios),      NULL,               0 },
+    { "SCCU",       "ifx-sccu",     0x00000002, 0xF4600000, "FPI2",     "", "", pmb8875_sccu_irqs,      ARRAY_SIZE(pmb8875_sccu_irqs),      NULL,                   0,                                  NULL,               0 },
     { "RTC",        "ifx-rtc",      0xF049C000, 0xF4700000, "RTC",      "", "", pmb8875_rtc_irqs,       ARRAY_SIZE(pmb8875_rtc_irqs),       NULL,                   0,                                  NULL,               0 },
+    { "I2C",        "ifx-i2c-v1",   0x00004604, 0xF4800000, "FPI2",     "", "", pmb8875_i2c_irqs,       ARRAY_SIZE(pmb8875_i2c_irqs),       pmb8875_i2c_gpios,      ARRAY_SIZE(pmb8875_i2c_gpios),      NULL,               0 },
     { "GPTU0",      "ifx-gptu",     0x0001C002, 0xF4900000, "FPI2",     "", "", pmb8875_gptu0_irqs,     ARRAY_SIZE(pmb8875_gptu0_irqs),     NULL,                   0,                                  NULL,               0 },
     { "GPTU1",      "ifx-gptu",     0x0001C002, 0xF4A00000, "FPI2",     "", "", pmb8875_gptu1_irqs,     ARRAY_SIZE(pmb8875_gptu1_irqs),     NULL,                   0,                                  NULL,               0 },
+    { "STM",        "ifx-stm",      0x0000C002, 0xF4B00000, "FPI2",     "", "", NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
     { "ADC",        "ifx-adc",      0xF024C010, 0xF4C00000, "FPI2",     "", "", pmb8875_adc_irqs,       ARRAY_SIZE(pmb8875_adc_irqs),       NULL,                   0,                                  NULL,               0 },
     { "KEYPAD",     "ifx-keypad",   0xF046C000, 0xF4D00000, "",         "", "", pmb8875_keypad_irqs,    ARRAY_SIZE(pmb8875_keypad_irqs),    pmb8875_keypad_gpios,   ARRAY_SIZE(pmb8875_keypad_gpios),   NULL,               0 },
-    { "EBU",        "ifx-ebu",      0x0014C004, 0xF0000000, "FSYS",     "", "", NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
+    { "GPRSCU",     "ifx-gprscu",   0xF003C010, 0xF6200000, "FSYS",     "", "", pmb8875_gprscu_irqs,    ARRAY_SIZE(pmb8875_gprscu_irqs),    NULL,                   0,                                  NULL,               0 },
+    { "AFC",        "ifx-afc",      0xF004C000, 0xF6300000, "FSYS",     "", "", NULL,                   0,                                  NULL,                   0,                                  NULL,               0 },
+    { "TPU",        "ifx-tpu",      0xF021C000, 0xF6400000, "FSYS",     "", "", pmb8875_tpu_irqs,       ARRAY_SIZE(pmb8875_tpu_irqs),       pmb8875_tpu_gpios,      ARRAY_SIZE(pmb8875_tpu_gpios),      NULL,               0 },
+    { "DSP",        "ifx-dsp",      0xF022C010, 0xF6000000, "DSP",      "", "", NULL,                   0,                                  pmb8875_dsp_gpios,      ARRAY_SIZE(pmb8875_dsp_gpios),      NULL,               0 },
 };
 
 static const Pmb887xChipPad pmb8875_pads[] = {
