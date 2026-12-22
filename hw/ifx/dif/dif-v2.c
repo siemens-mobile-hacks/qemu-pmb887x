@@ -39,6 +39,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(IfxDif, IFX_DIF)
     DIFv2_RIS_RXSREQ | DIFv2_RIS_RXBREQ | DIFv2_RIS_RXLSREQ | DIFv2_RIS_RXLBREQ \
 )
 #define DIF_TX_VISIBLE_END_BURSTS   2
+#define DIF_TX_MAX_BURST_STAGES (FIFO_SIZE / 2)
 #define FIFO_ICR_MASK   ( \
     DIFv2_ICR_RXLSREQ | DIFv2_ICR_RXSREQ | \
     DIFv2_ICR_RXLBREQ | DIFv2_ICR_RXBREQ | \
@@ -396,8 +397,13 @@ static void dif_schedule(IfxDif *p) {
     p->in_schedule = false;
 }
 
+static uint32_t dif_get_enabled_dma_events(IfxDif *p) {
+    return ifx_srb_get_dmae(&p->srb) & ifx_srb_get_imsc(&p->srb);
+}
+
 static void dif_trigger_dma(IfxDif *p) {
-    uint32_t requests = ifx_srb_get_ris_dma(&p->srb) & (DIF_TX_DMA_REQUESTS | DIF_RX_DMA_REQUESTS);
+    uint32_t requests = ifx_srb_get_ris(&p->srb) & dif_get_enabled_dma_events(p);
+    requests &= DIF_TX_DMA_REQUESTS | DIF_RX_DMA_REQUESTS;
     if (p->dmac_tx_clr)
         requests &= ~DIF_TX_DMA_REQUESTS;
     if (p->dmac_rx_clr)
@@ -429,6 +435,14 @@ static void dif_trigger_dma(IfxDif *p) {
     }
 }
 
+static bool dif_has_tx_packet_request(uint32_t burst_stages, uint32_t pending_stages) {
+    if (burst_stages <= DIF_TX_MAX_BURST_STAGES)
+        return true;
+    if (burst_stages == FIFO_SIZE)
+        return pending_stages < burst_stages;
+    return pending_stages == 1;
+}
+
 static void dif_tx_fifo_req(IfxDif *p) {
     if (p->tx_fifo_req)
         return;
@@ -441,6 +455,8 @@ static void dif_tx_fifo_req(IfxDif *p) {
         if (!dif_is_running(p) || dif_is_serial(p))
             return;
         if ((p->txfifo_cfg & DIFv2_TXFIFO_CFG_TXFC) != 0)
+            return;
+        if (burst_req_count > DIF_TX_MAX_BURST_STAGES)
             return;
         if (!dif_has_tx_fifo_free(p, burst_req_count)) {
             dif_wake_on_tx_fifo_free(p, burst_req_count);
@@ -462,6 +478,11 @@ static void dif_tx_fifo_req(IfxDif *p) {
         return;
 
     bool is_flow_controlled = (p->txfifo_cfg & DIFv2_TXFIFO_CFG_TXFC) != 0;
+    if (!is_flow_controlled && burst_req_count > DIF_TX_MAX_BURST_STAGES)
+        return;
+    if (is_flow_controlled && !dif_has_tx_packet_request(burst_req_count, pending_req_count))
+        return;
+
     uint32_t required_free = (!is_flow_controlled || tx_words_remaining >= burst_req_size) ? burst_req_count : 1;
     if (!dif_has_tx_fifo_free(p, required_free)) {
         dif_wake_on_tx_fifo_free(p, required_free);
@@ -1191,7 +1212,7 @@ static uint32_t dif_tx_count_hidden_bursts(IfxDif *p, uint32_t burst_stages) {
      * The stream serves each burst request in the pass of the wake that raised it, so a TX interrupt the
      * request raises is cleared at the same guest time, as it is without deferring.
      */
-    bool is_dma_only = (ifx_srb_get_dmae(&p->srb) & DIFv2_ISR_TXBREQ) != 0;
+    bool is_dma_only = (dif_get_enabled_dma_events(p) & DIFv2_ISR_TXBREQ) != 0;
 
     if (!is_streaming)
         return 0;
@@ -1200,6 +1221,8 @@ static uint32_t dif_tx_count_hidden_bursts(IfxDif *p, uint32_t burst_stages) {
     if (!is_plain_tx)
         return 0;
     if (!is_dma_only)
+        return 0;
+    if (burst_stages > DIF_TX_MAX_BURST_STAGES)
         return 0;
     if (p->state != DIF_STATE_TX)
         return DMA_STREAM_READER_MAX_BURSTS;
@@ -1690,6 +1713,7 @@ static void dif_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
 
         case DIFv2_IMSC:
             ifx_srb_set_imsc(&p->srb, value);
+            dif_trigger_dma(p);
             break;
 
         case DIFv2_ICR:
