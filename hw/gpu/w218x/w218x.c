@@ -455,12 +455,20 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
         case W218X_RBBM_SOFT_RESET:
             if (value & W218X_RBBM_SOFT_RESET_VIP)
                 w218x_vip_reset(s);
-            if (value & W218X_RBBM_SOFT_RESET_JPEG)
+            if (value & W218X_RBBM_SOFT_RESET_JPEG) {
                 w218x_preview_reset(s);
+                w218x_jpeg_reset(s);
+            }
+            break;
+
+        case W218X_JM_QTABLE:
+            w218x_jpeg_write_table(s, value);
             break;
 
         case W218X_RTDMA_CNTL:
-            w218x_preview_write_start(s, value);
+            s->mm[offset / 4] &= ~W218X_RTDMA_CNTL_START;
+            if (value & W218X_RTDMA_CNTL_START)
+                w218x_preview_start(s);
             break;
 
         case W218X_CP_RB_BASE:
@@ -666,9 +674,12 @@ static uint32_t w218x_rectangle_advance(W218xRectangle *rectangle, uint32_t addr
     return rectangle->row_address;
 }
 
+static uint32_t wrap_buf_get_size(uint32_t wrap_buf) {
+    return WRAP_BLOCK_BYTES << ((wrap_buf & W218X_WRAP_BUF_A_BLOCK_SIZE_A) >> W218X_WRAP_BUF_A_BLOCK_SIZE_A_SHIFT);
+}
+
 static uint32_t w218x_wrap_address(uint32_t wrap_buf, uint32_t previous, uint32_t address) {
-    uint32_t block_size = (wrap_buf & W218X_WRAP_BUF_A_BLOCK_SIZE_A) >> W218X_WRAP_BUF_A_BLOCK_SIZE_A_SHIFT;
-    uint32_t size = WRAP_BLOCK_BYTES << block_size;
+    uint32_t size = wrap_buf_get_size(wrap_buf);
     uint32_t end = (wrap_buf & W218X_WRAP_BUF_A_OFFSET_ADDR_A) + size;
 
     return previous < end && address >= end ? address - size : address;
@@ -727,6 +738,22 @@ static void w218x_channel_write_address(W218xState *s, enum W218xChannelId id, u
     s->read_ready_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + READ_LATENCY_NS;
 }
 
+/* Measured on a W2182: the window ends before the dword of WRAP_TOP_DIR. */
+static uint32_t w218x_map_wrap_window(W218xState *s, enum W218xChannelId id, uint32_t address) {
+    const ChannelConfig *config = &CHANNEL_CONFIGS[id];
+
+    if (w218x_is_mm(s, address) || (s->cfg[W218X_CFG_INTF_CNTL] & config->ring))
+        return address;
+
+    uint32_t start = (s->mm[W218X_WRAP_START_DIR / 4] & W218X_WRAP_START_DIR_START_ADDR) << 1;
+    uint32_t end = (s->mm[W218X_WRAP_TOP_DIR / 4] & W218X_WRAP_TOP_DIR_TOP_ADDR) << 1;
+    if (address < (start & ~3) || address >= (end & ~3))
+        return address;
+
+    uint32_t wrap_buf = s->mm[config->wrap_buf / 4];
+    return (wrap_buf & W218X_WRAP_BUF_A_OFFSET_ADDR_A) + (address & (wrap_buf_get_size(wrap_buf) - 1));
+}
+
 static uint32_t w218x_get_halfword_address(W218xState *s, uint32_t address, uint8_t order_mask) {
     bool is_high_first = s->bam == W218X_HOST_INDEX_BAM_DWORD && (s->cfg[W218X_CFG_CPU_DEFAULTS] & order_mask);
 
@@ -745,7 +772,7 @@ static void w218x_channel_write_data(W218xState *s, enum W218xChannelId id, uint
         return;
     }
 
-    uint32_t address = s->channel_address[id];
+    uint32_t address = w218x_map_wrap_window(s, id, s->channel_address[id]);
     bool is_byte_selected =
         s->bam == W218X_HOST_INDEX_BAM_DWORD && (s->cfg[W218X_CFG_BUS_CNTL] & W218X_CFG_BUS_CNTL_SEL_BE);
 
@@ -759,7 +786,7 @@ static void w218x_channel_write_data(W218xState *s, enum W218xChannelId id, uint
 }
 
 static uint16_t w218x_channel_read_data(W218xState *s, enum W218xChannelId id) {
-    uint32_t address = s->channel_address[id];
+    uint32_t address = w218x_map_wrap_window(s, id, s->channel_address[id]);
     uint16_t value =
         w218x_read_half(s, w218x_get_halfword_address(s, address, W218X_CFG_CPU_DEFAULTS_UNPACK_RD_DATA));
 
@@ -792,6 +819,7 @@ static void w218x_reset_registers(W218xState *s) {
     w218x_i2c_reset(s);
     w218x_vip_reset(s);
     w218x_preview_reset(s);
+    w218x_jpeg_reset(s);
     s->overlay = (W218xOverlay) { };
     w218x_clock_update_camera(s);
     w218x_irq_update(s);

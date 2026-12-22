@@ -32,8 +32,15 @@ OBJECT_DECLARE_SIMPLE_TYPE(MT9M111State, MT9M111)
 #define MT9M111_CLKIN_PER_MASTER_CLOCK 2
 #define MT9M111_ZERO_CHROMA 0x80
 
+typedef struct MT9M111ContextSwitch MT9M111ContextSwitch;
 typedef struct MT9M111Picture MT9M111Picture;
 typedef struct MT9M111Readout MT9M111Readout;
+
+/* A bit of SEQUENCER_10 and the context bits that sequencer program 4 sets for it. */
+struct MT9M111ContextSwitch {
+    uint16_t enable;
+    uint16_t context;
+};
 
 /* The output image and the part of the pixel array that it shows. */
 struct MT9M111Picture {
@@ -81,6 +88,20 @@ struct MT9M111State {
     GBytes *frame;
     MT9M111Picture frame_picture;
     bool is_running;
+};
+
+static const MT9M111ContextSwitch CONTEXT_SWITCHES[] = {
+    {
+        .enable = MT9M111_SEQUENCER_10_SWITCH_SENSOR,
+        .context = MT9M111_GLOBAL_CONTEXT_CONTROL_HBLANK_SEL_B | MT9M111_GLOBAL_CONTEXT_CONTROL_VBLANK_SEL_B |
+            MT9M111_GLOBAL_CONTEXT_CONTROL_READ_MODE_B,
+    },
+    { .enable = MT9M111_SEQUENCER_10_SWITCH_GAMMA, .context = MT9M111_GLOBAL_CONTEXT_CONTROL_GAMMA_B },
+    { .enable = MT9M111_SEQUENCER_10_SWITCH_CTRL2, .context = MT9M111_GLOBAL_CONTEXT_CONTROL_CTRL2_B },
+    { .enable = MT9M111_SEQUENCER_10_SWITCH_RESIZE, .context = MT9M111_GLOBAL_CONTEXT_CONTROL_RESIZE_B },
+    { .enable = MT9M111_SEQUENCER_10_SWITCH_UNK11, .context = MT9M111_GLOBAL_CONTEXT_CONTROL_UNK11 },
+    { .enable = MT9M111_SEQUENCER_10_SWITCH_DEFECTCOR, .context = MT9M111_GLOBAL_CONTEXT_CONTROL_DEFECTCOR_B },
+    { .enable = MT9M111_SEQUENCER_10_SWITCH_UNK13, .context = MT9M111_GLOBAL_CONTEXT_CONTROL_UNK13 },
 };
 
 /* The datasheet defaults; the registers it lists without one hold values measured after a reset. */
@@ -367,11 +388,28 @@ static bool mt9m111_is_frame_visible(MT9M111State *s, const MT9M111Picture *pict
     return memcmp(picture, &s->frame_picture, sizeof(*picture)) == 0;
 }
 
+static bool mt9m111_is_full_frame_program(MT9M111State *s) {
+    return (s->regs[MT9M111_SEQUENCER_4] & MT9M111_SEQUENCER_4_PROGRAM) == MT9M111_SEQUENCER_4_PROGRAM_FULL_FRAME;
+}
+
+/* Measured on an MT9M111: program 4 switches the selected contexts at the end of a frame and clears its start bit. */
+static void mt9m111_run_sequencer(MT9M111State *s) {
+    if (!(s->regs[MT9M111_SEQUENCER_3] & MT9M111_SEQUENCER_3_START) || !mt9m111_is_full_frame_program(s))
+        return;
+    for (int i = 0; i < ARRAY_SIZE(CONTEXT_SWITCHES); i++) {
+        if (s->regs[MT9M111_SEQUENCER_10] & CONTEXT_SWITCHES[i].enable)
+            s->regs[MT9M111_GLOBAL_CONTEXT_CONTROL] |= CONTEXT_SWITCHES[i].context;
+    }
+    s->regs[MT9M111_SEQUENCER_3] &= ~MT9M111_SEQUENCER_3_START;
+}
+
 /*
  * The renderer gets every new scene and picture geometry here, one frame period before the video port shows them.
  * A frame whose geometry is not rendered yet does not appear, like the bad frames that the sensor hides.
  */
 static void mt9m111_send_frame(MT9M111State *s) {
+    mt9m111_run_sequencer(s);
+
     MT9M111Picture picture = mt9m111_get_picture(s);
     MT9M111Readout readout = mt9m111_get_readout(s);
 
@@ -466,6 +504,12 @@ static void mt9m111_write_reg(MT9M111State *s, uint32_t reg, uint16_t value) {
             s->regs[MT9M111_BLUE_GAIN] = value;
             s->regs[MT9M111_RED_GAIN] = value;
             s->regs[MT9M111_GREEN2_GAIN] = value;
+            break;
+
+        case MT9M111_SEQUENCER_3:
+            s->regs[reg] = value;
+            if ((value & MT9M111_SEQUENCER_3_START) && !mt9m111_is_full_frame_program(s))
+                DEBUG_UNIMP(&s->dbg, "sequencer program %04X\n", s->regs[MT9M111_SEQUENCER_4]);
             break;
 
         case MT9M111_CLOCK_CTRL:

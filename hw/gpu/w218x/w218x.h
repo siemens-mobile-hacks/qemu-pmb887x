@@ -26,6 +26,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(W218xState, W218X)
 #define W218X_COMMAND_FIFO_ENTRIES 16
 #define W218X_HOST_FIFO_ENTRIES 18
 #define W218X_I2C_FIFO_BYTES 16
+#define W218X_JPEG_COEFFICIENTS 64
 
 enum W218xChannelId {
     W218X_CHANNEL_A,
@@ -38,6 +39,19 @@ enum W218xRtdmaChannel {
     W218X_RTDMA_VIP,
     W218X_RTDMA_VP_WR,
     W218X_RTDMA_VP_RD,
+};
+
+enum W218xJpegTable {
+    W218X_JPEG_TABLE_LUMA,
+    W218X_JPEG_TABLE_CHROMA,
+    W218X_JPEG_TABLES,
+};
+
+enum W218xJpegComponent {
+    W218X_JPEG_Y,
+    W218X_JPEG_CB,
+    W218X_JPEG_CR,
+    W218X_JPEG_COMPONENTS,
 };
 
 enum W218xGpioGroup {
@@ -55,6 +69,8 @@ typedef struct W218xEngine W218xEngine;
 typedef struct W218xGpio W218xGpio;
 typedef struct W218xGpioPin W218xGpioPin;
 typedef struct W218xI2c W218xI2c;
+typedef struct W218xImage W218xImage;
+typedef struct W218xJpeg W218xJpeg;
 typedef struct W218xMmLatch W218xMmLatch;
 typedef struct W218xLcdPads W218xLcdPads;
 typedef struct W218xOverlay W218xOverlay;
@@ -225,6 +241,27 @@ struct W218xVip {
     uint32_t buffer_line;
 };
 
+/* One row of 16x16 blocks in the JPEG block. The chroma planes have half the width and @chroma_lines lines. */
+struct W218xImage {
+    uint8_t *y;
+    uint8_t *u;
+    uint8_t *v;
+    uint32_t width;
+    uint32_t chroma_lines;
+};
+
+/* The JPEG encoder: its quantizer tables and the stream that goes to the buffers of RTDMA channel 1. */
+struct W218xJpeg {
+    uint8_t reciprocals[W218X_JPEG_TABLES][W218X_JPEG_COEFFICIENTS];
+    uint32_t table_index;
+    int previous_dc[W218X_JPEG_COMPONENTS];
+    uint32_t bits;
+    uint32_t bit_count;
+    uint32_t buffer;
+    uint32_t buffer_bytes;
+    uint32_t stream_bytes;
+};
+
 /* Values of JM_CONTROL, DZ_CNTL and JM_IMAGE_CNTRL. */
 struct W218xPreviewConfig {
     uint32_t control;
@@ -233,15 +270,15 @@ struct W218xPreviewConfig {
 };
 
 /*
- * The preview scaler of the JPEG block between RTDMA channels 2 and 1. It works on rows of 16x16 blocks, either on an
- * image in memory or on the buffers of the VIP as they fill. next_config replaces config when an image starts,
+ * The JPEG block between RTDMA channels 2 and 1 scales or encodes an image. It works on rows of 16x16 blocks, either on
+ * an image in memory or on the buffers of the VIP as they fill. next_config replaces config when an image starts,
  * lines_ready counts the input lines that are not processed yet, row_end_ns is when the current block row is done.
  */
 struct W218xPreview {
     QEMUTimer timer;
     int64_t row_end_ns;
-    bool is_started;
     bool is_following_vip;
+    bool is_vip_ended;
     W218xPreviewConfig config;
     W218xPreviewConfig next_config;
     uint32_t lines_ready;
@@ -285,6 +322,7 @@ struct W218xState {
     W218xOverlay overlay;
     W218xVip vip;
     W218xPreview preview;
+    W218xJpeg jpeg;
     W218xI2c i2c;
     Clock *vip0clko;
     W218xCp cp;
@@ -411,13 +449,20 @@ void w218x_vip_write_capture_control(W218xState *s, uint32_t value);
 void w218x_vip_reset(W218xState *s);
 void w218x_vip_init(W218xState *s);
 
-void w218x_preview_write_start(W218xState *s, uint32_t value);
+void w218x_preview_start(W218xState *s);
 void w218x_preview_handle_vip_start(W218xState *s);
 void w218x_preview_handle_vip_frame(W218xState *s);
+void w218x_preview_handle_vip_end(W218xState *s);
 bool w218x_preview_has_unread_lines(W218xState *s, uint32_t buffer, uint32_t lines);
 void w218x_preview_handle_vip_buffer(W218xState *s, uint32_t buffer, uint32_t lines);
 void w218x_preview_reset(W218xState *s);
 void w218x_preview_init(W218xState *s);
+
+void w218x_jpeg_write_table(W218xState *s, uint32_t value);
+void w218x_jpeg_start(W218xState *s);
+void w218x_jpeg_encode_block_row(W218xState *s, const W218xImage *image);
+void w218x_jpeg_finish(W218xState *s);
+void w218x_jpeg_reset(W218xState *s);
 
 void w218x_cli_start(W218xState *s);
 void w218x_cli_update(W218xState *s);

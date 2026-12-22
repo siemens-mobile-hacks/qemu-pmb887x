@@ -1002,8 +1002,12 @@
 #define MT9M111_GLOBAL_CONTEXT_CONTROL_CTRL2_B_SHIFT        9
 #define MT9M111_GLOBAL_CONTEXT_CONTROL_RESIZE_B             BIT(10)                  // Resize from context B
 #define MT9M111_GLOBAL_CONTEXT_CONTROL_RESIZE_B_SHIFT       10
+#define MT9M111_GLOBAL_CONTEXT_CONTROL_UNK11                BIT(11)                  // Set by sequencer program 4 (ati-i2c)
+#define MT9M111_GLOBAL_CONTEXT_CONTROL_UNK11_SHIFT          11
 #define MT9M111_GLOBAL_CONTEXT_CONTROL_DEFECTCOR_B          BIT(12)                  // Defect correction from context B
 #define MT9M111_GLOBAL_CONTEXT_CONTROL_DEFECTCOR_B_SHIFT    12
+#define MT9M111_GLOBAL_CONTEXT_CONTROL_UNK13                BIT(13)                  // Set by sequencer program 4 (ati-i2c)
+#define MT9M111_GLOBAL_CONTEXT_CONTROL_UNK13_SHIFT          13
 #define MT9M111_GLOBAL_CONTEXT_CONTROL_RESTART              BIT(15)                  // Restart the sensor, clears itself
 #define MT9M111_GLOBAL_CONTEXT_CONTROL_RESTART_SHIFT        15
 
@@ -1015,9 +1019,14 @@
 
 /* Camera control sequencer parameter 3 */
 #define MT9M111_SEQUENCER_3                                 0x2CB
+#define MT9M111_SEQUENCER_3_START                           BIT(0)                   // Run the program; clears itself when program 4 has switched the contexts (ati-i2c)
+#define MT9M111_SEQUENCER_3_START_SHIFT                     0
 
 /* Camera control sequencer parameter 4 */
 #define MT9M111_SEQUENCER_4                                 0x2CC
+#define MT9M111_SEQUENCER_4_PROGRAM                         MAKE_64BIT_MASK(0, 3)    // Sequencer program
+#define MT9M111_SEQUENCER_4_PROGRAM_SHIFT                   0
+#define MT9M111_SEQUENCER_4_PROGRAM_FULL_FRAME              0x4
 
 /* Camera control sequencer parameter 5 */
 #define MT9M111_SEQUENCER_5                                 0x2CD
@@ -1034,8 +1043,24 @@
 /* Camera control sequencer parameter 9 */
 #define MT9M111_SEQUENCER_9                                 0x2D1
 
-/* Camera control sequencer parameter 10 */
+/* Parts that program 4 switches to context B (ati-i2c) */
 #define MT9M111_SEQUENCER_10                                0x2D2
+#define MT9M111_SEQUENCER_10_SWITCH_SENSOR                  BIT(0)                   // Blanking and readout mode
+#define MT9M111_SEQUENCER_10_SWITCH_SENSOR_SHIFT            0
+#define MT9M111_SEQUENCER_10_SWITCH_GAMMA                   BIT(1)                   // Gamma
+#define MT9M111_SEQUENCER_10_SWITCH_GAMMA_SHIFT             1
+#define MT9M111_SEQUENCER_10_SWITCH_CTRL2                   BIT(2)                   // Output format control 2
+#define MT9M111_SEQUENCER_10_SWITCH_CTRL2_SHIFT             2
+#define MT9M111_SEQUENCER_10_SWITCH_RESIZE                  BIT(3)                   // Resize
+#define MT9M111_SEQUENCER_10_SWITCH_RESIZE_SHIFT            3
+#define MT9M111_SEQUENCER_10_SWITCH_UNK11                   BIT(4)                   // GLOBAL_CONTEXT_CONTROL.UNK11
+#define MT9M111_SEQUENCER_10_SWITCH_UNK11_SHIFT             4
+#define MT9M111_SEQUENCER_10_SWITCH_DEFECTCOR               BIT(5)                   // Defect correction
+#define MT9M111_SEQUENCER_10_SWITCH_DEFECTCOR_SHIFT         5
+#define MT9M111_SEQUENCER_10_UNK6                           BIT(6)                   // Set by the firmware; no effect on GLOBAL_CONTEXT_CONTROL (ati-i2c)
+#define MT9M111_SEQUENCER_10_UNK6_SHIFT                     6
+#define MT9M111_SEQUENCER_10_SWITCH_UNK13                   BIT(7)                   // GLOBAL_CONTEXT_CONTROL.UNK13
+#define MT9M111_SEQUENCER_10_SWITCH_UNK13_SHIFT             7
 
 /* Context control parameter 1 */
 #define MT9M111_CONTEXT_CONTROL_PARAM_1                     0x2D3

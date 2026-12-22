@@ -115,10 +115,13 @@ static void vip_finish_buffer(W218xState *s) {
 }
 
 static void vip_finish_frame(W218xState *s) {
-    if (s->mm[W218X_VIP_CAPTURE_CONF / 4] & W218X_VIP_CAPTURE_CONF_ONE_FRAME) {
-        s->vip.is_started = false;
-        w218x_rtdma_set_idle(s, W218X_RTDMA_VIP, true);
-    }
+    bool is_one_frame = (s->mm[W218X_VIP_CAPTURE_CONF / 4] & W218X_VIP_CAPTURE_CONF_ONE_FRAME) != 0;
+
+    if (s->vip.is_started && !is_one_frame)
+        return;
+    s->vip.is_started = false;
+    w218x_rtdma_set_idle(s, W218X_RTDMA_VIP, true);
+    w218x_preview_handle_vip_end(s);
 }
 
 static void vip_capture_lines(W218xState *s) {
@@ -140,12 +143,13 @@ static void vip_handle_lines(void *opaque) {
     }
 
     bool is_frame_done = vip->line == vip->lines;
-    if (is_frame_done)
-        vip_finish_frame(s);
     if ((is_frame_done && vip->buffer_line) || vip->buffer_line >= vip_get_plane_lines(s))
         vip_finish_buffer(s);
-    if (!is_frame_done)
+    if (is_frame_done) {
+        vip_finish_frame(s);
+    } else {
         vip_schedule_lines(s);
+    }
 }
 
 static void vip_latch_window(W218xState *s) {
@@ -210,16 +214,22 @@ static void vip_start(W218xState *s) {
     vip->is_stopping = false;
     vip->buffer = w218x_rtdma_get_first_buffer(s, W218X_RTDMA_VIP);
     vip->buffer_line = 0;
+    timer_del(&vip->line_timer);
     w218x_rtdma_set_idle(s, W218X_RTDMA_VIP, false);
     w218x_preview_handle_vip_start(s);
     if (s->mm[W218X_RTDMA_VIP_BUF / 4] & W218X_RTDMA_VIP_BUF_BUF_FORMAT)
         DEBUG_UNIMP(&s->dbg, "VIP capture to buffer format %08X\n", s->mm[W218X_RTDMA_VIP_BUF / 4]);
 }
 
-/* Measured on a W2182: with a running camera the channel becomes idle some time after the stop. */
+/*
+ * Measured on a W2182: a frame in progress completes after the stop. Between two frames of a running camera the channel
+ * becomes idle some time after the stop.
+ */
 static void vip_stop(W218xState *s) {
     s->vip.is_started = false;
-    timer_del(&s->vip.line_timer);
+    if (timer_pending(&s->vip.line_timer))
+        return;
+    w218x_preview_handle_vip_end(s);
     if (s->vip.has_source) {
         s->vip.is_stopping = true;
     } else {

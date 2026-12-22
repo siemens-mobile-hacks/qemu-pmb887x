@@ -372,8 +372,33 @@ static const DebugRegField mt9m111_global_context_control_fields[] = {
     { "GAMMA_B",        MT9M111_GLOBAL_CONTEXT_CONTROL_GAMMA_B,         MT9M111_GLOBAL_CONTEXT_CONTROL_GAMMA_B_SHIFT,       NULL,   0 },
     { "CTRL2_B",        MT9M111_GLOBAL_CONTEXT_CONTROL_CTRL2_B,         MT9M111_GLOBAL_CONTEXT_CONTROL_CTRL2_B_SHIFT,       NULL,   0 },
     { "RESIZE_B",       MT9M111_GLOBAL_CONTEXT_CONTROL_RESIZE_B,        MT9M111_GLOBAL_CONTEXT_CONTROL_RESIZE_B_SHIFT,      NULL,   0 },
+    { "UNK11",          MT9M111_GLOBAL_CONTEXT_CONTROL_UNK11,           MT9M111_GLOBAL_CONTEXT_CONTROL_UNK11_SHIFT,         NULL,   0 },
     { "DEFECTCOR_B",    MT9M111_GLOBAL_CONTEXT_CONTROL_DEFECTCOR_B,     MT9M111_GLOBAL_CONTEXT_CONTROL_DEFECTCOR_B_SHIFT,   NULL,   0 },
+    { "UNK13",          MT9M111_GLOBAL_CONTEXT_CONTROL_UNK13,           MT9M111_GLOBAL_CONTEXT_CONTROL_UNK13_SHIFT,         NULL,   0 },
     { "RESTART",        MT9M111_GLOBAL_CONTEXT_CONTROL_RESTART,         MT9M111_GLOBAL_CONTEXT_CONTROL_RESTART_SHIFT,       NULL,   0 },
+};
+
+static const DebugRegField mt9m111_sequencer_3_fields[] = {
+    { "START",  MT9M111_SEQUENCER_3_START,  MT9M111_SEQUENCER_3_START_SHIFT,    NULL,   0 },
+};
+
+static const DebugRegValue mt9m111_sequencer_4_fields_program_values[] = {
+    { "FULL_FRAME", MT9M111_SEQUENCER_4_PROGRAM_FULL_FRAME },
+};
+
+static const DebugRegField mt9m111_sequencer_4_fields[] = {
+    { "PROGRAM",    MT9M111_SEQUENCER_4_PROGRAM,    MT9M111_SEQUENCER_4_PROGRAM_SHIFT,  mt9m111_sequencer_4_fields_program_values,  ARRAY_SIZE(mt9m111_sequencer_4_fields_program_values) },
+};
+
+static const DebugRegField mt9m111_sequencer_10_fields[] = {
+    { "SWITCH_SENSOR",      MT9M111_SEQUENCER_10_SWITCH_SENSOR,     MT9M111_SEQUENCER_10_SWITCH_SENSOR_SHIFT,       NULL,   0 },
+    { "SWITCH_GAMMA",       MT9M111_SEQUENCER_10_SWITCH_GAMMA,      MT9M111_SEQUENCER_10_SWITCH_GAMMA_SHIFT,        NULL,   0 },
+    { "SWITCH_CTRL2",       MT9M111_SEQUENCER_10_SWITCH_CTRL2,      MT9M111_SEQUENCER_10_SWITCH_CTRL2_SHIFT,        NULL,   0 },
+    { "SWITCH_RESIZE",      MT9M111_SEQUENCER_10_SWITCH_RESIZE,     MT9M111_SEQUENCER_10_SWITCH_RESIZE_SHIFT,       NULL,   0 },
+    { "SWITCH_UNK11",       MT9M111_SEQUENCER_10_SWITCH_UNK11,      MT9M111_SEQUENCER_10_SWITCH_UNK11_SHIFT,        NULL,   0 },
+    { "SWITCH_DEFECTCOR",   MT9M111_SEQUENCER_10_SWITCH_DEFECTCOR,  MT9M111_SEQUENCER_10_SWITCH_DEFECTCOR_SHIFT,    NULL,   0 },
+    { "UNK6",               MT9M111_SEQUENCER_10_UNK6,              MT9M111_SEQUENCER_10_UNK6_SHIFT,                NULL,   0 },
+    { "SWITCH_UNK13",       MT9M111_SEQUENCER_10_SWITCH_UNK13,      MT9M111_SEQUENCER_10_SWITCH_UNK13_SHIFT,        NULL,   0 },
 };
 
 static const DebugReg mt9m111_regs[] = {
@@ -589,14 +614,14 @@ static const DebugReg mt9m111_regs[] = {
     { "GLOBAL_CONTEXT_CONTROL",     MT9M111_GLOBAL_CONTEXT_CONTROL,     mt9m111_global_context_control_fields,  ARRAY_SIZE(mt9m111_global_context_control_fields) },
     { "SEQUENCER_1",                MT9M111_SEQUENCER_1,                NULL,                                   0 },
     { "SEQUENCER_2",                MT9M111_SEQUENCER_2,                NULL,                                   0 },
-    { "SEQUENCER_3",                MT9M111_SEQUENCER_3,                NULL,                                   0 },
-    { "SEQUENCER_4",                MT9M111_SEQUENCER_4,                NULL,                                   0 },
+    { "SEQUENCER_3",                MT9M111_SEQUENCER_3,                mt9m111_sequencer_3_fields,             ARRAY_SIZE(mt9m111_sequencer_3_fields) },
+    { "SEQUENCER_4",                MT9M111_SEQUENCER_4,                mt9m111_sequencer_4_fields,             ARRAY_SIZE(mt9m111_sequencer_4_fields) },
     { "SEQUENCER_5",                MT9M111_SEQUENCER_5,                NULL,                                   0 },
     { "SEQUENCER_6",                MT9M111_SEQUENCER_6,                NULL,                                   0 },
     { "SEQUENCER_7",                MT9M111_SEQUENCER_7,                NULL,                                   0 },
     { "SEQUENCER_8",                MT9M111_SEQUENCER_8,                NULL,                                   0 },
     { "SEQUENCER_9",                MT9M111_SEQUENCER_9,                NULL,                                   0 },
-    { "SEQUENCER_10",               MT9M111_SEQUENCER_10,               NULL,                                   0 },
+    { "SEQUENCER_10",               MT9M111_SEQUENCER_10,               mt9m111_sequencer_10_fields,            ARRAY_SIZE(mt9m111_sequencer_10_fields) },
     { "CONTEXT_CONTROL_PARAM_1",    MT9M111_CONTEXT_CONTROL_PARAM_1,    NULL,                                   0 },
     { "SEQUENCER_11",               MT9M111_SEQUENCER_11,               NULL,                                   0 },
     { "SEQUENCER_12",               MT9M111_SEQUENCER_12,               NULL,                                   0 },
