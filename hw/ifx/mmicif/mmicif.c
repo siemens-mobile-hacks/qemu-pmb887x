@@ -34,8 +34,8 @@ struct IfxMmicif {
     uint32_t revision;
     IfxClc clc;
     uint32_t config;
-    uint32_t txaddr;
-    uint32_t tcon1;
+    uint32_t fifoaddr;
+    uint32_t buscon1;
     uint32_t tima1;
     uint32_t timb1;
     uint32_t timc1;
@@ -147,12 +147,12 @@ static uint64_t mmicif_io_read(void *opaque, hwaddr haddr, unsigned size) {
             value = p->config;
             break;
 
-        case MMICIF_TXADDR:
-            value = p->txaddr;
+        case MMICIF_FIFOADDR:
+            value = p->fifoaddr;
             break;
 
-        case MMICIF_TCON1:
-            value = p->tcon1;
+        case MMICIF_BUSCON1:
+            value = p->buscon1;
             break;
 
         case MMICIF_TIMA1:
@@ -211,12 +211,12 @@ static void mmicif_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned
             p->config = value;
             break;
 
-        case MMICIF_TXADDR:
-            p->txaddr = value;
+        case MMICIF_FIFOADDR:
+            p->fifoaddr = value;
             break;
 
-        case MMICIF_TCON1:
-            p->tcon1 = value;
+        case MMICIF_BUSCON1:
+            p->buscon1 = value;
             break;
 
         case MMICIF_TIMA1: {
@@ -380,8 +380,8 @@ static void mmicif_reset(DeviceState *dev) {
     IfxMmicif *p = IFX_MMICIF(dev);
     ifx_clc_set(&p->clc, MOD_CLC_DISR);
     p->config = 0;
-    p->txaddr = 0;
-    p->tcon1 = 0;
+    p->fifoaddr = 0;
+    p->buscon1 = 0;
     p->tima1 = 0;
     p->timb1 = 0;
     p->timc1 = 0;
