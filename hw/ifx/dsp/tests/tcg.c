@@ -440,6 +440,78 @@ static void test_subroutine_block_repeat(void) {
     g_assert_cmphex(core.state.bcn, ==, 0);
 }
 
+static void test_shared_subroutine_block_repeat(void) {
+    TestMemory program = {
+        .words = {
+            [0] = 0x5C02, [1] = 0x0004, /* bkrep 0x02, 0x0004. */
+            [2] = 0x41C0, [3] = 0x0020, /* call 0x0020, true. */
+            [4] = 0x0000, /* nop. */
+            [5] = 0x5C02, [6] = 0x000C, /* bkrep 0x02, 0x000c. */
+            [7] = 0x5C01, [8] = 0x000B, /* bkrep 0x01, 0x000b. */
+            [9] = 0x41C0, [10] = 0x0020, /* call 0x0020, true. */
+            [11] = 0x0000, /* nop. */
+            [12] = 0x0000, /* nop. */
+            [13] = 0x4180, [14] = 0x000D, /* br 0x000d, true. */
+            [32] = 0x67D0, /* inc a0, true. */
+            [33] = 0x5C01, [34] = 0x0024, /* bkrep 0x01, 0x0024. */
+            [35] = 0x77D0, /* inc a1, true. */
+            [36] = 0x0000, /* nop. */
+            [37] = 0x4580, /* ret true. */
+        },
+    };
+    TestMemory data = {};
+    TeakTcgCore core = test_core_create(&program, &data);
+
+    core.state.sp = 10;
+    core.state.pc = 32;
+    data.words[10] = 0x000D;
+    test_execute_until(&core, 13, 32);
+    g_assert_cmphex(core.state.a[1], ==, 2);
+
+    core.state.a[0] = 0;
+    core.state.a[1] = 0;
+    core.state.pc = 0;
+    test_execute_until(&core, 13, 256);
+    g_assert_cmphex(core.state.a[0], ==, 9);
+    g_assert_cmphex(core.state.a[1], ==, 18);
+    g_assert_cmphex(core.state.lp, ==, 0);
+    g_assert_cmphex(core.state.bcn, ==, 0);
+    g_assert_cmpuint(core.cache_decoded_hits, ==, 0);
+}
+
+static void test_block_repeat_end_inside_cached_block(void) {
+    static const uint16_t ends[] = { 2, 3, 4, 5 };
+    TestMemory program = {
+        .words = {
+            [0] = 0x5C02, /* bkrep 0x02, ends[i]. */
+            [2] = 0x67D0, /* inc a0, true. */
+            [3] = 0x67D0, /* inc a0, true. */
+            [4] = 0x67D0, /* inc a0, true. */
+            [5] = 0x67D0, /* inc a0, true. */
+            [6] = 0x4180, [7] = 0x0006, /* br 0x0006, true. */
+        },
+    };
+    TestMemory data = {};
+    TeakTcgCore core = test_core_create(&program, &data);
+
+    for (size_t i = 0; i < ARRAY_SIZE(ends); i++) {
+        uint16_t body_words = ends[i] - 1;
+
+        core.state.a[0] = 0;
+        core.state.pc = 2;
+        test_execute_until(&core, 6, 16);
+        g_assert_cmphex(core.state.a[0], ==, 4);
+
+        program.words[1] = ends[i];
+        teak_tcg_invalidate_program(&core, 1);
+        core.state.a[0] = 0;
+        core.state.pc = 0;
+        test_execute_until(&core, 6, 32);
+        g_assert_cmphex(core.state.a[0], ==, body_words == 1 ? 5 : 4 + 2 * body_words);
+        g_assert_cmphex(core.state.lp, ==, 0);
+    }
+}
+
 static void test_status_reserved_read_bits(void) {
     TestMemory program = {
         .words = { 0x5809, 0x582A, 0x4180, 0x0004 },
@@ -1525,6 +1597,8 @@ int main(int argc, char **argv) {
     g_test_add_func("/ifx/dsp/tcg/interrupt-repeat-nested-repeat", test_interrupt_repeat_nested_repeat);
     g_test_add_func("/ifx/dsp/tcg/interrupt-repeat-resumes-on-return", test_interrupt_repeat_resumes_on_return);
     g_test_add_func("/ifx/dsp/tcg/subroutine-block-repeat", test_subroutine_block_repeat);
+    g_test_add_func("/ifx/dsp/tcg/shared-subroutine-block-repeat", test_shared_subroutine_block_repeat);
+    g_test_add_func("/ifx/dsp/tcg/block-repeat-end-inside-cached-block", test_block_repeat_end_inside_cached_block);
     g_test_add_func("/ifx/dsp/tcg/status-reserved-read-bits", test_status_reserved_read_bits);
     g_test_add_func("/ifx/dsp/tcg/multiply-status-register", test_multiply_status_register);
     g_test_add_func("/ifx/dsp/tcg/product-bit-tests", test_product_bit_tests);

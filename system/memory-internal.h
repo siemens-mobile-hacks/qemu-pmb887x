@@ -39,6 +39,7 @@ void address_space_dispatch_update_sections(
     AddressSpaceDispatch *d, FlatView *fv,
     void (*update_section)(FlatView *fv, MemoryRegionSection *section));
 void address_space_dispatch_free(AddressSpaceDispatch *d);
+void address_space_flush_tlbs(void);
 
 void mtree_print_dispatch(struct AddressSpaceDispatch *d,
                           MemoryRegion *root);

@@ -16,6 +16,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(S1D13732State, S1D13732)
 #define S1D13732_FPDAT_COUNT 8
 #define S1D13732_PRODUCT_CODE 0x706B
 #define S1D13732_MISC_CONFIG_RESET 0x04D1
+#define S1D13732_MISC_CONFIG_BYPASS_ENABLE BIT(12)
 #define S1D13732_SPI_HEADER_RESET 0x0001
 #define S1D13732_MEMORY_ADDRESS_READ BIT(0)
 #define S1D13732_MEMORY_ADDRESS_HIGH_MASK 0x7
@@ -61,10 +62,16 @@ enum {
     S1D13732_REG_SD_STATUS = 0x6106,
 };
 
+enum {
+    S1D13732_BYPASS_MODE_LCD2_SERIAL = 0x4,
+    S1D13732_BYPASS_MODE_LCD1_SERIAL = 0x6,
+};
+
 struct S1D13732State {
     DeviceState parent_obj;
     SSITargetPort ssi_port;
     bool selected;
+    bool bypass_selected;
     DebugChannel dbg;
     SSIBus *bus;
     bool is_command;
@@ -82,11 +89,26 @@ struct S1D13732State {
     uint32_t wcycle;
     uint32_t cmd;
     uint32_t arg0;
+    qemu_irq fpa0;
     qemu_irq fpline;
     qemu_irq fpsck;
     qemu_irq fpso;
     qemu_irq fpdat[S1D13732_FPDAT_COUNT];
 };
+
+static bool s1d13732_is_serial_bypass(S1D13732State *s) {
+    uint16_t config = s->regs[S1D13732_REG_MISC_CONFIG];
+    uint32_t mode = extract32(config, 8, 4);
+
+    if ((config & S1D13732_MISC_CONFIG_BYPASS_ENABLE) == 0)
+        return false;
+    return mode == S1D13732_BYPASS_MODE_LCD2_SERIAL || mode == S1D13732_BYPASS_MODE_LCD1_SERIAL;
+}
+
+static void s1d13732_update_fpa0(S1D13732State *s) {
+    if (s1d13732_is_serial_bypass(s))
+        qemu_set_irq(s->fpa0, !s->is_command);
+}
 
 static void s1d13732_update_fpdat(S1D13732State *s) {
     uint16_t value = s->regs[S1D13732_REG_SPI_HEADER];
@@ -109,6 +131,7 @@ static void s1d13732_reset_state(S1D13732State *s, bool hardware_reset) {
         memset(s->regs, 0, sizeof(s->regs));
         s->regs[S1D13732_REG_PRODUCT_CODE] = S1D13732_PRODUCT_CODE;
         s->regs[S1D13732_REG_MISC_CONFIG] = S1D13732_MISC_CONFIG_RESET;
+        qemu_set_irq(s->fpa0, 0);
     } else {
         size_t first_reset_reg = S1D13732_REG_SYSTEM_CLOCK + 1;
         memset(&s->regs[first_reset_reg], 0, (ARRAY_SIZE(s->regs) - first_reset_reg) * sizeof(s->regs[0]));
@@ -207,6 +230,8 @@ static void s1d13732_write_reg(S1D13732State *s, uint16_t reg, uint16_t value) {
     } else if (reg == S1D13732_REG_SPI_HEADER) {
         /* In panel SPI mode the header value is presented on FPDAT[7:0]. */
         s1d13732_update_fpdat(s);
+    } else if (reg == S1D13732_REG_MISC_CONFIG) {
+        s1d13732_update_fpa0(s);
     }
 }
 
@@ -291,6 +316,10 @@ static uint32_t s1d13732_transfer_byte(S1D13732State *s, uint32_t in) {
 static uint32_t s1d13732_transfer(SSITarget *target, uint32_t in) {
     S1D13732State *s = S1D13732(OBJECT(target));
 
+    if (s->bypass_selected && s1d13732_is_serial_bypass(s)) {
+        ssi_transfer(s->bus, in);
+        return 0;
+    }
     if (!s->selected && !s->lcd_data_bypass)
         return 0;
     return s1d13732_transfer_byte(s, in);
@@ -298,6 +327,10 @@ static uint32_t s1d13732_transfer(SSITarget *target, uint32_t in) {
 
 static void s1d13732_cs_handler(void *opaque, int _n, int level) {
     S1D13732(opaque)->selected = level == 0;
+}
+
+static void s1d13732_scs_handler(void *opaque, int _n, int level) {
+    S1D13732(opaque)->bypass_selected = level == 0;
 }
 
 static void s1d13732_sa0_handler(void *opaque, int _n, int level) {
@@ -308,6 +341,7 @@ static void s1d13732_sa0_handler(void *opaque, int _n, int level) {
         return;
 
     s->is_command = is_command;
+    s1d13732_update_fpa0(s);
     s->trx_bits = 0;
     s->request = 0;
     if (is_command) {
@@ -341,8 +375,10 @@ static void s1d13732_realize(DeviceState *dev, Error **_errp) {
 
     debug_channel_init_device(&s->dbg, dev);
     qdev_init_gpio_in_named(dev, s1d13732_cs_handler, "CS", 1);
+    qdev_init_gpio_in_named(dev, s1d13732_scs_handler, "SCS", 1);
     qdev_init_gpio_in_named(dev, s1d13732_sa0_handler, "SA0", 1);
     qdev_init_gpio_in_named(dev, s1d13732_reset_handler, "RESET", 1);
+    qdev_init_gpio_out_named(dev, &s->fpa0, "FPA0", 1);
     qdev_init_gpio_out_named(dev, &s->fpline, "FPLINE", 1);
     for (size_t i = 0; i < ARRAY_SIZE(s->fpdat); i++)
         qdev_init_gpio_out_named(dev, &s->fpdat[i], FPDAT_NAMES[i], 1);

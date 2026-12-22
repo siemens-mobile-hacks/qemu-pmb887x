@@ -12,7 +12,6 @@ typedef struct pmb887x_board_t pmb887x_board_t;
 struct pmb887x_board_t {
 	const char *vendor;
 	const char *model;
-	const char *cpu_type;
 	DeviceState *soc;
 
 	toml_result_t config_result;

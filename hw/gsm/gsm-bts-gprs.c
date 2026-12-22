@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
-#include "qemu/timer.h"
 #include "net/eth.h"
 #include "hw/gsm/gsm-air.h"
 #include "hw/gsm/gsm-bts.h"
@@ -43,10 +42,7 @@
 #define GPRS_TFI_COUNT 32U
 #define GPRS_USF 0U
 #define GPRS_USF_FREE 7U
-#define GPRS_T3192_FRAMES 325U
-#define GPRS_ASSIGNMENT_REPEATS 6U
-#define GPRS_PACCH_ASSIGNMENT_DELAY_FRAMES 26U
-#define GPRS_CCCH_ASSIGNMENT_DELAY_FRAMES 120U
+#define GPRS_T3192_FRAMES 109U
 #define GPRS_SINGLE_BLOCK_DELAY_FRAMES 102U
 
 #define RLCMAC_PAYLOAD_TYPE_BITS 2
@@ -235,10 +231,12 @@
 
 #define IPV4_ADDRESS_BYTES 4
 #define ARP_HARDWARE_ETHERNET 1U
+#define ARP_REQUEST 1U
 #define ARP_REPLY 2U
 
 typedef enum GSMBtsDownlinkState GSMBtsDownlinkState;
 typedef enum GSMBtsBlockState GSMBtsBlockState;
+typedef enum GSMBtsPoll GSMBtsPoll;
 typedef struct GSMBitReader GSMBitReader;
 typedef struct GSMBtsArpPacket GSMBtsArpPacket;
 typedef struct GSMBtsLlcFrame GSMBtsLlcFrame;
@@ -248,6 +246,7 @@ typedef struct GSMBtsDownlinkTbf GSMBtsDownlinkTbf;
 
 enum GSMBtsDownlinkState {
     GSM_BTS_DL_IDLE,
+    GSM_BTS_DL_ASSIGNING,
     GSM_BTS_DL_ACTIVE,
 };
 
@@ -256,6 +255,13 @@ enum GSMBtsBlockState {
     GSM_BTS_BLOCK_SENT,
     GSM_BTS_BLOCK_NACKED,
     GSM_BTS_BLOCK_ACKED,
+};
+
+enum GSMBtsPoll {
+    GSM_BTS_POLL_NONE,
+    GSM_BTS_POLL_DOWNLINK_DATA,
+    GSM_BTS_POLL_DOWNLINK_ASSIGNMENT,
+    GSM_BTS_POLL_UPLINK_FINAL_ACK,
 };
 
 struct GSMBitReader {
@@ -307,9 +313,6 @@ struct GSMBtsUplinkTbf {
 struct GSMBtsDownlinkTbf {
     GSMBtsDownlinkState state;
     uint8_t tfi;
-    bool t3192_running;
-    bool is_confirmed;
-    uint32_t start_frame;
     uint8_t vs;
     uint8_t va;
     GSMBtsBlockState block_state[RLC_SNS];
@@ -327,14 +330,12 @@ struct GSMBtsGprs {
 
     uint32_t tlli;
     bool tlli_valid;
-    bool poll_pending;
+    GSMBtsPoll poll;
     uint32_t poll_frame;
-    bool poll_downlink;
     bool single_block_pending;
     uint32_t single_block_frame;
 
     bool uplink_ack_pending;
-    bool downlink_assignment_pending;
     bool uplink_assignment_pending;
     GSMBtsUplinkTbf ul;
     GSMBtsDownlinkTbf dl;
@@ -427,7 +428,7 @@ static uint32_t llc_fcs(const uint8_t *data, size_t length) {
     return ~crc & LLC_FCS_MASK;
 }
 
-static void rlc_downlink_assign(GSMBts *bts, uint32_t frame_number);
+static void rlc_downlink_start(GSMBtsGprs *gprs);
 
 static void llc_enqueue(GSMBts *bts, const uint8_t *frame, size_t length) {
     GSMBtsGprs *gprs = bts->gprs;
@@ -440,7 +441,7 @@ static void llc_enqueue(GSMBts *bts, const uint8_t *frame, size_t length) {
     gprs->llc_queue[tail].length = length;
     gprs->llc_count++;
     if (gprs->dl.state == GSM_BTS_DL_IDLE)
-        rlc_downlink_assign(bts, gsm_air_frame_number(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)));
+        rlc_downlink_start(gprs);
 }
 
 static void llc_send_frame(
@@ -590,6 +591,39 @@ static uint8_t sm_request_ipcp_identifier(const uint8_t *message, size_t length)
     return 0;
 }
 
+static void gsm_bts_send_arp(
+    GSMBts *bts,
+    uint16_t operation,
+    const uint8_t destination[ETH_ALEN],
+    const uint8_t target_hardware[ETH_ALEN],
+    const uint8_t target_protocol[IPV4_ADDRESS_BYTES]
+) {
+    uint8_t frame[sizeof(struct eth_header) + sizeof(GSMBtsArpPacket)];
+    struct eth_header *header = (struct eth_header *) frame;
+    GSMBtsArpPacket *arp = (GSMBtsArpPacket *) &frame[sizeof(*header)];
+
+    memcpy(header->h_dest, destination, ETH_ALEN);
+    memcpy(header->h_source, bts->nic_conf.macaddr.a, ETH_ALEN);
+    stw_be_p(&header->h_proto, ETH_P_ARP);
+    stw_be_p(&arp->hardware_type, ARP_HARDWARE_ETHERNET);
+    stw_be_p(&arp->protocol_type, ETH_P_IP);
+    arp->hardware_length = ETH_ALEN;
+    arp->protocol_length = IPV4_ADDRESS_BYTES;
+    stw_be_p(&arp->operation, operation);
+    memcpy(arp->sender_hardware, bts->nic_conf.macaddr.a, ETH_ALEN);
+    memcpy(arp->sender_protocol, GPRS_MS_ADDRESS, IPV4_ADDRESS_BYTES);
+    memcpy(arp->target_hardware, target_hardware, ETH_ALEN);
+    memcpy(arp->target_protocol, target_protocol, IPV4_ADDRESS_BYTES);
+    gsm_bts_send_ethernet(bts, frame, sizeof(frame));
+}
+
+static void gsm_bts_announce_address(GSMBts *bts) {
+    static const uint8_t BROADCAST[ETH_ALEN] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+    static const uint8_t UNKNOWN_HARDWARE[ETH_ALEN] = { 0 };
+
+    gsm_bts_send_arp(bts, ARP_REQUEST, BROADCAST, UNKNOWN_HARDWARE, GPRS_MS_ADDRESS);
+}
+
 static void sm_handle_activate(GSMBts *bts, const uint8_t *message, size_t length) {
     GSMBtsGprs *gprs = bts->gprs;
     uint8_t accept[SM_ACCEPT_MAX_BYTES];
@@ -622,6 +656,7 @@ static void sm_handle_activate(GSMBts *bts, const uint8_t *message, size_t lengt
     accept[position++] = SM_IEI_PCO;
     accept[position] = sm_encode_pco(&accept[position + GSM48_LV_LENGTH_BYTES], ipcp_identifier);
     position += GSM48_LV_LENGTH_BYTES + accept[position];
+    gsm_bts_announce_address(bts);
     llc_send_ui(bts, LLC_SAPI_GMM, accept, position);
 }
 
@@ -798,23 +833,6 @@ static void llc_handle_frame(GSMBts *bts, const uint8_t *frame, size_t length) {
     }
 }
 
-static void gsm_bts_reply_arp(GSMBts *bts, const struct eth_header *request_header, const GSMBtsArpPacket *request) {
-    uint8_t frame[sizeof(struct eth_header) + sizeof(GSMBtsArpPacket)];
-    struct eth_header *header = (struct eth_header *) frame;
-    GSMBtsArpPacket *reply = (GSMBtsArpPacket *) &frame[sizeof(*header)];
-
-    memcpy(header->h_dest, request_header->h_source, ETH_ALEN);
-    memcpy(header->h_source, bts->nic_conf.macaddr.a, ETH_ALEN);
-    stw_be_p(&header->h_proto, ETH_P_ARP);
-    *reply = *request;
-    stw_be_p(&reply->operation, ARP_REPLY);
-    memcpy(reply->sender_hardware, bts->nic_conf.macaddr.a, ETH_ALEN);
-    memcpy(reply->sender_protocol, GPRS_MS_ADDRESS, sizeof(GPRS_MS_ADDRESS));
-    memcpy(reply->target_hardware, request->sender_hardware, ETH_ALEN);
-    memcpy(reply->target_protocol, request->sender_protocol, sizeof(reply->target_protocol));
-    gsm_bts_send_ethernet(bts, frame, sizeof(frame));
-}
-
 static void gsm_bts_handle_arp(GSMBts *bts, const struct eth_header *header, const uint8_t *payload, size_t size) {
     const GSMBtsArpPacket *arp = (const GSMBtsArpPacket *) payload;
 
@@ -825,7 +843,7 @@ static void gsm_bts_handle_arp(GSMBts *bts, const struct eth_header *header, con
     if (memcmp(arp->target_protocol, GPRS_MS_ADDRESS, sizeof(GPRS_MS_ADDRESS)) != 0)
         return;
 
-    gsm_bts_reply_arp(bts, header, arp);
+    gsm_bts_send_arp(bts, ARP_REPLY, header->h_source, arp->sender_hardware, arp->sender_protocol);
 }
 
 static void gsm_bts_handle_ipv4(GSMBts *bts, const uint8_t *packet, size_t size) {
@@ -1064,12 +1082,13 @@ static void rlcmac_encode_uplink_ack(
 static void rlcmac_encode_downlink_assignment(
     const GSMBtsGprs *gprs,
     uint16_t arfcn,
+    bool t3192_running,
     uint8_t usf,
     uint8_t block[GSM_XCCH_BLOCK_BYTES]
 ) {
     GSMBitWriter writer = { .data = block };
 
-    rlcmac_put_control_header(&writer, false, usf);
+    rlcmac_put_control_header(&writer, true, usf);
     rlcmac_put_message_type(&writer, RLCMAC_DL_PACKET_DOWNLINK_ASSIGNMENT);
     gsm_bit_writer_put(&writer, CSN_ABSENT, 1);
     if (gprs->ul.active) {
@@ -1080,7 +1099,7 @@ static void rlcmac_encode_downlink_assignment(
     gsm_bit_writer_put(&writer, RLCMAC_NO_MESSAGE_ESCAPE, 1);
     gsm_bit_writer_put(&writer, RLCMAC_MAC_MODE_DYNAMIC, RLCMAC_MAC_MODE_BITS);
     gsm_bit_writer_put(&writer, RLCMAC_RLC_MODE_ACKNOWLEDGED, 1);
-    gsm_bit_writer_put(&writer, gprs->dl.t3192_running, 1);
+    gsm_bit_writer_put(&writer, t3192_running, 1);
     gsm_bit_writer_put(&writer, RLCMAC_PDCH_TIMESLOT_BIT, RLCMAC_TIMESLOT_ALLOCATION_BITS);
     rlcmac_put_timing_advance(&writer);
     gsm_bit_writer_put(&writer, CSN_ABSENT, 1);
@@ -1112,7 +1131,7 @@ static void rlcmac_encode_uplink_assignment(
     rlcmac_put_control_header(&writer, false, usf);
     rlcmac_put_message_type(&writer, RLCMAC_DL_PACKET_UPLINK_ASSIGNMENT);
     gsm_bit_writer_put(&writer, CSN_ABSENT, 1);
-    if (gprs->dl.is_confirmed) {
+    if (gprs->dl.state == GSM_BTS_DL_ACTIVE) {
         rlcmac_put_global_tfi(&writer, RLCMAC_GLOBAL_TFI_DOWNLINK, gprs->dl.tfi);
     } else {
         rlcmac_put_tlli(&writer, gprs->tlli);
@@ -1283,34 +1302,47 @@ static bool rlc_downlink_is_t3192_running(const GSMBtsDownlinkTbf *dl, uint32_t 
     return dl->released_recently && !frame_number_after(frame_number, expiry);
 }
 
-static void rlc_downlink_assign(GSMBts *bts, uint32_t frame_number) {
-    GSMBtsGprs *gprs = bts->gprs;
+static bool rlc_downlink_is_assigned_on_pacch(const GSMBtsGprs *gprs, uint32_t frame_number) {
+    if (gprs->ul.active)
+        return gprs->ul.tlli_acknowledged && !gprs->ul.final_acknowledged;
+    return rlc_downlink_is_t3192_running(&gprs->dl, frame_number);
+}
+
+static bool rlc_downlink_is_assigned_on_ccch(const GSMBtsGprs *gprs, uint32_t frame_number) {
+    return !gprs->ul.active && !rlc_downlink_is_t3192_running(&gprs->dl, frame_number);
+}
+
+static void rlc_downlink_start(GSMBtsGprs *gprs) {
     GSMBtsDownlinkTbf *dl = &gprs->dl;
-    bool t3192_running = rlc_downlink_is_t3192_running(dl, frame_number);
 
     if (!gprs->tlli_valid)
         return;
 
     rlc_downlink_reset(dl);
-    dl->state = GSM_BTS_DL_ACTIVE;
+    dl->state = GSM_BTS_DL_ASSIGNING;
     dl->tfi = gprs->next_downlink_tfi;
-    dl->t3192_running = t3192_running;
     gprs->next_downlink_tfi = (gprs->next_downlink_tfi + 1) % GPRS_TFI_COUNT;
-    if (gprs->ul.active || t3192_running) {
-        dl->start_frame = gsm_bts_frame_number_add(frame_number, GPRS_PACCH_ASSIGNMENT_DELAY_FRAMES);
-        gprs->downlink_assignment_pending = true;
-        return;
-    }
+}
 
-    dl->start_frame = gsm_bts_frame_number_add(frame_number, GPRS_CCCH_ASSIGNMENT_DELAY_FRAMES);
+static void rlc_downlink_activate(GSMBtsDownlinkTbf *dl) {
+    dl->state = GSM_BTS_DL_ACTIVE;
+    if (dl->va != dl->vs)
+        dl->block_state[dl->va] = GSM_BTS_BLOCK_NACKED;
+}
+
+bool gsm_bts_gprs_take_ccch_block(GSMBts *bts, uint32_t frame_number, uint8_t block[GSM_XCCH_BLOCK_BYTES]) {
+    const GSMBtsGprs *gprs = bts->gprs;
+
+    if (gprs->dl.state != GSM_BTS_DL_ASSIGNING)
+        return false;
+    if (!rlc_downlink_is_assigned_on_ccch(gprs, frame_number))
+        return false;
+
     uint32_t reference = gsm_bts_frame_number_add(frame_number,
         GSM_HYPERFRAME_FRAMES - IA_DOWNLINK_REFERENCE_AGE_FRAMES);
-    for (uint32_t i = 0; i < GPRS_ASSIGNMENT_REPEATS; i++) {
-        uint8_t message[GSM_XCCH_BLOCK_BYTES];
 
-        gsm_bts_encode_downlink_assignment(message, bts->arfcn, reference, gprs->tlli, dl->tfi);
-        gsm_bts_ccch_enqueue(bts, message);
-    }
+    gsm_bts_encode_downlink_assignment(block, bts->arfcn, reference, gprs->tlli, gprs->dl.tfi);
+    return true;
 }
 
 static bool rlc_downlink_take_new_block(GSMBtsGprs *gprs, uint8_t block[GSM_XCCH_BLOCK_BYTES], bool *final) {
@@ -1361,9 +1393,9 @@ static bool rlc_downlink_next_block(
     GSMBtsDownlinkTbf *dl = &gprs->dl;
     bool final = false;
 
-    if (dl->state != GSM_BTS_DL_ACTIVE)
+    if (dl->state == GSM_BTS_DL_IDLE)
         return false;
-    if (frame_number_after(dl->start_frame, block_start))
+    if (dl->state == GSM_BTS_DL_ASSIGNING && !rlc_downlink_is_assigned_on_ccch(gprs, block_start))
         return false;
 
     for (uint8_t bsn = dl->va; bsn != dl->vs; bsn = rlc_mod(bsn + 1)) {
@@ -1377,12 +1409,14 @@ static bool rlc_downlink_next_block(
         }
     }
 
-    if (!dl->final_sent && rlc_mod(dl->vs - dl->va) < RLC_WINDOW && rlc_downlink_take_new_block(gprs, block, &final)) {
+    uint8_t window = dl->state == GSM_BTS_DL_ACTIVE ? RLC_WINDOW : 1;
+
+    if (!dl->final_sent && rlc_mod(dl->vs - dl->va) < window && rlc_downlink_take_new_block(gprs, block, &final)) {
         memcpy(dl->blocks[dl->vs], block, GSM_XCCH_BLOCK_BYTES);
         dl->block_state[dl->vs] = GSM_BTS_BLOCK_SENT;
         dl->vs = rlc_mod(dl->vs + 1);
         dl->final_sent = final;
-        *want_poll = final || ++dl->blocks_since_poll >= RLC_DOWNLINK_POLL_BLOCKS;
+        *want_poll = final || dl->state == GSM_BTS_DL_ASSIGNING || ++dl->blocks_since_poll >= RLC_DOWNLINK_POLL_BLOCKS;
         return true;
     }
 
@@ -1400,7 +1434,7 @@ static void rlc_downlink_finish(GSMBts *bts, uint32_t frame_number) {
     dl->released_recently = true;
     dl->release_frame = frame_number;
     if (bts->gprs->llc_count > 0)
-        rlc_downlink_assign(bts, frame_number);
+        rlc_downlink_start(bts->gprs);
 }
 
 static void rlcmac_handle_downlink_ack(GSMBts *bts, GSMBitReader *reader, uint32_t frame_number) {
@@ -1420,12 +1454,13 @@ static void rlcmac_handle_downlink_ack(GSMBts *bts, GSMBitReader *reader, uint32
         rlc_uplink_start(gprs);
         gprs->uplink_assignment_pending = true;
     }
-    if (dl->state != GSM_BTS_DL_ACTIVE)
+    if (dl->state == GSM_BTS_DL_IDLE)
         return;
     if (tfi != dl->tfi)
         return;
 
-    dl->is_confirmed = true;
+    if (dl->state == GSM_BTS_DL_ASSIGNING)
+        rlc_downlink_activate(dl);
     dl->unanswered_polls = 0;
     if (final && dl->final_sent) {
         rlc_downlink_finish(bts, frame_number);
@@ -1464,14 +1499,26 @@ static void rlcmac_handle_resource_request(GSMBtsGprs *gprs, GSMBitReader *reade
     gprs->uplink_assignment_pending = true;
 }
 
-static void rlcmac_handle_control(GSMBts *bts, const uint8_t block[GSM_XCCH_BLOCK_BYTES], uint32_t frame_number) {
+static void rlcmac_handle_control_ack(GSMBtsGprs *gprs, GSMBtsPoll poll) {
+    if (poll == GSM_BTS_POLL_DOWNLINK_ASSIGNMENT && gprs->dl.state == GSM_BTS_DL_ASSIGNING) {
+        rlc_downlink_activate(&gprs->dl);
+    } else if (poll == GSM_BTS_POLL_UPLINK_FINAL_ACK && gprs->ul.final_acknowledged) {
+        rlc_uplink_release(gprs);
+    }
+}
+
+static void rlcmac_handle_control(
+    GSMBts *bts,
+    const uint8_t block[GSM_XCCH_BLOCK_BYTES],
+    uint32_t frame_number,
+    GSMBtsPoll poll
+) {
     GSMBtsGprs *gprs = bts->gprs;
     GSMBitReader reader = { .data = block, .position = RLCMAC_UPLINK_HEADER_BITS };
 
     switch (gsm_bit_reader_get(&reader, RLCMAC_MESSAGE_TYPE_BITS)) {
         case RLCMAC_UL_PACKET_CONTROL_ACK:
-            if (gprs->ul.active && gprs->ul.final_acknowledged)
-                rlc_uplink_release(gprs);
+            rlcmac_handle_control_ack(gprs, poll);
             break;
         case RLCMAC_UL_PACKET_DOWNLINK_ACK_NACK:
             rlcmac_handle_downlink_ack(bts, &reader, frame_number);
@@ -1492,32 +1539,39 @@ static void gsm_bts_gprs_handle_uplink_block(
     uint8_t channel = payload_type == RLCMAC_PT_DATA ? GSMTAP_CHANNEL_PDTCH : GSMTAP_CHANNEL_PACCH;
 
     gsm_bts_gsmtap(bts, true, GSM_BTS_PDCH_TIMESLOT, block_start, channel, block, GSM_XCCH_BLOCK_BYTES);
-    if (gprs->poll_pending && block_start == gprs->poll_frame)
-        gprs->poll_pending = false;
+
+    GSMBtsPoll poll = GSM_BTS_POLL_NONE;
+
+    if (block_start == gprs->poll_frame) {
+        poll = gprs->poll;
+        gprs->poll = GSM_BTS_POLL_NONE;
+    }
 
     switch (payload_type) {
         case RLCMAC_PT_DATA:
             rlc_uplink_handle_data(bts, block);
             break;
         case RLCMAC_PT_CONTROL:
-            rlcmac_handle_control(bts, block, block_start);
+            rlcmac_handle_control(bts, block, block_start, poll);
             break;
     }
 }
 
 static void gsm_bts_gprs_expire_poll(GSMBtsGprs *gprs, uint32_t block_start) {
-    if (!gprs->poll_pending)
+    GSMBtsPoll poll = gprs->poll;
+
+    if (poll == GSM_BTS_POLL_NONE)
         return;
     if (!frame_number_after(block_start, gprs->poll_frame))
         return;
 
-    gprs->poll_pending = false;
-    if (gprs->poll_downlink && gprs->dl.state == GSM_BTS_DL_ACTIVE &&
+    gprs->poll = GSM_BTS_POLL_NONE;
+    if (poll == GSM_BTS_POLL_DOWNLINK_DATA && gprs->dl.state == GSM_BTS_DL_ACTIVE &&
         ++gprs->dl.unanswered_polls > RLC_POLL_ATTEMPTS) {
         rlc_downlink_reset(&gprs->dl);
         gprs->llc_offset = 0;
     }
-    if (!gprs->poll_downlink && gprs->ul.final_acknowledged)
+    if (poll == GSM_BTS_POLL_UPLINK_FINAL_ACK && gprs->ul.final_acknowledged)
         rlc_uplink_release(gprs);
 }
 
@@ -1530,62 +1584,57 @@ static void gsm_bts_gprs_update_timers(GSMBts *bts, uint32_t block_start, uint8_
     if (gprs->ul.active && usf == GPRS_USF && ++gprs->ul.idle_blocks > RLC_IDLE_USF_BLOCKS)
         rlc_uplink_release(gprs);
     if (gprs->dl.state == GSM_BTS_DL_IDLE && gprs->llc_count > 0)
-        rlc_downlink_assign(bts, block_start);
-
-    bool pacch_unavailable = !gprs->ul.active && !rlc_downlink_is_t3192_running(&gprs->dl, block_start);
-
-    if (gprs->downlink_assignment_pending && pacch_unavailable) {
-        gprs->downlink_assignment_pending = false;
-        rlc_downlink_assign(bts, block_start);
-    }
+        rlc_downlink_start(gprs);
 }
 
 static uint8_t gsm_bts_gprs_transmit_block(GSMBts *bts, uint32_t block_start, uint8_t block[GSM_XCCH_BLOCK_BYTES]) {
     GSMBtsGprs *gprs = bts->gprs;
     uint32_t next_uplink = pdch_next_block(block_start);
-    bool uplink_reserved = (gprs->poll_pending && gprs->poll_frame == next_uplink) ||
+    bool uplink_reserved = (gprs->poll != GSM_BTS_POLL_NONE && gprs->poll_frame == next_uplink) ||
         (gprs->single_block_pending && gprs->single_block_frame == next_uplink);
     uint8_t usf = gprs->ul.active && !uplink_reserved ? GPRS_USF : GPRS_USF_FREE;
 
     gsm_bts_gprs_update_timers(bts, block_start, usf);
 
-    bool can_poll = !gprs->poll_pending;
+    bool can_poll = gprs->poll == GSM_BTS_POLL_NONE;
     bool ul_final = rlc_uplink_is_complete(&gprs->ul);
-    bool downlink_assignment_ready = gprs->downlink_assignment_pending &&
-        (!gprs->ul.active || gprs->ul.tlli_acknowledged);
+    bool assign_downlink = can_poll && gprs->dl.state == GSM_BTS_DL_ASSIGNING &&
+        rlc_downlink_is_assigned_on_pacch(gprs, block_start);
+    bool acknowledge_uplink = gprs->uplink_ack_pending && gprs->ul.active && (can_poll || !ul_final);
     uint8_t channel = GSMTAP_CHANNEL_PACCH;
+    GSMBtsPoll poll = GSM_BTS_POLL_NONE;
     bool want_poll = false;
-    bool poll = false;
 
     if (gprs->uplink_assignment_pending) {
         gprs->uplink_assignment_pending = false;
         rlcmac_encode_uplink_assignment(gprs, bts->arfcn, usf, block);
-    } else if (gprs->uplink_ack_pending && gprs->ul.active) {
-        poll = ul_final && can_poll;
-        rlcmac_encode_uplink_ack(gprs, ul_final, poll, usf, block);
+    } else if (assign_downlink) {
+        bool t3192_running = rlc_downlink_is_t3192_running(&gprs->dl, block_start);
+
+        poll = GSM_BTS_POLL_DOWNLINK_ASSIGNMENT;
+        rlcmac_encode_downlink_assignment(gprs, bts->arfcn, t3192_running, usf, block);
+    } else if (acknowledge_uplink) {
+        if (ul_final)
+            poll = GSM_BTS_POLL_UPLINK_FINAL_ACK;
+        rlcmac_encode_uplink_ack(gprs, ul_final, ul_final, usf, block);
         gprs->uplink_ack_pending = false;
-        gprs->poll_downlink = false;
         gprs->ul.unacknowledged_blocks = 0;
         gprs->ul.tlli_acknowledged = gprs->tlli_valid;
         gprs->ul.final_acknowledged = ul_final;
-        if (ul_final && !poll)
-            rlc_uplink_release(gprs);
-    } else if (downlink_assignment_ready) {
-        gprs->downlink_assignment_pending = false;
-        rlcmac_encode_downlink_assignment(gprs, bts->arfcn, usf, block);
     } else if (rlc_downlink_next_block(gprs, block_start, block, &want_poll)) {
         channel = GSMTAP_CHANNEL_PDTCH;
-        poll = want_poll && can_poll;
-        if (poll)
+        if (want_poll && can_poll) {
+            poll = GSM_BTS_POLL_DOWNLINK_DATA;
             gprs->dl.blocks_since_poll = 0;
-        gprs->poll_downlink = true;
-        block[RLC_MAC_HEADER_OCTET] = (RLCMAC_PT_DATA << RLC_PAYLOAD_TYPE_SHIFT) | (poll << RLC_DL_POLL_SHIFT) | usf;
+        }
+        block[RLC_MAC_HEADER_OCTET] = (RLCMAC_PT_DATA << RLC_PAYLOAD_TYPE_SHIFT) |
+            ((poll != GSM_BTS_POLL_NONE) << RLC_DL_POLL_SHIFT) | usf;
     } else {
         rlcmac_encode_dummy(usf, block);
     }
 
-    if (poll) {
-        gprs->poll_pending = true;
+    if (poll != GSM_BTS_POLL_NONE) {
+        gprs->poll = poll;
         gprs->poll_frame = gsm_bts_frame_number_add(block_start, PDCH_RRBP_N13_FRAMES);
     }
     return channel;

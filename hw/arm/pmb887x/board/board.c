@@ -75,7 +75,6 @@ void pmb887x_board_init(const char *config_file) {
 
 	board->vendor = toml_table_get_string(board->config, "board.vendor", NULL, true);
 	board->model = toml_table_get_string(board->config, "board.model", NULL, true);
-	board->cpu_type = toml_table_get_string(board->config, "board.cpu.type", NULL, true);
 
 	fprintf(stderr, "Board: %s %s\n", board->vendor, board->model);
 }

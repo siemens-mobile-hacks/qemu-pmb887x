@@ -40,7 +40,7 @@ struct IfxEbu {
     qemu_irq cs_lines[4];
     MemoryRegion *cs[8];
     MemoryRegion regions[8];
-    MemoryRegion writable_overlap[4];
+    MemoryRegion overlap[4];
     IfxEbuUserData user_data[8];
     uint32_t clc;
 
@@ -60,11 +60,11 @@ struct IfxEbu {
 static void ebu_update_overlap(IfxEbu *p, int cs) {
     MemoryRegion *primary = &p->regions[cs];
     MemoryRegion *mirror = &p->regions[cs + 4];
-    MemoryRegion *overlap = &p->writable_overlap[cs];
+    MemoryRegion *overlap = &p->overlap[cs];
     hwaddr start = MAX(primary->addr, mirror->addr);
     hwaddr end = MIN(primary->addr + memory_region_size(primary), mirror->addr + memory_region_size(mirror));
 
-    if (!primary->enabled || !primary->discard_writes || !mirror->enabled || mirror->discard_writes || start >= end) {
+    if (!primary->enabled || !mirror->enabled || start >= end) {
         memory_region_set_enabled(overlap, false);
         return;
     }
@@ -75,42 +75,43 @@ static void ebu_update_overlap(IfxEbu *p, int cs) {
     memory_region_set_enabled(overlap, true);
 }
 
-static void ebu_update_state(IfxEbu *p) {
-    memory_region_transaction_begin();
-    for (int i = 0; i < 8; ++i) {
-        MemoryRegion *region = &p->regions[i];
+static void ebu_update_write_protection(IfxEbu *p, int cs) {
+    int chip = cs % 4;
+    if (!p->cs[chip])
+        return;
 
-        uint32_t base = (p->addrsel[i] & EBU_ADDRSEL_BASE) >> EBU_ADDRSEL_BASE_SHIFT;
-        uint32_t mask = (p->addrsel[i] & EBU_ADDRSEL_MASK) >> EBU_ADDRSEL_MASK_SHIFT;
+    MemoryRegion *primary = &p->regions[chip];
+    MemoryRegion *mirror = &p->regions[chip + 4];
+    memory_region_set_discard_writes(&p->regions[cs], (p->buscon[cs] & EBU_BUSCON_WRITE) != 0);
+    memory_region_set_discard_writes(&p->overlap[chip], primary->discard_writes && mirror->discard_writes);
+}
 
-        bool is_enabled = (p->addrsel[i] & EBU_ADDRSEL_REGENAB) != 0;
-        bool discard_writes = p->cs[i] && (p->buscon[i] & EBU_BUSCON_WRITE);
-        uint32_t addr = base << 12;
-        uint32_t size = (1 << (27 - mask));
+static void ebu_update_window(IfxEbu *p, int cs) {
+    MemoryRegion *region = &p->regions[cs];
 
-        bool state_changed = memory_region_size(region) != size || region->addr != addr ||
-            region->enabled != is_enabled || region->discard_writes != discard_writes;
+    uint32_t base = (p->addrsel[cs] & EBU_ADDRSEL_BASE) >> EBU_ADDRSEL_BASE_SHIFT;
+    uint32_t mask = (p->addrsel[cs] & EBU_ADDRSEL_MASK) >> EBU_ADDRSEL_MASK_SHIFT;
 
-        if (state_changed) {
-            if (is_enabled && !region->enabled) {
-                DEBUG_LOG(&p->dbg, "CS%d enable region %08X-%08X%s [%dM]\n", i, addr, addr + size - 1, discard_writes ? " [RO]" : " [RW]", size / 1024 / 1024);
-            } else if (!is_enabled && region->enabled) {
-                DEBUG_LOG(&p->dbg, "CS%d disable region %08X-%08X [%dM]\n", i, addr, addr + size - 1, size / 1024 / 1024);
-            } else if (is_enabled) {
-                DEBUG_LOG(&p->dbg, "CS%d update region %08X-%08X%s [%dM]\n", i, addr, addr + size - 1, discard_writes ? " [RO]" : " [RW]", size / 1024 / 1024);
-            }
+    bool is_enabled = (p->addrsel[cs] & EBU_ADDRSEL_REGENAB) != 0;
+    uint32_t addr = base << 12;
+    uint32_t size = (1 << (27 - mask));
 
-            memory_region_set_enabled(region, is_enabled);
-            memory_region_set_size(region, size);
-            if (p->cs[i])
-                memory_region_set_alias_offset(region, addr & (memory_region_size(p->cs[i]) - 1));
-            memory_region_set_discard_writes(region, discard_writes);
-            memory_region_set_address(region, addr);
-        }
+    if (memory_region_size(region) == size && region->addr == addr && region->enabled == is_enabled)
+        return;
+
+    if (is_enabled || region->enabled) {
+        const char *action = !is_enabled ? "disable" : region->enabled ? "update" : "enable";
+        const char *access = region->discard_writes ? "RO" : "RW";
+        DEBUG_LOG(&p->dbg, "CS%d %s region %08X-%08X [%s] [%dM]\n", cs, action, addr, addr + size - 1, access, size / 1024 / 1024);
     }
-    for (int cs = 0; cs < 4; cs++) {
-        if (p->cs[cs] && p->cs[cs] == p->cs[cs + 4])
-            ebu_update_overlap(p, cs);
+
+    memory_region_transaction_begin();
+    memory_region_set_enabled(region, is_enabled);
+    memory_region_set_size(region, size);
+    memory_region_set_address(region, addr);
+    if (p->cs[cs]) {
+        memory_region_set_alias_offset(region, addr & (memory_region_size(p->cs[cs]) - 1));
+        ebu_update_overlap(p, cs % 4);
     }
     memory_region_transaction_commit();
 }
@@ -258,10 +259,12 @@ static void ebu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned _s
 
         case EBU_EMUAS:
             p->addrsel[7] = value;
+            ebu_update_window(p, 7);
             break;
 
         case EBU_EMUBC:
             p->buscon[7] = value;
+            ebu_update_write_protection(p, 7);
             break;
 
         case EBU_EMUBAP:
@@ -276,6 +279,7 @@ static void ebu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned _s
         case EBU_ADDRSEL5:
         case EBU_ADDRSEL6:
             p->addrsel[(haddr - EBU_ADDRSEL0) / 8] = value;
+            ebu_update_window(p, (haddr - EBU_ADDRSEL0) / 8);
             break;
 
         case EBU_BUSCON0:
@@ -286,6 +290,7 @@ static void ebu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned _s
         case EBU_BUSCON5:
         case EBU_BUSCON6:
             p->buscon[(haddr - EBU_BUSCON0) / 8] = value;
+            ebu_update_write_protection(p, (haddr - EBU_BUSCON0) / 8);
             break;
 
         case EBU_BUSAP0:
@@ -320,9 +325,6 @@ static void ebu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned _s
             DEBUG_GUEST_ERROR(&p->dbg, "unknown reg write: %02"PRIX64" = %08"PRIX64"\n", haddr, value);
             break;
     }
-
-    if (haddr != EBU_SDRMREF0 && haddr != EBU_SDRMREF1)
-        ebu_update_state(p);
 }
 
 static const MemoryRegionOps io_ops = {
@@ -393,7 +395,12 @@ static void ebu_reset(DeviceState *dev) {
     memset(p->sdrmref, 0, sizeof(p->sdrmref));
     memset(p->sdrmod, 0, sizeof(p->sdrmod));
 
-    ebu_update_state(p);
+    memory_region_transaction_begin();
+    for (int cs = 0; cs < ARRAY_SIZE(p->regions); cs++) {
+        ebu_update_write_protection(p, cs);
+        ebu_update_window(p, cs);
+    }
+    memory_region_transaction_commit();
 }
 
 static void ebu_select(IfxEbu *p, int selected) {
@@ -441,8 +448,8 @@ static void ebu_realize(DeviceState *dev, Error **errp) {
         memory_region_set_enabled(&p->regions[i], false);
         memory_region_add_subregion_overlap(get_system_memory(), 0, &p->regions[i], priority);
 
-        if (i < 4 && p->cs[i] && p->cs[i] == p->cs[i + 4]) {
-            MemoryRegion *overlap = &p->writable_overlap[i];
+        if (i < 4 && p->cs[i]) {
+            MemoryRegion *overlap = &p->overlap[i];
             sprintf(memory_region_name, "EBU_CS%d_overlap", i);
             memory_region_init_alias(overlap, OBJECT(dev), memory_region_name, p->cs[i], 0, 0);
             memory_region_set_enabled(overlap, false);

@@ -159,7 +159,7 @@ static void rotary_encoder_realize(DeviceState *dev, Error **errp) {
     }
 
     if (!s->edge_us || !s->detent_us || !s->repeat_delay_us) {
-        error_setg(errp, "rotary-encoder: 'edge_us', 'detent_us' and 'repeat_delay_us' must be non-zero");
+        error_setg(errp, "rotary-encoder: 'edge-us', 'detent-us' and 'repeat-delay-us' must be non-zero");
         return;
     }
 
@@ -186,9 +186,9 @@ static void rotary_encoder_reset(DeviceState *dev) {
 
 static const Property rotary_encoder_properties[] = {
     DEFINE_PROP_UINT32("steps", RotaryEncoder, steps, 2),
-    DEFINE_PROP_UINT32("edge_us", RotaryEncoder, edge_us, 2000),
-    DEFINE_PROP_UINT32("repeat_delay_us", RotaryEncoder, repeat_delay_us, 400000),
-    DEFINE_PROP_UINT32("detent_us", RotaryEncoder, detent_us, 200000),
+    DEFINE_PROP_UINT32("edge-us", RotaryEncoder, edge_us, 2000),
+    DEFINE_PROP_UINT32("repeat-delay-us", RotaryEncoder, repeat_delay_us, 400000),
+    DEFINE_PROP_UINT32("detent-us", RotaryEncoder, detent_us, 200000),
 };
 
 static void rotary_encoder_class_init(ObjectClass *klass, const void *_data) {
