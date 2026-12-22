@@ -90,6 +90,14 @@ OBJECT_DECLARE_SIMPLE_TYPE(IfxTpu, IFX_TPU)
 #define TPU_GSMCLK2_RESET (2U << TPU_GSMCLK2_L_SHIFT)
 #define TPU_COUNTER_INPUT_DIVIDER 6U
 
+typedef struct TpuEvent TpuEvent;
+struct TpuEvent {
+    uint16_t address;
+    uint16_t control;
+    uint16_t compare;
+    uint16_t timer_bits_low;
+};
+
 struct IfxTpu {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
@@ -166,7 +174,8 @@ struct IfxTpu {
     bool frame_corrected;
     bool skip_extended;
     bool offset_pending;
-    bool events_finished;
+    TpuEvent event;
+    bool event_pending;
     bool clock_stopped;
     bool access_blocked;
     int64_t stop_ns;
@@ -430,9 +439,43 @@ static void tpu_set_triggers(IfxTpu *p, uint32_t triggers, int64_t timestamp_ns)
         ifx_adc_set_trigger(p->adc, (p->triggers & TPU_EVENT_TRIGGER_ADCTRIG) != 0, timestamp_ns);
 }
 
+static void tpu_fetch_event(IfxTpu *p) {
+    p->event_pending = false;
+
+    for (uint32_t offset = p->eapb; offset < p->eapt; offset += TPU_EVENT_WORDS) {
+        if (p->ceap > TPU_TIMER_RAM_WORDS - TPU_EVENT_WORDS)
+            return;
+
+        uint32_t address = p->ceap;
+        uint32_t word = TPU_TIMER_RAM_BASE + address;
+        uint16_t control = tpu_ram_word_read(p, word);
+        uint16_t value = tpu_ram_word_read(p, word + 1);
+        uint32_t group = (control & TPU_EVENT_GROUP_MASK) >> TPU_EVENT_GROUP_SHIFT;
+
+        p->ceap += TPU_EVENT_WORDS;
+        if (p->ceap >= p->eapt)
+            p->ceap = p->eapb;
+
+        if (!(p->tger & (1U << group)))
+            continue;
+
+        if ((control & TPU_EVENT_TYPE_MASK) == TPU_EVENT_TYPE_ADVANCE) {
+            p->timing_advance = sextract32(value, 0, 15);
+            continue;
+        }
+
+        p->event.address = address;
+        p->event.control = control;
+        p->event.compare = MAX((value + p->timing_advance) & TPU_COUNTER_VALUE, 1);
+        p->event.timer_bits_low = tpu_ram_word_read(p, word + 2);
+        p->event_pending = true;
+        return;
+    }
+}
+
 static void tpu_begin_event_frame(IfxTpu *p) {
     p->ceap = p->eapb;
-    p->events_finished = false;
+    tpu_fetch_event(p);
 }
 
 static void tpu_set_gsm_signal(
@@ -529,20 +572,14 @@ static void tpu_decode_gsm_signal(IfxTpu *p, uint32_t decoder, int64_t timestamp
     }
 }
 
-static void tpu_execute_event(
-    IfxTpu *p,
-    uint32_t event,
-    uint16_t control,
-    uint16_t timer_bits_low,
-    int64_t timestamp_ns
-) {
-    uint32_t timer_bits = ((control & TPU_EVENT_TIMER_BITS_HIGH_MASK) << 16) | timer_bits_low;
+static void tpu_execute_event(IfxTpu *p, const TpuEvent *event, int64_t timestamp_ns) {
+    uint32_t timer_bits = ((event->control & TPU_EVENT_TIMER_BITS_HIGH_MASK) << 16) | event->timer_bits_low;
     uint32_t old_triggers = p->triggers;
     uint32_t new_triggers;
     uint32_t high_triggers;
     uint32_t decoder;
 
-    switch (control & TPU_EVENT_TYPE_MASK) {
+    switch (event->control & TPU_EVENT_TYPE_MASK) {
         case TPU_EVENT_TYPE_REPLACE:
             new_triggers = timer_bits;
             break;
@@ -565,7 +602,8 @@ static void tpu_execute_event(
     decoder = (p->triggers >> TPU_EVENT_DECODER_SHIFT) & TPU_EVENT_DECODER_MASK;
     uint32_t rf_trigger = (p->triggers & TPU_RF_TRIGGER_MASK);
     DEBUG_LOG(&p->dbg, "event execute: event=%03X counter=%04X control=%04X action=%04X triggers=%06X->%06X decoder=%u rf=%u\n",
-        event, p->counter, control, timer_bits_low, old_triggers, p->triggers, decoder, rf_trigger);
+        event->address, p->counter, event->control, event->timer_bits_low,
+        old_triggers, p->triggers, decoder, rf_trigger);
     tpu_rf_control_trigger(p, timestamp_ns);
     tpu_decode_gsm_signal(p, decoder, timestamp_ns);
     if (decoder >= TPU_EVENT_GP_FIRST && decoder <= TPU_EVENT_GP_LAST)
@@ -573,53 +611,19 @@ static void tpu_execute_event(
 }
 
 static int64_t tpu_run_events(IfxTpu *p, uint32_t counter, int64_t next) {
-    while (!p->events_finished && p->ceap < p->eapt) {
-        if (p->ceap > TPU_TIMER_RAM_WORDS - TPU_EVENT_WORDS) {
-            p->events_finished = true;
-            break;
-        }
+    while (p->event_pending) {
+        TpuEvent event = p->event;
 
-        uint32_t word = TPU_TIMER_RAM_BASE + p->ceap;
-        uint16_t control = tpu_ram_word_read(p, word);
-        uint16_t value = tpu_ram_word_read(p, word + 1);
-        uint16_t timer_bits_low = tpu_ram_word_read(p, word + 2);
-        uint32_t group = (control & TPU_EVENT_GROUP_MASK) >> TPU_EVENT_GROUP_SHIFT;
+        if (counter < event.compare)
+            return MIN(next, tpu_counter_time(p, event.compare));
 
-        if (!(p->tger & (1U << group))) {
-            p->ceap += TPU_EVENT_WORDS;
-            continue;
-        }
+        tpu_execute_event(p, &event, tpu_counter_time(p, event.compare));
+        tpu_fetch_event(p);
 
-        if ((control & TPU_EVENT_TYPE_MASK) == TPU_EVENT_TYPE_ADVANCE) {
-            p->timing_advance = sextract32(value, 0, 15);
-            p->ceap += TPU_EVENT_WORDS;
-            continue;
-        }
-
-        uint32_t compare = (value + p->timing_advance) & TPU_COUNTER_VALUE;
-        if (compare == 0)
-            compare = 1;
-        if (counter < compare) {
-            next = MIN(next, tpu_counter_time(p, compare));
-            break;
-        }
-
-        int64_t event_time_ns = tpu_counter_time(p, compare);
-
-        tpu_execute_event(p, p->ceap, control, timer_bits_low, event_time_ns);
-        p->ceap += TPU_EVENT_WORDS;
-    }
-
-    if (!p->events_finished && p->ceap >= p->eapt) {
-        p->ceap = p->eapb;
-        p->events_finished = true;
-
-        if (p->ceap + TPU_EVENT_WORDS < p->eapt) {
-            uint32_t word = TPU_TIMER_RAM_BASE + p->ceap;
-            uint16_t compare = tpu_ram_word_read(p, word + 1);
-            if (((compare + p->timing_advance) & TPU_COUNTER_VALUE) < counter)
-                p->ceap += TPU_EVENT_WORDS;
-        }
+        bool is_table_restarted = p->event.address <= event.address;
+        uint32_t first_reachable_tick = is_table_restarted ? event.compare + 1 : event.compare;
+        if (p->event.compare < first_reachable_tick)
+            p->event_pending = false;
     }
 
     return next;
@@ -736,8 +740,8 @@ static void tpu_update_state(IfxTpu *p) {
         p->next_frame_ticks = 0;
         p->frame_corrected = false;
         p->skip_extended = false;
-        tpu_begin_event_frame(p);
-        p->timing_advance = 0;
+        p->ceap = p->eapb;
+        p->event_pending = false;
         tpu_set_triggers(p, 0, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
     }
 
@@ -768,7 +772,6 @@ static void tpu_update_state(IfxTpu *p) {
         p->eapb = p->next_eapb;
         p->tger = p->next_tger;
         tpu_begin_event_frame(p);
-        p->timing_advance = 0;
         tpu_set_triggers(p, 0, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
         p->start = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
         p->start_ticks = 0;
@@ -1097,6 +1100,7 @@ static void tpu_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
             break;
 
         case TPU_RAM0 ... (TPU_RAM0 + TPU_RAM_SIZE - 1):
+            tpu_update_timer(p);
             tpu_ram_write(p, haddr, value, size);
             break;
 
@@ -1331,7 +1335,7 @@ static void tpu_reset(DeviceState *dev) {
     p->frame_corrected = false;
     p->skip_extended = false;
     p->offset_pending = false;
-    p->events_finished = false;
+    p->event_pending = false;
     p->timing_advance = 0;
     tpu_set_triggers(p, 0, now_ns);
     p->L = 2;
