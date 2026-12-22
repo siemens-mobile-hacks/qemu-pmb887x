@@ -13,4 +13,5 @@ config S1D13732
 config W218X
     bool
     depends on SSI
+    depends on I2C
     select STATIC_MEMORY_BUS

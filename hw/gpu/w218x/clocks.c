@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
+#include "hw/core/clock.h"
 
 #include "regs.h"
 #include "w218x.h"
@@ -51,15 +52,42 @@ static uint64_t clock_get_pll2_hz(W218xState *s) {
     return nominal_hz * PLL2_DACTAL_COUNTS[dactal] / PLL2_NOMINAL_COUNT;
 }
 
-/* The clock of the CP and the 2D engine. */
+static bool clock_is_system_from_pll2(W218xState *s) {
+    return (s->mm[W218X_SCLK_CNTL / 4] & W218X_SCLK_CNTL_SCLK_SRC_SEL) == W218X_SCLK_CNTL_SCLK_SRC_SEL_PLL2;
+}
+
+/*
+ * Measured on a W2182: with these settings host accesses and 2D operations hold Fast mode, and the chip returns to
+ * Normal mode about 370 us after the last one. That return is not modelled.
+ */
+static bool clock_is_fast_on_activity(W218xState *s) {
+    uint32_t power = s->mm[W218X_PWRMGT_CNTL / 4];
+    uint32_t condition = power & W218X_PWRMGT_CNTL_PWM_NOML_FAST_COND;
+
+    if (!(power & W218X_PWRMGT_CNTL_PWM_ENABLE) || !(power & W218X_PWRMGT_CNTL_PWM_NOML_FAST_HW_EN))
+        return false;
+    return condition == W218X_PWRMGT_CNTL_PWM_NOML_FAST_COND_ACTIVITY && clock_is_pll2_running(s);
+}
+
+bool w218x_clock_is_fast_mode(W218xState *s) {
+    return clock_is_system_from_pll2(s) || clock_is_fast_on_activity(s);
+}
+
+static bool clock_is_reference_div_fast(W218xState *s) {
+    bool follows_mode = s->mm[W218X_PWRMGT_CNTL_2 / 4] & W218X_PWRMGT_CNTL_2_SCLK_FREQ_CHANGE_ONLY_PLL_SRC;
+    return follows_mode && clock_is_fast_on_activity(s);
+}
+
+/* The clock of the CP, the 2D engine and the I2C master. */
 uint32_t w218x_clock_get_system_hz(W218xState *s) {
     uint32_t control = s->mm[W218X_SCLK_CNTL / 4];
-    bool is_pll2 = (control & W218X_SCLK_CNTL_SCLK_SRC_SEL) == W218X_SCLK_CNTL_SCLK_SRC_SEL_PLL2;
     uint32_t fast_div = (control & W218X_SCLK_CNTL_SCLK_POST_DIV_FAST) >> W218X_SCLK_CNTL_SCLK_POST_DIV_FAST_SHIFT;
     uint32_t slow_div = (control & W218X_SCLK_CNTL_SCLK_POST_DIV_SLOW) >> W218X_SCLK_CNTL_SCLK_POST_DIV_SLOW_SHIFT;
-    uint64_t pll2_hz = is_pll2 ? clock_get_pll2_hz(s) : 0;
+    uint64_t pll2_hz = clock_is_system_from_pll2(s) ? clock_get_pll2_hz(s) : 0;
 
-    return pll2_hz ? pll2_hz / (fast_div + 1) : w218x_clock_get_reference_hz(s) / (slow_div + 1);
+    if (pll2_hz)
+        return pll2_hz / (fast_div + 1);
+    return w218x_clock_get_reference_hz(s) / ((clock_is_reference_div_fast(s) ? fast_div : slow_div) + 1);
 }
 
 static uint64_t clock_get_vclk_source_hz(W218xState *s) {
@@ -68,17 +96,28 @@ static uint64_t clock_get_vclk_source_hz(W218xState *s) {
     return source == W218X_VCLK_CNTL_VCLK_SRC_SEL_PLL2 ? clock_get_pll2_hz(s) : w218x_clock_get_reference_hz(s);
 }
 
-static uint64_t clock_get_tested_hz(W218xState *s) {
+static uint64_t clock_get_vclk_hz(W218xState *s) {
     uint32_t post_div =
         (s->mm[W218X_VCLK_CNTL / 4] & W218X_VCLK_CNTL_VCLK_POST_DIV) >> W218X_VCLK_CNTL_VCLK_POST_DIV_SHIFT;
 
+    return clock_get_vclk_source_hz(s) / (post_div + 1);
+}
+
+void w218x_clock_update_camera(W218xState *s) {
+    bool is_enabled = (s->mm[W218X_VCLK_CNTL / 4] & W218X_VCLK_CNTL_VIPCLKO_EN) &&
+        (s->mm[W218X_CAMERA_CNTL / 4] & W218X_CAMERA_CNTL_VIPCLKO_OE);
+
+    clock_update_hz(s->vip0clko, is_enabled ? clock_get_vclk_hz(s) : 0);
+}
+
+static uint64_t clock_get_tested_hz(W218xState *s) {
     switch (s->mm[W218X_CLK_TEST_CNTL / 4] & W218X_CLK_TEST_CNTL_TESTCLK_SEL) {
         case W218X_CLK_TEST_CNTL_TESTCLK_SEL_PLL2:
             return clock_get_pll2_hz(s);
         case W218X_CLK_TEST_CNTL_TESTCLK_SEL_XTAL:
             return w218x_clock_get_reference_hz(s);
         case W218X_CLK_TEST_CNTL_TESTCLK_SEL_VCLK:
-            return clock_get_vclk_source_hz(s) / (post_div + 1);
+            return clock_get_vclk_hz(s);
         case W218X_CLK_TEST_CNTL_TESTCLK_SEL_VCLK_SOURCE:
             return clock_get_vclk_source_hz(s);
         default:

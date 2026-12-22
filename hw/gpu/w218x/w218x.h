@@ -4,6 +4,7 @@
 
 #include "qemu/timer.h"
 #include "hw/core/static-memory-bus.h"
+#include "hw/i2c/i2c.h"
 #include "hw/ssi/ssi-port.h"
 #include "system/debug-channel.h"
 
@@ -22,6 +23,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(W218xState, W218X)
 #define W218X_CP_CALL_DEPTH 2
 #define W218X_COMMAND_FIFO_ENTRIES 16
 #define W218X_HOST_FIFO_ENTRIES 18
+#define W218X_I2C_FIFO_BYTES 16
 
 enum W218xChannelId {
     W218X_CHANNEL_A,
@@ -43,6 +45,7 @@ typedef struct W218xCpRegs W218xCpRegs;
 typedef struct W218xEngine W218xEngine;
 typedef struct W218xGpio W218xGpio;
 typedef struct W218xGpioPin W218xGpioPin;
+typedef struct W218xI2c W218xI2c;
 typedef struct W218xMmLatch W218xMmLatch;
 typedef struct W218xLcdPads W218xLcdPads;
 typedef struct W218xRectangle W218xRectangle;
@@ -158,6 +161,23 @@ struct W218xEngine {
     bool has_work;
 };
 
+/*
+ * The I2C master. The host and the transfer have their own FIFO indexes. byte_timer ends every byte of a transfer and
+ * its stop phase; result holds the status bit that the stop phase sets.
+ */
+struct W218xI2c {
+    I2CBus *bus;
+    QEMUTimer byte_timer;
+    bool scl_level;
+    bool sda_level;
+    uint8_t fifo[W218X_I2C_FIFO_BYTES];
+    uint8_t write_index;
+    uint8_t read_index;
+    bool is_active;
+    uint8_t bytes_done;
+    uint32_t result;
+};
+
 struct W218xState {
     DeviceState parent_obj;
     DebugChannel dbg;
@@ -169,6 +189,8 @@ struct W218xState {
     W218xLcdPads lcd_pads;
     W218xGpio gpio;
     W218xTftCli tft_cli;
+    W218xI2c i2c;
+    Clock *vip0clko;
     W218xCp cp;
     W218xCommandFifo command_fifo;
     W218x2d d2;
@@ -244,7 +266,9 @@ void w218x_cp_run(W218xState *s, uint32_t clocks);
 void w218x_cp_reset(W218xState *s);
 
 uint32_t w218x_clock_get_reference_hz(W218xState *s);
+bool w218x_clock_is_fast_mode(W218xState *s);
 uint32_t w218x_clock_get_system_hz(W218xState *s);
+void w218x_clock_update_camera(W218xState *s);
 void w218x_clock_test_write(W218xState *s, uint32_t value);
 uint32_t w218x_clock_test_read(W218xState *s);
 uint32_t w218x_timer_read(W218xState *s);
@@ -268,6 +292,12 @@ void w218x_tft_cli_init(W218xState *s);
 void w218x_cli_start(W218xState *s);
 void w218x_cli_update(W218xState *s);
 void w218x_cli_init(W218xState *s);
+
+void w218x_i2c_write_control(W218xState *s, uint32_t value);
+void w218x_i2c_write_data(W218xState *s, uint8_t value);
+uint8_t w218x_i2c_read_data(W218xState *s);
+void w218x_i2c_reset(W218xState *s);
+void w218x_i2c_init(W218xState *s);
 
 uint32_t w218x_gpio_read(W218xState *s, enum W218xGpioGroup group);
 void w218x_gpio_update(W218xState *s);

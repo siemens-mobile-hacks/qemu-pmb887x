@@ -69,17 +69,22 @@ void pmb887x_board_connect_line(DeviceState *dev, const char *line, int n, const
 	pin_net_attach(board_get_net(spec), dev, line, n, &error_fatal);
 }
 
-static void board_nets_init_pulls(PinNetList *nets) {
+static void board_nets_init_pulls(void) {
 	toml_datum_t table = toml_table_get(pmb887x_board()->config, TOML_TABLE, "gpio.pull-resistors", false);
 	if (table.type == TOML_UNKNOWN)
 		return;
 
 	for (size_t i = 0; i < table.u.tab.size; i++) {
 		const char *name = table.u.tab.key[i];
+		PinNet *net = board_get_net(name);
+		if (table.u.tab.value[i].type == TOML_STRING) {
+			pin_net_pull_to(net, board_get_net(toml_table_get_string(table, name, NULL, true)));
+			continue;
+		}
 		uint32_t level = toml_table_get_uint32(table, name, 0, true);
 		if (level > 1)
-			toml_fail(table.u.tab.value[i], "pull resistor level of '%s' must be 0 or 1", name);
-		pin_net_pull(board_find_net(nets, name), level);
+			toml_fail(table.u.tab.value[i], "pull resistor level of '%s' must be 0, 1 or a supply net", name);
+		pin_net_pull(net, level);
 	}
 }
 
@@ -97,7 +102,7 @@ static void board_nets_init_fixed_inputs(PinNetList *nets) {
 	}
 }
 
-static void board_nets_init_aliases(PinNetList *nets) {
+void pmb887x_board_nets_init_aliases(PinNetList *nets) {
 	toml_datum_t aliases = toml_table_get(pmb887x_board()->config, TOML_TABLE, "gpio.aliases", false);
 	if (aliases.type == TOML_UNKNOWN)
 		return;
@@ -113,8 +118,7 @@ static void board_nets_init_aliases(PinNetList *nets) {
 	}
 }
 
-void pmb887x_board_nets_configure(PinNetList *nets) {
-	board_nets_init_aliases(nets);
-	board_nets_init_pulls(nets);
+void pmb887x_board_nets_init_resistors(PinNetList *nets) {
+	board_nets_init_pulls();
 	board_nets_init_fixed_inputs(nets);
 }

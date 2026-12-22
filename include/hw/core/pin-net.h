@@ -88,6 +88,14 @@ void pin_net_tie(PinNet *net, bool level);
 void pin_net_pull(PinNet *net, bool level);
 
 /**
+ * pin_net_pull_to: give @net an external pull resistor to @supply.
+ *
+ * The resistor pulls to the current level of @supply, so a switched supply
+ * that is off pulls the net low.
+ */
+void pin_net_pull_to(PinNet *net, PinNet *supply);
+
+/**
  * pin_net_list_realize: validate and wire every net of @list.
  *
  * A net with receivers needs a driver, a tie or a pull, and a tied net

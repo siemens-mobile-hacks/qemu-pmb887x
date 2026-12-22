@@ -48,6 +48,11 @@ config CAMERA_BUS
     bool
     select PIN_GROUP
 
+config MT9M111
+    bool
+    depends on I2C
+    select PIN_GROUP
+
 config OV9650
     bool
     depends on I2C

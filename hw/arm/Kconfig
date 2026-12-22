@@ -303,6 +303,7 @@ config PMB887X
     select TEA5761UK
     select CAMERA_BUS
     select OV9650
+    select MT9M111
     select PMB6812
     select D1094XX
     select UART_BUS

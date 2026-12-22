@@ -190,6 +190,29 @@ static void test_external_pull(void) {
     test_board_cleanup(&board);
 }
 
+static void test_pull_to_supply(void) {
+    TestBoard board;
+    test_board_init(&board);
+    PinNet *supply = pin_net_list_get(board.nets, "DVDD");
+    PinNet *net = pin_net_list_get(board.nets, "SCL");
+
+    pin_net_pull_to(net, supply);
+    test_attach(supply, board.a, "OUT", 0);
+    test_attach(net, board.a, "OUT", 1);
+    test_attach(net, board.b, "IN", 0);
+    pin_net_list_realize(board.nets, &error_abort);
+
+    qemu_set_irq(board.a->out[0], 1);
+    g_assert_cmpint(board.b->in[0], ==, 1);
+    qemu_set_irq(board.a->out[1], PIN_NET_LOW);
+    g_assert_cmpint(board.b->in[0], ==, 0);
+    qemu_set_irq(board.a->out[1], PIN_NET_RELEASED);
+    g_assert_cmpint(board.b->in[0], ==, 1);
+    qemu_set_irq(board.a->out[0], 0);
+    g_assert_cmpint(board.b->in[0], ==, 0);
+    test_board_cleanup(&board);
+}
+
 static void test_tie(void) {
     TestBoard board;
     test_board_init(&board);
@@ -296,6 +319,7 @@ int main(int argc, char **argv) {
     g_test_add_func("/pin-net/wired-and", test_wired_and);
     g_test_add_func("/pin-net/drive-strength", test_drive_strength);
     g_test_add_func("/pin-net/external-pull", test_external_pull);
+    g_test_add_func("/pin-net/pull-to-supply", test_pull_to_supply);
     g_test_add_func("/pin-net/tie", test_tie);
     g_test_add_func("/pin-net/bidirectional", test_bidirectional);
     g_test_add_func("/pin-net/names", test_names);

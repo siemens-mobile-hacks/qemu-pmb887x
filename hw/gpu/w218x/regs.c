@@ -353,17 +353,21 @@ static const DebugRegField w218x_clk_test_cntl_fields[] = {
     { "UNK29",                  W218X_CLK_TEST_CNTL_UNK29,                  W218X_CLK_TEST_CNTL_UNK29_SHIFT,                    NULL,                                           0 },
 };
 
+static const DebugRegValue w218x_pwrmgt_cntl_fields_pwm_noml_fast_cond_values[] = {
+    { "ACTIVITY",   W218X_PWRMGT_CNTL_PWM_NOML_FAST_COND_ACTIVITY },
+};
+
 static const DebugRegField w218x_pwrmgt_cntl_fields[] = {
-    { "PWM_ENABLE",             W218X_PWRMGT_CNTL_PWM_ENABLE,           W218X_PWRMGT_CNTL_PWM_ENABLE_SHIFT,             NULL,   0 },
-    { "CG_DEBUG_PWM",           W218X_PWRMGT_CNTL_CG_DEBUG_PWM,         W218X_PWRMGT_CNTL_CG_DEBUG_PWM_SHIFT,           NULL,   0 },
-    { "PWM_MODE_REQ",           W218X_PWRMGT_CNTL_PWM_MODE_REQ,         W218X_PWRMGT_CNTL_PWM_MODE_REQ_SHIFT,           NULL,   0 },
-    { "PWM_WAKEUP_COND",        W218X_PWRMGT_CNTL_PWM_WAKEUP_COND,      W218X_PWRMGT_CNTL_PWM_WAKEUP_COND_SHIFT,        NULL,   0 },
-    { "PWM_FAST_NOML_HW_EN",    W218X_PWRMGT_CNTL_PWM_FAST_NOML_HW_EN,  W218X_PWRMGT_CNTL_PWM_FAST_NOML_HW_EN_SHIFT,    NULL,   0 },
-    { "PWM_NOML_FAST_HW_EN",    W218X_PWRMGT_CNTL_PWM_NOML_FAST_HW_EN,  W218X_PWRMGT_CNTL_PWM_NOML_FAST_HW_EN_SHIFT,    NULL,   0 },
-    { "PWM_FAST_NOML_COND",     W218X_PWRMGT_CNTL_PWM_FAST_NOML_COND,   W218X_PWRMGT_CNTL_PWM_FAST_NOML_COND_SHIFT,     NULL,   0 },
-    { "PWM_NOML_FAST_COND",     W218X_PWRMGT_CNTL_PWM_NOML_FAST_COND,   W218X_PWRMGT_CNTL_PWM_NOML_FAST_COND_SHIFT,     NULL,   0 },
-    { "PWM_IDLE_TIMER",         W218X_PWRMGT_CNTL_PWM_IDLE_TIMER,       W218X_PWRMGT_CNTL_PWM_IDLE_TIMER_SHIFT,         NULL,   0 },
-    { "UNK24",                  W218X_PWRMGT_CNTL_UNK24,                W218X_PWRMGT_CNTL_UNK24_SHIFT,                  NULL,   0 },
+    { "PWM_ENABLE",             W218X_PWRMGT_CNTL_PWM_ENABLE,           W218X_PWRMGT_CNTL_PWM_ENABLE_SHIFT,             NULL,                                               0 },
+    { "CG_DEBUG_PWM",           W218X_PWRMGT_CNTL_CG_DEBUG_PWM,         W218X_PWRMGT_CNTL_CG_DEBUG_PWM_SHIFT,           NULL,                                               0 },
+    { "PWM_MODE_REQ",           W218X_PWRMGT_CNTL_PWM_MODE_REQ,         W218X_PWRMGT_CNTL_PWM_MODE_REQ_SHIFT,           NULL,                                               0 },
+    { "PWM_WAKEUP_COND",        W218X_PWRMGT_CNTL_PWM_WAKEUP_COND,      W218X_PWRMGT_CNTL_PWM_WAKEUP_COND_SHIFT,        NULL,                                               0 },
+    { "PWM_FAST_NOML_HW_EN",    W218X_PWRMGT_CNTL_PWM_FAST_NOML_HW_EN,  W218X_PWRMGT_CNTL_PWM_FAST_NOML_HW_EN_SHIFT,    NULL,                                               0 },
+    { "PWM_NOML_FAST_HW_EN",    W218X_PWRMGT_CNTL_PWM_NOML_FAST_HW_EN,  W218X_PWRMGT_CNTL_PWM_NOML_FAST_HW_EN_SHIFT,    NULL,                                               0 },
+    { "PWM_FAST_NOML_COND",     W218X_PWRMGT_CNTL_PWM_FAST_NOML_COND,   W218X_PWRMGT_CNTL_PWM_FAST_NOML_COND_SHIFT,     NULL,                                               0 },
+    { "PWM_NOML_FAST_COND",     W218X_PWRMGT_CNTL_PWM_NOML_FAST_COND,   W218X_PWRMGT_CNTL_PWM_NOML_FAST_COND_SHIFT,     w218x_pwrmgt_cntl_fields_pwm_noml_fast_cond_values, ARRAY_SIZE(w218x_pwrmgt_cntl_fields_pwm_noml_fast_cond_values) },
+    { "PWM_IDLE_TIMER",         W218X_PWRMGT_CNTL_PWM_IDLE_TIMER,       W218X_PWRMGT_CNTL_PWM_IDLE_TIMER_SHIFT,         NULL,                                               0 },
+    { "UNK24",                  W218X_PWRMGT_CNTL_UNK24,                W218X_PWRMGT_CNTL_UNK24_SHIFT,                  NULL,                                               0 },
 };
 
 static const DebugRegField w218x_pwrmgt_cntl_2_fields[] = {

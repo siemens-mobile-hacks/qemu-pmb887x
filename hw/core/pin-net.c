@@ -29,6 +29,8 @@ struct PinNet {
     bool realized;
     int tie;
     int pull;
+    PinNet *pull_supply;
+    GPtrArray *pulled_nets;
     int level;
 };
 
@@ -64,6 +66,10 @@ static bool pin_net_has_level(PinNet *net, uint8_t level) {
     return false;
 }
 
+static int pin_net_get_pull(PinNet *net) {
+    return net->pull_supply ? net->pull_supply->level : net->pull;
+}
+
 static int pin_net_resolve_level(PinNet *net) {
     if (net->tie >= 0)
         return net->tie;
@@ -71,8 +77,9 @@ static int pin_net_resolve_level(PinNet *net) {
     int level = pin_net_and_levels(net, PIN_NET_LOW, PIN_NET_HIGH);
     if (level >= 0)
         return level;
-    if (net->pull >= 0)
-        return net->pull;
+    level = pin_net_get_pull(net);
+    if (level >= 0)
+        return level;
     level = pin_net_and_levels(net, PIN_NET_WEAK_LOW, PIN_NET_WEAK_HIGH);
     if (level >= 0)
         return level;
@@ -89,6 +96,8 @@ static void pin_net_update(PinNet *net) {
     net->level = level;
     for (guint i = 0; i < net->receivers->len; i++)
         qemu_set_irq(g_ptr_array_index(net->receivers, i), level);
+    for (guint i = 0; i < net->pulled_nets->len; i++)
+        pin_net_update(g_ptr_array_index(net->pulled_nets, i));
 }
 
 static void pin_net_handle_driver(void *opaque, int n, int level) {
@@ -132,6 +141,11 @@ void pin_net_tie(PinNet *net, bool level) {
 
 void pin_net_pull(PinNet *net, bool level) {
     net->pull = level;
+}
+
+void pin_net_pull_to(PinNet *net, PinNet *supply) {
+    net->pull_supply = supply;
+    g_ptr_array_add(supply->pulled_nets, net);
 }
 
 void pin_net_foreach_member(PinNet *net, PinNetMemberFunc *func, void *opaque) {
@@ -196,7 +210,7 @@ static bool pin_net_realize(PinNet *net, Error **errp) {
         error_setg(errp, "Net '%s' is tied to %s and also driven", net->name, net->tie ? "VCC" : "GND");
         return false;
     }
-    if (net->receivers->len && !drivers && net->tie < 0 && net->pull < 0) {
+    if (net->receivers->len && !drivers && net->tie < 0 && net->pull < 0 && !net->pull_supply) {
         error_setg(errp, "Net '%s' has inputs but no driver", net->name);
         return false;
     }
@@ -291,6 +305,7 @@ static void pin_net_init(Object *obj) {
     net->driver_levels = g_array_new(false, true, sizeof(uint8_t));
     net->drivers = g_ptr_array_new_with_free_func((GDestroyNotify) qemu_free_irq);
     net->receivers = g_ptr_array_new();
+    net->pulled_nets = g_ptr_array_new();
     net->tie = -1;
     net->pull = -1;
     net->level = -1;
@@ -303,6 +318,7 @@ static void pin_net_finalize(Object *obj) {
     g_array_free(net->members, true);
     g_array_free(net->driver_levels, true);
     g_ptr_array_free(net->receivers, true);
+    g_ptr_array_free(net->pulled_nets, true);
     g_free(net->name);
     g_free(net->label);
 }

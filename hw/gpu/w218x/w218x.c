@@ -5,6 +5,7 @@
 #include "qemu/bswap.h"
 #include "qemu/timer.h"
 #include "hw/core/irq.h"
+#include "hw/core/qdev-clock.h"
 
 #include "cfg_regs.h"
 #include "host_regs.h"
@@ -279,6 +280,10 @@ uint32_t w218x_mm_read(W218xState *s, uint32_t offset) {
             value = w218x_gpio_read(s, W218X_GPIO_GROUP_C);
             break;
 
+        case W218X_I2C_DATA:
+            value = w218x_i2c_read_data(s);
+            break;
+
         case W218X_MMREG_490:
             value = w218x_lcd_pads_read(s);
             break;
@@ -378,6 +383,16 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
                 w218x_cp_start_indirect(s, value);
             return;
 
+        case W218X_I2C_CNTL_0:
+            if (is_complete)
+                w218x_i2c_write_control(s, value);
+            return;
+
+        case W218X_I2C_DATA:
+            if (is_complete)
+                w218x_i2c_write_data(s, value);
+            return;
+
         case W218X_TIMER_COUNT:
         case W218X_TIMER_CNTL:
             w218x_timer_sync(s);
@@ -469,8 +484,19 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
         case W218X_PWM_CNTL3:
         case W218X_PWM_CNTL4:
         case W218X_PWM_PERIOD_HI:
+            w218x_gpio_update(s);
+            break;
+
         case W218X_PLL_32_REF_FB_DIV:
             w218x_gpio_update(s);
+            w218x_clock_update_camera(s);
+            break;
+
+        case W218X_PLL_REF_FB_DIV:
+        case W218X_PLL_CNTL:
+        case W218X_VCLK_CNTL:
+        case W218X_CAMERA_CNTL:
+            w218x_clock_update_camera(s);
             break;
 
         case W218X_MEM_EXT_CNTL:
@@ -735,6 +761,8 @@ static void w218x_reset_registers(W218xState *s) {
     s->read_latch.halves = 0;
     timer_del(&s->cli_timer);
     w218x_engine_reset(s);
+    w218x_i2c_reset(s);
+    w218x_clock_update_camera(s);
     w218x_irq_update(s);
     w218x_display_update(s);
     w218x_tft_cli_update(s);
@@ -743,9 +771,7 @@ static void w218x_reset_registers(W218xState *s) {
 }
 
 static uint8_t w218x_get_power_mode(W218xState *s) {
-    uint32_t sclk_source = s->mm[W218X_SCLK_CNTL / 4] & W218X_SCLK_CNTL_SCLK_SRC_SEL;
-
-    if (sclk_source == W218X_SCLK_CNTL_SCLK_SRC_SEL_PLL2)
+    if (w218x_clock_is_fast_mode(s))
         return 0;
     return (s->mm[W218X_PWRMGT_CNTL / 4] & W218X_PWRMGT_CNTL_PWM_MODE_REQ) >> W218X_PWRMGT_CNTL_PWM_MODE_REQ_SHIFT;
 }
@@ -911,6 +937,7 @@ static void w218x_unrealize(DeviceState *dev) {
     timer_del(&s->int0b_timer);
     timer_del(&s->engine.timer);
     timer_del(&s->cli_timer);
+    timer_del(&s->i2c.byte_timer);
     timer_del(&s->vblank_timer);
     timer_del(&s->tft_cli.line_timer);
     timer_del(&s->gpio.pwm_timer);
@@ -959,6 +986,8 @@ static void w218x_init(Object *obj) {
     w218x_display_init(s);
     w218x_tft_cli_init(s);
     w218x_cli_init(s);
+    w218x_i2c_init(s);
+    s->vip0clko = qdev_init_clock_out(dev, "VIP0CLKO");
     w218x_engine_init(s);
 }
 
