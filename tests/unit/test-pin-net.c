@@ -159,8 +159,13 @@ static void test_drive_strength(void) {
     g_assert_cmpint(board.b->in[0], ==, 0);
     qemu_set_irq(board.a->out[1], PIN_NET_RELEASED);
     g_assert_cmpint(board.b->in[0], ==, 1);
+    qemu_set_irq(board.a->out[1], PIN_NET_LEAK_LOW);
+    g_assert_cmpint(board.b->in[0], ==, 1);
+    qemu_set_irq(board.a->out[1], PIN_NET_RELEASED);
     qemu_set_irq(board.a->out[0], PIN_NET_RELEASED);
     g_assert_cmpint(board.b->in[0], ==, 1);
+    qemu_set_irq(board.a->out[1], PIN_NET_LEAK_LOW);
+    g_assert_cmpint(board.b->in[0], ==, 0);
     test_board_cleanup(&board);
 }
 

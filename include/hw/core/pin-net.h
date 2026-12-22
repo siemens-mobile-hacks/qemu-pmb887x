@@ -12,9 +12,9 @@
  * Drivers signal one of the levels below through qemu_set_irq(). Plain
  * device outputs only use 0 and 1. Several strong drivers form a wired AND.
  * Without a strong driver an external pull resistor of the net decides,
- * then the weak levels that model the pull resistors inside pads. A released
- * driver does not affect the net, and a net with no defined level keeps its
- * last one.
+ * then the weak levels that model the pull resistors inside pads, then the
+ * leakage of a pad that has discharged the net. A released driver does not
+ * affect the net, and a net with no defined level keeps its last one.
  */
 enum PinNetLevel {
     PIN_NET_LOW = 0,
@@ -22,6 +22,7 @@ enum PinNetLevel {
     PIN_NET_WEAK_LOW = 2,
     PIN_NET_WEAK_HIGH = 3,
     PIN_NET_RELEASED = 4,
+    PIN_NET_LEAK_LOW = 5,
 };
 
 #define TYPE_PIN_NET "pin-net"

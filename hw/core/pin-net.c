@@ -56,6 +56,14 @@ static int pin_net_and_levels(PinNet *net, uint8_t low, uint8_t high) {
     return driven ? 1 : -1;
 }
 
+static bool pin_net_has_level(PinNet *net, uint8_t level) {
+    for (guint i = 0; i < net->driver_levels->len; i++) {
+        if (g_array_index(net->driver_levels, uint8_t, i) == level)
+            return true;
+    }
+    return false;
+}
+
 static int pin_net_resolve_level(PinNet *net) {
     if (net->tie >= 0)
         return net->tie;
@@ -68,6 +76,8 @@ static int pin_net_resolve_level(PinNet *net) {
     level = pin_net_and_levels(net, PIN_NET_WEAK_LOW, PIN_NET_WEAK_HIGH);
     if (level >= 0)
         return level;
+    if (pin_net_has_level(net, PIN_NET_LEAK_LOW))
+        return 0;
     return net->level;
 }
 
@@ -84,7 +94,7 @@ static void pin_net_update(PinNet *net) {
 static void pin_net_handle_driver(void *opaque, int n, int level) {
     PinNet *net = opaque;
 
-    assert(level >= PIN_NET_LOW && level <= PIN_NET_RELEASED);
+    assert(level >= PIN_NET_LOW && level <= PIN_NET_LEAK_LOW);
     g_array_index(net->driver_levels, uint8_t, n) = level;
     pin_net_update(net);
 }
