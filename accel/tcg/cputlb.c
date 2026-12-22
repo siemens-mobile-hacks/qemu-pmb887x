@@ -1274,8 +1274,10 @@ static inline void tlb_set_compare(CPUTLBEntryFull *full, CPUTLBEntry *ent,
  * (accepts callbacks, ioeventfd writes, with-attrs ops, sizes outside
  * the impl range) keep the mask empty and take the stock path.
  */
-static void tlb_resolve_io_dispatch(CPUTLBEntryFull *full, MemoryRegion *mr)
+static void tlb_resolve_io_dispatch(CPUTLBEntryFull *full,
+                                    const MemoryRegionSection *section)
 {
+    MemoryRegion *mr = section->mr;
     const MemoryRegionOps *ops;
     unsigned min, max, s;
     bool dev_be;
@@ -1321,7 +1323,11 @@ static void tlb_resolve_io_dispatch(CPUTLBEntryFull *full, MemoryRegion *mr)
         if (ops->read) {
             full->io_rmask |= 1u << s;
         }
-        if (ops->write && !mr->ioeventfd_nb) {
+        /*
+         * A write gate may close without a TLB flush: the direct call
+         * would not see it, the stock path looks at every store.
+         */
+        if (ops->write && !mr->ioeventfd_nb && !section->write_gate) {
             full->io_wmask |= 1u << s;
         }
     }
@@ -1385,7 +1391,7 @@ static void tlb_resolve_io_subpage(CPUTLBEntryFull *full,
     if (!leaf) {
         return;
     }
-    tlb_resolve_io_dispatch(full, leaf->mr);
+    tlb_resolve_io_dispatch(full, leaf);
     if (!full->io_rmask && !full->io_wmask) {
         return;   /* no fast path installed: the masks keep it unused */
     }
@@ -1413,13 +1419,12 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
     CPUTLBDesc *desc = &tlb->d[mmu_idx];
     MemoryRegionSection *section;
     unsigned int index, read_flags, write_flags;
-    const MemoryRegionSection *write_section;
     uintptr_t addend;
     CPUTLBEntry *te, tn;
     hwaddr iotlb, xlat, sz, paddr_page;
     vaddr addr_page;
     int asidx, wp_flags, prot;
-    bool is_ram, is_romd;
+    bool is_ram, is_romd, discard_writes;
 
     assert_cpu_is_self(cpu);
 
@@ -1436,7 +1441,7 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
     asidx = cpu_asidx_from_attrs(cpu, full->attrs);
     section = address_space_translate_for_iotlb(cpu, asidx, paddr_page,
                                                 &xlat, &sz, full->attrs, &prot,
-                                                &write_section);
+                                                &discard_writes);
     assert(sz >= TARGET_PAGE_SIZE);
 
     tlb_debug("vaddr=%016" VADDR_PRIx " paddr=0x" HWADDR_FMT_plx
@@ -1469,7 +1474,7 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
          * the page is actually writable.
          */
         if (prot & PAGE_WRITE) {
-            if (write_section->tlb_write_flags & TLB_DISCARD_WRITE) {
+            if (discard_writes) {
                 write_flags |= TLB_DISCARD_WRITE;
             } else if (physical_memory_is_clean(iotlb)) {
                 write_flags |= TLB_NOTDIRTY;
@@ -1478,7 +1483,7 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
     } else {
         /* I/O or ROMD */
         iotlb = xlat;
-        write_flags |= write_section->tlb_write_flags;
+        write_flags |= discard_writes ? TLB_DISCARD_WRITE : TLB_MMIO;
         if (!is_romd) {
             read_flags |= TLB_MMIO;
         }
@@ -1565,7 +1570,7 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
     full = &desc->fulltlb[index];
     full->xlat_offset = iotlb - addr_page;
     full->section = section;
-    tlb_resolve_io_dispatch(full, section->mr);
+    tlb_resolve_io_dispatch(full, section);
     if (unlikely(section->mr->subpage)) {
         tlb_resolve_io_subpage(full, section, xlat + (addr - addr_page));
     }
@@ -3227,6 +3232,9 @@ static uint64_t do_st_mmio_leN(CPUState *cpu, CPUTLBEntryFull *full,
     mr = section->mr;
 
     BQL_LOCK_GUARD();
+    if (unlikely(memory_region_section_discards_writes(section))) {
+        return size == 8 ? 0 : val_le >> (size * 8);
+    }
     return int_st_mmio_leN(cpu, full, val_le, addr, size, mmu_idx,
                            ra, mr, mr_offset);
 }
@@ -3325,6 +3333,9 @@ static uint64_t do_st16_mmio_leN(CPUState *cpu, CPUTLBEntryFull *full,
     mr = section->mr;
 
     BQL_LOCK_GUARD();
+    if (unlikely(memory_region_section_discards_writes(section))) {
+        return size == 16 ? 0 : int128_gethi(val_le) >> ((size - 8) * 8);
+    }
     int_st_mmio_leN(cpu, full, int128_getlo(val_le), addr, 8,
                     mmu_idx, ra, mr, mr_offset);
     return int_st_mmio_leN(cpu, full, int128_gethi(val_le), addr + 8,

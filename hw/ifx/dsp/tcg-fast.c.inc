@@ -1064,8 +1064,9 @@ static void tcg_fast_discover(TeakTcgCore *core, uint32_t pc) {
         tcg_fast_sites[index] = (teak_tcg_fast_site_t) { .loop = loop, .delta = delta };
         for (size_t k = 0; k < loop->count; k++)
             tcg_fast_map[(loop->instructions[k].address + delta) & TEAK_PROGRAM_ADDRESS_MASK] = index + 1;
-        /* tcg_cache_block() bumped tcg_block_cache_generation just before */
         tcg_fast_map_epoch++;
+        /* a chain link into the loop would run past the map */
+        tcg_block_cache_generation++;
         return;
     }
 }

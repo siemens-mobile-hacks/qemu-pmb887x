@@ -33,7 +33,6 @@
 #endif /* CONFIG_TCG */
 
 #include "exec/cputlb.h"
-#include "exec/tlb-flags.h"
 #include "exec/page-protection.h"
 #include "exec/tb-flush.h"
 #include "exec/target_page.h"
@@ -450,7 +449,7 @@ static MemoryRegionSection address_space_translate_iommu(IOMMUMemoryRegion *iomm
                                                          AddressSpace **target_as,
                                                          MemTxAttrs attrs)
 {
-    bool discard = false;
+    MemoryRegion *closed_gate = NULL;
     hwaddr page_mask = (hwaddr)-1;
 
     do {
@@ -463,7 +462,9 @@ static MemoryRegionSection address_space_translate_iommu(IOMMUMemoryRegion *iomm
             hwaddr offset = addr - section->offset_within_region;
             Int128 left = int128_sub(section->size, int128_make64(offset));
             *plen_out = int128_get64(int128_min(left, int128_make64(*plen_out)));
-            discard |= section->discard_writes;
+            if (memory_region_section_discards_writes(section)) {
+                closed_gate = section->write_gate;
+            }
         }
 
         if (imrc->attrs_to_index) {
@@ -494,7 +495,9 @@ static MemoryRegionSection address_space_translate_iommu(IOMMUMemoryRegion *iomm
         *page_mask_out = page_mask;
     }
     MemoryRegionSection target = *section;
-    target.discard_writes |= discard;
+    if (closed_gate) {
+        target.write_gate = closed_gate;
+    }
     return target;
 
 unassigned:
@@ -610,7 +613,7 @@ static MemoryRegion *flatview_translate_access(FlatView *fv, hwaddr addr,
                                     is_write, true, &as, attrs);
     mr = section.mr;
     if (discard) {
-        *discard = is_write && section.discard_writes && !attrs.debug;
+        *discard = is_write && !attrs.debug && memory_region_section_discards_writes(&section);
         if (unlikely(*discard) && !memory_region_is_ram(mr)) {
             hwaddr offset = *xlat - section.offset_within_region;
             Int128 left = int128_sub(section.size, int128_make64(offset));
@@ -728,12 +731,30 @@ void tcg_iommu_init_notifier_list(CPUState *cpu)
     cpu->iommu_notifiers = g_array_new(false, true, sizeof(TCGIOMMUNotifier *));
 }
 
+/*
+ * The write gate state goes into a TLB entry, so a later change of the gate
+ * must flush the TLBs. Setting the flag before reading the state guarantees
+ * that a concurrent change is either seen here or followed by a flush.
+ */
+static bool section_cache_discard_writes(const MemoryRegionSection *section)
+{
+    MemoryRegion *gate = section->write_gate;
+
+    if (!gate) {
+        return false;
+    }
+    if (!qatomic_read(&gate->discard_writes_cached)) {
+        qatomic_set_mb(&gate->discard_writes_cached, true);
+    }
+    return qatomic_read(&gate->discard_writes);
+}
+
 /* Called from RCU critical section */
 MemoryRegionSection *
 address_space_translate_for_iotlb(CPUState *cpu, int asidx, hwaddr orig_addr,
                                   hwaddr *xlat, hwaddr *plen,
                                   MemTxAttrs attrs, int *prot,
-                                  const MemoryRegionSection **write_section)
+                                  bool *discard_writes)
 {
     MemoryRegionSection *section;
     IOMMUMemoryRegion *iommu_mr;
@@ -744,10 +765,11 @@ address_space_translate_for_iotlb(CPUState *cpu, int asidx, hwaddr orig_addr,
     AddressSpaceDispatch *d = address_space_to_dispatch(cpu->cpu_ases[asidx].as);
 
     section = address_space_translate_internal(d, addr, &addr, plen, false);
-    *write_section = section;
+    *discard_writes = false;
     while ((iommu_mr = memory_region_get_iommu(section->mr))) {
         imrc = memory_region_get_iommu_class_nocheck(iommu_mr);
 
+        *discard_writes |= section_cache_discard_writes(section);
         iommu_idx = memory_region_iommu_attrs_to_index(iommu_mr, attrs);
         tcg_register_iommu_notifier(cpu, iommu_mr, iommu_idx);
         /* We need all the permissions, so pass IOMMU_NONE so the IOMMU
@@ -773,9 +795,10 @@ address_space_translate_for_iotlb(CPUState *cpu, int asidx, hwaddr orig_addr,
 
         d = flatview_to_dispatch(address_space_to_flatview(iotlb.target_as));
         section = address_space_translate_internal(d, addr, &addr, plen, false);
-        if (!(*write_section)->discard_writes) {
-            *write_section = section;
-        }
+    }
+
+    if (memory_region_is_ram(section->mr)) {
+        *discard_writes |= section->readonly || section_cache_discard_writes(section);
     }
 
     assert(!memory_region_is_iommu(section->mr));
@@ -793,7 +816,7 @@ translate_fail:
      */
     assert((orig_addr & ~TARGET_PAGE_MASK) == 0);
     *xlat = orig_addr;
-    *write_section = &d->map.sections[PHYS_SECTION_UNASSIGNED];
+    *discard_writes = false;
     return &d->map.sections[PHYS_SECTION_UNASSIGNED];
 }
 
@@ -1464,17 +1487,6 @@ static int subpage_register(subpage_t *mmio, uint32_t start, uint32_t end,
                             uint16_t section);
 static subpage_t *subpage_init(FlatView *fv, hwaddr base);
 
-static void phys_section_update_write_flags(MemoryRegionSection *section)
-{
-    bool ram = memory_region_is_ram(section->mr);
-    uint32_t flags = ram ? 0 : TLB_MMIO;
-
-    if (section->discard_writes || (ram && section->readonly)) {
-        flags = TLB_DISCARD_WRITE;
-    }
-    qatomic_set(&section->tlb_write_flags, flags);
-}
-
 static uint16_t phys_section_add(PhysPageMap *map,
                                  MemoryRegionSection *section)
 {
@@ -1484,7 +1496,6 @@ static uint16_t phys_section_add(PhysPageMap *map,
                                 map->sections_nb_alloc);
     }
     map->sections[map->sections_nb] = *section;
-    phys_section_update_write_flags(&map->sections[map->sections_nb]);
     memory_region_ref(section->mr);
     return map->sections_nb++;
 }
@@ -3218,7 +3229,6 @@ void address_space_dispatch_update_sections(
 
         if (i != PHYS_SECTION_UNASSIGNED && !section->mr->subpage) {
             update_section(fv, section);
-            phys_section_update_write_flags(section);
         }
     }
 }
@@ -3293,6 +3303,11 @@ static void tcg_commit_cpu(CPUState *cpu, run_on_cpu_data data)
 {
     CPUAddressSpace *cpuas = data.host_ptr;
 
+    if (!cpuas) {   /* address_space_flush_tlbs() */
+        tlb_flush(cpu);
+        return;
+    }
+
     /*
      * The topology of this AS changed.  Drop only the entries that
      * translate into one of the changed ranges - a full tlb_flush()
@@ -3316,16 +3331,31 @@ static void tcg_commit_cpu(CPUState *cpu, run_on_cpu_data data)
     cpuas->pend_all = false;
 }
 
+static void tcg_queue_tlb_flush(CPUState *cpu, CPUAddressSpace *cpuas)
+{
+    /*
+     * Queueing the work function will kick the cpu back to
+     * the main loop, which will end the RCU critical section and reclaim
+     * the memory data structures.
+     *
+     * That said, the listener is also called during realize, before
+     * all of the tcg machinery for run-on is initialized: thus halt_cond.
+     */
+    if (cpu->halt_cond) {
+        async_run_on_cpu(cpu, tcg_commit_cpu, RUN_ON_CPU_HOST_PTR(cpuas));
+    } else {
+        tcg_commit_cpu(cpu, RUN_ON_CPU_HOST_PTR(cpuas));
+    }
+}
+
 static void tcg_commit(MemoryListener *listener)
 {
     CPUAddressSpace *cpuas;
-    CPUState *cpu;
 
     assert(tcg_enabled());
     /* since each CPU stores ram addresses in its TLB cache, we must
        reset the modified entries */
     cpuas = container_of(listener, CPUAddressSpace, tcg_as_listener);
-    cpu = cpuas->cpu;
 
     /*
      * If a FlatView variant was recycled since the last flush, entries
@@ -3341,19 +3371,15 @@ static void tcg_commit(MemoryListener *listener)
     if (memory_topology_commit_full()) {
         cpuas->jmp_flush = true;
     }
+    tcg_queue_tlb_flush(cpuas->cpu, cpuas);
+}
 
-    /*
-     * Queueing the work function will kick the cpu back to
-     * the main loop, which will end the RCU critical section and reclaim
-     * the memory data structures.
-     *
-     * That said, the listener is also called during realize, before
-     * all of the tcg machinery for run-on is initialized: thus halt_cond.
-     */
-    if (cpu->halt_cond) {
-        async_run_on_cpu(cpu, tcg_commit_cpu, RUN_ON_CPU_HOST_PTR(cpuas));
-    } else {
-        tcg_commit_cpu(cpu, RUN_ON_CPU_HOST_PTR(cpuas));
+void address_space_flush_tlbs(void)
+{
+    CPUState *cpu;
+
+    CPU_FOREACH(cpu) {
+        tcg_queue_tlb_flush(cpu, NULL);
     }
 }
 
@@ -4101,7 +4127,7 @@ int64_t address_space_cache_init(MemoryRegionCache *cache,
 
     mr = cache->mrs.mr;
     memory_region_ref(mr);
-    if (!(is_write && cache->mrs.discard_writes) &&
+    if (!(is_write && memory_region_section_discards_writes(&cache->mrs)) &&
         memory_access_is_direct(mr, is_write, MEMTXATTRS_UNSPECIFIED)) {
         /* We don't care about the memory attributes here as we're only
          * doing this if we found actual RAM, which behaves the same
@@ -4173,7 +4199,7 @@ static inline MemoryRegion *address_space_translate_cached(
         target = &section;
     }
     if (discard) {
-        *discard = is_write && target->discard_writes && !attrs.debug;
+        *discard = is_write && !attrs.debug && memory_region_section_discards_writes(target);
     }
     return target->mr;
 }

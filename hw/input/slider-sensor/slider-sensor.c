@@ -82,7 +82,7 @@ static void slider_sensor_init(Object *obj) {
 }
 
 static const Property slider_sensor_properties[] = {
-    DEFINE_PROP_UINT32("travel_ms", SliderSensorState, travel_ms, 200),
+    DEFINE_PROP_UINT32("travel-ms", SliderSensorState, travel_ms, 200),
 };
 
 static void slider_sensor_class_init(ObjectClass *klass, const void *_data) {

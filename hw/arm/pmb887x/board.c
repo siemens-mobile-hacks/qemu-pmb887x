@@ -22,9 +22,9 @@
 
 #include "hw/arm/pmb887x/board/board.h"
 #include "hw/arm/pmb887x/board/devices.h"
-#include "hw/arm/pmb887x/board/dsp.h"
 #include "hw/arm/pmb887x/board/gpio.h"
 #include "hw/arm/pmb887x/board/startup.h"
+#include "hw/arm/pmb887x/utils/toml.h"
 
 #define TYPE_PMB887X_MACHINE MACHINE_TYPE_NAME("pmb887x")
 
@@ -80,32 +80,38 @@ static DeviceState *pmb887x_soc_find(DeviceState *soc, const char *name) {
 	return (DeviceState *) object_dynamic_cast(object_resolve_path_component(OBJECT(soc), name), TYPE_DEVICE);
 }
 
-static DeviceState *pmb887x_soc_new(pmb887x_machine_t *machine) {
-	const pmb887x_board_t *board = pmb887x_board();
-	ObjectClass *klass = object_class_by_name(board->cpu_type);
-	if (!klass || !object_class_dynamic_cast(klass, TYPE_PMB887X_SOC) || object_class_is_abstract(klass)) {
-		error_report("Invalid CPU type: %s", board->cpu_type);
-		exit(EXIT_FAILURE);
-	}
+static DeviceState *pmb887x_soc_new(pmb887x_machine_t *machine, toml_datum_t config) {
+	toml_datum_t type = toml_table_get(config, TOML_STRING, "type", true);
+	ObjectClass *klass = object_class_by_name(type.u.s);
+	if (!klass || !object_class_dynamic_cast(klass, TYPE_PMB887X_SOC) || object_class_is_abstract(klass))
+		toml_fail(type, "Unknown SoC type '%s'", type.u.s);
 
-	DeviceState *soc = qdev_new(board->cpu_type);
+	DeviceState *soc = qdev_new(type.u.s);
+	soc->id = g_strdup("soc");
 	object_property_add_child(OBJECT(machine), "soc", OBJECT(soc));
 	object_unref(OBJECT(soc));
 
-	static const char *const ids[][2] = {
-		{ "board.cpu.rev", "revision" },
-		{ "board.cpu.uid0", "uid0" },
-		{ "board.cpu.uid1", "uid1" },
-		{ "board.cpu.uid2", "uid2" },
-	};
-	for (size_t i = 0; i < ARRAY_SIZE(ids); i++) {
-		toml_datum_t value = toml_table_get(board->config, TOML_INT64, ids[i][0], false);
-		if (value.type != TOML_UNKNOWN)
-			qdev_prop_set_uint32(soc, ids[i][1], toml_table_get_uint32(board->config, ids[i][0], 0, true));
-	}
+	pmb887x_board_init_device_props(soc, config);
 	qdev_prop_set_bit(soc, "memory-timing", machine->memory_timing);
 	qdev_prop_set_bit(soc, "stop-on-exception", machine->stop_on_exception);
 	return soc;
+}
+
+static void pmb887x_soc_init_module_props(DeviceState *soc, toml_datum_t config) {
+	for (int i = 0; i < config.u.tab.size; i++) {
+		const char *name = config.u.tab.key[i];
+		if (strcmp(name, "type") == 0 || strcmp(name, "props") == 0)
+			continue;
+
+		toml_datum_t module = toml_table_get(config, TOML_TABLE, name, true);
+		DeviceState *dev = pmb887x_soc_find(soc, name);
+		if (!dev)
+			toml_fail(module, "Unknown SoC module '%s'", name);
+		toml_table_get(module, TOML_TABLE, "props", true);
+		if (module.u.tab.size != 1)
+			toml_fail(module, "SoC module '%s' accepts only 'props'", name);
+		pmb887x_board_init_device_props(dev, module);
+	}
 }
 
 static void pmb887x_soc_set_quirks(DeviceState *soc) {
@@ -122,23 +128,11 @@ static void pmb887x_soc_set_quirks(DeviceState *soc) {
 
 		for (size_t j = 0; j < module_quirks.u.tab.size; j++) {
 			const char *quirk = module_quirks.u.tab.key[j];
-			g_autofree char *prop = g_strdup_printf("quirk_%s", quirk);
+			g_autofree char *prop = g_strdup_printf("quirk-%s", quirk);
 			bool enabled = toml_table_get_bool(module_quirks, quirk, false, true);
 			object_property_set_bool(OBJECT(dev), prop, enabled, &error_fatal);
 		}
 	}
-}
-
-static void pmb887x_soc_configure(pmb887x_machine_t *machine, DeviceState *soc) {
-	if (machine->has_quirks)
-		pmb887x_soc_set_quirks(soc);
-
-	// [rtc] format = "unix" | "calendar": how the firmware reads CNT at
-	// power-on (see rtc.c); LG boards set calendar in their config.
-	qdev_prop_set_string(pmb887x_soc_find(soc, "RTC"), "cnt-format",
-		toml_table_get_string(pmb887x_board()->config, "rtc.format", "unix", false));
-	pmb887x_board_init_dsp(pmb887x_soc_find(soc, "DSP"));
-	qdev_connect_gpio_out_named(soc, "RESET_REQUEST", 0, qemu_allocate_irq(pmb887x_power_reset, NULL, 0));
 }
 
 static void pmb887x_connect_uarts(DeviceState *const ports[], size_t count) {
@@ -191,10 +185,14 @@ static void pmb887x_init(MachineState *machine) {
 	pmb887x_board_init(pmb887x_machine->board);
 	pmb887x_board_t *board = pmb887x_board();
 
-	DeviceState *soc = pmb887x_soc_new(pmb887x_machine);
+	toml_datum_t soc_config = toml_table_get(board->config, TOML_TABLE, "soc", true);
+	DeviceState *soc = pmb887x_soc_new(pmb887x_machine, soc_config);
 	board->soc = soc;
 	board->nets = PIN_NET_LIST(object_resolve_path_component(OBJECT(soc), "nets"));
-	pmb887x_soc_configure(pmb887x_machine, soc);
+	pmb887x_soc_init_module_props(soc, soc_config);
+	if (pmb887x_machine->has_quirks)
+		pmb887x_soc_set_quirks(soc);
+	qdev_connect_gpio_out_named(soc, "RESET_REQUEST", 0, qemu_allocate_irq(pmb887x_power_reset, NULL, 0));
 
 	DeviceState *usif = pmb887x_soc_find(soc, "USIF");
 	if (!usif && qemu_chr_find("USIF")) {

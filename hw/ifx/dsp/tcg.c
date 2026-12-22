@@ -145,12 +145,12 @@ struct TeakTcgBlockCacheEntry {
     TeakTcgBlockCacheEntry *next;
     uint64_t cache_id;
     uint32_t program_context;
-    uint32_t block_repeat_end[TEAK_BLOCK_REPEAT_LEVELS];
+    uint32_t block_repeat_end;
     uint8_t block_repeat_level;
     bool block_repeat_active;
+    bool reaches_block_repeat_end;
+    bool uses_block_repeat_level;
     bool repeat_resume;
-    /* the decode depends on no block-repeat state but repeat_resume */
-    bool level_free;
     /* what a chain link reads, next to the lookup keys */
     bool dynamic_cycles;
     /* WASM PORT FAST PATH (removable): P1; tcg_fast_map[pc] != 0, as of fast_epoch */
@@ -1956,52 +1956,56 @@ static uint8_t tcg_active_block_repeat_slots(const TeakState *state) {
     return state->lp ? teak_block_repeat_slot(state->bcn) + 1 : 0;
 }
 
-static bool tcg_same_block_repeat_ends(const uint32_t *cached_ends, const uint32_t *current_ends, uint8_t slots) {
-    for (uint8_t i = 0; i < slots; i++) {
-        if (cached_ends[i] != current_ends[i])
-            return false;
-    }
-    return true;
+static uint32_t tcg_active_block_repeat_end(const TeakState *state) {
+    return state->block_repeat_end[teak_block_repeat_slot(state->bcn)];
 }
 
-static bool tcg_block_overlaps(const TeakTcgBlock *block, uint32_t start, uint32_t end) {
-    return block->pc <= end && block->pc + block->words - 1 >= start;
+/* The decoder compares the active block repeat end with every word of the block and with the two words after it. */
+static bool tcg_block_reaches_repeat_end(const TeakTcgCore *core, const TeakTcgBlock *block) {
+    uint16_t distance = tcg_active_block_repeat_end(&core->state) - block->pc;
+
+    return tcg_block_repeat_visible(core) && distance <= block->words + 1;
+}
+
+static bool tcg_block_uses_repeat_level(const TeakTcgBlock *block) {
+    bool sets_block_repeat = block->block_repeat_setup_level[block->instruction_count - 1] != UINT8_MAX;
+
+    return sets_block_repeat || block->splits_block_repeat_end;
+}
+
+static inline QEMU_ALWAYS_INLINE bool tcg_entry_matches_block_repeat(const TeakTcgCore *core,
+    const TeakTcgBlockCacheEntry *entry) {
+    const TeakState *state = &core->state;
+
+    if (entry->reaches_block_repeat_end != tcg_block_reaches_repeat_end(core, &entry->block))
+        return false;
+    if (entry->reaches_block_repeat_end && entry->block_repeat_end != tcg_active_block_repeat_end(state))
+        return false;
+    /* a block that is a whole loop body has the level and the start in its code */
+    if (entry->block.repeat_body_level != 0 && (entry->block.repeat_body_level != state->bcn ||
+            entry->block.pc != state->block_repeat_start[teak_block_repeat_slot(state->bcn)]))
+        return false;
+    if (!entry->uses_block_repeat_level)
+        return true;
+    return entry->block_repeat_level == state->bcn && entry->block_repeat_active == tcg_block_repeat_visible(core);
 }
 
 static inline QEMU_ALWAYS_INLINE bool tcg_cached_entry_matches(const TeakTcgCore *core,
     const TeakTcgBlockCacheEntry *entry) {
-    uint8_t level = core->state.bcn;
     bool same_cache = entry->cache_id == core->cache_id;
     bool same_context = entry->program_context == core->program_context;
     bool same_repeat = entry->repeat_resume == core->state.repeat_active;
+    bool same_split = !entry->block.splits_block_repeat_end ||
+        entry->block.block_repeat_start == core->state.block_repeat_start[entry->block.block_repeat_slot];
     bool same_fetch = entry->block.fetch_split == core->state.fetch_split_pending &&
         (!entry->block.fetch_split || entry->block.fetch_split_target == core->state.fetch_split_target);
 
-    if (!same_cache || !same_context || !same_repeat || !same_fetch)
+    if (!same_cache || !same_context || !same_repeat || !same_split || !same_fetch)
         return false;
     if (entry->mode.specialized &&
         !tcg_mode_is_compatible(entry->mode, tcg_mode_from_state(&core->state)))
         return false;
-    /*
-     * A level-free block outside the active repeat body decodes the
-     * same at any nesting: the routines a loop body calls are reached
-     * under every loop in the program.
-     */
-    if (entry->level_free) {
-        if (!tcg_block_repeat_visible(core))
-            return true;
-        uint8_t slot = teak_block_repeat_slot(level);
-        if (!tcg_block_overlaps(&entry->block, core->state.block_repeat_start[slot],
-                core->state.block_repeat_end[slot]))
-            return true;
-    }
-    bool same_level = entry->block_repeat_level == level;
-    bool same_active = entry->block_repeat_active == tcg_block_repeat_visible(core);
-    bool same_split = !entry->block.splits_block_repeat_end ||
-        entry->block.block_repeat_start == core->state.block_repeat_start[entry->block.block_repeat_slot];
-    return same_level && same_active && same_split &&
-        tcg_same_block_repeat_ends(entry->block_repeat_end, core->state.block_repeat_end,
-            tcg_active_block_repeat_slots(&core->state));
+    return tcg_entry_matches_block_repeat(core, entry);
 }
 
 static inline QEMU_ALWAYS_INLINE TeakTcgBlockCacheEntry *tcg_find_cached_entry_fast(TeakTcgCore *core) {
@@ -2080,32 +2084,18 @@ static void tcg_cache_block(
 #endif
     entry->cache_id = core->cache_id;
     entry->program_context = core->program_context;
-    memcpy(entry->block_repeat_end, core->state.block_repeat_end, sizeof(entry->block_repeat_end));
+    entry->block_repeat_end = tcg_active_block_repeat_end(&core->state);
     entry->block_repeat_level = core->state.bcn;
     entry->block_repeat_active = tcg_block_repeat_visible(core);
+    entry->reaches_block_repeat_end = tcg_block_reaches_repeat_end(core, block);
+    entry->uses_block_repeat_level = tcg_block_uses_repeat_level(block);
     entry->repeat_resume = block->repeat_resume;
-    /*
-     * tcg_decode_block() reads the block-repeat state only for a repeat
-     * setup, a break, and instructions inside the active body, and the
-     * emitted code takes it from the setup levels it recorded.
-     */
-    uint8_t slot = teak_block_repeat_slot(core->state.bcn);
-    entry->level_free = !tcg_block_repeat_visible(core) ||
-        !tcg_block_overlaps(block, core->state.block_repeat_start[slot], core->state.block_repeat_end[slot]);
-    if (block->ends_block_repeat || block->breaks_at_block_repeat_end || block->splits_block_repeat_end)
-        entry->level_free = false;
-    for (size_t i = 0; i < block->instruction_count && entry->level_free; i++) {
-        const TeakInsn *instruction = &block->instructions[i];
-        if (tcg_is_block_repeat(instruction) || instruction->opcode == TEAK_OP_BREAK)
-            entry->level_free = false;
-    }
     entry->succ_epoch = 0;
     entry->succ[0] = NULL;
     entry->succ[1] = NULL;
     entry->mode = mode;
     entry->next = tcg_block_cache[block->pc];
     tcg_block_cache[block->pc] = entry;
-    tcg_block_cache_generation++;
     tcg_block_cache_epoch++;
 }
 
@@ -5327,10 +5317,6 @@ static bool tcg_block_repeat_setup_valid(const TeakTcgCore *core, const TeakInsn
 
     bool nested_lc = core->state.lp && instruction->register_code == 30;
     return !nested_lc;
-}
-
-static uint32_t tcg_active_block_repeat_end(const TeakState *state) {
-    return state->block_repeat_end[teak_block_repeat_slot(state->bcn)];
 }
 
 static bool tcg_active_block_repeat_instruction_valid(const TeakTcgCore *core, const TeakInsn *instruction) {
