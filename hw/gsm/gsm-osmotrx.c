@@ -350,15 +350,17 @@ static int gsm_osmotrx_open_socket(GSMOsmoTrx *trx, uint16_t local_port, uint16_
     struct sockaddr_in local = {
         .sin_family = AF_INET,
         .sin_port = htons(local_port),
+        .sin_addr.s_addr = htonl(INADDR_ANY),
+    };
+    struct sockaddr_in remote = {
+        .sin_family = AF_INET,
+        .sin_port = htons(remote_port),
     };
 
-    if (inet_pton(AF_INET, trx->address, &local.sin_addr) != 1) {
+    if (inet_pton(AF_INET, trx->address, &remote.sin_addr) != 1) {
         error_setg(errp, "gsm-osmotrx: invalid IPv4 address '%s'", trx->address);
         return -1;
     }
-
-    struct sockaddr_in remote = local;
-    remote.sin_port = htons(remote_port);
 
     int fd = qemu_socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) {
@@ -366,7 +368,7 @@ static int gsm_osmotrx_open_socket(GSMOsmoTrx *trx, uint16_t local_port, uint16_
         return -1;
     }
     if (bind(fd, (struct sockaddr *) &local, sizeof(local)) < 0) {
-        error_setg_errno(errp, errno, "gsm-osmotrx: cannot bind %s:%u", trx->address, local_port);
+        error_setg_errno(errp, errno, "gsm-osmotrx: cannot bind UDP port %u", local_port);
         close(fd);
         return -1;
     }
