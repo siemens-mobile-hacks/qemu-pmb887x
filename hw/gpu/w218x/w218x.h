@@ -2,6 +2,7 @@
 #ifndef HW_GPU_W218X_H
 #define HW_GPU_W218X_H
 
+#include "qemu/timer.h"
 #include "hw/core/static-memory-bus.h"
 #include "hw/ssi/ssi-port.h"
 #include "system/debug-channel.h"
@@ -13,6 +14,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(W218xState, W218X)
 #define W218X_MM_COUNT (W218X_MM_SIZE / 4)
 #define W218X_SRAM_SIZE 0x20000
 #define W218X_SDRAM_SIZE 0x200000
+#define W218X_GPIO_GROUP_PINS 16
 #define W218X_CFG_COUNT 32
 
 enum W218xChannelId {
@@ -21,6 +23,15 @@ enum W218xChannelId {
     W218X_CHANNELS,
 };
 
+enum W218xGpioGroup {
+    W218X_GPIO_GROUP_0,
+    W218X_GPIO_GROUP_16,
+    W218X_GPIO_GROUP_C,
+    W218X_GPIO_GROUPS,
+};
+
+typedef struct W218xGpio W218xGpio;
+typedef struct W218xGpioPin W218xGpioPin;
 typedef struct W218xMmLatch W218xMmLatch;
 typedef struct W218xLcdPads W218xLcdPads;
 typedef struct W218xRectangle W218xRectangle;
@@ -37,6 +48,19 @@ struct W218xRectangle {
     uint32_t pitch_bytes;
     uint32_t length_bytes;
     uint32_t row_address;
+};
+
+struct W218xGpioPin {
+    W218xState *owner;
+    enum W218xGpioGroup group;
+    uint8_t index;
+    qemu_irq out;
+};
+
+struct W218xGpio {
+    W218xGpioPin pins[W218X_GPIO_GROUPS][W218X_GPIO_GROUP_PINS];
+    uint16_t external_levels[W218X_GPIO_GROUPS];
+    QEMUTimer pwm_timer;
 };
 
 struct W218xLcdPads {
@@ -60,7 +84,10 @@ struct W218xState {
     DebugChannel dbg;
     StaticMemoryPort host_port;
     qemu_irq waitb_out;
+    qemu_irq int0b_out;
     W218xLcdPads lcd_pads;
+    W218xGpio gpio;
+    QEMUTimer cli_timer;
     bool reset_active;
 
     uint8_t index;
@@ -83,10 +110,13 @@ struct W218xState {
     int64_t timer_base_ns;
     bool display_running;
     int64_t vblank_ns;
+    QEMUTimer vblank_timer;
     uint8_t sram[W218X_SRAM_SIZE];
     bool sdram_started;
     uint8_t sdram[W218X_SDRAM_SIZE];
 };
+
+void w218x_irq_update(W218xState *s);
 
 uint32_t w218x_clock_get_reference_hz(W218xState *s);
 void w218x_clock_test_write(W218xState *s, uint32_t value);
@@ -97,6 +127,15 @@ void w218x_timer_sync(W218xState *s);
 uint32_t w218x_display_read_status(W218xState *s);
 void w218x_display_sync(W218xState *s);
 void w218x_display_update(W218xState *s);
+void w218x_display_init(W218xState *s);
+
+void w218x_cli_start(W218xState *s);
+void w218x_cli_update(W218xState *s);
+void w218x_cli_init(W218xState *s);
+
+uint32_t w218x_gpio_read(W218xState *s, enum W218xGpioGroup group);
+void w218x_gpio_update(W218xState *s);
+void w218x_gpio_init(W218xState *s);
 
 void w218x_lcd_pads_init(W218xState *s);
 void w218x_lcd_pads_update(W218xState *s);

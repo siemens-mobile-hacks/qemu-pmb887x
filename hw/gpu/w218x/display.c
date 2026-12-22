@@ -6,6 +6,8 @@
 #include "w218x.h"
 
 #define LCD_TYPE_TFT_CLI 3
+/* The line of the VLINE event is unknown; it is set with the vertical blank. */
+#define CRTC_EVENTS (W218X_GEN_INT_STATUS_CRTC_VBLANK_STAT | W218X_GEN_INT_STATUS_CRTC_VLINE_STAT)
 #define TFT_CLI_CONTINUOUS (1u << W218X_TFT_CLI_CNTL_CLOCK_MODE_SHIFT)
 
 static int64_t display_get_frame_ns(W218xState *s) {
@@ -35,7 +37,7 @@ uint32_t w218x_display_read_status(W218xState *s) {
     return is_cli_clocked ? status | W218X_GEN_STATUS_CLI_CLK_SEL : status;
 }
 
-/* Latch the vertical blank of the frames that ended since the last call. */
+/* Latch the CRTC events of the frames that ended since the last call. */
 void w218x_display_sync(W218xState *s) {
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
@@ -43,8 +45,9 @@ void w218x_display_sync(W218xState *s) {
         return;
 
     int64_t frame_ns = display_get_frame_ns(s);
-    s->mm[W218X_GEN_INT_STATUS / 4] |= W218X_GEN_INT_STATUS_CRTC_VBLANK_STAT;
+    s->mm[W218X_GEN_INT_STATUS / 4] |= CRTC_EVENTS;
     s->vblank_ns += ((now - s->vblank_ns) / frame_ns + 1) * frame_ns;
+    w218x_irq_update(s);
 }
 
 void w218x_display_update(W218xState *s) {
@@ -53,4 +56,20 @@ void w218x_display_update(W218xState *s) {
     if (is_running && !s->display_running)
         s->vblank_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + display_get_frame_ns(s);
     s->display_running = is_running;
+
+    uint32_t pending = s->mm[W218X_GEN_INT_STATUS / 4];
+    bool is_event_awaited = (s->mm[W218X_GEN_INT_CNTL / 4] & ~pending & CRTC_EVENTS) != 0;
+    if (is_running && is_event_awaited) {
+        timer_mod(&s->vblank_timer, s->vblank_ns);
+    } else {
+        timer_del(&s->vblank_timer);
+    }
+}
+
+static void display_handle_vblank(void *opaque) {
+    w218x_display_sync(opaque);
+}
+
+void w218x_display_init(W218xState *s) {
+    timer_init_ns(&s->vblank_timer, QEMU_CLOCK_VIRTUAL, display_handle_vblank, s);
 }

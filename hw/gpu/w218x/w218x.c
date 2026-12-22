@@ -246,6 +246,18 @@ static uint32_t w218x_mm_read(W218xState *s, uint32_t offset) {
             value = w218x_timer_read(s);
             break;
 
+        case W218X_GPIO_CNTL2:
+            value = w218x_gpio_read(s, W218X_GPIO_GROUP_0);
+            break;
+
+        case W218X_GPIO_CNTL4:
+            value = w218x_gpio_read(s, W218X_GPIO_GROUP_16);
+            break;
+
+        case W218X_GPIOC_CNTL2:
+            value = w218x_gpio_read(s, W218X_GPIO_GROUP_C);
+            break;
+
         case W218X_MMREG_490:
             value = w218x_lcd_pads_read(s);
             break;
@@ -274,6 +286,17 @@ static void w218x_sdram_update(W218xState *s) {
     s->mm[W218X_MC_STATUS / 4] = status;
 }
 
+void w218x_irq_update(W218xState *s) {
+    uint32_t cif_cntl = s->mm[W218X_CIF_CNTL / 4];
+    bool is_pending = (s->mm[W218X_GEN_INT_STATUS / 4] & s->mm[W218X_GEN_INT_CNTL / 4]) != 0;
+    bool is_pulled_down = (s->mm[W218X_CIF_IO / 4] & W218X_CIF_IO_EN_INTB_PD) != 0;
+    int level = is_pulled_down ? PIN_NET_WEAK_LOW : PIN_NET_RELEASED;
+
+    if (is_pending && (cif_cntl & W218X_CIF_CNTL_INTB_OE))
+        level = (cif_cntl & W218X_CIF_CNTL_INTERRUPT_ACTIVE_HIGH) ? PIN_NET_HIGH : PIN_NET_LOW;
+    qemu_set_irq(s->int0b_out, level);
+}
+
 /* The first halfword cycle already changes the register; the effects follow the complete register. */
 static void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_complete) {
     if (is_complete)
@@ -289,7 +312,9 @@ static void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool 
 
         case W218X_GEN_INT_STATUS:
             w218x_display_sync(s);
-            s->mm[offset / 4] &= ~value;
+            s->mm[offset / 4] &= ~value | W218X_GEN_INT_STATUS_PM4_IDLE_INT_STAT;
+            w218x_irq_update(s);
+            w218x_display_update(s);
             return;
 
         case W218X_CLK_TEST_CNTL:
@@ -322,6 +347,43 @@ static void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool 
     switch (offset) {
         case W218X_CIF_CNTL:
             s->active_cif_cntl = value;
+            w218x_irq_update(s);
+            break;
+
+        case W218X_CIF_IO:
+            w218x_irq_update(s);
+            break;
+
+        case W218X_GEN_INT_CNTL:
+            w218x_irq_update(s);
+            w218x_display_update(s);
+            break;
+
+        case W218X_CLI_OFFSET:
+            s->mm[offset / 4] &= ~W218X_CLI_OFFSET_TRIGGER_CLI;
+            if (value & W218X_CLI_OFFSET_TRIGGER_CLI)
+                w218x_cli_start(s);
+            break;
+
+        case W218X_CLI_CNTL:
+            w218x_cli_update(s);
+            w218x_gpio_update(s);
+            break;
+
+        case W218X_GPIO_DATA:
+        case W218X_GPIO_DATA2:
+        case W218X_GPIOC_DATA:
+        case W218X_GPIO_CNTL1:
+        case W218X_GPIO_CNTL3:
+        case W218X_GPIOC_CNTL1:
+        case W218X_MMREG_450:
+        case W218X_PWM_CNTL:
+        case W218X_PWM_CNTL2:
+        case W218X_PWM_CNTL3:
+        case W218X_PWM_CNTL4:
+        case W218X_PWM_PERIOD_HI:
+        case W218X_PLL_32_REF_FB_DIV:
+            w218x_gpio_update(s);
             break;
 
         case W218X_MEM_EXT_CNTL:
@@ -580,7 +642,10 @@ static void w218x_reset_registers(W218xState *s) {
     s->read_fetch_pending = false;
     s->write_latch.halves = 0;
     s->read_latch.halves = 0;
-    s->display_running = false;
+    timer_del(&s->cli_timer);
+    w218x_irq_update(s);
+    w218x_display_update(s);
+    w218x_gpio_update(s);
     w218x_lcd_pads_update(s);
 }
 
@@ -743,6 +808,9 @@ static void w218x_realize(DeviceState *dev, Error **_errp) {
 static void w218x_unrealize(DeviceState *dev) {
     W218xState *s = W218X(dev);
 
+    timer_del(&s->cli_timer);
+    timer_del(&s->vblank_timer);
+    timer_del(&s->gpio.pwm_timer);
     g_free(s->mm_known);
     debug_channel_cleanup(&s->dbg);
 }
@@ -781,7 +849,11 @@ static void w218x_init(Object *obj) {
     static_memory_port_init(&s->host_port, dev, "HOST", STATIC_MEMORY_TARGET(obj));
     w218x_init_host_pins(s, dev);
     qdev_init_gpio_in_named(dev, w218x_handle_resetb, "RESETB", 1);
+    qdev_init_gpio_out_named(dev, &s->int0b_out, "INT0B", 1);
     w218x_lcd_pads_init(s);
+    w218x_gpio_init(s);
+    w218x_display_init(s);
+    w218x_cli_init(s);
 }
 
 static void w218x_class_init(ObjectClass *klass, const void *_data) {

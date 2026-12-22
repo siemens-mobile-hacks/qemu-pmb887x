@@ -81,7 +81,7 @@
 #define W218X_CIF_CNTL_EN_WAIT_TIMEOUT_SHIFT                            18
 #define W218X_CIF_CNTL_EN_ONE_CLK_SETUP_BEFORE_WAIT                     BIT(19)                  // Marvin map; writable on the W2182
 #define W218X_CIF_CNTL_EN_ONE_CLK_SETUP_BEFORE_WAIT_SHIFT               19
-#define W218X_CIF_CNTL_INTERRUPT_ACTIVE_HIGH                            BIT(20)                  // Keep the open-drain interrupt pin released
+#define W218X_CIF_CNTL_INTERRUPT_ACTIVE_HIGH                            BIT(20)                  // A pending interrupt drives the pin high instead of low; the idle pin is released (ati-irq)
 #define W218X_CIF_CNTL_INTERRUPT_ACTIVE_HIGH_SHIFT                      20
 #define W218X_CIF_CNTL_EN_OVERWRITE_STRAPS                              BIT(21)                  // Marvin map; writable on the W2182
 #define W218X_CIF_CNTL_EN_OVERWRITE_STRAPS_SHIFT                        21
@@ -135,7 +135,7 @@
 #define W218X_CIF_IO_INTB_SP_SHIFT                                      22
 #define W218X_CIF_IO_INTB_SN                                            MAKE_64BIT_MASK(26, 4)   // Marvin map; writable on the W2182
 #define W218X_CIF_IO_INTB_SN_SHIFT                                      26
-#define W218X_CIF_IO_EN_INTB_PD                                         BIT(30)                  // Marvin map; writable on the W2182
+#define W218X_CIF_IO_EN_INTB_PD                                         BIT(30)                  // Pull the released interrupt pin down (ati-irq)
 #define W218X_CIF_IO_EN_INTB_PD_SHIFT                                   30
 #define W218X_CIF_IO_DIS_IO_PD_CNTL                                     BIT(31)                  // Marvin map; writable on the W2182
 #define W218X_CIF_IO_DIS_IO_PD_CNTL_SHIFT                               31
