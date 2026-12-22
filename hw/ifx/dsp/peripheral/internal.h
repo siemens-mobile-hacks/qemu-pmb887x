@@ -238,18 +238,22 @@ bool ssc_is_active(const DspDevice *device);
 DspDevice *timer1_create(
     const IfxDspPeripheralConfig *config,
     const DebugChannel *parent,
-    DspDevice *interrupt
+    DspDevice *interrupt,
+    const DspHost *host
 );
 void timer1_advance(DspDevice *device, size_t cycles);
 bool timer1_is_active(const DspDevice *device);
+size_t timer1_get_cycles_until_interrupt(const DspDevice *device);
 
 DspDevice *timer2_create(
     const IfxDspPeripheralConfig *config,
     const DebugChannel *parent,
-    DspDevice *interrupt
+    DspDevice *interrupt,
+    const DspHost *host
 );
 void timer2_advance(DspDevice *device, size_t cycles);
 bool timer2_is_active(const DspDevice *device);
+size_t timer2_get_cycles_until_interrupt(const DspDevice *device);
 
 DspDevice *unknown_create(const IfxDspPeripheralConfig *config, const DebugChannel *parent);
 

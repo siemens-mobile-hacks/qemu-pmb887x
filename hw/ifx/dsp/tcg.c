@@ -848,7 +848,8 @@ static void tcg_synchronize_data_access(TeakTcgCore *core, uint32_t address, uin
     if (address - core->memory.cycle_sensitive_base >= core->memory.cycle_sensitive_size)
         return;
 
-    uint32_t cycle = core->last_block_cycles + cycle_offset + core->batch_iterations * core->batch_block_cycles;
+    uint32_t cycle = core->last_block_cycles + core->wait_cycles + cycle_offset +
+        core->batch_iterations * core->batch_block_cycles;
     bool same_block = core->synchronization_valid && core->synchronization_block_start == core->last_block_cycles;
     uint32_t cycles;
 

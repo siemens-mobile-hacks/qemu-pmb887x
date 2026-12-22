@@ -14,6 +14,7 @@ struct Timer2State {
     uint16_t maximum;
     size_t prescaler;
     DspDevice *interrupt;
+    DspHost host;
 };
 
 static void timer2_destroy(DspDevice *device) {
@@ -74,6 +75,8 @@ static bool timer2_write(DspDevice *device, uint16_t offset, uint32_t pc, uint16
             break;
     }
 
+    if (state->host.events_changed != NULL)
+        state->host.events_changed(state->host.opaque);
     dsp_device_debug_io(device, offset, value, true, pc);
     return true;
 }
@@ -109,14 +112,28 @@ static const DspDeviceOps timer2_ops = {
 DspDevice *timer2_create(
     const IfxDspPeripheralConfig *config,
     const DebugChannel *parent,
-    DspDevice *interrupt
+    DspDevice *interrupt,
+    const DspHost *host
 ) {
     Timer2State *state = g_new0(Timer2State, 1);
     state->interrupt = interrupt;
+    state->host = *host;
     return dsp_device_create(config, parent, &timer2_ops, state);
 }
 
 bool timer2_is_active(const DspDevice *device) {
     const Timer2State *state = device->state;
     return (state->control & TEAK_TMR2_CTRL_DT2ACT) != 0;
+}
+
+size_t timer2_get_cycles_until_interrupt(const DspDevice *device) {
+    const Timer2State *state = device->state;
+
+    if (state->maximum == 0)
+        return SIZE_MAX;
+
+    size_t ticks = (uint16_t) (state->maximum - state->counter);
+    if (ticks == 0)
+        ticks = (size_t) state->maximum + 1;
+    return ticks * TIMER2_DIVIDER - state->prescaler;
 }

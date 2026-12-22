@@ -18,6 +18,7 @@ struct Timer1State {
     size_t restart_cycles;
     bool restart_pending;
     DspDevice *interrupt;
+    DspHost host;
 };
 
 static void timer1_destroy(DspDevice *device) {
@@ -26,10 +27,11 @@ static void timer1_destroy(DspDevice *device) {
 
 static void timer1_reset(DspDevice *device) {
     Timer1State *state = device->state;
-    DspDevice *interrupt = state->interrupt;
-
-    memset(state, 0, sizeof(*state));
-    state->interrupt = interrupt;
+    state->control = 0;
+    state->counter = 0;
+    state->prescaler = 0;
+    state->restart_cycles = 0;
+    state->restart_pending = false;
     state->compare[0] = TEAK_TMR1_INT0_T1INT0;
     state->compare[1] = TEAK_TMR1_INT1_T1INT1;
 }
@@ -90,6 +92,8 @@ static bool timer1_write(DspDevice *device, uint16_t offset, uint32_t pc, uint16
             break;
     }
 
+    if (state->host.events_changed != NULL)
+        state->host.events_changed(state->host.opaque);
     dsp_device_debug_io(device, offset, value, true, pc);
     return true;
 }
@@ -145,14 +149,31 @@ static const DspDeviceOps timer1_ops = {
 DspDevice *timer1_create(
     const IfxDspPeripheralConfig *config,
     const DebugChannel *parent,
-    DspDevice *interrupt
+    DspDevice *interrupt,
+    const DspHost *host
 ) {
     Timer1State *state = g_new0(Timer1State, 1);
     state->interrupt = interrupt;
+    state->host = *host;
     return dsp_device_create(config, parent, &timer1_ops, state);
 }
 
 bool timer1_is_active(const DspDevice *device) {
     const Timer1State *state = device->state;
     return state->restart_pending || (state->control & TEAK_TMR1_CTRL_DT1ACT) != 0;
+}
+
+size_t timer1_get_cycles_until_interrupt(const DspDevice *device) {
+    const Timer1State *state = device->state;
+    uint16_t counter = state->restart_pending ? 0 : state->counter;
+    size_t prescaler = state->restart_pending ? 0 : state->prescaler;
+    size_t ticks = SIZE_MAX;
+
+    for (size_t i = 0; i < ARRAY_SIZE(state->compare); i++) {
+        if (state->compare[i] > counter)
+            ticks = MIN(ticks, (size_t) (state->compare[i] - counter));
+    }
+    if (ticks == SIZE_MAX)
+        return SIZE_MAX;
+    return state->restart_cycles + ticks * TIMER1_DIVIDER - prescaler;
 }

@@ -130,14 +130,14 @@ static DspDevice *dsp_bus_create_device(DspBus *bus, const IfxDspPeripheralConfi
         case IFX_DSP_PERIPHERAL_TIMER1:
             g_assert(bus->interrupt != NULL);
 
-            device = timer1_create(config, bus->dbg, bus->interrupt);
+            device = timer1_create(config, bus->dbg, bus->interrupt, &bus->host);
             bus->timer1 = device;
             return device;
 
         case IFX_DSP_PERIPHERAL_TIMER2:
             g_assert(bus->interrupt != NULL);
 
-            device = timer2_create(config, bus->dbg, bus->interrupt);
+            device = timer2_create(config, bus->dbg, bus->interrupt, &bus->host);
             bus->timer2 = device;
             return device;
 
@@ -276,6 +276,10 @@ size_t dsp_bus_get_cycles_until_event(const DspBus *bus) {
         cycles = MIN(cycles, dsp_i2s_get_cycles_until_receive_interrupt(bus->i2s[i]));
     if (bus->modulator != NULL && modulator_is_active(bus->modulator))
         cycles = MIN(cycles, modulator_get_cycles_until_interrupt(bus->modulator));
+    if (bus->timer1 != NULL && timer1_is_active(bus->timer1))
+        cycles = MIN(cycles, timer1_get_cycles_until_interrupt(bus->timer1));
+    if (bus->timer2 != NULL && timer2_is_active(bus->timer2))
+        cycles = MIN(cycles, timer2_get_cycles_until_interrupt(bus->timer2));
     return cycles;
 }
 
