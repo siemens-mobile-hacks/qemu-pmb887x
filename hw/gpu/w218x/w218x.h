@@ -7,6 +7,8 @@
 #include "hw/ssi/ssi-port.h"
 #include "system/debug-channel.h"
 
+#include "2d.h"
+
 #define TYPE_W218X "w218x"
 OBJECT_DECLARE_SIMPLE_TYPE(W218xState, W218X)
 
@@ -19,6 +21,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(W218xState, W218X)
 #define W218X_CP_RAM_WORDS 256
 #define W218X_CP_CALL_DEPTH 2
 #define W218X_COMMAND_FIFO_ENTRIES 16
+#define W218X_HOST_FIFO_ENTRIES 18
 
 enum W218xChannelId {
     W218X_CHANNEL_A,
@@ -37,6 +40,7 @@ typedef struct W218xCommand W218xCommand;
 typedef struct W218xCommandFifo W218xCommandFifo;
 typedef struct W218xCp W218xCp;
 typedef struct W218xCpRegs W218xCpRegs;
+typedef struct W218xEngine W218xEngine;
 typedef struct W218xGpio W218xGpio;
 typedef struct W218xGpioPin W218xGpioPin;
 typedef struct W218xMmLatch W218xMmLatch;
@@ -116,8 +120,7 @@ struct W218xCpRegs {
 };
 
 struct W218xCp {
-    QEMUTimer timer;
-    int64_t slice_end_ns;
+    int units_left;
     uint32_t ram_lo[W218X_CP_RAM_WORDS];
     uint8_t ram_hi[W218X_CP_RAM_WORDS];
     uint8_t ram_read_address;
@@ -126,6 +129,7 @@ struct W218xCp {
     bool is_in_packet;
     bool is_indirect;
     bool has_progress;
+    bool is_polling;
     uint32_t body_left;
     uint32_t indirect_address;
 };
@@ -135,11 +139,23 @@ struct W218xCommand {
     uint32_t value;
 };
 
-/* Register writes of the CP and the host pass this FIFO; WAIT_UNTIL holds it until its conditions are met. */
+/*
+ * Register writes of the CP and the host pass this FIFO. WAIT_UNTIL holds it until its conditions are met, a running
+ * 2D operation holds the writes of the 2D registers. The host fills its own entries behind those of the CP.
+ */
 struct W218xCommandFifo {
-    W218xCommand commands[W218X_COMMAND_FIFO_ENTRIES];
+    W218xCommand commands[W218X_COMMAND_FIFO_ENTRIES + W218X_HOST_FIFO_ENTRIES];
     uint32_t count;
     uint32_t wait_conditions;
+};
+
+/* The CP and the 2D engine work on the system clock; time_ns is the guest time they have reached. */
+struct W218xEngine {
+    QEMUTimer timer;
+    int64_t time_ns;
+    bool is_active;
+    bool is_advancing;
+    bool has_work;
 };
 
 struct W218xState {
@@ -155,7 +171,8 @@ struct W218xState {
     W218xTftCli tft_cli;
     W218xCp cp;
     W218xCommandFifo command_fifo;
-    bool engine_active;
+    W218x2d d2;
+    W218xEngine engine;
     QEMUTimer cli_timer;
     bool reset_active;
 
@@ -198,9 +215,23 @@ bool w218x_command_fifo_is_full(W218xState *s);
 void w218x_command_fifo_write(W218xState *s, uint32_t offset, uint32_t value);
 void w218x_command_fifo_write_host(W218xState *s, uint32_t offset, uint32_t value, bool is_complete);
 void w218x_command_fifo_wait(W218xState *s, uint32_t conditions);
-void w218x_command_fifo_release(W218xState *s, uint32_t condition);
+void w218x_command_fifo_release(W218xState *s, uint32_t conditions);
+void w218x_command_fifo_advance(W218xState *s);
+
+void w218x_engine_kick(W218xState *s);
+void w218x_engine_sync(W218xState *s);
 void w218x_engine_update(W218xState *s);
 uint32_t w218x_engine_read_status(W218xState *s);
+void w218x_engine_reset(W218xState *s);
+void w218x_engine_init(W218xState *s);
+
+bool w218x_2d_has_register(uint32_t offset);
+bool w218x_2d_is_blocked(W218xState *s, uint32_t offset);
+bool w218x_2d_is_busy(W218xState *s);
+void w218x_2d_handle_write(W218xState *s, uint32_t offset, uint32_t value);
+void w218x_2d_run(W218xState *s, uint32_t clocks);
+void w218x_2d_reset(W218xState *s);
+void w218x_2d_draw(W218xState *s, int count);
 
 void w218x_cp_kick(W218xState *s);
 void w218x_cp_start_indirect(W218xState *s, uint32_t dwords);
@@ -209,10 +240,11 @@ uint32_t w218x_cp_read_status(W218xState *s);
 uint32_t w218x_cp_read_control(W218xState *s);
 uint32_t w218x_cp_read_ram(W218xState *s, uint32_t offset);
 void w218x_cp_write_ram(W218xState *s, uint32_t value);
+void w218x_cp_run(W218xState *s, uint32_t clocks);
 void w218x_cp_reset(W218xState *s);
-void w218x_cp_init(W218xState *s);
 
 uint32_t w218x_clock_get_reference_hz(W218xState *s);
+uint32_t w218x_clock_get_system_hz(W218xState *s);
 void w218x_clock_test_write(W218xState *s, uint32_t value);
 uint32_t w218x_clock_test_read(W218xState *s);
 uint32_t w218x_timer_read(W218xState *s);

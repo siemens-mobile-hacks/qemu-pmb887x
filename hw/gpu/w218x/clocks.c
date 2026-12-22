@@ -51,6 +51,17 @@ static uint64_t clock_get_pll2_hz(W218xState *s) {
     return nominal_hz * PLL2_DACTAL_COUNTS[dactal] / PLL2_NOMINAL_COUNT;
 }
 
+/* The clock of the CP and the 2D engine. */
+uint32_t w218x_clock_get_system_hz(W218xState *s) {
+    uint32_t control = s->mm[W218X_SCLK_CNTL / 4];
+    bool is_pll2 = (control & W218X_SCLK_CNTL_SCLK_SRC_SEL) == W218X_SCLK_CNTL_SCLK_SRC_SEL_PLL2;
+    uint32_t fast_div = (control & W218X_SCLK_CNTL_SCLK_POST_DIV_FAST) >> W218X_SCLK_CNTL_SCLK_POST_DIV_FAST_SHIFT;
+    uint32_t slow_div = (control & W218X_SCLK_CNTL_SCLK_POST_DIV_SLOW) >> W218X_SCLK_CNTL_SCLK_POST_DIV_SLOW_SHIFT;
+    uint64_t pll2_hz = is_pll2 ? clock_get_pll2_hz(s) : 0;
+
+    return pll2_hz ? pll2_hz / (fast_div + 1) : w218x_clock_get_reference_hz(s) / (slow_div + 1);
+}
+
 static uint64_t clock_get_vclk_source_hz(W218xState *s) {
     uint32_t source = s->mm[W218X_VCLK_CNTL / 4] & W218X_VCLK_CNTL_VCLK_SRC_SEL;
 

@@ -39,13 +39,10 @@
 /* The read pointer has 23 bits. */
 #define RING_SIZE_CODE_MAX 22
 
-/* Measured on a W2182: an instruction takes one reference clock, a packet header 1.31 clocks. */
+/* Measured on a W2182: an instruction takes one system clock, a packet header 1.31 clocks. */
 #define CLOCK_UNITS 16
 #define INSN_UNITS CLOCK_UNITS
 #define HEADER_UNITS 21
-#define SLICE_CLOCKS 100
-/* Period of the checks while the microcode polls a register. */
-#define POLL_NS (100 * SCALE_US)
 
 enum PacketType {
     PACKET_TYPE0,
@@ -654,51 +651,42 @@ static bool cp_is_halted(W218xState *s) {
     return !(s->mm[W218X_CP_ME_CNTL / 4] & W218X_CP_ME_CNTL_ME_MODE);
 }
 
-static int64_t cp_get_slice_ns(W218xState *s) {
-    return muldiv64(SLICE_CLOCKS, NANOSECONDS_PER_SECOND, w218x_clock_get_reference_hz(s));
-}
-
 static bool cp_has_packet(W218xState *s) {
     return s->cp.is_in_packet || s->mm[W218X_CP_IB_BUFSZ / 4] != 0 || !cp_is_ring_empty(s);
 }
 
-/* Run the instructions of the time slice that ends now. */
-static void cp_handle_slice(void *opaque) {
-    W218xState *s = opaque;
+void w218x_cp_run(W218xState *s, uint32_t clocks) {
     W218xCp *cp = &s->cp;
     const W218xCpRegs first = cp->regs;
-    int64_t slice_end_ns = cp->slice_end_ns;
-    int units = SLICE_CLOCKS * CLOCK_UNITS;
     enum Progress progress = PROGRESS_ADVANCED;
-    bool is_polling = false;
 
+    cp->units_left += clocks * CLOCK_UNITS;
     cp->has_progress = false;
+    cp->is_polling = false;
     /* A packet can halt the CP or switch its queue off. */
-    while (cp->is_busy && !cp_is_halted(s) && units > 0 && progress != PROGRESS_STALLED && !is_polling) {
+    while (cp->is_busy && !cp_is_halted(s) && cp->units_left > 0 && progress != PROGRESS_STALLED && !cp->is_polling) {
         if (cp->is_in_packet) {
             progress = cp_execute(s);
             if (progress == PROGRESS_PACKET_ENDED)
                 cp->is_in_packet = false;
-            units -= INSN_UNITS;
-            is_polling = !cp->has_progress && memcmp(&first, &cp->regs, sizeof(first)) == 0;
+            cp->units_left -= INSN_UNITS;
+            cp->is_polling = !cp->has_progress && memcmp(&first, &cp->regs, sizeof(first)) == 0;
         } else {
             progress = cp_begin_packet(s);
-            units -= HEADER_UNITS;
+            cp->units_left -= HEADER_UNITS;
         }
     }
 
-    if (!cp->is_busy)
-        return;
-    if (!cp_has_packet(s)) {
+    if (!cp_has_packet(s))
         cp->is_busy = false;
-        w218x_engine_update(s);
-    } else if (progress != PROGRESS_STALLED && !cp_is_halted(s)) {
-        cp->slice_end_ns = slice_end_ns + (is_polling ? POLL_NS : cp_get_slice_ns(s));
-        timer_mod(&cp->timer, cp->slice_end_ns);
+    if (cp->is_busy && !cp_is_halted(s) && progress != PROGRESS_STALLED && !cp->is_polling) {
+        w218x_engine_kick(s);
+    } else {
+        cp->units_left = 0;
     }
 }
 
-/* Continue after new input, room in the command FIFO or the end of a halt. */
+/* Continue after new input or the end of a halt. */
 void w218x_cp_kick(W218xState *s) {
     W218xCp *cp = &s->cp;
 
@@ -708,10 +696,8 @@ void w218x_cp_kick(W218xState *s) {
         cp->is_busy = true;
         w218x_engine_update(s);
     }
-    if (!cp_is_halted(s) && !timer_pending(&cp->timer)) {
-        cp->slice_end_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + cp_get_slice_ns(s);
-        timer_mod(&cp->timer, cp->slice_end_ns);
-    }
+    if (!cp_is_halted(s))
+        w218x_engine_kick(s);
 }
 
 void w218x_cp_start_indirect(W218xState *s, uint32_t dwords) {
@@ -729,7 +715,6 @@ void w218x_cp_update_queue(W218xState *s) {
     s->mm[W218X_CP_IB_BUFSZ / 4] = 0;
     s->cp.is_in_packet = false;
     s->cp.is_busy = false;
-    timer_del(&s->cp.timer);
     w218x_engine_update(s);
 }
 
@@ -793,13 +778,7 @@ void w218x_cp_write_ram(W218xState *s, uint32_t value) {
 void w218x_cp_reset(W218xState *s) {
     s->cp.is_in_packet = false;
     s->cp.is_busy = false;
+    s->cp.is_polling = false;
+    s->cp.units_left = 0;
     s->cp.ram_read_address = 0;
-    s->command_fifo.count = 0;
-    s->command_fifo.wait_conditions = 0;
-    s->engine_active = false;
-    timer_del(&s->cp.timer);
-}
-
-void w218x_cp_init(W218xState *s) {
-    timer_init_ns(&s->cp.timer, QEMU_CLOCK_VIRTUAL, cp_handle_slice, s);
 }

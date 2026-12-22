@@ -400,6 +400,11 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
     if (!is_complete)
         return;
 
+    if (w218x_2d_has_register(offset)) {
+        w218x_2d_handle_write(s, offset, value);
+        return;
+    }
+
     switch (offset) {
         case W218X_CIF_CNTL:
             s->active_cif_cntl = value;
@@ -729,7 +734,7 @@ static void w218x_reset_registers(W218xState *s) {
     s->write_latch.halves = 0;
     s->read_latch.halves = 0;
     timer_del(&s->cli_timer);
-    w218x_cp_reset(s);
+    w218x_engine_reset(s);
     w218x_irq_update(s);
     w218x_display_update(s);
     w218x_tft_cli_update(s);
@@ -820,6 +825,7 @@ static uint16_t w218x_host_read(StaticMemoryTarget *target, bool ad0) {
 
     if (s->reset_active || w218x_lcd_is_bypassed(s))
         return UINT16_MAX;
+    w218x_engine_sync(s);
     if (ad0)
         return w218x_host_read_status(s);
 
@@ -840,6 +846,7 @@ static void w218x_host_write(StaticMemoryTarget *target, bool ad0, uint16_t valu
 
     if (s->reset_active || w218x_lcd_is_bypassed(s))
         return;
+    w218x_engine_sync(s);
     if (ad0) {
         s->index = value & W218X_HOST_INDEX_INDEX;
         s->index |= (value & W218X_HOST_INDEX_INDEX4_RD_DATA_RDY) ? BIT(HOST_INDEX4_SHIFT) : 0;
@@ -902,7 +909,7 @@ static void w218x_unrealize(DeviceState *dev) {
     W218xState *s = W218X(dev);
 
     timer_del(&s->int0b_timer);
-    timer_del(&s->cp.timer);
+    timer_del(&s->engine.timer);
     timer_del(&s->cli_timer);
     timer_del(&s->vblank_timer);
     timer_del(&s->tft_cli.line_timer);
@@ -952,7 +959,7 @@ static void w218x_init(Object *obj) {
     w218x_display_init(s);
     w218x_tft_cli_init(s);
     w218x_cli_init(s);
-    w218x_cp_init(s);
+    w218x_engine_init(s);
 }
 
 static void w218x_class_init(ObjectClass *klass, const void *_data) {
