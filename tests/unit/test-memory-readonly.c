@@ -30,6 +30,7 @@ static MemoryRegion mmio;
 static MemoryRegion mmio_window;
 static AddressSpace mmio_as;
 static uint8_t command;
+static int map_commits;
 static uint8_t *data;
 
 static IOMMUTLBEntry translate_ram(IOMMUMemoryRegion *_iommu, hwaddr addr, IOMMUAccessFlags _flags, int _index) {
@@ -53,9 +54,21 @@ static const TypeInfo iommu_info = {
     .class_init = iommu_class_init,
 };
 
-static void write_from_cpu(CPUState *cpu, run_on_cpu_data value) {
+static void cpu_write(CPUState *cpu, hwaddr addr, uint8_t value) {
     MemOpIdx oi = make_memop_idx(MO_UB, cpu_mmu_index(cpu, false));
-    cpu_stb_mmu(cpu_env(cpu), IOMMU_BASE, value.host_int, oi, 0);
+    cpu_stb_mmu(cpu_env(cpu), addr, value, oi, 0);
+}
+
+static void write_from_cpu(CPUState *cpu, run_on_cpu_data value) {
+    cpu_write(cpu, IOMMU_BASE, value.host_int);
+}
+
+static void write_rom_from_cpu(CPUState *cpu, run_on_cpu_data value) {
+    cpu_write(cpu, ROM_BASE, value.host_int);
+}
+
+static void write_ram_from_cpu(CPUState *cpu, run_on_cpu_data value) {
+    cpu_write(cpu, ALIAS_BASE, value.host_int);
 }
 
 static void test_iommu_cpu(void) {
@@ -209,6 +222,32 @@ static void test_rom_window_toggle(void) {
     g_assert_cmphex(command, ==, value);
 }
 
+static void count_map_commit(MemoryListener *_listener) {
+    map_commits++;
+}
+
+static void test_cpu_toggle(void) {
+    MemoryListener listener = { .name = "map-commits", .commit = count_map_commit };
+    memory_listener_register(&listener, &address_space_memory);
+    map_commits = 0;
+    command = 0;
+    data[ALIAS_BASE] = 0;
+
+    for (int value = 1; value <= 4; value++) {
+        bool discard = value % 2 == 0;
+        int expected = discard ? value - 1 : value;
+        memory_region_set_discard_writes(&rom_window, discard);
+        memory_region_set_discard_writes(&alias, discard);
+        run_on_cpu(first_cpu, write_rom_from_cpu, RUN_ON_CPU_HOST_INT(value));
+        run_on_cpu(first_cpu, write_ram_from_cpu, RUN_ON_CPU_HOST_INT(value));
+        g_assert_cmpint(command, ==, expected);
+        g_assert_cmpint(data[ALIAS_BASE], ==, expected);
+    }
+
+    g_assert_cmpint(map_commits, ==, 0);
+    memory_listener_unregister(&listener);
+}
+
 static void test_write_boundary(void) {
     uint8_t bytes[] = { 0x11, 0x22 };
     data[ALIAS_BASE - 1] = 0;
@@ -303,6 +342,7 @@ int main(int argc, char **argv) {
     g_test_add_func("/memory/readonly/rom-device-write", test_rom_device_write);
     g_test_add_func("/memory/readonly/rom-window-boundary", test_rom_window_boundary);
     g_test_add_func("/memory/readonly/rom-window-toggle", test_rom_window_toggle);
+    g_test_add_func("/memory/readonly/cpu-toggle", test_cpu_toggle);
     g_test_add_func("/memory/readonly/mmio-root-alias", test_mmio_root_alias);
     return g_test_run();
 }

@@ -91,8 +91,8 @@ struct ReservedRegion {
  * @offset_within_address_space: the address of the first byte of the section
  *     relative to the region's address space
  * @readonly: RAM is mapped read-only
- * @discard_writes: ignore guest writes through this mapping, including MMIO
- * @tlb_write_flags: precomputed write flags in address space dispatch sections
+ * @write_gate: the region whose @discard_writes state applies to this mapping,
+ *     or %NULL if guest writes are never discarded
  * @nonvolatile: this section is non-volatile
  * @unmergeable: this section should not get merged with adjacent sections
  */
@@ -103,10 +103,9 @@ struct MemoryRegionSection {
     hwaddr offset_within_region;
     hwaddr offset_within_address_space;
     bool readonly;
-    bool discard_writes;
     bool nonvolatile;
     bool unmergeable;
-    uint32_t tlb_write_flags;
+    MemoryRegion *write_gate;
 };
 
 typedef struct IOMMUTLBEntry IOMMUTLBEntry;
@@ -571,7 +570,9 @@ struct MemoryRegion {
     bool ram;
     bool subpage;
     bool readonly; /* For RAM regions */
+    bool write_gated;
     bool discard_writes;
+    bool discard_writes_cached; /* A TLB may hold the discard_writes state */
     bool nonvolatile;
     bool rom_device;
     bool flush_coalesced_mmio;
@@ -997,7 +998,7 @@ static inline bool MemoryRegionSection_eq(MemoryRegionSection *a,
            a->offset_within_address_space == b->offset_within_address_space &&
            int128_eq(a->size, b->size) &&
            a->readonly == b->readonly &&
-           a->discard_writes == b->discard_writes &&
+           a->write_gate == b->write_gate &&
            a->nonvolatile == b->nonvolatile;
 }
 
@@ -2033,8 +2034,25 @@ void memory_region_set_readonly(MemoryRegion *mr, bool readonly);
  * @discard_writes: ignore writes to RAM and device callbacks when true
  *
  * Reads, ROM loading and debug accesses are unaffected.
+ *
+ * The first call that sets @discard_writes updates the memory map. Later calls
+ * only change the state that writes check, and flush the TLBs if they hold
+ * direct RAM mappings made under the previous state.
+ *
+ * Mappings with this property must not nest, and KVM does not support it.
  */
 void memory_region_set_discard_writes(MemoryRegion *mr, bool discard_writes);
+
+/**
+ * memory_region_section_discards_writes: Check whether guest writes through a
+ * section are currently discarded.
+ *
+ * @section: the section to check
+ */
+static inline bool memory_region_section_discards_writes(const MemoryRegionSection *section)
+{
+    return section->write_gate && qatomic_read(&section->write_gate->discard_writes);
+}
 
 /**
  * memory_region_set_nonvolatile: Turn a memory region non-volatile

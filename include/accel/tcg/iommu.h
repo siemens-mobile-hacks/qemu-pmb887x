@@ -28,7 +28,7 @@ MemoryRegionSection *address_space_translate_for_iotlb(CPUState *cpu,
                                                        hwaddr *plen,
                                                        MemTxAttrs attrs,
                                                        int *prot,
-                                                       const MemoryRegionSection **write_section);
+                                                       bool *discard_writes);
 
 #endif
 
