@@ -101,3 +101,18 @@ uint32_t w218x_clock_test_read(W218xState *s) {
         return value;
     return value | ((uint32_t) s->clock_test_count << W218X_CLK_TEST_CNTL_TEST_COUNT_SHIFT);
 }
+
+uint32_t w218x_timer_read(W218xState *s) {
+    uint32_t count = s->mm[W218X_TIMER_COUNT / 4];
+
+    if (!(s->mm[W218X_TIMER_CNTL / 4] & W218X_TIMER_CNTL_TIMER_EN))
+        return count;
+
+    int64_t elapsed_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->timer_base_ns;
+    return count + muldiv64(elapsed_ns, w218x_clock_get_reference_hz(s), NANOSECONDS_PER_SECOND);
+}
+
+void w218x_timer_sync(W218xState *s) {
+    s->mm[W218X_TIMER_COUNT / 4] = w218x_timer_read(s);
+    s->timer_base_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+}

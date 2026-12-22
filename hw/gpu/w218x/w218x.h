@@ -12,6 +12,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(W218xState, W218X)
 #define W218X_MM_SIZE 0x10000
 #define W218X_MM_COUNT (W218X_MM_SIZE / 4)
 #define W218X_SRAM_SIZE 0x20000
+#define W218X_SDRAM_SIZE 0x200000
 #define W218X_CFG_COUNT 32
 
 enum W218xChannelId {
@@ -22,12 +23,20 @@ enum W218xChannelId {
 
 typedef struct W218xMmLatch W218xMmLatch;
 typedef struct W218xLcdPads W218xLcdPads;
+typedef struct W218xRectangle W218xRectangle;
 
 /* A 32-bit register is accessed in two halfword cycles; the latch holds it between them. */
 struct W218xMmLatch {
     uint32_t offset;
     uint32_t value;
     uint8_t halves;
+};
+
+struct W218xRectangle {
+    bool is_param_expected;
+    uint32_t pitch_bytes;
+    uint32_t length_bytes;
+    uint32_t row_address;
 };
 
 struct W218xLcdPads {
@@ -59,6 +68,9 @@ struct W218xState {
     int64_t read_ready_ns;
     bool read_fetch_pending;
     uint32_t channel_address[W218X_CHANNELS];
+    uint8_t started_address_modes;
+    W218xRectangle rectangle;
+    bool scratch_high_half;
     W218xMmLatch write_latch;
     W218xMmLatch read_latch;
 
@@ -68,14 +80,19 @@ struct W218xState {
     unsigned long *mm_known;
     uint8_t clock_test_count;
     int64_t clock_test_done_ns;
+    int64_t timer_base_ns;
     bool display_running;
     int64_t vblank_ns;
     uint8_t sram[W218X_SRAM_SIZE];
+    bool sdram_started;
+    uint8_t sdram[W218X_SDRAM_SIZE];
 };
 
 uint32_t w218x_clock_get_reference_hz(W218xState *s);
 void w218x_clock_test_write(W218xState *s, uint32_t value);
 uint32_t w218x_clock_test_read(W218xState *s);
+uint32_t w218x_timer_read(W218xState *s);
+void w218x_timer_sync(W218xState *s);
 
 uint32_t w218x_display_read_status(W218xState *s);
 void w218x_display_sync(W218xState *s);
