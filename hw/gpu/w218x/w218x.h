@@ -1,0 +1,91 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef HW_GPU_W218X_H
+#define HW_GPU_W218X_H
+
+#include "hw/core/static-memory-bus.h"
+#include "hw/ssi/ssi-port.h"
+#include "system/debug-channel.h"
+
+#define TYPE_W218X "w218x"
+OBJECT_DECLARE_SIMPLE_TYPE(W218xState, W218X)
+
+#define W218X_MM_SIZE 0x10000
+#define W218X_MM_COUNT (W218X_MM_SIZE / 4)
+#define W218X_SRAM_SIZE 0x20000
+#define W218X_CFG_COUNT 32
+
+enum W218xChannelId {
+    W218X_CHANNEL_A,
+    W218X_CHANNEL_B,
+    W218X_CHANNELS,
+};
+
+typedef struct W218xMmLatch W218xMmLatch;
+typedef struct W218xLcdPads W218xLcdPads;
+
+/* A 32-bit register is accessed in two halfword cycles; the latch holds it between them. */
+struct W218xMmLatch {
+    uint32_t offset;
+    uint32_t value;
+    uint8_t halves;
+};
+
+struct W218xLcdPads {
+    SSIBus *cli_bus;
+    SSITargetPort host_port;
+    qemu_irq dclk_out;
+    qemu_irq ls_out;
+    qemu_irq gs_out;
+    qemu_irq gclk_out;
+    qemu_irq lcdd16_out;
+    uint32_t levels;
+    uint8_t panel_data;
+    bool dclk_in;
+    bool ad0;
+    bool ad2;
+    bool ad20;
+};
+
+struct W218xState {
+    DeviceState parent_obj;
+    DebugChannel dbg;
+    StaticMemoryPort host_port;
+    qemu_irq waitb_out;
+    W218xLcdPads lcd_pads;
+    bool reset_active;
+
+    uint8_t index;
+    uint8_t bam;
+    int64_t read_ready_ns;
+    bool read_fetch_pending;
+    uint32_t channel_address[W218X_CHANNELS];
+    W218xMmLatch write_latch;
+    W218xMmLatch read_latch;
+
+    uint8_t cfg[W218X_CFG_COUNT];
+    uint32_t mm[W218X_MM_COUNT];
+    uint32_t active_cif_cntl;
+    unsigned long *mm_known;
+    uint8_t clock_test_count;
+    int64_t clock_test_done_ns;
+    bool display_running;
+    int64_t vblank_ns;
+    uint8_t sram[W218X_SRAM_SIZE];
+};
+
+uint32_t w218x_clock_get_reference_hz(W218xState *s);
+void w218x_clock_test_write(W218xState *s, uint32_t value);
+uint32_t w218x_clock_test_read(W218xState *s);
+
+uint32_t w218x_display_read_status(W218xState *s);
+void w218x_display_sync(W218xState *s);
+void w218x_display_update(W218xState *s);
+
+void w218x_lcd_pads_init(W218xState *s);
+void w218x_lcd_pads_update(W218xState *s);
+uint32_t w218x_lcd_pads_read(W218xState *s);
+bool w218x_lcd_is_bypassed(W218xState *s);
+uint32_t w218x_lcd_bypass_transfer(SSITarget *target, uint32_t data);
+void w218x_lcd_bypass_transfer_block(SSITarget *target, const uint32_t *tx, uint32_t *rx, size_t count);
+
+#endif

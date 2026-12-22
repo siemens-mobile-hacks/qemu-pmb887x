@@ -59,6 +59,7 @@ config IFX_MMCI
 config IFX_MMICIF
     bool
     select IFX_MOD
+    select STATIC_MEMORY_BUS
 
 config IFX_RTC
     bool

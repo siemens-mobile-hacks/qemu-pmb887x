@@ -9,3 +9,8 @@ config S1D13716
 config S1D13732
     bool
     depends on SSI
+
+config W218X
+    bool
+    depends on SSI
+    select STATIC_MEMORY_BUS

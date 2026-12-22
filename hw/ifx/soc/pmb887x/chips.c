@@ -267,6 +267,36 @@ static const Pmb887xChipDma pmb8876_i2c_dma[] = {
     { "RX", 9,  1 },
 };
 
+static const Pmb887xChipGpioFunction pmb8876_mmicif_gpios[] = {
+    { "D10",    23,     2,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "D8",     24,     2,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "ADV",    25,     1,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "A17",    25,     2,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "CS0",    26,     2,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "D9",     30,     2,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "D0",     78,     2,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "D1",     79,     2,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "D2",     80,     2,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "D3",     81,     2,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "D4",     82,     2,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "D5",     83,     2,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "D6",     84,     2,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "D7",     85,     2,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "WAIT",   86,     2,  PMB887X_GPIO_DIR_IN,                        PMB887X_GPIO_PULL_NONE },
+    { "AUX",    87,     1,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "AUX",    89,     2,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "D11",    91,     2,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "D12",    92,     2,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "D13",    93,     2,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "D14",    94,     2,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "D15",    95,     2,  PMB887X_GPIO_DIR_IN | PMB887X_GPIO_DIR_OUT, PMB887X_GPIO_PULL_NONE },
+    { "CS1",    96,     2,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "WR",     97,     2,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "RD",     98,     2,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "AUX",    113,    1,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+    { "CLK",    113,    2,  PMB887X_GPIO_DIR_OUT,                       PMB887X_GPIO_PULL_NONE },
+};
+
 static const Pmb887xChipDma pmb8876_mmicif_dma[] = {
     { "TX", 4,  1 },
 };
@@ -302,7 +332,7 @@ static const Pmb887xChipModule pmb8876_modules[] = {
     { "MCI",        "pl180-mci",    0x00041180, 0xF7301000, "",         "AHB_PER",  "MMCI", pmb8876_mci_irqs,       ARRAY_SIZE(pmb8876_mci_irqs),       NULL,                   0,                                  pmb8876_mci_dma,    ARRAY_SIZE(pmb8876_mci_dma) },
     { "USIF",       "ifx-usif",     0xF051C012, 0xF7500000, "MMCI",     "AHB_PER",  "",     pmb8876_usif_irqs,      ARRAY_SIZE(pmb8876_usif_irqs),      NULL,                   0,                                  pmb8876_usif_dma,   ARRAY_SIZE(pmb8876_usif_dma) },
     { "I2C",        "ifx-i2c-v2",   0xF057C012, 0xF7600000, "AHB_PER",  "AHB_PER",  "",     pmb8876_i2c_irqs,       ARRAY_SIZE(pmb8876_i2c_irqs),       pmb8876_i2c_gpios,      ARRAY_SIZE(pmb8876_i2c_gpios),      pmb8876_i2c_dma,    ARRAY_SIZE(pmb8876_i2c_dma) },
-    { "MMICIF",     "ifx-mmicif",   0xF053C012, 0xF8000000, "FSYS",     "AHB_PER",  "",     NULL,                   0,                                  NULL,                   0,                                  pmb8876_mmicif_dma, ARRAY_SIZE(pmb8876_mmicif_dma) },
+    { "MMICIF",     "ifx-mmicif",   0xF053C012, 0xF8000000, "FSYS",     "AHB_PER",  "",     NULL,                   0,                                  pmb8876_mmicif_gpios,   ARRAY_SIZE(pmb8876_mmicif_gpios),   pmb8876_mmicif_dma, ARRAY_SIZE(pmb8876_mmicif_dma) },
 };
 
 static const Pmb887xChipPad pmb8876_pads[] = {

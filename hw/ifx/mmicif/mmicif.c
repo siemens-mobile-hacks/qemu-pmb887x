@@ -1,36 +1,37 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
-#include "qapi/error.h"
+#include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/core/static-memory-bus.h"
 #include "hw/core/sysbus.h"
 #include "system/memory.h"
 #include "system/debug-channel.h"
 
 #include "regs.h"
-#include "hw/ifx/mmicif.h"
 #include "hw/ifx/mod.h"
 
+#define TYPE_IFX_MMICIF "ifx-mmicif"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxMmicif, IFX_MMICIF)
 
-#define MMICIF_HOST_INDEX_OFFSET 0x00020000
-#define MMICIF_HOST_STATUS_OFFSET 0x000F0000
-#define MMICIF_HOST_STATUS_READ_READY (1U << 7)
-#define MMICIF_HOST_ADDRESS_MASK 0x00FFFFFF
+#define MMICIF_MMAP_A17 BIT(17)
+#define MMICIF_HOST_HALFWORD_BITS 16
 #define MMICIF_EVENTS 0xFF
 #define MMICIF_DMA_REQUESTS (MMICIF_DMAE_LSREQ | MMICIF_DMAE_SREQ | MMICIF_DMAE_LBREQ | MMICIF_DMAE_BREQ)
-#define MMICIF_HOST_WRITE_CYCLE 3
-#define MMICIF_HOST_READ_CYCLE 10
-
-struct IfxMmicifBus {
-    BusState parent_obj;
-};
 
 struct IfxMmicif {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     MemoryRegion mmap;
     DebugChannel dbg;
-    IfxMmicifBus *bus;
+    StaticMemoryBus *host_bus;
+    qemu_irq data_out[STATIC_MEMORY_DATA_LINES];
+    qemu_irq address_out;
+    qemu_irq address_strobe_out;
+    qemu_irq cs_out[2];
+    qemu_irq wr_out;
+    qemu_irq rd_out;
+    qemu_irq burst_clock_out;
+    qemu_irq aux_out;
     uint32_t revision;
     IfxClc clc;
     uint32_t config;
@@ -42,92 +43,6 @@ struct IfxMmicif {
     uint32_t timd1;
     qemu_irq irq;
     IfxSrb srb;
-    uint32_t host_address;
-    uint32_t host_read_value;
-    uint16_t host_status;
-    uint8_t host_index;
-    bool host_address_valid;
-    bool host_read_value_valid;
-    bool host_index_valid;
-};
-
-static DeviceState *mmicif_bus_get_device(IfxMmicifBus *bus) {
-    BusChild *child = QTAILQ_FIRST(&BUS(bus)->children);
-    return child ? child->child : NULL;
-}
-
-bool ifx_mmicif_bus_config_read(IfxMmicifBus *bus, uint8_t index, uint8_t *value) {
-    DeviceState *dev = mmicif_bus_get_device(bus);
-    if (!dev)
-        return false;
-
-    IfxMmicifDevice *device = IFX_MMICIF_DEVICE(dev);
-    IfxMmicifDeviceClass *klass = IFX_MMICIF_DEVICE_GET_CLASS(device);
-    return klass->config_read && klass->config_read(device, index, value);
-}
-
-bool ifx_mmicif_bus_config_write(IfxMmicifBus *bus, uint8_t index, uint8_t value) {
-    DeviceState *dev = mmicif_bus_get_device(bus);
-    if (!dev)
-        return false;
-
-    IfxMmicifDevice *device = IFX_MMICIF_DEVICE(dev);
-    IfxMmicifDeviceClass *klass = IFX_MMICIF_DEVICE_GET_CLASS(device);
-    return klass->config_write && klass->config_write(device, index, value);
-}
-
-bool ifx_mmicif_bus_read(IfxMmicifBus *bus, uint32_t address, uint32_t *value) {
-    DeviceState *dev = mmicif_bus_get_device(bus);
-    if (!dev)
-        return false;
-
-    IfxMmicifDevice *device = IFX_MMICIF_DEVICE(dev);
-    IfxMmicifDeviceClass *klass = IFX_MMICIF_DEVICE_GET_CLASS(device);
-    return klass->read && klass->read(device, address, value);
-}
-
-bool ifx_mmicif_bus_write(IfxMmicifBus *bus, uint32_t address, uint32_t value) {
-    DeviceState *dev = mmicif_bus_get_device(bus);
-    if (!dev)
-        return false;
-
-    IfxMmicifDevice *device = IFX_MMICIF_DEVICE(dev);
-    IfxMmicifDeviceClass *klass = IFX_MMICIF_DEVICE_GET_CLASS(device);
-    return klass->write && klass->write(device, address, value);
-}
-
-static bool mmicif_bus_check_address(BusState *bus, DeviceState *dev, Error **errp) {
-    if (!QTAILQ_EMPTY(&bus->children)) {
-        error_setg(errp, "MMICIF bus already has a device");
-        return false;
-    }
-    return true;
-}
-
-static void mmicif_bus_class_init(ObjectClass *klass, const void *data) {
-    BusClass *bc = BUS_CLASS(klass);
-    bc->check_address = mmicif_bus_check_address;
-}
-
-static const TypeInfo mmicif_bus_info = {
-    .name = TYPE_IFX_MMICIF_BUS,
-    .parent = TYPE_BUS,
-    .instance_size = sizeof(IfxMmicifBus),
-    .class_init = mmicif_bus_class_init,
-};
-
-static void mmicif_device_class_init(ObjectClass *klass, const void *data) {
-    DeviceClass *dc = DEVICE_CLASS(klass);
-    dc->bus_type = TYPE_IFX_MMICIF_BUS;
-}
-
-static const TypeInfo mmicif_device_info = {
-    .name = TYPE_IFX_MMICIF_DEVICE,
-    .parent = TYPE_DEVICE,
-    .instance_size = sizeof(IfxMmicifDevice),
-    .class_size = sizeof(IfxMmicifDeviceClass),
-    .class_init = mmicif_device_class_init,
-    .abstract = true,
 };
 
 static uint64_t mmicif_io_read(void *opaque, hwaddr haddr, unsigned size) {
@@ -219,17 +134,9 @@ static void mmicif_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned
             p->buscon1 = value;
             break;
 
-        case MMICIF_TIMA1: {
-            uint32_t old_cycle = p->tima1 & MMICIF_TIMA_CYCLE;
-            uint32_t new_cycle = value & MMICIF_TIMA_CYCLE;
+        case MMICIF_TIMA1:
             p->tima1 = value;
-            if (old_cycle != new_cycle) {
-                p->host_address_valid = false;
-                p->host_read_value_valid = false;
-                p->host_status &= ~MMICIF_HOST_STATUS_READ_READY;
-            }
             break;
-        }
 
         case MMICIF_TIMB1:
             p->timb1 = value;
@@ -277,78 +184,35 @@ static const MemoryRegionOps mmicif_io_ops = {
 
 static uint64_t mmicif_mmap_read(void *opaque, hwaddr haddr, unsigned size) {
     IfxMmicif *p = opaque;
-    uint64_t value = UINT32_MAX;
-    uint32_t cycle = p->tima1 & MMICIF_TIMA_CYCLE;
+    bool a17 = haddr & MMICIF_MMAP_A17;
+    uint32_t value = static_memory_bus_read(p->host_bus, a17);
 
-    if (haddr == MMICIF_HOST_STATUS_OFFSET) {
-        value = p->host_status;
-    } else if (p->host_index_valid) {
-        uint8_t config_value;
-        if (ifx_mmicif_bus_config_read(p->bus, p->host_index, &config_value))
-            value = config_value;
-        p->host_index_valid = false;
-    } else if (p->host_address_valid && cycle == MMICIF_HOST_READ_CYCLE) {
-        uint32_t endpoint_value;
-        bool success;
-
-        if (p->host_read_value_valid) {
-            value = p->host_read_value;
-            p->host_read_value_valid = false;
-            success = true;
-        } else {
-            success = ifx_mmicif_bus_read(p->bus, p->host_address, &endpoint_value);
-            if (success)
-                value = endpoint_value;
-        }
-        if (success)
-            p->host_address += sizeof(uint32_t);
+    switch (size) {
+        case 1:
+            return extract32(value, (haddr & 1) * 8, 8);
+        case 2:
+            return value;
+        default:
+            return value | ((uint32_t) static_memory_bus_read(p->host_bus, a17) << MMICIF_HOST_HALFWORD_BITS);
     }
-
-    return value;
 }
 
 static void mmicif_mmap_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
     IfxMmicif *p = opaque;
-    uint32_t cycle = p->tima1 & MMICIF_TIMA_CYCLE;
+    bool a17 = haddr & MMICIF_MMAP_A17;
 
-    if (haddr == MMICIF_HOST_STATUS_OFFSET) {
-        p->host_status = value & ~MMICIF_HOST_STATUS_READ_READY;
-        p->host_address_valid = false;
-        p->host_read_value_valid = false;
-        p->host_index_valid = false;
-        return;
+    switch (size) {
+        case 1:
+            static_memory_bus_write(p->host_bus, a17, (value & 0xFF) << ((haddr & 1) * 8));
+            break;
+        case 2:
+            static_memory_bus_write(p->host_bus, a17, value);
+            break;
+        default:
+            static_memory_bus_write(p->host_bus, a17, value);
+            static_memory_bus_write(p->host_bus, a17, value >> MMICIF_HOST_HALFWORD_BITS);
+            break;
     }
-
-    if (haddr == MMICIF_HOST_INDEX_OFFSET) {
-        p->host_index = value & 0x0F;
-        p->host_index |= value >> 3 & 0x10;
-        p->host_index_valid = p->host_index != 0;
-        p->host_address_valid = false;
-        p->host_read_value_valid = false;
-        return;
-    }
-
-    if (p->host_index_valid) {
-        ifx_mmicif_bus_config_write(p->bus, p->host_index, value);
-        p->host_index_valid = false;
-        return;
-    }
-
-    if (!p->host_address_valid) {
-        p->host_address = value & MMICIF_HOST_ADDRESS_MASK;
-        p->host_address_valid = true;
-        p->host_read_value_valid = false;
-        if (cycle == MMICIF_HOST_READ_CYCLE) {
-            if (ifx_mmicif_bus_read(p->bus, p->host_address, &p->host_read_value)) {
-                p->host_read_value_valid = true;
-                p->host_status |= MMICIF_HOST_STATUS_READ_READY;
-            }
-        }
-        return;
-    }
-
-    if (cycle == MMICIF_HOST_WRITE_CYCLE && ifx_mmicif_bus_write(p->bus, p->host_address, value))
-        p->host_address += sizeof(uint32_t);
 }
 
 static const MemoryRegionOps mmicif_mmap_ops = {
@@ -365,6 +229,39 @@ static int mmicif_irq_router(void *_opaque, int _event_id) {
     return 0;
 }
 
+static void mmicif_handle_pin(void *_opaque, int _n, int _level) {
+}
+
+/* The mapped window belongs to timing set 1, whose chip select is CS1. */
+static void mmicif_init_pins(IfxMmicif *p, DeviceState *dev) {
+    static const char *const data_lines[STATIC_MEMORY_DATA_LINES] = {
+        "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12", "D13", "D14", "D15",
+    };
+    const char *roles[STATIC_MEMORY_PINS] = {
+        [STATIC_MEMORY_SIGNAL_CS] = "CS1",
+        [STATIC_MEMORY_SIGNAL_WR] = "WR",
+        [STATIC_MEMORY_SIGNAL_RD] = "RD",
+        [STATIC_MEMORY_SIGNAL_WAIT] = "WAIT",
+        [STATIC_MEMORY_SIGNAL_ADDRESS] = "A17",
+    };
+
+    for (int i = 0; i < STATIC_MEMORY_DATA_LINES; i++) {
+        qdev_init_gpio_in_named(dev, mmicif_handle_pin, data_lines[i], 1);
+        qdev_init_gpio_out_named(dev, &p->data_out[i], data_lines[i], 1);
+        roles[STATIC_MEMORY_SIGNAL_D0 + i] = data_lines[i];
+    }
+    qdev_init_gpio_in_named(dev, mmicif_handle_pin, "WAIT", 1);
+    qdev_init_gpio_out_named(dev, &p->address_out, "A17", 1);
+    qdev_init_gpio_out_named(dev, &p->address_strobe_out, "ADV", 1);
+    qdev_init_gpio_out_named(dev, &p->cs_out[0], "CS0", 1);
+    qdev_init_gpio_out_named(dev, &p->cs_out[1], "CS1", 1);
+    qdev_init_gpio_out_named(dev, &p->wr_out, "WR", 1);
+    qdev_init_gpio_out_named(dev, &p->rd_out, "RD", 1);
+    qdev_init_gpio_out_named(dev, &p->burst_clock_out, "CLK", 1);
+    qdev_init_gpio_out_named(dev, &p->aux_out, "AUX", 1);
+    pin_group_add_bus(dev, "HOST", &static_memory_pin_protocol, roles, BUS(p->host_bus));
+}
+
 static void mmicif_init(Object *obj) {
     IfxMmicif *p = IFX_MMICIF(obj);
     ifx_clc_init(&p->clc, DEVICE(obj));
@@ -372,7 +269,8 @@ static void mmicif_init(Object *obj) {
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
     memory_region_init_io(&p->mmap, obj, &mmicif_mmap_ops, p, "ifx-mmicif-mmap", MMICIF_MMAP_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmap);
-    p->bus = IFX_MMICIF_BUS(qbus_new(TYPE_IFX_MMICIF_BUS, DEVICE(obj), TYPE_IFX_MMICIF));
+    p->host_bus = static_memory_bus_new(DEVICE(obj), "HOST");
+    mmicif_init_pins(p, DEVICE(obj));
     sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq);
 }
 
@@ -387,13 +285,11 @@ static void mmicif_reset(DeviceState *dev) {
     p->timc1 = 0;
     p->timd1 = 0;
     ifx_srb_reset(&p->srb);
-    p->host_address = 0;
-    p->host_read_value = 0;
-    p->host_status = 0;
-    p->host_index = 0;
-    p->host_address_valid = false;
-    p->host_read_value_valid = false;
-    p->host_index_valid = false;
+    qemu_irq_raise(p->address_strobe_out);
+    qemu_irq_raise(p->cs_out[0]);
+    qemu_irq_raise(p->cs_out[1]);
+    qemu_irq_raise(p->wr_out);
+    qemu_irq_raise(p->rd_out);
 }
 
 static void mmicif_realize(DeviceState *dev, Error **errp) {
@@ -414,7 +310,6 @@ static void mmicif_unrealize(DeviceState *dev) {
 
 static const Property mmicif_properties[] = {
     DEFINE_PROP_UINT32("revision", IfxMmicif, revision, 0),
-    DEFINE_PROP_LINK("bus", IfxMmicif, bus, TYPE_IFX_MMICIF_BUS, IfxMmicifBus *),
 };
 
 static void mmicif_class_init(ObjectClass *klass, const void *data) {
@@ -434,8 +329,6 @@ static const TypeInfo mmicif_info = {
 };
 
 static void mmicif_register_types(void) {
-    type_register_static(&mmicif_bus_info);
-    type_register_static(&mmicif_device_info);
     type_register_static(&mmicif_info);
 }
 type_init(mmicif_register_types)

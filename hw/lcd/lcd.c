@@ -571,6 +571,14 @@ void lcd_set_ram_mode(LCDState *lcd, bool flag) {
     lcd_clear_fifo(lcd);
 }
 
+/* Return the GRAM pixel at the cursor as 0x00RRGGBB and advance the cursor. */
+uint32_t lcd_read_gram_pixel(LCDState *lcd) {
+    uint32_t pixel = lcd->gram[lcd->buffer_y * lcd->gram_width + lcd->buffer_x];
+
+    lcd_incr_px(lcd, &lcd->buffer_x, &lcd->buffer_y);
+    return pixel;
+}
+
 static uint32_t lcd_transfer_byte(LCDState *lcd, uint32_t data) {
     if (lcd_is_writing_ram(lcd)) {
         lcd_queue_ram_bytes(lcd, &data, 1);

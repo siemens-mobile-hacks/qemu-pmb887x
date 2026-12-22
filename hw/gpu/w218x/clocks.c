@@ -1,0 +1,103 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "qemu/osdep.h"
+#include "qemu/timer.h"
+
+#include "regs.h"
+#include "w218x.h"
+
+#define PLL_32_REF_HZ 32768
+#define PLL_32_FB_DIV_HI_POSITION 8
+/* Measured on a W2182 with the multiplier field at its reset value 0. */
+#define PLL_32_RESET_HZ 10280000
+
+/*
+ * Measured on a W2182: the test counter runs for 141 reference periods while PLL2 is stopped and for 19 while it
+ * runs. With PLL2 at 8 times the reference it reads the counts below for the PLL_DACTAL codes 0 to 15; code 0
+ * gives the nominal frequency, and 0 stands for no output.
+ */
+#define TEST_WINDOW_PLL2_STOPPED 141
+#define TEST_WINDOW_PLL2_RUNNING 19
+#define PLL2_NOMINAL_COUNT 152
+
+static const uint8_t PLL2_DACTAL_COUNTS[] = {
+    152, 0, 0, 0, 183, 127, 0, 0, 191, 159, 124, 105, 192, 168, 136, 119,
+};
+
+uint32_t w218x_clock_get_reference_hz(W218xState *s) {
+    uint32_t div = s->mm[W218X_PLL_32_REF_FB_DIV / 4];
+    uint32_t multiplier = div & W218X_PLL_32_REF_FB_DIV_PLL_32_FB_DIV;
+    uint32_t multiplier_high = div >> W218X_PLL_32_REF_FB_DIV_PLL_32_FB_DIV_HI_SHIFT;
+
+    multiplier |= multiplier_high << PLL_32_FB_DIV_HI_POSITION;
+    return multiplier ? PLL_32_REF_HZ * multiplier : PLL_32_RESET_HZ;
+}
+
+static bool clock_is_pll2_running(W218xState *s) {
+    return !(s->mm[W218X_PLL_CNTL / 4] & (W218X_PLL_CNTL_PLL_PWDN | W218X_PLL_CNTL_PLL_RESET));
+}
+
+static uint64_t clock_get_pll2_hz(W218xState *s) {
+    if (!clock_is_pll2_running(s))
+        return 0;
+
+    uint32_t div = s->mm[W218X_PLL_REF_FB_DIV / 4];
+    uint32_t reference_div = (div & W218X_PLL_REF_FB_DIV_PLL_REF_DIV) + 1;
+    uint32_t feedback_div =
+        ((div & W218X_PLL_REF_FB_DIV_PLL_FB_DIV_INT) >> W218X_PLL_REF_FB_DIV_PLL_FB_DIV_INT_SHIFT) + 1;
+    uint32_t control = s->mm[W218X_PLL_CNTL / 4];
+    uint32_t dactal = (control & W218X_PLL_CNTL_PLL_DACTAL) >> W218X_PLL_CNTL_PLL_DACTAL_SHIFT;
+    uint64_t nominal_hz = (uint64_t) w218x_clock_get_reference_hz(s) * feedback_div / reference_div;
+
+    return nominal_hz * PLL2_DACTAL_COUNTS[dactal] / PLL2_NOMINAL_COUNT;
+}
+
+static uint64_t clock_get_vclk_source_hz(W218xState *s) {
+    uint32_t source = s->mm[W218X_VCLK_CNTL / 4] & W218X_VCLK_CNTL_VCLK_SRC_SEL;
+
+    return source == W218X_VCLK_CNTL_VCLK_SRC_SEL_PLL2 ? clock_get_pll2_hz(s) : w218x_clock_get_reference_hz(s);
+}
+
+static uint64_t clock_get_tested_hz(W218xState *s) {
+    uint32_t post_div =
+        (s->mm[W218X_VCLK_CNTL / 4] & W218X_VCLK_CNTL_VCLK_POST_DIV) >> W218X_VCLK_CNTL_VCLK_POST_DIV_SHIFT;
+
+    switch (s->mm[W218X_CLK_TEST_CNTL / 4] & W218X_CLK_TEST_CNTL_TESTCLK_SEL) {
+        case W218X_CLK_TEST_CNTL_TESTCLK_SEL_PLL2:
+            return clock_get_pll2_hz(s);
+        case W218X_CLK_TEST_CNTL_TESTCLK_SEL_XTAL:
+            return w218x_clock_get_reference_hz(s);
+        case W218X_CLK_TEST_CNTL_TESTCLK_SEL_VCLK:
+            return clock_get_vclk_source_hz(s) / (post_div + 1);
+        case W218X_CLK_TEST_CNTL_TESTCLK_SEL_VCLK_SOURCE:
+            return clock_get_vclk_source_hz(s);
+        default:
+            return 0;
+    }
+}
+
+void w218x_clock_test_write(W218xState *s, uint32_t value) {
+    uint32_t old_value = s->mm[W218X_CLK_TEST_CNTL / 4];
+
+    s->mm[W218X_CLK_TEST_CNTL / 4] =
+        (value & ~W218X_CLK_TEST_CNTL_TEST_COUNT) | W218X_CLK_TEST_CNTL_PLL_32_LOCKED;
+    if (!(value & ~old_value & W218X_CLK_TEST_CNTL_START_CHECK_FREQ))
+        return;
+
+    uint32_t window = clock_is_pll2_running(s) ? TEST_WINDOW_PLL2_RUNNING : TEST_WINDOW_PLL2_STOPPED;
+    uint32_t reference_hz = w218x_clock_get_reference_hz(s);
+    uint64_t count = (clock_get_tested_hz(s) * window + reference_hz / 2) / reference_hz;
+
+    s->clock_test_count = MIN(count, UINT8_MAX);
+    s->clock_test_done_ns =
+        qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + muldiv64(window, NANOSECONDS_PER_SECOND, reference_hz);
+}
+
+uint32_t w218x_clock_test_read(W218xState *s) {
+    uint32_t value = s->mm[W218X_CLK_TEST_CNTL / 4];
+
+    if (!(value & W218X_CLK_TEST_CNTL_START_CHECK_FREQ))
+        return value;
+    if (qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) < s->clock_test_done_ns)
+        return value;
+    return value | ((uint32_t) s->clock_test_count << W218X_CLK_TEST_CNTL_TEST_COUNT_SHIFT);
+}

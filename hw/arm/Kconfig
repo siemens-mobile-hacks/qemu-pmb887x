@@ -314,6 +314,7 @@ config PMB887X
     select S1D13705
     select S1D13716
     select S1D13732
+    select W218X
     select JBT6K71
     select SSD1286
     select S6B33B2

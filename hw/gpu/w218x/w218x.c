@@ -1,0 +1,670 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "qemu/osdep.h"
+#include "qemu/bitmap.h"
+#include "qemu/bitops.h"
+#include "qemu/bswap.h"
+#include "qemu/timer.h"
+#include "hw/core/irq.h"
+
+#include "cfg_regs.h"
+#include "host_regs.h"
+#include "regs.h"
+#include "w218x.h"
+
+#define SRAM_BASE 0x100000
+#define MM_BASE_SHIFT 16
+#define CHIP_ADDRESS_MASK 0xFFFFFF
+#define HOST_HALFWORD_BITS 16
+#define HOST_INDEX4_SHIFT 4
+#define MM_LATCH_FULL 3
+/* The TRM gives no read latency; it only has to be shorter than a host polling step. */
+#define READ_LATENCY_NS 500
+#define WRITE_FIFO_EMPTY 3
+
+/* Codes of the CIF_CNTL swap fields. */
+enum Swap {
+    SWAP_NONE,
+    SWAP_DWORD,
+    SWAP_HALFWORDS,
+    SWAP_BYTES,
+};
+
+typedef struct MmResetValue MmResetValue;
+typedef struct ChannelConfig ChannelConfig;
+
+struct MmResetValue {
+    uint16_t offset;
+    uint32_t value;
+};
+
+/* Read on a W2182 after a soft reset; the registers that are not listed read 0. */
+static const MmResetValue MM_RESET_VALUES[] = {
+    { W218X_CHIP_ID, 0x574B1002 },
+    { W218X_REVISION_ID, 0x00000010 },
+    { W218X_WRAP_BUF_A, 0x01000000 },
+    { W218X_WRAP_BUF_B, 0x01000000 },
+    { W218X_WRAP_TOP_DIR, 0x00040000 },
+    { W218X_WRAP_START_DIR, 0x0005FFFF },
+    { W218X_CIF_CNTL, 0x31882900 },
+    { W218X_CIF_IO, 0x80040930 },
+    { W218X_CIF_READ_DBG, 0x00038220 },
+    { W218X_CIF_WRITE_DBG, 0x00002380 },
+    { W218X_QSPI_CONTROL_1, 0x00000A01 },
+    { W218X_QSPI_CONTROL_2, 0x00000770 },
+    { W218X_QSPI_STATUS, 0x00000A10 },
+    { W218X_QSPI_DEBUG, 0x00000130 },
+    { W218X_CIF_CNTL_DBG, 0x08000080 },
+    { W218X_CIF_PF_CNTL, 0x00880000 },
+    { W218X_MMREG_048, 0x00006680 },
+    { W218X_MMREG_04C, 0x00FFFFFC },
+    { W218X_MMREG_050, 0x00FFFFF0 },
+    { W218X_PLL_REF_FB_DIV, 0x00500000 },
+    { W218X_PLL_CNTL, 0x4B000403 },
+    { W218X_PCLK_SCLK_CNTL, 0x00000200 },
+    { W218X_CLK_TEST_CNTL, 0x00004000 },
+    { W218X_PWRMGT_CNTL, 0x00000014 },
+    { W218X_PWRMGT_CNTL_2, 0x00006028 },
+    { W218X_MMREG_0A0, 0x00000011 },
+    { W218X_PLL_32_REF_FB_DIV, 0x11000000 },
+    { W218X_PLL_32_CNTL, 0x00004088 },
+    { W218X_MMREG_0C4, 0x02000000 },
+    { W218X_PLL_32_I2S_REF_FB_DIV, 0x20000000 },
+    { W218X_PLL_32_I2S_CNTL, 0x0010408B },
+    { W218X_MMREG_0DC, 0x033183C8 },
+    { W218X_RBBM_STATUS, 0x00000110 },
+    { W218X_RBBM_CNTL, 0x00000003 },
+    { W218X_MMREG_154, 0x00000800 },
+    { W218X_MEM_CNTL, 0x00000343 },
+    { W218X_MEM_ARB, 0x000001F7 },
+    { W218X_MC_FB_LOCATION, 0x11FF1000 },
+    { W218X_MEM_EXT_CNTL, 0x00040010 },
+    { W218X_MC_EXT_MEM_LOCATION, 0x9FFF8000 },
+    { W218X_MEM_EXT_TIMING_CNTL, 0x00143F7F },
+    { W218X_MEM_SDRAM_MODE_REG, 0x00250000 },
+    { W218X_MEM_IO_CNTL, 0x0FFF0000 },
+    { W218X_MC_EXT_BLK_CNTL, 0x01080100 },
+    { W218X_MC_BIST_CNTL, 0x0000A000 },
+    { W218X_MC_STATUS, 0x00030000 },
+    { W218X_MC_ENHIO_MEM_LOCATION, 0x203F2000 },
+    { W218X_MC_DEBUG, 0x0000000F },
+    { W218X_MMREG_1C8, 0x00001080 },
+    { W218X_MMREG_1CC, 0x01000A1F },
+    { W218X_MMREG_1F4, 0x0001FA00 },
+    { W218X_MMREG_1F8, 0x0001FA00 },
+    { W218X_GEN_INT_STATUS, 0x10000000 },
+    { W218X_DMA_STATUS, 0x00000002 },
+    { W218X_CP_CSQ_STAT, 0x00001010 },
+    { W218X_CP_STAT, 0x00000004 },
+    { W218X_LCDD_CNTL1, 0x0000FFFF },
+    { W218X_GENLCD_CNTL1, 0x00AAA002 },
+    { W218X_GENLCD_CNTL2, 0x00000002 },
+    { W218X_GENLCD_CNTL3, 0x000002AA },
+    { W218X_GPIO_CNTL1, 0xFF00FF00 },
+    { W218X_GPIO_CNTL3, 0x00FF00FF },
+    { W218X_MMREG_478, 0x03FFFFFF },
+    { W218X_MMREG_480, 0x000FFFFF },
+    { W218X_MMREG_488, 0x0003FFFF },
+    { W218X_GEN_STATUS, 0x00002800 },
+    { W218X_DISP_CLK_CNTL, 0x003000F0 },
+    { W218X_MMREG_5C4, 0x07E3FFFF },
+    { W218X_MMREG_5C8, 0x07E3FFFF },
+    { W218X_CLI_CNTL, 0x00000004 },
+    { W218X_CLI_IO_CNTL1, 0x00000002 },
+    { W218X_CLI_IO_CNTL2, 0x000002AA },
+    { W218X_MMREG_774, 0x0001FFFF },
+    { W218X_CLI_PORT_CNTL, 0x0200000C },
+    { W218X_MMREG_77C, 0x00001155 },
+    { W218X_TFT_CLI_CNTL, 0x00000880 },
+    { W218X_TFT_CLI_PORT_CNTL, 0x0200000C },
+    { W218X_TFT_CLI_SIGNAL_ADJUST, 0x00001055 },
+    { W218X_MMREG_7B0, 0x0001FFFF },
+    { W218X_CLI_ACCESS_CNTL, 0x00080008 },
+    { W218X_VIP_H_WINDOW, 0x00080000 },
+    { W218X_VIP_FIFO_CNTL, 0x00000008 },
+    { W218X_MMREG_82C, 0x00000200 },
+    { W218X_CAMERA_CNTL, 0x00000020 },
+    { W218X_FLASH_CNTL, 0x80000000 },
+    { W218X_SD_IO_CNTL, 0x1685A168 },
+    { W218X_SD_STATUS, 0x00008081 },
+    { W218X_MMREG_914, 0x000920F0 },
+    { W218X_MMREG_C00, 0x00442000 },
+    { W218X_MMREG_C08, 0x00442000 },
+    { W218X_JM_CONTROL, 0x00442000 },
+    { W218X_MMREG_C18, 0x00442000 },
+    { W218X_MMREG_C40, 0x00442000 },
+    { W218X_MMREG_C48, 0x00442000 },
+    { W218X_MMREG_C50, 0x00442000 },
+    { W218X_MMREG_C58, 0x00442000 },
+    { W218X_I2C_PAD, 0x00000583 },
+    { W218X_DSP0_CTRL_UNK18, 0x00010107 },
+    { W218X_DSP0_CTRL_UNK1C, 0x0000FF0F },
+    { W218X_DSP0_DEBUG_UNK00, 0x00000108 },
+    { W218X_DSP0_DEBUG_PC_FETCH, 0x60000180 },
+    { W218X_DSP0_DEBUG_PC_EXECUTE, 0x60000180 },
+    { W218X_DSP0_DEBUG_UNK3C, 0xFF000010 },
+    { W218X_TIMER_CNTL, 0x00000001 },
+    { W218X_DSP1_CTRL_UNK18, 0x00010107 },
+    { W218X_DSP1_CTRL_UNK1C, 0x0000FF0F },
+    { W218X_DSP1_DEBUG_PC_FETCH, 0x60000180 },
+    { W218X_DSP1_DEBUG_PC_EXECUTE, 0x60000180 },
+    { W218X_DSP1_DEBUG_UNK3C, 0xFF000010 },
+    { W218X_RTDMA_VIP_WATERMARK, 0x00000008 },
+    { W218X_RTDMA_VIP_STA_ACK, 0x00000100 },
+    { W218X_RTDMA_VP_WR_WATERMARK, 0x00000008 },
+    { W218X_RTDMA_VP_WR_STA_ACK, 0x00000100 },
+    { W218X_RTDMA_VP_RD_BUF, 0x00080000 },
+    { W218X_RTDMA_VP_RD_BLOCK_SIZE, 0x000F000F },
+    { W218X_RTDMA_VP_RD_WATERMARK, 0x00000008 },
+    { W218X_RTDMA_VP_RD_STA_ACK, 0x00000100 },
+    { W218X_MMREG_13F4, 0x00000004 },
+    { W218X_MMREG_1D0C, 0x00000044 },
+    { W218X_I2S_FORMAT, 0x00010801 },
+    { W218X_I2S_CLOCK, 0x00000180 },
+    { W218X_PORT2_FORMAT, 0x00010400 },
+    { W218X_PORT2_CLOCK, 0x00000080 },
+    { W218X_SSI_CNTL, 0x00004064 },
+    { W218X_AUDIO_RX_BUF_SIZE, 0x000003FF },
+    { W218X_AUDIO_TX_BUF_SIZE, 0x000003FF },
+    { W218X_AUDIO_PORT1_ROUTE, 0x00000021 },
+    { W218X_AUDIO_PORT2_ROUTE, 0x00000010 },
+    { W218X_AUDIO_PATH0_CNTL, 0x07800183 },
+    { W218X_AUDIO_PATH1_CNTL, 0x07000183 },
+    { W218X_AUDIO_PATH2_CNTL, 0x00000004 },
+    { W218X_AUDIO_PATH3_CNTL, 0x00444183 },
+    { W218X_AUDIO_PATH4_CNTL, 0x00444183 },
+    { W218X_AUDIO_PATH5_CNTL, 0x00004183 },
+    { W218X_MMREG_23E8, 0x00000003 },
+    { W218X_WAIT_UNTIL, 0x000FC240 },
+    { W218X_MMREG_240C, 0x00000110 },
+};
+
+static const uint8_t CFG_RESET_VALUES[W218X_CFG_COUNT] = {
+    [W218X_CFG_REG_BASE] = 0x01,
+    [W218X_CFG_INTF_CNTL] = W218X_CFG_INTF_CNTL_AD_INC_A | W218X_CFG_INTF_CNTL_AD_INC_B,
+    [W218X_CFG_CPU_DEFAULTS] = W218X_CFG_CPU_DEFAULTS_ACCESS_IND_ADDR_A | W218X_CFG_CPU_DEFAULTS_ACCESS_IND_ADDR_B,
+    [W218X_CFG_BUS_CNTL] = W218X_CFG_BUS_CNTL_DIS_WAITB | W218X_CFG_BUS_CNTL_PACK_QSPI,
+};
+
+/* Index values of a channel and its bits in INTF_CNTL and CPU_DEFAULTS. */
+struct ChannelConfig {
+    uint8_t address_index;
+    uint8_t data_index;
+    uint8_t increment;
+    uint8_t index_advance;
+};
+
+static const ChannelConfig CHANNEL_CONFIGS[W218X_CHANNELS] = {
+    [W218X_CHANNEL_A] = {
+        .address_index = W218X_CFG_IND_ADDR_A_0,
+        .data_index = W218X_CFG_IND_DATA_A_0,
+        .increment = W218X_CFG_INTF_CNTL_AD_INC_A,
+        .index_advance = W218X_CFG_CPU_DEFAULTS_ACCESS_IND_ADDR_A,
+    },
+    [W218X_CHANNEL_B] = {
+        .address_index = W218X_CFG_IND_ADDR_B_0,
+        .data_index = W218X_CFG_IND_DATA_B_0,
+        .increment = W218X_CFG_INTF_CNTL_AD_INC_B,
+        .index_advance = W218X_CFG_CPU_DEFAULTS_ACCESS_IND_ADDR_B,
+    },
+};
+
+static uint32_t w218x_mm_read(W218xState *s, uint32_t offset) {
+    uint32_t value = 0;
+
+    switch (offset) {
+        case W218X_CLK_TEST_CNTL:
+            value = w218x_clock_test_read(s);
+            break;
+
+        case W218X_GEN_INT_STATUS:
+            w218x_display_sync(s);
+            value = s->mm[offset / 4];
+            break;
+
+        case W218X_GEN_STATUS:
+            value = w218x_display_read_status(s);
+            break;
+
+        case W218X_MMREG_490:
+            value = w218x_lcd_pads_read(s);
+            break;
+
+        default:
+            if (test_bit(offset / 4, s->mm_known))
+                value = s->mm[offset / 4];
+            break;
+    }
+    DEBUG_IO_READ(&s->dbg, offset, 4, value);
+    return value;
+}
+
+static void w218x_update_memory_status(W218xState *s) {
+    bool is_down = (s->mm[W218X_MEM_EXT_CNTL / 4] & W218X_MEM_EXT_CNTL_MEM_POWER_DOWN) != 0;
+    uint32_t status = s->mm[W218X_MC_STATUS / 4];
+
+    status &= ~(W218X_MC_STATUS_MEM_POWER_UP_STAT | W218X_MC_STATUS_MEM_POWER_DOWN_STAT);
+    status |= is_down ? W218X_MC_STATUS_MEM_POWER_DOWN_STAT : W218X_MC_STATUS_MEM_POWER_UP_STAT;
+    s->mm[W218X_MC_STATUS / 4] = status;
+}
+
+/* The first halfword cycle already changes the register; the effects follow the complete register. */
+static void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_complete) {
+    if (is_complete)
+        DEBUG_IO_WRITE(&s->dbg, offset, 4, value);
+    if (!test_bit(offset / 4, s->mm_known))
+        return;
+
+    switch (offset) {
+        case W218X_CHIP_ID:
+        case W218X_REVISION_ID:
+        case W218X_MC_STATUS:
+            return;
+
+        case W218X_GEN_INT_STATUS:
+            w218x_display_sync(s);
+            s->mm[offset / 4] &= ~value;
+            return;
+
+        case W218X_CLK_TEST_CNTL:
+            w218x_clock_test_write(s, value);
+            return;
+
+        case W218X_PLL_32_REF_FB_DIV:
+        case W218X_PCLK_SCLK_CNTL:
+        case W218X_CRTC_TOTAL:
+        case W218X_LCD_FORMAT:
+        case W218X_GRAPHIC_CNTL:
+        case W218X_TFT_CLI_CNTL:
+            w218x_display_sync(s);
+            break;
+    }
+
+    s->mm[offset / 4] = value;
+    if (!is_complete)
+        return;
+
+    switch (offset) {
+        case W218X_CIF_CNTL:
+            s->active_cif_cntl = value;
+            break;
+
+        case W218X_MEM_EXT_CNTL:
+            w218x_update_memory_status(s);
+            break;
+
+        case W218X_LCD_FORMAT:
+        case W218X_GRAPHIC_CNTL:
+        case W218X_TFT_CLI_CNTL:
+            w218x_display_update(s);
+            break;
+
+        case W218X_MMREG_058:
+        case W218X_LCDD_CNTL2:
+        case W218X_GENLCD_CNTL1:
+        case W218X_GENLCD_CNTL2:
+        case W218X_MMREG_48C:
+        case W218X_MMREG_494:
+        case W218X_CLIBYP:
+            w218x_lcd_pads_update(s);
+            break;
+    }
+}
+
+static bool mm_latch_starts(const W218xMmLatch *latch, uint32_t offset, uint32_t half) {
+    return !latch->halves || latch->offset != offset || (latch->halves & BIT(half));
+}
+
+static void w218x_mm_write_half(W218xState *s, uint32_t address, uint16_t value) {
+    W218xMmLatch *latch = &s->write_latch;
+    uint32_t offset = address & (W218X_MM_SIZE - 4);
+    uint32_t half = extract32(address, 1, 1);
+
+    if (mm_latch_starts(latch, offset, half))
+        *latch = (W218xMmLatch) { .offset = offset };
+    latch->value = deposit32(latch->value, half * HOST_HALFWORD_BITS, HOST_HALFWORD_BITS, value);
+    latch->halves |= BIT(half);
+    w218x_mm_write(s, offset, latch->value, half == 1 || latch->halves == MM_LATCH_FULL);
+}
+
+static uint16_t w218x_mm_read_half(W218xState *s, uint32_t address) {
+    W218xMmLatch *latch = &s->read_latch;
+    uint32_t offset = address & (W218X_MM_SIZE - 4);
+    uint32_t half = extract32(address, 1, 1);
+
+    if (mm_latch_starts(latch, offset, half))
+        *latch = (W218xMmLatch) { .offset = offset, .value = w218x_mm_read(s, offset) };
+    latch->halves |= BIT(half);
+    return extract32(latch->value, half * HOST_HALFWORD_BITS, HOST_HALFWORD_BITS);
+}
+
+static bool w218x_is_mm(W218xState *s, uint32_t address) {
+    return address >> MM_BASE_SHIFT == s->cfg[W218X_CFG_REG_BASE];
+}
+
+static bool w218x_is_sram(uint32_t address) {
+    return address >= SRAM_BASE && address < SRAM_BASE + W218X_SRAM_SIZE;
+}
+
+static enum Swap w218x_get_swap(W218xState *s, uint32_t address) {
+    if (w218x_is_mm(s, address))
+        return (s->active_cif_cntl & W218X_CIF_CNTL_SWAP_REG) >> W218X_CIF_CNTL_SWAP_REG_SHIFT;
+    return (s->active_cif_cntl & W218X_CIF_CNTL_SWAP_FBUF_1) >> W218X_CIF_CNTL_SWAP_FBUF_1_SHIFT;
+}
+
+static uint32_t swap_halfword_address(enum Swap swap, uint32_t address) {
+    return swap == SWAP_DWORD || swap == SWAP_HALFWORDS ? address ^ 2 : address;
+}
+
+static uint16_t swap_halfword(enum Swap swap, uint16_t value) {
+    return swap == SWAP_DWORD || swap == SWAP_BYTES ? bswap16(value) : value;
+}
+
+static void w218x_write_half(W218xState *s, uint32_t address, uint16_t value) {
+    enum Swap swap = w218x_get_swap(s, address);
+
+    address = swap_halfword_address(swap, address & ~1);
+    value = swap_halfword(swap, value);
+    if (w218x_is_mm(s, address)) {
+        w218x_mm_write_half(s, address, value);
+    } else if (w218x_is_sram(address)) {
+        stw_le_p(&s->sram[address - SRAM_BASE], value);
+    } else {
+        DEBUG_GUEST_ERROR(&s->dbg, "write to unmapped address %06X = %04X\n", address, value);
+    }
+}
+
+static uint16_t w218x_read_half(W218xState *s, uint32_t address) {
+    enum Swap swap = w218x_get_swap(s, address);
+    uint16_t value = 0;
+
+    address = swap_halfword_address(swap, address & ~1);
+    if (w218x_is_mm(s, address)) {
+        value = w218x_mm_read_half(s, address);
+    } else if (w218x_is_sram(address)) {
+        value = lduw_le_p(&s->sram[address - SRAM_BASE]);
+    } else {
+        DEBUG_GUEST_ERROR(&s->dbg, "read from unmapped address %06X\n", address);
+    }
+    return swap_halfword(swap, value);
+}
+
+static void w218x_write_byte(W218xState *s, uint32_t address, uint8_t value) {
+    enum Swap swap = w218x_get_swap(s, address);
+    bool is_byte_swapped = swap == SWAP_DWORD || swap == SWAP_BYTES;
+
+    address = swap_halfword_address(swap, address) ^ (is_byte_swapped ? 1 : 0);
+    if (w218x_is_mm(s, address)) {
+        s->write_latch.halves = 0;
+        w218x_mm_write(s, address & (W218X_MM_SIZE - 4), (uint32_t) value << ((address & 3) * 8), true);
+    } else if (w218x_is_sram(address)) {
+        s->sram[address - SRAM_BASE] = value;
+    } else {
+        DEBUG_GUEST_ERROR(&s->dbg, "write to unmapped address %06X = %02X\n", address, value);
+    }
+}
+
+static void w218x_channel_advance(W218xState *s, enum W218xChannelId id, uint32_t step) {
+    if (s->cfg[W218X_CFG_INTF_CNTL] & CHANNEL_CONFIGS[id].increment)
+        s->channel_address[id] = (s->channel_address[id] + step) & CHIP_ADDRESS_MASK;
+}
+
+static void w218x_channel_write_address(W218xState *s, enum W218xChannelId id, uint16_t value) {
+    const ChannelConfig *config = &CHANNEL_CONFIGS[id];
+
+    if (s->index == config->address_index) {
+        s->channel_address[id] = deposit32(s->channel_address[id], 0, 16, value);
+        s->index = config->address_index + 2;
+        return;
+    }
+
+    s->channel_address[id] = deposit32(s->channel_address[id], 16, 8, value);
+    s->index = (s->cfg[W218X_CFG_CPU_DEFAULTS] & config->index_advance) ? config->data_index : config->address_index;
+    s->write_latch.halves = 0;
+    s->read_latch.halves = 0;
+    s->read_fetch_pending = false;
+    s->read_ready_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + READ_LATENCY_NS;
+}
+
+static void w218x_channel_write_data(W218xState *s, enum W218xChannelId id, uint16_t value) {
+    uint32_t address = s->channel_address[id];
+
+    if (s->bam == W218X_HOST_INDEX_BAM_BYTE) {
+        w218x_write_byte(s, address, value >> ((address & 1) * 8));
+        w218x_channel_advance(s, id, 1);
+        return;
+    }
+    w218x_write_half(s, address, value);
+    w218x_channel_advance(s, id, 2);
+}
+
+static uint16_t w218x_channel_read_data(W218xState *s, enum W218xChannelId id) {
+    uint16_t value = w218x_read_half(s, s->channel_address[id]);
+
+    w218x_channel_advance(s, id, s->bam == W218X_HOST_INDEX_BAM_BYTE ? 1 : 2);
+    s->read_ready_ns = INT64_MAX;
+    s->read_fetch_pending = true;
+    return value;
+}
+
+static void w218x_reset_registers(W218xState *s) {
+    memset(s->mm, 0, sizeof(s->mm));
+    for (size_t i = 0; i < ARRAY_SIZE(MM_RESET_VALUES); i++)
+        s->mm[MM_RESET_VALUES[i].offset / 4] = MM_RESET_VALUES[i].value;
+    s->active_cif_cntl = s->mm[W218X_CIF_CNTL / 4];
+    memcpy(s->cfg, CFG_RESET_VALUES, sizeof(s->cfg));
+    memset(s->channel_address, 0, sizeof(s->channel_address));
+    s->index = 0;
+    s->bam = W218X_HOST_INDEX_BAM_DWORD;
+    s->read_ready_ns = 0;
+    s->read_fetch_pending = false;
+    s->write_latch.halves = 0;
+    s->read_latch.halves = 0;
+    s->display_running = false;
+    w218x_lcd_pads_update(s);
+}
+
+static uint8_t w218x_get_power_mode(W218xState *s) {
+    uint32_t sclk_source = s->mm[W218X_SCLK_CNTL / 4] & W218X_SCLK_CNTL_SCLK_SRC_SEL;
+
+    if (sclk_source == W218X_SCLK_CNTL_SCLK_SRC_SEL_PLL2)
+        return 0;
+    return (s->mm[W218X_PWRMGT_CNTL / 4] & W218X_PWRMGT_CNTL_PWM_MODE_REQ) >> W218X_PWRMGT_CNTL_PWM_MODE_REQ_SHIFT;
+}
+
+static uint8_t w218x_cfg_read(W218xState *s) {
+    switch (s->index) {
+        case W218X_CFG_STATUS:
+            return s->cfg[W218X_CFG_STATUS] | WRITE_FIFO_EMPTY | W218X_CFG_STATUS_FBUF_WR_PIPE_EMP |
+                (w218x_get_power_mode(s) << W218X_CFG_STATUS_SYSTEM_PWM_MODE_SHIFT);
+        case W218X_CFG_SCRATCH:
+            return s->mm[W218X_SCRATCH_REG0 / 4];
+        default:
+            return s->cfg[s->index];
+    }
+}
+
+static void w218x_cfg_write(W218xState *s, uint8_t value) {
+    DEBUG_LOG(&s->dbg, "config %02X = %02X\n", s->index, value);
+
+    switch (s->index) {
+        case W218X_CFG_STATUS:
+            if (value & W218X_CFG_STATUS_SOFT_RESET)
+                w218x_reset_registers(s);
+            s->index = W218X_CFG_STATUS;
+            s->cfg[W218X_CFG_STATUS] = value & (W218X_CFG_STATUS_SOFT_RESET | W218X_CFG_STATUS_EN_PRE_FETCH);
+            break;
+
+        case W218X_CFG_REG_BASE:
+        case W218X_CFG_INTF_CNTL:
+        case W218X_CFG_CPU_DEFAULTS:
+        case W218X_CFG_BUS_CNTL:
+            s->cfg[s->index] = value;
+            break;
+
+        default:
+            DEBUG_GUEST_ERROR(&s->dbg, "config write ignored: %02X = %02X\n", s->index, value);
+            break;
+    }
+}
+
+static uint16_t w218x_host_read_status(W218xState *s) {
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    if (s->read_fetch_pending) {
+        s->read_fetch_pending = false;
+        s->read_ready_ns = now + READ_LATENCY_NS;
+    }
+    return (s->index & W218X_HOST_INDEX_INDEX) | s->bam |
+        (now >= s->read_ready_ns ? W218X_HOST_INDEX_INDEX4_RD_DATA_RDY : 0);
+}
+
+static uint16_t w218x_host_read(StaticMemoryTarget *target, bool ad0) {
+    W218xState *s = W218X(target);
+
+    if (s->reset_active || w218x_lcd_is_bypassed(s))
+        return UINT16_MAX;
+    if (ad0)
+        return w218x_host_read_status(s);
+
+    switch (s->index) {
+        case W218X_CFG_IND_DATA_A_0:
+            return w218x_channel_read_data(s, W218X_CHANNEL_A);
+        case W218X_CFG_IND_DATA_B_0:
+            return w218x_channel_read_data(s, W218X_CHANNEL_B);
+        default:
+            return w218x_cfg_read(s);
+    }
+}
+
+static void w218x_host_write(StaticMemoryTarget *target, bool ad0, uint16_t value) {
+    W218xState *s = W218X(target);
+
+    if (s->reset_active || w218x_lcd_is_bypassed(s))
+        return;
+    if (ad0) {
+        s->index = value & W218X_HOST_INDEX_INDEX;
+        s->index |= (value & W218X_HOST_INDEX_INDEX4_RD_DATA_RDY) ? BIT(HOST_INDEX4_SHIFT) : 0;
+        s->bam = value & W218X_HOST_INDEX_BAM;
+        return;
+    }
+
+    switch (s->index) {
+        case W218X_CFG_IND_ADDR_A_0:
+        case W218X_CFG_IND_ADDR_A_2:
+            w218x_channel_write_address(s, W218X_CHANNEL_A, value);
+            break;
+        case W218X_CFG_IND_ADDR_B_0:
+        case W218X_CFG_IND_ADDR_B_2:
+            w218x_channel_write_address(s, W218X_CHANNEL_B, value);
+            break;
+        case W218X_CFG_IND_DATA_A_0:
+            w218x_channel_write_data(s, W218X_CHANNEL_A, value);
+            break;
+        case W218X_CFG_IND_DATA_B_0:
+            w218x_channel_write_data(s, W218X_CHANNEL_B, value);
+            break;
+        default:
+            w218x_cfg_write(s, value);
+            break;
+    }
+}
+
+static void w218x_handle_resetb(void *opaque, int _n, int level) {
+    W218xState *s = W218X(opaque);
+
+    s->reset_active = level == 0;
+    if (s->reset_active)
+        w218x_reset_registers(s);
+}
+
+static void w218x_reset(DeviceState *dev) {
+    W218xState *s = W218X(dev);
+
+    memset(s->sram, 0, sizeof(s->sram));
+    w218x_reset_registers(s);
+    qemu_set_irq(s->waitb_out, PIN_NET_RELEASED);
+}
+
+static void w218x_realize(DeviceState *dev, Error **_errp) {
+    W218xState *s = W218X(dev);
+
+    s->mm_known = bitmap_new(W218X_MM_COUNT);
+    for (size_t i = 0; i < w218x_debug_regs.count; i++)
+        set_bit(w218x_debug_regs.regs[i].offset / 4, s->mm_known);
+    debug_channel_init_device_regs(&s->dbg, dev, &w218x_debug_regs);
+}
+
+static void w218x_unrealize(DeviceState *dev) {
+    W218xState *s = W218X(dev);
+
+    g_free(s->mm_known);
+    debug_channel_cleanup(&s->dbg);
+}
+
+static void w218x_handle_host_pin(void *_opaque, int _n, int _level) {
+}
+
+static void w218x_init_host_pins(W218xState *s, DeviceState *dev) {
+    static const char *const data_lines[STATIC_MEMORY_DATA_LINES] = {
+        "DQ0", "DQ1", "DQ2", "DQ3", "DQ4", "DQ5", "DQ6", "DQ7",
+        "DQ8", "DQ9", "DQ10", "DQ11", "DQ12", "DQ13", "DQ14", "DQ15",
+    };
+    const char *roles[STATIC_MEMORY_PINS] = {
+        [STATIC_MEMORY_PIN_TARGET + STATIC_MEMORY_SIGNAL_CS] = "CSB",
+        [STATIC_MEMORY_PIN_TARGET + STATIC_MEMORY_SIGNAL_WR] = "WEB",
+        [STATIC_MEMORY_PIN_TARGET + STATIC_MEMORY_SIGNAL_RD] = "OEB",
+        [STATIC_MEMORY_PIN_TARGET + STATIC_MEMORY_SIGNAL_WAIT] = "WAITB",
+        [STATIC_MEMORY_PIN_TARGET + STATIC_MEMORY_SIGNAL_ADDRESS] = "AD0",
+    };
+
+    for (int i = 0; i < STATIC_MEMORY_DATA_LINES; i++) {
+        qdev_init_gpio_in_named(dev, w218x_handle_host_pin, data_lines[i], 1);
+        roles[STATIC_MEMORY_PIN_TARGET + STATIC_MEMORY_SIGNAL_D0 + i] = data_lines[i];
+    }
+    qdev_init_gpio_in_named(dev, w218x_handle_host_pin, "CSB", 1);
+    qdev_init_gpio_in_named(dev, w218x_handle_host_pin, "WEB", 1);
+    qdev_init_gpio_in_named(dev, w218x_handle_host_pin, "OEB", 1);
+    qdev_init_gpio_out_named(dev, &s->waitb_out, "WAITB", 1);
+    pin_group_add_port(dev, "HOST", &static_memory_pin_protocol, roles, "HOST");
+}
+
+static void w218x_init(Object *obj) {
+    W218xState *s = W218X(obj);
+    DeviceState *dev = DEVICE(obj);
+
+    static_memory_port_init(&s->host_port, dev, "HOST", STATIC_MEMORY_TARGET(obj));
+    w218x_init_host_pins(s, dev);
+    qdev_init_gpio_in_named(dev, w218x_handle_resetb, "RESETB", 1);
+    w218x_lcd_pads_init(s);
+}
+
+static void w218x_class_init(ObjectClass *klass, const void *_data) {
+    DeviceClass *dc = DEVICE_CLASS(klass);
+    StaticMemoryTargetClass *hc = STATIC_MEMORY_TARGET_CLASS(klass);
+    SSITargetClass *tc = SSI_TARGET_CLASS(klass);
+
+    dc->realize = w218x_realize;
+    dc->unrealize = w218x_unrealize;
+    device_class_set_legacy_reset(dc, w218x_reset);
+    hc->read = w218x_host_read;
+    hc->write = w218x_host_write;
+    tc->transfer = w218x_lcd_bypass_transfer;
+    tc->transfer_block = w218x_lcd_bypass_transfer_block;
+}
+
+static const TypeInfo w218x_types[] = {
+    {
+        .name = TYPE_W218X,
+        .parent = TYPE_DEVICE,
+        .instance_size = sizeof(W218xState),
+        .instance_init = w218x_init,
+        .class_init = w218x_class_init,
+        .interfaces = (const InterfaceInfo[]) {
+            { TYPE_STATIC_MEMORY_TARGET },
+            { TYPE_SSI_TARGET },
+            { }
+        },
+    },
+};
+
+DEFINE_TYPES(w218x_types)

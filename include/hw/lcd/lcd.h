@@ -162,6 +162,7 @@ void lcd_set_pixel_format(LCDState *lcd, LCDPixelFormat format);
 void lcd_set_output_bgr(LCDState *lcd, bool enabled);
 void lcd_set_transform(LCDState *lcd, bool flip_h_pins, bool flip_v_pins);
 void lcd_set_ram_mode(LCDState *lcd, bool flag);
+uint32_t lcd_read_gram_pixel(LCDState *lcd);
 void lcd_set_addr_mode(LCDState *lcd, LCDAddressMode am, LCDCounterDirection ac_x, LCDCounterDirection ac_y);
 
 static inline bool lcd_get_cd(LCDState *lcd) {
