@@ -550,15 +550,14 @@ static void d1094xx_audio_register_write(D1094XXState *s, uint8_t reg, uint8_t v
             break;
 
         case D1094XX_SWITCH_MUX_4:
-            if (value & ~(D1094XX_SWITCH_MUX_4_FIRST_WORD | D1094XX_SWITCH_MUX_4_SECOND_WORD)) {
+            s->dac_mono_slots = value & (D1094XX_SWITCH_MUX_4_FIRST_WORD | D1094XX_SWITCH_MUX_4_SECOND_WORD |
+                D1094XX_SWITCH_MUX_4_SECOND_WORD_MUX);
+            if (value != s->dac_mono_slots)
                 DEBUG_UNIMP(&s->dbg, "audio register %02X value %02X\n", reg, value);
-                value = 0;
-            }
-            s->dac_mono_slots = value;
             break;
 
         case D1094XX_SWITCH_MUX_5:
-            s->dac_stereo_outputs = d1094xx_route_decode(s, reg, value,
+            s->dac_stereo_outputs = d1094xx_route_decode(s, reg, value & ~D1094XX_SWITCH_MUX_5_SECOND_EN,
                 D1094XX_DAC_STEREO_ROUTE_VALUES, ARRAY_SIZE(D1094XX_DAC_STEREO_ROUTE_VALUES));
             break;
 
@@ -730,7 +729,11 @@ static void d1094xx_i2s_write(I2SSink *sink, const int16_t *samples, size_t fram
     if (!s->i2s_channels)
         return;
 
-    if (!s->regs[D1094XX_DAC_CONTROL]) {
+    uint8_t dac_control = s->regs[D1094XX_DAC_CONTROL];
+    bool both_words_enabled = dac_control & D1094XX_DAC_CONTROL_EN;
+    bool second_word_enabled = both_words_enabled || ((dac_control & D1094XX_DAC_CONTROL_SECOND_EN) &&
+        (s->regs[D1094XX_SWITCH_MUX_5] & D1094XX_SWITCH_MUX_5_SECOND_EN));
+    if (!second_word_enabled) {
         static const int16_t silence[512];
         size_t capacity = ARRAY_SIZE(silence) / s->i2s_channels;
         while (frame_count) {
@@ -749,16 +752,18 @@ static void d1094xx_i2s_write(I2SSink *sink, const int16_t *samples, size_t fram
     if (!s->dac_mono_slots)
         return;
 
-    bool first = s->dac_mono_slots & D1094XX_SWITCH_MUX_4_FIRST_WORD;
+    bool first = both_words_enabled && (s->dac_mono_slots & D1094XX_SWITCH_MUX_4_FIRST_WORD);
     bool second = s->dac_mono_slots & D1094XX_SWITCH_MUX_4_SECOND_WORD;
+    bool second_mux = (s->dac_mono_slots & D1094XX_SWITCH_MUX_4_SECOND_WORD_MUX) &&
+        s->regs[D1094XX_MUX_INPUT] == D1094XX_MUX_INPUT_VALUE_SECOND_WORD;
+    int second_paths = second + second_mux;
     while (frame_count) {
         int16_t mono[256];
         size_t count = MIN(frame_count, ARRAY_SIZE(mono));
         for (size_t i = 0; i < count; i++) {
             const int16_t *frame = samples + i * s->i2s_channels;
             int sum = first ? frame[0] : 0;
-            if (second)
-                sum += frame[s->i2s_channels - 1];
+            sum += second_paths * frame[s->i2s_channels - 1];
             mono[i] = MIN(MAX(sum, INT16_MIN), INT16_MAX);
         }
         audio_router_write(&s->router, D1094XX_INPUT_DAC_MONO, 0, mono, count);

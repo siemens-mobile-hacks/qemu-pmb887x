@@ -324,8 +324,9 @@ static const DebugRegField d1094xx_pp_route_2_fields[] = {
 };
 
 static const DebugRegField d1094xx_switch_mux_4_fields[] = {
-    { "SECOND_WORD",    D1094XX_SWITCH_MUX_4_SECOND_WORD,   D1094XX_SWITCH_MUX_4_SECOND_WORD_SHIFT, NULL,   0 },
-    { "FIRST_WORD",     D1094XX_SWITCH_MUX_4_FIRST_WORD,    D1094XX_SWITCH_MUX_4_FIRST_WORD_SHIFT,  NULL,   0 },
+    { "SECOND_WORD",        D1094XX_SWITCH_MUX_4_SECOND_WORD,       D1094XX_SWITCH_MUX_4_SECOND_WORD_SHIFT,     NULL,   0 },
+    { "FIRST_WORD",         D1094XX_SWITCH_MUX_4_FIRST_WORD,        D1094XX_SWITCH_MUX_4_FIRST_WORD_SHIFT,      NULL,   0 },
+    { "SECOND_WORD_MUX",    D1094XX_SWITCH_MUX_4_SECOND_WORD_MUX,   D1094XX_SWITCH_MUX_4_SECOND_WORD_MUX_SHIFT, NULL,   0 },
 };
 
 static const DebugRegField d1094xx_amplifier_gain_4_5_fields[] = {
@@ -338,7 +339,8 @@ static const DebugRegField d1094xx_amplifier_gain_6_fields[] = {
 };
 
 static const DebugRegField d1094xx_dac_control_fields[] = {
-    { "VALUE",  D1094XX_DAC_CONTROL_VALUE,  D1094XX_DAC_CONTROL_VALUE_SHIFT,    NULL,   0 },
+    { "SECOND_EN",  D1094XX_DAC_CONTROL_SECOND_EN,  D1094XX_DAC_CONTROL_SECOND_EN_SHIFT,    NULL,   0 },
+    { "EN",         D1094XX_DAC_CONTROL_EN,         D1094XX_DAC_CONTROL_EN_SHIFT,           NULL,   0 },
 };
 
 static const DebugRegField d1094xx_amplifier_gain_7_8_fields[] = {
@@ -351,11 +353,16 @@ static const DebugRegField d1094xx_amplifier_gain_9_fields[] = {
 };
 
 static const DebugRegField d1094xx_switch_mux_5_fields[] = {
-    { "VALUE",  D1094XX_SWITCH_MUX_5_VALUE, D1094XX_SWITCH_MUX_5_VALUE_SHIFT,   NULL,   0 },
+    { "VALUE",      D1094XX_SWITCH_MUX_5_VALUE,     D1094XX_SWITCH_MUX_5_VALUE_SHIFT,       NULL,   0 },
+    { "SECOND_EN",  D1094XX_SWITCH_MUX_5_SECOND_EN, D1094XX_SWITCH_MUX_5_SECOND_EN_SHIFT,   NULL,   0 },
+};
+
+static const DebugRegValue d1094xx_mux_input_fields_value_values[] = {
+    { "SECOND_WORD",    D1094XX_MUX_INPUT_VALUE_SECOND_WORD },
 };
 
 static const DebugRegField d1094xx_mux_input_fields[] = {
-    { "VALUE",  D1094XX_MUX_INPUT_VALUE,    D1094XX_MUX_INPUT_VALUE_SHIFT,  NULL,   0 },
+    { "VALUE",  D1094XX_MUX_INPUT_VALUE,    D1094XX_MUX_INPUT_VALUE_SHIFT,  d1094xx_mux_input_fields_value_values,  ARRAY_SIZE(d1094xx_mux_input_fields_value_values) },
 };
 
 static const DebugRegField d1094xx_switch_mux_3_fields[] = {
