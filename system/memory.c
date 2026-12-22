@@ -105,14 +105,6 @@ static GPtrArray *romd_off_mrs; /* ROM-device MRs in command mode (owned ptrs, n
  * sense romd mode is, and the A-B-A toggle hits the stash.
  */
 static GPtrArray *ro_on_mrs;
-/*
- * The EBU's write protection has since become discard_writes, with an alias
- * enabled over the part a writable mirror covers.  With the flash's program
- * times modelled, the firmware flips them up to 200k times per guest second
- * while it waits for a write.
- */
-static GPtrArray *discard_on_mrs;
-static GPtrArray *enabled_on_mrs; /* by memory_region_set_enabled_variant() */
 
 #define ROMD_STASH_SLOTS 16
 typedef struct RomdStashSlot {
@@ -139,45 +131,59 @@ static int romd_ptr_cmp(const void *a, const void *b)
 
 static uint64_t romd_signature(uint64_t *sig2)
 {
-    GPtrArray *const sets[] = {
-        romd_off_mrs, ro_on_mrs, discard_on_mrs, enabled_on_mrs
-    };
     uintptr_t ptrs[64];
     uint64_t sig = 0x9e3779b97f4a7c15ULL, h2 = 0x2545f4914f6cdd1dULL;
+    unsigned n = 0, i;
 
     *sig2 = 0;
 
-    for (unsigned k = 0; k < ARRAY_SIZE(sets); k++) {
-        unsigned n = sets[k] ? sets[k]->len : 0;
-
-        /* More than ARRAY_SIZE MRs cannot be represented: two different
-         * sets would then share a signature and a wrong view variant could
-         * be adopted - refuse reuse instead. */
-        if (n > ARRAY_SIZE(ptrs)) {
+    if (romd_off_mrs) {
+        n = MIN(romd_off_mrs->len, ARRAY_SIZE(ptrs));
+        for (i = 0; i < n; i++) {
+            ptrs[i] = (uintptr_t)g_ptr_array_index(romd_off_mrs, i);
+        }
+        /* order-insensitive: sort so the same set always hashes equal.
+         * More than ARRAY_SIZE off-list MRs cannot be represented: two
+         * different sets would then share a signature and a wrong view
+         * variant could be adopted - refuse reuse instead. */
+        if (romd_off_mrs->len > ARRAY_SIZE(ptrs)) {
             return 0;
         }
-        /* order-insensitive: sort so the same set always hashes equal */
-        for (unsigned i = 0; i < n; i++) {
-            ptrs[i] = (uintptr_t)g_ptr_array_index(sets[k], i);
+        qsort(ptrs, n, sizeof(ptrs[0]), romd_ptr_cmp);
+    }
+    for (i = 0; i < n; i++) {
+        sig ^= (uint64_t)ptrs[i];
+        sig *= 0xff51afd7ed558ccdULL;
+        sig ^= sig >> 29;
+        h2 = (h2 + (uint64_t)ptrs[i]) * 0xc4ceb9fe1a85ec53ULL;
+        h2 ^= h2 >> 31;
+    }
+    sig ^= (uint64_t)n << 32;
+    h2 += n;
+
+    /* ...and the read-only set, separated so the two cannot alias */
+    sig ^= 0xd6e8feb86659fd93ULL;
+    n = 0;
+    if (ro_on_mrs) {
+        if (ro_on_mrs->len > ARRAY_SIZE(ptrs)) {
+            return 0;
         }
-        if (n > 1) {
-            qsort(ptrs, n, sizeof(ptrs[0]), romd_ptr_cmp);
+        n = ro_on_mrs->len;
+        for (i = 0; i < n; i++) {
+            ptrs[i] = (uintptr_t)g_ptr_array_index(ro_on_mrs, i);
         }
-        for (unsigned i = 0; i < n; i++) {
-            sig ^= (uint64_t)ptrs[i];
-            sig *= 0xff51afd7ed558ccdULL;
-            sig ^= sig >> 29;
-            h2 = (h2 + (uint64_t)ptrs[i]) * 0xc4ceb9fe1a85ec53ULL;
-            h2 ^= h2 >> 31;
-        }
-        /* close the set, so an MR moving to the next one hashes differently */
-        sig = (sig ^ (n + 1)) * 0xd6e8feb86659fd93ULL;
-        sig ^= sig >> 32;
-        h2 = (h2 ^ (n + 1)) * 0x9e6c63d0676a9a99ULL;
+        qsort(ptrs, n, sizeof(ptrs[0]), romd_ptr_cmp);
+    }
+    for (i = 0; i < n; i++) {
+        sig ^= (uint64_t)ptrs[i];
+        sig *= 0xff51afd7ed558ccdULL;
+        sig ^= sig >> 29;
+        h2 = (h2 ^ (uint64_t)ptrs[i]) * 0x9e6c63d0676a9a99ULL;
         h2 ^= h2 >> 27;
     }
-    *sig2 = h2;
-    return sig ? sig : 1;
+    sig ^= (uint64_t)n << 48;
+    *sig2 = h2 + ((uint64_t)n << 40);
+    return sig;
 }
 
 static FlatView *romd_stash_lookup(MemoryRegion *root, uint64_t gen,
@@ -251,37 +257,6 @@ static void romd_sig_forget(MemoryRegion *mr)
     }
     if (ro_on_mrs) {
         g_ptr_array_remove(ro_on_mrs, mr);
-    }
-    if (discard_on_mrs) {
-        g_ptr_array_remove(discard_on_mrs, mr);
-    }
-    if (enabled_on_mrs) {
-        g_ptr_array_remove(enabled_on_mrs, mr);
-    }
-}
-
-/*
- * Notes a flip of a flag that only makes a view variant, inside the flip's
- * transaction.  An MR born with the flag on was never in the set, so no
- * signature tells its old state from the new one: that takes a full commit.
- */
-static void view_variant_flip(GPtrArray **on_mrs, MemoryRegion *mr, bool on,
-                              bool visible)
-{
-    bool listed = true;
-
-    if (!*on_mrs) {
-        *on_mrs = g_ptr_array_new();
-    }
-    if (on) {
-        g_ptr_array_add(*on_mrs, mr);
-    } else {
-        listed = g_ptr_array_remove(*on_mrs, mr);
-    }
-    if (!listed) {
-        memory_region_update_pending = true;
-    } else if (visible) {
-        romd_update_pending = true;
     }
 }
 
@@ -494,15 +469,12 @@ static bool flatrange_equal(FlatRange *a, FlatRange *b)
         && a->unmergeable == b->unmergeable;
 }
 
-static uint64_t flatview_last_id;
-
 static FlatView *flatview_new(MemoryRegion *mr_root)
 {
     FlatView *view;
 
     view = g_new0(FlatView, 1);
     view->ref = 1;
-    view->id = ++flatview_last_id;
     view->root = mr_root;
     memory_region_ref(mr_root);
     trace_flatview_new(view, mr_root);
@@ -1034,8 +1006,6 @@ static void flatview_update_attributes(FlatView *view, FlatView *update)
     assert(!view->prev_ranges);
     view->prev_ranges = g_memdup2(view->ranges,
                                   view->nr * sizeof(*view->ranges));
-    view->id = ++flatview_last_id;
-    memset(view->diffs, 0, sizeof(view->diffs));
 
     for (unsigned i = 0; i < view->nr; i++) {
         FlatRange *fr = &view->ranges[i];
@@ -1441,70 +1411,6 @@ static void flatviews_reset(void)
     }
 }
 
-static bool flatrange_same(const FlatRange *a, const FlatRange *b)
-{
-    return flatrange_equal((FlatRange *)a, (FlatRange *)b) &&
-           a->dirty_log_mask == b->dirty_log_mask;
-}
-
-/*
- * Narrows two views to the ranges between their first and last difference.
- * A flip between two stashed variants compares the same pair every time, so
- * the answer is kept in the new view.
- */
-static void flatview_diff_window(FlatView *old_view, FlatView *new_view,
-                                 FlatView *old_win, FlatView *new_win)
-{
-    unsigned lo = 0, old_hi = old_view->nr, new_hi = new_view->nr, i;
-
-    for (i = 0; i < ARRAY_SIZE(new_view->diffs); i++) {
-        if (new_view->diffs[i].old_id == old_view->id) {
-            lo = new_view->diffs[i].lo;
-            old_hi = new_view->diffs[i].old_hi;
-            new_hi = new_view->diffs[i].new_hi;
-            goto out;
-        }
-    }
-
-    while (lo < old_hi && lo < new_hi &&
-           flatrange_same(&old_view->ranges[lo], &new_view->ranges[lo])) {
-        lo++;
-    }
-    while (old_hi > lo && new_hi > lo &&
-           flatrange_same(&old_view->ranges[old_hi - 1],
-                          &new_view->ranges[new_hi - 1])) {
-        old_hi--;
-        new_hi--;
-    }
-
-    i = new_view->diffs_next;
-    new_view->diffs_next = (i + 1) % ARRAY_SIZE(new_view->diffs);
-    new_view->diffs[i].old_id = old_view->id;
-    new_view->diffs[i].lo = lo;
-    new_view->diffs[i].old_hi = old_hi;
-    new_view->diffs[i].new_hi = new_hi;
-out:
-    *old_win = (FlatView) {
-        .ranges = old_view->ranges + lo, .nr = old_hi - lo,
-    };
-    *new_win = (FlatView) {
-        .ranges = new_view->ranges + lo, .nr = new_hi - lo,
-    };
-}
-
-/* A listener with region_nop is told of the unchanged ranges as well */
-static bool address_space_has_nop_listener(AddressSpace *as)
-{
-    MemoryListener *listener;
-
-    QTAILQ_FOREACH(listener, &as->listeners, link_as) {
-        if (listener->region_nop) {
-            return true;
-        }
-    }
-    return false;
-}
-
 static void address_space_set_flatview(AddressSpace *as)
 {
     FlatView *old_view = address_space_to_flatview(as);
@@ -1534,17 +1440,12 @@ static void address_space_set_flatview(AddressSpace *as)
 
     if (!QTAILQ_EMPTY(&as->listeners)) {
         FlatView tmpview = { .nr = 0 }, *old_view2 = old_view;
-        FlatView old_win, new_win, *new_view2 = new_view;
 
         if (!old_view2) {
             old_view2 = &tmpview;
-        } else if (!address_space_has_nop_listener(as)) {
-            flatview_diff_window(old_view, new_view, &old_win, &new_win);
-            old_view2 = &old_win;
-            new_view2 = &new_win;
         }
-        address_space_update_topology_pass(as, old_view2, new_view2, false);
-        address_space_update_topology_pass(as, old_view2, new_view2, true);
+        address_space_update_topology_pass(as, old_view2, new_view, false);
+        address_space_update_topology_pass(as, old_view2, new_view, true);
     }
 
     /* Writes are protected by the BQL.  */
@@ -2829,9 +2730,29 @@ MemoryFetchKind memory_region_get_fetch_kind(MemoryRegion *mr)
 void memory_region_set_readonly(MemoryRegion *mr, bool readonly)
 {
     if (mr->readonly != readonly) {
+        if (!ro_on_mrs) {
+            ro_on_mrs = g_ptr_array_new();
+        }
+        /* The on-list is the whole readonly signature input; track it even
+         * for disabled MRs, as the romd off-list does. */
+        bool listed = true;
+
+        if (readonly) {
+            g_ptr_array_add(ro_on_mrs, mr);
+        } else {
+            listed = g_ptr_array_remove(ro_on_mrs, mr);
+        }
         memory_region_transaction_begin();
         mr->readonly = readonly;
-        view_variant_flip(&ro_on_mrs, mr, readonly, mr->enabled);
+        if (mr->enabled) {
+            if (listed) {
+                romd_update_pending = true;
+            } else {
+                /* born read-only (a ROM): the signature never held it, so
+                 * no variant tells this state from the one before */
+                memory_region_update_pending = true;
+            }
+        }
         memory_region_transaction_commit();
     }
 }
@@ -2841,7 +2762,7 @@ void memory_region_set_discard_writes(MemoryRegion *mr, bool discard_writes)
     if (mr->discard_writes != discard_writes) {
         memory_region_transaction_begin();
         mr->discard_writes = discard_writes;
-        view_variant_flip(&discard_on_mrs, mr, discard_writes, mr->enabled);
+        memory_region_update_pending |= mr->enabled;
         memory_region_transaction_commit();
     }
 }
@@ -3212,17 +3133,6 @@ void memory_region_set_enabled(MemoryRegion *mr, bool enabled)
     memory_region_transaction_commit();
 }
 
-void memory_region_set_enabled_variant(MemoryRegion *mr, bool enabled)
-{
-    if (enabled == mr->enabled) {
-        return;
-    }
-    memory_region_transaction_begin();
-    mr->enabled = enabled;
-    view_variant_flip(&enabled_on_mrs, mr, enabled, true);
-    memory_region_transaction_commit();
-}
-
 void memory_region_set_size(MemoryRegion *mr, uint64_t size)
 {
     Int128 s = int128_make64(size);
@@ -3271,8 +3181,7 @@ void memory_region_set_alias_offset(MemoryRegion *mr, hwaddr offset)
 
     memory_region_transaction_begin();
     mr->alias_offset = offset;
-    /* also while disabled: memory_region_set_enabled_variant() relies on it */
-    memory_region_update_pending = true;
+    memory_region_update_pending |= mr->enabled;
     memory_region_transaction_commit();
 }
 

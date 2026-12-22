@@ -65,14 +65,14 @@ static void ebu_update_overlap(IfxEbu *p, int cs) {
     hwaddr end = MIN(primary->addr + memory_region_size(primary), mirror->addr + memory_region_size(mirror));
 
     if (!primary->enabled || !primary->discard_writes || !mirror->enabled || mirror->discard_writes || start >= end) {
-        memory_region_set_enabled_variant(overlap, false);
+        memory_region_set_enabled(overlap, false);
         return;
     }
 
     memory_region_set_alias_offset(overlap, primary->alias_offset + (start - primary->addr));
     memory_region_set_size(overlap, end - start);
     memory_region_set_address(overlap, start);
-    memory_region_set_enabled_variant(overlap, true);
+    memory_region_set_enabled(overlap, true);
 }
 
 static void ebu_update_state(IfxEbu *p) {
@@ -445,7 +445,7 @@ static void ebu_realize(DeviceState *dev, Error **errp) {
             MemoryRegion *overlap = &p->writable_overlap[i];
             sprintf(memory_region_name, "EBU_CS%d_overlap", i);
             memory_region_init_alias(overlap, OBJECT(dev), memory_region_name, p->cs[i], 0, 0);
-            memory_region_set_enabled_variant(overlap, false);
+            memory_region_set_enabled(overlap, false);
             memory_region_add_subregion_overlap(get_system_memory(), 0, overlap, priority + 1);
         }
     }

@@ -957,15 +957,6 @@ struct FlatView {
     uint64_t topo_gen;
     uint64_t romd_sig;
     uint64_t romd_sig2;     /* a second, independent hash of the same */
-    /* Where this view differs from views it replaced: the ranges outside
-     * [lo, old_hi) of the old one and [lo, new_hi) of this one are the
-     * same.  Views are told apart by id, new whenever ranges change. */
-    uint64_t id;
-    struct {
-        uint64_t old_id;
-        unsigned lo, old_hi, new_hi;
-    } diffs[4];
-    unsigned diffs_next;
     FlatRange *prev_ranges;
 };
 
@@ -2284,18 +2275,6 @@ void memory_region_del_subregion(MemoryRegion *mr,
  * @enabled: whether to enable or disable the region
  */
 void memory_region_set_enabled(MemoryRegion *mr, bool enabled);
-
-/*
- * memory_region_set_enabled_variant: memory_region_set_enabled() for a window
- * that is switched often
- *
- * The rendered views of both states are kept and reused, and TCG keeps its
- * jump cache, so the window must read the same bytes as what it covers. Use
- * it for every switch of the region; its other attributes may change only
- * through setters that mark the topology changed while it is disabled
- * (address, size and alias offset do).
- */
-void memory_region_set_enabled_variant(MemoryRegion *mr, bool enabled);
 
 /*
  * memory_region_set_address: dynamically update the address of a region
