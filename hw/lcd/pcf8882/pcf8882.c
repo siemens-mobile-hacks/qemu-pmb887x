@@ -24,6 +24,8 @@ struct PCF8882State {
     uint8_t registers[PCF8882_REGISTER_COUNT][PCF8882_MAX_PARAMS];
     uint32_t id;
     bool has_vertical_write;
+    bool is_awake;
+    bool is_display_on;
     uint8_t read_command;
     uint32_t read_index;
     uint32_t read_pixel;
@@ -73,7 +75,7 @@ static void pcf8882_update_state(LCDState *lcd) {
             pixel_format = LCD_PIXEL_FORMAT_RGB565;
             break;
         case PCF8882_COLMOD_P_PIXEL_18_BIT:
-            pixel_format = LCD_PIXEL_FORMAT_RGB666_6_6_6;
+            pixel_format = LCD_PIXEL_FORMAT_RGB666_X6_X6_X6;
             break;
         default:
             DEBUG_GUEST_ERROR(&lcd->dbg, "invalid color mode: %02X, using RGB565\n", colmod);
@@ -105,6 +107,22 @@ static uint8_t pcf8882_read_ram(PCF8882State *p) {
     return value >> 2;
 }
 
+static uint32_t pcf8882_get_status(PCF8882State *p) {
+    uint32_t pixel_format = p->registers[PCF8882_COLMOD][0] & PCF8882_COLMOD_P;
+    uint32_t status = pixel_format << PCF8882_RDDST_PIXEL_FORMAT_SHIFT;
+
+    status |= p->is_awake ? PCF8882_RDDST_SLEEP_OUT : 0;
+    status |= p->is_display_on ? PCF8882_RDDST_DISPLAY_ON : 0;
+    return status;
+}
+
+/* RDDST sends one dummy byte, then the status from bits 31..24 on. */
+static uint8_t pcf8882_read_status(PCF8882State *p) {
+    if (p->read_index == 0 || p->read_index > sizeof(uint32_t))
+        return 0;
+    return extract32(pcf8882_get_status(p), (sizeof(uint32_t) - p->read_index) * 8, 8);
+}
+
 static uint32_t pcf8882_on_read(LCDState *lcd, uint32_t _index) {
     PCF8882State *p = PCF8882(lcd);
     uint8_t value = 0;
@@ -112,6 +130,9 @@ static uint32_t pcf8882_on_read(LCDState *lcd, uint32_t _index) {
     switch (p->read_command) {
         case PCF8882_RAMRD:
             value = pcf8882_read_ram(p);
+            break;
+        case PCF8882_RDDST:
+            value = pcf8882_read_status(p);
             break;
         case PCF8882_RDID1:
             value = extract32(p->id, 16, 8);
@@ -165,8 +186,15 @@ static int pcf8882_on_cmd(LCDState *lcd, uint32_t command) {
             params_n = 1;
             break;
 
+        case PCF8882_SLPIN:
         case PCF8882_SLPOUT:
+            p->is_awake = command == PCF8882_SLPOUT;
+            params_n = 0;
+            break;
+
+        case PCF8882_DISPOFF:
         case PCF8882_DISPON:
+            p->is_display_on = command == PCF8882_DISPON;
             params_n = 0;
             break;
 
@@ -212,6 +240,8 @@ static void pcf8882_reset(LCDState *lcd) {
     memset(p->registers, 0, sizeof(p->registers));
     p->read_command = PCF8882_NOP;
     p->read_index = 0;
+    p->is_awake = false;
+    p->is_display_on = false;
     p->registers[PCF8882_COLMOD][0] = PCF8882_COLMOD_P_PIXEL_18_BIT;
     p->registers[PCF8882_CASET][1] = lcd->gram_width - 1;
     p->registers[PCF8882_PASET][1] = lcd->gram_height - 1;
