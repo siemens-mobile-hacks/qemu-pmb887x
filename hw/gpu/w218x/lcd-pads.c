@@ -28,7 +28,7 @@ enum LcdPadInput {
 
 #define LCDD_PADS MAKE_64BIT_MASK(0, 18)
 #define PANEL_DATA_PADS (0xFFu << LCD_PAD_LCDD8)
-#define CLI_IDLE_LEVELS (BIT(LCD_PAD_LCDD16) | BIT(LCD_PAD_DCLK) | BIT(LCD_PAD_GS))
+#define CLI_CONTROL_PADS (BIT(LCD_PAD_DCLK) | BIT(LCD_PAD_LS) | BIT(LCD_PAD_GS))
 
 static uint32_t lcd_pads_get_outputs(W218xState *s) {
     uint32_t genlcd1 = s->mm[W218X_GENLCD_CNTL1 / 4];
@@ -55,11 +55,24 @@ static uint32_t lcd_pads_get_enabled_inputs(W218xState *s) {
     return inputs;
 }
 
-static uint32_t lcd_pads_get_driven_levels(W218xState *s) {
-    uint32_t gpio = s->mm[W218X_MMREG_48C / 4];
-    uint32_t gpio_pads = (gpio & W218X_MMREG_48C_LCD_PAD_GPIO_ALL) ? UINT32_MAX : s->mm[W218X_MMREG_494 / 4];
+static uint32_t lcd_pads_get_gpio_pads(W218xState *s) {
+    bool is_gpio_only = (s->mm[W218X_MMREG_48C / 4] & W218X_MMREG_48C_LCD_PAD_GPIO_ALL) != 0;
 
-    return (gpio & gpio_pads) | (CLI_IDLE_LEVELS & ~gpio_pads);
+    return is_gpio_only ? UINT32_MAX : s->mm[W218X_MMREG_494 / 4];
+}
+
+static uint32_t lcd_pads_get_cli_idle_levels(W218xState *s) {
+    uint32_t levels = BIT(LCD_PAD_DCLK) | BIT(LCD_PAD_GS);
+
+    if (s->mm[W218X_CLI_CNTL / 4] & W218X_CLI_CNTL_RESET_CLI)
+        levels |= BIT(LCD_PAD_LCDD16);
+    return levels;
+}
+
+static uint32_t lcd_pads_get_driven_levels(W218xState *s, uint32_t cli_levels) {
+    uint32_t gpio_pads = lcd_pads_get_gpio_pads(s);
+
+    return (s->mm[W218X_MMREG_48C / 4] & gpio_pads) | (cli_levels & ~gpio_pads);
 }
 
 uint32_t w218x_lcd_pads_read(W218xState *s) {
@@ -67,7 +80,17 @@ uint32_t w218x_lcd_pads_read(W218xState *s) {
     uint32_t external = (uint32_t) s->lcd_pads.panel_data << LCD_PAD_LCDD8;
 
     external |= s->lcd_pads.dclk_in ? BIT(LCD_PAD_DCLK) : 0;
-    return ((lcd_pads_get_driven_levels(s) & outputs) | (external & ~outputs)) & lcd_pads_get_enabled_inputs(s);
+
+    uint32_t cli_levels = lcd_pads_get_cli_idle_levels(s);
+    uint8_t data;
+    bool strobe;
+    if (w218x_tft_cli_sample_bus(s, &data, &strobe)) {
+        cli_levels &= ~CLI_CONTROL_PADS;
+        cli_levels |= BIT(LCD_PAD_LS) | (strobe ? BIT(LCD_PAD_GS) : 0) | ((uint32_t) data << LCD_PAD_LCDD8);
+    }
+
+    uint32_t levels = (lcd_pads_get_driven_levels(s, cli_levels) & outputs) | (external & ~outputs);
+    return levels & lcd_pads_get_enabled_inputs(s);
 }
 
 bool w218x_lcd_is_bypassed(W218xState *s) {
@@ -90,7 +113,7 @@ static void lcd_pad_drive(qemu_irq pad, uint32_t levels, uint32_t outputs, enum 
 void w218x_lcd_pads_update(W218xState *s) {
     W218xLcdPads *pads = &s->lcd_pads;
     uint32_t outputs = lcd_pads_get_outputs(s);
-    uint32_t levels = lcd_pads_get_driven_levels(s);
+    uint32_t levels = lcd_pads_get_driven_levels(s, lcd_pads_get_cli_idle_levels(s));
 
     if (w218x_lcd_is_bypassed(s)) {
         outputs |= BIT(LCD_PAD_DCLK) | BIT(LCD_PAD_LS);
@@ -114,6 +137,27 @@ void w218x_lcd_pads_update(W218xState *s) {
         ssi_transfer(pads->cli_bus, (driven & PANEL_DATA_PADS) >> LCD_PAD_LCDD8);
     if (is_selected && (falling & BIT(LCD_PAD_GCLK)))
         pads->panel_data = ssi_transfer(pads->cli_bus, 0);
+}
+
+/*
+ * The panel select follows TFT_CLI_CNTL.CHIP_SELECT; only DCLK is modelled as a select pad.
+ * The CLI core holds GCLK, the panel read strobe, low. Measured: panels take command bytes in this state.
+ */
+void w218x_lcd_pads_send(W218xState *s, bool is_command, const uint32_t *bytes, size_t count) {
+    uint32_t cli_pads = lcd_pads_get_outputs(s) & ~lcd_pads_get_gpio_pads(s);
+    uint32_t chip_select = s->mm[W218X_TFT_CLI_CNTL / 4] & W218X_TFT_CLI_CNTL_CHIP_SELECT;
+
+    if ((cli_pads & CLI_CONTROL_PADS) != CLI_CONTROL_PADS || chip_select != W218X_TFT_CLI_CNTL_CHIP_SELECT_DCLK)
+        return;
+    if (w218x_lcd_is_bypassed(s))
+        return;
+
+    if (is_command)
+        qemu_set_irq(s->lcd_pads.gclk_out, 1);
+    qemu_set_irq(s->lcd_pads.ls_out, !is_command);
+    qemu_set_irq(s->lcd_pads.dclk_out, 0);
+    ssi_transfer_block(s->lcd_pads.cli_bus, bytes, NULL, count);
+    w218x_lcd_pads_update(s);
 }
 
 static bool lcd_bypass_is_selected(W218xState *s) {

@@ -5,28 +5,65 @@
 #include "regs.h"
 #include "w218x.h"
 
-#define LCD_TYPE_TFT_CLI 3
 /* The line of the VLINE event is unknown; it is set with the vertical blank. */
 #define CRTC_EVENTS (W218X_GEN_INT_STATUS_CRTC_VBLANK_STAT | W218X_GEN_INT_STATUS_CRTC_VLINE_STAT)
-#define TFT_CLI_CONTINUOUS (1u << W218X_TFT_CLI_CNTL_CLOCK_MODE_SHIFT)
 
-static int64_t display_get_frame_ns(W218xState *s) {
+uint32_t w218x_display_get_line_pixels(W218xState *s) {
+    return (s->mm[W218X_CRTC_TOTAL / 4] & W218X_CRTC_TOTAL_CRTC_H_TOTAL) + 1;
+}
+
+uint32_t w218x_display_get_lines(W218xState *s) {
     uint32_t total = s->mm[W218X_CRTC_TOTAL / 4];
-    uint32_t pixels = (total & W218X_CRTC_TOTAL_CRTC_H_TOTAL) + 1;
-    uint32_t lines = ((total & W218X_CRTC_TOTAL_CRTC_V_TOTAL) >> W218X_CRTC_TOTAL_CRTC_V_TOTAL_SHIFT) + 1;
+
+    return ((total & W218X_CRTC_TOTAL_CRTC_V_TOTAL) >> W218X_CRTC_TOTAL_CRTC_V_TOTAL_SHIFT) + 1;
+}
+
+static int64_t display_get_lines_ns(W218xState *s, uint32_t lines) {
     uint32_t pixel_clock = s->mm[W218X_PCLK_SCLK_CNTL / 4];
     uint32_t divider =
         ((pixel_clock & W218X_PCLK_SCLK_CNTL_PCLK_POST_DIV) >> W218X_PCLK_SCLK_CNTL_PCLK_POST_DIV_SHIFT) + 1;
 
-    return muldiv64((uint64_t) pixels * lines * divider, NANOSECONDS_PER_SECOND, w218x_clock_get_reference_hz(s));
+    uint64_t clocks = (uint64_t) w218x_display_get_line_pixels(s) * lines * divider;
+
+    return muldiv64(clocks, NANOSECONDS_PER_SECOND, w218x_clock_get_reference_hz(s));
 }
 
+int64_t w218x_display_get_line_ns(W218xState *s) {
+    return display_get_lines_ns(s, 1);
+}
+
+static int64_t display_get_frame_ns(W218xState *s) {
+    return display_get_lines_ns(s, w218x_display_get_lines(s));
+}
+
+static bool display_is_enabled(W218xState *s) {
+    return (s->mm[W218X_GRAPHIC_CNTL / 4] & W218X_GRAPHIC_CNTL_EN_CRTC) != 0;
+}
+
+/* With STREAM_EN the TFT-CLI port paces the frames. */
 static bool display_is_running(W218xState *s) {
-    if (!(s->mm[W218X_GRAPHIC_CNTL / 4] & W218X_GRAPHIC_CNTL_EN_CRTC))
-        return false;
-    if ((s->mm[W218X_LCD_FORMAT / 4] & W218X_LCD_FORMAT_LCD_TYPE) != LCD_TYPE_TFT_CLI)
-        return true;
-    return (s->mm[W218X_TFT_CLI_CNTL / 4] & TFT_CLI_CONTINUOUS) != 0;
+    return display_is_enabled(s) && !(s->mm[W218X_TFT_CLI_CNTL / 4] & W218X_TFT_CLI_CNTL_STREAM_EN);
+}
+
+/* OV1_DB_BUF_CNTL has the layout of GRAPHIC_DB_BUF_CNTL with more register groups. */
+void w218x_display_write_latch(W218xState *s, uint32_t offset, uint32_t value, uint32_t groups) {
+    if ((value & W218X_GRAPHIC_DB_BUF_CNTL_EN_DB_BUF) && (value & groups))
+        value |= W218X_GRAPHIC_DB_BUF_CNTL_UPDATE_DB_BUF_DONE;
+    if (!display_is_enabled(s))
+        value &= ~W218X_GRAPHIC_DB_BUF_CNTL_UPDATE_DB_BUF_DONE;
+    s->mm[offset / 4] = value;
+}
+
+static void display_apply_latch(W218xState *s, uint32_t offset) {
+    if (s->mm[offset / 4] & W218X_GRAPHIC_DB_BUF_CNTL_EN_DB_BUF)
+        s->mm[offset / 4] &= ~W218X_GRAPHIC_DB_BUF_CNTL_UPDATE_DB_BUF_DONE;
+}
+
+void w218x_display_handle_vblank(W218xState *s) {
+    display_apply_latch(s, W218X_GRAPHIC_DB_BUF_CNTL);
+    display_apply_latch(s, W218X_OV1_DB_BUF_CNTL);
+    s->mm[W218X_GEN_INT_STATUS / 4] |= CRTC_EVENTS;
+    w218x_irq_update(s);
 }
 
 uint32_t w218x_display_read_status(W218xState *s) {
@@ -37,7 +74,7 @@ uint32_t w218x_display_read_status(W218xState *s) {
     return is_cli_clocked ? status | W218X_GEN_STATUS_CLI_CLK_SEL : status;
 }
 
-/* Latch the CRTC events of the frames that ended since the last call. */
+/* Raise the CRTC events of the frames that ended since the last call. */
 void w218x_display_sync(W218xState *s) {
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
@@ -45,9 +82,8 @@ void w218x_display_sync(W218xState *s) {
         return;
 
     int64_t frame_ns = display_get_frame_ns(s);
-    s->mm[W218X_GEN_INT_STATUS / 4] |= CRTC_EVENTS;
     s->vblank_ns += ((now - s->vblank_ns) / frame_ns + 1) * frame_ns;
-    w218x_irq_update(s);
+    w218x_display_handle_vblank(s);
 }
 
 void w218x_display_update(W218xState *s) {
@@ -56,6 +92,10 @@ void w218x_display_update(W218xState *s) {
     if (is_running && !s->display_running)
         s->vblank_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + display_get_frame_ns(s);
     s->display_running = is_running;
+    if (!display_is_enabled(s)) {
+        s->mm[W218X_GRAPHIC_DB_BUF_CNTL / 4] &= ~W218X_GRAPHIC_DB_BUF_CNTL_UPDATE_DB_BUF_DONE;
+        s->mm[W218X_OV1_DB_BUF_CNTL / 4] &= ~W218X_OV1_DB_BUF_CNTL_UPDATE_DB_BUF_DONE;
+    }
 
     uint32_t pending = s->mm[W218X_GEN_INT_STATUS / 4];
     bool is_event_awaited = (s->mm[W218X_GEN_INT_CNTL / 4] & ~pending & CRTC_EVENTS) != 0;
@@ -66,10 +106,10 @@ void w218x_display_update(W218xState *s) {
     }
 }
 
-static void display_handle_vblank(void *opaque) {
+static void display_handle_vblank_timer(void *opaque) {
     w218x_display_sync(opaque);
 }
 
 void w218x_display_init(W218xState *s) {
-    timer_init_ns(&s->vblank_timer, QEMU_CLOCK_VIRTUAL, display_handle_vblank, s);
+    timer_init_ns(&s->vblank_timer, QEMU_CLOCK_VIRTUAL, display_handle_vblank_timer, s);
 }

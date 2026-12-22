@@ -35,6 +35,7 @@ typedef struct W218xGpioPin W218xGpioPin;
 typedef struct W218xMmLatch W218xMmLatch;
 typedef struct W218xLcdPads W218xLcdPads;
 typedef struct W218xRectangle W218xRectangle;
+typedef struct W218xTftCli W218xTftCli;
 
 /* A 32-bit register is accessed in two halfword cycles; the latch holds it between them. */
 struct W218xMmLatch {
@@ -79,6 +80,17 @@ struct W218xLcdPads {
     bool ad20;
 };
 
+/* A display frame on the TFT-CLI port; line is the next one to send. */
+struct W218xTftCli {
+    QEMUTimer line_timer;
+    bool is_active;
+    int64_t frame_start_ns;
+    int64_t line_ns;
+    uint32_t line;
+    uint32_t surface_offset;
+    uint32_t surface_pitch;
+};
+
 struct W218xState {
     DeviceState parent_obj;
     DebugChannel dbg;
@@ -87,6 +99,7 @@ struct W218xState {
     qemu_irq int0b_out;
     W218xLcdPads lcd_pads;
     W218xGpio gpio;
+    W218xTftCli tft_cli;
     QEMUTimer cli_timer;
     bool reset_active;
 
@@ -116,7 +129,12 @@ struct W218xState {
     uint8_t sdram[W218X_SDRAM_SIZE];
 };
 
+static inline uint8_t w218x_expand_channel_5_to_6(uint8_t value) {
+    return (value << 1) | (value >> 4);
+}
+
 void w218x_irq_update(W218xState *s);
+uint8_t *w218x_get_memory(W218xState *s, uint32_t address, uint32_t size);
 
 uint32_t w218x_clock_get_reference_hz(W218xState *s);
 void w218x_clock_test_write(W218xState *s, uint32_t value);
@@ -124,10 +142,20 @@ uint32_t w218x_clock_test_read(W218xState *s);
 uint32_t w218x_timer_read(W218xState *s);
 void w218x_timer_sync(W218xState *s);
 
+uint32_t w218x_display_get_line_pixels(W218xState *s);
+uint32_t w218x_display_get_lines(W218xState *s);
+int64_t w218x_display_get_line_ns(W218xState *s);
+void w218x_display_handle_vblank(W218xState *s);
+void w218x_display_write_latch(W218xState *s, uint32_t offset, uint32_t value, uint32_t groups);
 uint32_t w218x_display_read_status(W218xState *s);
 void w218x_display_sync(W218xState *s);
 void w218x_display_update(W218xState *s);
 void w218x_display_init(W218xState *s);
+
+void w218x_tft_cli_trigger(W218xState *s);
+void w218x_tft_cli_update(W218xState *s);
+bool w218x_tft_cli_sample_bus(W218xState *s, uint8_t *data, bool *strobe);
+void w218x_tft_cli_init(W218xState *s);
 
 void w218x_cli_start(W218xState *s);
 void w218x_cli_update(W218xState *s);
@@ -140,6 +168,7 @@ void w218x_gpio_init(W218xState *s);
 void w218x_lcd_pads_init(W218xState *s);
 void w218x_lcd_pads_update(W218xState *s);
 uint32_t w218x_lcd_pads_read(W218xState *s);
+void w218x_lcd_pads_send(W218xState *s, bool is_command, const uint32_t *bytes, size_t count);
 bool w218x_lcd_is_bypassed(W218xState *s);
 uint32_t w218x_lcd_bypass_transfer(SSITarget *target, uint32_t data);
 void w218x_lcd_bypass_transfer_block(SSITarget *target, const uint32_t *tx, uint32_t *rx, size_t count);

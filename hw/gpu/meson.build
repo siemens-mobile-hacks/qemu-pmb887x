@@ -9,4 +9,5 @@ system_ss.add(when: 'CONFIG_W218X', if_true: files(
   'w218x/gpio.c',
   'w218x/lcd-pads.c',
   'w218x/regs.c',
+  'w218x/tft-cli.c',
 ))

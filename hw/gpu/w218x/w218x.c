@@ -234,6 +234,8 @@ static uint32_t w218x_mm_read(W218xState *s, uint32_t offset) {
             break;
 
         case W218X_GEN_INT_STATUS:
+        case W218X_GRAPHIC_DB_BUF_CNTL:
+        case W218X_OV1_DB_BUF_CNTL:
             w218x_display_sync(s);
             value = s->mm[offset / 4];
             break;
@@ -321,6 +323,21 @@ static void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool 
             w218x_clock_test_write(s, value);
             return;
 
+        case W218X_GRAPHIC_DB_BUF_CNTL:
+            w218x_display_sync(s);
+            w218x_display_write_latch(s, offset, value, W218X_GRAPHIC_DB_BUF_CNTL_DB_BUF_CNTL);
+            return;
+
+        case W218X_OV1_DB_BUF_CNTL:
+            w218x_display_sync(s);
+            w218x_display_write_latch(s, offset, value, W218X_OV1_DB_BUF_CNTL_DB_BUF_CNTL);
+            return;
+
+        case W218X_TFT_CLI_FRAME_START:
+            if (is_complete && (value & W218X_TFT_CLI_FRAME_START_START))
+                w218x_tft_cli_trigger(s);
+            return;
+
         case W218X_TIMER_COUNT:
         case W218X_TIMER_CNTL:
             w218x_timer_sync(s);
@@ -333,7 +350,6 @@ static void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool 
 
         case W218X_PCLK_SCLK_CNTL:
         case W218X_CRTC_TOTAL:
-        case W218X_LCD_FORMAT:
         case W218X_GRAPHIC_CNTL:
         case W218X_TFT_CLI_CNTL:
             w218x_display_sync(s);
@@ -368,6 +384,7 @@ static void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool 
         case W218X_CLI_CNTL:
             w218x_cli_update(s);
             w218x_gpio_update(s);
+            w218x_lcd_pads_update(s);
             break;
 
         case W218X_GPIO_DATA:
@@ -391,10 +408,10 @@ static void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool 
             w218x_sdram_update(s);
             break;
 
-        case W218X_LCD_FORMAT:
         case W218X_GRAPHIC_CNTL:
         case W218X_TFT_CLI_CNTL:
             w218x_display_update(s);
+            w218x_tft_cli_update(s);
             break;
 
         case W218X_MMREG_058:
@@ -440,14 +457,18 @@ static bool w218x_is_mm(W218xState *s, uint32_t address) {
     return address >> MM_BASE_SHIFT == s->cfg[W218X_CFG_REG_BASE];
 }
 
-static uint8_t *w218x_get_memory(W218xState *s, uint32_t address) {
-    if (address >= SRAM_BASE && address < SRAM_BASE + W218X_SRAM_SIZE)
+static bool is_range_inside(uint32_t address, uint32_t size, uint32_t base, uint32_t limit) {
+    return address >= base && size <= limit && address - base <= limit - size;
+}
+
+uint8_t *w218x_get_memory(W218xState *s, uint32_t address, uint32_t size) {
+    if (is_range_inside(address, size, SRAM_BASE, W218X_SRAM_SIZE))
         return &s->sram[address - SRAM_BASE];
 
     bool is_sdram_open =
         s->sdram_started && !(s->mm[W218X_MEM_EXT_CNTL / 4] & W218X_MEM_EXT_CNTL_MEM_POWER_DOWN);
 
-    if (is_sdram_open && address >= SDRAM_BASE && address < SDRAM_BASE + W218X_SDRAM_SIZE)
+    if (is_sdram_open && is_range_inside(address, size, SDRAM_BASE, W218X_SDRAM_SIZE))
         return &s->sdram[address - SDRAM_BASE];
     return NULL;
 }
@@ -471,7 +492,7 @@ static void w218x_write_half(W218xState *s, uint32_t address, uint16_t value) {
 
     address = swap_halfword_address(swap, address & ~1);
     value = swap_halfword(swap, value);
-    uint8_t *memory = w218x_get_memory(s, address);
+    uint8_t *memory = w218x_get_memory(s, address, 2);
     if (w218x_is_mm(s, address)) {
         w218x_mm_write_half(s, address, value);
     } else if (memory) {
@@ -486,7 +507,7 @@ static uint16_t w218x_read_half(W218xState *s, uint32_t address) {
     uint16_t value = 0;
 
     address = swap_halfword_address(swap, address & ~1);
-    uint8_t *memory = w218x_get_memory(s, address);
+    uint8_t *memory = w218x_get_memory(s, address, 2);
     if (w218x_is_mm(s, address)) {
         value = w218x_mm_read_half(s, address);
     } else if (memory) {
@@ -503,7 +524,7 @@ static void w218x_write_byte(W218xState *s, uint32_t address, uint8_t value) {
     bool is_byte_swapped = swap == SWAP_DWORD || swap == SWAP_BYTES;
 
     address = swap_halfword_address(swap, address) ^ (is_byte_swapped ? 1 : 0);
-    uint8_t *memory = w218x_get_memory(s, address);
+    uint8_t *memory = w218x_get_memory(s, address, 1);
     if (w218x_is_mm(s, address)) {
         s->write_latch.halves = 0;
         w218x_mm_write(s, address & (W218X_MM_SIZE - 4), (uint32_t) value << ((address & 3) * 8), true);
@@ -645,6 +666,7 @@ static void w218x_reset_registers(W218xState *s) {
     timer_del(&s->cli_timer);
     w218x_irq_update(s);
     w218x_display_update(s);
+    w218x_tft_cli_update(s);
     w218x_gpio_update(s);
     w218x_lcd_pads_update(s);
 }
@@ -810,6 +832,7 @@ static void w218x_unrealize(DeviceState *dev) {
 
     timer_del(&s->cli_timer);
     timer_del(&s->vblank_timer);
+    timer_del(&s->tft_cli.line_timer);
     timer_del(&s->gpio.pwm_timer);
     g_free(s->mm_known);
     debug_channel_cleanup(&s->dbg);
@@ -853,6 +876,7 @@ static void w218x_init(Object *obj) {
     w218x_lcd_pads_init(s);
     w218x_gpio_init(s);
     w218x_display_init(s);
+    w218x_tft_cli_init(s);
     w218x_cli_init(s);
 }
 
