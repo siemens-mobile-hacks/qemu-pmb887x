@@ -16,6 +16,10 @@ OBJECT_DECLARE_SIMPLE_TYPE(IfxMmicif, IFX_MMICIF)
 #define MMICIF_HOST_STATUS_OFFSET 0x000F0000
 #define MMICIF_HOST_STATUS_READ_READY (1U << 7)
 #define MMICIF_HOST_ADDRESS_MASK 0x00FFFFFF
+#define MMICIF_EVENTS 0xFF
+#define MMICIF_DMA_REQUESTS (MMICIF_DMAE_LSREQ | MMICIF_DMAE_SREQ | MMICIF_DMAE_LBREQ | MMICIF_DMAE_BREQ)
+#define MMICIF_HOST_WRITE_CYCLE 3
+#define MMICIF_HOST_READ_CYCLE 10
 
 struct IfxMmicifBus {
     BusState parent_obj;
@@ -30,15 +34,14 @@ struct IfxMmicif {
     uint32_t revision;
     IfxClc clc;
     uint32_t config;
-    uint32_t unk2c;
-    uint32_t unk44;
-    uint32_t transfer_config;
-    uint32_t unk4c;
-    uint32_t unk50;
-    uint32_t unk54;
-    uint32_t irqsm;
-    uint32_t irqss;
-    uint32_t unk80;
+    uint32_t txaddr;
+    uint32_t tcon1;
+    uint32_t tima1;
+    uint32_t timb1;
+    uint32_t timc1;
+    uint32_t timd1;
+    qemu_irq irq;
+    IfxSrb srb;
     uint32_t host_address;
     uint32_t host_read_value;
     uint16_t host_status;
@@ -144,43 +147,48 @@ static uint64_t mmicif_io_read(void *opaque, hwaddr haddr, unsigned size) {
             value = p->config;
             break;
 
-        case MMICIF_UNK2C:
-            value = p->unk2c;
+        case MMICIF_TXADDR:
+            value = p->txaddr;
             break;
 
-        case MMICIF_UNK44:
-            value = p->unk44;
+        case MMICIF_TCON1:
+            value = p->tcon1;
             break;
 
-        case MMICIF_TRANSFER_CONFIG:
-            value = p->transfer_config;
+        case MMICIF_TIMA1:
+            value = p->tima1;
             break;
 
-        case MMICIF_UNK4C:
-            value = p->unk4c;
+        case MMICIF_TIMB1:
+            value = p->timb1;
             break;
 
-        case MMICIF_UNK50:
-            value = p->unk50;
+        case MMICIF_TIMC1:
+            value = p->timc1;
             break;
 
-        case MMICIF_UNK54:
-            value = p->unk54;
+        case MMICIF_TIMD1:
+            value = p->timd1;
             break;
 
-        case MMICIF_IRQSM:
-            value = p->irqsm;
+        case MMICIF_RIS:
+            value = ifx_srb_get_ris(&p->srb);
             break;
 
-        case MMICIF_IRQSS:
-            value = p->irqss;
+        case MMICIF_IMSC:
+            value = ifx_srb_get_imsc(&p->srb);
             break;
 
-        case MMICIF_IRQSC:
+        case MMICIF_MIS:
+            value = ifx_srb_get_mis(&p->srb);
             break;
 
-        case MMICIF_UNK80:
-            value = p->unk80;
+        case MMICIF_ICR:
+        case MMICIF_ISR:
+            break;
+
+        case MMICIF_DMAE:
+            value = ifx_srb_get_dmae(&p->srb);
             break;
 
         default:
@@ -203,19 +211,19 @@ static void mmicif_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned
             p->config = value;
             break;
 
-        case MMICIF_UNK2C:
-            p->unk2c = value;
+        case MMICIF_TXADDR:
+            p->txaddr = value;
             break;
 
-        case MMICIF_UNK44:
-            p->unk44 = value;
+        case MMICIF_TCON1:
+            p->tcon1 = value;
             break;
 
-        case MMICIF_TRANSFER_CONFIG: {
-            uint32_t old_mode = p->transfer_config & MMICIF_TRANSFER_CONFIG_MODE;
-            uint32_t new_mode = value & MMICIF_TRANSFER_CONFIG_MODE;
-            p->transfer_config = value;
-            if (old_mode != new_mode) {
+        case MMICIF_TIMA1: {
+            uint32_t old_cycle = p->tima1 & MMICIF_TIMA_CYCLE;
+            uint32_t new_cycle = value & MMICIF_TIMA_CYCLE;
+            p->tima1 = value;
+            if (old_cycle != new_cycle) {
                 p->host_address_valid = false;
                 p->host_read_value_valid = false;
                 p->host_status &= ~MMICIF_HOST_STATUS_READ_READY;
@@ -223,31 +231,32 @@ static void mmicif_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned
             break;
         }
 
-        case MMICIF_UNK4C:
-            p->unk4c = value;
+        case MMICIF_TIMB1:
+            p->timb1 = value;
             break;
 
-        case MMICIF_UNK50:
-            p->unk50 = value;
+        case MMICIF_TIMC1:
+            p->timc1 = value;
             break;
 
-        case MMICIF_UNK54:
-            p->unk54 = value;
+        case MMICIF_TIMD1:
+            p->timd1 = value;
             break;
 
-        case MMICIF_IRQSM:
-            p->irqsm = value & 0xFF;
+        case MMICIF_IMSC:
+            ifx_srb_set_imsc(&p->srb, value & MMICIF_EVENTS);
             break;
 
-        case MMICIF_IRQSS:
+        case MMICIF_ICR:
+            ifx_srb_set_icr(&p->srb, value & MMICIF_EVENTS);
             break;
 
-        case MMICIF_IRQSC:
-            p->irqss &= ~(value & 0xFF);
+        case MMICIF_ISR:
+            ifx_srb_set_isr(&p->srb, value & MMICIF_EVENTS);
             break;
 
-        case MMICIF_UNK80:
-            p->unk80 = value & 0x0F;
+        case MMICIF_DMAE:
+            ifx_srb_set_dmae(&p->srb, value & MMICIF_DMA_REQUESTS);
             break;
 
         default:
@@ -269,7 +278,7 @@ static const MemoryRegionOps mmicif_io_ops = {
 static uint64_t mmicif_mmap_read(void *opaque, hwaddr haddr, unsigned size) {
     IfxMmicif *p = opaque;
     uint64_t value = UINT32_MAX;
-    uint32_t mode = p->transfer_config & MMICIF_TRANSFER_CONFIG_MODE;
+    uint32_t cycle = p->tima1 & MMICIF_TIMA_CYCLE;
 
     if (haddr == MMICIF_HOST_STATUS_OFFSET) {
         value = p->host_status;
@@ -278,7 +287,7 @@ static uint64_t mmicif_mmap_read(void *opaque, hwaddr haddr, unsigned size) {
         if (ifx_mmicif_bus_config_read(p->bus, p->host_index, &config_value))
             value = config_value;
         p->host_index_valid = false;
-    } else if (p->host_address_valid && mode == MMICIF_TRANSFER_CONFIG_MODE_READ) {
+    } else if (p->host_address_valid && cycle == MMICIF_HOST_READ_CYCLE) {
         uint32_t endpoint_value;
         bool success;
 
@@ -300,7 +309,7 @@ static uint64_t mmicif_mmap_read(void *opaque, hwaddr haddr, unsigned size) {
 
 static void mmicif_mmap_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
     IfxMmicif *p = opaque;
-    uint32_t mode = p->transfer_config & MMICIF_TRANSFER_CONFIG_MODE;
+    uint32_t cycle = p->tima1 & MMICIF_TIMA_CYCLE;
 
     if (haddr == MMICIF_HOST_STATUS_OFFSET) {
         p->host_status = value & ~MMICIF_HOST_STATUS_READ_READY;
@@ -329,7 +338,7 @@ static void mmicif_mmap_write(void *opaque, hwaddr haddr, uint64_t value, unsign
         p->host_address = value & MMICIF_HOST_ADDRESS_MASK;
         p->host_address_valid = true;
         p->host_read_value_valid = false;
-        if (mode == MMICIF_TRANSFER_CONFIG_MODE_READ) {
+        if (cycle == MMICIF_HOST_READ_CYCLE) {
             if (ifx_mmicif_bus_read(p->bus, p->host_address, &p->host_read_value)) {
                 p->host_read_value_valid = true;
                 p->host_status |= MMICIF_HOST_STATUS_READ_READY;
@@ -338,7 +347,7 @@ static void mmicif_mmap_write(void *opaque, hwaddr haddr, uint64_t value, unsign
         return;
     }
 
-    if (mode == MMICIF_TRANSFER_CONFIG_MODE_WRITE && ifx_mmicif_bus_write(p->bus, p->host_address, value))
+    if (cycle == MMICIF_HOST_WRITE_CYCLE && ifx_mmicif_bus_write(p->bus, p->host_address, value))
         p->host_address += sizeof(uint32_t);
 }
 
@@ -352,6 +361,10 @@ static const MemoryRegionOps mmicif_mmap_ops = {
     },
 };
 
+static int mmicif_irq_router(void *_opaque, int _event_id) {
+    return 0;
+}
+
 static void mmicif_init(Object *obj) {
     IfxMmicif *p = IFX_MMICIF(obj);
     ifx_clc_init(&p->clc, DEVICE(obj));
@@ -360,21 +373,20 @@ static void mmicif_init(Object *obj) {
     memory_region_init_io(&p->mmap, obj, &mmicif_mmap_ops, p, "ifx-mmicif-mmap", MMICIF_MMAP_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmap);
     p->bus = IFX_MMICIF_BUS(qbus_new(TYPE_IFX_MMICIF_BUS, DEVICE(obj), TYPE_IFX_MMICIF));
+    sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq);
 }
 
 static void mmicif_reset(DeviceState *dev) {
     IfxMmicif *p = IFX_MMICIF(dev);
     ifx_clc_set(&p->clc, MOD_CLC_DISR);
     p->config = 0;
-    p->unk2c = 0;
-    p->unk44 = 0;
-    p->transfer_config = 0;
-    p->unk4c = 0;
-    p->unk50 = 0;
-    p->unk54 = 0;
-    p->irqsm = 0;
-    p->irqss = 0;
-    p->unk80 = 0;
+    p->txaddr = 0;
+    p->tcon1 = 0;
+    p->tima1 = 0;
+    p->timb1 = 0;
+    p->timc1 = 0;
+    p->timd1 = 0;
+    ifx_srb_reset(&p->srb);
     p->host_address = 0;
     p->host_read_value = 0;
     p->host_status = 0;
@@ -391,6 +403,13 @@ static void mmicif_realize(DeviceState *dev, Error **errp) {
     ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
     debug_channel_attach_mr(&p->dbg, &p->mmap, MMICIF_MMAP_BASE);
     ifx_clc_guard_extra_mmio(&p->clc, &p->dbg, &p->mmap, IFX_CLC_ABORT_READ_WHEN_OFF);
+    ifx_srb_init(&p->srb, &p->irq, 1);
+    ifx_srb_set_irq_router(&p->srb, p, mmicif_irq_router);
+}
+
+static void mmicif_unrealize(DeviceState *dev) {
+    IfxMmicif *p = IFX_MMICIF(dev);
+    ifx_srb_destroy(&p->srb);
 }
 
 static const Property mmicif_properties[] = {
@@ -403,6 +422,7 @@ static void mmicif_class_init(ObjectClass *klass, const void *data) {
     device_class_set_props(dc, mmicif_properties);
     device_class_set_legacy_reset(dc, mmicif_reset);
     dc->realize = mmicif_realize;
+    dc->unrealize = mmicif_unrealize;
 }
 
 static const TypeInfo mmicif_info = {
