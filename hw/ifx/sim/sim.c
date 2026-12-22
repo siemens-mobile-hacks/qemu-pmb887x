@@ -91,14 +91,12 @@ struct IfxSim {
     bool dmac_tx_clr;
     bool dmac_rx_clr;
     bool dma_event_pending;
-    bool t0_tx_slot;
+    bool dma_event_last;
     enum SimT0State t0_state;
     uint16_t t0_header_size;
     uint16_t t0_data_size;
     uint16_t t0_data_transferred;
     uint16_t t0_chunk_remaining;
-
-    bool rx_last;
 
     qemu_irq cc_rst;
     qemu_irq cc_io;
@@ -134,25 +132,9 @@ static void sim_set_dma_request(IfxSim *p, bool request, bool last) {
 }
 
 static void sim_update_dma_request(IfxSim *p) {
-    bool request;
-    bool last = false;
-    if (sim_is_t0_running(p)) {
-        bool tx_ready = (
-            (p->t0_state == SIM_T0_STATE_HEADER || p->t0_state == SIM_T0_STATE_TX_DATA) &&
-            !p->tx_pending && fifo8_is_empty(&p->t0_tx_fifo) && p->t0_tx_slot
-        );
-        request = !p->dmac_tx_clr && !p->dmac_rx_clr &&
-            (ifx_srb_get_dmae(&p->srb) & SIM_DMAE_OK) != 0 && (tx_ready || p->rx_pending);
+    bool request = !p->dmac_tx_clr && !p->dmac_rx_clr && p->dma_event_pending;
 
-        if (p->rx_pending)
-            last = p->rx_last;
-        else if (tx_ready && p->t0_state == SIM_T0_STATE_TX_DATA)
-            last = (uint16_t)(p->t0_data_size - p->t0_data_transferred) == 1;
-    } else {
-        request = !p->dmac_tx_clr && !p->dmac_rx_clr &&
-            p->dma_event_pending && (ifx_srb_get_dmae(&p->srb) & SIM_DMAE_OK) != 0;
-    }
-    sim_set_dma_request(p, request, last);
+    sim_set_dma_request(p, request, p->dma_event_last);
 }
 
 static void sim_update_outputs(IfxSim *p) {
@@ -175,6 +157,21 @@ static void sim_raise_status(IfxSim *p, uint32_t status) {
         ifx_srb_set_isr(&p->srb, SIM_ISR_ERR);
     if ((status & SIM_STAT_CHTIMEOUT) && (p->irqen & SIM_IRQEN_ENCHTIMER))
         ifx_srb_set_isr(&p->srb, SIM_ISR_ERR);
+}
+
+static void sim_t0_character_ready(IfxSim *p, bool last) {
+    p->dma_event_last = last;
+    p->dma_event_pending = (ifx_srb_get_dmae(&p->srb) & SIM_DMAE_OK) != 0;
+    sim_raise_status(p, SIM_STAT_UARTOK);
+    sim_update_dma_request(p);
+}
+
+static void sim_t0_transmitter_ready(IfxSim *p) {
+    bool sends_data = p->t0_state == SIM_T0_STATE_TX_DATA;
+
+    if (p->tx_pending || (p->t0_state != SIM_T0_STATE_HEADER && !sends_data))
+        return;
+    sim_t0_character_ready(p, sends_data && p->t0_data_size - p->t0_data_transferred == 1);
 }
 
 static void sim_update_character_timer(IfxSim *p) {
@@ -212,7 +209,8 @@ static void sim_t0_reset(IfxSim *p, bool start) {
     p->t0_data_size = 0;
     p->t0_data_transferred = 0;
     p->t0_chunk_remaining = 0;
-    p->t0_tx_slot = start;
+    p->dma_event_pending = false;
+    p->dma_event_last = false;
     sim_update_dma_request(p);
 }
 
@@ -225,7 +223,6 @@ static void sim_t0_finish(IfxSim *p) {
     p->t0_data_transferred = 0;
     p->t0_chunk_remaining = 0;
     sim_raise_status(p, SIM_STAT_T0END);
-    sim_update_dma_request(p);
 }
 
 static void sim_t0_receive(IfxSim *p, uint8_t value) {
@@ -244,9 +241,7 @@ static void sim_t0_receive(IfxSim *p, uint8_t value) {
                 p->t0_state = (p->ins & SIM_INS_INSDIR) ? SIM_T0_STATE_RX_DATA : SIM_T0_STATE_TX_DATA;
                 DEBUG_LOG(&p->dbg, "T=0 procedure: %02X, %s %u byte(s)\n", value,
                     (p->ins & SIM_INS_INSDIR) ? "receive" : "transmit", p->t0_chunk_remaining);
-                if (p->t0_state == SIM_T0_STATE_TX_DATA)
-                    p->t0_tx_slot = true;
-                sim_update_dma_request(p);
+                sim_t0_transmitter_ready(p);
                 sim_update_character_timer(p);
                 return;
             }
@@ -254,20 +249,21 @@ static void sim_t0_receive(IfxSim *p, uint8_t value) {
             p->t0_state = SIM_T0_STATE_SW2;
             sim_update_character_timer(p);
             return;
-        case SIM_T0_STATE_RX_DATA:
+        case SIM_T0_STATE_RX_DATA: {
             p->rxb = value;
             p->rx_pending = true;
             p->t0_data_transferred++;
             p->t0_chunk_remaining--;
-            if (p->t0_data_transferred == p->t0_data_size) {
+            bool last = p->t0_data_transferred == p->t0_data_size;
+            if (last) {
                 p->t0_state = SIM_T0_STATE_SW1;
-                p->rx_last = true;
             } else if (p->t0_chunk_remaining == 0) {
                 p->t0_state = SIM_T0_STATE_PROCEDURE;
             }
-            sim_update_dma_request(p);
+            sim_t0_character_ready(p, last);
             sim_update_character_timer(p);
             return;
+        }
         case SIM_T0_STATE_SW1:
             if (value == ISO7816_T0_NULL_BYTE) {
                 sim_update_character_timer(p);
@@ -352,8 +348,7 @@ static void sim_tx_complete(void *opaque) {
             sim_schedule_tx(p);
         } else {
             p->tx_pending = false;
-            p->t0_tx_slot = true;
-            sim_update_dma_request(p);
+            sim_t0_transmitter_ready(p);
             sim_update_character_timer(p);
         }
         return;
@@ -448,9 +443,7 @@ static uint64_t sim_io_read(void *opaque, hwaddr haddr, unsigned size) {
         case SIM_RXB:
             value = p->rxb;
             p->rx_pending = false;
-            p->rx_last = false;
             iso7816_host_accept_input(p->card_bus);
-            sim_update_dma_request(p);
             break;
         case SIM_INS:
             value = p->ins;
@@ -545,8 +538,8 @@ static void sim_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
             break;
         case SIM_INS:
             p->ins = value & (SIM_INS_INS | SIM_INS_INSDIR);
-            p->t0_tx_slot = true;
-            sim_update_dma_request(p);
+            if (sim_is_t0_running(p))
+                sim_t0_transmitter_ready(p);
             break;
         case SIM_P3:
             p->p3 = value & SIM_P3_P3;
@@ -562,8 +555,6 @@ static void sim_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
             break;
         case SIM_ICR:
             ifx_srb_set_icr(&p->srb, value & SIM_IRQ_MASK);
-            if ((value & SIM_ICR_OK))
-                p->stat &= ~SIM_STAT_UARTOK;
             if ((value & SIM_ICR_ERR))
                 p->stat &= ~(SIM_STAT_PARINT | SIM_STAT_OVRRUN | SIM_STAT_T0END | SIM_STAT_CHTIMEOUT);
             break;
@@ -607,20 +598,16 @@ static void sim_handle_cc_io(void *opaque, int id, int level) {
 static void sim_handle_dmac_tx_clr(void *opaque, int id, int level) {
     IfxSim *p = opaque;
     p->dmac_tx_clr = level != 0;
-    if (level) {
-        p->t0_tx_slot = false;
+    if (level)
         ifx_srb_set_icr(&p->srb, SIM_ICR_OK);
-    }
     sim_update_dma_request(p);
 }
 
 static void sim_handle_dmac_rx_clr(void *opaque, int id, int level) {
     IfxSim *p = opaque;
     p->dmac_rx_clr = level != 0;
-    if (level) {
-        p->t0_tx_slot = false;
+    if (level)
         ifx_srb_set_icr(&p->srb, SIM_ICR_OK);
-    }
     sim_update_dma_request(p);
 }
 
@@ -629,7 +616,9 @@ static void sim_event_handler(void *opaque, uint32_t events, int level) {
     if (!(events & SIM_RIS_OK))
         return;
     if (!level) {
+        p->stat &= ~SIM_STAT_UARTOK;
         p->dma_event_pending = false;
+        p->dma_event_last = false;
     } else if ((ifx_srb_get_dmae(&p->srb) & SIM_DMAE_OK) != 0) {
         p->dma_event_pending = true;
     }
@@ -731,8 +720,7 @@ static void sim_reset(DeviceState *dev) {
     p->dmac_tx_clr = false;
     p->dmac_rx_clr = false;
     p->dma_event_pending = false;
-    p->t0_tx_slot = false;
-    p->rx_last = false;
+    p->dma_event_last = false;
     p->t0_state = SIM_T0_STATE_IDLE;
     p->t0_header_size = 0;
     p->t0_data_size = 0;
