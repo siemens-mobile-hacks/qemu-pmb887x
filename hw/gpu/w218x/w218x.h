@@ -16,6 +16,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(W218xState, W218X)
 #define W218X_SDRAM_SIZE 0x200000
 #define W218X_GPIO_GROUP_PINS 16
 #define W218X_CFG_COUNT 32
+#define W218X_CP_RAM_WORDS 256
+#define W218X_CP_CALL_DEPTH 2
+#define W218X_COMMAND_FIFO_ENTRIES 16
 
 enum W218xChannelId {
     W218X_CHANNEL_A,
@@ -30,6 +33,10 @@ enum W218xGpioGroup {
     W218X_GPIO_GROUPS,
 };
 
+typedef struct W218xCommand W218xCommand;
+typedef struct W218xCommandFifo W218xCommandFifo;
+typedef struct W218xCp W218xCp;
+typedef struct W218xCpRegs W218xCpRegs;
 typedef struct W218xGpio W218xGpio;
 typedef struct W218xGpioPin W218xGpioPin;
 typedef struct W218xMmLatch W218xMmLatch;
@@ -91,15 +98,64 @@ struct W218xTftCli {
     uint32_t surface_pitch;
 };
 
+struct W218xCpRegs {
+    uint32_t acc;
+    uint32_t input;
+    uint32_t data;
+    uint32_t rf[2];
+    uint16_t base;
+    uint16_t basem;
+    uint16_t index;
+    uint16_t scr;
+    uint8_t pc;
+    uint8_t routine;
+    uint8_t stack[W218X_CP_CALL_DEPTH];
+    uint8_t depth;
+    uint8_t repeat_pc;
+    bool has_repeat_pc;
+};
+
+struct W218xCp {
+    QEMUTimer timer;
+    int64_t slice_end_ns;
+    uint32_t ram_lo[W218X_CP_RAM_WORDS];
+    uint8_t ram_hi[W218X_CP_RAM_WORDS];
+    uint8_t ram_read_address;
+    W218xCpRegs regs;
+    bool is_busy;
+    bool is_in_packet;
+    bool is_indirect;
+    bool has_progress;
+    uint32_t body_left;
+    uint32_t indirect_address;
+};
+
+struct W218xCommand {
+    uint32_t offset;
+    uint32_t value;
+};
+
+/* Register writes of the CP and the host pass this FIFO; WAIT_UNTIL holds it until its conditions are met. */
+struct W218xCommandFifo {
+    W218xCommand commands[W218X_COMMAND_FIFO_ENTRIES];
+    uint32_t count;
+    uint32_t wait_conditions;
+};
+
 struct W218xState {
     DeviceState parent_obj;
     DebugChannel dbg;
     StaticMemoryPort host_port;
     qemu_irq waitb_out;
     qemu_irq int0b_out;
+    int int0b_level;
+    QEMUTimer int0b_timer;
     W218xLcdPads lcd_pads;
     W218xGpio gpio;
     W218xTftCli tft_cli;
+    W218xCp cp;
+    W218xCommandFifo command_fifo;
+    bool engine_active;
     QEMUTimer cli_timer;
     bool reset_active;
 
@@ -133,8 +189,28 @@ static inline uint8_t w218x_expand_channel_5_to_6(uint8_t value) {
     return (value << 1) | (value >> 4);
 }
 
+uint32_t w218x_mm_read(W218xState *s, uint32_t offset);
+void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_complete);
 void w218x_irq_update(W218xState *s);
 uint8_t *w218x_get_memory(W218xState *s, uint32_t address, uint32_t size);
+
+bool w218x_command_fifo_is_full(W218xState *s);
+void w218x_command_fifo_write(W218xState *s, uint32_t offset, uint32_t value);
+void w218x_command_fifo_write_host(W218xState *s, uint32_t offset, uint32_t value, bool is_complete);
+void w218x_command_fifo_wait(W218xState *s, uint32_t conditions);
+void w218x_command_fifo_release(W218xState *s, uint32_t condition);
+void w218x_engine_update(W218xState *s);
+uint32_t w218x_engine_read_status(W218xState *s);
+
+void w218x_cp_kick(W218xState *s);
+void w218x_cp_start_indirect(W218xState *s, uint32_t dwords);
+void w218x_cp_update_queue(W218xState *s);
+uint32_t w218x_cp_read_status(W218xState *s);
+uint32_t w218x_cp_read_control(W218xState *s);
+uint32_t w218x_cp_read_ram(W218xState *s, uint32_t offset);
+void w218x_cp_write_ram(W218xState *s, uint32_t value);
+void w218x_cp_reset(W218xState *s);
+void w218x_cp_init(W218xState *s);
 
 uint32_t w218x_clock_get_reference_hz(W218xState *s);
 void w218x_clock_test_write(W218xState *s, uint32_t value);

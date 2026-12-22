@@ -5,6 +5,8 @@ system_ss.add(when: 'CONFIG_W218X', if_true: files(
   'w218x/w218x.c',
   'w218x/cli.c',
   'w218x/clocks.c',
+  'w218x/command-fifo.c',
+  'w218x/cp.c',
   'w218x/display.c',
   'w218x/gpio.c',
   'w218x/lcd-pads.c',

@@ -123,6 +123,7 @@ static void tft_cli_end_frame(W218xState *s) {
         uint32_t period_lines = MAX(w218x_display_get_lines(s), tft_cli_get_end_line(s));
         tft_cli_begin_frame(s, s->tft_cli.frame_start_ns + period_lines * s->tft_cli.line_ns);
     }
+    w218x_command_fifo_release(s, W218X_WAIT_UNTIL_WAIT_VSYNC);
 }
 
 static void tft_cli_handle_line(void *opaque) {

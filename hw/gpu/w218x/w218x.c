@@ -25,6 +25,8 @@
 /* The TRM gives no read latency; it only has to be shorter than a host polling step. */
 #define READ_LATENCY_NS 500
 #define WRITE_FIFO_EMPTY 3
+/* Measured on a W2182 whose released high INT0B has no pull: it falls after 26 to 29 ms. */
+#define INT0B_DISCHARGE_NS (26 * SCALE_MS)
 
 /* Codes of the CIF_CNTL swap fields. */
 enum Swap {
@@ -225,7 +227,7 @@ static const ChannelConfig CHANNEL_CONFIGS[W218X_CHANNELS] = {
     },
 };
 
-static uint32_t w218x_mm_read(W218xState *s, uint32_t offset) {
+uint32_t w218x_mm_read(W218xState *s, uint32_t offset) {
     uint32_t value = 0;
 
     switch (offset) {
@@ -242,6 +244,23 @@ static uint32_t w218x_mm_read(W218xState *s, uint32_t offset) {
 
         case W218X_GEN_STATUS:
             value = w218x_display_read_status(s);
+            break;
+
+        case W218X_RBBM_STATUS:
+            value = w218x_engine_read_status(s);
+            break;
+
+        case W218X_CP_STAT:
+            value = w218x_cp_read_status(s);
+            break;
+
+        case W218X_CP_ME_CNTL:
+            value = w218x_cp_read_control(s);
+            break;
+
+        case W218X_CP_ME_RAM_DATAH:
+        case W218X_CP_ME_RAM_DATAL:
+            value = w218x_cp_read_ram(s, offset);
             break;
 
         case W218X_TIMER_COUNT:
@@ -291,16 +310,30 @@ static void w218x_sdram_update(W218xState *s) {
 void w218x_irq_update(W218xState *s) {
     uint32_t cif_cntl = s->mm[W218X_CIF_CNTL / 4];
     bool is_pending = (s->mm[W218X_GEN_INT_STATUS / 4] & s->mm[W218X_GEN_INT_CNTL / 4]) != 0;
-    bool is_pulled_down = (s->mm[W218X_CIF_IO / 4] & W218X_CIF_IO_EN_INTB_PD) != 0;
-    int level = is_pulled_down ? PIN_NET_WEAK_LOW : PIN_NET_RELEASED;
+    int level = PIN_NET_LEAK_LOW;
 
-    if (is_pending && (cif_cntl & W218X_CIF_CNTL_INTB_OE))
+    if (is_pending && (cif_cntl & W218X_CIF_CNTL_INTB_OE)) {
         level = (cif_cntl & W218X_CIF_CNTL_INTERRUPT_ACTIVE_HIGH) ? PIN_NET_HIGH : PIN_NET_LOW;
+    } else if (s->mm[W218X_CIF_IO / 4] & W218X_CIF_IO_EN_INTB_PD) {
+        level = PIN_NET_WEAK_LOW;
+    } else if (s->int0b_level == PIN_NET_HIGH) {
+        level = PIN_NET_RELEASED;
+        timer_mod(&s->int0b_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + INT0B_DISCHARGE_NS);
+    } else if (timer_pending(&s->int0b_timer)) {
+        level = PIN_NET_RELEASED;
+    }
+    if (level != PIN_NET_RELEASED)
+        timer_del(&s->int0b_timer);
+    s->int0b_level = level;
     qemu_set_irq(s->int0b_out, level);
 }
 
+static void w218x_handle_int0b_discharged(void *opaque) {
+    w218x_irq_update(opaque);
+}
+
 /* The first halfword cycle already changes the register; the effects follow the complete register. */
-static void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_complete) {
+void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_complete) {
     if (is_complete)
         DEBUG_IO_WRITE(&s->dbg, offset, 4, value);
     if (!test_bit(offset / 4, s->mm_known))
@@ -310,12 +343,13 @@ static void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool 
         case W218X_CHIP_ID:
         case W218X_REVISION_ID:
         case W218X_MC_STATUS:
+        case W218X_CP_RB_RPTR:
             return;
 
         case W218X_GEN_INT_STATUS:
             w218x_display_sync(s);
-            s->mm[offset / 4] &= ~value | W218X_GEN_INT_STATUS_PM4_IDLE_INT_STAT;
-            w218x_irq_update(s);
+            s->mm[offset / 4] &= ~value;
+            w218x_engine_update(s);
             w218x_display_update(s);
             return;
 
@@ -326,6 +360,7 @@ static void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool 
         case W218X_GRAPHIC_DB_BUF_CNTL:
             w218x_display_sync(s);
             w218x_display_write_latch(s, offset, value, W218X_GRAPHIC_DB_BUF_CNTL_DB_BUF_CNTL);
+            w218x_display_update(s);
             return;
 
         case W218X_OV1_DB_BUF_CNTL:
@@ -336,6 +371,11 @@ static void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool 
         case W218X_TFT_CLI_FRAME_START:
             if (is_complete && (value & W218X_TFT_CLI_FRAME_START_START))
                 w218x_tft_cli_trigger(s);
+            return;
+
+        case W218X_CP_IB_BUFSZ:
+            if (is_complete)
+                w218x_cp_start_indirect(s, value);
             return;
 
         case W218X_TIMER_COUNT:
@@ -373,6 +413,31 @@ static void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool 
         case W218X_GEN_INT_CNTL:
             w218x_irq_update(s);
             w218x_display_update(s);
+            break;
+
+        case W218X_CP_RB_BASE:
+            s->mm[W218X_CP_RB_RPTR / 4] = 0;
+            break;
+
+        case W218X_CP_RB_WPTR:
+        case W218X_CP_ME_CNTL:
+            w218x_cp_kick(s);
+            break;
+
+        case W218X_CP_CSQ_CNTL:
+            w218x_cp_update_queue(s);
+            break;
+
+        case W218X_CP_ME_RAM_RADDR:
+            s->cp.ram_read_address = value;
+            break;
+
+        case W218X_CP_ME_RAM_DATAL:
+            w218x_cp_write_ram(s, value);
+            break;
+
+        case W218X_WAIT_UNTIL:
+            w218x_command_fifo_wait(s, value);
             break;
 
         case W218X_CLI_OFFSET:
@@ -439,7 +504,7 @@ static void w218x_mm_write_half(W218xState *s, uint32_t address, uint16_t value)
         *latch = (W218xMmLatch) { .offset = offset };
     latch->value = deposit32(latch->value, half * HOST_HALFWORD_BITS, HOST_HALFWORD_BITS, value);
     latch->halves |= BIT(half);
-    w218x_mm_write(s, offset, latch->value, half == 1 || latch->halves == MM_LATCH_FULL);
+    w218x_command_fifo_write_host(s, offset, latch->value, half == 1 || latch->halves == MM_LATCH_FULL);
 }
 
 static uint16_t w218x_mm_read_half(W218xState *s, uint32_t address) {
@@ -527,7 +592,7 @@ static void w218x_write_byte(W218xState *s, uint32_t address, uint8_t value) {
     uint8_t *memory = w218x_get_memory(s, address, 1);
     if (w218x_is_mm(s, address)) {
         s->write_latch.halves = 0;
-        w218x_mm_write(s, address & (W218X_MM_SIZE - 4), (uint32_t) value << ((address & 3) * 8), true);
+        w218x_command_fifo_write_host(s, address & (W218X_MM_SIZE - 4), (uint32_t) value << ((address & 3) * 8), true);
     } else if (memory) {
         *memory = value;
     } else {
@@ -664,6 +729,7 @@ static void w218x_reset_registers(W218xState *s) {
     s->write_latch.halves = 0;
     s->read_latch.halves = 0;
     timer_del(&s->cli_timer);
+    w218x_cp_reset(s);
     w218x_irq_update(s);
     w218x_display_update(s);
     w218x_tft_cli_update(s);
@@ -698,6 +764,8 @@ static uint8_t w218x_cfg_read(W218xState *s) {
             if (s->cfg[W218X_CFG_CPU_DEFAULTS] & W218X_CFG_CPU_DEFAULTS_UPDATE_RECTANGLE_PARAM)
                 return s->cfg[W218X_CFG_BUS_CNTL] | W218X_CFG_BUS_CNTL_UPDATE_RECTANGLE_PARAM_W;
             return s->cfg[W218X_CFG_BUS_CNTL];
+        case W218X_CFG_PM4_RPTR:
+            return s->mm[W218X_CP_RB_RPTR / 4] & W218X_CFG_PM4_RPTR_PM4_RPTR;
         default:
             return s->cfg[s->index];
     }
@@ -814,6 +882,9 @@ static void w218x_reset(DeviceState *dev) {
 
     memset(s->sram, 0, sizeof(s->sram));
     memset(s->sdram, 0, sizeof(s->sdram));
+    memset(s->cp.ram_lo, 0, sizeof(s->cp.ram_lo));
+    memset(s->cp.ram_hi, 0, sizeof(s->cp.ram_hi));
+    s->cp.regs = (W218xCpRegs) { };
     w218x_reset_registers(s);
     qemu_set_irq(s->waitb_out, PIN_NET_RELEASED);
 }
@@ -830,6 +901,8 @@ static void w218x_realize(DeviceState *dev, Error **_errp) {
 static void w218x_unrealize(DeviceState *dev) {
     W218xState *s = W218X(dev);
 
+    timer_del(&s->int0b_timer);
+    timer_del(&s->cp.timer);
     timer_del(&s->cli_timer);
     timer_del(&s->vblank_timer);
     timer_del(&s->tft_cli.line_timer);
@@ -873,11 +946,13 @@ static void w218x_init(Object *obj) {
     w218x_init_host_pins(s, dev);
     qdev_init_gpio_in_named(dev, w218x_handle_resetb, "RESETB", 1);
     qdev_init_gpio_out_named(dev, &s->int0b_out, "INT0B", 1);
+    timer_init_ns(&s->int0b_timer, QEMU_CLOCK_VIRTUAL, w218x_handle_int0b_discharged, s);
     w218x_lcd_pads_init(s);
     w218x_gpio_init(s);
     w218x_display_init(s);
     w218x_tft_cli_init(s);
     w218x_cli_init(s);
+    w218x_cp_init(s);
 }
 
 static void w218x_class_init(ObjectClass *klass, const void *_data) {
