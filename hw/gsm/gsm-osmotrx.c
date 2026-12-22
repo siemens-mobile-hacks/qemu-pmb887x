@@ -18,7 +18,7 @@
 #define GSM_OSMOTRX_BTS_PORT_OFFSET 100
 #define GSM_OSMOTRX_MAX_BASE_PORT (UINT16_MAX - GSM_OSMOTRX_BTS_PORT_OFFSET - GSM_OSMOTRX_SOCKET_COUNT + 1)
 #define GSM_OSMOTRX_CLOCK_INDICATION_FRAMES 216
-#define GSM_OSMOTRX_DOWNLINK_FRAMES 64
+#define GSM_OSMOTRX_DOWNLINK_FRAMES 128
 #define GSM_OSMOTRX_TRXD_PDU_VERSION 1
 #define GSM_OSMOTRX_TRXD_DOWNLINK_HEADER 6
 #define GSM_OSMOTRX_TRXD_UPLINK_HEADER 11
@@ -35,7 +35,7 @@
 #define GSM_OSMOTRX_MUX_DOWNLINK 'D'
 #define GSM_OSMOTRX_MUX_UPLINK 'U'
 #define GSM_OSMOTRX_MUX_UPLINK_COMPLETE 'F'
-#define GSM_OSMOTRX_MUX_RESYNC_FRAMES (2 * GSM_OSMOTRX_CLOCK_INDICATION_FRAMES)
+#define GSM_OSMOTRX_MUX_CLOCK_FRAMES 8
 
 OBJECT_DECLARE_SIMPLE_TYPE(GSMOsmoTrx, GSM_OSMOTRX)
 
@@ -94,18 +94,36 @@ static void gsm_osmotrx_send_data(GSMOsmoTrx *trx, const void *data, size_t size
         warn_report("gsm-osmotrx: send failed: %s", strerror(errno));
 }
 
+static uint32_t gsm_osmotrx_network_frame(GSMOsmoTrx *trx, uint32_t frame_number) {
+    return (frame_number + trx->mux_frame_offset) % GSM_HYPERFRAME_FRAMES;
+}
+
+static void gsm_osmotrx_send_mux_hello(GSMOsmoTrx *trx, uint32_t frame_number) {
+    uint8_t message[1 + sizeof(uint32_t)] = { GSM_OSMOTRX_MUX_HELLO };
+
+    if (!trx->mux_synced) {
+        gsm_osmotrx_send_data(trx, message, 1);
+        return;
+    }
+
+    stl_be_p(&message[1], gsm_osmotrx_network_frame(trx, frame_number));
+    gsm_osmotrx_send_data(trx, message, sizeof(message));
+}
+
 static void gsm_osmotrx_tick(void *opaque) {
     GSMOsmoTrx *trx = opaque;
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    uint32_t frame_number = gsm_air_frame_number(now);
+    uint32_t interval_frames = GSM_OSMOTRX_CLOCK_INDICATION_FRAMES;
 
     if (trx->mux_port != 0) {
-        uint8_t hello = GSM_OSMOTRX_MUX_HELLO;
-        gsm_osmotrx_send_data(trx, &hello, sizeof(hello));
+        gsm_osmotrx_send_mux_hello(trx, frame_number);
+        interval_frames = GSM_OSMOTRX_MUX_CLOCK_FRAMES;
     } else {
-        g_autofree char *indication = g_strdup_printf("IND CLOCK %u", gsm_air_frame_number(now));
+        g_autofree char *indication = g_strdup_printf("IND CLOCK %u", frame_number);
         gsm_osmotrx_send_text(trx, GSM_OSMOTRX_CLOCK, indication);
     }
-    timer_mod(trx->clock_timer, now + gsm_air_frames_to_ns(GSM_OSMOTRX_CLOCK_INDICATION_FRAMES));
+    timer_mod(trx->clock_timer, now + gsm_air_frames_to_ns(interval_frames));
 }
 
 static void gsm_osmotrx_power(GSMOsmoTrx *trx, bool powered) {
@@ -212,15 +230,9 @@ static void gsm_osmotrx_data_read(void *opaque) {
 
 static void gsm_osmotrx_sync_mux_frames(GSMOsmoTrx *trx, uint32_t network_frame_number) {
     uint32_t frame_number = gsm_air_frame_number(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
-    uint32_t offset = (network_frame_number + GSM_HYPERFRAME_FRAMES - frame_number) % GSM_HYPERFRAME_FRAMES;
-    uint32_t drift = (offset + GSM_HYPERFRAME_FRAMES - trx->mux_frame_offset) % GSM_HYPERFRAME_FRAMES;
 
-    if (trx->mux_synced && MIN(drift, GSM_HYPERFRAME_FRAMES - drift) <= GSM_OSMOTRX_MUX_RESYNC_FRAMES)
-        return;
-
-    trx->mux_frame_offset = offset;
+    trx->mux_frame_offset = (network_frame_number + GSM_HYPERFRAME_FRAMES - frame_number) % GSM_HYPERFRAME_FRAMES;
     trx->mux_synced = true;
-    memset(trx->downlink, 0, sizeof(trx->downlink));
 }
 
 static void gsm_osmotrx_handle_mux_config(GSMOsmoTrx *trx, const GSMOsmoTrxMuxConfig *config) {
@@ -228,7 +240,8 @@ static void gsm_osmotrx_handle_mux_config(GSMOsmoTrx *trx, const GSMOsmoTrxMuxCo
     uint32_t uplink_hz = ldl_be_p(&config->uplink_khz) * 1000;
     bool powered = config->powered != 0;
 
-    gsm_osmotrx_sync_mux_frames(trx, ldl_be_p(&config->frame_number));
+    if (!trx->mux_synced)
+        gsm_osmotrx_sync_mux_frames(trx, ldl_be_p(&config->frame_number));
     gsm_downlink_frequency_to_arfcn(downlink_hz, &trx->downlink_arfcn);
     gsm_uplink_frequency_to_arfcn(uplink_hz, &trx->uplink_arfcn);
     trx->tsc = config->tsc & GSM_BSIC_BCC_MASK;
@@ -285,7 +298,7 @@ static void gsm_osmotrx_uplink_burst(
     };
     uint8_t *pdu = &message[1];
     uint8_t *soft_bits = &pdu[GSM_OSMOTRX_TRXD_UPLINK_HEADER];
-    uint32_t network_frame_number = (frame_number + trx->mux_frame_offset) % GSM_HYPERFRAME_FRAMES;
+    uint32_t network_frame_number = gsm_osmotrx_network_frame(trx, frame_number);
     size_t start;
     size_t length;
     uint8_t mts;
@@ -329,7 +342,7 @@ static void gsm_osmotrx_uplink_complete(GSMNetwork *network, uint32_t frame_numb
     if (trx->mux_port == 0 || !trx->mux_synced || !trx->powered)
         return;
 
-    stl_be_p(&message[1], (frame_number + trx->mux_frame_offset) % GSM_HYPERFRAME_FRAMES);
+    stl_be_p(&message[1], gsm_osmotrx_network_frame(trx, frame_number));
     gsm_osmotrx_send_data(trx, message, sizeof(message));
 }
 
