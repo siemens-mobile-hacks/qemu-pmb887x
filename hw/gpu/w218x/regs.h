@@ -500,7 +500,7 @@
 #define W218X_PLL_REF_FB_DIV_UNK19_SHIFT                                19
 #define W218X_PLL_REF_FB_DIV_PLL_RESET_TIME                             MAKE_64BIT_MASK(20, 4)   // Marvin map; writable on the W2182
 #define W218X_PLL_REF_FB_DIV_PLL_RESET_TIME_SHIFT                       20
-#define W218X_PLL_REF_FB_DIV_PLL_LOCK_TIME                              MAKE_64BIT_MASK(24, 8)   // Marvin map; writable on the W2182
+#define W218X_PLL_REF_FB_DIV_PLL_LOCK_TIME                              MAKE_64BIT_MASK(24, 8)   // Reference periods minus 1; also the length of the clock test while PLL2 runs (ati-clock)
 #define W218X_PLL_REF_FB_DIV_PLL_LOCK_TIME_SHIFT                        24
 
 /* PLL2 control */
@@ -523,15 +523,15 @@
 #define W218X_PLL_CNTL_PLL_RING_OFF_SHIFT                               7
 #define W218X_PLL_CNTL_PLL_PCP                                          MAKE_64BIT_MASK(8, 3)    // Marvin map; writable on the W2182
 #define W218X_PLL_CNTL_PLL_PCP_SHIFT                                    8
-#define W218X_PLL_CNTL_PLL_PVG                                          MAKE_64BIT_MASK(11, 3)   // VCO gain
+#define W218X_PLL_CNTL_PLL_PVG                                          MAKE_64BIT_MASK(11, 3)   // VCO gain: raises the frequency range (ati-clock)
 #define W218X_PLL_CNTL_PLL_PVG_SHIFT                                    11
-#define W218X_PLL_CNTL_PLL_IOFFSET                                      MAKE_64BIT_MASK(14, 2)   // VCO current offset
+#define W218X_PLL_CNTL_PLL_IOFFSET                                      MAKE_64BIT_MASK(14, 2)   // VCO current offset: raises the frequency range in smaller steps
 #define W218X_PLL_CNTL_PLL_IOFFSET_SHIFT                                14
 #define W218X_PLL_CNTL_UNK16                                            BIT(16)                  // Writable, reset 0
 #define W218X_PLL_CNTL_UNK16_SHIFT                                      16
 #define W218X_PLL_CNTL_UNK17                                            MAKE_64BIT_MASK(17, 3)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_PLL_CNTL_UNK17_SHIFT                                      17
-#define W218X_PLL_CNTL_PLL_DACTAL                                       MAKE_64BIT_MASK(20, 4)   // VCO calibration code
+#define W218X_PLL_CNTL_PLL_DACTAL                                       MAKE_64BIT_MASK(20, 4)   // VCO calibration code: 0 closes the loop, others set a fixed place in the frequency range
 #define W218X_PLL_CNTL_PLL_DACTAL_SHIFT                                 20
 #define W218X_PLL_CNTL_PLL_CP_CLIP                                      MAKE_64BIT_MASK(24, 2)   // Marvin map; writable on the W2182
 #define W218X_PLL_CNTL_PLL_CP_CLIP_SHIFT                                24
@@ -539,7 +539,7 @@
 #define W218X_PLL_CNTL_PLL_CONF_SHIFT                                   26
 #define W218X_PLL_CNTL_PLL_MBCTRL                                       MAKE_64BIT_MASK(29, 2)   // VCO range
 #define W218X_PLL_CNTL_PLL_MBCTRL_SHIFT                                 29
-#define W218X_PLL_CNTL_PLL_VCOFR                                        BIT(31)                  // VCO frequency range
+#define W218X_PLL_CNTL_PLL_VCOFR                                        BIT(31)                  // Lowers the VCO frequency range to about 70 %
 #define W218X_PLL_CNTL_PLL_VCOFR_SHIFT                                  31
 
 /* S domain clock source control */
@@ -1425,7 +1425,7 @@
 #define W218X_GEN_INT_STATUS_UNK12_SHIFT                                12
 #define W218X_GEN_INT_STATUS_VIP_STAT                                   BIT(17)                  // Marvin map; reads 0 after writes on the W2182
 #define W218X_GEN_INT_STATUS_VIP_STAT_SHIFT                             17
-#define W218X_GEN_INT_STATUS_JPEG_STAT                                  BIT(18)                  // JPEG encode written out: set with RTDMA_VP_WR_STA_ACK.IDLE (ati-vip)
+#define W218X_GEN_INT_STATUS_JPEG_STAT                                  BIT(18)                  // An RTDMA channel with INT_CNTRL.INT_EN finished a buffer; all channels share the bit (ati-vip checks the end of a JPEG encode)
 #define W218X_GEN_INT_STATUS_JPEG_STAT_SHIFT                            18
 #define W218X_GEN_INT_STATUS_GUI_IDLE_STAT                              BIT(19)                  // Engine idle; set after the CP has processed the ring (Marvin GEN_INT_STATUS layout)
 #define W218X_GEN_INT_STATUS_GUI_IDLE_STAT_SHIFT                        19
@@ -2321,6 +2321,17 @@
 #define W218X_CRTC_DEFAULT_COUNT_UNK26                                  MAKE_64BIT_MASK(26, 6)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_CRTC_DEFAULT_COUNT_UNK26_SHIFT                            26
 
+/* YUV to RGB conversion of the overlays (AHI ahioverlayv1 VIDEO_CTRL) */
+#define W218X_DISP_YUV_CNTL                                             0x0590
+#define W218X_DISP_YUV_CNTL_YUV2RGB_EN                                  BIT(0)                   // Convert; the firmware sets it for the YUV overlay formats
+#define W218X_DISP_YUV_CNTL_YUV2RGB_EN_SHIFT                            0
+#define W218X_DISP_YUV_CNTL_YUV2RGB_OPTION                              BIT(1)                   // AHI sets it for a colour temperature of 9800 K
+#define W218X_DISP_YUV_CNTL_YUV2RGB_OPTION_SHIFT                        1
+#define W218X_DISP_YUV_CNTL_UNK2                                        MAKE_64BIT_MASK(2, 2)    // Writable, reset 0x0
+#define W218X_DISP_YUV_CNTL_UNK2_SHIFT                                  2
+#define W218X_DISP_YUV_CNTL_UNK4                                        MAKE_64BIT_MASK(4, 28)   // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_DISP_YUV_CNTL_UNK4_SHIFT                                  4
+
 /* Display clock control (shadow in the driver context); no RUNNING bit is ever polled */
 #define W218X_DISP_CLK_CNTL                                             0x05C0
 #define W218X_DISP_CLK_CNTL_CLK_EN                                      MAKE_64BIT_MASK(0, 2)    // Display clocks on, set and cleared together (ati_set_display_clock_gate)
@@ -2399,10 +2410,10 @@
 #define W218X_OV1_VIDEO_CNTL                                            0x0610
 #define W218X_OV1_VIDEO_CNTL_ENABLE                                     MAKE_64BIT_MASK(0, 2)    // Overlay on, both bits
 #define W218X_OV1_VIDEO_CNTL_ENABLE_SHIFT                               0
-#define W218X_OV1_VIDEO_CNTL_UNK2                                       BIT(2)                   // Set when the horizontal scale register is written
-#define W218X_OV1_VIDEO_CNTL_UNK2_SHIFT                                 2
-#define W218X_OV1_VIDEO_CNTL_UNK3                                       BIT(3)                   // Set when the vertical scale register is written
-#define W218X_OV1_VIDEO_CNTL_UNK3_SHIFT                                 3
+#define W218X_OV1_VIDEO_CNTL_GRAPHIC_KEY_EN                             BIT(2)                   // Compare the graphics with OV1_GRAPHIC_KEY
+#define W218X_OV1_VIDEO_CNTL_GRAPHIC_KEY_EN_SHIFT                       2
+#define W218X_OV1_VIDEO_CNTL_VIDEO_KEY_EN                               BIT(3)                   // Compare the video with OV1_VIDEO_KEY
+#define W218X_OV1_VIDEO_CNTL_VIDEO_KEY_EN_SHIFT                         3
 #define W218X_OV1_VIDEO_CNTL_FORMAT                                     MAKE_64BIT_MASK(4, 6)    // 1 4bpp, 2 8bpp, 4 ARGB4444, 5 ARGB1555, 6 RGB565, 0x20 YUV422, 0x21 YUV420, 0x28 YUYV, 0x2A YVYU, 0x2C UYVY, 0x2E VYUY, 0x31 NV12
 #define W218X_OV1_VIDEO_CNTL_FORMAT_SHIFT                               4
 #define W218X_OV1_VIDEO_CNTL_UNK10                                      MAKE_64BIT_MASK(10, 2)   // Reads 0 after writing ones or zeros (read only, write only or locked)
@@ -2418,6 +2429,143 @@
 #define W218X_OV1_VIDEO_CNTL_UNK29                                      MAKE_64BIT_MASK(29, 3)   // Writable, reset 0x0
 #define W218X_OV1_VIDEO_CNTL_UNK29_SHIFT                                29
 
+/* Overlay 1 horizontal window (ati_overlay_set_window_scale) */
+#define W218X_OV1_H_WINDOW                                              0x0614
+#define W218X_OV1_H_WINDOW_START                                        MAKE_64BIT_MASK(0, 11)   // First pixel, counted from the graphic start
+#define W218X_OV1_H_WINDOW_START_SHIFT                                  0
+#define W218X_OV1_H_WINDOW_UNK11                                        MAKE_64BIT_MASK(11, 5)   // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_H_WINDOW_UNK11_SHIFT                                  11
+#define W218X_OV1_H_WINDOW_END                                          MAKE_64BIT_MASK(16, 11)  // Pixel after the last one
+#define W218X_OV1_H_WINDOW_END_SHIFT                                    16
+#define W218X_OV1_H_WINDOW_UNK27                                        MAKE_64BIT_MASK(27, 5)   // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_H_WINDOW_UNK27_SHIFT                                  27
+
+/* Overlay 1 vertical window (ati_overlay_set_window_scale) */
+#define W218X_OV1_V_WINDOW                                              0x0618
+#define W218X_OV1_V_WINDOW_START                                        MAKE_64BIT_MASK(0, 10)   // First line, counted from the graphic start
+#define W218X_OV1_V_WINDOW_START_SHIFT                                  0
+#define W218X_OV1_V_WINDOW_UNK10                                        MAKE_64BIT_MASK(10, 6)   // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_V_WINDOW_UNK10_SHIFT                                  10
+#define W218X_OV1_V_WINDOW_END                                          MAKE_64BIT_MASK(16, 10)  // Line after the last one
+#define W218X_OV1_V_WINDOW_END_SHIFT                                    16
+#define W218X_OV1_V_WINDOW_UNK26                                        MAKE_64BIT_MASK(26, 6)   // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_V_WINDOW_UNK26_SHIFT                                  26
+
+/* Overlay 1 Y or packed plane pitch */
+#define W218X_OV1_Y_PITCH                                               0x061C
+#define W218X_OV1_Y_PITCH_UNK0                                          MAKE_64BIT_MASK(0, 2)    // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_Y_PITCH_UNK0_SHIFT                                    0
+#define W218X_OV1_Y_PITCH_PITCH                                         MAKE_64BIT_MASK(2, 10)   // Pitch, bits 11:2
+#define W218X_OV1_Y_PITCH_PITCH_SHIFT                                   2
+#define W218X_OV1_Y_PITCH_UNK12                                         MAKE_64BIT_MASK(12, 20)  // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_Y_PITCH_UNK12_SHIFT                                   12
+
+/* Overlay 1 U plane pitch */
+#define W218X_OV1_U_PITCH                                               0x0620
+#define W218X_OV1_U_PITCH_UNK0                                          MAKE_64BIT_MASK(0, 2)    // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_U_PITCH_UNK0_SHIFT                                    0
+#define W218X_OV1_U_PITCH_PITCH                                         MAKE_64BIT_MASK(2, 10)   // Pitch, bits 11:2
+#define W218X_OV1_U_PITCH_PITCH_SHIFT                                   2
+#define W218X_OV1_U_PITCH_UNK12                                         MAKE_64BIT_MASK(12, 20)  // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_U_PITCH_UNK12_SHIFT                                   12
+
+/* Overlay 1 V plane pitch */
+#define W218X_OV1_V_PITCH                                               0x0624
+#define W218X_OV1_V_PITCH_UNK0                                          MAKE_64BIT_MASK(0, 2)    // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_V_PITCH_UNK0_SHIFT                                    0
+#define W218X_OV1_V_PITCH_PITCH                                         MAKE_64BIT_MASK(2, 10)   // Pitch, bits 11:2
+#define W218X_OV1_V_PITCH_PITCH_SHIFT                                   2
+#define W218X_OV1_V_PITCH_UNK12                                         MAKE_64BIT_MASK(12, 20)  // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_V_PITCH_UNK12_SHIFT                                   12
+
+/* Overlay 1 buffer 0 Y plane address */
+#define W218X_OV1_BUF0_Y_PNTR                                           0x0628
+#define W218X_OV1_BUF0_Y_PNTR_UNK0                                      MAKE_64BIT_MASK(0, 2)    // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_BUF0_Y_PNTR_UNK0_SHIFT                                0
+#define W218X_OV1_BUF0_Y_PNTR_PNTR                                      MAKE_64BIT_MASK(2, 22)   // Chip address, bits 23:2
+#define W218X_OV1_BUF0_Y_PNTR_PNTR_SHIFT                                2
+#define W218X_OV1_BUF0_Y_PNTR_UNK24                                     MAKE_64BIT_MASK(24, 8)   // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_BUF0_Y_PNTR_UNK24_SHIFT                               24
+
+/* Overlay 1 buffer 0 U plane address */
+#define W218X_OV1_BUF0_U_PNTR                                           0x062C
+#define W218X_OV1_BUF0_U_PNTR_UNK0                                      MAKE_64BIT_MASK(0, 2)    // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_BUF0_U_PNTR_UNK0_SHIFT                                0
+#define W218X_OV1_BUF0_U_PNTR_PNTR                                      MAKE_64BIT_MASK(2, 22)   // Chip address, bits 23:2
+#define W218X_OV1_BUF0_U_PNTR_PNTR_SHIFT                                2
+#define W218X_OV1_BUF0_U_PNTR_UNK24                                     MAKE_64BIT_MASK(24, 8)   // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_BUF0_U_PNTR_UNK24_SHIFT                               24
+
+/* Overlay 1 buffer 0 V plane address */
+#define W218X_OV1_BUF0_V_PNTR                                           0x0630
+#define W218X_OV1_BUF0_V_PNTR_UNK0                                      MAKE_64BIT_MASK(0, 2)    // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_BUF0_V_PNTR_UNK0_SHIFT                                0
+#define W218X_OV1_BUF0_V_PNTR_PNTR                                      MAKE_64BIT_MASK(2, 22)   // Chip address, bits 23:2
+#define W218X_OV1_BUF0_V_PNTR_PNTR_SHIFT                                2
+#define W218X_OV1_BUF0_V_PNTR_UNK24                                     MAKE_64BIT_MASK(24, 8)   // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_BUF0_V_PNTR_UNK24_SHIFT                               24
+
+/* Overlay 1 buffer 1 Y plane address */
+#define W218X_OV1_BUF1_Y_PNTR                                           0x0634
+#define W218X_OV1_BUF1_Y_PNTR_UNK0                                      MAKE_64BIT_MASK(0, 2)    // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_BUF1_Y_PNTR_UNK0_SHIFT                                0
+#define W218X_OV1_BUF1_Y_PNTR_PNTR                                      MAKE_64BIT_MASK(2, 22)   // Chip address, bits 23:2
+#define W218X_OV1_BUF1_Y_PNTR_PNTR_SHIFT                                2
+#define W218X_OV1_BUF1_Y_PNTR_UNK24                                     MAKE_64BIT_MASK(24, 8)   // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_BUF1_Y_PNTR_UNK24_SHIFT                               24
+
+/* Overlay 1 buffer 1 U plane address */
+#define W218X_OV1_BUF1_U_PNTR                                           0x0638
+#define W218X_OV1_BUF1_U_PNTR_UNK0                                      MAKE_64BIT_MASK(0, 2)    // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_BUF1_U_PNTR_UNK0_SHIFT                                0
+#define W218X_OV1_BUF1_U_PNTR_PNTR                                      MAKE_64BIT_MASK(2, 22)   // Chip address, bits 23:2
+#define W218X_OV1_BUF1_U_PNTR_PNTR_SHIFT                                2
+#define W218X_OV1_BUF1_U_PNTR_UNK24                                     MAKE_64BIT_MASK(24, 8)   // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_BUF1_U_PNTR_UNK24_SHIFT                               24
+
+/* Overlay 1 buffer 1 V plane address */
+#define W218X_OV1_BUF1_V_PNTR                                           0x063C
+#define W218X_OV1_BUF1_V_PNTR_UNK0                                      MAKE_64BIT_MASK(0, 2)    // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_BUF1_V_PNTR_UNK0_SHIFT                                0
+#define W218X_OV1_BUF1_V_PNTR_PNTR                                      MAKE_64BIT_MASK(2, 22)   // Chip address, bits 23:2
+#define W218X_OV1_BUF1_V_PNTR_PNTR_SHIFT                                2
+#define W218X_OV1_BUF1_V_PNTR_UNK24                                     MAKE_64BIT_MASK(24, 8)   // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_BUF1_V_PNTR_UNK24_SHIFT                               24
+
+/* Overlay 1 buffer 2 Y plane address */
+#define W218X_OV1_BUF2_Y_PNTR                                           0x0640
+#define W218X_OV1_BUF2_Y_PNTR_UNK0                                      MAKE_64BIT_MASK(0, 2)    // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_BUF2_Y_PNTR_UNK0_SHIFT                                0
+#define W218X_OV1_BUF2_Y_PNTR_PNTR                                      MAKE_64BIT_MASK(2, 22)   // Chip address, bits 23:2
+#define W218X_OV1_BUF2_Y_PNTR_PNTR_SHIFT                                2
+#define W218X_OV1_BUF2_Y_PNTR_UNK24                                     MAKE_64BIT_MASK(24, 8)   // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_BUF2_Y_PNTR_UNK24_SHIFT                               24
+
+/* Overlay 1 buffer 2 U plane address */
+#define W218X_OV1_BUF2_U_PNTR                                           0x0644
+#define W218X_OV1_BUF2_U_PNTR_UNK0                                      MAKE_64BIT_MASK(0, 2)    // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_BUF2_U_PNTR_UNK0_SHIFT                                0
+#define W218X_OV1_BUF2_U_PNTR_PNTR                                      MAKE_64BIT_MASK(2, 22)   // Chip address, bits 23:2
+#define W218X_OV1_BUF2_U_PNTR_PNTR_SHIFT                                2
+#define W218X_OV1_BUF2_U_PNTR_UNK24                                     MAKE_64BIT_MASK(24, 8)   // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_BUF2_U_PNTR_UNK24_SHIFT                               24
+
+/* Overlay 1 buffer 2 V plane address */
+#define W218X_OV1_BUF2_V_PNTR                                           0x0648
+#define W218X_OV1_BUF2_V_PNTR_UNK0                                      MAKE_64BIT_MASK(0, 2)    // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_BUF2_V_PNTR_UNK0_SHIFT                                0
+#define W218X_OV1_BUF2_V_PNTR_PNTR                                      MAKE_64BIT_MASK(2, 22)   // Chip address, bits 23:2
+#define W218X_OV1_BUF2_V_PNTR_PNTR_SHIFT                                2
+#define W218X_OV1_BUF2_V_PNTR_UNK24                                     MAKE_64BIT_MASK(24, 8)   // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_BUF2_V_PNTR_UNK24_SHIFT                               24
+
+/* Overlay 1 buffer without OV1_BUF_SOURCE.HARDWARE_SELECT */
+#define W218X_OV1_BUF_SELECT                                            0x064C
+#define W218X_OV1_BUF_SELECT_BUF                                        MAKE_64BIT_MASK(0, 2)    // Buffer number
+#define W218X_OV1_BUF_SELECT_BUF_SHIFT                                  0
+#define W218X_OV1_BUF_SELECT_UNK2                                       MAKE_64BIT_MASK(2, 30)   // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_BUF_SELECT_UNK2_SHIFT                                 2
+
 /* Overlay 1 register double buffering */
 #define W218X_OV1_DB_BUF_CNTL                                           0x0650
 #define W218X_OV1_DB_BUF_CNTL_EN_DB_BUF                                 BIT(0)                   // Latch the overlay registers at the next frame; without it a request stays pending (ati-display)
@@ -2431,6 +2579,107 @@
 #define W218X_OV1_DB_BUF_CNTL_DB_BUF_CNTL_UPDATE                        0x1FF0
 #define W218X_OV1_DB_BUF_CNTL_UNK14                                     MAKE_64BIT_MASK(14, 18)  // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_OV1_DB_BUF_CNTL_UNK14_SHIFT                               14
+
+/* Overlay 1 buffer selection (ati_overlay_configure) */
+#define W218X_OV1_BUF_SOURCE                                            0x0654
+#define W218X_OV1_BUF_SOURCE_HARDWARE_SELECT                            BIT(0)                   // Show the buffer that the RTDMA channel of SOURCE filled last
+#define W218X_OV1_BUF_SOURCE_HARDWARE_SELECT_SHIFT                      0
+#define W218X_OV1_BUF_SOURCE_UNK1                                       BIT(1)                   // Writable, reset 0
+#define W218X_OV1_BUF_SOURCE_UNK1_SHIFT                                 1
+#define W218X_OV1_BUF_SOURCE_UNK2                                       MAKE_64BIT_MASK(2, 2)    // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_BUF_SOURCE_UNK2_SHIFT                                 2
+#define W218X_OV1_BUF_SOURCE_SOURCE                                     MAKE_64BIT_MASK(4, 4)    // Channel that fills the buffers; the names follow the firmware, which selects 0 or 1
+#define W218X_OV1_BUF_SOURCE_SOURCE_SHIFT                               4
+#define W218X_OV1_BUF_SOURCE_SOURCE_VIP                                 0x0
+#define W218X_OV1_BUF_SOURCE_SOURCE_VP_WR                               0x10
+#define W218X_OV1_BUF_SOURCE_UNK8                                       MAKE_64BIT_MASK(8, 24)   // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_BUF_SOURCE_UNK8_SHIFT                                 8
+
+/* Overlay 1 rotation and mirroring (ati_overlay_configure) */
+#define W218X_OV1_ROTATE                                                0x0658
+#define W218X_OV1_ROTATE_ROTATION                                       MAKE_64BIT_MASK(0, 2)    // Firmware rotation 1, 2, 3 written as 1, 3, 2
+#define W218X_OV1_ROTATE_ROTATION_SHIFT                                 0
+#define W218X_OV1_ROTATE_FLIP                                           MAKE_64BIT_MASK(2, 2)    // Firmware flip 1, 2, 3 written as 2, 1, 3
+#define W218X_OV1_ROTATE_FLIP_SHIFT                                     2
+#define W218X_OV1_ROTATE_UNK4                                           BIT(4)                   // Set for the rotations 1 and 2 of a wide window
+#define W218X_OV1_ROTATE_UNK4_SHIFT                                     4
+#define W218X_OV1_ROTATE_UNK5                                           MAKE_64BIT_MASK(5, 27)   // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_ROTATE_UNK5_SHIFT                                     5
+
+/* Overlay 1 scaler control */
+#define W218X_OV1_SCALE_CNTL                                            0x065C
+#define W218X_OV1_SCALE_CNTL_SCALE_EN                                   BIT(0)                   // Step through the source by OV1_H_STEP and OV1_V_STEP
+#define W218X_OV1_SCALE_CNTL_SCALE_EN_SHIFT                             0
+#define W218X_OV1_SCALE_CNTL_UNK1                                       MAKE_64BIT_MASK(1, 3)    // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_SCALE_CNTL_UNK1_SHIFT                                 1
+#define W218X_OV1_SCALE_CNTL_UNK4                                       BIT(4)                   // Firmware overlay flag 4
+#define W218X_OV1_SCALE_CNTL_UNK4_SHIFT                                 4
+#define W218X_OV1_SCALE_CNTL_UNK5                                       BIT(5)                   // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_SCALE_CNTL_UNK5_SHIFT                                 5
+#define W218X_OV1_SCALE_CNTL_UNK6                                       BIT(6)                   // Firmware overlay flag 8
+#define W218X_OV1_SCALE_CNTL_UNK6_SHIFT                                 6
+#define W218X_OV1_SCALE_CNTL_UNK7                                       BIT(7)                   // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_SCALE_CNTL_UNK7_SHIFT                                 7
+#define W218X_OV1_SCALE_CNTL_UNK8                                       BIT(8)                   // Firmware overlay flag 0x10
+#define W218X_OV1_SCALE_CNTL_UNK8_SHIFT                                 8
+#define W218X_OV1_SCALE_CNTL_UNK9                                       MAKE_64BIT_MASK(9, 23)   // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_SCALE_CNTL_UNK9_SHIFT                                 9
+
+/* Overlay 1 horizontal source step per output pixel */
+#define W218X_OV1_H_STEP                                                0x0660
+#define W218X_OV1_H_STEP_STEP                                           MAKE_64BIT_MASK(0, 15)   // Step in 1/4096 of a source pixel
+#define W218X_OV1_H_STEP_STEP_SHIFT                                     0
+#define W218X_OV1_H_STEP_UNK15                                          MAKE_64BIT_MASK(15, 17)  // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_H_STEP_UNK15_SHIFT                                    15
+
+/* Overlay 1 vertical source step per output pixel */
+#define W218X_OV1_V_STEP                                                0x0664
+#define W218X_OV1_V_STEP_STEP                                           MAKE_64BIT_MASK(0, 15)   // Step in 1/4096 of a source pixel
+#define W218X_OV1_V_STEP_STEP_SHIFT                                     0
+#define W218X_OV1_V_STEP_UNK15                                          MAKE_64BIT_MASK(15, 17)  // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_V_STEP_UNK15_SHIFT                                    15
+
+/* Overlay 1 source width in pixels */
+#define W218X_OV1_SRC_WIDTH                                             0x0668
+#define W218X_OV1_SRC_WIDTH_SIZE                                        MAKE_64BIT_MASK(0, 12)   // Size
+#define W218X_OV1_SRC_WIDTH_SIZE_SHIFT                                  0
+#define W218X_OV1_SRC_WIDTH_UNK12                                       MAKE_64BIT_MASK(12, 20)  // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_SRC_WIDTH_UNK12_SHIFT                                 12
+
+/* Overlay 1 source height in lines */
+#define W218X_OV1_SRC_HEIGHT                                            0x066C
+#define W218X_OV1_SRC_HEIGHT_SIZE                                       MAKE_64BIT_MASK(0, 12)   // Size
+#define W218X_OV1_SRC_HEIGHT_SIZE_SHIFT                                 0
+#define W218X_OV1_SRC_HEIGHT_UNK12                                      MAKE_64BIT_MASK(12, 20)  // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_OV1_SRC_HEIGHT_UNK12_SHIFT                                12
+
+/* Not referenced by host firmware */
+#define W218X_MMREG_670                                                 0x0670
+#define W218X_MMREG_670_UNK0                                            MAKE_64BIT_MASK(0, 10)   // Writable, reset 0x0
+#define W218X_MMREG_670_UNK0_SHIFT                                      0
+#define W218X_MMREG_670_UNK10                                           MAKE_64BIT_MASK(10, 22)  // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_MMREG_670_UNK10_SHIFT                                     10
+
+/* Graphics colour key: with GRAPHIC_KEY_EN overlay 1 shows where the graphics pixel matches */
+#define W218X_OV1_GRAPHIC_KEY                                           0x0674
+#define W218X_OV1_GRAPHIC_KEY_VALUE                                     MAKE_64BIT_MASK(0, 16)   // RGB565 pixel
+#define W218X_OV1_GRAPHIC_KEY_VALUE_SHIFT                               0
+#define W218X_OV1_GRAPHIC_KEY_MASK                                      MAKE_64BIT_MASK(16, 16)  // Compared pixel bits
+#define W218X_OV1_GRAPHIC_KEY_MASK_SHIFT                                16
+
+/* Video colour key, enabled by VIDEO_KEY_EN */
+#define W218X_OV1_VIDEO_KEY                                             0x0678
+#define W218X_OV1_VIDEO_KEY_VALUE                                       MAKE_64BIT_MASK(0, 16)   // Pixel value
+#define W218X_OV1_VIDEO_KEY_VALUE_SHIFT                                 0
+#define W218X_OV1_VIDEO_KEY_MASK                                        MAKE_64BIT_MASK(16, 16)  // Compared pixel bits
+#define W218X_OV1_VIDEO_KEY_MASK_SHIFT                                  16
+
+/* Not referenced by host firmware */
+#define W218X_MMREG_67C                                                 0x067C
+#define W218X_MMREG_67C_UNK0                                            BIT(0)                   // Writable, reset 0
+#define W218X_MMREG_67C_UNK0_SHIFT                                      0
+#define W218X_MMREG_67C_UNK1                                            MAKE_64BIT_MASK(1, 31)   // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_MMREG_67C_UNK1_SHIFT                                      1
 
 /* CLI command and data bytes */
 #define W218X_CLI_OFFSET                                                0x0758
@@ -2947,9 +3196,9 @@
 
 /* VIP field control (Marvin VIP_FIELD_CNTL); ati_jpeg_rtdma_start writes 4 before a direct VIP to JPEG encode; bit 2 is Marvin FIELD_CNTL_EN */
 #define W218X_VIP_FIELD_CNTL                                            0x081C
-#define W218X_VIP_FIELD_CNTL_FIELD_CNTL                                 MAKE_64BIT_MASK(0, 2)    // Marvin map; writable on the W2182
+#define W218X_VIP_FIELD_CNTL_FIELD_CNTL                                 MAKE_64BIT_MASK(0, 2)    // Marvin map; the firmware writes 1 for the viewfinder; with 1 channel 0 captures also while TO_JPEG is set
 #define W218X_VIP_FIELD_CNTL_FIELD_CNTL_SHIFT                           0
-#define W218X_VIP_FIELD_CNTL_TO_JPEG                                    BIT(2)                   // Sends VIP frames to the JPEG path instead of RTDMA channel 0; the firmware sets it to encode straight from the camera (ati-vip)
+#define W218X_VIP_FIELD_CNTL_TO_JPEG                                    BIT(2)                   // Sends VIP frames to the JPEG path instead of RTDMA channel 0 while FIELD_CNTL is 0; the firmware sets it to encode straight from the camera (ati-vip)
 #define W218X_VIP_FIELD_CNTL_TO_JPEG_SHIFT                              2
 #define W218X_VIP_FIELD_CNTL_UNK3                                       MAKE_64BIT_MASK(3, 29)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_VIP_FIELD_CNTL_UNK3_SHIFT                                 3
@@ -2965,7 +3214,7 @@
 #define W218X_VIP_FIFO_CNTL                                             0x0824
 #define W218X_VIP_FIFO_CNTL_WATERMARK                                   MAKE_64BIT_MASK(0, 4)    // Marvin map; writable on the W2182
 #define W218X_VIP_FIFO_CNTL_WATERMARK_SHIFT                             0
-#define W218X_VIP_FIFO_CNTL_BLOCK_SIZE                                  BIT(4)                   // Marvin map; writable on the W2182
+#define W218X_VIP_FIFO_CNTL_BLOCK_SIZE                                  BIT(4)                   // Pixels per block of the RTDMA stream: 0 for 8 pixels (8 Y, 4 Cb, 4 Cr bytes), 1 for 16 pixels (16 Y, 8 Cb, 8 Cr); measured with a probe
 #define W218X_VIP_FIFO_CNTL_BLOCK_SIZE_SHIFT                            4
 #define W218X_VIP_FIFO_CNTL_UNK5                                        MAKE_64BIT_MASK(5, 27)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_VIP_FIFO_CNTL_UNK5_SHIFT                                  5
@@ -3241,15 +3490,15 @@
 
 /* Digital zoom (ati_dz_set_zoom) */
 #define W218X_DZ_CNTL                                                   0x0C28
-#define W218X_DZ_CNTL_ZOOM                                              MAKE_64BIT_MASK(0, 4)    // Zoom n/16, 16 stored as 0
+#define W218X_DZ_CNTL_ZOOM                                              MAKE_64BIT_MASK(0, 4)    // Enlarge n input pixels to 16, 16 stored as 0
 #define W218X_DZ_CNTL_ZOOM_SHIFT                                        0
-#define W218X_DZ_CNTL_MODE                                              MAKE_64BIT_MASK(4, 2)
+#define W218X_DZ_CNTL_MODE                                              MAKE_64BIT_MASK(4, 2)    // Horizontal filter: 0 repeats pixels, 1 interpolates linearly, 2 is sharper than 1
 #define W218X_DZ_CNTL_MODE_SHIFT                                        4
-#define W218X_DZ_CNTL_UNK6                                              BIT(6)
-#define W218X_DZ_CNTL_UNK6_SHIFT                                        6
+#define W218X_DZ_CNTL_V_FILTER                                          BIT(6)                   // Interpolate vertically, otherwise lines repeat
+#define W218X_DZ_CNTL_V_FILTER_SHIFT                                    6
 #define W218X_DZ_CNTL_UNK7                                              BIT(7)                   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_DZ_CNTL_UNK7_SHIFT                                        7
-#define W218X_DZ_CNTL_ENABLE                                            BIT(8)
+#define W218X_DZ_CNTL_ENABLE                                            BIT(8)                   // Pass the data of channel 2 through the zoom; needs the MMREG_13EC value of the firmware, otherwise the output never completes
 #define W218X_DZ_CNTL_ENABLE_SHIFT                                      8
 #define W218X_DZ_CNTL_UNK9                                              MAKE_64BIT_MASK(9, 23)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_DZ_CNTL_UNK9_SHIFT                                        9
@@ -4102,28 +4351,30 @@
 
 /* Status; writing 1 acknowledges */
 #define W218X_RTDMA_VIP_STA_ACK                                         0x1350
-#define W218X_RTDMA_VIP_STA_ACK_INT_STA                                 BIT(0)                   // Frame done interrupt status (ati-vip)
+#define W218X_RTDMA_VIP_STA_ACK_INT_STA                                 BIT(0)                   // A buffer is finished; set without INT_CNTRL.INT_EN too
 #define W218X_RTDMA_VIP_STA_ACK_INT_STA_SHIFT                           0
-#define W218X_RTDMA_VIP_STA_ACK_BUF0_STA                                BIT(1)                   // Buffer 0 filled (ati-vip)
+#define W218X_RTDMA_VIP_STA_ACK_BUF0_STA                                BIT(1)                   // Buffer 0 finished
 #define W218X_RTDMA_VIP_STA_ACK_BUF0_STA_SHIFT                          1
-#define W218X_RTDMA_VIP_STA_ACK_BUF1_STA                                BIT(2)                   // Marvin map; reads 0 after writes on the W2182
+#define W218X_RTDMA_VIP_STA_ACK_BUF1_STA                                BIT(2)                   // Buffer 1 finished
 #define W218X_RTDMA_VIP_STA_ACK_BUF1_STA_SHIFT                          2
-#define W218X_RTDMA_VIP_STA_ACK_BUF2_STA                                BIT(3)                   // Marvin map; reads 0 after writes on the W2182
+#define W218X_RTDMA_VIP_STA_ACK_BUF2_STA                                BIT(3)                   // Buffer 2 finished
 #define W218X_RTDMA_VIP_STA_ACK_BUF2_STA_SHIFT                          3
-#define W218X_RTDMA_VIP_STA_ACK_BUF3_STA                                BIT(4)                   // Marvin map; reads 0 after writes on the W2182
+#define W218X_RTDMA_VIP_STA_ACK_BUF3_STA                                BIT(4)                   // Buffer 3 finished
 #define W218X_RTDMA_VIP_STA_ACK_BUF3_STA_SHIFT                          4
-#define W218X_RTDMA_VIP_STA_ACK_INT_BUF                                 MAKE_64BIT_MASK(5, 2)    // Marvin map; reads 0 after writes on the W2182
+#define W218X_RTDMA_VIP_STA_ACK_INT_BUF                                 MAKE_64BIT_MASK(5, 2)    // Buffer finished last
 #define W218X_RTDMA_VIP_STA_ACK_INT_BUF_SHIFT                           5
 #define W218X_RTDMA_VIP_STA_ACK_INT_TAG                                 BIT(7)                   // Marvin map; reads 0 after writes on the W2182
 #define W218X_RTDMA_VIP_STA_ACK_INT_TAG_SHIFT                           7
 #define W218X_RTDMA_VIP_STA_ACK_IDLE                                    BIT(8)                   // Channel idle
 #define W218X_RTDMA_VIP_STA_ACK_IDLE_SHIFT                              8
-#define W218X_RTDMA_VIP_STA_ACK_UNK9                                    MAKE_64BIT_MASK(9, 2)    // Reads 0 after writing ones or zeros (read only, write only or locked)
-#define W218X_RTDMA_VIP_STA_ACK_UNK9_SHIFT                              9
-#define W218X_RTDMA_VIP_STA_ACK_FRAME_COUNT                             MAKE_64BIT_MASK(11, 4)   // Frames captured, wraps (ati-vip)
+#define W218X_RTDMA_VIP_STA_ACK_BUF_DONE                                BIT(9)                   // Set with every finished buffer; the firmware acknowledges it apart from the other bits
+#define W218X_RTDMA_VIP_STA_ACK_BUF_DONE_SHIFT                          9
+#define W218X_RTDMA_VIP_STA_ACK_UNK10                                   BIT(10)                  // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_RTDMA_VIP_STA_ACK_UNK10_SHIFT                             10
+#define W218X_RTDMA_VIP_STA_ACK_FRAME_COUNT                             MAKE_64BIT_MASK(11, 5)   // Buffers finished since the channel reset, wraps
 #define W218X_RTDMA_VIP_STA_ACK_FRAME_COUNT_SHIFT                       11
-#define W218X_RTDMA_VIP_STA_ACK_UNK15                                   MAKE_64BIT_MASK(15, 17)  // Reads 0 after writing ones or zeros (read only, write only or locked)
-#define W218X_RTDMA_VIP_STA_ACK_UNK15_SHIFT                             15
+#define W218X_RTDMA_VIP_STA_ACK_UNK16                                   MAKE_64BIT_MASK(16, 16)  // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_RTDMA_VIP_STA_ACK_UNK16_SHIFT                             16
 
 /* VP write channel configuration */
 #define W218X_RTDMA_VP_WR_BUF                                           0x1354
@@ -4285,28 +4536,30 @@
 
 /* Status; writing 1 acknowledges */
 #define W218X_RTDMA_VP_WR_STA_ACK                                       0x139C
-#define W218X_RTDMA_VP_WR_STA_ACK_INT_STA                               BIT(0)                   // Stream done interrupt status (ati-vip)
+#define W218X_RTDMA_VP_WR_STA_ACK_INT_STA                               BIT(0)                   // A buffer is finished; set without INT_CNTRL.INT_EN too
 #define W218X_RTDMA_VP_WR_STA_ACK_INT_STA_SHIFT                         0
-#define W218X_RTDMA_VP_WR_STA_ACK_BUF0_STA                              BIT(1)                   // Buffer 0 written (ati-vip)
+#define W218X_RTDMA_VP_WR_STA_ACK_BUF0_STA                              BIT(1)                   // Buffer 0 finished
 #define W218X_RTDMA_VP_WR_STA_ACK_BUF0_STA_SHIFT                        1
-#define W218X_RTDMA_VP_WR_STA_ACK_BUF1_STA                              BIT(2)                   // Marvin map; reads 0 after writes on the W2182
+#define W218X_RTDMA_VP_WR_STA_ACK_BUF1_STA                              BIT(2)                   // Buffer 1 finished
 #define W218X_RTDMA_VP_WR_STA_ACK_BUF1_STA_SHIFT                        2
-#define W218X_RTDMA_VP_WR_STA_ACK_BUF2_STA                              BIT(3)                   // Marvin map; reads 0 after writes on the W2182
+#define W218X_RTDMA_VP_WR_STA_ACK_BUF2_STA                              BIT(3)                   // Buffer 2 finished
 #define W218X_RTDMA_VP_WR_STA_ACK_BUF2_STA_SHIFT                        3
-#define W218X_RTDMA_VP_WR_STA_ACK_BUF3_STA                              BIT(4)                   // Marvin map; reads 0 after writes on the W2182
+#define W218X_RTDMA_VP_WR_STA_ACK_BUF3_STA                              BIT(4)                   // Buffer 3 finished
 #define W218X_RTDMA_VP_WR_STA_ACK_BUF3_STA_SHIFT                        4
-#define W218X_RTDMA_VP_WR_STA_ACK_INT_BUF                               MAKE_64BIT_MASK(5, 2)    // Marvin map; reads 0 after writes on the W2182
+#define W218X_RTDMA_VP_WR_STA_ACK_INT_BUF                               MAKE_64BIT_MASK(5, 2)    // Buffer finished last
 #define W218X_RTDMA_VP_WR_STA_ACK_INT_BUF_SHIFT                         5
 #define W218X_RTDMA_VP_WR_STA_ACK_INT_TAG                               BIT(7)                   // Marvin map; reads 0 after writes on the W2182
 #define W218X_RTDMA_VP_WR_STA_ACK_INT_TAG_SHIFT                         7
 #define W218X_RTDMA_VP_WR_STA_ACK_IDLE                                  BIT(8)                   // Channel idle
 #define W218X_RTDMA_VP_WR_STA_ACK_IDLE_SHIFT                            8
-#define W218X_RTDMA_VP_WR_STA_ACK_UNK9                                  MAKE_64BIT_MASK(9, 2)    // Reads 0 after writing ones or zeros (read only, write only or locked)
-#define W218X_RTDMA_VP_WR_STA_ACK_UNK9_SHIFT                            9
-#define W218X_RTDMA_VP_WR_STA_ACK_FRAME_COUNT                           MAKE_64BIT_MASK(11, 4)   // Streams written since the channel reset (ati-vip)
+#define W218X_RTDMA_VP_WR_STA_ACK_BUF_DONE                              BIT(9)                   // Set with every finished buffer; the firmware acknowledges it apart from the other bits
+#define W218X_RTDMA_VP_WR_STA_ACK_BUF_DONE_SHIFT                        9
+#define W218X_RTDMA_VP_WR_STA_ACK_UNK10                                 BIT(10)                  // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_RTDMA_VP_WR_STA_ACK_UNK10_SHIFT                           10
+#define W218X_RTDMA_VP_WR_STA_ACK_FRAME_COUNT                           MAKE_64BIT_MASK(11, 5)   // Buffers finished since the channel reset, wraps
 #define W218X_RTDMA_VP_WR_STA_ACK_FRAME_COUNT_SHIFT                     11
-#define W218X_RTDMA_VP_WR_STA_ACK_UNK15                                 MAKE_64BIT_MASK(15, 17)  // Reads 0 after writing ones or zeros (read only, write only or locked)
-#define W218X_RTDMA_VP_WR_STA_ACK_UNK15_SHIFT                           15
+#define W218X_RTDMA_VP_WR_STA_ACK_UNK16                                 MAKE_64BIT_MASK(16, 16)  // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_RTDMA_VP_WR_STA_ACK_UNK16_SHIFT                           16
 
 /* VP read channel configuration; bit 14 FIFO mode */
 #define W218X_RTDMA_VP_RD_BUF                                           0x13A0
@@ -4332,11 +4585,13 @@
 #define W218X_RTDMA_VP_RD_BUF_INIT_AUTO_SHIFT                           10
 #define W218X_RTDMA_VP_RD_BUF_UNK11                                     MAKE_64BIT_MASK(11, 2)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_RTDMA_VP_RD_BUF_UNK11_SHIFT                               11
-#define W218X_RTDMA_VP_RD_BUF_UNK13                                     MAKE_64BIT_MASK(13, 2)   // Writable, reset 0x0
-#define W218X_RTDMA_VP_RD_BUF_UNK13_SHIFT                               13
+#define W218X_RTDMA_VP_RD_BUF_FOLLOW_VIP                                BIT(13)                  // Channels 1 and 2 process every buffer that the VIP fills, without RTDMA_CNTL.START
+#define W218X_RTDMA_VP_RD_BUF_FOLLOW_VIP_SHIFT                          13
+#define W218X_RTDMA_VP_RD_BUF_FIFO_MODE                                 BIT(14)                  // Read the buffers of the VIP in turn instead of one plane
+#define W218X_RTDMA_VP_RD_BUF_FIFO_MODE_SHIFT                           14
 #define W218X_RTDMA_VP_RD_BUF_UNK15                                     BIT(15)                  // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_RTDMA_VP_RD_BUF_UNK15_SHIFT                               15
-#define W218X_RTDMA_VP_RD_BUF_UNK16                                     MAKE_64BIT_MASK(16, 6)   // Writable, reset 0x8
+#define W218X_RTDMA_VP_RD_BUF_UNK16                                     MAKE_64BIT_MASK(16, 6)   // Reset 0x8, kept by the firmware; with 0 in FIFO_MODE two zoomed images finish per camera frame (ati-vip needs 8)
 #define W218X_RTDMA_VP_RD_BUF_UNK16_SHIFT                               16
 #define W218X_RTDMA_VP_RD_BUF_UNK22                                     MAKE_64BIT_MASK(22, 10)  // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_RTDMA_VP_RD_BUF_UNK22_SHIFT                               22
@@ -4476,24 +4731,39 @@
 
 /* Status; writing 1 acknowledges */
 #define W218X_RTDMA_VP_RD_STA_ACK                                       0x13E8
-#define W218X_RTDMA_VP_RD_STA_ACK_INT_STA                               BIT(0)                   // Marvin map; reads 0 after writes on the W2182
+#define W218X_RTDMA_VP_RD_STA_ACK_INT_STA                               BIT(0)                   // A buffer is finished; set without INT_CNTRL.INT_EN too
 #define W218X_RTDMA_VP_RD_STA_ACK_INT_STA_SHIFT                         0
-#define W218X_RTDMA_VP_RD_STA_ACK_BUF0_STA                              BIT(1)                   // Marvin map; reads 0 after writes on the W2182
+#define W218X_RTDMA_VP_RD_STA_ACK_BUF0_STA                              BIT(1)                   // Buffer 0 finished
 #define W218X_RTDMA_VP_RD_STA_ACK_BUF0_STA_SHIFT                        1
-#define W218X_RTDMA_VP_RD_STA_ACK_BUF1_STA                              BIT(2)                   // Marvin map; reads 0 after writes on the W2182
+#define W218X_RTDMA_VP_RD_STA_ACK_BUF1_STA                              BIT(2)                   // Buffer 1 finished
 #define W218X_RTDMA_VP_RD_STA_ACK_BUF1_STA_SHIFT                        2
-#define W218X_RTDMA_VP_RD_STA_ACK_BUF2_STA                              BIT(3)                   // Marvin map; reads 0 after writes on the W2182
+#define W218X_RTDMA_VP_RD_STA_ACK_BUF2_STA                              BIT(3)                   // Buffer 2 finished
 #define W218X_RTDMA_VP_RD_STA_ACK_BUF2_STA_SHIFT                        3
-#define W218X_RTDMA_VP_RD_STA_ACK_BUF3_STA                              BIT(4)                   // Marvin map; reads 0 after writes on the W2182
+#define W218X_RTDMA_VP_RD_STA_ACK_BUF3_STA                              BIT(4)                   // Buffer 3 finished
 #define W218X_RTDMA_VP_RD_STA_ACK_BUF3_STA_SHIFT                        4
-#define W218X_RTDMA_VP_RD_STA_ACK_INT_BUF                               MAKE_64BIT_MASK(5, 2)    // Marvin map; reads 0 after writes on the W2182
+#define W218X_RTDMA_VP_RD_STA_ACK_INT_BUF                               MAKE_64BIT_MASK(5, 2)    // Buffer finished last
 #define W218X_RTDMA_VP_RD_STA_ACK_INT_BUF_SHIFT                         5
 #define W218X_RTDMA_VP_RD_STA_ACK_INT_TAG                               BIT(7)                   // Marvin map; reads 0 after writes on the W2182
 #define W218X_RTDMA_VP_RD_STA_ACK_INT_TAG_SHIFT                         7
 #define W218X_RTDMA_VP_RD_STA_ACK_IDLE                                  BIT(8)                   // Channel idle
 #define W218X_RTDMA_VP_RD_STA_ACK_IDLE_SHIFT                            8
-#define W218X_RTDMA_VP_RD_STA_ACK_UNK9                                  MAKE_64BIT_MASK(9, 23)   // Reads 0 after writing ones or zeros (read only, write only or locked)
-#define W218X_RTDMA_VP_RD_STA_ACK_UNK9_SHIFT                            9
+#define W218X_RTDMA_VP_RD_STA_ACK_BUF_DONE                              BIT(9)                   // Set with every finished buffer
+#define W218X_RTDMA_VP_RD_STA_ACK_BUF_DONE_SHIFT                        9
+#define W218X_RTDMA_VP_RD_STA_ACK_UNK10                                 MAKE_64BIT_MASK(10, 22)  // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_RTDMA_VP_RD_STA_ACK_UNK10_SHIFT                           10
+
+/* Selects the digital zoom for channels 1 and 2: the firmware (dz_v2.cpp) writes 0x56 with DZ_CNTL.ENABLE and 0 without it; other pairs do not finish */
+#define W218X_MMREG_13EC                                                0x13EC
+#define W218X_MMREG_13EC_UNK0                                           MAKE_64BIT_MASK(0, 2)    // 2 with the digital zoom
+#define W218X_MMREG_13EC_UNK0_SHIFT                                     0
+#define W218X_MMREG_13EC_UNK2                                           MAKE_64BIT_MASK(2, 2)    // 1 with the digital zoom
+#define W218X_MMREG_13EC_UNK2_SHIFT                                     2
+#define W218X_MMREG_13EC_UNK4                                           MAKE_64BIT_MASK(4, 2)    // 1 with the digital zoom
+#define W218X_MMREG_13EC_UNK4_SHIFT                                     4
+#define W218X_MMREG_13EC_UNK6                                           MAKE_64BIT_MASK(6, 2)    // 1 with the digital zoom
+#define W218X_MMREG_13EC_UNK6_SHIFT                                     6
+#define W218X_MMREG_13EC_UNK8                                           MAKE_64BIT_MASK(8, 24)   // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_MMREG_13EC_UNK8_SHIFT                                     8
 
 /* RTDMA channels 1 and 2 control */
 #define W218X_RTDMA_CNTL                                                0x13F0

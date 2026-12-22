@@ -5,6 +5,7 @@
 #include "qemu/timer.h"
 #include "hw/core/static-memory-bus.h"
 #include "hw/i2c/i2c.h"
+#include "hw/sensor/camera-bus.h"
 #include "hw/ssi/ssi-port.h"
 #include "system/debug-channel.h"
 
@@ -16,6 +17,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(W218xState, W218X)
 #define W218X_MM_SIZE 0x10000
 #define W218X_MM_COUNT (W218X_MM_SIZE / 4)
 #define W218X_SRAM_SIZE 0x20000
+#define W218X_RTDMA_BUFFERS 4
 #define W218X_SDRAM_SIZE 0x200000
 #define W218X_GPIO_GROUP_PINS 16
 #define W218X_CFG_COUNT 32
@@ -29,6 +31,13 @@ enum W218xChannelId {
     W218X_CHANNEL_A,
     W218X_CHANNEL_B,
     W218X_CHANNELS,
+};
+
+/* Channel 0 writes the camera frames, channel 1 writes the output of the JPEG block and channel 2 reads its input. */
+enum W218xRtdmaChannel {
+    W218X_RTDMA_VIP,
+    W218X_RTDMA_VP_WR,
+    W218X_RTDMA_VP_RD,
 };
 
 enum W218xGpioGroup {
@@ -48,8 +57,13 @@ typedef struct W218xGpioPin W218xGpioPin;
 typedef struct W218xI2c W218xI2c;
 typedef struct W218xMmLatch W218xMmLatch;
 typedef struct W218xLcdPads W218xLcdPads;
+typedef struct W218xOverlay W218xOverlay;
+typedef struct W218xPreview W218xPreview;
+typedef struct W218xPreviewConfig W218xPreviewConfig;
 typedef struct W218xRectangle W218xRectangle;
+typedef struct W218xRtdmaPlanes W218xRtdmaPlanes;
 typedef struct W218xTftCli W218xTftCli;
+typedef struct W218xVip W218xVip;
 
 /* A 32-bit register is accessed in two halfword cycles; the latch holds it between them. */
 struct W218xMmLatch {
@@ -178,6 +192,85 @@ struct W218xI2c {
     uint32_t result;
 };
 
+/* The planes of an RTDMA buffer; the chroma planes have half the pitch. */
+struct W218xRtdmaPlanes {
+    uint32_t y;
+    uint32_t u;
+    uint32_t v;
+    uint32_t pitch;
+    uint32_t width;
+    uint32_t lines;
+};
+
+/*
+ * The camera port and its capture into RTDMA channel 0. line and buffer_line count the captured lines of the frame and
+ * of the buffer; the line timer ends the next event_lines of them.
+ */
+struct W218xVip {
+    CameraBus *camera;
+    QEMUTimer line_timer;
+    bool has_source;
+    CameraSignals signals;
+    const uint8_t *data;
+    int64_t frame_start_ns;
+    bool is_started;
+    bool is_stopping;
+    uint32_t first_line;
+    uint32_t lines;
+    uint32_t first_byte;
+    uint32_t line_bytes;
+    uint32_t line;
+    uint32_t event_lines;
+    uint32_t buffer;
+    uint32_t buffer_line;
+};
+
+/* Values of JM_CONTROL, DZ_CNTL and JM_IMAGE_CNTRL. */
+struct W218xPreviewConfig {
+    uint32_t control;
+    uint32_t zoom;
+    uint32_t image_size;
+};
+
+/*
+ * The preview scaler of the JPEG block between RTDMA channels 2 and 1. It works on rows of 16x16 blocks, either on an
+ * image in memory or on the buffers of the VIP as they fill. next_config replaces config when an image starts,
+ * lines_ready counts the input lines that are not processed yet, row_end_ns is when the current block row is done.
+ */
+struct W218xPreview {
+    QEMUTimer timer;
+    int64_t row_end_ns;
+    bool is_started;
+    bool is_following_vip;
+    W218xPreviewConfig config;
+    W218xPreviewConfig next_config;
+    uint32_t lines_ready;
+    uint32_t row;
+    uint32_t fifo_buffer;
+    uint32_t fifo_line;
+    uint32_t fifo_line_end;
+    uint32_t fifo_buffer_lines[W218X_RTDMA_BUFFERS];
+    uint32_t output_buffer;
+};
+
+/* The overlay registers as latched for the current display frame. */
+struct W218xOverlay {
+    bool is_enabled;
+    uint32_t control;
+    uint32_t first_pixel;
+    uint32_t end_pixel;
+    uint32_t first_line;
+    uint32_t end_line;
+    uint32_t pixel_step;
+    uint32_t line_step;
+    uint32_t source_width;
+    uint32_t source_lines;
+    uint32_t y_pitch;
+    uint32_t u_pitch;
+    uint32_t v_pitch;
+    uint32_t buffer;
+};
+
 struct W218xState {
     DeviceState parent_obj;
     DebugChannel dbg;
@@ -189,6 +282,9 @@ struct W218xState {
     W218xLcdPads lcd_pads;
     W218xGpio gpio;
     W218xTftCli tft_cli;
+    W218xOverlay overlay;
+    W218xVip vip;
+    W218xPreview preview;
     W218xI2c i2c;
     Clock *vip0clko;
     W218xCp cp;
@@ -288,6 +384,40 @@ void w218x_tft_cli_trigger(W218xState *s);
 void w218x_tft_cli_update(W218xState *s);
 bool w218x_tft_cli_sample_bus(W218xState *s, uint8_t *data, bool *strobe);
 void w218x_tft_cli_init(W218xState *s);
+
+void w218x_overlay_latch(W218xState *s);
+/* Replaces the RGB666 @pixels of a display line where the overlay covers the RGB565 @graphic pixels. */
+void w218x_overlay_draw(
+    W218xState *s,
+    uint32_t line,
+    uint32_t first_pixel,
+    uint32_t count,
+    const uint8_t *graphic,
+    uint32_t *pixels
+);
+
+/* Reads the register of @channel that corresponds to the channel 0 register @vip_offset. */
+uint32_t w218x_rtdma_get_register(W218xState *s, enum W218xRtdmaChannel channel, uint32_t vip_offset);
+W218xRtdmaPlanes w218x_rtdma_get_planes(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffer);
+uint32_t w218x_rtdma_get_first_buffer(W218xState *s, enum W218xRtdmaChannel channel);
+uint32_t w218x_rtdma_get_next_buffer(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffer);
+uint32_t w218x_rtdma_get_last_filled_buffer(W218xState *s, enum W218xRtdmaChannel channel);
+void w218x_rtdma_set_idle(W218xState *s, enum W218xRtdmaChannel channel, bool is_idle);
+void w218x_rtdma_finish_buffer(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffer);
+void w218x_rtdma_acknowledge(W218xState *s, enum W218xRtdmaChannel channel, uint32_t value);
+void w218x_rtdma_reset(W218xState *s, enum W218xRtdmaChannel channel);
+
+void w218x_vip_write_capture_control(W218xState *s, uint32_t value);
+void w218x_vip_reset(W218xState *s);
+void w218x_vip_init(W218xState *s);
+
+void w218x_preview_write_start(W218xState *s, uint32_t value);
+void w218x_preview_handle_vip_start(W218xState *s);
+void w218x_preview_handle_vip_frame(W218xState *s);
+bool w218x_preview_has_unread_lines(W218xState *s, uint32_t buffer, uint32_t lines);
+void w218x_preview_handle_vip_buffer(W218xState *s, uint32_t buffer, uint32_t lines);
+void w218x_preview_reset(W218xState *s);
+void w218x_preview_init(W218xState *s);
 
 void w218x_cli_start(W218xState *s);
 void w218x_cli_update(W218xState *s);

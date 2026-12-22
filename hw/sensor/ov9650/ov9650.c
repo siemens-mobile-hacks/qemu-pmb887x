@@ -6,6 +6,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/i2c/i2c.h"
 #include "hw/sensor/camera-bus.h"
+#include "hw/sensor/camera-renderer.h"
 #include "qapi/error.h"
 #include "system/debug-channel.h"
 #include "system/videodev.h"
@@ -28,11 +29,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(OV9650State, OV9650)
 #define OV9650_BLACK_Y              0x00
 #define OV9650_ZERO_CHROMA          0x80
 
-typedef struct OV9650Render OV9650Render;
+typedef struct OV9650RenderParams OV9650RenderParams;
 
-struct OV9650Render {
-    uint64_t id;
-    GBytes *scene;
+struct OV9650RenderParams {
     bool is_color_bar;
 };
 
@@ -52,14 +51,7 @@ struct OV9650State {
     GBytes *scene;
     GBytes *frame;
     bool is_running;
-
-    /* Frame rendering runs on render_thread; the render_* fields below are guarded by render_lock. */
-    QemuThread render_thread;
-    QemuMutex render_lock;
-    QemuCond render_requested;
-    OV9650Render render;
-    GBytes *rendered;
-    bool is_render_quitting;
+    CameraRenderer renderer;
 };
 
 typedef struct OV9650Color OV9650Color;
@@ -166,75 +158,23 @@ static void ov9650_render_uniform(bool is_color_bar, uint8_t *frame) {
         memcpy(&frame[y * line_bytes], frame, line_bytes);
 }
 
-static GBytes *ov9650_render_frame(GBytes *scene, bool is_color_bar) {
+static GBytes *ov9650_render_frame(GBytes *scene, const void *opaque) {
+    const OV9650RenderParams *params = opaque;
     size_t size = OV9650_SXGA_WIDTH * OV9650_SXGA_HEIGHT * OV9650_YUV_PCLK_PER_PIXEL;
     uint8_t *frame = g_malloc(size);
 
-    if (scene && !is_color_bar) {
+    if (scene && !params->is_color_bar) {
         ov9650_render_scene(g_bytes_get_data(scene, NULL), frame);
     } else {
-        ov9650_render_uniform(is_color_bar, frame);
+        ov9650_render_uniform(params->is_color_bar, frame);
     }
     return g_bytes_new_take(frame, size);
 }
 
-static void *ov9650_render_run(void *opaque) {
-    OV9650State *s = opaque;
-    uint64_t done_id = 0;
-
-    qemu_mutex_lock(&s->render_lock);
-    while (!s->is_render_quitting) {
-        if (s->render.id == done_id) {
-            qemu_cond_wait(&s->render_requested, &s->render_lock);
-            continue;
-        }
-
-        OV9650Render render = s->render;
-        if (render.scene)
-            g_bytes_ref(render.scene);
-        qemu_mutex_unlock(&s->render_lock);
-
-        GBytes *frame = ov9650_render_frame(render.scene, render.is_color_bar);
-        if (render.scene)
-            g_bytes_unref(render.scene);
-        done_id = render.id;
-
-        qemu_mutex_lock(&s->render_lock);
-        if (s->rendered)
-            g_bytes_unref(s->rendered);
-        s->rendered = frame;
-    }
-    qemu_mutex_unlock(&s->render_lock);
-    return NULL;
-}
-
-/* Asks the render thread for the frame of the current scene and registers, unless it is already asked for. */
 static void ov9650_request_render(OV9650State *s) {
-    bool is_color_bar = (s->regs[OV9650_COM23] & OV9650_COM23_COLOR_BAR) != 0;
+    OV9650RenderParams params = { .is_color_bar = (s->regs[OV9650_COM23] & OV9650_COM23_COLOR_BAR) != 0 };
 
-    qemu_mutex_lock(&s->render_lock);
-    if (s->render.scene != s->scene || s->render.is_color_bar != is_color_bar) {
-        if (s->render.scene)
-            g_bytes_unref(s->render.scene);
-        s->render.id++;
-        s->render.scene = s->scene ? g_bytes_ref(s->scene) : NULL;
-        s->render.is_color_bar = is_color_bar;
-        qemu_cond_signal(&s->render_requested);
-    }
-    qemu_mutex_unlock(&s->render_lock);
-}
-
-/* Returns the frame the video port showed so far if a newer rendered frame replaced it, or NULL. */
-static GBytes *ov9650_take_rendered(OV9650State *s) {
-    GBytes *replaced = NULL;
-
-    qemu_mutex_lock(&s->render_lock);
-    if (s->rendered) {
-        replaced = s->frame;
-        s->frame = g_steal_pointer(&s->rendered);
-    }
-    qemu_mutex_unlock(&s->render_lock);
-    return replaced;
+    camera_renderer_request(&s->renderer, s->scene, &params);
 }
 
 static uint64_t ov9650_get_frame_ns(const CameraSignals *signals) {
@@ -258,7 +198,12 @@ static void ov9650_send_frame(OV9650State *s) {
         ov9650_request_render(s);
     }
 
-    g_autoptr(GBytes) replaced = ov9650_take_rendered(s);
+    g_autoptr(GBytes) replaced = NULL;
+    GBytes *rendered = camera_renderer_take(&s->renderer, NULL);
+    if (rendered) {
+        replaced = s->frame;
+        s->frame = rendered;
+    }
     ov9650_get_signals(s, clock_get_hz(s->xclk), &frame.signals);
     frame.data = g_bytes_get_data(s->frame, NULL);
     camera_source_send_frame(&s->video, &frame);
@@ -373,24 +318,17 @@ static void ov9650_realize(DeviceState *dev, Error **errp) {
         return;
     debug_channel_init_device_regs(&s->dbg, dev, &ov9650_debug_regs);
     s->frame_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ov9650_frame_timer_cb, s);
-    s->frame = ov9650_render_frame(NULL, false);
-    qemu_thread_create(&s->render_thread, "ov9650-render", ov9650_render_run, s, QEMU_THREAD_JOINABLE);
+    s->frame = ov9650_render_frame(NULL, &(OV9650RenderParams) { });
+    camera_renderer_start(&s->renderer, "ov9650-render", ov9650_render_frame, sizeof(OV9650RenderParams));
 }
 
 static void ov9650_unrealize(DeviceState *dev) {
     OV9650State *s = OV9650(dev);
 
-    qemu_mutex_lock(&s->render_lock);
-    s->is_render_quitting = true;
-    qemu_cond_signal(&s->render_requested);
-    qemu_mutex_unlock(&s->render_lock);
-    qemu_thread_join(&s->render_thread);
-
+    camera_renderer_stop(&s->renderer);
     if (s->is_running && s->videodev)
         videodev_stop(s->videodev);
     timer_free(s->frame_timer);
-    g_clear_pointer(&s->render.scene, g_bytes_unref);
-    g_clear_pointer(&s->rendered, g_bytes_unref);
     g_clear_pointer(&s->scene, g_bytes_unref);
     g_clear_pointer(&s->frame, g_bytes_unref);
     debug_channel_cleanup(&s->dbg);
@@ -408,21 +346,12 @@ static void ov9650_init(Object *obj) {
     OV9650State *s = OV9650(obj);
     DeviceState *dev = DEVICE(obj);
 
-    qemu_mutex_init(&s->render_lock);
-    qemu_cond_init(&s->render_requested);
     s->xclk = qdev_init_clock_in(dev, "XCLK", ov9650_xclk_update, s, ClockUpdate);
     qdev_init_gpio_in_named(dev, ov9650_handle_dvdd, "DVDD", 1);
     camera_source_port_init(&s->video, dev, "VIDEO");
     camera_source_port_add_pins(&s->video, video_lines);
     i2c_target_port_init(&s->i2c_port, dev, "I2C", I2C_TARGET(obj), &s->i2c_address);
     i2c_target_port_add_pins(&s->i2c_port, "SCL", "SDA");
-}
-
-static void ov9650_finalize(Object *obj) {
-    OV9650State *s = OV9650(obj);
-
-    qemu_cond_destroy(&s->render_requested);
-    qemu_mutex_destroy(&s->render_lock);
 }
 
 static void ov9650_class_init(ObjectClass *klass, const void *_data) {
@@ -443,7 +372,6 @@ static const TypeInfo ov9650_info = {
     .parent = TYPE_DEVICE,
     .instance_size = sizeof(OV9650State),
     .instance_init = ov9650_init,
-    .instance_finalize = ov9650_finalize,
     .class_init = ov9650_class_init,
     .interfaces = (const InterfaceInfo[]) {
         { TYPE_I2C_TARGET },

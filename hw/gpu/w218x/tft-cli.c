@@ -61,22 +61,33 @@ static const uint8_t *tft_cli_get_surface_line(W218xState *s, uint32_t line, uin
     return w218x_get_memory(s, address, pixels * PIXEL_BYTES);
 }
 
-static uint8_t tft_cli_encode_channel(W218xState *s, uint16_t pixel, uint32_t channel) {
-    uint32_t lcd_type = s->mm[W218X_LCD_FORMAT / 4] & W218X_LCD_FORMAT_LCD_TYPE;
-    uint8_t value;
+static uint32_t rgb565_to_rgb666(uint16_t pixel) {
+    uint32_t red = w218x_expand_channel_5_to_6(extract32(pixel, 11, 5));
+    uint32_t green = extract32(pixel, 5, 6);
+    uint32_t blue = w218x_expand_channel_5_to_6(extract32(pixel, 0, 5));
 
-    switch (channel) {
-        case 0:
-            value = w218x_expand_channel_5_to_6(extract32(pixel, 11, 5));
-            break;
-        case 1:
-            value = extract32(pixel, 5, 6);
-            break;
-        default:
-            value = w218x_expand_channel_5_to_6(extract32(pixel, 0, 5));
-            break;
-    }
+    return (red << (2 * CHANNEL_BITS)) | (green << CHANNEL_BITS) | blue;
+}
+
+static uint8_t tft_cli_encode_channel(W218xState *s, uint32_t pixel, uint32_t channel) {
+    uint32_t lcd_type = s->mm[W218X_LCD_FORMAT / 4] & W218X_LCD_FORMAT_LCD_TYPE;
+    uint8_t value = extract32(pixel, (PIXEL_CHANNELS - 1 - channel) * CHANNEL_BITS, CHANNEL_BITS);
+
     return value >> (CHANNEL_BITS - LCD_TYPE_CHANNEL_BITS_MIN - lcd_type);
+}
+
+/* Makes the RGB666 pixels of a display line from the graphics at @surface and the overlay. */
+static void tft_cli_compose_pixels(
+    W218xState *s,
+    uint32_t line,
+    uint32_t first_pixel,
+    uint32_t count,
+    const uint8_t *surface,
+    uint32_t *pixels
+) {
+    for (uint32_t i = 0; i < count; i++)
+        pixels[i] = rgb565_to_rgb666(lduw_le_p(&surface[i * PIXEL_BYTES]));
+    w218x_overlay_draw(s, line - tft_cli_get_first_line(s), first_pixel, count, surface, pixels);
 }
 
 static void tft_cli_send_line(W218xState *s) {
@@ -91,9 +102,11 @@ static void tft_cli_send_line(W218xState *s) {
     if (!surface)
         return;
 
+    g_autofree uint32_t *colors = g_new(uint32_t, pixels);
     g_autofree uint32_t *bytes = g_new(uint32_t, pixels * PIXEL_CHANNELS);
+    tft_cli_compose_pixels(s, s->tft_cli.line, 0, pixels, surface, colors);
     for (uint32_t i = 0; i < pixels * PIXEL_CHANNELS; i++)
-        bytes[i] = tft_cli_encode_channel(s, lduw_le_p(&surface[i / PIXEL_CHANNELS * PIXEL_BYTES]), i % PIXEL_CHANNELS);
+        bytes[i] = tft_cli_encode_channel(s, colors[i / PIXEL_CHANNELS], i % PIXEL_CHANNELS);
     w218x_lcd_pads_send(s, false, bytes, pixels * PIXEL_CHANNELS);
 }
 
@@ -131,6 +144,7 @@ static void tft_cli_handle_line(void *opaque) {
 
     if (s->tft_cli.line == tft_cli_get_first_line(s)) {
         tft_cli_latch_surface(s);
+        w218x_overlay_latch(s);
         if (!tft_cli_is_format_supported(s))
             DEBUG_UNIMP(&s->dbg, "TFT-CLI frame format\n");
         w218x_display_handle_vblank(s);
@@ -181,9 +195,13 @@ bool w218x_tft_cli_sample_bus(W218xState *s, uint8_t *data, bool *strobe) {
     if (is_active_line && is_active_pixel && tft_cli_is_format_supported(s))
         surface = tft_cli_get_surface_line(s, line, pixel - first_pixel + 1);
     *strobe = !surface || phase % PHASES_PER_CHANNEL != 0;
-    *data = surface ?
-        tft_cli_encode_channel(s, lduw_le_p(&surface[(pixel - first_pixel) * PIXEL_BYTES]), channel % PIXEL_CHANNELS) :
-        0;
+    *data = 0;
+    if (surface) {
+        uint32_t x = pixel - first_pixel;
+        uint32_t color;
+        tft_cli_compose_pixels(s, line, x, 1, &surface[x * PIXEL_BYTES], &color);
+        *data = tft_cli_encode_channel(s, color, channel % PIXEL_CHANNELS);
+    }
     return true;
 }
 

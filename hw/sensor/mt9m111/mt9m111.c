@@ -1,9 +1,15 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "qemu/bitops.h"
+#include "qemu/timer.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/i2c/i2c.h"
+#include "hw/sensor/camera-bus.h"
+#include "hw/sensor/camera-renderer.h"
+#include "qapi/error.h"
 #include "system/debug-channel.h"
+#include "system/videodev.h"
 #include "regs.h"
 
 #define TYPE_MT9M111 "mt9m111"
@@ -16,6 +22,38 @@ OBJECT_DECLARE_SIMPLE_TYPE(MT9M111State, MT9M111)
 #define MT9M111_ABSENT_VALUE 0xDEAD
 /* Measured on an MT9M111: the bits of GLOBAL_CONTEXT_CONTROL that CONTEXT_CONTROL of the sensor page shows. */
 #define MT9M111_SENSOR_CONTEXT_MASK 0x008F
+#define MT9M111_ARRAY_WIDTH 1280
+#define MT9M111_ARRAY_HEIGHT 1024
+#define MT9M111_BYTES_PER_PIXEL 2
+#define MT9M111_REDUCER_SIZE_MASK 0x7FF
+#define MT9M111_REDUCER_PAN_BITS 11
+/* Measured on an MT9M111: every line and frame has 8 more clocks and rows than the image and its blanking. */
+#define MT9M111_BORDER 8
+#define MT9M111_CLKIN_PER_MASTER_CLOCK 2
+#define MT9M111_ZERO_CHROMA 0x80
+
+typedef struct MT9M111Picture MT9M111Picture;
+typedef struct MT9M111Readout MT9M111Readout;
+
+/* The output image and the part of the pixel array that it shows. */
+struct MT9M111Picture {
+    uint32_t width;
+    uint32_t height;
+    uint32_t array_x;
+    uint32_t array_y;
+    uint32_t array_width;
+    uint32_t array_height;
+    uint32_t output_format;
+    uint32_t luma_offset;
+    uint32_t luma_clip;
+};
+
+struct MT9M111Readout {
+    uint32_t clock_hz;
+    uint32_t line_clocks;
+    uint32_t frame_rows;
+    uint32_t row_skip;
+};
 
 struct MT9M111State {
     DeviceState parent_obj;
@@ -33,6 +71,16 @@ struct MT9M111State {
     bool is_low_byte;
     uint8_t half_reg;
     uint8_t high_byte;
+
+    CameraSourcePort video;
+    QEMUTimer *frame_timer;
+    int64_t frame_start_ns;
+    Videodev *videodev;
+    CameraRenderer renderer;
+    GBytes *scene;
+    GBytes *frame;
+    MT9M111Picture frame_picture;
+    bool is_running;
 };
 
 /* The datasheet defaults; the registers it lists without one hold values measured after a reset. */
@@ -143,6 +191,244 @@ static uint16_t mt9m111_read(MT9M111State *s, uint8_t index) {
     return value;
 }
 
+static bool mt9m111_has_context_b(MT9M111State *s, uint16_t selector) {
+    return (s->regs[MT9M111_GLOBAL_CONTEXT_CONTROL] & selector) != 0;
+}
+
+/* Places the zoom window along one axis; a centred pan moves the middle of the window from the middle of the array. */
+static void mt9m111_get_zoom_window(uint16_t pan, uint16_t zoom, uint32_t array_size, uint32_t *start, uint32_t *size) {
+    int32_t window_size = CLAMP(zoom & MT9M111_REDUCER_SIZE_MASK, 1, array_size);
+    int32_t window_start = pan & MT9M111_REDUCER_XPAN_A_OFFSET;
+
+    if (pan & MT9M111_REDUCER_XPAN_A_CENTERED)
+        window_start = sextract32(pan, 0, MT9M111_REDUCER_PAN_BITS) + ((int32_t) array_size - window_size) / 2;
+    *start = CLAMP(window_start, 0, (int32_t) array_size - window_size);
+    *size = window_size;
+}
+
+static MT9M111Picture mt9m111_get_picture(MT9M111State *s) {
+    bool is_size_b = mt9m111_has_context_b(s, MT9M111_GLOBAL_CONTEXT_CONTROL_RESIZE_B);
+    bool is_format_b = mt9m111_has_context_b(s, MT9M111_GLOBAL_CONTEXT_CONTROL_CTRL2_B);
+    uint32_t width = s->regs[is_size_b ? MT9M111_REDUCER_XSIZE_B : MT9M111_REDUCER_XSIZE_A];
+    uint32_t height = s->regs[is_size_b ? MT9M111_REDUCER_YSIZE_B : MT9M111_REDUCER_YSIZE_A];
+    uint16_t x_pan = s->regs[is_size_b ? MT9M111_REDUCER_XPAN_B : MT9M111_REDUCER_XPAN_A];
+    uint16_t y_pan = s->regs[is_size_b ? MT9M111_REDUCER_YPAN_B : MT9M111_REDUCER_YPAN_A];
+    uint16_t x_zoom = s->regs[is_size_b ? MT9M111_REDUCER_XZOOM_B : MT9M111_REDUCER_XZOOM_A];
+    uint16_t y_zoom = s->regs[is_size_b ? MT9M111_REDUCER_YZOOM_B : MT9M111_REDUCER_YZOOM_A];
+    MT9M111Picture picture = {
+        .width = CLAMP(width & MT9M111_REDUCER_SIZE_MASK, 2, MT9M111_ARRAY_WIDTH) & ~1,
+        .height = CLAMP(height & MT9M111_REDUCER_SIZE_MASK, 1, MT9M111_ARRAY_HEIGHT),
+        .output_format = s->regs[is_format_b ? MT9M111_OUTPUT_FORMAT_CTRL2_B : MT9M111_OUTPUT_FORMAT_CTRL2_A],
+        .luma_offset = (s->regs[MT9M111_LUMA_OFFSET] & MT9M111_LUMA_OFFSET_Y) >> MT9M111_LUMA_OFFSET_Y_SHIFT,
+        .luma_clip = s->regs[MT9M111_LUMA_CLIP],
+    };
+
+    mt9m111_get_zoom_window(x_pan, x_zoom, MT9M111_ARRAY_WIDTH, &picture.array_x, &picture.array_width);
+    mt9m111_get_zoom_window(y_pan, y_zoom, MT9M111_ARRAY_HEIGHT, &picture.array_y, &picture.array_height);
+    return picture;
+}
+
+static uint32_t mt9m111_get_skip(uint16_t read_mode, uint16_t skip_2x, uint16_t skip_4x) {
+    if (read_mode & skip_4x)
+        return 4;
+    return (read_mode & skip_2x) ? 2 : 1;
+}
+
+static MT9M111Readout mt9m111_get_readout(MT9M111State *s) {
+    bool is_hblank_b = mt9m111_has_context_b(s, MT9M111_GLOBAL_CONTEXT_CONTROL_HBLANK_SEL_B);
+    bool is_vblank_b = mt9m111_has_context_b(s, MT9M111_GLOBAL_CONTEXT_CONTROL_VBLANK_SEL_B);
+    bool is_read_mode_b = mt9m111_has_context_b(s, MT9M111_GLOBAL_CONTEXT_CONTROL_READ_MODE_B);
+    uint32_t hblank = s->regs[is_hblank_b ? MT9M111_HORIZONTAL_BLANKING_B : MT9M111_HORIZONTAL_BLANKING_A];
+    uint32_t vblank = s->regs[is_vblank_b ? MT9M111_VERTICAL_BLANKING_B : MT9M111_VERTICAL_BLANKING_A];
+    uint16_t read_mode = s->regs[is_read_mode_b ? MT9M111_READ_MODE_B : MT9M111_READ_MODE_A];
+    uint32_t row_skip =
+        mt9m111_get_skip(read_mode, MT9M111_READ_MODE_B_ROW_SKIP_2X, MT9M111_READ_MODE_B_ROW_SKIP_4X);
+    uint32_t col_skip =
+        mt9m111_get_skip(read_mode, MT9M111_READ_MODE_B_COL_SKIP_2X, MT9M111_READ_MODE_B_COL_SKIP_4X);
+    uint32_t clock_period = MAX(s->regs[MT9M111_ROW_SPEED] & MT9M111_ROW_SPEED_PIXEL_CLK_PERIOD, 1);
+    uint32_t frame_rows = s->regs[MT9M111_WINDOW_HEIGHT] / row_skip + MT9M111_BORDER + vblank;
+
+    if (read_mode & MT9M111_READ_MODE_B_LOW_POWER_RD)
+        clock_period *= 2;
+    return (MT9M111Readout) {
+        .clock_hz = MAX(clock_get_hz(s->clkin) / MT9M111_CLKIN_PER_MASTER_CLOCK / clock_period, 1),
+        .line_clocks = s->regs[MT9M111_WINDOW_WIDTH] / col_skip + MT9M111_BORDER + hblank,
+        .frame_rows = MAX(frame_rows, s->regs[MT9M111_SHUTTER_WIDTH]),
+        .row_skip = row_skip,
+    };
+}
+
+/* The reducer spreads its output lines evenly over the sensor rows of the zoom window. */
+static CameraSignals mt9m111_get_signals(const MT9M111Readout *readout, const MT9M111Picture *picture) {
+    uint64_t rows_to_lines = picture->height * readout->row_skip;
+    uint64_t row_pclks = readout->line_clocks * MT9M111_BYTES_PER_PIXEL;
+
+    return (CameraSignals) {
+        .pclk_hz = (uint64_t) readout->clock_hz * MT9M111_BYTES_PER_PIXEL,
+        .line_pclks = MAX(row_pclks * picture->array_height / rows_to_lines, 1),
+        .frame_lines = readout->frame_rows * rows_to_lines / picture->array_height,
+        .first_active_line = picture->array_y * picture->height / picture->array_height,
+        .active_lines = picture->height,
+        .active_width = picture->width,
+    };
+}
+
+/* The mean colour of the scene pixels that output pixel @x, @y covers. */
+static void mt9m111_sample_scene(
+    const uint8_t *scene,
+    const MT9M111Picture *picture,
+    uint32_t x,
+    uint32_t y,
+    int rgb[VIDEODEV_RGB_BYTES]
+) {
+    uint32_t left = picture->array_x + x * picture->array_width / picture->width;
+    uint32_t right = picture->array_x + (x + 1) * picture->array_width / picture->width;
+    uint32_t top = picture->array_y + y * picture->array_height / picture->height;
+    uint32_t bottom = picture->array_y + (y + 1) * picture->array_height / picture->height;
+    uint32_t columns = MAX(right - left, 1);
+    uint32_t rows = MAX(bottom - top, 1);
+
+    memset(rgb, 0, sizeof(int) * VIDEODEV_RGB_BYTES);
+    for (uint32_t row = top; row < top + rows; row++) {
+        const uint8_t *pixel = &scene[(row * MT9M111_ARRAY_WIDTH + left) * VIDEODEV_RGB_BYTES];
+        for (uint32_t i = 0; i < columns * VIDEODEV_RGB_BYTES; i++)
+            rgb[i % VIDEODEV_RGB_BYTES] += pixel[i];
+    }
+    for (uint32_t i = 0; i < VIDEODEV_RGB_BYTES; i++)
+        rgb[i] /= (int) (columns * rows);
+}
+
+static uint8_t mt9m111_rgb_to_y(const MT9M111Picture *picture, const int rgb[VIDEODEV_RGB_BYTES]) {
+    int luma = ((77 * rgb[0] + 150 * rgb[1] + 29 * rgb[2]) >> 8) + (int8_t) picture->luma_offset;
+    int min = picture->luma_clip & MT9M111_LUMA_CLIP_MIN;
+    int max = (picture->luma_clip & MT9M111_LUMA_CLIP_MAX) >> MT9M111_LUMA_CLIP_MAX_SHIFT;
+
+    return MIN(MAX(luma, min), max);
+}
+
+/* ITU-R BT.601 full-range YCbCr; a pair carries the mean chroma of its two pixels. */
+static void mt9m111_render_pair(
+    const uint8_t *scene,
+    const MT9M111Picture *picture,
+    uint32_t x,
+    uint32_t y,
+    uint8_t *out
+) {
+    bool is_cr_first = (picture->output_format & MT9M111_OUTPUT_FORMAT_CTRL2_A_SWAP_CB_CR) != 0;
+    uint32_t luma_byte = (picture->output_format & MT9M111_OUTPUT_FORMAT_CTRL2_A_SWAP_C_Y) ? 0 : 1;
+    int first[VIDEODEV_RGB_BYTES] = { 0 };
+    int second[VIDEODEV_RGB_BYTES] = { 0 };
+
+    if (scene) {
+        mt9m111_sample_scene(scene, picture, x, y, first);
+        mt9m111_sample_scene(scene, picture, x + 1, y, second);
+    }
+
+    int r = first[0] + second[0];
+    int g = first[1] + second[1];
+    int b = first[2] + second[2];
+    uint8_t cb = MT9M111_ZERO_CHROMA + ((-43 * r - 85 * g + 128 * b) >> 9);
+    uint8_t cr = MT9M111_ZERO_CHROMA + ((128 * r - 107 * g - 21 * b) >> 9);
+
+    out[luma_byte] = mt9m111_rgb_to_y(picture, first);
+    out[luma_byte + 2] = mt9m111_rgb_to_y(picture, second);
+    out[luma_byte ^ 1] = is_cr_first ? cr : cb;
+    out[(luma_byte ^ 1) + 2] = is_cr_first ? cb : cr;
+}
+
+static GBytes *mt9m111_render_frame(GBytes *scene, const void *opaque) {
+    const MT9M111Picture *picture = opaque;
+    const uint8_t *pixels = scene ? g_bytes_get_data(scene, NULL) : NULL;
+    size_t line_bytes = picture->width * MT9M111_BYTES_PER_PIXEL;
+    uint8_t *frame = g_malloc(line_bytes * picture->height);
+
+    for (uint32_t y = 0; y < picture->height; y++) {
+        for (uint32_t x = 0; x < picture->width; x += 2)
+            mt9m111_render_pair(pixels, picture, x, y, &frame[y * line_bytes + x * MT9M111_BYTES_PER_PIXEL]);
+    }
+    return g_bytes_new_take(frame, line_bytes * picture->height);
+}
+
+static bool mt9m111_is_streaming(MT9M111State *s) {
+    uint16_t stopped = MT9M111_RESET_RESET_MODE | MT9M111_RESET_ANALOG_STANDBY | MT9M111_RESET_RESET_SOC;
+
+    if (!s->is_powered || !clock_get_hz(s->clkin))
+        return false;
+    if (!(s->regs[MT9M111_RESET] & MT9M111_RESET_CHIP_ENABLE) || (s->regs[MT9M111_RESET] & stopped))
+        return false;
+    return !(s->regs[MT9M111_CLOCK_CTRL] & MT9M111_CLOCK_CTRL_SOC_STANDBY);
+}
+
+static bool mt9m111_is_frame_visible(MT9M111State *s, const MT9M111Picture *picture) {
+    if (s->regs[MT9M111_RESET] & MT9M111_RESET_OUTPUT_DISABLE)
+        return false;
+    if (mt9m111_has_context_b(s, MT9M111_GLOBAL_CONTEXT_CONTROL_BLANK_FRAMES))
+        return false;
+    return memcmp(picture, &s->frame_picture, sizeof(*picture)) == 0;
+}
+
+/*
+ * The renderer gets every new scene and picture geometry here, one frame period before the video port shows them.
+ * A frame whose geometry is not rendered yet does not appear, like the bad frames that the sensor hides.
+ */
+static void mt9m111_send_frame(MT9M111State *s) {
+    MT9M111Picture picture = mt9m111_get_picture(s);
+    MT9M111Readout readout = mt9m111_get_readout(s);
+
+    GBytes *scene = s->videodev ? videodev_read_frame(s->videodev, s->frame_start_ns) : NULL;
+    if (scene) {
+        g_clear_pointer(&s->scene, g_bytes_unref);
+        s->scene = scene;
+    }
+
+    g_autoptr(GBytes) replaced = NULL;
+    GBytes *rendered = camera_renderer_take(&s->renderer, &s->frame_picture);
+    if (rendered) {
+        replaced = s->frame;
+        s->frame = rendered;
+    }
+    camera_renderer_request(&s->renderer, s->scene, &picture);
+
+    if (mt9m111_is_frame_visible(s, &picture)) {
+        CameraFrame frame = {
+            .signals = mt9m111_get_signals(&readout, &picture),
+            .data = g_bytes_get_data(s->frame, NULL),
+        };
+        camera_source_send_frame(&s->video, &frame);
+    } else {
+        camera_source_stop(&s->video);
+    }
+
+    uint64_t frame_clocks = (uint64_t) readout.line_clocks * readout.frame_rows;
+    s->frame_start_ns += MAX(muldiv64(frame_clocks, NANOSECONDS_PER_SECOND, readout.clock_hz), SCALE_MS);
+    timer_mod(s->frame_timer, s->frame_start_ns);
+}
+
+static void mt9m111_handle_frame_timer(void *opaque) {
+    mt9m111_send_frame(opaque);
+}
+
+static void mt9m111_update_output(MT9M111State *s) {
+    bool is_running = mt9m111_is_streaming(s);
+
+    if (is_running == s->is_running)
+        return;
+
+    s->is_running = is_running;
+    if (is_running) {
+        if (s->videodev)
+            videodev_start(s->videodev, MT9M111_ARRAY_WIDTH, MT9M111_ARRAY_HEIGHT);
+        s->frame_start_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        mt9m111_send_frame(s);
+    } else {
+        timer_del(s->frame_timer);
+        camera_source_stop(&s->video);
+        if (s->videodev)
+            videodev_stop(s->videodev);
+        g_clear_pointer(&s->scene, g_bytes_unref);
+    }
+}
+
 static void mt9m111_write_reset(MT9M111State *s, uint16_t value) {
     if (value & MT9M111_RESET_RESET_MODE) {
         mt9m111_reset_pages(s, 0, 1);
@@ -151,6 +437,7 @@ static void mt9m111_write_reset(MT9M111State *s, uint16_t value) {
     if (value & MT9M111_RESET_RESET_SOC)
         mt9m111_reset_pages(s, 1, MT9M111_PAGE_COUNT - 1);
     s->regs[MT9M111_RESET] = value & ~MT9M111_RESET_RESTART_FRAME;
+    mt9m111_update_output(s);
 }
 
 static void mt9m111_write_reg(MT9M111State *s, uint32_t reg, uint16_t value) {
@@ -179,6 +466,11 @@ static void mt9m111_write_reg(MT9M111State *s, uint32_t reg, uint16_t value) {
             s->regs[MT9M111_BLUE_GAIN] = value;
             s->regs[MT9M111_RED_GAIN] = value;
             s->regs[MT9M111_GREEN2_GAIN] = value;
+            break;
+
+        case MT9M111_CLOCK_CTRL:
+            s->regs[reg] = value;
+            mt9m111_update_output(s);
             break;
 
         default:
@@ -260,39 +552,66 @@ static void mt9m111_reset(DeviceState *dev) {
     s->is_low_byte = false;
     s->half_reg = 0;
     s->high_byte = 0;
+    mt9m111_update_output(s);
 }
 
 static void mt9m111_handle_vdd(void *opaque, int _line, int level) {
     MT9M111State *s = opaque;
     bool is_powered = level != 0;
 
-    if (is_powered && !s->is_powered)
-        mt9m111_reset(DEVICE(s));
+    if (s->is_powered == is_powered)
+        return;
+
     s->is_powered = is_powered;
+    if (is_powered) {
+        mt9m111_reset(DEVICE(s));
+    } else {
+        mt9m111_update_output(s);
+    }
 }
 
-static void mt9m111_realize(DeviceState *dev, Error **_errp) {
+static void mt9m111_handle_clkin(void *opaque, ClockEvent _event) {
+    mt9m111_update_output(opaque);
+}
+
+static void mt9m111_realize(DeviceState *dev, Error **errp) {
     MT9M111State *s = MT9M111(dev);
 
+    if (!videodev_check(&s->videodev, errp))
+        return;
     debug_channel_init_device_regs(&s->dbg, dev, &mt9m111_debug_regs);
+    s->frame_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, mt9m111_handle_frame_timer, s);
+    camera_renderer_start(&s->renderer, "mt9m111-render", mt9m111_render_frame, sizeof(MT9M111Picture));
 }
 
 static void mt9m111_unrealize(DeviceState *dev) {
     MT9M111State *s = MT9M111(dev);
 
+    camera_renderer_stop(&s->renderer);
+    if (s->is_running && s->videodev)
+        videodev_stop(s->videodev);
+    timer_free(s->frame_timer);
+    g_clear_pointer(&s->scene, g_bytes_unref);
+    g_clear_pointer(&s->frame, g_bytes_unref);
     debug_channel_cleanup(&s->dbg);
 }
 
 static const Property mt9m111_properties[] = {
     DEFINE_PROP_UINT32("addr", MT9M111State, i2c_address, 0),
+    DEFINE_PROP_LINK("videodev", MT9M111State, videodev, TYPE_VIDEODEV, Videodev *),
 };
 
 static void mt9m111_init(Object *obj) {
+    static const char *const video_lines[CAMERA_SIGNALS] = {
+        "PIXCLK", "LINE_VALID", "FRAME_VALID", "DOUT0", "DOUT1", "DOUT2", "DOUT3", "DOUT4", "DOUT5", "DOUT6", "DOUT7",
+    };
     MT9M111State *s = MT9M111(obj);
     DeviceState *dev = DEVICE(obj);
 
-    s->clkin = qdev_init_clock_in(dev, "CLKIN", NULL, NULL, 0);
+    s->clkin = qdev_init_clock_in(dev, "CLKIN", mt9m111_handle_clkin, s, ClockUpdate);
     qdev_init_gpio_in_named(dev, mt9m111_handle_vdd, "VDD", 1);
+    camera_source_port_init(&s->video, dev, "VIDEO");
+    camera_source_port_add_pins(&s->video, video_lines);
     i2c_target_port_init(&s->i2c_port, dev, "I2C", I2C_TARGET(obj), &s->i2c_address);
     i2c_target_port_add_pins(&s->i2c_port, "SCLK", "SDATA");
 }

@@ -393,6 +393,23 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
                 w218x_i2c_write_data(s, value);
             return;
 
+        case W218X_VIP_CAPTURE_CNTL:
+            if (is_complete)
+                w218x_vip_write_capture_control(s, value);
+            return;
+
+        case W218X_RTDMA_VIP_STA_ACK:
+            w218x_rtdma_acknowledge(s, W218X_RTDMA_VIP, value);
+            return;
+
+        case W218X_RTDMA_VP_WR_STA_ACK:
+            w218x_rtdma_acknowledge(s, W218X_RTDMA_VP_WR, value);
+            return;
+
+        case W218X_RTDMA_VP_RD_STA_ACK:
+            w218x_rtdma_acknowledge(s, W218X_RTDMA_VP_RD, value);
+            return;
+
         case W218X_TIMER_COUNT:
         case W218X_TIMER_CNTL:
             w218x_timer_sync(s);
@@ -433,6 +450,17 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
         case W218X_GEN_INT_CNTL:
             w218x_irq_update(s);
             w218x_display_update(s);
+            break;
+
+        case W218X_RBBM_SOFT_RESET:
+            if (value & W218X_RBBM_SOFT_RESET_VIP)
+                w218x_vip_reset(s);
+            if (value & W218X_RBBM_SOFT_RESET_JPEG)
+                w218x_preview_reset(s);
+            break;
+
+        case W218X_RTDMA_CNTL:
+            w218x_preview_write_start(s, value);
             break;
 
         case W218X_CP_RB_BASE:
@@ -762,6 +790,9 @@ static void w218x_reset_registers(W218xState *s) {
     timer_del(&s->cli_timer);
     w218x_engine_reset(s);
     w218x_i2c_reset(s);
+    w218x_vip_reset(s);
+    w218x_preview_reset(s);
+    s->overlay = (W218xOverlay) { };
     w218x_clock_update_camera(s);
     w218x_irq_update(s);
     w218x_display_update(s);
@@ -940,6 +971,8 @@ static void w218x_unrealize(DeviceState *dev) {
     timer_del(&s->i2c.byte_timer);
     timer_del(&s->vblank_timer);
     timer_del(&s->tft_cli.line_timer);
+    timer_del(&s->vip.line_timer);
+    timer_del(&s->preview.timer);
     timer_del(&s->gpio.pwm_timer);
     g_free(s->mm_known);
     debug_channel_cleanup(&s->dbg);
@@ -987,6 +1020,8 @@ static void w218x_init(Object *obj) {
     w218x_tft_cli_init(s);
     w218x_cli_init(s);
     w218x_i2c_init(s);
+    w218x_vip_init(s);
+    w218x_preview_init(s);
     s->vip0clko = qdev_init_clock_out(dev, "VIP0CLKO");
     w218x_engine_init(s);
 }

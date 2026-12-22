@@ -1403,6 +1403,13 @@ static const DebugRegField w218x_crtc_default_count_fields[] = {
     { "UNK26",              W218X_CRTC_DEFAULT_COUNT_UNK26,             W218X_CRTC_DEFAULT_COUNT_UNK26_SHIFT,           NULL,   0 },
 };
 
+static const DebugRegField w218x_disp_yuv_cntl_fields[] = {
+    { "YUV2RGB_EN",     W218X_DISP_YUV_CNTL_YUV2RGB_EN,     W218X_DISP_YUV_CNTL_YUV2RGB_EN_SHIFT,       NULL,   0 },
+    { "YUV2RGB_OPTION", W218X_DISP_YUV_CNTL_YUV2RGB_OPTION, W218X_DISP_YUV_CNTL_YUV2RGB_OPTION_SHIFT,   NULL,   0 },
+    { "UNK2",           W218X_DISP_YUV_CNTL_UNK2,           W218X_DISP_YUV_CNTL_UNK2_SHIFT,             NULL,   0 },
+    { "UNK4",           W218X_DISP_YUV_CNTL_UNK4,           W218X_DISP_YUV_CNTL_UNK4_SHIFT,             NULL,   0 },
+};
+
 static const DebugRegField w218x_disp_clk_cntl_fields[] = {
     { "CLK_EN",         W218X_DISP_CLK_CNTL_CLK_EN,         W218X_DISP_CLK_CNTL_CLK_EN_SHIFT,       NULL,   0 },
     { "UNK2",           W218X_DISP_CLK_CNTL_UNK2,           W218X_DISP_CLK_CNTL_UNK2_SHIFT,         NULL,   0 },
@@ -1447,16 +1454,107 @@ static const DebugRegField w218x_disp_debug_fields[] = {
 };
 
 static const DebugRegField w218x_ov1_video_cntl_fields[] = {
-    { "ENABLE",     W218X_OV1_VIDEO_CNTL_ENABLE,        W218X_OV1_VIDEO_CNTL_ENABLE_SHIFT,      NULL,   0 },
-    { "UNK2",       W218X_OV1_VIDEO_CNTL_UNK2,          W218X_OV1_VIDEO_CNTL_UNK2_SHIFT,        NULL,   0 },
-    { "UNK3",       W218X_OV1_VIDEO_CNTL_UNK3,          W218X_OV1_VIDEO_CNTL_UNK3_SHIFT,        NULL,   0 },
-    { "FORMAT",     W218X_OV1_VIDEO_CNTL_FORMAT,        W218X_OV1_VIDEO_CNTL_FORMAT_SHIFT,      NULL,   0 },
-    { "UNK10",      W218X_OV1_VIDEO_CNTL_UNK10,         W218X_OV1_VIDEO_CNTL_UNK10_SHIFT,       NULL,   0 },
-    { "LINE_WORDS", W218X_OV1_VIDEO_CNTL_LINE_WORDS,    W218X_OV1_VIDEO_CNTL_LINE_WORDS_SHIFT,  NULL,   0 },
-    { "UNK22",      W218X_OV1_VIDEO_CNTL_UNK22,         W218X_OV1_VIDEO_CNTL_UNK22_SHIFT,       NULL,   0 },
-    { "UNK24",      W218X_OV1_VIDEO_CNTL_UNK24,         W218X_OV1_VIDEO_CNTL_UNK24_SHIFT,       NULL,   0 },
-    { "UNK26",      W218X_OV1_VIDEO_CNTL_UNK26,         W218X_OV1_VIDEO_CNTL_UNK26_SHIFT,       NULL,   0 },
-    { "UNK29",      W218X_OV1_VIDEO_CNTL_UNK29,         W218X_OV1_VIDEO_CNTL_UNK29_SHIFT,       NULL,   0 },
+    { "ENABLE",         W218X_OV1_VIDEO_CNTL_ENABLE,            W218X_OV1_VIDEO_CNTL_ENABLE_SHIFT,          NULL,   0 },
+    { "GRAPHIC_KEY_EN", W218X_OV1_VIDEO_CNTL_GRAPHIC_KEY_EN,    W218X_OV1_VIDEO_CNTL_GRAPHIC_KEY_EN_SHIFT,  NULL,   0 },
+    { "VIDEO_KEY_EN",   W218X_OV1_VIDEO_CNTL_VIDEO_KEY_EN,      W218X_OV1_VIDEO_CNTL_VIDEO_KEY_EN_SHIFT,    NULL,   0 },
+    { "FORMAT",         W218X_OV1_VIDEO_CNTL_FORMAT,            W218X_OV1_VIDEO_CNTL_FORMAT_SHIFT,          NULL,   0 },
+    { "UNK10",          W218X_OV1_VIDEO_CNTL_UNK10,             W218X_OV1_VIDEO_CNTL_UNK10_SHIFT,           NULL,   0 },
+    { "LINE_WORDS",     W218X_OV1_VIDEO_CNTL_LINE_WORDS,        W218X_OV1_VIDEO_CNTL_LINE_WORDS_SHIFT,      NULL,   0 },
+    { "UNK22",          W218X_OV1_VIDEO_CNTL_UNK22,             W218X_OV1_VIDEO_CNTL_UNK22_SHIFT,           NULL,   0 },
+    { "UNK24",          W218X_OV1_VIDEO_CNTL_UNK24,             W218X_OV1_VIDEO_CNTL_UNK24_SHIFT,           NULL,   0 },
+    { "UNK26",          W218X_OV1_VIDEO_CNTL_UNK26,             W218X_OV1_VIDEO_CNTL_UNK26_SHIFT,           NULL,   0 },
+    { "UNK29",          W218X_OV1_VIDEO_CNTL_UNK29,             W218X_OV1_VIDEO_CNTL_UNK29_SHIFT,           NULL,   0 },
+};
+
+static const DebugRegField w218x_ov1_h_window_fields[] = {
+    { "START",  W218X_OV1_H_WINDOW_START,   W218X_OV1_H_WINDOW_START_SHIFT, NULL,   0 },
+    { "UNK11",  W218X_OV1_H_WINDOW_UNK11,   W218X_OV1_H_WINDOW_UNK11_SHIFT, NULL,   0 },
+    { "END",    W218X_OV1_H_WINDOW_END,     W218X_OV1_H_WINDOW_END_SHIFT,   NULL,   0 },
+    { "UNK27",  W218X_OV1_H_WINDOW_UNK27,   W218X_OV1_H_WINDOW_UNK27_SHIFT, NULL,   0 },
+};
+
+static const DebugRegField w218x_ov1_v_window_fields[] = {
+    { "START",  W218X_OV1_V_WINDOW_START,   W218X_OV1_V_WINDOW_START_SHIFT, NULL,   0 },
+    { "UNK10",  W218X_OV1_V_WINDOW_UNK10,   W218X_OV1_V_WINDOW_UNK10_SHIFT, NULL,   0 },
+    { "END",    W218X_OV1_V_WINDOW_END,     W218X_OV1_V_WINDOW_END_SHIFT,   NULL,   0 },
+    { "UNK26",  W218X_OV1_V_WINDOW_UNK26,   W218X_OV1_V_WINDOW_UNK26_SHIFT, NULL,   0 },
+};
+
+static const DebugRegField w218x_ov1_y_pitch_fields[] = {
+    { "UNK0",   W218X_OV1_Y_PITCH_UNK0,     W218X_OV1_Y_PITCH_UNK0_SHIFT,   NULL,   0 },
+    { "PITCH",  W218X_OV1_Y_PITCH_PITCH,    W218X_OV1_Y_PITCH_PITCH_SHIFT,  NULL,   0 },
+    { "UNK12",  W218X_OV1_Y_PITCH_UNK12,    W218X_OV1_Y_PITCH_UNK12_SHIFT,  NULL,   0 },
+};
+
+static const DebugRegField w218x_ov1_u_pitch_fields[] = {
+    { "UNK0",   W218X_OV1_U_PITCH_UNK0,     W218X_OV1_U_PITCH_UNK0_SHIFT,   NULL,   0 },
+    { "PITCH",  W218X_OV1_U_PITCH_PITCH,    W218X_OV1_U_PITCH_PITCH_SHIFT,  NULL,   0 },
+    { "UNK12",  W218X_OV1_U_PITCH_UNK12,    W218X_OV1_U_PITCH_UNK12_SHIFT,  NULL,   0 },
+};
+
+static const DebugRegField w218x_ov1_v_pitch_fields[] = {
+    { "UNK0",   W218X_OV1_V_PITCH_UNK0,     W218X_OV1_V_PITCH_UNK0_SHIFT,   NULL,   0 },
+    { "PITCH",  W218X_OV1_V_PITCH_PITCH,    W218X_OV1_V_PITCH_PITCH_SHIFT,  NULL,   0 },
+    { "UNK12",  W218X_OV1_V_PITCH_UNK12,    W218X_OV1_V_PITCH_UNK12_SHIFT,  NULL,   0 },
+};
+
+static const DebugRegField w218x_ov1_buf0_y_pntr_fields[] = {
+    { "UNK0",   W218X_OV1_BUF0_Y_PNTR_UNK0,     W218X_OV1_BUF0_Y_PNTR_UNK0_SHIFT,   NULL,   0 },
+    { "PNTR",   W218X_OV1_BUF0_Y_PNTR_PNTR,     W218X_OV1_BUF0_Y_PNTR_PNTR_SHIFT,   NULL,   0 },
+    { "UNK24",  W218X_OV1_BUF0_Y_PNTR_UNK24,    W218X_OV1_BUF0_Y_PNTR_UNK24_SHIFT,  NULL,   0 },
+};
+
+static const DebugRegField w218x_ov1_buf0_u_pntr_fields[] = {
+    { "UNK0",   W218X_OV1_BUF0_U_PNTR_UNK0,     W218X_OV1_BUF0_U_PNTR_UNK0_SHIFT,   NULL,   0 },
+    { "PNTR",   W218X_OV1_BUF0_U_PNTR_PNTR,     W218X_OV1_BUF0_U_PNTR_PNTR_SHIFT,   NULL,   0 },
+    { "UNK24",  W218X_OV1_BUF0_U_PNTR_UNK24,    W218X_OV1_BUF0_U_PNTR_UNK24_SHIFT,  NULL,   0 },
+};
+
+static const DebugRegField w218x_ov1_buf0_v_pntr_fields[] = {
+    { "UNK0",   W218X_OV1_BUF0_V_PNTR_UNK0,     W218X_OV1_BUF0_V_PNTR_UNK0_SHIFT,   NULL,   0 },
+    { "PNTR",   W218X_OV1_BUF0_V_PNTR_PNTR,     W218X_OV1_BUF0_V_PNTR_PNTR_SHIFT,   NULL,   0 },
+    { "UNK24",  W218X_OV1_BUF0_V_PNTR_UNK24,    W218X_OV1_BUF0_V_PNTR_UNK24_SHIFT,  NULL,   0 },
+};
+
+static const DebugRegField w218x_ov1_buf1_y_pntr_fields[] = {
+    { "UNK0",   W218X_OV1_BUF1_Y_PNTR_UNK0,     W218X_OV1_BUF1_Y_PNTR_UNK0_SHIFT,   NULL,   0 },
+    { "PNTR",   W218X_OV1_BUF1_Y_PNTR_PNTR,     W218X_OV1_BUF1_Y_PNTR_PNTR_SHIFT,   NULL,   0 },
+    { "UNK24",  W218X_OV1_BUF1_Y_PNTR_UNK24,    W218X_OV1_BUF1_Y_PNTR_UNK24_SHIFT,  NULL,   0 },
+};
+
+static const DebugRegField w218x_ov1_buf1_u_pntr_fields[] = {
+    { "UNK0",   W218X_OV1_BUF1_U_PNTR_UNK0,     W218X_OV1_BUF1_U_PNTR_UNK0_SHIFT,   NULL,   0 },
+    { "PNTR",   W218X_OV1_BUF1_U_PNTR_PNTR,     W218X_OV1_BUF1_U_PNTR_PNTR_SHIFT,   NULL,   0 },
+    { "UNK24",  W218X_OV1_BUF1_U_PNTR_UNK24,    W218X_OV1_BUF1_U_PNTR_UNK24_SHIFT,  NULL,   0 },
+};
+
+static const DebugRegField w218x_ov1_buf1_v_pntr_fields[] = {
+    { "UNK0",   W218X_OV1_BUF1_V_PNTR_UNK0,     W218X_OV1_BUF1_V_PNTR_UNK0_SHIFT,   NULL,   0 },
+    { "PNTR",   W218X_OV1_BUF1_V_PNTR_PNTR,     W218X_OV1_BUF1_V_PNTR_PNTR_SHIFT,   NULL,   0 },
+    { "UNK24",  W218X_OV1_BUF1_V_PNTR_UNK24,    W218X_OV1_BUF1_V_PNTR_UNK24_SHIFT,  NULL,   0 },
+};
+
+static const DebugRegField w218x_ov1_buf2_y_pntr_fields[] = {
+    { "UNK0",   W218X_OV1_BUF2_Y_PNTR_UNK0,     W218X_OV1_BUF2_Y_PNTR_UNK0_SHIFT,   NULL,   0 },
+    { "PNTR",   W218X_OV1_BUF2_Y_PNTR_PNTR,     W218X_OV1_BUF2_Y_PNTR_PNTR_SHIFT,   NULL,   0 },
+    { "UNK24",  W218X_OV1_BUF2_Y_PNTR_UNK24,    W218X_OV1_BUF2_Y_PNTR_UNK24_SHIFT,  NULL,   0 },
+};
+
+static const DebugRegField w218x_ov1_buf2_u_pntr_fields[] = {
+    { "UNK0",   W218X_OV1_BUF2_U_PNTR_UNK0,     W218X_OV1_BUF2_U_PNTR_UNK0_SHIFT,   NULL,   0 },
+    { "PNTR",   W218X_OV1_BUF2_U_PNTR_PNTR,     W218X_OV1_BUF2_U_PNTR_PNTR_SHIFT,   NULL,   0 },
+    { "UNK24",  W218X_OV1_BUF2_U_PNTR_UNK24,    W218X_OV1_BUF2_U_PNTR_UNK24_SHIFT,  NULL,   0 },
+};
+
+static const DebugRegField w218x_ov1_buf2_v_pntr_fields[] = {
+    { "UNK0",   W218X_OV1_BUF2_V_PNTR_UNK0,     W218X_OV1_BUF2_V_PNTR_UNK0_SHIFT,   NULL,   0 },
+    { "PNTR",   W218X_OV1_BUF2_V_PNTR_PNTR,     W218X_OV1_BUF2_V_PNTR_PNTR_SHIFT,   NULL,   0 },
+    { "UNK24",  W218X_OV1_BUF2_V_PNTR_UNK24,    W218X_OV1_BUF2_V_PNTR_UNK24_SHIFT,  NULL,   0 },
+};
+
+static const DebugRegField w218x_ov1_buf_select_fields[] = {
+    { "BUF",    W218X_OV1_BUF_SELECT_BUF,   W218X_OV1_BUF_SELECT_BUF_SHIFT,     NULL,   0 },
+    { "UNK2",   W218X_OV1_BUF_SELECT_UNK2,  W218X_OV1_BUF_SELECT_UNK2_SHIFT,    NULL,   0 },
 };
 
 static const DebugRegValue w218x_ov1_db_buf_cntl_fields_db_buf_cntl_values[] = {
@@ -1469,6 +1567,77 @@ static const DebugRegField w218x_ov1_db_buf_cntl_fields[] = {
     { "UNK2",               W218X_OV1_DB_BUF_CNTL_UNK2,                 W218X_OV1_DB_BUF_CNTL_UNK2_SHIFT,               NULL,                                               0 },
     { "DB_BUF_CNTL",        W218X_OV1_DB_BUF_CNTL_DB_BUF_CNTL,          W218X_OV1_DB_BUF_CNTL_DB_BUF_CNTL_SHIFT,        w218x_ov1_db_buf_cntl_fields_db_buf_cntl_values,    ARRAY_SIZE(w218x_ov1_db_buf_cntl_fields_db_buf_cntl_values) },
     { "UNK14",              W218X_OV1_DB_BUF_CNTL_UNK14,                W218X_OV1_DB_BUF_CNTL_UNK14_SHIFT,              NULL,                                               0 },
+};
+
+static const DebugRegValue w218x_ov1_buf_source_fields_source_values[] = {
+    { "VIP",    W218X_OV1_BUF_SOURCE_SOURCE_VIP },
+    { "VP_WR",  W218X_OV1_BUF_SOURCE_SOURCE_VP_WR },
+};
+
+static const DebugRegField w218x_ov1_buf_source_fields[] = {
+    { "HARDWARE_SELECT",    W218X_OV1_BUF_SOURCE_HARDWARE_SELECT,   W218X_OV1_BUF_SOURCE_HARDWARE_SELECT_SHIFT, NULL,                                       0 },
+    { "UNK1",               W218X_OV1_BUF_SOURCE_UNK1,              W218X_OV1_BUF_SOURCE_UNK1_SHIFT,            NULL,                                       0 },
+    { "UNK2",               W218X_OV1_BUF_SOURCE_UNK2,              W218X_OV1_BUF_SOURCE_UNK2_SHIFT,            NULL,                                       0 },
+    { "SOURCE",             W218X_OV1_BUF_SOURCE_SOURCE,            W218X_OV1_BUF_SOURCE_SOURCE_SHIFT,          w218x_ov1_buf_source_fields_source_values,  ARRAY_SIZE(w218x_ov1_buf_source_fields_source_values) },
+    { "UNK8",               W218X_OV1_BUF_SOURCE_UNK8,              W218X_OV1_BUF_SOURCE_UNK8_SHIFT,            NULL,                                       0 },
+};
+
+static const DebugRegField w218x_ov1_rotate_fields[] = {
+    { "ROTATION",   W218X_OV1_ROTATE_ROTATION,  W218X_OV1_ROTATE_ROTATION_SHIFT,    NULL,   0 },
+    { "FLIP",       W218X_OV1_ROTATE_FLIP,      W218X_OV1_ROTATE_FLIP_SHIFT,        NULL,   0 },
+    { "UNK4",       W218X_OV1_ROTATE_UNK4,      W218X_OV1_ROTATE_UNK4_SHIFT,        NULL,   0 },
+    { "UNK5",       W218X_OV1_ROTATE_UNK5,      W218X_OV1_ROTATE_UNK5_SHIFT,        NULL,   0 },
+};
+
+static const DebugRegField w218x_ov1_scale_cntl_fields[] = {
+    { "SCALE_EN",   W218X_OV1_SCALE_CNTL_SCALE_EN,  W218X_OV1_SCALE_CNTL_SCALE_EN_SHIFT,    NULL,   0 },
+    { "UNK1",       W218X_OV1_SCALE_CNTL_UNK1,      W218X_OV1_SCALE_CNTL_UNK1_SHIFT,        NULL,   0 },
+    { "UNK4",       W218X_OV1_SCALE_CNTL_UNK4,      W218X_OV1_SCALE_CNTL_UNK4_SHIFT,        NULL,   0 },
+    { "UNK5",       W218X_OV1_SCALE_CNTL_UNK5,      W218X_OV1_SCALE_CNTL_UNK5_SHIFT,        NULL,   0 },
+    { "UNK6",       W218X_OV1_SCALE_CNTL_UNK6,      W218X_OV1_SCALE_CNTL_UNK6_SHIFT,        NULL,   0 },
+    { "UNK7",       W218X_OV1_SCALE_CNTL_UNK7,      W218X_OV1_SCALE_CNTL_UNK7_SHIFT,        NULL,   0 },
+    { "UNK8",       W218X_OV1_SCALE_CNTL_UNK8,      W218X_OV1_SCALE_CNTL_UNK8_SHIFT,        NULL,   0 },
+    { "UNK9",       W218X_OV1_SCALE_CNTL_UNK9,      W218X_OV1_SCALE_CNTL_UNK9_SHIFT,        NULL,   0 },
+};
+
+static const DebugRegField w218x_ov1_h_step_fields[] = {
+    { "STEP",   W218X_OV1_H_STEP_STEP,  W218X_OV1_H_STEP_STEP_SHIFT,    NULL,   0 },
+    { "UNK15",  W218X_OV1_H_STEP_UNK15, W218X_OV1_H_STEP_UNK15_SHIFT,   NULL,   0 },
+};
+
+static const DebugRegField w218x_ov1_v_step_fields[] = {
+    { "STEP",   W218X_OV1_V_STEP_STEP,  W218X_OV1_V_STEP_STEP_SHIFT,    NULL,   0 },
+    { "UNK15",  W218X_OV1_V_STEP_UNK15, W218X_OV1_V_STEP_UNK15_SHIFT,   NULL,   0 },
+};
+
+static const DebugRegField w218x_ov1_src_width_fields[] = {
+    { "SIZE",   W218X_OV1_SRC_WIDTH_SIZE,   W218X_OV1_SRC_WIDTH_SIZE_SHIFT,     NULL,   0 },
+    { "UNK12",  W218X_OV1_SRC_WIDTH_UNK12,  W218X_OV1_SRC_WIDTH_UNK12_SHIFT,    NULL,   0 },
+};
+
+static const DebugRegField w218x_ov1_src_height_fields[] = {
+    { "SIZE",   W218X_OV1_SRC_HEIGHT_SIZE,  W218X_OV1_SRC_HEIGHT_SIZE_SHIFT,    NULL,   0 },
+    { "UNK12",  W218X_OV1_SRC_HEIGHT_UNK12, W218X_OV1_SRC_HEIGHT_UNK12_SHIFT,   NULL,   0 },
+};
+
+static const DebugRegField w218x_mmreg_670_fields[] = {
+    { "UNK0",   W218X_MMREG_670_UNK0,   W218X_MMREG_670_UNK0_SHIFT,     NULL,   0 },
+    { "UNK10",  W218X_MMREG_670_UNK10,  W218X_MMREG_670_UNK10_SHIFT,    NULL,   0 },
+};
+
+static const DebugRegField w218x_ov1_graphic_key_fields[] = {
+    { "VALUE",  W218X_OV1_GRAPHIC_KEY_VALUE,    W218X_OV1_GRAPHIC_KEY_VALUE_SHIFT,  NULL,   0 },
+    { "MASK",   W218X_OV1_GRAPHIC_KEY_MASK,     W218X_OV1_GRAPHIC_KEY_MASK_SHIFT,   NULL,   0 },
+};
+
+static const DebugRegField w218x_ov1_video_key_fields[] = {
+    { "VALUE",  W218X_OV1_VIDEO_KEY_VALUE,  W218X_OV1_VIDEO_KEY_VALUE_SHIFT,    NULL,   0 },
+    { "MASK",   W218X_OV1_VIDEO_KEY_MASK,   W218X_OV1_VIDEO_KEY_MASK_SHIFT,     NULL,   0 },
+};
+
+static const DebugRegField w218x_mmreg_67c_fields[] = {
+    { "UNK0",   W218X_MMREG_67C_UNK0,   W218X_MMREG_67C_UNK0_SHIFT, NULL,   0 },
+    { "UNK1",   W218X_MMREG_67C_UNK1,   W218X_MMREG_67C_UNK1_SHIFT, NULL,   0 },
 };
 
 static const DebugRegField w218x_cli_offset_fields[] = {
@@ -1977,12 +2146,12 @@ static const DebugRegField w218x_mmreg_c24_fields[] = {
 };
 
 static const DebugRegField w218x_dz_cntl_fields[] = {
-    { "ZOOM",   W218X_DZ_CNTL_ZOOM,     W218X_DZ_CNTL_ZOOM_SHIFT,   NULL,   0 },
-    { "MODE",   W218X_DZ_CNTL_MODE,     W218X_DZ_CNTL_MODE_SHIFT,   NULL,   0 },
-    { "UNK6",   W218X_DZ_CNTL_UNK6,     W218X_DZ_CNTL_UNK6_SHIFT,   NULL,   0 },
-    { "UNK7",   W218X_DZ_CNTL_UNK7,     W218X_DZ_CNTL_UNK7_SHIFT,   NULL,   0 },
-    { "ENABLE", W218X_DZ_CNTL_ENABLE,   W218X_DZ_CNTL_ENABLE_SHIFT, NULL,   0 },
-    { "UNK9",   W218X_DZ_CNTL_UNK9,     W218X_DZ_CNTL_UNK9_SHIFT,   NULL,   0 },
+    { "ZOOM",       W218X_DZ_CNTL_ZOOM,     W218X_DZ_CNTL_ZOOM_SHIFT,       NULL,   0 },
+    { "MODE",       W218X_DZ_CNTL_MODE,     W218X_DZ_CNTL_MODE_SHIFT,       NULL,   0 },
+    { "V_FILTER",   W218X_DZ_CNTL_V_FILTER, W218X_DZ_CNTL_V_FILTER_SHIFT,   NULL,   0 },
+    { "UNK7",       W218X_DZ_CNTL_UNK7,     W218X_DZ_CNTL_UNK7_SHIFT,       NULL,   0 },
+    { "ENABLE",     W218X_DZ_CNTL_ENABLE,   W218X_DZ_CNTL_ENABLE_SHIFT,     NULL,   0 },
+    { "UNK9",       W218X_DZ_CNTL_UNK9,     W218X_DZ_CNTL_UNK9_SHIFT,       NULL,   0 },
 };
 
 static const DebugRegField w218x_mmreg_c2c_fields[] = {
@@ -2567,9 +2736,10 @@ static const DebugRegField w218x_rtdma_vip_sta_ack_fields[] = {
     { "INT_BUF",        W218X_RTDMA_VIP_STA_ACK_INT_BUF,        W218X_RTDMA_VIP_STA_ACK_INT_BUF_SHIFT,      NULL,   0 },
     { "INT_TAG",        W218X_RTDMA_VIP_STA_ACK_INT_TAG,        W218X_RTDMA_VIP_STA_ACK_INT_TAG_SHIFT,      NULL,   0 },
     { "IDLE",           W218X_RTDMA_VIP_STA_ACK_IDLE,           W218X_RTDMA_VIP_STA_ACK_IDLE_SHIFT,         NULL,   0 },
-    { "UNK9",           W218X_RTDMA_VIP_STA_ACK_UNK9,           W218X_RTDMA_VIP_STA_ACK_UNK9_SHIFT,         NULL,   0 },
+    { "BUF_DONE",       W218X_RTDMA_VIP_STA_ACK_BUF_DONE,       W218X_RTDMA_VIP_STA_ACK_BUF_DONE_SHIFT,     NULL,   0 },
+    { "UNK10",          W218X_RTDMA_VIP_STA_ACK_UNK10,          W218X_RTDMA_VIP_STA_ACK_UNK10_SHIFT,        NULL,   0 },
     { "FRAME_COUNT",    W218X_RTDMA_VIP_STA_ACK_FRAME_COUNT,    W218X_RTDMA_VIP_STA_ACK_FRAME_COUNT_SHIFT,  NULL,   0 },
-    { "UNK15",          W218X_RTDMA_VIP_STA_ACK_UNK15,          W218X_RTDMA_VIP_STA_ACK_UNK15_SHIFT,        NULL,   0 },
+    { "UNK16",          W218X_RTDMA_VIP_STA_ACK_UNK16,          W218X_RTDMA_VIP_STA_ACK_UNK16_SHIFT,        NULL,   0 },
 };
 
 static const DebugRegValue w218x_rtdma_vp_wr_buf_fields_num_of_planes_values[] = {
@@ -2696,9 +2866,10 @@ static const DebugRegField w218x_rtdma_vp_wr_sta_ack_fields[] = {
     { "INT_BUF",        W218X_RTDMA_VP_WR_STA_ACK_INT_BUF,      W218X_RTDMA_VP_WR_STA_ACK_INT_BUF_SHIFT,        NULL,   0 },
     { "INT_TAG",        W218X_RTDMA_VP_WR_STA_ACK_INT_TAG,      W218X_RTDMA_VP_WR_STA_ACK_INT_TAG_SHIFT,        NULL,   0 },
     { "IDLE",           W218X_RTDMA_VP_WR_STA_ACK_IDLE,         W218X_RTDMA_VP_WR_STA_ACK_IDLE_SHIFT,           NULL,   0 },
-    { "UNK9",           W218X_RTDMA_VP_WR_STA_ACK_UNK9,         W218X_RTDMA_VP_WR_STA_ACK_UNK9_SHIFT,           NULL,   0 },
+    { "BUF_DONE",       W218X_RTDMA_VP_WR_STA_ACK_BUF_DONE,     W218X_RTDMA_VP_WR_STA_ACK_BUF_DONE_SHIFT,       NULL,   0 },
+    { "UNK10",          W218X_RTDMA_VP_WR_STA_ACK_UNK10,        W218X_RTDMA_VP_WR_STA_ACK_UNK10_SHIFT,          NULL,   0 },
     { "FRAME_COUNT",    W218X_RTDMA_VP_WR_STA_ACK_FRAME_COUNT,  W218X_RTDMA_VP_WR_STA_ACK_FRAME_COUNT_SHIFT,    NULL,   0 },
-    { "UNK15",          W218X_RTDMA_VP_WR_STA_ACK_UNK15,        W218X_RTDMA_VP_WR_STA_ACK_UNK15_SHIFT,          NULL,   0 },
+    { "UNK16",          W218X_RTDMA_VP_WR_STA_ACK_UNK16,        W218X_RTDMA_VP_WR_STA_ACK_UNK16_SHIFT,          NULL,   0 },
 };
 
 static const DebugRegValue w218x_rtdma_vp_rd_buf_fields_num_of_planes_values[] = {
@@ -2722,7 +2893,8 @@ static const DebugRegField w218x_rtdma_vp_rd_buf_fields[] = {
     { "MIRROR",         W218X_RTDMA_VP_RD_BUF_MIRROR,           W218X_RTDMA_VP_RD_BUF_MIRROR_SHIFT,         NULL,                                               0 },
     { "INIT_AUTO",      W218X_RTDMA_VP_RD_BUF_INIT_AUTO,        W218X_RTDMA_VP_RD_BUF_INIT_AUTO_SHIFT,      NULL,                                               0 },
     { "UNK11",          W218X_RTDMA_VP_RD_BUF_UNK11,            W218X_RTDMA_VP_RD_BUF_UNK11_SHIFT,          NULL,                                               0 },
-    { "UNK13",          W218X_RTDMA_VP_RD_BUF_UNK13,            W218X_RTDMA_VP_RD_BUF_UNK13_SHIFT,          NULL,                                               0 },
+    { "FOLLOW_VIP",     W218X_RTDMA_VP_RD_BUF_FOLLOW_VIP,       W218X_RTDMA_VP_RD_BUF_FOLLOW_VIP_SHIFT,     NULL,                                               0 },
+    { "FIFO_MODE",      W218X_RTDMA_VP_RD_BUF_FIFO_MODE,        W218X_RTDMA_VP_RD_BUF_FIFO_MODE_SHIFT,      NULL,                                               0 },
     { "UNK15",          W218X_RTDMA_VP_RD_BUF_UNK15,            W218X_RTDMA_VP_RD_BUF_UNK15_SHIFT,          NULL,                                               0 },
     { "UNK16",          W218X_RTDMA_VP_RD_BUF_UNK16,            W218X_RTDMA_VP_RD_BUF_UNK16_SHIFT,          NULL,                                               0 },
     { "UNK22",          W218X_RTDMA_VP_RD_BUF_UNK22,            W218X_RTDMA_VP_RD_BUF_UNK22_SHIFT,          NULL,                                               0 },
@@ -2829,7 +3001,16 @@ static const DebugRegField w218x_rtdma_vp_rd_sta_ack_fields[] = {
     { "INT_BUF",    W218X_RTDMA_VP_RD_STA_ACK_INT_BUF,  W218X_RTDMA_VP_RD_STA_ACK_INT_BUF_SHIFT,    NULL,   0 },
     { "INT_TAG",    W218X_RTDMA_VP_RD_STA_ACK_INT_TAG,  W218X_RTDMA_VP_RD_STA_ACK_INT_TAG_SHIFT,    NULL,   0 },
     { "IDLE",       W218X_RTDMA_VP_RD_STA_ACK_IDLE,     W218X_RTDMA_VP_RD_STA_ACK_IDLE_SHIFT,       NULL,   0 },
-    { "UNK9",       W218X_RTDMA_VP_RD_STA_ACK_UNK9,     W218X_RTDMA_VP_RD_STA_ACK_UNK9_SHIFT,       NULL,   0 },
+    { "BUF_DONE",   W218X_RTDMA_VP_RD_STA_ACK_BUF_DONE, W218X_RTDMA_VP_RD_STA_ACK_BUF_DONE_SHIFT,   NULL,   0 },
+    { "UNK10",      W218X_RTDMA_VP_RD_STA_ACK_UNK10,    W218X_RTDMA_VP_RD_STA_ACK_UNK10_SHIFT,      NULL,   0 },
+};
+
+static const DebugRegField w218x_mmreg_13ec_fields[] = {
+    { "UNK0",   W218X_MMREG_13EC_UNK0,  W218X_MMREG_13EC_UNK0_SHIFT,    NULL,   0 },
+    { "UNK2",   W218X_MMREG_13EC_UNK2,  W218X_MMREG_13EC_UNK2_SHIFT,    NULL,   0 },
+    { "UNK4",   W218X_MMREG_13EC_UNK4,  W218X_MMREG_13EC_UNK4_SHIFT,    NULL,   0 },
+    { "UNK6",   W218X_MMREG_13EC_UNK6,  W218X_MMREG_13EC_UNK6_SHIFT,    NULL,   0 },
+    { "UNK8",   W218X_MMREG_13EC_UNK8,  W218X_MMREG_13EC_UNK8_SHIFT,    NULL,   0 },
 };
 
 static const DebugRegField w218x_rtdma_cntl_fields[] = {
@@ -3704,12 +3885,39 @@ static const DebugReg w218x_regs[] = {
     { "CRTC_FRAME",                     W218X_CRTC_FRAME,                   w218x_crtc_frame_fields,                    ARRAY_SIZE(w218x_crtc_frame_fields) },
     { "CRTC_FRAME_VPOS",                W218X_CRTC_FRAME_VPOS,              w218x_crtc_frame_vpos_fields,               ARRAY_SIZE(w218x_crtc_frame_vpos_fields) },
     { "CRTC_DEFAULT_COUNT",             W218X_CRTC_DEFAULT_COUNT,           w218x_crtc_default_count_fields,            ARRAY_SIZE(w218x_crtc_default_count_fields) },
+    { "DISP_YUV_CNTL",                  W218X_DISP_YUV_CNTL,                w218x_disp_yuv_cntl_fields,                 ARRAY_SIZE(w218x_disp_yuv_cntl_fields) },
     { "DISP_CLK_CNTL",                  W218X_DISP_CLK_CNTL,                w218x_disp_clk_cntl_fields,                 ARRAY_SIZE(w218x_disp_clk_cntl_fields) },
     { "MMREG_5C4",                      W218X_MMREG_5C4,                    w218x_mmreg_5c4_fields,                     ARRAY_SIZE(w218x_mmreg_5c4_fields) },
     { "MMREG_5C8",                      W218X_MMREG_5C8,                    w218x_mmreg_5c8_fields,                     ARRAY_SIZE(w218x_mmreg_5c8_fields) },
     { "DISP_DEBUG",                     W218X_DISP_DEBUG,                   w218x_disp_debug_fields,                    ARRAY_SIZE(w218x_disp_debug_fields) },
     { "OV1_VIDEO_CNTL",                 W218X_OV1_VIDEO_CNTL,               w218x_ov1_video_cntl_fields,                ARRAY_SIZE(w218x_ov1_video_cntl_fields) },
+    { "OV1_H_WINDOW",                   W218X_OV1_H_WINDOW,                 w218x_ov1_h_window_fields,                  ARRAY_SIZE(w218x_ov1_h_window_fields) },
+    { "OV1_V_WINDOW",                   W218X_OV1_V_WINDOW,                 w218x_ov1_v_window_fields,                  ARRAY_SIZE(w218x_ov1_v_window_fields) },
+    { "OV1_Y_PITCH",                    W218X_OV1_Y_PITCH,                  w218x_ov1_y_pitch_fields,                   ARRAY_SIZE(w218x_ov1_y_pitch_fields) },
+    { "OV1_U_PITCH",                    W218X_OV1_U_PITCH,                  w218x_ov1_u_pitch_fields,                   ARRAY_SIZE(w218x_ov1_u_pitch_fields) },
+    { "OV1_V_PITCH",                    W218X_OV1_V_PITCH,                  w218x_ov1_v_pitch_fields,                   ARRAY_SIZE(w218x_ov1_v_pitch_fields) },
+    { "OV1_BUF0_Y_PNTR",                W218X_OV1_BUF0_Y_PNTR,              w218x_ov1_buf0_y_pntr_fields,               ARRAY_SIZE(w218x_ov1_buf0_y_pntr_fields) },
+    { "OV1_BUF0_U_PNTR",                W218X_OV1_BUF0_U_PNTR,              w218x_ov1_buf0_u_pntr_fields,               ARRAY_SIZE(w218x_ov1_buf0_u_pntr_fields) },
+    { "OV1_BUF0_V_PNTR",                W218X_OV1_BUF0_V_PNTR,              w218x_ov1_buf0_v_pntr_fields,               ARRAY_SIZE(w218x_ov1_buf0_v_pntr_fields) },
+    { "OV1_BUF1_Y_PNTR",                W218X_OV1_BUF1_Y_PNTR,              w218x_ov1_buf1_y_pntr_fields,               ARRAY_SIZE(w218x_ov1_buf1_y_pntr_fields) },
+    { "OV1_BUF1_U_PNTR",                W218X_OV1_BUF1_U_PNTR,              w218x_ov1_buf1_u_pntr_fields,               ARRAY_SIZE(w218x_ov1_buf1_u_pntr_fields) },
+    { "OV1_BUF1_V_PNTR",                W218X_OV1_BUF1_V_PNTR,              w218x_ov1_buf1_v_pntr_fields,               ARRAY_SIZE(w218x_ov1_buf1_v_pntr_fields) },
+    { "OV1_BUF2_Y_PNTR",                W218X_OV1_BUF2_Y_PNTR,              w218x_ov1_buf2_y_pntr_fields,               ARRAY_SIZE(w218x_ov1_buf2_y_pntr_fields) },
+    { "OV1_BUF2_U_PNTR",                W218X_OV1_BUF2_U_PNTR,              w218x_ov1_buf2_u_pntr_fields,               ARRAY_SIZE(w218x_ov1_buf2_u_pntr_fields) },
+    { "OV1_BUF2_V_PNTR",                W218X_OV1_BUF2_V_PNTR,              w218x_ov1_buf2_v_pntr_fields,               ARRAY_SIZE(w218x_ov1_buf2_v_pntr_fields) },
+    { "OV1_BUF_SELECT",                 W218X_OV1_BUF_SELECT,               w218x_ov1_buf_select_fields,                ARRAY_SIZE(w218x_ov1_buf_select_fields) },
     { "OV1_DB_BUF_CNTL",                W218X_OV1_DB_BUF_CNTL,              w218x_ov1_db_buf_cntl_fields,               ARRAY_SIZE(w218x_ov1_db_buf_cntl_fields) },
+    { "OV1_BUF_SOURCE",                 W218X_OV1_BUF_SOURCE,               w218x_ov1_buf_source_fields,                ARRAY_SIZE(w218x_ov1_buf_source_fields) },
+    { "OV1_ROTATE",                     W218X_OV1_ROTATE,                   w218x_ov1_rotate_fields,                    ARRAY_SIZE(w218x_ov1_rotate_fields) },
+    { "OV1_SCALE_CNTL",                 W218X_OV1_SCALE_CNTL,               w218x_ov1_scale_cntl_fields,                ARRAY_SIZE(w218x_ov1_scale_cntl_fields) },
+    { "OV1_H_STEP",                     W218X_OV1_H_STEP,                   w218x_ov1_h_step_fields,                    ARRAY_SIZE(w218x_ov1_h_step_fields) },
+    { "OV1_V_STEP",                     W218X_OV1_V_STEP,                   w218x_ov1_v_step_fields,                    ARRAY_SIZE(w218x_ov1_v_step_fields) },
+    { "OV1_SRC_WIDTH",                  W218X_OV1_SRC_WIDTH,                w218x_ov1_src_width_fields,                 ARRAY_SIZE(w218x_ov1_src_width_fields) },
+    { "OV1_SRC_HEIGHT",                 W218X_OV1_SRC_HEIGHT,               w218x_ov1_src_height_fields,                ARRAY_SIZE(w218x_ov1_src_height_fields) },
+    { "MMREG_670",                      W218X_MMREG_670,                    w218x_mmreg_670_fields,                     ARRAY_SIZE(w218x_mmreg_670_fields) },
+    { "OV1_GRAPHIC_KEY",                W218X_OV1_GRAPHIC_KEY,              w218x_ov1_graphic_key_fields,               ARRAY_SIZE(w218x_ov1_graphic_key_fields) },
+    { "OV1_VIDEO_KEY",                  W218X_OV1_VIDEO_KEY,                w218x_ov1_video_key_fields,                 ARRAY_SIZE(w218x_ov1_video_key_fields) },
+    { "MMREG_67C",                      W218X_MMREG_67C,                    w218x_mmreg_67c_fields,                     ARRAY_SIZE(w218x_mmreg_67c_fields) },
     { "CLI_OFFSET",                     W218X_CLI_OFFSET,                   w218x_cli_offset_fields,                    ARRAY_SIZE(w218x_cli_offset_fields) },
     { "CLI_COMMAND_LENGTH",             W218X_CLI_COMMAND_LENGTH,           w218x_cli_command_length_fields,            ARRAY_SIZE(w218x_cli_command_length_fields) },
     { "CLI_DATA_LENGTH",                W218X_CLI_DATA_LENGTH,              w218x_cli_data_length_fields,               ARRAY_SIZE(w218x_cli_data_length_fields) },
@@ -3941,6 +4149,7 @@ static const DebugReg w218x_regs[] = {
     { "RTDMA_VP_RD_WATERMARK",          W218X_RTDMA_VP_RD_WATERMARK,        w218x_rtdma_vp_rd_watermark_fields,         ARRAY_SIZE(w218x_rtdma_vp_rd_watermark_fields) },
     { "RTDMA_VP_RD_INT_CNTRL",          W218X_RTDMA_VP_RD_INT_CNTRL,        w218x_rtdma_vp_rd_int_cntrl_fields,         ARRAY_SIZE(w218x_rtdma_vp_rd_int_cntrl_fields) },
     { "RTDMA_VP_RD_STA_ACK",            W218X_RTDMA_VP_RD_STA_ACK,          w218x_rtdma_vp_rd_sta_ack_fields,           ARRAY_SIZE(w218x_rtdma_vp_rd_sta_ack_fields) },
+    { "MMREG_13EC",                     W218X_MMREG_13EC,                   w218x_mmreg_13ec_fields,                    ARRAY_SIZE(w218x_mmreg_13ec_fields) },
     { "RTDMA_CNTL",                     W218X_RTDMA_CNTL,                   w218x_rtdma_cntl_fields,                    ARRAY_SIZE(w218x_rtdma_cntl_fields) },
     { "MMREG_13F4",                     W218X_MMREG_13F4,                   w218x_mmreg_13f4_fields,                    ARRAY_SIZE(w218x_mmreg_13f4_fields) },
     { "MMREG_1D0C",                     W218X_MMREG_1D0C,                   w218x_mmreg_1d0c_fields,                    ARRAY_SIZE(w218x_mmreg_1d0c_fields) },

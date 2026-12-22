@@ -11,18 +11,38 @@
 /* Measured on a W2182 with the multiplier field at its reset value 0. */
 #define PLL_32_RESET_HZ 10280000
 
-/*
- * Measured on a W2182: the test counter runs for 141 reference periods while PLL2 is stopped and for 19 while it
- * runs. With PLL2 at 8 times the reference it reads the counts below for the PLL_DACTAL codes 0 to 15; code 0
- * gives the nominal frequency, and 0 stands for no output.
- */
+/* Measured on a W2182: the reference periods of the clock test while PLL2 is stopped. */
 #define TEST_WINDOW_PLL2_STOPPED 141
-#define TEST_WINDOW_PLL2_RUNNING 19
-#define PLL2_NOMINAL_COUNT 152
 
-static const uint8_t PLL2_DACTAL_COUNTS[] = {
-    152, 0, 0, 0, 183, 127, 0, 0, 191, 159, 124, 105, 192, 168, 136, 119,
+#define PLL2_PVG_CODES 8
+#define PLL2_IOFFSET_CODES 4
+#define PLL2_VCOFR_PERCENT 70
+
+typedef struct VcoRange VcoRange;
+
+/* In tenths of the reference clock. */
+struct VcoRange {
+    uint32_t min;
+    uint32_t max;
 };
+
+/* Measured on a W2182, by PLL_PVG and PLL_IOFFSET. */
+static const VcoRange VCO_RANGES[PLL2_PVG_CODES][PLL2_IOFFSET_CODES] = {
+    { { 35, 103 }, { 45, 110 }, { 57, 118 }, { 64, 123 } },
+    { { 45, 140 }, { 63, 146 }, { 78, 155 }, { 92, 165 } },
+    { { 57, 169 }, { 80, 176 }, { 98, 189 }, { 113, 194 } },
+    { { 69, 195 }, { 95, 207 }, { 115, 216 }, { 128, 220 } },
+    { { 79, 215 }, { 103, 225 }, { 128, 234 }, { 150, 246 } },
+    { { 88, 236 }, { 116, 244 }, { 143, 258 }, { 164, 267 } },
+    { { 95, 249 }, { 130, 262 }, { 157, 270 }, { 178, 278 } },
+    { { 107, 265 }, { 138, 276 }, { 164, 282 }, { 194, 285 } },
+};
+
+/*
+ * Measured on a W2182: the PLL_DACTAL codes other than 0 open the loop and set the VCO to a fixed place in its range,
+ * here in percent. The codes that are 0 here stop it.
+ */
+static const uint8_t VCO_DACTAL_PERCENTS[] = { 0, 0, 0, 0, 100, 40, 0, 0, 100, 75, 41, 27, 100, 85, 51, 41 };
 
 uint32_t w218x_clock_get_reference_hz(W218xState *s) {
     uint32_t div = s->mm[W218X_PLL_32_REF_FB_DIV / 4];
@@ -37,19 +57,39 @@ static bool clock_is_pll2_running(W218xState *s) {
     return !(s->mm[W218X_PLL_CNTL / 4] & (W218X_PLL_CNTL_PLL_PWDN | W218X_PLL_CNTL_PLL_RESET));
 }
 
+/* Measured on a W2182: PLL_VCOFR lowers the whole range. */
+static VcoRange clock_get_vco_range(uint32_t control) {
+    uint32_t pvg = (control & W218X_PLL_CNTL_PLL_PVG) >> W218X_PLL_CNTL_PLL_PVG_SHIFT;
+    uint32_t ioffset = (control & W218X_PLL_CNTL_PLL_IOFFSET) >> W218X_PLL_CNTL_PLL_IOFFSET_SHIFT;
+    VcoRange range = VCO_RANGES[pvg][ioffset];
+
+    if (control & W218X_PLL_CNTL_PLL_VCOFR) {
+        range.min = range.min * PLL2_VCOFR_PERCENT / 100;
+        range.max = range.max * PLL2_VCOFR_PERCENT / 100;
+    }
+    return range;
+}
+
 static uint64_t clock_get_pll2_hz(W218xState *s) {
     if (!clock_is_pll2_running(s))
         return 0;
+
+    uint32_t control = s->mm[W218X_PLL_CNTL / 4];
+    uint32_t dactal = (control & W218X_PLL_CNTL_PLL_DACTAL) >> W218X_PLL_CNTL_PLL_DACTAL_SHIFT;
+    uint64_t reference_hz = w218x_clock_get_reference_hz(s);
+    VcoRange range = clock_get_vco_range(control);
+
+    if (dactal) {
+        uint32_t percent = VCO_DACTAL_PERCENTS[dactal];
+        return percent ? reference_hz * (range.min + (range.max - range.min) * percent / 100) / 10 : 0;
+    }
 
     uint32_t div = s->mm[W218X_PLL_REF_FB_DIV / 4];
     uint32_t reference_div = (div & W218X_PLL_REF_FB_DIV_PLL_REF_DIV) + 1;
     uint32_t feedback_div =
         ((div & W218X_PLL_REF_FB_DIV_PLL_FB_DIV_INT) >> W218X_PLL_REF_FB_DIV_PLL_FB_DIV_INT_SHIFT) + 1;
-    uint32_t control = s->mm[W218X_PLL_CNTL / 4];
-    uint32_t dactal = (control & W218X_PLL_CNTL_PLL_DACTAL) >> W218X_PLL_CNTL_PLL_DACTAL_SHIFT;
-    uint64_t nominal_hz = (uint64_t) w218x_clock_get_reference_hz(s) * feedback_div / reference_div;
-
-    return nominal_hz * PLL2_DACTAL_COUNTS[dactal] / PLL2_NOMINAL_COUNT;
+    return CLAMP(reference_hz * feedback_div / reference_div, reference_hz * range.min / 10,
+        reference_hz * range.max / 10);
 }
 
 static bool clock_is_system_from_pll2(W218xState *s) {
@@ -125,6 +165,13 @@ static uint64_t clock_get_tested_hz(W218xState *s) {
     }
 }
 
+/* Measured on a W2182: with a running PLL2 the test takes as long as its lock time, and the count wraps. */
+static uint32_t clock_get_test_window(W218xState *s) {
+    if (!clock_is_pll2_running(s))
+        return TEST_WINDOW_PLL2_STOPPED;
+    return (s->mm[W218X_PLL_REF_FB_DIV / 4] >> W218X_PLL_REF_FB_DIV_PLL_LOCK_TIME_SHIFT) + 1;
+}
+
 void w218x_clock_test_write(W218xState *s, uint32_t value) {
     uint32_t old_value = s->mm[W218X_CLK_TEST_CNTL / 4];
 
@@ -133,11 +180,10 @@ void w218x_clock_test_write(W218xState *s, uint32_t value) {
     if (!(value & ~old_value & W218X_CLK_TEST_CNTL_START_CHECK_FREQ))
         return;
 
-    uint32_t window = clock_is_pll2_running(s) ? TEST_WINDOW_PLL2_RUNNING : TEST_WINDOW_PLL2_STOPPED;
+    uint32_t window = clock_get_test_window(s);
     uint32_t reference_hz = w218x_clock_get_reference_hz(s);
-    uint64_t count = (clock_get_tested_hz(s) * window + reference_hz / 2) / reference_hz;
+    s->clock_test_count = (clock_get_tested_hz(s) * window + reference_hz / 2) / reference_hz;
 
-    s->clock_test_count = MIN(count, UINT8_MAX);
     s->clock_test_done_ns =
         qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + muldiv64(window, NANOSECONDS_PER_SECOND, reference_hz);
 }
