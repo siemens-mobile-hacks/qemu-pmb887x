@@ -17,7 +17,9 @@
 #define TYPE_SD_SLOT "sd-slot"
 OBJECT_DECLARE_SIMPLE_TYPE(SDSlot, SD_SLOT)
 
-#define SD_STANDARD_CAPACITY_MAX (2 * GiB)
+#define SDSC_CAPACITY_MAX (2 * GiB)
+#define SDHC_CAPACITY_MAX (32 * GiB)
+#define MMC3_CAPACITY_MAX (2 * GiB)
 
 struct SDSlot {
     DeviceState parent_obj;
@@ -43,26 +45,48 @@ static uint8_t sd_slot_get_wired_dat_lines(SDSlot *s) {
     return lines;
 }
 
-static const char *sd_slot_get_card_profile(bool is_mmc, BlockBackend *blk) {
-    if (is_mmc)
-        return "mmc-512mb";
-    return blk && blk_getlength(blk) > SD_STANDARD_CAPACITY_MAX ? "sdhc-4gb" : "sd-2gb";
+static const char *sd_slot_get_card_type(SDSlot *s, BlockBackend *blk) {
+    int64_t size = blk ? blk_getlength(blk) : 0;
+
+    if (!s->card_type || !strcmp(s->card_type, "sd")) {
+        if (size > SDHC_CAPACITY_MAX)
+            return "sdxc";
+        return size > SDSC_CAPACITY_MAX ? "sdhc" : "sdsc";
+    }
+    if (!strcmp(s->card_type, "mmc"))
+        return size > MMC3_CAPACITY_MAX ? "mmc4" : "mmc3";
+    return s->card_type;
+}
+
+static const char *sd_slot_find_card_profile(const char *card_type) {
+    static const char *const PROFILES[][2] = {
+        { "sdsc", "sd-2gb" },
+        { "sdhc", "sdhc-4gb" },
+        { "sdxc", "sdxc-128gb" },
+        { "mmc3", "mmc-512mb" },
+        { "mmc4", "mmc4-256mb" },
+    };
+
+    for (size_t i = 0; i < ARRAY_SIZE(PROFILES); i++) {
+        if (!strcmp(card_type, PROFILES[i][0]))
+            return PROFILES[i][1];
+    }
+    return NULL;
 }
 
 static DeviceState *sd_slot_create_card(QDevBusPort *port, Error **errp) {
     SDSlot *s = SD_SLOT(port->dev);
-    bool is_mmc = s->card_type && !strcmp(s->card_type, "mmc");
+    DriveInfo *drive = drive_get(IF_SD, 0, s->index);
+    BlockBackend *blk = drive ? blk_by_legacy_dinfo(drive) : NULL;
+    const char *profile = sd_slot_find_card_profile(sd_slot_get_card_type(s, blk));
 
-    if (s->card_type && !is_mmc && strcmp(s->card_type, "sd")) {
-        error_setg(errp, "unknown card type '%s', expected 'sd' or 'mmc'", s->card_type);
+    if (!profile) {
+        error_setg(errp, "unknown card type '%s', expected sd, sdsc, sdhc, sdxc, mmc, mmc3 or mmc4", s->card_type);
         return NULL;
     }
 
     DeviceState *card = qdev_new("sdmmc-card");
-    DriveInfo *drive = drive_get(IF_SD, 0, s->index);
-    BlockBackend *blk = drive ? blk_by_legacy_dinfo(drive) : NULL;
-
-    qdev_prop_set_string(card, "profile", sd_slot_get_card_profile(is_mmc, blk));
+    qdev_prop_set_string(card, "profile", profile);
     if (s->state_file)
         qdev_prop_set_string(card, "state-file", s->state_file);
     qdev_prop_set_uint8(card, "wired-dat-lines", sd_slot_get_wired_dat_lines(s));

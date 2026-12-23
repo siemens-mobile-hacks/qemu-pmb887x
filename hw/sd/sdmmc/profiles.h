@@ -4,6 +4,7 @@
 
 #define SDMMC_REGISTER_SIZE 16
 #define SDMMC_SCR_SIZE 8
+#define SDMMC_EXT_CSD_SIZE 512
 
 typedef enum SdmmcCardType SdmmcCardType;
 typedef struct SdmmcProfile SdmmcProfile;
@@ -22,6 +23,7 @@ struct SdmmcProfile {
     uint8_t cid[SDMMC_REGISTER_SIZE - 1];
     uint8_t csd[SDMMC_REGISTER_SIZE - 1];
     uint8_t scr[SDMMC_SCR_SIZE];
+    uint8_t ext_csd[SDMMC_EXT_CSD_SIZE];
 };
 
 const SdmmcProfile *sdmmc_find_profile(const char *name);

@@ -30,7 +30,14 @@ OBJECT_DECLARE_SIMPLE_TYPE(SdmmcCard, SDMMC_CARD)
 #define SDMMC_CSD_READ_BL_LEN_1K        10
 #define SDMMC_CSD_HIGH_CAPACITY         1
 #define SDMMC_HIGH_CAPACITY_UNIT        (512 * KiB)
-#define SDMMC_HIGH_CAPACITY_MAX         (32 * GiB)
+#define SDMMC_HIGH_CAPACITY_MAX         (2 * TiB)
+#define SDMMC_BYTE_ADDRESSED_MAX        (2 * GiB)
+#define SDMMC_MMC_SPEC_4_0              4
+#define SDMMC_MMC_POWER_CLASS_MAX       10
+#define SDMMC_MMC_CARD_TYPE_52MHZ       BIT(1)
+#define SDMMC_MMC_CLOCK_26MHZ_HZ        26000000
+#define SDMMC_MMC_CLOCK_52MHZ_HZ        52000000
+#define SDMMC_EXT_CSD_MODES_SIZE        192
 #define SDMMC_SD_RCA_STEP               0x4567
 #define SDMMC_MMC_DEFAULT_RCA           1
 #define SDMMC_OCR_POWER_UP              BIT(31)
@@ -38,7 +45,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(SdmmcCard, SDMMC_CARD)
 #define SDMMC_OCR_VOLTAGES              MAKE_64BIT_MASK(0, 24)
 #define SDMMC_IF_COND_VOLTAGE_2V7_3V6   1
 #define SDMMC_SD_SPEC_2_00              2
+#define SDMMC_SCR_SPEED_CLASS_CONTROL   BIT(0)
 #define SDMMC_CURRENT_STATE_SHIFT       9
+#define SDMMC_SWITCH_ERROR              BIT(7)
 #define SDMMC_CSD_FLAGS_OFFSET          14
 #define SDMMC_LOCK_HEADER_SIZE          2
 #define SDMMC_LOCK_MODE_MASK            0xF
@@ -102,6 +111,22 @@ enum SdmmcResponse {
     SDMMC_RESPONSE_R7,
 };
 
+enum SdmmcSwitchAccess {
+    SDMMC_SWITCH_COMMAND_SET,
+    SDMMC_SWITCH_SET_BITS,
+    SDMMC_SWITCH_CLEAR_BITS,
+    SDMMC_SWITCH_WRITE_BYTE,
+};
+
+enum SdmmcExtCsdField {
+    SDMMC_EXT_CSD_BUS_WIDTH = 183,
+    SDMMC_EXT_CSD_HS_TIMING = 185,
+    SDMMC_EXT_CSD_POWER_CLASS = 187,
+    SDMMC_EXT_CSD_CMD_SET = 191,
+    SDMMC_EXT_CSD_CARD_TYPE = 196,
+    SDMMC_EXT_CSD_SEC_COUNT = 212,
+};
+
 enum SdmmcEraseStep {
     SDMMC_ERASE_NONE,
     SDMMC_ERASE_HAS_START,
@@ -156,9 +181,11 @@ struct SdmmcCard {
     uint32_t ocr;
     uint8_t cid[SDMMC_REGISTER_SIZE];
     uint8_t csd[SDMMC_REGISTER_SIZE];
+    uint8_t ext_csd[SDMMC_EXT_CSD_SIZE];
 
     uint64_t size;
     bool is_high_capacity;
+    bool has_ext_csd;
     uint32_t command_classes;
     uint32_t default_block_size;
     uint32_t erase_unit_size;
@@ -180,7 +207,7 @@ struct SdmmcCard {
     uint16_t rca;
     uint32_t block_size;
     uint32_t lock_block_size;
-    bool is_wide_bus;
+    uint8_t dat_lines;
     bool is_app_command_expected;
     bool response_has_crc;
     bool is_if_cond_accepted;
@@ -290,6 +317,15 @@ static bool sdmmc_csd_set_high_capacity(uint8_t *csd, uint64_t size) {
         return false;
 
     sdmmc_register_set(csd, 69, 48, size / SDMMC_HIGH_CAPACITY_UNIT - 1);
+    return true;
+}
+
+static bool sdmmc_ext_csd_set_capacity(SdmmcCard *card, uint64_t size) {
+    if (size / SDMMC_SECTOR_SIZE > UINT32_MAX || !QEMU_IS_ALIGNED(size, SDMMC_HIGH_CAPACITY_UNIT))
+        return false;
+
+    stl_le_p(&card->ext_csd[SDMMC_EXT_CSD_SEC_COUNT], size / SDMMC_SECTOR_SIZE);
+    sdmmc_register_set(card->csd, 73, 62, SDMMC_CSD_C_SIZE_MAX - 1);
     return true;
 }
 
@@ -673,7 +709,8 @@ static void sdmmc_enter_idle(SdmmcCard *card) {
     card->block_size = card->default_block_size;
     card->lock_block_size = card->default_block_size;
     card->is_force_erasing = false;
-    card->is_wide_bus = false;
+    card->dat_lines = 0b0001;
+    memcpy(card->ext_csd, card->profile->ext_csd, SDMMC_EXT_CSD_MODES_SIZE);
     card->is_app_command_expected = false;
     card->preset_blocks = 0;
     card->written_blocks = 0;
@@ -689,7 +726,10 @@ static enum SdmmcResponse sdmmc_send_op_cond(SdmmcCard *card, uint32_t argument)
     uint32_t host_voltages = argument & SDMMC_OCR_VOLTAGES;
     if (host_voltages == 0)
         return SDMMC_RESPONSE_R3;
-    if ((host_voltages & card->ocr) == 0) {
+    bool is_mmc = card->profile->type == SDMMC_CARD_MMC;
+    bool is_host_high_capacity = (argument & SDMMC_OCR_HIGH_CAPACITY) != 0;
+    bool is_addressing_mismatch = is_mmc && card->is_high_capacity && !is_host_high_capacity;
+    if ((host_voltages & card->ocr) == 0 || is_addressing_mismatch) {
         card->state = SDMMC_STATE_INACTIVE;
         return SDMMC_RESPONSE_NONE;
     }
@@ -700,7 +740,7 @@ static enum SdmmcResponse sdmmc_send_op_cond(SdmmcCard *card, uint32_t argument)
         card->init_end_ns = now_ns + SDMMC_INIT_NS;
     }
     bool can_host_use_card = !card->is_high_capacity ||
-        (card->is_if_cond_accepted && (argument & SDMMC_OCR_HIGH_CAPACITY) != 0);
+        (is_host_high_capacity && (is_mmc || card->is_if_cond_accepted));
     if (now_ns >= card->init_end_ns && can_host_use_card) {
         card->ocr |= SDMMC_OCR_POWER_UP | (card->is_high_capacity ? SDMMC_OCR_HIGH_CAPACITY : 0);
         card->state = SDMMC_STATE_READY;
@@ -817,6 +857,13 @@ static enum SdmmcResponse sdmmc_write_block(SdmmcCard *card, uint32_t argument) 
 
 static enum SdmmcResponse sdmmc_write_multiple_block(SdmmcCard *card, uint32_t argument) {
     return sdmmc_write_start(card, argument, card->preset_blocks);
+}
+
+static enum SdmmcResponse sdmmc_sd_speed_class_control(SdmmcCard *card, uint32_t _argument) {
+    if ((card->profile->scr[3] & SDMMC_SCR_SPEED_CLASS_CONTROL) == 0)
+        return sdmmc_reject_command(card);
+    sdmmc_program_start(card, 1);
+    return SDMMC_RESPONSE_R1;
 }
 
 static enum SdmmcResponse sdmmc_mmc_set_block_count(SdmmcCard *card, uint32_t argument) {
@@ -1085,19 +1132,80 @@ static enum SdmmcResponse sdmmc_sd_switch_function(SdmmcCard *card, uint32_t arg
     return sdmmc_register_read_start(card, SDMMC_SWITCH_STATUS_SIZE);
 }
 
+static bool sdmmc_mmc_mode_write(SdmmcCard *card, unsigned index, uint8_t value) {
+    static const uint8_t BUS_WIDTH_DAT_LINES[] = { 0b0001, 0b1111, 0b11111111 };
+
+    switch (index) {
+        case SDMMC_EXT_CSD_BUS_WIDTH:
+            if (value >= ARRAY_SIZE(BUS_WIDTH_DAT_LINES))
+                return false;
+            card->dat_lines = BUS_WIDTH_DAT_LINES[value];
+            break;
+        case SDMMC_EXT_CSD_HS_TIMING:
+            if (value > 1)
+                return false;
+            break;
+        case SDMMC_EXT_CSD_POWER_CLASS:
+            if (value > SDMMC_MMC_POWER_CLASS_MAX)
+                return false;
+            break;
+        default:
+            return false;
+    }
+    card->ext_csd[index] = value;
+    return true;
+}
+
+static bool sdmmc_mmc_switch_execute(SdmmcCard *card, uint32_t argument) {
+    unsigned index = extract32(argument, 16, 8);
+    uint8_t value = extract32(argument, 8, 8);
+
+    switch ((enum SdmmcSwitchAccess) extract32(argument, 24, 2)) {
+        case SDMMC_SWITCH_COMMAND_SET:
+            if (extract32(argument, 0, 3) != 0)
+                return false;
+            card->ext_csd[SDMMC_EXT_CSD_CMD_SET] = 1;
+            return true;
+        case SDMMC_SWITCH_SET_BITS:
+            return sdmmc_mmc_mode_write(card, index, card->ext_csd[index] | value);
+        case SDMMC_SWITCH_CLEAR_BITS:
+            return sdmmc_mmc_mode_write(card, index, card->ext_csd[index] & ~value);
+        case SDMMC_SWITCH_WRITE_BYTE:
+            return sdmmc_mmc_mode_write(card, index, value);
+    }
+    g_assert_not_reached();
+}
+
+static enum SdmmcResponse sdmmc_mmc_switch(SdmmcCard *card, uint32_t argument) {
+    if (!card->has_ext_csd)
+        return sdmmc_reject_command(card);
+    if (!sdmmc_mmc_switch_execute(card, argument))
+        card->next_response_errors |= SDMMC_SWITCH_ERROR;
+    sdmmc_program_start(card, 1);
+    return SDMMC_RESPONSE_R1;
+}
+
+static enum SdmmcResponse sdmmc_mmc_send_ext_csd(SdmmcCard *card, uint32_t _argument) {
+    if (!card->has_ext_csd)
+        return sdmmc_reject_command(card);
+    memcpy(card->data, card->ext_csd, SDMMC_EXT_CSD_SIZE);
+    card->data[SDMMC_EXT_CSD_BUS_WIDTH] = 0;
+    return sdmmc_register_read_start(card, SDMMC_EXT_CSD_SIZE);
+}
+
 static enum SdmmcResponse sdmmc_sd_app_cmd(SdmmcCard *card, uint32_t _argument) {
     card->is_app_command_expected = true;
     return SDMMC_RESPONSE_R1;
 }
 
 static enum SdmmcResponse sdmmc_sd_set_bus_width(SdmmcCard *card, uint32_t argument) {
-    card->is_wide_bus = extract32(argument, 0, 2) == 2;
+    card->dat_lines = extract32(argument, 0, 2) == 2 ? 0b1111 : 0b0001;
     return SDMMC_RESPONSE_R1;
 }
 
 static enum SdmmcResponse sdmmc_sd_status(SdmmcCard *card, uint32_t _argument) {
     memset(card->data, 0, SDMMC_SD_STATUS_SIZE);
-    card->data[0] = card->is_wide_bus ? 2 << 6 : 0;
+    card->data[0] = card->dat_lines == 0b1111 ? 2 << 6 : 0;
     return sdmmc_register_read_start(card, SDMMC_SD_STATUS_SIZE);
 }
 
@@ -1137,6 +1245,7 @@ static const SdmmcCommand SDMMC_SD_COMMANDS[SDMMC_COMMANDS] = {
     [16] = { sdmmc_set_blocklen, SDMMC_CLASS_READ, SDMMC_IN_TRANSFER, .works_when_locked = true },
     [17] = { sdmmc_read_single_block, SDMMC_CLASS_READ, SDMMC_IN_TRANSFER },
     [18] = { sdmmc_read_multiple_block, SDMMC_CLASS_READ, SDMMC_IN_TRANSFER },
+    [20] = { sdmmc_sd_speed_class_control, SDMMC_CLASS_WRITE, SDMMC_IN_TRANSFER },
     [24] = { sdmmc_write_block, SDMMC_CLASS_WRITE, SDMMC_IN_TRANSFER },
     [25] = { sdmmc_write_multiple_block, SDMMC_CLASS_WRITE, SDMMC_IN_TRANSFER },
     [27] = { sdmmc_program_csd, SDMMC_CLASS_WRITE, SDMMC_IN_TRANSFER },
@@ -1168,7 +1277,9 @@ static const SdmmcCommand SDMMC_MMC_COMMANDS[SDMMC_COMMANDS] = {
     [1] = { sdmmc_send_op_cond, SDMMC_CLASS_BASIC, SDMMC_IN_IDLE },
     [2] = { sdmmc_all_send_cid, SDMMC_CLASS_BASIC, SDMMC_IN_READY },
     [3] = { sdmmc_mmc_set_relative_addr, SDMMC_CLASS_BASIC, SDMMC_IN_IDENT },
+    [6] = { sdmmc_mmc_switch, SDMMC_CLASS_BASIC, SDMMC_IN_TRANSFER },
     [7] = { sdmmc_select_card, SDMMC_CLASS_BASIC, SDMMC_IN_ADDRESSED & ~SDMMC_IN_RECEIVE },
+    [8] = { sdmmc_mmc_send_ext_csd, SDMMC_CLASS_BASIC, SDMMC_IN_TRANSFER },
     [9] = { sdmmc_send_csd, SDMMC_CLASS_BASIC, SDMMC_IN_STANDBY, .is_addressed = true },
     [10] = { sdmmc_send_cid, SDMMC_CLASS_BASIC, SDMMC_IN_STANDBY, .is_addressed = true },
     [12] = { sdmmc_stop_transmission, SDMMC_CLASS_BASIC, SDMMC_IN_DATA | SDMMC_IN_RECEIVE },
@@ -1205,7 +1316,12 @@ static bool sdmmc_is_command_unlocked(SdmmcCard *card, const SdmmcCommand *comma
 
 static uint32_t sdmmc_get_clock_limit_hz(SdmmcCard *card) {
     bool is_identification = (SDMMC_IN_IDENTIFICATION & BIT(card->state)) != 0;
-    return is_identification ? SDMMC_IDENTIFICATION_CLOCK_HZ : card->max_clock_hz;
+    if (is_identification)
+        return SDMMC_IDENTIFICATION_CLOCK_HZ;
+    if (card->ext_csd[SDMMC_EXT_CSD_HS_TIMING] == 0)
+        return card->max_clock_hz;
+    bool is_52mhz_card = (card->ext_csd[SDMMC_EXT_CSD_CARD_TYPE] & SDMMC_MMC_CARD_TYPE_52MHZ) != 0;
+    return is_52mhz_card ? SDMMC_MMC_CLOCK_52MHZ_HZ : SDMMC_MMC_CLOCK_26MHZ_HZ;
 }
 
 static bool sdmmc_receive_command(SdmmcCard *card, uint32_t index, uint32_t clock_hz) {
@@ -1377,8 +1493,7 @@ static uint8_t sdmmc_get_dat_lines(SDState *sd) {
 
 static bool sdmmc_can_transfer_on(SDState *sd, uint8_t host_dat_lines) {
     SdmmcCard *card = SDMMC_CARD(sd);
-    uint8_t card_dat_lines = card->is_wide_bus ? 0b1111 : 0b0001;
-    return host_dat_lines == card_dat_lines && (host_dat_lines & ~card->wired_dat_lines) == 0;
+    return host_dat_lines == card->dat_lines && (host_dat_lines & ~card->wired_dat_lines) == 0;
 }
 
 static void sdmmc_set_voltage(SDState *sd, uint16_t millivolts) {
@@ -1414,8 +1529,15 @@ static bool sdmmc_open_image(SdmmcCard *card, Error **errp) {
         return false;
     }
 
-    bool is_representable = card->is_high_capacity ? sdmmc_csd_set_high_capacity(card->csd, size) :
-        sdmmc_csd_set_capacity(card->csd, size);
+    bool is_representable;
+    if (card->has_ext_csd && size > SDMMC_BYTE_ADDRESSED_MAX) {
+        card->is_high_capacity = true;
+        is_representable = sdmmc_ext_csd_set_capacity(card, size);
+    } else if (card->is_high_capacity) {
+        is_representable = sdmmc_csd_set_high_capacity(card->csd, size);
+    } else {
+        is_representable = sdmmc_csd_set_capacity(card->csd, size);
+    }
     if (!is_representable) {
         error_setg(errp, "card '%s' cannot have an image of %" PRId64 " bytes", card->profile->name, size);
         return false;
@@ -1440,6 +1562,9 @@ static void sdmmc_realize(DeviceState *dev, Error **errp) {
     card->ocr = card->profile->ocr;
     memcpy(card->cid, card->profile->cid, sizeof(card->profile->cid));
     memcpy(card->csd, card->profile->csd, sizeof(card->profile->csd));
+    memcpy(card->ext_csd, card->profile->ext_csd, sizeof(card->ext_csd));
+    card->has_ext_csd = card->profile->type == SDMMC_CARD_MMC &&
+        sdmmc_register_get(card->csd, 125, 122) >= SDMMC_MMC_SPEC_4_0;
     card->is_high_capacity = card->profile->type == SDMMC_CARD_SD &&
         sdmmc_register_get(card->csd, 127, 126) == SDMMC_CSD_HIGH_CAPACITY;
     card->has_medium = card->blk && blk_is_inserted(card->blk);
