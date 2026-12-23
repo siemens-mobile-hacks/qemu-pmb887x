@@ -384,8 +384,7 @@ bool arm_cpu_tlb_fill_align(CPUState *cs, CPUTLBEntryFull *out, vaddr address,
     if (access_type == MMU_INST_FETCH && !cpu->env.thumb &&
         (address & 3)) {
         fi->type = ARMFault_Alignment;
-    } else if (!arm_feature(&cpu->env, ARM_FEATURE_V5) &&
-               (address & ((1 << memop_alignment_bits(memop)) - 1))) {
+    } else if (address & ((1 << memop_alignment_bits(memop)) - 1)) {
         fi->type = ARMFault_Alignment;
     } else if (get_phys_addr(&cpu->env, address, access_type, memop,
                              core_to_arm_mmu_idx(&cpu->env, mmu_idx),

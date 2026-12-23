@@ -8272,8 +8272,10 @@ void cpsr_write(CPUARMState *env, uint32_t val, uint32_t mask,
     uint32_t changed_daif;
     bool rebuild_hflags;
 
-    // PMB887X: real hardware just ignores M4
-    val |= 0x10;
+    /* Without the 26-bit modes the ARM926EJ-S keeps M[4] set. */
+    if (unlikely(!(val & 0x10)) && !arm_feature(env, ARM_FEATURE_V6)) {
+        val |= 0x10;
+    }
     rebuild_hflags = (write_type != CPSRWriteRaw) &&
         ((cpsr_read(env) ^ val) & mask & (CPSR_M | CPSR_E | CPSR_IL | CPSR_PAN));
 

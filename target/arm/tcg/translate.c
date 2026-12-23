@@ -4030,7 +4030,8 @@ static bool op_load_rr(DisasContext *s, arg_ldst_rr *a,
     addr = op_addr_rr_pre(s, a);
 
     tmp = tcg_temp_new_i32();
-    gen_aa32_ld_i32(s, tmp, addr, mem_idx, mop);
+    gen_aa32_ld_i32(s, tmp, addr, mem_idx,
+                    mop | (s->align_down ? MO_ALIGN_DOWN_ROR : 0));
     disas_set_da_iss(s, mop, issinfo);
 
     /*
@@ -4090,7 +4091,7 @@ static void do_ldrd_load(DisasContext *s, TCGv_i32 addr, int rt, int rt2)
      * like "ldrd r2, r3, [r2]" where rt is also the base register.
      */
     int mem_idx = get_mem_index(s);
-    MemOp opc = MO_64 | MO_ALIGN_4 | MO_ATOM_SUBALIGN | s->be_data;
+    MemOp opc = finalize_memop_atom(s, MO_64 | MO_ALIGN_4, MO_ATOM_SUBALIGN);
     TCGv_va taddr = gen_aa32_addr(s, addr, opc);
     TCGv_i64 t64 = tcg_temp_new_i64();
     TCGv_i32 tmp = tcg_temp_new_i32();
@@ -4145,7 +4146,7 @@ static void do_strd_store(DisasContext *s, TCGv_i32 addr, int rt, int rt2)
      * the higher guarantee always for simplicity.
      */
     int mem_idx = get_mem_index(s);
-    MemOp opc = MO_64 | MO_ALIGN_4 | MO_ATOM_SUBALIGN | s->be_data;
+    MemOp opc = finalize_memop_atom(s, MO_64 | MO_ALIGN_4, MO_ATOM_SUBALIGN);
     TCGv_va taddr = gen_aa32_addr(s, addr, opc);
     TCGv_i32 t1 = load_reg(s, rt);
     TCGv_i32 t2 = load_reg(s, rt2);
@@ -4235,7 +4236,8 @@ static bool op_load_ri(DisasContext *s, arg_ldst_ri *a,
     addr = op_addr_ri_pre(s, a);
 
     tmp = tcg_temp_new_i32();
-    gen_aa32_ld_i32(s, tmp, addr, mem_idx, mop);
+    gen_aa32_ld_i32(s, tmp, addr, mem_idx,
+                    mop | (s->align_down ? MO_ALIGN_DOWN_ROR : 0));
     disas_set_da_iss(s, mop, issinfo);
 
     /*
@@ -4370,14 +4372,25 @@ DO_LDST(STRH, store, MO_UW)
 static bool op_swp(DisasContext *s, arg_SWP *a, MemOp opc)
 {
     TCGv_i32 addr, tmp;
+    TCGv_i32 rotation = NULL;
     TCGv_va taddr;
 
     opc |= s->be_data;
     addr = load_reg(s, a->rn);
+
+    if (s->align_down && (opc & MO_SIZE) == MO_32) {
+        rotation = tcg_temp_new_i32();
+        tcg_gen_andi_i32(rotation, addr, 3);
+        tcg_gen_shli_i32(rotation, rotation, 3);
+        tcg_gen_andi_i32(addr, addr, ~3);
+    }
     taddr = gen_aa32_addr(s, addr, opc);
 
     tmp = load_reg(s, a->rt2);
     tcg_gen_atomic_xchg_i32(tmp, taddr, tmp, get_mem_index(s), opc);
+    if (rotation) {
+        tcg_gen_rotr_i32(tmp, tmp, rotation);
+    }
 
     store_reg(s, a->rt, tmp);
     return true;
@@ -6987,6 +7000,7 @@ static void arm_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
 #endif
     dc->fp_excp_el = EX_TBFLAG_ANY(tb_flags, FPEXC_EL);
     dc->align_mem = EX_TBFLAG_ANY(tb_flags, ALIGN_MEM);
+    dc->align_down = !IS_USER_ONLY && !arm_feature(env, ARM_FEATURE_V6) && !dc->align_mem;
     dc->pstate_il = EX_TBFLAG_ANY(tb_flags, PSTATE__IL);
     dc->fgt_active = EX_TBFLAG_ANY(tb_flags, FGT_ACTIVE);
     dc->fgt_svc = EX_TBFLAG_ANY(tb_flags, FGT_SVC);

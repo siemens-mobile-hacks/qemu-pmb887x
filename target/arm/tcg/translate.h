@@ -203,6 +203,8 @@ typedef struct DisasContext {
     bool hstr_active;
     /* True if memory operations require alignment */
     bool align_mem;
+    /* True if unaligned accesses round the address down (before ARMv6) */
+    bool align_down;
     /* True if PSTATE.IL is set */
     bool pstate_il;
     /* True if PSTATE.SM is set. */
@@ -798,7 +800,9 @@ static inline TCGv_ptr fpstatus_ptr(ARMFPStatusFlavour flavour)
  */
 static inline MemOp finalize_memop_atom(DisasContext *s, MemOp opc, MemOp atom)
 {
-    if (!(opc & MO_AMASK)) {
+    if (s->align_down) {
+        opc |= MO_ALIGN_DOWN | (opc & MO_AMASK ? 0 : MO_ALIGN);
+    } else if (!(opc & MO_AMASK)) {
         opc |= MO_ALIGN | (s->align_mem ? 0 : MO_ALIGN_TLB_ONLY);
     }
     return opc | atom | s->be_data;

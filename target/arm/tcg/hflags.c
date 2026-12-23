@@ -39,6 +39,11 @@ static bool aprofile_require_alignment(CPUARMState *env, int el, uint64_t sctlr)
         return true;
     }
 
+    /* Before ARMv6 only SCTLR.A enables the check. */
+    if (!arm_feature(env, ARM_FEATURE_V6)) {
+        return false;
+    }
+
     /*
      * With PMSA, when the MPU is disabled, all memory types in the
      * default map are Normal, so don't need aligment enforcing.
@@ -608,7 +613,7 @@ static bool rebuild_hflags_a32_pre_v6(CPUARMState *env, CPUARMTBFlags *out)
     } else {
         mmu_idx = ARMMMUIdx_E10_1;
     }
-    if ((sctlr & SCTLR_A) || !(sctlr & SCTLR_M)) {
+    if (sctlr & SCTLR_A) {
         DP_TBFLAG_ANY(flags, ALIGN_MEM, 1);
     }
     if (cpsr & CPSR_IL) {

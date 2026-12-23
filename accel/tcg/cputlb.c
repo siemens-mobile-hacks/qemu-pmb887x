@@ -1780,9 +1780,7 @@ static bool mmu_lookup1(CPUState *cpu, MMULookupPageData *data, MemOp memop,
         /* Alignment has not been checked by tlb_fill_align. */
         int a_bits = memop_tlb_alignment_bits(memop, flags & TLB_CHECK_ALIGNED);
         if (unlikely(addr & ((1 << a_bits) - 1))) {
-            // PMB887x quirks
-            qemu_log_mask(LOG_GUEST_ERROR, "Ignored unaligned access to 0x%08"VADDR_PRIx, addr);
-            // cpu_unaligned_access(cpu, addr, access_type, mmu_idx, ra);
+            cpu_unaligned_access(cpu, addr, access_type, mmu_idx, ra);
         }
     }
 
@@ -1851,8 +1849,11 @@ static bool mmu_lookup(CPUState *cpu, vaddr addr, MemOpIdx oi,
 
     tcg_debug_assert(l->mmu_idx < NB_MMU_MODES);
 
-    l->page[0].addr = addr;
     l->page[0].size = memop_size(l->memop);
+    if (unlikely(addr & (l->page[0].size - 1)) && (l->memop & MO_ALIGN_DOWN)) {
+        addr &= -(vaddr)1 << memop_alignment_bits(l->memop);
+    }
+    l->page[0].addr = addr;
     l->page[1].addr = 0;
     l->page[1].size = 0;
 
@@ -2456,7 +2457,11 @@ static uint32_t do_ld4_mmu(CPUState *cpu, vaddr addr, MemOpIdx oi,
     cpu_req_mo(cpu, TCG_MO_LD_LD | TCG_MO_ST_LD);
     crosspage = mmu_lookup(cpu, addr, oi, ra, access_type, &l);
     if (likely(!crosspage)) {
-        return do_ld_4(cpu, &l.page[0], l.mmu_idx, access_type, l.memop, ra);
+        ret = do_ld_4(cpu, &l.page[0], l.mmu_idx, access_type, l.memop, ra);
+        if (unlikely(addr & 3) && (l.memop & MO_ALIGN_DOWN_ROR)) {
+            ret = ror32(ret, (addr & 3) * 8);
+        }
+        return ret;
     }
 
     ret = do_ld_beN(cpu, &l.page[0], 0, l.mmu_idx, access_type, l.memop, ra);
