@@ -85,6 +85,35 @@ uint32_t w218x_display_read_status(W218xState *s) {
     return w218x_tft_cli_has_cli_clock(s) ? status | W218X_GEN_STATUS_CLI_CLK_SEL : status;
 }
 
+struct DisplayClock {
+    uint32_t enable;
+    uint32_t running;
+};
+
+static const struct DisplayClock DISPLAY_CLOCKS[] = {
+    { 1u << W218X_DISP_CLK_CNTL_CLK_EN_SHIFT, W218X_DISP_CLK_CNTL_PCLK_RUNNING },
+    { 2u << W218X_DISP_CLK_CNTL_CLK_EN_SHIFT, W218X_DISP_CLK_CNTL_UNK5 },
+    { W218X_DISP_CLK_CNTL_UNK2, W218X_DISP_CLK_CNTL_UNK21 },
+    { 1u << W218X_DISP_CLK_CNTL_UNK16_SHIFT, W218X_DISP_CLK_CNTL_SCLK_RUNNING },
+    { 2u << W218X_DISP_CLK_CNTL_UNK16_SHIFT, W218X_DISP_CLK_CNTL_UNK7 },
+    { 4u << W218X_DISP_CLK_CNTL_UNK16_SHIFT, W218X_DISP_CLK_CNTL_UNK20 },
+};
+
+uint32_t w218x_display_read_clock_control(W218xState *s) {
+    uint32_t clock_mode = s->mm[W218X_SCLK_CNTL / 4] & W218X_SCLK_CNTL_SCLK_FORCE_MUX;
+    bool is_gated = clock_mode == W218X_SCLK_CNTL_SCLK_FORCE_MUX_GATED;
+    uint32_t control = s->mm[W218X_DISP_CLK_CNTL / 4];
+    uint32_t value = control;
+
+    for (size_t i = 0; i < ARRAY_SIZE(DISPLAY_CLOCKS); i++) {
+        bool is_running = !is_gated || (control & DISPLAY_CLOCKS[i].enable);
+        value = is_running ? (value | DISPLAY_CLOCKS[i].running) : (value & ~DISPLAY_CLOCKS[i].running);
+    }
+    if (s->mm[W218X_CLI_CNTL / 4] & W218X_CLI_CNTL_EN_CLI)
+        value |= W218X_DISP_CLK_CNTL_UNK20;
+    return value;
+}
+
 /* Raise the CRTC events of the frames that ended since the last call. */
 void w218x_display_sync(W218xState *s) {
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);

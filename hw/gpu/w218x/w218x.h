@@ -435,6 +435,7 @@ int64_t w218x_display_get_line_ns(W218xState *s);
 void w218x_display_handle_vblank(W218xState *s);
 void w218x_display_write_latch(W218xState *s, uint32_t offset, uint32_t value);
 uint32_t w218x_display_read_status(W218xState *s);
+uint32_t w218x_display_read_clock_control(W218xState *s);
 void w218x_display_sync(W218xState *s);
 void w218x_display_update(W218xState *s);
 void w218x_display_init(W218xState *s);

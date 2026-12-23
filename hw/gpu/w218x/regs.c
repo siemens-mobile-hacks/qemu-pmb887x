@@ -308,17 +308,21 @@ static const DebugRegValue w218x_sclk_cntl_fields_sclk_src_sel_values[] = {
     { "PLL2",   W218X_SCLK_CNTL_SCLK_SRC_SEL_PLL2 },
 };
 
+static const DebugRegValue w218x_sclk_cntl_fields_sclk_force_mux_values[] = {
+    { "GATED",  W218X_SCLK_CNTL_SCLK_FORCE_MUX_GATED },
+};
+
 static const DebugRegField w218x_sclk_cntl_fields[] = {
-    { "SCLK_SRC_SEL",           W218X_SCLK_CNTL_SCLK_SRC_SEL,           W218X_SCLK_CNTL_SCLK_SRC_SEL_SHIFT,         w218x_sclk_cntl_fields_sclk_src_sel_values, ARRAY_SIZE(w218x_sclk_cntl_fields_sclk_src_sel_values) },
-    { "UNK2",                   W218X_SCLK_CNTL_UNK2,                   W218X_SCLK_CNTL_UNK2_SHIFT,                 NULL,                                       0 },
-    { "SCLK_POST_DIV_FAST",     W218X_SCLK_CNTL_SCLK_POST_DIV_FAST,     W218X_SCLK_CNTL_SCLK_POST_DIV_FAST_SHIFT,   NULL,                                       0 },
-    { "UNK10",                  W218X_SCLK_CNTL_UNK10,                  W218X_SCLK_CNTL_UNK10_SHIFT,                NULL,                                       0 },
-    { "SCLK_POST_DIV_SLOW",     W218X_SCLK_CNTL_SCLK_POST_DIV_SLOW,     W218X_SCLK_CNTL_SCLK_POST_DIV_SLOW_SHIFT,   NULL,                                       0 },
-    { "DISP_CG_OK2SWITCH_EN",   W218X_SCLK_CNTL_DISP_CG_OK2SWITCH_EN,   W218X_SCLK_CNTL_DISP_CG_OK2SWITCH_EN_SHIFT, NULL,                                       0 },
-    { "SCLK_FORCE_MUX",         W218X_SCLK_CNTL_SCLK_FORCE_MUX,         W218X_SCLK_CNTL_SCLK_FORCE_MUX_SHIFT,       NULL,                                       0 },
-    { "BUSY_EXTEND_MUX",        W218X_SCLK_CNTL_BUSY_EXTEND_MUX,        W218X_SCLK_CNTL_BUSY_EXTEND_MUX_SHIFT,      NULL,                                       0 },
-    { "UNK27",                  W218X_SCLK_CNTL_UNK27,                  W218X_SCLK_CNTL_UNK27_SHIFT,                NULL,                                       0 },
-    { "UNK29",                  W218X_SCLK_CNTL_UNK29,                  W218X_SCLK_CNTL_UNK29_SHIFT,                NULL,                                       0 },
+    { "SCLK_SRC_SEL",           W218X_SCLK_CNTL_SCLK_SRC_SEL,           W218X_SCLK_CNTL_SCLK_SRC_SEL_SHIFT,         w218x_sclk_cntl_fields_sclk_src_sel_values,     ARRAY_SIZE(w218x_sclk_cntl_fields_sclk_src_sel_values) },
+    { "UNK2",                   W218X_SCLK_CNTL_UNK2,                   W218X_SCLK_CNTL_UNK2_SHIFT,                 NULL,                                           0 },
+    { "SCLK_POST_DIV_FAST",     W218X_SCLK_CNTL_SCLK_POST_DIV_FAST,     W218X_SCLK_CNTL_SCLK_POST_DIV_FAST_SHIFT,   NULL,                                           0 },
+    { "UNK10",                  W218X_SCLK_CNTL_UNK10,                  W218X_SCLK_CNTL_UNK10_SHIFT,                NULL,                                           0 },
+    { "SCLK_POST_DIV_SLOW",     W218X_SCLK_CNTL_SCLK_POST_DIV_SLOW,     W218X_SCLK_CNTL_SCLK_POST_DIV_SLOW_SHIFT,   NULL,                                           0 },
+    { "DISP_CG_OK2SWITCH_EN",   W218X_SCLK_CNTL_DISP_CG_OK2SWITCH_EN,   W218X_SCLK_CNTL_DISP_CG_OK2SWITCH_EN_SHIFT, NULL,                                           0 },
+    { "SCLK_FORCE_MUX",         W218X_SCLK_CNTL_SCLK_FORCE_MUX,         W218X_SCLK_CNTL_SCLK_FORCE_MUX_SHIFT,       w218x_sclk_cntl_fields_sclk_force_mux_values,   ARRAY_SIZE(w218x_sclk_cntl_fields_sclk_force_mux_values) },
+    { "BUSY_EXTEND_MUX",        W218X_SCLK_CNTL_BUSY_EXTEND_MUX,        W218X_SCLK_CNTL_BUSY_EXTEND_MUX_SHIFT,      NULL,                                           0 },
+    { "UNK27",                  W218X_SCLK_CNTL_UNK27,                  W218X_SCLK_CNTL_UNK27_SHIFT,                NULL,                                           0 },
+    { "UNK29",                  W218X_SCLK_CNTL_UNK29,                  W218X_SCLK_CNTL_UNK29_SHIFT,                NULL,                                           0 },
 };
 
 static const DebugRegField w218x_pclk_sclk_cntl_fields[] = {
@@ -1514,7 +1518,10 @@ static const DebugRegField w218x_disp_clk_cntl_fields[] = {
     { "CLK_EN",         W218X_DISP_CLK_CNTL_CLK_EN,         W218X_DISP_CLK_CNTL_CLK_EN_SHIFT,       NULL,   0 },
     { "UNK2",           W218X_DISP_CLK_CNTL_UNK2,           W218X_DISP_CLK_CNTL_UNK2_SHIFT,         NULL,   0 },
     { "UNK3",           W218X_DISP_CLK_CNTL_UNK3,           W218X_DISP_CLK_CNTL_UNK3_SHIFT,         NULL,   0 },
-    { "UNK4",           W218X_DISP_CLK_CNTL_UNK4,           W218X_DISP_CLK_CNTL_UNK4_SHIFT,         NULL,   0 },
+    { "PCLK_RUNNING",   W218X_DISP_CLK_CNTL_PCLK_RUNNING,   W218X_DISP_CLK_CNTL_PCLK_RUNNING_SHIFT, NULL,   0 },
+    { "UNK5",           W218X_DISP_CLK_CNTL_UNK5,           W218X_DISP_CLK_CNTL_UNK5_SHIFT,         NULL,   0 },
+    { "SCLK_RUNNING",   W218X_DISP_CLK_CNTL_SCLK_RUNNING,   W218X_DISP_CLK_CNTL_SCLK_RUNNING_SHIFT, NULL,   0 },
+    { "UNK7",           W218X_DISP_CLK_CNTL_UNK7,           W218X_DISP_CLK_CNTL_UNK7_SHIFT,         NULL,   0 },
     { "UNK8",           W218X_DISP_CLK_CNTL_UNK8,           W218X_DISP_CLK_CNTL_UNK8_SHIFT,         NULL,   0 },
     { "LOW_POWER_ON",   W218X_DISP_CLK_CNTL_LOW_POWER_ON,   W218X_DISP_CLK_CNTL_LOW_POWER_ON_SHIFT, NULL,   0 },
     { "UNK11",          W218X_DISP_CLK_CNTL_UNK11,          W218X_DISP_CLK_CNTL_UNK11_SHIFT,        NULL,   0 },
@@ -1522,6 +1529,7 @@ static const DebugRegField w218x_disp_clk_cntl_fields[] = {
     { "UNK16",          W218X_DISP_CLK_CNTL_UNK16,          W218X_DISP_CLK_CNTL_UNK16_SHIFT,        NULL,   0 },
     { "UNK19",          W218X_DISP_CLK_CNTL_UNK19,          W218X_DISP_CLK_CNTL_UNK19_SHIFT,        NULL,   0 },
     { "UNK20",          W218X_DISP_CLK_CNTL_UNK20,          W218X_DISP_CLK_CNTL_UNK20_SHIFT,        NULL,   0 },
+    { "UNK21",          W218X_DISP_CLK_CNTL_UNK21,          W218X_DISP_CLK_CNTL_UNK21_SHIFT,        NULL,   0 },
     { "UNK22",          W218X_DISP_CLK_CNTL_UNK22,          W218X_DISP_CLK_CNTL_UNK22_SHIFT,        NULL,   0 },
 };
 

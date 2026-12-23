@@ -557,8 +557,9 @@
 #define W218X_SCLK_CNTL_SCLK_POST_DIV_SLOW_SHIFT                        11
 #define W218X_SCLK_CNTL_DISP_CG_OK2SWITCH_EN                            BIT(15)                  // Marvin map; writable on the W2182
 #define W218X_SCLK_CNTL_DISP_CG_OK2SWITCH_EN_SHIFT                      15
-#define W218X_SCLK_CNTL_SCLK_FORCE_MUX                                  MAKE_64BIT_MASK(16, 6)   // Marvin map; writable on the W2182
+#define W218X_SCLK_CNTL_SCLK_FORCE_MUX                                  MAKE_64BIT_MASK(16, 6)   // Selects free-running or gated display clocks (ati-display)
 #define W218X_SCLK_CNTL_SCLK_FORCE_MUX_SHIFT                            16
+#define W218X_SCLK_CNTL_SCLK_FORCE_MUX_GATED                            0x10000
 #define W218X_SCLK_CNTL_BUSY_EXTEND_MUX                                 MAKE_64BIT_MASK(22, 5)   // Marvin map; writable on the W2182
 #define W218X_SCLK_CNTL_BUSY_EXTEND_MUX_SHIFT                           22
 #define W218X_SCLK_CNTL_UNK27                                           MAKE_64BIT_MASK(27, 2)   // Writable, reset 0x0
@@ -2487,7 +2488,7 @@
 #define W218X_GAMMA_SLOPE_BLUE_SLOPE8                                   MAKE_64BIT_MASK(21, 3)
 #define W218X_GAMMA_SLOPE_BLUE_SLOPE8_SHIFT                             21
 
-/* Display clock control (shadow in the driver context); no RUNNING bit is ever polled */
+/* Display clock control (shadow in the driver context) */
 #define W218X_DISP_CLK_CNTL                                             0x05C0
 #define W218X_DISP_CLK_CNTL_CLK_EN                                      MAKE_64BIT_MASK(0, 2)    // Display clocks on, set and cleared together (ati_set_display_clock_gate)
 #define W218X_DISP_CLK_CNTL_CLK_EN_SHIFT                                0
@@ -2495,8 +2496,14 @@
 #define W218X_DISP_CLK_CNTL_UNK2_SHIFT                                  2
 #define W218X_DISP_CLK_CNTL_UNK3                                        BIT(3)                   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_DISP_CLK_CNTL_UNK3_SHIFT                                  3
-#define W218X_DISP_CLK_CNTL_UNK4                                        MAKE_64BIT_MASK(4, 4)    // Reads 1 after writing ones or zeros
-#define W218X_DISP_CLK_CNTL_UNK4_SHIFT                                  4
+#define W218X_DISP_CLK_CNTL_PCLK_RUNNING                                BIT(4)                   // State of CLK_EN bit 0; every state bit reads 1 unless SCLK_FORCE_MUX is GATED (ati-display)
+#define W218X_DISP_CLK_CNTL_PCLK_RUNNING_SHIFT                          4
+#define W218X_DISP_CLK_CNTL_UNK5                                        BIT(5)                   // State of CLK_EN bit 1
+#define W218X_DISP_CLK_CNTL_UNK5_SHIFT                                  5
+#define W218X_DISP_CLK_CNTL_SCLK_RUNNING                                BIT(6)                   // State of UNK16 bit 0; S75 V30.x polls it after clearing UNK2
+#define W218X_DISP_CLK_CNTL_SCLK_RUNNING_SHIFT                          6
+#define W218X_DISP_CLK_CNTL_UNK7                                        BIT(7)                   // State of UNK16 bit 1
+#define W218X_DISP_CLK_CNTL_UNK7_SHIFT                                  7
 #define W218X_DISP_CLK_CNTL_UNK8                                        MAKE_64BIT_MASK(8, 2)    // Writable, reset 0x0
 #define W218X_DISP_CLK_CNTL_UNK8_SHIFT                                  8
 #define W218X_DISP_CLK_CNTL_LOW_POWER_ON                                BIT(10)                  // Marvin GRAPHIC_CTRL bit 5 from the OEM display mode
@@ -2505,12 +2512,14 @@
 #define W218X_DISP_CLK_CNTL_UNK11_SHIFT                                 11
 #define W218X_DISP_CLK_CNTL_REQ_FREQ                                    MAKE_64BIT_MASK(12, 4)   // Marvin GRAPHIC_CTRL bits 9:6 from the OEM display mode
 #define W218X_DISP_CLK_CNTL_REQ_FREQ_SHIFT                              12
-#define W218X_DISP_CLK_CNTL_UNK16                                       MAKE_64BIT_MASK(16, 3)   // Writable, reset 0x0
+#define W218X_DISP_CLK_CNTL_UNK16                                       MAKE_64BIT_MASK(16, 3)   // Clock enables with the state in SCLK_RUNNING, UNK7 and UNK20
 #define W218X_DISP_CLK_CNTL_UNK16_SHIFT                                 16
 #define W218X_DISP_CLK_CNTL_UNK19                                       BIT(19)                  // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_DISP_CLK_CNTL_UNK19_SHIFT                                 19
-#define W218X_DISP_CLK_CNTL_UNK20                                       MAKE_64BIT_MASK(20, 2)   // Reads 1 after writing ones or zeros
+#define W218X_DISP_CLK_CNTL_UNK20                                       BIT(20)                  // State of UNK16 bit 2; also 1 while CLI_CNTL.EN_CLI is set
 #define W218X_DISP_CLK_CNTL_UNK20_SHIFT                                 20
+#define W218X_DISP_CLK_CNTL_UNK21                                       BIT(21)                  // State of UNK2
+#define W218X_DISP_CLK_CNTL_UNK21_SHIFT                                 21
 #define W218X_DISP_CLK_CNTL_UNK22                                       MAKE_64BIT_MASK(22, 10)  // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_DISP_CLK_CNTL_UNK22_SHIFT                                 22
 

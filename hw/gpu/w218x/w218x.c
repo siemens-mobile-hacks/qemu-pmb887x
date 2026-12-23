@@ -247,6 +247,10 @@ uint32_t w218x_mm_read(W218xState *s, uint32_t offset) {
             value = w218x_display_read_status(s);
             break;
 
+        case W218X_DISP_CLK_CNTL:
+            value = w218x_display_read_clock_control(s);
+            break;
+
         case W218X_RBBM_STATUS:
             value = w218x_engine_read_status(s);
             break;
