@@ -331,6 +331,9 @@ uint32_t ifx_srb_get_ris_dma(IfxSrb *reg) {
 }
 
 static void ifx_srb_set_irq(IfxSrb *reg, int n, int level) {
+    if (reg->irq_n == 0)
+        return;
+
     int irq_n = reg->irq_router(reg->irq_router_opaque, n);
     uint32_t mask = 1U << n;
 

@@ -23,7 +23,16 @@ OBJECT_DECLARE_SIMPLE_TYPE(IfxMmicif, IFX_MMICIF)
 #define MMICIF_WORD_BUS_CYCLES 2
 #define MMICIF_FIFOCFG_RESET (MMICIF_FIFOCFG_TXFC | MMICIF_FIFOCFG_TXFA_4 | MMICIF_FIFOCFG_TXBS_4_WORD | \
     MMICIF_FIFOCFG_RXFC | MMICIF_FIFOCFG_RXFA_4 | MMICIF_FIFOCFG_RXBS_4_WORD)
+#define MMICIF_SINGLE_REQUESTS (MMICIF_RIS_LSREQ | MMICIF_RIS_SREQ | MMICIF_RIS_LBREQ)
+#define MMICIF_ERRORS (MMICIF_RIS_TIMEOUT | MMICIF_RIS_TXF_OFL | MMICIF_RIS_RXF_UFL | MMICIF_RIS_UNK7)
 #define MMICIF_DMA_REQUESTS (MMICIF_DMAE_LSREQ | MMICIF_DMAE_SREQ | MMICIF_DMAE_LBREQ | MMICIF_DMAE_BREQ)
+
+enum MmicifIrqType {
+    MMICIF_SINGLE_REQ_IRQ,
+    MMICIF_BURST_REQ_IRQ,
+    MMICIF_ERROR_IRQ,
+    MMICIF_IRQ_COUNT,
+};
 
 enum MmicifPacket {
     MMICIF_PACKET_NONE,
@@ -60,7 +69,7 @@ struct IfxMmicif {
     uint32_t timb1;
     uint32_t timc1;
     uint32_t timd1;
-    qemu_irq irq;
+    qemu_irq irq[MMICIF_IRQ_COUNT];
     IfxSrb srb;
 
     Fifo32 fifo;
@@ -87,8 +96,14 @@ struct IfxMmicif {
 static uint64_t mmicif_mmap_read(void *opaque, hwaddr haddr, unsigned size);
 static void mmicif_mmap_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size);
 
-static void mmicif_update_dma_requests(IfxMmicif *p) {
-    uint32_t requests = ifx_srb_get_mis(&p->srb) & ifx_srb_get_dmae(&p->srb);
+static void mmicif_update_requests(IfxMmicif *p) {
+    uint32_t events = ifx_srb_get_mis(&p->srb);
+    uint32_t requests = events & ifx_srb_get_dmae(&p->srb);
+    uint32_t interrupts = events & ~requests;
+
+    qemu_set_irq(p->irq[MMICIF_SINGLE_REQ_IRQ], (interrupts & MMICIF_SINGLE_REQUESTS) != 0);
+    qemu_set_irq(p->irq[MMICIF_BURST_REQ_IRQ], (interrupts & MMICIF_RIS_BREQ) != 0);
+    qemu_set_irq(p->irq[MMICIF_ERROR_IRQ], (interrupts & MMICIF_ERRORS) != 0);
 
     qemu_set_irq(p->dmac_sreq, (requests & MMICIF_RIS_SREQ) != 0);
     qemu_set_irq(p->dmac_breq, (requests & MMICIF_RIS_BREQ) != 0);
@@ -249,7 +264,7 @@ static void mmicif_request_acknowledge(IfxMmicif *p) {
 static void mmicif_handle_event(void *opaque, uint32_t events, int level) {
     IfxMmicif *p = opaque;
 
-    mmicif_update_dma_requests(p);
+    mmicif_update_requests(p);
     if (level == 0 && (events & p->request) != 0)
         mmicif_request_acknowledge(p);
 }
@@ -435,7 +450,7 @@ static void mmicif_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned
 
         case MMICIF_IMSC:
             ifx_srb_set_imsc(&p->srb, value & MMICIF_EVENTS);
-            mmicif_update_dma_requests(p);
+            mmicif_update_requests(p);
             break;
 
         case MMICIF_ICR:
@@ -448,7 +463,7 @@ static void mmicif_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned
 
         case MMICIF_DMAE:
             ifx_srb_set_dmae(&p->srb, value & MMICIF_DMA_REQUESTS);
-            mmicif_update_dma_requests(p);
+            mmicif_update_requests(p);
             break;
 
         case MMICIF_TXD0 ... MMICIF_TXD0 + MMICIF_FIFO_PORT_SIZE - 1:
@@ -514,10 +529,6 @@ static const MemoryRegionOps mmicif_mmap_ops = {
     },
 };
 
-static int mmicif_irq_router(void *_opaque, int _event_id) {
-    return 0;
-}
-
 static void mmicif_handle_pin(void *_opaque, int _n, int _level) {
 }
 
@@ -561,7 +572,8 @@ static void mmicif_init(Object *obj) {
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmap);
     p->host_bus = static_memory_bus_new(DEVICE(obj), "HOST");
     mmicif_init_pins(p, DEVICE(obj));
-    sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq);
+    for (int i = 0; i < MMICIF_IRQ_COUNT; i++)
+        sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq[i]);
 
     /* TX and RX share one DMA request. */
     qdev_init_gpio_in_named(DEVICE(obj), mmicif_handle_dmac_clr, "DMAC_TX_CLR", 1);
@@ -598,7 +610,7 @@ static void mmicif_reset(DeviceState *dev) {
     p->timc1 = 0;
     p->timd1 = 0;
     ifx_srb_reset(&p->srb);
-    mmicif_update_dma_requests(p);
+    mmicif_update_requests(p);
     qemu_irq_raise(p->address_strobe_out);
     qemu_irq_raise(p->cs_out[0]);
     qemu_irq_raise(p->cs_out[1]);
@@ -613,8 +625,7 @@ static void mmicif_realize(DeviceState *dev, Error **errp) {
     ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
     debug_channel_attach_mr(&p->dbg, &p->mmap, MMICIF_MMAP_BASE);
     ifx_clc_guard_extra_mmio(&p->clc, &p->dbg, &p->mmap, IFX_CLC_ABORT_READ_WHEN_OFF);
-    ifx_srb_init(&p->srb, &p->irq, 1);
-    ifx_srb_set_irq_router(&p->srb, p, mmicif_irq_router);
+    ifx_srb_init(&p->srb, NULL, 0);
     ifx_srb_set_event_handler(&p->srb, p, mmicif_handle_event);
     fifo32_create(&p->fifo, MMICIF_FIFO_WORDS);
     p->transfer_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, mmicif_transfer_complete, p);
