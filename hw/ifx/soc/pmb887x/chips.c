@@ -299,6 +299,7 @@ static const Pmb887xChipGpioFunction pmb8876_mmicif_gpios[] = {
 
 static const Pmb887xChipDma pmb8876_mmicif_dma[] = {
     { "TX", 4,  1 },
+    { "RX", 4,  1 },
 };
 
 static const Pmb887xChipModule pmb8876_modules[] = {
