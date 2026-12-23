@@ -425,7 +425,8 @@ static void sdmmc_password_clear(SdmmcCard *card) {
 static void sdmmc_force_erase_end(SdmmcCard *card) {
     card->is_force_erasing = false;
     sdmmc_password_clear(card);
-    bitmap_zero(card->saved.protected_groups, card->saved.groups_count);
+    if (card->saved.groups_count > 0)
+        bitmap_zero(card->saved.protected_groups, card->saved.groups_count);
     sdmmc_csd_flags_write(card, card->saved.csd_flags & ~SDMMC_CSD_TMP_WRITE_PROTECT);
     sdmmc_saved_state_commit(card);
 }
