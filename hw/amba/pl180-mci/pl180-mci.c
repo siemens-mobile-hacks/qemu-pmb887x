@@ -32,6 +32,7 @@
 #define MCI_FIFO_WINDOW_SIZE        0x4000
 #define MCI_MMIO_SIZE               (MCI_FIFO_WINDOW + MCI_FIFO_WINDOW_SIZE)
 
+#define TYPE_PL180_MCI_BUS "pl180-mci-bus"
 
 enum MciCpsmState {
     MCI_CPSM_IDLE,
@@ -103,6 +104,7 @@ struct Pl180Mci {
     int64_t data_start_ns;
     uint64_t data_cycles;
     bool is_data_start_pending;
+    bool is_card_busy;
     uint32_t data_count;
     uint32_t fifo_count;
     uint32_t tx_unwritten_words;
@@ -126,9 +128,16 @@ static int64_t mci_cycles_to_ns(Pl180Mci *p, uint64_t cycles) {
     return muldiv64(cycles, NANOSECONDS_PER_SECOND, p->card_clock_hz);
 }
 
+static bool mci_is_wide_bus(Pl180Mci *p) {
+    return (p->clock & MCI_CLOCK_WIDEBUS) != 0;
+}
+
 static uint64_t mci_data_cycles(Pl180Mci *p, uint32_t bytes) {
-    uint32_t bus_width = (p->clock & MCI_CLOCK_WIDEBUS) != 0 ? 4 : 1;
-    return bytes * 8 / bus_width;
+    return bytes * 8 / (mci_is_wide_bus(p) ? 4 : 1);
+}
+
+static bool mci_is_bus_width_matched(Pl180Mci *p) {
+    return sdbus_can_transfer_on(&p->card_bus, mci_is_wide_bus(p) ? 0b1111 : 0b0001);
 }
 
 static uint32_t mci_get_status(Pl180Mci *p) {
@@ -253,9 +262,18 @@ static void mci_data_stop(Pl180Mci *p) {
     mci_data_cancel(p);
     p->dpsm = MCI_DPSM_IDLE;
     p->is_data_start_pending = false;
+    p->is_card_busy = false;
     p->fifo_count = 0;
     p->block_remaining = 0;
     fifo32_reset(&p->fifo);
+}
+
+static bool mci_is_card_data_ready(Pl180Mci *p) {
+    return p->cpsm != MCI_CPSM_RECEIVE && sdbus_data_ready(&p->card_bus);
+}
+
+static bool mci_is_card_dat0_low(Pl180Mci *p) {
+    return (sdbus_get_dat_lines(&p->card_bus) & BIT(0)) == 0;
 }
 
 static uint32_t mci_block_bytes(Pl180Mci *p) {
@@ -278,7 +296,7 @@ static void mci_receive_wait(Pl180Mci *p, int64_t now_ns) {
         return;
     }
 
-    p->is_data_start_pending = p->cpsm == MCI_CPSM_IDLE && sdbus_data_ready(&p->card_bus);
+    p->is_data_start_pending = mci_is_card_data_ready(p);
     uint64_t cycles = p->is_data_start_pending ? MCI_NAC_CYCLES : p->datatimer;
     mci_data_schedule(p, MCI_DPSM_WAIT_R, now_ns, cycles);
 }
@@ -297,12 +315,22 @@ static void mci_send_wait(Pl180Mci *p, int64_t now_ns) {
         mci_data_cancel(p);
 }
 
-static void mci_handle_card_response_end(Pl180Mci *p, int64_t now_ns) {
-    bool is_waiting_card = p->dpsm == MCI_DPSM_WAIT_R && p->data_count != 0 && !p->is_data_start_pending;
-    if (is_waiting_card && sdbus_data_ready(&p->card_bus)) {
+static void mci_handle_card_change(Pl180Mci *p, int64_t now_ns) {
+    bool is_waiting_data = p->dpsm == MCI_DPSM_WAIT_R && p->data_count != 0 && !p->is_data_start_pending;
+    if (is_waiting_data && mci_is_card_data_ready(p)) {
         p->is_data_start_pending = true;
         mci_data_schedule(p, MCI_DPSM_WAIT_R, now_ns, MCI_NAC_CYCLES);
+    } else if (p->is_card_busy && !mci_is_card_dat0_low(p)) {
+        mci_data_schedule(p, MCI_DPSM_BUSY, now_ns, 0);
     }
+}
+
+static void mci_handle_card_ready(DeviceState *dev) {
+    mci_handle_card_change(PL180_MCI(dev), qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+}
+
+static uint32_t mci_get_bus_clock_hz(DeviceState *dev) {
+    return PL180_MCI(dev)->card_clock_hz;
 }
 
 static void mci_store_response(Pl180Mci *p) {
@@ -338,7 +366,7 @@ static void mci_cmd_send_end(Pl180Mci *p, int64_t now_ns) {
     if ((p->command & MCI_COMMAND_RESPONSE) == 0) {
         p->cpsm = MCI_CPSM_IDLE;
         p->status |= MCI_STATUS_CMDSENT;
-        mci_handle_card_response_end(p, now_ns);
+        mci_handle_card_change(p, now_ns);
         return;
     }
 
@@ -374,7 +402,7 @@ static void mci_cmd_timer(void *opaque) {
         case MCI_CPSM_RECEIVE:
             p->cpsm = MCI_CPSM_IDLE;
             mci_store_response(p);
-            mci_handle_card_response_end(p, event_ns);
+            mci_handle_card_change(p, event_ns);
             break;
         default:
             g_assert_not_reached();
@@ -397,16 +425,23 @@ static void mci_command_write(Pl180Mci *p, uint32_t value) {
         mci_cmd_start(p, now_ns);
 }
 
-static void mci_receive_start(Pl180Mci *p, int64_t now_ns) {
-    p->is_data_start_pending = false;
-    p->block_remaining = mci_block_bytes(p);
-    uint64_t cycles = 1 + mci_data_cycles(p, MIN(4, p->block_remaining));
-    mci_data_schedule(p, MCI_DPSM_RECEIVE, now_ns, cycles);
-}
-
 static void mci_receive_discard_block(Pl180Mci *p) {
     for (; p->block_remaining > 0; p->block_remaining--)
         sdbus_read_byte(&p->card_bus);
+}
+
+static void mci_receive_start(Pl180Mci *p, int64_t now_ns) {
+    p->is_data_start_pending = false;
+    p->block_remaining = mci_block_bytes(p);
+    if (mci_is_wide_bus(p) && !mci_is_bus_width_matched(p)) {
+        p->status |= MCI_STATUS_STARTBITERR;
+        mci_receive_discard_block(p);
+        mci_data_stop(p);
+        return;
+    }
+
+    uint64_t cycles = 1 + mci_data_cycles(p, MIN(4, p->block_remaining));
+    mci_data_schedule(p, MCI_DPSM_RECEIVE, now_ns, cycles);
 }
 
 static void mci_receive_word(Pl180Mci *p, int64_t now_ns) {
@@ -436,7 +471,17 @@ static void mci_receive_word(Pl180Mci *p, int64_t now_ns) {
     }
 }
 
+static void mci_data_crc_fail(Pl180Mci *p) {
+    p->status |= MCI_STATUS_DATACRCFAIL;
+    mci_data_stop(p);
+}
+
 static void mci_receive_block_end(Pl180Mci *p, int64_t now_ns) {
+    if (!mci_is_bus_width_matched(p)) {
+        mci_data_crc_fail(p);
+        return;
+    }
+
     p->status |= MCI_STATUS_DATABLOCKEND;
     if (p->data_count == 0)
         p->status |= MCI_STATUS_DATAEND;
@@ -446,8 +491,10 @@ static void mci_receive_block_end(Pl180Mci *p, int64_t now_ns) {
 static uint32_t mci_send_fifo_word(Pl180Mci *p) {
     uint32_t word = fifo32_pop(&p->fifo);
     uint32_t bytes = MIN(4, p->block_remaining);
-    for (uint32_t i = 0; i < bytes; i++)
-        sdbus_write_byte(&p->card_bus, word >> (i * 8));
+    if (mci_is_bus_width_matched(p)) {
+        for (uint32_t i = 0; i < bytes; i++)
+            sdbus_write_byte(&p->card_bus, word >> (i * 8));
+    }
     p->fifo_count--;
     p->block_remaining -= bytes;
     p->data_count -= bytes;
@@ -471,11 +518,36 @@ static void mci_send_word(Pl180Mci *p, int64_t now_ns) {
         mci_data_schedule(p, MCI_DPSM_BUSY, now_ns, cycles + MCI_BLOCK_CRC_END_BITS + MCI_CRC_STATUS_CYCLES);
 }
 
+static void mci_data_timeout(Pl180Mci *p) {
+    p->status |= MCI_STATUS_DATATIMEOUT;
+    mci_data_stop(p);
+}
+
 static void mci_send_block_end(Pl180Mci *p, int64_t now_ns) {
+    if (!mci_is_stream(p) && !mci_is_bus_width_matched(p)) {
+        mci_data_crc_fail(p);
+        return;
+    }
+
     if (!mci_is_stream(p))
         p->status |= MCI_STATUS_DATABLOCKEND;
     if (p->data_count == 0)
         p->status |= MCI_STATUS_DATAEND;
+
+    p->is_card_busy = !mci_is_stream(p) && mci_is_card_dat0_low(p);
+    if (p->is_card_busy) {
+        mci_data_schedule(p, MCI_DPSM_BUSY, now_ns, p->datatimer);
+    } else {
+        mci_send_wait(p, now_ns);
+    }
+}
+
+static void mci_send_busy_end(Pl180Mci *p, int64_t now_ns) {
+    if (mci_is_card_dat0_low(p)) {
+        mci_data_timeout(p);
+        return;
+    }
+    p->is_card_busy = false;
     mci_send_wait(p, now_ns);
 }
 
@@ -486,8 +558,7 @@ static void mci_data_event(Pl180Mci *p, int64_t event_ns) {
             if (p->is_data_start_pending) {
                 mci_receive_start(p, event_ns);
             } else {
-                p->status |= MCI_STATUS_DATATIMEOUT;
-                mci_data_stop(p);
+                mci_data_timeout(p);
             }
             break;
         case MCI_DPSM_RECEIVE:
@@ -502,10 +573,13 @@ static void mci_data_event(Pl180Mci *p, int64_t event_ns) {
             mci_send_word(p, event_ns);
             break;
         case MCI_DPSM_BUSY:
-            if (mci_is_receiving(p))
+            if (mci_is_receiving(p)) {
                 mci_receive_block_end(p, event_ns);
-            else
+            } else if (p->is_card_busy) {
+                mci_send_busy_end(p, event_ns);
+            } else {
                 mci_send_block_end(p, event_ns);
+            }
             break;
         default:
             g_assert_not_reached();
@@ -790,7 +864,7 @@ static void mci_init(Object *obj) {
         sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq[i]);
 
     p->mclk = qdev_init_clock_in(dev, "MCLK", mci_mclk_update, p, ClockUpdate);
-    qbus_init(&p->card_bus, sizeof(p->card_bus), TYPE_SD_BUS, dev, "CARD");
+    qbus_init(&p->card_bus, sizeof(p->card_bus), TYPE_PL180_MCI_BUS, dev, "CARD");
 
     static const char *const DMA_REQUEST_NAMES[MCI_DMA_REQUESTS] = {
         [MCI_DMA_SREQ] = "SREQ",
@@ -864,15 +938,26 @@ static void mci_class_init(ObjectClass *klass, const void *_data) {
     dc->realize = mci_realize;
 }
 
-static const TypeInfo mci_info = {
-    .name = TYPE_PL180_MCI,
-    .parent = TYPE_SYS_BUS_DEVICE,
-    .instance_size = sizeof(Pl180Mci),
-    .instance_init = mci_init,
-    .class_init = mci_class_init,
-};
+static void mci_bus_class_init(ObjectClass *klass, const void *_data) {
+    SDBusClass *sbc = SD_BUS_CLASS(klass);
 
-static void mci_register_types(void) {
-    type_register_static(&mci_info);
+    sbc->card_ready = mci_handle_card_ready;
+    sbc->get_clock_hz = mci_get_bus_clock_hz;
 }
-type_init(mci_register_types)
+
+static const TypeInfo mci_types[] = {
+    {
+        .name = TYPE_PL180_MCI,
+        .parent = TYPE_SYS_BUS_DEVICE,
+        .instance_size = sizeof(Pl180Mci),
+        .instance_init = mci_init,
+        .class_init = mci_class_init,
+    },
+    {
+        .name = TYPE_PL180_MCI_BUS,
+        .parent = TYPE_SD_BUS,
+        .instance_size = sizeof(SDBus),
+        .class_init = mci_bus_class_init,
+    },
+};
+DEFINE_TYPES(mci_types)
