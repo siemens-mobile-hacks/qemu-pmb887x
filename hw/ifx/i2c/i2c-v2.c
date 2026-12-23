@@ -429,7 +429,7 @@ static void i2c_start_tx(IfxI2c *p) {
         return;
 
     if (p->state == I2C_STATE_MASTER_RX && p->rx_packet_done) {
-        if (!fifo32_is_empty(&p->fifo) || p->fifo_req)
+        if (!fifo32_is_empty(&p->fifo) || p->fifo_req || p->enddctrl_end)
             return;
 
         IfxI2cState next_state = p->rx_next_state;
@@ -452,11 +452,8 @@ static void i2c_start_tx(IfxI2c *p) {
 
 static void i2c_handle_enddctrl(IfxI2c *p, uint32_t value) {
     if (p->state == I2C_STATE_MASTER_RX && p->rx_packet_done) {
-        if ((value & I2Cv2_ENDDCTRL_SETEND) && p->rx_next_state == I2C_STATE_MASTER_RESTART) {
-            DEBUG_LOG(&p->dbg, "------ STOP ------\n");
-            i2c_end_transfer(p->bus);
-            p->rx_next_state = I2C_STATE_NONE;
-        }
+        if ((value & I2Cv2_ENDDCTRL_SETEND) && p->rx_next_state == I2C_STATE_MASTER_RESTART)
+            p->enddctrl_end = true;
         i2c_timer_schedule(p);
         return;
     }
@@ -529,6 +526,15 @@ static void i2c_receive_done(IfxI2c *p) {
     i2c_timer_schedule(p);
 }
 
+static void i2c_receive_stop(IfxI2c *p) {
+    ifx_srb_ext_set_isr(&p->srb_proto, I2Cv2_PIRQSS_TX_END);
+    DEBUG_LOG(&p->dbg, "------ STOP ------\n");
+    i2c_end_transfer(p->bus);
+    p->rx_next_state = I2C_STATE_NONE;
+    p->enddctrl_end = false;
+    i2c_timer_schedule(p);
+}
+
 static void i2c_work(IfxI2c *p) {
     if (!i2c_is_running(p))
         return;
@@ -581,6 +587,10 @@ static void i2c_work(IfxI2c *p) {
         }
     } else if (p->state == I2C_STATE_MASTER_RX) {
         if (p->rx_packet_done) {
+            if (p->enddctrl_end) {
+                i2c_receive_stop(p);
+                return;
+            }
             if (!p->fifo_req && p->rx_bytes_in_fifo) {
                 i2c_fifo_req(p);
                 return;
