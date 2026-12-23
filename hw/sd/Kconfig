@@ -10,9 +10,14 @@ config SSI_SD
 config SD
     bool
 
+config SDMMC_CARD
+    bool
+    select SD
+
 config SD_SLOT
     bool
     select SD
+    select SDMMC_CARD
     select PIN_GROUP
 
 config SDHCI

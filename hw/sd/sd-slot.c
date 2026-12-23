@@ -31,6 +31,14 @@ struct SDSlot {
     bool is_inserted;
 };
 
+static uint8_t sd_slot_get_wired_dat_lines(SDSlot *s) {
+    uint8_t lines = 0;
+
+    for (int signal = SD_SIGNAL_DAT0; signal < SD_SIGNALS; signal++)
+        lines |= s->pins[signal] ? BIT(signal - SD_SIGNAL_DAT0) : 0;
+    return lines;
+}
+
 static DeviceState *sd_slot_create_card(QDevBusPort *port, Error **errp) {
     SDSlot *s = SD_SLOT(port->dev);
     bool is_mmc = s->card_type && !strcmp(s->card_type, "mmc");
@@ -40,9 +48,11 @@ static DeviceState *sd_slot_create_card(QDevBusPort *port, Error **errp) {
         return NULL;
     }
 
-    DeviceState *card = qdev_new(is_mmc ? TYPE_EMMC : TYPE_SD_CARD);
+    DeviceState *card = qdev_new("sdmmc-card");
     DriveInfo *drive = drive_get(IF_SD, 0, s->index);
 
+    qdev_prop_set_string(card, "profile", is_mmc ? "mmc-512mb" : "sd-2gb");
+    qdev_prop_set_uint8(card, "wired-dat-lines", sd_slot_get_wired_dat_lines(s));
     if (drive)
         qdev_prop_set_drive_err(card, "drive", blk_by_legacy_dinfo(drive), errp);
     return card;
@@ -164,7 +174,7 @@ static void sd_slot_link(DeviceState *dev, BusState *bus, unsigned _flow) {
 
     s->card_bus = bus;
     if (s->is_inserted)
-        qdev_bus_port_bind(dev, "CARD", bus, &error_abort);
+        qdev_bus_port_bind(dev, "CARD", bus, &error_fatal);
     sd_slot_apply_power(s);
     sd_slot_update_cd(s);
 }
