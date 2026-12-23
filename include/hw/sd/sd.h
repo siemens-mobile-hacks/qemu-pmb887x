@@ -138,8 +138,10 @@ struct SDCardClass {
     bool (*get_cmd_line)(SDState *sd);
     bool (*get_inserted)(SDState *sd);
     bool (*get_readonly)(SDState *sd);
-    /* Return false if the last response carried no CRC (R3) */
+    /* Optional; return false if the last response carried no CRC (R3) */
     bool (*get_response_has_crc)(SDState *sd);
+    /* Optional; whether data passes intact when the host uses this mask of DAT lines */
+    bool (*can_transfer_on)(SDState *sd, uint8_t host_dat_lines);
     void (*set_cid)(SDState *sd);
     void (*set_csd)(SDState *sd, uint64_t size);
 
@@ -164,6 +166,10 @@ struct SDBusClass {
      */
     void (*set_inserted)(DeviceState *dev, bool inserted);
     void (*set_readonly)(DeviceState *dev, bool readonly);
+    /* Optional; a wait of the card has ended: check sdbus_data_ready() and the DAT0 level */
+    void (*card_ready)(DeviceState *dev);
+    /* Optional; frequency of the CLK line, 0 while it is stopped */
+    uint32_t (*get_clock_hz)(DeviceState *dev);
 };
 
 /* Functions to be used by qdevified callers (working via
@@ -222,6 +228,7 @@ bool sdbus_data_ready(SDBus *sd);
 bool sdbus_get_inserted(SDBus *sd);
 bool sdbus_get_readonly(SDBus *sd);
 bool sdbus_get_response_has_crc(SDBus *sd);
+bool sdbus_can_transfer_on(SDBus *sd, uint8_t host_dat_lines);
 /**
  * sdbus_reparent_card: Reparent an SD card from one controller to another
  * @from: controller bus to remove card from
@@ -237,5 +244,8 @@ void sdbus_reparent_card(SDBus *from, SDBus *to);
 /* Functions to be used by SD devices to report back to qdevified controllers */
 void sdbus_set_inserted(SDBus *sd, bool inserted);
 void sdbus_set_readonly(SDBus *sd, bool inserted);
+void sdbus_card_ready(SDBus *sd);
+/* Return 0 if the clock is stopped or the host does not tell it */
+uint32_t sdbus_get_clock_hz(SDBus *sd);
 
 #endif /* HW_SD_H */
