@@ -4,6 +4,7 @@
 #include "hw/audio/audio-line.h"
 #include "hw/audio/pcm-out.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/core/qdev-properties-system.h"
 #include "qapi/error.h"
 #include "qemu/module.h"
 #include "system/debug-channel.h"
@@ -12,6 +13,10 @@
 
 static int16_t written[4];
 static size_t written_frames;
+
+const PropertyInfo qdev_prop_audiodev = {
+    .type = "str",
+};
 
 void debug_channel_init_device(DebugChannel *_ch, DeviceState *_dev)
 {

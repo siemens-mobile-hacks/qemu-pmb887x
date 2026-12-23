@@ -626,6 +626,10 @@ static void dsp_init(Object *obj) {
     p->afe_eppa_bus = audio_line_bus_init(DEVICE(obj), "AFE_EPPA");
     p->afe_mic1_bus = audio_input_bus_init(DEVICE(obj), "AFE_MIC1");
     p->afe_mic2_bus = audio_input_bus_init(DEVICE(obj), "AFE_MIC2");
+    audio_line_bus_add_pins(p->afe_ep_bus, "EP_P1", "EP_N1");
+    audio_line_bus_add_pins(p->afe_eppa_bus, "EP_PA1", "EP_PA2");
+    audio_input_bus_add_pins(p->afe_mic1_bus, "MICP1", "MICN1");
+    audio_input_bus_add_pins(p->afe_mic2_bus, "MICP2", "MICN2");
     memory_region_init(&p->mmio, obj, "ifx-dsp", DSP_IO_SIZE);
     memory_region_init_io(&p->regs, obj, &io_ops, p, "ifx-dsp-regs", DSP_RAM0);
     memory_region_add_subregion(&p->mmio, 0, &p->regs);

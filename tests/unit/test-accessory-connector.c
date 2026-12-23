@@ -261,7 +261,7 @@ static void test_initial_profile(void)
     g_assert_cmpint(output_levels[OUTPUT_DETECT], ==, 0);
     g_assert_cmpint(output_levels[OUTPUT_KEY], ==, 0);
     g_assert_cmpint(output_levels[OUTPUT_MIC], ==, 1);
-    g_assert_true(bench.sink->line_port.parent.bus == BUS(bench.line));
+    g_assert_true(bench.sink->line_port.inputs[0].parent.bus == BUS(bench.line));
     g_assert_true(bench.sink->started);
 
     bench_set_input(&bench, 0);
@@ -282,17 +282,17 @@ static void test_replug(void)
                                    &error_fatal);
     g_assert_cmpstr(name, ==, "speaker");
     g_assert_cmpint(output_levels[OUTPUT_DETECT], ==, 1);
-    g_assert_null(bench.sink->line_port.parent.bus);
+    g_assert_null(bench.sink->line_port.inputs[0].parent.bus);
     g_assert_false(bench.sink->started);
 
     advance_virtual_clock_ms(REPLUG_DELAY_MS - 1);
     g_assert_cmpint(output_levels[OUTPUT_DETECT], ==, 1);
-    g_assert_null(bench.sink->line_port.parent.bus);
+    g_assert_null(bench.sink->line_port.inputs[0].parent.bus);
 
     advance_virtual_clock_ms(1);
     g_assert_cmpint(output_levels[OUTPUT_DETECT], ==, 0);
     g_assert_cmpint(output_levels[OUTPUT_KEY], ==, 1);
-    g_assert_true(bench.sink->line_port.parent.bus == BUS(bench.other_line));
+    g_assert_true(bench.sink->line_port.inputs[0].parent.bus == BUS(bench.other_line));
     g_assert_true(bench.sink->started);
     bench_cleanup(&bench);
 }
@@ -307,7 +307,7 @@ static void test_replug_cancel(void)
     bench_select(&bench, "none");
     advance_virtual_clock_ms(2 * REPLUG_DELAY_MS);
     g_assert_cmpint(output_levels[OUTPUT_DETECT], ==, 1);
-    g_assert_null(bench.sink->line_port.parent.bus);
+    g_assert_null(bench.sink->line_port.inputs[0].parent.bus);
     bench_cleanup(&bench);
 }
 
@@ -319,7 +319,7 @@ static void test_direct_switch(void)
     bench_realize(&bench, "headset");
     bench_select(&bench, "speaker");
     g_assert_cmpint(output_levels[OUTPUT_KEY], ==, 1);
-    g_assert_true(bench.sink->line_port.parent.bus == BUS(bench.other_line));
+    g_assert_true(bench.sink->line_port.inputs[0].parent.bus == BUS(bench.other_line));
     bench_cleanup(&bench);
 }
 
@@ -405,7 +405,7 @@ static void check_invalid_port(TestBench *bench,
     g_assert_false(qdev_realize(DEVICE(connector), NULL, &err));
     g_assert_nonnull(strstr(error_get_pretty(err), message));
     error_free(err);
-    g_assert_null(bench->sink->line_port.parent.bus);
+    g_assert_null(bench->sink->line_port.inputs[0].parent.bus);
     object_unref(OBJECT(connector));
 }
 

@@ -996,7 +996,7 @@ static void test_bind_hotplugged(void)
     audio_line_start(line, 0, &FORMAT);
 
     qdev_bus_port_bind(DEVICE(dev), "LINE", BUS(line), &error_fatal);
-    g_assert_true(dev->line_port.parent.endpoint->hotplugged);
+    g_assert_true(dev->line_port.inputs[0].parent.endpoint->hotplugged);
     g_assert_cmpuint(dev->line_format.sample_rate_hz, ==, 48000);
 
     qdev_bus_port_bind(DEVICE(dev), "LINE", NULL, &error_fatal);

@@ -140,9 +140,13 @@ static void lm4946_init(Object *obj) {
 
     s->output_buses[LM4946_OUTPUT_SPEAKER] = audio_line_bus_init(dev, "SPEAKER");
     s->output_buses[LM4946_OUTPUT_HEADPHONE] = audio_line_bus_init(dev, "HEADPHONE");
+    audio_line_bus_add_pins(s->output_buses[LM4946_OUTPUT_SPEAKER], "MONO+", "MONO-");
+    audio_line_bus_add_pins(s->output_buses[LM4946_OUTPUT_HEADPHONE], "LOUT", "ROUT");
     audio_router_init(&s->router, s->output_buses, LM4946_OUTPUT_COUNT, LM4946_INPUT_COUNT, &s->dbg);
     audio_router_input_init(&s->phone_input, dev, "PHONE_IN", &s->router, LM4946_INPUT_PHONE);
     audio_router_input_init(&s->line_input, dev, "LINE_IN", &s->router, LM4946_INPUT_LINE);
+    audio_line_sink_port_add_pins(&s->phone_input.port, "MONO_IN+", "MONO_IN-");
+    audio_line_sink_port_add_pins(&s->line_input.port, "LIN", "RIN");
     i2c_target_port_init(&s->i2c_port, dev, "I2C", I2C_TARGET(obj), &s->i2c_address);
     i2c_target_port_add_pins(&s->i2c_port, "SCL", "SDA");
 }

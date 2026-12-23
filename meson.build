@@ -4162,6 +4162,10 @@ if have_system
         'tests/unit/test-speaker.c',
         'hw/audio/audio-line.c',
         'hw/audio/speaker.c',
+        'hw/core/pin-group.c',
+        'hw/core/pin-net.c',
+        'hw/core/pinmux.c',
+        'hw/core/split-irq.c',
       ),
       'dependencies': [qom, hwcore, libm],
     },
@@ -4190,15 +4194,25 @@ if have_system
     'audio-router': {
       'sources': files(
         'tests/unit/test-audio-router.c',
-        'hw/audio/audio-junction.c',
         'hw/audio/audio-line.c',
         'hw/audio/audio-router.c',
         'hw/audio/audio-switch.c',
+        'hw/core/pin-group.c',
+        'hw/core/pin-net.c',
+        'hw/core/pinmux.c',
+        'hw/core/split-irq.c',
       ),
       'dependencies': [qom, hwcore],
     },
     'audio-input': {
-      'sources': files('tests/unit/test-audio-input.c', 'hw/audio/audio-input.c'),
+      'sources': files(
+        'tests/unit/test-audio-input.c',
+        'hw/audio/audio-input.c',
+        'hw/core/pin-group.c',
+        'hw/core/pin-net.c',
+        'hw/core/pinmux.c',
+        'hw/core/split-irq.c',
+      ),
       'dependencies': [qom, hwcore],
     },
     'accessory-connector': {

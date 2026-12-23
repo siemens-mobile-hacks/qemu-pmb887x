@@ -2,6 +2,7 @@
 #include "qemu/osdep.h"
 
 #include "hw/audio/audio-line.h"
+#include "hw/core/pin-group.h"
 #include "hw/core/irq.h"
 #include "qapi/error.h"
 #include "qemu/module.h"
@@ -143,12 +144,29 @@ static void test_node_destroy(TestNode *t)
 static const AudioLineFormat FORMAT_MONO = { 8000, 1 };
 static const AudioLineFormat FORMAT_STEREO = { 48000, 2 };
 
-static void test_junction(void)
+static void attach_pins(PinNetList *nets, DeviceState *dev, const char *first, const char *second)
+{
+    pin_net_attach(pin_net_list_get(nets, "LINEA"), dev, first, 0, &error_abort);
+    pin_net_attach(pin_net_list_get(nets, "LINEB"), dev, second, 0, &error_abort);
+}
+
+static void test_shared_net(void)
 {
     static const int16_t FIRST[] = { 100 };
     static const int16_t SECOND[] = { 200, 201 };
-    TestNode t = test_node_create("audio-junction");
+    TestNode t = test_node_create("audio-switch");
     TestStream *streams = t.sink->streams;
+    PinNetList *nets = pin_net_list_new(OBJECT(t.owner), "nets");
+
+    qdev_bus_port_bind(t.node, "IN0", NULL, &error_abort);
+    qdev_bus_port_bind(t.node, "IN1", NULL, &error_abort);
+    audio_line_bus_add_pins(t.inputs[0], "EP_P1", "EP_N1");
+    audio_line_bus_add_pins(t.inputs[1], "VAFL", "VAFR");
+    attach_pins(nets, t.owner, "EP_P1", "EP_N1");
+    attach_pins(nets, t.owner, "VAFR", "VAFL");
+    attach_pins(nets, t.node, "NC1", "NC2");
+    pin_net_list_realize(nets, &error_abort);
+    pin_groups_resolve(nets, &error_abort);
 
     audio_line_set_gain(t.inputs[0], 0, -300);
     audio_line_start(t.inputs[0], 0, &FORMAT_MONO);
@@ -200,7 +218,7 @@ int main(int argc, char **argv)
         object_property_add_new_container(object_get_root(), "machine"),
         "unattached");
 
-    g_test_add_func("/audio/router/junction", test_junction);
+    g_test_add_func("/audio/router/shared-net", test_shared_net);
     g_test_add_func("/audio/router/switch", test_switch);
     return g_test_run();
 }

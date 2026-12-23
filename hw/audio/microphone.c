@@ -170,6 +170,7 @@ static void microphone_init(Object *obj) {
     Microphone *s = MICROPHONE(obj);
 
     audio_input_source_port_init(&s->output, DEVICE(obj), "OUT", AUDIO_INPUT_SOURCE(obj));
+    audio_input_source_port_add_pins(&s->output, "A", "B");
 }
 
 static void microphone_class_init(ObjectClass *klass, const void *_data) {

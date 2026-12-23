@@ -6,4 +6,4 @@
 
 void pmb887x_board_init_device_props(DeviceState *dev, toml_datum_t table);
 void pmb887x_board_init_devices(Object *gsm_network);
-Object *pmb887x_board_find_bus(GHashTable *devices, const char *name);
+DeviceState *pmb887x_board_find_device(GHashTable *devices, const char *name);

@@ -1263,10 +1263,14 @@ static void d1094xx_init(Object *obj) {
     i2s_sink_port_add_pin(&s->i2s_rx_port, "I2S_RX");
     i2s_source_port_add_pin(&s->i2s_tx_port, "I2S_TX");
     s->mic1 = audio_input_bus_init(dev, "MIC1");
+    audio_input_bus_add_pins(s->mic1, "MIC1A", "MIC1B");
     s->output_buses[D1094XX_OUTPUT_MONO] = audio_line_bus_init(dev, "MONO");
     s->output_buses[D1094XX_OUTPUT_STEREO] = audio_line_bus_init(dev, "STEREO");
+    audio_line_bus_add_pins(s->output_buses[D1094XX_OUTPUT_MONO], "MONO1_OUT", "MONO2_OUT");
+    audio_line_bus_add_pins(s->output_buses[D1094XX_OUTPUT_STEREO], "STEREO1_OUT", "STEREO2_OUT");
     audio_router_init(&s->router, s->output_buses, D1094XX_OUTPUT_COUNT, D1094XX_INPUT_COUNT, &s->dbg);
     audio_router_input_init(&s->line_input, dev, "LINE", &s->router, D1094XX_INPUT_LINE);
+    audio_line_sink_port_add_pins(&s->line_input.port, "LINEA", "LINEB");
 }
 
 static void d1094xx_finalize(Object *obj) {

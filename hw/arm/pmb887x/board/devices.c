@@ -50,7 +50,7 @@ static const pmb887x_device_hook_t DEVICE_HOOKS[] = {
 	},
 };
 
-static DeviceState *device_find_by_id(GHashTable *devices, const char *name) {
+DeviceState *pmb887x_board_find_device(GHashTable *devices, const char *name) {
 	DeviceState *dev = g_hash_table_lookup(devices, name);
 	if (dev)
 		return dev;
@@ -58,14 +58,14 @@ static DeviceState *device_find_by_id(GHashTable *devices, const char *name) {
 	return (DeviceState *) object_dynamic_cast(soc_child, TYPE_DEVICE);
 }
 
-Object *pmb887x_board_find_bus(GHashTable *devices, const char *name) {
+static Object *device_find_bus(GHashTable *devices, const char *name) {
 	g_autofree char *device_name = g_strdup(name);
 	char *bus_name = strchr(device_name, ':');
 	if (bus_name == NULL)
 		hw_error("Bus '%s' must be DEVICE:BUS", name);
 	*bus_name++ = '\0';
 
-	DeviceState *dev = device_find_by_id(devices, device_name);
+	DeviceState *dev = pmb887x_board_find_device(devices, device_name);
 	if (!dev)
 		hw_error("Bus device not found: %s", device_name);
 	BusState *bus = qdev_get_child_bus(dev, bus_name);
@@ -83,7 +83,7 @@ static void device_init_ports_from_config(GHashTable *devices, DeviceState *dev,
 		const char *name = ports.u.tab.key[i];
 		const char *bus_name = toml_table_get_string(ports, name, NULL, true);
 		g_autofree char *property_name = g_strdup_printf("port.%s", name);
-		Object *bus = pmb887x_board_find_bus(devices, bus_name);
+		Object *bus = device_find_bus(devices, bus_name);
 
 		if (!object_property_find(OBJECT(dev), property_name))
 			hw_error("Device '%s' has no bus port '%s'", dev->id, name);

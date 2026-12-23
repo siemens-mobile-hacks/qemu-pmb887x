@@ -42,10 +42,13 @@ static void audio_switch_init(Object *obj)
     AudioSwitch *s = AUDIO_SWITCH(obj);
 
     s->output = audio_line_bus_init(DEVICE(obj), "OUT");
+    audio_line_bus_add_pins(s->output, "COM1", "COM2");
     audio_router_init(&s->router, &s->output, 1, AUDIO_SWITCH_INPUT_COUNT,
                       &s->dbg);
     audio_router_input_init(&s->inputs[0], DEVICE(obj), "IN0", &s->router, 0);
     audio_router_input_init(&s->inputs[1], DEVICE(obj), "IN1", &s->router, 1);
+    audio_line_sink_port_add_pins(&s->inputs[0].port, "NC1", "NC2");
+    audio_line_sink_port_add_pins(&s->inputs[1].port, "NO1", "NO2");
     audio_router_set_route(&s->router, 0, 0, true, 0);
     qdev_init_gpio_in_named(DEVICE(obj), audio_switch_select, "SELECT", 1);
 }

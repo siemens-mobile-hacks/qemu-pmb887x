@@ -275,8 +275,10 @@ static void pmb6812_init(Object *obj) {
     qdev_init_gpio_out_named(dev, &s->pullup, "PULLUP", 1);
     qdev_init_gpio_in_named(dev, pmb6812_on_handler, "ON", 1);
     s->audio_output = audio_line_bus_init(dev, "OUT");
+    audio_line_bus_add_pins(s->audio_output, "AUOP", "AUON");
     audio_router_init(&s->router, &s->audio_output, 1, 1, &s->dbg);
     audio_router_input_init(&s->audio_input, dev, "IN", &s->router, 0);
+    audio_line_sink_port_add_pins(&s->audio_input.port, "AUIP", "AUIN");
     i2c_target_port_init(&s->i2c_port, dev, "I2C", I2C_TARGET(obj), &s->i2c_address);
     i2c_target_port_add_pins(&s->i2c_port, "SCL", "SDA");
 }

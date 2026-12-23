@@ -75,6 +75,20 @@ void pin_group_add_port(
     const char *port
 );
 
+/**
+ * pin_group_add_shared_port: like pin_group_add_port(), but for lines that
+ * several controllers may use at once. The controllers are bound to @ports in
+ * order, and more controllers than ports are an error.
+ */
+void pin_group_add_shared_port(
+    DeviceState *dev,
+    const char *name,
+    const PinProtocol *protocol,
+    const char *const *lines,
+    const char *const *ports,
+    int ports_count
+);
+
 typedef void PinPortLinkFunc(DeviceState *dev, BusState *bus, unsigned flow);
 
 /**
@@ -98,11 +112,26 @@ void pin_group_add_port_link(
 /**
  * pin_groups_resolve: link the port groups on @nets to their controllers.
  *
- * Fails when the lines of a port group reach no common controller or several
- * controllers without a pad to select one, when a line of a required role is
- * not on a net, or when a port cannot be bound to its controller.
+ * Fails when the lines of a port group reach no common controller, or more
+ * controllers without a pad to select one than the group has ports, when a
+ * line of a required role is not on a net, or when a port cannot be bound to
+ * its controller.
  */
 bool pin_groups_resolve(PinNetList *nets, Error **errp);
+
+/**
+ * pin_groups_find_bus: the bus that @bus_line of @bus_dev carries for @line.
+ *
+ * For connections made at run time, without a net. Sets @port to the bus port
+ * of @dev that uses @line. Returns NULL when the lines cannot be connected.
+ */
+BusState *pin_groups_find_bus(
+    DeviceState *dev,
+    const char *line,
+    DeviceState *bus_dev,
+    const char *bus_line,
+    const char **port
+);
 
 /**
  * pin_groups_bus_is_linked: whether a port group can reach @bus.

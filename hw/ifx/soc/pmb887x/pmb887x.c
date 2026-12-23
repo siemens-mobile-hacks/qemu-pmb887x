@@ -462,6 +462,21 @@ static void soc_count_net_member(PinNet *_net, DeviceState *_dev, const char *_l
     (*(unsigned *) opaque)++;
 }
 
+DeviceState *pmb887x_soc_find_dedicated_pin(DeviceState *soc, const char *name, const char **line) {
+    Pmb887xSoc *p = PMB887X_SOC(soc);
+    const Pmb887xChip *chip = p->chip;
+
+    for (size_t i = 0; i < chip->dedicated_pins_count; i++) {
+        const Pmb887xChipDedicatedPin *pin = &chip->dedicated_pins[i];
+
+        if (strcmp(pin->name, name) == 0) {
+            *line = pin->line;
+            return soc_get_device(p, pin->module);
+        }
+    }
+    return NULL;
+}
+
 static void soc_attach_dedicated_pins(Pmb887xSoc *p) {
     const Pmb887xChip *chip = p->chip;
 
