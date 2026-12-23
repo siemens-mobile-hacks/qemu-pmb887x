@@ -55,7 +55,7 @@ static AccessoryGpioRoute accessory_parse_gpio_route(
 		default:
 			break;
 	}
-	toml_fail(value, "accessory '%s': GPIO '%s' must be 0, 1 or an output name with an optional '!'", name, output);
+	toml_fail(value, "accessory '%s': pin '%s' must be 0, 1 or a pin name with an optional '!'", name, output);
 }
 
 static DeviceState *accessory_find_line(GHashTable *devices, const char *spec, const char **line) {
@@ -68,7 +68,13 @@ static DeviceState *accessory_find_line(GHashTable *devices, const char *spec, c
 	return pmb887x_board_find_device(devices, device_id);
 }
 
-static AccessoryPortRoute accessory_parse_pin_route(GHashTable *devices, const char *pin, toml_datum_t peer) {
+static bool accessory_is_bus_pin(GHashTable *devices, const char *pin) {
+	const char *line;
+	DeviceState *device = accessory_find_line(devices, pin, &line);
+	return device && pin_groups_has_line(device, line);
+}
+
+static AccessoryPortRoute accessory_parse_port_route(GHashTable *devices, const char *pin, toml_datum_t peer) {
 	if (peer.type != TOML_STRING)
 		toml_fail(peer, "pin '%s' must name a pin", pin);
 
@@ -76,8 +82,6 @@ static AccessoryPortRoute accessory_parse_pin_route(GHashTable *devices, const c
 	const char *peer_line;
 	DeviceState *device = accessory_find_line(devices, pin, &line);
 	DeviceState *peer_device = accessory_find_line(devices, peer.u.s, &peer_line);
-	if (!device)
-		toml_fail(peer, "pin '%s' not found", pin);
 	if (!peer_device)
 		toml_fail(peer, "pin '%s' not found", peer.u.s);
 
@@ -110,23 +114,23 @@ static void accessory_parse_profile(
 	GHashTable *devices,
 	AccessoryProfile *profile,
 	const char *name,
-	toml_datum_t table
+	toml_datum_t pins
 ) {
-	toml_datum_t gpio = toml_table_get(table, TOML_TABLE, "gpio", false);
-	toml_datum_t pins = toml_table_get(table, TOML_TABLE, "pins", false);
-	size_t gpio_count = gpio.type == TOML_TABLE ? gpio.u.tab.size : 0;
-	size_t pins_size = pins.type == TOML_TABLE ? pins.u.tab.size : 0;
+	AccessoryGpioRoute *gpio_routes = g_new0(AccessoryGpioRoute, pins.u.tab.size);
+	AccessoryPortRoute *port_routes = g_new0(AccessoryPortRoute, pins.u.tab.size);
+	size_t gpio_count = 0;
 	size_t port_count = 0;
-	AccessoryGpioRoute *gpio_routes = g_new0(AccessoryGpioRoute, gpio_count);
-	AccessoryPortRoute *port_routes = g_new0(AccessoryPortRoute, pins_size);
 
-	for (size_t i = 0; i < gpio_count; i++)
-		gpio_routes[i] = accessory_parse_gpio_route(config, name, gpio.u.tab.key[i], gpio.u.tab.value[i]);
+	for (size_t i = 0; i < pins.u.tab.size; i++) {
+		const char *pin = pins.u.tab.key[i];
+		toml_datum_t value = pins.u.tab.value[i];
 
-	for (size_t i = 0; i < pins_size; i++) {
-		toml_datum_t peer = pins.u.tab.value[i];
-		AccessoryPortRoute route = accessory_parse_pin_route(devices, pins.u.tab.key[i], peer);
-		port_count = accessory_add_port_route(port_routes, port_count, route, peer);
+		if (accessory_is_bus_pin(devices, pin)) {
+			AccessoryPortRoute route = accessory_parse_port_route(devices, pin, value);
+			port_count = accessory_add_port_route(port_routes, port_count, route, value);
+		} else {
+			gpio_routes[gpio_count++] = accessory_parse_gpio_route(config, name, pin, value);
+		}
 	}
 
 	*profile = (AccessoryProfile) {
@@ -159,11 +163,11 @@ void pmb887x_board_accessory_configure(GHashTable *devices, DeviceState *dev, to
 
 	for (size_t i = 0; i < config.profile_count; i++) {
 		const char *name = accessories.u.tab.key[i];
-		toml_datum_t profile = accessories.u.tab.value[i];
+		toml_datum_t pins = accessories.u.tab.value[i];
 
-		if (profile.type != TOML_TABLE)
-			toml_fail(profile, "accessory '%s' must be a table", name);
-		accessory_parse_profile(&config, devices, &config.profiles[i], name, profile);
+		if (pins.type != TOML_TABLE)
+			toml_fail(pins, "accessory '%s' must be a table of pins", name);
+		accessory_parse_profile(&config, devices, &config.profiles[i], name, pins);
 	}
 	accessory_connector_set_profiles(ACCESSORY_CONNECTOR(dev), config.profiles, config.profile_count);
 

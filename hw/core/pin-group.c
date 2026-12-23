@@ -465,6 +465,16 @@ static int pin_group_find_role(PinGroup *group, const char *line) {
     return -1;
 }
 
+static int pin_group_has_line(Object *child, void *opaque) {
+    PinGroup *group = (PinGroup *) object_dynamic_cast(child, TYPE_PIN_GROUP);
+
+    return group && pin_group_find_role(group, opaque) >= 0;
+}
+
+bool pin_groups_has_line(DeviceState *dev, const char *line) {
+    return object_child_foreach(OBJECT(dev), pin_group_has_line, (gpointer) line);
+}
+
 BusState *pin_groups_find_bus(
     DeviceState *dev,
     const char *line,

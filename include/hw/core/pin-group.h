@@ -120,6 +120,11 @@ void pin_group_add_port_link(
 bool pin_groups_resolve(PinNetList *nets, Error **errp);
 
 /**
+ * pin_groups_has_line: whether a bus or a bus port of @dev uses @line.
+ */
+bool pin_groups_has_line(DeviceState *dev, const char *line);
+
+/**
  * pin_groups_find_bus: the bus that @bus_line of @bus_dev carries for @line.
  *
  * For connections made at run time, without a net. Sets @port to the bus port

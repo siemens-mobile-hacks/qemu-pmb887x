@@ -30,7 +30,7 @@ struct pmb887x_device_hook_t {
 	void (*configure)(GHashTable *devices, DeviceState *dev, toml_datum_t table);
 };
 
-static const char *const DEVICE_CONFIG_KEYS[] = { "type", "pins", "port", "props", NULL };
+static const char *const DEVICE_CONFIG_KEYS[] = { "type", "pins", "props", NULL };
 
 static const pmb887x_device_hook_t DEVICE_HOOKS[] = {
 	{
@@ -56,39 +56,6 @@ DeviceState *pmb887x_board_find_device(GHashTable *devices, const char *name) {
 		return dev;
 	Object *soc_child = object_resolve_path_component(OBJECT(pmb887x_board()->soc), name);
 	return (DeviceState *) object_dynamic_cast(soc_child, TYPE_DEVICE);
-}
-
-static Object *device_find_bus(GHashTable *devices, const char *name) {
-	g_autofree char *device_name = g_strdup(name);
-	char *bus_name = strchr(device_name, ':');
-	if (bus_name == NULL)
-		hw_error("Bus '%s' must be DEVICE:BUS", name);
-	*bus_name++ = '\0';
-
-	DeviceState *dev = pmb887x_board_find_device(devices, device_name);
-	if (!dev)
-		hw_error("Bus device not found: %s", device_name);
-	BusState *bus = qdev_get_child_bus(dev, bus_name);
-	if (!bus)
-		hw_error("Bus not found: %s", name);
-	return OBJECT(bus);
-}
-
-static void device_init_ports_from_config(GHashTable *devices, DeviceState *dev, toml_datum_t table) {
-	toml_datum_t ports = toml_table_get(table, TOML_TABLE, "port", false);
-	if (ports.type == TOML_UNKNOWN)
-		return;
-
-	for (size_t i = 0; i < ports.u.tab.size; i++) {
-		const char *name = ports.u.tab.key[i];
-		const char *bus_name = toml_table_get_string(ports, name, NULL, true);
-		g_autofree char *property_name = g_strdup_printf("port.%s", name);
-		Object *bus = device_find_bus(devices, bus_name);
-
-		if (!object_property_find(OBJECT(dev), property_name))
-			hw_error("Device '%s' has no bus port '%s'", dev->id, name);
-		object_property_set_link(OBJECT(dev), property_name, bus, &error_fatal);
-	}
 }
 
 static const pmb887x_device_hook_t *device_find_hook(const char *type) {
@@ -257,7 +224,6 @@ void pmb887x_board_init_devices(Object *gsm_network) {
 		const char *id = value.u.tab.key[i];
 		toml_datum_t table = toml_table_get(value, TOML_TABLE, id, true);
 		DeviceState *dev = g_hash_table_lookup(devices, id);
-		device_init_ports_from_config(devices, dev, table);
 		if (object_property_find(OBJECT(dev), "gsm-network"))
 			object_property_set_link(OBJECT(dev), "gsm-network", gsm_network, &error_fatal);
 		const pmb887x_device_hook_t *hook = device_find_hook(object_get_typename(OBJECT(dev)));
