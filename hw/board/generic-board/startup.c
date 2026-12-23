@@ -1,19 +1,19 @@
 #include "qemu/osdep.h"
 
-#include "hw/arm/pmb887x/board/startup.h"
+#include "hw/board/generic-board/startup.h"
 
-#include "hw/arm/pmb887x/board/board.h"
-#include "hw/arm/pmb887x/board/keyboard.h"
-#include "hw/arm/pmb887x/utils/toml.h"
+#include "hw/board/generic-board/board.h"
+#include "hw/board/generic-board/keyboard.h"
+#include "hw/board/generic-board/toml.h"
 #include "qapi/error.h"
 #include "qemu/error-report.h"
 #include "qemu/log.h"
 #include "qemu/timer.h"
 #include "ui/input.h"
 
-typedef struct pmb887x_startup_sequence_t pmb887x_startup_sequence_t;
+typedef struct startup_sequence_t startup_sequence_t;
 
-struct pmb887x_startup_sequence_t {
+struct startup_sequence_t {
 	char *name;
 	QKeyCode keys[Q_KEY_CODE__MAX];
 	size_t keys_count;
@@ -22,18 +22,18 @@ struct pmb887x_startup_sequence_t {
 	QEMUTimer *release_timer;
 };
 
-static pmb887x_startup_sequence_t startup_sequence;
+static startup_sequence_t startup_sequence;
 
-static void pmb887x_board_startup_release(void *opaque) {
-	pmb887x_startup_sequence_t *sequence = opaque;
+static void board_startup_release(void *opaque) {
+	startup_sequence_t *sequence = opaque;
 
 	for (size_t i = 0; i < sequence->keys_count; i++)
 		qemu_input_event_send_key_linux(NULL, qemu_input_map_qcode_to_linux[sequence->keys[i]], false);
 	qemu_log("Startup: %s deactivated\n", sequence->name);
 }
 
-static void pmb887x_board_startup_activate(void *opaque) {
-	pmb887x_startup_sequence_t *sequence = opaque;
+static void board_startup_activate(void *opaque) {
+	startup_sequence_t *sequence = opaque;
 
 	for (size_t i = 0; i < sequence->keys_count; i++)
 		qemu_input_event_send_key_linux(NULL, qemu_input_map_qcode_to_linux[sequence->keys[i]], true);
@@ -41,8 +41,8 @@ static void pmb887x_board_startup_activate(void *opaque) {
 	qemu_log("Startup: %s activated\n", sequence->name);
 }
 
-void pmb887x_board_startup_init(void) {
-	pmb887x_board_t *board = pmb887x_board();
+void board_startup_init(void) {
+	board_t *board = board_get();
 	toml_datum_t startup = toml_table_get(board->config, TOML_TABLE, "startup", false);
 
 	if (startup.type == TOML_UNKNOWN)
@@ -73,7 +73,7 @@ void pmb887x_board_startup_init(void) {
 		const char *key_name = toml_array_get_string(keys, i, NULL, true);
 		QKeyCode qcode;
 
-		if (!pmb887x_board_find_keycode(key_name, &qcode)) {
+		if (!board_find_keycode(key_name, &qcode)) {
 			error_report("Unknown key '%s' in startup scenario '%s'", key_name, scenario_name);
 			exit(EXIT_FAILURE);
 		}
@@ -88,8 +88,8 @@ void pmb887x_board_startup_init(void) {
 
 	startup_sequence.name = g_strdup(scenario_name);
 	startup_sequence.duration_ms = (uint32_t) duration_seconds * 1000;
-	startup_sequence.activation_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, pmb887x_board_startup_activate, &startup_sequence);
-	startup_sequence.release_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, pmb887x_board_startup_release, &startup_sequence);
+	startup_sequence.activation_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, board_startup_activate, &startup_sequence);
+	startup_sequence.release_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, board_startup_release, &startup_sequence);
 	timer_mod(startup_sequence.activation_timer, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL));
 	qemu_log("Startup: %s (%d s)\n", scenario_name, duration_seconds);
 }

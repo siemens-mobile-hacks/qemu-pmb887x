@@ -1,9 +1,9 @@
-#include "hw/arm/pmb887x/board/accessory.h"
+#include "hw/board/generic-board/accessory.h"
 
-#include "hw/arm/pmb887x/board/board.h"
-#include "hw/arm/pmb887x/board/devices.h"
-#include "hw/arm/pmb887x/board/gpio.h"
-#include "hw/arm/pmb887x/utils/toml.h"
+#include "hw/board/generic-board/board.h"
+#include "hw/board/generic-board/devices.h"
+#include "hw/board/generic-board/gpio.h"
+#include "hw/board/generic-board/toml.h"
 #include "tomlc17.h"
 
 #include "hw/core/base-soc.h"
@@ -61,11 +61,11 @@ static AccessoryGpioRoute accessory_parse_gpio_route(
 static DeviceState *accessory_find_line(GHashTable *devices, const char *spec, const char **line) {
 	const char *separator = strchr(spec, ':');
 	if (!separator)
-		return base_soc_find_dedicated_pin(pmb887x_board()->soc, spec, line);
+		return base_soc_find_dedicated_pin(board_get()->soc, spec, line);
 
 	g_autofree char *device_id = g_strndup(spec, separator - spec);
 	*line = separator + 1;
-	return pmb887x_board_find_device(devices, device_id);
+	return board_find_device(devices, device_id);
 }
 
 static bool accessory_is_bus_pin(GHashTable *devices, const char *pin) {
@@ -152,7 +152,7 @@ static void accessory_config_free(accessory_config_t *config) {
 	g_ptr_array_free(config->outputs, true);
 }
 
-void pmb887x_board_accessory_configure(GHashTable *devices, DeviceState *dev, toml_datum_t table) {
+void board_accessory_configure(GHashTable *devices, DeviceState *dev, toml_datum_t table) {
 	toml_datum_t accessories = toml_table_get(table, TOML_TABLE, "accessories", true);
 	accessory_config_t config = {
 		.inputs = g_ptr_array_new(),
@@ -172,9 +172,9 @@ void pmb887x_board_accessory_configure(GHashTable *devices, DeviceState *dev, to
 	accessory_connector_set_profiles(ACCESSORY_CONNECTOR(dev), config.profiles, config.profile_count);
 
 	for (unsigned i = 0; i < config.inputs->len; i++)
-		pmb887x_board_connect_line(dev, "IN", i, g_ptr_array_index(config.inputs, i));
+		board_connect_line(dev, "IN", i, g_ptr_array_index(config.inputs, i));
 	for (unsigned i = 0; i < config.outputs->len; i++)
-		pmb887x_board_connect_line(dev, "OUT", i, g_ptr_array_index(config.outputs, i));
+		board_connect_line(dev, "OUT", i, g_ptr_array_index(config.outputs, i));
 
 	accessory_config_free(&config);
 }

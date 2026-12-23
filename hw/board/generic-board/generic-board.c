@@ -16,17 +16,17 @@
 #include "hw/core/pin-net.h"
 #include "hw/gsm/gsm-network.h"
 
-#include "hw/arm/pmb887x/board/board.h"
-#include "hw/arm/pmb887x/board/devices.h"
-#include "hw/arm/pmb887x/board/gpio.h"
-#include "hw/arm/pmb887x/board/startup.h"
-#include "hw/arm/pmb887x/utils/toml.h"
+#include "hw/board/generic-board/board.h"
+#include "hw/board/generic-board/devices.h"
+#include "hw/board/generic-board/gpio.h"
+#include "hw/board/generic-board/startup.h"
+#include "hw/board/generic-board/toml.h"
 
-#define TYPE_PMB887X_MACHINE MACHINE_TYPE_NAME("pmb887x")
+#define TYPE_BOARD_MACHINE MACHINE_TYPE_NAME("generic-board")
 
-typedef struct pmb887x_machine_t pmb887x_machine_t;
+typedef struct board_machine_t board_machine_t;
 
-struct pmb887x_machine_t {
+struct board_machine_t {
 	MachineState parent_obj;
 	Object *gsm_network;
 	char *fullflash;
@@ -43,11 +43,11 @@ struct pmb887x_machine_t {
 	bool has_quirks;
 };
 
-static void pmb887x_power_reset(void *opaque, int _id, int level) {
+static void board_power_reset(void *opaque, int _id, int level) {
 	if (level)
 		return;
 
-	pmb887x_machine_t *machine = opaque;
+	board_machine_t *machine = opaque;
 	if (machine->wait_for_serial) {
 		qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
 	} else {
@@ -56,7 +56,7 @@ static void pmb887x_power_reset(void *opaque, int _id, int level) {
 	}
 }
 
-static void pmb887x_soc_enable_option(BaseSoc *soc, const char *name) {
+static void board_soc_enable_option(BaseSoc *soc, const char *name) {
 	if (!object_property_find(OBJECT(soc), name)) {
 		error_report("SoC '%s' does not support '%s'", object_get_typename(OBJECT(soc)), name);
 		exit(EXIT_FAILURE);
@@ -64,7 +64,7 @@ static void pmb887x_soc_enable_option(BaseSoc *soc, const char *name) {
 	qdev_prop_set_bit(DEVICE(soc), name, true);
 }
 
-static BaseSoc *pmb887x_soc_new(pmb887x_machine_t *machine, toml_datum_t config) {
+static BaseSoc *board_soc_new(board_machine_t *machine, toml_datum_t config) {
 	toml_datum_t type = toml_table_get(config, TOML_STRING, "type", true);
 	ObjectClass *klass = object_class_by_name(type.u.s);
 	if (!klass || !object_class_dynamic_cast(klass, TYPE_BASE_SOC) || object_class_is_abstract(klass))
@@ -76,17 +76,17 @@ static BaseSoc *pmb887x_soc_new(pmb887x_machine_t *machine, toml_datum_t config)
 	object_property_add_child(OBJECT(machine), "soc", OBJECT(soc));
 	object_unref(OBJECT(soc));
 
-	pmb887x_board_init_device_props(dev, config);
+	board_init_device_props(dev, config);
 	if (machine->memory_timing)
-		pmb887x_soc_enable_option(soc, "memory-timing");
+		board_soc_enable_option(soc, "memory-timing");
 	if (machine->stop_on_exception)
-		pmb887x_soc_enable_option(soc, "stop-on-exception");
+		board_soc_enable_option(soc, "stop-on-exception");
 	if (machine->wait_for_serial)
-		pmb887x_soc_enable_option(soc, "wait-for-serial");
+		board_soc_enable_option(soc, "wait-for-serial");
 	return soc;
 }
 
-static void pmb887x_soc_init_module_props(BaseSoc *soc, toml_datum_t config) {
+static void board_soc_init_module_props(BaseSoc *soc, toml_datum_t config) {
 	for (int i = 0; i < config.u.tab.size; i++) {
 		const char *name = config.u.tab.key[i];
 		if (strcmp(name, "type") == 0 || strcmp(name, "props") == 0)
@@ -99,12 +99,12 @@ static void pmb887x_soc_init_module_props(BaseSoc *soc, toml_datum_t config) {
 		toml_table_get(module, TOML_TABLE, "props", true);
 		if (module.u.tab.size != 1)
 			toml_fail(module, "SoC module '%s' accepts only 'props'", name);
-		pmb887x_board_init_device_props(dev, module);
+		board_init_device_props(dev, module);
 	}
 }
 
-static void pmb887x_soc_set_quirks(BaseSoc *soc) {
-	toml_datum_t quirks = toml_table_get(pmb887x_board()->config, TOML_TABLE, "quirks", false);
+static void board_soc_set_quirks(BaseSoc *soc) {
+	toml_datum_t quirks = toml_table_get(board_get()->config, TOML_TABLE, "quirks", false);
 	if (quirks.type == TOML_UNKNOWN)
 		return;
 
@@ -124,7 +124,7 @@ static void pmb887x_soc_set_quirks(BaseSoc *soc) {
 	}
 }
 
-static void pmb887x_connect_uarts(BaseSoc *soc) {
+static void board_connect_uarts(BaseSoc *soc) {
 	const char *const *names = BASE_SOC_GET_CLASS(soc)->uarts;
 	size_t count = g_strv_length((char **) names);
 
@@ -173,150 +173,150 @@ static void pmb887x_connect_uarts(BaseSoc *soc) {
 	}
 }
 
-static void pmb887x_init(MachineState *machine) {
-	pmb887x_machine_t *pmb887x_machine = OBJECT_CHECK(pmb887x_machine_t, machine, TYPE_PMB887X_MACHINE);
-	if (!pmb887x_machine->board) {
-		error_report("Please, set the board config with -machine pmb887x,board=path/to/board.toml");
+static void board_machine_init(MachineState *state) {
+	board_machine_t *machine = OBJECT_CHECK(board_machine_t, state, TYPE_BOARD_MACHINE);
+	if (!machine->board) {
+		error_report("Please, set the board config with -machine generic-board,board=path/to/board.toml");
 		exit(1);
 	}
 
-	pmb887x_board_init(pmb887x_machine->board);
-	pmb887x_board_t *board = pmb887x_board();
+	board_init(machine->board);
+	board_t *board = board_get();
 
 	toml_datum_t soc_config = toml_table_get(board->config, TOML_TABLE, "soc", true);
-	BaseSoc *soc = pmb887x_soc_new(pmb887x_machine, soc_config);
+	BaseSoc *soc = board_soc_new(machine, soc_config);
 	board->soc = soc;
 	board->nets = PIN_NET_LIST(object_resolve_path_component(OBJECT(soc), "nets"));
-	pmb887x_soc_init_module_props(soc, soc_config);
-	if (pmb887x_machine->has_quirks)
-		pmb887x_soc_set_quirks(soc);
+	board_soc_init_module_props(soc, soc_config);
+	if (machine->has_quirks)
+		board_soc_set_quirks(soc);
 	if (qdev_has_gpio_out_named(DEVICE(soc), "RESET_REQUEST", 0)) {
 		qdev_connect_gpio_out_named(DEVICE(soc), "RESET_REQUEST", 0,
-			qemu_allocate_irq(pmb887x_power_reset, pmb887x_machine, 0));
+			qemu_allocate_irq(board_power_reset, machine, 0));
 	}
 
-	pmb887x_board_nets_init_aliases(board->nets);
-	pmb887x_board_init_devices(pmb887x_machine->gsm_network);
-	pmb887x_board_nets_init_resistors(board->nets);
+	board_nets_init_aliases(board->nets);
+	board_init_devices(machine->gsm_network);
+	board_nets_init_resistors(board->nets);
 	qdev_realize(DEVICE(soc), NULL, &error_fatal);
-	pmb887x_connect_uarts(soc);
-	pmb887x_board_startup_init();
+	board_connect_uarts(soc);
+	board_startup_init();
 }
 
-static bool pmb887x_get_quirks(Object *obj, Error **_errp) {
-	return OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->has_quirks;
+static bool machine_get_quirks(Object *obj, Error **_errp) {
+	return OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE)->has_quirks;
 }
 
-static void pmb887x_set_quirks(Object *obj, bool value, Error **_errp) {
-	OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->has_quirks = value;
+static void machine_set_quirks(Object *obj, bool value, Error **_errp) {
+	OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE)->has_quirks = value;
 }
 
 static char *machine_get_fullflash(Object *obj, Error **_errp) {
-	return g_strdup(OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->fullflash ?: "");
+	return g_strdup(OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE)->fullflash ?: "");
 }
 
 static void machine_set_fullflash(Object *obj, const char *value, Error **_errp) {
-	pmb887x_machine_t *machine = OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE);
+	board_machine_t *machine = OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE);
 	g_free(machine->fullflash);
 	machine->fullflash = g_strdup(value);
 }
 
 static char *machine_get_flash_otp0(Object *obj, Error **_errp) {
-	return g_strdup(OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->flash_otp0 ?: "");
+	return g_strdup(OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE)->flash_otp0 ?: "");
 }
 
 static void machine_set_flash_otp0(Object *obj, const char *value, Error **_errp) {
-	pmb887x_machine_t *machine = OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE);
+	board_machine_t *machine = OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE);
 	g_free(machine->flash_otp0);
 	machine->flash_otp0 = g_strdup(value);
 }
 
 static char *machine_get_flash_otp1(Object *obj, Error **_errp) {
-	return g_strdup(OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->flash_otp1 ?: "");
+	return g_strdup(OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE)->flash_otp1 ?: "");
 }
 
 static void machine_set_flash_otp1(Object *obj, const char *value, Error **_errp) {
-	pmb887x_machine_t *machine = OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE);
+	board_machine_t *machine = OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE);
 	g_free(machine->flash_otp1);
 	machine->flash_otp1 = g_strdup(value);
 }
 
 static char *machine_get_flash_otp0_file(Object *obj, Error **_errp) {
-	return g_strdup(OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->flash_otp0_file ?: "");
+	return g_strdup(OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE)->flash_otp0_file ?: "");
 }
 
 static void machine_set_flash_otp0_file(Object *obj, const char *value, Error **_errp) {
-	pmb887x_machine_t *machine = OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE);
+	board_machine_t *machine = OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE);
 	g_free(machine->flash_otp0_file);
 	machine->flash_otp0_file = g_strdup(value);
 }
 
 static char *machine_get_flash_otp1_file(Object *obj, Error **_errp) {
-	return g_strdup(OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->flash_otp1_file ?: "");
+	return g_strdup(OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE)->flash_otp1_file ?: "");
 }
 
 static void machine_set_flash_otp1_file(Object *obj, const char *value, Error **_errp) {
-	pmb887x_machine_t *machine = OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE);
+	board_machine_t *machine = OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE);
 	g_free(machine->flash_otp1_file);
 	machine->flash_otp1_file = g_strdup(value);
 }
 
 static char *machine_get_flash_efa_file(Object *obj, Error **_errp) {
-	return g_strdup(OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->flash_efa_file ?: "");
+	return g_strdup(OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE)->flash_efa_file ?: "");
 }
 
 static void machine_set_flash_efa_file(Object *obj, const char *value, Error **_errp) {
-	pmb887x_machine_t *machine = OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE);
+	board_machine_t *machine = OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE);
 	g_free(machine->flash_efa_file);
 	machine->flash_efa_file = g_strdup(value);
 }
 
 static char *machine_get_board(Object *obj, Error **_errp) {
-	return g_strdup(OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->board ?: "");
+	return g_strdup(OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE)->board ?: "");
 }
 
 static void machine_set_board(Object *obj, const char *value, Error **_errp) {
-	pmb887x_machine_t *machine = OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE);
+	board_machine_t *machine = OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE);
 	g_free(machine->board);
 	machine->board = g_strdup(value);
 }
 
 static char *machine_get_startup(Object *obj, Error **_errp) {
-	return g_strdup(OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->startup ?: "");
+	return g_strdup(OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE)->startup ?: "");
 }
 
 static void machine_set_startup(Object *obj, const char *value, Error **_errp) {
-	pmb887x_machine_t *machine = OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE);
+	board_machine_t *machine = OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE);
 	g_free(machine->startup);
 	machine->startup = g_strdup(value);
 }
 
 static bool machine_get_memory_timing(Object *obj, Error **_errp) {
-	return OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->memory_timing;
+	return OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE)->memory_timing;
 }
 
 static void machine_set_memory_timing(Object *obj, bool value, Error **_errp) {
-	OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->memory_timing = value;
+	OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE)->memory_timing = value;
 }
 
 static bool machine_get_wait_for_serial(Object *obj, Error **_errp) {
-	return OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->wait_for_serial;
+	return OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE)->wait_for_serial;
 }
 
 static void machine_set_wait_for_serial(Object *obj, bool value, Error **_errp) {
-	OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->wait_for_serial = value;
+	OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE)->wait_for_serial = value;
 }
 
 static bool machine_get_stop_on_exception(Object *obj, Error **_errp) {
-	return OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->stop_on_exception;
+	return OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE)->stop_on_exception;
 }
 
 static void machine_set_stop_on_exception(Object *obj, bool value, Error **_errp) {
-	OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->stop_on_exception = value;
+	OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE)->stop_on_exception = value;
 }
 
 static void machine_instance_finalize(Object *obj) {
-	pmb887x_machine_t *machine = OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE);
+	board_machine_t *machine = OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE);
 	g_free(machine->fullflash);
 	g_free(machine->flash_otp0);
 	g_free(machine->flash_otp1);
@@ -327,22 +327,19 @@ static void machine_instance_finalize(Object *obj) {
 	g_free(machine->startup);
 }
 
-static void pmb887x_instance_init(Object *obj) {
-	OBJECT_CHECK(pmb887x_machine_t, obj, TYPE_PMB887X_MACHINE)->has_quirks = true;
+static void machine_instance_init(Object *obj) {
+	OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE)->has_quirks = true;
 }
 
-/*
- * Generic PMB887X machine
- * */
-static void pmb887x_class_init(ObjectClass *oc, const void *data) {
+static void machine_class_init(ObjectClass *oc, const void *data) {
 	MachineClass *mc = MACHINE_CLASS(oc);
-	mc->desc = "Generic PMB8875/PMB8876 board";
-	mc->init = pmb887x_init;
+	mc->desc = "Generic board described by a TOML config";
+	mc->init = board_machine_init;
 	mc->default_ram_size = 16 * 1024 * 1024;
 	mc->tcg_auxiliary_threads = 1;
-	object_class_property_add_link(oc, "gsm-network", TYPE_GSM_NETWORK, offsetof(pmb887x_machine_t, gsm_network),
+	object_class_property_add_link(oc, "gsm-network", TYPE_GSM_NETWORK, offsetof(board_machine_t, gsm_network),
 		object_property_allow_set_link, OBJ_PROP_LINK_STRONG);
-	object_class_property_add_bool(oc, "quirks", pmb887x_get_quirks, pmb887x_set_quirks);
+	object_class_property_add_bool(oc, "quirks", machine_get_quirks, machine_set_quirks);
 	object_class_property_set_description(oc, "quirks", "Apply the quirks of the board config");
 	object_class_property_add_str(oc, "fullflash", machine_get_fullflash, machine_set_fullflash);
 	object_class_property_add_str(oc, "flash-otp0", machine_get_flash_otp0, machine_set_flash_otp0);
@@ -358,18 +355,20 @@ static void pmb887x_class_init(ObjectClass *oc, const void *data) {
 		machine_set_stop_on_exception);
 }
 
-static const TypeInfo pmb887x_type = {
-	.name = TYPE_PMB887X_MACHINE,
-	.parent = TYPE_MACHINE,
-	.instance_size = sizeof(pmb887x_machine_t),
-	.instance_init = pmb887x_instance_init,
-	.instance_finalize = machine_instance_finalize,
-	.class_init = pmb887x_class_init,
-	.interfaces = arm_machine_interfaces,
+static const TypeInfo board_machine_types[] = {
+	{
+		.name = TYPE_BOARD_MACHINE,
+		.parent = TYPE_MACHINE,
+		.instance_size = sizeof(board_machine_t),
+		.instance_init = machine_instance_init,
+		.instance_finalize = machine_instance_finalize,
+		.class_init = machine_class_init,
+		.interfaces = (const InterfaceInfo[]) {
+			{ TYPE_TARGET_ARM_MACHINE },
+			{ TYPE_TARGET_AARCH64_MACHINE },
+			{ }
+		},
+	},
 };
 
-static void pmb887x_type_init(void) {
-	type_register_static(&pmb887x_type);
-}
-
-type_init(pmb887x_type_init);
+DEFINE_TYPES(board_machine_types)

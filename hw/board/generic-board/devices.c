@@ -1,10 +1,10 @@
-#include "hw/arm/pmb887x/board/devices.h"
+#include "hw/board/generic-board/devices.h"
 
-#include "hw/arm/pmb887x/board/accessory.h"
-#include "hw/arm/pmb887x/board/board.h"
-#include "hw/arm/pmb887x/board/gpio.h"
-#include "hw/arm/pmb887x/board/keyboard.h"
-#include "hw/arm/pmb887x/utils/toml.h"
+#include "hw/board/generic-board/accessory.h"
+#include "hw/board/generic-board/board.h"
+#include "hw/board/generic-board/gpio.h"
+#include "hw/board/generic-board/keyboard.h"
+#include "hw/board/generic-board/toml.h"
 
 #include "tomlc17.h"
 #include "hw/core/hw-error.h"
@@ -22,9 +22,9 @@
 #include "qom/qom-qobject.h"
 #include "system/reset.h"
 
-typedef struct pmb887x_device_hook_t pmb887x_device_hook_t;
+typedef struct device_hook_t device_hook_t;
 
-struct pmb887x_device_hook_t {
+struct device_hook_t {
 	const char *type;
 	const char *const *keys;
 	void (*configure)(GHashTable *devices, DeviceState *dev, toml_datum_t table);
@@ -32,32 +32,32 @@ struct pmb887x_device_hook_t {
 
 static const char *const DEVICE_CONFIG_KEYS[] = { "type", "pins", "props", NULL };
 
-static const pmb887x_device_hook_t DEVICE_HOOKS[] = {
+static const device_hook_t DEVICE_HOOKS[] = {
 	{
 		.type = TYPE_ACCESSORY_CONNECTOR,
 		.keys = (const char *const []) { "accessories", NULL },
-		.configure = pmb887x_board_accessory_configure,
+		.configure = board_accessory_configure,
 	},
 	{
 		.type = "key-matrix",
 		.keys = (const char *const []) { "keys", NULL },
-		.configure = pmb887x_board_key_matrix_configure,
+		.configure = board_key_matrix_configure,
 	},
 	{
 		.type = "key-switch",
 		.keys = (const char *const []) { "key", NULL },
-		.configure = pmb887x_board_key_switch_configure,
+		.configure = board_key_switch_configure,
 	},
 };
 
-DeviceState *pmb887x_board_find_device(GHashTable *devices, const char *name) {
+DeviceState *board_find_device(GHashTable *devices, const char *name) {
 	DeviceState *dev = g_hash_table_lookup(devices, name);
 	if (dev)
 		return dev;
-	return base_soc_find_module(pmb887x_board()->soc, name);
+	return base_soc_find_module(board_get()->soc, name);
 }
 
-static const pmb887x_device_hook_t *device_find_hook(const char *type) {
+static const device_hook_t *device_find_hook(const char *type) {
 	for (size_t i = 0; i < ARRAY_SIZE(DEVICE_HOOKS); i++) {
 		if (strcmp(DEVICE_HOOKS[i].type, type) == 0)
 			return &DEVICE_HOOKS[i];
@@ -65,7 +65,7 @@ static const pmb887x_device_hook_t *device_find_hook(const char *type) {
 	return NULL;
 }
 
-static void device_validate_config_keys(toml_datum_t table, const pmb887x_device_hook_t *hook) {
+static void device_validate_config_keys(toml_datum_t table, const device_hook_t *hook) {
 	for (int i = 0; i < table.u.tab.size; i++) {
 		const char *key = table.u.tab.key[i];
 		if (g_strv_contains(DEVICE_CONFIG_KEYS, key))
@@ -89,7 +89,7 @@ static QObject *device_prop_value_to_qobject(toml_datum_t value) {
 	}
 }
 
-void pmb887x_board_init_device_props(DeviceState *dev, toml_datum_t table) {
+void board_init_device_props(DeviceState *dev, toml_datum_t table) {
 	toml_datum_t props = toml_table_get(table, TOML_TABLE, "props", false);
 	if (props.type == TOML_UNKNOWN)
 		return;
@@ -133,7 +133,7 @@ static void device_connect_pins_from_config(DeviceState *dev, toml_datum_t table
 
 	for (size_t i = 0; i < lines.u.tab.size; i++) {
 		for (int j = 0; j < device_get_line_target_count(lines, i); j++)
-			pmb887x_board_connect_line(dev, lines.u.tab.key[i], 0, device_get_line_target(lines, i, j));
+			board_connect_line(dev, lines.u.tab.key[i], 0, device_get_line_target(lines, i, j));
 	}
 }
 
@@ -148,7 +148,7 @@ static DeviceState *device_create_from_config(const char *id, toml_datum_t table
 	DeviceState *dev = qdev_new(type.u.s);
 	dev->id = g_strdup(id);
 	object_property_add_child(machine_get_container("peripheral"), id, OBJECT(dev));
-	pmb887x_board_init_device_props(dev, table);
+	board_init_device_props(dev, table);
 	return dev;
 }
 
@@ -202,8 +202,8 @@ static void device_configure_fullflash_dies(GHashTable *devices) {
 		device_check_fullflash_size(node, flash_size);
 }
 
-void pmb887x_board_init_devices(Object *gsm_network) {
-	pmb887x_board_t *board = pmb887x_board();
+void board_init_devices(Object *gsm_network) {
+	board_t *board = board_get();
 
 	toml_datum_t value = toml_table_get(board->config, TOML_TABLE, "peripheral", false);
 	if (value.type == TOML_UNKNOWN)
@@ -225,7 +225,7 @@ void pmb887x_board_init_devices(Object *gsm_network) {
 		DeviceState *dev = g_hash_table_lookup(devices, id);
 		if (object_property_find(OBJECT(dev), "gsm-network"))
 			object_property_set_link(OBJECT(dev), "gsm-network", gsm_network, &error_fatal);
-		const pmb887x_device_hook_t *hook = device_find_hook(object_get_typename(OBJECT(dev)));
+		const device_hook_t *hook = device_find_hook(object_get_typename(OBJECT(dev)));
 		if (hook && hook->configure)
 			hook->configure(devices, dev, table);
 	}

@@ -1,4 +1,4 @@
-#include "hw/arm/pmb887x/utils/toml.h"
+#include "hw/board/generic-board/toml.h"
 #include "glib.h"
 #include "tomlc17.h"
 

@@ -5,11 +5,11 @@
 
 #include "hw/core/base-soc.h"
 #include "hw/core/pin-net.h"
-#include "hw/arm/pmb887x/utils/toml.h"
+#include "hw/board/generic-board/toml.h"
 
-typedef struct pmb887x_board_t pmb887x_board_t;
+typedef struct board_t board_t;
 
-struct pmb887x_board_t {
+struct board_t {
 	const char *vendor;
 	const char *model;
 	BaseSoc *soc;
@@ -20,5 +20,5 @@ struct pmb887x_board_t {
 	PinNetList *nets;
 };
 
-void pmb887x_board_init(const char *config_file);
-pmb887x_board_t *pmb887x_board(void);
+void board_init(const char *config_file);
+board_t *board_get(void);

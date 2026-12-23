@@ -1,13 +1,10 @@
-arm_common_ss.add(when: 'CONFIG_PMB887X', if_true: files(
-	'board.c',
-
-	'board/accessory.c',
-	'board/board.c',
-	'board/devices.c',
-	'board/gpio.c',
-	'board/keyboard.c',
-	'board/startup.c',
-
-	'utils/toml.c',
-))
-arm_common_ss.add(when: 'CONFIG_PMB887X', if_true: tomlc17)
+system_ss.add(when: 'CONFIG_GENERIC_BOARD', if_true: [tomlc17, files(
+    'generic-board/accessory.c',
+    'generic-board/board.c',
+    'generic-board/devices.c',
+    'generic-board/generic-board.c',
+    'generic-board/gpio.c',
+    'generic-board/keyboard.c',
+    'generic-board/startup.c',
+    'generic-board/toml.c',
+)])

@@ -7,6 +7,7 @@ source analog/Kconfig
 source audio/Kconfig
 source block/Kconfig
 source bluetooth/Kconfig
+source board/Kconfig
 source char/Kconfig
 source core/Kconfig
 source display/Kconfig

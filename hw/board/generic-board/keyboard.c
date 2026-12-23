@@ -1,6 +1,6 @@
-#include "hw/arm/pmb887x/board/keyboard.h"
+#include "hw/board/generic-board/keyboard.h"
 
-#include "hw/arm/pmb887x/utils/toml.h"
+#include "hw/board/generic-board/toml.h"
 #include "tomlc17.h"
 #include "hw/core/qdev-properties.h"
 #include "qobject/qlist.h"
@@ -108,7 +108,7 @@ static const keyboard_key_t keyboard_map[] = {
 	{ "QWERTY_QUESTION", Q_KEY_CODE_SLASH },
 };
 
-bool pmb887x_board_find_keycode(const char *name, QKeyCode *qcode) {
+bool board_find_keycode(const char *name, QKeyCode *qcode) {
 	for (size_t i = 0; i < ARRAY_SIZE(keyboard_map); i++) {
 		if (strcmp(name, keyboard_map[i].name) == 0) {
 			*qcode = keyboard_map[i].qcode;
@@ -154,7 +154,7 @@ static void keyboard_add_contacts(
 	}
 }
 
-void pmb887x_board_key_matrix_configure(GHashTable *_devices, DeviceState *dev, toml_datum_t table) {
+void board_key_matrix_configure(GHashTable *_devices, DeviceState *dev, toml_datum_t table) {
 	toml_datum_t keys = toml_table_get(table, TOML_TABLE, "keys", true);
 	QList *codes = qlist_new();
 	QList *rows = qlist_new();
@@ -177,7 +177,7 @@ void pmb887x_board_key_matrix_configure(GHashTable *_devices, DeviceState *dev, 
 	qdev_prop_set_array(dev, "key-columns", columns);
 }
 
-void pmb887x_board_key_switch_configure(GHashTable *_devices, DeviceState *dev, toml_datum_t table) {
+void board_key_switch_configure(GHashTable *_devices, DeviceState *dev, toml_datum_t table) {
 	const char *name = toml_table_get_string(table, "key", NULL, true);
 	QList *codes = qlist_new();
 	keyboard_append_key_codes(codes, name, table);

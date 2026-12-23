@@ -1,23 +1,23 @@
-#include "hw/arm/pmb887x/board/gpio.h"
+#include "hw/board/generic-board/gpio.h"
 
-#include "hw/arm/pmb887x/board/board.h"
+#include "hw/board/generic-board/board.h"
 
-#include "hw/arm/pmb887x/utils/toml.h"
+#include "hw/board/generic-board/toml.h"
 #include "tomlc17.h"
 #include "hw/core/hw-error.h"
 #include "hw/core/qdev.h"
 #include "qapi/error.h"
 #include "qemu/error-report.h"
 
-typedef struct pmb887x_qdev_search_result_t pmb887x_qdev_search_result_t;
+typedef struct qdev_search_result_t qdev_search_result_t;
 
-struct pmb887x_qdev_search_result_t {
+struct qdev_search_result_t {
 	const char *id;
 	DeviceState *device;
 };
 
 static int find_qdev_by_id(Object *object, void *opaque) {
-	pmb887x_qdev_search_result_t *result = opaque;
+	qdev_search_result_t *result = opaque;
 	DeviceState *device = (DeviceState *) object_dynamic_cast(object, TYPE_DEVICE);
 	if (device && g_strcmp0(device->id, result->id) == 0) {
 		result->device = device;
@@ -31,7 +31,7 @@ static DeviceState *find_qdev(const char *id) {
 	if (device)
 		return device;
 
-	pmb887x_qdev_search_result_t result = { .id = id };
+	qdev_search_result_t result = { .id = id };
 	object_child_foreach_recursive(object_get_root(), find_qdev_by_id, &result);
 	return result.device;
 }
@@ -53,7 +53,7 @@ static PinNet *board_get_device_line_net(PinNetList *nets, const char *spec) {
 }
 
 static PinNet *board_get_net(const char *spec) {
-	PinNetList *nets = pmb887x_board()->nets;
+	PinNetList *nets = board_get()->nets;
 
 	if (strcmp(spec, "GND") == 0) {
 		PinNet *gnd = pin_net_list_get(nets, spec);
@@ -65,12 +65,12 @@ static PinNet *board_get_net(const char *spec) {
 	return board_find_net(nets, spec);
 }
 
-void pmb887x_board_connect_line(DeviceState *dev, const char *line, int n, const char *spec) {
+void board_connect_line(DeviceState *dev, const char *line, int n, const char *spec) {
 	pin_net_attach(board_get_net(spec), dev, line, n, &error_fatal);
 }
 
 static void board_nets_init_pulls(void) {
-	toml_datum_t table = toml_table_get(pmb887x_board()->config, TOML_TABLE, "gpio.pull-resistors", false);
+	toml_datum_t table = toml_table_get(board_get()->config, TOML_TABLE, "gpio.pull-resistors", false);
 	if (table.type == TOML_UNKNOWN)
 		return;
 
@@ -93,7 +93,7 @@ static void board_nets_init_pulls(void) {
  * resistors: the pad reads them as long as no output drives the net.
  */
 static void board_nets_init_fixed_inputs(PinNetList *nets) {
-	toml_datum_t table = toml_table_get(pmb887x_board()->config, TOML_TABLE, "gpio.inputs", false);
+	toml_datum_t table = toml_table_get(board_get()->config, TOML_TABLE, "gpio.inputs", false);
 	if (table.type == TOML_UNKNOWN)
 		return;
 	for (size_t i = 0; i < table.u.tab.size; i++) {
@@ -102,8 +102,8 @@ static void board_nets_init_fixed_inputs(PinNetList *nets) {
 	}
 }
 
-void pmb887x_board_nets_init_aliases(PinNetList *nets) {
-	toml_datum_t aliases = toml_table_get(pmb887x_board()->config, TOML_TABLE, "gpio.aliases", false);
+void board_nets_init_aliases(PinNetList *nets) {
+	toml_datum_t aliases = toml_table_get(board_get()->config, TOML_TABLE, "gpio.aliases", false);
 	if (aliases.type == TOML_UNKNOWN)
 		return;
 
@@ -118,7 +118,7 @@ void pmb887x_board_nets_init_aliases(PinNetList *nets) {
 	}
 }
 
-void pmb887x_board_nets_init_resistors(PinNetList *nets) {
+void board_nets_init_resistors(PinNetList *nets) {
 	board_nets_init_pulls();
 	board_nets_init_fixed_inputs(nets);
 }

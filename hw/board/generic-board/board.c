@@ -1,11 +1,11 @@
-#include "hw/arm/pmb887x/board/board.h"
+#include "hw/board/generic-board/board.h"
 
-#include "hw/arm/pmb887x/utils/toml.h"
+#include "hw/board/generic-board/toml.h"
 #include "tomlc17.h"
 #include "hw/core/hw-error.h"
 #include "qemu/error-report.h"
 
-static pmb887x_board_t *board = NULL;
+static board_t *board = NULL;
 
 #define BOARD_CONFIG_MAX_EXTENDS 8
 #define LINE_RANGE "\"([^\"\\[\\]\n]+)\\[(\\d{1,3})\\.\\.(\\d{1,3})\\]\""
@@ -114,8 +114,8 @@ static void load_board_config(const char *config_file, unsigned depth, toml_resu
 	merge_config(config, board_config, config_file);
 }
 
-void pmb887x_board_init(const char *config_file) {
-	board = g_new0(pmb887x_board_t, 1);
+void board_init(const char *config_file) {
+	board = g_new0(board_t, 1);
 
 	load_board_config(config_file, 0, &board->config_result);
 	board->config = board->config_result.toptab;
@@ -126,6 +126,6 @@ void pmb887x_board_init(const char *config_file) {
 	fprintf(stderr, "Board: %s %s\n", board->vendor, board->model);
 }
 
-pmb887x_board_t *pmb887x_board(void) {
+board_t *board_get(void) {
 	return board;
 }
