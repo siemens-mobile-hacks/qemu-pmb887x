@@ -171,6 +171,7 @@ static void bright_6pla_init(Object *obj) {
     three_wire_serial_target_port_init(&p->serial_port, DEVICE(obj), "RFSSC", THREE_WIRE_SERIAL_TARGET(obj));
     three_wire_serial_target_port_add_pins(&p->serial_port, "CLK", "SDATA", "LE");
     iq_source_port_init(&p->iq_port, DEVICE(obj), "IQ_TX", IQ_SOURCE(obj));
+    iq_source_port_add_pins(&p->iq_port, "IOUT_IIN", "IOUTB_IINB", "QOUT_QIN", "QOUTB_QINB");
     gsm_air_init_uplink(&p->air);
 }
 

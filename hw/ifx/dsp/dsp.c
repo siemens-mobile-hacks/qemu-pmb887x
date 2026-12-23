@@ -622,6 +622,7 @@ static void dsp_init(Object *obj) {
     dsp_add_i2s_pin_groups(DEVICE(obj), &p->i2s1, "I2S1_TX", "I2S1_RX");
     dsp_add_i2s_pin_groups(DEVICE(obj), &p->i2s2, "I2S2_TX", "I2S2_RX");
     p->iq_rx_bus = IQ_BUS(qbus_new(TYPE_IQ_BUS, DEVICE(obj), "IQ_RX"));
+    iq_bus_add_pins(p->iq_rx_bus, "BB_I", "BB_IX", "BB_Q", "BB_QX");
     p->afe_ep_bus = audio_line_bus_init(DEVICE(obj), "AFE_EP");
     p->afe_eppa_bus = audio_line_bus_init(DEVICE(obj), "AFE_EPPA");
     p->afe_mic1_bus = audio_input_bus_init(DEVICE(obj), "AFE_MIC1");

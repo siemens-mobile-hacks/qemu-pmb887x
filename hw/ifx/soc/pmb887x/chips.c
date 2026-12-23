@@ -456,6 +456,10 @@ static const Pmb887xChipPad pmb8876_pads[] = {
 };
 
 static const Pmb887xChipDedicatedPin pmb8876_dedicated_pins[] = {
+    { "BB_I",       "DSP",  "BB_I" },
+    { "BB_IX",      "DSP",  "BB_IX" },
+    { "BB_Q",       "DSP",  "BB_Q" },
+    { "BB_QX",      "DSP",  "BB_QX" },
     { "CC_CLK",     "SIM",  "CC_CLK" },
     { "CC_IO",      "SIM",  "CC_IO" },
     { "CC_RST",     "SIM",  "CC_RST" },
@@ -1067,6 +1071,10 @@ static const Pmb887xChipPad pmb8875_pads[] = {
 };
 
 static const Pmb887xChipDedicatedPin pmb8875_dedicated_pins[] = {
+    { "BB_I",       "DSP",  "BB_I" },
+    { "BB_IX",      "DSP",  "BB_IX" },
+    { "BB_Q",       "DSP",  "BB_Q" },
+    { "BB_QX",      "DSP",  "BB_QX" },
     { "CC_CLK",     "SIM",  "CC_CLK" },
     { "CC_IO",      "SIM",  "CC_IO" },
     { "CC_RST",     "SIM",  "CC_RST" },

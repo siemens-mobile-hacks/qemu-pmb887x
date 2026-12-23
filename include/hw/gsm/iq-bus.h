@@ -5,6 +5,15 @@
 #include "hw/core/qdev.h"
 #include "qom/object.h"
 
+/*
+ * The I/Q interface has two differential pairs. A board may invert both pairs,
+ * which only turns the carrier phase by 180 degrees. Inverting one pair or
+ * swapping I and Q mirrors the spectrum, so such wiring is rejected. In pin
+ * nets the pins of the bus owner are GPIO inputs and the pins of a source are
+ * GPIO outputs. They only name the pins and carry no level.
+ */
+#define IQ_BUS_PINS 4
+
 #define TYPE_IQ_BUS "iq-bus"
 #define TYPE_IQ_SOURCE "iq-source"
 
@@ -32,10 +41,14 @@ struct IQSourceClass {
 
 struct IQSourcePort {
     QDevBusPort parent;
+    qemu_irq pins[IQ_BUS_PINS];
     IQSource *source;
 };
 
+void iq_bus_add_pins(IQBus *bus, const char *i, const char *ix, const char *q, const char *qx);
+
 void iq_source_port_init(IQSourcePort *port, DeviceState *dev, const char *name, IQSource *source);
+void iq_source_port_add_pins(IQSourcePort *port, const char *i, const char *ix, const char *q, const char *qx);
 
 bool iq_bus_has_source(const IQBus *bus);
 /* timestamp is the virtual time of the requested sample. */

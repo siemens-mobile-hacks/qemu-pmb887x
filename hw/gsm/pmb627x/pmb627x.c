@@ -221,6 +221,7 @@ static void pmb627x_init(Object *obj) {
     three_wire_serial_target_port_init(&p->serial_port, DEVICE(obj), "RFSSC", THREE_WIRE_SERIAL_TARGET(obj));
     three_wire_serial_target_port_add_pins(&p->serial_port, "CLK", "DA", "EN");
     iq_source_port_init(&p->iq_port, DEVICE(obj), "IQ_TX", IQ_SOURCE(obj));
+    iq_source_port_add_pins(&p->iq_port, "A", "AX", "B", "BX");
     gsm_air_init_uplink(&p->air);
 }
 
@@ -255,7 +256,7 @@ static void pmb627x_class_init(ObjectClass *klass, const void *_data) {
 
 /*
  * Firmware for PMB6272 disables the DSP I/Q swap (IQ_SWAP_1/2 = 0) that firmware for
- * PMB6270 and other transceivers enables, on boards with straight I/Q wiring.
+ * PMB6270 and other transceivers enables, and no board wiring mirrors the spectrum.
  */
 static void pmb6272_class_init(ObjectClass *klass, const void *_data) {
     PMB627X_CLASS(klass)->mirrors_spectrum = true;
