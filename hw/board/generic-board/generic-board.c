@@ -335,7 +335,6 @@ static void machine_class_init(ObjectClass *oc, const void *data) {
 	MachineClass *mc = MACHINE_CLASS(oc);
 	mc->desc = "Generic board described by a TOML config";
 	mc->init = board_machine_init;
-	mc->default_ram_size = 16 * 1024 * 1024;
 	mc->tcg_auxiliary_threads = 1;
 	object_class_property_add_link(oc, "gsm-network", TYPE_GSM_NETWORK, offsetof(board_machine_t, gsm_network),
 		object_property_allow_set_link, OBJ_PROP_LINK_STRONG);
