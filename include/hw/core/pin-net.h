@@ -3,6 +3,7 @@
 #define HW_CORE_PIN_NET_H
 
 #include "hw/core/qdev.h"
+#include "qemu/notify.h"
 
 /*
  * A pin net is one electrical connection between named GPIO lines of
@@ -31,6 +32,26 @@ OBJECT_DECLARE_SIMPLE_TYPE(PinNet, PIN_NET)
 #define TYPE_PIN_NET_LIST "pin-net-list"
 OBJECT_DECLARE_SIMPLE_TYPE(PinNetList, PIN_NET_LIST)
 
+/*
+ * A device without state between its lines, such as a logic gate, tells what
+ * an output would be for given input levels, without driving it.
+ */
+#define TYPE_PIN_LOGIC "pin-logic"
+
+typedef struct PinLogic PinLogic;
+typedef struct PinLogicClass PinLogicClass;
+
+DECLARE_CLASS_CHECKERS(PinLogicClass, PIN_LOGIC, TYPE_PIN_LOGIC)
+#define PIN_LOGIC(obj) INTERFACE_CHECK(PinLogic, (obj), TYPE_PIN_LOGIC)
+
+typedef bool PinLogicGetInput(DeviceState *dev, const char *line, void *opaque);
+
+struct PinLogicClass {
+    InterfaceClass parent_class;
+    /* Calls @get_input for every input that @line depends on, whatever their levels. */
+    bool (*get_output)(PinLogic *logic, const char *line, PinLogicGetInput *get_input, void *opaque);
+};
+
 /**
  * pin_net_list_new: create the nets of @owner as its child @name.
  */
@@ -45,6 +66,12 @@ PinNet *pin_net_list_get(PinNetList *list, const char *name);
  * pin_net_list_find: return the net called @name or NULL.
  */
 PinNet *pin_net_list_find(PinNetList *list, const char *name);
+
+/**
+ * pin_net_list_find_line: return the net GPIO line @line[0] of @dev is
+ * attached to, or NULL.
+ */
+PinNet *pin_net_list_find_line(PinNetList *list, DeviceState *dev, const char *line);
 
 /**
  * pin_net_list_get_line: return the net of GPIO line @line[@n] of @dev.
@@ -94,6 +121,16 @@ void pin_net_pull(PinNet *net, bool level);
  * that is off pulls the net low.
  */
 void pin_net_pull_to(PinNet *net, PinNet *supply);
+
+/**
+ * pin_net_get_level: the level of @net, -1 while it never had one.
+ */
+int pin_net_get_level(PinNet *net);
+
+/**
+ * pin_net_add_notifier: call @notifier with @net after every level change.
+ */
+void pin_net_add_notifier(PinNet *net, Notifier *notifier);
 
 /**
  * pin_net_list_realize: validate and wire every net of @list.

@@ -27,9 +27,18 @@ static void sdram_realize(DeviceState *dev, Error **errp) {
 
 static void sdram_init(Object *obj) {
     Sdram *s = SDRAM(obj);
+    static const char *const data_lines[MEMORY_BUS_DATA_LINES] = {
+        "DQ0", "DQ1", "DQ2", "DQ3", "DQ4", "DQ5", "DQ6", "DQ7",
+        "DQ8", "DQ9", "DQ10", "DQ11", "DQ12", "DQ13", "DQ14", "DQ15",
+    };
+    const MemoryBusPins pins = {
+        .select = "CE",
+        .write_enable = "WE",
+        .data_lines = data_lines,
+    };
 
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->ram);
-    memory_bus_port_init(&s->bus_port, DEVICE(obj), &s->ram, 0);
+    memory_bus_port_init(&s->bus_port, DEVICE(obj), "BUS", &s->ram, &pins);
 }
 
 static const Property sdram_properties[] = {

@@ -3,8 +3,8 @@
 #include "qemu/fifo32.h"
 #include "qemu/timer.h"
 #include "hw/core/irq.h"
+#include "hw/core/memory-bus.h"
 #include "hw/core/qdev-properties.h"
-#include "hw/core/static-memory-bus.h"
 #include "hw/core/sysbus.h"
 #include "system/memory.h"
 #include "system/debug-channel.h"
@@ -45,8 +45,8 @@ struct IfxMmicif {
     MemoryRegion mmio;
     MemoryRegion mmap;
     DebugChannel dbg;
-    StaticMemoryBus *host_bus;
-    qemu_irq data_out[STATIC_MEMORY_DATA_LINES];
+    MemoryBus *host_bus;
+    qemu_irq data_out[MEMORY_BUS_DATA_LINES];
     qemu_irq address_out;
     qemu_irq address_strobe_out;
     qemu_irq cs_out[2];
@@ -489,7 +489,7 @@ static const MemoryRegionOps mmicif_io_ops = {
 static uint64_t mmicif_mmap_read(void *opaque, hwaddr haddr, unsigned size) {
     IfxMmicif *p = opaque;
     bool a17 = haddr & MMICIF_MMAP_A17;
-    uint32_t value = static_memory_bus_read(p->host_bus, a17);
+    uint32_t value = memory_bus_read(p->host_bus, a17);
 
     switch (size) {
         case 1:
@@ -497,7 +497,7 @@ static uint64_t mmicif_mmap_read(void *opaque, hwaddr haddr, unsigned size) {
         case 2:
             return value;
         default:
-            return value | ((uint32_t) static_memory_bus_read(p->host_bus, a17) << MMICIF_HOST_HALFWORD_BITS);
+            return value | ((uint32_t) memory_bus_read(p->host_bus, a17) << MMICIF_HOST_HALFWORD_BITS);
     }
 }
 
@@ -507,14 +507,14 @@ static void mmicif_mmap_write(void *opaque, hwaddr haddr, uint64_t value, unsign
 
     switch (size) {
         case 1:
-            static_memory_bus_write(p->host_bus, a17, (value & 0xFF) << ((haddr & 1) * 8));
+            memory_bus_write(p->host_bus, a17, (value & 0xFF) << ((haddr & 1) * 8));
             break;
         case 2:
-            static_memory_bus_write(p->host_bus, a17, value);
+            memory_bus_write(p->host_bus, a17, value);
             break;
         default:
-            static_memory_bus_write(p->host_bus, a17, value);
-            static_memory_bus_write(p->host_bus, a17, value >> MMICIF_HOST_HALFWORD_BITS);
+            memory_bus_write(p->host_bus, a17, value);
+            memory_bus_write(p->host_bus, a17, value >> MMICIF_HOST_HALFWORD_BITS);
             break;
     }
 }
@@ -534,21 +534,23 @@ static void mmicif_handle_pin(void *_opaque, int _n, int _level) {
 
 /* The mapped window belongs to timing set 1, whose chip select is CS1. */
 static void mmicif_init_pins(IfxMmicif *p, DeviceState *dev) {
-    static const char *const data_lines[STATIC_MEMORY_DATA_LINES] = {
+    static const char *const data_lines[MEMORY_BUS_DATA_LINES] = {
         "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12", "D13", "D14", "D15",
     };
-    const char *roles[STATIC_MEMORY_PINS] = {
-        [STATIC_MEMORY_SIGNAL_CS] = "CS1",
-        [STATIC_MEMORY_SIGNAL_WR] = "WR",
-        [STATIC_MEMORY_SIGNAL_RD] = "RD",
-        [STATIC_MEMORY_SIGNAL_WAIT] = "WAIT",
-        [STATIC_MEMORY_SIGNAL_ADDRESS] = "A17",
+    static const char *const address_lines[] = { "A17" };
+    const MemoryBusPins pins = {
+        .select = "CS1",
+        .write_enable = "WR",
+        .output_enable = "RD",
+        .wait = "WAIT",
+        .data_lines = data_lines,
+        .address_lines = address_lines,
+        .address_lines_count = ARRAY_SIZE(address_lines),
     };
 
-    for (int i = 0; i < STATIC_MEMORY_DATA_LINES; i++) {
+    for (int i = 0; i < MEMORY_BUS_DATA_LINES; i++) {
         qdev_init_gpio_in_named(dev, mmicif_handle_pin, data_lines[i], 1);
         qdev_init_gpio_out_named(dev, &p->data_out[i], data_lines[i], 1);
-        roles[STATIC_MEMORY_SIGNAL_D0 + i] = data_lines[i];
     }
     qdev_init_gpio_in_named(dev, mmicif_handle_pin, "WAIT", 1);
     qdev_init_gpio_out_named(dev, &p->address_out, "A17", 1);
@@ -559,7 +561,7 @@ static void mmicif_init_pins(IfxMmicif *p, DeviceState *dev) {
     qdev_init_gpio_out_named(dev, &p->rd_out, "RD", 1);
     qdev_init_gpio_out_named(dev, &p->burst_clock_out, "CLK", 1);
     qdev_init_gpio_out_named(dev, &p->aux_out, "AUX", 1);
-    pin_group_add_bus(dev, "HOST", &static_memory_pin_protocol, roles, BUS(p->host_bus));
+    p->host_bus = memory_bus_new(dev, "HOST", &pins);
 }
 
 static void mmicif_init(Object *obj) {
@@ -570,7 +572,6 @@ static void mmicif_init(Object *obj) {
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
     memory_region_init_io(&p->mmap, obj, &mmicif_mmap_ops, p, "ifx-mmicif-mmap", MMICIF_MMAP_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmap);
-    p->host_bus = static_memory_bus_new(DEVICE(obj), "HOST");
     mmicif_init_pins(p, DEVICE(obj));
     for (int i = 0; i < MMICIF_IRQ_COUNT; i++)
         sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq[i]);

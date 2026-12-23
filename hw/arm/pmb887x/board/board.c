@@ -8,9 +8,56 @@
 static pmb887x_board_t *board = NULL;
 
 #define BOARD_CONFIG_MAX_EXTENDS 8
+#define LINE_RANGE "\"([^\"\\[\\]\n]+)\\[(\\d{1,3})\\.\\.(\\d{1,3})\\]\""
+
+static gboolean expand_line_range(const GMatchInfo *match, GString *result, gpointer config_file) {
+	g_autofree char *line = g_match_info_fetch(match, 1);
+	g_autofree char *line_first = g_match_info_fetch(match, 2);
+	g_autofree char *line_last = g_match_info_fetch(match, 3);
+	g_autofree char *target = g_match_info_fetch(match, 4);
+	g_autofree char *target_first = g_match_info_fetch(match, 5);
+	g_autofree char *target_last = g_match_info_fetch(match, 6);
+	int first = atoi(line_first);
+	int last = atoi(line_last);
+	int target_offset = atoi(target_first) - first;
+
+	if (first > last || last + target_offset != atoi(target_last)) {
+		g_autofree char *pair = g_match_info_fetch(match, 0);
+		error_report("Invalid board config %s: ranges do not match: %s", (const char *) config_file, pair);
+		exit(EXIT_FAILURE);
+	}
+
+	for (int i = first; i <= last; i++) {
+		const char *separator = i == first ? "" : ", ";
+		g_string_append_printf(result, "%s\"%s%d\" = \"%s%d\"", separator, line, i, target, i + target_offset);
+	}
+	return false;
+}
+
+static char *expand_line_ranges(const char *text, const char *config_file) {
+	g_autoptr(GRegex) regex = g_regex_new(LINE_RANGE " *= *" LINE_RANGE, G_REGEX_RAW, 0, NULL);
+	char *expanded = g_regex_replace_eval(regex, text, -1, 0, 0, expand_line_range, (gpointer) config_file, NULL);
+
+	g_autoptr(GRegex) unpaired_regex = g_regex_new(LINE_RANGE, G_REGEX_RAW, 0, NULL);
+	g_autoptr(GMatchInfo) unpaired = NULL;
+	if (g_regex_match(unpaired_regex, expanded, 0, &unpaired)) {
+		g_autofree char *range = g_match_info_fetch(unpaired, 0);
+		error_report("Invalid board config %s: range %s must connect to another range", config_file, range);
+		exit(EXIT_FAILURE);
+	}
+	return expanded;
+}
 
 static toml_result_t parse_config(const char *config_file) {
-	toml_result_t config = toml_parse_file_ex(config_file);
+	g_autoptr(GError) err = NULL;
+	g_autofree char *source = NULL;
+	if (!g_file_get_contents(config_file, &source, NULL, &err)) {
+		error_report("Invalid board config %s: %s", config_file, err->message);
+		exit(EXIT_FAILURE);
+	}
+
+	g_autofree char *text = expand_line_ranges(source, config_file);
+	toml_result_t config = toml_parse_named(text, strlen(text), config_file);
 	if (!config.ok) {
 		error_report("Invalid board config %s: %s", config_file, config.errmsg);
 		exit(EXIT_FAILURE);

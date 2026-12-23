@@ -2,7 +2,6 @@
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
 #include "hw/core/memory-bus.h"
-#include "qapi/error.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/hw-error.h"
 #include "system/address-spaces.h"
@@ -17,6 +16,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(IfxEbu, IFX_EBU)
 
 #define EBU_SELF_REFRESH_STATUS (EBU_SDRMREF_SELFRENST | EBU_SDRMREF_SELFREXST)
 #define EBU_SELF_REFRESH_EXIT_NS 150
+#define EBU_CS_COUNT 4
+#define EBU_CS_MAX_SIZE (1 << 27)
+#define EBU_ADDRESS_LINES 25
 
 typedef struct IfxEbuRegions IfxEbuRegions;
 typedef struct IfxEbuUserData IfxEbuUserData;
@@ -37,11 +39,18 @@ struct IfxEbu {
     DebugChannel dbg;
     uint32_t revision;
     MemoryBus *bus;
-    qemu_irq cs_lines[4];
-    MemoryRegion *cs[8];
-    MemoryRegion regions[8];
-    MemoryRegion overlap[4];
-    IfxEbuUserData user_data[8];
+    qemu_irq cs_lines[EBU_CS_COUNT];
+    qemu_irq address_lines[EBU_ADDRESS_LINES];
+    qemu_irq data_lines[MEMORY_BUS_DATA_LINES];
+    qemu_irq rd_line;
+    qemu_irq wr_line;
+    uint64_t window_sizes[EBU_CS_COUNT];
+    MemoryRegion chips[EBU_CS_COUNT];
+    MemoryRegion memories[EBU_CS_COUNT];
+    MemoryRegion unmapped[EBU_CS_COUNT];
+    MemoryRegion regions[2 * EBU_CS_COUNT];
+    MemoryRegion overlap[EBU_CS_COUNT];
+    IfxEbuUserData user_data[EBU_CS_COUNT];
     uint32_t clc;
 
     uint32_t con;
@@ -76,8 +85,8 @@ static void ebu_update_overlap(IfxEbu *p, int cs) {
 }
 
 static void ebu_update_write_protection(IfxEbu *p, int cs) {
-    int chip = cs % 4;
-    if (!p->cs[chip])
+    int chip = cs % EBU_CS_COUNT;
+    if (!p->window_sizes[chip])
         return;
 
     MemoryRegion *primary = &p->regions[chip];
@@ -95,8 +104,11 @@ static void ebu_update_window(IfxEbu *p, int cs) {
     bool is_enabled = (p->addrsel[cs] & EBU_ADDRSEL_REGENAB) != 0;
     uint32_t addr = base << 12;
     uint32_t size = (1 << (27 - mask));
+    uint64_t window_size = p->window_sizes[cs % EBU_CS_COUNT];
+    hwaddr offset = window_size ? addr & (window_size - 1) : 0;
 
-    if (memory_region_size(region) == size && region->addr == addr && region->enabled == is_enabled)
+    if (memory_region_size(region) == size && region->addr == addr && region->enabled == is_enabled &&
+            region->alias_offset == offset)
         return;
 
     if (is_enabled || region->enabled) {
@@ -109,10 +121,9 @@ static void ebu_update_window(IfxEbu *p, int cs) {
     memory_region_set_enabled(region, is_enabled);
     memory_region_set_size(region, size);
     memory_region_set_address(region, addr);
-    if (p->cs[cs]) {
-        memory_region_set_alias_offset(region, addr & (memory_region_size(p->cs[cs]) - 1));
-        ebu_update_overlap(p, cs % 4);
-    }
+    memory_region_set_alias_offset(region, offset);
+    if (window_size)
+        ebu_update_overlap(p, cs % EBU_CS_COUNT);
     memory_region_transaction_commit();
 }
 
@@ -340,7 +351,7 @@ static const MemoryRegionOps io_ops = {
 static uint64_t ebu_unmapped_io_read(void *opaque, hwaddr haddr, unsigned size) {
     IfxEbuUserData *user_data = opaque;
 
-    DEBUG_LOG(&user_data->p->dbg, "read[%d] undefined memory at %08"PRIX64" [CS%d]\n", size, user_data->p->regions[user_data->cs].addr + haddr, user_data->cs);
+    DEBUG_LOG(&user_data->p->dbg, "read[%d] undefined memory at CS%d + %08"PRIX64"\n", size, user_data->cs, haddr);
 
     switch (size) {
         case 1:     return 0xFF;
@@ -353,7 +364,7 @@ static uint64_t ebu_unmapped_io_read(void *opaque, hwaddr haddr, unsigned size) 
 
 static void ebu_unmapped_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
     IfxEbuUserData *user_data = opaque;
-    DEBUG_LOG(&user_data->p->dbg, "write[%d] undefined memory at %08"PRIX64" [CS%d]\n", size, user_data->p->regions[user_data->cs].addr + haddr, user_data->cs);
+    DEBUG_LOG(&user_data->p->dbg, "write[%d] undefined memory at CS%d + %08"PRIX64"\n", size, user_data->cs, haddr);
 }
 
 static const MemoryRegionOps unmapped_io_ops = {
@@ -366,16 +377,101 @@ static const MemoryRegionOps unmapped_io_ops = {
     }
 };
 
+static void ebu_set_window(DeviceState *dev, int cs, const MemoryBusWindow *window) {
+    IfxEbu *p = IFX_EBU(dev);
+    MemoryRegion *memory = &p->memories[cs];
+
+    memory_region_transaction_begin();
+    if (p->window_sizes[cs]) {
+        memory_region_del_subregion(&p->chips[cs], memory);
+        object_unparent(OBJECT(memory));
+    }
+    if (window->region) {
+        g_autofree char *name = g_strdup_printf("EBU_CS%d_memory", cs);
+        memory_region_init_alias(memory, OBJECT(dev), name, window->region, window->offset, window->size);
+        memory_region_add_subregion(&p->chips[cs], 0, memory);
+    }
+    p->window_sizes[cs] = window->size;
+    memory_region_set_size(&p->chips[cs], window->size ? window->size : EBU_CS_MAX_SIZE);
+
+    /* Each chip select also answers in its mirror window CS + 4. */
+    for (int i = cs; i < ARRAY_SIZE(p->regions); i += EBU_CS_COUNT) {
+        ebu_update_write_protection(p, i);
+        ebu_update_window(p, i);
+    }
+    ebu_update_overlap(p, cs);
+    memory_region_transaction_commit();
+}
+
+static void ebu_handle_data_line(void *_opaque, int _n, int _level) {
+}
+
+static void ebu_init_bus(IfxEbu *p) {
+    static const char *const select_lines[EBU_CS_COUNT] = { "CS0", "CS1", "CS2", "CS3" };
+    static const char *const data_lines[MEMORY_BUS_DATA_LINES] = {
+        "AD0", "AD1", "AD2", "AD3", "AD4", "AD5", "AD6", "AD7",
+        "AD8", "AD9", "AD10", "AD11", "AD12", "AD13", "AD14", "AD15",
+    };
+    static const char *const address_lines[EBU_ADDRESS_LINES] = {
+        "A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7",
+        "A8", "A9", "A10", "A11", "A12", "A13", "A14", "A15",
+        "A16", "A17", "A18", "A19", "A20", "A21", "A22", "A23",
+        "A24",
+    };
+    const MemoryBusPins pins = {
+        .write_enable = "WR",
+        .output_enable = "RD",
+        .data_lines = data_lines,
+        .address_lines = address_lines,
+        .address_lines_count = EBU_ADDRESS_LINES,
+    };
+    DeviceState *dev = DEVICE(p);
+
+    for (int i = 0; i < EBU_CS_COUNT; i++)
+        qdev_init_gpio_out_named(dev, &p->cs_lines[i], select_lines[i], 1);
+    for (int i = 0; i < EBU_ADDRESS_LINES; i++)
+        qdev_init_gpio_out_named(dev, &p->address_lines[i], address_lines[i], 1);
+    for (int i = 0; i < MEMORY_BUS_DATA_LINES; i++) {
+        qdev_init_gpio_in_named(dev, ebu_handle_data_line, data_lines[i], 1);
+        qdev_init_gpio_out_named(dev, &p->data_lines[i], data_lines[i], 1);
+    }
+    qdev_init_gpio_out_named(dev, &p->rd_line, "RD", 1);
+    qdev_init_gpio_out_named(dev, &p->wr_line, "WR", 1);
+    p->bus = memory_bus_new(dev, "EBU", &pins);
+    memory_bus_set_select_lines(p->bus, select_lines, EBU_CS_COUNT, ebu_set_window);
+}
+
+static void ebu_init_regions(IfxEbu *p) {
+    Object *obj = OBJECT(p);
+
+    for (int i = 0; i < EBU_CS_COUNT; i++) {
+        g_autofree char *chip_name = g_strdup_printf("EBU_CS%d_chip", i);
+        g_autofree char *unmapped_name = g_strdup_printf("EBU_CS%d_unmapped", i);
+        g_autofree char *overlap_name = g_strdup_printf("EBU_CS%d_overlap", i);
+
+        p->user_data[i].p = p;
+        p->user_data[i].cs = i;
+        memory_region_init(&p->chips[i], obj, chip_name, EBU_CS_MAX_SIZE);
+        memory_region_init_io(&p->unmapped[i], obj, &unmapped_io_ops, &p->user_data[i], unmapped_name, EBU_CS_MAX_SIZE);
+        memory_region_add_subregion_overlap(&p->chips[i], 0, &p->unmapped[i], -1);
+        memory_region_init_alias(&p->overlap[i], obj, overlap_name, &p->chips[i], 0, 0);
+        memory_region_set_enabled(&p->overlap[i], false);
+    }
+    for (int i = 0; i < ARRAY_SIZE(p->regions); i++) {
+        g_autofree char *name = g_strdup_printf("EBU_CS%d", i);
+
+        memory_region_init_alias(&p->regions[i], obj, name, &p->chips[i % EBU_CS_COUNT], 0, EBU_CS_MAX_SIZE);
+        memory_region_set_enabled(&p->regions[i], false);
+    }
+}
+
 static void ebu_init(Object *obj) {
     struct IfxEbu *p = IFX_EBU(obj);
     qdev_init_clock_in(DEVICE(obj), "clk", NULL, NULL, 0);
     memory_region_init_io(&p->mmio, obj, &io_ops, p, "ifx-ebu", EBU_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
-    p->bus = MEMORY_BUS(qbus_new(TYPE_MEMORY_BUS, DEVICE(obj), "EBU"));
-    for (size_t i = 0; i < ARRAY_SIZE(p->cs_lines); i++) {
-        g_autofree char *name = g_strdup_printf("CS%zu", i);
-        qdev_init_gpio_out_named(DEVICE(obj), &p->cs_lines[i], name, 1);
-    }
+    ebu_init_regions(p);
+    ebu_init_bus(p);
 }
 
 static void ebu_reset(DeviceState *dev) {
@@ -395,6 +491,11 @@ static void ebu_reset(DeviceState *dev) {
     memset(p->sdrmref, 0, sizeof(p->sdrmref));
     memset(p->sdrmod, 0, sizeof(p->sdrmod));
 
+    for (int i = 0; i < EBU_CS_COUNT; i++)
+        qemu_irq_raise(p->cs_lines[i]);
+    qemu_irq_raise(p->rd_line);
+    qemu_irq_raise(p->wr_line);
+
     memory_region_transaction_begin();
     for (int cs = 0; cs < ARRAY_SIZE(p->regions); cs++) {
         ebu_update_write_protection(p, cs);
@@ -403,58 +504,16 @@ static void ebu_reset(DeviceState *dev) {
     memory_region_transaction_commit();
 }
 
-static void ebu_select(IfxEbu *p, int selected) {
-    for (int i = 0; i < ARRAY_SIZE(p->cs_lines); i++)
-        qemu_set_irq(p->cs_lines[i], i != selected);
-}
-
-static bool ebu_find_memories(IfxEbu *p, Error **errp) {
-    ERRP_GUARD();
-
-    /* Each chip select also answers in its mirror window CS + 4. */
-    for (int i = 0; i < ARRAY_SIZE(p->cs_lines); i++) {
-        g_autofree char *name = g_strdup_printf("CS%d", i);
-        ebu_select(p, i);
-        p->cs[i] = memory_bus_get_selected(p->bus, name, errp);
-        if (*errp)
-            return false;
-        p->cs[i + 4] = p->cs[i];
-    }
-    ebu_select(p, -1);
-    return true;
-}
-
-static void ebu_realize(DeviceState *dev, Error **errp) {
+static void ebu_realize(DeviceState *dev, Error **_errp) {
     IfxEbu *p = IFX_EBU(dev);
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_ebu_debug_regs);
 
-    if (!ebu_find_memories(p, errp))
-        return;
-
-    for (int i = 0; i < 8; i++) {
-        char memory_region_name[32];
-        sprintf(memory_region_name, "EBU_CS%d", i);
-
-        p->user_data[i].p = p;
-        p->user_data[i].cs = i;
-
-        if (p->cs[i]) {
-            memory_region_init_alias(&p->regions[i], OBJECT(dev), memory_region_name, p->cs[i], 0, memory_region_size(p->cs[i]));
-        } else {
-            memory_region_init_io(&p->regions[i], OBJECT(dev), &unmapped_io_ops, &p->user_data[i], memory_region_name, 1 << 27);
-        }
-
+    for (int i = 0; i < ARRAY_SIZE(p->regions); i++) {
         int priority = 1000 + (7 - i) * 2;
-        memory_region_set_enabled(&p->regions[i], false);
-        memory_region_add_subregion_overlap(get_system_memory(), 0, &p->regions[i], priority);
 
-        if (i < 4 && p->cs[i]) {
-            MemoryRegion *overlap = &p->overlap[i];
-            sprintf(memory_region_name, "EBU_CS%d_overlap", i);
-            memory_region_init_alias(overlap, OBJECT(dev), memory_region_name, p->cs[i], 0, 0);
-            memory_region_set_enabled(overlap, false);
-            memory_region_add_subregion_overlap(get_system_memory(), 0, overlap, priority + 1);
-        }
+        memory_region_add_subregion_overlap(get_system_memory(), 0, &p->regions[i], priority);
+        if (i < EBU_CS_COUNT)
+            memory_region_add_subregion_overlap(get_system_memory(), 0, &p->overlap[i], priority + 1);
     }
 }
 

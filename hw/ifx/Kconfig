@@ -28,6 +28,7 @@ config IFX_DIF
 config IFX_EBU
     bool
     select IFX_MOD
+    select MEMORY_BUS
 
 config IFX_GPIO
     bool
@@ -59,7 +60,7 @@ config IFX_MMCI
 config IFX_MMICIF
     bool
     select IFX_MOD
-    select STATIC_MEMORY_BUS
+    select MEMORY_BUS
 
 config IFX_RTC
     bool

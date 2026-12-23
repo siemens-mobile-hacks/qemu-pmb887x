@@ -3,7 +3,7 @@
 #define HW_GPU_W218X_H
 
 #include "qemu/timer.h"
-#include "hw/core/static-memory-bus.h"
+#include "hw/core/memory-bus.h"
 #include "hw/i2c/i2c.h"
 #include "hw/sensor/camera-bus.h"
 #include "hw/ssi/ssi-port.h"
@@ -332,7 +332,8 @@ struct W218xOverlay {
 struct W218xState {
     DeviceState parent_obj;
     DebugChannel dbg;
-    StaticMemoryPort host_port;
+    MemoryRegion host;
+    MemoryBusPort host_port;
     qemu_irq waitb_out;
     qemu_irq int0b_out;
     int int0b_level;

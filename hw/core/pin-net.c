@@ -31,6 +31,7 @@ struct PinNet {
     int pull;
     PinNet *pull_supply;
     GPtrArray *pulled_nets;
+    NotifierList notifiers;
     int level;
 };
 
@@ -98,6 +99,7 @@ static void pin_net_update(PinNet *net) {
         qemu_set_irq(g_ptr_array_index(net->receivers, i), level);
     for (guint i = 0; i < net->pulled_nets->len; i++)
         pin_net_update(g_ptr_array_index(net->pulled_nets, i));
+    notifier_list_notify(&net->notifiers, net);
 }
 
 static void pin_net_handle_driver(void *opaque, int n, int level) {
@@ -146,6 +148,14 @@ void pin_net_pull(PinNet *net, bool level) {
 void pin_net_pull_to(PinNet *net, PinNet *supply) {
     net->pull_supply = supply;
     g_ptr_array_add(supply->pulled_nets, net);
+}
+
+int pin_net_get_level(PinNet *net) {
+    return net->level;
+}
+
+void pin_net_add_notifier(PinNet *net, Notifier *notifier) {
+    notifier_list_add(&net->notifiers, notifier);
 }
 
 void pin_net_foreach_member(PinNet *net, PinNetMemberFunc *func, void *opaque) {
@@ -251,6 +261,24 @@ PinNet *pin_net_list_find(PinNetList *list, const char *name) {
     return g_hash_table_lookup(list->by_name, name);
 }
 
+PinNet *pin_net_list_find_line(PinNetList *list, DeviceState *dev, const char *line) {
+    GHashTableIter iter;
+    gpointer value;
+
+    g_hash_table_iter_init(&iter, list->by_name);
+    while (g_hash_table_iter_next(&iter, NULL, &value)) {
+        PinNet *net = value;
+
+        for (guint i = 0; i < net->members->len; i++) {
+            PinNetMember *member = &g_array_index(net->members, PinNetMember, i);
+
+            if (member->dev == dev && member->n == 0 && strcmp(member->line, line) == 0)
+                return net;
+        }
+    }
+    return NULL;
+}
+
 PinNet *pin_net_list_get(PinNetList *list, const char *name) {
     PinNet *net = pin_net_list_find(list, name);
 
@@ -306,6 +334,7 @@ static void pin_net_init(Object *obj) {
     net->drivers = g_ptr_array_new_with_free_func((GDestroyNotify) qemu_free_irq);
     net->receivers = g_ptr_array_new();
     net->pulled_nets = g_ptr_array_new();
+    notifier_list_init(&net->notifiers);
     net->tie = -1;
     net->pull = -1;
     net->level = -1;
@@ -336,6 +365,11 @@ static void pin_net_list_finalize(Object *obj) {
 }
 
 static const TypeInfo pin_net_types[] = {
+    {
+        .name = TYPE_PIN_LOGIC,
+        .parent = TYPE_INTERFACE,
+        .class_size = sizeof(PinLogicClass),
+    },
     {
         .name = TYPE_PIN_NET,
         .parent = TYPE_OBJECT,

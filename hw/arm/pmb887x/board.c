@@ -201,7 +201,7 @@ static void pmb887x_init(MachineState *machine) {
 	}
 
 	pmb887x_board_nets_init_aliases(board->nets);
-	pmb887x_board_init_devices(qdev_get_child_bus(pmb887x_soc_find(soc, "EBU"), "EBU"), pmb887x_machine->gsm_network);
+	pmb887x_board_init_devices(pmb887x_machine->gsm_network);
 	pmb887x_board_nets_init_resistors(board->nets);
 	qdev_realize(soc, NULL, &error_fatal);
 

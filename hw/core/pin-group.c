@@ -243,6 +243,10 @@ static void pin_group_intersect_links(PinGroup *port_group, int role, PinNet *ne
         PinLink *link = port_group->links->pdata[i];
         guint found;
 
+        if (protocol->roles[role].peer_optional && !link->bus_group->lines[candidates.role]) {
+            i++;
+            continue;
+        }
         if (!g_ptr_array_find(candidates.bus_groups, link->bus_group, &found)) {
             g_ptr_array_remove_index(port_group->links, i);
             continue;
@@ -361,6 +365,11 @@ static bool pin_group_resolve_port(PinGroup *port_group, PinResolver *resolver, 
 
         g_autofree char *key = pin_line_key(port_group->dev, port_group->lines[i], 0);
         PinNet *net = g_hash_table_lookup(resolver->line_nets, key);
+        if (!net && protocol->roles[i].required) {
+            g_autofree char *dev_name = qdev_get_human_name(port_group->dev);
+            error_setg(errp, "%s: %s line '%s' is not connected", dev_name, protocol->name, port_group->lines[i]);
+            return false;
+        }
         if (!net)
             continue;
         pin_group_intersect_links(port_group, i, net, first);

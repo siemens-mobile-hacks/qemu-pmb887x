@@ -6,6 +6,7 @@
 #include "cpu.h"
 #include "hw/core/hw-error.h"
 #include "hw/core/loader.h"
+#include "hw/core/memory-bus.h"
 #include "hw/core/pin-group.h"
 #include "hw/core/pin-net.h"
 #include "hw/core/pinmux.h"
@@ -484,10 +485,8 @@ static void soc_realize(DeviceState *dev, Error **errp) {
     if (!soc_init_memory(p, errp))
         return;
 
-    /* The EBU finds its memories through the pin nets, so it realizes after them. */
-    size_t ebu = soc_get_index(p, "EBU");
     for (size_t i = 0; i < chip->modules_count; i++) {
-        if (i != ebu && !chip->modules[i].wrapper[0] && !soc_realize_module(p, i, errp))
+        if (!chip->modules[i].wrapper[0] && !soc_realize_module(p, i, errp))
             return;
     }
 
@@ -500,7 +499,7 @@ static void soc_realize(DeviceState *dev, Error **errp) {
     soc_attach_dedicated_pins(p);
     if (!pin_net_list_realize(p->nets, errp) || !pin_groups_resolve(p->nets, errp))
         return;
-    if (!soc_realize_module(p, ebu, errp))
+    if (!memory_bus_resolve(MEMORY_BUS(qdev_get_child_bus(soc_get_device(p, "EBU"), "EBU")), p->nets, errp))
         return;
 
     if (p->memory_timing)

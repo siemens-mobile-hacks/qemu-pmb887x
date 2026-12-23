@@ -2,6 +2,7 @@
 #include "qemu/osdep.h"
 
 #include "hw/core/irq.h"
+#include "hw/core/pin-net.h"
 #include "hw/core/qdev.h"
 #include "qemu/module.h"
 
@@ -29,6 +30,13 @@ static void and_gate_set_b(void *opaque, int _n, int level) {
     qemu_set_irq(s->y, s->a && s->b);
 }
 
+static bool and_gate_get_output(PinLogic *logic, const char *_line, PinLogicGetInput *get_input, void *opaque) {
+    bool a = get_input(DEVICE(logic), "A", opaque);
+    bool b = get_input(DEVICE(logic), "B", opaque);
+
+    return a && b;
+}
+
 static void and_gate_init(Object *obj) {
     AndGate *s = AND_GATE(obj);
 
@@ -39,11 +47,20 @@ static void and_gate_init(Object *obj) {
     qdev_init_gpio_out_named(DEVICE(obj), &s->y, "Y", 1);
 }
 
+static void and_gate_class_init(ObjectClass *klass, const void *_data) {
+    PIN_LOGIC_CLASS(klass)->get_output = and_gate_get_output;
+}
+
 static const TypeInfo and_gate_info = {
     .name = TYPE_AND_GATE,
     .parent = TYPE_DEVICE,
     .instance_size = sizeof(AndGate),
     .instance_init = and_gate_init,
+    .class_init = and_gate_class_init,
+    .interfaces = (const InterfaceInfo[]) {
+        { TYPE_PIN_LOGIC },
+        { }
+    },
 };
 
 static void and_gate_register_types(void) {

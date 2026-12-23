@@ -10,7 +10,6 @@
 #include "hw/core/hw-error.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/sysbus.h"
-#include "hw/core/bus-port.h"
 #include "hw/core/qdev.h"
 #include "qom/object.h"
 #include "hw/core/qdev-properties.h"
@@ -237,7 +236,7 @@ static void device_configure_fullflash_dies(GHashTable *devices) {
 		device_check_fullflash_size(node, flash_size);
 }
 
-void pmb887x_board_init_devices(BusState *memory_bus, Object *gsm_network) {
+void pmb887x_board_init_devices(Object *gsm_network) {
 	pmb887x_board_t *board = pmb887x_board();
 
 	toml_datum_t value = toml_table_get(board->config, TOML_TABLE, "peripheral", false);
@@ -268,12 +267,8 @@ void pmb887x_board_init_devices(BusState *memory_bus, Object *gsm_network) {
 
 	device_configure_fullflash_dies(devices);
 
-	for (int i = 0; i < value.u.tab.size; i++) {
-		DeviceState *dev = g_hash_table_lookup(devices, value.u.tab.key[i]);
-		device_realize_from_config(dev);
-		if (qdev_bus_port_check(dev, "BUS", memory_bus, NULL))
-			qdev_bus_port_bind(dev, "BUS", memory_bus, &error_fatal);
-	}
+	for (int i = 0; i < value.u.tab.size; i++)
+		device_realize_from_config(g_hash_table_lookup(devices, value.u.tab.key[i]));
 
 	for (int i = 0; i < value.u.tab.size; i++) {
 		const char *id = value.u.tab.key[i];

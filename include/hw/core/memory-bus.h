@@ -3,58 +3,136 @@
 #define HW_CORE_MEMORY_BUS_H
 
 #include "hw/core/bus-port.h"
+#include "hw/core/pin-group.h"
+#include "hw/core/pin-net.h"
 #include "system/memory.h"
 
 /*
- * A memory bus is the shared parallel address and data bus of a memory
- * controller. Every memory on it has a CE input and address pins A0..An-1;
- * pins the board does not wire stay on the address bus of the controller.
- * The controller finds the memory of a chip select by driving its chip
- * select lines and asking which memory sees CE low.
+ * A memory bus is the parallel bus between a memory controller and the
+ * devices its data lines reach: NOR flash, SRAM, SDRAM and chips with an SRAM
+ * style host interface. A device gives the bus one region.
+ *
+ * A controller that maps its devices has select lines. For each of them the
+ * bus works out from the pin nets which device sees its select line low and
+ * which part of it the address lines leave visible, and does so again when
+ * another line that decides it changes. No line moves for this.
+ *
+ * A controller without select lines has one device and runs its cycles with
+ * memory_bus_read() and memory_bus_write().
  */
 #define TYPE_MEMORY_BUS "memory-bus"
 OBJECT_DECLARE_SIMPLE_TYPE(MemoryBus, MEMORY_BUS)
 
-#define MEMORY_BUS_MAX_ADDRESS_PINS 32
+#define MEMORY_BUS_MAX_SELECT_LINES 8
+#define MEMORY_BUS_MAX_ADDRESS_LINES 32
+#define MEMORY_BUS_DATA_LINES 16
 
-typedef struct MemoryBusPort MemoryBusPort;
-typedef struct MemoryBusAddressPin MemoryBusAddressPin;
+/**
+ * MemoryBusPins: GPIO line names of one side of the bus, NULL for a line it
+ * does not have. The address lines start at the one that selects between
+ * neighbouring 16-bit words.
+ */
+typedef struct MemoryBusPins MemoryBusPins;
+
+struct MemoryBusPins {
+    const char *select;
+    const char *write_enable;
+    const char *output_enable;
+    const char *wait;
+    const char *const *data_lines;
+    const char *const *address_lines;
+    int address_lines_count;
+};
+
+typedef struct MemoryBusWindow MemoryBusWindow;
+
+struct MemoryBusWindow {
+    MemoryRegion *region;
+    hwaddr offset;
+    uint64_t size;
+};
+
+/**
+ * MemoryBusWindowFunc: @window is what select line @select selects now. Its
+ * region is NULL when that is nothing.
+ */
+typedef void MemoryBusWindowFunc(DeviceState *controller, int select, const MemoryBusWindow *window);
 
 struct MemoryBus {
     BusState parent_obj;
+    const char *const *select_lines;
+    int select_lines_count;
+    const char *const *address_lines;
+    int address_lines_count;
+    MemoryBusWindowFunc *set_window;
+    PinNetList *nets;
+    GPtrArray *watches;
+    MemoryBusWindow windows[MEMORY_BUS_MAX_SELECT_LINES];
 };
 
-struct MemoryBusAddressPin {
-    MemoryBusPort *port;
-    unsigned index;
-};
+/**
+ * memory_bus_new: create the bus @name of controller @dev behind @pins.
+ *
+ * The controller creates the lines itself. @pins->select stays NULL when the
+ * controller has select lines.
+ */
+MemoryBus *memory_bus_new(DeviceState *dev, const char *name, const MemoryBusPins *pins);
+
+/**
+ * memory_bus_set_select_lines: make @bus map its devices.
+ *
+ * @set_window gets every window from memory_bus_resolve() and each one that
+ * changes later.
+ */
+void memory_bus_set_select_lines(
+    MemoryBus *bus,
+    const char *const *lines,
+    int count,
+    MemoryBusWindowFunc *set_window
+);
+
+/**
+ * memory_bus_resolve: find the windows of @bus after pin_groups_resolve().
+ *
+ * Fails when an address line of a device is not connected or not wired in
+ * order, and when one select line selects several devices. The address lines a
+ * device has on the bus must be its lowest ones; the levels of the others
+ * choose the visible part.
+ */
+bool memory_bus_resolve(MemoryBus *bus, PinNetList *nets, Error **errp);
+
+/**
+ * memory_bus_read: read D15..0 with the lowest address line at @address.
+ *
+ * Reads all ones without a device.
+ */
+uint16_t memory_bus_read(MemoryBus *bus, bool address);
+void memory_bus_write(MemoryBus *bus, bool address, uint16_t value);
+
+typedef struct MemoryBusPort MemoryBusPort;
 
 struct MemoryBusPort {
     QDevBusPort parent;
     MemoryRegion *region;
-    bool ce;
-    unsigned address_pin_count;
-    MemoryBusAddressPin address_pins[MEMORY_BUS_MAX_ADDRESS_PINS];
-    uint32_t wired_pins;
-    uint32_t pin_levels;
+    MemoryBusPins pins;
+    PinNet *select_net;
+    PinNet *address_nets[MEMORY_BUS_MAX_ADDRESS_LINES];
+    int bus_address_lines;
 };
 
 /**
- * memory_bus_port_init: give @dev the memory bus port "BUS" for @region.
+ * memory_bus_port_init: give @dev the memory bus port @name for @region.
  *
- * The port has the input CE and @address_pins inputs A0..An-1, where An-1
- * selects the upper half of @region.
+ * Creates the input lines of @pins that @dev does not have yet. The board must
+ * connect every line of @pins except wait. A device whose address lines are
+ * not modelled has none in @pins and is always visible as a whole.
  */
-void memory_bus_port_init(MemoryBusPort *port, DeviceState *dev, MemoryRegion *region, unsigned address_pins);
-
-/**
- * memory_bus_get_selected: return the window of the memory that sees CE low.
- *
- * The window is the region of that memory, or an alias "DEVICE.@name" of the
- * part its wired address pins select. Wired address pins must be the highest
- * ones and keep the levels they have here. Returns NULL when no memory is
- * selected, and sets @errp when several are.
- */
-MemoryRegion *memory_bus_get_selected(MemoryBus *bus, const char *name, Error **errp);
+void memory_bus_port_init(
+    MemoryBusPort *port,
+    DeviceState *dev,
+    const char *name,
+    MemoryRegion *region,
+    const MemoryBusPins *pins
+);
 
 #endif

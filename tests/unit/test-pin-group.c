@@ -19,7 +19,7 @@ enum TestRole {
 static const PinRole test_serial_roles[ROLES_COUNT] = {
     [ROLE_TXD] = { "TXD", ROLE_RXD, PIN_ROLE_OUTPUT, true },
     [ROLE_RXD] = { "RXD", ROLE_TXD, PIN_ROLE_INPUT, true },
-    [ROLE_RTS] = { "RTS", ROLE_CTS, PIN_ROLE_OUTPUT, false },
+    [ROLE_RTS] = { "RTS", ROLE_CTS, PIN_ROLE_OUTPUT, false, true },
     [ROLE_CTS] = { "CTS", ROLE_RTS, PIN_ROLE_INPUT, false },
 };
 
@@ -310,6 +310,24 @@ static void test_no_controller(void) {
     test_board_cleanup(&board);
 }
 
+static void test_required_line(void) {
+    static const char *const lines[ROLES_COUNT] = { "TX_HCI", "RX_HCI", "RTS_HCI", NULL };
+    TestBoard board;
+    test_board_init(&board);
+    Error *err = NULL;
+    qemu_irq rts;
+
+    qdev_init_gpio_out_named(DEVICE(board.bt), &rts, "RTS_HCI", 1);
+    pin_group_add_port(DEVICE(board.bt), "HCI_RTS", &test_serial, lines, "HCI");
+    test_attach(&board, "BT_RX", board.usart1, "RXD");
+    test_attach(&board, "BT_RX", board.bt, "TX_HCI");
+    pin_net_list_realize(board.nets, &error_abort);
+    g_assert_false(pin_groups_resolve(board.nets, &err));
+    g_assert_nonnull(strstr(error_get_pretty(err), "RTS_HCI"));
+    error_free(err);
+    test_board_cleanup(&board);
+}
+
 /*
  * A port whose device owns its binding learns the controller its lines can
  * reach, with the directions the pads carry, and the resolver leaves the
@@ -346,6 +364,7 @@ int main(int argc, char **argv) {
     g_test_add_func("/pin-group/pinmux", test_pinmux);
     g_test_add_func("/pin-group/split-controllers", test_split_controllers);
     g_test_add_func("/pin-group/no-controller", test_no_controller);
+    g_test_add_func("/pin-group/required-line", test_required_line);
     g_test_add_func("/pin-group/owned-binding", test_owned_binding);
     return g_test_run();
 }

@@ -1,0 +1,301 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "qemu/osdep.h"
+#include "qemu-main.h"
+
+#include "hw/core/irq.h"
+#include "hw/core/memory-bus.h"
+#include "qapi/error.h"
+#include "qemu/module.h"
+#include "system/system.h"
+
+int (*qemu_main)(void);
+
+#define TYPE_TEST_CONTROLLER "memory-bus-test-controller"
+OBJECT_DECLARE_SIMPLE_TYPE(TestController, TEST_CONTROLLER)
+
+#define TYPE_TEST_CHIP "memory-bus-test-chip"
+OBJECT_DECLARE_SIMPLE_TYPE(TestChip, TEST_CHIP)
+
+#define SELECT_LINES 2
+#define CONTROLLER_ADDRESS_LINES 2
+#define CHIP_ADDRESS_LINES 3
+#define CHIP_SIZE (2 << CHIP_ADDRESS_LINES)
+
+static const char *const data_lines[MEMORY_BUS_DATA_LINES] = {
+    "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7",
+    "D8", "D9", "D10", "D11", "D12", "D13", "D14", "D15",
+};
+static const char *const address_lines[CHIP_ADDRESS_LINES] = { "A0", "A1", "A2" };
+static const char *const select_lines[SELECT_LINES] = { "CS0", "CS1" };
+
+struct TestController {
+    DeviceState parent_obj;
+    MemoryBus *bus;
+    qemu_irq lines[MEMORY_BUS_DATA_LINES + CONTROLLER_ADDRESS_LINES + SELECT_LINES + 2];
+    qemu_irq gpio;
+    MemoryBusWindow windows[SELECT_LINES];
+    int updates;
+};
+
+struct TestChip {
+    DeviceState parent_obj;
+    MemoryRegion region;
+    MemoryBusPort port;
+};
+
+static void test_controller_set_window(DeviceState *dev, int select, const MemoryBusWindow *window) {
+    TestController *controller = TEST_CONTROLLER(dev);
+
+    controller->windows[select] = *window;
+    controller->updates++;
+}
+
+static void test_controller_init(Object *obj) {
+    TestController *controller = TEST_CONTROLLER(obj);
+    DeviceState *dev = DEVICE(obj);
+    const MemoryBusPins pins = {
+        .write_enable = "WR",
+        .output_enable = "RD",
+        .data_lines = data_lines,
+        .address_lines = address_lines,
+        .address_lines_count = CONTROLLER_ADDRESS_LINES,
+    };
+    qemu_irq *line = controller->lines;
+
+    for (int i = 0; i < MEMORY_BUS_DATA_LINES; i++)
+        qdev_init_gpio_out_named(dev, line++, data_lines[i], 1);
+    for (int i = 0; i < CONTROLLER_ADDRESS_LINES; i++)
+        qdev_init_gpio_out_named(dev, line++, address_lines[i], 1);
+    for (int i = 0; i < SELECT_LINES; i++)
+        qdev_init_gpio_out_named(dev, line++, select_lines[i], 1);
+    qdev_init_gpio_out_named(dev, line++, "WR", 1);
+    qdev_init_gpio_out_named(dev, line++, "RD", 1);
+    qdev_init_gpio_out_named(dev, &controller->gpio, "GPIO", 1);
+    controller->bus = memory_bus_new(dev, "MEMORY", &pins);
+    memory_bus_set_select_lines(controller->bus, select_lines, SELECT_LINES, test_controller_set_window);
+}
+
+static void test_chip_init(Object *obj) {
+    TestChip *chip = TEST_CHIP(obj);
+    const MemoryBusPins pins = {
+        .select = "CE",
+        .write_enable = "WE",
+        .output_enable = "OE",
+        .data_lines = data_lines,
+        .address_lines = address_lines,
+        .address_lines_count = CHIP_ADDRESS_LINES,
+    };
+
+    memory_region_init(&chip->region, obj, "chip", CHIP_SIZE);
+    memory_bus_port_init(&chip->port, DEVICE(obj), "BUS", &chip->region, &pins);
+}
+
+static const TypeInfo test_types[] = {
+    {
+        .name = TYPE_TEST_CONTROLLER,
+        .parent = TYPE_DEVICE,
+        .instance_size = sizeof(TestController),
+        .instance_init = test_controller_init,
+    },
+    {
+        .name = TYPE_TEST_CHIP,
+        .parent = TYPE_DEVICE,
+        .instance_size = sizeof(TestChip),
+        .instance_init = test_chip_init,
+    },
+};
+
+typedef struct TestBoard TestBoard;
+
+struct TestBoard {
+    Object *owner;
+    PinNetList *nets;
+    TestController *controller;
+    TestChip *chips[2];
+    DeviceState *gate;
+};
+
+static DeviceState *test_device_new(TestBoard *board, const char *name, const char *type) {
+    DeviceState *dev = qdev_new(type);
+
+    object_property_add_child(board->owner, name, OBJECT(dev));
+    qdev_realize_and_unref(dev, NULL, &error_abort);
+    return dev;
+}
+
+static void test_attach(TestBoard *board, const char *net, void *dev, const char *line) {
+    pin_net_attach(pin_net_list_get(board->nets, net), DEVICE(dev), line, 0, &error_abort);
+}
+
+static void test_board_init(TestBoard *board) {
+    static const char *const other_lines[] = { "CS0", "CS1", "WR", "RD", "GPIO" };
+
+    *board = (TestBoard) { };
+    board->owner = object_property_add_new_container(object_get_root(), "board");
+    board->nets = pin_net_list_new(board->owner, "nets");
+    board->controller = TEST_CONTROLLER(test_device_new(board, "controller", TYPE_TEST_CONTROLLER));
+    for (int i = 0; i < MEMORY_BUS_DATA_LINES; i++)
+        test_attach(board, data_lines[i], board->controller, data_lines[i]);
+    for (int i = 0; i < CONTROLLER_ADDRESS_LINES; i++)
+        test_attach(board, address_lines[i], board->controller, address_lines[i]);
+    for (int i = 0; i < ARRAY_SIZE(other_lines); i++)
+        test_attach(board, other_lines[i], board->controller, other_lines[i]);
+}
+
+static TestChip *test_board_add_chip(TestBoard *board, int index, const char *select) {
+    g_autofree char *name = g_strdup_printf("chip%d", index);
+    TestChip *chip = TEST_CHIP(test_device_new(board, name, TYPE_TEST_CHIP));
+
+    board->chips[index] = chip;
+    for (int i = 0; i < MEMORY_BUS_DATA_LINES; i++)
+        test_attach(board, data_lines[i], chip, data_lines[i]);
+    test_attach(board, "WR", chip, "WE");
+    test_attach(board, "RD", chip, "OE");
+    test_attach(board, select, chip, "CE");
+    return chip;
+}
+
+static void test_board_wire_address(TestBoard *board, TestChip *chip, const char *a2) {
+    test_attach(board, "A0", chip, "A0");
+    test_attach(board, "A1", chip, "A1");
+    test_attach(board, a2, chip, "A2");
+}
+
+static void test_board_add_gate(TestBoard *board, const char *a, const char *b) {
+    board->gate = test_device_new(board, "gate", "and-gate");
+    test_attach(board, a, board->gate, "A");
+    test_attach(board, b, board->gate, "B");
+    test_attach(board, "Y", board->gate, "Y");
+}
+
+static bool test_board_resolve(TestBoard *board, Error **errp) {
+    pin_net_list_realize(board->nets, &error_abort);
+    pin_groups_resolve(board->nets, &error_abort);
+    return memory_bus_resolve(board->controller->bus, board->nets, errp);
+}
+
+static void test_board_expect_error(TestBoard *board, const char *text) {
+    Error *err = NULL;
+
+    g_assert_false(test_board_resolve(board, &err));
+    g_assert_nonnull(strstr(error_get_pretty(err), text));
+    error_free(err);
+}
+
+static void test_board_cleanup(TestBoard *board) {
+    for (int i = 0; i < ARRAY_SIZE(board->chips); i++) {
+        if (board->chips[i])
+            object_unparent(OBJECT(board->chips[i]));
+    }
+    object_unparent(board->owner);
+}
+
+static void test_assert_window(TestBoard *board, int select, TestChip *chip, hwaddr offset) {
+    const MemoryBusWindow *window = &board->controller->windows[select];
+
+    g_assert(window->region == (chip ? &chip->region : NULL));
+    g_assert_cmpuint(window->offset, ==, offset);
+    g_assert_cmpuint(window->size, ==, chip ? CHIP_SIZE / 2 : 0);
+}
+
+static void test_gate(void) {
+    TestBoard board;
+    test_board_init(&board);
+    test_board_add_gate(&board, "CS0", "CS1");
+    TestChip *chip = test_board_add_chip(&board, 0, "Y");
+    test_board_wire_address(&board, chip, "CS0");
+
+    test_board_resolve(&board, &error_abort);
+    test_assert_window(&board, 0, chip, 0);
+    test_assert_window(&board, 1, chip, CHIP_SIZE / 2);
+    test_board_cleanup(&board);
+}
+
+static void test_bank_switch(void) {
+    TestBoard board;
+    test_board_init(&board);
+    TestChip *chip = test_board_add_chip(&board, 0, "CS0");
+    test_board_wire_address(&board, chip, "GPIO");
+    qemu_set_irq(board.controller->gpio, 0);
+
+    test_board_resolve(&board, &error_abort);
+    test_assert_window(&board, 0, chip, 0);
+    test_assert_window(&board, 1, NULL, 0);
+    g_assert_cmpuint(board.controller->updates, ==, SELECT_LINES);
+
+    qemu_set_irq(board.controller->gpio, 1);
+    test_assert_window(&board, 0, chip, CHIP_SIZE / 2);
+    g_assert_cmpuint(board.controller->updates, ==, SELECT_LINES + 1);
+
+    qemu_set_irq(board.controller->gpio, 0);
+    test_assert_window(&board, 0, chip, 0);
+    test_board_cleanup(&board);
+}
+
+/* The gate output does not move when the GPIO does, because CS0 idles low here. */
+static void test_gated_select(void) {
+    TestBoard board;
+    test_board_init(&board);
+    test_board_add_gate(&board, "CS0", "GPIO");
+    TestChip *chip = test_board_add_chip(&board, 0, "Y");
+    test_board_wire_address(&board, chip, "CS0");
+    qemu_set_irq(qdev_get_gpio_in_named(board.gate, "A", 0), 0);
+    qemu_set_irq(board.controller->gpio, 1);
+
+    test_board_resolve(&board, &error_abort);
+    test_assert_window(&board, 0, chip, 0);
+    test_assert_window(&board, 1, NULL, 0);
+
+    qemu_set_irq(board.controller->gpio, 0);
+    test_assert_window(&board, 0, chip, 0);
+    test_assert_window(&board, 1, chip, CHIP_SIZE / 2);
+    test_board_cleanup(&board);
+}
+
+static void test_two_chips(void) {
+    TestBoard board;
+    test_board_init(&board);
+    for (int i = 0; i < ARRAY_SIZE(board.chips); i++)
+        test_board_wire_address(&board, test_board_add_chip(&board, i, "CS1"), "CS0");
+
+    test_board_expect_error(&board, "CS1 selects both");
+    test_board_cleanup(&board);
+}
+
+static void test_missing_address(void) {
+    TestBoard board;
+    test_board_init(&board);
+    TestChip *chip = test_board_add_chip(&board, 0, "CS0");
+    test_attach(&board, "A0", chip, "A0");
+    test_attach(&board, "A1", chip, "A1");
+
+    test_board_expect_error(&board, "'A2' is not connected");
+    test_board_cleanup(&board);
+}
+
+static void test_address_order(void) {
+    TestBoard board;
+    test_board_init(&board);
+    TestChip *chip = test_board_add_chip(&board, 0, "CS0");
+    test_attach(&board, "A0", chip, "A0");
+    test_attach(&board, "CS1", chip, "A1");
+    test_attach(&board, "A1", chip, "A2");
+
+    test_board_expect_error(&board, "'A2' is wired out of order to 'A1'");
+    test_board_cleanup(&board);
+}
+
+int main(int argc, char **argv) {
+    g_test_init(&argc, &argv, NULL);
+    g_auto(GStrv) args = g_strsplit("test-memory-bus -machine none -display none -nodefaults -S", " ", -1);
+    qemu_init(g_strv_length(args), args);
+    type_register_static_array(test_types, ARRAY_SIZE(test_types));
+
+    g_test_add_func("/memory-bus/gate", test_gate);
+    g_test_add_func("/memory-bus/bank-switch", test_bank_switch);
+    g_test_add_func("/memory-bus/gated-select", test_gated_select);
+    g_test_add_func("/memory-bus/two-chips", test_two_chips);
+    g_test_add_func("/memory-bus/missing-address", test_missing_address);
+    g_test_add_func("/memory-bus/address-order", test_address_order);
+    return g_test_run();
+}

@@ -52,13 +52,11 @@ config PIN_GROUP
 
 config MEMORY_BUS
     bool
-
-config STATIC_MEMORY_BUS
-    bool
     select PIN_GROUP
 
 config AND_GATE
     bool
+    select PIN_NET
 
 config EIF
     bool

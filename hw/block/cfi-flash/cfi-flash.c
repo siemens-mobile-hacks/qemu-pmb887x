@@ -732,6 +732,29 @@ static bool cfi_flash_attach_drive(CFIFlashState *flash, Error **errp) {
     return true;
 }
 
+static void cfi_flash_init_bus_port(CFIFlashState *flash) {
+    static const char *const data_lines[MEMORY_BUS_DATA_LINES] = {
+        "DQ0", "DQ1", "DQ2", "DQ3", "DQ4", "DQ5", "DQ6", "DQ7",
+        "DQ8", "DQ9", "DQ10", "DQ11", "DQ12", "DQ13", "DQ14", "DQ15",
+    };
+    static const char *const address_lines[MEMORY_BUS_MAX_ADDRESS_LINES] = {
+        "A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7",
+        "A8", "A9", "A10", "A11", "A12", "A13", "A14", "A15",
+        "A16", "A17", "A18", "A19", "A20", "A21", "A22", "A23",
+        "A24", "A25", "A26", "A27", "A28", "A29", "A30", "A31",
+    };
+    const MemoryBusPins pins = {
+        .select = "CE",
+        .write_enable = "WE",
+        .output_enable = "OE",
+        .data_lines = data_lines,
+        .address_lines = address_lines,
+        .address_lines_count = ctz64(memory_region_size(&flash->mmio) / sizeof(uint16_t)),
+    };
+
+    memory_bus_port_init(&flash->bus_port, flash->dev, "BUS", &flash->mmio, &pins);
+}
+
 static void cfi_flash_realize(DeviceState *dev, Error **errp) {
     CFIFlashState *flash = CFI_FLASH(dev);
     debug_channel_init_device(&flash->dbg, dev);
@@ -821,8 +844,7 @@ static void cfi_flash_realize(DeviceState *dev, Error **errp) {
     flash->cmdset->init(flash);
 
     sysbus_init_mmio(SYS_BUS_DEVICE(flash->dev), &flash->mmio);
-    uint64_t words = memory_region_size(&flash->mmio) / sizeof(uint16_t);
-    memory_bus_port_init(&flash->bus_port, flash->dev, &flash->mmio, ctz64(words));
+    cfi_flash_init_bus_port(flash);
 }
 
 static void cfi_flash_device_reset(DeviceState *dev) {

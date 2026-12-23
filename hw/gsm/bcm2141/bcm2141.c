@@ -249,10 +249,20 @@ static const MemoryRegionOps bcm2141_ops = {
 
 static void bcm2141_init(Object *obj) {
     Bcm2141 *s = BCM2141(obj);
+    static const char *const data_lines[MEMORY_BUS_DATA_LINES] = {
+        "DQ0", "DQ1", "DQ2", "DQ3", "DQ4", "DQ5", "DQ6", "DQ7",
+        "DQ8", "DQ9", "DQ10", "DQ11", "DQ12", "DQ13", "DQ14", "DQ15",
+    };
+    const MemoryBusPins pins = {
+        .select = "CE",
+        .write_enable = "WE",
+        .output_enable = "OE",
+        .data_lines = data_lines,
+    };
 
     memory_region_init_io(&s->mmio, obj, &bcm2141_ops, s, TYPE_BCM2141, BCM2141_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->mmio);
-    memory_bus_port_init(&s->bus_port, DEVICE(obj), &s->mmio, 0);
+    memory_bus_port_init(&s->bus_port, DEVICE(obj), "BUS", &s->mmio, &pins);
     qdev_init_gpio_out_named(DEVICE(obj), &s->irq, "IRQ", 1);
 }
 

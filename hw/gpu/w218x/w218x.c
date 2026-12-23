@@ -17,6 +17,8 @@
 #define MM_BASE_SHIFT 16
 #define CHIP_ADDRESS_MASK 0xFFFFFF
 #define HOST_HALFWORD_BITS 16
+#define HOST_INDEX_ADDRESS 2
+#define HOST_SIZE 4
 #define HOST_INDEX4_SHIFT 4
 #define SRAM_ALIAS_MASK 0xFFFF
 #define WRAP_BLOCK_BYTES 0x1000
@@ -911,13 +913,13 @@ static uint16_t w218x_host_read_status(W218xState *s) {
         (now >= s->read_ready_ns ? W218X_HOST_INDEX_INDEX4_RD_DATA_RDY : 0);
 }
 
-static uint16_t w218x_host_read(StaticMemoryTarget *target, bool ad0) {
-    W218xState *s = W218X(target);
+static uint64_t w218x_host_read(void *opaque, hwaddr addr, unsigned _size) {
+    W218xState *s = opaque;
 
     if (s->reset_active || w218x_lcd_is_bypassed(s))
         return UINT16_MAX;
     w218x_engine_sync(s);
-    if (ad0)
+    if (addr == HOST_INDEX_ADDRESS)
         return w218x_host_read_status(s);
 
     switch (s->index) {
@@ -932,13 +934,13 @@ static uint16_t w218x_host_read(StaticMemoryTarget *target, bool ad0) {
     }
 }
 
-static void w218x_host_write(StaticMemoryTarget *target, bool ad0, uint16_t value) {
-    W218xState *s = W218X(target);
+static void w218x_host_write(void *opaque, hwaddr addr, uint64_t value, unsigned _size) {
+    W218xState *s = opaque;
 
     if (s->reset_active || w218x_lcd_is_bypassed(s))
         return;
     w218x_engine_sync(s);
-    if (ad0) {
+    if (addr == HOST_INDEX_ADDRESS) {
         s->index = value & W218X_HOST_INDEX_INDEX;
         s->index |= (value & W218X_HOST_INDEX_INDEX4_RD_DATA_RDY) ? BIT(HOST_INDEX4_SHIFT) : 0;
         s->bam = value & W218X_HOST_INDEX_BAM;
@@ -966,6 +968,16 @@ static void w218x_host_write(StaticMemoryTarget *target, bool ad0, uint16_t valu
             break;
     }
 }
+
+static const MemoryRegionOps w218x_host_ops = {
+    .read = w218x_host_read,
+    .write = w218x_host_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .impl = {
+        .min_access_size = 2,
+        .max_access_size = 2,
+    },
+};
 
 static void w218x_handle_resetb(void *opaque, int _n, int level) {
     W218xState *s = W218X(opaque);
@@ -1012,43 +1024,36 @@ static void w218x_unrealize(DeviceState *dev) {
     debug_channel_cleanup(&s->dbg);
 }
 
-static void w218x_handle_host_pin(void *_opaque, int _n, int _level) {
-}
-
-static void w218x_init_host_pins(W218xState *s, DeviceState *dev) {
-    static const char *const data_lines[STATIC_MEMORY_DATA_LINES] = {
+static void w218x_init_host(W218xState *s, DeviceState *dev) {
+    static const char *const data_lines[MEMORY_BUS_DATA_LINES] = {
         "DQ0", "DQ1", "DQ2", "DQ3", "DQ4", "DQ5", "DQ6", "DQ7",
         "DQ8", "DQ9", "DQ10", "DQ11", "DQ12", "DQ13", "DQ14", "DQ15",
     };
-    const char *roles[STATIC_MEMORY_PINS] = {
-        [STATIC_MEMORY_PIN_TARGET + STATIC_MEMORY_SIGNAL_CS] = "CSB",
-        [STATIC_MEMORY_PIN_TARGET + STATIC_MEMORY_SIGNAL_WR] = "WEB",
-        [STATIC_MEMORY_PIN_TARGET + STATIC_MEMORY_SIGNAL_RD] = "OEB",
-        [STATIC_MEMORY_PIN_TARGET + STATIC_MEMORY_SIGNAL_WAIT] = "WAITB",
-        [STATIC_MEMORY_PIN_TARGET + STATIC_MEMORY_SIGNAL_ADDRESS] = "AD0",
+    static const char *const address_lines[] = { "AD0" };
+    const MemoryBusPins pins = {
+        .select = "CSB",
+        .write_enable = "WEB",
+        .output_enable = "OEB",
+        .wait = "WAITB",
+        .data_lines = data_lines,
+        .address_lines = address_lines,
+        .address_lines_count = ARRAY_SIZE(address_lines),
     };
 
-    for (int i = 0; i < STATIC_MEMORY_DATA_LINES; i++) {
-        qdev_init_gpio_in_named(dev, w218x_handle_host_pin, data_lines[i], 1);
-        roles[STATIC_MEMORY_PIN_TARGET + STATIC_MEMORY_SIGNAL_D0 + i] = data_lines[i];
-    }
-    qdev_init_gpio_in_named(dev, w218x_handle_host_pin, "CSB", 1);
-    qdev_init_gpio_in_named(dev, w218x_handle_host_pin, "WEB", 1);
-    qdev_init_gpio_in_named(dev, w218x_handle_host_pin, "OEB", 1);
     qdev_init_gpio_out_named(dev, &s->waitb_out, "WAITB", 1);
-    pin_group_add_port(dev, "HOST", &static_memory_pin_protocol, roles, "HOST");
+    memory_region_init_io(&s->host, OBJECT(dev), &w218x_host_ops, s, "w218x-host", HOST_SIZE);
+    memory_bus_port_init(&s->host_port, dev, "HOST", &s->host, &pins);
 }
 
 static void w218x_init(Object *obj) {
     W218xState *s = W218X(obj);
     DeviceState *dev = DEVICE(obj);
 
-    static_memory_port_init(&s->host_port, dev, "HOST", STATIC_MEMORY_TARGET(obj));
-    w218x_init_host_pins(s, dev);
     qdev_init_gpio_in_named(dev, w218x_handle_resetb, "RESETB", 1);
     qdev_init_gpio_out_named(dev, &s->int0b_out, "INT0B", 1);
     timer_init_ns(&s->int0b_timer, QEMU_CLOCK_VIRTUAL, w218x_handle_int0b_discharged, s);
     w218x_lcd_pads_init(s);
+    w218x_init_host(s, dev);
     w218x_gpio_init(s);
     w218x_display_init(s);
     w218x_tft_cli_init(s);
@@ -1062,14 +1067,11 @@ static void w218x_init(Object *obj) {
 
 static void w218x_class_init(ObjectClass *klass, const void *_data) {
     DeviceClass *dc = DEVICE_CLASS(klass);
-    StaticMemoryTargetClass *hc = STATIC_MEMORY_TARGET_CLASS(klass);
     SSITargetClass *tc = SSI_TARGET_CLASS(klass);
 
     dc->realize = w218x_realize;
     dc->unrealize = w218x_unrealize;
     device_class_set_legacy_reset(dc, w218x_reset);
-    hc->read = w218x_host_read;
-    hc->write = w218x_host_write;
     tc->transfer = w218x_lcd_bypass_transfer;
     tc->transfer_block = w218x_lcd_bypass_transfer_block;
 }
@@ -1082,7 +1084,6 @@ static const TypeInfo w218x_types[] = {
         .instance_init = w218x_init,
         .class_init = w218x_class_init,
         .interfaces = (const InterfaceInfo[]) {
-            { TYPE_STATIC_MEMORY_TARGET },
             { TYPE_SSI_TARGET },
             { }
         },

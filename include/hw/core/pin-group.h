@@ -17,6 +17,9 @@
  * select the controller function, and the port is bound to the first
  * controller that carries at least one direction. A bidirectional data line
  * carries both directions while its pad selects the controller input.
+ *
+ * A port group must have a net on every line it declares for a required role.
+ * A role with an optional peer does not rule out controllers without that line.
  */
 
 enum PinRoleDirection {
@@ -32,6 +35,8 @@ struct PinRole {
     int peer;
     enum PinRoleDirection direction;
     bool data;
+    bool required;
+    bool peer_optional;
 };
 
 typedef struct PinProtocol PinProtocol;
@@ -93,7 +98,8 @@ void pin_group_add_port_link(
 /**
  * pin_groups_resolve: link the port groups on @nets to their controllers.
  *
- * Fails when the lines of a port group reach no common controller.
+ * Fails when the lines of a port group reach no common controller or a line
+ * of a required role is not on a net.
  */
 bool pin_groups_resolve(PinNetList *nets, Error **errp);
 

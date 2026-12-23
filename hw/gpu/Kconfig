@@ -15,4 +15,4 @@ config W218X
     depends on SSI
     depends on I2C
     select CAMERA_BUS
-    select STATIC_MEMORY_BUS
+    select MEMORY_BUS
