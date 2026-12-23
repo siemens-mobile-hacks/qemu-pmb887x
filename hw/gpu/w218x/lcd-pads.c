@@ -6,7 +6,7 @@
 #include "regs.h"
 #include "w218x.h"
 
-/* Bits of MMREG_48C and MMREG_490. */
+/* Bits of LCD_PAD_OUT and LCD_PAD_IN. */
 enum LcdPad {
     LCD_PAD_LCDD8 = 8,
     LCD_PAD_LCDD16 = 16,
@@ -17,7 +17,7 @@ enum LcdPad {
     LCD_PAD_GCLK = 22,
 };
 
-/* Bits of MMREG_470, which orders the control pads differently. */
+/* Bits of LCD_PAD_IE, which orders the control pads differently. */
 enum LcdPadInput {
     LCD_PAD_INPUT_LS = 18,
     LCD_PAD_INPUT_GS = 19,
@@ -44,7 +44,7 @@ static uint32_t lcd_pads_get_outputs(W218xState *s) {
 }
 
 static uint32_t lcd_pads_get_enabled_inputs(W218xState *s) {
-    uint32_t enables = s->mm[W218X_MMREG_470 / 4];
+    uint32_t enables = s->mm[W218X_LCD_PAD_IE / 4];
     uint32_t inputs = enables & LCDD_PADS;
 
     inputs |= (enables & BIT(LCD_PAD_INPUT_DCLK)) ? BIT(LCD_PAD_DCLK) : 0;
@@ -56,9 +56,9 @@ static uint32_t lcd_pads_get_enabled_inputs(W218xState *s) {
 }
 
 static uint32_t lcd_pads_get_gpio_pads(W218xState *s) {
-    bool is_gpio_only = (s->mm[W218X_MMREG_48C / 4] & W218X_MMREG_48C_LCD_PAD_GPIO_ALL) != 0;
+    bool is_gpio_only = (s->mm[W218X_LCD_PAD_OUT / 4] & W218X_LCD_PAD_OUT_GPIO_ALL) != 0;
 
-    return is_gpio_only ? UINT32_MAX : s->mm[W218X_MMREG_494 / 4];
+    return is_gpio_only ? UINT32_MAX : s->mm[W218X_LCD_PAD_GPIO / 4];
 }
 
 static uint32_t lcd_pads_get_cli_idle_levels(W218xState *s) {
@@ -72,7 +72,7 @@ static uint32_t lcd_pads_get_cli_idle_levels(W218xState *s) {
 static uint32_t lcd_pads_get_driven_levels(W218xState *s, uint32_t cli_levels) {
     uint32_t gpio_pads = lcd_pads_get_gpio_pads(s);
 
-    return (s->mm[W218X_MMREG_48C / 4] & gpio_pads) | (cli_levels & ~gpio_pads);
+    return (s->mm[W218X_LCD_PAD_OUT / 4] & gpio_pads) | (cli_levels & ~gpio_pads);
 }
 
 uint32_t w218x_lcd_pads_read(W218xState *s) {
@@ -101,7 +101,7 @@ bool w218x_lcd_is_bypassed(W218xState *s) {
 
     if (!(clibyp & W218X_CLIBYP_CLIBYP_ENABLE) || !is_ad2_selected)
         return false;
-    if (!(s->mm[W218X_MMREG_058 / 4] & W218X_MMREG_058_DIF_BYPASS_DISCONNECT))
+    if (!(s->mm[W218X_HOST_IF_CNTL / 4] & W218X_HOST_IF_CNTL_DIF_BYPASS_DISCONNECT))
         return false;
     return s->lcd_pads.ad2 == active_level;
 }

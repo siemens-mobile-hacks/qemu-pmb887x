@@ -72,13 +72,13 @@ static const MmResetValue MM_RESET_VALUES[] = {
     { W218X_CLK_TEST_CNTL, 0x00004000 },
     { W218X_PWRMGT_CNTL, 0x00000014 },
     { W218X_PWRMGT_CNTL_2, 0x00006028 },
-    { W218X_MMREG_0A0, 0x00000011 },
+    { W218X_CLK_TEST_STATUS, 0x00000011 },
     { W218X_PLL_32_REF_FB_DIV, 0x11000000 },
     { W218X_PLL_32_CNTL, 0x00004088 },
-    { W218X_MMREG_0C4, 0x02000000 },
+    { W218X_DYN_VOLT_CNTL, 0x02000000 },
     { W218X_PLL_32_I2S_REF_FB_DIV, 0x20000000 },
     { W218X_PLL_32_I2S_CNTL, 0x0010408B },
-    { W218X_MMREG_0DC, 0x033183C8 },
+    { W218X_AUDIO_CLK_CNTL, 0x033183C8 },
     { W218X_RBBM_STATUS, 0x00000110 },
     { W218X_RBBM_CNTL, 0x00000003 },
     { W218X_MMREG_154, 0x00000800 },
@@ -121,7 +121,7 @@ static const MmResetValue MM_RESET_VALUES[] = {
     { W218X_CLI_IO_CNTL2, 0x000002AA },
     { W218X_MMREG_774, 0x0001FFFF },
     { W218X_CLI_PORT_CNTL, 0x0200000C },
-    { W218X_MMREG_77C, 0x00001155 },
+    { W218X_CLI_SIGNAL_ADJUST, 0x00001155 },
     { W218X_TFT_CLI_CNTL, 0x00000880 },
     { W218X_TFT_CLI_PORT_CNTL, 0x0200000C },
     { W218X_TFT_CLI_SIGNAL_ADJUST, 0x00001055 },
@@ -284,7 +284,7 @@ uint32_t w218x_mm_read(W218xState *s, uint32_t offset) {
             value = w218x_i2c_read_data(s);
             break;
 
-        case W218X_MMREG_490:
+        case W218X_LCD_PAD_IN:
             value = w218x_lcd_pads_read(s);
             break;
 
@@ -516,7 +516,7 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
         case W218X_GPIO_CNTL1:
         case W218X_GPIO_CNTL3:
         case W218X_GPIOC_CNTL1:
-        case W218X_MMREG_450:
+        case W218X_GPIO_FUNC2:
         case W218X_PWM_CNTL:
         case W218X_PWM_CNTL2:
         case W218X_PWM_CNTL3:
@@ -548,12 +548,12 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
             w218x_tft_cli_update(s);
             break;
 
-        case W218X_MMREG_058:
+        case W218X_HOST_IF_CNTL:
         case W218X_LCDD_CNTL2:
         case W218X_GENLCD_CNTL1:
         case W218X_GENLCD_CNTL2:
-        case W218X_MMREG_48C:
-        case W218X_MMREG_494:
+        case W218X_LCD_PAD_OUT:
+        case W218X_LCD_PAD_GPIO:
         case W218X_CLIBYP:
             w218x_lcd_pads_update(s);
             break;

@@ -110,7 +110,7 @@ static bool preview_has_fifo_input(W218xState *s) {
 }
 
 static bool preview_is_zoom_routed(W218xState *s) {
-    uint32_t route = s->mm[W218X_MMREG_13EC / 4];
+    uint32_t route = s->mm[W218X_DZ_CHANNEL_SELECT / 4];
 
     return route == (preview_has_zoom(s) ? ZOOM_ROUTE : 0);
 }
