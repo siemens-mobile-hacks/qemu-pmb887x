@@ -8,6 +8,10 @@
 
 #define STEP_FRACTION_BITS 12
 #define GRAPHIC_PIXEL_BYTES 2
+#define LUMA_MIN 16
+#define LUMA_MAX 235
+#define CHROMA_MIN 16
+#define CHROMA_MAX 240
 #define ZERO_CHROMA 128
 
 /* Codes of OV1_VIDEO_CNTL.FORMAT. */
@@ -100,13 +104,14 @@ static const uint8_t *overlay_get_plane_line(
     return w218x_get_memory(s, s->overlay.config.pointers[s->overlay.buffer][plane] + line_offset, size);
 }
 
-/* ITU-R BT.601 full range, reduced to 6 bits per channel. */
+/* Measured on a W2182 with YUV2RGB_OPTION 0: exact for every measured colour, reduced to 6 bits per channel. */
 static uint32_t yuv_to_rgb666(uint8_t y, uint8_t u, uint8_t v) {
-    int cb = u - ZERO_CHROMA;
-    int cr = v - ZERO_CHROMA;
-    uint32_t r = CLAMP(y + ((359 * cr) >> 8), 0, 255) >> 2;
-    uint32_t g = CLAMP(y - ((88 * cb + 183 * cr) >> 8), 0, 255) >> 2;
-    uint32_t b = CLAMP(y + ((454 * cb) >> 8), 0, 255) >> 2;
+    int luma = (37 * (CLAMP(y, LUMA_MIN, LUMA_MAX) - LUMA_MIN) + 16) >> 5;
+    int cb = CLAMP(u, CHROMA_MIN, CHROMA_MAX) - ZERO_CHROMA;
+    int cr = CLAMP(v, CHROMA_MIN, CHROMA_MAX) - ZERO_CHROMA;
+    uint32_t r = CLAMP(luma + 2 * cr, 0, 255) >> 2;
+    uint32_t g = CLAMP(luma - ((25 * cb) >> 6) - ((52 * cr) >> 6), 0, 255) >> 2;
+    uint32_t b = CLAMP(luma + 2 * cb, 0, 255) >> 2;
 
     return (r << 12) | (g << 6) | b;
 }
