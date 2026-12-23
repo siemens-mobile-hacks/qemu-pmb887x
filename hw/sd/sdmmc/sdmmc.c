@@ -26,9 +26,13 @@ OBJECT_DECLARE_SIMPLE_TYPE(SdmmcCard, SDMMC_CARD)
 #define SDMMC_CSD_C_SIZE_MAX            4096
 #define SDMMC_CSD_C_SIZE_MULTS          8
 #define SDMMC_CSD_READ_BL_LEN_1K        10
+#define SDMMC_CSD_HIGH_CAPACITY         1
+#define SDMMC_HIGH_CAPACITY_UNIT        (512 * KiB)
+#define SDMMC_HIGH_CAPACITY_MAX         (32 * GiB)
 #define SDMMC_SD_RCA_STEP               0x4567
 #define SDMMC_MMC_DEFAULT_RCA           1
 #define SDMMC_OCR_POWER_UP              BIT(31)
+#define SDMMC_OCR_HIGH_CAPACITY         BIT(30)
 #define SDMMC_OCR_VOLTAGES              MAKE_64BIT_MASK(0, 24)
 #define SDMMC_IF_COND_VOLTAGE_2V7_3V6   1
 #define SDMMC_SD_SPEC_2_00              2
@@ -135,6 +139,7 @@ struct SdmmcCard {
     uint8_t csd[SDMMC_REGISTER_SIZE];
 
     uint64_t size;
+    bool is_high_capacity;
     uint32_t command_classes;
     uint32_t default_block_size;
     uint32_t erase_unit_size;
@@ -152,6 +157,7 @@ struct SdmmcCard {
     bool is_wide_bus;
     bool is_app_command_expected;
     bool response_has_crc;
+    bool is_if_cond_accepted;
     bool is_init_started;
     int64_t init_end_ns;
 
@@ -250,6 +256,14 @@ static bool sdmmc_csd_set_capacity(uint8_t *csd, uint64_t size) {
         }
     }
     return false;
+}
+
+static bool sdmmc_csd_set_high_capacity(uint8_t *csd, uint64_t size) {
+    if (size == 0 || size > SDMMC_HIGH_CAPACITY_MAX || !QEMU_IS_ALIGNED(size, SDMMC_HIGH_CAPACITY_UNIT))
+        return false;
+
+    sdmmc_register_set(csd, 69, 48, size / SDMMC_HIGH_CAPACITY_UNIT - 1);
+    return true;
 }
 
 static uint32_t sdmmc_csd_get_max_clock_hz(const uint8_t *csd) {
@@ -410,6 +424,10 @@ static enum SdmmcResponse sdmmc_register_read_start(SdmmcCard *card, uint32_t si
     return SDMMC_RESPONSE_R1;
 }
 
+static uint64_t sdmmc_argument_to_address(SdmmcCard *card, uint32_t argument) {
+    return card->is_high_capacity ? (uint64_t) argument * SDMMC_SECTOR_SIZE : argument;
+}
+
 static bool sdmmc_check_access(SdmmcCard *card, uint64_t address, const SdmmcAccessRules *rules) {
     uint32_t physical_size = rules->physical_block_size;
     uint64_t last_address = address + card->block_size - 1;
@@ -484,7 +502,8 @@ static void sdmmc_block_write_end(SdmmcCard *card) {
         sdmmc_program_start(card, 1);
 }
 
-static enum SdmmcResponse sdmmc_read_start(SdmmcCard *card, uint64_t address, uint32_t blocks) {
+static enum SdmmcResponse sdmmc_read_start(SdmmcCard *card, uint32_t argument, uint32_t blocks) {
+    uint64_t address = sdmmc_argument_to_address(card, argument);
     if (!sdmmc_check_access(card, address, &card->read_rules))
         return SDMMC_RESPONSE_R1;
 
@@ -497,7 +516,8 @@ static enum SdmmcResponse sdmmc_read_start(SdmmcCard *card, uint64_t address, ui
     return SDMMC_RESPONSE_R1;
 }
 
-static enum SdmmcResponse sdmmc_write_start(SdmmcCard *card, uint64_t address, uint32_t blocks) {
+static enum SdmmcResponse sdmmc_write_start(SdmmcCard *card, uint32_t argument, uint32_t blocks) {
+    uint64_t address = sdmmc_argument_to_address(card, argument);
     if (!sdmmc_check_access(card, address, &card->write_rules))
         return SDMMC_RESPONSE_R1;
     if (!card->is_writable) {
@@ -517,7 +537,8 @@ static enum SdmmcResponse sdmmc_write_start(SdmmcCard *card, uint64_t address, u
 static void sdmmc_enter_idle(SdmmcCard *card) {
     sdmmc_wait_abort(card);
     card->state = SDMMC_STATE_IDLE;
-    card->ocr &= ~SDMMC_OCR_POWER_UP;
+    card->ocr &= ~(SDMMC_OCR_POWER_UP | SDMMC_OCR_HIGH_CAPACITY);
+    card->is_if_cond_accepted = false;
     card->errors = 0;
     card->rca = card->profile->type == SDMMC_CARD_MMC ? SDMMC_MMC_DEFAULT_RCA : 0;
     card->block_size = card->default_block_size;
@@ -547,8 +568,10 @@ static enum SdmmcResponse sdmmc_send_op_cond(SdmmcCard *card, uint32_t argument)
         card->is_init_started = true;
         card->init_end_ns = now_ns + SDMMC_INIT_NS;
     }
-    if (now_ns >= card->init_end_ns) {
-        card->ocr |= SDMMC_OCR_POWER_UP;
+    bool can_host_use_card = !card->is_high_capacity ||
+        (card->is_if_cond_accepted && (argument & SDMMC_OCR_HIGH_CAPACITY) != 0);
+    if (now_ns >= card->init_end_ns && can_host_use_card) {
+        card->ocr |= SDMMC_OCR_POWER_UP | (card->is_high_capacity ? SDMMC_OCR_HIGH_CAPACITY : 0);
         card->state = SDMMC_STATE_READY;
     }
     return SDMMC_RESPONSE_R3;
@@ -603,6 +626,7 @@ static enum SdmmcResponse sdmmc_send_if_cond(SdmmcCard *card, uint32_t argument)
         return sdmmc_reject_command(card);
     if (extract32(argument, 8, 4) != SDMMC_IF_COND_VOLTAGE_2V7_3V6)
         return SDMMC_RESPONSE_NONE;
+    card->is_if_cond_accepted = true;
     return SDMMC_RESPONSE_R7;
 }
 
@@ -639,7 +663,7 @@ static enum SdmmcResponse sdmmc_go_inactive_state(SdmmcCard *card, uint32_t _arg
 static enum SdmmcResponse sdmmc_set_blocklen(SdmmcCard *card, uint32_t argument) {
     if (argument == 0 || argument > card->default_block_size) {
         card->errors |= BLOCK_LEN_ERROR;
-    } else {
+    } else if (!card->is_high_capacity) {
         card->block_size = argument;
     }
     return SDMMC_RESPONSE_R1;
@@ -667,17 +691,20 @@ static enum SdmmcResponse sdmmc_mmc_set_block_count(SdmmcCard *card, uint32_t ar
 }
 
 static enum SdmmcResponse sdmmc_erase_set_start(SdmmcCard *card, uint32_t argument) {
-    if (argument >= card->size) {
+    uint64_t address = sdmmc_argument_to_address(card, argument);
+
+    if (address >= card->size) {
         card->errors |= OUT_OF_RANGE;
         card->erase_step = SDMMC_ERASE_NONE;
         return SDMMC_RESPONSE_R1;
     }
-    card->erase_start = argument;
+    card->erase_start = address;
     card->erase_step = SDMMC_ERASE_HAS_START;
     return SDMMC_RESPONSE_R1;
 }
 
 static enum SdmmcResponse sdmmc_erase_set_end(SdmmcCard *card, uint32_t argument) {
+    uint64_t address = sdmmc_argument_to_address(card, argument);
     enum SdmmcEraseStep step = card->erase_step;
 
     card->erase_step = SDMMC_ERASE_NONE;
@@ -685,11 +712,11 @@ static enum SdmmcResponse sdmmc_erase_set_end(SdmmcCard *card, uint32_t argument
         card->errors |= ERASE_SEQ_ERROR;
         return SDMMC_RESPONSE_R1;
     }
-    if (argument >= card->size) {
+    if (address >= card->size) {
         card->errors |= OUT_OF_RANGE;
         return SDMMC_RESPONSE_R1;
     }
-    card->erase_end = argument;
+    card->erase_end = address;
     card->erase_step = SDMMC_ERASE_HAS_RANGE;
     return SDMMC_RESPONSE_R1;
 }
@@ -1061,7 +1088,10 @@ static bool sdmmc_open_image(SdmmcCard *card, Error **errp) {
         error_setg_errno(errp, -size, "cannot get the size of the card image");
         return false;
     }
-    if (!sdmmc_csd_set_capacity(card->csd, size)) {
+
+    bool is_representable = card->is_high_capacity ? sdmmc_csd_set_high_capacity(card->csd, size) :
+        sdmmc_csd_set_capacity(card->csd, size);
+    if (!is_representable) {
         error_setg(errp, "card '%s' cannot have an image of %" PRId64 " bytes", card->profile->name, size);
         return false;
     }
@@ -1085,6 +1115,8 @@ static void sdmmc_realize(DeviceState *dev, Error **errp) {
     card->ocr = card->profile->ocr;
     memcpy(card->cid, card->profile->cid, sizeof(card->profile->cid));
     memcpy(card->csd, card->profile->csd, sizeof(card->profile->csd));
+    card->is_high_capacity = card->profile->type == SDMMC_CARD_SD &&
+        sdmmc_register_get(card->csd, 127, 126) == SDMMC_CSD_HIGH_CAPACITY;
     card->has_medium = card->blk && blk_is_inserted(card->blk);
     if (card->has_medium && !sdmmc_open_image(card, errp))
         return;

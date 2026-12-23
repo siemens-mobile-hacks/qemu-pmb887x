@@ -9,12 +9,15 @@
 #include "qapi/error.h"
 #include "qobject/qdict.h"
 #include "qemu/option.h"
+#include "qemu/units.h"
 #include "system/block-backend.h"
 #include "system/blockdev.h"
 #include "system/reset.h"
 
 #define TYPE_SD_SLOT "sd-slot"
 OBJECT_DECLARE_SIMPLE_TYPE(SDSlot, SD_SLOT)
+
+#define SD_STANDARD_CAPACITY_MAX (2 * GiB)
 
 struct SDSlot {
     DeviceState parent_obj;
@@ -39,6 +42,12 @@ static uint8_t sd_slot_get_wired_dat_lines(SDSlot *s) {
     return lines;
 }
 
+static const char *sd_slot_get_card_profile(bool is_mmc, BlockBackend *blk) {
+    if (is_mmc)
+        return "mmc-512mb";
+    return blk && blk_getlength(blk) > SD_STANDARD_CAPACITY_MAX ? "sdhc-4gb" : "sd-2gb";
+}
+
 static DeviceState *sd_slot_create_card(QDevBusPort *port, Error **errp) {
     SDSlot *s = SD_SLOT(port->dev);
     bool is_mmc = s->card_type && !strcmp(s->card_type, "mmc");
@@ -50,11 +59,12 @@ static DeviceState *sd_slot_create_card(QDevBusPort *port, Error **errp) {
 
     DeviceState *card = qdev_new("sdmmc-card");
     DriveInfo *drive = drive_get(IF_SD, 0, s->index);
+    BlockBackend *blk = drive ? blk_by_legacy_dinfo(drive) : NULL;
 
-    qdev_prop_set_string(card, "profile", is_mmc ? "mmc-512mb" : "sd-2gb");
+    qdev_prop_set_string(card, "profile", sd_slot_get_card_profile(is_mmc, blk));
     qdev_prop_set_uint8(card, "wired-dat-lines", sd_slot_get_wired_dat_lines(s));
-    if (drive)
-        qdev_prop_set_drive_err(card, "drive", blk_by_legacy_dinfo(drive), errp);
+    if (blk)
+        qdev_prop_set_drive_err(card, "drive", blk, errp);
     return card;
 }
 
