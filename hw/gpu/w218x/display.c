@@ -80,11 +80,9 @@ void w218x_display_handle_vblank(W218xState *s) {
 }
 
 uint32_t w218x_display_read_status(W218xState *s) {
-    uint32_t cli = s->mm[W218X_TFT_CLI_CNTL / 4];
-    bool is_cli_clocked = (cli & W218X_TFT_CLI_CNTL_STREAM_EN) && !(cli & W218X_TFT_CLI_CNTL_CLOCK_MODE);
     uint32_t status = s->mm[W218X_GEN_STATUS / 4] & ~W218X_GEN_STATUS_CLI_CLK_SEL;
 
-    return is_cli_clocked ? status | W218X_GEN_STATUS_CLI_CLK_SEL : status;
+    return w218x_tft_cli_has_cli_clock(s) ? status | W218X_GEN_STATUS_CLI_CLK_SEL : status;
 }
 
 /* Raise the CRTC events of the frames that ended since the last call. */

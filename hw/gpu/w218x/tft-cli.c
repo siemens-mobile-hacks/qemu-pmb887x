@@ -119,8 +119,15 @@ static void tft_cli_latch_surface(W218xState *s) {
     s->tft_cli.surface_pitch = s->mm[W218X_GRAPHIC_PITCH / 4] & W218X_GRAPHIC_PITCH_GRAPHIC_PITCH;
 }
 
+static int64_t tft_cli_get_next_frame_ns(W218xState *s) {
+    uint32_t period_lines = MAX(w218x_display_get_lines(s), tft_cli_get_end_line(s));
+
+    return s->tft_cli.frame_start_ns + period_lines * s->tft_cli.line_ns;
+}
+
 static void tft_cli_begin_frame(W218xState *s, int64_t start_ns) {
     s->tft_cli.is_active = true;
+    s->tft_cli.is_continuous = tft_cli_is_continuous(s);
     s->tft_cli.frame_start_ns = start_ns;
     s->tft_cli.line_ns = w218x_display_get_line_ns(s);
     s->tft_cli.line = tft_cli_get_first_line(s);
@@ -132,10 +139,8 @@ static void tft_cli_end_frame(W218xState *s) {
     s->tft_cli.is_active = false;
     s->mm[W218X_GEN_INT_STATUS / 4] |= W218X_GEN_INT_STATUS_TFT_CLI_FRAME_STAT;
     w218x_irq_update(s);
-    if (tft_cli_is_continuous(s)) {
-        uint32_t period_lines = MAX(w218x_display_get_lines(s), tft_cli_get_end_line(s));
-        tft_cli_begin_frame(s, s->tft_cli.frame_start_ns + period_lines * s->tft_cli.line_ns);
-    }
+    if (tft_cli_is_continuous(s))
+        tft_cli_begin_frame(s, tft_cli_get_next_frame_ns(s));
     w218x_command_fifo_release(s, W218X_WAIT_UNTIL_WAIT_VSYNC);
 }
 
@@ -163,16 +168,31 @@ void w218x_tft_cli_trigger(W218xState *s) {
         tft_cli_begin_frame(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 }
 
-/* Continuous frames start in the vertical blank. */
+/*
+ * Continuous frames start in the vertical blank. Measured on a W2182: without CLOCK_MODE the current frame, or in the
+ * vertical blank the next one, is still sent completely before the port runs from the CLI clock.
+ */
 void w218x_tft_cli_update(W218xState *s) {
     if (!tft_cli_is_enabled(s)) {
         s->tft_cli.is_active = false;
+        s->tft_cli.cli_clock_ns = 0;
         timer_del(&s->tft_cli.line_timer);
-    } else if (tft_cli_is_continuous(s) && !s->tft_cli.is_active) {
+    } else if (s->tft_cli.is_active) {
+        if (s->tft_cli.is_continuous && !tft_cli_is_continuous(s))
+            s->tft_cli.cli_clock_ns = tft_cli_get_next_frame_ns(s);
+        s->tft_cli.is_continuous = tft_cli_is_continuous(s);
+    } else if (tft_cli_is_continuous(s)) {
         int64_t blank_lines = (int64_t) w218x_display_get_lines(s) - tft_cli_get_end_line(s);
         int64_t blank_ns = MAX(blank_lines, 0) * w218x_display_get_line_ns(s);
         tft_cli_begin_frame(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + blank_ns);
     }
+}
+
+bool w218x_tft_cli_has_cli_clock(W218xState *s) {
+    uint32_t control = s->mm[W218X_TFT_CLI_CNTL / 4];
+
+    return (control & W218X_TFT_CLI_CNTL_STREAM_EN) && !(control & W218X_TFT_CLI_CNTL_CLOCK_MODE) &&
+        qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) >= s->tft_cli.cli_clock_ns;
 }
 
 bool w218x_tft_cli_sample_bus(W218xState *s, uint8_t *data, bool *strobe) {

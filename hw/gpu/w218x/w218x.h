@@ -133,10 +133,12 @@ struct W218xLcdPads {
     bool ad20;
 };
 
-/* A display frame on the TFT-CLI port; line is the next one to send. */
+/* A display frame on the TFT-CLI port; line is the next one to send. The CLI clock takes over at cli_clock_ns. */
 struct W218xTftCli {
     QEMUTimer line_timer;
     bool is_active;
+    bool is_continuous;
+    int64_t cli_clock_ns;
     int64_t frame_start_ns;
     int64_t line_ns;
     uint32_t line;
@@ -439,6 +441,7 @@ void w218x_display_init(W218xState *s);
 
 void w218x_tft_cli_trigger(W218xState *s);
 void w218x_tft_cli_update(W218xState *s);
+bool w218x_tft_cli_has_cli_clock(W218xState *s);
 bool w218x_tft_cli_sample_bus(W218xState *s, uint8_t *data, bool *strobe);
 void w218x_tft_cli_init(W218xState *s);
 
