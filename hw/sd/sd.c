@@ -150,7 +150,6 @@ struct SDState {
     uint8_t csd[16];
     uint16_t rca;
     uint32_t card_status;
-    bool response_has_crc;
     uint8_t sd_status[64];
     union {
         uint8_t ext_csd[512];
@@ -504,9 +503,6 @@ static void emmc_set_cid(SDState *sd)
 #define WPGROUP_SHIFT   7        /* 2 megs */
 #define CMULT_SHIFT     9        /* 512 times HWBLOCK_SIZE */
 #define WPGROUP_SIZE    (1 << (HWBLOCK_SHIFT + SECTOR_SHIFT + WPGROUP_SHIFT))
-/* SDSC C_SIZE unit and the largest size C_SIZE encodes with 512 byte blocks */
-#define SDSC_CSIZE_UNIT (1 << (CMULT_SHIFT + HWBLOCK_SHIFT))
-#define SDSC_CSIZE_MAX_CAPACITY (4096 * SDSC_CSIZE_UNIT)
 
 static const uint8_t sd_csd_rw_mask[16] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -549,20 +545,11 @@ static void emmc_set_ext_csd(SDState *sd, uint64_t size)
     sd->ext_csd[EXT_CSD_PART_CONFIG] = sd->boot_config;
 }
 
-static int emmc_csd_unit_shift(uint64_t size)
-{
-    /* Keep 1 KiB blocks and the largest multiplier when the image permits. */
-    return CLAMP(ctz64(size), HWBLOCK_SHIFT + 2, HWBLOCK_SHIFT + 1 + CMULT_SHIFT);
-}
-
 static void emmc_set_csd(SDState *sd, uint64_t size)
 {
     int hwblock_shift = HWBLOCK_SHIFT;
     uint32_t sectsize = (1 << (SECTOR_SHIFT + 1)) - 1;
     uint32_t wpsize = (1 << (WPGROUP_SHIFT + 1)) - 1;
-
-    uint32_t csize = 0xfff;
-    unsigned cmult = CMULT_SHIFT - 2;
 
     sd->csd[0] = (3 << 6) | (4 << 2); /* Spec v4.3 with EXT_CSD */
     sd->csd[1] = (1 << 3) | 6; /* Asynchronous data access time: 1ms */
@@ -570,22 +557,22 @@ static void emmc_set_csd(SDState *sd, uint64_t size)
     sd->csd[3] = (1 << 3) | 3;; /* Maximum bus clock frequency: 100MHz */
     sd->csd[4] = 0x0f;
     if (size <= 2 * GiB) {
-        int shift = emmc_csd_unit_shift(size);
-        int read_bl_len = MIN(HWBLOCK_SHIFT + 1, shift - 2);
-
-        cmult = shift - read_bl_len - 2;
-        csize = size ? (size >> shift) - 1 : 0;
-        sd->csd[5] = 0x50 | read_bl_len;
-        sd->csd[6] = 0x80 | (csize >> 10);
-    } else {
+        /* use 1k blocks */
+        uint32_t csize1k = (size >> (CMULT_SHIFT + 10)) - 1;
+        sd->csd[5] = 0x5a;
+        sd->csd[6] = 0x80 | ((csize1k >> 10) & 0xf);
+        sd->csd[7] = (csize1k >> 2) & 0xff;
+    } else { /* >= 2GB : size stored in ext CSD, block addressing */
         sd->csd[5] = 0x59;
         sd->csd[6] = 0x8f;
+        sd->csd[7] = 0xff;
         sd->ocr = FIELD_DP32(sd->ocr, OCR, CARD_CAPACITY, 1);
     }
-    sd->csd[7] = (csize >> 2) & 0xff;
-    sd->csd[8] = 0x3f | ((csize & 3) << 6);
-    sd->csd[9] = 0xfc | (cmult >> 1);
-    sd->csd[10] = 0x40 | ((cmult & 1) << 7) | (sectsize >> 1);
+    sd->csd[8] = 0xff;
+    sd->csd[9] = 0xfc |     /* Max. write current */
+        ((CMULT_SHIFT - 2) >> 1);
+    sd->csd[10] = 0x40 |    /* Erase sector size */
+        (((CMULT_SHIFT - 2) << 7) & 0x80) | (sectsize >> 1);
     sd->csd[11] = 0x00 |    /* Write protect group size */
         ((sectsize << 7) & 0x80) | wpsize;
     sd->csd[12] = 0x90 |    /* Write speed factor */
@@ -979,11 +966,6 @@ static bool sd_get_inserted(SDState *sd)
 static bool sd_get_readonly(SDState *sd)
 {
     return sd->wp_switch;
-}
-
-static bool sd_get_response_has_crc(SDState *sd)
-{
-    return sd->response_has_crc;
 }
 
 static void sd_cardchange(void *opaque, bool load, Error **errp)
@@ -1578,7 +1560,7 @@ static bool address_in_range(SDState *sd, const char *desc,
         qemu_log_mask(LOG_GUEST_ERROR,
                       "%s offset %"PRIu64" > card %"PRIu64" [%%%u]\n",
                       desc, addr, sd->size, length);
-        sd->card_status |= sd_is_emmc(sd) ? OUT_OF_RANGE : ADDRESS_ERROR;
+        sd->card_status |= ADDRESS_ERROR;
         return false;
     }
     return true;
@@ -1911,11 +1893,9 @@ static sd_rsp_type_t sd_cmd_STOP_TRANSMISSION(SDState *sd, SDRequest req)
 {
     switch (sd->state) {
     case sd_sendingdata_state:
-        sd->multi_blk_cnt = 0;
         sd->state = sd_transfer_state;
         return sd_r1b;
     case sd_receivingdata_state:
-        sd->multi_blk_cnt = 0;
         sd->state = sd_programming_state;
         /* Bzzzzzzztt .... Operation complete.  */
         sd->state = sd_transfer_state;
@@ -2292,12 +2272,6 @@ static sd_rsp_type_t sd_cmd_SEND_OP_COND(SDState *sd, SDRequest req)
         return sd_invalid_state_for_cmd(sd, req);
     }
 
-    /* An SDHC or SDXC card stays busy for a host that does not set HCS */
-    if (!sd_is_emmc(sd) && sd->size > SDSC_MAX_CAPACITY &&
-        !FIELD_EX32(req.arg, OCR, CARD_CAPACITY)) {
-        return sd_r3;
-    }
-
     /*
      * If it's the first ACMD41 since reset, we need to decide
      * whether to power up. If this is not an enquiry ACMD41,
@@ -2377,9 +2351,7 @@ static sd_rsp_type_t sd_normal_command(SDState *sd, SDRequest req)
 
     /* CMD23 (set block count) must be immediately followed by CMD18 or CMD25
      * if not, its effects are cancelled */
-    if (sd->multi_blk_cnt != 0 && !(req.cmd == 18 || req.cmd == 25) &&
-        sd->state != sd_sendingdata_state &&
-        sd->state != sd_receivingdata_state) {
+    if (sd->multi_blk_cnt != 0 && !(req.cmd == 18 || req.cmd == 25)) {
         sd->multi_blk_cnt = 0;
     }
 
@@ -2517,10 +2489,9 @@ static bool cmd_valid_while_locked(SDState *sd, unsigned cmd)
 static size_t sd_do_command(SDState *sd, SDRequest *req,
                             uint8_t *response, size_t respsz)
 {
-    int last_state = sd->state;
+    int last_state;
     sd_rsp_type_t rtype;
     int rsplen;
-    bool keeps_transfer;
 
     if (!sd->blk || !blk_is_inserted(sd->blk)) {
         return 0;
@@ -2559,6 +2530,8 @@ static size_t sd_do_command(SDState *sd, SDRequest *req,
         }
     }
 
+    last_state = sd->state;
+
     if (sd->expecting_acmd) {
         sd->expecting_acmd = false;
         rtype = sd_app_command(sd, *req);
@@ -2577,19 +2550,8 @@ static size_t sd_do_command(SDState *sd, SDRequest *req,
     }
 
 send_response:
-    /*
-     * A command that leaves the card in the data or receive state does not
-     * stop the transfer: CMD13 and CMD55 keep the state (SD Physical Layer
-     * 3.01, Table 4-31), an illegal command or a CRC error changes nothing
-     * (4.6.1), and another card's addressed command is not for this card
-     * (4.1).
-     */
-    keeps_transfer = sd->state == last_state &&
-                     (last_state == sd_sendingdata_state ||
-                      last_state == sd_receivingdata_state);
     rsplen = sd_response_size(sd, rtype);
     assert(rsplen <= respsz);
-    sd->response_has_crc = rtype != sd_r3;
 
     switch (rtype) {
     case sd_r1:
@@ -2626,10 +2588,8 @@ send_response:
          * Invalid state transition, reset implementation
          * fields to avoid OOB abuse.
          */
-        if (!keeps_transfer) {
-            sd->data_start = 0;
-            sd->data_offset = 0;
-        }
+        sd->data_start = 0;
+        sd->data_offset = 0;
         /* fall-through */
     case sd_illegal:
         break;
@@ -2649,9 +2609,7 @@ send_response:
     qemu_hexdump(stderr, "Response", response, rsplen);
 #endif
 
-    if (!keeps_transfer) {
-        sd->current_cmd = rtype == sd_illegal ? 0 : req->cmd;
-    }
+    sd->current_cmd = rtype == sd_illegal ? 0 : req->cmd;
 
     return rsplen;
 }
@@ -3179,18 +3137,7 @@ static void sd_realize(DeviceState *dev, Error **errp)
                                   "multiples of 512K", errp);
                 return;
             }
-        } else if (blk_size > 0 && sd_is_emmc(sd)) {
-            int shift = emmc_csd_unit_shift(blk_size);
-
-            if (!QEMU_IS_ALIGNED(blk_size, 1U << shift) ||
-                (blk_size >> shift) > 4096) {
-                sd_blk_size_error(sd, blk_size, MAX(2 * KiB, pow2ceil(blk_size)),
-                                  "representable in the MMC CSD", errp);
-                return;
-            }
-        } else if (blk_size > 0 && !is_power_of_2(blk_size) &&
-                   (blk_size > SDSC_CSIZE_MAX_CAPACITY ||
-                    !QEMU_IS_ALIGNED(blk_size, SDSC_CSIZE_UNIT))) {
+        } else if (blk_size > 0 && !is_power_of_2(blk_size)) {
             sd_blk_size_error(sd, blk_size, pow2ceil(blk_size), "a power of 2",
                               errp);
             return;
@@ -3294,7 +3241,6 @@ static void sdmmc_common_class_init(ObjectClass *klass, const void *data)
     sc->data_ready = sd_data_ready;
     sc->get_inserted = sd_get_inserted;
     sc->get_readonly = sd_get_readonly;
-    sc->get_response_has_crc = sd_get_response_has_crc;
 }
 
 static void sd_class_init(ObjectClass *klass, const void *data)
