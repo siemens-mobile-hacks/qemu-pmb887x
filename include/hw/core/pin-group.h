@@ -98,8 +98,9 @@ void pin_group_add_port_link(
 /**
  * pin_groups_resolve: link the port groups on @nets to their controllers.
  *
- * Fails when the lines of a port group reach no common controller or a line
- * of a required role is not on a net.
+ * Fails when the lines of a port group reach no common controller or several
+ * controllers without a pad to select one, when a line of a required role is
+ * not on a net, or when a port cannot be bound to its controller.
  */
 bool pin_groups_resolve(PinNetList *nets, Error **errp);
 

@@ -298,7 +298,7 @@ static unsigned pin_link_get_flow(PinGroup *port_group, PinLink *link) {
     return flow;
 }
 
-static void pin_group_update_port(PinGroup *port_group) {
+static bool pin_group_update_port(PinGroup *port_group, Error **errp) {
     PinLink *active = NULL;
     unsigned flow = 0;
 
@@ -313,7 +313,7 @@ static void pin_group_update_port(PinGroup *port_group) {
         }
     }
     if (active == port_group->active_link && flow == port_group->active_flow)
-        return;
+        return true;
 
     port_group->active_link = active;
     port_group->active_flow = flow;
@@ -321,16 +321,20 @@ static void pin_group_update_port(PinGroup *port_group) {
         PinLink *reachable = active ? active : port_group->links->pdata[0];
 
         port_group->link(port_group->dev, reachable->bus_group->bus, flow);
-        return;
+        return true;
     }
     qdev_bus_port_set_flow(port_group->dev, port_group->port, flow, &error_abort);
-    qdev_bus_port_bind(port_group->dev, port_group->port, active ? active->bus_group->bus : NULL, &error_abort);
+    if (!qdev_bus_port_bind(port_group->dev, port_group->port, active ? active->bus_group->bus : NULL, errp)) {
+        port_group->active_link = NULL;
+        return false;
+    }
+    return true;
 }
 
 static void pin_group_handle_pad(Notifier *notifier, void *_data) {
     PinPortNotifier *port_notifier = container_of(notifier, PinPortNotifier, notifier);
 
-    pin_group_update_port(port_notifier->port_group);
+    pin_group_update_port(port_notifier->port_group, &error_abort);
 }
 
 static void pin_group_watch_pads(PinGroup *port_group) {
@@ -352,6 +356,22 @@ static void pin_group_watch_pads(PinGroup *port_group) {
             g_ptr_array_add(port_group->notifiers, port_notifier);
         }
     }
+}
+
+static bool pin_link_is_fixed(PinLink *link, int roles_count) {
+    for (int i = 0; i < roles_count; i++) {
+        if (link->paths[i].pad)
+            return false;
+    }
+    return true;
+}
+
+static int pin_group_count_fixed_links(PinGroup *port_group) {
+    int count = 0;
+
+    for (guint i = 0; i < port_group->links->len; i++)
+        count += pin_link_is_fixed(port_group->links->pdata[i], port_group->protocol->roles_count);
+    return count;
 }
 
 static bool pin_group_resolve_port(PinGroup *port_group, PinResolver *resolver, Error **errp) {
@@ -383,7 +403,7 @@ static bool pin_group_resolve_port(PinGroup *port_group, PinResolver *resolver, 
             port_group->name, object_get_typename(OBJECT(port_group->dev)), protocol->name);
         return false;
     }
-    if (!port_group->links->len) {
+    if (!port_group->links->len || pin_group_count_fixed_links(port_group) > 1) {
         error_setg(errp, "Pin group '%s' of '%s' reaches no single %s controller",
             port_group->name, object_get_typename(OBJECT(port_group->dev)), protocol->name);
         return false;
@@ -394,8 +414,7 @@ static bool pin_group_resolve_port(PinGroup *port_group, PinResolver *resolver, 
         link->bus_group->linked = true;
     }
     pin_group_watch_pads(port_group);
-    pin_group_update_port(port_group);
-    return true;
+    return pin_group_update_port(port_group, errp);
 }
 
 static int pin_group_find_linked_bus(Object *child, void *opaque) {

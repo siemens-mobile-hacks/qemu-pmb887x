@@ -4177,7 +4177,14 @@ if have_system
       'dependencies': [qom, hwcore],
     },
     'analog-wire': {
-      'sources': files('tests/unit/test-analog-wire.c', 'hw/analog/analog-wire.c'),
+      'sources': files(
+        'tests/unit/test-analog-wire.c',
+        'hw/analog/analog-wire.c',
+        'hw/core/pin-group.c',
+        'hw/core/pin-net.c',
+        'hw/core/pinmux.c',
+        'hw/core/split-irq.c',
+      ),
       'dependencies': [qom, hwcore],
     },
     'audio-router': {
