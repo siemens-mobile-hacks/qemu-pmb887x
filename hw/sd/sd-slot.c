@@ -28,6 +28,7 @@ struct SDSlot {
     qemu_irq pins[SD_SIGNALS];
     uint32_t index;
     char *card_type;
+    char *state_file;
     bool is_cd_pull_up;
     bool is_cd_active_high;
     bool is_powered;
@@ -62,6 +63,8 @@ static DeviceState *sd_slot_create_card(QDevBusPort *port, Error **errp) {
     BlockBackend *blk = drive ? blk_by_legacy_dinfo(drive) : NULL;
 
     qdev_prop_set_string(card, "profile", sd_slot_get_card_profile(is_mmc, blk));
+    if (s->state_file)
+        qdev_prop_set_string(card, "state-file", s->state_file);
     qdev_prop_set_uint8(card, "wired-dat-lines", sd_slot_get_wired_dat_lines(s));
     if (blk)
         qdev_prop_set_drive_err(card, "drive", blk, errp);
@@ -230,6 +233,7 @@ static void sd_slot_reset(DeviceState *dev) {
 static const Property sd_slot_properties[] = {
     DEFINE_PROP_UINT32("index", SDSlot, index, 0),
     DEFINE_PROP_STRING("card-type", SDSlot, card_type),
+    DEFINE_PROP_STRING("state-file", SDSlot, state_file),
     DEFINE_PROP_BOOL("cd-pull-up", SDSlot, is_cd_pull_up, false),
     DEFINE_PROP_BOOL("cd-active-high", SDSlot, is_cd_active_high, false),
 };

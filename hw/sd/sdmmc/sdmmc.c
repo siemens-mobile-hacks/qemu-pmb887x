@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "qemu/bitmap.h"
 #include "qemu/bswap.h"
 #include "qemu/timer.h"
 #include "qemu/units.h"
@@ -10,6 +11,7 @@
 #include "system/block-backend.h"
 #include "system/debug-channel.h"
 #include "profiles.h"
+#include "state.h"
 
 #define TYPE_SDMMC_CARD "sdmmc-card"
 OBJECT_DECLARE_SIMPLE_TYPE(SdmmcCard, SDMMC_CARD)
@@ -37,6 +39,10 @@ OBJECT_DECLARE_SIMPLE_TYPE(SdmmcCard, SDMMC_CARD)
 #define SDMMC_IF_COND_VOLTAGE_2V7_3V6   1
 #define SDMMC_SD_SPEC_2_00              2
 #define SDMMC_CURRENT_STATE_SHIFT       9
+#define SDMMC_CSD_FLAGS_OFFSET          14
+#define SDMMC_LOCK_HEADER_SIZE          2
+#define SDMMC_LOCK_MODE_MASK            0xF
+#define SDMMC_PROTECTION_STATUS_GROUPS  32
 
 #define SDMMC_IDENTIFICATION_CLOCK_HZ   400000
 #define SDMMC_INIT_NS                   (50 * SCALE_MS)
@@ -80,6 +86,8 @@ enum SdmmcCommandClass {
     SDMMC_CLASS_READ = 2,
     SDMMC_CLASS_WRITE = 4,
     SDMMC_CLASS_ERASE = 5,
+    SDMMC_CLASS_WRITE_PROTECTION = 6,
+    SDMMC_CLASS_LOCK = 7,
     SDMMC_CLASS_APPLICATION = 8,
     SDMMC_CLASS_SWITCH = 10,
 };
@@ -100,6 +108,15 @@ enum SdmmcEraseStep {
     SDMMC_ERASE_HAS_RANGE,
 };
 
+enum SdmmcLockMode {
+    SDMMC_LOCK_UNLOCK = 0,
+    SDMMC_LOCK_SET_PASSWORD = 1,
+    SDMMC_LOCK_CLEAR_PASSWORD = 2,
+    SDMMC_LOCK_LOCK = 4,
+    SDMMC_LOCK_SET_PASSWORD_AND_LOCK = 5,
+    SDMMC_LOCK_FORCE_ERASE = 8,
+};
+
 typedef struct SdmmcCommand SdmmcCommand;
 typedef struct SdmmcAccessRules SdmmcAccessRules;
 typedef struct SdmmcRequest SdmmcRequest;
@@ -110,6 +127,7 @@ struct SdmmcCommand {
     uint32_t states;
     bool is_addressed;
     bool keeps_erase_sequence;
+    bool works_when_locked;
 };
 
 struct SdmmcAccessRules {
@@ -131,6 +149,7 @@ struct SdmmcCard {
     DebugChannel dbg;
     BlockBackend *blk;
     char *profile_name;
+    char *state_file;
     const SdmmcProfile *profile;
     const SdmmcCommand *commands;
 
@@ -143,6 +162,7 @@ struct SdmmcCard {
     uint32_t command_classes;
     uint32_t default_block_size;
     uint32_t erase_unit_size;
+    uint64_t write_protection_group_size;
     SdmmcAccessRules read_rules;
     SdmmcAccessRules write_rules;
     uint32_t max_clock_hz;
@@ -150,10 +170,16 @@ struct SdmmcCard {
     bool has_medium;
     bool is_writable;
 
+    SdmmcSavedState saved;
+    bool is_locked;
+    bool is_force_erasing;
+
     enum SdmmcState state;
     uint32_t errors;
+    uint32_t next_response_errors;
     uint16_t rca;
     uint32_t block_size;
+    uint32_t lock_block_size;
     bool is_wide_bus;
     bool is_app_command_expected;
     bool response_has_crc;
@@ -169,6 +195,7 @@ struct SdmmcCard {
     uint32_t data_size;
     uint32_t data_offset;
     bool is_memory_transfer;
+    void (*handle_register_write)(SdmmcCard *card);
     uint64_t address;
     uint32_t preset_blocks;
     uint32_t remaining_blocks;
@@ -276,6 +303,7 @@ static uint32_t sdmmc_csd_get_max_clock_hz(const uint8_t *csd) {
 static void sdmmc_apply_csd(SdmmcCard *card) {
     const uint8_t *csd = card->csd;
     bool is_sd = card->profile->type == SDMMC_CARD_SD;
+    bool has_write_protection_groups = sdmmc_register_get(csd, 31, 31);
     uint32_t read_block_size = 1U << sdmmc_register_get(csd, 83, 80);
     uint32_t write_block_size = 1U << sdmmc_register_get(csd, 25, 22);
 
@@ -294,15 +322,68 @@ static void sdmmc_apply_csd(SdmmcCard *card) {
 
     if (is_sd) {
         bool can_erase_block = sdmmc_register_get(csd, 46, 46);
-        uint32_t sector_blocks = sdmmc_register_get(csd, 45, 39) + 1;
+        uint32_t sector_size = (sdmmc_register_get(csd, 45, 39) + 1) * write_block_size;
+        uint64_t group_sectors = sdmmc_register_get(csd, 38, 32) + 1;
         card->default_block_size = SDMMC_SECTOR_SIZE;
-        card->erase_unit_size = can_erase_block ? SDMMC_SECTOR_SIZE : sector_blocks * write_block_size;
+        card->erase_unit_size = can_erase_block ? SDMMC_SECTOR_SIZE : sector_size;
+        card->write_protection_group_size = has_write_protection_groups ? group_sectors * sector_size : 0;
     } else {
         uint32_t group_size = sdmmc_register_get(csd, 46, 42) + 1;
         uint32_t group_mult = sdmmc_register_get(csd, 41, 37) + 1;
         card->default_block_size = read_block_size;
         card->erase_unit_size = group_size * group_mult * write_block_size;
+
+        uint64_t group_erase_units = sdmmc_register_get(csd, 36, 32) + 1;
+        card->write_protection_group_size = has_write_protection_groups ? group_erase_units * card->erase_unit_size : 0;
     }
+}
+
+static bool sdmmc_saved_state_init(SdmmcCard *card, Error **errp) {
+    SdmmcSavedState *saved = &card->saved;
+
+    if (card->write_protection_group_size != 0)
+        saved->groups_count = DIV_ROUND_UP(card->size, card->write_protection_group_size);
+    saved->protected_groups = bitmap_new(saved->groups_count);
+    saved->csd_flags = card->csd[SDMMC_CSD_FLAGS_OFFSET];
+
+    if (!card->has_medium || !card->state_file)
+        return true;
+    if (!g_file_test(card->state_file, G_FILE_TEST_EXISTS))
+        return sdmmc_state_save(saved, card->state_file, errp);
+    return sdmmc_state_load(saved, card->state_file, errp);
+}
+
+static void sdmmc_saved_state_commit(SdmmcCard *card) {
+    Error *error = NULL;
+
+    if (card->state_file && !sdmmc_state_save(&card->saved, card->state_file, &error))
+        error_report_err(error);
+}
+
+static void sdmmc_csd_flags_write(SdmmcCard *card, uint8_t flags) {
+    card->saved.csd_flags = flags;
+    card->csd[SDMMC_CSD_FLAGS_OFFSET] = flags;
+    sdmmc_register_seal(card->csd);
+}
+
+static bool sdmmc_is_write_protected(SdmmcCard *card) {
+    uint8_t protection = SDMMC_CSD_PERM_WRITE_PROTECT | SDMMC_CSD_TMP_WRITE_PROTECT;
+    return !card->is_writable || (card->saved.csd_flags & protection) != 0;
+}
+
+static bool sdmmc_is_group_protected(SdmmcCard *card, uint64_t address) {
+    if (card->write_protection_group_size == 0)
+        return false;
+
+    return test_bit(address / card->write_protection_group_size, card->saved.protected_groups);
+}
+
+static uint64_t sdmmc_skip_groups(SdmmcCard *card, uint64_t address, uint64_t end, bool is_protected) {
+    while (address < end && sdmmc_is_group_protected(card, address) == is_protected) {
+        uint64_t group_size = card->write_protection_group_size;
+        address = group_size != 0 ? QEMU_ALIGN_DOWN(address, group_size) + group_size : end;
+    }
+    return MIN(address, end);
 }
 
 static bool sdmmc_is_waiting(SdmmcCard *card) {
@@ -335,10 +416,26 @@ static void sdmmc_delay_start(SdmmcCard *card, int64_t typical_ns) {
     timer_mod_ns(card->delay_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + delay_ns);
 }
 
+static void sdmmc_password_clear(SdmmcCard *card) {
+    card->is_locked = false;
+    card->saved.password_size = 0;
+    memset(card->saved.password, 0, sizeof(card->saved.password));
+}
+
+static void sdmmc_force_erase_end(SdmmcCard *card) {
+    card->is_force_erasing = false;
+    sdmmc_password_clear(card);
+    bitmap_zero(card->saved.protected_groups, card->saved.groups_count);
+    sdmmc_csd_flags_write(card, card->saved.csd_flags & ~SDMMC_CSD_TMP_WRITE_PROTECT);
+    sdmmc_saved_state_commit(card);
+}
+
 static void sdmmc_handle_wait_step(SdmmcCard *card) {
     if (sdmmc_is_waiting(card))
         return;
 
+    if (card->is_force_erasing)
+        sdmmc_force_erase_end(card);
     if (card->state == SDMMC_STATE_PROGRAM) {
         card->state = SDMMC_STATE_TRANSFER;
     } else if (card->state == SDMMC_STATE_DISCONNECT) {
@@ -424,6 +521,19 @@ static enum SdmmcResponse sdmmc_register_read_start(SdmmcCard *card, uint32_t si
     return SDMMC_RESPONSE_R1;
 }
 
+static enum SdmmcResponse sdmmc_register_write_start(
+    SdmmcCard *card,
+    uint32_t size,
+    void (*handle_register_write)(SdmmcCard *card)
+) {
+    card->state = SDMMC_STATE_RECEIVE;
+    card->is_memory_transfer = false;
+    card->handle_register_write = handle_register_write;
+    card->data_size = size;
+    card->data_offset = 0;
+    return SDMMC_RESPONSE_R1;
+}
+
 static uint64_t sdmmc_argument_to_address(SdmmcCard *card, uint32_t argument) {
     return card->is_high_capacity ? (uint64_t) argument * SDMMC_SECTOR_SIZE : argument;
 }
@@ -443,6 +553,21 @@ static bool sdmmc_check_access(SdmmcCard *card, uint64_t address, const SdmmcAcc
     }
     if (address / physical_size != last_address / physical_size && !rules->can_be_misaligned) {
         card->errors |= ADDRESS_ERROR;
+        return false;
+    }
+    return true;
+}
+
+static bool sdmmc_is_block_protected(SdmmcCard *card, uint64_t address) {
+    return sdmmc_is_write_protected(card) || sdmmc_is_group_protected(card, address) ||
+        sdmmc_is_group_protected(card, address + card->block_size - 1);
+}
+
+static bool sdmmc_check_write_access(SdmmcCard *card, uint64_t address) {
+    if (!sdmmc_check_access(card, address, &card->write_rules))
+        return false;
+    if (sdmmc_is_block_protected(card, address)) {
+        card->errors |= WP_VIOLATION;
         return false;
     }
     return true;
@@ -489,13 +614,17 @@ static void sdmmc_buffer_write_start(SdmmcCard *card) {
 }
 
 static void sdmmc_block_write_end(SdmmcCard *card) {
-    if (card->is_write_aborted || !sdmmc_check_access(card, card->address, &card->write_rules)) {
+    bool is_last_block = card->remaining_blocks == 1;
+
+    if (!card->is_write_aborted && !sdmmc_check_write_access(card, card->address))
+        card->is_write_aborted = true;
+    if (card->is_write_aborted) {
         card->data_offset -= card->block_size;
-        return;
+    } else {
+        card->address += card->block_size;
+        card->remaining_blocks -= card->remaining_blocks > 0 ? 1 : 0;
     }
 
-    card->address += card->block_size;
-    bool is_last_block = card->remaining_blocks > 0 && --card->remaining_blocks == 0;
     if (is_last_block || card->data_offset + card->block_size > SDMMC_BUFFER_SIZE)
         sdmmc_buffer_write_start(card);
     if (is_last_block)
@@ -520,16 +649,14 @@ static enum SdmmcResponse sdmmc_write_start(SdmmcCard *card, uint32_t argument, 
     uint64_t address = sdmmc_argument_to_address(card, argument);
     if (!sdmmc_check_access(card, address, &card->write_rules))
         return SDMMC_RESPONSE_R1;
-    if (!card->is_writable) {
-        card->errors |= WP_VIOLATION;
-        return SDMMC_RESPONSE_R1;
-    }
 
     card->state = SDMMC_STATE_RECEIVE;
+    card->is_memory_transfer = true;
     card->address = address;
     card->remaining_blocks = blocks;
     card->written_blocks = 0;
-    card->is_write_aborted = false;
+    card->is_write_aborted = sdmmc_is_block_protected(card, address);
+    card->next_response_errors = card->is_write_aborted ? WP_VIOLATION : 0;
     card->data_offset = 0;
     return SDMMC_RESPONSE_R1;
 }
@@ -540,8 +667,11 @@ static void sdmmc_enter_idle(SdmmcCard *card) {
     card->ocr &= ~(SDMMC_OCR_POWER_UP | SDMMC_OCR_HIGH_CAPACITY);
     card->is_if_cond_accepted = false;
     card->errors = 0;
+    card->next_response_errors = 0;
     card->rca = card->profile->type == SDMMC_CARD_MMC ? SDMMC_MMC_DEFAULT_RCA : 0;
     card->block_size = card->default_block_size;
+    card->lock_block_size = card->default_block_size;
+    card->is_force_erasing = false;
     card->is_wide_bus = false;
     card->is_app_command_expected = false;
     card->preset_blocks = 0;
@@ -639,7 +769,7 @@ static enum SdmmcResponse sdmmc_send_cid(SdmmcCard *_card, uint32_t _argument) {
 }
 
 static enum SdmmcResponse sdmmc_stop_transmission(SdmmcCard *card, uint32_t _argument) {
-    if (card->state == SDMMC_STATE_RECEIVE) {
+    if (card->state == SDMMC_STATE_RECEIVE && card->is_memory_transfer) {
         card->data_offset -= card->data_offset % card->block_size;
         sdmmc_buffer_write_start(card);
         sdmmc_program_start(card, 1);
@@ -663,9 +793,12 @@ static enum SdmmcResponse sdmmc_go_inactive_state(SdmmcCard *card, uint32_t _arg
 static enum SdmmcResponse sdmmc_set_blocklen(SdmmcCard *card, uint32_t argument) {
     if (argument == 0 || argument > card->default_block_size) {
         card->errors |= BLOCK_LEN_ERROR;
-    } else if (!card->is_high_capacity) {
-        card->block_size = argument;
+        return SDMMC_RESPONSE_R1;
     }
+
+    card->lock_block_size = argument;
+    if (!card->is_high_capacity)
+        card->block_size = argument;
     return SDMMC_RESPONSE_R1;
 }
 
@@ -722,10 +855,21 @@ static enum SdmmcResponse sdmmc_erase_set_end(SdmmcCard *card, uint32_t argument
 }
 
 static void sdmmc_erase_chunk_start(SdmmcRequest *request) {
-    uint64_t size = MIN(request->end - request->address, SDMMC_ERASE_CHUNK_SIZE);
+    SdmmcCard *card = request->card;
+    uint64_t unprotected_end = request->end;
 
+    if (!card->is_force_erasing) {
+        request->address = sdmmc_skip_groups(card, request->address, request->end, true);
+        unprotected_end = sdmmc_skip_groups(card, request->address, request->end, false);
+    }
+    if (request->address == request->end) {
+        sdmmc_request_end(request);
+        return;
+    }
+
+    uint64_t size = MIN(unprotected_end - request->address, SDMMC_ERASE_CHUNK_SIZE);
     qemu_iovec_init_buf(&request->qiov, request->data, size);
-    blk_aio_pwritev(request->card->blk, request->address, &request->qiov, BDRV_REQ_SERIALISING,
+    blk_aio_pwritev(card->blk, request->address, &request->qiov, BDRV_REQ_SERIALISING,
         sdmmc_handle_erase_complete, request);
 }
 
@@ -736,6 +880,7 @@ static void sdmmc_handle_erase_complete(void *opaque, int result) {
     request->address += request->qiov.size;
     if (card && result < 0) {
         card->errors |= SD_ERROR;
+        card->is_force_erasing = false;
     } else if (card && request->address < request->end) {
         sdmmc_erase_chunk_start(request);
         return;
@@ -765,17 +910,162 @@ static enum SdmmcResponse sdmmc_erase(SdmmcCard *card, uint32_t _argument) {
         card->errors |= ERASE_PARAM;
         return SDMMC_RESPONSE_R1;
     }
-    if (!card->is_writable) {
-        card->errors |= WP_VIOLATION;
+    if (sdmmc_is_write_protected(card)) {
+        card->errors |= WP_ERASE_SKIP;
         return SDMMC_RESPONSE_R1;
     }
 
     uint64_t first_unit = card->erase_start / card->erase_unit_size;
     uint64_t end_unit = card->erase_end / card->erase_unit_size + 1;
+    uint64_t start = first_unit * card->erase_unit_size;
     uint64_t end = MIN(end_unit * card->erase_unit_size, card->size);
-    sdmmc_erase_range(card, first_unit * card->erase_unit_size, end);
+    if (sdmmc_skip_groups(card, start, end, false) != end)
+        card->errors |= WP_ERASE_SKIP;
     sdmmc_program_start(card, end_unit - first_unit);
+    sdmmc_erase_range(card, start, end);
     return SDMMC_RESPONSE_R1;
+}
+
+static void sdmmc_csd_write(SdmmcCard *card) {
+    uint8_t old_flags = card->saved.csd_flags;
+    uint8_t new_flags = card->data[SDMMC_CSD_FLAGS_OFFSET];
+    uint8_t cleared_flags = old_flags & ~new_flags;
+    bool is_read_only_part_same = memcmp(card->data, card->csd, SDMMC_CSD_FLAGS_OFFSET) == 0;
+
+    if (!is_read_only_part_same || (cleared_flags & (SDMMC_CSD_COPY | SDMMC_CSD_PERM_WRITE_PROTECT)) != 0) {
+        card->errors |= CID_CSD_OVERWRITE;
+        return;
+    }
+    sdmmc_csd_flags_write(card, new_flags);
+    sdmmc_saved_state_commit(card);
+}
+
+static enum SdmmcResponse sdmmc_program_csd(SdmmcCard *card, uint32_t _argument) {
+    return sdmmc_register_write_start(card, SDMMC_REGISTER_SIZE, sdmmc_csd_write);
+}
+
+static enum SdmmcResponse sdmmc_group_protection_write(SdmmcCard *card, uint32_t argument, bool is_protected) {
+    uint64_t address = sdmmc_argument_to_address(card, argument);
+
+    if (card->write_protection_group_size == 0)
+        return sdmmc_reject_command(card);
+    if (address >= card->size) {
+        card->errors |= OUT_OF_RANGE;
+        return SDMMC_RESPONSE_R1;
+    }
+
+    uint64_t group = address / card->write_protection_group_size;
+    if (is_protected) {
+        set_bit(group, card->saved.protected_groups);
+    } else {
+        clear_bit(group, card->saved.protected_groups);
+    }
+    sdmmc_saved_state_commit(card);
+    sdmmc_program_start(card, 1);
+    return SDMMC_RESPONSE_R1;
+}
+
+static enum SdmmcResponse sdmmc_set_write_prot(SdmmcCard *card, uint32_t argument) {
+    return sdmmc_group_protection_write(card, argument, true);
+}
+
+static enum SdmmcResponse sdmmc_clr_write_prot(SdmmcCard *card, uint32_t argument) {
+    return sdmmc_group_protection_write(card, argument, false);
+}
+
+static enum SdmmcResponse sdmmc_send_write_prot(SdmmcCard *card, uint32_t argument) {
+    uint64_t address = sdmmc_argument_to_address(card, argument);
+    uint32_t protection = 0;
+
+    if (card->write_protection_group_size == 0)
+        return sdmmc_reject_command(card);
+    if (address >= card->size) {
+        card->errors |= OUT_OF_RANGE;
+        return SDMMC_RESPONSE_R1;
+    }
+
+    for (unsigned i = 0; i < SDMMC_PROTECTION_STATUS_GROUPS && address < card->size; i++) {
+        protection |= sdmmc_is_group_protected(card, address) ? BIT(i) : 0;
+        address += card->write_protection_group_size;
+    }
+    stl_be_p(card->data, protection);
+    return sdmmc_register_read_start(card, sizeof(protection));
+}
+
+static bool sdmmc_force_erase_start(SdmmcCard *card) {
+    bool is_permanently_protected = (card->saved.csd_flags & SDMMC_CSD_PERM_WRITE_PROTECT) != 0;
+
+    if (!card->is_locked || !card->is_writable || is_permanently_protected)
+        return false;
+
+    card->is_force_erasing = true;
+    sdmmc_program_start(card, DIV_ROUND_UP(card->size, card->erase_unit_size));
+    sdmmc_erase_range(card, 0, card->size);
+    return true;
+}
+
+static bool sdmmc_password_set(SdmmcCard *card, const uint8_t *passwords, uint32_t passwords_size) {
+    SdmmcSavedState *saved = &card->saved;
+    uint32_t old_size = saved->password_size;
+
+    if (passwords_size <= old_size || passwords_size - old_size > SDMMC_PASSWORD_SIZE_MAX)
+        return false;
+    if (memcmp(passwords, saved->password, old_size) != 0)
+        return false;
+
+    saved->password_size = passwords_size - old_size;
+    memcpy(saved->password, passwords + old_size, saved->password_size);
+    sdmmc_saved_state_commit(card);
+    return true;
+}
+
+static bool sdmmc_lock_execute(SdmmcCard *card) {
+    SdmmcSavedState *saved = &card->saved;
+    enum SdmmcLockMode mode = card->data[0] & SDMMC_LOCK_MODE_MASK;
+
+    if (mode == SDMMC_LOCK_FORCE_ERASE)
+        return sdmmc_force_erase_start(card);
+    if (card->data_size < SDMMC_LOCK_HEADER_SIZE || card->data[1] > card->data_size - SDMMC_LOCK_HEADER_SIZE)
+        return false;
+
+    const uint8_t *password = &card->data[SDMMC_LOCK_HEADER_SIZE];
+    uint32_t password_size = card->data[1];
+    bool is_password_correct = password_size != 0 && password_size == saved->password_size &&
+        memcmp(password, saved->password, password_size) == 0;
+
+    switch (mode) {
+        case SDMMC_LOCK_SET_PASSWORD:
+        case SDMMC_LOCK_SET_PASSWORD_AND_LOCK:
+            if (!sdmmc_password_set(card, password, password_size))
+                return false;
+            card->is_locked = mode == SDMMC_LOCK_SET_PASSWORD_AND_LOCK;
+            return true;
+        case SDMMC_LOCK_CLEAR_PASSWORD:
+            if (!is_password_correct)
+                return false;
+            sdmmc_password_clear(card);
+            sdmmc_saved_state_commit(card);
+            return true;
+        case SDMMC_LOCK_LOCK:
+        case SDMMC_LOCK_UNLOCK: {
+            bool is_lock = mode == SDMMC_LOCK_LOCK;
+            if (!is_password_correct || card->is_locked == is_lock)
+                return false;
+            card->is_locked = is_lock;
+            return true;
+        }
+        default:
+            return false;
+    }
+}
+
+static void sdmmc_lock_write(SdmmcCard *card) {
+    if (!sdmmc_lock_execute(card))
+        card->errors |= LOCK_UNLOCK_FAILED;
+}
+
+static enum SdmmcResponse sdmmc_lock_unlock(SdmmcCard *card, uint32_t _argument) {
+    return sdmmc_register_write_start(card, card->lock_block_size, sdmmc_lock_write);
 }
 
 static enum SdmmcResponse sdmmc_sd_switch_function(SdmmcCard *card, uint32_t argument) {
@@ -843,17 +1133,22 @@ static const SdmmcCommand SDMMC_SD_COMMANDS[SDMMC_COMMANDS] = {
         .is_addressed = true, .keeps_erase_sequence = true,
     },
     [15] = { sdmmc_go_inactive_state, SDMMC_CLASS_BASIC, SDMMC_IN_ADDRESSED, .is_addressed = true },
-    [16] = { sdmmc_set_blocklen, SDMMC_CLASS_READ, SDMMC_IN_TRANSFER },
+    [16] = { sdmmc_set_blocklen, SDMMC_CLASS_READ, SDMMC_IN_TRANSFER, .works_when_locked = true },
     [17] = { sdmmc_read_single_block, SDMMC_CLASS_READ, SDMMC_IN_TRANSFER },
     [18] = { sdmmc_read_multiple_block, SDMMC_CLASS_READ, SDMMC_IN_TRANSFER },
     [24] = { sdmmc_write_block, SDMMC_CLASS_WRITE, SDMMC_IN_TRANSFER },
     [25] = { sdmmc_write_multiple_block, SDMMC_CLASS_WRITE, SDMMC_IN_TRANSFER },
+    [27] = { sdmmc_program_csd, SDMMC_CLASS_WRITE, SDMMC_IN_TRANSFER },
+    [28] = { sdmmc_set_write_prot, SDMMC_CLASS_WRITE_PROTECTION, SDMMC_IN_TRANSFER },
+    [29] = { sdmmc_clr_write_prot, SDMMC_CLASS_WRITE_PROTECTION, SDMMC_IN_TRANSFER },
+    [30] = { sdmmc_send_write_prot, SDMMC_CLASS_WRITE_PROTECTION, SDMMC_IN_TRANSFER },
     [32] = { sdmmc_erase_set_start, SDMMC_CLASS_ERASE, SDMMC_IN_TRANSFER, .keeps_erase_sequence = true },
     [33] = { sdmmc_erase_set_end, SDMMC_CLASS_ERASE, SDMMC_IN_TRANSFER, .keeps_erase_sequence = true },
     [38] = { sdmmc_erase, SDMMC_CLASS_ERASE, SDMMC_IN_TRANSFER, .keeps_erase_sequence = true },
+    [42] = { sdmmc_lock_unlock, SDMMC_CLASS_LOCK, SDMMC_IN_TRANSFER },
     [55] = {
         sdmmc_sd_app_cmd, SDMMC_CLASS_APPLICATION, SDMMC_IN_IDLE | SDMMC_IN_ADDRESSED,
-        .is_addressed = true,
+        .is_addressed = true, .works_when_locked = true,
     },
 };
 
@@ -862,8 +1157,8 @@ static const SdmmcCommand SDMMC_SD_APP_COMMANDS[SDMMC_COMMANDS] = {
     [13] = { sdmmc_sd_status, SDMMC_CLASS_APPLICATION, SDMMC_IN_TRANSFER },
     [22] = { sdmmc_sd_send_num_wr_blocks, SDMMC_CLASS_APPLICATION, SDMMC_IN_TRANSFER },
     [23] = { sdmmc_sd_set_wr_blk_erase_count, SDMMC_CLASS_APPLICATION, SDMMC_IN_TRANSFER },
-    [41] = { sdmmc_send_op_cond, SDMMC_CLASS_APPLICATION, SDMMC_IN_IDLE },
-    [42] = { sdmmc_sd_set_clr_card_detect, SDMMC_CLASS_APPLICATION, SDMMC_IN_TRANSFER },
+    [41] = { sdmmc_send_op_cond, SDMMC_CLASS_APPLICATION, SDMMC_IN_IDLE, .works_when_locked = true },
+    [42] = { sdmmc_sd_set_clr_card_detect, SDMMC_CLASS_APPLICATION, SDMMC_IN_TRANSFER, .works_when_locked = true },
     [51] = { sdmmc_sd_send_scr, SDMMC_CLASS_APPLICATION, SDMMC_IN_TRANSFER },
 };
 
@@ -881,20 +1176,30 @@ static const SdmmcCommand SDMMC_MMC_COMMANDS[SDMMC_COMMANDS] = {
         .is_addressed = true, .keeps_erase_sequence = true,
     },
     [15] = { sdmmc_go_inactive_state, SDMMC_CLASS_BASIC, SDMMC_IN_ADDRESSED, .is_addressed = true },
-    [16] = { sdmmc_set_blocklen, SDMMC_CLASS_READ, SDMMC_IN_TRANSFER },
+    [16] = { sdmmc_set_blocklen, SDMMC_CLASS_READ, SDMMC_IN_TRANSFER, .works_when_locked = true },
     [17] = { sdmmc_read_single_block, SDMMC_CLASS_READ, SDMMC_IN_TRANSFER },
     [18] = { sdmmc_read_multiple_block, SDMMC_CLASS_READ, SDMMC_IN_TRANSFER },
     [23] = { sdmmc_mmc_set_block_count, SDMMC_CLASS_READ, SDMMC_IN_TRANSFER },
     [24] = { sdmmc_write_block, SDMMC_CLASS_WRITE, SDMMC_IN_TRANSFER },
     [25] = { sdmmc_write_multiple_block, SDMMC_CLASS_WRITE, SDMMC_IN_TRANSFER },
+    [27] = { sdmmc_program_csd, SDMMC_CLASS_WRITE, SDMMC_IN_TRANSFER },
+    [28] = { sdmmc_set_write_prot, SDMMC_CLASS_WRITE_PROTECTION, SDMMC_IN_TRANSFER },
+    [29] = { sdmmc_clr_write_prot, SDMMC_CLASS_WRITE_PROTECTION, SDMMC_IN_TRANSFER },
+    [30] = { sdmmc_send_write_prot, SDMMC_CLASS_WRITE_PROTECTION, SDMMC_IN_TRANSFER },
     [35] = { sdmmc_erase_set_start, SDMMC_CLASS_ERASE, SDMMC_IN_TRANSFER, .keeps_erase_sequence = true },
     [36] = { sdmmc_erase_set_end, SDMMC_CLASS_ERASE, SDMMC_IN_TRANSFER, .keeps_erase_sequence = true },
     [38] = { sdmmc_erase, SDMMC_CLASS_ERASE, SDMMC_IN_TRANSFER, .keeps_erase_sequence = true },
+    [42] = { sdmmc_lock_unlock, SDMMC_CLASS_LOCK, SDMMC_IN_TRANSFER },
 };
 
 static bool sdmmc_is_command_legal(SdmmcCard *card, const SdmmcCommand *command) {
     return command->execute && (card->command_classes & BIT(command->command_class)) != 0 &&
         (command->states & BIT(card->state)) != 0;
+}
+
+static bool sdmmc_is_command_unlocked(SdmmcCard *card, const SdmmcCommand *command) {
+    return !card->is_locked || command->works_when_locked || command->command_class == SDMMC_CLASS_BASIC ||
+        command->command_class == SDMMC_CLASS_LOCK;
 }
 
 static uint32_t sdmmc_get_clock_limit_hz(SdmmcCard *card) {
@@ -980,6 +1285,11 @@ static size_t sdmmc_do_command(SDState *sd, SDRequest *request, uint8_t *respons
         sdmmc_reject_command(card);
         return 0;
     }
+    if (!sdmmc_is_command_unlocked(card, command)) {
+        DEBUG_LOG(&card->dbg, "the card is locked\n");
+        sdmmc_reject_command(card);
+        return 0;
+    }
     if (card->erase_step != SDMMC_ERASE_NONE && !command->keeps_erase_sequence) {
         card->erase_step = SDMMC_ERASE_NONE;
         card->errors |= ERASE_RESET;
@@ -988,6 +1298,7 @@ static size_t sdmmc_do_command(SDState *sd, SDRequest *request, uint8_t *respons
     bool was_dat0_low = sdmmc_is_dat0_low(card);
     uint32_t status = card->state << SDMMC_CURRENT_STATE_SHIFT;
     status |= sdmmc_is_programming(card) ? 0 : READY_FOR_DATA;
+    status |= card->is_locked ? CARD_IS_LOCKED : 0;
 
     enum SdmmcResponse type = command->execute(card, request->arg);
     if (command->execute != sdmmc_mmc_set_block_count)
@@ -997,7 +1308,11 @@ static size_t sdmmc_do_command(SDState *sd, SDRequest *request, uint8_t *respons
 
     if (was_dat0_low && !sdmmc_is_dat0_low(card))
         sdmmc_notify_ready(card);
-    return sdmmc_encode_response(card, type, request->arg, status, response);
+
+    size_t size = sdmmc_encode_response(card, type, request->arg, status, response);
+    card->errors |= card->next_response_errors;
+    card->next_response_errors = 0;
+    return size;
 }
 
 static bool sdmmc_receive_ready(SDState *sd) {
@@ -1016,11 +1331,19 @@ static size_t sdmmc_write_data(SDState *sd, const void *buffer, size_t length) {
     if (!sdmmc_receive_ready(sd))
         return length;
 
-    size_t size = MIN(length, card->block_size - card->data_offset % card->block_size);
+    uint32_t block_size = card->is_memory_transfer ? card->block_size : card->data_size;
+    size_t size = MIN(length, block_size - card->data_offset % block_size);
     memcpy(card->data + card->data_offset, buffer, size);
     card->data_offset += size;
-    if (card->data_offset % card->block_size == 0)
+    if (card->data_offset % block_size != 0)
+        return size;
+
+    if (card->is_memory_transfer) {
         sdmmc_block_write_end(card);
+    } else {
+        sdmmc_program_start(card, 1);
+        card->handle_register_write(card);
+    }
     return size;
 }
 
@@ -1080,6 +1403,7 @@ static void sdmmc_reset(DeviceState *dev) {
     card->is_init_started = false;
     card->response_has_crc = true;
     card->random_step = 0;
+    card->is_locked = card->saved.password_size != 0;
 }
 
 static bool sdmmc_open_image(SdmmcCard *card, Error **errp) {
@@ -1121,9 +1445,14 @@ static void sdmmc_realize(DeviceState *dev, Error **errp) {
     if (card->has_medium && !sdmmc_open_image(card, errp))
         return;
 
-    sdmmc_register_seal(card->cid);
-    sdmmc_register_seal(card->csd);
     sdmmc_apply_csd(card);
+    if (!sdmmc_saved_state_init(card, errp)) {
+        g_free(card->saved.protected_groups);
+        return;
+    }
+
+    sdmmc_register_seal(card->cid);
+    sdmmc_csd_flags_write(card, card->saved.csd_flags);
     debug_channel_init_device(&card->dbg, dev);
     card->delay_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, sdmmc_delay_timer, card);
 }
@@ -1135,12 +1464,14 @@ static void sdmmc_unrealize(DeviceState *dev) {
     if (card->blk)
         blk_drain(card->blk);
     timer_free(card->delay_timer);
+    g_free(card->saved.protected_groups);
     debug_channel_cleanup(&card->dbg);
 }
 
 static const Property sdmmc_properties[] = {
     DEFINE_PROP_DRIVE("drive", SdmmcCard, blk),
     DEFINE_PROP_STRING("profile", SdmmcCard, profile_name),
+    DEFINE_PROP_STRING("state-file", SdmmcCard, state_file),
     DEFINE_PROP_UINT8("wired-dat-lines", SdmmcCard, wired_dat_lines, 0b1111),
 };
 
