@@ -52,6 +52,7 @@ typedef enum CFIIntelIdentifier CFIIntelIdentifier;
 typedef enum CFIIntelPriVersion CFIIntelPriVersion;
 
 enum CFIIntelPriVersion {
+    CFI_INTEL_PRI_VERSION_1_1 = 0x3131,
     CFI_INTEL_PRI_VERSION_1_3 = 0x3331,
     CFI_INTEL_PRI_VERSION_1_4 = 0x3431,
 };
@@ -1173,16 +1174,17 @@ static void cfi_intel_add_efa_regions(CFIFlashState *flash, const CFIIntelBankRe
 
 static bool cfi_intel_decode_pri(CFIFlashState *flash) {
     const CFIFlashChip *chip = flash->chip;
-    bool pri_v14 = flash->algorithm == P_ID_INTEL_PERFORMANCE;
-    uint32_t supported_version = pri_v14 ? CFI_INTEL_PRI_VERSION_1_4 : CFI_INTEL_PRI_VERSION_1_3;
     CFIQueryReader r = { .data = chip->pri, .size = chip->pri_size };
 
     uint32_t magic = cfi_query_read_le(&r, 3);
     uint32_t version = cfi_query_read_le(&r, 2);
-    if (r.overrun || magic != CFI_INTEL_PRI_MAGIC || version != supported_version) {
+    bool known_version = version == CFI_INTEL_PRI_VERSION_1_1 || version == CFI_INTEL_PRI_VERSION_1_3 ||
+        version == CFI_INTEL_PRI_VERSION_1_4;
+    if (r.overrun || magic != CFI_INTEL_PRI_MAGIC || !known_version) {
         cfi_flash_error(flash, "unsupported PRI");
         return false;
     }
+    bool pri_v14 = version == CFI_INTEL_PRI_VERSION_1_4;
 
     r.pos = CFI_INTEL_PRI_FEATURES;
     uint32_t features = cfi_query_read_le(&r, 4);
