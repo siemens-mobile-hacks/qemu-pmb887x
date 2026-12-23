@@ -45,12 +45,16 @@ static bool display_is_running(W218xState *s) {
     return display_is_enabled(s) && !(s->mm[W218X_TFT_CLI_CNTL / 4] & W218X_TFT_CLI_CNTL_STREAM_EN);
 }
 
-/* OV1_DB_BUF_CNTL has the layout of GRAPHIC_DB_BUF_CNTL with more register groups. */
-void w218x_display_write_latch(W218xState *s, uint32_t offset, uint32_t value, uint32_t groups) {
-    if ((value & W218X_GRAPHIC_DB_BUF_CNTL_EN_DB_BUF) && (value & groups))
+/*
+ * OV1_DB_BUF_CNTL has the layout of GRAPHIC_DB_BUF_CNTL with more register groups. Measured on a W2182: every write of
+ * them requests an update while the CRTC runs, whatever the value; a request without the CRTC is lost.
+ */
+void w218x_display_write_latch(W218xState *s, uint32_t offset, uint32_t value) {
+    if (display_is_enabled(s)) {
         value |= W218X_GRAPHIC_DB_BUF_CNTL_UPDATE_DB_BUF_DONE;
-    if (!display_is_enabled(s))
+    } else {
         value &= ~W218X_GRAPHIC_DB_BUF_CNTL_UPDATE_DB_BUF_DONE;
+    }
     s->mm[offset / 4] = value;
 }
 
@@ -66,6 +70,7 @@ static bool display_is_latch_pending(W218xState *s) {
 void w218x_display_handle_vblank(W218xState *s) {
     bool was_latch_pending = display_is_latch_pending(s);
 
+    w218x_overlay_handle_vblank(s);
     display_apply_latch(s, W218X_GRAPHIC_DB_BUF_CNTL);
     display_apply_latch(s, W218X_OV1_DB_BUF_CNTL);
     s->mm[W218X_GEN_INT_STATUS / 4] |= CRTC_EVENTS;

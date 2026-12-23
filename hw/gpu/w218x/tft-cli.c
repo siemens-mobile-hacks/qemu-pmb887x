@@ -144,7 +144,6 @@ static void tft_cli_handle_line(void *opaque) {
 
     if (s->tft_cli.line == tft_cli_get_first_line(s)) {
         tft_cli_latch_surface(s);
-        w218x_overlay_latch(s);
         if (!tft_cli_is_format_supported(s))
             DEBUG_UNIMP(&s->dbg, "TFT-CLI frame format\n");
         w218x_display_handle_vblank(s);

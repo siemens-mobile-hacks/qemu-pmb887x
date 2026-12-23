@@ -364,13 +364,13 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
 
         case W218X_GRAPHIC_DB_BUF_CNTL:
             w218x_display_sync(s);
-            w218x_display_write_latch(s, offset, value, W218X_GRAPHIC_DB_BUF_CNTL_DB_BUF_CNTL);
+            w218x_display_write_latch(s, offset, value);
             w218x_display_update(s);
             return;
 
         case W218X_OV1_DB_BUF_CNTL:
             w218x_display_sync(s);
-            w218x_display_write_latch(s, offset, value, W218X_OV1_DB_BUF_CNTL_DB_BUF_CNTL);
+            w218x_display_write_latch(s, offset, value);
             return;
 
         case W218X_TFT_CLI_FRAME_START:
@@ -424,6 +424,8 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
         case W218X_CRTC_TOTAL:
         case W218X_GRAPHIC_CNTL:
         case W218X_TFT_CLI_CNTL:
+        case W218X_OV1_VIDEO_CNTL ... W218X_OV1_BUF_SELECT:
+        case W218X_OV1_BUF_SOURCE ... W218X_OV1_GRAPHIC_KEY:
             w218x_display_sync(s);
             break;
     }

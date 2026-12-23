@@ -27,6 +27,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(W218xState, W218X)
 #define W218X_HOST_FIFO_ENTRIES 18
 #define W218X_I2C_FIFO_BYTES 16
 #define W218X_JPEG_COEFFICIENTS 64
+#define W218X_OVERLAY_BUFFERS 3
 
 enum W218xChannelId {
     W218X_CHANNEL_A,
@@ -39,6 +40,13 @@ enum W218xRtdmaChannel {
     W218X_RTDMA_VIP,
     W218X_RTDMA_VP_WR,
     W218X_RTDMA_VP_RD,
+};
+
+enum W218xOverlayPlane {
+    W218X_OVERLAY_Y,
+    W218X_OVERLAY_U,
+    W218X_OVERLAY_V,
+    W218X_OVERLAY_PLANES,
 };
 
 enum W218xJpegTable {
@@ -74,6 +82,7 @@ typedef struct W218xJpeg W218xJpeg;
 typedef struct W218xMmLatch W218xMmLatch;
 typedef struct W218xLcdPads W218xLcdPads;
 typedef struct W218xOverlay W218xOverlay;
+typedef struct W218xOverlayConfig W218xOverlayConfig;
 typedef struct W218xPreview W218xPreview;
 typedef struct W218xPreviewConfig W218xPreviewConfig;
 typedef struct W218xRectangle W218xRectangle;
@@ -290,10 +299,11 @@ struct W218xPreview {
     uint32_t output_buffer;
 };
 
-/* The overlay registers as latched for the current display frame. */
-struct W218xOverlay {
+/* The decoded overlay registers. */
+struct W218xOverlayConfig {
     bool is_enabled;
     uint32_t control;
+    uint32_t graphic_key;
     uint32_t first_pixel;
     uint32_t end_pixel;
     uint32_t first_line;
@@ -305,6 +315,15 @@ struct W218xOverlay {
     uint32_t y_pitch;
     uint32_t u_pitch;
     uint32_t v_pitch;
+    uint32_t buffer_source;
+    uint32_t buffer_select;
+    uint32_t pointers[W218X_OVERLAY_BUFFERS][W218X_OVERLAY_PLANES];
+};
+
+/* The current display frame uses config and buffer; latched holds the registers of the last applied request. */
+struct W218xOverlay {
+    W218xOverlayConfig config;
+    W218xOverlayConfig latched;
     uint32_t buffer;
 };
 
@@ -412,7 +431,7 @@ uint32_t w218x_display_get_line_pixels(W218xState *s);
 uint32_t w218x_display_get_lines(W218xState *s);
 int64_t w218x_display_get_line_ns(W218xState *s);
 void w218x_display_handle_vblank(W218xState *s);
-void w218x_display_write_latch(W218xState *s, uint32_t offset, uint32_t value, uint32_t groups);
+void w218x_display_write_latch(W218xState *s, uint32_t offset, uint32_t value);
 uint32_t w218x_display_read_status(W218xState *s);
 void w218x_display_sync(W218xState *s);
 void w218x_display_update(W218xState *s);
@@ -423,7 +442,7 @@ void w218x_tft_cli_update(W218xState *s);
 bool w218x_tft_cli_sample_bus(W218xState *s, uint8_t *data, bool *strobe);
 void w218x_tft_cli_init(W218xState *s);
 
-void w218x_overlay_latch(W218xState *s);
+void w218x_overlay_handle_vblank(W218xState *s);
 /* Replaces the RGB666 @pixels of a display line where the overlay covers the RGB565 @graphic pixels. */
 void w218x_overlay_draw(
     W218xState *s,
