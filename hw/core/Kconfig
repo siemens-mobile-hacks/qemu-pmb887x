@@ -38,6 +38,9 @@ config REGISTER
 config SPLIT_IRQ
     bool
 
+config BASE_SOC
+    bool
+
 config PIN_NET
     bool
     select SPLIT_IRQ

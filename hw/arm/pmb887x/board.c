@@ -1,24 +1,20 @@
 #include "qemu/osdep.h"
 #include "qapi/error.h"
 #include "chardev/char.h"
-#include "cpu.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-properties-system.h"
-#include "hw/arm/boot.h"
+#include "hw/core/base-soc.h"
 #include "hw/core/boards.h"
 #include "qemu/error-report.h"
 #include "qom/object.h"
 #include "system/cpus.h"
-#include "system/reset.h"
 #include "system/runstate.h"
 #include "system/system.h"
 #include "hw/core/irq.h"
-#include "hw/core/loader.h"
 #include "hw/arm/machines-qom.h"
 #include "hw/core/pin-group.h"
 #include "hw/core/pin-net.h"
 #include "hw/gsm/gsm-network.h"
-#include "hw/ifx/pmb887x.h"
 
 #include "hw/arm/pmb887x/board/board.h"
 #include "hw/arm/pmb887x/board/devices.h"
@@ -47,28 +43,12 @@ struct pmb887x_machine_t {
 	bool has_quirks;
 };
 
-static bool power_on_reset = true;
-
-static uint32_t pmb887x_get_initial_pc(void) {
-	pmb887x_machine_t *machine = OBJECT_CHECK(pmb887x_machine_t, qdev_get_machine(), TYPE_PMB887X_MACHINE);
-	return machine->wait_for_serial ? 0x00082000 : 0x00000000;
-}
-
-static void pmb887x_cpu_reset(void *opaque) {
-	CPUState *cpu = opaque;
-
-	cpu_reset(cpu);
-	cpu_set_pc(cpu, power_on_reset ? pmb887x_get_initial_pc() : 0x00000000);
-	power_on_reset = false;
-}
-
-static void pmb887x_power_reset(void *_opaque, int _id, int level) {
+static void pmb887x_power_reset(void *opaque, int _id, int level) {
 	if (level)
 		return;
 
-	pmb887x_machine_t *machine = OBJECT_CHECK(pmb887x_machine_t, qdev_get_machine(), TYPE_PMB887X_MACHINE);
+	pmb887x_machine_t *machine = opaque;
 	if (machine->wait_for_serial) {
-		power_on_reset = true;
 		qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
 	} else {
 		cpu_stop_current();
@@ -76,35 +56,44 @@ static void pmb887x_power_reset(void *_opaque, int _id, int level) {
 	}
 }
 
-static DeviceState *pmb887x_soc_find(DeviceState *soc, const char *name) {
-	return (DeviceState *) object_dynamic_cast(object_resolve_path_component(OBJECT(soc), name), TYPE_DEVICE);
+static void pmb887x_soc_enable_option(BaseSoc *soc, const char *name) {
+	if (!object_property_find(OBJECT(soc), name)) {
+		error_report("SoC '%s' does not support '%s'", object_get_typename(OBJECT(soc)), name);
+		exit(EXIT_FAILURE);
+	}
+	qdev_prop_set_bit(DEVICE(soc), name, true);
 }
 
-static DeviceState *pmb887x_soc_new(pmb887x_machine_t *machine, toml_datum_t config) {
+static BaseSoc *pmb887x_soc_new(pmb887x_machine_t *machine, toml_datum_t config) {
 	toml_datum_t type = toml_table_get(config, TOML_STRING, "type", true);
 	ObjectClass *klass = object_class_by_name(type.u.s);
-	if (!klass || !object_class_dynamic_cast(klass, TYPE_PMB887X_SOC) || object_class_is_abstract(klass))
+	if (!klass || !object_class_dynamic_cast(klass, TYPE_BASE_SOC) || object_class_is_abstract(klass))
 		toml_fail(type, "Unknown SoC type '%s'", type.u.s);
 
-	DeviceState *soc = qdev_new(type.u.s);
-	soc->id = g_strdup("soc");
+	DeviceState *dev = qdev_new(type.u.s);
+	BaseSoc *soc = BASE_SOC(dev);
+	dev->id = g_strdup("soc");
 	object_property_add_child(OBJECT(machine), "soc", OBJECT(soc));
 	object_unref(OBJECT(soc));
 
-	pmb887x_board_init_device_props(soc, config);
-	qdev_prop_set_bit(soc, "memory-timing", machine->memory_timing);
-	qdev_prop_set_bit(soc, "stop-on-exception", machine->stop_on_exception);
+	pmb887x_board_init_device_props(dev, config);
+	if (machine->memory_timing)
+		pmb887x_soc_enable_option(soc, "memory-timing");
+	if (machine->stop_on_exception)
+		pmb887x_soc_enable_option(soc, "stop-on-exception");
+	if (machine->wait_for_serial)
+		pmb887x_soc_enable_option(soc, "wait-for-serial");
 	return soc;
 }
 
-static void pmb887x_soc_init_module_props(DeviceState *soc, toml_datum_t config) {
+static void pmb887x_soc_init_module_props(BaseSoc *soc, toml_datum_t config) {
 	for (int i = 0; i < config.u.tab.size; i++) {
 		const char *name = config.u.tab.key[i];
 		if (strcmp(name, "type") == 0 || strcmp(name, "props") == 0)
 			continue;
 
 		toml_datum_t module = toml_table_get(config, TOML_TABLE, name, true);
-		DeviceState *dev = pmb887x_soc_find(soc, name);
+		DeviceState *dev = base_soc_find_module(soc, name);
 		if (!dev)
 			toml_fail(module, "Unknown SoC module '%s'", name);
 		toml_table_get(module, TOML_TABLE, "props", true);
@@ -114,7 +103,7 @@ static void pmb887x_soc_init_module_props(DeviceState *soc, toml_datum_t config)
 	}
 }
 
-static void pmb887x_soc_set_quirks(DeviceState *soc) {
+static void pmb887x_soc_set_quirks(BaseSoc *soc) {
 	toml_datum_t quirks = toml_table_get(pmb887x_board()->config, TOML_TABLE, "quirks", false);
 	if (quirks.type == TOML_UNKNOWN)
 		return;
@@ -122,7 +111,7 @@ static void pmb887x_soc_set_quirks(DeviceState *soc) {
 	for (size_t i = 0; i < quirks.u.tab.size; i++) {
 		const char *module = quirks.u.tab.key[i];
 		toml_datum_t module_quirks = toml_table_get(quirks, TOML_TABLE, module, true);
-		DeviceState *dev = pmb887x_soc_find(soc, module);
+		DeviceState *dev = base_soc_find_module(soc, module);
 		if (!dev)
 			toml_fail(module_quirks, "Unknown SoC module '%s'", module);
 
@@ -135,17 +124,26 @@ static void pmb887x_soc_set_quirks(DeviceState *soc) {
 	}
 }
 
-static void pmb887x_connect_uarts(DeviceState *const ports[], size_t count) {
-	for (size_t i = 0; i < count; i++) {
-		DeviceState *port = ports[i];
-		if (!port)
-			continue;
+static void pmb887x_connect_uarts(BaseSoc *soc) {
+	const char *const *names = BASE_SOC_GET_CLASS(soc)->uarts;
+	size_t count = g_strv_length((char **) names);
 
-		Chardev *chr = qemu_chr_find(port->id);
+	for (size_t i = 0; i < count; i++) {
+		const char *name = names[i];
+		Chardev *chr = qemu_chr_find(name);
+		DeviceState *port = base_soc_find_module(soc, name);
+		if (!port) {
+			if (chr) {
+				error_report("UART %s is unavailable on this SoC", name);
+				exit(EXIT_FAILURE);
+			}
+			continue;
+		}
+
 		BusState *bus = qdev_get_child_bus(port, "UART");
 		if (pin_groups_bus_is_linked(bus)) {
 			if (chr) {
-				error_report("UART %s is already connected to a board device", port->id);
+				error_report("UART %s is already connected to a board device", name);
 				exit(EXIT_FAILURE);
 			}
 			continue;
@@ -153,13 +151,13 @@ static void pmb887x_connect_uarts(DeviceState *const ports[], size_t count) {
 
 		Chardev *positional = serial_hd(i);
 		if (chr && positional && positional != chr && !serial_hd_is_default(positional)) {
-			error_report("UART %s has conflicting named and positional backends", port->id);
+			error_report("UART %s has conflicting named and positional backends", name);
 			exit(EXIT_FAILURE);
 		}
 		if (chr) {
 			for (size_t j = 0; j < count; j++) {
 				if (j != i && serial_hd(j) == chr) {
-					error_report("UART %s is also assigned to -serial slot %zu", port->id, j);
+					error_report("UART %s is also assigned to -serial slot %zu", name, j);
 					exit(EXIT_FAILURE);
 				}
 			}
@@ -186,45 +184,23 @@ static void pmb887x_init(MachineState *machine) {
 	pmb887x_board_t *board = pmb887x_board();
 
 	toml_datum_t soc_config = toml_table_get(board->config, TOML_TABLE, "soc", true);
-	DeviceState *soc = pmb887x_soc_new(pmb887x_machine, soc_config);
+	BaseSoc *soc = pmb887x_soc_new(pmb887x_machine, soc_config);
 	board->soc = soc;
 	board->nets = PIN_NET_LIST(object_resolve_path_component(OBJECT(soc), "nets"));
 	pmb887x_soc_init_module_props(soc, soc_config);
 	if (pmb887x_machine->has_quirks)
 		pmb887x_soc_set_quirks(soc);
-	qdev_connect_gpio_out_named(soc, "RESET_REQUEST", 0, qemu_allocate_irq(pmb887x_power_reset, NULL, 0));
-
-	DeviceState *usif = pmb887x_soc_find(soc, "USIF");
-	if (!usif && qemu_chr_find("USIF")) {
-		error_report("USIF is unavailable on this CPU");
-		exit(EXIT_FAILURE);
+	if (qdev_has_gpio_out_named(DEVICE(soc), "RESET_REQUEST", 0)) {
+		qdev_connect_gpio_out_named(DEVICE(soc), "RESET_REQUEST", 0,
+			qemu_allocate_irq(pmb887x_power_reset, pmb887x_machine, 0));
 	}
 
 	pmb887x_board_nets_init_aliases(board->nets);
 	pmb887x_board_init_devices(pmb887x_machine->gsm_network);
 	pmb887x_board_nets_init_resistors(board->nets);
-	qdev_realize(soc, NULL, &error_fatal);
-
-	DeviceState *uarts[] = { pmb887x_soc_find(soc, "USART0"), pmb887x_soc_find(soc, "USART1"), usif };
-	pmb887x_connect_uarts(uarts, ARRAY_SIZE(uarts));
-
+	qdev_realize(DEVICE(soc), NULL, &error_fatal);
+	pmb887x_connect_uarts(soc);
 	pmb887x_board_startup_init();
-
-	CPUState *cpu = CPU(object_resolve_path_component(OBJECT(soc), "cpu"));
-	qemu_register_reset(pmb887x_cpu_reset, cpu);
-	if (pmb887x_machine->wait_for_serial) {
-		uint8_t wait_for_serial_rom[] = {
-			0xf1, 0x04, 0xa0, 0xe3, 0x42, 0x1f, 0xa0, 0xe3, 0x00, 0x10, 0x80, 0xe5,
-			0x76, 0x1f, 0xa0, 0xe3, 0x18, 0x10, 0x80, 0xe5, 0x0c, 0x10, 0xa0, 0xe3,
-			0x14, 0x10, 0x80, 0xe5, 0x22, 0x1b, 0xa0, 0xe3, 0x11, 0x10, 0x81, 0xe3,
-			0x10, 0x10, 0x80, 0xe5, 0x20, 0x10, 0xa0, 0xe3, 0x50, 0x10, 0x80, 0xe5,
-			0x04, 0x20, 0xa0, 0xe3, 0x64, 0x20, 0x80, 0xe5, 0x6c, 0x10, 0x90, 0xe5,
-			0x02, 0x00, 0x11, 0xe1, 0xfc, 0xff, 0xff, 0x0a, 0x00, 0x00, 0xa0, 0xe3,
-			0x10, 0xff, 0x2f, 0xe1
-		};
-		rom_add_blob_fixed("BROM", wait_for_serial_rom, sizeof(wait_for_serial_rom), 0x00082000);
-	}
-	cpu_set_pc(cpu, pmb887x_get_initial_pc());
 }
 
 static bool pmb887x_get_quirks(Object *obj, Error **_errp) {

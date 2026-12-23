@@ -262,6 +262,7 @@ config PMB887X
     default y
     depends on TCG && ARM
     select PMB887X_SOC
+    select BASE_SOC
     select PIN_GROUP
     select MEMORY_BUS
     select AND_GATE

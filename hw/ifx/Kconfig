@@ -113,6 +113,7 @@ config IFX_DSP
 config PMB887X_SOC
     bool
     depends on TCG && ARM
+    select BASE_SOC
     select SPLIT_IRQ
     select WIRED_AND
     select PIN_GROUP

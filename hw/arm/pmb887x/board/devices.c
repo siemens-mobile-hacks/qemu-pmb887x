@@ -54,8 +54,7 @@ DeviceState *pmb887x_board_find_device(GHashTable *devices, const char *name) {
 	DeviceState *dev = g_hash_table_lookup(devices, name);
 	if (dev)
 		return dev;
-	Object *soc_child = object_resolve_path_component(OBJECT(pmb887x_board()->soc), name);
-	return (DeviceState *) object_dynamic_cast(soc_child, TYPE_DEVICE);
+	return base_soc_find_module(pmb887x_board()->soc, name);
 }
 
 static const pmb887x_device_hook_t *device_find_hook(const char *type) {

@@ -3,7 +3,7 @@
 #include "tomlc17.h"
 #include "qemu/osdep.h"
 
-#include "hw/core/qdev.h"
+#include "hw/core/base-soc.h"
 #include "hw/core/pin-net.h"
 #include "hw/arm/pmb887x/utils/toml.h"
 
@@ -12,7 +12,7 @@ typedef struct pmb887x_board_t pmb887x_board_t;
 struct pmb887x_board_t {
 	const char *vendor;
 	const char *model;
-	DeviceState *soc;
+	BaseSoc *soc;
 
 	toml_result_t config_result;
 	toml_datum_t config;

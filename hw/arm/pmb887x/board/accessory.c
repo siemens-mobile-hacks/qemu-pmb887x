@@ -6,9 +6,9 @@
 #include "hw/arm/pmb887x/utils/toml.h"
 #include "tomlc17.h"
 
+#include "hw/core/base-soc.h"
 #include "hw/core/pin-group.h"
 #include "hw/core/qdev.h"
-#include "hw/ifx/pmb887x.h"
 #include "hw/misc/phone/accessory-connector.h"
 
 typedef struct accessory_config_t accessory_config_t;
@@ -61,7 +61,7 @@ static AccessoryGpioRoute accessory_parse_gpio_route(
 static DeviceState *accessory_find_line(GHashTable *devices, const char *spec, const char **line) {
 	const char *separator = strchr(spec, ':');
 	if (!separator)
-		return pmb887x_soc_find_dedicated_pin(pmb887x_board()->soc, spec, line);
+		return base_soc_find_dedicated_pin(pmb887x_board()->soc, spec, line);
 
 	g_autofree char *device_id = g_strndup(spec, separator - spec);
 	*line = separator + 1;

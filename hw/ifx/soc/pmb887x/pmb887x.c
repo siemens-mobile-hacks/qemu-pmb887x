@@ -4,7 +4,9 @@
 #include "qapi/error.h"
 #include "qobject/qlist.h"
 #include "cpu.h"
+#include "hw/core/base-soc.h"
 #include "hw/core/hw-error.h"
+#include "hw/core/irq.h"
 #include "hw/core/loader.h"
 #include "hw/core/memory-bus.h"
 #include "hw/core/pin-group.h"
@@ -16,9 +18,9 @@
 #include "hw/core/sysbus.h"
 #include "system/address-spaces.h"
 #include "system/cpu-timers.h"
+#include "system/reset.h"
 
 #include "hw/ifx/mod-regs.h"
-#include "hw/ifx/pmb887x.h"
 #include "brom.h"
 #include "chip.h"
 #include "timings/bus.h"
@@ -29,16 +31,21 @@
 #define CTR_ICACHE_16K  0x1D112152
 #define PMB887X_TCM_SIZE (8 * KiB)
 #define ARM_RESET_VECTOR_BASE 0x00000000
+#define WAIT_FOR_SERIAL_BASE 0x00082000
+
+#define TYPE_PMB887X_SOC "pmb887x-soc"
+#define TYPE_PMB8875_SOC "pmb8875"
+#define TYPE_PMB8876_SOC "pmb8876"
 
 OBJECT_DECLARE_TYPE(Pmb887xSoc, Pmb887xSocClass, PMB887X_SOC)
 
 struct Pmb887xSocClass {
-    DeviceClass parent_class;
+    BaseSocClass parent_class;
     const Pmb887xChip *chip;
 };
 
 struct Pmb887xSoc {
-    DeviceState parent_obj;
+    BaseSoc parent_obj;
     const Pmb887xChip *chip;
     ARMCPU *cpu;
     DeviceState **modules;
@@ -51,6 +58,22 @@ struct Pmb887xSoc {
     uint32_t uid[3];
     bool memory_timing;
     bool stop_on_exception;
+    bool wait_for_serial;
+    bool power_on_reset;
+    qemu_irq reset_request;
+};
+
+static const char *const PMB887X_UARTS[] = { "USART0", "USART1", "USIF", NULL };
+
+/* Sets up USART0, waits for the first received byte and jumps to the BROM. */
+static const uint8_t WAIT_FOR_SERIAL_CODE[] = {
+    0xf1, 0x04, 0xa0, 0xe3, 0x42, 0x1f, 0xa0, 0xe3, 0x00, 0x10, 0x80, 0xe5,
+    0x76, 0x1f, 0xa0, 0xe3, 0x18, 0x10, 0x80, 0xe5, 0x0c, 0x10, 0xa0, 0xe3,
+    0x14, 0x10, 0x80, 0xe5, 0x22, 0x1b, 0xa0, 0xe3, 0x11, 0x10, 0x81, 0xe3,
+    0x10, 0x10, 0x80, 0xe5, 0x20, 0x10, 0xa0, 0xe3, 0x50, 0x10, 0x80, 0xe5,
+    0x04, 0x20, 0xa0, 0xe3, 0x64, 0x20, 0x80, 0xe5, 0x6c, 0x10, 0x90, 0xe5,
+    0x02, 0x00, 0x11, 0xe1, 0xfc, 0xff, 0xff, 0x0a, 0x00, 0x00, 0xa0, 0xe3,
+    0x10, 0xff, 0x2f, 0xe1
 };
 
 typedef struct Pmb887xInputNet Pmb887xInputNet;
@@ -95,11 +118,30 @@ static void soc_cpu_clock_update(void *opaque, ClockEvent _event) {
     cpu_clock_set_cpu_hz(clock_get_hz(opaque));
 }
 
+static void soc_cpu_reset(void *opaque) {
+    Pmb887xSoc *p = opaque;
+    CPUState *cpu = CPU(p->cpu);
+    bool waits_for_serial = p->wait_for_serial && p->power_on_reset;
+
+    cpu_reset(cpu);
+    cpu_set_pc(cpu, waits_for_serial ? WAIT_FOR_SERIAL_BASE : ARM_RESET_VECTOR_BASE);
+    p->power_on_reset = false;
+}
+
+static void soc_handle_reset_request(void *opaque, int _n, int level) {
+    Pmb887xSoc *p = opaque;
+
+    if (!level)
+        p->power_on_reset = true;
+    qemu_set_irq(p->reset_request, level);
+}
+
 static void soc_init(Object *obj) {
     Pmb887xSoc *p = PMB887X_SOC(obj);
     const Pmb887xChip *chip = PMB887X_SOC_GET_CLASS(obj)->chip;
 
     p->chip = chip;
+    p->power_on_reset = true;
     p->revision = chip->default_revision;
     memcpy(p->uid, chip->default_uid, sizeof(p->uid));
 
@@ -125,7 +167,9 @@ static void soc_init(Object *obj) {
             qdev_prop_set_uint32(dev, "peripheral-id", mod->id);
         p->modules[i] = dev;
     }
-    qdev_pass_gpios(soc_get_device(p, "SCU"), DEVICE(obj), "RESET_REQUEST");
+    qdev_init_gpio_out_named(DEVICE(obj), &p->reset_request, "RESET_REQUEST", 1);
+    qdev_connect_gpio_out_named(soc_get_device(p, "SCU"), "RESET_REQUEST", 0,
+        qemu_allocate_irq(soc_handle_reset_request, p, 0));
 
     p->nets = pin_net_list_new(obj, "nets");
     for (size_t i = 0; i < chip->pads_count; i++) {
@@ -185,6 +229,8 @@ static bool soc_init_memory(Pmb887xSoc *p, Error **errp) {
     memory_region_add_subregion_overlap(sysmem, ARM_RESET_VECTOR_BASE, &p->brom_mount, 1);
 
     rom_add_blob_fixed("BROM", brom_data, brom_size, chip->brom_base);
+    if (p->wait_for_serial)
+        rom_add_blob_fixed("WAIT_FOR_SERIAL", WAIT_FOR_SERIAL_CODE, sizeof(WAIT_FOR_SERIAL_CODE), WAIT_FOR_SERIAL_BASE);
     return true;
 }
 
@@ -462,7 +508,7 @@ static void soc_count_net_member(PinNet *_net, DeviceState *_dev, const char *_l
     (*(unsigned *) opaque)++;
 }
 
-DeviceState *pmb887x_soc_find_dedicated_pin(DeviceState *soc, const char *name, const char **line) {
+static DeviceState *soc_find_dedicated_pin(BaseSoc *soc, const char *name, const char **line) {
     Pmb887xSoc *p = PMB887X_SOC(soc);
     const Pmb887xChip *chip = p->chip;
 
@@ -519,6 +565,7 @@ static void soc_realize(DeviceState *dev, Error **errp) {
 
     if (p->memory_timing)
         pmb887x_memory_timing_init(CPU(p->cpu), soc_get_device(p, "CGU"), soc_get_device(p, "SCU"));
+    qemu_register_reset(soc_cpu_reset, p);
 }
 
 static const Property soc_properties[] = {
@@ -528,14 +575,17 @@ static const Property soc_properties[] = {
     DEFINE_PROP_UINT32("uid2", Pmb887xSoc, uid[2], 0),
     DEFINE_PROP_BOOL("memory-timing", Pmb887xSoc, memory_timing, false),
     DEFINE_PROP_BOOL("stop-on-exception", Pmb887xSoc, stop_on_exception, false),
+    DEFINE_PROP_BOOL("wait-for-serial", Pmb887xSoc, wait_for_serial, false),
 };
 
 static void soc_class_init(ObjectClass *klass, const void *_data) {
     DeviceClass *dc = DEVICE_CLASS(klass);
+    BaseSocClass *sc = BASE_SOC_CLASS(klass);
 
     device_class_set_props(dc, soc_properties);
     dc->realize = soc_realize;
-    dc->user_creatable = false;
+    sc->uarts = PMB887X_UARTS;
+    sc->find_dedicated_pin = soc_find_dedicated_pin;
 }
 
 static void soc_chip_class_init(ObjectClass *klass, const void *data) {
@@ -545,7 +595,7 @@ static void soc_chip_class_init(ObjectClass *klass, const void *data) {
 static const TypeInfo soc_types[] = {
     {
         .name = TYPE_PMB887X_SOC,
-        .parent = TYPE_DEVICE,
+        .parent = TYPE_BASE_SOC,
         .instance_size = sizeof(Pmb887xSoc),
         .instance_init = soc_init,
         .class_size = sizeof(Pmb887xSocClass),
