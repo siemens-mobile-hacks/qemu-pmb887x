@@ -11,3 +11,8 @@ system_ss.add(when: 'CONFIG_TI_UART', if_true: files('uart/uart.c', 'uart/regs.c
 system_ss.add(when: 'CONFIG_TI_UART_TIPB_SWITCH', if_true: files('uart-tipb-switch/uart-tipb-switch.c', 'uart-tipb-switch/regs.c'))
 system_ss.add(when: 'CONFIG_TI_ULPD', if_true: files('ulpd/ulpd.c', 'ulpd/regs.c'))
 system_ss.add(when: 'CONFIG_TI_WDT', if_true: files('wdt/wdt.c', 'wdt/regs.c'))
+
+arm_common_ss.add(when: 'CONFIG_OMAP310_SOC', if_true: files(
+  'soc/omap310/chips.c',
+  'soc/omap310/omap310.c',
+))

@@ -3,6 +3,7 @@ config GENERIC_BOARD
     default y
     depends on TCG && ARM
     select PMB887X_SOC
+    select OMAP310_SOC
     select BASE_SOC
     select PIN_GROUP
     select MEMORY_BUS

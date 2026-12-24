@@ -51,3 +51,22 @@ config TI_WDT
     bool
     select TI_TIPB
     select PTIMER
+
+config OMAP310_SOC
+    bool
+    depends on TCG && ARM
+    select BASE_SOC
+    select SPLIT_IRQ
+    select PIN_GROUP
+    select TI_CLKM
+    select TI_CONFIG
+    select TI_DPLL
+    select TI_DSP_CLKM
+    select TI_IH
+    select TI_TC
+    select TI_TIMER
+    select TI_TIMER32K
+    select TI_UART
+    select TI_UART_TIPB_SWITCH
+    select TI_ULPD
+    select TI_WDT
