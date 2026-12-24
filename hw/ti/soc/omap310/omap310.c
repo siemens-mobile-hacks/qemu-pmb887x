@@ -11,6 +11,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/split-irq.h"
 #include "hw/core/sysbus.h"
+#include "qobject/qlist.h"
 #include "system/address-spaces.h"
 #include "system/cpu-timers.h"
 #include "system/debug-channel.h"
@@ -132,6 +133,8 @@ static void soc_init(Object *obj) {
     p->nets = pin_net_list_new(obj, "nets");
     for (size_t i = 0; i < omap310_chip.dedicated_pins_count; i++)
         pin_net_list_get(p->nets, omap310_chip.dedicated_pins[i].name);
+    for (size_t i = 0; i < omap310_chip.pads_count; i++)
+        pin_net_list_get(p->nets, omap310_chip.pads[i].name);
 }
 
 static bool soc_init_memory(Omap310Soc *p, Error **errp) {
@@ -189,6 +192,44 @@ static void soc_wire_due(Omap310Soc *p, int index, bool realized) {
     }
 }
 
+static int soc_get_config_bit(int offset, int bit) {
+    return offset < 0 ? -1 : offset * 8 + bit;
+}
+
+/* A pad drives its pin in the multiplexer values that drive low and in those of a module output. */
+static uint32_t soc_get_pad_drive_modes(const Omap310ChipPad *pad) {
+    uint32_t modes = pad->low_modes;
+
+    for (size_t i = 0; i < pad->functions_count; i++) {
+        if (pad->functions[i].directions & PIN_PAD_OUTPUT)
+            modes |= BIT(pad->functions[i].mode);
+    }
+    return modes;
+}
+
+static void soc_configure_config(DeviceState *config) {
+    QList *names = qlist_new();
+    QList *mux = qlist_new();
+    QList *pulldown = qlist_new();
+    QList *pull = qlist_new();
+    QList *drive_modes = qlist_new();
+
+    for (size_t i = 0; i < omap310_chip.pads_count; i++) {
+        const Omap310ChipPad *pad = &omap310_chip.pads[i];
+
+        qlist_append_str(names, pad->name);
+        qlist_append_int(mux, soc_get_config_bit(pad->mux_offset, pad->mux_shift));
+        qlist_append_int(pulldown, soc_get_config_bit(pad->pulldown_offset, pad->pulldown_bit));
+        qlist_append_int(pull, pad->pull);
+        qlist_append_int(drive_modes, soc_get_pad_drive_modes(pad));
+    }
+    qdev_prop_set_array(config, "pad-names", names);
+    qdev_prop_set_array(config, "pad-mux", mux);
+    qdev_prop_set_array(config, "pad-pulldown", pulldown);
+    qdev_prop_set_array(config, "pad-pull", pull);
+    qdev_prop_set_array(config, "pad-drive-modes", drive_modes);
+}
+
 static void soc_prepare_module(Omap310Soc *p, size_t index) {
     const Omap310ChipModule *mod = &omap310_chip.modules[index];
     SysBusDevice *sbd = SYS_BUS_DEVICE(p->modules[index]);
@@ -202,6 +243,8 @@ static void soc_prepare_module(Omap310Soc *p, size_t index) {
         qdev_connect_clock_in(DEVICE(sbd), "clk", qdev_get_clock_out(soc_get_device(p, "CLKM"), mod->clock));
     for (size_t i = 0; i < mod->irqs_count; i++)
         sysbus_connect_irq(sbd, i, soc_get_irq(p, mod->irqs[i]));
+    if (strcmp(mod->name, "CONFIG") == 0)
+        soc_configure_config(DEVICE(sbd));
     soc_wire_due(p, index, false);
 }
 
@@ -234,6 +277,22 @@ static bool soc_realize_module(Omap310Soc *p, size_t index, Error **errp) {
     soc_start_module(p, omap310_chip.modules[index].name, p->modules[index]);
     soc_wire_due(p, index, true);
     return true;
+}
+
+static void soc_connect_pads(Omap310Soc *p) {
+    DeviceState *config = soc_get_device(p, "CONFIG");
+
+    for (size_t i = 0; i < omap310_chip.pads_count; i++) {
+        const Omap310ChipPad *chip_pad = &omap310_chip.pads[i];
+        PinPad *pad = PIN_PAD(object_resolve_path_component(OBJECT(config), chip_pad->name));
+
+        for (size_t j = 0; j < chip_pad->functions_count; j++) {
+            const Omap310ChipPadFunction *fn = &chip_pad->functions[j];
+            pin_pad_add_function(pad, fn->mode, soc_get_device(p, fn->module), fn->line, 0, fn->directions,
+                fn->idle_level, &error_fatal);
+        }
+        pin_net_attach(pin_net_list_find(p->nets, chip_pad->name), DEVICE(pad), PIN_PAD_LINE, 0, &error_fatal);
+    }
 }
 
 static void soc_count_net_member(PinNet *_net, DeviceState *_dev, const char *_line, int _n, void *opaque) {
@@ -297,6 +356,7 @@ static void soc_realize(DeviceState *dev, Error **errp) {
             return;
     }
 
+    soc_connect_pads(p);
     soc_attach_dedicated_pins(p);
     if (!pin_net_list_realize(p->nets, errp) || !pin_groups_resolve(p->nets, errp))
         return;

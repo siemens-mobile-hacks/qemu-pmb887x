@@ -4,6 +4,7 @@ config TI_CLKM
 config TI_CONFIG
     bool
     select TI_TIPB
+    select PINMUX
 
 config TI_DPLL
     bool
