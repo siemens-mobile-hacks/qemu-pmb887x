@@ -625,7 +625,10 @@ static void record_save(DisasContextBase *db, vaddr pc,
         offset = pc - db->pc_first;
     } else {
         int first_page_end_offset = -(db->pc_first | TARGET_PAGE_MASK);
-        assert(db->pc_second_page != -1);
+        /* An insn in I/O memory may be read in parts, one after the other. */
+        if (db->pc_second_page == -1) {
+            db->pc_second_page = pc & TARGET_PAGE_MASK;
+        }
         assert((pc & TARGET_PAGE_MASK) == db->pc_second_page);
         offset = pc - db->pc_second_page + first_page_end_offset;
     }
