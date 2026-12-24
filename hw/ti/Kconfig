@@ -34,6 +34,15 @@ config TI_TIMER32K
 config TI_TIPB
     bool
 
+config TI_UART
+    bool
+    select TI_TIPB
+    select UART_BUS
+
+config TI_UART_TIPB_SWITCH
+    bool
+    select TI_TIPB
+
 config TI_ULPD
     bool
     select TI_TIPB
