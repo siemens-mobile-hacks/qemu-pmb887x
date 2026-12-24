@@ -346,6 +346,15 @@ bool timerlist_expired(QEMUTimerList *timer_list);
 int64_t timerlist_deadline_ns(QEMUTimerList *timer_list);
 
 /**
+ * timerlist_expire_time_ns:
+ * @timer_list: the timer list to operate on
+ *
+ * Returns: the expiry time of the earliest timer of the list, or -1 if there
+ * is none or the clock is disabled.
+ */
+int64_t timerlist_expire_time_ns(QEMUTimerList *timer_list);
+
+/**
  * timerlist_run_timers:
  * @timer_list: the timer list to use
  *
@@ -354,6 +363,19 @@ int64_t timerlist_deadline_ns(QEMUTimerList *timer_list);
  * Returns: true if any timer expired
  */
 bool timerlist_run_timers(QEMUTimerList *timer_list);
+
+/**
+ * timerlist_run_timers_until:
+ * @timer_list: the timer list to use
+ * @until: the time to run the timers for, or NULL for the current time of the
+ * clock
+ *
+ * Call all timers of the list that expire no later than @until.
+ *
+ * Returns: true if any timer expired
+ */
+bool timerlist_run_timers_until(QEMUTimerList *timer_list,
+                                const int64_t *until);
 
 /**
  * timer_mod_deferred_ns:

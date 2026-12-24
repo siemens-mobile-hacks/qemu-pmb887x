@@ -273,10 +273,8 @@ bool qemu_clock_expired(QEMUClockType type)
  * as we know the result is always positive.
  */
 
-int64_t qemu_clock_expire_time_ns(QEMUClockType type)
+int64_t timerlist_expire_time_ns(QEMUTimerList *timer_list)
 {
-    QEMUTimerList *timer_list = main_loop_tlg.tl[type];
-
     if (!qatomic_read(&timer_list->active_timers) ||
         !timer_list->clock->enabled) {
         return -1;
@@ -287,6 +285,11 @@ int64_t qemu_clock_expire_time_ns(QEMUClockType type)
         }
     }
     return -1;
+}
+
+int64_t qemu_clock_expire_time_ns(QEMUClockType type)
+{
+    return timerlist_expire_time_ns(main_loop_tlg.tl[type]);
 }
 
 int64_t timerlist_deadline_ns(QEMUTimerList *timer_list)
@@ -778,8 +781,8 @@ static void timerlist_run_with_due(QEMUTimerList *timer_list,
     running_timer_list = NULL;
 }
 
-static bool timerlist_run_timers_until(QEMUTimerList *timer_list,
-                                       const int64_t *until)
+bool timerlist_run_timers_until(QEMUTimerList *timer_list,
+                                const int64_t *until)
 {
     QEMUTimer *ts;
     int64_t current_time;
