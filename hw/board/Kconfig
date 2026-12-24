@@ -80,6 +80,7 @@ config GENERIC_BOARD
     select GSM_KASUMI
     select GSM_GEA
     select BCM2141
+    select SX1_MODEM
     select BRIGHT_6PLA
     select HD15515X
     select PMB627X

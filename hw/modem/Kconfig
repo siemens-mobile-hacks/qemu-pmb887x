@@ -1,0 +1,4 @@
+config SX1_MODEM
+    bool
+    select UART_BUS
+    select PIN_GROUP
