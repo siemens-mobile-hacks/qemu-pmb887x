@@ -62,8 +62,10 @@ static void vip_write_packed_line(W218xState *s, const W218xRtdmaPlanes *planes,
     uint32_t size = MIN(s->vip.line_bytes, planes->width * BYTES_PER_PIXEL);
     uint8_t *memory = w218x_get_memory(s, planes->y + s->vip.buffer_line * planes->pitch, size);
 
-    if (memory)
+    if (memory) {
         memcpy(memory, stream, size);
+        w218x_memory_written(s, memory, size);
+    }
 }
 
 static void vip_write_planar_line(W218xState *s, const W218xRtdmaPlanes *planes, const uint8_t *stream) {
@@ -83,6 +85,9 @@ static void vip_write_planar_line(W218xState *s, const W218xRtdmaPlanes *planes,
         memcpy(&u[i * chroma_bytes], &unit[PLANE_UNIT_PIXELS], chroma_bytes);
         memcpy(&v[i * chroma_bytes], &unit[PLANE_UNIT_PIXELS + chroma_bytes], chroma_bytes);
     }
+    w218x_memory_written(s, y, units * PLANE_UNIT_PIXELS);
+    w218x_memory_written(s, u, units * chroma_bytes);
+    w218x_memory_written(s, v, units * chroma_bytes);
 }
 
 static void vip_capture_line(W218xState *s, uint8_t *stream) {

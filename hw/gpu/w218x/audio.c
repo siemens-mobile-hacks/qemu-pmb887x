@@ -51,8 +51,10 @@ static void audio_rx_write_buffer(W218xState *s) {
     uint32_t base = s->mm[W218X_AUDIO_RX_BUF_ADDR / 4] & W218X_AUDIO_RX_BUF_ADDR_ADDR;
     uint8_t *memory = w218x_get_memory(s, base + s->audio.rx.buffer * size, size);
 
-    if (memory)
+    if (memory) {
         memset(memory, 0, size);
+        w218x_memory_written(s, memory, size);
+    }
 }
 
 static void audio_rx_finish_buffer(W218xState *s) {

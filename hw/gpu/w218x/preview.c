@@ -286,17 +286,23 @@ static void preview_write_block_row(W218xState *s, const W218xImage *image) {
     for (uint32_t line = first_line; line < end_line; line++) {
         uint8_t *y = w218x_get_memory(s, planes.y + line * planes.pitch, width);
         const uint8_t *in = &image->y[(line - first_line) * step * image->width];
-        if (y)
+        if (y) {
             preview_scale_plane(luma, in, image->width, step, step, y, width);
+            w218x_memory_written(s, y, width);
+        }
     }
     for (uint32_t line = first_line / 2; line < end_line / 2; line++) {
         uint8_t *u = w218x_get_memory(s, planes.u + line * planes.pitch / 2, width / 2);
         uint8_t *v = w218x_get_memory(s, planes.v + line * planes.pitch / 2, width / 2);
         uint32_t offset = (line - first_line / 2) * chroma_step * chroma_width;
-        if (u)
+        if (u) {
             preview_scale_plane(chroma, &image->u[offset], chroma_width, step, chroma_step, u, width / 2);
-        if (v)
+            w218x_memory_written(s, u, width / 2);
+        }
+        if (v) {
             preview_scale_plane(chroma, &image->v[offset], chroma_width, step, chroma_step, v, width / 2);
+            w218x_memory_written(s, v, width / 2);
+        }
     }
 }
 

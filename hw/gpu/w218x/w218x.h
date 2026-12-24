@@ -4,6 +4,7 @@
 
 #include "qemu/timer.h"
 #include "hw/core/memory-bus.h"
+#include "hw/gpu/ati-dsp.h"
 #include "hw/i2c/i2c.h"
 #include "hw/sensor/camera-bus.h"
 #include "hw/ssi/ssi-port.h"
@@ -19,6 +20,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(W218xState, W218X)
 #define W218X_SRAM_SIZE 0x20000
 #define W218X_RTDMA_BUFFERS 4
 #define W218X_SDRAM_SIZE 0x200000
+#define W218X_DSPS 2
 #define W218X_GPIO_GROUP_PINS 16
 #define W218X_CFG_COUNT 32
 #define W218X_CP_RAM_WORDS 256
@@ -429,9 +431,19 @@ struct W218xState {
     bool display_running;
     int64_t vblank_ns;
     QEMUTimer vblank_timer;
-    uint8_t sram[W218X_SRAM_SIZE];
     bool sdram_started;
-    uint8_t sdram[W218X_SDRAM_SIZE];
+
+    /* The address space of the chip, which the media DSPs access directly */
+    MemoryRegion memory;
+    MemoryRegion sram_region;
+    MemoryRegion sdram_region;
+    uint8_t *sram;
+    uint8_t *sdram;
+
+    MemoryRegion dsp_registers;
+    AtiDsp *dsps[W218X_DSPS];
+    bool dsp_in_reset[W218X_DSPS];
+    Clock *sclk;
 };
 
 static inline uint8_t w218x_expand_channel_5_to_6(uint8_t value) {
@@ -442,6 +454,8 @@ uint32_t w218x_mm_read(W218xState *s, uint32_t offset);
 void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_complete);
 void w218x_irq_update(W218xState *s);
 uint8_t *w218x_get_memory(W218xState *s, uint32_t address, uint32_t size);
+/* Must follow every write through a pointer of w218x_get_memory(): the media DSPs execute code from this memory. */
+void w218x_memory_written(W218xState *s, const uint8_t *memory, uint32_t size);
 
 bool w218x_command_fifo_is_full(W218xState *s);
 void w218x_command_fifo_write(W218xState *s, uint32_t offset, uint32_t value);
@@ -481,6 +495,7 @@ uint32_t w218x_clock_get_system_hz(W218xState *s);
 void w218x_clock_update_camera(W218xState *s);
 void w218x_clock_test_write(W218xState *s, uint32_t value);
 uint32_t w218x_clock_test_read(W218xState *s);
+void w218x_clock_update_system(W218xState *s);
 /* The ticks of the reference clock since the reset; the clock must be synced before its rate changes. */
 uint64_t w218x_clock_get_reference_ticks(W218xState *s);
 int64_t w218x_clock_get_tick_ns(W218xState *s, uint64_t tick);

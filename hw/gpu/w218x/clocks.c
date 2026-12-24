@@ -130,6 +130,11 @@ uint32_t w218x_clock_get_system_hz(W218xState *s) {
     return w218x_clock_get_reference_hz(s) / ((clock_is_reference_div_fast(s) ? fast_div : slow_div) + 1);
 }
 
+/* The media DSPs run at this clock. */
+void w218x_clock_update_system(W218xState *s) {
+    clock_update_hz(s->sclk, w218x_clock_get_system_hz(s));
+}
+
 static uint64_t clock_get_vclk_source_hz(W218xState *s) {
     uint32_t source = s->mm[W218X_VCLK_CNTL / 4] & W218X_VCLK_CNTL_VCLK_SRC_SEL;
 

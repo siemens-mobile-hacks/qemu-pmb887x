@@ -109,6 +109,7 @@ static void destination_write(W218xState *s, int x, int y, uint32_t color) {
     } else {
         stw_le_p(memory, color);
     }
+    w218x_memory_written(s, memory, bytes);
 }
 
 static struct Input mono_to_color(W218xState *s, bool is_set, bool is_opaque, uint32_t frgd_reg, uint32_t bkgd_reg) {

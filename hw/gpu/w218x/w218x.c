@@ -4,8 +4,13 @@
 #include "qemu/bitops.h"
 #include "qemu/bswap.h"
 #include "qemu/timer.h"
+#include "exec/translation-block.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-clock.h"
+#include "hw/core/qdev-properties.h"
+#include "qapi/error.h"
+#include "system/physmem.h"
+#include "system/ramlist.h"
 
 #include "cfg_regs.h"
 #include "host_regs.h"
@@ -14,6 +19,8 @@
 
 #define SRAM_BASE 0x100000
 #define SDRAM_BASE 0x800000
+#define CHIP_MEMORY_SIZE 0x1000000
+#define DSP_BLOCK_STRIDE (W218X_DSP1_CTRL_UNK00 - W218X_DSP0_CTRL_UNK00)
 #define MM_BASE_SHIFT 16
 #define CHIP_ADDRESS_MASK 0xFFFFFF
 #define HOST_HALFWORD_BITS 16
@@ -39,6 +46,7 @@ enum Swap {
     SWAP_BYTES,
 };
 
+typedef struct DspLines DspLines;
 typedef struct MmResetValue MmResetValue;
 typedef struct ChannelConfig ChannelConfig;
 
@@ -146,18 +154,7 @@ static const MmResetValue MM_RESET_VALUES[] = {
     { W218X_MMREG_C50, 0x00442000 },
     { W218X_MMREG_C58, 0x00442000 },
     { W218X_I2C_PAD, 0x00000583 },
-    { W218X_DSP0_CTRL_UNK18, 0x00010107 },
-    { W218X_DSP0_CTRL_UNK1C, 0x0000FF0F },
-    { W218X_DSP0_DEBUG_UNK00, 0x00000108 },
-    { W218X_DSP0_DEBUG_PC_FETCH, 0x60000180 },
-    { W218X_DSP0_DEBUG_PC_EXECUTE, 0x60000180 },
-    { W218X_DSP0_DEBUG_UNK3C, 0xFF000010 },
     { W218X_TIMER_CNTL, 0x00000001 },
-    { W218X_DSP1_CTRL_UNK18, 0x00010107 },
-    { W218X_DSP1_CTRL_UNK1C, 0x0000FF0F },
-    { W218X_DSP1_DEBUG_PC_FETCH, 0x60000180 },
-    { W218X_DSP1_DEBUG_PC_EXECUTE, 0x60000180 },
-    { W218X_DSP1_DEBUG_UNK3C, 0xFF000010 },
     { W218X_RTDMA_VIP_WATERMARK, 0x00000008 },
     { W218X_RTDMA_VIP_STA_ACK, 0x00000100 },
     { W218X_RTDMA_VP_WR_WATERMARK, 0x00000008 },
@@ -230,7 +227,39 @@ static const ChannelConfig CHANNEL_CONFIGS[W218X_CHANNELS] = {
     },
 };
 
-uint32_t w218x_mm_read(W218xState *s, uint32_t offset) {
+/* The bits of a media DSP in the registers of the chip. */
+struct DspLines {
+    uint32_t reset;
+    uint32_t interrupt_mask;
+    uint32_t interrupt_status;
+};
+
+static const DspLines DSP_LINES[W218X_DSPS] = {
+    { W218X_RBBM_SOFT_RESET_DSP0, W218X_DSP_INT_MASK_DSP0_INT_MASK, W218X_GEN_INT_STATUS_DSP0_INT_STAT },
+    { W218X_RBBM_SOFT_RESET_DSP1, W218X_DSP_INT_MASK_DSP1_INT_MASK, W218X_GEN_INT_STATUS_DSP1_INT_STAT },
+};
+
+static AtiDsp *w218x_find_dsp(W218xState *s, uint32_t offset, uint32_t *block_offset) {
+    for (int i = 0; i < W218X_DSPS; i++) {
+        *block_offset = offset - (W218X_DSP0_CTRL_UNK00 + i * DSP_BLOCK_STRIDE);
+        if (*block_offset < ATI_DSP_BLOCK_SIZE)
+            return s->dsps[i];
+    }
+    return NULL;
+}
+
+/* Measured on a W2182: the last semaphore state of a DSP block shows up in the registers outside that block. */
+static uint32_t w218x_get_semaphore_read_bus(W218xState *s, const AtiDsp *accessed) {
+    uint32_t value = 0;
+
+    for (int i = 0; i < W218X_DSPS; i++) {
+        if (s->dsps[i] != accessed)
+            value |= ati_dsp_get_read_bus(s->dsps[i]);
+    }
+    return value;
+}
+
+static uint32_t w218x_mm_read_register(W218xState *s, uint32_t offset) {
     uint32_t value = 0;
 
     switch (offset) {
@@ -308,6 +337,15 @@ uint32_t w218x_mm_read(W218xState *s, uint32_t offset) {
                 value = s->mm[offset / 4];
             break;
     }
+    return value;
+}
+
+uint32_t w218x_mm_read(W218xState *s, uint32_t offset) {
+    uint32_t block_offset;
+    AtiDsp *dsp = w218x_find_dsp(s, offset, &block_offset);
+    uint32_t value = dsp ? ati_dsp_read(dsp, block_offset) : w218x_mm_read_register(s, offset);
+
+    value |= w218x_get_semaphore_read_bus(s, dsp);
     DEBUG_IO_READ(&s->dbg, offset, 4, value);
     return value;
 }
@@ -325,11 +363,24 @@ static void w218x_sdram_update(W218xState *s) {
     if (is_enabled && (control & W218X_MEM_EXT_CNTL_MEM_POWER_DOWN))
         status |= W218X_MC_STATUS_MEM_POWER_DOWN_STAT;
     s->mm[W218X_MC_STATUS / 4] = status;
+    memory_region_set_enabled(&s->sdram_region,
+        s->sdram_started && !(control & W218X_MEM_EXT_CNTL_MEM_POWER_DOWN));
+}
+
+static uint32_t w218x_get_masked_dsp_interrupts(W218xState *s) {
+    uint32_t mask = 0;
+
+    for (int i = 0; i < W218X_DSPS; i++) {
+        if (s->mm[W218X_DSP_INT_MASK / 4] & DSP_LINES[i].interrupt_mask)
+            mask |= DSP_LINES[i].interrupt_status;
+    }
+    return mask;
 }
 
 void w218x_irq_update(W218xState *s) {
     uint32_t cif_cntl = s->mm[W218X_CIF_CNTL / 4];
-    bool is_pending = (s->mm[W218X_GEN_INT_STATUS / 4] & s->mm[W218X_GEN_INT_CNTL / 4]) != 0;
+    uint32_t status = s->mm[W218X_GEN_INT_STATUS / 4] & ~w218x_get_masked_dsp_interrupts(s);
+    bool is_pending = (status & s->mm[W218X_GEN_INT_CNTL / 4]) != 0;
     int level = PIN_NET_LEAK_LOW;
 
     if (is_pending && (cif_cntl & W218X_CIF_CNTL_INTB_OE)) {
@@ -348,14 +399,45 @@ void w218x_irq_update(W218xState *s) {
     qemu_set_irq(s->int0b_out, level);
 }
 
+static void w218x_handle_dsp_interrupt(void *opaque, int dsp, int level) {
+    W218xState *s = W218X(opaque);
+
+    if (!level)
+        return;
+    w218x_display_sync(s);
+    s->mm[W218X_GEN_INT_STATUS / 4] |= DSP_LINES[dsp].interrupt_status;
+    w218x_irq_update(s);
+}
+
+/* The core stops before this returns, and other vCPUs may use the device meanwhile. */
+static void w218x_dsp_set_reset(W218xState *s, int dsp, bool is_in_reset) {
+    if (is_in_reset == s->dsp_in_reset[dsp])
+        return;
+    s->dsp_in_reset[dsp] = is_in_reset;
+    qemu_set_irq(qdev_get_gpio_in_named(DEVICE(s->dsps[dsp]), "RESET", 0), is_in_reset);
+}
+
+static void w218x_dsp_update_reset(W218xState *s) {
+    for (int i = 0; i < W218X_DSPS; i++)
+        w218x_dsp_set_reset(s, i, (s->mm[W218X_RBBM_SOFT_RESET / 4] & DSP_LINES[i].reset) != 0);
+}
+
 static void w218x_handle_int0b_discharged(void *opaque) {
     w218x_irq_update(opaque);
 }
 
 /* The first halfword cycle already changes the register; the effects follow the complete register. */
 void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_complete) {
+    uint32_t block_offset;
+    AtiDsp *dsp = w218x_find_dsp(s, offset, &block_offset);
+
     if (is_complete)
         DEBUG_IO_WRITE(&s->dbg, offset, 4, value);
+    if (dsp) {
+        if (is_complete)
+            ati_dsp_write(dsp, block_offset, value);
+        return;
+    }
     if (!test_bit(offset / 4, s->mm_known))
         return;
 
@@ -510,6 +592,11 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
             }
             if (value & W218X_RBBM_SOFT_RESET_AUDIO)
                 w218x_audio_reset(s);
+            w218x_dsp_update_reset(s);
+            break;
+
+        case W218X_DSP_INT_MASK:
+            w218x_irq_update(s);
             break;
 
         case W218X_AUDIO_ENABLE:
@@ -592,10 +679,21 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
             w218x_audio_update(s);
             w218x_gpio_update(s);
             w218x_clock_update_camera(s);
+            w218x_clock_update_system(s);
+            break;
+
+        case W218X_SCLK_CNTL:
+        case W218X_PWRMGT_CNTL:
+        case W218X_PWRMGT_CNTL_2:
+            w218x_clock_update_system(s);
             break;
 
         case W218X_PLL_REF_FB_DIV:
         case W218X_PLL_CNTL:
+            w218x_clock_update_camera(s);
+            w218x_clock_update_system(s);
+            break;
+
         case W218X_VCLK_CNTL:
         case W218X_CAMERA_CNTL:
             w218x_clock_update_camera(s);
@@ -671,6 +769,15 @@ uint8_t *w218x_get_memory(W218xState *s, uint32_t address, uint32_t size) {
     return NULL;
 }
 
+void w218x_memory_written(W218xState *s, const uint8_t *memory, uint32_t size) {
+    bool is_sram = memory >= s->sram && memory < s->sram + W218X_SRAM_SIZE;
+    ram_addr_t start = is_sram ? memory_region_get_ram_addr(&s->sram_region) + (memory - s->sram)
+                               : memory_region_get_ram_addr(&s->sdram_region) + (memory - s->sdram);
+
+    if (physical_memory_range_includes_clean(start, size, 1 << DIRTY_MEMORY_CODE))
+        tb_invalidate_phys_range(NULL, start, start + size - 1);
+}
+
 static enum Swap w218x_get_swap(W218xState *s, uint32_t address) {
     if (w218x_is_mm(s, address))
         return (s->active_cif_cntl & W218X_CIF_CNTL_SWAP_REG) >> W218X_CIF_CNTL_SWAP_REG_SHIFT;
@@ -694,7 +801,11 @@ static void w218x_write_half(W218xState *s, uint32_t address, uint16_t value) {
     if (w218x_is_mm(s, address)) {
         w218x_mm_write_half(s, address, value);
     } else if (memory) {
-        stw_le_p(memory, value);
+        /* A program that is loaded again stays translated. */
+        if (lduw_le_p(memory) != value) {
+            stw_le_p(memory, value);
+            w218x_memory_written(s, memory, 2);
+        }
     } else {
         DEBUG_GUEST_ERROR(&s->dbg, "write to unmapped address %06X = %04X\n", address, value);
     }
@@ -728,6 +839,7 @@ static void w218x_write_byte(W218xState *s, uint32_t address, uint8_t value) {
         w218x_command_fifo_write_host(s, address & (W218X_MM_SIZE - 4), (uint32_t) value << ((address & 3) * 8), true);
     } else if (memory) {
         *memory = value;
+        w218x_memory_written(s, memory, 1);
     } else {
         DEBUG_GUEST_ERROR(&s->dbg, "write to unmapped address %06X = %02X\n", address, value);
     }
@@ -863,6 +975,8 @@ static uint16_t w218x_channel_read_data(W218xState *s, enum W218xChannelId id) {
 }
 
 static void w218x_reset_registers(W218xState *s) {
+    for (int i = 0; i < W218X_DSPS; i++)
+        w218x_dsp_set_reset(s, i, true);
     memset(s->mm, 0, sizeof(s->mm));
     for (size_t i = 0; i < ARRAY_SIZE(MM_RESET_VALUES); i++)
         s->mm[MM_RESET_VALUES[i].offset / 4] = MM_RESET_VALUES[i].value;
@@ -891,11 +1005,16 @@ static void w218x_reset_registers(W218xState *s) {
     w218x_audio_reset(s);
     s->overlay = (W218xOverlay) { };
     w218x_clock_update_camera(s);
+    w218x_clock_update_system(s);
     w218x_irq_update(s);
     w218x_display_update(s);
     w218x_tft_cli_update(s);
     w218x_gpio_update(s);
     w218x_lcd_pads_update(s);
+    memory_region_set_enabled(&s->sdram_region, false);
+    for (int i = 0; i < W218X_DSPS; i++)
+        device_cold_reset(DEVICE(s->dsps[i]));
+    w218x_dsp_update_reset(s);
 }
 
 static uint8_t w218x_get_power_mode(W218xState *s) {
@@ -1051,22 +1170,102 @@ static void w218x_handle_resetb(void *opaque, int _n, int level) {
 static void w218x_reset(DeviceState *dev) {
     W218xState *s = W218X(dev);
 
-    memset(s->sram, 0, sizeof(s->sram));
-    memset(s->sdram, 0, sizeof(s->sdram));
     memset(s->cp.ram_lo, 0, sizeof(s->cp.ram_lo));
     memset(s->cp.ram_hi, 0, sizeof(s->cp.ram_hi));
     s->cp.regs = (W218xCpRegs) { };
     w218x_reset_registers(s);
+    memset(s->sram, 0, W218X_SRAM_SIZE);
+    w218x_memory_written(s, s->sram, W218X_SRAM_SIZE);
+    memset(s->sdram, 0, W218X_SDRAM_SIZE);
+    w218x_memory_written(s, s->sdram, W218X_SDRAM_SIZE);
     qemu_set_irq(s->waitb_out, PIN_NET_RELEASED);
 }
 
-static void w218x_realize(DeviceState *dev, Error **_errp) {
+/* The MM registers on the bus of the media DSPs. Measured on a W2182: CHIP_ID reads 0 there. */
+static uint64_t w218x_dsp_registers_read(void *opaque, hwaddr offset, unsigned size) {
+    W218xState *s = opaque;
+    uint32_t reg = offset & ~3;
+
+    w218x_engine_sync(s);
+    uint32_t value = reg == W218X_CHIP_ID ? 0 : w218x_mm_read(s, reg);
+    return extract32(value, (offset & 3) * 8, size * 8);
+}
+
+/* A value that changes nothing in the register; a narrow write takes the bytes it does not write from here. */
+static uint32_t w218x_get_neutral_value(W218xState *s, uint32_t offset) {
+    uint32_t block_offset;
+    AtiDsp *dsp = w218x_find_dsp(s, offset, &block_offset);
+
+    if (dsp)
+        return ati_dsp_get_neutral_value(dsp, block_offset);
+
+    switch (offset) {
+        case W218X_GEN_INT_STATUS:
+        case W218X_RTDMA_VIP_STA_ACK:
+        case W218X_RTDMA_VP_WR_STA_ACK:
+        case W218X_RTDMA_VP_RD_STA_ACK:
+        case W218X_RTDMA_VIP_BUF_STATUS:
+        case W218X_RTDMA_VP_WR_BUF_STATUS:
+            return 0;
+        case W218X_TIMER_COUNT:
+            return w218x_timer_get_count(s, w218x_clock_get_reference_ticks(s));
+    }
+    return s->mm[offset / 4];
+}
+
+static void w218x_dsp_registers_write(void *opaque, hwaddr offset, uint64_t value, unsigned size) {
+    W218xState *s = opaque;
+    uint32_t reg = offset & ~3;
+
+    w218x_engine_sync(s);
+    if (size < 4)
+        value = deposit32(w218x_get_neutral_value(s, reg), (offset & 3) * 8, size * 8, value);
+    w218x_mm_write(s, reg, value, true);
+}
+
+static const MemoryRegionOps w218x_dsp_registers_ops = {
+    .read = w218x_dsp_registers_read,
+    .write = w218x_dsp_registers_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+};
+
+static bool w218x_realize_dsps(W218xState *s, Error **errp) {
+    for (int i = 0; i < W218X_DSPS; i++) {
+        DeviceState *dsp = DEVICE(s->dsps[i]);
+
+        qdev_prop_set_uint8(dsp, "index", i);
+        object_property_set_link(OBJECT(dsp), "memory", OBJECT(&s->memory), &error_abort);
+        object_property_set_link(OBJECT(dsp), "registers", OBJECT(&s->dsp_registers), &error_abort);
+        qdev_connect_clock_in(dsp, "SCLK", s->sclk);
+        if (!qdev_realize(dsp, NULL, errp))
+            return false;
+        qdev_connect_gpio_out_named(dsp, "INT", 0, qdev_get_gpio_in_named(DEVICE(s), "DSP_INT", i));
+    }
+    return true;
+}
+
+static bool w218x_realize_memory(W218xState *s, Error **errp) {
+    if (!memory_region_init_ram(&s->sram_region, OBJECT(s), "w218x-sram", W218X_SRAM_SIZE, errp) ||
+        !memory_region_init_ram(&s->sdram_region, OBJECT(s), "w218x-sdram", W218X_SDRAM_SIZE, errp)) {
+        return false;
+    }
+    s->sram = memory_region_get_ram_ptr(&s->sram_region);
+    s->sdram = memory_region_get_ram_ptr(&s->sdram_region);
+    memory_region_add_subregion(&s->memory, SRAM_BASE, &s->sram_region);
+    memory_region_add_subregion(&s->memory, SDRAM_BASE, &s->sdram_region);
+    memory_region_set_enabled(&s->sdram_region, false);
+    return true;
+}
+
+static void w218x_realize(DeviceState *dev, Error **errp) {
     W218xState *s = W218X(dev);
 
     s->mm_known = bitmap_new(W218X_MM_COUNT);
     for (size_t i = 0; i < w218x_debug_regs.count; i++)
         set_bit(w218x_debug_regs.regs[i].offset / 4, s->mm_known);
     debug_channel_init_device_regs(&s->dbg, dev, &w218x_debug_regs);
+    if (w218x_realize_memory(s, errp))
+        w218x_realize_dsps(s, errp);
 }
 
 static void w218x_unrealize(DeviceState *dev) {
@@ -1125,6 +1324,18 @@ static void w218x_init(Object *obj) {
     w218x_preview_init(s);
     w218x_audio_init(s);
     s->vip0clko = qdev_init_clock_out(dev, "VIP0CLKO");
+    s->sclk = qdev_init_clock_out(dev, "SCLK");
+    memory_region_init(&s->memory, obj, "w218x-memory", CHIP_MEMORY_SIZE);
+    memory_region_init_io(&s->dsp_registers, obj, &w218x_dsp_registers_ops, s, "w218x-dsp-registers", W218X_MM_SIZE);
+    for (int i = 0; i < W218X_DSPS; i++) {
+        char *name = g_strdup_printf("DSP%d", i);
+
+        s->dsps[i] = ATI_DSP(object_new(TYPE_ATI_DSP));
+        DEVICE(s->dsps[i])->id = name;
+        object_property_add_child(obj, name, OBJECT(s->dsps[i]));
+        object_unref(OBJECT(s->dsps[i]));
+    }
+    qdev_init_gpio_in_named(dev, w218x_handle_dsp_interrupt, "DSP_INT", W218X_DSPS);
     w218x_engine_init(s);
 }
 

@@ -334,7 +334,7 @@ static void machine_class_init(ObjectClass *oc, const void *data) {
 	MachineClass *mc = MACHINE_CLASS(oc);
 	mc->desc = "Generic board described by a TOML config";
 	mc->init = board_machine_init;
-	mc->tcg_device_cpus = 1;
+	mc->tcg_device_cpus = 3;
 	object_class_property_add_link(oc, "gsm-network", TYPE_GSM_NETWORK, offsetof(board_machine_t, gsm_network),
 		object_property_allow_set_link, OBJ_PROP_LINK_STRONG);
 	object_class_property_add_bool(oc, "quirks", machine_get_quirks, machine_set_quirks);

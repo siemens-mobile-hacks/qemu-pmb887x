@@ -81,8 +81,10 @@ static void jpeg_write_byte(W218xState *s, uint8_t value) {
     }
 
     uint8_t *memory = w218x_get_memory(s, output.y + jpeg->buffer_bytes, 1);
-    if (memory)
+    if (memory) {
         *memory = value;
+        w218x_memory_written(s, memory, 1);
+    }
     jpeg->buffer_bytes++;
     jpeg->stream_bytes++;
 }

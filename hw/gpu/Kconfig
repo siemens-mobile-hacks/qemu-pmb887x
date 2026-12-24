@@ -10,9 +10,14 @@ config S1D13732
     bool
     depends on SSI
 
+config ATI_DSP
+    bool
+    select XTENSA_DEVICE
+
 config W218X
     bool
     depends on SSI
     depends on I2C
+    select ATI_DSP
     select CAMERA_BUS
     select MEMORY_BUS
