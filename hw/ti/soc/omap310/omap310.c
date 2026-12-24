@@ -243,8 +243,11 @@ static void soc_prepare_module(Omap310Soc *p, size_t index) {
         qdev_connect_clock_in(DEVICE(sbd), "clk", qdev_get_clock_out(soc_get_device(p, "CLKM"), mod->clock));
     for (size_t i = 0; i < mod->irqs_count; i++)
         sysbus_connect_irq(sbd, i, soc_get_irq(p, mod->irqs[i]));
-    if (strcmp(mod->name, "CONFIG") == 0)
+    if (strcmp(mod->name, "CONFIG") == 0) {
         soc_configure_config(DEVICE(sbd));
+    } else if (strcmp(mod->name, "DMA") == 0) {
+        object_property_set_link(OBJECT(sbd), "downstream", OBJECT(get_system_memory()), &error_abort);
+    }
     soc_wire_due(p, index, false);
 }
 

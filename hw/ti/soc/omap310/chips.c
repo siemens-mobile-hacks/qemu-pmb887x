@@ -17,6 +17,8 @@ static const int omap310_uart3_irqs[] = { 15 };
 
 static const int omap310_gpio_irqs[] = { 14 };
 
+static const int omap310_lcdc_irqs[] = { 31 };
+
 static const int omap310_timer1_irqs[] = { 26 };
 
 static const int omap310_timer2_irqs[] = { 30 };
@@ -24,6 +26,8 @@ static const int omap310_timer2_irqs[] = { 30 };
 static const int omap310_timer3_irqs[] = { 16 };
 
 static const int omap310_wdt_irqs[] = { 27 };
+
+static const int omap310_dma_irqs[] = { 19, 20, 21, 22, 23, 24, 25 };
 
 static const Omap310ChipModule omap310_modules[] = {
     { "UART_TIPB_SWITCH",   "ti-uart-tipb-switch",  0xFFFBC800, "",             NULL,                   0 },
@@ -40,11 +44,13 @@ static const Omap310ChipModule omap310_modules[] = {
     { "TIMER32K",           "ti-timer32k",          0xFFFB9000, "",             omap310_timer32k_irqs,  ARRAY_SIZE(omap310_timer32k_irqs) },
     { "UART3",              "ti-uart",              0xFFFB9800, "",             omap310_uart3_irqs,     ARRAY_SIZE(omap310_uart3_irqs) },
     { "GPIO",               "ti-gpio",              0xFFFCE000, "ARM_GPIO_CK",  omap310_gpio_irqs,      ARRAY_SIZE(omap310_gpio_irqs) },
+    { "LCDC",               "ti-lcdc",              0xFFFEC000, "LCD_CK",       omap310_lcdc_irqs,      ARRAY_SIZE(omap310_lcdc_irqs) },
     { "TIMER1",             "ti-timer",             0xFFFEC500, "MPUTIM_CK",    omap310_timer1_irqs,    ARRAY_SIZE(omap310_timer1_irqs) },
     { "TIMER2",             "ti-timer",             0xFFFEC600, "MPUTIM_CK",    omap310_timer2_irqs,    ARRAY_SIZE(omap310_timer2_irqs) },
     { "TIMER3",             "ti-timer",             0xFFFEC700, "MPUTIM_CK",    omap310_timer3_irqs,    ARRAY_SIZE(omap310_timer3_irqs) },
     { "WDT",                "ti-wdt",               0xFFFEC800, "MPUWD_CK",     omap310_wdt_irqs,       ARRAY_SIZE(omap310_wdt_irqs) },
     { "TC",                 "ti-tc",                0xFFFECC00, "TC_CK",        NULL,                   0 },
+    { "DMA",                "ti-dma",               0xFFFED800, "",             omap310_dma_irqs,       ARRAY_SIZE(omap310_dma_irqs) },
 };
 
 static const Omap310ChipDedicatedPin omap310_dedicated_pins[] = {
@@ -105,6 +111,26 @@ static const Omap310ChipDedicatedPin omap310_dedicated_pins[] = {
     { "KB_R2",      "MPUIO",    "KB_R2",        OMAP310_PULL_NONE },
     { "KB_R3",      "MPUIO",    "KB_R3",        OMAP310_PULL_NONE },
     { "KB_R4",      "MPUIO",    "KB_R4",        OMAP310_PULL_NONE },
+    { "LCD_AC",     "LCDC",     "LCD_AC",       OMAP310_PULL_NONE },
+    { "LCD_HS",     "LCDC",     "LCD_HS",       OMAP310_PULL_NONE },
+    { "LCD_P0",     "LCDC",     "LCD_P0",       OMAP310_PULL_NONE },
+    { "LCD_P1",     "LCDC",     "LCD_P1",       OMAP310_PULL_NONE },
+    { "LCD_P10",    "LCDC",     "LCD_P10",      OMAP310_PULL_NONE },
+    { "LCD_P11",    "LCDC",     "LCD_P11",      OMAP310_PULL_NONE },
+    { "LCD_P12",    "LCDC",     "LCD_P12",      OMAP310_PULL_NONE },
+    { "LCD_P13",    "LCDC",     "LCD_P13",      OMAP310_PULL_NONE },
+    { "LCD_P14",    "LCDC",     "LCD_P14",      OMAP310_PULL_NONE },
+    { "LCD_P15",    "LCDC",     "LCD_P15",      OMAP310_PULL_NONE },
+    { "LCD_P2",     "LCDC",     "LCD_P2",       OMAP310_PULL_NONE },
+    { "LCD_P3",     "LCDC",     "LCD_P3",       OMAP310_PULL_NONE },
+    { "LCD_P4",     "LCDC",     "LCD_P4",       OMAP310_PULL_NONE },
+    { "LCD_P5",     "LCDC",     "LCD_P5",       OMAP310_PULL_NONE },
+    { "LCD_P6",     "LCDC",     "LCD_P6",       OMAP310_PULL_NONE },
+    { "LCD_P7",     "LCDC",     "LCD_P7",       OMAP310_PULL_NONE },
+    { "LCD_P8",     "LCDC",     "LCD_P8",       OMAP310_PULL_NONE },
+    { "LCD_P9",     "LCDC",     "LCD_P9",       OMAP310_PULL_NONE },
+    { "LCD_PCLK",   "LCDC",     "LCD_PCLK",     OMAP310_PULL_NONE },
+    { "LCD_VS",     "LCDC",     "LCD_VS",       OMAP310_PULL_NONE },
     { "MPUIO1",     "MPUIO",    "MPUIO1",       OMAP310_PULL_NONE },
     { "SDRAM_D0",   "TC",       "SDRAM_D0",     OMAP310_PULL_NONE },
     { "SDRAM_D1",   "TC",       "SDRAM_D1",     OMAP310_PULL_NONE },
@@ -392,6 +418,8 @@ static const Omap310ChipWire omap310_wires[] = {
     { OMAP310_CHIP_CLOCK,   "CLKM",             "TIPB_CK",          0,  "TC",               "TIPB_CK",          0 },
     { OMAP310_CHIP_CLOCK,   "CLKM",             "TIPB_CK",          0,  "GPIO",             "TIPB_CK",          0 },
     { OMAP310_CHIP_CLOCK,   "CLKM",             "TIPB_CK",          0,  "MPUIO",            "TIPB_CK",          0 },
+    { OMAP310_CHIP_CLOCK,   "CLKM",             "TIPB_CK",          0,  "LCDC",             "TIPB_CK",          0 },
+    { OMAP310_CHIP_CLOCK,   "CLKM",             "TIPB_CK",          0,  "DMA",              "TIPB_CK",          0 },
     { OMAP310_CHIP_CLOCK,   "DSP_CLKM",         "DSPXOR_CK",        0,  "UART1",            "CLKIN_DSP",        0 },
     { OMAP310_CHIP_CLOCK,   "DSP_CLKM",         "DSPXOR_CK",        0,  "UART2",            "CLKIN_DSP",        0 },
     { OMAP310_CHIP_CLOCK,   "DSP_CLKM",         "DSPXOR_CK",        0,  "UART3",            "CLKIN_DSP",        0 },
@@ -405,6 +433,7 @@ static const Omap310ChipWire omap310_wires[] = {
     { OMAP310_CHIP_CLOCK,   "CONFIG",           "UART2_CK",         0,  "UART2",            "clk",              0 },
     { OMAP310_CHIP_CLOCK,   "CONFIG",           "UART3_CK",         0,  "UART3",            "clk",              0 },
     { OMAP310_CHIP_LINK,    "CLKM",             "cpu",              0,  "CPU",              "",                 0 },
+    { OMAP310_CHIP_LINK,    "LCDC",             "dma",              0,  "DMA",              "",                 0 },
 };
 
 const Omap310Chip omap310_chip = {
