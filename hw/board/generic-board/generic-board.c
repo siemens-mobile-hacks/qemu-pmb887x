@@ -11,7 +11,6 @@
 #include "system/runstate.h"
 #include "system/system.h"
 #include "hw/core/irq.h"
-#include "hw/arm/machines-qom.h"
 #include "hw/core/pin-group.h"
 #include "hw/core/pin-net.h"
 #include "hw/gsm/gsm-network.h"
@@ -362,11 +361,6 @@ static const TypeInfo board_machine_types[] = {
 		.instance_init = machine_instance_init,
 		.instance_finalize = machine_instance_finalize,
 		.class_init = machine_class_init,
-		.interfaces = (const InterfaceInfo[]) {
-			{ TYPE_TARGET_ARM_MACHINE },
-			{ TYPE_TARGET_AARCH64_MACHINE },
-			{ }
-		},
 	},
 };
 

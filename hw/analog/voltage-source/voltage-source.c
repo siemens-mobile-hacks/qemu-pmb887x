@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/analog/analog-wire.h"
+#include "qapi/qapi-builtin-type-infos.h"
 #include "qapi/visitor.h"
 
 #define TYPE_VOLTAGE_SOURCE "voltage-source"
@@ -34,8 +35,8 @@ static void voltage_source_init(Object *obj) {
 }
 
 static void voltage_source_class_init(ObjectClass *klass, const void *_data) {
-    object_class_property_add(klass, "voltage", "uint32", voltage_source_get_voltage, voltage_source_set_voltage,
-        NULL, NULL);
+    object_class_property_add(klass, "voltage", "uint32", &uint32_type_info,
+        voltage_source_get_voltage, voltage_source_set_voltage, NULL, NULL);
 }
 
 static const TypeInfo voltage_source_types[] = {

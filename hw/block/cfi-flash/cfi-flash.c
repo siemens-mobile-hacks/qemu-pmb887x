@@ -2,6 +2,7 @@
 #include "qemu/osdep.h"
 #include <glib/gstdio.h>
 #include "qapi/error.h"
+#include "qapi/qapi-builtin-type-infos.h"
 #include "qapi/visitor.h"
 #include "qemu/error-report.h"
 #include "qemu/main-loop.h"
@@ -913,7 +914,7 @@ static void cfi_flash_class_init(ObjectClass *klass, const void *data) {
     device_class_set_legacy_reset(dc, cfi_flash_device_reset);
     dc->realize = cfi_flash_realize;
     set_bit(DEVICE_CATEGORY_STORAGE, dc->categories);
-    object_class_property_add(klass, "size", "uint32", cfi_flash_get_size, NULL, NULL, NULL);
+    object_class_property_add(klass, "size", "uint32", &uint32_type_info, cfi_flash_get_size, NULL, NULL, NULL);
 }
 
 static const TypeInfo cfi_flash_info = {

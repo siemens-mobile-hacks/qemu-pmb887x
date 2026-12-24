@@ -2,6 +2,7 @@
 #include "qemu/osdep.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/analog/analog-wire.h"
+#include "qapi/qapi-builtin-type-infos.h"
 #include "qapi/visitor.h"
 
 #define TYPE_BATTERY "battery"
@@ -48,7 +49,8 @@ static const Property battery_properties[] = {
 
 static void battery_class_init(ObjectClass *klass, const void *_data) {
     device_class_set_props(DEVICE_CLASS(klass), battery_properties);
-    object_class_property_add(klass, "voltage", "uint32", battery_get_voltage, battery_set_voltage, NULL, NULL);
+    object_class_property_add(klass, "voltage", "uint32", &uint32_type_info,
+        battery_get_voltage, battery_set_voltage, NULL, NULL);
 }
 
 static const TypeInfo battery_types[] = {
