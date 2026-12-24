@@ -99,8 +99,6 @@ static void vip_capture_line(W218xState *s, uint8_t *stream) {
     } else {
         vip_write_packed_line(s, &planes, stream);
     }
-    vip->line++;
-    vip->buffer_line++;
 }
 
 static void vip_finish_buffer(W218xState *s) {
@@ -108,8 +106,12 @@ static void vip_finish_buffer(W218xState *s) {
     uint32_t buffer = vip->buffer;
     uint32_t lines = vip->buffer_line;
 
-    vip->buffer = w218x_rtdma_get_next_buffer(s, W218X_RTDMA_VIP, buffer);
     vip->buffer_line = 0;
+    if (!vip->has_buffer) {
+        w218x_rtdma_drop_buffer(s, W218X_RTDMA_VIP);
+        return;
+    }
+    vip->buffer = w218x_rtdma_get_next_buffer(s, W218X_RTDMA_VIP, buffer);
     w218x_rtdma_finish_buffer(s, W218X_RTDMA_VIP, buffer);
     w218x_preview_handle_vip_buffer(s, buffer, lines);
 }
@@ -127,8 +129,12 @@ static void vip_finish_frame(W218xState *s) {
 static void vip_capture_lines(W218xState *s) {
     g_autofree uint8_t *stream = g_malloc0(s->vip.line_bytes);
 
-    for (uint32_t i = 0; i < s->vip.event_lines; i++)
-        vip_capture_line(s, stream);
+    for (uint32_t i = 0; i < s->vip.event_lines; i++) {
+        if (s->vip.has_buffer)
+            vip_capture_line(s, stream);
+        s->vip.line++;
+        s->vip.buffer_line++;
+    }
 }
 
 /* Measured on a W2182: the capture loses the lines that would replace lines the preview scaler has not read yet. */
@@ -136,7 +142,12 @@ static void vip_handle_lines(void *opaque) {
     W218xState *s = opaque;
     W218xVip *vip = &s->vip;
 
-    if (vip->buffer_line == 0 && w218x_preview_has_unread_lines(s, vip->buffer, vip->event_lines)) {
+    bool is_buffer_start = vip->buffer_line == 0;
+    if (is_buffer_start)
+        vip->has_buffer = w218x_rtdma_find_buffer(s, W218X_RTDMA_VIP, &vip->buffer);
+
+    bool can_overwrite_lines = is_buffer_start && vip->has_buffer;
+    if (can_overwrite_lines && w218x_preview_has_unread_lines(s, vip->buffer, vip->event_lines)) {
         vip->line += vip->event_lines;
     } else {
         vip_capture_lines(s);

@@ -6,6 +6,7 @@
 
 /* The register blocks of the channels have the layout of channel 0. */
 #define CHANNEL_STRIDE (W218X_RTDMA_VP_WR_BUF - W218X_RTDMA_VIP_BUF)
+#define OWNERSHIP_STRIDE (W218X_RTDMA_VP_WR_BUF_STATUS - W218X_RTDMA_VIP_BUF_STATUS)
 #define PLANE_POINTER_BYTES 4
 #define BUFFER_POINTERS_BYTES (W218X_RTDMA_VIP_BUF1_Y_PNTR - W218X_RTDMA_VIP_BUF0_Y_PNTR)
 #define STATUS_ACKNOWLEDGED (W218X_RTDMA_VIP_STA_ACK_INT_STA | W218X_RTDMA_VIP_STA_ACK_BUF0_STA | \
@@ -51,6 +52,76 @@ uint32_t w218x_rtdma_get_last_filled_buffer(W218xState *s, enum W218xRtdmaChanne
     return (*rtdma_get_status(s, channel) & W218X_RTDMA_VIP_STA_ACK_INT_BUF) >> W218X_RTDMA_VIP_STA_ACK_INT_BUF_SHIFT;
 }
 
+/* Only the channels 0 and 1 own buffers. */
+static uint32_t *rtdma_get_busy_buffers(W218xState *s, enum W218xRtdmaChannel channel) {
+    return &s->mm[(W218X_RTDMA_VIP_BUF_STATUS + channel * OWNERSHIP_STRIDE) / 4];
+}
+
+/* Measured on a W2182: channel 0 passes busy buffers over, channel 1 writes to them and drops only on request. */
+bool w218x_rtdma_find_buffer(W218xState *s, enum W218xRtdmaChannel channel, uint32_t *buffer) {
+    uint32_t config = w218x_rtdma_get_register(s, channel, W218X_RTDMA_VIP_BUF);
+    uint32_t busy = *rtdma_get_busy_buffers(s, channel);
+
+    if (!(config & W218X_RTDMA_VIP_BUF_SKIP_BUSY))
+        return true;
+    if (channel == W218X_RTDMA_VP_WR)
+        return !(config & W218X_RTDMA_VP_WR_BUF_DROP_BUSY) || busy != W218X_RTDMA_VP_WR_BUF_STATUS_BUSY;
+
+    uint32_t candidate = *buffer;
+    for (uint32_t i = 0; i < W218X_RTDMA_BUFFERS; i++) {
+        if (!(busy & BIT(candidate))) {
+            *buffer = candidate;
+            return true;
+        }
+        candidate = w218x_rtdma_get_next_buffer(s, channel, candidate);
+    }
+    return false;
+}
+
+void w218x_rtdma_release_buffers(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffers) {
+    *rtdma_get_busy_buffers(s, channel) &= ~buffers;
+}
+
+void w218x_rtdma_release_all(W218xState *s, enum W218xRtdmaChannel channel) {
+    *rtdma_get_busy_buffers(s, channel) = 0;
+    s->rtdma_has_filled[channel] = false;
+}
+
+static void rtdma_mark_busy(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffer) {
+    uint32_t *busy = rtdma_get_busy_buffers(s, channel);
+    uint32_t config = w218x_rtdma_get_register(s, channel, W218X_RTDMA_VIP_BUF);
+
+    *busy |= BIT(buffer);
+    if (!s->rtdma_has_filled[channel])
+        *busy |= (config & W218X_RTDMA_VIP_BUF_BUSY_INIT) >> W218X_RTDMA_VIP_BUF_BUSY_INIT_SHIFT;
+    s->rtdma_has_filled[channel] = true;
+}
+
+/* Measured on a W2182: only channel 1 reports its buffers here, and a full FIFO loses the new ones. */
+static void rtdma_push_done(W218xState *s, uint32_t buffer) {
+    W218xRtdmaFifo *fifo = &s->rtdma_done;
+    uint32_t *count = &s->mm[W218X_RTDMA_VP_WR_DONE_COUNT / 4];
+
+    if (*count == W218X_RTDMA_BUFFERS)
+        return;
+    fifo->buffers[(fifo->read_index + *count) % W218X_RTDMA_BUFFERS] = buffer;
+    (*count)++;
+}
+
+/* Measured on a W2182: an empty FIFO repeats the entry that was read last. */
+uint32_t w218x_rtdma_pop_done(W218xState *s) {
+    W218xRtdmaFifo *fifo = &s->rtdma_done;
+    uint32_t *count = &s->mm[W218X_RTDMA_VP_WR_DONE_COUNT / 4];
+
+    if (!*count)
+        return fifo->buffers[(fifo->read_index + W218X_RTDMA_BUFFERS - 1) % W218X_RTDMA_BUFFERS];
+
+    uint32_t buffer = fifo->buffers[fifo->read_index];
+    fifo->read_index = (fifo->read_index + 1) % W218X_RTDMA_BUFFERS;
+    (*count)--;
+    return buffer;
+}
+
 void w218x_rtdma_set_idle(W218xState *s, enum W218xRtdmaChannel channel, bool is_idle) {
     uint32_t *status = rtdma_get_status(s, channel);
 
@@ -61,15 +132,29 @@ void w218x_rtdma_set_idle(W218xState *s, enum W218xRtdmaChannel channel, bool is
     }
 }
 
+static void rtdma_count_frame(uint32_t *status) {
+    uint32_t count = *status + (1 << W218X_RTDMA_VIP_STA_ACK_FRAME_COUNT_SHIFT);
+
+    *status &= ~W218X_RTDMA_VIP_STA_ACK_FRAME_COUNT;
+    *status |= count & W218X_RTDMA_VIP_STA_ACK_FRAME_COUNT;
+}
+
+void w218x_rtdma_drop_buffer(W218xState *s, enum W218xRtdmaChannel channel) {
+    rtdma_count_frame(rtdma_get_status(s, channel));
+}
+
 void w218x_rtdma_finish_buffer(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffer) {
     uint32_t *status = rtdma_get_status(s, channel);
-    uint32_t count = *status & W218X_RTDMA_VIP_STA_ACK_FRAME_COUNT;
 
     /* Measured on a W2182: the read channel does not count its buffers. */
-    if (channel != W218X_RTDMA_VP_RD)
-        count = (count + (1 << W218X_RTDMA_VIP_STA_ACK_FRAME_COUNT_SHIFT)) & W218X_RTDMA_VIP_STA_ACK_FRAME_COUNT;
-    *status &= ~(W218X_RTDMA_VIP_STA_ACK_FRAME_COUNT | W218X_RTDMA_VIP_STA_ACK_INT_BUF);
-    *status |= count | (buffer << W218X_RTDMA_VIP_STA_ACK_INT_BUF_SHIFT);
+    if (channel != W218X_RTDMA_VP_RD) {
+        rtdma_count_frame(status);
+        rtdma_mark_busy(s, channel, buffer);
+    }
+    if (channel == W218X_RTDMA_VP_WR)
+        rtdma_push_done(s, buffer);
+    *status &= ~W218X_RTDMA_VIP_STA_ACK_INT_BUF;
+    *status |= buffer << W218X_RTDMA_VIP_STA_ACK_INT_BUF_SHIFT;
     *status |= W218X_RTDMA_VIP_STA_ACK_BUF0_STA << buffer;
     *status |= W218X_RTDMA_VIP_STA_ACK_INT_STA | W218X_RTDMA_VIP_STA_ACK_BUF_DONE;
 
@@ -85,4 +170,7 @@ void w218x_rtdma_acknowledge(W218xState *s, enum W218xRtdmaChannel channel, uint
 
 void w218x_rtdma_reset(W218xState *s, enum W218xRtdmaChannel channel) {
     *rtdma_get_status(s, channel) = W218X_RTDMA_VIP_STA_ACK_IDLE;
+    s->rtdma_has_filled[channel] = false;
+    if (channel == W218X_RTDMA_VP_WR)
+        s->rtdma_done = (W218xRtdmaFifo) { };
 }

@@ -294,6 +294,10 @@ uint32_t w218x_mm_read(W218xState *s, uint32_t offset) {
             value = w218x_lcd_pads_read(s);
             break;
 
+        case W218X_RTDMA_VP_WR_DONE_FIFO:
+            value = w218x_rtdma_pop_done(s);
+            break;
+
         default:
             if (test_bit(offset / 4, s->mm_known))
                 value = s->mm[offset / 4];
@@ -355,6 +359,10 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
         case W218X_REVISION_ID:
         case W218X_MC_STATUS:
         case W218X_CP_RB_RPTR:
+        case W218X_RTDMA_VIP_DONE_COUNT:
+        case W218X_RTDMA_VIP_DONE_FIFO:
+        case W218X_RTDMA_VP_WR_DONE_COUNT:
+        case W218X_RTDMA_VP_WR_DONE_FIFO:
             return;
 
         case W218X_GEN_INT_STATUS:
@@ -416,6 +424,16 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
             w218x_rtdma_acknowledge(s, W218X_RTDMA_VP_RD, value);
             return;
 
+        case W218X_RTDMA_VIP_BUF_STATUS:
+            if (is_complete)
+                w218x_rtdma_release_buffers(s, W218X_RTDMA_VIP, value);
+            return;
+
+        case W218X_RTDMA_VP_WR_BUF_STATUS:
+            if (is_complete)
+                w218x_rtdma_release_buffers(s, W218X_RTDMA_VP_WR, value);
+            return;
+
         case W218X_TIMER_COUNT:
         case W218X_TIMER_CNTL:
             w218x_timer_sync(s);
@@ -467,6 +485,14 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
                 w218x_preview_reset(s);
                 w218x_jpeg_reset(s);
             }
+            break;
+
+        case W218X_RTDMA_VIP_BUF:
+            w218x_rtdma_release_all(s, W218X_RTDMA_VIP);
+            break;
+
+        case W218X_RTDMA_VP_WR_BUF:
+            w218x_rtdma_release_all(s, W218X_RTDMA_VP_WR);
             break;
 
         case W218X_JM_QTABLE:

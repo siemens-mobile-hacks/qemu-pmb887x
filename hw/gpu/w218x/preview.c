@@ -336,7 +336,7 @@ static void preview_process_block_row(W218xState *s) {
         return;
     if (preview_is_encoder(s)) {
         preview_encode_block_row(s, &image);
-    } else {
+    } else if (!s->preview.is_output_dropped) {
         preview_write_block_row(s, &image);
     }
 }
@@ -353,8 +353,10 @@ static W218xPreviewConfig preview_read_config(W218xState *s) {
 static void preview_continue(W218xState *s, int64_t start_ns) {
     W218xPreview *preview = &s->preview;
 
-    if (preview->row == 0)
+    if (preview->row == 0) {
         preview->config = preview->next_config;
+        preview->is_output_dropped = !w218x_rtdma_find_buffer(s, W218X_RTDMA_VP_WR, &preview->output_buffer);
+    }
     if (preview->lines_ready < preview_get_block_input(s))
         return;
     if (!preview_is_supported(s)) {
@@ -380,6 +382,8 @@ static void preview_finish_output(W218xState *s) {
 
     if (preview_is_encoder(s)) {
         w218x_jpeg_finish(s);
+    } else if (s->preview.is_output_dropped) {
+        w218x_rtdma_drop_buffer(s, W218X_RTDMA_VP_WR);
     } else {
         s->preview.output_buffer = w218x_rtdma_get_next_buffer(s, W218X_RTDMA_VP_WR, buffer);
         w218x_rtdma_finish_buffer(s, W218X_RTDMA_VP_WR, buffer);

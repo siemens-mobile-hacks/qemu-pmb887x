@@ -590,7 +590,8 @@ static const DebugRegField w218x_rbbm_soft_reset_fields[] = {
     { "SOFT_RESET_SAB",     W218X_RBBM_SOFT_RESET_SOFT_RESET_SAB,   W218X_RBBM_SOFT_RESET_SOFT_RESET_SAB_SHIFT,     NULL,   0 },
     { "SOFT_RESET_I2C",     W218X_RBBM_SOFT_RESET_SOFT_RESET_I2C,   W218X_RBBM_SOFT_RESET_SOFT_RESET_I2C_SHIFT,     NULL,   0 },
     { "SOFT_RESET_QSPI",    W218X_RBBM_SOFT_RESET_SOFT_RESET_QSPI,  W218X_RBBM_SOFT_RESET_SOFT_RESET_QSPI_SHIFT,    NULL,   0 },
-    { "UNK16",              W218X_RBBM_SOFT_RESET_UNK16,            W218X_RBBM_SOFT_RESET_UNK16_SHIFT,              NULL,   0 },
+    { "AUDIO",              W218X_RBBM_SOFT_RESET_AUDIO,            W218X_RBBM_SOFT_RESET_AUDIO_SHIFT,              NULL,   0 },
+    { "UNK17",              W218X_RBBM_SOFT_RESET_UNK17,            W218X_RBBM_SOFT_RESET_UNK17_SHIFT,              NULL,   0 },
     { "DSP0",               W218X_RBBM_SOFT_RESET_DSP0,             W218X_RBBM_SOFT_RESET_DSP0_SHIFT,               NULL,   0 },
     { "DSP1",               W218X_RBBM_SOFT_RESET_DSP1,             W218X_RBBM_SOFT_RESET_DSP1_SHIFT,               NULL,   0 },
     { "UNK22",              W218X_RBBM_SOFT_RESET_UNK22,            W218X_RBBM_SOFT_RESET_UNK22_SHIFT,              NULL,   0 },
@@ -801,6 +802,8 @@ static const DebugRegField w218x_gen_int_cntl_fields[] = {
     { "CLI_ACTIVE_INT_EN",      W218X_GEN_INT_CNTL_CLI_ACTIVE_INT_EN,       W218X_GEN_INT_CNTL_CLI_ACTIVE_INT_EN_SHIFT,     NULL,   0 },
     { "UNK12",                  W218X_GEN_INT_CNTL_UNK12,                   W218X_GEN_INT_CNTL_UNK12_SHIFT,                 NULL,   0 },
     { "UNK13",                  W218X_GEN_INT_CNTL_UNK13,                   W218X_GEN_INT_CNTL_UNK13_SHIFT,                 NULL,   0 },
+    { "DSP0_INT_EN",            W218X_GEN_INT_CNTL_DSP0_INT_EN,             W218X_GEN_INT_CNTL_DSP0_INT_EN_SHIFT,           NULL,   0 },
+    { "UNK15",                  W218X_GEN_INT_CNTL_UNK15,                   W218X_GEN_INT_CNTL_UNK15_SHIFT,                 NULL,   0 },
     { "VIP_INT_EN",             W218X_GEN_INT_CNTL_VIP_INT_EN,              W218X_GEN_INT_CNTL_VIP_INT_EN_SHIFT,            NULL,   0 },
     { "RTDMA_INT_EN",           W218X_GEN_INT_CNTL_RTDMA_INT_EN,            W218X_GEN_INT_CNTL_RTDMA_INT_EN_SHIFT,          NULL,   0 },
     { "GUI_IDLE_INT_EN",        W218X_GEN_INT_CNTL_GUI_IDLE_INT_EN,         W218X_GEN_INT_CNTL_GUI_IDLE_INT_EN_SHIFT,       NULL,   0 },
@@ -831,6 +834,8 @@ static const DebugRegField w218x_gen_int_status_fields[] = {
     { "I2C_DATA_STAT",      W218X_GEN_INT_STATUS_I2C_DATA_STAT,         W218X_GEN_INT_STATUS_I2C_DATA_STAT_SHIFT,       NULL,   0 },
     { "CLI_ACTIVE_STAT",    W218X_GEN_INT_STATUS_CLI_ACTIVE_STAT,       W218X_GEN_INT_STATUS_CLI_ACTIVE_STAT_SHIFT,     NULL,   0 },
     { "UNK12",              W218X_GEN_INT_STATUS_UNK12,                 W218X_GEN_INT_STATUS_UNK12_SHIFT,               NULL,   0 },
+    { "DSP0_INT_STAT",      W218X_GEN_INT_STATUS_DSP0_INT_STAT,         W218X_GEN_INT_STATUS_DSP0_INT_STAT_SHIFT,       NULL,   0 },
+    { "UNK15",              W218X_GEN_INT_STATUS_UNK15,                 W218X_GEN_INT_STATUS_UNK15_SHIFT,               NULL,   0 },
     { "VIP_STAT",           W218X_GEN_INT_STATUS_VIP_STAT,              W218X_GEN_INT_STATUS_VIP_STAT_SHIFT,            NULL,   0 },
     { "JPEG_STAT",          W218X_GEN_INT_STATUS_JPEG_STAT,             W218X_GEN_INT_STATUS_JPEG_STAT_SHIFT,           NULL,   0 },
     { "GUI_IDLE_STAT",      W218X_GEN_INT_STATUS_GUI_IDLE_STAT,         W218X_GEN_INT_STATUS_GUI_IDLE_STAT_SHIFT,       NULL,   0 },
@@ -2383,20 +2388,23 @@ static const DebugRegField w218x_dsp0_ctrl_unk04_fields[] = {
 };
 
 static const DebugRegField w218x_dsp0_ctrl_int_enable_fields[] = {
-    { "UNK0",       W218X_DSP0_CTRL_INT_ENABLE_UNK0,        W218X_DSP0_CTRL_INT_ENABLE_UNK0_SHIFT,          NULL,   0 },
-    { "UNK3",       W218X_DSP0_CTRL_INT_ENABLE_UNK3,        W218X_DSP0_CTRL_INT_ENABLE_UNK3_SHIFT,          NULL,   0 },
-    { "DOORBELL",   W218X_DSP0_CTRL_INT_ENABLE_DOORBELL,    W218X_DSP0_CTRL_INT_ENABLE_DOORBELL_SHIFT,      NULL,   0 },
-    { "UNK1C_ZERO", W218X_DSP0_CTRL_INT_ENABLE_UNK1C_ZERO,  W218X_DSP0_CTRL_INT_ENABLE_UNK1C_ZERO_SHIFT,    NULL,   0 },
-    { "UNK6",       W218X_DSP0_CTRL_INT_ENABLE_UNK6,        W218X_DSP0_CTRL_INT_ENABLE_UNK6_SHIFT,          NULL,   0 },
+    { "UNMAPPED_ACCESS",    W218X_DSP0_CTRL_INT_ENABLE_UNMAPPED_ACCESS, W218X_DSP0_CTRL_INT_ENABLE_UNMAPPED_ACCESS_SHIFT,   NULL,   0 },
+    { "MEMORY_READ",        W218X_DSP0_CTRL_INT_ENABLE_MEMORY_READ,     W218X_DSP0_CTRL_INT_ENABLE_MEMORY_READ_SHIFT,       NULL,   0 },
+    { "MEMORY_WRITE",       W218X_DSP0_CTRL_INT_ENABLE_MEMORY_WRITE,    W218X_DSP0_CTRL_INT_ENABLE_MEMORY_WRITE_SHIFT,      NULL,   0 },
+    { "UNK3",               W218X_DSP0_CTRL_INT_ENABLE_UNK3,            W218X_DSP0_CTRL_INT_ENABLE_UNK3_SHIFT,              NULL,   0 },
+    { "DOORBELL",           W218X_DSP0_CTRL_INT_ENABLE_DOORBELL,        W218X_DSP0_CTRL_INT_ENABLE_DOORBELL_SHIFT,          NULL,   0 },
+    { "UNK1C_ZERO",         W218X_DSP0_CTRL_INT_ENABLE_UNK1C_ZERO,      W218X_DSP0_CTRL_INT_ENABLE_UNK1C_ZERO_SHIFT,        NULL,   0 },
+    { "UNK6",               W218X_DSP0_CTRL_INT_ENABLE_UNK6,            W218X_DSP0_CTRL_INT_ENABLE_UNK6_SHIFT,              NULL,   0 },
 };
 
 static const DebugRegField w218x_dsp0_ctrl_int_status_fields[] = {
-    { "SEM_WAIT",   W218X_DSP0_CTRL_INT_STATUS_SEM_WAIT,    W218X_DSP0_CTRL_INT_STATUS_SEM_WAIT_SHIFT,      NULL,   0 },
-    { "UNK1",       W218X_DSP0_CTRL_INT_STATUS_UNK1,        W218X_DSP0_CTRL_INT_STATUS_UNK1_SHIFT,          NULL,   0 },
-    { "UNK3",       W218X_DSP0_CTRL_INT_STATUS_UNK3,        W218X_DSP0_CTRL_INT_STATUS_UNK3_SHIFT,          NULL,   0 },
-    { "DOORBELL",   W218X_DSP0_CTRL_INT_STATUS_DOORBELL,    W218X_DSP0_CTRL_INT_STATUS_DOORBELL_SHIFT,      NULL,   0 },
-    { "UNK1C_ZERO", W218X_DSP0_CTRL_INT_STATUS_UNK1C_ZERO,  W218X_DSP0_CTRL_INT_STATUS_UNK1C_ZERO_SHIFT,    NULL,   0 },
-    { "UNK6",       W218X_DSP0_CTRL_INT_STATUS_UNK6,        W218X_DSP0_CTRL_INT_STATUS_UNK6_SHIFT,          NULL,   0 },
+    { "UNMAPPED_ACCESS",    W218X_DSP0_CTRL_INT_STATUS_UNMAPPED_ACCESS, W218X_DSP0_CTRL_INT_STATUS_UNMAPPED_ACCESS_SHIFT,   NULL,   0 },
+    { "MEMORY_READ",        W218X_DSP0_CTRL_INT_STATUS_MEMORY_READ,     W218X_DSP0_CTRL_INT_STATUS_MEMORY_READ_SHIFT,       NULL,   0 },
+    { "MEMORY_WRITE",       W218X_DSP0_CTRL_INT_STATUS_MEMORY_WRITE,    W218X_DSP0_CTRL_INT_STATUS_MEMORY_WRITE_SHIFT,      NULL,   0 },
+    { "UNK3",               W218X_DSP0_CTRL_INT_STATUS_UNK3,            W218X_DSP0_CTRL_INT_STATUS_UNK3_SHIFT,              NULL,   0 },
+    { "DOORBELL",           W218X_DSP0_CTRL_INT_STATUS_DOORBELL,        W218X_DSP0_CTRL_INT_STATUS_DOORBELL_SHIFT,          NULL,   0 },
+    { "UNK1C_ZERO",         W218X_DSP0_CTRL_INT_STATUS_UNK1C_ZERO,      W218X_DSP0_CTRL_INT_STATUS_UNK1C_ZERO_SHIFT,        NULL,   0 },
+    { "UNK6",               W218X_DSP0_CTRL_INT_STATUS_UNK6,            W218X_DSP0_CTRL_INT_STATUS_UNK6_SHIFT,              NULL,   0 },
 };
 
 static const DebugRegField w218x_dsp0_ctrl_doorbell_fields[] = {
@@ -2584,20 +2592,23 @@ static const DebugRegField w218x_dsp1_ctrl_unk04_fields[] = {
 };
 
 static const DebugRegField w218x_dsp1_ctrl_int_enable_fields[] = {
-    { "UNK0",       W218X_DSP1_CTRL_INT_ENABLE_UNK0,        W218X_DSP1_CTRL_INT_ENABLE_UNK0_SHIFT,          NULL,   0 },
-    { "UNK3",       W218X_DSP1_CTRL_INT_ENABLE_UNK3,        W218X_DSP1_CTRL_INT_ENABLE_UNK3_SHIFT,          NULL,   0 },
-    { "DOORBELL",   W218X_DSP1_CTRL_INT_ENABLE_DOORBELL,    W218X_DSP1_CTRL_INT_ENABLE_DOORBELL_SHIFT,      NULL,   0 },
-    { "UNK1C_ZERO", W218X_DSP1_CTRL_INT_ENABLE_UNK1C_ZERO,  W218X_DSP1_CTRL_INT_ENABLE_UNK1C_ZERO_SHIFT,    NULL,   0 },
-    { "UNK6",       W218X_DSP1_CTRL_INT_ENABLE_UNK6,        W218X_DSP1_CTRL_INT_ENABLE_UNK6_SHIFT,          NULL,   0 },
+    { "UNMAPPED_ACCESS",    W218X_DSP1_CTRL_INT_ENABLE_UNMAPPED_ACCESS, W218X_DSP1_CTRL_INT_ENABLE_UNMAPPED_ACCESS_SHIFT,   NULL,   0 },
+    { "MEMORY_READ",        W218X_DSP1_CTRL_INT_ENABLE_MEMORY_READ,     W218X_DSP1_CTRL_INT_ENABLE_MEMORY_READ_SHIFT,       NULL,   0 },
+    { "MEMORY_WRITE",       W218X_DSP1_CTRL_INT_ENABLE_MEMORY_WRITE,    W218X_DSP1_CTRL_INT_ENABLE_MEMORY_WRITE_SHIFT,      NULL,   0 },
+    { "UNK3",               W218X_DSP1_CTRL_INT_ENABLE_UNK3,            W218X_DSP1_CTRL_INT_ENABLE_UNK3_SHIFT,              NULL,   0 },
+    { "DOORBELL",           W218X_DSP1_CTRL_INT_ENABLE_DOORBELL,        W218X_DSP1_CTRL_INT_ENABLE_DOORBELL_SHIFT,          NULL,   0 },
+    { "UNK1C_ZERO",         W218X_DSP1_CTRL_INT_ENABLE_UNK1C_ZERO,      W218X_DSP1_CTRL_INT_ENABLE_UNK1C_ZERO_SHIFT,        NULL,   0 },
+    { "UNK6",               W218X_DSP1_CTRL_INT_ENABLE_UNK6,            W218X_DSP1_CTRL_INT_ENABLE_UNK6_SHIFT,              NULL,   0 },
 };
 
 static const DebugRegField w218x_dsp1_ctrl_int_status_fields[] = {
-    { "SEM_WAIT",   W218X_DSP1_CTRL_INT_STATUS_SEM_WAIT,    W218X_DSP1_CTRL_INT_STATUS_SEM_WAIT_SHIFT,      NULL,   0 },
-    { "UNK1",       W218X_DSP1_CTRL_INT_STATUS_UNK1,        W218X_DSP1_CTRL_INT_STATUS_UNK1_SHIFT,          NULL,   0 },
-    { "UNK3",       W218X_DSP1_CTRL_INT_STATUS_UNK3,        W218X_DSP1_CTRL_INT_STATUS_UNK3_SHIFT,          NULL,   0 },
-    { "DOORBELL",   W218X_DSP1_CTRL_INT_STATUS_DOORBELL,    W218X_DSP1_CTRL_INT_STATUS_DOORBELL_SHIFT,      NULL,   0 },
-    { "UNK1C_ZERO", W218X_DSP1_CTRL_INT_STATUS_UNK1C_ZERO,  W218X_DSP1_CTRL_INT_STATUS_UNK1C_ZERO_SHIFT,    NULL,   0 },
-    { "UNK6",       W218X_DSP1_CTRL_INT_STATUS_UNK6,        W218X_DSP1_CTRL_INT_STATUS_UNK6_SHIFT,          NULL,   0 },
+    { "UNMAPPED_ACCESS",    W218X_DSP1_CTRL_INT_STATUS_UNMAPPED_ACCESS, W218X_DSP1_CTRL_INT_STATUS_UNMAPPED_ACCESS_SHIFT,   NULL,   0 },
+    { "MEMORY_READ",        W218X_DSP1_CTRL_INT_STATUS_MEMORY_READ,     W218X_DSP1_CTRL_INT_STATUS_MEMORY_READ_SHIFT,       NULL,   0 },
+    { "MEMORY_WRITE",       W218X_DSP1_CTRL_INT_STATUS_MEMORY_WRITE,    W218X_DSP1_CTRL_INT_STATUS_MEMORY_WRITE_SHIFT,      NULL,   0 },
+    { "UNK3",               W218X_DSP1_CTRL_INT_STATUS_UNK3,            W218X_DSP1_CTRL_INT_STATUS_UNK3_SHIFT,              NULL,   0 },
+    { "DOORBELL",           W218X_DSP1_CTRL_INT_STATUS_DOORBELL,        W218X_DSP1_CTRL_INT_STATUS_DOORBELL_SHIFT,          NULL,   0 },
+    { "UNK1C_ZERO",         W218X_DSP1_CTRL_INT_STATUS_UNK1C_ZERO,      W218X_DSP1_CTRL_INT_STATUS_UNK1C_ZERO_SHIFT,        NULL,   0 },
+    { "UNK6",               W218X_DSP1_CTRL_INT_STATUS_UNK6,            W218X_DSP1_CTRL_INT_STATUS_UNK6_SHIFT,              NULL,   0 },
 };
 
 static const DebugRegField w218x_dsp1_ctrl_doorbell_fields[] = {
@@ -2780,7 +2791,9 @@ static const DebugRegField w218x_rtdma_vip_buf_fields[] = {
     { "MIRROR",         W218X_RTDMA_VIP_BUF_MIRROR,         W218X_RTDMA_VIP_BUF_MIRROR_SHIFT,           NULL,                                               0 },
     { "UNK10",          W218X_RTDMA_VIP_BUF_UNK10,          W218X_RTDMA_VIP_BUF_UNK10_SHIFT,            NULL,                                               0 },
     { "UNK11",          W218X_RTDMA_VIP_BUF_UNK11,          W218X_RTDMA_VIP_BUF_UNK11_SHIFT,            NULL,                                               0 },
-    { "UNK13",          W218X_RTDMA_VIP_BUF_UNK13,          W218X_RTDMA_VIP_BUF_UNK13_SHIFT,            NULL,                                               0 },
+    { "SKIP_BUSY",      W218X_RTDMA_VIP_BUF_SKIP_BUSY,      W218X_RTDMA_VIP_BUF_SKIP_BUSY_SHIFT,        NULL,                                               0 },
+    { "UNK14",          W218X_RTDMA_VIP_BUF_UNK14,          W218X_RTDMA_VIP_BUF_UNK14_SHIFT,            NULL,                                               0 },
+    { "BUSY_INIT",      W218X_RTDMA_VIP_BUF_BUSY_INIT,      W218X_RTDMA_VIP_BUF_BUSY_INIT_SHIFT,        NULL,                                               0 },
     { "UNK19",          W218X_RTDMA_VIP_BUF_UNK19,          W218X_RTDMA_VIP_BUF_UNK19_SHIFT,            NULL,                                               0 },
 };
 
@@ -2911,6 +2924,9 @@ static const DebugRegField w218x_rtdma_vp_wr_buf_fields[] = {
     { "Y_ONLY_LINE",    W218X_RTDMA_VP_WR_BUF_Y_ONLY_LINE,      W218X_RTDMA_VP_WR_BUF_Y_ONLY_LINE_SHIFT,    NULL,                                               0 },
     { "MIRROR",         W218X_RTDMA_VP_WR_BUF_MIRROR,           W218X_RTDMA_VP_WR_BUF_MIRROR_SHIFT,         NULL,                                               0 },
     { "UNK10",          W218X_RTDMA_VP_WR_BUF_UNK10,            W218X_RTDMA_VP_WR_BUF_UNK10_SHIFT,          NULL,                                               0 },
+    { "SKIP_BUSY",      W218X_RTDMA_VP_WR_BUF_SKIP_BUSY,        W218X_RTDMA_VP_WR_BUF_SKIP_BUSY_SHIFT,      NULL,                                               0 },
+    { "DROP_BUSY",      W218X_RTDMA_VP_WR_BUF_DROP_BUSY,        W218X_RTDMA_VP_WR_BUF_DROP_BUSY_SHIFT,      NULL,                                               0 },
+    { "BUSY_INIT",      W218X_RTDMA_VP_WR_BUF_BUSY_INIT,        W218X_RTDMA_VP_WR_BUF_BUSY_INIT_SHIFT,      NULL,                                               0 },
     { "UNK19",          W218X_RTDMA_VP_WR_BUF_UNK19,            W218X_RTDMA_VP_WR_BUF_UNK19_SHIFT,          NULL,                                               0 },
 };
 
@@ -3173,6 +3189,38 @@ static const DebugRegField w218x_mmreg_13f4_fields[] = {
     { "UNK4",   W218X_MMREG_13F4_UNK4,  W218X_MMREG_13F4_UNK4_SHIFT,    NULL,   0 },
 };
 
+static const DebugRegField w218x_rtdma_vip_buf_status_fields[] = {
+    { "BUSY",   W218X_RTDMA_VIP_BUF_STATUS_BUSY,    W218X_RTDMA_VIP_BUF_STATUS_BUSY_SHIFT,  NULL,   0 },
+    { "UNK4",   W218X_RTDMA_VIP_BUF_STATUS_UNK4,    W218X_RTDMA_VIP_BUF_STATUS_UNK4_SHIFT,  NULL,   0 },
+    { "UNK8",   W218X_RTDMA_VIP_BUF_STATUS_UNK8,    W218X_RTDMA_VIP_BUF_STATUS_UNK8_SHIFT,  NULL,   0 },
+    { "UNK12",  W218X_RTDMA_VIP_BUF_STATUS_UNK12,   W218X_RTDMA_VIP_BUF_STATUS_UNK12_SHIFT, NULL,   0 },
+};
+
+static const DebugRegField w218x_rtdma_vip_done_count_fields[] = {
+    { "COUNT",  W218X_RTDMA_VIP_DONE_COUNT_COUNT,   W218X_RTDMA_VIP_DONE_COUNT_COUNT_SHIFT, NULL,   0 },
+};
+
+static const DebugRegField w218x_rtdma_vip_done_fifo_fields[] = {
+    { "BUF",    W218X_RTDMA_VIP_DONE_FIFO_BUF,  W218X_RTDMA_VIP_DONE_FIFO_BUF_SHIFT,    NULL,   0 },
+    { "UNK2",   W218X_RTDMA_VIP_DONE_FIFO_UNK2, W218X_RTDMA_VIP_DONE_FIFO_UNK2_SHIFT,   NULL,   0 },
+};
+
+static const DebugRegField w218x_rtdma_vp_wr_buf_status_fields[] = {
+    { "BUSY",   W218X_RTDMA_VP_WR_BUF_STATUS_BUSY,  W218X_RTDMA_VP_WR_BUF_STATUS_BUSY_SHIFT,    NULL,   0 },
+    { "UNK4",   W218X_RTDMA_VP_WR_BUF_STATUS_UNK4,  W218X_RTDMA_VP_WR_BUF_STATUS_UNK4_SHIFT,    NULL,   0 },
+    { "UNK8",   W218X_RTDMA_VP_WR_BUF_STATUS_UNK8,  W218X_RTDMA_VP_WR_BUF_STATUS_UNK8_SHIFT,    NULL,   0 },
+    { "UNK12",  W218X_RTDMA_VP_WR_BUF_STATUS_UNK12, W218X_RTDMA_VP_WR_BUF_STATUS_UNK12_SHIFT,   NULL,   0 },
+};
+
+static const DebugRegField w218x_rtdma_vp_wr_done_count_fields[] = {
+    { "COUNT",  W218X_RTDMA_VP_WR_DONE_COUNT_COUNT, W218X_RTDMA_VP_WR_DONE_COUNT_COUNT_SHIFT,   NULL,   0 },
+};
+
+static const DebugRegField w218x_rtdma_vp_wr_done_fifo_fields[] = {
+    { "BUF",    W218X_RTDMA_VP_WR_DONE_FIFO_BUF,    W218X_RTDMA_VP_WR_DONE_FIFO_BUF_SHIFT,  NULL,   0 },
+    { "UNK2",   W218X_RTDMA_VP_WR_DONE_FIFO_UNK2,   W218X_RTDMA_VP_WR_DONE_FIFO_UNK2_SHIFT, NULL,   0 },
+};
+
 static const DebugRegField w218x_mmreg_1d0c_fields[] = {
     { "UNK0",   W218X_MMREG_1D0C_UNK0,  W218X_MMREG_1D0C_UNK0_SHIFT,    NULL,   0 },
 };
@@ -3265,11 +3313,43 @@ static const DebugRegField w218x_audio_rx_buf_addr_fields[] = {
     { "UNK24",  W218X_AUDIO_RX_BUF_ADDR_UNK24,  W218X_AUDIO_RX_BUF_ADDR_UNK24_SHIFT,    NULL,   0 },
 };
 
+static const DebugRegField w218x_audio_rx_done_fifo_fields[] = {
+    { "BUF",        W218X_AUDIO_RX_DONE_FIFO_BUF,       W218X_AUDIO_RX_DONE_FIFO_BUF_SHIFT,     NULL,   0 },
+    { "OVERRUN",    W218X_AUDIO_RX_DONE_FIFO_OVERRUN,   W218X_AUDIO_RX_DONE_FIFO_OVERRUN_SHIFT, NULL,   0 },
+    { "UNK4",       W218X_AUDIO_RX_DONE_FIFO_UNK4,      W218X_AUDIO_RX_DONE_FIFO_UNK4_SHIFT,    NULL,   0 },
+    { "SIZE",       W218X_AUDIO_RX_DONE_FIFO_SIZE,      W218X_AUDIO_RX_DONE_FIFO_SIZE_SHIFT,    NULL,   0 },
+};
+
+static const DebugRegField w218x_audio_rx_level_fields[] = {
+    { "DONE",   W218X_AUDIO_RX_LEVEL_DONE,  W218X_AUDIO_RX_LEVEL_DONE_SHIFT,    NULL,   0 },
+    { "BUSY",   W218X_AUDIO_RX_LEVEL_BUSY,  W218X_AUDIO_RX_LEVEL_BUSY_SHIFT,    NULL,   0 },
+};
+
+static const DebugRegField w218x_audio_rx_cntl_fields[] = {
+    { "RELEASE",    W218X_AUDIO_RX_CNTL_RELEASE,    W218X_AUDIO_RX_CNTL_RELEASE_SHIFT,  NULL,   0 },
+    { "RESET",      W218X_AUDIO_RX_CNTL_RESET,      W218X_AUDIO_RX_CNTL_RESET_SHIFT,    NULL,   0 },
+};
+
 static const DebugRegField w218x_audio_tx_buf_size_fields[] = {
     { "SIZE",   W218X_AUDIO_TX_BUF_SIZE_SIZE,   W218X_AUDIO_TX_BUF_SIZE_SIZE_SHIFT,     NULL,   0 },
     { "UNK16",  W218X_AUDIO_TX_BUF_SIZE_UNK16,  W218X_AUDIO_TX_BUF_SIZE_UNK16_SHIFT,    NULL,   0 },
     { "UNK17",  W218X_AUDIO_TX_BUF_SIZE_UNK17,  W218X_AUDIO_TX_BUF_SIZE_UNK17_SHIFT,    NULL,   0 },
     { "UNK19",  W218X_AUDIO_TX_BUF_SIZE_UNK19,  W218X_AUDIO_TX_BUF_SIZE_UNK19_SHIFT,    NULL,   0 },
+};
+
+static const DebugRegField w218x_audio_tx_buf_addr_fields[] = {
+    { "ADDR",   W218X_AUDIO_TX_BUF_ADDR_ADDR,   W218X_AUDIO_TX_BUF_ADDR_ADDR_SHIFT,     NULL,   0 },
+    { "TIMED",  W218X_AUDIO_TX_BUF_ADDR_TIMED,  W218X_AUDIO_TX_BUF_ADDR_TIMED_SHIFT,    NULL,   0 },
+};
+
+static const DebugRegField w218x_audio_tx_level_fields[] = {
+    { "WAITING",    W218X_AUDIO_TX_LEVEL_WAITING,   W218X_AUDIO_TX_LEVEL_WAITING_SHIFT, NULL,   0 },
+    { "BUSY",       W218X_AUDIO_TX_LEVEL_BUSY,      W218X_AUDIO_TX_LEVEL_BUSY_SHIFT,    NULL,   0 },
+};
+
+static const DebugRegField w218x_audio_tx_cntl_fields[] = {
+    { "RESET",  W218X_AUDIO_TX_CNTL_RESET,  W218X_AUDIO_TX_CNTL_RESET_SHIFT,    NULL,   0 },
+    { "UNK3",   W218X_AUDIO_TX_CNTL_UNK3,   W218X_AUDIO_TX_CNTL_UNK3_SHIFT,     NULL,   0 },
 };
 
 static const DebugRegField w218x_audio_route_cntl_fields[] = {
@@ -4321,6 +4401,12 @@ static const DebugReg w218x_regs[] = {
     { "DZ_CHANNEL_SELECT",              W218X_DZ_CHANNEL_SELECT,            w218x_dz_channel_select_fields,             ARRAY_SIZE(w218x_dz_channel_select_fields) },
     { "RTDMA_CNTL",                     W218X_RTDMA_CNTL,                   w218x_rtdma_cntl_fields,                    ARRAY_SIZE(w218x_rtdma_cntl_fields) },
     { "MMREG_13F4",                     W218X_MMREG_13F4,                   w218x_mmreg_13f4_fields,                    ARRAY_SIZE(w218x_mmreg_13f4_fields) },
+    { "RTDMA_VIP_BUF_STATUS",           W218X_RTDMA_VIP_BUF_STATUS,         w218x_rtdma_vip_buf_status_fields,          ARRAY_SIZE(w218x_rtdma_vip_buf_status_fields) },
+    { "RTDMA_VIP_DONE_COUNT",           W218X_RTDMA_VIP_DONE_COUNT,         w218x_rtdma_vip_done_count_fields,          ARRAY_SIZE(w218x_rtdma_vip_done_count_fields) },
+    { "RTDMA_VIP_DONE_FIFO",            W218X_RTDMA_VIP_DONE_FIFO,          w218x_rtdma_vip_done_fifo_fields,           ARRAY_SIZE(w218x_rtdma_vip_done_fifo_fields) },
+    { "RTDMA_VP_WR_BUF_STATUS",         W218X_RTDMA_VP_WR_BUF_STATUS,       w218x_rtdma_vp_wr_buf_status_fields,        ARRAY_SIZE(w218x_rtdma_vp_wr_buf_status_fields) },
+    { "RTDMA_VP_WR_DONE_COUNT",         W218X_RTDMA_VP_WR_DONE_COUNT,       w218x_rtdma_vp_wr_done_count_fields,        ARRAY_SIZE(w218x_rtdma_vp_wr_done_count_fields) },
+    { "RTDMA_VP_WR_DONE_FIFO",          W218X_RTDMA_VP_WR_DONE_FIFO,        w218x_rtdma_vp_wr_done_fifo_fields,         ARRAY_SIZE(w218x_rtdma_vp_wr_done_fifo_fields) },
     { "MMREG_1D0C",                     W218X_MMREG_1D0C,                   w218x_mmreg_1d0c_fields,                    ARRAY_SIZE(w218x_mmreg_1d0c_fields) },
     { "AUDIO_ENABLE",                   W218X_AUDIO_ENABLE,                 w218x_audio_enable_fields,                  ARRAY_SIZE(w218x_audio_enable_fields) },
     { "I2S_FORMAT",                     W218X_I2S_FORMAT,                   w218x_i2s_format_fields,                    ARRAY_SIZE(w218x_i2s_format_fields) },
@@ -4330,7 +4416,16 @@ static const DebugReg w218x_regs[] = {
     { "SSI_CNTL",                       W218X_SSI_CNTL,                     w218x_ssi_cntl_fields,                      ARRAY_SIZE(w218x_ssi_cntl_fields) },
     { "AUDIO_RX_BUF_SIZE",              W218X_AUDIO_RX_BUF_SIZE,            w218x_audio_rx_buf_size_fields,             ARRAY_SIZE(w218x_audio_rx_buf_size_fields) },
     { "AUDIO_RX_BUF_ADDR",              W218X_AUDIO_RX_BUF_ADDR,            w218x_audio_rx_buf_addr_fields,             ARRAY_SIZE(w218x_audio_rx_buf_addr_fields) },
+    { "AUDIO_RX_DONE_FIFO",             W218X_AUDIO_RX_DONE_FIFO,           w218x_audio_rx_done_fifo_fields,            ARRAY_SIZE(w218x_audio_rx_done_fifo_fields) },
+    { "AUDIO_RX_DONE_TIME",             W218X_AUDIO_RX_DONE_TIME,           NULL,                                       0 },
+    { "AUDIO_RX_LEVEL",                 W218X_AUDIO_RX_LEVEL,               w218x_audio_rx_level_fields,                ARRAY_SIZE(w218x_audio_rx_level_fields) },
+    { "AUDIO_RX_CNTL",                  W218X_AUDIO_RX_CNTL,                w218x_audio_rx_cntl_fields,                 ARRAY_SIZE(w218x_audio_rx_cntl_fields) },
     { "AUDIO_TX_BUF_SIZE",              W218X_AUDIO_TX_BUF_SIZE,            w218x_audio_tx_buf_size_fields,             ARRAY_SIZE(w218x_audio_tx_buf_size_fields) },
+    { "AUDIO_TX_BUF_ADDR",              W218X_AUDIO_TX_BUF_ADDR,            w218x_audio_tx_buf_addr_fields,             ARRAY_SIZE(w218x_audio_tx_buf_addr_fields) },
+    { "AUDIO_TX_START_TIME",            W218X_AUDIO_TX_START_TIME,          NULL,                                       0 },
+    { "AUDIO_TX_LEVEL",                 W218X_AUDIO_TX_LEVEL,               w218x_audio_tx_level_fields,                ARRAY_SIZE(w218x_audio_tx_level_fields) },
+    { "AUDIO_TX_CNTL",                  W218X_AUDIO_TX_CNTL,                w218x_audio_tx_cntl_fields,                 ARRAY_SIZE(w218x_audio_tx_cntl_fields) },
+    { "AUDIO_TX_TIME",                  W218X_AUDIO_TX_TIME,                NULL,                                       0 },
     { "AUDIO_ROUTE_CNTL",               W218X_AUDIO_ROUTE_CNTL,             w218x_audio_route_cntl_fields,              ARRAY_SIZE(w218x_audio_route_cntl_fields) },
     { "AUDIO_PORT0_ROUTE",              W218X_AUDIO_PORT0_ROUTE,            w218x_audio_port0_route_fields,             ARRAY_SIZE(w218x_audio_port0_route_fields) },
     { "AUDIO_PORT1_ROUTE",              W218X_AUDIO_PORT1_ROUTE,            w218x_audio_port1_route_fields,             ARRAY_SIZE(w218x_audio_port1_route_fields) },

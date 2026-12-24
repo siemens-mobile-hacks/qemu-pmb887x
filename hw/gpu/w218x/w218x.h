@@ -40,6 +40,7 @@ enum W218xRtdmaChannel {
     W218X_RTDMA_VIP,
     W218X_RTDMA_VP_WR,
     W218X_RTDMA_VP_RD,
+    W218X_RTDMA_CHANNELS,
 };
 
 enum W218xOverlayPlane {
@@ -86,6 +87,7 @@ typedef struct W218xOverlayConfig W218xOverlayConfig;
 typedef struct W218xPreview W218xPreview;
 typedef struct W218xPreviewConfig W218xPreviewConfig;
 typedef struct W218xRectangle W218xRectangle;
+typedef struct W218xRtdmaFifo W218xRtdmaFifo;
 typedef struct W218xRtdmaPlanes W218xRtdmaPlanes;
 typedef struct W218xTftCli W218xTftCli;
 typedef struct W218xVip W218xVip;
@@ -219,6 +221,12 @@ struct W218xI2c {
     uint32_t result;
 };
 
+/* The buffers of an RTDMA channel that are finished and not read yet. */
+struct W218xRtdmaFifo {
+    uint8_t buffers[W218X_RTDMA_BUFFERS];
+    uint32_t read_index;
+};
+
 /* The planes of an RTDMA buffer; the chroma planes have half the pitch. */
 struct W218xRtdmaPlanes {
     uint32_t y;
@@ -248,6 +256,7 @@ struct W218xVip {
     uint32_t line_bytes;
     uint32_t line;
     uint32_t event_lines;
+    bool has_buffer;
     uint32_t buffer;
     uint32_t buffer_line;
 };
@@ -298,6 +307,7 @@ struct W218xPreview {
     uint32_t fifo_line;
     uint32_t fifo_line_end;
     uint32_t fifo_buffer_lines[W218X_RTDMA_BUFFERS];
+    bool is_output_dropped;
     uint32_t output_buffer;
 };
 
@@ -346,6 +356,8 @@ struct W218xState {
     W218xPreview preview;
     W218xJpeg jpeg;
     W218xI2c i2c;
+    W218xRtdmaFifo rtdma_done;
+    bool rtdma_has_filled[W218X_RTDMA_CHANNELS];
     Clock *vip0clko;
     W218xCp cp;
     W218xCommandFifo command_fifo;
@@ -466,6 +478,15 @@ uint32_t w218x_rtdma_get_next_buffer(W218xState *s, enum W218xRtdmaChannel chann
 uint32_t w218x_rtdma_get_last_filled_buffer(W218xState *s, enum W218xRtdmaChannel channel);
 void w218x_rtdma_set_idle(W218xState *s, enum W218xRtdmaChannel channel, bool is_idle);
 void w218x_rtdma_finish_buffer(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffer);
+/* Counts a frame that found no free buffer. */
+void w218x_rtdma_drop_buffer(W218xState *s, enum W218xRtdmaChannel channel);
+/* Moves @buffer to the first free one from there on; false, with @buffer unchanged, if the frame is dropped. */
+bool w218x_rtdma_find_buffer(W218xState *s, enum W218xRtdmaChannel channel, uint32_t *buffer);
+void w218x_rtdma_release_buffers(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffers);
+/* A new channel configuration releases every buffer and applies its BUSY_INIT to the first filled one. */
+void w218x_rtdma_release_all(W218xState *s, enum W218xRtdmaChannel channel);
+/* Removes the oldest finished buffer of the write channel. */
+uint32_t w218x_rtdma_pop_done(W218xState *s);
 void w218x_rtdma_acknowledge(W218xState *s, enum W218xRtdmaChannel channel, uint32_t value);
 void w218x_rtdma_reset(W218xState *s, enum W218xRtdmaChannel channel);
 
