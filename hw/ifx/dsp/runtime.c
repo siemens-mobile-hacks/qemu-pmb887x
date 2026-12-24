@@ -2,44 +2,35 @@
 #include "qemu/osdep.h"
 #include "qemu/atomic.h"
 #include "qemu/bitops.h"
+#include "qemu/bswap.h"
 #include "hw/ifx/dsp/peripheral/internal.h"
-#include "hw/ifx/dsp/tcg.h"
 #include "hw/ifx/dsp/runtime.h"
+#include "target/teak/cpu.h"
 
 #define DSP_SLICE_CYCLES    4096
-#define DSP_RESET_VECTOR_WORDS  2
 #define DSP_BRANCH_ALWAYS_WORD  0x4180U
 #define DSP_PROGRAM_ROM_ENTRY_OFFSET    2
 
 struct DspRuntime {
     const IfxDspConfig *config;
     DebugChannel dbg;
-    const uint8_t *program_rom;
     const uint8_t *data_rom;
     void *device_opaque;
     void (*notify_activity)(void *opaque);
     void (*notify_comm)(void *opaque, uint16_t flags, bool set);
     int64_t (*get_time_ns)(void *opaque);
-    TeakTcgCore core;
+    TeakCPU *cpu;
     DspBus *bus;
-    uint16_t *program;
     uint16_t *data;
     uint16_t *data_banks;
     const IfxDspPeripheralConfig *modulator;
     uint16_t modulator_ram_stored_bits;
     size_t active_program_bank;
     size_t active_data_bank;
-    uint32_t program_generation;
     bool idle;
     bool halted;
     bool core_disabled;
-    bool pram_cache_active;
-    bool program_dirty;
-    bool program_warming;
-    bool mutable_program_started;
-    bool program_start;
     bool reschedule;
-    uint32_t program_start_pc;
     uint32_t clock_divider;
 };
 
@@ -59,17 +50,11 @@ void dsp_runtime_wake(DspRuntime *runtime) {
 static void dsp_runtime_kick(DspRuntime *runtime) {
     dsp_runtime_wake(runtime);
     qatomic_set(&runtime->reschedule, true);
-    teak_tcg_request_exit(&runtime->core);
+    teak_cpu_request_exit(runtime->cpu);
 }
 
 void dsp_runtime_request_reschedule(DspRuntime *runtime) {
     dsp_runtime_kick(runtime);
-}
-
-static void dsp_runtime_update_program_context(DspRuntime *runtime) {
-    uint32_t bank = runtime->active_program_bank == SIZE_MAX ? 0 : runtime->active_program_bank;
-    teak_tcg_set_program_context(&runtime->core,
-        runtime->program_generation * runtime->config->program_bank_count + bank);
 }
 
 static void dsp_runtime_map_program_bank(DspRuntime *runtime, size_t bank) {
@@ -83,9 +68,8 @@ static void dsp_runtime_map_program_bank(DspRuntime *runtime, size_t bank) {
         return;
     }
 
-    teak_tcg_request_exit(&runtime->core);
+    teak_cpu_set_program_bank(runtime->cpu, bank);
     runtime->active_program_bank = bank;
-    dsp_runtime_update_program_context(runtime);
 }
 
 static const uint16_t *dsp_runtime_data_bank(const DspRuntime *runtime, size_t bank) {
@@ -115,7 +99,7 @@ static void dsp_runtime_map_data_bank(DspRuntime *runtime, size_t bank) {
         return;
     }
 
-    teak_data_map_read(&runtime->core, config->data_bank_base, bank_words, dsp_runtime_data_bank(runtime, bank));
+    teak_cpu_map_data_read(runtime->cpu, config->data_bank_base, bank_words, dsp_runtime_data_bank(runtime, bank));
     runtime->active_data_bank = bank;
 }
 
@@ -137,13 +121,13 @@ static void dsp_runtime_set_core_disabled(void *opaque, bool disabled) {
 
     qatomic_set(&runtime->core_disabled, disabled);
     if (disabled)
-        teak_tcg_request_exit(&runtime->core);
+        teak_cpu_request_exit(runtime->cpu);
 }
 
 static void dsp_runtime_set_interrupt_lines(void *opaque, uint8_t lines) {
     DspRuntime *runtime = opaque;
 
-    teak_tcg_update_irq_lines(&runtime->core, lines);
+    teak_cpu_set_interrupt_lines(runtime->cpu, lines);
     if (lines != 0) {
         dsp_runtime_wake(runtime);
         runtime->notify_activity(runtime->device_opaque);
@@ -159,61 +143,12 @@ static void dsp_runtime_comm_changed(void *opaque, uint16_t flags, bool set) {
 
 static void dsp_runtime_events_changed(void *opaque) {
     DspRuntime *runtime = opaque;
-    teak_tcg_request_exit(&runtime->core);
+    teak_cpu_request_exit(runtime->cpu);
 }
 
 static int64_t dsp_runtime_get_time_ns(void *opaque) {
     DspRuntime *runtime = opaque;
     return runtime->get_time_ns(runtime->device_opaque);
-}
-
-static uint16_t dsp_runtime_program_read(void *opaque, uint32_t address) {
-    DspRuntime *runtime = opaque;
-    const IfxDspConfig *config = runtime->config;
-
-    if (address >= IFX_DSP_ADDRESS_SPACE_WORDS) {
-        DEBUG_LOG(&runtime->dbg, "program read outside address space: address=%05X pc=%05X\n", address, runtime->core.state.pc);
-        return UINT16_MAX;
-    }
-    if (address >= config->program_bank_base) {
-        size_t fixed_words = config->program_bank_base - config->program_rom_base;
-        size_t bank_words = IFX_DSP_ADDRESS_SPACE_WORDS - config->program_bank_base;
-        size_t bank_offset = fixed_words + runtime->active_program_bank * bank_words;
-
-        return dsp_runtime_read_u16(runtime->program_rom +
-            (bank_offset + address - config->program_bank_base) * sizeof(uint16_t));
-    }
-    return qatomic_read(&runtime->program[address]);
-}
-
-static void dsp_runtime_program_write(void *opaque, uint32_t address, uint16_t value) {
-    DspRuntime *runtime = opaque;
-
-    if (address >= IFX_DSP_ADDRESS_SPACE_WORDS) {
-        DEBUG_LOG(&runtime->dbg, "program write outside address space: address=%05X value=%04X pc=%05X\n",
-            address, value, runtime->core.state.pc);
-        return;
-    }
-    if (address < DSP_RESET_VECTOR_WORDS)
-        return;
-    if (address >= runtime->config->program_rom_base)
-        return;
-    if (qatomic_read(&runtime->program[address]) == value)
-        return;
-
-    if (!qatomic_read(&runtime->program_warming))
-        qatomic_set(&runtime->program_dirty, true);
-    qatomic_set(&runtime->program[address], value);
-    if (!qatomic_read(&runtime->pram_cache_active)) {
-        runtime->program_generation++;
-        dsp_runtime_update_program_context(runtime);
-    }
-    teak_tcg_request_exit(&runtime->core);
-}
-
-static bool dsp_runtime_program_should_invalidate(void *opaque, uint32_t address) {
-    DspRuntime *runtime = opaque;
-    return address < runtime->config->program_rom_base && qatomic_read(&runtime->pram_cache_active);
 }
 
 static bool dsp_runtime_is_mmio(const DspRuntime *runtime, uint16_t address) {
@@ -230,7 +165,7 @@ static uint16_t dsp_runtime_data_read(void *opaque, uint32_t address) {
     uint16_t data_address = (uint16_t) address;
 
     if (dsp_runtime_is_mmio(runtime, data_address))
-        return dsp_bus_read_at(runtime->bus, data_address, runtime->core.state.trace_pc);
+        return dsp_bus_read_at(runtime->bus, data_address, runtime->cpu->env.state.trace_pc);
     if (dsp_runtime_is_data_bank(runtime, data_address))
         return dsp_runtime_data_bank_read(runtime, data_address);
     if (data_address >= runtime->config->shared_base)
@@ -243,7 +178,7 @@ static void dsp_runtime_data_write(void *opaque, uint32_t address, uint16_t valu
     uint16_t data_address = (uint16_t) address;
 
     if (dsp_runtime_is_mmio(runtime, data_address)) {
-        dsp_bus_write_at(runtime->bus, data_address, value, runtime->core.state.trace_pc);
+        dsp_bus_write_at(runtime->bus, data_address, value, runtime->cpu->env.state.trace_pc);
         return;
     }
     if (runtime->modulator != NULL &&
@@ -253,7 +188,7 @@ static void dsp_runtime_data_write(void *opaque, uint32_t address, uint16_t valu
         uint16_t offset = data_address - runtime->config->shared_base;
         qatomic_set(&runtime->data[data_address], value);
         DEBUG_LOG(&runtime->dbg, "shared write: address=%04X offset=%04X value=%04X pc=%05X\n", data_address,
-            offset, value, runtime->core.state.trace_pc);
+            offset, value, runtime->cpu->env.state.trace_pc);
         return;
     }
 
@@ -288,13 +223,28 @@ static void dsp_runtime_map_data(DspRuntime *runtime) {
     uint32_t high_base = config->mmio_base + config->mmio_size;
     uint32_t high_words = IFX_DSP_ADDRESS_SPACE_WORDS - high_base;
 
-    teak_data_map_read(&runtime->core, 0, config->shared_base, runtime->data);
-    teak_data_map_read(&runtime->core, high_base, high_words, runtime->data + high_base);
-    teak_data_map_write(&runtime->core, 0, config->data_rom_base, runtime->data);
-    teak_data_map_write(&runtime->core, high_base, high_words, runtime->data + high_base);
+    teak_cpu_map_data_read(runtime->cpu, 0, config->shared_base, runtime->data);
+    teak_cpu_map_data_read(runtime->cpu, high_base, high_words, runtime->data + high_base);
+    teak_cpu_map_data_write(runtime->cpu, 0, config->data_rom_base, runtime->data);
+    teak_cpu_map_data_write(runtime->cpu, high_base, high_words, runtime->data + high_base);
+}
+
+static void dsp_runtime_load_program(DspRuntime *runtime, const uint8_t *program_rom) {
+    const IfxDspConfig *config = runtime->config;
+    size_t fixed_words = config->program_bank_base - config->program_rom_base;
+    size_t bank_words = IFX_DSP_ADDRESS_SPACE_WORDS - config->program_bank_base;
+    size_t rom_words = fixed_words + config->program_bank_count * bank_words;
+    uint8_t *program = runtime->cpu->env.program;
+
+    /* P:0000 is the reset vector (TeakLite 4.41, 3.6.1); hardware holds a br to the ROM entry. */
+    stw_le_p(program, DSP_BRANCH_ALWAYS_WORD);
+    stw_le_p(program + sizeof(uint16_t), config->program_rom_base + DSP_PROGRAM_ROM_ENTRY_OFFSET);
+    memcpy(program + config->program_rom_base * sizeof(uint16_t), program_rom, rom_words * sizeof(uint16_t));
 }
 
 DspRuntime *dsp_runtime_create(
+    Object *parent,
+    CPUState *runner,
     const IfxDspConfig *config,
     const uint8_t *program_rom,
     const uint8_t *data_rom,
@@ -304,7 +254,8 @@ DspRuntime *dsp_runtime_create(
     int64_t (*get_time_ns)(void *opaque),
     uint32_t (*ssc_transfer)(void *opaque, uint32_t value),
     const DspPorts *ports,
-    const DebugChannel *dbg
+    const DebugChannel *dbg,
+    Error **errp
 ) {
     DspRuntime *runtime;
     TeakMemory memory;
@@ -315,13 +266,11 @@ DspRuntime *dsp_runtime_create(
     runtime = g_new0(DspRuntime, 1);
     debug_channel_init_child(&runtime->dbg, dbg, "TCG");
     runtime->config = config;
-    runtime->program_rom = program_rom;
     runtime->data_rom = data_rom;
     runtime->device_opaque = device_opaque;
     runtime->notify_activity = notify_activity;
     runtime->notify_comm = notify_comm;
     runtime->get_time_ns = get_time_ns;
-    runtime->program = g_new0(uint16_t, IFX_DSP_ADDRESS_SPACE_WORDS);
     runtime->data = g_new0(uint16_t, IFX_DSP_ADDRESS_SPACE_WORDS);
     runtime->data_banks = g_new(uint16_t, config->data_bank_count * data_bank_words);
     for (size_t bank = 0; bank < config->data_bank_count; bank++) {
@@ -338,28 +287,10 @@ DspRuntime *dsp_runtime_create(
     }
     runtime->modulator_ram_stored_bits = modulator_ram_stored_bits(config->hardware_version);
 
-    host = (DspHost) {
-        .opaque = runtime,
-        .ssc_opaque = device_opaque,
-        .set_page = dsp_runtime_set_page,
-        .set_core_disabled = dsp_runtime_set_core_disabled,
-        .set_interrupt_lines = dsp_runtime_set_interrupt_lines,
-        .comm_changed = dsp_runtime_comm_changed,
-        .events_changed = dsp_runtime_events_changed,
-        .get_time_ns = dsp_runtime_get_time_ns,
-        .data_read = dsp_runtime_bus_data_read,
-        .data_write = dsp_runtime_bus_data_write,
-        .ssc_transfer = ssc_transfer,
-    };
-    runtime->bus = dsp_bus_create(config, &host, ports, dbg);
-
     memory = (TeakMemory) {
-        .program = {
-            .opaque = runtime,
-            .read = dsp_runtime_program_read,
-            .write = dsp_runtime_program_write,
-            .should_invalidate = dsp_runtime_program_should_invalidate,
-        },
+        .program_rom_base = config->program_rom_base,
+        .program_bank_base = config->program_bank_base,
+        .program_bank_count = config->program_bank_count,
         .data = {
             .opaque = runtime,
             .read = dsp_runtime_data_read,
@@ -380,8 +311,29 @@ DspRuntime *dsp_runtime_create(
         .y_space_base = config->y_space_base,
     };
 
-    teak_tcg_init(&runtime->core, &memory);
+    runtime->cpu = teak_cpu_create(parent, runner, &memory, errp);
+    if (runtime->cpu == NULL) {
+        dsp_runtime_destroy(runtime);
+        return NULL;
+    }
+    dsp_runtime_load_program(runtime, program_rom);
     dsp_runtime_map_data(runtime);
+
+    host = (DspHost) {
+        .opaque = runtime,
+        .ssc_opaque = device_opaque,
+        .set_page = dsp_runtime_set_page,
+        .set_core_disabled = dsp_runtime_set_core_disabled,
+        .set_interrupt_lines = dsp_runtime_set_interrupt_lines,
+        .comm_changed = dsp_runtime_comm_changed,
+        .events_changed = dsp_runtime_events_changed,
+        .get_time_ns = dsp_runtime_get_time_ns,
+        .data_read = dsp_runtime_bus_data_read,
+        .data_write = dsp_runtime_bus_data_write,
+        .ssc_transfer = ssc_transfer,
+    };
+    runtime->bus = dsp_bus_create(config, &host, ports, dbg);
+
     dsp_runtime_reset(runtime);
     return runtime;
 }
@@ -398,35 +350,23 @@ void dsp_runtime_destroy(DspRuntime *runtime) {
     if (runtime == NULL)
         return;
 
-    dsp_bus_destroy(runtime->bus);
+    if (runtime->bus != NULL)
+        dsp_bus_destroy(runtime->bus);
     g_free(runtime->data_banks);
     g_free(runtime->data);
-    g_free(runtime->program);
     debug_channel_cleanup(&runtime->dbg);
     g_free(runtime);
 }
 
 void dsp_runtime_reset(DspRuntime *runtime) {
     const IfxDspConfig *config = runtime->config;
-    size_t program_fixed_words = config->program_bank_base - config->program_rom_base;
     size_t data_fixed_words = config->data_bank_base - config->data_rom_base;
-    uint16_t rom_entry = config->program_rom_base + DSP_PROGRAM_ROM_ENTRY_OFFSET;
 
-    dsp_runtime_load_words(runtime->program + config->program_rom_base, runtime->program_rom, program_fixed_words);
     dsp_runtime_load_words(runtime->data + config->data_rom_base, runtime->data_rom, data_fixed_words);
-    /* P:0000 is the reset vector (TeakLite 4.41, 3.6.1); hardware holds a br to the ROM entry and ignores writes. */
-    qatomic_set(&runtime->program[0], DSP_BRANCH_ALWAYS_WORD);
-    qatomic_set(&runtime->program[1], rom_entry);
 
     dsp_bus_reset(runtime->bus);
-    teak_tcg_reset(&runtime->core, rom_entry);
-    runtime->program_generation++;
-    dsp_runtime_update_program_context(runtime);
+    teak_cpu_reset(runtime->cpu, config->program_rom_base + DSP_PROGRAM_ROM_ENTRY_OFFSET);
 
-    if (qatomic_xchg(&runtime->program_warming, false))
-        qatomic_set(&runtime->program_dirty, true);
-    qatomic_set(&runtime->mutable_program_started, false);
-    qatomic_set(&runtime->program_start, false);
     qatomic_set(&runtime->reschedule, false);
     qatomic_set(&runtime->idle, false);
     qatomic_set(&runtime->core_disabled, false);
@@ -437,111 +377,66 @@ static size_t dsp_runtime_get_event_cycles(const DspRuntime *runtime) {
     return MAX(dsp_bus_get_cycles_until_event(runtime->bus) / runtime->clock_divider, (size_t) 1);
 }
 
+static void dsp_runtime_log_stop(DspRuntime *runtime) {
+    const CPUTeakState *env = &runtime->cpu->env;
+    const TeakState *state = &env->state;
+    uint8_t slot = teak_block_repeat_slot(state->bcn);
+
+    DEBUG_LOG(&runtime->dbg, "native execution stopped: dsp=%s pc=%04X opcode=%04X error=%u lp=%u bcn=%u\n",
+        runtime->config->name, env->translation_error_address, teak_program_read(env, env->translation_error_address),
+        env->translation_error, state->lp, state->bcn);
+    if (state->lp)
+        DEBUG_LOG(&runtime->dbg, "active block repeat: slot=%u start=%04X end=%04X lc=%04X\n", slot,
+            state->block_repeat_start[slot], state->block_repeat_end[slot], state->block_repeat_lc[slot]);
+}
+
+static bool dsp_runtime_wait_core_enable(DspRuntime *runtime) {
+    if (!qatomic_read(&runtime->core_disabled))
+        return true;
+
+    dsp_bus_advance(runtime->bus, 0);
+    if (dsp_bus_get_irq_lines(runtime->bus) == 0) {
+        qatomic_set(&runtime->idle, true);
+        return false;
+    }
+    qatomic_set(&runtime->core_disabled, false);
+    return true;
+}
+
 size_t dsp_runtime_run(DspRuntime *runtime, size_t max_cycles, bool *deferred) {
-    uint64_t cache_compiles = runtime->core.cache_compiles;
-    uint64_t cache_decoded_hits = runtime->core.cache_decoded_hits;
-    uint64_t cache_fast_hits = runtime->core.cache_fast_hits;
-    uint64_t jit_entries = runtime->core.jit_entries;
-    uint64_t chain_links = runtime->core.chain_links;
-    uint64_t chain_interrupts = runtime->core.chain_interrupts;
-    uint64_t chain_exit_stops = runtime->core.chain_exit_stops;
-    uint64_t chain_budget_stops = runtime->core.chain_budget_stops;
-    uint64_t chain_cache_stops = runtime->core.chain_cache_stops;
     size_t slices = 0;
     size_t cycles = 0;
 
     *deferred = false;
-    runtime->core.chain_exit_pc = 0;
     qatomic_set(&runtime->idle, false);
 
     while (cycles < max_cycles && !runtime->halted) {
-        uint8_t block_repeat_level;
-        uint32_t block_pc;
-        size_t remaining_cycles = max_cycles - cycles;
         size_t event_cycles = dsp_runtime_get_event_cycles(runtime);
-        size_t slice_cycles = MIN(MIN(remaining_cycles, (size_t) DSP_SLICE_CYCLES), event_cycles);
-        bool mutable_program = runtime->core.state.pc < runtime->config->program_rom_base;
-        bool new_program_lifecycle = !qatomic_read(&runtime->mutable_program_started);
-        bool program_changed = qatomic_read(&runtime->program_dirty);
-        bool first_mutable_execution = mutable_program && (new_program_lifecycle || program_changed);
+        size_t slice_cycles = MIN(MIN(max_cycles - cycles, (size_t) DSP_SLICE_CYCLES), event_cycles);
+        uint32_t executed;
 
-        if (first_mutable_execution) {
-            qatomic_set(&runtime->program_start_pc, runtime->core.state.pc);
-            qatomic_set(&runtime->program_start, true);
-            qatomic_set(&runtime->program_dirty, false);
-            qatomic_set(&runtime->program_warming, true);
-            qatomic_set(&runtime->mutable_program_started, true);
-            qatomic_set(&runtime->pram_cache_active, true);
+        if (!dsp_runtime_wait_core_enable(runtime))
+            break;
 
-            size_t precompiled = teak_tcg_precompile_entry(&runtime->core, runtime->core.state.pc);
-            DEBUG_LOG(&runtime->dbg, "cold program precompile: pc=%05X blocks=%zu\n", runtime->core.state.pc, precompiled);
+        TeakStop stop = teak_cpu_run(runtime->cpu, slice_cycles, &executed);
+        cycles += executed;
+        slices++;
+        if (stop == TEAK_STOP_RETRY) {
+            *deferred = true;
+            break;
         }
-
-        if (qatomic_read(&runtime->core_disabled)) {
-            uint8_t active_lines;
-
-            dsp_bus_advance(runtime->bus, 0);
-            active_lines = dsp_bus_get_irq_lines(runtime->bus);
-            if (active_lines == 0) {
-                qatomic_set(&runtime->idle, true);
-                break;
-            }
-            qatomic_set(&runtime->core_disabled, false);
-        }
-
-        qatomic_xchg(&runtime->core.state.interrupt_request, 0);
-        teak_tcg_service_interrupt(&runtime->core);
-        block_pc = runtime->core.state.pc;
-        block_repeat_level = runtime->core.state.bcn;
-        runtime->core.state.exit_reason = TEAK_EXIT_NONE;
-        if (!teak_tcg_execute_slice(&runtime->core, slice_cycles)) {
-            if (runtime->core.translation_error == TEAK_TRANSLATION_ERROR_RETRY) {
-                *deferred = true;
-                break;
-            }
-
-            TeakInsn instruction;
-            uint32_t pc = runtime->core.translation_error_address;
-            uint16_t word = teak_program_read(&runtime->core, pc);
-            bool decoded = teak_decode(&runtime->core, pc, &instruction);
-
-            DEBUG_LOG(&runtime->dbg, "native execution stopped: dsp=%s pc=%05X opcode=%04X op=%u decoded=%u error=%u lp=%u bcn=%u\n",
-                runtime->config->name, pc, word, instruction.opcode, decoded, runtime->core.translation_error,
-                runtime->core.state.lp, runtime->core.state.bcn);
-            if (runtime->core.state.lp) {
-                uint8_t slot = teak_block_repeat_slot(runtime->core.state.bcn);
-                DEBUG_LOG(&runtime->dbg, "active block repeat: slot=%u start=%04X end=%04X lc=%04X\n", slot,
-                    runtime->core.state.block_repeat_start[slot], runtime->core.state.block_repeat_end[slot],
-                    runtime->core.state.block_repeat_lc[slot]);
-            }
+        if (stop == TEAK_STOP_INVALID) {
+            dsp_runtime_log_stop(runtime);
             runtime->halted = true;
             break;
         }
-
-        cycles += runtime->core.last_block_cycles;
-        slices++;
         if (qatomic_xchg(&runtime->reschedule, false))
             break;
-
-        if (runtime->core.state.bcn != block_repeat_level)
-            DEBUG_LOG(&runtime->dbg, "block repeat nesting: pc=%05X next=%05X bcn=%u->%u lp=%u\n", block_pc,
-                runtime->core.state.pc, block_repeat_level, runtime->core.state.bcn, runtime->core.state.lp);
     }
 
-    if (slices != 0) {
-        DEBUG_LOG(&runtime->dbg, "slices=%zu jit=%"PRIu64" cycles=%zu run=%u idle=%u pc=%04X\n", slices,
-            runtime->core.jit_entries - jit_entries, cycles, !runtime->halted, qatomic_read(&runtime->idle),
-            runtime->core.state.pc);
-        DEBUG_LOG(&runtime->dbg, "cache=%"PRIu64"/%"PRIu64" compile=%"PRIu64" chain=%"PRIu64" irq=%"PRIu64
-            " stop=%"PRIu64"/%"PRIu64"/%"PRIu64" exit_pc=%04X\n",
-            runtime->core.cache_fast_hits - cache_fast_hits,
-            runtime->core.cache_decoded_hits - cache_decoded_hits,
-            runtime->core.cache_compiles - cache_compiles, runtime->core.chain_links - chain_links,
-            runtime->core.chain_interrupts - chain_interrupts,
-            runtime->core.chain_exit_stops - chain_exit_stops,
-            runtime->core.chain_budget_stops - chain_budget_stops,
-            runtime->core.chain_cache_stops - chain_cache_stops, runtime->core.chain_exit_pc);
-    }
+    if (slices != 0)
+        DEBUG_LOG(&runtime->dbg, "slices=%zu cycles=%zu run=%u idle=%u pc=%04X\n", slices, cycles, !runtime->halted,
+            qatomic_read(&runtime->idle), runtime->cpu->env.state.pc);
     return cycles;
 }
 
@@ -576,23 +471,6 @@ bool dsp_runtime_is_idle(const DspRuntime *runtime) {
 
 bool dsp_runtime_needs_core_catchup(const DspRuntime *runtime) {
     return dsp_bus_needs_core_catchup(runtime->bus);
-}
-
-bool dsp_runtime_take_program_start(DspRuntime *runtime, uint32_t *pc) {
-    if (!qatomic_xchg(&runtime->program_start, false))
-        return false;
-
-    *pc = qatomic_read(&runtime->program_start_pc);
-    return true;
-}
-
-bool dsp_runtime_is_program_warming(const DspRuntime *runtime) {
-    return qatomic_read(&runtime->program_warming);
-}
-
-void dsp_runtime_finish_program_warmup(DspRuntime *runtime) {
-    qatomic_set(&runtime->program_warming, false);
-    qatomic_set(&runtime->program_start, false);
 }
 
 uint16_t dsp_runtime_shared_read(DspRuntime *runtime, uint16_t offset) {
@@ -694,11 +572,7 @@ uint16_t dsp_runtime_get_outputs(DspRuntime *runtime) {
 }
 
 uint32_t dsp_runtime_get_pc(const DspRuntime *runtime) {
-    return qatomic_read(&runtime->core.state.pc);
-}
-
-uint64_t dsp_runtime_get_cache_compiles(const DspRuntime *runtime) {
-    return qatomic_read(&runtime->core.cache_compiles);
+    return runtime->cpu->env.state.pc;
 }
 
 uint16_t dsp_runtime_take_output_events(DspRuntime *runtime) {

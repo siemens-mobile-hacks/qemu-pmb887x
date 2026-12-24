@@ -3826,7 +3826,6 @@ host_unit_tests = {
     'sources': files('tests/unit/test-pcm-out.c', 'hw/audio/pcm-out.c'),
   },
 }
-target_unit_tests = {}
 
 if have_system
   subdir('hw')
@@ -4704,7 +4703,7 @@ foreach target : target_dirs
                  c_args: c_args,
                  build_by_default: false)
 
-  target_tests = target_unit_tests.get(target, {})
+  target_tests = {}
   if target == 'arm-softmmu'
     target_tests += {
       'memory-readonly': {

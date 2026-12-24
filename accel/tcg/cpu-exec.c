@@ -24,6 +24,7 @@
 #include "hw/core/cpu.h"
 #include "accel/tcg/cpu-loop.h"
 #include "accel/tcg/memory-timing.h"
+#include "accel/tcg/nested-cpu.h"
 #include "accel/tcg/cpu-ops.h"
 #include "accel/tcg/helper-retaddr.h"
 #include "trace.h"
@@ -33,6 +34,7 @@
 #include "exec/mmap-lock.h"
 #include "exec/translation-block.h"
 #include "tcg/tcg.h"
+#include "tcg/startup.h"
 #include "qemu/atomic.h"
 #include "qemu/rcu.h"
 #include "exec/log.h"
@@ -1150,6 +1152,104 @@ int cpu_exec(CPUState *cpu)
     cpu_exec_exit(cpu);
     return excp;
 }
+
+#ifndef CONFIG_USER_ONLY
+static bool cpu_nested_must_exit(CPUState *cpu, TranslationBlock **last_tb)
+{
+    if (cpu->cflags_next_tb != -1 && cpu->cflags_next_tb & CF_NOIRQ) {
+        return false;
+    }
+
+    qatomic_set_mb(&cpu->neg.icount_decr.u16.high, 0);
+    if (cpu_test_interrupt(cpu, ~0) &&
+        cpu->cc->tcg_ops->cpu_exec_interrupt(cpu, cpu->interrupt_request)) {
+        cpu->exception_index = -1;
+        *last_tb = NULL;
+    }
+    return qatomic_load_acquire(&cpu->exit_request) ||
+           cpu_cycle_budget_expired(cpu);
+}
+
+static void __attribute__((noinline)) cpu_exec_nested_loop(CPUState *cpu)
+{
+    TranslationBlock *last_tb = NULL;
+    int tb_exit = 0;
+
+    while (cpu->exception_index < 0 && !cpu_nested_must_exit(cpu, &last_tb)) {
+        TCGTBCPUState s = cpu->cc->tcg_ops->get_tb_cpu_state(cpu);
+        TranslationBlock *tb;
+
+        s.cflags = cpu->cflags_next_tb;
+        if (s.cflags == -1) {
+            s.cflags = curr_cflags(cpu);
+        } else {
+            cpu->cflags_next_tb = -1;
+        }
+
+        tb = tb_lookup(cpu, &s);
+        if (tb == NULL) {
+            tb = tb_gen_code(cpu, s);
+        }
+        if (tb_page_addr1(tb) != -1 && !tb->is_page1_far) {
+            last_tb = NULL;
+        }
+        if (last_tb) {
+            tb_add_jump(last_tb, tb_exit, tb);
+        }
+        cpu_loop_exec_tb(cpu, tb, s.pc, &last_tb, &tb_exit);
+    }
+}
+
+int cpu_exec_nested(CPUState *cpu)
+{
+    TCGContext *runner_ctx = tcg_ctx;
+    int excp;
+
+    g_assert(bql_locked() && qemu_cpu_is_self(cpu->runner));
+    process_queued_cpu_work(cpu);
+
+    RCU_READ_LOCK_GUARD();
+    tcg_ctx = cpu->nested_tcg_ctx;
+    if (unlikely(sigsetjmp(cpu->jmp_env, 0) != 0)) {
+        /* A TLB fault during translation leaves its pages locked. */
+        if (tcg_ctx->gen_tb) {
+            tb_unlock_pages(tcg_ctx->gen_tb);
+            tcg_ctx->gen_tb = NULL;
+        }
+        assert_no_pages_locked();
+    }
+    cpu_exec_nested_loop(cpu);
+    tcg_ctx = runner_ctx;
+
+    qatomic_set(&cpu->exit_request, false);
+    excp = cpu->exception_index;
+    cpu->exception_index = -1;
+    return excp;
+}
+
+void tcg_nested_cpu_init(CPUState *cpu)
+{
+    CPUState *runner = cpu->runner;
+    TCGContext *thread_ctx = tcg_ctx;
+
+    g_assert(runner->created && !runner->runner);
+    *cpu->thread = *runner->thread;
+    cpu->thread_id = runner->thread_id;
+    cpu->neg.can_do_io = true;
+    cpu->stopped = true;
+    if (!cpu->as) {
+        cpu_address_space_init(cpu, 0, "cpu-memory", cpu->memory);
+    }
+    tcg_cflags_set(cpu, (cpu->cluster_index << CF_CLUSTER_SHIFT) |
+                        CF_COUNT_CYCLES);
+
+    cpu->nested_tcg_ctx = tcg_context_new_nested();
+    tcg_ctx = cpu->nested_tcg_ctx;
+    cpu->cc->tcg_ops->initialize();
+    tcg_ctx = thread_ctx;
+    cpu->created = true;
+}
+#endif /* !CONFIG_USER_ONLY */
 
 bool tcg_exec_realizefn(CPUState *cpu, Error **errp)
 {

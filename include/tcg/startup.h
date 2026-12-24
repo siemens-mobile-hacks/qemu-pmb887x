@@ -46,6 +46,14 @@ void tcg_init(size_t tb_size, int splitwx, unsigned max_threads);
 void tcg_register_thread(void);
 
 /**
+ * tcg_context_new_nested: Create a TCG context for a CPU with a runner
+ *
+ * The context has no globals except env, so that another architecture can
+ * register its own.  MachineClass::tcg_nested_cpus reserves it.
+ */
+struct TCGContext *tcg_context_new_nested(void);
+
+/**
  * tcg_prologue_init(): Generate the code for the TCG prologue
  *
  * In softmmu this is done automatically as part of the TCG

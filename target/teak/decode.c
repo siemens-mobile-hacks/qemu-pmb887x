@@ -1,11 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
-#include "qemu/atomic.h"
 #include "qemu/bitops.h"
 #include "qemu/host-utils.h"
 
-#include "hw/ifx/dsp/core.h"
-#include "hw/ifx/dsp/tcg.h"
+#include "target/teak/decode.h"
 
 #define TEAK_OPCODE_MOV_IMM_REGISTER_MASK   0xFEE0U
 #define TEAK_OPCODE_MOV_IMM_B_ACCUMULATOR_MASK  0xFEE0U
@@ -118,120 +116,6 @@
 #define TEAK_OPCODE_TRAP_MASK   0xFFE0U
 #define TEAK_OPCODE_INTERRUPT_ENABLE_MASK   0xFFC0U
 #define TEAK_OPCODE_INTERRUPT_DISABLE_MASK  0xFFC0U
-
-static uint64_t teak_next_cache_id;
-static const uint16_t teak_zero_data_page[TEAK_DATA_PAGE_WORDS];
-
-QEMU_BUILD_BUG_ON(offsetof(TeakTcgCore, data_map) + sizeof(TeakDataMap) != sizeof(TeakTcgCore));
-
-static TeakModuloStep teak_modulo_step(uint16_t modulo, int16_t step, bool enabled) {
-    if (!enabled)
-        return (TeakModuloStep) { .mask = UINT16_MAX, .boundary = UINT16_MAX + 1U };
-    if (modulo == 0 || step == 0)
-        return (TeakModuloStep) { .mask = 0, .boundary = UINT16_MAX + 1U };
-
-    uint16_t step_magnitude = step < 0 ? ~step : step;
-    return (TeakModuloStep) {
-        .mask = UINT32_MAX >> clz32(modulo | step_magnitude),
-        .boundary = step < 0 ? 0 : modulo,
-        .wrap_target = step < 0 ? modulo : 0,
-    };
-}
-
-void teak_update_modulo_steps(TeakState *state) {
-    for (uint8_t i = 0; i < TEAK_MODULO_REGISTERS; i++) {
-        uint16_t modulo = i < 4 ? state->modi : state->modj;
-        int16_t step = sextract32(i < 4 ? state->stepi : state->stepj, 0, 7);
-        bool enabled = (state->modulo_enable & BIT(i)) != 0;
-
-        state->modulo_steps[i][TEAK_STEP_INCREASE - 1] = teak_modulo_step(modulo, 1, enabled);
-        state->modulo_steps[i][TEAK_STEP_DECREASE - 1] = teak_modulo_step(modulo, -1, enabled);
-        state->modulo_steps[i][TEAK_STEP_PLUS_STEP - 1] = teak_modulo_step(modulo, step, enabled);
-    }
-}
-
-static void teak_data_map_init(TeakDataMap *map, uint16_t y_space_base) {
-    uint32_t y_space_page = y_space_base / TEAK_DATA_PAGE_WORDS;
-
-    g_assert(y_space_base % TEAK_DATA_PAGE_WORDS == 0);
-    for (uint32_t page = 0; page < y_space_page; page++)
-        map->read_pages[TEAK_DATA_SPACE_Y][page] = teak_zero_data_page;
-    for (uint32_t page = y_space_page; page < TEAK_DATA_PAGE_COUNT; page++)
-        map->read_pages[TEAK_DATA_SPACE_XZ][page] = teak_zero_data_page;
-}
-
-void teak_tcg_init(TeakTcgCore *core, const TeakMemory *memory) {
-    g_assert(memory->program.read != NULL);
-    g_assert(memory->program.write != NULL);
-    g_assert(memory->data.read != NULL);
-    g_assert(memory->data.write != NULL);
-    g_assert(memory->cycle_sensitive_size == 0 || memory->advance_cycles != NULL);
-
-    memset(core, 0, sizeof(*core));
-    core->memory = *memory;
-    core->cache_id = qatomic_fetch_inc(&teak_next_cache_id) + 1;
-    core->state.sata = 1;
-    core->state.cpc = 1;
-    teak_update_modulo_steps(&core->state);
-    teak_data_map_init(&core->data_map, memory->y_space_base);
-}
-
-void teak_tcg_reset(TeakTcgCore *core, uint32_t pc) {
-    TeakMemory memory = core->memory;
-    uint64_t cache_id = core->cache_id;
-    uint32_t program_context = core->program_context;
-
-    memset(core, 0, offsetof(TeakTcgCore, data_map));
-    core->memory = memory;
-    core->cache_id = cache_id;
-    core->program_context = program_context;
-    core->state.pc = pc & TEAK_PROGRAM_ADDRESS_MASK;
-    core->state.sata = 1;
-    core->state.cpc = 1;
-    teak_update_modulo_steps(&core->state);
-}
-
-static void teak_data_map_check_range(uint32_t address, uint32_t words) {
-    g_assert(address % TEAK_DATA_PAGE_WORDS == 0);
-    g_assert(words % TEAK_DATA_PAGE_WORDS == 0);
-    g_assert(address + words <= TEAK_DATA_ADDRESS_SPACE_WORDS);
-}
-
-void teak_data_map_read(TeakTcgCore *core, uint32_t address, uint32_t words, const uint16_t *host) {
-    TeakDataMap *map = &core->data_map;
-
-    teak_data_map_check_range(address, words);
-    for (uint32_t offset = 0; offset < words; offset += TEAK_DATA_PAGE_WORDS) {
-        uint32_t page = (address + offset) / TEAK_DATA_PAGE_WORDS;
-        bool y_space = address + offset >= core->memory.y_space_base;
-        TeakDataSpace space = y_space ? TEAK_DATA_SPACE_Y : TEAK_DATA_SPACE_XZ;
-
-        map->read_pages[TEAK_DATA_SPACE_ALL][page] = host + offset;
-        map->read_pages[space][page] = host + offset;
-    }
-}
-
-void teak_data_map_write(TeakTcgCore *core, uint32_t address, uint32_t words, uint16_t *host) {
-    teak_data_map_check_range(address, words);
-    for (uint32_t offset = 0; offset < words; offset += TEAK_DATA_PAGE_WORDS)
-        core->data_map.write_pages[(address + offset) / TEAK_DATA_PAGE_WORDS] = host + offset;
-}
-
-uint16_t teak_program_read(TeakTcgCore *core, uint32_t address) {
-    return core->memory.program.read(core->memory.program.opaque, address);
-}
-
-void teak_program_write(TeakTcgCore *core, uint32_t address, uint16_t value) {
-    core->memory.program.write(core->memory.program.opaque, address, value);
-}
-
-uint16_t teak_data_read(TeakTcgCore *core, uint32_t address) {
-    return core->memory.data.read(core->memory.data.opaque, address);
-}
-
-void teak_data_write(TeakTcgCore *core, uint32_t address, uint16_t value) {
-    core->memory.data.write(core->memory.data.opaque, address, value);
-}
 
 static bool teak_is_minmax_word(uint16_t word) {
     bool maxd = (word & TEAK_OPCODE_MAXD_MASK) == 0x8060U;
@@ -708,15 +592,16 @@ static uint8_t teak_decode_accumulator_half_register(uint8_t encoded) {
     return registers[encoded];
 }
 
-bool teak_decode_with_expansion_address(
-    TeakTcgCore *core,
-    uint32_t address,
+bool teak_decode(
+    teak_read_fn *read,
+    void *opaque,
+    uint16_t address,
     uint16_t expansion_address,
     TeakInsn *instruction
 ) {
     memset(instruction, 0, sizeof(*instruction));
     instruction->address = address;
-    instruction->word = teak_program_read(core, address);
+    instruction->word = read(opaque, address);
     instruction->opcode = teak_decode_word(instruction->word);
     instruction->words = 1;
 
@@ -865,7 +750,7 @@ bool teak_decode_with_expansion_address(
 
         case TEAK_OP_MULTIPLY_RN_IMMEDIATE:
             instruction->words = 2;
-            instruction->expansion = teak_program_read(core, expansion_address);
+            instruction->expansion = read(opaque, expansion_address);
             instruction->address_register = instruction->word & 7U;
             instruction->step = (TeakStep) (instruction->word >> 3 & 3U);
             instruction->accumulator_index = instruction->word >> 11 & 1U;
@@ -898,13 +783,13 @@ bool teak_decode_with_expansion_address(
 
         case TEAK_OP_MOV_IMM_REGISTER:
             instruction->words = 2;
-            instruction->expansion = teak_program_read(core, expansion_address);
+            instruction->expansion = read(opaque, expansion_address);
             instruction->register_code = instruction->word & 0x1FU;
             break;
 
         case TEAK_OP_MOV_IMM_B_ACCUMULATOR:
             instruction->words = 2;
-            instruction->expansion = teak_program_read(core, expansion_address);
+            instruction->expansion = read(opaque, expansion_address);
             instruction->accumulator_index = instruction->word >> 8 & 1U;
             break;
 
@@ -920,7 +805,7 @@ bool teak_decode_with_expansion_address(
 
         case TEAK_OP_PUSH_IMMEDIATE:
             instruction->words = 2;
-            instruction->expansion = teak_program_read(core, expansion_address);
+            instruction->expansion = read(opaque, expansion_address);
             break;
 
         case TEAK_OP_PUSH_REGISTER:
@@ -948,7 +833,7 @@ bool teak_decode_with_expansion_address(
         case TEAK_OP_MOV_DATA_IMM16_ACCUMULATOR:
         case TEAK_OP_MOV_ACCUMULATOR_LOW_DATA_IMM16:
             instruction->words = 2;
-            instruction->expansion = teak_program_read(core, expansion_address);
+            instruction->expansion = read(opaque, expansion_address);
             instruction->accumulator_index = instruction->word >> 8 & 1U;
             break;
 
@@ -1028,14 +913,14 @@ bool teak_decode_with_expansion_address(
 
         case TEAK_OP_ALB_DATA_IMM8:
             instruction->words = 2;
-            instruction->expansion = teak_program_read(core, expansion_address);
+            instruction->expansion = read(opaque, expansion_address);
             instruction->memory_address = instruction->word & 0xFFU;
             instruction->alb_operation = (TeakAlbOperation) (instruction->word >> 9 & 7U);
             break;
 
         case TEAK_OP_ALB_RN_STEP:
             instruction->words = 2;
-            instruction->expansion = teak_program_read(core, expansion_address);
+            instruction->expansion = read(opaque, expansion_address);
             instruction->address_register = instruction->word & 7U;
             instruction->step = (TeakStep) (instruction->word >> 3 & 3U);
             instruction->alb_operation = (TeakAlbOperation) (instruction->word >> 9 & 7U);
@@ -1043,7 +928,7 @@ bool teak_decode_with_expansion_address(
 
         case TEAK_OP_ALB_REGISTER:
             instruction->words = 2;
-            instruction->expansion = teak_program_read(core, expansion_address);
+            instruction->expansion = read(opaque, expansion_address);
             instruction->register_code = instruction->word & 0x1FU;
             instruction->alb_operation = (TeakAlbOperation) (instruction->word >> 9 & 7U);
             break;
@@ -1058,14 +943,14 @@ bool teak_decode_with_expansion_address(
 
         case TEAK_OP_BLOCK_REPEAT_IMMEDIATE:
             instruction->words = 2;
-            instruction->expansion = teak_program_read(core, expansion_address);
+            instruction->expansion = read(opaque, expansion_address);
             instruction->immediate = instruction->word & 0xFFU;
             instruction->branch_target = instruction->expansion;
             break;
 
         case TEAK_OP_BLOCK_REPEAT_REGISTER:
             instruction->words = 2;
-            instruction->expansion = teak_program_read(core, expansion_address);
+            instruction->expansion = read(opaque, expansion_address);
             instruction->register_code = instruction->word & 0x1FU;
             instruction->branch_target = instruction->expansion;
             break;
@@ -1113,7 +998,7 @@ bool teak_decode_with_expansion_address(
         case TEAK_OP_MOV_DATA_R7_OFFSET16_ACCUMULATOR:
         case TEAK_OP_MOV_ACCUMULATOR_LOW_DATA_R7_OFFSET16:
             instruction->words = 2;
-            instruction->expansion = teak_program_read(core, expansion_address);
+            instruction->expansion = read(opaque, expansion_address);
             instruction->memory_offset = instruction->expansion;
             instruction->accumulator_index = instruction->word >> 8 & 1U;
             break;
@@ -1135,7 +1020,7 @@ bool teak_decode_with_expansion_address(
             bool signed_operand;
             if ((instruction->word & TEAK_OPCODE_ALU_IMM16_ACCUMULATOR_FAMILY_MASK) == 0x80C0U) {
                 instruction->words = 2;
-                instruction->expansion = teak_program_read(core, expansion_address);
+                instruction->expansion = read(opaque, expansion_address);
                 instruction->immediate = instruction->expansion;
             } else {
                 instruction->immediate = instruction->word & 0xFFU;
@@ -1159,7 +1044,7 @@ bool teak_decode_with_expansion_address(
 
         case TEAK_OP_ALU_DATA_IMM16_ACCUMULATOR:
             instruction->words = 2;
-            instruction->expansion = teak_program_read(core, expansion_address);
+            instruction->expansion = read(opaque, expansion_address);
             instruction->accumulator_index = instruction->word >> 8 & 1U;
             instruction->alu_operation = teak_decode_alu_operation(instruction->word & 7U);
             break;
@@ -1174,7 +1059,7 @@ bool teak_decode_with_expansion_address(
 
         case TEAK_OP_ALU_R7_OFFSET16_ACCUMULATOR:
             instruction->words = 2;
-            instruction->expansion = teak_program_read(core, expansion_address);
+            instruction->expansion = read(opaque, expansion_address);
             instruction->memory_offset = instruction->expansion;
             instruction->accumulator_index = instruction->word >> 8 & 1U;
             instruction->alu_operation = teak_decode_alu_operation(instruction->word & 7U);
@@ -1299,7 +1184,7 @@ bool teak_decode_with_expansion_address(
         case TEAK_OP_BRANCH_ABSOLUTE:
         case TEAK_OP_CALL_ABSOLUTE:
             instruction->words = 2;
-            instruction->expansion = teak_program_read(core, expansion_address);
+            instruction->expansion = read(opaque, expansion_address);
             instruction->branch_target = instruction->expansion;
             instruction->condition = (TeakCondition) (instruction->word & 0xFU);
             break;
@@ -1354,8 +1239,4 @@ bool teak_decode_with_expansion_address(
         instruction->step = TEAK_STEP_ZERO;
     }
     return instruction->opcode != TEAK_OP_UNDEFINED;
-}
-
-bool teak_decode(TeakTcgCore *core, uint32_t address, TeakInsn *instruction) {
-    return teak_decode_with_expansion_address(core, address, (uint16_t) (address + 1), instruction);
 }

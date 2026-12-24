@@ -626,7 +626,9 @@ void pause_all_vcpus(void)
 
     qemu_clock_enable(QEMU_CLOCK_VIRTUAL, false);
     CPU_FOREACH(cpu) {
-        cpu_pause(cpu);
+        if (!cpu->runner) {
+            cpu_pause(cpu);
+        }
     }
 
     /* We need to drop the replay_lock so any vCPU threads woken up
@@ -657,7 +659,9 @@ void resume_all_vcpus(void)
 
     qemu_clock_enable(QEMU_CLOCK_VIRTUAL, true);
     CPU_FOREACH(cpu) {
-        cpu_resume(cpu);
+        if (!cpu->runner) {
+            cpu_resume(cpu);
+        }
     }
 }
 

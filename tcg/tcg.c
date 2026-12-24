@@ -1300,6 +1300,26 @@ void tcg_register_thread(void)
 
     tcg_ctx = s;
 }
+
+TCGContext *tcg_context_new_nested(void)
+{
+    TCGContext *s = g_malloc(sizeof(*s));
+    int env_globals = temp_idx(tcgv_ptr_temp(tcg_env)) + 1;
+    unsigned int n;
+
+    *s = tcg_init_ctx;
+    memset(&s->temps[env_globals], 0,
+           sizeof(s->temps) - env_globals * sizeof(s->temps[0]));
+    s->nb_globals = env_globals;
+    s->nb_temps = env_globals;
+    s->nb_indirects = 0;
+
+    n = qatomic_fetch_inc(&tcg_cur_ctxs);
+    g_assert(n < tcg_max_ctxs);
+    qatomic_set(&tcg_ctxs[n], s);
+    tcg_region_thread_initial_alloc(s);
+    return s;
+}
 #endif /* !CONFIG_USER_ONLY */
 
 /* pool based memory allocation */

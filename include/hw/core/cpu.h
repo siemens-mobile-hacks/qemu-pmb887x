@@ -446,6 +446,9 @@ struct qemu_work_item;
  *   QOM parent.
  *   Under TCG this value is propagated to @tcg_cflags.
  *   See TranslationBlock::TCG CF_CLUSTER_MASK.
+ * @runner: vCPU whose thread executes this CPU through cpu_exec_nested(),
+ *   or NULL if the CPU has a thread of its own.
+ * @nested_tcg_ctx: TCG context of a CPU with a @runner.
  * @start_powered_off: Indicates whether the CPU starts in powered-off state.
  * @tcg_cflags: Pre-computed cflags for this cpu.
  * @nr_threads: Number of threads within this CPU core.
@@ -552,6 +555,9 @@ struct CPUState {
     MemoryRegion *memory;
 
     struct CPUJumpCache *tb_jmp_cache;
+
+    CPUState *runner;
+    struct TCGContext *nested_tcg_ctx;
 
     GArray *gdb_regs;
     int gdb_num_regs;

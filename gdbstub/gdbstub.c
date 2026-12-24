@@ -269,7 +269,7 @@ static CPUState *gdb_next_cpu_in_process(CPUState *cpu)
     cpu = CPU_NEXT(cpu);
 
     while (cpu) {
-        if (gdb_get_cpu_pid(cpu) == pid) {
+        if (!cpu->runner && gdb_get_cpu_pid(cpu) == pid) {
             break;
         }
 
@@ -285,7 +285,7 @@ static CPUState *gdb_next_attached_cpu(CPUState *cpu)
     cpu = CPU_NEXT(cpu);
 
     while (cpu) {
-        if (gdb_get_cpu_process(cpu)->attached) {
+        if (!cpu->runner && gdb_get_cpu_process(cpu)->attached) {
             break;
         }
 

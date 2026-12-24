@@ -318,6 +318,18 @@ void page_init(void)
     page_table_config_init();
 }
 
+/* CPUs with a runner have TBs of their own and do not count. */
+static bool tcg_has_several_vcpus(void)
+{
+    CPUState *cpu;
+    int count = 0;
+
+    CPU_FOREACH(cpu) {
+        count += cpu->runner == NULL;
+    }
+    return count > 1;
+}
+
 /*
  * Isolate the portion of code gen which can setjmp/longjmp.
  * Return the size of the generated code, or negative on error.
@@ -341,7 +353,7 @@ static int setjmp_gen_code(CPUArchState *env, TranslationBlock *tb,
     tcg_ctx->cpu = NULL;
     *max_insns = tb->icount;
     /* Every vCPU runs the TBs, so only a lone vCPU fixes their env */
-    if (!CPU_NEXT(first_cpu)) {
+    if (cs->runner || !tcg_has_several_vcpus()) {
         tcg_ctx->tb_env = env;
     }
 

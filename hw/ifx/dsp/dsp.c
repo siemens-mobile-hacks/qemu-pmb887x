@@ -155,7 +155,6 @@ static void dsp_account_time(IfxDsp *p) {
 
 static void dsp_sync(IfxDsp *p) {
     DspEvents events = {};
-    uint64_t cache_compiles = dsp_runtime_get_cache_compiles(p->runtime);
 
     dsp_account_time(p);
     if (!p->vm_running || p->clock_hz == 0)
@@ -216,17 +215,6 @@ static void dsp_sync(IfxDsp *p) {
     dsp_update_active_output(p);
     dsp_take_events(p, &events);
     dsp_publish_events(p, &events);
-
-    cache_compiles = dsp_runtime_get_cache_compiles(p->runtime) - cache_compiles;
-    if (dsp_runtime_is_program_warming(p->runtime) && dsp_runtime_is_idle(p->runtime) &&
-        cache_compiles == 0 && p->comm_status == 0) {
-        dsp_runtime_finish_program_warmup(p->runtime);
-    }
-
-    if (cache_compiles != 0) {
-        /* Do not carry a cold-compilation pause into the next DSP interval. */
-        p->sync_time_ns = dsp_get_time_ns(p);
-    }
 }
 
 static void dsp_sync_on_cpu(CPUState *_cpu, run_on_cpu_data data) {
@@ -492,18 +480,13 @@ static uint64_t dsp_io_read(void *opaque, hwaddr haddr, unsigned size) {
             value = (0xF022C000 | p->revision);
             break;
 
-        case DSP_COM_STATUS: {
-            uint32_t program_start_pc;
-
+        case DSP_COM_STATUS:
             value = p->comm_status;
             if (observe_comm_transition) {
                 p->comm_transition_pending = false;
                 dsp_schedule_sync(p);
             }
-            if (dsp_runtime_take_program_start(p->runtime, &program_start_pc))
-                DEBUG_LOG(&p->dbg, "cold program start: pc=%05X flags=%04" PRIX64 "\n", program_start_pc, value);
             break;
-        }
 
         case DSP_COM_SET:
         case DSP_COM_CLEAR:
@@ -729,8 +712,10 @@ static void dsp_realize(DeviceState *dev, Error **errp) {
         .afe_mic1 = p->afe_mic1_bus,
         .afe_mic2 = p->afe_mic2_bus,
     };
-    p->runtime = dsp_runtime_create(config, rom->program_rom, rom->data_rom,
-        p, dsp_notify_activity, dsp_notify_comm, dsp_get_time_ns, dsp_ssc_transfer, &ports, &p->dbg);
+    p->runtime = dsp_runtime_create(OBJECT(dev), p->cpu, config, rom->program_rom, rom->data_rom,
+        p, dsp_notify_activity, dsp_notify_comm, dsp_get_time_ns, dsp_ssc_transfer, &ports, &p->dbg, errp);
+    if (p->runtime == NULL)
+        return;
     dsp_runtime_set_iq_bus(p->runtime, p->iq_rx_bus);
     dsp_runtime_set_ms_clock_hz(p->runtime, clock_get_hz(p->ms_clock));
     p->sync_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, dsp_sync_timer, p);

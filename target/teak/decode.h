@@ -1,36 +1,13 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-#ifndef HW_IFX_DSP_CORE_H
-#define HW_IFX_DSP_CORE_H
+#ifndef TARGET_TEAK_DECODE_H
+#define TARGET_TEAK_DECODE_H
 
-#include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
-
-#define TEAK_BLOCK_REPEAT_LEVELS    4
-#define TEAK_BLOCK_REPEAT_COUNTER_MASK  7U
-#define TEAK_PROGRAM_ADDRESS_MASK   UINT16_MAX
-#define TEAK_MODULO_REGISTERS   6
-#define TEAK_MODULO_STEP_MODES  3
-#define TEAK_DATA_ADDRESS_SPACE_WORDS   0x10000U
-#define TEAK_DATA_PAGE_SHIFT    8
-#define TEAK_DATA_PAGE_WORDS    (1U << TEAK_DATA_PAGE_SHIFT)
-#define TEAK_DATA_PAGE_COUNT    (TEAK_DATA_ADDRESS_SPACE_WORDS / TEAK_DATA_PAGE_WORDS)
-#define TEAK_DATA_SPACES    3
-
-typedef struct TeakTcgCore TeakTcgCore;
-typedef struct TeakDataMap TeakDataMap;
 typedef struct TeakInsn TeakInsn;
-typedef struct TeakMemory TeakMemory;
-typedef struct TeakMemorySpace TeakMemorySpace;
-typedef struct TeakState TeakState;
-typedef struct TeakModuloStep TeakModuloStep;
 
 typedef enum TeakAccumulatorTest TeakAccumulatorTest;
 typedef enum TeakAlbOperation TeakAlbOperation;
 typedef enum TeakAluOperation TeakAluOperation;
 typedef enum TeakCondition TeakCondition;
-typedef enum TeakDataSpace TeakDataSpace;
-typedef enum TeakExit TeakExit;
 typedef enum TeakExponentSource TeakExponentSource;
 typedef enum TeakMinmaxOperation TeakMinmaxOperation;
 typedef enum TeakModaOperation TeakModaOperation;
@@ -39,37 +16,8 @@ typedef enum TeakOpcode TeakOpcode;
 typedef enum TeakSpecialRegister TeakSpecialRegister;
 typedef enum TeakStep TeakStep;
 typedef enum TeakSwapOperation TeakSwapOperation;
-typedef enum TeakTranslationError TeakTranslationError;
 
 typedef uint16_t teak_read_fn(void *opaque, uint32_t address);
-typedef void teak_write_fn(void *opaque, uint32_t address, uint16_t value);
-typedef bool teak_should_invalidate_fn(void *opaque, uint32_t address);
-typedef void teak_advance_cycles_fn(void *opaque, size_t cycles);
-
-enum TeakExit {
-    TEAK_EXIT_NONE,
-    TEAK_EXIT_BRANCH,
-    TEAK_EXIT_INTERRUPT,
-    TEAK_EXIT_HALT,
-};
-
-enum TeakDataSpace {
-    TEAK_DATA_SPACE_ALL,
-    TEAK_DATA_SPACE_XZ,
-    TEAK_DATA_SPACE_Y,
-};
-
-enum TeakTranslationError {
-    TEAK_TRANSLATION_ERROR_NONE,
-    TEAK_TRANSLATION_ERROR_DECODE,
-    TEAK_TRANSLATION_ERROR_BLOCK_REPEAT_BODY,
-    TEAK_TRANSLATION_ERROR_REPEAT,
-    TEAK_TRANSLATION_ERROR_BLOCK_REPEAT_SETUP,
-    TEAK_TRANSLATION_ERROR_DELAY_SLOT,
-    TEAK_TRANSLATION_ERROR_COMPILE,
-    TEAK_TRANSLATION_ERROR_EXECUTION,
-    TEAK_TRANSLATION_ERROR_RETRY,
-};
 
 enum TeakOpcode {
     TEAK_OP_UNDEFINED,
@@ -307,27 +255,6 @@ enum TeakSwapOperation {
     TEAK_SWAP_OPERATION_COUNT,
 };
 
-struct TeakMemorySpace {
-    void *opaque;
-    teak_read_fn *read;
-    teak_write_fn *write;
-    teak_should_invalidate_fn *should_invalidate;
-};
-
-struct TeakMemory {
-    TeakMemorySpace program;
-    TeakMemorySpace data;
-    TeakMemorySpace external;
-    void *cycle_opaque;
-    teak_advance_cycles_fn *advance_cycles;
-    uint32_t cycle_sensitive_base;
-    uint32_t cycle_sensitive_size;
-    uint32_t wait_state_base;
-    uint32_t wait_state_size;
-    uint32_t wait_state_cycles;
-    uint16_t y_space_base;
-};
-
 struct TeakInsn {
     TeakOpcode opcode;
     uint32_t address;
@@ -366,152 +293,12 @@ struct TeakInsn {
     bool context_switch;
 };
 
-struct TeakModuloStep {
-    uint32_t mask;
-    uint32_t boundary;
-    uint32_t wrap_target;
-};
-
-struct TeakState {
-    uint64_t a[2];
-    uint64_t b[2];
-    uint32_t p[2];
-    uint32_t pc;
-    uint32_t trace_pc;
-    uint32_t pending_interrupts;
-    uint32_t interrupt_lines;
-    uint32_t interrupt_request;
-    uint32_t exit_request;
-    uint32_t block_repeat_start[TEAK_BLOCK_REPEAT_LEVELS];
-    uint32_t block_repeat_end[TEAK_BLOCK_REPEAT_LEVELS];
-    uint32_t suspended_repeat_pc;
-    TeakExit exit_reason;
-    uint16_t r[8];
-    uint16_t x[2];
-    uint16_t y[2];
-    uint16_t sp;
-    uint16_t repc;
-    uint16_t suspended_repc;
-    uint16_t shift_value;
-    uint16_t mixp;
-    uint16_t dvm;
-    uint16_t block_repeat_lc[TEAK_BLOCK_REPEAT_LEVELS];
-    uint16_t modi;
-    uint16_t modj;
-    uint16_t r0b;
-    uint16_t r1b;
-    uint16_t r4b;
-    uint16_t modib;
-    TeakModuloStep modulo_steps[TEAK_MODULO_REGISTERS][TEAK_MODULO_STEP_MODES];
-    uint16_t shadow_st0;
-    uint16_t shadow_st1;
-    uint16_t shadow_st2;
-    uint16_t extension[4];
-    uint8_t fz;
-    uint8_t fm;
-    uint8_t fn;
-    uint8_t fv;
-    uint8_t fe;
-    uint8_t fc0;
-    uint8_t fc1;
-    uint8_t flm;
-    uint8_t fvl;
-    uint8_t fr;
-    uint8_t ie;
-    uint8_t sat;
-    uint8_t sata;
-    uint8_t s;
-    uint8_t page;
-    uint8_t alternate_page;
-    uint8_t product_shift;
-    uint8_t product_extension[2];
-    uint8_t interrupt_mask;
-    uint8_t interrupt_context;
-    uint8_t maskable_interrupt_active;
-    uint8_t nonmaskable_context;
-    uint8_t stepi;
-    uint8_t stepj;
-    uint8_t stepib;
-    uint8_t modulo_enable;
-    uint8_t cpc;
-    uint8_t repeat_active;
-    uint8_t repeat_suspended;
-    uint8_t lp;
-    uint8_t bcn;
-    uint8_t block_repeat_end_reached;
-    uint8_t block_repeat_break_pending;
-    uint8_t fetch_split_pending;
-    uint32_t fetch_split_target;
-    uint8_t iu[2];
-    uint8_t ou[2];
-    uint8_t idle;
-    uint8_t halted;
-    uint8_t trap_active;
-    uint8_t nmi_active;
-};
-
-struct TeakDataMap {
-    const uint16_t *read_pages[TEAK_DATA_SPACES][TEAK_DATA_PAGE_COUNT];
-    uint16_t *write_pages[TEAK_DATA_PAGE_COUNT];
-};
-
-struct TeakTcgCore {
-    TeakState state;
-    TeakMemory memory;
-    uint64_t cache_id;
-    uint32_t program_context;
-    uint32_t last_block_cycles;
-    uint32_t translation_error_address;
-    TeakTranslationError translation_error;
-    uint32_t advanced_cycles;
-    uint32_t synchronization_cycle;
-    uint32_t synchronization_block_start;
-    uint32_t synchronization_access;
-    uint32_t wait_cycles;
-    uint32_t batch_iterations;
-    uint32_t batch_block_cycles;
-    uint32_t batch_cycles_remaining;
-    uint32_t chain_cycle_limit;
-    uint32_t repeat_stop_repc;
-    uint32_t chain_exit_pc;
-    uint64_t cache_fast_hits;
-    uint64_t cache_decoded_hits;
-    uint64_t cache_compiles;
-    uint64_t jit_entries;
-    uint64_t chain_links;
-    uint64_t chain_interrupts;
-    uint64_t chain_exit_stops;
-    uint64_t chain_budget_stops;
-    uint64_t chain_cache_stops;
-    bool synchronization_valid;
-    TeakDataMap data_map;
-};
-
-void teak_tcg_init(TeakTcgCore *core, const TeakMemory *memory);
-void teak_tcg_reset(TeakTcgCore *core, uint32_t pc);
-void teak_update_modulo_steps(TeakState *state);
-uint16_t teak_program_read(TeakTcgCore *core, uint32_t address);
-void teak_program_write(TeakTcgCore *core, uint32_t address, uint16_t value);
-uint16_t teak_data_read(TeakTcgCore *core, uint32_t address);
-void teak_data_write(TeakTcgCore *core, uint32_t address, uint16_t value);
-void teak_data_map_read(TeakTcgCore *core, uint32_t address, uint32_t words, const uint16_t *host);
-void teak_data_map_write(TeakTcgCore *core, uint32_t address, uint32_t words, uint16_t *host);
-
-bool teak_decode(TeakTcgCore *core, uint32_t address, TeakInsn *instruction);
-bool teak_decode_with_expansion_address(
-    TeakTcgCore *core,
-    uint32_t address,
+bool teak_decode(
+    teak_read_fn *read,
+    void *opaque,
+    uint16_t address,
     uint16_t expansion_address,
     TeakInsn *instruction
 );
-
-/*
- * BC0-BC2 count bkrep levels modulo 8, but only four levels are stored (TeakLite 4.41, 3.5.1, bkrep <1>). Hardware
- * keeps the level 4 addresses for BC values 5-7 and the level 1 addresses for a wrapped BC value 0, and replaces
- * only the lc of that slot.
- */
-static inline uint8_t teak_block_repeat_slot(uint8_t bcn) {
-    return bcn == 0 ? 0 : MIN(bcn, TEAK_BLOCK_REPEAT_LEVELS) - 1;
-}
 
 #endif

@@ -25,7 +25,6 @@ system_ss.add(when: 'CONFIG_IFX_USB', if_true: files('usb/usb.c', 'usb/regs.c'))
 system_ss.add(when: 'CONFIG_IFX_USIF', if_true: files('usif/usif.c', 'usif/regs.c'))
 system_ss.add(when: 'CONFIG_IFX_VIC', if_true: files('vic/vic.c', 'vic/regs.c'))
 
-dsp_core_sources = files('dsp/core.c')
 dsp_peripheral_sources = files(
   'dsp/peripheral.c',
   'dsp/peripheral/afe.c',
@@ -45,7 +44,7 @@ dsp_peripheral_sources = files(
   'dsp/peripheral/unknown.c',
 )
 
-system_ss.add(when: 'CONFIG_IFX_DSP', if_true: dsp_core_sources + dsp_peripheral_sources + files(
+system_ss.add(when: 'CONFIG_IFX_DSP', if_true: dsp_peripheral_sources + files(
   'dsp/configs.c',
   'dsp/dsp.c',
   'dsp/dsp-rom.c',
@@ -53,25 +52,11 @@ system_ss.add(when: 'CONFIG_IFX_DSP', if_true: dsp_core_sources + dsp_peripheral
   'dsp/regs.c',
   'dsp/runtime.c',
 ))
-arm_common_ss.add(when: 'CONFIG_IFX_DSP', if_true: files('dsp/tcg.c'))
 
 host_unit_tests += {
-  'ifx-dsp-core': {
-    'sources': files('dsp/tests/core.c') + dsp_core_sources,
-    'dependencies': [glib],
-  },
   'ifx-dsp-peripheral': {
     'sources': files('dsp/tests/peripheral.c', '../gsm/kasumi.c') + dsp_peripheral_sources,
     'dependencies': [glib],
-  },
-}
-
-target_unit_tests += {
-  'arm-softmmu': {
-    'ifx-dsp-tcg': {
-      'sources': files('dsp/tests/tcg.c'),
-      'config': 'CONFIG_IFX_DSP',
-    },
   },
 }
 

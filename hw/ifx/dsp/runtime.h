@@ -9,6 +9,8 @@
 typedef struct DspRuntime DspRuntime;
 
 DspRuntime *dsp_runtime_create(
+    Object *parent,
+    CPUState *runner,
     const IfxDspConfig *config,
     const uint8_t *program_rom,
     const uint8_t *data_rom,
@@ -18,7 +20,8 @@ DspRuntime *dsp_runtime_create(
     int64_t (*get_time_ns)(void *opaque),
     uint32_t (*ssc_transfer)(void *opaque, uint32_t value),
     const DspPorts *ports,
-    const DebugChannel *dbg
+    const DebugChannel *dbg,
+    Error **errp
 );
 void dsp_runtime_destroy(DspRuntime *runtime);
 void dsp_runtime_reset(DspRuntime *runtime);
@@ -34,9 +37,6 @@ bool dsp_runtime_is_idle(const DspRuntime *runtime);
 bool dsp_runtime_needs_core_catchup(const DspRuntime *runtime);
 void dsp_runtime_wake(DspRuntime *runtime);
 void dsp_runtime_request_reschedule(DspRuntime *runtime);
-bool dsp_runtime_take_program_start(DspRuntime *runtime, uint32_t *pc);
-bool dsp_runtime_is_program_warming(const DspRuntime *runtime);
-void dsp_runtime_finish_program_warmup(DspRuntime *runtime);
 uint16_t dsp_runtime_shared_read(DspRuntime *runtime, uint16_t offset);
 void dsp_runtime_shared_write(DspRuntime *runtime, uint16_t offset, uint16_t value);
 uint64_t dsp_runtime_shared_read_bytes(DspRuntime *runtime, size_t offset, size_t size);
@@ -53,7 +53,6 @@ void dsp_runtime_set_gsm_signal(
 );
 uint16_t dsp_runtime_get_outputs(DspRuntime *runtime);
 uint32_t dsp_runtime_get_pc(const DspRuntime *runtime);
-uint64_t dsp_runtime_get_cache_compiles(const DspRuntime *runtime);
 uint16_t dsp_runtime_take_output_events(DspRuntime *runtime);
 uint16_t dsp_runtime_get_comm(DspRuntime *runtime);
 void dsp_runtime_set_comm(DspRuntime *runtime, uint16_t value);

@@ -108,6 +108,7 @@ config IFX_VIC
 
 config IFX_DSP
     bool
+    select TEAK
     select IFX_MOD
 
 config PMB887X_SOC
