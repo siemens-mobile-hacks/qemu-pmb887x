@@ -17,8 +17,9 @@
  * which part of it the address lines leave visible, and does so again when
  * another line that decides it changes. No line moves for this.
  *
- * A controller without select lines has one device and runs its cycles with
- * memory_bus_read() and memory_bus_write().
+ * A controller without select lines has one device. It either maps the device
+ * while the select line of the device is low, for example tied to GND, or runs
+ * its cycles with memory_bus_read() and memory_bus_write().
  */
 #define TYPE_MEMORY_BUS "memory-bus"
 OBJECT_DECLARE_SIMPLE_TYPE(MemoryBus, MEMORY_BUS)
@@ -65,6 +66,7 @@ struct MemoryBus {
     const char *const *address_lines;
     int address_lines_count;
     MemoryBusWindowFunc *set_window;
+    int windows_count;
     PinNetList *nets;
     GPtrArray *watches;
     MemoryBusWindow windows[MEMORY_BUS_MAX_SELECT_LINES];
@@ -90,6 +92,14 @@ void memory_bus_set_select_lines(
     int count,
     MemoryBusWindowFunc *set_window
 );
+
+/**
+ * memory_bus_map_device: make @bus, which has no select lines, map its device.
+ *
+ * @set_window gets the window as select 0 from memory_bus_resolve() and each
+ * time it changes later.
+ */
+void memory_bus_map_device(MemoryBus *bus, MemoryBusWindowFunc *set_window);
 
 /**
  * memory_bus_resolve: find the windows of @bus after pin_groups_resolve().

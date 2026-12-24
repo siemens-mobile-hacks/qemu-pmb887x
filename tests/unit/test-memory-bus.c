@@ -13,6 +13,9 @@ int (*qemu_main)(void);
 #define TYPE_TEST_CONTROLLER "memory-bus-test-controller"
 OBJECT_DECLARE_SIMPLE_TYPE(TestController, TEST_CONTROLLER)
 
+#define TYPE_TEST_SELECTING_CONTROLLER "memory-bus-test-selecting-controller"
+#define TYPE_TEST_SELECTLESS_CONTROLLER "memory-bus-test-selectless-controller"
+
 #define TYPE_TEST_CHIP "memory-bus-test-chip"
 OBJECT_DECLARE_SIMPLE_TYPE(TestChip, TEST_CHIP)
 
@@ -72,7 +75,14 @@ static void test_controller_init(Object *obj) {
     qdev_init_gpio_out_named(dev, line++, "RD", 1);
     qdev_init_gpio_out_named(dev, &controller->gpio, "GPIO", 1);
     controller->bus = memory_bus_new(dev, "MEMORY", &pins);
-    memory_bus_set_select_lines(controller->bus, select_lines, SELECT_LINES, test_controller_set_window);
+}
+
+static void test_selecting_controller_init(Object *obj) {
+    memory_bus_set_select_lines(TEST_CONTROLLER(obj)->bus, select_lines, SELECT_LINES, test_controller_set_window);
+}
+
+static void test_selectless_controller_init(Object *obj) {
+    memory_bus_map_device(TEST_CONTROLLER(obj)->bus, test_controller_set_window);
 }
 
 static void test_chip_init(Object *obj) {
@@ -96,6 +106,17 @@ static const TypeInfo test_types[] = {
         .parent = TYPE_DEVICE,
         .instance_size = sizeof(TestController),
         .instance_init = test_controller_init,
+        .abstract = true,
+    },
+    {
+        .name = TYPE_TEST_SELECTING_CONTROLLER,
+        .parent = TYPE_TEST_CONTROLLER,
+        .instance_init = test_selecting_controller_init,
+    },
+    {
+        .name = TYPE_TEST_SELECTLESS_CONTROLLER,
+        .parent = TYPE_TEST_CONTROLLER,
+        .instance_init = test_selectless_controller_init,
     },
     {
         .name = TYPE_TEST_CHIP,
@@ -127,19 +148,23 @@ static void test_attach(TestBoard *board, const char *net, void *dev, const char
     pin_net_attach(pin_net_list_get(board->nets, net), DEVICE(dev), line, 0, &error_abort);
 }
 
-static void test_board_init(TestBoard *board) {
+static void test_board_init_with(TestBoard *board, const char *controller_type) {
     static const char *const other_lines[] = { "CS0", "CS1", "WR", "RD", "GPIO" };
 
     *board = (TestBoard) { };
     board->owner = object_property_add_new_container(object_get_root(), "board");
     board->nets = pin_net_list_new(board->owner, "nets");
-    board->controller = TEST_CONTROLLER(test_device_new(board, "controller", TYPE_TEST_CONTROLLER));
+    board->controller = TEST_CONTROLLER(test_device_new(board, "controller", controller_type));
     for (int i = 0; i < MEMORY_BUS_DATA_LINES; i++)
         test_attach(board, data_lines[i], board->controller, data_lines[i]);
     for (int i = 0; i < CONTROLLER_ADDRESS_LINES; i++)
         test_attach(board, address_lines[i], board->controller, address_lines[i]);
     for (int i = 0; i < ARRAY_SIZE(other_lines); i++)
         test_attach(board, other_lines[i], board->controller, other_lines[i]);
+}
+
+static void test_board_init(TestBoard *board) {
+    test_board_init_with(board, TYPE_TEST_SELECTING_CONTROLLER);
 }
 
 static TestChip *test_board_add_chip(TestBoard *board, int index, const char *select) {
@@ -252,6 +277,23 @@ static void test_gated_select(void) {
     test_board_cleanup(&board);
 }
 
+static void test_selectless(void) {
+    TestBoard board;
+    test_board_init_with(&board, TYPE_TEST_SELECTLESS_CONTROLLER);
+    TestChip *chip = test_board_add_chip(&board, 0, "GPIO");
+    test_board_wire_address(&board, chip, "GND");
+    pin_net_tie(pin_net_list_get(board.nets, "GND"), false);
+    qemu_set_irq(board.controller->gpio, 0);
+
+    test_board_resolve(&board, &error_abort);
+    test_assert_window(&board, 0, chip, 0);
+
+    qemu_set_irq(board.controller->gpio, 1);
+    test_assert_window(&board, 0, NULL, 0);
+    g_assert_cmpuint(board.controller->updates, ==, 2);
+    test_board_cleanup(&board);
+}
+
 static void test_two_chips(void) {
     TestBoard board;
     test_board_init(&board);
@@ -294,6 +336,7 @@ int main(int argc, char **argv) {
     g_test_add_func("/memory-bus/gate", test_gate);
     g_test_add_func("/memory-bus/bank-switch", test_bank_switch);
     g_test_add_func("/memory-bus/gated-select", test_gated_select);
+    g_test_add_func("/memory-bus/selectless", test_selectless);
     g_test_add_func("/memory-bus/two-chips", test_two_chips);
     g_test_add_func("/memory-bus/missing-address", test_missing_address);
     g_test_add_func("/memory-bus/address-order", test_address_order);

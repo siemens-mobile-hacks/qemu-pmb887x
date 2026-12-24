@@ -251,7 +251,7 @@ static bool memory_bus_find_window(MemoryBus *bus, int select, MemoryBusWindow *
 static void memory_bus_update(Notifier *notifier, void *_data) {
     MemoryBus *bus = container_of(notifier, MemoryBusWatch, notifier)->bus;
 
-    for (int i = 0; i < bus->select_lines_count; i++) {
+    for (int i = 0; i < bus->windows_count; i++) {
         MemoryBusWindow window;
         MemoryBusWindow *current = &bus->windows[i];
 
@@ -312,11 +312,11 @@ bool memory_bus_resolve(MemoryBus *bus, PinNetList *nets, Error **errp) {
         if (!memory_bus_resolve_port(bus, MEMORY_BUS_ENDPOINT(child->child)->port, errp))
             return false;
     }
-    for (int i = 0; i < bus->select_lines_count; i++) {
+    for (int i = 0; i < bus->windows_count; i++) {
         if (!memory_bus_find_window(bus, i, &bus->windows[i], errp))
             return false;
     }
-    for (int i = 0; i < bus->select_lines_count; i++)
+    for (int i = 0; i < bus->windows_count; i++)
         bus->set_window(BUS(bus)->parent, i, &bus->windows[i]);
     return true;
 }
@@ -342,6 +342,13 @@ void memory_bus_set_select_lines(
     bus->select_lines = lines;
     bus->select_lines_count = count;
     bus->set_window = set_window;
+    bus->windows_count = count;
+}
+
+void memory_bus_map_device(MemoryBus *bus, MemoryBusWindowFunc *set_window) {
+    assert(!bus->select_lines_count);
+    bus->set_window = set_window;
+    bus->windows_count = 1;
 }
 
 static MemoryRegion *memory_bus_get_region(MemoryBus *bus) {
