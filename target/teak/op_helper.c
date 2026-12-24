@@ -21,7 +21,7 @@ static uint32_t teak_pending_interrupts(const TeakState *state) {
     return state->pending_interrupts | state->interrupt_lines;
 }
 
-static uint16_t tcg_pack_shadow_st0(const TeakState *state) {
+static uint16_t teak_pack_shadow_st0(const TeakState *state) {
     uint16_t limit = state->flm | state->fvl;
     uint16_t shadow = state->sat | (state->interrupt_mask & 3U) << 2 | state->fr << 4 | limit << 5;
     shadow |= state->fe << 6 | state->fc0 << 7 | state->fv << 8;
@@ -29,15 +29,15 @@ static uint16_t tcg_pack_shadow_st0(const TeakState *state) {
     return shadow;
 }
 
-static uint16_t tcg_pack_shadow_st1(const TeakState *state) {
+static uint16_t teak_pack_shadow_st1(const TeakState *state) {
     return state->product_shift << 10;
 }
 
-static uint16_t tcg_pack_shadow_st2(const TeakState *state) {
+static uint16_t teak_pack_shadow_st2(const TeakState *state) {
     return state->modulo_enable | (state->interrupt_mask & 4U) << 4 | state->s << 7;
 }
 
-static void tcg_restore_shadow_registers(TeakState *state) {
+static void teak_restore_shadow_registers(TeakState *state) {
     uint8_t limit = state->shadow_st0 >> 5 & 1U;
     state->sat = state->shadow_st0 & 1U;
     state->interrupt_mask = state->shadow_st0 >> 2 & 3U;
@@ -57,7 +57,7 @@ static void tcg_restore_shadow_registers(TeakState *state) {
     teak_update_modulo_steps(state);
 }
 
-static void tcg_swap_context_registers(TeakState *state) {
+static void teak_swap_context_registers(TeakState *state) {
     uint64_t accumulator = state->a[1];
     uint8_t page = state->page;
     state->a[1] = state->b[1];
@@ -66,7 +66,7 @@ static void tcg_swap_context_registers(TeakState *state) {
     state->alternate_page = page;
 }
 
-static void tcg_set_accumulator_value_flags(TeakState *state, uint64_t value) {
+static void teak_set_accumulator_value_flags(TeakState *state, uint64_t value) {
     uint64_t canonical = value & TEAK_ACCUMULATOR_MASK;
     uint64_t signed32 = (uint64_t) (int64_t) (int32_t) canonical & TEAK_ACCUMULATOR_MASK;
     uint8_t bit31 = canonical >> 31 & 1U;
@@ -78,17 +78,17 @@ static void tcg_set_accumulator_value_flags(TeakState *state, uint64_t value) {
     state->fn = state->fz || (!state->fe && bit31 != bit30);
 }
 
-static uint64_t *tcg_accumulator(TeakState *state, uint8_t accumulator) {
+static uint64_t *teak_accumulator(TeakState *state, uint8_t accumulator) {
     uint64_t *bank = accumulator < 2 ? state->b : state->a;
     return &bank[accumulator & 1U];
 }
 
-static int64_t tcg_sign_extend_accumulator(uint64_t value) {
+static int64_t teak_sign_extend_accumulator(uint64_t value) {
     return (int64_t) (value << TEAK_ACCUMULATOR_HOST_SHIFT) >> TEAK_ACCUMULATOR_HOST_SHIFT;
 }
 
-static int64_t tcg_data_bus_saturate(TeakState *state, uint64_t value) {
-    int64_t signed_value = tcg_sign_extend_accumulator(value);
+static int64_t teak_data_bus_saturate(TeakState *state, uint64_t value) {
+    int64_t signed_value = teak_sign_extend_accumulator(value);
     bool representable = signed_value >= INT32_MIN && signed_value <= INT32_MAX;
     if (state->sat || representable)
         return signed_value;
@@ -96,13 +96,13 @@ static int64_t tcg_data_bus_saturate(TeakState *state, uint64_t value) {
     return signed_value < 0 ? INT32_MIN : INT32_MAX;
 }
 
-static void tcg_set_accumulator_extension(uint64_t *accumulator, uint16_t extension) {
+static void teak_set_accumulator_extension(uint64_t *accumulator, uint16_t extension) {
     uint64_t value = *accumulator & UINT32_MAX;
     value |= (uint64_t) (extension & 0xFU) << 32;
-    *accumulator = (uint64_t) tcg_sign_extend_accumulator(value);
+    *accumulator = (uint64_t) teak_sign_extend_accumulator(value);
 }
 
-static uint16_t tcg_pack_st0(const TeakState *state) {
+static uint16_t teak_pack_st0(const TeakState *state) {
     uint16_t limit = state->flm | state->fvl;
     uint16_t value = state->sat | state->ie << 1 | (state->interrupt_mask & 3U) << 2 | state->fr << 4;
     value |= limit << 5 | state->fe << 6 | state->fc0 << 7 | state->fv << 8;
@@ -111,12 +111,12 @@ static uint16_t tcg_pack_st0(const TeakState *state) {
     return value;
 }
 
-static uint16_t tcg_pack_st1(const TeakState *state) {
+static uint16_t teak_pack_st1(const TeakState *state) {
     return TEAK_ST1_RESERVED_READ_BITS | state->page | state->product_shift << 10 |
         (state->a[1] >> 32 & 0xFU) << 12;
 }
 
-static uint16_t tcg_pack_st2(const TeakState *state) {
+static uint16_t teak_pack_st2(const TeakState *state) {
     uint16_t value = TEAK_ST2_RESERVED_READ_BITS | state->modulo_enable |
         (state->interrupt_mask & 4U) << 4 | state->s << 7;
     uint32_t pending = teak_pending_interrupts(state);
@@ -127,11 +127,11 @@ static uint16_t tcg_pack_st2(const TeakState *state) {
     return value;
 }
 
-static uint16_t tcg_pack_icr(const TeakState *state) {
+static uint16_t teak_pack_icr(const TeakState *state) {
     return 0xFF00U | state->nonmaskable_context | state->interrupt_context << 1 | state->lp << 4 | state->bcn << 5;
 }
 
-static void tcg_unpack_st0(TeakState *state, uint16_t value) {
+static void teak_unpack_st0(TeakState *state, uint16_t value) {
     uint8_t limit = value >> 5 & 1U;
     uint8_t interrupt_mask = state->interrupt_mask & 4U;
     state->sat = value & 1U;
@@ -147,16 +147,16 @@ static void tcg_unpack_st0(TeakState *state, uint16_t value) {
     state->fn = value >> 9 & 1U;
     state->fm = value >> 10 & 1U;
     state->fz = value >> 11 & 1U;
-    tcg_set_accumulator_extension(&state->a[0], value >> 12);
+    teak_set_accumulator_extension(&state->a[0], value >> 12);
 }
 
-static void tcg_unpack_st1(TeakState *state, uint16_t value) {
+static void teak_unpack_st1(TeakState *state, uint16_t value) {
     state->page = value;
     state->product_shift = value >> 10 & 3U;
-    tcg_set_accumulator_extension(&state->a[1], value >> 12);
+    teak_set_accumulator_extension(&state->a[1], value >> 12);
 }
 
-static void tcg_unpack_st2(TeakState *state, uint16_t value) {
+static void teak_unpack_st2(TeakState *state, uint16_t value) {
     uint8_t interrupt_mask = state->interrupt_mask & 3U;
     state->modulo_enable = value & 0x3FU;
     interrupt_mask |= value >> 4 & 4U;
@@ -167,7 +167,7 @@ static void tcg_unpack_st2(TeakState *state, uint16_t value) {
     teak_update_modulo_steps(state);
 }
 
-static void tcg_unpack_icr(TeakState *state, uint16_t value) {
+static void teak_unpack_icr(TeakState *state, uint16_t value) {
     state->nonmaskable_context = value & 1U;
     state->interrupt_context = value >> 1 & 7U;
     if ((value & 0x10U) != 0) {
@@ -176,14 +176,14 @@ static void tcg_unpack_icr(TeakState *state, uint16_t value) {
     }
 }
 
-static uint16_t tcg_read_special_register(const TeakState *state, TeakSpecialRegister special_register) {
+static uint16_t teak_read_special_register(const TeakState *state, TeakSpecialRegister special_register) {
     switch (special_register) {
         case TEAK_SPECIAL_REPC:
             return state->repc;
         case TEAK_SPECIAL_DVM:
             return state->dvm;
         case TEAK_SPECIAL_ICR:
-            return tcg_pack_icr(state);
+            return teak_pack_icr(state);
         case TEAK_SPECIAL_X0:
             return state->x[0];
         case TEAK_SPECIAL_MIXP:
@@ -192,7 +192,7 @@ static uint16_t tcg_read_special_register(const TeakState *state, TeakSpecialReg
     g_assert_not_reached();
 }
 
-static void tcg_write_special_register(TeakState *state, TeakSpecialRegister special_register, uint16_t value) {
+static void teak_write_special_register(TeakState *state, TeakSpecialRegister special_register, uint16_t value) {
     switch (special_register) {
         case TEAK_SPECIAL_REPC:
             state->repc = value;
@@ -201,7 +201,7 @@ static void tcg_write_special_register(TeakState *state, TeakSpecialRegister spe
             state->dvm = value;
             return;
         case TEAK_SPECIAL_ICR:
-            tcg_unpack_icr(state, value);
+            teak_unpack_icr(state, value);
             return;
         case TEAK_SPECIAL_X0:
             state->x[0] = value;
@@ -213,20 +213,20 @@ static void tcg_write_special_register(TeakState *state, TeakSpecialRegister spe
     g_assert_not_reached();
 }
 
-static void tcg_context_store(TeakState *state) {
-    state->shadow_st0 = tcg_pack_shadow_st0(state);
-    state->shadow_st1 = tcg_pack_shadow_st1(state);
-    state->shadow_st2 = tcg_pack_shadow_st2(state);
-    tcg_swap_context_registers(state);
-    tcg_set_accumulator_value_flags(state, state->a[1]);
+static void teak_context_store(TeakState *state) {
+    state->shadow_st0 = teak_pack_shadow_st0(state);
+    state->shadow_st1 = teak_pack_shadow_st1(state);
+    state->shadow_st2 = teak_pack_shadow_st2(state);
+    teak_swap_context_registers(state);
+    teak_set_accumulator_value_flags(state, state->a[1]);
 }
 
-static void tcg_context_restore(TeakState *state) {
-    tcg_restore_shadow_registers(state);
-    tcg_swap_context_registers(state);
+static void teak_context_restore(TeakState *state) {
+    teak_restore_shadow_registers(state);
+    teak_swap_context_registers(state);
 }
 
-static uint16_t tcg_read_register(TeakState *state, uint8_t register_code) {
+static uint16_t teak_read_register(TeakState *state, uint8_t register_code) {
     CPUTeakState *core = container_of(state, CPUTeakState, state);
     uint64_t accumulator;
 
@@ -239,11 +239,11 @@ static uint16_t tcg_read_register(TeakState *state, uint8_t register_code) {
 
     switch (register_code) {
         case 8:
-            return tcg_pack_st0(state);
+            return teak_pack_st0(state);
         case 9:
-            return tcg_pack_st1(state);
+            return teak_pack_st1(state);
         case 10:
-            return tcg_pack_st2(state);
+            return teak_pack_st2(state);
         case 11:
             /* ph is write-only (TeakLite 4.41, 4.2.2 d); reading REG p yields a1[15:0]. */
             return state->a[1];
@@ -283,7 +283,7 @@ static uint16_t tcg_read_register(TeakState *state, uint8_t register_code) {
     return register_code < 28 ? accumulator : accumulator >> 16;
 }
 
-static void tcg_write_accumulator_half(uint64_t *accumulator, uint16_t value, bool high) {
+static void teak_write_accumulator_half(uint64_t *accumulator, uint16_t value, bool high) {
     uint64_t canonical = *accumulator & TEAK_ACCUMULATOR_MASK;
     if (high) {
         canonical &= ~0xFFFF0000ULL;
@@ -292,10 +292,10 @@ static void tcg_write_accumulator_half(uint64_t *accumulator, uint16_t value, bo
         canonical &= ~0xFFFFULL;
         canonical |= value;
     }
-    *accumulator = (uint64_t) tcg_sign_extend_accumulator(canonical);
+    *accumulator = (uint64_t) teak_sign_extend_accumulator(canonical);
 }
 
-static void tcg_write_register(TeakState *state, uint8_t register_code, uint16_t value) {
+static void teak_write_register(TeakState *state, uint8_t register_code, uint16_t value) {
     CPUTeakState *core = container_of(state, CPUTeakState, state);
 
     if (register_code < 6) {
@@ -313,13 +313,13 @@ static void tcg_write_register(TeakState *state, uint8_t register_code, uint16_t
 
     switch (register_code) {
         case 8:
-            tcg_unpack_st0(state, value);
+            teak_unpack_st0(state, value);
             return;
         case 9:
-            tcg_unpack_st1(state, value);
+            teak_unpack_st1(state, value);
             return;
         case 10:
-            tcg_unpack_st2(state, value);
+            teak_unpack_st2(state, value);
             return;
         case 11:
             state->product_extension[0] = value >> 15;
@@ -360,20 +360,20 @@ static void tcg_write_register(TeakState *state, uint8_t register_code, uint16_t
     }
     if (register_code == 24 || register_code == 25) {
         state->a[register_code & 1U] = (int16_t) value;
-        tcg_set_accumulator_value_flags(state, state->a[register_code & 1U]);
+        teak_set_accumulator_value_flags(state, state->a[register_code & 1U]);
         return;
     }
 
     if (register_code >= 16 && register_code <= 19) {
-        tcg_write_accumulator_half(&state->b[register_code & 1U], value, register_code < 18);
+        teak_write_accumulator_half(&state->b[register_code & 1U], value, register_code < 18);
         return;
     }
 
     g_assert(register_code >= 26 && register_code <= 29);
-    tcg_write_accumulator_half(&state->a[register_code & 1U], value, register_code >= 28);
+    teak_write_accumulator_half(&state->a[register_code & 1U], value, register_code >= 28);
 }
 
-static void tcg_mov_write_register(TeakState *state, uint8_t register_code, uint16_t value) {
+static void teak_mov_write_register(TeakState *state, uint8_t register_code, uint16_t value) {
     uint64_t *accumulator;
     bool high;
 
@@ -384,7 +384,7 @@ static void tcg_mov_write_register(TeakState *state, uint8_t register_code, uint
         accumulator = &state->a[register_code & 1U];
         high = register_code >= 28;
     } else {
-        tcg_write_register(state, register_code, value);
+        teak_write_register(state, register_code, value);
         return;
     }
 
@@ -393,10 +393,10 @@ static void tcg_mov_write_register(TeakState *state, uint8_t register_code, uint
     } else {
         *accumulator = value;
     }
-    tcg_set_accumulator_value_flags(state, *accumulator);
+    teak_set_accumulator_value_flags(state, *accumulator);
 }
 
-static uint16_t tcg_mov_read_register(TeakState *state, uint8_t register_code) {
+static uint16_t teak_mov_read_register(TeakState *state, uint8_t register_code) {
     uint64_t accumulator;
     bool high;
 
@@ -407,14 +407,14 @@ static uint16_t tcg_mov_read_register(TeakState *state, uint8_t register_code) {
         accumulator = state->a[register_code & 1U];
         high = register_code >= 28;
     } else {
-        return tcg_read_register(state, register_code);
+        return teak_read_register(state, register_code);
     }
 
-    accumulator = tcg_data_bus_saturate(state, accumulator);
+    accumulator = teak_data_bus_saturate(state, accumulator);
     return high ? accumulator >> 16 : accumulator;
 }
 
-static uint16_t tcg_alb_result(TeakState *state, TeakAlbOperation operation, uint16_t value, uint16_t mask) {
+static uint16_t teak_alb_result(TeakState *state, TeakAlbOperation operation, uint16_t value, uint16_t mask) {
     uint32_t wide_result;
     uint16_t result;
 
@@ -453,7 +453,7 @@ static uint16_t tcg_alb_result(TeakState *state, TeakAlbOperation operation, uin
     return result;
 }
 
-static bool tcg_mapped_data_read(CPUTeakState *core, uint32_t address, uint16_t *value) {
+static bool teak_mapped_data_read(CPUTeakState *core, uint32_t address, uint16_t *value) {
     const uint16_t *page = core->data_map.read_pages[TEAK_DATA_SPACE_ALL][address / TEAK_DATA_PAGE_WORDS];
 
     if (page == NULL)
@@ -462,7 +462,7 @@ static bool tcg_mapped_data_read(CPUTeakState *core, uint32_t address, uint16_t 
     return true;
 }
 
-static bool tcg_mapped_data_write(CPUTeakState *core, uint32_t address, uint16_t value) {
+static bool teak_mapped_data_write(CPUTeakState *core, uint32_t address, uint16_t value) {
     uint16_t *page = core->data_map.write_pages[address / TEAK_DATA_PAGE_WORDS];
 
     if (page == NULL)
@@ -473,32 +473,32 @@ static bool tcg_mapped_data_write(CPUTeakState *core, uint32_t address, uint16_t
 
 uint32_t HELPER(teak_tcg_register_read)(void *opaque, uint32_t register_code) {
     TeakState *state = opaque;
-    return tcg_read_register(state, (uint8_t) register_code);
+    return teak_read_register(state, (uint8_t) register_code);
 }
 
 void HELPER(teak_tcg_register_write)(void *opaque, uint32_t register_code, uint32_t value) {
     TeakState *state = opaque;
-    tcg_write_register(state, (uint8_t) register_code, (uint16_t) value);
+    teak_write_register(state, (uint8_t) register_code, (uint16_t) value);
 }
 
 uint32_t HELPER(teak_tcg_mov_register_read)(void *opaque, uint32_t register_code) {
     TeakState *state = opaque;
-    return tcg_mov_read_register(state, (uint8_t) register_code);
+    return teak_mov_read_register(state, (uint8_t) register_code);
 }
 
 void HELPER(teak_tcg_mov_register_write)(void *opaque, uint32_t register_code, uint32_t value) {
     TeakState *state = opaque;
-    tcg_mov_write_register(state, (uint8_t) register_code, (uint16_t) value);
+    teak_mov_write_register(state, (uint8_t) register_code, (uint16_t) value);
 }
 
 uint32_t HELPER(teak_tcg_special_register_read)(void *opaque, uint32_t special_register) {
     TeakState *state = opaque;
-    return tcg_read_special_register(state, (TeakSpecialRegister) special_register);
+    return teak_read_special_register(state, (TeakSpecialRegister) special_register);
 }
 
 void HELPER(teak_tcg_special_register_write)(void *opaque, uint32_t special_register, uint32_t value) {
     TeakState *state = opaque;
-    tcg_write_special_register(state, (TeakSpecialRegister) special_register, (uint16_t) value);
+    teak_write_special_register(state, (TeakSpecialRegister) special_register, (uint16_t) value);
 }
 
 void HELPER(teak_tcg_update_modulo_steps)(void *opaque) {
@@ -508,14 +508,14 @@ void HELPER(teak_tcg_update_modulo_steps)(void *opaque) {
 void HELPER(teak_tcg_context_switch)(void *opaque, uint32_t restore) {
     TeakState *state = opaque;
     if (restore) {
-        tcg_context_restore(state);
+        teak_context_restore(state);
     } else {
-        tcg_context_store(state);
+        teak_context_store(state);
     }
 }
 
-static void tcg_shift_bus(TeakState *state, uint64_t canonical, int16_t shift, uint8_t destination) {
-    int64_t signed_value = tcg_sign_extend_accumulator(canonical);
+static void teak_shift_bus(TeakState *state, uint64_t canonical, int16_t shift, uint8_t destination) {
+    int64_t signed_value = teak_sign_extend_accumulator(canonical);
     uint64_t result;
     uint8_t carry = 0;
     uint8_t overflow = 0;
@@ -525,7 +525,7 @@ static void tcg_shift_bus(TeakState *state, uint64_t canonical, int16_t shift, u
         if (amount < TEAK_ACCUMULATOR_BITS) {
             result = canonical << amount & TEAK_ACCUMULATOR_MASK;
             carry = canonical >> (TEAK_ACCUMULATOR_BITS - amount) & 1U;
-            overflow = tcg_sign_extend_accumulator(result) >> amount != signed_value;
+            overflow = teak_sign_extend_accumulator(result) >> amount != signed_value;
         } else {
             result = 0;
             if (amount == TEAK_ACCUMULATOR_BITS)
@@ -553,23 +553,23 @@ static void tcg_shift_bus(TeakState *state, uint64_t canonical, int16_t shift, u
         state->fv = overflow;
         state->fvl |= overflow;
     }
-    tcg_set_accumulator_value_flags(state, result);
-    *tcg_accumulator(state, destination) = (uint64_t) tcg_sign_extend_accumulator(result);
+    teak_set_accumulator_value_flags(state, result);
+    *teak_accumulator(state, destination) = (uint64_t) teak_sign_extend_accumulator(result);
 }
 
 void HELPER(teak_tcg_shift_accumulator)(void *opaque, uint32_t source, uint32_t destination) {
     TeakState *state = opaque;
-    uint64_t canonical = *tcg_accumulator(state, source) & TEAK_ACCUMULATOR_MASK;
-    tcg_shift_bus(state, canonical, (int16_t) state->shift_value, (uint8_t) destination);
+    uint64_t canonical = *teak_accumulator(state, source) & TEAK_ACCUMULATOR_MASK;
+    teak_shift_bus(state, canonical, (int16_t) state->shift_value, (uint8_t) destination);
 }
 
 void HELPER(teak_tcg_shift_value)(void *opaque, uint32_t source, uint32_t destination, uint32_t shift) {
     TeakState *state = opaque;
     uint64_t canonical = (uint64_t) (int64_t) (int16_t) source & TEAK_ACCUMULATOR_MASK;
-    tcg_shift_bus(state, canonical, (int16_t) shift, (uint8_t) destination);
+    teak_shift_bus(state, canonical, (int16_t) shift, (uint8_t) destination);
 }
 
-static uint16_t tcg_shifted_product_low(const TeakState *state) {
+static uint16_t teak_shifted_product_low(const TeakState *state) {
     switch (state->product_shift) {
         case 1:
             return state->p[0] >> 1;
@@ -586,7 +586,7 @@ static uint16_t tcg_shifted_product_low(const TeakState *state) {
  * whole 36-bit aX with the mask sign-extended, takes C from bit 36 and Z and M from the low 16 bits; tst0 and tst1
  * test the 16-bit mask.
  */
-static void tcg_alb_accumulator(TeakState *state, TeakAlbOperation operation, uint8_t index, uint16_t mask) {
+static void teak_alb_accumulator(TeakState *state, TeakAlbOperation operation, uint8_t index, uint16_t mask) {
     uint64_t value = state->a[index] & TEAK_ACCUMULATOR_MASK;
     uint64_t operand = (uint64_t) (int64_t) (int16_t) mask & TEAK_ACCUMULATOR_MASK;
     uint64_t result;
@@ -622,11 +622,11 @@ static void tcg_alb_accumulator(TeakState *state, TeakAlbOperation operation, ui
     state->fz = (result & 0xFFFFU) == 0;
     state->fm = (result >> 15) & 1U;
     if (operation != TEAK_ALB_CMPV)
-        state->a[index] = (uint64_t) tcg_sign_extend_accumulator(result);
+        state->a[index] = (uint64_t) teak_sign_extend_accumulator(result);
 }
 
 uint32_t HELPER(teak_tcg_alb_value)(void *opaque, uint32_t value, uint32_t mask, uint32_t operation) {
-    return tcg_alb_result(opaque, (TeakAlbOperation) operation, value, mask);
+    return teak_alb_result(opaque, (TeakAlbOperation) operation, value, mask);
 }
 
 void HELPER(teak_tcg_alb_register)(void *opaque, uint32_t register_code, uint32_t mask, uint32_t operation) {
@@ -634,25 +634,25 @@ void HELPER(teak_tcg_alb_register)(void *opaque, uint32_t register_code, uint32_
     TeakAlbOperation alb_operation = (TeakAlbOperation) operation;
 
     if (register_code == 24 || register_code == 25) {
-        tcg_alb_accumulator(state, alb_operation, register_code & 1U, mask);
+        teak_alb_accumulator(state, alb_operation, register_code & 1U, mask);
         return;
     }
 
-    uint16_t value = register_code == 11 ? tcg_shifted_product_low(state) : tcg_read_register(state, register_code);
-    uint16_t result = tcg_alb_result(state, alb_operation, value, mask);
+    uint16_t value = register_code == 11 ? teak_shifted_product_low(state) : teak_read_register(state, register_code);
+    uint16_t result = teak_alb_result(state, alb_operation, value, mask);
 
     if (teak_alb_modifies_operand(alb_operation))
-        tcg_write_register(state, register_code, result);
+        teak_write_register(state, register_code, result);
 }
 
-static void tcg_pop_block_repeat(TeakState *state) {
+static void teak_pop_block_repeat(TeakState *state) {
     if (!state->lp)
         return;
     state->bcn = (state->bcn - 1) & TEAK_BLOCK_REPEAT_COUNTER_MASK;
     state->lp = state->bcn != 0;
 }
 
-static void tcg_complete_block_repeat(TeakState *state) {
+static void teak_complete_block_repeat(TeakState *state) {
     if (!state->lp)
         return;
 
@@ -671,7 +671,7 @@ static void tcg_complete_block_repeat(TeakState *state) {
             return;
         }
     }
-    tcg_pop_block_repeat(state);
+    teak_pop_block_repeat(state);
 }
 
 bool teak_service_interrupt(CPUTeakState *env) {
@@ -709,7 +709,7 @@ bool teak_service_interrupt(CPUTeakState *env) {
     state->sp--;
     teak_data_write(env, state->sp, state->pc);
     if (context_switch)
-        tcg_context_store(state);
+        teak_context_store(state);
     state->pc = teak_interrupt_vectors[interrupt];
     return true;
 }
@@ -774,14 +774,14 @@ void HELPER(teak_tcg_alb_memory)(
     TeakAlbOperation alb_operation = operation;
     uint16_t value;
 
-    if (!tcg_mapped_data_read(env, address, &value)) {
+    if (!teak_mapped_data_read(env, address, &value)) {
         env->state.trace_pc = pc;
         teak_synchronize_data_access(env, address, cycles_left);
         value = teak_data_read(env, address);
     }
 
-    uint16_t result = tcg_alb_result(&env->state, alb_operation, value, mask);
-    if (teak_alb_modifies_operand(alb_operation) && !tcg_mapped_data_write(env, address, result))
+    uint16_t result = teak_alb_result(&env->state, alb_operation, value, mask);
+    if (teak_alb_modifies_operand(alb_operation) && !teak_mapped_data_write(env, address, result))
         teak_data_write(env, address, result);
 }
 
@@ -812,13 +812,13 @@ void HELPER(teak_tcg_repeat_start)(void *opaque, uint32_t resumed) {
 void HELPER(teak_tcg_block_repeat_complete)(void *opaque, uint32_t breaks) {
     TeakState *state = opaque;
 
-    tcg_complete_block_repeat(state);
+    teak_complete_block_repeat(state);
     /*
      * break cannot be the last instruction (TeakLite 4.41, break <1>). Hardware first completes the loop iteration
      * (loop back, or pop when lc is 0) and then pops one more level for the break.
      */
     if (breaks)
-        tcg_pop_block_repeat(state);
+        teak_pop_block_repeat(state);
 }
 
 void HELPER(teak_tcg_raise_invalid)(void *opaque, uint32_t error, uint32_t address) {
