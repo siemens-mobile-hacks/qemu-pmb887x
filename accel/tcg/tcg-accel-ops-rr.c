@@ -39,6 +39,14 @@
 #include "tcg-accel-ops-rr.h"
 #include "tcg-accel-ops-icount.h"
 
+static CPUState *rr_next_vcpu(CPUState *cpu)
+{
+    do {
+        cpu = CPU_NEXT(cpu);
+    } while (cpu && cpu->runner);
+    return cpu;
+}
+
 /* Kick all RR vCPUs */
 void rr_kick_vcpu_thread(CPUState *unused)
 {
@@ -91,7 +99,7 @@ static void rr_kick_thread(void *opaque)
 
 static void rr_start_kick_timer(void)
 {
-    if (!rr_kick_vcpu_timer && CPU_NEXT(first_cpu)) {
+    if (!rr_kick_vcpu_timer && rr_next_vcpu(first_cpu)) {
         rr_kick_vcpu_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
                                            rr_kick_thread, NULL);
     }
@@ -167,7 +175,7 @@ static int rr_cpu_count(void)
 
     if (cpu_list_generation_id_get() != last_gen_id) {
         cpu_count = 0;
-        CPU_FOREACH(cpu) {
+        for (cpu = first_cpu; cpu; cpu = rr_next_vcpu(cpu)) {
             ++cpu_count;
         }
         last_gen_id = cpu_list_generation_id_get();
@@ -313,12 +321,12 @@ static void *rr_cpu_thread_fn(void *arg)
                 }
             } else if (cpu->stop) {
                 if (cpu->unplug) {
-                    cpu = CPU_NEXT(cpu);
+                    cpu = rr_next_vcpu(cpu);
                 }
                 break;
             }
 
-            cpu = CPU_NEXT(cpu);
+            cpu = rr_next_vcpu(cpu);
         } /* while (cpu && !cpu->exit_request).. */
 
         /* Does not need a memory barrier because a spurious wakeup is okay.  */
