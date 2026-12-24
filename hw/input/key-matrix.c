@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/core/irq.h"
+#include "hw/core/pin-net.h"
 #include "hw/core/qdev-properties.h"
 #include "qapi/error.h"
 #include "qemu/module.h"
@@ -30,6 +31,7 @@ struct KeyMatrixState {
     uint32_t high_columns;
     bool *pressed;
     KeyMatrixColumn columns[KEY_MATRIX_LINES];
+    qemu_irq column_pulls[KEY_MATRIX_LINES];
     qemu_irq rows[KEY_MATRIX_LINES];
     QemuInputHandlerState *input;
 };
@@ -38,6 +40,23 @@ static uint32_t key_matrix_find_root(uint32_t *parent, uint32_t node) {
     while (parent[node] != node)
         node = parent[node];
     return node;
+}
+
+/*
+ * A pressed key passes the pull-up of its row to its column, so a column that the scanner releases instead of
+ * driving high reads high through the key. A column the scanner drives low overrides the weak level.
+ */
+static void key_matrix_update_column_pulls(KeyMatrixState *s) {
+    uint32_t pulled_columns = 0;
+
+    for (uint32_t i = 0; i < s->key_codes_count; i++) {
+        if (s->pressed[i])
+            pulled_columns |= BIT(s->key_columns[i]);
+    }
+    for (uint32_t column = 0; column < KEY_MATRIX_LINES; column++) {
+        bool is_pulled = pulled_columns & BIT(column);
+        qemu_set_irq(s->column_pulls[column], is_pulled ? PIN_NET_WEAK_HIGH : PIN_NET_RELEASED);
+    }
 }
 
 static void key_matrix_update(KeyMatrixState *s) {
@@ -61,6 +80,7 @@ static void key_matrix_update(KeyMatrixState *s) {
 
     for (uint32_t row = 0; row < KEY_MATRIX_LINES; row++)
         qemu_set_irq(s->rows[row], !low[key_matrix_find_root(parent, row)]);
+    key_matrix_update_column_pulls(s);
 }
 
 static void key_matrix_handle_column(void *opaque, int _n, int level) {
@@ -142,6 +162,7 @@ static void key_matrix_init(Object *obj) {
 
         s->columns[i] = (KeyMatrixColumn) { s, i };
         qdev_init_gpio_in_named_with_opaque(dev, key_matrix_handle_column, &s->columns[i], in_name, 1);
+        qdev_init_gpio_out_named(dev, &s->column_pulls[i], in_name, 1);
         qdev_init_gpio_out_named(dev, &s->rows[i], out_name, 1);
     }
 }
