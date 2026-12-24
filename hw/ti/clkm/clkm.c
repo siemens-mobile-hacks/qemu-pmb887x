@@ -49,6 +49,7 @@ typedef struct ClkmGates {
     bool mputim;
     bool mpuwd;
     bool gpio;
+    bool lcd;
 } ClkmGates;
 
 struct TiClkm {
@@ -65,6 +66,7 @@ struct TiClkm {
     Clock *mputim_ck;
     Clock *mpuwd_ck;
     Clock *tc_ck;
+    Clock *lcd_ck;
     Clock *tipb_ck;
     Clock *arm_gpio_ck;
     Clock *dsp_ck;
@@ -120,6 +122,8 @@ static ClkmGates clkm_get_gates(TiClkm *p) {
             p->wdt_watchdog,
         /* SPRU678A section 2.4: EN_GPIOCK alone gates MPU_GPIO_CLK (ARM_GPIO_CK in Figure 5); no idle stop. */
         .gpio = enabled & CLKM_ARM_IDLECT2_EN_GPIOCK,
+        /* SPRU678A sections 2.6 and 3.3: LCD_CK stops with the traffic controller; ARM_IDLECT1 has no IDLLCD_ARM. */
+        .lcd = (enabled & CLKM_ARM_IDLECT2_EN_LCDCK) && !(idle_stops & CLKM_ARM_IDLECT1_IDLIF_ARM),
     };
 }
 
@@ -158,6 +162,9 @@ static void clkm_update_clocks(TiClkm *p) {
     clkm_set_clock(p, p->tc_ck, gates.tc ? tc_hz : 0);
     /* SPRU678A Figure 2: CLKM3 also clocks the MPU TIPB bridges; IDLIF_ARM stops both. */
     clkm_set_clock(p, p->tipb_ck, gates.tc ? tc_hz : 0);
+
+    uint64_t lcd_hz = clkm_divide(ck_gen_hz, ckctl, CLKM_ARM_CKCTL_LCDDIV, CLKM_ARM_CKCTL_LCDDIV_SHIFT);
+    clkm_set_clock(p, p->lcd_ck, gates.lcd ? lcd_hz : 0);
 
     uint64_t mpuper_hz = clkm_divide(ck_gen_hz, ckctl, CLKM_ARM_CKCTL_PERDIV, CLKM_ARM_CKCTL_PERDIV_SHIFT);
     clkm_set_clock(p, p->mpuper_ck, gates.mpuper ? mpuper_hz : 0);
@@ -403,6 +410,7 @@ static void clkm_init(Object *obj) {
     p->mputim_ck = qdev_init_clock_out(dev, "MPUTIM_CK");
     p->mpuwd_ck = qdev_init_clock_out(dev, "MPUWD_CK");
     p->tc_ck = qdev_init_clock_out(dev, "TC_CK");
+    p->lcd_ck = qdev_init_clock_out(dev, "LCD_CK");
     p->tipb_ck = qdev_init_clock_out(dev, "TIPB_CK");
     p->arm_gpio_ck = qdev_init_clock_out(dev, "ARM_GPIO_CK");
     p->dsp_ck = qdev_init_clock_out(dev, "DSP_CK");
