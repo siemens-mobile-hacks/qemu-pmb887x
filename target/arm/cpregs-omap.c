@@ -49,6 +49,9 @@ static const ARMCPRegInfo omap_cp_reginfo[] = {
       .resetvalue = 0, },
     { .name = "", .cp = 15, .crn = 15, .crm = 0, .opc1 = 0, .opc2 = 0,
       .access = PL1_RW, .type = ARM_CP_NOP },
+    /* Not in the OMAP5910 tables; Linux writes 4 here to disable the cache write-back of the TI925T. */
+    { .name = "TI925T_C15_C0_7", .cp = 15, .crn = 15, .crm = 0, .opc1 = 7, .opc2 = 0,
+      .access = PL1_RW, .type = ARM_CP_NOP },
     { .name = "TICONFIG", .cp = 15, .crn = 15, .crm = 1, .opc1 = 0, .opc2 = 0,
       .access = PL1_RW,
       .fieldoffset = offsetof(CPUARMState, cp15.c15_ticonfig), .resetvalue = 0,
