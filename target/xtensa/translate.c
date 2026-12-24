@@ -2299,7 +2299,7 @@ static void translate_slli(DisasContext *dc, const OpcodeArg arg[],
 static void translate_sra(DisasContext *dc, const OpcodeArg arg[],
                           const uint32_t par[])
 {
-    if (dc->sar_m32_5bit) {
+    if (dc->sar_5bit) {
         tcg_gen_sar_i32(arg[0].out, arg[1].in, cpu_SR[SAR]);
     } else {
         TCGv_i64 v = tcg_temp_new_i64();
@@ -2325,7 +2325,7 @@ static void translate_src(DisasContext *dc, const OpcodeArg arg[],
 static void translate_srl(DisasContext *dc, const OpcodeArg arg[],
                           const uint32_t par[])
 {
-    if (dc->sar_m32_5bit) {
+    if (dc->sar_5bit) {
         tcg_gen_shr_i32(arg[0].out, arg[1].in, cpu_SR[SAR]);
     } else {
         TCGv_i64 v = tcg_temp_new_i64();

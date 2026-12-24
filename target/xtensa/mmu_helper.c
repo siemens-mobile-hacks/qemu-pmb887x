@@ -307,7 +307,7 @@ static void xtensa_tlb_set_entry(CPUXtensaState *env, bool dtlb,
                           __func__, dtlb, wi, ei);
         }
     } else {
-        tlb_flush_page(cs, entry->vaddr);
+        tlb_flush(cs);
         if (xtensa_option_enabled(env->config,
                     XTENSA_OPTION_REGION_TRANSLATION)) {
             entry->paddr = pte & REGION_PAGE_MASK;
