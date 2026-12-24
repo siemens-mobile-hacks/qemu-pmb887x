@@ -119,12 +119,16 @@ static bool sd_slot_reopen_snapshot(SDSlot *s, Error **errp) {
     return ret == 0;
 }
 
+/* A CD line pulled up to the slot supply stays low while the slot is unpowered, whatever the card does. */
 static void sd_slot_update_cd(SDSlot *s) {
     DriveInfo *drive = drive_get(IF_SD, 0, s->index);
     bool has_card = s->is_inserted && drive && blk_is_inserted(blk_by_legacy_dinfo(drive));
-    bool is_detected = has_card && (s->is_powered || !s->is_cd_pull_up);
 
-    qemu_set_irq(s->cd, is_detected == s->is_cd_active_high);
+    if (s->is_cd_pull_up && !s->is_powered) {
+        qemu_set_irq(s->cd, 0);
+        return;
+    }
+    qemu_set_irq(s->cd, has_card == s->is_cd_active_high);
 }
 
 static void sd_slot_apply_power(SDSlot *s) {
