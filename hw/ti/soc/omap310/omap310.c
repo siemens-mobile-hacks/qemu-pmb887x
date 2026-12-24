@@ -32,9 +32,40 @@ struct Omap310Soc {
     PinNetList *nets;
     MemoryRegion sram;
     bool stop_on_exception;
+    bool wait_for_serial;
+    bool is_power_on_reset;
 };
 
 static const char *const OMAP310_UARTS[] = { "UART1", "UART2", "UART3", NULL };
+
+/* Sets up UART1 for 115200 baud, waits for the first received byte and jumps to the reset vector in flash. */
+static const uint8_t WAIT_FOR_SERIAL_CODE[] = {
+    0x54, 0x00, 0x9f, 0xe5,     /* ldr   r0, =0xFFFECE00 (CLKM) */
+    0x08, 0x10, 0x90, 0xe5,     /* ldr   r1, [r0, #0x08] (ARM_IDLECT2) */
+    0x02, 0x10, 0x81, 0xe3,     /* orr   r1, r1, #0x02 (EN_XORPCK) */
+    0x08, 0x10, 0x80, 0xe5,     /* str   r1, [r0, #0x08] */
+    0x01, 0x10, 0xa0, 0xe3,     /* mov   r1, #0x01 (PER_EN) */
+    0x14, 0x10, 0x80, 0xe5,     /* str   r1, [r0, #0x14] (ARM_RSTCT2) */
+    0x40, 0x00, 0x9f, 0xe5,     /* ldr   r0, =0xFFFB0000 (UART1) */
+    0x01, 0x10, 0xa0, 0xe3,     /* mov   r1, #0x01 */
+    0x4c, 0x10, 0xc0, 0xe5,     /* strb  r1, [r0, #0x4C] (OSC_12M_SEL) */
+    0x80, 0x10, 0xa0, 0xe3,     /* mov   r1, #0x80 (DIV_EN) */
+    0x0c, 0x10, 0xc0, 0xe5,     /* strb  r1, [r0, #0x0C] (LCR) */
+    0x01, 0x10, 0xa0, 0xe3,     /* mov   r1, #0x01 */
+    0x00, 0x10, 0xc0, 0xe5,     /* strb  r1, [r0, #0x00] (DLL) */
+    0x00, 0x10, 0xa0, 0xe3,     /* mov   r1, #0x00 */
+    0x04, 0x10, 0xc0, 0xe5,     /* strb  r1, [r0, #0x04] (DLH) */
+    0x03, 0x10, 0xa0, 0xe3,     /* mov   r1, #0x03 (8 data bits) */
+    0x0c, 0x10, 0xc0, 0xe5,     /* strb  r1, [r0, #0x0C] (LCR) */
+    0x00, 0x10, 0xa0, 0xe3,     /* mov   r1, #0x00 (UART mode) */
+    0x20, 0x10, 0xc0, 0xe5,     /* strb  r1, [r0, #0x20] (MDR1) */
+    0x14, 0x10, 0xd0, 0xe5,     /* ldrb  r1, [r0, #0x14] (LSR) */
+    0x01, 0x00, 0x11, 0xe3,     /* tst   r1, #0x01 (RX_FIFO_E) */
+    0xfc, 0xff, 0xff, 0x0a,     /* beq   the ldrb above */
+    0x00, 0xf0, 0xa0, 0xe3,     /* mov   pc, #0 */
+    0x00, 0xce, 0xfe, 0xff,     /* .word 0xFFFECE00 */
+    0x00, 0x00, 0xfb, 0xff,     /* .word 0xFFFB0000 */
+};
 
 struct Omap310Unknown {
     SysBusDevice parent_obj;
@@ -97,6 +128,7 @@ static void soc_init(Object *obj) {
         p->modules[i] = dev;
     }
 
+    p->is_power_on_reset = true;
     p->nets = pin_net_list_new(obj, "nets");
     for (size_t i = 0; i < omap310_chip.dedicated_pins_count; i++)
         pin_net_list_get(p->nets, omap310_chip.dedicated_pins[i].name);
@@ -236,10 +268,19 @@ static void soc_attach_dedicated_pins(Omap310Soc *p) {
     }
 }
 
+/* The code waiting for the serial port runs from the internal SRAM, whose content is undefined at power-on. */
 static void soc_cpu_reset(void *opaque) {
     Omap310Soc *p = opaque;
+    CPUState *cpu = CPU(p->cpu);
+    bool waits_for_serial = p->wait_for_serial && p->is_power_on_reset;
 
-    cpu_reset(CPU(p->cpu));
+    cpu_reset(cpu);
+    if (waits_for_serial) {
+        address_space_write(&address_space_memory, omap310_chip.sram_base, MEMTXATTRS_UNSPECIFIED,
+            WAIT_FOR_SERIAL_CODE, sizeof(WAIT_FOR_SERIAL_CODE));
+        cpu_set_pc(cpu, omap310_chip.sram_base);
+    }
+    p->is_power_on_reset = false;
 }
 
 static void soc_realize(DeviceState *dev, Error **errp) {
@@ -269,6 +310,7 @@ static void soc_realize(DeviceState *dev, Error **errp) {
 
 static const Property soc_properties[] = {
     DEFINE_PROP_BOOL("stop-on-exception", Omap310Soc, stop_on_exception, false),
+    DEFINE_PROP_BOOL("wait-for-serial", Omap310Soc, wait_for_serial, false),
 };
 
 static void soc_class_init(ObjectClass *klass, const void *_data) {
