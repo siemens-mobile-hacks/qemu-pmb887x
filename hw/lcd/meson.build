@@ -1,4 +1,5 @@
 system_ss.add(when: 'CONFIG_LCD', if_true: files('lcd.c', 'lcd-format.c'))
+system_ss.add(when: 'CONFIG_RGB_BUS', if_true: files('rgb-bus.c'))
 system_ss.add(when: 'CONFIG_JBT6K71', if_true: files('jbt6k71/jbt6k71.c', 'jbt6k71/regs.c'))
 system_ss.add(when: 'CONFIG_SSD1286', if_true: files('ssd1286/ssd1286.c', 'ssd1286/regs.c'))
 system_ss.add(when: 'CONFIG_S6B33B2', if_true: files('s6b33b2/s6b33b2.c', 's6b33b2/regs.c'))
