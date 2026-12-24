@@ -82,6 +82,11 @@ struct DisasContextBase {
     int max_insns;
     /* One past the last code byte translated on the first page. */
     vaddr page0_end;
+    /*
+     * The first address on the next physical page, if a page with a ram_offset
+     * reaches it before its end, or -1.
+     */
+    vaddr phys_page_end;
     bool plugin_enabled;
     bool fake_insn;
     uint8_t code_mmuidx;

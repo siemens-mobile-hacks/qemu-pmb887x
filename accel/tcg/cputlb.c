@@ -878,7 +878,7 @@ static void tlb_ram_note_locked(CPUTLBDesc *desc, CPUTLBDescFast *fast,
                                 uintptr_t index, uintptr_t host)
 {
     desc->ram_groups[index >> tlb_ram_group_shift(fast)] |=
-        tlb_ram_block_bit(host >> TLB_RAM_BLOCK_BITS);
+        tlb_ram_range_mask(host, TARGET_PAGE_SIZE);
 }
 
 /*
@@ -910,7 +910,10 @@ static void tlb_reset_dirty_range_locked(CPUTLBEntryFull *full, CPUTLBEntry *ent
     }
     if (flags == 0) {
         uintptr_t host = (addr & TARGET_PAGE_MASK) + ent->addend;
-        if ((host - start) < length) {
+        uintptr_t host_last = host + TARGET_PAGE_SIZE - 1;
+
+        /* With a ram_offset the page may begin before the range. */
+        if ((host_last - start) < length + TARGET_PAGE_SIZE - 1) {
             qatomic_set(&ent->addr_write, addr | TLB_NOTDIRTY);
         }
     }
@@ -1055,6 +1058,14 @@ static void tlb_grow_on_fills(CPUState *cpu, int mmu_idx)
     qemu_spin_unlock(&cpu->neg.tlb.c.lock);
 }
 
+/* Whether writes to the page at @start, maybe on two pages of RAM, are seen. */
+static bool tlb_ram_page_is_clean(ram_addr_t start)
+{
+    return physical_memory_is_clean(start) ||
+           ((start & ~TARGET_PAGE_MASK) &&
+            physical_memory_is_clean(start + TARGET_PAGE_SIZE - 1));
+}
+
 /*
  * Add a new TLB entry. At most one entry for a given virtual address
  * is permitted. Only a single TARGET_PAGE_SIZE region is mapped, the
@@ -1093,10 +1104,12 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
 
     prot = full->prot;
     asidx = cpu_asidx_from_attrs(cpu, full->attrs);
+    sz += full->ram_offset;
     section = address_space_translate_for_iotlb(cpu, asidx, paddr_page,
                                                 &xlat, &sz, full->attrs, &prot,
                                                 &discard_writes);
-    assert(sz >= TARGET_PAGE_SIZE);
+    assert(sz >= TARGET_PAGE_SIZE + full->ram_offset);
+    xlat += full->ram_offset;
 
     read_flags = full->tlb_fill_flags;
     if (full->lg_page_size < TARGET_PAGE_BITS) {
@@ -1118,7 +1131,7 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
     write_flags = read_flags;
     if (is_ram) {
         iotlb = memory_region_get_ram_addr(section->mr) + xlat;
-        assert(!(iotlb & ~TARGET_PAGE_MASK));
+        assert((iotlb & ~TARGET_PAGE_MASK) == full->ram_offset);
         /*
          * Computing is_clean is expensive; avoid all that unless
          * the page is actually writable.
@@ -1126,12 +1139,13 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
         if (prot & PAGE_WRITE) {
             if (discard_writes) {
                 write_flags |= TLB_DISCARD_WRITE;
-            } else if (physical_memory_is_clean(iotlb)) {
+            } else if (tlb_ram_page_is_clean(iotlb)) {
                 write_flags |= TLB_NOTDIRTY;
             }
         }
     } else {
         /* I/O or ROMD */
+        assert(!full->ram_offset);
         iotlb = xlat;
         write_flags |= discard_writes ? TLB_DISCARD_WRITE : TLB_MMIO;
         if (!is_romd) {
@@ -1176,8 +1190,9 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
 
     /* refill the tlb */
     /*
-     * When memory region is ram, iotlb contains a TARGET_PAGE_BITS
-     * aligned ram_addr_t of the page base of the target RAM.
+     * When memory region is ram, iotlb contains the ram_addr_t of the
+     * page base of the target RAM, TARGET_PAGE_BITS aligned unless
+     * full->ram_offset is set.
      * Otherwise, iotlb contains a TARGET_PAGE_BITS aligned
      * offset within section->mr of the page base (I/O, ROMD)
      *
@@ -1192,7 +1207,7 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
     full = &desc->fulltlb[index];
     full->xlat_offset = iotlb - addr_page;
     full->section = section;
-    full->phys_addr = paddr_page;
+    full->phys_addr = paddr_page + full->ram_offset;
 
     /* Now calculate the new entry */
     tn.addend = addend - addr_page;
@@ -1404,7 +1419,8 @@ static void notdirty_write(CPUState *cpu, vaddr mem_vaddr, unsigned size,
      * We remove the notdirty callback only if the code has been flushed
      * and no write guard is left on the page.
      */
-    if (!physical_memory_is_clean(ram_addr)) {
+    if (!tlb_ram_page_is_clean((mem_vaddr & TARGET_PAGE_MASK) +
+                               full->xlat_offset)) {
         trace_memory_notdirty_set_dirty(mem_vaddr);
         tlb_set_dirty(cpu, mem_vaddr);
     }
@@ -1655,7 +1671,7 @@ bool tlb_plugin_lookup(CPUState *cpu, vaddr addr, int mmu_idx,
     }
 
     full = &cpu->neg.tlb.d[mmu_idx].fulltlb[index];
-    data->phys_addr = full->phys_addr | (addr & ~TARGET_PAGE_MASK);
+    data->phys_addr = full->phys_addr + (addr & ~TARGET_PAGE_MASK);
 
     /* We must have an iotlb entry for MMIO */
     if (full->slow_flags[access_type] & TLB_MMIO) {

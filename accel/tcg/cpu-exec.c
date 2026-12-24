@@ -197,6 +197,12 @@ static bool tb_lookup_cmp(const void *p, const void *d)
                     desc->env, tb->page1_vaddr, &host);
                 return tb_phys_page1 == phys_page1;
             }
+
+            /* One page with a ram_offset: its physical pages belong together */
+            if (((desc->page_addr0 ^ desc->s->pc) & ~TARGET_PAGE_MASK) &&
+                !(tb_phys_page1 & ~TARGET_PAGE_MASK)) {
+                return true;
+            }
 #endif
             virt_page1 = TARGET_PAGE_ALIGN(desc->s->pc);
             phys_page1 = get_page_addr_code(desc->env, virt_page1);

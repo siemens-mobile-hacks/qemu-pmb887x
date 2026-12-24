@@ -306,6 +306,18 @@ void translator_lookup_links_reset(void)
     }
 }
 
+static vaddr translator_get_phys_page_end(const DisasContextBase *db)
+{
+    tb_page_addr_t page0 = tb_page_addr0(db->tb);
+    vaddr end;
+
+    if (page0 == -1 || !((page0 ^ db->pc_first) & ~TARGET_PAGE_MASK)) {
+        return -1;
+    }
+    end = db->pc_first + -(page0 | TARGET_PAGE_MASK);
+    return translator_is_same_page(db, end) ? end : -1;
+}
+
 void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
                      vaddr pc, void *host_pc, const TranslatorOps *ops,
                      DisasContextBase *db, TCGType addr_type)
@@ -339,6 +351,7 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
     db->record_len = 0;
     db->code_mmuidx = cpu_mmu_index(cpu, true);
     db->page0_end = pc;
+    db->phys_page_end = translator_get_phys_page_end(db);
     tb->is_page1_far = false;
 
     ops->init_disas_context(db, cpu);
@@ -470,6 +483,38 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
     }
 }
 
+/* The last insn of a TB crosses to the next physical page. */
+static void translator_enter_next_phys_page(TranslationBlock *tb)
+{
+    tb_page_addr_t page0 = tb_page_addr0(tb);
+    tb_page_addr_t page1 = (page0 & TARGET_PAGE_MASK) + TARGET_PAGE_SIZE;
+
+    /* A translation restarted by tb_lock_page1() keeps the page locked */
+    if (tb_page_addr1(tb) != page1) {
+        assert(tb_page_addr1(tb) == -1);
+        tb_set_page_addr1(tb, page1);
+        tb_lock_page1(page0, page1);
+    }
+}
+
+/*
+ * Whether the TB may be kept with code of its second page at @page1. With a
+ * ram_offset both pages must be parts of one range of RAM.
+ */
+static bool translator_can_enter_page1(DisasContextBase *db,
+                                       tb_page_addr_t page1)
+{
+    tb_page_addr_t page0 = tb_page_addr0(db->tb);
+
+    if (page1 == -1) {
+        return false;
+    }
+    if (!(((page0 ^ db->pc_first) | page1) & ~TARGET_PAGE_MASK)) {
+        return true;
+    }
+    return page1 == page0 + (db->pc_second_page - db->pc_first);
+}
+
 static bool translator_ld(CPUArchState *env, DisasContextBase *db,
                           void *dest, vaddr pc, size_t len)
 {
@@ -490,6 +535,9 @@ static bool translator_ld(CPUArchState *env, DisasContextBase *db,
 
     if (likely(((base ^ last) & TARGET_PAGE_MASK) == 0)) {
         /* Entire read is from the first page. */
+        if (unlikely(last >= db->phys_page_end)) {
+            translator_enter_next_phys_page(tb);
+        }
         db->page0_end = MAX(db->page0_end, last + 1);
         goto do_read;
     }
@@ -545,7 +593,7 @@ static bool translator_ld(CPUArchState *env, DisasContextBase *db,
          * If the second page is MMIO, treat as if the first page
          * was MMIO as well, so that we do not cache the TB.
          */
-        if (unlikely(new_page1 == -1)) {
+        if (unlikely(!translator_can_enter_page1(db, new_page1))) {
             tb_unlock_pages(tb);
             tb_set_page_addr0(tb, -1);
             /* Require that this be the final insn. */

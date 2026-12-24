@@ -224,8 +224,8 @@ typedef uint32_t MMUIdxMap;
  */
 struct CPUTLBEntryFull {
     /*
-     * @xlat_offset: TARGET_PAGE_BITS aligned offset which must be added to
-     * the virtual address to obtain:
+     * @xlat_offset: offset which must be added to the virtual address,
+     * TARGET_PAGE_BITS aligned unless @ram_offset is set, to obtain:
      *   + the ram_addr_t of the target RAM (if the physical section
      *     number is PHYS_SECTION_NOTDIRTY or PHYS_SECTION_ROM)
      *   + the offset within the target MemoryRegion (otherwise)
@@ -249,6 +249,12 @@ struct CPUTLBEntryFull {
 
     /* @lg_page_size contains the log2 of the page size. */
     uint8_t lg_page_size;
+
+    /*
+     * @ram_offset moves the page inside RAM by less than a page, so that it
+     * lies on two physical pages. It is a multiple of the largest access.
+     */
+    uint16_t ram_offset;
 
     /* Additional tlb flags requested by tlb_fill. */
     uint8_t tlb_fill_flags;
