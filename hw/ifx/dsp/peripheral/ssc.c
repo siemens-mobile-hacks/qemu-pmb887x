@@ -1,26 +1,36 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
+#include "qemu/fifo32.h"
+#include "hw/ssi/ssi.h"
 
 #include "hw/ifx/dsp/peripheral/internal.h"
-#include "qemu/fifo32.h"
 #include "hw/ifx/dsp/peripheral/regs.h"
 
 #define SSC_FIFO_SIZE       32
-#define SSC_INTERRUPT_GROUP 1
 #define SSC_OPERATING_CONTROL_MASK  (TEAK_SSC_CON_EN | TEAK_SSC_CON_MS)
 #define SSC_ERROR_MASK      (TEAK_SSC_CON_TE | TEAK_SSC_CON_RE | TEAK_SSC_CON_PE | TEAK_SSC_CON_BE)
 
 typedef enum SscFifo SscFifo;
+typedef enum SscIrq SscIrq;
 
 enum SscFifo {
     SSC_FIFO_RX,
     SSC_FIFO_TX,
 };
 
-typedef struct SscState SscState;
+/* In the order of the interrupt sources. */
+enum SscIrq {
+    SSC_IRQ_RX,
+    SSC_IRQ_TX,
+    SSC_IRQ_ERR,
+    SSC_IRQ_COUNT,
+};
 
-struct SscState {
+typedef struct IfxDspSsc IfxDspSsc;
+
+struct IfxDspSsc {
+    DspPeripheral peripheral;
     uint16_t control;
     uint16_t status;
     uint16_t receive_fifo_control;
@@ -38,368 +48,405 @@ struct SscState {
     bool transfer_active;
     Fifo32 receive_fifo;
     Fifo32 transmit_fifo;
-    DspDevice *interrupt;
-    DspHost host;
+    SSIBus *bus;
+    qemu_irq irqs[SSC_IRQ_COUNT];
 };
 
-static bool ssc_running(const SscState *state) {
+OBJECT_DECLARE_SIMPLE_TYPE(IfxDspSsc, IFX_DSP_SSC)
+
+static bool ssc_running(const IfxDspSsc *p) {
     uint16_t required = TEAK_SSC_CON_EN | TEAK_SSC_CON_CLKON | TEAK_SSC_CON_MS;
-    return (state->control & required) == required;
+    return (p->control & required) == required;
 }
 
-static size_t ssc_fifo_limit(const SscState *state, SscFifo fifo) {
-    uint16_t control = fifo == SSC_FIFO_RX ? state->receive_fifo_control : state->transmit_fifo_control;
+static size_t ssc_fifo_limit(const IfxDspSsc *p, SscFifo fifo) {
+    uint16_t control = fifo == SSC_FIFO_RX ? p->receive_fifo_control : p->transmit_fifo_control;
     uint16_t enabled = fifo == SSC_FIFO_RX ? TEAK_SSC_RXFCON_EN : TEAK_SSC_TXFCON_EN;
     return (control & enabled) != 0 ? SSC_FIFO_SIZE : 1;
 }
 
-static void ssc_set_interrupts(SscState *state, uint16_t flags) {
-    dsp_int_set_flags(state->interrupt, SSC_INTERRUPT_GROUP, flags);
-}
-
-static void ssc_update_receive_request(SscState *state) {
+static void ssc_update_receive_request(IfxDspSsc *p) {
     size_t level = 1;
 
-    if ((state->receive_fifo_control & TEAK_SSC_RXFCON_EN) != 0)
-        level = (state->receive_fifo_control & TEAK_SSC_RXFCON_ITL) >> TEAK_SSC_RXFCON_ITL_SHIFT;
-    if ((state->receive_fifo_control & TEAK_SSC_RXFCON_TMEN) != 0)
+    if ((p->receive_fifo_control & TEAK_SSC_RXFCON_EN) != 0)
+        level = (p->receive_fifo_control & TEAK_SSC_RXFCON_ITL) >> TEAK_SSC_RXFCON_ITL_SHIFT;
+    if ((p->receive_fifo_control & TEAK_SSC_RXFCON_TMEN) != 0)
         level = 1;
     if (level == 0)
         level = 1;
 
-    if (fifo32_num_used(&state->receive_fifo) >= level)
-        ssc_set_interrupts(state, TEAK_INT_FINTB0_SSC1RX);
+    if (fifo32_num_used(&p->receive_fifo) >= level)
+        qemu_irq_pulse(p->irqs[SSC_IRQ_RX]);
 }
 
-static void ssc_update_transmit_request(SscState *state) {
+static void ssc_update_transmit_request(IfxDspSsc *p) {
     size_t level = 0;
     bool transparent;
     bool below_threshold;
 
-    if ((state->transmit_fifo_control & TEAK_SSC_TXFCON_EN) != 0)
-        level = (state->transmit_fifo_control & TEAK_SSC_TXFCON_ITL) >> TEAK_SSC_TXFCON_ITL_SHIFT;
+    if ((p->transmit_fifo_control & TEAK_SSC_TXFCON_EN) != 0)
+        level = (p->transmit_fifo_control & TEAK_SSC_TXFCON_ITL) >> TEAK_SSC_TXFCON_ITL_SHIFT;
 
-    transparent = (state->transmit_fifo_control & TEAK_SSC_TXFCON_TMEN) != 0;
-    below_threshold = fifo32_num_used(&state->transmit_fifo) <= level;
+    transparent = (p->transmit_fifo_control & TEAK_SSC_TXFCON_TMEN) != 0;
+    below_threshold = fifo32_num_used(&p->transmit_fifo) <= level;
     if (transparent || below_threshold)
-        ssc_set_interrupts(state, TEAK_INT_FINTB0_SSC1TX);
+        qemu_irq_pulse(p->irqs[SSC_IRQ_TX]);
 }
 
-static void ssc_reset_fifo(SscState *state, SscFifo fifo) {
+static void ssc_reset_fifo(IfxDspSsc *p, SscFifo fifo) {
     if (fifo == SSC_FIFO_RX) {
-        fifo32_reset(&state->receive_fifo);
+        fifo32_reset(&p->receive_fifo);
     } else {
-        fifo32_reset(&state->transmit_fifo);
+        fifo32_reset(&p->transmit_fifo);
     }
 }
 
-static void ssc_push_receive(SscState *state, uint16_t value) {
-    size_t limit = ssc_fifo_limit(state, SSC_FIFO_RX);
+static void ssc_push_receive(IfxDspSsc *p, uint16_t value) {
+    size_t limit = ssc_fifo_limit(p, SSC_FIFO_RX);
 
-    if (fifo32_num_used(&state->receive_fifo) >= limit) {
-        if ((state->control & TEAK_SSC_CON_REN) != 0) {
-            state->status |= TEAK_SSC_CON_RE;
-            ssc_set_interrupts(state, TEAK_INT_FINTB0_SSC1ERR);
+    if (fifo32_num_used(&p->receive_fifo) >= limit) {
+        if ((p->control & TEAK_SSC_CON_REN) != 0) {
+            p->status |= TEAK_SSC_CON_RE;
+            qemu_irq_pulse(p->irqs[SSC_IRQ_ERR]);
         }
-        fifo32_pop(&state->receive_fifo);
+        fifo32_pop(&p->receive_fifo);
     }
 
-    fifo32_push(&state->receive_fifo, value & state->mask);
-    ssc_update_receive_request(state);
+    fifo32_push(&p->receive_fifo, value & p->mask);
+    ssc_update_receive_request(p);
 }
 
-static uint16_t ssc_transfer(SscState *state, uint16_t transmitted) {
+static uint16_t ssc_transfer(IfxDspSsc *p, uint16_t transmitted) {
     uint16_t received = 0;
 
-    if ((state->control & TEAK_SSC_CON_LB) != 0)
+    if ((p->control & TEAK_SSC_CON_LB) != 0)
         return transmitted;
-    if (state->host.ssc_transfer == NULL)
-        return 0;
 
-    if ((state->control & TEAK_SSC_CON_HB) != 0) {
-        for (int shift = state->bits - 8; shift >= 0; shift -= 8) {
+    if ((p->control & TEAK_SSC_CON_HB) != 0) {
+        for (int shift = p->bits - 8; shift >= 0; shift -= 8) {
             uint32_t byte = transmitted >> shift & UINT8_MAX;
-            received |= (state->host.ssc_transfer(state->host.ssc_opaque, byte) & UINT8_MAX) << shift;
+            received |= (ssi_transfer(p->bus, byte) & UINT8_MAX) << shift;
         }
     } else {
-        for (size_t shift = 0; shift < state->bits; shift += 8) {
+        for (size_t shift = 0; shift < p->bits; shift += 8) {
             uint32_t byte = transmitted >> shift & UINT8_MAX;
-            received |= (state->host.ssc_transfer(state->host.ssc_opaque, byte) & UINT8_MAX) << shift;
+            received |= (ssi_transfer(p->bus, byte) & UINT8_MAX) << shift;
         }
     }
     return received;
 }
 
-static void ssc_start_transfer(SscState *state) {
-    if (state->transfer_active || !ssc_running(state))
+static void ssc_start_transfer(IfxDspSsc *p) {
+    if (p->transfer_active || !ssc_running(p))
         return;
-    if (fifo32_is_empty(&state->transmit_fifo))
+    if (fifo32_is_empty(&p->transmit_fifo))
         return;
 
-    state->transfer_data = fifo32_pop(&state->transmit_fifo);
-    state->transfer_cycles_total = state->bits * 2U * ((size_t) state->baud_rate + 1U);
-    state->transfer_cycles = state->transfer_cycles_total;
-    state->bit_count = 0;
-    state->transfer_active = true;
-    state->status |= TEAK_SSC_CON_BSY;
+    p->transfer_data = fifo32_pop(&p->transmit_fifo);
+    p->transfer_cycles_total = p->bits * 2U * ((size_t) p->baud_rate + 1U);
+    p->transfer_cycles = p->transfer_cycles_total;
+    p->bit_count = 0;
+    p->transfer_active = true;
+    p->status |= TEAK_SSC_CON_BSY;
 
-    ssc_update_transmit_request(state);
+    ssc_update_transmit_request(p);
 }
 
-static void ssc_complete_transfer(SscState *state) {
-    uint16_t received = ssc_transfer(state, state->transfer_data);
+static void ssc_complete_transfer(IfxDspSsc *p) {
+    uint16_t received = ssc_transfer(p, p->transfer_data);
 
-    state->transfer_active = false;
-    state->status &= (uint16_t) ~TEAK_SSC_CON_BSY;
-    state->bit_count = 0;
+    p->transfer_active = false;
+    p->status &= (uint16_t) ~TEAK_SSC_CON_BSY;
+    p->bit_count = 0;
 
-    ssc_push_receive(state, received);
-    ssc_update_transmit_request(state);
+    ssc_push_receive(p, received);
+    ssc_update_transmit_request(p);
 }
 
-static uint16_t ssc_read_receive(SscState *state) {
+static uint16_t ssc_read_receive(IfxDspSsc *p) {
     uint16_t value;
 
-    if (fifo32_is_empty(&state->receive_fifo)) {
-        if ((state->control & TEAK_SSC_CON_REN) != 0) {
-            state->status |= TEAK_SSC_CON_RE;
-            ssc_set_interrupts(state, TEAK_INT_FINTB0_SSC1ERR);
+    if (fifo32_is_empty(&p->receive_fifo)) {
+        if ((p->control & TEAK_SSC_CON_REN) != 0) {
+            p->status |= TEAK_SSC_CON_RE;
+            qemu_irq_pulse(p->irqs[SSC_IRQ_ERR]);
         }
         return 0;
     }
 
-    value = fifo32_pop(&state->receive_fifo);
-    ssc_update_receive_request(state);
+    value = fifo32_pop(&p->receive_fifo);
+    ssc_update_receive_request(p);
     return value;
 }
 
-static void ssc_write_transmit(SscState *state, uint16_t value) {
-    size_t limit = ssc_fifo_limit(state, SSC_FIFO_TX);
-    bool idle = !state->transfer_active && fifo32_is_empty(&state->transmit_fifo);
+static void ssc_write_transmit(IfxDspSsc *p, uint16_t value) {
+    size_t limit = ssc_fifo_limit(p, SSC_FIFO_TX);
+    bool idle = !p->transfer_active && fifo32_is_empty(&p->transmit_fifo);
 
-    state->transmit_data = value & state->mask;
+    p->transmit_data = value & p->mask;
 
-    if (fifo32_num_used(&state->transmit_fifo) >= limit) {
-        if ((state->control & TEAK_SSC_CON_TEN) != 0) {
-            state->status |= TEAK_SSC_CON_TE;
-            ssc_set_interrupts(state, TEAK_INT_FINTB0_SSC1ERR);
+    if (fifo32_num_used(&p->transmit_fifo) >= limit) {
+        if ((p->control & TEAK_SSC_CON_TEN) != 0) {
+            p->status |= TEAK_SSC_CON_TE;
+            qemu_irq_pulse(p->irqs[SSC_IRQ_ERR]);
         }
-        fifo32_pop(&state->transmit_fifo);
+        fifo32_pop(&p->transmit_fifo);
     }
 
-    fifo32_push(&state->transmit_fifo, state->transmit_data);
+    fifo32_push(&p->transmit_fifo, p->transmit_data);
 
     if (idle)
-        state->start_cycles = 2U * ((size_t) state->baud_rate + 1U);
+        p->start_cycles = 2U * ((size_t) p->baud_rate + 1U);
 }
 
-static void ssc_destroy(DspDevice *device) {
-    SscState *state = device->state;
-    fifo32_destroy(&state->receive_fifo);
-    fifo32_destroy(&state->transmit_fifo);
-    g_free(state);
+static void ssc_advance(IfxDspSsc *p, size_t cycles) {
+    while (cycles != 0 && ssc_running(p)) {
+        if (!p->transfer_active && p->start_cycles != 0) {
+            if (cycles < p->start_cycles) {
+                p->start_cycles -= cycles;
+                return;
+            }
+            cycles -= p->start_cycles;
+            p->start_cycles = 0;
+        }
+
+        ssc_start_transfer(p);
+
+        if (!p->transfer_active)
+            return;
+
+        if (cycles < p->transfer_cycles) {
+            p->transfer_cycles -= cycles;
+            p->bit_count = (p->transfer_cycles_total - p->transfer_cycles) /
+                (2U * ((size_t) p->baud_rate + 1U));
+            return;
+        }
+
+        cycles -= p->transfer_cycles;
+        ssc_complete_transfer(p);
+    }
 }
 
-static void ssc_reset(DspDevice *device) {
-    SscState *state = device->state;
-    DspDevice *interrupt = state->interrupt;
-    DspHost host = state->host;
-    Fifo32 receive_fifo = state->receive_fifo;
-    Fifo32 transmit_fifo = state->transmit_fifo;
-
-    memset(state, 0, sizeof(*state));
-    state->interrupt = interrupt;
-    state->host = host;
-    state->receive_fifo = receive_fifo;
-    state->transmit_fifo = transmit_fifo;
-    state->receive_fifo_control = 0x0100;
-    state->transmit_fifo_control = 0x0100;
-    fifo32_reset(&state->receive_fifo);
-    fifo32_reset(&state->transmit_fifo);
+static size_t ssc_get_cycles_until_event(const IfxDspSsc *p) {
+    if (!ssc_running(p))
+        return SIZE_MAX;
+    if (p->transfer_active)
+        return p->transfer_cycles;
+    return fifo32_is_empty(&p->transmit_fifo) ? SIZE_MAX : p->start_cycles;
 }
 
-static bool ssc_read(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t *value) {
-    SscState *state = device->state;
+static void ssc_update(DspPeripheral *peripheral) {
+    IfxDspSsc *p = container_of(peripheral, IfxDspSsc, peripheral);
 
+    ssc_advance(p, dsp_peripheral_take_cycles(peripheral));
+    dsp_peripheral_arm_event(peripheral, ssc_get_cycles_until_event(p));
+}
+
+static bool ssc_is_active(DspPeripheral *peripheral) {
+    return ssc_get_cycles_until_event(container_of(peripheral, IfxDspSsc, peripheral)) != SIZE_MAX;
+}
+
+static uint64_t ssc_read(void *opaque, hwaddr address, unsigned _size) {
+    IfxDspSsc *p = opaque;
+    uint16_t offset = address / sizeof(uint16_t);
+    uint16_t value = 0;
+
+    ssc_update(&p->peripheral);
     switch (offset) {
         case TEAK_SSC_CON:
-            if ((state->control & TEAK_SSC_CON_EN) != 0) {
-                *value = state->control & SSC_OPERATING_CONTROL_MASK;
-                *value |= state->status | state->bit_count;
+            if ((p->control & TEAK_SSC_CON_EN) != 0) {
+                value = p->control & SSC_OPERATING_CONTROL_MASK;
+                value |= p->status | p->bit_count;
             } else {
-                *value = state->control;
+                value = p->control;
             }
             break;
 
         case TEAK_SSC_WHBCON:
-            *value = 0;
+            value = 0;
             break;
 
         case TEAK_SSC_TXB:
-            *value = state->transmit_data;
+            value = p->transmit_data;
             break;
 
         case TEAK_SSC_RXB:
-            *value = ssc_read_receive(state);
+            value = ssc_read_receive(p);
             break;
 
         case TEAK_SSC_RXFCON:
-            *value = state->receive_fifo_control;
+            value = p->receive_fifo_control;
             break;
 
         case TEAK_SSC_TXFCON:
-            *value = state->transmit_fifo_control;
+            value = p->transmit_fifo_control;
             break;
 
         case TEAK_SSC_FSTAT:
-            *value = 0;
-            if ((state->receive_fifo_control & TEAK_SSC_RXFCON_EN) != 0)
-                *value |= fifo32_num_used(&state->receive_fifo) << TEAK_SSC_FSTAT_RXFFL_SHIFT;
-            if ((state->transmit_fifo_control & TEAK_SSC_TXFCON_EN) != 0)
-                *value |= fifo32_num_used(&state->transmit_fifo) << TEAK_SSC_FSTAT_TXFFL_SHIFT;
+            value = 0;
+            if ((p->receive_fifo_control & TEAK_SSC_RXFCON_EN) != 0)
+                value |= fifo32_num_used(&p->receive_fifo) << TEAK_SSC_FSTAT_RXFFL_SHIFT;
+            if ((p->transmit_fifo_control & TEAK_SSC_TXFCON_EN) != 0)
+                value |= fifo32_num_used(&p->transmit_fifo) << TEAK_SSC_FSTAT_TXFFL_SHIFT;
             break;
 
         case TEAK_SSC_BR:
-            *value = state->baud_rate;
+            value = p->baud_rate;
             break;
 
         case TEAK_SSC_FDV:
-            *value = state->fractional_divider;
-            break;
-
-        default:
-            *value = 0;
+            value = p->fractional_divider;
             break;
     }
 
-    dsp_device_debug_io(device, offset, *value, false, pc);
-    return true;
+    dsp_peripheral_debug_io(&p->peripheral, offset, value, false);
+    return value;
 }
 
-static bool ssc_write(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t value) {
-    SscState *state = device->state;
+static void ssc_write(void *opaque, hwaddr address, uint64_t value, unsigned _size) {
+    IfxDspSsc *p = opaque;
+    uint16_t offset = address / sizeof(uint16_t);
 
+    ssc_update(&p->peripheral);
     switch (offset) {
         case TEAK_SSC_CON:
-            state->control = value;
-            state->bits = (value & TEAK_SSC_CON_BM) + 1;
-            state->mask = state->bits == 16 ? UINT16_MAX : BIT(state->bits) - 1;
+            p->control = value;
+            p->bits = (value & TEAK_SSC_CON_BM) + 1;
+            p->mask = p->bits == 16 ? UINT16_MAX : BIT(p->bits) - 1;
 
             if ((value & TEAK_SSC_CON_EN) == 0) {
-                state->transfer_active = false;
-                state->start_cycles = 0;
-                state->status = 0;
-                state->bit_count = 0;
+                p->transfer_active = false;
+                p->start_cycles = 0;
+                p->status = 0;
+                p->bit_count = 0;
             }
             break;
 
         case TEAK_SSC_WHBCON: {
             uint16_t set_errors = value >> 4 & SSC_ERROR_MASK;
 
-            state->status &= (uint16_t) ~(value & SSC_ERROR_MASK);
-            state->status |= set_errors;
+            p->status &= (uint16_t) ~(value & SSC_ERROR_MASK);
+            p->status |= set_errors;
 
             if (set_errors != 0)
-                ssc_set_interrupts(state, TEAK_INT_FINTB0_SSC1ERR);
+                qemu_irq_pulse(p->irqs[SSC_IRQ_ERR]);
             break;
         }
 
         case TEAK_SSC_TXB:
-            ssc_write_transmit(state, value);
+            ssc_write_transmit(p, value);
             break;
 
         case TEAK_SSC_RXFCON:
-            if ((value & TEAK_SSC_RXFCON_EN) != (state->receive_fifo_control & TEAK_SSC_RXFCON_EN))
-                ssc_reset_fifo(state, SSC_FIFO_RX);
+            if ((value & TEAK_SSC_RXFCON_EN) != (p->receive_fifo_control & TEAK_SSC_RXFCON_EN))
+                ssc_reset_fifo(p, SSC_FIFO_RX);
 
             if ((value & TEAK_SSC_RXFCON_FLU) != 0) {
-                ssc_reset_fifo(state, SSC_FIFO_RX);
+                ssc_reset_fifo(p, SSC_FIFO_RX);
                 value &= (uint16_t) ~TEAK_SSC_RXFCON_FLU;
             }
 
-            state->receive_fifo_control = value;
-            ssc_update_receive_request(state);
+            p->receive_fifo_control = value;
+            ssc_update_receive_request(p);
             break;
 
         case TEAK_SSC_TXFCON:
-            if ((value & TEAK_SSC_TXFCON_EN) != (state->transmit_fifo_control & TEAK_SSC_TXFCON_EN))
-                ssc_reset_fifo(state, SSC_FIFO_TX);
+            if ((value & TEAK_SSC_TXFCON_EN) != (p->transmit_fifo_control & TEAK_SSC_TXFCON_EN))
+                ssc_reset_fifo(p, SSC_FIFO_TX);
 
             if ((value & TEAK_SSC_TXFCON_FLU) != 0) {
-                ssc_reset_fifo(state, SSC_FIFO_TX);
+                ssc_reset_fifo(p, SSC_FIFO_TX);
                 value &= (uint16_t) ~TEAK_SSC_TXFCON_FLU;
             }
 
-            state->transmit_fifo_control = value;
-            ssc_update_transmit_request(state);
+            p->transmit_fifo_control = value;
+            ssc_update_transmit_request(p);
             break;
 
         case TEAK_SSC_BR:
-            state->baud_rate = value;
+            p->baud_rate = value;
             break;
 
         case TEAK_SSC_FDV:
-            state->fractional_divider = value & TEAK_SSC_FDV_VALUE;
+            p->fractional_divider = value & TEAK_SSC_FDV_VALUE;
             break;
     }
 
-    dsp_device_debug_io(device, offset, value, true, pc);
-    return true;
+    dsp_peripheral_arm_event(&p->peripheral, ssc_get_cycles_until_event(p));
+    dsp_peripheral_debug_io(&p->peripheral, offset, value, true);
 }
 
-
-static const DspDeviceOps ssc_ops = {
-    .destroy = ssc_destroy,
-    .reset = ssc_reset,
+static const MemoryRegionOps ssc_mmio_ops = {
     .read = ssc_read,
     .write = ssc_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = {
+        .min_access_size = 2,
+        .max_access_size = 2,
+    },
 };
 
-DspDevice *ssc_create(
-    const IfxDspPeripheralConfig *config,
-    const DebugChannel *parent,
-    DspDevice *interrupt,
-    const DspHost *host
-) {
-    SscState *state = g_new0(SscState, 1);
-    state->interrupt = interrupt;
-    state->host = *host;
-    fifo32_create(&state->receive_fifo, SSC_FIFO_SIZE);
-    fifo32_create(&state->transmit_fifo, SSC_FIFO_SIZE);
-    return dsp_device_create(config, parent, &ssc_ops, state);
+void ssc_set_bus(DeviceState *dev, SSIBus *bus) {
+    IFX_DSP_SSC(dev)->bus = bus;
 }
 
-void ssc_advance(DspDevice *device, size_t cycles) {
-    SscState *state = device->state;
+static void ssc_reset(DeviceState *dev) {
+    IfxDspSsc *p = IFX_DSP_SSC(dev);
 
-    while (cycles != 0 && ssc_running(state)) {
-        if (!state->transfer_active && state->start_cycles != 0) {
-            if (cycles < state->start_cycles) {
-                state->start_cycles -= cycles;
-                return;
-            }
-            cycles -= state->start_cycles;
-            state->start_cycles = 0;
-        }
-
-        ssc_start_transfer(state);
-
-        if (!state->transfer_active)
-            return;
-
-        if (cycles < state->transfer_cycles) {
-            state->transfer_cycles -= cycles;
-            state->bit_count = (state->transfer_cycles_total - state->transfer_cycles) /
-                (2U * ((size_t) state->baud_rate + 1U));
-            return;
-        }
-
-        cycles -= state->transfer_cycles;
-        ssc_complete_transfer(state);
-    }
+    p->control = 0;
+    p->status = 0;
+    p->receive_fifo_control = 0x0100;
+    p->transmit_fifo_control = 0x0100;
+    p->baud_rate = 0;
+    p->fractional_divider = 0;
+    p->transmit_data = 0;
+    p->transfer_data = 0;
+    p->bits = 0;
+    p->bit_count = 0;
+    p->mask = 0;
+    p->transfer_cycles = 0;
+    p->transfer_cycles_total = 0;
+    p->start_cycles = 0;
+    p->transfer_active = false;
+    fifo32_reset(&p->receive_fifo);
+    fifo32_reset(&p->transmit_fifo);
 }
 
-bool ssc_is_active(const DspDevice *device) {
-    const SscState *state = device->state;
-    return ssc_running(state) && (state->transfer_active || !fifo32_is_empty(&state->transmit_fifo));
+static void ssc_finalize(Object *obj) {
+    IfxDspSsc *p = IFX_DSP_SSC(obj);
+
+    fifo32_destroy(&p->receive_fifo);
+    fifo32_destroy(&p->transmit_fifo);
 }
+
+static void ssc_init(Object *obj) {
+    IfxDspSsc *p = IFX_DSP_SSC(obj);
+
+    fifo32_create(&p->receive_fifo, SSC_FIFO_SIZE);
+    fifo32_create(&p->transmit_fifo, SSC_FIFO_SIZE);
+    for (size_t i = 0; i < ARRAY_SIZE(p->irqs); i++)
+        sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irqs[i]);
+}
+
+static void ssc_class_init(ObjectClass *klass, const void *_data) {
+    DspPeripheralClass *class = IFX_DSP_PERIPHERAL_CLASS(klass);
+
+    class->mmio_ops = &ssc_mmio_ops;
+    class->update = ssc_update;
+    class->is_active = ssc_is_active;
+    device_class_set_legacy_reset(DEVICE_CLASS(klass), ssc_reset);
+}
+
+static const TypeInfo ssc_info = {
+    .name = TYPE_IFX_DSP_SSC,
+    .parent = TYPE_IFX_DSP_PERIPHERAL,
+    .instance_size = sizeof(IfxDspSsc),
+    .instance_init = ssc_init,
+    .instance_finalize = ssc_finalize,
+    .class_init = ssc_class_init,
+};
+
+static void ssc_register_types(void) {
+    type_register_static(&ssc_info);
+}
+type_init(ssc_register_types)

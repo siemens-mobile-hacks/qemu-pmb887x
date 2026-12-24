@@ -9,130 +9,137 @@
 #define DSP_OUTPUT_MASK (TEAK_DSP_DSPOUT_DSPOUT0 | TEAK_DSP_DSPOUT_DSPOUT1 | TEAK_DSP_DSPOUT_DSPOUT2)
 #define DSP_INPUT_COUNT 2
 
-typedef struct ControlState ControlState;
+typedef struct IfxDspControl IfxDspControl;
 
-struct ControlState {
+struct IfxDspControl {
+    DspPeripheral peripheral;
     uint16_t page;
     uint16_t inputs;
     uint16_t outputs;
     uint16_t output_events;
-    DspHost host;
 };
 
-static void control_destroy(DspDevice *device) {
-    g_free(device->state);
+OBJECT_DECLARE_SIMPLE_TYPE(IfxDspControl, IFX_DSP_CONTROL)
+
+static void control_reset(DeviceState *dev) {
+    IfxDspControl *p = IFX_DSP_CONTROL(dev);
+
+    p->page = 0;
+    qatomic_set(&p->outputs, 0);
+    qatomic_set(&p->output_events, 0);
+    dsp_runtime_set_page(p->peripheral.runtime, 0);
+    dsp_runtime_set_core_disabled(p->peripheral.runtime, false);
 }
 
-static void control_reset(DspDevice *device) {
-    ControlState *state = device->state;
-    state->page = 0;
-    qatomic_set(&state->outputs, 0);
-    qatomic_set(&state->output_events, 0);
-    state->host.set_page(state->host.opaque, 0);
-    state->host.set_core_disabled(state->host.opaque, false);
-}
-
-static bool control_read(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t *value) {
-    ControlState *state = device->state;
+static uint64_t control_read(void *opaque, hwaddr address, unsigned _size) {
+    IfxDspControl *p = opaque;
+    uint16_t offset = address / sizeof(uint16_t);
+    uint16_t value = 0;
 
     switch (offset) {
         case TEAK_DSP_ID:
-            *value = device->dsp_config->hardware_version;
+            value = p->peripheral.hardware_version;
             break;
 
         case TEAK_DSP_DEBUG:
-            *value = 0;
             break;
 
         case TEAK_DSP_PAGE:
-            *value = state->page;
+            value = p->page;
             break;
 
         case TEAK_DSP_DSPOUT:
-            *value = qatomic_read(&state->outputs) |
-                qatomic_read(&state->inputs) << TEAK_DSP_DSPOUT_DSPIN0_SHIFT;
-            break;
-
-        default:
-            *value = 0;
+            value = qatomic_read(&p->outputs) |
+                qatomic_read(&p->inputs) << TEAK_DSP_DSPOUT_DSPIN0_SHIFT;
             break;
     }
 
-    dsp_device_debug_io(device, offset, *value, false, pc);
-    return true;
+    dsp_peripheral_debug_io(&p->peripheral, offset, value, false);
+    return value;
 }
 
-static bool control_write(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t value) {
-    ControlState *state = device->state;
+static void control_write(void *opaque, hwaddr address, uint64_t value, unsigned _size) {
+    IfxDspControl *p = opaque;
+    uint16_t offset = address / sizeof(uint16_t);
 
     switch (offset) {
         case TEAK_DSP_CTRL:
-            state->host.set_core_disabled(state->host.opaque, true);
+            dsp_runtime_set_core_disabled(p->peripheral.runtime, true);
             break;
 
         case TEAK_DSP_DSPOUT: {
             uint16_t outputs = value & DSP_OUTPUT_MASK;
-            uint16_t changed = outputs ^ qatomic_read(&state->outputs);
+            uint16_t changed = outputs ^ qatomic_read(&p->outputs);
 
-            qatomic_set(&state->outputs, outputs);
-            qatomic_or(&state->output_events, changed);
+            qatomic_set(&p->outputs, outputs);
+            qatomic_or(&p->output_events, changed);
             break;
         }
 
         case TEAK_DSP_PAGE:
-            state->page = value;
-            state->host.set_page(state->host.opaque, value);
+            p->page = value;
+            dsp_runtime_set_page(p->peripheral.runtime, value);
             break;
     }
 
-    dsp_device_debug_io(device, offset, value, true, pc);
-    return true;
+    dsp_peripheral_debug_io(&p->peripheral, offset, value, true);
 }
 
-
-static const DspDeviceOps control_ops = {
-    .destroy = control_destroy,
-    .reset = control_reset,
+static const MemoryRegionOps control_mmio_ops = {
     .read = control_read,
     .write = control_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = {
+        .min_access_size = 2,
+        .max_access_size = 2,
+    },
 };
 
-DspDevice *control_create(
-    const IfxDspPeripheralConfig *config,
-    const DebugChannel *parent,
-    const DspHost *host
-) {
-    ControlState *state = g_new0(ControlState, 1);
-    state->host = *host;
-    return dsp_device_create(config, parent, &control_ops, state);
-}
-
-int control_set_input(DspDevice *device, size_t index, bool level) {
-    ControlState *state = device->state;
+int control_set_input(DeviceState *dev, size_t index, bool level) {
+    IfxDspControl *p = IFX_DSP_CONTROL(dev);
     uint16_t mask;
     uint16_t old_inputs;
 
     g_assert(index < DSP_INPUT_COUNT);
     mask = (uint16_t) BIT(index);
-    old_inputs = qatomic_read(&state->inputs);
+    old_inputs = qatomic_read(&p->inputs);
 
     if (((old_inputs & mask) != 0) == level)
         return 0;
 
     if (level) {
-        qatomic_or(&state->inputs, mask);
+        qatomic_or(&p->inputs, mask);
         return 1;
     }
-    qatomic_and(&state->inputs, (uint16_t) ~mask);
+    qatomic_and(&p->inputs, (uint16_t) ~mask);
     return -1;
 }
 
-uint16_t control_get_outputs(DspDevice *device) {
-    ControlState *state = device->state;
-    return qatomic_read(&state->outputs);
+uint16_t control_get_outputs(DeviceState *dev) {
+    IfxDspControl *p = IFX_DSP_CONTROL(dev);
+    return qatomic_read(&p->outputs);
 }
 
-uint16_t control_take_output_events(DspDevice *device) {
-    ControlState *state = device->state;
-    return qatomic_xchg(&state->output_events, 0);
+uint16_t control_take_output_events(DeviceState *dev) {
+    IfxDspControl *p = IFX_DSP_CONTROL(dev);
+    return qatomic_xchg(&p->output_events, 0);
 }
+
+static void control_class_init(ObjectClass *klass, const void *_data) {
+    DspPeripheralClass *class = IFX_DSP_PERIPHERAL_CLASS(klass);
+
+    class->mmio_ops = &control_mmio_ops;
+    device_class_set_legacy_reset(DEVICE_CLASS(klass), control_reset);
+}
+
+static const TypeInfo control_info = {
+    .name = TYPE_IFX_DSP_CONTROL,
+    .parent = TYPE_IFX_DSP_PERIPHERAL,
+    .instance_size = sizeof(IfxDspControl),
+    .class_init = control_class_init,
+};
+
+static void control_register_types(void) {
+    type_register_static(&control_info);
+}
+type_init(control_register_types)

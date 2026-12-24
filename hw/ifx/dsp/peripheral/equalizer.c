@@ -29,7 +29,6 @@
 #define EQUALIZER_HARD_HISTORY_WORDS    (EQUALIZER_SYMBOLS + EQUALIZER_TRAINING_SYMBOLS + 1U)
 #define EQUALIZER_COMBINED_WORDS        96U
 #define EQUALIZER_BRANCH_WORD_BASE  32U
-#define EQUALIZER_INTERRUPT_GROUP   0U
 
 static const uint8_t EQUALIZER_SCRATCH_ORDER[EQUALIZER_EDGE_STATES] = { 0, 2, 4, 6, 1, 3, 5, 7 };
 
@@ -66,9 +65,9 @@ struct EqualizerCombiner {
 };
 
 typedef struct EqualizerState EqualizerState;
+typedef struct IfxDspEqualizer IfxDspEqualizer;
 
 struct EqualizerState {
-    DspDevice *interrupt;
     uint16_t config2;
     uint16_t operation_config;
     uint16_t configured_count;
@@ -104,21 +103,17 @@ struct EqualizerState {
     bool active;
 };
 
-static void equalizer_destroy(DspDevice *device) {
-    g_free(device->state);
-}
+struct IfxDspEqualizer {
+    DspPeripheral peripheral;
+    qemu_irq irq;
+    EqualizerState state;
+};
+
+OBJECT_DECLARE_SIMPLE_TYPE(IfxDspEqualizer, IFX_DSP_EQUALIZER)
 
 static void equalizer_reset_state(EqualizerState *state) {
-    DspDevice *interrupt = state->interrupt;
-
     memset(state, 0, sizeof(*state));
-    state->interrupt = interrupt;
     state->signal_quality_pointer = ARRAY_SIZE(state->signal_quality) - 1;
-}
-
-static void equalizer_reset(DspDevice *device) {
-    EqualizerState *state = device->state;
-    equalizer_reset_state(state);
 }
 
 static void equalizer_reset_operation(EqualizerState *state) {
@@ -358,89 +353,6 @@ static void equalizer_start(EqualizerState *state) {
     state->active = true;
 }
 
-static bool equalizer_read(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t *value) {
-    EqualizerState *state = device->state;
-
-    switch (offset) {
-        case TEAK_EQ_CONF2:
-            *value = state->config2;
-            break;
-
-        case TEAK_EQ_STATUS:
-            *value = state->active ? TEAK_EQ_STATUS_EQ_BUSY : 0;
-            break;
-
-        case TEAK_EQ_CONF_CNT:
-            *value = state->configured_count;
-            break;
-
-        case TEAK_EQ_STAT_CNT:
-            *value = state->completed_count;
-            break;
-
-        case TEAK_EQ_SC_SOUT:
-            *value = state->soft_scale;
-            break;
-
-        case TEAK_EQ_SQUAL:
-            *value = state->signal_quality[state->signal_quality_pointer];
-            state->signal_quality_pointer = (state->signal_quality_pointer - 1) % ARRAY_SIZE(state->signal_quality);
-            break;
-
-        default:
-            *value = 0;
-            break;
-    }
-
-    dsp_device_debug_io(device, offset, *value, false, pc);
-    return true;
-}
-
-static bool equalizer_write(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t value) {
-    EqualizerState *state = device->state;
-
-    switch (offset) {
-        case TEAK_EQ_CONF1:
-            equalizer_select_external(state, value);
-            break;
-
-        case TEAK_EQ_CONF2:
-            if ((value & TEAK_EQ_CONF2_RES_ALL) != 0) {
-                equalizer_reset_registers(state);
-            } else {
-                bool enabled = (value & TEAK_EQ_CONF2_HW_ENA_EQ) != 0;
-                bool start_requested = (value & TEAK_EQ_CONF2_EQ_ON) != 0;
-
-                state->config2 = (value & ~TEAK_EQ_CONF2_RES_EQ);
-
-                if ((value & TEAK_EQ_CONF2_RES_EQ) != 0)
-                    equalizer_reset_operation(state);
-                if (enabled && start_requested)
-                    equalizer_start(state);
-            }
-            break;
-
-        case TEAK_EQ_CONF_CNT:
-            state->configured_count = (value & TEAK_EQ_CONF_CNT_C_EQ);
-            break;
-
-        case TEAK_EQ_SC_SOUT:
-            state->soft_scale = value;
-            break;
-    }
-
-    dsp_device_debug_io(device, offset, value, true, pc);
-    return true;
-}
-
-
-static const DspDeviceOps equalizer_ops = {
-    .destroy = equalizer_destroy,
-    .reset = equalizer_reset,
-    .read = equalizer_read,
-    .write = equalizer_write,
-};
-
 static uint32_t *equalizer_external_ram32(EqualizerState *state, size_t *word_count) {
     switch (state->external_target) {
         case EQUALIZER_EXTERNAL_RX:
@@ -602,15 +514,15 @@ static uint16_t equalizer_gmsk_combined_read(EqualizerState *state, size_t word,
     return right ? ((uint16_t) second << 8) | first : ((uint16_t) first << 8) | second;
 }
 
-static uint16_t equalizer_combined_read(DspDevice *device, size_t word) {
-    EqualizerState *state = device->state;
+static uint16_t equalizer_combined_read(IfxDspEqualizer *p, size_t word) {
+    EqualizerState *state = &p->state;
     uint16_t config = state->operation_config != 0 ? state->operation_config : state->config2;
     bool segment = (config & TEAK_EQ_CONF2_S_SEG) != 0;
     bool right = (config & TEAK_EQ_CONF2_EQ_RIGHT) != 0;
     bool edge = (config & TEAK_EQ_CONF2_EQ_EDGE) != 0;
     if (word >= EQUALIZER_COMBINED_WORDS)
         return 0;
-    if (device->dsp_config->hardware_version == IFX_DSP_HW_VERSION_E001 && edge)
+    if (p->peripheral.hardware_version == IFX_DSP_HW_VERSION_E001 && edge)
         return equalizer_e001_combined_read(state, word, segment);
     if (!edge)
         return equalizer_gmsk_combined_read(state, word, right, (state->config2 & TEAK_EQ_CONF2_S_SEG) != 0);
@@ -650,144 +562,6 @@ static uint16_t equalizer_combined_read(DspDevice *device, size_t word) {
     if (word < 8 || (word & 1) != 0)
         return 0;
     return equalizer_combine_pair(state, word * 2 - 16, word * 2 - 14);
-}
-
-uint16_t equalizer_external_read(DspDevice *device) {
-    EqualizerState *state = device->state;
-    size_t word_count;
-    uint16_t *ram16 = equalizer_external_ram16(state, &word_count);
-
-    if (ram16 != NULL) {
-        bool packed = (state->config2 & TEAK_EQ_CONF2_PC_EQ_1) != 0;
-        bool combined = state->external_target == EQUALIZER_EXTERNAL_SOUT &&
-            (state->config2 & TEAK_EQ_CONF2_S_COMB) != 0;
-        uint16_t value;
-
-        if (combined)
-            return equalizer_combined_read(device, state->external_pointer++);
-        if (state->external_pointer >= word_count)
-            return 0;
-
-        value = ram16[state->external_pointer];
-        if (!packed) {
-            state->external_pointer++;
-            return value;
-        }
-        value = state->external_high ? (value >> 8) : (value & UINT8_MAX);
-        state->external_high = !state->external_high;
-        if (!state->external_high)
-            state->external_pointer++;
-        return (uint16_t) (int16_t) (int8_t) value;
-    }
-
-    size_t working_word_base;
-
-    if (equalizer_external_working(state, &working_word_base, &word_count)) {
-        bool packed = (state->config2 & TEAK_EQ_CONF2_PC_EQ_0) != 0;
-        size_t halfword;
-
-        if (state->external_pointer >= word_count)
-            return 0;
-        if (packed) {
-            halfword = working_word_base * 2 + state->external_pointer++;
-            return equalizer_working_read(state, state->external_bank, halfword);
-        }
-
-        size_t word = working_word_base + state->external_pointer++;
-
-        if (word >= EQUALIZER_WORKING_WORDS)
-            return 0;
-        return state->working[state->external_bank].words[word];
-    }
-
-    uint32_t *ram32 = equalizer_external_ram32(state, &word_count);
-    bool packed = (state->config2 & TEAK_EQ_CONF2_PC_EQ_0) != 0;
-    uint32_t value;
-
-    if (ram32 == NULL || state->external_pointer >= word_count)
-        return 0;
-    value = ram32[state->external_pointer];
-    if (!packed) {
-        state->external_pointer++;
-        return value;
-    }
-    value = state->external_high ? (value >> 16) : (value & UINT16_MAX);
-    state->external_high = !state->external_high;
-    if (!state->external_high)
-        state->external_pointer++;
-    return value;
-}
-
-void equalizer_external_write(DspDevice *device, uint16_t value) {
-    EqualizerState *state = device->state;
-    size_t word_count;
-    uint16_t *ram16 = equalizer_external_ram16(state, &word_count);
-
-    if (ram16 != NULL) {
-        bool packed = (state->config2 & TEAK_EQ_CONF2_PC_EQ_1) != 0;
-
-        if (state->external_pointer >= word_count)
-            return;
-
-        if (!packed) {
-            ram16[state->external_pointer++] = value;
-            return;
-        }
-
-        if (state->external_high) {
-            ram16[state->external_pointer] &= UINT8_MAX;
-            ram16[state->external_pointer] |= ((value & UINT8_MAX) << 8);
-        } else {
-            ram16[state->external_pointer] = (value & UINT8_MAX);
-        }
-        state->external_high = !state->external_high;
-        if (!state->external_high)
-            state->external_pointer++;
-        return;
-    }
-
-    size_t working_word_base;
-
-    if (equalizer_external_working(state, &working_word_base, &word_count)) {
-        bool packed = (state->config2 & TEAK_EQ_CONF2_PC_EQ_0) != 0;
-        size_t halfword;
-
-        if (state->external_pointer >= word_count)
-            return;
-
-        if (packed) {
-            halfword = working_word_base * 2 + state->external_pointer++;
-            equalizer_working_write(state, state->external_bank, halfword, value);
-            return;
-        }
-
-        size_t word = working_word_base + state->external_pointer++;
-
-        if (word >= EQUALIZER_WORKING_WORDS)
-            return;
-        state->working[state->external_bank].words[word] = value;
-        return;
-    }
-
-    uint32_t *ram32 = equalizer_external_ram32(state, &word_count);
-    bool packed = (state->config2 & TEAK_EQ_CONF2_PC_EQ_0) != 0;
-
-    if (ram32 == NULL || state->external_pointer >= word_count)
-        return;
-
-    if (!packed) {
-        ram32[state->external_pointer++] = value;
-        return;
-    }
-    if (state->external_high) {
-        ram32[state->external_pointer] &= UINT16_MAX;
-        ram32[state->external_pointer] |= ((uint32_t) value << 16);
-    } else {
-        ram32[state->external_pointer] = value;
-    }
-    state->external_high = !state->external_high;
-    if (!state->external_high)
-        state->external_pointer++;
 }
 
 static int16_t equalizer_saturate_int16(int32_t value) {
@@ -1074,8 +848,6 @@ static void equalizer_complete(EqualizerState *state) {
     state->active = false;
     state->config2 &= ~TEAK_EQ_CONF2_EQ_ON;
     state->completed_count = edge ? state->configured_count : 0;
-
-    dsp_int_set_flags(state->interrupt, EQUALIZER_INTERRUPT_GROUP, TEAK_INT_FINTA0_EQ);
 }
 
 static void equalizer_advance_timestamp(EqualizerState *state) {
@@ -1094,9 +866,7 @@ static void equalizer_advance_timestamp(EqualizerState *state) {
         equalizer_complete(state);
 }
 
-void equalizer_advance(DspDevice *device, size_t cycles) {
-    EqualizerState *state = device->state;
-
+static void equalizer_advance(EqualizerState *state, size_t cycles) {
     if (!state->active)
         return;
 
@@ -1113,18 +883,296 @@ void equalizer_advance(DspDevice *device, size_t cycles) {
     }
 }
 
-bool equalizer_is_active(const DspDevice *device) {
-    const EqualizerState *state = device->state;
-    return state->active;
+static void equalizer_arm(IfxDspEqualizer *p) {
+    const EqualizerState *state = &p->state;
+    size_t timestamps = state->configured_count > state->processed_count ?
+        state->configured_count - state->processed_count : 1;
+
+    if (!state->active) {
+        dsp_peripheral_arm_event(&p->peripheral, SIZE_MAX);
+        return;
+    }
+    if (state->starting)
+        timestamps++;
+    dsp_peripheral_arm_event(&p->peripheral, timestamps * EQUALIZER_TIMESTAMP_CYCLES - state->elapsed_cycles);
 }
 
-DspDevice *equalizer_create(
-    const IfxDspPeripheralConfig *config,
-    const DebugChannel *parent,
-    DspDevice *interrupt
-) {
-    EqualizerState *state = g_new0(EqualizerState, 1);
-    state->interrupt = interrupt;
-    equalizer_reset_state(state);
-    return dsp_device_create(config, parent, &equalizer_ops, state);
+static void equalizer_update(DspPeripheral *peripheral) {
+    IfxDspEqualizer *p = container_of(peripheral, IfxDspEqualizer, peripheral);
+    size_t cycles = dsp_peripheral_take_cycles(peripheral);
+
+    if (!p->state.active)
+        return;
+    equalizer_advance(&p->state, cycles);
+    if (!p->state.active)
+        qemu_irq_pulse(p->irq);
+    equalizer_arm(p);
 }
+
+static bool equalizer_is_active(DspPeripheral *peripheral) {
+    return container_of(peripheral, IfxDspEqualizer, peripheral)->state.active;
+}
+
+static uint64_t equalizer_read(void *opaque, hwaddr address, unsigned _size) {
+    IfxDspEqualizer *p = opaque;
+    EqualizerState *state = &p->state;
+    uint16_t offset = address / sizeof(uint16_t);
+    uint16_t value = 0;
+
+    equalizer_update(&p->peripheral);
+    switch (offset) {
+        case TEAK_EQ_CONF2:
+            value = state->config2;
+            break;
+
+        case TEAK_EQ_STATUS:
+            value = state->active ? TEAK_EQ_STATUS_EQ_BUSY : 0;
+            break;
+
+        case TEAK_EQ_CONF_CNT:
+            value = state->configured_count;
+            break;
+
+        case TEAK_EQ_STAT_CNT:
+            value = state->completed_count;
+            break;
+
+        case TEAK_EQ_SC_SOUT:
+            value = state->soft_scale;
+            break;
+
+        case TEAK_EQ_SQUAL:
+            value = state->signal_quality[state->signal_quality_pointer];
+            state->signal_quality_pointer = (state->signal_quality_pointer - 1) % ARRAY_SIZE(state->signal_quality);
+            break;
+    }
+
+    dsp_peripheral_debug_io(&p->peripheral, offset, value, false);
+    return value;
+}
+
+static void equalizer_write(void *opaque, hwaddr address, uint64_t value, unsigned _size) {
+    IfxDspEqualizer *p = opaque;
+    EqualizerState *state = &p->state;
+    uint16_t offset = address / sizeof(uint16_t);
+
+    equalizer_update(&p->peripheral);
+    switch (offset) {
+        case TEAK_EQ_CONF1:
+            equalizer_select_external(state, value);
+            break;
+
+        case TEAK_EQ_CONF2:
+            if ((value & TEAK_EQ_CONF2_RES_ALL) != 0) {
+                equalizer_reset_registers(state);
+            } else {
+                bool enabled = (value & TEAK_EQ_CONF2_HW_ENA_EQ) != 0;
+                bool start_requested = (value & TEAK_EQ_CONF2_EQ_ON) != 0;
+
+                state->config2 = (value & ~TEAK_EQ_CONF2_RES_EQ);
+
+                if ((value & TEAK_EQ_CONF2_RES_EQ) != 0)
+                    equalizer_reset_operation(state);
+                if (enabled && start_requested)
+                    equalizer_start(state);
+            }
+            break;
+
+        case TEAK_EQ_CONF_CNT:
+            state->configured_count = (value & TEAK_EQ_CONF_CNT_C_EQ);
+            break;
+
+        case TEAK_EQ_SC_SOUT:
+            state->soft_scale = value;
+            break;
+    }
+
+    equalizer_arm(p);
+    dsp_peripheral_debug_io(&p->peripheral, offset, value, true);
+}
+
+static const MemoryRegionOps equalizer_mmio_ops = {
+    .read = equalizer_read,
+    .write = equalizer_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = {
+        .min_access_size = 2,
+        .max_access_size = 2,
+    },
+};
+
+uint16_t equalizer_external_read(DeviceState *dev) {
+    IfxDspEqualizer *p = IFX_DSP_EQUALIZER(dev);
+    EqualizerState *state = &p->state;
+
+    equalizer_update(&p->peripheral);
+
+    size_t word_count;
+    uint16_t *ram16 = equalizer_external_ram16(state, &word_count);
+
+    if (ram16 != NULL) {
+        bool packed = (state->config2 & TEAK_EQ_CONF2_PC_EQ_1) != 0;
+        bool combined = state->external_target == EQUALIZER_EXTERNAL_SOUT &&
+            (state->config2 & TEAK_EQ_CONF2_S_COMB) != 0;
+        uint16_t value;
+
+        if (combined)
+            return equalizer_combined_read(p, state->external_pointer++);
+        if (state->external_pointer >= word_count)
+            return 0;
+
+        value = ram16[state->external_pointer];
+        if (!packed) {
+            state->external_pointer++;
+            return value;
+        }
+        value = state->external_high ? (value >> 8) : (value & UINT8_MAX);
+        state->external_high = !state->external_high;
+        if (!state->external_high)
+            state->external_pointer++;
+        return (uint16_t) (int16_t) (int8_t) value;
+    }
+
+    size_t working_word_base;
+
+    if (equalizer_external_working(state, &working_word_base, &word_count)) {
+        bool packed = (state->config2 & TEAK_EQ_CONF2_PC_EQ_0) != 0;
+        size_t halfword;
+
+        if (state->external_pointer >= word_count)
+            return 0;
+        if (packed) {
+            halfword = working_word_base * 2 + state->external_pointer++;
+            return equalizer_working_read(state, state->external_bank, halfword);
+        }
+
+        size_t word = working_word_base + state->external_pointer++;
+
+        if (word >= EQUALIZER_WORKING_WORDS)
+            return 0;
+        return state->working[state->external_bank].words[word];
+    }
+
+    uint32_t *ram32 = equalizer_external_ram32(state, &word_count);
+    bool packed = (state->config2 & TEAK_EQ_CONF2_PC_EQ_0) != 0;
+    uint32_t value;
+
+    if (ram32 == NULL || state->external_pointer >= word_count)
+        return 0;
+    value = ram32[state->external_pointer];
+    if (!packed) {
+        state->external_pointer++;
+        return value;
+    }
+    value = state->external_high ? (value >> 16) : (value & UINT16_MAX);
+    state->external_high = !state->external_high;
+    if (!state->external_high)
+        state->external_pointer++;
+    return value;
+}
+
+void equalizer_external_write(DeviceState *dev, uint16_t value) {
+    IfxDspEqualizer *p = IFX_DSP_EQUALIZER(dev);
+    EqualizerState *state = &p->state;
+
+    equalizer_update(&p->peripheral);
+
+    size_t word_count;
+    uint16_t *ram16 = equalizer_external_ram16(state, &word_count);
+
+    if (ram16 != NULL) {
+        bool packed = (state->config2 & TEAK_EQ_CONF2_PC_EQ_1) != 0;
+
+        if (state->external_pointer >= word_count)
+            return;
+
+        if (!packed) {
+            ram16[state->external_pointer++] = value;
+            return;
+        }
+
+        if (state->external_high) {
+            ram16[state->external_pointer] &= UINT8_MAX;
+            ram16[state->external_pointer] |= ((value & UINT8_MAX) << 8);
+        } else {
+            ram16[state->external_pointer] = (value & UINT8_MAX);
+        }
+        state->external_high = !state->external_high;
+        if (!state->external_high)
+            state->external_pointer++;
+        return;
+    }
+
+    size_t working_word_base;
+
+    if (equalizer_external_working(state, &working_word_base, &word_count)) {
+        bool packed = (state->config2 & TEAK_EQ_CONF2_PC_EQ_0) != 0;
+        size_t halfword;
+
+        if (state->external_pointer >= word_count)
+            return;
+
+        if (packed) {
+            halfword = working_word_base * 2 + state->external_pointer++;
+            equalizer_working_write(state, state->external_bank, halfword, value);
+            return;
+        }
+
+        size_t word = working_word_base + state->external_pointer++;
+
+        if (word >= EQUALIZER_WORKING_WORDS)
+            return;
+        state->working[state->external_bank].words[word] = value;
+        return;
+    }
+
+    uint32_t *ram32 = equalizer_external_ram32(state, &word_count);
+    bool packed = (state->config2 & TEAK_EQ_CONF2_PC_EQ_0) != 0;
+
+    if (ram32 == NULL || state->external_pointer >= word_count)
+        return;
+
+    if (!packed) {
+        ram32[state->external_pointer++] = value;
+        return;
+    }
+    if (state->external_high) {
+        ram32[state->external_pointer] &= UINT16_MAX;
+        ram32[state->external_pointer] |= ((uint32_t) value << 16);
+    } else {
+        ram32[state->external_pointer] = value;
+    }
+    state->external_high = !state->external_high;
+    if (!state->external_high)
+        state->external_pointer++;
+}
+
+static void equalizer_reset(DeviceState *dev) {
+    equalizer_reset_state(&IFX_DSP_EQUALIZER(dev)->state);
+}
+
+static void equalizer_init(Object *obj) {
+    sysbus_init_irq(SYS_BUS_DEVICE(obj), &IFX_DSP_EQUALIZER(obj)->irq);
+}
+
+static void equalizer_class_init(ObjectClass *klass, const void *_data) {
+    DspPeripheralClass *class = IFX_DSP_PERIPHERAL_CLASS(klass);
+
+    class->mmio_ops = &equalizer_mmio_ops;
+    class->update = equalizer_update;
+    class->is_active = equalizer_is_active;
+    device_class_set_legacy_reset(DEVICE_CLASS(klass), equalizer_reset);
+}
+
+static const TypeInfo equalizer_info = {
+    .name = TYPE_IFX_DSP_EQUALIZER,
+    .parent = TYPE_IFX_DSP_PERIPHERAL,
+    .instance_size = sizeof(IfxDspEqualizer),
+    .instance_init = equalizer_init,
+    .class_init = equalizer_class_init,
+};
+
+static void equalizer_register_types(void) {
+    type_register_static(&equalizer_info);
+}
+type_init(equalizer_register_types)

@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
-#include "qemu/timer.h"
 #include "hw/ifx/dsp/peripheral/internal.h"
 #include "hw/ifx/dsp/peripheral/regs.h"
 #include "hw/gsm/kasumi.h"
@@ -14,7 +13,6 @@
 #define CIPHER_A512_EDGE_CYCLES 12480
 #define CIPHER_A53_GSM_CYCLES   1872
 #define CIPHER_A53_EDGE_CYCLES  3744
-#define CIPHER_INTERRUPT_GROUP  2
 
 #define A5_R1_LENGTH        19
 #define A5_R2_LENGTH        22
@@ -35,20 +33,17 @@
 #define A52_R4_CLOCK1       0x000008
 #define A52_R4_CLOCK2       0x000080
 
-typedef struct CipherState CipherState;
+typedef struct IfxDspCipher IfxDspCipher;
 
-struct CipherState {
+struct IfxDspCipher {
+    DspPeripheral peripheral;
     uint16_t registers[CIPHER_REGISTER_COUNT];
-    DspDevice *interrupt;
-    DspHost host;
-    QEMUTimer *timer;
-    uint16_t ram_base;
-    uint64_t cycles_remaining;
-    uint64_t clock_remainder;
-    int64_t last_update_ns;
-    uint32_t clock_hz;
+    qemu_irq irq;
+    size_t cycles_remaining;
     bool active;
 };
+
+OBJECT_DECLARE_SIMPLE_TYPE(IfxDspCipher, IFX_DSP_CIPHER)
 
 static uint32_t cipher_parity(uint32_t value) {
     value ^= value >> 16;
@@ -115,24 +110,24 @@ static uint8_t cipher_a52_output(const uint32_t registers[4]) {
         (registers[2] >> (A5_R3_LENGTH - 1)) ^ r1 ^ r2 ^ r3;
 }
 
-static void cipher_get_a512_key(const CipherState *state, uint8_t key[8]) {
+static void cipher_get_a512_key(const IfxDspCipher *p, uint8_t key[8]) {
     for (size_t i = 0; i < 4; i++) {
-        uint16_t word = state->registers[TEAK_CIPH_KEY0 + 3 - i];
+        uint16_t word = p->registers[TEAK_CIPH_KEY0 + 3 - i];
         key[i * 2] = word >> 8;
         key[i * 2 + 1] = word;
     }
 }
 
-static uint32_t cipher_get_frame_count(const CipherState *state) {
-    uint32_t t1 = state->registers[TEAK_CIPH_SFNUM] & 0x07FF;
-    uint32_t t2 = state->registers[TEAK_CIPH_TMOD26] & 0x001F;
-    uint32_t t3 = state->registers[TEAK_CIPH_TMOD51] & 0x003F;
+static uint32_t cipher_get_frame_count(const IfxDspCipher *p) {
+    uint32_t t1 = p->registers[TEAK_CIPH_SFNUM] & 0x07FF;
+    uint32_t t2 = p->registers[TEAK_CIPH_TMOD26] & 0x001F;
+    uint32_t t3 = p->registers[TEAK_CIPH_TMOD51] & 0x003F;
     return t1 << 11 | t3 << 5 | t2;
 }
 
-static void cipher_write_bit(CipherState *state, uint16_t base, size_t bit, uint8_t value) {
+static void cipher_write_bit(IfxDspCipher *p, uint16_t base, size_t bit, uint8_t value) {
     uint16_t address = base + bit / 16;
-    uint16_t word = state->host.data_read(state->host.opaque, address);
+    uint16_t word = dsp_runtime_ram_read(p->peripheral.runtime, address);
     uint16_t mask = (uint16_t) BIT(bit % 16);
 
     if (value != 0) {
@@ -141,15 +136,15 @@ static void cipher_write_bit(CipherState *state, uint16_t base, size_t bit, uint
         word &= ~mask;
     }
 
-    state->host.data_write(state->host.opaque, address, word);
+    dsp_runtime_ram_write(p->peripheral.runtime, address, word);
 }
 
-static void cipher_a51_generate(CipherState *state, size_t stream_bits) {
+static void cipher_a51_generate(IfxDspCipher *p, size_t stream_bits) {
     uint8_t key[8];
     uint32_t registers[3] = { 0, 0, 0 };
-    uint32_t frame_count = cipher_get_frame_count(state);
+    uint32_t frame_count = cipher_get_frame_count(p);
 
-    cipher_get_a512_key(state, key);
+    cipher_get_a512_key(p, key);
     for (size_t i = 0; i < 64; i++) {
         uint8_t bit = key[7 - i / 8] >> (i % 8) & 1;
         cipher_a51_clock(registers, true);
@@ -170,20 +165,20 @@ static void cipher_a51_generate(CipherState *state, size_t stream_bits) {
         cipher_a51_clock(registers, false);
 
     for (size_t stream = 0; stream < 2; stream++) {
-        uint16_t base = state->ram_base + stream * CIPHER_STREAM_OFFSET;
+        uint16_t base = p->peripheral.config->ram_base + stream * CIPHER_STREAM_OFFSET;
         for (size_t bit = 0; bit < stream_bits; bit++) {
             cipher_a51_clock(registers, false);
-            cipher_write_bit(state, base, bit, cipher_a51_output(registers));
+            cipher_write_bit(p, base, bit, cipher_a51_output(registers));
         }
     }
 }
 
-static void cipher_a52_generate(CipherState *state) {
+static void cipher_a52_generate(IfxDspCipher *p) {
     uint8_t key[8];
     uint32_t registers[4] = { 0, 0, 0, 0 };
-    uint32_t frame_count = cipher_get_frame_count(state);
+    uint32_t frame_count = cipher_get_frame_count(p);
 
-    cipher_get_a512_key(state, key);
+    cipher_get_a512_key(p, key);
     for (size_t i = 0; i < 64; i++) {
         uint8_t bit = key[7 - i / 8] >> (i % 8) & 1;
         cipher_a52_clock(registers, true);
@@ -207,33 +202,33 @@ static void cipher_a52_generate(CipherState *state) {
         cipher_a52_clock(registers, false);
 
     for (size_t stream = 0; stream < 2; stream++) {
-        uint16_t base = state->ram_base + stream * CIPHER_STREAM_OFFSET;
+        uint16_t base = p->peripheral.config->ram_base + stream * CIPHER_STREAM_OFFSET;
         for (size_t bit = 0; bit < CIPHER_GSM_BITS; bit++) {
             cipher_a52_clock(registers, false);
-            cipher_write_bit(state, base, bit, cipher_a52_output(registers));
+            cipher_write_bit(p, base, bit, cipher_a52_output(registers));
         }
     }
 }
 
-static void cipher_a53_generate(CipherState *state) {
+static void cipher_a53_generate(IfxDspCipher *p) {
     static const uint8_t key_registers[] = {
         TEAK_CIPH_KEY6, TEAK_CIPH_KEY7, TEAK_CIPH_KEY4, TEAK_CIPH_KEY5,
         TEAK_CIPH_KEY2, TEAK_CIPH_KEY3, TEAK_CIPH_KEY0, TEAK_CIPH_KEY1,
     };
     uint8_t key[16];
     uint8_t output[DIV_ROUND_UP(CIPHER_GSM_BITS * 2, 8)];
-    uint16_t kdata2 = state->registers[TEAK_CIPH_KDATA2];
-    uint16_t kdata3 = state->registers[TEAK_CIPH_KDATA3];
-    uint16_t kdata4 = state->registers[TEAK_CIPH_KDATA4];
-    uint8_t ca = state->registers[TEAK_CIPH_KDATA1] >> 8;
+    uint16_t kdata2 = p->registers[TEAK_CIPH_KDATA2];
+    uint16_t kdata3 = p->registers[TEAK_CIPH_KDATA3];
+    uint16_t kdata4 = p->registers[TEAK_CIPH_KDATA4];
+    uint8_t ca = p->registers[TEAK_CIPH_KDATA1] >> 8;
     uint8_t cb = kdata2 >> 11;
     uint8_t cd = kdata2 >> 10 & 1;
     uint32_t frame_count = ((uint32_t) kdata3 & 0xFF00) << 8 | kdata4;
 
     for (size_t group = 0; group < 4; group++) {
         size_t key_offset = group * 4;
-        uint16_t even = state->registers[key_registers[group * 2]];
-        uint16_t odd = state->registers[key_registers[group * 2 + 1]];
+        uint16_t even = p->registers[key_registers[group * 2]];
+        uint16_t odd = p->registers[key_registers[group * 2 + 1]];
         key[key_offset] = even;
         key[key_offset + 1] = even >> 8;
         key[key_offset + 2] = odd >> 8;
@@ -249,11 +244,11 @@ static void cipher_a53_generate(CipherState *state) {
         output[i] = kgcore_next_byte(&kgcore);
 
     for (size_t stream = 0; stream < 2; stream++) {
-        uint16_t base = state->ram_base + stream * CIPHER_STREAM_OFFSET;
+        uint16_t base = p->peripheral.config->ram_base + stream * CIPHER_STREAM_OFFSET;
         for (size_t bit = 0; bit < CIPHER_GSM_BITS; bit++) {
             size_t output_bit = stream * CIPHER_GSM_BITS + CIPHER_GSM_BITS - 1 - bit;
             uint8_t value = output[output_bit / 8] >> (7 - output_bit % 8) & 1;
-            cipher_write_bit(state, base, bit, value);
+            cipher_write_bit(p, base, bit, value);
         }
     }
 }
@@ -266,153 +261,120 @@ static size_t cipher_operation_cycles(uint16_t control) {
     return edge ? CIPHER_A512_EDGE_CYCLES : CIPHER_A512_GSM_CYCLES;
 }
 
-static void cipher_run(CipherState *state) {
-    uint16_t control = state->registers[TEAK_CIPH_CSTAT];
+static void cipher_run(IfxDspCipher *p) {
+    uint16_t control = p->registers[TEAK_CIPH_CSTAT];
 
     if ((control & TEAK_CIPH_CSTAT_A53) != 0) {
-        cipher_a53_generate(state);
+        cipher_a53_generate(p);
     } else if ((control & TEAK_CIPH_CSTAT_A52) != 0) {
-        cipher_a52_generate(state);
+        cipher_a52_generate(p);
     } else {
         size_t stream_bits = (control & TEAK_CIPH_CSTAT_EDGE) != 0 ? CIPHER_EDGE_BITS : CIPHER_GSM_BITS;
-        cipher_a51_generate(state, stream_bits);
+        cipher_a51_generate(p, stream_bits);
     }
 
-    state->registers[TEAK_CIPH_CSTAT] &= ~(TEAK_CIPH_CSTAT_CACT | TEAK_CIPH_CSTAT_INIT);
-    state->cycles_remaining = 0;
-    state->active = false;
+    p->registers[TEAK_CIPH_CSTAT] &= ~(TEAK_CIPH_CSTAT_CACT | TEAK_CIPH_CSTAT_INIT);
+    p->cycles_remaining = 0;
+    p->active = false;
 
-    dsp_int_set_flags(state->interrupt, CIPHER_INTERRUPT_GROUP, TEAK_INT_FINT1_CIPH);
+    qemu_irq_pulse(p->irq);
 }
 
-static void cipher_update(CipherState *state);
+static void cipher_arm(IfxDspCipher *p) {
+    dsp_peripheral_arm_event(&p->peripheral, p->active ? p->cycles_remaining : SIZE_MAX);
+}
 
-static void cipher_schedule(CipherState *state) {
-    if (!state->active || state->clock_hz == 0) {
-        timer_del(state->timer);
+static void cipher_update(DspPeripheral *peripheral) {
+    IfxDspCipher *p = container_of(peripheral, IfxDspCipher, peripheral);
+    size_t cycles = dsp_peripheral_take_cycles(peripheral);
+
+    if (!p->active)
         return;
+    if (cycles < p->cycles_remaining) {
+        p->cycles_remaining -= cycles;
+    } else {
+        cipher_run(p);
     }
-
-    uint64_t delay_ns = muldiv64_round_up(state->cycles_remaining, NANOSECONDS_PER_SECOND, state->clock_hz);
-    timer_mod(state->timer, state->last_update_ns + MAX(delay_ns, 1));
+    cipher_arm(p);
 }
 
-static void cipher_update(CipherState *state) {
-    int64_t now = state->host.get_time_ns(state->host.opaque);
-    uint64_t elapsed_ns = MAX(now - state->last_update_ns, 0);
-    uint64_t scaled_cycles;
-    uint64_t cycles;
+static uint64_t cipher_read(void *opaque, hwaddr address, unsigned _size) {
+    IfxDspCipher *p = opaque;
+    uint16_t offset = address / sizeof(uint16_t);
 
-    state->last_update_ns = now;
-    if (!state->active || state->clock_hz == 0)
-        return;
-
-    scaled_cycles = elapsed_ns * state->clock_hz + state->clock_remainder;
-    cycles = scaled_cycles / NANOSECONDS_PER_SECOND;
-    state->clock_remainder = scaled_cycles % NANOSECONDS_PER_SECOND;
-    if (cycles < state->cycles_remaining) {
-        state->cycles_remaining -= cycles;
-        cipher_schedule(state);
-        return;
-    }
-
-    cipher_run(state);
+    cipher_update(&p->peripheral);
+    uint16_t value = offset < CIPHER_REGISTER_COUNT ? p->registers[offset] : 0;
+    dsp_peripheral_debug_io(&p->peripheral, offset, value, false);
+    return value;
 }
 
-static void cipher_timer(void *opaque) {
-    cipher_update(opaque);
-}
+static void cipher_write(void *opaque, hwaddr address, uint64_t value, unsigned _size) {
+    IfxDspCipher *p = opaque;
+    uint16_t offset = address / sizeof(uint16_t);
 
-static void cipher_destroy(DspDevice *device) {
-    CipherState *state = device->state;
-
-    timer_free(state->timer);
-    g_free(state);
-}
-
-static void cipher_reset(DspDevice *device) {
-    CipherState *state = device->state;
-    memset(state->registers, 0, sizeof(state->registers));
-    state->cycles_remaining = 0;
-    state->clock_remainder = 0;
-    state->last_update_ns = state->host.get_time_ns(state->host.opaque);
-    state->active = false;
-    timer_del(state->timer);
-}
-
-static bool cipher_read(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t *value) {
-    CipherState *state = device->state;
-    cipher_update(state);
-
-    *value = offset < CIPHER_REGISTER_COUNT ? state->registers[offset] : 0;
-
-    dsp_device_debug_io(device, offset, *value, false, pc);
-    return true;
-}
-
-static bool cipher_write(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t value) {
-    CipherState *state = device->state;
-    cipher_update(state);
-
+    cipher_update(&p->peripheral);
     switch (offset) {
         case TEAK_CIPH_CSTAT: {
             uint16_t a53_start_mask = TEAK_CIPH_CSTAT_A53 | TEAK_CIPH_CSTAT_INIT;
             bool a53_start = (value & a53_start_mask) == a53_start_mask;
             bool a512_start = (value & TEAK_CIPH_CSTAT_A53) == 0 && (value & TEAK_CIPH_CSTAT_CACT) != 0;
 
-            state->registers[offset] = value;
-            state->active = a53_start || a512_start;
-            if (state->active) {
-                state->clock_remainder = 0;
-                state->cycles_remaining = cipher_operation_cycles(value);
-                cipher_schedule(state);
-            } else {
-                timer_del(state->timer);
-            }
+            p->registers[offset] = value;
+            p->active = a53_start || a512_start;
+            if (p->active)
+                p->cycles_remaining = cipher_operation_cycles(value);
+            cipher_arm(p);
             break;
         }
 
         default:
             if (offset < CIPHER_REGISTER_COUNT)
-                state->registers[offset] = value;
+                p->registers[offset] = value;
             break;
     }
 
-    dsp_device_debug_io(device, offset, value, true, pc);
-    return true;
+    dsp_peripheral_debug_io(&p->peripheral, offset, value, true);
 }
 
-
-static const DspDeviceOps cipher_ops = {
-    .destroy = cipher_destroy,
-    .reset = cipher_reset,
+static const MemoryRegionOps cipher_mmio_ops = {
     .read = cipher_read,
     .write = cipher_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = {
+        .min_access_size = 2,
+        .max_access_size = 2,
+    },
 };
 
-DspDevice *cipher_create(
-    const IfxDspPeripheralConfig *config,
-    const DebugChannel *parent,
-    DspDevice *interrupt,
-    const DspHost *host
-) {
-    CipherState *state = g_new0(CipherState, 1);
-    state->interrupt = interrupt;
-    state->host = *host;
-    state->ram_base = config->ram_base;
-    state->last_update_ns = state->host.get_time_ns(state->host.opaque);
-    state->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, cipher_timer, state);
-    return dsp_device_create(config, parent, &cipher_ops, state);
+static void cipher_reset(DeviceState *dev) {
+    IfxDspCipher *p = IFX_DSP_CIPHER(dev);
+
+    memset(p->registers, 0, sizeof(p->registers));
+    p->cycles_remaining = 0;
+    p->active = false;
 }
 
-void cipher_set_clock_hz(DspDevice *device, uint32_t frequency_hz) {
-    CipherState *state = device->state;
-
-    cipher_update(state);
-    state->clock_hz = frequency_hz;
-    cipher_schedule(state);
+static void cipher_init(Object *obj) {
+    sysbus_init_irq(SYS_BUS_DEVICE(obj), &IFX_DSP_CIPHER(obj)->irq);
 }
 
-void cipher_update_time(DspDevice *device) {
-    cipher_update(device->state);
+static void cipher_class_init(ObjectClass *klass, const void *_data) {
+    DspPeripheralClass *class = IFX_DSP_PERIPHERAL_CLASS(klass);
+
+    class->mmio_ops = &cipher_mmio_ops;
+    class->update = cipher_update;
+    device_class_set_legacy_reset(DEVICE_CLASS(klass), cipher_reset);
 }
+
+static const TypeInfo cipher_info = {
+    .name = TYPE_IFX_DSP_CIPHER,
+    .parent = TYPE_IFX_DSP_PERIPHERAL,
+    .instance_size = sizeof(IfxDspCipher),
+    .instance_init = cipher_init,
+    .class_init = cipher_class_init,
+};
+
+static void cipher_register_types(void) {
+    type_register_static(&cipher_info);
+}
+type_init(cipher_register_types)

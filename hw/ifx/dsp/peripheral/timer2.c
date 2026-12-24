@@ -1,139 +1,155 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+
 #include "hw/ifx/dsp/peripheral/internal.h"
 #include "hw/ifx/dsp/peripheral/regs.h"
 
-#define TIMER2_DIVIDER      96U
-#define TIMER_INTERRUPT_GROUP   2
+#define TIMER2_DIVIDER  96U
 
-typedef struct Timer2State Timer2State;
+typedef struct IfxDspTimer2 IfxDspTimer2;
 
-struct Timer2State {
-    uint16_t control;
+struct IfxDspTimer2 {
+    DspPeripheral peripheral;
+    qemu_irq irq;
+    bool running;
     uint16_t counter;
     uint16_t maximum;
     size_t prescaler;
-    DspDevice *interrupt;
-    DspHost host;
 };
 
-static void timer2_destroy(DspDevice *device) {
-    g_free(device->state);
+OBJECT_DECLARE_SIMPLE_TYPE(IfxDspTimer2, IFX_DSP_TIMER2)
+
+static uint32_t timer2_get_ticks_until_maximum(const IfxDspTimer2 *p) {
+    uint16_t ticks = p->maximum - p->counter;
+    return ticks != 0 ? ticks : p->maximum + 1U;
 }
 
-static void timer2_reset(DspDevice *device) {
-    Timer2State *state = device->state;
+static void timer2_arm(IfxDspTimer2 *p) {
+    bool stays_at_maximum = p->maximum == 0 && p->counter == 0;
 
-    state->control = 0;
-    state->counter = 0;
-    state->maximum = TEAK_TMR2_MAX_T2MAX;
-    state->prescaler = 0;
+    if (!p->running || stays_at_maximum) {
+        dsp_peripheral_arm_event(&p->peripheral, SIZE_MAX);
+        return;
+    }
+    dsp_peripheral_arm_event(&p->peripheral, timer2_get_ticks_until_maximum(p) * TIMER2_DIVIDER - p->prescaler);
 }
 
-static bool timer2_read(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t *value) {
-    Timer2State *state = device->state;
+static void timer2_update(DspPeripheral *peripheral) {
+    IfxDspTimer2 *p = container_of(peripheral, IfxDspTimer2, peripheral);
+    size_t cycles = dsp_peripheral_take_cycles(peripheral);
 
+    if (!p->running)
+        return;
+
+    cycles += p->prescaler;
+    p->prescaler = cycles % TIMER2_DIVIDER;
+
+    size_t ticks = cycles / TIMER2_DIVIDER;
+    uint32_t ticks_until_maximum = timer2_get_ticks_until_maximum(p);
+
+    if (ticks < ticks_until_maximum) {
+        if (ticks != 0)
+            p->counter = p->counter == p->maximum ? ticks - 1 : p->counter + ticks;
+    } else {
+        bool stays_at_maximum = p->maximum == 0 && p->counter == 0;
+        size_t ticks_after_maximum = (ticks - ticks_until_maximum) % (p->maximum + 1U);
+
+        p->counter = ticks_after_maximum != 0 ? ticks_after_maximum - 1 : p->maximum;
+        if (!stays_at_maximum)
+            qemu_irq_pulse(p->irq);
+    }
+    timer2_arm(p);
+}
+
+static uint64_t timer2_read(void *opaque, hwaddr address, unsigned _size) {
+    IfxDspTimer2 *p = opaque;
+    uint16_t offset = address / sizeof(uint16_t);
+    uint16_t value = 0;
+
+    timer2_update(&p->peripheral);
     switch (offset) {
         case TEAK_TMR2_CTRL:
-            *value = state->control;
+            value = p->running ? TEAK_TMR2_CTRL_DT2ACT : 0;
             break;
 
         case TEAK_TMR2_CNT:
-            *value = state->counter;
+            value = p->counter;
             break;
 
         case TEAK_TMR2_MAX:
-            *value = state->maximum;
-            break;
-
-        default:
-            *value = 0;
+            value = p->maximum;
             break;
     }
 
-    dsp_device_debug_io(device, offset, *value, false, pc);
-    return true;
+    dsp_peripheral_debug_io(&p->peripheral, offset, value, false);
+    return value;
 }
 
-static bool timer2_write(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t value) {
-    Timer2State *state = device->state;
+static void timer2_write(void *opaque, hwaddr address, uint64_t value, unsigned _size) {
+    IfxDspTimer2 *p = opaque;
+    uint16_t offset = address / sizeof(uint16_t);
 
+    dsp_peripheral_debug_io(&p->peripheral, offset, value, true);
+    timer2_update(&p->peripheral);
     switch (offset) {
         case TEAK_TMR2_CTRL:
-            state->control = value & TEAK_TMR2_CTRL_DT2ACT;
-            if (state->control != 0)
-                state->prescaler = 0;
+            p->running = (value & TEAK_TMR2_CTRL_DT2ACT) != 0;
+            if (p->running)
+                p->prescaler = 0;
             break;
 
         case TEAK_TMR2_CNT:
-            if ((state->control & TEAK_TMR2_CTRL_DT2ACT) == 0)
-                state->counter = value;
+            if (!p->running)
+                p->counter = value;
             break;
 
         case TEAK_TMR2_MAX:
-            state->maximum = value;
+            p->maximum = value;
             break;
     }
-
-    if (state->host.events_changed != NULL)
-        state->host.events_changed(state->host.opaque);
-    dsp_device_debug_io(device, offset, value, true, pc);
-    return true;
+    timer2_arm(p);
 }
 
-void timer2_advance(DspDevice *device, size_t cycles) {
-    Timer2State *state = device->state;
-    size_t ticks = (state->prescaler + cycles) / TIMER2_DIVIDER;
-    bool interrupt = false;
-
-    state->prescaler = (state->prescaler + cycles) % TIMER2_DIVIDER;
-    while (ticks != 0) {
-        ticks--;
-        if (state->counter == state->maximum) {
-            state->counter = 0;
-            continue;
-        }
-        state->counter++;
-        if (state->counter == state->maximum)
-            interrupt = true;
-    }
-    if (interrupt)
-        dsp_int_set_flags(state->interrupt, TIMER_INTERRUPT_GROUP, TEAK_INT_FINT1_TMR2);
-}
-
-
-static const DspDeviceOps timer2_ops = {
-    .destroy = timer2_destroy,
-    .reset = timer2_reset,
+static const MemoryRegionOps timer2_mmio_ops = {
     .read = timer2_read,
     .write = timer2_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = {
+        .min_access_size = 2,
+        .max_access_size = 2,
+    },
 };
 
-DspDevice *timer2_create(
-    const IfxDspPeripheralConfig *config,
-    const DebugChannel *parent,
-    DspDevice *interrupt,
-    const DspHost *host
-) {
-    Timer2State *state = g_new0(Timer2State, 1);
-    state->interrupt = interrupt;
-    state->host = *host;
-    return dsp_device_create(config, parent, &timer2_ops, state);
+static void timer2_reset(DeviceState *dev) {
+    IfxDspTimer2 *p = IFX_DSP_TIMER2(dev);
+
+    p->running = false;
+    p->counter = 0;
+    p->maximum = TEAK_TMR2_MAX_T2MAX;
+    p->prescaler = 0;
 }
 
-bool timer2_is_active(const DspDevice *device) {
-    const Timer2State *state = device->state;
-    return (state->control & TEAK_TMR2_CTRL_DT2ACT) != 0;
+static void timer2_init(Object *obj) {
+    sysbus_init_irq(SYS_BUS_DEVICE(obj), &IFX_DSP_TIMER2(obj)->irq);
 }
 
-size_t timer2_get_cycles_until_interrupt(const DspDevice *device) {
-    const Timer2State *state = device->state;
+static void timer2_class_init(ObjectClass *klass, const void *_data) {
+    DspPeripheralClass *class = IFX_DSP_PERIPHERAL_CLASS(klass);
 
-    if (state->maximum == 0)
-        return SIZE_MAX;
-
-    size_t ticks = (uint16_t) (state->maximum - state->counter);
-    if (ticks == 0)
-        ticks = (size_t) state->maximum + 1;
-    return ticks * TIMER2_DIVIDER - state->prescaler;
+    class->mmio_ops = &timer2_mmio_ops;
+    class->update = timer2_update;
+    device_class_set_legacy_reset(DEVICE_CLASS(klass), timer2_reset);
 }
+
+static const TypeInfo timer2_info = {
+    .name = TYPE_IFX_DSP_TIMER2,
+    .parent = TYPE_IFX_DSP_PERIPHERAL,
+    .instance_size = sizeof(IfxDspTimer2),
+    .instance_init = timer2_init,
+    .class_init = timer2_class_init,
+};
+
+static void timer2_register_types(void) {
+    type_register_static(&timer2_info);
+}
+type_init(timer2_register_types)

@@ -1,0 +1,94 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "qemu/osdep.h"
+#include "qemu/host-utils.h"
+
+#include "hw/ifx/dsp/time.h"
+
+static void dsp_time_background_changed(void *opaque, QEMUClockType type) {
+    DspTime *time = opaque;
+
+    if (type == QEMU_CLOCK_VIRTUAL)
+        time->background.changed = true;
+}
+
+static void dsp_time_events_changed(void *opaque, QEMUClockType type) {
+    DspTime *time = opaque;
+
+    if (type != QEMU_CLOCK_VIRTUAL)
+        return;
+    time->events.changed = true;
+    time->notify(time->notify_opaque);
+}
+
+void dsp_time_init(DspTime *time, void (*notify)(void *opaque), void *opaque) {
+    time->notify = notify;
+    time->notify_opaque = opaque;
+    time->events.changed = true;
+    time->background.changed = true;
+    timerlistgroup_init(&time->events.group, dsp_time_events_changed, time);
+    timerlistgroup_init(&time->background.group, dsp_time_background_changed, time);
+}
+
+void dsp_time_cleanup(DspTime *time) {
+    timerlistgroup_deinit(&time->events.group);
+    timerlistgroup_deinit(&time->background.group);
+}
+
+int64_t dsp_time_get_ns(const DspTime *time) {
+    if (time->clock_hz == 0)
+        return time->anchor_ns;
+    return time->anchor_ns + muldiv64(time->cycles, NANOSECONDS_PER_SECOND, time->clock_hz);
+}
+
+void dsp_time_set_anchor(DspTime *time, int64_t position_ns, uint32_t clock_hz) {
+    time->anchor_ns = position_ns;
+    time->clock_hz = clock_hz;
+    time->cycles = 0;
+    time->events.changed = true;
+    time->background.changed = true;
+}
+
+static uint64_t dsp_time_get_next_cycles(DspTime *time, DspTimerList *list) {
+    if (!list->changed)
+        return list->next_cycles;
+
+    int64_t expire_ns = timerlist_expire_time_ns(list->group.tl[QEMU_CLOCK_VIRTUAL]);
+
+    list->changed = false;
+    if (expire_ns < 0 || time->clock_hz == 0) {
+        list->next_cycles = UINT64_MAX;
+    } else {
+        uint64_t delay_ns = MAX(expire_ns - time->anchor_ns, 0);
+
+        list->next_cycles = muldiv64_round_up(delay_ns, time->clock_hz, NANOSECONDS_PER_SECOND);
+    }
+    return list->next_cycles;
+}
+
+static void dsp_time_run_timers(DspTime *time, DspTimerList *list) {
+    int64_t position_ns = dsp_time_get_ns(time);
+
+    timerlist_run_timers_until(list->group.tl[QEMU_CLOCK_VIRTUAL], &position_ns);
+    list->changed = true;
+}
+
+void dsp_time_advance(DspTime *time, size_t cycles) {
+    uint64_t target_cycles = time->cycles + cycles;
+    uint64_t next_cycles;
+
+    while ((next_cycles = dsp_time_get_next_cycles(time, &time->events)) <= target_cycles) {
+        time->cycles = MAX(time->cycles, next_cycles);
+        dsp_time_run_timers(time, &time->events);
+    }
+    time->cycles = target_cycles;
+    if (dsp_time_get_next_cycles(time, &time->background) <= target_cycles)
+        dsp_time_run_timers(time, &time->background);
+}
+
+size_t dsp_time_get_cycles_until_event(DspTime *time) {
+    uint64_t next_cycles = dsp_time_get_next_cycles(time, &time->events);
+
+    if (next_cycles == UINT64_MAX)
+        return SIZE_MAX;
+    return next_cycles > time->cycles ? next_cycles - time->cycles : 0;
+}

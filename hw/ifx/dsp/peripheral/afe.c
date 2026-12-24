@@ -9,7 +9,6 @@
 #include "hw/ifx/dsp/peripheral/regs.h"
 
 #define AFE_REGISTER_COUNT  (TEAK_AFE_RINGCTRL + 1)
-#define AFE_INTERRUPT_GROUP 1
 
 static const uint16_t AFE_CONTROL_MASK = TEAK_AFE_BCON_MODE | TEAK_AFE_BCON_RXSTART |
     TEAK_AFE_BCON_RXRATE | TEAK_AFE_BCON_TXSTART | TEAK_AFE_BCON_TXRATE;
@@ -47,10 +46,11 @@ static const uint16_t AFE_POWER_DOWN_SAMPLES[] = {
 };
 
 typedef enum AfeInputId AfeInputId;
+typedef enum AfeIrq AfeIrq;
 typedef enum AfeOutputId AfeOutputId;
 typedef enum AfeVersion AfeVersion;
 typedef struct AfeOutput AfeOutput;
-typedef struct AfeState AfeState;
+typedef struct IfxDspAfe IfxDspAfe;
 typedef struct AfeTransmitControl AfeTransmitControl;
 
 enum AfeVersion {
@@ -68,6 +68,13 @@ enum AfeOutputId {
     AFE_OUTPUT_LINE_OUT,
     AFE_OUTPUT_POWER_AUDIO,
     AFE_OUTPUT_COUNT,
+};
+
+/* In the order of the interrupt sources. */
+enum AfeIrq {
+    AFE_IRQ_RX,
+    AFE_IRQ_TX,
+    AFE_IRQ_COUNT,
 };
 
 struct AfeOutput {
@@ -98,20 +105,16 @@ struct AfeTransmitControl {
     int offset;
 };
 
-struct AfeState {
-    AfeVersion version;
+struct IfxDspAfe {
+    DspPeripheral peripheral;
     uint16_t registers[AFE_REGISTER_COUNT];
-    DspDevice *interrupt;
-    DspHost host;
-    uint16_t ram_base;
     uint16_t receive_position;
     uint16_t receive_first_word;
     uint16_t transmit_position;
     size_t receive_cycles;
     size_t transmit_cycles;
-    uint32_t clock_hz;
-    uint32_t ms_clock_hz;
     uint64_t clock_phase;
+    qemu_irq irqs[AFE_IRQ_COUNT];
     AudioLineBus *output_buses[AFE_OUTPUT_COUNT];
     bool output_active[AFE_OUTPUT_COUNT];
     AudioInputBus *input_buses[AFE_INPUT_COUNT];
@@ -120,42 +123,23 @@ struct AfeState {
     int32_t input_gain_q16;
 };
 
-static bool afe_receive_active(const AfeState *state) {
-    uint16_t control = state->registers[TEAK_AFE_BCON];
+OBJECT_DECLARE_SIMPLE_TYPE(IfxDspAfe, IFX_DSP_AFE)
+
+static bool afe_receive_active(const IfxDspAfe *p) {
+    uint16_t control = p->registers[TEAK_AFE_BCON];
     uint16_t active = TEAK_AFE_BCON_MODE | TEAK_AFE_BCON_RXSTART;
     return (control & active) == active;
 }
 
-static bool afe_transmit_active(const AfeState *state) {
-    uint16_t control = state->registers[TEAK_AFE_BCON];
+static bool afe_transmit_active(const IfxDspAfe *p) {
+    uint16_t control = p->registers[TEAK_AFE_BCON];
     uint16_t active = TEAK_AFE_BCON_MODE | TEAK_AFE_BCON_TXSTART;
     return (control & active) == active;
 }
 
-static void afe_destroy(DspDevice *device) {
-    g_free(device->state);
-}
-
-static bool afe_read(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t *value) {
-    AfeState *state = device->state;
-
-    switch (offset) {
-        case TEAK_AFE_RWADDR:
-            *value = state->receive_position | state->transmit_position << TEAK_AFE_RWADDR_WRADDR_SHIFT;
-            break;
-
-        default:
-            *value = offset < AFE_REGISTER_COUNT ? state->registers[offset] : 0;
-            break;
-    }
-
-    dsp_device_debug_io(device, offset, *value, false, pc);
-    return true;
-}
-
 /* From 31.746 kHz each receive sample is a pair of ring words. */
-static bool afe_receive_is_stereo(const AfeState *state) {
-    switch (state->registers[TEAK_AFE_BCON] & TEAK_AFE_BCON_RXRATE) {
+static bool afe_receive_is_stereo(const IfxDspAfe *p) {
+    switch (p->registers[TEAK_AFE_BCON] & TEAK_AFE_BCON_RXRATE) {
         case TEAK_AFE_BCON_RXRATE_KHZ_8:
         case TEAK_AFE_BCON_RXRATE_KHZ_16:
             return false;
@@ -163,8 +147,8 @@ static bool afe_receive_is_stereo(const AfeState *state) {
     return true;
 }
 
-static size_t afe_receive_word_cycles(const AfeState *state) {
-    switch (state->registers[TEAK_AFE_BCON] & TEAK_AFE_BCON_RXRATE) {
+static size_t afe_receive_word_cycles(const IfxDspAfe *p) {
+    switch (p->registers[TEAK_AFE_BCON] & TEAK_AFE_BCON_RXRATE) {
         case TEAK_AFE_BCON_RXRATE_KHZ_8:
             return 1000;
         case TEAK_AFE_BCON_RXRATE_KHZ_16:
@@ -179,8 +163,8 @@ static size_t afe_receive_word_cycles(const AfeState *state) {
     return 1000;
 }
 
-static unsigned afe_receive_sample_rate_hz(const AfeState *state) {
-    switch (state->registers[TEAK_AFE_BCON] & TEAK_AFE_BCON_RXRATE) {
+static unsigned afe_receive_sample_rate_hz(const IfxDspAfe *p) {
+    switch (p->registers[TEAK_AFE_BCON] & TEAK_AFE_BCON_RXRATE) {
         case TEAK_AFE_BCON_RXRATE_KHZ_8:
             return 8000;
         case TEAK_AFE_BCON_RXRATE_KHZ_16:
@@ -195,10 +179,10 @@ static unsigned afe_receive_sample_rate_hz(const AfeState *state) {
     return AFE_DEFAULT_RATE_HZ;
 }
 
-static bool afe_output_is_active(const AfeState *state, const AfeOutput *output) {
-    uint16_t control = state->registers[TEAK_AFE_VRXCTRL2];
+static bool afe_output_is_active(const IfxDspAfe *p, const AfeOutput *output) {
+    uint16_t control = p->registers[TEAK_AFE_VRXCTRL2];
 
-    if (!afe_receive_active(state))
+    if (!afe_receive_active(p))
         return false;
     if ((control & AFE_DAC_ENABLE) == 0)
         return false;
@@ -207,34 +191,34 @@ static bool afe_output_is_active(const AfeState *state, const AfeOutput *output)
     return (control & output->ringer_mode) == 0;
 }
 
-static int afe_output_get_gain_mb(const AfeState *state, const AfeOutput *output) {
-    uint16_t code = (state->registers[TEAK_AFE_VRXCTRL1] & output->gain) >> output->gain_shift;
+static int afe_output_get_gain_mb(const IfxDspAfe *p, const AfeOutput *output) {
+    uint16_t code = (p->registers[TEAK_AFE_VRXCTRL1] & output->gain) >> output->gain_shift;
     return -AFE_GAIN_STEP_MB * code;
 }
 
-static void afe_outputs_update(AfeState *state) {
+static void afe_outputs_update(IfxDspAfe *p) {
     AudioLineFormat format = {
-        .sample_rate_hz = afe_receive_sample_rate_hz(state),
-        .channels = afe_receive_is_stereo(state) ? 2 : 1,
+        .sample_rate_hz = afe_receive_sample_rate_hz(p),
+        .channels = afe_receive_is_stereo(p) ? 2 : 1,
         .buffer_ms = AFE_OUTPUT_BUFFER_MS,
     };
 
     for (size_t i = 0; i < AFE_OUTPUT_COUNT; i++) {
         const AfeOutput *output = &AFE_OUTPUTS[i];
-        bool active = afe_output_is_active(state, output);
+        bool active = afe_output_is_active(p, output);
 
         if (active) {
-            audio_line_set_gain(state->output_buses[i], 0, afe_output_get_gain_mb(state, output));
-            audio_line_start(state->output_buses[i], 0, &format);
-        } else if (state->output_active[i]) {
-            audio_line_stop(state->output_buses[i], 0);
+            audio_line_set_gain(p->output_buses[i], 0, afe_output_get_gain_mb(p, output));
+            audio_line_start(p->output_buses[i], 0, &format);
+        } else if (p->output_active[i]) {
+            audio_line_stop(p->output_buses[i], 0);
         }
-        state->output_active[i] = active;
+        p->output_active[i] = active;
     }
 }
 
-static bool afe_transmit_is_rate_16_khz(const AfeState *state) {
-    return (state->registers[TEAK_AFE_BCON] & TEAK_AFE_BCON_TXRATE) == TEAK_AFE_BCON_TXRATE_KHZ_16;
+static bool afe_transmit_is_rate_16_khz(const IfxDspAfe *p) {
+    return (p->registers[TEAK_AFE_BCON] & TEAK_AFE_BCON_TXRATE) == TEAK_AFE_BCON_TXRATE_KHZ_16;
 }
 
 static AfeTransmitControl afe_transmit_decode_v1(uint16_t control) {
@@ -271,10 +255,10 @@ static AfeTransmitControl afe_transmit_decode_v2(uint16_t control) {
     };
 }
 
-static AfeTransmitControl afe_transmit_decode(const AfeState *state) {
-    uint16_t control = state->registers[TEAK_AFE_VTXCTRL];
+static AfeTransmitControl afe_transmit_decode(const IfxDspAfe *p) {
+    uint16_t control = p->registers[TEAK_AFE_VTXCTRL];
 
-    switch (state->version) {
+    switch ((AfeVersion) p->peripheral.config->version) {
         case AFE_VERSION_1:
             return afe_transmit_decode_v1(control);
         case AFE_VERSION_2:
@@ -283,259 +267,154 @@ static AfeTransmitControl afe_transmit_decode(const AfeState *state) {
     g_assert_not_reached();
 }
 
-static AudioInputBus *afe_input_get_selected(const AfeState *state, const AfeTransmitControl *control) {
-    if (!afe_transmit_active(state) || !control->talk || !control->input_enabled)
+static AudioInputBus *afe_input_get_selected(const IfxDspAfe *p, const AfeTransmitControl *control) {
+    if (!afe_transmit_active(p) || !control->talk || !control->input_enabled)
         return NULL;
 
-    switch (state->registers[TEAK_AFE_VTXCTRL] & TEAK_AFE_VTXCTRL_TXINSEL) {
+    switch (p->registers[TEAK_AFE_VTXCTRL] & TEAK_AFE_VTXCTRL_TXINSEL) {
         case TEAK_AFE_VTXCTRL_TXINSEL_MIC1:
-            return state->input_buses[AFE_INPUT_MIC1];
+            return p->input_buses[AFE_INPUT_MIC1];
         case TEAK_AFE_VTXCTRL_TXINSEL_MIC2:
-            return state->input_buses[AFE_INPUT_MIC2];
+            return p->input_buses[AFE_INPUT_MIC2];
     }
     return NULL;
 }
 
-static void afe_inputs_update(AfeState *state) {
-    AfeTransmitControl control = afe_transmit_decode(state);
-    AudioInputBus *input = afe_input_get_selected(state, &control);
-    uint32_t rate_hz = afe_transmit_is_rate_16_khz(state) ? 16000 : 8000;
+static void afe_inputs_update(IfxDspAfe *p) {
+    AfeTransmitControl control = afe_transmit_decode(p);
+    AudioInputBus *input = afe_input_get_selected(p, &control);
+    uint32_t rate_hz = afe_transmit_is_rate_16_khz(p) ? 16000 : 8000;
 
-    state->input_gain_q16 = lround(AFE_TX_UNITY_GAIN_Q16 * pow(10.0, control.gain_db / 20.0));
-    if (input == state->active_input && (input == NULL || rate_hz == state->input_rate_hz))
+    p->input_gain_q16 = lround(AFE_TX_UNITY_GAIN_Q16 * pow(10.0, control.gain_db / 20.0));
+    if (input == p->active_input && (input == NULL || rate_hz == p->input_rate_hz))
         return;
 
-    if (state->active_input != NULL)
-        audio_input_stop(state->active_input);
+    if (p->active_input != NULL)
+        audio_input_stop(p->active_input);
     if (input != NULL)
         audio_input_start(input, rate_hz);
-    state->active_input = input;
-    state->input_rate_hz = rate_hz;
+    p->active_input = input;
+    p->input_rate_hz = rate_hz;
 }
 
-static void afe_reset(DspDevice *device) {
-    AfeState *state = device->state;
-    AfeVersion version = state->version;
-    DspDevice *interrupt = state->interrupt;
-    DspHost host = state->host;
-    uint16_t ram_base = state->ram_base;
-    uint32_t clock_hz = state->clock_hz;
-    uint32_t ms_clock_hz = state->ms_clock_hz;
-    AudioLineBus *output_buses[AFE_OUTPUT_COUNT];
-    AudioInputBus *input_buses[AFE_INPUT_COUNT];
-
-    state->registers[TEAK_AFE_BCON] = 0;
-    afe_outputs_update(state);
-    afe_inputs_update(state);
-    memcpy(output_buses, state->output_buses, sizeof(output_buses));
-    memcpy(input_buses, state->input_buses, sizeof(input_buses));
-
-    memset(state, 0, sizeof(*state));
-    state->version = version;
-    state->interrupt = interrupt;
-    state->host = host;
-    state->ram_base = ram_base;
-    state->clock_hz = clock_hz;
-    state->ms_clock_hz = ms_clock_hz;
-    memcpy(state->output_buses, output_buses, sizeof(output_buses));
-    memcpy(state->input_buses, input_buses, sizeof(input_buses));
+static size_t afe_transmit_sample_cycles(const IfxDspAfe *p) {
+    return afe_transmit_is_rate_16_khz(p) ? 500 : 1000;
 }
 
-static size_t afe_transmit_sample_cycles(const AfeState *state) {
-    return afe_transmit_is_rate_16_khz(state) ? 500 : 1000;
-}
-
-static bool afe_write(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t value) {
-    AfeState *state = device->state;
-
-    switch (offset) {
-        case TEAK_AFE_INTPTR:
-            state->registers[offset] = value & (TEAK_AFE_INTPTR_RXINTPTR | TEAK_AFE_INTPTR_TXINTPTR);
-            break;
-
-        case TEAK_AFE_BCON:
-            state->registers[offset] = value & AFE_CONTROL_MASK;
-            if (!afe_receive_active(state)) {
-                state->receive_position = 0;
-                state->receive_cycles = 0;
-            }
-            if (!afe_transmit_active(state)) {
-                state->transmit_position = 0;
-                state->transmit_cycles = 0;
-            }
-            afe_outputs_update(state);
-            afe_inputs_update(state);
-            break;
-
-        case TEAK_AFE_VRXCTRL1:
-        case TEAK_AFE_VRXCTRL2:
-            state->registers[offset] = value;
-            afe_outputs_update(state);
-            break;
-
-        case TEAK_AFE_VTXCTRL:
-            state->registers[offset] = value;
-            afe_inputs_update(state);
-            break;
-
-        case TEAK_AFE_RWADDR:
-            break;
-
-        default:
-            if (offset < AFE_REGISTER_COUNT)
-                state->registers[offset] = value;
-            break;
-    }
-
-    dsp_device_debug_io(device, offset, value, true, pc);
-    return true;
-}
-
-
-static const DspDeviceOps afe_ops = {
-    .destroy = afe_destroy,
-    .reset = afe_reset,
-    .read = afe_read,
-    .write = afe_write,
-};
-
-DspDevice *afe_create(
-    const IfxDspPeripheralConfig *config,
-    const DebugChannel *parent,
-    DspDevice *interrupt,
-    const DspHost *host,
-    AudioLineBus *ep_bus,
-    AudioLineBus *eppa_bus,
-    AudioInputBus *mic1_bus,
-    AudioInputBus *mic2_bus
-) {
-    AfeState *state = g_new0(AfeState, 1);
-    state->version = config->version;
-    state->interrupt = interrupt;
-    state->host = *host;
-    state->ram_base = config->ram_base;
-    state->output_buses[AFE_OUTPUT_LINE_OUT] = ep_bus;
-    state->output_buses[AFE_OUTPUT_POWER_AUDIO] = eppa_bus;
-    state->input_buses[AFE_INPUT_MIC1] = mic1_bus;
-    state->input_buses[AFE_INPUT_MIC2] = mic2_bus;
-    return dsp_device_create(config, parent, &afe_ops, state);
-}
-
-static void afe_receive_write(AfeState *state, const uint16_t *frame) {
+static void afe_receive_write(IfxDspAfe *p, const uint16_t *frame) {
     for (size_t i = 0; i < AFE_OUTPUT_COUNT; i++) {
-        if (state->output_active[i])
-            audio_line_write(state->output_buses[i], 0, (const int16_t *) frame, 1);
+        if (p->output_active[i])
+            audio_line_write(p->output_buses[i], 0, (const int16_t *) frame, 1);
     }
 }
 
-static void afe_receive_publish(AfeState *state, uint16_t word) {
-    if (!afe_receive_is_stereo(state)) {
-        afe_receive_write(state, &word);
+static void afe_receive_publish(IfxDspAfe *p, uint16_t word) {
+    if (!afe_receive_is_stereo(p)) {
+        afe_receive_write(p, &word);
         return;
     }
-    if ((state->receive_position & 1) == 0) {
-        state->receive_first_word = word;
+    if ((p->receive_position & 1) == 0) {
+        p->receive_first_word = word;
         return;
     }
-    uint16_t frame[] = { state->receive_first_word, word };
-    afe_receive_write(state, frame);
+    uint16_t frame[] = { p->receive_first_word, word };
+    afe_receive_write(p, frame);
 }
 
-static void afe_receive_word(AfeState *state) {
-    uint16_t interrupt_position = state->registers[TEAK_AFE_INTPTR] & TEAK_AFE_INTPTR_RXINTPTR;
-    uint16_t word = state->host.data_read(state->host.opaque,
-        state->ram_base + AFE_DAC_RING_OFFSET + state->receive_position);
+static void afe_receive_word(IfxDspAfe *p) {
+    uint16_t interrupt_position = p->registers[TEAK_AFE_INTPTR] & TEAK_AFE_INTPTR_RXINTPTR;
+    uint16_t word = dsp_runtime_ram_read(p->peripheral.runtime,
+        p->peripheral.config->ram_base + AFE_DAC_RING_OFFSET + p->receive_position);
 
-    afe_receive_publish(state, word);
+    afe_receive_publish(p, word);
 
-    state->receive_position++;
-    state->receive_position &= TEAK_AFE_RWADDR_RDADDR;
-    if (state->receive_position == interrupt_position)
-        dsp_int_set_flags(state->interrupt, AFE_INTERRUPT_GROUP, TEAK_INT_FINTB0_VBRX);
+    p->receive_position++;
+    p->receive_position &= TEAK_AFE_RWADDR_RDADDR;
+    if (p->receive_position == interrupt_position)
+        qemu_irq_pulse(p->irqs[AFE_IRQ_RX]);
 }
 
-static uint16_t afe_transmit_convert(AfeState *state) {
-    AfeTransmitControl control = afe_transmit_decode(state);
+static uint16_t afe_transmit_convert(IfxDspAfe *p) {
+    AfeTransmitControl control = afe_transmit_decode(p);
 
     if (control.powered_down)
-        return AFE_POWER_DOWN_SAMPLES[state->transmit_position];
+        return AFE_POWER_DOWN_SAMPLES[p->transmit_position];
     if (!control.talk)
         return 0;
 
     int16_t input = 0;
-    if (state->active_input != NULL)
-        audio_input_read(state->active_input, &input, 1);
+    if (p->active_input != NULL)
+        audio_input_read(p->active_input, &input, 1);
 
-    int64_t sample = (((int64_t) input * state->input_gain_q16) >> 16) + control.offset;
+    int64_t sample = (((int64_t) input * p->input_gain_q16) >> 16) + control.offset;
     return (uint16_t) MIN(MAX(sample, INT16_MIN), INT16_MAX);
 }
 
-static void afe_transmit_sample(AfeState *state) {
-    uint16_t interrupt_position = state->registers[TEAK_AFE_INTPTR] >> TEAK_AFE_INTPTR_TXINTPTR_SHIFT;
+static void afe_transmit_sample(IfxDspAfe *p) {
+    uint16_t interrupt_position = p->registers[TEAK_AFE_INTPTR] >> TEAK_AFE_INTPTR_TXINTPTR_SHIFT;
 
-    state->host.data_write(state->host.opaque, state->ram_base + state->transmit_position,
-        afe_transmit_convert(state));
+    dsp_runtime_ram_write(p->peripheral.runtime, p->peripheral.config->ram_base + p->transmit_position,
+        afe_transmit_convert(p));
 
-    state->transmit_position++;
-    state->transmit_position &= TEAK_AFE_RWADDR_WRADDR >> TEAK_AFE_RWADDR_WRADDR_SHIFT;
-    if (state->transmit_position == interrupt_position)
-        dsp_int_set_flags(state->interrupt, AFE_INTERRUPT_GROUP, TEAK_INT_FINTB0_VBTX);
+    p->transmit_position++;
+    p->transmit_position &= TEAK_AFE_RWADDR_WRADDR >> TEAK_AFE_RWADDR_WRADDR_SHIFT;
+    if (p->transmit_position == interrupt_position)
+        qemu_irq_pulse(p->irqs[AFE_IRQ_TX]);
 }
 
-static uint32_t afe_get_clock_hz(const AfeState *state) {
-    return state->ms_clock_hz / AFE_MS_CLOCK_DIVIDER;
+static uint32_t afe_get_clock_hz(const IfxDspAfe *p) {
+    return p->peripheral.ms_clock_hz / AFE_MS_CLOCK_DIVIDER;
 }
 
-static size_t afe_dsp_cycles_to_afe_cycles(AfeState *state, size_t dsp_cycles) {
-    if (state->clock_hz == 0)
+static size_t afe_dsp_cycles_to_afe_cycles(IfxDspAfe *p, size_t dsp_cycles) {
+    if (p->peripheral.clock_hz == 0)
         return 0;
 
-    state->clock_phase += (uint64_t) dsp_cycles * afe_get_clock_hz(state);
-    size_t afe_cycles = state->clock_phase / state->clock_hz;
-    state->clock_phase %= state->clock_hz;
+    p->clock_phase += (uint64_t) dsp_cycles * afe_get_clock_hz(p);
+    size_t afe_cycles = p->clock_phase / p->peripheral.clock_hz;
+    p->clock_phase %= p->peripheral.clock_hz;
     return afe_cycles;
 }
 
-void afe_advance(DspDevice *device, size_t cycles) {
-    AfeState *state = device->state;
-    size_t remaining_cycles = afe_dsp_cycles_to_afe_cycles(state, cycles);
+static void afe_advance(IfxDspAfe *p, size_t cycles) {
+    size_t remaining_cycles = afe_dsp_cycles_to_afe_cycles(p, cycles);
 
     while (remaining_cycles != 0) {
-        bool receive_active = afe_receive_active(state);
-        bool transmit_active = afe_transmit_active(state);
+        bool receive_active = afe_receive_active(p);
+        bool transmit_active = afe_transmit_active(p);
 
         if (!receive_active && !transmit_active)
             return;
 
-        size_t receive_period = afe_receive_word_cycles(state);
-        size_t transmit_period = afe_transmit_sample_cycles(state);
+        size_t receive_period = afe_receive_word_cycles(p);
+        size_t transmit_period = afe_transmit_sample_cycles(p);
 
-        if (receive_active && state->receive_cycles >= receive_period) {
-            state->receive_cycles -= receive_period;
-            afe_receive_word(state);
+        if (receive_active && p->receive_cycles >= receive_period) {
+            p->receive_cycles -= receive_period;
+            afe_receive_word(p);
         }
-        if (transmit_active && state->transmit_cycles >= transmit_period) {
-            state->transmit_cycles -= transmit_period;
-            afe_transmit_sample(state);
+        if (transmit_active && p->transmit_cycles >= transmit_period) {
+            p->transmit_cycles -= transmit_period;
+            afe_transmit_sample(p);
         }
 
-        size_t receive_step = receive_active ? receive_period - state->receive_cycles : SIZE_MAX;
-        size_t transmit_step = transmit_active ? transmit_period - state->transmit_cycles : SIZE_MAX;
+        size_t receive_step = receive_active ? receive_period - p->receive_cycles : SIZE_MAX;
+        size_t transmit_step = transmit_active ? transmit_period - p->transmit_cycles : SIZE_MAX;
         size_t step = MIN(remaining_cycles, MIN(receive_step, transmit_step));
 
         if (receive_active)
-            state->receive_cycles += step;
+            p->receive_cycles += step;
         if (transmit_active)
-            state->transmit_cycles += step;
+            p->transmit_cycles += step;
         remaining_cycles -= step;
 
-        if (receive_active && state->receive_cycles == receive_period) {
-            state->receive_cycles = 0;
-            afe_receive_word(state);
+        if (receive_active && p->receive_cycles == receive_period) {
+            p->receive_cycles = 0;
+            afe_receive_word(p);
         }
-        if (transmit_active && state->transmit_cycles == transmit_period) {
-            state->transmit_cycles = 0;
-            afe_transmit_sample(state);
+        if (transmit_active && p->transmit_cycles == transmit_period) {
+            p->transmit_cycles = 0;
+            afe_transmit_sample(p);
         }
     }
 }
@@ -545,43 +424,191 @@ static size_t afe_cycles_until_interrupt(size_t cycles, size_t period, uint16_t 
     return period - MIN(cycles, period) + following_positions * period;
 }
 
-size_t afe_get_cycles_until_event(const DspDevice *device) {
-    const AfeState *state = device->state;
-    uint32_t afe_clock_hz = afe_get_clock_hz(state);
-    uint16_t interrupt_positions = state->registers[TEAK_AFE_INTPTR];
-    size_t afe_cycles = SIZE_MAX;
+static size_t afe_cycles_to_dsp_cycles(const IfxDspAfe *p, size_t afe_cycles) {
+    uint32_t afe_clock_hz = afe_get_clock_hz(p);
 
-    if (state->clock_hz == 0 || afe_clock_hz == 0)
-        return SIZE_MAX;
-    if (afe_receive_active(state)) {
-        afe_cycles = MIN(afe_cycles, afe_cycles_until_interrupt(state->receive_cycles,
-            afe_receive_word_cycles(state), state->receive_position,
-            interrupt_positions & TEAK_AFE_INTPTR_RXINTPTR));
-    }
-    if (afe_transmit_active(state)) {
-        afe_cycles = MIN(afe_cycles, afe_cycles_until_interrupt(state->transmit_cycles,
-            afe_transmit_sample_cycles(state), state->transmit_position,
-            interrupt_positions >> TEAK_AFE_INTPTR_TXINTPTR_SHIFT));
-    }
-    if (afe_cycles == SIZE_MAX)
+    if (afe_cycles == SIZE_MAX || p->peripheral.clock_hz == 0 || afe_clock_hz == 0)
         return SIZE_MAX;
     if (afe_cycles == 0)
         return 0;
-    return DIV_ROUND_UP((uint64_t) afe_cycles * state->clock_hz - state->clock_phase, afe_clock_hz);
+    return DIV_ROUND_UP((uint64_t) afe_cycles * p->peripheral.clock_hz - p->clock_phase, afe_clock_hz);
 }
 
-void afe_set_clock_hz(DspDevice *device, uint32_t frequency_hz) {
-    AfeState *state = device->state;
-    state->clock_hz = frequency_hz;
-    state->clock_phase = 0;
+static void afe_arm(IfxDspAfe *p) {
+    uint16_t interrupt_positions = p->registers[TEAK_AFE_INTPTR];
+    size_t word_cycles = SIZE_MAX;
+    size_t interrupt_cycles = SIZE_MAX;
+
+    if (afe_receive_active(p)) {
+        size_t period = afe_receive_word_cycles(p);
+
+        word_cycles = period - MIN(p->receive_cycles, period);
+        interrupt_cycles = afe_cycles_until_interrupt(p->receive_cycles, period, p->receive_position,
+            interrupt_positions & TEAK_AFE_INTPTR_RXINTPTR);
+    }
+    if (afe_transmit_active(p)) {
+        size_t period = afe_transmit_sample_cycles(p);
+
+        word_cycles = MIN(word_cycles, period - MIN(p->transmit_cycles, period));
+        interrupt_cycles = MIN(interrupt_cycles, afe_cycles_until_interrupt(p->transmit_cycles, period,
+            p->transmit_position, interrupt_positions >> TEAK_AFE_INTPTR_TXINTPTR_SHIFT));
+    }
+    dsp_peripheral_arm_background(&p->peripheral, afe_cycles_to_dsp_cycles(p, word_cycles));
+    dsp_peripheral_arm_event(&p->peripheral, afe_cycles_to_dsp_cycles(p, interrupt_cycles));
 }
 
-void afe_set_ms_clock_hz(DspDevice *device, uint32_t frequency_hz) {
-    AfeState *state = device->state;
-    state->ms_clock_hz = frequency_hz;
+static bool afe_is_active(DspPeripheral *peripheral) {
+    IfxDspAfe *p = container_of(peripheral, IfxDspAfe, peripheral);
+    return afe_receive_active(p) || afe_transmit_active(p);
 }
 
-bool afe_is_active(const DspDevice *device) {
-    const AfeState *state = device->state;
-    return afe_receive_active(state) || afe_transmit_active(state);
+static void afe_update(DspPeripheral *peripheral) {
+    IfxDspAfe *p = container_of(peripheral, IfxDspAfe, peripheral);
+    size_t cycles = dsp_peripheral_take_cycles(peripheral);
+
+    if (!afe_is_active(peripheral))
+        return;
+    afe_advance(p, cycles);
+    afe_arm(p);
 }
+
+static void afe_clock_changed(DspPeripheral *peripheral) {
+    container_of(peripheral, IfxDspAfe, peripheral)->clock_phase = 0;
+}
+
+static uint64_t afe_read(void *opaque, hwaddr address, unsigned _size) {
+    IfxDspAfe *p = opaque;
+    uint16_t offset = address / sizeof(uint16_t);
+    uint16_t value = 0;
+
+    afe_update(&p->peripheral);
+    switch (offset) {
+        case TEAK_AFE_RWADDR:
+            value = p->receive_position | p->transmit_position << TEAK_AFE_RWADDR_WRADDR_SHIFT;
+            break;
+
+        default:
+            value = offset < AFE_REGISTER_COUNT ? p->registers[offset] : 0;
+            break;
+    }
+
+    dsp_peripheral_debug_io(&p->peripheral, offset, value, false);
+    return value;
+}
+
+static void afe_write(void *opaque, hwaddr address, uint64_t value, unsigned _size) {
+    IfxDspAfe *p = opaque;
+    uint16_t offset = address / sizeof(uint16_t);
+
+    afe_update(&p->peripheral);
+    switch (offset) {
+        case TEAK_AFE_INTPTR:
+            p->registers[offset] = value & (TEAK_AFE_INTPTR_RXINTPTR | TEAK_AFE_INTPTR_TXINTPTR);
+            break;
+
+        case TEAK_AFE_BCON:
+            p->registers[offset] = value & AFE_CONTROL_MASK;
+            if (!afe_receive_active(p)) {
+                p->receive_position = 0;
+                p->receive_cycles = 0;
+            }
+            if (!afe_transmit_active(p)) {
+                p->transmit_position = 0;
+                p->transmit_cycles = 0;
+            }
+            afe_outputs_update(p);
+            afe_inputs_update(p);
+            break;
+
+        case TEAK_AFE_VRXCTRL1:
+        case TEAK_AFE_VRXCTRL2:
+            p->registers[offset] = value;
+            afe_outputs_update(p);
+            break;
+
+        case TEAK_AFE_VTXCTRL:
+            p->registers[offset] = value;
+            afe_inputs_update(p);
+            break;
+
+        case TEAK_AFE_RWADDR:
+            break;
+
+        default:
+            if (offset < AFE_REGISTER_COUNT)
+                p->registers[offset] = value;
+            break;
+    }
+
+    afe_arm(p);
+    dsp_peripheral_debug_io(&p->peripheral, offset, value, true);
+}
+
+static const MemoryRegionOps afe_mmio_ops = {
+    .read = afe_read,
+    .write = afe_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = {
+        .min_access_size = 2,
+        .max_access_size = 2,
+    },
+};
+
+void afe_set_buses(
+    DeviceState *dev,
+    AudioLineBus *ep_bus,
+    AudioLineBus *eppa_bus,
+    AudioInputBus *mic1_bus,
+    AudioInputBus *mic2_bus
+) {
+    IfxDspAfe *p = IFX_DSP_AFE(dev);
+
+    p->output_buses[AFE_OUTPUT_LINE_OUT] = ep_bus;
+    p->output_buses[AFE_OUTPUT_POWER_AUDIO] = eppa_bus;
+    p->input_buses[AFE_INPUT_MIC1] = mic1_bus;
+    p->input_buses[AFE_INPUT_MIC2] = mic2_bus;
+}
+
+static void afe_reset(DeviceState *dev) {
+    IfxDspAfe *p = IFX_DSP_AFE(dev);
+
+    memset(p->registers, 0, sizeof(p->registers));
+    p->receive_position = 0;
+    p->receive_first_word = 0;
+    p->transmit_position = 0;
+    p->receive_cycles = 0;
+    p->transmit_cycles = 0;
+    p->clock_phase = 0;
+    afe_outputs_update(p);
+    afe_inputs_update(p);
+}
+
+static void afe_init(Object *obj) {
+    IfxDspAfe *p = IFX_DSP_AFE(obj);
+
+    for (size_t i = 0; i < ARRAY_SIZE(p->irqs); i++)
+        sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irqs[i]);
+}
+
+static void afe_class_init(ObjectClass *klass, const void *_data) {
+    DspPeripheralClass *class = IFX_DSP_PERIPHERAL_CLASS(klass);
+
+    class->mmio_ops = &afe_mmio_ops;
+    class->update = afe_update;
+    class->clock_changed = afe_clock_changed;
+    class->is_active = afe_is_active;
+    device_class_set_legacy_reset(DEVICE_CLASS(klass), afe_reset);
+}
+
+static const TypeInfo afe_info = {
+    .name = TYPE_IFX_DSP_AFE,
+    .parent = TYPE_IFX_DSP_PERIPHERAL,
+    .instance_size = sizeof(IfxDspAfe),
+    .instance_init = afe_init,
+    .class_init = afe_class_init,
+};
+
+static void afe_register_types(void) {
+    type_register_static(&afe_info);
+}
+type_init(afe_register_types)

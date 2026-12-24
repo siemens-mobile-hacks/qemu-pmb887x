@@ -28,6 +28,7 @@ system_ss.add(when: 'CONFIG_IFX_VIC', if_true: files('vic/vic.c', 'vic/regs.c'))
 dsp_peripheral_sources = files(
   'dsp/peripheral.c',
   'dsp/peripheral/afe.c',
+  'dsp/peripheral/base.c',
   'dsp/peripheral/baseband.c',
   'dsp/peripheral/channel-decoder.c',
   'dsp/peripheral/cipher.c',
@@ -42,6 +43,7 @@ dsp_peripheral_sources = files(
   'dsp/peripheral/timer1.c',
   'dsp/peripheral/timer2.c',
   'dsp/peripheral/unknown.c',
+  'dsp/time.c',
 )
 
 system_ss.add(when: 'CONFIG_IFX_DSP', if_true: dsp_peripheral_sources + files(
@@ -52,13 +54,6 @@ system_ss.add(when: 'CONFIG_IFX_DSP', if_true: dsp_peripheral_sources + files(
   'dsp/regs.c',
   'dsp/runtime.c',
 ))
-
-host_unit_tests += {
-  'ifx-dsp-peripheral': {
-    'sources': files('dsp/tests/peripheral.c', '../gsm/kasumi.c') + dsp_peripheral_sources,
-    'dependencies': [glib],
-  },
-}
 
 arm_common_ss.add(when: 'CONFIG_PMB887X_SOC', if_true: files(
   'soc/pmb887x/brom.c',

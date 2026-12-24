@@ -3,6 +3,7 @@
 #include "qemu/atomic.h"
 #include "qemu/bitops.h"
 #include "qemu/bswap.h"
+#include "hw/core/irq.h"
 #include "hw/ifx/dsp/peripheral/internal.h"
 #include "hw/ifx/dsp/runtime.h"
 #include "target/teak/cpu.h"
@@ -18,9 +19,12 @@ struct DspRuntime {
     void *device_opaque;
     void (*notify_activity)(void *opaque);
     void (*notify_comm)(void *opaque, uint16_t flags, bool set);
-    int64_t (*get_time_ns)(void *opaque);
     TeakCPU *cpu;
     DspBus *bus;
+    DeviceState *control;
+    DeviceState *interrupt;
+    DeviceState *mcs;
+    qemu_irq *core_irqs;
     uint16_t *data;
     uint16_t *data_banks;
     const IfxDspPeripheralConfig *modulator;
@@ -103,8 +107,7 @@ static void dsp_runtime_map_data_bank(DspRuntime *runtime, size_t bank) {
     runtime->active_data_bank = bank;
 }
 
-static void dsp_runtime_set_page(void *opaque, uint16_t page) {
-    DspRuntime *runtime = opaque;
+void dsp_runtime_set_page(DspRuntime *runtime, uint16_t page) {
     const IfxDspConfig *config = runtime->config;
     uint16_t program_page_mask = (config->page_field_mask << config->program_page_shift);
     uint16_t page_mask = (program_page_mask | config->page_field_mask);
@@ -116,39 +119,33 @@ static void dsp_runtime_set_page(void *opaque, uint16_t page) {
     dsp_runtime_map_data_bank(runtime, (page & config->page_field_mask));
 }
 
-static void dsp_runtime_set_core_disabled(void *opaque, bool disabled) {
-    DspRuntime *runtime = opaque;
-
+void dsp_runtime_set_core_disabled(DspRuntime *runtime, bool disabled) {
     qatomic_set(&runtime->core_disabled, disabled);
     if (disabled)
         teak_cpu_request_exit(runtime->cpu);
 }
 
-static void dsp_runtime_set_interrupt_lines(void *opaque, uint8_t lines) {
+static void dsp_runtime_core_interrupt(void *opaque, int line, int level) {
     DspRuntime *runtime = opaque;
 
-    teak_cpu_set_interrupt_lines(runtime->cpu, lines);
-    if (lines != 0) {
+    teak_cpu_set_interrupt_lines(runtime->cpu, deposit32(runtime->cpu->env.state.interrupt_lines, line, 1, level));
+    if (level) {
         dsp_runtime_wake(runtime);
         runtime->notify_activity(runtime->device_opaque);
     }
 }
 
-static void dsp_runtime_comm_changed(void *opaque, uint16_t flags, bool set) {
-    DspRuntime *runtime = opaque;
-
+void dsp_runtime_notify_comm(DspRuntime *runtime, uint16_t flags, bool set) {
     runtime->notify_comm(runtime->device_opaque, flags, set);
     dsp_runtime_kick(runtime);
 }
 
-static void dsp_runtime_events_changed(void *opaque) {
-    DspRuntime *runtime = opaque;
+void dsp_runtime_request_exit(DspRuntime *runtime) {
     teak_cpu_request_exit(runtime->cpu);
 }
 
-static int64_t dsp_runtime_get_time_ns(void *opaque) {
-    DspRuntime *runtime = opaque;
-    return runtime->get_time_ns(runtime->device_opaque);
+uint32_t dsp_runtime_get_trace_pc(const DspRuntime *runtime) {
+    return runtime->cpu->env.state.trace_pc;
 }
 
 static bool dsp_runtime_is_mmio(const DspRuntime *runtime, uint16_t address) {
@@ -165,7 +162,7 @@ static uint16_t dsp_runtime_data_read(void *opaque, uint32_t address) {
     uint16_t data_address = (uint16_t) address;
 
     if (dsp_runtime_is_mmio(runtime, data_address))
-        return dsp_bus_read_at(runtime->bus, data_address, runtime->cpu->env.state.trace_pc);
+        return dsp_bus_read(runtime->bus, data_address);
     if (dsp_runtime_is_data_bank(runtime, data_address))
         return dsp_runtime_data_bank_read(runtime, data_address);
     if (data_address >= runtime->config->shared_base)
@@ -178,7 +175,7 @@ static void dsp_runtime_data_write(void *opaque, uint32_t address, uint16_t valu
     uint16_t data_address = (uint16_t) address;
 
     if (dsp_runtime_is_mmio(runtime, data_address)) {
-        dsp_bus_write_at(runtime->bus, data_address, value, runtime->cpu->env.state.trace_pc);
+        dsp_bus_write(runtime->bus, data_address, value);
         return;
     }
     if (runtime->modulator != NULL &&
@@ -196,15 +193,13 @@ static void dsp_runtime_data_write(void *opaque, uint32_t address, uint16_t valu
         runtime->data[data_address] = value;
 }
 
-static uint16_t dsp_runtime_bus_data_read(void *opaque, uint16_t address) {
-    DspRuntime *runtime = opaque;
+uint16_t dsp_runtime_ram_read(DspRuntime *runtime, uint16_t address) {
     if (dsp_runtime_is_data_bank(runtime, address))
         return dsp_runtime_data_bank_read(runtime, address);
     return qatomic_read(&runtime->data[address]);
 }
 
-static void dsp_runtime_bus_data_write(void *opaque, uint16_t address, uint16_t value) {
-    DspRuntime *runtime = opaque;
+void dsp_runtime_ram_write(DspRuntime *runtime, uint16_t address, uint16_t value) {
     qatomic_set(&runtime->data[address], value);
 }
 
@@ -251,15 +246,12 @@ DspRuntime *dsp_runtime_create(
     void *device_opaque,
     void (*notify_activity)(void *opaque),
     void (*notify_comm)(void *opaque, uint16_t flags, bool set),
-    int64_t (*get_time_ns)(void *opaque),
-    uint32_t (*ssc_transfer)(void *opaque, uint32_t value),
     const DspPorts *ports,
     const DebugChannel *dbg,
     Error **errp
 ) {
     DspRuntime *runtime;
     TeakMemory memory;
-    DspHost host;
     size_t fixed_data_words = config->data_bank_base - config->data_rom_base;
     size_t data_bank_words = config->shared_base - config->data_bank_base;
 
@@ -270,7 +262,6 @@ DspRuntime *dsp_runtime_create(
     runtime->device_opaque = device_opaque;
     runtime->notify_activity = notify_activity;
     runtime->notify_comm = notify_comm;
-    runtime->get_time_ns = get_time_ns;
     runtime->data = g_new0(uint16_t, IFX_DSP_ADDRESS_SPACE_WORDS);
     runtime->data_banks = g_new(uint16_t, config->data_bank_count * data_bank_words);
     for (size_t bank = 0; bank < config->data_bank_count; bank++) {
@@ -319,27 +310,23 @@ DspRuntime *dsp_runtime_create(
     dsp_runtime_load_program(runtime, program_rom);
     dsp_runtime_map_data(runtime);
 
-    host = (DspHost) {
-        .opaque = runtime,
-        .ssc_opaque = device_opaque,
-        .set_page = dsp_runtime_set_page,
-        .set_core_disabled = dsp_runtime_set_core_disabled,
-        .set_interrupt_lines = dsp_runtime_set_interrupt_lines,
-        .comm_changed = dsp_runtime_comm_changed,
-        .events_changed = dsp_runtime_events_changed,
-        .get_time_ns = dsp_runtime_get_time_ns,
-        .data_read = dsp_runtime_bus_data_read,
-        .data_write = dsp_runtime_bus_data_write,
-        .ssc_transfer = ssc_transfer,
-    };
-    runtime->bus = dsp_bus_create(config, &host, ports, dbg);
+    runtime->core_irqs = qemu_allocate_irqs(dsp_runtime_core_interrupt, runtime, DSP_CORE_IRQ_COUNT);
+    runtime->bus = dsp_bus_create(config, parent, runtime, runtime->core_irqs, ports, dbg);
+    runtime->control = dsp_bus_get_peripheral(runtime->bus, IFX_DSP_PERIPHERAL_DSP);
+    runtime->interrupt = dsp_bus_get_peripheral(runtime->bus, IFX_DSP_PERIPHERAL_INTERRUPT);
+    runtime->mcs = dsp_bus_get_peripheral(runtime->bus, IFX_DSP_PERIPHERAL_MCS);
+    g_assert(runtime->mcs != NULL);
 
     dsp_runtime_reset(runtime);
     return runtime;
 }
 
-void dsp_runtime_set_clock_hz(DspRuntime *runtime, uint32_t frequency_hz) {
-    dsp_bus_set_clock_hz(runtime->bus, frequency_hz);
+void dsp_runtime_set_position(DspRuntime *runtime, int64_t position_ns) {
+    dsp_bus_set_position(runtime->bus, position_ns);
+}
+
+void dsp_runtime_set_clock_hz(DspRuntime *runtime, uint32_t frequency_hz, int64_t position_ns) {
+    dsp_bus_set_clock_hz(runtime->bus, frequency_hz, position_ns);
 }
 
 void dsp_runtime_set_ms_clock_hz(DspRuntime *runtime, uint32_t frequency_hz) {
@@ -352,6 +339,8 @@ void dsp_runtime_destroy(DspRuntime *runtime) {
 
     if (runtime->bus != NULL)
         dsp_bus_destroy(runtime->bus);
+    if (runtime->core_irqs != NULL)
+        qemu_free_irqs(runtime->core_irqs, DSP_CORE_IRQ_COUNT);
     g_free(runtime->data_banks);
     g_free(runtime->data);
     debug_channel_cleanup(&runtime->dbg);
@@ -395,7 +384,7 @@ static bool dsp_runtime_wait_core_enable(DspRuntime *runtime) {
         return true;
 
     dsp_bus_advance(runtime->bus, 0);
-    if (dsp_bus_get_irq_lines(runtime->bus) == 0) {
+    if (dsp_int_get_lines(runtime->interrupt) == 0) {
         qatomic_set(&runtime->idle, true);
         return false;
     }
@@ -443,22 +432,18 @@ size_t dsp_runtime_run(DspRuntime *runtime, size_t max_cycles, bool *deferred) {
 size_t dsp_runtime_advance_idle_until_event(DspRuntime *runtime, size_t max_cycles) {
     size_t cycles = MIN(max_cycles, dsp_runtime_get_event_cycles(runtime));
 
-    dsp_bus_advance_idle(runtime->bus, cycles * runtime->clock_divider);
+    dsp_bus_advance(runtime->bus, cycles * runtime->clock_divider);
     return cycles;
 }
 
 void dsp_runtime_advance_idle(DspRuntime *runtime, size_t cycles) {
     if (cycles != 0)
-        dsp_bus_advance_idle(runtime->bus, cycles * runtime->clock_divider);
+        dsp_bus_advance(runtime->bus, cycles * runtime->clock_divider);
 }
 
 void dsp_runtime_set_clock_divider(DspRuntime *runtime, uint32_t divider) {
     g_assert(divider != 0);
     runtime->clock_divider = divider;
-}
-
-void dsp_runtime_update_time(DspRuntime *runtime) {
-    dsp_bus_update_time(runtime->bus);
 }
 
 bool dsp_runtime_is_running(const DspRuntime *runtime) {
@@ -547,10 +532,6 @@ void dsp_runtime_set_input(DspRuntime *runtime, size_t index, bool level) {
     dsp_bus_set_input(runtime->bus, index, level);
 }
 
-void dsp_runtime_set_iq_bus(DspRuntime *runtime, IQBus *iq_bus) {
-    dsp_bus_set_iq_bus(runtime->bus, iq_bus);
-}
-
 void dsp_runtime_commit_transmit(DspRuntime *runtime, int64_t idle_until_ns) {
     dsp_bus_commit_transmit(runtime->bus, idle_until_ns);
 }
@@ -568,7 +549,7 @@ void dsp_runtime_set_gsm_signal(
 }
 
 uint16_t dsp_runtime_get_outputs(DspRuntime *runtime) {
-    return dsp_bus_get_outputs(runtime->bus);
+    return control_get_outputs(runtime->control);
 }
 
 uint32_t dsp_runtime_get_pc(const DspRuntime *runtime) {
@@ -576,45 +557,41 @@ uint32_t dsp_runtime_get_pc(const DspRuntime *runtime) {
 }
 
 uint16_t dsp_runtime_take_output_events(DspRuntime *runtime) {
-    return dsp_bus_take_output_events(runtime->bus);
+    return control_take_output_events(runtime->control);
 }
 
 uint16_t dsp_runtime_get_comm(DspRuntime *runtime) {
-    return dsp_bus_get_comm(runtime->bus);
+    return mcs_get_flags(runtime->mcs);
 }
 
 void dsp_runtime_set_comm(DspRuntime *runtime, uint16_t value) {
-    dsp_bus_set_comm(runtime->bus, value);
+    mcs_set_flags(runtime->mcs, value);
 
     dsp_runtime_wake(runtime);
 }
 
 void dsp_runtime_clear_comm(DspRuntime *runtime, uint16_t value) {
-    dsp_bus_clear_comm(runtime->bus, value);
+    mcs_clear_flags(runtime->mcs, value);
 
     dsp_runtime_wake(runtime);
 }
 
 uint16_t dsp_runtime_take_comm_clear(DspRuntime *runtime) {
-    return dsp_bus_take_comm_clear(runtime->bus);
-}
-
-uint16_t dsp_runtime_take_mcu_irqs(DspRuntime *runtime) {
-    return dsp_bus_take_mcu_irqs(runtime->bus);
+    return mcs_take_clear(runtime->mcs);
 }
 
 uint16_t dsp_runtime_get_mcu_semaphores(DspRuntime *runtime) {
-    return dsp_bus_get_mcu_semaphores(runtime->bus);
+    return mcs_get_mcu_semaphore_status(runtime->mcs);
 }
 
 void dsp_runtime_request_mcu_semaphores(DspRuntime *runtime, uint16_t value) {
-    dsp_bus_request_mcu_semaphores(runtime->bus, value);
+    mcs_request_mcu_semaphores(runtime->mcs, value);
 
     dsp_runtime_wake(runtime);
 }
 
 void dsp_runtime_release_mcu_semaphores(DspRuntime *runtime, uint16_t value) {
-    dsp_bus_release_mcu_semaphores(runtime->bus, value);
+    mcs_release_mcu_semaphores(runtime->mcs, value);
 
     dsp_runtime_wake(runtime);
 }

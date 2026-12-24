@@ -4311,6 +4311,15 @@ if have_system
       ),
       'dependencies': [qom, hwcore],
     },
+    'ifx-dsp-peripheral': {
+      'sources': files(
+        'hw/core/qdev-fw.c',
+        'hw/core/sysbus.c',
+        'hw/gsm/kasumi.c',
+        'hw/ifx/dsp/tests/peripheral.c',
+      ) + dsp_peripheral_sources,
+      'dependencies': [qom, hwcore, libm],
+    },
   }
 endif
 

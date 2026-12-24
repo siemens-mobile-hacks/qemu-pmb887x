@@ -4,176 +4,173 @@
 #include "hw/ifx/dsp/peripheral/internal.h"
 #include "hw/ifx/dsp/peripheral/regs.h"
 
-#define TIMER1_DIVIDER      384U
-#define TIMER1_RESTART_CYCLES   3U
-#define TIMER_INTERRUPT_GROUP   2
+#define TIMER1_DIVIDER          384
+#define TIMER1_RESTART_CYCLES   3
+#define TIMER1_COMPARE_COUNT    2
 
-typedef struct Timer1State Timer1State;
+typedef struct IfxDspTimer1 IfxDspTimer1;
 
-struct Timer1State {
-    uint16_t control;
-    uint16_t counter;
-    uint16_t compare[2];
-    size_t prescaler;
-    size_t restart_cycles;
-    bool restart_pending;
-    DspDevice *interrupt;
-    DspHost host;
+struct IfxDspTimer1 {
+    DspPeripheral peripheral;
+    qemu_irq compare_irqs[TIMER1_COMPARE_COUNT];
+    uint16_t compare[TIMER1_COMPARE_COUNT];
+    bool enabled;
+    bool running;
+    /* Since the counter left zero, negative while a restart synchronizes. */
+    int64_t cycles;
+    uint16_t counter_before_restart;
 };
 
-static void timer1_destroy(DspDevice *device) {
-    g_free(device->state);
+OBJECT_DECLARE_SIMPLE_TYPE(IfxDspTimer1, IFX_DSP_TIMER1)
+
+static uint16_t timer1_get_count(const IfxDspTimer1 *p) {
+    return MAX(p->cycles, 0) / TIMER1_DIVIDER;
 }
 
-static void timer1_reset(DspDevice *device) {
-    Timer1State *state = device->state;
-    state->control = 0;
-    state->counter = 0;
-    state->prescaler = 0;
-    state->restart_cycles = 0;
-    state->restart_pending = false;
-    state->compare[0] = TEAK_TMR1_INT0_T1INT0;
-    state->compare[1] = TEAK_TMR1_INT1_T1INT1;
+static uint16_t timer1_get_counter(const IfxDspTimer1 *p) {
+    return p->cycles < 0 ? p->counter_before_restart : timer1_get_count(p);
 }
 
-static bool timer1_read(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t *value) {
-    Timer1State *state = device->state;
+static void timer1_arm(IfxDspTimer1 *p) {
+    uint16_t counter = timer1_get_count(p);
+    uint16_t event_counter = TEAK_TMR1_CNT_T1CNT;
 
+    if (!p->running) {
+        dsp_peripheral_arm_event(&p->peripheral, SIZE_MAX);
+        return;
+    }
+    for (size_t i = 0; i < ARRAY_SIZE(p->compare); i++)
+        if (p->compare[i] > counter)
+            event_counter = MIN(event_counter, p->compare[i]);
+    dsp_peripheral_arm_event(&p->peripheral, (int64_t) event_counter * TIMER1_DIVIDER - p->cycles);
+}
+
+static void timer1_update(DspPeripheral *peripheral) {
+    IfxDspTimer1 *p = container_of(peripheral, IfxDspTimer1, peripheral);
+    uint64_t elapsed_cycles = dsp_peripheral_take_cycles(peripheral);
+    uint16_t old_counter = timer1_get_count(p);
+
+    if (!p->running)
+        return;
+
+    p->cycles += elapsed_cycles;
+    if (p->cycles >= TEAK_TMR1_CNT_T1CNT * TIMER1_DIVIDER) {
+        p->cycles = TEAK_TMR1_CNT_T1CNT * TIMER1_DIVIDER;
+        p->running = false;
+    }
+
+    uint16_t counter = timer1_get_count(p);
+
+    for (size_t i = 0; i < ARRAY_SIZE(p->compare); i++)
+        if (p->compare[i] > old_counter && p->compare[i] <= counter)
+            qemu_irq_pulse(p->compare_irqs[i]);
+    timer1_arm(p);
+}
+
+static uint64_t timer1_read(void *opaque, hwaddr address, unsigned _size) {
+    IfxDspTimer1 *p = opaque;
+    uint16_t offset = address / sizeof(uint16_t);
+    uint16_t value = 0;
+
+    timer1_update(&p->peripheral);
     switch (offset) {
         case TEAK_TMR1_CTRL:
-            *value = state->control;
+            if (p->enabled)
+                value |= TEAK_TMR1_CTRL_DT1ENA;
+            if (p->running && p->cycles >= 0)
+                value |= TEAK_TMR1_CTRL_DT1ACT;
             break;
 
         case TEAK_TMR1_CNT:
-            *value = state->counter;
+            value = timer1_get_counter(p);
             break;
 
         case TEAK_TMR1_INT0:
-            *value = state->compare[0];
+            value = p->compare[0];
             break;
 
         case TEAK_TMR1_INT1:
-            *value = state->compare[1];
-            break;
-
-        default:
-            *value = 0;
+            value = p->compare[1];
             break;
     }
 
-    dsp_device_debug_io(device, offset, *value, false, pc);
-    return true;
+    dsp_peripheral_debug_io(&p->peripheral, offset, value, false);
+    return value;
 }
 
-static bool timer1_write(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t value) {
-    Timer1State *state = device->state;
+static void timer1_write(void *opaque, hwaddr address, uint64_t value, unsigned _size) {
+    IfxDspTimer1 *p = opaque;
+    uint16_t offset = address / sizeof(uint16_t);
 
+    dsp_peripheral_debug_io(&p->peripheral, offset, value, true);
+    timer1_update(&p->peripheral);
     switch (offset) {
         case TEAK_TMR1_CTRL:
-            if ((value & TEAK_TMR1_CTRL_DT1ENA) == 0) {
-                state->control = 0;
-                state->restart_cycles = 0;
-                state->restart_pending = false;
+            p->enabled = (value & TEAK_TMR1_CTRL_DT1ENA) != 0;
+            if (!p->enabled) {
+                p->running = false;
             } else if ((value & TEAK_TMR1_CTRL_RESTART) != 0) {
-                state->control = TEAK_TMR1_CTRL_DT1ENA;
-                state->restart_cycles = TIMER1_RESTART_CYCLES;
-                state->restart_pending = true;
-            } else {
-                state->control |= TEAK_TMR1_CTRL_DT1ENA;
+                p->running = true;
+                p->counter_before_restart = timer1_get_counter(p);
+                p->cycles = -TIMER1_RESTART_CYCLES;
             }
             break;
 
         case TEAK_TMR1_INT0:
-            state->compare[0] = value & TEAK_TMR1_INT0_T1INT0;
+            p->compare[0] = value & TEAK_TMR1_INT0_T1INT0;
             break;
 
         case TEAK_TMR1_INT1:
-            state->compare[1] = value & TEAK_TMR1_INT1_T1INT1;
+            p->compare[1] = value & TEAK_TMR1_INT1_T1INT1;
             break;
     }
-
-    if (state->host.events_changed != NULL)
-        state->host.events_changed(state->host.opaque);
-    dsp_device_debug_io(device, offset, value, true, pc);
-    return true;
+    timer1_arm(p);
 }
 
-void timer1_advance(DspDevice *device, size_t cycles) {
-    Timer1State *state = device->state;
-
-    if (state->restart_pending) {
-        if (cycles < state->restart_cycles) {
-            state->restart_cycles -= cycles;
-            return;
-        }
-        cycles -= state->restart_cycles;
-        state->counter = 0;
-        state->prescaler = 0;
-        state->restart_cycles = 0;
-        state->control |= TEAK_TMR1_CTRL_DT1ACT;
-        state->restart_pending = false;
-    }
-
-    if ((state->control & TEAK_TMR1_CTRL_DT1ACT) == 0)
-        return;
-
-    state->prescaler += cycles;
-    while (state->prescaler >= TIMER1_DIVIDER) {
-        uint16_t interrupts = 0;
-
-        state->prescaler -= TIMER1_DIVIDER;
-        state->counter++;
-
-        if (state->counter == state->compare[0])
-            interrupts |= TEAK_INT_FINT1_TMR10;
-        if (state->counter == state->compare[1])
-            interrupts |= TEAK_INT_FINT1_TMR11;
-        if (interrupts != 0)
-            dsp_int_set_flags(state->interrupt, TIMER_INTERRUPT_GROUP, interrupts);
-
-        if (state->counter == TEAK_TMR1_CNT_T1CNT) {
-            state->control &= (uint16_t) ~TEAK_TMR1_CTRL_DT1ACT;
-            break;
-        }
-    }
-}
-
-
-static const DspDeviceOps timer1_ops = {
-    .destroy = timer1_destroy,
-    .reset = timer1_reset,
+static const MemoryRegionOps timer1_mmio_ops = {
     .read = timer1_read,
     .write = timer1_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = {
+        .min_access_size = 2,
+        .max_access_size = 2,
+    },
 };
 
-DspDevice *timer1_create(
-    const IfxDspPeripheralConfig *config,
-    const DebugChannel *parent,
-    DspDevice *interrupt,
-    const DspHost *host
-) {
-    Timer1State *state = g_new0(Timer1State, 1);
-    state->interrupt = interrupt;
-    state->host = *host;
-    return dsp_device_create(config, parent, &timer1_ops, state);
+static void timer1_reset(DeviceState *dev) {
+    IfxDspTimer1 *p = IFX_DSP_TIMER1(dev);
+
+    p->enabled = false;
+    p->running = false;
+    p->cycles = 0;
+    p->compare[0] = TEAK_TMR1_INT0_T1INT0;
+    p->compare[1] = TEAK_TMR1_INT1_T1INT1;
 }
 
-bool timer1_is_active(const DspDevice *device) {
-    const Timer1State *state = device->state;
-    return state->restart_pending || (state->control & TEAK_TMR1_CTRL_DT1ACT) != 0;
+static void timer1_init(Object *obj) {
+    IfxDspTimer1 *p = IFX_DSP_TIMER1(obj);
+
+    for (size_t i = 0; i < ARRAY_SIZE(p->compare_irqs); i++)
+        sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->compare_irqs[i]);
 }
 
-size_t timer1_get_cycles_until_interrupt(const DspDevice *device) {
-    const Timer1State *state = device->state;
-    uint16_t counter = state->restart_pending ? 0 : state->counter;
-    size_t prescaler = state->restart_pending ? 0 : state->prescaler;
-    size_t ticks = SIZE_MAX;
+static void timer1_class_init(ObjectClass *klass, const void *_data) {
+    DspPeripheralClass *class = IFX_DSP_PERIPHERAL_CLASS(klass);
 
-    for (size_t i = 0; i < ARRAY_SIZE(state->compare); i++) {
-        if (state->compare[i] > counter)
-            ticks = MIN(ticks, (size_t) (state->compare[i] - counter));
-    }
-    if (ticks == SIZE_MAX)
-        return SIZE_MAX;
-    return state->restart_cycles + ticks * TIMER1_DIVIDER - prescaler;
+    class->mmio_ops = &timer1_mmio_ops;
+    class->update = timer1_update;
+    device_class_set_legacy_reset(DEVICE_CLASS(klass), timer1_reset);
 }
+
+static const TypeInfo timer1_info = {
+    .name = TYPE_IFX_DSP_TIMER1,
+    .parent = TYPE_IFX_DSP_PERIPHERAL,
+    .instance_size = sizeof(IfxDspTimer1),
+    .instance_init = timer1_init,
+    .class_init = timer1_class_init,
+};
+
+static void timer1_register_types(void) {
+    type_register_static(&timer1_info);
+}
+type_init(timer1_register_types)
