@@ -37,6 +37,9 @@ static const keyboard_key_t keyboard_map[] = {
 	{ "PTT", Q_KEY_CODE_F7 },
 	{ "CAMERA", Q_KEY_CODE_F8 },
 	{ "BROWSER", Q_KEY_CODE_F9 },
+	{ "APP", Q_KEY_CODE_F10 },
+	{ "APP", Q_KEY_CODE_MENU },
+	{ "SHIFT", Q_KEY_CODE_F11 },
 
 	{ "VOLUME_UP", Q_KEY_CODE_KP_ADD },
 	{ "VOLUME_DOWN", Q_KEY_CODE_KP_SUBTRACT },
