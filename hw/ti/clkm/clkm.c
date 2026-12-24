@@ -48,6 +48,7 @@ typedef struct ClkmGates {
     bool mpuxor;
     bool mputim;
     bool mpuwd;
+    bool gpio;
 } ClkmGates;
 
 struct TiClkm {
@@ -65,6 +66,7 @@ struct TiClkm {
     Clock *mpuwd_ck;
     Clock *tc_ck;
     Clock *tipb_ck;
+    Clock *arm_gpio_ck;
     Clock *dsp_ck;
     Clock *dspmmu_ck;
 
@@ -116,6 +118,8 @@ static ClkmGates clkm_get_gates(TiClkm *p) {
         /* SPRU678A section 2.4: MPUWD_CK cannot be disabled while the timer is in watchdog mode. */
         .mpuwd = ((enabled & CLKM_ARM_IDLECT2_EN_WDTCK) && !(idle_stops & CLKM_ARM_IDLECT1_IDLWDT_ARM)) ||
             p->wdt_watchdog,
+        /* SPRU678A section 2.4: EN_GPIOCK alone gates MPU_GPIO_CLK (ARM_GPIO_CK in Figure 5); no idle stop. */
+        .gpio = enabled & CLKM_ARM_IDLECT2_EN_GPIOCK,
     };
 }
 
@@ -162,6 +166,7 @@ static void clkm_update_clocks(TiClkm *p) {
     uint64_t mputim_hz = (ckctl & CLKM_ARM_CKCTL_ARM_TIMXO) ? ck_gen_hz : clkin_hz;
     clkm_set_clock(p, p->mputim_ck, gates.mputim ? mputim_hz : 0);
     clkm_set_clock(p, p->mpuwd_ck, gates.mpuwd ? clkin_hz / CLKM_MPUWD_DIVIDER : 0);
+    clkm_set_clock(p, p->arm_gpio_ck, gates.gpio ? ck_gen_hz : 0);
 
     /* SPRU678A section 2.5: CK_GEN2 is the DPLL1 output; EN_DSPCK runs DSP_CK while the DSP is in reset. */
     bool is_dsp_clocked = (p->arm_rstct1 & CLKM_ARM_RSTCT1_DSP_EN) || (ckctl & CLKM_ARM_CKCTL_EN_DSPCK);
@@ -399,6 +404,7 @@ static void clkm_init(Object *obj) {
     p->mpuwd_ck = qdev_init_clock_out(dev, "MPUWD_CK");
     p->tc_ck = qdev_init_clock_out(dev, "TC_CK");
     p->tipb_ck = qdev_init_clock_out(dev, "TIPB_CK");
+    p->arm_gpio_ck = qdev_init_clock_out(dev, "ARM_GPIO_CK");
     p->dsp_ck = qdev_init_clock_out(dev, "DSP_CK");
     p->dspmmu_ck = qdev_init_clock_out(dev, "DSPMMU_CK");
 
