@@ -31,6 +31,10 @@ config TI_LCDC
     select RGB_BUS
     select TI_DMA
 
+config TI_MCBSP
+    bool
+    select TI_TIPB
+
 config TI_MPUIO
     bool
     select TI_TIPB
@@ -85,6 +89,7 @@ config OMAP310_SOC
     select TI_GPIO
     select TI_IH
     select TI_LCDC
+    select TI_MCBSP
     select TI_MPUIO
     select TI_TC
     select TI_TIMER
