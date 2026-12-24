@@ -29,6 +29,7 @@ struct TiConfig {
     Clock *uart_48m;
     Clock *uart_ck[CONFIG_UARTS];
     qemu_irq uart_dpll_req[CONFIG_UARTS];
+    qemu_irq mmc_dpll_req;
     /* SPRS197D Table 3-38: every register resets to 0. */
     uint32_t regs[CONFIG_REGS_COUNT];
 
@@ -102,10 +103,16 @@ static void config_update_uart_clocks(TiConfig *p) {
     }
 }
 
-/* A UART requests the 48-MHz clock from the ULPD while it selects that clock. */
-static void config_update_uart_requests(TiConfig *p) {
+/*
+ * A UART requests the 48-MHz clock from the ULPD while it selects that clock; SPRU680 section 1.3:
+ * CONF_MOD_MMC_SD_CLK_REQ_R requests it for the MMC/SD controller.
+ */
+static void config_update_dpll_requests(TiConfig *p) {
+    uint32_t mod_conf = config_is_native(p) ? p->regs[CONFIG_MOD_CONF_CTRL_0 / 4] : 0;
+
     for (int i = 0; i < CONFIG_UARTS; i++)
         qemu_set_irq(p->uart_dpll_req[i], config_is_uart_48m(p, i));
+    qemu_set_irq(p->mmc_dpll_req, mod_conf & CONFIG_MOD_CONF_CTRL_0_CONF_MOD_MMC_SD_CLK_REQ_R);
 }
 
 static uint64_t config_io_read(void *opaque, hwaddr addr, unsigned _size) {
@@ -130,7 +137,7 @@ static void config_io_write(void *opaque, hwaddr addr, uint64_t value, unsigned 
         case CONFIG_COMP_MODE_CTRL_0:
             p->regs[addr / 4] = value;
             config_update_pads(p);
-            config_update_uart_requests(p);
+            config_update_dpll_requests(p);
             config_update_uart_clocks(p);
             break;
         case CONFIG_FUNC_MUX_CTRL_0 ... CONFIG_FUNC_MUX_CTRL_2:
@@ -146,7 +153,7 @@ static void config_io_write(void *opaque, hwaddr addr, uint64_t value, unsigned 
             break;
         case CONFIG_MOD_CONF_CTRL_0:
             p->regs[addr / 4] = value;
-            config_update_uart_requests(p);
+            config_update_dpll_requests(p);
             config_update_uart_clocks(p);
             break;
         default:
@@ -185,6 +192,7 @@ static void config_init(Object *obj) {
     }
     p->uart_48m = qdev_init_clock_in(dev, "UART_48M", config_uart_clock_update, p, ClockUpdate);
     qdev_init_gpio_out_named(dev, p->uart_dpll_req, "UART_DPLL_REQ", CONFIG_UARTS);
+    qdev_init_gpio_out_named(dev, &p->mmc_dpll_req, "MMC_DPLL_REQ", 1);
 }
 
 static void config_realize(DeviceState *dev, Error **errp) {
@@ -210,7 +218,7 @@ static void config_reset_hold(Object *obj, ResetType _type) {
 
     memset(p->regs, 0, sizeof(p->regs));
     config_update_pads(p);
-    config_update_uart_requests(p);
+    config_update_dpll_requests(p);
     config_update_uart_clocks(p);
 }
 

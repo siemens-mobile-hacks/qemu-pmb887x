@@ -44,6 +44,7 @@ struct TiUlpd {
     Clock *clkin;
     Clock *uart_mcko;
     Clock *uart_dpll_clk;
+    Clock *mmc_dpll_clk;
     QEMUTimer *state_timer;
     QEMUTimer *dpll_lock_timer;
     QEMUTimer *apll_lock_timer;
@@ -53,6 +54,7 @@ struct TiUlpd {
     bool is_chip_idle;
     bool is_wakeup_requested;
     uint8_t uart_dpll_requests;
+    bool is_mmc_dpll_requested;
     bool is_apll_locked;
     int64_t gauging_start_ns;
     uint16_t regs[ULPD_REGS_COUNT];
@@ -93,7 +95,7 @@ static bool ulpd_is_osc1_running(TiUlpd *p) {
 static bool ulpd_has_48m_request(TiUlpd *p) {
     bool is_soft_request = (p->regs[ULPD_SOFT_REQ_REG / 4] & ULPD_SOFT_REQ_REG_SOFT_DPLL_REQ) &&
         (p->regs[ULPD_DPLL_CTRL_REG / 4] & ULPD_DPLL_CTRL_REG_PLL_ENABLE);
-    return p->uart_dpll_requests || is_soft_request;
+    return p->uart_dpll_requests || p->is_mmc_dpll_requested || is_soft_request;
 }
 
 /* SPRU678A section 3.6.5: the state machine cuts OSC1 only if no device requests its clock. */
@@ -150,6 +152,7 @@ static void ulpd_update_clocks(TiUlpd *p) {
     ulpd_set_clock(p, p->clkin, p->state == ULPD_STATE_AWAKE ? p->osc1_hz : 0);
     ulpd_set_clock(p, p->uart_mcko, ulpd_get_uart_mcko_hz(p));
     ulpd_set_clock(p, p->uart_dpll_clk, ulpd_get_48m_hz(p));
+    ulpd_set_clock(p, p->mmc_dpll_clk, ulpd_get_48m_hz(p));
 }
 
 /*
@@ -288,6 +291,8 @@ static uint16_t ulpd_read_status_req(TiUlpd *p) {
     uint16_t uart_requests = p->uart_dpll_requests << ULPD_STATUS_REQ_REG_UART1_DPLL_REQ_SHIFT;
     uint16_t status = ULPD_STATUS_REQ_REG_PERIPH_nREQ | uart_requests;
 
+    if (p->is_mmc_dpll_requested)
+        status |= ULPD_STATUS_REQ_REG_MMC_DPLL_REQ;
     if (is_modem_nshutdown)
         status |= ULPD_STATUS_REQ_REG_MODEM_NSHUTDOWN;
     if (!p->is_wakeup_requested)
@@ -400,6 +405,15 @@ static void ulpd_handle_uart_dpll_req(void *opaque, int n, int level) {
     ulpd_update_state(p);
 }
 
+static void ulpd_handle_mmc_dpll_req(void *opaque, int _n, int level) {
+    TiUlpd *p = opaque;
+    bool was_48m_running = ulpd_is_48m_running(p);
+
+    p->is_mmc_dpll_requested = level;
+    ulpd_update_48m(p, was_48m_running);
+    ulpd_update_state(p);
+}
+
 static void ulpd_init(Object *obj) {
     TiUlpd *p = TI_ULPD(obj);
     DeviceState *dev = DEVICE(obj);
@@ -413,9 +427,11 @@ static void ulpd_init(Object *obj) {
     p->clkin = qdev_init_clock_out(dev, "CLKIN");
     p->uart_mcko = qdev_init_clock_out(dev, "UART_MCKO");
     p->uart_dpll_clk = qdev_init_clock_out(dev, "UART_DPLL_CLK");
+    p->mmc_dpll_clk = qdev_init_clock_out(dev, "MMC_DPLL_CLK");
     qdev_init_gpio_in_named(dev, ulpd_handle_chip_idle, "CHIP_IDLE", 1);
     qdev_init_gpio_in_named(dev, ulpd_handle_wakeup_nreq, "WAKEUP_nREQ", 1);
     qdev_init_gpio_in_named(dev, ulpd_handle_uart_dpll_req, "UART_DPLL_REQ", ULPD_UARTS);
+    qdev_init_gpio_in_named(dev, ulpd_handle_mmc_dpll_req, "MMC_DPLL_REQ", 1);
     qdev_init_gpio_out_named(dev, &p->chip_nwakeup, "CHIP_nWAKEUP", 1);
     p->state_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ulpd_handle_state_timer, p);
     p->dpll_lock_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ulpd_handle_dpll_lock, p);
