@@ -2,6 +2,7 @@ system_ss.add(when: 'CONFIG_TI_CLKM', if_true: files('clkm/clkm.c', 'clkm/regs.c
 system_ss.add(when: 'CONFIG_TI_CONFIG', if_true: files('config/config.c', 'config/regs.c'))
 system_ss.add(when: 'CONFIG_TI_DPLL', if_true: files('dpll/dpll.c', 'dpll/regs.c'))
 system_ss.add(when: 'CONFIG_TI_DSP_CLKM', if_true: files('dsp-clkm/dsp-clkm.c', 'dsp-clkm/regs.c'))
+system_ss.add(when: 'CONFIG_TI_GPIO', if_true: files('gpio/gpio.c', 'gpio/regs.c'))
 system_ss.add(when: 'CONFIG_TI_IH', if_true: files('ih/ih.c', 'ih/regs.c'))
 system_ss.add(when: 'CONFIG_TI_TC', if_true: files('tc/tc.c', 'tc/regs.c'))
 system_ss.add(when: 'CONFIG_TI_TIPB', if_true: files('tipb.c'))

@@ -13,6 +13,8 @@ static const int omap310_timer32k_irqs[] = { 54 };
 
 static const int omap310_uart3_irqs[] = { 15 };
 
+static const int omap310_gpio_irqs[] = { 14 };
+
 static const int omap310_timer1_irqs[] = { 26 };
 
 static const int omap310_timer2_irqs[] = { 30 };
@@ -34,6 +36,7 @@ static const Omap310ChipModule omap310_modules[] = {
     { "UART2",              "ti-uart",              0xFFFB0800, "",             omap310_uart2_irqs,     ARRAY_SIZE(omap310_uart2_irqs) },
     { "TIMER32K",           "ti-timer32k",          0xFFFB9000, "",             omap310_timer32k_irqs,  ARRAY_SIZE(omap310_timer32k_irqs) },
     { "UART3",              "ti-uart",              0xFFFB9800, "",             omap310_uart3_irqs,     ARRAY_SIZE(omap310_uart3_irqs) },
+    { "GPIO",               "ti-gpio",              0xFFFCE000, "ARM_GPIO_CK",  omap310_gpio_irqs,      ARRAY_SIZE(omap310_gpio_irqs) },
     { "TIMER1",             "ti-timer",             0xFFFEC500, "MPUTIM_CK",    omap310_timer1_irqs,    ARRAY_SIZE(omap310_timer1_irqs) },
     { "TIMER2",             "ti-timer",             0xFFFEC600, "MPUTIM_CK",    omap310_timer2_irqs,    ARRAY_SIZE(omap310_timer2_irqs) },
     { "TIMER3",             "ti-timer",             0xFFFEC700, "MPUTIM_CK",    omap310_timer3_irqs,    ARRAY_SIZE(omap310_timer3_irqs) },
@@ -107,94 +110,166 @@ static const Omap310ChipDedicatedPin omap310_dedicated_pins[] = {
     { "SDRAM_WE",   "TC",   "SDRAM_WE",     OMAP310_PULL_NONE },
 };
 
+static const Omap310ChipPadFunction omap310_pad_gpio15_functions[] = {
+    { 0,    "GPIO", "GPIO15",   PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_gpio14_functions[] = {
+    { 0,    "GPIO", "GPIO14",   PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_gpio13_functions[] = {
+    { 0,    "GPIO", "GPIO13",   PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_gpio12_functions[] = {
+    { 0,    "GPIO", "GPIO12",   PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_gpio11_functions[] = {
+    { 0,    "GPIO", "GPIO11",   PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_gpio7_functions[] = {
+    { 0,    "GPIO", "GPIO7",    PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_gpio6_functions[] = {
+    { 0,    "GPIO", "GPIO6",    PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_gpio4_functions[] = {
+    { 0,    "GPIO", "GPIO4",    PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_gpio3_functions[] = {
+    { 0,    "GPIO", "GPIO3",    PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_gpio2_functions[] = {
+    { 0,    "GPIO", "GPIO2",    PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_gpio1_functions[] = {
+    { 0,    "GPIO", "GPIO1",    PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_gpio0_functions[] = {
+    { 0,    "GPIO", "GPIO0",    PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+};
+
 static const Omap310ChipPadFunction omap310_pad_mpu_boot_functions[] = {
     { 0,    "TC",   "MPU_BOOT", PIN_PAD_INPUT,  -1 },
 };
 
+static const Omap310ChipPadFunction omap310_pad_mcsi2_sync_functions[] = {
+    { 1,    "GPIO", "GPIO7",    PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_gpio9_functions[] = {
+    { 0,    "GPIO", "GPIO9",    PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_gpio8_functions[] = {
+    { 0,    "GPIO", "GPIO8",    PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_mcbsp2_clkr_functions[] = {
+    { 1,    "GPIO", "GPIO11",   PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_mcbsp2_fsr_functions[] = {
+    { 1,    "GPIO", "GPIO12",   PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_uart2_cts_functions[] = {
+    { 2,    "GPIO", "GPIO7",    PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+};
+
 static const Omap310ChipPad omap310_pads[] = {
-    { "MCBSP1_FSX",     20, 12, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                           0 },
-    { "MCBSP1_DX",      20, 15, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                           0 },
-    { "MCBSP1_DR",      -1, 0,  64, 16, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "CAM_EXCLK",      20, 21, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                           0 },
-    { "CAM_LCLK",       20, 24, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                           0 },
-    { "CAM_D7",         20, 27, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                           0 },
-    { "CAM_D6",         24, 0,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                           0 },
-    { "CAM_D5",         24, 3,  64, 21, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "CAM_D4",         24, 6,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                           0 },
-    { "CAM_D3",         24, 9,  64, 23, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "CAM_D2",         24, 12, 64, 24, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "CAM_D1",         24, 15, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                           0 },
-    { "CAM_D0",         24, 18, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                           0 },
-    { "CAM_VS",         24, 21, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                           0 },
-    { "CAM_HS",         24, 24, 64, 28, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "CAM_RSTZ",       24, 27, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                           0 },
-    { "UART3_TX",       28, 0,  -1, 0,  PIN_PAD_PULL_NONE,  0x01,   NULL,                           0 },
-    { "UART3_RX",       28, 3,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                           0 },
-    { "GPIO15",         28, 6,  68, 0,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "GPIO14",         28, 9,  68, 1,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "GPIO13",         28, 12, 68, 2,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "GPIO12",         28, 15, 68, 3,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "GPIO11",         28, 18, 68, 4,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "GPIO7",          28, 21, 68, 5,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "GPIO6",          28, 24, 68, 6,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "GPIO4",          28, 27, 68, 7,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "GPIO3",          32, 0,  68, 8,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "GPIO2",          32, 3,  68, 9,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "GPIO1",          32, 6,  68, 10, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "GPIO0",          32, 9,  68, 11, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "MPUIO5",         32, 12, 68, 12, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "MPUIO4",         32, 15, 68, 13, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "MPUIO2",         32, 18, 68, 14, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "UWIRE_SDI",      36, 0,  68, 18, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "UWIRE_SDO",      36, 3,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                           0 },
-    { "UWIRE_SCLK",     36, 6,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                           0 },
-    { "UWIRE_CS0",      36, 9,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                           0 },
-    { "UWIRE_CS3",      36, 12, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                           0 },
-    { "CONF",           -1, 0,  76, 9,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "TDI",            -1, 0,  76, 10, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "TMS",            -1, 0,  76, 11, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "TCK",            -1, 0,  76, 12, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "TRST",           -1, 0,  76, 13, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "EMU0",           -1, 0,  68, 25, PIN_PAD_PULL_UP,    0x00,   NULL,                           0 },
-    { "EMU1",           -1, 0,  68, 26, PIN_PAD_PULL_UP,    0x00,   NULL,                           0 },
-    { "MPU_BOOT",       36, 27, 68, 27, PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_mpu_boot_functions, ARRAY_SIZE(omap310_pad_mpu_boot_functions) },
-    { "RST_HOST_OUT",   40, 0,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                           0 },
-    { "MCBSP3_CLKX",    40, 3,  68, 29, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "UART1_RTS",      40, 12, -1, 0,  PIN_PAD_PULL_NONE,  0x01,   NULL,                           0 },
-    { "UART1_CTS",      -1, 0,  72, 1,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "UART1_RX",       -1, 0,  72, 2,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "UART1_TX",       40, 21, -1, 0,  PIN_PAD_PULL_NONE,  0x01,   NULL,                           0 },
-    { "MCSI1_DOUT",     40, 24, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                           0 },
-    { "UART3_CLKREQ",   40, 27, 72, 5,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "BCLK",           44, 0,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                           0 },
-    { "MCSI1_SYNC",     44, 3,  72, 7,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "MCSI1_CLK",      44, 6,  72, 8,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "MCSI1_DIN",      44, 9,  72, 9,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "CLK32K_OUT",     44, 12, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                           0 },
-    { "MMC_DAT3",       56, 12, 76, 8,  PIN_PAD_PULL_UP,    0x00,   NULL,                           0 },
-    { "MMC_DAT0",       -1, 0,  72, 16, PIN_PAD_PULL_UP,    0x00,   NULL,                           0 },
-    { "MMC_DAT2",       44, 18, 72, 12, PIN_PAD_PULL_UP,    0x00,   NULL,                           0 },
-    { "MMC_DAT1",       44, 24, 72, 14, PIN_PAD_PULL_UP,    0x00,   NULL,                           0 },
-    { "MMC_CMD",        -1, 0,  72, 15, PIN_PAD_PULL_UP,    0x00,   NULL,                           0 },
-    { "MCSI2_CLK",      48, 3,  72, 17, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "MCSI2_DIN",      48, 6,  72, 18, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "MCSI2_DOUT",     48, 9,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                           0 },
-    { "MCSI2_SYNC",     48, 12, 72, 20, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "UART2_CLKREQ",   48, 18, 72, 22, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "GPIO9",          -1, 0,  72, 23, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "GPIO8",          -1, 0,  72, 24, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "MPUIO3",         -1, 0,  72, 25, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "MCBSP2_DR",      52, 0,  72, 26, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "MCBSP2_FSX",     -1, 0,  72, 27, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "MCBSP2_CLKR",    52, 6,  72, 28, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "MCBSP2_CLKX",    -1, 0,  72, 29, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "MCBSP2_FSR",     52, 12, 72, 30, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "MCBSP2_DOUT",    52, 15, 72, 31, PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "UART2_RX",       52, 18, 76, 0,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "UART2_CTS",      52, 21, 76, 1,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                           0 },
-    { "UART2_RTS",      52, 24, -1, 0,  PIN_PAD_PULL_NONE,  0x01,   NULL,                           0 },
-    { "UART2_TX",       52, 27, -1, 0,  PIN_PAD_PULL_NONE,  0x01,   NULL,                           0 },
-    { "FLASH_CS2",      56, 6,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                           0 },
+    { "MCBSP1_FSX",     20, 12, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
+    { "MCBSP1_DX",      20, 15, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
+    { "MCBSP1_DR",      -1, 0,  64, 16, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "CAM_EXCLK",      20, 21, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
+    { "CAM_LCLK",       20, 24, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
+    { "CAM_D7",         20, 27, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
+    { "CAM_D6",         24, 0,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
+    { "CAM_D5",         24, 3,  64, 21, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "CAM_D4",         24, 6,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
+    { "CAM_D3",         24, 9,  64, 23, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "CAM_D2",         24, 12, 64, 24, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "CAM_D1",         24, 15, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
+    { "CAM_D0",         24, 18, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
+    { "CAM_VS",         24, 21, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
+    { "CAM_HS",         24, 24, 64, 28, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "CAM_RSTZ",       24, 27, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
+    { "UART3_TX",       28, 0,  -1, 0,  PIN_PAD_PULL_NONE,  0x01,   NULL,                               0 },
+    { "UART3_RX",       28, 3,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
+    { "GPIO15",         28, 6,  68, 0,  PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_gpio15_functions,       ARRAY_SIZE(omap310_pad_gpio15_functions) },
+    { "GPIO14",         28, 9,  68, 1,  PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_gpio14_functions,       ARRAY_SIZE(omap310_pad_gpio14_functions) },
+    { "GPIO13",         28, 12, 68, 2,  PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_gpio13_functions,       ARRAY_SIZE(omap310_pad_gpio13_functions) },
+    { "GPIO12",         28, 15, 68, 3,  PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_gpio12_functions,       ARRAY_SIZE(omap310_pad_gpio12_functions) },
+    { "GPIO11",         28, 18, 68, 4,  PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_gpio11_functions,       ARRAY_SIZE(omap310_pad_gpio11_functions) },
+    { "GPIO7",          28, 21, 68, 5,  PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_gpio7_functions,        ARRAY_SIZE(omap310_pad_gpio7_functions) },
+    { "GPIO6",          28, 24, 68, 6,  PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_gpio6_functions,        ARRAY_SIZE(omap310_pad_gpio6_functions) },
+    { "GPIO4",          28, 27, 68, 7,  PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_gpio4_functions,        ARRAY_SIZE(omap310_pad_gpio4_functions) },
+    { "GPIO3",          32, 0,  68, 8,  PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_gpio3_functions,        ARRAY_SIZE(omap310_pad_gpio3_functions) },
+    { "GPIO2",          32, 3,  68, 9,  PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_gpio2_functions,        ARRAY_SIZE(omap310_pad_gpio2_functions) },
+    { "GPIO1",          32, 6,  68, 10, PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_gpio1_functions,        ARRAY_SIZE(omap310_pad_gpio1_functions) },
+    { "GPIO0",          32, 9,  68, 11, PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_gpio0_functions,        ARRAY_SIZE(omap310_pad_gpio0_functions) },
+    { "MPUIO5",         32, 12, 68, 12, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "MPUIO4",         32, 15, 68, 13, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "MPUIO2",         32, 18, 68, 14, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "UWIRE_SDI",      36, 0,  68, 18, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "UWIRE_SDO",      36, 3,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
+    { "UWIRE_SCLK",     36, 6,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
+    { "UWIRE_CS0",      36, 9,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
+    { "UWIRE_CS3",      36, 12, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
+    { "CONF",           -1, 0,  76, 9,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "TDI",            -1, 0,  76, 10, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "TMS",            -1, 0,  76, 11, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "TCK",            -1, 0,  76, 12, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "TRST",           -1, 0,  76, 13, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "EMU0",           -1, 0,  68, 25, PIN_PAD_PULL_UP,    0x00,   NULL,                               0 },
+    { "EMU1",           -1, 0,  68, 26, PIN_PAD_PULL_UP,    0x00,   NULL,                               0 },
+    { "MPU_BOOT",       36, 27, 68, 27, PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_mpu_boot_functions,     ARRAY_SIZE(omap310_pad_mpu_boot_functions) },
+    { "RST_HOST_OUT",   40, 0,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
+    { "MCBSP3_CLKX",    40, 3,  68, 29, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "UART1_RTS",      40, 12, -1, 0,  PIN_PAD_PULL_NONE,  0x01,   NULL,                               0 },
+    { "UART1_CTS",      -1, 0,  72, 1,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "UART1_RX",       -1, 0,  72, 2,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "UART1_TX",       40, 21, -1, 0,  PIN_PAD_PULL_NONE,  0x01,   NULL,                               0 },
+    { "MCSI1_DOUT",     40, 24, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
+    { "UART3_CLKREQ",   40, 27, 72, 5,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "BCLK",           44, 0,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
+    { "MCSI1_SYNC",     44, 3,  72, 7,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "MCSI1_CLK",      44, 6,  72, 8,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "MCSI1_DIN",      44, 9,  72, 9,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "CLK32K_OUT",     44, 12, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
+    { "MMC_DAT3",       56, 12, 76, 8,  PIN_PAD_PULL_UP,    0x00,   NULL,                               0 },
+    { "MMC_DAT0",       -1, 0,  72, 16, PIN_PAD_PULL_UP,    0x00,   NULL,                               0 },
+    { "MMC_DAT2",       44, 18, 72, 12, PIN_PAD_PULL_UP,    0x00,   NULL,                               0 },
+    { "MMC_DAT1",       44, 24, 72, 14, PIN_PAD_PULL_UP,    0x00,   NULL,                               0 },
+    { "MMC_CMD",        -1, 0,  72, 15, PIN_PAD_PULL_UP,    0x00,   NULL,                               0 },
+    { "MCSI2_CLK",      48, 3,  72, 17, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "MCSI2_DIN",      48, 6,  72, 18, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "MCSI2_DOUT",     48, 9,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
+    { "MCSI2_SYNC",     48, 12, 72, 20, PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_mcsi2_sync_functions,   ARRAY_SIZE(omap310_pad_mcsi2_sync_functions) },
+    { "UART2_CLKREQ",   48, 18, 72, 22, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "GPIO9",          -1, 0,  72, 23, PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_gpio9_functions,        ARRAY_SIZE(omap310_pad_gpio9_functions) },
+    { "GPIO8",          -1, 0,  72, 24, PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_gpio8_functions,        ARRAY_SIZE(omap310_pad_gpio8_functions) },
+    { "MPUIO3",         -1, 0,  72, 25, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "MCBSP2_DR",      52, 0,  72, 26, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "MCBSP2_FSX",     -1, 0,  72, 27, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "MCBSP2_CLKR",    52, 6,  72, 28, PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_mcbsp2_clkr_functions,  ARRAY_SIZE(omap310_pad_mcbsp2_clkr_functions) },
+    { "MCBSP2_CLKX",    -1, 0,  72, 29, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "MCBSP2_FSR",     52, 12, 72, 30, PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_mcbsp2_fsr_functions,   ARRAY_SIZE(omap310_pad_mcbsp2_fsr_functions) },
+    { "MCBSP2_DOUT",    52, 15, 72, 31, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "UART2_RX",       52, 18, 76, 0,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "UART2_CTS",      52, 21, 76, 1,  PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_uart2_cts_functions,    ARRAY_SIZE(omap310_pad_uart2_cts_functions) },
+    { "UART2_RTS",      52, 24, -1, 0,  PIN_PAD_PULL_NONE,  0x01,   NULL,                               0 },
+    { "UART2_TX",       52, 27, -1, 0,  PIN_PAD_PULL_NONE,  0x01,   NULL,                               0 },
+    { "FLASH_CS2",      56, 6,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
 };
 
 static const Omap310ChipMmio omap310_mmio[] = {
@@ -248,6 +323,7 @@ static const Omap310ChipWire omap310_wires[] = {
     { OMAP310_CHIP_CLOCK,   "CLKM",             "TIPB_CK",          0,  "TIMER3",           "TIPB_CK",          0 },
     { OMAP310_CHIP_CLOCK,   "CLKM",             "TIPB_CK",          0,  "WDT",              "TIPB_CK",          0 },
     { OMAP310_CHIP_CLOCK,   "CLKM",             "TIPB_CK",          0,  "TC",               "TIPB_CK",          0 },
+    { OMAP310_CHIP_CLOCK,   "CLKM",             "TIPB_CK",          0,  "GPIO",             "TIPB_CK",          0 },
     { OMAP310_CHIP_CLOCK,   "DSP_CLKM",         "DSPXOR_CK",        0,  "UART1",            "CLKIN_DSP",        0 },
     { OMAP310_CHIP_CLOCK,   "DSP_CLKM",         "DSPXOR_CK",        0,  "UART2",            "CLKIN_DSP",        0 },
     { OMAP310_CHIP_CLOCK,   "DSP_CLKM",         "DSPXOR_CK",        0,  "UART3",            "CLKIN_DSP",        0 },

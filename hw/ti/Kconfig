@@ -13,6 +13,10 @@ config TI_DPLL
 config TI_DSP_CLKM
     bool
 
+config TI_GPIO
+    bool
+    select TI_TIPB
+
 config TI_IH
     bool
     select TI_TIPB
@@ -63,6 +67,7 @@ config OMAP310_SOC
     select TI_CONFIG
     select TI_DPLL
     select TI_DSP_CLKM
+    select TI_GPIO
     select TI_IH
     select TI_TC
     select TI_TIMER
