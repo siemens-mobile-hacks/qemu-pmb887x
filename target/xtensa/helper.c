@@ -264,6 +264,34 @@ void xtensa_cpu_do_unaligned_access(CPUState *cs,
                                   addr);
 }
 
+static bool device_cpu_tlb_fill(XtensaCPU *cpu, vaddr address, uint32_t paddr,
+                                int prot, MMUAccessType access_type,
+                                int mmu_idx, bool probe, uintptr_t retaddr)
+{
+    CPUState *cs = CPU(cpu);
+    hwaddr mapped = paddr & TARGET_PAGE_MASK;
+    XtensaMapResult result = cpu->device_ops->map_address(
+        cpu->device_opaque, &mapped, access_type, &prot);
+
+    if (result == XTENSA_MAP_OK) {
+        tlb_set_page(cs, address & TARGET_PAGE_MASK, mapped, prot, mmu_idx,
+                     TARGET_PAGE_SIZE);
+        return true;
+    }
+    if (probe) {
+        return false;
+    }
+    if (result == XTENSA_MAP_RETRY) {
+        cs->exception_index = EXCP_INTERRUPT;
+        cpu_loop_exit_restore(cs, retaddr);
+    }
+    cpu_restore_state(cs, retaddr);
+    HELPER(exception_cause_vaddr)(&cpu->env, cpu->env.pc,
+                                  access_type == MMU_INST_FETCH ?
+                                  INSTRUCTION_FETCH_ERROR_CAUSE :
+                                  LOAD_STORE_ERROR_CAUSE, address);
+}
+
 bool xtensa_cpu_tlb_fill(CPUState *cs, vaddr address, int size,
                          MMUAccessType access_type, int mmu_idx,
                          bool probe, uintptr_t retaddr)
@@ -279,6 +307,10 @@ bool xtensa_cpu_tlb_fill(CPUState *cs, vaddr address, int size,
                   ", %d, %d) -> %08x, ret = %d\n",
                   __func__, address, access_type, mmu_idx, paddr, ret);
 
+    if (ret == 0 && XTENSA_CPU(cs)->device_ops) {
+        return device_cpu_tlb_fill(XTENSA_CPU(cs), address, paddr, access,
+                                   access_type, mmu_idx, probe, retaddr);
+    }
     if (ret == 0) {
         tlb_set_page(cs,
                      address & TARGET_PAGE_MASK,

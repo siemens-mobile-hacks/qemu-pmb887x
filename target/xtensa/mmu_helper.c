@@ -915,6 +915,9 @@ static int get_physical_addr_region(CPUXtensaState *env,
         xtensa_tlb_get_entry(env, dtlb, wi, ei);
 
     *access = region_attr_to_access(entry->attr);
+    if (env->config->reserved_region_attributes & (1 << entry->attr)) {
+        *access = 0;
+    }
     if (!is_access_granted(*access, is_write)) {
         return dtlb ?
             (is_write ?

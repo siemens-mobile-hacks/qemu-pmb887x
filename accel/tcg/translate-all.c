@@ -291,14 +291,11 @@ typedef struct IOContextCache {
 
 static __thread IOContextCache io_context_cache;
 
-bool cpu_get_io_context(CPUState *cpu, uint64_t *pc, uint64_t *lr)
+const uint64_t *cpu_get_io_insn_data(CPUState *cpu)
 {
     IOContextCache *cache = &io_context_cache;
     unsigned tb_flush_count = qatomic_read(&tb_ctx.tb_flush_count);
 
-    if (!cpu->cc->tcg_ops->get_io_context) {
-        return false;
-    }
     if (cache->host_pc != cpu->mem_io_pc ||
         cache->tb_flush_count != tb_flush_count) {
         cache->host_pc = cpu->mem_io_pc;
@@ -306,10 +303,21 @@ bool cpu_get_io_context(CPUState *cpu, uint64_t *pc, uint64_t *lr)
         cache->found = cpu_unwind_state_data(cpu, cache->host_pc,
                                              cache->data);
     }
-    if (!cache->found) {
+    return cache->found ? cache->data : NULL;
+}
+
+bool cpu_get_io_context(CPUState *cpu, uint64_t *pc, uint64_t *lr)
+{
+    const uint64_t *data;
+
+    if (!cpu->cc->tcg_ops->get_io_context) {
         return false;
     }
-    cpu->cc->tcg_ops->get_io_context(cpu, cache->data, pc, lr);
+    data = cpu_get_io_insn_data(cpu);
+    if (!data) {
+        return false;
+    }
+    cpu->cc->tcg_ops->get_io_context(cpu, data, pc, lr);
     return true;
 }
 

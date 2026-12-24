@@ -85,7 +85,7 @@ void cpu_check_watchpoint(CPUState *cpu, vaddr addr, vaddr len,
     }
 
     if (cpu->cc->tcg_ops->adjust_watchpoint_address) {
-        /* this is currently used only by ARM BE32 */
+        /* this is currently used only by ARM BE32 and Xtensa */
         addr = cpu->cc->tcg_ops->adjust_watchpoint_address(cpu, addr, len);
     }
 

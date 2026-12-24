@@ -33,14 +33,20 @@
 #include "system/memory.h"
 #include "qemu/atomic.h"
 #include "qemu/timer.h"
-
 #ifndef CONFIG_USER_ONLY
+#include "device_cpu.h"
 
 void HELPER(update_ccount)(CPUXtensaState *env)
 {
     XtensaCPU *cpu = env_archcpu(env);
-    uint64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    uint64_t now;
 
+    if (cpu->device_ops) {
+        xtensa_device_cpu_update_ccount(env);
+        return;
+    }
+
+    now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     env->ccount_time = now;
     env->sregs[CCOUNT] = env->ccount_base +
         (uint32_t)clock_ns_to_ticks(cpu->clock, now - env->time_base);
@@ -49,6 +55,11 @@ void HELPER(update_ccount)(CPUXtensaState *env)
 void HELPER(wsr_ccount)(CPUXtensaState *env, uint32_t v)
 {
     int i;
+
+    if (env_archcpu(env)->device_ops) {
+        xtensa_device_cpu_write_ccount(env, v);
+        return;
+    }
 
     HELPER(update_ccount)(env);
     env->ccount_base += v - env->sregs[CCOUNT];
@@ -61,6 +72,11 @@ void HELPER(update_ccompare)(CPUXtensaState *env, uint32_t i)
 {
     XtensaCPU *cpu = env_archcpu(env);
     uint64_t dcc;
+
+    if (cpu->device_ops) {
+        xtensa_device_cpu_update_ccompare(env, i);
+        return;
+    }
 
     qatomic_and(&env->sregs[INTSET],
                ~(1u << env->config->timerint[i]));

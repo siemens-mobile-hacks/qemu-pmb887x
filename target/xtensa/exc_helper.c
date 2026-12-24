@@ -87,6 +87,9 @@ void HELPER(debug_exception)(CPUXtensaState *env, uint32_t pc, uint32_t cause)
 {
     unsigned level = env->config->debug_level;
 
+    if (env->config->get_debug_cause) {
+        cause = env->config->get_debug_cause(env, pc, cause);
+    }
     env->pc = pc;
     env->sregs[DEBUGCAUSE] = cause;
     env->sregs[EPC1 + level - 1] = pc;

@@ -261,7 +261,8 @@ struct TCGCPUOps {
                                            int mmu_idx, uintptr_t retaddr);
 
     /**
-     * @adjust_watchpoint_address: hack for cpu_check_watchpoint (used by ARM)
+     * @adjust_watchpoint_address: hack for cpu_check_watchpoint (used by ARM
+     * and Xtensa)
      */
     vaddr (*adjust_watchpoint_address)(CPUState *cpu, vaddr addr, int len);
 

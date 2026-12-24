@@ -31,6 +31,7 @@
 #include "qemu/osdep.h"
 
 #include "cpu.h"
+#include "device_cpu.h"
 #include "tcg/tcg-op.h"
 #include "qemu/log.h"
 #include "qemu/qemu-print.h"
@@ -40,6 +41,7 @@
 #include "exec/helper-proto.h"
 #include "exec/helper-gen.h"
 #include "exec/log.h"
+#include "hifi.h"
 #ifndef CONFIG_USER_ONLY
 #include "semihosting/semihost.h"
 #endif
@@ -72,6 +74,8 @@ struct DisasContext {
 
     unsigned cpenable;
 
+    /* Address registers that the TB has changed so far */
+    uint32_t written_registers;
     uint32_t op_flags;
     xtensa_insnbuf_word insnbuf[MAX_INSNBUF_LENGTH];
     xtensa_insnbuf_word slotbuf[MAX_INSNBUF_LENGTH];
@@ -431,6 +435,7 @@ static void gen_brcond(DisasContext *dc, TCGCond cond,
     tcg_gen_brcond_i32(cond, t0, t1, label);
     gen_jumpi_check_loop_end(dc, 0);
     gen_set_label(label);
+    translator_count_cycles(&dc->base, dc->config->taken_branch_cycles, true);
     gen_jumpi(dc, addr, 1);
 }
 
@@ -839,9 +844,10 @@ static void disas_xtensa_insn(CPUXtensaState *env, DisasContext *dc)
     int slot, slots;
     unsigned i;
     uint32_t op_flags = 0;
-    struct slot_prop slot_prop[MAX_INSN_SLOTS];
+    QEMU_UNINITIALIZED struct slot_prop slot_prop[MAX_INSN_SLOTS];
     struct slot_prop *ordered[MAX_INSN_SLOTS];
-    struct opcode_arg_copy arg_copy[MAX_INSN_SLOTS * MAX_OPCODE_ARGS];
+    QEMU_UNINITIALIZED struct opcode_arg_copy
+        arg_copy[MAX_INSN_SLOTS * MAX_OPCODE_ARGS];
     unsigned n_arg_copy = 0;
     uint32_t debug_cause = 0;
     uint32_t windowed_register = 0;
@@ -859,6 +865,15 @@ static void disas_xtensa_insn(CPUXtensaState *env, DisasContext *dc)
     dc->base.pc_next = dc->pc + len;
     for (i = 1; i < len; ++i) {
         b[i] = translator_ldub(env, &dc->base, dc->pc + i);
+    }
+    if (dc->config->translate_insn) {
+        uint32_t code = ldl_le_p(b) & MAKE_64BIT_MASK(0, len * 8);
+
+        if (dc->config->translate_insn(env, dc, code)) {
+            return;
+        }
+        stl_le_p(b, dc->config->normalize_insn(code));
+        len = xtensa_op0_insn_len(dc, b[0]);
     }
     xtensa_insnbuf_from_chars(isa, dc->insnbuf, b, len);
     fmt = xtensa_format_decode(isa, dc->insnbuf);
@@ -902,6 +917,9 @@ static void disas_xtensa_insn(CPUXtensaState *env, DisasContext *dc)
                                              dc->slotbuf, &v);
                     xtensa_operand_decode(isa, opc, opnd, &v);
                     windowed_register |= 1u << v;
+                    if (xtensa_operand_inout(isa, opc, opnd) != 'i') {
+                        dc->written_registers |= 1u << v;
+                    }
                 }
             }
             if (xtensa_operand_is_visible(isa, opc, opnd)) {
@@ -7668,3 +7686,5 @@ const XtensaOpcodeTranslators xtensa_fpu_opcodes = {
     .num_opcodes = ARRAY_SIZE(fpu_ops),
     .opcode = fpu_ops,
 };
+
+#include "translate-t1050.c.inc"

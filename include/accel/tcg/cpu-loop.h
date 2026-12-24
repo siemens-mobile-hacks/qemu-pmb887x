@@ -46,6 +46,14 @@ bool cpu_unwind_state_data(CPUState *cpu, uintptr_t host_pc, uint64_t *data);
 bool cpu_restore_state(CPUState *cpu, uintptr_t host_pc);
 
 /**
+ * cpu_get_io_insn_data:
+ * @cpu: the cpu context
+ * @return: the unwind state of the instruction at @cpu->mem_io_pc, valid until
+ * the next call, or NULL if that is not in translated code
+ */
+const uint64_t *cpu_get_io_insn_data(CPUState *cpu);
+
+/**
  * cpu_get_io_context:
  * @cpu: the cpu context
  * @pc: the PC of the instruction at @cpu->mem_io_pc

@@ -32,6 +32,7 @@
 #include "qemu/cutils.h"
 #include "qapi/error.h"
 #include "exec/cpu-defs.h"
+#include "exec/target_page.h"
 #include "cpu.h"
 #include "fpu/softfloat.h"
 #include "qemu/module.h"
@@ -40,6 +41,7 @@
 #include "accel/tcg/cpu-ops.h"
 #ifndef CONFIG_USER_ONLY
 #include "system/memory.h"
+#include "device_cpu.h"
 #endif
 
 
@@ -206,6 +208,9 @@ static void xtensa_cpu_reset_hold(Object *obj, ResetType type)
 
 #ifndef CONFIG_USER_ONLY
     reset_mmu(env);
+    if (env->config->reset) {
+        env->config->reset(env);
+    }
     cs->halted = env->runstall;
 #endif
     /* For inf * 0 + NaN, return the input NaN */
@@ -262,6 +267,17 @@ const char *xtensa_exception_name(int excp)
     return STR_ARRAY_ELEM_OR_NULL(excp_names, excp) ?: "unknown";
 }
 
+#ifndef CONFIG_USER_ONLY
+static void xtensa_cpu_clock_update(void *opaque, ClockEvent event)
+{
+    XtensaCPU *cpu = opaque;
+
+    if (cpu->device_ops && CPU(cpu)->created) {
+        tcg_device_cpu_set_period(CPU(cpu), clock_get(cpu->clock));
+    }
+}
+#endif
+
 static void xtensa_cpu_realizefn(DeviceState *dev, Error **errp)
 {
     CPUState *cs = CPU(dev);
@@ -278,6 +294,9 @@ static void xtensa_cpu_realizefn(DeviceState *dev, Error **errp)
     address_space_init(env->address_space_er, env->system_er, "ER");
 
     xtensa_irq_init(&XTENSA_CPU(dev)->env);
+    if (XTENSA_CPU(dev)->device_ops) {
+        tcg_device_cpu_new(cs, &xtensa_device_cpu_ops);
+    }
 #endif
 
     cpu_common_realize(cs, &local_err);
@@ -288,7 +307,16 @@ static void xtensa_cpu_realizefn(DeviceState *dev, Error **errp)
 
     cs->gdb_num_regs = xcc->config->gdb_regmap.num_regs;
 
+#ifndef CONFIG_USER_ONLY
+    if (XTENSA_CPU(dev)->device_ops) {
+        tcg_device_cpu_init(cs);
+        tcg_device_cpu_set_period(cs, clock_get(XTENSA_CPU(dev)->clock));
+    } else {
+        qemu_init_vcpu(cs);
+    }
+#else
     qemu_init_vcpu(cs);
+#endif
 
     xcc->parent_realize(dev, errp);
 }
@@ -302,7 +330,8 @@ static void xtensa_cpu_initfn(Object *obj)
     env->config = xcc->config;
 
 #ifndef CONFIG_USER_ONLY
-    cpu->clock = qdev_init_clock_in(DEVICE(obj), "clk-in", NULL, cpu, 0);
+    cpu->clock = qdev_init_clock_in(DEVICE(obj), "clk-in",
+                                    xtensa_cpu_clock_update, cpu, ClockUpdate);
     clock_set_hz(cpu->clock, env->config->clock_freq_khz * 1000);
 #endif
 }
@@ -320,7 +349,7 @@ XtensaCPU *xtensa_cpu_create_with_clock(const char *cpu_type, Clock *cpu_refclk)
 
 #ifndef CONFIG_USER_ONLY
 static const VMStateDescription vmstate_xtensa_cpu = {
-    .name = "cpu",
+    .name = "xtensa-cpu",
     .unmigratable = 1,
 };
 
@@ -353,6 +382,7 @@ static const TCGCPUOps xtensa_tcg_ops = {
     .do_transaction_failed = xtensa_cpu_do_transaction_failed,
     .do_unaligned_access = xtensa_cpu_do_unaligned_access,
     .debug_check_breakpoint = xtensa_debug_check_breakpoint,
+    .adjust_watchpoint_address = xtensa_adjust_watchpoint_address,
     .debug_check_watchpoint = xtensa_debug_check_watchpoint,
 #endif /* !CONFIG_USER_ONLY */
 };
