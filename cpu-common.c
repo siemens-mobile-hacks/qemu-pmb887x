@@ -63,7 +63,7 @@ int cpu_get_free_index(void)
     int max_cpu_index = 0;
 
     CPU_FOREACH(some_cpu) {
-        if (some_cpu->cpu_index >= max_cpu_index) {
+        if (!some_cpu->device_cpu && some_cpu->cpu_index >= max_cpu_index) {
             max_cpu_index = some_cpu->cpu_index + 1;
         }
     }
@@ -78,19 +78,45 @@ unsigned int cpu_list_generation_id_get(void)
     return cpu_list_generation_id;
 }
 
+/* Out of the range of the vCPUs of any machine */
+#define DEVICE_CPU_INDEX_BASE 0x10000
+
+/* The CPUs of devices follow the vCPUs of the machine, whoever comes first. */
+static CPUState *cpu_list_first_device_cpu(void)
+{
+    CPUState *some_cpu;
+
+    CPU_FOREACH(some_cpu) {
+        if (some_cpu->device_cpu) {
+            return some_cpu;
+        }
+    }
+    return NULL;
+}
+
 void cpu_list_add(CPUState *cpu)
 {
     static bool cpu_index_auto_assigned;
+    static int next_device_cpu_index = DEVICE_CPU_INDEX_BASE;
+    CPUState *device_cpu;
 
     QEMU_LOCK_GUARD(&qemu_cpu_list_lock);
-    if (cpu->cpu_index == UNASSIGNED_CPU_INDEX) {
+    if (cpu->device_cpu) {
+        cpu->cpu_index = next_device_cpu_index++;
+    } else if (cpu->cpu_index == UNASSIGNED_CPU_INDEX) {
         cpu_index_auto_assigned = true;
         cpu->cpu_index = cpu_get_free_index();
         assert(cpu->cpu_index != UNASSIGNED_CPU_INDEX);
     } else {
         assert(!cpu_index_auto_assigned);
     }
-    QTAILQ_INSERT_TAIL_RCU(&cpus_queue, cpu, node);
+
+    device_cpu = cpu_list_first_device_cpu();
+    if (device_cpu && !cpu->device_cpu) {
+        QTAILQ_INSERT_BEFORE_RCU(device_cpu, cpu, node);
+    } else {
+        QTAILQ_INSERT_TAIL_RCU(&cpus_queue, cpu, node);
+    }
     cpu_list_generation_id++;
 }
 

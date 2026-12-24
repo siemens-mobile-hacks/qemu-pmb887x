@@ -561,9 +561,11 @@ void qemu_timer_notify_cb(void *opaque, QEMUClockType type)
     }
 
     if (qemu_virtual_timers_on_vcpu) {
-        if (cpu_clock_owner && qatomic_read(&current_cpu->running)) {
-            cpu_clock_owner_shorten_budget();
-        } else if (!qemu_in_vcpu_thread() && first_cpu) {
+        if (cpu_clock_owner) {
+            if (qatomic_read(&current_cpu->running)) {
+                cpu_clock_owner_shorten_budget();
+            }
+        } else if (first_cpu) {
             cpu_clock_owner_shorten_budget();
             cpu_clock_owner_wake();
             qemu_cond_broadcast(first_cpu->halt_cond);

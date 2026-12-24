@@ -941,9 +941,9 @@ static void tb_unlink_jump(TranslationBlock *orig, int n_orig)
     qemu_spin_unlock(&dest->jmp_lock);
 }
 
-void tb_unlink_cross_page_jumps(void)
+void tb_unlink_cross_page_jumps(CPUState *cpu)
 {
-    if (!tcg_cross_page_links) {
+    if (!tcg_cross_page_links || cpu->device_cpu) {
         return;
     }
 

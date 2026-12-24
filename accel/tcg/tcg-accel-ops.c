@@ -224,7 +224,7 @@ static int tcg_insert_gdbstub_breakpoint(CPUState *cs, GdbBreakpointType type,
     case GDB_BREAKPOINT_SW:
     case GDB_BREAKPOINT_HW:
         CPU_FOREACH(cpu) {
-            if (cpu->runner) {
+            if (cpu_is_in_device(cpu)) {
                 continue;
             }
             err = cpu_breakpoint_insert(cpu, addr, BP_GDB, NULL);
@@ -237,6 +237,9 @@ static int tcg_insert_gdbstub_breakpoint(CPUState *cs, GdbBreakpointType type,
     case GDB_WATCHPOINT_READ:
     case GDB_WATCHPOINT_ACCESS:
         CPU_FOREACH(cpu) {
+            if (cpu_is_in_device(cpu)) {
+                continue;
+            }
             err = cpu_watchpoint_insert(cpu, addr, len,
                                         xlat_gdb_type(cpu, type), NULL);
             if (err) {
@@ -259,7 +262,7 @@ static int tcg_remove_gdbstub_breakpoint(CPUState *cs, GdbBreakpointType type,
     case GDB_BREAKPOINT_SW:
     case GDB_BREAKPOINT_HW:
         CPU_FOREACH(cpu) {
-            if (cpu->runner) {
+            if (cpu_is_in_device(cpu)) {
                 continue;
             }
             err = cpu_breakpoint_remove(cpu, addr, BP_GDB);
@@ -272,6 +275,9 @@ static int tcg_remove_gdbstub_breakpoint(CPUState *cs, GdbBreakpointType type,
     case GDB_WATCHPOINT_READ:
     case GDB_WATCHPOINT_ACCESS:
         CPU_FOREACH(cpu) {
+            if (cpu_is_in_device(cpu)) {
+                continue;
+            }
             err = cpu_watchpoint_remove(cpu, addr, len,
                                         xlat_gdb_type(cpu, type));
             if (err) {

@@ -448,7 +448,9 @@ struct qemu_work_item;
  *   See TranslationBlock::TCG CF_CLUSTER_MASK.
  * @runner: vCPU whose thread executes this CPU through cpu_exec_nested(),
  *   or NULL if the CPU has a thread of its own.
- * @nested_tcg_ctx: TCG context of a CPU with a @runner.
+ * @device_cpu: thread and clock of a CPU inside a device, see
+ *   tcg_device_cpu_new(), or NULL for a vCPU of the machine.
+ * @own_tcg_ctx: TCG context of a CPU with a @runner or a @device_cpu.
  * @start_powered_off: Indicates whether the CPU starts in powered-off state.
  * @tcg_cflags: Pre-computed cflags for this cpu.
  * @nr_threads: Number of threads within this CPU core.
@@ -557,7 +559,8 @@ struct CPUState {
     struct CPUJumpCache *tb_jmp_cache;
 
     CPUState *runner;
-    struct TCGContext *nested_tcg_ctx;
+    struct TCGDeviceCPU *device_cpu;
+    struct TCGContext *own_tcg_ctx;
 
     GArray *gdb_regs;
     int gdb_num_regs;
@@ -670,6 +673,12 @@ extern CPUTailQ cpus_queue;
 #define CPU_FOREACH(cpu) QTAILQ_FOREACH_RCU(cpu, &cpus_queue, node)
 #define CPU_FOREACH_SAFE(cpu, next_cpu) \
     QTAILQ_FOREACH_SAFE_RCU(cpu, &cpus_queue, node, next_cpu)
+
+/* A CPU inside a device, not a vCPU of the machine */
+static inline bool cpu_is_in_device(const CPUState *cpu)
+{
+    return cpu->runner || cpu->device_cpu;
+}
 
 extern __thread CPUState *current_cpu;
 

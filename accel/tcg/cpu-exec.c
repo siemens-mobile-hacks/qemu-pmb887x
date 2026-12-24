@@ -953,6 +953,7 @@ static inline bool cpu_handle_interrupt(CPUState *cpu,
         icount_exit_request(cpu) || cpu_cycle_budget_expired(cpu)) {
 #ifndef CONFIG_USER_ONLY
         if (cpu_cycle_budget_expired(cpu) && qemu_virtual_timers_on_vcpu &&
+            !cpu->device_cpu &&
             cpu->exception_index == -1 && tcg_vcpu_timers_continue_exec(cpu)) {
             *last_tb = NULL;
             return false;
@@ -1209,7 +1210,7 @@ int cpu_exec_nested(CPUState *cpu)
     process_queued_cpu_work(cpu);
 
     RCU_READ_LOCK_GUARD();
-    tcg_ctx = cpu->nested_tcg_ctx;
+    tcg_ctx = cpu->own_tcg_ctx;
     if (unlikely(sigsetjmp(cpu->jmp_env, 0) != 0)) {
         /* A TLB fault during translation leaves its pages locked. */
         if (tcg_ctx->gen_tb) {
@@ -1243,8 +1244,8 @@ void tcg_nested_cpu_init(CPUState *cpu)
     tcg_cflags_set(cpu, (cpu->cluster_index << CF_CLUSTER_SHIFT) |
                         CF_COUNT_CYCLES);
 
-    cpu->nested_tcg_ctx = tcg_context_new_nested();
-    tcg_ctx = cpu->nested_tcg_ctx;
+    cpu->own_tcg_ctx = tcg_context_new_empty();
+    tcg_ctx = cpu->own_tcg_ctx;
     cpu->cc->tcg_ops->initialize();
     tcg_ctx = thread_ctx;
     cpu->created = true;
@@ -1255,7 +1256,7 @@ bool tcg_exec_realizefn(CPUState *cpu, Error **errp)
 {
     static bool tcg_target_initialized;
 
-    if (!tcg_target_initialized) {
+    if (!tcg_target_initialized && !cpu_is_in_device(cpu)) {
         /* Check mandatory TCGCPUOps handlers */
         const TCGCPUOps *tcg_ops = cpu->cc->tcg_ops;
 #ifndef CONFIG_USER_ONLY

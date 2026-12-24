@@ -1301,7 +1301,7 @@ void tcg_register_thread(void)
     tcg_ctx = s;
 }
 
-TCGContext *tcg_context_new_nested(void)
+TCGContext *tcg_context_new_empty(void)
 {
     TCGContext *s = g_malloc(sizeof(*s));
     int env_globals = temp_idx(tcgv_ptr_temp(tcg_env)) + 1;

@@ -46,12 +46,12 @@ void tcg_init(size_t tb_size, int splitwx, unsigned max_threads);
 void tcg_register_thread(void);
 
 /**
- * tcg_context_new_nested: Create a TCG context for a CPU with a runner
+ * tcg_context_new_empty: Create a TCG context for a CPU inside a device
  *
  * The context has no globals except env, so that another architecture can
- * register its own.  MachineClass::tcg_nested_cpus reserves it.
+ * register its own.  MachineClass::tcg_device_cpus reserves it.
  */
-struct TCGContext *tcg_context_new_nested(void);
+struct TCGContext *tcg_context_new_empty(void);
 
 /**
  * tcg_prologue_init(): Generate the code for the TCG prologue

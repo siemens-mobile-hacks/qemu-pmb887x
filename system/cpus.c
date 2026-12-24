@@ -102,7 +102,7 @@ bool all_cpu_threads_idle(void)
     CPUState *cpu;
 
     CPU_FOREACH(cpu) {
-        if (!cpu_thread_is_idle(cpu)) {
+        if (!cpu->device_cpu && !cpu_thread_is_idle(cpu)) {
             return false;
         }
     }
@@ -472,7 +472,9 @@ void cpus_kick_thread(CPUState *cpu)
 
 void qemu_cpu_kick(CPUState *cpu)
 {
-    cpu_clock_owner_wake();
+    if (!cpu->device_cpu) {
+        cpu_clock_owner_wake();
+    }
     qemu_cond_broadcast(cpu->halt_cond);
     if (cpus_accel->kick_vcpu_thread) {
         cpus_accel->kick_vcpu_thread(cpu);

@@ -567,7 +567,7 @@ int gdb_continue_partial(char *newstates)
     if (!runstate_needs_reset()) {
         bool step_requested = false;
         CPU_FOREACH(cpu) {
-            if (newstates[cpu->cpu_index] == 's') {
+            if (!cpu_is_in_device(cpu) && newstates[cpu->cpu_index] == 's') {
                 step_requested = true;
                 break;
             }
@@ -578,6 +578,9 @@ int gdb_continue_partial(char *newstates)
         }
 
         CPU_FOREACH(cpu) {
+            if (cpu_is_in_device(cpu)) {
+                continue;
+            }
             switch (newstates[cpu->cpu_index]) {
             case 0:
             case 1:
@@ -600,6 +603,11 @@ int gdb_continue_partial(char *newstates)
         }
     }
     if (flag) {
+        CPU_FOREACH(cpu) {
+            if (cpu->device_cpu) {
+                cpu_resume(cpu);
+            }
+        }
         qemu_clock_enable(QEMU_CLOCK_VIRTUAL, true);
     }
     return res;

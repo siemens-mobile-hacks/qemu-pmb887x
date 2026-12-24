@@ -318,14 +318,14 @@ void page_init(void)
     page_table_config_init();
 }
 
-/* CPUs with a runner have TBs of their own and do not count. */
+/* CPUs of devices have TBs of their own and do not count. */
 static bool tcg_has_several_vcpus(void)
 {
     CPUState *cpu;
     int count = 0;
 
     CPU_FOREACH(cpu) {
-        count += cpu->runner == NULL;
+        count += !cpu_is_in_device(cpu);
     }
     return count > 1;
 }
@@ -353,7 +353,7 @@ static int setjmp_gen_code(CPUArchState *env, TranslationBlock *tb,
     tcg_ctx->cpu = NULL;
     *max_insns = tb->icount;
     /* Every vCPU runs the TBs, so only a lone vCPU fixes their env */
-    if (cs->runner || !tcg_has_several_vcpus()) {
+    if (cpu_is_in_device(cs) || !tcg_has_several_vcpus()) {
         tcg_ctx->tb_env = env;
     }
 

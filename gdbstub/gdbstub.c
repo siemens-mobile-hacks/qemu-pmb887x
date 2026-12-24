@@ -242,7 +242,7 @@ static CPUState *find_cpu(uint32_t thread_id)
     CPUState *cpu;
 
     CPU_FOREACH(cpu) {
-        if (gdb_get_cpu_index(cpu) == thread_id) {
+        if (!cpu_is_in_device(cpu) && gdb_get_cpu_index(cpu) == thread_id) {
             return cpu;
         }
     }
@@ -255,7 +255,7 @@ CPUState *gdb_get_first_cpu_in_process(GDBProcess *process)
     CPUState *cpu;
 
     CPU_FOREACH(cpu) {
-        if (gdb_get_cpu_pid(cpu) == process->pid) {
+        if (!cpu_is_in_device(cpu) && gdb_get_cpu_pid(cpu) == process->pid) {
             return cpu;
         }
     }
@@ -269,7 +269,7 @@ static CPUState *gdb_next_cpu_in_process(CPUState *cpu)
     cpu = CPU_NEXT(cpu);
 
     while (cpu) {
-        if (!cpu->runner && gdb_get_cpu_pid(cpu) == pid) {
+        if (!cpu_is_in_device(cpu) && gdb_get_cpu_pid(cpu) == pid) {
             break;
         }
 
@@ -285,7 +285,7 @@ static CPUState *gdb_next_attached_cpu(CPUState *cpu)
     cpu = CPU_NEXT(cpu);
 
     while (cpu) {
-        if (!cpu->runner && gdb_get_cpu_process(cpu)->attached) {
+        if (!cpu_is_in_device(cpu) && gdb_get_cpu_process(cpu)->attached) {
             break;
         }
 
@@ -751,7 +751,9 @@ static int gdb_handle_vcont(const char *p)
 
     /* mark valid CPUs with 1 */
     CPU_FOREACH(cpu) {
-        newstates[cpu->cpu_index] = 1;
+        if (!cpu_is_in_device(cpu)) {
+            newstates[cpu->cpu_index] = 1;
+        }
     }
 
     /*

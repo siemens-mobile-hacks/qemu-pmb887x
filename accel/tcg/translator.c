@@ -200,6 +200,15 @@ void translator_refund_cycles(uint32_t cycles)
     tcg_gen_st_i32(count, tcg_env, offset);
 }
 
+/*
+ * The links to other pages are kept for the vCPU of the machine: a CPU of a
+ * device has its own address map and translates in its own thread.
+ */
+static bool translator_has_cross_page_links(void)
+{
+    return tcg_cross_page_links && !tcg_ctx->cpu->device_cpu;
+}
+
 bool translator_enter_far_page(CPUArchState *env, DisasContextBase *db,
                                vaddr page)
 {
@@ -213,7 +222,7 @@ bool translator_enter_far_page(CPUArchState *env, DisasContextBase *db,
     if (tb->is_page1_far) {
         return tb->page1_vaddr == page;
     }
-    if (!tcg_cross_page_links || tb_page_addr0(tb) == -1 ||
+    if (!translator_has_cross_page_links() || tb_page_addr0(tb) == -1 ||
         db->host_addr[1] != NULL || db->plugin_enabled ||
         !QTAILQ_EMPTY(&env_cpu(env)->breakpoints)) {
         return false;
@@ -251,7 +260,7 @@ bool translator_use_goto_tb(DisasContextBase *db, vaddr dest)
     if (use_cross_page_goto_tb() || translator_is_same_page(db, dest)) {
         return true;
     }
-    return tcg_cross_page_links &&
+    return translator_has_cross_page_links() &&
            !(tb_cflags(db->tb) & (CF_PCREL | CF_MEMORY_TIMING));
 }
 
@@ -259,7 +268,7 @@ static GPtrArray *translator_lookup_links;
 
 bool translator_use_lookup_links(DisasContextBase *db)
 {
-    return tcg_cross_page_links &&
+    return translator_has_cross_page_links() &&
            !(tb_cflags(db->tb) & (CF_PCREL | CF_MEMORY_TIMING | CF_NO_GOTO_TB));
 }
 
@@ -279,7 +288,7 @@ TBLookupLink *translator_lookup_link_new(DisasContextBase *db)
 
 void translator_return_link_push(DisasContextBase *db)
 {
-    if (tcg_cross_page_links) {
+    if (translator_has_cross_page_links()) {
         tcg_gen_return_link_push(translator_lookup_link_new(db));
     }
 }

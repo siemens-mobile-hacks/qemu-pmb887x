@@ -43,17 +43,24 @@ static CPUState *rr_next_vcpu(CPUState *cpu)
 {
     do {
         cpu = CPU_NEXT(cpu);
-    } while (cpu && cpu->runner);
+    } while (cpu && cpu_is_in_device(cpu));
     return cpu;
 }
 
-/* Kick all RR vCPUs */
-void rr_kick_vcpu_thread(CPUState *unused)
+/* Kick all RR vCPUs, or a CPU of a device alone */
+void rr_kick_vcpu_thread(CPUState *kicked)
 {
     CPUState *cpu;
 
+    if (kicked->device_cpu) {
+        tcg_kick_vcpu_thread(kicked);
+        return;
+    }
+
     CPU_FOREACH(cpu) {
-        tcg_kick_vcpu_thread(cpu);
+        if (!cpu->device_cpu) {
+            tcg_kick_vcpu_thread(cpu);
+        }
     };
 }
 
@@ -132,7 +139,9 @@ static void rr_wait_io_event(void)
     rr_start_kick_timer();
 
     CPU_FOREACH(cpu) {
-        qemu_process_cpu_events_common(cpu);
+        if (!cpu->device_cpu) {
+            qemu_process_cpu_events_common(cpu);
+        }
     }
 }
 
@@ -145,7 +154,7 @@ static void rr_deal_with_unplugged_cpus(void)
     CPUState *cpu;
 
     CPU_FOREACH(cpu) {
-        if (cpu->unplug && !cpu_can_run(cpu)) {
+        if (!cpu->device_cpu && cpu->unplug && !cpu_can_run(cpu)) {
             tcg_cpu_destroy(cpu);
             break;
         }
@@ -217,6 +226,9 @@ static void *rr_cpu_thread_fn(void *arg)
 
         /* process any pending work */
         CPU_FOREACH(cpu) {
+            if (cpu->device_cpu) {
+                continue;
+            }
             current_cpu = cpu;
             qemu_process_cpu_events_common(cpu);
         }
