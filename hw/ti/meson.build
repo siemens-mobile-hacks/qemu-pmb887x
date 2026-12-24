@@ -4,6 +4,7 @@ system_ss.add(when: 'CONFIG_TI_DPLL', if_true: files('dpll/dpll.c', 'dpll/regs.c
 system_ss.add(when: 'CONFIG_TI_DSP_CLKM', if_true: files('dsp-clkm/dsp-clkm.c', 'dsp-clkm/regs.c'))
 system_ss.add(when: 'CONFIG_TI_DMA', if_true: files('dma/dma.c', 'dma/regs.c'))
 system_ss.add(when: 'CONFIG_TI_GPIO', if_true: files('gpio/gpio.c', 'gpio/regs.c'))
+system_ss.add(when: 'CONFIG_TI_I2C', if_true: files('i2c/i2c.c', 'i2c/regs.c'))
 system_ss.add(when: 'CONFIG_TI_IH', if_true: files('ih/ih.c', 'ih/regs.c'))
 system_ss.add(when: 'CONFIG_TI_LCDC', if_true: files('lcdc/lcdc.c', 'lcdc/regs.c'))
 system_ss.add(when: 'CONFIG_TI_MCBSP', if_true: files('mcbsp/mcbsp.c', 'mcbsp/regs.c'))

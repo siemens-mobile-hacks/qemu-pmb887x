@@ -21,6 +21,12 @@ config TI_GPIO
     bool
     select TI_TIPB
 
+config TI_I2C
+    bool
+    select TI_TIPB
+    select I2C
+    select PIN_GROUP
+
 config TI_IH
     bool
     select TI_TIPB
@@ -94,6 +100,7 @@ config OMAP310_SOC
     select TI_DSP_CLKM
     select TI_DMA
     select TI_GPIO
+    select TI_I2C
     select TI_IH
     select TI_LCDC
     select TI_MCBSP

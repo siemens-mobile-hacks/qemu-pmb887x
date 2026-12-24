@@ -17,6 +17,8 @@ static const int omap310_uart1_irqs[] = { 46 };
 
 static const int omap310_uart2_irqs[] = { 47 };
 
+static const int omap310_i2c_irqs[] = { 36 };
+
 static const int omap310_mmc_irqs[] = { 55 };
 
 static const int omap310_timer32k_irqs[] = { 54 };
@@ -52,6 +54,7 @@ static const Omap310ChipModule omap310_modules[] = {
     { "CLKM",               "ti-clkm",              0xFFFECE00, "",             NULL,                   0 },
     { "UART1",              "ti-uart",              0xFFFB0000, "",             omap310_uart1_irqs,     ARRAY_SIZE(omap310_uart1_irqs) },
     { "UART2",              "ti-uart",              0xFFFB0800, "",             omap310_uart2_irqs,     ARRAY_SIZE(omap310_uart2_irqs) },
+    { "I2C",                "ti-i2c",               0xFFFB3800, "",             omap310_i2c_irqs,       ARRAY_SIZE(omap310_i2c_irqs) },
     { "MMC",                "ti-mmc",               0xFFFB7800, "",             omap310_mmc_irqs,       ARRAY_SIZE(omap310_mmc_irqs) },
     { "TIMER32K",           "ti-timer32k",          0xFFFB9000, "",             omap310_timer32k_irqs,  ARRAY_SIZE(omap310_timer32k_irqs) },
     { "UART3",              "ti-uart",              0xFFFB9800, "",             omap310_uart3_irqs,     ARRAY_SIZE(omap310_uart3_irqs) },
@@ -112,6 +115,8 @@ static const Omap310ChipDedicatedPin omap310_dedicated_pins[] = {
     { "FLASH_D9",   "TC",       "FLASH_D9",     OMAP310_PULL_NONE },
     { "FLASH_OE",   "TC",       "FLASH_OE",     OMAP310_PULL_NONE },
     { "FLASH_WE",   "TC",       "FLASH_WE",     OMAP310_PULL_NONE },
+    { "I2C_SCL",    "I2C",      "SCL",          OMAP310_PULL_NONE },
+    { "I2C_SDA",    "I2C",      "SDA",          OMAP310_PULL_NONE },
     { "KB_C0",      "MPUIO",    "KB_C0",        OMAP310_PULL_NONE },
     { "KB_C1",      "MPUIO",    "KB_C1",        OMAP310_PULL_NONE },
     { "KB_C2",      "MPUIO",    "KB_C2",        OMAP310_PULL_NONE },
@@ -557,6 +562,9 @@ static const Omap310ChipWire omap310_wires[] = {
     { OMAP310_CHIP_CONNECT, "CLKM",             "MPUPER_nRST",      0,  "MMC",              "NRESET",           0 },
     { OMAP310_CHIP_CONNECT, "MMC",              "DMA_TX",           0,  "DMA",              "DMA_REQ",          21 },
     { OMAP310_CHIP_CONNECT, "MMC",              "DMA_RX",           0,  "DMA",              "DMA_REQ",          22 },
+    { OMAP310_CHIP_CONNECT, "CLKM",             "MPUPER_nRST",      0,  "I2C",              "NRESET",           0 },
+    { OMAP310_CHIP_CONNECT, "I2C",              "DMA_RX",           0,  "DMA",              "DMA_REQ",          3 },
+    { OMAP310_CHIP_CONNECT, "I2C",              "DMA_TX",           0,  "DMA",              "DMA_REQ",          4 },
     { OMAP310_CHIP_CONNECT, "CLKM",             "DPLL_IDLE",        0,  "DPLL1",            "IDLE",             0 },
     { OMAP310_CHIP_CONNECT, "CLKM",             "CHIP_IDLE",        0,  "ULPD",             "CHIP_IDLE",        0 },
     { OMAP310_CHIP_CONNECT, "CLKM",             "WAKEUP_nREQ",      0,  "ULPD",             "WAKEUP_nREQ",      0 },
@@ -616,6 +624,8 @@ static const Omap310ChipWire omap310_wires[] = {
     { OMAP310_CHIP_CLOCK,   "ULPD",             "MMC_DPLL_CLK",     0,  "MMC",              "clk",              0 },
     { OMAP310_CHIP_CLOCK,   "CLKM",             "TIPB_CK",          0,  "MMC",              "TIPB_CK",          0 },
     { OMAP310_CHIP_CLOCK,   "CLKM",             "MPUPER_CK",        0,  "MMC",              "PERCLK",           0 },
+    { OMAP310_CHIP_CLOCK,   "CLKM",             "MPUXOR_CK",        0,  "I2C",              "clk",              0 },
+    { OMAP310_CHIP_CLOCK,   "CLKM",             "TIPB_CK",          0,  "I2C",              "TIPB_CK",          0 },
     { OMAP310_CHIP_LINK,    "CLKM",             "cpu",              0,  "CPU",              "",                 0 },
     { OMAP310_CHIP_LINK,    "LCDC",             "dma",              0,  "DMA",              "",                 0 },
 };
