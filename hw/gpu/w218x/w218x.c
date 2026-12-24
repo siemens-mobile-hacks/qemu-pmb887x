@@ -271,7 +271,7 @@ uint32_t w218x_mm_read(W218xState *s, uint32_t offset) {
             break;
 
         case W218X_TIMER_COUNT:
-            value = w218x_timer_read(s);
+            value = w218x_timer_get_count(s, w218x_clock_get_reference_ticks(s));
             break;
 
         case W218X_GPIO_CNTL2:
@@ -296,6 +296,11 @@ uint32_t w218x_mm_read(W218xState *s, uint32_t offset) {
 
         case W218X_RTDMA_VP_WR_DONE_FIFO:
             value = w218x_rtdma_pop_done(s);
+            break;
+
+        case W218X_AUDIO_RX_DONE_FIFO ... W218X_AUDIO_RX_CNTL:
+        case W218X_AUDIO_TX_BUF_ADDR ... W218X_AUDIO_TX_TIME:
+            value = w218x_audio_read(s, offset);
             break;
 
         default:
@@ -434,13 +439,31 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
                 w218x_rtdma_release_buffers(s, W218X_RTDMA_VP_WR, value);
             return;
 
+        case W218X_AUDIO_RX_DONE_FIFO ... W218X_AUDIO_RX_CNTL:
+        case W218X_AUDIO_TX_BUF_ADDR ... W218X_AUDIO_TX_TIME:
+            if (is_complete)
+                w218x_audio_write(s, offset, value);
+            return;
+
+        case W218X_I2S_DAC_CNTL:
+        case W218X_AUDIO_ENABLE:
+        case W218X_I2S_FORMAT:
+        case W218X_PORT2_FORMAT:
+        case W218X_AUDIO_RX_BUF_SIZE:
+        case W218X_AUDIO_RX_BUF_ADDR:
+        case W218X_AUDIO_TX_BUF_SIZE:
+            w218x_audio_sync(s);
+            break;
+
         case W218X_TIMER_COUNT:
         case W218X_TIMER_CNTL:
+            w218x_audio_sync(s);
             w218x_timer_sync(s);
             break;
 
         case W218X_PLL_32_REF_FB_DIV:
-            w218x_timer_sync(s);
+            w218x_audio_sync(s);
+            w218x_clock_sync_reference(s);
             w218x_display_sync(s);
             break;
 
@@ -485,6 +508,14 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
                 w218x_preview_reset(s);
                 w218x_jpeg_reset(s);
             }
+            if (value & W218X_RBBM_SOFT_RESET_AUDIO)
+                w218x_audio_reset(s);
+            break;
+
+        case W218X_AUDIO_ENABLE:
+        case W218X_TIMER_COUNT:
+        case W218X_TIMER_CNTL:
+            w218x_audio_update(s);
             break;
 
         case W218X_RTDMA_VIP_BUF:
@@ -558,6 +589,7 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
             break;
 
         case W218X_PLL_32_REF_FB_DIV:
+            w218x_audio_update(s);
             w218x_gpio_update(s);
             w218x_clock_update_camera(s);
             break;
@@ -841,7 +873,9 @@ static void w218x_reset_registers(W218xState *s) {
     s->started_address_modes = 0;
     s->rectangle = (W218xRectangle) { };
     s->scratch_high_half = false;
-    s->timer_base_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    s->reference_base_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    s->reference_base_ticks = 0;
+    s->timer_base_tick = 0;
     s->index = 0;
     s->bam = W218X_HOST_INDEX_BAM_DWORD;
     s->read_ready_ns = 0;
@@ -854,6 +888,7 @@ static void w218x_reset_registers(W218xState *s) {
     w218x_vip_reset(s);
     w218x_preview_reset(s);
     w218x_jpeg_reset(s);
+    w218x_audio_reset(s);
     s->overlay = (W218xOverlay) { };
     w218x_clock_update_camera(s);
     w218x_irq_update(s);
@@ -1046,6 +1081,7 @@ static void w218x_unrealize(DeviceState *dev) {
     timer_del(&s->vip.line_timer);
     timer_del(&s->preview.timer);
     timer_del(&s->gpio.pwm_timer);
+    timer_del(&s->audio.timer);
     g_free(s->mm_known);
     debug_channel_cleanup(&s->dbg);
 }
@@ -1087,6 +1123,7 @@ static void w218x_init(Object *obj) {
     w218x_i2c_init(s);
     w218x_vip_init(s);
     w218x_preview_init(s);
+    w218x_audio_init(s);
     s->vip0clko = qdev_init_clock_out(dev, "VIP0CLKO");
     w218x_engine_init(s);
 }

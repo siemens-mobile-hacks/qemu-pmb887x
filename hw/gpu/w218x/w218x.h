@@ -28,6 +28,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(W218xState, W218X)
 #define W218X_I2C_FIFO_BYTES 16
 #define W218X_JPEG_COEFFICIENTS 64
 #define W218X_OVERLAY_BUFFERS 3
+#define W218X_AUDIO_QUEUE_ENTRIES 16
 
 enum W218xChannelId {
     W218X_CHANNEL_A,
@@ -70,6 +71,9 @@ enum W218xGpioGroup {
     W218X_GPIO_GROUPS,
 };
 
+typedef struct W218xAudio W218xAudio;
+typedef struct W218xAudioRx W218xAudioRx;
+typedef struct W218xAudioTx W218xAudioTx;
 typedef struct W218xCommand W218xCommand;
 typedef struct W218xCommandFifo W218xCommandFifo;
 typedef struct W218xCp W218xCp;
@@ -221,6 +225,41 @@ struct W218xI2c {
     uint32_t result;
 };
 
+/* The ring of receive buffers. busy counts the filled buffers, done those whose entry was not read; both are 4 bits. */
+struct W218xAudioRx {
+    bool is_filling;
+    bool was_full;
+    uint64_t end_tick;
+    uint32_t buffer;
+    uint32_t busy;
+    uint32_t done;
+    uint32_t read_index;
+    uint32_t entries[W218X_AUDIO_QUEUE_ENTRIES];
+    uint32_t times[W218X_AUDIO_QUEUE_ENTRIES];
+};
+
+/* The queue of transmit buffers and the buffer loaded from it. event_tick starts or ends the loaded buffer. */
+struct W218xAudioTx {
+    bool has_buffer;
+    bool is_buffer_timed;
+    bool is_playing;
+    bool has_event;
+    uint64_t event_tick;
+    uint32_t waiting;
+    uint32_t busy;
+    uint32_t read_index;
+    bool is_timed[W218X_AUDIO_QUEUE_ENTRIES];
+    uint32_t start_time;
+    uint32_t start_delay;
+};
+
+/* The audio ports; all times are ticks of the reference clock. */
+struct W218xAudio {
+    QEMUTimer timer;
+    W218xAudioRx rx;
+    W218xAudioTx tx;
+};
+
 /* The buffers of an RTDMA channel that are finished and not read yet. */
 struct W218xRtdmaFifo {
     uint8_t buffers[W218X_RTDMA_BUFFERS];
@@ -356,6 +395,7 @@ struct W218xState {
     W218xPreview preview;
     W218xJpeg jpeg;
     W218xI2c i2c;
+    W218xAudio audio;
     W218xRtdmaFifo rtdma_done;
     bool rtdma_has_filled[W218X_RTDMA_CHANNELS];
     Clock *vip0clko;
@@ -383,7 +423,9 @@ struct W218xState {
     unsigned long *mm_known;
     uint8_t clock_test_count;
     int64_t clock_test_done_ns;
-    int64_t timer_base_ns;
+    int64_t reference_base_ns;
+    uint64_t reference_base_ticks;
+    uint64_t timer_base_tick;
     bool display_running;
     int64_t vblank_ns;
     QEMUTimer vblank_timer;
@@ -439,7 +481,12 @@ uint32_t w218x_clock_get_system_hz(W218xState *s);
 void w218x_clock_update_camera(W218xState *s);
 void w218x_clock_test_write(W218xState *s, uint32_t value);
 uint32_t w218x_clock_test_read(W218xState *s);
-uint32_t w218x_timer_read(W218xState *s);
+/* The ticks of the reference clock since the reset; the clock must be synced before its rate changes. */
+uint64_t w218x_clock_get_reference_ticks(W218xState *s);
+int64_t w218x_clock_get_tick_ns(W218xState *s, uint64_t tick);
+void w218x_clock_sync_reference(W218xState *s);
+/* The value of TIMER_COUNT at the reference clock tick @tick. */
+uint32_t w218x_timer_get_count(W218xState *s, uint64_t tick);
 void w218x_timer_sync(W218xState *s);
 
 uint32_t w218x_display_get_line_pixels(W218xState *s);
@@ -522,6 +569,15 @@ void w218x_i2c_init(W218xState *s);
 uint32_t w218x_gpio_read(W218xState *s, enum W218xGpioGroup group);
 void w218x_gpio_update(W218xState *s);
 void w218x_gpio_init(W218xState *s);
+
+/* Brings the audio ports to the current guest time; must precede every change of their settings and clocks. */
+void w218x_audio_sync(W218xState *s);
+/* Applies a change of the port enables or of the clocks. */
+void w218x_audio_update(W218xState *s);
+uint32_t w218x_audio_read(W218xState *s, uint32_t offset);
+void w218x_audio_write(W218xState *s, uint32_t offset, uint32_t value);
+void w218x_audio_reset(W218xState *s);
+void w218x_audio_init(W218xState *s);
 
 void w218x_lcd_pads_init(W218xState *s);
 void w218x_lcd_pads_update(W218xState *s);

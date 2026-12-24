@@ -198,17 +198,33 @@ uint32_t w218x_clock_test_read(W218xState *s) {
     return value | ((uint32_t) s->clock_test_count << W218X_CLK_TEST_CNTL_TEST_COUNT_SHIFT);
 }
 
-uint32_t w218x_timer_read(W218xState *s) {
+uint64_t w218x_clock_get_reference_ticks(W218xState *s) {
+    int64_t elapsed_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->reference_base_ns;
+    return s->reference_base_ticks +
+        muldiv64(elapsed_ns, w218x_clock_get_reference_hz(s), NANOSECONDS_PER_SECOND);
+}
+
+int64_t w218x_clock_get_tick_ns(W218xState *s, uint64_t tick) {
+    return s->reference_base_ns +
+        muldiv64_round_up(tick - s->reference_base_ticks, NANOSECONDS_PER_SECOND, w218x_clock_get_reference_hz(s));
+}
+
+void w218x_clock_sync_reference(W218xState *s) {
+    s->reference_base_ticks = w218x_clock_get_reference_ticks(s);
+    s->reference_base_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+}
+
+uint32_t w218x_timer_get_count(W218xState *s, uint64_t tick) {
     uint32_t count = s->mm[W218X_TIMER_COUNT / 4];
 
     if (!(s->mm[W218X_TIMER_CNTL / 4] & W218X_TIMER_CNTL_TIMER_EN))
         return count;
-
-    int64_t elapsed_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->timer_base_ns;
-    return count + muldiv64(elapsed_ns, w218x_clock_get_reference_hz(s), NANOSECONDS_PER_SECOND);
+    return count + (tick - s->timer_base_tick);
 }
 
 void w218x_timer_sync(W218xState *s) {
-    s->mm[W218X_TIMER_COUNT / 4] = w218x_timer_read(s);
-    s->timer_base_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    uint64_t now = w218x_clock_get_reference_ticks(s);
+
+    s->mm[W218X_TIMER_COUNT / 4] = w218x_timer_get_count(s, now);
+    s->timer_base_tick = now;
 }
