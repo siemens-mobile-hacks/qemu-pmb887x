@@ -12,9 +12,33 @@ config TI_DPLL
 config TI_DSP_CLKM
     bool
 
+config TI_IH
+    bool
+    select TI_TIPB
+
+config TI_TC
+    bool
+    select TI_TIPB
+    select MEMORY_BUS
+
+config TI_TIMER
+    bool
+    select TI_TIPB
+    select PTIMER
+
+config TI_TIMER32K
+    bool
+    select TI_TIPB
+    select PTIMER
+
 config TI_TIPB
     bool
 
 config TI_ULPD
     bool
     select TI_TIPB
+
+config TI_WDT
+    bool
+    select TI_TIPB
+    select PTIMER
