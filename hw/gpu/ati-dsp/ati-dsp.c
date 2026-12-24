@@ -43,8 +43,8 @@
 #define CHIP_MEMORY_MASK (CHIP_MEMORY_SIZE - 1)
 
 /*
- * The memory of the core: the chip memory at 0, the regions of the windows whose base is not a multiple of a page, and
- * the registers at their bus addresses.
+ * The memory of the core: the chip memory at 0, the registers at their bus addresses, and a region for each window. The
+ * region serves pages that only partly are RAM, when the base of the window is not a multiple of a page.
  */
 #define SHIFTED_WINDOWS_BASE 0x10000000
 
@@ -278,11 +278,12 @@ static enum AtiDspWindow bus_get_window(uint32_t address) {
     return address >= BUS_NONCACHE1_BASE ? ATI_DSP_WINDOW_NONCACHE1 : ATI_DSP_WINDOW_NONCACHE0;
 }
 
-static bool chip_memory_is_ram(AtiDsp *dsp, hwaddr address) {
-    hwaddr offset, length = 1;
+static bool chip_memory_is_ram(AtiDsp *dsp, hwaddr address, hwaddr size) {
+    hwaddr offset, length = size;
+    MemoryRegion *mr =
+        address_space_translate(&dsp->chip_as, address, &offset, &length, false, MEMTXATTRS_UNSPECIFIED);
 
-    return memory_region_is_ram(
-        address_space_translate(&dsp->chip_as, address, &offset, &length, false, MEMTXATTRS_UNSPECIFIED));
+    return memory_region_is_ram(mr) && length == size;
 }
 
 /*
@@ -321,17 +322,21 @@ static XtensaMapResult dsp_map_address(void *opaque, hwaddr *address, MMUAccessT
     uint32_t offset = bus_address & CHIP_MEMORY_MASK;
     uint32_t base = ati_dsp_pmb_get_base(&dsp->pmb, window);
     uint32_t chip_address = (base + offset) & CHIP_MEMORY_MASK;
-    bool is_shifted = !QEMU_IS_ALIGNED(base, qemu_target_page_size());
+    uint32_t page_size = qemu_target_page_size();
+    bool is_ram_page = chip_memory_is_ram(dsp, chip_address, page_size);
 
-    if (chip_memory_is_ram(dsp, chip_address)) {
-        if (!is_shifted)
-            dsp_note_memory_access(dsp, access_type, prot);
-    } else if (access_type == MMU_INST_FETCH) {
+    if (is_ram_page) {
+        dsp_note_memory_access(dsp, access_type, prot);
+    } else if (access_type == MMU_INST_FETCH && !chip_memory_is_ram(dsp, chip_address, 1)) {
         DEBUG_GUEST_ERROR(&dsp->dbg, "fetch from unmapped chip address %06X\n", chip_address);
         dsp_raise_event(dsp, ATI_DSP_EVENT_UNMAPPED_ACCESS);
         return XTENSA_MAP_ERROR;
     }
-    *address = is_shifted ? SHIFTED_WINDOWS_BASE + ((hwaddr) window << BUS_WINDOW_SHIFT) + offset : chip_address;
+    if (is_ram_page || QEMU_IS_ALIGNED(base, page_size)) {
+        *address = chip_address;
+    } else {
+        *address = SHIFTED_WINDOWS_BASE + ((hwaddr) window << BUS_WINDOW_SHIFT) + offset;
+    }
     return XTENSA_MAP_OK;
 }
 

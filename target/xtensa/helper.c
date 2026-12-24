@@ -274,8 +274,15 @@ static bool device_cpu_tlb_fill(XtensaCPU *cpu, vaddr address, uint32_t paddr,
         cpu->device_opaque, &mapped, access_type, &prot);
 
     if (result == XTENSA_MAP_OK) {
-        tlb_set_page(cs, address & TARGET_PAGE_MASK, mapped, prot, mmu_idx,
-                     TARGET_PAGE_SIZE);
+        CPUTLBEntryFull full = {
+            .phys_addr = mapped & TARGET_PAGE_MASK,
+            .ram_offset = mapped & ~TARGET_PAGE_MASK,
+            .attrs = MEMTXATTRS_UNSPECIFIED,
+            .prot = prot,
+            .lg_page_size = TARGET_PAGE_BITS,
+        };
+
+        tlb_set_page_full(cs, mmu_idx, address & TARGET_PAGE_MASK, &full);
         return true;
     }
     if (probe) {

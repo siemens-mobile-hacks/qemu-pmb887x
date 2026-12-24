@@ -19,7 +19,8 @@ typedef enum XtensaMapResult {
 typedef struct XtensaDeviceCPUOps {
     /**
      * map_address: Address decoder between the core and CPUState::memory
-     * @address: address on the bus of the core, replaced by the one in memory
+     * @address: address of a page on the bus of the core, replaced by the one
+     *           in memory; RAM needs no page alignment there, only one of 8 bytes
      * @prot: PAGE_* bits of the page, may be reduced to see the next access
      *
      * Called when the core first uses a page, until a TLB flush.

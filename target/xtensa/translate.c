@@ -1179,7 +1179,7 @@ static void xtensa_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
 {
     DisasContext *dc = container_of(dcbase, DisasContext, base);
     CPUXtensaState *env = cpu_env(cpu);
-    vaddr page_start;
+    vaddr page_start, page_size;
 
     /* These two conditions only apply to the first insn in the TB,
        but this is the first TranslateOps hook that allows exiting.  */
@@ -1211,9 +1211,10 @@ static void xtensa_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
 
     /* End the TB if the next insn will cross into the next page.  */
     page_start = dc->base.pc_first & TARGET_PAGE_MASK;
+    page_size = MIN(TARGET_PAGE_SIZE, dc->base.phys_page_end - page_start);
     if (dc->base.is_jmp == DISAS_NEXT &&
-        (dc->pc - page_start >= TARGET_PAGE_SIZE ||
-         dc->pc - page_start + xtensa_insn_len(env, dc) > TARGET_PAGE_SIZE)) {
+        (dc->pc - page_start >= page_size ||
+         dc->pc - page_start + xtensa_insn_len(env, dc) > page_size)) {
         dc->base.is_jmp = DISAS_TOO_MANY;
     }
 }
