@@ -143,6 +143,12 @@
 #define UART_LCR_DIV_EN                             (1 << 7)     // Divisor latch enable: access to DLL, DLH and other registers
 #define UART_LCR_DIV_EN_SHIFT                       7
 
+/* Line control written as a whole to select a register map */
+#define UART_LCR_MODE                               0x0C
+#define UART_LCR_MODE_MODE                          (0xFF << 0)  // Register map
+#define UART_LCR_MODE_MODE_SHIFT                    0
+#define UART_LCR_MODE_MODE_CONFIG_B                 0xBF
+
 /* Modem control */
 #define UART_MCR                                    0x10
 #define UART_MCR_DTR                                (1 << 0)     // Forces DTR output to active (low)

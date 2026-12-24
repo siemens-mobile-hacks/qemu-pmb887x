@@ -109,6 +109,14 @@ static const DebugRegField uart_lcr_fields[] = {
     {"DIV_EN",          UART_LCR_DIV_EN,        UART_LCR_DIV_EN_SHIFT,          NULL,                               0},
 };
 
+static const DebugRegValue uart_uart_lcr_mode_mode_values[] = {
+    {"CONFIG_B",    UART_LCR_MODE_MODE_CONFIG_B},
+};
+
+static const DebugRegField uart_lcr_mode_fields[] = {
+    {"MODE",    UART_LCR_MODE_MODE, UART_LCR_MODE_MODE_SHIFT,   uart_uart_lcr_mode_mode_values, ARRAY_SIZE(uart_uart_lcr_mode_mode_values)},
+};
+
 static const DebugRegField uart_mcr_fields[] = {
     {"DTR",         UART_MCR_DTR,           UART_MCR_DTR_SHIFT,         NULL,   0},
     {"RTS",         UART_MCR_RTS,           UART_MCR_RTS_SHIFT,         NULL,   0},
@@ -320,6 +328,7 @@ static const DebugReg uart_regs[] = {
     {"FCR",         UART_FCR,           uart_fcr_fields,            ARRAY_SIZE(uart_fcr_fields)},
     {"IIR",         UART_IIR,           uart_iir_fields,            ARRAY_SIZE(uart_iir_fields)},
     {"LCR",         UART_LCR,           uart_lcr_fields,            ARRAY_SIZE(uart_lcr_fields)},
+    {"LCR_MODE",    UART_LCR_MODE,      uart_lcr_mode_fields,       ARRAY_SIZE(uart_lcr_mode_fields)},
     {"MCR",         UART_MCR,           uart_mcr_fields,            ARRAY_SIZE(uart_mcr_fields)},
     {"XON1",        UART_XON1,          NULL,                       0},
     {"LSR",         UART_LSR,           uart_lsr_fields,            ARRAY_SIZE(uart_lsr_fields)},

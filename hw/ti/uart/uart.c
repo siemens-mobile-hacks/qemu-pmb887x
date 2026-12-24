@@ -16,7 +16,6 @@
 OBJECT_DECLARE_SIMPLE_TYPE(TiUart, TI_UART)
 
 #define UART_FIFO_SIZE      64
-#define UART_LCR_CONFIG_B   0xBF
 /* SPRS197D Table 3-68 */
 #define UART_MDR1_RESET     UART_MDR1_MODE_SELECT_DISABLE
 #define UART_TCR_RESET      0x0F
@@ -39,6 +38,9 @@ struct TiUart {
     TiTipbPort mpu_tipb;
     TiTipbPort dsp_tipb;
     qemu_irq irq;
+    qemu_irq txd;
+    qemu_irq rts;
+    qemu_irq dtr;
 
     Fifo8 rx_fifo;
     Fifo8 tx_fifo;
@@ -51,6 +53,12 @@ struct TiUart {
     bool is_rx_timeout;
     bool is_overrun;
     bool is_held_in_reset;
+
+    bool is_cts_pin_active;
+    bool is_dsr_pin_active;
+    uint8_t msr_changes;
+    bool is_cts_released;
+    bool is_auto_rts_active;
 
     uint8_t ier;
     uint8_t fcr;
@@ -76,11 +84,29 @@ static bool uart_is_enabled(TiUart *p) {
 }
 
 static bool uart_is_config_b(TiUart *p) {
-    return p->lcr == UART_LCR_CONFIG_B;
+    return p->lcr == UART_LCR_MODE_MODE_CONFIG_B;
 }
 
 static bool uart_is_tcr_tlr_mode(TiUart *p) {
     return (p->efr & UART_EFR_ENHANCED_EN) && (p->mcr & UART_MCR_TCR_TLR);
+}
+
+static bool uart_is_loopback(TiUart *p) {
+    return p->mcr & UART_MCR_LOOPBACK_EN;
+}
+
+/* SPRU676 Table 22: in loopback mode MCR[1] and MCR[0] stand for the CTS and DSR inputs. */
+static bool uart_is_cts_active(TiUart *p) {
+    return uart_is_loopback(p) ? p->mcr & UART_MCR_RTS : p->is_cts_pin_active;
+}
+
+static bool uart_is_dsr_active(TiUart *p) {
+    return uart_is_loopback(p) ? p->mcr & UART_MCR_DTR : p->is_dsr_pin_active;
+}
+
+/* SPRU676 section 5.9: with automatic CTS the transmitter starts a character only while CTS is active. */
+static bool uart_can_transmit(TiUart *p) {
+    return !(p->efr & UART_EFR_AUTO_CTS_EN) || uart_is_cts_active(p);
 }
 
 static uint32_t uart_get_baud_rate(TiUart *p) {
@@ -171,11 +197,58 @@ static uint8_t uart_get_iir(TiUart *p) {
         return UART_IIR_IT_TYPE_RHR;
     if ((p->ier & UART_IER_THR_IT) && uart_has_thr_request(p))
         return UART_IIR_IT_TYPE_THR;
+    if ((p->ier & UART_IER_MODEM_STS_IT) && p->msr_changes)
+        return UART_IIR_IT_TYPE_MODEM;
+    if ((p->ier & UART_IER_CTS_IT) && p->is_cts_released)
+        return UART_IIR_IT_TYPE_CTS_RTS_DSR;
     return UART_IIR_IT_PENDING_NONE;
 }
 
 static void uart_update_irq(TiUart *p) {
     qemu_set_irq(p->irq, uart_get_iir(p) != UART_IIR_IT_PENDING_NONE);
+}
+
+/*
+ * SPRU676 Tables 1 and 21: RTS and DTR are active low and inactive in loopback mode; with automatic RTS the
+ * receiver threshold logic drives RTS instead of MCR[1].
+ */
+static void uart_update_modem_outputs(TiUart *p) {
+    bool is_rts_requested = (p->efr & UART_EFR_AUTO_RTS_EN) ? p->is_auto_rts_active : p->mcr & UART_MCR_RTS;
+    bool is_rts_active = !uart_is_loopback(p) && is_rts_requested;
+    bool is_dtr_active = !uart_is_loopback(p) && (p->mcr & UART_MCR_DTR);
+
+    qemu_set_irq(p->rts, !is_rts_active);
+    qemu_set_irq(p->dtr, !is_dtr_active);
+}
+
+/* SPRU676 section 5.9: RTS goes inactive at the TCR HALT level and active again at the RESTORE level. */
+static void uart_update_auto_rts(TiUart *p) {
+    uint32_t level = fifo8_num_used(&p->rx_fifo);
+    uint32_t halt = ((p->tcr & UART_TCR_RX_FIFO_TRIG_HALT) >> UART_TCR_RX_FIFO_TRIG_HALT_SHIFT) * UART_TRIGGER_STEP;
+    uint32_t start = ((p->tcr & UART_TCR_RX_FIFO_TRIG_START) >> UART_TCR_RX_FIFO_TRIG_START_SHIFT) *
+        UART_TRIGGER_STEP;
+
+    if (level >= halt) {
+        p->is_auto_rts_active = false;
+    } else if (level <= start) {
+        p->is_auto_rts_active = true;
+    }
+    uart_update_modem_outputs(p);
+}
+
+/*
+ * SPRU676 Tables 22 and 24: a change of CTS or DSR sets its MSR change bit; CTS turning inactive also raises the
+ * CTS interrupt.
+ */
+static void uart_update_modem_inputs(TiUart *p, bool was_cts_active, bool was_dsr_active) {
+    bool is_cts_active = uart_is_cts_active(p);
+
+    if (is_cts_active != was_cts_active) {
+        p->msr_changes |= UART_MSR_CTS_STS;
+        p->is_cts_released |= !is_cts_active;
+    }
+    if (uart_is_dsr_active(p) != was_dsr_active)
+        p->msr_changes |= UART_MSR_DSR_STS;
 }
 
 static void uart_restart_rx_timeout(TiUart *p) {
@@ -204,6 +277,7 @@ static void uart_receive_byte(TiUart *p, uint8_t byte) {
     } else {
         fifo8_push(&p->rx_fifo, byte);
     }
+    uart_update_auto_rts(p);
     uart_restart_rx_timeout(p);
     uart_update_irq(p);
 }
@@ -211,7 +285,7 @@ static void uart_receive_byte(TiUart *p, uint8_t byte) {
 static void uart_tx_load_frame(TiUart *p, int64_t start_ns) {
     uint32_t baud = uart_get_baud_rate(p);
 
-    if (!baud || fifo8_is_empty(&p->tx_fifo))
+    if (!baud || fifo8_is_empty(&p->tx_fifo) || !uart_can_transmit(p))
         return;
     p->tx_baud = baud;
     p->tx_frame = fifo8_pop(&p->tx_fifo);
@@ -236,14 +310,18 @@ static void uart_tx_timer(void *opaque) {
     uart_update_irq(p);
 }
 
+static void uart_resume_tx(TiUart *p) {
+    if (!p->is_tx_busy)
+        uart_tx_load_frame(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+}
+
 static void uart_write_thr(TiUart *p, uint8_t value) {
     if (uart_is_tx_full(p)) {
         DEBUG_GUEST_ERROR(&p->dbg, "THR write with a full TX FIFO\n");
         return;
     }
     fifo8_push(&p->tx_fifo, value);
-    if (!p->is_tx_busy)
-        uart_tx_load_frame(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    uart_resume_tx(p);
     uart_update_irq(p);
 }
 
@@ -252,6 +330,7 @@ static uint8_t uart_read_rhr(TiUart *p) {
         return 0;
 
     uint8_t value = fifo8_pop(&p->rx_fifo);
+    uart_update_auto_rts(p);
     uart_restart_rx_timeout(p);
     uart_update_irq(p);
     uart_bus_accept_input(&p->uart);
@@ -275,10 +354,52 @@ static uint8_t uart_read_lsr(TiUart *p) {
     return value;
 }
 
+/* SPRU676 Table 22: reading MSR clears the change bits. */
+static uint8_t uart_read_msr(TiUart *p) {
+    uint8_t value = p->msr_changes;
+
+    if (uart_is_cts_active(p))
+        value |= UART_MSR_NCTS_STS;
+    if (uart_is_dsr_active(p))
+        value |= UART_MSR_NDSR_STS;
+    p->msr_changes = 0;
+    uart_update_irq(p);
+    return value;
+}
+
+/* SPRU676 Table 42: reading IIR clears the CTS interrupt it reports. */
+static uint8_t uart_read_iir(TiUart *p) {
+    uint8_t iir = uart_get_iir(p);
+
+    if (iir == UART_IIR_IT_TYPE_CTS_RTS_DSR) {
+        p->is_cts_released = false;
+        uart_update_irq(p);
+    }
+    return iir | (uart_is_fifo_enabled(p) ? UART_IIR_FCR_MIRROR : 0);
+}
+
+static void uart_write_mcr(TiUart *p, uint8_t value) {
+    bool was_cts_active = uart_is_cts_active(p);
+    bool was_dsr_active = uart_is_dsr_active(p);
+
+    p->mcr = value;
+    uart_update_modem_inputs(p, was_cts_active, was_dsr_active);
+    uart_update_modem_outputs(p);
+    uart_resume_tx(p);
+    uart_update_irq(p);
+}
+
+static void uart_write_efr(TiUart *p, uint8_t value) {
+    p->efr = value;
+    uart_update_auto_rts(p);
+    uart_resume_tx(p);
+}
+
 /* SPRU676 Table 16: the clear bits reset the FIFOs and return to 0; FCR[5:4] needs EFR[4]. */
 static void uart_write_fcr(TiUart *p, uint8_t value) {
     if (value & UART_FCR_RX_FIFO_CLEAR) {
         fifo8_reset(&p->rx_fifo);
+        uart_update_auto_rts(p);
         uart_restart_rx_timeout(p);
         uart_bus_accept_input(&p->uart);
     }
@@ -296,8 +417,7 @@ static void uart_write_mdr1(TiUart *p, uint8_t value) {
     if (mode != UART_MDR1_MODE_SELECT_UART && mode != UART_MDR1_MODE_SELECT_DISABLE)
         DEBUG_UNIMP(&p->dbg, "MDR1 mode %d\n", mode);
     p->mdr1 = value;
-    if (!p->is_tx_busy)
-        uart_tx_load_frame(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    uart_resume_tx(p);
     uart_bus_accept_input(&p->uart);
 }
 
@@ -313,7 +433,7 @@ static uint64_t uart_io_read(void *opaque, hwaddr addr, unsigned _size) {
         case UART_IIR:
             if (uart_is_config_b(p))
                 return p->efr;
-            return uart_get_iir(p) | (uart_is_fifo_enabled(p) ? UART_IIR_FCR_MIRROR : 0);
+            return uart_read_iir(p);
         case UART_LCR:
             return p->lcr;
         case UART_MCR:
@@ -323,7 +443,7 @@ static uint64_t uart_io_read(void *opaque, hwaddr addr, unsigned _size) {
         case UART_MSR:
             if (uart_is_tcr_tlr_mode(p))
                 return p->tcr;
-            return uart_is_config_b(p) ? p->xoff[0] : 0;
+            return uart_is_config_b(p) ? p->xoff[0] : uart_read_msr(p);
         case UART_SPR:
             if (uart_is_tcr_tlr_mode(p))
                 return p->tlr;
@@ -364,7 +484,7 @@ static void uart_io_write(void *opaque, hwaddr addr, uint64_t value, unsigned _s
             break;
         case UART_FCR:
             if (uart_is_config_b(p)) {
-                p->efr = value;
+                uart_write_efr(p, value);
             } else {
                 uart_write_fcr(p, value);
             }
@@ -376,7 +496,7 @@ static void uart_io_write(void *opaque, hwaddr addr, uint64_t value, unsigned _s
             if (uart_is_config_b(p)) {
                 p->xon[0] = value;
             } else {
-                p->mcr = value;
+                uart_write_mcr(p, value);
             }
             break;
         case UART_XON2:
@@ -386,6 +506,7 @@ static void uart_io_write(void *opaque, hwaddr addr, uint64_t value, unsigned _s
         case UART_TCR:
             if (uart_is_tcr_tlr_mode(p)) {
                 p->tcr = value;
+                uart_update_auto_rts(p);
             } else if (uart_is_config_b(p)) {
                 p->xoff[0] = value;
             }
@@ -480,8 +601,7 @@ static int64_t uart_rx_frame_ns(DeviceState *dev) {
 static void uart_clock_update(void *opaque, ClockEvent _event) {
     TiUart *p = opaque;
 
-    if (!p->is_tx_busy)
-        uart_tx_load_frame(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    uart_resume_tx(p);
     uart_bus_accept_input(&p->uart);
 }
 
@@ -508,7 +628,40 @@ static void uart_reset(TiUart *p) {
     p->mdr1 = UART_MDR1_RESET;
     p->scr = 0;
     p->osc_12m_sel = 0;
+    p->msr_changes = 0;
+    p->is_cts_released = false;
+    p->is_auto_rts_active = true;
+    qemu_set_irq(p->txd, 1);
+    uart_update_modem_outputs(p);
     uart_update_irq(p);
+}
+
+static void uart_handle_cts(void *opaque, int _n, int level) {
+    TiUart *p = opaque;
+    bool was_cts_active = uart_is_cts_active(p);
+    bool was_dsr_active = uart_is_dsr_active(p);
+
+    p->is_cts_pin_active = !level;
+    uart_update_modem_inputs(p, was_cts_active, was_dsr_active);
+    uart_resume_tx(p);
+    uart_update_irq(p);
+}
+
+static void uart_handle_dsr(void *opaque, int _n, int level) {
+    TiUart *p = opaque;
+    bool was_cts_active = uart_is_cts_active(p);
+    bool was_dsr_active = uart_is_dsr_active(p);
+
+    p->is_dsr_pin_active = !level;
+    uart_update_modem_inputs(p, was_cts_active, was_dsr_active);
+    uart_update_irq(p);
+}
+
+/*
+ * The characters travel as UART bus transactions; TXD only idles high (SPRU676 Table 1) and RXD only routes the bus
+ * through the pads.
+ */
+static void uart_handle_rxd(void *_opaque, int _n, int _level) {
 }
 
 /* SPRU678A Table 14: the UART stays in reset while MPUPER_nRST is active. */
@@ -552,6 +705,12 @@ static void uart_init(Object *obj) {
     sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq);
     p->clk = qdev_init_clock_in(dev, "clk", uart_clock_update, p, ClockUpdate);
     qdev_init_gpio_in_named(dev, uart_handle_nreset, "NRESET", 1);
+    qdev_init_gpio_out_named(dev, &p->txd, "TXD", 1);
+    qdev_init_gpio_in_named(dev, uart_handle_rxd, "RXD", 1);
+    qdev_init_gpio_out_named(dev, &p->rts, "RTS", 1);
+    qdev_init_gpio_in_named(dev, uart_handle_cts, "CTS", 1);
+    qdev_init_gpio_out_named(dev, &p->dtr, "DTR", 1);
+    qdev_init_gpio_in_named(dev, uart_handle_dsr, "DSR", 1);
 
     fifo8_create(&p->rx_fifo, UART_FIFO_SIZE);
     fifo8_create(&p->tx_fifo, UART_FIFO_SIZE);

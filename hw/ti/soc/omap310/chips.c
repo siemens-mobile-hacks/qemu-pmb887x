@@ -178,8 +178,42 @@ static const Omap310ChipPadFunction omap310_pad_mcbsp1_dr_functions[] = {
     { 0,    "MCBSP1",   "DR",   PIN_PAD_INPUT,  -1 },
 };
 
+static const Omap310ChipPadFunction omap310_pad_cam_d4_functions[] = {
+    { 2,    "UART3",    "TXD",  PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_cam_d3_functions[] = {
+    { 2,    "UART3",    "RXD",  PIN_PAD_INPUT,  -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_cam_d2_functions[] = {
+    { 2,    "UART3",    "CTS",  PIN_PAD_INPUT,  -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_cam_d1_functions[] = {
+    { 2,    "UART3",    "RTS",  PIN_PAD_OUTPUT, -1 },
+};
+
 static const Omap310ChipPadFunction omap310_pad_cam_d0_functions[] = {
     { 2,    "MPUIO",    "MPUIO12",  PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_cam_hs_functions[] = {
+    { 2,    "UART2",    "CTS",  PIN_PAD_INPUT,  -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_cam_rstz_functions[] = {
+    { 2,    "UART2",    "RTS",  PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_uart3_tx_functions[] = {
+    { 1,    "UART3",    "TXD",  PIN_PAD_OUTPUT, -1 },
+    { 4,    "UART2",    "TXD",  PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_uart3_rx_functions[] = {
+    { 0,    "UART3",    "RXD",  PIN_PAD_INPUT,  1 },
+    { 3,    "UART2",    "RXD",  PIN_PAD_INPUT,  -1 },
 };
 
 static const Omap310ChipPadFunction omap310_pad_gpio15_functions[] = {
@@ -231,7 +265,8 @@ static const Omap310ChipPadFunction omap310_pad_gpio2_functions[] = {
 };
 
 static const Omap310ChipPadFunction omap310_pad_gpio1_functions[] = {
-    { 0,    "GPIO", "GPIO1",    PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+    { 0,    "GPIO",     "GPIO1",    PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+    { 1,    "UART3",    "RTS",      PIN_PAD_OUTPUT,                 -1 },
 };
 
 static const Omap310ChipPadFunction omap310_pad_gpio0_functions[] = {
@@ -251,10 +286,14 @@ static const Omap310ChipPadFunction omap310_pad_mpuio2_functions[] = {
 };
 
 static const Omap310ChipPadFunction omap310_pad_uwire_sdi_functions[] = {
+    { 1,    "UART3",    "DSR",  PIN_PAD_INPUT,  1 },
+    { 2,    "UART1",    "DSR",  PIN_PAD_INPUT,  1 },
     { 3,    "MCBSP3",   "DR",   PIN_PAD_INPUT,  -1 },
 };
 
 static const Omap310ChipPadFunction omap310_pad_uwire_sdo_functions[] = {
+    { 1,    "UART3",    "DTR",  PIN_PAD_OUTPUT, -1 },
+    { 2,    "UART1",    "DTR",  PIN_PAD_OUTPUT, -1 },
     { 3,    "MCBSP3",   "DX",   PIN_PAD_OUTPUT, -1 },
 };
 
@@ -281,6 +320,44 @@ static const Omap310ChipPadFunction omap310_pad_rst_host_out_functions[] = {
 
 static const Omap310ChipPadFunction omap310_pad_mcbsp3_clkx_functions[] = {
     { 1,    "MCBSP3",   "CLKX", PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_uart1_rts_functions[] = {
+    { 1,    "UART1",    "RTS",  PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_uart1_cts_functions[] = {
+    { 0,    "UART1",    "CTS",  PIN_PAD_INPUT,  -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_uart1_rx_functions[] = {
+    { 0,    "UART1",    "RXD",  PIN_PAD_INPUT,  -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_uart1_tx_functions[] = {
+    { 1,    "UART1",    "TXD",  PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_mcsi1_dout_functions[] = {
+    { 1,    "UART1",    "TXD",  PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_uart3_clkreq_functions[] = {
+    { 1,    "UART3",    "CTS",  PIN_PAD_INPUT,  0 },
+    { 2,    "UART1",    "DSR",  PIN_PAD_INPUT,  1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_bclk_functions[] = {
+    { 1,    "UART3",    "RTS",  PIN_PAD_OUTPUT, -1 },
+    { 2,    "UART1",    "DTR",  PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_mcsi1_clk_functions[] = {
+    { 1,    "UART1",    "RXD",  PIN_PAD_INPUT,  0 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_mcsi1_din_functions[] = {
+    { 1,    "UART1",    "CTS",  PIN_PAD_INPUT,  0 },
 };
 
 static const Omap310ChipPadFunction omap310_pad_clk32k_out_functions[] = {
@@ -354,12 +431,22 @@ static const Omap310ChipPadFunction omap310_pad_mcbsp2_dout_functions[] = {
     { 1,    "MCBSP2",   "DR",   PIN_PAD_INPUT,  -1 },
 };
 
+static const Omap310ChipPadFunction omap310_pad_uart2_rx_functions[] = {
+    { 0,    "UART2",    "RXD",  PIN_PAD_INPUT,  1 },
+};
+
 static const Omap310ChipPadFunction omap310_pad_uart2_cts_functions[] = {
-    { 2,    "GPIO", "GPIO7",    PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+    { 0,    "UART2",    "CTS",      PIN_PAD_INPUT,                  1 },
+    { 2,    "GPIO",     "GPIO7",    PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
 };
 
 static const Omap310ChipPadFunction omap310_pad_uart2_rts_functions[] = {
+    { 1,    "UART2",    "RTS",      PIN_PAD_OUTPUT,                 -1 },
     { 3,    "MPUIO",    "MPUIO5",   PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_uart2_tx_functions[] = {
+    { 1,    "UART2",    "TXD",  PIN_PAD_OUTPUT, -1 },
 };
 
 static const Omap310ChipPad omap310_pads[] = {
@@ -371,16 +458,16 @@ static const Omap310ChipPad omap310_pads[] = {
     { "CAM_D7",         20, 27, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
     { "CAM_D6",         24, 0,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
     { "CAM_D5",         24, 3,  64, 21, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
-    { "CAM_D4",         24, 6,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
-    { "CAM_D3",         24, 9,  64, 23, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
-    { "CAM_D2",         24, 12, 64, 24, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
-    { "CAM_D1",         24, 15, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
+    { "CAM_D4",         24, 6,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   omap310_pad_cam_d4_functions,       ARRAY_SIZE(omap310_pad_cam_d4_functions) },
+    { "CAM_D3",         24, 9,  64, 23, PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_cam_d3_functions,       ARRAY_SIZE(omap310_pad_cam_d3_functions) },
+    { "CAM_D2",         24, 12, 64, 24, PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_cam_d2_functions,       ARRAY_SIZE(omap310_pad_cam_d2_functions) },
+    { "CAM_D1",         24, 15, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   omap310_pad_cam_d1_functions,       ARRAY_SIZE(omap310_pad_cam_d1_functions) },
     { "CAM_D0",         24, 18, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   omap310_pad_cam_d0_functions,       ARRAY_SIZE(omap310_pad_cam_d0_functions) },
     { "CAM_VS",         24, 21, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
-    { "CAM_HS",         24, 24, 64, 28, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
-    { "CAM_RSTZ",       24, 27, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
-    { "UART3_TX",       28, 0,  -1, 0,  PIN_PAD_PULL_NONE,  0x01,   NULL,                               0 },
-    { "UART3_RX",       28, 3,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
+    { "CAM_HS",         24, 24, 64, 28, PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_cam_hs_functions,       ARRAY_SIZE(omap310_pad_cam_hs_functions) },
+    { "CAM_RSTZ",       24, 27, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   omap310_pad_cam_rstz_functions,     ARRAY_SIZE(omap310_pad_cam_rstz_functions) },
+    { "UART3_TX",       28, 0,  -1, 0,  PIN_PAD_PULL_NONE,  0x01,   omap310_pad_uart3_tx_functions,     ARRAY_SIZE(omap310_pad_uart3_tx_functions) },
+    { "UART3_RX",       28, 3,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   omap310_pad_uart3_rx_functions,     ARRAY_SIZE(omap310_pad_uart3_rx_functions) },
     { "GPIO15",         28, 6,  68, 0,  PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_gpio15_functions,       ARRAY_SIZE(omap310_pad_gpio15_functions) },
     { "GPIO14",         28, 9,  68, 1,  PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_gpio14_functions,       ARRAY_SIZE(omap310_pad_gpio14_functions) },
     { "GPIO13",         28, 12, 68, 2,  PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_gpio13_functions,       ARRAY_SIZE(omap310_pad_gpio13_functions) },
@@ -411,16 +498,16 @@ static const Omap310ChipPad omap310_pads[] = {
     { "MPU_BOOT",       36, 27, 68, 27, PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_mpu_boot_functions,     ARRAY_SIZE(omap310_pad_mpu_boot_functions) },
     { "RST_HOST_OUT",   40, 0,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   omap310_pad_rst_host_out_functions, ARRAY_SIZE(omap310_pad_rst_host_out_functions) },
     { "MCBSP3_CLKX",    40, 3,  68, 29, PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_mcbsp3_clkx_functions,  ARRAY_SIZE(omap310_pad_mcbsp3_clkx_functions) },
-    { "UART1_RTS",      40, 12, -1, 0,  PIN_PAD_PULL_NONE,  0x01,   NULL,                               0 },
-    { "UART1_CTS",      -1, 0,  72, 1,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
-    { "UART1_RX",       -1, 0,  72, 2,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
-    { "UART1_TX",       40, 21, -1, 0,  PIN_PAD_PULL_NONE,  0x01,   NULL,                               0 },
-    { "MCSI1_DOUT",     40, 24, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
-    { "UART3_CLKREQ",   40, 27, 72, 5,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
-    { "BCLK",           44, 0,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
+    { "UART1_RTS",      40, 12, -1, 0,  PIN_PAD_PULL_NONE,  0x01,   omap310_pad_uart1_rts_functions,    ARRAY_SIZE(omap310_pad_uart1_rts_functions) },
+    { "UART1_CTS",      -1, 0,  72, 1,  PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_uart1_cts_functions,    ARRAY_SIZE(omap310_pad_uart1_cts_functions) },
+    { "UART1_RX",       -1, 0,  72, 2,  PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_uart1_rx_functions,     ARRAY_SIZE(omap310_pad_uart1_rx_functions) },
+    { "UART1_TX",       40, 21, -1, 0,  PIN_PAD_PULL_NONE,  0x01,   omap310_pad_uart1_tx_functions,     ARRAY_SIZE(omap310_pad_uart1_tx_functions) },
+    { "MCSI1_DOUT",     40, 24, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   omap310_pad_mcsi1_dout_functions,   ARRAY_SIZE(omap310_pad_mcsi1_dout_functions) },
+    { "UART3_CLKREQ",   40, 27, 72, 5,  PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_uart3_clkreq_functions, ARRAY_SIZE(omap310_pad_uart3_clkreq_functions) },
+    { "BCLK",           44, 0,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   omap310_pad_bclk_functions,         ARRAY_SIZE(omap310_pad_bclk_functions) },
     { "MCSI1_SYNC",     44, 3,  72, 7,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
-    { "MCSI1_CLK",      44, 6,  72, 8,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
-    { "MCSI1_DIN",      44, 9,  72, 9,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "MCSI1_CLK",      44, 6,  72, 8,  PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_mcsi1_clk_functions,    ARRAY_SIZE(omap310_pad_mcsi1_clk_functions) },
+    { "MCSI1_DIN",      44, 9,  72, 9,  PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_mcsi1_din_functions,    ARRAY_SIZE(omap310_pad_mcsi1_din_functions) },
     { "CLK32K_OUT",     44, 12, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   omap310_pad_clk32k_out_functions,   ARRAY_SIZE(omap310_pad_clk32k_out_functions) },
     { "MMC_DAT3",       56, 12, 76, 8,  PIN_PAD_PULL_UP,    0x00,   omap310_pad_mmc_dat3_functions,     ARRAY_SIZE(omap310_pad_mmc_dat3_functions) },
     { "MMC_DAT0",       -1, 0,  72, 16, PIN_PAD_PULL_UP,    0x00,   omap310_pad_mmc_dat0_functions,     ARRAY_SIZE(omap310_pad_mmc_dat0_functions) },
@@ -441,10 +528,10 @@ static const Omap310ChipPad omap310_pads[] = {
     { "MCBSP2_CLKX",    -1, 0,  72, 29, PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_mcbsp2_clkx_functions,  ARRAY_SIZE(omap310_pad_mcbsp2_clkx_functions) },
     { "MCBSP2_FSR",     52, 12, 72, 30, PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_mcbsp2_fsr_functions,   ARRAY_SIZE(omap310_pad_mcbsp2_fsr_functions) },
     { "MCBSP2_DOUT",    52, 15, 72, 31, PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_mcbsp2_dout_functions,  ARRAY_SIZE(omap310_pad_mcbsp2_dout_functions) },
-    { "UART2_RX",       52, 18, 76, 0,  PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "UART2_RX",       52, 18, 76, 0,  PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_uart2_rx_functions,     ARRAY_SIZE(omap310_pad_uart2_rx_functions) },
     { "UART2_CTS",      52, 21, 76, 1,  PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_uart2_cts_functions,    ARRAY_SIZE(omap310_pad_uart2_cts_functions) },
     { "UART2_RTS",      52, 24, -1, 0,  PIN_PAD_PULL_NONE,  0x01,   omap310_pad_uart2_rts_functions,    ARRAY_SIZE(omap310_pad_uart2_rts_functions) },
-    { "UART2_TX",       52, 27, -1, 0,  PIN_PAD_PULL_NONE,  0x01,   NULL,                               0 },
+    { "UART2_TX",       52, 27, -1, 0,  PIN_PAD_PULL_NONE,  0x01,   omap310_pad_uart2_tx_functions,     ARRAY_SIZE(omap310_pad_uart2_tx_functions) },
     { "FLASH_CS2",      56, 6,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
 };
 
