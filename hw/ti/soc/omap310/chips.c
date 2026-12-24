@@ -59,7 +59,7 @@ static const Omap310ChipModule omap310_modules[] = {
     { "TIMER3",             "ti-timer",             0xFFFEC700, "MPUTIM_CK",    omap310_timer3_irqs,    ARRAY_SIZE(omap310_timer3_irqs) },
     { "WDT",                "ti-wdt",               0xFFFEC800, "MPUWD_CK",     omap310_wdt_irqs,       ARRAY_SIZE(omap310_wdt_irqs) },
     { "TC",                 "ti-tc",                0xFFFECC00, "TC_CK",        NULL,                   0 },
-    { "DMA",                "ti-dma",               0xFFFED800, "",             omap310_dma_irqs,       ARRAY_SIZE(omap310_dma_irqs) },
+    { "DMA",                "ti-dma",               0xFFFED800, "TC_CK",        omap310_dma_irqs,       ARRAY_SIZE(omap310_dma_irqs) },
 };
 
 static const Omap310ChipDedicatedPin omap310_dedicated_pins[] = {
