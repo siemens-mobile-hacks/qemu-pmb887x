@@ -1,0 +1,20 @@
+config TI_CLKM
+    bool
+
+config TI_CONFIG
+    bool
+    select TI_TIPB
+
+config TI_DPLL
+    bool
+    select TI_TIPB
+
+config TI_DSP_CLKM
+    bool
+
+config TI_TIPB
+    bool
+
+config TI_ULPD
+    bool
+    select TI_TIPB
