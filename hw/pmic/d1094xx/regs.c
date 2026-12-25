@@ -384,7 +384,9 @@ static const DebugRegField d1094xx_sample_rate_fields[] = {
 };
 
 static const DebugRegField d1094xx_stereo_mode_fields[] = {
-    { "VALUE",  D1094XX_STEREO_MODE_VALUE,  D1094XX_STEREO_MODE_VALUE_SHIFT,    NULL,   0 },
+    { "UNK0",           D1094XX_STEREO_MODE_UNK0,           D1094XX_STEREO_MODE_UNK0_SHIFT,         NULL,   0 },
+    { "TX_EXT_CLOCK",   D1094XX_STEREO_MODE_TX_EXT_CLOCK,   D1094XX_STEREO_MODE_TX_EXT_CLOCK_SHIFT, NULL,   0 },
+    { "UNK2",           D1094XX_STEREO_MODE_UNK2,           D1094XX_STEREO_MODE_UNK2_SHIFT,         NULL,   0 },
 };
 
 static const DebugRegField d1094xx_i2s_rx_control_fields[] = {

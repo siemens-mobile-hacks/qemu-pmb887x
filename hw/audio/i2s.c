@@ -19,6 +19,9 @@ struct I2SRxBus {
     BusState parent_obj;
     I2SFormat format;
     bool configured;
+    uint32_t clock_rate_hz;
+    I2SClockNotify *clock_notify;
+    void *clock_opaque;
 };
 
 struct I2SSinkEndpoint {
@@ -29,6 +32,7 @@ struct I2SSinkEndpoint {
 
 struct I2SSourceEndpoint {
     DeviceState parent_obj;
+    I2SSourcePort *port;
     I2SSource *source;
     I2SSourceClass *klass;
 };
@@ -70,6 +74,7 @@ static DeviceState *i2s_source_port_create_endpoint(QDevBusPort *base,
     DeviceState *dev = qdev_new(TYPE_I2S_SOURCE_ENDPOINT);
     I2SSourceEndpoint *endpoint = I2S_SOURCE_ENDPOINT(dev);
 
+    endpoint->port = port;
     endpoint->source = port->source;
     endpoint->klass = I2S_SOURCE_GET_CLASS(port->source);
     return dev;
@@ -81,6 +86,38 @@ void i2s_source_port_init(I2SSourcePort *port, DeviceState *dev,
     port->source = source;
     qdev_init_bus_port(dev, &port->parent, name, TYPE_I2S_RX_BUS,
                        i2s_source_port_create_endpoint);
+}
+
+static void i2s_rx_set_clock(I2SRxBus *bus, uint32_t sample_rate_hz)
+{
+    if (bus->clock_rate_hz == sample_rate_hz) {
+        return;
+    }
+
+    bus->clock_rate_hz = sample_rate_hz;
+    if (bus->clock_notify != NULL) {
+        bus->clock_notify(bus->clock_opaque);
+    }
+}
+
+void i2s_source_port_set_clock(I2SSourcePort *port, uint32_t sample_rate_hz)
+{
+    port->clock_rate_hz = sample_rate_hz;
+    if (port->parent.endpoint != NULL) {
+        i2s_rx_set_clock(I2S_RX_BUS(port->parent.bus), sample_rate_hz);
+    }
+}
+
+uint32_t i2s_rx_get_clock(I2SRxBus *bus)
+{
+    return bus->clock_rate_hz;
+}
+
+void i2s_rx_set_clock_notify(I2SRxBus *bus, I2SClockNotify *notify,
+                             void *opaque)
+{
+    bus->clock_notify = notify;
+    bus->clock_opaque = opaque;
 }
 
 const PinProtocol i2s_pin_protocol = {
@@ -247,13 +284,17 @@ static void i2s_source_endpoint_realize(DeviceState *dev, Error **_errp)
     if (bus->configured) {
         i2s_source_endpoint_configure(dev, &bus->format);
     }
+    i2s_rx_set_clock(bus, I2S_SOURCE_ENDPOINT(dev)->port->clock_rate_hz);
 }
 
 static void i2s_source_endpoint_unrealize(DeviceState *dev)
 {
-    if (I2S_RX_BUS(qdev_get_parent_bus(dev))->configured) {
+    I2SRxBus *bus = I2S_RX_BUS(qdev_get_parent_bus(dev));
+
+    if (bus->configured) {
         i2s_source_endpoint_configure(dev, &(I2SFormat) { });
     }
+    i2s_rx_set_clock(bus, 0);
 }
 
 static void i2s_sink_endpoint_class_init(ObjectClass *klass, const void *data)

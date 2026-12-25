@@ -22,6 +22,8 @@ typedef struct I2SSource I2SSource;
 typedef struct I2SSourceClass I2SSourceClass;
 typedef struct I2SSourcePort I2SSourcePort;
 
+typedef void I2SClockNotify(void *opaque);
+
 DECLARE_CLASS_CHECKERS(I2SSinkClass, I2S_SINK, TYPE_I2S_SINK)
 #define I2S_SINK(obj) INTERFACE_CHECK(I2SSink, (obj), TYPE_I2S_SINK)
 DECLARE_CLASS_CHECKERS(I2SSourceClass, I2S_SOURCE, TYPE_I2S_SOURCE)
@@ -30,7 +32,15 @@ DECLARE_CLASS_CHECKERS(I2SSourceClass, I2S_SOURCE, TYPE_I2S_SOURCE)
 struct I2SFormat {
     uint32_t sample_rate_hz;
     uint32_t channels;
+    /* Bit clocks from the word select edge to the first bit of a sample. */
+    uint32_t data_delay;
 };
+
+static inline bool i2s_format_is_equal(const I2SFormat *a, const I2SFormat *b)
+{
+    return a->sample_rate_hz == b->sample_rate_hz &&
+           a->channels == b->channels && a->data_delay == b->data_delay;
+}
 
 struct I2SSinkClass {
     InterfaceClass parent_class;
@@ -54,6 +64,7 @@ struct I2SSinkPort {
 struct I2SSourcePort {
     QDevBusPort parent;
     I2SSource *source;
+    uint32_t clock_rate_hz;
     qemu_irq data_out;
 };
 
@@ -63,6 +74,16 @@ void i2s_sink_port_init(I2SSinkPort *port, DeviceState *dev,
                         const char *name, I2SSink *sink);
 void i2s_source_port_init(I2SSourcePort *port, DeviceState *dev,
                           const char *name, I2SSource *source);
+
+/*
+ * A source may drive the bit clock and the word select itself. It then sets
+ * its sample rate here, and 0 when it stops. The owner of the bus reads the
+ * rate of that clock, and its @notify is called after every change.
+ */
+void i2s_source_port_set_clock(I2SSourcePort *port, uint32_t sample_rate_hz);
+uint32_t i2s_rx_get_clock(I2SRxBus *bus);
+void i2s_rx_set_clock_notify(I2SRxBus *bus, I2SClockNotify *notify,
+                             void *opaque);
 
 enum I2SPin {
     I2S_PIN_DATA_OUT,

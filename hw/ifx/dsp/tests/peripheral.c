@@ -252,6 +252,13 @@ void i2s_rx_configure(I2SRxBus *bus, const I2SFormat *format) {
     test_i2s_configure((TestHost *) bus, false, format);
 }
 
+uint32_t i2s_rx_get_clock(I2SRxBus *_bus) {
+    return 0;
+}
+
+void i2s_rx_set_clock_notify(I2SRxBus *_bus, I2SClockNotify *_notify, void *_opaque) {
+}
+
 void i2s_tx_write(I2STxBus *bus, const int16_t *samples, size_t frame_count) {
     TestHost *host = (TestHost *) bus;
     host->i2s_frame_count += frame_count;

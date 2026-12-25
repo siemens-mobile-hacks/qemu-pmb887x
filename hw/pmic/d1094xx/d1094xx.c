@@ -772,6 +772,17 @@ static void d1094xx_i2s_write(I2SSink *sink, const int16_t *samples, size_t fram
     }
 }
 
+/* With TX_EXT_CLOCK clear the PMIC drives TXCLO and TXWAO at the rate of the ADC. */
+static void d1094xx_update_capture_clock(D1094XXState *s) {
+    static const uint16_t SAMPLE_RATES_HZ[] = { 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000 };
+    uint32_t rate_code = s->regs[D1094XX_SAMPLE_RATE] & D1094XX_SAMPLE_RATE_ADC;
+    bool is_master = s->powered && (s->regs[D1094XX_ADC_CONTROL] & D1094XX_ADC_CONTROL_EN) &&
+        !(s->regs[D1094XX_STEREO_MODE] & D1094XX_STEREO_MODE_TX_EXT_CLOCK) &&
+        rate_code < ARRAY_SIZE(SAMPLE_RATES_HZ);
+
+    i2s_source_port_set_clock(&s->i2s_tx_port, is_master ? SAMPLE_RATES_HZ[rate_code] : 0);
+}
+
 static void d1094xx_capture_configure(I2SSource *source, const I2SFormat *format) {
     D1094XXState *s = D1094XX(OBJECT(source));
 
@@ -978,6 +989,7 @@ static void d1094xx_supplies_update(D1094XXState *s) {
     }
     s->supplies_logged = true;
     d1094xx_mic_update(s);
+    d1094xx_update_capture_clock(s);
 }
 
 static void d1094xx_enable_input(void *opaque, int _id, int level) {
@@ -1156,8 +1168,15 @@ static int d1094xx_send(I2CTarget *target, uint8_t data) {
             case D1094XX_PP_AMPLIFIER_1:
             case D1094XX_SWITCH_MUX_1:
             case D1094XX_PP_ROUTE_1:
+                d1094xx_mic_update(s);
+                break;
             case D1094XX_ADC_CONTROL:
                 d1094xx_mic_update(s);
+                d1094xx_update_capture_clock(s);
+                break;
+            case D1094XX_SAMPLE_RATE:
+            case D1094XX_STEREO_MODE:
+                d1094xx_update_capture_clock(s);
                 break;
         }
         d1094xx_audio_register_write(s, s->reg, data);

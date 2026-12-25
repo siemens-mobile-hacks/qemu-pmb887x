@@ -9,14 +9,13 @@
 #define I2S_FRAME_SLOTS         2U
 #define I2S_RING_WORDS          (TEAK_I2S_RWADDR_RDADDR + 1U)
 #define I2S_OUTPUT_BATCH_FRAMES     256U
-#define I2S_CLOCK_DIVIDER_0     0
-#define I2S_CLOCK_DIVIDER_1     3
 #define I2S_TRANSMIT_FIFO_WORDS     4U
 #define I2S_PCM_WORD_CLOCKS     17U
 
 static const uint16_t I2S_CONTROL_MASK = TEAK_I2S_CTRL_I2SON | TEAK_I2S_CTRL_I2STXSTART |
     TEAK_I2S_CTRL_I2SRXSTART | TEAK_I2S_CTRL_TXPCM | TEAK_I2S_CTRL_RXPCM | TEAK_I2S_CTRL_DAI_EN;
 
+typedef enum I2sClockSelect I2sClockSelect;
 typedef enum I2sIrq I2sIrq;
 typedef struct I2sTiming I2sTiming;
 typedef struct IfxDspI2s IfxDspI2s;
@@ -26,6 +25,13 @@ enum I2sIrq {
     I2S_IRQ_TX,
     I2S_IRQ_RX,
     I2S_IRQ_COUNT,
+};
+
+/* The codes of TXCLKSEL and RXCLKSEL. */
+enum I2sClockSelect {
+    I2S_CLOCK_DIVIDER_0 = 0,
+    I2S_CLOCK_LINE = 2,
+    I2S_CLOCK_DIVIDER_1 = 3,
 };
 
 struct I2sTiming {
@@ -43,10 +49,8 @@ struct IfxDspI2s {
     uint16_t transmit_fifo_words;
     int16_t transmit_fifo[I2S_TRANSMIT_FIFO_WORDS];
     uint16_t receive_position;
-    uint32_t transmit_sample_rate_hz;
-    uint32_t transmit_channels;
-    uint32_t receive_sample_rate_hz;
-    uint32_t receive_channels;
+    I2SFormat transmit_format;
+    I2SFormat receive_format;
     uint64_t transmit_phase;
     uint64_t receive_phase;
     I2sTiming transmit_timing;
@@ -141,27 +145,26 @@ static void i2s_transmit_fill(IfxDspI2s *p) {
 }
 
 static void i2s_configure(IfxDspI2s *p, bool transmit, uint32_t sample_rate_hz, uint32_t channels) {
-    if (transmit) {
-        if (p->transmit_sample_rate_hz == sample_rate_hz && p->transmit_channels == channels)
-            return;
-        p->transmit_sample_rate_hz = sample_rate_hz;
-        p->transmit_channels = channels;
-    } else {
-        if (p->receive_sample_rate_hz == sample_rate_hz && p->receive_channels == channels)
-            return;
-        p->receive_sample_rate_hz = sample_rate_hz;
-        p->receive_channels = channels;
-    }
-
+    uint16_t configuration = p->registers[transmit ? TEAK_I2S_TXCONF : TEAK_I2S_RXCONF];
     I2SFormat format = {
         .sample_rate_hz = sample_rate_hz,
         .channels = channels,
+        .data_delay = sample_rate_hz != 0 && (configuration & TEAK_I2S_TXCONF_DEL) ? 1 : 0,
     };
+    I2SFormat *line_format = transmit ? &p->transmit_format : &p->receive_format;
+
+    if (i2s_format_is_equal(line_format, &format))
+        return;
+    *line_format = format;
     if (transmit) {
         i2s_tx_configure(p->port.tx_bus, &format);
     } else {
         i2s_rx_configure(p->port.rx_bus, &format);
     }
+}
+
+static I2sClockSelect i2s_receive_clock_select(const IfxDspI2s *p) {
+    return (p->registers[TEAK_I2S_CSEL] & TEAK_I2S_CSEL_RXCLKSEL) >> TEAK_I2S_CSEL_RXCLKSEL_SHIFT;
 }
 
 static bool i2s_divider_get(const IfxDspI2s *p, bool transmit, uint16_t *numerator, uint16_t *denominator) {
@@ -175,8 +178,7 @@ static bool i2s_divider_get(const IfxDspI2s *p, bool transmit, uint16_t *numerat
             return false;
         divider = select == I2S_CLOCK_DIVIDER_0 ? 0 : 1;
     } else {
-        select = (p->registers[TEAK_I2S_CSEL] & TEAK_I2S_CSEL_RXCLKSEL) >>
-            TEAK_I2S_CSEL_RXCLKSEL_SHIFT;
+        select = i2s_receive_clock_select(p);
         if (select != I2S_CLOCK_DIVIDER_0 && select != I2S_CLOCK_DIVIDER_1)
             return false;
         divider = select == I2S_CLOCK_DIVIDER_0 ? 1 : 0;
@@ -192,6 +194,15 @@ static I2sTiming i2s_timing_compute(const IfxDspI2s *p, bool transmit) {
     uint16_t numerator_register;
     uint16_t denominator;
     I2sTiming timing = {};
+
+    if (!transmit && i2s_receive_clock_select(p) == I2S_CLOCK_LINE) {
+        timing.sample_rate_hz = i2s_rx_get_clock(p->port.rx_bus);
+        if (timing.sample_rate_hz) {
+            timing.cycle_phase = timing.sample_rate_hz;
+            timing.frame_phase = p->peripheral.clock_hz;
+        }
+        return timing;
+    }
 
     if (!i2s_divider_get(p, transmit, &numerator_register, &denominator))
         return timing;
@@ -353,11 +364,13 @@ static size_t i2s_get_cycles_until_line_event(const I2sTiming *timing, uint64_t 
 static void i2s_arm(IfxDspI2s *p) {
     size_t line_cycles = SIZE_MAX;
 
-    if (i2s_transmit_active(p))
-        line_cycles = i2s_get_cycles_until_line_event(&p->transmit_timing, p->transmit_phase, p->transmit_channels);
+    if (i2s_transmit_active(p)) {
+        line_cycles =
+            i2s_get_cycles_until_line_event(&p->transmit_timing, p->transmit_phase, p->transmit_format.channels);
+    }
     if (i2s_receive_active(p)) {
         line_cycles = MIN(line_cycles,
-            i2s_get_cycles_until_line_event(&p->receive_timing, p->receive_phase, p->receive_channels));
+            i2s_get_cycles_until_line_event(&p->receive_timing, p->receive_phase, p->receive_format.channels));
     }
     dsp_peripheral_arm_background(&p->peripheral, line_cycles);
     dsp_peripheral_arm_event(&p->peripheral, i2s_get_cycles_until_receive_interrupt(p));
@@ -456,8 +469,23 @@ static const MemoryRegionOps i2s_mmio_ops = {
     },
 };
 
+static void i2s_handle_line_clock(void *opaque) {
+    IfxDspI2s *p = opaque;
+
+    if (i2s_receive_clock_select(p) != I2S_CLOCK_LINE)
+        return;
+
+    i2s_update(&p->peripheral);
+    p->receive_phase = 0;
+    i2s_timing_update(p);
+    i2s_arm(p);
+}
+
 void dsp_i2s_set_port(DeviceState *dev, const DspI2sPort *port) {
-    IFX_DSP_I2S(dev)->port = *port;
+    IfxDspI2s *p = IFX_DSP_I2S(dev);
+
+    p->port = *port;
+    i2s_rx_set_clock_notify(port->rx_bus, i2s_handle_line_clock, p);
 }
 
 static void i2s_reset(DeviceState *dev) {
@@ -472,8 +500,7 @@ static void i2s_reset(DeviceState *dev) {
     p->transmit_position = 0;
     p->transmit_fifo_words = 0;
     p->receive_position = 0;
-    p->receive_sample_rate_hz = 0;
-    p->receive_channels = 0;
+    p->receive_format = (I2SFormat) { };
     p->transmit_phase = 0;
     p->receive_phase = 0;
     i2s_timing_update(p);

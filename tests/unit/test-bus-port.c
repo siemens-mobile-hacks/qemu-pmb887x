@@ -740,6 +740,44 @@ static void test_i2s_late_endpoint(void)
     object_destroy(OBJECT(bus_owner));
 }
 
+static void i2s_count_clock_change(void *opaque)
+{
+    unsigned *changes = opaque;
+
+    (*changes)++;
+}
+
+static void test_i2s_source_clock(void)
+{
+    DeviceState *bus_owner = test_bus_owner_create();
+    I2SRxBus *rx_bus = i2s_rx_bus_init(bus_owner, "rx");
+    ProtocolTestDevice *source = PROTOCOL_TEST_DEVICE(object_new(TYPE_PROTOCOL_TEST_DEVICE));
+    unsigned changes = 0;
+
+    i2s_rx_set_clock_notify(rx_bus, i2s_count_clock_change, &changes);
+    qdev_realize(DEVICE(source), NULL, &error_fatal);
+    i2s_source_port_set_clock(&source->i2s_source_port, 8000);
+    g_assert_cmpuint(i2s_rx_get_clock(rx_bus), ==, 0);
+    g_assert_cmpuint(changes, ==, 0);
+
+    qdev_bus_port_bind(DEVICE(source), "I2S_TX", BUS(rx_bus), &error_fatal);
+    g_assert_cmpuint(i2s_rx_get_clock(rx_bus), ==, 8000);
+    g_assert_cmpuint(changes, ==, 1);
+
+    i2s_source_port_set_clock(&source->i2s_source_port, 8000);
+    g_assert_cmpuint(changes, ==, 1);
+    i2s_source_port_set_clock(&source->i2s_source_port, 16000);
+    g_assert_cmpuint(i2s_rx_get_clock(rx_bus), ==, 16000);
+    g_assert_cmpuint(changes, ==, 2);
+
+    qdev_bus_port_bind(DEVICE(source), "I2S_TX", NULL, &error_fatal);
+    g_assert_cmpuint(i2s_rx_get_clock(rx_bus), ==, 0);
+    g_assert_cmpuint(changes, ==, 3);
+
+    object_destroy(OBJECT(source));
+    object_destroy(OBJECT(bus_owner));
+}
+
 static void test_audio_line_late_endpoint(void)
 {
     static const int16_t FRAME[] = { 0x1234, -0x1234 };
@@ -1037,6 +1075,7 @@ int main(int argc, char **argv)
                     test_audio_line_adapter);
     g_test_add_func("/qdev/bus-port/i2s-late-endpoint",
                     test_i2s_late_endpoint);
+    g_test_add_func("/qdev/bus-port/i2s-source-clock", test_i2s_source_clock);
     g_test_add_func("/qdev/bus-port/audio-line-late-endpoint",
                     test_audio_line_late_endpoint);
     g_test_add_func("/qdev/bus-port/i2c-adapter", test_i2c_adapter);
