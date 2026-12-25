@@ -78,6 +78,7 @@ struct TiLcdc {
     enum LcdcPhase phase;
     uint32_t line;
     int64_t frame_start_ns;
+    uint64_t frame_elapsed_ticks;
     LcdcFrame frame;
     uint16_t *data;
     uint16_t *pixels;
@@ -233,10 +234,15 @@ static void lcdc_schedule(TiLcdc *p, enum LcdcPhase phase, uint32_t line) {
     timer_mod(&p->timer, lcdc_get_event_ns(p));
 }
 
+/* With LCD_CK stopped the frame waits at its start for the clock. */
 static void lcdc_start_frame(TiLcdc *p, int64_t now_ns) {
     lcdc_latch_frame(p);
     p->frame_start_ns = now_ns;
-    lcdc_schedule(p, LCDC_PHASE_SYNC, 0);
+    p->frame_elapsed_ticks = 0;
+    p->phase = LCDC_PHASE_SYNC;
+    p->line = 0;
+    if (clock_get_hz(p->clk))
+        timer_mod(&p->timer, lcdc_get_event_ns(p));
 }
 
 /* SPRU675 section 8.1: with LCDEN cleared the controller completes the current frame, then sets Done. */
@@ -295,16 +301,20 @@ static void lcdc_handle_timer(void *opaque) {
     }
 }
 
-static void lcdc_clock_update(void *opaque, ClockEvent _event) {
+/* SPRU678A Table 11: a stopped LCD_CK holds the controller in its state; the frame goes on when the clock returns. */
+static void lcdc_clock_update(void *opaque, ClockEvent event) {
     TiLcdc *p = opaque;
+    int64_t now_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
-    if (!p->is_running)
+    if (!p->is_running || !clock_get_hz(p->clk))
         return;
-    if (!clock_get_hz(p->clk)) {
+    if (event == ClockPreUpdate) {
+        p->frame_elapsed_ticks = clock_ns_to_ticks(p->clk, now_ns - p->frame_start_ns);
         timer_del(&p->timer);
-    } else if (!timer_pending(&p->timer)) {
-        lcdc_start_frame(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+        return;
     }
+    p->frame_start_ns = now_ns - clock_ticks_to_ns(p->clk, p->frame_elapsed_ticks);
+    timer_mod(&p->timer, lcdc_get_event_ns(p));
 }
 
 /*
@@ -325,8 +335,7 @@ static void lcdc_write_control(TiLcdc *p, uint32_t value) {
         if (!p->is_running) {
             p->is_running = true;
             ti_dma_lcd_start(p->dma);
-            if (clock_get_hz(p->clk))
-                lcdc_start_frame(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+            lcdc_start_frame(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
         }
     }
     lcdc_update_irq(p);
@@ -405,7 +414,7 @@ static void lcdc_init(Object *obj) {
     ti_tipb_port_add_clock(&p->tipb, dev, "TIPB_CK");
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
     sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq);
-    p->clk = qdev_init_clock_in(dev, "clk", lcdc_clock_update, p, ClockUpdate);
+    p->clk = qdev_init_clock_in(dev, "clk", lcdc_clock_update, p, ClockPreUpdate | ClockUpdate);
     timer_init_ns(&p->timer, QEMU_CLOCK_VIRTUAL, lcdc_handle_timer, p);
     rgb_source_port_init(&p->lcd, dev, "LCD");
     rgb_source_port_add_pins(&p->lcd, lines);
