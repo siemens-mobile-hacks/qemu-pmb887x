@@ -138,6 +138,24 @@
 
 /* DMA interrupt enable */
 #define USB_FUNC_DMA_IRQ_EN                         0x2C
+#define USB_FUNC_DMA_IRQ_EN_RX0_EOT_IE              (1 << 0)         // Receive DMA channel 0 end of transfer interrupt enable
+#define USB_FUNC_DMA_IRQ_EN_RX0_EOT_IE_SHIFT        0
+#define USB_FUNC_DMA_IRQ_EN_RX0_Cnt_IE              (1 << 1)         // Receive DMA channel 0 transactions count interrupt enable
+#define USB_FUNC_DMA_IRQ_EN_RX0_Cnt_IE_SHIFT        1
+#define USB_FUNC_DMA_IRQ_EN_TX0_Done_IE             (1 << 2)         // Transmit DMA channel 0 done interrupt enable
+#define USB_FUNC_DMA_IRQ_EN_TX0_Done_IE_SHIFT       2
+#define USB_FUNC_DMA_IRQ_EN_RX1_EOT_IE              (1 << 4)         // Receive DMA channel 1 end of transfer interrupt enable
+#define USB_FUNC_DMA_IRQ_EN_RX1_EOT_IE_SHIFT        4
+#define USB_FUNC_DMA_IRQ_EN_RX1_Cnt_IE              (1 << 5)         // Receive DMA channel 1 transactions count interrupt enable
+#define USB_FUNC_DMA_IRQ_EN_RX1_Cnt_IE_SHIFT        5
+#define USB_FUNC_DMA_IRQ_EN_TX1_Done_IE             (1 << 6)         // Transmit DMA channel 1 done interrupt enable
+#define USB_FUNC_DMA_IRQ_EN_TX1_Done_IE_SHIFT       6
+#define USB_FUNC_DMA_IRQ_EN_RX2_EOT_IE              (1 << 8)         // Receive DMA channel 2 end of transfer interrupt enable
+#define USB_FUNC_DMA_IRQ_EN_RX2_EOT_IE_SHIFT        8
+#define USB_FUNC_DMA_IRQ_EN_RX2_Cnt_IE              (1 << 9)         // Receive DMA channel 2 transactions count interrupt enable
+#define USB_FUNC_DMA_IRQ_EN_RX2_Cnt_IE_SHIFT        9
+#define USB_FUNC_DMA_IRQ_EN_TX2_Done_IE             (1 << 10)        // Transmit DMA channel 2 done interrupt enable
+#define USB_FUNC_DMA_IRQ_EN_TX2_Done_IE_SHIFT       10
 
 /* Interrupt source; write 1 to clear */
 #define USB_FUNC_IRQ_SRC                            0x30

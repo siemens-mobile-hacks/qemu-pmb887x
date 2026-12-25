@@ -88,6 +88,18 @@ static const DebugRegField usb_func_irq_en_fields[] = {
     {"SOF_IE",      USB_FUNC_IRQ_EN_SOF_IE,     USB_FUNC_IRQ_EN_SOF_IE_SHIFT,       NULL,   0},
 };
 
+static const DebugRegField usb_func_dma_irq_en_fields[] = {
+    {"RX0_EOT_IE",  USB_FUNC_DMA_IRQ_EN_RX0_EOT_IE,     USB_FUNC_DMA_IRQ_EN_RX0_EOT_IE_SHIFT,   NULL,   0},
+    {"RX0_Cnt_IE",  USB_FUNC_DMA_IRQ_EN_RX0_Cnt_IE,     USB_FUNC_DMA_IRQ_EN_RX0_Cnt_IE_SHIFT,   NULL,   0},
+    {"TX0_Done_IE", USB_FUNC_DMA_IRQ_EN_TX0_Done_IE,    USB_FUNC_DMA_IRQ_EN_TX0_Done_IE_SHIFT,  NULL,   0},
+    {"RX1_EOT_IE",  USB_FUNC_DMA_IRQ_EN_RX1_EOT_IE,     USB_FUNC_DMA_IRQ_EN_RX1_EOT_IE_SHIFT,   NULL,   0},
+    {"RX1_Cnt_IE",  USB_FUNC_DMA_IRQ_EN_RX1_Cnt_IE,     USB_FUNC_DMA_IRQ_EN_RX1_Cnt_IE_SHIFT,   NULL,   0},
+    {"TX1_Done_IE", USB_FUNC_DMA_IRQ_EN_TX1_Done_IE,    USB_FUNC_DMA_IRQ_EN_TX1_Done_IE_SHIFT,  NULL,   0},
+    {"RX2_EOT_IE",  USB_FUNC_DMA_IRQ_EN_RX2_EOT_IE,     USB_FUNC_DMA_IRQ_EN_RX2_EOT_IE_SHIFT,   NULL,   0},
+    {"RX2_Cnt_IE",  USB_FUNC_DMA_IRQ_EN_RX2_Cnt_IE,     USB_FUNC_DMA_IRQ_EN_RX2_Cnt_IE_SHIFT,   NULL,   0},
+    {"TX2_Done_IE", USB_FUNC_DMA_IRQ_EN_TX2_Done_IE,    USB_FUNC_DMA_IRQ_EN_TX2_Done_IE_SHIFT,  NULL,   0},
+};
+
 static const DebugRegField usb_func_irq_src_fields[] = {
     {"EP0_TX",      USB_FUNC_IRQ_SRC_EP0_TX,    USB_FUNC_IRQ_SRC_EP0_TX_SHIFT,      NULL,   0},
     {"EP0_RX",      USB_FUNC_IRQ_SRC_EP0_RX,    USB_FUNC_IRQ_SRC_EP0_RX_SHIFT,      NULL,   0},
@@ -234,7 +246,7 @@ static const DebugReg usb_func_regs[] = {
     {"DEVSTAT",     USB_FUNC_DEVSTAT,       usb_func_devstat_fields,    ARRAY_SIZE(usb_func_devstat_fields)},
     {"SOF",         USB_FUNC_SOF,           usb_func_sof_fields,        ARRAY_SIZE(usb_func_sof_fields)},
     {"IRQ_EN",      USB_FUNC_IRQ_EN,        usb_func_irq_en_fields,     ARRAY_SIZE(usb_func_irq_en_fields)},
-    {"DMA_IRQ_EN",  USB_FUNC_DMA_IRQ_EN,    NULL,                       0},
+    {"DMA_IRQ_EN",  USB_FUNC_DMA_IRQ_EN,    usb_func_dma_irq_en_fields, ARRAY_SIZE(usb_func_dma_irq_en_fields)},
     {"IRQ_SRC",     USB_FUNC_IRQ_SRC,       usb_func_irq_src_fields,    ARRAY_SIZE(usb_func_irq_src_fields)},
     {"EPN_STAT",    USB_FUNC_EPN_STAT,      usb_func_epn_stat_fields,   ARRAY_SIZE(usb_func_epn_stat_fields)},
     {"DMAN_STAT",   USB_FUNC_DMAN_STAT,     usb_func_dman_stat_fields,  ARRAY_SIZE(usb_func_dman_stat_fields)},

@@ -37,8 +37,19 @@ OBJECT_DECLARE_SIMPLE_TYPE(TiUsbFunc, TI_USB_FUNC)
 #define USB_FUNC_STATUS_REMOTE_WAKEUP BIT(1)
 #define USB_FUNC_STATUS_HALT BIT(0)
 #define USB_FUNC_ENDPOINT_NUMBER 0x0F
+/* SPRU677 sections 12.15-12.19: three DMA channels per direction, one endpoint nibble each in RXDMA_CFG/TXDMA_CFG. */
+#define USB_FUNC_DMA_CHANNELS 3
+#define USB_FUNC_DMA_CFG_BITS 4
+#define USB_FUNC_NO_CHANNEL (-1)
+/* SPRU677 section 12.18.3: TXn_TSC = 0 counts 1024 buffers when TXn_EOT is clear. */
+#define USB_FUNC_TX_BUFFERS_MAX 1024
+/* The DMA_IRQ_EN bits of channel n sit 4n bits above those of channel 0. */
+#define USB_FUNC_DMA_IRQ_EN_BITS 4
+#define USB_FUNC_RX_DMA_FLAGS (USB_FUNC_IRQ_SRC_RXn_Cnt | USB_FUNC_IRQ_SRC_RXn_EOT)
 
 typedef struct TiUsbFuncEndpoint TiUsbFuncEndpoint;
+typedef struct TiUsbFuncTxDma TiUsbFuncTxDma;
+typedef struct TiUsbFuncRxDma TiUsbFuncRxDma;
 
 /* SPRU677 section 13.5: the stage of the control transfer on EP0 and whether the core decodes it. */
 typedef enum TiUsbFuncControl {
@@ -59,6 +70,24 @@ struct TiUsbFuncEndpoint {
     uint16_t status;
 };
 
+/* SPRU677 section 17.5: a transmit channel counts the bytes or buffers left to write and ends with TXn_Done. */
+struct TiUsbFuncTxDma {
+    bool is_active;
+    bool is_bytes;
+    uint16_t left;
+    bool is_zlp_pending;
+    bool is_done_pending;
+};
+
+/* SPRU677 section 17.2: a receive channel counts transactions and reports RXn_Cnt and RXn_EOT once the FIFO is read. */
+struct TiUsbFuncRxDma {
+    uint8_t tc_left;
+    bool is_eot;
+    bool is_odd;
+    uint16_t done_flags;
+    uint16_t irq_flags;
+};
+
 struct TiUsbFunc {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
@@ -72,6 +101,8 @@ struct TiUsbFunc {
     qemu_irq dpll_req;
     qemu_irq dp;
     qemu_irq dm;
+    qemu_irq dma_tx[USB_FUNC_DMA_CHANNELS];
+    qemu_irq dma_rx[USB_FUNC_DMA_CHANNELS];
     USBSlaveBus *bus;
     QEMUTimer suspend_timer;
 
@@ -89,10 +120,11 @@ struct TiUsbFunc {
     uint16_t dma_irq_en;
     uint16_t irq_src;
     uint16_t epn_stat;
+    uint16_t dman_stat;
     uint16_t rxdma_cfg;
     uint16_t txdma_cfg;
-    uint16_t txdma[3];
-    uint16_t rxdma[3];
+    uint16_t txdma[USB_FUNC_DMA_CHANNELS];
+    uint16_t rxdma[USB_FUNC_DMA_CHANNELS];
     uint16_t ep0;
     uint16_t ep_rx[USB_FUNC_ENDPOINTS - 1];
     uint16_t ep_tx[USB_FUNC_ENDPOINTS - 1];
@@ -106,6 +138,12 @@ struct TiUsbFunc {
     bool is_control_stalled;
     TiUsbFuncEndpoint rx[USB_FUNC_ENDPOINTS];
     TiUsbFuncEndpoint tx[USB_FUNC_ENDPOINTS];
+    TiUsbFuncTxDma tx_dma[USB_FUNC_DMA_CHANNELS];
+    TiUsbFuncRxDma rx_dma[USB_FUNC_DMA_CHANNELS];
+    int tx_request;
+    int rx_request;
+    int tx_signaled;
+    int rx_signaled;
     uint8_t ram[USB_FUNC_RAM_BYTES];
 };
 
@@ -148,10 +186,35 @@ static void usb_func_clear_fifo(TiUsbFuncEndpoint *e) {
     e->pos = 0;
 }
 
+static uint32_t usb_func_dma_endpoint(uint16_t dma_cfg, int c) {
+    return extract32(dma_cfg, c * USB_FUNC_DMA_CFG_BITS, USB_FUNC_DMA_CFG_BITS);
+}
+
+/* SPRU677 sections 12.15 and 12.16: the DMA channel that RXDMA_CFG or TXDMA_CFG assigns to endpoint @n. */
+static int usb_func_dma_channel(TiUsbFunc *p, uint32_t n, bool is_in) {
+    uint16_t dma_cfg = is_in ? p->txdma_cfg : p->rxdma_cfg;
+
+    for (int c = 0; c < USB_FUNC_DMA_CHANNELS; c++) {
+        if (n && usb_func_dma_endpoint(dma_cfg, c) == n)
+            return c;
+    }
+    return USB_FUNC_NO_CHANNEL;
+}
+
+static bool usb_func_is_dma_irq_enabled(TiUsbFunc *p, int c, uint16_t channel0_enable) {
+    return c != USB_FUNC_NO_CHANNEL && (p->dma_irq_en & (channel0_enable << (c * USB_FUNC_DMA_IRQ_EN_BITS)));
+}
+
 static void usb_func_update_irq(TiUsbFunc *p) {
     uint16_t pending = p->irq_src;
+    bool is_dma = ((pending & USB_FUNC_IRQ_SRC_TXn_Done) &&
+            usb_func_is_dma_irq_enabled(p, p->tx_signaled, USB_FUNC_DMA_IRQ_EN_TX0_Done_IE)) ||
+        ((pending & USB_FUNC_IRQ_SRC_RXn_Cnt) &&
+            usb_func_is_dma_irq_enabled(p, p->rx_signaled, USB_FUNC_DMA_IRQ_EN_RX0_Cnt_IE)) ||
+        ((pending & USB_FUNC_IRQ_SRC_RXn_EOT) &&
+            usb_func_is_dma_irq_enabled(p, p->rx_signaled, USB_FUNC_DMA_IRQ_EN_RX0_EOT_IE));
     bool is_geni = ((pending & USB_FUNC_GENI_FLAGS) && (p->irq_en & USB_FUNC_IRQ_EN_EP0_IE)) ||
-        ((pending & USB_FUNC_IRQ_SRC_DS_Chg) && (p->irq_en & USB_FUNC_IRQ_EN_DS_Chg_IE));
+        ((pending & USB_FUNC_IRQ_SRC_DS_Chg) && (p->irq_en & USB_FUNC_IRQ_EN_DS_Chg_IE)) || is_dma;
     bool is_noniso = ((pending & USB_FUNC_IRQ_SRC_EPn_TX) && (p->irq_en & USB_FUNC_IRQ_EN_EPn_TX_IE)) ||
         ((pending & USB_FUNC_IRQ_SRC_EPn_RX) && (p->irq_en & USB_FUNC_IRQ_EN_EPn_RX_IE));
     bool is_iso = (pending & USB_FUNC_IRQ_SRC_SOF) && (p->irq_en & USB_FUNC_IRQ_EN_SOF_IE);
@@ -186,12 +249,15 @@ static void usb_func_signal_endpoints(TiUsbFunc *p, bool is_in) {
 
 /*
  * SPRU677 section 12.5: a transaction updates STAT_FLG and interrupts only if no status of the endpoint is pending;
- * the status stays until the local host deselects the endpoint.
+ * the status stays until the local host deselects the endpoint. Section 17.2: an endpoint of a DMA channel reports
+ * no ACK or NAK.
  */
 static void usb_func_report(TiUsbFunc *p, uint32_t n, bool is_in, uint16_t status) {
     TiUsbFuncEndpoint *e = is_in ? &p->tx[n] : &p->rx[n];
+    bool is_dma_endpoint = usb_func_dma_channel(p, n, is_in) != USB_FUNC_NO_CHANNEL;
+    bool is_dma_handshake = is_dma_endpoint && status != USB_FUNC_STAT_FLG_STALL;
 
-    if (e->status)
+    if (e->status || is_dma_handshake)
         return;
     e->status = status;
     if (n == 0) {
@@ -206,6 +272,214 @@ static void usb_func_report(TiUsbFunc *p, uint32_t n, bool is_in, uint16_t statu
 static void usb_func_report_nak(TiUsbFunc *p, uint32_t n, bool is_in) {
     if (p->syscon1 & USB_FUNC_SYSCON1_Nak_En)
         usb_func_report(p, n, is_in, USB_FUNC_STAT_FLG_NAK);
+}
+
+/* SPRU677 section 12.14: DMAN_STAT names the endpoint of one DMA interrupt per direction at a time. */
+static void usb_func_signal_tx_dma(TiUsbFunc *p) {
+    if (p->irq_src & USB_FUNC_IRQ_SRC_TXn_Done)
+        return;
+    p->dman_stat &= ~USB_FUNC_DMAN_STAT_DMAn_TX_IT_src;
+    p->tx_signaled = USB_FUNC_NO_CHANNEL;
+    for (int c = 0; c < USB_FUNC_DMA_CHANNELS; c++) {
+        if (p->tx_dma[c].is_done_pending) {
+            p->tx_dma[c].is_done_pending = false;
+            p->dman_stat |= usb_func_dma_endpoint(p->txdma_cfg, c) << USB_FUNC_DMAN_STAT_DMAn_TX_IT_src_SHIFT;
+            p->irq_src |= USB_FUNC_IRQ_SRC_TXn_Done;
+            p->tx_signaled = c;
+            break;
+        }
+    }
+}
+
+/* SPRU677 sections 12.14.1 and 12.14.2: DMAn_RX_SB tells an odd byte count in the transaction of an EOT. */
+static void usb_func_signal_rx_dma(TiUsbFunc *p) {
+    if (p->irq_src & USB_FUNC_RX_DMA_FLAGS)
+        return;
+    p->dman_stat &= ~(USB_FUNC_DMAN_STAT_DMAn_RX_IT_src | USB_FUNC_DMAN_STAT_DMAn_RX_SB);
+    p->rx_signaled = USB_FUNC_NO_CHANNEL;
+    for (int c = 0; c < USB_FUNC_DMA_CHANNELS; c++) {
+        TiUsbFuncRxDma *r = &p->rx_dma[c];
+        if (r->irq_flags) {
+            p->dman_stat |= usb_func_dma_endpoint(p->rxdma_cfg, c) << USB_FUNC_DMAN_STAT_DMAn_RX_IT_src_SHIFT;
+            if ((r->irq_flags & USB_FUNC_IRQ_SRC_RXn_EOT) && r->is_odd)
+                p->dman_stat |= USB_FUNC_DMAN_STAT_DMAn_RX_SB;
+            p->irq_src |= r->irq_flags;
+            r->irq_flags = 0;
+            p->rx_signaled = c;
+            break;
+        }
+    }
+}
+
+/*
+ * SPRU677 sections 17.5 and 17.7: a transmit channel requests a frame of data while its endpoint buffer is empty and
+ * data is left; one transmit request is active at a time.
+ */
+static void usb_func_request_tx_dma(TiUsbFunc *p) {
+    if (p->tx_request != USB_FUNC_NO_CHANNEL)
+        return;
+    for (int c = 0; c < USB_FUNC_DMA_CHANNELS; c++) {
+        TiUsbFuncTxDma *t = &p->tx_dma[c];
+        uint32_t n = usb_func_dma_endpoint(p->txdma_cfg, c);
+        if (!t->is_active || !n || !t->left || p->tx[n].count || p->tx[n].is_fifo_enabled)
+            continue;
+        p->tx_request = c;
+        qemu_irq_pulse(p->dma_tx[c]);
+        return;
+    }
+}
+
+/*
+ * SPRU677 sections 12.12.1 and 12.18.1: after an IN transaction the channel writes on, sends the zero-length packet
+ * that ends a byte count of whole buffers, or reports TXn_Done.
+ */
+static void usb_func_continue_tx_dma(TiUsbFunc *p, int c) {
+    TiUsbFuncTxDma *t = &p->tx_dma[c];
+
+    if (t->left) {
+        usb_func_request_tx_dma(p);
+        return;
+    }
+    if (t->is_zlp_pending) {
+        t->is_zlp_pending = false;
+        p->tx[usb_func_dma_endpoint(p->txdma_cfg, c)].is_fifo_enabled = true;
+        return;
+    }
+    t->is_active = false;
+    t->is_done_pending = true;
+    usb_func_signal_tx_dma(p);
+    usb_func_update_irq(p);
+}
+
+/* SPRU677 sections 12.18.1-12.18.3: TXn_Start starts a transfer of TXn_TSC bytes or buffers. */
+static void usb_func_start_tx_dma(TiUsbFunc *p, int c) {
+    TiUsbFuncTxDma *t = &p->tx_dma[c];
+
+    t->is_bytes = p->txdma[c] & USB_FUNC_TXDMA_TXn_EOT;
+    t->left = p->txdma[c] & USB_FUNC_TXDMA_TXn_TSC;
+    if (!t->is_bytes && !t->left)
+        t->left = USB_FUNC_TX_BUFFERS_MAX;
+    t->is_zlp_pending = t->is_bytes;
+    t->is_active = true;
+    if (usb_func_dma_endpoint(p->txdma_cfg, c))
+        usb_func_continue_tx_dma(p, c);
+}
+
+/* SPRU677 section 17.5: the request ends when the buffer is full or no byte is left; the buffer then goes out. */
+static void usb_func_write_dma_byte(TiUsbFunc *p, uint8_t value) {
+    int c = p->tx_request;
+
+    if (c == USB_FUNC_NO_CHANNEL)
+        return;
+    TiUsbFuncTxDma *t = &p->tx_dma[c];
+    uint32_t n = usb_func_dma_endpoint(p->txdma_cfg, c);
+    TiUsbFuncEndpoint *e = &p->tx[n];
+    *usb_func_fifo_byte(p, n, true, e->count++) = value;
+    if (t->is_bytes)
+        t->left--;
+
+    bool is_full = e->count == usb_func_fifo_size(p, n, true);
+    bool is_last_byte = t->is_bytes && !t->left;
+    if (!is_full && !is_last_byte)
+        return;
+    if (!t->is_bytes)
+        t->left--;
+    if (is_last_byte)
+        t->is_zlp_pending = is_full;
+    e->is_fifo_enabled = true;
+    p->tx_request = USB_FUNC_NO_CHANNEL;
+    usb_func_request_tx_dma(p);
+}
+
+/* SPRU677 sections 17.2 and 17.7: a receive channel requests each element of its FIFO; one request at a time. */
+static void usb_func_request_rx_dma(TiUsbFunc *p) {
+    if (p->rx_request != USB_FUNC_NO_CHANNEL)
+        return;
+    for (int c = 0; c < USB_FUNC_DMA_CHANNELS; c++) {
+        uint32_t n = usb_func_dma_endpoint(p->rxdma_cfg, c);
+        if (n && p->rx[n].count > p->rx[n].pos) {
+            p->rx_request = c;
+            qemu_irq_pulse(p->dma_rx[c]);
+            return;
+        }
+    }
+}
+
+/*
+ * SPRU677 sections 12.12.2 and 12.12.3: RXn_Cnt and RXn_EOT follow the read of the FIFO. Without an EOT the core
+ * enables the FIFO for the next packet; after one the local host does.
+ */
+static void usb_func_finish_rx_dma(TiUsbFunc *p, int c) {
+    TiUsbFuncRxDma *r = &p->rx_dma[c];
+
+    r->irq_flags |= r->done_flags;
+    r->done_flags = 0;
+    if (!r->is_eot)
+        p->rx[usb_func_dma_endpoint(p->rxdma_cfg, c)].is_fifo_enabled = true;
+    usb_func_signal_rx_dma(p);
+    usb_func_update_irq(p);
+}
+
+/*
+ * SPRU677 sections 12.19 and 17.2, Figure 68: a transaction with RXn_TC at 0 counts and reloads it; a short packet,
+ * or the count with RXn_Stop, ends the transfer.
+ */
+static void usb_func_receive_dma(TiUsbFunc *p, int c, uint32_t length, uint32_t size) {
+    TiUsbFuncRxDma *r = &p->rx_dma[c];
+    bool is_count = r->tc_left == 0;
+
+    r->tc_left = is_count ? (p->rxdma[c] & USB_FUNC_RXDMA_RXn_TC) : r->tc_left - 1;
+    r->is_eot = length < size || (is_count && (p->rxdma[c] & USB_FUNC_RXDMA_RXn_Stop));
+    r->is_odd = length & 1;
+    r->done_flags = (is_count ? USB_FUNC_IRQ_SRC_RXn_Cnt : 0) | (r->is_eot ? USB_FUNC_IRQ_SRC_RXn_EOT : 0);
+    if (length) {
+        usb_func_request_rx_dma(p);
+    } else {
+        usb_func_finish_rx_dma(p, c);
+    }
+}
+
+/* SPRU677 section 12.17: DATA_DMA reads the FIFO of the endpoint whose receive request is active. */
+static uint8_t usb_func_read_dma_byte(TiUsbFunc *p) {
+    int c = p->rx_request;
+
+    if (c == USB_FUNC_NO_CHANNEL)
+        return 0;
+    uint32_t n = usb_func_dma_endpoint(p->rxdma_cfg, c);
+    TiUsbFuncEndpoint *e = &p->rx[n];
+    uint8_t value = *usb_func_fifo_byte(p, n, false, e->pos++);
+    if (e->pos < e->count)
+        return value;
+    usb_func_clear_fifo(e);
+    p->rx_request = USB_FUNC_NO_CHANNEL;
+    usb_func_finish_rx_dma(p, c);
+    return value;
+}
+
+/* Clearing the endpoint of a channel in RXDMA_CFG or TXDMA_CFG stops it at once, with its request. */
+static void usb_func_deselect_dma(TiUsbFunc *p) {
+    for (int c = 0; c < USB_FUNC_DMA_CHANNELS; c++) {
+        if (!usb_func_dma_endpoint(p->txdma_cfg, c)) {
+            p->tx_dma[c].is_active = false;
+            if (p->tx_request == c)
+                p->tx_request = USB_FUNC_NO_CHANNEL;
+        }
+        if (!usb_func_dma_endpoint(p->rxdma_cfg, c) && p->rx_request == c)
+            p->rx_request = USB_FUNC_NO_CHANNEL;
+    }
+    usb_func_request_tx_dma(p);
+    usb_func_request_rx_dma(p);
+}
+
+/* After each element the active receive request repeats while data is left, then another channel may request. */
+static void usb_func_continue_rx_dma(TiUsbFunc *p) {
+    int c = p->rx_request;
+
+    if (c != USB_FUNC_NO_CHANNEL) {
+        qemu_irq_pulse(p->dma_rx[c]);
+        return;
+    }
+    usb_func_request_rx_dma(p);
 }
 
 /*
@@ -271,6 +545,13 @@ static void usb_func_reset_transfers(TiUsbFunc *p) {
     p->txdma_cfg = 0;
     memset(p->txdma, 0, sizeof(p->txdma));
     memset(p->rxdma, 0, sizeof(p->rxdma));
+    memset(p->tx_dma, 0, sizeof(p->tx_dma));
+    memset(p->rx_dma, 0, sizeof(p->rx_dma));
+    p->dman_stat = 0;
+    p->tx_request = USB_FUNC_NO_CHANNEL;
+    p->rx_request = USB_FUNC_NO_CHANNEL;
+    p->tx_signaled = USB_FUNC_NO_CHANNEL;
+    p->rx_signaled = USB_FUNC_NO_CHANNEL;
     p->address = 0;
     p->setup_pos = 0;
     usb_func_reset_endpoints(p);
@@ -502,6 +783,10 @@ static int usb_func_transmit(TiUsbFunc *p, uint32_t n, USBSlavePacket *packet) {
     usb_func_clear_fifo(e);
     e->is_fifo_enabled = false;
     usb_func_report(p, n, true, USB_FUNC_STAT_FLG_ACK);
+
+    int c = usb_func_dma_channel(p, n, true);
+    if (c != USB_FUNC_NO_CHANNEL && p->tx_dma[c].is_active)
+        usb_func_continue_tx_dma(p, c);
     return USB_RET_SUCCESS;
 }
 
@@ -530,6 +815,10 @@ static int usb_func_receive(TiUsbFunc *p, uint32_t n, USBSlavePacket *packet) {
     e->data1 = !e->data1;
     e->is_fifo_enabled = false;
     usb_func_report(p, n, false, USB_FUNC_STAT_FLG_ACK);
+
+    int c = usb_func_dma_channel(p, n, false);
+    if (c != USB_FUNC_NO_CHANNEL)
+        usb_func_receive_dma(p, c, packet->length, size);
     return USB_RET_SUCCESS;
 }
 
@@ -733,14 +1022,20 @@ static uint16_t usb_func_read_reg(TiUsbFunc *p, hwaddr addr) {
             return p->irq_src;
         case USB_FUNC_EPN_STAT:
             return p->epn_stat;
+        case USB_FUNC_DMAN_STAT:
+            return p->dman_stat;
         case USB_FUNC_RXDMA_CFG:
             return p->rxdma_cfg;
         case USB_FUNC_TXDMA_CFG:
             return p->txdma_cfg;
-        case USB_FUNC_TXDMA0 ... USB_FUNC_TXDMA2:
-            return p->txdma[(addr - USB_FUNC_TXDMA0) / 4];
-        case USB_FUNC_RXDMA0 ... USB_FUNC_RXDMA2:
-            return p->rxdma[(addr - USB_FUNC_RXDMA0) / 4];
+        case USB_FUNC_TXDMA0 ... USB_FUNC_TXDMA2: {
+            int c = (addr - USB_FUNC_TXDMA0) / 4;
+            return (p->txdma[c] & USB_FUNC_TXDMA_TXn_EOT) | (p->tx_dma[c].left & USB_FUNC_TXDMA_TXn_TSC);
+        }
+        case USB_FUNC_RXDMA0 ... USB_FUNC_RXDMA2: {
+            int c = (addr - USB_FUNC_RXDMA0) / 4;
+            return (p->rxdma[c] & USB_FUNC_RXDMA_RXn_Stop) | p->rx_dma[c].tc_left;
+        }
         case USB_FUNC_EP0:
             return p->ep0;
         case USB_FUNC_EP_RX0 ... USB_FUNC_EP_RX14:
@@ -762,6 +1057,13 @@ static uint64_t usb_func_io_read(void *opaque, hwaddr addr, unsigned size) {
         uint16_t value = usb_func_read_data_byte(p);
         if (size == 2)
             value |= usb_func_read_data_byte(p) << 8;
+        return value;
+    }
+    if (reg == USB_FUNC_DATA_DMA) {
+        uint16_t value = usb_func_read_dma_byte(p);
+        if (size == 2)
+            value |= usb_func_read_dma_byte(p) << 8;
+        usb_func_continue_rx_dma(p);
         return value;
     }
     return extract32(usb_func_read_reg(p, reg), (addr & 1) * 8, size * 8);
@@ -826,6 +1128,8 @@ static void usb_func_write_irq_src(TiUsbFunc *p, uint16_t value) {
         usb_func_signal_endpoints(p, true);
     if (value & USB_FUNC_IRQ_SRC_EPn_RX)
         usb_func_signal_endpoints(p, false);
+    usb_func_signal_tx_dma(p);
+    usb_func_signal_rx_dma(p);
     usb_func_update_irq(p);
 }
 
@@ -852,22 +1156,32 @@ static void usb_func_write_reg(TiUsbFunc *p, hwaddr addr, uint16_t value) {
             break;
         case USB_FUNC_DMA_IRQ_EN:
             p->dma_irq_en = value;
+            usb_func_update_irq(p);
             break;
         case USB_FUNC_IRQ_SRC:
             usb_func_write_irq_src(p, value);
             break;
         case USB_FUNC_RXDMA_CFG:
             p->rxdma_cfg = value;
+            usb_func_deselect_dma(p);
             break;
         case USB_FUNC_TXDMA_CFG:
             p->txdma_cfg = value;
+            usb_func_deselect_dma(p);
             break;
-        case USB_FUNC_TXDMA0 ... USB_FUNC_TXDMA2:
-            p->txdma[(addr - USB_FUNC_TXDMA0) / 4] = value;
+        case USB_FUNC_TXDMA0 ... USB_FUNC_TXDMA2: {
+            int c = (addr - USB_FUNC_TXDMA0) / 4;
+            p->txdma[c] = value & ~USB_FUNC_TXDMA_TXn_Start;
+            if (value & USB_FUNC_TXDMA_TXn_Start)
+                usb_func_start_tx_dma(p, c);
             break;
-        case USB_FUNC_RXDMA0 ... USB_FUNC_RXDMA2:
-            p->rxdma[(addr - USB_FUNC_RXDMA0) / 4] = value;
+        }
+        case USB_FUNC_RXDMA0 ... USB_FUNC_RXDMA2: {
+            int c = (addr - USB_FUNC_RXDMA0) / 4;
+            p->rxdma[c] = value;
+            p->rx_dma[c].tc_left = value & USB_FUNC_RXDMA_RXn_TC;
             break;
+        }
         case USB_FUNC_EP0:
             p->ep0 = value;
             break;
@@ -897,6 +1211,12 @@ static void usb_func_io_write(void *opaque, hwaddr addr, uint64_t value, unsigne
         usb_func_write_data_byte(p, value);
         if (size == 2)
             usb_func_write_data_byte(p, value >> 8);
+        return;
+    }
+    if (reg == USB_FUNC_DATA_DMA) {
+        usb_func_write_dma_byte(p, value);
+        if (size == 2)
+            usb_func_write_dma_byte(p, value >> 8);
         return;
     }
     if (size == 1) {
@@ -958,6 +1278,8 @@ static void usb_func_init(Object *obj) {
     qdev_init_gpio_in_named(dev, usb_func_handle_nreset, "NRESET", 1);
     qdev_init_gpio_in_named(dev, usb_func_handle_vbus, "VBUS", 1);
     qdev_init_gpio_out_named(dev, &p->dpll_req, "USB_DPLL_REQ", 1);
+    qdev_init_gpio_out_named(dev, p->dma_rx, "DMA_RX", USB_FUNC_DMA_CHANNELS);
+    qdev_init_gpio_out_named(dev, p->dma_tx, "DMA_TX", USB_FUNC_DMA_CHANNELS);
     qdev_init_gpio_out_named(dev, &p->puen, "PUEN", 1);
     qdev_init_gpio_out_named(dev, &p->dp, usb_func_lines[USB_PIN_DEVICE_DPLUS], 1);
     qdev_init_gpio_out_named(dev, &p->dm, usb_func_lines[USB_PIN_DEVICE_DMINUS], 1);
