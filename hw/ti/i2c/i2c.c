@@ -392,10 +392,14 @@ static void i2c_write_con(TiI2c *p, uint16_t value) {
     }
     if (!(p->con & I2C_CON_MST))
         return;
-    bool is_bus_free = p->bus_state == I2C_BUS_IDLE || p->bus_state == I2C_BUS_HELD;
-    if ((p->con & I2C_CON_STT) && is_bus_free) {
+    /*
+     * SPRU681B section 2.7.8: a bus held after DCOUNT reached 0 takes a restart or a stop at once. A bus held for data
+     * (XUDF, ROVR) keeps the transfer; STP then stops it once DCOUNT passes 0.
+     */
+    bool is_count_held = p->bus_state == I2C_BUS_HELD && !(p->stat & (I2C_STAT_XUDF | I2C_STAT_ROVR));
+    if ((p->con & I2C_CON_STT) && (p->bus_state == I2C_BUS_IDLE || is_count_held)) {
         i2c_bus_start(p);
-    } else if ((p->con & I2C_CON_STP) && p->bus_state == I2C_BUS_HELD) {
+    } else if ((p->con & I2C_CON_STP) && is_count_held) {
         i2c_bus_stop(p, false);
     }
 }
