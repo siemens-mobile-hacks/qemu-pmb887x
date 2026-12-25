@@ -88,8 +88,10 @@ static void cmux_server_handle_control(CmuxServer *s, const uint8_t *info, size_
     memcpy(response, info, response_size);
     response[0] &= ~CMUX_CR;
     cmux_server_send(s, CMUX_CONTROL_DLCI, response, response_size);
-    if ((info[0] & ~(CMUX_CR | CMUX_EA)) == CMUX_CLD)
+    if ((info[0] & ~(CMUX_CR | CMUX_EA)) == CMUX_CLD) {
         cmux_server_close_all(s);
+        s->ops->close(s->opaque);
+    }
 }
 
 static void cmux_server_handle_frame(
@@ -115,8 +117,10 @@ static void cmux_server_handle_frame(
             } else {
                 cmux_server_transmit_frame(s, cmux_address(dlci, true), CMUX_DM | pf, NULL, 0);
             }
-            if (dlci == CMUX_CONTROL_DLCI)
+            if (dlci == CMUX_CONTROL_DLCI) {
                 cmux_server_close_all(s);
+                s->ops->close(s->opaque);
+            }
             break;
         case CMUX_UIH:
         case CMUX_UI:

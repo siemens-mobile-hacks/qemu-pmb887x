@@ -1,23 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
-#include "qemu/fifo8.h"
-#include "qemu/timer.h"
-#include "hw/char/uart-bus.h"
-#include "hw/core/irq.h"
-#include "hw/core/qdev.h"
-#include "system/debug-channel.h"
-#include "system/reset.h"
 #include "system/rtc.h"
 
-#include "at.h"
-#include "cmux.h"
+#include "gsm-modem.h"
 
 #define TYPE_SX1_MODEM "sx1-modem"
 OBJECT_DECLARE_SIMPLE_TYPE(Sx1Modem, SX1_MODEM)
-
-#define SX1_MODEM_TX_FIFO_SIZE 4096
-/* One start bit, eight data bits and one stop bit. */
-#define SX1_MODEM_FRAME_BITS 10
 
 /*
  * The SX1 IPC daemon (/sbin/SX1Ipc) sends its requests on DLCI 4 and confirms the modem messages of DLCI 5; it
@@ -105,110 +93,29 @@ static const Sx1ModemIpcMessage sx1_modem_ipc_replies[] = {
 };
 
 /*
- * The indications that doc/sx1.ipc.ods records: a ready SIM (state 7) owned by the user, battery power without
- * charging, 4 battery bars and 4 network bars.
+ * The indications that doc/sx1.ipc.ods records for a ready SIM: SIM state 7 and a SIM owned by the user. The other
+ * values of TDosSimState are not known, so the modem reports only a ready SIM.
  */
-static const Sx1ModemIpcMessage sx1_modem_ipc_indications[] = {
+static const Sx1ModemIpcMessage sx1_modem_ipc_sim_ready[] = {
     { SX1_MODEM_IPC_GROUP_SIM, SX1_MODEM_IPC_SIM_STATE_RES, 2, { 0x07, 0x00 } },
     { SX1_MODEM_IPC_GROUP_SIM, SX1_MODEM_IPC_SIM_CURRENT_SIM_OWNED_STATUS_RES, 1, { 0x01 } },
+};
+
+/* doc/sx1.ipc.ods: battery power without charging, 4 battery bars and 4 network bars. */
+static const Sx1ModemIpcMessage sx1_modem_ipc_indications[] = {
     { SX1_MODEM_IPC_GROUP_BAT, SX1_MODEM_IPC_BAT_CHARGING_STATE_RES, 2, { 0x00, 0x00 } },
     { SX1_MODEM_IPC_GROUP_BAT, SX1_MODEM_IPC_BAT_STATUS_RES, 2, { 0x00, 0x00 } },
     { SX1_MODEM_IPC_GROUP_BAT, SX1_MODEM_IPC_BAT_BARS_RES, 1, { 0x04 } },
     { SX1_MODEM_IPC_GROUP_RSSI, SX1_MODEM_IPC_RSSI_NETWORK_BARS, 2, { 0x04, 0x00 } },
 };
 
-typedef struct Sx1ModemAtChannel Sx1ModemAtChannel;
-typedef struct Sx1ModemAtReply Sx1ModemAtReply;
-
-struct Sx1ModemAtReply {
-    const char *command;
-    const char *response;
-};
-
-/* 3GPP TS 27.007 answers to the commands Qtopia sends while it starts: a ready SIM in a registered phone. */
-static const Sx1ModemAtReply sx1_modem_at_replies[] = {
-    { "", "" },
-    { "+CGMI", "SIEMENS" },
-    { "+CFUN?", "+CFUN: 1" },
-    { "+CPIN?", "+CPIN: READY" },
-    { "+CSQ", "+CSQ: 20,99" },
-    { "+CBC", "+CBC: 0,80" },
-    { "+CREG?", "+CREG: 0,1" },
-    { "+CREG=1", "" },
-    { "+COPS=3,0", "" },
-    { "+CMGF=0", "" },
-    { "+CLIP=1", "" },
-    { "+CCWA=1", "" },
-    { "+CPAS", "+CPAS: 0" },
-    { "+CLCC", "" },
-    { "+CPBS=\"SM\"", "" },
-};
-
-struct Sx1ModemAtChannel {
-    Sx1Modem *modem;
-    uint8_t dlci;
-    AtServer at;
-};
-
-/*
- * The E-GOLD+ modem of the SX1 at its interface to the application processor: a UART with RTS/CTS that carries a
- * 3GPP TS 27.010 multiplexer. The modem firmware is not available, so the model answers the multiplexer, the IPC
- * channels and the AT channels itself.
- */
 struct Sx1Modem {
-    DeviceState parent_obj;
-    DebugChannel dbg;
-    UARTPort uart;
-    qemu_irq txd;
-    qemu_irq rts;
-
-    CmuxServer cmux;
-    Sx1ModemAtChannel at_channels[CMUX_DLCIS];
-
-    Fifo8 tx_fifo;
-    QEMUTimer tx_timer;
-    int64_t tx_frame_end_ns;
-    bool is_tx_busy;
-    bool is_cts_active;
-    uint32_t baud;
+    GsmModem parent_obj;
+    bool is_observer_ready;
 };
-
-static void sx1_modem_start_frame(Sx1Modem *s, int64_t start_ns) {
-    if (s->is_tx_busy || !s->is_cts_active || !s->baud || fifo8_is_empty(&s->tx_fifo))
-        return;
-    s->is_tx_busy = true;
-    s->tx_frame_end_ns = start_ns + muldiv64(SX1_MODEM_FRAME_BITS, NANOSECONDS_PER_SECOND, s->baud);
-    uart_port_start_frame(&s->uart);
-    timer_mod_ns(&s->tx_timer, s->tx_frame_end_ns);
-}
-
-/* The characters whose time has come leave in one pass, each at the end of its own frame. */
-static void sx1_modem_handle_tx_timer(void *opaque) {
-    Sx1Modem *s = opaque;
-    int64_t now_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-
-    while (s->is_tx_busy && s->tx_frame_end_ns <= now_ns) {
-        int64_t end_ns = s->tx_frame_end_ns;
-
-        uart_port_send(&s->uart, fifo8_pop(&s->tx_fifo), s->baud, end_ns);
-        s->is_tx_busy = false;
-        sx1_modem_start_frame(s, end_ns);
-    }
-}
-
-static void sx1_modem_cmux_transmit(void *opaque, const uint8_t *data, size_t size) {
-    Sx1Modem *s = opaque;
-
-    if (fifo8_num_free(&s->tx_fifo) < size) {
-        DEBUG_GUEST_ERROR(&s->dbg, "transmit queue full, %zu octets dropped\n", size);
-        return;
-    }
-    fifo8_push_all(&s->tx_fifo, data, size);
-    sx1_modem_start_frame(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
-}
 
 static void sx1_modem_send_ipc(
-    Sx1Modem *s,
+    GsmModem *s,
     uint8_t dlci,
     enum Sx1ModemIpcDestination destination,
     uint8_t status,
@@ -219,7 +126,7 @@ static void sx1_modem_send_ipc(
     };
 
     memcpy(&frame[SX1_MODEM_IPC_HEADER_SIZE], message->data, message->size);
-    cmux_server_send(&s->cmux, dlci, frame, SX1_MODEM_IPC_HEADER_SIZE + message->size);
+    gsm_modem_send(s, dlci, frame, SX1_MODEM_IPC_HEADER_SIZE + message->size);
 }
 
 /* doc/sx1.ipc.ods, RtcTransfer: second, minute, hour, day, month, year and day of the week as 16-bit words. */
@@ -247,16 +154,23 @@ static Sx1ModemIpcMessage sx1_modem_get_ipc_reply(uint8_t group, uint8_t command
     return reply;
 }
 
-static void sx1_modem_send_indication(Sx1Modem *s, const Sx1ModemIpcMessage *indication) {
+static void sx1_modem_send_indication(GsmModem *s, const Sx1ModemIpcMessage *indication) {
     sx1_modem_send_ipc(s, SX1_MODEM_IPC_INDICATION_DLCI, SX1_MODEM_IPC_DEST_DSY, SX1_MODEM_IPC_STATUS_INDICATION,
         indication);
+}
+
+static void sx1_modem_report_sim(GsmModem *s) {
+    if (!SX1_MODEM(s)->is_observer_ready || s->sim.state != SIM_STATE_READY)
+        return;
+    for (size_t i = 0; i < ARRAY_SIZE(sx1_modem_ipc_sim_ready); i++)
+        sx1_modem_send_indication(s, &sx1_modem_ipc_sim_ready[i]);
 }
 
 /*
  * doc/sx1.ipc.ods, Startup: the modem answers a ping request and then sends its ping response as an indication;
  * the other indications follow once the DSY reports its indication observer ready.
  */
-static void sx1_modem_handle_ipc_request(Sx1Modem *s, const uint8_t *message, size_t size) {
+static void sx1_modem_handle_ipc_request(GsmModem *s, const uint8_t *message, size_t size) {
     uint8_t group = message[1];
     uint8_t command = message[2];
 
@@ -275,12 +189,14 @@ static void sx1_modem_handle_ipc_request(Sx1Modem *s, const uint8_t *message, si
         sx1_modem_send_indication(s, &ping);
     }
     if (group == SX1_MODEM_IPC_GROUP_POWERUP && command == SX1_MODEM_IPC_POWERUP_INDICATION_OBSERVER_OK) {
+        SX1_MODEM(s)->is_observer_ready = true;
+        sx1_modem_report_sim(s);
         for (size_t i = 0; i < ARRAY_SIZE(sx1_modem_ipc_indications); i++)
             sx1_modem_send_indication(s, &sx1_modem_ipc_indications[i]);
     }
 }
 
-static void sx1_modem_receive_ipc(Sx1Modem *s, const uint8_t *data, size_t size) {
+static void sx1_modem_receive_ipc(GsmModem *s, const uint8_t *data, size_t size) {
     while (size >= SX1_MODEM_IPC_HEADER_SIZE) {
         size_t message_size = SX1_MODEM_IPC_HEADER_SIZE + lduw_le_p(&data[4]);
 
@@ -294,162 +210,49 @@ static void sx1_modem_receive_ipc(Sx1Modem *s, const uint8_t *data, size_t size)
     }
 }
 
-static void sx1_modem_cmux_receive(void *opaque, uint8_t dlci, const uint8_t *data, size_t size) {
-    Sx1Modem *s = opaque;
-
-    switch (dlci) {
-        case SX1_MODEM_IPC_REQUEST_DLCI:
-            sx1_modem_receive_ipc(s, data, size);
-            break;
-        case SX1_MODEM_IPC_INDICATION_DLCI:
-            DEBUG_LOG(&s->dbg, "IPC confirmation of %zu octets\n", size);
-            break;
-        default:
-            at_server_receive(&s->at_channels[dlci].at, data, size);
-            break;
+static void sx1_modem_receive_data(GsmModem *s, uint8_t dlci, const uint8_t *data, size_t size) {
+    if (dlci == SX1_MODEM_IPC_REQUEST_DLCI) {
+        sx1_modem_receive_ipc(s, data, size);
+    } else {
+        DEBUG_LOG(&s->dbg, "IPC confirmation of %zu octets\n", size);
     }
 }
 
-static const CmuxServerOps sx1_modem_cmux_ops = {
-    .transmit = sx1_modem_cmux_transmit,
-    .receive = sx1_modem_cmux_receive,
-};
-
-static void sx1_modem_at_transmit(void *opaque, const uint8_t *data, size_t size) {
-    Sx1ModemAtChannel *channel = opaque;
-
-    cmux_server_send(&channel->modem->cmux, channel->dlci, data, size);
+static void sx1_modem_handle_sim_state(GsmModem *s, enum SimAccessState state) {
+    gsm_modem_siemens_report_card(s, state);
+    sx1_modem_report_sim(s);
 }
 
-/* The commands the SX1 software needs; every other command fails. */
-static bool sx1_modem_at_execute(void *opaque, AtServer *at, const char *command, GString *response) {
-    Sx1ModemAtChannel *channel = opaque;
-
-    DEBUG_LOG(&channel->modem->dbg, "DLCI %u: AT%s\n", channel->dlci, command);
-    if (!g_ascii_strcasecmp(command, "E0") || !g_ascii_strcasecmp(command, "E1")) {
-        at->is_echo = command[1] == '1';
-        return true;
-    }
-    for (size_t i = 0; i < ARRAY_SIZE(sx1_modem_at_replies); i++) {
-        if (!g_ascii_strcasecmp(command, sx1_modem_at_replies[i].command)) {
-            g_string_append(response, sx1_modem_at_replies[i].response);
-            return true;
-        }
-    }
-    DEBUG_UNIMP(&channel->modem->dbg, "DLCI %u: AT%s\n", channel->dlci, command);
-    return false;
+static void sx1_modem_reset(GsmModem *s) {
+    SX1_MODEM(s)->is_observer_ready = false;
 }
 
-static const AtServerOps sx1_modem_at_ops = {
-    .transmit = sx1_modem_at_transmit,
-    .execute = sx1_modem_at_execute,
-};
-
-/* The modem sends at the rate of the last character it received. */
-static void sx1_modem_receive(UARTPort *port, uint8_t byte, uint32_t baud, int64_t _frame_end_ns) {
-    Sx1Modem *s = container_of(port, Sx1Modem, uart);
-
-    if (baud != UART_BAUD_AUTO)
-        s->baud = baud;
-    cmux_server_receive_byte(&s->cmux, byte);
-}
-
-static const UARTPortOps sx1_modem_uart_ops = {
-    .receive = sx1_modem_receive,
-};
-
-static void sx1_modem_handle_cts(void *opaque, int _n, int level) {
-    Sx1Modem *s = opaque;
-
-    s->is_cts_active = !level;
-    sx1_modem_start_frame(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
-}
-
-/* The serial data travels as UART bus transactions; the RXD line only routes the bus through the board. */
-static void sx1_modem_handle_rxd(void *_opaque, int _n, int _level) {
-}
-
-/* The modem is always ready to receive: its RTS stays active. */
-static void sx1_modem_reset(void *opaque) {
-    Sx1Modem *s = opaque;
-
-    timer_del(&s->tx_timer);
-    fifo8_reset(&s->tx_fifo);
-    s->is_tx_busy = false;
-    cmux_server_reset(&s->cmux);
-    for (int i = 0; i < CMUX_DLCIS; i++)
-        at_server_reset(&s->at_channels[i].at);
-    qemu_set_irq(s->txd, 1);
-    qemu_set_irq(s->rts, 0);
-}
-
-static void sx1_modem_init(Object *obj) {
-    static const char *const uart_lines[UART_PINS] = {
-        [UART_PIN_TXD] = "TXD",
-        [UART_PIN_RXD] = "RXD",
-        [UART_PIN_RTS] = "RTS",
-        [UART_PIN_CTS] = "CTS",
-    };
-    Sx1Modem *s = SX1_MODEM(obj);
-    DeviceState *dev = DEVICE(obj);
-
-    qdev_init_gpio_out_named(dev, &s->txd, "TXD", 1);
-    qdev_init_gpio_in_named(dev, sx1_modem_handle_rxd, "RXD", 1);
-    qdev_init_gpio_out_named(dev, &s->rts, "RTS", 1);
-    qdev_init_gpio_in_named(dev, sx1_modem_handle_cts, "CTS", 1);
-    uart_port_init(dev, &s->uart, "UART", &sx1_modem_uart_ops);
-    pin_group_add_port(dev, "UART", &uart_pin_protocol, uart_lines, "UART");
-
-    fifo8_create(&s->tx_fifo, SX1_MODEM_TX_FIFO_SIZE);
-    timer_init_ns(&s->tx_timer, QEMU_CLOCK_VIRTUAL, sx1_modem_handle_tx_timer, s);
-    cmux_server_init(&s->cmux, &sx1_modem_cmux_ops, s);
-    for (int i = 0; i < CMUX_DLCIS; i++) {
-        s->at_channels[i].modem = s;
-        s->at_channels[i].dlci = i;
-        at_server_init(&s->at_channels[i].at, &sx1_modem_at_ops, &s->at_channels[i]);
-    }
-}
-
-static void sx1_modem_realize(DeviceState *dev, Error **_errp) {
-    Sx1Modem *s = SX1_MODEM(dev);
-
-    debug_channel_init_device(&s->dbg, dev);
-    qemu_register_reset(sx1_modem_reset, s);
-    sx1_modem_reset(s);
-}
-
-static void sx1_modem_unrealize(DeviceState *dev) {
-    Sx1Modem *s = SX1_MODEM(dev);
-
-    qemu_unregister_reset(sx1_modem_reset, s);
-    debug_channel_cleanup(&s->dbg);
-}
-
-static void sx1_modem_finalize(Object *obj) {
-    Sx1Modem *s = SX1_MODEM(obj);
-
-    timer_deinit(&s->tx_timer);
-    fifo8_destroy(&s->tx_fifo);
-}
-
+/*
+ * The E-GOLD+ modem of the SX1 at its interface to the application processor: a UART with RTS/CTS that carries a
+ * 3GPP TS 27.010 multiplexer from the start. The modem firmware is not available, so the model answers the
+ * multiplexer, the IPC channels and the AT channels itself, with the Siemens AT commands.
+ */
 static void sx1_modem_class_init(ObjectClass *klass, const void *_data) {
-    DeviceClass *dc = DEVICE_CLASS(klass);
+    GsmModemClass *mc = GSM_MODEM_CLASS(klass);
 
-    dc->realize = sx1_modem_realize;
-    dc->unrealize = sx1_modem_unrealize;
+    mc->manufacturer = "SIEMENS";
+    mc->model = "SX1";
+    mc->vendor_commands = gsm_modem_siemens_commands;
+    mc->vendor_commands_count = gsm_modem_siemens_commands_count;
+    mc->is_mux_at_start = true;
+    mc->data_dlcis = BIT_ULL(SX1_MODEM_IPC_REQUEST_DLCI) | BIT_ULL(SX1_MODEM_IPC_INDICATION_DLCI);
+    mc->receive_data = sx1_modem_receive_data;
+    mc->handle_sim_state = sx1_modem_handle_sim_state;
+    mc->reset = sx1_modem_reset;
 }
 
-static const TypeInfo sx1_modem_type = {
-    .name = TYPE_SX1_MODEM,
-    .parent = TYPE_DEVICE,
-    .instance_size = sizeof(Sx1Modem),
-    .instance_init = sx1_modem_init,
-    .instance_finalize = sx1_modem_finalize,
-    .class_init = sx1_modem_class_init,
+static const TypeInfo sx1_modem_types[] = {
+    {
+        .name = TYPE_SX1_MODEM,
+        .parent = TYPE_GSM_MODEM,
+        .instance_size = sizeof(Sx1Modem),
+        .class_init = sx1_modem_class_init,
+    },
 };
 
-static void sx1_modem_register_types(void) {
-    type_register_static(&sx1_modem_type);
-}
-
-type_init(sx1_modem_register_types)
+DEFINE_TYPES(sx1_modem_types)

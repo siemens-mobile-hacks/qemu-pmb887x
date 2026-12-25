@@ -1,4 +1,9 @@
-config SX1_MODEM
+config GSM_MODEM
     bool
     select UART_BUS
     select PIN_GROUP
+    select ISO7816
+
+config SX1_MODEM
+    bool
+    select GSM_MODEM

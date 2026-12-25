@@ -16,6 +16,8 @@ typedef struct CmuxServerOps CmuxServerOps;
 struct CmuxServerOps {
     void (*transmit)(void *opaque, const uint8_t *data, size_t size);
     void (*receive)(void *opaque, uint8_t dlci, const uint8_t *data, size_t size);
+    /* The TE closed the multiplexer with CLD or DISC of DLCI 0. */
+    void (*close)(void *opaque);
 };
 
 /* The responding station of a 3GPP TS 27.010 basic option multiplexer. */

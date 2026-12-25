@@ -1,0 +1,427 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "qemu/osdep.h"
+#include "qemu/main-loop.h"
+#include "hw/core/irq.h"
+#include "hw/core/pin-group.h"
+#include "hw/core/qdev-properties.h"
+#include "system/reset.h"
+
+#include "gsm-modem.h"
+
+#define GSM_MODEM_TX_FIFO_SIZE 4096
+/* One start bit, eight data bits and one stop bit. */
+#define GSM_MODEM_FRAME_BITS 10
+#define GSM_MODEM_PLAIN_CHANNEL 0
+/* 3GPP TS 27.005 section 3.3.2: SMS-SUBMIT with a relative validity period of one day. */
+#define GSM_MODEM_CSMP_FO 17
+#define GSM_MODEM_CSMP_VP 167
+
+static void gsm_modem_start_frame(GsmModem *s, int64_t start_ns) {
+    if (s->is_tx_busy || !s->is_cts_active || !s->baud || fifo8_is_empty(&s->tx_fifo))
+        return;
+    s->is_tx_busy = true;
+    s->tx_frame_end_ns = start_ns + muldiv64(GSM_MODEM_FRAME_BITS, NANOSECONDS_PER_SECOND, s->baud);
+    uart_port_start_frame(&s->uart);
+    timer_mod_ns(&s->tx_timer, s->tx_frame_end_ns);
+}
+
+/* The characters whose time has come leave in one pass, each at the end of its own frame. */
+static void gsm_modem_handle_tx_timer(void *opaque) {
+    GsmModem *s = opaque;
+    int64_t now_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    while (s->is_tx_busy && s->tx_frame_end_ns <= now_ns) {
+        int64_t end_ns = s->tx_frame_end_ns;
+
+        uart_port_send(&s->uart, fifo8_pop(&s->tx_fifo), s->baud, end_ns);
+        s->is_tx_busy = false;
+        gsm_modem_start_frame(s, end_ns);
+    }
+}
+
+static void gsm_modem_transmit(GsmModem *s, const uint8_t *data, size_t size) {
+    if (fifo8_num_free(&s->tx_fifo) < size) {
+        DEBUG_GUEST_ERROR(&s->dbg, "transmit queue full, %zu octets dropped\n", size);
+        return;
+    }
+    fifo8_push_all(&s->tx_fifo, data, size);
+    gsm_modem_start_frame(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+}
+
+void gsm_modem_send(GsmModem *s, uint8_t dlci, const uint8_t *data, size_t size) {
+    if (s->is_mux) {
+        cmux_server_send(&s->cmux, dlci, data, size);
+    } else if (dlci == GSM_MODEM_PLAIN_CHANNEL) {
+        gsm_modem_transmit(s, data, size);
+    }
+}
+
+static void gsm_modem_cmux_transmit(void *opaque, const uint8_t *data, size_t size) {
+    gsm_modem_transmit(opaque, data, size);
+}
+
+bool gsm_modem_is_at_channel(GsmModem *s, uint8_t dlci) {
+    GsmModemClass *klass = GSM_MODEM_GET_CLASS(s);
+
+    if (!s->is_mux)
+        return dlci == GSM_MODEM_PLAIN_CHANNEL;
+    return dlci != 0 && s->cmux.is_open[dlci] && !(klass->data_dlcis & BIT_ULL(dlci));
+}
+
+static void gsm_modem_cmux_receive(void *opaque, uint8_t dlci, const uint8_t *data, size_t size) {
+    GsmModem *s = opaque;
+    GsmModemClass *klass = GSM_MODEM_GET_CLASS(s);
+
+    if (klass->data_dlcis & BIT_ULL(dlci)) {
+        klass->receive_data(s, dlci, data, size);
+        return;
+    }
+    at_server_receive(&s->channels[dlci].at, data, size);
+}
+
+/* 3GPP TS 27.010 section 5.8.2: after CLD the TE and the ME return to the AT command mode. */
+static void gsm_modem_cmux_close(void *opaque) {
+    GsmModem *s = opaque;
+
+    s->is_mux = false;
+    for (int i = 0; i < CMUX_DLCIS; i++) {
+        at_server_reset(&s->channels[i].at);
+        gsm_modem_reset_channel_settings(&s->channels[i]);
+    }
+}
+
+static const CmuxServerOps gsm_modem_cmux_ops = {
+    .transmit = gsm_modem_cmux_transmit,
+    .receive = gsm_modem_cmux_receive,
+    .close = gsm_modem_cmux_close,
+};
+
+static void gsm_modem_handle_mux_start(void *opaque) {
+    GsmModem *s = opaque;
+
+    s->is_mux = true;
+    cmux_server_reset(&s->cmux);
+}
+
+/* 3GPP TS 27.007 section 5.7: the multiplexer starts once the OK of +CMUX has left. */
+void gsm_modem_schedule_mux_start(GsmModem *s) {
+    qemu_bh_schedule(s->mux_bh);
+}
+
+const GsmModemCommand *gsm_modem_find_command(const GsmModemCommand *commands, size_t count, const char *name) {
+    for (size_t i = 0; i < count; i++) {
+        if (!strcmp(commands[i].name, name))
+            return &commands[i];
+    }
+    return NULL;
+}
+
+/* 3GPP TS 27.007 section 9.2.1: the error of a command that needs the SIM while it is not usable. */
+AtResult gsm_modem_get_sim_error(GsmModem *s) {
+    switch (s->sim.state) {
+        case SIM_STATE_ABSENT:
+            return at_cme_error(AT_CME_SIM_NOT_INSERTED);
+        case SIM_STATE_INITIALIZING:
+            return at_cme_error(AT_CME_SIM_BUSY);
+        case SIM_STATE_PIN_REQUIRED:
+            return at_cme_error(AT_CME_SIM_PIN_REQUIRED);
+        case SIM_STATE_PUK_REQUIRED:
+            return at_cme_error(AT_CME_SIM_PUK_REQUIRED);
+        case SIM_STATE_READY:
+            return at_ok();
+        case SIM_STATE_BLOCKED:
+        case SIM_STATE_FAILURE:
+            break;
+    }
+    return at_cme_error(AT_CME_SIM_FAILURE);
+}
+
+/* 3GPP TS 27.005 section 3.2.5: the same conditions for the message service commands. */
+AtResult gsm_modem_get_sms_sim_error(GsmModem *s) {
+    switch (s->sim.state) {
+        case SIM_STATE_ABSENT:
+            return at_cms_error(GSM_MODEM_CMS_SIM_NOT_INSERTED);
+        case SIM_STATE_INITIALIZING:
+            return at_cms_error(GSM_MODEM_CMS_SIM_BUSY);
+        case SIM_STATE_PIN_REQUIRED:
+            return at_cms_error(GSM_MODEM_CMS_SIM_PIN_REQUIRED);
+        case SIM_STATE_PUK_REQUIRED:
+            return at_cms_error(GSM_MODEM_CMS_SIM_PUK_REQUIRED);
+        case SIM_STATE_READY:
+            return at_ok();
+        case SIM_STATE_BLOCKED:
+        case SIM_STATE_FAILURE:
+            break;
+    }
+    return at_cms_error(GSM_MODEM_CMS_SIM_FAILURE);
+}
+
+/* GSM 11.11 section 9.4: the status words a command can end with, as 3GPP TS 27.007 errors. */
+AtResult gsm_modem_sw_to_result(uint16_t sw) {
+    switch (sw) {
+        case GSM11_STATUS_SUCCESS:
+            return at_ok();
+        case GSM11_STATUS_OUT_OF_RANGE:
+            return at_cme_error(AT_CME_INVALID_INDEX);
+        case GSM11_STATUS_FILE_ID_NOT_FOUND:
+            return at_cme_error(AT_CME_NOT_FOUND);
+        case GSM11_STATUS_ACCESS_DENIED:
+        case GSM11_STATUS_NO_CHV_INITIALISED:
+            return at_cme_error(AT_CME_SIM_PIN2_REQUIRED);
+        case GSM11_STATUS_CHV_BLOCKED:
+            return at_cme_error(AT_CME_SIM_PUK_REQUIRED);
+        case GSM11_STATUS_MAX_VALUE_REACHED:
+            return at_cme_error(AT_CME_MEMORY_FULL);
+        case GSM11_STATUS_WRONG_LENGTH:
+        case GSM11_STATUS_WRONG_PARAMETERS:
+            return at_cme_error(AT_CME_INCORRECT_PARAMETERS);
+        case 0:
+            return at_cme_error(AT_CME_SIM_FAILURE);
+        default:
+            return at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
+    }
+}
+
+/* 3GPP TS 27.007 section 5.5: text parameters go to the TE in the character set of +CSCS. */
+void gsm_modem_append_quoted_text(GsmModemChannel *channel, GString *response, const gunichar *chars, size_t count) {
+    g_string_append_c(response, '"');
+    charset_unicode_to_te(channel->charset, chars, count, response);
+    g_string_append_c(response, '"');
+}
+
+static const GsmModemCommand *gsm_modem_lookup(GsmModem *s, const char *name) {
+    GsmModemClass *klass = GSM_MODEM_GET_CLASS(s);
+    const struct {
+        const GsmModemCommand *commands;
+        size_t count;
+    } tables[] = {
+        { klass->vendor_commands, klass->vendor_commands_count },
+        { gsm_modem_general_commands, gsm_modem_general_commands_count },
+        { gsm_modem_sim_commands, gsm_modem_sim_commands_count },
+        { gsm_modem_phonebook_commands, gsm_modem_phonebook_commands_count },
+        { gsm_modem_sms_commands, gsm_modem_sms_commands_count },
+    };
+
+    for (size_t i = 0; i < ARRAY_SIZE(tables); i++) {
+        const GsmModemCommand *command = gsm_modem_find_command(tables[i].commands, tables[i].count, name);
+        if (command)
+            return command;
+    }
+    return NULL;
+}
+
+static AtResult coroutine_fn gsm_modem_at_execute(
+    void *opaque,
+    AtServer *_at,
+    const AtCommand *command,
+    GString *response
+) {
+    GsmModemChannel *channel = opaque;
+    GsmModem *s = channel->modem;
+    const GsmModemCommand *entry = gsm_modem_lookup(s, command->name);
+
+    DEBUG_LOG(&s->dbg, "DLCI %u: AT%s form %d \"%s\"\n", channel->dlci, command->name, command->form, command->args);
+    if (!entry) {
+        DEBUG_UNIMP(&s->dbg, "DLCI %u: AT%s\n", channel->dlci, command->name);
+        return at_error();
+    }
+    if (!entry->is_allowed_without_pin && s->sim.state != SIM_STATE_READY)
+        return entry->is_sms ? gsm_modem_get_sms_sim_error(s) : gsm_modem_get_sim_error(s);
+    return entry->handler(channel, command, response);
+}
+
+static void gsm_modem_at_transmit(void *opaque, const uint8_t *data, size_t size) {
+    GsmModemChannel *channel = opaque;
+
+    gsm_modem_send(channel->modem, channel->dlci, data, size);
+}
+
+void gsm_modem_reset_channel_settings(GsmModemChannel *channel) {
+    channel->charset = CHARSET_GSM;
+    channel->phonebook = GSM_MODEM_PB_SM;
+    channel->sms_storages[0] = GSM_MODEM_SMS_SM;
+    channel->sms_storages[1] = GSM_MODEM_SMS_SM;
+    channel->sms_storages[2] = GSM_MODEM_SMS_SM;
+    channel->is_sms_text_mode = false;
+    channel->is_sms_text_header_shown = false;
+    channel->csmp[0] = GSM_MODEM_CSMP_FO;
+    channel->csmp[1] = GSM_MODEM_CSMP_VP;
+    channel->csmp[2] = 0;
+    channel->csmp[3] = 0;
+    channel->cbs_mode = 0;
+    memset(channel->cnmi, 0, sizeof(channel->cnmi));
+    channel->creg = 0;
+    channel->cops_format = 0;
+    memset(channel->presentation, 0, sizeof(channel->presentation));
+    memset(channel->cmer, 0, sizeof(channel->cmer));
+    channel->is_aoc_reporting = false;
+    channel->is_call_meter_warning = false;
+    channel->is_emergency_reporting = false;
+    channel->is_card_status_reporting = false;
+    channel->is_acm_reporting = false;
+    channel->is_sms_overflow_reporting = false;
+}
+
+static void gsm_modem_at_reset_settings(void *opaque, AtServer *_at) {
+    gsm_modem_reset_channel_settings(opaque);
+}
+
+static const AtServerOps gsm_modem_at_ops = {
+    .transmit = gsm_modem_at_transmit,
+    .execute = gsm_modem_at_execute,
+    .reset_settings = gsm_modem_at_reset_settings,
+};
+
+static void gsm_modem_handle_sim_state(void *opaque, enum SimAccessState state) {
+    GsmModem *s = opaque;
+    GsmModemClass *klass = GSM_MODEM_GET_CLASS(s);
+
+    DEBUG_LOG(&s->dbg, "SIM state %d\n", state);
+    if (klass->handle_sim_state)
+        klass->handle_sim_state(s, state);
+}
+
+/* The modem sends at the rate of the last character it received. */
+static void gsm_modem_receive(UARTPort *port, uint8_t byte, uint32_t baud, int64_t _frame_end_ns) {
+    GsmModem *s = container_of(port, GsmModem, uart);
+
+    if (baud != UART_BAUD_AUTO)
+        s->baud = baud;
+    if (s->is_mux) {
+        cmux_server_receive_byte(&s->cmux, byte);
+    } else {
+        at_server_receive(&s->channels[GSM_MODEM_PLAIN_CHANNEL].at, &byte, 1);
+    }
+}
+
+static const UARTPortOps gsm_modem_uart_ops = {
+    .receive = gsm_modem_receive,
+};
+
+static void gsm_modem_handle_cts(void *opaque, int _n, int level) {
+    GsmModem *s = opaque;
+
+    s->is_cts_active = !level;
+    gsm_modem_start_frame(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+}
+
+/* The serial data travels as UART bus transactions; the RXD line only routes the bus through the board. */
+static void gsm_modem_handle_rxd(void *_opaque, int _n, int _level) {
+}
+
+/*
+ * The modem is always ready to receive: its RTS stays active. The ME memories (phonebooks, messages, locks, voice
+ * mail number) survive the reset like the flash of a real ME.
+ */
+static void gsm_modem_reset(void *opaque) {
+    GsmModem *s = opaque;
+    GsmModemClass *klass = GSM_MODEM_GET_CLASS(s);
+
+    timer_del(&s->tx_timer);
+    qemu_bh_cancel(s->mux_bh);
+    fifo8_reset(&s->tx_fifo);
+    s->is_tx_busy = false;
+    s->is_mux = klass->is_mux_at_start;
+    cmux_server_reset(&s->cmux);
+    for (int i = 0; i < CMUX_DLCIS; i++) {
+        at_server_reset(&s->channels[i].at);
+        gsm_modem_reset_channel_settings(&s->channels[i]);
+    }
+    s->ccm = 0;
+    s->functionality = 1;
+    s->is_usat_active = false;
+    if (klass->reset)
+        klass->reset(s);
+    qemu_set_irq(s->txd, 1);
+    qemu_set_irq(s->rts, 0);
+    sim_access_start(&s->sim);
+}
+
+static void gsm_modem_init(Object *obj) {
+    static const char *const uart_lines[UART_PINS] = {
+        [UART_PIN_TXD] = "TXD",
+        [UART_PIN_RXD] = "RXD",
+        [UART_PIN_RTS] = "RTS",
+        [UART_PIN_CTS] = "CTS",
+    };
+    GsmModem *s = GSM_MODEM(obj);
+    DeviceState *dev = DEVICE(obj);
+
+    qdev_init_gpio_out_named(dev, &s->txd, "TXD", 1);
+    qdev_init_gpio_in_named(dev, gsm_modem_handle_rxd, "RXD", 1);
+    qdev_init_gpio_out_named(dev, &s->rts, "RTS", 1);
+    qdev_init_gpio_in_named(dev, gsm_modem_handle_cts, "CTS", 1);
+    uart_port_init(dev, &s->uart, "UART", &gsm_modem_uart_ops);
+    pin_group_add_port(dev, "UART", &uart_pin_protocol, uart_lines, "UART");
+    sim_access_init(&s->sim, dev, gsm_modem_handle_sim_state, s);
+
+    fifo8_create(&s->tx_fifo, GSM_MODEM_TX_FIFO_SIZE);
+    timer_init_ns(&s->tx_timer, QEMU_CLOCK_VIRTUAL, gsm_modem_handle_tx_timer, s);
+    s->mux_bh = qemu_bh_new(gsm_modem_handle_mux_start, s);
+    cmux_server_init(&s->cmux, &gsm_modem_cmux_ops, s);
+    for (int i = 0; i < CMUX_DLCIS; i++) {
+        s->channels[i].modem = s;
+        s->channels[i].dlci = i;
+        at_server_init(&s->channels[i].at, &gsm_modem_at_ops, &s->channels[i]);
+    }
+}
+
+static void gsm_modem_realize(DeviceState *dev, Error **_errp) {
+    GsmModem *s = GSM_MODEM(dev);
+
+    debug_channel_init_device(&s->dbg, dev);
+    qemu_register_reset(gsm_modem_reset, s);
+    gsm_modem_reset(s);
+}
+
+static void gsm_modem_unrealize(DeviceState *dev) {
+    GsmModem *s = GSM_MODEM(dev);
+
+    qemu_unregister_reset(gsm_modem_reset, s);
+    sim_access_stop(&s->sim);
+    debug_channel_cleanup(&s->dbg);
+}
+
+static void gsm_modem_finalize(Object *obj) {
+    GsmModem *s = GSM_MODEM(obj);
+
+    timer_deinit(&s->tx_timer);
+    qemu_bh_delete(s->mux_bh);
+    fifo8_destroy(&s->tx_fifo);
+    sim_access_finalize(&s->sim);
+    for (int i = 0; i < CMUX_DLCIS; i++)
+        at_server_finalize(&s->channels[i].at);
+}
+
+static const Property gsm_modem_properties[] = {
+    DEFINE_PROP_STRING("manufacturer", GsmModem, manufacturer),
+    DEFINE_PROP_STRING("model", GsmModem, model),
+    DEFINE_PROP_STRING("revision", GsmModem, revision),
+    DEFINE_PROP_STRING("imei", GsmModem, imei),
+};
+
+static void gsm_modem_class_init(ObjectClass *klass, const void *_data) {
+    DeviceClass *dc = DEVICE_CLASS(klass);
+    GsmModemClass *mc = GSM_MODEM_CLASS(klass);
+
+    mc->manufacturer = "QEMU";
+    mc->model = "GSM modem";
+    mc->revision = "1.0";
+    dc->realize = gsm_modem_realize;
+    dc->unrealize = gsm_modem_unrealize;
+    device_class_set_props(dc, gsm_modem_properties);
+}
+
+static const TypeInfo gsm_modem_types[] = {
+    {
+        .name = TYPE_GSM_MODEM,
+        .parent = TYPE_DEVICE,
+        .instance_size = sizeof(GsmModem),
+        .instance_init = gsm_modem_init,
+        .instance_finalize = gsm_modem_finalize,
+        .class_size = sizeof(GsmModemClass),
+        .class_init = gsm_modem_class_init,
+    },
+};
+
+DEFINE_TYPES(gsm_modem_types)
