@@ -17,6 +17,7 @@ system_ss.add(when: 'CONFIG_TI_TIMER32K', if_true: files('timer32k/timer32k.c', 
 system_ss.add(when: 'CONFIG_TI_UART', if_true: files('uart/uart.c', 'uart/regs.c'))
 system_ss.add(when: 'CONFIG_TI_UART_TIPB_SWITCH', if_true: files('uart-tipb-switch/uart-tipb-switch.c', 'uart-tipb-switch/regs.c'))
 system_ss.add(when: 'CONFIG_TI_ULPD', if_true: files('ulpd/ulpd.c', 'ulpd/regs.c'))
+system_ss.add(when: 'CONFIG_TI_USB_FUNC', if_true: files('usb-func/usb-func.c', 'usb-func/regs.c'))
 system_ss.add(when: 'CONFIG_TI_WDT', if_true: files('wdt/wdt.c', 'wdt/regs.c'))
 
 arm_common_ss.add(when: 'CONFIG_OMAP310_SOC', if_true: files(

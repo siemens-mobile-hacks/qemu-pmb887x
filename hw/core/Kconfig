@@ -61,6 +61,10 @@ config AND_GATE
     bool
     select PIN_NET
 
+config TRISTATE_BUFFER
+    bool
+    select PIN_NET
+
 config EIF
     bool
     depends on LIBCBOR && GNUTLS

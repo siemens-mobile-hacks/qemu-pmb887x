@@ -8,6 +8,7 @@ config GENERIC_BOARD
     select PIN_GROUP
     select MEMORY_BUS
     select AND_GATE
+    select TRISTATE_BUFFER
     select SDRAM
     select I2S
     select THREE_WIRE_SERIAL

@@ -83,6 +83,12 @@ config TI_ULPD
     bool
     select TI_TIPB
 
+config TI_USB_FUNC
+    bool
+    select TI_TIPB
+    select USB_SLAVE_PORT
+    select PIN_GROUP
+
 config TI_WDT
     bool
     select TI_TIPB
@@ -112,4 +118,5 @@ config OMAP310_SOC
     select TI_UART
     select TI_UART_TIPB_SWITCH
     select TI_ULPD
+    select TI_USB_FUNC
     select TI_WDT

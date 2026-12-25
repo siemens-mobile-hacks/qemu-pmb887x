@@ -11,6 +11,8 @@ static const int omap310_ih2_irqs[] = { 0 };
 
 static const int omap310_ulpd_irqs[] = { 56 };
 
+static const int omap310_usb_func_irqs[] = { 52, 61, 62 };
+
 static const int omap310_mpuio_irqs[] = { 33, 37 };
 
 static const int omap310_uart1_irqs[] = { 46 };
@@ -46,6 +48,7 @@ static const Omap310ChipModule omap310_modules[] = {
     { "UART_TIPB_SWITCH",   "ti-uart-tipb-switch",  0xFFFBC800, "",             NULL,                   0 },
     { "IH2",                "ti-ih",                0xFFFE0000, "",             omap310_ih2_irqs,       ARRAY_SIZE(omap310_ih2_irqs) },
     { "ULPD",               "ti-ulpd",              0xFFFE0800, "",             omap310_ulpd_irqs,      ARRAY_SIZE(omap310_ulpd_irqs) },
+    { "USB_FUNC",           "ti-usb-func",          0xFFFB4000, "",             omap310_usb_func_irqs,  ARRAY_SIZE(omap310_usb_func_irqs) },
     { "MPUIO",              "ti-mpuio",             0xFFFB5000, "",             omap310_mpuio_irqs,     ARRAY_SIZE(omap310_mpuio_irqs) },
     { "CONFIG",             "ti-config",            0xFFFE1000, "",             NULL,                   0 },
     { "IH1",                "ti-ih",                0xFFFECB00, "",             NULL,                   0 },
@@ -69,6 +72,7 @@ static const Omap310ChipModule omap310_modules[] = {
 };
 
 static const Omap310ChipDedicatedPin omap310_dedicated_pins[] = {
+    { "DVDD2",      "CONFIG",   "DVDD2",        OMAP310_PULL_NONE },
     { "FLASH_A1",   "TC",       "FLASH_A1",     OMAP310_PULL_NONE },
     { "FLASH_A10",  "TC",       "FLASH_A10",    OMAP310_PULL_NONE },
     { "FLASH_A11",  "TC",       "FLASH_A11",    OMAP310_PULL_NONE },
@@ -167,6 +171,9 @@ static const Omap310ChipDedicatedPin omap310_dedicated_pins[] = {
     { "SDRAM_D8",   "TC",       "SDRAM_D8",     OMAP310_PULL_NONE },
     { "SDRAM_D9",   "TC",       "SDRAM_D9",     OMAP310_PULL_NONE },
     { "SDRAM_WE",   "TC",       "SDRAM_WE",     OMAP310_PULL_NONE },
+    { "USB_DM",     "USB_FUNC", "DM",           OMAP310_PULL_NONE },
+    { "USB_DP",     "USB_FUNC", "DP",           OMAP310_PULL_NONE },
+    { "USB_PUEN",   "USB_FUNC", "PUEN",         OMAP310_PULL_NONE },
 };
 
 static const Omap310ChipPadFunction omap310_pad_mcbsp1_fsx_functions[] = {
@@ -275,7 +282,8 @@ static const Omap310ChipPadFunction omap310_pad_gpio1_functions[] = {
 };
 
 static const Omap310ChipPadFunction omap310_pad_gpio0_functions[] = {
-    { 0,    "GPIO", "GPIO0",    PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+    { 0,    "GPIO",     "GPIO0",        PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+    { 2,    "CONFIG",   "GPIO0_VBUS",   PIN_PAD_INPUT,                  0 },
 };
 
 static const Omap310ChipPadFunction omap310_pad_mpuio5_functions[] = {
@@ -565,6 +573,9 @@ static const Omap310ChipWire omap310_wires[] = {
     { OMAP310_CHIP_CONNECT, "CLKM",             "MPUPER_nRST",      0,  "I2C",              "NRESET",           0 },
     { OMAP310_CHIP_CONNECT, "I2C",              "DMA_RX",           0,  "DMA",              "DMA_REQ",          3 },
     { OMAP310_CHIP_CONNECT, "I2C",              "DMA_TX",           0,  "DMA",              "DMA_REQ",          4 },
+    { OMAP310_CHIP_CONNECT, "USB_FUNC",         "USB_DPLL_REQ",     0,  "ULPD",             "USB_DPLL_REQ",     0 },
+    { OMAP310_CHIP_CONNECT, "CLKM",             "MPUPER_nRST",      0,  "USB_FUNC",         "NRESET",           0 },
+    { OMAP310_CHIP_CONNECT, "CONFIG",           "USB_VBUS",         0,  "USB_FUNC",         "VBUS",             0 },
     { OMAP310_CHIP_CONNECT, "CLKM",             "DPLL_IDLE",        0,  "DPLL1",            "IDLE",             0 },
     { OMAP310_CHIP_CONNECT, "CLKM",             "CHIP_IDLE",        0,  "ULPD",             "CHIP_IDLE",        0 },
     { OMAP310_CHIP_CONNECT, "CLKM",             "WAKEUP_nREQ",      0,  "ULPD",             "WAKEUP_nREQ",      0 },
@@ -626,6 +637,8 @@ static const Omap310ChipWire omap310_wires[] = {
     { OMAP310_CHIP_CLOCK,   "CLKM",             "MPUPER_CK",        0,  "MMC",              "PERCLK",           0 },
     { OMAP310_CHIP_CLOCK,   "CLKM",             "MPUXOR_CK",        0,  "I2C",              "clk",              0 },
     { OMAP310_CHIP_CLOCK,   "CLKM",             "TIPB_CK",          0,  "I2C",              "TIPB_CK",          0 },
+    { OMAP310_CHIP_CLOCK,   "CLKM",             "TIPB_CK",          0,  "USB_FUNC",         "TIPB_CK",          0 },
+    { OMAP310_CHIP_CLOCK,   "ULPD",             "USB_DPLL_CLK",     0,  "USB_FUNC",         "clk",              0 },
     { OMAP310_CHIP_LINK,    "CLKM",             "cpu",              0,  "CPU",              "",                 0 },
     { OMAP310_CHIP_LINK,    "LCDC",             "dma",              0,  "DMA",              "",                 0 },
 };

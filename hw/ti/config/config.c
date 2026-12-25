@@ -30,6 +30,9 @@ struct TiConfig {
     Clock *uart_ck[CONFIG_UARTS];
     qemu_irq uart_dpll_req[CONFIG_UARTS];
     qemu_irq mmc_dpll_req;
+    qemu_irq usb_vbus;
+    bool is_dvdd2_on;
+    bool is_gpio0_vbus;
     /* SPRS197D Table 3-38: every register resets to 0. */
     uint32_t regs[CONFIG_REGS_COUNT];
 
@@ -115,6 +118,25 @@ static void config_update_dpll_requests(TiConfig *p) {
     qemu_set_irq(p->mmc_dpll_req, mod_conf & CONFIG_MOD_CONF_CTRL_0_CONF_MOD_MMC_SD_CLK_REQ_R);
 }
 
+/*
+ * SPRU677 section 11.5 and Figure 35: VBUS_MODE selects VBUS_CTRL or the hardware detection, which
+ * CONF_MOD_USB_W2FC_VBUS_MODE_R takes from GPIO0 or from the DVDD2 detection cell.
+ */
+static void config_update_usb_vbus(TiConfig *p) {
+    uint32_t mux = p->regs[CONFIG_FUNC_MUX_CTRL_0 / 4];
+    bool is_vbus;
+
+    if (mux & CONFIG_FUNC_MUX_CTRL_0_VBUS_MODE) {
+        is_vbus = mux & CONFIG_FUNC_MUX_CTRL_0_VBUS_CTRL;
+    } else if (config_is_native(p) &&
+        (p->regs[CONFIG_MOD_CONF_CTRL_0 / 4] & CONFIG_MOD_CONF_CTRL_0_CONF_MOD_USB_W2FC_VBUS_MODE_R)) {
+        is_vbus = p->is_dvdd2_on;
+    } else {
+        is_vbus = p->is_gpio0_vbus;
+    }
+    qemu_set_irq(p->usb_vbus, is_vbus);
+}
+
 static uint64_t config_io_read(void *opaque, hwaddr addr, unsigned _size) {
     TiConfig *p = opaque;
 
@@ -139,8 +161,14 @@ static void config_io_write(void *opaque, hwaddr addr, uint64_t value, unsigned 
             config_update_pads(p);
             config_update_dpll_requests(p);
             config_update_uart_clocks(p);
+            config_update_usb_vbus(p);
             break;
-        case CONFIG_FUNC_MUX_CTRL_0 ... CONFIG_FUNC_MUX_CTRL_2:
+        case CONFIG_FUNC_MUX_CTRL_0:
+            p->regs[addr / 4] = value;
+            config_update_pads(p);
+            config_update_usb_vbus(p);
+            break;
+        case CONFIG_FUNC_MUX_CTRL_1 ... CONFIG_FUNC_MUX_CTRL_2:
         case CONFIG_FUNC_MUX_CTRL_3 ... CONFIG_FUNC_MUX_CTRL_D:
         case CONFIG_PULL_DWN_CTRL_0 ... CONFIG_PULL_DWN_CTRL_3:
             p->regs[addr / 4] = value;
@@ -155,6 +183,7 @@ static void config_io_write(void *opaque, hwaddr addr, uint64_t value, unsigned 
             p->regs[addr / 4] = value;
             config_update_dpll_requests(p);
             config_update_uart_clocks(p);
+            config_update_usb_vbus(p);
             break;
         default:
             break;
@@ -175,6 +204,20 @@ static void config_uart_clock_update(void *opaque, ClockEvent _event) {
     config_update_uart_clocks(opaque);
 }
 
+static void config_set_dvdd2(void *opaque, int _n, int level) {
+    TiConfig *p = opaque;
+
+    p->is_dvdd2_on = level;
+    config_update_usb_vbus(p);
+}
+
+static void config_set_gpio0_vbus(void *opaque, int _n, int level) {
+    TiConfig *p = opaque;
+
+    p->is_gpio0_vbus = level;
+    config_update_usb_vbus(p);
+}
+
 static void config_init(Object *obj) {
     TiConfig *p = TI_CONFIG(obj);
     DeviceState *dev = DEVICE(obj);
@@ -193,6 +236,9 @@ static void config_init(Object *obj) {
     p->uart_48m = qdev_init_clock_in(dev, "UART_48M", config_uart_clock_update, p, ClockUpdate);
     qdev_init_gpio_out_named(dev, p->uart_dpll_req, "UART_DPLL_REQ", CONFIG_UARTS);
     qdev_init_gpio_out_named(dev, &p->mmc_dpll_req, "MMC_DPLL_REQ", 1);
+    qdev_init_gpio_out_named(dev, &p->usb_vbus, "USB_VBUS", 1);
+    qdev_init_gpio_in_named(dev, config_set_dvdd2, "DVDD2", 1);
+    qdev_init_gpio_in_named(dev, config_set_gpio0_vbus, "GPIO0_VBUS", 1);
 }
 
 static void config_realize(DeviceState *dev, Error **errp) {
@@ -220,6 +266,7 @@ static void config_reset_hold(Object *obj, ResetType _type) {
     config_update_pads(p);
     config_update_dpll_requests(p);
     config_update_uart_clocks(p);
+    config_update_usb_vbus(p);
 }
 
 static const Property config_properties[] = {
