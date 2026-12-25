@@ -1,3 +1,7 @@
+config D0951BA
+    bool
+    depends on I2C
+
 config D1094XX
     bool
     depends on I2C

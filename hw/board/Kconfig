@@ -49,6 +49,7 @@ config GENERIC_BOARD
     select OV9650
     select MT9M111
     select PMB6812
+    select D0951BA
     select D1094XX
     select UART_BUS
     select UART_CHARDEV
