@@ -351,6 +351,24 @@ void memory_bus_map_device(MemoryBus *bus, MemoryBusWindowFunc *set_window) {
     bus->windows_count = 1;
 }
 
+void memory_bus_set_write_address_fixed(MemoryBus *bus, int select, bool is_fixed) {
+    assert(select < bus->windows_count);
+    bus->is_write_address_fixed[select] = is_fixed;
+}
+
+hwaddr memory_bus_port_get_write_step(MemoryBusPort *port, hwaddr offset) {
+    MemoryBus *bus = MEMORY_BUS(port->parent.bus);
+
+    for (int i = 0; i < bus->windows_count; i++) {
+        MemoryBusWindow *window = &bus->windows[i];
+        bool is_in_window = offset >= window->offset && offset - window->offset < window->size;
+
+        if (window->region == port->region && is_in_window)
+            return bus->is_write_address_fixed[i] ? 0 : sizeof(uint16_t);
+    }
+    return sizeof(uint16_t);
+}
+
 static MemoryRegion *memory_bus_get_region(MemoryBus *bus) {
     BusChild *child = QTAILQ_FIRST(&BUS(bus)->children);
 

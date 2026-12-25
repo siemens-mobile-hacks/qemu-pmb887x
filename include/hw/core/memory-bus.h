@@ -70,6 +70,7 @@ struct MemoryBus {
     PinNetList *nets;
     GPtrArray *watches;
     MemoryBusWindow windows[MEMORY_BUS_MAX_SELECT_LINES];
+    bool is_write_address_fixed[MEMORY_BUS_MAX_SELECT_LINES];
 };
 
 /**
@@ -112,6 +113,13 @@ void memory_bus_map_device(MemoryBus *bus, MemoryBusWindowFunc *set_window);
 bool memory_bus_resolve(MemoryBus *bus, PinNetList *nets, Error **errp);
 
 /**
+ * memory_bus_set_write_address_fixed: put the second 16-bit access of a 32-bit
+ * write through @select at the address of the first one (@is_fixed) or at the
+ * next one.
+ */
+void memory_bus_set_write_address_fixed(MemoryBus *bus, int select, bool is_fixed);
+
+/**
  * memory_bus_read: read D15..0 with the lowest address line at @address.
  *
  * Reads all ones without a device.
@@ -144,5 +152,12 @@ void memory_bus_port_init(
     MemoryRegion *region,
     const MemoryBusPins *pins
 );
+
+/**
+ * memory_bus_port_get_write_step: get the address step in bytes, 0 or 2,
+ * between the two 16-bit accesses of a 32-bit write at @offset of the port
+ * region.
+ */
+hwaddr memory_bus_port_get_write_step(MemoryBusPort *port, hwaddr offset);
 
 #endif

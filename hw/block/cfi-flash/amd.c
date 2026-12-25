@@ -1042,11 +1042,6 @@ static void cfi_amd_write(CFIFlashPart *p, uint32_t offset, uint64_t value64, ui
     CFIAmdState *chip_state = flash->cmdset_state;
     uint16_t value = value64;
 
-    if (size == 4) {
-        cfi_amd_write(p, offset, value64 & 0xFFFF, 2);
-        cfi_amd_write(p, offset + 2, value64 >> 16, 2);
-        return;
-    }
     if (size != 2) {
         DEBUG_GUEST_ERROR(&flash->dbg, "<%d> %u-byte write %08"PRIX64" at %08X\n", p->n, size, value64,
             flash->offset + offset);

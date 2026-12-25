@@ -61,6 +61,12 @@ static hwaddr tc_get_cs_base(TiTc *p, int cs) {
     return cs * TC_EMIFS_WINDOW_STEP;
 }
 
+/* SPRU673 Table 14: FL keeps the address of the second 16-bit access of a 32-bit write. */
+static void tc_update_write_steps(TiTc *p) {
+    for (int i = 0; i < TC_EMIFS_CS_COUNT; i++)
+        memory_bus_set_write_address_fixed(p->emifs, i, p->regs[TC_EMIFS_CS_CONFIG0 / 4 + i] & TC_EMIFS_CS_CONFIG_FL);
+}
+
 static void tc_update_windows(TiTc *p) {
     memory_region_transaction_begin();
     for (int i = 0; i < TC_EMIFS_CS_COUNT; i++) {
@@ -124,8 +130,12 @@ static void tc_io_write(void *opaque, hwaddr addr, uint64_t value, unsigned _siz
             p->regs[addr / 4] = value;
             tc_update_windows(p);
             break;
+        case TC_EMIFS_CS_CONFIG0 ... TC_EMIFS_CS_CONFIG3:
+            p->regs[addr / 4] = value;
+            tc_update_write_steps(p);
+            break;
         case TC_IMIF_PRIO ... TC_EMIFF_PRIO:
-        case TC_EMIFS_CS_CONFIG0 ... TC_ENDIANISM:
+        case TC_EMIFF_SDRAM_CONFIG ... TC_ENDIANISM:
         case TC_EMIFF_SDRAM_CONFIG_2:
         case TC_EMIFS_CFG_DYN_WAIT:
             p->regs[addr / 4] = value;
@@ -243,6 +253,7 @@ static void tc_reset_hold(Object *obj, ResetType _type) {
     p->regs[TC_EMIFF_MRS / 4] = TC_EMIFF_MRS_RESET;
     p->regs[TC_EMIFF_SDRAM_CONFIG_2 / 4] = TC_EMIFF_SDRAM_CONFIG_2_RESET;
     tc_update_windows(p);
+    tc_update_write_steps(p);
 }
 
 static void tc_class_init(ObjectClass *klass, const void *_data) {

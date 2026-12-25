@@ -248,13 +248,6 @@ static void cfi_flash_data_write(CFIFlashPart *p, uint32_t offset, uint32_t valu
             data[offset + 1] &= (value >> 8) & 0xFF;
             break;
 
-        case 4:
-            data[offset] &= value & 0xFF;
-            data[offset + 1] &= (value >> 8) & 0xFF;
-            data[offset + 2] &= (value >> 16) & 0xFF;
-            data[offset + 3] &= (value >> 24) & 0xFF;
-            break;
-
         default:
             g_assert_not_reached();
     }
@@ -386,8 +379,15 @@ static uint64_t cfi_flash_io_read(void *opaque, hwaddr part_offset, uint32_t siz
 
 static void cfi_flash_io_write(void *opaque, hwaddr part_offset, uint64_t value, uint32_t size) {
     CFIFlashPart *p = opaque;
+    uint32_t offset = p->offset + part_offset;
 
-    p->flash->cmdset->write(p, p->offset + part_offset, value, size);
+    if (size == sizeof(uint32_t)) {
+        hwaddr step = memory_bus_port_get_write_step(&p->flash->bus_port, offset);
+        p->flash->cmdset->write(p, offset, extract64(value, 0, 16), sizeof(uint16_t));
+        p->flash->cmdset->write(p, offset + step, extract64(value, 16, 16), sizeof(uint16_t));
+    } else {
+        p->flash->cmdset->write(p, offset, value, size);
+    }
     cfi_flash_unmap_inactive_read_array(p);
 }
 

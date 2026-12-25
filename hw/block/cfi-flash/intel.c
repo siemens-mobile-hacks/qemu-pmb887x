@@ -648,7 +648,7 @@ static void cfi_intel_buffer_add(CFIIntelPart *ip, uint32_t offset, uint64_t val
 
     DEBUG_LOG(&p->flash->dbg, "<%d> program word [%d]: %08"PRIX64" to %08X\n",
         p->n, size, value, p->flash->offset + offset);
-    if (size != 2 && size != 4) {
+    if (size != 2) {
         cfi_intel_buffer_abort(ip, offset);
         return;
     }
@@ -657,29 +657,24 @@ static void cfi_intel_buffer_add(CFIIntelPart *ip, uint32_t offset, uint64_t val
         return;
     }
 
-    for (uint32_t i = 0; i < size; i += 2) {
-        CFIIntelBuffer *buffer_entry = NULL;
-        if (offset + i < ip->buffer_end) {
-            for (uint32_t j = 0; j < ip->buffer_index; j++) {
-                if (ip->buffer[j].offset == offset + i && ip->buffer[j].size == 2) {
-                    buffer_entry = &ip->buffer[j];
-                    break;
-                }
+    CFIIntelBuffer *buffer_entry = NULL;
+    if (offset < ip->buffer_end) {
+        for (uint32_t j = 0; j < ip->buffer_index; j++) {
+            if (ip->buffer[j].offset == offset) {
+                buffer_entry = &ip->buffer[j];
+                break;
             }
         }
-
-        if (!buffer_entry) {
-            buffer_entry = &ip->buffer[ip->buffer_index];
-            buffer_entry->offset = offset + i;
-            buffer_entry->size = 2;
-            ip->buffer_index++;
-            ip->buffer_end = MAX(ip->buffer_end, offset + i + 2);
-        }
-        buffer_entry->value = (value >> (i * 8)) & 0xFFFF;
-
-        if (ip->buffer_index == ip->buffer_size)
-            break;
     }
+
+    if (!buffer_entry) {
+        buffer_entry = &ip->buffer[ip->buffer_index];
+        buffer_entry->offset = offset;
+        buffer_entry->size = 2;
+        ip->buffer_index++;
+        ip->buffer_end = MAX(ip->buffer_end, offset + 2);
+    }
+    buffer_entry->value = value & 0xFFFF;
 
     if (ip->buffer_index == ip->buffer_size) {
         DEBUG_LOG(&p->flash->dbg, "<%d> buffered program finished\n", p->n);
