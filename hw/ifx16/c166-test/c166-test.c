@@ -38,9 +38,11 @@ struct C166TestMachine {
 };
 
 static const TestProfile profiles[] = {
-    { "pmb78xx", TYPE_PMB7870_SOC },
+    { "pmb78xx", TYPE_PMB78XX_SOC },
     { "pmb7850", TYPE_PMB7850_SOC },
     { "pmb7860", TYPE_PMB7860_SOC },
+    { "pmb7870", TYPE_PMB7870_SOC },
+    { "pmb7880", TYPE_PMB7880_SOC },
 };
 
 static const char *soc_type(const C166TestMachine *machine, const char *cpu_type) {
@@ -112,7 +114,7 @@ static void set_peripheral_profile(Object *obj, const char *value, Error **errp)
             return;
         }
     }
-    error_setg(errp, "peripheral-profile must be 'c167', 'pmb78xx', 'pmb7850' or 'pmb7860'");
+    error_setg(errp, "peripheral-profile must be 'c167', 'pmb78xx', 'pmb7850', 'pmb7860', 'pmb7870' or 'pmb7880'");
 }
 
 static bool get_nmi_active(Object *obj, Error **_errp) {
@@ -138,7 +140,7 @@ static void c166_test_class_init(ObjectClass *oc, const void *_data) {
     mc->default_ram_id = "c166-test.ram";
     object_class_property_add_str(oc, "peripheral-profile", get_peripheral_profile, set_peripheral_profile);
     object_class_property_set_description(oc, "peripheral-profile",
-        "Register map of the peripherals: c167, pmb78xx, pmb7850 or pmb7860");
+        "Register map of the peripherals: c167, pmb78xx, pmb7850, pmb7860, pmb7870 or pmb7880");
     object_class_property_add_bool(oc, "nmi-active", get_nmi_active, set_nmi_active);
     object_class_property_set_description(oc, "nmi-active", "Level of the NMI pin");
 }

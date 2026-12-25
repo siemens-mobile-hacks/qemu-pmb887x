@@ -11,13 +11,33 @@ OBJECT_DECLARE_SIMPLE_TYPE(C166Gpt, C166_GPT)
 
 #define T3CON_WRITE_MASK 0x7FFF
 
+enum GptIrq {
+    GPT_IRQ_T3,
+    GPT_IRQ_T2,
+    GPT_IRQ_T4,
+    GPT_IRQ_T5,
+    GPT_IRQ_T6,
+    GPT_IRQ_CAPREL,
+    GPT_IRQ_COUNT
+};
+
 struct C166Gpt {
     Ifx16Module parent_obj;
 
     Clock *clock;
-    qemu_irq irq;
+    qemu_irq irqs[GPT_IRQ_COUNT];
     Ifx16Counter t3;
     uint16_t t3con;
+    uint16_t t2;
+    uint16_t t4;
+    uint16_t t5;
+    uint16_t t6;
+    uint16_t caprel;
+    uint16_t pisel;
+    uint16_t t2con;
+    uint16_t t4con;
+    uint16_t t5con;
+    uint16_t t6con;
     bool is_stopped;
 };
 
@@ -38,7 +58,33 @@ static void gpt_t3_overflow(void *opaque) {
     C166Gpt *p = opaque;
 
     p->t3con ^= GPT_T3CON_T3OTL;
-    qemu_irq_pulse(p->irq);
+    qemu_irq_pulse(p->irqs[GPT_IRQ_T3]);
+}
+
+static uint16_t *gpt_get_unmodelled(C166Gpt *p, uint32_t offset) {
+    switch (offset) {
+        case GPT_T2:
+            return &p->t2;
+        case GPT_T4:
+            return &p->t4;
+        case GPT_T5:
+            return &p->t5;
+        case GPT_T6:
+            return &p->t6;
+        case GPT_CAPREL:
+            return &p->caprel;
+        case GPT_PISEL:
+            return &p->pisel;
+        case GPT_T2CON:
+            return &p->t2con;
+        case GPT_T4CON:
+            return &p->t4con;
+        case GPT_T5CON:
+            return &p->t5con;
+        case GPT_T6CON:
+            return &p->t6con;
+    }
+    return NULL;
 }
 
 static uint32_t gpt_read(Ifx16Module *module, uint32_t offset) {
@@ -50,7 +96,9 @@ static uint32_t gpt_read(Ifx16Module *module, uint32_t offset) {
         case GPT_T3CON:
             return p->t3con;
     }
-    return 0;
+
+    const uint16_t *unmodelled = gpt_get_unmodelled(p, offset);
+    return unmodelled ? *unmodelled : 0;
 }
 
 static void gpt_write(Ifx16Module *module, uint32_t offset, uint32_t value) {
@@ -59,16 +107,16 @@ static void gpt_write(Ifx16Module *module, uint32_t offset, uint32_t value) {
     switch (offset) {
         case GPT_T3:
             ifx16_counter_set(&p->t3, value);
-            break;
+            return;
         case GPT_T3CON:
             p->t3con = value & T3CON_WRITE_MASK;
             gpt_update_t3(p);
-            break;
+            return;
     }
-}
 
-static Ifx16Window gpt_get_window(uint32_t offset) {
-    return (Ifx16Window) { g_strdup(offset == GPT_T3 ? "c166-gpt.t3" : "c166-gpt.t3con"), 2 };
+    uint16_t *unmodelled = gpt_get_unmodelled(p, offset);
+    if (unmodelled)
+        *unmodelled = value;
 }
 
 static void gpt_stop(void *opaque, int _n, int level) {
@@ -85,6 +133,16 @@ static void gpt_reset_hold(Object *obj, ResetType _type) {
     p->is_stopped = false;
     gpt_update_t3(p);
     ifx16_counter_set(&p->t3, 0);
+    p->t2 = 0;
+    p->t4 = 0;
+    p->t5 = 0;
+    p->t6 = 0;
+    p->caprel = 0;
+    p->pisel = 0;
+    p->t2con = 0;
+    p->t4con = 0;
+    p->t5con = 0;
+    p->t6con = 0;
 }
 
 static void gpt_init(Object *obj) {
@@ -94,16 +152,26 @@ static void gpt_init(Object *obj) {
     p->clock = qdev_init_clock_in(dev, "clk", NULL, NULL, 0);
     ifx16_counter_init(&p->t3, p->clock, gpt_t3_overflow, p);
     qdev_init_gpio_in_named(dev, gpt_stop, "STOP", 1);
-    qdev_init_gpio_out_named(dev, &p->irq, "irq", 1);
+    qdev_init_gpio_out_named(dev, p->irqs, "irq", GPT_IRQ_COUNT);
 }
 
 static const VMStateDescription vmstate_gpt = {
     .name = TYPE_C166_GPT,
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
     .fields = (const VMStateField[]) {
         VMSTATE_STRUCT(t3, C166Gpt, 1, vmstate_ifx16_counter, Ifx16Counter),
         VMSTATE_UINT16(t3con, C166Gpt),
+        VMSTATE_UINT16(t2, C166Gpt),
+        VMSTATE_UINT16(t4, C166Gpt),
+        VMSTATE_UINT16(t5, C166Gpt),
+        VMSTATE_UINT16(t6, C166Gpt),
+        VMSTATE_UINT16(caprel, C166Gpt),
+        VMSTATE_UINT16(pisel, C166Gpt),
+        VMSTATE_UINT16(t2con, C166Gpt),
+        VMSTATE_UINT16(t4con, C166Gpt),
+        VMSTATE_UINT16(t5con, C166Gpt),
+        VMSTATE_UINT16(t6con, C166Gpt),
         VMSTATE_BOOL(is_stopped, C166Gpt),
         VMSTATE_END_OF_LIST()
     }
@@ -115,7 +183,6 @@ static void gpt_class_init(ObjectClass *oc, const void *_data) {
     mc->regs = &c166_gpt_debug_regs;
     mc->read = gpt_read;
     mc->write = gpt_write;
-    mc->get_window = gpt_get_window;
     RESETTABLE_CLASS(oc)->phases.hold = gpt_reset_hold;
     DEVICE_CLASS(oc)->vmsd = &vmstate_gpt;
 }

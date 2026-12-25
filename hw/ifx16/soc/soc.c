@@ -182,6 +182,18 @@ static const TypeInfo soc_types[] = {
         .class_data = &pmb7870_chip,
     },
     {
+        .name = TYPE_PMB7880_SOC,
+        .parent = TYPE_C166_SOC,
+        .class_init = soc_chip_class_init,
+        .class_data = &pmb7880_chip,
+    },
+    {
+        .name = TYPE_PMB78XX_SOC,
+        .parent = TYPE_C166_SOC,
+        .class_init = soc_chip_class_init,
+        .class_data = &pmb78xx_chip,
+    },
+    {
         .name = TYPE_SUPER10_SOC,
         .parent = TYPE_C166_SOC,
         .class_init = soc_chip_class_init,

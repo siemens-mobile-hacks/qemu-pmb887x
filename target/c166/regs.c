@@ -1,6 +1,11 @@
 #include "qemu/osdep.h"
 #include "regs.h"
 
+static const DebugRegField c166_cpuid_fields[] = {
+    {"REV",     C166_CPUID_REV,     C166_CPUID_REV_SHIFT,       NULL,   0},
+    {"NUMBER",  C166_CPUID_NUMBER,  C166_CPUID_NUMBER_SHIFT,    NULL,   0},
+};
+
 static const DebugRegField c166_dpp_fields[] = {
     {"PN",  C166_DPP_PN,    C166_DPP_PN_SHIFT,  NULL,   0},
 };
@@ -55,8 +60,15 @@ static const DebugRegValue c166_c166_syscon_stksz_values[] = {
 };
 
 static const DebugRegField c166_syscon_fields[] = {
-    {"SGTDIS",  C166_SYSCON_SGTDIS, C166_SYSCON_SGTDIS_SHIFT,   NULL,                           0},
-    {"STKSZ",   C166_SYSCON_STKSZ,  C166_SYSCON_STKSZ_SHIFT,    c166_c166_syscon_stksz_values,  ARRAY_SIZE(c166_c166_syscon_stksz_values)},
+    {"VISIBLE", C166_SYSCON_VISIBLE,    C166_SYSCON_VISIBLE_SHIFT,  NULL,                           0},
+    {"XPEN",    C166_SYSCON_XPEN,       C166_SYSCON_XPEN_SHIFT,     NULL,                           0},
+    {"CSCFG",   C166_SYSCON_CSCFG,      C166_SYSCON_CSCFG_SHIFT,    NULL,                           0},
+    {"WRCFG",   C166_SYSCON_WRCFG,      C166_SYSCON_WRCFG_SHIFT,    NULL,                           0},
+    {"BYTDIS",  C166_SYSCON_BYTDIS,     C166_SYSCON_BYTDIS_SHIFT,   NULL,                           0},
+    {"ROMEN",   C166_SYSCON_ROMEN,      C166_SYSCON_ROMEN_SHIFT,    NULL,                           0},
+    {"SGTDIS",  C166_SYSCON_SGTDIS,     C166_SYSCON_SGTDIS_SHIFT,   NULL,                           0},
+    {"ROMS1",   C166_SYSCON_ROMS1,      C166_SYSCON_ROMS1_SHIFT,    NULL,                           0},
+    {"STKSZ",   C166_SYSCON_STKSZ,      C166_SYSCON_STKSZ_SHIFT,    c166_c166_syscon_stksz_values,  ARRAY_SIZE(c166_c166_syscon_stksz_values)},
 };
 
 static const DebugRegField c166_tfr_fields[] = {
@@ -96,6 +108,7 @@ static const DebugReg c166_regs[] = {
     {"QX1",     C166_QX1,       NULL,                   0},
     {"QR0",     C166_QR0,       NULL,                   0},
     {"QR1",     C166_QR1,       NULL,                   0},
+    {"CPUID",   C166_CPUID,     c166_cpuid_fields,      ARRAY_SIZE(c166_cpuid_fields)},
     {"DPP0",    C166_DPP0,      c166_dpp_fields,        ARRAY_SIZE(c166_dpp_fields)},
     {"DPP1",    C166_DPP1,      c166_dpp_fields,        ARRAY_SIZE(c166_dpp_fields)},
     {"DPP2",    C166_DPP2,      c166_dpp_fields,        ARRAY_SIZE(c166_dpp_fields)},

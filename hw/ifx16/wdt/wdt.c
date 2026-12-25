@@ -110,10 +110,6 @@ static void wdt_write(Ifx16Module *module, uint32_t offset, uint32_t value) {
     }
 }
 
-static Ifx16Window wdt_get_window(uint32_t offset) {
-    return (Ifx16Window) { g_strdup(offset == WDT_WDT ? "c166-wdt.wdt" : "c166-wdt.wdtcon"), 2 };
-}
-
 static void wdt_reset_hold(Object *obj, ResetType _type) {
     C166Wdt *p = C166_WDT(obj);
 
@@ -160,7 +156,6 @@ static void wdt_class_init(ObjectClass *oc, const void *_data) {
     mc->regs = &c166_wdt_debug_regs;
     mc->read = wdt_read;
     mc->write = wdt_write;
-    mc->get_window = wdt_get_window;
     RESETTABLE_CLASS(oc)->phases.hold = wdt_reset_hold;
     DEVICE_CLASS(oc)->vmsd = &vmstate_wdt;
 }

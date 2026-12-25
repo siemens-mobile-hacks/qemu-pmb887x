@@ -34,7 +34,10 @@ struct Ifx16ModuleClass {
     const DebugRegs *regs;
     uint32_t (*read)(Ifx16Module *module, uint32_t offset);
     void (*write)(Ifx16Module *module, uint32_t offset, uint32_t value);
-    /* The name is allocated for the caller. */
+    /*
+     * Without it every register is a window of its own, named after the register
+     * table. The name is allocated for the caller.
+     */
     Ifx16Window (*get_window)(uint32_t offset);
 };
 

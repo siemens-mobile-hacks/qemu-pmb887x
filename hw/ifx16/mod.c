@@ -41,8 +41,21 @@ static const MemoryRegionOps module_ops = {
     .impl.max_access_size = 2,
 };
 
+static Ifx16Window module_get_register_window(Ifx16Module *module, uint32_t offset) {
+    const DebugRegs *table = IFX16_MODULE_GET_CLASS(module)->regs;
+
+    for (size_t i = 0; i < table->count; i++) {
+        if (table->regs[i].offset == offset) {
+            g_autofree char *name = g_ascii_strdown(table->regs[i].name, -1);
+            return (Ifx16Window) { g_strdup_printf("%s.%s", object_get_typename(OBJECT(module)), name), 2 };
+        }
+    }
+    g_assert_not_reached();
+}
+
 void ifx16_module_map(Ifx16Module *module, MemoryRegion *space, uint32_t offset, uint32_t addr) {
-    Ifx16Window window = IFX16_MODULE_GET_CLASS(module)->get_window(offset);
+    Ifx16ModuleClass *mc = IFX16_MODULE_GET_CLASS(module);
+    Ifx16Window window = mc->get_window ? mc->get_window(offset) : module_get_register_window(module, offset);
     Ifx16Mapping *mapping = g_new0(Ifx16Mapping, 1);
 
     mapping->module = module;

@@ -17,6 +17,13 @@
 /* MAC offset register R1 */
 #define C166_QR1                    0xF006
 
+/* Core identification */
+#define C166_CPUID                  0xF00C
+#define C166_CPUID_REV              (0xFF << 0)      // Core revision
+#define C166_CPUID_REV_SHIFT        0
+#define C166_CPUID_NUMBER           (0xFF << 8)      // Module number
+#define C166_CPUID_NUMBER_SHIFT     8
+
 /* Data page pointer */
 #define C166_DPP0                   0xFE00
 #define C166_DPP1                   0xFE02
@@ -119,8 +126,22 @@
 
 /* System configuration */
 #define C166_SYSCON                 0xFF12
+#define C166_SYSCON_VISIBLE         (1 << 1)         // Accesses of the internal bus visible on the external bus
+#define C166_SYSCON_VISIBLE_SHIFT   1
+#define C166_SYSCON_XPEN            (1 << 2)         // X-Bus peripherals enable
+#define C166_SYSCON_XPEN_SHIFT      2
+#define C166_SYSCON_CSCFG           (1 << 6)         // Chip select configuration
+#define C166_SYSCON_CSCFG_SHIFT     6
+#define C166_SYSCON_WRCFG           (1 << 7)         // Write configuration
+#define C166_SYSCON_WRCFG_SHIFT     7
+#define C166_SYSCON_BYTDIS          (1 << 9)         // Byte high enable disable
+#define C166_SYSCON_BYTDIS_SHIFT    9
+#define C166_SYSCON_ROMEN           (1 << 10)        // Internal ROM enable
+#define C166_SYSCON_ROMEN_SHIFT     10
 #define C166_SYSCON_SGTDIS          (1 << 11)        // Segmentation disable
 #define C166_SYSCON_SGTDIS_SHIFT    11
+#define C166_SYSCON_ROMS1           (1 << 12)        // Internal ROM in the segment 1
+#define C166_SYSCON_ROMS1_SHIFT     12
 #define C166_SYSCON_STKSZ           (0x7 << 13)      // System stack size
 #define C166_SYSCON_STKSZ_SHIFT     13
 #define C166_SYSCON_STKSZ_WORDS256  0x0

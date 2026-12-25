@@ -28,6 +28,8 @@ extern const C166Chip c167_chip;
 extern const C166Chip pmb7850_chip;
 extern const C166Chip pmb7860_chip;
 extern const C166Chip pmb7870_chip;
+extern const C166Chip pmb7880_chip;
+extern const C166Chip pmb78xx_chip;
 extern const C166Chip super10_chip;
 
 #endif
