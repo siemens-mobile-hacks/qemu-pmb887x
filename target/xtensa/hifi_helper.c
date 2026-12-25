@@ -11,6 +11,7 @@
 #define TREE_LINK_MASK 0x3FFF
 #define BIT_ADDRESS_MASK 0x7FF
 #define CODE_BIT_ADDRESS_MASK 0xFFFF
+#define BIT_WORD_BYTES 4
 #define BITS_LEFT_MASK 0x3F
 #define DIVISOR_BITS 24
 #define ACC_LOW_BITS 24
@@ -92,27 +93,33 @@ static void set_pair(CPUXtensaState *env, uint32_t low, int64_t value) {
     env->uregs[low + 1] = value >> bits;
 }
 
-/* The stream address counts words in units of the instruction that consumes the bits. */
-static void refill_bits(CPUXtensaState *env, uint32_t address_step) {
+static void refill_bits(CPUXtensaState *env, uint32_t next_address) {
     env->uregs[HIFI_BITS_LEFT] = 32;
-    env->uregs[HIFI_BIT_ADDRESS] += address_step;
+    env->uregs[HIFI_BIT_ADDRESS] = next_address;
     env->uregs[HIFI_WORD_NEEDED] = 1;
 }
 
-static uint32_t take_bit(CPUXtensaState *env, uint32_t address_step) {
+static uint32_t take_bit(CPUXtensaState *env, uint32_t next_address) {
     uint32_t bit = env->uregs[HIFI_BIT_WORD] >> 31;
 
     env->uregs[HIFI_BIT_WORD] <<= 1;
     env->uregs[HIFI_BITS_LEFT] = (env->uregs[HIFI_BITS_LEFT] - 1) & BITS_LEFT_MASK;
     env->uregs[HIFI_WORD_NEEDED] = 0;
     if (env->uregs[HIFI_BITS_LEFT] == 0)
-        refill_bits(env, address_step);
+        refill_bits(env, next_address);
     return bit;
+}
+
+/* The code bits come from a ring that ends at HIFI_LAST_CODE_WORD. */
+static uint32_t get_next_code_word(const CPUXtensaState *env) {
+    uint32_t address = env->uregs[HIFI_BIT_ADDRESS];
+
+    return address == env->uregs[HIFI_LAST_CODE_WORD] ? 0 : address + 1;
 }
 
 /* @half: the aligned halfword of the table that holds the end of the symbols of this code length */
 void HELPER(hifi_get_code_bit)(CPUXtensaState *env, uint32_t table_address, uint32_t half, uint32_t last_code) {
-    uint32_t bit = take_bit(env, 1);
+    uint32_t bit = take_bit(env, get_next_code_word(env));
     uint32_t low = extract32(half, (table_address & 1) * 8, 8);
     uint32_t high = extract32(half, (~table_address & 1) * 8, 8);
     uint32_t symbol_end = env->uregs[HIFI_WIDE_TABLE] ? low | (high << 8) : low;
@@ -124,7 +131,7 @@ void HELPER(hifi_get_code_bit)(CPUXtensaState *env, uint32_t table_address, uint
 }
 
 uint32_t HELPER(hifi_get_bit)(CPUXtensaState *env) {
-    uint32_t bit = take_bit(env, 4);
+    uint32_t bit = take_bit(env, env->uregs[HIFI_BIT_ADDRESS] + BIT_WORD_BYTES);
 
     env->uregs[HIFI_BIT_ADDRESS] &= BIT_ADDRESS_MASK;
     return bit;
@@ -136,9 +143,9 @@ void HELPER(hifi_walk_tree)(CPUXtensaState *env, uint32_t node) {
     env->hifi_tree_offset = is_right ? 2 : (node & TREE_LINK_MASK) * 4;
     env->uregs[HIFI_CODE] = node;
     if (node < TREE_BRANCH_LIMIT) {
-        take_bit(env, 4);
+        take_bit(env, env->uregs[HIFI_BIT_ADDRESS] + BIT_WORD_BYTES);
     } else if (env->uregs[HIFI_BITS_LEFT] == 0) {
-        refill_bits(env, 4);
+        refill_bits(env, env->uregs[HIFI_BIT_ADDRESS] + BIT_WORD_BYTES);
     } else {
         env->uregs[HIFI_WORD_NEEDED] = 0;
     }

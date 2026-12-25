@@ -87,7 +87,7 @@ enum HifiUserRegister {
     HIFI_CODE = 20,
     HIFI_CODE_FOUND = 21,
     HIFI_WIDE_TABLE = 22,
-    HIFI_USER_23 = 23,
+    HIFI_LAST_CODE_WORD = 23,
     HIFI_USER_REGISTERS,
 };
 

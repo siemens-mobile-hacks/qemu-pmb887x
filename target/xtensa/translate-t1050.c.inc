@@ -27,7 +27,7 @@ static const uint8_t hifi_user_register_bits[HIFI_USER_REGISTERS] = {
     [HIFI_CODE] = 32,
     [HIFI_CODE_FOUND] = 1,
     [HIFI_WIDE_TABLE] = 1,
-    [HIFI_USER_23] = 16,
+    [HIFI_LAST_CODE_WORD] = 16,
 };
 
 static const int8_t hifi_mac_pointer_steps[] = { -8, -4, -2, 0, 2, 4, 8 };
