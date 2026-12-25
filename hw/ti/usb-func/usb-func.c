@@ -5,6 +5,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/pin-group.h"
 #include "hw/core/qdev-clock.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
 #include "hw/ti/tipb.h"
 #include "hw/usb/slave.h"
@@ -111,6 +112,7 @@ struct TiUsbFunc {
     bool is_usb_reset;
     bool is_sof_seen;
 
+    uint8_t revision;
     uint16_t ep_num;
     uint16_t syscon1;
     uint16_t devstat;
@@ -1000,6 +1002,8 @@ static uint16_t usb_func_read_stat_flg(TiUsbFunc *p) {
 
 static uint16_t usb_func_read_reg(TiUsbFunc *p, hwaddr addr) {
     switch (addr) {
+        case USB_FUNC_REV:
+            return p->revision;
         case USB_FUNC_EP_NUM:
             return p->ep_num;
         case USB_FUNC_STAT_FLG:
@@ -1304,9 +1308,15 @@ static void usb_func_reset_hold(Object *obj, ResetType _type) {
     usb_func_reset(TI_USB_FUNC(obj));
 }
 
+/* SPRU677 section 12.1.1: the revision is fixed by the silicon; the SoC sets it. */
+static const Property usb_func_properties[] = {
+    DEFINE_PROP_UINT8("revision", TiUsbFunc, revision, 0),
+};
+
 static void usb_func_class_init(ObjectClass *klass, const void *_data) {
     DeviceClass *dc = DEVICE_CLASS(klass);
 
+    device_class_set_props(dc, usb_func_properties);
     dc->realize = usb_func_realize;
     RESETTABLE_CLASS(klass)->phases.hold = usb_func_reset_hold;
 }

@@ -555,6 +555,10 @@ static const Omap310ChipMmio omap310_mmio[] = {
     { "UART_TIPB_SWITCH",   1,  0xE101C800 },
 };
 
+static const Omap310ChipProp omap310_props[] = {
+    { "USB_FUNC",   "revision", "0x27" },
+};
+
 static const Omap310ChipWire omap310_wires[] = {
     { OMAP310_CHIP_CONNECT, "CPU",              "standby-wfi",      0,  "CLKM",             "STANDBYWFI",       0 },
     { OMAP310_CHIP_CONNECT, "UART_TIPB_SWITCH", "MPU_LOCK",         0,  "UART1",            "MPU_LOCK",         0 },
@@ -660,6 +664,8 @@ const Omap310Chip omap310_chip = {
     .pads_count = ARRAY_SIZE(omap310_pads),
     .mmio = omap310_mmio,
     .mmio_count = ARRAY_SIZE(omap310_mmio),
+    .props = omap310_props,
+    .props_count = ARRAY_SIZE(omap310_props),
     .wires = omap310_wires,
     .wires_count = ARRAY_SIZE(omap310_wires),
 };
