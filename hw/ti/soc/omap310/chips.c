@@ -647,7 +647,7 @@ static const Omap310ChipWire omap310_wires[] = {
     { OMAP310_CHIP_CLOCK,   "CONFIG",           "UART3_CK",         0,  "UART3",            "clk",              0 },
     { OMAP310_CHIP_CLOCK,   "ULPD",             "MMC_DPLL_CLK",     0,  "MMC",              "clk",              0 },
     { OMAP310_CHIP_CLOCK,   "CLKM",             "TIPB_CK",          0,  "MMC",              "TIPB_CK",          0 },
-    { OMAP310_CHIP_CLOCK,   "CLKM",             "MPUPER_CK",        0,  "MMC",              "PERCLK",           0 },
+    { OMAP310_CHIP_CLOCK,   "CLKM",             "PERCLK",           0,  "MMC",              "PERCLK",           0 },
     { OMAP310_CHIP_CLOCK,   "CLKM",             "MPUXOR_CK",        0,  "I2C",              "clk",              0 },
     { OMAP310_CHIP_CLOCK,   "CLKM",             "TIPB_CK",          0,  "I2C",              "TIPB_CK",          0 },
     { OMAP310_CHIP_CLOCK,   "CLKM",             "TIPB_CK",          0,  "USB_FUNC",         "TIPB_CK",          0 },

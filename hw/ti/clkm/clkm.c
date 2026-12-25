@@ -62,6 +62,7 @@ struct TiClkm {
     Clock *ck_gen1;
     Clock *arm_ck;
     Clock *mpuper_ck;
+    Clock *perclk;
     Clock *mpuxor_ck;
     Clock *mputim_ck;
     Clock *mpuwd_ck;
@@ -168,6 +169,8 @@ static void clkm_update_clocks(TiClkm *p) {
 
     uint64_t mpuper_hz = clkm_divide(ck_gen_hz, ckctl, CLKM_ARM_CKCTL_PERDIV, CLKM_ARM_CKCTL_PERDIV_SHIFT);
     clkm_set_clock(p, p->mpuper_ck, gates.mpuper ? mpuper_hz : 0);
+    /* SPRU680 section 1.3: PERCLK of the MMC/SD controller runs free while the system is awake. */
+    clkm_set_clock(p, p->perclk, mpuper_hz);
     clkm_set_clock(p, p->mpuxor_ck, gates.mpuxor ? clkin_hz : 0);
 
     uint64_t mputim_hz = (ckctl & CLKM_ARM_CKCTL_ARM_TIMXO) ? ck_gen_hz : clkin_hz;
@@ -406,6 +409,7 @@ static void clkm_init(Object *obj) {
     p->ck_gen1 = qdev_init_clock_in(dev, "CK_GEN1", clkm_input_update, p, ClockUpdate);
     p->arm_ck = qdev_init_clock_out(dev, "ARM_CK");
     p->mpuper_ck = qdev_init_clock_out(dev, "MPUPER_CK");
+    p->perclk = qdev_init_clock_out(dev, "PERCLK");
     p->mpuxor_ck = qdev_init_clock_out(dev, "MPUXOR_CK");
     p->mputim_ck = qdev_init_clock_out(dev, "MPUTIM_CK");
     p->mpuwd_ck = qdev_init_clock_out(dev, "MPUWD_CK");
