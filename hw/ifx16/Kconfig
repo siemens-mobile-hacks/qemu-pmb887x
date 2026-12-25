@@ -1,0 +1,9 @@
+config C166_SOC
+    bool
+    select SPLIT_IRQ
+
+config C166_TEST
+    bool
+    default y
+    depends on C166
+    select C166_SOC

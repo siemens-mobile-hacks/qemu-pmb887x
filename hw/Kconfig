@@ -21,6 +21,7 @@ source i2c/Kconfig
 source i3c/Kconfig
 source ide/Kconfig
 source ifx/Kconfig
+source ifx16/Kconfig
 source input/Kconfig
 source intc/Kconfig
 source ipack/Kconfig

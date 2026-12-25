@@ -1,0 +1,161 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# The first word of an instruction. The opcode is in its low byte.
+
+%byte       0:1
+%r          8:8
+%n          12:4
+%m          8:4
+%imm16      !function=next_word
+
+&rr         n m byte
+&rn         r
+&nm         n m
+&n          n
+&ni         n imm
+&rmem       r mem byte
+&nmem       n mem byte
+&nmi        n m imm byte
+&bit        q r
+&bit2       q word
+&field      q word
+&shift      n count
+
+@rr         .... .... .... ...  .       &rr n=%n m=%m byte=%byte
+@rmem       .... .... .... ...  .       &rmem r=%r mem=%imm16 byte=%byte
+@nmem       .... .... .... ...  .       &nmem n=%n mem=%imm16 byte=%byte
+@mmem       .... .... .... ...  .       &nmem n=%m mem=%imm16 byte=%byte
+@nmi        .... .... .... ...  .       &nmi n=%n m=%m imm=%imm16 byte=%byte
+@nm         .... .... .... ....         &nm n=%n m=%m
+@n          .... .... .... ....         &n n=%n
+@reg        .... .... .... ....         &rn r=%r
+
+# Two-operand ALU operations: ADD, ADDC, SUB, SUBC, CMP, XOR, AND, OR
+&alu_rr     op n m byte
+&alu_ri     op r imm byte
+&alu_mem    op r mem byte
+&alu_short  op n imm byte
+ALU_rr      n:4 m:4 0 op:3 000 byte:1               &alu_rr
+ALU_rm      r:8 0 op:3 001 byte:1                   &alu_mem mem=%imm16
+ALU_mr      r:8 0 op:3 010 byte:1                   &alu_mem mem=%imm16
+ALU_ri      r:8 0 op:3 011 byte:1                   &alu_ri imm=%imm16
+ALU_rd      n:4 0 imm:3 0 op:3 100 byte:1           &alu_short
+ALU_rind    n:4 10 m:2 0 op:3 100 byte:1            &alu_rr
+ALU_rpost   n:4 11 m:2 0 op:3 100 byte:1            &alu_rr
+
+# Bit operations
+BFLDL       .... .... 0000 1010                     &field q=%r word=%imm16
+BFLDH       .... .... 0001 1010                     &field q=%r word=%imm16
+BCMP        .... .... 0010 1010                     &bit2 q=%r word=%imm16
+BMOVN       .... .... 0011 1010                     &bit2 q=%r word=%imm16
+BMOV        .... .... 0100 1010                     &bit2 q=%r word=%imm16
+BOR         .... .... 0101 1010                     &bit2 q=%r word=%imm16
+BAND        .... .... 0110 1010                     &bit2 q=%r word=%imm16
+BXOR        .... .... 0111 1010                     &bit2 q=%r word=%imm16
+BCLR        r:8 q:4 1110                            &bit
+BSET        r:8 q:4 1111                            &bit
+
+# Multiply, divide, prioritize
+MUL         .... .... 0000 1011                     @nm
+MULU        .... .... 0001 1011                     @nm
+PRIOR       .... .... 0010 1011                     @nm
+DIV         .... ---- 0100 1011                     @n
+DIVU        .... ---- 0101 1011                     @n
+DIVL        .... ---- 0110 1011                     @n
+DIVLU       .... ---- 0111 1011                     @n
+
+# Shifts and rotates
+ROL_r       .... .... 0000 1100                     @nm
+ROL_i       count:4 n:4 0001 1100                   &shift
+ROR_r       .... .... 0010 1100                     @nm
+ROR_i       count:4 n:4 0011 1100                   &shift
+SHL_r       .... .... 0100 1100                     @nm
+SHL_i       count:4 n:4 0101 1100                   &shift
+SHR_r       .... .... 0110 1100                     @nm
+SHR_i       count:4 n:4 0111 1100                   &shift
+ASHR_r      .... .... 1010 1100                     @nm
+ASHR_i      count:4 n:4 1011 1100                   &shift
+
+# Compare with increment or decrement, negate, complement
+&cmpx       n imm sub step
+CMPX_i      imm:4 n:4 10 sub:1 step:1 0000          &cmpx
+CMPX_m      ---- .... 10 sub:1 step:1 0010          &cmpx n=%m imm=%imm16
+CMPX_w      ---- .... 10 sub:1 step:1 0110          &cmpx n=%m imm=%imm16
+NEG         .... ---- 1000 0001                     @n
+CPL         .... ---- 1001 0001                     @n
+NEGB        .... ---- 1010 0001                     @n
+CPLB        .... ---- 1011 0001                     @n
+
+# Moves
+MOV_predec  .... .... 1000 100 .                    @rr
+MOV_rpost   .... .... 1001 100 .                    @rr
+MOV_rind    .... .... 1010 100 .                    @rr
+MOV_indr    .... .... 1011 100 .                    @rr
+MOV_ii      .... .... 1100 100 .                    @rr
+MOV_posti   .... .... 1101 100 .                    @rr
+MOV_ipost   .... .... 1110 100 .                    @rr
+MOV_rr      .... .... 1111 000 .                    @rr
+MOV_imem    ---- .... 1000 0100                     &nmem n=%m mem=%imm16 byte=0
+MOV_imem    ---- .... 1010 0100                     &nmem n=%m mem=%imm16 byte=1
+MOV_memi    ---- .... 1001 0100                     &nmem n=%m mem=%imm16 byte=0
+MOV_memi    ---- .... 1011 0100                     &nmem n=%m mem=%imm16 byte=1
+MOV_dispr   .... .... 1100 0100                     &nmi n=%n m=%m imm=%imm16 byte=0
+MOV_dispr   .... .... 1110 0100                     &nmi n=%n m=%m imm=%imm16 byte=1
+MOV_rdisp   .... .... 1101 0100                     &nmi n=%n m=%m imm=%imm16 byte=0
+MOV_rdisp   .... .... 1111 0100                     &nmi n=%n m=%m imm=%imm16 byte=1
+MOV_rd      imm:4 n:4 1110 000 byte:1
+MOV_ri      r:8 1110 011 byte:1                     imm=%imm16
+MOV_rm      .... .... 1111 001 .                    @rmem
+MOV_mr      .... .... 1111 011 .                    @rmem
+MOVBX_rr    m:4 n:4 110 sign:1 0000
+MOVBX_rm    r:8 110 sign:1 0010                     mem=%imm16
+MOVBX_mr    r:8 110 sign:1 0101                     mem=%imm16
+SCXT_ri     r:8 1100 0110                           imm=%imm16
+SCXT_rm     r:8 1101 0110                           mem=%imm16
+
+# Jumps and calls
+JB          r:8 1000 1010                           word=%imm16
+JNB         r:8 1001 1010                           word=%imm16
+JBC         r:8 1010 1010                           word=%imm16
+JNBS        r:8 1011 1010                           word=%imm16
+JMPR        rel:s8 cond:4 1101
+JMPA        cond:4 extended:1 --- 1110 1010         target=%imm16
+JMPI        cond:4 n:4 1001 1100
+JMPS        seg:8 1111 1010                         target=%imm16
+CALLA       cond:4 extended:1 --- 1100 1010         target=%imm16
+CALLI       cond:4 n:4 1010 1011
+CALLR       rel:s8 1011 1011
+CALLS       seg:8 1101 1010                         target=%imm16
+PCALL       r:8 1110 0010                           target=%imm16
+TRAP        trap:7 - 1001 1011
+RET         ---- ---- 1100 1011
+RETS        ---- ---- 1101 1011
+RETP        .... .... 1110 1011                     @reg
+RETI        ---- ---- 1111 1011
+
+# System stack
+PUSH        .... .... 1110 1100                     @reg
+POP         .... .... 1111 1100                     @reg
+
+# MAC unit: "word" holds the function byte and the control byte
+&mac        n m word
+@mac        .... .... .... ....         &mac n=%n m=%m word=%imm16
+MAC_mem     .... .... 1000 0011                     @mac
+MAC_idx     .... .... 1001 0011                     @mac
+MAC_reg     .... .... 1010 0011                     @mac
+COSTORE_mem .... .... 1011 0011                     @mac
+COSTORE_reg .... .... 1100 0011                     @mac
+COMOV       .... .... 1101 0011                     @mac
+
+# System control
+NOP         ---- ---- 1100 1100
+ATOMIC      00 count:2 ---- 1101 0001
+EXTR        10 count:2 ---- 1101 0001
+EXT_i       esfr:1 page:1 count:2 ---- 1101 0111    value=%imm16
+EXT_r       esfr:1 page:1 count:2 n:4 1101 1100
+IDLE        .... .... 1000 0111                     &ni n=%r imm=%imm16
+PWRDN       .... .... 1001 0111                     &ni n=%r imm=%imm16
+DISWDT      .... .... 1010 0101                     &ni n=%r imm=%imm16
+SRVWDT      .... .... 1010 0111                     &ni n=%r imm=%imm16
+EINIT       .... .... 1011 0101                     &ni n=%r imm=%imm16
+SRST        .... .... 1011 0111                     &ni n=%r imm=%imm16

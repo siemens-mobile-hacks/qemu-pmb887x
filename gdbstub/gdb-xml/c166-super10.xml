@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!DOCTYPE feature SYSTEM "gdb-target.dtd">
+<feature name="org.qemu.c166.super10">
+  <reg name="cpucon1" bitsize="16" type="uint16"/>
+  <reg name="cpucon2" bitsize="16" type="uint16"/>
+  <reg name="mal" bitsize="16" type="uint16"/>
+  <reg name="mah" bitsize="16" type="uint16"/>
+  <reg name="idx0" bitsize="16" type="uint16"/>
+  <reg name="idx1" bitsize="16" type="uint16"/>
+  <reg name="mrw" bitsize="16" type="uint16"/>
+  <reg name="mcw" bitsize="16" type="uint16"/>
+  <reg name="msw" bitsize="16" type="uint16"/>
+  <reg name="qx0" bitsize="16" type="uint16"/>
+  <reg name="qx1" bitsize="16" type="uint16"/>
+  <reg name="qr0" bitsize="16" type="uint16"/>
+  <reg name="qr1" bitsize="16" type="uint16"/>
+</feature>
