@@ -410,8 +410,7 @@ struct W218xState {
 
     uint8_t index;
     uint8_t bam;
-    int64_t read_ready_ns;
-    bool read_fetch_pending;
+    uint32_t read_polls_left;
     uint32_t channel_address[W218X_CHANNELS];
     uint8_t started_address_modes;
     W218xRectangle rectangle;

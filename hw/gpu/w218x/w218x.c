@@ -32,8 +32,8 @@
 #define RECTANGLE_PITCH_UNIT 4
 #define RECTANGLE_LENGTH_UNIT 2
 #define MM_LATCH_FULL 3
-/* The TRM gives no read latency; it only has to be shorter than a host polling step. */
-#define READ_LATENCY_NS 500
+/* Measured on a W2182: status reads advance a read, pauses do not. The few us after them are left out. */
+#define READ_STATUS_POLLS 4
 #define WRITE_FIFO_EMPTY 3
 /* Measured on a W2182 whose released high INT0B has no pull: it falls after 26 to 29 ms. */
 #define INT0B_DISCHARGE_NS (26 * SCALE_MS)
@@ -912,8 +912,7 @@ static void w218x_channel_write_address(W218xState *s, enum W218xChannelId id, u
     s->index = (s->cfg[W218X_CFG_CPU_DEFAULTS] & config->index_advance) ? config->data_index : config->address_index;
     s->write_latch.halves = 0;
     s->read_latch.halves = 0;
-    s->read_fetch_pending = false;
-    s->read_ready_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + READ_LATENCY_NS;
+    s->read_polls_left = READ_STATUS_POLLS;
 }
 
 /* Measured on a W2182: the window ends before the dword of WRAP_TOP_DIR. */
@@ -969,8 +968,7 @@ static uint16_t w218x_channel_read_data(W218xState *s, enum W218xChannelId id) {
         w218x_read_half(s, w218x_get_halfword_address(s, address, W218X_CFG_CPU_DEFAULTS_UNPACK_RD_DATA));
 
     w218x_channel_advance(s, id, s->bam == W218X_HOST_INDEX_BAM_BYTE ? 1 : 2);
-    s->read_ready_ns = INT64_MAX;
-    s->read_fetch_pending = true;
+    s->read_polls_left = READ_STATUS_POLLS;
     return value;
 }
 
@@ -992,8 +990,7 @@ static void w218x_reset_registers(W218xState *s) {
     s->timer_base_tick = 0;
     s->index = 0;
     s->bam = W218X_HOST_INDEX_BAM_DWORD;
-    s->read_ready_ns = 0;
-    s->read_fetch_pending = false;
+    s->read_polls_left = 0;
     s->write_latch.halves = 0;
     s->read_latch.halves = 0;
     timer_del(&s->cli_timer);
@@ -1083,14 +1080,12 @@ static void w218x_cfg_write(W218xState *s, uint8_t value) {
 }
 
 static uint16_t w218x_host_read_status(W218xState *s) {
-    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    uint16_t status = (s->index & W218X_HOST_INDEX_INDEX) | s->bam;
 
-    if (s->read_fetch_pending) {
-        s->read_fetch_pending = false;
-        s->read_ready_ns = now + READ_LATENCY_NS;
-    }
-    return (s->index & W218X_HOST_INDEX_INDEX) | s->bam |
-        (now >= s->read_ready_ns ? W218X_HOST_INDEX_INDEX4_RD_DATA_RDY : 0);
+    if (s->read_polls_left == 0)
+        return status | W218X_HOST_INDEX_INDEX4_RD_DATA_RDY;
+    s->read_polls_left--;
+    return status;
 }
 
 static uint64_t w218x_host_read(void *opaque, hwaddr addr, unsigned _size) {
