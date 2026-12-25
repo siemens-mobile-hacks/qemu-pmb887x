@@ -7,6 +7,7 @@
 #include "hw/core/qdev.h"
 #include "system/debug-channel.h"
 #include "system/reset.h"
+#include "system/rtc.h"
 
 #include "at.h"
 #include "cmux.h"
@@ -26,15 +27,94 @@ OBJECT_DECLARE_SIMPLE_TYPE(Sx1Modem, SX1_MODEM)
 #define SX1_MODEM_IPC_INDICATION_DLCI 5
 
 /*
- * An IPC message starts with [type, group, command, status, length low, length high] and carries length octets.
- * SX1Ipc confirms a modem message with type 3 and status 0x30; the model confirms its requests the same way.
+ * An IPC message starts with [destination, group, command, status, length low, length high] and carries length
+ * octets (linux-on-sx1, include/arch/sx1/ipc_dsy.h and doc/sx1.ipc.ods, which records the traffic of a real SX1).
+ * The application processor sends requests with status 0xFF and gets replies with status 0x30; the modem sends
+ * indications to the DSY with status 0xFF, which the application processor confirms with status 0x30.
  */
 #define SX1_MODEM_IPC_HEADER_SIZE 6
-#define SX1_MODEM_IPC_STATUS_CONFIRMED 0x30
+#define SX1_MODEM_IPC_MAX_DATA 14
+#define SX1_MODEM_IPC_STATUS_REPLY 0x30
+#define SX1_MODEM_IPC_STATUS_INDICATION 0xFF
 
-enum Sx1ModemIpcType {
-    SX1_MODEM_IPC_REQUEST = 0x00,
-    SX1_MODEM_IPC_CONFIRM = 0x03,
+enum Sx1ModemIpcDestination {
+    SX1_MODEM_IPC_DEST_MODEM = 0,
+    SX1_MODEM_IPC_DEST_OMAP = 1,
+    SX1_MODEM_IPC_DEST_DSY = 2,
+    SX1_MODEM_IPC_DEST_ACCESS = 3,
+};
+
+enum Sx1ModemIpcGroup {
+    SX1_MODEM_IPC_GROUP_RAGBAG = 2,
+    SX1_MODEM_IPC_GROUP_SIM = 3,
+    SX1_MODEM_IPC_GROUP_BAT = 4,
+    SX1_MODEM_IPC_GROUP_RSSI = 7,
+    SX1_MODEM_IPC_GROUP_POWERUP = 9,
+};
+
+enum Sx1ModemIpcRagbagCommand {
+    SX1_MODEM_IPC_RAGBAG_GET_DISPLAY_CONTRAST = 0x0C,
+};
+
+enum Sx1ModemIpcSimCommand {
+    SX1_MODEM_IPC_SIM_STATE_RES = 0x00,
+    SX1_MODEM_IPC_SIM_GET_LANGUAGE = 0x01,
+    SX1_MODEM_IPC_SIM_CURRENT_SIM_OWNED_STATUS_RES = 0x03,
+    SX1_MODEM_IPC_SIM_GET_DOMESTIC_LANGUAGE = 0x06,
+};
+
+enum Sx1ModemIpcBatCommand {
+    SX1_MODEM_IPC_BAT_CHARGING_STATE_RES = 0x00,
+    SX1_MODEM_IPC_BAT_STATUS_RES = 0x01,
+    SX1_MODEM_IPC_BAT_BARS_RES = 0x02,
+};
+
+enum Sx1ModemIpcRssiCommand {
+    SX1_MODEM_IPC_RSSI_NETWORK_BARS = 0x00,
+};
+
+enum Sx1ModemIpcPowerupCommand {
+    SX1_MODEM_IPC_POWERUP_PING_REQ = 0x00,
+    SX1_MODEM_IPC_POWERUP_PING_RES = 0x01,
+    SX1_MODEM_IPC_POWERUP_RTC_CHECK = 0x02,
+    SX1_MODEM_IPC_POWERUP_RTC_TRANSFER = 0x03,
+    SX1_MODEM_IPC_POWERUP_STARTUP_REASON = 0x04,
+    SX1_MODEM_IPC_POWERUP_HIDDEN_RESET = 0x06,
+    SX1_MODEM_IPC_POWERUP_GET_SW_STARTUP_REASON = 0x08,
+    SX1_MODEM_IPC_POWERUP_INDICATION_OBSERVER_OK = 0x0B,
+};
+
+typedef struct Sx1ModemIpcMessage Sx1ModemIpcMessage;
+
+struct Sx1ModemIpcMessage {
+    uint8_t group;
+    uint8_t command;
+    uint8_t size;
+    uint8_t data[SX1_MODEM_IPC_MAX_DATA];
+};
+
+/* The reply data that doc/sx1.ipc.ods records; every other request gets a reply without data. */
+static const Sx1ModemIpcMessage sx1_modem_ipc_replies[] = {
+    { SX1_MODEM_IPC_GROUP_RAGBAG, SX1_MODEM_IPC_RAGBAG_GET_DISPLAY_CONTRAST, 2, { 0x00, 0x52 } },
+    { SX1_MODEM_IPC_GROUP_SIM, SX1_MODEM_IPC_SIM_GET_LANGUAGE, 1, { 0x01 } },
+    { SX1_MODEM_IPC_GROUP_SIM, SX1_MODEM_IPC_SIM_GET_DOMESTIC_LANGUAGE, 1, { 0x10 } },
+    { SX1_MODEM_IPC_GROUP_POWERUP, SX1_MODEM_IPC_POWERUP_RTC_CHECK, 1, { 0x00 } },
+    { SX1_MODEM_IPC_GROUP_POWERUP, SX1_MODEM_IPC_POWERUP_STARTUP_REASON, 2, { 0x00, 0x00 } },
+    { SX1_MODEM_IPC_GROUP_POWERUP, SX1_MODEM_IPC_POWERUP_HIDDEN_RESET, 1, { 0x00 } },
+    { SX1_MODEM_IPC_GROUP_POWERUP, SX1_MODEM_IPC_POWERUP_GET_SW_STARTUP_REASON, 2, { 0x64, 0x00 } },
+};
+
+/*
+ * The indications that doc/sx1.ipc.ods records: a ready SIM (state 7) owned by the user, battery power without
+ * charging, 4 battery bars and 4 network bars.
+ */
+static const Sx1ModemIpcMessage sx1_modem_ipc_indications[] = {
+    { SX1_MODEM_IPC_GROUP_SIM, SX1_MODEM_IPC_SIM_STATE_RES, 2, { 0x07, 0x00 } },
+    { SX1_MODEM_IPC_GROUP_SIM, SX1_MODEM_IPC_SIM_CURRENT_SIM_OWNED_STATUS_RES, 1, { 0x01 } },
+    { SX1_MODEM_IPC_GROUP_BAT, SX1_MODEM_IPC_BAT_CHARGING_STATE_RES, 2, { 0x00, 0x00 } },
+    { SX1_MODEM_IPC_GROUP_BAT, SX1_MODEM_IPC_BAT_STATUS_RES, 2, { 0x00, 0x00 } },
+    { SX1_MODEM_IPC_GROUP_BAT, SX1_MODEM_IPC_BAT_BARS_RES, 1, { 0x04 } },
+    { SX1_MODEM_IPC_GROUP_RSSI, SX1_MODEM_IPC_RSSI_NETWORK_BARS, 2, { 0x04, 0x00 } },
 };
 
 typedef struct Sx1ModemAtChannel Sx1ModemAtChannel;
@@ -127,18 +207,77 @@ static void sx1_modem_cmux_transmit(void *opaque, const uint8_t *data, size_t si
     sx1_modem_start_frame(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 }
 
+static void sx1_modem_send_ipc(
+    Sx1Modem *s,
+    uint8_t dlci,
+    enum Sx1ModemIpcDestination destination,
+    uint8_t status,
+    const Sx1ModemIpcMessage *message
+) {
+    uint8_t frame[SX1_MODEM_IPC_HEADER_SIZE + SX1_MODEM_IPC_MAX_DATA] = {
+        destination, message->group, message->command, status, message->size, 0,
+    };
+
+    memcpy(&frame[SX1_MODEM_IPC_HEADER_SIZE], message->data, message->size);
+    cmux_server_send(&s->cmux, dlci, frame, SX1_MODEM_IPC_HEADER_SIZE + message->size);
+}
+
+/* doc/sx1.ipc.ods, RtcTransfer: second, minute, hour, day, month, year and day of the week as 16-bit words. */
+static size_t sx1_modem_encode_rtc(uint8_t *data) {
+    struct tm tm;
+
+    qemu_get_timedate(&tm, 0);
+    uint16_t fields[] = { tm.tm_sec, tm.tm_min, tm.tm_hour, tm.tm_mday, tm.tm_mon + 1, tm.tm_year + 1900, tm.tm_wday };
+    for (size_t i = 0; i < ARRAY_SIZE(fields); i++)
+        stw_le_p(&data[i * sizeof(uint16_t)], fields[i]);
+    return sizeof(fields);
+}
+
+static Sx1ModemIpcMessage sx1_modem_get_ipc_reply(uint8_t group, uint8_t command) {
+    Sx1ModemIpcMessage reply = { group, command };
+
+    if (group == SX1_MODEM_IPC_GROUP_POWERUP && command == SX1_MODEM_IPC_POWERUP_RTC_TRANSFER) {
+        reply.size = sx1_modem_encode_rtc(reply.data);
+        return reply;
+    }
+    for (size_t i = 0; i < ARRAY_SIZE(sx1_modem_ipc_replies); i++) {
+        if (sx1_modem_ipc_replies[i].group == group && sx1_modem_ipc_replies[i].command == command)
+            return sx1_modem_ipc_replies[i];
+    }
+    return reply;
+}
+
+static void sx1_modem_send_indication(Sx1Modem *s, const Sx1ModemIpcMessage *indication) {
+    sx1_modem_send_ipc(s, SX1_MODEM_IPC_INDICATION_DLCI, SX1_MODEM_IPC_DEST_DSY, SX1_MODEM_IPC_STATUS_INDICATION,
+        indication);
+}
+
+/*
+ * doc/sx1.ipc.ods, Startup: the modem answers a ping request and then sends its ping response as an indication;
+ * the other indications follow once the DSY reports its indication observer ready.
+ */
 static void sx1_modem_handle_ipc_request(Sx1Modem *s, const uint8_t *message, size_t size) {
-    DEBUG_LOG(&s->dbg, "IPC type %02x group %02x command %02x, %zu octets\n", message[0], message[1], message[2],
+    uint8_t group = message[1];
+    uint8_t command = message[2];
+
+    DEBUG_LOG(&s->dbg, "IPC destination %02x group %02x command %02x, %zu octets\n", message[0], group, command,
         size - SX1_MODEM_IPC_HEADER_SIZE);
-    if (message[0] != SX1_MODEM_IPC_REQUEST) {
-        DEBUG_UNIMP(&s->dbg, "IPC message type %02x\n", message[0]);
+    if (message[0] != SX1_MODEM_IPC_DEST_MODEM) {
+        DEBUG_UNIMP(&s->dbg, "IPC message to %02x\n", message[0]);
         return;
     }
 
-    uint8_t confirm[SX1_MODEM_IPC_HEADER_SIZE] = {
-        SX1_MODEM_IPC_CONFIRM, message[1], message[2], SX1_MODEM_IPC_STATUS_CONFIRMED, 0, 0,
-    };
-    cmux_server_send(&s->cmux, SX1_MODEM_IPC_REQUEST_DLCI, confirm, sizeof(confirm));
+    Sx1ModemIpcMessage reply = sx1_modem_get_ipc_reply(group, command);
+    sx1_modem_send_ipc(s, SX1_MODEM_IPC_REQUEST_DLCI, SX1_MODEM_IPC_DEST_OMAP, SX1_MODEM_IPC_STATUS_REPLY, &reply);
+
+    if (group == SX1_MODEM_IPC_GROUP_POWERUP && command == SX1_MODEM_IPC_POWERUP_PING_REQ) {
+        Sx1ModemIpcMessage ping = { group, SX1_MODEM_IPC_POWERUP_PING_RES };
+        sx1_modem_send_indication(s, &ping);
+    }
+    if (group == SX1_MODEM_IPC_GROUP_POWERUP && command == SX1_MODEM_IPC_POWERUP_INDICATION_OBSERVER_OK) {
+        for (size_t i = 0; i < ARRAY_SIZE(sx1_modem_ipc_indications); i++)
+            sx1_modem_send_indication(s, &sx1_modem_ipc_indications[i]);
+    }
 }
 
 static void sx1_modem_receive_ipc(Sx1Modem *s, const uint8_t *data, size_t size) {
