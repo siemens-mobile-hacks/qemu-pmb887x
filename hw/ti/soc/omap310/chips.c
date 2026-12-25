@@ -13,6 +13,8 @@ static const int omap310_ulpd_irqs[] = { 56 };
 
 static const int omap310_usb_func_irqs[] = { 52, 61, 62 };
 
+static const int omap310_rtc_irqs[] = { 57, 58 };
+
 static const int omap310_mpuio_irqs[] = { 33, 37 };
 
 static const int omap310_uart1_irqs[] = { 46 };
@@ -49,6 +51,7 @@ static const Omap310ChipModule omap310_modules[] = {
     { "IH2",                "ti-ih",                0xFFFE0000, "",             omap310_ih2_irqs,       ARRAY_SIZE(omap310_ih2_irqs) },
     { "ULPD",               "ti-ulpd",              0xFFFE0800, "",             omap310_ulpd_irqs,      ARRAY_SIZE(omap310_ulpd_irqs) },
     { "USB_FUNC",           "ti-usb-func",          0xFFFB4000, "",             omap310_usb_func_irqs,  ARRAY_SIZE(omap310_usb_func_irqs) },
+    { "RTC",                "ti-rtc",               0xFFFB4800, "",             omap310_rtc_irqs,       ARRAY_SIZE(omap310_rtc_irqs) },
     { "MPUIO",              "ti-mpuio",             0xFFFB5000, "",             omap310_mpuio_irqs,     ARRAY_SIZE(omap310_mpuio_irqs) },
     { "CONFIG",             "ti-config",            0xFFFE1000, "",             NULL,                   0 },
     { "IH1",                "ti-ih",                0xFFFECB00, "",             NULL,                   0 },
@@ -614,6 +617,7 @@ static const Omap310ChipWire omap310_wires[] = {
     { OMAP310_CHIP_CLOCK,   "CLKM",             "TIPB_CK",          0,  "ULPD",             "TIPB_CK",          0 },
     { OMAP310_CHIP_CLOCK,   "CLKM",             "TIPB_CK",          0,  "CONFIG",           "TIPB_CK",          0 },
     { OMAP310_CHIP_CLOCK,   "CLKM",             "TIPB_CK",          0,  "JTAG",             "TIPB_CK",          0 },
+    { OMAP310_CHIP_CLOCK,   "CLKM",             "TIPB_CK",          0,  "RTC",              "TIPB_CK",          0 },
     { OMAP310_CHIP_CLOCK,   "CLKM",             "TIPB_CK",          0,  "IH1",              "TIPB_CK",          0 },
     { OMAP310_CHIP_CLOCK,   "CLKM",             "TIPB_CK",          0,  "DPLL1",            "TIPB_CK",          0 },
     { OMAP310_CHIP_CLOCK,   "CLKM",             "TIPB_CK",          0,  "TIMER1",           "TIPB_CK",          0 },
@@ -633,6 +637,7 @@ static const Omap310ChipWire omap310_wires[] = {
     { OMAP310_CHIP_CLOCK,   "DSP_CLKM",         "DSPXOR_CK",        0,  "MCBSP3",           "TIPB_CK",          0 },
     { OMAP310_CHIP_CLOCK,   "ULPD",             "CLK32K",           0,  "TIMER32K",         "clk",              0 },
     { OMAP310_CHIP_CLOCK,   "ULPD",             "CLK32K",           0,  "MPUIO",            "clk",              0 },
+    { OMAP310_CHIP_CLOCK,   "ULPD",             "CLK32K",           0,  "RTC",              "clk",              0 },
     { OMAP310_CHIP_CLOCK,   "ULPD",             "CLKIN",            0,  "CONFIG",           "UART1_12M",        0 },
     { OMAP310_CHIP_CLOCK,   "ULPD",             "UART_MCKO",        0,  "CONFIG",           "UART2_12M",        0 },
     { OMAP310_CHIP_CLOCK,   "ULPD",             "CLKIN",            0,  "CONFIG",           "UART3_12M",        0 },

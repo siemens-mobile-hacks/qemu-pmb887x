@@ -11,6 +11,7 @@ system_ss.add(when: 'CONFIG_TI_LCDC', if_true: files('lcdc/lcdc.c', 'lcdc/regs.c
 system_ss.add(when: 'CONFIG_TI_MCBSP', if_true: files('mcbsp/mcbsp.c', 'mcbsp/regs.c'))
 system_ss.add(when: 'CONFIG_TI_MMC', if_true: files('mmc/mmc.c', 'mmc/regs.c'))
 system_ss.add(when: 'CONFIG_TI_MPUIO', if_true: files('mpuio/mpuio.c', 'mpuio/regs.c'))
+system_ss.add(when: 'CONFIG_TI_RTC', if_true: files('rtc/rtc.c', 'rtc/regs.c'))
 system_ss.add(when: 'CONFIG_TI_TC', if_true: files('tc/tc.c', 'tc/regs.c'))
 system_ss.add(when: 'CONFIG_TI_TIPB', if_true: files('tipb.c'))
 system_ss.add(when: 'CONFIG_TI_TIMER', if_true: files('timer/timer.c', 'timer/regs.c'))

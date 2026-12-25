@@ -56,6 +56,10 @@ config TI_MPUIO
     bool
     select TI_TIPB
 
+config TI_RTC
+    bool
+    select TI_TIPB
+
 config TI_TC
     bool
     select TI_TIPB
@@ -117,6 +121,7 @@ config OMAP310_SOC
     select TI_MCBSP
     select TI_MMC
     select TI_MPUIO
+    select TI_RTC
     select TI_TC
     select TI_TIMER
     select TI_TIMER32K
