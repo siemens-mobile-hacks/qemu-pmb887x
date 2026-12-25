@@ -872,7 +872,7 @@
 #define W218X_AUDIO_CLK_CNTL_UNK3_SHIFT                                 3
 #define W218X_AUDIO_CLK_CNTL_UNK4                                       MAKE_64BIT_MASK(4, 2)    // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_AUDIO_CLK_CNTL_UNK4_SHIFT                                 4
-#define W218X_AUDIO_CLK_CNTL_UNK6                                       BIT(6)                   // Set by audio clock modes 0, 2, 4
+#define W218X_AUDIO_CLK_CNTL_UNK6                                       BIT(6)                   // Set by audio clock modes 0, 2, 4; together with CLK0_ON it samples the data to the host with the ATI clock and distorts it on a host clock
 #define W218X_AUDIO_CLK_CNTL_UNK6_SHIFT                                 6
 #define W218X_AUDIO_CLK_CNTL_UNK7                                       BIT(7)                   // Set by every audio clock mode on chips with an OEM flag
 #define W218X_AUDIO_CLK_CNTL_UNK7_SHIFT                                 7
@@ -5115,7 +5115,7 @@
 #define W218X_AUDIO_ENABLE                                              0x1D14
 #define W218X_AUDIO_ENABLE_UNK0                                         BIT(0)                   // Set with SSI_EN, cleared when I2S or port 2 is enabled
 #define W218X_AUDIO_ENABLE_UNK0_SHIFT                                   0
-#define W218X_AUDIO_ENABLE_I2S_EN                                       BIT(1)                   // Transmit port
+#define W218X_AUDIO_ENABLE_I2S_EN                                       BIT(1)                   // Transmit port; once set, the host I2S reaches port 1 about 12 dB quieter until a chip soft reset
 #define W218X_AUDIO_ENABLE_I2S_EN_SHIFT                                 1
 #define W218X_AUDIO_ENABLE_PORT2_EN                                     BIT(2)                   // Receive port
 #define W218X_AUDIO_ENABLE_PORT2_EN_SHIFT                               2
@@ -5132,7 +5132,7 @@
 #define W218X_I2S_FORMAT_UNK2_SHIFT                                     2
 #define W218X_I2S_FORMAT_WORD_LEN                                       MAKE_64BIT_MASK(3, 3)    // 16 0, 18 1, 20 2, 24 3, 32 4, 8 5, 13 6, 14 7 bits
 #define W218X_I2S_FORMAT_WORD_LEN_SHIFT                                 3
-#define W218X_I2S_FORMAT_SLOT_WIDTH                                     MAKE_64BIT_MASK(6, 2)    // 16 0, 32 1, 24 2 bits
+#define W218X_I2S_FORMAT_SLOT_WIDTH                                     MAKE_64BIT_MASK(6, 2)    // 16 0, 32 1, 24 2, 32 3 bits
 #define W218X_I2S_FORMAT_SLOT_WIDTH_SHIFT                               6
 #define W218X_I2S_FORMAT_UNK8                                           BIT(8)                   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_I2S_FORMAT_UNK8_SHIFT                                     8
@@ -5161,7 +5161,7 @@
 #define W218X_I2S_CLOCK_UNK2_SHIFT                                      2
 #define W218X_I2S_CLOCK_UNK3                                            BIT(3)                   // Writable, reset 0
 #define W218X_I2S_CLOCK_UNK3_SHIFT                                      3
-#define W218X_I2S_CLOCK_DIV                                             MAKE_64BIT_MASK(4, 4)    // Clock divider / 2
+#define W218X_I2S_CLOCK_DIV                                             MAKE_64BIT_MASK(4, 4)    // Clock divider / 2; no effect on the ATI clock (ati-audio)
 #define W218X_I2S_CLOCK_DIV_SHIFT                                       4
 #define W218X_I2S_CLOCK_DIV_EN                                          BIT(8)                   // Divider enable
 #define W218X_I2S_CLOCK_DIV_EN_SHIFT                                    8
@@ -5176,15 +5176,15 @@
 #define W218X_PORT2_FORMAT_UNK0_SHIFT                                   0
 #define W218X_PORT2_FORMAT_UNK2                                         BIT(2)                   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_PORT2_FORMAT_UNK2_SHIFT                                   2
-#define W218X_PORT2_FORMAT_WORD_LEN                                     MAKE_64BIT_MASK(3, 3)    // 16 0, 18 1, 20 2, 24 3, 32 4 bits
+#define W218X_PORT2_FORMAT_WORD_LEN                                     MAKE_64BIT_MASK(3, 3)    // 16 0, 18 1, 20 2, 24 3, 32 4 bits; 16 bits fit two samples in a buffer word, the other codes, 5 to 7 included, one (ati-audio)
 #define W218X_PORT2_FORMAT_WORD_LEN_SHIFT                               3
-#define W218X_PORT2_FORMAT_SLOT_WIDTH                                   MAKE_64BIT_MASK(6, 2)
+#define W218X_PORT2_FORMAT_SLOT_WIDTH                                   MAKE_64BIT_MASK(6, 2)    // 16 0, 32 1, 24 2, 24 3 bits; a longer sample fills no buffer (ati-audio)
 #define W218X_PORT2_FORMAT_SLOT_WIDTH_SHIFT                             6
 #define W218X_PORT2_FORMAT_UNK8                                         BIT(8)                   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_PORT2_FORMAT_UNK8_SHIFT                                   8
 #define W218X_PORT2_FORMAT_UNK9                                         BIT(9)                   // Writable, reset 0
 #define W218X_PORT2_FORMAT_UNK9_SHIFT                                   9
-#define W218X_PORT2_FORMAT_MODE                                         MAKE_64BIT_MASK(10, 2)
+#define W218X_PORT2_FORMAT_MODE                                         MAKE_64BIT_MASK(10, 2)   // 1 takes every sample one bit clock later than 0; bit 11 has no visible effect (ati-audio-input)
 #define W218X_PORT2_FORMAT_MODE_SHIFT                                   10
 #define W218X_PORT2_FORMAT_UNK12                                        MAKE_64BIT_MASK(12, 4)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_PORT2_FORMAT_UNK12_SHIFT                                  12
@@ -5203,13 +5203,13 @@
 #define W218X_PORT2_CLOCK                                               0x1D2C
 #define W218X_PORT2_CLOCK_UNK0                                          BIT(0)                   // Writable, reset 0
 #define W218X_PORT2_CLOCK_UNK0_SHIFT                                    0
-#define W218X_PORT2_CLOCK_UNK1                                          BIT(1)                   // Format flag
-#define W218X_PORT2_CLOCK_UNK1_SHIFT                                    1
-#define W218X_PORT2_CLOCK_UNK2                                          BIT(2)                   // Format flag
-#define W218X_PORT2_CLOCK_UNK2_SHIFT                                    2
+#define W218X_PORT2_CLOCK_SWAP_BYTES                                    BIT(1)                   // Swap the bytes of every sample
+#define W218X_PORT2_CLOCK_SWAP_BYTES_SHIFT                              1
+#define W218X_PORT2_CLOCK_SWAP_CHANNELS                                 BIT(2)                   // Left sample in bits 15:0; 0 puts it in bits 31:16
+#define W218X_PORT2_CLOCK_SWAP_CHANNELS_SHIFT                           2
 #define W218X_PORT2_CLOCK_UNK3                                          BIT(3)                   // Writable, reset 0
 #define W218X_PORT2_CLOCK_UNK3_SHIFT                                    3
-#define W218X_PORT2_CLOCK_DIV                                           MAKE_64BIT_MASK(4, 4)    // Clock divider / 2
+#define W218X_PORT2_CLOCK_DIV                                           MAKE_64BIT_MASK(4, 4)    // Clock divider / 2; no effect on the ATI clock (ati-audio)
 #define W218X_PORT2_CLOCK_DIV_SHIFT                                     4
 #define W218X_PORT2_CLOCK_UNK8                                          MAKE_64BIT_MASK(8, 24)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_PORT2_CLOCK_UNK8_SHIFT                                    8
@@ -5220,19 +5220,19 @@
 #define W218X_SSI_CNTL_SSI_EN_SHIFT                                     0
 #define W218X_SSI_CNTL_UNK1                                             BIT(1)                   // Format bit 30
 #define W218X_SSI_CNTL_UNK1_SHIFT                                       1
-#define W218X_SSI_CNTL_UNK2                                             BIT(2)
-#define W218X_SSI_CNTL_UNK2_SHIFT                                       2
+#define W218X_SSI_CNTL_RX_EN                                            BIT(2)                   // The SSI receiver fills buffers only with this bit, on the audio clock of the ATI (ati-audio-output)
+#define W218X_SSI_CNTL_RX_EN_SHIFT                                      2
 #define W218X_SSI_CNTL_UNK3                                             MAKE_64BIT_MASK(3, 2)    // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_SSI_CNTL_UNK3_SHIFT                                       3
-#define W218X_SSI_CNTL_UNK5                                             MAKE_64BIT_MASK(5, 3)    // Format value - 1
-#define W218X_SSI_CNTL_UNK5_SHIFT                                       5
+#define W218X_SSI_CNTL_SLOTS                                            MAKE_64BIT_MASK(5, 3)    // Slots per frame - 1, reset 3; the I2S transmitter on an external clock uses it too and sends in one slot of the frame (ati-audio-output)
+#define W218X_SSI_CNTL_SLOTS_SHIFT                                      5
 #define W218X_SSI_CNTL_UNK8                                             MAKE_64BIT_MASK(8, 3)    // Format value
 #define W218X_SSI_CNTL_UNK8_SHIFT                                       8
 #define W218X_SSI_CNTL_UNK11                                            BIT(11)                  // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_SSI_CNTL_UNK11_SHIFT                                      11
 #define W218X_SSI_CNTL_UNK12                                            BIT(12)                  // Writable, reset 0
 #define W218X_SSI_CNTL_UNK12_SHIFT                                      12
-#define W218X_SSI_CNTL_ROUTE                                            MAKE_64BIT_MASK(13, 2)   // Path type 3 -> 2, type 4 -> 1
+#define W218X_SSI_CNTL_ROUTE                                            MAKE_64BIT_MASK(13, 2)   // 1 connects the SSI port to the lines of the processor, 0 and 2 do not; takes effect with the next write of AUDIO_ROUTE_CNTL (ati-audio-output). Path type 3 -> 2, type 4 -> 1
 #define W218X_SSI_CNTL_ROUTE_SHIFT                                      13
 #define W218X_SSI_CNTL_UNK15                                            MAKE_64BIT_MASK(15, 2)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_SSI_CNTL_UNK15_SHIFT                                      15
@@ -5240,7 +5240,7 @@
 #define W218X_SSI_CNTL_UNK17_SHIFT                                      17
 #define W218X_SSI_CNTL_UNK20                                            MAKE_64BIT_MASK(20, 3)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_SSI_CNTL_UNK20_SHIFT                                      20
-#define W218X_SSI_CNTL_WORD_LEN                                         MAKE_64BIT_MASK(23, 3)   // 16 0, 8 1, 13 2, 14 3 bits
+#define W218X_SSI_CNTL_WORD_LEN                                         MAKE_64BIT_MASK(23, 3)   // 16 0, 8 1, 13 2, 14 3 bits, sent from the top bit of the slot (ati-audio-output)
 #define W218X_SSI_CNTL_WORD_LEN_SHIFT                                   23
 #define W218X_SSI_CNTL_UNK26                                            MAKE_64BIT_MASK(26, 2)   // Cleared for 16-bit samples
 #define W218X_SSI_CNTL_UNK26_SHIFT                                      26
@@ -5269,9 +5269,11 @@
 #define W218X_AUDIO_RX_DONE_FIFO_BUF_SHIFT                              0
 #define W218X_AUDIO_RX_DONE_FIFO_OVERRUN                                BIT(3)                   // First buffer after the ring was full
 #define W218X_AUDIO_RX_DONE_FIFO_OVERRUN_SHIFT                          3
-#define W218X_AUDIO_RX_DONE_FIFO_UNK4                                   MAKE_64BIT_MASK(4, 12)   // Read 0
-#define W218X_AUDIO_RX_DONE_FIFO_UNK4_SHIFT                             4
-#define W218X_AUDIO_RX_DONE_FIFO_SIZE                                   MAKE_64BIT_MASK(16, 16)  // AUDIO_RX_BUF_SIZE.SIZE
+#define W218X_AUDIO_RX_DONE_FIFO_PARTIAL                                BIT(4)                   // Buffer that ended because the port was disabled
+#define W218X_AUDIO_RX_DONE_FIFO_PARTIAL_SHIFT                          4
+#define W218X_AUDIO_RX_DONE_FIFO_UNK5                                   MAKE_64BIT_MASK(5, 11)   // Read 0
+#define W218X_AUDIO_RX_DONE_FIFO_UNK5_SHIFT                             5
+#define W218X_AUDIO_RX_DONE_FIFO_SIZE                                   MAKE_64BIT_MASK(16, 16)  // Received words - 1; equal to AUDIO_RX_BUF_SIZE.SIZE unless PARTIAL is set
 #define W218X_AUDIO_RX_DONE_FIFO_SIZE_SHIFT                             16
 
 /* TIMER_COUNT of the oldest AUDIO_RX_DONE_FIFO entry; reading it removes nothing */
@@ -5329,28 +5331,28 @@
 /* TIMER_COUNT - AUDIO_TX_START_TIME when the current buffer started */
 #define W218X_AUDIO_TX_TIME                                             0x1D70
 
-/* Audio routing enable; the OEM default is 0x800000F3 */
+/* Audio routing enable; write it after the port routes, which it applies (ati-audio-input); the OEM default is 0x800000F3 */
 #define W218X_AUDIO_ROUTE_CNTL                                          0x1D84
-#define W218X_AUDIO_ROUTE_CNTL_ROUTE0                                   MAKE_64BIT_MASK(0, 2)
+#define W218X_AUDIO_ROUTE_CNTL_ROUTE0                                   MAKE_64BIT_MASK(0, 2)    // Bit 0 passes the data of the host, bit 1 the data to the host (ati-audio-input, ati-audio-output)
 #define W218X_AUDIO_ROUTE_CNTL_ROUTE0_SHIFT                             0
 #define W218X_AUDIO_ROUTE_CNTL_UNK2                                     MAKE_64BIT_MASK(2, 2)    // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_AUDIO_ROUTE_CNTL_UNK2_SHIFT                               2
-#define W218X_AUDIO_ROUTE_CNTL_ROUTE4                                   MAKE_64BIT_MASK(4, 2)
+#define W218X_AUDIO_ROUTE_CNTL_ROUTE4                                   MAKE_64BIT_MASK(4, 2)    // Bit 4 passes the data of the host, bit 5 the data to the host (ati-audio-input, ati-audio-output)
 #define W218X_AUDIO_ROUTE_CNTL_ROUTE4_SHIFT                             4
-#define W218X_AUDIO_ROUTE_CNTL_ROUTE6                                   MAKE_64BIT_MASK(6, 2)
+#define W218X_AUDIO_ROUTE_CNTL_ROUTE6                                   MAKE_64BIT_MASK(6, 2)    // Bit 6 passes the data of the audio chip, bit 7 the sound to it (ati-audio-microphone, ati-audio-route)
 #define W218X_AUDIO_ROUTE_CNTL_ROUTE6_SHIFT                             6
 #define W218X_AUDIO_ROUTE_CNTL_UNK8                                     MAKE_64BIT_MASK(8, 23)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_AUDIO_ROUTE_CNTL_UNK8_SHIFT                               8
 #define W218X_AUDIO_ROUTE_CNTL_ROUTE_EN                                 BIT(31)                  // Always set
 #define W218X_AUDIO_ROUTE_CNTL_ROUTE_EN_SHIFT                           31
 
-/* Audio route of port 0 (ati_audio_path_configure_i2s/_ssi) */
+/* Audio route of port 0, the data to the host on GPIOC7 with its clock on GPIOC5 (ati_audio_path_configure_i2s/_ssi) */
 #define W218X_AUDIO_PORT0_ROUTE                                         0x1D88
-#define W218X_AUDIO_PORT0_ROUTE_INACTIVE                                BIT(0)                   // 1 unless this port is the active sub-port 1
-#define W218X_AUDIO_PORT0_ROUTE_INACTIVE_SHIFT                          0
+#define W218X_AUDIO_PORT0_ROUTE_EXT_CLOCK                               BIT(0)                   // 1 takes the bit clock and word select from the source; 0 silences port 1 while it takes the same source; the firmware clears it for the active sub-port 1
+#define W218X_AUDIO_PORT0_ROUTE_EXT_CLOCK_SHIFT                         0
 #define W218X_AUDIO_PORT0_ROUTE_UNK1                                    MAKE_64BIT_MASK(1, 3)    // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_AUDIO_PORT0_ROUTE_UNK1_SHIFT                              1
-#define W218X_AUDIO_PORT0_ROUTE_SRC_SEL                                 MAKE_64BIT_MASK(4, 2)    // Source select, 0-2 by path type
+#define W218X_AUDIO_PORT0_ROUTE_SRC_SEL                                 MAKE_64BIT_MASK(4, 2)    // Source: 0 host I2S, 1 audio chip, 2 ATI I2S transmitter
 #define W218X_AUDIO_PORT0_ROUTE_SRC_SEL_SHIFT                           4
 #define W218X_AUDIO_PORT0_ROUTE_UNK6                                    MAKE_64BIT_MASK(6, 2)    // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_AUDIO_PORT0_ROUTE_UNK6_SHIFT                              6
@@ -5363,13 +5365,13 @@
 #define W218X_AUDIO_PORT0_ROUTE_UNK11                                   MAKE_64BIT_MASK(11, 21)  // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_AUDIO_PORT0_ROUTE_UNK11_SHIFT                             11
 
-/* Audio route of port 1 (ati_audio_path_configure_i2s/_ssi) */
+/* Audio route of port 1, the audio chip on GPIOD0-2 (ati_audio_path_configure_i2s/_ssi) */
 #define W218X_AUDIO_PORT1_ROUTE                                         0x1D8C
-#define W218X_AUDIO_PORT1_ROUTE_INACTIVE                                BIT(0)                   // 1 unless this port is the active sub-port 0
-#define W218X_AUDIO_PORT1_ROUTE_INACTIVE_SHIFT                          0
+#define W218X_AUDIO_PORT1_ROUTE_EXT_CLOCK                               BIT(0)                   // 1 takes the bit clock and word select from the source, the audio chip gets no sound with 0 (ati-audio-route); the firmware clears it for the active sub-port 0
+#define W218X_AUDIO_PORT1_ROUTE_EXT_CLOCK_SHIFT                         0
 #define W218X_AUDIO_PORT1_ROUTE_UNK1                                    MAKE_64BIT_MASK(1, 3)    // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_AUDIO_PORT1_ROUTE_UNK1_SHIFT                              1
-#define W218X_AUDIO_PORT1_ROUTE_SRC_SEL                                 MAKE_64BIT_MASK(4, 2)    // Source select, 0-2 by path type
+#define W218X_AUDIO_PORT1_ROUTE_SRC_SEL                                 MAKE_64BIT_MASK(4, 2)    // Source, 0 for the host I2S, 2 for the ATI I2S transmitter; 1 and 3 are silent (ati-audio-route)
 #define W218X_AUDIO_PORT1_ROUTE_SRC_SEL_SHIFT                           4
 #define W218X_AUDIO_PORT1_ROUTE_UNK6                                    MAKE_64BIT_MASK(6, 2)    // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_AUDIO_PORT1_ROUTE_UNK6_SHIFT                              6
@@ -5382,13 +5384,13 @@
 #define W218X_AUDIO_PORT1_ROUTE_UNK11                                   MAKE_64BIT_MASK(11, 21)  // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_AUDIO_PORT1_ROUTE_UNK11_SHIFT                             11
 
-/* Audio route of port 2 (ati_audio_path_configure_i2s/_ssi) */
+/* Audio route of port 2 (ati_audio_path_configure_i2s/_ssi); the reset value 0x10 takes the audio chip on the ATI clock and stops the clock of the audio chip (ati-audio-output) */
 #define W218X_AUDIO_PORT2_ROUTE                                         0x1D90
-#define W218X_AUDIO_PORT2_ROUTE_INACTIVE                                BIT(0)                   // 1 unless this port is the active sub-port 2
-#define W218X_AUDIO_PORT2_ROUTE_INACTIVE_SHIFT                          0
+#define W218X_AUDIO_PORT2_ROUTE_EXT_CLOCK                               BIT(0)                   // 1 takes the bit clock and word select from the source, 0 from the ATI clock (ati-audio-input); 0 silences port 1 while it takes the same source; the firmware clears it for the active sub-port 2
+#define W218X_AUDIO_PORT2_ROUTE_EXT_CLOCK_SHIFT                         0
 #define W218X_AUDIO_PORT2_ROUTE_UNK1                                    MAKE_64BIT_MASK(1, 3)    // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_AUDIO_PORT2_ROUTE_UNK1_SHIFT                              1
-#define W218X_AUDIO_PORT2_ROUTE_SRC_SEL                                 MAKE_64BIT_MASK(4, 2)    // Source select, 0-2 by path type
+#define W218X_AUDIO_PORT2_ROUTE_SRC_SEL                                 MAKE_64BIT_MASK(4, 2)    // Source, 0 for the host I2S on GPIOC2-4; 0-2 by path type
 #define W218X_AUDIO_PORT2_ROUTE_SRC_SEL_SHIFT                           4
 #define W218X_AUDIO_PORT2_ROUTE_UNK6                                    MAKE_64BIT_MASK(6, 2)    // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_AUDIO_PORT2_ROUTE_UNK6_SHIFT                              6

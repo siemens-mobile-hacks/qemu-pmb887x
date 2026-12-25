@@ -3,6 +3,7 @@
 #define HW_GPU_W218X_H
 
 #include "qemu/timer.h"
+#include "hw/audio/i2s.h"
 #include "hw/core/memory-bus.h"
 #include "hw/gpu/ati-dsp.h"
 #include "hw/i2c/i2c.h"
@@ -31,6 +32,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(W218xState, W218X)
 #define W218X_JPEG_COEFFICIENTS 64
 #define W218X_OVERLAY_BUFFERS 3
 #define W218X_AUDIO_QUEUE_ENTRIES 16
+#define W218X_AUDIO_FIFO_WORDS 16
+#define W218X_AUDIO_LINE_FRAMES 512
 
 enum W218xChannelId {
     W218X_CHANNEL_A,
@@ -82,8 +85,11 @@ enum W218xScanMode {
 };
 
 typedef struct W218xAudio W218xAudio;
+typedef struct W218xAudioLines W218xAudioLines;
+typedef struct W218xAudioRoutes W218xAudioRoutes;
 typedef struct W218xAudioRx W218xAudioRx;
 typedef struct W218xAudioTx W218xAudioTx;
+typedef struct W218xAudioTxBuffer W218xAudioTxBuffer;
 typedef struct W218xCommand W218xCommand;
 typedef struct W218xCommandFifo W218xCommandFifo;
 typedef struct W218xCp W218xCp;
@@ -256,12 +262,16 @@ struct W218xI2c {
     uint32_t result;
 };
 
-/* The ring of receive buffers. busy counts the filled buffers, done those whose entry was not read; both are 4 bits. */
+/*
+ * The ring of receive buffers. busy counts the filled buffers, done those whose entry was not read; both are 4 bits.
+ * tick is the end of the last received word.
+ */
 struct W218xAudioRx {
-    bool is_filling;
+    bool is_enabled;
     bool was_full;
-    uint64_t end_tick;
+    uint64_t tick;
     uint32_t buffer;
+    uint32_t words;
     uint32_t busy;
     uint32_t done;
     uint32_t read_index;
@@ -269,19 +279,65 @@ struct W218xAudioRx {
     uint32_t times[W218X_AUDIO_QUEUE_ENTRIES];
 };
 
-/* The queue of transmit buffers and the buffer loaded from it. event_tick starts or ends the loaded buffer. */
+struct W218xAudioTxBuffer {
+    uint32_t address;
+    bool is_timed;
+};
+
+/*
+ * The queue of transmit buffers, the playing buffer and the next one, whose fetch starts when the FIFO holds the rest
+ * of the playing buffer. tick is the start of the next word.
+ */
 struct W218xAudioTx {
-    bool has_buffer;
-    bool is_buffer_timed;
+    bool is_enabled;
     bool is_playing;
-    bool has_event;
-    uint64_t event_tick;
+    bool is_fetched;
+    bool has_next;
+    bool is_next_blocked;
+    uint64_t tick;
+    W218xAudioTxBuffer playing;
+    W218xAudioTxBuffer next;
+    uint32_t words;
+    uint32_t position;
+    uint32_t fifo[W218X_AUDIO_FIFO_WORDS];
     uint32_t waiting;
-    uint32_t busy;
     uint32_t read_index;
-    bool is_timed[W218X_AUDIO_QUEUE_ENTRIES];
+    W218xAudioTxBuffer queue[W218X_AUDIO_QUEUE_ENTRIES];
     uint32_t start_time;
     uint32_t start_delay;
+};
+
+/* The port routes that the last write of AUDIO_ROUTE_CNTL applied. */
+struct W218xAudioRoutes {
+    uint32_t gates;
+    uint32_t to_host;
+    uint32_t to_chip;
+    uint32_t to_receiver;
+    uint32_t ssi;
+};
+
+/*
+ * The lines of the ports. A frame holds the left sample in the upper half. host_frames are the frames on their way back
+ * to the host, *_shift_frame the last frame of a line whose receiver starts one bit later.
+ */
+struct W218xAudioLines {
+    I2SSinkPort host_in;
+    I2SSourcePort host_out;
+    I2STxBus *chip_out;
+    I2SRxBus *chip_in;
+    qemu_irq chip_data_out;
+    I2SFormat host_in_format;
+    I2SFormat host_out_format;
+    I2SFormat chip_out_format;
+    I2SFormat chip_in_format;
+    uint32_t host_frames[W218X_AUDIO_LINE_FRAMES];
+    uint32_t host_frames_start;
+    uint32_t host_frames_count;
+    uint32_t host_shift_frame;
+    uint32_t receiver_shift_frame;
+    uint32_t slot;
+    uint32_t ssi_frame;
+    uint32_t ssi_phase;
 };
 
 /* The audio ports; all times are ticks of the reference clock. */
@@ -289,6 +345,8 @@ struct W218xAudio {
     QEMUTimer timer;
     W218xAudioRx rx;
     W218xAudioTx tx;
+    W218xAudioRoutes routes;
+    W218xAudioLines lines;
 };
 
 /* The buffers of an RTDMA channel that are finished and not read yet. */
@@ -615,12 +673,35 @@ void w218x_gpio_init(W218xState *s);
 
 /* Brings the audio ports to the current guest time; must precede every change of their settings and clocks. */
 void w218x_audio_sync(W218xState *s);
-/* Applies a change of the port enables or of the clocks. */
+/* Applies a change of the port enables, the reset, the formats, the routes or the clocks. */
 void w218x_audio_update(W218xState *s);
+/* Receives @count frames that ended at @tick, one every @frame_ticks. */
+void w218x_audio_receive(W218xState *s, const uint32_t *frames, uint32_t count, uint64_t tick, uint32_t frame_ticks);
+/* Takes @count buffer words that start at @tick, one every @word_ticks; an idle transmitter gives zeros. */
+void w218x_audio_transmit(W218xState *s, uint32_t *words, uint32_t count, uint64_t tick, uint32_t word_ticks);
+bool w218x_audio_is_ssi_enabled(W218xState *s);
+/* The sample rates of the ports on the clock of the chip. */
+uint32_t w218x_audio_get_receive_hz(W218xState *s);
+uint32_t w218x_audio_get_transmit_hz(W218xState *s);
 uint32_t w218x_audio_read(W218xState *s, uint32_t offset);
 void w218x_audio_write(W218xState *s, uint32_t offset, uint32_t value);
 void w218x_audio_reset(W218xState *s);
 void w218x_audio_init(W218xState *s);
+
+void w218x_audio_route_apply(W218xState *s);
+/* Applies a change of the ports to the formats and clocks of the lines. */
+void w218x_audio_route_update(W218xState *s);
+bool w218x_audio_route_has_host_clock(W218xState *s);
+bool w218x_audio_route_is_receiver_external(W218xState *s);
+bool w218x_audio_route_plays_transmitter(W218xState *s);
+/* The frames that the receiver takes on the clock of the chip. */
+void w218x_audio_route_receive(W218xState *s, uint32_t *frames, uint32_t count);
+/* The words that the SSI receiver samples on the clock of the chip. */
+void w218x_audio_route_receive_ssi(W218xState *s, uint32_t *words, uint32_t count);
+void w218x_audio_route_send(W218xState *s, const uint32_t *frames, uint32_t count);
+void w218x_audio_route_reset(W218xState *s);
+void w218x_audio_route_init(W218xState *s);
+void w218x_audio_route_class_init(ObjectClass *klass);
 
 void w218x_lcd_pads_init(W218xState *s);
 void w218x_lcd_pads_update(W218xState *s);

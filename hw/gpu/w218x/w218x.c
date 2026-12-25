@@ -527,13 +527,18 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
                 w218x_audio_write(s, offset, value);
             return;
 
+        case W218X_RBBM_SOFT_RESET:
         case W218X_I2S_DAC_CNTL:
+        case W218X_AUDIO_CLK_CNTL:
         case W218X_AUDIO_ENABLE:
         case W218X_I2S_FORMAT:
         case W218X_PORT2_FORMAT:
+        case W218X_PORT2_CLOCK:
+        case W218X_SSI_CNTL:
         case W218X_AUDIO_RX_BUF_SIZE:
         case W218X_AUDIO_RX_BUF_ADDR:
         case W218X_AUDIO_TX_BUF_SIZE:
+        case W218X_AUDIO_ROUTE_CNTL:
             w218x_audio_sync(s);
             break;
 
@@ -594,8 +599,7 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
                 w218x_preview_reset(s);
                 w218x_jpeg_reset(s);
             }
-            if (value & W218X_RBBM_SOFT_RESET_AUDIO)
-                w218x_audio_reset(s);
+            w218x_audio_update(s);
             w218x_dsp_update_reset(s);
             break;
 
@@ -603,9 +607,21 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
             w218x_irq_update(s);
             break;
 
+        case W218X_I2S_DAC_CNTL:
+        case W218X_AUDIO_CLK_CNTL:
         case W218X_AUDIO_ENABLE:
+        case W218X_I2S_FORMAT:
+        case W218X_PORT2_FORMAT:
+        case W218X_SSI_CNTL:
+        case W218X_AUDIO_RX_BUF_SIZE:
         case W218X_TIMER_COUNT:
         case W218X_TIMER_CNTL:
+            w218x_audio_update(s);
+            break;
+
+        case W218X_AUDIO_ROUTE_CNTL:
+            if (value & W218X_AUDIO_ROUTE_CNTL_ROUTE_EN)
+                w218x_audio_route_apply(s);
             w218x_audio_update(s);
             break;
 
@@ -1353,6 +1369,7 @@ static void w218x_class_init(ObjectClass *klass, const void *_data) {
     device_class_set_legacy_reset(dc, w218x_reset);
     tc->transfer = w218x_lcd_bypass_transfer;
     tc->transfer_block = w218x_lcd_bypass_transfer_block;
+    w218x_audio_route_class_init(klass);
 }
 
 static const TypeInfo w218x_types[] = {
@@ -1364,6 +1381,8 @@ static const TypeInfo w218x_types[] = {
         .class_init = w218x_class_init,
         .interfaces = (const InterfaceInfo[]) {
             { TYPE_SSI_TARGET },
+            { TYPE_I2S_SINK },
+            { TYPE_I2S_SOURCE },
             { }
         },
     },
