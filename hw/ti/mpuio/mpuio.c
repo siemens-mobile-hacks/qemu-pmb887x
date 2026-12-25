@@ -256,7 +256,7 @@ static uint64_t mpuio_io_read(void *opaque, hwaddr addr, unsigned _size) {
             value = p->gpio_int_edge;
             break;
         case MPUIO_KBD_INT:
-            value = mpuio_is_kbd_interrupt(p) ? 0 : MPUIO_KBD_INT_KBD_INT;
+            value = mpuio_is_kbd_interrupt(p) ? MPUIO_KBD_INT_KBD_INT : 0;
             break;
         case MPUIO_GPIO_INT:
             value = mpuio_read_gpio_int(p);

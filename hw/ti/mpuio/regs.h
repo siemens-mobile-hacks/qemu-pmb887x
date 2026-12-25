@@ -36,7 +36,7 @@
 
 /* Keyboard interrupt */
 #define MPUIO_KBD_INT                                       0x20
-#define MPUIO_KBD_INT_KBD_INT                               (1 << 0)         // Keyboard interrupt (active low)
+#define MPUIO_KBD_INT_KBD_INT                               (1 << 0)         // Keyboard interrupt (active high)
 #define MPUIO_KBD_INT_KBD_INT_SHIFT                         0
 
 /* GPIO interrupts (active high), after the mask; cleared on read */
