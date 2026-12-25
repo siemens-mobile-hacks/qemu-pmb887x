@@ -1308,7 +1308,6 @@ static void usb_func_reset_hold(Object *obj, ResetType _type) {
     usb_func_reset(TI_USB_FUNC(obj));
 }
 
-/* SPRU677 section 12.1.1: the revision is fixed by the silicon; the SoC sets it. */
 static const Property usb_func_properties[] = {
     DEFINE_PROP_UINT8("revision", TiUsbFunc, revision, 0),
 };

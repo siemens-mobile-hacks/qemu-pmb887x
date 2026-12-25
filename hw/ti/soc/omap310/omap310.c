@@ -128,10 +128,6 @@ static void soc_init(Object *obj) {
         dev->id = g_strdup(mod->name);
         p->modules[i] = dev;
     }
-    for (size_t i = 0; i < omap310_chip.props_count; i++) {
-        const Omap310ChipProp *prop = &omap310_chip.props[i];
-        object_property_parse(OBJECT(soc_get_device(p, prop->module)), prop->name, prop->value, &error_abort);
-    }
 
     p->is_power_on_reset = true;
     p->nets = pin_net_list_new(obj, "nets");

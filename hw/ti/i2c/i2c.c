@@ -4,6 +4,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/pin-group.h"
 #include "hw/core/qdev-clock.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
 #include "hw/i2c/i2c.h"
 #include "hw/ti/tipb.h"
@@ -14,8 +15,6 @@
 #define TYPE_TI_I2C "ti-i2c"
 OBJECT_DECLARE_SIMPLE_TYPE(TiI2c, TI_I2C)
 
-/* SPRS197D Table 3-24: I2C_REV reads 0x0011. */
-#define I2C_REVISION 0x11
 /* SPRU681B section 2.7.10: SA resets to all ones. */
 #define I2C_SA_RESET I2C_SA_SA
 /* SPRU681B section 2.7.7: the FIFO holds two 16-bit words. */
@@ -49,6 +48,7 @@ struct TiI2c {
     qemu_irq dma_tx;
     qemu_irq dma_rx;
     qemu_irq pins[I2C_PINS];
+    uint8_t revision;
     bool is_held_in_reset;
 
     uint16_t ie;
@@ -494,7 +494,7 @@ static uint64_t i2c_io_read(void *opaque, hwaddr addr, unsigned _size) {
 
     switch (addr) {
         case I2C_REV:
-            return I2C_REVISION;
+            return p->revision;
         case I2C_IE:
             return p->ie;
         case I2C_STAT:
@@ -665,10 +665,15 @@ static void i2c_reset_hold(Object *obj, ResetType _type) {
     i2c_reset(TI_I2C(obj));
 }
 
+static const Property i2c_properties[] = {
+    DEFINE_PROP_UINT8("revision", TiI2c, revision, 0),
+};
+
 static void i2c_class_init(ObjectClass *klass, const void *_data) {
     DeviceClass *dc = DEVICE_CLASS(klass);
 
     dc->realize = i2c_realize;
+    device_class_set_props(dc, i2c_properties);
     RESETTABLE_CLASS(klass)->phases.hold = i2c_reset_hold;
 }
 

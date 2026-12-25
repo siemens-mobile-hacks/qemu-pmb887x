@@ -11,7 +11,6 @@ typedef struct Omap310ChipPad Omap310ChipPad;
 typedef struct Omap310ChipPadFunction Omap310ChipPadFunction;
 typedef struct Omap310ChipMmio Omap310ChipMmio;
 typedef struct Omap310ChipWire Omap310ChipWire;
-typedef struct Omap310ChipProp Omap310ChipProp;
 
 enum Omap310Pull {
     OMAP310_PULL_NONE,
@@ -73,13 +72,6 @@ struct Omap310ChipMmio {
     uint32_t addr;
 };
 
-/* A property of a module that the chip fixes, given as its text value. */
-struct Omap310ChipProp {
-    const char *module;
-    const char *name;
-    const char *value;
-};
-
 /* For a LINK, out_line names the link property of out_device that points to in_device. */
 struct Omap310ChipWire {
     enum Omap310ChipWireKind kind;
@@ -102,8 +94,6 @@ struct Omap310Chip {
     size_t pads_count;
     const Omap310ChipMmio *mmio;
     size_t mmio_count;
-    const Omap310ChipProp *props;
-    size_t props_count;
     const Omap310ChipWire *wires;
     size_t wires_count;
 };
