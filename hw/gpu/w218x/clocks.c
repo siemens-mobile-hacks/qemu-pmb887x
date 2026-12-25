@@ -9,7 +9,7 @@
 #define PLL_32_REF_HZ 32768
 #define PLL_32_FB_DIV_HI_POSITION 8
 /* Measured on a W2182 with the multiplier field at its reset value 0. */
-#define PLL_32_RESET_HZ 10280000
+#define PLL_32_RESET_HZ (317 * PLL_32_REF_HZ)
 
 /* Measured on a W2182: the reference periods of the clock test while PLL2 is stopped. */
 #define TEST_WINDOW_PLL2_STOPPED 141
@@ -133,6 +133,15 @@ uint32_t w218x_clock_get_system_hz(W218xState *s) {
 /* The media DSPs run at this clock. */
 void w218x_clock_update_system(W218xState *s) {
     clock_update_hz(s->sclk, w218x_clock_get_system_hz(s));
+}
+
+/* The clock of the TFT-CLI port. */
+uint32_t w218x_clock_get_panel_port_hz(W218xState *s) {
+    uint32_t control = s->mm[W218X_TFT_CLI_CLK_CNTL / 4];
+    uint32_t post_div = (control & W218X_TFT_CLI_CLK_CNTL_POST_DIV) >> W218X_TFT_CLI_CLK_CNTL_POST_DIV_SHIFT;
+    bool is_from_pll2 = (control & W218X_TFT_CLI_CLK_CNTL_SRC_SEL) == W218X_TFT_CLI_CLK_CNTL_SRC_SEL_PLL2;
+
+    return (is_from_pll2 ? clock_get_pll2_hz(s) : w218x_clock_get_reference_hz(s)) / (post_div + 1);
 }
 
 static uint64_t clock_get_vclk_source_hz(W218xState *s) {

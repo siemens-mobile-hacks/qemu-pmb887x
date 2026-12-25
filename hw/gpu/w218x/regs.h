@@ -798,10 +798,12 @@
 #define W218X_DYN_VOLT_CNTL_UNK29                                       MAKE_64BIT_MASK(29, 3)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_DYN_VOLT_CNTL_UNK29_SHIFT                                 29
 
-/* TFT-CLI clock, VCLK_CNTL layout; set from the pixel clock and the CLI clocks per pixel; not probed */
+/* TFT-CLI clock, VCLK_CNTL layout; set from the pixel clock and the CLI clocks per pixel; POST_DIV slows down the panel bus */
 #define W218X_TFT_CLI_CLK_CNTL                                          0x00CC
-#define W218X_TFT_CLI_CLK_CNTL_SRC_SEL                                  MAKE_64BIT_MASK(0, 2)    // 0 reference clock, 1 PLL2
+#define W218X_TFT_CLI_CLK_CNTL_SRC_SEL                                  MAKE_64BIT_MASK(0, 2)    // Clock source
 #define W218X_TFT_CLI_CLK_CNTL_SRC_SEL_SHIFT                            0
+#define W218X_TFT_CLI_CLK_CNTL_SRC_SEL_XTAL                             0x0
+#define W218X_TFT_CLI_CLK_CNTL_SRC_SEL_PLL2                             0x1
 #define W218X_TFT_CLI_CLK_CNTL_POST_DIV                                 MAKE_64BIT_MASK(2, 4)    // Divider minus 1
 #define W218X_TFT_CLI_CLK_CNTL_POST_DIV_SHIFT                           2
 
@@ -1417,9 +1419,9 @@
 
 /* Interrupt status; writing 1 acknowledges */
 #define W218X_GEN_INT_STATUS                                            0x0204
-#define W218X_GEN_INT_STATUS_CRTC_VBLANK_STAT                           BIT(0)                   // Vertical blank
+#define W218X_GEN_INT_STATUS_CRTC_VBLANK_STAT                           BIT(0)                   // End or start of the vertical blank, see DISP_INT_CNTL.VBLANK_INT_POL
 #define W218X_GEN_INT_STATUS_CRTC_VBLANK_STAT_SHIFT                     0
-#define W218X_GEN_INT_STATUS_CRTC_VLINE_STAT                            BIT(1)                   // Vertical line
+#define W218X_GEN_INT_STATUS_CRTC_VLINE_STAT                            BIT(1)                   // Line DISP_INT_CNTL.VLINE_INT_POS
 #define W218X_GEN_INT_STATUS_CRTC_VLINE_STAT_SHIFT                      1
 #define W218X_GEN_INT_STATUS_CRTC_HWINT1_STAT                           BIT(2)                   // Marvin map; reads 0 after writes on the W2182
 #define W218X_GEN_INT_STATUS_CRTC_HWINT1_STAT_SHIFT                     2
@@ -1455,7 +1457,7 @@
 #define W218X_GEN_INT_STATUS_GUI_IDLE_STAT_SHIFT                        19
 #define W218X_GEN_INT_STATUS_RB_WATERMARK_STAT                          BIT(20)                  // Marvin map; reads 0 after writes on the W2182
 #define W218X_GEN_INT_STATUS_RB_WATERMARK_STAT_SHIFT                    20
-#define W218X_GEN_INT_STATUS_TFT_CLI_FRAME_STAT                         BIT(21)                  // A triggered TFT-CLI frame is sent; stays 0 when the pixel clock overruns the panel bus (ati-display)
+#define W218X_GEN_INT_STATUS_TFT_CLI_FRAME_STAT                         BIT(21)                  // A triggered TFT-CLI frame is sent; stays 0 when the pixel clock overruns the panel bus (ati-display), but a small overrun loses pixels and still sets it
 #define W218X_GEN_INT_STATUS_TFT_CLI_FRAME_STAT_SHIFT                   21
 #define W218X_GEN_INT_STATUS_UNK22                                      MAKE_64BIT_MASK(22, 3)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_GEN_INT_STATUS_UNK22_SHIFT                                22
@@ -2061,10 +2063,14 @@
 #define W218X_LCD_PAD_GPIO_UNK26                                        MAKE_64BIT_MASK(26, 6)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_LCD_PAD_GPIO_UNK26_SHIFT                                  26
 
-/* Display status; bit 10 active vertical, bit 16 CLI clock selected */
+/* Display status */
 #define W218X_GEN_STATUS                                                0x04B0
-#define W218X_GEN_STATUS_STATUS                                         MAKE_64BIT_MASK(0, 16)   // Marvin map; partly writable on the W2182
-#define W218X_GEN_STATUS_STATUS_SHIFT                                   0
+#define W218X_GEN_STATUS_LINE                                           MAKE_64BIT_MASK(0, 10)   // Line that the CRTC scans now, 0 to CRTC_V_TOTAL (ati-display)
+#define W218X_GEN_STATUS_LINE_SHIFT                                     0
+#define W218X_GEN_STATUS_ACTIVE_V                                       BIT(10)                  // LINE is in ACTIVE_V_DISP, one line later (ati-display)
+#define W218X_GEN_STATUS_ACTIVE_V_SHIFT                                 10
+#define W218X_GEN_STATUS_UNK11                                          MAKE_64BIT_MASK(11, 5)   // Bits 13 and 14 change with the scan position; partly writable
+#define W218X_GEN_STATUS_UNK11_SHIFT                                    11
 #define W218X_GEN_STATUS_CLI_CLK_SEL                                    BIT(16)                  // Reads 1 once the display clock runs from the CLI clock (ati-display)
 #define W218X_GEN_STATUS_CLI_CLK_SEL_SHIFT                              16
 #define W218X_GEN_STATUS_UNK17                                          MAKE_64BIT_MASK(17, 15)  // Reads 0 after writing ones or zeros (read only, write only or locked)
@@ -2178,6 +2184,23 @@
 #define W218X_ACTIVE_V_DISP_ACTIVE_V_END_SHIFT                          16
 #define W218X_ACTIVE_V_DISP_UNK26                                       MAKE_64BIT_MASK(26, 6)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_ACTIVE_V_DISP_UNK26_SHIFT                                 26
+
+/* Lines of the CRTC events, Marvin layout (ati-display) */
+#define W218X_DISP_INT_CNTL                                             0x04E8
+#define W218X_DISP_INT_CNTL_VLINE_INT_POS                               MAKE_64BIT_MASK(0, 10)   // Line that sets CRTC_VLINE_STAT; no event past CRTC_V_TOTAL
+#define W218X_DISP_INT_CNTL_VLINE_INT_POS_SHIFT                         0
+#define W218X_DISP_INT_CNTL_UNK10                                       MAKE_64BIT_MASK(10, 6)   // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_DISP_INT_CNTL_UNK10_SHIFT                                 10
+#define W218X_DISP_INT_CNTL_HPOS_INT_POS                                MAKE_64BIT_MASK(16, 10)  // Marvin map; no effect on the VBLANK and VLINE events
+#define W218X_DISP_INT_CNTL_HPOS_INT_POS_SHIFT                          16
+#define W218X_DISP_INT_CNTL_UNK26                                       MAKE_64BIT_MASK(26, 2)   // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_DISP_INT_CNTL_UNK26_SHIFT                                 26
+#define W218X_DISP_INT_CNTL_UNK28                                       MAKE_64BIT_MASK(28, 2)   // Writable, reset 0x0
+#define W218X_DISP_INT_CNTL_UNK28_SHIFT                                 28
+#define W218X_DISP_INT_CNTL_VBLANK_INT_POL                              BIT(30)                  // CRTC_VBLANK_STAT is set by line ACTIVE_V_START (0) or ACTIVE_V_END (1)
+#define W218X_DISP_INT_CNTL_VBLANK_INT_POL_SHIFT                        30
+#define W218X_DISP_INT_CNTL_FRAME_INT_POL                               BIT(31)                  // Marvin map; no effect on the VBLANK and VLINE events
+#define W218X_DISP_INT_CNTL_FRAME_INT_POL_SHIFT                         31
 
 /* Scan area size */
 #define W218X_CRTC_TOTAL                                                0x04F0
@@ -2502,11 +2525,11 @@
 #define W218X_DISP_CLK_CNTL                                             0x05C0
 #define W218X_DISP_CLK_CNTL_CLK_EN                                      MAKE_64BIT_MASK(0, 2)    // Display clocks on, set and cleared together (ati_set_display_clock_gate)
 #define W218X_DISP_CLK_CNTL_CLK_EN_SHIFT                                0
-#define W218X_DISP_CLK_CNTL_UNK2                                        BIT(2)                   // Set with the display engine; also toggled by the OEM hook 0xC006
+#define W218X_DISP_CLK_CNTL_UNK2                                        BIT(2)                   // Set with the display engine; also toggled by the OEM hook 0xC006. While it is gated, GEN_STATUS and the CRTC events stand still but the scan goes on (ati-display)
 #define W218X_DISP_CLK_CNTL_UNK2_SHIFT                                  2
 #define W218X_DISP_CLK_CNTL_UNK3                                        BIT(3)                   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_DISP_CLK_CNTL_UNK3_SHIFT                                  3
-#define W218X_DISP_CLK_CNTL_PCLK_RUNNING                                BIT(4)                   // State of CLK_EN bit 0; every state bit reads 1 unless SCLK_FORCE_MUX is GATED (ati-display)
+#define W218X_DISP_CLK_CNTL_PCLK_RUNNING                                BIT(4)                   // State of CLK_EN bit 0, which stops the scan; every state bit reads 1 unless SCLK_FORCE_MUX is GATED (ati-display)
 #define W218X_DISP_CLK_CNTL_PCLK_RUNNING_SHIFT                          4
 #define W218X_DISP_CLK_CNTL_UNK5                                        BIT(5)                   // State of CLK_EN bit 1
 #define W218X_DISP_CLK_CNTL_UNK5_SHIFT                                  5
@@ -3150,8 +3173,10 @@
 #define W218X_TFT_CLI_PORT_CNTL                                         0x07A8
 #define W218X_TFT_CLI_PORT_CNTL_LCD_TYPE                                MAKE_64BIT_MASK(0, 2)    // OEM tftCliLCDType
 #define W218X_TFT_CLI_PORT_CNTL_LCD_TYPE_SHIFT                          0
-#define W218X_TFT_CLI_PORT_CNTL_LCD_BUS_WIDTH                           MAKE_64BIT_MASK(2, 2)    // Bit 3 = 1; bit 2 = OEM tftCliDataBusWidth != 1
+#define W218X_TFT_CLI_PORT_CNTL_LCD_BUS_WIDTH                           MAKE_64BIT_MASK(2, 2)    // Bit 3 = 1; bit 2 = OEM tftCliDataBusWidth != 1. 0 and 1 give an 8-bit panel no byte (ati-tft-cli)
 #define W218X_TFT_CLI_PORT_CNTL_LCD_BUS_WIDTH_SHIFT                     2
+#define W218X_TFT_CLI_PORT_CNTL_LCD_BUS_WIDTH_8BIT                      0x8
+#define W218X_TFT_CLI_PORT_CNTL_LCD_BUS_WIDTH_16BIT                     0xC
 #define W218X_TFT_CLI_PORT_CNTL_UNK4                                    MAKE_64BIT_MASK(4, 2)    // Writable, reset 0x0
 #define W218X_TFT_CLI_PORT_CNTL_UNK4_SHIFT                              4
 #define W218X_TFT_CLI_PORT_CNTL_SWAP_WE_WITH_CSB                        BIT(6)                   // OEM tftCliSwapWeWithCsb
@@ -3164,7 +3189,7 @@
 #define W218X_TFT_CLI_PORT_CNTL_REDBLUE_SWAP_SHIFT                      9
 #define W218X_TFT_CLI_PORT_CNTL_COLOR_MSB_LSB_FLIP                      BIT(10)
 #define W218X_TFT_CLI_PORT_CNTL_COLOR_MSB_LSB_FLIP_SHIFT                10
-#define W218X_TFT_CLI_PORT_CNTL_RGB_FORMAT                              MAKE_64BIT_MASK(11, 3)   // From LCD_FORMAT: 0 -> 3, 1 -> 0, 3 -> 1, 4 with NATIVE_666
+#define W218X_TFT_CLI_PORT_CNTL_RGB_FORMAT                              MAKE_64BIT_MASK(11, 3)   // From LCD_FORMAT: 0 -> 3, 1 -> 0, 3 -> 1, 4 with NATIVE_666. 0: RGB444 packed (8 lines) or a word (16 lines), 1: RGB565, 2: 0RGB444 word, 3: RGB332, 4: RGB666, 5-7: as 2 on 8 lines, not measured on 16 (ati-tft-cli)
 #define W218X_TFT_CLI_PORT_CNTL_RGB_FORMAT_SHIFT                        11
 #define W218X_TFT_CLI_PORT_CNTL_COMMAND_IMAGE_PHASE_INVERT              BIT(14)
 #define W218X_TFT_CLI_PORT_CNTL_COMMAND_IMAGE_PHASE_INVERT_SHIFT        14

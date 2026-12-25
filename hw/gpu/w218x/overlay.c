@@ -18,19 +18,23 @@
 enum OverlayFormat {
     OVERLAY_FORMAT_YUV422 = 0x20,
     OVERLAY_FORMAT_YUV420 = 0x21,
+    OVERLAY_FORMAT_NV12 = 0x31,
 };
 
 static uint32_t overlay_get_format(const W218xOverlayConfig *config) {
     return (config->control & W218X_OV1_VIDEO_CNTL_FORMAT) >> W218X_OV1_VIDEO_CNTL_FORMAT_SHIFT;
 }
 
+static bool overlay_is_format_supported(enum OverlayFormat format) {
+    return format == OVERLAY_FORMAT_YUV422 || format == OVERLAY_FORMAT_YUV420 || format == OVERLAY_FORMAT_NV12;
+}
+
 static bool overlay_is_supported(W218xState *s, const W218xOverlayConfig *config) {
     uint32_t rotate = s->mm[W218X_OV1_ROTATE / 4] & (W218X_OV1_ROTATE_ROTATION | W218X_OV1_ROTATE_FLIP);
-    uint32_t format = overlay_get_format(config);
 
     if (config->control & W218X_OV1_VIDEO_CNTL_VIDEO_KEY_EN)
         return false;
-    return !rotate && (format == OVERLAY_FORMAT_YUV422 || format == OVERLAY_FORMAT_YUV420);
+    return !rotate && overlay_is_format_supported(overlay_get_format(config));
 }
 
 static uint32_t overlay_get_buffer(W218xState *s) {
@@ -140,12 +144,20 @@ void w218x_overlay_draw(
 
     uint32_t source_line =
         MIN(((line - config->first_line) * config->line_step) >> STEP_FRACTION_BITS, config->source_lines - 1);
-    uint32_t chroma_line = overlay_get_format(config) == OVERLAY_FORMAT_YUV420 ? source_line / 2 : source_line;
+    enum OverlayFormat format = overlay_get_format(config);
+    uint32_t chroma_line = format == OVERLAY_FORMAT_YUV422 ? source_line : source_line / 2;
     uint32_t chroma_width = DIV_ROUND_UP(config->source_width, 2);
+    uint32_t chroma_step = format == OVERLAY_FORMAT_NV12 ? 2 : 1;
     const uint8_t *y = overlay_get_plane_line(s, W218X_OVERLAY_Y, source_line * config->y_pitch, config->source_width);
-    const uint8_t *u = overlay_get_plane_line(s, W218X_OVERLAY_U, chroma_line * config->u_pitch, chroma_width);
-    const uint8_t *v = overlay_get_plane_line(s, W218X_OVERLAY_V, chroma_line * config->v_pitch, chroma_width);
-    if (!y || !u || !v)
+    const uint8_t *u = overlay_get_plane_line(s, W218X_OVERLAY_U, chroma_line * config->u_pitch,
+        chroma_width * chroma_step);
+    if (!y || !u)
+        return;
+
+    const uint8_t *v = &u[1];
+    if (format != OVERLAY_FORMAT_NV12)
+        v = overlay_get_plane_line(s, W218X_OVERLAY_V, chroma_line * config->v_pitch, chroma_width);
+    if (!v)
         return;
 
     uint32_t start = MAX(first_pixel, config->first_pixel);
@@ -155,6 +167,7 @@ void w218x_overlay_draw(
             continue;
         uint32_t source_pixel =
             MIN(((x - config->first_pixel) * config->pixel_step) >> STEP_FRACTION_BITS, config->source_width - 1);
-        pixels[x - first_pixel] = yuv_to_rgb666(y[source_pixel], u[source_pixel / 2], v[source_pixel / 2]);
+        uint32_t source_chroma = source_pixel / 2 * chroma_step;
+        pixels[x - first_pixel] = yuv_to_rgb666(y[source_pixel], u[source_chroma], v[source_chroma]);
     }
 }

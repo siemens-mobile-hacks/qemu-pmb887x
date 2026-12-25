@@ -5,44 +5,62 @@
 #include "regs.h"
 #include "w218x.h"
 
-/* The line of the VLINE event is unknown; it is set with the vertical blank. */
 #define CRTC_EVENTS (W218X_GEN_INT_STATUS_CRTC_VBLANK_STAT | W218X_GEN_INT_STATUS_CRTC_VLINE_STAT)
+/* Frames repeat without a trigger. */
+#define CLOCK_MODE_CONTINUOUS (1u << W218X_TFT_CLI_CNTL_CLOCK_MODE_SHIFT)
+#define SCAN_CLOCK_ENABLE (1u << W218X_DISP_CLK_CNTL_CLK_EN_SHIFT)
 
-uint32_t w218x_display_get_line_pixels(W218xState *s) {
+static uint32_t display_get_line_pixels(W218xState *s) {
     return (s->mm[W218X_CRTC_TOTAL / 4] & W218X_CRTC_TOTAL_CRTC_H_TOTAL) + 1;
 }
 
-uint32_t w218x_display_get_lines(W218xState *s) {
-    uint32_t total = s->mm[W218X_CRTC_TOTAL / 4];
-
-    return ((total & W218X_CRTC_TOTAL_CRTC_V_TOTAL) >> W218X_CRTC_TOTAL_CRTC_V_TOTAL_SHIFT) + 1;
-}
-
-static int64_t display_get_lines_ns(W218xState *s, uint32_t lines) {
+static int64_t display_get_line_ns(W218xState *s) {
     uint32_t pixel_clock = s->mm[W218X_PCLK_SCLK_CNTL / 4];
     uint32_t divider =
         ((pixel_clock & W218X_PCLK_SCLK_CNTL_PCLK_POST_DIV) >> W218X_PCLK_SCLK_CNTL_PCLK_POST_DIV_SHIFT) + 1;
 
-    uint64_t clocks = (uint64_t) w218x_display_get_line_pixels(s) * lines * divider;
-
-    return muldiv64(clocks, NANOSECONDS_PER_SECOND, w218x_clock_get_reference_hz(s));
+    return muldiv64(display_get_line_pixels(s) * divider, NANOSECONDS_PER_SECOND, w218x_clock_get_reference_hz(s));
 }
 
-int64_t w218x_display_get_line_ns(W218xState *s) {
-    return display_get_lines_ns(s, 1);
+static uint32_t display_get_first_line(W218xState *s) {
+    return s->mm[W218X_ACTIVE_V_DISP / 4] & W218X_ACTIVE_V_DISP_ACTIVE_V_START;
 }
 
-static int64_t display_get_frame_ns(W218xState *s) {
-    return display_get_lines_ns(s, w218x_display_get_lines(s));
+static uint32_t display_get_end_line(W218xState *s) {
+    return (s->mm[W218X_ACTIVE_V_DISP / 4] & W218X_ACTIVE_V_DISP_ACTIVE_V_END) >>
+        W218X_ACTIVE_V_DISP_ACTIVE_V_END_SHIFT;
+}
+
+static bool display_is_streaming(W218xState *s) {
+    return s->scan.mode == W218X_SCAN_CONTINUOUS || s->scan.mode == W218X_SCAN_TRIGGERED;
+}
+
+static uint32_t display_get_lines(W218xState *s) {
+    uint32_t total = s->mm[W218X_CRTC_TOTAL / 4];
+    uint32_t lines = ((total & W218X_CRTC_TOTAL_CRTC_V_TOTAL) >> W218X_CRTC_TOTAL_CRTC_V_TOTAL_SHIFT) + 1;
+
+    return display_is_streaming(s) ? MAX(lines, display_get_end_line(s)) : lines;
 }
 
 static bool display_is_enabled(W218xState *s) {
     return (s->mm[W218X_GRAPHIC_CNTL / 4] & W218X_GRAPHIC_CNTL_EN_CRTC) != 0;
 }
 
-/* With STREAM_EN the TFT-CLI port paces the frames. */
-static bool display_is_running(W218xState *s) {
-    return display_is_enabled(s) && !(s->mm[W218X_TFT_CLI_CNTL / 4] & W218X_TFT_CLI_CNTL_STREAM_EN);
+static enum W218xScanMode display_get_scan_mode(W218xState *s) {
+    uint32_t port = s->mm[W218X_TFT_CLI_CNTL / 4];
+
+    if (!display_is_enabled(s))
+        return W218X_SCAN_OFF;
+    if (!(port & W218X_TFT_CLI_CNTL_STREAM_EN))
+        return W218X_SCAN_FREE;
+    return (port & W218X_TFT_CLI_CNTL_CLOCK_MODE) == CLOCK_MODE_CONTINUOUS ? W218X_SCAN_CONTINUOUS
+                                                                          : W218X_SCAN_TRIGGERED;
+}
+
+static bool display_is_clock_running(W218xState *s, uint32_t enable) {
+    uint32_t clock_mode = s->mm[W218X_SCLK_CNTL / 4] & W218X_SCLK_CNTL_SCLK_FORCE_MUX;
+
+    return clock_mode != W218X_SCLK_CNTL_SCLK_FORCE_MUX_GATED || (s->mm[W218X_DISP_CLK_CNTL / 4] & enable);
 }
 
 /*
@@ -67,22 +85,145 @@ static bool display_is_latch_pending(W218xState *s) {
     return (s->mm[W218X_GRAPHIC_DB_BUF_CNTL / 4] & W218X_GRAPHIC_DB_BUF_CNTL_UPDATE_DB_BUF_DONE) != 0;
 }
 
-void w218x_display_handle_vblank(W218xState *s) {
+static void display_raise_events(W218xState *s, uint32_t events) {
+    if (!events || s->scan.is_status_frozen)
+        return;
+    s->mm[W218X_GEN_INT_STATUS / 4] |= events;
+    w218x_irq_update(s);
+}
+
+static uint32_t display_get_line_events(W218xState *s, uint32_t line) {
+    uint32_t control = s->mm[W218X_DISP_INT_CNTL / 4];
+    uint32_t blank_line =
+        (control & W218X_DISP_INT_CNTL_VBLANK_INT_POL) ? display_get_end_line(s) : display_get_first_line(s);
+    uint32_t events = 0;
+
+    if (line == blank_line)
+        events |= W218X_GEN_INT_STATUS_CRTC_VBLANK_STAT;
+    if (line == (control & W218X_DISP_INT_CNTL_VLINE_INT_POS))
+        events |= W218X_GEN_INT_STATUS_CRTC_VLINE_STAT;
+    return events;
+}
+
+/* A frame takes the double-buffered registers with its first active line. */
+static void display_begin_active_lines(W218xState *s) {
     bool was_latch_pending = display_is_latch_pending(s);
 
     w218x_overlay_handle_vblank(s);
+    if (display_is_streaming(s))
+        w218x_tft_cli_begin_frame(s);
     display_apply_latch(s, W218X_GRAPHIC_DB_BUF_CNTL);
     display_apply_latch(s, W218X_OV1_DB_BUF_CNTL);
-    s->mm[W218X_GEN_INT_STATUS / 4] |= CRTC_EVENTS;
-    w218x_irq_update(s);
     if (was_latch_pending && !display_is_latch_pending(s))
         w218x_command_fifo_release(s, W218X_WAIT_UNTIL_WAIT_DB_BUF_UPDATE);
 }
 
-uint32_t w218x_display_read_status(W218xState *s) {
-    uint32_t status = s->mm[W218X_GEN_STATUS / 4] & ~W218X_GEN_STATUS_CLI_CLK_SEL;
+static void display_begin_line(W218xState *s) {
+    display_raise_events(s, display_get_line_events(s, s->scan.line));
+    if (s->scan.line == display_get_first_line(s))
+        display_begin_active_lines(s);
+}
 
-    return w218x_tft_cli_has_cli_clock(s) ? status | W218X_GEN_STATUS_CLI_CLK_SEL : status;
+static void display_finish_frame(W218xState *s) {
+    s->scan.line = 0;
+    if (s->scan.mode == W218X_SCAN_TRIGGERED && --s->scan.frames_left == 0) {
+        s->scan.is_running = false;
+        s->scan.is_stopping = false;
+    }
+}
+
+/* The line before @line has ended. A released command can write registers, so the scan state is complete by then. */
+static void display_enter_line(W218xState *s, uint32_t line) {
+    uint32_t ended_line = line - 1;
+    bool is_streaming = display_is_streaming(s);
+
+    if (is_streaming && ended_line >= display_get_first_line(s) && ended_line < display_get_end_line(s))
+        w218x_tft_cli_send_line(s, ended_line - display_get_first_line(s), display_get_line_ns(s));
+
+    bool is_frame_sent = is_streaming && line == display_get_end_line(s) && w218x_tft_cli_end_frame(s);
+    s->scan.line = line;
+    if (line >= display_get_lines(s))
+        display_finish_frame(s);
+    if (s->scan.is_running)
+        display_begin_line(s);
+    if (is_frame_sent)
+        w218x_command_fifo_release(s, W218X_WAIT_UNTIL_WAIT_VSYNC);
+}
+
+/* The next line that has an event, or the end of the frame. */
+static uint32_t display_get_next_event_line(W218xState *s) {
+    uint32_t line = s->scan.line;
+    uint32_t first_line = display_get_first_line(s);
+    uint32_t end_line = display_get_end_line(s);
+    uint32_t next_sent_line = MAX(line, first_line) + 1;
+    uint32_t next = MAX(display_get_lines(s), line + 1);
+    const uint32_t candidates[] = {
+        first_line,
+        end_line,
+        s->mm[W218X_DISP_INT_CNTL / 4] & W218X_DISP_INT_CNTL_VLINE_INT_POS,
+    };
+
+    if (display_is_streaming(s) && next_sent_line <= end_line)
+        next = next_sent_line;
+    for (size_t i = 0; i < ARRAY_SIZE(candidates); i++) {
+        if (candidates[i] > line)
+            next = MIN(next, candidates[i]);
+    }
+    return next;
+}
+
+static int64_t display_get_next_event_ns(W218xState *s) {
+    return s->scan.line_start_ns + (display_get_next_event_line(s) - s->scan.line) * display_get_line_ns(s);
+}
+
+/* Frames that nobody watched repeat the events of the last one. */
+static void display_skip_frames(W218xState *s, int64_t now) {
+    int64_t frame_ns = display_get_lines(s) * display_get_line_ns(s);
+    int64_t frames = (now - s->scan.line_start_ns) / frame_ns;
+
+    if (s->scan.mode == W218X_SCAN_FREE && frames > 1)
+        s->scan.line_start_ns += (frames - 1) * frame_ns;
+}
+
+void w218x_display_sync(W218xState *s) {
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    if (s->scan.is_running)
+        display_skip_frames(s, now);
+    while (s->scan.is_running) {
+        int64_t event_ns = display_get_next_event_ns(s);
+
+        if (event_ns > now) {
+            /* A command released by an event may have moved the scan past @now. */
+            int64_t line_ns = display_get_line_ns(s);
+            int64_t lines = MAX(now - s->scan.line_start_ns, 0) / line_ns;
+
+            s->scan.line += lines;
+            s->scan.line_start_ns += lines * line_ns;
+            return;
+        }
+
+        uint32_t line = display_get_next_event_line(s);
+        s->scan.line_start_ns = event_ns;
+        display_enter_line(s, line);
+    }
+}
+
+uint32_t w218x_display_read_status(W218xState *s) {
+    w218x_display_sync(s);
+
+    uint32_t status = s->mm[W218X_GEN_STATUS / 4] &
+        ~(W218X_GEN_STATUS_LINE | W218X_GEN_STATUS_ACTIVE_V | W218X_GEN_STATUS_CLI_CLK_SEL);
+    uint32_t port = s->mm[W218X_TFT_CLI_CNTL / 4];
+    uint32_t line = s->scan.is_status_frozen ? s->scan.frozen_line : s->scan.line;
+    status |= line & W218X_GEN_STATUS_LINE;
+    if (line > display_get_first_line(s) && line <= display_get_end_line(s))
+        status |= W218X_GEN_STATUS_ACTIVE_V;
+
+    bool has_cli_clock = (port & W218X_TFT_CLI_CNTL_STREAM_EN) && !(port & W218X_TFT_CLI_CNTL_CLOCK_MODE);
+    if (has_cli_clock && !s->scan.is_stopping)
+        status |= W218X_GEN_STATUS_CLI_CLK_SEL;
+    return status;
 }
 
 struct DisplayClock {
@@ -91,7 +232,7 @@ struct DisplayClock {
 };
 
 static const struct DisplayClock DISPLAY_CLOCKS[] = {
-    { 1u << W218X_DISP_CLK_CNTL_CLK_EN_SHIFT, W218X_DISP_CLK_CNTL_PCLK_RUNNING },
+    { SCAN_CLOCK_ENABLE, W218X_DISP_CLK_CNTL_PCLK_RUNNING },
     { 2u << W218X_DISP_CLK_CNTL_CLK_EN_SHIFT, W218X_DISP_CLK_CNTL_UNK5 },
     { W218X_DISP_CLK_CNTL_UNK2, W218X_DISP_CLK_CNTL_UNK21 },
     { 1u << W218X_DISP_CLK_CNTL_UNK16_SHIFT, W218X_DISP_CLK_CNTL_SCLK_RUNNING },
@@ -100,13 +241,10 @@ static const struct DisplayClock DISPLAY_CLOCKS[] = {
 };
 
 uint32_t w218x_display_read_clock_control(W218xState *s) {
-    uint32_t clock_mode = s->mm[W218X_SCLK_CNTL / 4] & W218X_SCLK_CNTL_SCLK_FORCE_MUX;
-    bool is_gated = clock_mode == W218X_SCLK_CNTL_SCLK_FORCE_MUX_GATED;
-    uint32_t control = s->mm[W218X_DISP_CLK_CNTL / 4];
-    uint32_t value = control;
+    uint32_t value = s->mm[W218X_DISP_CLK_CNTL / 4];
 
     for (size_t i = 0; i < ARRAY_SIZE(DISPLAY_CLOCKS); i++) {
-        bool is_running = !is_gated || (control & DISPLAY_CLOCKS[i].enable);
+        bool is_running = display_is_clock_running(s, DISPLAY_CLOCKS[i].enable);
         value = is_running ? (value | DISPLAY_CLOCKS[i].running) : (value & ~DISPLAY_CLOCKS[i].running);
     }
     if (s->mm[W218X_CLI_CNTL / 4] & W218X_CLI_CNTL_EN_CLI)
@@ -114,44 +252,117 @@ uint32_t w218x_display_read_clock_control(W218xState *s) {
     return value;
 }
 
-/* Raise the CRTC events of the frames that ended since the last call. */
-void w218x_display_sync(W218xState *s) {
-    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+/*
+ * Continuous frames start in the vertical blank. Measured on a W2182: without CLOCK_MODE the current frame, or in the
+ * vertical blank the next one, is still sent completely before the port runs from the CLI clock.
+ */
+static void display_change_scan_mode(W218xState *s, enum W218xScanMode mode) {
+    W218xScan *scan = &s->scan;
+    bool was_continuous = scan->mode == W218X_SCAN_CONTINUOUS;
+    bool has_frame = scan->mode == W218X_SCAN_TRIGGERED && scan->frames_left;
 
-    if (!s->display_running || now < s->vblank_ns)
+    scan->mode = mode;
+    scan->is_stopping = mode == W218X_SCAN_TRIGGERED && was_continuous;
+    if (scan->is_stopping) {
+        scan->frames_left = scan->line < display_get_end_line(s) ? 1 : 2;
         return;
-
-    int64_t frame_ns = display_get_frame_ns(s);
-    s->vblank_ns += ((now - s->vblank_ns) / frame_ns + 1) * frame_ns;
-    w218x_display_handle_vblank(s);
+    }
+    scan->frames_left = 0;
+    if (mode != W218X_SCAN_CONTINUOUS) {
+        scan->line = 0;
+        scan->is_running = false;
+    } else if (!has_frame) {
+        scan->line = display_get_end_line(s) % display_get_lines(s);
+        scan->is_running = false;
+    }
 }
 
-void w218x_display_update(W218xState *s) {
-    bool is_running = display_is_running(s);
+/* Measured on a W2182: without its clock the scan stops in its line, without UNK2 only the reported state does. */
+static void display_update_clocks(W218xState *s) {
+    W218xScan *scan = &s->scan;
+    bool has_frames = scan->mode == W218X_SCAN_FREE || scan->mode == W218X_SCAN_CONTINUOUS || scan->frames_left;
+    bool is_running = has_frames && display_is_clock_running(s, SCAN_CLOCK_ENABLE);
+    bool is_status_frozen = !display_is_clock_running(s, W218X_DISP_CLK_CNTL_UNK2);
 
-    if (is_running && !s->display_running)
-        s->vblank_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + display_get_frame_ns(s);
-    s->display_running = is_running;
-    if (!display_is_enabled(s)) {
-        s->mm[W218X_GRAPHIC_DB_BUF_CNTL / 4] &= ~W218X_GRAPHIC_DB_BUF_CNTL_UPDATE_DB_BUF_DONE;
-        s->mm[W218X_OV1_DB_BUF_CNTL / 4] &= ~W218X_OV1_DB_BUF_CNTL_UPDATE_DB_BUF_DONE;
-    }
+    if (is_running && !scan->is_running)
+        scan->line_start_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    if (is_status_frozen && !scan->is_status_frozen)
+        scan->frozen_line = scan->line;
+    scan->is_running = is_running;
+    scan->is_status_frozen = is_status_frozen;
+}
 
+static bool display_is_event_awaited(W218xState *s) {
     uint32_t pending = s->mm[W218X_GEN_INT_STATUS / 4];
     bool is_latch_awaited =
         display_is_latch_pending(s) && (s->command_fifo.wait_conditions & W218X_WAIT_UNTIL_WAIT_DB_BUF_UPDATE);
-    bool is_event_awaited = is_latch_awaited || (s->mm[W218X_GEN_INT_CNTL / 4] & ~pending & CRTC_EVENTS) != 0;
-    if (is_running && is_event_awaited) {
-        timer_mod(&s->vblank_timer, s->vblank_ns);
+
+    return is_latch_awaited || (s->mm[W218X_GEN_INT_CNTL / 4] & ~pending & CRTC_EVENTS) != 0;
+}
+
+static void display_schedule(W218xState *s) {
+    if (s->scan.is_running && (display_is_streaming(s) || display_is_event_awaited(s))) {
+        timer_mod(&s->scan.timer, display_get_next_event_ns(s));
     } else {
-        timer_del(&s->vblank_timer);
+        timer_del(&s->scan.timer);
     }
 }
 
-static void display_handle_vblank_timer(void *opaque) {
-    w218x_display_sync(opaque);
+void w218x_display_update(W218xState *s) {
+    enum W218xScanMode mode = display_get_scan_mode(s);
+    bool is_first_line = mode != s->scan.mode && mode == W218X_SCAN_FREE;
+
+    if (mode != s->scan.mode)
+        display_change_scan_mode(s, mode);
+    if (mode == W218X_SCAN_OFF) {
+        s->mm[W218X_GRAPHIC_DB_BUF_CNTL / 4] &= ~W218X_GRAPHIC_DB_BUF_CNTL_UPDATE_DB_BUF_DONE;
+        s->mm[W218X_OV1_DB_BUF_CNTL / 4] &= ~W218X_OV1_DB_BUF_CNTL_UPDATE_DB_BUF_DONE;
+    }
+    display_update_clocks(s);
+    if (is_first_line && s->scan.is_running)
+        display_begin_line(s);
+    display_schedule(s);
+}
+
+/* A trigger is lost until the active lines of the current frame have ended. */
+void w218x_display_trigger_frame(W218xState *s) {
+    w218x_display_sync(s);
+    if (s->scan.mode != W218X_SCAN_TRIGGERED || s->scan.is_stopping)
+        return;
+    if (s->scan.frames_left && s->scan.line < display_get_end_line(s))
+        return;
+
+    s->scan.frames_left = 1;
+    s->scan.line = 0;
+    s->scan.is_running = false;
+    display_update_clocks(s);
+    if (s->scan.is_running)
+        display_begin_line(s);
+    display_schedule(s);
+}
+
+bool w218x_display_get_stream_position(W218xState *s, W218xScanPosition *position) {
+    w218x_display_sync(s);
+    if (!display_is_streaming(s) || !s->scan.is_running || s->scan.line >= display_get_end_line(s))
+        return false;
+
+    *position = (W218xScanPosition) {
+        .is_active = s->scan.line >= display_get_first_line(s),
+        .active_line = s->scan.line - display_get_first_line(s),
+        .time_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->scan.line_start_ns,
+        .line_ns = display_get_line_ns(s),
+        .line_pixels = display_get_line_pixels(s),
+    };
+    return true;
+}
+
+static void display_handle_timer(void *opaque) {
+    W218xState *s = opaque;
+
+    w218x_display_sync(s);
+    display_schedule(s);
 }
 
 void w218x_display_init(W218xState *s) {
-    timer_init_ns(&s->vblank_timer, QEMU_CLOCK_VIRTUAL, display_handle_vblank_timer, s);
+    timer_init_ns(&s->scan.timer, QEMU_CLOCK_VIRTUAL, display_handle_timer, s);
 }

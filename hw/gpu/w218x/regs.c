@@ -468,9 +468,14 @@ static const DebugRegField w218x_dyn_volt_cntl_fields[] = {
     { "UNK29",                  W218X_DYN_VOLT_CNTL_UNK29,                  W218X_DYN_VOLT_CNTL_UNK29_SHIFT,                NULL,   0 },
 };
 
+static const DebugRegValue w218x_tft_cli_clk_cntl_fields_src_sel_values[] = {
+    { "XTAL",   W218X_TFT_CLI_CLK_CNTL_SRC_SEL_XTAL },
+    { "PLL2",   W218X_TFT_CLI_CLK_CNTL_SRC_SEL_PLL2 },
+};
+
 static const DebugRegField w218x_tft_cli_clk_cntl_fields[] = {
-    { "SRC_SEL",    W218X_TFT_CLI_CLK_CNTL_SRC_SEL,     W218X_TFT_CLI_CLK_CNTL_SRC_SEL_SHIFT,   NULL,   0 },
-    { "POST_DIV",   W218X_TFT_CLI_CLK_CNTL_POST_DIV,    W218X_TFT_CLI_CLK_CNTL_POST_DIV_SHIFT,  NULL,   0 },
+    { "SRC_SEL",    W218X_TFT_CLI_CLK_CNTL_SRC_SEL,     W218X_TFT_CLI_CLK_CNTL_SRC_SEL_SHIFT,   w218x_tft_cli_clk_cntl_fields_src_sel_values,   ARRAY_SIZE(w218x_tft_cli_clk_cntl_fields_src_sel_values) },
+    { "POST_DIV",   W218X_TFT_CLI_CLK_CNTL_POST_DIV,    W218X_TFT_CLI_CLK_CNTL_POST_DIV_SHIFT,  NULL,                                           0 },
 };
 
 static const DebugRegField w218x_pll_32_i2s_ref_fb_div_fields[] = {
@@ -1244,7 +1249,9 @@ static const DebugRegField w218x_lcd_pad_gpio_fields[] = {
 };
 
 static const DebugRegField w218x_gen_status_fields[] = {
-    { "STATUS",         W218X_GEN_STATUS_STATUS,        W218X_GEN_STATUS_STATUS_SHIFT,      NULL,   0 },
+    { "LINE",           W218X_GEN_STATUS_LINE,          W218X_GEN_STATUS_LINE_SHIFT,        NULL,   0 },
+    { "ACTIVE_V",       W218X_GEN_STATUS_ACTIVE_V,      W218X_GEN_STATUS_ACTIVE_V_SHIFT,    NULL,   0 },
+    { "UNK11",          W218X_GEN_STATUS_UNK11,         W218X_GEN_STATUS_UNK11_SHIFT,       NULL,   0 },
     { "CLI_CLK_SEL",    W218X_GEN_STATUS_CLI_CLK_SEL,   W218X_GEN_STATUS_CLI_CLK_SEL_SHIFT, NULL,   0 },
     { "UNK17",          W218X_GEN_STATUS_UNK17,         W218X_GEN_STATUS_UNK17_SHIFT,       NULL,   0 },
 };
@@ -1323,6 +1330,16 @@ static const DebugRegField w218x_active_v_disp_fields[] = {
     { "UNK10",          W218X_ACTIVE_V_DISP_UNK10,          W218X_ACTIVE_V_DISP_UNK10_SHIFT,            NULL,   0 },
     { "ACTIVE_V_END",   W218X_ACTIVE_V_DISP_ACTIVE_V_END,   W218X_ACTIVE_V_DISP_ACTIVE_V_END_SHIFT,     NULL,   0 },
     { "UNK26",          W218X_ACTIVE_V_DISP_UNK26,          W218X_ACTIVE_V_DISP_UNK26_SHIFT,            NULL,   0 },
+};
+
+static const DebugRegField w218x_disp_int_cntl_fields[] = {
+    { "VLINE_INT_POS",  W218X_DISP_INT_CNTL_VLINE_INT_POS,  W218X_DISP_INT_CNTL_VLINE_INT_POS_SHIFT,    NULL,   0 },
+    { "UNK10",          W218X_DISP_INT_CNTL_UNK10,          W218X_DISP_INT_CNTL_UNK10_SHIFT,            NULL,   0 },
+    { "HPOS_INT_POS",   W218X_DISP_INT_CNTL_HPOS_INT_POS,   W218X_DISP_INT_CNTL_HPOS_INT_POS_SHIFT,     NULL,   0 },
+    { "UNK26",          W218X_DISP_INT_CNTL_UNK26,          W218X_DISP_INT_CNTL_UNK26_SHIFT,            NULL,   0 },
+    { "UNK28",          W218X_DISP_INT_CNTL_UNK28,          W218X_DISP_INT_CNTL_UNK28_SHIFT,            NULL,   0 },
+    { "VBLANK_INT_POL", W218X_DISP_INT_CNTL_VBLANK_INT_POL, W218X_DISP_INT_CNTL_VBLANK_INT_POL_SHIFT,   NULL,   0 },
+    { "FRAME_INT_POL",  W218X_DISP_INT_CNTL_FRAME_INT_POL,  W218X_DISP_INT_CNTL_FRAME_INT_POL_SHIFT,    NULL,   0 },
 };
 
 static const DebugRegField w218x_crtc_total_fields[] = {
@@ -1932,26 +1949,31 @@ static const DebugRegField w218x_tft_cli_cntl_fields[] = {
     { "UNK23",          W218X_TFT_CLI_CNTL_UNK23,       W218X_TFT_CLI_CNTL_UNK23_SHIFT,         NULL,                                           0 },
 };
 
+static const DebugRegValue w218x_tft_cli_port_cntl_fields_lcd_bus_width_values[] = {
+    { "8BIT",   W218X_TFT_CLI_PORT_CNTL_LCD_BUS_WIDTH_8BIT },
+    { "16BIT",  W218X_TFT_CLI_PORT_CNTL_LCD_BUS_WIDTH_16BIT },
+};
+
 static const DebugRegField w218x_tft_cli_port_cntl_fields[] = {
-    { "LCD_TYPE",                   W218X_TFT_CLI_PORT_CNTL_LCD_TYPE,                   W218X_TFT_CLI_PORT_CNTL_LCD_TYPE_SHIFT,                     NULL,   0 },
-    { "LCD_BUS_WIDTH",              W218X_TFT_CLI_PORT_CNTL_LCD_BUS_WIDTH,              W218X_TFT_CLI_PORT_CNTL_LCD_BUS_WIDTH_SHIFT,                NULL,   0 },
-    { "UNK4",                       W218X_TFT_CLI_PORT_CNTL_UNK4,                       W218X_TFT_CLI_PORT_CNTL_UNK4_SHIFT,                         NULL,   0 },
-    { "SWAP_WE_WITH_CSB",           W218X_TFT_CLI_PORT_CNTL_SWAP_WE_WITH_CSB,           W218X_TFT_CLI_PORT_CNTL_SWAP_WE_WITH_CSB_SHIFT,             NULL,   0 },
-    { "UNK7",                       W218X_TFT_CLI_PORT_CNTL_UNK7,                       W218X_TFT_CLI_PORT_CNTL_UNK7_SHIFT,                         NULL,   0 },
-    { "UNK8",                       W218X_TFT_CLI_PORT_CNTL_UNK8,                       W218X_TFT_CLI_PORT_CNTL_UNK8_SHIFT,                         NULL,   0 },
-    { "REDBLUE_SWAP",               W218X_TFT_CLI_PORT_CNTL_REDBLUE_SWAP,               W218X_TFT_CLI_PORT_CNTL_REDBLUE_SWAP_SHIFT,                 NULL,   0 },
-    { "COLOR_MSB_LSB_FLIP",         W218X_TFT_CLI_PORT_CNTL_COLOR_MSB_LSB_FLIP,         W218X_TFT_CLI_PORT_CNTL_COLOR_MSB_LSB_FLIP_SHIFT,           NULL,   0 },
-    { "RGB_FORMAT",                 W218X_TFT_CLI_PORT_CNTL_RGB_FORMAT,                 W218X_TFT_CLI_PORT_CNTL_RGB_FORMAT_SHIFT,                   NULL,   0 },
-    { "COMMAND_IMAGE_PHASE_INVERT", W218X_TFT_CLI_PORT_CNTL_COMMAND_IMAGE_PHASE_INVERT, W218X_TFT_CLI_PORT_CNTL_COMMAND_IMAGE_PHASE_INVERT_SHIFT,   NULL,   0 },
-    { "CHIP_SELECT_INVERT",         W218X_TFT_CLI_PORT_CNTL_CHIP_SELECT_INVERT,         W218X_TFT_CLI_PORT_CNTL_CHIP_SELECT_INVERT_SHIFT,           NULL,   0 },
-    { "WRITE_ENABLE_INVERT",        W218X_TFT_CLI_PORT_CNTL_WRITE_ENABLE_INVERT,        W218X_TFT_CLI_PORT_CNTL_WRITE_ENABLE_INVERT_SHIFT,          NULL,   0 },
-    { "UNK17",                      W218X_TFT_CLI_PORT_CNTL_UNK17,                      W218X_TFT_CLI_PORT_CNTL_UNK17_SHIFT,                        NULL,   0 },
-    { "SOFTWARE_PACK_DATA",         W218X_TFT_CLI_PORT_CNTL_SOFTWARE_PACK_DATA,         W218X_TFT_CLI_PORT_CNTL_SOFTWARE_PACK_DATA_SHIFT,           NULL,   0 },
-    { "UNK19",                      W218X_TFT_CLI_PORT_CNTL_UNK19,                      W218X_TFT_CLI_PORT_CNTL_UNK19_SHIFT,                        NULL,   0 },
-    { "COMMAND_SWAP_MODE2",         W218X_TFT_CLI_PORT_CNTL_COMMAND_SWAP_MODE2,         W218X_TFT_CLI_PORT_CNTL_COMMAND_SWAP_MODE2_SHIFT,           NULL,   0 },
-    { "DATA_SWAP_MODE2",            W218X_TFT_CLI_PORT_CNTL_DATA_SWAP_MODE2,            W218X_TFT_CLI_PORT_CNTL_DATA_SWAP_MODE2_SHIFT,              NULL,   0 },
-    { "COMMAND_SWAP_MODE1",         W218X_TFT_CLI_PORT_CNTL_COMMAND_SWAP_MODE1,         W218X_TFT_CLI_PORT_CNTL_COMMAND_SWAP_MODE1_SHIFT,           NULL,   0 },
-    { "DATA_SWAP_MODE1",            W218X_TFT_CLI_PORT_CNTL_DATA_SWAP_MODE1,            W218X_TFT_CLI_PORT_CNTL_DATA_SWAP_MODE1_SHIFT,              NULL,   0 },
+    { "LCD_TYPE",                   W218X_TFT_CLI_PORT_CNTL_LCD_TYPE,                   W218X_TFT_CLI_PORT_CNTL_LCD_TYPE_SHIFT,                     NULL,                                                   0 },
+    { "LCD_BUS_WIDTH",              W218X_TFT_CLI_PORT_CNTL_LCD_BUS_WIDTH,              W218X_TFT_CLI_PORT_CNTL_LCD_BUS_WIDTH_SHIFT,                w218x_tft_cli_port_cntl_fields_lcd_bus_width_values,    ARRAY_SIZE(w218x_tft_cli_port_cntl_fields_lcd_bus_width_values) },
+    { "UNK4",                       W218X_TFT_CLI_PORT_CNTL_UNK4,                       W218X_TFT_CLI_PORT_CNTL_UNK4_SHIFT,                         NULL,                                                   0 },
+    { "SWAP_WE_WITH_CSB",           W218X_TFT_CLI_PORT_CNTL_SWAP_WE_WITH_CSB,           W218X_TFT_CLI_PORT_CNTL_SWAP_WE_WITH_CSB_SHIFT,             NULL,                                                   0 },
+    { "UNK7",                       W218X_TFT_CLI_PORT_CNTL_UNK7,                       W218X_TFT_CLI_PORT_CNTL_UNK7_SHIFT,                         NULL,                                                   0 },
+    { "UNK8",                       W218X_TFT_CLI_PORT_CNTL_UNK8,                       W218X_TFT_CLI_PORT_CNTL_UNK8_SHIFT,                         NULL,                                                   0 },
+    { "REDBLUE_SWAP",               W218X_TFT_CLI_PORT_CNTL_REDBLUE_SWAP,               W218X_TFT_CLI_PORT_CNTL_REDBLUE_SWAP_SHIFT,                 NULL,                                                   0 },
+    { "COLOR_MSB_LSB_FLIP",         W218X_TFT_CLI_PORT_CNTL_COLOR_MSB_LSB_FLIP,         W218X_TFT_CLI_PORT_CNTL_COLOR_MSB_LSB_FLIP_SHIFT,           NULL,                                                   0 },
+    { "RGB_FORMAT",                 W218X_TFT_CLI_PORT_CNTL_RGB_FORMAT,                 W218X_TFT_CLI_PORT_CNTL_RGB_FORMAT_SHIFT,                   NULL,                                                   0 },
+    { "COMMAND_IMAGE_PHASE_INVERT", W218X_TFT_CLI_PORT_CNTL_COMMAND_IMAGE_PHASE_INVERT, W218X_TFT_CLI_PORT_CNTL_COMMAND_IMAGE_PHASE_INVERT_SHIFT,   NULL,                                                   0 },
+    { "CHIP_SELECT_INVERT",         W218X_TFT_CLI_PORT_CNTL_CHIP_SELECT_INVERT,         W218X_TFT_CLI_PORT_CNTL_CHIP_SELECT_INVERT_SHIFT,           NULL,                                                   0 },
+    { "WRITE_ENABLE_INVERT",        W218X_TFT_CLI_PORT_CNTL_WRITE_ENABLE_INVERT,        W218X_TFT_CLI_PORT_CNTL_WRITE_ENABLE_INVERT_SHIFT,          NULL,                                                   0 },
+    { "UNK17",                      W218X_TFT_CLI_PORT_CNTL_UNK17,                      W218X_TFT_CLI_PORT_CNTL_UNK17_SHIFT,                        NULL,                                                   0 },
+    { "SOFTWARE_PACK_DATA",         W218X_TFT_CLI_PORT_CNTL_SOFTWARE_PACK_DATA,         W218X_TFT_CLI_PORT_CNTL_SOFTWARE_PACK_DATA_SHIFT,           NULL,                                                   0 },
+    { "UNK19",                      W218X_TFT_CLI_PORT_CNTL_UNK19,                      W218X_TFT_CLI_PORT_CNTL_UNK19_SHIFT,                        NULL,                                                   0 },
+    { "COMMAND_SWAP_MODE2",         W218X_TFT_CLI_PORT_CNTL_COMMAND_SWAP_MODE2,         W218X_TFT_CLI_PORT_CNTL_COMMAND_SWAP_MODE2_SHIFT,           NULL,                                                   0 },
+    { "DATA_SWAP_MODE2",            W218X_TFT_CLI_PORT_CNTL_DATA_SWAP_MODE2,            W218X_TFT_CLI_PORT_CNTL_DATA_SWAP_MODE2_SHIFT,              NULL,                                                   0 },
+    { "COMMAND_SWAP_MODE1",         W218X_TFT_CLI_PORT_CNTL_COMMAND_SWAP_MODE1,         W218X_TFT_CLI_PORT_CNTL_COMMAND_SWAP_MODE1_SHIFT,           NULL,                                                   0 },
+    { "DATA_SWAP_MODE1",            W218X_TFT_CLI_PORT_CNTL_DATA_SWAP_MODE1,            W218X_TFT_CLI_PORT_CNTL_DATA_SWAP_MODE1_SHIFT,              NULL,                                                   0 },
 };
 
 static const DebugRegField w218x_tft_cli_signal_adjust_fields[] = {
@@ -4104,6 +4126,7 @@ static const DebugReg w218x_regs[] = {
     { "GRAPHIC_V_DISP",                 W218X_GRAPHIC_V_DISP,               w218x_graphic_v_disp_fields,                ARRAY_SIZE(w218x_graphic_v_disp_fields) },
     { "ACTIVE_H_DISP",                  W218X_ACTIVE_H_DISP,                w218x_active_h_disp_fields,                 ARRAY_SIZE(w218x_active_h_disp_fields) },
     { "ACTIVE_V_DISP",                  W218X_ACTIVE_V_DISP,                w218x_active_v_disp_fields,                 ARRAY_SIZE(w218x_active_v_disp_fields) },
+    { "DISP_INT_CNTL",                  W218X_DISP_INT_CNTL,                w218x_disp_int_cntl_fields,                 ARRAY_SIZE(w218x_disp_int_cntl_fields) },
     { "CRTC_TOTAL",                     W218X_CRTC_TOTAL,                   w218x_crtc_total_fields,                    ARRAY_SIZE(w218x_crtc_total_fields) },
     { "CRTC_SS",                        W218X_CRTC_SS,                      w218x_crtc_ss_fields,                       ARRAY_SIZE(w218x_crtc_ss_fields) },
     { "CRTC_LS",                        W218X_CRTC_LS,                      w218x_crtc_ls_fields,                       ARRAY_SIZE(w218x_crtc_ls_fields) },

@@ -73,6 +73,14 @@ enum W218xGpioGroup {
     W218X_GPIO_GROUPS,
 };
 
+/* With STREAM_EN the scan paces the frames of the TFT-CLI port, continuously or one per trigger. */
+enum W218xScanMode {
+    W218X_SCAN_OFF,
+    W218X_SCAN_FREE,
+    W218X_SCAN_CONTINUOUS,
+    W218X_SCAN_TRIGGERED,
+};
+
 typedef struct W218xAudio W218xAudio;
 typedef struct W218xAudioRx W218xAudioRx;
 typedef struct W218xAudioTx W218xAudioTx;
@@ -95,6 +103,8 @@ typedef struct W218xPreviewConfig W218xPreviewConfig;
 typedef struct W218xRectangle W218xRectangle;
 typedef struct W218xRtdmaFifo W218xRtdmaFifo;
 typedef struct W218xRtdmaPlanes W218xRtdmaPlanes;
+typedef struct W218xScan W218xScan;
+typedef struct W218xScanPosition W218xScanPosition;
 typedef struct W218xTftCli W218xTftCli;
 typedef struct W218xVip W218xVip;
 
@@ -141,15 +151,34 @@ struct W218xLcdPads {
     bool ad20;
 };
 
-/* A display frame on the TFT-CLI port; line is the next one to send. The CLI clock takes over at cli_clock_ns. */
-struct W218xTftCli {
-    QEMUTimer line_timer;
-    bool is_active;
-    bool is_continuous;
-    int64_t cli_clock_ns;
-    int64_t frame_start_ns;
-    int64_t line_ns;
+/*
+ * The CRTC scan. @line started at line_start_ns; a triggered port has frames_left to scan. is_stopping lasts until the
+ * port has sent the last frame of the continuous mode.
+ */
+struct W218xScan {
+    QEMUTimer timer;
+    enum W218xScanMode mode;
+    bool is_running;
+    bool is_stopping;
+    bool is_status_frozen;
+    uint32_t frozen_line;
+    uint32_t frames_left;
     uint32_t line;
+    int64_t line_start_ns;
+};
+
+/* The place of the scan in a display frame; time_ns is the time since the line started. */
+struct W218xScanPosition {
+    bool is_active;
+    uint32_t active_line;
+    int64_t time_ns;
+    int64_t line_ns;
+    uint32_t line_pixels;
+};
+
+/* The display frame on the TFT-CLI port. */
+struct W218xTftCli {
+    bool is_overrun;
     uint32_t surface_offset;
     uint32_t surface_pitch;
 };
@@ -391,6 +420,7 @@ struct W218xState {
     QEMUTimer int0b_timer;
     W218xLcdPads lcd_pads;
     W218xGpio gpio;
+    W218xScan scan;
     W218xTftCli tft_cli;
     W218xOverlay overlay;
     W218xVip vip;
@@ -427,9 +457,6 @@ struct W218xState {
     int64_t reference_base_ns;
     uint64_t reference_base_ticks;
     uint64_t timer_base_tick;
-    bool display_running;
-    int64_t vblank_ns;
-    QEMUTimer vblank_timer;
     bool sdram_started;
 
     /* The address space of the chip, which the media DSPs access directly */
@@ -491,6 +518,7 @@ void w218x_cp_reset(W218xState *s);
 uint32_t w218x_clock_get_reference_hz(W218xState *s);
 bool w218x_clock_is_fast_mode(W218xState *s);
 uint32_t w218x_clock_get_system_hz(W218xState *s);
+uint32_t w218x_clock_get_panel_port_hz(W218xState *s);
 void w218x_clock_update_camera(W218xState *s);
 void w218x_clock_test_write(W218xState *s, uint32_t value);
 uint32_t w218x_clock_test_read(W218xState *s);
@@ -503,22 +531,23 @@ void w218x_clock_sync_reference(W218xState *s);
 uint32_t w218x_timer_get_count(W218xState *s, uint64_t tick);
 void w218x_timer_sync(W218xState *s);
 
-uint32_t w218x_display_get_line_pixels(W218xState *s);
-uint32_t w218x_display_get_lines(W218xState *s);
-int64_t w218x_display_get_line_ns(W218xState *s);
-void w218x_display_handle_vblank(W218xState *s);
 void w218x_display_write_latch(W218xState *s, uint32_t offset, uint32_t value);
 uint32_t w218x_display_read_status(W218xState *s);
 uint32_t w218x_display_read_clock_control(W218xState *s);
+/* Brings the scan to the current guest time; must precede every change of its settings and clocks. */
 void w218x_display_sync(W218xState *s);
+/* Applies a change of the settings, clocks or awaited events. */
 void w218x_display_update(W218xState *s);
+void w218x_display_trigger_frame(W218xState *s);
+/* False if no frame is on the TFT-CLI port. */
+bool w218x_display_get_stream_position(W218xState *s, W218xScanPosition *position);
 void w218x_display_init(W218xState *s);
 
-void w218x_tft_cli_trigger(W218xState *s);
-void w218x_tft_cli_update(W218xState *s);
-bool w218x_tft_cli_has_cli_clock(W218xState *s);
+void w218x_tft_cli_begin_frame(W218xState *s);
+void w218x_tft_cli_send_line(W218xState *s, uint32_t line, int64_t line_ns);
+/* False if the port did not send the frame completely. */
+bool w218x_tft_cli_end_frame(W218xState *s);
 bool w218x_tft_cli_sample_bus(W218xState *s, uint8_t *data, bool *strobe);
-void w218x_tft_cli_init(W218xState *s);
 
 void w218x_overlay_handle_vblank(W218xState *s);
 /* Replaces the RGB666 @pixels of a display line where the overlay covers the RGB565 @graphic pixels. */

@@ -476,7 +476,7 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
 
         case W218X_TFT_CLI_FRAME_START:
             if (is_complete && (value & W218X_TFT_CLI_FRAME_START_START))
-                w218x_tft_cli_trigger(s);
+                w218x_display_trigger_frame(s);
             return;
 
         case W218X_CP_IB_BUFSZ:
@@ -551,6 +551,10 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
 
         case W218X_PCLK_SCLK_CNTL:
         case W218X_CRTC_TOTAL:
+        case W218X_ACTIVE_V_DISP:
+        case W218X_DISP_INT_CNTL:
+        case W218X_DISP_CLK_CNTL:
+        case W218X_SCLK_CNTL:
         case W218X_GRAPHIC_CNTL:
         case W218X_TFT_CLI_CNTL:
         case W218X_OV1_VIDEO_CNTL ... W218X_OV1_BUF_SELECT:
@@ -677,12 +681,17 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
 
         case W218X_PLL_32_REF_FB_DIV:
             w218x_audio_update(s);
+            w218x_display_update(s);
             w218x_gpio_update(s);
             w218x_clock_update_camera(s);
             w218x_clock_update_system(s);
             break;
 
         case W218X_SCLK_CNTL:
+            w218x_display_update(s);
+            w218x_clock_update_system(s);
+            break;
+
         case W218X_PWRMGT_CNTL:
         case W218X_PWRMGT_CNTL_2:
             w218x_clock_update_system(s);
@@ -704,10 +713,14 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
             w218x_sdram_update(s);
             break;
 
+        case W218X_PCLK_SCLK_CNTL:
+        case W218X_CRTC_TOTAL:
+        case W218X_ACTIVE_V_DISP:
+        case W218X_DISP_INT_CNTL:
+        case W218X_DISP_CLK_CNTL:
         case W218X_GRAPHIC_CNTL:
         case W218X_TFT_CLI_CNTL:
             w218x_display_update(s);
-            w218x_tft_cli_update(s);
             break;
 
         case W218X_HOST_IF_CNTL:
@@ -1005,7 +1018,6 @@ static void w218x_reset_registers(W218xState *s) {
     w218x_clock_update_system(s);
     w218x_irq_update(s);
     w218x_display_update(s);
-    w218x_tft_cli_update(s);
     w218x_gpio_update(s);
     w218x_lcd_pads_update(s);
     memory_region_set_enabled(&s->sdram_region, false);
@@ -1270,8 +1282,7 @@ static void w218x_unrealize(DeviceState *dev) {
     timer_del(&s->engine.timer);
     timer_del(&s->cli_timer);
     timer_del(&s->i2c.byte_timer);
-    timer_del(&s->vblank_timer);
-    timer_del(&s->tft_cli.line_timer);
+    timer_del(&s->scan.timer);
     timer_del(&s->vip.line_timer);
     timer_del(&s->preview.timer);
     timer_del(&s->gpio.pwm_timer);
@@ -1312,7 +1323,6 @@ static void w218x_init(Object *obj) {
     w218x_init_host(s, dev);
     w218x_gpio_init(s);
     w218x_display_init(s);
-    w218x_tft_cli_init(s);
     w218x_cli_init(s);
     w218x_i2c_init(s);
     w218x_vip_init(s);
