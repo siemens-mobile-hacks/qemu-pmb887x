@@ -31,6 +31,10 @@ config TI_IH
     bool
     select TI_TIPB
 
+config TI_JTAG
+    bool
+    select TI_TIPB
+
 config TI_LCDC
     bool
     select TI_TIPB
@@ -108,6 +112,7 @@ config OMAP310_SOC
     select TI_GPIO
     select TI_I2C
     select TI_IH
+    select TI_JTAG
     select TI_LCDC
     select TI_MCBSP
     select TI_MMC
