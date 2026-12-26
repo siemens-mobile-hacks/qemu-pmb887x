@@ -1039,6 +1039,11 @@ bool coroutine_fn gsm_modem_sms_is_memory_full(GsmModem *s) {
     return sw == GSM11_STATUS_SUCCESS && !(smss[1] & SMS_SMSS_MEMORY_AVAILABLE);
 }
 
+/* 3GPP TS 27.005 section 3.2.4: the modem offers no block mode. */
+static AtResult coroutine_fn sms_handle_cesp(GsmModemChannel *_channel, const AtCommand *_command, GString *_response) {
+    return at_cms_error(GSM_MODEM_CMS_OPERATION_NOT_SUPPORTED);
+}
+
 const GsmModemCommand gsm_modem_sms_commands[] = {
     { "+CSMS", sms_handle_csms, .is_sms = true },
     { "+CPMS", sms_handle_cpms, .is_sms = true },
@@ -1059,6 +1064,7 @@ const GsmModemCommand gsm_modem_sms_commands[] = {
     { "+CMMS", sms_handle_cmms, true, .is_sms = true },
     { "+CMGW", sms_handle_cmgw, .is_sms = true },
     { "+CMGD", sms_handle_cmgd, .is_sms = true },
+    { "+CESP", sms_handle_cesp, true, .is_sms = true },
 };
 
 const size_t gsm_modem_sms_commands_count = ARRAY_SIZE(gsm_modem_sms_commands);

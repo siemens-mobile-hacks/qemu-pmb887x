@@ -15,6 +15,16 @@
 /* 3GPP TS 27.005 section 3.3.2: SMS-SUBMIT with a relative validity period of one day. */
 #define GSM_MODEM_CSMP_FO 17
 #define GSM_MODEM_CSMP_VP 167
+/* R75 AT+CBST: auto bauding with the asynchronous modem, non-transparent. */
+#define GSM_MODEM_CBST_SPEED 0
+#define GSM_MODEM_CBST_NAME 0
+#define GSM_MODEM_CBST_CE 1
+/* TC35i AT^SALS: AT&F selects line 1. */
+#define GSM_MODEM_ALS_LINE 1
+/* 3GPP TS 27.007 section 10.1.21: mobile originated SMS use the circuit switched service. */
+#define GSM_MODEM_MO_SMS_SERVICE 1
+/* R75 AT^SNFV: volume 0 to 4; the default is not documented. */
+#define GSM_MODEM_AUDIO_VOLUME 2
 
 static void gsm_modem_start_frame(GsmModem *s, int64_t start_ns) {
     if (s->is_tx_busy || !s->is_cts_active || !s->baud || fifo8_is_empty(&s->tx_fifo))
@@ -200,6 +210,8 @@ static const GsmModemCommand *gsm_modem_lookup(GsmModem *s, const char *name) {
         { gsm_modem_sim_commands, gsm_modem_sim_commands_count },
         { gsm_modem_phonebook_commands, gsm_modem_phonebook_commands_count },
         { gsm_modem_sms_commands, gsm_modem_sms_commands_count },
+        { gsm_modem_call_commands, gsm_modem_call_commands_count },
+        { gsm_modem_gprs_commands, gsm_modem_gprs_commands_count },
     };
 
     for (size_t i = 0; i < ARRAY_SIZE(tables); i++) {
@@ -260,10 +272,23 @@ void gsm_modem_reset_channel_settings(GsmModemChannel *channel) {
     channel->is_card_status_reporting = false;
     channel->is_acm_reporting = false;
     channel->is_sms_overflow_reporting = false;
+    channel->cbst[0] = GSM_MODEM_CBST_SPEED;
+    channel->cbst[1] = GSM_MODEM_CBST_NAME;
+    channel->cbst[2] = GSM_MODEM_CBST_CE;
+    channel->fclass = 0;
+    channel->is_ussd_reporting = false;
+    channel->is_time_zone_reporting = false;
+    memset(channel->cgerep, 0, sizeof(channel->cgerep));
+    channel->cgreg = 0;
+    channel->is_als_reporting = false;
 }
 
+/* TC35i AT^SALS: AT&F and ATZ also select line 1, which the ME keeps. */
 static void gsm_modem_at_reset_settings(void *opaque, AtServer *_at) {
-    gsm_modem_reset_channel_settings(opaque);
+    GsmModemChannel *channel = opaque;
+
+    gsm_modem_reset_channel_settings(channel);
+    channel->modem->als_line = GSM_MODEM_ALS_LINE;
 }
 
 static const AtServerOps gsm_modem_at_ops = {
@@ -311,7 +336,7 @@ static void gsm_modem_handle_rxd(void *_opaque, int _n, int _level) {
 
 /*
  * The modem is always ready to receive: its RTS stays active. The ME memories (phonebooks, messages, locks, voice
- * mail number) survive the reset like the flash of a real ME.
+ * mail number, PDP contexts, clock, alarm and the ME settings) survive the reset like the flash of a real ME.
  */
 static void gsm_modem_reset(void *opaque) {
     GsmModem *s = opaque;
@@ -330,6 +355,10 @@ static void gsm_modem_reset(void *opaque) {
     s->ccm = 0;
     s->functionality = 1;
     s->is_usat_active = false;
+    s->is_gprs_attached = false;
+    s->audio_device = 0;
+    s->accessory_data_mode = 0;
+    memset(s->siemens_settings, 0, sizeof(s->siemens_settings));
     if (klass->reset)
         klass->reset(s);
     qemu_set_irq(s->txd, 1);
@@ -364,6 +393,9 @@ static void gsm_modem_init(Object *obj) {
         s->channels[i].dlci = i;
         at_server_init(&s->channels[i].at, &gsm_modem_at_ops, &s->channels[i]);
     }
+    s->mo_sms_service = GSM_MODEM_MO_SMS_SERVICE;
+    s->als_line = GSM_MODEM_ALS_LINE;
+    s->audio_volume = GSM_MODEM_AUDIO_VOLUME;
 }
 
 static void gsm_modem_realize(DeviceState *dev, Error **_errp) {

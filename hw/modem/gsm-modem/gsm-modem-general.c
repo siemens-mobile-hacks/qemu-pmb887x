@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/cutils.h"
+#include "system/rtc.h"
 
 #include "gsm-modem.h"
 
@@ -13,6 +14,20 @@
 #define GSM_LONG_MNC_LENGTH 3
 #define GSM_MCC_LENGTH 3
 #define GSM_PLMN_TEXT_SIZE (GSM_MCC_LENGTH + GSM_LONG_MNC_LENGTH + 1)
+/* 3GPP TS 27.007 section 8.15: the time zone is -96 to +96 quarter hours. */
+#define GSM_TIME_ZONE_MAX 96
+/* struct tm counts the years from 1900; <time> gives the last two digits of 2000 to 2099. */
+#define GSM_TM_YEAR_2000 100
+#define GSM_YEARS_PER_CENTURY 100
+/* R75 AT+CVIB: 0 and 1 switch vibration off and on; the other ranges choose the patterns of the events. */
+#define GSM_CVIB_CALL_FIRST 16
+#define GSM_CVIB_CALL_LAST 22
+#define GSM_CVIB_MESSAGE_FIRST 50
+#define GSM_CVIB_MESSAGE_LAST 59
+#define GSM_CVIB_INSTANT_MESSAGE_FIRST 100
+#define GSM_CVIB_INSTANT_MESSAGE_LAST 106
+#define GSM_CVIB_ALARM_FIRST 150
+#define GSM_CVIB_ALARM_LAST 156
 /* 3GPP TS 27.007 section 8.5: the signal and bit error rate the modem reports without a radio. */
 #define GSM_CSQ_RSSI 20
 #define GSM_CSQ_UNKNOWN 99
@@ -39,7 +54,7 @@ static const char *gsm_modem_get_imei(GsmModem *s) {
     return s->imei ?: GSM_MODEM_DEFAULT_IMEI;
 }
 
-static bool gsm_modem_is_registered(GsmModem *s) {
+bool gsm_modem_is_registered(GsmModem *s) {
     return s->sim.state == SIM_STATE_READY && s->functionality == 1;
 }
 
@@ -430,6 +445,160 @@ static AtResult coroutine_fn gsm_handle_cssn(GsmModemChannel *channel, const AtC
     return gsm_handle_presentation(channel, command, response, GSM_MODEM_CSSN);
 }
 
+/* The ME clock runs from the RTC of the machine with the offset that +CCLK sets. */
+void gsm_modem_get_local_time(GsmModem *s, struct tm *tm) {
+    qemu_get_timedate(tm, s->clock_offset_s);
+}
+
+/* 3GPP TS 27.007 section 8.15: <time> is "yy/MM/dd,hh:mm:ss" and the time zone "+zz" or "-zz" in quarter hours. */
+static bool gsm_modem_parse_time(const char *text, struct tm *tm, int *zone_quarters) {
+    unsigned year, month, day, hour, minute, second, zone;
+    char sign;
+    int length = 0;
+
+    if (sscanf(text, "%2u/%2u/%2u,%2u:%2u:%2u%c%2u%n", &year, &month, &day, &hour, &minute, &second, &sign, &zone,
+        &length) != 8 || text[length])
+        return false;
+    if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59)
+        return false;
+    if ((sign != '+' && sign != '-') || zone > GSM_TIME_ZONE_MAX)
+        return false;
+
+    *tm = (struct tm) {
+        .tm_year = GSM_TM_YEAR_2000 + year,
+        .tm_mon = month - 1,
+        .tm_mday = day,
+        .tm_hour = hour,
+        .tm_min = minute,
+        .tm_sec = second,
+    };
+    *zone_quarters = sign == '-' ? -(int) zone : (int) zone;
+    return true;
+}
+
+static AtResult coroutine_fn gsm_handle_cclk(GsmModemChannel *channel, const AtCommand *command, GString *response) {
+    GsmModem *s = channel->modem;
+    AtArgs args;
+    struct tm tm;
+    int zone;
+
+    switch (command->form) {
+        case AT_FORM_TEST:
+            return at_ok();
+        case AT_FORM_READ:
+            gsm_modem_get_local_time(s, &tm);
+            g_string_append_printf(response, "+CCLK: \"%02d/%02d/%02d,%02d:%02d:%02d%c%02d\"\r\n",
+                tm.tm_year % GSM_YEARS_PER_CENTURY, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec,
+                s->time_zone_quarters < 0 ? '-' : '+', abs(s->time_zone_quarters));
+            return at_ok();
+        default:
+            if (!at_args_parse(&args, command->args) || !at_args_has(&args, 0) ||
+                !gsm_modem_parse_time(at_args_get_string(&args, 0), &tm, &zone))
+                return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
+            s->clock_offset_s = qemu_timedate_diff(&tm);
+            s->time_zone_quarters = zone;
+            return at_ok();
+    }
+}
+
+/* R75 AT+CALA and the SX1 software set the alarm as "hh:mm"; 3GPP TS 27.007 section 8.16 also allows a full <time>. */
+static bool gsm_modem_is_alarm_time(const char *text) {
+    unsigned hour, minute;
+    int length = 0;
+    struct tm tm;
+    int zone;
+
+    if (gsm_modem_parse_time(text, &tm, &zone))
+        return true;
+    return sscanf(text, "%2u:%2u%n", &hour, &minute, &length) == 2 && !text[length] && hour <= 23 && minute <= 59;
+}
+
+/* 3GPP TS 27.007 section 8.16: the ME keeps one alarm; nothing rings it, since the model has no alerting. */
+static AtResult coroutine_fn gsm_handle_cala(GsmModemChannel *channel, const AtCommand *command, GString *response) {
+    GsmModem *s = channel->modem;
+    AtArgs args;
+    long index;
+
+    switch (command->form) {
+        case AT_FORM_TEST:
+            g_string_append(response, "+CALA: (1),(0),0,0,(0)\r\n");
+            return at_ok();
+        case AT_FORM_READ:
+            if (s->is_alarm_set)
+                g_string_append_printf(response, "+CALA: \"%s\",1,0,,,0\r\n", s->alarm_time);
+            return at_ok();
+        default:
+            if (!at_args_parse(&args, command->args) || !at_args_has(&args, 0) ||
+                !at_args_get_optional_number(&args, 1, 1, 1, 1, &index))
+                return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
+            const char *time = at_args_get_string(&args, 0);
+            if (strlen(time) > GSM_MODEM_TIME_MAX || !gsm_modem_is_alarm_time(time))
+                return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
+            pstrcpy(s->alarm_time, sizeof(s->alarm_time), time);
+            s->is_alarm_set = true;
+            return at_ok();
+    }
+}
+
+/* 3GPP TS 27.007 sections 8.40 and 8.41: the settings are kept; without the network no time zone change comes. */
+static AtResult coroutine_fn gsm_handle_on_off(const AtCommand *command, GString *response, bool *setting) {
+    AtArgs args;
+    long value;
+
+    switch (command->form) {
+        case AT_FORM_TEST:
+            g_string_append_printf(response, "%s: (0,1)\r\n", command->name);
+            return at_ok();
+        case AT_FORM_READ:
+            g_string_append_printf(response, "%s: %d\r\n", command->name, *setting);
+            return at_ok();
+        default:
+            if (!at_args_parse(&args, command->args) || !at_args_get_number(&args, 0, 0, 1, &value))
+                return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
+            *setting = value;
+            return at_ok();
+    }
+}
+
+static AtResult coroutine_fn gsm_handle_ctzr(GsmModemChannel *channel, const AtCommand *command, GString *response) {
+    return gsm_handle_on_off(command, response, &channel->is_time_zone_reporting);
+}
+
+static AtResult coroutine_fn gsm_handle_ctzu(GsmModemChannel *channel, const AtCommand *command, GString *response) {
+    return gsm_handle_on_off(command, response, &channel->modem->is_time_zone_update);
+}
+
+static bool gsm_modem_is_vibration_pattern(long mode) {
+    return (mode >= GSM_CVIB_CALL_FIRST && mode <= GSM_CVIB_CALL_LAST) ||
+        (mode >= GSM_CVIB_MESSAGE_FIRST && mode <= GSM_CVIB_MESSAGE_LAST) ||
+        (mode >= GSM_CVIB_INSTANT_MESSAGE_FIRST && mode <= GSM_CVIB_INSTANT_MESSAGE_LAST) ||
+        (mode >= GSM_CVIB_ALARM_FIRST && mode <= GSM_CVIB_ALARM_LAST);
+}
+
+/* R75 AT+CVIB: the read command reports whether vibration is on; the patterns of the events are accepted. */
+static AtResult coroutine_fn gsm_handle_cvib(GsmModemChannel *channel, const AtCommand *command, GString *response) {
+    GsmModem *s = channel->modem;
+    AtArgs args;
+    long mode;
+
+    switch (command->form) {
+        case AT_FORM_TEST:
+            g_string_append(response, "+CVIB: (0,1)\r\n");
+            return at_ok();
+        case AT_FORM_READ:
+            g_string_append_printf(response, "+CVIB: %d\r\n", s->is_vibration_enabled);
+            return at_ok();
+        default:
+            if (!at_args_parse(&args, command->args) || !at_args_get_number(&args, 0, 0, GSM_CVIB_ALARM_LAST, &mode))
+                return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
+            if (mode > 1 && !gsm_modem_is_vibration_pattern(mode))
+                return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
+            if (mode <= 1)
+                s->is_vibration_enabled = mode;
+            return at_ok();
+    }
+}
+
 const GsmModemCommand gsm_modem_general_commands[] = {
     { "", gsm_handle_accepted, true },
     { "A", gsm_handle_no_call, true },
@@ -480,6 +649,11 @@ const GsmModemCommand gsm_modem_general_commands[] = {
     { "+COLP", gsm_handle_colp },
     { "+CCWA", gsm_handle_ccwa },
     { "+CSSN", gsm_handle_cssn },
+    { "+CCLK", gsm_handle_cclk, true },
+    { "+CALA", gsm_handle_cala, true },
+    { "+CTZR", gsm_handle_ctzr, true },
+    { "+CTZU", gsm_handle_ctzu, true },
+    { "+CVIB", gsm_handle_cvib, true },
 };
 
 const size_t gsm_modem_general_commands_count = ARRAY_SIZE(gsm_modem_general_commands);

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "qemu/cutils.h"
 
 #include "gsm-modem.h"
 
@@ -19,6 +20,24 @@
 /* GSM 11.14 section 13.2: the BER-TLV tags of ENVELOPE start at 0xD1; a TERMINAL RESPONSE starts with a simple TLV. */
 #define SIEMENS_ENVELOPE_TAG_MIN 0xD1
 #define SIEMENS_ENVELOPE_TAG_MAX 0xD9
+
+/* R75 AT^SNFV: volume 0 to 4. */
+#define SIEMENS_SNFV_MAX 4
+/* R75 AT^SACD: modes 0 to 2, and 3 that the SX1 software sets. */
+#define SIEMENS_SACD_MAX 3
+
+/* The commands of siemens_handle_setting, in the order of GsmModem.siemens_settings. */
+static const char *const siemens_setting_names[GSM_MODEM_SIEMENS_SETTINGS] = {
+    "^SCUG", "^SDPC", "^SCBS", "^SALB", "^SCII", "^SISS", "^SSEP", "^SSAS", "^SSPR", "^SSGP", "^SMCA", "^SWDT",
+};
+
+/* R75 AT^SNFS: <dev>, the audio hardware. */
+enum SiemensAudioDevice {
+    SIEMENS_AUDIO_PHONE = 0,
+    SIEMENS_AUDIO_HANDSFREE = 1,
+    SIEMENS_AUDIO_BLUETOOTH = 2,
+    SIEMENS_AUDIO_STREAM = 3,
+};
 
 /* R75 AT^SCKA and AT^SCKS: AT^SCKA reports a card as 2, AT^SCKS and its URC as 1. */
 enum SiemensCardStatus {
@@ -477,6 +496,207 @@ static AtResult coroutine_fn siemens_handle_sstk(
     return gsm_modem_sw_to_result(sw);
 }
 
+/* TC35i AT^SALS: <view> turns the ^SALS URC of the called line on; <line> is the line of outgoing calls. */
+static AtResult coroutine_fn siemens_handle_sals(
+    GsmModemChannel *channel,
+    const AtCommand *command,
+    GString *response
+) {
+    GsmModem *s = channel->modem;
+    AtArgs args;
+    long view, line;
+
+    switch (command->form) {
+        case AT_FORM_TEST:
+            g_string_append(response, "^SALS: (0,1),(1,2)\r\n");
+            return at_ok();
+        case AT_FORM_READ:
+            g_string_append_printf(response, "^SALS: %d,%u\r\n", channel->is_als_reporting, s->als_line);
+            return at_ok();
+        default:
+            if (!at_args_parse(&args, command->args) || !at_args_get_number(&args, 0, 0, 1, &view) ||
+                !at_args_get_optional_number(&args, 1, s->als_line, 1, 2, &line))
+                return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
+            channel->is_als_reporting = view;
+            s->als_line = line;
+            return at_ok();
+    }
+}
+
+/* R75 AT^SNFS: handsfree and Bluetooth need a wired or Bluetooth accessory, which the modem does not see. */
+static AtResult coroutine_fn siemens_handle_snfs(
+    GsmModemChannel *channel,
+    const AtCommand *command,
+    GString *response
+) {
+    GsmModem *s = channel->modem;
+    AtArgs args;
+    long device;
+
+    switch (command->form) {
+        case AT_FORM_TEST:
+            g_string_append(response, "^SNFS: (0-3)\r\n");
+            return at_ok();
+        case AT_FORM_READ:
+            g_string_append_printf(response, "^SNFS: %u\r\n", s->audio_device);
+            return at_ok();
+        default:
+            if (!at_args_parse(&args, command->args) || !at_args_get_number(&args, 0, 0, SIEMENS_AUDIO_STREAM, &device))
+                return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
+            if (device == SIEMENS_AUDIO_HANDSFREE || device == SIEMENS_AUDIO_BLUETOOTH)
+                return at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
+            s->audio_device = device;
+            return at_ok();
+    }
+}
+
+static AtResult coroutine_fn siemens_handle_snfv(
+    GsmModemChannel *channel,
+    const AtCommand *command,
+    GString *response
+) {
+    GsmModem *s = channel->modem;
+    AtArgs args;
+    long volume;
+
+    switch (command->form) {
+        case AT_FORM_TEST:
+            g_string_append(response, "^SNFV: (0-4)\r\n");
+            return at_ok();
+        case AT_FORM_READ:
+            g_string_append_printf(response, "^SNFV: %u\r\n", s->audio_volume);
+            return at_ok();
+        default:
+            if (!at_args_parse(&args, command->args) || !at_args_get_number(&args, 0, 0, SIEMENS_SNFV_MAX, &volume))
+                return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
+            s->audio_volume = volume;
+            return at_ok();
+    }
+}
+
+/* R75 AT^SBLK: clears the black list. */
+static AtResult coroutine_fn siemens_handle_sblk(
+    GsmModemChannel *channel,
+    const AtCommand *command,
+    GString *_response
+) {
+    GsmModemPhonebook *black_list = &channel->modem->me_phonebooks[GSM_MODEM_PB_BL];
+
+    if (command->form == AT_FORM_ACTION)
+        memset(black_list, 0, sizeof(*black_list));
+    return at_ok();
+}
+
+/*
+ * R75 AT^SACD: the mode of the accessory notifications and data transfer; the SX1 software also sets mode 3, which R75
+ * does not list. No accessory sends data to the modem.
+ */
+static AtResult coroutine_fn siemens_handle_sacd(
+    GsmModemChannel *channel,
+    const AtCommand *command,
+    GString *response
+) {
+    GsmModem *s = channel->modem;
+    AtArgs args;
+    long mode;
+
+    switch (command->form) {
+        case AT_FORM_TEST:
+            g_string_append(response, "^SACD: (0-3)\r\n");
+            return at_ok();
+        case AT_FORM_READ:
+            g_string_append_printf(response, "^SACD: %u\r\n", s->accessory_data_mode);
+            return at_ok();
+        default:
+            if (!at_args_parse(&args, command->args) || !at_args_get_number(&args, 0, 0, SIEMENS_SACD_MAX, &mode))
+                return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
+            s->accessory_data_mode = mode;
+            return at_ok();
+    }
+}
+
+static AtResult coroutine_fn siemens_handle_sgdcont(
+    GsmModemChannel *channel,
+    const AtCommand *command,
+    GString *response
+) {
+    return gsm_modem_handle_pdp_context(channel, command, response, 0);
+}
+
+/* R75 AT^SGDV: the data volume of every defined context; nothing is transferred without the network. */
+static AtResult coroutine_fn siemens_handle_sgdv(
+    GsmModemChannel *channel,
+    const AtCommand *command,
+    GString *response
+) {
+    GsmModem *s = channel->modem;
+    AtArgs args;
+    long mode;
+
+    switch (command->form) {
+        case AT_FORM_TEST:
+            g_string_append(response, "^SGDV: (0,1)\r\n");
+            return at_ok();
+        case AT_FORM_READ:
+            for (size_t i = 0; i < GSM_MODEM_PDP_CONTEXTS; i++) {
+                if (s->pdp_contexts[i].is_defined)
+                    g_string_append_printf(response, "^SGDV: %zu,0,0\r\n", i);
+            }
+            return at_ok();
+        default:
+            if (!at_args_parse(&args, command->args) || !at_args_get_number(&args, 0, 0, 1, &mode))
+                return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
+            return at_ok();
+    }
+}
+
+/* The SX1 software sends AT^SHLD=5 among the call holding commands; there is no call without the network. */
+static AtResult coroutine_fn siemens_handle_shld(
+    GsmModemChannel *_channel,
+    const AtCommand *command,
+    GString *_response
+) {
+    return command->form == AT_FORM_TEST ? at_ok() : at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
+}
+
+/*
+ * The SX1 software sends these commands, but no document describes them: the modem keeps the parameters of the last
+ * write command and the read command returns them.
+ */
+static AtResult coroutine_fn siemens_handle_setting(
+    GsmModemChannel *channel,
+    const AtCommand *command,
+    GString *response
+) {
+    size_t index = 0;
+    while (strcmp(siemens_setting_names[index], command->name))
+        index++;
+    char *setting = channel->modem->siemens_settings[index];
+
+    switch (command->form) {
+        case AT_FORM_READ:
+            if (*setting)
+                g_string_append_printf(response, "%s: %s\r\n", command->name, setting);
+            return at_ok();
+        case AT_FORM_SET:
+            if (strlen(command->args) > GSM_MODEM_SIEMENS_SETTING_MAX)
+                return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
+            pstrcpy(setting, GSM_MODEM_SIEMENS_SETTING_MAX + 1, command->args);
+            return at_ok();
+        default:
+            return at_ok();
+    }
+}
+
+/* The SX1 software sends these queries, but no document describes their answer: the modem reports nothing. */
+static AtResult coroutine_fn siemens_handle_query(
+    GsmModemChannel *_channel,
+    const AtCommand *_command,
+    GString *_response
+) {
+    return at_ok();
+}
+
 const GsmModemCommand gsm_modem_siemens_commands[] = {
     { "^SPIC", siemens_handle_spic, true },
     { "^SLCK", siemens_handle_slck, true },
@@ -496,6 +716,29 @@ const GsmModemCommand gsm_modem_siemens_commands[] = {
     { "^SPLW", siemens_handle_splw },
     { "^SACM", siemens_handle_sacm },
     { "^SSTK", siemens_handle_sstk },
+    { "^SALS", siemens_handle_sals },
+    { "^SNFS", siemens_handle_snfs, true },
+    { "^SNFV", siemens_handle_snfv, true },
+    { "^SBLK", siemens_handle_sblk },
+    { "^SACD", siemens_handle_sacd, true },
+    { "^SGDCONT", siemens_handle_sgdcont },
+    { "^SGDV", siemens_handle_sgdv },
+    { "^SHLD", siemens_handle_shld },
+    { "^SCUG", siemens_handle_setting },
+    { "^SDPC", siemens_handle_setting },
+    { "^SCBS", siemens_handle_setting },
+    { "^SALB", siemens_handle_setting },
+    { "^SCII", siemens_handle_setting },
+    { "^SISS", siemens_handle_setting },
+    { "^SSEP", siemens_handle_setting },
+    { "^SSAS", siemens_handle_setting },
+    { "^SSPR", siemens_handle_setting },
+    { "^SSGP", siemens_handle_setting },
+    { "^SMCA", siemens_handle_setting },
+    { "^SWDT", siemens_handle_setting },
+    { "^SCDI", siemens_handle_query },
+    { "^SSPI", siemens_handle_query },
+    { "^SSAI", siemens_handle_query },
 };
 
 const size_t gsm_modem_siemens_commands_count = ARRAY_SIZE(gsm_modem_siemens_commands);

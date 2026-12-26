@@ -24,6 +24,19 @@ OBJECT_DECLARE_TYPE(GsmModem, GsmModemClass, GSM_MODEM)
 #define GSM_MODEM_LOCK_CODE_MAX 8
 /* GSM 11.14 section 5.2: the profile bytes the modem keeps for TERMINAL PROFILE. */
 #define GSM_MODEM_TERMINAL_PROFILE_MAX 32
+/* R75 AT^SGDCONT: contexts 0 to 4; context 0 is the default context, which +CGDCONT does not reach. */
+#define GSM_MODEM_PDP_CONTEXTS 5
+/* 3GPP TS 23.003 section 9.1: an APN has at most 100 octets. */
+#define GSM_MODEM_APN_MAX 100
+/* 3GPP TS 27.007 section 10.1.1: <PDP_addr> is dot-separated decimal octets, 16 of them for IPv6. */
+#define GSM_MODEM_PDP_ADDRESS_MAX 63
+/* 3GPP TS 27.007 sections 10.1.4 and 10.1.5: precedence, delay, reliability, peak and mean throughput. */
+#define GSM_MODEM_QOS_PARAMETERS 5
+/* 3GPP TS 27.007 section 8.15: the longest <time> is "yy/MM/dd,hh:mm:ss+zz". */
+#define GSM_MODEM_TIME_MAX 20
+/* The Siemens commands that no document describes keep their parameters as the TE sent them. */
+#define GSM_MODEM_SIEMENS_SETTINGS 12
+#define GSM_MODEM_SIEMENS_SETTING_MAX 64
 /* A test IMEI whose last digit is the Luhn check digit of 3GPP TS 23.003 section 6.2.1. */
 #define GSM_MODEM_DEFAULT_IMEI "490154203237518"
 
@@ -33,6 +46,7 @@ typedef struct GsmModemPhonebookEntry GsmModemPhonebookEntry;
 typedef struct GsmModemPhonebook GsmModemPhonebook;
 typedef struct GsmModemSms GsmModemSms;
 typedef struct GsmModemLock GsmModemLock;
+typedef struct GsmModemPdpContext GsmModemPdpContext;
 
 typedef AtResult coroutine_fn GsmModemCommandHandler(
     GsmModemChannel *channel,
@@ -147,6 +161,33 @@ struct GsmModemLock {
     char code[GSM_MODEM_LOCK_CODE_MAX + 1];
 };
 
+/* 3GPP TS 27.007 section 10.1.1: <PDP_type>. */
+enum GsmModemPdpType {
+    GSM_MODEM_PDP_IP,
+    GSM_MODEM_PDP_PPP,
+};
+
+/* 3GPP TS 27.007 section 10.1.17 and R75 AT+CGCLASS: <class>. */
+enum GsmModemGprsClass {
+    GSM_MODEM_GPRS_CLASS_B,
+    GSM_MODEM_GPRS_CLASS_CG,
+    GSM_MODEM_GPRS_CLASS_CC,
+};
+
+/* 3GPP TS 27.007 sections 10.1.1, 10.1.4 and 10.1.5: a PDP context and its quality of service profiles. */
+struct GsmModemPdpContext {
+    bool is_defined;
+    enum GsmModemPdpType type;
+    char apn[GSM_MODEM_APN_MAX + 1];
+    char address[GSM_MODEM_PDP_ADDRESS_MAX + 1];
+    uint8_t data_compression;
+    uint8_t header_compression;
+    bool is_qos_min_defined;
+    uint8_t qos_min[GSM_MODEM_QOS_PARAMETERS];
+    bool is_qos_requested_defined;
+    uint8_t qos_requested[GSM_MODEM_QOS_PARAMETERS];
+};
+
 /* 3GPP TS 27.007 sections 7.6 to 7.12: the presentation settings the TA keeps per channel. */
 enum GsmModemPresentation {
     GSM_MODEM_CLIP,
@@ -181,6 +222,13 @@ struct GsmModemChannel {
     bool is_card_status_reporting;
     bool is_acm_reporting;
     bool is_sms_overflow_reporting;
+    uint8_t cbst[3];
+    uint8_t fclass;
+    bool is_ussd_reporting;
+    bool is_time_zone_reporting;
+    uint8_t cgerep[2];
+    uint8_t cgreg;
+    bool is_als_reporting;
 };
 
 struct GsmModem {
@@ -222,6 +270,22 @@ struct GsmModem {
     size_t terminal_profile_size;
     bool is_usat_active;
     uint8_t usat_dlci;
+
+    GsmModemPdpContext pdp_contexts[GSM_MODEM_PDP_CONTEXTS];
+    bool is_gprs_attached;
+    enum GsmModemGprsClass gprs_class;
+    uint8_t mo_sms_service;
+    int64_t clock_offset_s;
+    int time_zone_quarters;
+    bool is_time_zone_update;
+    bool is_alarm_set;
+    char alarm_time[GSM_MODEM_TIME_MAX + 1];
+    bool is_vibration_enabled;
+    uint8_t als_line;
+    uint8_t audio_device;
+    uint8_t audio_volume;
+    uint8_t accessory_data_mode;
+    char siemens_settings[GSM_MODEM_SIEMENS_SETTINGS][GSM_MODEM_SIEMENS_SETTING_MAX + 1];
 };
 
 struct GsmModemClass {
@@ -261,8 +325,20 @@ extern const GsmModemCommand gsm_modem_sms_commands[];
 extern const size_t gsm_modem_sms_commands_count;
 extern const GsmModemCommand gsm_modem_siemens_commands[];
 extern const size_t gsm_modem_siemens_commands_count;
+extern const GsmModemCommand gsm_modem_call_commands[];
+extern const size_t gsm_modem_call_commands_count;
+extern const GsmModemCommand gsm_modem_gprs_commands[];
+extern const size_t gsm_modem_gprs_commands_count;
 
 void gsm_modem_reset_channel_settings(GsmModemChannel *channel);
+bool gsm_modem_is_registered(GsmModem *s);
+void gsm_modem_get_local_time(GsmModem *s, struct tm *tm);
+AtResult coroutine_fn gsm_modem_handle_pdp_context(
+    GsmModemChannel *channel,
+    const AtCommand *command,
+    GString *response,
+    size_t first_cid
+);
 
 AtResult coroutine_fn gsm_modem_sms_list(
     GsmModemChannel *channel,

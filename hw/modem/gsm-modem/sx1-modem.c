@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
-#include "system/rtc.h"
 
 #include "gsm-modem.h"
 
@@ -130,21 +129,21 @@ static void sx1_modem_send_ipc(
 }
 
 /* doc/sx1.ipc.ods, RtcTransfer: second, minute, hour, day, month, year and day of the week as 16-bit words. */
-static size_t sx1_modem_encode_rtc(uint8_t *data) {
+static size_t sx1_modem_encode_rtc(GsmModem *s, uint8_t *data) {
     struct tm tm;
 
-    qemu_get_timedate(&tm, 0);
+    gsm_modem_get_local_time(s, &tm);
     uint16_t fields[] = { tm.tm_sec, tm.tm_min, tm.tm_hour, tm.tm_mday, tm.tm_mon + 1, tm.tm_year + 1900, tm.tm_wday };
     for (size_t i = 0; i < ARRAY_SIZE(fields); i++)
         stw_le_p(&data[i * sizeof(uint16_t)], fields[i]);
     return sizeof(fields);
 }
 
-static Sx1ModemIpcMessage sx1_modem_get_ipc_reply(uint8_t group, uint8_t command) {
+static Sx1ModemIpcMessage sx1_modem_get_ipc_reply(GsmModem *s, uint8_t group, uint8_t command) {
     Sx1ModemIpcMessage reply = { group, command };
 
     if (group == SX1_MODEM_IPC_GROUP_POWERUP && command == SX1_MODEM_IPC_POWERUP_RTC_TRANSFER) {
-        reply.size = sx1_modem_encode_rtc(reply.data);
+        reply.size = sx1_modem_encode_rtc(s, reply.data);
         return reply;
     }
     for (size_t i = 0; i < ARRAY_SIZE(sx1_modem_ipc_replies); i++) {
@@ -181,7 +180,7 @@ static void sx1_modem_handle_ipc_request(GsmModem *s, const uint8_t *message, si
         return;
     }
 
-    Sx1ModemIpcMessage reply = sx1_modem_get_ipc_reply(group, command);
+    Sx1ModemIpcMessage reply = sx1_modem_get_ipc_reply(s, group, command);
     sx1_modem_send_ipc(s, SX1_MODEM_IPC_REQUEST_DLCI, SX1_MODEM_IPC_DEST_OMAP, SX1_MODEM_IPC_STATUS_REPLY, &reply);
 
     if (group == SX1_MODEM_IPC_GROUP_POWERUP && command == SX1_MODEM_IPC_POWERUP_PING_REQ) {
