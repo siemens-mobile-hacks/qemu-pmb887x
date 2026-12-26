@@ -65,5 +65,9 @@ void ifx16_counter_init(Ifx16Counter *counter, const Clock *clock, Ifx16CounterO
 void ifx16_counter_configure(Ifx16Counter *counter, uint32_t divider, bool is_running, bool is_down);
 uint16_t ifx16_counter_get(const Ifx16Counter *counter);
 void ifx16_counter_set(Ifx16Counter *counter, uint16_t count);
+/* For the overflow callback: the counter goes on from count without losing the time since the overflow. */
+void ifx16_counter_reload(Ifx16Counter *counter, uint16_t count);
+/* The owner calls it for ClockPreUpdate and ClockUpdate of the clock. */
+void ifx16_counter_clock_event(Ifx16Counter *counter, ClockEvent event);
 
 #endif

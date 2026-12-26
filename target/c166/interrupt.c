@@ -11,16 +11,17 @@
 #define TFR_CLASS_A (C166_TFR_NMI | C166_TFR_STKOF | C166_TFR_STKUF)
 #define TFR_CLASS_B (C166_TFR_UNDOPC | C166_TFR_PRTFLT | C166_TFR_ILLOPA | C166_TFR_ILLINA | C166_TFR_ILLBUS)
 
-bool c166_has_class_b_flag(const CPUC166State *env) {
-    return env->tfr & TFR_CLASS_B;
-}
-
 static enum C166TrapClass active_trap_class(const CPUC166State *env) {
     for (enum C166TrapClass class = C166_TRAP_CLASS_DEBUG; class > C166_TRAP_CLASS_NONE; class--) {
         if (env->class_nesting[class])
             return class;
     }
     return C166_TRAP_CLASS_NONE;
+}
+
+/* Only a class B trap ends an ATOMIC or EXT sequence. */
+static bool is_class_b_trap_waiting(const CPUC166State *env) {
+    return (env->tfr & TFR_CLASS_B) && active_trap_class(env) < C166_TRAP_CLASS_B;
 }
 
 /* Returns the class of the trap to enter now. */
@@ -171,7 +172,7 @@ bool c166_cpu_exec_interrupt(CPUState *cs, int interrupt_request) {
         return false;
     c166_commit_pending_psw(env);
 
-    if (locked_insns && !c166_has_class_b_flag(env)) {
+    if (locked_insns && !is_class_b_trap_waiting(env)) {
         postpone_requests(cs, locked_insns);
         return false;
     }

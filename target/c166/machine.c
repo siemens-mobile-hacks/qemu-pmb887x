@@ -15,6 +15,7 @@ static int c166_cpu_post_load(void *opaque, int _version_id) {
     C166CPU *cpu = opaque;
 
     c166_update_stack_window(&cpu->env);
+    c166_update_rom_location(&cpu->env);
     c166_cpu_select_bank(&cpu->env);
     return 0;
 }

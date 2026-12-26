@@ -10,6 +10,7 @@
 #include "hw/core/sysemu-cpu-ops.h"
 #include "qapi/error.h"
 #include "qemu/qemu-print.h"
+#include "system/physmem.h"
 #include "tcg/debug-assert.h"
 
 /* The backing memory starts below the IRAM, at the end of the ESFR and XBUS area. */
@@ -17,19 +18,24 @@
 
 static const C166Model c166_models[] = {
     { .name = "c166", .extends_bit_ram = true },
-    { .name = "c166s", .clears_sfr_byte = true },
+    { .name = "c166s", .clears_sfr_byte = true, .cpuid = 0x0403 },
     { .name = "c167", .extends_bit_ram = true },
     { .name = "super10", .has_mac = true, .extends_bit_ram = true },
 };
 
-/* Generated code writes registers past the dirty log, so a bank is logged when it is left. */
+/*
+ * Generated code writes registers past the dirty log, so a bank is logged for
+ * the migration when it is left. The code log keeps its state: it tells whether
+ * writes to the page have to invalidate translated code.
+ */
 static void log_bank_writes(C166CPU *cpu) {
     MemoryRegion *backing = &cpu->iram_backing;
     uint8_t *memory = memory_region_get_ram_ptr(backing);
     uint8_t *gpr = cpu->env.gpr;
 
     if (gpr >= memory && gpr < memory + memory_region_size(backing))
-        memory_region_set_dirty(backing, gpr - memory, C166_GPR_COUNT * 2);
+        physical_memory_set_dirty_range(memory_region_get_ram_addr(backing) + (gpr - memory), C166_GPR_COUNT * 2,
+            1 << DIRTY_MEMORY_MIGRATION);
 }
 
 void c166_cpu_select_bank(CPUC166State *env) {
@@ -75,8 +81,6 @@ static TCGTBCPUState c166_get_tb_cpu_state(CPUState *cs) {
 
     if (env->power_state == C166_POWER_IDLE)
         flags |= C166_TB_IDLE;
-    if (c166_has_class_b_flag(env))
-        flags |= C166_TB_EXT_DISABLED;
     return (TCGTBCPUState) { .pc = env->pc, .flags = flags };
 }
 
@@ -153,6 +157,7 @@ static void c166_cpu_reset_hold(Object *obj, ResetType type) {
         env->syscon = 0x0680;
     }
     c166_update_stack_window(env);
+    c166_update_rom_location(env);
     c166_set_cp(env, 0xFC00);
 }
 
@@ -185,6 +190,8 @@ static void c166_cpu_initfn(Object *obj) {
     qdev_init_gpio_out_named(dev, &cpu->watchdog_disable, "DISWDT", 1);
     qdev_init_gpio_out_named(dev, &cpu->init_end, "EINIT", 1);
     qdev_init_gpio_out_named(dev, &cpu->power_down, "PWRDN", 1);
+    qdev_init_gpio_out_named(dev, &cpu->rom_enable, "ROMEN", 1);
+    qdev_init_gpio_out_named(dev, &cpu->rom_segment, "ROMS1", 1);
 }
 
 static bool c166_cpu_init_iram(C166CPU *cpu, Error **errp) {

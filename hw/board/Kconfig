@@ -1,15 +1,17 @@
 config GENERIC_BOARD
     bool
     default y
-    depends on TCG && ARM
-    select PMB887X_SOC
-    select OMAP310_SOC
+    depends on TCG && (ARM || C166)
+    select PMB887X_SOC if ARM
+    select OMAP310_SOC if ARM
+    select C166_SOC if C166
     select BASE_SOC
     select PIN_GROUP
     select MEMORY_BUS
     select AND_GATE
     select TRISTATE_BUFFER
     select SDRAM
+    select PSRAM
     select I2S
     select THREE_WIRE_SERIAL
     select USB_SLAVE_PORT
@@ -52,6 +54,7 @@ config GENERIC_BOARD
     select PMB6812
     select D0951BA
     select D1094XX
+    select D0950
     select UART_BUS
     select UART_CHARDEV
     select BRF6150

@@ -2,11 +2,16 @@ c166_ss = ss.source_set()
 c166_ss.add(when: 'CONFIG_C166_SOC', if_true: files(
   'mod.c',
   'asc0/asc0.c', 'asc0/regs.c',
+  'cgu/cgu.c', 'cgu/regs.c',
+  'ebu/ebu.c', 'ebu/regs.c',
   'gpt/gpt.c', 'gpt/regs.c',
   'itc/itc.c', 'itc/regs.c',
   'pec/pec-v1.c', 'pec/pec-v2.c', 'pec/regs-v1.c', 'pec/regs-v2.c', 'pec/transfer.c',
-  'soc/chips.c', 'soc/soc.c',
-  'wdt/regs.c', 'wdt/wdt.c',
+  'port/port.c', 'port/regs.c',
+  'scu/regs.c', 'scu/scu.c',
+  'soc/chips.c', 'soc/soc.c', 'soc/unknown.c',
+  'wdt/regs.c', 'wdt/regs-v2.c', 'wdt/wdt.c',
+  'xbus/regs.c', 'xbus/xbus.c',
 ))
 c166_ss.add(when: 'CONFIG_C166_TEST', if_true: files(
   'c166-test/c166-test.c',

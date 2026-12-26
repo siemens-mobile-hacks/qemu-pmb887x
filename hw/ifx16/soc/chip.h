@@ -2,6 +2,8 @@
 #ifndef HW_IFX16_SOC_CHIP_H
 #define HW_IFX16_SOC_CHIP_H
 
+#include "hw/core/pinmux.h"
+
 /* The position of a register in the register map of its module and its data address. */
 typedef struct C166ChipMmio {
     uint32_t offset;
@@ -19,9 +21,69 @@ typedef struct C166ChipModule {
     size_t irqs_count;
 } C166ChipModule;
 
+/* The modules at [address, address + size) are visible only through the X-Bus window. */
+typedef struct C166ChipXbusWindow {
+    int window;
+    uint32_t address;
+    uint32_t size;
+} C166ChipXbusWindow;
+
+/* A register with a fixed value. */
+typedef struct C166ChipConstant {
+    const char *name;
+    uint32_t address;
+    uint16_t value;
+} C166ChipConstant;
+
+/* The pads are children of the module PORT with the same names. */
+typedef struct C166ChipPad {
+    const char *name;
+} C166ChipPad;
+
+typedef struct C166ChipGpioFunction {
+    const char *pad;
+    int function;
+    const char *module;
+    const char *line;
+    unsigned directions;
+} C166ChipGpioFunction;
+
+typedef struct C166ChipDedicatedPin {
+    const char *name;
+    const char *module;
+    const char *line;
+} C166ChipDedicatedPin;
+
+typedef struct C166ChipWire {
+    const char *out_device;
+    const char *out_line;
+    int out_n;
+    const char *in_device;
+    const char *in_line;
+    int in_n;
+} C166ChipWire;
+
 typedef struct C166Chip {
+    /* NULL when the machine has to choose the core. */
+    const char *cpu_model;
     const C166ChipModule *modules;
     size_t modules_count;
+    const C166ChipXbusWindow *xbus_windows;
+    size_t xbus_windows_count;
+    const C166ChipConstant *constants;
+    size_t constants_count;
+    const C166ChipPad *pads;
+    size_t pads_count;
+    const C166ChipGpioFunction *gpios;
+    size_t gpios_count;
+    const C166ChipDedicatedPin *dedicated_pins;
+    size_t dedicated_pins_count;
+    const C166ChipWire *wires;
+    size_t wires_count;
+    /* NULL without a boot ROM. */
+    const uint8_t *brom;
+    size_t brom_size;
+    uint32_t brom_base;
 } C166Chip;
 
 extern const C166Chip c167_chip;

@@ -2,35 +2,135 @@
 #include "qemu/osdep.h"
 #include "cpu.h"
 #include "chip.h"
+#include "hw/core/hw-error.h"
+#include "hw/core/irq.h"
+#include "hw/core/memory-bus.h"
+#include "hw/core/pin-group.h"
+#include "hw/core/pin-net.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/split-irq.h"
 #include "hw/ifx16/mod.h"
 #include "hw/ifx16/soc.h"
 #include "qapi/error.h"
+#include "qemu/units.h"
+#include "system/address-spaces.h"
+#include "system/cpu-timers.h"
+#include "system/debug-channel.h"
 #include "system/reset.h"
 
+#define ADDRESS_SPACE_SIZE (16 * MiB)
+#define SEGMENT_SIZE (64 * KiB)
+
+/* The internal registers and the RAM win over the X-Bus, which wins over the memory. */
+enum DataSpacePriority {
+    DATA_SPACE_MEMORY,
+    DATA_SPACE_XBUS,
+    DATA_SPACE_UNKNOWN,
+    DATA_SPACE_INTERNAL,
+};
+
 struct C166Soc {
-    SysBusDevice parent_obj;
+    BaseSoc parent_obj;
 
     char *cpu_type;
+    bool has_machine_memory;
     Clock *fcpu;
-    Clock *fgpt;
     C166CPU *cpu;
+    PinNetList *nets;
+    qemu_irq reset_request;
+
+    /* The internal ROM above the external bus. */
+    MemoryRegion memory;
+    MemoryRegion brom;
+    MemoryRegion code_memory;
+    MemoryRegion code_iram;
+    MemoryRegion *xbus_modules;
+    MemoryRegion *constants;
+    DebugChannel dbg;
 };
 
 struct C166SocClass {
-    SysBusDeviceClass parent_class;
+    BaseSocClass parent_class;
 
     const C166Chip *chip;
 };
+
+static const char *const C166_UARTS[] = { "ASC0", "ASC1", NULL };
 
 MemoryRegion *c166_soc_get_internal(C166Soc *soc) {
     return &soc->cpu->internal;
 }
 
+static bool has_module(C166Soc *soc, const char *name) {
+    return base_soc_find_module(BASE_SOC(soc), name) != NULL;
+}
+
 static DeviceState *soc_get_module(C166Soc *soc, const char *name) {
-    return DEVICE(object_resolve_path_component(OBJECT(soc), name));
+    DeviceState *dev = base_soc_find_module(BASE_SOC(soc), name);
+
+    if (!dev)
+        hw_error("Unknown SoC device: %s", name);
+    return dev;
+}
+
+static bool soc_map_memory(C166Soc *soc, Error **errp) {
+    MemoryRegion *system = get_system_memory();
+    DeviceState *unknown = qdev_new("c166-unknown");
+
+    unknown->id = g_strdup("UNKNOWN");
+    object_property_add_child(OBJECT(soc), "UNKNOWN", OBJECT(unknown));
+    if (!sysbus_realize_and_unref(SYS_BUS_DEVICE(unknown), errp))
+        return false;
+    sysbus_mmio_map_overlap(SYS_BUS_DEVICE(unknown), 0, C166_ESFR_BASE, DATA_SPACE_UNKNOWN);
+    sysbus_mmio_map_overlap(SYS_BUS_DEVICE(unknown), 1, C166_SFR_BASE, DATA_SPACE_UNKNOWN);
+
+    MemoryRegion *xbus = sysbus_mmio_get_region(SYS_BUS_DEVICE(soc_get_module(soc, "XBUS")), 0);
+
+    memory_region_init_alias(&soc->code_memory, OBJECT(soc), "c166-soc.code", &soc->memory, 0, ADDRESS_SPACE_SIZE);
+    memory_region_init_alias(&soc->code_iram, OBJECT(soc), "c166-soc.code-iram", &soc->cpu->iram, 0,
+        memory_region_size(&soc->cpu->iram));
+
+    memory_region_add_subregion_overlap(system, 0, &soc->memory, DATA_SPACE_MEMORY);
+    memory_region_add_subregion_overlap(system, 0, xbus, DATA_SPACE_XBUS);
+    memory_region_add_subregion_overlap(system, 0, &soc->cpu->internal, DATA_SPACE_INTERNAL);
+    memory_region_add_subregion(system, C166_CODE_SPACE_BASE, &soc->code_memory);
+    memory_region_add_subregion_overlap(system, C166_CODE_SPACE_BASE + C166_IRAM_BASE, &soc->code_iram, 1);
+    return true;
+}
+
+static void soc_enable_brom(void *opaque, int _n, int level) {
+    C166Soc *soc = opaque;
+
+    memory_region_set_enabled(&soc->brom, level);
+}
+
+static void soc_select_brom_segment(void *opaque, int _n, int level) {
+    C166Soc *soc = opaque;
+    uint32_t base = C166_SOC_GET_CLASS(soc)->chip->brom_base;
+
+    memory_region_set_address(&soc->brom, level ? base + SEGMENT_SIZE : base);
+}
+
+static bool soc_create_memory(C166Soc *soc, Error **errp) {
+    const C166Chip *chip = C166_SOC_GET_CLASS(soc)->chip;
+    DeviceState *cpu = DEVICE(soc->cpu);
+
+    memory_region_init(&soc->memory, OBJECT(soc), "c166-soc.memory", ADDRESS_SPACE_SIZE);
+    if (has_module(soc, "EBU")) {
+        MemoryRegion *bus = sysbus_mmio_get_region(SYS_BUS_DEVICE(soc_get_module(soc, "EBU")), 0);
+        memory_region_add_subregion(&soc->memory, 0, bus);
+    }
+    if (!chip->brom)
+        return true;
+
+    if (!memory_region_init_rom(&soc->brom, OBJECT(soc), "BROM", chip->brom_size, errp))
+        return false;
+    memcpy(memory_region_get_ram_ptr(&soc->brom), chip->brom, chip->brom_size);
+    memory_region_add_subregion_overlap(&soc->memory, chip->brom_base, &soc->brom, 1);
+    qdev_connect_gpio_out_named(cpu, "ROMEN", 0, qemu_allocate_irq(soc_enable_brom, soc, 0));
+    qdev_connect_gpio_out_named(cpu, "ROMS1", 0, qemu_allocate_irq(soc_select_brom_segment, soc, 0));
+    return true;
 }
 
 static void soc_create_modules(C166Soc *soc) {
@@ -42,8 +142,175 @@ static void soc_create_modules(C166Soc *soc) {
 
         object_property_add_child(OBJECT(soc), module->name, OBJECT(dev));
         object_unref(OBJECT(dev));
+        dev->id = g_strdup(module->name);
+    }
+}
+
+static Clock *soc_get_clock(C166Soc *soc, const char *name) {
+    if (has_module(soc, "CGU"))
+        return qdev_get_clock_out(soc_get_module(soc, "CGU"), name);
+    return qdev_get_clock_in(DEVICE(soc), name);
+}
+
+static void soc_update_cpu_clock(void *opaque, ClockEvent _event) {
+    C166Soc *soc = opaque;
+
+    if (clock_is_enabled(soc->fcpu))
+        cpu_clock_set_cpu_hz(clock_get_hz(soc->fcpu));
+}
+
+static void soc_connect_clocks(C166Soc *soc) {
+    const C166Chip *chip = C166_SOC_GET_CLASS(soc)->chip;
+
+    for (size_t i = 0; i < chip->modules_count; i++) {
+        const C166ChipModule *module = &chip->modules[i];
+
         if (module->clock[0])
-            qdev_connect_clock_in(dev, "clk", qdev_get_clock_in(DEVICE(soc), module->clock));
+            qdev_connect_clock_in(soc_get_module(soc, module->name), "clk", soc_get_clock(soc, module->clock));
+    }
+
+    soc->fcpu = clock_new(OBJECT(soc), "cpu-clock");
+    clock_set_callback(soc->fcpu, soc_update_cpu_clock, soc, ClockUpdate);
+    clock_set_source(soc->fcpu, soc_get_clock(soc, "FCPU"));
+    soc_update_cpu_clock(soc, ClockUpdate);
+}
+
+static void soc_connect_wires(C166Soc *soc) {
+    const C166Chip *chip = C166_SOC_GET_CLASS(soc)->chip;
+
+    for (size_t i = 0; i < chip->wires_count; i++) {
+        const C166ChipWire *wire = &chip->wires[i];
+        DeviceState *out = soc_get_module(soc, wire->out_device);
+        DeviceState *in = soc_get_module(soc, wire->in_device);
+
+        qdev_connect_gpio_out_named(out, wire->out_line, wire->out_n,
+            qdev_get_gpio_in_named(in, wire->in_line, wire->in_n));
+    }
+}
+
+static PinPad *soc_get_pad(C166Soc *soc, const char *name) {
+    return PIN_PAD(object_resolve_path_component(OBJECT(soc_get_module(soc, "PORT")), name));
+}
+
+static void soc_connect_pads(C166Soc *soc) {
+    const C166Chip *chip = C166_SOC_GET_CLASS(soc)->chip;
+
+    for (size_t i = 0; i < chip->gpios_count; i++) {
+        const C166ChipGpioFunction *fn = &chip->gpios[i];
+
+        pin_pad_add_function(soc_get_pad(soc, fn->pad), fn->function, soc_get_module(soc, fn->module), fn->line, 0,
+            fn->directions, -1, &error_fatal);
+    }
+    for (size_t i = 0; i < chip->pads_count; i++) {
+        const char *name = chip->pads[i].name;
+
+        pin_net_attach(pin_net_list_find(soc->nets, name), DEVICE(soc_get_pad(soc, name)), PIN_PAD_LINE, 0,
+            &error_fatal);
+    }
+}
+
+static void soc_count_net_member(PinNet *_net, DeviceState *_dev, const char *_line, int _n, void *opaque) {
+    (*(unsigned *) opaque)++;
+}
+
+static void soc_attach_dedicated_pins(C166Soc *soc) {
+    const C166Chip *chip = C166_SOC_GET_CLASS(soc)->chip;
+
+    for (size_t i = 0; i < chip->dedicated_pins_count; i++) {
+        const C166ChipDedicatedPin *pin = &chip->dedicated_pins[i];
+        PinNet *net = pin_net_list_find(soc->nets, pin->name);
+        unsigned members = 0;
+
+        pin_net_foreach_member(net, soc_count_net_member, &members);
+        if (members)
+            pin_net_attach(net, soc_get_module(soc, pin->module), pin->line, 0, &error_fatal);
+    }
+}
+
+static DeviceState *soc_find_dedicated_pin(BaseSoc *base, const char *name, const char **line) {
+    C166Soc *soc = C166_SOC(base);
+    const C166Chip *chip = C166_SOC_GET_CLASS(soc)->chip;
+
+    for (size_t i = 0; i < chip->dedicated_pins_count; i++) {
+        const C166ChipDedicatedPin *pin = &chip->dedicated_pins[i];
+
+        if (strcmp(pin->name, name) == 0) {
+            *line = pin->line;
+            return soc_get_module(soc, pin->module);
+        }
+    }
+    return NULL;
+}
+
+static bool soc_resolve_nets(C166Soc *soc, Error **errp) {
+    soc_connect_pads(soc);
+    soc_attach_dedicated_pins(soc);
+    if (!pin_net_list_realize(soc->nets, errp) || !pin_groups_resolve(soc->nets, errp))
+        return false;
+    if (!has_module(soc, "EBU"))
+        return true;
+    return memory_bus_resolve(MEMORY_BUS(qdev_get_child_bus(soc_get_module(soc, "EBU"), "EBU")), soc->nets, errp);
+}
+
+static void soc_create_xbus_modules(C166Soc *soc) {
+    const C166Chip *chip = C166_SOC_GET_CLASS(soc)->chip;
+
+    soc->xbus_modules = g_new0(MemoryRegion, chip->xbus_windows_count);
+    for (size_t i = 0; i < chip->xbus_windows_count; i++) {
+        const C166ChipXbusWindow *window = &chip->xbus_windows[i];
+        MemoryRegion *modules = &soc->xbus_modules[i];
+        g_autofree char *name = g_strdup_printf("window%d", window->window);
+
+        memory_region_init(modules, OBJECT(soc), "c166-soc.xbus-modules", window->size);
+        object_property_set_link(OBJECT(soc_get_module(soc, "XBUS")), name, OBJECT(modules), &error_abort);
+    }
+}
+
+/* Finds the space where the register at the address lies, and its address there. */
+static MemoryRegion *soc_find_register_space(C166Soc *soc, uint32_t *address) {
+    const C166Chip *chip = C166_SOC_GET_CLASS(soc)->chip;
+
+    for (size_t i = 0; i < chip->xbus_windows_count; i++) {
+        const C166ChipXbusWindow *window = &chip->xbus_windows[i];
+
+        if (*address >= window->address && *address - window->address < window->size) {
+            *address -= window->address;
+            return &soc->xbus_modules[i];
+        }
+    }
+    return &soc->cpu->internal;
+}
+
+static uint64_t constant_read(void *opaque, hwaddr _offset, unsigned _size) {
+    const C166ChipConstant *constant = opaque;
+
+    return constant->value;
+}
+
+static void constant_write(void *_opaque, hwaddr _offset, uint64_t _value, unsigned _size) {
+}
+
+static const MemoryRegionOps constant_ops = {
+    .read = constant_read,
+    .write = constant_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .impl.min_access_size = 2,
+    .impl.max_access_size = 2,
+};
+
+static void soc_create_constants(C166Soc *soc) {
+    const C166Chip *chip = C166_SOC_GET_CLASS(soc)->chip;
+
+    debug_channel_init_device(&soc->dbg, DEVICE(soc));
+    soc->constants = g_new0(MemoryRegion, chip->constants_count);
+    for (size_t i = 0; i < chip->constants_count; i++) {
+        const C166ChipConstant *constant = &chip->constants[i];
+        uint32_t address = constant->address;
+        MemoryRegion *space = soc_find_register_space(soc, &address);
+
+        memory_region_init_io(&soc->constants[i], OBJECT(soc), &constant_ops, (void *) constant, constant->name, 2);
+        debug_channel_attach_mr(&soc->dbg, &soc->constants[i], constant->address);
+        memory_region_add_subregion_overlap(space, address, &soc->constants[i], IFX16_REGISTER_PRIORITY + 1);
     }
 }
 
@@ -80,7 +347,7 @@ static void soc_connect_power_down(C166Soc *soc) {
     qdev_connect_gpio_out_named(DEVICE(soc->cpu), "PWRDN", 0, qdev_get_gpio_in(splitter, 0));
 }
 
-static void soc_realize_modules(C166Soc *soc, Error **errp) {
+static bool soc_realize_modules(C166Soc *soc, Error **errp) {
     const C166Chip *chip = C166_SOC_GET_CLASS(soc)->chip;
     DeviceState *itc = soc_get_module(soc, "ITC");
 
@@ -89,30 +356,45 @@ static void soc_realize_modules(C166Soc *soc, Error **errp) {
         DeviceState *dev = soc_get_module(soc, module->name);
 
         if (!sysbus_realize(SYS_BUS_DEVICE(dev), errp))
-            return;
+            return false;
         for (size_t j = 0; j < module->mmio_count; j++) {
-            ifx16_module_map(IFX16_MODULE(dev), &soc->cpu->internal, module->mmio[j].offset, module->mmio[j].addr);
+            uint32_t address = module->mmio[j].addr;
+            MemoryRegion *space = soc_find_register_space(soc, &address);
+            ifx16_module_map(IFX16_MODULE(dev), space, module->mmio[j].offset, address);
         }
         for (size_t j = 0; j < module->irqs_count; j++)
             qdev_connect_gpio_out_named(dev, "irq", j, qdev_get_gpio_in_named(itc, "irq", module->irqs[j]));
     }
+    return true;
 }
 
 static void soc_realize(DeviceState *dev, Error **errp) {
     C166Soc *soc = C166_SOC(dev);
-    Object *cpu = object_new(soc->cpu_type);
 
+    if (!soc->cpu_type) {
+        error_setg(errp, "property 'cpu-type' must be set");
+        return;
+    }
+
+    Object *cpu = object_new(soc->cpu_type);
     object_property_add_child(OBJECT(soc), "cpu", cpu);
     object_unref(cpu);
     soc->cpu = C166_CPU(cpu);
 
     soc_connect_core(soc);
     soc_connect_power_down(soc);
+    soc_connect_wires(soc);
+    soc_connect_clocks(soc);
+    if (!soc_create_memory(soc, errp) || !qdev_realize(DEVICE(cpu), NULL, errp))
+        return;
 
-    if (qdev_realize(DEVICE(cpu), NULL, errp)) {
-        qemu_register_resettable(cpu);
-        soc_realize_modules(soc, errp);
-    }
+    qemu_register_resettable(cpu);
+    soc_create_xbus_modules(soc);
+    soc_create_constants(soc);
+    if (!soc_realize_modules(soc, errp) || !soc_resolve_nets(soc, errp))
+        return;
+    if (!soc->has_machine_memory)
+        soc_map_memory(soc, errp);
 }
 
 static void soc_set_nmi(void *opaque, int _n, int level) {
@@ -121,25 +403,53 @@ static void soc_set_nmi(void *opaque, int _n, int level) {
     qemu_set_irq(qdev_get_gpio_in_named(DEVICE(soc->cpu), "NMI", 0), level);
 }
 
+static void soc_handle_reset_request(void *opaque, int _n, int level) {
+    C166Soc *soc = opaque;
+
+    qemu_set_irq(soc->reset_request, level);
+}
+
+static void soc_init_nets(C166Soc *soc) {
+    const C166Chip *chip = C166_SOC_GET_CLASS(soc)->chip;
+
+    soc->nets = pin_net_list_new(OBJECT(soc), "nets");
+    for (size_t i = 0; i < chip->pads_count; i++)
+        pin_net_list_get(soc->nets, chip->pads[i].name);
+    for (size_t i = 0; i < chip->dedicated_pins_count; i++)
+        pin_net_list_get(soc->nets, chip->dedicated_pins[i].name);
+}
+
 static void soc_init(Object *obj) {
+    static const char *const clocks[] = { "FCPU", "FGPT", "FASC0" };
     C166Soc *soc = C166_SOC(obj);
     DeviceState *dev = DEVICE(obj);
+    const char *cpu_model = C166_SOC_GET_CLASS(soc)->chip->cpu_model;
 
-    soc->fcpu = qdev_init_clock_in(dev, "FCPU", NULL, NULL, 0);
-    soc->fgpt = qdev_init_clock_in(dev, "FGPT", NULL, NULL, 0);
+    if (cpu_model)
+        soc->cpu_type = g_strdup_printf(C166_CPU_TYPE_NAME("%s"), cpu_model);
+    for (size_t i = 0; i < ARRAY_SIZE(clocks); i++)
+        qdev_init_clock_in(dev, clocks[i], NULL, NULL, 0);
     qdev_init_gpio_in_named(dev, soc_set_nmi, "NMI", 1);
+    qdev_init_gpio_out_named(dev, &soc->reset_request, "RESET_REQUEST", 1);
     soc_create_modules(soc);
+    soc_init_nets(soc);
+    if (has_module(soc, "SCU")) {
+        qdev_connect_gpio_out_named(soc_get_module(soc, "SCU"), "RESET_REQUEST", 0,
+            qemu_allocate_irq(soc_handle_reset_request, soc, 0));
+    }
 }
 
 static const Property soc_properties[] = {
     DEFINE_PROP_STRING("cpu-type", C166Soc, cpu_type),
+    DEFINE_PROP_BOOL("machine-memory", C166Soc, has_machine_memory, false),
 };
 
 static void soc_class_init(ObjectClass *oc, const void *_data) {
     DeviceClass *dc = DEVICE_CLASS(oc);
 
     dc->realize = soc_realize;
-    dc->user_creatable = false;
+    BASE_SOC_CLASS(oc)->uarts = C166_UARTS;
+    BASE_SOC_CLASS(oc)->find_dedicated_pin = soc_find_dedicated_pin;
     device_class_set_props(dc, soc_properties);
 }
 
@@ -150,7 +460,7 @@ static void soc_chip_class_init(ObjectClass *oc, const void *data) {
 static const TypeInfo soc_types[] = {
     {
         .name = TYPE_C166_SOC,
-        .parent = TYPE_SYS_BUS_DEVICE,
+        .parent = TYPE_BASE_SOC,
         .instance_size = sizeof(C166Soc),
         .instance_init = soc_init,
         .class_size = sizeof(C166SocClass),

@@ -21,6 +21,7 @@ enum C166CsfrScope {
     CSFR_ALL,
     CSFR_WITHOUT_MAC,
     CSFR_WITH_MAC,
+    CSFR_WITH_CPUID,
 };
 
 struct C166Csfr {
@@ -34,6 +35,7 @@ typedef struct C166CsfrMmio {
 } C166CsfrMmio;
 
 static const C166Csfr csfr_table[] = {
+    { C166_CPUID, CSFR_WITH_CPUID },
     { C166_QX0, CSFR_WITH_MAC },
     { C166_QX1, CSFR_WITH_MAC },
     { C166_QR0, CSFR_WITH_MAC },
@@ -72,6 +74,8 @@ static bool csfr_exists(const C166Csfr *csfr, const C166Model *model) {
             return !model->has_mac;
         case CSFR_WITH_MAC:
             return model->has_mac;
+        case CSFR_WITH_CPUID:
+            return model->cpuid;
         case CSFR_ALL:
             break;
     }
@@ -168,12 +172,20 @@ void c166_update_stack_window(CPUC166State *env) {
     env->stack_base = 0xFBFF & ~env->stack_mask;
 }
 
+void c166_update_rom_location(CPUC166State *env) {
+    C166CPU *cpu = env_archcpu(env);
+
+    qemu_set_irq(cpu->rom_enable, !!(env->syscon & C166_SYSCON_ROMEN));
+    qemu_set_irq(cpu->rom_segment, !!(env->syscon & C166_SYSCON_ROMS1));
+}
+
 static void write_syscon(CPUC166State *env, uint32_t value) {
     if (env->is_config_locked)
         return;
     env->syscon = (value & SYSCON_WRITE_MASK) | SYSCON_WRCFG;
     env->is_segmented = !(env->syscon & C166_SYSCON_SGTDIS);
     c166_update_stack_window(env);
+    c166_update_rom_location(env);
 }
 
 static void write_cpucon1(CPUC166State *env, uint32_t value) {
@@ -188,15 +200,15 @@ static void write_cpucon2(CPUC166State *env, uint32_t value) {
         env->cpucon2 = value & CPUCON2_WRITE_MASK;
 }
 
-/* The class B flags are a part of the TB flags, so chained blocks must stop here. */
 static void write_tfr(CPUC166State *env, uint32_t value) {
     env->tfr = value & TFR_MASK;
     c166_update_interrupt(env);
-    cpu_exit(env_cpu(env));
 }
 
 uint32_t c166_read_csfr(CPUC166State *env, uint32_t addr) {
     switch (addr) {
+        case C166_CPUID:
+            return env->model->cpuid;
         case C166_DPP0:
         case C166_DPP1:
         case C166_DPP2:
@@ -248,6 +260,7 @@ void c166_write_csfr(CPUC166State *env, uint32_t addr, uint32_t value) {
         case C166_CSP:
             env->csp = value & 0xFF;
             break;
+        case C166_CPUID:
         case C166_ZEROS:
         case C166_ONES:
             break;

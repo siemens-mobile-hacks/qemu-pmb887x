@@ -9,13 +9,13 @@
 typedef struct Ifx16Mapping {
     MemoryRegion region;
     Ifx16Module *module;
+    const Ifx16ModuleClass *module_class;
     uint32_t offset;
 } Ifx16Mapping;
 
 static uint64_t module_read(void *opaque, hwaddr addr, unsigned size) {
     Ifx16Mapping *mapping = opaque;
-    Ifx16ModuleClass *mc = IFX16_MODULE_GET_CLASS(mapping->module);
-    uint32_t value = mc->read(mapping->module, mapping->offset + (addr & ~1));
+    uint32_t value = mapping->module_class->read(mapping->module, mapping->offset + (addr & ~1));
 
     return extract32(value, (addr & 1) * 8, size * 8);
 }
@@ -23,7 +23,7 @@ static uint64_t module_read(void *opaque, hwaddr addr, unsigned size) {
 /* A byte write keeps the other byte of the register. */
 static void module_write(void *opaque, hwaddr addr, uint64_t value, unsigned size) {
     Ifx16Mapping *mapping = opaque;
-    Ifx16ModuleClass *mc = IFX16_MODULE_GET_CLASS(mapping->module);
+    const Ifx16ModuleClass *mc = mapping->module_class;
     uint32_t offset = mapping->offset + (addr & ~1);
 
     if (size == 1)
@@ -59,6 +59,7 @@ void ifx16_module_map(Ifx16Module *module, MemoryRegion *space, uint32_t offset,
     Ifx16Mapping *mapping = g_new0(Ifx16Mapping, 1);
 
     mapping->module = module;
+    mapping->module_class = mc;
     mapping->offset = offset;
     memory_region_init_io(&mapping->region, OBJECT(module), &module_ops, mapping, window.name, window.size);
     debug_channel_attach_mr(&module->dbg, &mapping->region, offset);
@@ -135,6 +136,20 @@ void ifx16_counter_set(Ifx16Counter *counter, uint16_t count) {
     counter->count = count;
     counter->start = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     counter_schedule(counter);
+}
+
+void ifx16_counter_reload(Ifx16Counter *counter, uint16_t count) {
+    counter->count = count;
+    counter_schedule(counter);
+}
+
+void ifx16_counter_clock_event(Ifx16Counter *counter, ClockEvent event) {
+    if (event == ClockPreUpdate) {
+        counter->count = ifx16_counter_get(counter);
+        counter->start = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    } else {
+        counter_schedule(counter);
+    }
 }
 
 void ifx16_counter_configure(Ifx16Counter *counter, uint32_t divider, bool is_running, bool is_down) {

@@ -352,7 +352,7 @@ static TCGv_i32 load_sfr(DisasContext *ctx, uint32_t addr) {
     }
 }
 
-/* A write that can enable an interrupt or a trap ends the block. */
+/* A write that can enable an interrupt or a trap, or that moves the internal ROM, ends the block. */
 static void store_sfr(DisasContext *ctx, uint32_t addr, TCGv_i32 value) {
     TCGv_i32 field = tcg_temp_new_i32();
 
@@ -381,6 +381,7 @@ static void store_sfr(DisasContext *ctx, uint32_t addr, TCGv_i32 value) {
             set_mdriu();
             break;
         case C166_PSW:
+        case C166_SYSCON:
         case C166_TFR:
             ctx->base.is_jmp = DISAS_UPDATE;
             /* fall through */
@@ -1988,11 +1989,7 @@ static bool trans_NOP(DisasContext *_ctx, arg_NOP *_a) {
 }
 
 static void begin_ext(DisasContext *ctx, uint32_t count, uint32_t kept, uint32_t added) {
-    if (ctx->base.tb->flags & C166_TB_EXT_DISABLED) {
-        ctx->next_ext_state = 0;
-    } else {
-        ctx->next_ext_state = (ctx->ext_state & kept) | added | (count + 1);
-    }
+    ctx->next_ext_state = (ctx->ext_state & kept) | added | (count + 1);
 }
 
 static bool trans_ATOMIC(DisasContext *ctx, arg_ATOMIC *a) {

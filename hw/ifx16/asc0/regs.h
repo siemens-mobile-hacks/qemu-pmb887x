@@ -3,7 +3,7 @@
 #include "qemu/debug-regs.h"
 
 // ASC0
-// Asynchronous/synchronous serial interface 0 with FIFOs, autobaud detection and flow control
+// Asynchronous/synchronous serial interface with FIFOs, autobaud detection and flow control
 #define ASC0_IO_SIZE                    0x00010000
 /* Module identification */
 #define ASC0_ID                         0xF036

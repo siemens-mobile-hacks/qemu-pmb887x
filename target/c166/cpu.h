@@ -84,8 +84,6 @@ enum C166ExtMode {
 #define C166_EXT_ESFR 0x20
 #define C166_EXT_STATE 0x3F
 #define C166_TB_IDLE 0x40
-/* A pending class B trap flag disables the EXT instructions. */
-#define C166_TB_EXT_DISABLED 0x80
 
 typedef struct C166IrqController C166IrqController;
 typedef struct C166IrqControllerClass C166IrqControllerClass;
@@ -125,6 +123,8 @@ struct C166Model {
     bool clears_sfr_byte;
     /* EXTR also moves the bit-addressable RAM to the ESFR area. */
     bool extends_bit_ram;
+    /* Zero without the register CPUID. */
+    uint16_t cpuid;
 };
 
 /* The function byte of a CoXXX instruction other than a multiplication. */
@@ -271,6 +271,8 @@ struct ArchCPU {
     qemu_irq watchdog_disable;
     qemu_irq init_end;
     qemu_irq power_down;
+    qemu_irq rom_enable;
+    qemu_irq rom_segment;
 };
 
 struct C166CPUClass {
@@ -298,12 +300,12 @@ void c166_set_psw(CPUC166State *env, uint32_t value);
 void c166_commit_pending_psw(CPUC166State *env);
 void c166_set_psw_flags(CPUC166State *env, uint32_t value);
 void c166_update_stack_window(CPUC166State *env);
+void c166_update_rom_location(CPUC166State *env);
 void c166_set_cp(CPUC166State *env, uint32_t value);
 
 /* interrupt.c */
 void c166_cpu_do_interrupt(CPUState *cs);
 bool c166_cpu_exec_interrupt(CPUState *cs, int interrupt_request);
-bool c166_has_class_b_flag(const CPUC166State *env);
 void c166_update_interrupt(CPUC166State *env);
 G_NORETURN void c166_cpu_do_unaligned_access(
     CPUState *cs,
