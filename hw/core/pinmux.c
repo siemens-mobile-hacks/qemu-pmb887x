@@ -55,6 +55,16 @@ static PinPadFunction *pin_pad_find_output(PinPad *pad, int alt) {
     return NULL;
 }
 
+static PinPadFunction *pin_pad_find_input(PinPad *pad, int alt) {
+    for (guint i = 0; i < pad->functions->len; i++) {
+        PinPadFunction *function = &g_array_index(pad->functions, PinPadFunction, i);
+
+        if (function->input && function->alt == alt)
+            return function;
+    }
+    return NULL;
+}
+
 static int pin_pad_get_pull_level(PinPad *pad) {
     switch (pad->selection.pull) {
         case PIN_PAD_PULL_UP:
@@ -177,7 +187,7 @@ bool pin_pad_add_function(
     }
     if (has_input)
         function.input = qdev_get_gpio_in_named(dev, line, n);
-    if (has_output && object_dynamic_cast(OBJECT(dev), TYPE_PIN_LEVEL_SOURCE))
+    if (object_dynamic_cast(OBJECT(dev), TYPE_PIN_LEVEL_SOURCE))
         function.level_source = PIN_LEVEL_SOURCE(dev);
     function.line = g_strdup(line);
     g_array_append_val(pad->functions, function);
@@ -188,6 +198,10 @@ bool pin_pad_add_function(
         split_irq_connect_gpio_out(dev, line, n, output);
     }
     return true;
+}
+
+bool pin_pad_has_output(PinPad *pad, int alt) {
+    return pin_pad_find_output(pad, alt) != NULL;
 }
 
 void pin_pad_select(PinPad *pad, const PinPadSelection *selection) {
@@ -215,18 +229,30 @@ void pin_pad_add_notifier(PinPad *pad, Notifier *notifier) {
     notifier_list_add(&pad->notifiers, notifier);
 }
 
-int pin_pad_get_level(PinPad *pad) {
+static int pin_pad_get_waveform_level(PinPad *pad) {
+    int64_t now_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     PinPadFunction *output = pin_pad_get_driving_output(pad);
 
     if (output && output->level_source) {
         PinLevelSourceClass *klass = PIN_LEVEL_SOURCE_GET_CLASS(output->level_source);
-        int level = klass->get_level(output->level_source, output->line, output->n,
-            qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 
-        if (level >= 0)
-            return level;
+        return klass->get_level(output->level_source, output->line, output->n, now_ns);
     }
-    return pad->net_level;
+
+    PinPadFunction *input = pad->selection.output_enable ? NULL : pin_pad_find_input(pad, pad->selection.input_alt);
+    if (input && input->level_source) {
+        PinLevelSourceClass *klass = PIN_LEVEL_SOURCE_GET_CLASS(input->level_source);
+
+        if (klass->get_input_level)
+            return klass->get_input_level(input->level_source, input->line, input->n, now_ns);
+    }
+    return -1;
+}
+
+int pin_pad_get_level(PinPad *pad) {
+    int level = pin_pad_get_waveform_level(pad);
+
+    return level >= 0 ? level : pad->net_level;
 }
 
 PinPad *pin_pad_new(Object *owner, const char *name) {
