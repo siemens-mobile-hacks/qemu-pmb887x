@@ -58,6 +58,17 @@ bool gsm_modem_is_registered(GsmModem *s) {
     return s->sim.state == SIM_STATE_READY && s->functionality == 1;
 }
 
+void gsm_modem_update_registration(GsmModem *s) {
+    GsmModemClass *klass = GSM_MODEM_GET_CLASS(s);
+    bool is_registered = gsm_modem_is_registered(s);
+
+    if (is_registered == s->is_reported_registered)
+        return;
+    s->is_reported_registered = is_registered;
+    if (klass->handle_registration)
+        klass->handle_registration(s, is_registered);
+}
+
 static AtResult coroutine_fn gsm_modem_reply_text(const AtCommand *command, GString *response, const char *text) {
     if (command->form != AT_FORM_TEST)
         g_string_append_printf(response, "%s\r\n", text);
@@ -205,6 +216,7 @@ static AtResult coroutine_fn gsm_handle_cfun(GsmModemChannel *channel, const AtC
             } else if (was_off) {
                 sim_access_start(&s->sim);
             }
+            gsm_modem_update_registration(s);
             return at_ok();
     }
 }

@@ -255,6 +255,7 @@ struct GsmModem {
     uint8_t functionality;
     bool is_card_reported_present;
     bool is_usb_cable_connected;
+    bool is_reported_registered;
 
     char *manufacturer;
     char *model;
@@ -303,6 +304,7 @@ struct GsmModemClass {
     uint64_t data_dlcis;
     void (*receive_data)(GsmModem *s, uint8_t dlci, const uint8_t *data, size_t size);
     void (*handle_sim_state)(GsmModem *s, enum SimAccessState state);
+    void (*handle_registration)(GsmModem *s, bool is_registered);
     void (*reset)(GsmModem *s);
 };
 
@@ -333,6 +335,7 @@ extern const size_t gsm_modem_gprs_commands_count;
 
 void gsm_modem_reset_channel_settings(GsmModemChannel *channel);
 bool gsm_modem_is_registered(GsmModem *s);
+void gsm_modem_update_registration(GsmModem *s);
 void gsm_modem_get_local_time(GsmModem *s, struct tm *tm);
 AtResult coroutine_fn gsm_modem_handle_pdp_context(
     GsmModemChannel *channel,

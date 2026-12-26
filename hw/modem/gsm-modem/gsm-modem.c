@@ -305,6 +305,7 @@ static void gsm_modem_handle_sim_state(void *opaque, enum SimAccessState state) 
     DEBUG_LOG(&s->dbg, "SIM state %d\n", state);
     if (klass->handle_sim_state)
         klass->handle_sim_state(s, state);
+    gsm_modem_update_registration(s);
 }
 
 /* The modem sends at the rate of the last character it received. */
@@ -355,6 +356,7 @@ static void gsm_modem_reset(void *opaque) {
     }
     s->ccm = 0;
     s->functionality = 1;
+    s->is_reported_registered = false;
     s->is_usat_active = false;
     s->is_gprs_attached = false;
     s->audio_device = 0;
