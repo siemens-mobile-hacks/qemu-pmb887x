@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 
+#include "system/rtc.h"
+
 #include "gsm-modem.h"
 
 #define TYPE_SX1_MODEM "sx1-modem"
@@ -31,6 +33,20 @@ OBJECT_DECLARE_SIMPLE_TYPE(Sx1Modem, SX1_MODEM)
 #define SX1_MODEM_IPC_MAX_DATA 14
 #define SX1_MODEM_IPC_STATUS_REPLY 0x30
 #define SX1_MODEM_IPC_STATUS_INDICATION 0xFF
+
+/* doc/sx1.ipc.ods, RtcTransfer and RtcSetup: the time as 16-bit words in this order. */
+enum Sx1ModemRtcField {
+    SX1_MODEM_RTC_SECOND,
+    SX1_MODEM_RTC_MINUTE,
+    SX1_MODEM_RTC_HOUR,
+    SX1_MODEM_RTC_DAY,
+    SX1_MODEM_RTC_MONTH,
+    SX1_MODEM_RTC_YEAR,
+    SX1_MODEM_RTC_WEEKDAY,
+    SX1_MODEM_RTC_FIELDS,
+};
+
+#define SX1_MODEM_RTC_SIZE (SX1_MODEM_RTC_FIELDS * sizeof(uint16_t))
 
 enum Sx1ModemIpcDestination {
     SX1_MODEM_IPC_DEST_MODEM = 0,
@@ -89,6 +105,7 @@ enum Sx1ModemIpcPowerupCommand {
     SX1_MODEM_IPC_POWERUP_STARTUP_REASON = 0x04,
     SX1_MODEM_IPC_POWERUP_HIDDEN_RESET = 0x06,
     SX1_MODEM_IPC_POWERUP_GET_SW_STARTUP_REASON = 0x08,
+    SX1_MODEM_IPC_POWERUP_RTC_SETUP = 0x09,
     SX1_MODEM_IPC_POWERUP_INDICATION_OBSERVER_OK = 0x0B,
 };
 
@@ -149,15 +166,58 @@ static void sx1_modem_send_ipc(
     gsm_modem_send(s, dlci, frame, SX1_MODEM_IPC_HEADER_SIZE + message->size);
 }
 
-/* doc/sx1.ipc.ods, RtcTransfer: second, minute, hour, day, month, year and day of the week as 16-bit words. */
 static size_t sx1_modem_encode_rtc(GsmModem *s, uint8_t *data) {
     struct tm tm;
 
     gsm_modem_get_local_time(s, &tm);
-    uint16_t fields[] = { tm.tm_sec, tm.tm_min, tm.tm_hour, tm.tm_mday, tm.tm_mon + 1, tm.tm_year + 1900, tm.tm_wday };
-    for (size_t i = 0; i < ARRAY_SIZE(fields); i++)
+    uint16_t fields[SX1_MODEM_RTC_FIELDS] = {
+        [SX1_MODEM_RTC_SECOND] = tm.tm_sec,
+        [SX1_MODEM_RTC_MINUTE] = tm.tm_min,
+        [SX1_MODEM_RTC_HOUR] = tm.tm_hour,
+        [SX1_MODEM_RTC_DAY] = tm.tm_mday,
+        [SX1_MODEM_RTC_MONTH] = tm.tm_mon + 1,
+        [SX1_MODEM_RTC_YEAR] = tm.tm_year + 1900,
+        [SX1_MODEM_RTC_WEEKDAY] = tm.tm_wday,
+    };
+    for (size_t i = 0; i < SX1_MODEM_RTC_FIELDS; i++)
         stw_le_p(&data[i * sizeof(uint16_t)], fields[i]);
-    return sizeof(fields);
+    return SX1_MODEM_RTC_SIZE;
+}
+
+/*
+ * doc/sx1.ipc.ods, RtcSetup: the fields of RtcTransfer and one more octet, which the SX1 Symbian image sets to 0x0C;
+ * its meaning is not known. The day of the week follows from the date.
+ */
+static void sx1_modem_handle_rtc_setup(GsmModem *s, const uint8_t *data, size_t size) {
+    if (size < SX1_MODEM_RTC_SIZE) {
+        DEBUG_GUEST_ERROR(&s->dbg, "RTC setup of %zu octets\n", size);
+        return;
+    }
+
+    unsigned second = lduw_le_p(&data[SX1_MODEM_RTC_SECOND * sizeof(uint16_t)]);
+    unsigned minute = lduw_le_p(&data[SX1_MODEM_RTC_MINUTE * sizeof(uint16_t)]);
+    unsigned hour = lduw_le_p(&data[SX1_MODEM_RTC_HOUR * sizeof(uint16_t)]);
+    unsigned day = lduw_le_p(&data[SX1_MODEM_RTC_DAY * sizeof(uint16_t)]);
+    unsigned month = lduw_le_p(&data[SX1_MODEM_RTC_MONTH * sizeof(uint16_t)]);
+    unsigned year = lduw_le_p(&data[SX1_MODEM_RTC_YEAR * sizeof(uint16_t)]);
+    bool is_date_valid = second <= 59 && minute <= 59 && hour <= 23 && day >= 1 && day <= 31 && month >= 1 &&
+        month <= 12 && year >= 1900;
+    if (!is_date_valid) {
+        DEBUG_GUEST_ERROR(&s->dbg, "RTC setup %u-%u-%u %u:%u:%u\n", year, month, day, hour, minute, second);
+        return;
+    }
+
+    struct tm tm = {
+        .tm_sec = second,
+        .tm_min = minute,
+        .tm_hour = hour,
+        .tm_mday = day,
+        .tm_mon = month - 1,
+        .tm_year = year - 1900,
+    };
+    s->clock_offset_s = qemu_timedate_diff(&tm);
+    if (size > SX1_MODEM_RTC_SIZE)
+        DEBUG_LOG(&s->dbg, "RTC setup octet %02x\n", data[SX1_MODEM_RTC_SIZE]);
 }
 
 static Sx1ModemIpcMessage sx1_modem_get_ipc_reply(GsmModem *s, uint8_t group, uint8_t command) {
@@ -200,6 +260,9 @@ static void sx1_modem_handle_ipc_request(GsmModem *s, const uint8_t *message, si
         DEBUG_UNIMP(&s->dbg, "IPC message to %02x\n", message[0]);
         return;
     }
+
+    if (group == SX1_MODEM_IPC_GROUP_POWERUP && command == SX1_MODEM_IPC_POWERUP_RTC_SETUP)
+        sx1_modem_handle_rtc_setup(s, &message[SX1_MODEM_IPC_HEADER_SIZE], size - SX1_MODEM_IPC_HEADER_SIZE);
 
     Sx1ModemIpcMessage reply = sx1_modem_get_ipc_reply(s, group, command);
     sx1_modem_send_ipc(s, SX1_MODEM_IPC_REQUEST_DLCI, SX1_MODEM_IPC_DEST_OMAP, SX1_MODEM_IPC_STATUS_REPLY, &reply);
