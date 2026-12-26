@@ -41,6 +41,7 @@ static void test_pins_init(Object *obj) {
     qdev_init_gpio_in_named(dev, test_pins_handle_in, "IN", TEST_LINES);
     qdev_init_gpio_out_named(dev, &pins->io_out, "IO", 1);
     qdev_init_gpio_in_named(dev, test_pins_handle_io, "IO", 1);
+    pin_switch_init_lines(dev, "SW", 3);
     for (int i = 0; i < TEST_LINES; i++)
         pins->in[i] = -1;
     pins->io_in = -1;
@@ -308,6 +309,58 @@ static void test_errors(void) {
     test_board_cleanup(&board);
 }
 
+/* A closed key gives a released column the pull-up of its row; a column driven low pulls the row low. */
+static void test_switch_pull(void) {
+    TestBoard board;
+    test_board_init(&board);
+    PinNet *row = pin_net_list_get(board.nets, "ROW");
+    PinNet *column = pin_net_list_get(board.nets, "COLUMN");
+    PinSwitch *key = pin_switch_new(DEVICE(board.a), "SW0", "SW1");
+
+    pin_net_pull(row, true);
+    test_attach(row, board.a, "SW0", 0);
+    test_attach(row, board.b, "IN", 0);
+    test_attach(column, board.a, "SW1", 0);
+    test_attach(column, board.a, "OUT", 0);
+    test_attach(column, board.b, "IN", 1);
+    pin_net_list_realize(board.nets, &error_abort);
+    g_assert_cmpint(board.b->in[0], ==, 1);
+    g_assert_cmpint(board.b->in[1], ==, -1);
+
+    pin_switch_set_closed(key, true);
+    g_assert_cmpint(board.b->in[1], ==, 1);
+    qemu_set_irq(board.a->out[0], 0);
+    g_assert_cmpint(board.b->in[0], ==, 0);
+    pin_switch_set_closed(key, false);
+    g_assert_cmpint(board.b->in[0], ==, 1);
+    g_assert_cmpint(board.b->in[1], ==, 0);
+    test_board_cleanup(&board);
+}
+
+/* A key to GND pulls its row low; the tie is not driven by the key. A switch line without a switch is attachable. */
+static void test_switch_tie(void) {
+    TestBoard board;
+    test_board_init(&board);
+    PinNet *gnd = pin_net_list_get(board.nets, "GND");
+    PinNet *row = pin_net_list_get(board.nets, "ROW");
+    PinSwitch *key = pin_switch_new(DEVICE(board.a), "SW0", "SW1");
+
+    pin_net_tie(gnd, false);
+    pin_net_pull(row, true);
+    test_attach(gnd, board.a, "SW0", 0);
+    test_attach(row, board.a, "SW1", 0);
+    test_attach(row, board.a, "SW2", 0);
+    test_attach(row, board.b, "IN", 0);
+    pin_net_list_realize(board.nets, &error_abort);
+    g_assert_cmpint(board.b->in[0], ==, 1);
+
+    pin_switch_set_closed(key, true);
+    g_assert_cmpint(board.b->in[0], ==, 0);
+    pin_switch_set_closed(key, false);
+    g_assert_cmpint(board.b->in[0], ==, 1);
+    test_board_cleanup(&board);
+}
+
 int main(int argc, char **argv) {
     g_test_init(&argc, &argv, NULL);
     module_call_init(MODULE_INIT_QOM);
@@ -325,5 +378,7 @@ int main(int argc, char **argv) {
     g_test_add_func("/pin-net/names", test_names);
     g_test_add_func("/pin-net/device-line", test_device_line);
     g_test_add_func("/pin-net/errors", test_errors);
+    g_test_add_func("/pin-net/switch-pull", test_switch_pull);
+    g_test_add_func("/pin-net/switch-tie", test_switch_tie);
     return g_test_run();
 }

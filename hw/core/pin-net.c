@@ -6,9 +6,13 @@
 #include "hw/core/pin-net.h"
 #include "hw/core/split-irq.h"
 #include "qapi/error.h"
+#include "qemu/cutils.h"
+#include "qemu/log.h"
 #include "qemu/module.h"
 
 typedef struct PinNetMember PinNetMember;
+typedef struct PinNetDrive PinNetDrive;
+typedef struct PinNetSwitchBinding PinNetSwitchBinding;
 
 struct PinNetMember {
     DeviceState *dev;
@@ -31,8 +35,36 @@ struct PinNet {
     int pull;
     PinNet *pull_supply;
     GPtrArray *pulled_nets;
+    GPtrArray *switches;
     NotifierList notifiers;
     int level;
+};
+
+struct PinSwitchLines {
+    Object parent_obj;
+    char *prefix;
+    unsigned count;
+};
+
+struct PinSwitch {
+    Object parent_obj;
+    char *lines[2];
+    PinNet *nets[2];
+    bool is_closed;
+};
+
+/* The levels, as BIT(level), that the members of joined nets set in each class of strength. */
+struct PinNetDrive {
+    uint8_t ties;
+    uint8_t strong;
+    uint8_t pulls;
+    uint8_t weak;
+    bool is_leaking_low;
+};
+
+struct PinNetSwitchBinding {
+    PinNet *net;
+    const char *line;
 };
 
 struct PinNetList {
@@ -46,52 +78,88 @@ static void pin_net_member_clear(gpointer data) {
     g_free(member->line);
 }
 
-static int pin_net_and_levels(PinNet *net, uint8_t low, uint8_t high) {
-    bool driven = false;
-
-    for (guint i = 0; i < net->driver_levels->len; i++) {
-        uint8_t driver = g_array_index(net->driver_levels, uint8_t, i);
-
-        if (driver == low)
-            return 0;
-        driven |= driver == high;
-    }
-    return driven ? 1 : -1;
-}
-
-static bool pin_net_has_level(PinNet *net, uint8_t level) {
-    for (guint i = 0; i < net->driver_levels->len; i++) {
-        if (g_array_index(net->driver_levels, uint8_t, i) == level)
-            return true;
-    }
-    return false;
-}
-
 static int pin_net_get_pull(PinNet *net) {
     return net->pull_supply ? net->pull_supply->level : net->pull;
 }
 
-static int pin_net_resolve_level(PinNet *net) {
-    if (net->tie >= 0)
-        return net->tie;
-
-    int level = pin_net_and_levels(net, PIN_NET_LOW, PIN_NET_HIGH);
+static void pin_net_add_level(uint8_t *levels, int level) {
     if (level >= 0)
-        return level;
-    level = pin_net_get_pull(net);
-    if (level >= 0)
-        return level;
-    level = pin_net_and_levels(net, PIN_NET_WEAK_LOW, PIN_NET_WEAK_HIGH);
-    if (level >= 0)
-        return level;
-    if (pin_net_has_level(net, PIN_NET_LEAK_LOW))
-        return 0;
-    return net->level;
+        *levels |= BIT(level);
 }
 
-static void pin_net_update(PinNet *net) {
-    int level = pin_net_resolve_level(net);
+static int pin_net_and_levels(uint8_t levels) {
+    if (levels & BIT(0))
+        return 0;
+    if (levels & BIT(1))
+        return 1;
+    return -1;
+}
 
+static void pin_net_add_drive(PinNetDrive *drive, PinNet *net) {
+    pin_net_add_level(&drive->ties, net->tie);
+    pin_net_add_level(&drive->pulls, pin_net_get_pull(net));
+    for (guint i = 0; i < net->driver_levels->len; i++) {
+        switch (g_array_index(net->driver_levels, uint8_t, i)) {
+            case PIN_NET_LOW:
+                pin_net_add_level(&drive->strong, 0);
+                break;
+            case PIN_NET_HIGH:
+                pin_net_add_level(&drive->strong, 1);
+                break;
+            case PIN_NET_WEAK_LOW:
+                pin_net_add_level(&drive->weak, 0);
+                break;
+            case PIN_NET_WEAK_HIGH:
+                pin_net_add_level(&drive->weak, 1);
+                break;
+            case PIN_NET_LEAK_LOW:
+                drive->is_leaking_low = true;
+                break;
+        }
+    }
+}
+
+static int pin_net_resolve_drive(const PinNetDrive *drive) {
+    const uint8_t classes[] = { drive->ties, drive->strong, drive->pulls, drive->weak };
+
+    for (size_t i = 0; i < ARRAY_SIZE(classes); i++) {
+        int level = pin_net_and_levels(classes[i]);
+        if (level >= 0)
+            return level;
+    }
+    return drive->is_leaking_low ? 0 : -1;
+}
+
+static int pin_net_resolve(PinNet *net, PinNet **nets, guint count) {
+    PinNetDrive drive = { 0 };
+
+    for (guint i = 0; i < count; i++)
+        pin_net_add_drive(&drive, nets[i]);
+
+    bool is_shorted = drive.ties == (BIT(0) | BIT(1)) || (drive.ties && (drive.strong & ~drive.ties));
+    if (is_shorted)
+        qemu_log_mask(LOG_GUEST_ERROR, "Net '%s': a tie to GND or VCC meets the other level\n", pin_net_get_label(net));
+    return pin_net_resolve_drive(&drive);
+}
+
+static void pin_net_collect_group(PinNet *net, GPtrArray *group) {
+    g_ptr_array_add(group, net);
+    for (guint i = 0; i < group->len; i++) {
+        PinNet *member = g_ptr_array_index(group, i);
+
+        for (guint j = 0; j < member->switches->len; j++) {
+            PinSwitch *sw = g_ptr_array_index(member->switches, j);
+            PinNet *other = sw->nets[0] == member ? sw->nets[1] : sw->nets[0];
+
+            if (sw->is_closed && other && !g_ptr_array_find(group, other, NULL))
+                g_ptr_array_add(group, other);
+        }
+    }
+}
+
+static void pin_net_update(PinNet *net);
+
+static void pin_net_set_level(PinNet *net, int level) {
     if (!net->realized || level < 0 || level == net->level)
         return;
     net->level = level;
@@ -102,6 +170,19 @@ static void pin_net_update(PinNet *net) {
     notifier_list_notify(&net->notifiers, net);
 }
 
+static void pin_net_update(PinNet *net) {
+    if (!net->switches->len) {
+        pin_net_set_level(net, pin_net_resolve(net, &net, 1));
+        return;
+    }
+
+    g_autoptr(GPtrArray) group = g_ptr_array_new();
+    pin_net_collect_group(net, group);
+    int level = pin_net_resolve(net, (PinNet **) group->pdata, group->len);
+    for (guint i = 0; i < group->len; i++)
+        pin_net_set_level(g_ptr_array_index(group, i), level);
+}
+
 static void pin_net_handle_driver(void *opaque, int n, int level) {
     PinNet *net = opaque;
 
@@ -110,22 +191,57 @@ static void pin_net_handle_driver(void *opaque, int n, int level) {
     pin_net_update(net);
 }
 
+static int pin_net_find_switch_line(Object *child, void *opaque) {
+    PinSwitchLines *lines = (PinSwitchLines *) object_dynamic_cast(child, TYPE_PIN_SWITCH_LINES);
+    const char *line = opaque;
+    unsigned index;
+
+    if (!lines || !g_str_has_prefix(line, lines->prefix))
+        return 0;
+    const char *digits = line + strlen(lines->prefix);
+    if (!g_ascii_isdigit(digits[0]) || qemu_strtoui(digits, NULL, 10, &index) < 0)
+        return 0;
+    return index < lines->count;
+}
+
+static int pin_net_bind_switch(Object *child, void *opaque) {
+    PinSwitch *sw = (PinSwitch *) object_dynamic_cast(child, TYPE_PIN_SWITCH);
+    PinNetSwitchBinding *binding = opaque;
+
+    if (!sw)
+        return 0;
+    for (size_t i = 0; i < ARRAY_SIZE(sw->lines); i++) {
+        if (strcmp(sw->lines[i], binding->line) != 0)
+            continue;
+        sw->nets[i] = binding->net;
+        g_ptr_array_add(binding->net->switches, sw);
+    }
+    return 0;
+}
+
 bool pin_net_attach(PinNet *net, DeviceState *dev, const char *line, int n, Error **errp) {
     bool has_output = qdev_has_gpio_out_named(dev, line, n);
+    bool is_switch_line = false;
     PinNetMember member = {
         .dev = dev,
         .n = n,
     };
 
-    if (n == 0)
+    if (n == 0) {
         member.clock = qdev_find_clock(dev, line, &member.clock_output);
-    if (!qdev_has_gpio_in_named(dev, line, n) && !has_output && !member.clock) {
+        is_switch_line = object_child_foreach(OBJECT(dev), pin_net_find_switch_line, (void *) line);
+    }
+    if (!qdev_has_gpio_in_named(dev, line, n) && !has_output && !member.clock && !is_switch_line) {
         error_setg(errp, "Device '%s' has no GPIO line '%s[%d]' for net '%s'",
             object_get_typename(OBJECT(dev)), line, n, net->name);
         return false;
     }
     member.line = g_strdup(line);
     g_array_append_val(net->members, member);
+    if (is_switch_line) {
+        PinNetSwitchBinding binding = { .net = net, .line = line };
+        object_child_foreach(OBJECT(dev), pin_net_bind_switch, &binding);
+    }
     if (has_output) {
         uint8_t released = PIN_NET_RELEASED;
         qemu_irq driver = qemu_allocate_irq(pin_net_handle_driver, net, net->drivers->len);
@@ -220,7 +336,8 @@ static bool pin_net_realize(PinNet *net, Error **errp) {
         error_setg(errp, "Net '%s' is tied to %s and also driven", net->name, net->tie ? "VCC" : "GND");
         return false;
     }
-    if (net->receivers->len && !drivers && net->tie < 0 && net->pull < 0 && !net->pull_supply) {
+    bool has_source = drivers || net->tie >= 0 || net->pull >= 0 || net->pull_supply || net->switches->len;
+    if (net->receivers->len && !has_source) {
         error_setg(errp, "Net '%s' has inputs but no driver", net->name);
         return false;
     }
@@ -247,6 +364,35 @@ bool pin_net_list_realize(PinNetList *list, Error **errp) {
         return false;
     }
     return true;
+}
+
+void pin_switch_init_lines(DeviceState *dev, const char *prefix, unsigned count) {
+    PinSwitchLines *lines = PIN_SWITCH_LINES(object_new(TYPE_PIN_SWITCH_LINES));
+
+    lines->prefix = g_strdup(prefix);
+    lines->count = count;
+    object_property_add_child(OBJECT(dev), "switch-lines[*]", OBJECT(lines));
+    object_unref(OBJECT(lines));
+}
+
+PinSwitch *pin_switch_new(DeviceState *dev, const char *line_a, const char *line_b) {
+    PinSwitch *sw = PIN_SWITCH(object_new(TYPE_PIN_SWITCH));
+
+    sw->lines[0] = g_strdup(line_a);
+    sw->lines[1] = g_strdup(line_b);
+    object_property_add_child(OBJECT(dev), "switch[*]", OBJECT(sw));
+    object_unref(OBJECT(sw));
+    return sw;
+}
+
+void pin_switch_set_closed(PinSwitch *sw, bool is_closed) {
+    if (is_closed == sw->is_closed)
+        return;
+    sw->is_closed = is_closed;
+    for (size_t i = 0; i < ARRAY_SIZE(sw->nets); i++) {
+        if (sw->nets[i])
+            pin_net_update(sw->nets[i]);
+    }
 }
 
 PinNetList *pin_net_list_new(Object *owner, const char *name) {
@@ -334,6 +480,7 @@ static void pin_net_init(Object *obj) {
     net->drivers = g_ptr_array_new_with_free_func((GDestroyNotify) qemu_free_irq);
     net->receivers = g_ptr_array_new();
     net->pulled_nets = g_ptr_array_new();
+    net->switches = g_ptr_array_new();
     notifier_list_init(&net->notifiers);
     net->tie = -1;
     net->pull = -1;
@@ -348,8 +495,20 @@ static void pin_net_finalize(Object *obj) {
     g_array_free(net->driver_levels, true);
     g_ptr_array_free(net->receivers, true);
     g_ptr_array_free(net->pulled_nets, true);
+    g_ptr_array_free(net->switches, true);
     g_free(net->name);
     g_free(net->label);
+}
+
+static void pin_switch_lines_finalize(Object *obj) {
+    g_free(PIN_SWITCH_LINES(obj)->prefix);
+}
+
+static void pin_switch_finalize(Object *obj) {
+    PinSwitch *sw = PIN_SWITCH(obj);
+
+    g_free(sw->lines[0]);
+    g_free(sw->lines[1]);
 }
 
 static void pin_net_list_init(Object *obj) {
@@ -376,6 +535,18 @@ static const TypeInfo pin_net_types[] = {
         .instance_size = sizeof(PinNet),
         .instance_init = pin_net_init,
         .instance_finalize = pin_net_finalize,
+    },
+    {
+        .name = TYPE_PIN_SWITCH_LINES,
+        .parent = TYPE_OBJECT,
+        .instance_size = sizeof(PinSwitchLines),
+        .instance_finalize = pin_switch_lines_finalize,
+    },
+    {
+        .name = TYPE_PIN_SWITCH,
+        .parent = TYPE_OBJECT,
+        .instance_size = sizeof(PinSwitch),
+        .instance_finalize = pin_switch_finalize,
     },
     {
         .name = TYPE_PIN_NET_LIST,

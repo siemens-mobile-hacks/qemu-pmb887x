@@ -16,6 +16,12 @@
  * then the weak levels that model the pull resistors inside pads, then the
  * leakage of a pad that has discharged the net. A released driver does not
  * affect the net, and a net with no defined level keeps its last one.
+ *
+ * A closed switch joins two nets into one: the level is resolved from the
+ * members of all nets that closed switches connect, and a tie to GND or VCC
+ * is stronger than every driver. A strong driver against a tie, or two ties
+ * to different levels, is a short circuit: the tie keeps its level, and of
+ * two ties the one to GND wins.
  */
 enum PinNetLevel {
     PIN_NET_LOW = 0,
@@ -31,6 +37,12 @@ OBJECT_DECLARE_SIMPLE_TYPE(PinNet, PIN_NET)
 
 #define TYPE_PIN_NET_LIST "pin-net-list"
 OBJECT_DECLARE_SIMPLE_TYPE(PinNetList, PIN_NET_LIST)
+
+#define TYPE_PIN_SWITCH "pin-switch"
+OBJECT_DECLARE_SIMPLE_TYPE(PinSwitch, PIN_SWITCH)
+
+#define TYPE_PIN_SWITCH_LINES "pin-switch-lines"
+OBJECT_DECLARE_SIMPLE_TYPE(PinSwitchLines, PIN_SWITCH_LINES)
 
 /*
  * A device without state between its lines, such as a logic gate, tells what
@@ -51,6 +63,26 @@ struct PinLogicClass {
     /* Calls @get_input for every input that @line depends on, whatever their levels. */
     bool (*get_output)(PinLogic *logic, const char *line, PinLogicGetInput *get_input, void *opaque);
 };
+
+/**
+ * pin_switch_init_lines: give @dev the lines @prefix0 to @prefix<@count - 1>
+ * that only its switches connect, such as the wires of a key matrix.
+ *
+ * The lines can be attached to nets like GPIO lines.
+ */
+void pin_switch_init_lines(DeviceState *dev, const char *prefix, unsigned count);
+
+/**
+ * pin_switch_new: create an open switch of @dev between its lines @line_a and @line_b.
+ *
+ * Create the switch before the lines are attached to nets.
+ */
+PinSwitch *pin_switch_new(DeviceState *dev, const char *line_a, const char *line_b);
+
+/**
+ * pin_switch_set_closed: close or open @sw.
+ */
+void pin_switch_set_closed(PinSwitch *sw, bool is_closed);
 
 /**
  * pin_net_list_new: create the nets of @owner as its child @name.
@@ -95,10 +127,10 @@ const char *pin_net_get_label(PinNet *net);
 /**
  * pin_net_attach: connect GPIO line @line[@n] of @dev to @net.
  *
- * The line must exist as an input, an output or both, or be a clock of
- * @dev (with @n 0). An output drives the net from now on; inputs receive its
- * level once the list is realized. The one clock output of a net feeds all
- * its clock inputs.
+ * The line must exist as an input, an output or both, or be a clock or a
+ * switch line of @dev (with @n 0). An output drives the net from now on;
+ * inputs receive its level once the list is realized. The one clock output of
+ * a net feeds all its clock inputs.
  */
 bool pin_net_attach(PinNet *net, DeviceState *dev, const char *line, int n, Error **errp);
 
@@ -135,9 +167,9 @@ void pin_net_add_notifier(PinNet *net, Notifier *notifier);
 /**
  * pin_net_list_realize: validate and wire every net of @list.
  *
- * A net with receivers needs a driver, a tie or a pull, and a tied net
- * cannot have drivers. Receivers get the current level of every net with a
- * defined level, including levels its drivers set before.
+ * A net with receivers needs a driver, a tie, a pull or a switch, and a tied
+ * net cannot have drivers of its own. Receivers get the current level of
+ * every net with a defined level, including levels its drivers set before.
  */
 bool pin_net_list_realize(PinNetList *list, Error **errp);
 
