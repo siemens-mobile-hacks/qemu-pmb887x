@@ -2,6 +2,7 @@
 #include "qemu/osdep.h"
 
 #include "system/rtc.h"
+#include "system/runstate.h"
 
 #include "gsm-modem.h"
 
@@ -74,6 +75,13 @@ enum Sx1ModemIpcGroup {
     SX1_MODEM_IPC_GROUP_BAT = 4,
     SX1_MODEM_IPC_GROUP_RSSI = 7,
     SX1_MODEM_IPC_GROUP_POWERUP = 9,
+    SX1_MODEM_IPC_GROUP_POWEROFF = 10,
+};
+
+enum Sx1ModemIpcPoweroffCommand {
+    SX1_MODEM_IPC_POWEROFF_SWITCH_OFF = 0x01,
+    SX1_MODEM_IPC_POWEROFF_HIDDEN_RESET = 0x02,
+    SX1_MODEM_IPC_POWEROFF_SET_SW_STARTUP_REASON = 0x04,
 };
 
 enum Sx1ModemIpcRagbagCommand {
@@ -126,8 +134,10 @@ static const Sx1ModemIpcMessage sx1_modem_ipc_replies[] = {
     { SX1_MODEM_IPC_GROUP_POWERUP, SX1_MODEM_IPC_POWERUP_RTC_CHECK, 1, { 0x00 } },
     { SX1_MODEM_IPC_GROUP_POWERUP, SX1_MODEM_IPC_POWERUP_STARTUP_REASON, 2, { 0x00, 0x00 } },
     { SX1_MODEM_IPC_GROUP_POWERUP, SX1_MODEM_IPC_POWERUP_HIDDEN_RESET, 1, { 0x00 } },
-    { SX1_MODEM_IPC_GROUP_POWERUP, SX1_MODEM_IPC_POWERUP_GET_SW_STARTUP_REASON, 2, { 0x64, 0x00 } },
 };
+
+/* doc/sx1.ipc.ods: the software startup reason a real SX1 reports. */
+#define SX1_MODEM_IPC_DEFAULT_SW_STARTUP_REASON 0x64
 
 /*
  * The indications that doc/sx1.ipc.ods records for a ready SIM: SIM state 7 and a SIM owned by the user. The other
@@ -151,6 +161,8 @@ static const Sx1ModemIpcMessage sx1_modem_ipc_indications[] = {
 struct Sx1Modem {
     GsmModem parent_obj;
     bool is_observer_ready;
+    /* The modem keeps its settings across a reset of the application processor. */
+    uint16_t sw_startup_reason;
 };
 
 static void sx1_modem_send_ipc(
@@ -229,6 +241,11 @@ static Sx1ModemIpcMessage sx1_modem_get_ipc_reply(GsmModem *s, uint8_t group, ui
         reply.size = sx1_modem_encode_rtc(s, reply.data);
         return reply;
     }
+    if (group == SX1_MODEM_IPC_GROUP_POWERUP && command == SX1_MODEM_IPC_POWERUP_GET_SW_STARTUP_REASON) {
+        reply.size = sizeof(uint16_t);
+        stw_le_p(reply.data, SX1_MODEM(s)->sw_startup_reason);
+        return reply;
+    }
     for (size_t i = 0; i < ARRAY_SIZE(sx1_modem_ipc_replies); i++) {
         if (sx1_modem_ipc_replies[i].group == group && sx1_modem_ipc_replies[i].command == command)
             return sx1_modem_ipc_replies[i];
@@ -255,10 +272,53 @@ static void sx1_modem_report_sim(GsmModem *s) {
         sx1_modem_send_indication(s, &sx1_modem_ipc_sim_ready[i]);
 }
 
+static bool sx1_modem_has_ipc_data(GsmModem *s, uint8_t group, uint8_t command, size_t size, size_t needed) {
+    if (size >= needed)
+        return true;
+    DEBUG_GUEST_ERROR(&s->dbg, "IPC group %02x command %02x with %zu octets\n", group, command, size);
+    return false;
+}
+
+/* The settings a request writes; the modem applies them before it replies. */
+static void sx1_modem_apply_request(GsmModem *s, uint8_t group, uint8_t command, const uint8_t *data, size_t size) {
+    switch (group) {
+        case SX1_MODEM_IPC_GROUP_POWERUP:
+            if (command == SX1_MODEM_IPC_POWERUP_RTC_SETUP)
+                sx1_modem_handle_rtc_setup(s, data, size);
+            break;
+        case SX1_MODEM_IPC_GROUP_POWEROFF:
+            if (command == SX1_MODEM_IPC_POWEROFF_SET_SW_STARTUP_REASON &&
+                sx1_modem_has_ipc_data(s, group, command, size, sizeof(uint16_t))) {
+                SX1_MODEM(s)->sw_startup_reason = lduw_le_p(data);
+            }
+            break;
+    }
+}
+
 /*
- * doc/sx1.ipc.ods, Startup: the modem answers a ping request and then sends its ping response as an indication;
- * the other indications follow once the DSY reports its indication observer ready.
+ * The actions that follow the reply to a request. doc/sx1.ipc.ods, Startup: the modem answers a ping request and then
+ * sends its ping response as an indication; the other indications follow once the DSY reports its indication observer
+ * ready.
  */
+static void sx1_modem_finish_request(GsmModem *s, uint8_t group, uint8_t command) {
+    if (group == SX1_MODEM_IPC_GROUP_POWERUP && command == SX1_MODEM_IPC_POWERUP_PING_REQ) {
+        Sx1ModemIpcMessage ping = { group, SX1_MODEM_IPC_POWERUP_PING_RES };
+        sx1_modem_send_indication(s, &ping);
+    }
+    /* The power supply of the modem powers and resets the application processor, so the modem carries these out. */
+    if (group == SX1_MODEM_IPC_GROUP_POWEROFF && command == SX1_MODEM_IPC_POWEROFF_SWITCH_OFF)
+        qemu_system_shutdown_request(SHUTDOWN_CAUSE_GUEST_SHUTDOWN);
+    if (group == SX1_MODEM_IPC_GROUP_POWEROFF && command == SX1_MODEM_IPC_POWEROFF_HIDDEN_RESET)
+        qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+    if (group == SX1_MODEM_IPC_GROUP_POWERUP && command == SX1_MODEM_IPC_POWERUP_INDICATION_OBSERVER_OK) {
+        SX1_MODEM(s)->is_observer_ready = true;
+        sx1_modem_report_sim(s);
+        for (size_t i = 0; i < ARRAY_SIZE(sx1_modem_ipc_indications); i++)
+            sx1_modem_send_indication(s, &sx1_modem_ipc_indications[i]);
+        sx1_modem_report_network_bars(s, gsm_modem_is_registered(s));
+    }
+}
+
 static void sx1_modem_handle_ipc_request(GsmModem *s, const uint8_t *message, size_t size) {
     uint8_t group = message[1];
     uint8_t command = message[2];
@@ -270,23 +330,10 @@ static void sx1_modem_handle_ipc_request(GsmModem *s, const uint8_t *message, si
         return;
     }
 
-    if (group == SX1_MODEM_IPC_GROUP_POWERUP && command == SX1_MODEM_IPC_POWERUP_RTC_SETUP)
-        sx1_modem_handle_rtc_setup(s, &message[SX1_MODEM_IPC_HEADER_SIZE], size - SX1_MODEM_IPC_HEADER_SIZE);
-
+    sx1_modem_apply_request(s, group, command, &message[SX1_MODEM_IPC_HEADER_SIZE], size - SX1_MODEM_IPC_HEADER_SIZE);
     Sx1ModemIpcMessage reply = sx1_modem_get_ipc_reply(s, group, command);
     sx1_modem_send_ipc(s, SX1_MODEM_IPC_REQUEST_DLCI, SX1_MODEM_IPC_DEST_OMAP, SX1_MODEM_IPC_STATUS_REPLY, &reply);
-
-    if (group == SX1_MODEM_IPC_GROUP_POWERUP && command == SX1_MODEM_IPC_POWERUP_PING_REQ) {
-        Sx1ModemIpcMessage ping = { group, SX1_MODEM_IPC_POWERUP_PING_RES };
-        sx1_modem_send_indication(s, &ping);
-    }
-    if (group == SX1_MODEM_IPC_GROUP_POWERUP && command == SX1_MODEM_IPC_POWERUP_INDICATION_OBSERVER_OK) {
-        SX1_MODEM(s)->is_observer_ready = true;
-        sx1_modem_report_sim(s);
-        for (size_t i = 0; i < ARRAY_SIZE(sx1_modem_ipc_indications); i++)
-            sx1_modem_send_indication(s, &sx1_modem_ipc_indications[i]);
-        sx1_modem_report_network_bars(s, gsm_modem_is_registered(s));
-    }
+    sx1_modem_finish_request(s, group, command);
 }
 
 static const char *sx1_modem_get_sound_command_name(uint8_t group, uint8_t command) {
@@ -373,6 +420,7 @@ static void sx1_modem_handle_vdd_charge(void *opaque, int _id, int level) {
 }
 
 static void sx1_modem_init(Object *obj) {
+    SX1_MODEM(obj)->sw_startup_reason = SX1_MODEM_IPC_DEFAULT_SW_STARTUP_REASON;
     qdev_init_gpio_in_named(DEVICE(obj), sx1_modem_handle_vdd_charge, "VDD_CHARGE", 1);
 }
 
