@@ -1,0 +1,5 @@
+config MSM6250_SOC
+    bool
+    depends on TCG && ARM
+    select BASE_SOC
+    select PIN_GROUP
