@@ -20,14 +20,14 @@ static const uint16_t super10_csfrs[] = {
 };
 
 /* The debugger must not disturb the state that software sees. */
-static uint32_t read_csfr(CPUC166State *env, uint32_t addr) {
-    return addr == C166_MDL ? env->mdl : c166_read_csfr(env, addr);
+static uint32_t read_csfr(CPUC166State *env, uint32_t reg) {
+    return reg == C166_MDL ? env->mdl : c166_read_csfr(env, reg);
 }
 
-static void write_csfr(CPUC166State *env, uint32_t addr, uint32_t value) {
+static void write_csfr(CPUC166State *env, uint32_t reg, uint32_t value) {
     bool is_config_locked = env->is_config_locked;
 
-    switch (addr) {
+    switch (reg) {
         case C166_CSP:
             env->pc = c166_make_pc(value, env->pc);
             env->csp = env->pc >> 16;
@@ -41,7 +41,7 @@ static void write_csfr(CPUC166State *env, uint32_t addr, uint32_t value) {
         default:
             c166_commit_pending_psw(env);
             env->is_config_locked = false;
-            c166_write_csfr(env, addr, value);
+            c166_write_csfr(env, reg, value);
             env->is_config_locked = is_config_locked;
             break;
     }

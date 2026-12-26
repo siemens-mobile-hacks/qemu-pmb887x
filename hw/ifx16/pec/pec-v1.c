@@ -65,10 +65,6 @@ static void pec_write(Ifx16Module *module, uint32_t offset, uint32_t value) {
     qemu_irq_pulse(p->update);
 }
 
-static Ifx16Window pec_get_window(uint32_t offset) {
-    return (Ifx16Window) { g_strdup_printf("c166-pec.sfr%02x", (offset - 0xFE00) / 2), 2 };
-}
-
 static void pec_reset_hold(Object *obj, ResetType _type) {
     C166Pec *p = C166_PEC(obj);
 
@@ -96,7 +92,6 @@ static void pec_class_init(ObjectClass *oc, const void *_data) {
     mc->regs = &c166_pecv1_debug_regs;
     mc->read = pec_read;
     mc->write = pec_write;
-    mc->get_window = pec_get_window;
     uc->find_channel = pec_find_channel;
     uc->transfer = pec_transfer;
     RESETTABLE_CLASS(oc)->phases.hold = pec_reset_hold;

@@ -4,16 +4,16 @@
 
 // PECv1
 // Peripheral event controller of the C166 and C167
-#define PECv1_IO_SIZE           0x00010000
+#define PECv1_IO_SIZE           0x00000012
 /* Channel control */
-#define PECv1_PECC0             0xFEC0
-#define PECv1_PECC1             0xFEC2
-#define PECv1_PECC2             0xFEC4
-#define PECv1_PECC3             0xFEC6
-#define PECv1_PECC4             0xFEC8
-#define PECv1_PECC5             0xFECA
-#define PECv1_PECC6             0xFECC
-#define PECv1_PECC7             0xFECE
+#define PECv1_PECC0             0x00
+#define PECv1_PECC1             0x02
+#define PECv1_PECC2             0x04
+#define PECv1_PECC3             0x06
+#define PECv1_PECC4             0x08
+#define PECv1_PECC5             0x0A
+#define PECv1_PECC6             0x0C
+#define PECv1_PECC7             0x0E
 #define PECv1_PECC_COUNT        (0xFF << 0)  // Transfer count
 #define PECv1_PECC_COUNT_SHIFT  0
 #define PECv1_PECC_BWT          (1 << 8)     // Byte transfer

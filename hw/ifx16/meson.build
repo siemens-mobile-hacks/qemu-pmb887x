@@ -10,7 +10,7 @@ c166_ss.add(when: 'CONFIG_C166_SOC', if_true: files(
   'port/port.c', 'port/regs.c',
   'scu/regs.c', 'scu/scu.c',
   'soc/chips.c', 'soc/soc.c', 'soc/unknown.c',
-  'wdt/regs.c', 'wdt/regs-v2.c', 'wdt/wdt.c',
+  'wdt/regs.c', 'wdt/wdt.c',
   'xbus/regs.c', 'xbus/xbus.c',
 ))
 c166_ss.add(when: 'CONFIG_C166_TEST', if_true: files(

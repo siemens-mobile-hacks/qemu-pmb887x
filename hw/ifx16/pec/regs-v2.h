@@ -4,32 +4,32 @@
 
 // PECv2
 // Peripheral event controller of the C166S V1
-#define PECv2_IO_SIZE               0x00010000
+#define PECv2_IO_SIZE               0x00000200
 /* Extended transfer count of the even channels 8-14 */
-#define PECv2_PECXC8_0              0xFEB0
-#define PECv2_PECXC8_1              0xFEB2
-#define PECv2_PECXC8_2              0xFEB4
-#define PECv2_PECXC8_3              0xFEB6
+#define PECv2_PECXC8_0              0x00
+#define PECv2_PECXC8_1              0x02
+#define PECv2_PECXC8_2              0x04
+#define PECv2_PECXC8_3              0x06
 
 /* Segment pointers of the channels 12-15 */
-#define PECv2_PECSN12_0             0xFEB8
-#define PECv2_PECSN12_1             0xFEBA
-#define PECv2_PECSN12_2             0xFEBC
-#define PECv2_PECSN12_3             0xFEBE
+#define PECv2_PECSN12_0             0x08
+#define PECv2_PECSN12_1             0x0A
+#define PECv2_PECSN12_2             0x0C
+#define PECv2_PECSN12_3             0x0E
 #define PECv2_PECSN12__SRC          (0xFF << 0)  // Source segment
 #define PECv2_PECSN12__SRC_SHIFT    0
 #define PECv2_PECSN12__DST          (0xFF << 8)  // Destination segment
 #define PECv2_PECSN12__DST_SHIFT    8
 
 /* Control of the channels 0-7 */
-#define PECv2_PECC0_0               0xFEC0
-#define PECv2_PECC0_1               0xFEC2
-#define PECv2_PECC0_2               0xFEC4
-#define PECv2_PECC0_3               0xFEC6
-#define PECv2_PECC0_4               0xFEC8
-#define PECv2_PECC0_5               0xFECA
-#define PECv2_PECC0_6               0xFECC
-#define PECv2_PECC0_7               0xFECE
+#define PECv2_PECC0_0               0x10
+#define PECv2_PECC0_1               0x12
+#define PECv2_PECC0_2               0x14
+#define PECv2_PECC0_3               0x16
+#define PECv2_PECC0_4               0x18
+#define PECv2_PECC0_5               0x1A
+#define PECv2_PECC0_6               0x1C
+#define PECv2_PECC0_7               0x1E
 #define PECv2_PECC0__COUNT          (0xFF << 0)  // Transfer count
 #define PECv2_PECC0__COUNT_SHIFT    0
 #define PECv2_PECC0__BWT            (1 << 8)     // Byte transfer
@@ -49,34 +49,34 @@
 #define PECv2_PECC0__PT_SHIFT       15
 
 /* Segment pointers of the channels 0-7 */
-#define PECv2_PECSN0_0              0xFED0
-#define PECv2_PECSN0_1              0xFED2
-#define PECv2_PECSN0_2              0xFED4
-#define PECv2_PECSN0_3              0xFED6
-#define PECv2_PECSN0_4              0xFED8
-#define PECv2_PECSN0_5              0xFEDA
-#define PECv2_PECSN0_6              0xFEDC
-#define PECv2_PECSN0_7              0xFEDE
+#define PECv2_PECSN0_0              0x20
+#define PECv2_PECSN0_1              0x22
+#define PECv2_PECSN0_2              0x24
+#define PECv2_PECSN0_3              0x26
+#define PECv2_PECSN0_4              0x28
+#define PECv2_PECSN0_5              0x2A
+#define PECv2_PECSN0_6              0x2C
+#define PECv2_PECSN0_7              0x2E
 #define PECv2_PECSN0__SRC           (0xFF << 0)  // Source segment
 #define PECv2_PECSN0__SRC_SHIFT     0
 #define PECv2_PECSN0__DST           (0xFF << 8)  // Destination segment
 #define PECv2_PECSN0__DST_SHIFT     8
 
 /* Segment pointers of the channels 8-11 */
-#define PECv2_PECSN8_0              0xFEE0
-#define PECv2_PECSN8_1              0xFEE2
-#define PECv2_PECSN8_2              0xFEE4
-#define PECv2_PECSN8_3              0xFEE6
+#define PECv2_PECSN8_0              0x30
+#define PECv2_PECSN8_1              0x32
+#define PECv2_PECSN8_2              0x34
+#define PECv2_PECSN8_3              0x36
 #define PECv2_PECSN8__SRC           (0xFF << 0)  // Source segment
 #define PECv2_PECSN8__SRC_SHIFT     0
 #define PECv2_PECSN8__DST           (0xFF << 8)  // Destination segment
 #define PECv2_PECSN8__DST_SHIFT     8
 
 /* Control of the channels 8-11 */
-#define PECv2_PECC8_0               0xFEE8
-#define PECv2_PECC8_1               0xFEEA
-#define PECv2_PECC8_2               0xFEEC
-#define PECv2_PECC8_3               0xFEEE
+#define PECv2_PECC8_0               0x38
+#define PECv2_PECC8_1               0x3A
+#define PECv2_PECC8_2               0x3C
+#define PECv2_PECC8_3               0x3E
 #define PECv2_PECC8__COUNT          (0xFF << 0)  // Transfer count
 #define PECv2_PECC8__COUNT_SHIFT    0
 #define PECv2_PECC8__BWT            (1 << 8)     // Byte transfer
@@ -94,16 +94,16 @@
 #define PECv2_PECC8__EOPINT_SHIFT   14
 
 /* Extended transfer count of the even channels 0-6 */
-#define PECv2_PECXC0_0              0xFEF0
-#define PECv2_PECXC0_1              0xFEF2
-#define PECv2_PECXC0_2              0xFEF4
-#define PECv2_PECXC0_3              0xFEF6
+#define PECv2_PECXC0_0              0x40
+#define PECv2_PECXC0_1              0x42
+#define PECv2_PECXC0_2              0x44
+#define PECv2_PECXC0_3              0x46
 
 /* Control of the channels 12-15 */
-#define PECv2_PECC12_0              0xFEF8
-#define PECv2_PECC12_1              0xFEFA
-#define PECv2_PECC12_2              0xFEFC
-#define PECv2_PECC12_3              0xFEFE
+#define PECv2_PECC12_0              0x48
+#define PECv2_PECC12_1              0x4A
+#define PECv2_PECC12_2              0x4C
+#define PECv2_PECC12_3              0x4E
 #define PECv2_PECC12__COUNT         (0xFF << 0)  // Transfer count
 #define PECv2_PECC12__COUNT_SHIFT   0
 #define PECv2_PECC12__BWT           (1 << 8)     // Byte transfer
@@ -121,7 +121,7 @@
 #define PECv2_PECC12__EOPINT_SHIFT  14
 
 /* End of PEC interrupts of the channels 0-7 */
-#define PECv2_PECISNC               0xFFA8
+#define PECv2_PECISNC               0xF8
 #define PECv2_PECISNC_C0IE          (1 << 0)     // Channel 0 interrupt enable
 #define PECv2_PECISNC_C0IE_SHIFT    0
 #define PECv2_PECISNC_C0IR          (1 << 1)     // Channel 0 interrupt request
@@ -156,7 +156,7 @@
 #define PECv2_PECISNC_C7IR_SHIFT    15
 
 /* End of PEC interrupts of the channels 8-15 */
-#define PECv2_PECXISNC              0xFFBA
+#define PECv2_PECXISNC              0x10A
 #define PECv2_PECXISNC_C8IE         (1 << 0)     // Channel 8 interrupt enable
 #define PECv2_PECXISNC_C8IE_SHIFT   0
 #define PECv2_PECXISNC_C8IR         (1 << 1)     // Channel 8 interrupt request

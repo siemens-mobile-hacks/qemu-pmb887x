@@ -25,13 +25,13 @@ enum C166CsfrScope {
 };
 
 struct C166Csfr {
-    uint16_t addr;
+    uint16_t reg;
     enum C166CsfrScope scope;
 };
 
 typedef struct C166CsfrMmio {
     CPUC166State *env;
-    uint32_t addr;
+    uint32_t reg;
 } C166CsfrMmio;
 
 static const C166Csfr csfr_table[] = {
@@ -82,9 +82,9 @@ static bool csfr_exists(const C166Csfr *csfr, const C166Model *model) {
     return true;
 }
 
-bool c166_has_csfr(const C166Model *model, uint32_t addr) {
+bool c166_has_csfr(const C166Model *model, uint32_t reg) {
     for (int i = 0; i < ARRAY_SIZE(csfr_table); i++) {
-        if (csfr_table[i].addr == addr)
+        if (csfr_table[i].reg == reg)
             return csfr_exists(&csfr_table[i], model);
     }
     return false;
@@ -205,15 +205,15 @@ static void write_tfr(CPUC166State *env, uint32_t value) {
     c166_update_interrupt(env);
 }
 
-uint32_t c166_read_csfr(CPUC166State *env, uint32_t addr) {
-    switch (addr) {
+uint32_t c166_read_csfr(CPUC166State *env, uint32_t reg) {
+    switch (reg) {
         case C166_CPUID:
             return env->model->cpuid;
         case C166_DPP0:
         case C166_DPP1:
         case C166_DPP2:
         case C166_DPP3:
-            return env->dpp_base[(addr - C166_DPP0) / 2] >> 14;
+            return env->dpp_base[(reg - C166_DPP0) / 2] >> 14;
         case C166_CSP:
             return env->csp;
         case C166_MDH:
@@ -246,16 +246,16 @@ uint32_t c166_read_csfr(CPUC166State *env, uint32_t addr) {
         case C166_TFR:
             return env->tfr;
     }
-    return c166_mac_read(env, addr);
+    return c166_mac_read(env, reg);
 }
 
-void c166_write_csfr(CPUC166State *env, uint32_t addr, uint32_t value) {
-    switch (addr) {
+void c166_write_csfr(CPUC166State *env, uint32_t reg, uint32_t value) {
+    switch (reg) {
         case C166_DPP0:
         case C166_DPP1:
         case C166_DPP2:
         case C166_DPP3:
-            env->dpp_base[(addr - C166_DPP0) / 2] = (value & C166_DPP_PN) << 14;
+            env->dpp_base[(reg - C166_DPP0) / 2] = (value & C166_DPP_PN) << 14;
             break;
         case C166_CSP:
             env->csp = value & 0xFF;
@@ -304,14 +304,14 @@ void c166_write_csfr(CPUC166State *env, uint32_t addr, uint32_t value) {
             write_tfr(env, value);
             break;
         default:
-            c166_mac_write(env, addr, value);
+            c166_mac_write(env, reg, value);
             break;
     }
 }
 
 static uint64_t csfr_mmio_read(void *opaque, hwaddr offset, unsigned size) {
     C166CsfrMmio *mmio = opaque;
-    uint32_t value = c166_read_csfr(mmio->env, mmio->addr);
+    uint32_t value = c166_read_csfr(mmio->env, mmio->reg);
 
     return extract32(value, offset * 8, size * 8);
 }
@@ -328,13 +328,13 @@ static void csfr_mmio_write(void *opaque, hwaddr offset, uint64_t value, unsigne
     CPUC166State *env = mmio->env;
 
     value <<= offset * 8;
-    if (mmio->addr == C166_PSW) {
+    if (mmio->reg == C166_PSW) {
         postpone_psw_write(env, value);
         return;
     }
     if (size == 1 && !env->model->clears_sfr_byte)
-        value |= c166_read_csfr(env, mmio->addr) & (0xFF00 >> (offset * 8));
-    c166_write_csfr(env, mmio->addr, value);
+        value |= c166_read_csfr(env, mmio->reg) & (0xFF00 >> (offset * 8));
+    c166_write_csfr(env, mmio->reg, value);
 }
 
 static const MemoryRegionOps csfr_mmio_ops = {
@@ -361,10 +361,12 @@ void c166_cpu_init_csfr(C166CPU *cpu) {
         if (!csfr_exists(&csfr_table[i], cpu->env.model))
             continue;
 
-        g_autofree char *name = csfr_region_name(csfr_table[i].addr);
-        mmio[i] = (C166CsfrMmio) { &cpu->env, csfr_table[i].addr };
+        uint32_t reg = csfr_table[i].reg;
+        uint32_t addr = C166_ESFR_BASE + reg;
+        g_autofree char *name = csfr_region_name(addr);
+        mmio[i] = (C166CsfrMmio) { &cpu->env, reg };
         memory_region_init_io(&cpu->csfr[i], OBJECT(cpu), &csfr_mmio_ops, &mmio[i], name, 2);
-        debug_channel_attach_mr(&cpu->dbg, &cpu->csfr[i], csfr_table[i].addr);
-        memory_region_add_subregion_overlap(&cpu->internal, csfr_table[i].addr, &cpu->csfr[i], CSFR_PRIORITY);
+        debug_channel_attach_mr(&cpu->dbg, &cpu->csfr[i], reg);
+        memory_region_add_subregion_overlap(&cpu->internal, addr, &cpu->csfr[i], CSFR_PRIORITY);
     }
 }

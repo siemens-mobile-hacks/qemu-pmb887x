@@ -14,6 +14,8 @@
 #undef HELPER_H
 
 #define SHORT_GPR_BASE 0xF0
+#define PSW_ADDR (C166_ESFR_BASE + C166_PSW)
+#define SP_ADDR (C166_ESFR_BASE + C166_SP)
 
 /* env->pc is stale: look up the next block through env. */
 #define DISAS_UPDATE DISAS_TARGET_0
@@ -331,12 +333,13 @@ static TCGv_i32 load_mdl(void) {
 }
 
 static TCGv_i32 load_sfr(DisasContext *ctx, uint32_t addr) {
+    uint32_t reg = addr - C166_ESFR_BASE;
     TCGv_i32 value;
 
-    if (!c166_has_csfr(ctx->env->model, addr))
+    if (!c166_has_csfr(ctx->env->model, reg))
         return load_data(tcg_constant_i32(addr), false);
 
-    switch (addr) {
+    switch (reg) {
         case C166_ZEROS:
             return tcg_constant_i32(0);
         case C166_ONES:
@@ -347,30 +350,31 @@ static TCGv_i32 load_sfr(DisasContext *ctx, uint32_t addr) {
             return load_env(offsetof(CPUC166State, mdh));
         default:
             value = tcg_temp_new_i32();
-            gen_helper_read_csfr(value, tcg_env, tcg_constant_i32(addr));
+            gen_helper_read_csfr(value, tcg_env, tcg_constant_i32(reg));
             return value;
     }
 }
 
 /* A write that can enable an interrupt or a trap, or that moves the internal ROM, ends the block. */
 static void store_sfr(DisasContext *ctx, uint32_t addr, TCGv_i32 value) {
+    uint32_t reg = addr - C166_ESFR_BASE;
     TCGv_i32 field = tcg_temp_new_i32();
 
-    if (!c166_has_csfr(ctx->env->model, addr)) {
+    if (!c166_has_csfr(ctx->env->model, reg)) {
         store_data(tcg_constant_i32(addr), value, false);
         if (addr < C166_IRAM_BASE || addr >= C166_IRAM_END)
             ctx->base.is_jmp = DISAS_UPDATE;
         return;
     }
 
-    switch (addr) {
+    switch (reg) {
         case C166_DPP0:
         case C166_DPP1:
         case C166_DPP2:
         case C166_DPP3:
             tcg_gen_andi_i32(field, value, C166_DPP_PN);
             tcg_gen_shli_i32(field, field, 14);
-            tcg_gen_st_i32(field, tcg_env, offsetof(CPUC166State, dpp_base[(addr - C166_DPP0) / 2]));
+            tcg_gen_st_i32(field, tcg_env, offsetof(CPUC166State, dpp_base[(reg - C166_DPP0) / 2]));
             break;
         case C166_MDL:
             tcg_gen_st_i32(value, tcg_env, offsetof(CPUC166State, mdl));
@@ -386,7 +390,7 @@ static void store_sfr(DisasContext *ctx, uint32_t addr, TCGv_i32 value) {
             ctx->base.is_jmp = DISAS_UPDATE;
             /* fall through */
         default:
-            gen_helper_write_csfr(tcg_env, tcg_constant_i32(addr), value);
+            gen_helper_write_csfr(tcg_env, tcg_constant_i32(reg), value);
             break;
     }
 }
@@ -417,9 +421,9 @@ static TCGv_i32 load_short_sized(DisasContext *ctx, ShortOperand operand, bool i
 static void store_sfr_byte(DisasContext *ctx, uint32_t addr, TCGv_i32 value) {
     const C166Model *model = ctx->env->model;
 
-    if (model->clears_sfr_byte || addr == C166_PSW) {
+    if (model->clears_sfr_byte || addr == PSW_ADDR) {
         store_sfr(ctx, addr, value);
-    } else if (c166_has_csfr(model, addr)) {
+    } else if (c166_has_csfr(model, addr - C166_ESFR_BASE)) {
         TCGv_i32 merged = tcg_temp_new_i32();
         tcg_gen_deposit_i32(merged, load_sfr(ctx, addr), value, 0, 8);
         store_sfr(ctx, addr, merged);
@@ -440,7 +444,7 @@ static void store_short_sized(DisasContext *ctx, ShortOperand operand, TCGv_i32 
 }
 
 static void select_destination(DisasContext *ctx, ShortOperand operand) {
-    ctx->is_psw_written = !operand.is_gpr && operand.addr == C166_PSW;
+    ctx->is_psw_written = !operand.is_gpr && operand.addr == PSW_ADDR;
 }
 
 /* Flags */
@@ -835,7 +839,7 @@ static bool execute_alu_reg(DisasContext *ctx, enum C166AluOp op, uint32_t reg, 
 
     select_destination(ctx, operand);
     store_short_sized(ctx, operand, execute_alu(ctx, op, a, b, is_byte), is_byte);
-    if (!operand.is_gpr && operand.addr == C166_SP)
+    if (!operand.is_gpr && operand.addr == SP_ADDR)
         check_sp_change(ctx, op);
     return true;
 }
@@ -885,9 +889,9 @@ static bool trans_ALU_mr(DisasContext *ctx, arg_ALU_mr *a) {
     TCGv_i32 value = load_data(addr, a->byte);
 
     store_data(addr, execute_alu(ctx, a->op, value, b, a->byte), a->byte);
-    if ((a->mem & 0x3FFF) == (C166_SP & 0x3FFF)) {
+    if ((a->mem & 0x3FFF) == (SP_ADDR & 0x3FFF)) {
         TCGLabel *is_other_address = gen_new_label();
-        tcg_gen_brcondi_i32(TCG_COND_NE, addr, C166_SP, is_other_address);
+        tcg_gen_brcondi_i32(TCG_COND_NE, addr, SP_ADDR, is_other_address);
         check_sp_change(ctx, a->op);
         gen_set_label(is_other_address);
     }

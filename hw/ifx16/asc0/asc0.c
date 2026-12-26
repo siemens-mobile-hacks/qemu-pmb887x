@@ -18,9 +18,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(C166Asc0, C166_ASC0)
 
 enum Asc0Irq {
     ASC0_IRQ_TX,
+    ASC0_IRQ_TBUF,
     ASC0_IRQ_RX,
     ASC0_IRQ_ERR,
-    ASC0_IRQ_TB,
     ASC0_IRQ_ABSTART,
     ASC0_IRQ_ABDET,
     ASC0_IRQ_CTS,
@@ -70,7 +70,7 @@ struct C166Asc0 {
     uint16_t tbuf;
     uint16_t bg;
     uint16_t fdv;
-    uint16_t pwm;
+    uint16_t pmw;
     uint16_t rxfcon;
     uint16_t txfcon;
     uint16_t tmo;
@@ -81,23 +81,23 @@ struct C166Asc0 {
 };
 
 static uint32_t prescaler_clocks(const C166Asc0 *p) {
-    if (p->con & ASC0_CON_FDE)
+    if (p->con & USART_CON_FDE)
         return 1;
-    return p->con & ASC0_CON_BRS_DIV3 ? 3 : 2;
+    return p->con & USART_CON_BRS_DIV3 ? 3 : 2;
 }
 
 static uint64_t bits_to_ns(const C166Asc0 *p, uint32_t bits) {
-    uint32_t divider = p->fdv & ASC0_FDV_FD_VALUE;
-    uint64_t clocks = (uint64_t) bits * ASC0_BIT_SAMPLES * ((p->bg & ASC0_BG_BR_VALUE) + 1) * prescaler_clocks(p);
+    uint32_t divider = p->fdv & USART_FDV_FD_VALUE;
+    uint64_t clocks = (uint64_t) bits * ASC0_BIT_SAMPLES * ((p->bg & USART_BG_BR_VALUE) + 1) * prescaler_clocks(p);
 
-    if ((p->con & ASC0_CON_FDE) && divider)
+    if ((p->con & USART_CON_FDE) && divider)
         clocks = clocks * ASC0_FDV_RANGE / divider;
     return MAX(clock_ticks_to_ns(p->clock, clocks), 1);
 }
 
 static uint16_t add_parity(const C166Asc0 *p, uint16_t value, int data_bits) {
     uint16_t data = extract32(value, 0, data_bits);
-    uint16_t parity = (ctpop16(data) & 1) ^ !!(p->con & ASC0_CON_ODD);
+    uint16_t parity = (ctpop16(data) & 1) ^ !!(p->con & USART_CON_ODD);
 
     return data | (parity << data_bits);
 }
@@ -106,16 +106,16 @@ static Asc0Frame make_frame(const C166Asc0 *p, uint16_t value, int64_t start_ns)
     Asc0Frame frame = { .start_ns = start_ns };
     int data_bits = 8;
 
-    switch (p->con & ASC0_CON_M) {
-        case ASC0_CON_M_ASYNC_PARITY_7BIT:
+    switch (p->con & USART_CON_M) {
+        case USART_CON_M_ASYNC_PARITY_7BIT:
             frame.value = add_parity(p, value, 7);
             break;
-        case ASC0_CON_M_ASYNC_PARITY_8BIT:
+        case USART_CON_M_ASYNC_PARITY_8BIT:
             frame.value = add_parity(p, value, 8);
             data_bits = 9;
             break;
-        case ASC0_CON_M_ASYNC_9BIT:
-        case ASC0_CON_M_ASYNC_WAKE_UP_8BIT:
+        case USART_CON_M_ASYNC_9BIT:
+        case USART_CON_M_ASYNC_WAKE_UP_8BIT:
             frame.value = value & 0x1FF;
             data_bits = 9;
             break;
@@ -124,7 +124,7 @@ static Asc0Frame make_frame(const C166Asc0 *p, uint16_t value, int64_t start_ns)
             break;
     }
 
-    int stop_bits = p->con & ASC0_CON_STP ? 2 : 1;
+    int stop_bits = p->con & USART_CON_STP ? 2 : 1;
     frame.bits = 1 + data_bits + stop_bits;
     frame.levels = (frame.value << 1) | (((1 << stop_bits) - 1) << (1 + data_bits));
     return frame;
@@ -153,15 +153,15 @@ static int asc0_get_input_level(PinLevelSource *source, const char *_line, int _
 /* Receiver */
 
 static bool is_receiver_enabled(uint16_t con) {
-    return (con & ASC0_CON_REN) && (con & ASC0_CON_CON_R);
+    return (con & USART_CON_REN) && (con & USART_CON_CON_R);
 }
 
 static void asc0_receive(C166Asc0 *p, uint16_t value) {
     if (!is_receiver_enabled(p->con))
         return;
 
-    if (p->is_rbuf_full && (p->con & ASC0_CON_OEN)) {
-        p->con |= ASC0_CON_OE;
+    if (p->is_rbuf_full && (p->con & USART_CON_OEN)) {
+        p->con |= USART_CON_OE;
         qemu_irq_pulse(p->irqs[ASC0_IRQ_ERR]);
     }
     p->rbuf = value;
@@ -186,7 +186,7 @@ static void asc0_start_input(DeviceState *dev, uint8_t byte, int64_t frame_end_n
 static void asc0_end_input(DeviceState *dev, uint8_t _byte, uint32_t _baud, int64_t _frame_end_ns) {
     C166Asc0 *p = C166_ASC0(dev);
 
-    if (!(p->con & ASC0_CON_LB) && p->rx.start_ns >= p->receiver_start_ns)
+    if (!(p->con & USART_CON_LB) && p->rx.start_ns >= p->receiver_start_ns)
         asc0_receive(p, p->rx.value);
 }
 
@@ -203,7 +203,7 @@ static void asc0_end_loopback(void *opaque) {
 /* Transmitter */
 
 static void asc0_start_transmit(C166Asc0 *p) {
-    if (p->is_tx_active || !p->is_tbuf_full || !(p->con & ASC0_CON_CON_R))
+    if (p->is_tx_active || !p->is_tbuf_full || !(p->con & USART_CON_CON_R))
         return;
 
     int64_t line_free_ns = p->tx.start_ns + p->tx.duration_ns;
@@ -214,11 +214,11 @@ static void asc0_start_transmit(C166Asc0 *p) {
     p->is_tx_active = true;
     p->is_tbuf_full = false;
     timer_mod(p->tx_timer, p->tx.start_ns + p->tx.duration_ns - bit_ns / 4);
-    if (p->con & ASC0_CON_LB) {
+    if (p->con & USART_CON_LB) {
         p->loopback_value = p->tx.value;
         timer_mod(p->loopback_timer, p->tx.start_ns + p->tx.duration_ns + bit_ns / 4);
     }
-    qemu_irq_pulse(p->irqs[ASC0_IRQ_TB]);
+    qemu_irq_pulse(p->irqs[ASC0_IRQ_TBUF]);
 }
 
 static void asc0_end_transmit(void *opaque) {
@@ -243,23 +243,23 @@ static void asc0_connect_tx_pin(void *opaque, int _n, int level) {
 
 static uint16_t *asc0_get_storage(C166Asc0 *p, uint32_t offset) {
     switch (offset) {
-        case ASC0_BG:
+        case USART_BG:
             return &p->bg;
-        case ASC0_FDV:
+        case USART_FDV:
             return &p->fdv;
-        case ASC0_PWM:
-            return &p->pwm;
-        case ASC0_RXFCON:
+        case USART_PMW:
+            return &p->pmw;
+        case USART_RXFCON:
             return &p->rxfcon;
-        case ASC0_TXFCON:
+        case USART_TXFCON:
             return &p->txfcon;
-        case ASC0_TMO:
+        case USART_TMO:
             return &p->tmo;
-        case ASC0_PISEL:
+        case USART_PISEL:
             return &p->pisel;
-        case ASC0_ABCON:
+        case USART_ABCON:
             return &p->abcon;
-        case ASC0_FCCON:
+        case USART_FCCON:
             return &p->fccon;
     }
     return NULL;
@@ -268,7 +268,7 @@ static uint16_t *asc0_get_storage(C166Asc0 *p, uint32_t offset) {
 /* The register shows the running baud rate timer, not the reload value. */
 static uint32_t asc0_read_baud_timer(const C166Asc0 *p) {
     uint64_t clocks = clock_ns_to_ticks(p->clock, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
-    uint32_t reload = p->bg & ASC0_BG_BR_VALUE;
+    uint32_t reload = p->bg & USART_BG_BR_VALUE;
 
     return reload - (clocks / prescaler_clocks(p)) % (reload + 1);
 }
@@ -277,15 +277,15 @@ static uint32_t asc0_read(Ifx16Module *module, uint32_t offset) {
     C166Asc0 *p = C166_ASC0(module);
 
     switch (offset) {
-        case ASC0_TBUF:
+        case USART_TXB:
             return p->tbuf;
-        case ASC0_RBUF:
+        case USART_RXB:
             p->is_rbuf_full = false;
             return p->rbuf;
-        case ASC0_CON:
+        case USART_CON:
             return p->con;
-        case ASC0_BG:
-            return p->con & ASC0_CON_CON_R ? asc0_read_baud_timer(p) : p->bg;
+        case USART_BG:
+            return p->con & USART_CON_CON_R ? asc0_read_baud_timer(p) : p->bg;
     }
 
     const uint16_t *storage = asc0_get_storage(p, offset);
@@ -303,12 +303,12 @@ static void asc0_write(Ifx16Module *module, uint32_t offset, uint32_t value) {
     C166Asc0 *p = C166_ASC0(module);
 
     switch (offset) {
-        case ASC0_TBUF:
-            p->tbuf = value & ASC0_TBUF_TD_VALUE;
+        case USART_TXB:
+            p->tbuf = value & USART_TXB_TD_VALUE;
             p->is_tbuf_full = true;
             asc0_start_transmit(p);
             return;
-        case ASC0_CON:
+        case USART_CON:
             asc0_write_control(p, value);
             return;
     }
@@ -332,7 +332,7 @@ static void asc0_reset_hold(Object *obj, ResetType _type) {
     p->tbuf = 0;
     p->bg = 0;
     p->fdv = 0;
-    p->pwm = 0;
+    p->pmw = 0;
     p->rxfcon = 0;
     p->txfcon = 0;
     p->tmo = 0;
@@ -407,7 +407,7 @@ static const VMStateDescription vmstate_asc0 = {
         VMSTATE_UINT16(tbuf, C166Asc0),
         VMSTATE_UINT16(bg, C166Asc0),
         VMSTATE_UINT16(fdv, C166Asc0),
-        VMSTATE_UINT16(pwm, C166Asc0),
+        VMSTATE_UINT16(pmw, C166Asc0),
         VMSTATE_UINT16(rxfcon, C166Asc0),
         VMSTATE_UINT16(txfcon, C166Asc0),
         VMSTATE_UINT16(tmo, C166Asc0),
@@ -427,7 +427,7 @@ static void asc0_class_init(ObjectClass *oc, const void *_data) {
     Ifx16ModuleClass *mc = IFX16_MODULE_CLASS(oc);
     DeviceClass *dc = DEVICE_CLASS(oc);
 
-    mc->regs = &c166_asc0_debug_regs;
+    mc->regs = &c166_usart_debug_regs;
     mc->read = asc0_read;
     mc->write = asc0_write;
     PIN_LEVEL_SOURCE_CLASS(oc)->get_level = asc0_get_output_level;

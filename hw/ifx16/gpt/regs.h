@@ -1,37 +1,13 @@
 #pragma once
 
 #include "qemu/debug-regs.h"
+#include "hw/ifx16/mod-regs.h"
 
-// GPT
-// General purpose timer unit GPT12E: block GPT1 with T2-T4, block GPT2 with T5, T6 and CAPREL
-#define GPT_IO_SIZE                     0x00010000
-/* Module identification */
-#define GPT_ID                          0xF0C4
-#define GPT_ID_REV                      (0xFF << 0)  // Module revision
-#define GPT_ID_REV_SHIFT                0
-#define GPT_ID_NUMBER                   (0xFF << 8)  // Module number
-#define GPT_ID_NUMBER_SHIFT             8
-
-/* Auxiliary timer T2 */
-#define GPT_T2                          0xF0C6
-
-/* Core timer T3 */
-#define GPT_T3                          0xF0C8
-
-/* Auxiliary timer T4 */
-#define GPT_T4                          0xF0CA
-
-/* Auxiliary timer T5 */
-#define GPT_T5                          0xF0CC
-
-/* Core timer T6 */
-#define GPT_T6                          0xF0CE
-
-/* Capture/reload value of the block GPT2 */
-#define GPT_CAPREL                      0xF0D0
-
+// GPT [MOD_NUM=0058, MOD_REV=03, MOD_32BIT=00]
+// General purpose timer unit: block GPT1 with T2-T4, block GPT2 with T5, T6 and CAPREL (see GPT12 in AURIX TC27x datasheet)
+#define GPT_IO_SIZE                     0x00000080
 /* Port input selection */
-#define GPT_PISEL                       0xF0D2
+#define GPT_PISEL                       0x04
 #define GPT_PISEL_T2INIS                (1 << 0)     // T2 count input
 #define GPT_PISEL_T2INIS_SHIFT          0
 #define GPT_PISEL_T3INIS                (1 << 1)     // T3 count input
@@ -55,8 +31,11 @@
 #define GPT_PISEL_T6EUDIS               (1 << 10)    // T6 direction input
 #define GPT_PISEL_T6EUDIS_SHIFT         10
 
+/* Module identification */
+#define GPT_ID                          0x08
+
 /* Auxiliary timer T2 control */
-#define GPT_T2CON                       0xFFB0
+#define GPT_T2CON                       0x10
 #define GPT_T2CON_T2I                   (0x7 << 0)   // Input selection: prescaler in timer mode
 #define GPT_T2CON_T2I_SHIFT             0
 #define GPT_T2CON_T2M                   (0x7 << 3)   // Mode
@@ -87,7 +66,7 @@
 #define GPT_T2CON_T2RDIR_SHIFT          15
 
 /* Core timer T3 control */
-#define GPT_T3CON                       0xFFB2
+#define GPT_T3CON                       0x14
 #define GPT_T3CON_T3I                   (0x7 << 0)   // Input selection: prescaler in timer mode
 #define GPT_T3CON_T3I_SHIFT             0
 #define GPT_T3CON_T3M                   (0x7 << 3)   // Mode
@@ -122,7 +101,7 @@
 #define GPT_T3CON_T3RDIR_SHIFT          15
 
 /* Auxiliary timer T4 control */
-#define GPT_T4CON                       0xFFB4
+#define GPT_T4CON                       0x18
 #define GPT_T4CON_T4I                   (0x7 << 0)   // Input selection: prescaler in timer mode
 #define GPT_T4CON_T4I_SHIFT             0
 #define GPT_T4CON_T4M                   (0x7 << 3)   // Mode
@@ -153,7 +132,7 @@
 #define GPT_T4CON_T4RDIR_SHIFT          15
 
 /* Auxiliary timer T5 control */
-#define GPT_T5CON                       0xFFB6
+#define GPT_T5CON                       0x1C
 #define GPT_T5CON_T5I                   (0x7 << 0)   // Input selection: prescaler in timer mode
 #define GPT_T5CON_T5I_SHIFT             0
 #define GPT_T5CON_T5M                   (0x7 << 3)   // Mode
@@ -186,7 +165,7 @@
 #define GPT_T5CON_T5SC_SHIFT            15
 
 /* Core timer T6 control */
-#define GPT_T6CON                       0xFFB8
+#define GPT_T6CON                       0x20
 #define GPT_T6CON_T6I                   (0x7 << 0)   // Input selection: prescaler in timer mode
 #define GPT_T6CON_T6I_SHIFT             0
 #define GPT_T6CON_T6M                   (0x7 << 3)   // Mode
@@ -215,5 +194,23 @@
 #define GPT_T6CON_T6CLR_SHIFT           14
 #define GPT_T6CON_T6SR                  (1 << 15)    // Reload from CAPREL enable
 #define GPT_T6CON_T6SR_SHIFT            15
+
+/* Capture/reload value of the block GPT2 */
+#define GPT_CAPREL                      0x30
+
+/* Auxiliary timer T2 */
+#define GPT_T2                          0x34
+
+/* Core timer T3 */
+#define GPT_T3                          0x38
+
+/* Auxiliary timer T4 */
+#define GPT_T4                          0x3C
+
+/* Auxiliary timer T5 */
+#define GPT_T5                          0x40
+
+/* Core timer T6 */
+#define GPT_T6                          0x44
 
 extern const DebugRegs c166_gpt_debug_regs;

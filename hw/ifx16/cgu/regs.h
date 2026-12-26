@@ -1,16 +1,13 @@
 #pragma once
 
 #include "qemu/debug-regs.h"
+#include "hw/ifx16/mod-regs.h"
 
-// CGU
-// Clock generation unit of the PMB7850
+// CGU [MOD_NUM=00AE, MOD_REV=01, MOD_32BIT=00]
+// Clock generation unit
 #define CGU_IO_SIZE             0x00000020
 /* Module identification */
 #define CGU_ID                  0x08
-#define CGU_ID_REV              (0xFF << 0)  // Module revision
-#define CGU_ID_REV_SHIFT        0
-#define CGU_ID_NUMBER           (0xFF << 8)  // Module number
-#define CGU_ID_NUMBER_SHIFT     8
 
 /* Core clock */
 #define CGU_CORE_CLK            0x10

@@ -13,13 +13,13 @@
 #define MDC_FLAG_Z (2 << C166_MDC_FLAGS_SHIFT)
 #define MDC_FLAG_V (4 << C166_MDC_FLAGS_SHIFT)
 
-uint32_t HELPER(read_csfr)(CPUC166State *env, uint32_t addr) {
-    return c166_read_csfr(env, addr);
+uint32_t HELPER(read_csfr)(CPUC166State *env, uint32_t reg) {
+    return c166_read_csfr(env, reg);
 }
 
-void HELPER(write_csfr)(CPUC166State *env, uint32_t addr, uint32_t value) {
+void HELPER(write_csfr)(CPUC166State *env, uint32_t reg, uint32_t value) {
     BQL_LOCK_GUARD();
-    c166_write_csfr(env, addr, value);
+    c166_write_csfr(env, reg, value);
 }
 
 static void set_muldiv_flags(CPUC166State *env, uint32_t negative, uint32_t zero, bool is_overflow) {

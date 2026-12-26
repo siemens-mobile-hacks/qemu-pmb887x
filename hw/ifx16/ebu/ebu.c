@@ -105,7 +105,7 @@ static int find_window(uint32_t offset) {
 static uint16_t *find_register(C166Ebu *p, uint32_t offset) {
     EbuWindow *window = &p->windows[find_window(offset)];
 
-    return offset >= EBU_ADDRSEL1_0 && offset <= EBU_ADDRSEL1_3 ? &window->addrsel : &window->buscon;
+    return offset <= EBU_ADDRSEL1_3 ? &window->addrsel : &window->buscon;
 }
 
 static uint32_t ebu_read(Ifx16Module *module, uint32_t offset) {

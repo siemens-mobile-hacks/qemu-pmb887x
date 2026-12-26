@@ -4,19 +4,19 @@
 
 // EBU
 // External bus controller
-#define EBU_IO_SIZE                     0x00010000
+#define EBU_IO_SIZE                     0x00000200
 /* Address windows 1-4 */
-#define EBU_ADDRSEL1_0                  0xFE18
-#define EBU_ADDRSEL1_1                  0xFE1A
-#define EBU_ADDRSEL1_2                  0xFE1C
-#define EBU_ADDRSEL1_3                  0xFE1E
+#define EBU_ADDRSEL1_0                  0x00
+#define EBU_ADDRSEL1_1                  0x02
+#define EBU_ADDRSEL1_2                  0x04
+#define EBU_ADDRSEL1_3                  0x06
 #define EBU_ADDRSEL1__RGSZ              (0xF << 0)       // Size of the window
 #define EBU_ADDRSEL1__RGSZ_SHIFT        0
 #define EBU_ADDRSEL1__RGSAD             (0xFFF << 4)     // Start address of the window
 #define EBU_ADDRSEL1__RGSAD_SHIFT       4
 
 /* Bus control outside of the windows */
-#define EBU_BUSCON0                     0xFF0C
+#define EBU_BUSCON0                     0xF4
 #define EBU_BUSCON0_MCTC                (0xF << 0)       // Memory cycle time: 15 minus the number of the wait states
 #define EBU_BUSCON0_MCTC_SHIFT          0
 #define EBU_BUSCON0_RWDC                (1 << 4)         // No read/write delay
@@ -43,10 +43,10 @@
 #define EBU_BUSCON0_CSWEN_SHIFT         15
 
 /* Bus control of the windows 1-4 */
-#define EBU_BUSCON1_0                   0xFF14
-#define EBU_BUSCON1_1                   0xFF16
-#define EBU_BUSCON1_2                   0xFF18
-#define EBU_BUSCON1_3                   0xFF1A
+#define EBU_BUSCON1_0                   0xFC
+#define EBU_BUSCON1_1                   0xFE
+#define EBU_BUSCON1_2                   0x100
+#define EBU_BUSCON1_3                   0x102
 #define EBU_BUSCON1__MCTC               (0xF << 0)       // Memory cycle time: 15 minus the number of the wait states
 #define EBU_BUSCON1__MCTC_SHIFT         0
 #define EBU_BUSCON1__RWDC               (1 << 4)         // No read/write delay

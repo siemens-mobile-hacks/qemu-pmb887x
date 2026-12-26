@@ -4,7 +4,7 @@
 
 // ITC
 // C166 interrupt controller
-#define ITC_IO_SIZE         0x00000102
+#define ITC_IO_SIZE         0x00000200
 #define ITC_BNKSEL_BASE     0x100
 #define ITC_BNKSEL0         ITC_BNKSEL_BASE
 #define ITC_BNKSEL(n)       (ITC_BNKSEL_BASE + ((n) * 0x2))

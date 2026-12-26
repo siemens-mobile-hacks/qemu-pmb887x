@@ -1,22 +1,19 @@
 #pragma once
 
 #include "qemu/debug-regs.h"
+#include "hw/ifx16/mod-regs.h"
 
-// SCU
+// SCU [MOD_NUM=0061, MOD_REV=01, MOD_32BIT=00]
 // System control unit: reset, protection, external interrupts, clocks and identification
-#define SCU_IO_SIZE                     0x00010000
+#define SCU_IO_SIZE                     0x00001000
 /* Module identification */
-#define SCU_ID                          0xF00E
-#define SCU_ID_REV                      (0xFF << 0)      // Module revision
-#define SCU_ID_REV_SHIFT                0
-#define SCU_ID_NUMBER                   (0xFF << 8)      // Module number
-#define SCU_ID_NUMBER_SHIFT             8
+#define SCU_ID                          0x0E
 
 /* Redesign tracing */
-#define SCU_IDRT                        0xF070
+#define SCU_IDRT                        0x70
 
 /* Identification of the memory 2 */
-#define SCU_IDMEM2                      0xF076
+#define SCU_IDMEM2                      0x76
 #define SCU_IDMEM2_SIZE                 (0xFFF << 0)     // Size
 #define SCU_IDMEM2_SIZE_SHIFT           0
 #define SCU_IDMEM2_TYPE                 (0xF << 12)      // Type
@@ -28,10 +25,10 @@
 #define SCU_IDMEM2_TYPE_OTP             0x4000
 
 /* Identification of the programming voltages */
-#define SCU_IDPROG                      0xF078
+#define SCU_IDPROG                      0x78
 
 /* Identification of the memory 1 */
-#define SCU_IDMEM                       0xF07A
+#define SCU_IDMEM                       0x7A
 #define SCU_IDMEM_SIZE                  (0xFFF << 0)     // Size
 #define SCU_IDMEM_SIZE_SHIFT            0
 #define SCU_IDMEM_TYPE                  (0xF << 12)      // Type
@@ -43,26 +40,26 @@
 #define SCU_IDMEM_TYPE_OTP              0x4000
 
 /* Identification of the device */
-#define SCU_IDCHIP                      0xF07C
+#define SCU_IDCHIP                      0x7C
 #define SCU_IDCHIP_REVISION             (0xFF << 0)      // Device revision
 #define SCU_IDCHIP_REVISION_SHIFT       0
 #define SCU_IDCHIP_CHIPID               (0xFF << 8)      // Device number
 #define SCU_IDCHIP_CHIPID_SHIFT         8
 
 /* Identification of the manufacturer */
-#define SCU_IDMANUF                     0xF07E
+#define SCU_IDMANUF                     0x7E
 #define SCU_IDMANUF_DEPT                (0xF << 0)       // Department
 #define SCU_IDMANUF_DEPT_SHIFT          0
 #define SCU_IDMANUF_MANUF               (0xFFF << 4)     // Manufacturer
 #define SCU_IDMANUF_MANUF_SHIFT         4
 
 /* Security level command */
-#define SCU_SCUSLC                      0xF0C0
+#define SCU_SCUSLC                      0xC0
 #define SCU_SCUSLC_COMMAND              (0xFFFF << 0)    // Command
 #define SCU_SCUSLC_COMMAND_SHIFT        0
 
 /* Security level status */
-#define SCU_SCUSLS                      0xF0C2
+#define SCU_SCUSLS                      0xC2
 #define SCU_SCUSLS_PASSWORD             (0xFF << 0)      // Current password
 #define SCU_SCUSLS_PASSWORD_SHIFT       0
 #define SCU_SCUSLS_SL                   (0x3 << 11)      // Security level
@@ -79,7 +76,7 @@
 #define SCU_SCUSLS_STATE_UNLOCKED       0x8000
 
 /* Port P0 latched at reset, high byte */
-#define SCU_RP0H                        0xF108
+#define SCU_RP0H                        0x108
 #define SCU_RP0H_WRC                    (1 << 0)         // Write configuration
 #define SCU_RP0H_WRC_SHIFT              0
 #define SCU_RP0H_CSSEL                  (0x3 << 1)       // Number of the chip selects
@@ -88,12 +85,12 @@
 #define SCU_RP0H_SALSEL_SHIFT           3
 
 /* Port P0 latched at reset, low byte */
-#define SCU_RP0L                        0xF10A
+#define SCU_RP0L                        0x10A
 #define SCU_RP0L_BUSTYP                 (0x3 << 6)       // Bus type
 #define SCU_RP0L_BUSTYP_SHIFT           6
 
 /* External interrupt edges */
-#define SCU_EXICON                      0xF1C0
+#define SCU_EXICON                      0x1C0
 #define SCU_EXICON_EXI0ES               (0x3 << 0)       // Edge of the interrupt 0
 #define SCU_EXICON_EXI0ES_SHIFT         0
 #define SCU_EXICON_EXI0ES_DISABLED      0x0
@@ -136,13 +133,13 @@
 #define SCU_EXICON_EXI7ES_BOTH_EDGES    0xC000
 
 /* System control 2 */
-#define SCU_SYSCON2                     0xF1D0
+#define SCU_SYSCON2                     0x1D0
 
 /* System control 3 */
-#define SCU_SYSCON3                     0xF1D4
+#define SCU_SYSCON3                     0x1D4
 
 /* External interrupt sources */
-#define SCU_EXISEL                      0xF1DA
+#define SCU_EXISEL                      0x1DA
 #define SCU_EXISEL_EXI0SS               (0x3 << 0)       // Source of the interrupt 0, B is the receiver of ASC0
 #define SCU_EXISEL_EXI0SS_SHIFT         0
 #define SCU_EXISEL_EXI0SS_A             0x0
@@ -193,7 +190,7 @@
 #define SCU_EXISEL_EXI7SS_A_AND_B       0xC000
 
 /* System control 1 */
-#define SCU_SYSCON1                     0xF1DC
+#define SCU_SYSCON1                     0x1DC
 #define SCU_SYSCON1_SLEEPCON            (0x3 << 0)       // Mode of the IDLE instruction
 #define SCU_SYSCON1_SLEEPCON_SHIFT      0
 #define SCU_SYSCON1_SLEEPCON_IDLE       0x0
@@ -209,7 +206,7 @@
 #define SCU_SYSCON1_PDCLKDIV_DIV16      0x400
 
 /* Reset control */
-#define SCU_RSTCON                      0xF1E0
+#define SCU_RSTCON                      0x1E0
 #define SCU_RSTCON_RSTLEN               (0x3 << 0)       // Length of the reset sequence
 #define SCU_RSTCON_RSTLEN_SHIFT         0
 #define SCU_RSTCON_RSTLEN_TCL1024       0x0
@@ -217,7 +214,7 @@
 #define SCU_RSTCON_RSTLEN_TCL4096       0x2
 
 /* Frequency output control */
-#define SCU_FOCON                       0xFFAA
+#define SCU_FOCON                       0xFAA
 #define SCU_FOCON_FOCNT                 (0x3F << 0)      // Counter
 #define SCU_FOCON_FOCNT_SHIFT           0
 #define SCU_FOCON_FOTL                  (1 << 6)         // Toggle latch

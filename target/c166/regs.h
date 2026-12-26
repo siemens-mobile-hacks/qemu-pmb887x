@@ -4,59 +4,59 @@
 
 // C166
 // C166 core special function registers (C166S V1, XC167-16 System Units)
-#define C166_IO_SIZE                0x00010000
+#define C166_IO_SIZE                0x00001000
 /* MAC offset register X0 */
-#define C166_QX0                    0xF000
+#define C166_QX0                    0x00
 
 /* MAC offset register X1 */
-#define C166_QX1                    0xF002
+#define C166_QX1                    0x02
 
 /* MAC offset register R0 */
-#define C166_QR0                    0xF004
+#define C166_QR0                    0x04
 
 /* MAC offset register R1 */
-#define C166_QR1                    0xF006
+#define C166_QR1                    0x06
 
 /* Core identification */
-#define C166_CPUID                  0xF00C
+#define C166_CPUID                  0x0C
 #define C166_CPUID_REV              (0xFF << 0)      // Core revision
 #define C166_CPUID_REV_SHIFT        0
 #define C166_CPUID_NUMBER           (0xFF << 8)      // Module number
 #define C166_CPUID_NUMBER_SHIFT     8
 
 /* Data page pointer */
-#define C166_DPP0                   0xFE00
-#define C166_DPP1                   0xFE02
-#define C166_DPP2                   0xFE04
-#define C166_DPP3                   0xFE06
+#define C166_DPP0                   0xE00
+#define C166_DPP1                   0xE02
+#define C166_DPP2                   0xE04
+#define C166_DPP3                   0xE06
 #define C166_DPP_PN                 (0x3FF << 0)     // Data page number
 #define C166_DPP_PN_SHIFT           0
 
 /* Code segment pointer */
-#define C166_CSP                    0xFE08
+#define C166_CSP                    0xE08
 #define C166_CSP_SEGNR              (0xFF << 0)      // Code segment number
 #define C166_CSP_SEGNR_SHIFT        0
 
 /* Multiply/divide high word */
-#define C166_MDH                    0xFE0C
+#define C166_MDH                    0xE0C
 
 /* Multiply/divide low word */
-#define C166_MDL                    0xFE0E
+#define C166_MDL                    0xE0E
 
 /* Context pointer */
-#define C166_CP                     0xFE10
+#define C166_CP                     0xE10
 
 /* Stack pointer */
-#define C166_SP                     0xFE12
+#define C166_SP                     0xE12
 
 /* Stack overflow limit */
-#define C166_STKOV                  0xFE14
+#define C166_STKOV                  0xE14
 
 /* Stack underflow limit */
-#define C166_STKUN                  0xFE16
+#define C166_STKUN                  0xE16
 
 /* Core control register 1 */
-#define C166_CPUCON1                0xFE18
+#define C166_CPUCON1                0xE18
 #define C166_CPUCON1_ZCJ            (1 << 0)         // Zero cycle jump
 #define C166_CPUCON1_ZCJ_SHIFT      0
 #define C166_CPUCON1_BP             (1 << 1)         // Branch prediction
@@ -71,22 +71,22 @@
 #define C166_CPUCON1_VECSC_SHIFT    5
 
 /* Core control register 2 */
-#define C166_CPUCON2                0xFE1A
+#define C166_CPUCON2                0xE1A
 
 /* MAC accumulator low word */
-#define C166_MAL                    0xFE5C
+#define C166_MAL                    0xE5C
 
 /* MAC accumulator high word */
-#define C166_MAH                    0xFE5E
+#define C166_MAH                    0xE5E
 
 /* MAC address pointer 0 */
-#define C166_IDX0                   0xFF08
+#define C166_IDX0                   0xF08
 
 /* MAC address pointer 1 */
-#define C166_IDX1                   0xFF0A
+#define C166_IDX1                   0xF0A
 
 /* Multiply/divide control */
-#define C166_MDC                    0xFF0E
+#define C166_MDC                    0xF0E
 #define C166_MDC_STEPS              (0xF << 0)       // Steps left of an interrupted operation
 #define C166_MDC_STEPS_SHIFT        0
 #define C166_MDC_MDRIU              (1 << 4)         // Multiply/divide registers in use
@@ -95,7 +95,7 @@
 #define C166_MDC_FLAGS_SHIFT        5
 
 /* Program status word */
-#define C166_PSW                    0xFF10
+#define C166_PSW                    0xF10
 #define C166_PSW_N                  (1 << 0)         // Negative
 #define C166_PSW_N_SHIFT            0
 #define C166_PSW_C                  (1 << 1)         // Carry
@@ -125,7 +125,7 @@
 #define C166_PSW_ILVL_SHIFT         12
 
 /* System configuration */
-#define C166_SYSCON                 0xFF12
+#define C166_SYSCON                 0xF12
 #define C166_SYSCON_VISIBLE         (1 << 1)         // Accesses of the internal bus visible on the external bus
 #define C166_SYSCON_VISIBLE_SHIFT   1
 #define C166_SYSCON_XPEN            (1 << 2)         // X-Bus peripherals enable
@@ -152,13 +152,13 @@
 #define C166_SYSCON_STKSZ_LINEAR    0xE000
 
 /* Constant zeros */
-#define C166_ZEROS                  0xFF1C
+#define C166_ZEROS                  0xF1C
 
 /* Constant ones */
-#define C166_ONES                   0xFF1E
+#define C166_ONES                   0xF1E
 
 /* Trap flags */
-#define C166_TFR                    0xFFAC
+#define C166_TFR                    0xFAC
 #define C166_TFR_ILLBUS             (1 << 0)         // Illegal external bus access
 #define C166_TFR_ILLBUS_SHIFT       0
 #define C166_TFR_ILLINA             (1 << 1)         // Illegal instruction access
@@ -179,19 +179,19 @@
 #define C166_TFR_NMI_SHIFT          15
 
 /* MAC repeat count */
-#define C166_MRW                    0xFFDA
+#define C166_MRW                    0xFDA
 #define C166_MRW_COUNT              (0x1FFF << 0)    // Repeat count
 #define C166_MRW_COUNT_SHIFT        0
 
 /* MAC control word */
-#define C166_MCW                    0xFFDC
+#define C166_MCW                    0xFDC
 #define C166_MCW_MS                 (1 << 9)         // Saturate to 32 bits
 #define C166_MCW_MS_SHIFT           9
 #define C166_MCW_MP                 (1 << 10)        // Shift the product left by one
 #define C166_MCW_MP_SHIFT           10
 
 /* MAC status word */
-#define C166_MSW                    0xFFDE
+#define C166_MSW                    0xFDE
 #define C166_MSW_MAE                (0xFF << 0)      // Accumulator extension
 #define C166_MSW_MAE_SHIFT          0
 #define C166_MSW_MN                 (1 << 8)         // Negative

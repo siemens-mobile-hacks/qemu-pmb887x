@@ -2,8 +2,8 @@
 #include "regs.h"
 
 static const DebugRegField scu_id_fields[] = {
-    {"REV",     SCU_ID_REV,     SCU_ID_REV_SHIFT,       NULL,   0},
-    {"NUMBER",  SCU_ID_NUMBER,  SCU_ID_NUMBER_SHIFT,    NULL,   0},
+    {"REV",     MOD16_ID_REV,       MOD16_ID_REV_SHIFT,     NULL,   0},
+    {"NUMBER",  MOD16_ID_NUMBER,    MOD16_ID_NUMBER_SHIFT,  NULL,   0},
 };
 
 static const DebugRegValue scu_scu_idmem2_type_values[] = {

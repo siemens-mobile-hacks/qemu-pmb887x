@@ -2,8 +2,8 @@
 #include "regs.h"
 
 static const DebugRegField cgu_id_fields[] = {
-    {"REV",     CGU_ID_REV,     CGU_ID_REV_SHIFT,       NULL,   0},
-    {"NUMBER",  CGU_ID_NUMBER,  CGU_ID_NUMBER_SHIFT,    NULL,   0},
+    {"REV",     MOD16_ID_REV,       MOD16_ID_REV_SHIFT,     NULL,   0},
+    {"NUMBER",  MOD16_ID_NUMBER,    MOD16_ID_NUMBER_SHIFT,  NULL,   0},
 };
 
 static const DebugRegValue cgu_cgu_core_clk_div_values[] = {

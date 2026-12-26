@@ -27,7 +27,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(C166TestMachine, C166_TEST_MACHINE)
 #define FGPT_HZ 8000000000ULL
 /* The tests print a lot, so the characters are far shorter than on a real line. */
 #define FASC0_HZ 8000000000ULL
-#define ASC0_CON 0xFF54
+#define ASC0_CON 0x10
 #define ASC0_CON_RUNNING 0x8011
 
 typedef struct TestProfile {

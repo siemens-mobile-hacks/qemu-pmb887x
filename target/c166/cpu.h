@@ -291,9 +291,9 @@ void c166_cpu_set_irq_request(C166CPU *cpu, const C166IrqRequest *request);
 void c166_cpu_select_bank(CPUC166State *env);
 
 /* csfr.c */
-bool c166_has_csfr(const C166Model *model, uint32_t addr);
-uint32_t c166_read_csfr(CPUC166State *env, uint32_t addr);
-void c166_write_csfr(CPUC166State *env, uint32_t addr, uint32_t value);
+bool c166_has_csfr(const C166Model *model, uint32_t reg);
+uint32_t c166_read_csfr(CPUC166State *env, uint32_t reg);
+void c166_write_csfr(CPUC166State *env, uint32_t reg, uint32_t value);
 void c166_cpu_init_csfr(C166CPU *cpu);
 uint32_t c166_get_psw(const CPUC166State *env);
 void c166_set_psw(CPUC166State *env, uint32_t value);
@@ -316,8 +316,8 @@ G_NORETURN void c166_cpu_do_unaligned_access(
 );
 
 /* mac.c */
-uint32_t c166_mac_read(CPUC166State *env, uint32_t addr);
-void c166_mac_write(CPUC166State *env, uint32_t addr, uint32_t value);
+uint32_t c166_mac_read(CPUC166State *env, uint32_t reg);
+void c166_mac_write(CPUC166State *env, uint32_t reg, uint32_t value);
 
 /* gdbstub.c */
 int c166_cpu_gdb_read_register(CPUState *cs, GByteArray *buf, int n);

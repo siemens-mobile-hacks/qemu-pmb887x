@@ -1,11 +1,6 @@
 #include "qemu/osdep.h"
 #include "regs.h"
 
-static const DebugRegField gpt_id_fields[] = {
-    {"REV",     GPT_ID_REV,     GPT_ID_REV_SHIFT,       NULL,   0},
-    {"NUMBER",  GPT_ID_NUMBER,  GPT_ID_NUMBER_SHIFT,    NULL,   0},
-};
-
 static const DebugRegField gpt_pisel_fields[] = {
     {"T2INIS",  GPT_PISEL_T2INIS,   GPT_PISEL_T2INIS_SHIFT,     NULL,   0},
     {"T3INIS",  GPT_PISEL_T3INIS,   GPT_PISEL_T3INIS_SHIFT,     NULL,   0},
@@ -18,6 +13,11 @@ static const DebugRegField gpt_pisel_fields[] = {
     {"CAPINIS", GPT_PISEL_CAPINIS,  GPT_PISEL_CAPINIS_SHIFT,    NULL,   0},
     {"T5EUDIS", GPT_PISEL_T5EUDIS,  GPT_PISEL_T5EUDIS_SHIFT,    NULL,   0},
     {"T6EUDIS", GPT_PISEL_T6EUDIS,  GPT_PISEL_T6EUDIS_SHIFT,    NULL,   0},
+};
+
+static const DebugRegField gpt_id_fields[] = {
+    {"REV",     MOD16_ID_REV,       MOD16_ID_REV_SHIFT,     NULL,   0},
+    {"NUMBER",  MOD16_ID_NUMBER,    MOD16_ID_NUMBER_SHIFT,  NULL,   0},
 };
 
 static const DebugRegValue gpt_gpt_t2con_t2m_values[] = {
@@ -154,19 +154,19 @@ static const DebugRegField gpt_t6con_fields[] = {
 };
 
 static const DebugReg gpt_regs[] = {
-    {"ID",      GPT_ID,     gpt_id_fields,      ARRAY_SIZE(gpt_id_fields)},
-    {"T2",      GPT_T2,     NULL,               0},
-    {"T3",      GPT_T3,     NULL,               0},
-    {"T4",      GPT_T4,     NULL,               0},
-    {"T5",      GPT_T5,     NULL,               0},
-    {"T6",      GPT_T6,     NULL,               0},
-    {"CAPREL",  GPT_CAPREL, NULL,               0},
     {"PISEL",   GPT_PISEL,  gpt_pisel_fields,   ARRAY_SIZE(gpt_pisel_fields)},
+    {"ID",      GPT_ID,     gpt_id_fields,      ARRAY_SIZE(gpt_id_fields)},
     {"T2CON",   GPT_T2CON,  gpt_t2con_fields,   ARRAY_SIZE(gpt_t2con_fields)},
     {"T3CON",   GPT_T3CON,  gpt_t3con_fields,   ARRAY_SIZE(gpt_t3con_fields)},
     {"T4CON",   GPT_T4CON,  gpt_t4con_fields,   ARRAY_SIZE(gpt_t4con_fields)},
     {"T5CON",   GPT_T5CON,  gpt_t5con_fields,   ARRAY_SIZE(gpt_t5con_fields)},
     {"T6CON",   GPT_T6CON,  gpt_t6con_fields,   ARRAY_SIZE(gpt_t6con_fields)},
+    {"CAPREL",  GPT_CAPREL, NULL,               0},
+    {"T2",      GPT_T2,     NULL,               0},
+    {"T3",      GPT_T3,     NULL,               0},
+    {"T4",      GPT_T4,     NULL,               0},
+    {"T5",      GPT_T5,     NULL,               0},
+    {"T6",      GPT_T6,     NULL,               0},
 };
 
 const DebugRegs c166_gpt_debug_regs = {

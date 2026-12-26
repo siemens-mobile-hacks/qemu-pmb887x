@@ -4,7 +4,7 @@
 
 // WDT
 // Watchdog timer of the C166 family (XC167-16 System Units, C167CR)
-#define WDT_IO_SIZE             0x00000006
+#define WDT_IO_SIZE             0x00000010
 /* Counter */
 #define WDT_WDT                 0x00
 

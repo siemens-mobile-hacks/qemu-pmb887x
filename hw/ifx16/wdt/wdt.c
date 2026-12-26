@@ -5,7 +5,6 @@
 #include "migration/vmstate.h"
 #include "system/runstate.h"
 #include "regs.h"
-#include "regs-v2.h"
 
 #define TYPE_C166_WDT "c166-wdt"
 #define TYPE_C166S_WDT "c166s-wdt"
@@ -189,7 +188,6 @@ static void wdt_class_init(ObjectClass *oc, const void *_data) {
 static void wdt_v2_class_init(ObjectClass *oc, const void *_data) {
     C166WdtClass *wc = C166_WDT_CLASS(oc);
 
-    IFX16_MODULE_CLASS(oc)->regs = &c166_wdtv2_debug_regs;
     wc->reset_control = WDTCON_CLOCK | (WDTCON_RESET_FLAGS & ~WDT_WDTCON_WDTR);
     wc->write_mask = WDT_WDTCON_WDTREL | WDTCON_CLOCK;
     wc->accumulates_flags = true;

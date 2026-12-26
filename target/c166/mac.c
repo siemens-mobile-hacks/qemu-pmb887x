@@ -21,19 +21,19 @@ typedef struct MacResult {
     bool is_saturated;
 } MacResult;
 
-uint32_t c166_mac_read(CPUC166State *env, uint32_t addr) {
+uint32_t c166_mac_read(CPUC166State *env, uint32_t reg) {
     C166Mac *mac = &env->mac;
 
-    switch (addr) {
+    switch (reg) {
         case C166_QX0:
         case C166_QX1:
-            return mac->qx[(addr - C166_QX0) / 2];
+            return mac->qx[(reg - C166_QX0) / 2];
         case C166_QR0:
         case C166_QR1:
-            return mac->qr[(addr - C166_QR0) / 2];
+            return mac->qr[(reg - C166_QR0) / 2];
         case C166_IDX0:
         case C166_IDX1:
-            return mac->idx[(addr - C166_IDX0) / 2];
+            return mac->idx[(reg - C166_IDX0) / 2];
         case C166_MAL:
             return mac->mal;
         case C166_MAH:
@@ -48,21 +48,21 @@ uint32_t c166_mac_read(CPUC166State *env, uint32_t addr) {
     return 0;
 }
 
-void c166_mac_write(CPUC166State *env, uint32_t addr, uint32_t value) {
+void c166_mac_write(CPUC166State *env, uint32_t reg, uint32_t value) {
     C166Mac *mac = &env->mac;
 
-    switch (addr) {
+    switch (reg) {
         case C166_QX0:
         case C166_QX1:
-            mac->qx[(addr - C166_QX0) / 2] = value & POINTER_MASK;
+            mac->qx[(reg - C166_QX0) / 2] = value & POINTER_MASK;
             break;
         case C166_QR0:
         case C166_QR1:
-            mac->qr[(addr - C166_QR0) / 2] = value & POINTER_MASK;
+            mac->qr[(reg - C166_QR0) / 2] = value & POINTER_MASK;
             break;
         case C166_IDX0:
         case C166_IDX1:
-            mac->idx[(addr - C166_IDX0) / 2] = value & POINTER_MASK;
+            mac->idx[(reg - C166_IDX0) / 2] = value & POINTER_MASK;
             break;
         case C166_MAL:
             mac->mal = value;
