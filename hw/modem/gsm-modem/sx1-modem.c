@@ -82,6 +82,7 @@ enum Sx1ModemIpcPoweroffCommand {
     SX1_MODEM_IPC_POWEROFF_SWITCH_OFF = 0x01,
     SX1_MODEM_IPC_POWEROFF_HIDDEN_RESET = 0x02,
     SX1_MODEM_IPC_POWEROFF_SET_SW_STARTUP_REASON = 0x04,
+    SX1_MODEM_IPC_POWEROFF_SET_OFFLINE_MODE_STATE = 0x05,
 };
 
 enum Sx1ModemIpcRagbagCommand {
@@ -93,6 +94,7 @@ enum Sx1ModemIpcSimCommand {
     SX1_MODEM_IPC_SIM_GET_LANGUAGE = 0x01,
     SX1_MODEM_IPC_SIM_CURRENT_SIM_OWNED_STATUS_RES = 0x03,
     SX1_MODEM_IPC_SIM_GET_DOMESTIC_LANGUAGE = 0x06,
+    SX1_MODEM_IPC_SIM_SET_DOMESTIC_LANGUAGE = 0x07,
 };
 
 enum Sx1ModemIpcBatCommand {
@@ -115,6 +117,7 @@ enum Sx1ModemIpcPowerupCommand {
     SX1_MODEM_IPC_POWERUP_GET_SW_STARTUP_REASON = 0x08,
     SX1_MODEM_IPC_POWERUP_RTC_SETUP = 0x09,
     SX1_MODEM_IPC_POWERUP_INDICATION_OBSERVER_OK = 0x0B,
+    SX1_MODEM_IPC_POWERUP_GET_OFFLINE_MODE_STATE = 0x0C,
 };
 
 typedef struct Sx1ModemIpcMessage Sx1ModemIpcMessage;
@@ -130,14 +133,14 @@ struct Sx1ModemIpcMessage {
 static const Sx1ModemIpcMessage sx1_modem_ipc_replies[] = {
     { SX1_MODEM_IPC_GROUP_RAGBAG, SX1_MODEM_IPC_RAGBAG_GET_DISPLAY_CONTRAST, 2, { 0x00, 0x52 } },
     { SX1_MODEM_IPC_GROUP_SIM, SX1_MODEM_IPC_SIM_GET_LANGUAGE, 1, { 0x01 } },
-    { SX1_MODEM_IPC_GROUP_SIM, SX1_MODEM_IPC_SIM_GET_DOMESTIC_LANGUAGE, 1, { 0x10 } },
     { SX1_MODEM_IPC_GROUP_POWERUP, SX1_MODEM_IPC_POWERUP_RTC_CHECK, 1, { 0x00 } },
     { SX1_MODEM_IPC_GROUP_POWERUP, SX1_MODEM_IPC_POWERUP_STARTUP_REASON, 2, { 0x00, 0x00 } },
     { SX1_MODEM_IPC_GROUP_POWERUP, SX1_MODEM_IPC_POWERUP_HIDDEN_RESET, 1, { 0x00 } },
 };
 
-/* doc/sx1.ipc.ods: the software startup reason a real SX1 reports. */
+/* doc/sx1.ipc.ods: the software startup reason and the domestic language a real SX1 reports. */
 #define SX1_MODEM_IPC_DEFAULT_SW_STARTUP_REASON 0x64
+#define SX1_MODEM_IPC_DEFAULT_DOMESTIC_LANGUAGE 0x10
 
 /*
  * The indications that doc/sx1.ipc.ods records for a ready SIM: SIM state 7 and a SIM owned by the user. The other
@@ -163,6 +166,8 @@ struct Sx1Modem {
     bool is_observer_ready;
     /* The modem keeps its settings across a reset of the application processor. */
     uint16_t sw_startup_reason;
+    uint8_t domestic_language;
+    uint8_t offline_mode_state;
 };
 
 static void sx1_modem_send_ipc(
@@ -246,6 +251,16 @@ static Sx1ModemIpcMessage sx1_modem_get_ipc_reply(GsmModem *s, uint8_t group, ui
         stw_le_p(reply.data, SX1_MODEM(s)->sw_startup_reason);
         return reply;
     }
+    if (group == SX1_MODEM_IPC_GROUP_POWERUP && command == SX1_MODEM_IPC_POWERUP_GET_OFFLINE_MODE_STATE) {
+        reply.size = 1;
+        reply.data[0] = SX1_MODEM(s)->offline_mode_state;
+        return reply;
+    }
+    if (group == SX1_MODEM_IPC_GROUP_SIM && command == SX1_MODEM_IPC_SIM_GET_DOMESTIC_LANGUAGE) {
+        reply.size = 1;
+        reply.data[0] = SX1_MODEM(s)->domestic_language;
+        return reply;
+    }
     for (size_t i = 0; i < ARRAY_SIZE(sx1_modem_ipc_replies); i++) {
         if (sx1_modem_ipc_replies[i].group == group && sx1_modem_ipc_replies[i].command == command)
             return sx1_modem_ipc_replies[i];
@@ -281,6 +296,8 @@ static bool sx1_modem_has_ipc_data(GsmModem *s, uint8_t group, uint8_t command, 
 
 /* The settings a request writes; the modem applies them before it replies. */
 static void sx1_modem_apply_request(GsmModem *s, uint8_t group, uint8_t command, const uint8_t *data, size_t size) {
+    Sx1Modem *modem = SX1_MODEM(s);
+
     switch (group) {
         case SX1_MODEM_IPC_GROUP_POWERUP:
             if (command == SX1_MODEM_IPC_POWERUP_RTC_SETUP)
@@ -289,7 +306,17 @@ static void sx1_modem_apply_request(GsmModem *s, uint8_t group, uint8_t command,
         case SX1_MODEM_IPC_GROUP_POWEROFF:
             if (command == SX1_MODEM_IPC_POWEROFF_SET_SW_STARTUP_REASON &&
                 sx1_modem_has_ipc_data(s, group, command, size, sizeof(uint16_t))) {
-                SX1_MODEM(s)->sw_startup_reason = lduw_le_p(data);
+                modem->sw_startup_reason = lduw_le_p(data);
+            }
+            if (command == SX1_MODEM_IPC_POWEROFF_SET_OFFLINE_MODE_STATE &&
+                sx1_modem_has_ipc_data(s, group, command, size, 1)) {
+                modem->offline_mode_state = data[0];
+            }
+            break;
+        case SX1_MODEM_IPC_GROUP_SIM:
+            if (command == SX1_MODEM_IPC_SIM_SET_DOMESTIC_LANGUAGE &&
+                sx1_modem_has_ipc_data(s, group, command, size, 1)) {
+                modem->domestic_language = data[0];
             }
             break;
     }
@@ -421,6 +448,7 @@ static void sx1_modem_handle_vdd_charge(void *opaque, int _id, int level) {
 
 static void sx1_modem_init(Object *obj) {
     SX1_MODEM(obj)->sw_startup_reason = SX1_MODEM_IPC_DEFAULT_SW_STARTUP_REASON;
+    SX1_MODEM(obj)->domestic_language = SX1_MODEM_IPC_DEFAULT_DOMESTIC_LANGUAGE;
     qdev_init_gpio_in_named(DEVICE(obj), sx1_modem_handle_vdd_charge, "VDD_CHARGE", 1);
 }
 
