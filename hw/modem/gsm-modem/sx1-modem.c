@@ -14,6 +14,14 @@ OBJECT_DECLARE_SIMPLE_TYPE(Sx1Modem, SX1_MODEM)
 #define SX1_MODEM_IPC_INDICATION_DLCI 5
 
 /*
+ * linux-on-sx1 doc/sx1.ipc.ods: the sound driver sends [0, group, command, 0, length low, length high] and its data
+ * on DLCI 6 and takes [1, group, command, 0, 0, 0] as the reply.
+ */
+#define SX1_MODEM_SOUND_DLCI 6
+#define SX1_MODEM_SOUND_TYPE_REQUEST 0
+#define SX1_MODEM_SOUND_STATUS_OK 0
+
+/*
  * An IPC message starts with [destination, group, command, status, length low, length high] and carries length
  * octets (linux-on-sx1, include/arch/sx1/ipc_dsy.h and doc/sx1.ipc.ods, which records the traffic of a real SX1).
  * The application processor sends requests with status 0xFF and gets replies with status 0x30; the modem sends
@@ -30,6 +38,19 @@ enum Sx1ModemIpcDestination {
     SX1_MODEM_IPC_DEST_DSY = 2,
     SX1_MODEM_IPC_DEST_ACCESS = 3,
 };
+
+enum Sx1ModemSoundGroup {
+    SX1_MODEM_SOUND_GROUP_DAC = 0,
+    SX1_MODEM_SOUND_GROUP_PCM = 1,
+};
+
+/* linux-on-sx1 include/arch/sx1/ipc_sound.h: the commands of each sound group, named after the Symbian Mda calls. */
+static const char *const sx1_modem_sound_dac_commands[] = {
+    "VolumeUpdate", "SetAudioDevice", "DacOpenRing", "DacOpenDefault", "DacClose", "FMRadioOpen", "FMRadioClose",
+    "PlayTone",
+};
+
+static const char *const sx1_modem_sound_pcm_commands[] = { "PcmPlay", "PcmRecord", "PcmClose" };
 
 enum Sx1ModemIpcGroup {
     SX1_MODEM_IPC_GROUP_RAGBAG = 2,
@@ -195,7 +216,43 @@ static void sx1_modem_handle_ipc_request(GsmModem *s, const uint8_t *message, si
     }
 }
 
-static void sx1_modem_receive_ipc(GsmModem *s, const uint8_t *data, size_t size) {
+static const char *sx1_modem_get_sound_command_name(uint8_t group, uint8_t command) {
+    switch (group) {
+        case SX1_MODEM_SOUND_GROUP_DAC:
+            return command < ARRAY_SIZE(sx1_modem_sound_dac_commands) ? sx1_modem_sound_dac_commands[command] : NULL;
+        case SX1_MODEM_SOUND_GROUP_PCM:
+            return command < ARRAY_SIZE(sx1_modem_sound_pcm_commands) ? sx1_modem_sound_pcm_commands[command] : NULL;
+    }
+    return NULL;
+}
+
+/* The sound itself (the DAC of the modem power supply and its I2S input) is not modelled; every request succeeds. */
+static void sx1_modem_handle_sound_request(GsmModem *s, const uint8_t *message, size_t size) {
+    uint8_t group = message[1];
+    uint8_t command = message[2];
+
+    if (message[0] != SX1_MODEM_SOUND_TYPE_REQUEST) {
+        DEBUG_UNIMP(&s->dbg, "Sound message of type %02x\n", message[0]);
+        return;
+    }
+
+    const char *name = sx1_modem_get_sound_command_name(group, command);
+    if (name) {
+        DEBUG_LOG(&s->dbg, "Sound %s, %zu octets\n", name, size - SX1_MODEM_IPC_HEADER_SIZE);
+    } else {
+        DEBUG_UNIMP(&s->dbg, "Sound group %02x command %02x\n", group, command);
+    }
+
+    Sx1ModemIpcMessage reply = { group, command };
+    sx1_modem_send_ipc(s, SX1_MODEM_SOUND_DLCI, SX1_MODEM_IPC_DEST_OMAP, SX1_MODEM_SOUND_STATUS_OK, &reply);
+}
+
+static void sx1_modem_receive_messages(
+    GsmModem *s,
+    const uint8_t *data,
+    size_t size,
+    void (*handle_message)(GsmModem *s, const uint8_t *message, size_t size)
+) {
     while (size >= SX1_MODEM_IPC_HEADER_SIZE) {
         size_t message_size = SX1_MODEM_IPC_HEADER_SIZE + lduw_le_p(&data[4]);
 
@@ -203,17 +260,23 @@ static void sx1_modem_receive_ipc(GsmModem *s, const uint8_t *data, size_t size)
             DEBUG_GUEST_ERROR(&s->dbg, "IPC message of %zu octets in a frame of %zu\n", message_size, size);
             return;
         }
-        sx1_modem_handle_ipc_request(s, data, message_size);
+        handle_message(s, data, message_size);
         data += message_size;
         size -= message_size;
     }
 }
 
 static void sx1_modem_receive_data(GsmModem *s, uint8_t dlci, const uint8_t *data, size_t size) {
-    if (dlci == SX1_MODEM_IPC_REQUEST_DLCI) {
-        sx1_modem_receive_ipc(s, data, size);
-    } else {
-        DEBUG_LOG(&s->dbg, "IPC confirmation of %zu octets\n", size);
+    switch (dlci) {
+        case SX1_MODEM_IPC_REQUEST_DLCI:
+            sx1_modem_receive_messages(s, data, size, sx1_modem_handle_ipc_request);
+            break;
+        case SX1_MODEM_SOUND_DLCI:
+            sx1_modem_receive_messages(s, data, size, sx1_modem_handle_sound_request);
+            break;
+        default:
+            DEBUG_LOG(&s->dbg, "IPC confirmation of %zu octets\n", size);
+            break;
     }
 }
 
@@ -248,7 +311,8 @@ static void sx1_modem_class_init(ObjectClass *klass, const void *_data) {
     mc->vendor_commands = gsm_modem_siemens_commands;
     mc->vendor_commands_count = gsm_modem_siemens_commands_count;
     mc->is_mux_at_start = true;
-    mc->data_dlcis = BIT_ULL(SX1_MODEM_IPC_REQUEST_DLCI) | BIT_ULL(SX1_MODEM_IPC_INDICATION_DLCI);
+    mc->data_dlcis = BIT_ULL(SX1_MODEM_IPC_REQUEST_DLCI) | BIT_ULL(SX1_MODEM_IPC_INDICATION_DLCI) |
+        BIT_ULL(SX1_MODEM_SOUND_DLCI);
     mc->receive_data = sx1_modem_receive_data;
     mc->handle_sim_state = sx1_modem_handle_sim_state;
     mc->reset = sx1_modem_reset;
