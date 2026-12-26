@@ -120,12 +120,12 @@ bool memory_bus_resolve(MemoryBus *bus, PinNetList *nets, Error **errp);
 void memory_bus_set_write_address_fixed(MemoryBus *bus, int select, bool is_fixed);
 
 /**
- * memory_bus_read: read D15..0 with the lowest address line at @address.
+ * memory_bus_read: read D15..0 with the number @address on the address lines.
  *
  * Reads all ones without a device.
  */
-uint16_t memory_bus_read(MemoryBus *bus, bool address);
-void memory_bus_write(MemoryBus *bus, bool address, uint16_t value);
+uint16_t memory_bus_read(MemoryBus *bus, uint32_t address);
+void memory_bus_write(MemoryBus *bus, uint32_t address, uint16_t value);
 
 typedef struct MemoryBusPort MemoryBusPort;
 

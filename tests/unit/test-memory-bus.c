@@ -44,6 +44,7 @@ struct TestChip {
     DeviceState parent_obj;
     MemoryRegion region;
     MemoryBusPort port;
+    uint16_t words[CHIP_SIZE / sizeof(uint16_t)];
 };
 
 static void test_controller_set_window(DeviceState *dev, int select, const MemoryBusWindow *window) {
@@ -85,6 +86,20 @@ static void test_selectless_controller_init(Object *obj) {
     memory_bus_map_device(TEST_CONTROLLER(obj)->bus, test_controller_set_window);
 }
 
+static uint64_t test_chip_read(void *opaque, hwaddr offset, unsigned _size) {
+    return TEST_CHIP(opaque)->words[offset / sizeof(uint16_t)];
+}
+
+static void test_chip_write(void *opaque, hwaddr offset, uint64_t value, unsigned _size) {
+    TEST_CHIP(opaque)->words[offset / sizeof(uint16_t)] = value;
+}
+
+static const MemoryRegionOps test_chip_ops = {
+    .read = test_chip_read,
+    .write = test_chip_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+};
+
 static void test_chip_init(Object *obj) {
     TestChip *chip = TEST_CHIP(obj);
     const MemoryBusPins pins = {
@@ -96,7 +111,7 @@ static void test_chip_init(Object *obj) {
         .address_lines_count = CHIP_ADDRESS_LINES,
     };
 
-    memory_region_init(&chip->region, obj, "chip", CHIP_SIZE);
+    memory_region_init_io(&chip->region, obj, &test_chip_ops, obj, "chip", CHIP_SIZE);
     memory_bus_port_init(&chip->port, DEVICE(obj), "BUS", &chip->region, &pins);
 }
 
@@ -106,7 +121,6 @@ static const TypeInfo test_types[] = {
         .parent = TYPE_DEVICE,
         .instance_size = sizeof(TestController),
         .instance_init = test_controller_init,
-        .abstract = true,
     },
     {
         .name = TYPE_TEST_SELECTING_CONTROLLER,
@@ -294,6 +308,25 @@ static void test_selectless(void) {
     test_board_cleanup(&board);
 }
 
+static void test_cycles(void) {
+    TestBoard board;
+    test_board_init_with(&board, TYPE_TEST_CONTROLLER);
+    TestChip *chip = test_board_add_chip(&board, 0, "GND");
+    MemoryBus *bus = board.controller->bus;
+    test_board_wire_address(&board, chip, "GND");
+    pin_net_tie(pin_net_list_get(board.nets, "GND"), false);
+    test_board_resolve(&board, &error_abort);
+
+    memory_bus_write(bus, 1, 0x1111);
+    memory_bus_write(bus, 2, 0x2222);
+    g_assert_cmphex(chip->words[1], ==, 0x1111);
+    g_assert_cmphex(chip->words[2], ==, 0x2222);
+
+    chip->words[3] = 0x3333;
+    g_assert_cmphex(memory_bus_read(bus, 3), ==, 0x3333);
+    test_board_cleanup(&board);
+}
+
 static void test_two_chips(void) {
     TestBoard board;
     test_board_init(&board);
@@ -337,6 +370,7 @@ int main(int argc, char **argv) {
     g_test_add_func("/memory-bus/bank-switch", test_bank_switch);
     g_test_add_func("/memory-bus/gated-select", test_gated_select);
     g_test_add_func("/memory-bus/selectless", test_selectless);
+    g_test_add_func("/memory-bus/cycles", test_cycles);
     g_test_add_func("/memory-bus/two-chips", test_two_chips);
     g_test_add_func("/memory-bus/missing-address", test_missing_address);
     g_test_add_func("/memory-bus/address-order", test_address_order);

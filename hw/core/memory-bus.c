@@ -375,7 +375,7 @@ static MemoryRegion *memory_bus_get_region(MemoryBus *bus) {
     return child ? MEMORY_BUS_ENDPOINT(child->child)->port->region : NULL;
 }
 
-uint16_t memory_bus_read(MemoryBus *bus, bool address) {
+uint16_t memory_bus_read(MemoryBus *bus, uint32_t address) {
     MemoryRegion *region = memory_bus_get_region(bus);
     uint64_t value = UINT16_MAX;
 
@@ -384,7 +384,7 @@ uint16_t memory_bus_read(MemoryBus *bus, bool address) {
     return value;
 }
 
-void memory_bus_write(MemoryBus *bus, bool address, uint16_t value) {
+void memory_bus_write(MemoryBus *bus, uint32_t address, uint16_t value) {
     MemoryRegion *region = memory_bus_get_region(bus);
 
     if (region)
