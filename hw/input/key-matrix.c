@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
-#include "hw/core/irq.h"
 #include "hw/core/pin-net.h"
 #include "hw/core/qdev-properties.h"
 #include "qapi/error.h"
@@ -13,11 +12,6 @@
 
 OBJECT_DECLARE_SIMPLE_TYPE(KeyMatrixState, KEY_MATRIX)
 
-typedef struct KeyMatrixColumn {
-    KeyMatrixState *matrix;
-    uint32_t index;
-} KeyMatrixColumn;
-
 struct KeyMatrixState {
     DeviceState parent_obj;
 
@@ -28,86 +22,18 @@ struct KeyMatrixState {
     uint32_t *key_columns;
     uint32_t key_columns_count;
 
-    uint32_t high_columns;
-    bool *pressed;
-    KeyMatrixColumn columns[KEY_MATRIX_LINES];
-    qemu_irq column_pulls[KEY_MATRIX_LINES];
-    qemu_irq rows[KEY_MATRIX_LINES];
+    PinSwitch **keys;
     QemuInputHandlerState *input;
 };
-
-static uint32_t key_matrix_find_root(uint32_t *parent, uint32_t node) {
-    while (parent[node] != node)
-        node = parent[node];
-    return node;
-}
-
-/*
- * A pressed key passes the pull-up of its row to its column, so a column that the scanner releases instead of
- * driving high reads high through the key. A column the scanner drives low overrides the weak level.
- */
-static void key_matrix_update_column_pulls(KeyMatrixState *s) {
-    uint32_t pulled_columns = 0;
-
-    for (uint32_t i = 0; i < s->key_codes_count; i++) {
-        if (s->pressed[i])
-            pulled_columns |= BIT(s->key_columns[i]);
-    }
-    for (uint32_t column = 0; column < KEY_MATRIX_LINES; column++) {
-        bool is_pulled = pulled_columns & BIT(column);
-        qemu_set_irq(s->column_pulls[column], is_pulled ? PIN_NET_WEAK_HIGH : PIN_NET_RELEASED);
-    }
-}
-
-static void key_matrix_update(KeyMatrixState *s) {
-    uint32_t parent[KEY_MATRIX_LINES * 2];
-    bool low[KEY_MATRIX_LINES * 2] = { 0 };
-
-    for (uint32_t i = 0; i < ARRAY_SIZE(parent); i++)
-        parent[i] = i;
-    for (uint32_t i = 0; i < s->key_codes_count; i++) {
-        if (!s->pressed[i])
-            continue;
-        uint32_t row = key_matrix_find_root(parent, s->key_rows[i]);
-        uint32_t column = key_matrix_find_root(parent, KEY_MATRIX_LINES + s->key_columns[i]);
-        parent[row] = column;
-    }
-
-    for (uint32_t column = 0; column < KEY_MATRIX_LINES; column++) {
-        uint32_t root = key_matrix_find_root(parent, KEY_MATRIX_LINES + column);
-        low[root] |= (s->high_columns & BIT(column)) == 0;
-    }
-
-    for (uint32_t row = 0; row < KEY_MATRIX_LINES; row++)
-        qemu_set_irq(s->rows[row], !low[key_matrix_find_root(parent, row)]);
-    key_matrix_update_column_pulls(s);
-}
-
-static void key_matrix_handle_column(void *opaque, int _n, int level) {
-    KeyMatrixColumn *column = opaque;
-    KeyMatrixState *s = column->matrix;
-    uint32_t high_columns = deposit32(s->high_columns, column->index, 1, level != 0);
-
-    if (high_columns == s->high_columns)
-        return;
-    s->high_columns = high_columns;
-    key_matrix_update(s);
-}
 
 static void key_matrix_handle_event(DeviceState *dev, QemuConsole *_src, QemuInputEvent *evt) {
     KeyMatrixState *s = KEY_MATRIX(dev);
     int qcode = qemu_input_linux_to_qcode(evt->key.key);
-    bool down = evt->key.down;
-    bool is_changed = false;
 
     for (uint32_t i = 0; i < s->key_codes_count; i++) {
-        if (s->key_codes[i] == qcode && s->pressed[i] != down) {
-            s->pressed[i] = down;
-            is_changed = true;
-        }
+        if (s->key_codes[i] == qcode)
+            pin_switch_set_closed(s->keys[i], evt->key.down);
     }
-    if (is_changed)
-        key_matrix_update(s);
 }
 
 static const QemuInputHandler key_matrix_input_handler = {
@@ -136,7 +62,13 @@ static void key_matrix_realize(DeviceState *dev, Error **errp) {
 
     if (!key_matrix_validate(s, errp))
         return;
-    s->pressed = g_new0(bool, s->key_codes_count);
+    s->keys = g_new(PinSwitch *, s->key_codes_count);
+    for (uint32_t i = 0; i < s->key_codes_count; i++) {
+        g_autofree char *column = g_strdup_printf("IN%u", s->key_columns[i]);
+        g_autofree char *row = g_strdup_printf("OUT%u", s->key_rows[i]);
+
+        s->keys[i] = pin_switch_new(dev, column, row);
+    }
     s->input = qemu_input_handler_register(dev, &key_matrix_input_handler);
 }
 
@@ -144,27 +76,12 @@ static void key_matrix_unrealize(DeviceState *dev) {
     KeyMatrixState *s = KEY_MATRIX(dev);
 
     qemu_input_handler_unregister(s->input);
-    g_free(s->pressed);
-}
-
-static void key_matrix_reset(DeviceState *dev) {
-    key_matrix_update(KEY_MATRIX(dev));
+    g_free(s->keys);
 }
 
 static void key_matrix_init(Object *obj) {
-    KeyMatrixState *s = KEY_MATRIX(obj);
-    DeviceState *dev = DEVICE(obj);
-
-    s->high_columns = UINT32_MAX;
-    for (uint32_t i = 0; i < KEY_MATRIX_LINES; i++) {
-        g_autofree char *in_name = g_strdup_printf("IN%u", i);
-        g_autofree char *out_name = g_strdup_printf("OUT%u", i);
-
-        s->columns[i] = (KeyMatrixColumn) { s, i };
-        qdev_init_gpio_in_named_with_opaque(dev, key_matrix_handle_column, &s->columns[i], in_name, 1);
-        qdev_init_gpio_out_named(dev, &s->column_pulls[i], in_name, 1);
-        qdev_init_gpio_out_named(dev, &s->rows[i], out_name, 1);
-    }
+    pin_switch_init_lines(DEVICE(obj), "IN", KEY_MATRIX_LINES);
+    pin_switch_init_lines(DEVICE(obj), "OUT", KEY_MATRIX_LINES);
 }
 
 static const Property key_matrix_properties[] = {
@@ -178,7 +95,6 @@ static void key_matrix_class_init(ObjectClass *klass, const void *_data) {
 
     dc->realize = key_matrix_realize;
     dc->unrealize = key_matrix_unrealize;
-    device_class_set_legacy_reset(dc, key_matrix_reset);
     device_class_set_props(dc, key_matrix_properties);
 }
 
