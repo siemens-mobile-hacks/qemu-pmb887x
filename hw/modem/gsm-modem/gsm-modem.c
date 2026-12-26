@@ -31,7 +31,7 @@ static void gsm_modem_start_frame(GsmModem *s, int64_t start_ns) {
         return;
     s->is_tx_busy = true;
     s->tx_frame_end_ns = start_ns + muldiv64(GSM_MODEM_FRAME_BITS, NANOSECONDS_PER_SECOND, s->baud);
-    uart_port_start_frame(&s->uart);
+    uart_port_start_frame(&s->uart, fifo8_peek(&s->tx_fifo), s->tx_frame_end_ns);
     timer_mod_ns(&s->tx_timer, s->tx_frame_end_ns);
 }
 

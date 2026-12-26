@@ -46,7 +46,7 @@ static int64_t test_frame_ns(DeviceState *_dev) {
     return frame_ns;
 }
 
-static void test_start(DeviceState *_dev) {
+static void test_start(DeviceState *_dev, uint8_t _byte, int64_t _frame_end_ns) {
     starts++;
 }
 

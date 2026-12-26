@@ -199,7 +199,7 @@ static bool brf6150_start_frame(BRF6150State *s, int64_t start_ns) {
         return false;
 
     s->tx_deadline_ns = start_ns + 10LL * NANOSECONDS_PER_SECOND / s->baud;
-    uart_port_start_frame(&s->uart);
+    uart_port_start_frame(&s->uart, s->token ? s->token : fifo8_peek(&s->tx), s->tx_deadline_ns);
     qemu_set_irq(s->txd, 0);
     qemu_set_irq(s->txd, 1);
     return true;

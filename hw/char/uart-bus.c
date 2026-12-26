@@ -3,10 +3,10 @@
 #include "hw/char/uart-bus.h"
 #include "qapi/error.h"
 
-void uart_start_frame(UARTDevice *dev) {
+void uart_start_frame(UARTDevice *dev, uint8_t byte, int64_t frame_end_ns) {
     UARTBus *bus = UART_BUS(qdev_get_parent_bus(DEVICE(dev)));
     if (bus->rx_start)
-        bus->rx_start(bus->parent_obj.parent);
+        bus->rx_start(bus->parent_obj.parent, byte, frame_end_ns);
 }
 
 void uart_send(UARTDevice *dev, uint8_t byte, uint32_t baud, int64_t frame_end_ns) {
@@ -78,10 +78,10 @@ static UARTDevice *uart_port_get_sender(UARTPort *port) {
     return UART_DEVICE(port->port.endpoint);
 }
 
-void uart_port_start_frame(UARTPort *port) {
+void uart_port_start_frame(UARTPort *port, uint8_t byte, int64_t frame_end_ns) {
     UARTDevice *sender = uart_port_get_sender(port);
     if (sender)
-        uart_start_frame(sender);
+        uart_start_frame(sender, byte, frame_end_ns);
 }
 
 void uart_port_send(UARTPort *port, uint8_t byte, uint32_t baud, int64_t frame_end_ns) {

@@ -111,7 +111,7 @@ static void uart_chardev_accept_input(UARTDevice *dev) {
     s->frame_ns = frame_ns;
     timer_mod_ns(&s->timer, s->frame_end_ns);
     if (!resume)
-        uart_start_frame(dev);
+        uart_start_frame(dev, fifo8_peek(&s->input), s->frame_end_ns);
 }
 
 static void uart_chardev_read(void *opaque, const uint8_t *buf, int size) {
@@ -141,7 +141,7 @@ static void uart_chardev_send(void *opaque) {
         if (!s->frame_ns)
             break;
         s->frame_end_ns += s->frame_ns;
-        uart_start_frame(&s->parent_obj);
+        uart_start_frame(&s->parent_obj, fifo8_peek(&s->input), s->frame_end_ns);
     } while (s->frame_end_ns <= now);
     s->sending = false;
     if (s->frame_end_ns > now)

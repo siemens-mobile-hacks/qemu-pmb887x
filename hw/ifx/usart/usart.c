@@ -412,7 +412,7 @@ static bool usart_receive_frame(IfxUsart *p, uint8_t value) {
     return true;
 }
 
-static void usart_rx_start(DeviceState *dev) {
+static void usart_rx_start(DeviceState *dev, uint8_t _byte, int64_t _frame_end_ns) {
     IfxUsart *p = IFX_USART(dev);
     uint32_t required = USART_ABCON_ABEN | USART_ABCON_ABDETEN | USART_ABCON_ABSTEN;
     if ((p->abcon & required) != required || !(p->abstat & USART_ABSTAT_DETWAIT))

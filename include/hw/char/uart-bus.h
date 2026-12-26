@@ -16,7 +16,7 @@ OBJECT_DECLARE_TYPE(UARTDevice, UARTDeviceClass, UART_DEVICE)
 struct UARTBus {
     BusState parent_obj;
     int64_t (*rx_frame_ns)(DeviceState *controller);
-    void (*rx_start)(DeviceState *controller);
+    void (*rx_start)(DeviceState *controller, uint8_t byte, int64_t frame_end_ns);
     void (*receive)(DeviceState *controller, uint8_t byte, uint32_t baud, int64_t frame_end_ns);
 };
 
@@ -31,7 +31,7 @@ struct UARTDeviceClass {
 };
 
 void uart_bus_accept_input(UARTBus *bus);
-void uart_start_frame(UARTDevice *dev);
+void uart_start_frame(UARTDevice *dev, uint8_t byte, int64_t frame_end_ns);
 void uart_send(UARTDevice *dev, uint8_t byte, uint32_t baud, int64_t frame_end_ns);
 void uart_bus_send(UARTBus *bus, uint8_t byte, uint32_t baud, int64_t frame_end_ns);
 
@@ -64,5 +64,5 @@ struct UARTPort {
 };
 
 void uart_port_init(DeviceState *dev, UARTPort *port, const char *name, const UARTPortOps *ops);
-void uart_port_start_frame(UARTPort *port);
+void uart_port_start_frame(UARTPort *port, uint8_t byte, int64_t frame_end_ns);
 void uart_port_send(UARTPort *port, uint8_t byte, uint32_t baud, int64_t frame_end_ns);
