@@ -226,6 +226,15 @@ static void sx1_modem_reset(GsmModem *s) {
     SX1_MODEM(s)->is_observer_ready = false;
 }
 
+/* VDD_CHARGE is the charger input of the modem power supply; a high level stands for a USB host, not a charger. */
+static void sx1_modem_handle_vdd_charge(void *opaque, int _id, int level) {
+    gsm_modem_siemens_report_usb_cable(opaque, level);
+}
+
+static void sx1_modem_init(Object *obj) {
+    qdev_init_gpio_in_named(DEVICE(obj), sx1_modem_handle_vdd_charge, "VDD_CHARGE", 1);
+}
+
 /*
  * The E-GOLD+ modem of the SX1 at its interface to the application processor: a UART with RTS/CTS that carries a
  * 3GPP TS 27.010 multiplexer from the start. The modem firmware is not available, so the model answers the
@@ -250,6 +259,7 @@ static const TypeInfo sx1_modem_types[] = {
         .name = TYPE_SX1_MODEM,
         .parent = TYPE_GSM_MODEM,
         .instance_size = sizeof(Sx1Modem),
+        .instance_init = sx1_modem_init,
         .class_init = sx1_modem_class_init,
     },
 };

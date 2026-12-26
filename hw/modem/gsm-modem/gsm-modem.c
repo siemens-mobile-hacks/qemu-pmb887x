@@ -281,6 +281,7 @@ void gsm_modem_reset_channel_settings(GsmModemChannel *channel) {
     memset(channel->cgerep, 0, sizeof(channel->cgerep));
     channel->cgreg = 0;
     channel->is_als_reporting = false;
+    channel->accessory_mode = 0;
 }
 
 /* TC35i AT^SALS: AT&F and ATZ also select line 1, which the ME keeps. */
@@ -357,7 +358,6 @@ static void gsm_modem_reset(void *opaque) {
     s->is_usat_active = false;
     s->is_gprs_attached = false;
     s->audio_device = 0;
-    s->accessory_data_mode = 0;
     memset(s->siemens_settings, 0, sizeof(s->siemens_settings));
     if (klass->reset)
         klass->reset(s);

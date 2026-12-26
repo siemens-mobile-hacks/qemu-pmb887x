@@ -229,6 +229,7 @@ struct GsmModemChannel {
     uint8_t cgerep[2];
     uint8_t cgreg;
     bool is_als_reporting;
+    uint8_t accessory_mode;
 };
 
 struct GsmModem {
@@ -253,6 +254,7 @@ struct GsmModem {
     SimAccess sim;
     uint8_t functionality;
     bool is_card_reported_present;
+    bool is_usb_cable_connected;
 
     char *manufacturer;
     char *model;
@@ -284,7 +286,6 @@ struct GsmModem {
     uint8_t als_line;
     uint8_t audio_device;
     uint8_t audio_volume;
-    uint8_t accessory_data_mode;
     char siemens_settings[GSM_MODEM_SIEMENS_SETTINGS][GSM_MODEM_SIEMENS_SETTING_MAX + 1];
 };
 
@@ -389,6 +390,7 @@ bool gsm_modem_decode_plmn(const uint8_t *plmn, char *text);
 bool gsm_modem_encode_plmn(const char *text, uint8_t *plmn);
 AtResult coroutine_fn gsm_modem_read_plmn_list(SimAccess *sim, uint8_t *list, size_t *count);
 void gsm_modem_siemens_report_card(GsmModem *s, enum SimAccessState state);
+void gsm_modem_siemens_report_usb_cable(GsmModem *s, bool is_connected);
 void coroutine_fn gsm_modem_get_home_plmn(GsmModem *s, char *plmn);
 void coroutine_fn gsm_modem_append_operator_list(GsmModemChannel *channel, GString *response, const char *prefix);
 AtResult coroutine_fn gsm_modem_handle_lock(

@@ -23,8 +23,17 @@
 
 /* R75 AT^SNFV: volume 0 to 4. */
 #define SIEMENS_SNFV_MAX 4
-/* R75 AT^SACD: modes 0 to 2, and 3 that the SX1 software sets. */
-#define SIEMENS_SACD_MAX 3
+/*
+ * R75 AT^SACD: modes 0 to 2. The SX1 software also sets mode 3 and takes the accessory notifications as
+ * "^SACD: 3,<accessory>,<state>"; doc/sx1.ipc.ods of linux-on-sx1 lists the accessory codes.
+ */
+#define SIEMENS_SACD_NOTIFICATIONS 3
+
+enum SiemensAccessory {
+    SIEMENS_ACCESSORY_COM_CABLE = 1,
+    SIEMENS_ACCESSORY_USB_CABLE = 15,
+    SIEMENS_ACCESSORY_HEADSET = 31,
+};
 
 /* The commands of siemens_handle_setting, in the order of GsmModem.siemens_settings. */
 static const char *const siemens_setting_names[GSM_MODEM_SIEMENS_SETTINGS] = {
@@ -587,9 +596,14 @@ static AtResult coroutine_fn siemens_handle_sblk(
     return at_ok();
 }
 
+static char *siemens_format_usb_cable(bool is_connected) {
+    return g_strdup_printf("^SACD: %d,%d,%d", SIEMENS_SACD_NOTIFICATIONS, SIEMENS_ACCESSORY_USB_CABLE, is_connected);
+}
+
 /*
- * R75 AT^SACD: the mode of the accessory notifications and data transfer; the SX1 software also sets mode 3, which R75
- * does not list. No accessory sends data to the modem.
+ * R75 AT^SACD: the mode of the accessory notifications and data transfer. The write command may answer with
+ * "^SACD: <data>"; in mode 3 it reports a USB cable that is already plugged in, which the SX1 software otherwise
+ * would not see after it starts. No accessory sends data to the modem.
  */
 static AtResult coroutine_fn siemens_handle_sacd(
     GsmModemChannel *channel,
@@ -602,16 +616,33 @@ static AtResult coroutine_fn siemens_handle_sacd(
 
     switch (command->form) {
         case AT_FORM_TEST:
-            g_string_append(response, "^SACD: (0-3)\r\n");
+            g_string_append_printf(response, "^SACD: (0-%d)\r\n", SIEMENS_SACD_NOTIFICATIONS);
             return at_ok();
         case AT_FORM_READ:
-            g_string_append_printf(response, "^SACD: %u\r\n", s->accessory_data_mode);
+            g_string_append_printf(response, "^SACD: %u\r\n", channel->accessory_mode);
             return at_ok();
         default:
-            if (!at_args_parse(&args, command->args) || !at_args_get_number(&args, 0, 0, SIEMENS_SACD_MAX, &mode))
+            if (!at_args_parse(&args, command->args))
                 return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
-            s->accessory_data_mode = mode;
+            if (!at_args_get_number(&args, 0, 0, SIEMENS_SACD_NOTIFICATIONS, &mode))
+                return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
+            channel->accessory_mode = mode;
+            if (mode == SIEMENS_SACD_NOTIFICATIONS && s->is_usb_cable_connected) {
+                g_autofree char *notification = siemens_format_usb_cable(true);
+                g_string_append_printf(response, "%s\r\n", notification);
+            }
             return at_ok();
+    }
+}
+
+void gsm_modem_siemens_report_usb_cable(GsmModem *s, bool is_connected) {
+    if (is_connected == s->is_usb_cable_connected)
+        return;
+    s->is_usb_cable_connected = is_connected;
+    g_autofree char *urc = siemens_format_usb_cable(is_connected);
+    for (int i = 0; i < CMUX_DLCIS; i++) {
+        if (s->channels[i].accessory_mode == SIEMENS_SACD_NOTIFICATIONS && gsm_modem_is_at_channel(s, i))
+            at_server_send_urc(&s->channels[i].at, urc);
     }
 }
 
