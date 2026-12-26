@@ -138,13 +138,15 @@ static const Sx1ModemIpcMessage sx1_modem_ipc_sim_ready[] = {
     { SX1_MODEM_IPC_GROUP_SIM, SX1_MODEM_IPC_SIM_CURRENT_SIM_OWNED_STATUS_RES, 1, { 0x01 } },
 };
 
-/* doc/sx1.ipc.ods: battery power without charging, 4 battery bars and 4 network bars. */
+/* doc/sx1.ipc.ods: battery power without charging and 4 battery bars. */
 static const Sx1ModemIpcMessage sx1_modem_ipc_indications[] = {
     { SX1_MODEM_IPC_GROUP_BAT, SX1_MODEM_IPC_BAT_CHARGING_STATE_RES, 2, { 0x00, 0x00 } },
     { SX1_MODEM_IPC_GROUP_BAT, SX1_MODEM_IPC_BAT_STATUS_RES, 2, { 0x00, 0x00 } },
     { SX1_MODEM_IPC_GROUP_BAT, SX1_MODEM_IPC_BAT_BARS_RES, 1, { 0x04 } },
-    { SX1_MODEM_IPC_GROUP_RSSI, SX1_MODEM_IPC_RSSI_NETWORK_BARS, 2, { 0x04, 0x00 } },
 };
+
+/* doc/sx1.ipc.ods: 4 network bars in the recorded traffic; the model has no signal strength, so 4 while registered. */
+#define SX1_MODEM_IPC_REGISTERED_BARS 4
 
 struct Sx1Modem {
     GsmModem parent_obj;
@@ -239,6 +241,13 @@ static void sx1_modem_send_indication(GsmModem *s, const Sx1ModemIpcMessage *ind
         indication);
 }
 
+static void sx1_modem_report_network_bars(GsmModem *s, bool is_registered) {
+    uint8_t count = is_registered ? SX1_MODEM_IPC_REGISTERED_BARS : 0;
+    Sx1ModemIpcMessage bars = { SX1_MODEM_IPC_GROUP_RSSI, SX1_MODEM_IPC_RSSI_NETWORK_BARS, 2, { count } };
+
+    sx1_modem_send_indication(s, &bars);
+}
+
 static void sx1_modem_report_sim(GsmModem *s) {
     if (!SX1_MODEM(s)->is_observer_ready || s->sim.state != SIM_STATE_READY)
         return;
@@ -276,6 +285,7 @@ static void sx1_modem_handle_ipc_request(GsmModem *s, const uint8_t *message, si
         sx1_modem_report_sim(s);
         for (size_t i = 0; i < ARRAY_SIZE(sx1_modem_ipc_indications); i++)
             sx1_modem_send_indication(s, &sx1_modem_ipc_indications[i]);
+        sx1_modem_report_network_bars(s, gsm_modem_is_registered(s));
     }
 }
 
@@ -348,6 +358,11 @@ static void sx1_modem_handle_sim_state(GsmModem *s, enum SimAccessState state) {
     sx1_modem_report_sim(s);
 }
 
+static void sx1_modem_handle_registration(GsmModem *s, bool is_registered) {
+    if (SX1_MODEM(s)->is_observer_ready)
+        sx1_modem_report_network_bars(s, is_registered);
+}
+
 static void sx1_modem_reset(GsmModem *s) {
     SX1_MODEM(s)->is_observer_ready = false;
 }
@@ -378,6 +393,7 @@ static void sx1_modem_class_init(ObjectClass *klass, const void *_data) {
         BIT_ULL(SX1_MODEM_SOUND_DLCI);
     mc->receive_data = sx1_modem_receive_data;
     mc->handle_sim_state = sx1_modem_handle_sim_state;
+    mc->handle_registration = sx1_modem_handle_registration;
     mc->reset = sx1_modem_reset;
 }
 
