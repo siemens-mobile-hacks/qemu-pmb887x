@@ -107,12 +107,13 @@ static uint32_t vector_address(const CPUC166State *env, uint32_t vector) {
 static void enter_service(CPUC166State *env, uint32_t vector, uint32_t return_pc, uintptr_t ra) {
     push_word(env, c166_get_psw(env), ra);
     if (!(env->block_flags & C166_TB_UNSEGMENTED))
-        push_word(env, return_pc >> 16, ra);
+        push_word(env, (env->block_flags & C166_TB_CROSSED) ? env->csp : return_pc >> 16, ra);
     push_word(env, return_pc & 0xFFFF, ra);
 
     env->nesting++;
     env->pc = vector_address(env, vector);
     env->csp = 0;
+    env->block_flags &= ~C166_TB_CROSSED;
     env->power_state = C166_POWER_RUN;
     if (env->sp < env->stkov)
         env->tfr |= C166_TFR_STKOF;
@@ -226,7 +227,7 @@ static G_NORETURN void raise_class_b(CPUC166State *env, uint32_t flag, uint32_t 
 }
 
 static uint32_t next_insn_pc(const CPUC166State *env) {
-    return c166_make_pc(env->pc >> 16, env->pc + env->insn_length);
+    return c166_advance_pc(env->model, env->pc, env->insn_length);
 }
 
 /* An odd word address is reported after the instruction, the other faults before it. */
@@ -273,7 +274,8 @@ void HELPER(raise_stack_trap)(CPUC166State *env, uint32_t flags) {
 
     cpu_restore_state(cs, GETPC());
     env->pc = pc;
-    env->csp = pc >> 16;
+    if (!(env->block_flags & C166_TB_CROSSED))
+        env->csp = pc >> 16;
     env->ext_state = ext_state;
     env->tfr |= flags;
     if (pc & 1)
@@ -326,6 +328,7 @@ void HELPER(reti)(CPUC166State *env) {
 
     env->pc = c166_make_pc(segment, ip);
     env->csp = segment & 0xFF;
+    env->block_flags &= ~C166_TB_CROSSED;
     env->is_muldiv_active = (env->psw_control & C166_PSW_MULIP) && (env->mdc & C166_MDC_STEPS);
     c166_set_psw(env, psw);
     if (ip & 1)

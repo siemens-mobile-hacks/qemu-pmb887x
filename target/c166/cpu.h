@@ -93,6 +93,8 @@ enum C166ExtMode {
 #define C166_TB_ODD_WRITE 0x100
 /* SGTDIS fixes the code segment. */
 #define C166_TB_UNSEGMENTED 0x200
+/* The code has run past the end of its segment, so CSP can differ from the segment of pc. */
+#define C166_TB_CROSSED 0x400
 
 typedef struct C166IrqController C166IrqController;
 typedef struct C166IrqControllerClass C166IrqControllerClass;
@@ -156,6 +158,8 @@ struct C166Model {
     bool corrupts_division_overflow;
     /* The upper half of the IRAM repeats at C166_IRAM_MIRROR_BASE. */
     bool mirrors_iram;
+    /* The code after the end of a segment goes on in the next one, otherwise at the start of the same segment. */
+    bool crosses_segments;
     /* Zero without the register CPUID. */
     uint16_t cpuid;
 };
@@ -268,7 +272,7 @@ typedef struct CPUArchState {
     uint32_t delayed_tfr_pc;
     uint32_t delayed_tfr_insns;
 
-    /* C166_TB_ODD_WORD and C166_TB_ODD_WRITE of the next block, C166_TB_UNSEGMENTED of every block. */
+    /* C166_TB_ODD_WORD and C166_TB_ODD_WRITE of the next block, the others of every block. */
     uint32_t block_flags;
     /* The instruction of this block has to end with an illegal operand trap. */
     bool is_operand_illegal;
@@ -376,6 +380,12 @@ void c166_cpu_translate_code(CPUState *cs, TranslationBlock *tb, int *max_insns,
 
 static inline uint32_t c166_make_pc(uint32_t segment, uint32_t ip) {
     return ((segment & 0xFF) << 16) | (ip & 0xFFFF);
+}
+
+static inline uint32_t c166_advance_pc(const C166Model *model, uint32_t pc, uint32_t length) {
+    if (model->crosses_segments)
+        return (pc + length) & C166_ADDR_MASK;
+    return c166_make_pc(pc >> 16, pc + length);
 }
 
 static inline bool c166_is_mac_multiply(uint32_t function) {

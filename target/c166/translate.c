@@ -113,6 +113,9 @@ typedef struct DisasContext {
     uint32_t next_ext_state;
     uint32_t stored_ext_state;
 
+    /* CSP can differ from the segment of pc. */
+    bool is_crossed;
+
     /* The destination is PSW, so the result replaces the flags. */
     bool is_psw_written;
     /* The instruction does not trap at an odd address. */
@@ -162,11 +165,27 @@ void c166_cpu_tcg_init(void) {
     cpu_gpr = tcg_global_mem_new_ptr(tcg_env, offsetof(CPUC166State, gpr), "gpr");
 }
 
+static void set_crossed(bool is_crossed) {
+    TCGv_i32 flags = tcg_temp_new_i32();
+
+    tcg_gen_ld_i32(flags, tcg_env, offsetof(CPUC166State, block_flags));
+    if (is_crossed) {
+        tcg_gen_ori_i32(flags, flags, C166_TB_CROSSED);
+    } else {
+        tcg_gen_andi_i32(flags, flags, ~C166_TB_CROSSED);
+    }
+    tcg_gen_st_i32(flags, tcg_env, offsetof(CPUC166State, block_flags));
+}
+
 static uint32_t next_word(DisasContext *ctx) {
     uint32_t pc = ctx->next_pc;
 
     ctx->base.pc_next += 2;
-    ctx->next_pc = c166_make_pc(pc >> 16, pc + 2);
+    ctx->next_pc = c166_advance_pc(ctx->env->model, pc, 2);
+    if ((ctx->next_pc ^ pc) >> 16) {
+        ctx->is_crossed = true;
+        set_crossed(true);
+    }
     if (pc < ctx->base.pc_first)
         return cpu_ldw_code_mmu(ctx->env, pc, make_memop_idx(MO_LEUW, MMU_CODE_IDX), 0);
     return translator_lduw_end(ctx->env, &ctx->base, pc, MO_LE);
@@ -711,7 +730,12 @@ static uint32_t relative_target(DisasContext *ctx, int rel) {
 static TCGv_i32 indirect_target(DisasContext *ctx, TCGv_i32 ip) {
     TCGv_i32 target = tcg_temp_new_i32();
 
-    tcg_gen_ori_i32(target, ip, ctx->pc & 0xFF0000);
+    if (ctx->is_crossed) {
+        tcg_gen_deposit_i32(target, ip, load_env(offsetof(CPUC166State, csp)), 16, 8);
+        set_crossed(false);
+    } else {
+        tcg_gen_ori_i32(target, ip, ctx->pc & 0xFF0000);
+    }
     return target;
 }
 
@@ -786,16 +810,35 @@ static TCGv_i32 pop(void) {
     return value;
 }
 
-static void push_return_ip(DisasContext *ctx, TCGv_i32 target) {
+static TCGv_i32 next_ip(DisasContext *ctx) {
+    return tcg_constant_i32(ctx->next_pc & 0xFFFF);
+}
+
+static void push_return_ip(DisasContext *ctx, TCGv_i32 ip, TCGv_i32 target) {
     bool is_jump_first = ctx->env->model->jumps_before_overflow_trap;
 
-    push(tcg_constant_i32(ctx->next_pc & 0xFFFF));
+    push(ip);
     check_stack_limit(ctx, C166_TFR_STKOF, is_jump_first ? target : tcg_constant_i32(ctx->next_pc));
 }
 
 static void call(DisasContext *ctx, uint32_t target) {
-    push_return_ip(ctx, tcg_constant_i32(target));
+    push_return_ip(ctx, next_ip(ctx), tcg_constant_i32(target));
     jump(ctx, 0, target);
+}
+
+static void call_indirect(DisasContext *ctx, TCGv_i32 ip) {
+    TCGv_i32 target = indirect_target(ctx, ip);
+
+    push_return_ip(ctx, next_ip(ctx), target);
+    jump_indirect(ctx, target);
+}
+
+static void call_near(DisasContext *ctx, uint32_t ip) {
+    if (ctx->is_crossed) {
+        call_indirect(ctx, tcg_constant_i32(ip));
+    } else {
+        call(ctx, near_target(ctx, ip));
+    }
 }
 
 /* ALU */
@@ -1650,7 +1693,14 @@ static bool trans_JMPA(DisasContext *ctx, arg_JMPA *a) {
 
     if (!test_absolute_condition(ctx, a->cond, a->extended, &condition))
         return false;
-    jump_if(ctx, condition, near_target(ctx, a->target));
+    if (!ctx->is_crossed) {
+        jump_if(ctx, condition, near_target(ctx, a->target));
+        return true;
+    }
+
+    TCGLabel *skipped = skip_unless(condition);
+    jump_indirect(ctx, indirect_target(ctx, tcg_constant_i32(a->target)));
+    skip_end(ctx, condition, skipped);
     return true;
 }
 
@@ -1658,15 +1708,19 @@ static bool is_segmented(const DisasContext *ctx) {
     return !(ctx->base.tb->flags & C166_TB_UNSEGMENTED);
 }
 
-static uint32_t enter_segment(DisasContext *ctx, uint32_t segment, uint32_t ip) {
-    if (!is_segmented(ctx))
-        return near_target(ctx, ip);
-    tcg_gen_st_i32(tcg_constant_i32(segment), tcg_env, offsetof(CPUC166State, csp));
-    return c166_make_pc(segment, ip);
+static void set_segment(DisasContext *ctx, TCGv_i32 segment) {
+    tcg_gen_st_i32(segment, tcg_env, offsetof(CPUC166State, csp));
+    if (ctx->is_crossed)
+        set_crossed(false);
 }
 
 static bool trans_JMPS(DisasContext *ctx, arg_JMPS *a) {
-    jump(ctx, 0, enter_segment(ctx, a->seg, a->target));
+    if (is_segmented(ctx)) {
+        set_segment(ctx, tcg_constant_i32(a->seg));
+        jump(ctx, 0, c166_make_pc(a->seg, a->target));
+    } else {
+        jump_indirect(ctx, indirect_target(ctx, tcg_constant_i32(a->target)));
+    }
     return true;
 }
 
@@ -1687,7 +1741,7 @@ static bool trans_CALLA(DisasContext *ctx, arg_CALLA *a) {
 
     TCGLabel *skipped = skip_unless(condition);
     begin_uncounted_jump(ctx);
-    call(ctx, near_target(ctx, a->target));
+    call_near(ctx, a->target);
     skip_end(ctx, condition, skipped);
     return true;
 }
@@ -1698,22 +1752,41 @@ static bool trans_CALLR(DisasContext *ctx, arg_CALLR *a) {
 }
 
 static bool trans_CALLS(DisasContext *ctx, arg_CALLS *a) {
-    push(tcg_constant_i32(ctx->next_pc >> 16));
+    TCGv_i32 segment = tcg_constant_i32(ctx->pc >> 16);
+    TCGv_i32 ip = next_ip(ctx);
 
-    uint32_t target = enter_segment(ctx, a->seg, a->target);
-    push_return_ip(ctx, tcg_constant_i32(target));
-    jump(ctx, 0, target);
+    /* After the end of a segment the core pushes CSP twice instead of CSP and IP. */
+    if (ctx->is_crossed) {
+        TCGv_i32 csp = load_env(offsetof(CPUC166State, csp));
+        TCGv_i32 pushed_ip = tcg_temp_new_i32();
+
+        tcg_gen_movcond_i32(TCG_COND_NE, pushed_ip, csp, segment, csp, ip);
+        segment = csp;
+        ip = pushed_ip;
+    }
+
+    push(segment);
+    if (is_segmented(ctx)) {
+        uint32_t target = c166_make_pc(a->seg, a->target);
+
+        set_segment(ctx, tcg_constant_i32(a->seg));
+        push_return_ip(ctx, ip, tcg_constant_i32(target));
+        jump(ctx, 0, target);
+    } else {
+        TCGv_i32 target = indirect_target(ctx, tcg_constant_i32(a->target));
+
+        push_return_ip(ctx, ip, target);
+        jump_indirect(ctx, target);
+    }
     return true;
 }
 
 static bool trans_CALLI(DisasContext *ctx, arg_CALLI *a) {
     DisasCondition condition = test_condition(a->cond);
     TCGLabel *skipped = skip_unless(condition);
-    TCGv_i32 target = indirect_target(ctx, load_gpr(a->n));
 
     begin_uncounted_jump(ctx);
-    push_return_ip(ctx, target);
-    jump_indirect(ctx, target);
+    call_indirect(ctx, load_gpr(a->n));
     skip_end(ctx, condition, skipped);
     return true;
 }
@@ -1723,7 +1796,7 @@ static bool trans_PCALL(DisasContext *ctx, arg_PCALL *a) {
 
     set_move_flags(ctx, value, false);
     push(value);
-    call(ctx, near_target(ctx, a->target));
+    call_near(ctx, a->target);
     return true;
 }
 
@@ -1751,7 +1824,7 @@ static bool trans_RETS(DisasContext *ctx, arg_RETS *_a) {
 
     if (is_segmented(ctx)) {
         tcg_gen_andi_i32(segment, segment, 0xFF);
-        tcg_gen_st_i32(segment, tcg_env, offsetof(CPUC166State, csp));
+        set_segment(ctx, segment);
         tcg_gen_deposit_i32(ip, ip, segment, 16, 8);
     } else {
         ip = indirect_target(ctx, ip);
@@ -2205,6 +2278,7 @@ static void c166_tr_init_disas_context(DisasContextBase *base, CPUState *cs) {
     ctx->ext_state = base->tb->flags & C166_EXT_STATE;
     ctx->stored_ext_state = ctx->ext_state;
     ctx->next_pc = base->pc_first;
+    ctx->is_crossed = base->tb->flags & C166_TB_CROSSED;
 }
 
 static void c166_tr_tb_start(DisasContextBase *_base, CPUState *_cs) {
@@ -2216,7 +2290,7 @@ static void c166_tr_insn_start(DisasContextBase *base, CPUState *_cs) {
     tcg_gen_insn_start(base->pc_next, ctx->ext_state, 0);
 }
 
-/* A block stays in its first page and never continues past the end of a segment. */
+/* A block stays in its first page. An instruction at the end of a segment has its own block. */
 static bool is_block_complete(const DisasContext *ctx) {
     if ((ctx->base.pc_next ^ ctx->base.pc_first) & TARGET_PAGE_MASK)
         return true;
@@ -2248,7 +2322,7 @@ static void c166_tr_translate_insn(DisasContextBase *base, CPUState *_cs) {
     ctx->is_after_signed_division = ctx->is_signed_division;
     ctx->is_signed_division = false;
     if (base->tb->flags & C166_TB_ODD_WORD) {
-        uint32_t flags = base->tb->flags & C166_TB_UNSEGMENTED;
+        uint32_t flags = base->tb->flags & (C166_TB_UNSEGMENTED | C166_TB_CROSSED);
         tcg_gen_st_i32(tcg_constant_i32(flags), tcg_env, offsetof(CPUC166State, block_flags));
         tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(CPUC166State, is_operand_illegal));
     }

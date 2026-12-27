@@ -23,7 +23,7 @@ static const C166Model c166_models[] = {
         .advances_pointer_first = true, .has_writable_mulip = true, .skips_taken_jumps = true,
         .jumps_before_overflow_trap = true, .delays_sp_trap = true, .completes_odd_words = true,
         .delays_requested_trap = true, .corrupts_division_overflow = true, .mirrors_iram = true,
-        .accepts_invalid_einit = true, .cpuid = 0x0403 },
+        .crosses_segments = true, .accepts_invalid_einit = true, .cpuid = 0x0403 },
     { .name = "c167", .extends_bit_ram = true },
     { .name = "super10", .has_mac = true, .extends_bit_ram = true },
 };
@@ -80,6 +80,7 @@ static void c166_cpu_set_pc(CPUState *cs, vaddr value) {
 
     env->pc = value & C166_ADDR_MASK;
     env->csp = env->pc >> 16;
+    env->block_flags &= ~C166_TB_CROSSED;
 }
 
 static vaddr c166_cpu_get_pc(CPUState *cs) {

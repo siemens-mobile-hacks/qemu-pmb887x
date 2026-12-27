@@ -29,8 +29,7 @@ static void write_csfr(CPUC166State *env, uint32_t reg, uint32_t value) {
 
     switch (reg) {
         case C166_CSP:
-            env->pc = c166_make_pc(value, env->pc);
-            env->csp = env->pc >> 16;
+            cpu_set_pc(env_cpu(env), c166_make_pc(value, env->pc));
             break;
         case C166_MDH:
             env->mdh = value;
