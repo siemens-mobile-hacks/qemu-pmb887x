@@ -10,6 +10,7 @@
 #include "hw/core/sysemu-cpu-ops.h"
 #include "qapi/error.h"
 #include "qemu/qemu-print.h"
+#include "system/address-spaces.h"
 #include "system/physmem.h"
 #include "tcg/debug-assert.h"
 
@@ -21,6 +22,7 @@ static const C166Model c166_models[] = {
     { .name = "c166s", .clears_sfr_byte = true, .masks_field_data = true, .stores_invalid_quotient = true,
         .advances_pointer_first = true, .has_writable_mulip = true, .skips_taken_jumps = true,
         .jumps_before_overflow_trap = true, .delays_sp_trap = true, .completes_odd_words = true,
+        .delays_requested_trap = true, .corrupts_division_overflow = true, .mirrors_iram = true,
         .accepts_invalid_einit = true, .cpuid = 0x0403 },
     { .name = "c167", .extends_bit_ram = true },
     { .name = "super10", .has_mac = true, .extends_bit_ram = true },
@@ -53,6 +55,24 @@ void c166_cpu_select_bank(CPUC166State *env) {
     } else {
         env->gpr = env->detached_bank;
     }
+}
+
+bool c166_is_sfr(uint32_t addr) {
+    return (addr >= C166_ESFR_BASE && addr < C166_ESFR_BASE + C166_SFR_AREA_SIZE) ||
+        (addr >= C166_SFR_BASE && addr < C166_SFR_BASE + C166_SFR_AREA_SIZE);
+}
+
+bool c166_cpu_is_internal(const C166CPU *cpu, uint32_t addr) {
+    hwaddr offset;
+    hwaddr size = 1;
+
+    if (c166_is_sfr(addr))
+        return true;
+
+    RCU_READ_LOCK_GUARD();
+    const MemoryRegion *memory = address_space_translate(&address_space_memory, addr, &offset, &size, false,
+        MEMTXATTRS_UNSPECIFIED);
+    return memory == &cpu->iram_backing || memory == cpu->local_memory;
 }
 
 static void c166_cpu_set_pc(CPUState *cs, vaddr value) {
@@ -207,6 +227,11 @@ static bool c166_cpu_init_iram(C166CPU *cpu, Error **errp) {
         return false;
     memory_region_init_alias(&cpu->iram, obj, "c166.core.iram", &cpu->iram_backing, iram_offset, iram_size);
     memory_region_add_subregion(&cpu->internal, C166_IRAM_BASE, &cpu->iram);
+    if (cpu->env.model->mirrors_iram) {
+        memory_region_init_alias(&cpu->iram_mirror, obj, "c166.core.iram-mirror", &cpu->iram_backing,
+            backing_size - C166_IRAM_MIRROR_SIZE, C166_IRAM_MIRROR_SIZE);
+        memory_region_add_subregion(&cpu->internal, C166_IRAM_MIRROR_BASE, &cpu->iram_mirror);
+    }
     return true;
 }
 
@@ -252,6 +277,7 @@ static void c166_cpu_dump_state(CPUState *cs, FILE *f, int _flags) {
 static const Property c166_cpu_properties[] = {
     DEFINE_PROP_BOOL("power-down", C166CPU, has_power_down, true),
     DEFINE_PROP_LINK("irq-controller", C166CPU, irq_controller, TYPE_C166_IRQ_CONTROLLER, C166IrqController *),
+    DEFINE_PROP_LINK("local-memory", C166CPU, local_memory, TYPE_MEMORY_REGION, MemoryRegion *),
 };
 
 static const struct SysemuCPUOps c166_sysemu_ops = {

@@ -201,11 +201,6 @@ static void write_cpucon2(CPUC166State *env, uint32_t value) {
         env->cpucon2 = value & CPUCON2_WRITE_MASK;
 }
 
-static void write_tfr(CPUC166State *env, uint32_t value) {
-    env->tfr = value & TFR_MASK;
-    c166_update_interrupt(env);
-}
-
 uint32_t c166_read_csfr(CPUC166State *env, uint32_t reg) {
     switch (reg) {
         case C166_CPUID:
@@ -302,7 +297,7 @@ void c166_write_csfr(CPUC166State *env, uint32_t reg, uint32_t value) {
             write_syscon(env, value);
             break;
         case C166_TFR:
-            write_tfr(env, value);
+            c166_request_traps(env, value & TFR_MASK);
             break;
         default:
             c166_mac_write(env, reg, value);

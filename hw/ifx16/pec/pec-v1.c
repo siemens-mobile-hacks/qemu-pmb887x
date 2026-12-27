@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "cpu.h"
 #include "hw/core/irq.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/ifx16/mod.h"
 #include "hw/ifx16/pec.h"
 #include "migration/vmstate.h"
@@ -19,6 +21,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(C166Pec, C166_PEC)
 struct C166Pec {
     Ifx16Module parent_obj;
 
+    C166CPU *cpu;
     qemu_irq update;
     uint16_t pecc[PEC_CHANNEL_COUNT];
 };
@@ -33,7 +36,7 @@ static int pec_find_channel(Ifx16PecUnit *unit, uint32_t level, uint32_t group) 
     return p->pecc[channel] & PECv1_PECC_COUNT ? channel : PEC_CHANNEL_NONE;
 }
 
-static enum PecTransferResult pec_transfer(Ifx16PecUnit *unit, int channel) {
+static enum PecTransferResult pec_transfer(Ifx16PecUnit *unit, int channel, bool *is_misaligned) {
     uint16_t *pecc = &C166_PEC(unit)->pecc[channel];
     uint32_t count = *pecc & PECv1_PECC_COUNT;
     PecMove move = {
@@ -43,8 +46,8 @@ static enum PecTransferResult pec_transfer(Ifx16PecUnit *unit, int channel) {
         .increments_target = *pecc & PECv1_PECC_INC_DST,
     };
 
-    if (!pec_execute_move(&move))
-        return PEC_TRANSFER_MISALIGNED;
+    if (!pec_execute_move(C166_PEC(unit)->cpu, &move, is_misaligned))
+        return PEC_TRANSFER_FINISHED;
     if (count == PEC_COUNT_CONTINUOUS)
         return PEC_TRANSFER_SERVED;
     (*pecc)--;
@@ -85,6 +88,10 @@ static const VMStateDescription vmstate_pec = {
     }
 };
 
+static const Property pec_properties[] = {
+    DEFINE_PROP_LINK("cpu", C166Pec, cpu, TYPE_C166_CPU, C166CPU *),
+};
+
 static void pec_class_init(ObjectClass *oc, const void *_data) {
     Ifx16ModuleClass *mc = IFX16_MODULE_CLASS(oc);
     Ifx16PecUnitClass *uc = IFX16_PEC_UNIT_CLASS(oc);
@@ -96,6 +103,7 @@ static void pec_class_init(ObjectClass *oc, const void *_data) {
     uc->transfer = pec_transfer;
     RESETTABLE_CLASS(oc)->phases.hold = pec_reset_hold;
     DEVICE_CLASS(oc)->vmsd = &vmstate_pec;
+    device_class_set_props(DEVICE_CLASS(oc), pec_properties);
 }
 
 static const TypeInfo pec_type = {

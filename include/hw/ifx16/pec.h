@@ -8,9 +8,8 @@
 
 enum PecTransferResult {
     PEC_TRANSFER_SERVED,
-    /* The request stays pending for the interrupt service of the same level. */
+    /* The request stays pending for the interrupt service of the same level, or because the core cancelled the move. */
     PEC_TRANSFER_FINISHED,
-    PEC_TRANSFER_MISALIGNED,
 };
 
 #define TYPE_IFX16_PEC_UNIT "ifx16-pec-unit"
@@ -25,7 +24,8 @@ struct Ifx16PecUnitClass {
 
     /* The group is GPX:GLVL of the interrupt node. */
     int (*find_channel)(Ifx16PecUnit *unit, uint32_t level, uint32_t group);
-    enum PecTransferResult (*transfer)(Ifx16PecUnit *unit, int channel);
+    /* Reports a word transfer with an odd pointer in is_misaligned. */
+    enum PecTransferResult (*transfer)(Ifx16PecUnit *unit, int channel, bool *is_misaligned);
 };
 
 #endif

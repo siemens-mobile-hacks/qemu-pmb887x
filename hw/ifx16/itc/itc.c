@@ -95,13 +95,15 @@ static void itc_acknowledge(C166IrqController *controller) {
 static bool itc_transfer(C166IrqController *controller) {
     C166Itc *p = C166_ITC(controller);
     uint32_t node = p->winner;
+    bool is_misaligned = false;
 
     p->ic[node] &= ~ITC_IC_IR;
-    enum PecTransferResult result = IFX16_PEC_UNIT_GET_CLASS(p->pec)->transfer(p->pec, p->winner_channel);
-    if (result != PEC_TRANSFER_SERVED)
+    enum PecTransferResult result =
+        IFX16_PEC_UNIT_GET_CLASS(p->pec)->transfer(p->pec, p->winner_channel, &is_misaligned);
+    if (result == PEC_TRANSFER_FINISHED)
         p->ic[node] |= ITC_IC_IR;
     itc_update(p);
-    return result != PEC_TRANSFER_MISALIGNED;
+    return !is_misaligned;
 }
 
 static void itc_set_request(void *opaque, int n, int level) {

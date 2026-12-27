@@ -21,6 +21,8 @@
 
 #define ADDRESS_SPACE_SIZE (16 * MiB)
 #define SEGMENT_SIZE (64 * KiB)
+/* SYSCON.ROMS1 moves this part of the internal memory from the segment 0 to the segment 1. */
+#define ROM_BLOCK_SIZE (32 * KiB)
 
 /* The internal registers and the RAM win over the X-Bus, which wins over the memory. */
 enum DataSpacePriority {
@@ -40,11 +42,16 @@ struct C166Soc {
     PinNetList *nets;
     qemu_irq reset_request;
 
-    /* The internal ROM above the external bus. */
+    /* The internal memory above the external bus. */
     MemoryRegion memory;
+    MemoryRegion rom_block;
     MemoryRegion brom;
+    MemoryRegion sram;
+    MemoryRegion sram_in_rom_block;
+    MemoryRegion sram_above_rom_block;
     MemoryRegion code_memory;
     MemoryRegion code_iram;
+    MemoryRegion code_iram_mirror;
     MemoryRegion *xbus_modules;
     MemoryRegion *constants;
     DebugChannel dbg;
@@ -96,20 +103,47 @@ static bool soc_map_memory(C166Soc *soc, Error **errp) {
     memory_region_add_subregion_overlap(system, 0, &soc->cpu->internal, DATA_SPACE_INTERNAL);
     memory_region_add_subregion(system, C166_CODE_SPACE_BASE, &soc->code_memory);
     memory_region_add_subregion_overlap(system, C166_CODE_SPACE_BASE + C166_IRAM_BASE, &soc->code_iram, 1);
+    if (soc->cpu->env.model->mirrors_iram) {
+        memory_region_init_alias(&soc->code_iram_mirror, OBJECT(soc), "c166-soc.code-iram-mirror",
+            &soc->cpu->iram_mirror, 0, C166_IRAM_MIRROR_SIZE);
+        memory_region_add_subregion_overlap(system, C166_CODE_SPACE_BASE + C166_IRAM_MIRROR_BASE,
+            &soc->code_iram_mirror, 1);
+    }
     return true;
 }
 
-static void soc_enable_brom(void *opaque, int _n, int level) {
+static void soc_enable_internal_memory(void *opaque, int _n, int level) {
     C166Soc *soc = opaque;
 
-    memory_region_set_enabled(&soc->brom, level);
+    memory_region_transaction_begin();
+    memory_region_set_enabled(&soc->rom_block, level);
+    memory_region_set_enabled(&soc->sram_above_rom_block, level);
+    memory_region_transaction_commit();
 }
 
-static void soc_select_brom_segment(void *opaque, int _n, int level) {
+static void soc_select_rom_segment(void *opaque, int _n, int level) {
     C166Soc *soc = opaque;
     uint32_t base = C166_SOC_GET_CLASS(soc)->chip->brom_base;
 
-    memory_region_set_address(&soc->brom, level ? base + SEGMENT_SIZE : base);
+    memory_region_set_address(&soc->rom_block, level ? base + SEGMENT_SIZE : base);
+}
+
+static bool soc_create_sram(C166Soc *soc, Error **errp) {
+    const C166Chip *chip = C166_SOC_GET_CLASS(soc)->chip;
+    uint32_t rom_block_base = chip->brom_base + SEGMENT_SIZE;
+    uint32_t rom_block_end = rom_block_base + ROM_BLOCK_SIZE;
+    uint32_t moved_size = rom_block_end - chip->sram_base;
+
+    if (!memory_region_init_ram(&soc->sram, OBJECT(soc), "SRAM", chip->sram_size, errp))
+        return false;
+    memory_region_init_alias(&soc->sram_in_rom_block, OBJECT(soc), "c166-soc.sram-in-rom-block", &soc->sram, 0,
+        moved_size);
+    memory_region_init_alias(&soc->sram_above_rom_block, OBJECT(soc), "c166-soc.sram-above-rom-block", &soc->sram,
+        moved_size, chip->sram_size - moved_size);
+    memory_region_add_subregion(&soc->rom_block, chip->sram_base - rom_block_base, &soc->sram_in_rom_block);
+    memory_region_add_subregion_overlap(&soc->memory, rom_block_end, &soc->sram_above_rom_block, 1);
+    object_property_set_link(OBJECT(soc->cpu), "local-memory", OBJECT(&soc->sram), &error_abort);
+    return true;
 }
 
 static bool soc_create_memory(C166Soc *soc, Error **errp) {
@@ -127,9 +161,13 @@ static bool soc_create_memory(C166Soc *soc, Error **errp) {
     if (!memory_region_init_rom(&soc->brom, OBJECT(soc), "BROM", chip->brom_size, errp))
         return false;
     memcpy(memory_region_get_ram_ptr(&soc->brom), chip->brom, chip->brom_size);
-    memory_region_add_subregion_overlap(&soc->memory, chip->brom_base, &soc->brom, 1);
-    qdev_connect_gpio_out_named(cpu, "ROMEN", 0, qemu_allocate_irq(soc_enable_brom, soc, 0));
-    qdev_connect_gpio_out_named(cpu, "ROMS1", 0, qemu_allocate_irq(soc_select_brom_segment, soc, 0));
+    memory_region_init(&soc->rom_block, OBJECT(soc), "c166-soc.rom-block", ROM_BLOCK_SIZE);
+    memory_region_add_subregion(&soc->rom_block, 0, &soc->brom);
+    memory_region_add_subregion_overlap(&soc->memory, chip->brom_base, &soc->rom_block, 1);
+    if (chip->sram_size && !soc_create_sram(soc, errp))
+        return false;
+    qdev_connect_gpio_out_named(cpu, "ROMEN", 0, qemu_allocate_irq(soc_enable_internal_memory, soc, 0));
+    qdev_connect_gpio_out_named(cpu, "ROMS1", 0, qemu_allocate_irq(soc_select_rom_segment, soc, 0));
     return true;
 }
 
@@ -324,6 +362,7 @@ static void soc_connect_core(C166Soc *soc) {
     object_property_set_link(OBJECT(cpu), "irq-controller", OBJECT(itc), &error_abort);
     object_property_set_link(OBJECT(itc), "cpu", OBJECT(cpu), &error_abort);
     object_property_set_link(OBJECT(itc), "pec", OBJECT(pec), &error_abort);
+    object_property_set_link(OBJECT(pec), "cpu", OBJECT(cpu), &error_abort);
     qdev_connect_gpio_out_named(pec, "UPDATE", 0, qdev_get_gpio_in_named(itc, "PEC", 0));
 
     for (size_t i = 0; i < ARRAY_SIZE(watchdog_signals); i++) {

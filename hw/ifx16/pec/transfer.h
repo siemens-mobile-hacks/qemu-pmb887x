@@ -2,6 +2,8 @@
 #ifndef HW_IFX16_PEC_TRANSFER_H
 #define HW_IFX16_PEC_TRANSFER_H
 
+#include "cpu.h"
+
 /* One data move of a PEC channel. The pointer pair lies in the internal RAM. */
 typedef struct PecMove {
     uint32_t pointers;
@@ -12,7 +14,7 @@ typedef struct PecMove {
     bool increments_target;
 } PecMove;
 
-/* Returns false without any effect when a word pointer is odd. */
-bool pec_execute_move(const PecMove *move);
+/* Returns false without any effect when the core cancels a word transfer with an odd pointer. */
+bool pec_execute_move(const C166CPU *cpu, const PecMove *move, bool *is_misaligned);
 
 #endif

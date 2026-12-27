@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "cpu.h"
 #include "hw/core/irq.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/ifx16/mod.h"
 #include "hw/ifx16/pec.h"
 #include "migration/vmstate.h"
@@ -28,6 +30,7 @@ typedef struct PecChannel {
 struct C166sPec {
     Ifx16Module parent_obj;
 
+    C166CPU *cpu;
     qemu_irq update;
     qemu_irq irq;
     PecChannel channels[PEC_CHANNEL_COUNT];
@@ -104,7 +107,7 @@ static void switch_linked_channel(C166sPec *p, int channel) {
     p->is_odd_active[channel / 2] = !(channel & 1) && is_partner_linked;
 }
 
-static enum PecTransferResult pec_transfer(Ifx16PecUnit *unit, int index) {
+static enum PecTransferResult pec_transfer(Ifx16PecUnit *unit, int index, bool *is_misaligned) {
     C166sPec *p = C166S_PEC(unit);
     PecChannel *channel = &p->channels[index];
     PecMove move = {
@@ -116,8 +119,8 @@ static enum PecTransferResult pec_transfer(Ifx16PecUnit *unit, int index) {
         .increments_target = channel->pecc & PECv2_PECC0__INC_DST,
     };
 
-    if (!pec_execute_move(&move))
-        return PEC_TRANSFER_MISALIGNED;
+    if (!pec_execute_move(p->cpu, &move, is_misaligned))
+        return PEC_TRANSFER_FINISHED;
 
     consume_count(channel);
     if (remaining_count(channel))
@@ -248,6 +251,10 @@ static const VMStateDescription vmstate_pec = {
     }
 };
 
+static const Property pec_properties[] = {
+    DEFINE_PROP_LINK("cpu", C166sPec, cpu, TYPE_C166_CPU, C166CPU *),
+};
+
 static void pec_class_init(ObjectClass *oc, const void *_data) {
     Ifx16ModuleClass *mc = IFX16_MODULE_CLASS(oc);
     Ifx16PecUnitClass *uc = IFX16_PEC_UNIT_CLASS(oc);
@@ -259,6 +266,7 @@ static void pec_class_init(ObjectClass *oc, const void *_data) {
     uc->transfer = pec_transfer;
     RESETTABLE_CLASS(oc)->phases.hold = pec_reset_hold;
     DEVICE_CLASS(oc)->vmsd = &vmstate_pec;
+    device_class_set_props(DEVICE_CLASS(oc), pec_properties);
 }
 
 static const TypeInfo pec_type = {

@@ -23,6 +23,8 @@
 
 #define C166_IRAM_BASE 0xF600
 #define C166_IRAM_END 0xFE00
+#define C166_IRAM_MIRROR_BASE 0xF200
+#define C166_IRAM_MIRROR_SIZE 0x400
 
 #define C166_GPR_COUNT 16
 #define C166_LOCAL_BANK_COUNT 2
@@ -142,10 +144,16 @@ struct C166Model {
     bool jumps_before_overflow_trap;
     /* An arithmetic change of SP traps after two more instructions, otherwise after one. */
     bool delays_sp_trap;
+    /* A write to TFR traps after two more instructions, otherwise at once. */
+    bool delays_requested_trap;
     /* A word access to an odd address completes before the trap, otherwise it cancels the instruction. */
     bool completes_odd_words;
     /* EINIT with wrong bytes ends the initialization before the trap, otherwise it has no effect. */
     bool accepts_invalid_einit;
+    /* An instruction with the operand reg = MDL finds V set right after a DIV or DIVL with a negative quotient. */
+    bool corrupts_division_overflow;
+    /* The upper half of the IRAM repeats at C166_IRAM_MIRROR_BASE. */
+    bool mirrors_iram;
     /* Zero without the register CPUID. */
     uint16_t cpuid;
 };
@@ -254,7 +262,7 @@ typedef struct CPUArchState {
     bool is_muldiv_active;
     uint8_t insn_length;
 
-    /* Stack traps of an explicit SP change, raised after the given number of instructions. */
+    /* Traps wait for the given number of instructions. An explicit SP change sets its flags after them. */
     uint32_t delayed_tfr;
     uint32_t delayed_tfr_pc;
     uint32_t delayed_tfr_insns;
@@ -288,10 +296,13 @@ struct ArchCPU {
     MemoryRegion internal;
     MemoryRegion iram_backing;
     MemoryRegion iram;
+    MemoryRegion iram_mirror;
     MemoryRegion *csfr;
     DebugChannel dbg;
 
     C166IrqController *irq_controller;
+    /* Memory outside of the core that transfers whole words like the IRAM, or NULL. */
+    MemoryRegion *local_memory;
     bool has_power_down;
     bool is_nmi_active;
 
@@ -318,6 +329,9 @@ void c166_cpu_set_irq_request(C166CPU *cpu, const C166IrqRequest *request);
 
 /* cpu.c */
 void c166_cpu_select_bank(CPUC166State *env);
+bool c166_is_sfr(uint32_t addr);
+/* The internal memory transfers the whole word of an odd address, the external bus only its high byte. */
+bool c166_cpu_is_internal(const C166CPU *cpu, uint32_t addr);
 
 /* csfr.c */
 bool c166_has_csfr(const C166Model *model, uint32_t reg);
@@ -336,6 +350,7 @@ void c166_set_cp(CPUC166State *env, uint32_t value);
 void c166_cpu_do_interrupt(CPUState *cs);
 bool c166_cpu_exec_interrupt(CPUState *cs, int interrupt_request);
 void c166_update_interrupt(CPUC166State *env);
+void c166_request_traps(CPUC166State *env, uint32_t tfr);
 G_NORETURN void c166_cpu_do_unaligned_access(
     CPUState *cs,
     vaddr addr,

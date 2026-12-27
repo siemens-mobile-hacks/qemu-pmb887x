@@ -117,6 +117,8 @@ typedef struct DisasContext {
     bool is_psw_written;
     /* The instruction does not trap at an odd address. */
     bool is_odd_word_allowed;
+    bool is_signed_division;
+    bool is_after_signed_division;
 } DisasContext;
 
 /* An operand of the 8-bit "reg" and "bitoff" address spaces. */
@@ -353,12 +355,16 @@ static void set_mdriu(void) {
     tcg_gen_st_i32(mdc, tcg_env, offsetof(CPUC166State, mdc));
 }
 
-static TCGv_i32 load_mdl(void) {
+static TCGv_i32 load_mdl(DisasContext *ctx) {
     TCGv_i32 mdc = load_env(offsetof(CPUC166State, mdc));
 
     tcg_gen_andi_i32(mdc, mdc, ~C166_MDC_MDRIU);
     tcg_gen_st_i32(mdc, tcg_env, offsetof(CPUC166State, mdc));
-    return load_env(offsetof(CPUC166State, mdl));
+
+    TCGv_i32 mdl = load_env(offsetof(CPUC166State, mdl));
+    if (ctx->is_after_signed_division && ctx->env->model->corrupts_division_overflow)
+        tcg_gen_or_i32(cc_v, cc_v, mdl);
+    return mdl;
 }
 
 static TCGv_i32 load_sfr(DisasContext *ctx, uint32_t addr) {
@@ -374,7 +380,7 @@ static TCGv_i32 load_sfr(DisasContext *ctx, uint32_t addr) {
         case C166_ONES:
             return tcg_constant_i32(0xFFFF);
         case C166_MDL:
-            return load_mdl();
+            return load_mdl(ctx);
         case C166_MDH:
             return load_env(offsetof(CPUC166State, mdh));
         default:
@@ -647,6 +653,15 @@ static void goto_tb(DisasContext *ctx, unsigned slot, uint32_t target) {
     }
 }
 
+static TCGv_i32 add_odd_word_flag(TCGv_i32 flags) {
+    TCGv_i32 result = tcg_temp_new_i32();
+
+    tcg_gen_ld8u_i32(result, tcg_env, offsetof(CPUC166State, is_operand_illegal));
+    tcg_gen_muli_i32(result, result, C166_TFR_ILLOPA);
+    tcg_gen_or_i32(result, result, flags);
+    return result;
+}
+
 /* Traps when an implicit push or pop has moved SP past a limit. */
 static void check_stack_limit(DisasContext *ctx, uint32_t flag, TCGv_i32 target) {
     bool is_overflow = flag == C166_TFR_STKOF;
@@ -654,9 +669,12 @@ static void check_stack_limit(DisasContext *ctx, uint32_t flag, TCGv_i32 target)
     TCGLabel *valid = gen_new_label();
 
     tcg_gen_brcond_i32(is_overflow ? TCG_COND_GEU : TCG_COND_LEU, cpu_sp, limit, valid);
+    TCGv_i32 flags = tcg_constant_i32(flag);
+    if (ctx->base.tb->flags & C166_TB_ODD_WORD)
+        flags = add_odd_word_flag(flags);
     store_ext_state(ctx);
     tcg_gen_mov_i32(cpu_pc, target);
-    gen_helper_raise_stack_trap(tcg_env, tcg_constant_i32(flag));
+    gen_helper_raise_stack_trap(tcg_env, flags);
     gen_set_label(valid);
 }
 
@@ -866,8 +884,7 @@ static void check_sp_change(DisasContext *ctx, enum C166AluOp op) {
     if (op > ALU_SUBC)
         return;
 
-    uint32_t flag = op == ALU_ADD || op == ALU_ADDC ? C166_TFR_STKUF : C166_TFR_STKOF;
-    gen_helper_check_sp_change(tcg_env, tcg_constant_i32(flag), tcg_constant_i32(ctx->next_pc));
+    gen_helper_check_sp_change(tcg_env, tcg_constant_i32(ctx->next_pc));
     ctx->base.is_jmp = DISAS_UPDATE;
 }
 
@@ -1044,6 +1061,7 @@ static bool divide(DisasContext *ctx, enum C166MuldivOp op, uint32_t n) {
 }
 
 static bool trans_DIV(DisasContext *ctx, arg_DIV *a) {
+    ctx->is_signed_division = true;
     return divide(ctx, C166_DIV, a->n);
 }
 
@@ -1052,6 +1070,7 @@ static bool trans_DIVU(DisasContext *ctx, arg_DIVU *a) {
 }
 
 static bool trans_DIVL(DisasContext *ctx, arg_DIVL *a) {
+    ctx->is_signed_division = true;
     return divide(ctx, C166_DIVL, a->n);
 }
 
@@ -2216,6 +2235,8 @@ static void c166_tr_translate_insn(DisasContextBase *base, CPUState *_cs) {
     ctx->next_ext_state = advance_ext_state(ctx->ext_state);
     ctx->is_psw_written = false;
     ctx->is_odd_word_allowed = false;
+    ctx->is_after_signed_division = ctx->is_signed_division;
+    ctx->is_signed_division = false;
     if (base->tb->flags & C166_TB_ODD_WORD) {
         tcg_gen_st_i32(tcg_constant_i32(0), tcg_env, offsetof(CPUC166State, odd_word_flags));
         tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(CPUC166State, is_operand_illegal));

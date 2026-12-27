@@ -11,6 +11,9 @@
 #define TFR_CLASS_A (C166_TFR_NMI | C166_TFR_STKOF | C166_TFR_STKUF)
 #define TFR_CLASS_B (C166_TFR_UNDOPC | C166_TFR_PRTFLT | C166_TFR_ILLOPA | C166_TFR_ILLINA | C166_TFR_ILLBUS)
 
+/* The write is counted with the instructions after it, because its address is unknown here. */
+#define PC_OF_TFR_WRITE UINT32_MAX
+
 static enum C166TrapClass active_trap_class(const CPUC166State *env) {
     for (enum C166TrapClass class = C166_TRAP_CLASS_DEBUG; class > C166_TRAP_CLASS_NONE; class--) {
         if (env->class_nesting[class])
@@ -67,6 +70,18 @@ void c166_update_interrupt(CPUC166State *env) {
         if (env->power_state == C166_POWER_IDLE && env->irq.is_pending)
             qemu_cpu_kick(cs);
     }
+}
+
+/* Software replaces the flags in TFR. */
+void c166_request_traps(CPUC166State *env, uint32_t tfr) {
+    env->tfr = tfr;
+    if (env->model->delays_requested_trap && deliverable_trap_class(env) != C166_TRAP_CLASS_NONE) {
+        env->delayed_tfr_pc = PC_OF_TFR_WRITE;
+        env->delayed_tfr_insns = 3;
+    } else if (!env->delayed_tfr) {
+        env->delayed_tfr_insns = 0;
+    }
+    c166_update_interrupt(env);
 }
 
 static void push_word(CPUC166State *env, uint32_t value, uintptr_t ra) {
@@ -180,14 +195,12 @@ bool c166_cpu_exec_interrupt(CPUState *cs, int interrupt_request) {
         postpone_requests(cs, env->delayed_tfr_insns ? 1 : locked_insns);
         return false;
     }
-    if (env->delayed_tfr) {
-        if (env->delayed_tfr_insns) {
-            postpone_requests(cs, 1);
-            return false;
-        }
-        env->tfr |= env->delayed_tfr;
-        env->delayed_tfr = 0;
+    if (env->delayed_tfr_insns) {
+        postpone_requests(cs, 1);
+        return false;
     }
+    env->tfr |= env->delayed_tfr;
+    env->delayed_tfr = 0;
     accept_requests(env);
     return true;
 }
@@ -253,7 +266,7 @@ void c166_cpu_do_unaligned_access(
 }
 
 /* Generated code has stored the state after the instruction. */
-void HELPER(raise_stack_trap)(CPUC166State *env, uint32_t flag) {
+void HELPER(raise_stack_trap)(CPUC166State *env, uint32_t flags) {
     CPUState *cs = env_cpu(env);
     uint32_t pc = env->pc;
     uint32_t ext_state = env->ext_state;
@@ -262,7 +275,7 @@ void HELPER(raise_stack_trap)(CPUC166State *env, uint32_t flag) {
     env->pc = pc;
     env->csp = pc >> 16;
     env->ext_state = ext_state;
-    env->tfr |= flag;
+    env->tfr |= flags;
     if (pc & 1)
         raise_class_b(env, C166_TFR_ILLINA, pc, pc & ~1);
     bql_lock();
@@ -272,14 +285,18 @@ void HELPER(raise_stack_trap)(CPUC166State *env, uint32_t flag) {
 }
 
 /* An explicit SP change does not trap at once. */
-void HELPER(check_sp_change)(CPUC166State *env, uint32_t flag, uint32_t next_pc) {
-    bool is_exceeded = flag == C166_TFR_STKOF ? env->sp < env->stkov : env->sp > env->stkun;
+void HELPER(check_sp_change)(CPUC166State *env, uint32_t next_pc) {
+    uint32_t flags = 0;
 
-    if (!is_exceeded)
+    if (env->sp < env->stkov)
+        flags |= C166_TFR_STKOF;
+    if (env->sp > env->stkun)
+        flags |= C166_TFR_STKUF;
+    if (!flags)
         return;
 
     BQL_LOCK_GUARD();
-    env->delayed_tfr |= flag;
+    env->delayed_tfr |= flags;
     env->delayed_tfr_pc = next_pc;
     env->delayed_tfr_insns = env->model->delays_sp_trap ? 2 : 1;
     c166_update_interrupt(env);
