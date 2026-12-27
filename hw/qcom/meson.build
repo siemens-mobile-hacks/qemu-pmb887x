@@ -8,6 +8,8 @@ arm_common_ss.add(when: 'CONFIG_MSM6250_SOC', if_true: files(
   'gpio/gpio2.c',
   'intc/intc.c',
   'intc/regs.c',
+  'misc/misc.c',
+  'misc/regs.c',
   'nand/boot-sequencer.c',
   'nand/nand.c',
   'nand/regs.c',
