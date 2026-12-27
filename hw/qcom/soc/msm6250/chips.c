@@ -13,6 +13,7 @@ static const Msm6250ChipModule msm6250_modules[] = {
     { "NAND",   "qcom-nand",    0x00000000, 0x64000000, msm6250_nand_irqs,  ARRAY_SIZE(msm6250_nand_irqs) },
     { "GPIO1",  "qcom-gpio1",   0x00000000, 0x84000120, msm6250_gpio1_irqs, ARRAY_SIZE(msm6250_gpio1_irqs) },
     { "INTC",   "qcom-intc",    0x00000000, 0x84000240, NULL,               0 },
+    { "CLK",    "qcom-clk",     0x00000000, 0x84001300, NULL,               0 },
 };
 
 static const Msm6250ChipGpio msm6250_gpios[] = {

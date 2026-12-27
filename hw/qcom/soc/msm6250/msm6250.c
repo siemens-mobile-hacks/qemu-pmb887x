@@ -74,6 +74,10 @@ static void soc_set_cpu_run(void *opaque, int _n, int level) {
         arm_set_cpu_on_and_reset(arm_cpu_mp_affinity(p->cpu));
 }
 
+static void soc_cpu_clock_update(void *opaque, ClockEvent _event) {
+    cpu_clock_set_cpu_hz(clock_get_hz(opaque));
+}
+
 static void soc_init(Object *obj) {
     Msm6250Soc *p = MSM6250_SOC(obj);
 
@@ -136,10 +140,7 @@ static bool soc_realize_cpu(Msm6250Soc *p, Error **errp) {
     object_property_set_bool(cpu, "stop-on-exception", p->stop_on_exception, &error_abort);
     object_property_set_bool(cpu, "reset-hivecs", true, &error_abort);
     object_property_set_bool(cpu, "start-powered-off", true, &error_abort);
-    if (!qdev_realize(DEVICE(p->cpu), NULL, errp))
-        return false;
-    cpu_clock_set_cpu_hz(MSM6250_TCXO_HZ);
-    return true;
+    return qdev_realize(DEVICE(p->cpu), NULL, errp);
 }
 
 static void soc_configure_gpio(Msm6250Soc *p, const char *name) {
@@ -150,10 +151,21 @@ static void soc_configure_gpio(Msm6250Soc *p, const char *name) {
     qdev_prop_set_array(soc_get_device(p, name), "reset-pulls", pulls);
 }
 
+static void soc_connect_clocks(Msm6250Soc *p) {
+    DeviceState *clk = soc_get_device(p, "CLK");
+    Clock *cpu_clock = clock_new(OBJECT(clk), "cpu-clock");
+
+    object_property_set_link(OBJECT(clk), "cpu", OBJECT(p->cpu), &error_abort);
+    qdev_connect_clock_in(clk, "TCXO", p->tcxo);
+    clock_set_callback(cpu_clock, soc_cpu_clock_update, cpu_clock, ClockUpdate);
+    clock_set_source(cpu_clock, qdev_get_clock_out(clk, "MCLK"));
+    qdev_connect_clock_in(soc_get_device(p, "NAND"), "HCLK", qdev_get_clock_out(clk, "HCLK"));
+}
+
 static bool soc_realize_modules(Msm6250Soc *p, Error **errp) {
     DeviceState *intc = soc_get_device(p, "INTC");
 
-    qdev_connect_clock_in(soc_get_device(p, "NAND"), "HCLK", p->tcxo);
+    soc_connect_clocks(p);
     soc_configure_gpio(p, "GPIO1");
     soc_configure_gpio(p, "GPIO2");
     for (size_t i = 0; i < msm6250_chip.modules_count; i++) {
