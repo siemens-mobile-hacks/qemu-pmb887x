@@ -53,6 +53,7 @@ config GENERIC_BOARD
     select L2F50021P00
     select OV9650
     select MT9M111
+    select TCM8210MD
     select PMB6812
     select D0951BA
     select D1094XX
