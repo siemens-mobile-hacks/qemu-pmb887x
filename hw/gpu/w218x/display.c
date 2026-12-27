@@ -273,7 +273,8 @@ static void display_update_clocks(W218xState *s) {
     W218xScan *scan = &s->scan;
     bool has_frames = scan->mode == W218X_SCAN_FREE || scan->mode == W218X_SCAN_CONTINUOUS || scan->frames_left;
     uint32_t pixel_hz = w218x_clock_get_pixel_hz(s);
-    bool is_running = has_frames && pixel_hz && display_is_clock_running(s, SCAN_CLOCK_ENABLE);
+    bool is_in_reset = (s->held_resets & W218X_RBBM_SOFT_RESET_SOFT_RESET_DISP) != 0;
+    bool is_running = has_frames && pixel_hz && !is_in_reset && display_is_clock_running(s, SCAN_CLOCK_ENABLE);
     bool is_status_frozen = !display_is_clock_running(s, W218X_DISP_CLK_CNTL_UNK2);
 
     if (is_running && !scan->is_running)

@@ -106,6 +106,7 @@ struct W218x2dOperation {
     bool is_lsb_first;
     bool has_src2_surface;
     bool has_color_compare;
+    bool is_write_disabled;
     W218x2dSurface dst;
     W218x2dSurface src;
     W218x2dSurface src2;

@@ -102,7 +102,7 @@ static void destination_write(W218xState *s, int x, int y, uint32_t color) {
     uint32_t bytes = op->dst_bits / 8;
     uint8_t *memory = w218x_get_memory(s, op->dst.offset + surface_get_index(&op->dst, x, y) * bytes, bytes);
 
-    if (!memory)
+    if (!memory || op->is_write_disabled)
         return;
     if (bytes == 1) {
         *memory = color;

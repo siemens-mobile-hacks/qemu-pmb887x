@@ -226,6 +226,11 @@ void w218x_i2c_write_control(W218xState *s, uint32_t value) {
         s->i2c.is_aborted = true;
     }
     *control = (value & ~COMMAND_BITS) | status;
+    /* Measured on a W2182: the chip goes silent. */
+    if ((value & W218X_I2C_CNTL_0_I2C_GO) && (s->held_resets & W218X_RBBM_SOFT_RESET_SOFT_RESET_I2C)) {
+        s->is_silent = true;
+        return;
+    }
     w218x_i2c_update(s);
 }
 

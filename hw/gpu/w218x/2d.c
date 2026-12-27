@@ -18,6 +18,10 @@
 #define CLOCK_UNITS W218X_2D_SCALE_ONE
 /* Measured on a W2182: the time of the shortest rectangle. */
 #define OPERATION_CLOCKS_MIN 7
+/* Measured on a W2182 */
+#define HANGING_BRUSHES (BIT(3) | BIT(4) | BIT(5) | BIT(9) | BIT(11) | BIT(12))
+/* Measured on a W2182: operations end, but write nothing. */
+#define DESTINATION_WRITE_DISABLE (2U << W218X_MMREG_23E8_UNK2_SHIFT)
 
 bool w218x_2d_has_register(uint32_t offset) {
     return offset >= REGS_BASE && offset < REGS_END;
@@ -151,6 +155,7 @@ static W218x2dOperation d2_decode_operation(W218xState *s) {
         .is_lsb_first = (datatype & W218X_DP_DATATYPE_DP_BYTE_PIX_ORDER) != 0,
         .has_src2_surface = (datatype & W218X_DP_DATATYPE_DP_SRC2_TYPE) != 0,
         .has_color_compare = !(gmc & W218X_DP_GUI_MASTER_CNTL_GMC_CLR_CMP_FCN_DIS),
+        .is_write_disabled = (s->mm[W218X_MMREG_23E8 / 4] & DESTINATION_WRITE_DISABLE) != 0,
         .write_mask = UINT32_MAX,
         .dst = d2_decode_surface(s, W218X_DST_OFFSET, W218X_DST_PITCH, W218X_DST_X_Y),
         .src = d2_decode_surface(s, W218X_SRC_OFFSET, W218X_SRC_PITCH, W218X_SRC_X_Y),
@@ -173,6 +178,10 @@ static W218x2dOperation d2_decode_operation(W218xState *s) {
 
 static bool d2_is_brush_solid(const W218x2dOperation *op) {
     return op->brush == BRUSH_SOLID || op->brush == BRUSH_NONE;
+}
+
+static bool d2_is_brush_used(const W218x2dOperation *op) {
+    return !op->is_e2 && ((op->rop3 >> 4) ^ (op->rop3 & 0xF)) != 0;
 }
 
 static enum W218x2dPath d2_get_path(const W218x2dOperation *op) {
@@ -215,12 +224,16 @@ static void d2_start(W218xState *s, const W218x2dOperation *op) {
 
     if (op->line_pixels <= 0 || op->lines <= 0)
         return;
+    if (s->held_resets & W218X_RBBM_SOFT_RESET_SOFT_RESET_E2)
+        return;
+    s->has_cp_reset = false;
     DEBUG_LOG(&s->dbg, "2D %s %dx%d at %d,%d from %d,%d, ROP %02X, E2 %d\n", op->is_line ? "line" : "rectangle",
         op->line_pixels, op->lines, op->dst.x, op->dst.y, op->src.x, op->src.y, op->rop3,
         op->is_e2 ? op->e2_opcode : -1);
 
-    /* Measured on a W2182: such an E2 operation never ends. */
-    d2->is_hung = op->is_e2 && op->dst_datatype == DST_DATATYPE_NONE;
+    /* Measured on a W2182: such operations never end. */
+    d2->is_hung = (op->is_e2 && op->dst_datatype == DST_DATATYPE_NONE) ||
+        (d2_is_brush_used(op) && (HANGING_BRUSHES & BIT(op->brush)));
     if (!op->dst_bits && !d2->is_hung) {
         DEBUG_GUEST_ERROR(&s->dbg, "2D operation with unknown destination datatype %d\n", op->dst_datatype);
         return;
@@ -296,6 +309,8 @@ static void d2_write_dst_dir(W218xState *s, uint32_t value) {
 static void d2_push_host_data(W218xState *s, uint32_t value) {
     W218x2d *d2 = &s->d2;
 
+    if (s->held_resets & W218X_RBBM_SOFT_RESET_SOFT_RESET_E2)
+        return;
     d2->host_data[d2->host_data_count++] = value;
     w218x_engine_update(s);
     if (d2->is_running)

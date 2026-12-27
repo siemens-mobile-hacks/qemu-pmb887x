@@ -100,6 +100,7 @@ typedef struct W218xGpioPin W218xGpioPin;
 typedef struct W218xI2c W218xI2c;
 typedef struct W218xImage W218xImage;
 typedef struct W218xJpeg W218xJpeg;
+typedef struct W218xMemoryMap W218xMemoryMap;
 typedef struct W218xMmLatch W218xMmLatch;
 typedef struct W218xLcdPads W218xLcdPads;
 typedef struct W218xOverlay W218xOverlay;
@@ -107,6 +108,7 @@ typedef struct W218xOverlayConfig W218xOverlayConfig;
 typedef struct W218xPower W218xPower;
 typedef struct W218xPreview W218xPreview;
 typedef struct W218xPreviewConfig W218xPreviewConfig;
+typedef struct W218xReadBuffer W218xReadBuffer;
 typedef struct W218xRectangle W218xRectangle;
 typedef struct W218xRtdmaFifo W218xRtdmaFifo;
 typedef struct W218xRtdmaPlanes W218xRtdmaPlanes;
@@ -122,7 +124,34 @@ struct W218xMmLatch {
     uint8_t halves;
 };
 
+/*
+ * The read buffer of an indirect channel: one slot for the even and one for the odd dwords. An open dword is still
+ * read from the buffer half by half. is_high_half selects the half of an address that does not advance.
+ */
+struct W218xReadBuffer {
+    uint32_t dwords[2];
+    uint32_t dword_address;
+    uint8_t unread_slot;
+    bool is_unread;
+    bool is_open;
+    bool is_high_half;
+};
+
+/* Where the registers of the memory controller put the SRAM and the SDRAM in the address space of the chip. */
+struct W218xMemoryMap {
+    uint32_t sram_start;
+    uint32_t sram_size;
+    uint32_t sram_offset_mask;
+    uint32_t sram_block;
+    uint32_t sdram_size;
+    uint32_t sdram_extra_column_bits;
+    uint32_t sdram_bank_and_row_mask;
+    uint32_t sdram_column_mask;
+};
+
+/* BAM 3 sets RECTANGLE_ACCESS without enabling the rectangle. */
 struct W218xRectangle {
+    bool is_enabled;
     bool is_param_expected;
     uint32_t pitch_bytes;
     uint32_t length_bytes;
@@ -538,10 +567,21 @@ struct W218xState {
     uint32_t read_polls_left;
     uint32_t channel_address[W218X_CHANNELS];
     uint8_t started_address_modes;
+    uint8_t bam_rings;
     W218xRectangle rectangle;
     bool scratch_high_half;
     W218xMmLatch write_latch;
-    W218xMmLatch read_latch;
+    W218xReadBuffer read_buffers[W218X_CHANNELS];
+    bool is_status_read_last;
+    bool is_fetch_blocked;
+
+    /* A silent chip answers no memory and register access; its configuration space still works. */
+    bool is_silent;
+    bool is_silent_until_resetb;
+    bool has_cp_reset;
+    bool has_host_reset;
+    uint32_t held_resets;
+    uint32_t pending_interrupts;
 
     uint8_t cfg[W218X_CFG_COUNT];
     uint32_t mm[W218X_MM_COUNT];
@@ -553,6 +593,9 @@ struct W218xState {
     uint64_t reference_base_ticks;
     uint64_t timer_base_tick;
     bool sdram_started;
+    bool sdram_is_32bit;
+    bool sdram_is_cfg24;
+    W218xMemoryMap memory_map;
 
     /* The address space of the chip, which the media DSPs access directly */
     MemoryRegion memory;
@@ -574,9 +617,15 @@ static inline uint8_t w218x_expand_channel_5_to_6(uint8_t value) {
 uint32_t w218x_mm_read(W218xState *s, uint32_t offset);
 void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_complete);
 void w218x_irq_update(W218xState *s);
+
+/* After a write of a register of the memory controller. */
+void w218x_memory_update(W218xState *s);
 uint8_t *w218x_get_memory(W218xState *s, uint32_t address, uint32_t size);
 /* Must follow every write through a pointer of w218x_get_memory(): the media DSPs execute code from this memory. */
 void w218x_memory_written(W218xState *s, const uint8_t *memory, uint32_t size);
+void w218x_memory_clear(W218xState *s);
+bool w218x_memory_realize(W218xState *s, Error **errp);
+void w218x_memory_init(W218xState *s);
 
 bool w218x_command_fifo_is_full(W218xState *s);
 void w218x_command_fifo_write(W218xState *s, uint32_t offset, uint32_t value);
