@@ -98,7 +98,6 @@ static void enter_service(CPUC166State *env, uint32_t vector, uint32_t return_pc
     env->nesting++;
     env->pc = vector_address(env, vector);
     env->csp = 0;
-    env->ext_state = 0;
     env->power_state = C166_POWER_RUN;
     if (env->sp < env->stkov)
         env->tfr |= C166_TFR_STKOF;
@@ -120,6 +119,7 @@ static void enter_trap(CPUC166State *env, enum C166TrapClass class) {
 
     qemu_log_mask(CPU_LOG_INT, "c166: trap %u at %06x, TFR=%04x\n", vector, env->pc, env->tfr);
     enter_service(env, vector, env->pc, 0);
+    env->ext_state = 0;
     env->class_nesting[class] = env->nesting;
     set_service_psw(env, 15, 0);
 }

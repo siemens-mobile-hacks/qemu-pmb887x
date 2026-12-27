@@ -1662,6 +1662,7 @@ static bool trans_PCALL(DisasContext *ctx, arg_PCALL *a) {
 }
 
 static bool trans_TRAP(DisasContext *ctx, arg_TRAP *a) {
+    store_ext_state(ctx);
     gen_helper_trap(tcg_env, tcg_constant_i32(a->trap), tcg_constant_i32(ctx->next_pc));
     tcg_gen_lookup_and_goto_ptr();
     ctx->base.is_jmp = DISAS_NORETURN;
