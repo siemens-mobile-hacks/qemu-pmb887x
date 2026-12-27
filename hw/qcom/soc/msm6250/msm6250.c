@@ -27,6 +27,7 @@
 #define TYPE_BOOT_SEQUENCER "qcom-boot-sequencer"
 
 #define MSM6250_TCXO_HZ 19200000
+#define MSM6250_SLEEP_XTAL_HZ 32768
 
 OBJECT_DECLARE_SIMPLE_TYPE(Msm6250Soc, MSM6250_SOC)
 OBJECT_DECLARE_SIMPLE_TYPE(Msm6250Unknown, MSM6250_UNKNOWN)
@@ -37,6 +38,7 @@ struct Msm6250Soc {
     DeviceState **modules;
     DeviceState *boot_sequencer;
     Clock *tcxo;
+    Clock *sleep_xtal;
     PinNetList *nets;
     MemoryRegion *sram;
     MemoryRegion *windows;
@@ -98,6 +100,8 @@ static void soc_init(Object *obj) {
 
     p->tcxo = clock_new(obj, "TCXO");
     clock_set_hz(p->tcxo, MSM6250_TCXO_HZ);
+    p->sleep_xtal = clock_new(obj, "SLEEP_XTAL");
+    clock_set_hz(p->sleep_xtal, MSM6250_SLEEP_XTAL_HZ);
 
     p->nets = pin_net_list_new(obj, "nets");
     for (size_t i = 0; i < msm6250_chip.dedicated_pins_count; i++)
@@ -160,6 +164,7 @@ static void soc_connect_clocks(Msm6250Soc *p) {
     clock_set_callback(cpu_clock, soc_cpu_clock_update, cpu_clock, ClockUpdate);
     clock_set_source(cpu_clock, qdev_get_clock_out(clk, "MCLK"));
     qdev_connect_clock_in(soc_get_device(p, "NAND"), "HCLK", qdev_get_clock_out(clk, "HCLK"));
+    qdev_connect_clock_in(soc_get_device(p, "TIMETICK"), "SLEEP_XTAL", p->sleep_xtal);
 }
 
 static bool soc_realize_modules(Msm6250Soc *p, Error **errp) {

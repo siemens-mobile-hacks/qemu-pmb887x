@@ -8,12 +8,13 @@ static const int msm6250_nand_irqs[] = { 33, 34 };
 static const int msm6250_gpio1_irqs[] = { 23 };
 
 static const Msm6250ChipModule msm6250_modules[] = {
-    { "GPIO2",  "qcom-gpio2",   0x00000000, 0x48000000, msm6250_gpio2_irqs, ARRAY_SIZE(msm6250_gpio2_irqs) },
-    { "MPMC",   "pl172-mpmc",   0x07141172, 0x63800000, NULL,               0 },
-    { "NAND",   "qcom-nand",    0x00000000, 0x64000000, msm6250_nand_irqs,  ARRAY_SIZE(msm6250_nand_irqs) },
-    { "GPIO1",  "qcom-gpio1",   0x00000000, 0x84000120, msm6250_gpio1_irqs, ARRAY_SIZE(msm6250_gpio1_irqs) },
-    { "INTC",   "qcom-intc",    0x00000000, 0x84000240, NULL,               0 },
-    { "CLK",    "qcom-clk",     0x00000000, 0x84001300, NULL,               0 },
+    { "GPIO2",      "qcom-gpio2",       0x00000000, 0x48000000, msm6250_gpio2_irqs, ARRAY_SIZE(msm6250_gpio2_irqs) },
+    { "MPMC",       "pl172-mpmc",       0x07141172, 0x63800000, NULL,               0 },
+    { "NAND",       "qcom-nand",        0x00000000, 0x64000000, msm6250_nand_irqs,  ARRAY_SIZE(msm6250_nand_irqs) },
+    { "GPIO1",      "qcom-gpio1",       0x00000000, 0x84000120, msm6250_gpio1_irqs, ARRAY_SIZE(msm6250_gpio1_irqs) },
+    { "INTC",       "qcom-intc",        0x00000000, 0x84000240, NULL,               0 },
+    { "CLK",        "qcom-clk",         0x00000000, 0x84001300, NULL,               0 },
+    { "TIMETICK",   "qcom-timetick",    0x00000000, 0x8403F400, NULL,               0 },
 };
 
 static const Msm6250ChipGpio msm6250_gpios[] = {
