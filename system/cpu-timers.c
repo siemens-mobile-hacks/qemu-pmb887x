@@ -269,6 +269,18 @@ void cpu_clock_set_cpu_hz(uint64_t hz)
     qemu_mutex_unlock(&cpu_clock_owner_lock);
 }
 
+void cpu_clock_owner_stall(int64_t ns)
+{
+    uint64_t cycles;
+
+    if (!cpu_clock_owner) {
+        return;
+    }
+    cycles = MIN(muldiv64(ns, 1000, cpu_clock_cycle_ps), CPU_CLOCK_BUDGET_MAX);
+    qatomic_set(cpu_clock_owner_cycles,
+                qatomic_read(cpu_clock_owner_cycles) + cycles);
+}
+
 void cpu_clock_owner_progress(bool idle)
 {
     uint32_t cycles = qatomic_read(cpu_clock_owner_cycles);
