@@ -18,6 +18,10 @@ OBJECT_DECLARE_SIMPLE_TYPE(IfxUsart, IFX_USART)
 #define USART_AUTOBAUD_RATE 115200
 #define USART_AUTOBAUD_FRAME_BITS   10
 #define USART_FDV_SCALE         512
+#define USART_SAMPLES_PER_BIT   16
+#define USART_SYNC_START_SAMPLES    4
+#define USART_FIRST_EDGE_SAMPLES    1
+#define USART_PICOSECONDS_PER_SECOND    1000000000000ULL
 #define USART_ABSTAT_MASK       (USART_ABSTAT_FCSDET | USART_ABSTAT_FCCDET | USART_ABSTAT_SCSDET | \
     USART_ABSTAT_SCCDET | USART_ABSTAT_DETWAIT)
 #define USART_CON_HARDWARE_MODIFIED_MASK    (USART_CON_REN | USART_CON_PE | USART_CON_FE | USART_CON_OE)
@@ -48,10 +52,16 @@ struct IfxUsart {
     QEMUTimer *tmo_timer;
     int64_t tmo_remaining_ns;
     QEMUTimer *break_timer;
+    int64_t tx_data_end_ns;
     int64_t tx_frame_end_ns;
-    uint64_t tx_remaining_ns;
-    uint32_t tx_baud;
+    int64_t loopback_end_ns;
+    int64_t tx_stopped_ns;
+    uint64_t tx_millibaud;
+    bool is_tx_running;
     bool is_tx_busy;
+    bool is_tx_stalled;
+    bool is_tx_looped;
+    bool is_loopback_pending;
     bool autobaud_pending;
     bool cts_input_active;
     bool rxd_level;
@@ -65,6 +75,7 @@ struct IfxUsart {
     Fifo32 rx_fifo_single;
 
     uint16_t tx_frame;
+    uint16_t loopback_frame;
 
     Fifo32 *rx_fifo;
     Fifo32 *tx_fifo;
@@ -97,43 +108,54 @@ struct IfxUsart {
 
 static void usart_update_state(IfxUsart *p);
 static void usart_tx_start(IfxUsart *p);
+static void usart_update_rate(IfxUsart *p);
 
-static uint32_t usart_get_baud_rate(IfxUsart *p) {
+static uint64_t usart_get_millibaud(IfxUsart *p) {
     uint64_t frequency = ifx_clc_get_hz(&p->clc);
     uint64_t reload = (p->bg & 0x1FFF) + 1;
-    uint64_t numerator;
+    uint64_t numerator = frequency;
     uint64_t denominator;
 
-    if (frequency == 0)
-        return 0;
-
     if ((p->con & USART_CON_M) == USART_CON_M_SYNC_8BIT) {
-        numerator = frequency;
         denominator = ((p->con & USART_CON_BRS) ? 12 : 8) * reload;
     } else if ((p->con & USART_CON_FDE)) {
-        uint64_t divider = (p->fdv & 0x1FF);
-        numerator = frequency * (divider ? divider : 512);
+        numerator = frequency * (p->fdv ? p->fdv : USART_FDV_SCALE);
         denominator = 512 * 16 * reload;
     } else {
-        numerator = frequency;
         denominator = ((p->con & USART_CON_BRS) ? 48 : 32) * reload;
     }
 
-    return numerator / denominator;
+    return numerator * 1000 / denominator;
+}
+
+static uint32_t usart_get_baud_rate(IfxUsart *p) {
+    return usart_get_millibaud(p) / 1000;
+}
+
+static int64_t usart_samples_to_ns(uint64_t samples, uint64_t millibaud) {
+    return samples * (USART_PICOSECONDS_PER_SECOND / USART_SAMPLES_PER_BIT) / millibaud;
 }
 
 static int64_t usart_baud_ticks_to_ns(IfxUsart *p, uint64_t ticks) {
-    uint32_t baud_rate = usart_get_baud_rate(p);
-    if (baud_rate == 0)
+    uint64_t millibaud = usart_get_millibaud(p);
+    if (millibaud == 0)
         return 0;
 
-    return MAX(1, (int64_t) muldiv64(ticks, NANOSECONDS_PER_SECOND, baud_rate));
+    return MAX(1, usart_samples_to_ns(ticks * USART_SAMPLES_PER_BIT, millibaud));
+}
+
+static bool usart_is_synchronous(IfxUsart *p) {
+    return (p->con & USART_CON_M) == USART_CON_M_SYNC_8BIT;
+}
+
+static uint32_t usart_stop_bits(IfxUsart *p) {
+    return !usart_is_synchronous(p) && (p->con & USART_CON_STP) != 0 ? 2 : 1;
 }
 
 static uint32_t usart_frame_bits(IfxUsart *p) {
     uint32_t mode = (p->con & USART_CON_M);
     if (mode == USART_CON_M_SYNC_8BIT)
-        return 8;
+        return 8 + usart_stop_bits(p);
 
     uint32_t data_bits = 8;
     bool has_ninth_bit = mode == USART_CON_M_ASYNC_PARITY_8BIT ||
@@ -142,8 +164,7 @@ static uint32_t usart_frame_bits(IfxUsart *p) {
     if (has_ninth_bit)
         data_bits = 9;
 
-    uint32_t stop_bits = (p->con & USART_CON_STP) ? 2 : 1;
-    return 1 + data_bits + stop_bits;
+    return 1 + data_bits + usart_stop_bits(p);
 }
 
 static bool usart_is_rx_fifo_enabled(IfxUsart *p) {
@@ -271,7 +292,8 @@ static void usart_flow_control_update(IfxUsart *p) {
 }
 
 static void usart_update_txd(IfxUsart *p) {
-    qemu_set_irq(p->gpio_txd, !p->is_tx_busy);
+    bool is_inverted = (p->abcon & USART_ABCON_TXINV) != 0;
+    qemu_set_irq(p->gpio_txd, p->is_tx_busy == is_inverted);
 }
 
 static void usart_update_state(IfxUsart *p) {
@@ -287,19 +309,6 @@ static void usart_update_state(IfxUsart *p) {
             fifo32_reset(p->tx_fifo);
             p->txfcon &= ~USART_TXFCON_TXFFLU;
             ifx_srb_set_isr(&p->srb, USART_ISR_TB);
-        }
-    }
-
-    if (!ifx_clc_is_enabled(&p->clc)) {
-        fifo32_reset(p->tx_fifo);
-        fifo32_reset(p->rx_fifo);
-        timer_del(p->tmo_timer);
-        p->tmo_remaining_ns = 0;
-
-        if (p->is_tx_busy) {
-            timer_del(p->tx_timer);
-            p->is_tx_busy = false;
-            usart_update_txd(p);
         }
     }
 
@@ -329,6 +338,7 @@ static void usart_update_state(IfxUsart *p) {
 
     if (!p->tmo) {
         timer_del(p->tmo_timer);
+        p->tmo_remaining_ns = 0;
     }
 
     usart_flow_control_update(p);
@@ -359,8 +369,7 @@ static bool usart_autobaud_receive(IfxUsart *p, uint8_t value) {
     if ((lowercase && value != 't') || (!lowercase && value != 'T'))
         return true;
 
-    uint64_t fdv = p->fdv & 0x1FF;
-    uint64_t divider_frequency = ifx_clc_get_hz(&p->clc) * (fdv ? fdv : USART_FDV_SCALE) / USART_FDV_SCALE;
+    uint64_t divider_frequency = ifx_clc_get_hz(&p->clc) * (p->fdv ? p->fdv : USART_FDV_SCALE) / USART_FDV_SCALE;
     uint64_t baud_divider = 16 * USART_AUTOBAUD_RATE;
     uint64_t reload = (divider_frequency + baud_divider / 2) / baud_divider;
     p->abstat = lowercase ? USART_ABSTAT_SCSDET : USART_ABSTAT_SCCDET;
@@ -370,6 +379,7 @@ static bool usart_autobaud_receive(IfxUsart *p, uint8_t value) {
         p->con |= USART_CON_REN;
 
     p->abcon &= ~USART_ABCON_ABEN;
+    usart_update_rate(p);
     if (p->abcon & USART_ABCON_ABDETEN) {
         p->autobaud_pending = true;
         ifx_srb_set_isr(&p->srb, USART_ISR_ABDET);
@@ -451,55 +461,57 @@ static int64_t usart_rx_frame_ns(DeviceState *dev) {
     return usart_baud_ticks_to_ns(p, usart_frame_bits(p));
 }
 
-static void usart_tx_load_frame(IfxUsart *p, int64_t start_ns) {
-    if (!usart_cts_allows_transmit(p))
+static void usart_start_loopback(IfxUsart *p, int64_t end_ns) {
+    p->loopback_frame = p->tx_frame;
+    p->loopback_end_ns = end_ns;
+    p->is_loopback_pending = true;
+}
+
+static int64_t usart_get_bit_edge_ns(IfxUsart *p, int64_t now) {
+    if (now <= p->tx_frame_end_ns)
+        return p->tx_frame_end_ns;
+
+    uint64_t idle_ns = now - p->tx_frame_end_ns;
+    uint64_t idle_millibits = idle_ns / NANOSECONDS_PER_SECOND * p->tx_millibaud +
+        DIV_ROUND_UP(idle_ns % NANOSECONDS_PER_SECOND * p->tx_millibaud, NANOSECONDS_PER_SECOND);
+    uint64_t remaining_millibits = QEMU_ALIGN_UP(idle_millibits, 1000) - idle_millibits;
+    return now + remaining_millibits * NANOSECONDS_PER_SECOND / p->tx_millibaud;
+}
+
+static int64_t usart_get_start_ns(IfxUsart *p, int64_t now) {
+    if (usart_is_synchronous(p))
+        return MAX(p->tx_frame_end_ns, now + usart_samples_to_ns(USART_SYNC_START_SAMPLES, p->tx_millibaud));
+    return usart_get_bit_edge_ns(p, now);
+}
+
+static bool usart_is_half_duplex_receiver(IfxUsart *p) {
+    return usart_is_synchronous(p) && (p->con & USART_CON_REN) != 0 && (p->con & USART_CON_LB) == 0;
+}
+
+static void usart_load_character(IfxUsart *p, int64_t now) {
+    if (!p->is_tx_running || p->is_tx_busy || fifo32_is_empty(p->tx_fifo))
+        return;
+    if (usart_is_half_duplex_receiver(p))
+        p->is_tx_stalled = true;
+    if (p->is_tx_stalled || !usart_cts_allows_transmit(p))
         return;
 
-    uint32_t baud = usart_get_baud_rate(p);
-    if (!baud)
-        return;
+    uint32_t frame_samples = usart_frame_bits(p) * USART_SAMPLES_PER_BIT;
+    uint32_t data_samples = frame_samples - usart_stop_bits(p) * USART_SAMPLES_PER_BIT;
+    int64_t start_ns = usart_get_start_ns(p, now);
 
-    int64_t frame_ns = muldiv64(usart_frame_bits(p), NANOSECONDS_PER_SECOND, baud);
-    p->tx_baud = baud;
     p->tx_frame = fifo32_pop(p->tx_fifo);
-    p->tx_frame_end_ns = start_ns + frame_ns;
+    p->tx_data_end_ns = start_ns + usart_samples_to_ns(data_samples, p->tx_millibaud);
+    p->tx_frame_end_ns = start_ns + usart_samples_to_ns(frame_samples, p->tx_millibaud);
     p->is_tx_busy = true;
-    usart_update_txd(p);
+    p->is_tx_looped = (p->con & USART_CON_LB) != 0 && (p->con & USART_CON_REN) != 0;
+    if (p->is_tx_looped && usart_is_synchronous(p)) {
+        uint32_t latch_samples = data_samples - USART_SAMPLES_PER_BIT / 2;
+        usart_start_loopback(p, start_ns + usart_samples_to_ns(latch_samples, p->tx_millibaud));
+    }
+
     if (usart_tb_irq(p))
         ifx_srb_set_isr(&p->srb, USART_ISR_TB);
-    usart_handle_dma(p);
-}
-
-static void usart_tx_start(IfxUsart *p) {
-    usart_tx_load_frame(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
-    if (p->is_tx_busy)
-        timer_mod_ns(p->tx_timer, p->tx_frame_end_ns);
-}
-
-static void usart_clock_changed(void *opaque) {
-    IfxUsart *p = opaque;
-    if (ifx_clc_get_hz(&p->clc) == 0) {
-        ifx_clc_pause_timer(p->tmo_timer, &p->tmo_remaining_ns);
-    } else {
-        ifx_clc_resume_timer(p->tmo_timer, &p->tmo_remaining_ns);
-    }
-
-    if (p->is_tx_busy) {
-        int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-        uint32_t baud = usart_get_baud_rate(p);
-        if (timer_pending(p->tx_timer) && p->tx_frame_end_ns > now) {
-            p->tx_remaining_ns = p->tx_frame_end_ns - now;
-            timer_del(p->tx_timer);
-        }
-        if (baud && !timer_pending(p->tx_timer)) {
-            p->tx_frame_end_ns = now + muldiv64(p->tx_remaining_ns, p->tx_baud, baud);
-            p->tx_baud = baud;
-            timer_mod_ns(p->tx_timer, p->tx_frame_end_ns);
-        }
-    } else if (!fifo32_is_empty(p->tx_fifo)) {
-        usart_tx_start(p);
-    }
-    uart_bus_accept_input(&p->uart);
 }
 
 static uint8_t usart_get_parity_bit(IfxUsart *p, uint8_t value) {
@@ -508,7 +520,7 @@ static uint8_t usart_get_parity_bit(IfxUsart *p, uint8_t value) {
     return is_odd_data != is_odd_parity ? 1 : 0;
 }
 
-static uint16_t usart_loopback_frame(IfxUsart *p, uint16_t value) {
+static uint16_t usart_get_frame_data(IfxUsart *p, uint16_t value) {
     uint32_t mode = (p->con & USART_CON_M);
     if (mode == USART_CON_M_ASYNC_PARITY_7BIT) {
         value &= 0x7F;
@@ -525,39 +537,123 @@ static uint16_t usart_loopback_frame(IfxUsart *p, uint16_t value) {
     return value;
 }
 
-static void usart_tx_timer(void *opaque) {
-    IfxUsart *p = opaque;
-    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+static void usart_finish_loopback(IfxUsart *p) {
+    p->is_loopback_pending = false;
 
-    while (p->is_tx_busy && p->tx_frame_end_ns <= now) {
-        if (!(p->con & USART_CON_LB)) {
-            uart_bus_send(&p->uart, p->tx_frame, p->tx_baud, p->tx_frame_end_ns);
-        } else if (p->con & USART_CON_REN) {
-            uint16_t frame = usart_loopback_frame(p, p->tx_frame);
-            if ((p->con & USART_CON_M) != USART_CON_M_ASYNC_WAKE_UP_8BIT || (frame & BIT(8))) {
-                usart_receive_word(p, frame);
-                usart_receive_complete(p, p->tx_frame_end_ns);
-            }
+    uint16_t value = usart_get_frame_data(p, p->loopback_frame);
+    bool is_wake_up_mode = (p->con & USART_CON_M) == USART_CON_M_ASYNC_WAKE_UP_8BIT;
+    if (!is_wake_up_mode || (value & BIT(8))) {
+        usart_receive_word(p, value);
+        usart_receive_complete(p, p->loopback_end_ns);
+    }
+}
+
+static bool usart_is_pulse_suppressed(IfxUsart *p) {
+    bool is_irda = (p->con & USART_CON_M) == USART_CON_M_ASYNC_IRDA_8BIT;
+    return is_irda && (p->pmw & USART_PMW_IRPW) != 0 && (p->pmw & USART_PMW_PW_VALUE) == 0;
+}
+
+static void usart_finish_character(IfxUsart *p) {
+    int64_t data_end_ns = p->tx_data_end_ns;
+
+    if (!usart_is_synchronous(p) && !usart_is_pulse_suppressed(p)) {
+        if ((p->con & USART_CON_LB) == 0) {
+            uint8_t byte = usart_get_frame_data(p, p->tx_frame);
+            uint32_t baud = MAX(1, p->tx_millibaud / 1000);
+            uart_bus_send(&p->uart, byte, baud, p->tx_frame_end_ns);
+        } else if (p->is_tx_looped) {
+            uint32_t samples = usart_stop_bits(p) * USART_SAMPLES_PER_BIT - USART_SAMPLES_PER_BIT / 2;
+            usart_start_loopback(p, data_end_ns + usart_samples_to_ns(samples, p->tx_millibaud));
         }
-
-        p->is_tx_busy = false;
-        if (usart_tb_irq(p))
-            ifx_srb_set_isr(&p->srb, USART_ISR_TB);
-        if (usart_tx_irq(p))
-            ifx_srb_set_isr(&p->srb, USART_ISR_TX);
-        usart_handle_dma(p);
-
-        if (!p->is_tx_busy && !fifo32_is_empty(p->tx_fifo))
-            usart_tx_load_frame(p, p->tx_frame_end_ns);
     }
 
+    p->is_tx_busy = false;
+    if (usart_tx_irq(p))
+        ifx_srb_set_isr(&p->srb, USART_ISR_TX);
+    usart_load_character(p, data_end_ns);
+    usart_handle_dma(p);
+}
+
+static void usart_tx_advance(IfxUsart *p, int64_t now) {
+    while (p->is_tx_running) {
+        bool is_loopback_next = p->is_loopback_pending &&
+            (!p->is_tx_busy || p->loopback_end_ns <= p->tx_data_end_ns);
+
+        if (is_loopback_next && p->loopback_end_ns <= now) {
+            usart_finish_loopback(p);
+        } else if (p->is_tx_busy && p->tx_data_end_ns <= now) {
+            usart_finish_character(p);
+        } else {
+            break;
+        }
+    }
+}
+
+static void usart_tx_schedule(IfxUsart *p) {
     usart_update_txd(p);
-    if (p->is_tx_busy)
-        timer_mod_ns(p->tx_timer, p->tx_frame_end_ns);
+
+    if (!p->is_tx_running || (!p->is_tx_busy && !p->is_loopback_pending)) {
+        timer_del(p->tx_timer);
+        return;
+    }
+
+    int64_t next_ns = p->is_tx_busy ? p->tx_data_end_ns : p->loopback_end_ns;
+    if (p->is_loopback_pending)
+        next_ns = MIN(next_ns, p->loopback_end_ns);
+    timer_mod_ns(p->tx_timer, next_ns);
+}
+
+static void usart_tx_start(IfxUsart *p) {
+    usart_load_character(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    usart_handle_dma(p);
+    usart_tx_schedule(p);
+}
+
+static void usart_tx_timer(void *opaque) {
+    IfxUsart *p = opaque;
+    usart_tx_advance(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    usart_tx_schedule(p);
+}
+
+static void usart_update_rate(IfxUsart *p) {
+    uint64_t millibaud = (p->con & USART_CON_CON_R) ? usart_get_millibaud(p) : 0;
+    if (millibaud == (p->is_tx_running ? p->tx_millibaud : 0))
+        return;
+
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    if (p->is_tx_running) {
+        usart_tx_advance(p, now);
+        p->tx_frame_end_ns = usart_get_bit_edge_ns(p, now);
+        p->tx_stopped_ns = now;
+        p->is_tx_running = false;
+        ifx_clc_pause_timer(p->tmo_timer, &p->tmo_remaining_ns);
+    }
+
+    if (millibaud) {
+        int64_t *deadlines[] = { &p->tx_data_end_ns, &p->tx_frame_end_ns, &p->loopback_end_ns };
+        for (int i = 0; i < ARRAY_SIZE(deadlines); i++) {
+            uint64_t remaining_ns = MAX(0, *deadlines[i] - p->tx_stopped_ns);
+            *deadlines[i] = now + remaining_ns * p->tx_millibaud / millibaud;
+        }
+        if (!p->tx_millibaud)
+            p->tx_frame_end_ns = now + usart_samples_to_ns(USART_FIRST_EDGE_SAMPLES, millibaud);
+        p->tx_millibaud = millibaud;
+        p->is_tx_running = true;
+        ifx_clc_resume_timer(p->tmo_timer, &p->tmo_remaining_ns);
+    }
+    usart_tx_start(p);
+}
+
+static void usart_clock_changed(void *opaque) {
+    IfxUsart *p = opaque;
+    usart_update_rate(p);
+    uart_bus_accept_input(&p->uart);
 }
 
 static void usart_write_txb(IfxUsart *p, uint16_t value) {
     p->txb = (value & 0x1FF);
+    if (!usart_is_tx_fifo_enabled(p) || fifo32_is_empty(p->tx_fifo))
+        p->is_tx_stalled = false;
 
     if (fifo32_is_full(p->tx_fifo)) {
         fifo32_replace_last(p->tx_fifo, p->txb);
@@ -565,6 +661,8 @@ static void usart_write_txb(IfxUsart *p, uint16_t value) {
             p->con |= USART_CON_OE;
             ifx_srb_set_isr(&p->srb, USART_ISR_ERR);
         }
+        if (!p->is_tx_busy)
+            usart_tx_start(p);
         return;
     }
 
@@ -726,6 +824,7 @@ static void usart_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned 
         case USART_CON: {
             bool baudrate_generator_start = (p->con & USART_CON_CON_R) == 0 && (value & USART_CON_CON_R) != 0;
             p->con = (value & ~USART_CON_HARDWARE_MODIFIED_MASK) | (p->con & USART_CON_HARDWARE_MODIFIED_MASK);
+            usart_update_rate(p);
             usart_flow_control_update(p);
             uart_bus_accept_input(&p->uart);
             if (baudrate_generator_start)
@@ -735,10 +834,12 @@ static void usart_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned 
 
         case USART_BG:
             p->bg = value;
+            usart_update_rate(p);
             break;
 
         case USART_FDV:
-            p->fdv = value;
+            p->fdv = value & 0x1FF;
+            usart_update_rate(p);
             break;
 
         case USART_PMW:
@@ -751,6 +852,7 @@ static void usart_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned 
 
         case USART_ABCON:
             p->abcon = value;
+            usart_update_txd(p);
             break;
 
         case USART_RXFCON:
@@ -984,8 +1086,11 @@ static void usart_reset(DeviceState *dev) {
     fifo32_reset(&p->tx_fifo_single);
     fifo32_reset(&p->rx_fifo_single);
 
+    p->is_tx_running = false;
     p->is_tx_busy = false;
-    usart_update_txd(p);
+    p->is_tx_stalled = false;
+    p->is_loopback_pending = false;
+    p->tx_millibaud = 0;
     p->autobaud_pending = false;
 
     p->pisel = 0;
@@ -1009,6 +1114,7 @@ static void usart_reset(DeviceState *dev) {
     p->tx_fifo = &p->tx_fifo_single;
     p->rx_fifo = &p->rx_fifo_single;
 
+    usart_update_txd(p);
     usart_update_state(p);
     usart_handle_dma(p);
 }
