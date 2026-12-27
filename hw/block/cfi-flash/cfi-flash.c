@@ -5,10 +5,6 @@
 #include "qapi/qapi-builtin-type-infos.h"
 #include "qapi/visitor.h"
 #include "qemu/error-report.h"
-#include "qemu/main-loop.h"
-#include "qemu/bitmap.h"
-#include "qemu/aio-wait.h"
-#include "system/runstate.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-properties-system.h"
 #include "hw/block/block.h"
@@ -25,8 +21,6 @@
 #define CFI_FLASH_ROMD_THRESHOLD_MAX        (64 * 1024)
 #define CFI_FLASH_ROMD_SHORT_PERIOD_NS      (1 * SCALE_MS)
 
-#define CFI_FLASH_WRITEBACK_PAGE_SIZE       4096
-#define CFI_FLASH_WRITEBACK_DELAY_MS        1000
 #define CFI_FLASH_DURATION_PERCENT_MIN      72
 #define CFI_FLASH_DURATION_PERCENT_SPREAD   17
 #define CFI_FLASH_DURATION_SPREAD_HASH      2654435761U
@@ -34,13 +28,6 @@
 #define CFI_FLASH_OTP_FACTORY_LOCK          BIT(0)
 
 static const char CFI_FLASH_FACTORY_SERIAL[] = { 'Q', 'E', 'M', 'U', '-', 'C', 'F', 'I' };
-
-typedef struct CFIFlashWrite CFIFlashWrite;
-
-struct CFIFlashWrite {
-    CFIFlashState *flash;
-    QEMUIOVector qiov;
-};
 
 static void cfi_flash_save_file(
     CFIFlashState *flash,
@@ -119,19 +106,9 @@ uint32_t cfi_flash_find_sector_size(CFIFlashPart *p, uint32_t offset) {
     g_assert_not_reached();
 }
 
-static void cfi_flash_writeback_schedule(CFIFlashState *flash) {
-    if (!timer_pending(flash->writeback_timer))
-        timer_mod(flash->writeback_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + CFI_FLASH_WRITEBACK_DELAY_MS);
-}
-
 static void cfi_flash_part_mark_dirty(CFIFlashPart *p, uint32_t storage_offset, uint32_t size) {
-    if (!p->flash->writable)
-        return;
-
-    uint32_t first_page = storage_offset / CFI_FLASH_WRITEBACK_PAGE_SIZE;
-    uint32_t end_page = DIV_ROUND_UP(storage_offset + size, CFI_FLASH_WRITEBACK_PAGE_SIZE);
-    bitmap_set(p->dirty_pages, first_page, end_page - first_page);
-    cfi_flash_writeback_schedule(p->flash);
+    if (p->flash->writable)
+        block_writeback_mark_dirty(&p->writeback_area, storage_offset, size);
 }
 
 static void cfi_flash_side_file_mark_dirty(
@@ -150,7 +127,7 @@ static void cfi_flash_side_file_mark_dirty(
         range->start = MIN(range->start, offset);
         range->end = MAX(range->end, offset + size);
     }
-    cfi_flash_writeback_schedule(flash);
+    block_writeback_schedule(&flash->writeback);
 }
 
 static void cfi_flash_side_file_save(
@@ -168,41 +145,8 @@ static void cfi_flash_side_file_save(
     *range = (CFIFlashDirtyRange) { };
 }
 
-static void cfi_flash_writeback_done(void *opaque, int ret) {
-    CFIFlashWrite *write = opaque;
-    CFIFlashState *flash = write->flash;
-    g_free(write);
-    flash->writeback_in_flight--;
-    aio_wait_kick();
-    if (ret < 0) {
-        cfi_flash_error(flash, "Can't write to flash file: %d, %s", ret, strerror(-ret));
-        exit(1);
-    }
-}
-
-static void cfi_flash_part_writeback_start(CFIFlashPart *p) {
-    uint32_t pages_n = DIV_ROUND_UP(p->size, CFI_FLASH_WRITEBACK_PAGE_SIZE);
-    uint32_t page = find_first_bit(p->dirty_pages, pages_n);
-    while (page < pages_n) {
-        uint32_t end_page = find_next_zero_bit(p->dirty_pages, pages_n, page);
-        bitmap_clear(p->dirty_pages, page, end_page - page);
-
-        uint32_t storage_offset = page * CFI_FLASH_WRITEBACK_PAGE_SIZE;
-        uint32_t size = MIN(end_page * CFI_FLASH_WRITEBACK_PAGE_SIZE, p->size) - storage_offset;
-        CFIFlashWrite *write = g_new(CFIFlashWrite, 1);
-        write->flash = p->flash;
-        qemu_iovec_init_buf(&write->qiov, p->storage + storage_offset, size);
-        p->flash->writeback_in_flight++;
-        blk_aio_pwritev(p->flash->blk, p->flash->offset + p->offset + storage_offset, &write->qiov, 0,
-            cfi_flash_writeback_done, write);
-
-        page = find_next_bit(p->dirty_pages, pages_n, end_page);
-    }
-}
-
-static void cfi_flash_writeback_start(CFIFlashState *flash) {
-    for (uint32_t i = 0; i < flash->parts_n; i++)
-        cfi_flash_part_writeback_start(flash->parts[i]);
+static void cfi_flash_save_side_files(void *opaque) {
+    CFIFlashState *flash = opaque;
 
     cfi_flash_side_file_save(flash, &flash->otp0_dirty, &flash->otp0_fd, flash->otp0_file, flash->otp0_data,
         flash->otp0.size, "OTP0");
@@ -210,26 +154,6 @@ static void cfi_flash_writeback_start(CFIFlashState *flash) {
         flash->otp1.size, "OTP1");
     cfi_flash_side_file_save(flash, &flash->efa_dirty, &flash->efa_fd, flash->efa_file, flash->efa_storage,
         flash->efa_size, "EFA");
-}
-
-static void cfi_flash_writeback_expire(void *opaque) {
-    CFIFlashState *flash = opaque;
-    if (flash->writeback_in_flight > 0) {
-        cfi_flash_writeback_schedule(flash);
-        return;
-    }
-    cfi_flash_writeback_start(flash);
-}
-
-static void cfi_flash_vm_state_change(void *opaque, bool running, RunState _state) {
-    CFIFlashState *flash = opaque;
-    if (running)
-        return;
-
-    timer_del(flash->writeback_timer);
-    AIO_WAIT_WHILE(NULL, flash->writeback_in_flight > 0);
-    cfi_flash_writeback_start(flash);
-    AIO_WAIT_WHILE(NULL, flash->writeback_in_flight > 0);
 }
 
 static void cfi_flash_data_write(CFIFlashPart *p, uint32_t offset, uint32_t value, uint32_t size) {
@@ -580,7 +504,8 @@ static void cfi_flash_init_part(CFIFlashState *flash, const CFIFlashChipPart *pa
     g_free(name);
 
     p->storage = memory_region_get_ram_ptr(&p->mem);
-    p->dirty_pages = bitmap_new(DIV_ROUND_UP(p->size, CFI_FLASH_WRITEBACK_PAGE_SIZE));
+    if (flash->writable)
+        block_writeback_add_area(&flash->writeback, &p->writeback_area, p->storage, flash->offset + p->offset, p->size);
 
     DEBUG_LOG(&p->flash->dbg, "<%d> hw partition 0x%08X ... 0x%08X\n",
         p->n, p->flash->offset + p->offset, p->flash->offset + p->offset + p->size - 1);
@@ -787,10 +712,8 @@ static void cfi_flash_realize(DeviceState *dev, Error **errp) {
     cfi_flash_validate_region_file(flash, flash->efa_file, flash->efa_erase_regions_n, "EFA");
     if (flash->blk && !cfi_flash_attach_drive(flash, errp))
         return;
-    if (flash->writable) {
-        flash->writeback_timer = timer_new_ms(QEMU_CLOCK_REALTIME, cfi_flash_writeback_expire, flash);
-        qemu_add_vm_change_state_handler(cfi_flash_vm_state_change, flash);
-    }
+    if (flash->writable)
+        block_writeback_init(&flash->writeback, flash->blk, flash->name, cfi_flash_save_side_files, flash);
 
     DEBUG_LOG(&flash->dbg, "FLASH %04X:%04X:%04X:%04X, 0x%08X ... 0x%08X\n",
         flash->vid, flash->pid[0], flash->pid[1], flash->pid[2], flash->offset, flash->offset + flash->size - 1);

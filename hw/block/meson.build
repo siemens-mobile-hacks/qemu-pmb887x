@@ -6,6 +6,7 @@ system_ss.add(files(
 system_ss.add(when: 'CONFIG_FDC', if_true: files('fdc.c'))
 system_ss.add(when: 'CONFIG_FDC_ISA', if_true: files('fdc-isa.c'))
 system_ss.add(when: 'CONFIG_FDC_SYSBUS', if_true: files('fdc-sysbus.c'))
+system_ss.add(when: 'CONFIG_BLOCK_WRITEBACK', if_true: files('block-writeback.c'))
 system_ss.add(when: 'CONFIG_CFI_FLASH', if_true: files('cfi-flash/cfi-flash.c', 'cfi-flash/intel.c', 'cfi-flash/amd.c', 'cfi-flash/parts.c'))
 system_ss.add(when: 'CONFIG_PFLASH_CFI01', if_true: files('pflash_cfi01.c'))
 system_ss.add(when: 'CONFIG_PFLASH_CFI02', if_true: files('pflash_cfi02.c'))

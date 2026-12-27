@@ -33,6 +33,10 @@ config VHOST_USER_BLK
 config SWIM
     bool
 
+config BLOCK_WRITEBACK
+    bool
+
 config CFI_FLASH
     bool
+    select BLOCK_WRITEBACK
     select MEMORY_BUS

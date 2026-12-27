@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #pragma once
 
-#include "qemu/timer.h"
+#include "hw/block/block-writeback.h"
 #include "system/memory.h"
 #include "hw/core/memory-bus.h"
 #include "hw/core/sysbus.h"
@@ -91,7 +91,7 @@ struct CFIFlashPart {
     int64_t romd_since_ns;
 
     uint8_t *storage;
-    unsigned long *dirty_pages;
+    BlockWritebackArea writeback_area;
 
     uint32_t blocks_n;
     CFIFlashBlock *blocks;
@@ -132,8 +132,7 @@ struct CFIFlashState {
     CFIFlashDirtyRange efa_dirty;
 
     bool writable;
-    QEMUTimer *writeback_timer;
-    uint32_t writeback_in_flight;
+    BlockWriteback writeback;
     uint32_t timed_operations;
 
     uint16_t vid;
