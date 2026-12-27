@@ -27,6 +27,7 @@ system_ss.add(when: 'CONFIG_W218X', if_true: files(
   'w218x/display.c',
   'w218x/dma.c',
   'w218x/engine.c',
+  'w218x/flash.c',
   'w218x/gpio.c',
   'w218x/i2c.c',
   'w218x/image-path.c',

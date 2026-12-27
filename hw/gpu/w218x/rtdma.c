@@ -24,23 +24,6 @@ static uint32_t *rtdma_get_status(W218xState *s, enum W218xRtdmaChannel channel)
     return &s->mm[(W218X_RTDMA_VIP_STA_ACK + channel * CHANNEL_STRIDE) / 4];
 }
 
-W218xRtdmaPlanes w218x_rtdma_get_planes(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffer) {
-    uint32_t pointers = W218X_RTDMA_VIP_BUF0_Y_PNTR + buffer * BUFFER_POINTERS_BYTES;
-    uint32_t size = w218x_rtdma_get_register(s, channel, W218X_RTDMA_VIP_PLANE_SIZE);
-    uint32_t y = w218x_rtdma_get_register(s, channel, pointers);
-    uint32_t u = w218x_rtdma_get_register(s, channel, pointers + PLANE_POINTER_BYTES);
-    uint32_t v = w218x_rtdma_get_register(s, channel, pointers + 2 * PLANE_POINTER_BYTES);
-
-    return (W218xRtdmaPlanes) {
-        .y = y & W218X_RTDMA_VIP_BUF0_Y_PNTR_PNTR,
-        .u = u & W218X_RTDMA_VIP_BUF0_U_PNTR_PNTR,
-        .v = v & W218X_RTDMA_VIP_BUF0_V_PNTR_PNTR,
-        .pitch = w218x_rtdma_get_register(s, channel, W218X_RTDMA_VIP_BUF_PITCH) & W218X_RTDMA_VIP_BUF_PITCH_PITCH,
-        .width = (size & W218X_RTDMA_VIP_PLANE_SIZE_PLANE_HSIZE) + 1,
-        .lines = ((size & W218X_RTDMA_VIP_PLANE_SIZE_PLANE_VSIZE) >> W218X_RTDMA_VIP_PLANE_SIZE_PLANE_VSIZE_SHIFT) + 1,
-    };
-}
-
 uint32_t w218x_rtdma_get_first_buffer(W218xState *s, enum W218xRtdmaChannel channel) {
     uint32_t config = w218x_rtdma_get_register(s, channel, W218X_RTDMA_VIP_BUF);
     return (config & W218X_RTDMA_VIP_BUF_START_BUF) >> W218X_RTDMA_VIP_BUF_START_BUF_SHIFT;
@@ -105,7 +88,7 @@ bool w218x_rtdma_find_capture_buffer(W218xState *s, uint32_t *buffer) {
 }
 
 void w218x_rtdma_release_buffers(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffers) {
-    *rtdma_get_busy_buffers(s, channel) &= ~buffers;
+    *rtdma_get_busy_buffers(s, channel) &= ~(buffers & W218X_RTDMA_VIP_BUF_STATUS_BUSY);
 }
 
 void w218x_rtdma_release_all(W218xState *s, enum W218xRtdmaChannel channel) {
@@ -113,11 +96,14 @@ void w218x_rtdma_release_all(W218xState *s, enum W218xRtdmaChannel channel) {
     s->rtdma_has_filled[channel] = false;
 }
 
+/* Measured on a W2182: only channel 0 remembers the buffers that it has filled after their release. */
 void w218x_rtdma_mark_busy(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffer) {
     uint32_t *busy = rtdma_get_busy_buffers(s, channel);
     uint32_t config = w218x_rtdma_get_register(s, channel, W218X_RTDMA_VIP_BUF);
 
     *busy |= BIT(buffer);
+    if (channel == W218X_RTDMA_VIP)
+        *busy |= BIT(buffer) << W218X_RTDMA_VIP_BUF_STATUS_UNK8_SHIFT;
     if (!s->rtdma_has_filled[channel])
         *busy |= (config & W218X_RTDMA_VIP_BUF_BUSY_INIT) >> W218X_RTDMA_VIP_BUF_BUSY_INIT_SHIFT;
     s->rtdma_has_filled[channel] = true;

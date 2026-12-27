@@ -2551,6 +2551,7 @@ static const DebugRegField w218x_vip_fifo_status_fields[] = {
     { "UNK1",       W218X_VIP_FIFO_STATUS_UNK1,     W218X_VIP_FIFO_STATUS_UNK1_SHIFT,       NULL,   0 },
     { "UNK9",       W218X_VIP_FIFO_STATUS_UNK9,     W218X_VIP_FIFO_STATUS_UNK9_SHIFT,       NULL,   0 },
     { "UNK10",      W218X_VIP_FIFO_STATUS_UNK10,    W218X_VIP_FIFO_STATUS_UNK10_SHIFT,      NULL,   0 },
+    { "UNK11",      W218X_VIP_FIFO_STATUS_UNK11,    W218X_VIP_FIFO_STATUS_UNK11_SHIFT,      NULL,   0 },
 };
 
 static const DebugRegField w218x_gpioc_data_fields[] = {

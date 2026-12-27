@@ -200,7 +200,7 @@ static uint64_t clock_get_vclk_source_hz(W218xState *s) {
         W218X_PWRMGT_CNTL_2_VCLK_SEL_IGNORE_PWM);
 }
 
-static uint64_t clock_get_vclk_hz(W218xState *s) {
+uint64_t w218x_clock_get_vclk_hz(W218xState *s) {
     uint32_t post_div =
         (s->mm[W218X_VCLK_CNTL / 4] & W218X_VCLK_CNTL_VCLK_POST_DIV) >> W218X_VCLK_CNTL_VCLK_POST_DIV_SHIFT;
 
@@ -211,7 +211,7 @@ void w218x_clock_update_camera(W218xState *s) {
     bool is_enabled = (s->mm[W218X_VCLK_CNTL / 4] & W218X_VCLK_CNTL_VIPCLKO_EN) &&
         (s->mm[W218X_CAMERA_CNTL / 4] & W218X_CAMERA_CNTL_VIPCLKO_OE);
 
-    clock_update_hz(s->vip0clko, is_enabled ? clock_get_vclk_hz(s) : 0);
+    clock_update_hz(s->vip0clko, is_enabled ? w218x_clock_get_vclk_hz(s) : 0);
 }
 
 /* The media DSPs run at SCLK. */
@@ -240,7 +240,7 @@ static uint64_t clock_get_tested_hz(W218xState *s) {
             return clock_get_cclk_hz(s);
         case W218X_CLK_TEST_CNTL_TESTCLK_SEL_VCLK:
         case 23:
-            return clock_get_vclk_hz(s);
+            return w218x_clock_get_vclk_hz(s);
         case W218X_CLK_TEST_CNTL_TESTCLK_SEL_TFT_CLI_CLK:
         case 20:
             return w218x_clock_get_panel_port_hz(s);

@@ -37,11 +37,11 @@ static enum TransferLayout transfer_get_layout(const W218xRtdmaTransfer *transfe
     return LAYOUT_PLANAR;
 }
 
-/* Measured on a W2182: channel 2 looks only at the low bit of the format. */
+/* Measured on a W2182: only the output channel looks at the high bit of the format. */
 static uint32_t transfer_get_format(const W218xRtdmaTransfer *transfer) {
     uint32_t format = transfer->config.control & W218X_RTDMA_VP_WR_BUF_BUF_FORMAT;
 
-    return transfer->channel == W218X_RTDMA_VP_RD ? format & W218X_RTDMA_VP_WR_BUF_BUF_FORMAT_YUV420 : format;
+    return transfer->channel == W218X_RTDMA_VP_WR ? format : format & W218X_RTDMA_VP_WR_BUF_BUF_FORMAT_YUV420;
 }
 
 static PlaneBlock transfer_get_plane_block(W218xState *s, const W218xRtdmaTransfer *transfer) {

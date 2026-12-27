@@ -628,6 +628,15 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
                 w218x_vip_write_capture_control(s, value);
             return;
 
+        case W218X_VIP_FIFO_STATUS:
+            s->mm[offset / 4] &= ~(value & W218X_VIP_FIFO_STATUS_OVERFLOW);
+            return;
+
+        case W218X_FLASH_START:
+            if (is_complete)
+                w218x_flash_write_start(s, value);
+            return;
+
         case W218X_RTDMA_VIP_STA_ACK:
             w218x_rtdma_acknowledge(s, W218X_RTDMA_VIP, value);
             return;
@@ -864,6 +873,10 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
             w218x_cli_update(s);
             w218x_gpio_update(s);
             w218x_lcd_pads_update(s);
+            break;
+
+        case W218X_FLASH_CNTL:
+            w218x_flash_update(s);
             break;
 
         case W218X_GPIO_DATA:
@@ -1293,7 +1306,9 @@ static void w218x_reset_registers(W218xState *s) {
     timer_del(&s->cli_timer);
     w218x_engine_reset(s);
     w218x_i2c_reset(s);
+    s->vip.is_started = false;
     w218x_vip_reset(s);
+    w218x_flash_reset(s);
     w218x_image_path_reset(s);
     w218x_audio_reset(s);
     s->overlay = (W218xOverlay) { };
@@ -1541,6 +1556,7 @@ static uint32_t w218x_get_neutral_value(W218xState *s, uint32_t offset) {
 
     switch (offset) {
         case W218X_GEN_INT_STATUS:
+        case W218X_VIP_FIFO_STATUS:
         case W218X_RTDMA_VIP_STA_ACK:
         case W218X_RTDMA_VP_WR_STA_ACK:
         case W218X_RTDMA_VP_RD_STA_ACK:
@@ -1604,6 +1620,7 @@ static void w218x_unrealize(DeviceState *dev) {
     timer_del(&s->i2c.timer);
     timer_del(&s->scan.timer);
     timer_del(&s->vip.line_timer);
+    timer_del(&s->flash.edge_timer);
     timer_del(&s->image_path.timer);
     timer_del(&s->gpio.pwm_timer);
     timer_del(&s->audio.timer);
@@ -1649,6 +1666,7 @@ static void w218x_init(Object *obj) {
     w218x_cli_init(s);
     w218x_i2c_init(s);
     w218x_vip_init(s);
+    w218x_flash_init(s);
     w218x_image_path_init(s);
     w218x_audio_init(s);
     s->vip0clko = qdev_init_clock_out(dev, "VIP0CLKO");

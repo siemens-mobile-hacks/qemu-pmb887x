@@ -12,6 +12,7 @@
 #define PWM_DUTY_BITS 4
 #define PWM_PERIOD_LOW_BITS 16
 #define PWM_PERIOD_HIGH_BITS 8
+#define FLASH_IN_PIN 3
 
 typedef struct GpioGroupConfig GpioGroupConfig;
 typedef struct PwmConfig PwmConfig;
@@ -85,13 +86,13 @@ static uint32_t gpio_get_outputs(W218xState *s, enum W218xGpioGroup group) {
 static uint32_t gpio_get_driven_levels(W218xState *s, enum W218xGpioGroup group, uint64_t pwm_counter) {
     uint32_t levels = s->mm[GROUP_CONFIGS[group].data / 4] & W218X_GPIO_DATA_GIO_OUT;
 
-    if (group != W218X_GPIO_GROUP_16)
-        return levels;
-    for (int i = 0; i < PWM_CHANNELS; i++) {
-        if (pwm_is_routed(s, &PWM_CONFIGS[i]))
-            levels = deposit32(levels, PWM_CONFIGS[i].pin, 1, pwm_get_level(s, i, pwm_counter));
+    if (group == W218X_GPIO_GROUP_16) {
+        for (int i = 0; i < PWM_CHANNELS; i++) {
+            if (pwm_is_routed(s, &PWM_CONFIGS[i]))
+                levels = deposit32(levels, PWM_CONFIGS[i].pin, 1, pwm_get_level(s, i, pwm_counter));
+        }
     }
-    return levels;
+    return w218x_flash_override_levels(s, group, levels);
 }
 
 static uint64_t gpio_get_pwm_counter(W218xState *s) {
@@ -133,6 +134,10 @@ static void gpio_schedule_pwm_edge(W218xState *s, uint64_t counter) {
     timer_mod(&s->gpio.pwm_timer, muldiv64_round_up(next_edge, NANOSECONDS_PER_SECOND, pwm_get_counter_hz(s)));
 }
 
+static void gpio_update_flash_input(W218xState *s) {
+    w218x_flash_handle_input(s, (w218x_gpio_read(s, W218X_GPIO_GROUP_16) & BIT(FLASH_IN_PIN)) != 0);
+}
+
 void w218x_gpio_update(W218xState *s) {
     uint64_t pwm_counter = gpio_get_pwm_counter(s);
 
@@ -149,6 +154,7 @@ void w218x_gpio_update(W218xState *s) {
         }
     }
     gpio_schedule_pwm_edge(s, pwm_counter);
+    gpio_update_flash_input(s);
 }
 
 static void gpio_handle_pwm_edge(void *opaque) {
@@ -160,6 +166,7 @@ static void gpio_handle_pin(void *opaque, int _n, int level) {
     uint16_t *levels = &pin->owner->gpio.external_levels[pin->group];
 
     *levels = deposit32(*levels, pin->index, 1, level != 0);
+    gpio_update_flash_input(pin->owner);
 }
 
 void w218x_gpio_init(W218xState *s) {

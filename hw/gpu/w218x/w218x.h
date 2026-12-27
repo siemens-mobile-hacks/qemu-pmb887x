@@ -105,6 +105,7 @@ typedef struct W218xCpQueue W218xCpQueue;
 typedef struct W218xCpRegs W218xCpRegs;
 typedef struct W218xDma W218xDma;
 typedef struct W218xEngine W218xEngine;
+typedef struct W218xFlash W218xFlash;
 typedef struct W218xGpio W218xGpio;
 typedef struct W218xGpioPin W218xGpioPin;
 typedef struct W218xI2c W218xI2c;
@@ -123,7 +124,6 @@ typedef struct W218xRectangle W218xRectangle;
 typedef struct W218xReducedMcu W218xReducedMcu;
 typedef struct W218xRtdmaConfig W218xRtdmaConfig;
 typedef struct W218xRtdmaFifo W218xRtdmaFifo;
-typedef struct W218xRtdmaPlanes W218xRtdmaPlanes;
 typedef struct W218xRtdmaSegment W218xRtdmaSegment;
 typedef struct W218xRtdmaTransfer W218xRtdmaTransfer;
 typedef struct W218xScaler W218xScaler;
@@ -501,19 +501,9 @@ struct W218xRtdmaTransfer {
     bool has_lost_data;
 };
 
-/* The planes of an RTDMA buffer; the chroma planes have half the pitch. */
-struct W218xRtdmaPlanes {
-    uint32_t y;
-    uint32_t u;
-    uint32_t v;
-    uint32_t pitch;
-    uint32_t width;
-    uint32_t lines;
-};
-
 /*
- * The camera port and its capture into RTDMA channel 0. line and buffer_line count the captured lines of the frame and
- * of the buffer; the line timer ends the next event_lines of them.
+ * The camera port and its capture into RTDMA channel 0. is_started is the last START bit, is_capturing ends with the
+ * last frame. line counts the lines of the window; the line timer ends the next event_lines of them.
  */
 struct W218xVip {
     CameraBus *camera;
@@ -523,19 +513,42 @@ struct W218xVip {
     const uint8_t *data;
     int64_t frame_start_ns;
     bool is_started;
+    bool is_capturing;
     bool is_stopping;
+    bool has_captured_frame;
+    uint32_t seen_frames;
+    bool is_frame_open;
+    uint32_t vertical_window;
     uint32_t first_line;
     uint32_t lines;
     uint32_t first_byte;
     uint32_t line_bytes;
     uint32_t line;
     uint32_t event_lines;
-    uint32_t event_kept_lines;
-    /* Of every so many lines the last one is dropped; 0 keeps all. */
-    uint32_t line_period;
-    bool has_buffer;
+    uint32_t event_bytes;
+    uint8_t last_luma[4];
     uint32_t buffer;
-    uint32_t buffer_line;
+    bool is_buffer_open;
+    uint32_t written_bytes;
+    W218xRtdmaTransfer transfer;
+};
+
+/*
+ * The camera flash: trigger edges count the steps of a sequence, the edge timer ends the pulses and the pauses of the
+ * running flash, whose timing is in pulse_register.
+ */
+struct W218xFlash {
+    QEMUTimer edge_timer;
+    bool is_started;
+    bool is_running;
+    bool input_level;
+    uint32_t trigger_edge;
+    bool is_capture_held;
+    uint32_t frames_to_capture;
+    uint32_t pulse_register;
+    uint32_t pulses_left;
+    bool is_on;
+    int64_t next_edge_ns;
 };
 
 /* A macroblock of 16x16 pixels; the chroma blocks have 8 pixels and @chroma_lines lines. */
@@ -662,6 +675,7 @@ struct W218xState {
     W218xTftCli tft_cli;
     W218xOverlay overlay;
     W218xVip vip;
+    W218xFlash flash;
     W218xImagePath image_path;
     W218xJpeg jpeg;
     W218xI2c i2c;
@@ -815,6 +829,7 @@ uint32_t w218x_clock_get_reference_hz(W218xState *s);
 bool w218x_clock_is_pll2_running(W218xState *s);
 bool w218x_clock_is_system_from_pll2(W218xState *s);
 uint32_t w218x_clock_get_system_hz(W218xState *s);
+uint64_t w218x_clock_get_vclk_hz(W218xState *s);
 uint32_t w218x_clock_get_panel_port_hz(W218xState *s);
 /* 0 while the source of the pixel clock is stopped. */
 uint32_t w218x_clock_get_pixel_hz(W218xState *s);
@@ -866,7 +881,6 @@ void w218x_overlay_draw(
 
 /* Reads the register of @channel that corresponds to the channel 0 register @vip_offset. */
 uint32_t w218x_rtdma_get_register(W218xState *s, enum W218xRtdmaChannel channel, uint32_t vip_offset);
-W218xRtdmaPlanes w218x_rtdma_get_planes(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffer);
 uint32_t w218x_rtdma_get_first_buffer(W218xState *s, enum W218xRtdmaChannel channel);
 uint32_t w218x_rtdma_get_next_buffer(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffer);
 uint32_t w218x_rtdma_get_last_filled_buffer(W218xState *s, enum W218xRtdmaChannel channel);
@@ -911,6 +925,15 @@ void w218x_rtdma_transfer_advance_block(W218xRtdmaTransfer *transfer);
 void w218x_vip_write_capture_control(W218xState *s, uint32_t value);
 void w218x_vip_reset(W218xState *s);
 void w218x_vip_init(W218xState *s);
+
+void w218x_flash_write_start(W218xState *s, uint32_t value);
+void w218x_flash_update(W218xState *s);
+void w218x_flash_handle_frame(W218xState *s);
+void w218x_flash_handle_input(W218xState *s, bool level);
+/* Puts the flash outputs over the @levels that @group drives. */
+uint32_t w218x_flash_override_levels(W218xState *s, enum W218xGpioGroup group, uint32_t levels);
+void w218x_flash_reset(W218xState *s);
+void w218x_flash_init(W218xState *s);
 
 void w218x_scaler_enlarge(W218xState *s, const W218xZoomInput *input, W218xMcu *mcu);
 void w218x_scaler_halve_chroma(W218xMcu *mcu, bool is_enlarged);
