@@ -141,10 +141,10 @@ static struct Input brush_read(W218xState *s, int x, int y) {
 
         case BRUSH_32X1_MONO_OPAQUE:
         case BRUSH_32X1_MONO_TRANSPARENT: {
-            uint8_t pen_bit = s->d2.pen_bit;
+            uint8_t pen_bit = s->d2.pen_bit % PEN_BITS;
             uint8_t bits = revbit8(memory_read8(s, offset + pen_bit / 8));
 
-            s->d2.pen_bit = (pen_bit + 1) % PEN_BITS;
+            s->d2.pen_bit = pen_bit + 1;
             return brush_read_mono(s, bits & BIT(pen_bit % 8), op->brush == BRUSH_32X1_MONO_OPAQUE);
         }
 

@@ -32,13 +32,20 @@ static const DebugRegField w218x_cfg_intf_cntl_fields[] = {
     { "RD_DATA_RDY_B",      W218X_CFG_INTF_CNTL_RD_DATA_RDY_B,      W218X_CFG_INTF_CNTL_RD_DATA_RDY_B_SHIFT,        NULL,   0 },
 };
 
+static const DebugRegValue w218x_cfg_status_fields_system_pwm_mode_values[] = {
+    { "FAST",       W218X_CFG_STATUS_SYSTEM_PWM_MODE_FAST },
+    { "NORMAL",     W218X_CFG_STATUS_SYSTEM_PWM_MODE_NORMAL },
+    { "TURBO",      W218X_CFG_STATUS_SYSTEM_PWM_MODE_TURBO },
+    { "SUSPEND",    W218X_CFG_STATUS_SYSTEM_PWM_MODE_SUSPEND },
+};
+
 static const DebugRegField w218x_cfg_status_fields[] = {
-    { "WR_FIFO_AVAILABLE_SPACE",    W218X_CFG_STATUS_WR_FIFO_AVAILABLE_SPACE,   W218X_CFG_STATUS_WR_FIFO_AVAILABLE_SPACE_SHIFT, NULL,   0 },
-    { "FBUF_WR_PIPE_EMP",           W218X_CFG_STATUS_FBUF_WR_PIPE_EMP,          W218X_CFG_STATUS_FBUF_WR_PIPE_EMP_SHIFT,        NULL,   0 },
-    { "SOFT_RESET",                 W218X_CFG_STATUS_SOFT_RESET,                W218X_CFG_STATUS_SOFT_RESET_SHIFT,              NULL,   0 },
-    { "SYSTEM_PWM_MODE",            W218X_CFG_STATUS_SYSTEM_PWM_MODE,           W218X_CFG_STATUS_SYSTEM_PWM_MODE_SHIFT,         NULL,   0 },
-    { "MEM_ACCESS_DIS",             W218X_CFG_STATUS_MEM_ACCESS_DIS,            W218X_CFG_STATUS_MEM_ACCESS_DIS_SHIFT,          NULL,   0 },
-    { "EN_PRE_FETCH",               W218X_CFG_STATUS_EN_PRE_FETCH,              W218X_CFG_STATUS_EN_PRE_FETCH_SHIFT,            NULL,   0 },
+    { "WR_FIFO_AVAILABLE_SPACE",    W218X_CFG_STATUS_WR_FIFO_AVAILABLE_SPACE,   W218X_CFG_STATUS_WR_FIFO_AVAILABLE_SPACE_SHIFT, NULL,                                           0 },
+    { "FBUF_WR_PIPE_EMP",           W218X_CFG_STATUS_FBUF_WR_PIPE_EMP,          W218X_CFG_STATUS_FBUF_WR_PIPE_EMP_SHIFT,        NULL,                                           0 },
+    { "SOFT_RESET",                 W218X_CFG_STATUS_SOFT_RESET,                W218X_CFG_STATUS_SOFT_RESET_SHIFT,              NULL,                                           0 },
+    { "SYSTEM_PWM_MODE",            W218X_CFG_STATUS_SYSTEM_PWM_MODE,           W218X_CFG_STATUS_SYSTEM_PWM_MODE_SHIFT,         w218x_cfg_status_fields_system_pwm_mode_values, ARRAY_SIZE(w218x_cfg_status_fields_system_pwm_mode_values) },
+    { "MEM_ACCESS_DIS",             W218X_CFG_STATUS_MEM_ACCESS_DIS,            W218X_CFG_STATUS_MEM_ACCESS_DIS_SHIFT,          NULL,                                           0 },
+    { "EN_PRE_FETCH",               W218X_CFG_STATUS_EN_PRE_FETCH,              W218X_CFG_STATUS_EN_PRE_FETCH_SHIFT,            NULL,                                           0 },
 };
 
 static const DebugRegField w218x_cfg_cpu_defaults_fields[] = {

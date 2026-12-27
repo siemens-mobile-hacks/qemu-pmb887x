@@ -168,7 +168,7 @@ static uint64_t clock_get_tested_hz(W218xState *s) {
     switch (s->mm[W218X_CLK_TEST_CNTL / 4] & W218X_CLK_TEST_CNTL_TESTCLK_SEL) {
         case W218X_CLK_TEST_CNTL_TESTCLK_SEL_PLL2:
             return clock_get_pll2_hz(s);
-        case W218X_CLK_TEST_CNTL_TESTCLK_SEL_XTAL:
+        case W218X_CLK_TEST_CNTL_TESTCLK_SEL_SCLK:
             return w218x_clock_get_reference_hz(s);
         case W218X_CLK_TEST_CNTL_TESTCLK_SEL_VCLK:
             return clock_get_vclk_hz(s);
