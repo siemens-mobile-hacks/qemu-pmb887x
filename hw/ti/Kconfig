@@ -45,6 +45,10 @@ config TI_MCBSP
     bool
     select TI_TIPB
 
+config TI_MICROWIRE
+    bool
+    select TI_TIPB
+
 config TI_MMC
     bool
     select TI_TIPB
@@ -119,6 +123,7 @@ config OMAP310_SOC
     select TI_JTAG
     select TI_LCDC
     select TI_MCBSP
+    select TI_MICROWIRE
     select TI_MMC
     select TI_MPUIO
     select TI_RTC
