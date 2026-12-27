@@ -279,18 +279,24 @@ static MT9M111Readout mt9m111_get_readout(MT9M111State *s) {
     };
 }
 
-/* The reducer spreads its output lines evenly over the sensor rows of the zoom window. */
+/*
+ * The reducer spreads its output lines evenly over the sensor rows of the zoom window. Figure 10, Table 20: FRAME_VALID
+ * falls after the last LINE_VALID of the frame. R0x13A:1 bit 9: by default the data is launched off the falling edge of
+ * PIXCLK for capture on the rising edge; the pixel clock inversions are not modelled.
+ */
 static CameraSignals mt9m111_get_signals(const MT9M111Readout *readout, const MT9M111Picture *picture) {
     uint64_t rows_to_lines = picture->height * readout->row_skip;
     uint64_t row_pclks = readout->line_clocks * MT9M111_BYTES_PER_PIXEL;
+    uint32_t first_active_line = picture->array_y * picture->height / picture->array_height;
 
     return (CameraSignals) {
         .pclk_hz = (uint64_t) readout->clock_hz * MT9M111_BYTES_PER_PIXEL,
         .line_pclks = MAX(row_pclks * picture->array_height / rows_to_lines, 1),
         .frame_lines = readout->frame_rows * rows_to_lines / picture->array_height,
-        .first_active_line = picture->array_y * picture->height / picture->array_height,
+        .first_active_line = first_active_line,
         .active_lines = picture->height,
         .active_width = picture->width,
+        .vsync_lines = first_active_line + picture->height,
     };
 }
 

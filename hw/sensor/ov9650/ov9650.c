@@ -22,6 +22,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(OV9650State, OV9650)
 #define OV9650_SXGA_LINE_PIXELS     1520
 #define OV9650_SXGA_FRAME_LINES     1050
 #define OV9650_SXGA_FIRST_LINE      ((OV9650_SXGA_FRAME_LINES - OV9650_SXGA_HEIGHT) / 2)
+/* Implementation Guide Figure 3-3: VSYNC lasts 4 lines in SXGA. */
+#define OV9650_SXGA_VSYNC_LINES     4
 #define OV9650_YUV_PCLK_PER_PIXEL   2
 /* Implementation Guide table 3-1 rates assume the 4x PLL of the default DBLV. */
 #define OV9650_PLL_MULTIPLIER       4
@@ -114,9 +116,11 @@ static void ov9650_get_signals(OV9650State *s, uint32_t xclk_hz, CameraSignals *
         .first_active_line = OV9650_SXGA_FIRST_LINE,
         .active_lines = OV9650_SXGA_HEIGHT,
         .active_width = OV9650_SXGA_WIDTH,
+        .vsync_lines = OV9650_SXGA_VSYNC_LINES,
         .is_vsync_high = (com10 & OV9650_COM10_VSYNC_NEG) == 0,
         .is_href_low = (com10 & OV9650_COM10_HREF_REV) != 0,
         .is_pclk_gated = (com10 & OV9650_COM10_PCLK_GATED) != 0,
+        .is_data_valid_on_falling_pclk = (com10 & OV9650_COM10_PCLK_REV) != 0,
     };
 }
 
