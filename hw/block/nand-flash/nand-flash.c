@@ -210,6 +210,36 @@ static void nand_flash_init_bus_port(NandFlash *flash) {
     memory_bus_port_init(&flash->bus_port, DEVICE(flash), "BUS", &flash->region, &pins);
 }
 
+static bool nand_flash_is_data_blank(NandFlash *flash, uint32_t page) {
+    const uint8_t *data = nand_flash_get_data(flash, page);
+
+    return data[0] == 0xFF && !memcmp(data, data + 1, flash->part->page_size - 1);
+}
+
+/*
+ * A data-only image has lost what the spare areas held. The pages of a block are programmed in order, so a page of FF
+ * data before a programmed one is programmed too: its spare area held an ECC code and must not look erased. Byte 0 says
+ * so, because byte 5 is the bad block mark.
+ */
+static void nand_flash_restore_spare(NandFlash *flash) {
+    const NandFlashPart *part = flash->part;
+
+    for (uint32_t block = 0; block < part->blocks; block++) {
+        uint32_t first_page = block * part->pages_per_block;
+        bool is_programmed = false;
+
+        for (uint32_t i = part->pages_per_block; i > 0; i--) {
+            uint32_t page = first_page + i - 1;
+
+            if (!nand_flash_is_data_blank(flash, page)) {
+                is_programmed = true;
+            } else if (is_programmed) {
+                nand_flash_get_spare(flash, page)[0] = 0x00;
+            }
+        }
+    }
+}
+
 static bool nand_flash_load_image(NandFlash *flash, Error **errp) {
     const NandFlashPart *part = flash->part;
     uint64_t pages = nand_flash_get_pages(part);
@@ -244,6 +274,8 @@ static bool nand_flash_load_image(NandFlash *flash, Error **errp) {
         error_setg_errno(errp, -ret, "can't read the image");
         return false;
     }
+    if (flash->spare_array)
+        nand_flash_restore_spare(flash);
     if (flash->is_writable) {
         block_writeback_init(&flash->writeback, flash->blk, DEVICE(flash)->id, NULL, NULL);
         block_writeback_add_area(&flash->writeback, &flash->writeback_area, flash->image, 0, image_size);
