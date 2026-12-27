@@ -46,17 +46,32 @@ struct MemoryBusPins {
     int address_lines_count;
 };
 
+/**
+ * MemoryBusSdram: geometry of an SDRAM, which gets bank, row and column over
+ * the same lines. Its region is ordered by bank, row and column.
+ */
+typedef struct MemoryBusSdram MemoryBusSdram;
+
+struct MemoryBusSdram {
+    int bank_bits;
+    int row_bits;
+    int column_bits;
+};
+
 typedef struct MemoryBusWindow MemoryBusWindow;
 
 struct MemoryBusWindow {
     MemoryRegion *region;
     hwaddr offset;
     uint64_t size;
+    int data_lines_count;
+    const MemoryBusSdram *sdram;
 };
 
 /**
  * MemoryBusWindowFunc: @window is what select line @select selects now. Its
- * region is NULL when that is nothing.
+ * region is NULL when that is nothing, and its sdram is NULL when the device
+ * does not tell an SDRAM geometry.
  */
 typedef void MemoryBusWindowFunc(DeviceState *controller, int select, const MemoryBusWindow *window);
 
@@ -134,6 +149,7 @@ struct MemoryBusPort {
     QDevBusPort parent;
     MemoryRegion *region;
     MemoryBusPins pins;
+    const MemoryBusSdram *sdram;
     PinNet *select_net;
     PinNet *address_nets[MEMORY_BUS_MAX_ADDRESS_LINES];
     int bus_address_lines;
@@ -144,7 +160,8 @@ struct MemoryBusPort {
  *
  * Creates the input lines of @pins that @dev does not have yet. The board must
  * connect every line of @pins except wait. A device whose address lines are
- * not modelled has none in @pins and is always visible as a whole.
+ * not modelled has none in @pins and is always visible as a whole. An SDRAM
+ * with a known geometry sets @port->sdram afterwards.
  */
 void memory_bus_port_init(
     MemoryBusPort *port,

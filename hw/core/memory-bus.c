@@ -212,6 +212,8 @@ static MemoryBusWindow memory_bus_port_get_window(MemoryBusPort *port, MemoryBus
     MemoryBusWindow window = {
         .region = port->region,
         .size = memory_region_size(port->region) >> (lines - bus_lines),
+        .data_lines_count = port->pins.data_lines_count,
+        .sdram = port->sdram,
     };
 
     for (int i = bus_lines; i < lines; i++) {
