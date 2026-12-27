@@ -154,12 +154,12 @@ static void nand_write_byte_address(QcomNand *p, uint8_t column) {
     nand_write_page_address(p, NAND_PAGE_ADDRESS_CYCLES - 1);
 }
 
-/* The model has no ECC: the flash keeps the erased state in place of the code. */
+/* The model has no ECC: zeros in place of the code tell a programmed page of FF data from an erased one. */
 static uint8_t nand_get_programmed_byte(QcomNand *p, uint32_t offset) {
     bool is_ecc_code = !(p->config & NAND_FLASH_CFG_ECC_DISABLED) && offset >= NAND_PAGE_SIZE &&
         offset != NAND_PAGE_SIZE + NAND_SPARE_FLAG_OFFSET;
 
-    return is_ecc_code ? 0xFF : p->buffer[offset];
+    return is_ecc_code ? 0x00 : p->buffer[offset];
 }
 
 static void nand_issue(QcomNand *p) {
