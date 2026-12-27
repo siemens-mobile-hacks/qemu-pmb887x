@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "qemu/coroutine.h"
+#include "qemu/main-loop.h"
+#include "qemu/aio.h"
 
 #include "gsm-modem.h"
 
@@ -40,16 +43,63 @@ enum SmsMessageType {
 #define SMS_FO_UDHI 0x40
 #define SMS_DCS_ALPHABET 0x0C
 #define SMS_DCS_UCS2 0x08
+/* 3GPP TS 23.038 section 4: the coding groups that carry a message class in bits 1 and 0. */
+#define SMS_DCS_GROUP_MASK 0xC0
+#define SMS_DCS_GROUP_GENERAL 0x00
+#define SMS_DCS_HAS_CLASS 0x10
+#define SMS_DCS_CODING_GROUP_MASK 0xF0
+#define SMS_DCS_GROUP_CLASS 0xF0
+#define SMS_DCS_CLASS_MASK 0x03
+#define SMS_DCS_CLASS_2 0x02
+#define SMS_DCS_CLASS_3 0x03
+/* 3GPP TS 23.038 section 4: the coding groups 1100 and 1101 store a message waiting indication. */
+#define SMS_DCS_WAITING_GROUP_MASK 0xE0
+#define SMS_DCS_GROUP_WAITING_STORE 0xC0
 #define SMS_TON_ALPHANUMERIC 0x50
 #define SMS_TON_MASK 0x70
 #define SMS_TON_INTERNATIONAL 0x10
 #define SMS_SCTS_SIZE 7
 #define SMS_TYPE_UNKNOWN 129
 #define SMS_TYPE_INTERNATIONAL 145
+/* 3GPP TS 24.008 10.5.4.7: a type-of-address octet has its bit 8 set. */
+#define SMS_TOA_MIN 128
+#define SMS_TOA_MAX 255
 #define SMS_TEXT_MAX 160
 #define SMS_RECORD_USED 0x01
 /* 3GPP TS 23.040 section 9.2.3.24: the user data of one message holds at most 140 octets. */
 #define SMS_USER_DATA_MAX 140
+/* 3GPP TS 23.040 sections 9.2.2.2 and 9.2.2.4: TP-MR follows the first octet of an SMS-SUBMIT and an SMS-COMMAND. */
+#define SMS_MR 1
+/* 3GPP TS 27.005 section 3.4.1: the positions of <mt> and <ds> in the +CNMI parameters. */
+#define SMS_CNMI_MT 1
+#define SMS_CNMI_DS 3
+/* 3GPP TS 27.005 section 3.2.1: service 1 makes the TE acknowledge every routed message with +CNMA. */
+#define SMS_SERVICE_PHASE_2_PLUS 1
+/* 3GPP TS 27.005 section 3.4.4: +CNMA 2 rejects the message. */
+#define SMS_CNMA_REJECT 2
+/*
+ * 3GPP TS 24.011 section 10: the network waits at least 12 s (TR2M lower bound) for the answer to its RP-DATA, so the
+ * ME gives up on the TE before that.
+ */
+#define SMS_CNMA_TIMEOUT_NS (10 * NANOSECONDS_PER_SECOND)
+
+/*
+ * 3GPP TS 27.005 section 3.4.1: <mt> 1 stores a delivered message and reports +CMTI, 2 routes it as +CMT, 3 routes
+ * class 3 messages; a message that is not routed is stored and reported as with 1.
+ */
+enum SmsCnmiMt {
+    SMS_CNMI_MT_NONE = 0,
+    SMS_CNMI_MT_STORE = 1,
+    SMS_CNMI_MT_ROUTE = 2,
+    SMS_CNMI_MT_ROUTE_CLASS_3 = 3,
+};
+
+typedef struct SmsDelivery SmsDelivery;
+
+struct SmsDelivery {
+    GsmModem *s;
+    GsmModemSms sms;
+};
 
 /* 3GPP TS 24.008 Table 10.5.118: the BCD digits of an address; F fills the last octet. */
 static const char sms_bcd_digits[] = "0123456789*#abc";
@@ -394,17 +444,24 @@ static AtResult coroutine_fn sms_count_used(GsmModem *s, enum GsmModemSmsStorage
 }
 
 /* 3GPP TS 27.005 section 3.2.1: phase 2 service; the MS supports MT, MO and broadcast messages. */
-static AtResult coroutine_fn sms_handle_csms(GsmModemChannel *_channel, const AtCommand *command, GString *response) {
+static AtResult coroutine_fn sms_handle_csms(GsmModemChannel *channel, const AtCommand *command, GString *response) {
+    GsmModem *s = channel->modem;
+    AtArgs args;
+    long service;
+
     switch (command->form) {
         case AT_FORM_TEST:
-            g_string_append(response, "+CSMS: (0)\r\n");
+            g_string_append(response, "+CSMS: (0,1)\r\n");
             return at_ok();
         case AT_FORM_READ:
-            g_string_append(response, "+CSMS: 0,1,1,1\r\n");
+            g_string_append_printf(response, "+CSMS: %u,1,1,1\r\n", s->sms_service);
             return at_ok();
         default:
-            if (strcmp(command->args, "0"))
+            if (!at_args_parse(&args, command->args))
                 return at_cms_error(GSM_MODEM_CMS_OPERATION_NOT_SUPPORTED);
+            if (!at_args_get_number(&args, 0, 0, SMS_SERVICE_PHASE_2_PLUS, &service))
+                return at_cms_error(GSM_MODEM_CMS_OPERATION_NOT_SUPPORTED);
+            s->sms_service = service;
             g_string_append(response, "+CSMS: 1,1,1\r\n");
             return at_ok();
     }
@@ -662,6 +719,7 @@ static AtResult coroutine_fn sms_handle_cnmi(GsmModemChannel *channel, const AtC
             }
             for (size_t i = 0; i < 5; i++)
                 channel->cnmi[i] = values[i];
+            channel->modem->sms_routing_dlci = channel - channel->modem->channels;
             return at_ok();
     }
 }
@@ -845,24 +903,58 @@ static AtResult coroutine_fn sms_handle_cmgr(GsmModemChannel *channel, const AtC
     return gsm_modem_sms_read(channel, command, response, "+CMGR", false);
 }
 
-/* 3GPP TS 27.005 section 3.4.4: no message waits for an acknowledgement without the network. */
-static AtResult coroutine_fn sms_handle_cnma(GsmModemChannel *_channel, const AtCommand *command, GString *response) {
+/*
+ * 3GPP TS 27.005 sections 3.4.4 and 4.6: the TE acknowledges a routed message; in PDU mode an SMS-DELIVER-REPORT
+ * may follow the prompt and goes to the network in the RP answer.
+ */
+static AtResult coroutine_fn sms_handle_cnma(GsmModemChannel *channel, const AtCommand *command, GString *response) {
+    g_autoptr(GString) text = g_string_new(NULL);
+    GsmModem *s = channel->modem;
+    uint8_t report[GSM_MODEM_SMS_PDU_MAX];
+    int report_length = 0;
+    AtArgs args = { 0 };
+    long reply = 0;
+    long length = 0;
+
     if (command->form == AT_FORM_TEST) {
         g_string_append(response, "+CNMA: (0-2)\r\n");
         return at_ok();
     }
-    return at_cms_error(GSM_MODEM_CMS_NO_CNMA_EXPECTED);
+    if (command->form == AT_FORM_SET && !at_args_parse(&args, command->args))
+        return at_cms_error(GSM_MODEM_CMS_OPERATION_NOT_SUPPORTED);
+    if (!at_args_get_optional_number(&args, 0, 0, 0, SMS_CNMA_REJECT, &reply))
+        return at_cms_error(GSM_MODEM_CMS_OPERATION_NOT_SUPPORTED);
+    if (!at_args_get_optional_number(&args, 1, 0, 0, GSM_MODEM_SMS_PDU_MAX, &length))
+        return at_cms_error(GSM_MODEM_CMS_OPERATION_NOT_SUPPORTED);
+    if (!s->is_cnma_expected)
+        return at_cms_error(GSM_MODEM_CMS_NO_CNMA_EXPECTED);
+    if (length) {
+        if (!at_server_read_text(&channel->at, text))
+            return at_ok();
+        g_strstrip(text->str);
+        report_length = charset_parse_hex(text->str, report, sizeof(report));
+        if (report_length != length)
+            return at_cms_error(GSM_MODEM_CMS_INVALID_PDU_PARAMETER);
+        if (!s->is_cnma_expected)
+            return at_cms_error(GSM_MODEM_CMS_NO_CNMA_EXPECTED);
+    }
+
+    s->is_cnma_expected = false;
+    timer_del(&s->cnma_timer);
+    uint8_t cause = reply == SMS_CNMA_REJECT ? GSM_MS_RP_CAUSE_TEMPORARY_FAILURE : 0;
+    gsm_ms_sms_report(s->ms, cause, report, report_length);
+    return at_ok();
 }
 
-/* 3GPP TS 27.005 sections 3.5.1, 3.5.2 and 3.5.5: sending needs the network. */
-static AtResult coroutine_fn sms_handle_send(GsmModemChannel *channel, const AtCommand *command, GString *_response) {
-    g_autoptr(GString) text = g_string_new(NULL);
+/* 3GPP TS 27.005 section 3.4.4: without the acknowledgement the ME rejects the message and stops routing. */
+void gsm_modem_sms_handle_cnma_timeout(void *opaque) {
+    GsmModem *s = opaque;
+    GsmModemChannel *channel = &s->channels[s->sms_routing_dlci];
 
-    if (command->form == AT_FORM_TEST)
-        return at_ok();
-    if (strcmp(command->name, "+CMSS") && !at_server_read_text(&channel->at, text))
-        return at_ok();
-    return at_cms_error(GSM_MODEM_CMS_NO_NETWORK_SERVICE);
+    s->is_cnma_expected = false;
+    channel->cnmi[SMS_CNMI_MT] = SMS_CNMI_MT_NONE;
+    channel->cnmi[SMS_CNMI_DS] = 0;
+    gsm_ms_sms_report(s->ms, GSM_MS_RP_CAUSE_TEMPORARY_FAILURE, NULL, 0);
 }
 
 /* 3GPP TS 27.005 section 3.5.6: the link is kept open only while sending. */
@@ -940,6 +1032,234 @@ static bool sms_build_submit(
     }
     sms->pdu_size = p - sms->pdu;
     return true;
+}
+
+/* 3GPP TS 24.011 section 8.2.5.2: the SMSC of the message, or of the first EF SMSP record when it has none. */
+static AtResult coroutine_fn sms_get_smsc(GsmModem *s, const GsmModemSms *sms, uint8_t *smsc, size_t *smsc_length) {
+    uint8_t record[ISO7816_MAX_DATA_SIZE];
+    size_t record_size;
+
+    if (sms->pdu[0] >= SMS_ADDRESS_SIZE)
+        return at_cms_error(GSM_MODEM_CMS_INVALID_PDU_PARAMETER);
+    if (sms->pdu[0]) {
+        *smsc_length = sms->pdu[0];
+        memcpy(smsc, &sms->pdu[1], *smsc_length);
+        return at_ok();
+    }
+    AtResult result = sms_read_smsp(s, record, &record_size);
+    if (result.code != AT_RESULT_OK)
+        return result;
+    const uint8_t *sca = &record[record_size - SMS_SMSP_TAIL + SMS_SMSP_SCA_OFFSET];
+    const uint8_t *indicators = &record[record_size - SMS_SMSP_TAIL];
+    if ((*indicators & SMS_SMSP_SCA_ABSENT) || sca[0] < 2 || sca[0] >= SMS_ADDRESS_SIZE)
+        return at_cms_error(GSM_MODEM_CMS_SMSC_ADDRESS_UNKNOWN);
+    *smsc_length = sca[0];
+    memcpy(smsc, &sca[1], *smsc_length);
+    return at_ok();
+}
+
+/* The message +CMGS takes after its prompt, in PDU or text mode. */
+static AtResult coroutine_fn sms_read_submit(GsmModemChannel *channel, AtArgs *args, GsmModemSms *sms, bool *is_read) {
+    g_autoptr(GString) text = g_string_new(NULL);
+    SmsTpdu tpdu;
+    size_t tpdu_length;
+    long length;
+
+    *is_read = at_server_read_text(&channel->at, text);
+    if (!*is_read)
+        return at_ok();
+    if (channel->is_sms_text_mode) {
+        const char *address = at_args_get_string(args, 0);
+        long type;
+        if (!address)
+            return at_cms_error(GSM_MODEM_CMS_INVALID_TEXT_PARAMETER);
+        long default_type = address[0] == '+' ? SMS_TYPE_INTERNATIONAL : SMS_TYPE_UNKNOWN;
+        if (!at_args_get_optional_number(args, 1, default_type, SMS_TOA_MIN, SMS_TOA_MAX, &type))
+            return at_cms_error(GSM_MODEM_CMS_INVALID_TEXT_PARAMETER);
+        g_strdelimit(text->str, "\r", '\n');
+        return sms_build_submit(channel, address, type, text->str, sms) ? at_ok() :
+            at_cms_error(GSM_MODEM_CMS_INVALID_TEXT_PARAMETER);
+    }
+    g_strstrip(text->str);
+    int size = charset_parse_hex(text->str, sms->pdu, sizeof(sms->pdu));
+    if (!at_args_get_number(args, 0, 1, GSM_MODEM_SMS_PDU_MAX, &length) || size <= 0)
+        return at_cms_error(GSM_MODEM_CMS_INVALID_PDU_PARAMETER);
+    sms->pdu_size = size;
+    if (size != 1 + sms->pdu[0] + length || !sms_get_tpdu(sms, &tpdu, &tpdu_length) || tpdu_length != length)
+        return at_cms_error(GSM_MODEM_CMS_INVALID_PDU_PARAMETER);
+    return at_ok();
+}
+
+/*
+ * 3GPP TS 27.005 sections 3.5.1, 3.5.2 and 4.3: the message goes to the network and the command waits for its
+ * answer; the ME numbers each SMS-SUBMIT with its own TP-MR (23.040 9.2.3.6). An RP cause answers as +CMS ERROR.
+ */
+static AtResult coroutine_fn sms_handle_send(GsmModemChannel *channel, const AtCommand *command, GString *response) {
+    GsmModem *s = channel->modem;
+    GsmModemSms sms = { 0 };
+    AtArgs args = { 0 };
+    uint8_t smsc[SMS_ADDRESS_SIZE];
+    size_t smsc_length;
+    long index;
+
+    if (command->form == AT_FORM_TEST)
+        return at_ok();
+    if (command->form == AT_FORM_SET && !at_args_parse(&args, command->args))
+        return at_cms_error(GSM_MODEM_CMS_OPERATION_NOT_SUPPORTED);
+    if (!strcmp(command->name, "+CMGC") && channel->is_sms_text_mode)
+        return at_cms_error(GSM_MODEM_CMS_OPERATION_NOT_SUPPORTED);
+    if (!strcmp(command->name, "+CMSS")) {
+        if (!at_args_get_number(&args, 0, 1, UINT8_MAX, &index))
+            return at_cms_error(GSM_MODEM_CMS_OPERATION_NOT_SUPPORTED);
+        AtResult result = sms_read(s, channel->sms_storages[1], index, &sms);
+        if (result.code != AT_RESULT_OK)
+            return result;
+        if (!sms.is_used)
+            return at_cms_error(GSM_MODEM_CMS_INVALID_INDEX);
+    } else {
+        bool is_read;
+        AtResult result = sms_read_submit(channel, &args, &sms, &is_read);
+        if (!is_read || result.code != AT_RESULT_OK)
+            return result;
+    }
+
+    if (!s->ms || !gsm_modem_is_registered(s))
+        return at_cms_error(GSM_MODEM_CMS_NO_NETWORK_SERVICE);
+    AtResult result = sms_get_smsc(s, &sms, smsc, &smsc_length);
+    if (result.code != AT_RESULT_OK)
+        return result;
+    uint8_t *tpdu = &sms.pdu[1 + sms.pdu[0]];
+    size_t tpdu_length = sms.pdu_size - 1 - sms.pdu[0];
+    if ((tpdu[0] & SMS_FO_MTI) != SMS_DELIVER)
+        tpdu[SMS_MR] = ++s->sms_reference;
+    s->is_sms_sending = true;
+    if (!gsm_ms_sms_send(s->ms, smsc, smsc_length, tpdu, tpdu_length)) {
+        s->is_sms_sending = false;
+        return at_cms_error(GSM_MODEM_CMS_ME_FAILURE);
+    }
+    if (s->is_sms_sending) {
+        s->sms_sender = qemu_coroutine_self();
+        qemu_coroutine_yield();
+        s->sms_sender = NULL;
+    }
+    if (s->sms_cause)
+        return at_cms_error(s->sms_cause);
+    g_string_append_printf(response, "%s: %u\r\n", command->name, tpdu[SMS_MR]);
+    return at_ok();
+}
+
+void gsm_modem_sms_handle_sent(void *opaque, uint8_t cause) {
+    GsmModem *s = opaque;
+
+    s->is_sms_sending = false;
+    s->sms_cause = cause;
+    if (s->sms_sender)
+        aio_co_schedule(qemu_get_aio_context(), s->sms_sender);
+}
+
+/*
+ * 3GPP TS 27.005 section 3.4.1: +CMT gives the originator and time stamp and the data in text mode, the length and
+ * the PDU in PDU mode.
+ */
+static void sms_route_delivery(GsmModemChannel *channel, const GsmModemSms *sms) {
+    g_autoptr(GString) urc = g_string_new(NULL);
+    size_t tpdu_length = sms->pdu_size - 1 - sms->pdu[0];
+    SmsTpdu tpdu;
+    size_t length;
+
+    if (channel->is_sms_text_mode && sms_get_tpdu(sms, &tpdu, &length)) {
+        g_string_append_printf(urc, "+CMT: \"%s\",,", tpdu.address);
+        sms_append_scts(urc, tpdu.scts);
+        g_string_append(urc, "\r\n");
+        sms_append_text(channel, urc, &tpdu);
+    } else {
+        g_string_append_printf(urc, "+CMT: ,%zu\r\n", tpdu_length);
+        charset_append_hex(urc, sms->pdu, sms->pdu_size);
+    }
+    at_server_send_urc(&channel->at, urc->str);
+}
+
+/* 3GPP TS 23.038 section 4: the coding groups 00x1 and 1111 give a message class. */
+static bool sms_has_class(uint8_t dcs, uint8_t class) {
+    bool has_class;
+
+    if ((dcs & SMS_DCS_GROUP_MASK) == SMS_DCS_GROUP_GENERAL) {
+        has_class = dcs & SMS_DCS_HAS_CLASS;
+    } else {
+        has_class = (dcs & SMS_DCS_CODING_GROUP_MASK) == SMS_DCS_GROUP_CLASS;
+    }
+    return has_class && (dcs & SMS_DCS_CLASS_MASK) == class;
+}
+
+/*
+ * 3GPP TS 27.005 section 3.4.1: <mt> 2 routes a message unless it is of class 2 or stores a message waiting
+ * indication (3GPP TS 23.038 section 4, groups 1100 and 1101); <mt> 3 routes class 3 only.
+ */
+static bool sms_is_routed(uint8_t mt, const GsmModemSms *sms) {
+    SmsTpdu tpdu;
+    size_t length;
+
+    if (!sms_get_tpdu(sms, &tpdu, &length))
+        return mt == SMS_CNMI_MT_ROUTE;
+    bool is_waiting_store = (tpdu.dcs & SMS_DCS_WAITING_GROUP_MASK) == SMS_DCS_GROUP_WAITING_STORE;
+    switch (mt) {
+        case SMS_CNMI_MT_ROUTE:
+            return !sms_has_class(tpdu.dcs, SMS_DCS_CLASS_2) && !is_waiting_store;
+        case SMS_CNMI_MT_ROUTE_CLASS_3:
+            return sms_has_class(tpdu.dcs, SMS_DCS_CLASS_3);
+        default:
+            return false;
+    }
+}
+
+/* 3GPP TS 27.005 section 3.4.1: the channel that set +CNMI last decides where a delivered message goes. */
+static void coroutine_fn sms_run_delivery(void *opaque) {
+    g_autofree SmsDelivery *delivery = opaque;
+    GsmModem *s = delivery->s;
+    GsmModemChannel *channel = &s->channels[s->sms_routing_dlci];
+    bool is_at_channel = gsm_modem_is_at_channel(s, s->sms_routing_dlci);
+    uint8_t mt = channel->cnmi[SMS_CNMI_MT];
+    size_t index;
+
+    if (sms_is_routed(mt, &delivery->sms) && is_at_channel) {
+        sms_route_delivery(channel, &delivery->sms);
+        if (s->sms_service == SMS_SERVICE_PHASE_2_PLUS) {
+            s->is_cnma_expected = true;
+            timer_mod(&s->cnma_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + SMS_CNMA_TIMEOUT_NS);
+        } else {
+            gsm_ms_sms_report(s->ms, 0, NULL, 0);
+        }
+        return;
+    }
+
+    enum GsmModemSmsStorage storage = channel->sms_storages[2];
+    AtResult result = sms_find_free(s, storage, &index);
+    if (result.code == AT_RESULT_OK)
+        result = sms_write(s, storage, index, &delivery->sms);
+    gsm_ms_sms_report(s->ms, result.code == AT_RESULT_OK ? 0 : GSM_MS_RP_CAUSE_MEMORY_CAPACITY_EXCEEDED, NULL, 0);
+    if (result.code != AT_RESULT_OK || mt == SMS_CNMI_MT_NONE || !is_at_channel)
+        return;
+    g_autofree char *urc = g_strdup_printf("+CMTI: \"%s\",%zu", sms_storage_names[storage], index);
+    at_server_send_urc(&channel->at, urc);
+}
+
+void gsm_modem_sms_deliver(void *opaque, const uint8_t *smsc, size_t smsc_length, const uint8_t *tpdu, size_t length) {
+    GsmModem *s = opaque;
+    SmsDelivery *delivery;
+
+    if (1 + smsc_length + length > GSM_MODEM_SMS_PDU_MAX) {
+        gsm_ms_sms_report(s->ms, GSM_MS_RP_CAUSE_MEMORY_CAPACITY_EXCEEDED, NULL, 0);
+        return;
+    }
+    delivery = g_new0(SmsDelivery, 1);
+    delivery->s = s;
+    delivery->sms.is_used = true;
+    delivery->sms.status = GSM_MODEM_SMS_REC_UNREAD;
+    delivery->sms.pdu[0] = smsc_length;
+    memcpy(&delivery->sms.pdu[1], smsc, smsc_length);
+    memcpy(&delivery->sms.pdu[1 + smsc_length], tpdu, length);
+    delivery->sms.pdu_size = 1 + smsc_length + length;
+    qemu_coroutine_enter(qemu_coroutine_create(sms_run_delivery, delivery));
 }
 
 /* 3GPP TS 27.005 sections 3.5.3 and 4.4: the message comes after the prompt; +CMGW answers with its index. */

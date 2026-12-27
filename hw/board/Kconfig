@@ -85,6 +85,7 @@ config GENERIC_BOARD
     select GSM_CODING
     select GSM_BTS
     select GSM_OSMOTRX
+    select GSM_CELLS
     select GSM_KASUMI
     select GSM_GEA
     select BCM2141

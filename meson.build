@@ -4261,6 +4261,7 @@ if have_system
     'gsm-cipher': {
       'sources': files(
         'tests/unit/test-gsm-cipher.c',
+        'hw/gsm/a5.c',
         'hw/gsm/gea.c',
         'hw/gsm/kasumi.c',
       ),

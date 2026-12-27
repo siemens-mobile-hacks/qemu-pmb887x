@@ -5,11 +5,13 @@
 #include "qemu/timer.h"
 #include "hw/char/uart-bus.h"
 #include "hw/core/qdev.h"
+#include "hw/gsm/gsm-ms.h"
 #include "system/debug-channel.h"
 
 #include "at.h"
 #include "charset.h"
 #include "cmux.h"
+#include "ppp.h"
 #include "sim-access.h"
 
 #define TYPE_GSM_MODEM "gsm-modem"
@@ -21,6 +23,11 @@ OBJECT_DECLARE_TYPE(GsmModem, GsmModemClass, GSM_MODEM)
 #define GSM_MODEM_SMS_ENTRIES 50
 /* GSM 11.11 section 10.5.3: a record of EF SMS holds the status and 175 bytes of SMSC address and TPDU. */
 #define GSM_MODEM_SMS_PDU_MAX 175
+/* 24.008 10.5.1.3: MCC and MNC take the first three octets of a LAI. */
+#define GSM_MODEM_PLMN_BYTES 3
+/* An MCC, an MNC of up to three digits and the NUL. */
+#define GSM_MODEM_PLMN_TEXT_SIZE 7
+#define GSM_MODEM_NETWORK_NAME_MAX 64
 #define GSM_MODEM_LOCK_CODE_MAX 8
 /* GSM 11.14 section 5.2: the profile bytes the modem keeps for TERMINAL PROFILE. */
 #define GSM_MODEM_TERMINAL_PROFILE_MAX 32
@@ -46,6 +53,7 @@ typedef struct GsmModemPhonebookEntry GsmModemPhonebookEntry;
 typedef struct GsmModemPhonebook GsmModemPhonebook;
 typedef struct GsmModemSms GsmModemSms;
 typedef struct GsmModemLock GsmModemLock;
+typedef struct GsmModemNetworkName GsmModemNetworkName;
 typedef struct GsmModemPdpContext GsmModemPdpContext;
 
 typedef AtResult coroutine_fn GsmModemCommandHandler(
@@ -156,6 +164,22 @@ struct GsmModemSms {
     size_t pdu_size;
 };
 
+/* 3GPP TS 27.007 section 7.3: <mode> of +COPS. */
+enum GsmCopsMode {
+    GSM_COPS_AUTOMATIC = 0,
+    GSM_COPS_MANUAL = 1,
+    GSM_COPS_DEREGISTER = 2,
+    GSM_COPS_SET_FORMAT = 3,
+    GSM_COPS_MANUAL_AUTOMATIC = 4,
+};
+
+/* 24.008 9.2.15a: a name the network gave itself for the PLMN of the cell it was received in. */
+struct GsmModemNetworkName {
+    uint8_t plmn[GSM_MODEM_PLMN_BYTES];
+    gunichar chars[GSM_MODEM_NETWORK_NAME_MAX];
+    size_t length;
+};
+
 struct GsmModemLock {
     bool is_active;
     char code[GSM_MODEM_LOCK_CODE_MAX + 1];
@@ -186,6 +210,11 @@ struct GsmModemPdpContext {
     uint8_t qos_min[GSM_MODEM_QOS_PARAMETERS];
     bool is_qos_requested_defined;
     uint8_t qos_requested[GSM_MODEM_QOS_PARAMETERS];
+    bool is_activating;
+    bool is_active;
+    bool is_deactivating;
+    uint8_t active_address[GSM_MS_IPV4_BYTES];
+    uint8_t active_dns[GSM_MS_DNS_SERVERS][GSM_MS_IPV4_BYTES];
 };
 
 /* 3GPP TS 27.007 sections 7.6 to 7.12: the presentation settings the TA keeps per channel. */
@@ -256,6 +285,33 @@ struct GsmModem {
     bool is_card_reported_present;
     bool is_usb_cable_connected;
     bool is_reported_registered;
+    GSMMsRegistration reported_registration;
+    uint32_t reported_location;
+
+    GSMNetwork *network;
+    GSMMs *ms;
+    bool is_radio_on;
+    bool is_ms_running;
+    bool is_sim_stop_pending;
+    uint32_t subscriber_writes;
+    GSMMsRegistration network_registration;
+    bool has_network_cell;
+    GSMMsCell network_cell;
+    GsmModemNetworkName network_full_name;
+    GsmModemNetworkName network_short_name;
+    enum GsmCopsMode cops_mode;
+    GSMMsPlmn plmns[GSM_MS_PLMNS_MAX];
+    size_t plmn_count;
+    Coroutine *plmn_waiter;
+    bool is_plmn_list_ready;
+    Coroutine *sms_sender;
+    bool is_sms_sending;
+    uint8_t sms_cause;
+    uint8_t sms_reference;
+    uint8_t sms_routing_dlci;
+    uint8_t sms_service;
+    bool is_cnma_expected;
+    QEMUTimer cnma_timer;
 
     char *manufacturer;
     char *model;
@@ -275,7 +331,13 @@ struct GsmModem {
     uint8_t usat_dlci;
 
     GsmModemPdpContext pdp_contexts[GSM_MODEM_PDP_CONTEXTS];
+    PppServer ppp;
+    GsmModemChannel *ppp_channel;
+    size_t ppp_cid;
     bool is_gprs_attached;
+    GSMMsRegistration gprs_registration;
+    GSMMsRegistration reported_gprs_registration;
+    Coroutine *gprs_waiter;
     enum GsmModemGprsClass gprs_class;
     uint8_t mo_sms_service;
     int64_t clock_offset_s;
@@ -336,6 +398,35 @@ extern const size_t gsm_modem_gprs_commands_count;
 void gsm_modem_reset_channel_settings(GsmModemChannel *channel);
 bool gsm_modem_is_registered(GsmModem *s);
 void gsm_modem_update_registration(GsmModem *s);
+const char *gsm_modem_get_imei(GsmModem *s);
+void gsm_modem_network_init(GsmModem *s);
+void gsm_modem_network_finalize(GsmModem *s);
+void gsm_modem_update_radio(GsmModem *s);
+void gsm_modem_finish_sim_stop(GsmModem *s);
+void gsm_modem_cancel_plmn_wait(GsmModem *s);
+void gsm_modem_gprs_handle_registration(void *opaque, GSMMsRegistration state);
+AtResult coroutine_fn gsm_modem_gprs_handle_dial(
+    GsmModemChannel *channel,
+    const AtCommand *command,
+    GString *response
+);
+void gsm_modem_gprs_init(GsmModem *s);
+void gsm_modem_gprs_finalize(GsmModem *s);
+void gsm_modem_gprs_hang_up(GsmModem *s);
+void gsm_modem_gprs_handle_pdp_context(
+    void *opaque,
+    uint8_t nsapi,
+    bool is_active,
+    const uint8_t address[GSM_MS_IPV4_BYTES],
+    const uint8_t dns[GSM_MS_DNS_SERVERS][GSM_MS_IPV4_BYTES]
+);
+void gsm_modem_gprs_handle_packet(void *opaque, uint8_t nsapi, const uint8_t *packet, size_t length);
+void gsm_modem_gprs_reset(GsmModem *s);
+void gsm_modem_plmn_to_text(const uint8_t *plmn, char *text);
+bool gsm_modem_plmn_from_text(const char *text, uint8_t *plmn);
+void gsm_modem_sms_handle_sent(void *opaque, uint8_t cause);
+void gsm_modem_sms_handle_cnma_timeout(void *opaque);
+void gsm_modem_sms_deliver(void *opaque, const uint8_t *smsc, size_t smsc_length, const uint8_t *tpdu, size_t length);
 void gsm_modem_get_local_time(GsmModem *s, struct tm *tm);
 AtResult coroutine_fn gsm_modem_handle_pdp_context(
     GsmModemChannel *channel,

@@ -1,0 +1,239 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#pragma once
+
+#include "qemu/debug-channel.h"
+#include "hw/gsm/a5.h"
+#include "hw/gsm/gsm-network.h"
+#include "hw/gsm/gsm48.h"
+
+/*
+ * GSMMs is the protocol stack of a mobile station from L1 up to MM, SMS and GPRS.
+ * It sends and receives bursts on a GSMNetwork in TDMA frames of
+ * virtual time and reports to its owner, the terminal adapter, through
+ * GSMMsOps. The owner keeps the SIM: it runs the authentication algorithm and
+ * stores the location data the stack hands back.
+ */
+
+#define GSM_MS_IMSI_DIGITS 15
+#define GSM_MS_IMEI_DIGITS 15
+/* 24.008 10.5.1.3: MCC and MNC, the first three octets of a LAI. */
+#define GSM_MS_PLMN_BYTES 3
+/* GSM 11.11 10.3.16: EF FPLMN holds four PLMNs. */
+#define GSM_MS_FORBIDDEN_PLMNS 4
+/* The most carriers, and so cells and PLMNs, one search finds. */
+#define GSM_MS_PLMNS_MAX 16
+#define GSM_MS_IPV4_BYTES 4
+#define GSM_MS_DNS_SERVERS 2
+/* GSM 11.11 10.3.16 and 10.3.17: the octet of a free PLMN entry and of a deleted LAI. */
+#define GSM_MS_PLMN_FREE 0xFF
+
+typedef struct GSMMs GSMMs;
+typedef struct GSMMsSubscriber GSMMsSubscriber;
+typedef struct GSMMsCell GSMMsCell;
+typedef struct GSMMsPlmn GSMMsPlmn;
+typedef struct GSMMsOps GSMMsOps;
+typedef enum GSMMsRegistration GSMMsRegistration;
+typedef enum GSMMsUpdateStatus GSMMsUpdateStatus;
+typedef enum GSMMsRpCause GSMMsRpCause;
+typedef enum GSMMsDomain GSMMsDomain;
+
+/* 24.011 8.2.5.4: the RP causes the mobile itself gives. */
+enum GSMMsRpCause {
+    GSM_MS_RP_CAUSE_MEMORY_CAPACITY_EXCEEDED = 22,
+    GSM_MS_RP_CAUSE_TEMPORARY_FAILURE = 41,
+    GSM_MS_RP_CAUSE_INVALID_MANDATORY_INFORMATION = 96,
+};
+
+/* 24.008 4.1.2.2: the location update status kept on the SIM (EF LOCI). */
+enum GSMMsUpdateStatus {
+    GSM_MS_UPDATED = 0,
+    GSM_MS_NOT_UPDATED = 1,
+    GSM_MS_ROAMING_NOT_ALLOWED = 3,
+};
+
+/**
+ * GSMMsSubscriber: what the stack knows of the SIM and the terminal.
+ * @imsi: the IMSI digits, NUL-terminated.
+ * @imei: the IMEI digits, NUL-terminated.
+ * @tmsi: the TMSI, GSM48_TMSI_NONE when there is none.
+ * @lai: the location area of @tmsi in 24.008 10.5.1.3 coding.
+ * @kc: the cipher key of the last authentication.
+ * @cksn: the cipher key sequence number of @kc, GSM48_CKSN_NONE when there is none.
+ * @home_plmn: the PLMN of the IMSI, coded as the first octets of a LAI.
+ * @forbidden_plmns: EF FPLMN, the same coding; a free entry is 0xFF.
+ * @ptmsi, @ptmsi_signature, @rai, @gprs_update_status: EF LOCIGPRS of GSM 11.11 10.3.33.
+ * @gprs_kc, @gprs_cksn: EF KcGPRS of GSM 11.11 10.3.32.
+ */
+struct GSMMsSubscriber {
+    char imsi[GSM_MS_IMSI_DIGITS + 1];
+    char imei[GSM_MS_IMEI_DIGITS + 1];
+    uint32_t tmsi;
+    uint8_t lai[GSM48_LAI_BYTES];
+    uint8_t kc[GSM_KC_BYTES];
+    uint8_t cksn;
+    GSMMsUpdateStatus update_status;
+    uint8_t home_plmn[GSM_MS_PLMN_BYTES];
+    uint8_t forbidden_plmns[GSM_MS_FORBIDDEN_PLMNS][GSM_MS_PLMN_BYTES];
+    uint32_t ptmsi;
+    uint8_t ptmsi_signature[GSM48_PTMSI_SIGNATURE_BYTES];
+    uint8_t rai[GSM48_RAI_BYTES];
+    GSMMsUpdateStatus gprs_update_status;
+    uint8_t gprs_kc[GSM_KC_BYTES];
+    uint8_t gprs_cksn;
+};
+
+/* 27.007 7.2: the registration states of +CREG that the stack reports. */
+enum GSMMsRegistration {
+    GSM_MS_REGISTRATION_IDLE = 0,
+    GSM_MS_REGISTRATION_HOME = 1,
+    GSM_MS_REGISTRATION_SEARCHING = 2,
+    GSM_MS_REGISTRATION_DENIED = 3,
+    GSM_MS_REGISTRATION_ROAMING = 5,
+};
+
+/* A PLMN a search found, and whether it is on the forbidden list. */
+struct GSMMsPlmn {
+    uint8_t plmn[GSM_MS_PLMN_BYTES];
+    bool is_forbidden;
+};
+
+/**
+ * GSMMsCell: the serving cell.
+ * @lai: its location area in 24.008 10.5.1.3 coding.
+ * @cell_identity: the cell identity of 24.008 10.5.1.1.
+ */
+struct GSMMsCell {
+    uint16_t arfcn;
+    uint8_t bsic;
+    uint8_t lai[GSM48_LAI_BYTES];
+    uint16_t cell_identity;
+};
+
+/* 24.008 4.3.2 and 4.7.7: MM authenticates in the circuit switched domain, GMM in the packet switched one. */
+enum GSMMsDomain {
+    GSM_MS_DOMAIN_CS,
+    GSM_MS_DOMAIN_PS,
+};
+
+/**
+ * GSMMsOps:
+ * @registration: the registration state changed; @cell is NULL without a serving cell.
+ * @authenticate: run the GSM algorithm of the SIM on @rand for the @domain and answer with gsm_ms_authenticated().
+ * @update_subscriber: store the location data, cipher key and forbidden PLMNs of @subscriber on the SIM.
+ * @sms_sent: the network answered gsm_ms_sms_send() with RP-ACK (@cause 0) or RP-ERROR with the RP @cause
+ * of 24.011 8.2.5.4; a failure of the connection reports RP cause 41.
+ * @sms_received: a short message @tpdu arrived from the service centre @smsc (24.011 8.2.5.1 address value);
+ * answer with gsm_ms_sms_report().
+ * @network_name: MM Information named the serving network: @name is the value of a Network Name IE of 24.008
+ * 10.5.3.5a, @is_full tells the full name from the short one.
+ * @plmn_list: a search for cells ended; @plmns are the PLMNs it found, @count of them.
+ * @gprs_registration: the GPRS attachment changed, in the values of +CGREG.
+ * @pdp_context: the PDP context of @nsapi went up with @address and the primary and secondary DNS servers in
+ * @dns, or down.
+ * @gprs_received: an IP packet arrived on the PDP context of @nsapi.
+ */
+struct GSMMsOps {
+    void (*registration)(void *opaque, GSMMsRegistration state, const GSMMsCell *cell);
+    void (*authenticate)(void *opaque, GSMMsDomain domain, const uint8_t rand[GSM48_RAND_BYTES]);
+    void (*update_subscriber)(void *opaque, const GSMMsSubscriber *subscriber);
+    void (*sms_sent)(void *opaque, uint8_t cause);
+    void (*sms_received)(void *opaque, const uint8_t *smsc, size_t smsc_length, const uint8_t *tpdu, size_t length);
+    void (*network_name)(void *opaque, bool is_full, const uint8_t *name, size_t length);
+    void (*plmn_list)(void *opaque, const GSMMsPlmn *plmns, size_t count);
+    void (*gprs_registration)(void *opaque, GSMMsRegistration state);
+    void (*pdp_context)(
+        void *opaque,
+        uint8_t nsapi,
+        bool is_active,
+        const uint8_t address[GSM_MS_IPV4_BYTES],
+        const uint8_t dns[GSM_MS_DNS_SERVERS][GSM_MS_IPV4_BYTES]
+    );
+    void (*gprs_received)(void *opaque, uint8_t nsapi, const uint8_t *packet, size_t length);
+};
+
+/**
+ * gsm_ms_new: create a stack on @network that logs to a child of @parent_dbg.
+ */
+GSMMs *gsm_ms_new(GSMNetwork *network, const DebugChannel *parent_dbg, const GSMMsOps *ops, void *opaque);
+void gsm_ms_free(GSMMs *ms);
+
+/**
+ * gsm_ms_start: switch the radio on for @subscriber: search a cell and register.
+ */
+void gsm_ms_start(GSMMs *ms, const GSMMsSubscriber *subscriber);
+
+/**
+ * gsm_ms_stop: switch the radio off at once.
+ */
+void gsm_ms_stop(GSMMs *ms);
+
+/**
+ * gsm_ms_detach: announce the switch off to the network if it asks for that, then switch the radio off;
+ * GSMMsOps.registration reports GSM_MS_REGISTRATION_IDLE when it is off.
+ */
+void gsm_ms_detach(GSMMs *ms);
+
+/**
+ * gsm_ms_select_plmn: 23.122 4.4.3: select @plmn by hand, or select automatically when it is NULL, and search for
+ * a cell; GSMMsOps.plmn_list reports the end of the search. Returns false when no search follows: the radio is off,
+ * the SIM is invalid or the stack detaches.
+ */
+bool gsm_ms_select_plmn(GSMMs *ms, const uint8_t *plmn);
+
+/**
+ * gsm_ms_list_plmns: 23.122 4.4.3.1.2: search all carriers for the available PLMNs, then camp again; a connection
+ * is waited for. Returns false with the radio off. GSMMsOps.plmn_list gives the result.
+ */
+bool gsm_ms_list_plmns(GSMMs *ms);
+
+/**
+ * gsm_ms_gprs_attach: 24.008 4.7.3: attach to GPRS; GSMMsOps.gprs_registration reports the result. Returns false
+ * with the radio off.
+ */
+bool gsm_ms_gprs_attach(GSMMs *ms);
+
+/**
+ * gsm_ms_gprs_detach: 24.008 4.7.4.1: detach from GPRS. Returns false when the mobile is not attached; otherwise
+ * GSMMsOps.gprs_registration reports the end of the detach.
+ */
+bool gsm_ms_gprs_detach(GSMMs *ms);
+
+/**
+ * gsm_ms_pdp_activate: 24.008 6.1.3.1: activate an IPv4 PDP context on @nsapi (5 to 15) for @apn, with the PAP
+ * credentials @user and @password when either is not empty; GSMMsOps.pdp_context reports the result. Returns
+ * false when the mobile is not attached, the context exists or the strings are too long.
+ */
+bool gsm_ms_pdp_activate(GSMMs *ms, uint8_t nsapi, const char *apn, const char *user, const char *password);
+
+/**
+ * gsm_ms_pdp_deactivate: 24.008 6.1.3.4: deactivate the PDP context of @nsapi; GSMMsOps.pdp_context reports the
+ * end once the network confirms it or the requests run out. The NSAPI stays taken until then.
+ */
+void gsm_ms_pdp_deactivate(GSMMs *ms, uint8_t nsapi);
+
+/**
+ * gsm_ms_gprs_send: send the IP packet @packet on the PDP context of @nsapi; false without an active context.
+ */
+bool gsm_ms_gprs_send(GSMMs *ms, uint8_t nsapi, const uint8_t *packet, size_t length);
+
+/**
+ * gsm_ms_authenticated: the SIM answered the last GSMMsOps.authenticate of the @domain.
+ */
+void gsm_ms_authenticated(
+    GSMMs *ms,
+    GSMMsDomain domain,
+    const uint8_t sres[GSM48_SRES_BYTES],
+    const uint8_t kc[GSM_KC_BYTES]
+);
+
+/**
+ * gsm_ms_sms_send: send the SMS-SUBMIT @tpdu through the service centre @smsc, an address value of
+ * 24.011 8.2.5.2 (TON and NPI, then the digits). Returns false when another short message is in progress.
+ */
+bool gsm_ms_sms_send(GSMMs *ms, const uint8_t *smsc, size_t smsc_length, const uint8_t *tpdu, size_t tpdu_length);
+
+/**
+ * gsm_ms_sms_report: the answer to GSMMsOps.sms_received: RP-ACK for @cause 0, otherwise RP-ERROR with the RP
+ * @cause of 24.011 8.2.5.4. @report is the SMS-DELIVER-REPORT TPDU for the network, or NULL for none.
+ */
+void gsm_ms_sms_report(GSMMs *ms, uint8_t cause, const uint8_t *report, size_t report_length);

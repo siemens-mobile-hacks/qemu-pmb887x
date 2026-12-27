@@ -1257,13 +1257,54 @@
 #
 # @pcs1900: @arfcn is a PCS1900 channel (default: false)
 #
+# @plmn: MCC and MNC of the cell, 5 or 6 digits (default: 00101)
+#
+# @lu-reject-cause: reject every location update with this cause
+#     of 3GPP TS 24.008 10.5.3.6 (default: 0, accept)
+#
 # Since: 11.1
 ##
 { 'struct': 'GsmBtsProperties',
   'data': { '*netdev': 'str',
             '*gsmtap': 'str',
             '*arfcn': 'uint16',
-            '*pcs1900': 'bool' } }
+            '*pcs1900': 'bool',
+            '*plmn': 'str',
+            '*lu-reject-cause': 'uint8' } }
+
+##
+# @GsmCellsProperties:
+#
+# Properties for gsm-cells objects, the air of several GSM networks
+# on different channels.
+#
+# @network0: ID of the first network
+#
+# @network1: ID of the second network
+#
+# @network2: ID of the third network
+#
+# @network3: ID of the fourth network
+#
+# @network4: ID of the fifth network
+#
+# @network5: ID of the sixth network
+#
+# @network6: ID of the seventh network
+#
+# @network7: ID of the eighth network
+#
+# Since: 11.1
+##
+{ 'struct': 'GsmCellsProperties',
+  'data': { 'network0': 'str',
+            '*network1': 'str',
+            '*network2': 'str',
+            '*network3': 'str',
+            '*network4': 'str',
+            '*network5': 'str',
+            '*network6': 'str',
+            '*network7': 'str' } }
 
 ##
 # @GsmOsmotrxProperties:
@@ -1413,6 +1454,7 @@
     'filter-replay',
     'filter-rewriter',
     'gsm-bts',
+    'gsm-cells',
     'gsm-osmotrx',
     { 'name': 'igvm-cfg',
       'if': 'CONFIG_IGVM' },
@@ -1503,6 +1545,7 @@
       'filter-replay':              'NetfilterProperties',
       'filter-rewriter':            'FilterRewriterProperties',
       'gsm-bts':                    'GsmBtsProperties',
+      'gsm-cells':                  'GsmCellsProperties',
       'gsm-osmotrx':                'GsmOsmotrxProperties',
       'igvm-cfg':                   { 'type': 'IgvmCfgProperties',
                                       'if': 'CONFIG_IGVM' },

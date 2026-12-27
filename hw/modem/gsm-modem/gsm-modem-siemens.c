@@ -35,9 +35,18 @@ enum SiemensAccessory {
     SIEMENS_ACCESSORY_HEADSET = 31,
 };
 
+typedef struct SiemensSetting SiemensSetting;
+
+/* A command of siemens_handle_setting and what its read command answers before the first write. */
+struct SiemensSetting {
+    const char *name;
+    const char *initial;
+};
+
 /* The commands of siemens_handle_setting, in the order of GsmModem.siemens_settings. */
-static const char *const siemens_setting_names[GSM_MODEM_SIEMENS_SETTINGS] = {
-    "^SCUG", "^SDPC", "^SCBS", "^SALB", "^SCII", "^SISS", "^SSEP", "^SSAS", "^SSPR", "^SSGP", "^SMCA", "^SWDT",
+static const SiemensSetting siemens_settings[GSM_MODEM_SIEMENS_SETTINGS] = {
+    { "^SCUG" }, { "^SDPC" }, { "^SCBS" }, { "^SALB", "0,\"\"" }, { "^SCII" }, { "^SISS" }, { "^SSEP" },
+    { "^SSAS" }, { "^SSPR" }, { "^SSGP" }, { "^SMCA" }, { "^SWDT" },
 };
 
 /* R75 AT^SNFS: <dev>, the audio hardware. */
@@ -700,14 +709,17 @@ static AtResult coroutine_fn siemens_handle_setting(
     GString *response
 ) {
     size_t index = 0;
-    while (strcmp(siemens_setting_names[index], command->name))
+    while (strcmp(siemens_settings[index].name, command->name))
         index++;
     char *setting = channel->modem->siemens_settings[index];
 
     switch (command->form) {
         case AT_FORM_READ:
-            if (*setting)
+            if (*setting) {
                 g_string_append_printf(response, "%s: %s\r\n", command->name, setting);
+            } else if (siemens_settings[index].initial) {
+                g_string_append_printf(response, "%s: %s\r\n", command->name, siemens_settings[index].initial);
+            }
             return at_ok();
         case AT_FORM_SET:
             if (strlen(command->args) > GSM_MODEM_SIEMENS_SETTING_MAX)

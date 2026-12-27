@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "qemu/bswap.h"
 #include "qemu/cutils.h"
 #include "system/rtc.h"
 
@@ -13,7 +14,6 @@
 #define GSM_DEFAULT_MNC_LENGTH 2
 #define GSM_LONG_MNC_LENGTH 3
 #define GSM_MCC_LENGTH 3
-#define GSM_PLMN_TEXT_SIZE (GSM_MCC_LENGTH + GSM_LONG_MNC_LENGTH + 1)
 /* 3GPP TS 27.007 section 8.15: the time zone is -96 to +96 quarter hours. */
 #define GSM_TIME_ZONE_MAX 96
 /* struct tm counts the years from 1900; <time> gives the last two digits of 2000 to 2099. */
@@ -32,10 +32,25 @@
 #define GSM_CSQ_RSSI 20
 #define GSM_CSQ_UNKNOWN 99
 
-/* 3GPP TS 27.007 section 7.2: <stat> of +CREG. */
-enum GsmRegistration {
-    GSM_REGISTRATION_NOT_SEARCHING = 0,
-    GSM_REGISTRATION_HOME = 1,
+/* 24.008 10.5.1.3: the digits of MCC and MNC in the first three octets of a LAI; 0xF fills a two-digit MNC. */
+#define GSM_LAI_LAC 3
+#define GSM_LAI_DIGIT_MASK 0x0F
+#define GSM_LAI_DIGIT_SHIFT 4
+#define GSM_LAI_FILLER 0x0F
+#define GSM_CREG_LOCATION 2
+
+/* 3GPP TS 27.007 section 7.3: <format> of +COPS. */
+enum GsmCopsFormat {
+    GSM_COPS_LONG = 0,
+    GSM_COPS_SHORT = 1,
+    GSM_COPS_NUMERIC = 2,
+};
+
+/* 3GPP TS 27.007 section 7.3: <stat> of +COPS. */
+enum GsmCopsStatus {
+    GSM_COPS_STATUS_AVAILABLE = 1,
+    GSM_COPS_STATUS_CURRENT = 2,
+    GSM_COPS_STATUS_FORBIDDEN = 3,
 };
 
 static const char *gsm_modem_get_manufacturer(GsmModem *s) {
@@ -50,16 +65,70 @@ static const char *gsm_modem_get_revision(GsmModem *s) {
     return s->revision ?: GSM_MODEM_GET_CLASS(s)->revision;
 }
 
-static const char *gsm_modem_get_imei(GsmModem *s) {
+const char *gsm_modem_get_imei(GsmModem *s) {
     return s->imei ?: GSM_MODEM_DEFAULT_IMEI;
 }
 
+/* Without a network the modem is registered as soon as its SIM is ready and its radio on. */
 bool gsm_modem_is_registered(GsmModem *s) {
+    if (s->ms) {
+        bool is_registered = s->network_registration == GSM_MS_REGISTRATION_HOME ||
+            s->network_registration == GSM_MS_REGISTRATION_ROAMING;
+        return s->is_radio_on && is_registered;
+    }
     return s->sim.state == SIM_STATE_READY && s->functionality == 1;
+}
+
+/* 3GPP TS 27.007 section 7.2: <stat> of +CREG, in the values the stack reports. */
+static GSMMsRegistration gsm_modem_get_registration(GsmModem *s) {
+    if (!s->ms)
+        return gsm_modem_is_registered(s) ? GSM_MS_REGISTRATION_HOME : GSM_MS_REGISTRATION_IDLE;
+    return s->is_radio_on ? s->network_registration : GSM_MS_REGISTRATION_IDLE;
+}
+
+/* The LAC and cell identity of the serving cell, 0 without one. */
+static uint32_t gsm_modem_get_location(GsmModem *s) {
+    if (!s->ms || !s->has_network_cell)
+        return 0;
+    return ((uint32_t) lduw_be_p(&s->network_cell.lai[GSM_LAI_LAC]) << 16) | s->network_cell.cell_identity;
+}
+
+/* 3GPP TS 27.007 section 7.2: <n> 2 adds the LAC and cell identity when the location is known. */
+static void gsm_modem_append_registration(GsmModem *s, GString *text, uint8_t mode) {
+    uint32_t location = gsm_modem_get_location(s);
+
+    g_string_append_printf(text, "%u", gsm_modem_get_registration(s));
+    if (mode == GSM_CREG_LOCATION && location)
+        g_string_append_printf(text, ",\"%04X\",\"%04X\"", location >> 16, location & 0xFFFF);
+}
+
+/*
+ * 3GPP TS 27.007 section 7.2: the channels with <n> 1 hear about a change of the registration, those with <n> 2
+ * also about a change of the location.
+ */
+static void gsm_modem_report_registration(GsmModem *s) {
+    GSMMsRegistration registration = gsm_modem_get_registration(s);
+    uint32_t location = gsm_modem_get_location(s);
+    bool is_registration_changed = registration != s->reported_registration;
+    bool is_location_changed = location != s->reported_location;
+
+    s->reported_registration = registration;
+    s->reported_location = location;
+    for (size_t i = 0; i < ARRAY_SIZE(s->channels); i++) {
+        uint8_t mode = s->channels[i].creg;
+        bool is_reported = is_registration_changed || (mode == GSM_CREG_LOCATION && is_location_changed);
+        if (!mode || !is_reported || !gsm_modem_is_at_channel(s, i))
+            continue;
+        g_autoptr(GString) urc = g_string_new("+CREG: ");
+        gsm_modem_append_registration(s, urc, s->channels[i].creg);
+        at_server_send_urc(&s->channels[i].at, urc->str);
+    }
 }
 
 void gsm_modem_update_registration(GsmModem *s) {
     GsmModemClass *klass = GSM_MODEM_GET_CLASS(s);
+
+    gsm_modem_report_registration(s);
     bool is_registered = gsm_modem_is_registered(s);
 
     if (is_registered == s->is_reported_registered)
@@ -212,11 +281,15 @@ static AtResult coroutine_fn gsm_handle_cfun(GsmModemChannel *channel, const AtC
             bool was_off = s->functionality == 0;
             s->functionality = fun;
             if (fun == 0) {
-                sim_access_stop(&s->sim);
+                s->is_sim_stop_pending = true;
+            } else if (s->is_sim_stop_pending) {
+                s->is_sim_stop_pending = false;
             } else if (was_off) {
                 sim_access_start(&s->sim);
             }
+            gsm_modem_update_radio(s);
             gsm_modem_update_registration(s);
+            gsm_modem_finish_sim_stop(s);
             return at_ok();
     }
 }
@@ -251,15 +324,15 @@ static AtResult coroutine_fn gsm_handle_cbc(GsmModemChannel *_channel, const AtC
 static AtResult coroutine_fn gsm_handle_creg(GsmModemChannel *channel, const AtCommand *command, GString *response) {
     AtArgs args;
     long mode;
-    enum GsmRegistration registration = gsm_modem_is_registered(channel->modem) ? GSM_REGISTRATION_HOME :
-        GSM_REGISTRATION_NOT_SEARCHING;
 
     switch (command->form) {
         case AT_FORM_TEST:
             g_string_append(response, "+CREG: (0-2)\r\n");
             return at_ok();
         case AT_FORM_READ:
-            g_string_append_printf(response, "+CREG: %u,%u\r\n", channel->creg, registration);
+            g_string_append_printf(response, "+CREG: %u,", channel->creg);
+            gsm_modem_append_registration(channel->modem, response, channel->creg);
+            g_string_append(response, "\r\n");
             return at_ok();
         default:
             if (!at_args_parse(&args, command->args) || !at_args_get_optional_number(&args, 0, 0, 0, 2, &mode))
@@ -282,13 +355,56 @@ void coroutine_fn gsm_modem_get_home_plmn(GsmModem *s, char *plmn) {
     pstrcpy(plmn, GSM_MCC_LENGTH + mnc_length + 1, imsi);
 }
 
+/* 3GPP TS 24.008 10.5.1.3: the MCC and MNC digits of the first three octets of a LAI. */
+void gsm_modem_plmn_to_text(const uint8_t *plmn, char *text) {
+    uint8_t mnc3 = plmn[1] >> GSM_LAI_DIGIT_SHIFT;
+
+    snprintf(text, GSM_MODEM_PLMN_TEXT_SIZE, "%u%u%u%u%u", plmn[0] & GSM_LAI_DIGIT_MASK, plmn[0] >> GSM_LAI_DIGIT_SHIFT,
+        plmn[1] & GSM_LAI_DIGIT_MASK, plmn[2] & GSM_LAI_DIGIT_MASK, plmn[2] >> GSM_LAI_DIGIT_SHIFT);
+    if (mnc3 != GSM_LAI_FILLER)
+        snprintf(&text[strlen(text)], GSM_MODEM_PLMN_TEXT_SIZE - strlen(text), "%u", mnc3);
+}
+
+/* The reverse of gsm_modem_plmn_to_text(); false unless @text is an MCC and an MNC of 2 or 3 digits. */
+bool gsm_modem_plmn_from_text(const char *text, uint8_t *plmn) {
+    size_t length = strlen(text);
+    uint8_t digits[GSM_MCC_LENGTH + GSM_LONG_MNC_LENGTH];
+
+    if (length < GSM_MCC_LENGTH + GSM_DEFAULT_MNC_LENGTH || length > sizeof(digits))
+        return false;
+    if (strspn(text, "0123456789") != length)
+        return false;
+    for (size_t i = 0; i < length; i++)
+        digits[i] = text[i] - '0';
+    uint8_t mnc3 = length == sizeof(digits) ? digits[5] : GSM_LAI_FILLER;
+    plmn[0] = (digits[1] << GSM_LAI_DIGIT_SHIFT) | digits[0];
+    plmn[1] = (mnc3 << GSM_LAI_DIGIT_SHIFT) | digits[2];
+    plmn[2] = (digits[4] << GSM_LAI_DIGIT_SHIFT) | digits[3];
+    return true;
+}
+
+/* The PLMN of the serving cell; without a network the home PLMN of the SIM. */
+static void coroutine_fn gsm_modem_get_serving_plmn(GsmModem *s, char *plmn) {
+    if (!s->ms || !s->has_network_cell) {
+        gsm_modem_get_home_plmn(s, plmn);
+        return;
+    }
+    gsm_modem_plmn_to_text(s->network_cell.lai, plmn);
+}
+
+/* The service provider name of the SIM names its home PLMN; another PLMN goes by its number. */
 static void coroutine_fn gsm_modem_append_operator_name(GsmModemChannel *channel, GString *response, const char *plmn) {
+    char home_plmn[GSM_MODEM_PLMN_TEXT_SIZE];
     uint8_t spn[GSM_SPN_SIZE];
     gunichar name[GSM_SPN_SIZE];
     size_t size = 0;
 
-    if (sim_access_read_binary(&channel->modem->sim, GSM_EF_SPN, 0, spn, sizeof(spn)) == GSM11_STATUS_SUCCESS)
-        size = charset_decode_sim_alpha(&spn[1], sizeof(spn) - 1, name, ARRAY_SIZE(name));
+    gsm_modem_get_home_plmn(channel->modem, home_plmn);
+    if (strcmp(home_plmn, plmn) == 0) {
+        uint16_t sw = sim_access_read_binary(&channel->modem->sim, GSM_EF_SPN, 0, spn, sizeof(spn));
+        if (sw == GSM11_STATUS_SUCCESS)
+            size = charset_decode_sim_alpha(&spn[1], sizeof(spn) - 1, name, ARRAY_SIZE(name));
+    }
     if (!size) {
         g_string_append_printf(response, "\"%s\"", plmn);
         return;
@@ -296,9 +412,39 @@ static void coroutine_fn gsm_modem_append_operator_name(GsmModemChannel *channel
     gsm_modem_append_quoted_text(channel, response, name, size);
 }
 
+/* 24.008 9.2.15a: the name the serving network gave itself, the short one falling back to the full one. */
+static const GsmModemNetworkName *gsm_modem_get_network_name(GsmModem *s, const char *plmn, bool is_short) {
+    const GsmModemNetworkName *names[] = { &s->network_short_name, &s->network_full_name };
+    uint8_t coded[GSM_MODEM_PLMN_BYTES];
+
+    if (!gsm_modem_plmn_from_text(plmn, coded))
+        return NULL;
+    for (size_t i = is_short ? 0 : 1; i < ARRAY_SIZE(names); i++) {
+        if (names[i]->length && !memcmp(names[i]->plmn, coded, GSM_MODEM_PLMN_BYTES))
+            return names[i];
+    }
+    return NULL;
+}
+
+/* An operator in alphanumeric +COPS format: the name that network sent for itself, when it sent one. */
+static void coroutine_fn gsm_modem_append_network_name(
+    GsmModemChannel *channel,
+    GString *response,
+    const char *plmn,
+    bool is_short
+) {
+    const GsmModemNetworkName *name = gsm_modem_get_network_name(channel->modem, plmn, is_short);
+
+    if (name) {
+        gsm_modem_append_quoted_text(channel, response, name->chars, name->length);
+    } else {
+        gsm_modem_append_operator_name(channel, response, plmn);
+    }
+}
+
 /* 3GPP TS 27.007 section 7.21: the operator names the ME knows; this one knows the home operator of the SIM. */
 void coroutine_fn gsm_modem_append_operator_list(GsmModemChannel *channel, GString *response, const char *prefix) {
-    char plmn[GSM_PLMN_TEXT_SIZE];
+    char plmn[GSM_MODEM_PLMN_TEXT_SIZE];
 
     if (channel->modem->sim.state != SIM_STATE_READY)
         return;
@@ -314,10 +460,87 @@ static AtResult coroutine_fn gsm_handle_copn(GsmModemChannel *channel, const AtC
     return at_ok();
 }
 
-/* 3GPP TS 27.007 section 7.3: the only operator is the home operator of the SIM. */
+/* Waits for the end of the search the stack runs; false when the stack stops first. One command waits at a time. */
+static bool coroutine_fn gsm_modem_wait_plmn_list(GsmModem *s) {
+    s->is_plmn_list_ready = false;
+    s->plmn_waiter = qemu_coroutine_self();
+    qemu_coroutine_yield();
+    return s->is_plmn_list_ready;
+}
+
+/* 3GPP TS 27.007 section 7.3: the PLMNs of the last search, the serving one current, then the supported values. */
+static AtResult coroutine_fn gsm_modem_list_operators(GsmModemChannel *channel, GString *response) {
+    GsmModem *s = channel->modem;
+    char serving[GSM_MODEM_PLMN_TEXT_SIZE] = "";
+
+    if (s->plmn_waiter)
+        return at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
+    if (!s->is_radio_on || !gsm_ms_list_plmns(s->ms) || !gsm_modem_wait_plmn_list(s))
+        return at_cme_error(AT_CME_NO_NETWORK_SERVICE);
+    if (gsm_modem_is_registered(s))
+        gsm_modem_get_serving_plmn(s, serving);
+    g_string_append(response, "+COPS: ");
+    for (size_t i = 0; i < s->plmn_count; i++) {
+        char plmn[GSM_MODEM_PLMN_TEXT_SIZE];
+        gsm_modem_plmn_to_text(s->plmns[i].plmn, plmn);
+        enum GsmCopsStatus status = GSM_COPS_STATUS_AVAILABLE;
+        if (!strcmp(plmn, serving)) {
+            status = GSM_COPS_STATUS_CURRENT;
+        } else if (s->plmns[i].is_forbidden) {
+            status = GSM_COPS_STATUS_FORBIDDEN;
+        }
+        g_string_append_printf(response, "(%u,", status);
+        gsm_modem_append_network_name(channel, response, plmn, false);
+        g_string_append_c(response, ',');
+        gsm_modem_append_network_name(channel, response, plmn, true);
+        g_string_append_printf(response, ",\"%s\"),", plmn);
+    }
+    g_string_append(response, s->plmn_count ? ",(0-4),(0-2)\r\n" : ",,(0-4),(0-2)\r\n");
+    return at_ok();
+}
+
+/*
+ * 3GPP TS 27.007 section 7.3 and 3GPP TS 23.122 4.4.3: a PLMN selected by hand must be found by the search; with
+ * <mode> 4 the selection falls back to automatic.
+ */
+static AtResult coroutine_fn gsm_modem_select_operator(GsmModem *s, long mode, const char *operator) {
+    uint8_t plmn[GSM_MS_PLMN_BYTES];
+
+    if (mode == GSM_COPS_DEREGISTER) {
+        s->cops_mode = mode;
+        gsm_modem_update_radio(s);
+        return at_ok();
+    }
+    if (mode == GSM_COPS_AUTOMATIC) {
+        bool is_unchanged = s->cops_mode == GSM_COPS_AUTOMATIC && gsm_modem_is_registered(s);
+        s->cops_mode = mode;
+        if (!is_unchanged)
+            gsm_ms_select_plmn(s->ms, NULL);
+        gsm_modem_update_radio(s);
+        return at_ok();
+    }
+    if (!operator || !gsm_modem_plmn_from_text(operator, plmn))
+        return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
+    if (s->plmn_waiter)
+        return at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
+    s->cops_mode = mode;
+    gsm_modem_update_radio(s);
+    if (!gsm_ms_select_plmn(s->ms, plmn) || !gsm_modem_wait_plmn_list(s))
+        return at_cme_error(AT_CME_NO_NETWORK_SERVICE);
+    for (size_t i = 0; i < s->plmn_count; i++) {
+        if (!memcmp(s->plmns[i].plmn, plmn, GSM_MS_PLMN_BYTES))
+            return at_ok();
+    }
+    if (mode != GSM_COPS_MANUAL_AUTOMATIC)
+        return at_cme_error(AT_CME_NO_NETWORK_SERVICE);
+    gsm_ms_select_plmn(s->ms, NULL);
+    return at_ok();
+}
+
+/* 3GPP TS 27.007 section 7.3: without a network the only operator is the home operator of the SIM. */
 static AtResult coroutine_fn gsm_handle_cops(GsmModemChannel *channel, const AtCommand *command, GString *response) {
     GsmModem *s = channel->modem;
-    char plmn[GSM_PLMN_TEXT_SIZE];
+    char plmn[GSM_MODEM_PLMN_TEXT_SIZE];
     AtArgs args;
     long mode, format;
 
@@ -325,29 +548,37 @@ static AtResult coroutine_fn gsm_handle_cops(GsmModemChannel *channel, const AtC
         if (!at_args_parse(&args, command->args) || !at_args_get_optional_number(&args, 0, 0, 0, 4, &mode) ||
             !at_args_get_optional_number(&args, 1, channel->cops_format, 0, 2, &format))
             return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
-        if (mode == 3 || at_args_has(&args, 1))
+        if (mode == GSM_COPS_SET_FORMAT || at_args_has(&args, 1))
             channel->cops_format = format;
-        return at_ok();
+        if (mode == GSM_COPS_SET_FORMAT || !s->ms)
+            return at_ok();
+        return gsm_modem_select_operator(s, mode, at_args_get_string(&args, 2));
     }
+    if (command->form == AT_FORM_TEST && s->ms)
+        return gsm_modem_list_operators(channel, response);
     if (!gsm_modem_is_registered(s)) {
-        g_string_append(response, command->form == AT_FORM_TEST ? "+COPS: ,,(0-4),(0-2)\r\n" : "+COPS: 0\r\n");
+        if (command->form == AT_FORM_TEST) {
+            g_string_append(response, "+COPS: ,,(0-4),(0-2)\r\n");
+        } else {
+            g_string_append_printf(response, "+COPS: %u\r\n", s->cops_mode);
+        }
         return at_ok();
     }
 
-    gsm_modem_get_home_plmn(s, plmn);
+    gsm_modem_get_serving_plmn(s, plmn);
     if (command->form == AT_FORM_TEST) {
         g_string_append(response, "+COPS: (2,");
-        gsm_modem_append_operator_name(channel, response, plmn);
+        gsm_modem_append_network_name(channel, response, plmn, false);
         g_string_append_c(response, ',');
-        gsm_modem_append_operator_name(channel, response, plmn);
+        gsm_modem_append_network_name(channel, response, plmn, true);
         g_string_append_printf(response, ",\"%s\"),,(0-4),(0-2)\r\n", plmn);
         return at_ok();
     }
-    g_string_append_printf(response, "+COPS: 0,%u,", channel->cops_format);
-    if (channel->cops_format == 2) {
+    g_string_append_printf(response, "+COPS: %u,%u,", s->cops_mode, channel->cops_format);
+    if (channel->cops_format == GSM_COPS_NUMERIC) {
         g_string_append_printf(response, "\"%s\"", plmn);
     } else {
-        gsm_modem_append_operator_name(channel, response, plmn);
+        gsm_modem_append_network_name(channel, response, plmn, channel->cops_format == GSM_COPS_SHORT);
     }
     g_string_append(response, "\r\n");
     return at_ok();
@@ -614,7 +845,7 @@ static AtResult coroutine_fn gsm_handle_cvib(GsmModemChannel *channel, const AtC
 const GsmModemCommand gsm_modem_general_commands[] = {
     { "", gsm_handle_accepted, true },
     { "A", gsm_handle_no_call, true },
-    { "D", gsm_handle_no_call, true },
+    { "D", gsm_modem_gprs_handle_dial, true },
     { "O", gsm_handle_no_call, true },
     { "H", gsm_handle_accepted, true },
     { "I", gsm_handle_i, true },

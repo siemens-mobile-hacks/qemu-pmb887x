@@ -1,5 +1,6 @@
 config GSM_MODEM
     bool
+    select GSM_MS
     select UART_BUS
     select PIN_GROUP
     select ISO7816

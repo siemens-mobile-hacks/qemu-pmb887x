@@ -70,9 +70,12 @@ static void gsm_modem_cmux_transmit(void *opaque, const uint8_t *data, size_t si
     gsm_modem_transmit(opaque, data, size);
 }
 
+/* ITU-T V.250 section 5.7.1: a channel in the online data state takes no result codes. */
 bool gsm_modem_is_at_channel(GsmModem *s, uint8_t dlci) {
     GsmModemClass *klass = GSM_MODEM_GET_CLASS(s);
 
+    if (s->ppp_channel && s->ppp_channel->dlci == dlci)
+        return false;
     if (!s->is_mux)
         return dlci == GSM_MODEM_PLAIN_CHANNEL;
     return dlci != 0 && s->cmux.is_open[dlci] && !(klass->data_dlcis & BIT_ULL(dlci));
@@ -86,6 +89,10 @@ static void gsm_modem_cmux_receive(void *opaque, uint8_t dlci, const uint8_t *da
         klass->receive_data(s, dlci, data, size);
         return;
     }
+    if (s->ppp_channel == &s->channels[dlci]) {
+        ppp_server_receive(&s->ppp, data, size);
+        return;
+    }
     at_server_receive(&s->channels[dlci].at, data, size);
 }
 
@@ -94,6 +101,7 @@ static void gsm_modem_cmux_close(void *opaque) {
     GsmModem *s = opaque;
 
     s->is_mux = false;
+    gsm_modem_gprs_hang_up(s);
     for (int i = 0; i < CMUX_DLCIS; i++) {
         at_server_reset(&s->channels[i].at);
         gsm_modem_reset_channel_settings(&s->channels[i]);
@@ -305,6 +313,7 @@ static void gsm_modem_handle_sim_state(void *opaque, enum SimAccessState state) 
     DEBUG_LOG(&s->dbg, "SIM state %d\n", state);
     if (klass->handle_sim_state)
         klass->handle_sim_state(s, state);
+    gsm_modem_update_radio(s);
     gsm_modem_update_registration(s);
 }
 
@@ -316,6 +325,8 @@ static void gsm_modem_receive(UARTPort *port, uint8_t byte, uint32_t baud, int64
         s->baud = baud;
     if (s->is_mux) {
         cmux_server_receive_byte(&s->cmux, byte);
+    } else if (s->ppp_channel == &s->channels[GSM_MODEM_PLAIN_CHANNEL]) {
+        ppp_server_receive(&s->ppp, &byte, 1);
     } else {
         at_server_receive(&s->channels[GSM_MODEM_PLAIN_CHANNEL].at, &byte, 1);
     }
@@ -345,6 +356,7 @@ static void gsm_modem_reset(void *opaque) {
     GsmModemClass *klass = GSM_MODEM_GET_CLASS(s);
 
     timer_del(&s->tx_timer);
+    timer_del(&s->cnma_timer);
     qemu_bh_cancel(s->mux_bh);
     fifo8_reset(&s->tx_fifo);
     s->is_tx_busy = false;
@@ -355,10 +367,27 @@ static void gsm_modem_reset(void *opaque) {
         gsm_modem_reset_channel_settings(&s->channels[i]);
     }
     s->ccm = 0;
+    s->is_radio_on = false;
+    s->is_sim_stop_pending = false;
+    gsm_modem_gprs_hang_up(s);
+    if (s->ms) {
+        gsm_ms_stop(s->ms);
+        gsm_ms_select_plmn(s->ms, NULL);
+    }
     s->functionality = 1;
     s->is_reported_registered = false;
+    s->reported_registration = GSM_MS_REGISTRATION_IDLE;
+    s->reported_location = 0;
     s->is_usat_active = false;
     s->is_gprs_attached = false;
+    gsm_modem_gprs_reset(s);
+    s->sms_service = 0;
+    s->is_cnma_expected = false;
+    s->network_full_name.length = 0;
+    s->network_short_name.length = 0;
+    s->cops_mode = GSM_COPS_AUTOMATIC;
+    s->plmn_count = 0;
+    gsm_modem_cancel_plmn_wait(s);
     s->audio_device = 0;
     memset(s->siemens_settings, 0, sizeof(s->siemens_settings));
     if (klass->reset)
@@ -388,6 +417,7 @@ static void gsm_modem_init(Object *obj) {
 
     fifo8_create(&s->tx_fifo, GSM_MODEM_TX_FIFO_SIZE);
     timer_init_ns(&s->tx_timer, QEMU_CLOCK_VIRTUAL, gsm_modem_handle_tx_timer, s);
+    timer_init_ns(&s->cnma_timer, QEMU_CLOCK_VIRTUAL, gsm_modem_sms_handle_cnma_timeout, s);
     s->mux_bh = qemu_bh_new(gsm_modem_handle_mux_start, s);
     cmux_server_init(&s->cmux, &gsm_modem_cmux_ops, s);
     for (int i = 0; i < CMUX_DLCIS; i++) {
@@ -395,6 +425,7 @@ static void gsm_modem_init(Object *obj) {
         s->channels[i].dlci = i;
         at_server_init(&s->channels[i].at, &gsm_modem_at_ops, &s->channels[i]);
     }
+    gsm_modem_gprs_init(s);
     s->mo_sms_service = GSM_MODEM_MO_SMS_SERVICE;
     s->als_line = GSM_MODEM_ALS_LINE;
     s->audio_volume = GSM_MODEM_AUDIO_VOLUME;
@@ -404,6 +435,7 @@ static void gsm_modem_realize(DeviceState *dev, Error **_errp) {
     GsmModem *s = GSM_MODEM(dev);
 
     debug_channel_init_device(&s->dbg, dev);
+    gsm_modem_network_init(s);
     qemu_register_reset(gsm_modem_reset, s);
     gsm_modem_reset(s);
 }
@@ -412,6 +444,7 @@ static void gsm_modem_unrealize(DeviceState *dev) {
     GsmModem *s = GSM_MODEM(dev);
 
     qemu_unregister_reset(gsm_modem_reset, s);
+    gsm_modem_network_finalize(s);
     sim_access_stop(&s->sim);
     debug_channel_cleanup(&s->dbg);
 }
@@ -423,6 +456,7 @@ static void gsm_modem_finalize(Object *obj) {
     qemu_bh_delete(s->mux_bh);
     fifo8_destroy(&s->tx_fifo);
     sim_access_finalize(&s->sim);
+    gsm_modem_gprs_finalize(s);
     for (int i = 0; i < CMUX_DLCIS; i++)
         at_server_finalize(&s->channels[i].at);
 }
@@ -432,6 +466,7 @@ static const Property gsm_modem_properties[] = {
     DEFINE_PROP_STRING("model", GsmModem, model),
     DEFINE_PROP_STRING("revision", GsmModem, revision),
     DEFINE_PROP_STRING("imei", GsmModem, imei),
+    DEFINE_PROP_LINK("gsm-network", GsmModem, network, TYPE_GSM_NETWORK, GSMNetwork *),
 };
 
 static void gsm_modem_class_init(ObjectClass *klass, const void *_data) {
