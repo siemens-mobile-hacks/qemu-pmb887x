@@ -2485,15 +2485,36 @@ static const DebugRegValue w218x_vip_capture_conf_fields_decimation_values[] = {
     { "KEEP_8_OF_9",    W218X_VIP_CAPTURE_CONF_DECIMATION_KEEP_8_OF_9 },
 };
 
+static const DebugRegValue w218x_vip_capture_conf_fields_v_decimation_values[] = {
+    { "OFF",            W218X_VIP_CAPTURE_CONF_V_DECIMATION_OFF },
+    { "KEEP_2_OF_3",    W218X_VIP_CAPTURE_CONF_V_DECIMATION_KEEP_2_OF_3 },
+    { "KEEP_4_OF_5",    W218X_VIP_CAPTURE_CONF_V_DECIMATION_KEEP_4_OF_5 },
+    { "KEEP_1_OF_2",    W218X_VIP_CAPTURE_CONF_V_DECIMATION_KEEP_1_OF_2 },
+    { "KEEP_6_OF_7",    W218X_VIP_CAPTURE_CONF_V_DECIMATION_KEEP_6_OF_7 },
+    { "KEEP_8_OF_9",    W218X_VIP_CAPTURE_CONF_V_DECIMATION_KEEP_8_OF_9 },
+};
+
+static const DebugRegValue w218x_vip_capture_conf_fields_h_decimation_values[] = {
+    { "OFF",            W218X_VIP_CAPTURE_CONF_H_DECIMATION_OFF },
+    { "KEEP_2_OF_3",    W218X_VIP_CAPTURE_CONF_H_DECIMATION_KEEP_2_OF_3 },
+    { "KEEP_4_OF_5",    W218X_VIP_CAPTURE_CONF_H_DECIMATION_KEEP_4_OF_5 },
+    { "KEEP_6_OF_7",    W218X_VIP_CAPTURE_CONF_H_DECIMATION_KEEP_6_OF_7 },
+    { "KEEP_8_OF_9",    W218X_VIP_CAPTURE_CONF_H_DECIMATION_KEEP_8_OF_9 },
+};
+
 static const DebugRegField w218x_vip_capture_conf_fields[] = {
-    { "ONE_FRAME",          W218X_VIP_CAPTURE_CONF_ONE_FRAME,           W218X_VIP_CAPTURE_CONF_ONE_FRAME_SHIFT,         NULL,                                               0 },
-    { "FIELD_MODE",         W218X_VIP_CAPTURE_CONF_FIELD_MODE,          W218X_VIP_CAPTURE_CONF_FIELD_MODE_SHIFT,        NULL,                                               0 },
-    { "START_FIELD",        W218X_VIP_CAPTURE_CONF_START_FIELD,         W218X_VIP_CAPTURE_CONF_START_FIELD_SHIFT,       NULL,                                               0 },
-    { "BUF_MODE",           W218X_VIP_CAPTURE_CONF_BUF_MODE,            W218X_VIP_CAPTURE_CONF_BUF_MODE_SHIFT,          NULL,                                               0 },
-    { "DECIMATION",         W218X_VIP_CAPTURE_CONF_DECIMATION,          W218X_VIP_CAPTURE_CONF_DECIMATION_SHIFT,        w218x_vip_capture_conf_fields_decimation_values,    ARRAY_SIZE(w218x_vip_capture_conf_fields_decimation_values) },
-    { "SHORTEN_ODD_LINES",  W218X_VIP_CAPTURE_CONF_SHORTEN_ODD_LINES,   W218X_VIP_CAPTURE_CONF_SHORTEN_ODD_LINES_SHIFT, NULL,                                               0 },
-    { "UNK9",               W218X_VIP_CAPTURE_CONF_UNK9,                W218X_VIP_CAPTURE_CONF_UNK9_SHIFT,              NULL,                                               0 },
-    { "UNK20",              W218X_VIP_CAPTURE_CONF_UNK20,               W218X_VIP_CAPTURE_CONF_UNK20_SHIFT,             NULL,                                               0 },
+    { "ONE_FRAME",              W218X_VIP_CAPTURE_CONF_ONE_FRAME,           W218X_VIP_CAPTURE_CONF_ONE_FRAME_SHIFT,             NULL,                                               0 },
+    { "FIELD_MODE",             W218X_VIP_CAPTURE_CONF_FIELD_MODE,          W218X_VIP_CAPTURE_CONF_FIELD_MODE_SHIFT,            NULL,                                               0 },
+    { "START_FIELD",            W218X_VIP_CAPTURE_CONF_START_FIELD,         W218X_VIP_CAPTURE_CONF_START_FIELD_SHIFT,           NULL,                                               0 },
+    { "BUF_MODE",               W218X_VIP_CAPTURE_CONF_BUF_MODE,            W218X_VIP_CAPTURE_CONF_BUF_MODE_SHIFT,              NULL,                                               0 },
+    { "DECIMATION",             W218X_VIP_CAPTURE_CONF_DECIMATION,          W218X_VIP_CAPTURE_CONF_DECIMATION_SHIFT,            w218x_vip_capture_conf_fields_decimation_values,    ARRAY_SIZE(w218x_vip_capture_conf_fields_decimation_values) },
+    { "SHORTEN_ODD_LINES",      W218X_VIP_CAPTURE_CONF_SHORTEN_ODD_LINES,   W218X_VIP_CAPTURE_CONF_SHORTEN_ODD_LINES_SHIFT,     NULL,                                               0 },
+    { "FRAME_DECIMATION",       W218X_VIP_CAPTURE_CONF_FRAME_DECIMATION,    W218X_VIP_CAPTURE_CONF_FRAME_DECIMATION_SHIFT,      NULL,                                               0 },
+    { "SEPARATE_DECIMATION",    W218X_VIP_CAPTURE_CONF_SEPARATE_DECIMATION, W218X_VIP_CAPTURE_CONF_SEPARATE_DECIMATION_SHIFT,   NULL,                                               0 },
+    { "V_DECIMATION",           W218X_VIP_CAPTURE_CONF_V_DECIMATION,        W218X_VIP_CAPTURE_CONF_V_DECIMATION_SHIFT,          w218x_vip_capture_conf_fields_v_decimation_values,  ARRAY_SIZE(w218x_vip_capture_conf_fields_v_decimation_values) },
+    { "H_HALVE",                W218X_VIP_CAPTURE_CONF_H_HALVE,             W218X_VIP_CAPTURE_CONF_H_HALVE_SHIFT,               NULL,                                               0 },
+    { "H_DECIMATION",           W218X_VIP_CAPTURE_CONF_H_DECIMATION,        W218X_VIP_CAPTURE_CONF_H_DECIMATION_SHIFT,          w218x_vip_capture_conf_fields_h_decimation_values,  ARRAY_SIZE(w218x_vip_capture_conf_fields_h_decimation_values) },
+    { "UNK20",                  W218X_VIP_CAPTURE_CONF_UNK20,               W218X_VIP_CAPTURE_CONF_UNK20_SHIFT,                 NULL,                                               0 },
 };
 
 static const DebugRegField w218x_vip_invalid_pixel_code_cntl_fields[] = {

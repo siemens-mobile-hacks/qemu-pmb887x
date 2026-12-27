@@ -10,6 +10,8 @@
 #define PLANE_POINTER_BYTES 4
 #define INTERRUPT_COUNT_MASK 3
 #define BUFFER_POINTERS_BYTES (W218X_RTDMA_VIP_BUF1_Y_PNTR - W218X_RTDMA_VIP_BUF0_Y_PNTR)
+#define DONE_KIND_PREVIEW 0xB
+#define DONE_KIND_STREAM 0x9
 #define STATUS_ACKNOWLEDGED (W218X_RTDMA_VIP_STA_ACK_INT_STA | W218X_RTDMA_VIP_STA_ACK_BUF0_STA | \
     W218X_RTDMA_VIP_STA_ACK_BUF1_STA | W218X_RTDMA_VIP_STA_ACK_BUF2_STA | W218X_RTDMA_VIP_STA_ACK_BUF3_STA | \
     W218X_RTDMA_VIP_STA_ACK_BUF_DONE)
@@ -58,23 +60,46 @@ static uint32_t *rtdma_get_busy_buffers(W218xState *s, enum W218xRtdmaChannel ch
     return &s->mm[(W218X_RTDMA_VIP_BUF_STATUS + channel * OWNERSHIP_STRIDE) / 4];
 }
 
-/* Measured on a W2182: channel 0 passes busy buffers over, channel 1 writes to them and drops only on request. */
-bool w218x_rtdma_find_buffer(W218xState *s, enum W218xRtdmaChannel channel, uint32_t *buffer) {
-    uint32_t config = w218x_rtdma_get_register(s, channel, W218X_RTDMA_VIP_BUF);
-    uint32_t busy = *rtdma_get_busy_buffers(s, channel);
+W218xRtdmaConfig w218x_rtdma_read_config(W218xState *s, enum W218xRtdmaChannel channel) {
+    uint32_t plane = w218x_rtdma_get_register(s, channel, W218X_RTDMA_VIP_PLANE_SIZE);
+    uint32_t block = w218x_rtdma_get_register(s, channel, W218X_RTDMA_VIP_BLOCK_SIZE);
+    uint32_t last_line =
+        (plane & W218X_RTDMA_VIP_PLANE_SIZE_PLANE_VSIZE) >> W218X_RTDMA_VIP_PLANE_SIZE_PLANE_VSIZE_SHIFT;
+    uint32_t last_block_line = block & W218X_RTDMA_VIP_BLOCK_SIZE_BLOCK_VSIZE;
+    W218xRtdmaConfig config = {
+        .control = w218x_rtdma_get_register(s, channel, W218X_RTDMA_VIP_BUF),
+        .width = (plane & W218X_RTDMA_VIP_PLANE_SIZE_PLANE_HSIZE) + 1,
+        .lines = last_line + 1,
+        .block_width = (block & W218X_RTDMA_VIP_BLOCK_SIZE_BLOCK_HSIZE) + 1,
+        .block_lines = (last_block_line >> W218X_RTDMA_VIP_BLOCK_SIZE_BLOCK_VSIZE_SHIFT) + 1,
+    };
 
-    if (!(config & W218X_RTDMA_VIP_BUF_SKIP_BUSY))
-        return true;
-    if (channel == W218X_RTDMA_VP_WR)
-        return !(config & W218X_RTDMA_VP_WR_BUF_DROP_BUSY) || busy != W218X_RTDMA_VP_WR_BUF_STATUS_BUSY;
+    for (uint32_t buffer = 0; buffer < W218X_RTDMA_BUFFERS; buffer++) {
+        for (uint32_t plane_index = 0; plane_index < W218X_RTDMA_PLANES; plane_index++) {
+            uint32_t offset = buffer * BUFFER_POINTERS_BYTES + plane_index * PLANE_POINTER_BYTES;
+            uint32_t pointer = w218x_rtdma_get_register(s, channel, W218X_RTDMA_VIP_BUF0_Y_PNTR + offset);
+            config.pointers[buffer][plane_index] = pointer & W218X_RTDMA_VIP_BUF0_Y_PNTR_PNTR;
+        }
+    }
+    return config;
+}
 
+bool w218x_rtdma_is_busy(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffer) {
+    return (*rtdma_get_busy_buffers(s, channel) & BIT(buffer)) != 0;
+}
+
+/* Measured on a W2182: with SKIP_BUSY channel 0 passes busy buffers over. */
+bool w218x_rtdma_find_capture_buffer(W218xState *s, uint32_t *buffer) {
     uint32_t candidate = *buffer;
+
+    if (!(s->mm[W218X_RTDMA_VIP_BUF / 4] & W218X_RTDMA_VIP_BUF_SKIP_BUSY))
+        return true;
     for (uint32_t i = 0; i < W218X_RTDMA_BUFFERS; i++) {
-        if (!(busy & BIT(candidate))) {
+        if (!w218x_rtdma_is_busy(s, W218X_RTDMA_VIP, candidate)) {
             *buffer = candidate;
             return true;
         }
-        candidate = w218x_rtdma_get_next_buffer(s, channel, candidate);
+        candidate = w218x_rtdma_get_next_buffer(s, W218X_RTDMA_VIP, candidate);
     }
     return false;
 }
@@ -88,7 +113,7 @@ void w218x_rtdma_release_all(W218xState *s, enum W218xRtdmaChannel channel) {
     s->rtdma_has_filled[channel] = false;
 }
 
-static void rtdma_mark_busy(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffer) {
+void w218x_rtdma_mark_busy(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffer) {
     uint32_t *busy = rtdma_get_busy_buffers(s, channel);
     uint32_t config = w218x_rtdma_get_register(s, channel, W218X_RTDMA_VIP_BUF);
 
@@ -102,10 +127,13 @@ static void rtdma_mark_busy(W218xState *s, enum W218xRtdmaChannel channel, uint3
 static void rtdma_push_done(W218xState *s, uint32_t buffer) {
     W218xRtdmaFifo *fifo = &s->rtdma_done;
     uint32_t *count = &s->mm[W218X_RTDMA_VP_WR_DONE_COUNT / 4];
+    uint32_t mode = s->image_path.config.control & W218X_JM_CONTROL_JM_CTL_MODE;
+    uint32_t kind = mode == W218X_JM_CONTROL_JM_CTL_MODE_JPEG_PREVIEW ? DONE_KIND_PREVIEW : DONE_KIND_STREAM;
 
     if (*count == W218X_RTDMA_BUFFERS)
         return;
-    fifo->buffers[(fifo->read_index + *count) % W218X_RTDMA_BUFFERS] = buffer;
+    fifo->entries[(fifo->read_index + *count) % W218X_RTDMA_BUFFERS] =
+        (buffer << W218X_RTDMA_VP_WR_DONE_FIFO_BUF_SHIFT) | (kind << W218X_RTDMA_VP_WR_DONE_FIFO_UNK2_SHIFT);
     (*count)++;
 }
 
@@ -115,12 +143,12 @@ uint32_t w218x_rtdma_pop_done(W218xState *s) {
     uint32_t *count = &s->mm[W218X_RTDMA_VP_WR_DONE_COUNT / 4];
 
     if (!*count)
-        return fifo->buffers[(fifo->read_index + W218X_RTDMA_BUFFERS - 1) % W218X_RTDMA_BUFFERS];
+        return fifo->entries[(fifo->read_index + W218X_RTDMA_BUFFERS - 1) % W218X_RTDMA_BUFFERS];
 
-    uint32_t buffer = fifo->buffers[fifo->read_index];
+    uint32_t entry = fifo->entries[fifo->read_index];
     fifo->read_index = (fifo->read_index + 1) % W218X_RTDMA_BUFFERS;
     (*count)--;
-    return buffer;
+    return entry;
 }
 
 static void rtdma_raise_interrupt(W218xState *s, enum W218xRtdmaChannel channel, uint32_t enable) {
@@ -136,6 +164,7 @@ void w218x_rtdma_set_idle(W218xState *s, enum W218xRtdmaChannel channel, bool is
 
     if (!is_idle) {
         *status &= ~W218X_RTDMA_VIP_STA_ACK_IDLE;
+        s->rtdma_has_finished[channel] = false;
     } else if (!was_idle) {
         *status |= W218X_RTDMA_VIP_STA_ACK_IDLE;
         rtdma_raise_interrupt(s, channel, W218X_RTDMA_VIP_INT_CNTRL_INT_IDLE);
@@ -154,29 +183,26 @@ static bool rtdma_count_interrupt(W218xState *s, enum W218xRtdmaChannel channel)
     return is_last;
 }
 
-static void rtdma_count_frame(uint32_t *status) {
+void w218x_rtdma_count_frame(W218xState *s, enum W218xRtdmaChannel channel) {
+    uint32_t *status = rtdma_get_status(s, channel);
     uint32_t count = *status + (1 << W218X_RTDMA_VIP_STA_ACK_FRAME_COUNT_SHIFT);
 
     *status &= ~W218X_RTDMA_VIP_STA_ACK_FRAME_COUNT;
     *status |= count & W218X_RTDMA_VIP_STA_ACK_FRAME_COUNT;
 }
 
-void w218x_rtdma_drop_buffer(W218xState *s, enum W218xRtdmaChannel channel) {
-    rtdma_count_frame(rtdma_get_status(s, channel));
-}
-
-void w218x_rtdma_finish_buffer(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffer) {
+/* Measured on a W2182: BUF_DONE comes only with the first buffer after the channel left the idle state. */
+void w218x_rtdma_publish_buffer(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffer) {
     uint32_t *status = rtdma_get_status(s, channel);
 
-    /* Measured on a W2182: the read channel does not count its buffers. */
-    if (channel != W218X_RTDMA_VP_RD) {
-        rtdma_count_frame(status);
-        rtdma_mark_busy(s, channel, buffer);
-    }
+    if (channel != W218X_RTDMA_VP_RD)
+        w218x_rtdma_mark_busy(s, channel, buffer);
     *status &= ~W218X_RTDMA_VIP_STA_ACK_INT_BUF;
     *status |= buffer << W218X_RTDMA_VIP_STA_ACK_INT_BUF_SHIFT;
     *status |= W218X_RTDMA_VIP_STA_ACK_BUF0_STA << buffer;
-    *status |= W218X_RTDMA_VIP_STA_ACK_BUF_DONE;
+    if (!s->rtdma_has_finished[channel])
+        *status |= W218X_RTDMA_VIP_STA_ACK_BUF_DONE;
+    s->rtdma_has_finished[channel] = true;
 
     if (!rtdma_count_interrupt(s, channel))
         return;
@@ -193,8 +219,11 @@ void w218x_rtdma_acknowledge(W218xState *s, enum W218xRtdmaChannel channel, uint
 void w218x_rtdma_reset(W218xState *s, enum W218xRtdmaChannel channel) {
     *rtdma_get_status(s, channel) = W218X_RTDMA_VIP_STA_ACK_IDLE;
     s->rtdma_has_filled[channel] = false;
-    if (channel == W218X_RTDMA_VP_WR)
+    s->rtdma_has_finished[channel] = false;
+    if (channel == W218X_RTDMA_VP_WR) {
         s->rtdma_done = (W218xRtdmaFifo) { };
+        s->mm[W218X_RTDMA_VP_WR_DONE_COUNT / 4] = 0;
+    }
 }
 
 void w218x_rtdma_reset_counters(W218xState *s) {

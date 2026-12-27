@@ -21,7 +21,6 @@
 #define HOST_INDEX_ADDRESS 2
 #define HOST_SIZE 4
 #define HOST_INDEX4_SHIFT 4
-#define SRAM_ALIAS_MASK 0xFFFF
 #define WRAP_BLOCK_BYTES 0x1000
 #define RECTANGLE_PITCH_UNIT 4
 #define RECTANGLE_LENGTH_UNIT 2
@@ -332,6 +331,7 @@ static uint32_t w218x_mm_read_register(W218xState *s, uint32_t offset) {
             break;
 
         case W218X_RBBM_STATUS:
+            w218x_image_path_sync(s);
             value = w218x_engine_read_status(s);
             break;
 
@@ -381,7 +381,17 @@ static uint32_t w218x_mm_read_register(W218xState *s, uint32_t offset) {
             break;
 
         case W218X_RTDMA_VP_WR_DONE_FIFO:
+            w218x_image_path_sync(s);
             value = w218x_rtdma_pop_done(s);
+            break;
+
+        case W218X_JM_JPEG_CNT:
+        case W218X_RTDMA_VP_WR_STA_ACK:
+        case W218X_RTDMA_VP_RD_STA_ACK:
+        case W218X_RTDMA_VP_WR_BUF_STATUS:
+        case W218X_RTDMA_VP_WR_DONE_COUNT:
+            w218x_image_path_sync(s);
+            value = s->mm[offset / 4];
             break;
 
         case W218X_AUDIO_RX_DONE_FIFO ... W218X_AUDIO_RX_CNTL:
@@ -517,11 +527,8 @@ static void w218x_write_soft_reset(W218xState *s, uint32_t value) {
     }
     if (value & W218X_RBBM_SOFT_RESET_VIP)
         w218x_vip_reset(s);
-    if (value & W218X_RBBM_SOFT_RESET_JPEG) {
-        w218x_preview_reset(s);
-        w218x_jpeg_reset(s);
-        w218x_rtdma_reset_counters(s);
-    }
+    if (value & W218X_RBBM_SOFT_RESET_JPEG)
+        w218x_image_path_reset(s);
     w218x_display_update(s);
     w218x_audio_update(s);
     w218x_dsp_update_reset(s);
@@ -626,10 +633,12 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
             return;
 
         case W218X_RTDMA_VP_WR_STA_ACK:
+            w218x_image_path_sync(s);
             w218x_rtdma_acknowledge(s, W218X_RTDMA_VP_WR, value);
             return;
 
         case W218X_RTDMA_VP_RD_STA_ACK:
+            w218x_image_path_sync(s);
             w218x_rtdma_acknowledge(s, W218X_RTDMA_VP_RD, value);
             return;
 
@@ -639,8 +648,10 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
             return;
 
         case W218X_RTDMA_VP_WR_BUF_STATUS:
-            if (is_complete)
+            if (is_complete) {
+                w218x_image_path_sync(s);
                 w218x_rtdma_release_buffers(s, W218X_RTDMA_VP_WR, value);
+            }
             return;
 
         case W218X_AUDIO_RX_DONE_FIFO ... W218X_AUDIO_RX_CNTL:
@@ -649,7 +660,19 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
                 w218x_audio_write(s, offset, value);
             return;
 
+        case W218X_JM_CONTROL:
+        case W218X_JM_QTABLE:
+        case W218X_RTDMA_CNTL:
+        case W218X_RTDMA_VP_WR_BUF:
+        case W218X_RTDMA_VP_WR_BUF_PITCH:
+        case W218X_RTDMA_VP_WR_INT_CNTRL:
+        case W218X_RTDMA_VP_RD_BUF_PITCH:
+        case W218X_RTDMA_VP_RD_INT_CNTRL:
+            w218x_image_path_sync(s);
+            break;
+
         case W218X_RBBM_SOFT_RESET:
+            w218x_image_path_sync(s);
             w218x_audio_sync(s);
             w218x_display_sync(s);
             break;
@@ -679,18 +702,23 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
         case W218X_PLL_32_CNTL:
             w218x_audio_sync(s);
             w218x_clock_sync_reference(s);
+            w218x_image_path_sync(s);
             w218x_display_sync(s);
             break;
 
         case W218X_PLL_REF_FB_DIV:
         case W218X_PLL_CNTL:
         case W218X_PWRMGT_CNTL_2:
+        case W218X_SCLK_CNTL:
+            w218x_image_path_sync(s);
+            w218x_display_sync(s);
+            break;
+
         case W218X_PCLK_SCLK_CNTL:
         case W218X_CRTC_TOTAL:
         case W218X_ACTIVE_V_DISP:
         case W218X_DISP_INT_CNTL:
         case W218X_DISP_CLK_CNTL:
-        case W218X_SCLK_CNTL:
         case W218X_GRAPHIC_CNTL:
         case W218X_TFT_CLI_CNTL:
         case W218X_OV1_VIDEO_CNTL ... W218X_OV1_BUF_SELECT:
@@ -766,6 +794,11 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
             w218x_rtdma_release_all(s, W218X_RTDMA_VP_WR);
             break;
 
+        case W218X_JM_CONTROL:
+            if (value & W218X_JM_CONTROL_JM_SOFT_RESET)
+                w218x_image_path_reset_codec(s);
+            break;
+
         case W218X_JM_QTABLE:
             w218x_jpeg_write_table(s, value);
             break;
@@ -773,7 +806,7 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
         case W218X_RTDMA_CNTL:
             s->mm[offset / 4] &= ~W218X_RTDMA_CNTL_START;
             if (value & W218X_RTDMA_CNTL_START)
-                w218x_preview_start(s);
+                w218x_image_path_start(s);
             break;
 
         case W218X_CIF_CNTL_DBG:
@@ -978,7 +1011,7 @@ static uint32_t w218x_read_memory_dword(W218xState *s, uint32_t address) {
     if (memory)
         return ldl_le_p(memory);
 
-    uint32_t value = ldl_le_p(&s->sram[address & SRAM_ALIAS_MASK]);
+    uint32_t value = ldl_le_p(w218x_get_unmapped_memory(s, address));
     DEBUG_GUEST_ERROR(&s->dbg, "read from unmapped address %06X = %08X\n", address, value);
     return value;
 }
@@ -1261,9 +1294,7 @@ static void w218x_reset_registers(W218xState *s) {
     w218x_engine_reset(s);
     w218x_i2c_reset(s);
     w218x_vip_reset(s);
-    w218x_preview_reset(s);
-    w218x_jpeg_reset(s);
-    w218x_rtdma_reset_counters(s);
+    w218x_image_path_reset(s);
     w218x_audio_reset(s);
     s->overlay = (W218xOverlay) { };
     w218x_clock_update(s);
@@ -1573,7 +1604,7 @@ static void w218x_unrealize(DeviceState *dev) {
     timer_del(&s->i2c.timer);
     timer_del(&s->scan.timer);
     timer_del(&s->vip.line_timer);
-    timer_del(&s->preview.timer);
+    timer_del(&s->image_path.timer);
     timer_del(&s->gpio.pwm_timer);
     timer_del(&s->audio.timer);
     timer_del(&s->power.timer);
@@ -1618,7 +1649,7 @@ static void w218x_init(Object *obj) {
     w218x_cli_init(s);
     w218x_i2c_init(s);
     w218x_vip_init(s);
-    w218x_preview_init(s);
+    w218x_image_path_init(s);
     w218x_audio_init(s);
     s->vip0clko = qdev_init_clock_out(dev, "VIP0CLKO");
     s->sclk = qdev_init_clock_out(dev, "SCLK");

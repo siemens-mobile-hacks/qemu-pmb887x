@@ -6,11 +6,13 @@
 #include "w218x.h"
 
 #define DCT_SIZE 8
-#define BLOCK_PIXELS 16
 #define LEVEL_SHIFT 128
 #define MATRIX_FRACTION_BITS 12
-/* Measured on a W2182: with 4 bits less than 1 % of the coefficients differ by one, and only with a divisor near 1. */
-#define ROW_FRACTION_BITS 4
+/*
+ * Measured on a W2182: with these bits the recorded streams of divisors from 8 up are exact. With a divisor below 4 a
+ * few coefficients differ, the arithmetic of the chip is not known.
+ */
+#define ROW_FRACTION_BITS 7
 #define RECIPROCAL_SHIFT 8
 #define RECIPROCALS_PER_WRITE 4
 #define HUFFMAN_LENGTHS 16
@@ -19,8 +21,15 @@
 #define AC_ZERO_RUN 0xF0
 #define ZERO_RUN_LENGTH 16
 #define MARKER_PREFIX 0xFF
+#define MARKER_RESTART 0xD0
+#define MARKER_RESTART_NUMBERS 8
 #define MARKER_END_OF_IMAGE 0xD9
-#define STREAM_ALIGN 4
+#define MARKER_BYTES 2
+#define RESTART_UNIT_MCUS 4
+#define WORD_BYTES 4
+#define LUMA_BLOCKS 4
+#define COEFFICIENT_RUN_SHIFT 12
+#define COEFFICIENT_LEVEL_MASK 0xFFF
 
 typedef struct HuffmanTable HuffmanTable;
 
@@ -69,24 +78,28 @@ static const uint8_t AC_VALUES[AC_SYMBOLS] = {
 static const HuffmanTable DC_TABLE = { .counts = DC_COUNTS, .symbols = DC_VALUES };
 static const HuffmanTable AC_TABLE = { .counts = AC_COUNTS, .symbols = AC_VALUES };
 
+static uint32_t jpeg_get_mode(W218xState *s) {
+    return s->image_path.config.control & W218X_JM_CONTROL_JM_CTL_MODE;
+}
+
+static void jpeg_flush(W218xState *s) {
+    W218xJpeg *jpeg = &s->jpeg;
+    bool is_swapped = (s->image_path.config.control & W218X_JM_CONTROL_JM_CTL_BIGENDIAN) != 0;
+
+    for (uint32_t i = 0; is_swapped && i < jpeg->burst_bytes; i += WORD_BYTES)
+        stl_be_p(&jpeg->burst[i], ldl_le_p(&jpeg->burst[i]));
+    w218x_image_path_write_output(s, jpeg->burst, jpeg->burst_bytes);
+    jpeg->burst_bytes = 0;
+}
+
+/* Measured on a W2182: the stream reaches the output channel in bursts of four words. */
 static void jpeg_write_byte(W218xState *s, uint8_t value) {
     W218xJpeg *jpeg = &s->jpeg;
-    W218xRtdmaPlanes output = w218x_rtdma_get_planes(s, W218X_RTDMA_VP_WR, jpeg->buffer);
 
-    if (jpeg->buffer_bytes == output.pitch * output.lines) {
-        w218x_rtdma_finish_buffer(s, W218X_RTDMA_VP_WR, jpeg->buffer);
-        jpeg->buffer = w218x_rtdma_get_next_buffer(s, W218X_RTDMA_VP_WR, jpeg->buffer);
-        jpeg->buffer_bytes = 0;
-        output = w218x_rtdma_get_planes(s, W218X_RTDMA_VP_WR, jpeg->buffer);
-    }
-
-    uint8_t *memory = w218x_get_memory(s, output.y + jpeg->buffer_bytes, 1);
-    if (memory) {
-        *memory = value;
-        w218x_memory_written(s, memory, 1);
-    }
-    jpeg->buffer_bytes++;
+    jpeg->burst[jpeg->burst_bytes++] = value;
     jpeg->stream_bytes++;
+    if (jpeg->burst_bytes == sizeof(jpeg->burst))
+        jpeg_flush(s);
 }
 
 static void jpeg_write_bits(W218xState *s, uint32_t value, uint32_t count) {
@@ -128,7 +141,7 @@ static void jpeg_write_magnitude(W218xState *s, int value) {
     jpeg_write_bits(s, value < 0 ? value - 1 : value, jpeg_get_magnitude_bits(value));
 }
 
-static void jpeg_transform(const uint8_t *pixels, uint32_t pitch, int *coefficients) {
+static void jpeg_transform(const uint8_t *pixels, uint32_t pitch, int level_shift, int *coefficients) {
     int rows[DCT_SIZE][DCT_SIZE];
     int row_shift = MATRIX_FRACTION_BITS - ROW_FRACTION_BITS;
     int column_shift = MATRIX_FRACTION_BITS + ROW_FRACTION_BITS;
@@ -137,7 +150,7 @@ static void jpeg_transform(const uint8_t *pixels, uint32_t pitch, int *coefficie
         for (uint32_t u = 0; u < DCT_SIZE; u++) {
             int sum = 1 << (row_shift - 1);
             for (uint32_t x = 0; x < DCT_SIZE; x++)
-                sum += DCT_MATRIX[u][x] * (pixels[y * pitch + x] - LEVEL_SHIFT);
+                sum += DCT_MATRIX[u][x] * (pixels[y * pitch + x] - level_shift);
             rows[y][u] = sum >> row_shift;
         }
     }
@@ -156,84 +169,163 @@ static int jpeg_quantize(int coefficient, uint8_t reciprocal) {
     return coefficient * reciprocal / (1 << RECIPROCAL_SHIFT);
 }
 
-static void jpeg_encode_block(
-    W218xState *s,
-    enum W218xJpegComponent component,
-    const uint8_t *pixels,
-    uint32_t pitch
-) {
-    enum W218xJpegTable table = component == W218X_JPEG_Y ? W218X_JPEG_TABLE_LUMA : W218X_JPEG_TABLE_CHROMA;
-    const uint8_t *reciprocals = s->jpeg.reciprocals[table];
-    int coefficients[W218X_JPEG_COEFFICIENTS];
-
-    jpeg_transform(pixels, pitch, coefficients);
-
-    int dc = jpeg_quantize(coefficients[0], reciprocals[0]);
+static void jpeg_encode_dc(W218xState *s, enum W218xJpegComponent component, int dc) {
     int difference = dc - s->jpeg.previous_dc[component];
+
     s->jpeg.previous_dc[component] = dc;
     jpeg_write_symbol(s, &DC_TABLE, jpeg_get_magnitude_bits(difference));
     jpeg_write_magnitude(s, difference);
+}
 
+static void jpeg_encode_ac(W218xState *s, const int *levels) {
     uint32_t zeros = 0;
+
     for (uint32_t i = 1; i < W218X_JPEG_COEFFICIENTS; i++) {
-        int value = jpeg_quantize(coefficients[ZIGZAG[i]], reciprocals[i]);
-        if (!value) {
+        if (!levels[i]) {
             zeros++;
             continue;
         }
         for (; zeros >= ZERO_RUN_LENGTH; zeros -= ZERO_RUN_LENGTH)
             jpeg_write_symbol(s, &AC_TABLE, AC_ZERO_RUN);
-        jpeg_write_symbol(s, &AC_TABLE, (zeros << 4) | jpeg_get_magnitude_bits(value));
-        jpeg_write_magnitude(s, value);
+        jpeg_write_symbol(s, &AC_TABLE, (zeros << 4) | jpeg_get_magnitude_bits(levels[i]));
+        jpeg_write_magnitude(s, levels[i]);
         zeros = 0;
     }
     if (zeros)
         jpeg_write_symbol(s, &AC_TABLE, AC_END_OF_BLOCK);
 }
 
-static void jpeg_publish_count(W218xState *s) {
-    s->mm[W218X_JM_JPEG_CNT / 4] = s->jpeg.stream_bytes / STREAM_ALIGN;
+static void jpeg_write_coefficient(W218xState *s, uint32_t zeros, int level) {
+    uint32_t code = (zeros << COEFFICIENT_RUN_SHIFT) | (level & COEFFICIENT_LEVEL_MASK);
+
+    jpeg_write_byte(s, code >> 8);
+    jpeg_write_byte(s, code);
 }
 
-void w218x_jpeg_encode_block_row(W218xState *s, const W218xImage *image) {
-    uint32_t chroma_pitch = image->width / 2;
+/*
+ * Measured on a W2182: the DC level, then every other level with the zeros before it. 16 zeros have their own code. A
+ * zero code ends the block unless its last level is not zero.
+ */
+static void jpeg_write_coefficients(W218xState *s, const int *levels) {
+    uint32_t zeros = 0;
 
-    for (uint32_t x = 0; x < image->width; x += BLOCK_PIXELS) {
-        for (uint32_t block = 0; block < 4; block++) {
-            uint32_t block_x = x + (block & 1) * DCT_SIZE;
-            uint32_t block_y = (block >> 1) * DCT_SIZE;
-            jpeg_encode_block(s, W218X_JPEG_Y, &image->y[block_y * image->width + block_x], image->width);
+    jpeg_write_coefficient(s, 0, levels[0]);
+    for (uint32_t i = 1; i < W218X_JPEG_COEFFICIENTS; i++) {
+        if (!levels[i]) {
+            zeros++;
+            continue;
         }
-        jpeg_encode_block(s, W218X_JPEG_CB, &image->u[x / 2], chroma_pitch);
-        jpeg_encode_block(s, W218X_JPEG_CR, &image->v[x / 2], chroma_pitch);
+        for (; zeros >= ZERO_RUN_LENGTH; zeros -= ZERO_RUN_LENGTH)
+            jpeg_write_coefficient(s, ZERO_RUN_LENGTH - 1, 0);
+        jpeg_write_coefficient(s, zeros, levels[i]);
+        zeros = 0;
     }
-    jpeg_publish_count(s);
+    if (zeros)
+        jpeg_write_coefficient(s, 0, 0);
 }
 
-void w218x_jpeg_start(W218xState *s) {
-    W218xJpeg *jpeg = &s->jpeg;
+static void jpeg_encode_block(
+    W218xState *s,
+    uint32_t mode,
+    enum W218xJpegComponent component,
+    const uint8_t *pixels,
+    uint32_t pitch
+) {
+    enum W218xJpegTable table = component == W218X_JPEG_Y ? W218X_JPEG_TABLE_LUMA : W218X_JPEG_TABLE_CHROMA;
+    const uint8_t *reciprocals = s->jpeg.latched_reciprocals[table];
+    int level_shift = mode == W218X_JM_CONTROL_JM_CTL_MODE_MPEG_DIFF_ENCODE ? 0 : LEVEL_SHIFT;
+    int coefficients[W218X_JPEG_COEFFICIENTS];
+    int levels[W218X_JPEG_COEFFICIENTS];
 
-    memset(jpeg->previous_dc, 0, sizeof(jpeg->previous_dc));
-    jpeg->bits = 0;
-    jpeg->bit_count = 0;
-    jpeg->buffer = w218x_rtdma_get_first_buffer(s, W218X_RTDMA_VP_WR);
-    jpeg->buffer_bytes = 0;
-    jpeg->stream_bytes = 0;
-    jpeg_publish_count(s);
+    jpeg_transform(pixels, pitch, level_shift, coefficients);
+    for (uint32_t i = 0; i < W218X_JPEG_COEFFICIENTS; i++)
+        levels[i] = jpeg_quantize(coefficients[ZIGZAG[i]], reciprocals[i]);
+
+    switch (mode) {
+        case W218X_JM_CONTROL_JM_CTL_MODE_JPEG_ENCODE:
+            jpeg_encode_dc(s, component, levels[0]);
+            jpeg_encode_ac(s, levels);
+            break;
+        case W218X_JM_CONTROL_JM_CTL_MODE_JPEG_ENCODE_DC:
+            jpeg_encode_dc(s, component, levels[0]);
+            break;
+        default:
+            jpeg_write_coefficients(s, levels);
+            break;
+    }
 }
 
-/* Measured on a W2182: bytes FF fill the stream up to a whole number of words before the end marker. */
-void w218x_jpeg_finish(W218xState *s) {
-    W218xJpeg *jpeg = &s->jpeg;
+static void jpeg_publish_count(W218xState *s) {
+    s->mm[W218X_JM_JPEG_CNT / 4] = s->jpeg.stream_bytes / WORD_BYTES;
+}
 
-    if (jpeg->bit_count)
-        jpeg_write_bits(s, UINT32_MAX, 8 - jpeg->bit_count);
-    while ((jpeg->stream_bytes + 2) % STREAM_ALIGN)
-        jpeg_write_byte(s, MARKER_PREFIX);
+static void jpeg_pad_byte(W218xState *s) {
+    if (s->jpeg.bit_count)
+        jpeg_write_bits(s, UINT32_MAX, 8 - s->jpeg.bit_count);
+}
+
+static void jpeg_write_marker(W218xState *s, uint8_t marker) {
     jpeg_write_byte(s, MARKER_PREFIX);
-    jpeg_write_byte(s, MARKER_END_OF_IMAGE);
+    jpeg_write_byte(s, marker);
+}
+
+static void jpeg_restart(W218xState *s, uint32_t number) {
+    jpeg_pad_byte(s);
+    jpeg_write_marker(s, MARKER_RESTART + number % MARKER_RESTART_NUMBERS);
+    memset(s->jpeg.previous_dc, 0, sizeof(s->jpeg.previous_dc));
+}
+
+static void jpeg_start_image(W218xState *s, uint32_t mode) {
+    s->jpeg.stream_bytes = 0;
+    if (mode == W218X_JM_CONTROL_JM_CTL_MODE_JPEG_ENCODE)
+        memset(s->jpeg.previous_dc, 0, sizeof(s->jpeg.previous_dc));
+}
+
+void w218x_jpeg_encode_mcu(W218xState *s, uint32_t index, const W218xMcu *mcu) {
+    uint32_t mode = jpeg_get_mode(s);
+    uint32_t restart_units = s->image_path.config.control & W218X_JM_CONTROL_JM_CTL_RESTART_FREQ;
+    uint32_t restart_mcus = (restart_units >> W218X_JM_CONTROL_JM_CTL_RESTART_FREQ_SHIFT) * RESTART_UNIT_MCUS;
+
+    if (!index) {
+        jpeg_start_image(s, mode);
+    } else if (mode == W218X_JM_CONTROL_JM_CTL_MODE_JPEG_ENCODE && restart_mcus && index % restart_mcus == 0) {
+        jpeg_restart(s, index / restart_mcus - 1);
+    }
+    for (uint32_t block = 0; block < LUMA_BLOCKS; block++) {
+        uint32_t offset = (block / 2) * DCT_SIZE * W218X_MCU_PIXELS + (block % 2) * DCT_SIZE;
+        jpeg_encode_block(s, mode, W218X_JPEG_Y, &mcu->luma[offset], W218X_MCU_PIXELS);
+    }
+    jpeg_encode_block(s, mode, W218X_JPEG_CB, mcu->chroma[0], DCT_SIZE);
+    jpeg_encode_block(s, mode, W218X_JPEG_CR, mcu->chroma[1], DCT_SIZE);
     jpeg_publish_count(s);
-    w218x_rtdma_finish_buffer(s, W218X_RTDMA_VP_WR, jpeg->buffer);
+}
+
+static bool jpeg_has_stream(uint32_t mode) {
+    return mode == W218X_JM_CONTROL_JM_CTL_MODE_JPEG_ENCODE || mode == W218X_JM_CONTROL_JM_CTL_MODE_JPEG_ENCODE_DC;
+}
+
+/*
+ * Measured on a W2182: bytes FF fill the stream up to a whole number of words before the end marker. The coefficient
+ * modes never end their image, so their last incomplete burst stays in the codec.
+ */
+bool w218x_jpeg_finish_image(W218xState *s) {
+    W218xJpeg *jpeg = &s->jpeg;
+    uint32_t mode = jpeg_get_mode(s);
+    bool has_end_marker = (s->image_path.config.control & W218X_JM_CONTROL_JM_CTL_ENABLE_EOI) != 0;
+
+    if (mode == W218X_JM_CONTROL_JM_CTL_MODE_JPEG_PREVIEW)
+        return true;
+    if (!jpeg_has_stream(mode))
+        return false;
+
+    jpeg_pad_byte(s);
+    while ((jpeg->stream_bytes + (has_end_marker ? MARKER_BYTES : 0)) % WORD_BYTES)
+        jpeg_write_byte(s, MARKER_PREFIX);
+    if (has_end_marker)
+        jpeg_write_marker(s, MARKER_END_OF_IMAGE);
+    jpeg_flush(s);
+    jpeg_publish_count(s);
+    return true;
 }
 
 /* The reciprocals arrive in zigzag order, the first one in the high byte. */
@@ -247,7 +339,23 @@ void w218x_jpeg_write_table(W218xState *s, uint32_t value) {
     jpeg->table_index = (jpeg->table_index + RECIPROCALS_PER_WRITE) % W218X_JPEG_COEFFICIENTS;
 }
 
+/* Measured on a W2182: a table written while a macroblock is encoded applies to the next one. */
+void w218x_jpeg_latch_tables(W218xState *s) {
+    memcpy(s->jpeg.latched_reciprocals, s->jpeg.reciprocals, sizeof(s->jpeg.reciprocals));
+}
+
+/* Measured on a W2182: JM_SOFT_RESET does not clear JM_JPEG_CNT. */
+void w218x_jpeg_reset_stream(W218xState *s) {
+    W218xJpeg *jpeg = &s->jpeg;
+
+    memset(jpeg->previous_dc, 0, sizeof(jpeg->previous_dc));
+    jpeg->bits = 0;
+    jpeg->bit_count = 0;
+    jpeg->burst_bytes = 0;
+}
+
 void w218x_jpeg_reset(W218xState *s) {
+    w218x_jpeg_reset_stream(s);
     s->jpeg.table_index = 0;
     s->jpeg.stream_bytes = 0;
     jpeg_publish_count(s);

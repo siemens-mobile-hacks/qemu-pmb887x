@@ -105,6 +105,7 @@ static void power_change_mode(W218xState *s, enum W218xPowerMode mode, int64_t t
     W218xPower *power = &s->power;
 
     w218x_engine_sync(s);
+    w218x_image_path_sync(s);
     if (mode != W218X_POWER_SUSPEND)
         w218x_display_sync(s);
     if (mode == power->mode)

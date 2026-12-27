@@ -10,6 +10,7 @@
 
 #define CHIP_MEMORY_SIZE 0x1000000
 #define SRAM_BASE 0x100000
+#define SRAM_ALIAS_MASK 0xFFFF
 #define SDRAM_BASE 0x800000
 #define LOCATION_UNIT_BITS 8
 #define SDRAM_COLUMN_MASK 0x1FF
@@ -160,6 +161,10 @@ uint8_t *w218x_get_memory(W218xState *s, uint32_t address, uint32_t size) {
         return size <= W218X_SDRAM_SIZE - cell ? &s->sdram[cell] : NULL;
     }
     return NULL;
+}
+
+const uint8_t *w218x_get_unmapped_memory(W218xState *s, uint32_t address) {
+    return &s->sram[address & SRAM_ALIAS_MASK];
 }
 
 void w218x_memory_written(W218xState *s, const uint8_t *memory, uint32_t size) {

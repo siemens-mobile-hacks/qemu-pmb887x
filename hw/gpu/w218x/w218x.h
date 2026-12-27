@@ -33,6 +33,11 @@ OBJECT_DECLARE_SIMPLE_TYPE(W218xState, W218X)
 #define W218X_HOST_FIFO_ENTRIES 18
 #define W218X_I2C_FIFO_BYTES 16
 #define W218X_JPEG_COEFFICIENTS 64
+#define W218X_JPEG_BURST_BYTES 16
+#define W218X_RTDMA_PLANES 3
+#define W218X_RTDMA_SEGMENTS 8
+#define W218X_MCU_PIXELS 16
+#define W218X_MCU_CHROMAS 2
 #define W218X_OVERLAY_BUFFERS 3
 #define W218X_AUDIO_QUEUE_ENTRIES 16
 #define W218X_AUDIO_FIFO_WORDS 16
@@ -103,24 +108,30 @@ typedef struct W218xEngine W218xEngine;
 typedef struct W218xGpio W218xGpio;
 typedef struct W218xGpioPin W218xGpioPin;
 typedef struct W218xI2c W218xI2c;
-typedef struct W218xImage W218xImage;
+typedef struct W218xImagePath W218xImagePath;
+typedef struct W218xImagePathConfig W218xImagePathConfig;
 typedef struct W218xJpeg W218xJpeg;
+typedef struct W218xMcu W218xMcu;
 typedef struct W218xMemoryMap W218xMemoryMap;
 typedef struct W218xMmLatch W218xMmLatch;
 typedef struct W218xLcdPads W218xLcdPads;
 typedef struct W218xOverlay W218xOverlay;
 typedef struct W218xOverlayConfig W218xOverlayConfig;
 typedef struct W218xPower W218xPower;
-typedef struct W218xPreview W218xPreview;
-typedef struct W218xPreviewConfig W218xPreviewConfig;
 typedef struct W218xReadBuffer W218xReadBuffer;
 typedef struct W218xRectangle W218xRectangle;
+typedef struct W218xReducedMcu W218xReducedMcu;
+typedef struct W218xRtdmaConfig W218xRtdmaConfig;
 typedef struct W218xRtdmaFifo W218xRtdmaFifo;
 typedef struct W218xRtdmaPlanes W218xRtdmaPlanes;
+typedef struct W218xRtdmaSegment W218xRtdmaSegment;
+typedef struct W218xRtdmaTransfer W218xRtdmaTransfer;
+typedef struct W218xScaler W218xScaler;
 typedef struct W218xScan W218xScan;
 typedef struct W218xScanPosition W218xScanPosition;
 typedef struct W218xTftCli W218xTftCli;
 typedef struct W218xVip W218xVip;
+typedef struct W218xZoomInput W218xZoomInput;
 
 /* A 32-bit register is accessed in two halfword cycles; the latch holds it between them. */
 struct W218xMmLatch {
@@ -453,8 +464,41 @@ struct W218xAudio {
 
 /* The buffers of an RTDMA channel that are finished and not read yet. */
 struct W218xRtdmaFifo {
-    uint8_t buffers[W218X_RTDMA_BUFFERS];
+    uint8_t entries[W218X_RTDMA_BUFFERS];
     uint32_t read_index;
+};
+
+/* The registers of a channel that a running image does not follow. */
+struct W218xRtdmaConfig {
+    uint32_t control;
+    uint32_t pointers[W218X_RTDMA_BUFFERS][W218X_RTDMA_PLANES];
+    uint32_t width;
+    uint32_t lines;
+    uint32_t block_width;
+    uint32_t block_lines;
+};
+
+/* Lines of a plane that lie in @buffer. A segment with first_line 0 starts the next plane. */
+struct W218xRtdmaSegment {
+    uint32_t buffer;
+    uint32_t first_line;
+    uint32_t lines;
+};
+
+/* A channel moves its planes block by block: all lines of a block in every plane, then the next block. */
+struct W218xRtdmaTransfer {
+    enum W218xRtdmaChannel channel;
+    W218xRtdmaConfig config;
+    W218xRtdmaSegment segments[W218X_RTDMA_SEGMENTS];
+    uint32_t segment_count;
+    uint32_t block_x;
+    uint32_t block_y;
+    uint32_t plane;
+    uint32_t line;
+    uint32_t column;
+    bool is_done;
+    bool is_discarded;
+    bool has_lost_data;
 };
 
 /* The planes of an RTDMA buffer; the chroma planes have half the pitch. */
@@ -486,59 +530,93 @@ struct W218xVip {
     uint32_t line_bytes;
     uint32_t line;
     uint32_t event_lines;
+    uint32_t event_kept_lines;
+    /* Of every so many lines the last one is dropped; 0 keeps all. */
+    uint32_t line_period;
     bool has_buffer;
     uint32_t buffer;
     uint32_t buffer_line;
 };
 
-/* One row of 16x16 blocks in the JPEG block. The chroma planes have half the width and @chroma_lines lines. */
-struct W218xImage {
-    uint8_t *y;
-    uint8_t *u;
-    uint8_t *v;
-    uint32_t width;
+/* A macroblock of 16x16 pixels; the chroma blocks have 8 pixels and @chroma_lines lines. */
+struct W218xMcu {
+    uint8_t luma[W218X_MCU_PIXELS * W218X_MCU_PIXELS];
+    uint8_t chroma[W218X_MCU_CHROMAS][W218X_MCU_PIXELS * W218X_MCU_PIXELS / 2];
     uint32_t chroma_lines;
 };
 
-/* The JPEG encoder: its quantizer tables and the stream that goes to the buffers of RTDMA channel 1. */
+struct W218xReducedMcu {
+    uint8_t luma[W218X_MCU_PIXELS * W218X_MCU_PIXELS];
+    uint8_t chroma[W218X_MCU_CHROMAS][W218X_MCU_PIXELS * W218X_MCU_PIXELS / 2];
+    uint32_t luma_size;
+    uint32_t chroma_size;
+};
+
+/* The last columns of the macroblock on the left, which the filters of the next one need. */
+struct W218xScaler {
+    uint8_t left_luma[W218X_MCU_PIXELS];
+    uint8_t left_chroma[W218X_MCU_CHROMAS][W218X_MCU_PIXELS];
+};
+
+/* The digital zoom enlarges @pixels input pixels and lines to 16; @control is DZ_CNTL. */
+struct W218xZoomInput {
+    const W218xRtdmaTransfer *source;
+    uint32_t control;
+    uint32_t pixels;
+    uint32_t end_line;
+};
+
+/* The JPEG encoder: its quantizer tables, the bits of the next byte and the bytes of the next burst. */
 struct W218xJpeg {
     uint8_t reciprocals[W218X_JPEG_TABLES][W218X_JPEG_COEFFICIENTS];
+    uint8_t latched_reciprocals[W218X_JPEG_TABLES][W218X_JPEG_COEFFICIENTS];
     uint32_t table_index;
     int previous_dc[W218X_JPEG_COMPONENTS];
     uint32_t bits;
     uint32_t bit_count;
-    uint32_t buffer;
-    uint32_t buffer_bytes;
+    uint8_t burst[W218X_JPEG_BURST_BYTES];
+    uint32_t burst_bytes;
     uint32_t stream_bytes;
 };
 
-/* Values of JM_CONTROL, DZ_CNTL and JM_IMAGE_CNTRL. */
-struct W218xPreviewConfig {
+struct W218xImagePathConfig {
     uint32_t control;
+    uint32_t output_options;
     uint32_t zoom;
+    uint32_t zoom_route;
     uint32_t image_size;
+    W218xRtdmaConfig source;
+    W218xRtdmaConfig output;
 };
 
 /*
- * The JPEG block between RTDMA channels 2 and 1 scales or encodes an image. It works on rows of 16x16 blocks, either on
- * an image in memory or on the buffers of the VIP as they fill. next_config replaces config when an image starts,
- * lines_ready counts the input lines that are not processed yet, row_end_ns is when the current block row is done.
+ * Channel 2 reads source planes, the JPEG block turns every macroblock into scaled pixels or a stream, and channel 1
+ * writes them. The three stages have their own image sizes. The source is one plane, a chain of images or the buffers
+ * of the VIP as they fill. next_config replaces config when a source plane starts. mcu counts the macroblocks of the
+ * image in the JPEG block; the one in progress ends at mcu_end_ns.
  */
-struct W218xPreview {
+struct W218xImagePath {
     QEMUTimer timer;
-    int64_t row_end_ns;
+    int64_t mcu_end_ns;
+    bool is_active;
+    bool is_processing;
+    bool is_broken;
     bool is_following_vip;
     bool is_vip_ended;
-    W218xPreviewConfig config;
-    W218xPreviewConfig next_config;
-    uint32_t lines_ready;
-    uint32_t row;
-    uint32_t fifo_buffer;
-    uint32_t fifo_line;
-    uint32_t fifo_line_end;
-    uint32_t fifo_buffer_lines[W218X_RTDMA_BUFFERS];
-    bool is_output_dropped;
+    W218xImagePathConfig config;
+    W218xImagePathConfig next_config;
+    W218xRtdmaTransfer source;
+    W218xRtdmaTransfer output;
+    W218xScaler scaler;
+    uint32_t filled_lines;
+    uint32_t mcu;
+    bool has_finished_image;
     uint32_t output_buffer;
+    bool is_first_output;
+    bool is_output_started;
+    bool has_lost_output;
+    bool has_held_image;
+    uint32_t held_buffer;
 };
 
 /* The decoded overlay registers. */
@@ -584,12 +662,14 @@ struct W218xState {
     W218xTftCli tft_cli;
     W218xOverlay overlay;
     W218xVip vip;
-    W218xPreview preview;
+    W218xImagePath image_path;
     W218xJpeg jpeg;
     W218xI2c i2c;
     W218xAudio audio;
     W218xRtdmaFifo rtdma_done;
+    /* Cleared by a start: the next filled buffer applies BUSY_INIT. */
     bool rtdma_has_filled[W218X_RTDMA_CHANNELS];
+    bool rtdma_has_finished[W218X_RTDMA_CHANNELS];
     uint8_t rtdma_interrupt_counts[W218X_RTDMA_CHANNELS];
     Clock *vip0clko;
     W218xCp cp;
@@ -660,6 +740,8 @@ void w218x_irq_update(W218xState *s);
 /* After a write of a register of the memory controller. */
 void w218x_memory_update(W218xState *s);
 uint8_t *w218x_get_memory(W218xState *s, uint32_t address, uint32_t size);
+/* Measured on a W2182: reads outside of the memories give the start of the SRAM. */
+const uint8_t *w218x_get_unmapped_memory(W218xState *s, uint32_t address);
 /* Must follow every write through a pointer of w218x_get_memory(): the media DSPs execute code from this memory. */
 void w218x_memory_written(W218xState *s, const uint8_t *memory, uint32_t size);
 void w218x_memory_clear(W218xState *s);
@@ -789,11 +871,14 @@ uint32_t w218x_rtdma_get_first_buffer(W218xState *s, enum W218xRtdmaChannel chan
 uint32_t w218x_rtdma_get_next_buffer(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffer);
 uint32_t w218x_rtdma_get_last_filled_buffer(W218xState *s, enum W218xRtdmaChannel channel);
 void w218x_rtdma_set_idle(W218xState *s, enum W218xRtdmaChannel channel, bool is_idle);
-void w218x_rtdma_finish_buffer(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffer);
-/* Counts a frame that found no free buffer. */
-void w218x_rtdma_drop_buffer(W218xState *s, enum W218xRtdmaChannel channel);
+void w218x_rtdma_count_frame(W218xState *s, enum W218xRtdmaChannel channel);
+/* Reports a finished buffer in the status, the interrupts and DONE_FIFO. */
+void w218x_rtdma_publish_buffer(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffer);
+void w218x_rtdma_mark_busy(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffer);
+bool w218x_rtdma_is_busy(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffer);
+W218xRtdmaConfig w218x_rtdma_read_config(W218xState *s, enum W218xRtdmaChannel channel);
 /* Moves @buffer to the first free one from there on; false, with @buffer unchanged, if the frame is dropped. */
-bool w218x_rtdma_find_buffer(W218xState *s, enum W218xRtdmaChannel channel, uint32_t *buffer);
+bool w218x_rtdma_find_capture_buffer(W218xState *s, uint32_t *buffer);
 void w218x_rtdma_release_buffers(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffers);
 /* A new channel configuration releases every buffer and applies its BUSY_INIT to the first filled one. */
 void w218x_rtdma_release_all(W218xState *s, enum W218xRtdmaChannel channel);
@@ -803,24 +888,54 @@ void w218x_rtdma_acknowledge(W218xState *s, enum W218xRtdmaChannel channel, uint
 void w218x_rtdma_reset(W218xState *s, enum W218xRtdmaChannel channel);
 void w218x_rtdma_reset_counters(W218xState *s);
 
+void w218x_rtdma_transfer_start(
+    W218xRtdmaTransfer *transfer,
+    enum W218xRtdmaChannel channel,
+    const W218xRtdmaConfig *config
+);
+/* Return the bytes moved, less than @size when the planes end. */
+uint32_t w218x_rtdma_transfer_write(W218xState *s, W218xRtdmaTransfer *transfer, const uint8_t *data, uint32_t size);
+uint32_t w218x_rtdma_transfer_read(W218xState *s, W218xRtdmaTransfer *transfer, uint8_t *data, uint32_t size);
+/* Reads a part of a line without moving the transfer. */
+void w218x_rtdma_transfer_read_line(
+    W218xState *s,
+    const W218xRtdmaTransfer *transfer,
+    uint32_t plane,
+    uint32_t line,
+    uint32_t first_byte,
+    uint8_t *data,
+    uint32_t size
+);
+void w218x_rtdma_transfer_advance_block(W218xRtdmaTransfer *transfer);
+
 void w218x_vip_write_capture_control(W218xState *s, uint32_t value);
 void w218x_vip_reset(W218xState *s);
 void w218x_vip_init(W218xState *s);
 
-void w218x_preview_start(W218xState *s);
-bool w218x_preview_is_busy(W218xState *s);
-void w218x_preview_handle_vip_start(W218xState *s);
-void w218x_preview_handle_vip_frame(W218xState *s);
-void w218x_preview_handle_vip_end(W218xState *s);
-bool w218x_preview_has_unread_lines(W218xState *s, uint32_t buffer, uint32_t lines);
-void w218x_preview_handle_vip_buffer(W218xState *s, uint32_t buffer, uint32_t lines);
-void w218x_preview_reset(W218xState *s);
-void w218x_preview_init(W218xState *s);
+void w218x_scaler_enlarge(W218xState *s, const W218xZoomInput *input, W218xMcu *mcu);
+void w218x_scaler_halve_chroma(W218xMcu *mcu, bool is_enlarged);
+W218xReducedMcu w218x_scaler_reduce(W218xScaler *scaler, const W218xMcu *mcu, uint32_t shift, bool is_line_start);
+
+void w218x_image_path_start(W218xState *s);
+/* Brings the path to the current guest time; must precede every access that a running image can observe. */
+void w218x_image_path_sync(W218xState *s);
+void w218x_image_path_write_output(W218xState *s, const uint8_t *data, uint32_t size);
+void w218x_image_path_handle_vip_start(W218xState *s);
+void w218x_image_path_handle_vip_frame(W218xState *s);
+void w218x_image_path_handle_vip_end(W218xState *s);
+bool w218x_image_path_has_unread_lines(W218xState *s, uint32_t buffer, uint32_t lines);
+void w218x_image_path_handle_vip_buffer(W218xState *s, uint32_t buffer);
+void w218x_image_path_reset_codec(W218xState *s);
+void w218x_image_path_reset(W218xState *s);
+void w218x_image_path_init(W218xState *s);
 
 void w218x_jpeg_write_table(W218xState *s, uint32_t value);
-void w218x_jpeg_start(W218xState *s);
-void w218x_jpeg_encode_block_row(W218xState *s, const W218xImage *image);
-void w218x_jpeg_finish(W218xState *s);
+/* Takes the written tables for the next macroblock. */
+void w218x_jpeg_latch_tables(W218xState *s);
+void w218x_jpeg_encode_mcu(W218xState *s, uint32_t index, const W218xMcu *mcu);
+/* False if the mode never ends an image. */
+bool w218x_jpeg_finish_image(W218xState *s);
+void w218x_jpeg_reset_stream(W218xState *s);
 void w218x_jpeg_reset(W218xState *s);
 
 void w218x_cli_start(W218xState *s);

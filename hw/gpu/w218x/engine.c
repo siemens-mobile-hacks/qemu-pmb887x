@@ -88,7 +88,7 @@ uint32_t w218x_engine_read_status(W218xState *s) {
         status |= W218X_RBBM_STATUS_CF_PIPE_BUSY;
     if (fifo->wait_conditions)
         status |= W218X_RBBM_STATUS_ENG_EV_BUSY;
-    if (w218x_preview_is_busy(s))
+    if (s->image_path.is_processing)
         status |= W218X_RBBM_STATUS_JM_BUSY;
     return status;
 }

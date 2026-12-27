@@ -25,19 +25,95 @@ static bool vip_sees_frames(W218xState *s) {
     return (port & W218X_VIP_PORT_CONF_INPUT_EN) && !(port & W218X_VIP_PORT_CONF_FORMAT) && vip_is_routed_to_memory(s);
 }
 
+/* The period of a decimation code: the last line or pixel of every period is dropped, 0 keeps all. */
+static uint32_t vip_get_decimation_period(uint32_t code) {
+    static const uint8_t periods[] = { 0, 3, 5, 2, 7, 9, 0, 0 };
+
+    return periods[code];
+}
+
+static bool vip_has_separate_decimation(W218xState *s) {
+    return (s->mm[W218X_VIP_CAPTURE_CONF / 4] & W218X_VIP_CAPTURE_CONF_SEPARATE_DECIMATION) != 0;
+}
+
+static uint32_t vip_get_line_period(W218xState *s) {
+    uint32_t conf = s->mm[W218X_VIP_CAPTURE_CONF / 4];
+
+    if (vip_has_separate_decimation(s)) {
+        return vip_get_decimation_period(
+            (conf & W218X_VIP_CAPTURE_CONF_V_DECIMATION) >> W218X_VIP_CAPTURE_CONF_V_DECIMATION_SHIFT);
+    }
+    return vip_get_decimation_period(
+        (conf & W218X_VIP_CAPTURE_CONF_DECIMATION) >> W218X_VIP_CAPTURE_CONF_DECIMATION_SHIFT);
+}
+
+static uint32_t vip_get_pixel_period(W218xState *s) {
+    uint32_t conf = s->mm[W218X_VIP_CAPTURE_CONF / 4];
+
+    if (vip_has_separate_decimation(s)) {
+        return vip_get_decimation_period(
+            (conf & W218X_VIP_CAPTURE_CONF_H_DECIMATION) >> W218X_VIP_CAPTURE_CONF_H_DECIMATION_SHIFT);
+    }
+    return vip_get_line_period(s);
+}
+
+static bool vip_is_dropped(uint32_t index, uint32_t period) {
+    return period && index % period == period - 1;
+}
+
 static uint32_t vip_get_plane_lines(W218xState *s) {
     return w218x_rtdma_get_planes(s, W218X_RTDMA_VIP, s->vip.buffer).lines;
 }
 
 static void vip_schedule_lines(W218xState *s) {
     W218xVip *vip = &s->vip;
-    uint32_t buffer_lines_left = vip_get_plane_lines(s) - vip->buffer_line;
+    uint32_t kept_lines_max = vip_get_plane_lines(s) - vip->buffer_line;
+    uint32_t event_lines_max = MIN(LINES_PER_EVENT, vip->lines - vip->line);
     uint32_t end_line;
 
-    vip->event_lines = MIN(MIN(LINES_PER_EVENT, vip->lines - vip->line), buffer_lines_left);
+    vip->line_period = vip_get_line_period(s);
+    vip->event_lines = 0;
+    vip->event_kept_lines = 0;
+    while (vip->event_lines < event_lines_max && vip->event_kept_lines < kept_lines_max) {
+        if (!vip_is_dropped(vip->line + vip->event_lines, vip->line_period))
+            vip->event_kept_lines++;
+        vip->event_lines++;
+    }
     end_line = vip->signals.first_active_line + vip->first_line + vip->line + vip->event_lines;
     timer_mod(&vip->line_timer, vip->frame_start_ns +
         muldiv64((uint64_t) end_line * vip->signals.line_pclks, NANOSECONDS_PER_SECOND, vip->signals.pclk_hz));
+}
+
+/* That a pair of the remaining pixels takes the chroma of its first pixel is an assumption. */
+static uint32_t vip_drop_pixels(uint8_t *line, uint32_t bytes, uint32_t period) {
+    uint32_t kept = 0;
+
+    for (uint32_t pixel = 0; pixel < bytes / BYTES_PER_PIXEL; pixel++) {
+        if (vip_is_dropped(pixel, period))
+            continue;
+        const uint8_t *source = &line[pixel / 2 * PIXEL_PAIR_BYTES];
+        uint8_t *pair = &line[kept / 2 * PIXEL_PAIR_BYTES];
+        uint8_t luma = source[pixel % 2 * BYTES_PER_PIXEL + 1];
+        if (kept % 2 == 0) {
+            pair[0] = source[0];
+            pair[2] = source[2];
+        }
+        pair[kept % 2 * BYTES_PER_PIXEL + 1] = luma;
+        kept++;
+    }
+    return ROUND_UP(kept, 2) * BYTES_PER_PIXEL;
+}
+
+static uint32_t vip_decimate_line(W218xState *s, uint8_t *line, uint32_t bytes) {
+    bool is_halved = vip_has_separate_decimation(s) &&
+        (s->mm[W218X_VIP_CAPTURE_CONF / 4] & W218X_VIP_CAPTURE_CONF_H_HALVE);
+    uint32_t period = vip_get_pixel_period(s);
+
+    if (is_halved)
+        bytes = vip_drop_pixels(line, bytes, 2);
+    if (period)
+        bytes = vip_drop_pixels(line, bytes, period);
+    return bytes;
 }
 
 /* Turns the camera bytes Cb Y0 Cr Y1 into blocks of Y, Cb and Cr. */
@@ -58,8 +134,13 @@ static void vip_convert_line(const uint8_t *in, uint8_t *out, uint32_t bytes, ui
     }
 }
 
-static void vip_write_packed_line(W218xState *s, const W218xRtdmaPlanes *planes, const uint8_t *stream) {
-    uint32_t size = MIN(s->vip.line_bytes, planes->width * BYTES_PER_PIXEL);
+static void vip_write_packed_line(
+    W218xState *s,
+    const W218xRtdmaPlanes *planes,
+    const uint8_t *stream,
+    uint32_t bytes
+) {
+    uint32_t size = MIN(bytes, planes->width * BYTES_PER_PIXEL);
     uint8_t *memory = w218x_get_memory(s, planes->y + s->vip.buffer_line * planes->pitch, size);
 
     if (memory) {
@@ -68,8 +149,13 @@ static void vip_write_packed_line(W218xState *s, const W218xRtdmaPlanes *planes,
     }
 }
 
-static void vip_write_planar_line(W218xState *s, const W218xRtdmaPlanes *planes, const uint8_t *stream) {
-    uint32_t units = MIN(s->vip.line_bytes / PLANE_UNIT_BYTES, planes->width / PLANE_UNIT_PIXELS);
+static void vip_write_planar_line(
+    W218xState *s,
+    const W218xRtdmaPlanes *planes,
+    const uint8_t *stream,
+    uint32_t bytes
+) {
+    uint32_t units = MIN(bytes / PLANE_UNIT_BYTES, planes->width / PLANE_UNIT_PIXELS);
     uint32_t chroma_bytes = PLANE_UNIT_PIXELS / 2;
     uint32_t chroma_offset = s->vip.buffer_line * planes->pitch / 2;
     uint8_t *y = w218x_get_memory(s, planes->y + s->vip.buffer_line * planes->pitch, units * PLANE_UNIT_PIXELS);
@@ -90,42 +176,42 @@ static void vip_write_planar_line(W218xState *s, const W218xRtdmaPlanes *planes,
     w218x_memory_written(s, v, units * chroma_bytes);
 }
 
-static void vip_capture_line(W218xState *s, uint8_t *stream) {
+static void vip_capture_line(W218xState *s, uint8_t *line, uint8_t *stream) {
     W218xVip *vip = &s->vip;
     uint32_t plane_layout = s->mm[W218X_RTDMA_VIP_BUF / 4] & W218X_RTDMA_VIP_BUF_NUM_OF_PLANES;
     W218xRtdmaPlanes planes = w218x_rtdma_get_planes(s, W218X_RTDMA_VIP, vip->buffer);
     size_t source_line = (size_t) (vip->first_line + vip->line) * vip->signals.active_width * BYTES_PER_PIXEL;
-    const uint8_t *source = &vip->data[source_line + vip->first_byte];
+    uint32_t bytes;
 
+    memcpy(line, &vip->data[source_line + vip->first_byte], vip->line_bytes);
+    bytes = vip_decimate_line(s, line, vip->line_bytes);
     /* Measured on a W2182: BUF_MODE 0 keeps the byte order of the camera. */
     if (s->mm[W218X_VIP_CAPTURE_CONF / 4] & W218X_VIP_CAPTURE_CONF_BUF_MODE) {
         bool has_large_blocks = (s->mm[W218X_VIP_FIFO_CNTL / 4] & W218X_VIP_FIFO_CNTL_BLOCK_SIZE) != 0;
         uint32_t block_pixels = has_large_blocks ? STREAM_BLOCK_PIXELS_MAX : STREAM_BLOCK_PIXELS_MAX / 2;
 
-        vip_convert_line(source, stream, vip->line_bytes, block_pixels);
+        vip_convert_line(line, stream, bytes, block_pixels);
     } else {
-        memcpy(stream, source, vip->line_bytes);
+        memcpy(stream, line, bytes);
     }
     if (plane_layout == W218X_RTDMA_VIP_BUF_NUM_OF_PLANES_PLANAR) {
-        vip_write_planar_line(s, &planes, stream);
+        vip_write_planar_line(s, &planes, stream, bytes);
     } else {
-        vip_write_packed_line(s, &planes, stream);
+        vip_write_packed_line(s, &planes, stream, bytes);
     }
 }
 
 static void vip_finish_buffer(W218xState *s) {
     W218xVip *vip = &s->vip;
     uint32_t buffer = vip->buffer;
-    uint32_t lines = vip->buffer_line;
 
     vip->buffer_line = 0;
-    if (!vip->has_buffer) {
-        w218x_rtdma_drop_buffer(s, W218X_RTDMA_VIP);
+    w218x_rtdma_count_frame(s, W218X_RTDMA_VIP);
+    if (!vip->has_buffer)
         return;
-    }
     vip->buffer = w218x_rtdma_get_next_buffer(s, W218X_RTDMA_VIP, buffer);
-    w218x_rtdma_finish_buffer(s, W218X_RTDMA_VIP, buffer);
-    w218x_preview_handle_vip_buffer(s, buffer, lines);
+    w218x_rtdma_publish_buffer(s, W218X_RTDMA_VIP, buffer);
+    w218x_image_path_handle_vip_buffer(s, buffer);
 }
 
 static void vip_finish_frame(W218xState *s) {
@@ -134,34 +220,37 @@ static void vip_finish_frame(W218xState *s) {
     if (!s->vip.is_started || is_one_frame) {
         s->vip.is_started = false;
         w218x_rtdma_set_idle(s, W218X_RTDMA_VIP, true);
-        w218x_preview_handle_vip_end(s);
+        w218x_image_path_handle_vip_end(s);
     }
     /* The released commands can start the next capture. */
     w218x_command_fifo_release(s, W218X_WAIT_UNTIL_WAIT_RTDMA_VIP_WRITE_IDLE);
 }
 
 static void vip_capture_lines(W218xState *s) {
-    g_autofree uint8_t *stream = g_malloc0(s->vip.line_bytes);
+    W218xVip *vip = &s->vip;
+    g_autofree uint8_t *line = g_malloc0(vip->line_bytes + PIXEL_PAIR_BYTES);
+    g_autofree uint8_t *stream = g_malloc0(vip->line_bytes + PIXEL_PAIR_BYTES);
 
-    for (uint32_t i = 0; i < s->vip.event_lines; i++) {
-        if (s->vip.has_buffer)
-            vip_capture_line(s, stream);
-        s->vip.line++;
-        s->vip.buffer_line++;
+    for (uint32_t i = 0; i < vip->event_lines; i++, vip->line++) {
+        if (vip_is_dropped(vip->line, vip->line_period))
+            continue;
+        if (vip->has_buffer)
+            vip_capture_line(s, line, stream);
+        vip->buffer_line++;
     }
 }
 
-/* Measured on a W2182: the capture loses the lines that would replace lines the preview scaler has not read yet. */
+/* Measured on a W2182: the capture loses the lines that would replace lines the image path has not read yet. */
 static void vip_handle_lines(void *opaque) {
     W218xState *s = opaque;
     W218xVip *vip = &s->vip;
 
     bool is_buffer_start = vip->buffer_line == 0;
     if (is_buffer_start)
-        vip->has_buffer = w218x_rtdma_find_buffer(s, W218X_RTDMA_VIP, &vip->buffer);
+        vip->has_buffer = w218x_rtdma_find_capture_buffer(s, &vip->buffer);
 
     bool can_overwrite_lines = is_buffer_start && vip->has_buffer;
-    if (can_overwrite_lines && w218x_preview_has_unread_lines(s, vip->buffer, vip->event_lines)) {
+    if (can_overwrite_lines && w218x_image_path_has_unread_lines(s, vip->buffer, vip->event_kept_lines)) {
         vip->line += vip->event_lines;
     } else {
         vip_capture_lines(s);
@@ -196,7 +285,7 @@ static void vip_start_frame(W218xState *s) {
     W218xVip *vip = &s->vip;
 
     vip_latch_window(s);
-    w218x_preview_handle_vip_frame(s);
+    w218x_image_path_handle_vip_frame(s);
     vip->line = 0;
     vip->buffer_line = 0;
     if (vip->lines)
@@ -241,7 +330,7 @@ static void vip_start(W218xState *s) {
     vip->buffer_line = 0;
     timer_del(&vip->line_timer);
     w218x_rtdma_set_idle(s, W218X_RTDMA_VIP, false);
-    w218x_preview_handle_vip_start(s);
+    w218x_image_path_handle_vip_start(s);
     if (s->mm[W218X_RTDMA_VIP_BUF / 4] & W218X_RTDMA_VIP_BUF_BUF_FORMAT)
         DEBUG_UNIMP(&s->dbg, "VIP capture to buffer format %08X\n", s->mm[W218X_RTDMA_VIP_BUF / 4]);
 }
@@ -254,7 +343,7 @@ static void vip_stop(W218xState *s) {
     s->vip.is_started = false;
     if (timer_pending(&s->vip.line_timer))
         return;
-    w218x_preview_handle_vip_end(s);
+    w218x_image_path_handle_vip_end(s);
     if (s->vip.has_source) {
         s->vip.is_stopping = true;
     } else {
