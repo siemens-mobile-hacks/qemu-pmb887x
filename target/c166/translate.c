@@ -738,14 +738,15 @@ static TCGv_i32 pop(void) {
     return value;
 }
 
-/* A stack overflow cancels the call: the trap returns behind it. */
-static void push_return_ip(DisasContext *ctx) {
+static void push_return_ip(DisasContext *ctx, TCGv_i32 target) {
+    bool is_jump_first = ctx->env->model->jumps_before_overflow_trap;
+
     push(tcg_constant_i32(ctx->next_pc & 0xFFFF));
-    check_stack_limit(ctx, C166_TFR_STKOF, tcg_constant_i32(ctx->next_pc));
+    check_stack_limit(ctx, C166_TFR_STKOF, is_jump_first ? target : tcg_constant_i32(ctx->next_pc));
 }
 
 static void call(DisasContext *ctx, uint32_t target) {
-    push_return_ip(ctx);
+    push_return_ip(ctx, tcg_constant_i32(target));
     jump(ctx, 0, target);
 }
 
@@ -1633,10 +1634,12 @@ static bool trans_CALLR(DisasContext *ctx, arg_CALLR *a) {
 }
 
 static bool trans_CALLS(DisasContext *ctx, arg_CALLS *a) {
+    uint32_t target = c166_make_pc(a->seg, a->target);
+
     push(tcg_constant_i32(ctx->next_pc >> 16));
-    push_return_ip(ctx);
+    push_return_ip(ctx, tcg_constant_i32(target));
     set_segment(a->seg);
-    jump(ctx, 0, c166_make_pc(a->seg, a->target));
+    jump(ctx, 0, target);
     return true;
 }
 
@@ -1646,7 +1649,7 @@ static bool trans_CALLI(DisasContext *ctx, arg_CALLI *a) {
     TCGv_i32 target = indirect_target(ctx, load_gpr(a->n));
 
     begin_uncounted_jump(ctx);
-    push_return_ip(ctx);
+    push_return_ip(ctx, target);
     jump_indirect(ctx, target);
     skip_end(ctx, condition, skipped);
     return true;

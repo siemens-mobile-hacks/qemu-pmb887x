@@ -133,6 +133,10 @@ struct C166Model {
     bool has_writable_mulip;
     /* A taken JB, JNB, JBC, JNBS, CALLA or CALLI does not count in an ATOMIC or EXT sequence. */
     bool skips_taken_jumps;
+    /* A stack overflow in a call traps after the jump, otherwise it cancels the call. */
+    bool jumps_before_overflow_trap;
+    /* An arithmetic change of SP traps after two more instructions, otherwise after one. */
+    bool delays_sp_trap;
     /* Zero without the register CPUID. */
     uint16_t cpuid;
 };
@@ -241,9 +245,10 @@ typedef struct CPUArchState {
     bool is_muldiv_active;
     uint8_t insn_length;
 
-    /* Stack traps of an explicit SP change, raised one instruction later. */
+    /* Stack traps of an explicit SP change, raised after the given number of instructions. */
     uint32_t delayed_tfr;
     uint32_t delayed_tfr_pc;
+    uint32_t delayed_tfr_insns;
 
     /* A PSW write through memory takes effect after the flags of its instruction. */
     bool is_psw_pending;

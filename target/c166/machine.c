@@ -90,6 +90,7 @@ const VMStateDescription vmstate_c166_cpu = {
         VMSTATE_BOOL(env.is_muldiv_active, C166CPU),
         VMSTATE_UINT32(env.delayed_tfr, C166CPU),
         VMSTATE_UINT32(env.delayed_tfr_pc, C166CPU),
+        VMSTATE_UINT32(env.delayed_tfr_insns, C166CPU),
         VMSTATE_BOOL(env.is_psw_pending, C166CPU),
         VMSTATE_UINT32(env.pending_psw, C166CPU),
         VMSTATE_UINT32(env.nesting, C166CPU),

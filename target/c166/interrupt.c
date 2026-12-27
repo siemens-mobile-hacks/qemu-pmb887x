@@ -172,12 +172,16 @@ bool c166_cpu_exec_interrupt(CPUState *cs, int interrupt_request) {
         return false;
     c166_commit_pending_psw(env);
 
+    if (env->delayed_tfr_insns && env->pc != env->delayed_tfr_pc) {
+        env->delayed_tfr_pc = env->pc;
+        env->delayed_tfr_insns--;
+    }
     if (locked_insns && !is_class_b_trap_waiting(env)) {
-        postpone_requests(cs, locked_insns);
+        postpone_requests(cs, env->delayed_tfr_insns ? 1 : locked_insns);
         return false;
     }
     if (env->delayed_tfr) {
-        if (env->pc == env->delayed_tfr_pc) {
+        if (env->delayed_tfr_insns) {
             postpone_requests(cs, 1);
             return false;
         }
@@ -244,15 +248,18 @@ void HELPER(raise_stack_trap)(CPUC166State *env, uint32_t flag) {
 
     cpu_restore_state(cs, GETPC());
     env->pc = pc;
+    env->csp = pc >> 16;
     env->ext_state = ext_state;
     env->tfr |= flag;
+    if (pc & 1)
+        raise_class_b(env, C166_TFR_ILLINA, pc, pc & ~1);
     bql_lock();
     c166_update_interrupt(env);
     bql_unlock();
     cpu_loop_exit(cs);
 }
 
-/* An explicit SP change traps after the next instruction. */
+/* An explicit SP change does not trap at once. */
 void HELPER(check_sp_change)(CPUC166State *env, uint32_t flag, uint32_t next_pc) {
     bool is_exceeded = flag == C166_TFR_STKOF ? env->sp < env->stkov : env->sp > env->stkun;
 
@@ -262,6 +269,7 @@ void HELPER(check_sp_change)(CPUC166State *env, uint32_t flag, uint32_t next_pc)
     BQL_LOCK_GUARD();
     env->delayed_tfr |= flag;
     env->delayed_tfr_pc = next_pc;
+    env->delayed_tfr_insns = env->model->delays_sp_trap ? 2 : 1;
     c166_update_interrupt(env);
 }
 
