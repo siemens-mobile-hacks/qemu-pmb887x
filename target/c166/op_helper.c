@@ -49,10 +49,10 @@ static void multiply_unsigned(CPUC166State *env, uint32_t a, uint32_t b) {
     set_product(env, product, product > 0xFFFF);
 }
 
-static void set_quotient(CPUC166State *env, uint32_t quotient, uint32_t remainder) {
+static void set_quotient(CPUC166State *env, uint32_t quotient, uint32_t remainder, bool is_overflow) {
     env->mdl = quotient & 0xFFFF;
     env->mdh = remainder & 0xFFFF;
-    set_muldiv_flags(env, env->mdl, env->mdl, false);
+    set_muldiv_flags(env, env->mdl, env->mdl, is_overflow);
 }
 
 /* A division that fails leaves MD unchanged and sets only V. */
@@ -64,7 +64,7 @@ static void divide_signed(CPUC166State *env, int64_t dividend, int16_t divisor) 
     if (divisor == 0 || dividend / divisor != (int16_t) (dividend / divisor)) {
         set_division_error(env);
     } else {
-        set_quotient(env, dividend / divisor, dividend % divisor);
+        set_quotient(env, dividend / divisor, dividend % divisor, false);
     }
 }
 
@@ -72,16 +72,29 @@ static void divide_unsigned(CPUC166State *env, uint32_t dividend, uint32_t divis
     if (divisor == 0 || dividend / divisor > 0xFFFF) {
         set_division_error(env);
     } else {
-        set_quotient(env, dividend / divisor, dividend % divisor);
+        set_quotient(env, dividend / divisor, dividend % divisor, false);
     }
 }
 
-/* 0x8000 / -1 wraps to 0x8000 without an overflow. */
+/* The quotient of 0x8000 / -1 wraps to 0x8000. */
 static void divide_signed_word(CPUC166State *env, int16_t dividend, int16_t divisor) {
-    if (divisor == 0) {
-        set_division_error(env);
+    bool stores_invalid = env->model->stores_invalid_quotient;
+
+    if (divisor != 0) {
+        int quotient = dividend / divisor;
+        set_quotient(env, quotient, dividend % divisor, stores_invalid && quotient > INT16_MAX);
+    } else if (stores_invalid) {
+        set_quotient(env, dividend < 0 ? 1 : -1, dividend, true);
     } else {
-        set_quotient(env, dividend / divisor, dividend % divisor);
+        set_division_error(env);
+    }
+}
+
+static void divide_unsigned_word(CPUC166State *env, uint32_t dividend, uint32_t divisor) {
+    if (divisor == 0 && env->model->stores_invalid_quotient) {
+        set_quotient(env, 0xFFFF, dividend, true);
+    } else {
+        divide_unsigned(env, dividend, divisor);
     }
 }
 
@@ -99,7 +112,7 @@ static void execute_muldiv(CPUC166State *env, enum C166MuldivOp op, uint32_t a, 
             divide_signed_word(env, env->mdl, a);
             break;
         case C166_DIVU:
-            divide_unsigned(env, env->mdl, a);
+            divide_unsigned_word(env, env->mdl, a);
             break;
         case C166_DIVL:
             divide_signed(env, (int32_t) md, a);

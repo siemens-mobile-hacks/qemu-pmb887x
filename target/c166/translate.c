@@ -820,8 +820,8 @@ static void check_sp_change(DisasContext *ctx, enum C166AluOp op) {
     ctx->base.is_jmp = DISAS_UPDATE;
 }
 
-static bool execute_alu_gpr(DisasContext *ctx, enum C166AluOp op, uint32_t n, TCGv_i32 b, bool is_byte) {
-    TCGv_i32 result = execute_alu(ctx, op, load_gpr_sized(n, is_byte), b, is_byte);
+static bool execute_alu_gpr(DisasContext *ctx, enum C166AluOp op, uint32_t n, TCGv_i32 a, TCGv_i32 b, bool is_byte) {
+    TCGv_i32 result = execute_alu(ctx, op, a, b, is_byte);
 
     if (op != ALU_CMP)
         store_gpr_sized(n, result, is_byte);
@@ -849,25 +849,30 @@ static TCGv_i32 immediate(uint32_t value, bool is_byte) {
 }
 
 static bool trans_ALU_rr(DisasContext *ctx, arg_ALU_rr *a) {
-    return execute_alu_gpr(ctx, a->op, a->n, load_gpr_sized(a->m, a->byte), a->byte);
+    TCGv_i32 value = load_gpr_sized(a->n, a->byte);
+
+    return execute_alu_gpr(ctx, a->op, a->n, value, load_gpr_sized(a->m, a->byte), a->byte);
 }
 
 static bool trans_ALU_rd(DisasContext *ctx, arg_ALU_rd *a) {
-    return execute_alu_gpr(ctx, a->op, a->n, tcg_constant_i32(a->imm), a->byte);
+    return execute_alu_gpr(ctx, a->op, a->n, load_gpr_sized(a->n, a->byte), tcg_constant_i32(a->imm), a->byte);
 }
 
 static bool trans_ALU_rind(DisasContext *ctx, arg_ALU_rind *a) {
+    TCGv_i32 value = load_gpr_sized(a->n, a->byte);
     TCGv_i32 b = load_data(extend_pointer(ctx, load_gpr(a->m)), a->byte);
 
-    return execute_alu_gpr(ctx, a->op, a->n, b, a->byte);
+    return execute_alu_gpr(ctx, a->op, a->n, value, b, a->byte);
 }
 
+/* The pointer can be the destination too: the result of its old value replaces the advanced one. */
 static bool trans_ALU_rpost(DisasContext *ctx, arg_ALU_rpost *a) {
+    TCGv_i32 value = load_gpr_sized(a->n, a->byte);
     TCGv_i32 pointer = load_gpr(a->m);
     TCGv_i32 b = load_data(extend_pointer(ctx, pointer), a->byte);
 
     advance_pointer(a->m, pointer, operand_size(a->byte));
-    return execute_alu_gpr(ctx, a->op, a->n, b, a->byte);
+    return execute_alu_gpr(ctx, a->op, a->n, value, b, a->byte);
 }
 
 static bool trans_ALU_rm(DisasContext *ctx, arg_ALU_rm *a) {
@@ -1169,6 +1174,8 @@ static bool replace_field(DisasContext *ctx, uint32_t bitoff, uint32_t mask, uin
     ShortOperand operand = decode_bitoff(ctx, bitoff);
     TCGv_i32 result = tcg_temp_new_i32();
 
+    if (ctx->env->model->masks_field_data)
+        data &= mask;
     tcg_gen_andi_i32(result, load_short(ctx, operand), ~mask);
     tcg_gen_ori_i32(result, result, data);
     select_destination(ctx, operand);
@@ -1367,10 +1374,15 @@ static bool trans_MOV_ii(DisasContext *ctx, arg_MOV_ii *a) {
 }
 
 static bool trans_MOV_posti(DisasContext *ctx, arg_MOV_posti *a) {
+    bool is_pointer_first = ctx->env->model->advances_pointer_first;
+    TCGv_i32 value = load_data(extend_pointer(ctx, load_gpr(a->m)), a->byte);
     TCGv_i32 pointer = load_gpr(a->n);
 
-    trans_MOV_ii(ctx, a);
-    advance_pointer(a->n, pointer, operand_size(a->byte));
+    if (is_pointer_first)
+        advance_pointer(a->n, pointer, operand_size(a->byte));
+    move_to_memory(ctx, extend_pointer(ctx, pointer), value, a->byte);
+    if (!is_pointer_first)
+        advance_pointer(a->n, pointer, operand_size(a->byte));
     return true;
 }
 

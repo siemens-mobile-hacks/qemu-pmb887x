@@ -123,6 +123,12 @@ struct C166Model {
     bool clears_sfr_byte;
     /* EXTR also moves the bit-addressable RAM to the ESFR area. */
     bool extends_bit_ram;
+    /* BFLDL and BFLDH ignore the data bits outside of the mask. */
+    bool masks_field_data;
+    /* DIV and DIVU store a result after a division by zero, and DIV sets V when 0x8000 / -1 wraps. */
+    bool stores_invalid_quotient;
+    /* MOV [Rn+], [Rm] writes the pointer before the data, which can replace it in the register bank. */
+    bool advances_pointer_first;
     /* Zero without the register CPUID. */
     uint16_t cpuid;
 };
