@@ -31,10 +31,19 @@ OBJECT_DECLARE_SIMPLE_TYPE(MT9M111State, MT9M111)
 #define MT9M111_BORDER 8
 #define MT9M111_CLKIN_PER_MASTER_CLOCK 2
 #define MT9M111_ZERO_CHROMA 0x80
+#define MT9M111_BAR_COUNT 5
+#define MT9M111_BAR_WIDTH (MT9M111_ARRAY_WIDTH / MT9M111_BAR_COUNT)
 
+typedef struct MT9M111Color MT9M111Color;
 typedef struct MT9M111ContextSwitch MT9M111ContextSwitch;
 typedef struct MT9M111Picture MT9M111Picture;
 typedef struct MT9M111Readout MT9M111Readout;
+
+struct MT9M111Color {
+    uint8_t y;
+    uint8_t cb;
+    uint8_t cr;
+};
 
 /* A bit of SEQUENCER_10 and the context bits that sequencer program 4 sets for it. */
 struct MT9M111ContextSwitch {
@@ -53,6 +62,7 @@ struct MT9M111Picture {
     uint32_t output_format;
     uint32_t luma_offset;
     uint32_t luma_clip;
+    uint32_t test_pattern;
 };
 
 struct MT9M111Readout {
@@ -89,6 +99,17 @@ struct MT9M111State {
     MT9M111Picture frame_picture;
     bool is_running;
 };
+
+/* Measured on an MT9M111 in line 100 of a full frame with a fixed exposure of 64 rows. */
+static const MT9M111Color COLOR_BARS[MT9M111_BAR_COUNT] = {
+    { 0x1F, 0x8D, 0x7E },
+    { 0x3C, 0x78, 0x75 },
+    { 0x29, 0x7D, 0x8B },
+    { 0x45, 0x80, 0x80 },
+    { 0x73, 0x67, 0xE1 },
+};
+/* Measured on an MT9M111: the first line shows the last bar in this colour. */
+static const MT9M111Color LAST_BAR_FIRST_LINE = { 0x8C, 0x51, 0xDF };
 
 static const MT9M111ContextSwitch CONTEXT_SWITCHES[] = {
     {
@@ -242,6 +263,7 @@ static MT9M111Picture mt9m111_get_picture(MT9M111State *s) {
         .output_format = s->regs[is_format_b ? MT9M111_OUTPUT_FORMAT_CTRL2_B : MT9M111_OUTPUT_FORMAT_CTRL2_A],
         .luma_offset = (s->regs[MT9M111_LUMA_OFFSET] & MT9M111_LUMA_OFFSET_Y) >> MT9M111_LUMA_OFFSET_Y_SHIFT,
         .luma_clip = s->regs[MT9M111_LUMA_CLIP],
+        .test_pattern = s->regs[MT9M111_TPG_CTRL] & MT9M111_TPG_CTRL_TPG_SEL,
     };
 
     mt9m111_get_zoom_window(x_pan, x_zoom, MT9M111_ARRAY_WIDTH, &picture.array_x, &picture.array_width);
@@ -333,6 +355,23 @@ static uint8_t mt9m111_rgb_to_y(const MT9M111Picture *picture, const int rgb[VID
     return MIN(MAX(luma, min), max);
 }
 
+static void mt9m111_write_pair(
+    const MT9M111Picture *picture,
+    uint8_t first_y,
+    uint8_t second_y,
+    uint8_t cb,
+    uint8_t cr,
+    uint8_t *out
+) {
+    bool is_cr_first = (picture->output_format & MT9M111_OUTPUT_FORMAT_CTRL2_A_SWAP_CB_CR) != 0;
+    uint32_t luma_byte = (picture->output_format & MT9M111_OUTPUT_FORMAT_CTRL2_A_SWAP_C_Y) ? 0 : 1;
+
+    out[luma_byte] = first_y;
+    out[luma_byte + 2] = second_y;
+    out[luma_byte ^ 1] = is_cr_first ? cr : cb;
+    out[(luma_byte ^ 1) + 2] = is_cr_first ? cb : cr;
+}
+
 /* ITU-R BT.601 full-range YCbCr; a pair carries the mean chroma of its two pixels. */
 static void mt9m111_render_pair(
     const uint8_t *scene,
@@ -341,8 +380,6 @@ static void mt9m111_render_pair(
     uint32_t y,
     uint8_t *out
 ) {
-    bool is_cr_first = (picture->output_format & MT9M111_OUTPUT_FORMAT_CTRL2_A_SWAP_CB_CR) != 0;
-    uint32_t luma_byte = (picture->output_format & MT9M111_OUTPUT_FORMAT_CTRL2_A_SWAP_C_Y) ? 0 : 1;
     int first[VIDEODEV_RGB_BYTES] = { 0 };
     int second[VIDEODEV_RGB_BYTES] = { 0 };
 
@@ -357,21 +394,37 @@ static void mt9m111_render_pair(
     uint8_t cb = MT9M111_ZERO_CHROMA + ((-43 * r - 85 * g + 128 * b) >> 9);
     uint8_t cr = MT9M111_ZERO_CHROMA + ((128 * r - 107 * g - 21 * b) >> 9);
 
-    out[luma_byte] = mt9m111_rgb_to_y(picture, first);
-    out[luma_byte + 2] = mt9m111_rgb_to_y(picture, second);
-    out[luma_byte ^ 1] = is_cr_first ? cr : cb;
-    out[(luma_byte ^ 1) + 2] = is_cr_first ? cb : cr;
+    mt9m111_write_pair(picture, mt9m111_rgb_to_y(picture, first), mt9m111_rgb_to_y(picture, second), cb, cr, out);
+}
+
+static void mt9m111_render_bar_pair(const MT9M111Picture *picture, uint32_t x, uint32_t y, uint8_t *out) {
+    uint32_t column = picture->array_x + x * picture->array_width / picture->width;
+    uint32_t row = picture->array_y + y * picture->array_height / picture->height;
+    uint32_t bar = column / MT9M111_BAR_WIDTH;
+    const MT9M111Color *color = &COLOR_BARS[bar];
+
+    if (row == 0 && bar == MT9M111_BAR_COUNT - 1)
+        color = &LAST_BAR_FIRST_LINE;
+    mt9m111_write_pair(picture, color->y, color->y, color->cb, color->cr, out);
 }
 
 static GBytes *mt9m111_render_frame(GBytes *scene, const void *opaque) {
     const MT9M111Picture *picture = opaque;
     const uint8_t *pixels = scene ? g_bytes_get_data(scene, NULL) : NULL;
+    bool has_bars = picture->test_pattern == MT9M111_TPG_CTRL_TPG_SEL_COLOR_BARS;
     size_t line_bytes = picture->width * MT9M111_BYTES_PER_PIXEL;
     uint8_t *frame = g_malloc(line_bytes * picture->height);
 
     for (uint32_t y = 0; y < picture->height; y++) {
-        for (uint32_t x = 0; x < picture->width; x += 2)
-            mt9m111_render_pair(pixels, picture, x, y, &frame[y * line_bytes + x * MT9M111_BYTES_PER_PIXEL]);
+        for (uint32_t x = 0; x < picture->width; x += 2) {
+            uint8_t *pair = &frame[y * line_bytes + x * MT9M111_BYTES_PER_PIXEL];
+
+            if (has_bars) {
+                mt9m111_render_bar_pair(picture, x, y, pair);
+            } else {
+                mt9m111_render_pair(pixels, picture, x, y, pair);
+            }
+        }
     }
     return g_bytes_new_take(frame, line_bytes * picture->height);
 }
