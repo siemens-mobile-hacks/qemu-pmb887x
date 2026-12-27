@@ -54,14 +54,17 @@ void w218x_engine_sync(W218xState *s) {
 /* GUI_IDLE is the event of the engine going idle, PM4_IDLE is set again as long as the CP is idle. */
 void w218x_engine_update(W218xState *s) {
     bool is_active = s->cp.is_busy || w218x_2d_is_busy(s) || s->command_fifo.count || s->command_fifo.wait_conditions;
+    bool was_active = s->engine.is_active;
     uint32_t *status = &s->mm[W218X_GEN_INT_STATUS / 4];
 
     if (!s->cp.is_busy)
         *status |= W218X_GEN_INT_STATUS_PM4_IDLE_INT_STAT;
-    if (s->engine.is_active && !is_active)
+    if (was_active && !is_active)
         *status |= W218X_GEN_INT_STATUS_GUI_IDLE_STAT;
     s->engine.is_active = is_active;
     w218x_irq_update(s);
+    if (is_active != was_active)
+        w218x_power_handle_engine(s);
 }
 
 uint32_t w218x_engine_read_status(W218xState *s) {

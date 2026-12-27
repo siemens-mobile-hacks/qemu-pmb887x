@@ -388,7 +388,7 @@ static void audio_schedule(W218xState *s) {
     if (audio_tx_is_active(s))
         tick = MIN(tick, s->audio.tx.tick + (BURST_WORDS - 1) * audio_tx_get_word_ticks(s));
 
-    if (tick == UINT64_MAX) {
+    if (tick == UINT64_MAX || s->power.mode == W218X_POWER_SUSPEND) {
         timer_del(&s->audio.timer);
         return;
     }

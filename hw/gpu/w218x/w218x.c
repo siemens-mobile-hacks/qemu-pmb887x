@@ -267,6 +267,10 @@ static uint32_t w218x_mm_read_register(W218xState *s, uint32_t offset) {
             value = w218x_clock_test_read(s);
             break;
 
+        case W218X_CLK_TEST_STATUS:
+            value = w218x_clock_test_read_status(s);
+            break;
+
         case W218X_GEN_INT_STATUS:
         case W218X_GRAPHIC_DB_BUF_CNTL:
         case W218X_OV1_DB_BUF_CNTL:
@@ -301,6 +305,10 @@ static uint32_t w218x_mm_read_register(W218xState *s, uint32_t offset) {
 
         case W218X_TIMER_COUNT:
             value = w218x_timer_get_count(s, w218x_clock_get_reference_ticks(s));
+            break;
+
+        case W218X_TIMER_PERIOD:
+            value = w218x_timer_get_phase(s);
             break;
 
         case W218X_GPIO_CNTL2:
@@ -464,7 +472,8 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
             return;
 
         case W218X_CLK_TEST_CNTL:
-            w218x_clock_test_write(s, value);
+            if (is_complete)
+                w218x_clock_test_write(s, value);
             return;
 
         case W218X_GRAPHIC_DB_BUF_CNTL:
@@ -547,17 +556,22 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
             break;
 
         case W218X_TIMER_COUNT:
+        case W218X_TIMER_PERIOD:
         case W218X_TIMER_CNTL:
             w218x_audio_sync(s);
             w218x_timer_sync(s);
             break;
 
         case W218X_PLL_32_REF_FB_DIV:
+        case W218X_PLL_32_CNTL:
             w218x_audio_sync(s);
             w218x_clock_sync_reference(s);
             w218x_display_sync(s);
             break;
 
+        case W218X_PLL_REF_FB_DIV:
+        case W218X_PLL_CNTL:
+        case W218X_PWRMGT_CNTL_2:
         case W218X_PCLK_SCLK_CNTL:
         case W218X_CRTC_TOTAL:
         case W218X_ACTIVE_V_DISP:
@@ -619,6 +633,7 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
         case W218X_SSI_CNTL:
         case W218X_AUDIO_RX_BUF_SIZE:
         case W218X_TIMER_COUNT:
+        case W218X_TIMER_PERIOD:
         case W218X_TIMER_CNTL:
             w218x_audio_update(s);
             break;
@@ -700,27 +715,14 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
             break;
 
         case W218X_PLL_32_REF_FB_DIV:
-            w218x_audio_update(s);
-            w218x_display_update(s);
-            w218x_gpio_update(s);
-            w218x_clock_update_camera(s);
-            w218x_clock_update_system(s);
-            break;
-
-        case W218X_SCLK_CNTL:
-            w218x_display_update(s);
-            w218x_clock_update_system(s);
-            break;
-
-        case W218X_PWRMGT_CNTL:
-        case W218X_PWRMGT_CNTL_2:
-            w218x_clock_update_system(s);
-            break;
-
+        case W218X_PLL_32_CNTL:
         case W218X_PLL_REF_FB_DIV:
         case W218X_PLL_CNTL:
-            w218x_clock_update_camera(s);
-            w218x_clock_update_system(s);
+        case W218X_SCLK_CNTL:
+        case W218X_PWRMGT_CNTL:
+        case W218X_PWRMGT_CNTL_2:
+            w218x_power_handle_write(s, offset);
+            w218x_clock_update(s);
             break;
 
         case W218X_VCLK_CNTL:
@@ -1026,7 +1028,8 @@ static void w218x_reset_registers(W218xState *s) {
     s->started_address_modes = 0;
     s->rectangle = (W218xRectangle) { };
     s->scratch_high_half = false;
-    s->reference_base_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    w218x_power_reset(s);
+    s->reference_base_ns = w218x_clock_get_ns(s);
     s->reference_base_ticks = 0;
     s->timer_base_tick = 0;
     s->index = 0;
@@ -1042,22 +1045,13 @@ static void w218x_reset_registers(W218xState *s) {
     w218x_jpeg_reset(s);
     w218x_audio_reset(s);
     s->overlay = (W218xOverlay) { };
-    w218x_clock_update_camera(s);
-    w218x_clock_update_system(s);
+    w218x_clock_update(s);
     w218x_irq_update(s);
-    w218x_display_update(s);
-    w218x_gpio_update(s);
     w218x_lcd_pads_update(s);
     memory_region_set_enabled(&s->sdram_region, false);
     for (int i = 0; i < W218X_DSPS; i++)
         device_cold_reset(DEVICE(s->dsps[i]));
     w218x_dsp_update_reset(s);
-}
-
-static uint8_t w218x_get_power_mode(W218xState *s) {
-    if (w218x_clock_is_fast_mode(s))
-        return 0;
-    return (s->mm[W218X_PWRMGT_CNTL / 4] & W218X_PWRMGT_CNTL_PWM_MODE_REQ) >> W218X_PWRMGT_CNTL_PWM_MODE_REQ_SHIFT;
 }
 
 static uint16_t w218x_scratch_read(W218xState *s) {
@@ -1074,7 +1068,7 @@ static uint8_t w218x_cfg_read(W218xState *s) {
     switch (s->index) {
         case W218X_CFG_STATUS:
             return s->cfg[W218X_CFG_STATUS] | WRITE_FIFO_EMPTY | W218X_CFG_STATUS_FBUF_WR_PIPE_EMP |
-                (w218x_get_power_mode(s) << W218X_CFG_STATUS_SYSTEM_PWM_MODE_SHIFT);
+                (w218x_power_get_reported_mode(s) << W218X_CFG_STATUS_SYSTEM_PWM_MODE_SHIFT);
         case W218X_CFG_BUS_CNTL:
             if (s->cfg[W218X_CFG_CPU_DEFAULTS] & W218X_CFG_CPU_DEFAULTS_UPDATE_RECTANGLE_PARAM)
                 return s->cfg[W218X_CFG_BUS_CNTL] | W218X_CFG_BUS_CNTL_UPDATE_RECTANGLE_PARAM_W;
@@ -1134,6 +1128,7 @@ static uint64_t w218x_host_read(void *opaque, hwaddr addr, unsigned _size) {
     if (s->reset_active || w218x_lcd_is_bypassed(s))
         return UINT16_MAX;
     w218x_engine_sync(s);
+    w218x_power_handle_host_access(s, addr == HOST_INDEX_ADDRESS);
     if (addr == HOST_INDEX_ADDRESS)
         return w218x_host_read_status(s);
 
@@ -1155,6 +1150,7 @@ static void w218x_host_write(void *opaque, hwaddr addr, uint64_t value, unsigned
     if (s->reset_active || w218x_lcd_is_bypassed(s))
         return;
     w218x_engine_sync(s);
+    w218x_power_handle_host_access(s, false);
     if (addr == HOST_INDEX_ADDRESS) {
         s->index = value & W218X_HOST_INDEX_INDEX;
         s->index |= (value & W218X_HOST_INDEX_INDEX4_RD_DATA_RDY) ? BIT(HOST_INDEX4_SHIFT) : 0;
@@ -1315,6 +1311,7 @@ static void w218x_unrealize(DeviceState *dev) {
     timer_del(&s->preview.timer);
     timer_del(&s->gpio.pwm_timer);
     timer_del(&s->audio.timer);
+    timer_del(&s->power.timer);
     g_free(s->mm_known);
     debug_channel_cleanup(&s->dbg);
 }
@@ -1351,6 +1348,7 @@ static void w218x_init(Object *obj) {
     w218x_lcd_pads_init(s);
     w218x_init_host(s, dev);
     w218x_gpio_init(s);
+    w218x_power_init(s);
     w218x_display_init(s);
     w218x_cli_init(s);
     w218x_i2c_init(s);

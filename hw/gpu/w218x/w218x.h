@@ -104,6 +104,7 @@ typedef struct W218xMmLatch W218xMmLatch;
 typedef struct W218xLcdPads W218xLcdPads;
 typedef struct W218xOverlay W218xOverlay;
 typedef struct W218xOverlayConfig W218xOverlayConfig;
+typedef struct W218xPower W218xPower;
 typedef struct W218xPreview W218xPreview;
 typedef struct W218xPreviewConfig W218xPreviewConfig;
 typedef struct W218xRectangle W218xRectangle;
@@ -171,6 +172,7 @@ struct W218xScan {
     uint32_t frames_left;
     uint32_t line;
     int64_t line_start_ns;
+    int64_t line_ns;
 };
 
 /* The place of the scan in a display frame; time_ns is the time since the line started. */
@@ -243,6 +245,31 @@ struct W218xEngine {
     bool is_active;
     bool is_advancing;
     bool has_work;
+};
+
+/* The codes of STATUS.SYSTEM_PWM_MODE and PWRMGT_CNTL.PWM_MODE_REQ. */
+enum W218xPowerMode {
+    W218X_POWER_FAST,
+    W218X_POWER_NORMAL,
+    W218X_POWER_TURBO,
+    W218X_POWER_SUSPEND,
+};
+
+/*
+ * The reference clock of the chip stands still from sleep_ns on, which an automatic Suspend sets in advance; slept_ns
+ * is the length of the earlier sleeps.
+ */
+struct W218xPower {
+    QEMUTimer timer;
+    enum W218xPowerMode mode;
+    enum W218xPowerMode reported_mode;
+    bool is_automatic;
+    bool is_suspend_blocked;
+    bool is_access_watched;
+    int64_t report_ns;
+    int64_t activity_ns;
+    int64_t sleep_ns;
+    int64_t slept_ns;
 };
 
 /* A blocked transfer waits for a free bus, a stuck one ends only with the time limit or a reset. */
@@ -502,6 +529,7 @@ struct W218xState {
     W218xCommandFifo command_fifo;
     W218x2d d2;
     W218xEngine engine;
+    W218xPower power;
     QEMUTimer cli_timer;
     bool reset_active;
 
@@ -519,7 +547,7 @@ struct W218xState {
     uint32_t mm[W218X_MM_COUNT];
     uint32_t active_cif_cntl;
     unsigned long *mm_known;
-    uint8_t clock_test_count;
+    uint32_t clock_test_count;
     int64_t clock_test_done_ns;
     int64_t reference_base_ns;
     uint64_t reference_base_ticks;
@@ -582,20 +610,40 @@ void w218x_cp_write_ram(W218xState *s, uint32_t value);
 void w218x_cp_run(W218xState *s, uint32_t clocks);
 void w218x_cp_reset(W218xState *s);
 
+/* Before every access of the host. */
+void w218x_power_handle_host_access(W218xState *s, bool is_status_read);
+/* The CP and the 2D engine started to work or went idle. */
+void w218x_power_handle_engine(W218xState *s);
+/* After a write of a register that selects the mode, SCLK or a PLL. */
+void w218x_power_handle_write(W218xState *s, uint32_t offset);
+enum W218xPowerMode w218x_power_get_reported_mode(W218xState *s);
+void w218x_power_reset(W218xState *s);
+void w218x_power_init(W218xState *s);
+
+/* The guest time without the time in Suspend. */
+int64_t w218x_clock_get_ns(W218xState *s);
 uint32_t w218x_clock_get_reference_hz(W218xState *s);
-bool w218x_clock_is_fast_mode(W218xState *s);
+bool w218x_clock_is_pll2_running(W218xState *s);
+bool w218x_clock_is_system_from_pll2(W218xState *s);
 uint32_t w218x_clock_get_system_hz(W218xState *s);
 uint32_t w218x_clock_get_panel_port_hz(W218xState *s);
+/* 0 while the source of the pixel clock is stopped. */
+uint32_t w218x_clock_get_pixel_hz(W218xState *s);
 void w218x_clock_update_camera(W218xState *s);
 void w218x_clock_test_write(W218xState *s, uint32_t value);
 uint32_t w218x_clock_test_read(W218xState *s);
-void w218x_clock_update_system(W218xState *s);
+uint32_t w218x_clock_test_read_status(W218xState *s);
+/* Applies a change of the clocks to everything that runs on them. */
+void w218x_clock_update(W218xState *s);
 /* The ticks of the reference clock since the reset; the clock must be synced before its rate changes. */
 uint64_t w218x_clock_get_reference_ticks(W218xState *s);
+/* The time of QEMU_CLOCK_VIRTUAL; the chip must not be in Suspend. */
 int64_t w218x_clock_get_tick_ns(W218xState *s, uint64_t tick);
 void w218x_clock_sync_reference(W218xState *s);
 /* The value of TIMER_COUNT at the reference clock tick @tick. */
 uint32_t w218x_timer_get_count(W218xState *s, uint64_t tick);
+/* The reference clocks since the last count. */
+uint32_t w218x_timer_get_phase(W218xState *s);
 void w218x_timer_sync(W218xState *s);
 
 void w218x_display_write_latch(W218xState *s, uint32_t offset, uint32_t value);
