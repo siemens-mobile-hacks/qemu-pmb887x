@@ -131,11 +131,13 @@ static void vip_finish_buffer(W218xState *s) {
 static void vip_finish_frame(W218xState *s) {
     bool is_one_frame = (s->mm[W218X_VIP_CAPTURE_CONF / 4] & W218X_VIP_CAPTURE_CONF_ONE_FRAME) != 0;
 
-    if (s->vip.is_started && !is_one_frame)
-        return;
-    s->vip.is_started = false;
-    w218x_rtdma_set_idle(s, W218X_RTDMA_VIP, true);
-    w218x_preview_handle_vip_end(s);
+    if (!s->vip.is_started || is_one_frame) {
+        s->vip.is_started = false;
+        w218x_rtdma_set_idle(s, W218X_RTDMA_VIP, true);
+        w218x_preview_handle_vip_end(s);
+    }
+    /* The released commands can start the next capture. */
+    w218x_command_fifo_release(s, W218X_WAIT_UNTIL_WAIT_RTDMA_VIP_WRITE_IDLE);
 }
 
 static void vip_capture_lines(W218xState *s) {

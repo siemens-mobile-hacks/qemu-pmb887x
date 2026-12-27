@@ -39,6 +39,12 @@
 /* The read pointer has 23 bits. */
 #define RING_SIZE_CODE_MAX 22
 
+/* One place of a queue stays free. */
+#define QUEUE_CAPACITY (W218X_CP_QUEUE_DWORDS - 1)
+#define FETCH_DWORDS 4
+#define MAX_FETCH_NONE (2 << W218X_CP_RB_CNTL_MAX_FETCH_SHIFT)
+#define RING_QUEUE_POSITION 0x10
+
 /* Measured on a W2182: an instruction takes one system clock, a packet header 1.31 clocks. */
 #define CLOCK_UNITS 16
 #define INSN_UNITS CLOCK_UNITS
@@ -195,14 +201,19 @@ static bool cp_is_ring_empty(W218xState *s) {
     return ((s->mm[W218X_CP_RB_WPTR / 4] ^ s->mm[W218X_CP_RB_RPTR / 4]) & cp_get_ring_mask(s)) == 0;
 }
 
-static bool cp_has_input(W218xState *s) {
-    return s->cp.is_indirect ? s->mm[W218X_CP_IB_BUFSZ / 4] != 0 : !cp_is_ring_empty(s);
+/* The dwords in the ring that have not reached the queue yet. */
+static uint32_t cp_get_waiting_ring_dwords(W218xState *s) {
+    if (!cp_is_queue_enabled(s) || cp_is_ring_empty(s))
+        return 0;
+    uint32_t fetch_pointer = s->mm[W218X_CP_RB_RPTR / 4] + s->cp.ring_queue.count;
+    return (s->mm[W218X_CP_RB_WPTR / 4] - fetch_pointer) & cp_get_ring_mask(s);
 }
 
-static uint32_t cp_peek_input(W218xState *s) {
-    uint32_t address = s->cp.is_indirect ?
-        s->cp.indirect_address :
-        (s->mm[W218X_CP_RB_BASE / 4] & W218X_CP_RB_BASE_RB_BASE) + s->mm[W218X_CP_RB_RPTR / 4] * 4;
+static uint32_t cp_get_waiting_indirect_dwords(W218xState *s) {
+    return s->mm[W218X_CP_IB_BUFSZ / 4] - s->cp.indirect_queue.count;
+}
+
+static uint32_t cp_read_memory(W218xState *s, uint32_t address) {
     const uint8_t *memory = w218x_get_memory(s, address, 4);
 
     if (!memory) {
@@ -212,14 +223,110 @@ static uint32_t cp_peek_input(W218xState *s) {
     return ldl_le_p(memory);
 }
 
-static void cp_pop_input(W218xState *s) {
-    if (s->cp.is_indirect) {
-        s->cp.indirect_address += 4;
-        s->mm[W218X_CP_IB_BUFSZ / 4]--;
-    } else {
-        s->mm[W218X_CP_RB_RPTR / 4] = (s->mm[W218X_CP_RB_RPTR / 4] + 1) & cp_get_ring_mask(s);
+static void cp_write_memory(W218xState *s, uint32_t address, uint32_t value) {
+    uint8_t *memory = w218x_get_memory(s, address, 4);
+
+    if (!memory) {
+        DEBUG_GUEST_ERROR(&s->dbg, "CP writes to unmapped address %06X\n", address);
+        return;
     }
-    s->cp.has_progress = true;
+    stl_le_p(memory, value);
+    w218x_memory_written(s, memory, 4);
+}
+
+static void cp_queue_push(W218xCpQueue *queue, uint32_t dword) {
+    queue->dwords[(queue->read_index + queue->count) % W218X_CP_QUEUE_DWORDS] = dword;
+    queue->count++;
+}
+
+static uint32_t cp_queue_pop(W218xCpQueue *queue) {
+    uint32_t dword = queue->dwords[queue->read_index];
+
+    queue->read_index = (queue->read_index + 1) % W218X_CP_QUEUE_DWORDS;
+    queue->count--;
+    return dword;
+}
+
+/* Measured on a W2182: a halted CP with a packet of two dwords in hand has read exactly 16 dwords ahead. */
+static uint32_t cp_get_fetch_dwords(const W218xCpQueue *queue, uint32_t waiting) {
+    return MIN(QEMU_ALIGN_DOWN(QUEUE_CAPACITY - queue->count, FETCH_DWORDS), waiting);
+}
+
+static void cp_apply_start_pointer(W218xState *s) {
+    W218xCp *cp = &s->cp;
+
+    if (!cp->has_start_pointer || cp_is_ring_empty(s))
+        return;
+    s->mm[W218X_CP_RB_RPTR / 4] = cp->start_pointer & cp_get_ring_mask(s);
+    cp->ring_queue.count = 0;
+    cp->has_start_pointer = false;
+}
+
+static void cp_fetch_ring(W218xState *s) {
+    W218xCpQueue *queue = &s->cp.ring_queue;
+    uint32_t base = s->mm[W218X_CP_RB_BASE / 4] & W218X_CP_RB_BASE_RB_BASE;
+
+    if ((s->mm[W218X_CP_RB_CNTL / 4] & W218X_CP_RB_CNTL_MAX_FETCH) == MAX_FETCH_NONE)
+        return;
+    cp_apply_start_pointer(s);
+    for (uint32_t left = cp_get_fetch_dwords(queue, cp_get_waiting_ring_dwords(s)); left; left--) {
+        uint32_t index = (s->mm[W218X_CP_RB_RPTR / 4] + queue->count) & cp_get_ring_mask(s);
+        cp_queue_push(queue, cp_read_memory(s, base + index * 4));
+    }
+}
+
+static void cp_fetch_indirect(W218xState *s) {
+    W218xCpQueue *queue = &s->cp.indirect_queue;
+
+    for (uint32_t left = cp_get_fetch_dwords(queue, cp_get_waiting_indirect_dwords(s)); left; left--)
+        cp_queue_push(queue, cp_read_memory(s, s->cp.indirect_address + queue->count * 4));
+}
+
+static void cp_write_back_read_pointer(W218xState *s) {
+    if (s->mm[W218X_CP_RB_CNTL / 4] & W218X_CP_RB_CNTL_RB_NO_UPDATE)
+        return;
+    cp_write_memory(s, s->mm[W218X_CP_RB_RPTR_ADDR / 4] & W218X_CP_RB_RPTR_ADDR_RB_RPTR_ADDR,
+        s->mm[W218X_CP_RB_RPTR / 4]);
+}
+
+static void cp_advance_read_pointer(W218xState *s) {
+    uint32_t *read_pointer = &s->mm[W218X_CP_RB_RPTR / 4];
+    uint32_t block_code = (s->mm[W218X_CP_RB_CNTL / 4] & W218X_CP_RB_CNTL_RB_BLKSZ) >> W218X_CP_RB_CNTL_RB_BLKSZ_SHIFT;
+    uint32_t block_dwords = 2u << MIN(block_code, RING_SIZE_CODE_MAX);
+
+    *read_pointer = (*read_pointer + 1) & cp_get_ring_mask(s);
+    if (*read_pointer % block_dwords == 0)
+        cp_write_back_read_pointer(s);
+}
+
+static uint32_t cp_pop_input(W218xState *s) {
+    W218xCp *cp = &s->cp;
+    uint32_t dword;
+
+    if (cp->is_indirect) {
+        dword = cp_queue_pop(&cp->indirect_queue);
+        cp->indirect_address += 4;
+        s->mm[W218X_CP_IB_BUFSZ / 4]--;
+        cp_fetch_indirect(s);
+    } else {
+        dword = cp_queue_pop(&cp->ring_queue);
+        cp_advance_read_pointer(s);
+        cp_fetch_ring(s);
+    }
+    return dword;
+}
+
+static bool cp_has_input(W218xState *s) {
+    return (s->cp.is_indirect ? s->cp.indirect_queue.count : s->cp.ring_queue.count) != 0;
+}
+
+static void cp_load_body_dword(W218xState *s) {
+    W218xCp *cp = &s->cp;
+
+    if (cp->has_body_dword || !cp->body_left || !cp_has_input(s))
+        return;
+    cp->body_dword = cp_pop_input(s);
+    cp->has_body_dword = true;
 }
 
 static uint32_t cp_get_output(const W218xCpRegs *regs, uint32_t lo) {
@@ -239,6 +346,11 @@ static uint32_t cp_get_output(const W218xCpRegs *regs, uint32_t lo) {
     }
 }
 
+/* Measured on a W2182: an indirect buffer starts although WAIT_UNTIL holds the command FIFO. */
+static bool cp_is_own_register(uint32_t offset) {
+    return offset == W218X_CP_IB_BASE || offset == W218X_CP_IB_BUFSZ;
+}
+
 static void cp_execute_output(W218xState *s, const W218xCpRegs *old, uint32_t lo) {
     W218xCp *cp = &s->cp;
     uint32_t address = (lo & INSN_OADDR_BASE) ? old->base : INSN_ADDRESS(lo);
@@ -248,6 +360,8 @@ static void cp_execute_output(W218xState *s, const W218xCpRegs *old, uint32_t lo
         cp->ram_lo[(uint8_t) address] = data;
         cp->ram_hi[(uint8_t) address] = INSN_ODATA(lo) == ODATA_ACC ? old->scr & RAM_HI_MASK : 0;
         cp->has_progress = true;
+    } else if (cp_is_own_register(address * 4)) {
+        w218x_mm_write(s, address * 4, data, true);
     } else {
         w218x_command_fifo_write(s, address * 4, data);
     }
@@ -573,7 +687,7 @@ static enum Progress cp_execute(W218xState *s) {
 
     if ((lo & INSN_IREQ) && !has_body)
         return PROGRESS_PACKET_ENDED;
-    if ((lo & (INSN_IREQ | INSN_ORDY)) && has_body && !cp_has_input(s))
+    if ((lo & (INSN_IREQ | INSN_ORDY)) && has_body && !cp->has_body_dword)
         return PROGRESS_STALLED;
 
     /* A false write condition also keeps the input. */
@@ -582,11 +696,15 @@ static enum Progress cp_execute(W218xState *s) {
     /* The output request of a register read starts the read. */
     bool is_output = (lo & INSN_OREQ) && is_enabled && INSN_ALU(lo) != ALU_DATA_REGISTER;
 
-    if (is_output && !(lo & INSN_ODST_RAM) && w218x_command_fifo_is_full(s))
-        return PROGRESS_STALLED;
+    if (is_output && !(lo & INSN_ODST_RAM)) {
+        uint32_t offset = ((lo & INSN_OADDR_BASE) ? cp->regs.base : INSN_ADDRESS(lo)) * 4;
+        cp->is_output_blocked = !cp_is_own_register(offset) && w218x_command_fifo_is_full(s);
+        if (cp->is_output_blocked)
+            return PROGRESS_STALLED;
+    }
 
     if (lo & INSN_IREQ)
-        cp->regs.input = cp_peek_input(s);
+        cp->regs.input = cp->body_dword;
     const W218xCpRegs old = cp->regs;
     cp_execute_alu(s, &old, lo);
     cp_execute_index(&cp->regs, &old, lo);
@@ -594,8 +712,10 @@ static enum Progress cp_execute(W218xState *s) {
 
     bool is_last = false;
     if ((lo & INSN_ORDY) && is_enabled && has_body) {
-        cp_pop_input(s);
+        cp->has_body_dword = false;
+        cp->has_progress = true;
         cp->body_left--;
+        cp_load_body_dword(s);
         is_last = cp->body_left == 0 && !cp->regs.has_repeat_pc;
     }
     if (is_output)
@@ -614,8 +734,8 @@ static enum Progress cp_begin_packet(W218xState *s) {
     if (!cp_has_input(s))
         return PROGRESS_STALLED;
 
-    uint32_t header = cp_peek_input(s);
-    cp_pop_input(s);
+    uint32_t header = cp_pop_input(s);
+    cp->has_progress = true;
     if (PACKET_TYPE(header) == PACKET_TYPE2)
         return PROGRESS_ADVANCED;
 
@@ -643,16 +763,38 @@ static enum Progress cp_begin_packet(W218xState *s) {
         .routine = routine,
     };
     cp->is_in_packet = true;
+    cp_load_body_dword(s);
     DEBUG_LOG(&s->dbg, "CP packet %08X, routine %02X\n", header, routine);
     return PROGRESS_ADVANCED;
 }
 
 static bool cp_is_halted(W218xState *s) {
-    return !(s->mm[W218X_CP_ME_CNTL / 4] & W218X_CP_ME_CNTL_ME_MODE);
+    return !(s->mm[W218X_CP_ME_CNTL / 4] & W218X_CP_ME_CNTL_ME_MODE) && !s->cp.is_stepping;
 }
 
 static bool cp_has_packet(W218xState *s) {
     return s->cp.is_in_packet || s->mm[W218X_CP_IB_BUFSZ / 4] != 0 || !cp_is_ring_empty(s);
+}
+
+/* A halted CP still takes the next packet from the queue and drops type 2 packets. */
+static enum Progress cp_advance_packet(W218xState *s) {
+    W218xCp *cp = &s->cp;
+
+    if (!cp->is_in_packet) {
+        cp->units_left -= HEADER_UNITS;
+        return cp_begin_packet(s);
+    }
+    cp_load_body_dword(s);
+    if (cp_is_halted(s))
+        return PROGRESS_STALLED;
+
+    enum Progress progress = cp_execute(s);
+    cp->units_left -= INSN_UNITS;
+    if (progress == PROGRESS_PACKET_ENDED) {
+        cp->is_in_packet = false;
+        cp->is_stepping = false;
+    }
+    return progress;
 }
 
 void w218x_cp_run(W218xState *s, uint32_t clocks) {
@@ -660,26 +802,24 @@ void w218x_cp_run(W218xState *s, uint32_t clocks) {
     const W218xCpRegs first = cp->regs;
     enum Progress progress = PROGRESS_ADVANCED;
 
+    if (!cp->is_busy || cp->is_stuck)
+        return;
+
     cp->units_left += clocks * CLOCK_UNITS;
     cp->has_progress = false;
     cp->is_polling = false;
-    /* A packet can halt the CP or switch its queue off. */
-    while (cp->is_busy && !cp_is_halted(s) && cp->units_left > 0 && progress != PROGRESS_STALLED && !cp->is_polling) {
-        if (cp->is_in_packet) {
-            progress = cp_execute(s);
-            if (progress == PROGRESS_PACKET_ENDED)
-                cp->is_in_packet = false;
-            cp->units_left -= INSN_UNITS;
-            cp->is_polling = !cp->has_progress && memcmp(&first, &cp->regs, sizeof(first)) == 0;
-        } else {
-            progress = cp_begin_packet(s);
-            cp->units_left -= HEADER_UNITS;
-        }
+    /* A packet can switch the queue off. */
+    while (!cp->is_stuck && cp->units_left > 0 && progress != PROGRESS_STALLED && !cp->is_polling) {
+        progress = cp_advance_packet(s);
+        cp->is_polling = cp->is_in_packet && progress == PROGRESS_ADVANCED && !cp->has_progress &&
+            memcmp(&first, &cp->regs, sizeof(first)) == 0;
     }
 
-    if (!cp_has_packet(s))
+    if (!cp->is_stuck && !cp_has_packet(s)) {
         cp->is_busy = false;
-    if (cp->is_busy && !cp_is_halted(s) && progress != PROGRESS_STALLED && !cp->is_polling) {
+        cp_write_back_read_pointer(s);
+    }
+    if (cp->is_busy && !cp->is_stuck && progress != PROGRESS_STALLED && !cp->is_polling) {
         w218x_engine_kick(s);
     } else {
         cp->units_left = 0;
@@ -690,14 +830,17 @@ void w218x_cp_run(W218xState *s, uint32_t clocks) {
 void w218x_cp_kick(W218xState *s) {
     W218xCp *cp = &s->cp;
 
-    if (!cp_is_queue_enabled(s) || !cp_has_packet(s))
+    if (!cp_is_queue_enabled(s) || cp->is_stuck)
+        return;
+    cp_fetch_ring(s);
+    cp_fetch_indirect(s);
+    if (!cp_has_packet(s))
         return;
     if (!cp->is_busy) {
         cp->is_busy = true;
         w218x_engine_update(s);
     }
-    if (!cp_is_halted(s))
-        w218x_engine_kick(s);
+    w218x_engine_kick(s);
 }
 
 void w218x_cp_start_indirect(W218xState *s, uint32_t dwords) {
@@ -705,24 +848,132 @@ void w218x_cp_start_indirect(W218xState *s, uint32_t dwords) {
         return;
     s->cp.indirect_address = s->mm[W218X_CP_IB_BASE / 4] & W218X_CP_IB_BASE_IB_BASE;
     s->mm[W218X_CP_IB_BUFSZ / 4] = dwords & W218X_CP_IB_BUFSZ_IB_BUFSZ;
+    s->cp.indirect_queue.count = 0;
     w218x_cp_kick(s);
 }
 
-void w218x_cp_update_queue(W218xState *s) {
-    if (cp_is_queue_enabled(s))
-        return;
+/* The ring starts again at its first dword. */
+void w218x_cp_restart_ring(W218xState *s) {
     s->mm[W218X_CP_RB_RPTR / 4] = 0;
+    s->cp.ring_queue.count = 0;
+}
+
+static void cp_drop_input(W218xState *s) {
+    w218x_cp_restart_ring(s);
     s->mm[W218X_CP_IB_BUFSZ / 4] = 0;
-    s->cp.is_in_packet = false;
-    s->cp.is_busy = false;
+    s->cp.indirect_queue.count = 0;
+}
+
+/* Measured on a W2182: a CP that loses its queue in the middle of the work runs no new ring until it is reset. */
+void w218x_cp_update_queue(W218xState *s) {
+    if (!cp_is_queue_enabled(s)) {
+        cp_drop_input(s);
+        s->cp.is_stuck = s->cp.is_busy;
+    }
+    w218x_cp_update_write_counter(s);
     w218x_engine_update(s);
 }
 
-uint32_t w218x_cp_read_status(W218xState *s) {
-    uint32_t status = s->mm[W218X_CP_STAT / 4];
+/* Measured on a W2182: CP_RB_RPTR keeps its value until the CP reads the ring. */
+void w218x_cp_write_start_pointer(W218xState *s, uint32_t value) {
+    if (!(s->mm[W218X_CP_RB_CNTL / 4] & W218X_CP_RB_CNTL_RB_RPTR_WR_ENA))
+        return;
+    s->cp.start_pointer = value & W218X_CP_RB_RPTR_WR_RB_RPTR_WR;
+    s->cp.has_start_pointer = true;
+    w218x_cp_kick(s);
+}
 
-    if (s->cp.is_busy)
+void w218x_cp_write_control(W218xState *s, uint32_t value) {
+    if ((value & W218X_CP_ME_CNTL_ME_STEP) && s->cp.is_busy)
+        s->cp.is_stepping = true;
+    s->mm[W218X_CP_ME_CNTL / 4] = value & ~W218X_CP_ME_CNTL_ME_STEP;
+    w218x_cp_kick(s);
+}
+
+void w218x_cp_update_write_counter(W218xState *s) {
+    bool is_counting = !(s->mm[W218X_CIF_CNTL_DBG / 4] & W218X_CIF_CNTL_DBG_DIS_PM4_HW_UPDATE);
+
+    if (!is_counting)
+        s->cp.host_writes = 0;
+    s->cp.is_counting_host_writes = is_counting && cp_is_queue_enabled(s);
+}
+
+bool w218x_cp_ignores_write_pointer(W218xState *s) {
+    uint32_t modes = W218X_CIF_CNTL_DBG_DIS_PM4_HW_UPDATE | W218X_CIF_CNTL_DBG_DIS_ADDR_COMP_PM4_SW_UPDATE;
+
+    return !(s->mm[W218X_CIF_CNTL_DBG / 4] & modes);
+}
+
+/* Measured on a W2182: the count is the write pointer, wherever in the ring the dwords are. */
+void w218x_cp_count_host_write(W218xState *s, uint32_t address) {
+    uint32_t base = s->mm[W218X_CP_RB_BASE / 4] & W218X_CP_RB_BASE_RB_BASE;
+    uint32_t mask = cp_get_ring_mask(s);
+
+    if ((address - base) / 4 > mask)
+        return;
+    s->cp.host_writes++;
+    s->mm[W218X_CP_RB_WPTR / 4] = s->cp.host_writes & mask;
+    w218x_cp_kick(s);
+}
+
+bool w218x_cp_is_above_watermark(W218xState *s) {
+    static const uint8_t SIXTEENTHS[] = { 8, 12, 14, 15 };
+    uint32_t control = s->mm[W218X_CP_RB_CNTL / 4];
+    uint32_t code = (control & W218X_CP_RB_CNTL_RB_WATERMARK) >> W218X_CP_RB_CNTL_RB_WATERMARK_SHIFT;
+    uint32_t ring_dwords = cp_get_ring_mask(s) + 1;
+
+    return cp_get_waiting_ring_dwords(s) >= ring_dwords * SIXTEENTHS[code] / 16;
+}
+
+/* The selected scratch registers have a copy in the memory. */
+void w218x_cp_copy_scratch(W218xState *s, uint32_t offset) {
+    uint32_t copy_offset = offset - W218X_SCRATCH_REG0;
+
+    if (s->mm[W218X_SCRATCH_UMSK / 4] & BIT(copy_offset / 4))
+        cp_write_memory(s, (s->mm[W218X_SCRATCH_ADDR / 4] & W218X_SCRATCH_ADDR_SCRATCH_ADDR) + copy_offset,
+            s->mm[offset / 4]);
+}
+
+/* Measured on a W2182: a queue that is switched off has no free places. */
+uint32_t w218x_cp_read_queue_control(W218xState *s) {
+    uint32_t mode = s->mm[W218X_CP_CSQ_CNTL / 4] & W218X_CP_CSQ_CNTL_CSQ_MODE;
+
+    if (!cp_is_queue_enabled(s))
+        return mode;
+    return mode | ((QUEUE_CAPACITY - s->cp.ring_queue.count) << W218X_CP_CSQ_CNTL_CSQ_CNT_PRIMARY_SHIFT) |
+        ((QUEUE_CAPACITY - s->cp.indirect_queue.count) << W218X_CP_CSQ_CNTL_CSQ_CNT_INDIRECT_SHIFT);
+}
+
+static uint32_t cp_get_queue_end(const W218xCpQueue *queue) {
+    return (queue->read_index + queue->count) % W218X_CP_QUEUE_DWORDS;
+}
+
+uint32_t w218x_cp_read_queue_positions(W218xState *s) {
+    const W218xCpQueue *ring = &s->cp.ring_queue;
+    const W218xCpQueue *indirect = &s->cp.indirect_queue;
+
+    return ((RING_QUEUE_POSITION + ring->read_index) << W218X_CP_CSQ_STAT_CSQ_RPTR_PRIMARY_SHIFT) |
+        ((RING_QUEUE_POSITION + cp_get_queue_end(ring)) << W218X_CP_CSQ_STAT_CSQ_WPTR_PRIMARY_SHIFT) |
+        (indirect->read_index << W218X_CP_CSQ_STAT_CSQ_RPTR_INDIRECT_SHIFT) |
+        (cp_get_queue_end(indirect) << W218X_CP_CSQ_STAT_CSQ_WPTR_INDIRECT_SHIFT);
+}
+
+uint32_t w218x_cp_read_status(W218xState *s) {
+    const W218xCp *cp = &s->cp;
+    uint32_t status = s->mm[W218X_CP_STAT / 4] | w218x_dma_get_busy_units(s);
+
+    if (cp->is_busy)
         status |= W218X_CP_STAT_CP_BUSY | W218X_CP_STAT_CMDSTRM_BUSY | W218X_CP_STAT_CSI_BUSY;
+    if (cp->is_output_blocked)
+        status |= W218X_CP_STAT_RCIU_BUSY;
+    if (cp_get_waiting_ring_dwords(s))
+        status |= W218X_CP_STAT_CSF_PRIMARY_BUSY;
+    if (cp->ring_queue.count)
+        status |= W218X_CP_STAT_CSQ_PRIMARY_BUSY;
+    if (cp_get_waiting_indirect_dwords(s))
+        status |= W218X_CP_STAT_CSF_INDIRECT_BUSY;
+    if (cp->indirect_queue.count)
+        status |= W218X_CP_STAT_CSQ_INDIRECT_BUSY;
     return status;
 }
 
@@ -774,11 +1025,22 @@ void w218x_cp_write_ram(W218xState *s, uint32_t value) {
     s->mm[W218X_CP_ME_RAM_ADDR / 4] = (address + 1) & W218X_CP_ME_RAM_ADDR_ME_RAM_ADDR;
 }
 
-/* The caller resets the MM registers. The microcode survives a soft reset (measured on a W2182). */
+/* Measured on a W2182: the microcode survives. A reset of the chip must set the MM registers before this call. */
 void w218x_cp_reset(W218xState *s) {
-    s->cp.is_in_packet = false;
-    s->cp.is_busy = false;
-    s->cp.is_polling = false;
-    s->cp.units_left = 0;
-    s->cp.ram_read_address = 0;
+    W218xCp *cp = &s->cp;
+
+    cp_drop_input(s);
+    cp->ring_queue = (W218xCpQueue) { };
+    cp->indirect_queue = (W218xCpQueue) { };
+    cp->is_in_packet = false;
+    cp->has_body_dword = false;
+    cp->is_busy = false;
+    cp->is_polling = false;
+    cp->is_stepping = false;
+    cp->is_stuck = false;
+    cp->is_output_blocked = false;
+    cp->has_start_pointer = false;
+    cp->units_left = 0;
+    cp->ram_read_address = 0;
+    w218x_cp_update_write_counter(s);
 }

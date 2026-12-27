@@ -45,6 +45,7 @@ enum Swap {
 };
 
 typedef struct DspLines DspLines;
+typedef struct InterruptGroup InterruptGroup;
 typedef struct MmResetValue MmResetValue;
 typedef struct ChannelConfig ChannelConfig;
 
@@ -108,8 +109,6 @@ static const MmResetValue MM_RESET_VALUES[] = {
     { W218X_MMREG_1F4, 0x0001FA00 },
     { W218X_MMREG_1F8, 0x0001FA00 },
     { W218X_GEN_INT_STATUS, 0x10000000 },
-    { W218X_DMA_STATUS, 0x00000002 },
-    { W218X_CP_CSQ_STAT, 0x00001010 },
     { W218X_CP_STAT, 0x00000004 },
     { W218X_LCDD_CNTL1, 0x0000FFFF },
     { W218X_GENLCD_CNTL1, 0x00AAA002 },
@@ -231,13 +230,36 @@ static const ChannelConfig CHANNEL_CONFIGS[W218X_CHANNELS] = {
 /* The bits of a media DSP in the registers of the chip. */
 struct DspLines {
     uint32_t reset;
-    uint32_t interrupt_mask;
     uint32_t interrupt_status;
 };
 
 static const DspLines DSP_LINES[W218X_DSPS] = {
-    { W218X_RBBM_SOFT_RESET_DSP0, W218X_DSP_INT_MASK_DSP0_INT_MASK, W218X_GEN_INT_STATUS_DSP0_INT_STAT },
-    { W218X_RBBM_SOFT_RESET_DSP1, W218X_DSP_INT_MASK_DSP1_INT_MASK, W218X_GEN_INT_STATUS_DSP1_INT_STAT },
+    { W218X_RBBM_SOFT_RESET_DSP0, W218X_GEN_INT_STATUS_DSP0_INT_STAT },
+    { W218X_RBBM_SOFT_RESET_DSP1, W218X_GEN_INT_STATUS_DSP1_INT_STAT },
+};
+
+/* A bit of DSP_INT_MASK keeps these interrupts off MM_INT0. */
+struct InterruptGroup {
+    uint32_t mask;
+    uint32_t status;
+};
+
+static const InterruptGroup INTERRUPT_GROUPS[] = {
+    {
+        W218X_DSP_INT_MASK_CRTC_INT_MASK,
+        W218X_GEN_INT_STATUS_CRTC_VBLANK_STAT | W218X_GEN_INT_STATUS_CRTC_VLINE_STAT |
+            W218X_GEN_INT_STATUS_CRTC_HWINT1_STAT | W218X_GEN_INT_STATUS_CRTC_HWINT2_STAT |
+            W218X_GEN_INT_STATUS_CLI_ACTIVE_STAT | W218X_GEN_INT_STATUS_TFT_CLI_FRAME_STAT,
+    },
+    { W218X_DSP_INT_MASK_SD_INT_MASK, W218X_GEN_INT_STATUS_SD_INT },
+    { W218X_DSP_INT_MASK_PM4_IDLE_INT_MASK, W218X_GEN_INT_STATUS_PM4_IDLE_INT_STAT },
+    { W218X_DSP_INT_MASK_DMA_INT_MASK, W218X_GEN_INT_STATUS_DMA_STAT },
+    { W218X_DSP_INT_MASK_I2C_INT_MASK, W218X_GEN_INT_STATUS_I2C_DATA_STAT },
+    { W218X_DSP_INT_MASK_RB_WATERMARK_INT_MASK, W218X_GEN_INT_STATUS_RB_WATERMARK_STAT },
+    { W218X_DSP_INT_MASK_RTDMA_INT_MASK, W218X_GEN_INT_STATUS_JPEG_STAT },
+    { W218X_DSP_INT_MASK_DSP0_INT_MASK, W218X_GEN_INT_STATUS_DSP0_INT_STAT },
+    { W218X_DSP_INT_MASK_DSP1_INT_MASK, W218X_GEN_INT_STATUS_DSP1_INT_STAT },
+    { W218X_DSP_INT_MASK_GUI_IDLE_INT_MASK, W218X_GEN_INT_STATUS_GUI_IDLE_STAT },
 };
 
 static AtiDsp *w218x_find_dsp(W218xState *s, uint32_t offset, uint32_t *block_offset) {
@@ -273,10 +295,32 @@ static uint32_t w218x_mm_read_register(W218xState *s, uint32_t offset) {
             break;
 
         case W218X_GEN_INT_STATUS:
+            w218x_display_sync(s);
+            value = s->mm[offset / 4];
+            if (s->mm[W218X_I2C_CNTL_0 / 4] & W218X_I2C_CNTL_0_I2C_GO)
+                value |= W218X_GEN_INT_STATUS_I2C_BUSY;
+            break;
+
         case W218X_GRAPHIC_DB_BUF_CNTL:
         case W218X_OV1_DB_BUF_CNTL:
             w218x_display_sync(s);
             value = s->mm[offset / 4];
+            break;
+
+        case W218X_MC_STATUS:
+            value = s->mm[offset / 4] | w218x_dma_get_busy_memory(s);
+            break;
+
+        case W218X_DMA_STATUS:
+            value = w218x_dma_read_status(s);
+            break;
+
+        case W218X_CP_CSQ_CNTL:
+            value = w218x_cp_read_queue_control(s);
+            break;
+
+        case W218X_CP_CSQ_STAT:
+            value = w218x_cp_read_queue_positions(s);
             break;
 
         case W218X_GEN_STATUS:
@@ -363,14 +407,14 @@ uint32_t w218x_mm_read(W218xState *s, uint32_t offset) {
     return value;
 }
 
-static uint32_t w218x_get_masked_dsp_interrupts(W218xState *s) {
-    uint32_t mask = 0;
+static uint32_t w218x_get_masked_interrupts(W218xState *s) {
+    uint32_t masked = 0;
 
-    for (int i = 0; i < W218X_DSPS; i++) {
-        if (s->mm[W218X_DSP_INT_MASK / 4] & DSP_LINES[i].interrupt_mask)
-            mask |= DSP_LINES[i].interrupt_status;
+    for (size_t i = 0; i < ARRAY_SIZE(INTERRUPT_GROUPS); i++) {
+        if (s->mm[W218X_DSP_INT_MASK / 4] & INTERRUPT_GROUPS[i].mask)
+            masked |= INTERRUPT_GROUPS[i].status;
     }
-    return mask;
+    return masked;
 }
 
 /* Measured on a W2182: BAM 1 stays, and the read that BAM 2 fetched ahead is never reported as ready. */
@@ -400,7 +444,7 @@ static void w218x_handle_pending_interrupts(W218xState *s, uint32_t pending) {
 
 void w218x_irq_update(W218xState *s) {
     uint32_t cif_cntl = s->mm[W218X_CIF_CNTL / 4];
-    uint32_t status = s->mm[W218X_GEN_INT_STATUS / 4] & ~w218x_get_masked_dsp_interrupts(s);
+    uint32_t status = s->mm[W218X_GEN_INT_STATUS / 4] & ~w218x_get_masked_interrupts(s);
     uint32_t pending = status & s->mm[W218X_GEN_INT_CNTL / 4];
     int level = PIN_NET_LEAK_LOW;
 
@@ -461,8 +505,11 @@ static void w218x_write_soft_reset(W218xState *s, uint32_t value) {
     s->held_resets = value;
     if (set & W218X_RBBM_SOFT_RESET_SOFT_RESET_HI)
         w218x_handle_host_reset(s, has_cp);
-    if (has_cp)
+    if (has_cp) {
         s->has_cp_reset = true;
+        w218x_cp_reset(s);
+        w218x_engine_update(s);
+    }
     if (set & W218X_RBBM_SOFT_RESET_SOFT_RESET_E2) {
         w218x_2d_reset(s);
         w218x_command_fifo_advance(s);
@@ -473,6 +520,7 @@ static void w218x_write_soft_reset(W218xState *s, uint32_t value) {
     if (value & W218X_RBBM_SOFT_RESET_JPEG) {
         w218x_preview_reset(s);
         w218x_jpeg_reset(s);
+        w218x_rtdma_reset_counters(s);
     }
     w218x_display_update(s);
     w218x_audio_update(s);
@@ -503,6 +551,7 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
         case W218X_REVISION_ID:
         case W218X_MC_STATUS:
         case W218X_CP_RB_RPTR:
+        case W218X_DMA_ACT_DSCRPTR:
         case W218X_RTDMA_VIP_DONE_COUNT:
         case W218X_RTDMA_VIP_DONE_FIFO:
         case W218X_RTDMA_VP_WR_DONE_COUNT:
@@ -537,9 +586,24 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
                 w218x_display_trigger_frame(s);
             return;
 
+        case W218X_CP_RB_WPTR:
+            if (w218x_cp_ignores_write_pointer(s))
+                return;
+            break;
+
         case W218X_CP_IB_BUFSZ:
             if (is_complete)
                 w218x_cp_start_indirect(s, value);
+            return;
+
+        case W218X_DMA_TABLE_ADDR:
+            if (is_complete)
+                w218x_dma_queue_table(s, value);
+            return;
+
+        case W218X_DMA_STATUS:
+            if (is_complete)
+                w218x_dma_write_status(s, value);
             return;
 
         case W218X_I2C_CNTL_0:
@@ -712,13 +776,33 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
                 w218x_preview_start(s);
             break;
 
-        case W218X_CP_RB_BASE:
-            s->mm[W218X_CP_RB_RPTR / 4] = 0;
+        case W218X_CIF_CNTL_DBG:
+            w218x_cp_update_write_counter(s);
             break;
 
+        case W218X_CP_RB_BASE:
+            w218x_cp_restart_ring(s);
+            break;
+
+        case W218X_CP_RB_CNTL:
         case W218X_CP_RB_WPTR:
-        case W218X_CP_ME_CNTL:
             w218x_cp_kick(s);
+            break;
+
+        case W218X_CP_RB_RPTR_WR:
+            w218x_cp_write_start_pointer(s, value);
+            break;
+
+        case W218X_CP_ME_CNTL:
+            w218x_cp_write_control(s, value);
+            break;
+
+        case W218X_DMA_STALL_CNTL:
+            w218x_engine_kick(s);
+            break;
+
+        case W218X_SCRATCH_REG0 ... W218X_SCRATCH_REG5:
+            w218x_cp_copy_scratch(s, offset);
             break;
 
         case W218X_CP_CSQ_CNTL:
@@ -1061,6 +1145,12 @@ static void w218x_rectangle_set_param(W218xRectangle *rectangle, uint16_t value)
     rectangle->length_bytes = extract32(value, 8, 8) * RECTANGLE_LENGTH_UNIT;
 }
 
+/* The last byte of a dword completes it. */
+static void w218x_count_ring_write(W218xState *s, uint32_t address, uint32_t bytes) {
+    if (s->cp.is_counting_host_writes && (address + bytes) % 4 == 0)
+        w218x_cp_count_host_write(s, address);
+}
+
 static void w218x_channel_write_data(W218xState *s, enum W218xChannelId id, uint16_t value) {
     if (id == W218X_CHANNEL_A && s->rectangle.is_param_expected) {
         w218x_rectangle_set_param(&s->rectangle, value);
@@ -1077,12 +1167,14 @@ static void w218x_channel_write_data(W218xState *s, enum W218xChannelId id, uint
 
     if (s->bam == W218X_HOST_INDEX_BAM_BYTE || is_byte_selected) {
         w218x_write_byte(s, address, value >> ((address & 1) * 8));
+        w218x_count_ring_write(s, address, 1);
         w218x_channel_advance(s, id, 1);
         return;
     }
-    if (w218x_is_high_half_first(s, W218X_CFG_CPU_DEFAULTS_PACK_WR_DATA))
-        address ^= 2;
-    w218x_write_half(s, address, value);
+
+    bool is_high_half_first = w218x_is_high_half_first(s, W218X_CFG_CPU_DEFAULTS_PACK_WR_DATA);
+    w218x_write_half(s, is_high_half_first ? address ^ 2 : address, value);
+    w218x_count_ring_write(s, address, 2);
     w218x_channel_advance(s, id, 2);
 }
 
@@ -1171,6 +1263,7 @@ static void w218x_reset_registers(W218xState *s) {
     w218x_vip_reset(s);
     w218x_preview_reset(s);
     w218x_jpeg_reset(s);
+    w218x_rtdma_reset_counters(s);
     w218x_audio_reset(s);
     s->overlay = (W218xOverlay) { };
     w218x_clock_update(s);

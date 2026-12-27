@@ -155,6 +155,11 @@ static void i2c_finish(W218xState *s) {
     i2c->read_index = 0;
     *control = (*control & ~W218X_I2C_CNTL_0_I2C_GO) | i2c->result;
     i2c->result = 0;
+    /* Measured on a W2182: a disabled I2C_DATA interrupt does not reach the status. */
+    if (s->mm[W218X_GEN_INT_CNTL / 4] & W218X_GEN_INT_CNTL_I2C_DATA_INT_EN) {
+        s->mm[W218X_GEN_INT_STATUS / 4] |= W218X_GEN_INT_STATUS_I2C_DATA_STAT;
+        w218x_irq_update(s);
+    }
 }
 
 static bool i2c_send_byte(W218xState *s, uint8_t value) {

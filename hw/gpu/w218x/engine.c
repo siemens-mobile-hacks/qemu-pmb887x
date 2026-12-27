@@ -5,7 +5,10 @@
 #include "regs.h"
 #include "w218x.h"
 
-/* The CP and the 2D engine take turns. A turn must be shorter than the time to draw the host data of a full FIFO. */
+/*
+ * The CP, the 2D engine and the memory DMA take turns. A turn must be shorter than the time to draw the host data of a
+ * full FIFO.
+ */
 #define TURN_CLOCKS 32
 #define TIMER_PERIOD_NS (50 * SCALE_US)
 
@@ -21,6 +24,7 @@ static void engine_advance(void *opaque) {
         engine->has_work = false;
         w218x_cp_run(s, TURN_CLOCKS);
         w218x_2d_run(s, TURN_CLOCKS);
+        w218x_dma_run(s, TURN_CLOCKS);
     }
     engine->is_advancing = false;
 
@@ -33,7 +37,7 @@ static void engine_advance(void *opaque) {
     w218x_engine_update(s);
 }
 
-/* The CP or the 2D engine can continue. */
+/* The CP, the 2D engine or the memory DMA can continue. */
 void w218x_engine_kick(W218xState *s) {
     W218xEngine *engine = &s->engine;
     bool is_sleeping = !engine->has_work && !engine->is_advancing;
@@ -61,6 +65,8 @@ void w218x_engine_update(W218xState *s) {
         *status |= W218X_GEN_INT_STATUS_PM4_IDLE_INT_STAT;
     if (was_active && !is_active)
         *status |= W218X_GEN_INT_STATUS_GUI_IDLE_STAT;
+    if (w218x_cp_is_above_watermark(s))
+        *status |= W218X_GEN_INT_STATUS_RB_WATERMARK_STAT;
     s->engine.is_active = is_active;
     w218x_irq_update(s);
     if (is_active != was_active)
@@ -82,6 +88,8 @@ uint32_t w218x_engine_read_status(W218xState *s) {
         status |= W218X_RBBM_STATUS_CF_PIPE_BUSY;
     if (fifo->wait_conditions)
         status |= W218X_RBBM_STATUS_ENG_EV_BUSY;
+    if (w218x_preview_is_busy(s))
+        status |= W218X_RBBM_STATUS_JM_BUSY;
     return status;
 }
 
@@ -93,6 +101,7 @@ void w218x_engine_reset(W218xState *s) {
     s->command_fifo.wait_conditions = 0;
     w218x_cp_reset(s);
     w218x_2d_reset(s);
+    w218x_dma_reset(s);
 }
 
 void w218x_engine_init(W218xState *s) {

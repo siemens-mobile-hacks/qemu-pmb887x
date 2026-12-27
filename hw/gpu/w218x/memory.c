@@ -10,7 +10,6 @@
 
 #define CHIP_MEMORY_SIZE 0x1000000
 #define SRAM_BASE 0x100000
-#define SRAM_BLOCK_SIZE 0x10000
 #define SDRAM_BASE 0x800000
 #define LOCATION_UNIT_BITS 8
 #define SDRAM_COLUMN_MASK 0x1FF
@@ -98,10 +97,10 @@ static void sram_update_map(W218xState *s) {
     map->sram_offset_mask = W218X_SRAM_SIZE - 1;
     map->sram_block = 0;
     if (blocks == W218X_MEM_CNTL_EN_MEM_CH0) {
-        map->sram_offset_mask = SRAM_BLOCK_SIZE - 1;
+        map->sram_offset_mask = W218X_SRAM_BLOCK_SIZE - 1;
     } else if (blocks == W218X_MEM_CNTL_EN_MEM_CH1) {
-        map->sram_offset_mask = SRAM_BLOCK_SIZE - 1;
-        map->sram_block = SRAM_BLOCK_SIZE;
+        map->sram_offset_mask = W218X_SRAM_BLOCK_SIZE - 1;
+        map->sram_block = W218X_SRAM_BLOCK_SIZE;
     }
 }
 

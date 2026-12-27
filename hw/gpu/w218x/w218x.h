@@ -19,6 +19,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(W218xState, W218X)
 #define W218X_MM_SIZE 0x10000
 #define W218X_MM_COUNT (W218X_MM_SIZE / 4)
 #define W218X_SRAM_SIZE 0x20000
+#define W218X_SRAM_BLOCK_SIZE 0x10000
 #define W218X_RTDMA_BUFFERS 4
 #define W218X_SDRAM_SIZE 0x200000
 #define W218X_DSPS 2
@@ -26,6 +27,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(W218xState, W218X)
 #define W218X_CFG_COUNT 32
 #define W218X_CP_RAM_WORDS 256
 #define W218X_CP_CALL_DEPTH 2
+#define W218X_CP_QUEUE_DWORDS 16
+#define W218X_DMA_TABLES 2
 #define W218X_COMMAND_FIFO_ENTRIES 16
 #define W218X_HOST_FIFO_ENTRIES 18
 #define W218X_I2C_FIFO_BYTES 16
@@ -93,7 +96,9 @@ typedef struct W218xAudioTxBuffer W218xAudioTxBuffer;
 typedef struct W218xCommand W218xCommand;
 typedef struct W218xCommandFifo W218xCommandFifo;
 typedef struct W218xCp W218xCp;
+typedef struct W218xCpQueue W218xCpQueue;
 typedef struct W218xCpRegs W218xCpRegs;
+typedef struct W218xDma W218xDma;
 typedef struct W218xEngine W218xEngine;
 typedef struct W218xGpio W218xGpio;
 typedef struct W218xGpioPin W218xGpioPin;
@@ -237,6 +242,17 @@ struct W218xCpRegs {
     bool has_repeat_pc;
 };
 
+/* The dwords that the CP has read ahead from the ring or an indirect buffer. */
+struct W218xCpQueue {
+    uint32_t dwords[W218X_CP_QUEUE_DWORDS];
+    uint32_t read_index;
+    uint32_t count;
+};
+
+/*
+ * The queues feed the body dwords of a packet one by one into body_dword, also while the CP is halted. A start pointer
+ * replaces the read pointer of the ring when the CP reads the ring next. A stuck CP waits for a reset.
+ */
 struct W218xCp {
     int units_left;
     uint32_t ram_lo[W218X_CP_RAM_WORDS];
@@ -248,8 +264,19 @@ struct W218xCp {
     bool is_indirect;
     bool has_progress;
     bool is_polling;
+    bool is_stepping;
+    bool is_stuck;
+    bool is_output_blocked;
     uint32_t body_left;
+    uint32_t body_dword;
+    bool has_body_dword;
     uint32_t indirect_address;
+    W218xCpQueue ring_queue;
+    W218xCpQueue indirect_queue;
+    uint32_t start_pointer;
+    bool has_start_pointer;
+    bool is_counting_host_writes;
+    uint32_t host_writes;
 };
 
 struct W218xCommand {
@@ -274,6 +301,16 @@ struct W218xEngine {
     bool is_active;
     bool is_advancing;
     bool has_work;
+};
+
+/* The memory DMA. The queue holds the tables behind the running one. */
+struct W218xDma {
+    int clocks_left;
+    uint32_t tables[W218X_DMA_TABLES];
+    uint32_t queued_tables;
+    uint32_t last_table_number;
+    bool is_active;
+    bool has_descriptor;
 };
 
 /* The codes of STATUS.SYSTEM_PWM_MODE and PWRMGT_CNTL.PWM_MODE_REQ. */
@@ -553,8 +590,10 @@ struct W218xState {
     W218xAudio audio;
     W218xRtdmaFifo rtdma_done;
     bool rtdma_has_filled[W218X_RTDMA_CHANNELS];
+    uint8_t rtdma_interrupt_counts[W218X_RTDMA_CHANNELS];
     Clock *vip0clko;
     W218xCp cp;
+    W218xDma dma;
     W218xCommandFifo command_fifo;
     W218x2d d2;
     W218xEngine engine;
@@ -652,12 +691,31 @@ void w218x_2d_draw(W218xState *s, int count);
 void w218x_cp_kick(W218xState *s);
 void w218x_cp_start_indirect(W218xState *s, uint32_t dwords);
 void w218x_cp_update_queue(W218xState *s);
+void w218x_cp_restart_ring(W218xState *s);
+void w218x_cp_write_start_pointer(W218xState *s, uint32_t value);
+void w218x_cp_write_control(W218xState *s, uint32_t value);
+void w218x_cp_update_write_counter(W218xState *s);
+bool w218x_cp_ignores_write_pointer(W218xState *s);
+void w218x_cp_count_host_write(W218xState *s, uint32_t address);
+bool w218x_cp_is_above_watermark(W218xState *s);
+void w218x_cp_copy_scratch(W218xState *s, uint32_t offset);
+uint32_t w218x_cp_read_queue_control(W218xState *s);
+uint32_t w218x_cp_read_queue_positions(W218xState *s);
 uint32_t w218x_cp_read_status(W218xState *s);
 uint32_t w218x_cp_read_control(W218xState *s);
 uint32_t w218x_cp_read_ram(W218xState *s, uint32_t offset);
 void w218x_cp_write_ram(W218xState *s, uint32_t value);
 void w218x_cp_run(W218xState *s, uint32_t clocks);
 void w218x_cp_reset(W218xState *s);
+
+void w218x_dma_run(W218xState *s, uint32_t clocks);
+void w218x_dma_queue_table(W218xState *s, uint32_t address);
+void w218x_dma_write_status(W218xState *s, uint32_t value);
+uint32_t w218x_dma_read_status(W218xState *s);
+/* The busy flags in CP_STAT and MC_STATUS. */
+uint32_t w218x_dma_get_busy_units(W218xState *s);
+uint32_t w218x_dma_get_busy_memory(W218xState *s);
+void w218x_dma_reset(W218xState *s);
 
 /* Before every access of the host. */
 void w218x_power_handle_host_access(W218xState *s, bool is_status_read);
@@ -743,12 +801,14 @@ void w218x_rtdma_release_all(W218xState *s, enum W218xRtdmaChannel channel);
 uint32_t w218x_rtdma_pop_done(W218xState *s);
 void w218x_rtdma_acknowledge(W218xState *s, enum W218xRtdmaChannel channel, uint32_t value);
 void w218x_rtdma_reset(W218xState *s, enum W218xRtdmaChannel channel);
+void w218x_rtdma_reset_counters(W218xState *s);
 
 void w218x_vip_write_capture_control(W218xState *s, uint32_t value);
 void w218x_vip_reset(W218xState *s);
 void w218x_vip_init(W218xState *s);
 
 void w218x_preview_start(W218xState *s);
+bool w218x_preview_is_busy(W218xState *s);
 void w218x_preview_handle_vip_start(W218xState *s);
 void w218x_preview_handle_vip_frame(W218xState *s);
 void w218x_preview_handle_vip_end(W218xState *s);

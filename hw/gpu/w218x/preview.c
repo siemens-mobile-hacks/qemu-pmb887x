@@ -414,10 +414,14 @@ static void preview_handle_block_row(void *opaque) {
     preview_process_block_row(s);
     preview->lines_ready -= preview_get_block_input(s);
     preview->row++;
-    if (preview->row >= preview_get_rows(s))
+    bool is_image_done = preview->row >= preview_get_rows(s);
+    if (is_image_done)
         preview_finish_image(s);
     if (preview->lines_ready)
         preview_continue(s, preview->row_end_ns);
+    /* The released commands can start the next image. */
+    if (is_image_done)
+        w218x_command_fifo_release(s, W218X_WAIT_UNTIL_WAIT_RTDMA_VP_WRITE_IDLE | W218X_WAIT_UNTIL_UNK5);
 }
 
 static void preview_configure(W218xState *s, bool is_following_vip) {
@@ -434,6 +438,10 @@ static void preview_configure(W218xState *s, bool is_following_vip) {
     preview->config = preview->next_config;
     timer_del(&preview->timer);
     preview_set_idle(s, false);
+}
+
+bool w218x_preview_is_busy(W218xState *s) {
+    return timer_pending(&s->preview.timer);
 }
 
 void w218x_preview_start(W218xState *s) {

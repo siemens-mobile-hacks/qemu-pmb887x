@@ -8,6 +8,7 @@
 #define CHANNEL_STRIDE (W218X_RTDMA_VP_WR_BUF - W218X_RTDMA_VIP_BUF)
 #define OWNERSHIP_STRIDE (W218X_RTDMA_VP_WR_BUF_STATUS - W218X_RTDMA_VIP_BUF_STATUS)
 #define PLANE_POINTER_BYTES 4
+#define INTERRUPT_COUNT_MASK 3
 #define BUFFER_POINTERS_BYTES (W218X_RTDMA_VIP_BUF1_Y_PNTR - W218X_RTDMA_VIP_BUF0_Y_PNTR)
 #define STATUS_ACKNOWLEDGED (W218X_RTDMA_VIP_STA_ACK_INT_STA | W218X_RTDMA_VIP_STA_ACK_BUF0_STA | \
     W218X_RTDMA_VIP_STA_ACK_BUF1_STA | W218X_RTDMA_VIP_STA_ACK_BUF2_STA | W218X_RTDMA_VIP_STA_ACK_BUF3_STA | \
@@ -122,14 +123,35 @@ uint32_t w218x_rtdma_pop_done(W218xState *s) {
     return buffer;
 }
 
+static void rtdma_raise_interrupt(W218xState *s, enum W218xRtdmaChannel channel, uint32_t enable) {
+    if (!(w218x_rtdma_get_register(s, channel, W218X_RTDMA_VIP_INT_CNTRL) & enable))
+        return;
+    s->mm[W218X_GEN_INT_STATUS / 4] |= W218X_GEN_INT_STATUS_JPEG_STAT;
+    w218x_irq_update(s);
+}
+
 void w218x_rtdma_set_idle(W218xState *s, enum W218xRtdmaChannel channel, bool is_idle) {
     uint32_t *status = rtdma_get_status(s, channel);
+    bool was_idle = (*status & W218X_RTDMA_VIP_STA_ACK_IDLE) != 0;
 
-    if (is_idle) {
-        *status |= W218X_RTDMA_VIP_STA_ACK_IDLE;
-    } else {
+    if (!is_idle) {
         *status &= ~W218X_RTDMA_VIP_STA_ACK_IDLE;
+    } else if (!was_idle) {
+        *status |= W218X_RTDMA_VIP_STA_ACK_IDLE;
+        rtdma_raise_interrupt(s, channel, W218X_RTDMA_VIP_INT_CNTRL_INT_IDLE);
     }
+}
+
+/* Measured on a W2182: the 2-bit counter must hit INT_NUM_OF_BUF, a smaller value written later waits for its wrap. */
+static bool rtdma_count_interrupt(W218xState *s, enum W218xRtdmaChannel channel) {
+    uint32_t control = w218x_rtdma_get_register(s, channel, W218X_RTDMA_VIP_INT_CNTRL);
+    uint32_t last_count = (control & W218X_RTDMA_VIP_INT_CNTRL_INT_NUM_OF_BUF) >>
+        W218X_RTDMA_VIP_INT_CNTRL_INT_NUM_OF_BUF_SHIFT;
+    uint8_t *count = &s->rtdma_interrupt_counts[channel];
+    bool is_last = *count == last_count;
+
+    *count = is_last ? 0 : (*count + 1) & INTERRUPT_COUNT_MASK;
+    return is_last;
 }
 
 static void rtdma_count_frame(uint32_t *status) {
@@ -151,17 +173,17 @@ void w218x_rtdma_finish_buffer(W218xState *s, enum W218xRtdmaChannel channel, ui
         rtdma_count_frame(status);
         rtdma_mark_busy(s, channel, buffer);
     }
-    if (channel == W218X_RTDMA_VP_WR)
-        rtdma_push_done(s, buffer);
     *status &= ~W218X_RTDMA_VIP_STA_ACK_INT_BUF;
     *status |= buffer << W218X_RTDMA_VIP_STA_ACK_INT_BUF_SHIFT;
     *status |= W218X_RTDMA_VIP_STA_ACK_BUF0_STA << buffer;
-    *status |= W218X_RTDMA_VIP_STA_ACK_INT_STA | W218X_RTDMA_VIP_STA_ACK_BUF_DONE;
+    *status |= W218X_RTDMA_VIP_STA_ACK_BUF_DONE;
 
-    if (w218x_rtdma_get_register(s, channel, W218X_RTDMA_VIP_INT_CNTRL) & W218X_RTDMA_VIP_INT_CNTRL_INT_EN) {
-        s->mm[W218X_GEN_INT_STATUS / 4] |= W218X_GEN_INT_STATUS_JPEG_STAT;
-        w218x_irq_update(s);
-    }
+    if (!rtdma_count_interrupt(s, channel))
+        return;
+    *status |= W218X_RTDMA_VIP_STA_ACK_INT_STA;
+    if (channel == W218X_RTDMA_VP_WR)
+        rtdma_push_done(s, buffer);
+    rtdma_raise_interrupt(s, channel, W218X_RTDMA_VIP_INT_CNTRL_INT_EN);
 }
 
 void w218x_rtdma_acknowledge(W218xState *s, enum W218xRtdmaChannel channel, uint32_t value) {
@@ -173,4 +195,8 @@ void w218x_rtdma_reset(W218xState *s, enum W218xRtdmaChannel channel) {
     s->rtdma_has_filled[channel] = false;
     if (channel == W218X_RTDMA_VP_WR)
         s->rtdma_done = (W218xRtdmaFifo) { };
+}
+
+void w218x_rtdma_reset_counters(W218xState *s) {
+    memset(s->rtdma_interrupt_counts, 0, sizeof(s->rtdma_interrupt_counts));
 }
