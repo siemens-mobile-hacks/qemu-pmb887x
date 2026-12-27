@@ -163,6 +163,7 @@ static void soc_connect_clocks(Msm6250Soc *p) {
     qdev_connect_clock_in(clk, "TCXO", p->tcxo);
     clock_set_callback(cpu_clock, soc_cpu_clock_update, cpu_clock, ClockUpdate);
     clock_set_source(cpu_clock, qdev_get_clock_out(clk, "MCLK"));
+    qdev_connect_clock_in(soc_get_device(p, "EBI"), "HCLK", qdev_get_clock_out(clk, "HCLK"));
     qdev_connect_clock_in(soc_get_device(p, "NAND"), "HCLK", qdev_get_clock_out(clk, "HCLK"));
     qdev_connect_clock_in(soc_get_device(p, "TIMETICK"), "SLEEP_XTAL", p->sleep_xtal);
     qdev_connect_clock_in(soc_get_device(p, "SLEEP"), "SLEEP_XTAL", p->sleep_xtal);

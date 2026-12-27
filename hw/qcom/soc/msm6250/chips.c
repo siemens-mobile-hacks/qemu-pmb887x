@@ -11,6 +11,7 @@ static const int msm6250_sleep_irqs[] = { 0, 1, 2, 3 };
 
 static const Msm6250ChipModule msm6250_modules[] = {
     { "GPIO2",      "qcom-gpio2",       0x00000000, 0x48000000, msm6250_gpio2_irqs, ARRAY_SIZE(msm6250_gpio2_irqs) },
+    { "EBI",        "qcom-ebi",         0x00000000, 0x60000000, NULL,               0 },
     { "MPMC",       "pl172-mpmc",       0x07141172, 0x63800000, NULL,               0 },
     { "NAND",       "qcom-nand",        0x00000000, 0x64000000, msm6250_nand_irqs,  ARRAY_SIZE(msm6250_nand_irqs) },
     { "SLEEP",      "qcom-sleep",       0x00000000, 0x80003400, msm6250_sleep_irqs, ARRAY_SIZE(msm6250_sleep_irqs) },
