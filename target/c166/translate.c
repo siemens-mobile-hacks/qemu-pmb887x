@@ -421,6 +421,7 @@ static void store_sfr(DisasContext *ctx, uint32_t addr, TCGv_i32 value) {
             break;
         case C166_PSW:
         case C166_SYSCON:
+        case C166_CPUCON1:
         case C166_TFR:
             ctx->base.is_jmp = DISAS_UPDATE;
             /* fall through */
@@ -1653,13 +1654,19 @@ static bool trans_JMPA(DisasContext *ctx, arg_JMPA *a) {
     return true;
 }
 
-static void set_segment(uint32_t segment) {
+static bool is_segmented(const DisasContext *ctx) {
+    return !(ctx->base.tb->flags & C166_TB_UNSEGMENTED);
+}
+
+static uint32_t enter_segment(DisasContext *ctx, uint32_t segment, uint32_t ip) {
+    if (!is_segmented(ctx))
+        return near_target(ctx, ip);
     tcg_gen_st_i32(tcg_constant_i32(segment), tcg_env, offsetof(CPUC166State, csp));
+    return c166_make_pc(segment, ip);
 }
 
 static bool trans_JMPS(DisasContext *ctx, arg_JMPS *a) {
-    set_segment(a->seg);
-    jump(ctx, 0, c166_make_pc(a->seg, a->target));
+    jump(ctx, 0, enter_segment(ctx, a->seg, a->target));
     return true;
 }
 
@@ -1691,11 +1698,10 @@ static bool trans_CALLR(DisasContext *ctx, arg_CALLR *a) {
 }
 
 static bool trans_CALLS(DisasContext *ctx, arg_CALLS *a) {
-    uint32_t target = c166_make_pc(a->seg, a->target);
-
     push(tcg_constant_i32(ctx->next_pc >> 16));
+
+    uint32_t target = enter_segment(ctx, a->seg, a->target);
     push_return_ip(ctx, tcg_constant_i32(target));
-    set_segment(a->seg);
     jump(ctx, 0, target);
     return true;
 }
@@ -1743,9 +1749,13 @@ static bool trans_RETS(DisasContext *ctx, arg_RETS *_a) {
     TCGv_i32 ip = pop();
     TCGv_i32 segment = pop();
 
-    tcg_gen_andi_i32(segment, segment, 0xFF);
-    tcg_gen_st_i32(segment, tcg_env, offsetof(CPUC166State, csp));
-    tcg_gen_deposit_i32(ip, ip, segment, 16, 8);
+    if (is_segmented(ctx)) {
+        tcg_gen_andi_i32(segment, segment, 0xFF);
+        tcg_gen_st_i32(segment, tcg_env, offsetof(CPUC166State, csp));
+        tcg_gen_deposit_i32(ip, ip, segment, 16, 8);
+    } else {
+        ip = indirect_target(ctx, ip);
+    }
     return_to(ctx, ip);
     return true;
 }
@@ -2238,7 +2248,8 @@ static void c166_tr_translate_insn(DisasContextBase *base, CPUState *_cs) {
     ctx->is_after_signed_division = ctx->is_signed_division;
     ctx->is_signed_division = false;
     if (base->tb->flags & C166_TB_ODD_WORD) {
-        tcg_gen_st_i32(tcg_constant_i32(0), tcg_env, offsetof(CPUC166State, odd_word_flags));
+        uint32_t flags = base->tb->flags & C166_TB_UNSEGMENTED;
+        tcg_gen_st_i32(tcg_constant_i32(flags), tcg_env, offsetof(CPUC166State, block_flags));
         tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(CPUC166State, is_operand_illegal));
     }
     if (!decode_insn(ctx, next_word(ctx)))

@@ -106,7 +106,7 @@ static uint32_t vector_address(const CPUC166State *env, uint32_t vector) {
 
 static void enter_service(CPUC166State *env, uint32_t vector, uint32_t return_pc, uintptr_t ra) {
     push_word(env, c166_get_psw(env), ra);
-    if (env->is_segmented)
+    if (!(env->block_flags & C166_TB_UNSEGMENTED))
         push_word(env, return_pc >> 16, ra);
     push_word(env, return_pc & 0xFFFF, ra);
 
@@ -258,7 +258,7 @@ void c166_cpu_do_unaligned_access(
 
     cpu_restore_state(cs, retaddr);
     if (env->model->completes_odd_words) {
-        env->odd_word_flags = C166_TB_ODD_WORD | (access_type == MMU_DATA_STORE ? C166_TB_ODD_WRITE : 0);
+        env->block_flags |= C166_TB_ODD_WORD | (access_type == MMU_DATA_STORE ? C166_TB_ODD_WRITE : 0);
         cs->cflags_next_tb = cs->tcg_cflags | CF_NOIRQ | 1;
         cpu_loop_exit_noexc(cs);
     }
@@ -312,7 +312,7 @@ void HELPER(trap)(CPUC166State *env, uint32_t vector, uint32_t return_pc) {
 void HELPER(reti)(CPUC166State *env) {
     uintptr_t ra = GETPC();
     uint32_t ip = pop_word(env, ra);
-    uint32_t segment = env->is_segmented ? pop_word(env, ra) : 0;
+    uint32_t segment = (env->block_flags & C166_TB_UNSEGMENTED) ? 0 : pop_word(env, ra);
     uint32_t psw = pop_word(env, ra);
     /* The service of a stack trap leaves SP beyond the limit. */
     bool is_stack_checked = env->class_nesting[C166_TRAP_CLASS_A] != env->nesting || !env->nesting;

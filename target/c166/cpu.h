@@ -91,6 +91,8 @@ enum C166ExtMode {
 #define C166_TB_ODD_WORD 0x80
 /* The first run ended at the write of the word. */
 #define C166_TB_ODD_WRITE 0x100
+/* SGTDIS fixes the code segment. */
+#define C166_TB_UNSEGMENTED 0x200
 
 typedef struct C166IrqController C166IrqController;
 typedef struct C166IrqControllerClass C166IrqControllerClass;
@@ -251,7 +253,6 @@ typedef struct CPUArchState {
     uint32_t syscon;
     uint32_t cpucon1;
     uint32_t cpucon2;
-    bool is_segmented;
     C166Mac mac;
 
     uint8_t local_banks[C166_LOCAL_BANK_COUNT][C166_GPR_COUNT * 2];
@@ -267,8 +268,8 @@ typedef struct CPUArchState {
     uint32_t delayed_tfr_pc;
     uint32_t delayed_tfr_insns;
 
-    /* C166_TB_ODD_WORD and C166_TB_ODD_WRITE of the next block. */
-    uint32_t odd_word_flags;
+    /* C166_TB_ODD_WORD and C166_TB_ODD_WRITE of the next block, C166_TB_UNSEGMENTED of every block. */
+    uint32_t block_flags;
     /* The instruction of this block has to end with an illegal operand trap. */
     bool is_operand_illegal;
 
@@ -313,6 +314,7 @@ struct ArchCPU {
     qemu_irq power_down;
     qemu_irq rom_enable;
     qemu_irq rom_segment;
+    qemu_irq segmentation_disable;
 };
 
 struct C166CPUClass {

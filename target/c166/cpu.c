@@ -100,7 +100,7 @@ static int c166_cpu_mmu_index(CPUState *_cs, bool ifetch) {
 
 static TCGTBCPUState c166_get_tb_cpu_state(CPUState *cs) {
     CPUC166State *env = cpu_env(cs);
-    uint32_t flags = env->ext_state | env->odd_word_flags;
+    uint32_t flags = env->ext_state | env->block_flags;
 
     if (env->power_state == C166_POWER_IDLE)
         flags |= C166_TB_IDLE;
@@ -172,7 +172,6 @@ static void c166_cpu_reset_hold(Object *obj, ResetType type) {
     env->sp = 0xFC00;
     env->stkov = 0xFA00;
     env->stkun = 0xFC00;
-    env->is_segmented = true;
     if (env->model->has_mac) {
         env->cpucon1 = 0x0007;
         env->cpucon2 = 0x8FBB;
@@ -215,6 +214,7 @@ static void c166_cpu_initfn(Object *obj) {
     qdev_init_gpio_out_named(dev, &cpu->power_down, "PWRDN", 1);
     qdev_init_gpio_out_named(dev, &cpu->rom_enable, "ROMEN", 1);
     qdev_init_gpio_out_named(dev, &cpu->rom_segment, "ROMS1", 1);
+    qdev_init_gpio_out_named(dev, &cpu->segmentation_disable, "SGTDIS", 1);
 }
 
 static bool c166_cpu_init_iram(C166CPU *cpu, Error **errp) {

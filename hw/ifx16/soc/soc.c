@@ -52,6 +52,10 @@ struct C166Soc {
     MemoryRegion code_memory;
     MemoryRegion code_iram;
     MemoryRegion code_iram_mirror;
+    /* Without segmentation the code below 0x8000 always comes from the ROM block. ROMEN disables only its ROM. */
+    MemoryRegion code_rom_block;
+    MemoryRegion code_brom;
+    MemoryRegion code_sram;
     MemoryRegion *xbus_modules;
     MemoryRegion *constants;
     DebugChannel dbg;
@@ -117,6 +121,7 @@ static void soc_enable_internal_memory(void *opaque, int _n, int level) {
 
     memory_region_transaction_begin();
     memory_region_set_enabled(&soc->rom_block, level);
+    memory_region_set_enabled(&soc->code_brom, level);
     memory_region_set_enabled(&soc->sram_above_rom_block, level);
     memory_region_transaction_commit();
 }
@@ -126,6 +131,12 @@ static void soc_select_rom_segment(void *opaque, int _n, int level) {
     uint32_t base = C166_SOC_GET_CLASS(soc)->chip->brom_base;
 
     memory_region_set_address(&soc->rom_block, level ? base + SEGMENT_SIZE : base);
+}
+
+static void soc_disable_segmentation(void *opaque, int _n, int level) {
+    C166Soc *soc = opaque;
+
+    memory_region_set_enabled(&soc->code_rom_block, level);
 }
 
 static bool soc_create_sram(C166Soc *soc, Error **errp) {
@@ -142,6 +153,8 @@ static bool soc_create_sram(C166Soc *soc, Error **errp) {
         moved_size, chip->sram_size - moved_size);
     memory_region_add_subregion(&soc->rom_block, chip->sram_base - rom_block_base, &soc->sram_in_rom_block);
     memory_region_add_subregion_overlap(&soc->memory, rom_block_end, &soc->sram_above_rom_block, 1);
+    memory_region_init_alias(&soc->code_sram, OBJECT(soc), "c166-soc.code-sram", &soc->sram, 0, moved_size);
+    memory_region_add_subregion(&soc->code_rom_block, chip->sram_base - rom_block_base, &soc->code_sram);
     object_property_set_link(OBJECT(soc->cpu), "local-memory", OBJECT(&soc->sram), &error_abort);
     return true;
 }
@@ -164,10 +177,17 @@ static bool soc_create_memory(C166Soc *soc, Error **errp) {
     memory_region_init(&soc->rom_block, OBJECT(soc), "c166-soc.rom-block", ROM_BLOCK_SIZE);
     memory_region_add_subregion(&soc->rom_block, 0, &soc->brom);
     memory_region_add_subregion_overlap(&soc->memory, chip->brom_base, &soc->rom_block, 1);
+
+    memory_region_init(&soc->code_rom_block, OBJECT(soc), "c166-soc.code-rom-block", ROM_BLOCK_SIZE);
+    memory_region_set_enabled(&soc->code_rom_block, false);
+    memory_region_init_alias(&soc->code_brom, OBJECT(soc), "c166-soc.code-brom", &soc->brom, 0, chip->brom_size);
+    memory_region_add_subregion(&soc->code_rom_block, 0, &soc->code_brom);
+    memory_region_add_subregion_overlap(get_system_memory(), C166_CODE_SPACE_BASE, &soc->code_rom_block, 1);
     if (chip->sram_size && !soc_create_sram(soc, errp))
         return false;
     qdev_connect_gpio_out_named(cpu, "ROMEN", 0, qemu_allocate_irq(soc_enable_internal_memory, soc, 0));
     qdev_connect_gpio_out_named(cpu, "ROMS1", 0, qemu_allocate_irq(soc_select_rom_segment, soc, 0));
+    qdev_connect_gpio_out_named(cpu, "SGTDIS", 0, qemu_allocate_irq(soc_disable_segmentation, soc, 0));
     return true;
 }
 

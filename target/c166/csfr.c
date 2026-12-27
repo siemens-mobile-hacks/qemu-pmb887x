@@ -178,13 +178,24 @@ void c166_update_rom_location(CPUC166State *env) {
 
     qemu_set_irq(cpu->rom_enable, !!(env->syscon & C166_SYSCON_ROMEN));
     qemu_set_irq(cpu->rom_segment, !!(env->syscon & C166_SYSCON_ROMS1));
+    qemu_set_irq(cpu->segmentation_disable, !!(env->syscon & C166_SYSCON_SGTDIS));
+}
+
+static void set_segmentation(CPUC166State *env, bool is_enabled) {
+    bool was_enabled = !(env->block_flags & C166_TB_UNSEGMENTED);
+
+    if (is_enabled == was_enabled)
+        return;
+    env->block_flags ^= C166_TB_UNSEGMENTED;
+    /* The chained blocks belong to the old mode. */
+    cpu_exit(env_cpu(env));
 }
 
 static void write_syscon(CPUC166State *env, uint32_t value) {
     if (env->is_config_locked)
         return;
     env->syscon = (value & SYSCON_WRITE_MASK) | SYSCON_WRCFG;
-    env->is_segmented = !(env->syscon & C166_SYSCON_SGTDIS);
+    set_segmentation(env, !(env->syscon & C166_SYSCON_SGTDIS));
     c166_update_stack_window(env);
     c166_update_rom_location(env);
 }
@@ -193,7 +204,7 @@ static void write_cpucon1(CPUC166State *env, uint32_t value) {
     if (env->is_config_locked)
         return;
     env->cpucon1 = value & CPUCON1_WRITE_MASK;
-    env->is_segmented = !(env->cpucon1 & C166_CPUCON1_SGTDIS);
+    set_segmentation(env, !(env->cpucon1 & C166_CPUCON1_SGTDIS));
 }
 
 static void write_cpucon2(CPUC166State *env, uint32_t value) {
