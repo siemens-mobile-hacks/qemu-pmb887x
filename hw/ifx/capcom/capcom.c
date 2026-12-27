@@ -15,6 +15,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(IfxCapcom, IFX_CAPCOM)
 
 #define CAPCOM_TIMER_COUNT  2
 #define CAPCOM_CHANNEL_COUNT    8
+#define CAPCOM_INPUT_T0IN       BIT(CAPCOM_CHANNEL_COUNT)
+#define CAPCOM_INPUT_T1IN       (CAPCOM_INPUT_T0IN << 1)
+#define CAPCOM_PRESCALER_CLOCKS 1024
 
 typedef struct IfxCapcomTimer IfxCapcomTimer;
 typedef struct IfxCapcomPwm IfxCapcomPwm;
@@ -54,7 +57,12 @@ struct IfxCapcom {
     IfxCapcomPwm pwm[CAPCOM_CHANNEL_COUNT];
     uint16_t compare[CAPCOM_CHANNEL_COUNT];
     bool period_fired[CAPCOM_CHANNEL_COUNT];
-    bool input_level[CAPCOM_CHANNEL_COUNT];
+    uint32_t inputs;
+    uint32_t sampled_inputs;
+
+    uint32_t clock_hz;
+    uint64_t prescaler_nanoclocks;
+    int64_t prescaler_update_ns;
 
     uint32_t pisel;
     uint32_t t01con;
@@ -64,7 +72,6 @@ struct IfxCapcom {
     uint32_t sem;
     uint32_t see;
     uint32_t drm;
-    uint32_t t01ocr;
 };
 
 enum IfxCapcomCcMode {
@@ -250,7 +257,21 @@ static PWMSignal capcom_pwm_signal(const IfxCapcom *p, unsigned channel, bool pa
     return signal;
 }
 
+static bool capcom_channel_is_port_input(const IfxCapcom *p, unsigned channel) {
+    return capcom_channel_mode(p, channel) == CAPCOM_CC_MODE_DISABLED && (p->ioc & CAPCOM_IOC_PDS);
+}
+
+static bool capcom_channel_is_capture(const IfxCapcom *p, unsigned channel) {
+    IfxCapcomCcMode mode = capcom_channel_mode(p, channel);
+    return mode >= CAPCOM_CC_MODE_RISING_EDGE && mode <= CAPCOM_CC_MODE_BOTH_EDGES;
+}
+
 static void capcom_pwm_outputs_update(IfxCapcom *p, int64_t now_ns) {
+    for (unsigned channel = 0; channel < CAPCOM_CHANNEL_COUNT; channel++) {
+        bool released = capcom_channel_is_port_input(p, channel) || capcom_channel_is_capture(p, channel);
+        pwm_bus_set_released(p->outputs[channel], released);
+    }
+
     p->edge_pairs = 0;
     for (unsigned channel = 0; channel < CAPCOM_CHANNEL_COUNT; channel++) {
         bool paired = capcom_double_compare_is_enabled(p, channel % 4);
@@ -440,6 +461,18 @@ static void capcom_advance(IfxCapcom *p, int64_t now_ns) {
     }
 }
 
+/* Timer control never restarts the prescaler. It only stops together with the module clock. */
+static void capcom_prescaler_sync(IfxCapcom *p, int64_t now_ns) {
+    uint64_t elapsed_ns = now_ns - p->prescaler_update_ns;
+    uint64_t whole_clocks = elapsed_ns / NANOSECONDS_PER_SECOND * p->clock_hz % CAPCOM_PRESCALER_CLOCKS;
+    uint64_t nanoclocks = whole_clocks * NANOSECONDS_PER_SECOND + elapsed_ns % NANOSECONDS_PER_SECOND * p->clock_hz;
+
+    p->prescaler_nanoclocks = (p->prescaler_nanoclocks + nanoclocks) %
+        (CAPCOM_PRESCALER_CLOCKS * NANOSECONDS_PER_SECOND);
+    p->prescaler_update_ns = now_ns;
+    p->clock_hz = ifx_clc_get_hz(&p->clc);
+}
+
 static void capcom_timer_state_update(IfxCapcom *p, unsigned timer_index, int64_t now_ns) {
     IfxCapcomTimer *timer = &p->timers[timer_index];
     unsigned control_shift = timer_index * 8;
@@ -448,14 +481,14 @@ static void capcom_timer_state_update(IfxCapcom *p, unsigned timer_index, int64_
     bool timer_mode = !(p->t01con & (CAPCOM_T01CON_T0M << control_shift));
     bool run_requested = (p->t01con & (CAPCOM_T01CON_T0R << control_shift)) != 0;
     unsigned divider_shift = input + ((p->ioc & CAPCOM_IOC_STAG) ? 0 : 3);
-    uint32_t frequency_hz = ifx_clc_get_hz(&p->clc) >> divider_shift;
+    uint32_t frequency_hz = p->clock_hz >> divider_shift;
     bool is_running = timer_mode && run_requested && frequency_hz != 0;
 
     if (timer->frequency_hz == frequency_hz && timer->is_running == is_running)
         return;
 
     timer->frequency_hz = frequency_hz;
-    timer->fractional_tick = 0;
+    timer->fractional_tick = (p->prescaler_nanoclocks >> divider_shift) % NANOSECONDS_PER_SECOND;
     timer->last_update_ns = now_ns;
     timer->is_running = is_running;
 }
@@ -531,9 +564,58 @@ static void capcom_schedule(IfxCapcom *p) {
     }
 }
 
+static bool capcom_edge_is_selected(uint32_t edges, bool is_high) {
+    return edges & (is_high ? CAPCOM_CC_MODE_RISING_EDGE : CAPCOM_CC_MODE_FALLING_EDGE);
+}
+
+static void capcom_channel_capture(IfxCapcom *p, unsigned channel, bool is_high) {
+    if (!capcom_channel_is_capture(p, channel) || !capcom_edge_is_selected(capcom_channel_mode(p, channel), is_high))
+        return;
+
+    unsigned timer_index = capcom_channel_timer(p, channel);
+    p->compare[channel] = p->timers[timer_index].value;
+    ifx_src_update(&p->channel_src[channel], 0, MOD_SRC_SETR);
+    DEBUG_LOG(&p->dbg, "CC%u captured T%u=%04X on %s edge\n", channel, timer_index, p->compare[channel],
+        is_high ? "rising" : "falling");
+}
+
+static void capcom_timer_input_count(IfxCapcom *p, unsigned timer_index, bool is_high) {
+    uint32_t control = p->t01con >> (timer_index * 8);
+    if (!(control & CAPCOM_T01CON_T0M) || !(control & CAPCOM_T01CON_T0R))
+        return;
+    if (capcom_edge_is_selected((control & CAPCOM_T01CON_T0I) >> CAPCOM_T01CON_T0I_SHIFT, is_high))
+        capcom_timer_advance(p, timer_index, 1);
+}
+
+static void capcom_inputs_sample(IfxCapcom *p) {
+    if (!p->clock_hz)
+        return;
+
+    uint32_t inputs = p->inputs;
+    if (p->pisel & CAPCOM_PISEL_T0INIS)
+        inputs &= ~CAPCOM_INPUT_T0IN;
+    if (p->pisel & CAPCOM_PISEL_T1INIS)
+        inputs &= ~CAPCOM_INPUT_T1IN;
+    uint32_t changed = inputs ^ p->sampled_inputs;
+    p->sampled_inputs = inputs;
+
+    if (changed & CAPCOM_INPUT_T0IN)
+        capcom_timer_input_count(p, 0, inputs & CAPCOM_INPUT_T0IN);
+    if (changed & CAPCOM_INPUT_T1IN)
+        capcom_timer_input_count(p, 1, inputs & CAPCOM_INPUT_T1IN);
+    for (unsigned channel = 0; channel < CAPCOM_CHANNEL_COUNT; channel++) {
+        if (changed & BIT(channel))
+            capcom_channel_capture(p, channel, inputs & BIT(channel));
+        if (capcom_channel_is_port_input(p, channel))
+            p->out = (p->out & ~BIT(channel)) | (inputs & BIT(channel));
+    }
+}
+
 static void capcom_state_update(IfxCapcom *p) {
     int64_t now_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
+    capcom_prescaler_sync(p, now_ns);
+    capcom_inputs_sample(p);
     for (unsigned timer_index = 0; timer_index < CAPCOM_TIMER_COUNT; timer_index++)
         capcom_timer_state_update(p, timer_index, now_ns);
     capcom_pwm_outputs_update(p, now_ns);
@@ -613,6 +695,7 @@ static uint32_t capcom_register_read(IfxCapcom *p, hwaddr offset) {
         case CAPCOM_WHBCSEE:
         case CAPCOM_WHBSOUT:
         case CAPCOM_WHBCOUT:
+        case CAPCOM_T01OCR:
             return 0;
         case CAPCOM_T0:
             return p->timers[0].value;
@@ -622,8 +705,6 @@ static uint32_t capcom_register_read(IfxCapcom *p, hwaddr offset) {
             return p->timers[1].value;
         case CAPCOM_T1REL:
             return p->timers[1].reload;
-        case CAPCOM_T01OCR:
-            return p->t01ocr;
         case CAPCOM_T1_SRC:
             return ifx_src_get(&p->timer_src[1]);
         case CAPCOM_T0_SRC:
@@ -634,14 +715,15 @@ static uint32_t capcom_register_read(IfxCapcom *p, hwaddr offset) {
     }
 }
 
-static uint64_t capcom_io_read(void *opaque, hwaddr offset, unsigned size) {
+static uint64_t capcom_io_read(void *opaque, hwaddr offset, unsigned _size) {
     IfxCapcom *p = opaque;
+    uint32_t byte = offset & 3;
 
     capcom_sync(p);
-    uint32_t value = capcom_register_read(p, offset);
+    uint32_t value = capcom_register_read(p, offset - byte);
 
     capcom_schedule(p);
-    return value;
+    return value >> (byte * 8);
 }
 
 static void capcom_ccm_set(IfxCapcom *p, unsigned index, uint32_t value) {
@@ -653,14 +735,6 @@ static void capcom_ccm_set(IfxCapcom *p, unsigned index, uint32_t value) {
         if (((old_value ^ p->ccm[index]) & (0xF << shift)) != 0)
             p->period_fired[index * 4 + local_channel] = false;
     }
-}
-
-static void capcom_timer_value_set(IfxCapcom *p, unsigned timer_index, uint32_t value) {
-    IfxCapcomTimer *timer = &p->timers[timer_index];
-
-    timer->value = value & 0xFFFF;
-    timer->fractional_tick = 0;
-    timer->last_update_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 }
 
 static void capcom_register_write(IfxCapcom *p, hwaddr offset, uint32_t value) {
@@ -684,6 +758,7 @@ static void capcom_register_write(IfxCapcom *p, hwaddr offset, uint32_t value) {
             p->pisel = value & 0x3F;
             break;
         case CAPCOM_ID:
+        case CAPCOM_T01OCR:
             break;
         case CAPCOM_T01CON:
             p->t01con = value & (CAPCOM_T01CON_T0I | CAPCOM_T01CON_T0M | CAPCOM_T01CON_T0R |
@@ -717,19 +792,16 @@ static void capcom_register_write(IfxCapcom *p, hwaddr offset, uint32_t value) {
             p->see &= ~(value & 0xFF);
             break;
         case CAPCOM_T0:
-            capcom_timer_value_set(p, 0, value);
+            p->timers[0].value = value & 0xFFFF;
             break;
         case CAPCOM_T0REL:
             p->timers[0].reload = value & 0xFFFF;
             break;
         case CAPCOM_T1:
-            capcom_timer_value_set(p, 1, value);
+            p->timers[1].value = value & 0xFFFF;
             break;
         case CAPCOM_T1REL:
             p->timers[1].reload = value & 0xFFFF;
-            break;
-        case CAPCOM_T01OCR:
-            p->t01ocr = value & (CAPCOM_T01OCR_CT0 | CAPCOM_T01OCR_CT1);
             break;
         case CAPCOM_WHBSOUT:
             p->out |= (value & 0xFF);
@@ -751,67 +823,64 @@ static void capcom_register_write(IfxCapcom *p, hwaddr offset, uint32_t value) {
 
 static void capcom_io_write(void *opaque, hwaddr offset, uint64_t value, unsigned size) {
     IfxCapcom *p = opaque;
+    uint32_t byte = offset & 3;
+    hwaddr reg = offset - byte;
 
     capcom_sync(p);
-    capcom_register_write(p, offset, (uint32_t) value);
+    if (size < sizeof(uint32_t))
+        value = deposit32(capcom_register_read(p, reg), byte * 8, size * 8, value);
+    capcom_register_write(p, reg, value);
     capcom_state_update(p);
 }
 
-static void capcom_handle_input_change(IfxCapcom *p, unsigned channel, int level) {
-    bool input_level = level != 0;
-    bool previous_level = p->input_level[channel];
-    p->input_level[channel] = input_level;
-    if (input_level == previous_level)
+static void capcom_input_set(IfxCapcom *p, uint32_t input, int level) {
+    uint32_t inputs = level ? p->inputs | input : p->inputs & ~input;
+    if (inputs == p->inputs)
         return;
 
-    IfxCapcomCcMode mode = capcom_channel_mode(p, channel);
-    bool rising_edge = !previous_level && input_level;
-    bool falling_edge = previous_level && !input_level;
-    bool capture = (mode == CAPCOM_CC_MODE_RISING_EDGE && rising_edge) ||
-        (mode == CAPCOM_CC_MODE_FALLING_EDGE && falling_edge) ||
-        mode == CAPCOM_CC_MODE_BOTH_EDGES;
-    if (!capture)
-        return;
-
+    p->inputs = inputs;
     capcom_sync(p);
-    unsigned timer_index = capcom_channel_timer(p, channel);
-    p->compare[channel] = p->timers[timer_index].value;
-    ifx_src_update(&p->channel_src[channel], 0, MOD_SRC_SETR);
-    DEBUG_LOG(&p->dbg, "CC%u captured T%u=%04X on %s edge\n", channel, timer_index, p->compare[channel],
-        rising_edge ? "rising" : "falling");
-    capcom_schedule(p);
+    capcom_state_update(p);
 }
 
 static void capcom_input_cc0_handler(void *opaque, int _id, int level) {
-    capcom_handle_input_change(opaque, 0, level);
+    capcom_input_set(opaque, BIT(0), level);
 }
 
 static void capcom_input_cc1_handler(void *opaque, int _id, int level) {
-    capcom_handle_input_change(opaque, 1, level);
+    capcom_input_set(opaque, BIT(1), level);
 }
 
 static void capcom_input_cc2_handler(void *opaque, int _id, int level) {
-    capcom_handle_input_change(opaque, 2, level);
+    capcom_input_set(opaque, BIT(2), level);
 }
 
 static void capcom_input_cc3_handler(void *opaque, int _id, int level) {
-    capcom_handle_input_change(opaque, 3, level);
+    capcom_input_set(opaque, BIT(3), level);
 }
 
 static void capcom_input_cc4_handler(void *opaque, int _id, int level) {
-    capcom_handle_input_change(opaque, 4, level);
+    capcom_input_set(opaque, BIT(4), level);
 }
 
 static void capcom_input_cc5_handler(void *opaque, int _id, int level) {
-    capcom_handle_input_change(opaque, 5, level);
+    capcom_input_set(opaque, BIT(5), level);
 }
 
 static void capcom_input_cc6_handler(void *opaque, int _id, int level) {
-    capcom_handle_input_change(opaque, 6, level);
+    capcom_input_set(opaque, BIT(6), level);
 }
 
 static void capcom_input_cc7_handler(void *opaque, int _id, int level) {
-    capcom_handle_input_change(opaque, 7, level);
+    capcom_input_set(opaque, BIT(7), level);
+}
+
+static void capcom_input_t0in_handler(void *opaque, int _id, int level) {
+    capcom_input_set(opaque, CAPCOM_INPUT_T0IN, level);
+}
+
+static void capcom_input_t1in_handler(void *opaque, int _id, int level) {
+    capcom_input_set(opaque, CAPCOM_INPUT_T1IN, level);
 }
 
 static const MemoryRegionOps capcom_io_ops = {
@@ -819,7 +888,7 @@ static const MemoryRegionOps capcom_io_ops = {
     .write = capcom_io_write,
     .endianness = DEVICE_NATIVE_ENDIAN,
     .valid = {
-        .min_access_size = 4,
+        .min_access_size = 1,
         .max_access_size = 4,
     },
 };
@@ -851,6 +920,8 @@ static void capcom_init(Object *obj) {
     qdev_init_gpio_in_named(dev, capcom_input_cc5_handler, "CC5", 1);
     qdev_init_gpio_in_named(dev, capcom_input_cc6_handler, "CC6", 1);
     qdev_init_gpio_in_named(dev, capcom_input_cc7_handler, "CC7", 1);
+    qdev_init_gpio_in_named(dev, capcom_input_t0in_handler, "T0IN", 1);
+    qdev_init_gpio_in_named(dev, capcom_input_t1in_handler, "T1IN", 1);
 }
 
 static void capcom_reset(DeviceState *dev) {
@@ -877,7 +948,9 @@ static void capcom_reset(DeviceState *dev) {
     p->sem = 0;
     p->see = 0;
     p->drm = 0;
-    p->t01ocr = 0;
+    p->clock_hz = 0;
+    p->prescaler_nanoclocks = 0;
+    p->prescaler_update_ns = now_ns;
     capcom_pwm_outputs_update(p, now_ns);
 }
 

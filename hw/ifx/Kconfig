@@ -115,6 +115,7 @@ config PMB887X_SOC
     bool
     depends on TCG && ARM
     select BASE_SOC
+    select OR_IRQ
     select SPLIT_IRQ
     select WIRED_AND
     select PIN_GROUP

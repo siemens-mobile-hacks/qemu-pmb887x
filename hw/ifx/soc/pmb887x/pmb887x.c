@@ -9,6 +9,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/loader.h"
 #include "hw/core/memory-bus.h"
+#include "hw/core/or-irq.h"
 #include "hw/core/pin-group.h"
 #include "hw/core/pin-net.h"
 #include "hw/core/pinmux.h"
@@ -81,7 +82,7 @@ typedef struct Pmb887xInputNet Pmb887xInputNet;
 struct Pmb887xInputNet {
     uint32_t pins;
     uint32_t connected;
-    DeviceState *wired_and;
+    DeviceState *gate;
 };
 
 /* The realize position of a SoC device; the CPU is realized before all modules. */
@@ -421,16 +422,16 @@ static PinPad *soc_get_pad(DeviceState *gpio, int pin) {
     return PIN_PAD(object_resolve_path_component(OBJECT(gpio), name));
 }
 
-static DeviceState *soc_new_wired_and(qemu_irq output, uint32_t lines) {
-    DeviceState *wired_and = qdev_new("wired-and");
+static DeviceState *soc_new_input_gate(qemu_irq output, uint32_t lines, enum Pmb887xGpioPull pull) {
+    DeviceState *gate = qdev_new(pull == PMB887X_GPIO_PULL_DOWN ? TYPE_OR_IRQ : "wired-and");
 
-    qdev_prop_set_uint32(wired_and, "num-lines", lines);
-    qdev_realize_and_unref(wired_and, NULL, &error_fatal);
-    qdev_connect_gpio_out(wired_and, 0, output);
-    return wired_and;
+    object_property_set_uint(OBJECT(gate), "num-lines", lines, &error_fatal);
+    qdev_realize_and_unref(gate, NULL, &error_fatal);
+    qdev_connect_gpio_out(gate, 0, output);
+    return gate;
 }
 
-/* Several pads that drive one pulled module input meet in a wired AND. */
+/* Several pads that drive one module input meet in an OR when the input is pulled down, else in a wired AND. */
 static void soc_add_input_function(
     DeviceState *gpio,
     DeviceState *dev,
@@ -446,9 +447,9 @@ static void soc_add_input_function(
         return;
     }
 
-    if (!net->wired_and)
-        net->wired_and = soc_new_wired_and(soc_get_gpio_in(dev, fn->line, 0), net->pins);
-    pin_pad_add_function(pad, fn->alt + 1, net->wired_and, NULL, net->connected++,
+    if (!net->gate)
+        net->gate = soc_new_input_gate(soc_get_gpio_in(dev, fn->line, 0), net->pins, fn->pull);
+    pin_pad_add_function(pad, fn->alt + 1, net->gate, NULL, net->connected++,
         PIN_PAD_INPUT, idle_level, &error_fatal);
 }
 
