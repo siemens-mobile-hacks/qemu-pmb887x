@@ -162,12 +162,21 @@ static const Sx1ModemIpcMessage sx1_modem_ipc_replies[] = {
 #define SX1_MODEM_IPC_DEFAULT_DOMESTIC_LANGUAGE 0x10
 
 /*
- * The indications that doc/sx1.ipc.ods records for a ready SIM: SIM state 7 and a SIM owned by the user. The other
- * values of TDosSimState are not known, so the modem reports only a ready SIM.
+ * TDosSimState of SimStateRes. doc/sx1.ipc.ods records 7 for a ready SIM; the SX1 Symbian image shows the notes of the
+ * other values: 1 "Phone permanently blocked", 2 "PIN code", 3 "Phone is blocked. Please enter Phone Code.", 4 "Insert
+ * SIM card", 5 "SIM card rejected", 6 "PIN code blocked. Enter PUK code".
  */
-static const Sx1ModemIpcMessage sx1_modem_ipc_sim_ready[] = {
-    { SX1_MODEM_IPC_GROUP_SIM, SX1_MODEM_IPC_SIM_STATE_RES, 2, { 0x07, 0x00 } },
-    { SX1_MODEM_IPC_GROUP_SIM, SX1_MODEM_IPC_SIM_CURRENT_SIM_OWNED_STATUS_RES, 1, { 0x01 } },
+enum Sx1ModemDosSimState {
+    SX1_MODEM_DOS_SIM_PIN_REQUIRED = 2,
+    SX1_MODEM_DOS_SIM_ABSENT = 4,
+    SX1_MODEM_DOS_SIM_REJECTED = 5,
+    SX1_MODEM_DOS_SIM_PUK_REQUIRED = 6,
+    SX1_MODEM_DOS_SIM_READY = 7,
+};
+
+/* doc/sx1.ipc.ods: a ready SIM is owned by the user. */
+static const Sx1ModemIpcMessage sx1_modem_ipc_sim_owned = {
+    SX1_MODEM_IPC_GROUP_SIM, SX1_MODEM_IPC_SIM_CURRENT_SIM_OWNED_STATUS_RES, 1, { 0x01 }
 };
 
 /* doc/sx1.ipc.ods: battery power without charging and 4 battery bars. */
@@ -299,11 +308,41 @@ static void sx1_modem_report_network_bars(GsmModem *s, bool is_registered) {
     sx1_modem_send_indication(s, &bars);
 }
 
+/* A SIM still initializing has no TDosSimState yet; a permanently blocked SIM is reported as rejected. */
+static bool sx1_modem_get_dos_sim_state(enum SimAccessState state, enum Sx1ModemDosSimState *dos_state) {
+    switch (state) {
+        case SIM_STATE_ABSENT:
+            *dos_state = SX1_MODEM_DOS_SIM_ABSENT;
+            return true;
+        case SIM_STATE_PIN_REQUIRED:
+            *dos_state = SX1_MODEM_DOS_SIM_PIN_REQUIRED;
+            return true;
+        case SIM_STATE_PUK_REQUIRED:
+            *dos_state = SX1_MODEM_DOS_SIM_PUK_REQUIRED;
+            return true;
+        case SIM_STATE_READY:
+            *dos_state = SX1_MODEM_DOS_SIM_READY;
+            return true;
+        case SIM_STATE_BLOCKED:
+        case SIM_STATE_FAILURE:
+            *dos_state = SX1_MODEM_DOS_SIM_REJECTED;
+            return true;
+        case SIM_STATE_INITIALIZING:
+            break;
+    }
+    return false;
+}
+
 static void sx1_modem_report_sim(GsmModem *s) {
-    if (!SX1_MODEM(s)->is_observer_ready || s->sim.state != SIM_STATE_READY)
+    enum Sx1ModemDosSimState dos_state;
+
+    if (!SX1_MODEM(s)->is_observer_ready || !sx1_modem_get_dos_sim_state(s->sim.state, &dos_state))
         return;
-    for (size_t i = 0; i < ARRAY_SIZE(sx1_modem_ipc_sim_ready); i++)
-        sx1_modem_send_indication(s, &sx1_modem_ipc_sim_ready[i]);
+
+    Sx1ModemIpcMessage state = { SX1_MODEM_IPC_GROUP_SIM, SX1_MODEM_IPC_SIM_STATE_RES, 2, { dos_state, 0x00 } };
+    sx1_modem_send_indication(s, &state);
+    if (dos_state == SX1_MODEM_DOS_SIM_READY)
+        sx1_modem_send_indication(s, &sx1_modem_ipc_sim_owned);
 }
 
 static bool sx1_modem_has_ipc_data(GsmModem *s, uint8_t group, uint8_t command, size_t size, size_t needed) {
