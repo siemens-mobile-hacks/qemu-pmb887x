@@ -93,12 +93,19 @@ static void vip_write_planar_line(W218xState *s, const W218xRtdmaPlanes *planes,
 static void vip_capture_line(W218xState *s, uint8_t *stream) {
     W218xVip *vip = &s->vip;
     uint32_t plane_layout = s->mm[W218X_RTDMA_VIP_BUF / 4] & W218X_RTDMA_VIP_BUF_NUM_OF_PLANES;
-    uint32_t block_pixels = (s->mm[W218X_VIP_FIFO_CNTL / 4] & W218X_VIP_FIFO_CNTL_BLOCK_SIZE) ?
-        STREAM_BLOCK_PIXELS_MAX : STREAM_BLOCK_PIXELS_MAX / 2;
     W218xRtdmaPlanes planes = w218x_rtdma_get_planes(s, W218X_RTDMA_VIP, vip->buffer);
     size_t source_line = (size_t) (vip->first_line + vip->line) * vip->signals.active_width * BYTES_PER_PIXEL;
+    const uint8_t *source = &vip->data[source_line + vip->first_byte];
 
-    vip_convert_line(&vip->data[source_line + vip->first_byte], stream, vip->line_bytes, block_pixels);
+    /* Measured on a W2182: BUF_MODE 0 keeps the byte order of the camera. */
+    if (s->mm[W218X_VIP_CAPTURE_CONF / 4] & W218X_VIP_CAPTURE_CONF_BUF_MODE) {
+        bool has_large_blocks = (s->mm[W218X_VIP_FIFO_CNTL / 4] & W218X_VIP_FIFO_CNTL_BLOCK_SIZE) != 0;
+        uint32_t block_pixels = has_large_blocks ? STREAM_BLOCK_PIXELS_MAX : STREAM_BLOCK_PIXELS_MAX / 2;
+
+        vip_convert_line(source, stream, vip->line_bytes, block_pixels);
+    } else {
+        memcpy(stream, source, vip->line_bytes);
+    }
     if (plane_layout == W218X_RTDMA_VIP_BUF_NUM_OF_PLANES_PLANAR) {
         vip_write_planar_line(s, &planes, stream);
     } else {
