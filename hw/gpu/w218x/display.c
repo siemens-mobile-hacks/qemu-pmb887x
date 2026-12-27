@@ -101,7 +101,7 @@ static uint32_t display_get_line_events(W218xState *s, uint32_t line) {
 static void display_begin_active_lines(W218xState *s) {
     bool was_latch_pending = display_is_latch_pending(s);
 
-    w218x_overlay_handle_vblank(s);
+    w218x_layers_begin_frame(s);
     if (display_is_streaming(s))
         w218x_tft_cli_begin_frame(s);
     display_apply_latch(s, W218X_GRAPHIC_DB_BUF_CNTL);
@@ -132,7 +132,10 @@ static void display_enter_line(W218xState *s, uint32_t line) {
     if (is_streaming && ended_line >= display_get_first_line(s) && ended_line < display_get_end_line(s))
         w218x_tft_cli_send_line(s, ended_line - display_get_first_line(s), s->scan.line_ns);
 
-    bool is_frame_sent = is_streaming && line == display_get_end_line(s) && w218x_tft_cli_end_frame(s);
+    bool is_frame_ended = is_streaming && line == display_get_end_line(s);
+    if (is_frame_ended)
+        w218x_overlay_end_frame(s);
+    bool is_frame_sent = is_frame_ended && w218x_tft_cli_end_frame(s);
     s->scan.line = line;
     if (line >= display_get_lines(s))
         display_finish_frame(s);

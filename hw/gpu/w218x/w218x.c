@@ -728,10 +728,14 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
         case W218X_ACTIVE_V_DISP:
         case W218X_DISP_INT_CNTL:
         case W218X_DISP_CLK_CNTL:
-        case W218X_GRAPHIC_CNTL:
+        case W218X_LCD_BACKGROUND_COLOR:
+        case W218X_GRAPHIC_CNTL ... W218X_GRAPHIC_BUF_SELECT:
+        case W218X_GRAPHIC_PITCH ... W218X_GRAPHIC_V_DISP:
+        case W218X_CURSOR1_CNTL ... W218X_GAMMA_SLOPE_BLUE:
+        case W218X_DISP_DEBUG:
         case W218X_TFT_CLI_CNTL:
         case W218X_OV1_VIDEO_CNTL ... W218X_OV1_BUF_SELECT:
-        case W218X_OV1_BUF_SOURCE ... W218X_OV1_GRAPHIC_KEY:
+        case W218X_OV1_BUF_SOURCE ... W218X_OV1_VIDEO_KEY:
             w218x_display_sync(s);
             break;
     }
@@ -1311,7 +1315,7 @@ static void w218x_reset_registers(W218xState *s) {
     w218x_flash_reset(s);
     w218x_image_path_reset(s);
     w218x_audio_reset(s);
-    s->overlay = (W218xOverlay) { };
+    w218x_layers_reset(s);
     w218x_clock_update(s);
     w218x_irq_update(s);
     w218x_lcd_pads_update(s);

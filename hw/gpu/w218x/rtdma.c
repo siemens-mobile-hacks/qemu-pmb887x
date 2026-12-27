@@ -38,6 +38,11 @@ uint32_t w218x_rtdma_get_last_filled_buffer(W218xState *s, enum W218xRtdmaChanne
     return (*rtdma_get_status(s, channel) & W218X_RTDMA_VIP_STA_ACK_INT_BUF) >> W218X_RTDMA_VIP_STA_ACK_INT_BUF_SHIFT;
 }
 
+uint32_t w218x_rtdma_get_frame_count(W218xState *s, enum W218xRtdmaChannel channel) {
+    uint32_t status = *rtdma_get_status(s, channel);
+    return (status & W218X_RTDMA_VIP_STA_ACK_FRAME_COUNT) >> W218X_RTDMA_VIP_STA_ACK_FRAME_COUNT_SHIFT;
+}
+
 /* Only the channels 0 and 1 own buffers. */
 static uint32_t *rtdma_get_busy_buffers(W218xState *s, enum W218xRtdmaChannel channel) {
     return &s->mm[(W218X_RTDMA_VIP_BUF_STATUS + channel * OWNERSHIP_STRIDE) / 4];
@@ -189,6 +194,7 @@ void w218x_rtdma_publish_buffer(W218xState *s, enum W218xRtdmaChannel channel, u
     if (!s->rtdma_has_finished[channel])
         *status |= W218X_RTDMA_VIP_STA_ACK_BUF_DONE;
     s->rtdma_has_finished[channel] = true;
+    w218x_overlay_update_buffer(s);
 
     if (!rtdma_count_interrupt(s, channel))
         return;
@@ -210,6 +216,7 @@ void w218x_rtdma_reset(W218xState *s, enum W218xRtdmaChannel channel) {
         s->rtdma_done = (W218xRtdmaFifo) { };
         s->mm[W218X_RTDMA_VP_WR_DONE_COUNT / 4] = 0;
     }
+    w218x_overlay_update_buffer(s);
 }
 
 void w218x_rtdma_reset_counters(W218xState *s) {

@@ -2435,6 +2435,7 @@
 #define W218X_GRAPHIC_DB_BUF_CNTL_DB_BUF_CNTL_PITCH                     0x80
 #define W218X_GRAPHIC_DB_BUF_CNTL_DB_BUF_CNTL_WINDOW                    0x100
 #define W218X_GRAPHIC_DB_BUF_CNTL_DB_BUF_CNTL_CURSOR1                   0x200
+#define W218X_GRAPHIC_DB_BUF_CNTL_DB_BUF_CNTL_CURSOR2                   0x400
 #define W218X_GRAPHIC_DB_BUF_CNTL_DB_BUF_CNTL_UPDATE                    0x7F0
 #define W218X_GRAPHIC_DB_BUF_CNTL_UNK12                                 MAKE_64BIT_MASK(12, 20)  // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_GRAPHIC_DB_BUF_CNTL_UNK12_SHIFT                           12
@@ -3407,6 +3408,7 @@
 #define W218X_OV1_DB_BUF_CNTL_DB_BUF_CNTL_WINDOW                        0x20
 #define W218X_OV1_DB_BUF_CNTL_DB_BUF_CNTL_PITCH                         0x40
 #define W218X_OV1_DB_BUF_CNTL_DB_BUF_CNTL_PNTR                          0x80
+#define W218X_OV1_DB_BUF_CNTL_DB_BUF_CNTL_SOURCE                        0x100
 #define W218X_OV1_DB_BUF_CNTL_DB_BUF_CNTL_ROTATE                        0x200
 #define W218X_OV1_DB_BUF_CNTL_DB_BUF_CNTL_SCALE                         0x400
 #define W218X_OV1_DB_BUF_CNTL_DB_BUF_CNTL_KEY                           0x800

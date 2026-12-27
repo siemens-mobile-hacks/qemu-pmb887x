@@ -87,6 +87,10 @@ void w218x_cli_update(W218xState *s) {
         timer_del(&s->cli_timer);
 }
 
+static uint8_t expand_channel_5_to_6(uint8_t value) {
+    return (value << 1) | (value >> 4);
+}
+
 static size_t cli_encode_words(enum RgbFormat format, const uint8_t *memory, size_t words, uint32_t *out) {
     size_t count = 0;
 
@@ -108,9 +112,9 @@ static size_t cli_encode_words(enum RgbFormat format, const uint8_t *memory, siz
                 out[count++] = extract32(word, 8, 8);
                 break;
             case RGB_FORMAT_1555_TO_666:
-                out[count++] = w218x_expand_channel_5_to_6(extract32(word, 10, 5));
-                out[count++] = w218x_expand_channel_5_to_6(extract32(word, 5, 5));
-                out[count++] = w218x_expand_channel_5_to_6(extract32(word, 0, 5));
+                out[count++] = expand_channel_5_to_6(extract32(word, 10, 5));
+                out[count++] = expand_channel_5_to_6(extract32(word, 5, 5));
+                out[count++] = expand_channel_5_to_6(extract32(word, 0, 5));
                 break;
             default:
                 out[count++] = extract32(word, 8, 8);

@@ -39,6 +39,11 @@ OBJECT_DECLARE_SIMPLE_TYPE(W218xState, W218X)
 #define W218X_MCU_PIXELS 16
 #define W218X_MCU_CHROMAS 2
 #define W218X_OVERLAY_BUFFERS 3
+#define W218X_CURSORS 2
+#define W218X_COLOR_CHANNELS 3
+/* The registers from GRAPHIC_CNTL to OV1_VIDEO_KEY. */
+#define W218X_LAYER_REGISTERS 114
+#define W218X_LAYER_QUEUE_BYTES 256
 #define W218X_AUDIO_QUEUE_ENTRIES 16
 #define W218X_AUDIO_FIFO_WORDS 16
 #define W218X_AUDIO_LINE_FRAMES 512
@@ -57,11 +62,20 @@ enum W218xRtdmaChannel {
     W218X_RTDMA_CHANNELS,
 };
 
-enum W218xOverlayPlane {
-    W218X_OVERLAY_Y,
-    W218X_OVERLAY_U,
-    W218X_OVERLAY_V,
-    W218X_OVERLAY_PLANES,
+/* The first plane also holds the pixels of the formats with one plane. */
+enum W218xSurfacePlane {
+    W218X_SURFACE_Y,
+    W218X_SURFACE_U,
+    W218X_SURFACE_V,
+    W218X_SURFACE_PLANES,
+};
+
+/* The codes of GRAPHIC_ROTATE.ROTATE and OV1_ROTATE.ROTATION in degrees. */
+enum W218xRotation {
+    W218X_ROTATION_0,
+    W218X_ROTATION_90,
+    W218X_ROTATION_270,
+    W218X_ROTATION_180,
 };
 
 enum W218xJpegTable {
@@ -98,26 +112,30 @@ typedef struct W218xAudioRoutes W218xAudioRoutes;
 typedef struct W218xAudioRx W218xAudioRx;
 typedef struct W218xAudioTx W218xAudioTx;
 typedef struct W218xAudioTxBuffer W218xAudioTxBuffer;
+typedef struct W218xColor W218xColor;
 typedef struct W218xCommand W218xCommand;
 typedef struct W218xCommandFifo W218xCommandFifo;
 typedef struct W218xCp W218xCp;
 typedef struct W218xCpQueue W218xCpQueue;
 typedef struct W218xCpRegs W218xCpRegs;
+typedef struct W218xCursor W218xCursor;
 typedef struct W218xDma W218xDma;
 typedef struct W218xEngine W218xEngine;
 typedef struct W218xFlash W218xFlash;
 typedef struct W218xGpio W218xGpio;
 typedef struct W218xGpioPin W218xGpioPin;
+typedef struct W218xGraphic W218xGraphic;
 typedef struct W218xI2c W218xI2c;
 typedef struct W218xImagePath W218xImagePath;
 typedef struct W218xImagePathConfig W218xImagePathConfig;
 typedef struct W218xJpeg W218xJpeg;
+typedef struct W218xLayers W218xLayers;
 typedef struct W218xMcu W218xMcu;
 typedef struct W218xMemoryMap W218xMemoryMap;
 typedef struct W218xMmLatch W218xMmLatch;
 typedef struct W218xLcdPads W218xLcdPads;
 typedef struct W218xOverlay W218xOverlay;
-typedef struct W218xOverlayConfig W218xOverlayConfig;
+typedef struct W218xOverlayFrame W218xOverlayFrame;
 typedef struct W218xPower W218xPower;
 typedef struct W218xReadBuffer W218xReadBuffer;
 typedef struct W218xRectangle W218xRectangle;
@@ -129,8 +147,10 @@ typedef struct W218xRtdmaTransfer W218xRtdmaTransfer;
 typedef struct W218xScaler W218xScaler;
 typedef struct W218xScan W218xScan;
 typedef struct W218xScanPosition W218xScanPosition;
+typedef struct W218xSurface W218xSurface;
 typedef struct W218xTftCli W218xTftCli;
 typedef struct W218xVip W218xVip;
+typedef struct W218xWindow W218xWindow;
 typedef struct W218xZoomInput W218xZoomInput;
 
 /* A 32-bit register is accessed in two halfword cycles; the latch holds it between them. */
@@ -232,8 +252,6 @@ struct W218xScanPosition {
 /* The display frame on the TFT-CLI port. */
 struct W218xTftCli {
     bool is_overrun;
-    uint32_t surface_offset;
-    uint32_t surface_pitch;
 };
 
 struct W218xCpRegs {
@@ -632,32 +650,91 @@ struct W218xImagePath {
     uint32_t held_buffer;
 };
 
-/* The decoded overlay registers. */
-struct W218xOverlayConfig {
-    bool is_enabled;
-    uint32_t control;
-    uint32_t graphic_key;
-    uint32_t first_pixel;
-    uint32_t end_pixel;
-    uint32_t first_line;
-    uint32_t end_line;
-    uint32_t pixel_step;
-    uint32_t line_step;
-    uint32_t source_width;
-    uint32_t source_lines;
-    uint32_t y_pitch;
-    uint32_t u_pitch;
-    uint32_t v_pitch;
-    uint32_t buffer_source;
-    uint32_t buffer_select;
-    uint32_t pointers[W218X_OVERLAY_BUFFERS][W218X_OVERLAY_PLANES];
+/* A layer in a YUV format has Y in red, U in green and V in blue until its conversion. */
+struct W218xColor {
+    uint8_t red;
+    uint8_t green;
+    uint8_t blue;
 };
 
-/* The current display frame uses config and buffer; latched holds the registers of the last applied request. */
+/* right and bottom are the first pixel and line after the window. */
+struct W218xWindow {
+    int left;
+    int right;
+    int top;
+    int bottom;
+};
+
+/*
+ * The source of a layer, with the @lines memory lines that it reads. line_bytes is what the first plane takes from
+ * every memory line, step_bytes what a layer line takes from that stream, skipped_bytes what is lost at its start.
+ */
+struct W218xSurface {
+    uint32_t format;
+    bool swaps_red_blue;
+    bool swaps_bytes;
+    uint32_t rotate;
+    uint32_t pointers[W218X_SURFACE_PLANES];
+    uint32_t pitches[W218X_SURFACE_PLANES];
+    uint32_t line_bytes;
+    uint32_t step_bytes;
+    uint32_t lines;
+    uint32_t skipped_bytes;
+    const uint8_t *queue;
+};
+
+struct W218xGraphic {
+    W218xWindow window;
+    W218xSurface surface;
+    bool loses_first_line;
+};
+
+struct W218xCursor {
+    bool is_enabled;
+    W218xWindow window;
+    uint32_t address;
+    uint32_t image_x;
+    uint32_t image_y;
+    W218xColor colors[2];
+};
+
+/* The overlay registers of the current frame. The source size is the one after the rotation. */
+struct W218xOverlayFrame {
+    bool is_enabled;
+    bool is_scaled;
+    uint32_t control;
+    W218xWindow window;
+    W218xSurface surface;
+    uint32_t first_source_line;
+    uint32_t scale_control;
+    uint32_t pixel_step;
+    uint32_t line_step;
+    uint32_t source_pixels;
+    uint32_t source_lines;
+    uint32_t graphic_key;
+    uint32_t video_key;
+    uint32_t blend;
+    uint32_t yuv_control;
+};
+
+/* queue keeps the last source bytes of the last frame with a known format. */
 struct W218xOverlay {
-    W218xOverlayConfig config;
-    W218xOverlayConfig latched;
-    uint32_t buffer;
+    W218xOverlayFrame frame;
+    uint32_t filled_buffer;
+    bool is_image_count_odd;
+    uint8_t queue[W218X_LAYER_QUEUE_BYTES];
+};
+
+/* latched holds the registers of the last applied requests, registers and the rest what the current frame shows. */
+struct W218xLayers {
+    uint32_t latched[W218X_LAYER_REGISTERS];
+    uint32_t registers[W218X_LAYER_REGISTERS];
+    W218xColor background;
+    W218xGraphic graphic;
+    W218xOverlay overlay;
+    W218xCursor cursors[W218X_CURSORS];
+    uint32_t gamma_control;
+    uint8_t gamma[W218X_COLOR_CHANNELS][256];
 };
 
 struct W218xState {
@@ -673,7 +750,7 @@ struct W218xState {
     W218xGpio gpio;
     W218xScan scan;
     W218xTftCli tft_cli;
-    W218xOverlay overlay;
+    W218xLayers layers;
     W218xVip vip;
     W218xFlash flash;
     W218xImagePath image_path;
@@ -742,10 +819,6 @@ struct W218xState {
     bool dsp_in_reset[W218X_DSPS];
     Clock *sclk;
 };
-
-static inline uint8_t w218x_expand_channel_5_to_6(uint8_t value) {
-    return (value << 1) | (value >> 4);
-}
 
 uint32_t w218x_mm_read(W218xState *s, uint32_t offset);
 void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_complete);
@@ -868,22 +941,53 @@ void w218x_tft_cli_send_line(W218xState *s, uint32_t line, int64_t line_ns);
 bool w218x_tft_cli_end_frame(W218xState *s);
 bool w218x_tft_cli_sample_bus(W218xState *s, uint8_t *data, bool *strobe);
 
-void w218x_overlay_handle_vblank(W218xState *s);
-/* Replaces the RGB666 @pixels of a display line where the overlay covers the RGB565 @graphic pixels. */
-void w218x_overlay_draw(
+/* False for a code that shows the queue instead of reading the memory. */
+bool w218x_surface_has_format(const W218xSurface *surface);
+bool w218x_surface_is_yuv(const W218xSurface *surface);
+bool w218x_surface_is_rgb(const W218xSurface *surface);
+/* The bytes of the first plane that @pixels take, in whole words. */
+uint32_t w218x_surface_get_line_bytes(const W218xSurface *surface, uint32_t pixels);
+/* Reads the first @count pixels of a layer line; @raw_pixels can be NULL. */
+void w218x_surface_read_line(
     W218xState *s,
+    const W218xSurface *surface,
     uint32_t line,
-    uint32_t first_pixel,
     uint32_t count,
-    const uint8_t *graphic,
-    uint32_t *pixels
+    W218xColor *colors,
+    uint16_t *raw_pixels
 );
+/* Leaves the last bytes of @surface in @queue. */
+void w218x_surface_fill_queue(W218xState *s, const W218xSurface *surface, uint8_t *queue);
+
+/* Applies the requested latches and takes the registers that the frame shows. */
+void w218x_layers_begin_frame(W218xState *s);
+/* Draws the pixels from 0 to @count of the CRTC line @line. */
+void w218x_layers_draw_line(W218xState *s, int line, W218xColor *colors, int count);
+/* The register of a layer in the current frame. */
+uint32_t w218x_layers_get_register(W218xState *s, uint32_t offset);
+W218xWindow w218x_layers_get_window(W218xState *s, uint32_t horizontal_offset, uint32_t vertical_offset);
+void w218x_layers_reset(W218xState *s);
+W218xColor w218x_color_from_register(uint32_t value);
+
+void w218x_gamma_begin_frame(W218xState *s);
+void w218x_gamma_correct(W218xState *s, W218xColor *colors, uint32_t count, bool is_rgb);
+
+void w218x_cursor_begin_frame(W218xState *s);
+void w218x_cursor_draw(W218xState *s, int line, W218xColor *colors, int count);
+
+/* After a change of the image counts. */
+void w218x_overlay_update_buffer(W218xState *s);
+void w218x_overlay_begin_frame(W218xState *s);
+/* Combines the overlay with the graphics in @colors; @keys are the pixels of the graphics before their conversion. */
+void w218x_overlay_draw(W218xState *s, int line, W218xColor *colors, const uint16_t *keys, int count);
+void w218x_overlay_end_frame(W218xState *s);
 
 /* Reads the register of @channel that corresponds to the channel 0 register @vip_offset. */
 uint32_t w218x_rtdma_get_register(W218xState *s, enum W218xRtdmaChannel channel, uint32_t vip_offset);
 uint32_t w218x_rtdma_get_first_buffer(W218xState *s, enum W218xRtdmaChannel channel);
 uint32_t w218x_rtdma_get_next_buffer(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffer);
 uint32_t w218x_rtdma_get_last_filled_buffer(W218xState *s, enum W218xRtdmaChannel channel);
+uint32_t w218x_rtdma_get_frame_count(W218xState *s, enum W218xRtdmaChannel channel);
 void w218x_rtdma_set_idle(W218xState *s, enum W218xRtdmaChannel channel, bool is_idle);
 void w218x_rtdma_count_frame(W218xState *s, enum W218xRtdmaChannel channel);
 /* Reports a finished buffer in the status, the interrupts and DONE_FIFO. */
