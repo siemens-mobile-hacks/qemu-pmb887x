@@ -1,3 +1,9 @@
+config TI_CAMERA
+    bool
+    select TI_TIPB
+    select CAMERA_BUS
+    select PIN_GROUP
+
 config TI_CLKM
     bool
 
@@ -112,6 +118,7 @@ config OMAP310_SOC
     select BASE_SOC
     select SPLIT_IRQ
     select PIN_GROUP
+    select TI_CAMERA
     select TI_CLKM
     select TI_CONFIG
     select TI_DPLL

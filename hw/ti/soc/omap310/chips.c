@@ -19,6 +19,8 @@ static const int omap310_rtc_irqs[] = { 57, 58 };
 
 static const int omap310_mpuio_irqs[] = { 33, 37 };
 
+static const int omap310_camera_irqs[] = { 1 };
+
 static const int omap310_uart1_irqs[] = { 46 };
 
 static const int omap310_uart2_irqs[] = { 47 };
@@ -56,6 +58,7 @@ static const Omap310ChipModule omap310_modules[] = {
     { "USB_FUNC",           "ti-usb-func",          0xFFFB4000, "",             omap310_usb_func_irqs,  ARRAY_SIZE(omap310_usb_func_irqs) },
     { "RTC",                "ti-rtc",               0xFFFB4800, "",             omap310_rtc_irqs,       ARRAY_SIZE(omap310_rtc_irqs) },
     { "MPUIO",              "ti-mpuio",             0xFFFB5000, "",             omap310_mpuio_irqs,     ARRAY_SIZE(omap310_mpuio_irqs) },
+    { "CAMERA",             "ti-camera",            0xFFFB6800, "",             omap310_camera_irqs,    ARRAY_SIZE(omap310_camera_irqs) },
     { "CONFIG",             "ti-config",            0xFFFE1000, "",             NULL,                   0 },
     { "IH1",                "ti-ih",                0xFFFECB00, "",             NULL,                   0 },
     { "DPLL1",              "ti-dpll",              0xFFFECF00, "",             NULL,                   0 },
@@ -197,39 +200,64 @@ static const Omap310ChipPadFunction omap310_pad_mcbsp1_dr_functions[] = {
     { 0,    "MCBSP1",   "DR",   PIN_PAD_INPUT,  -1 },
 };
 
+static const Omap310ChipPadFunction omap310_pad_cam_exclk_functions[] = {
+    { 0,    "CAMERA",   "EXCLK",    PIN_PAD_OUTPUT, -1 },
+};
+
+static const Omap310ChipPadFunction omap310_pad_cam_lclk_functions[] = {
+    { 0,    "CAMERA",   "LCLK", PIN_PAD_INPUT,  0 },
+};
+
 static const Omap310ChipPadFunction omap310_pad_cam_d7_functions[] = {
+    { 0,    "CAMERA",       "D7",   PIN_PAD_INPUT,  -1 },
     { 2,    "MICROWIRE",    "CS0",  PIN_PAD_OUTPUT, -1 },
 };
 
 static const Omap310ChipPadFunction omap310_pad_cam_d6_functions[] = {
+    { 0,    "CAMERA",       "D6",   PIN_PAD_INPUT,  -1 },
     { 2,    "MICROWIRE",    "CS3",  PIN_PAD_OUTPUT, -1 },
 };
 
+static const Omap310ChipPadFunction omap310_pad_cam_d5_functions[] = {
+    { 0,    "CAMERA",   "D5",   PIN_PAD_INPUT,  -1 },
+};
+
 static const Omap310ChipPadFunction omap310_pad_cam_d4_functions[] = {
+    { 0,    "CAMERA",   "D4",   PIN_PAD_INPUT,  -1 },
     { 2,    "UART3",    "TXD",  PIN_PAD_OUTPUT, -1 },
 };
 
 static const Omap310ChipPadFunction omap310_pad_cam_d3_functions[] = {
+    { 0,    "CAMERA",   "D3",   PIN_PAD_INPUT,  -1 },
     { 2,    "UART3",    "RXD",  PIN_PAD_INPUT,  -1 },
 };
 
 static const Omap310ChipPadFunction omap310_pad_cam_d2_functions[] = {
+    { 0,    "CAMERA",   "D2",   PIN_PAD_INPUT,  -1 },
     { 2,    "UART3",    "CTS",  PIN_PAD_INPUT,  -1 },
 };
 
 static const Omap310ChipPadFunction omap310_pad_cam_d1_functions[] = {
+    { 0,    "CAMERA",   "D1",   PIN_PAD_INPUT,  -1 },
     { 2,    "UART3",    "RTS",  PIN_PAD_OUTPUT, -1 },
 };
 
 static const Omap310ChipPadFunction omap310_pad_cam_d0_functions[] = {
+    { 0,    "CAMERA",   "D0",       PIN_PAD_INPUT,                  -1 },
     { 2,    "MPUIO",    "MPUIO12",  PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
 };
 
+static const Omap310ChipPadFunction omap310_pad_cam_vs_functions[] = {
+    { 0,    "CAMERA",   "VS",   PIN_PAD_INPUT,  -1 },
+};
+
 static const Omap310ChipPadFunction omap310_pad_cam_hs_functions[] = {
+    { 0,    "CAMERA",   "HS",   PIN_PAD_INPUT,  -1 },
     { 2,    "UART2",    "CTS",  PIN_PAD_INPUT,  -1 },
 };
 
 static const Omap310ChipPadFunction omap310_pad_cam_rstz_functions[] = {
+    { 0,    "CAMERA",   "RSTZ", PIN_PAD_OUTPUT, -1 },
     { 2,    "UART2",    "RTS",  PIN_PAD_OUTPUT, -1 },
 };
 
@@ -483,17 +511,17 @@ static const Omap310ChipPad omap310_pads[] = {
     { "MCBSP1_FSX",     20, 12, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   omap310_pad_mcbsp1_fsx_functions,   ARRAY_SIZE(omap310_pad_mcbsp1_fsx_functions) },
     { "MCBSP1_DX",      20, 15, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   omap310_pad_mcbsp1_dx_functions,    ARRAY_SIZE(omap310_pad_mcbsp1_dx_functions) },
     { "MCBSP1_DR",      -1, 0,  64, 16, PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_mcbsp1_dr_functions,    ARRAY_SIZE(omap310_pad_mcbsp1_dr_functions) },
-    { "CAM_EXCLK",      20, 21, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
-    { "CAM_LCLK",       20, 24, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
+    { "CAM_EXCLK",      20, 21, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   omap310_pad_cam_exclk_functions,    ARRAY_SIZE(omap310_pad_cam_exclk_functions) },
+    { "CAM_LCLK",       20, 24, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   omap310_pad_cam_lclk_functions,     ARRAY_SIZE(omap310_pad_cam_lclk_functions) },
     { "CAM_D7",         20, 27, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   omap310_pad_cam_d7_functions,       ARRAY_SIZE(omap310_pad_cam_d7_functions) },
     { "CAM_D6",         24, 0,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   omap310_pad_cam_d6_functions,       ARRAY_SIZE(omap310_pad_cam_d6_functions) },
-    { "CAM_D5",         24, 3,  64, 21, PIN_PAD_PULL_DOWN,  0x00,   NULL,                               0 },
+    { "CAM_D5",         24, 3,  64, 21, PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_cam_d5_functions,       ARRAY_SIZE(omap310_pad_cam_d5_functions) },
     { "CAM_D4",         24, 6,  -1, 0,  PIN_PAD_PULL_NONE,  0x00,   omap310_pad_cam_d4_functions,       ARRAY_SIZE(omap310_pad_cam_d4_functions) },
     { "CAM_D3",         24, 9,  64, 23, PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_cam_d3_functions,       ARRAY_SIZE(omap310_pad_cam_d3_functions) },
     { "CAM_D2",         24, 12, 64, 24, PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_cam_d2_functions,       ARRAY_SIZE(omap310_pad_cam_d2_functions) },
     { "CAM_D1",         24, 15, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   omap310_pad_cam_d1_functions,       ARRAY_SIZE(omap310_pad_cam_d1_functions) },
     { "CAM_D0",         24, 18, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   omap310_pad_cam_d0_functions,       ARRAY_SIZE(omap310_pad_cam_d0_functions) },
-    { "CAM_VS",         24, 21, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   NULL,                               0 },
+    { "CAM_VS",         24, 21, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   omap310_pad_cam_vs_functions,       ARRAY_SIZE(omap310_pad_cam_vs_functions) },
     { "CAM_HS",         24, 24, 64, 28, PIN_PAD_PULL_DOWN,  0x00,   omap310_pad_cam_hs_functions,       ARRAY_SIZE(omap310_pad_cam_hs_functions) },
     { "CAM_RSTZ",       24, 27, -1, 0,  PIN_PAD_PULL_NONE,  0x00,   omap310_pad_cam_rstz_functions,     ARRAY_SIZE(omap310_pad_cam_rstz_functions) },
     { "UART3_TX",       28, 0,  -1, 0,  PIN_PAD_PULL_NONE,  0x01,   omap310_pad_uart3_tx_functions,     ARRAY_SIZE(omap310_pad_uart3_tx_functions) },
@@ -600,6 +628,9 @@ static const Omap310ChipWire omap310_wires[] = {
     { OMAP310_CHIP_CONNECT, "USB_FUNC",         "DMA_TX",           1,  "DMA",              "DMA_REQ",          30 },
     { OMAP310_CHIP_CONNECT, "USB_FUNC",         "DMA_TX",           2,  "DMA",              "DMA_REQ",          31 },
     { OMAP310_CHIP_CONNECT, "CLKM",             "MPUPER_nRST",      0,  "MICROWIRE",        "NRESET",           0 },
+    { OMAP310_CHIP_CONNECT, "CAMERA",           "DPLL_REQ",         0,  "ULPD",             "CAM_DPLL_REQ",     0 },
+    { OMAP310_CHIP_CONNECT, "CLKM",             "MPUPER_nRST",      0,  "CAMERA",           "NRESET",           0 },
+    { OMAP310_CHIP_CONNECT, "CAMERA",           "DMA_REQ",          0,  "DMA",              "DMA_REQ",          20 },
     { OMAP310_CHIP_CONNECT, "CLKM",             "DPLL_IDLE",        0,  "DPLL1",            "IDLE",             0 },
     { OMAP310_CHIP_CONNECT, "CLKM",             "CHIP_IDLE",        0,  "ULPD",             "CHIP_IDLE",        0 },
     { OMAP310_CHIP_CONNECT, "CLKM",             "WAKEUP_nREQ",      0,  "ULPD",             "WAKEUP_nREQ",      0 },
@@ -667,6 +698,9 @@ static const Omap310ChipWire omap310_wires[] = {
     { OMAP310_CHIP_CLOCK,   "CLKM",             "TIPB_CK",          0,  "USB_FUNC",         "TIPB_CK",          0 },
     { OMAP310_CHIP_CLOCK,   "ULPD",             "USB_DPLL_CLK",     0,  "USB_FUNC",         "clk",              0 },
     { OMAP310_CHIP_CLOCK,   "CLKM",             "TIPB_CK",          0,  "MICROWIRE",        "TIPB_CK",          0 },
+    { OMAP310_CHIP_CLOCK,   "CLKM",             "TIPB_CK",          0,  "CAMERA",           "TIPB_CK",          0 },
+    { OMAP310_CHIP_CLOCK,   "ULPD",             "CLKIN",            0,  "CAMERA",           "MCLK",             0 },
+    { OMAP310_CHIP_CLOCK,   "ULPD",             "CAM_MCKO",         0,  "CAMERA",           "DPLL_CLK",         0 },
     { OMAP310_CHIP_LINK,    "CLKM",             "cpu",              0,  "CPU",              "",                 0 },
     { OMAP310_CHIP_LINK,    "LCDC",             "dma",              0,  "DMA",              "",                 0 },
 };

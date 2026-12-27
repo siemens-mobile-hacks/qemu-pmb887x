@@ -1,3 +1,4 @@
+system_ss.add(when: 'CONFIG_TI_CAMERA', if_true: files('camera/camera.c', 'camera/regs.c'))
 system_ss.add(when: 'CONFIG_TI_CLKM', if_true: files('clkm/clkm.c', 'clkm/regs.c'))
 system_ss.add(when: 'CONFIG_TI_CONFIG', if_true: files('config/config.c', 'config/regs.c'))
 system_ss.add(when: 'CONFIG_TI_DPLL', if_true: files('dpll/dpll.c', 'dpll/regs.c'))
