@@ -2,9 +2,11 @@
 #pragma once
 
 #include "qemu/osdep.h"
+#include "hw/core/pinmux.h"
 
 typedef struct Msm6250Chip Msm6250Chip;
 typedef struct Msm6250ChipModule Msm6250ChipModule;
+typedef struct Msm6250ChipGpio Msm6250ChipGpio;
 typedef struct Msm6250ChipDedicatedPin Msm6250ChipDedicatedPin;
 typedef struct Msm6250ChipWindow Msm6250ChipWindow;
 typedef struct Msm6250ChipSram Msm6250ChipSram;
@@ -16,6 +18,11 @@ struct Msm6250ChipModule {
     uint32_t base;
     const int *irqs;
     size_t irqs_count;
+};
+
+struct Msm6250ChipGpio {
+    const char *name;
+    enum PinPadPull pull;
 };
 
 struct Msm6250ChipDedicatedPin {
@@ -39,6 +46,8 @@ struct Msm6250ChipSram {
 struct Msm6250Chip {
     const Msm6250ChipModule *modules;
     size_t modules_count;
+    const Msm6250ChipGpio *gpios;
+    size_t gpios_count;
     const Msm6250ChipDedicatedPin *dedicated_pins;
     size_t dedicated_pins_count;
     const Msm6250ChipWindow *windows;

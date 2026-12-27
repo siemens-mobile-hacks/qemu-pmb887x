@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qapi/error.h"
+#include "qobject/qlist.h"
 #include "cpu.h"
 #include "hw/core/base-soc.h"
 #include "hw/core/clock.h"
@@ -8,6 +9,7 @@
 #include "hw/core/memory-bus.h"
 #include "hw/core/pin-group.h"
 #include "hw/core/pin-net.h"
+#include "hw/core/pinmux.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/split-irq.h"
@@ -25,7 +27,6 @@
 #define TYPE_BOOT_SEQUENCER "qcom-boot-sequencer"
 
 #define MSM6250_TCXO_HZ 19200000
-#define MSM6250_GPIO_COUNT 99
 
 OBJECT_DECLARE_SIMPLE_TYPE(Msm6250Soc, MSM6250_SOC)
 OBJECT_DECLARE_SIMPLE_TYPE(Msm6250Unknown, MSM6250_UNKNOWN)
@@ -99,10 +100,8 @@ static void soc_init(Object *obj) {
         pin_net_list_get(p->nets, msm6250_chip.dedicated_pins[i].name);
     pin_net_list_get(p->nets, "BOOT_MODE");
     pin_net_tie(pin_net_list_get(p->nets, "RESOUT_N_EBI1"), true);
-    for (int i = 0; i < MSM6250_GPIO_COUNT; i++) {
-        g_autofree char *name = g_strdup_printf("GPIO%d", i);
-        pin_net_list_get(p->nets, name);
-    }
+    for (size_t i = 0; i < msm6250_chip.gpios_count; i++)
+        pin_net_list_get(p->nets, msm6250_chip.gpios[i].name);
 }
 
 static bool soc_init_memory(Msm6250Soc *p, Error **errp) {
@@ -143,10 +142,20 @@ static bool soc_realize_cpu(Msm6250Soc *p, Error **errp) {
     return true;
 }
 
+static void soc_configure_gpio(Msm6250Soc *p, const char *name) {
+    QList *pulls = qlist_new();
+
+    for (size_t i = 0; i < msm6250_chip.gpios_count; i++)
+        qlist_append_int(pulls, msm6250_chip.gpios[i].pull);
+    qdev_prop_set_array(soc_get_device(p, name), "reset-pulls", pulls);
+}
+
 static bool soc_realize_modules(Msm6250Soc *p, Error **errp) {
     DeviceState *intc = soc_get_device(p, "INTC");
 
     qdev_connect_clock_in(soc_get_device(p, "NAND"), "HCLK", p->tcxo);
+    soc_configure_gpio(p, "GPIO1");
+    soc_configure_gpio(p, "GPIO2");
     for (size_t i = 0; i < msm6250_chip.modules_count; i++) {
         const Msm6250ChipModule *module = &msm6250_chip.modules[i];
         SysBusDevice *sbd = SYS_BUS_DEVICE(p->modules[i]);
@@ -191,7 +200,20 @@ static bool soc_realize_boot_sequencer(Msm6250Soc *p, Error **errp) {
     return true;
 }
 
+static DeviceState *soc_get_pad(Msm6250Soc *p, size_t pin) {
+    g_autofree char *name = g_strdup_printf("pad[%zu]", pin);
+    Object *pad = object_resolve_path_component(OBJECT(soc_get_device(p, "GPIO1")), name);
+
+    return DEVICE(pad ?: object_resolve_path_component(OBJECT(soc_get_device(p, "GPIO2")), name));
+}
+
 static bool soc_connect_pins(Msm6250Soc *p, Error **errp) {
+    for (size_t i = 0; i < msm6250_chip.gpios_count; i++) {
+        PinNet *net = pin_net_list_find(p->nets, msm6250_chip.gpios[i].name);
+
+        if (!pin_net_attach(net, soc_get_pad(p, i), PIN_PAD_LINE, 0, errp))
+            return false;
+    }
     for (size_t i = 0; i < msm6250_chip.dedicated_pins_count; i++) {
         const Msm6250ChipDedicatedPin *pin = &msm6250_chip.dedicated_pins[i];
         DeviceState *dev = soc_get_device(p, pin->module);
