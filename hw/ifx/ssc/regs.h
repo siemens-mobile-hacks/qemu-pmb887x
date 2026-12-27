@@ -133,7 +133,24 @@
 #define SSC_FSTAT_TXFFL         (0x3F << 8)      // Transmit FIFO Filling Level
 #define SSC_FSTAT_TXFFL_SHIFT   8
 
-#define SSC_UNK0                0x40
+/* Write Hardware-Modified Control Register */
+#define SSC_WHBCON              0x40
+#define SSC_WHBCON_CLRTE        (1 << 8)         // Clear Transmit Error Flag
+#define SSC_WHBCON_CLRTE_SHIFT  8
+#define SSC_WHBCON_CLRRE        (1 << 9)         // Clear Receive Error Flag
+#define SSC_WHBCON_CLRRE_SHIFT  9
+#define SSC_WHBCON_CLRPE        (1 << 10)        // Clear Phase Error Flag
+#define SSC_WHBCON_CLRPE_SHIFT  10
+#define SSC_WHBCON_CLRBE        (1 << 11)        // Clear Baud Rate Error Flag
+#define SSC_WHBCON_CLRBE_SHIFT  11
+#define SSC_WHBCON_SETTE        (1 << 12)        // Set Transmit Error Flag
+#define SSC_WHBCON_SETTE_SHIFT  12
+#define SSC_WHBCON_SETRE        (1 << 13)        // Set Receive Error Flag
+#define SSC_WHBCON_SETRE_SHIFT  13
+#define SSC_WHBCON_SETPE        (1 << 14)        // Set Phase Error Flag
+#define SSC_WHBCON_SETPE_SHIFT  14
+#define SSC_WHBCON_SETBE        (1 << 15)        // Set Baud Rate Error Flag
+#define SSC_WHBCON_SETBE_SHIFT  15
 
 #define SSC_UNK1                0x44
 
