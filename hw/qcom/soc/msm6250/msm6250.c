@@ -3,19 +3,26 @@
 #include "qapi/error.h"
 #include "cpu.h"
 #include "hw/core/base-soc.h"
+#include "hw/core/clock.h"
+#include "hw/core/hw-error.h"
+#include "hw/core/memory-bus.h"
 #include "hw/core/pin-group.h"
 #include "hw/core/pin-net.h"
+#include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/core/split-irq.h"
 #include "hw/core/sysbus.h"
 #include "system/address-spaces.h"
 #include "system/cpu-timers.h"
 #include "system/debug-channel.h"
 #include "system/reset.h"
+#include "target/arm/arm-powerctl.h"
 
 #include "chip.h"
 
 #define TYPE_MSM6250_SOC "msm6250"
 #define TYPE_MSM6250_UNKNOWN "msm6250-unknown"
+#define TYPE_BOOT_SEQUENCER "qcom-boot-sequencer"
 
 #define MSM6250_TCXO_HZ 19200000
 #define MSM6250_GPIO_COUNT 99
@@ -26,6 +33,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(Msm6250Unknown, MSM6250_UNKNOWN)
 struct Msm6250Soc {
     BaseSoc parent_obj;
     ARMCPU *cpu;
+    DeviceState **modules;
+    DeviceState *boot_sequencer;
+    Clock *tcxo;
     PinNetList *nets;
     MemoryRegion *sram;
     bool stop_on_exception;
@@ -39,6 +49,29 @@ struct Msm6250Unknown {
 
 static const char *const MSM6250_UARTS[] = { "UART1", "UART2", "UART3", NULL };
 
+static DeviceState *soc_get_device(Msm6250Soc *p, const char *name) {
+    for (size_t i = 0; i < msm6250_chip.modules_count; i++) {
+        if (strcmp(msm6250_chip.modules[i].name, name) == 0)
+            return p->modules[i];
+    }
+    hw_error("Unknown SoC device: %s", name);
+}
+
+static DeviceState *soc_new_device(Msm6250Soc *p, const char *type, const char *name) {
+    DeviceState *dev = qdev_new(type);
+
+    object_property_add_child(OBJECT(p), name, OBJECT(dev));
+    dev->id = g_strdup(name);
+    return dev;
+}
+
+static void soc_set_cpu_run(void *opaque, int _n, int level) {
+    Msm6250Soc *p = opaque;
+
+    if (level)
+        arm_set_cpu_on_and_reset(arm_cpu_mp_affinity(p->cpu));
+}
+
 static void soc_init(Object *obj) {
     Msm6250Soc *p = MSM6250_SOC(obj);
 
@@ -46,7 +79,20 @@ static void soc_init(Object *obj) {
     object_property_add_child(obj, "cpu", OBJECT(p->cpu));
     object_unref(OBJECT(p->cpu));
 
+    p->modules = g_new0(DeviceState *, msm6250_chip.modules_count);
+    for (size_t i = 0; i < msm6250_chip.modules_count; i++)
+        p->modules[i] = soc_new_device(p, msm6250_chip.modules[i].type, msm6250_chip.modules[i].name);
+    p->boot_sequencer = soc_new_device(p, TYPE_BOOT_SEQUENCER, "BOOT");
+    qdev_init_gpio_in_named(DEVICE(obj), soc_set_cpu_run, "CPU_RUN", 1);
+
+    p->tcxo = clock_new(obj, "TCXO");
+    clock_set_hz(p->tcxo, MSM6250_TCXO_HZ);
+
     p->nets = pin_net_list_new(obj, "nets");
+    for (size_t i = 0; i < msm6250_chip.dedicated_pins_count; i++)
+        pin_net_list_get(p->nets, msm6250_chip.dedicated_pins[i].name);
+    pin_net_list_get(p->nets, "BOOT_MODE");
+    pin_net_tie(pin_net_list_get(p->nets, "RESOUT_N_EBI1"), true);
     for (int i = 0; i < MSM6250_GPIO_COUNT; i++) {
         g_autofree char *name = g_strdup_printf("GPIO%d", i);
         pin_net_list_get(p->nets, name);
@@ -84,15 +130,58 @@ static bool soc_realize_cpu(Msm6250Soc *p, Error **errp) {
 
     object_property_set_bool(cpu, "stop-on-exception", p->stop_on_exception, &error_abort);
     object_property_set_bool(cpu, "reset-hivecs", true, &error_abort);
-    /*
-     * With BOOT_MODE high the boot sequencer holds the ARM in reset until it has copied the boot code from the NAND
-     * flash to the SRAM at 0xFFFF0000. The sequencer is not modelled, so nothing releases the ARM.
-     */
     object_property_set_bool(cpu, "start-powered-off", true, &error_abort);
     if (!qdev_realize(DEVICE(p->cpu), NULL, errp))
         return false;
     cpu_clock_set_cpu_hz(MSM6250_TCXO_HZ);
     return true;
+}
+
+static bool soc_realize_modules(Msm6250Soc *p, Error **errp) {
+    DeviceState *intc = soc_get_device(p, "INTC");
+
+    qdev_connect_clock_in(soc_get_device(p, "NAND"), "HCLK", p->tcxo);
+    for (size_t i = 0; i < msm6250_chip.modules_count; i++) {
+        const Msm6250ChipModule *module = &msm6250_chip.modules[i];
+        SysBusDevice *sbd = SYS_BUS_DEVICE(p->modules[i]);
+
+        if (!sysbus_realize_and_unref(sbd, errp))
+            return false;
+        sysbus_mmio_map(sbd, 0, module->base);
+        for (size_t j = 0; j < module->irqs_count; j++)
+            sysbus_connect_irq(sbd, j, qdev_get_gpio_in(intc, module->irqs[j]));
+    }
+    sysbus_connect_irq(SYS_BUS_DEVICE(intc), 0, qdev_get_gpio_in(DEVICE(p->cpu), ARM_CPU_IRQ));
+    return true;
+}
+
+static bool soc_realize_boot_sequencer(Msm6250Soc *p, Error **errp) {
+    DeviceState *boot = p->boot_sequencer;
+    DeviceState *nand = soc_get_device(p, "NAND");
+
+    qdev_connect_clock_in(boot, "TCXO", p->tcxo);
+    qdev_prop_set_uint32(boot, "nand-base", SYS_BUS_DEVICE(nand)->mmio[0].addr);
+    qdev_prop_set_uint32(boot, "sram-base", msm6250_chip.sram[0].base);
+    if (!sysbus_realize_and_unref(SYS_BUS_DEVICE(boot), errp))
+        return false;
+    split_irq_connect_gpio_out(nand, SYSBUS_DEVICE_GPIO_IRQ, 0, qdev_get_gpio_in_named(boot, "NAND_DONE", 0));
+    qdev_connect_gpio_out_named(boot, "CPU_RUN", 0, qdev_get_gpio_in_named(DEVICE(p), "CPU_RUN", 0));
+    return true;
+}
+
+static bool soc_connect_pins(Msm6250Soc *p, Error **errp) {
+    for (size_t i = 0; i < msm6250_chip.dedicated_pins_count; i++) {
+        const Msm6250ChipDedicatedPin *pin = &msm6250_chip.dedicated_pins[i];
+        DeviceState *dev = soc_get_device(p, pin->module);
+
+        if (!pin_net_attach(pin_net_list_find(p->nets, pin->name), dev, pin->line, 0, errp))
+            return false;
+    }
+    if (!pin_net_attach(pin_net_list_find(p->nets, "BOOT_MODE"), p->boot_sequencer, "BOOT_MODE", 0, errp))
+        return false;
+    if (!pin_net_list_realize(p->nets, errp) || !pin_groups_resolve(p->nets, errp))
+        return false;
+    return memory_bus_resolve(MEMORY_BUS(qdev_get_child_bus(soc_get_device(p, "NAND"), "FLASH")), p->nets, errp);
 }
 
 static void soc_realize(DeviceState *dev, Error **errp) {
@@ -102,7 +191,7 @@ static void soc_realize(DeviceState *dev, Error **errp) {
         return;
     if (!soc_init_memory(p, errp))
         return;
-    if (!pin_net_list_realize(p->nets, errp) || !pin_groups_resolve(p->nets, errp))
+    if (!soc_realize_modules(p, errp) || !soc_realize_boot_sequencer(p, errp) || !soc_connect_pins(p, errp))
         return;
     qemu_register_reset(soc_cpu_reset, p);
 }

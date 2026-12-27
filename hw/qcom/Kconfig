@@ -2,4 +2,6 @@ config MSM6250_SOC
     bool
     depends on TCG && ARM
     select BASE_SOC
+    select MEMORY_BUS
     select PIN_GROUP
+    select SPLIT_IRQ
