@@ -245,19 +245,28 @@ struct W218xEngine {
     bool has_work;
 };
 
+/* A blocked transfer waits for a free bus, a stuck one ends only with the time limit or a reset. */
+enum W218xI2cState {
+    W218X_I2C_IDLE,
+    W218X_I2C_BLOCKED,
+    W218X_I2C_STUCK,
+    W218X_I2C_RUNNING,
+};
+
 /*
- * The I2C master. The host and the transfer have their own FIFO indexes. byte_timer ends every byte of a transfer and
- * its stop phase; result holds the status bit that the stop phase sets.
+ * The I2C master. The host and the transfer have their own FIFO indexes. timer ends every byte of a transfer, its stop
+ * phase and the time limit; result holds the status bits that the stop phase sets.
  */
 struct W218xI2c {
     I2CBus *bus;
-    QEMUTimer byte_timer;
+    QEMUTimer timer;
     bool scl_level;
     bool sda_level;
     uint8_t fifo[W218X_I2C_FIFO_BYTES];
     uint8_t write_index;
     uint8_t read_index;
-    bool is_active;
+    enum W218xI2cState state;
+    bool is_aborted;
     uint8_t bytes_done;
     uint32_t result;
 };
@@ -664,6 +673,8 @@ void w218x_cli_init(W218xState *s);
 void w218x_i2c_write_control(W218xState *s, uint32_t value);
 void w218x_i2c_write_data(W218xState *s, uint8_t value);
 uint8_t w218x_i2c_read_data(W218xState *s);
+uint32_t w218x_i2c_read_pad(W218xState *s);
+void w218x_i2c_update(W218xState *s);
 void w218x_i2c_reset(W218xState *s);
 void w218x_i2c_init(W218xState *s);
 

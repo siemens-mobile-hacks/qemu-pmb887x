@@ -9,35 +9,69 @@
 #define COMMAND_BITS (W218X_I2C_CNTL_0_I2C_SOFT_RST | STATUS_BITS)
 /* Measured on a W2182: a larger count reads as many bytes as this one. */
 #define DATA_COUNT_MAX 15
+/* Measured on a W2182: bit 2 of I2C_ADDR_COUNT changes nothing. */
+#define ADDRESS_COUNT_MASK 3
 
-/* Measured on a W2182: durations in phases of PRESCALE[7:0] * PRESCALE[15:8] system clocks. */
+/*
+ * Measured on a W2182: a transfer runs in phases, a quarter of an SCL period each. A phase takes
+ * PRESCALE[7:0] * (PRESCALE[15:8] + 3/4) system clocks.
+ */
 #define START_PHASES 4
-#define WRITE_BYTE_PHASES 39
-#define READ_BYTE_PHASES 42
+#define WRITE_BYTE_PHASES 36
+#define READ_BYTE_PHASES 38
+#define ACK_COUNT_PHASES 4
 #define END_PHASES 1
 #define STOP_PHASES 4
+#define TIME_LIMIT_PHASES 2048
+#define TIME_LIMIT_ENDLESS 0xFF
+/* Measured on a W2182: with a smaller prescale half a transfer never ends. */
+#define PRESCALE_HALF_MIN 2
 
 static uint32_t i2c_get_address_bytes(W218xState *s) {
     uint32_t counts = s->mm[W218X_I2C_CNTL_1 / 4];
 
-    return (counts & W218X_I2C_CNTL_1_I2C_ADDR_COUNT) >> W218X_I2C_CNTL_1_I2C_ADDR_COUNT_SHIFT;
+    return (counts >> W218X_I2C_CNTL_1_I2C_ADDR_COUNT_SHIFT) & ADDRESS_COUNT_MASK;
 }
 
 static uint32_t i2c_get_data_bytes(W218xState *s) {
     return MIN(s->mm[W218X_I2C_CNTL_1 / 4] & W218X_I2C_CNTL_1_I2C_DATA_COUNT, DATA_COUNT_MAX);
 }
 
-static uint32_t i2c_get_phase_clocks(W218xState *s) {
-    uint32_t prescale = s->mm[W218X_I2C_CNTL_0 / 4] >> W218X_I2C_CNTL_0_I2C_PRESCALE_SHIFT;
+static uint32_t i2c_get_prescale_low(W218xState *s) {
+    return extract32(s->mm[W218X_I2C_CNTL_0 / 4], W218X_I2C_CNTL_0_I2C_PRESCALE_SHIFT, 8);
+}
 
-    return extract32(prescale, 0, 8) * extract32(prescale, 8, 8);
+static uint32_t i2c_get_prescale_high(W218xState *s) {
+    return extract32(s->mm[W218X_I2C_CNTL_0 / 4], W218X_I2C_CNTL_0_I2C_PRESCALE_SHIFT + 8, 8);
 }
 
 static void i2c_schedule(W218xState *s, uint32_t phases) {
-    uint64_t clocks = (uint64_t) phases * i2c_get_phase_clocks(s);
-    int64_t duration_ns = muldiv64(clocks, NANOSECONDS_PER_SECOND, w218x_clock_get_system_hz(s));
+    uint64_t quarter_clocks = (uint64_t) phases * i2c_get_prescale_low(s) * (4 * i2c_get_prescale_high(s) + 3);
+    int64_t duration_ns = muldiv64(quarter_clocks, NANOSECONDS_PER_SECOND, 4 * w218x_clock_get_system_hz(s));
 
-    timer_mod(&s->i2c.byte_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + duration_ns);
+    timer_mod(&s->i2c.timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + duration_ns);
+}
+
+/* Measured on a W2182: I2C_GO clears without a status bit after I2C_TIME_LIMIT / 2 + 1 units. */
+static void i2c_schedule_time_limit(W218xState *s) {
+    uint32_t limit = s->mm[W218X_I2C_CNTL_1 / 4] >> W218X_I2C_CNTL_1_I2C_TIME_LIMIT_SHIFT;
+
+    if (limit != TIME_LIMIT_ENDLESS && i2c_get_prescale_low(s) && i2c_get_prescale_high(s))
+        i2c_schedule(s, (limit / 2 + 1) * TIME_LIMIT_PHASES);
+}
+
+static uint32_t i2c_get_acknowledge_count(W218xState *s) {
+    return (s->mm[W218X_I2C_CNTL_1 / 4] & W218X_I2C_CNTL_1_I2C_ACK_COUNT) >> W218X_I2C_CNTL_1_I2C_ACK_COUNT_SHIFT;
+}
+
+static bool i2c_has_acknowledge_wait(W218xState *s) {
+    return (s->mm[W218X_I2C_CNTL_1 / 4] & W218X_I2C_CNTL_1_I2C_ACK_WAIT) != 0;
+}
+
+static uint32_t i2c_get_write_byte_phases(W218xState *s) {
+    uint32_t wait_phases = i2c_has_acknowledge_wait(s) ? i2c_get_acknowledge_count(s) * ACK_COUNT_PHASES : 0;
+
+    return WRITE_BYTE_PHASES + wait_phases;
 }
 
 static bool i2c_is_receiving(W218xState *s) {
@@ -46,27 +80,61 @@ static bool i2c_is_receiving(W218xState *s) {
     return is_receive && s->i2c.bytes_done >= i2c_get_address_bytes(s);
 }
 
-static bool i2c_can_start(W218xState *s) {
-    W218xI2c *i2c = &s->i2c;
-
-    if (i2c->is_active || !(s->mm[W218X_I2C_CNTL_0 / 4] & W218X_I2C_CNTL_0_I2C_GO))
-        return false;
-    if (!i2c->scl_level || !i2c->sda_level)
-        return false;
-    /* Measured on a W2182: without address or data bytes and with a zero prescale the transfer never ends. */
-    return i2c_get_address_bytes(s) && i2c_get_data_bytes(s) && i2c_get_phase_clocks(s);
+static uint32_t i2c_get_byte_phases(W218xState *s) {
+    return i2c_is_receiving(s) ? READ_BYTE_PHASES : i2c_get_write_byte_phases(s);
 }
 
-static void i2c_update(W218xState *s) {
-    if (!i2c_can_start(s))
-        return;
+static bool i2c_is_bus_free(W218xState *s) {
+    uint32_t pad = s->mm[W218X_I2C_PAD / 4];
 
+    if (!(pad & W218X_I2C_PAD_I2C_SCHMEN) || (pad & W218X_I2C_PAD_UNK11))
+        return false;
+    if (s->mm[W218X_CAMERA_CNTL / 4] & W218X_CAMERA_CNTL_UNK2)
+        return false;
+    return s->i2c.scl_level && s->i2c.sda_level;
+}
+
+static bool i2c_can_transfer(W218xState *s) {
+    if (i2c_get_prescale_low(s) < PRESCALE_HALF_MIN || i2c_get_prescale_high(s) < PRESCALE_HALF_MIN)
+        return false;
+    /* Measured on a W2182: without data bytes the transfer never ends. */
+    return i2c_get_data_bytes(s) != 0;
+}
+
+static void i2c_start(W218xState *s) {
     bool has_start = (s->mm[W218X_I2C_CNTL_0 / 4] & W218X_I2C_CNTL_0_I2C_START) != 0;
 
-    s->i2c.is_active = true;
+    timer_del(&s->i2c.timer);
     s->i2c.bytes_done = 0;
-    s->i2c.result = 0;
-    i2c_schedule(s, (has_start ? START_PHASES : 0) + WRITE_BYTE_PHASES);
+    s->i2c.is_aborted = false;
+    if (!i2c_can_transfer(s)) {
+        s->i2c.state = W218X_I2C_STUCK;
+        return;
+    }
+    s->i2c.state = W218X_I2C_RUNNING;
+    i2c_schedule(s, (has_start ? START_PHASES : 0) + i2c_get_byte_phases(s));
+}
+
+/* A transfer waits for a free bus until the time limit. */
+void w218x_i2c_update(W218xState *s) {
+    W218xI2c *i2c = &s->i2c;
+    bool is_requested = (s->mm[W218X_I2C_CNTL_0 / 4] & W218X_I2C_CNTL_0_I2C_GO) != 0;
+
+    if (i2c->state == W218X_I2C_RUNNING)
+        return;
+    if (!is_requested) {
+        timer_del(&i2c->timer);
+        i2c->state = W218X_I2C_IDLE;
+        return;
+    }
+    if (i2c->state == W218X_I2C_STUCK)
+        return;
+    if (i2c_is_bus_free(s)) {
+        i2c_start(s);
+    } else if (i2c->state == W218X_I2C_IDLE) {
+        i2c->state = W218X_I2C_BLOCKED;
+        i2c_schedule_time_limit(s);
+    }
 }
 
 static void i2c_schedule_end(W218xState *s, uint32_t result) {
@@ -80,12 +148,13 @@ static void i2c_finish(W218xState *s) {
     W218xI2c *i2c = &s->i2c;
     uint32_t *control = &s->mm[W218X_I2C_CNTL_0 / 4];
 
-    if ((*control & W218X_I2C_CNTL_0_I2C_STOP) || i2c->result == W218X_I2C_CNTL_0_I2C_NACK)
+    if ((*control & W218X_I2C_CNTL_0_I2C_STOP) || i2c->result != W218X_I2C_CNTL_0_I2C_DONE)
         i2c_end_transfer(i2c->bus);
-    i2c->is_active = false;
+    i2c->state = W218X_I2C_IDLE;
     i2c->write_index = 0;
     i2c->read_index = 0;
     *control = (*control & ~W218X_I2C_CNTL_0_I2C_GO) | i2c->result;
+    i2c->result = 0;
 }
 
 static bool i2c_send_byte(W218xState *s, uint8_t value) {
@@ -96,36 +165,53 @@ static bool i2c_send_byte(W218xState *s, uint8_t value) {
     return i2c_send(s->i2c.bus, value) == 0;
 }
 
-static void i2c_handle_byte_end(void *opaque) {
-    W218xState *s = opaque;
+static void i2c_handle_byte_end(W218xState *s) {
     W218xI2c *i2c = &s->i2c;
-
-    if (i2c->result) {
-        i2c_finish(s);
-        return;
-    }
+    uint32_t byte_count = i2c_get_address_bytes(s) + i2c_get_data_bytes(s);
+    bool is_last = i2c->bytes_done + 1 >= byte_count;
 
     if (i2c_is_receiving(s)) {
-        i2c->fifo[i2c->bytes_done - i2c_get_address_bytes(s)] = i2c_recv(i2c->bus);
-    } else if (!i2c_send_byte(s, i2c->fifo[i2c->bytes_done % W218X_I2C_FIFO_BYTES])) {
-        i2c_schedule_end(s, W218X_I2C_CNTL_0_I2C_NACK);
-        return;
+        i2c->fifo[(i2c->bytes_done - i2c_get_address_bytes(s)) % W218X_I2C_FIFO_BYTES] = i2c_recv(i2c->bus);
+        if (is_last || i2c->is_aborted) {
+            i2c_nack(i2c->bus);
+            i2c_schedule_end(s, i2c->is_aborted ? W218X_I2C_CNTL_0_I2C_NACK : W218X_I2C_CNTL_0_I2C_DONE);
+            return;
+        }
+    } else {
+        if (i2c_get_acknowledge_count(s) && !i2c_has_acknowledge_wait(s)) {
+            i2c->state = W218X_I2C_STUCK;
+            i2c_schedule_time_limit(s);
+            return;
+        }
+        if (!i2c_send_byte(s, i2c->fifo[i2c->bytes_done % W218X_I2C_FIFO_BYTES])) {
+            i2c_schedule_end(s, W218X_I2C_CNTL_0_I2C_NACK | (is_last ? W218X_I2C_CNTL_0_I2C_DONE : 0));
+            return;
+        }
+        if (is_last) {
+            i2c_schedule_end(s, W218X_I2C_CNTL_0_I2C_DONE);
+            return;
+        }
     }
 
     i2c->bytes_done++;
-    if (i2c->bytes_done == i2c_get_address_bytes(s) + i2c_get_data_bytes(s)) {
-        if (s->mm[W218X_I2C_CNTL_0 / 4] & W218X_I2C_CNTL_0_I2C_RECEIVE)
-            i2c_nack(i2c->bus);
-        i2c_schedule_end(s, W218X_I2C_CNTL_0_I2C_DONE);
-        return;
+    i2c_schedule(s, i2c_get_byte_phases(s));
+}
+
+static void i2c_handle_timer(void *opaque) {
+    W218xState *s = opaque;
+
+    if (s->i2c.state == W218X_I2C_RUNNING && !s->i2c.result) {
+        i2c_handle_byte_end(s);
+    } else {
+        i2c_finish(s);
     }
-    i2c_schedule(s, i2c_is_receiving(s) ? READ_BYTE_PHASES : WRITE_BYTE_PHASES);
 }
 
 static void i2c_stop(W218xState *s) {
-    timer_del(&s->i2c.byte_timer);
+    timer_del(&s->i2c.timer);
     i2c_end_transfer(s->i2c.bus);
-    s->i2c.is_active = false;
+    s->i2c.state = W218X_I2C_IDLE;
+    s->i2c.result = 0;
 }
 
 void w218x_i2c_write_control(W218xState *s, uint32_t value) {
@@ -134,13 +220,19 @@ void w218x_i2c_write_control(W218xState *s, uint32_t value) {
 
     if (value & W218X_I2C_CNTL_0_I2C_SOFT_RST)
         w218x_i2c_reset(s);
+    /* Measured on a W2182: an aborted write runs to its end, an aborted read ends after its byte. */
     if (value & W218X_I2C_CNTL_0_I2C_ABORT) {
-        status |= s->i2c.is_active ? W218X_I2C_CNTL_0_I2C_DONE : 0;
         value &= ~W218X_I2C_CNTL_0_I2C_GO;
-        i2c_stop(s);
+        s->i2c.is_aborted = true;
     }
     *control = (value & ~COMMAND_BITS) | status;
-    i2c_update(s);
+    w218x_i2c_update(s);
+}
+
+uint32_t w218x_i2c_read_pad(W218xState *s) {
+    uint32_t value = s->mm[W218X_I2C_PAD / 4] & ~W218X_I2C_PAD_UNK12;
+
+    return value | (s->i2c.state != W218X_I2C_IDLE ? W218X_I2C_PAD_UNK12 : 0);
 }
 
 void w218x_i2c_write_data(W218xState *s, uint8_t value) {
@@ -168,14 +260,14 @@ static void i2c_handle_scl(void *opaque, int _n, int level) {
     W218xState *s = W218X(opaque);
 
     s->i2c.scl_level = level != 0;
-    i2c_update(s);
+    w218x_i2c_update(s);
 }
 
 static void i2c_handle_sda(void *opaque, int _n, int level) {
     W218xState *s = W218X(opaque);
 
     s->i2c.sda_level = level != 0;
-    i2c_update(s);
+    w218x_i2c_update(s);
 }
 
 void w218x_i2c_init(W218xState *s) {
@@ -189,5 +281,5 @@ void w218x_i2c_init(W218xState *s) {
     qdev_init_gpio_in_named(dev, i2c_handle_scl, "SCL", 1);
     qdev_init_gpio_in_named(dev, i2c_handle_sda, "SDA", 1);
     pin_group_add_bus(dev, "I2C", &i2c_pin_protocol, lines, BUS(s->i2c.bus));
-    timer_init_ns(&s->i2c.byte_timer, QEMU_CLOCK_VIRTUAL, i2c_handle_byte_end, s);
+    timer_init_ns(&s->i2c.timer, QEMU_CLOCK_VIRTUAL, i2c_handle_timer, s);
 }

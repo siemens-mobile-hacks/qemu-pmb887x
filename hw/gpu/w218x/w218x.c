@@ -319,6 +319,10 @@ static uint32_t w218x_mm_read_register(W218xState *s, uint32_t offset) {
             value = w218x_i2c_read_data(s);
             break;
 
+        case W218X_I2C_PAD:
+            value = w218x_i2c_read_pad(s);
+            break;
+
         case W218X_LCD_PAD_IN:
             value = w218x_lcd_pads_read(s);
             break;
@@ -720,8 +724,16 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
             break;
 
         case W218X_VCLK_CNTL:
+            w218x_clock_update_camera(s);
+            break;
+
         case W218X_CAMERA_CNTL:
             w218x_clock_update_camera(s);
+            w218x_i2c_update(s);
+            break;
+
+        case W218X_I2C_PAD:
+            w218x_i2c_update(s);
             break;
 
         case W218X_MEM_EXT_CNTL:
@@ -1297,7 +1309,7 @@ static void w218x_unrealize(DeviceState *dev) {
     timer_del(&s->int0b_timer);
     timer_del(&s->engine.timer);
     timer_del(&s->cli_timer);
-    timer_del(&s->i2c.byte_timer);
+    timer_del(&s->i2c.timer);
     timer_del(&s->scan.timer);
     timer_del(&s->vip.line_timer);
     timer_del(&s->preview.timer);
