@@ -38,6 +38,7 @@ struct Msm6250Soc {
     Clock *tcxo;
     PinNetList *nets;
     MemoryRegion *sram;
+    MemoryRegion *windows;
     bool stop_on_exception;
 };
 
@@ -80,8 +81,13 @@ static void soc_init(Object *obj) {
     object_unref(OBJECT(p->cpu));
 
     p->modules = g_new0(DeviceState *, msm6250_chip.modules_count);
-    for (size_t i = 0; i < msm6250_chip.modules_count; i++)
-        p->modules[i] = soc_new_device(p, msm6250_chip.modules[i].type, msm6250_chip.modules[i].name);
+    for (size_t i = 0; i < msm6250_chip.modules_count; i++) {
+        const Msm6250ChipModule *module = &msm6250_chip.modules[i];
+
+        p->modules[i] = soc_new_device(p, module->type, module->name);
+        if (module->id)
+            qdev_prop_set_uint32(p->modules[i], "peripheral-id", module->id);
+    }
     p->boot_sequencer = soc_new_device(p, TYPE_BOOT_SEQUENCER, "BOOT");
     qdev_init_gpio_in_named(DEVICE(obj), soc_set_cpu_run, "CPU_RUN", 1);
 
@@ -155,6 +161,22 @@ static bool soc_realize_modules(Msm6250Soc *p, Error **errp) {
     return true;
 }
 
+static void soc_map_windows(Msm6250Soc *p) {
+    p->windows = g_new0(MemoryRegion, msm6250_chip.windows_count);
+    for (size_t i = 0; i < msm6250_chip.windows_count; i++) {
+        const Msm6250ChipWindow *window = &msm6250_chip.windows[i];
+        MemoryRegion *mr = sysbus_mmio_get_region(SYS_BUS_DEVICE(soc_get_device(p, window->module)), window->region);
+        g_autofree char *name = g_strdup_printf("WINDOW%zu", i);
+
+        memory_region_init_alias(&p->windows[i], OBJECT(p), name, mr, 0, window->size);
+        memory_region_add_subregion(get_system_memory(), window->base, &p->windows[i]);
+    }
+}
+
+static bool soc_resolve_memory_bus(Msm6250Soc *p, const char *module, const char *bus, Error **errp) {
+    return memory_bus_resolve(MEMORY_BUS(qdev_get_child_bus(soc_get_device(p, module), bus)), p->nets, errp);
+}
+
 static bool soc_realize_boot_sequencer(Msm6250Soc *p, Error **errp) {
     DeviceState *boot = p->boot_sequencer;
     DeviceState *nand = soc_get_device(p, "NAND");
@@ -181,7 +203,7 @@ static bool soc_connect_pins(Msm6250Soc *p, Error **errp) {
         return false;
     if (!pin_net_list_realize(p->nets, errp) || !pin_groups_resolve(p->nets, errp))
         return false;
-    return memory_bus_resolve(MEMORY_BUS(qdev_get_child_bus(soc_get_device(p, "NAND"), "FLASH")), p->nets, errp);
+    return soc_resolve_memory_bus(p, "NAND", "FLASH", errp) && soc_resolve_memory_bus(p, "MPMC", "MEMORY", errp);
 }
 
 static void soc_realize(DeviceState *dev, Error **errp) {
@@ -191,7 +213,10 @@ static void soc_realize(DeviceState *dev, Error **errp) {
         return;
     if (!soc_init_memory(p, errp))
         return;
-    if (!soc_realize_modules(p, errp) || !soc_realize_boot_sequencer(p, errp) || !soc_connect_pins(p, errp))
+    if (!soc_realize_modules(p, errp))
+        return;
+    soc_map_windows(p);
+    if (!soc_realize_boot_sequencer(p, errp) || !soc_connect_pins(p, errp))
         return;
     qemu_register_reset(soc_cpu_reset, p);
 }
