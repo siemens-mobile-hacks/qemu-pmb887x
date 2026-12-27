@@ -124,10 +124,11 @@ void c166_set_psw(CPUC166State *env, uint32_t value) {
         c166_cpu_select_bank(env);
 }
 
-/* Software cannot change MULIP, only the hardware and RETI do. */
 static uint32_t make_written_psw(const CPUC166State *env, uint32_t value) {
     uint32_t mask = env->model->has_mac ? PSW_MAC_WRITE_MASK : PSW_WRITE_MASK;
 
+    if (env->model->has_writable_mulip)
+        return value & (mask | C166_PSW_MULIP);
     return (value & mask) | (env->psw_control & C166_PSW_MULIP);
 }
 

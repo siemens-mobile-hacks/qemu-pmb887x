@@ -289,7 +289,7 @@ void HELPER(reti)(CPUC166State *env) {
 
     env->pc = c166_make_pc(segment, ip);
     env->csp = segment & 0xFF;
-    env->is_muldiv_active = env->psw_control & C166_PSW_MULIP;
+    env->is_muldiv_active = (env->psw_control & C166_PSW_MULIP) && (env->mdc & C166_MDC_STEPS);
     c166_set_psw(env, psw);
     if (ip & 1)
         raise_class_b(env, C166_TFR_ILLINA, env->pc, env->pc & ~1);

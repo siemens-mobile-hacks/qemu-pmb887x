@@ -129,6 +129,8 @@ struct C166Model {
     bool stores_invalid_quotient;
     /* MOV [Rn+], [Rm] writes the pointer before the data, which can replace it in the register bank. */
     bool advances_pointer_first;
+    /* Otherwise only the hardware and RETI change PSW.MULIP. */
+    bool has_writable_mulip;
     /* Zero without the register CPUID. */
     uint16_t cpuid;
 };
