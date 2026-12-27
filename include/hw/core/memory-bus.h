@@ -26,7 +26,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(MemoryBus, MEMORY_BUS)
 
 #define MEMORY_BUS_MAX_SELECT_LINES 8
 #define MEMORY_BUS_MAX_ADDRESS_LINES 32
-#define MEMORY_BUS_DATA_LINES 16
+#define MEMORY_BUS_MAX_DATA_LINES 32
 
 /**
  * MemoryBusPins: GPIO line names of one side of the bus, NULL for a line it
@@ -41,6 +41,7 @@ struct MemoryBusPins {
     const char *output_enable;
     const char *wait;
     const char *const *data_lines;
+    int data_lines_count;
     const char *const *address_lines;
     int address_lines_count;
 };

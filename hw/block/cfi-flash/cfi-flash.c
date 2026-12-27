@@ -659,7 +659,7 @@ static bool cfi_flash_attach_drive(CFIFlashState *flash, Error **errp) {
 }
 
 static void cfi_flash_init_bus_port(CFIFlashState *flash) {
-    static const char *const data_lines[MEMORY_BUS_DATA_LINES] = {
+    static const char *const data_lines[] = {
         "DQ0", "DQ1", "DQ2", "DQ3", "DQ4", "DQ5", "DQ6", "DQ7",
         "DQ8", "DQ9", "DQ10", "DQ11", "DQ12", "DQ13", "DQ14", "DQ15",
     };
@@ -674,6 +674,7 @@ static void cfi_flash_init_bus_port(CFIFlashState *flash) {
         .write_enable = "WE",
         .output_enable = "OE",
         .data_lines = data_lines,
+        .data_lines_count = ARRAY_SIZE(data_lines),
         .address_lines = address_lines,
         .address_lines_count = ctz64(memory_region_size(&flash->mmio) / sizeof(uint16_t)),
     };

@@ -26,7 +26,7 @@ static void psram_handle_byte_enable(void *_opaque, int _n, int _level) {
 }
 
 static void psram_init_bus_port(Psram *s) {
-    static const char *const data_lines[MEMORY_BUS_DATA_LINES] = {
+    static const char *const data_lines[] = {
         "DQ0", "DQ1", "DQ2", "DQ3", "DQ4", "DQ5", "DQ6", "DQ7",
         "DQ8", "DQ9", "DQ10", "DQ11", "DQ12", "DQ13", "DQ14", "DQ15",
     };
@@ -40,6 +40,7 @@ static void psram_init_bus_port(Psram *s) {
         .write_enable = "WE",
         .output_enable = "OE",
         .data_lines = data_lines,
+        .data_lines_count = ARRAY_SIZE(data_lines),
         .address_lines = address_lines,
         .address_lines_count = ctz32(s->size / sizeof(uint16_t)),
     };

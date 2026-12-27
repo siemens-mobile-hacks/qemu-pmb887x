@@ -348,13 +348,14 @@ static const MemoryRegionOps nand_io_ops = {
 };
 
 static void nand_init_bus(QcomNand *p, DeviceState *dev) {
-    static const char *const data_lines[MEMORY_BUS_DATA_LINES] = { "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7" };
+    static const char *const data_lines[NAND_DATA_LINES] = { "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7" };
     static const char *const address_lines[] = { "ALE", "CLE" };
     const MemoryBusPins pins = {
         .select = "CS_N",
         .write_enable = "WE_N",
         .output_enable = "RE_N",
         .data_lines = data_lines,
+        .data_lines_count = NAND_DATA_LINES,
         .address_lines = address_lines,
         .address_lines_count = ARRAY_SIZE(address_lines),
     };

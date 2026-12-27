@@ -1308,7 +1308,7 @@ static void w218x_unrealize(DeviceState *dev) {
 }
 
 static void w218x_init_host(W218xState *s, DeviceState *dev) {
-    static const char *const data_lines[MEMORY_BUS_DATA_LINES] = {
+    static const char *const data_lines[] = {
         "DQ0", "DQ1", "DQ2", "DQ3", "DQ4", "DQ5", "DQ6", "DQ7",
         "DQ8", "DQ9", "DQ10", "DQ11", "DQ12", "DQ13", "DQ14", "DQ15",
     };
@@ -1319,6 +1319,7 @@ static void w218x_init_host(W218xState *s, DeviceState *dev) {
         .output_enable = "OEB",
         .wait = "WAITB",
         .data_lines = data_lines,
+        .data_lines_count = ARRAY_SIZE(data_lines),
         .address_lines = address_lines,
         .address_lines_count = ARRAY_SIZE(address_lines),
     };

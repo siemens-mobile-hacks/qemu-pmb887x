@@ -16,6 +16,7 @@
 OBJECT_DECLARE_SIMPLE_TYPE(IfxMmicif, IFX_MMICIF)
 
 #define MMICIF_MMAP_A17 BIT(17)
+#define MMICIF_DATA_LINES 16
 #define MMICIF_HOST_HALFWORD_BITS 16
 #define MMICIF_EVENTS 0xFF
 #define MMICIF_FIFO_WORDS 8
@@ -46,7 +47,7 @@ struct IfxMmicif {
     MemoryRegion mmap;
     DebugChannel dbg;
     MemoryBus *host_bus;
-    qemu_irq data_out[MEMORY_BUS_DATA_LINES];
+    qemu_irq data_out[MMICIF_DATA_LINES];
     qemu_irq address_out;
     qemu_irq address_strobe_out;
     qemu_irq cs_out[2];
@@ -534,7 +535,7 @@ static void mmicif_handle_pin(void *_opaque, int _n, int _level) {
 
 /* The mapped window belongs to timing set 1, whose chip select is CS1. */
 static void mmicif_init_pins(IfxMmicif *p, DeviceState *dev) {
-    static const char *const data_lines[MEMORY_BUS_DATA_LINES] = {
+    static const char *const data_lines[MMICIF_DATA_LINES] = {
         "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12", "D13", "D14", "D15",
     };
     static const char *const address_lines[] = { "A17" };
@@ -544,11 +545,12 @@ static void mmicif_init_pins(IfxMmicif *p, DeviceState *dev) {
         .output_enable = "RD",
         .wait = "WAIT",
         .data_lines = data_lines,
+        .data_lines_count = MMICIF_DATA_LINES,
         .address_lines = address_lines,
         .address_lines_count = ARRAY_SIZE(address_lines),
     };
 
-    for (int i = 0; i < MEMORY_BUS_DATA_LINES; i++) {
+    for (int i = 0; i < MMICIF_DATA_LINES; i++) {
         qdev_init_gpio_in_named(dev, mmicif_handle_pin, data_lines[i], 1);
         qdev_init_gpio_out_named(dev, &p->data_out[i], data_lines[i], 1);
     }

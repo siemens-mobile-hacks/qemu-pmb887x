@@ -19,6 +19,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(IfxEbu, IFX_EBU)
 #define EBU_CS_COUNT 4
 #define EBU_CS_MAX_SIZE (1 << 27)
 #define EBU_ADDRESS_LINES 25
+#define EBU_DATA_LINES 16
 
 typedef struct IfxEbuRegions IfxEbuRegions;
 typedef struct IfxEbuUserData IfxEbuUserData;
@@ -41,7 +42,7 @@ struct IfxEbu {
     MemoryBus *bus;
     qemu_irq cs_lines[EBU_CS_COUNT];
     qemu_irq address_lines[EBU_ADDRESS_LINES];
-    qemu_irq data_lines[MEMORY_BUS_DATA_LINES];
+    qemu_irq data_lines[EBU_DATA_LINES];
     qemu_irq rd_line;
     qemu_irq wr_line;
     uint64_t window_sizes[EBU_CS_COUNT];
@@ -408,7 +409,7 @@ static void ebu_handle_data_line(void *_opaque, int _n, int _level) {
 
 static void ebu_init_bus(IfxEbu *p) {
     static const char *const select_lines[EBU_CS_COUNT] = { "CS0", "CS1", "CS2", "CS3" };
-    static const char *const data_lines[MEMORY_BUS_DATA_LINES] = {
+    static const char *const data_lines[EBU_DATA_LINES] = {
         "AD0", "AD1", "AD2", "AD3", "AD4", "AD5", "AD6", "AD7",
         "AD8", "AD9", "AD10", "AD11", "AD12", "AD13", "AD14", "AD15",
     };
@@ -422,6 +423,7 @@ static void ebu_init_bus(IfxEbu *p) {
         .write_enable = "WR",
         .output_enable = "RD",
         .data_lines = data_lines,
+        .data_lines_count = EBU_DATA_LINES,
         .address_lines = address_lines,
         .address_lines_count = EBU_ADDRESS_LINES,
     };
@@ -431,7 +433,7 @@ static void ebu_init_bus(IfxEbu *p) {
         qdev_init_gpio_out_named(dev, &p->cs_lines[i], select_lines[i], 1);
     for (int i = 0; i < EBU_ADDRESS_LINES; i++)
         qdev_init_gpio_out_named(dev, &p->address_lines[i], address_lines[i], 1);
-    for (int i = 0; i < MEMORY_BUS_DATA_LINES; i++) {
+    for (int i = 0; i < EBU_DATA_LINES; i++) {
         qdev_init_gpio_in_named(dev, ebu_handle_data_line, data_lines[i], 1);
         qdev_init_gpio_out_named(dev, &p->data_lines[i], data_lines[i], 1);
     }

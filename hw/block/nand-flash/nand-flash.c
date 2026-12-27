@@ -7,7 +7,6 @@
 #include "qapi/error.h"
 #include "nand-flash.h"
 
-#define NAND_FLASH_DATA_LINES_X8 8
 
 #define NAND_FLASH_STATUS_READY BIT(6)
 #define NAND_FLASH_STATUS_NOT_PROTECTED BIT(7)
@@ -193,10 +192,7 @@ static void nand_flash_set_write_protect(void *opaque, int _n, int level) {
 }
 
 static void nand_flash_init_bus_port(NandFlash *flash) {
-    static const char *const data_lines_x8[MEMORY_BUS_DATA_LINES] = {
-        "IO0", "IO1", "IO2", "IO3", "IO4", "IO5", "IO6", "IO7",
-    };
-    static const char *const data_lines_x16[MEMORY_BUS_DATA_LINES] = {
+    static const char *const data_lines[] = {
         "IO0", "IO1", "IO2", "IO3", "IO4", "IO5", "IO6", "IO7",
         "IO8", "IO9", "IO10", "IO11", "IO12", "IO13", "IO14", "IO15",
     };
@@ -205,7 +201,8 @@ static void nand_flash_init_bus_port(NandFlash *flash) {
         .select = "CE",
         .write_enable = "WE",
         .output_enable = "RE",
-        .data_lines = flash->part->bus_width == NAND_FLASH_DATA_LINES_X8 ? data_lines_x8 : data_lines_x16,
+        .data_lines = data_lines,
+        .data_lines_count = flash->part->bus_width,
         .address_lines = address_lines,
         .address_lines_count = ARRAY_SIZE(address_lines),
     };

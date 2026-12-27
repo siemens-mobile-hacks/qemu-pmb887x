@@ -16,7 +16,7 @@ struct MemoryBusEndpoint {
 
 enum MemoryBusSignal {
     MEMORY_BUS_SIGNAL_D0,
-    MEMORY_BUS_SIGNAL_SELECT = MEMORY_BUS_SIGNAL_D0 + MEMORY_BUS_DATA_LINES,
+    MEMORY_BUS_SIGNAL_SELECT = MEMORY_BUS_SIGNAL_D0 + MEMORY_BUS_MAX_DATA_LINES,
     MEMORY_BUS_SIGNAL_WR,
     MEMORY_BUS_SIGNAL_RD,
     MEMORY_BUS_SIGNAL_WAIT,
@@ -47,6 +47,10 @@ static const PinRole memory_bus_roles[MEMORY_BUS_ROLES] = {
     DATA_ROLES(4), DATA_ROLES(5), DATA_ROLES(6), DATA_ROLES(7),
     DATA_ROLES(8), DATA_ROLES(9), DATA_ROLES(10), DATA_ROLES(11),
     DATA_ROLES(12), DATA_ROLES(13), DATA_ROLES(14), DATA_ROLES(15),
+    DATA_ROLES(16), DATA_ROLES(17), DATA_ROLES(18), DATA_ROLES(19),
+    DATA_ROLES(20), DATA_ROLES(21), DATA_ROLES(22), DATA_ROLES(23),
+    DATA_ROLES(24), DATA_ROLES(25), DATA_ROLES(26), DATA_ROLES(27),
+    DATA_ROLES(28), DATA_ROLES(29), DATA_ROLES(30), DATA_ROLES(31),
     [MEMORY_BUS_SIGNAL_SELECT] = { "CS", DEVICE_ROLE(MEMORY_BUS_SIGNAL_SELECT), PIN_ROLE_OUTPUT },
     [MEMORY_BUS_SIGNAL_WR] = { "WR", DEVICE_ROLE(MEMORY_BUS_SIGNAL_WR), PIN_ROLE_OUTPUT },
     [MEMORY_BUS_SIGNAL_RD] = { "RD", DEVICE_ROLE(MEMORY_BUS_SIGNAL_RD), PIN_ROLE_OUTPUT },
@@ -87,7 +91,8 @@ static const PinProtocol memory_bus_protocol = {
 };
 
 static void memory_bus_fill_roles(const char **roles, const MemoryBusPins *pins) {
-    for (int i = 0; i < MEMORY_BUS_DATA_LINES; i++)
+    assert(pins->data_lines_count <= MEMORY_BUS_MAX_DATA_LINES);
+    for (int i = 0; i < pins->data_lines_count; i++)
         roles[MEMORY_BUS_SIGNAL_D0 + i] = pins->data_lines[i];
     roles[MEMORY_BUS_SIGNAL_SELECT] = pins->select;
     roles[MEMORY_BUS_SIGNAL_WR] = pins->write_enable;
@@ -421,7 +426,7 @@ void memory_bus_port_init(
     memory_bus_port_add_line(dev, pins->select);
     memory_bus_port_add_line(dev, pins->write_enable);
     memory_bus_port_add_line(dev, pins->output_enable);
-    for (int i = 0; i < MEMORY_BUS_DATA_LINES; i++)
+    for (int i = 0; i < pins->data_lines_count; i++)
         memory_bus_port_add_line(dev, pins->data_lines[i]);
     for (int i = 0; i < pins->address_lines_count; i++)
         memory_bus_port_add_line(dev, pins->address_lines[i]);

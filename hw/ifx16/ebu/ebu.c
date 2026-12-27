@@ -15,6 +15,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(C166Ebu, C166_EBU)
 #define EBU_BUS_SIZE (16 * MiB)
 #define EBU_MIN_WINDOW_SIZE (4 * KiB)
 #define EBU_ADDRESS_LINES 22
+#define EBU_DATA_LINES 16
 /* A device repeats in a window that is larger than it. */
 #define EBU_MAX_COPIES 16
 
@@ -34,7 +35,7 @@ struct C166Ebu {
     MemoryBus *memory_bus;
     qemu_irq cs_lines[EBU_WINDOW_COUNT];
     qemu_irq address_lines[EBU_ADDRESS_LINES];
-    qemu_irq data_lines[MEMORY_BUS_DATA_LINES];
+    qemu_irq data_lines[EBU_DATA_LINES];
     qemu_irq rd_line;
     qemu_irq wr_line;
     qemu_irq bhe_line;
@@ -164,7 +165,7 @@ static void ebu_handle_data_line(void *_opaque, int _n, int _level) {
 
 static void ebu_init_bus(C166Ebu *p) {
     static const char *const select_lines[EBU_WINDOW_COUNT] = { "CS0", "CS1", "CS2", "CS3", "CS4" };
-    static const char *const data_lines[MEMORY_BUS_DATA_LINES] = {
+    static const char *const data_lines[EBU_DATA_LINES] = {
         "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7",
         "D8", "D9", "D10", "D11", "D12", "D13", "D14", "D15",
     };
@@ -178,6 +179,7 @@ static void ebu_init_bus(C166Ebu *p) {
         .write_enable = "WR",
         .output_enable = "RD",
         .data_lines = data_lines,
+        .data_lines_count = EBU_DATA_LINES,
         .address_lines = &address_lines[1],
         .address_lines_count = EBU_ADDRESS_LINES - 1,
     };
@@ -187,7 +189,7 @@ static void ebu_init_bus(C166Ebu *p) {
         qdev_init_gpio_out_named(dev, &p->cs_lines[i], select_lines[i], 1);
     for (int i = 0; i < EBU_ADDRESS_LINES; i++)
         qdev_init_gpio_out_named(dev, &p->address_lines[i], address_lines[i], 1);
-    for (int i = 0; i < MEMORY_BUS_DATA_LINES; i++) {
+    for (int i = 0; i < EBU_DATA_LINES; i++) {
         qdev_init_gpio_in_named(dev, ebu_handle_data_line, data_lines[i], 1);
         qdev_init_gpio_out_named(dev, &p->data_lines[i], data_lines[i], 1);
     }

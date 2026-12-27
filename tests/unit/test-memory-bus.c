@@ -15,18 +15,25 @@ OBJECT_DECLARE_SIMPLE_TYPE(TestController, TEST_CONTROLLER)
 
 #define TYPE_TEST_SELECTING_CONTROLLER "memory-bus-test-selecting-controller"
 #define TYPE_TEST_SELECTLESS_CONTROLLER "memory-bus-test-selectless-controller"
+#define TYPE_TEST_WIDE_CONTROLLER "memory-bus-test-wide-controller"
 
 #define TYPE_TEST_CHIP "memory-bus-test-chip"
 OBJECT_DECLARE_SIMPLE_TYPE(TestChip, TEST_CHIP)
 
+#define TYPE_TEST_WIDE_CHIP "memory-bus-test-wide-chip"
+
+#define DATA_LINES 16
+#define WIDE_DATA_LINES 32
 #define SELECT_LINES 2
 #define CONTROLLER_ADDRESS_LINES 2
 #define CHIP_ADDRESS_LINES 3
 #define CHIP_SIZE (2 << CHIP_ADDRESS_LINES)
 
-static const char *const data_lines[MEMORY_BUS_DATA_LINES] = {
+static const char *const data_lines[WIDE_DATA_LINES] = {
     "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7",
     "D8", "D9", "D10", "D11", "D12", "D13", "D14", "D15",
+    "D16", "D17", "D18", "D19", "D20", "D21", "D22", "D23",
+    "D24", "D25", "D26", "D27", "D28", "D29", "D30", "D31",
 };
 static const char *const address_lines[CHIP_ADDRESS_LINES] = { "A0", "A1", "A2" };
 static const char *const select_lines[SELECT_LINES] = { "CS0", "CS1" };
@@ -34,7 +41,7 @@ static const char *const select_lines[SELECT_LINES] = { "CS0", "CS1" };
 struct TestController {
     DeviceState parent_obj;
     MemoryBus *bus;
-    qemu_irq lines[MEMORY_BUS_DATA_LINES + CONTROLLER_ADDRESS_LINES + SELECT_LINES + 2];
+    qemu_irq lines[WIDE_DATA_LINES + CONTROLLER_ADDRESS_LINES + SELECT_LINES + 2];
     qemu_irq gpio;
     MemoryBusWindow windows[SELECT_LINES];
     int updates;
@@ -57,16 +64,18 @@ static void test_controller_set_window(DeviceState *dev, int select, const Memor
 static void test_controller_init(Object *obj) {
     TestController *controller = TEST_CONTROLLER(obj);
     DeviceState *dev = DEVICE(obj);
+    int data_lines_count = object_dynamic_cast(obj, TYPE_TEST_WIDE_CONTROLLER) ? WIDE_DATA_LINES : DATA_LINES;
     const MemoryBusPins pins = {
         .write_enable = "WR",
         .output_enable = "RD",
         .data_lines = data_lines,
+        .data_lines_count = data_lines_count,
         .address_lines = address_lines,
         .address_lines_count = CONTROLLER_ADDRESS_LINES,
     };
     qemu_irq *line = controller->lines;
 
-    for (int i = 0; i < MEMORY_BUS_DATA_LINES; i++)
+    for (int i = 0; i < data_lines_count; i++)
         qdev_init_gpio_out_named(dev, line++, data_lines[i], 1);
     for (int i = 0; i < CONTROLLER_ADDRESS_LINES; i++)
         qdev_init_gpio_out_named(dev, line++, address_lines[i], 1);
@@ -107,6 +116,7 @@ static void test_chip_init(Object *obj) {
         .write_enable = "WE",
         .output_enable = "OE",
         .data_lines = data_lines,
+        .data_lines_count = object_dynamic_cast(obj, TYPE_TEST_WIDE_CHIP) ? WIDE_DATA_LINES : DATA_LINES,
         .address_lines = address_lines,
         .address_lines_count = CHIP_ADDRESS_LINES,
     };
@@ -133,10 +143,18 @@ static const TypeInfo test_types[] = {
         .instance_init = test_selectless_controller_init,
     },
     {
+        .name = TYPE_TEST_WIDE_CONTROLLER,
+        .parent = TYPE_TEST_SELECTING_CONTROLLER,
+    },
+    {
         .name = TYPE_TEST_CHIP,
         .parent = TYPE_DEVICE,
         .instance_size = sizeof(TestChip),
         .instance_init = test_chip_init,
+    },
+    {
+        .name = TYPE_TEST_WIDE_CHIP,
+        .parent = TYPE_TEST_CHIP,
     },
 };
 
@@ -169,7 +187,7 @@ static void test_board_init_with(TestBoard *board, const char *controller_type) 
     board->owner = object_property_add_new_container(object_get_root(), "board");
     board->nets = pin_net_list_new(board->owner, "nets");
     board->controller = TEST_CONTROLLER(test_device_new(board, "controller", controller_type));
-    for (int i = 0; i < MEMORY_BUS_DATA_LINES; i++)
+    for (int i = 0; i < DATA_LINES; i++)
         test_attach(board, data_lines[i], board->controller, data_lines[i]);
     for (int i = 0; i < CONTROLLER_ADDRESS_LINES; i++)
         test_attach(board, address_lines[i], board->controller, address_lines[i]);
@@ -181,17 +199,21 @@ static void test_board_init(TestBoard *board) {
     test_board_init_with(board, TYPE_TEST_SELECTING_CONTROLLER);
 }
 
-static TestChip *test_board_add_chip(TestBoard *board, int index, const char *select) {
+static TestChip *test_board_add_chip_with(TestBoard *board, int index, const char *type, const char *select) {
     g_autofree char *name = g_strdup_printf("chip%d", index);
-    TestChip *chip = TEST_CHIP(test_device_new(board, name, TYPE_TEST_CHIP));
+    TestChip *chip = TEST_CHIP(test_device_new(board, name, type));
 
     board->chips[index] = chip;
-    for (int i = 0; i < MEMORY_BUS_DATA_LINES; i++)
+    for (int i = 0; i < DATA_LINES; i++)
         test_attach(board, data_lines[i], chip, data_lines[i]);
     test_attach(board, "WR", chip, "WE");
     test_attach(board, "RD", chip, "OE");
     test_attach(board, select, chip, "CE");
     return chip;
+}
+
+static TestChip *test_board_add_chip(TestBoard *board, int index, const char *select) {
+    return test_board_add_chip_with(board, index, TYPE_TEST_CHIP, select);
 }
 
 static void test_board_wire_address(TestBoard *board, TestChip *chip, const char *a2) {
@@ -360,6 +382,51 @@ static void test_address_order(void) {
     test_board_cleanup(&board);
 }
 
+static void test_board_add_wide_chip(TestBoard *board, const char *type) {
+    TestChip *chip = test_board_add_chip_with(board, 0, type, "CS0");
+
+    for (int i = DATA_LINES; i < WIDE_DATA_LINES; i++)
+        test_attach(board, data_lines[i], board->controller, data_lines[i]);
+    test_board_wire_address(board, chip, "CS1");
+}
+
+static void test_wide(void) {
+    TestBoard board;
+    test_board_init_with(&board, TYPE_TEST_WIDE_CONTROLLER);
+    test_board_add_wide_chip(&board, TYPE_TEST_WIDE_CHIP);
+    for (int i = DATA_LINES; i < WIDE_DATA_LINES; i++)
+        test_attach(&board, data_lines[i], board.chips[0], data_lines[i]);
+
+    test_board_resolve(&board, &error_abort);
+    g_assert(board.controller->windows[0].region == &board.chips[0]->region);
+    test_board_cleanup(&board);
+}
+
+static void test_narrow_chip_on_wide_bus(void) {
+    TestBoard board;
+    test_board_init_with(&board, TYPE_TEST_WIDE_CONTROLLER);
+    test_board_add_wide_chip(&board, TYPE_TEST_CHIP);
+
+    test_board_resolve(&board, &error_abort);
+    g_assert(board.controller->windows[0].region == &board.chips[0]->region);
+    test_board_cleanup(&board);
+}
+
+static void test_swapped_upper_data(void) {
+    TestBoard board;
+    Error *err = NULL;
+    test_board_init_with(&board, TYPE_TEST_WIDE_CONTROLLER);
+    test_board_add_wide_chip(&board, TYPE_TEST_WIDE_CHIP);
+    for (int i = DATA_LINES; i < WIDE_DATA_LINES; i++)
+        test_attach(&board, data_lines[i ^ 1], board.chips[0], data_lines[i]);
+
+    pin_net_list_realize(board.nets, &error_abort);
+    g_assert_false(pin_groups_resolve(board.nets, &err));
+    g_assert_nonnull(strstr(error_get_pretty(err), "reaches no single"));
+    error_free(err);
+    test_board_cleanup(&board);
+}
+
 int main(int argc, char **argv) {
     g_test_init(&argc, &argv, NULL);
     g_auto(GStrv) args = g_strsplit("test-memory-bus -machine none -display none -nodefaults -S", " ", -1);
@@ -374,5 +441,8 @@ int main(int argc, char **argv) {
     g_test_add_func("/memory-bus/two-chips", test_two_chips);
     g_test_add_func("/memory-bus/missing-address", test_missing_address);
     g_test_add_func("/memory-bus/address-order", test_address_order);
+    g_test_add_func("/memory-bus/wide", test_wide);
+    g_test_add_func("/memory-bus/narrow-chip-on-wide-bus", test_narrow_chip_on_wide_bus);
+    g_test_add_func("/memory-bus/swapped-upper-data", test_swapped_upper_data);
     return g_test_run();
 }

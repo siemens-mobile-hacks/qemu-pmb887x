@@ -16,6 +16,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(TiTc, TI_TC)
 
 #define TC_EMIFS_CS_COUNT           4
 #define TC_EMIFS_ADDRESS_LINES      24
+#define TC_DATA_LINES               16
 #define TC_REGS_COUNT               ((TC_EMIFS_CFG_DYN_WAIT / 4) + 1)
 
 /* SPRS197D Table 3-1: each EMIFS chip select decodes 32 MiB at a 64 MiB step; EMIFF decodes 64 MiB. */
@@ -40,10 +41,10 @@ struct TiTc {
     MemoryBus *emiff;
     qemu_irq cs_lines[TC_EMIFS_CS_COUNT];
     qemu_irq flash_address_lines[TC_EMIFS_ADDRESS_LINES];
-    qemu_irq flash_data_lines[MEMORY_BUS_DATA_LINES];
+    qemu_irq flash_data_lines[TC_DATA_LINES];
     qemu_irq flash_oe_line;
     qemu_irq flash_we_line;
-    qemu_irq sdram_data_lines[MEMORY_BUS_DATA_LINES];
+    qemu_irq sdram_data_lines[TC_DATA_LINES];
     qemu_irq sdram_we_line;
     bool mpu_boot;
 
@@ -164,7 +165,7 @@ static void tc_handle_data_line(void *_opaque, int _n, int _level) {
 }
 
 static void tc_init_data_lines(DeviceState *dev, qemu_irq *lines, const char *const *names) {
-    for (int i = 0; i < MEMORY_BUS_DATA_LINES; i++) {
+    for (int i = 0; i < TC_DATA_LINES; i++) {
         qdev_init_gpio_in_named(dev, tc_handle_data_line, names[i], 1);
         qdev_init_gpio_out_named(dev, &lines[i], names[i], 1);
     }
@@ -172,7 +173,7 @@ static void tc_init_data_lines(DeviceState *dev, qemu_irq *lines, const char *co
 
 static void tc_init_emifs(TiTc *p) {
     static const char *const select_lines[TC_EMIFS_CS_COUNT] = { "FLASH_CS0", "FLASH_CS1", "FLASH_CS2", "FLASH_CS3" };
-    static const char *const data_lines[MEMORY_BUS_DATA_LINES] = {
+    static const char *const data_lines[TC_DATA_LINES] = {
         "FLASH_D0", "FLASH_D1", "FLASH_D2", "FLASH_D3", "FLASH_D4", "FLASH_D5", "FLASH_D6", "FLASH_D7",
         "FLASH_D8", "FLASH_D9", "FLASH_D10", "FLASH_D11", "FLASH_D12", "FLASH_D13", "FLASH_D14", "FLASH_D15",
     };
@@ -185,6 +186,7 @@ static void tc_init_emifs(TiTc *p) {
         .write_enable = "FLASH_WE",
         .output_enable = "FLASH_OE",
         .data_lines = data_lines,
+        .data_lines_count = TC_DATA_LINES,
         .address_lines = address_lines,
         .address_lines_count = TC_EMIFS_ADDRESS_LINES,
     };
@@ -203,13 +205,14 @@ static void tc_init_emifs(TiTc *p) {
 
 /* SPRS197D Table 2-4: the EMIFF has no chip select pin and no modelled address lines (they carry rows and columns). */
 static void tc_init_emiff(TiTc *p) {
-    static const char *const data_lines[MEMORY_BUS_DATA_LINES] = {
+    static const char *const data_lines[TC_DATA_LINES] = {
         "SDRAM_D0", "SDRAM_D1", "SDRAM_D2", "SDRAM_D3", "SDRAM_D4", "SDRAM_D5", "SDRAM_D6", "SDRAM_D7",
         "SDRAM_D8", "SDRAM_D9", "SDRAM_D10", "SDRAM_D11", "SDRAM_D12", "SDRAM_D13", "SDRAM_D14", "SDRAM_D15",
     };
     const MemoryBusPins pins = {
         .write_enable = "SDRAM_WE",
         .data_lines = data_lines,
+        .data_lines_count = TC_DATA_LINES,
     };
     DeviceState *dev = DEVICE(p);
 
