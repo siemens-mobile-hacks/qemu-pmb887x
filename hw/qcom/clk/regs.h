@@ -313,10 +313,11 @@
 
 /* Clock source of the UARTs */
 #define CLK_UART_CLK_SEL                                0x170
-#define CLK_UART_CLK_SEL_UNK0                           (1 << 0)         // Source
-#define CLK_UART_CLK_SEL_UNK0_SHIFT                     0
-#define CLK_UART_CLK_SEL_UNK4                           (0x3 << 4)       // Source or divider
-#define CLK_UART_CLK_SEL_UNK4_SHIFT                     4
+#define CLK_UART_CLK_SEL_SOURCE                         (1 << 0)         // Clock source; the firmware only uses 0
+#define CLK_UART_CLK_SEL_SOURCE_SHIFT                   0
+#define CLK_UART_CLK_SEL_SOURCE_TCXO                    0x0
+#define CLK_UART_CLK_SEL_DIVIDER                        (0x3 << 4)       // Divides the source by 2 ^ DIVIDER (inferred: the firmware uses 2 for TCXO / 4)
+#define CLK_UART_CLK_SEL_DIVIDER_SHIFT                  4
 
 /* Clock of the housekeeping ADC (address inferred) */
 #define CLK_HKADC_CLK_CTL                               0x174

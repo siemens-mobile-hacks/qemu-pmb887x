@@ -5,9 +5,15 @@ static const int msm6250_gpio2_irqs[] = { 24 };
 
 static const int msm6250_nand_irqs[] = { 33, 34 };
 
+static const int msm6250_sleep_irqs[] = { 0, 1, 2, 3 };
+
 static const int msm6250_gpio1_irqs[] = { 23 };
 
-static const int msm6250_sleep_irqs[] = { 0, 1, 2, 3 };
+static const int msm6250_uart1_irqs[] = { 19 };
+
+static const int msm6250_uart2_irqs[] = { 28 };
+
+static const int msm6250_uart3_irqs[] = { 19 };
 
 static const Msm6250ChipModule msm6250_modules[] = {
     { "GPIO2",      "qcom-gpio2",       0x00000000, 0x48000000, msm6250_gpio2_irqs, ARRAY_SIZE(msm6250_gpio2_irqs) },
@@ -18,8 +24,26 @@ static const Msm6250ChipModule msm6250_modules[] = {
     { "MISC",       "qcom-misc",        0x00000000, 0x84000100, NULL,               0 },
     { "GPIO1",      "qcom-gpio1",       0x00000000, 0x84000120, msm6250_gpio1_irqs, ARRAY_SIZE(msm6250_gpio1_irqs) },
     { "INTC",       "qcom-intc",        0x00000000, 0x84000240, NULL,               0 },
+    { "UART1",      "qcom-uart",        0x00000000, 0x84000C00, msm6250_uart1_irqs, ARRAY_SIZE(msm6250_uart1_irqs) },
+    { "UART2",      "qcom-uart",        0x00000000, 0x84000C80, msm6250_uart2_irqs, ARRAY_SIZE(msm6250_uart2_irqs) },
+    { "UART3",      "qcom-uart",        0x00000000, 0x84000D40, msm6250_uart3_irqs, ARRAY_SIZE(msm6250_uart3_irqs) },
     { "CLK",        "qcom-clk",         0x00000000, 0x84001300, NULL,               0 },
     { "TIMETICK",   "qcom-timetick",    0x00000000, 0x8403F400, NULL,               0 },
+};
+
+static const Msm6250ChipPinFunction msm6250_pin_functions[] = {
+    { 84,   "UART3",    "TX_DATA",      PIN_PAD_OUTPUT },
+    { 85,   "UART3",    "RX_DATA",      PIN_PAD_INPUT },
+    { 86,   "UART3",    "CTS_N",        PIN_PAD_INPUT },
+    { 87,   "UART3",    "RFR_N",        PIN_PAD_OUTPUT },
+    { 88,   "UART2",    "TX_DATA",      PIN_PAD_OUTPUT },
+    { 89,   "UART2",    "RX_DATA",      PIN_PAD_INPUT },
+    { 90,   "UART2",    "CTS_N",        PIN_PAD_INPUT },
+    { 91,   "UART2",    "RFR_N",        PIN_PAD_OUTPUT },
+    { 95,   "UART1",    "TX_DATA",      PIN_PAD_OUTPUT },
+    { 96,   "UART1",    "RX_DATA",      PIN_PAD_INPUT },
+    { 97,   "UART1",    "CTS_N",        PIN_PAD_INPUT },
+    { 98,   "UART1",    "RFR_N",        PIN_PAD_OUTPUT },
 };
 
 static const Msm6250ChipGpio msm6250_gpios[] = {
@@ -210,6 +234,8 @@ static const Msm6250ChipSram msm6250_sram[] = {
 const Msm6250Chip msm6250_chip = {
     .modules = msm6250_modules,
     .modules_count = ARRAY_SIZE(msm6250_modules),
+    .pin_functions = msm6250_pin_functions,
+    .pin_functions_count = ARRAY_SIZE(msm6250_pin_functions),
     .gpios = msm6250_gpios,
     .gpios_count = ARRAY_SIZE(msm6250_gpios),
     .dedicated_pins = msm6250_dedicated_pins,

@@ -7,6 +7,7 @@
 #include "hw/core/clock.h"
 #include "hw/core/hw-error.h"
 #include "hw/core/memory-bus.h"
+#include "hw/core/or-irq.h"
 #include "hw/core/pin-group.h"
 #include "hw/core/pin-net.h"
 #include "hw/core/pinmux.h"
@@ -14,6 +15,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/split-irq.h"
 #include "hw/core/sysbus.h"
+#include "hw/qcom/gpio.h"
 #include "system/address-spaces.h"
 #include "system/cpu-timers.h"
 #include "system/debug-channel.h"
@@ -165,8 +167,42 @@ static void soc_connect_clocks(Msm6250Soc *p) {
     clock_set_source(cpu_clock, qdev_get_clock_out(clk, "MCLK"));
     qdev_connect_clock_in(soc_get_device(p, "EBI"), "HCLK", qdev_get_clock_out(clk, "HCLK"));
     qdev_connect_clock_in(soc_get_device(p, "NAND"), "HCLK", qdev_get_clock_out(clk, "HCLK"));
+    for (size_t i = 0; MSM6250_UARTS[i]; i++)
+        qdev_connect_clock_in(soc_get_device(p, MSM6250_UARTS[i]), "UART_CLK", qdev_get_clock_out(clk, "UART_CLK"));
     qdev_connect_clock_in(soc_get_device(p, "TIMETICK"), "SLEEP_XTAL", p->sleep_xtal);
     qdev_connect_clock_in(soc_get_device(p, "SLEEP"), "SLEEP_XTAL", p->sleep_xtal);
+}
+
+/* Modules that share a line of INTC reach it through an OR gate. */
+static qemu_irq soc_get_irq_input(Msm6250Soc *p, size_t module_index, int irq) {
+    DeviceState *intc = soc_get_device(p, "INTC");
+    size_t users_count = 0;
+    size_t user_index = 0;
+
+    for (size_t i = 0; i < msm6250_chip.modules_count; i++) {
+        const Msm6250ChipModule *module = &msm6250_chip.modules[i];
+
+        for (size_t j = 0; j < module->irqs_count; j++) {
+            if (module->irqs[j] != irq)
+                continue;
+            if (i < module_index)
+                user_index++;
+            users_count++;
+        }
+    }
+    if (users_count == 1)
+        return qdev_get_gpio_in(intc, irq);
+
+    g_autofree char *name = g_strdup_printf("irq-or[%d]", irq);
+    Object *gate = object_resolve_path_component(OBJECT(p), name);
+    if (!gate) {
+        gate = object_new(TYPE_OR_IRQ);
+        object_property_add_child(OBJECT(p), name, gate);
+        qdev_prop_set_uint16(DEVICE(gate), "num-lines", users_count);
+        qdev_realize_and_unref(DEVICE(gate), NULL, &error_abort);
+        qdev_connect_gpio_out(DEVICE(gate), 0, qdev_get_gpio_in(intc, irq));
+    }
+    return qdev_get_gpio_in(DEVICE(gate), user_index);
 }
 
 static bool soc_realize_modules(Msm6250Soc *p, Error **errp) {
@@ -175,6 +211,8 @@ static bool soc_realize_modules(Msm6250Soc *p, Error **errp) {
     soc_connect_clocks(p);
     soc_configure_gpio(p, "GPIO1");
     soc_configure_gpio(p, "GPIO2");
+    qdev_prop_set_bit(soc_get_device(p, "UART2"), "has-usim", true);
+    qdev_prop_set_bit(soc_get_device(p, "UART3"), "has-usim", true);
     qdev_prop_set_bit(soc_get_device(p, "SLEEP"), "stop-on-watchdog", p->stop_on_exception);
     for (size_t i = 0; i < msm6250_chip.modules_count; i++) {
         const Msm6250ChipModule *module = &msm6250_chip.modules[i];
@@ -184,7 +222,7 @@ static bool soc_realize_modules(Msm6250Soc *p, Error **errp) {
             return false;
         sysbus_mmio_map(sbd, 0, module->base);
         for (size_t j = 0; j < module->irqs_count; j++)
-            sysbus_connect_irq(sbd, j, qdev_get_gpio_in(intc, module->irqs[j]));
+            sysbus_connect_irq(sbd, j, soc_get_irq_input(p, i, module->irqs[j]));
     }
     sysbus_connect_irq(SYS_BUS_DEVICE(intc), 0, qdev_get_gpio_in(DEVICE(p->cpu), ARM_CPU_IRQ));
     return true;
@@ -230,6 +268,13 @@ static DeviceState *soc_get_pad(Msm6250Soc *p, size_t pin) {
 }
 
 static bool soc_connect_pins(Msm6250Soc *p, Error **errp) {
+    for (size_t i = 0; i < msm6250_chip.pin_functions_count; i++) {
+        const Msm6250ChipPinFunction *function = &msm6250_chip.pin_functions[i];
+
+        if (!pin_pad_add_function(PIN_PAD(soc_get_pad(p, function->gpio)), QCOM_GPIO_FUNCTION_ALT0,
+                soc_get_device(p, function->module), function->line, 0, function->directions, -1, errp))
+            return false;
+    }
     for (size_t i = 0; i < msm6250_chip.gpios_count; i++) {
         PinNet *net = pin_net_list_find(p->nets, msm6250_chip.gpios[i].name);
 

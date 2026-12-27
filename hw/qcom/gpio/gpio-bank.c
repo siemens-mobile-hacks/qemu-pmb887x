@@ -1,11 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/core/irq.h"
+#include "hw/qcom/gpio.h"
 #include "qapi/error.h"
 
 #include "gpio-bank.h"
-
-#define GPIO_FUNCTION_MANUAL 0
 
 static enum PinPadPull gpio_bank_get_pull(const GpioBank *bank, int id) {
     if (!extract32(bank->pull_en, id, 1))
@@ -15,11 +14,12 @@ static enum PinPadPull gpio_bank_get_pull(const GpioBank *bank, int id) {
 
 static PinPadSelection gpio_bank_get_selection(const GpioBank *bank, int id) {
     bool is_manual = !extract32(bank->func_sel, id, 1);
+    int function = is_manual ? QCOM_GPIO_FUNCTION_MANUAL : QCOM_GPIO_FUNCTION_ALT0;
 
     return (PinPadSelection) {
-        .input_alt = GPIO_FUNCTION_MANUAL,
-        .output_alt = is_manual ? GPIO_FUNCTION_MANUAL : PIN_PAD_NONE,
-        .output_enable = is_manual && extract32(bank->oe, id, 1),
+        .input_alt = function,
+        .output_alt = function,
+        .output_enable = is_manual ? extract32(bank->oe, id, 1) : pin_pad_has_output(bank->pads[id], function),
         .pull = gpio_bank_get_pull(bank, id),
     };
 }
@@ -127,7 +127,10 @@ void gpio_bank_init(
         g_autofree char *name = g_strdup_printf("pad[%d]", first_pin + id);
 
         bank->pads[id] = pin_pad_new(OBJECT(dev), name);
-        pin_pad_add_function(bank->pads[id], GPIO_FUNCTION_MANUAL, dev, line, id,
+        pin_pad_add_function(bank->pads[id], QCOM_GPIO_FUNCTION_MANUAL, dev, line, id,
             PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1, &error_fatal);
+        /* The input registers show the level of the pad with either function. */
+        pin_pad_add_function(bank->pads[id], QCOM_GPIO_FUNCTION_ALT0, dev, line, id,
+            PIN_PAD_INPUT, -1, &error_fatal);
     }
 }

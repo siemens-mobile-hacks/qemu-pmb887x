@@ -181,9 +181,13 @@ static const DebugRegField clk_gps_clk_sel_fields[] = {
     {"UNK10",   CLK_GPS_CLK_SEL_UNK10,  CLK_GPS_CLK_SEL_UNK10_SHIFT,    NULL,   0},
 };
 
+static const DebugRegValue clk_clk_uart_clk_sel_source_values[] = {
+    {"TCXO",    CLK_UART_CLK_SEL_SOURCE_TCXO},
+};
+
 static const DebugRegField clk_uart_clk_sel_fields[] = {
-    {"UNK0",    CLK_UART_CLK_SEL_UNK0,  CLK_UART_CLK_SEL_UNK0_SHIFT,    NULL,   0},
-    {"UNK4",    CLK_UART_CLK_SEL_UNK4,  CLK_UART_CLK_SEL_UNK4_SHIFT,    NULL,   0},
+    {"SOURCE",  CLK_UART_CLK_SEL_SOURCE,    CLK_UART_CLK_SEL_SOURCE_SHIFT,  clk_clk_uart_clk_sel_source_values, ARRAY_SIZE(clk_clk_uart_clk_sel_source_values)},
+    {"DIVIDER", CLK_UART_CLK_SEL_DIVIDER,   CLK_UART_CLK_SEL_DIVIDER_SHIFT, NULL,                               0},
 };
 
 static const DebugRegValue clk_clk_hkadc_clk_ctl_hkadc_clk_src_sel_values[] = {
