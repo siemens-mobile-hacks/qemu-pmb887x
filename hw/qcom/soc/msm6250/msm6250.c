@@ -165,6 +165,7 @@ static void soc_connect_clocks(Msm6250Soc *p) {
     clock_set_source(cpu_clock, qdev_get_clock_out(clk, "MCLK"));
     qdev_connect_clock_in(soc_get_device(p, "NAND"), "HCLK", qdev_get_clock_out(clk, "HCLK"));
     qdev_connect_clock_in(soc_get_device(p, "TIMETICK"), "SLEEP_XTAL", p->sleep_xtal);
+    qdev_connect_clock_in(soc_get_device(p, "SLEEP"), "SLEEP_XTAL", p->sleep_xtal);
 }
 
 static bool soc_realize_modules(Msm6250Soc *p, Error **errp) {
@@ -173,6 +174,7 @@ static bool soc_realize_modules(Msm6250Soc *p, Error **errp) {
     soc_connect_clocks(p);
     soc_configure_gpio(p, "GPIO1");
     soc_configure_gpio(p, "GPIO2");
+    qdev_prop_set_bit(soc_get_device(p, "SLEEP"), "stop-on-watchdog", p->stop_on_exception);
     for (size_t i = 0; i < msm6250_chip.modules_count; i++) {
         const Msm6250ChipModule *module = &msm6250_chip.modules[i];
         SysBusDevice *sbd = SYS_BUS_DEVICE(p->modules[i]);
@@ -206,6 +208,7 @@ static bool soc_resolve_memory_bus(Msm6250Soc *p, const char *module, const char
 static bool soc_realize_boot_sequencer(Msm6250Soc *p, Error **errp) {
     DeviceState *boot = p->boot_sequencer;
     DeviceState *nand = soc_get_device(p, "NAND");
+    DeviceState *sleep = soc_get_device(p, "SLEEP");
 
     qdev_connect_clock_in(boot, "TCXO", p->tcxo);
     qdev_prop_set_uint32(boot, "nand-base", SYS_BUS_DEVICE(nand)->mmio[0].addr);
@@ -214,6 +217,7 @@ static bool soc_realize_boot_sequencer(Msm6250Soc *p, Error **errp) {
         return false;
     split_irq_connect_gpio_out(nand, SYSBUS_DEVICE_GPIO_IRQ, 0, qdev_get_gpio_in_named(boot, "NAND_DONE", 0));
     qdev_connect_gpio_out_named(boot, "CPU_RUN", 0, qdev_get_gpio_in_named(DEVICE(p), "CPU_RUN", 0));
+    split_irq_connect_gpio_out(boot, "CPU_RUN", 0, qdev_get_gpio_in_named(sleep, "CPU_RUN", 0));
     return true;
 }
 
