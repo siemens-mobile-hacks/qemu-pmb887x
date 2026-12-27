@@ -214,10 +214,6 @@ static void asc0_start_transmit(C166Asc0 *p) {
     p->is_tx_active = true;
     p->is_tbuf_full = false;
     timer_mod(p->tx_timer, p->tx.start_ns + p->tx.duration_ns - bit_ns / 4);
-    if (p->con & USART_CON_LB) {
-        p->loopback_value = p->tx.value;
-        timer_mod(p->loopback_timer, p->tx.start_ns + p->tx.duration_ns + bit_ns / 4);
-    }
     qemu_irq_pulse(p->irqs[ASC0_IRQ_TBUF]);
 }
 
@@ -227,6 +223,10 @@ static void asc0_end_transmit(void *opaque) {
     if (p->is_tx_pin_connected) {
         uint32_t baud = p->tx.bits * NANOSECONDS_PER_SECOND / p->tx.duration_ns;
         uart_bus_send(&p->uart, p->tx.value, baud, p->tx.start_ns + p->tx.duration_ns);
+    }
+    if (p->con & USART_CON_LB) {
+        p->loopback_value = p->tx.value;
+        timer_mod(p->loopback_timer, p->tx.start_ns + p->tx.duration_ns + bits_to_ns(p, 1) / 4);
     }
     p->is_tx_active = false;
     qemu_irq_pulse(p->irqs[ASC0_IRQ_TX]);
