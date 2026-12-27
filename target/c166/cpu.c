@@ -20,7 +20,8 @@ static const C166Model c166_models[] = {
     { .name = "c166", .extends_bit_ram = true },
     { .name = "c166s", .clears_sfr_byte = true, .masks_field_data = true, .stores_invalid_quotient = true,
         .advances_pointer_first = true, .has_writable_mulip = true, .skips_taken_jumps = true,
-        .jumps_before_overflow_trap = true, .delays_sp_trap = true, .completes_odd_words = true, .cpuid = 0x0403 },
+        .jumps_before_overflow_trap = true, .delays_sp_trap = true, .completes_odd_words = true,
+        .accepts_invalid_einit = true, .cpuid = 0x0403 },
     { .name = "c167", .extends_bit_ram = true },
     { .name = "super10", .has_mac = true, .extends_bit_ram = true },
 };

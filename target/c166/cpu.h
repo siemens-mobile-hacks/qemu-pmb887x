@@ -143,6 +143,8 @@ struct C166Model {
     bool delays_sp_trap;
     /* A word access to an odd address transfers one byte before the trap, otherwise it cancels the instruction. */
     bool completes_odd_words;
+    /* EINIT with wrong bytes ends the initialization before the trap, otherwise it has no effect. */
+    bool accepts_invalid_einit;
     /* Zero without the register CPUID. */
     uint16_t cpuid;
 };

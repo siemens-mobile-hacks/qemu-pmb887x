@@ -2153,6 +2153,13 @@ static bool trans_SRVWDT(DisasContext *ctx, arg_SRVWDT *a) {
 }
 
 static bool trans_EINIT(DisasContext *ctx, arg_EINIT *a) {
+    if (ctx->env->model->accepts_invalid_einit) {
+        translator_io_start(&ctx->base);
+        gen_helper_einit(tcg_env);
+        if (check_protected(ctx, 0xB5, a))
+            ctx->base.is_jmp = DISAS_EXIT;
+        return true;
+    }
     return send_signal(ctx, 0xB5, a, gen_helper_einit);
 }
 
