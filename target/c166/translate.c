@@ -594,6 +594,12 @@ static DisasCondition test_condition(enum C166Condition code) {
 
 /* Control transfer */
 
+static uint32_t advance_ext_state(uint32_t state) {
+    uint32_t count = state & C166_EXT_COUNT;
+
+    return count > 1 ? state - 1 : 0;
+}
+
 static void store_ext_state(DisasContext *ctx) {
     if (ctx->next_ext_state != ctx->stored_ext_state) {
         tcg_gen_st_i32(tcg_constant_i32(ctx->next_ext_state), tcg_env, offsetof(CPUC166State, ext_state));
@@ -672,6 +678,7 @@ static TCGLabel *skip_unless(DisasCondition condition) {
 
 static void skip_end(DisasContext *ctx, DisasCondition condition, TCGLabel *skipped) {
     if (condition.cond != TCG_COND_ALWAYS) {
+        ctx->next_ext_state = advance_ext_state(ctx->ext_state);
         gen_set_label(skipped);
         goto_tb(ctx, 1, ctx->next_pc);
     }
@@ -680,6 +687,20 @@ static void skip_end(DisasContext *ctx, DisasCondition condition, TCGLabel *skip
 static void jump_if(DisasContext *ctx, DisasCondition condition, uint32_t target) {
     TCGLabel *skipped = skip_unless(condition);
 
+    jump(ctx, 0, target);
+    skip_end(ctx, condition, skipped);
+}
+
+/* Starts the taken path of a jump that some cores do not count in an ATOMIC or EXT sequence. */
+static void begin_uncounted_jump(DisasContext *ctx) {
+    if (ctx->env->model->skips_taken_jumps)
+        ctx->next_ext_state = ctx->ext_state;
+}
+
+static void jump_if_bit(DisasContext *ctx, DisasCondition condition, uint32_t target) {
+    TCGLabel *skipped = skip_unless(condition);
+
+    begin_uncounted_jump(ctx);
     jump(ctx, 0, target);
     skip_end(ctx, condition, skipped);
 }
@@ -1506,26 +1527,26 @@ static uint32_t bit_jump_target(DisasContext *ctx, uint32_t word) {
 }
 
 static bool trans_JB(DisasContext *ctx, arg_JB *a) {
-    jump_if(ctx, test_bit_operand(ctx, a->r, a->word >> 12, TCG_COND_NE), bit_jump_target(ctx, a->word));
+    jump_if_bit(ctx, test_bit_operand(ctx, a->r, a->word >> 12, TCG_COND_NE), bit_jump_target(ctx, a->word));
     return true;
 }
 
 static bool trans_JNB(DisasContext *ctx, arg_JNB *a) {
-    jump_if(ctx, test_bit_operand(ctx, a->r, a->word >> 12, TCG_COND_EQ), bit_jump_target(ctx, a->word));
+    jump_if_bit(ctx, test_bit_operand(ctx, a->r, a->word >> 12, TCG_COND_EQ), bit_jump_target(ctx, a->word));
     return true;
 }
 
 static bool trans_JBC(DisasContext *ctx, arg_JBC *a) {
     TCGv_i32 old = replace_bit(ctx, a->r, a->word >> 12, false);
 
-    jump_if(ctx, test_flag(TCG_COND_NE, old), bit_jump_target(ctx, a->word));
+    jump_if_bit(ctx, test_flag(TCG_COND_NE, old), bit_jump_target(ctx, a->word));
     return true;
 }
 
 static bool trans_JNBS(DisasContext *ctx, arg_JNBS *a) {
     TCGv_i32 old = replace_bit(ctx, a->r, a->word >> 12, true);
 
-    jump_if(ctx, test_flag(TCG_COND_EQ, old), bit_jump_target(ctx, a->word));
+    jump_if_bit(ctx, test_flag(TCG_COND_EQ, old), bit_jump_target(ctx, a->word));
     return true;
 }
 
@@ -1600,6 +1621,7 @@ static bool trans_CALLA(DisasContext *ctx, arg_CALLA *a) {
         return false;
 
     TCGLabel *skipped = skip_unless(condition);
+    begin_uncounted_jump(ctx);
     call(ctx, near_target(ctx, a->target));
     skip_end(ctx, condition, skipped);
     return true;
@@ -1623,6 +1645,7 @@ static bool trans_CALLI(DisasContext *ctx, arg_CALLI *a) {
     TCGLabel *skipped = skip_unless(condition);
     TCGv_i32 target = indirect_target(ctx, load_gpr(a->n));
 
+    begin_uncounted_jump(ctx);
     push_return_ip(ctx);
     jump_indirect(ctx, target);
     skip_end(ctx, condition, skipped);
@@ -2004,17 +2027,18 @@ static bool trans_NOP(DisasContext *_ctx, arg_NOP *_a) {
     return true;
 }
 
-static void begin_ext(DisasContext *ctx, uint32_t count, uint32_t kept, uint32_t added) {
-    ctx->next_ext_state = (ctx->ext_state & kept) | added | (count + 1);
+/* Only the ESFR mode outlives a nested instruction, unless that one is the last of the outer sequence. */
+static void begin_ext(DisasContext *ctx, uint32_t count, uint32_t mode) {
+    ctx->next_ext_state = (ctx->next_ext_state & C166_EXT_ESFR) | mode | (count + 1);
 }
 
 static bool trans_ATOMIC(DisasContext *ctx, arg_ATOMIC *a) {
-    begin_ext(ctx, a->count, C166_EXT_MODE | C166_EXT_ESFR, 0);
+    begin_ext(ctx, a->count, 0);
     return true;
 }
 
 static bool trans_EXTR(DisasContext *ctx, arg_EXTR *a) {
-    begin_ext(ctx, a->count, C166_EXT_MODE, C166_EXT_ESFR);
+    begin_ext(ctx, a->count, C166_EXT_ESFR);
     return true;
 }
 
@@ -2027,7 +2051,7 @@ static uint32_t ext_override(bool is_page, bool is_esfr) {
 static bool trans_EXT_i(DisasContext *ctx, arg_EXT_i *a) {
     uint32_t base = a->page ? (a->value & C166_DPP_PN) << 14 : (a->value & 0xFF) << 16;
 
-    begin_ext(ctx, a->count, C166_EXT_ESFR, ext_override(a->page, a->esfr));
+    begin_ext(ctx, a->count, ext_override(a->page, a->esfr));
     tcg_gen_st_i32(tcg_constant_i32(base), tcg_env, offsetof(CPUC166State, ext_base));
     return true;
 }
@@ -2035,7 +2059,7 @@ static bool trans_EXT_i(DisasContext *ctx, arg_EXT_i *a) {
 static bool trans_EXT_r(DisasContext *ctx, arg_EXT_r *a) {
     TCGv_i32 base = load_gpr(a->n);
 
-    begin_ext(ctx, a->count, C166_EXT_ESFR, ext_override(a->page, a->esfr));
+    begin_ext(ctx, a->count, ext_override(a->page, a->esfr));
     tcg_gen_andi_i32(base, base, a->page ? C166_DPP_PN : 0xFF);
     tcg_gen_shli_i32(base, base, a->page ? 14 : 16);
     tcg_gen_st_i32(base, tcg_env, offsetof(CPUC166State, ext_base));
@@ -2053,6 +2077,7 @@ static bool check_protected(DisasContext *ctx, uint32_t opcode, const arg_ni *a)
 static bool trans_IDLE(DisasContext *ctx, arg_IDLE *a) {
     if (!check_protected(ctx, 0x87, a))
         return true;
+    store_ext_state(ctx);
     gen_helper_idle(tcg_env, tcg_constant_i32(ctx->next_pc));
     ctx->base.is_jmp = DISAS_NORETURN;
     return true;
@@ -2111,12 +2136,6 @@ static void c166_tr_insn_start(DisasContextBase *base, CPUState *_cs) {
     DisasContext *ctx = container_of(base, DisasContext, base);
 
     tcg_gen_insn_start(base->pc_next, ctx->ext_state, 0);
-}
-
-static uint32_t advance_ext_state(uint32_t state) {
-    uint32_t count = state & C166_EXT_COUNT;
-
-    return count > 1 ? state - 1 : 0;
 }
 
 /* A block stays in its first page and never continues past the end of a segment. */

@@ -149,6 +149,7 @@ COMOV       .... .... 1101 0011                     @mac
 
 # System control
 NOP         ---- ---- 1100 1100
+NOP         -1-- ---- 1101 0001
 ATOMIC      00 count:2 ---- 1101 0001
 EXTR        10 count:2 ---- 1101 0001
 EXT_i       esfr:1 page:1 count:2 ---- 1101 0111    value=%imm16

@@ -175,7 +175,6 @@ static G_NORETURN void halt(CPUState *cs) {
 
 void HELPER(idle)(CPUC166State *env, uint32_t next_pc) {
     env->pc = next_pc;
-    env->ext_state = 0;
     env->power_state = C166_POWER_IDLE;
     halt(env_cpu(env));
 }

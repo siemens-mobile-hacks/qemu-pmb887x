@@ -131,6 +131,8 @@ struct C166Model {
     bool advances_pointer_first;
     /* Otherwise only the hardware and RETI change PSW.MULIP. */
     bool has_writable_mulip;
+    /* A taken JB, JNB, JBC, JNBS, CALLA or CALLI does not count in an ATOMIC or EXT sequence. */
+    bool skips_taken_jumps;
     /* Zero without the register CPUID. */
     uint16_t cpuid;
 };
