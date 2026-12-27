@@ -40,3 +40,8 @@ config CFI_FLASH
     bool
     select BLOCK_WRITEBACK
     select MEMORY_BUS
+
+config NAND_FLASH
+    bool
+    select BLOCK_WRITEBACK
+    select MEMORY_BUS

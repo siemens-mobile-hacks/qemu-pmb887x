@@ -174,9 +174,17 @@ static void device_check_fullflash_size(const char *node, uint64_t flash_size) {
 			fullflash_size, flash_size);
 }
 
-static void device_configure_fullflash_dies(GHashTable *devices) {
+static void device_configure_fullflash(GHashTable *devices) {
 	g_autofree char *node = object_property_get_str(OBJECT(qdev_get_machine()), "fullflash", &error_fatal);
+	DeviceState *first = g_hash_table_lookup(devices, "FLASH0");
+	bool is_whole_image = first && !object_property_find(OBJECT(first), "offset");
 	uint64_t flash_size = 0;
+
+	if (is_whole_image) {
+		if (node[0])
+			object_property_set_str(OBJECT(first), "drive", node, &error_fatal);
+		return;
+	}
 
 	for (int i = 0; ; i++) {
 		g_autofree char *id = g_strdup_printf("FLASH%d", i);
@@ -230,7 +238,7 @@ void board_init_devices(Object *gsm_network) {
 			hook->configure(devices, dev, table);
 	}
 
-	device_configure_fullflash_dies(devices);
+	device_configure_fullflash(devices);
 
 	for (int i = 0; i < value.u.tab.size; i++)
 		device_realize_from_config(g_hash_table_lookup(devices, value.u.tab.key[i]));
