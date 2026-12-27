@@ -222,6 +222,13 @@ void HELPER(raise_class_b)(CPUC166State *env, uint32_t flag) {
     raise_class_b(env, flag, flag == C166_TFR_ILLOPA ? next_insn_pc(env) : env->pc, next_insn_pc(env));
 }
 
+void HELPER(check_odd_word)(CPUC166State *env) {
+    if (!env->is_operand_illegal)
+        return;
+    cpu_restore_state(env_cpu(env), GETPC());
+    raise_class_b(env, C166_TFR_ILLOPA, next_insn_pc(env), next_insn_pc(env));
+}
+
 void HELPER(illegal_jump)(CPUC166State *env, uint32_t target) {
     cpu_restore_state(env_cpu(env), GETPC());
     raise_class_b(env, C166_TFR_ILLINA, target, target & ~1);

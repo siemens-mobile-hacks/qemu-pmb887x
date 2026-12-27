@@ -2195,11 +2195,10 @@ static bool is_block_complete(const DisasContext *ctx) {
 }
 
 static void finish_odd_word(DisasContext *ctx) {
-    if (!ctx->is_odd_word_allowed) {
-        raise_class_b(ctx, C166_TFR_ILLOPA);
-    } else {
+    if (!ctx->is_odd_word_allowed)
+        gen_helper_check_odd_word(tcg_env);
+    if (ctx->base.is_jmp == DISAS_NEXT)
         ctx->base.is_jmp = DISAS_TOO_MANY;
-    }
 }
 
 static void c166_tr_translate_insn(DisasContextBase *base, CPUState *_cs) {
@@ -2217,8 +2216,10 @@ static void c166_tr_translate_insn(DisasContextBase *base, CPUState *_cs) {
     ctx->next_ext_state = advance_ext_state(ctx->ext_state);
     ctx->is_psw_written = false;
     ctx->is_odd_word_allowed = false;
-    if (base->tb->flags & C166_TB_ODD_WORD)
+    if (base->tb->flags & C166_TB_ODD_WORD) {
         tcg_gen_st_i32(tcg_constant_i32(0), tcg_env, offsetof(CPUC166State, odd_word_flags));
+        tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(CPUC166State, is_operand_illegal));
+    }
     if (!decode_insn(ctx, next_word(ctx)))
         raise_class_b(ctx, C166_TFR_UNDOPC);
 

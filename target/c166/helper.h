@@ -3,6 +3,7 @@ DEF_HELPER_2(read_csfr, i32, env, i32)
 DEF_HELPER_3(write_csfr, void, env, i32, i32)
 
 DEF_HELPER_FLAGS_2(raise_class_b, TCG_CALL_NO_WG, noreturn, env, i32)
+DEF_HELPER_1(check_odd_word, void, env)
 DEF_HELPER_2(illegal_jump, noreturn, env, i32)
 DEF_HELPER_2(raise_stack_trap, noreturn, env, i32)
 DEF_HELPER_3(check_sp_change, void, env, i32, i32)

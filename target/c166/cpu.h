@@ -18,6 +18,7 @@
 
 #define C166_ESFR_BASE 0xF000
 #define C166_SFR_BASE 0xFE00
+#define C166_SFR_AREA_SIZE 0x200
 #define C166_BIT_RAM_BASE 0xFD00
 
 #define C166_IRAM_BASE 0xF600
@@ -141,7 +142,7 @@ struct C166Model {
     bool jumps_before_overflow_trap;
     /* An arithmetic change of SP traps after two more instructions, otherwise after one. */
     bool delays_sp_trap;
-    /* A word access to an odd address transfers one byte before the trap, otherwise it cancels the instruction. */
+    /* A word access to an odd address completes before the trap, otherwise it cancels the instruction. */
     bool completes_odd_words;
     /* EINIT with wrong bytes ends the initialization before the trap, otherwise it has no effect. */
     bool accepts_invalid_einit;
@@ -260,6 +261,8 @@ typedef struct CPUArchState {
 
     /* C166_TB_ODD_WORD and C166_TB_ODD_WRITE of the next block. */
     uint32_t odd_word_flags;
+    /* The instruction of this block has to end with an illegal operand trap. */
+    bool is_operand_illegal;
 
     /* A PSW write through memory takes effect after the flags of its instruction. */
     bool is_psw_pending;

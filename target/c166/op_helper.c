@@ -168,27 +168,44 @@ uint32_t HELPER(muldiv_step)(CPUC166State *env, uint32_t op, uint32_t a, uint32_
     return !env->is_muldiv_active;
 }
 
-/* An odd address transfers the high byte of the word, a read returns it in the low byte. */
-uint32_t HELPER(load_word)(CPUC166State *env, uint32_t addr) {
-    if (addr & 1)
-        return cpu_ldub_mmuidx_ra(env, addr, MMU_DATA_IDX, GETPC());
-    return cpu_lduw_le_mmuidx_ra(env, addr, MMU_DATA_IDX, GETPC());
+static bool is_sfr(uint32_t addr) {
+    return (addr >= C166_ESFR_BASE && addr < C166_ESFR_BASE + C166_SFR_AREA_SIZE) ||
+        (addr >= C166_SFR_BASE && addr < C166_SFR_BASE + C166_SFR_AREA_SIZE);
 }
 
-/* A direct odd address returns the byte in its place, the low byte is the next opcode left on the bus. */
+/* The internal memory transfers the whole word of an odd address, the external bus only its high byte. */
+static bool is_internal(uint32_t addr) {
+    return is_sfr(addr) || (addr >= C166_IRAM_BASE && addr < C166_IRAM_END);
+}
+
+/* An odd address returns the high byte of the word in the low byte. An SFR does not report it. */
+uint32_t HELPER(load_word)(CPUC166State *env, uint32_t addr) {
+    if (!(addr & 1))
+        return cpu_lduw_le_mmuidx_ra(env, addr, MMU_DATA_IDX, GETPC());
+
+    env->is_operand_illegal |= !is_sfr(addr);
+    return cpu_ldub_mmuidx_ra(env, addr, MMU_DATA_IDX, GETPC());
+}
+
+/* A direct odd address returns the bytes in their places, on the external bus the low byte is the next opcode. */
 uint32_t HELPER(load_direct_word)(CPUC166State *env, uint32_t addr, uint32_t next_pc) {
     if (!(addr & 1))
         return cpu_lduw_le_mmuidx_ra(env, addr, MMU_DATA_IDX, GETPC());
+
+    env->is_operand_illegal |= !is_sfr(addr);
+    if (is_internal(addr))
+        return cpu_lduw_le_mmuidx_ra(env, addr & ~1, MMU_DATA_IDX, GETPC());
 
     uint32_t opcode = cpu_ldb_code_mmu(env, next_pc, make_memop_idx(MO_UB, MMU_CODE_IDX), GETPC());
     return (cpu_ldub_mmuidx_ra(env, addr, MMU_DATA_IDX, GETPC()) << 8) | opcode;
 }
 
 void HELPER(store_word)(CPUC166State *env, uint32_t addr, uint32_t value) {
-    if (addr & 1) {
+    env->is_operand_illegal |= addr & 1;
+    if ((addr & 1) && !is_internal(addr)) {
         cpu_stb_mmuidx_ra(env, addr, value >> 8, MMU_DATA_IDX, GETPC());
     } else {
-        cpu_stw_le_mmuidx_ra(env, addr, value, MMU_DATA_IDX, GETPC());
+        cpu_stw_le_mmuidx_ra(env, addr & ~1, value, MMU_DATA_IDX, GETPC());
     }
 }
 
