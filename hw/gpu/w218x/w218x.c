@@ -1349,6 +1349,8 @@ static void w218x_init(Object *obj) {
     s->sclk = qdev_init_clock_out(dev, "SCLK");
     memory_region_init(&s->memory, obj, "w218x-memory", CHIP_MEMORY_SIZE);
     memory_region_init_io(&s->dsp_registers, obj, &w218x_dsp_registers_ops, s, "w218x-dsp-registers", W218X_MM_SIZE);
+    /* A core that a host write stops still finishes its register access before the write returns. */
+    s->dsp_registers.disable_reentrancy_guard = true;
     for (int i = 0; i < W218X_DSPS; i++) {
         char *name = g_strdup_printf("DSP%d", i);
 
