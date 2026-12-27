@@ -360,7 +360,10 @@ static bool soc_realize_modules(C166Soc *soc, Error **errp) {
         for (size_t j = 0; j < module->mmio_count; j++) {
             uint32_t address = module->mmio[j].addr;
             MemoryRegion *space = soc_find_register_space(soc, &address);
-            ifx16_module_map(IFX16_MODULE(dev), space, module->mmio[j].offset, address);
+            bool is_sfr = space == &soc->cpu->internal;
+
+            ifx16_module_map(IFX16_MODULE(dev), space, module->mmio[j].offset, address,
+                is_sfr && soc->cpu->env.model->clears_sfr_byte);
         }
         for (size_t j = 0; j < module->irqs_count; j++)
             qdev_connect_gpio_out_named(dev, "irq", j, qdev_get_gpio_in_named(itc, "irq", module->irqs[j]));

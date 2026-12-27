@@ -11,6 +11,7 @@ typedef struct Ifx16Mapping {
     Ifx16Module *module;
     const Ifx16ModuleClass *module_class;
     uint32_t offset;
+    bool clears_other_byte;
 } Ifx16Mapping;
 
 static uint64_t module_read(void *opaque, hwaddr addr, unsigned size) {
@@ -20,14 +21,15 @@ static uint64_t module_read(void *opaque, hwaddr addr, unsigned size) {
     return extract32(value, (addr & 1) * 8, size * 8);
 }
 
-/* A byte write keeps the other byte of the register. */
 static void module_write(void *opaque, hwaddr addr, uint64_t value, unsigned size) {
     Ifx16Mapping *mapping = opaque;
     const Ifx16ModuleClass *mc = mapping->module_class;
     uint32_t offset = mapping->offset + (addr & ~1);
 
-    if (size == 1)
-        value = deposit32(mc->read(mapping->module, offset), (addr & 1) * 8, 8, value);
+    if (size == 1) {
+        uint32_t other_byte = mapping->clears_other_byte ? 0 : mc->read(mapping->module, offset);
+        value = deposit32(other_byte, (addr & 1) * 8, 8, value);
+    }
     mc->write(mapping->module, offset, value);
 }
 
@@ -53,7 +55,13 @@ static Ifx16Window module_get_register_window(Ifx16Module *module, uint32_t offs
     g_assert_not_reached();
 }
 
-void ifx16_module_map(Ifx16Module *module, MemoryRegion *space, uint32_t offset, uint32_t addr) {
+void ifx16_module_map(
+    Ifx16Module *module,
+    MemoryRegion *space,
+    uint32_t offset,
+    uint32_t addr,
+    bool clears_other_byte
+) {
     Ifx16ModuleClass *mc = IFX16_MODULE_GET_CLASS(module);
     Ifx16Window window = mc->get_window ? mc->get_window(offset) : module_get_register_window(module, offset);
     Ifx16Mapping *mapping = g_new0(Ifx16Mapping, 1);
@@ -61,6 +69,7 @@ void ifx16_module_map(Ifx16Module *module, MemoryRegion *space, uint32_t offset,
     mapping->module = module;
     mapping->module_class = mc;
     mapping->offset = offset;
+    mapping->clears_other_byte = clears_other_byte;
     memory_region_init_io(&mapping->region, OBJECT(module), &module_ops, mapping, window.name, window.size);
     debug_channel_attach_mr(&module->dbg, &mapping->region, offset);
     memory_region_add_subregion_overlap(space, addr, &mapping->region, IFX16_REGISTER_PRIORITY);

@@ -41,7 +41,14 @@ struct Ifx16ModuleClass {
     Ifx16Window (*get_window)(uint32_t offset);
 };
 
-void ifx16_module_map(Ifx16Module *module, MemoryRegion *space, uint32_t offset, uint32_t addr);
+/* With clears_other_byte a byte write to a register zeroes its other byte, otherwise it keeps it. */
+void ifx16_module_map(
+    Ifx16Module *module,
+    MemoryRegion *space,
+    uint32_t offset,
+    uint32_t addr,
+    bool clears_other_byte
+);
 
 typedef void Ifx16CounterOverflow(void *opaque);
 

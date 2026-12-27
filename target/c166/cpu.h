@@ -123,7 +123,7 @@ struct C166IrqControllerClass {
 struct C166Model {
     const char *name;
     bool has_mac;
-    /* A byte result of an ALU operation or a byte write to memory clears the other byte of a core register. */
+    /* A byte result of an ALU operation or a byte write to memory clears the other byte of an SFR. */
     bool clears_sfr_byte;
     /* EXTR also moves the bit-addressable RAM to the ESFR area. */
     bool extends_bit_ram;
