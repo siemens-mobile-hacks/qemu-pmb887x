@@ -18,6 +18,10 @@ OBJECT_DECLARE_SIMPLE_TYPE(IfxI2c, IFX_I2C)
 #define I2C_ADDRESS_SETUP_HALF_BITS 1
 #define I2C_BYTE_HALF_BITS 18
 #define I2C_STOP_HALF_BITS 2
+#define I2C_COUNT_LEAD_NANOBITS (2 * NANOSECONDS_PER_SECOND)
+#define I2C_TRX_DELAY_CLOCKS 3
+/* Measured on hardware: one register access takes this long, while it takes no guest time here. */
+#define I2C_REGISTER_ACCESS_NS 900
 #define I2C_RTB_BYTES 4
 #define I2C_BYTE_COUNT_MASK 7
 #define I2C_RELEASED_BUS_BYTE 0xFF
@@ -34,6 +38,7 @@ enum {
 
 enum I2cPhase {
     I2C_PHASE_START,
+    I2C_PHASE_ADDRESS_SETUP,
     I2C_PHASE_BYTE,
     I2C_PHASE_STOP,
 };
@@ -54,8 +59,13 @@ struct IfxI2c {
     IfxSrc proto_src;
     IfxSrc data_src;
 
-    int64_t deadline_ns;
     enum I2cPhase phase;
+    uint64_t bit_rate_hz;
+    int64_t deadline_ns;
+    uint64_t paused_nanobits;
+
+    bool is_trx_pending;
+    int64_t trx_set_ns;
 
     bool is_active;
     bool is_start_next;
@@ -74,33 +84,21 @@ struct IfxI2c {
     qemu_irq gpio_sda;
 };
 
-static uint64_t i2c_get_bit_rate_hz(IfxI2c *p) {
-    uint64_t module_hz = ifx_clc_get_hz(&p->clc);
-    uint32_t brp = (p->buscon & I2Cv1_BUSCON_BRP) >> I2Cv1_BUSCON_BRP_SHIFT;
-    uint32_t prediv;
-
-    switch (p->buscon & I2Cv1_BUSCON_PREDIV) {
-        case I2Cv1_BUSCON_PREDIV_8:
-            prediv = 8;
-            break;
-
-        case I2Cv1_BUSCON_PREDIV_64:
-            prediv = 64;
-            break;
-
-        default:
-            prediv = 1;
-            break;
-    }
-
-    if ((p->buscon & I2Cv1_BUSCON_BRPMOD) == I2Cv1_BUSCON_BRPMOD_MODE1)
-        return module_hz * brp / (I2C_FRACTIONAL_DIVIDER * prediv);
-    return module_hz / (I2C_RECIPROCAL_DIVIDER * (brp + 1) * prediv);
+static bool i2c_is_running(IfxI2c *p) {
+    return p->bit_rate_hz != 0 && (p->syscon & I2Cv1_SYSCON_MOD) == I2Cv1_SYSCON_MOD_MASTER;
 }
 
-static bool i2c_is_running(IfxI2c *p) {
-    return ifx_clc_is_enabled(&p->clc) && i2c_get_bit_rate_hz(p) != 0 &&
-        (p->syscon & I2Cv1_SYSCON_MOD) == I2Cv1_SYSCON_MOD_MASTER;
+static uint64_t i2c_get_remaining_nanobits(IfxI2c *p) {
+    if (!timer_pending(p->timer))
+        return p->paused_nanobits;
+    int64_t remaining_ns = p->deadline_ns - qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    return MAX(remaining_ns, 1) * p->bit_rate_hz;
+}
+
+static uint32_t i2c_get_byte_count(IfxI2c *p) {
+    uint64_t remaining = i2c_get_remaining_nanobits(p);
+    bool is_byte_counted = p->phase == I2C_PHASE_BYTE && remaining != 0 && remaining <= I2C_COUNT_LEAD_NANOBITS;
+    return (p->trx_cnt + is_byte_counted) & I2C_BYTE_COUNT_MASK;
 }
 
 static bool i2c_is_clock_held(IfxI2c *p) {
@@ -160,9 +158,10 @@ static void i2c_update_syscon(IfxI2c *p, uint32_t value) {
     if ((p->syscon & I2Cv1_SYSCON_MOD) != I2Cv1_SYSCON_MOD_MASTER) {
         if (p->is_active)
             i2c_end_transfer(p->bus);
-        if (timer_pending(p->timer))
+        if (i2c_get_remaining_nanobits(p) != 0)
             p->trx_cnt = 0;
         timer_del(p->timer);
+        p->paused_nanobits = 0;
         p->is_active = false;
         p->syscon &= ~(I2Cv1_SYSCON_BB | I2Cv1_SYSCON_BUM);
     }
@@ -170,7 +169,6 @@ static void i2c_update_syscon(IfxI2c *p, uint32_t value) {
     if (i2c_is_running(p) && !p->is_active && (p->syscon & I2Cv1_SYSCON_BUM)) {
         p->is_active = true;
         p->is_start_next = true;
-        p->phase = I2C_PHASE_START;
     }
 }
 
@@ -185,53 +183,97 @@ static uint8_t i2c_get_tx_byte(IfxI2c *p) {
     return p->rtb >> (MIN(p->trx_cnt, I2C_RTB_BYTES - 1) * 8);
 }
 
-static void i2c_schedule(IfxI2c *p, int64_t start_ns, uint32_t half_bits) {
-    p->deadline_ns = start_ns + muldiv64(half_bits, NANOSECONDS_PER_SECOND, i2c_get_bit_rate_hz(p) * 2);
+static void i2c_start_phase(IfxI2c *p, enum I2cPhase phase, int64_t start_ns, uint32_t half_bits) {
+    p->phase = phase;
+    p->deadline_ns = start_ns + muldiv64(half_bits, NANOSECONDS_PER_SECOND, p->bit_rate_hz * 2);
     timer_mod(p->timer, p->deadline_ns);
 }
 
 static void i2c_start_byte(IfxI2c *p, int64_t start_ns) {
-    uint32_t half_bits = I2C_BYTE_HALF_BITS;
-    if (p->is_start_next)
-        half_bits += I2C_ADDRESS_SETUP_HALF_BITS;
-
-    p->phase = I2C_PHASE_BYTE;
     p->is_transmitting = (p->syscon & I2Cv1_SYSCON_TRX) != 0;
     p->shift_byte = p->is_transmitting ? i2c_get_tx_byte(p) : I2C_RELEASED_BUS_BYTE;
-    i2c_schedule(p, start_ns, half_bits);
-}
-
-static void i2c_start_start(IfxI2c *p, int64_t start_ns) {
-    p->phase = I2C_PHASE_START;
-    i2c_schedule(p, start_ns, I2C_START_HALF_BITS);
-}
-
-static void i2c_start_stop(IfxI2c *p, int64_t start_ns) {
-    p->phase = I2C_PHASE_STOP;
-    i2c_schedule(p, start_ns, I2C_STOP_HALF_BITS);
+    i2c_start_phase(p, I2C_PHASE_BYTE, start_ns, I2C_BYTE_HALF_BITS);
 }
 
 static void i2c_advance(IfxI2c *p, int64_t start_ns) {
     if (!p->is_active || !i2c_is_running(p) || timer_pending(p->timer))
         return;
 
-    if (p->phase == I2C_PHASE_STOP) {
-        i2c_start_stop(p, start_ns);
-    } else if (!i2c_is_clock_held(p)) {
+    if (!i2c_is_clock_held(p)) {
         if ((p->syscon & I2Cv1_SYSCON_RSC))
             p->is_start_next = true;
         if (p->is_start_next) {
-            i2c_start_start(p, start_ns);
+            i2c_start_phase(p, I2C_PHASE_START, start_ns, I2C_START_HALF_BITS);
         } else {
             i2c_start_byte(p, start_ns);
         }
     } else if (!(p->syscon & I2Cv1_SYSCON_BUM)) {
-        i2c_start_stop(p, start_ns);
+        i2c_start_phase(p, I2C_PHASE_STOP, start_ns, I2C_STOP_HALF_BITS);
     }
 }
 
 static void i2c_advance_now(IfxI2c *p) {
     i2c_advance(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+}
+
+static uint64_t i2c_calculate_bit_rate_hz(IfxI2c *p) {
+    uint64_t module_hz = ifx_clc_get_hz(&p->clc);
+    uint32_t brp = (p->buscon & I2Cv1_BUSCON_BRP) >> I2Cv1_BUSCON_BRP_SHIFT;
+    uint32_t prediv;
+
+    switch (p->buscon & I2Cv1_BUSCON_PREDIV) {
+        case I2Cv1_BUSCON_PREDIV_8:
+            prediv = 8;
+            break;
+
+        case I2Cv1_BUSCON_PREDIV_64:
+            prediv = 64;
+            break;
+
+        default:
+            prediv = 1;
+            break;
+    }
+
+    if ((p->buscon & I2Cv1_BUSCON_BRPMOD) == I2Cv1_BUSCON_BRPMOD_MODE1)
+        return module_hz * brp / (I2C_FRACTIONAL_DIVIDER * prediv);
+    return module_hz / (I2C_RECIPROCAL_DIVIDER * (brp + 1) * prediv);
+}
+
+static void i2c_update_bit_rate(void *opaque) {
+    IfxI2c *p = opaque;
+
+    p->paused_nanobits = i2c_get_remaining_nanobits(p);
+    timer_del(p->timer);
+    p->bit_rate_hz = i2c_calculate_bit_rate_hz(p);
+
+    if (p->paused_nanobits != 0 && p->bit_rate_hz != 0) {
+        int64_t now_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        p->deadline_ns = now_ns + DIV_ROUND_UP(p->paused_nanobits, p->bit_rate_hz);
+        p->paused_nanobits = 0;
+        timer_mod(p->timer, p->deadline_ns);
+    }
+
+    i2c_update_syscon(p, p->syscon);
+    i2c_advance_now(p);
+}
+
+static void i2c_schedule_trx(IfxI2c *p) {
+    uint32_t module_hz = ifx_clc_get_hz(&p->clc);
+    int64_t delay_ns = 0;
+    if (module_hz != 0)
+        delay_ns = muldiv64(I2C_TRX_DELAY_CLOCKS, NANOSECONDS_PER_SECOND, module_hz) - I2C_REGISTER_ACCESS_NS;
+
+    p->is_trx_pending = true;
+    p->trx_set_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + MAX(delay_ns, 0);
+}
+
+static void i2c_update_trx(IfxI2c *p) {
+    if (!p->is_trx_pending || qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) < p->trx_set_ns)
+        return;
+
+    p->is_trx_pending = false;
+    i2c_update_syscon(p, p->syscon | I2Cv1_SYSCON_TRX);
 }
 
 static bool i2c_transmit_address(IfxI2c *p) {
@@ -280,7 +322,7 @@ static bool i2c_receive_byte(IfxI2c *p) {
 static void i2c_finish_start(IfxI2c *p) {
     p->trx_cnt = 0;
     i2c_update_syscon(p, (p->syscon & ~I2Cv1_SYSCON_IRQE) | I2Cv1_SYSCON_BB);
-    i2c_start_byte(p, p->deadline_ns);
+    i2c_start_phase(p, I2C_PHASE_ADDRESS_SETUP, p->deadline_ns, I2C_ADDRESS_SETUP_HALF_BITS);
 }
 
 static void i2c_finish_byte(IfxI2c *p) {
@@ -307,7 +349,7 @@ static void i2c_finish_byte(IfxI2c *p) {
     i2c_update_syscon(p, syscon);
 
     if (!(p->syscon & I2Cv1_SYSCON_BUM)) {
-        i2c_start_stop(p, p->deadline_ns);
+        i2c_start_phase(p, I2C_PHASE_STOP, p->deadline_ns, I2C_STOP_HALF_BITS);
     } else {
         i2c_advance(p, p->deadline_ns);
     }
@@ -330,6 +372,7 @@ static uint64_t i2c_io_read(void *opaque, hwaddr haddr, unsigned size) {
 
     uint64_t value = 0;
 
+    i2c_update_trx(p);
     switch (haddr) {
         case I2Cv1_CLC:
             value = ifx_clc_get(&p->clc);
@@ -346,7 +389,7 @@ static uint64_t i2c_io_read(void *opaque, hwaddr haddr, unsigned size) {
         case I2Cv1_SYSCON:
             value = p->syscon;
             value &= ~I2Cv1_SYSCON_CO;
-            value |= (p->trx_cnt << I2Cv1_SYSCON_CO_SHIFT);
+            value |= (i2c_get_byte_count(p) << I2Cv1_SYSCON_CO_SHIFT);
             break;
 
         case I2Cv1_BUSCON:
@@ -394,11 +437,10 @@ static uint64_t i2c_io_read(void *opaque, hwaddr haddr, unsigned size) {
 static void i2c_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
     IfxI2c *p = opaque;
 
+    i2c_update_trx(p);
     switch (haddr) {
         case I2Cv1_CLC:
             ifx_clc_set(&p->clc, value);
-            i2c_update_syscon(p, p->syscon);
-            i2c_advance_now(p);
             break;
 
         case I2Cv1_PISEL:
@@ -412,24 +454,22 @@ static void i2c_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
 
         case I2Cv1_BUSCON:
             p->buscon = value;
-            i2c_update_syscon(p, p->syscon);
-            i2c_advance_now(p);
+            i2c_update_bit_rate(p);
             break;
 
-        case I2Cv1_RTB: {
+        case I2Cv1_RTB:
             DEBUG_LOG(&p->dbg, "W I2Cv1_RTB\n");
 
-            uint32_t syscon = p->syscon | I2Cv1_SYSCON_TRX;
             p->rtb = value;
             if ((p->syscon & I2Cv1_SYSCON_TRX)) {
                 p->trx_cnt = 0;
                 if (!(p->syscon & I2Cv1_SYSCON_INT))
-                    syscon &= ~I2Cv1_SYSCON_IRQD;
+                    i2c_update_syscon(p, p->syscon & ~I2Cv1_SYSCON_IRQD);
             }
-            i2c_update_syscon(p, syscon);
+            i2c_schedule_trx(p);
+            i2c_update_trx(p);
             i2c_advance_now(p);
             break;
-        }
 
         case I2Cv1_WHBSYSCON: {
             uint32_t new_syscon = p->syscon;
@@ -525,12 +565,14 @@ static const MemoryRegionOps io_ops = {
 static void i2c_handle_timer(void *opaque) {
     IfxI2c *p = opaque;
 
-    if (!i2c_is_running(p))
-        return;
-
+    i2c_update_trx(p);
     switch (p->phase) {
         case I2C_PHASE_START:
             i2c_finish_start(p);
+            break;
+
+        case I2C_PHASE_ADDRESS_SETUP:
+            i2c_start_byte(p, p->deadline_ns);
             break;
 
         case I2C_PHASE_BYTE:
@@ -551,6 +593,7 @@ static void i2c_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
     IfxI2c *p = IFX_I2C(obj);
     ifx_clc_init(&p->clc, dev);
+    ifx_clc_set_callback(&p->clc, i2c_update_bit_rate, p);
     memory_region_init_io(&p->mmio, obj, &io_ops, p, "ifx-i2c-v1", I2Cv1_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 
@@ -596,8 +639,12 @@ static void i2c_reset(DeviceState *dev) {
     ifx_src_reset(&p->proto_src);
     ifx_src_reset(&p->end_src);
 
-    p->deadline_ns = 0;
     p->phase = I2C_PHASE_START;
+    p->bit_rate_hz = 0;
+    p->deadline_ns = 0;
+    p->paused_nanobits = 0;
+    p->is_trx_pending = false;
+    p->trx_set_ns = 0;
     p->is_active = false;
     p->is_start_next = false;
     p->is_transmitting = false;
