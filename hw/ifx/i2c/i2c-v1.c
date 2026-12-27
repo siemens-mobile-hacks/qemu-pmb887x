@@ -14,25 +14,28 @@
 OBJECT_DECLARE_SIMPLE_TYPE(IfxI2c, IFX_I2C)
 
 #define FIFO_SIZE 4
-#define I2C_BYTE_BITS 9
+#define I2C_START_HALF_BITS 1
+#define I2C_ADDRESS_SETUP_HALF_BITS 1
+#define I2C_BYTE_HALF_BITS 18
+#define I2C_STOP_HALF_BITS 2
 #define I2C_RTB_BYTES 4
+#define I2C_BYTE_COUNT_MASK 7
+#define I2C_RELEASED_BUS_BYTE 0xFF
+#define I2C_READ_ONLY_STATUS (I2Cv1_SYSCON_BB | I2Cv1_SYSCON_LRB)
 #define I2C_RECIPROCAL_DIVIDER 4
 #define I2C_FRACTIONAL_DIVIDER 1024
-
-enum {
-    I2C_STATE_NONE,
-    I2C_STATE_TX,
-    I2C_STATE_TX_DONE,
-    I2C_STATE_RX,
-    I2C_STATE_RX_DONE,
-    I2C_STATE_END,
-};
 
 enum {
     I2C_SINGLE_REQ_IRQ = 0,
     I2C_BURST_REQ_IRQ,
     I2C_ERROR_IRQ,
     I2C_PROTOCOL_IRQ,
+};
+
+enum I2cPhase {
+    I2C_PHASE_START,
+    I2C_PHASE_BYTE,
+    I2C_PHASE_STOP,
 };
 
 struct IfxI2c {
@@ -45,17 +48,22 @@ struct IfxI2c {
 
     IfxClc clc;
 
-    int state;
-
     QEMUTimer *timer;
     qemu_irq irq[3];
     IfxSrc end_src;
     IfxSrc proto_src;
     IfxSrc data_src;
 
-    bool nack_received;
+    int64_t deadline_ns;
+    enum I2cPhase phase;
+
+    bool is_active;
+    bool is_start_next;
+    bool is_transmitting;
+    bool is_slave_reading;
+    uint8_t slave_address;
+    uint8_t shift_byte;
     uint32_t trx_cnt;
-    uint32_t wcycle;
 
     uint32_t rtb;
     uint32_t buscon;
@@ -65,98 +73,6 @@ struct IfxI2c {
     qemu_irq gpio_scl;
     qemu_irq gpio_sda;
 };
-
-static bool i2c_is_running(IfxI2c *p) {
-    return ifx_clc_is_enabled(&p->clc) &&
-        (p->syscon & I2Cv1_SYSCON_MOD) == I2Cv1_SYSCON_MOD_MASTER;
-}
-
-static void i2c_update_syscon(IfxI2c *p, uint32_t value) {
-    if ((p->syscon & I2Cv1_SYSCON_IRQD) && !(value & I2Cv1_SYSCON_IRQD)) {
-        DEBUG_LOG(&p->dbg, "reset IRQD\n");
-        ifx_src_update(&p->data_src, 0, MOD_SRC_CLRR);
-    }
-    if (!(p->syscon & I2Cv1_SYSCON_IRQD) && (value & I2Cv1_SYSCON_IRQD))
-        DEBUG_LOG(&p->dbg, "set IRQD\n");
-
-    if ((p->syscon & I2Cv1_SYSCON_IRQE) && !(value & I2Cv1_SYSCON_IRQE)) {
-        DEBUG_LOG(&p->dbg, "reset IRQE\n");
-        ifx_src_update(&p->end_src, 0, MOD_SRC_CLRR);
-    }
-    if (!(p->syscon & I2Cv1_SYSCON_IRQE) && (value & I2Cv1_SYSCON_IRQE))
-        DEBUG_LOG(&p->dbg, "set IRQE\n");
-
-    if ((p->syscon & I2Cv1_SYSCON_RSC) && !(value & I2Cv1_SYSCON_RSC))
-        DEBUG_LOG(&p->dbg, "reset ***RSC***\n");
-    if (!(p->syscon & I2Cv1_SYSCON_RSC) && (value & I2Cv1_SYSCON_RSC))
-        DEBUG_LOG(&p->dbg, "set ***RSC***\n");
-
-    if ((p->syscon & I2Cv1_SYSCON_BUM) && !(value & I2Cv1_SYSCON_BUM))
-        DEBUG_LOG(&p->dbg, "reset ***BUM***\n");
-    if (!(p->syscon & I2Cv1_SYSCON_BUM) && (value & I2Cv1_SYSCON_BUM))
-        DEBUG_LOG(&p->dbg, "set ***BUM***\n");
-
-    if ((p->syscon & I2Cv1_SYSCON_TRX) && !(value & I2Cv1_SYSCON_TRX))
-        DEBUG_LOG(&p->dbg, "reset ***TRX***\n");
-    if (!(p->syscon & I2Cv1_SYSCON_TRX) && (value & I2Cv1_SYSCON_TRX))
-        DEBUG_LOG(&p->dbg, "set ***TRX***\n");
-
-    if (!(p->syscon & I2Cv1_SYSCON_IRQD) && (value & I2Cv1_SYSCON_IRQD))
-        ifx_src_update(&p->data_src, 0, MOD_SRC_SETR);
-
-    if ((p->syscon & I2Cv1_SYSCON_IRQP) && !(value & I2Cv1_SYSCON_IRQP))
-        ifx_src_update(&p->proto_src, 0, MOD_SRC_CLRR);
-    if (!(p->syscon & I2Cv1_SYSCON_IRQP) && (value & I2Cv1_SYSCON_IRQP))
-        ifx_src_update(&p->proto_src, 0, MOD_SRC_SETR);
-
-    if (!(p->syscon & I2Cv1_SYSCON_IRQE) && (value & I2Cv1_SYSCON_IRQE))
-        ifx_src_update(&p->end_src, 0, MOD_SRC_SETR);
-
-    uint32_t mode = value & I2Cv1_SYSCON_MOD;
-    if (mode != I2Cv1_SYSCON_MOD_DISABLED && mode != I2Cv1_SYSCON_MOD_MASTER)
-        DEBUG_UNIMP(&p->dbg, "mode %u is not supported\n", (mode >> I2Cv1_SYSCON_MOD_SHIFT));
-    if ((value & (I2Cv1_SYSCON_WMEN | I2Cv1_SYSCON_RMEN)))
-        DEBUG_UNIMP(&p->dbg, "read/write mirrors are not supported\n");
-    if ((value & I2Cv1_SYSCON_SLA))
-        DEBUG_UNIMP(&p->dbg, "slave selection is not supported\n");
-    if ((value & I2Cv1_SYSCON_M10))
-        DEBUG_UNIMP(&p->dbg, "10-bit addressing is not supported\n");
-
-    p->syscon = value;
-
-    if ((p->syscon & I2Cv1_SYSCON_MOD) != I2Cv1_SYSCON_MOD_MASTER) {
-        timer_del(p->timer);
-        p->state = I2C_STATE_NONE;
-        p->nack_received = false;
-        p->trx_cnt = 0;
-        p->wcycle = 0;
-        p->syscon = p->syscon & ~(
-            I2Cv1_SYSCON_BB |
-            I2Cv1_SYSCON_IRQE |
-            I2Cv1_SYSCON_IRQD |
-            I2Cv1_SYSCON_IRQP
-        );
-    }
-
-    if (i2c_is_running(p) && p->state == I2C_STATE_NONE) {
-        if ((p->syscon & I2Cv1_SYSCON_BUM)) {
-            if ((p->syscon & I2Cv1_SYSCON_TRX)) {
-                p->state = I2C_STATE_TX;
-                p->nack_received = false;
-                p->trx_cnt = 0;
-                p->wcycle = 0;
-            } else {
-                p->state = I2C_STATE_RX;
-                p->trx_cnt = 0;
-                p->wcycle = 0;
-            }
-        }
-    }
-}
-
-static uint32_t i2c_get_trx_size(IfxI2c *p) {
-    return ((p->syscon & I2Cv1_SYSCON_CI) >> I2Cv1_SYSCON_CI_SHIFT) + 1;
-}
 
 static uint64_t i2c_get_bit_rate_hz(IfxI2c *p) {
     uint64_t module_hz = ifx_clc_get_hz(&p->clc);
@@ -182,189 +98,231 @@ static uint64_t i2c_get_bit_rate_hz(IfxI2c *p) {
     return module_hz / (I2C_RECIPROCAL_DIVIDER * (brp + 1) * prediv);
 }
 
-static void i2c_schedule_work(IfxI2c *p) {
-    uint64_t bit_rate_hz = i2c_get_bit_rate_hz(p);
+static bool i2c_is_running(IfxI2c *p) {
+    return ifx_clc_is_enabled(&p->clc) && i2c_get_bit_rate_hz(p) != 0 &&
+        (p->syscon & I2Cv1_SYSCON_MOD) == I2Cv1_SYSCON_MOD_MASTER;
+}
 
-    if (timer_pending(p->timer) || bit_rate_hz == 0)
+static bool i2c_is_clock_held(IfxI2c *p) {
+    uint32_t requests = I2Cv1_SYSCON_IRQD | I2Cv1_SYSCON_IRQP;
+    if (!(p->syscon & I2Cv1_SYSCON_IGE))
+        requests |= I2Cv1_SYSCON_IRQE;
+    return (p->syscon & I2Cv1_SYSCON_BB) && (p->syscon & requests);
+}
+
+static void i2c_update_syscon(IfxI2c *p, uint32_t value) {
+    if ((p->syscon & I2Cv1_SYSCON_IRQD) && !(value & I2Cv1_SYSCON_IRQD))
+        DEBUG_LOG(&p->dbg, "reset IRQD\n");
+    if (!(p->syscon & I2Cv1_SYSCON_IRQD) && (value & I2Cv1_SYSCON_IRQD))
+        DEBUG_LOG(&p->dbg, "set IRQD\n");
+
+    if ((p->syscon & I2Cv1_SYSCON_IRQE) && !(value & I2Cv1_SYSCON_IRQE))
+        DEBUG_LOG(&p->dbg, "reset IRQE\n");
+    if (!(p->syscon & I2Cv1_SYSCON_IRQE) && (value & I2Cv1_SYSCON_IRQE))
+        DEBUG_LOG(&p->dbg, "set IRQE\n");
+
+    if ((p->syscon & I2Cv1_SYSCON_RSC) && !(value & I2Cv1_SYSCON_RSC))
+        DEBUG_LOG(&p->dbg, "reset ***RSC***\n");
+    if (!(p->syscon & I2Cv1_SYSCON_RSC) && (value & I2Cv1_SYSCON_RSC))
+        DEBUG_LOG(&p->dbg, "set ***RSC***\n");
+
+    if ((p->syscon & I2Cv1_SYSCON_BUM) && !(value & I2Cv1_SYSCON_BUM))
+        DEBUG_LOG(&p->dbg, "reset ***BUM***\n");
+    if (!(p->syscon & I2Cv1_SYSCON_BUM) && (value & I2Cv1_SYSCON_BUM))
+        DEBUG_LOG(&p->dbg, "set ***BUM***\n");
+
+    if ((p->syscon & I2Cv1_SYSCON_TRX) && !(value & I2Cv1_SYSCON_TRX))
+        DEBUG_LOG(&p->dbg, "reset ***TRX***\n");
+    if (!(p->syscon & I2Cv1_SYSCON_TRX) && (value & I2Cv1_SYSCON_TRX))
+        DEBUG_LOG(&p->dbg, "set ***TRX***\n");
+
+    if (!(p->syscon & I2Cv1_SYSCON_IRQD) && (value & I2Cv1_SYSCON_IRQD))
+        ifx_src_update(&p->data_src, 0, MOD_SRC_SETR);
+
+    if (!(p->syscon & I2Cv1_SYSCON_IRQP) && (value & I2Cv1_SYSCON_IRQP))
+        ifx_src_update(&p->proto_src, 0, MOD_SRC_SETR);
+
+    if (!(p->syscon & I2Cv1_SYSCON_IRQE) && (value & I2Cv1_SYSCON_IRQE))
+        ifx_src_update(&p->end_src, 0, MOD_SRC_SETR);
+
+    uint32_t mode = value & I2Cv1_SYSCON_MOD;
+    if (mode != I2Cv1_SYSCON_MOD_DISABLED && mode != I2Cv1_SYSCON_MOD_MASTER)
+        DEBUG_UNIMP(&p->dbg, "mode %u is not supported\n", (mode >> I2Cv1_SYSCON_MOD_SHIFT));
+    if ((value & (I2Cv1_SYSCON_WMEN | I2Cv1_SYSCON_RMEN)))
+        DEBUG_UNIMP(&p->dbg, "read/write mirrors are not supported\n");
+    if ((value & I2Cv1_SYSCON_SLA))
+        DEBUG_UNIMP(&p->dbg, "slave selection is not supported\n");
+    if ((value & I2Cv1_SYSCON_M10))
+        DEBUG_UNIMP(&p->dbg, "10-bit addressing is not supported\n");
+
+    p->syscon = value;
+
+    if ((p->syscon & I2Cv1_SYSCON_MOD) != I2Cv1_SYSCON_MOD_MASTER) {
+        if (p->is_active)
+            i2c_end_transfer(p->bus);
+        if (timer_pending(p->timer))
+            p->trx_cnt = 0;
+        timer_del(p->timer);
+        p->is_active = false;
+        p->syscon &= ~(I2Cv1_SYSCON_BB | I2Cv1_SYSCON_BUM);
+    }
+
+    if (i2c_is_running(p) && !p->is_active && (p->syscon & I2Cv1_SYSCON_BUM)) {
+        p->is_active = true;
+        p->is_start_next = true;
+        p->phase = I2C_PHASE_START;
+    }
+}
+
+static uint32_t i2c_get_trx_size(IfxI2c *p) {
+    return ((p->syscon & I2Cv1_SYSCON_CI) >> I2Cv1_SYSCON_CI_SHIFT) + 1;
+}
+
+/* Measured on hardware: a transfer running past RTB repeats its last byte once and then sends zeros. */
+static uint8_t i2c_get_tx_byte(IfxI2c *p) {
+    if (p->trx_cnt > I2C_RTB_BYTES)
+        return 0;
+    return p->rtb >> (MIN(p->trx_cnt, I2C_RTB_BYTES - 1) * 8);
+}
+
+static void i2c_schedule(IfxI2c *p, int64_t start_ns, uint32_t half_bits) {
+    p->deadline_ns = start_ns + muldiv64(half_bits, NANOSECONDS_PER_SECOND, i2c_get_bit_rate_hz(p) * 2);
+    timer_mod(p->timer, p->deadline_ns);
+}
+
+static void i2c_start_byte(IfxI2c *p, int64_t start_ns) {
+    uint32_t half_bits = I2C_BYTE_HALF_BITS;
+    if (p->is_start_next)
+        half_bits += I2C_ADDRESS_SETUP_HALF_BITS;
+
+    p->phase = I2C_PHASE_BYTE;
+    p->is_transmitting = (p->syscon & I2Cv1_SYSCON_TRX) != 0;
+    p->shift_byte = p->is_transmitting ? i2c_get_tx_byte(p) : I2C_RELEASED_BUS_BYTE;
+    i2c_schedule(p, start_ns, half_bits);
+}
+
+static void i2c_start_start(IfxI2c *p, int64_t start_ns) {
+    p->phase = I2C_PHASE_START;
+    i2c_schedule(p, start_ns, I2C_START_HALF_BITS);
+}
+
+static void i2c_start_stop(IfxI2c *p, int64_t start_ns) {
+    p->phase = I2C_PHASE_STOP;
+    i2c_schedule(p, start_ns, I2C_STOP_HALF_BITS);
+}
+
+static void i2c_advance(IfxI2c *p, int64_t start_ns) {
+    if (!p->is_active || !i2c_is_running(p) || timer_pending(p->timer))
         return;
 
-    uint64_t bits = (uint64_t) i2c_get_trx_size(p) * I2C_BYTE_BITS;
-    timer_mod(p->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-        muldiv64(bits, NANOSECONDS_PER_SECOND, bit_rate_hz));
-}
-
-static void i2c_stop_transfer(IfxI2c *p, bool raise_end_irq) {
-    uint32_t clear = I2Cv1_SYSCON_BB | I2Cv1_SYSCON_BUM | I2Cv1_SYSCON_STP | I2Cv1_SYSCON_ACKDIS;
-    uint32_t syscon = p->syscon & ~clear;
-
-    if (raise_end_irq)
-        syscon |= I2Cv1_SYSCON_IRQE;
-
-    timer_del(p->timer);
-    i2c_end_transfer(p->bus);
-    p->state = I2C_STATE_NONE;
-    p->nack_received = false;
-    p->wcycle = 0;
-    i2c_update_syscon(p, syscon);
-}
-
-static bool i2c_tx(IfxI2c *p) {
-    uint8_t byte = (p->rtb >> (p->trx_cnt * 8)) & 0xFF;
-    bool nack;
-
-    if (p->wcycle == 0) {
-        if ((byte & 1)) {
-            DEBUG_LOG(&p->dbg, "[TX] i2c_start_transfer: %02X (read)\n", byte >> 1);
+    if (p->phase == I2C_PHASE_STOP) {
+        i2c_start_stop(p, start_ns);
+    } else if (!i2c_is_clock_held(p)) {
+        if ((p->syscon & I2Cv1_SYSCON_RSC))
+            p->is_start_next = true;
+        if (p->is_start_next) {
+            i2c_start_start(p, start_ns);
         } else {
-            DEBUG_LOG(&p->dbg, "[TX] i2c_start_transfer: %02X (write)\n", byte >> 1);
+            i2c_start_byte(p, start_ns);
         }
+    } else if (!(p->syscon & I2Cv1_SYSCON_BUM)) {
+        i2c_start_stop(p, start_ns);
+    }
+}
 
-        nack = i2c_start_transfer(p->bus, byte >> 1, (byte & 1) != 0);
-        p->syscon |= I2Cv1_SYSCON_BB;
-        p->syscon &= ~I2Cv1_SYSCON_RSC;
-        p->syscon &= ~I2Cv1_SYSCON_IRQE;
+static void i2c_advance_now(IfxI2c *p) {
+    i2c_advance(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+}
 
-        if (nack) {
-            p->syscon |= I2Cv1_SYSCON_LRB;
-            DEBUG_LOG(&p->dbg, "[TX] NACK for address: %02X\n", byte >> 1);
+static bool i2c_transmit_address(IfxI2c *p) {
+    uint8_t address = p->shift_byte >> 1;
+    bool is_read = (p->shift_byte & 1) != 0;
+
+    DEBUG_LOG(&p->dbg, "[TX] i2c_start_transfer: %02X (%s)\n", address, is_read ? "read" : "write");
+    if (i2c_bus_busy(p->bus) && address != p->slave_address)
+        i2c_end_transfer(p->bus);
+    p->slave_address = address;
+    p->is_slave_reading = is_read;
+    return i2c_start_transfer(p->bus, address, is_read) == 0;
+}
+
+static bool i2c_transmit_byte(IfxI2c *p) {
+    if (p->is_start_next)
+        return i2c_transmit_address(p);
+
+    DEBUG_LOG(&p->dbg, "[TX] send %02X\n", p->shift_byte);
+    if (p->is_slave_reading && i2c_bus_busy(p->bus))
+        return true;
+    return i2c_send(p->bus, p->shift_byte) == 0;
+}
+
+static bool i2c_receive_byte(IfxI2c *p) {
+    bool acknowledged = !(p->syscon & I2Cv1_SYSCON_ACKDIS);
+    uint8_t byte = p->shift_byte;
+
+    if (p->is_slave_reading) {
+        byte = i2c_recv(p->bus);
+        if (acknowledged) {
+            i2c_ack(p->bus);
         } else {
-            p->syscon &= ~I2Cv1_SYSCON_LRB;
+            i2c_nack(p->bus);
         }
     } else {
-        DEBUG_LOG(&p->dbg, "[TX] send %02X\n", byte);
-        nack = i2c_send(p->bus, byte) != 0;
-        if (nack) {
-            p->syscon |= I2Cv1_SYSCON_LRB;
-            DEBUG_LOG(&p->dbg, "[TX] NACK for data: %02X\n", byte);
-        } else {
-            p->syscon &= ~I2Cv1_SYSCON_LRB;
-        }
+        i2c_send(p->bus, byte);
     }
-    p->wcycle++;
-    p->trx_cnt++;
-    return !nack;
+    DEBUG_LOG(&p->dbg, "[RX] read %02X\n", byte);
+
+    if (p->trx_cnt < I2C_RTB_BYTES)
+        p->rtb = deposit32(p->rtb, p->trx_cnt * 8, 8, byte);
+    return acknowledged;
 }
 
-static void i2c_work(IfxI2c *p) {
-    if (!i2c_is_running(p))
-        return;
+static void i2c_finish_start(IfxI2c *p) {
+    p->trx_cnt = 0;
+    i2c_update_syscon(p, (p->syscon & ~I2Cv1_SYSCON_IRQE) | I2Cv1_SYSCON_BB);
+    i2c_start_byte(p, p->deadline_ns);
+}
 
-    while (i2c_is_running(p)) {
-        if ((p->syscon & I2Cv1_SYSCON_RSC)) {
-            p->wcycle = 0;
-            p->syscon &= ~I2Cv1_SYSCON_RSC;
-        }
+static void i2c_finish_byte(IfxI2c *p) {
+    uint32_t trx_size = i2c_get_trx_size(p);
+    uint32_t syscon = p->syscon & ~I2Cv1_SYSCON_LRB;
 
-        switch (p->state) {
-            case I2C_STATE_NONE:
-                return;
-
-            case I2C_STATE_TX: {
-                bool acknowledged = true;
-
-                if ((p->syscon & I2Cv1_SYSCON_IRQD))
-                    return;
-                while (p->trx_cnt < i2c_get_trx_size(p) && acknowledged)
-                    acknowledged = i2c_tx(p);
-
-                p->nack_received = !acknowledged;
-                DEBUG_LOG(&p->dbg, "[TX] all bytes transmitted\n");
-                i2c_update_syscon(p, p->syscon | I2Cv1_SYSCON_IRQD);
-                p->state = I2C_STATE_TX_DONE;
-                return;
-            }
-
-            case I2C_STATE_TX_DONE:
-                if (!(p->syscon & I2Cv1_SYSCON_BUM)) {
-                    DEBUG_LOG(&p->dbg, "[TX] STOP\n");
-                    i2c_stop_transfer(p, true);
-                    p->trx_cnt = 0;
-                    return;
-                }
-                if ((p->syscon & I2Cv1_SYSCON_IRQD))
-                    return;
-                if (!(p->syscon & I2Cv1_SYSCON_TRX)) {
-                    DEBUG_LOG(&p->dbg, "[TX] switch to RX\n");
-                    p->state = I2C_STATE_RX;
-                    p->trx_cnt = 0;
-                    p->wcycle = 0;
-                    continue;
-                }
-                if (p->nack_received) {
-                    i2c_update_syscon(p, p->syscon | I2Cv1_SYSCON_IRQE);
-                    p->state = I2C_STATE_END;
-                    return;
-                }
-
-                DEBUG_LOG(&p->dbg, "[TX] new transfer requested\n");
-                p->state = I2C_STATE_TX;
-                p->trx_cnt = 0;
-                continue;
-
-            case I2C_STATE_RX:
-                if ((p->syscon & I2Cv1_SYSCON_IRQD))
-                    return;
-                while (p->trx_cnt < i2c_get_trx_size(p)) {
-                    uint8_t byte = i2c_recv(p->bus);
-
-                    if ((p->syscon & I2Cv1_SYSCON_ACKDIS)) {
-                        i2c_nack(p->bus);
-                    } else {
-                        i2c_ack(p->bus);
-                    }
-                    p->rtb &= ~(0xFF << (8 * p->trx_cnt));
-                    p->rtb |= (byte << (8 * p->trx_cnt));
-                    p->trx_cnt++;
-                    DEBUG_LOG(&p->dbg, "[RX] read %02X\n", byte);
-                }
-
-                DEBUG_LOG(&p->dbg, "READ %d %d\n", p->trx_cnt, i2c_get_trx_size(p));
-                DEBUG_LOG(&p->dbg, "[RX] all bytes read\n");
-                i2c_update_syscon(p, p->syscon | I2Cv1_SYSCON_IRQD);
-                if (!(p->syscon & I2Cv1_SYSCON_STP)) {
-                    p->state = I2C_STATE_RX_DONE;
-                } else {
-                    DEBUG_LOG(&p->dbg, "[RX] STOP\n");
-                    i2c_stop_transfer(p, true);
-                }
-                return;
-
-            case I2C_STATE_RX_DONE:
-                if ((p->syscon & I2Cv1_SYSCON_IRQD))
-                    return;
-                if ((p->syscon & I2Cv1_SYSCON_TRX)) {
-                    DEBUG_LOG(&p->dbg, "[RX] switch to TX\n");
-                    p->state = I2C_STATE_TX;
-                    p->trx_cnt = 0;
-                    p->wcycle = 0;
-                    continue;
-                }
-
-                DEBUG_LOG(&p->dbg, "[RX] new transfer requested\n");
-                p->state = I2C_STATE_RX;
-                p->trx_cnt = 0;
-                continue;
-
-            case I2C_STATE_END:
-                if ((p->syscon & I2Cv1_SYSCON_IRQD))
-                    return;
-                if (p->nack_received && (p->syscon & I2Cv1_SYSCON_BUM))
-                    return;
-
-                DEBUG_LOG(&p->dbg, "[TRX] i2c_end_transfer\n");
-                if (!(p->syscon & I2Cv1_SYSCON_RSC)) {
-                    i2c_stop_transfer(p, true);
-                } else {
-                    uint32_t clear = I2Cv1_SYSCON_BB | I2Cv1_SYSCON_STP | I2Cv1_SYSCON_ACKDIS;
-
-                    i2c_update_syscon(p, (p->syscon & ~clear) | I2Cv1_SYSCON_IRQE);
-                    p->state = I2C_STATE_NONE;
-                    p->nack_received = false;
-                    p->wcycle = 0;
-                }
-                return;
-        }
+    if ((syscon & I2Cv1_SYSCON_STP) && p->trx_cnt + 1 >= trx_size) {
+        syscon = (syscon & ~I2Cv1_SYSCON_BUM) | I2Cv1_SYSCON_ACKDIS;
+        p->syscon = syscon;
     }
+
+    bool acknowledged = p->is_transmitting ? i2c_transmit_byte(p) : i2c_receive_byte(p);
+    p->trx_cnt = (p->trx_cnt + 1) & I2C_BYTE_COUNT_MASK;
+    if (p->is_start_next)
+        syscon &= ~I2Cv1_SYSCON_RSC;
+    p->is_start_next = false;
+
+    if (!acknowledged)
+        syscon |= I2Cv1_SYSCON_LRB;
+    if (p->trx_cnt == trx_size)
+        syscon |= I2Cv1_SYSCON_IRQD;
+    if (p->is_transmitting && !acknowledged)
+        syscon |= I2Cv1_SYSCON_IRQD | I2Cv1_SYSCON_IRQE;
+    i2c_update_syscon(p, syscon);
+
+    if (!(p->syscon & I2Cv1_SYSCON_BUM)) {
+        i2c_start_stop(p, p->deadline_ns);
+    } else {
+        i2c_advance(p, p->deadline_ns);
+    }
+}
+
+static void i2c_finish_stop(IfxI2c *p) {
+    DEBUG_LOG(&p->dbg, "STOP\n");
+    i2c_end_transfer(p->bus);
+    p->is_active = false;
+    if ((p->syscon & I2Cv1_SYSCON_TRX))
+        p->trx_cnt = 0;
+
+    uint32_t clear = I2Cv1_SYSCON_BB | I2Cv1_SYSCON_STP | I2Cv1_SYSCON_ACKDIS;
+    i2c_update_syscon(p, (p->syscon & ~clear) | I2Cv1_SYSCON_IRQE);
+    i2c_advance(p, p->deadline_ns);
 }
 
 static uint64_t i2c_io_read(void *opaque, hwaddr haddr, unsigned size) {
@@ -395,20 +353,19 @@ static uint64_t i2c_io_read(void *opaque, hwaddr haddr, unsigned size) {
             value = p->buscon;
             break;
 
-        case I2Cv1_RTB: {
-            bool data_irq_cleared = !(p->syscon & I2Cv1_SYSCON_INT) &&
-                (p->syscon & I2Cv1_SYSCON_IRQD);
-
+        case I2Cv1_RTB:
             DEBUG_LOG(&p->dbg, "R I2Cv1_RTB\n");
 
             value = p->rtb;
-            if (data_irq_cleared)
-                i2c_update_syscon(p, p->syscon & ~I2Cv1_SYSCON_IRQD);
+            if ((p->syscon & I2Cv1_SYSCON_TRX))
+                break;
+
             p->trx_cnt = 0;
-            if (data_irq_cleared)
-                i2c_schedule_work(p);
+            if (!(p->syscon & I2Cv1_SYSCON_INT) && (p->syscon & I2Cv1_SYSCON_IRQD)) {
+                i2c_update_syscon(p, p->syscon & ~I2Cv1_SYSCON_IRQD);
+                i2c_advance_now(p);
+            }
             break;
-        }
 
         case I2Cv1_WHBSYSCON:
             value = 0;
@@ -441,65 +398,41 @@ static void i2c_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
         case I2Cv1_CLC:
             ifx_clc_set(&p->clc, value);
             i2c_update_syscon(p, p->syscon);
+            i2c_advance_now(p);
             break;
 
         case I2Cv1_PISEL:
             p->pisel = value;
             break;
 
-        case I2Cv1_SYSCON: {
-            bool stop_requested = p->state != I2C_STATE_NONE && (p->syscon & I2Cv1_SYSCON_BUM) &&
-                !(value & I2Cv1_SYSCON_BUM);
-            bool start_requested = !(p->syscon & I2Cv1_SYSCON_BUM) && (value & I2Cv1_SYSCON_BUM);
-            bool resume_requested = (p->syscon & I2Cv1_SYSCON_IRQD) && !(value & I2Cv1_SYSCON_IRQD);
-            bool restart_requested = !(p->syscon & I2Cv1_SYSCON_RSC) && (value & I2Cv1_SYSCON_RSC);
-
-            i2c_update_syscon(p, value);
-            if (stop_requested) {
-                i2c_stop_transfer(p, true);
-            } else if (start_requested || resume_requested || restart_requested) {
-                i2c_schedule_work(p);
-            }
+        case I2Cv1_SYSCON:
+            i2c_update_syscon(p, (value & ~I2C_READ_ONLY_STATUS) | (p->syscon & I2C_READ_ONLY_STATUS));
+            i2c_advance_now(p);
             break;
-        }
 
         case I2Cv1_BUSCON:
             p->buscon = value;
+            i2c_update_syscon(p, p->syscon);
+            i2c_advance_now(p);
             break;
 
         case I2Cv1_RTB: {
-            bool data_irq_cleared = !(p->syscon & I2Cv1_SYSCON_INT) &&
-                (p->syscon & I2Cv1_SYSCON_IRQD);
-
-            p->rtb = value;
-
             DEBUG_LOG(&p->dbg, "W I2Cv1_RTB\n");
 
-            uint32_t syscon = p->syscon;
-            syscon |= I2Cv1_SYSCON_TRX;
-
-            if (data_irq_cleared)
-                syscon &= ~I2Cv1_SYSCON_IRQD;
-
+            uint32_t syscon = p->syscon | I2Cv1_SYSCON_TRX;
+            p->rtb = value;
+            if ((p->syscon & I2Cv1_SYSCON_TRX)) {
+                p->trx_cnt = 0;
+                if (!(p->syscon & I2Cv1_SYSCON_INT))
+                    syscon &= ~I2Cv1_SYSCON_IRQD;
+            }
             i2c_update_syscon(p, syscon);
-            p->trx_cnt = 0;
-            if (data_irq_cleared)
-                i2c_schedule_work(p);
+            i2c_advance_now(p);
             break;
         }
 
         case I2Cv1_WHBSYSCON: {
             uint32_t new_syscon = p->syscon;
-            bool stop_requested = p->state != I2C_STATE_NONE && (p->syscon & I2Cv1_SYSCON_BUM) &&
-                (value & I2Cv1_WHBSYSCON_CLRBUM);
-            bool resume_requested = (p->syscon & I2Cv1_SYSCON_IRQD) &&
-                (value & I2Cv1_WHBSYSCON_CLRIRQD);
-            /*
-             * Clearing IRQD starts the next transfer at once, so a STOP requested in the same write follows
-             * one more byte from the buffer. Only buffers shorter than RTB have been measured.
-             */
-            bool trailing_byte = stop_requested && resume_requested && p->state == I2C_STATE_TX_DONE &&
-                p->trx_cnt < I2C_RTB_BYTES;
 
             if ((value & I2Cv1_WHBSYSCON_CLRAL))
                 new_syscon &= ~I2Cv1_SYSCON_AL;
@@ -557,13 +490,7 @@ static void i2c_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
                 new_syscon |= I2Cv1_SYSCON_TRX;
 
             i2c_update_syscon(p, new_syscon);
-            if (trailing_byte)
-                i2c_tx(p);
-            if (stop_requested) {
-                i2c_stop_transfer(p, !(value & I2Cv1_WHBSYSCON_CLRIRQE));
-            } else if ((value & (I2Cv1_WHBSYSCON_SETBUM | I2Cv1_WHBSYSCON_SETRSC)) || resume_requested) {
-                i2c_schedule_work(p);
-            }
+            i2c_advance_now(p);
             break;
         }
 
@@ -596,7 +523,24 @@ static const MemoryRegionOps io_ops = {
 };
 
 static void i2c_handle_timer(void *opaque) {
-    i2c_work(opaque);
+    IfxI2c *p = opaque;
+
+    if (!i2c_is_running(p))
+        return;
+
+    switch (p->phase) {
+        case I2C_PHASE_START:
+            i2c_finish_start(p);
+            break;
+
+        case I2C_PHASE_BYTE:
+            i2c_finish_byte(p);
+            break;
+
+        case I2C_PHASE_STOP:
+            i2c_finish_stop(p);
+            break;
+    }
 }
 
 static void i2c_handle_gpio_input(void *_opaque, int _id, int _level) {
@@ -643,7 +587,7 @@ static void i2c_reset(DeviceState *dev) {
     IfxI2c *p = IFX_I2C(dev);
 
     timer_del(p->timer);
-    if (p->state != I2C_STATE_NONE)
+    if (p->is_active)
         i2c_end_transfer(p->bus);
 
     ifx_clc_set(&p->clc, MOD_CLC_DISR);
@@ -652,10 +596,15 @@ static void i2c_reset(DeviceState *dev) {
     ifx_src_reset(&p->proto_src);
     ifx_src_reset(&p->end_src);
 
-    p->state = I2C_STATE_NONE;
-    p->nack_received = false;
+    p->deadline_ns = 0;
+    p->phase = I2C_PHASE_START;
+    p->is_active = false;
+    p->is_start_next = false;
+    p->is_transmitting = false;
+    p->is_slave_reading = false;
+    p->slave_address = 0;
+    p->shift_byte = 0;
     p->trx_cnt = 0;
-    p->wcycle = 0;
 
     p->rtb = 0;
     p->buscon = 0;
