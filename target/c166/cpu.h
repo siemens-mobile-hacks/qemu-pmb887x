@@ -84,6 +84,10 @@ enum C166ExtMode {
 #define C166_EXT_ESFR 0x20
 #define C166_EXT_STATE 0x3F
 #define C166_TB_IDLE 0x40
+/* Runs one instruction again after an access to a word at an odd address. */
+#define C166_TB_ODD_WORD 0x80
+/* The first run ended at the write of the word. */
+#define C166_TB_ODD_WRITE 0x100
 
 typedef struct C166IrqController C166IrqController;
 typedef struct C166IrqControllerClass C166IrqControllerClass;
@@ -137,6 +141,8 @@ struct C166Model {
     bool jumps_before_overflow_trap;
     /* An arithmetic change of SP traps after two more instructions, otherwise after one. */
     bool delays_sp_trap;
+    /* A word access to an odd address transfers one byte before the trap, otherwise it cancels the instruction. */
+    bool completes_odd_words;
     /* Zero without the register CPUID. */
     uint16_t cpuid;
 };
@@ -249,6 +255,9 @@ typedef struct CPUArchState {
     uint32_t delayed_tfr;
     uint32_t delayed_tfr_pc;
     uint32_t delayed_tfr_insns;
+
+    /* C166_TB_ODD_WORD and C166_TB_ODD_WRITE of the next block. */
+    uint32_t odd_word_flags;
 
     /* A PSW write through memory takes effect after the flags of its instruction. */
     bool is_psw_pending;

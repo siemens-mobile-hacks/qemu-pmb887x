@@ -9,6 +9,10 @@ DEF_HELPER_3(check_sp_change, void, env, i32, i32)
 DEF_HELPER_3(trap, void, env, i32, i32)
 DEF_HELPER_1(reti, void, env)
 
+DEF_HELPER_2(load_word, i32, env, i32)
+DEF_HELPER_3(load_direct_word, i32, env, i32, i32)
+DEF_HELPER_3(store_word, void, env, i32, i32)
+
 DEF_HELPER_4(muldiv, void, env, i32, i32, i32)
 DEF_HELPER_4(muldiv_step, i32, env, i32, i32, i32)
 

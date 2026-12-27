@@ -230,13 +230,18 @@ void HELPER(illegal_jump)(CPUC166State *env, uint32_t target) {
 void c166_cpu_do_unaligned_access(
     CPUState *cs,
     vaddr _addr,
-    MMUAccessType _access_type,
+    MMUAccessType access_type,
     int _mmu_idx,
     uintptr_t retaddr
 ) {
     CPUC166State *env = cpu_env(cs);
 
     cpu_restore_state(cs, retaddr);
+    if (env->model->completes_odd_words) {
+        env->odd_word_flags = C166_TB_ODD_WORD | (access_type == MMU_DATA_STORE ? C166_TB_ODD_WRITE : 0);
+        cs->cflags_next_tb = cs->tcg_cflags | CF_NOIRQ | 1;
+        cpu_loop_exit_noexc(cs);
+    }
     raise_class_b(env, C166_TFR_ILLOPA, next_insn_pc(env), next_insn_pc(env));
 }
 

@@ -20,7 +20,7 @@ static const C166Model c166_models[] = {
     { .name = "c166", .extends_bit_ram = true },
     { .name = "c166s", .clears_sfr_byte = true, .masks_field_data = true, .stores_invalid_quotient = true,
         .advances_pointer_first = true, .has_writable_mulip = true, .skips_taken_jumps = true,
-        .jumps_before_overflow_trap = true, .delays_sp_trap = true, .cpuid = 0x0403 },
+        .jumps_before_overflow_trap = true, .delays_sp_trap = true, .completes_odd_words = true, .cpuid = 0x0403 },
     { .name = "c167", .extends_bit_ram = true },
     { .name = "super10", .has_mac = true, .extends_bit_ram = true },
 };
@@ -79,7 +79,7 @@ static int c166_cpu_mmu_index(CPUState *_cs, bool ifetch) {
 
 static TCGTBCPUState c166_get_tb_cpu_state(CPUState *cs) {
     CPUC166State *env = cpu_env(cs);
-    uint32_t flags = env->ext_state;
+    uint32_t flags = env->ext_state | env->odd_word_flags;
 
     if (env->power_state == C166_POWER_IDLE)
         flags |= C166_TB_IDLE;

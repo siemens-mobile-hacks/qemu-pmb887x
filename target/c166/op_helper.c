@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "cpu.h"
+#include "accel/tcg/cpu-ldst.h"
 #include "accel/tcg/cpu-loop.h"
 #include "exec/helper-proto.h"
 #include "qemu/main-loop.h"
@@ -165,6 +166,30 @@ uint32_t HELPER(muldiv_step)(CPUC166State *env, uint32_t op, uint32_t a, uint32_
     if (!env->is_muldiv_active)
         finish_muldiv(env);
     return !env->is_muldiv_active;
+}
+
+/* An odd address transfers the high byte of the word, a read returns it in the low byte. */
+uint32_t HELPER(load_word)(CPUC166State *env, uint32_t addr) {
+    if (addr & 1)
+        return cpu_ldub_mmuidx_ra(env, addr, MMU_DATA_IDX, GETPC());
+    return cpu_lduw_le_mmuidx_ra(env, addr, MMU_DATA_IDX, GETPC());
+}
+
+/* A direct odd address returns the byte in its place, the low byte is the next opcode left on the bus. */
+uint32_t HELPER(load_direct_word)(CPUC166State *env, uint32_t addr, uint32_t next_pc) {
+    if (!(addr & 1))
+        return cpu_lduw_le_mmuidx_ra(env, addr, MMU_DATA_IDX, GETPC());
+
+    uint32_t opcode = cpu_ldb_code_mmu(env, next_pc, make_memop_idx(MO_UB, MMU_CODE_IDX), GETPC());
+    return (cpu_ldub_mmuidx_ra(env, addr, MMU_DATA_IDX, GETPC()) << 8) | opcode;
+}
+
+void HELPER(store_word)(CPUC166State *env, uint32_t addr, uint32_t value) {
+    if (addr & 1) {
+        cpu_stb_mmuidx_ra(env, addr, value >> 8, MMU_DATA_IDX, GETPC());
+    } else {
+        cpu_stw_le_mmuidx_ra(env, addr, value, MMU_DATA_IDX, GETPC());
+    }
 }
 
 static G_NORETURN void halt(CPUState *cs) {
