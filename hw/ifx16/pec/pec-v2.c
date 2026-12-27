@@ -83,12 +83,11 @@ static void consume_count(PecChannel *channel) {
 }
 
 static void write_subnode(C166sPec *p, int index, uint16_t value) {
-    uint16_t old = p->subnodes[index];
-    uint16_t old_requests = (old >> 1) & old & PEC_SUBNODE_ENABLES;
-    uint16_t requests = (value >> 1) & value & PEC_SUBNODE_ENABLES;
+    uint16_t new_flags = value & ~p->subnodes[index];
 
+    /* Enabling a channel does not bring its old end back. */
     p->subnodes[index] = value;
-    if (requests & ~old_requests)
+    if ((new_flags >> 1) & value & PEC_SUBNODE_ENABLES)
         qemu_irq_pulse(p->irq);
 }
 
