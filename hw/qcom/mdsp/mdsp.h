@@ -2,6 +2,7 @@
 #pragma once
 
 #include "hw/core/sysbus.h"
+#include "hw/gsm/iq-bus.h"
 #include "hw/qcom/mod.h"
 #include "hw/ssi/sbi-bus.h"
 #include "system/debug-channel.h"
@@ -39,7 +40,9 @@ struct QcomMdsp {
     QcomClockGate clock_gate;
     Clock *clock;
     SbiBus *sbi;
+    IQBus *iq_bus;
     DeviceState *stmr;
+    DeviceState *gsm_core;
     qemu_irq irqs[MDSP_IRQ_COUNT];
     uint32_t reset;
     MdspFirmware *firmware;

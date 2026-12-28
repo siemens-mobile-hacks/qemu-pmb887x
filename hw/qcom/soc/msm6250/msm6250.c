@@ -221,16 +221,16 @@ static qemu_irq soc_get_irq_input(Msm6250Soc *p, size_t module_index, int irq) {
 static bool soc_realize_modules(Msm6250Soc *p, Error **errp) {
     DeviceState *intc = soc_get_device(p, "INTC");
     DeviceState *mdsp = soc_get_device(p, "MDSP");
+    DeviceState *gsm_core = soc_get_device(p, "GSM_CORE");
     BusState *sbi_bus = qdev_get_child_bus(soc_get_device(p, "SBI"), "SBI");
 
     soc_connect_clocks(p);
-    object_property_set_link(OBJECT(soc_get_device(p, "STMR")), "gsm-core", OBJECT(soc_get_device(p, "GSM_CORE")),
-        &error_abort);
+    object_property_set_link(OBJECT(soc_get_device(p, "STMR")), "gsm-core", OBJECT(gsm_core), &error_abort);
     object_property_set_link(OBJECT(mdsp), "sbi", OBJECT(sbi_bus), &error_abort);
     qdev_bus_port_bind(p->adie, "SBI", sbi_bus, &error_abort);
     object_property_set_link(OBJECT(mdsp), "stmr", OBJECT(soc_get_device(p, "STMR")), &error_abort);
-    qdev_connect_gpio_out_named(soc_get_device(p, "GSM_CORE"), "PP_FRAME", 0,
-        qdev_get_gpio_in_named(mdsp, "GSM_FRAME", 0));
+    object_property_set_link(OBJECT(mdsp), "gsm-core", OBJECT(gsm_core), &error_abort);
+    qdev_connect_gpio_out_named(gsm_core, "PP_FRAME", 0, qdev_get_gpio_in_named(mdsp, "GSM_FRAME", 0));
     soc_configure_gpio(p, "GPIO1");
     soc_configure_gpio(p, "GPIO2");
     qdev_prop_set_bit(soc_get_device(p, "UART2"), "has-usim", true);

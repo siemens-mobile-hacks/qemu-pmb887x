@@ -90,6 +90,10 @@ static uint64_t gsm_core_find_match(QcomGsmCore *p, uint64_t now) {
     return next_frame_start + first;
 }
 
+static int64_t gsm_core_clocks_to_ns(QcomGsmCore *p, uint64_t clocks) {
+    return p->base_ns + muldiv64_round_up(clocks - p->base_clocks, NANOSECONDS_PER_SECOND, p->hz);
+}
+
 /* The next event is the interrupt or the start of the next frame. */
 static void gsm_core_schedule(QcomGsmCore *p, uint64_t now) {
     bool is_enabled = p->irq_config & GSM_CORE_MICRO_IRQ_CONFIG_RW_EN;
@@ -100,10 +104,7 @@ static void gsm_core_schedule(QcomGsmCore *p, uint64_t now) {
         return;
     }
 
-    uint64_t event_clocks = MIN(p->irq_clocks, p->frame_start + p->frame_length);
-
-    timer_mod_ns(p->timer,
-        p->base_ns + muldiv64_round_up(event_clocks - p->base_clocks, NANOSECONDS_PER_SECOND, p->hz));
+    timer_mod_ns(p->timer, gsm_core_clocks_to_ns(p, MIN(p->irq_clocks, p->frame_start + p->frame_length)));
 }
 
 static bool gsm_core_advance_frame(QcomGsmCore *p, uint64_t now) {
@@ -166,6 +167,12 @@ uint32_t qcom_gsm_core_get_time(DeviceState *dev, int64_t time_ns) {
     return ((clocks % GSM_CLOCKS_PER_QSYMBOL) << GSM_CORE_MICRO_GSM_TIME_RD_PRESCALE_TIME_SHIFT) |
         ((clocks / GSM_CLOCKS_PER_QSYMBOL) << GSM_CORE_MICRO_GSM_TIME_RD_QSYMBOL_SHIFT) |
         (is_odd_frame ? GSM_CORE_MICRO_GSM_TIME_RD_ODD_FRAME : 0);
+}
+
+int64_t qcom_gsm_core_get_frame_start_ns(DeviceState *dev) {
+    QcomGsmCore *p = QCOM_GSM_CORE(dev);
+
+    return gsm_core_clocks_to_ns(p, p->frame_start);
 }
 
 static void gsm_core_set_irq_config(QcomGsmCore *p, uint32_t value) {

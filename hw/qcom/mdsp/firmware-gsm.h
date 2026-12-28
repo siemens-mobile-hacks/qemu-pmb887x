@@ -6,8 +6,8 @@
 typedef struct MdspGsm MdspGsm;
 
 /*
- * Answers of the GSM module of the DSP program. There is no radio signal: measurements give the smallest energy and
- * searches find nothing.
+ * Answers of the GSM module of the DSP program. It measures the energy of the received signal, but does not demodulate
+ * it: searches find nothing and there is no data.
  */
 MdspGsm *mdsp_gsm_new(QcomMdsp *dsp);
 void mdsp_gsm_free(MdspGsm *gsm);

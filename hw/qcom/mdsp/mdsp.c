@@ -2,6 +2,7 @@
 #include "qemu/osdep.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/qcom/gsm-core.h"
 #include "hw/qcom/stmr.h"
 #include "qapi/error.h"
 #include "qemu/bswap.h"
@@ -152,6 +153,8 @@ static void mdsp_init(Object *obj) {
         sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irqs[i]);
     p->clock = qdev_init_clock_in(DEVICE(obj), "MDSP_CLK", mdsp_handle_clock, p, ClockUpdate);
     qdev_init_gpio_in_named(DEVICE(obj), mdsp_handle_gsm_frame, "GSM_FRAME", 1);
+    p->iq_bus = IQ_BUS(qbus_new(TYPE_IQ_BUS, DEVICE(obj), "RX_CH0"));
+    iq_bus_add_pins(p->iq_bus, "I_IP_CH0", "I_IM_CH0", "Q_IP_CH0", "Q_IM_CH0");
     p->firmware = mdsp_firmware_new(p);
 }
 
@@ -164,6 +167,10 @@ static void mdsp_realize(DeviceState *dev, Error **errp) {
     }
     if (!p->stmr) {
         error_setg(errp, "link property 'stmr' is not set");
+        return;
+    }
+    if (!p->gsm_core) {
+        error_setg(errp, "link property 'gsm-core' is not set");
         return;
     }
     debug_channel_init_device_regs(&p->dbg, dev, &qcom_mdsp_debug_regs);
@@ -193,6 +200,7 @@ static void mdsp_reset(DeviceState *dev) {
 static const Property mdsp_properties[] = {
     DEFINE_PROP_LINK("sbi", QcomMdsp, sbi, TYPE_SBI_BUS, SbiBus *),
     DEFINE_PROP_LINK("stmr", QcomMdsp, stmr, TYPE_QCOM_STMR, DeviceState *),
+    DEFINE_PROP_LINK("gsm-core", QcomMdsp, gsm_core, TYPE_QCOM_GSM_CORE, DeviceState *),
 };
 
 static void mdsp_class_init(ObjectClass *klass, const void *_data) {
