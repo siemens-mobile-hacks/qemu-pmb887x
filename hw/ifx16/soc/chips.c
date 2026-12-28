@@ -415,6 +415,8 @@ const C166Chip pmb7850_chip = {
     .brom_size = sizeof(pmb7850_brom),
     .sram_base = 0x010800,
     .sram_size = 0x3F800,
+    .xbus_ram_base = 0xE800,
+    .xbus_ram_size = 0x400,
 };
 
 static const C166ChipMmio pmb7860_asc0_mmio[] = {

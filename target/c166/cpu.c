@@ -71,17 +71,24 @@ bool c166_is_sfr(uint32_t addr) {
         (addr >= C166_SFR_BASE && addr < C166_SFR_BASE + C166_SFR_AREA_SIZE);
 }
 
-bool c166_cpu_is_internal(const C166CPU *cpu, uint32_t addr) {
+static const MemoryRegion *find_memory(uint32_t addr) {
     hwaddr offset;
     hwaddr size = 1;
 
+    RCU_READ_LOCK_GUARD();
+    return address_space_translate(&address_space_memory, addr, &offset, &size, false, MEMTXATTRS_UNSPECIFIED);
+}
+
+bool c166_cpu_is_internal(const C166CPU *cpu, uint32_t addr) {
     if (c166_is_sfr(addr))
         return true;
 
-    RCU_READ_LOCK_GUARD();
-    const MemoryRegion *memory = address_space_translate(&address_space_memory, addr, &offset, &size, false,
-        MEMTXATTRS_UNSPECIFIED);
+    const MemoryRegion *memory = find_memory(addr);
     return memory == &cpu->iram_backing || memory == cpu->local_memory;
+}
+
+bool c166_cpu_is_xbus_ram(const C166CPU *cpu, uint32_t addr) {
+    return cpu->xbus_ram && find_memory(addr) == cpu->xbus_ram;
 }
 
 static void c166_cpu_set_pc(CPUState *cs, vaddr value) {
@@ -284,6 +291,7 @@ static const Property c166_cpu_properties[] = {
     DEFINE_PROP_BOOL("power-down", C166CPU, has_power_down, true),
     DEFINE_PROP_LINK("irq-controller", C166CPU, irq_controller, TYPE_C166_IRQ_CONTROLLER, C166IrqController *),
     DEFINE_PROP_LINK("local-memory", C166CPU, local_memory, TYPE_MEMORY_REGION, MemoryRegion *),
+    DEFINE_PROP_LINK("xbus-ram", C166CPU, xbus_ram, TYPE_MEMORY_REGION, MemoryRegion *),
 };
 
 static const struct SysemuCPUOps c166_sysemu_ops = {

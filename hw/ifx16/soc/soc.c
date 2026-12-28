@@ -63,6 +63,7 @@ struct C166Soc {
     MemoryRegion code_sram_above_rom_block;
     MemoryRegion code_sram_wrapped;
     MemoryRegion *xbus_modules;
+    MemoryRegion xbus_ram;
     MemoryRegion *constants;
     DebugChannel dbg;
 };
@@ -371,6 +372,36 @@ static MemoryRegion *soc_find_register_space(C166Soc *soc, uint32_t *address) {
     return &soc->cpu->internal;
 }
 
+/* This RAM takes only whole words, a byte write puts the byte into both halves. */
+static void xbus_ram_write(void *opaque, hwaddr offset, uint64_t value, unsigned size) {
+    MemoryRegion *ram = opaque;
+    hwaddr word_offset = offset & ~1;
+    uint16_t word = size == 1 ? (value << 8) | value : value;
+
+    stw_le_p(memory_region_get_ram_ptr(ram) + word_offset, word);
+    memory_region_flush_rom_device(ram, word_offset, sizeof(word));
+}
+
+static const MemoryRegionOps xbus_ram_ops = {
+    .write = xbus_ram_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .impl.max_access_size = 2,
+};
+
+static bool soc_create_xbus_ram(C166Soc *soc, Error **errp) {
+    const C166Chip *chip = C166_SOC_GET_CLASS(soc)->chip;
+    uint32_t address = chip->xbus_ram_base;
+    MemoryRegion *space = soc_find_register_space(soc, &address);
+
+    if (!memory_region_init_rom_device(&soc->xbus_ram, OBJECT(soc), &xbus_ram_ops, &soc->xbus_ram, "XBUS_RAM",
+            chip->xbus_ram_size, errp)) {
+        return false;
+    }
+    memory_region_add_subregion(space, address, &soc->xbus_ram);
+    object_property_set_link(OBJECT(soc->cpu), "xbus-ram", OBJECT(&soc->xbus_ram), &error_abort);
+    return true;
+}
+
 static uint64_t constant_read(void *opaque, hwaddr _offset, unsigned _size) {
     const C166ChipConstant *constant = opaque;
 
@@ -479,11 +510,15 @@ static void soc_realize(DeviceState *dev, Error **errp) {
     soc_connect_power_down(soc);
     soc_connect_wires(soc);
     soc_connect_clocks(soc);
-    if (!soc_create_memory(soc, errp) || !qdev_realize(DEVICE(cpu), NULL, errp))
+    soc_create_xbus_modules(soc);
+    if (!soc_create_memory(soc, errp))
+        return;
+    if (C166_SOC_GET_CLASS(soc)->chip->xbus_ram_size && !soc_create_xbus_ram(soc, errp))
+        return;
+    if (!qdev_realize(DEVICE(cpu), NULL, errp))
         return;
 
     qemu_register_resettable(cpu);
-    soc_create_xbus_modules(soc);
     soc_create_constants(soc);
     if (!soc_realize_modules(soc, errp) || !soc_resolve_nets(soc, errp))
         return;

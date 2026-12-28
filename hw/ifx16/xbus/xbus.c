@@ -12,12 +12,17 @@ OBJECT_DECLARE_SIMPLE_TYPE(C166Xbus, C166_XBUS)
 #define XBUS_WINDOW_COUNT 6
 #define XBUS_SPACE_SIZE (1 * MiB)
 #define XBUS_MIN_WINDOW_SIZE 256
-#define XBUS_MAX_COPIES 8
+
+/* Shows the same memory twice in a row. */
+typedef struct XbusPair {
+    MemoryRegion memory;
+    MemoryRegion halves[2];
+} XbusPair;
 
 /* The modules of a window repeat in a window that is larger than them. */
 typedef struct XbusWindow {
     MemoryRegion *modules;
-    MemoryRegion copies[XBUS_MAX_COPIES];
+    MemoryRegion view;
     uint16_t address;
     uint16_t control;
 } XbusWindow;
@@ -35,20 +40,11 @@ static void xbus_update_window(XbusWindow *window) {
 
     uint32_t size = MIN(XBUS_MIN_WINDOW_SIZE << (window->address & XBUS_XADRS1__RGSZ), XBUS_SPACE_SIZE);
     uint32_t base = ((window->address & XBUS_XADRS1__RGSAD) << 4) & ~(size - 1);
-    uint32_t modules_size = memory_region_size(window->modules);
-    bool is_active = window->control & XBUS_XBCON1__BUSACT;
 
     memory_region_transaction_begin();
-    for (int i = 0; i < XBUS_MAX_COPIES; i++) {
-        MemoryRegion *copy = &window->copies[i];
-        uint32_t offset = i * modules_size;
-
-        memory_region_set_enabled(copy, is_active && offset < size);
-        if (offset >= size)
-            continue;
-        memory_region_set_address(copy, base + offset);
-        memory_region_set_size(copy, MIN(modules_size, size - offset));
-    }
+    memory_region_set_enabled(&window->view, window->control & XBUS_XBCON1__BUSACT);
+    memory_region_set_address(&window->view, base);
+    memory_region_set_size(&window->view, size);
     memory_region_transaction_commit();
 }
 
@@ -93,6 +89,21 @@ static int xbus_post_load(void *opaque, int _version_id) {
     return 0;
 }
 
+/* Fills the X-Bus space with the memory, whose size is a power of two. */
+static MemoryRegion *xbus_repeat_memory(C166Xbus *p, MemoryRegion *memory) {
+    for (uint32_t size = memory_region_size(memory); size < XBUS_SPACE_SIZE; size *= 2) {
+        XbusPair *pair = g_new0(XbusPair, 1);
+
+        memory_region_init(&pair->memory, OBJECT(p), "c166-xbus.pair", size * 2);
+        for (int i = 0; i < ARRAY_SIZE(pair->halves); i++) {
+            memory_region_init_alias(&pair->halves[i], OBJECT(p), "c166-xbus.half", memory, 0, size);
+            memory_region_add_subregion(&pair->memory, i * size, &pair->halves[i]);
+        }
+        memory = &pair->memory;
+    }
+    return memory;
+}
+
 static void xbus_realize(DeviceState *dev, Error **_errp) {
     C166Xbus *p = C166_XBUS(dev);
 
@@ -101,12 +112,10 @@ static void xbus_realize(DeviceState *dev, Error **_errp) {
 
         if (!window->modules)
             continue;
-        for (int j = 0; j < XBUS_MAX_COPIES; j++) {
-            memory_region_init_alias(&window->copies[j], OBJECT(p), "c166-xbus.window", window->modules, 0,
-                memory_region_size(window->modules));
-            memory_region_set_enabled(&window->copies[j], false);
-            memory_region_add_subregion_overlap(&p->space, 0, &window->copies[j], 0);
-        }
+        memory_region_init_alias(&window->view, OBJECT(p), "c166-xbus.window",
+            xbus_repeat_memory(p, window->modules), 0, XBUS_SPACE_SIZE);
+        memory_region_set_enabled(&window->view, false);
+        memory_region_add_subregion_overlap(&p->space, 0, &window->view, 0);
     }
 }
 

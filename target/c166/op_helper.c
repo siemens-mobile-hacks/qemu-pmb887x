@@ -269,22 +269,31 @@ uint32_t HELPER(load_word)(CPUC166State *env, uint32_t addr) {
     return cpu_ldub_mmuidx_ra(env, addr, MMU_DATA_IDX, GETPC());
 }
 
-/* A direct odd address returns the bytes in their places, on the external bus the low byte is the next opcode. */
+/*
+ * A direct odd address returns the bytes in their places. On the external bus the low byte is the next opcode, in the
+ * RAM on the X-Bus it is zero.
+ */
 uint32_t HELPER(load_direct_word)(CPUC166State *env, uint32_t addr, uint32_t next_pc) {
+    const C166CPU *cpu = env_archcpu(env);
+
     if (!(addr & 1))
         return cpu_lduw_le_mmuidx_ra(env, addr, MMU_DATA_IDX, GETPC());
 
     env->is_operand_illegal |= !c166_is_sfr(addr);
-    if (c166_cpu_is_internal(env_archcpu(env), addr))
+    if (c166_cpu_is_internal(cpu, addr))
         return cpu_lduw_le_mmuidx_ra(env, addr & ~1, MMU_DATA_IDX, GETPC());
 
-    uint32_t opcode = cpu_ldb_code_mmu(env, next_pc, make_memop_idx(MO_UB, MMU_CODE_IDX), GETPC());
-    return (cpu_ldub_mmuidx_ra(env, addr, MMU_DATA_IDX, GETPC()) << 8) | opcode;
+    uint32_t high_byte = cpu_ldub_mmuidx_ra(env, addr, MMU_DATA_IDX, GETPC()) << 8;
+    if (c166_cpu_is_xbus_ram(cpu, addr))
+        return high_byte;
+    return high_byte | cpu_ldb_code_mmu(env, next_pc, make_memop_idx(MO_UB, MMU_CODE_IDX), GETPC());
 }
 
 void HELPER(store_word)(CPUC166State *env, uint32_t addr, uint32_t value) {
+    const C166CPU *cpu = env_archcpu(env);
+
     env->is_operand_illegal |= addr & 1;
-    if ((addr & 1) && !c166_cpu_is_internal(env_archcpu(env), addr)) {
+    if ((addr & 1) && !c166_cpu_is_internal(cpu, addr) && !c166_cpu_is_xbus_ram(cpu, addr)) {
         cpu_stb_mmuidx_ra(env, addr, value >> 8, MMU_DATA_IDX, GETPC());
     } else {
         cpu_stw_le_mmuidx_ra(env, addr & ~1, value, MMU_DATA_IDX, GETPC());

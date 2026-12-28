@@ -339,6 +339,8 @@ struct ArchCPU {
     C166IrqController *irq_controller;
     /* Memory outside of the core that transfers whole words like the IRAM, or NULL. */
     MemoryRegion *local_memory;
+    /* RAM on the X-Bus, or NULL. */
+    MemoryRegion *xbus_ram;
     bool has_power_down;
     bool is_nmi_active;
 
@@ -369,8 +371,9 @@ void c166_cpu_write_irq_request(C166CPU *cpu, const C166IrqRequest *request);
 void c166_cpu_select_bank(CPUC166State *env);
 void c166_cpu_restore_banks(CPUC166State *env);
 bool c166_is_sfr(uint32_t addr);
-/* The internal memory transfers the whole word of an odd address, the external bus only its high byte. */
+/* The internal memory and the X-Bus RAM store the whole word of an odd address, the external bus only its high byte. */
 bool c166_cpu_is_internal(const C166CPU *cpu, uint32_t addr);
+bool c166_cpu_is_xbus_ram(const C166CPU *cpu, uint32_t addr);
 
 /* csfr.c */
 bool c166_has_csfr(const C166Model *model, uint32_t reg);

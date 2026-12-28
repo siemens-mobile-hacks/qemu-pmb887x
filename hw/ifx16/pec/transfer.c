@@ -26,7 +26,7 @@ static uint16_t load_operand(uint32_t addr) {
 }
 
 static void store_operand(const C166CPU *cpu, uint32_t addr, uint16_t value) {
-    if ((addr & 1) && !c166_cpu_is_internal(cpu, addr)) {
+    if ((addr & 1) && !c166_cpu_is_internal(cpu, addr) && !c166_cpu_is_xbus_ram(cpu, addr)) {
         store_byte(addr, value >> 8);
     } else {
         store_word(addr & ~1, value);

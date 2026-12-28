@@ -87,6 +87,9 @@ typedef struct C166Chip {
     /* The SRAM on the chip as seen with ROMS1 = 1, zero without it. */
     uint32_t sram_base;
     uint32_t sram_size;
+    /* The RAM behind an X-Bus window at the usual address of the window, zero without it. */
+    uint32_t xbus_ram_base;
+    uint32_t xbus_ram_size;
 } C166Chip;
 
 extern const C166Chip c167_chip;
