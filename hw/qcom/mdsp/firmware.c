@@ -4,6 +4,7 @@
 #include "hw/core/irq.h"
 #include "qemu/timer.h"
 
+#include "firmware-bluetooth.h"
 #include "firmware-gsm.h"
 #include "firmware-wcdma.h"
 #include "firmware.h"
@@ -32,6 +33,7 @@ enum MdspControlCommand {
 };
 
 /* Bits of the module masks. */
+#define MDSP_MODULE_BLUETOOTH BIT(2)
 #define MDSP_MODULE_GSM BIT(5)
 #define MDSP_MODULE_WCDMA BIT(6)
 
@@ -51,6 +53,7 @@ struct MdspFirmware {
     enum MdspFirmwareState state;
     bool is_control_pending;
     uint32_t active_modules;
+    MdspBluetooth *bluetooth;
     MdspGsm *gsm;
     MdspWcdma *wcdma;
 };
@@ -102,16 +105,20 @@ static void firmware_run_program(MdspFirmware *fw) {
 static void firmware_set_modules(MdspFirmware *fw, uint32_t modules) {
     uint32_t started = modules & ~fw->active_modules;
     uint32_t stopped = fw->active_modules & ~modules;
-    uint32_t unknown_modules = modules & ~(MDSP_MODULE_GSM | MDSP_MODULE_WCDMA);
+    uint32_t unknown_modules = modules & ~(MDSP_MODULE_BLUETOOTH | MDSP_MODULE_GSM | MDSP_MODULE_WCDMA);
 
     DEBUG_LOG(&fw->dsp->dbg, "modules %02X\n", modules);
     if (unknown_modules)
         DEBUG_UNIMP(&fw->dsp->dbg, "modules %02X do not answer\n", unknown_modules);
     fw->active_modules = modules;
+    if (stopped & MDSP_MODULE_BLUETOOTH)
+        mdsp_bluetooth_stop(fw->bluetooth);
     if (stopped & MDSP_MODULE_GSM)
         mdsp_gsm_stop(fw->gsm);
     if (stopped & MDSP_MODULE_WCDMA)
         mdsp_wcdma_stop(fw->wcdma);
+    if (started & MDSP_MODULE_BLUETOOTH)
+        mdsp_bluetooth_start(fw->bluetooth);
     if (started & MDSP_MODULE_GSM)
         mdsp_gsm_start(fw->gsm);
     if (started & MDSP_MODULE_WCDMA)
@@ -156,12 +163,14 @@ MdspFirmware *mdsp_firmware_new(QcomMdsp *dsp) {
 
     fw->dsp = dsp;
     fw->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, firmware_handle_timer, fw);
+    fw->bluetooth = mdsp_bluetooth_new(dsp);
     fw->gsm = mdsp_gsm_new(dsp);
     fw->wcdma = mdsp_wcdma_new(dsp);
     return fw;
 }
 
 void mdsp_firmware_free(MdspFirmware *fw) {
+    mdsp_bluetooth_free(fw->bluetooth);
     mdsp_gsm_free(fw->gsm);
     mdsp_wcdma_free(fw->wcdma);
     timer_free(fw->timer);
@@ -170,6 +179,7 @@ void mdsp_firmware_free(MdspFirmware *fw) {
 
 void mdsp_firmware_stop(MdspFirmware *fw) {
     timer_del(fw->timer);
+    mdsp_bluetooth_stop(fw->bluetooth);
     mdsp_gsm_stop(fw->gsm);
     mdsp_wcdma_stop(fw->wcdma);
     fw->active_modules = 0;
@@ -184,12 +194,14 @@ void mdsp_firmware_start(MdspFirmware *fw) {
 
 void mdsp_firmware_pause(MdspFirmware *fw) {
     timer_del(fw->timer);
+    mdsp_bluetooth_pause(fw->bluetooth);
     mdsp_gsm_pause(fw->gsm);
     mdsp_wcdma_pause(fw->wcdma);
 }
 
 void mdsp_firmware_resume(MdspFirmware *fw) {
     firmware_schedule(fw);
+    mdsp_bluetooth_resume(fw->bluetooth);
     mdsp_gsm_resume(fw->gsm);
     mdsp_wcdma_resume(fw->wcdma);
 }
@@ -208,6 +220,8 @@ void mdsp_firmware_handle_interrupts(MdspFirmware *fw, uint32_t sources) {
     }
     if (sources & MDSP_DSP_INT_SLEEP)
         mdsp_gsm_handle_sleep_interrupt(fw->gsm);
+    if (sources & MDSP_DSP_INT_BLUETOOTH)
+        mdsp_bluetooth_handle_command_interrupt(fw->bluetooth);
 }
 
 void mdsp_firmware_handle_gsm_frame(MdspFirmware *fw) {

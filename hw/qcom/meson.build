@@ -14,6 +14,7 @@ arm_common_ss.add(when: 'CONFIG_MSM6250_SOC', if_true: files(
   'gsm-core/regs.c',
   'intc/intc.c',
   'intc/regs.c',
+  'mdsp/firmware-bluetooth.c',
   'mdsp/firmware-gsm.c',
   'mdsp/firmware-wcdma.c',
   'mdsp/firmware.c',
