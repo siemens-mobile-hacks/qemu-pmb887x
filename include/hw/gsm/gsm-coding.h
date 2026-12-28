@@ -141,6 +141,12 @@ void gsm_uplink_access_burst_data(const GSMUplinkBurst *burst, size_t start, uin
 uint32_t gsm_frame_number_to_count(uint32_t frame_number);
 
 /**
+ * gsm_sch_information: return the 25 information bits of the SCH burst of a cell with @bsic in frame @frame_number,
+ * the least significant bit of the first octet in bit 0 (44.018 9.1.30).
+ */
+uint32_t gsm_sch_information(uint8_t bsic, uint32_t frame_number);
+
+/**
  * gsm_sch_burst: fill @burst with the synchronization burst of a cell with
  * @bsic in frame @frame_number (45.003 4.7, 44.018 9.1.30).
  */

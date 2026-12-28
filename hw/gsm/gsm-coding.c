@@ -491,15 +491,20 @@ static void gsm_put_sequence(uint8_t *bits, const char *sequence) {
         bits[i] = sequence[i] == '1';
 }
 
-void gsm_sch_burst(GSMBurst *burst, uint8_t bsic, uint32_t frame_number) {
+uint32_t gsm_sch_information(uint8_t bsic, uint32_t frame_number) {
     uint32_t t1 = frame_number / (GSM_TRAFFIC_MULTIFRAME_FRAMES * GSM_CONTROL_MULTIFRAME_FRAMES);
     uint32_t t2 = frame_number % GSM_TRAFFIC_MULTIFRAME_FRAMES;
     uint32_t t3_prime = (frame_number % GSM_CONTROL_MULTIFRAME_FRAMES - 1) / GSM_SCH_FCCH_PERIOD;
-    uint32_t information = ((bsic & GSM_BSIC_MAX) << GSM_SCH_BSIC_POSITION) |
+
+    return ((bsic & GSM_BSIC_MAX) << GSM_SCH_BSIC_POSITION) |
         (((t1 >> GSM_SCH_T1_HIGH_SHIFT) & GSM_SCH_T1_HIGH_MASK) << GSM_SCH_T1_HIGH_POSITION) |
         (((t1 >> GSM_SCH_T1_MIDDLE_SHIFT) & GSM_SCH_T1_MIDDLE_MASK) << GSM_SCH_T1_MIDDLE_POSITION) |
         ((t1 & GSM_SCH_T1_LOW_MASK) << GSM_SCH_T1_LOW_POSITION) | (t2 << GSM_SCH_T2_POSITION) |
         ((t3_prime >> 1) << GSM_SCH_T3_PRIME_HIGH_POSITION) | ((t3_prime & 1) << GSM_SCH_T3_PRIME_LOW_POSITION);
+}
+
+void gsm_sch_burst(GSMBurst *burst, uint8_t bsic, uint32_t frame_number) {
+    uint32_t information = gsm_sch_information(bsic, frame_number);
     uint8_t uncoded[GSM_SCH_UNCODED_BITS];
     uint8_t coded[GSM_SCH_CODED_BITS];
 
