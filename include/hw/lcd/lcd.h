@@ -44,6 +44,14 @@ enum LCDAddressMode {
     LCD_AM_VERTICAL,
 };
 
+typedef enum LCDOutput LCDOutput;
+
+enum LCDOutput {
+    LCD_OUTPUT_PICTURE,
+    LCD_OUTPUT_WHITE,
+    LCD_OUTPUT_OFF,
+};
+
 struct LCDRect {
     int x1;
     int y1;
@@ -146,6 +154,7 @@ struct LCDState {
 
     DisplaySurface *surface;
     QemuConsole *console;
+    LCDOutput output;
 
     bool invalidate;
 };
@@ -171,6 +180,8 @@ struct LCDClass {
 void lcd_set_pixel_format(LCDState *lcd, LCDPixelFormat format);
 void lcd_set_output_bgr(LCDState *lcd, bool enabled);
 void lcd_set_transform(LCDState *lcd, bool flip_h_pins, bool flip_v_pins);
+/* What the glass shows. The GRAM keeps the picture while the output is white or off. */
+void lcd_set_output(LCDState *lcd, LCDOutput output);
 void lcd_set_ram_mode(LCDState *lcd, bool flag);
 uint32_t lcd_read_gram_pixel(LCDState *lcd);
 

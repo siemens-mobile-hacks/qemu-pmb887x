@@ -18,6 +18,11 @@ OBJECT_DECLARE_SIMPLE_TYPE(JBT6K71State, JBT6K71)
 #define JBT6K71_OSCILLATOR_FREQ 500000
 #define JBT6K71_MIN_LINE_CLOCKS 16
 
+enum JBT6K71SourceOutput {
+    JBT6K71_SOURCE_OUTPUT_WHITE = 2,
+    JBT6K71_SOURCE_OUTPUT_NORMAL = 3,
+};
+
 /* Indexed by [TRI][DFM1][DFM0]; unspecified combinations are invalid. */
 static const LCDPixelFormat JBT6K71_PIXEL_FORMATS[2][2][2] = {
     [0][0][0] = LCD_PIXEL_FORMAT_RGB565,
@@ -81,6 +86,20 @@ static void jbt6k71_update_state(LCDState *lcd) {
     lcd_set_transform(lcd, ss, !ud);
 }
 
+static void jbt6k71_update_output(LCDState *lcd) {
+    uint16_t control = JBT6K71(lcd)->regs[JBT6K71_DISPLAY_CONTROL];
+    uint32_t source_output = (control & JBT6K71_DISPLAY_CONTROL_D) >> JBT6K71_DISPLAY_CONTROL_D_SHIFT;
+    bool is_driven = (control & JBT6K71_DISPLAY_CONTROL_PO) && (control & JBT6K71_DISPLAY_CONTROL_CONT);
+
+    if (is_driven && source_output == JBT6K71_SOURCE_OUTPUT_NORMAL) {
+        lcd_set_output(lcd, LCD_OUTPUT_PICTURE);
+    } else if (is_driven && source_output == JBT6K71_SOURCE_OUTPUT_WHITE) {
+        lcd_set_output(lcd, LCD_OUTPUT_WHITE);
+    } else {
+        lcd_set_output(lcd, LCD_OUTPUT_OFF);
+    }
+}
+
 static void jbt6k71_update_frame_sync(LCDState *lcd) {
     const uint16_t *regs = JBT6K71(lcd)->regs;
     uint16_t porches = regs[JBT6K71_DISPLAY_MODE_2];
@@ -137,6 +156,7 @@ static void jbt6k71_on_cmd_with_params(LCDState *lcd, uint32_t cmd, const uint32
         case JBT6K71_DRIVER_OUTPUT_CONTROL:
         case JBT6K71_DISPLAY_CONTROL:
             jbt6k71_update_state(lcd);
+            jbt6k71_update_output(lcd);
             jbt6k71_update_frame_sync(lcd);
             break;
 
@@ -204,6 +224,7 @@ static void jbt6k71_reset(LCDState *lcd) {
     priv->regs[JBT6K71_VERTICAL_RAM_END] = lcd->gram_height - 1;
 
     jbt6k71_update_state(lcd);
+    jbt6k71_update_output(lcd);
     jbt6k71_update_frame_sync(lcd);
     lcd_set_x(lcd, priv->regs[JBT6K71_RAM_ADDRESS_LOW]);
     lcd_set_y(lcd, priv->regs[JBT6K71_RAM_ADDRESS_HIGH]);

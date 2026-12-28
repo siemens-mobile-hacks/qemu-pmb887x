@@ -163,6 +163,14 @@ void lcd_set_transform(LCDState *lcd, bool flip_h_pins, bool flip_v_pins) {
         lcd->flip_vertical);
 }
 
+void lcd_set_output(LCDState *lcd, LCDOutput output) {
+    if (lcd->output == output)
+        return;
+
+    lcd->output = output;
+    lcd_invalidate_full(lcd);
+}
+
 static void lcd_mark_dirty(LCDState *lcd, const LCDRect *gram_rect) {
     int x1 = MAX(gram_rect->x1 - (int) lcd->gram_x, 0);
     int y1 = MAX(gram_rect->y1 - (int) lcd->gram_y, 0);
@@ -514,6 +522,14 @@ static inline LCDRect lcd_get_dirty_region(LCDState *lcd) {
     return dirty;
 }
 
+static void lcd_fill_shadow_surface(LCDState *lcd, const LCDRect *rect) {
+    uint16_t level = lcd->output == LCD_OUTPUT_WHITE ? UINT16_MAX : 0;
+    pixman_color_t color = { level, level, level, UINT16_MAX };
+    pixman_rectangle16_t area = { rect->x1, rect->y1, rect->x2 - rect->x1 + 1, rect->y2 - rect->y1 + 1 };
+
+    pixman_image_fill_rectangles(PIXMAN_OP_SRC, lcd->shadow_surface->image, &color, 1, &area);
+}
+
 static bool lcd_update_display(void *opaque) {
     LCDState *lcd = opaque;
     lcd_drain_ram_queue(lcd);
@@ -525,8 +541,10 @@ static bool lcd_update_display(void *opaque) {
     if (dirty.x1 > dirty.x2 || dirty.y1 > dirty.y2)
         return true;
 
-    if (lcd->shadow_surface) {
-        lcd_transform_rect(lcd, &dirty);
+    lcd_transform_rect(lcd, &dirty);
+    if (lcd->output != LCD_OUTPUT_PICTURE) {
+        lcd_fill_shadow_surface(lcd, &dirty);
+    } else {
         pixman_image_composite32(
             PIXMAN_OP_SRC,
             lcd->surface->image, /* src */
