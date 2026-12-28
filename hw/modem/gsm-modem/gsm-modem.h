@@ -240,7 +240,10 @@ struct GsmModemWaiters {
     QSLIST_HEAD(, GsmModemWaiter) list;
 };
 
-/* One TE connection: the plain line before +CMUX, or one DLCI of the multiplexer. */
+/*
+ * One TE connection: the plain line before +CMUX, or one DLCI of the multiplexer.
+ * @is_ussd_hex: +CUSD shows the USSD-String octets in hexadecimal whatever the data coding scheme.
+ */
 struct GsmModemChannel {
     GsmModem *modem;
     uint8_t dlci;
@@ -267,6 +270,7 @@ struct GsmModemChannel {
     uint8_t cbst[3];
     uint8_t fclass;
     bool is_ussd_reporting;
+    bool is_ussd_hex;
     bool is_time_zone_reporting;
     uint8_t cgerep[2];
     uint8_t cgreg;
@@ -387,6 +391,8 @@ struct GsmModemClass {
     void (*handle_sim_state)(GsmModem *s, enum SimAccessState state);
     void (*handle_registration)(GsmModem *s, bool is_registered);
     void (*reset)(GsmModem *s);
+    /* The settings of AT&F with a nonzero profile on top of the factory ones. */
+    void (*apply_profile)(GsmModemChannel *channel, unsigned profile);
 };
 
 void gsm_modem_send(GsmModem *s, uint8_t dlci, const uint8_t *data, size_t size);
@@ -447,6 +453,7 @@ void gsm_modem_gprs_init(GsmModem *s);
 void gsm_modem_gprs_finalize(GsmModem *s);
 void gsm_modem_gprs_hang_up(GsmModem *s);
 void gsm_modem_gprs_end_call(GsmModem *s);
+void gsm_modem_handle_ussd(void *opaque, GSMMsUssdResult result, uint8_t dcs, const uint8_t *string, size_t length);
 void gsm_modem_gprs_handle_pdp_context(
     void *opaque,
     uint8_t nsapi,

@@ -32,6 +32,7 @@ typedef struct GSMMsSubscriber GSMMsSubscriber;
 typedef struct GSMMsCell GSMMsCell;
 typedef struct GSMMsPlmn GSMMsPlmn;
 typedef struct GSMMsOps GSMMsOps;
+typedef enum GSMMsUssdResult GSMMsUssdResult;
 typedef enum GSMMsRegistration GSMMsRegistration;
 typedef enum GSMMsUpdateStatus GSMMsUpdateStatus;
 typedef enum GSMMsRpCause GSMMsRpCause;
@@ -119,6 +120,21 @@ enum GSMMsDomain {
     GSM_MS_DOMAIN_PS,
 };
 
+/* 29.002 17.7.4: maxUSSD-StringLength. */
+#define GSM_MS_USSD_STRING_MAX 160
+
+/*
+ * GSMMsUssdResult: what a USSD answer means for the dialogue (24.090): a result or notification that needs no reply,
+ * a request of the network the user answers with gsm_ms_ussd_send(), a release without an answer, or a failure
+ * (Return Error, Reject, no MM connection).
+ */
+enum GSMMsUssdResult {
+    GSM_MS_USSD_RESULT,
+    GSM_MS_USSD_REQUEST,
+    GSM_MS_USSD_RELEASED,
+    GSM_MS_USSD_FAILED,
+};
+
 /**
  * GSMMsOps:
  * @registration: the registration state changed; @cell is NULL without a serving cell.
@@ -128,6 +144,8 @@ enum GSMMsDomain {
  * of 24.011 8.2.5.4; a failure of the connection reports RP cause 41.
  * @sms_received: a short message @tpdu arrived from the service centre @smsc (24.011 8.2.5.1 address value);
  * answer with gsm_ms_sms_report().
+ * @ussd: the network answered gsm_ms_ussd_send() or started a dialogue; @string is the USSD-String of 29.002
+ * coded by the data coding scheme @dcs of 23.038 5, NULL with length 0 when the answer carries none.
  * @network_name: MM Information named the serving network: @name is the value of a Network Name IE of 24.008
  * 10.5.3.5a, @is_full tells the full name from the short one.
  * @plmn_list: a search for cells ended; @plmns are the PLMNs it found, @count of them.
@@ -142,6 +160,7 @@ struct GSMMsOps {
     void (*update_subscriber)(void *opaque, const GSMMsSubscriber *subscriber);
     void (*sms_sent)(void *opaque, uint8_t cause);
     void (*sms_received)(void *opaque, const uint8_t *smsc, size_t smsc_length, const uint8_t *tpdu, size_t length);
+    void (*ussd)(void *opaque, GSMMsUssdResult result, uint8_t dcs, const uint8_t *string, size_t length);
     void (*network_name)(void *opaque, bool is_full, const uint8_t *name, size_t length);
     void (*plmn_list)(void *opaque, const GSMMsPlmn *plmns, size_t count);
     void (*gprs_registration)(void *opaque, GSMMsRegistration state);
@@ -241,3 +260,15 @@ bool gsm_ms_sms_send(GSMMs *ms, const uint8_t *smsc, size_t smsc_length, const u
  * @cause of 24.011 8.2.5.4. @report is the SMS-DELIVER-REPORT TPDU for the network, or NULL for none.
  */
 void gsm_ms_sms_report(GSMMs *ms, uint8_t cause, const uint8_t *report, size_t report_length);
+
+/**
+ * gsm_ms_ussd_send: start a USSD dialogue with @string coded by the data coding scheme @dcs, or answer the
+ * GSM_MS_USSD_REQUEST of the network. Returns false when a dialogue is in progress that waits for no answer of the
+ * user, or when the string is empty or longer than GSM_MS_USSD_STRING_MAX.
+ */
+bool gsm_ms_ussd_send(GSMMs *ms, uint8_t dcs, const uint8_t *string, size_t length);
+
+/**
+ * gsm_ms_ussd_cancel: end the USSD dialogue in progress, if any.
+ */
+void gsm_ms_ussd_cancel(GSMMs *ms);

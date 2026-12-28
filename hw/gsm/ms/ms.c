@@ -36,6 +36,7 @@ void gsm_ms_start(GSMMs *ms, const GSMMsSubscriber *subscriber) {
     ms->is_started = true;
     gsm_ms_lapdm_reset(ms);
     gsm_ms_sms_reset(ms);
+    gsm_ms_ss_reset(ms);
     gsm_ms_rlcmac_reset(ms);
     gsm_ms_llc_reset(ms);
     gsm_ms_sndcp_reset(ms);
@@ -59,6 +60,7 @@ void gsm_ms_stop(GSMMs *ms) {
     gsm_ms_rr_stop(ms);
     gsm_ms_mm_stop(ms);
     gsm_ms_sms_stop(ms);
+    gsm_ms_ss_stop(ms);
     gsm_ms_sm_reset(ms);
     gsm_ms_gmm_reset(ms);
     gsm_ms_rlcmac_reset(ms);

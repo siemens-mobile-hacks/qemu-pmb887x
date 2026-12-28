@@ -10,6 +10,8 @@
 #define AT_S4 4
 #define AT_S5 5
 #define AT_S_REGISTER_MAX 127
+/* ITU-T V.250 section 6.1.2: &F 0 is the factory configuration, other values are manufacturer specific. */
+#define AT_PROFILE_MAX 255
 #define AT_S12_DEFAULT 50
 /* 3GPP TS 27.005 section 3.5.1: CTRL-Z ends the text of a message, ESC cancels it. */
 #define AT_CTRL_Z 0x1A
@@ -299,8 +301,11 @@ static AtResult at_server_handle_basic(AtServer *at, const AtCommand *command, b
         return at_ok();
     }
     if (!strcmp(command->name, "Z") || !strcmp(command->name, "&F")) {
+        unsigned profile = 0;
+        if (!strcmp(command->name, "&F") && !at_server_parse_number(command->args, AT_PROFILE_MAX, &profile))
+            return at_error();
         at_server_reset_settings(at);
-        at->ops->reset_settings(at->opaque, at);
+        at->ops->reset_settings(at->opaque, at, profile);
         return at_ok();
     }
     *is_handled = false;

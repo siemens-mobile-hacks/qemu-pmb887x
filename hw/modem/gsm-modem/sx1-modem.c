@@ -9,6 +9,8 @@
 #define TYPE_SX1_MODEM "sx1-modem"
 OBJECT_DECLARE_SIMPLE_TYPE(Sx1Modem, SX1_MODEM)
 
+#define SX1_MODEM_PROFILES 3
+
 /*
  * The SX1 IPC daemon (/sbin/SX1Ipc) sends its requests on DLCI 4 and confirms the modem messages of DLCI 5; it
  * opens them as /dev/ttyS12 and /dev/ttyS13.
@@ -504,6 +506,17 @@ static void sx1_modem_handle_vdd_charge(void *opaque, int _id, int level) {
     gsm_modem_siemens_report_usb_cable(opaque, level);
 }
 
+/*
+ * The channel profiles AT&F1 to AT&F3 of this modem select the UCS2 TE character set and show the USSD-String of
+ * +CUSD as its octets in hexadecimal; R75 documents only AT&F0.
+ */
+static void sx1_modem_apply_profile(GsmModemChannel *channel, unsigned profile) {
+    if (profile > SX1_MODEM_PROFILES)
+        return;
+    channel->charset = CHARSET_UCS2;
+    channel->is_ussd_hex = true;
+}
+
 static void sx1_modem_init(Object *obj) {
     SX1_MODEM(obj)->sw_startup_reason = SX1_MODEM_IPC_DEFAULT_SW_STARTUP_REASON;
     SX1_MODEM(obj)->domestic_language = SX1_MODEM_IPC_DEFAULT_DOMESTIC_LANGUAGE;
@@ -529,6 +542,7 @@ static void sx1_modem_class_init(ObjectClass *klass, const void *_data) {
     mc->handle_sim_state = sx1_modem_handle_sim_state;
     mc->handle_registration = sx1_modem_handle_registration;
     mc->reset = sx1_modem_reset;
+    mc->apply_profile = sx1_modem_apply_profile;
 }
 
 static const TypeInfo sx1_modem_types[] = {

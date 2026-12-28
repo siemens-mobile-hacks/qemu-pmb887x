@@ -306,6 +306,7 @@ static const GSMMsOps gsm_modem_ms_ops = {
     .update_subscriber = gsm_modem_update_subscriber,
     .sms_sent = gsm_modem_sms_handle_sent,
     .sms_received = gsm_modem_sms_deliver,
+    .ussd = gsm_modem_handle_ussd,
     .network_name = gsm_modem_handle_network_name,
     .plmn_list = gsm_modem_handle_plmn_list,
     .gprs_registration = gsm_modem_gprs_handle_registration,

@@ -111,8 +111,8 @@ struct AtServerOps {
     void (*transmit)(void *opaque, const uint8_t *data, size_t size);
     /* Appends the information text lines of the command, each ended by CR LF, to response. */
     AtResult coroutine_fn (*execute)(void *opaque, AtServer *at, const AtCommand *command, GString *response);
-    /* Restores the factory settings of the TA for Z and &F. */
-    void (*reset_settings)(void *opaque, AtServer *at);
+    /* Restores the factory settings of the TA for Z and &F; @profile is the value of &F, 0 for Z. */
+    void (*reset_settings)(void *opaque, AtServer *at, unsigned profile);
 };
 
 /* The DCE side of an ITU-T V.250 command line interface; each command line runs in its own coroutine. */

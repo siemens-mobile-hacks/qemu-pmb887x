@@ -7,6 +7,7 @@
 #include "rr/rr.h"
 #include "mm/mm.h"
 #include "sms/sms.h"
+#include "ss/ss.h"
 #include "gprs/rlcmac.h"
 #include "gprs/llc.h"
 #include "gprs/sndcp.h"
@@ -30,6 +31,7 @@ struct GSMMs {
     GSMMsRr rr;
     GSMMsMm mm;
     GSMMsSms sms;
+    GSMMsSs ss;
     GSMMsRlcmac rlcmac;
     GSMMsLlc llc;
     GSMMsSndcp sndcp;

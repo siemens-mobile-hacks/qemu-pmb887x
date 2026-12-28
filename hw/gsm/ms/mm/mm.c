@@ -24,8 +24,11 @@
 #define TMSI_REALLOCATION_IDENTITY (TMSI_REALLOCATION_LAI + GSM48_LAI_BYTES)
 #define LU_REQUEST_TYPE_CKSN_SHIFT 4
 
-/* 24.008 10.5.3.3: the CM service type of short message service. */
-#define CM_SERVICE_SMS 4
+/* 24.008 10.5.3.3: the CM service types of short message service and of supplementary service activation. */
+static const uint8_t CM_SERVICE_TYPES[GSM_MS_CM_SERVICES] = {
+    [GSM_MS_CM_SMS] = 4,
+    [GSM_MS_CM_SS] = 8,
+};
 
 /* 24.008 Table 9.2.18: the information elements of MM Information; the time zone and time are TV, the rest TLV. */
 #define MM_INFO_LOCAL_TIME_ZONE_BYTES 2
@@ -334,6 +337,30 @@ static void gsm_ms_mm_send_detach(GSMMs *ms) {
     }
 }
 
+static void gsm_ms_mm_notify_connection(GSMMs *ms, GSMMsCmService service, bool is_accepted) {
+    switch (service) {
+        case GSM_MS_CM_SMS:
+            gsm_ms_sms_handle_connection(ms, is_accepted);
+            break;
+        case GSM_MS_CM_SS:
+            gsm_ms_ss_handle_connection(ms, is_accepted);
+            break;
+    }
+}
+
+/* The next CM entity that waited for its CM Service Request asks again. */
+static void gsm_ms_mm_request_pending(GSMMs *ms) {
+    GSMMsMm *mm = &ms->mm;
+
+    for (GSMMsCmService service = 0; service < GSM_MS_CM_SERVICES; service++) {
+        if (mm->pending_services & BIT(service)) {
+            mm->pending_services &= ~BIT(service);
+            gsm_ms_mm_request_connection(ms, service);
+            return;
+        }
+    }
+}
+
 /* 24.008 4.4.1: an update is needed when the SIM is not updated in the cell's location area. */
 void gsm_ms_mm_handle_cell(GSMMs *ms) {
     GSMMsMm *mm = &ms->mm;
@@ -369,10 +396,7 @@ void gsm_ms_mm_handle_cell(GSMMs *ms) {
     if (!timer_pending(mm->timer))
         gsm_ms_mm_start_t3212(ms);
     gsm_ms_mm_report_registered(ms);
-    if (mm->is_connection_pending) {
-        mm->is_connection_pending = false;
-        gsm_ms_mm_request_connection(ms);
-    }
+    gsm_ms_mm_request_pending(ms);
 }
 
 /* Without a cell a detach waits for T3220. */
@@ -386,52 +410,69 @@ void gsm_ms_mm_handle_no_cell(GSMMs *ms) {
     gsm_ms_mm_report(ms, GSM_MS_REGISTRATION_SEARCHING);
 }
 
-/* 24.008 4.5.1.1 and 4.5.1.2: the answer to a CM Service Request stops T3230; a refused one leaves no MM connection. */
+/*
+ * 24.008 4.5.1.1 and 4.5.1.2: the answer to a CM Service Request stops T3230; without an MM connection left the mobile
+ * waits for the RR release. A CM entity that waited for this request asks next, on a new RR connection when the
+ * establishment failed.
+ */
 static void gsm_ms_mm_end_connection(GSMMs *ms, bool is_accepted) {
+    GSMMsMm *mm = &ms->mm;
+    GSMMsCmService service = mm->requested_service;
+
     DEBUG_LOG(&ms->dbg, "MM: connection %s\n", is_accepted ? "accepted" : "refused");
-    timer_del(ms->mm.connection_timer);
-    ms->mm.state = is_accepted ? GSM_MS_MM_CONNECTED : GSM_MS_MM_REGISTERED;
-    if (!is_accepted)
+    timer_del(mm->connection_timer);
+    if (is_accepted)
+        mm->connected_services |= BIT(service);
+    mm->state = mm->connected_services ? GSM_MS_MM_CONNECTED : GSM_MS_MM_REGISTERED;
+    if (!mm->connected_services)
         gsm_ms_mm_wait_release(ms);
-    gsm_ms_sms_handle_connection(ms, is_accepted);
+    gsm_ms_mm_notify_connection(ms, service, is_accepted);
+    gsm_ms_mm_request_pending(ms);
 }
 
 /*
- * 24.008 4.5.1.1: CM Service Request asks for an MM connection for short messages, on the RR connection when one is
- * up; a connection being set up or released is waited for. When the network releases the reused connection before
- * it answers, the request goes out again on a new one.
+ * 24.008 4.5.1.1: CM Service Request asks for an MM connection for the CM entity @service, on the RR connection when
+ * one is up, also beside the MM connection of another entity; a connection being set up or released, and the request
+ * of another entity, are waited for. When the network releases the reused connection before it answers, the request
+ * goes out again on a new one.
  */
-void gsm_ms_mm_request_connection(GSMMs *ms) {
+void gsm_ms_mm_request_connection(GSMMs *ms, GSMMsCmService service) {
     GSMMsMm *mm = &ms->mm;
     uint8_t message[GSM48_L3_HEADER_BYTES + 1 + 1 + GSM48_CLASSMARK_2_BYTES + 1 + GSM48_MOBILE_IDENTITY_MAX];
     size_t length = 0;
 
-    if (mm->state == GSM_MS_MM_CONNECTED) {
-        gsm_ms_sms_handle_connection(ms, true);
+    if (mm->connected_services & BIT(service)) {
+        gsm_ms_mm_notify_connection(ms, service, true);
         return;
     }
-    if (mm->state != GSM_MS_MM_REGISTERED) {
-        gsm_ms_sms_handle_connection(ms, false);
+    if (mm->state == GSM_MS_MM_CONNECTING) {
+        mm->pending_services |= BIT(service);
+        return;
+    }
+    if (mm->state != GSM_MS_MM_REGISTERED && mm->state != GSM_MS_MM_CONNECTED) {
+        gsm_ms_mm_notify_connection(ms, service, false);
         return;
     }
     message[length++] = GSM48_PD_MM;
     message[length++] = GSM48_MT_MM_CM_SERVICE_REQUEST;
-    message[length++] = (ms->subscriber.cksn << LU_REQUEST_TYPE_CKSN_SHIFT) | CM_SERVICE_SMS;
+    message[length++] = (ms->subscriber.cksn << LU_REQUEST_TYPE_CKSN_SHIFT) | CM_SERVICE_TYPES[service];
     length += gsm_ms_rr_put_classmark2(ms, &message[length]);
     length += gsm_ms_mm_put_identity(ms, ms->subscriber.tmsi, &message[length]);
 
-    DEBUG_LOG(&ms->dbg, "MM: CM service request\n");
+    DEBUG_LOG(&ms->dbg, "MM: CM service request, type %u\n", CM_SERVICE_TYPES[service]);
     if (gsm_ms_rr_is_connected(ms)) {
         mm->state = GSM_MS_MM_CONNECTING;
+        mm->requested_service = service;
         mm->is_request_reusing = true;
         timer_mod(mm->connection_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + T3230_NS);
         gsm_ms_rr_send(ms, message, length);
     } else if (ms->rr.state == GSM_MS_RR_IDLE) {
         mm->state = GSM_MS_MM_CONNECTING;
+        mm->requested_service = service;
         mm->is_request_reusing = false;
         gsm_ms_rr_establish(ms, GSM_MS_RR_CAUSE_OTHER_SDCCH, message, length);
     } else {
-        mm->is_connection_pending = true;
+        mm->pending_services |= BIT(service);
     }
 }
 
@@ -441,12 +482,17 @@ void gsm_ms_mm_handle_ciphering(GSMMs *ms) {
         gsm_ms_mm_end_connection(ms, true);
 }
 
-/* 24.008 4.5.3.1: the mobile releases its MM connection once its short message transfer has ended. */
-void gsm_ms_mm_release_connection(GSMMs *ms) {
-    ms->mm.is_connection_pending = false;
-    if (ms->mm.state != GSM_MS_MM_CONNECTED)
+/* 24.008 4.5.3.1: a CM entity releases its MM connection once its transaction has ended. */
+void gsm_ms_mm_release_connection(GSMMs *ms, GSMMsCmService service) {
+    GSMMsMm *mm = &ms->mm;
+
+    mm->pending_services &= ~BIT(service);
+    if (!(mm->connected_services & BIT(service)))
         return;
-    ms->mm.state = GSM_MS_MM_REGISTERED;
+    mm->connected_services &= ~BIT(service);
+    if (mm->state != GSM_MS_MM_CONNECTED || mm->connected_services)
+        return;
+    mm->state = GSM_MS_MM_REGISTERED;
     gsm_ms_mm_wait_release(ms);
 }
 
@@ -463,9 +509,8 @@ void gsm_ms_mm_handle_established(GSMMs *ms) {
         gsm_ms_mm_send_detach(ms);
     } else if (mm->state == GSM_MS_MM_DETACHING) {
         gsm_ms_stop(ms);
-    } else if (mm->state == GSM_MS_MM_REGISTERED && mm->is_connection_pending) {
-        mm->is_connection_pending = false;
-        gsm_ms_mm_request_connection(ms);
+    } else if (mm->state == GSM_MS_MM_REGISTERED && mm->pending_services) {
+        gsm_ms_mm_request_pending(ms);
     } else if (mm->state == GSM_MS_MM_CONNECTING) {
         timer_mod(mm->connection_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + T3230_NS);
     }
@@ -496,12 +541,14 @@ void gsm_ms_mm_handle_establish_failure(GSMMs *ms, bool is_rejected) {
     }
 }
 
-/* The RR connection is gone: a short message transfer on it has ended and what waited for RR goes on. */
+/* The RR connection is gone with its MM connections: the CM transactions on them have ended and what waited goes on. */
 void gsm_ms_mm_handle_released(GSMMs *ms) {
     GSMMsMm *mm = &ms->mm;
 
     timer_del(mm->connection_timer);
+    mm->connected_services = 0;
     gsm_ms_sms_handle_released(ms);
+    gsm_ms_ss_handle_released(ms);
     switch (mm->state) {
         case GSM_MS_MM_DETACHING:
             if (!mm->is_detach_pending) {
@@ -515,7 +562,7 @@ void gsm_ms_mm_handle_released(GSMMs *ms) {
         case GSM_MS_MM_CONNECTING:
             if (mm->is_request_reusing) {
                 mm->state = GSM_MS_MM_REGISTERED;
-                gsm_ms_mm_request_connection(ms);
+                gsm_ms_mm_request_connection(ms, mm->requested_service);
             } else {
                 gsm_ms_mm_end_connection(ms, false);
             }
@@ -541,7 +588,7 @@ void gsm_ms_mm_handle_idle(GSMMs *ms) {
         gsm_ms_mm_start_selection(ms);
         return;
     }
-    bool is_connection_waiting = mm->state == GSM_MS_MM_REGISTERED && mm->is_connection_pending;
+    bool is_connection_waiting = mm->state == GSM_MS_MM_REGISTERED && mm->pending_services;
     if (mm->needs_listing && !is_connection_waiting && mm->state != GSM_MS_MM_DETACHING) {
         mm->needs_listing = false;
         gsm_ms_rr_search(ms);
@@ -558,8 +605,7 @@ void gsm_ms_mm_handle_idle(GSMMs *ms) {
             if (mm->is_update_pending) {
                 gsm_ms_mm_start_update(ms, mm->update_type);
             } else if (is_connection_waiting) {
-                mm->is_connection_pending = false;
-                gsm_ms_mm_request_connection(ms);
+                gsm_ms_mm_request_pending(ms);
             }
             break;
         default:
@@ -814,8 +860,8 @@ static void gsm_ms_mm_handle_timer(void *opaque) {
 
 /*
  * 24.008 4.5.1.2 b: T3230 aborts the MM connection establishment, then the mobile waits for the RR release.
- * 11.2.1: T3240 aborts an RR connection the network keeps without an MM connection; a short message the network
- * delivers on it is one.
+ * 11.2.1: T3240 aborts an RR connection the network keeps without an MM connection; a short message or a USSD
+ * transaction the network starts on it is one (4.5.1.3).
  */
 static void gsm_ms_mm_handle_connection_timer(void *opaque) {
     GSMMs *ms = opaque;
@@ -825,7 +871,8 @@ static void gsm_ms_mm_handle_connection_timer(void *opaque) {
         gsm_ms_mm_end_connection(ms, false);
         return;
     }
-    if (ms->sms.mt_state != GSM_MS_SMS_MT_IDLE) {
+    bool is_ussd_from_network = ms->ss.state != GSM_MS_SS_IDLE && !ms->ss.is_mobile_originated;
+    if (ms->sms.mt_state != GSM_MS_SMS_MT_IDLE || is_ussd_from_network) {
         gsm_ms_mm_wait_release(ms);
         return;
     }
@@ -871,7 +918,7 @@ void gsm_ms_mm_detach(GSMMs *ms) {
         return;
     }
     mm->state = GSM_MS_MM_DETACHING;
-    mm->is_connection_pending = false;
+    mm->pending_services = 0;
     timer_mod(mm->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + T3220_NS);
     if (gsm_ms_rr_is_connected(ms) || ms->rr.state == GSM_MS_RR_IDLE) {
         gsm_ms_mm_send_detach(ms);

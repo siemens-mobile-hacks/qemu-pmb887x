@@ -7,6 +7,7 @@
 typedef struct GSMMs GSMMs;
 typedef struct GSMMsMm GSMMsMm;
 typedef enum GSMMsMmState GSMMsMmState;
+typedef enum GSMMsCmService GSMMsCmService;
 
 #define GSM_MS_MM_FORBIDDEN_LAS 10
 
@@ -22,6 +23,14 @@ enum GSMMsMmState {
     GSM_MS_MM_DETACHING,
 };
 
+/* The CM entities that ask MM for an MM connection. */
+enum GSMMsCmService {
+    GSM_MS_CM_SMS,
+    GSM_MS_CM_SS,
+};
+
+#define GSM_MS_CM_SERVICES (GSM_MS_CM_SS + 1)
+
 /*
  * GSMMsMm:
  * @timer: T3210 while updating, T3211 while an update waits for a retry, T3212 while registered, T3220 while
@@ -33,7 +42,9 @@ enum GSMMsMmState {
  * @update_type: the type of the last location update, repeated by T3211.
  * @is_update_pending: a location update waits for a cell or for RR to go idle.
  * @cksn: the cipher key sequence number of the authentication in progress.
- * @is_connection_pending: a CM Service Request waits for the RR connection to come up or go.
+ * @connected_services: the CM entities with an MM connection, as bits of GSMMsCmService.
+ * @pending_services: the CM entities whose CM Service Request waits for the RR connection or for the one before.
+ * @requested_service: the CM entity of the CM Service Request in progress.
  * @is_request_reusing: the CM Service Request went out on the RR connection of an earlier procedure.
  * @is_detach_pending: the IMSI Detach Indication waits for the RR connection to come up or go.
  * @is_authenticating: an Authentication Request waits for the answer of the SIM.
@@ -52,7 +63,9 @@ struct GSMMsMm {
     GSM48LocationUpdatingType update_type;
     bool is_update_pending;
     uint8_t cksn;
-    bool is_connection_pending;
+    uint8_t connected_services;
+    uint8_t pending_services;
+    GSMMsCmService requested_service;
     bool is_request_reusing;
     bool is_detach_pending;
     bool is_authenticating;
@@ -71,8 +84,8 @@ void gsm_ms_mm_finalize(GSMMs *ms);
 void gsm_ms_mm_start(GSMMs *ms);
 void gsm_ms_mm_stop(GSMMs *ms);
 void gsm_ms_mm_detach(GSMMs *ms);
-void gsm_ms_mm_request_connection(GSMMs *ms);
-void gsm_ms_mm_release_connection(GSMMs *ms);
+void gsm_ms_mm_request_connection(GSMMs *ms, GSMMsCmService service);
+void gsm_ms_mm_release_connection(GSMMs *ms, GSMMsCmService service);
 int gsm_ms_mm_rank_cell(GSMMs *ms, const uint8_t *lai);
 bool gsm_ms_mm_is_forbidden_plmn(GSMMs *ms, const uint8_t *plmn);
 

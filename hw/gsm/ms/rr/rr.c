@@ -820,6 +820,9 @@ void gsm_ms_rr_handle_l2_data(GSMMs *ms, GSMMsLapdmSapi sapi, const uint8_t *mes
         case GSM48_PD_SMS:
             gsm_ms_sms_handle_data(ms, message, length);
             break;
+        case GSM48_PD_SS:
+            gsm_ms_ss_handle_data(ms, message, length);
+            break;
         default:
             gsm_ms_mm_handle_data(ms, message, length);
             break;

@@ -47,7 +47,7 @@ bool gsm_ms_cp_submit(GSMMs *ms, const uint8_t *rpdu, size_t length) {
     sms->rpdu_length = length;
     sms->mo_state = GSM_MS_SMS_MO_WAIT_CONNECTION;
     timer_mod(sms->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + TR1M_NS);
-    gsm_ms_mm_request_connection(ms);
+    gsm_ms_mm_request_connection(ms, GSM_MS_CM_SMS);
     return true;
 }
 
@@ -62,7 +62,7 @@ void gsm_ms_cp_answer(GSMMs *ms, const uint8_t *rpdu, size_t length) {
 static void gsm_ms_sms_end_mo(GSMMs *ms, bool is_failed) {
     ms->sms.mo_state = GSM_MS_SMS_MO_IDLE;
     timer_del(ms->sms.timer);
-    gsm_ms_mm_release_connection(ms);
+    gsm_ms_mm_release_connection(ms, GSM_MS_CM_SMS);
     if (is_failed)
         ms->ops->sms_sent(ms->opaque, GSM_MS_RP_CAUSE_TEMPORARY_FAILURE);
 }

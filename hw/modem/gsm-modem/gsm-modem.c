@@ -326,6 +326,7 @@ void gsm_modem_reset_channel_settings(GsmModemChannel *channel) {
     channel->cbst[2] = GSM_MODEM_CBST_CE;
     channel->fclass = 0;
     channel->is_ussd_reporting = false;
+    channel->is_ussd_hex = false;
     channel->is_time_zone_reporting = false;
     memset(channel->cgerep, 0, sizeof(channel->cgerep));
     channel->cgreg = 0;
@@ -333,12 +334,15 @@ void gsm_modem_reset_channel_settings(GsmModemChannel *channel) {
     channel->accessory_mode = 0;
 }
 
-/* TC35i AT^SALS: AT&F and ATZ also select line 1, which the ME keeps. */
-static void gsm_modem_at_reset_settings(void *opaque, AtServer *_at) {
+/* TC35i AT^SALS: AT&F and ATZ also select line 1, which the ME keeps. A modem may give &F its own profiles. */
+static void gsm_modem_at_reset_settings(void *opaque, AtServer *_at, unsigned profile) {
     GsmModemChannel *channel = opaque;
+    GsmModemClass *klass = GSM_MODEM_GET_CLASS(channel->modem);
 
     gsm_modem_reset_channel_settings(channel);
     channel->modem->als_line = GSM_MODEM_ALS_LINE;
+    if (profile && klass->apply_profile)
+        klass->apply_profile(channel, profile);
 }
 
 static const AtServerOps gsm_modem_at_ops = {
