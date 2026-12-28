@@ -1,0 +1,333 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "qemu/osdep.h"
+#include "hw/core/irq.h"
+#include "hw/core/qdev-clock.h"
+#include "hw/core/sysbus.h"
+#include "hw/qcom/mod.h"
+#include "qemu/host-utils.h"
+#include "qemu/timer.h"
+#include "system/debug-channel.h"
+
+#include "regs.h"
+
+#define TYPE_QCOM_GSM_CORE "qcom-gsm-core"
+OBJECT_DECLARE_SIMPLE_TYPE(QcomGsmCore, QCOM_GSM_CORE)
+
+#define GSM_CLOCKS_PER_QSYMBOL 12
+#define GSM_QSYMBOLS_PER_FRAME 5000
+#define GSM_CLOCKS_PER_FRAME (GSM_CLOCKS_PER_QSYMBOL * GSM_QSYMBOLS_PER_FRAME)
+/* The terminal count of a normal frame, 0x1387A, is two clocks before the end of the frame. */
+#define GSM_TERMINAL_COUNT_CLOCKS 2
+/* ODD_FRAME and QSYMBOL */
+#define GSM_QSYMBOL_COMPARE_BITS 15
+#define GSM_NO_IRQ UINT64_MAX
+
+struct QcomGsmCore {
+    SysBusDevice parent_obj;
+    MemoryRegion mmio;
+    DebugChannel dbg;
+    QcomClockGate clock_gate;
+    Clock *clock;
+    QEMUTimer *timer;
+    qemu_irq irq;
+
+    uint32_t hz;
+    int64_t base_ns;
+    uint64_t base_clocks;
+
+    uint64_t frame_start;
+    uint32_t frame_length;
+    bool is_odd_frame;
+    uint64_t irq_clocks;
+
+    uint32_t irq_config;
+    uint32_t micro_reset;
+    uint32_t a5_ctl;
+    uint32_t a5_count;
+    uint32_t a5_kc_hi;
+    uint32_t a5_kc_lo;
+    uint32_t gea_config;
+    uint32_t gea_kc_0;
+    uint32_t gea_kc_1;
+};
+
+static uint32_t gsm_core_get_prescale(uint32_t time) {
+    return (time & GSM_CORE_MICRO_GSM_TIME_RD_PRESCALE_TIME) >> GSM_CORE_MICRO_GSM_TIME_RD_PRESCALE_TIME_SHIFT;
+}
+
+static uint32_t gsm_core_time_to_clocks(uint32_t time) {
+    uint32_t qsymbol = (time & GSM_CORE_MICRO_GSM_TIME_RD_QSYMBOL) >> GSM_CORE_MICRO_GSM_TIME_RD_QSYMBOL_SHIFT;
+
+    return qsymbol * GSM_CLOCKS_PER_QSYMBOL + gsm_core_get_prescale(time);
+}
+
+/* Finds the first match after @now, which lies in the present frame. */
+static uint64_t gsm_core_find_match(QcomGsmCore *p, uint64_t now) {
+    if (gsm_core_get_prescale(p->irq_config) >= GSM_CLOCKS_PER_QSYMBOL)
+        return GSM_NO_IRQ;
+
+    uint32_t ignored_bits = (p->irq_config & GSM_CORE_MICRO_IRQ_CONFIG_RW_IGNORE_MSB) >>
+        GSM_CORE_MICRO_IRQ_CONFIG_RW_IGNORE_MSB_SHIFT;
+    uint32_t period = GSM_CLOCKS_PER_QSYMBOL << (GSM_QSYMBOL_COMPARE_BITS - MAX(ignored_bits, 1));
+    uint32_t first = gsm_core_time_to_clocks(p->irq_config) % period;
+    bool is_match_in_odd_frame = p->irq_config & GSM_CORE_MICRO_GSM_TIME_RD_ODD_FRAME;
+    bool is_match_in_this_frame = ignored_bits || p->is_odd_frame == is_match_in_odd_frame;
+    uint32_t clocks = now - p->frame_start;
+    uint32_t next = first;
+
+    if (clocks >= first)
+        next += ((clocks - first) / period + 1) * period;
+    if (is_match_in_this_frame && next < p->frame_length)
+        return p->frame_start + next;
+    if (first >= GSM_CLOCKS_PER_FRAME)
+        return GSM_NO_IRQ;
+
+    uint64_t next_frame_start = p->frame_start + p->frame_length;
+    if (!ignored_bits && is_match_in_this_frame)
+        next_frame_start += GSM_CLOCKS_PER_FRAME;
+    return next_frame_start + first;
+}
+
+static void gsm_core_schedule_irq(QcomGsmCore *p, uint64_t now) {
+    bool is_enabled = p->irq_config & GSM_CORE_MICRO_IRQ_CONFIG_RW_EN;
+
+    p->irq_clocks = is_enabled ? gsm_core_find_match(p, now) : GSM_NO_IRQ;
+    if (p->irq_clocks == GSM_NO_IRQ || !p->hz) {
+        timer_del(p->timer);
+        return;
+    }
+    timer_mod_ns(p->timer,
+        p->base_ns + muldiv64_round_up(p->irq_clocks - p->base_clocks, NANOSECONDS_PER_SECOND, p->hz));
+}
+
+static void gsm_core_advance_frame(QcomGsmCore *p, uint64_t now) {
+    if (now < p->frame_start + p->frame_length)
+        return;
+    p->frame_start += p->frame_length;
+    p->frame_length = GSM_CLOCKS_PER_FRAME;
+
+    uint64_t frames = (now - p->frame_start) / GSM_CLOCKS_PER_FRAME;
+    p->frame_start += frames * GSM_CLOCKS_PER_FRAME;
+    p->is_odd_frame ^= !(frames & 1);
+}
+
+/* Brings the frame and the interrupt up to the present time, which it returns in clocks. */
+static uint64_t gsm_core_update(QcomGsmCore *p) {
+    int64_t elapsed_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - p->base_ns;
+    uint64_t now = p->base_clocks + muldiv64(elapsed_ns, p->hz, NANOSECONDS_PER_SECOND);
+
+    gsm_core_advance_frame(p, now);
+    if (now >= p->irq_clocks) {
+        gsm_core_schedule_irq(p, now);
+        qemu_irq_pulse(p->irq);
+    }
+    return now;
+}
+
+static void gsm_core_handle_timer(void *opaque) {
+    gsm_core_update(opaque);
+}
+
+static uint32_t gsm_core_get_time(QcomGsmCore *p) {
+    uint32_t clocks = gsm_core_update(p) - p->frame_start;
+
+    return ((clocks % GSM_CLOCKS_PER_QSYMBOL) << GSM_CORE_MICRO_GSM_TIME_RD_PRESCALE_TIME_SHIFT) |
+        ((clocks / GSM_CLOCKS_PER_QSYMBOL) << GSM_CORE_MICRO_GSM_TIME_RD_QSYMBOL_SHIFT) |
+        (p->is_odd_frame ? GSM_CORE_MICRO_GSM_TIME_RD_ODD_FRAME : 0);
+}
+
+static void gsm_core_set_irq_config(QcomGsmCore *p, uint32_t value) {
+    uint64_t now = gsm_core_update(p);
+
+    p->irq_config = value;
+    gsm_core_schedule_irq(p, now);
+}
+
+static void gsm_core_adjust_frame(QcomGsmCore *p, uint32_t value) {
+    uint64_t now = gsm_core_update(p);
+    uint32_t length = GSM_CLOCKS_PER_FRAME;
+
+    if (value & GSM_CORE_GSM_TIME_TC_ADJ_CMD_EN)
+        length = gsm_core_time_to_clocks(value & GSM_CORE_GSM_TIME_TC_ADJ_CMD_TC) + GSM_TERMINAL_COUNT_CLOCKS;
+    if (now >= p->frame_start + length) {
+        DEBUG_GUEST_ERROR(&p->dbg, "the frame is already past the terminal count %05X\n", value);
+        return;
+    }
+    p->frame_length = length;
+    gsm_core_schedule_irq(p, now);
+}
+
+static void gsm_core_restart_time(QcomGsmCore *p) {
+    p->base_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    p->base_clocks = 0;
+    p->frame_start = 0;
+    p->frame_length = GSM_CLOCKS_PER_FRAME;
+    p->is_odd_frame = false;
+    gsm_core_schedule_irq(p, 0);
+}
+
+static void gsm_core_update_clock(QcomGsmCore *p) {
+    bool is_in_reset = p->micro_reset & GSM_CORE_MICRO_RESET_GSMCLK;
+    uint64_t now = gsm_core_update(p);
+
+    p->base_clocks = now;
+    p->base_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    p->hz = is_in_reset ? 0 : clock_get_hz(p->clock);
+    qcom_clock_gate_set_open(&p->clock_gate, clock_is_enabled(p->clock));
+    gsm_core_schedule_irq(p, now);
+}
+
+static void gsm_core_set_reset(QcomGsmCore *p, uint32_t value) {
+    p->micro_reset = value;
+    gsm_core_update_clock(p);
+    if (value & GSM_CORE_MICRO_RESET_GSMCLK)
+        gsm_core_restart_time(p);
+}
+
+static uint64_t gsm_core_io_read(void *opaque, hwaddr addr, unsigned _size) {
+    QcomGsmCore *p = opaque;
+
+    switch (addr) {
+        case GSM_CORE_MICRO_GSM_TIME_RD:
+            return gsm_core_get_time(p);
+        case GSM_CORE_MICRO_IRQ_CONFIG_RW:
+            return p->irq_config;
+        case GSM_CORE_MICRO_RESET:
+            return p->micro_reset;
+        case GSM_CORE_A5_CTL:
+            return p->a5_ctl;
+        case GSM_CORE_A5_COUNT:
+            return p->a5_count;
+        case GSM_CORE_A5_KC_HI:
+            return p->a5_kc_hi;
+        case GSM_CORE_A5_KC_LO:
+            return p->a5_kc_lo;
+        case GSM_CORE_GEA_CONFIG:
+            return p->gea_config;
+        case GSM_CORE_GEA_KC_1:
+            return p->gea_kc_1;
+        case GSM_CORE_GEA_KC_0:
+            return p->gea_kc_0;
+        default:
+            return 0;
+    }
+}
+
+static void gsm_core_io_write(void *opaque, hwaddr addr, uint64_t value, unsigned _size) {
+    QcomGsmCore *p = opaque;
+
+    switch (addr) {
+        case GSM_CORE_MICRO_IRQ_CONFIG_RW:
+            gsm_core_set_irq_config(p, value);
+            break;
+        case GSM_CORE_GSM_TIME_TC_ADJ_CMD:
+            gsm_core_adjust_frame(p, value);
+            break;
+        case GSM_CORE_GO_TO_SLEEP_CMD:
+            DEBUG_UNIMP(&p->dbg, "sleep\n");
+            break;
+        case GSM_CORE_MICRO_RESET:
+            gsm_core_set_reset(p, value);
+            break;
+        case GSM_CORE_A5_CTL:
+            p->a5_ctl = value;
+            break;
+        case GSM_CORE_A5_COUNT:
+            p->a5_count = value;
+            break;
+        case GSM_CORE_A5_KC_HI:
+            p->a5_kc_hi = value;
+            break;
+        case GSM_CORE_A5_KC_LO:
+            p->a5_kc_lo = value;
+            break;
+        case GSM_CORE_GEA_CONFIG:
+            p->gea_config = value;
+            if (value & GSM_CORE_GEA_CONFIG_START)
+                DEBUG_UNIMP(&p->dbg, "GEA cipher\n");
+            break;
+        case GSM_CORE_GEA_KC_1:
+            p->gea_kc_1 = value;
+            break;
+        case GSM_CORE_GEA_KC_0:
+            p->gea_kc_0 = value;
+            break;
+        default:
+            break;
+    }
+}
+
+static const MemoryRegionOps gsm_core_io_ops = {
+    .read = gsm_core_io_read,
+    .write = gsm_core_io_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = {
+        .min_access_size = 1,
+        .max_access_size = 4,
+    },
+};
+
+static void gsm_core_handle_clock(void *opaque, ClockEvent _event) {
+    QcomGsmCore *p = opaque;
+
+    if (DEVICE(p)->realized)
+        gsm_core_update_clock(p);
+}
+
+static void gsm_core_init(Object *obj) {
+    QcomGsmCore *p = QCOM_GSM_CORE(obj);
+
+    memory_region_init_io(&p->mmio, obj, &gsm_core_io_ops, p, TYPE_QCOM_GSM_CORE, GSM_CORE_IO_SIZE);
+    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
+    sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq);
+    p->clock = qdev_init_clock_in(DEVICE(obj), "GSM_CLK", gsm_core_handle_clock, p, ClockUpdate);
+    p->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gsm_core_handle_timer, p);
+}
+
+static void gsm_core_realize(DeviceState *dev, Error **_errp) {
+    QcomGsmCore *p = QCOM_GSM_CORE(dev);
+
+    debug_channel_init_device_regs(&p->dbg, dev, &qcom_gsm_core_debug_regs);
+    debug_channel_attach_mr(&p->dbg, &p->mmio, 0);
+    qcom_clock_gate_init(&p->clock_gate, &p->dbg, &p->mmio, p->clock, HWADDR_MAX);
+}
+
+static void gsm_core_finalize(Object *obj) {
+    timer_free(QCOM_GSM_CORE(obj)->timer);
+}
+
+static void gsm_core_reset(DeviceState *dev) {
+    QcomGsmCore *p = QCOM_GSM_CORE(dev);
+
+    p->irq_config = 0;
+    p->a5_ctl = 0;
+    p->a5_count = 0;
+    p->a5_kc_hi = 0;
+    p->a5_kc_lo = 0;
+    p->gea_config = 0;
+    p->gea_kc_0 = 0;
+    p->gea_kc_1 = 0;
+    gsm_core_restart_time(p);
+    gsm_core_set_reset(p, GSM_CORE_MICRO_RESET_GSMCLK | GSM_CORE_MICRO_RESET_MDSPCLK |
+        GSM_CORE_MICRO_RESET_ENCRYPTCLK);
+}
+
+static void gsm_core_class_init(ObjectClass *klass, const void *_data) {
+    DeviceClass *dc = DEVICE_CLASS(klass);
+
+    dc->realize = gsm_core_realize;
+    device_class_set_legacy_reset(dc, gsm_core_reset);
+}
+
+static const TypeInfo gsm_core_types[] = {
+    {
+        .name = TYPE_QCOM_GSM_CORE,
+        .parent = TYPE_SYS_BUS_DEVICE,
+        .instance_size = sizeof(QcomGsmCore),
+        .instance_init = gsm_core_init,
+        .instance_finalize = gsm_core_finalize,
+        .class_init = gsm_core_class_init,
+    },
+};
+
+DEFINE_TYPES(gsm_core_types)

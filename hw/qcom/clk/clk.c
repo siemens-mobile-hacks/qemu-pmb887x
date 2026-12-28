@@ -26,6 +26,7 @@ struct QcomClk {
     Clock *uart_clk;
     Clock *sbi_clk;
     Clock *hkadc_clk;
+    Clock *gsm_clk;
 
     uint32_t pll0_mode;
     uint32_t pll0_lmn;
@@ -44,6 +45,7 @@ struct QcomClk {
     uint32_t clk_en2;
     uint32_t unk108;
     uint32_t gsm_clk_0;
+    uint32_t gsm_clk_1;
     uint32_t pcm_clk_ctl;
     uint32_t uart_clk_sel;
     uint32_t hkadc_clk_ctl;
@@ -118,6 +120,17 @@ static uint64_t clk_get_hkadc_clk_hz(QcomClk *p) {
     return clock_get_hz(p->tcxo) / CLK_HKADC_DIVIDER;
 }
 
+static uint64_t clk_get_gsm_clk_hz(QcomClk *p) {
+    if (!(p->msm_clk_ena0 & CLK_MSM_CLK_ENA0_GSM_MN) || (p->gsm_clk_0 & CLK_GSM_CLK_0_RESET))
+        return 0;
+
+    uint32_t m = (p->gsm_clk_1 & CLK_GSM_CLK_1_M) >> CLK_GSM_CLK_1_M_SHIFT;
+    uint32_t n_minus_m = (~p->gsm_clk_1 & CLK_GSM_CLK_1_N_M_INV) >> CLK_GSM_CLK_1_N_M_INV_SHIFT;
+    if (!m)
+        return 0;
+    return muldiv64(clk_get_pll_hz(p, p->pll0_mode, p->pll0_lmn), m, m + n_minus_m);
+}
+
 static void clk_set_clock(QcomClk *p, Clock *clock, uint64_t hz) {
     if (clock_get_hz(clock) == hz)
         return;
@@ -134,6 +147,7 @@ static void clk_update_clocks(QcomClk *p) {
     clk_set_clock(p, p->uart_clk, clk_get_uart_clk_hz(p));
     clk_set_clock(p, p->sbi_clk, clk_get_sbi_clk_hz(p));
     clk_set_clock(p, p->hkadc_clk, clk_get_hkadc_clk_hz(p));
+    clk_set_clock(p, p->gsm_clk, clk_get_gsm_clk_hz(p));
 }
 
 static void clk_apply_arm_clk(QcomClk *p) {
@@ -186,6 +200,8 @@ static uint64_t clk_io_read(void *opaque, hwaddr addr, unsigned _size) {
             return (p->msm_clk_ena0 & CLK_MSM_CLK_ENA0_GPS_0) ? 0 : CLK_GPS_CLK_STATUS_STOPPED;
         case CLK_GSM_CLK_0:
             return p->gsm_clk_0;
+        case CLK_GSM_CLK_1:
+            return p->gsm_clk_1;
         case CLK_PCM_CLK_CTL:
             return p->pcm_clk_ctl;
         case CLK_UART_CLK_SEL:
@@ -255,6 +271,11 @@ static void clk_io_write(void *opaque, hwaddr addr, uint64_t value, unsigned _si
             break;
         case CLK_GSM_CLK_0:
             p->gsm_clk_0 = value;
+            clk_update_clocks(p);
+            break;
+        case CLK_GSM_CLK_1:
+            p->gsm_clk_1 = value;
+            clk_update_clocks(p);
             break;
         case CLK_PCM_CLK_CTL:
             p->pcm_clk_ctl = value;
@@ -298,6 +319,7 @@ static void clk_init(Object *obj) {
     p->uart_clk = qdev_init_clock_out(dev, "UART_CLK");
     p->sbi_clk = qdev_init_clock_out(dev, "SBI_CLK");
     p->hkadc_clk = qdev_init_clock_out(dev, "HKADC_CLK");
+    p->gsm_clk = qdev_init_clock_out(dev, "GSM_CLK");
 }
 
 static void clk_realize(DeviceState *dev, Error **_errp) {
@@ -325,6 +347,7 @@ static void clk_reset(DeviceState *dev) {
     p->clk_en2 = 0;
     p->unk108 = 0;
     p->gsm_clk_0 = 0;
+    p->gsm_clk_1 = 0;
     p->pcm_clk_ctl = 0;
     p->uart_clk_sel = 0;
     p->hkadc_clk_ctl = 0;

@@ -196,8 +196,10 @@
 #define CLK_MSM_CLK_ENA0_MODEM_SHIFT                    12
 #define CLK_MSM_CLK_ENA0_WCDMA                          (0x3 << 14)      // Layer 1 of WCDMA
 #define CLK_MSM_CLK_ENA0_WCDMA_SHIFT                    14
-#define CLK_MSM_CLK_ENA0_GSM                            (0x3 << 16)      // GSM core; bit 16 also lets the software skip clocks of the GSM M/N counter
-#define CLK_MSM_CLK_ENA0_GSM_SHIFT                      16
+#define CLK_MSM_CLK_ENA0_GSM_MN                         (1 << 16)        // M/N counter of the GSM clock; off while the firmware changes the counter
+#define CLK_MSM_CLK_ENA0_GSM_MN_SHIFT                   16
+#define CLK_MSM_CLK_ENA0_GSM                            (1 << 17)        // GSM core, together with GSM_MN
+#define CLK_MSM_CLK_ENA0_GSM_SHIFT                      17
 #define CLK_MSM_CLK_ENA0_MDSP                           (1 << 18)        // Modem DSP
 #define CLK_MSM_CLK_ENA0_MDSP_SHIFT                     18
 #define CLK_MSM_CLK_ENA0_ADSP                           (1 << 20)        // Application DSP

@@ -7,6 +7,8 @@ static const int msm6250_nand_irqs[] = { 33, 34 };
 
 static const int msm6250_sleep_irqs[] = { 0, 1, 2, 3 };
 
+static const int msm6250_gsm_core_irqs[] = { 20 };
+
 static const int msm6250_gpio1_irqs[] = { 23 };
 
 static const int msm6250_uart1_irqs[] = { 19 };
@@ -16,20 +18,21 @@ static const int msm6250_uart2_irqs[] = { 28 };
 static const int msm6250_uart3_irqs[] = { 19 };
 
 static const Msm6250ChipModule msm6250_modules[] = {
-    { "GPIO2",      "qcom-gpio2",       0x00000000, 0x48000000, msm6250_gpio2_irqs, ARRAY_SIZE(msm6250_gpio2_irqs) },
-    { "EBI",        "qcom-ebi",         0x00000000, 0x60000000, NULL,               0 },
-    { "MPMC",       "pl172-mpmc",       0x07141172, 0x63800000, NULL,               0 },
-    { "NAND",       "qcom-nand",        0x00000000, 0x64000000, msm6250_nand_irqs,  ARRAY_SIZE(msm6250_nand_irqs) },
-    { "SLEEP",      "qcom-sleep",       0x00000000, 0x80003400, msm6250_sleep_irqs, ARRAY_SIZE(msm6250_sleep_irqs) },
-    { "MISC",       "qcom-misc",        0x00000000, 0x84000100, NULL,               0 },
-    { "GPIO1",      "qcom-gpio1",       0x00000000, 0x84000120, msm6250_gpio1_irqs, ARRAY_SIZE(msm6250_gpio1_irqs) },
-    { "INTC",       "qcom-intc",        0x00000000, 0x84000240, NULL,               0 },
-    { "UART1",      "qcom-uart",        0x00000000, 0x84000C00, msm6250_uart1_irqs, ARRAY_SIZE(msm6250_uart1_irqs) },
-    { "UART2",      "qcom-uart",        0x00000000, 0x84000C80, msm6250_uart2_irqs, ARRAY_SIZE(msm6250_uart2_irqs) },
-    { "SBI",        "qcom-sbi",         0x00000000, 0x84000D00, NULL,               0 },
-    { "UART3",      "qcom-uart",        0x00000000, 0x84000D40, msm6250_uart3_irqs, ARRAY_SIZE(msm6250_uart3_irqs) },
-    { "CLK",        "qcom-clk",         0x00000000, 0x84001300, NULL,               0 },
-    { "TIMETICK",   "qcom-timetick",    0x00000000, 0x8403F400, NULL,               0 },
+    { "GPIO2",      "qcom-gpio2",       0x00000000, 0x48000000, msm6250_gpio2_irqs,     ARRAY_SIZE(msm6250_gpio2_irqs) },
+    { "EBI",        "qcom-ebi",         0x00000000, 0x60000000, NULL,                   0 },
+    { "MPMC",       "pl172-mpmc",       0x07141172, 0x63800000, NULL,                   0 },
+    { "NAND",       "qcom-nand",        0x00000000, 0x64000000, msm6250_nand_irqs,      ARRAY_SIZE(msm6250_nand_irqs) },
+    { "SLEEP",      "qcom-sleep",       0x00000000, 0x80003400, msm6250_sleep_irqs,     ARRAY_SIZE(msm6250_sleep_irqs) },
+    { "GSM_CORE",   "qcom-gsm-core",    0x00000000, 0x80003800, msm6250_gsm_core_irqs,  ARRAY_SIZE(msm6250_gsm_core_irqs) },
+    { "MISC",       "qcom-misc",        0x00000000, 0x84000100, NULL,                   0 },
+    { "GPIO1",      "qcom-gpio1",       0x00000000, 0x84000120, msm6250_gpio1_irqs,     ARRAY_SIZE(msm6250_gpio1_irqs) },
+    { "INTC",       "qcom-intc",        0x00000000, 0x84000240, NULL,                   0 },
+    { "UART1",      "qcom-uart",        0x00000000, 0x84000C00, msm6250_uart1_irqs,     ARRAY_SIZE(msm6250_uart1_irqs) },
+    { "UART2",      "qcom-uart",        0x00000000, 0x84000C80, msm6250_uart2_irqs,     ARRAY_SIZE(msm6250_uart2_irqs) },
+    { "SBI",        "qcom-sbi",         0x00000000, 0x84000D00, NULL,                   0 },
+    { "UART3",      "qcom-uart",        0x00000000, 0x84000D40, msm6250_uart3_irqs,     ARRAY_SIZE(msm6250_uart3_irqs) },
+    { "CLK",        "qcom-clk",         0x00000000, 0x84001300, NULL,                   0 },
+    { "TIMETICK",   "qcom-timetick",    0x00000000, 0x8403F400, NULL,                   0 },
 };
 
 static const Msm6250ChipPinFunction msm6250_pin_functions[] = {

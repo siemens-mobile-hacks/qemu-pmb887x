@@ -117,6 +117,7 @@ static const DebugRegField clk_msm_clk_ena0_fields[] = {
     {"GPS_1",       CLK_MSM_CLK_ENA0_GPS_1,     CLK_MSM_CLK_ENA0_GPS_1_SHIFT,       NULL,   0},
     {"MODEM",       CLK_MSM_CLK_ENA0_MODEM,     CLK_MSM_CLK_ENA0_MODEM_SHIFT,       NULL,   0},
     {"WCDMA",       CLK_MSM_CLK_ENA0_WCDMA,     CLK_MSM_CLK_ENA0_WCDMA_SHIFT,       NULL,   0},
+    {"GSM_MN",      CLK_MSM_CLK_ENA0_GSM_MN,    CLK_MSM_CLK_ENA0_GSM_MN_SHIFT,      NULL,   0},
     {"GSM",         CLK_MSM_CLK_ENA0_GSM,       CLK_MSM_CLK_ENA0_GSM_SHIFT,         NULL,   0},
     {"MDSP",        CLK_MSM_CLK_ENA0_MDSP,      CLK_MSM_CLK_ENA0_MDSP_SHIFT,        NULL,   0},
     {"ADSP",        CLK_MSM_CLK_ENA0_ADSP,      CLK_MSM_CLK_ENA0_ADSP_SHIFT,        NULL,   0},
