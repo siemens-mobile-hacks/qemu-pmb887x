@@ -1,18 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
-#include "qapi/error.h"
-#include "hw/core/sysbus.h"
-#include "system/memory.h"
 #include "hw/core/qdev-properties.h"
-#include "hw/char/uart-bus.h"
 #include "qemu/timer.h"
 
 #include "regs.h"
 #include "hw/ifx/mod.h"
-#include "qemu/fifo32.h"
-
-#define TYPE_IFX_USART  "ifx-usart"
-OBJECT_DECLARE_SIMPLE_TYPE(IfxUsart, IFX_USART)
+#include "usart-kernel.h"
 
 #define USART_FIFO_SIZE         8
 #define USART_AUTOBAUD_RATE 115200
@@ -28,94 +21,12 @@ OBJECT_DECLARE_SIMPLE_TYPE(IfxUsart, IFX_USART)
     USART_ABSTAT_SCCDET | USART_ABSTAT_DETWAIT)
 #define USART_CON_HARDWARE_MODIFIED_MASK    (USART_CON_REN | USART_CON_PE | USART_CON_FE | USART_CON_OE)
 
-enum UsartIrq {
-    USART_IRQ_TX,
-    USART_IRQ_TBUF,
-    USART_IRQ_RX,
-    USART_IRQ_ERR,
-    USART_IRQ_ABSTART,
-    USART_IRQ_ABDET,
-    USART_IRQ_CTS,
-    USART_IRQ_TMO,
-    USART_IRQ_NR
-};
+static void usart_tx_start(IfxUsartKernel *p);
+static void usart_update_rate(IfxUsartKernel *p);
+static void usart_start_clocked_reception(IfxUsartKernel *p);
 
-struct IfxUsart {
-    SysBusDevice parent_obj;
-    MemoryRegion mmio;
-    DebugChannel dbg;
-    uint32_t revision;
-
-    IfxClc clc;
-    IfxSrb srb;
-    qemu_irq irq[USART_IRQ_NR];
-
-    QEMUTimer *tx_timer;
-    QEMUTimer *tmo_timer;
-    int64_t tmo_remaining_ns;
-    QEMUTimer *break_timer;
-    int64_t tx_data_end_ns;
-    int64_t tx_frame_end_ns;
-    int64_t rx_end_ns;
-    int64_t tx_stopped_ns;
-    uint64_t tx_millibaud;
-    bool is_tx_running;
-    bool is_tx_busy;
-    bool is_tx_stalled;
-    bool is_tx_looped;
-    bool is_rx_pending;
-    bool autobaud_pending;
-    bool cts_input_active;
-    bool rxd_level;
-    bool is_break_level;
-
-    UARTBus uart;
-
-    Fifo32 tx_fifo_buffered;
-    Fifo32 rx_fifo_buffered;
-
-    Fifo32 tx_fifo_single;
-    Fifo32 rx_fifo_single;
-
-    uint16_t tx_frame;
-    uint16_t rx_frame;
-
-    Fifo32 *rx_fifo;
-    Fifo32 *tx_fifo;
-
-    uint32_t pisel;
-    uint32_t con;
-    uint32_t bg;
-    uint32_t fdv;
-    uint32_t pmw;
-    uint16_t txb;
-    uint32_t abcon;
-    uint32_t abstat;
-    uint32_t rxfcon;
-    uint32_t txfcon;
-    uint32_t whbcon;
-    uint32_t fccon;
-    uint32_t fcstat;
-    uint32_t tmo;
-    uint32_t dma_control;
-
-    qemu_irq gpio_txd;
-    qemu_irq gpio_rts;
-
-    int dmac_tx_clr;
-    int dmac_rx_clr;
-
-    qemu_irq dmac_tx_breq;
-    qemu_irq dmac_rx_breq;
-};
-
-static void usart_update_state(IfxUsart *p);
-static void usart_tx_start(IfxUsart *p);
-static void usart_update_rate(IfxUsart *p);
-static void usart_start_clocked_reception(IfxUsart *p);
-
-static uint64_t usart_get_millibaud(IfxUsart *p) {
-    uint64_t frequency = ifx_clc_get_hz(&p->clc);
+static uint64_t usart_get_millibaud(IfxUsartKernel *p) {
+    uint64_t frequency = p->klass->get_clock_hz(p);
     uint64_t reload = (p->bg & 0x1FFF) + 1;
     uint64_t numerator = frequency;
     uint64_t denominator;
@@ -132,7 +43,7 @@ static uint64_t usart_get_millibaud(IfxUsart *p) {
     return numerator * 1000 / denominator;
 }
 
-static uint32_t usart_get_baud_rate(IfxUsart *p) {
+static uint32_t usart_get_baud_rate(IfxUsartKernel *p) {
     return usart_get_millibaud(p) / 1000;
 }
 
@@ -140,7 +51,7 @@ static int64_t usart_samples_to_ns(uint64_t samples, uint64_t millibaud) {
     return samples * (USART_PICOSECONDS_PER_SECOND / USART_SAMPLES_PER_BIT) / millibaud;
 }
 
-static int64_t usart_baud_ticks_to_ns(IfxUsart *p, uint64_t ticks) {
+static int64_t usart_baud_ticks_to_ns(IfxUsartKernel *p, uint64_t ticks) {
     uint64_t millibaud = usart_get_millibaud(p);
     if (millibaud == 0)
         return 0;
@@ -148,15 +59,15 @@ static int64_t usart_baud_ticks_to_ns(IfxUsart *p, uint64_t ticks) {
     return MAX(1, usart_samples_to_ns(ticks * USART_SAMPLES_PER_BIT, millibaud));
 }
 
-static bool usart_is_synchronous(IfxUsart *p) {
+static bool usart_is_synchronous(IfxUsartKernel *p) {
     return (p->con & USART_CON_M) == USART_CON_M_SYNC_8BIT;
 }
 
-static uint32_t usart_stop_bits(IfxUsart *p) {
+static uint32_t usart_stop_bits(IfxUsartKernel *p) {
     return !usart_is_synchronous(p) && (p->con & USART_CON_STP) != 0 ? 2 : 1;
 }
 
-static uint32_t usart_frame_bits(IfxUsart *p) {
+static uint32_t usart_frame_bits(IfxUsartKernel *p) {
     uint32_t mode = (p->con & USART_CON_M);
     if (mode == USART_CON_M_SYNC_8BIT)
         return 8 + usart_stop_bits(p);
@@ -171,15 +82,15 @@ static uint32_t usart_frame_bits(IfxUsart *p) {
     return 1 + data_bits + usart_stop_bits(p);
 }
 
-static bool usart_is_rx_fifo_enabled(IfxUsart *p) {
+static bool usart_is_rx_fifo_enabled(IfxUsartKernel *p) {
     return (p->rxfcon & USART_RXFCON_RXFEN) != 0;
 }
 
-static bool usart_is_tx_fifo_enabled(IfxUsart *p) {
+static bool usart_is_tx_fifo_enabled(IfxUsartKernel *p) {
     return (p->txfcon & USART_TXFCON_TXFEN) != 0;
 }
 
-static void usart_rx_fifo_config(IfxUsart *p, uint32_t value) {
+static void usart_rx_fifo_config(IfxUsartKernel *p, uint32_t value) {
     bool old_fifo_enabled = (p->rxfcon & USART_RXFCON_RXFEN) != 0;
     bool new_fifo_enabled = (value & USART_RXFCON_RXFEN) != 0;
     if (old_fifo_enabled != new_fifo_enabled) {
@@ -187,10 +98,10 @@ static void usart_rx_fifo_config(IfxUsart *p, uint32_t value) {
         fifo32_reset(p->rx_fifo);
     }
     p->rxfcon = value;
-    usart_update_state(p);
+    ifx_usart_kernel_update(p);
 }
 
-static void usart_tx_fifo_config(IfxUsart *p, uint32_t value) {
+static void usart_tx_fifo_config(IfxUsartKernel *p, uint32_t value) {
     bool old_fifo_enabled = (p->txfcon & USART_TXFCON_TXFEN) != 0;
     bool new_fifo_enabled = (value & USART_TXFCON_TXFEN) != 0;
     if (old_fifo_enabled != new_fifo_enabled) {
@@ -201,13 +112,13 @@ static void usart_tx_fifo_config(IfxUsart *p, uint32_t value) {
     bool old_transparent_mode = (p->txfcon & USART_TXFCON_TXTMEN) != 0 && old_fifo_enabled;
     bool new_transparent_mode = (value & USART_TXFCON_TXTMEN) != 0 && new_fifo_enabled;
     if (!old_transparent_mode && new_transparent_mode)
-        ifx_srb_set_isr(&p->srb, USART_ISR_TB);
+        p->klass->raise_event(p, USART_EVENT_TBUF);
 
     p->txfcon = value;
-    usart_update_state(p);
+    ifx_usart_kernel_update(p);
 }
 
-static bool usart_tb_irq(IfxUsart *p) {
+static bool usart_tb_irq(IfxUsartKernel *p) {
     if (usart_is_tx_fifo_enabled(p)) {
         if ((p->txfcon & USART_TXFCON_TXTMEN))
             return !fifo32_is_full(p->tx_fifo);
@@ -218,7 +129,7 @@ static bool usart_tb_irq(IfxUsart *p) {
     return fifo32_is_empty(p->tx_fifo);
 }
 
-static bool usart_tx_irq(IfxUsart *p) {
+static bool usart_tx_irq(IfxUsartKernel *p) {
     if (usart_is_tx_fifo_enabled(p)) {
         if ((p->txfcon & USART_TXFCON_TXTMEN))
             return true;
@@ -229,7 +140,7 @@ static bool usart_tx_irq(IfxUsart *p) {
     return fifo32_is_empty(p->tx_fifo);
 }
 
-static bool usart_rx_irq(IfxUsart *p) {
+bool ifx_usart_kernel_has_receive_level(IfxUsartKernel *p) {
     if (usart_is_rx_fifo_enabled(p)) {
         if ((p->rxfcon & USART_RXFCON_RXTMEN))
             return !fifo32_is_empty(p->rx_fifo);
@@ -240,20 +151,12 @@ static bool usart_rx_irq(IfxUsart *p) {
     return !fifo32_is_empty(p->rx_fifo);
 }
 
-static void usart_handle_dma(IfxUsart *p) {
-    bool tx_request = !p->dmac_tx_clr && (p->dma_control & USART_DMAE_TX) && fifo32_is_empty(p->tx_fifo);
-    bool rx_request = !p->dmac_rx_clr && (p->dma_control & USART_DMAE_RX) && usart_rx_irq(p);
-
-    qemu_set_irq(p->dmac_tx_breq, tx_request);
-    qemu_set_irq(p->dmac_rx_breq, rx_request);
-}
-
 static void usart_tmo_timer_expire(void *opaque) {
-    IfxUsart *p = opaque;
-    ifx_srb_set_isr(&p->srb, USART_ISR_TMO);
+    IfxUsartKernel *p = opaque;
+    p->klass->raise_event(p, USART_EVENT_TMO);
 }
 
-static bool usart_rts_is_active(IfxUsart *p) {
+static bool usart_rts_is_active(IfxUsartKernel *p) {
     if ((p->fccon & USART_FCCON_RTSEN) == 0)
         return (p->fccon & USART_FCCON_RTS) != 0;
     if (!usart_is_rx_fifo_enabled(p))
@@ -263,20 +166,20 @@ static bool usart_rts_is_active(IfxUsart *p) {
     return fifo32_num_used(p->rx_fifo) < trigger;
 }
 
-static bool usart_cts_is_active(IfxUsart *p) {
+static bool usart_cts_is_active(IfxUsartKernel *p) {
     bool is_async = (p->con & USART_CON_M) != USART_CON_M_SYNC_8BIT;
     if (is_async && (p->con & USART_CON_LB) != 0)
         return usart_rts_is_active(p);
     return p->cts_input_active;
 }
 
-static bool usart_cts_allows_transmit(IfxUsart *p) {
+static bool usart_cts_allows_transmit(IfxUsartKernel *p) {
     if ((p->con & USART_CON_M) == USART_CON_M_SYNC_8BIT)
         return true;
     return (p->fccon & USART_FCCON_CTSEN) == 0 || usart_cts_is_active(p);
 }
 
-static void usart_flow_control_update(IfxUsart *p) {
+static void usart_flow_control_update(IfxUsartKernel *p) {
     bool old_cts_active = (p->fcstat & USART_FCSTAT_CTS) != 0;
     bool rts_active = usart_rts_is_active(p);
     bool cts_active = usart_cts_is_active(p);
@@ -288,19 +191,19 @@ static void usart_flow_control_update(IfxUsart *p) {
         p->fcstat &= ~USART_FCSTAT_CTS;
     }
 
-    if (ifx_clc_is_enabled(&p->clc) && cts_active != old_cts_active)
-        ifx_srb_set_isr(&p->srb, USART_ISR_CTS);
+    if (cts_active != old_cts_active)
+        p->klass->raise_event(p, USART_EVENT_CTS);
 
     if (!p->is_tx_busy && !fifo32_is_empty(p->tx_fifo))
         usart_tx_start(p);
 }
 
-static void usart_update_txd(IfxUsart *p) {
+static void usart_update_txd(IfxUsartKernel *p) {
     bool is_inverted = (p->abcon & USART_ABCON_TXINV) != 0;
     qemu_set_irq(p->gpio_txd, p->is_tx_busy == is_inverted);
 }
 
-static void usart_update_state(IfxUsart *p) {
+void ifx_usart_kernel_update(IfxUsartKernel *p) {
     if (usart_is_rx_fifo_enabled(p)) {
         if ((p->rxfcon & USART_RXFCON_RXFFLU)) {
             fifo32_reset(p->rx_fifo);
@@ -312,7 +215,7 @@ static void usart_update_state(IfxUsart *p) {
         if ((p->txfcon & USART_TXFCON_TXFFLU)) {
             fifo32_reset(p->tx_fifo);
             p->txfcon &= ~USART_TXFCON_TXFFLU;
-            ifx_srb_set_isr(&p->srb, USART_ISR_TB);
+            p->klass->raise_event(p, USART_EVENT_TBUF);
         }
     }
 
@@ -340,18 +243,19 @@ static void usart_update_state(IfxUsart *p) {
         p->whbcon = 0;
     }
 
+    usart_update_rate(p);
     usart_start_clocked_reception(p);
     usart_flow_control_update(p);
     uart_bus_accept_input(&p->uart);
 }
 
-static uint8_t usart_get_parity_bit(IfxUsart *p, uint8_t value) {
+static uint8_t usart_get_parity_bit(IfxUsartKernel *p, uint8_t value) {
     bool is_odd_data = (ctpop8(value) % 2) != 0;
     bool is_odd_parity = (p->con & USART_CON_ODD) != 0;
     return is_odd_data != is_odd_parity ? 1 : 0;
 }
 
-static bool usart_is_parity_valid(IfxUsart *p, uint16_t value) {
+static bool usart_is_parity_valid(IfxUsartKernel *p, uint16_t value) {
     switch (p->con & USART_CON_M) {
         case USART_CON_M_ASYNC_PARITY_7BIT:
             return extract32(value, 7, 1) == usart_get_parity_bit(p, value & 0x7F);
@@ -364,12 +268,12 @@ static bool usart_is_parity_valid(IfxUsart *p, uint16_t value) {
     }
 }
 
-static void usart_raise_error(IfxUsart *p, uint32_t flag) {
+static void usart_raise_error(IfxUsartKernel *p, uint32_t flag) {
     p->con |= flag;
-    ifx_srb_set_isr(&p->srb, USART_ISR_ERR);
+    p->klass->raise_event(p, USART_EVENT_ERR);
 }
 
-static void usart_receive_character(IfxUsart *p, uint16_t value, bool is_framing_valid, int64_t frame_end_ns) {
+static void usart_receive_character(IfxUsartKernel *p, uint16_t value, bool is_framing_valid, int64_t frame_end_ns) {
     bool is_transparent = usart_is_rx_fifo_enabled(p) && (p->rxfcon & USART_RXFCON_RXTMEN) != 0;
     bool is_first_character = fifo32_is_empty(p->rx_fifo);
 
@@ -395,18 +299,24 @@ static void usart_receive_character(IfxUsart *p, uint16_t value, bool is_framing
 
     usart_flow_control_update(p);
 
-    bool is_requested = is_transparent ? is_first_character : usart_rx_irq(p);
+    bool is_requested = is_transparent ? is_first_character : ifx_usart_kernel_has_receive_level(p);
     if (is_requested)
-        ifx_srb_set_isr(&p->srb, USART_ISR_RX);
+        p->klass->raise_event(p, USART_EVENT_RX);
 
-    usart_handle_dma(p);
+    p->klass->update_dma(p);
 }
 
 static bool usart_get_wire_bit(uint8_t byte, uint32_t position) {
     return position >= USART_WIRE_STOP_BIT || (((uint32_t) byte << 1) & BIT(position)) != 0;
 }
 
-static void usart_receive_wire_frame(IfxUsart *p, uint8_t byte, uint32_t baud, uint32_t rate, int64_t frame_end_ns) {
+static void usart_receive_wire_frame(
+    IfxUsartKernel *p,
+    uint8_t byte,
+    uint32_t baud,
+    uint32_t rate,
+    int64_t frame_end_ns
+) {
     uint32_t data_bits = usart_frame_bits(p) - usart_stop_bits(p) - 1;
     uint32_t position = 0;
 
@@ -428,7 +338,7 @@ static void usart_receive_wire_frame(IfxUsart *p, uint8_t byte, uint32_t baud, u
     }
 }
 
-static bool usart_autobaud_receive(IfxUsart *p, uint8_t value) {
+static bool usart_autobaud_receive(IfxUsartKernel *p, uint8_t value) {
     if (!(p->abcon & USART_ABCON_ABEN))
         return false;
 
@@ -443,7 +353,7 @@ static bool usart_autobaud_receive(IfxUsart *p, uint8_t value) {
         if ((p->abcon & (USART_ABCON_ABDETEN | USART_ABCON_FCDETEN)) ==
             (USART_ABCON_ABDETEN | USART_ABCON_FCDETEN)) {
             p->autobaud_pending = true;
-            ifx_srb_set_isr(&p->srb, USART_ISR_ABDET);
+            p->klass->raise_event(p, USART_EVENT_ABDET);
         }
         return true;
     }
@@ -452,7 +362,7 @@ static bool usart_autobaud_receive(IfxUsart *p, uint8_t value) {
     if ((lowercase && value != 't') || (!lowercase && value != 'T'))
         return true;
 
-    uint64_t divider_frequency = ifx_clc_get_hz(&p->clc) * (p->fdv ? p->fdv : USART_FDV_SCALE) / USART_FDV_SCALE;
+    uint64_t divider_frequency = p->klass->get_clock_hz(p) * (p->fdv ? p->fdv : USART_FDV_SCALE) / USART_FDV_SCALE;
     uint64_t baud_divider = 16 * USART_AUTOBAUD_RATE;
     uint64_t reload = (divider_frequency + baud_divider / 2) / baud_divider;
     p->abstat = lowercase ? USART_ABSTAT_SCSDET : USART_ABSTAT_SCCDET;
@@ -465,25 +375,25 @@ static bool usart_autobaud_receive(IfxUsart *p, uint8_t value) {
     usart_update_rate(p);
     if (p->abcon & USART_ABCON_ABDETEN) {
         p->autobaud_pending = true;
-        ifx_srb_set_isr(&p->srb, USART_ISR_ABDET);
+        p->klass->raise_event(p, USART_EVENT_ABDET);
     }
 
     return true;
 }
 
 static void usart_rx_start(DeviceState *dev, uint8_t _byte, int64_t _frame_end_ns) {
-    IfxUsart *p = IFX_USART(dev);
+    IfxUsartKernel *p = IFX_USART_KERNEL(dev);
     uint32_t required = USART_ABCON_ABEN | USART_ABCON_ABDETEN | USART_ABCON_ABSTEN;
     if ((p->abcon & required) != required || !(p->abstat & USART_ABSTAT_DETWAIT))
         return;
-    if ((p->con & USART_CON_LB) || !(p->con & USART_CON_CON_R) || !ifx_clc_get_hz(&p->clc))
+    if ((p->con & USART_CON_LB) || !(p->con & USART_CON_CON_R) || !p->klass->get_clock_hz(p))
         return;
 
-    ifx_srb_set_isr(&p->srb, USART_ISR_ABSTART);
+    p->klass->raise_event(p, USART_EVENT_ABSTART);
 }
 
 static void usart_uart_receive(DeviceState *dev, uint8_t byte, uint32_t baud, int64_t frame_end_ns) {
-    IfxUsart *p = IFX_USART(dev);
+    IfxUsartKernel *p = IFX_USART_KERNEL(dev);
     if ((p->con & USART_CON_LB) || !(p->con & USART_CON_CON_R) || (p->abcon & USART_ABCON_RXINV))
         return;
 
@@ -503,8 +413,8 @@ static void usart_uart_receive(DeviceState *dev, uint8_t byte, uint32_t baud, in
 }
 
 static int64_t usart_rx_frame_ns(DeviceState *dev) {
-    IfxUsart *p = IFX_USART(dev);
-    if (!ifx_clc_get_hz(&p->clc) || p->autobaud_pending)
+    IfxUsartKernel *p = IFX_USART_KERNEL(dev);
+    if (!p->klass->get_clock_hz(p) || p->autobaud_pending)
         return 0;
     if (p->abcon & USART_ABCON_ABEN)
         return muldiv64(USART_AUTOBAUD_FRAME_BITS, NANOSECONDS_PER_SECOND, USART_AUTOBAUD_RATE);
@@ -513,13 +423,13 @@ static int64_t usart_rx_frame_ns(DeviceState *dev) {
     return usart_baud_ticks_to_ns(p, usart_frame_bits(p));
 }
 
-static void usart_start_reception(IfxUsart *p, uint16_t frame, int64_t end_ns) {
+static void usart_start_reception(IfxUsartKernel *p, uint16_t frame, int64_t end_ns) {
     p->rx_frame = frame;
     p->rx_end_ns = end_ns;
     p->is_rx_pending = true;
 }
 
-static int64_t usart_get_bit_edge_ns(IfxUsart *p, int64_t now) {
+static int64_t usart_get_bit_edge_ns(IfxUsartKernel *p, int64_t now) {
     if (now <= p->tx_frame_end_ns) {
         uint64_t remaining_ns = p->tx_frame_end_ns - now;
         uint64_t whole_bits = remaining_ns * p->tx_millibaud / USART_PICOSECONDS_PER_SECOND;
@@ -533,11 +443,11 @@ static int64_t usart_get_bit_edge_ns(IfxUsart *p, int64_t now) {
     return now + remaining_millibits * NANOSECONDS_PER_SECOND / p->tx_millibaud;
 }
 
-static bool usart_is_half_duplex_receiver(IfxUsart *p) {
+static bool usart_is_half_duplex_receiver(IfxUsartKernel *p) {
     return usart_is_synchronous(p) && (p->con & USART_CON_REN) != 0 && (p->con & USART_CON_LB) == 0;
 }
 
-static void usart_load_character(IfxUsart *p, int64_t now) {
+static void usart_load_character(IfxUsartKernel *p, int64_t now) {
     if (!p->is_tx_running || p->is_tx_busy || fifo32_is_empty(p->tx_fifo))
         return;
     if (usart_is_half_duplex_receiver(p))
@@ -560,10 +470,10 @@ static void usart_load_character(IfxUsart *p, int64_t now) {
     }
 
     if (usart_tb_irq(p))
-        ifx_srb_set_isr(&p->srb, USART_ISR_TB);
+        p->klass->raise_event(p, USART_EVENT_TBUF);
 }
 
-static uint16_t usart_get_frame_data(IfxUsart *p, uint16_t value) {
+static uint16_t usart_get_frame_data(IfxUsartKernel *p, uint16_t value) {
     uint32_t mode = (p->con & USART_CON_M);
     if (mode == USART_CON_M_ASYNC_PARITY_7BIT) {
         value &= 0x7F;
@@ -580,7 +490,7 @@ static uint16_t usart_get_frame_data(IfxUsart *p, uint16_t value) {
     return value;
 }
 
-static void usart_finish_reception(IfxUsart *p) {
+static void usart_finish_reception(IfxUsartKernel *p) {
     p->is_rx_pending = false;
 
     uint16_t value = usart_get_frame_data(p, p->rx_frame);
@@ -589,12 +499,12 @@ static void usart_finish_reception(IfxUsart *p) {
         usart_receive_character(p, value, true, p->rx_end_ns);
 }
 
-static bool usart_is_pulse_suppressed(IfxUsart *p) {
+static bool usart_is_pulse_suppressed(IfxUsartKernel *p) {
     bool is_irda = (p->con & USART_CON_M) == USART_CON_M_ASYNC_IRDA_8BIT;
     return is_irda && (p->pmw & USART_PMW_IRPW) != 0 && (p->pmw & USART_PMW_PW_VALUE) == 0;
 }
 
-static void usart_finish_character(IfxUsart *p) {
+static void usart_finish_character(IfxUsartKernel *p) {
     int64_t data_end_ns = p->tx_data_end_ns;
 
     if (!usart_is_synchronous(p) && !usart_is_pulse_suppressed(p)) {
@@ -610,12 +520,12 @@ static void usart_finish_character(IfxUsart *p) {
 
     p->is_tx_busy = false;
     if (usart_tx_irq(p))
-        ifx_srb_set_isr(&p->srb, USART_ISR_TX);
+        p->klass->raise_event(p, USART_EVENT_TX);
     usart_load_character(p, data_end_ns);
-    usart_handle_dma(p);
+    p->klass->update_dma(p);
 }
 
-static void usart_tx_advance(IfxUsart *p, int64_t now) {
+static void usart_tx_advance(IfxUsartKernel *p, int64_t now) {
     while (p->is_tx_running) {
         bool is_reception_next = p->is_rx_pending &&
             (!p->is_tx_busy || p->rx_end_ns <= p->tx_data_end_ns);
@@ -630,7 +540,7 @@ static void usart_tx_advance(IfxUsart *p, int64_t now) {
     }
 }
 
-static void usart_tx_schedule(IfxUsart *p) {
+static void usart_tx_schedule(IfxUsartKernel *p) {
     usart_update_txd(p);
 
     if (!p->is_tx_running || (!p->is_tx_busy && !p->is_rx_pending)) {
@@ -644,19 +554,19 @@ static void usart_tx_schedule(IfxUsart *p) {
     timer_mod_ns(p->tx_timer, next_ns);
 }
 
-static void usart_tx_start(IfxUsart *p) {
+static void usart_tx_start(IfxUsartKernel *p) {
     usart_load_character(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
-    usart_handle_dma(p);
+    p->klass->update_dma(p);
     usart_tx_schedule(p);
 }
 
 static void usart_tx_timer(void *opaque) {
-    IfxUsart *p = opaque;
+    IfxUsartKernel *p = opaque;
     usart_tx_advance(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
     usart_tx_schedule(p);
 }
 
-static void usart_start_clocked_reception(IfxUsart *p) {
+static void usart_start_clocked_reception(IfxUsartKernel *p) {
     if (!p->is_tx_running || p->is_rx_pending || !usart_is_half_duplex_receiver(p))
         return;
 
@@ -668,7 +578,7 @@ static void usart_start_clocked_reception(IfxUsart *p) {
     usart_tx_schedule(p);
 }
 
-static void usart_update_rate(IfxUsart *p) {
+static void usart_update_rate(IfxUsartKernel *p) {
     uint64_t millibaud = (p->con & USART_CON_CON_R) ? usart_get_millibaud(p) : 0;
     if (millibaud == (p->is_tx_running ? p->tx_millibaud : 0))
         return;
@@ -702,13 +612,7 @@ static void usart_update_rate(IfxUsart *p) {
     usart_tx_start(p);
 }
 
-static void usart_clock_changed(void *opaque) {
-    IfxUsart *p = opaque;
-    usart_update_rate(p);
-    uart_bus_accept_input(&p->uart);
-}
-
-static void usart_write_txb(IfxUsart *p, uint16_t value) {
+static void usart_write_txb(IfxUsartKernel *p, uint16_t value) {
     p->txb = (value & 0x1FF);
     if (!usart_is_tx_fifo_enabled(p) || fifo32_is_empty(p->tx_fifo))
         p->is_tx_stalled = false;
@@ -726,14 +630,14 @@ static void usart_write_txb(IfxUsart *p, uint16_t value) {
 
     if (p->is_tx_busy) {
         if (usart_tb_irq(p))
-            ifx_srb_set_isr(&p->srb, USART_ISR_TB);
-        usart_handle_dma(p);
+            p->klass->raise_event(p, USART_EVENT_TBUF);
+        p->klass->update_dma(p);
     } else {
         usart_tx_start(p);
     }
 }
 
-static void usart_update_break(IfxUsart *p) {
+static void usart_update_break(IfxUsartKernel *p) {
     bool is_inverted = (p->abcon & USART_ABCON_RXINV) != 0;
     bool is_break_level = p->rxd_level == is_inverted;
     if (is_break_level == p->is_break_level)
@@ -749,15 +653,10 @@ static void usart_update_break(IfxUsart *p) {
     timer_mod_ns(p->break_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + MAX(1, frame_time_ns));
 }
 
-static uint64_t usart_io_read(void *opaque, hwaddr haddr, unsigned _size) {
-    IfxUsart *p = opaque;
-    uint64_t value = 0;
+uint32_t ifx_usart_kernel_read(IfxUsartKernel *p, uint32_t offset) {
+    uint32_t value = 0;
 
-    switch (haddr) {
-        case USART_CLC:
-            value = ifx_clc_get(&p->clc);
-            break;
-
+    switch (offset) {
         case USART_PISEL:
             value = p->pisel;
             break;
@@ -794,7 +693,7 @@ static uint64_t usart_io_read(void *opaque, hwaddr haddr, unsigned _size) {
                 if (is_full)
                     uart_bus_accept_input(&p->uart);
                 if ((p->rxfcon & USART_RXFCON_RXTMEN) && !fifo32_is_empty(p->rx_fifo))
-                    ifx_srb_set_isr(&p->srb, USART_ISR_RX);
+                    p->klass->raise_event(p, USART_EVENT_RX);
             } else if (usart_is_rx_fifo_enabled(p) && (p->con & USART_CON_OEN)) {
                 usart_raise_error(p, USART_CON_OE);
             }
@@ -841,51 +740,20 @@ static uint64_t usart_io_read(void *opaque, hwaddr haddr, unsigned _size) {
             value = p->fcstat;
             break;
 
-        case USART_IMSC:
-            value = ifx_srb_get_imsc(&p->srb);
-            break;
-
-        case USART_RIS:
-            value = ifx_srb_get_ris(&p->srb);
-            break;
-
-        case USART_MIS:
-            value = ifx_srb_get_mis(&p->srb);
-            break;
-
-        case USART_ICR:
-            value = 0;
-            break;
-
-        case USART_ISR:
-            value = 0;
-            break;
-
-        case USART_DMAE:
-            value = p->dma_control;
-            break;
-
         case USART_TMO:
             value = p->tmo;
             break;
 
         default:
-            DEBUG_GUEST_ERROR(&p->dbg, "unknown reg read: %02"PRIX64"\n", haddr);
+            DEBUG_GUEST_ERROR(&p->dbg, "unknown reg read: %02"PRIX32"\n", offset);
             break;
     }
 
     return value;
 }
 
-static void usart_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned _size) {
-    IfxUsart *p = opaque;
-
-    switch (haddr) {
-        case USART_CLC:
-            ifx_clc_set(&p->clc, value);
-            usart_update_state(p);
-            break;
-
+void ifx_usart_kernel_write(IfxUsartKernel *p, uint32_t offset, uint32_t value) {
+    switch (offset) {
         case USART_PISEL:
             p->pisel = value & 1;
             break;
@@ -939,7 +807,7 @@ static void usart_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned 
 
         case USART_WHBCON:
             p->whbcon = value;
-            usart_update_state(p);
+            ifx_usart_kernel_update(p);
             break;
 
         case USART_WHBABCON:
@@ -965,28 +833,6 @@ static void usart_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned 
             usart_flow_control_update(p);
             break;
 
-        case USART_IMSC:
-            ifx_srb_set_imsc(&p->srb, value);
-            break;
-
-        case USART_ICR:
-            ifx_srb_set_icr(&p->srb, value);
-            if (value & USART_ICR_ABDET) {
-                p->autobaud_pending = false;
-                uart_bus_accept_input(&p->uart);
-            }
-            break;
-
-        case USART_ISR:
-            ifx_srb_set_isr(&p->srb, value);
-            break;
-
-        case USART_DMAE:
-            p->dma_control = value;
-            usart_update_state(p);
-            usart_handle_dma(p);
-            break;
-
         case USART_TMO:
             p->tmo = value & 0xFFFF;
             timer_del(p->tmo_timer);
@@ -994,9 +840,19 @@ static void usart_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned 
             break;
 
         default:
-            DEBUG_GUEST_ERROR(&p->dbg, "unknown reg write: %02"PRIX64" = %08"PRIX64"\n", haddr, value);
+            DEBUG_GUEST_ERROR(&p->dbg, "unknown reg write: %02"PRIX32" = %08"PRIX32"\n", offset, value);
             break;
     }
+}
+
+static uint64_t usart_io_read(void *opaque, hwaddr offset, unsigned _size) {
+    IfxUsartKernel *p = opaque;
+    return p->klass->read(p, offset);
+}
+
+static void usart_io_write(void *opaque, hwaddr offset, uint64_t value, unsigned _size) {
+    IfxUsartKernel *p = opaque;
+    p->klass->write(p, offset, value);
 }
 
 static const MemoryRegionOps io_ops = {
@@ -1010,8 +866,8 @@ static const MemoryRegionOps io_ops = {
 };
 
 static void usart_break_timer_expire(void *opaque) {
-    IfxUsart *p = opaque;
-    bool is_receiving = ifx_clc_get_hz(&p->clc) != 0 && !usart_is_synchronous(p) &&
+    IfxUsartKernel *p = opaque;
+    bool is_receiving = p->klass->get_clock_hz(p) != 0 && !usart_is_synchronous(p) &&
         (p->con & USART_CON_LB) == 0 && (p->con & USART_CON_CON_R) != 0 && (p->con & USART_CON_REN) != 0;
     if (!is_receiving)
         return;
@@ -1021,39 +877,20 @@ static void usart_break_timer_expire(void *opaque) {
 }
 
 static void usart_handle_rx_input(void *opaque, int _id, int level) {
-    IfxUsart *p = opaque;
+    IfxUsartKernel *p = opaque;
     p->rxd_level = level != 0;
     usart_update_break(p);
 }
 
 static void usart_handle_cts_input(void *opaque, int _id, int level) {
-    IfxUsart *p = opaque;
+    IfxUsartKernel *p = opaque;
     p->cts_input_active = level == 0;
     usart_flow_control_update(p);
 }
 
-static void usart_handle_dmac_tx_clr(void *opaque, int _id, int level) {
-    IfxUsart *p = opaque;
-    p->dmac_tx_clr = level;
-    usart_handle_dma(p);
-}
-
-static void usart_handle_dmac_rx_clr(void *opaque, int _id, int level) {
-    IfxUsart *p = opaque;
-    p->dmac_rx_clr = level;
-    usart_handle_dma(p);
-}
-
-static void usart_reset(DeviceState *dev);
-
-static void usart_handle_reset(void *opaque, int _line, int level) {
-    if (level)
-        usart_reset(DEVICE(opaque));
-}
-
 static void usart_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
-    IfxUsart *p = IFX_USART(obj);
+    IfxUsartKernel *p = IFX_USART_KERNEL(obj);
     qbus_init(&p->uart, sizeof(p->uart), TYPE_UART_BUS, dev, "UART");
     static const char *const uart_lines[UART_PINS] = {
         [UART_PIN_TXD] = "TXD",
@@ -1062,43 +899,18 @@ static void usart_init(Object *obj) {
         [UART_PIN_CTS] = "CTS",
     };
     pin_group_add_bus(dev, "UART", &uart_pin_protocol, uart_lines, BUS(&p->uart));
+    p->klass = IFX_USART_KERNEL_GET_CLASS(obj);
     p->rxd_level = true;
     p->uart.rx_start = usart_rx_start;
     p->uart.receive = usart_uart_receive;
     p->uart.rx_frame_ns = usart_rx_frame_ns;
-    ifx_clc_init(&p->clc, dev);
-    memory_region_init_io(&p->mmio, obj, &io_ops, p, "ifx-usart", USART_IO_SIZE);
+    memory_region_init_io(&p->mmio, obj, &io_ops, p, TYPE_IFX_USART_KERNEL, USART_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
-
-    for (int i = 0; i < ARRAY_SIZE(p->irq); i++)
-        sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq[i]);
-
-    qdev_init_gpio_in_named(dev, usart_handle_dmac_tx_clr, "DMAC_TX_CLR", 1);
-    qdev_init_gpio_out_named(dev, &p->dmac_tx_breq, "DMAC_TX_BREQ", 1);
-
-    qdev_init_gpio_in_named(dev, usart_handle_dmac_rx_clr, "DMAC_RX_CLR", 1);
-    qdev_init_gpio_out_named(dev, &p->dmac_rx_breq, "DMAC_RX_BREQ", 1);
 
     qdev_init_gpio_in_named(dev, usart_handle_rx_input, "RXD", 1);
     qdev_init_gpio_in_named(dev, usart_handle_cts_input, "CTS", 1);
     qdev_init_gpio_out_named(dev, &p->gpio_txd, "TXD", 1);
     qdev_init_gpio_out_named(dev, &p->gpio_rts, "RTS", 1);
-    qdev_init_gpio_in_named(dev, usart_handle_reset, "MODULE_RESET", 1);
-}
-
-static void usart_realize(DeviceState *dev, Error **errp) {
-    IfxUsart *p = IFX_USART(dev);
-    ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_usart_debug_regs);
-    ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
-
-    ifx_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
-
-    for (int i = 0; i < ARRAY_SIZE(p->irq); i++) {
-        if (!p->irq[i]) {
-            error_setg(errp, "%s: IRQ %d is not connected", object_get_typename(OBJECT(dev)), i);
-            return;
-        }
-    }
 
     fifo32_create(&p->tx_fifo_buffered, USART_FIFO_SIZE);
     fifo32_create(&p->rx_fifo_buffered, USART_FIFO_SIZE);
@@ -1106,42 +918,30 @@ static void usart_realize(DeviceState *dev, Error **errp) {
     fifo32_create(&p->tx_fifo_single, 1);
     fifo32_create(&p->rx_fifo_single, 1);
 
-    ifx_srb_init(&p->srb, p->irq, ARRAY_SIZE(p->irq));
-
-    ifx_clc_set_callback(&p->clc, usart_clock_changed, p);
     p->tx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usart_tx_timer, p);
     p->tmo_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usart_tmo_timer_expire, p);
     p->break_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usart_break_timer_expire, p);
     p->tx_fifo = &p->tx_fifo_single;
     p->rx_fifo = &p->rx_fifo_single;
-    usart_tx_fifo_config(p, 0);
-    usart_rx_fifo_config(p, 0);
-    usart_update_state(p);
 }
 
-static void usart_unrealize(DeviceState *dev) {
-    IfxUsart *p = IFX_USART(dev);
+static void usart_finalize(Object *obj) {
+    IfxUsartKernel *p = IFX_USART_KERNEL(obj);
 
     timer_free(p->tx_timer);
     timer_free(p->tmo_timer);
     timer_free(p->break_timer);
-    ifx_srb_destroy(&p->srb);
     fifo32_destroy(&p->tx_fifo_single);
     fifo32_destroy(&p->rx_fifo_single);
     fifo32_destroy(&p->tx_fifo_buffered);
     fifo32_destroy(&p->rx_fifo_buffered);
 }
 
-static void usart_reset(DeviceState *dev) {
-    IfxUsart *p = IFX_USART(dev);
-
-    ifx_clc_set(&p->clc, MOD_CLC_DISR);
+void ifx_usart_kernel_reset(IfxUsartKernel *p) {
     timer_del(p->tx_timer);
     timer_del(p->tmo_timer);
     timer_del(p->break_timer);
     p->tmo_remaining_ns = 0;
-
-    ifx_srb_reset(&p->srb);
 
     fifo32_reset(&p->tx_fifo_buffered);
     fifo32_reset(&p->rx_fifo_buffered);
@@ -1169,36 +969,31 @@ static void usart_reset(DeviceState *dev) {
     p->fccon = 0;
     p->fcstat = 0;
     p->tmo = 0;
-    p->dma_control = 0;
-    p->dmac_tx_clr = 0;
-    p->dmac_rx_clr = 0;
 
     p->tx_fifo = &p->tx_fifo_single;
     p->rx_fifo = &p->rx_fifo_single;
 
     usart_update_txd(p);
     usart_update_break(p);
-    usart_update_state(p);
-    usart_handle_dma(p);
+    ifx_usart_kernel_update(p);
 }
 
 static const Property usart_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxUsart, revision, 0),
+    DEFINE_PROP_UINT32("revision", IfxUsartKernel, revision, 0),
 };
 
 static void usart_class_init(ObjectClass *klass, const void *_data) {
-    DeviceClass *dc = DEVICE_CLASS(klass);
-    device_class_set_props(dc, usart_properties);
-    device_class_set_legacy_reset(dc, usart_reset);
-    dc->realize = usart_realize;
-    dc->unrealize = usart_unrealize;
+    device_class_set_props(DEVICE_CLASS(klass), usart_properties);
 }
 
 static const TypeInfo usart_info = {
-    .name           = TYPE_IFX_USART,
+    .name           = TYPE_IFX_USART_KERNEL,
     .parent         = TYPE_SYS_BUS_DEVICE,
-    .instance_size  = sizeof(struct IfxUsart),
+    .instance_size  = sizeof(IfxUsartKernel),
     .instance_init  = usart_init,
+    .instance_finalize = usart_finalize,
+    .class_size     = sizeof(IfxUsartKernelClass),
+    .abstract       = true,
     .class_init     = usart_class_init,
 };
 
