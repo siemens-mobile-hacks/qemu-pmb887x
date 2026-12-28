@@ -98,12 +98,11 @@ void tcg_vcpu_timers_start(CPUState *cpu)
 
 static int64_t tcg_vcpu_timers_next_ns(void)
 {
-    int64_t expire = qemu_clock_expire_time_ns(QEMU_CLOCK_VIRTUAL);
-
-    if (expire < 0) {
+    if (qemu_clock_expire_time_ns(QEMU_CLOCK_VIRTUAL) < 0) {
         return -1;
     }
-    return MAX(expire - qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), 0);
+    return MAX(qatomic_read(&qemu_virtual_clock_cap) -
+               qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), 0);
 }
 
 static int64_t tcg_vcpu_timers_run_idle(CPUState *cpu)
