@@ -211,6 +211,7 @@ static void sbi_init(Object *obj) {
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
     p->clock = qdev_init_clock_in(dev, "SBI_CLK", sbi_handle_clock, p, ClockUpdate);
     qbus_init(&p->bus, sizeof(p->bus), TYPE_SBI_BUS, dev, "SBI");
+    sbi_bus_add_pins(&p->bus, "SBCK", "SBST", "SBDT");
     qcom_cycle_timer_init(&p->access_timer, sbi_handle_access_timer, p);
 }
 

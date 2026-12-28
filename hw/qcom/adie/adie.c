@@ -5,6 +5,7 @@
 
 #include "hw/analog/analog-wire.h"
 #include "hw/core/qdev-clock.h"
+#include "hw/core/sysbus.h"
 #include "hw/qcom/mod.h"
 #include "hw/ssi/sbi-bus.h"
 #include "system/debug-channel.h"
@@ -23,8 +24,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(QcomAdie, QCOM_ADIE)
 #define HKADC_CONVERSION_CLOCKS 16
 
 struct QcomAdie {
-    SbiSlave parent_obj;
+    SysBusDevice parent_obj;
     DebugChannel dbg;
+    SbiSlavePort sbi_port;
     Clock *hkadc_clock;
     AnalogWire *hkain[HKADC_EXTERNAL_INPUTS];
     AnalogPort vdd_a;
@@ -197,6 +199,7 @@ static void adie_init(Object *obj) {
         p->hkain[i] = analog_wire_init(dev, HKADC_INPUT_NAMES[i]);
     analog_port_init(&p->vdd_a, dev, "VDD_A", adie_get_vdd_a_load);
     qcom_cycle_timer_init(&p->conversion_timer, hkadc_handle_timer, p);
+    sbi_slave_port_init(&p->sbi_port, dev, "SBI", SBI_SLAVE(obj));
     p->hkadc_clock = qdev_init_clock_in(dev, "HKADC_CLK", hkadc_handle_clock, p, ClockUpdate);
 }
 
@@ -231,11 +234,15 @@ static void adie_class_init(ObjectClass *klass, const void *_data) {
 static const TypeInfo adie_types[] = {
     {
         .name = TYPE_QCOM_ADIE,
-        .parent = TYPE_SBI_SLAVE,
+        .parent = TYPE_SYS_BUS_DEVICE,
         .instance_size = sizeof(QcomAdie),
         .instance_init = adie_init,
         .instance_finalize = adie_finalize,
         .class_init = adie_class_init,
+        .interfaces = (const InterfaceInfo[]) {
+            { TYPE_SBI_SLAVE },
+            { NULL },
+        },
     },
 };
 

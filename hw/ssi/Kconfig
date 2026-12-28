@@ -4,6 +4,7 @@ config PL022
 
 config SBI_BUS
     bool
+    select PIN_GROUP
 
 config SIFIVE_SPI
     bool

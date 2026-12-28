@@ -4,6 +4,7 @@
 #include "qobject/qlist.h"
 #include "cpu.h"
 #include "hw/core/base-soc.h"
+#include "hw/core/bus-port.h"
 #include "hw/core/clock.h"
 #include "hw/core/hw-error.h"
 #include "hw/core/memory-bus.h"
@@ -220,12 +221,13 @@ static qemu_irq soc_get_irq_input(Msm6250Soc *p, size_t module_index, int irq) {
 static bool soc_realize_modules(Msm6250Soc *p, Error **errp) {
     DeviceState *intc = soc_get_device(p, "INTC");
     DeviceState *mdsp = soc_get_device(p, "MDSP");
+    BusState *sbi_bus = qdev_get_child_bus(soc_get_device(p, "SBI"), "SBI");
 
     soc_connect_clocks(p);
     object_property_set_link(OBJECT(soc_get_device(p, "STMR")), "gsm-core", OBJECT(soc_get_device(p, "GSM_CORE")),
         &error_abort);
-    object_property_set_link(OBJECT(mdsp), "sbi", OBJECT(qdev_get_child_bus(soc_get_device(p, "SBI"), "SBI")),
-        &error_abort);
+    object_property_set_link(OBJECT(mdsp), "sbi", OBJECT(sbi_bus), &error_abort);
+    qdev_bus_port_bind(p->adie, "SBI", sbi_bus, &error_abort);
     object_property_set_link(OBJECT(mdsp), "stmr", OBJECT(soc_get_device(p, "STMR")), &error_abort);
     qdev_connect_gpio_out_named(soc_get_device(p, "GSM_CORE"), "PP_FRAME", 0,
         qdev_get_gpio_in_named(mdsp, "GSM_FRAME", 0));
@@ -245,7 +247,7 @@ static bool soc_realize_modules(Msm6250Soc *p, Error **errp) {
             sysbus_connect_irq(sbd, j, soc_get_irq_input(p, i, module->irqs[j]));
     }
     sysbus_connect_irq(SYS_BUS_DEVICE(intc), 0, qdev_get_gpio_in(DEVICE(p->cpu), ARM_CPU_IRQ));
-    return qdev_realize_and_unref(p->adie, qdev_get_child_bus(soc_get_device(p, "SBI"), "SBI"), errp);
+    return sysbus_realize_and_unref(SYS_BUS_DEVICE(p->adie), errp);
 }
 
 static void soc_map_windows(Msm6250Soc *p) {
