@@ -97,13 +97,19 @@ static uint32_t display_get_line_events(W218xState *s, uint32_t line) {
     return events;
 }
 
+static void display_begin_port_frame(W218xState *s) {
+    uint32_t first_line = display_get_first_line(s);
+
+    w218x_tft_cli_begin_frame(s, MAX(display_get_end_line(s), first_line) - first_line);
+}
+
 /* A frame takes the double-buffered registers with its first active line. */
 static void display_begin_active_lines(W218xState *s) {
     bool was_latch_pending = display_is_latch_pending(s);
 
     w218x_layers_begin_frame(s);
-    if (display_is_streaming(s))
-        w218x_tft_cli_begin_frame(s);
+    if (s->scan.mode == W218X_SCAN_CONTINUOUS || (display_is_streaming(s) && !s->tft_cli.lines_left))
+        display_begin_port_frame(s);
     display_apply_latch(s, W218X_GRAPHIC_DB_BUF_CNTL);
     display_apply_latch(s, W218X_OV1_DB_BUF_CNTL);
     if (was_latch_pending && !display_is_latch_pending(s))
@@ -116,24 +122,26 @@ static void display_begin_line(W218xState *s) {
         display_begin_active_lines(s);
 }
 
+/* Measured on a W2182: a stopped scan stays on its last line. */
 static void display_finish_frame(W218xState *s) {
-    s->scan.line = 0;
     if (s->scan.mode == W218X_SCAN_TRIGGERED && --s->scan.frames_left == 0) {
+        s->scan.line = display_get_lines(s) - 1;
         s->scan.is_running = false;
         s->scan.is_stopping = false;
+        return;
     }
+    s->scan.line = 0;
 }
 
 /* The line before @line has ended. A released command can write registers, so the scan state is complete by then. */
 static void display_enter_line(W218xState *s, uint32_t line) {
     uint32_t ended_line = line - 1;
     bool is_streaming = display_is_streaming(s);
-
-    if (is_streaming && ended_line >= display_get_first_line(s) && ended_line < display_get_end_line(s))
+    bool is_line_active = ended_line >= display_get_first_line(s) && ended_line < display_get_end_line(s);
+    bool is_frame_ended = is_streaming && is_line_active &&
         w218x_tft_cli_send_line(s, ended_line - display_get_first_line(s), s->scan.line_ns);
 
-    bool is_frame_ended = is_streaming && line == display_get_end_line(s);
-    if (is_frame_ended)
+    if (is_streaming && line == display_get_end_line(s))
         w218x_overlay_end_frame(s);
     bool is_frame_sent = is_frame_ended && w218x_tft_cli_end_frame(s);
     s->scan.line = line;
@@ -215,7 +223,7 @@ uint32_t w218x_display_read_status(W218xState *s) {
         status |= W218X_GEN_STATUS_ACTIVE_V;
 
     bool has_cli_clock = (port & W218X_TFT_CLI_CNTL_STREAM_EN) && !(port & W218X_TFT_CLI_CNTL_CLOCK_MODE);
-    if (has_cli_clock && !s->scan.is_stopping)
+    if (has_cli_clock && !s->scan.is_running)
         status |= W218X_GEN_STATUS_CLI_CLK_SEL;
     return status;
 }
@@ -254,8 +262,11 @@ static void display_change_scan_mode(W218xState *s, enum W218xScanMode mode) {
     W218xScan *scan = &s->scan;
     bool was_continuous = scan->mode == W218X_SCAN_CONTINUOUS;
     bool has_frame = scan->mode == W218X_SCAN_TRIGGERED && scan->frames_left;
+    bool was_streaming = display_is_streaming(s);
 
     scan->mode = mode;
+    if (display_is_streaming(s) && !was_streaming)
+        w218x_tft_cli_start_stream(s);
     scan->is_stopping = mode == W218X_SCAN_TRIGGERED && was_continuous;
     if (scan->is_stopping) {
         scan->frames_left = scan->line < display_get_end_line(s) ? 1 : 2;
@@ -324,13 +335,24 @@ void w218x_display_update(W218xState *s) {
     display_schedule(s);
 }
 
-/* A trigger is lost until the active lines of the current frame have ended. */
+/*
+ * Measured on a W2182: a trigger does not move a running scan. The port counts the lines of a whole frame from the
+ * current one, so the rest of them comes from the next scan.
+ */
 void w218x_display_trigger_frame(W218xState *s) {
     w218x_display_sync(s);
     if (s->scan.mode != W218X_SCAN_TRIGGERED || s->scan.is_stopping)
         return;
-    if (s->scan.frames_left && s->scan.line < display_get_end_line(s))
+
+    s->tft_cli.lines_left = 0;
+    if (s->scan.is_running) {
+        uint32_t first_line = display_get_first_line(s);
+
+        s->scan.frames_left = s->scan.line > first_line ? 2 : 1;
+        if (s->scan.line >= first_line && s->scan.line < display_get_end_line(s))
+            display_begin_port_frame(s);
         return;
+    }
 
     s->scan.frames_left = 1;
     s->scan.line = 0;

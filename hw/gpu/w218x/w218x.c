@@ -870,13 +870,12 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
         case W218X_CLI_OFFSET:
             s->mm[offset / 4] &= ~W218X_CLI_OFFSET_TRIGGER_CLI;
             if (value & W218X_CLI_OFFSET_TRIGGER_CLI)
-                w218x_cli_start(s);
+                w218x_cli_trigger(s);
             break;
 
         case W218X_CLI_CNTL:
             w218x_cli_update(s);
             w218x_gpio_update(s);
-            w218x_lcd_pads_update(s);
             break;
 
         case W218X_FLASH_CNTL:
@@ -948,6 +947,7 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
         case W218X_LCD_PAD_OUT:
         case W218X_LCD_PAD_GPIO:
         case W218X_CLIBYP:
+        case W218X_CLI_PAD_OWNER:
             w218x_lcd_pads_update(s);
             break;
     }
@@ -1307,7 +1307,7 @@ static void w218x_reset_registers(W218xState *s) {
     s->held_resets = 0;
     s->write_latch.halves = 0;
     memset(s->read_buffers, 0, sizeof(s->read_buffers));
-    timer_del(&s->cli_timer);
+    timer_del(&s->cli.timer);
     w218x_engine_reset(s);
     w218x_i2c_reset(s);
     s->vip.is_started = false;
@@ -1620,7 +1620,7 @@ static void w218x_unrealize(DeviceState *dev) {
 
     timer_del(&s->int0b_timer);
     timer_del(&s->engine.timer);
-    timer_del(&s->cli_timer);
+    timer_del(&s->cli.timer);
     timer_del(&s->i2c.timer);
     timer_del(&s->scan.timer);
     timer_del(&s->vip.line_timer);

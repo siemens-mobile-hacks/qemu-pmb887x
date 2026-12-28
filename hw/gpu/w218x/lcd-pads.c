@@ -10,6 +10,7 @@
 enum LcdPad {
     LCD_PAD_LCDD8 = 8,
     LCD_PAD_LCDD16 = 16,
+    LCD_PAD_LCDD17 = 17,
     LCD_PAD_DCLK = 18,
     LCD_PAD_SS = 19,
     LCD_PAD_LS = 20,
@@ -26,9 +27,26 @@ enum LcdPadInput {
     LCD_PAD_INPUT_GCLK = 24,
 };
 
+/* Codes of CLIBYP.CLIBYP_PIN. */
+enum BypassPin {
+    BYPASS_PIN_MR = 0,
+    BYPASS_PIN_GPIO2 = 1,
+    BYPASS_PIN_GPIO18 = 2,
+    BYPASS_PIN_GPIO19 = 3,
+};
+
 #define LCDD_PADS MAKE_64BIT_MASK(0, 18)
+#define PANEL_LOW_DATA_PADS 0xFFu
 #define PANEL_DATA_PADS (0xFFu << LCD_PAD_LCDD8)
 #define CLI_CONTROL_PADS (BIT(LCD_PAD_DCLK) | BIT(LCD_PAD_LS) | BIT(LCD_PAD_GS))
+#define OWNED_CONTROL_PADS \
+    (BIT(LCD_PAD_LCDD16) | BIT(LCD_PAD_LCDD17) | BIT(LCD_PAD_DCLK) | BIT(LCD_PAD_GS) | BIT(LCD_PAD_GCLK))
+/* The codes of the CLI_PAD_OWNER fields that hold their pads high. */
+#define CONTROL_HIGH_OWNERS (BIT(1) | BIT(2) | BIT(3) | BIT(5) | BIT(6) | BIT(7))
+#define LS_HIGH_OWNERS (BIT(3) | BIT(5) | BIT(6) | BIT(7))
+#define DATA_HIGH_OWNERS (BIT(5) | BIT(6) | BIT(7))
+#define BYPASS_SECONDARY_GPIO0 0x20
+#define BYPASS_SECONDARY_GPIOS 20
 
 static uint32_t lcd_pads_get_outputs(W218xState *s) {
     uint32_t genlcd1 = s->mm[W218X_GENLCD_CNTL1 / 4];
@@ -69,10 +87,34 @@ static uint32_t lcd_pads_get_cli_idle_levels(W218xState *s) {
     return levels;
 }
 
+static uint32_t lcd_pads_hold(uint32_t levels, uint32_t pads, uint32_t owner, uint32_t high_owners) {
+    if (owner == 0)
+        return levels;
+    return (high_owners & BIT(owner)) ? (levels | pads) : (levels & ~pads);
+}
+
+static bool lcd_pads_have_owner(W218xState *s) {
+    return (s->mm[W218X_CLI_PAD_OWNER / 4] & W218X_CLI_PAD_OWNER_ACTIVE) != 0;
+}
+
+/* Measured on a W2182: an owner code holds its pads at a fixed level, code 0 leaves them alone. */
+static uint32_t lcd_pads_apply_owners(W218xState *s, uint32_t levels) {
+    uint32_t owners = s->mm[W218X_CLI_PAD_OWNER / 4];
+    uint32_t control = (owners & W218X_CLI_PAD_OWNER_CTRL_PADS) >> W218X_CLI_PAD_OWNER_CTRL_PADS_SHIFT;
+    uint32_t low_data = (owners & W218X_CLI_PAD_OWNER_LCDD0_7) >> W218X_CLI_PAD_OWNER_LCDD0_7_SHIFT;
+    uint32_t high_data = (owners & W218X_CLI_PAD_OWNER_LCDD8_15) >> W218X_CLI_PAD_OWNER_LCDD8_15_SHIFT;
+
+    levels = lcd_pads_hold(levels, OWNED_CONTROL_PADS, control, CONTROL_HIGH_OWNERS);
+    levels = lcd_pads_hold(levels, BIT(LCD_PAD_LS), control, LS_HIGH_OWNERS);
+    levels = lcd_pads_hold(levels, PANEL_LOW_DATA_PADS, low_data, DATA_HIGH_OWNERS);
+    return lcd_pads_hold(levels, PANEL_DATA_PADS, high_data, DATA_HIGH_OWNERS);
+}
+
 static uint32_t lcd_pads_get_driven_levels(W218xState *s, uint32_t cli_levels) {
     uint32_t gpio_pads = lcd_pads_get_gpio_pads(s);
+    uint32_t levels = (s->mm[W218X_LCD_PAD_OUT / 4] & gpio_pads) | (cli_levels & ~gpio_pads);
 
-    return (s->mm[W218X_LCD_PAD_OUT / 4] & gpio_pads) | (cli_levels & ~gpio_pads);
+    return lcd_pads_have_owner(s) ? lcd_pads_apply_owners(s, levels) : levels;
 }
 
 uint32_t w218x_lcd_pads_read(W218xState *s) {
@@ -82,28 +124,67 @@ uint32_t w218x_lcd_pads_read(W218xState *s) {
     external |= s->lcd_pads.dclk_in ? BIT(LCD_PAD_DCLK) : 0;
 
     uint32_t cli_levels = lcd_pads_get_cli_idle_levels(s);
-    uint8_t data;
-    bool strobe;
-    if (w218x_tft_cli_sample_bus(s, &data, &strobe)) {
+    W218xBusSample sample;
+    if (w218x_cli_sample_bus(s, &sample) || w218x_tft_cli_sample_bus(s, &sample)) {
         cli_levels &= ~CLI_CONTROL_PADS;
-        cli_levels |= BIT(LCD_PAD_LS) | (strobe ? BIT(LCD_PAD_GS) : 0) | ((uint32_t) data << LCD_PAD_LCDD8);
+        cli_levels |= sample.is_image ? BIT(LCD_PAD_LS) : 0;
+        cli_levels |= sample.is_strobe_high ? BIT(LCD_PAD_GS) : 0;
+        cli_levels |= (uint32_t) sample.data << LCD_PAD_LCDD8;
     }
 
     uint32_t levels = (lcd_pads_get_driven_levels(s, cli_levels) & outputs) | (external & ~outputs);
     return levels & lcd_pads_get_enabled_inputs(s);
 }
 
+static bool lcd_bypass_get_gpio_level(W218xState *s, uint32_t gpio) {
+    enum W218xGpioGroup group = gpio < W218X_GPIO_GROUP_PINS ? W218X_GPIO_GROUP_0 : W218X_GPIO_GROUP_16;
+
+    return (w218x_gpio_read(s, group) & BIT(gpio % W218X_GPIO_GROUP_PINS)) != 0;
+}
+
+static bool lcd_bypass_get_secondary_level(W218xState *s, uint32_t clibyp) {
+    uint32_t pin = (clibyp & W218X_CLIBYP_CLIBYP_SEC_PIN) >> W218X_CLIBYP_CLIBYP_SEC_PIN_SHIFT;
+
+    if ((clibyp & W218X_CLIBYP_CLIBYP_SEC_PIN) == W218X_CLIBYP_CLIBYP_SEC_PIN_AD2)
+        return s->lcd_pads.ad2;
+    if (pin >= BYPASS_SECONDARY_GPIO0 && pin < BYPASS_SECONDARY_GPIO0 + BYPASS_SECONDARY_GPIOS)
+        return lcd_bypass_get_gpio_level(s, pin - BYPASS_SECONDARY_GPIO0);
+    return false;
+}
+
+/* The board must pull MR down, so it has no line and reads low. */
+static bool lcd_bypass_get_control_level(W218xState *s) {
+    uint32_t clibyp = s->mm[W218X_CLIBYP / 4];
+
+    if (clibyp & W218X_CLIBYP_CLIBYP_PIN_SELECT)
+        return lcd_bypass_get_secondary_level(s, clibyp);
+
+    switch ((clibyp & W218X_CLIBYP_CLIBYP_PIN) >> W218X_CLIBYP_CLIBYP_PIN_SHIFT) {
+        case BYPASS_PIN_GPIO2:
+            return lcd_bypass_get_gpio_level(s, 2);
+        case BYPASS_PIN_GPIO18:
+            return lcd_bypass_get_gpio_level(s, 18);
+        case BYPASS_PIN_GPIO19:
+            return lcd_bypass_get_gpio_level(s, 19);
+        default:
+            return false;
+    }
+}
+
 bool w218x_lcd_is_bypassed(W218xState *s) {
     uint32_t clibyp = s->mm[W218X_CLIBYP / 4];
     bool active_level = (clibyp & W218X_CLIBYP_CLIBYP_PIN_POL) != 0;
-    bool is_ad2_selected = (clibyp & W218X_CLIBYP_CLIBYP_PIN_SELECT) &&
-        (clibyp & W218X_CLIBYP_CLIBYP_SEC_PIN) == W218X_CLIBYP_CLIBYP_SEC_PIN_AD2;
 
-    if (!(clibyp & W218X_CLIBYP_CLIBYP_ENABLE) || !is_ad2_selected)
+    if (!(clibyp & W218X_CLIBYP_CLIBYP_ENABLE))
         return false;
     if (!(s->mm[W218X_HOST_IF_CNTL / 4] & W218X_HOST_IF_CNTL_DIF_BYPASS_DISCONNECT))
         return false;
-    return s->lcd_pads.ad2 == active_level;
+    return lcd_bypass_get_control_level(s) == active_level;
+}
+
+/* The pads modelled here are the second port; the first one has no lines. */
+static bool lcd_pads_are_bypassed(W218xState *s) {
+    return (s->mm[W218X_CLIBYP / 4] & W218X_CLIBYP_CLIBYP_CLI_PORT_SELECT) && w218x_lcd_is_bypassed(s);
 }
 
 static void lcd_pad_drive(qemu_irq pad, uint32_t levels, uint32_t outputs, enum LcdPad bit) {
@@ -115,7 +196,7 @@ void w218x_lcd_pads_update(W218xState *s) {
     uint32_t outputs = lcd_pads_get_outputs(s);
     uint32_t levels = lcd_pads_get_driven_levels(s, lcd_pads_get_cli_idle_levels(s));
 
-    if (w218x_lcd_is_bypassed(s)) {
+    if (lcd_pads_are_bypassed(s)) {
         outputs |= BIT(LCD_PAD_DCLK) | BIT(LCD_PAD_LS);
         levels = deposit32(levels, LCD_PAD_DCLK, 1, pads->ad20);
         levels = deposit32(levels, LCD_PAD_LS, 1, pads->ad0);
@@ -149,7 +230,7 @@ void w218x_lcd_pads_send(W218xState *s, bool is_command, const uint32_t *bytes, 
 
     if ((cli_pads & CLI_CONTROL_PADS) != CLI_CONTROL_PADS || chip_select != W218X_TFT_CLI_CNTL_CHIP_SELECT_DCLK)
         return;
-    if (w218x_lcd_is_bypassed(s))
+    if (lcd_pads_have_owner(s) || lcd_pads_are_bypassed(s))
         return;
 
     if (is_command)
@@ -161,24 +242,42 @@ void w218x_lcd_pads_send(W218xState *s, bool is_command, const uint32_t *bytes, 
 }
 
 static bool lcd_bypass_is_selected(W218xState *s) {
-    return w218x_lcd_is_bypassed(s) && !s->lcd_pads.ad20;
+    return lcd_pads_are_bypassed(s) && !s->lcd_pads.ad20;
+}
+
+/* DIF is on DQ15:8; without DATA_BYTE_SWAP the panel gets DQ7:0 with every strobe. */
+static bool lcd_bypass_passes_dif(W218xState *s) {
+    return (s->mm[W218X_CLIBYP / 4] & W218X_CLIBYP_CLIBYP_DATA_BYTE_SWAP) != 0;
 }
 
 uint32_t w218x_lcd_bypass_transfer(SSITarget *target, uint32_t data) {
     W218xState *s = W218X(target);
 
     if (lcd_bypass_is_selected(s))
-        ssi_transfer(s->lcd_pads.cli_bus, data);
+        ssi_transfer(s->lcd_pads.cli_bus, lcd_bypass_passes_dif(s) ? data : s->lcd_pads.host_low_data);
     return 0;
 }
 
 void w218x_lcd_bypass_transfer_block(SSITarget *target, const uint32_t *tx, uint32_t *rx, size_t count) {
     W218xState *s = W218X(target);
 
-    if (lcd_bypass_is_selected(s))
-        ssi_transfer_block(s->lcd_pads.cli_bus, tx, NULL, count);
+    if (lcd_bypass_is_selected(s)) {
+        if (lcd_bypass_passes_dif(s)) {
+            ssi_transfer_block(s->lcd_pads.cli_bus, tx, NULL, count);
+        } else {
+            for (size_t i = 0; i < count; i++)
+                ssi_transfer(s->lcd_pads.cli_bus, s->lcd_pads.host_low_data);
+        }
+    }
     if (rx)
         memset(rx, 0, count * sizeof(*rx));
+}
+
+static void lcd_pads_handle_host_line(void *opaque, int _n, int level) {
+    W218xBypassLine *line = opaque;
+    W218xLcdPads *pads = &line->owner->lcd_pads;
+
+    pads->host_low_data = deposit32(pads->host_low_data, line->index, 1, level != 0);
 }
 
 static void lcd_pads_handle_dclk(void *opaque, int _n, int level) {
@@ -219,6 +318,13 @@ void w218x_lcd_pads_init(W218xState *s) {
     W218xLcdPads *pads = &s->lcd_pads;
     DeviceState *dev = DEVICE(s);
 
+    for (int i = 0; i < W218X_PANEL_DATA_LINES; i++) {
+        W218xBypassLine *line = &pads->host_lines[i];
+        g_autofree char *name = g_strdup_printf("DQ%d", i);
+
+        *line = (W218xBypassLine) { .owner = s, .index = i };
+        qdev_init_gpio_in_named_with_opaque(dev, lcd_pads_handle_host_line, line, name, 1);
+    }
     qdev_init_gpio_in_named(dev, lcd_pads_handle_ad0, "AD0", 1);
     qdev_init_gpio_in_named(dev, lcd_pads_handle_ad2, "AD2", 1);
     qdev_init_gpio_in_named(dev, lcd_pads_handle_ad20, "AD20", 1);

@@ -155,6 +155,7 @@ void w218x_gpio_update(W218xState *s) {
     }
     gpio_schedule_pwm_edge(s, pwm_counter);
     gpio_update_flash_input(s);
+    w218x_lcd_pads_update(s);
 }
 
 static void gpio_handle_pwm_edge(void *opaque) {
@@ -167,6 +168,7 @@ static void gpio_handle_pin(void *opaque, int _n, int level) {
 
     *levels = deposit32(*levels, pin->index, 1, level != 0);
     gpio_update_flash_input(pin->owner);
+    w218x_lcd_pads_update(pin->owner);
 }
 
 void w218x_gpio_init(W218xState *s) {

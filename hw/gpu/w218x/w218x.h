@@ -41,6 +41,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(W218xState, W218X)
 #define W218X_OVERLAY_BUFFERS 3
 #define W218X_CURSORS 2
 #define W218X_COLOR_CHANNELS 3
+#define W218X_PANEL_DATA_LINES 8
 /* The registers from GRAPHIC_CNTL to OV1_VIDEO_KEY. */
 #define W218X_LAYER_REGISTERS 114
 #define W218X_LAYER_QUEUE_BYTES 256
@@ -112,6 +113,9 @@ typedef struct W218xAudioRoutes W218xAudioRoutes;
 typedef struct W218xAudioRx W218xAudioRx;
 typedef struct W218xAudioTx W218xAudioTx;
 typedef struct W218xAudioTxBuffer W218xAudioTxBuffer;
+typedef struct W218xBusSample W218xBusSample;
+typedef struct W218xBypassLine W218xBypassLine;
+typedef struct W218xCli W218xCli;
 typedef struct W218xColor W218xColor;
 typedef struct W218xCommand W218xCommand;
 typedef struct W218xCommandFifo W218xCommandFifo;
@@ -130,10 +134,11 @@ typedef struct W218xImagePath W218xImagePath;
 typedef struct W218xImagePathConfig W218xImagePathConfig;
 typedef struct W218xJpeg W218xJpeg;
 typedef struct W218xLayers W218xLayers;
+typedef struct W218xLcdFormat W218xLcdFormat;
+typedef struct W218xLcdPads W218xLcdPads;
 typedef struct W218xMcu W218xMcu;
 typedef struct W218xMemoryMap W218xMemoryMap;
 typedef struct W218xMmLatch W218xMmLatch;
-typedef struct W218xLcdPads W218xLcdPads;
 typedef struct W218xOverlay W218xOverlay;
 typedef struct W218xOverlayFrame W218xOverlayFrame;
 typedef struct W218xPower W218xPower;
@@ -207,9 +212,16 @@ struct W218xGpio {
     QEMUTimer pwm_timer;
 };
 
+/* One of the lines DQ7:0, which the CLI bypass can pass to the panel. */
+struct W218xBypassLine {
+    W218xState *owner;
+    uint8_t index;
+};
+
 struct W218xLcdPads {
     SSIBus *cli_bus;
     SSITargetPort host_port;
+    W218xBypassLine host_lines[W218X_PANEL_DATA_LINES];
     qemu_irq dclk_out;
     qemu_irq ls_out;
     qemu_irq gs_out;
@@ -217,6 +229,7 @@ struct W218xLcdPads {
     qemu_irq lcdd16_out;
     uint32_t levels;
     uint8_t panel_data;
+    uint8_t host_low_data;
     bool dclk_in;
     bool ad0;
     bool ad2;
@@ -249,9 +262,35 @@ struct W218xScanPosition {
     uint32_t line_pixels;
 };
 
-/* The display frame on the TFT-CLI port. */
+/* The signals of the panel port at one moment. */
+struct W218xBusSample {
+    uint8_t data;
+    bool is_strobe_high;
+    bool is_image;
+};
+
+/*
+ * What LCD_FORMAT keeps between lines: the number of the frame since the start of the stream, the last group of an STN
+ * panel and the last word for DATA_INV.
+ */
+struct W218xLcdFormat {
+    uint32_t frame;
+    uint32_t group_lines;
+    uint32_t sent_lines;
+};
+
+/* The display frame on the TFT-CLI port; without a frame there are no lines_left. */
 struct W218xTftCli {
+    W218xLcdFormat lcd_format;
+    uint32_t lines_left;
     bool is_overrun;
+};
+
+/* A transfer of the CLI core. The panel takes its bytes when the timer ends it. */
+struct W218xCli {
+    QEMUTimer timer;
+    int64_t start_ns;
+    uint32_t data_address;
 };
 
 struct W218xCpRegs {
@@ -657,6 +696,10 @@ struct W218xColor {
     uint8_t blue;
 };
 
+static inline uint8_t w218x_expand_channel_5_to_6(uint8_t value) {
+    return (value << 1) | (value >> 4);
+}
+
 /* right and bottom are the first pixel and line after the window. */
 struct W218xWindow {
     int left;
@@ -769,7 +812,7 @@ struct W218xState {
     W218x2d d2;
     W218xEngine engine;
     W218xPower power;
-    QEMUTimer cli_timer;
+    W218xCli cli;
     bool reset_active;
 
     uint8_t index;
@@ -935,11 +978,26 @@ void w218x_display_trigger_frame(W218xState *s);
 bool w218x_display_get_stream_position(W218xState *s, W218xScanPosition *position);
 void w218x_display_init(W218xState *s);
 
-void w218x_tft_cli_begin_frame(W218xState *s);
-void w218x_tft_cli_send_line(W218xState *s, uint32_t line, int64_t line_ns);
+void w218x_lcd_format_start(W218xLcdFormat *format);
+/* Turns the colours of the active line @line into words of the 18 port lines; @control is LCD_FORMAT. */
+void w218x_lcd_format_encode_line(
+    uint32_t control,
+    W218xLcdFormat *format,
+    uint32_t line,
+    const W218xColor *colors,
+    uint32_t pixels,
+    uint32_t *words
+);
+
+void w218x_tft_cli_start_stream(W218xState *s);
+/* Starts a frame of the next @lines active lines of the scan. */
+void w218x_tft_cli_begin_frame(W218xState *s, uint32_t lines);
+/* Ignores the active line @line without a frame. True for the last line of the frame. */
+bool w218x_tft_cli_send_line(W218xState *s, uint32_t line, int64_t line_ns);
 /* False if the port did not send the frame completely. */
 bool w218x_tft_cli_end_frame(W218xState *s);
-bool w218x_tft_cli_sample_bus(W218xState *s, uint8_t *data, bool *strobe);
+/* False if the scan does not run for the port. */
+bool w218x_tft_cli_sample_bus(W218xState *s, W218xBusSample *sample);
 
 /* False for a code that shows the queue instead of reading the memory. */
 bool w218x_surface_has_format(const W218xSurface *surface);
@@ -1065,8 +1123,12 @@ bool w218x_jpeg_finish_image(W218xState *s);
 void w218x_jpeg_reset_stream(W218xState *s);
 void w218x_jpeg_reset(W218xState *s);
 
-void w218x_cli_start(W218xState *s);
+void w218x_cli_trigger(W218xState *s);
+/* An RTDMA image is complete in @buffer. */
+void w218x_cli_handle_image(W218xState *s, uint32_t buffer);
 void w218x_cli_update(W218xState *s);
+/* False if no transfer is on the panel port. */
+bool w218x_cli_sample_bus(W218xState *s, W218xBusSample *sample);
 void w218x_cli_init(W218xState *s);
 
 void w218x_i2c_write_control(W218xState *s, uint32_t value);

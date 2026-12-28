@@ -35,6 +35,7 @@ system_ss.add(when: 'CONFIG_W218X', if_true: files(
   'w218x/image-path.c',
   'w218x/jpeg.c',
   'w218x/layers.c',
+  'w218x/lcd-format.c',
   'w218x/lcd-pads.c',
   'w218x/memory.c',
   'w218x/overlay.c',

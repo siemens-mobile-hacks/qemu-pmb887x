@@ -9,8 +9,7 @@
 #define CHANNEL_BITS 6
 #define PHASES_PER_CYCLE 2
 #define BUS_CYCLES_PER_PIXEL_MAX 3
-/* LCD_FORMAT.LCD_TYPE 0-3 are panels with 3 + type bits per colour channel. */
-#define LCD_TYPE_CHANNEL_BITS_MIN 3
+#define PREFIX_ITEMS_MAX 8
 /* Measured on a W2182: at this number of port clocks per bus cycle the pixel clock starts to lose pixels. */
 #define BUS_CYCLE_CLOCKS 5
 
@@ -52,26 +51,27 @@ static uint32_t tft_cli_get_pixels(W218xState *s) {
     return MAX(end_pixel, tft_cli_get_first_pixel(s)) - tft_cli_get_first_pixel(s);
 }
 
-static uint32_t tft_cli_get_lcd_type(W218xState *s) {
-    return s->mm[W218X_LCD_FORMAT / 4] & W218X_LCD_FORMAT_LCD_TYPE;
+static bool tft_cli_is_wide(W218xState *s) {
+    return tft_cli_get_bus_width(s) == W218X_TFT_CLI_PORT_CNTL_LCD_BUS_WIDTH_16BIT;
+}
+
+static bool tft_cli_has_native_rgb666(W218xState *s) {
+    return (s->mm[W218X_TFT_CLI_CNTL / 4] & W218X_TFT_CLI_CNTL_NATIVE_666) != 0;
 }
 
 static bool tft_cli_is_format_supported(W218xState *s) {
-    bool is_wide = tft_cli_get_bus_width(s) == W218X_TFT_CLI_PORT_CNTL_LCD_BUS_WIDTH_16BIT;
+    uint32_t format = tft_cli_get_format(s);
 
-    return (s->mm[W218X_TFT_CLI_CNTL / 4] & W218X_TFT_CLI_CNTL_NATIVE_666) &&
-        (!is_wide || tft_cli_get_format(s) <= FRAME_FORMAT_RGB666) &&
-        tft_cli_get_lcd_type(s) + LCD_TYPE_CHANNEL_BITS_MIN <= CHANNEL_BITS;
+    if (!tft_cli_is_wide(s))
+        return true;
+    return format < FRAME_FORMAT_RGB666 || (format == FRAME_FORMAT_RGB666 && tft_cli_has_native_rgb666(s));
 }
 
-/* Reduces the colours to channels with the bits of LCD_TYPE. */
-static void tft_cli_split_channels(W218xState *s, const W218xColor *colors, uint32_t count, uint8_t *channels) {
-    uint32_t unused_bits = 8 - LCD_TYPE_CHANNEL_BITS_MIN - tft_cli_get_lcd_type(s);
-
+static void tft_cli_split_channels(const uint32_t *words, uint32_t count, uint8_t *channels) {
     for (uint32_t i = 0; i < count; i++, channels += PIXEL_CHANNELS) {
-        channels[0] = colors[i].red >> unused_bits;
-        channels[1] = colors[i].green >> unused_bits;
-        channels[2] = colors[i].blue >> unused_bits;
+        channels[0] = extract32(words[i], 2 * CHANNEL_BITS, CHANNEL_BITS);
+        channels[1] = extract32(words[i], CHANNEL_BITS, CHANNEL_BITS);
+        channels[2] = extract32(words[i], 0, CHANNEL_BITS);
     }
 }
 
@@ -119,6 +119,27 @@ static size_t tft_cli_encode_8_lines(enum FrameFormat format, const uint8_t *cha
     return count;
 }
 
+/*
+ * Measured on a W2182: without NATIVE_666 the low 32 of the 36 bits of a pixel pair go out as two x1R5G5B5 words, low
+ * word first, with one byte per channel.
+ */
+static size_t tft_cli_encode_packed_rgb666(const uint32_t *words, uint32_t pixels, uint32_t *out) {
+    size_t count = 0;
+
+    for (uint32_t i = 0; i + 1 < pixels; i += 2) {
+        uint32_t pair = (words[i] << (PIXEL_CHANNELS * CHANNEL_BITS)) | words[i + 1];
+
+        for (uint32_t half = 0; half < 2; half++) {
+            uint16_t word = extract32(pair, half * 16, 16);
+
+            out[count++] = w218x_expand_channel_5_to_6(extract32(word, 10, 5));
+            out[count++] = w218x_expand_channel_5_to_6(extract32(word, 5, 5));
+            out[count++] = w218x_expand_channel_5_to_6(extract32(word, 0, 5));
+        }
+    }
+    return count;
+}
+
 /* Of every 16-bit word only the low byte is on the lines of the 8-bit panel bus. */
 static size_t tft_cli_encode_16_lines(
     enum FrameFormat format,
@@ -149,8 +170,11 @@ static size_t tft_cli_encode_16_lines(
     return count;
 }
 
-/* Returns the bus cycles of the active line @line, or NULL if it puts nothing on the bus. */
-static uint32_t *tft_cli_encode_line(W218xState *s, uint32_t line, size_t *cycles) {
+/*
+ * Returns the bus cycles of the active line @line, or NULL if it puts nothing on the bus.
+ * @lcd_format is the state after the lines before it.
+ */
+static uint32_t *tft_cli_encode_line(W218xState *s, W218xLcdFormat *lcd_format, uint32_t line, size_t *cycles) {
     uint32_t pixels = tft_cli_get_pixels(s);
     uint32_t first_pixel = tft_cli_get_first_pixel(s);
     uint32_t first_line = s->mm[W218X_ACTIVE_V_DISP / 4] & W218X_ACTIVE_V_DISP_ACTIVE_V_START;
@@ -159,13 +183,27 @@ static uint32_t *tft_cli_encode_line(W218xState *s, uint32_t line, size_t *cycle
         return NULL;
 
     g_autofree W218xColor *colors = g_new(W218xColor, first_pixel + pixels);
-    g_autofree uint8_t *channels = g_new(uint8_t, pixels * PIXEL_CHANNELS);
+    g_autofree uint32_t *words = g_new(uint32_t, pixels);
     uint32_t *bytes = g_new(uint32_t, pixels * BUS_CYCLES_PER_PIXEL_MAX);
 
     w218x_layers_draw_line(s, first_line + line, colors, first_pixel + pixels);
-    tft_cli_split_channels(s, &colors[first_pixel], pixels, channels);
+    w218x_lcd_format_encode_line(
+        s->mm[W218X_LCD_FORMAT / 4],
+        lcd_format,
+        line,
+        &colors[first_pixel],
+        pixels,
+        words
+    );
 
-    if (tft_cli_get_bus_width(s) == W218X_TFT_CLI_PORT_CNTL_LCD_BUS_WIDTH_16BIT) {
+    if (tft_cli_get_format(s) == FRAME_FORMAT_RGB666 && !tft_cli_has_native_rgb666(s)) {
+        *cycles = tft_cli_encode_packed_rgb666(words, pixels, bytes);
+        return bytes;
+    }
+
+    g_autofree uint8_t *channels = g_new(uint8_t, pixels * PIXEL_CHANNELS);
+    tft_cli_split_channels(words, pixels, channels);
+    if (tft_cli_is_wide(s)) {
         *cycles = tft_cli_encode_16_lines(tft_cli_get_format(s), channels, pixels, bytes);
     } else {
         *cycles = tft_cli_encode_8_lines(tft_cli_get_format(s), channels, pixels, bytes);
@@ -179,16 +217,39 @@ static size_t tft_cli_get_line_capacity(W218xState *s, int64_t line_ns) {
     return clocks / BUS_CYCLE_CLOCKS;
 }
 
-void w218x_tft_cli_begin_frame(W218xState *s) {
+/* The commands before a frame. On 16 lines an item is a halfword, and the 8-bit panel bus has its low byte. */
+static void tft_cli_send_prefix(W218xState *s) {
+    uint32_t count = MIN(s->mm[W218X_CLI_CMD_PREFIX / 4] & W218X_CLI_CMD_PREFIX_COUNT, PREFIX_ITEMS_MAX);
+    uint64_t items = deposit64(s->mm[W218X_CLI_CMD_PREFIX_DATA0 / 4], 32, 32, s->mm[W218X_CLI_CMD_PREFIX_DATA1 / 4]);
+    uint32_t data_items = (s->mm[W218X_CLI_CMD_PREFIX_TYPE / 4] & W218X_CLI_CMD_PREFIX_TYPE_DATA_ITEM) >>
+        W218X_CLI_CMD_PREFIX_TYPE_DATA_ITEM_SHIFT;
+
+    for (uint32_t i = 0; i < count; i += tft_cli_is_wide(s) ? 2 : 1) {
+        uint32_t byte = extract64(items, i * 8, 8);
+
+        w218x_lcd_pads_send(s, !(data_items & BIT(i)), &byte, 1);
+    }
+}
+
+void w218x_tft_cli_start_stream(W218xState *s) {
+    w218x_lcd_format_start(&s->tft_cli.lcd_format);
+    s->tft_cli.lines_left = 0;
+}
+
+void w218x_tft_cli_begin_frame(W218xState *s, uint32_t lines) {
+    s->tft_cli.lines_left = lines;
     s->tft_cli.is_overrun = false;
-    if (tft_cli_has_bus(s) && !tft_cli_is_format_supported(s))
+    if (!tft_cli_has_bus(s))
+        return;
+    if (!tft_cli_is_format_supported(s))
         DEBUG_UNIMP(&s->dbg, "TFT-CLI frame format\n");
+    tft_cli_send_prefix(s);
 }
 
 /* A line longer than its time on the bus loses the pixels at its end; a W2182 loses groups inside the line. */
-void w218x_tft_cli_send_line(W218xState *s, uint32_t line, int64_t line_ns) {
+static void tft_cli_put_line(W218xState *s, uint32_t line, int64_t line_ns) {
     size_t cycles;
-    g_autofree uint32_t *bytes = tft_cli_encode_line(s, line, &cycles);
+    g_autofree uint32_t *bytes = tft_cli_encode_line(s, &s->tft_cli.lcd_format, line, &cycles);
 
     if (!bytes)
         return;
@@ -201,7 +262,16 @@ void w218x_tft_cli_send_line(W218xState *s, uint32_t line, int64_t line_ns) {
     w218x_lcd_pads_send(s, false, bytes, cycles);
 }
 
+bool w218x_tft_cli_send_line(W218xState *s, uint32_t line, int64_t line_ns) {
+    if (!s->tft_cli.lines_left)
+        return false;
+    tft_cli_put_line(s, line, line_ns);
+    s->tft_cli.lines_left--;
+    return s->tft_cli.lines_left == 0;
+}
+
 bool w218x_tft_cli_end_frame(W218xState *s) {
+    s->tft_cli.lcd_format.frame++;
     if (!tft_cli_has_bus(s) || s->tft_cli.is_overrun)
         return false;
     s->mm[W218X_GEN_INT_STATUS / 4] |= W218X_GEN_INT_STATUS_TFT_CLI_FRAME_STAT;
@@ -209,30 +279,29 @@ bool w218x_tft_cli_end_frame(W218xState *s) {
     return true;
 }
 
-/* The bus while a frame runs: the byte on the panel data lines and the write strobe. */
-bool w218x_tft_cli_sample_bus(W218xState *s, uint8_t *data, bool *strobe) {
+bool w218x_tft_cli_sample_bus(W218xState *s, W218xBusSample *sample) {
     W218xScanPosition position;
 
     if (!w218x_display_get_stream_position(s, &position))
         return false;
 
-    *data = 0;
-    *strobe = true;
+    *sample = (W218xBusSample) { .is_strobe_high = true, .is_image = true };
 
     uint32_t pixels = tft_cli_get_pixels(s);
     int64_t first_pixel_ns = tft_cli_get_first_pixel(s) * position.line_ns / position.line_pixels;
     int64_t active_ns = pixels * position.line_ns / position.line_pixels;
     int64_t elapsed_ns = position.time_ns - first_pixel_ns;
-    if (!position.is_active || elapsed_ns < 0 || elapsed_ns >= active_ns)
+    if (!position.is_active || !s->tft_cli.lines_left || elapsed_ns < 0 || elapsed_ns >= active_ns)
         return true;
 
+    W218xLcdFormat lcd_format = s->tft_cli.lcd_format;
     size_t cycles;
-    g_autofree uint32_t *bytes = tft_cli_encode_line(s, position.active_line, &cycles);
+    g_autofree uint32_t *bytes = tft_cli_encode_line(s, &lcd_format, position.active_line, &cycles);
     if (!bytes)
         return true;
 
     uint32_t phase = muldiv64(elapsed_ns, cycles * PHASES_PER_CYCLE, active_ns);
-    *data = bytes[phase / PHASES_PER_CYCLE];
-    *strobe = phase % PHASES_PER_CYCLE != 0;
+    sample->data = bytes[phase / PHASES_PER_CYCLE];
+    sample->is_strobe_high = phase % PHASES_PER_CYCLE != 0;
     return true;
 }

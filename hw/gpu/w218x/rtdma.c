@@ -195,6 +195,8 @@ void w218x_rtdma_publish_buffer(W218xState *s, enum W218xRtdmaChannel channel, u
         *status |= W218X_RTDMA_VIP_STA_ACK_BUF_DONE;
     s->rtdma_has_finished[channel] = true;
     w218x_overlay_update_buffer(s);
+    if (channel == W218X_RTDMA_VP_WR)
+        w218x_cli_handle_image(s, buffer);
 
     if (!rtdma_count_interrupt(s, channel))
         return;

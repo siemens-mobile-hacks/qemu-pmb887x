@@ -2338,7 +2338,7 @@
 
 /* Display status */
 #define W218X_GEN_STATUS                                                0x04B0
-#define W218X_GEN_STATUS_LINE                                           MAKE_64BIT_MASK(0, 10)   // Line that the CRTC scans now, 0 to CRTC_V_TOTAL (ati-display)
+#define W218X_GEN_STATUS_LINE                                           MAKE_64BIT_MASK(0, 10)   // Line that the CRTC scans now, 0 to CRTC_V_TOTAL; stays on the last line after a triggered frame (ati-display, ati-tft-cli)
 #define W218X_GEN_STATUS_LINE_SHIFT                                     0
 #define W218X_GEN_STATUS_ACTIVE_V                                       BIT(10)                  // LINE is in ACTIVE_V_DISP, one line later (ati-display)
 #define W218X_GEN_STATUS_ACTIVE_V_SHIFT                                 10
@@ -2352,7 +2352,7 @@
 #define W218X_GEN_STATUS_ACTIVE_H_SHIFT                                 14
 #define W218X_GEN_STATUS_FRAME                                          BIT(15)                  // The FRAME signal of CRTC_FRAME, two pixels after its pad (ati-crtc-waveform)
 #define W218X_GEN_STATUS_FRAME_SHIFT                                    15
-#define W218X_GEN_STATUS_CLI_CLK_SEL                                    BIT(16)                  // Reads 1 once the display clock runs from the CLI clock (ati-display)
+#define W218X_GEN_STATUS_CLI_CLK_SEL                                    BIT(16)                  // Display clock runs from the CLI clock; clear while a triggered frame runs (ati-display, ati-tft-cli)
 #define W218X_GEN_STATUS_CLI_CLK_SEL_SHIFT                              16
 #define W218X_GEN_STATUS_UNK17                                          MAKE_64BIT_MASK(17, 15)  // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_GEN_STATUS_UNK17_SHIFT                                    17
@@ -3798,7 +3798,7 @@
 
 /* Write 1 to send one display frame through TFT-CLI; completion raises GEN_INT_STATUS bit 21 */
 #define W218X_TFT_CLI_FRAME_START                                       0x0798
-#define W218X_TFT_CLI_FRAME_START_START                                 BIT(0)                   // Writing 1 while a frame runs starts the frame again (ati-tft-cli)
+#define W218X_TFT_CLI_FRAME_START_START                                 BIT(0)                   // Writing 1 while a frame runs counts the lines of a whole frame again from the current line; the scan goes on (ati-tft-cli)
 #define W218X_TFT_CLI_FRAME_START_START_SHIFT                           0
 #define W218X_TFT_CLI_FRAME_START_UNK1                                  MAKE_64BIT_MASK(1, 31)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_TFT_CLI_FRAME_START_UNK1_SHIFT                            1
