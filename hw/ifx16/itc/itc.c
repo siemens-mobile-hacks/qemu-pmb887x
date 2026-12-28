@@ -25,10 +25,6 @@ struct C166Itc {
 
     uint16_t ic[ITC_NODE_COUNT];
     uint16_t bnksel[ITC_BNKSEL_COUNT];
-
-    /* The node with the highest priority, valid while a request is enabled. */
-    uint32_t winner;
-    int winner_channel;
 };
 
 static uint32_t node_level(uint32_t ic) {
@@ -55,6 +51,7 @@ static uint32_t select_bank(const C166Itc *p, uint32_t level, uint32_t group) {
 
 static C166IrqRequest itc_select_request(C166Itc *p) {
     C166IrqRequest request = { .is_pending = false };
+    uint32_t winner = 0;
     uint32_t winner_priority = 0;
 
     for (uint32_t i = 0; i < ITC_NODE_COUNT; i++) {
@@ -64,18 +61,20 @@ static C166IrqRequest itc_select_request(C166Itc *p) {
         if (is_node_requesting(ic) && (!request.is_pending || priority > winner_priority)) {
             request.is_pending = true;
             winner_priority = priority;
-            p->winner = i;
+            winner = i;
         }
     }
 
     if (request.is_pending) {
-        uint32_t level = node_level(p->ic[p->winner]);
-        uint32_t group = node_group(p->ic[p->winner]);
+        uint32_t level = node_level(p->ic[winner]);
+        uint32_t group = node_group(p->ic[winner]);
+        int channel = IFX16_PEC_UNIT_GET_CLASS(p->pec)->find_channel(p->pec, level, group);
 
-        p->winner_channel = IFX16_PEC_UNIT_GET_CLASS(p->pec)->find_channel(p->pec, level, group);
-        request.is_pec = p->winner_channel != PEC_CHANNEL_NONE;
+        request.is_pec = channel != PEC_CHANNEL_NONE;
+        if (request.is_pec)
+            request.pec_channel = channel;
         request.level = level;
-        request.vector = p->winner;
+        request.vector = winner;
         request.bank = select_bank(p, level, group);
     }
     return request;
@@ -87,10 +86,10 @@ static void itc_update(C166Itc *p) {
     c166_cpu_set_irq_request(p->cpu, &request);
 }
 
-static void itc_acknowledge(C166IrqController *controller) {
+static void itc_acknowledge(C166IrqController *controller, const C166IrqRequest *request) {
     C166Itc *p = C166_ITC(controller);
 
-    p->ic[p->winner] &= ~ITC_IC_IR;
+    p->ic[request->vector] &= ~ITC_IC_IR;
     itc_update(p);
 }
 
@@ -98,16 +97,15 @@ static void itc_acknowledge(C166IrqController *controller) {
  * The request is cleared before the transfer, because the transfer itself can
  * raise a new one, for example by a write to a transmit buffer.
  */
-static bool itc_transfer(C166IrqController *controller) {
+static bool itc_transfer(C166IrqController *controller, const C166IrqRequest *request) {
     C166Itc *p = C166_ITC(controller);
-    uint32_t node = p->winner;
     bool is_misaligned = false;
 
-    p->ic[node] &= ~ITC_IC_IR;
+    p->ic[request->vector] &= ~ITC_IC_IR;
     enum PecTransferResult result =
-        IFX16_PEC_UNIT_GET_CLASS(p->pec)->transfer(p->pec, p->winner_channel, &is_misaligned);
+        IFX16_PEC_UNIT_GET_CLASS(p->pec)->transfer(p->pec, request->pec_channel, &is_misaligned);
     if (result == PEC_TRANSFER_FINISHED)
-        p->ic[node] |= ITC_IC_IR;
+        p->ic[request->vector] |= ITC_IC_IR;
     itc_update(p);
     return !is_misaligned;
 }
@@ -183,8 +181,6 @@ static const VMStateDescription vmstate_itc = {
     .fields = (const VMStateField[]) {
         VMSTATE_UINT16_ARRAY(ic, C166Itc, ITC_NODE_COUNT),
         VMSTATE_UINT16_ARRAY(bnksel, C166Itc, ITC_BNKSEL_COUNT),
-        VMSTATE_UINT32(winner, C166Itc),
-        VMSTATE_INT32(winner_channel, C166Itc),
         VMSTATE_END_OF_LIST()
     }
 };

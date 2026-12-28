@@ -873,14 +873,21 @@ static void begin_uncounted_jump(DisasContext *ctx) {
         return;
 
     ctx->next_ext_state = ctx->ext_state;
-    if ((ctx->ext_state & C166_EXT_COUNT) == 1)
+}
+
+/* After a bit jump at the end of a sequence only the page or segment stays active. */
+static void begin_uncounted_bit_jump(DisasContext *ctx) {
+    begin_uncounted_jump(ctx);
+    if (ctx->env->model->skips_taken_jumps && (ctx->ext_state & C166_EXT_COUNT) == 1) {
+        ctx->next_ext_state &= ~C166_EXT_ESFR;
         set_block_flag(C166_TB_UNLOCKED, true);
+    }
 }
 
 static void jump_if_bit(DisasContext *ctx, DisasCondition condition, uint32_t target) {
     TCGLabel *skipped = skip_unless(ctx, condition, ctx->env->model->bit_jump_cycles);
 
-    begin_uncounted_jump(ctx);
+    begin_uncounted_bit_jump(ctx);
     jump(ctx, 0, target);
     skip_end(ctx, condition, skipped);
 }

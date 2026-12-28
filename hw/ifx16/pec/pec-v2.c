@@ -119,7 +119,7 @@ static enum PecTransferResult pec_transfer(Ifx16PecUnit *unit, int index, bool *
         .increments_target = channel->pecc & PECv2_PECC0__INC_DST,
     };
 
-    if (!pec_execute_move(p->cpu, &move, is_misaligned))
+    if (!remaining_count(channel) || !pec_execute_move(p->cpu, &move, is_misaligned))
         return PEC_TRANSFER_FINISHED;
 
     consume_count(channel);

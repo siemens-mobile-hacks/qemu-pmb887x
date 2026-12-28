@@ -8,7 +8,10 @@
 
 enum PecTransferResult {
     PEC_TRANSFER_SERVED,
-    /* The request stays pending for the interrupt service of the same level, or because the core cancelled the move. */
+    /*
+     * The request stays pending: the channel has no transfers left for it, so the interrupt service of the same level
+     * follows, or the core cancelled the move.
+     */
     PEC_TRANSFER_FINISHED,
 };
 

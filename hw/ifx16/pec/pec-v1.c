@@ -46,7 +46,7 @@ static enum PecTransferResult pec_transfer(Ifx16PecUnit *unit, int channel, bool
         .increments_target = *pecc & PECv1_PECC_INC_DST,
     };
 
-    if (!pec_execute_move(C166_PEC(unit)->cpu, &move, is_misaligned))
+    if (!count || !pec_execute_move(C166_PEC(unit)->cpu, &move, is_misaligned))
         return PEC_TRANSFER_FINISHED;
     if (count == PEC_COUNT_CONTINUOUS)
         return PEC_TRANSFER_SERVED;

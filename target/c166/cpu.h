@@ -124,6 +124,7 @@ struct C166IrqRequest {
     uint8_t level;
     uint8_t vector;
     uint8_t bank;
+    uint8_t pec_channel;
 };
 
 #define TYPE_C166_IRQ_CONTROLLER "c166-irq-controller"
@@ -139,9 +140,9 @@ DECLARE_CLASS_CHECKERS(C166IrqControllerClass, C166_IRQ_CONTROLLER, TYPE_C166_IR
 struct C166IrqControllerClass {
     InterfaceClass parent_class;
 
-    void (*acknowledge)(C166IrqController *controller);
+    void (*acknowledge)(C166IrqController *controller, const C166IrqRequest *request);
     /* Returns false for a word transfer with an odd pointer. */
-    bool (*transfer)(C166IrqController *controller);
+    bool (*transfer)(C166IrqController *controller, const C166IrqRequest *request);
 };
 
 struct C166Model {
@@ -314,6 +315,8 @@ typedef struct CPUArchState {
     uint32_t class_nesting[C166_TRAP_CLASS_COUNT];
 
     C166IrqRequest irq;
+    /* Just before the end of irq_delay the core takes the request, and software cannot cancel it any more. */
+    C166IrqRequest accepted_irq;
 
     struct {} end_reset_fields;
 

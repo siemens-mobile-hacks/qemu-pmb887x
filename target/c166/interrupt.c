@@ -19,6 +19,7 @@
 #define IRQ_LEVEL_DELAY 2
 #define RETI_ENABLE_DELAY 3
 #define RETI_LEVEL_DELAY 2
+#define IRQ_ACCEPTED_DELAY 1
 
 /* The core injects a TRAP for a service and a MOV for a PEC transfer. */
 #define SERVICE_ENTRY_CYCLES 4
@@ -68,7 +69,7 @@ static bool is_irq_allowed(const CPUC166State *env) {
 }
 
 static bool is_irq_deliverable(const CPUC166State *env) {
-    return !env->irq_delay && is_irq_allowed(env);
+    return !env->irq_delay && (env->accepted_irq.is_pending || is_irq_allowed(env));
 }
 
 /* Signals the execution loop when the core has to leave the instruction stream. */
@@ -92,7 +93,7 @@ static void delay_traps(CPUC166State *env, uint32_t insns) {
 }
 
 static void delay_allowed_irq(CPUC166State *env, uint32_t insns) {
-    if (!env->model->delays_allowed_irq || !is_irq_allowed(env))
+    if (!env->model->delays_allowed_irq || env->accepted_irq.is_pending || !is_irq_allowed(env))
         return;
     env->irq_delay = insns;
     env->block_flags |= C166_TB_COUNTED;
@@ -100,14 +101,16 @@ static void delay_allowed_irq(CPUC166State *env, uint32_t insns) {
 
 /* Starts a block of one instruction. */
 void HELPER(count_delays)(CPUC166State *env) {
+    BQL_LOCK_GUARD();
     if (env->trap_delay)
         env->trap_delay--;
-    if (env->irq_delay)
+    if (env->irq_delay) {
         env->irq_delay--;
+        if (env->irq_delay == IRQ_ACCEPTED_DELAY && is_irq_allowed(env))
+            env->accepted_irq = env->irq;
+    }
     if (!env->trap_delay && !env->irq_delay)
         env->block_flags &= ~C166_TB_COUNTED;
-
-    BQL_LOCK_GUARD();
     c166_update_interrupt(env);
 }
 
@@ -207,27 +210,27 @@ static void enter_trap(CPUC166State *env, enum C166TrapClass class) {
     count_cycles(env, SERVICE_ENTRY_CYCLES);
     enter_service(env, vector, env->pc, 0);
     env->ext_state = 0;
+    env->accepted_irq.is_pending = false;
     env->class_nesting[class] = env->nesting;
     set_service_psw(env, 15, 0);
 }
 
-static void enter_irq(CPUC166State *env) {
+static void enter_irq(CPUC166State *env, const C166IrqRequest *irq) {
     C166IrqController *controller = env_archcpu(env)->irq_controller;
-    C166IrqRequest irq = env->irq;
 
-    qemu_log_mask(CPU_LOG_INT, "c166: interrupt %u at %06x, level %u\n", irq.vector, env->pc, irq.level);
+    qemu_log_mask(CPU_LOG_INT, "c166: interrupt %u at %06x, level %u\n", irq->vector, env->pc, irq->level);
     count_cycles(env, SERVICE_ENTRY_CYCLES);
-    enter_service(env, irq.vector, env->pc, 0);
+    enter_service(env, irq->vector, env->pc, 0);
     env->ext_state = 0;
-    set_service_psw(env, irq.level, irq.bank);
-    C166_IRQ_CONTROLLER_GET_CLASS(controller)->acknowledge(controller);
+    set_service_psw(env, irq->level, irq->bank);
+    C166_IRQ_CONTROLLER_GET_CLASS(controller)->acknowledge(controller, irq);
 }
 
-static void execute_pec_transfer(CPUC166State *env) {
+static void execute_pec_transfer(CPUC166State *env, const C166IrqRequest *irq) {
     C166IrqController *controller = env_archcpu(env)->irq_controller;
 
     count_cycles(env, PEC_TRANSFER_CYCLES);
-    if (!C166_IRQ_CONTROLLER_GET_CLASS(controller)->transfer(controller))
+    if (!C166_IRQ_CONTROLLER_GET_CLASS(controller)->transfer(controller, irq))
         env->tfr |= C166_TFR_ILLOPA;
 }
 
@@ -237,12 +240,17 @@ static void accept_requests(CPUC166State *env) {
 
         if (class != C166_TRAP_CLASS_NONE) {
             enter_trap(env, class);
-        } else if (!is_irq_deliverable(env)) {
+            continue;
+        }
+        if (!is_irq_deliverable(env))
             break;
-        } else if (env->irq.is_pec) {
-            execute_pec_transfer(env);
+
+        C166IrqRequest irq = env->accepted_irq.is_pending ? env->accepted_irq : env->irq;
+        env->accepted_irq.is_pending = false;
+        if (irq.is_pec) {
+            execute_pec_transfer(env, &irq);
         } else {
-            enter_irq(env);
+            enter_irq(env, &irq);
         }
     }
     c166_update_interrupt(env);

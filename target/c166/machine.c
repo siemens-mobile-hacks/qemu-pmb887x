@@ -47,6 +47,7 @@ static const VMStateDescription vmstate_irq_request = {
         VMSTATE_UINT8(level, C166IrqRequest),
         VMSTATE_UINT8(vector, C166IrqRequest),
         VMSTATE_UINT8(bank, C166IrqRequest),
+        VMSTATE_UINT8(pec_channel, C166IrqRequest),
         VMSTATE_END_OF_LIST()
     }
 };
@@ -98,6 +99,7 @@ const VMStateDescription vmstate_c166_cpu = {
         VMSTATE_UINT32(env.nesting, C166CPU),
         VMSTATE_UINT32_ARRAY(env.class_nesting, C166CPU, C166_TRAP_CLASS_COUNT),
         VMSTATE_STRUCT(env.irq, C166CPU, 1, vmstate_irq_request, C166IrqRequest),
+        VMSTATE_STRUCT(env.accepted_irq, C166CPU, 1, vmstate_irq_request, C166IrqRequest),
         VMSTATE_BOOL(is_nmi_active, C166CPU),
         VMSTATE_END_OF_LIST()
     }
