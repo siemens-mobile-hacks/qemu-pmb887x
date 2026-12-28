@@ -8,11 +8,14 @@
 
 #define SX1_SOUND_ASIC_REGS 0x20
 
-/* The audio modes of the modem firmware that the sound commands reach without a headset and the radio. */
+/* The audio modes of the modem firmware that the sound commands reach without the radio and other accessories. */
 enum Sx1SoundMode {
     SX1_SOUND_MODE_HANDSET = 0x01,
+    SX1_SOUND_MODE_HEADSET = 0x0C,
     SX1_SOUND_MODE_LOUDSPEAKER = 0x0D,
     SX1_SOUND_MODE_DAC_LOUDSPEAKER = 0x14,
+    SX1_SOUND_MODE_DAC_HEADSET = 0x15,
+    SX1_SOUND_MODE_DAC_RING_HEADSET = 0x16,
     SX1_SOUND_MODE_DAC_HANDSET = 0x18,
     SX1_SOUND_MODE_BLUETOOTH_1E = 0x1E,
     SX1_SOUND_MODE_BLUETOOTH_1F = 0x1F,
@@ -33,6 +36,8 @@ struct Sx1Sound {
     enum Sx1SoundMode accessory_mode;
     uint8_t rate;
     uint8_t level;
+    bool is_ring;
+    bool is_headset_connected;
     bool is_amplifier_off;
 };
 

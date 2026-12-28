@@ -563,7 +563,13 @@ static void sx1_modem_reset(GsmModem *s) {
 
 /* VDD_CHARGE is the charger input of the modem power supply; a high level stands for a USB host, not a charger. */
 static void sx1_modem_handle_vdd_charge(void *opaque, int _id, int level) {
-    gsm_modem_siemens_report_usb_cable(opaque, level);
+    gsm_modem_siemens_report_accessory(opaque, SIEMENS_ACCESSORY_USB_CABLE, level);
+}
+
+/* How the modem recognises a headset is not known, so HEADSET stands for the result of its detection. */
+static void sx1_modem_handle_headset(void *opaque, int _id, int level) {
+    SX1_MODEM(opaque)->sound.is_headset_connected = level;
+    gsm_modem_siemens_report_accessory(opaque, SIEMENS_ACCESSORY_HEADSET, level);
 }
 
 /*
@@ -581,6 +587,7 @@ static void sx1_modem_init(Object *obj) {
     SX1_MODEM(obj)->sw_startup_reason = SX1_MODEM_IPC_DEFAULT_SW_STARTUP_REASON;
     SX1_MODEM(obj)->domestic_language = SX1_MODEM_IPC_DEFAULT_DOMESTIC_LANGUAGE;
     qdev_init_gpio_in_named(DEVICE(obj), sx1_modem_handle_vdd_charge, "VDD_CHARGE", 1);
+    qdev_init_gpio_in_named(DEVICE(obj), sx1_modem_handle_headset, "HEADSET", 1);
     sx1_sound_init(&SX1_MODEM(obj)->sound, DEVICE(obj), &GSM_MODEM(obj)->dbg);
 }
 

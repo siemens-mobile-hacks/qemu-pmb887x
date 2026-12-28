@@ -220,6 +220,14 @@ struct GsmModemPdpContext {
     uint8_t active_dns[GSM_MS_DNS_SERVERS][GSM_MS_IPV4_BYTES];
 };
 
+/* The accessory codes of "^SACD: 3,<accessory>,<state>", doc/sx1.ipc.ods of linux-on-sx1. */
+enum SiemensAccessory {
+    SIEMENS_ACCESSORY_COM_CABLE = 1,
+    SIEMENS_ACCESSORY_USB_CABLE = 15,
+    SIEMENS_ACCESSORY_HEADSET = 31,
+    SIEMENS_ACCESSORIES,
+};
+
 /* 3GPP TS 27.007 sections 7.6 to 7.12: the presentation settings the TA keeps per channel. */
 enum GsmModemPresentation {
     GSM_MODEM_CLIP,
@@ -300,7 +308,7 @@ struct GsmModem {
     SimAccess sim;
     uint8_t functionality;
     bool is_card_reported_present;
-    bool is_usb_cable_connected;
+    uint32_t connected_accessories;
     bool is_reported_registered;
     GSMMsRegistration reported_registration;
     uint32_t reported_location;
@@ -525,7 +533,7 @@ bool gsm_modem_decode_plmn(const uint8_t *plmn, char *text);
 bool gsm_modem_encode_plmn(const char *text, uint8_t *plmn);
 AtResult coroutine_fn gsm_modem_read_plmn_list(SimAccess *sim, uint8_t *list, size_t *count);
 void gsm_modem_siemens_report_card(GsmModem *s, enum SimAccessState state);
-void gsm_modem_siemens_report_usb_cable(GsmModem *s, bool is_connected);
+void gsm_modem_siemens_report_accessory(GsmModem *s, enum SiemensAccessory accessory, bool is_connected);
 void coroutine_fn gsm_modem_get_home_plmn(GsmModem *s, char *plmn);
 void coroutine_fn gsm_modem_append_operator_list(GsmModemChannel *channel, GString *response, const char *prefix);
 AtResult coroutine_fn gsm_modem_handle_lock(

@@ -47,7 +47,7 @@ enum Sx1SoundDevice {
     SX1_SOUND_DEVICE_BLUETOOTH_1F = 1,
     SX1_SOUND_DEVICE_BLUETOOTH_1E = 2,
     SX1_SOUND_DEVICE_HANDSET = 3,
-    SX1_SOUND_DEVICE_HEADSET_0C = 4,
+    SX1_SOUND_DEVICE_HEADSET = 4,
     SX1_SOUND_DEVICE_HEADSET_05 = 5,
     SX1_SOUND_DEVICE_ACCESSORY = 6,
 };
@@ -70,7 +70,7 @@ struct Sx1SoundProfile {
     uint8_t unk16;
     uint8_t unk18;
     uint8_t volume_mono1[SX1_SOUND_LEVELS];
-    uint8_t volume_stereo1;
+    uint8_t volume_stereo1[SX1_SOUND_LEVELS];
 };
 
 /* The default audio profiles of the modem firmware; a phone may replace them from its EEPROM. */
@@ -82,7 +82,7 @@ static const Sx1SoundProfile sx1_sound_dac_loudspeaker_profile = {
     .unk16 = 0x10,
     .unk18 = 0x72,
     .volume_mono1 = { 0x9C, 0x99, 0x96, 0x93, 0x90, 0x8D, 0x8A, 0x88, 0x86, 0x84 },
-    .volume_stereo1 = SX1_SOUND_MUTE,
+    .volume_stereo1 = { [0 ... SX1_SOUND_LEVELS - 1] = SX1_SOUND_MUTE },
 };
 
 static const Sx1SoundProfile sx1_sound_dac_handset_profile = {
@@ -93,7 +93,30 @@ static const Sx1SoundProfile sx1_sound_dac_handset_profile = {
     .unk16 = 0x90,
     .unk18 = 0x72,
     .volume_mono1 = { 0x9E, 0x9C, 0x9B, 0x9A, 0x99, 0x98, 0x97, 0x96, 0x95, 0x94 },
-    .volume_stereo1 = SX1_SOUND_MUTE,
+    .volume_stereo1 = { [0 ... SX1_SOUND_LEVELS - 1] = SX1_SOUND_MUTE },
+};
+
+static const Sx1SoundProfile sx1_sound_dac_headset_profile = {
+    .audio_power = 0xC0,
+    .dac_ctrl = 0x80,
+    .mix_15 = 0x18,
+    .unk16 = 0x10,
+    .unk18 = 0x72,
+    .volume_mono1 = { [0 ... SX1_SOUND_LEVELS - 1] = SX1_SOUND_MUTE },
+    .volume_stereo1 = { 0xAE, 0xAB, 0xA8, 0xA5, 0xA2, 0x9F, 0x9C, 0x99, 0x96, 0x93 },
+};
+
+/* A ring sounds in the headset and in the loudspeaker. */
+static const Sx1SoundProfile sx1_sound_dac_ring_headset_profile = {
+    .audio_ctrl = 0x80,
+    .audio_power = 0xC0,
+    .dac_ctrl = 0x82,
+    .mix_13 = 0x03,
+    .mix_15 = 0x88,
+    .unk16 = 0x90,
+    .unk18 = 0x72,
+    .volume_mono1 = { 0x9C, 0x99, 0x96, 0x93, 0x90, 0x8D, 0x8A, 0x88, 0x86, 0x84 },
+    .volume_stereo1 = { 0xB3, 0xB1, 0xAE, 0xAB, 0xA8, 0xA5, 0xA2, 0x9F, 0x9C, 0x99 },
 };
 
 /* The firmware keeps a copy of the registers and leaves out writes that change nothing. */
@@ -125,12 +148,32 @@ static uint8_t sx1_sound_get_dac_rate_range(uint8_t rate) {
 }
 
 static bool sx1_sound_is_dac_open(const Sx1Sound *s) {
-    return s->mode == SX1_SOUND_MODE_DAC_LOUDSPEAKER || s->mode == SX1_SOUND_MODE_DAC_HANDSET;
+    switch (s->mode) {
+        case SX1_SOUND_MODE_DAC_LOUDSPEAKER:
+        case SX1_SOUND_MODE_DAC_HEADSET:
+        case SX1_SOUND_MODE_DAC_RING_HEADSET:
+        case SX1_SOUND_MODE_DAC_HANDSET:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static const Sx1SoundProfile *sx1_sound_get_dac_profile(enum Sx1SoundMode mode) {
+    switch (mode) {
+        case SX1_SOUND_MODE_DAC_HEADSET:
+            return &sx1_sound_dac_headset_profile;
+        case SX1_SOUND_MODE_DAC_RING_HEADSET:
+            return &sx1_sound_dac_ring_headset_profile;
+        case SX1_SOUND_MODE_DAC_HANDSET:
+            return &sx1_sound_dac_handset_profile;
+        default:
+            return &sx1_sound_dac_loudspeaker_profile;
+    }
 }
 
 static void sx1_sound_apply_dac_mode(Sx1Sound *s, enum Sx1SoundMode mode) {
-    const Sx1SoundProfile *profile = mode == SX1_SOUND_MODE_DAC_HANDSET ?
-        &sx1_sound_dac_handset_profile : &sx1_sound_dac_loudspeaker_profile;
+    const Sx1SoundProfile *profile = sx1_sound_get_dac_profile(mode);
     uint8_t ring_enable = s->asic_regs[SX1_SOUND_ASIC_AUDIO_CTRL] & SX1_SOUND_AUDIO_CTRL_RING_EN;
     uint8_t rate_range = sx1_sound_get_dac_rate_range(s->rate) << SX1_SOUND_DAC_CTRL_RATE_SHIFT;
 
@@ -149,7 +192,7 @@ static void sx1_sound_apply_dac_mode(Sx1Sound *s, enum Sx1SoundMode mode) {
     sx1_sound_write_asic(s, SX1_SOUND_ASIC_UNK18, profile->unk18);
     sx1_sound_write_asic(s, SX1_SOUND_ASIC_VOLUME_MONO1, profile->volume_mono1[s->level]);
     sx1_sound_write_asic(s, SX1_SOUND_ASIC_VOLUME_MONO2, 0);
-    sx1_sound_write_asic(s, SX1_SOUND_ASIC_VOLUME_STEREO1, profile->volume_stereo1);
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_VOLUME_STEREO1, profile->volume_stereo1[s->level]);
     sx1_sound_write_asic(s, SX1_SOUND_ASIC_VOLUME_STEREO2, 0);
 }
 
@@ -204,8 +247,13 @@ static void sx1_sound_set_accessory_mode(Sx1Sound *s, enum Sx1SoundMode mode) {
         s->mode = mode;
         return;
     }
-    sx1_sound_apply_dac_mode(s,
-        mode == SX1_SOUND_MODE_HANDSET ? SX1_SOUND_MODE_DAC_HANDSET : SX1_SOUND_MODE_DAC_LOUDSPEAKER);
+    if (mode == SX1_SOUND_MODE_HEADSET) {
+        sx1_sound_apply_dac_mode(s, s->is_ring ? SX1_SOUND_MODE_DAC_RING_HEADSET : SX1_SOUND_MODE_DAC_HEADSET);
+    } else if (mode == SX1_SOUND_MODE_HANDSET) {
+        sx1_sound_apply_dac_mode(s, SX1_SOUND_MODE_DAC_HANDSET);
+    } else {
+        sx1_sound_apply_dac_mode(s, SX1_SOUND_MODE_DAC_LOUDSPEAKER);
+    }
 }
 
 void sx1_sound_set_device(Sx1Sound *s, uint8_t device) {
@@ -230,7 +278,14 @@ void sx1_sound_set_device(Sx1Sound *s, uint8_t device) {
             sx1_sound_set_accessory_mode(s, SX1_SOUND_MODE_HANDSET);
             break;
 
-        case SX1_SOUND_DEVICE_HEADSET_0C:
+        case SX1_SOUND_DEVICE_HEADSET:
+            if (s->is_headset_connected) {
+                sx1_sound_set_accessory_mode(s, SX1_SOUND_MODE_HEADSET);
+            } else {
+                DEBUG_LOG(s->dbg, "Sound: the headset is not connected\n");
+            }
+            break;
+
         case SX1_SOUND_DEVICE_HEADSET_05:
         case SX1_SOUND_DEVICE_ACCESSORY:
             DEBUG_LOG(s->dbg, "Sound: device %u is not connected\n", device);
@@ -242,17 +297,26 @@ void sx1_sound_set_device(Sx1Sound *s, uint8_t device) {
     }
 }
 
-void sx1_sound_open_dac(Sx1Sound *s, uint8_t rate, uint8_t level, bool is_ring) {
-    enum Sx1SoundMode mode = SX1_SOUND_MODE_DAC_LOUDSPEAKER;
-
-    if (sx1_sound_is_dac_open(s)) {
-        mode = s->mode;
-    } else if (s->mode == SX1_SOUND_MODE_HANDSET && !is_ring) {
-        mode = SX1_SOUND_MODE_DAC_HANDSET;
+static enum Sx1SoundMode sx1_sound_select_dac_mode(enum Sx1SoundMode mode, bool is_ring) {
+    switch (mode) {
+        case SX1_SOUND_MODE_HANDSET:
+            return is_ring ? SX1_SOUND_MODE_DAC_LOUDSPEAKER : SX1_SOUND_MODE_DAC_HANDSET;
+        case SX1_SOUND_MODE_HEADSET:
+        case SX1_SOUND_MODE_DAC_HEADSET:
+        case SX1_SOUND_MODE_DAC_RING_HEADSET:
+            return is_ring ? SX1_SOUND_MODE_DAC_RING_HEADSET : SX1_SOUND_MODE_DAC_HEADSET;
+        case SX1_SOUND_MODE_DAC_HANDSET:
+            return SX1_SOUND_MODE_DAC_HANDSET;
+        default:
+            return SX1_SOUND_MODE_DAC_LOUDSPEAKER;
     }
+}
+
+void sx1_sound_open_dac(Sx1Sound *s, uint8_t rate, uint8_t level, bool is_ring) {
     s->rate = rate;
+    s->is_ring = is_ring;
     sx1_sound_set_level(s, level);
-    sx1_sound_apply_dac_mode(s, mode);
+    sx1_sound_apply_dac_mode(s, sx1_sound_select_dac_mode(s->mode, is_ring));
 }
 
 /* The loudspeaker that SetAudioDevice selected lasts until the DAC closes; then the mode of the accessory is back. */
@@ -308,6 +372,7 @@ void sx1_sound_reset(Sx1Sound *s) {
     s->accessory_mode = SX1_SOUND_MODE_HANDSET;
     s->rate = 0;
     s->level = 0;
+    s->is_ring = false;
     s->is_amplifier_off = false;
 }
 
