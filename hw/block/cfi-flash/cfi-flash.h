@@ -205,6 +205,7 @@ struct CFIFlashState {
 
     uint32_t offset;
     bool dyb_protected;
+    OnOffAuto otp_locked;
 
     uint32_t size;
     uint32_t word_program_typical_us;

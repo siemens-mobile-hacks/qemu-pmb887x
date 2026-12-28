@@ -1282,7 +1282,9 @@ static bool cfi_amd_decode_pri(CFIFlashState *flash) {
     chip_state->erase_suspend = erase_suspend != 0;
     chip_state->program_in_erase_suspend = erase_suspend == CFI_AMD_PRI_ERASE_SUSPEND_PROGRAM;
     chip_state->lock_register = UINT16_MAX;
-    if (chip->indicator_bits & CFI_AMD_INDICATOR_CUSTOMER_LOCKED)
+    bool is_customer_locked = flash->otp_locked == ON_OFF_AUTO_AUTO ?
+        (chip->indicator_bits & CFI_AMD_INDICATOR_CUSTOMER_LOCKED) != 0 : flash->otp_locked == ON_OFF_AUTO_ON;
+    if (is_customer_locked)
         chip_state->lock_register &= ~CFI_AMD_LOCK_CUSTOMER_SECSI;
     memset(chip_state->password, 0xFF, sizeof(chip_state->password));
     flash->cmdset_state = chip_state;

@@ -23,6 +23,7 @@
 #define CFI_FLASH_ROMD_SHORT_PERIOD_NS      (1 * SCALE_MS)
 
 #define CFI_FLASH_OTP_FACTORY_LOCK          BIT(0)
+#define CFI_FLASH_OTP_USER_LOCK             BIT(1)
 
 static const char CFI_FLASH_FACTORY_SERIAL[] = { 'Q', 'E', 'M', 'U', '-', 'C', 'F', 'I' };
 
@@ -855,8 +856,11 @@ static void cfi_flash_realize(DeviceState *dev, Error **errp) {
         memset(flash->otp0_data, 0xFF, flash->otp0.size);
         uint8_t *otp0_payload = (uint8_t *) flash->otp0_data + flash->otp0.lock_size;
         uint32_t otp0_payload_size = flash->otp0.size - flash->otp0.lock_size;
-        if (flash->otp0.lock_size)
-            flash->otp0_data[0] = (uint16_t) ~CFI_FLASH_OTP_FACTORY_LOCK;
+        if (flash->otp0.lock_size) {
+            flash->otp0_data[0] &= ~CFI_FLASH_OTP_FACTORY_LOCK;
+            if (flash->otp_locked == ON_OFF_AUTO_ON)
+                flash->otp0_data[0] &= ~CFI_FLASH_OTP_USER_LOCK;
+        }
         memcpy(otp0_payload, CFI_FLASH_FACTORY_SERIAL, MIN(sizeof(CFI_FLASH_FACTORY_SERIAL), flash->otp0.factory_size));
 
         if (!fill_data_from_hex(otp0_payload, otp0_payload_size, flash->hex_otp0_data)) {
@@ -870,6 +874,8 @@ static void cfi_flash_realize(DeviceState *dev, Error **errp) {
     if (flash->otp1.size > 0) {
         flash->otp1_data = g_new(uint16_t, flash->otp1.size / 2);
         memset(flash->otp1_data, 0xFF, flash->otp1.size);
+        if (flash->otp1.lock_size && flash->otp_locked == ON_OFF_AUTO_ON)
+            flash->otp1_data[0] = 0;
 
         uint8_t *otp1_payload = (uint8_t *) flash->otp1_data + flash->otp1.lock_size;
         uint32_t otp1_payload_size = flash->otp1.size - flash->otp1.lock_size;
@@ -971,6 +977,11 @@ static const Property cfi_flash_properties[] = {
     DEFINE_PROP_STRING("otp1-file", CFIFlashState, otp1_file),
     DEFINE_PROP_STRING("efa-file", CFIFlashState, efa_file),
 
+    /*
+     * Initial lock of the user OTP. on: locked, off: open, auto: as in the chip description.
+     * The factory part keeps its lock, a lock word in otp0-file or otp1-file replaces the initial one.
+     */
+    DEFINE_PROP_ON_OFF_AUTO("otp-locked", CFIFlashState, otp_locked, ON_OFF_AUTO_AUTO),
     /* OTP0 Initial Data */
     DEFINE_PROP_STRING("otp0-data", CFIFlashState, hex_otp0_data),
 
