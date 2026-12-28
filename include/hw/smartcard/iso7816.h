@@ -4,9 +4,8 @@
 
 #include "qemu/debug-channel.h"
 #include "qemu/fifo8.h"
-#include "hw/core/bus-port.h"
+#include "hw/char/uart-bus.h"
 #include "hw/core/clock.h"
-#include "hw/core/pin-group.h"
 #include "hw/core/qdev.h"
 #include "hw/core/sysbus.h"
 
@@ -38,35 +37,12 @@ static inline void iso7816_response_set_status(ISO7816Response *response,
     response->sw2 = (uint8_t)status;
 }
 
-typedef struct ISO7816InterfaceOps {
-    bool (*can_receive)(void *opaque);
-    void (*receive)(void *opaque, uint8_t value);
-} ISO7816InterfaceOps;
-
 #define TYPE_ISO7816_BUS "iso7816-bus"
 
 /*
- * A host bus is the card interface of a controller. A slot reaches it
- * through its HOST port, which the pin group of its IO line binds to the
- * controller wired to that line.
+ * The slot is a device on the single-wire UART bus of the controller that its
+ * IO line reaches. The card takes its bit rate from CLK.
  */
-#define TYPE_ISO7816_HOST_BUS "iso7816-host-bus"
-OBJECT_DECLARE_SIMPLE_TYPE(ISO7816HostBus, ISO7816_HOST_BUS)
-
-struct ISO7816HostBus {
-    BusState parent_obj;
-    const ISO7816InterfaceOps *ops;
-    void *opaque;
-};
-
-enum ISO7816Pin {
-    ISO7816_PIN_HOST_IO,
-    ISO7816_PIN_CARD_IO,
-    ISO7816_PINS,
-};
-
-extern const PinProtocol iso7816_pin_protocol;
-
 #define TYPE_ISO7816_SLOT "iso7816-slot"
 OBJECT_DECLARE_SIMPLE_TYPE(ISO7816Slot, ISO7816_SLOT)
 
@@ -76,15 +52,9 @@ struct ISO7816Slot {
     DebugChannel dbg;
     BusState *bus;
     Clock *clock;
-    QDevBusPort host_port;
+    UARTPort host_port;
     qemu_irq io;
 };
-
-ISO7816HostBus *iso7816_host_bus_init(DeviceState *parent, const char *name,
-                                      const ISO7816InterfaceOps *ops,
-                                      void *opaque);
-void iso7816_host_transmit(ISO7816HostBus *bus, uint8_t value);
-void iso7816_host_accept_input(ISO7816HostBus *bus);
 
 typedef enum ISO7816CardState {
     ISO7816_CARD_STATE_HEADER,
@@ -110,9 +80,9 @@ struct ISO7816Card {
     uint16_t expected_command_size;
     uint32_t exchange_id;
     uint8_t atr_fidi;
+    uint8_t fidi;
+    uint8_t pps_fidi;
     bool pps_allowed;
-    uint32_t clocks_per_etu;
-    uint32_t pps_clocks_per_etu;
     int64_t processing_ns;
     int64_t atr_delay_ns;
 };

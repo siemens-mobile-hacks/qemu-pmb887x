@@ -3,6 +3,8 @@
 #include "hw/char/uart-bus.h"
 #include "qapi/error.h"
 
+#define UART_BAUD_TOLERANCE_DIVIDER 20
+
 void uart_start_frame(UARTDevice *dev, uint8_t byte, int64_t frame_end_ns) {
     UARTBus *bus = UART_BUS(qdev_get_parent_bus(DEVICE(dev)));
     if (bus->rx_start)
@@ -46,6 +48,23 @@ const PinProtocol uart_pin_protocol = {
     },
     .roles_count = UART_PINS,
 };
+
+const PinProtocol uart_single_wire_pin_protocol = {
+    .name = "single-wire UART",
+    .roles = (const PinRole[UART_SINGLE_WIRE_PINS]) {
+        [UART_SINGLE_WIRE_PIN_CONTROLLER] = { "DATA", UART_SINGLE_WIRE_PIN_DEVICE, PIN_ROLE_BIDIRECTIONAL, true },
+        [UART_SINGLE_WIRE_PIN_DEVICE] = { "DATA", UART_SINGLE_WIRE_PIN_CONTROLLER, PIN_ROLE_BIDIRECTIONAL, true },
+    },
+    .roles_count = UART_SINGLE_WIRE_PINS,
+};
+
+bool uart_is_baud_compatible(uint32_t rx_baud, uint32_t tx_baud) {
+    if (tx_baud == UART_BAUD_AUTO)
+        return true;
+
+    uint32_t tolerance = tx_baud / UART_BAUD_TOLERANCE_DIVIDER;
+    return rx_baud >= tx_baud - tolerance && rx_baud <= tx_baud + tolerance;
+}
 
 #define TYPE_UART_PORT_ENDPOINT "uart-port-endpoint"
 OBJECT_DECLARE_SIMPLE_TYPE(UARTPortEndpoint, UART_PORT_ENDPOINT)

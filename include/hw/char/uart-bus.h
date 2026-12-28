@@ -45,6 +45,18 @@ enum UARTPin {
 
 extern const PinProtocol uart_pin_protocol;
 
+/* One line carries the data of both sides in turn. */
+enum UARTSingleWirePin {
+    UART_SINGLE_WIRE_PIN_CONTROLLER,
+    UART_SINGLE_WIRE_PIN_DEVICE,
+    UART_SINGLE_WIRE_PINS,
+};
+
+extern const PinProtocol uart_single_wire_pin_protocol;
+
+/* Whether a receiver set to @rx_baud reads the frames of a sender at @tx_baud. */
+bool uart_is_baud_compatible(uint32_t rx_baud, uint32_t tx_baud);
+
 /*
  * A UART port connects a device to a UART bus through a bus port. Bytes
  * from the bus reach the device only while the port carries the direction

@@ -584,7 +584,7 @@ static void uart_uart_receive(DeviceState *dev, uint8_t byte, uint32_t baud, int
 
     if (!rate || (p->mcr & UART_MCR_LOOPBACK_EN))
         return;
-    if (baud != UART_BAUD_AUTO && (rate < baud - baud / 20 || rate > baud + baud / 20))
+    if (!uart_is_baud_compatible(rate, baud))
         return;
     uart_receive_byte(p, byte);
 }

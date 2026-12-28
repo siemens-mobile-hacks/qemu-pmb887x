@@ -8,6 +8,7 @@
 
 /* ISO/IEC 7816-3 sections 7.1 and 8: the initial etu is 372 clocks, a character takes 12 etu. */
 #define SIM_HOST_DEFAULT_FI 372
+#define SIM_HOST_DEFAULT_DI 1
 #define SIM_HOST_CHARACTER_ETU 12
 /* ISO/IEC 7816-3 section 6.2.2: RST stays low for at least 400 clocks; the ATR starts within 40000 clocks. */
 #define SIM_HOST_RESET_CLOCKS 400
@@ -37,6 +38,10 @@ static const uint8_t sim_host_di_values[16] = { 0, 1, 2, 4, 8, 16, 32, 64, 12, 2
 
 static int64_t sim_host_clocks_to_ns(SimHost *h, uint64_t clocks) {
     return muldiv64(clocks, NANOSECONDS_PER_SECOND, h->clk_hz);
+}
+
+static uint32_t sim_host_get_baud(SimHost *h) {
+    return muldiv64(h->clk_hz, h->di, h->fi);
 }
 
 static int64_t sim_host_waiting_time_ns(SimHost *h) {
@@ -84,12 +89,12 @@ static bool coroutine_fn sim_host_receive_byte(SimHost *h, int64_t timeout_ns, u
 /* ISO/IEC 7816-3 section 7.2: the leading edges of two characters the host sends are at least 12 etu apart. */
 static bool coroutine_fn sim_host_send_byte(SimHost *h, uint8_t byte) {
     int64_t start_ns = MAX(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), h->tx_ready_ns);
-    int64_t end_ns = start_ns + sim_host_clocks_to_ns(h, (uint64_t) SIM_HOST_CHARACTER_ETU * h->clocks_per_etu);
+    int64_t end_ns = start_ns + sim_host_clocks_to_ns(h, (uint64_t) SIM_HOST_CHARACTER_ETU * h->fi) / h->di;
 
     if (!sim_host_wait_until(h, end_ns))
         return false;
     h->tx_ready_ns = end_ns;
-    iso7816_host_transmit(h->bus, byte);
+    uart_bus_send(&h->bus, byte, sim_host_get_baud(h), end_ns);
     return true;
 }
 
@@ -109,14 +114,10 @@ static bool coroutine_fn sim_host_receive(SimHost *h, uint8_t *data, size_t size
     return true;
 }
 
-static bool sim_host_can_receive(void *_opaque) {
-    return true;
-}
+static void sim_host_handle_receive(DeviceState *dev, uint8_t value, uint32_t baud, int64_t _frame_end_ns) {
+    SimHost *h = container_of(UART_BUS(qdev_get_child_bus(dev, "CARD")), SimHost, bus);
 
-static void sim_host_handle_receive(void *opaque, uint8_t value) {
-    SimHost *h = opaque;
-
-    if (fifo8_is_full(&h->rx_fifo))
+    if (!uart_is_baud_compatible(sim_host_get_baud(h), baud) || fifo8_is_full(&h->rx_fifo))
         return;
     fifo8_push(&h->rx_fifo, value);
     if (h->waiter && h->is_waiting_rx) {
@@ -124,11 +125,6 @@ static void sim_host_handle_receive(void *opaque, uint8_t value) {
         sim_host_wake(h);
     }
 }
-
-static const ISO7816InterfaceOps sim_host_interface_ops = {
-    .can_receive = sim_host_can_receive,
-    .receive = sim_host_handle_receive,
-};
 
 /*
  * ISO/IEC 7816-3 section 8.2: after TS and T0 each TDi announces the interface bytes of the next group; the historical
@@ -198,7 +194,7 @@ bool coroutine_fn sim_host_negotiate(SimHost *h, uint8_t fidi) {
     if (memcmp(request, reply, sizeof(reply)))
         return false;
     h->fi = fi;
-    h->clocks_per_etu = fi / di;
+    h->di = di;
     return true;
 }
 
@@ -256,7 +252,7 @@ void sim_host_reset(SimHost *h) {
     timer_del(&h->timer);
     fifo8_reset(&h->rx_fifo);
     h->fi = SIM_HOST_DEFAULT_FI;
-    h->clocks_per_etu = SIM_HOST_DEFAULT_FI;
+    h->di = SIM_HOST_DEFAULT_DI;
     h->tx_ready_ns = 0;
     sim_host_wake(h);
 }
@@ -265,11 +261,12 @@ static void sim_host_handle_io(void *_opaque, int _n, int _level) {
 }
 
 void sim_host_init(SimHost *h, DeviceState *dev, uint32_t clk_hz) {
-    const char *lines[ISO7816_PINS] = { [ISO7816_PIN_HOST_IO] = "CCIO" };
+    const char *lines[UART_SINGLE_WIRE_PINS] = { [UART_SINGLE_WIRE_PIN_CONTROLLER] = "CCIO" };
 
     h->clk_hz = clk_hz;
-    h->bus = iso7816_host_bus_init(dev, "CARD", &sim_host_interface_ops, h);
-    pin_group_add_bus(dev, "CARD", &iso7816_pin_protocol, lines, BUS(h->bus));
+    qbus_init(&h->bus, sizeof(h->bus), TYPE_UART_BUS, dev, "CARD");
+    h->bus.receive = sim_host_handle_receive;
+    pin_group_add_bus(dev, "CARD", &uart_single_wire_pin_protocol, lines, BUS(&h->bus));
     qdev_init_gpio_in_named(dev, sim_host_handle_io, "CCIO", 1);
     qdev_init_gpio_out_named(dev, &h->io, "CCIO", 1);
     qdev_init_gpio_out_named(dev, &h->rst, "CCRST", 1);

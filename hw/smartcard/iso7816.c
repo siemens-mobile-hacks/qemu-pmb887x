@@ -29,10 +29,10 @@
 #define ISO7816_PPS0_PROTOCOL_MASK 0x0F
 #define ISO7816_PPS_MIN_SIZE 3
 
-static const uint16_t FI_CLOCKS_PER_ETU[16] = {
+static const uint16_t FI_VALUES[16] = {
     372, 372, 558, 744, 1116, 1488, 1860, 0, 0, 512, 768, 1024, 1536, 2048
 };
-static const uint8_t DI_DIVISORS[16] = { 0, 1, 2, 4, 8, 16, 32, 64, 12, 20 };
+static const uint8_t DI_VALUES[16] = { 0, 1, 2, 4, 8, 16, 32, 64, 12, 20 };
 
 static ISO7816Card *iso7816_slot_get_card(ISO7816Slot *slot)
 {
@@ -44,13 +44,6 @@ static ISO7816Card *iso7816_slot_get_card(ISO7816Slot *slot)
 static ISO7816Slot *iso7816_card_get_slot(ISO7816Card *card)
 {
     return ISO7816_SLOT(qdev_get_parent_bus(DEVICE(card))->parent);
-}
-
-static ISO7816HostBus *iso7816_slot_get_host(ISO7816Slot *slot)
-{
-    DeviceState *endpoint = slot->host_port.endpoint;
-
-    return endpoint ? ISO7816_HOST_BUS(qdev_get_parent_bus(endpoint)) : NULL;
 }
 
 static void iso7816_card_trace_bytes(ISO7816Card *card, const char *name,
@@ -66,28 +59,33 @@ static void iso7816_card_trace_bytes(ISO7816Card *card, const char *name,
     DEBUG_LOG(dbg, "%s (%zu bytes): %s\n", name, size, text->str);
 }
 
-static uint32_t iso7816_fidi_to_clocks_per_etu(uint8_t fidi)
+static uint32_t iso7816_fidi_to_fi(uint8_t fidi)
 {
-    uint32_t divisor = DI_DIVISORS[fidi & ISO7816_FIDI_DI_MASK];
+    return FI_VALUES[fidi >> ISO7816_FIDI_FI_SHIFT];
+}
 
-    if (divisor == 0) {
-        return 0;
-    }
-    return FI_CLOCKS_PER_ETU[fidi >> ISO7816_FIDI_FI_SHIFT] / divisor;
+static uint32_t iso7816_fidi_to_di(uint8_t fidi)
+{
+    return DI_VALUES[fidi & ISO7816_FIDI_DI_MASK];
+}
+
+static uint32_t iso7816_card_get_baud(ISO7816Card *card)
+{
+    return muldiv64(clock_get_hz(card->clock), iso7816_fidi_to_di(card->fidi),
+                    iso7816_fidi_to_fi(card->fidi));
 }
 
 static void iso7816_card_schedule_output(ISO7816Card *card)
 {
-    uint32_t clock_hz = clock_get_hz(card->clock);
+    uint32_t baud = iso7816_card_get_baud(card);
     int64_t delay_ns;
 
-    if (fifo8_is_empty(&card->output) || clock_hz == 0 ||
+    if (fifo8_is_empty(&card->output) || baud == 0 ||
         timer_pending(card->tx_timer)) {
         return;
     }
 
-    delay_ns = muldiv64(ISO7816_CHARACTER_ETU * card->clocks_per_etu,
-                        NANOSECONDS_PER_SECOND, clock_hz) +
+    delay_ns = muldiv64(ISO7816_CHARACTER_ETU, NANOSECONDS_PER_SECOND, baud) +
                card->processing_ns;
     card->processing_ns = 0;
     timer_mod(card->tx_timer,
@@ -105,20 +103,18 @@ static void iso7816_card_queue_bytes(ISO7816Card *card, const uint8_t *data,
 static void iso7816_card_tx(void *opaque)
 {
     ISO7816Card *card = opaque;
-    ISO7816HostBus *host = iso7816_slot_get_host(iso7816_card_get_slot(card));
+    uint32_t baud = iso7816_card_get_baud(card);
 
-    if (!card->reset || fifo8_is_empty(&card->output) || !host) {
-        return;
-    }
-    if (!host->ops->can_receive(host->opaque)) {
-        iso7816_card_schedule_output(card);
+    if (!card->reset || fifo8_is_empty(&card->output) || baud == 0) {
         return;
     }
 
-    host->ops->receive(host->opaque, fifo8_pop(&card->output));
-    if (fifo8_is_empty(&card->output) && card->pps_clocks_per_etu != 0) {
-        card->clocks_per_etu = card->pps_clocks_per_etu;
-        card->pps_clocks_per_etu = 0;
+    uart_port_send(&iso7816_card_get_slot(card)->host_port,
+                   fifo8_pop(&card->output), baud,
+                   qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    if (fifo8_is_empty(&card->output) && card->pps_fidi != 0) {
+        card->fidi = card->pps_fidi;
+        card->pps_fidi = 0;
     }
     iso7816_card_schedule_output(card);
 }
@@ -211,7 +207,6 @@ static void iso7816_card_handle_pps(ISO7816Card *card)
     uint8_t pps0 = card->command[ISO7816_PPS0_OFFSET];
     uint8_t fidi = ISO7816_DEFAULT_FIDI;
     uint8_t check = 0;
-    uint32_t clocks_per_etu;
     bool supported;
     bool accepted;
 
@@ -221,23 +216,32 @@ static void iso7816_card_handle_pps(ISO7816Card *card)
     if (pps0 & ISO7816_PPS0_PPS1_PRESENT) {
         fidi = card->command[ISO7816_PPS1_OFFSET];
     }
-    clocks_per_etu = iso7816_fidi_to_clocks_per_etu(fidi);
     supported = fidi == ISO7816_DEFAULT_FIDI || fidi == card->atr_fidi;
     accepted = check == 0 && (pps0 & ISO7816_PPS0_PROTOCOL_MASK) == 0 &&
-               supported && clocks_per_etu != 0;
+               supported && iso7816_fidi_to_fi(fidi) != 0 &&
+               iso7816_fidi_to_di(fidi) != 0;
 
     iso7816_card_trace_bytes(card, accepted ? "PPS accepted" : "PPS ignored",
                              card->command, card->command_size);
     if (accepted) {
         iso7816_card_queue_bytes(card, card->command, card->command_size);
-        card->pps_clocks_per_etu = clocks_per_etu;
+        card->pps_fidi = fidi;
     }
     iso7816_card_reset_protocol(card);
 }
 
-static void iso7816_card_receive(ISO7816Card *card, uint8_t value)
+static void iso7816_card_receive(ISO7816Card *card, uint8_t value,
+                                 uint32_t baud)
 {
+    uint32_t card_baud = iso7816_card_get_baud(card);
+
     if (!card->reset || card->command_size >= sizeof(card->command)) {
+        return;
+    }
+    if (card_baud == 0 || !uart_is_baud_compatible(card_baud, baud)) {
+        DEBUG_LOG(&iso7816_card_get_slot(card)->dbg,
+                  "ignored byte at %u baud, the card runs at %u\n",
+                  baud, card_baud);
         return;
     }
 
@@ -303,8 +307,8 @@ static void iso7816_card_answer_to_reset(ISO7816Card *card)
     card->atr_fidi = has_ta1 ? atr[ISO7816_ATR_TA1_OFFSET]
                              : ISO7816_DEFAULT_FIDI;
     card->pps_allowed = true;
-    card->clocks_per_etu = iso7816_fidi_to_clocks_per_etu(ISO7816_DEFAULT_FIDI);
-    card->pps_clocks_per_etu = 0;
+    card->fidi = ISO7816_DEFAULT_FIDI;
+    card->pps_fidi = 0;
     card->processing_ns = card->atr_delay_ns;
     iso7816_card_trace_bytes(card, "ATR", atr, atr_size);
     iso7816_card_queue_bytes(card, atr, atr_size);
@@ -325,73 +329,20 @@ static void iso7816_card_set_reset(ISO7816Card *card, bool active)
     }
 }
 
-const PinProtocol iso7816_pin_protocol = {
-    .name = "ISO 7816",
-    .roles = (const PinRole[ISO7816_PINS]) {
-        [ISO7816_PIN_HOST_IO] = { "IO", ISO7816_PIN_CARD_IO,
-                                  PIN_ROLE_BIDIRECTIONAL, false },
-        [ISO7816_PIN_CARD_IO] = { "IO", ISO7816_PIN_HOST_IO,
-                                  PIN_ROLE_BIDIRECTIONAL, true },
-    },
-    .roles_count = ISO7816_PINS,
-};
-
-#define TYPE_ISO7816_HOST_ENDPOINT "iso7816-host-endpoint"
-OBJECT_DECLARE_SIMPLE_TYPE(ISO7816HostEndpoint, ISO7816_HOST_ENDPOINT)
-
-struct ISO7816HostEndpoint {
-    DeviceState parent_obj;
-    ISO7816Slot *slot;
-};
-
-ISO7816HostBus *iso7816_host_bus_init(DeviceState *parent, const char *name,
-                                      const ISO7816InterfaceOps *ops,
-                                      void *opaque)
+static void iso7816_slot_receive(UARTPort *port, uint8_t byte, uint32_t baud,
+                                 int64_t _frame_end_ns)
 {
-    ISO7816HostBus *bus = ISO7816_HOST_BUS(qbus_new(TYPE_ISO7816_HOST_BUS,
-                                                    parent, name));
-
-    bus->ops = ops;
-    bus->opaque = opaque;
-    return bus;
-}
-
-static ISO7816Card *iso7816_host_get_card(ISO7816HostBus *bus)
-{
-    BusChild *child = QTAILQ_FIRST(&BUS(bus)->children);
-
-    if (!child) {
-        return NULL;
-    }
-    return iso7816_slot_get_card(ISO7816_HOST_ENDPOINT(child->child)->slot);
-}
-
-void iso7816_host_transmit(ISO7816HostBus *bus, uint8_t value)
-{
-    ISO7816Card *card = iso7816_host_get_card(bus);
+    ISO7816Slot *slot = container_of(port, ISO7816Slot, host_port);
+    ISO7816Card *card = iso7816_slot_get_card(slot);
 
     if (card) {
-        iso7816_card_receive(card, value);
+        iso7816_card_receive(card, byte, baud);
     }
 }
 
-void iso7816_host_accept_input(ISO7816HostBus *bus)
-{
-    ISO7816Card *card = iso7816_host_get_card(bus);
-
-    if (card) {
-        iso7816_card_schedule_output(card);
-    }
-}
-
-static DeviceState *iso7816_slot_create_host_endpoint(QDevBusPort *port,
-                                                      Error **_errp)
-{
-    DeviceState *dev = qdev_new(TYPE_ISO7816_HOST_ENDPOINT);
-
-    ISO7816_HOST_ENDPOINT(dev)->slot = ISO7816_SLOT(port->dev);
-    return dev;
-}
+static const UARTPortOps iso7816_slot_host_port_ops = {
+    .receive = iso7816_slot_receive,
+};
 
 static void iso7816_slot_handle_io(void *_opaque, int _line, int _level)
 {
@@ -410,16 +361,18 @@ static void iso7816_slot_init(Object *obj)
 {
     ISO7816Slot *slot = ISO7816_SLOT(obj);
     DeviceState *dev = DEVICE(obj);
-    const char *lines[ISO7816_PINS] = { [ISO7816_PIN_CARD_IO] = "IO" };
+    const char *lines[UART_SINGLE_WIRE_PINS] = {
+        [UART_SINGLE_WIRE_PIN_DEVICE] = "IO",
+    };
 
     qdev_init_gpio_in_named(dev, iso7816_slot_set_reset, "RST", 1);
     slot->clock = qdev_init_clock_in(dev, "CLK", NULL, NULL, 0);
     slot->bus = qbus_new(TYPE_ISO7816_BUS, dev, NULL);
     qdev_init_gpio_in_named(dev, iso7816_slot_handle_io, "IO", 1);
     qdev_init_gpio_out_named(dev, &slot->io, "IO", 1);
-    qdev_init_bus_port(dev, &slot->host_port, "HOST", TYPE_ISO7816_HOST_BUS,
-                       iso7816_slot_create_host_endpoint);
-    pin_group_add_port(dev, "HOST", &iso7816_pin_protocol, lines, "HOST");
+    uart_port_init(dev, &slot->host_port, "HOST", &iso7816_slot_host_port_ops);
+    pin_group_add_port(dev, "HOST", &uart_single_wire_pin_protocol, lines,
+                       "HOST");
 }
 
 static void iso7816_slot_realize(DeviceState *dev, Error **_errp)
@@ -472,12 +425,6 @@ static void iso7816_bus_class_init(ObjectClass *klass, const void *data)
     BUS_CLASS(klass)->max_dev = 1;
 }
 
-static void iso7816_host_endpoint_class_init(ObjectClass *klass,
-                                             const void *data)
-{
-    DEVICE_CLASS(klass)->bus_type = TYPE_ISO7816_HOST_BUS;
-}
-
 static void iso7816_slot_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
@@ -501,18 +448,6 @@ static const TypeInfo iso7816_types[] = {
         .name = TYPE_ISO7816_BUS,
         .parent = TYPE_BUS,
         .class_init = iso7816_bus_class_init,
-    },
-    {
-        .name = TYPE_ISO7816_HOST_BUS,
-        .parent = TYPE_BUS,
-        .instance_size = sizeof(ISO7816HostBus),
-        .class_init = iso7816_bus_class_init,
-    },
-    {
-        .name = TYPE_ISO7816_HOST_ENDPOINT,
-        .parent = TYPE_DEVICE,
-        .instance_size = sizeof(ISO7816HostEndpoint),
-        .class_init = iso7816_host_endpoint_class_init,
     },
     {
         .name = TYPE_ISO7816_SLOT,

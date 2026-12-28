@@ -402,10 +402,6 @@ static void usart_receive_character(IfxUsart *p, uint16_t value, bool is_framing
     usart_handle_dma(p);
 }
 
-static bool usart_is_rate_matched(uint32_t rate, uint32_t baud) {
-    return rate >= baud - baud / 20 && rate <= baud + baud / 20;
-}
-
 static bool usart_get_wire_bit(uint8_t byte, uint32_t position) {
     return position >= USART_WIRE_STOP_BIT || (((uint32_t) byte << 1) & BIT(position)) != 0;
 }
@@ -501,7 +497,7 @@ static void usart_uart_receive(DeviceState *dev, uint8_t byte, uint32_t baud, in
     if (usart_autobaud_receive(p, byte))
         return;
     if ((p->con & USART_CON_REN) && !usart_is_synchronous(p)) {
-        uint32_t sampling_rate = usart_is_rate_matched(rate, baud) ? baud : rate;
+        uint32_t sampling_rate = uart_is_baud_compatible(rate, baud) ? baud : rate;
         usart_receive_wire_frame(p, byte, baud, sampling_rate, frame_end_ns);
     }
 }

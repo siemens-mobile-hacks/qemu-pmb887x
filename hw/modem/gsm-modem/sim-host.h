@@ -24,7 +24,7 @@ struct SimHostApdu {
 
 /* The interface device side of ISO/IEC 7816-3 for protocol T=0, driven from one coroutine at a time. */
 struct SimHost {
-    ISO7816HostBus *bus;
+    UARTBus bus;
     qemu_irq io;
     qemu_irq rst;
     Clock *clk;
@@ -35,7 +35,7 @@ struct SimHost {
     bool is_waiting_rx;
     Fifo8 rx_fifo;
     uint16_t fi;
-    uint32_t clocks_per_etu;
+    uint8_t di;
     int64_t tx_ready_ns;
     uint32_t generation;
 };

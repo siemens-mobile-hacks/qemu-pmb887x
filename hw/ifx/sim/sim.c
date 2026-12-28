@@ -61,7 +61,7 @@ struct IfxSim {
 
     IfxClc clc;
     IfxSrb srb;
-    ISO7816HostBus *card_bus;
+    UARTBus card_bus;
     QEMUTimer *tx_timer;
     QEMUTimer *character_timer;
     int64_t tx_remaining_ns;
@@ -114,6 +114,10 @@ static bool sim_is_uart_running(IfxSim *p) {
 
 static uint32_t sim_get_clock_hz(IfxSim *p) {
     return ifx_clc_get_hz(&p->clc) / SIM_CLOCK_DIVIDER;
+}
+
+static uint32_t sim_get_baud(IfxSim *p) {
+    return p->brf ? sim_get_clock_hz(p) / (SIM_CLOCKS_PER_BRF_ETU * p->brf) : 0;
 }
 
 static int64_t sim_etu_to_ns(IfxSim *p, uint64_t etu) {
@@ -250,6 +254,8 @@ static void sim_t0_receive(IfxSim *p, uint8_t value) {
             sim_update_character_timer(p);
             return;
         case SIM_T0_STATE_RX_DATA: {
+            if (p->rx_pending)
+                sim_raise_status(p, SIM_STAT_OVRRUN);
             p->rxb = value;
             p->rx_pending = true;
             p->t0_data_transferred++;
@@ -283,16 +289,16 @@ static void sim_t0_receive(IfxSim *p, uint8_t value) {
     }
 }
 
-static bool sim_can_receive(void *opaque) {
-    IfxSim *p = opaque;
-    return sim_is_uart_running(p) && !p->rx_pending;
-}
-
-static void sim_receive(void *opaque, uint8_t value) {
-    IfxSim *p = opaque;
+static void sim_receive(DeviceState *dev, uint8_t value, uint32_t baud, int64_t _frame_end_ns) {
+    IfxSim *p = IFX_SIM(dev);
 
     if (!sim_is_uart_running(p))
         return;
+    if (!uart_is_baud_compatible(sim_get_baud(p), baud)) {
+        DEBUG_LOG(&p->dbg, "character at %u baud, the receiver runs at %u\n", baud, sim_get_baud(p));
+        sim_raise_status(p, SIM_STAT_PARINT);
+        return;
+    }
     if (sim_is_t0_running(p)) {
         sim_t0_receive(p, value);
         return;
@@ -308,10 +314,12 @@ static void sim_receive(void *opaque, uint8_t value) {
     sim_raise_status(p, SIM_STAT_UARTOK);
 }
 
-static const ISO7816InterfaceOps sim_card_interface_ops = {
-    .can_receive = sim_can_receive,
-    .receive = sim_receive,
-};
+static void sim_transmit(IfxSim *p, uint8_t value) {
+    uint32_t baud = sim_get_baud(p);
+
+    if (baud)
+        uart_bus_send(&p->card_bus, value, baud, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+}
 
 static void sim_t0_tx_advance(IfxSim *p) {
     if (p->t0_state == SIM_T0_STATE_HEADER) {
@@ -342,7 +350,7 @@ static void sim_tx_complete(void *opaque) {
     IfxSim *p = opaque;
 
     if (!fifo8_is_empty(&p->t0_tx_fifo)) {
-        iso7816_host_transmit(p->card_bus, fifo8_pop(&p->t0_tx_fifo));
+        sim_transmit(p, fifo8_pop(&p->t0_tx_fifo));
         sim_t0_tx_advance(p);
         if (!fifo8_is_empty(&p->t0_tx_fifo)) {
             sim_schedule_tx(p);
@@ -355,7 +363,7 @@ static void sim_tx_complete(void *opaque) {
     }
 
     p->tx_pending = false;
-    iso7816_host_transmit(p->card_bus, p->txb);
+    sim_transmit(p, p->txb);
     sim_raise_status(p, SIM_STAT_UARTOK);
 }
 
@@ -443,7 +451,6 @@ static uint64_t sim_io_read(void *opaque, hwaddr haddr, unsigned size) {
         case SIM_RXB:
             value = p->rxb;
             p->rx_pending = false;
-            iso7816_host_accept_input(p->card_bus);
             break;
         case SIM_INS:
             value = p->ins;
@@ -659,9 +666,10 @@ static void sim_init(Object *obj) {
     for (size_t i = 0; i < ARRAY_SIZE(p->irq); i++)
         sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq[i]);
 
-    const char *card_lines[ISO7816_PINS] = { [ISO7816_PIN_HOST_IO] = "CC_IO" };
-    p->card_bus = iso7816_host_bus_init(dev, "CARD", &sim_card_interface_ops, p);
-    pin_group_add_bus(dev, "CARD", &iso7816_pin_protocol, card_lines, BUS(p->card_bus));
+    const char *card_lines[UART_SINGLE_WIRE_PINS] = { [UART_SINGLE_WIRE_PIN_CONTROLLER] = "CC_IO" };
+    qbus_init(&p->card_bus, sizeof(p->card_bus), TYPE_UART_BUS, dev, "CARD");
+    p->card_bus.receive = sim_receive;
+    pin_group_add_bus(dev, "CARD", &uart_single_wire_pin_protocol, card_lines, BUS(&p->card_bus));
     qdev_init_gpio_in_named(dev, sim_handle_cc_io, "CC_IO", 1);
     qdev_init_gpio_out_named(dev, &p->cc_io, "CC_IO", 1);
     qdev_init_gpio_out_named(dev, &p->cc_rst, "CC_RST", 1);

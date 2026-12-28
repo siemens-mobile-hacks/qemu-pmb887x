@@ -258,6 +258,14 @@ static void test_port_flow(void) {
     object_unref(controller);
 }
 
+static void test_baud_tolerance(void) {
+    g_assert_false(uart_is_baud_compatible(9499, 10000));
+    g_assert_true(uart_is_baud_compatible(9500, 10000));
+    g_assert_true(uart_is_baud_compatible(10500, 10000));
+    g_assert_false(uart_is_baud_compatible(10501, 10000));
+    g_assert_true(uart_is_baud_compatible(300, UART_BAUD_AUTO));
+}
+
 int main(int argc, char **argv) {
     g_test_init(&argc, &argv, NULL);
     qemu_virtual_timers_on_vcpu = true;
@@ -273,5 +281,6 @@ int main(int argc, char **argv) {
     qemu_add_opts(&qemu_chardev_opts);
     g_test_add_func("/uart/bridge", test_uart);
     g_test_add_func("/uart/port-flow", test_port_flow);
+    g_test_add_func("/uart/baud-tolerance", test_baud_tolerance);
     return g_test_run();
 }
