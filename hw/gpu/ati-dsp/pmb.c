@@ -11,8 +11,23 @@
 #define WINDOW_REGISTERS_END (PMB_CACHE_OFFSET0 + ATI_DSP_WINDOWS * WINDOW_REGISTERS_SIZE)
 #define ACCESS_DELAY_MASK (PMB_ACCESS_DELAY_DELAY0 | PMB_ACCESS_DELAY_UNK10 | PMB_ACCESS_DELAY_DELAY1)
 
+/* Addresses on the bus of the core */
+#define BUS_UNCACHED BIT(31)
+#define BUS_NONCACHE1_BASE 0xC0000000
+
+enum AtiDspWindow ati_dsp_pmb_get_window(uint32_t bus_address) {
+    if (!(bus_address & BUS_UNCACHED))
+        return ATI_DSP_WINDOW_CACHE0 + extract32(bus_address, ATI_DSP_WINDOW_SHIFT, 2);
+    return bus_address >= BUS_NONCACHE1_BASE ? ATI_DSP_WINDOW_NONCACHE1 : ATI_DSP_WINDOW_NONCACHE0;
+}
+
 uint32_t ati_dsp_pmb_get_base(AtiDspPmb *pmb, enum AtiDspWindow window) {
     return qatomic_read(&pmb->offsets[window]);
+}
+
+uint32_t ati_dsp_pmb_get_chip_address(AtiDspPmb *pmb, uint32_t bus_address) {
+    uint32_t base = ati_dsp_pmb_get_base(pmb, ati_dsp_pmb_get_window(bus_address));
+    return (base + bus_address) % ATI_DSP_CHIP_MEMORY_SIZE;
 }
 
 static uint64_t pmb_read(void *opaque, hwaddr offset, unsigned _size) {

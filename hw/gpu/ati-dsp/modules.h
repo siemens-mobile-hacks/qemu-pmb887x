@@ -7,6 +7,10 @@
 #include "system/debug-channel.h"
 #include "system/memory.h"
 
+#define ATI_DSP_CHIP_MEMORY_SIZE 0x1000000
+/* Every window has the size of the chip memory. */
+#define ATI_DSP_WINDOW_SHIFT 24
+
 /*
  * The modules of the register block. Every module exposes one region with 32-bit registers. Accesses come from the host
  * with the BQL and from the core without it.
@@ -91,8 +95,11 @@ struct AtiDspPmb {
     uint32_t access_delay;
 };
 
-/* May be called without the BQL */
+enum AtiDspWindow ati_dsp_pmb_get_window(uint32_t bus_address);
+/* The next two may be called without the BQL. */
 uint32_t ati_dsp_pmb_get_base(AtiDspPmb *pmb, enum AtiDspWindow window);
+/* The chip memory behind an address on the bus of the core */
+uint32_t ati_dsp_pmb_get_chip_address(AtiDspPmb *pmb, uint32_t bus_address);
 
 #define TYPE_ATI_DSP_SEMAPHORE "ati-dsp-semaphore"
 OBJECT_DECLARE_SIMPLE_TYPE(AtiDspSemaphore, ATI_DSP_SEMAPHORE)
@@ -106,7 +113,7 @@ struct AtiDspSemaphore {
     uint32_t locked[ATI_DSP_SEMAPHORES];
 };
 
-/* The trace port of the core. Link: cpu. Line: input RESET. */
+/* The trace port of the core. Links: cpu, pmb. Line: input RESET. */
 #define TYPE_ATI_DSP_DEBUG "ati-dsp-debug"
 OBJECT_DECLARE_SIMPLE_TYPE(AtiDspDebug, ATI_DSP_DEBUG)
 
@@ -115,8 +122,11 @@ struct AtiDspDebug {
     MemoryRegion mmio;
     DebugChannel dbg;
     CPUState *cpu;
+    AtiDspPmb *pmb;
+    AddressSpace *chip_as;
     bool is_in_reset;
     uint32_t unk3c;
+    uint32_t read_count;
 };
 
 #endif

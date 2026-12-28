@@ -47,6 +47,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(W218xState, W218X)
 #define W218X_LAYER_QUEUE_BYTES 256
 #define W218X_AUDIO_QUEUE_ENTRIES 16
 #define W218X_AUDIO_FIFO_WORDS 16
+/* Audio time counts the reference clock with this many fractional bits. */
+#define W218X_AUDIO_TIME_BITS 16
 #define W218X_AUDIO_LINE_FRAMES 512
 
 enum W218xChannelId {
@@ -478,12 +480,17 @@ struct W218xI2c {
 
 /*
  * The ring of receive buffers. busy counts the filled buffers, done those whose entry was not read; both are 4 bits.
- * tick is the end of the last received word.
+ * time is the end of the last received frame, or of the last received bit while the port samples a line without its
+ * clock; line_frame holds the line_bits bits of the frame so far.
  */
 struct W218xAudioRx {
     bool is_enabled;
+    bool is_muted;
     bool was_full;
-    uint64_t tick;
+    uint64_t time;
+    uint64_t line_frame;
+    uint32_t line_bits;
+    uint32_t events;
     uint32_t buffer;
     uint32_t words;
     uint32_t busy;
@@ -500,19 +507,24 @@ struct W218xAudioTxBuffer {
 
 /*
  * The queue of transmit buffers, the playing buffer and the next one, whose fetch starts when the FIFO holds the rest
- * of the playing buffer. tick is the start of the next word.
+ * of the playing buffer. time is the start of the next frame, line_frame the one before it.
  */
 struct W218xAudioTx {
     bool is_enabled;
+    bool is_muted;
     bool is_playing;
-    bool is_fetched;
     bool has_next;
     bool is_next_blocked;
-    uint64_t tick;
+    bool has_second_sample;
+    uint16_t second_sample;
+    uint64_t time;
+    uint64_t line_frame;
+    uint32_t events;
     W218xAudioTxBuffer playing;
     W218xAudioTxBuffer next;
     uint32_t words;
     uint32_t position;
+    uint32_t fetched;
     uint32_t fifo[W218X_AUDIO_FIFO_WORDS];
     uint32_t waiting;
     uint32_t read_index;
@@ -531,8 +543,8 @@ struct W218xAudioRoutes {
 };
 
 /*
- * The lines of the ports. A frame holds the left sample in the upper half. host_frames are the frames on their way back
- * to the host, *_shift_frame the last frame of a line whose receiver starts one bit later.
+ * The lines of the ports. A frame holds the left slot in the upper half. host_frames are the frames on their way back
+ * to the host, *_shift_frame the last frame of a line whose receiver starts its frame at another bit.
  */
 struct W218xAudioLines {
     I2SSinkPort host_in;
@@ -547,14 +559,14 @@ struct W218xAudioLines {
     uint32_t host_frames[W218X_AUDIO_LINE_FRAMES];
     uint32_t host_frames_start;
     uint32_t host_frames_count;
-    uint32_t host_shift_frame;
-    uint32_t receiver_shift_frame;
+    uint64_t host_shift_frame;
+    uint64_t receiver_shift_frame;
     uint32_t slot;
     uint32_t ssi_frame;
     uint32_t ssi_phase;
 };
 
-/* The audio ports; all times are ticks of the reference clock. */
+/* The audio ports; all times are audio time. */
 struct W218xAudio {
     QEMUTimer timer;
     W218xAudioRx rx;
@@ -994,6 +1006,8 @@ bool w218x_clock_is_pll2_running(W218xState *s);
 bool w218x_clock_is_system_from_pll2(W218xState *s);
 uint32_t w218x_clock_get_system_hz(W218xState *s);
 uint64_t w218x_clock_get_vclk_hz(W218xState *s);
+/* PLL_32_I2S, 0 while it does not run. */
+uint32_t w218x_clock_get_audio_pll_hz(W218xState *s);
 uint32_t w218x_clock_get_panel_port_hz(W218xState *s);
 /* 0 while the source of the pixel clock is stopped. */
 uint32_t w218x_clock_get_pixel_hz(W218xState *s);
@@ -1206,12 +1220,29 @@ void w218x_gpio_init(W218xState *s);
 void w218x_audio_sync(W218xState *s);
 /* Applies a change of the port enables, the reset, the formats, the routes or the clocks. */
 void w218x_audio_update(W218xState *s);
-/* Receives @count frames that ended at @tick, one every @frame_ticks. */
-void w218x_audio_receive(W218xState *s, const uint32_t *frames, uint32_t count, uint64_t tick, uint32_t frame_ticks);
-/* Takes @count buffer words that start at @tick, one every @word_ticks; an idle transmitter gives zeros. */
-void w218x_audio_transmit(W218xState *s, uint32_t *words, uint32_t count, uint64_t tick, uint32_t word_ticks);
+/* Receives @count frames of two slots with @slot_bits each that ended at @time, one every @frame_time. */
+void w218x_audio_receive(
+    W218xState *s,
+    const uint64_t *frames,
+    uint32_t count,
+    uint64_t time,
+    uint64_t frame_time,
+    uint32_t slot_bits
+);
+void w218x_audio_receive_ssi(W218xState *s, uint32_t word, uint64_t time);
+/* Makes @count frames that start at @time; an idle transmitter sends zeros. */
+void w218x_audio_transmit(
+    W218xState *s,
+    uint64_t *frames,
+    uint32_t count,
+    uint64_t time,
+    uint64_t frame_time,
+    uint32_t slot_bits
+);
+/* The word that the transmitter sends at @time, 0 without one. */
+uint32_t w218x_audio_take_word(W218xState *s, uint64_t time);
 bool w218x_audio_is_ssi_enabled(W218xState *s);
-/* The sample rates of the ports on the clock of the chip. */
+/* The sample rates of the ports on the clock of the chip, 0 without that clock. */
 uint32_t w218x_audio_get_receive_hz(W218xState *s);
 uint32_t w218x_audio_get_transmit_hz(W218xState *s);
 uint32_t w218x_audio_read(W218xState *s, uint32_t offset);
@@ -1222,14 +1253,39 @@ void w218x_audio_init(W218xState *s);
 void w218x_audio_route_apply(W218xState *s);
 /* Applies a change of the ports to the formats and clocks of the lines. */
 void w218x_audio_route_update(W218xState *s);
-bool w218x_audio_route_has_host_clock(W218xState *s);
+/* The transmitter runs on the clock of the port that takes its words. */
+bool w218x_audio_route_is_transmitter_external(W218xState *s);
+bool w218x_audio_route_has_receiver_clock(W218xState *s);
 bool w218x_audio_route_is_receiver_external(W218xState *s);
 bool w218x_audio_route_plays_transmitter(W218xState *s);
-/* The frames that the receiver takes on the clock of the chip. */
-void w218x_audio_route_receive(W218xState *s, uint32_t *frames, uint32_t count);
+bool w218x_audio_route_feeds_receiver(W218xState *s);
+/* The receiver takes the data of the transmitter without its clock. */
+bool w218x_audio_route_samples_transmitter(W218xState *s);
+/* Applies the format of the receive route to a frame of its source. */
+uint64_t w218x_audio_route_align_received(W218xState *s, uint64_t frame, uint32_t slot_bits);
+/* The frames from @time on that the receiver takes on the clock of the chip. */
+void w218x_audio_route_receive(
+    W218xState *s,
+    uint64_t *frames,
+    uint32_t count,
+    uint64_t time,
+    uint64_t frame_time,
+    uint32_t slot_bits
+);
 /* The words that the SSI receiver samples on the clock of the chip. */
 void w218x_audio_route_receive_ssi(W218xState *s, uint32_t *words, uint32_t count);
-void w218x_audio_route_send(W218xState *s, const uint32_t *frames, uint32_t count);
+/* Sends @count frames that ended at @time on the clock of the transmitter. */
+void w218x_audio_route_send(
+    W218xState *s,
+    const uint64_t *frames,
+    uint32_t count,
+    uint64_t time,
+    uint64_t frame_time,
+    uint32_t slot_bits
+);
+uint32_t w218x_audio_route_get_ssi_frame_bits(W218xState *s);
+/* Sends the @word of the SSI frame that ended at @time on the clock of the transmitter. */
+void w218x_audio_route_send_ssi(W218xState *s, uint32_t word, uint64_t time);
 void w218x_audio_route_reset(W218xState *s);
 void w218x_audio_route_init(W218xState *s);
 void w218x_audio_route_class_init(ObjectClass *klass);

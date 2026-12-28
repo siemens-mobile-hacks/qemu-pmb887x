@@ -162,7 +162,6 @@ static const MmResetValue MM_RESET_VALUES[] = {
     { W218X_RTDMA_VP_RD_WATERMARK, 0x00000008 },
     { W218X_RTDMA_VP_RD_STA_ACK, 0x00000100 },
     { W218X_MMREG_13F4, 0x00000004 },
-    { W218X_AUDIO_STATUS, 0x00000044 },
     { W218X_I2S_FORMAT, 0x00010801 },
     { W218X_I2S_CLOCK, 0x00000180 },
     { W218X_PORT2_FORMAT, 0x00010400 },
@@ -404,6 +403,7 @@ static uint32_t w218x_mm_read_register(W218xState *s, uint32_t offset) {
             value = s->mm[offset / 4];
             break;
 
+        case W218X_AUDIO_STATUS:
         case W218X_AUDIO_RX_DONE_FIFO ... W218X_AUDIO_RX_CNTL:
         case W218X_AUDIO_TX_BUF_ADDR ... W218X_AUDIO_TX_TIME:
             value = w218x_audio_read(s, offset);
@@ -687,6 +687,7 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
             }
             return;
 
+        case W218X_AUDIO_STATUS:
         case W218X_AUDIO_RX_DONE_FIFO ... W218X_AUDIO_RX_CNTL:
         case W218X_AUDIO_TX_BUF_ADDR ... W218X_AUDIO_TX_TIME:
             if (is_complete)
@@ -710,10 +711,13 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
             w218x_display_sync(s);
             break;
 
+        case W218X_PLL_32_I2S_REF_FB_DIV:
+        case W218X_PLL_32_I2S_CNTL:
         case W218X_I2S_DAC_CNTL:
         case W218X_AUDIO_CLK_CNTL:
         case W218X_AUDIO_ENABLE:
         case W218X_I2S_FORMAT:
+        case W218X_I2S_CLOCK:
         case W218X_PORT2_FORMAT:
         case W218X_PORT2_CLOCK:
         case W218X_SSI_CNTL:
@@ -721,6 +725,7 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
         case W218X_AUDIO_RX_BUF_ADDR:
         case W218X_AUDIO_TX_BUF_SIZE:
         case W218X_AUDIO_ROUTE_CNTL:
+        case W218X_AUDIO_PORT_FLAGS:
             w218x_audio_sync(s);
             break;
 
@@ -804,6 +809,8 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
             w218x_irq_update(s);
             break;
 
+        case W218X_PLL_32_I2S_REF_FB_DIV:
+        case W218X_PLL_32_I2S_CNTL:
         case W218X_I2S_DAC_CNTL:
         case W218X_AUDIO_CLK_CNTL:
         case W218X_AUDIO_ENABLE:
@@ -1604,37 +1611,21 @@ static uint64_t w218x_dsp_registers_read(void *opaque, hwaddr offset, unsigned s
     return extract32(value, (offset & 3) * 8, size * 8);
 }
 
-/* A value that changes nothing in the register; a narrow write takes the bytes it does not write from here. */
-static uint32_t w218x_get_neutral_value(W218xState *s, uint32_t offset) {
+/* Measured on a W2182: outside of the DSP blocks a narrow store repeats its value over the whole register. */
+static uint32_t w218x_widen_dsp_store(W218xState *s, uint32_t offset, uint32_t value, unsigned size) {
     uint32_t block_offset;
     AtiDsp *dsp = w218x_find_dsp(s, offset, &block_offset);
 
     if (dsp)
-        return ati_dsp_get_neutral_value(dsp, block_offset);
-
-    switch (offset) {
-        case W218X_GEN_INT_STATUS:
-        case W218X_VIP_FIFO_STATUS:
-        case W218X_RTDMA_VIP_STA_ACK:
-        case W218X_RTDMA_VP_WR_STA_ACK:
-        case W218X_RTDMA_VP_RD_STA_ACK:
-        case W218X_RTDMA_VIP_BUF_STATUS:
-        case W218X_RTDMA_VP_WR_BUF_STATUS:
-            return 0;
-        case W218X_TIMER_COUNT:
-            return w218x_timer_get_count(s, w218x_clock_get_reference_ticks(s));
-    }
-    return s->mm[offset / 4];
+        return ati_dsp_widen_store(dsp, block_offset, value, size);
+    return value * (UINT32_MAX / MAKE_64BIT_MASK(0, size * 8));
 }
 
 static void w218x_dsp_registers_write(void *opaque, hwaddr offset, uint64_t value, unsigned size) {
     W218xState *s = opaque;
-    uint32_t reg = offset & ~3;
 
     w218x_engine_sync(s);
-    if (size < 4)
-        value = deposit32(w218x_get_neutral_value(s, reg), (offset & 3) * 8, size * 8, value);
-    w218x_mm_write(s, reg, value, true);
+    w218x_mm_write(s, offset & ~3, w218x_widen_dsp_store(s, offset, value, size), true);
 }
 
 static const MemoryRegionOps w218x_dsp_registers_ops = {

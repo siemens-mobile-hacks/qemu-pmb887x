@@ -2,7 +2,11 @@
 #include "debug-regs.h"
 
 static const DebugRegField debug_unk00_fields[] = {
-    {"UNK0",    DEBUG_UNK00_UNK0,   DEBUG_UNK00_UNK0_SHIFT, NULL,   0},
+    {"UNK0",        DEBUG_UNK00_UNK0,       DEBUG_UNK00_UNK0_SHIFT,         NULL,   0},
+    {"LOAD_WAIT",   DEBUG_UNK00_LOAD_WAIT,  DEBUG_UNK00_LOAD_WAIT_SHIFT,    NULL,   0},
+    {"UNK3",        DEBUG_UNK00_UNK3,       DEBUG_UNK00_UNK3_SHIFT,         NULL,   0},
+    {"DEST",        DEBUG_UNK00_DEST,       DEBUG_UNK00_DEST_SHIFT,         NULL,   0},
+    {"UNK10",       DEBUG_UNK00_UNK10,      DEBUG_UNK00_UNK10_SHIFT,        NULL,   0},
 };
 
 static const DebugRegField debug_trace_data_fields[] = {
@@ -13,9 +17,15 @@ static const DebugRegField debug_pc_fetch_fields[] = {
     {"PC",  DEBUG_PC_FETCH_PC,  DEBUG_PC_FETCH_PC_SHIFT,    NULL,   0},
 };
 
+static const DebugRegValue debug_debug_unk20_state_values[] = {
+    {"WAIT",    DEBUG_UNK20_STATE_WAIT},
+    {"RUN",     DEBUG_UNK20_STATE_RUN},
+};
+
 static const DebugRegField debug_unk20_fields[] = {
-    {"INST",    DEBUG_UNK20_INST,   DEBUG_UNK20_INST_SHIFT, NULL,   0},
-    {"UNK8",    DEBUG_UNK20_UNK8,   DEBUG_UNK20_UNK8_SHIFT, NULL,   0},
+    {"INST",    DEBUG_UNK20_INST,   DEBUG_UNK20_INST_SHIFT,     NULL,                           0},
+    {"STATE",   DEBUG_UNK20_STATE,  DEBUG_UNK20_STATE_SHIFT,    debug_debug_unk20_state_values, ARRAY_SIZE(debug_debug_unk20_state_values)},
+    {"UNK26",   DEBUG_UNK20_UNK26,  DEBUG_UNK20_UNK26_SHIFT,    NULL,                           0},
 };
 
 static const DebugRegField debug_pc_execute_fields[] = {
@@ -23,7 +33,9 @@ static const DebugRegField debug_pc_execute_fields[] = {
 };
 
 static const DebugRegField debug_fetch_addr_fields[] = {
-    {"ADDR",    DEBUG_FETCH_ADDR_ADDR,  DEBUG_FETCH_ADDR_ADDR_SHIFT,    NULL,   0},
+    {"ADDR",        DEBUG_FETCH_ADDR_ADDR,      DEBUG_FETCH_ADDR_ADDR_SHIFT,        NULL,   0},
+    {"IS_WRITE",    DEBUG_FETCH_ADDR_IS_WRITE,  DEBUG_FETCH_ADDR_IS_WRITE_SHIFT,    NULL,   0},
+    {"UNK25",       DEBUG_FETCH_ADDR_UNK25,     DEBUG_FETCH_ADDR_UNK25_SHIFT,       NULL,   0},
 };
 
 static const DebugRegField debug_unk34_fields[] = {

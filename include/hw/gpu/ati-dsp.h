@@ -22,8 +22,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(AtiDsp, ATI_DSP)
 /* Accesses of the host to the register block, called with the BQL held */
 uint32_t ati_dsp_read(AtiDsp *dsp, hwaddr offset);
 void ati_dsp_write(AtiDsp *dsp, hwaddr offset, uint32_t value);
-/* A value that changes nothing in the register; a narrow write takes the bytes it does not write from here. */
-uint32_t ati_dsp_get_neutral_value(AtiDsp *dsp, hwaddr offset);
+/* The word that a store of @size bytes from a core writes to the register at @offset. */
+uint32_t ati_dsp_widen_store(AtiDsp *dsp, hwaddr offset, uint32_t value, unsigned size);
 
 /*
  * The semaphore state that the last access to the block left on the read bus.

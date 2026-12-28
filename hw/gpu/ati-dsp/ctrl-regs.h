@@ -87,7 +87,7 @@
 #define CTRL_UNK18_RELEASED_SHIFT               16
 #define CTRL_UNK18_UNK17                        (0x7 << 17)          // Reads 0 after host writes of ones or zeros
 #define CTRL_UNK18_UNK17_SHIFT                  17
-#define CTRL_UNK18_UNK20                        (0x7 << 20)          // Changes while the core runs or is frozen by RUN
+#define CTRL_UNK18_UNK20                        (0x7 << 20)          // Counts bus transactions modulo 8, see DEBUG_UNK34.UNK12
 #define CTRL_UNK18_UNK20_SHIFT                  20
 #define CTRL_UNK18_UNK23                        (0x1FFU << 23)       // Reads 0 after host writes of ones or zeros
 #define CTRL_UNK18_UNK23_SHIFT                  23

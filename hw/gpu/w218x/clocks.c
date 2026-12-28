@@ -23,6 +23,13 @@
 #define PLL_32_RUNNING (1u << W218X_PLL_32_REF_FB_DIV_UNK28_SHIFT)
 #define PLL2_FRACTION_UNITS 12
 
+/* Measured on a W2182: PLL_32_I2S runs only with both bits and stops with the lower bit of CNTL.UNK8. */
+#define PLL_32_I2S_RUNNING W218X_PLL_32_I2S_REF_FB_DIV_UNK29
+#define PLL_32_I2S_STOP \
+    (W218X_PLL_32_I2S_CNTL_PWDN | W218X_PLL_32_I2S_CNTL_RESET | (1u << W218X_PLL_32_I2S_CNTL_UNK8_SHIFT))
+/* Measured on a W2182: the PLL works with a reference divider of 3 and gives no clock with 10. */
+#define PLL_32_I2S_REF_DIV_MAX 9
+
 #define PLL2_PVG_CODES 8
 #define PLL2_IOFFSET_CODES 4
 #define PLL2_VCOFR_PERCENT 70
@@ -78,6 +85,17 @@ uint32_t w218x_clock_get_reference_hz(W218xState *s) {
     uint32_t feedback_div = div & W218X_PLL_32_REF_FB_DIV_PLL_32_FB_DIV;
     feedback_div |= (div >> W218X_PLL_32_REF_FB_DIV_PLL_32_FB_DIV_HI_SHIFT) << PLL_32_FB_DIV_HI_POSITION;
     return PLL_32_REF_HZ * (feedback_div ? feedback_div + 1 : PLL_32_RESET_MULTIPLIER) / reference_div;
+}
+
+uint32_t w218x_clock_get_audio_pll_hz(W218xState *s) {
+    uint32_t div = s->mm[W218X_PLL_32_I2S_REF_FB_DIV / 4];
+    uint32_t feedback_div = (div & W218X_PLL_32_I2S_REF_FB_DIV_FB_DIV) + 1;
+    uint32_t reference_div =
+        ((div & W218X_PLL_32_I2S_REF_FB_DIV_REF_DIV) >> W218X_PLL_32_I2S_REF_FB_DIV_REF_DIV_SHIFT) + 1;
+
+    if ((s->mm[W218X_PLL_32_I2S_CNTL / 4] & PLL_32_I2S_STOP) || (div & PLL_32_I2S_RUNNING) != PLL_32_I2S_RUNNING)
+        return 0;
+    return reference_div <= PLL_32_I2S_REF_DIV_MAX ? PLL_32_REF_HZ * feedback_div / reference_div : 0;
 }
 
 bool w218x_clock_is_pll2_running(W218xState *s) {

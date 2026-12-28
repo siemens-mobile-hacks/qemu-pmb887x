@@ -29,18 +29,14 @@
 #define DEBUG_BASE 0xC0
 
 /* Addresses on the bus of the core */
-#define BUS_UNCACHED BIT(31)
-#define BUS_NONCACHE1_BASE 0xC0000000
 #define BUS_REGISTERS_BASE 0x9FFC0000
 #define BUS_REGISTERS_END 0x9FFFFFFF
 #define BUS_HANG_BASE 0x9FFE0000
 #define BUS_HANG_END 0x9FFEFFFF
 #define BUS_BLOCK_BASE 0x9FFFFF00
-#define BUS_WINDOW_SHIFT 24
 #define BUS_SIZE 0x100000000
 
-#define CHIP_MEMORY_SIZE 0x1000000
-#define CHIP_MEMORY_MASK (CHIP_MEMORY_SIZE - 1)
+#define CHIP_MEMORY_MASK (ATI_DSP_CHIP_MEMORY_SIZE - 1)
 
 /*
  * The memory of the core: the chip memory at 0, the registers at their bus addresses, and a region for each window. The
@@ -144,14 +140,14 @@ void ati_dsp_write(AtiDsp *dsp, hwaddr offset, uint32_t value) {
         dsp_write_block(dsp, offset, value);
 }
 
-uint32_t ati_dsp_get_neutral_value(AtiDsp *dsp, hwaddr offset) {
-    switch (offset) {
-        case CTRL_BASE + CTRL_INT_STATUS:
-            return 0;
-        case SEMAPHORE_BASE ... SEMAPHORE_BASE + SEMAPHORE_IO_SIZE - 1:
-            return SEMAPHORE_SEMAPHORE_LOCKED;
-    }
-    return dsp_read_block(dsp, offset);
+/* Measured on a W2182: a semaphore takes the value from any byte, every other register only the written bytes. */
+uint32_t ati_dsp_widen_store(AtiDsp *dsp, hwaddr offset, uint32_t value, unsigned size) {
+    hwaddr reg = offset & ~3;
+    uint32_t shift = (offset & 3) * 8;
+
+    if (size == 4 || reg - SEMAPHORE_BASE < SEMAPHORE_IO_SIZE)
+        return value;
+    return deposit32(reg == CTRL_BASE + CTRL_INT_STATUS ? 0 : dsp_read_block(dsp, reg), shift, size * 8, value);
 }
 
 uint32_t ati_dsp_get_read_bus(AtiDsp *dsp) {
@@ -167,12 +163,9 @@ static uint64_t block_read(void *opaque, hwaddr offset, unsigned size) {
 
 static void block_write(void *opaque, hwaddr offset, uint64_t value, unsigned size) {
     AtiDsp *dsp = opaque;
-    hwaddr reg = offset & ~3;
 
     xtensa_device_cpu_set_access_cycles(dsp->cpu, BLOCK_STORE_CYCLES);
-    if (size < 4)
-        value = deposit32(ati_dsp_get_neutral_value(dsp, reg), (offset & 3) * 8, size * 8, value);
-    dsp_write_block(dsp, reg, value);
+    dsp_write_block(dsp, offset & ~3, ati_dsp_widen_store(dsp, offset, value, size));
 }
 
 static const MemoryRegionOps block_ops = {
@@ -272,12 +265,6 @@ static const MemoryRegionOps shifted_window_ops = {
     },
 };
 
-static enum AtiDspWindow bus_get_window(uint32_t address) {
-    if (!(address & BUS_UNCACHED))
-        return ATI_DSP_WINDOW_CACHE0 + extract32(address, BUS_WINDOW_SHIFT, 2);
-    return address >= BUS_NONCACHE1_BASE ? ATI_DSP_WINDOW_NONCACHE1 : ATI_DSP_WINDOW_NONCACHE0;
-}
-
 static bool chip_memory_is_ram(AtiDsp *dsp, hwaddr address, hwaddr size) {
     hwaddr offset, length = size;
     MemoryRegion *mr =
@@ -318,10 +305,10 @@ static XtensaMapResult dsp_map_address(void *opaque, hwaddr *address, MMUAccessT
         return XTENSA_MAP_ERROR;
     }
 
-    enum AtiDspWindow window = bus_get_window(bus_address);
+    enum AtiDspWindow window = ati_dsp_pmb_get_window(bus_address);
     uint32_t offset = bus_address & CHIP_MEMORY_MASK;
     uint32_t base = ati_dsp_pmb_get_base(&dsp->pmb, window);
-    uint32_t chip_address = (base + offset) & CHIP_MEMORY_MASK;
+    uint32_t chip_address = ati_dsp_pmb_get_chip_address(&dsp->pmb, bus_address);
     uint32_t page_size = qemu_target_page_size();
     bool is_ram_page = chip_memory_is_ram(dsp, chip_address, page_size);
 
@@ -335,7 +322,7 @@ static XtensaMapResult dsp_map_address(void *opaque, hwaddr *address, MMUAccessT
     if (is_ram_page || QEMU_IS_ALIGNED(base, page_size)) {
         *address = chip_address;
     } else {
-        *address = SHIFTED_WINDOWS_BASE + ((hwaddr) window << BUS_WINDOW_SHIFT) + offset;
+        *address = SHIFTED_WINDOWS_BASE + ((hwaddr) window << ATI_DSP_WINDOW_SHIFT) + offset;
     }
     return XTENSA_MAP_OK;
 }
@@ -421,7 +408,7 @@ static void dsp_init_bus(AtiDsp *dsp) {
     memory_region_init_io(&dsp->bus_unmapped, obj, &unmapped_ops, dsp, "ati-dsp-unmapped", BUS_SIZE);
     memory_region_enable_lockless_io(&dsp->bus_unmapped);
     memory_region_add_subregion_overlap(&dsp->bus, 0, &dsp->bus_unmapped, -1);
-    memory_region_init_alias(&dsp->bus_memory, obj, "ati-dsp-memory", dsp->chip_memory, 0, CHIP_MEMORY_SIZE);
+    memory_region_init_alias(&dsp->bus_memory, obj, "ati-dsp-memory", dsp->chip_memory, 0, ATI_DSP_CHIP_MEMORY_SIZE);
     memory_region_add_subregion(&dsp->bus, 0, &dsp->bus_memory);
     memory_region_init_io(&dsp->bus_registers, obj, &registers_ops, dsp, "ati-dsp-registers",
         memory_region_size(dsp->chip_registers));
@@ -436,9 +423,9 @@ static void dsp_init_bus(AtiDsp *dsp) {
         shifted->dsp = dsp;
         shifted->window = i;
         memory_region_init_io(&shifted->mmio, obj, &shifted_window_ops, shifted, "ati-dsp-shifted-window",
-            CHIP_MEMORY_SIZE);
+            ATI_DSP_CHIP_MEMORY_SIZE);
         memory_region_enable_lockless_io(&shifted->mmio);
-        memory_region_add_subregion(&dsp->bus, SHIFTED_WINDOWS_BASE + ((hwaddr) i << BUS_WINDOW_SHIFT),
+        memory_region_add_subregion(&dsp->bus, SHIFTED_WINDOWS_BASE + ((hwaddr) i << ATI_DSP_WINDOW_SHIFT),
             &shifted->mmio);
     }
 }
@@ -461,6 +448,8 @@ static bool dsp_realize_modules(AtiDsp *dsp, Error **errp) {
 
     qdev_prop_set_uint8(DEVICE(&dsp->ctrl), "index", dsp->index);
     object_property_set_link(OBJECT(&dsp->debug), "cpu", OBJECT(dsp->cpu), &error_abort);
+    object_property_set_link(OBJECT(&dsp->debug), "pmb", OBJECT(&dsp->pmb), &error_abort);
+    dsp->debug.chip_as = &dsp->chip_as;
     for (int i = 0; i < ARRAY_SIZE(devices); i++) {
         const char *name = object_get_canonical_path_component(OBJECT(devices[i]));
 

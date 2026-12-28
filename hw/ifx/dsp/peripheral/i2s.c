@@ -150,6 +150,7 @@ static void i2s_configure(IfxDspI2s *p, bool transmit, uint32_t sample_rate_hz, 
         .sample_rate_hz = sample_rate_hz,
         .channels = channels,
         .data_delay = sample_rate_hz != 0 && (configuration & TEAK_I2S_TXCONF_DEL) ? 1 : 0,
+        .is_clock_inverted = !transmit && sample_rate_hz != 0 && !(configuration & TEAK_I2S_RXCONF_EDGE),
     };
     I2SFormat *line_format = transmit ? &p->transmit_format : &p->receive_format;
 

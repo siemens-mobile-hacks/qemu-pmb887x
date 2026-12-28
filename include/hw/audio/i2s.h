@@ -34,12 +34,15 @@ struct I2SFormat {
     uint32_t channels;
     /* Bit clocks from the word select edge to the first bit of a sample. */
     uint32_t data_delay;
+    /* A receiver samples on the clock edge that changes the data of I2S. */
+    bool is_clock_inverted;
 };
 
 static inline bool i2s_format_is_equal(const I2SFormat *a, const I2SFormat *b)
 {
     return a->sample_rate_hz == b->sample_rate_hz &&
-           a->channels == b->channels && a->data_delay == b->data_delay;
+           a->channels == b->channels && a->data_delay == b->data_delay &&
+           a->is_clock_inverted == b->is_clock_inverted;
 }
 
 struct I2SSinkClass {
