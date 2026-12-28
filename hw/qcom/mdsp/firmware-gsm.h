@@ -6,8 +6,8 @@
 typedef struct MdspGsm MdspGsm;
 
 /*
- * Answers of the GSM module of the DSP program. It measures the energy of the received signal, but does not demodulate
- * it: searches find nothing and there is no data.
+ * Answers of the GSM module of the DSP program. It measures the energy of the received signal, finds cells by their
+ * FCCH and decodes the SCH. Normal bursts are not decoded.
  */
 MdspGsm *mdsp_gsm_new(QcomMdsp *dsp);
 void mdsp_gsm_free(MdspGsm *gsm);

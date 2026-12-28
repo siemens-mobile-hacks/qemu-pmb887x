@@ -1,19 +1,21 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/core/irq.h"
+#include "hw/gsm/gsm-coding.h"
 #include "hw/qcom/gsm-core.h"
 #include "qemu/timer.h"
 
 #include "firmware-gsm.h"
+#include "gsm-demod.h"
 
 /* The commands give times in quarter symbols, 12/13 us, from the start of the frame that executes them. */
 #define GSM_QUARTER_SYMBOLS_TO_NS(time) ((int64_t) (time) * 12000 / 13)
-#define GSM_QUARTER_SYMBOLS_PER_SYMBOL 4
+#define GSM_FRAME_QUARTER_SYMBOLS 5000
 
 /*
- * A frame has 5000 quarter symbols, and the commands use times up to 4875. All commands of a frame are executed at once
- * after that, at their own times. The ARM may append to the buffer during the first 577 us of the frame, and it takes
- * the buffer and reads the answers in the next one.
+ * The commands use times up to 4875, only the reception of another cell may end in the next frame. All commands of a
+ * frame are executed at once after that, at their own times. The ARM may append to the buffer during the first 577 us
+ * of the frame, and it takes the buffer and reads the answers in the next one.
  */
 #define GSM_COMMANDS_QUARTER_SYMBOL 4900
 #define GSM_SLEEP_DELAY_NS (5 * SCALE_US)
@@ -23,6 +25,27 @@
 #define GSM_CELL_SLEEP_COMMAND 0x20371A
 #define GSM_CELL_SHARED_BUFFER_WORDS 0x204990
 #define GSM_CELL_READY 0x20499A
+
+/* The results of the search for a cell are in two rings. The indices count records and never wrap to the ring size. */
+#define GSM_CELL_SCH_RING 0x20737C
+#define GSM_CELL_FCCH_RING 0x2073C8
+#define GSM_CELL_FCCH_READ_INDEX 0x207408
+#define GSM_CELL_FCCH_WRITE_INDEX 0x20740A
+#define GSM_CELL_SCH_READ_INDEX 0x20740C
+#define GSM_CELL_SCH_WRITE_INDEX 0x20740E
+#define GSM_RING_RECORDS 3
+#define GSM_FCCH_RECORD_WORDS 7
+#define GSM_SCH_RECORD_WORDS 11
+#define GSM_SCH_DATA_WORDS 2
+#define GSM_CRC_OK BIT(1)
+/* The ARM accepts 8 and more. The scale of the real DSP is not known. */
+#define GSM_FCCH_SNR 100
+
+#define GSM_ACQUISITION_DECODE_SCH 7
+/* The search for the SCH after the FCCH, which is found with the accuracy of a symbol. */
+#define GSM_SCH_SEARCH_QUARTER_SYMBOLS 16
+#define GSM_SCH_TRAINING_START 42
+#define GSM_SCH_TRAINING_BITS 64
 
 #define GSM_SHARED_BUFFER_WORDS 0x0B28
 #define GSM_COMMAND_BUFFER_SIZE 0xB4
@@ -53,6 +76,18 @@
 /* Energies are linear and must not be zero. The length of a measurement of the real DSP is not known. */
 #define GSM_MIN_ENERGY 1
 #define GSM_MEASURE_SYMBOLS 64
+
+/* The time of a reception is the middle of the burst, and so the energy is measured around it. */
+#define GSM_HALF_BURST_QUARTER_SYMBOLS (GSM_BURST_BITS * GSM_QUARTERS_PER_SYMBOL / 2)
+#define GSM_HALF_MEASURE_QUARTER_SYMBOLS (GSM_MEASURE_SYMBOLS * GSM_QUARTERS_PER_SYMBOL / 2)
+#define GSM_RX_TIME 6
+#define GSM_RX_CHANNEL 0x3F
+#define GSM_RX_CHANNEL_SCH 6
+#define GSM_RX_DECODE BIT(0)
+#define GSM_RX_SEARCH_SYMBOLS_SHIFT 8
+#define GSM_METRICS_TIME_ERROR 8
+#define GSM_DATA_HEADER_WORDS 5
+#define GSM_DATA_STATUS 2
 #define GSM_METRICS_WORDS 11
 #define GSM_METRICS_ENERGY 3
 #define GSM_CM_POWER_RESULTS 9
@@ -121,8 +156,8 @@ struct GsmCommandInfo {
 
 static const GsmCommandInfo gsm_commands[GSM_CMD_COUNT] = {
     [GSM_CMD_TX] = { .words = 8, .time = 5, .lists = 6 },
-    [GSM_CMD_SYNC_RX] = { .words = 10, .time = 6, .lists = 7 },
-    [GSM_CMD_ASYNC_RX] = { .words = 10, .time = 6, .lists = 7 },
+    [GSM_CMD_SYNC_RX] = { .words = 10, .time = GSM_RX_TIME, .lists = 7 },
+    [GSM_CMD_ASYNC_RX] = { .words = 10, .time = GSM_RX_TIME, .lists = 7 },
     [GSM_CMD_POWER_MEASURE] = {
         .words = 3, .time = 3, .lists = 4, .entries_count = 1, .entry_words = 3, .max_entries = 3,
         .is_variable = true,
@@ -173,11 +208,42 @@ struct GsmSbiAccess {
     uint32_t result;
 };
 
+typedef struct GsmAcquisition GsmAcquisition;
+
+/* The search for a cell. Positions are in quarter symbols from the start of the search. */
+struct GsmAcquisition {
+    bool is_active;
+    bool has_sch_decoding;
+    bool is_sch_expected;
+    /* The clock of the DSP was off. */
+    bool is_interrupted;
+    int64_t start_ns;
+    uint32_t position;
+    uint32_t sch_position;
+    uint16_t fcch_id;
+    GsmToneDetector detector;
+};
+
+typedef struct GsmReception GsmReception;
+
+struct GsmReception {
+    bool is_sch;
+    bool has_data;
+    uint16_t seq;
+    uint16_t search_symbols;
+    uint32_t metrics;
+    uint32_t data;
+    int64_t middle_ns;
+    int64_t end_ns;
+};
+
 struct MdspGsm {
     QcomMdsp *dsp;
     QEMUTimer *commands_timer;
     int64_t frame_start_ns;
     GArray *sbi_accesses;
+    GsmAcquisition acquisition;
+    GArray *receptions;
     QEMUTimer *sleep_timer;
     bool is_active;
     bool is_buffer_closed[GSM_COMMAND_BUFFERS_COUNT];
@@ -201,6 +267,10 @@ static uint32_t gsm_read_pointer(MdspGsm *gsm, uint32_t addr, int word) {
 
 static int64_t gsm_read_time(MdspGsm *gsm, uint32_t addr, int word) {
     return gsm->frame_start_ns + GSM_QUARTER_SYMBOLS_TO_NS(gsm_read_word(gsm, addr, word));
+}
+
+static int64_t gsm_get_commands_end_ns(MdspGsm *gsm) {
+    return gsm->frame_start_ns + GSM_QUARTER_SYMBOLS_TO_NS(GSM_COMMANDS_QUARTER_SYMBOL);
 }
 
 static void gsm_add_sbi_access(MdspGsm *gsm, uint32_t entry, int64_t start_ns, uint32_t result) {
@@ -241,10 +311,19 @@ static void gsm_execute_sbi_access(MdspGsm *gsm, const GsmSbiAccess *access) {
 
 /* The entries of a list are not always in the order of their times. */
 static void gsm_execute_sbi_accesses(MdspGsm *gsm) {
+    int64_t end_ns = gsm_get_commands_end_ns(gsm);
+    guint count = 0;
+
     g_array_sort(gsm->sbi_accesses, gsm_compare_sbi_accesses);
-    for (guint i = 0; i < gsm->sbi_accesses->len; i++)
-        gsm_execute_sbi_access(gsm, &g_array_index(gsm->sbi_accesses, GsmSbiAccess, i));
-    g_array_set_size(gsm->sbi_accesses, 0);
+    while (count < gsm->sbi_accesses->len) {
+        const GsmSbiAccess *access = &g_array_index(gsm->sbi_accesses, GsmSbiAccess, count);
+
+        if (access->time_ns > end_ns)
+            break;
+        gsm_execute_sbi_access(gsm, access);
+        count++;
+    }
+    g_array_remove_range(gsm->sbi_accesses, 0, count);
 }
 
 /* A list that does not fit in the memory of the DSP counts as empty. */
@@ -305,11 +384,12 @@ static void gsm_add_sbi_command(MdspGsm *gsm, uint32_t command, uint16_t seq) {
     gsm_write_word(gsm, status, 1, seq);
 }
 
-static uint32_t gsm_measure_energy(MdspGsm *gsm, int64_t start_ns) {
+static uint32_t gsm_measure_energy(MdspGsm *gsm, int64_t middle_ns) {
+    int64_t start_ns = middle_ns - GSM_QUARTER_SYMBOLS_TO_NS(GSM_HALF_MEASURE_QUARTER_SYMBOLS);
     uint64_t energy = 0;
 
     for (int i = 0; i < GSM_MEASURE_SYMBOLS; i++) {
-        int64_t time_ns = start_ns + GSM_QUARTER_SYMBOLS_TO_NS(i * GSM_QUARTER_SYMBOLS_PER_SYMBOL);
+        int64_t time_ns = start_ns + GSM_QUARTER_SYMBOLS_TO_NS(i * GSM_QUARTERS_PER_SYMBOL);
         IQSample sample = iq_bus_read(gsm->dsp->iq_bus, time_ns, i);
 
         energy += sample.i * sample.i + sample.q * sample.q;
@@ -363,14 +443,208 @@ static void gsm_answer_gprs_power_measure(MdspGsm *gsm, uint32_t command, uint16
     gsm_publish_answer(gsm, answer, seq, GSM_GPRS_ANSWER_VALID | (3 + 2 * entries_count));
 }
 
-/* Bursts are not decoded: only the energy in the metrics. */
-static void gsm_answer_rx(MdspGsm *gsm, uint32_t command, uint16_t seq) {
-    uint32_t metrics = gsm_read_pointer(gsm, command, 3);
+/* The information of the SCH in the order of 44.018 9.1.30, the first octet in the lower half of the first word. */
+static bool gsm_receive_sch(MdspGsm *gsm, int64_t start_ns, int starts_count, int *start, uint16_t *data) {
+    g_autofree IQSample *samples = g_new(IQSample, GSM_DEMOD_BURST_SAMPLES + starts_count - 1);
+    GSMBurst reference;
+    GSMBurst burst;
+    uint8_t bsic;
+    uint32_t frame_number;
+
+    for (int i = 0; i < GSM_DEMOD_BURST_SAMPLES + starts_count - 1; i++)
+        samples[i] = iq_bus_read(gsm->dsp->iq_bus, start_ns + GSM_QUARTER_SYMBOLS_TO_NS(i), i);
+    gsm_sch_burst(&reference, 0, 1);
+    *start = gsm_demod_burst(samples, starts_count, &reference, GSM_SCH_TRAINING_START, GSM_SCH_TRAINING_BITS, &burst);
+
+    if (!gsm_sch_decode(&burst, &bsic, &frame_number)) {
+        memset(data, 0, GSM_SCH_DATA_WORDS * sizeof(*data));
+        return false;
+    }
+
+    uint32_t information = gsm_sch_information(bsic, frame_number);
+
+    data[0] = information & 0xFFFF;
+    data[1] = information >> 16;
+    DEBUG_LOG(&gsm->dsp->dbg, "GSM SCH: BSIC %02X, frame %u\n", bsic, frame_number);
+    return true;
+}
+
+static uint32_t gsm_get_ring_record(MdspGsm *gsm, uint32_t ring, uint32_t write_index, int words) {
+    uint16_t index = mdsp_read16(gsm->dsp, write_index);
+
+    return ring + (index % GSM_RING_RECORDS) * words * 2;
+}
+
+static void gsm_publish_ring_record(MdspGsm *gsm, uint32_t write_index) {
+    mdsp_write16(gsm->dsp, write_index, mdsp_read16(gsm->dsp, write_index) + 1);
+}
+
+/* The frequency errors are zero, because the carriers of the network and of the receiver are exact. */
+static void gsm_publish_fcch(MdspGsm *gsm, uint32_t position) {
+    uint32_t record = gsm_get_ring_record(gsm, GSM_CELL_FCCH_RING, GSM_CELL_FCCH_WRITE_INDEX, GSM_FCCH_RECORD_WORDS);
+
+    DEBUG_LOG(&gsm->dsp->dbg, "GSM FCCH at %u\n", position);
+    gsm_write_word(gsm, record, 0, gsm->acquisition.fcch_id);
+    gsm_write_word(gsm, record, 1, position >> 16);
+    gsm_write_word(gsm, record, 2, position & 0xFFFF);
+    for (int i = 3; i < 6; i++)
+        gsm_write_word(gsm, record, i, 0);
+    gsm_write_word(gsm, record, 6, GSM_FCCH_SNR);
+    gsm_publish_ring_record(gsm, GSM_CELL_FCCH_WRITE_INDEX);
+}
+
+static void gsm_publish_sch(MdspGsm *gsm) {
+    GsmAcquisition *acquisition = &gsm->acquisition;
+    uint32_t record = gsm_get_ring_record(gsm, GSM_CELL_SCH_RING, GSM_CELL_SCH_WRITE_INDEX, GSM_SCH_RECORD_WORDS);
+    uint32_t first = acquisition->sch_position - GSM_SCH_SEARCH_QUARTER_SYMBOLS;
+    uint16_t data[GSM_SCH_DATA_WORDS];
+    int start;
+    bool is_valid = gsm_receive_sch(gsm, acquisition->start_ns + GSM_QUARTER_SYMBOLS_TO_NS(first),
+        2 * GSM_SCH_SEARCH_QUARTER_SYMBOLS + 1, &start, data);
+    uint32_t position = first + start;
+
+    DEBUG_LOG(&gsm->dsp->dbg, "GSM SCH at %u: %s\n", position, is_valid ? "valid" : "CRC error");
+    for (int i = 0; i < GSM_SCH_RECORD_WORDS; i++)
+        gsm_write_word(gsm, record, i, 0);
+    gsm_write_word(gsm, record, 0, acquisition->fcch_id);
+    gsm_write_word(gsm, record, 1, is_valid ? GSM_CRC_OK : 0);
+    gsm_write_word(gsm, record, 4, GSM_SCH_DATA_WORDS);
+    gsm_write_word(gsm, record, 5, data[0]);
+    gsm_write_word(gsm, record, 6, data[1]);
+    gsm_write_word(gsm, record, 7, position >> 16);
+    gsm_write_word(gsm, record, 8, position & 0xFFFF);
+    gsm_publish_ring_record(gsm, GSM_CELL_SCH_WRITE_INDEX);
+}
+
+static void gsm_handle_fcch(MdspGsm *gsm) {
+    GsmAcquisition *acquisition = &gsm->acquisition;
+    int64_t start = (int64_t) acquisition->position - GSM_TONE_DETECTION_SYMBOLS * GSM_QUARTERS_PER_SYMBOL;
+    uint32_t fcch = MAX(start, 0);
+
+    acquisition->fcch_id++;
+    acquisition->is_sch_expected = acquisition->has_sch_decoding;
+    acquisition->sch_position = fcch + GSM_FRAME_QUARTER_SYMBOLS;
+    gsm_publish_fcch(gsm, fcch);
+}
+
+static void gsm_search_cell(MdspGsm *gsm, int64_t end_ns) {
+    GsmAcquisition *acquisition = &gsm->acquisition;
+    int64_t search_end_ns = MIN(end_ns, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    int64_t time_ns = acquisition->start_ns + GSM_QUARTER_SYMBOLS_TO_NS(acquisition->position);
+
+    while (time_ns <= search_end_ns) {
+        IQSample sample = iq_bus_read(gsm->dsp->iq_bus, time_ns, acquisition->position / GSM_QUARTERS_PER_SYMBOL);
+        uint32_t sch_end = acquisition->sch_position + GSM_SCH_SEARCH_QUARTER_SYMBOLS + GSM_DEMOD_BURST_SAMPLES;
+
+        if (gsm_tone_detector_put(&acquisition->detector, sample))
+            gsm_handle_fcch(gsm);
+        if (acquisition->is_sch_expected && acquisition->position == sch_end) {
+            acquisition->is_sch_expected = false;
+            gsm_publish_sch(gsm);
+        }
+        acquisition->position += GSM_QUARTERS_PER_SYMBOL;
+        time_ns = acquisition->start_ns + GSM_QUARTER_SYMBOLS_TO_NS(acquisition->position);
+    }
+}
+
+/* Nothing was received while the clock of the DSP was off. */
+static void gsm_resume_acquisition(MdspGsm *gsm) {
+    GsmAcquisition *acquisition = &gsm->acquisition;
+    int64_t elapsed_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - acquisition->start_ns;
+    int64_t symbols = MAX(elapsed_ns, 0) * 13 / (12000 * GSM_QUARTERS_PER_SYMBOL);
+
+    acquisition->is_interrupted = false;
+    acquisition->is_sch_expected = false;
+    acquisition->detector = (GsmToneDetector) { 0 };
+    acquisition->position = symbols * GSM_QUARTERS_PER_SYMBOL;
+}
+
+static void gsm_start_acquisition(MdspGsm *gsm, uint32_t command) {
+    gsm->acquisition = (GsmAcquisition) {
+        .is_active = true,
+        .has_sch_decoding = gsm_read_word(gsm, command, GSM_ACQUISITION_DECODE_SCH) != 0,
+        .start_ns = gsm_read_time(gsm, command, gsm_commands[GSM_CMD_START_ACQUISITION].time),
+        .fcch_id = gsm->acquisition.fcch_id,
+    };
+}
+
+static void gsm_stop_acquisition(MdspGsm *gsm, uint32_t command) {
+    if (gsm->acquisition.is_active)
+        gsm_search_cell(gsm, gsm_read_time(gsm, command, gsm_commands[GSM_CMD_STOP_ACQUISITION].time));
+    gsm->acquisition.is_active = false;
+}
+
+static void gsm_receive_sch_data(MdspGsm *gsm, const GsmReception *reception, int *time_error) {
+    int half_search = reception->search_symbols * GSM_QUARTERS_PER_SYMBOL / 2;
+    int64_t start_ns = reception->middle_ns -
+        GSM_QUARTER_SYMBOLS_TO_NS(GSM_HALF_BURST_QUARTER_SYMBOLS + half_search);
+    uint16_t data[GSM_SCH_DATA_WORDS];
+    int start;
+    bool is_valid = gsm_receive_sch(gsm, start_ns, 2 * half_search + 1, &start, data);
+
+    if (is_valid)
+        *time_error = half_search - start;
+    if (!reception->has_data)
+        return;
+    gsm_write_word(gsm, reception->data, GSM_DATA_STATUS, is_valid ? GSM_CRC_OK : 0);
+    gsm_write_word(gsm, reception->data, 3, 0);
+    gsm_write_word(gsm, reception->data, 4, 0);
+    for (int i = 0; i < GSM_SCH_DATA_WORDS; i++)
+        gsm_write_word(gsm, reception->data, GSM_DATA_HEADER_WORDS + i, data[i]);
+    gsm_publish_answer(gsm, reception->data, reception->seq, GSM_DATA_HEADER_WORDS + GSM_SCH_DATA_WORDS);
+}
+
+/* Normal bursts are not decoded: only the energy in the metrics. */
+static void gsm_finish_reception(MdspGsm *gsm, const GsmReception *reception) {
+    uint32_t energy = gsm_measure_energy(gsm, reception->middle_ns);
+    int time_error = 0;
+
+    if (reception->is_sch)
+        gsm_receive_sch_data(gsm, reception, &time_error);
+    DEBUG_LOG(&gsm->dsp->dbg, "GSM reception %04X: energy %u, time error %d\n", reception->seq, energy, time_error);
 
     for (int i = 2; i < GSM_METRICS_WORDS; i++)
-        gsm_write_word(gsm, metrics, i, 0);
-    gsm_write_energies(gsm, metrics + GSM_METRICS_ENERGY * 2, command, 1);
-    gsm_publish_answer(gsm, metrics, seq, GSM_METRICS_WORDS);
+        gsm_write_word(gsm, reception->metrics, i, 0);
+    gsm_write_energy(gsm, reception->metrics + GSM_METRICS_ENERGY * 2, energy);
+    gsm_write_word(gsm, reception->metrics, GSM_METRICS_TIME_ERROR, time_error);
+    gsm_publish_answer(gsm, reception->metrics, reception->seq, GSM_METRICS_WORDS);
+}
+
+/* A reception that ends in the next frame stays in the queue. */
+static void gsm_finish_receptions(MdspGsm *gsm) {
+    int64_t end_ns = gsm_get_commands_end_ns(gsm);
+    guint i = 0;
+
+    while (i < gsm->receptions->len) {
+        const GsmReception *reception = &g_array_index(gsm->receptions, GsmReception, i);
+
+        if (reception->end_ns > end_ns) {
+            i++;
+            continue;
+        }
+        gsm_finish_reception(gsm, reception);
+        g_array_remove_index(gsm->receptions, i);
+    }
+}
+
+static void gsm_add_reception(MdspGsm *gsm, uint32_t command, uint16_t seq) {
+    uint16_t channel = gsm_read_word(gsm, command, 1) & GSM_RX_CHANNEL;
+    uint16_t flags = gsm_read_word(gsm, command, 2);
+    uint16_t search_symbols = flags >> GSM_RX_SEARCH_SYMBOLS_SHIFT;
+    int64_t middle_ns = gsm_read_time(gsm, command, GSM_RX_TIME);
+    GsmReception reception = {
+        .is_sch = channel == GSM_RX_CHANNEL_SCH,
+        .has_data = flags & GSM_RX_DECODE,
+        .seq = seq,
+        .search_symbols = search_symbols,
+        .metrics = gsm_read_pointer(gsm, command, 3),
+        .data = gsm_read_pointer(gsm, command, 4),
+        .middle_ns = middle_ns,
+        .end_ns = middle_ns + GSM_QUARTER_SYMBOLS_TO_NS(GSM_HALF_BURST_QUARTER_SYMBOLS +
+            search_symbols * GSM_QUARTERS_PER_SYMBOL / 2),
+    };
+
+    g_array_append_val(gsm->receptions, reception);
 }
 
 /* The registers and the memory of the DSP are not known, every word reads zero. */
@@ -395,7 +669,8 @@ static void gsm_execute_command_lists(MdspGsm *gsm, uint32_t command, uint16_t s
     uint16_t code = gsm_read_word(gsm, command, 0);
     const GsmCommandInfo *info = &gsm_commands[code];
 
-    DEBUG_LOG(&gsm->dsp->dbg, "GSM command %02X, sequence %04X\n", code, seq);
+    DEBUG_LOG(&gsm->dsp->dbg, "GSM command %02X, sequence %04X, time %u\n", code, seq,
+        info->time ? gsm_read_word(gsm, command, info->time) : 0);
     if (info->lists) {
         int pairs_count = info->entries_count ? entries_count : 1;
 
@@ -425,7 +700,13 @@ static void gsm_answer_command(MdspGsm *gsm, uint32_t command, uint16_t seq, int
     switch (gsm_read_word(gsm, command, 0)) {
         case GSM_CMD_SYNC_RX:
         case GSM_CMD_ASYNC_RX:
-            gsm_answer_rx(gsm, command, seq);
+            gsm_add_reception(gsm, command, seq);
+            break;
+        case GSM_CMD_START_ACQUISITION:
+            gsm_start_acquisition(gsm, command);
+            break;
+        case GSM_CMD_STOP_ACQUISITION:
+            gsm_stop_acquisition(gsm, command);
             break;
         case GSM_CMD_POWER_MEASURE:
             gsm_answer_power_measure(gsm, command, seq, entries_count);
@@ -489,17 +770,24 @@ static void gsm_execute_buffer(MdspGsm *gsm, uint32_t buffer) {
     gsm_foreach_command(gsm, buffer, gsm_execute_command_lists);
     gsm_execute_sbi_accesses(gsm);
     gsm_foreach_command(gsm, buffer, gsm_answer_command);
+    gsm_finish_receptions(gsm);
     gsm_write_word(gsm, buffer, 0, 0);
 }
 
-static void gsm_execute_closed_buffers(void *opaque) {
+static void gsm_execute_frame(void *opaque) {
     MdspGsm *gsm = opaque;
+
+    gsm_execute_sbi_accesses(gsm);
+    gsm_finish_receptions(gsm);
 
     for (size_t i = 0; i < ARRAY_SIZE(gsm_command_buffers); i++) {
         if (gsm->is_buffer_closed[i])
             gsm_execute_buffer(gsm, gsm_command_buffers[i]);
         gsm->is_buffer_closed[i] = false;
     }
+
+    if (gsm->acquisition.is_active)
+        gsm_search_cell(gsm, gsm_get_commands_end_ns(gsm));
 }
 
 static void gsm_execute_sleep_command(void *opaque) {
@@ -523,7 +811,9 @@ static void gsm_execute_sleep_command(void *opaque) {
     qemu_irq_pulse(gsm->dsp->irqs[MDSP_IRQ_INT4]);
 }
 
-static bool gsm_has_closed_buffer(MdspGsm *gsm) {
+static bool gsm_has_work(MdspGsm *gsm) {
+    if (gsm->acquisition.is_active || gsm->receptions->len || gsm->sbi_accesses->len)
+        return true;
     for (size_t i = 0; i < ARRAY_SIZE(gsm->is_buffer_closed); i++) {
         if (gsm->is_buffer_closed[i])
             return true;
@@ -532,7 +822,7 @@ static bool gsm_has_closed_buffer(MdspGsm *gsm) {
 }
 
 static void gsm_schedule_commands(MdspGsm *gsm) {
-    timer_mod_ns(gsm->commands_timer, gsm->frame_start_ns + GSM_QUARTER_SYMBOLS_TO_NS(GSM_COMMANDS_QUARTER_SYMBOL));
+    timer_mod_ns(gsm->commands_timer, gsm_get_commands_end_ns(gsm));
 }
 
 MdspGsm *mdsp_gsm_new(QcomMdsp *dsp) {
@@ -540,7 +830,8 @@ MdspGsm *mdsp_gsm_new(QcomMdsp *dsp) {
 
     gsm->dsp = dsp;
     gsm->sbi_accesses = g_array_new(false, false, sizeof(GsmSbiAccess));
-    gsm->commands_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gsm_execute_closed_buffers, gsm);
+    gsm->receptions = g_array_new(false, false, sizeof(GsmReception));
+    gsm->commands_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gsm_execute_frame, gsm);
     gsm->sleep_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gsm_execute_sleep_command, gsm);
     return gsm;
 }
@@ -549,6 +840,7 @@ void mdsp_gsm_free(MdspGsm *gsm) {
     timer_free(gsm->commands_timer);
     timer_free(gsm->sleep_timer);
     g_array_free(gsm->sbi_accesses, true);
+    g_array_free(gsm->receptions, true);
     g_free(gsm);
 }
 
@@ -556,6 +848,10 @@ void mdsp_gsm_start(MdspGsm *gsm) {
     gsm->is_active = true;
     for (size_t i = 0; i < ARRAY_SIZE(gsm_command_buffers); i++)
         gsm_write_word(gsm, gsm_command_buffers[i], 0, 0);
+    mdsp_write16(gsm->dsp, GSM_CELL_FCCH_READ_INDEX, 0);
+    mdsp_write16(gsm->dsp, GSM_CELL_FCCH_WRITE_INDEX, 0);
+    mdsp_write16(gsm->dsp, GSM_CELL_SCH_READ_INDEX, 0);
+    mdsp_write16(gsm->dsp, GSM_CELL_SCH_WRITE_INDEX, 0);
     mdsp_write16(gsm->dsp, GSM_CELL_SHARED_BUFFER_WORDS, GSM_SHARED_BUFFER_WORDS);
     mdsp_write16(gsm->dsp, GSM_CELL_READY, 1);
 }
@@ -565,15 +861,21 @@ void mdsp_gsm_stop(MdspGsm *gsm) {
     gsm->is_active = false;
     gsm->is_sleep_pending = false;
     memset(gsm->is_buffer_closed, 0, sizeof(gsm->is_buffer_closed));
+    memset(&gsm->acquisition, 0, sizeof(gsm->acquisition));
+    g_array_set_size(gsm->receptions, 0);
+    g_array_set_size(gsm->sbi_accesses, 0);
 }
 
 void mdsp_gsm_pause(MdspGsm *gsm) {
     timer_del(gsm->commands_timer);
     timer_del(gsm->sleep_timer);
+    gsm->acquisition.is_interrupted = true;
 }
 
 void mdsp_gsm_resume(MdspGsm *gsm) {
-    if (gsm_has_closed_buffer(gsm))
+    if (gsm->acquisition.is_active && gsm->acquisition.is_interrupted)
+        gsm_resume_acquisition(gsm);
+    if (gsm_has_work(gsm))
         gsm_schedule_commands(gsm);
     if (gsm->is_sleep_pending)
         timer_mod_ns(gsm->sleep_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + GSM_SLEEP_DELAY_NS);
@@ -586,12 +888,16 @@ void mdsp_gsm_resume(MdspGsm *gsm) {
 void mdsp_gsm_handle_frame(MdspGsm *gsm) {
     if (!gsm->is_active || !clock_is_enabled(gsm->dsp->clock))
         return;
-    gsm_execute_closed_buffers(gsm);
+    if (timer_pending(gsm->commands_timer))
+        gsm_execute_frame(gsm);
     gsm->frame_start_ns = qcom_gsm_core_get_frame_start_ns(gsm->dsp->gsm_core);
     for (size_t i = 0; i < ARRAY_SIZE(gsm_command_buffers); i++)
         gsm->is_buffer_closed[i] = gsm_read_word(gsm, gsm_command_buffers[i], 0) != 0;
-    if (gsm_has_closed_buffer(gsm))
+    if (gsm_has_work(gsm)) {
         gsm_schedule_commands(gsm);
+    } else {
+        timer_del(gsm->commands_timer);
+    }
 }
 
 void mdsp_gsm_handle_sleep_interrupt(MdspGsm *gsm) {

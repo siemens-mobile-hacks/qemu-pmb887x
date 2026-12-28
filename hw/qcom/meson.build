@@ -18,6 +18,7 @@ arm_common_ss.add(when: 'CONFIG_MSM6250_SOC', if_true: files(
   'mdsp/firmware-gsm.c',
   'mdsp/firmware-wcdma.c',
   'mdsp/firmware.c',
+  'mdsp/gsm-demod.c',
   'mdsp/mdsp.c',
   'mdsp/regs.c',
   'misc/misc.c',
