@@ -18,13 +18,14 @@
 #define IRAM_BACKING_BASE 0xF400
 
 static const C166Model c166_models[] = {
-    { .name = "c166", .extends_bit_ram = true },
+    { .name = "c166", .extends_bit_ram = true, .has_state_times = true, .bit_jump_cycles = 2 },
     { .name = "c166s", .clears_sfr_byte = true, .masks_field_data = true, .stores_invalid_quotient = true,
         .advances_pointer_first = true, .has_writable_mulip = true, .skips_taken_jumps = true,
         .jumps_before_overflow_trap = true, .delays_sp_trap = true, .completes_odd_words = true,
-        .delays_requested_trap = true, .corrupts_division_overflow = true, .mirrors_iram = true,
-        .crosses_segments = true, .accepts_invalid_einit = true, .cpuid = 0x0403 },
-    { .name = "c167", .extends_bit_ram = true },
+        .delays_requested_trap = true, .delays_allowed_irq = true, .delays_pointers = true,
+        .corrupts_division_overflow = true, .mirrors_iram = true, .crosses_segments = true,
+        .accepts_invalid_einit = true, .has_state_times = true, .bit_jump_cycles = 4, .cpuid = 0x0403 },
+    { .name = "c167", .extends_bit_ram = true, .has_state_times = true, .bit_jump_cycles = 2 },
     { .name = "super10", .has_mac = true, .extends_bit_ram = true },
 };
 
@@ -43,18 +44,26 @@ static void log_bank_writes(C166CPU *cpu) {
             1 << DIRTY_MEMORY_MIGRATION);
 }
 
-void c166_cpu_select_bank(CPUC166State *env) {
+static uint8_t *find_bank(CPUC166State *env, uint32_t cp) {
     C166CPU *cpu = env_archcpu(env);
     uint32_t bank = env->psw_control & C166_PSW_BANK;
 
-    log_bank_writes(cpu);
-    if (bank == C166_PSW_BANK_LOCAL1 || bank == C166_PSW_BANK_LOCAL2) {
-        env->gpr = env->local_banks[bank == C166_PSW_BANK_LOCAL2];
-    } else if (env->cp >= C166_IRAM_BASE && env->cp <= C166_IRAM_END - C166_GPR_COUNT * 2) {
-        env->gpr = (uint8_t *) memory_region_get_ram_ptr(&cpu->iram_backing) + env->cp - IRAM_BACKING_BASE;
-    } else {
-        env->gpr = env->detached_bank;
-    }
+    if (bank == C166_PSW_BANK_LOCAL1 || bank == C166_PSW_BANK_LOCAL2)
+        return env->local_banks[bank == C166_PSW_BANK_LOCAL2];
+    if (cp >= C166_IRAM_BASE && cp <= C166_IRAM_END - C166_GPR_COUNT * 2)
+        return (uint8_t *) memory_region_get_ram_ptr(&cpu->iram_backing) + cp - IRAM_BACKING_BASE;
+    return env->detached_bank;
+}
+
+void c166_cpu_select_bank(CPUC166State *env) {
+    log_bank_writes(env_archcpu(env));
+    env->gpr = find_bank(env, env->cp);
+}
+
+/* The bank pointers are not a part of the migration. */
+void c166_cpu_restore_banks(CPUC166State *env) {
+    env->gpr = find_bank(env, env->cp);
+    env->old_gpr = find_bank(env, env->old_cp);
 }
 
 bool c166_is_sfr(uint32_t addr) {
@@ -120,7 +129,8 @@ static void c166_restore_state_to_opc(CPUState *cs, const TranslationBlock *_tb,
     CPUC166State *env = cpu_env(cs);
 
     env->pc = data[0];
-    env->ext_state = data[1];
+    env->ext_state = data[1] & C166_EXT_STATE;
+    env->block_flags = (env->block_flags & ~C166_TB_PIPELINE) | (data[1] & C166_TB_PIPELINE);
     env->insn_length = data[2];
 }
 
@@ -193,11 +203,6 @@ static void c166_cpu_set_nmi(void *opaque, int _n, int level) {
         c166_update_interrupt(env);
     }
     cpu->is_nmi_active = level;
-}
-
-void c166_cpu_set_irq_request(C166CPU *cpu, const C166IrqRequest *request) {
-    cpu->env.irq = *request;
-    c166_update_interrupt(&cpu->env);
 }
 
 static void c166_cpu_initfn(Object *obj) {
@@ -289,6 +294,7 @@ static const struct SysemuCPUOps c166_sysemu_ops = {
 static const TCGCPUOps c166_tcg_ops = {
     .guest_default_memory_order = 0,
     .mttcg_supported = false,
+    .precise_smc = true,
     .initialize = c166_cpu_tcg_init,
     .translate_code = c166_cpu_translate_code,
     .get_tb_cpu_state = c166_get_tb_cpu_state,

@@ -53,7 +53,7 @@ static uint32_t select_bank(const C166Itc *p, uint32_t level, uint32_t group) {
     return extract32(p->bnksel[index], field * 2, 2);
 }
 
-static void itc_update(C166Itc *p) {
+static C166IrqRequest itc_select_request(C166Itc *p) {
     C166IrqRequest request = { .is_pending = false };
     uint32_t winner_priority = 0;
 
@@ -78,6 +78,12 @@ static void itc_update(C166Itc *p) {
         request.vector = p->winner;
         request.bank = select_bank(p, level, group);
     }
+    return request;
+}
+
+static void itc_update(C166Itc *p) {
+    C166IrqRequest request = itc_select_request(p);
+
     c166_cpu_set_irq_request(p->cpu, &request);
 }
 
@@ -136,7 +142,9 @@ static void itc_write(Ifx16Module *module, uint32_t offset, uint32_t value) {
     } else {
         p->ic[offset / 2] = value & ITC_IC_MASK;
     }
-    itc_update(p);
+
+    C166IrqRequest request = itc_select_request(p);
+    c166_cpu_write_irq_request(p->cpu, &request);
 }
 
 static Ifx16Window itc_get_window(uint32_t offset) {

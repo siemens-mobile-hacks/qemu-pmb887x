@@ -16,7 +16,7 @@ static int c166_cpu_post_load(void *opaque, int _version_id) {
 
     c166_update_stack_window(&cpu->env);
     c166_update_rom_location(&cpu->env);
-    c166_cpu_select_bank(&cpu->env);
+    c166_cpu_restore_banks(&cpu->env);
     return 0;
 }
 
@@ -69,9 +69,11 @@ const VMStateDescription vmstate_c166_cpu = {
         VMSTATE_UINT32(env.cc_e, C166CPU),
         VMSTATE_UINT32(env.psw_control, C166CPU),
         VMSTATE_UINT32_ARRAY(env.dpp_base, C166CPU, 4),
+        VMSTATE_UINT32(env.old_dpp_base, C166CPU),
         VMSTATE_UINT32(env.ext_base, C166CPU),
         VMSTATE_UINT32(env.ext_state, C166CPU),
         VMSTATE_UINT32(env.cp, C166CPU),
+        VMSTATE_UINT32(env.old_cp, C166CPU),
         VMSTATE_UINT32(env.stkov, C166CPU),
         VMSTATE_UINT32(env.stkun, C166CPU),
         VMSTATE_UINT32(env.mdh, C166CPU),
@@ -88,8 +90,8 @@ const VMStateDescription vmstate_c166_cpu = {
         VMSTATE_BOOL(env.is_config_locked, C166CPU),
         VMSTATE_BOOL(env.is_muldiv_active, C166CPU),
         VMSTATE_UINT32(env.delayed_tfr, C166CPU),
-        VMSTATE_UINT32(env.delayed_tfr_pc, C166CPU),
-        VMSTATE_UINT32(env.delayed_tfr_insns, C166CPU),
+        VMSTATE_UINT32(env.trap_delay, C166CPU),
+        VMSTATE_UINT32(env.irq_delay, C166CPU),
         VMSTATE_UINT32(env.block_flags, C166CPU),
         VMSTATE_BOOL(env.is_psw_pending, C166CPU),
         VMSTATE_UINT32(env.pending_psw, C166CPU),

@@ -102,6 +102,14 @@ enum MacRepeat {
 
 #define MAC_MAX_SHIFT 16
 
+typedef struct AluFlags {
+    TCGv_i32 n;
+    TCGv_i32 z;
+    TCGv_i32 v;
+    TCGv_i32 c;
+    TCGv_i32 e;
+} AluFlags;
+
 typedef struct DisasContext {
     DisasContextBase base;
     CPUC166State *env;
@@ -122,6 +130,21 @@ typedef struct DisasContext {
     bool is_odd_word_allowed;
     bool is_signed_division;
     bool is_after_signed_division;
+
+    /* C166_TB_OLD_BANK, C166_TB_OLD_BANK_READS or 0 for the next instruction. */
+    uint32_t bank_window;
+    TCGv_ptr read_bank;
+    TCGv_ptr write_bank;
+
+    /* The instruction after a write of DPPn uses the old page. */
+    bool is_dpp_written;
+    uint32_t written_dpp;
+    bool is_dpp_old;
+    uint32_t old_dpp;
+
+    /* set_flags() only keeps the values until the instruction has written its result. */
+    bool are_flags_held;
+    AluFlags held_flags;
 } DisasContext;
 
 /* An operand of the 8-bit "reg" and "bitoff" address spaces. */
@@ -165,14 +188,14 @@ void c166_cpu_tcg_init(void) {
     cpu_gpr = tcg_global_mem_new_ptr(tcg_env, offsetof(CPUC166State, gpr), "gpr");
 }
 
-static void set_crossed(bool is_crossed) {
+static void set_block_flag(uint32_t flag, bool is_set) {
     TCGv_i32 flags = tcg_temp_new_i32();
 
     tcg_gen_ld_i32(flags, tcg_env, offsetof(CPUC166State, block_flags));
-    if (is_crossed) {
-        tcg_gen_ori_i32(flags, flags, C166_TB_CROSSED);
+    if (is_set) {
+        tcg_gen_ori_i32(flags, flags, flag);
     } else {
-        tcg_gen_andi_i32(flags, flags, ~C166_TB_CROSSED);
+        tcg_gen_andi_i32(flags, flags, ~flag);
     }
     tcg_gen_st_i32(flags, tcg_env, offsetof(CPUC166State, block_flags));
 }
@@ -184,7 +207,7 @@ static uint32_t next_word(DisasContext *ctx) {
     ctx->next_pc = c166_advance_pc(ctx->env->model, pc, 2);
     if ((ctx->next_pc ^ pc) >> 16) {
         ctx->is_crossed = true;
-        set_crossed(true);
+        set_block_flag(C166_TB_CROSSED, true);
     }
     if (pc < ctx->base.pc_first)
         return cpu_ldw_code_mmu(ctx->env, pc, make_memop_idx(MO_LEUW, MMU_CODE_IDX), 0);
@@ -208,46 +231,86 @@ static void raise_class_b(DisasContext *ctx, uint32_t flag) {
 
 /* General purpose registers */
 
-static TCGv_i32 load_gpr(uint32_t n) {
+/* After a write of CP one instruction uses the old bank, and the next one still reads its sources there. */
+static void select_banks(DisasContext *ctx) {
+    ctx->read_bank = cpu_gpr;
+    ctx->write_bank = cpu_gpr;
+    if (!ctx->bank_window)
+        return;
+
+    ctx->read_bank = tcg_temp_new_ptr();
+    tcg_gen_ld_ptr(ctx->read_bank, tcg_env, offsetof(CPUC166State, old_gpr));
+    set_block_flag(ctx->bank_window, false);
+    if (ctx->bank_window == C166_TB_OLD_BANK) {
+        ctx->write_bank = ctx->read_bank;
+        ctx->bank_window = C166_TB_OLD_BANK_READS;
+        set_block_flag(ctx->bank_window, true);
+    } else {
+        ctx->bank_window = 0;
+    }
+}
+
+static TCGv_i32 load_bank(TCGv_ptr bank, uint32_t n, bool is_byte) {
     TCGv_i32 value = tcg_temp_new_i32();
 
-    tcg_gen_ld16u_i32(value, cpu_gpr, n * 2);
+    if (is_byte) {
+        tcg_gen_ld8u_i32(value, bank, n);
+        return value;
+    }
+    tcg_gen_ld16u_i32(value, bank, n * 2);
     if (HOST_BIG_ENDIAN)
         tcg_gen_bswap16_i32(value, value, TCG_BSWAP_IZ | TCG_BSWAP_OZ);
     return value;
 }
 
-static void store_gpr(uint32_t n, TCGv_i32 value) {
+static TCGv_i32 load_gpr(DisasContext *ctx, uint32_t n) {
+    return load_bank(ctx->read_bank, n, false);
+}
+
+static TCGv_i32 load_gpr_sized(DisasContext *ctx, uint32_t n, bool is_byte) {
+    return load_bank(ctx->read_bank, n, is_byte);
+}
+
+/* The core reads an operand that the instruction changes, or a register to store, later than the other sources. */
+static TCGv_i32 load_changed_gpr(DisasContext *ctx, uint32_t n, bool is_byte) {
+    return load_bank(ctx->write_bank, n, is_byte);
+}
+
+static void store_gpr(DisasContext *ctx, uint32_t n, TCGv_i32 value) {
     if (HOST_BIG_ENDIAN) {
         TCGv_i32 swapped = tcg_temp_new_i32();
         tcg_gen_bswap16_i32(swapped, value, 0);
         value = swapped;
     }
-    tcg_gen_st16_i32(value, cpu_gpr, n * 2);
+    tcg_gen_st16_i32(value, ctx->write_bank, n * 2);
 }
 
-static TCGv_i32 load_gpr_sized(uint32_t n, bool is_byte) {
-    if (!is_byte)
-        return load_gpr(n);
-
-    TCGv_i32 value = tcg_temp_new_i32();
-    tcg_gen_ld8u_i32(value, cpu_gpr, n);
-    return value;
-}
-
-static void store_gpr_sized(uint32_t n, TCGv_i32 value, bool is_byte) {
+static void store_gpr_sized(DisasContext *ctx, uint32_t n, TCGv_i32 value, bool is_byte) {
     if (is_byte) {
-        tcg_gen_st8_i32(value, cpu_gpr, n);
+        tcg_gen_st8_i32(value, ctx->write_bank, n);
     } else {
-        store_gpr(n, value);
+        store_gpr(ctx, n, value);
     }
 }
 
-static void advance_pointer(uint32_t n, TCGv_i32 pointer, int step) {
+static void advance_pointer(DisasContext *ctx, uint32_t n, TCGv_i32 pointer, int step) {
     TCGv_i32 advanced = tcg_temp_new_i32();
 
     tcg_gen_addi_i32(advanced, pointer, step);
-    store_gpr(n, advanced);
+    store_gpr(ctx, n, advanced);
+}
+
+/* A taken jump refills the pipeline. */
+static void end_bank_window(DisasContext *ctx) {
+    if (ctx->bank_window)
+        set_block_flag(ctx->bank_window, false);
+}
+
+/* The new bank is ready before the last cycle of a long instruction. */
+static void finish_long_instruction(DisasContext *ctx) {
+    ctx->write_bank = cpu_gpr;
+    end_bank_window(ctx);
+    ctx->bank_window = 0;
 }
 
 /* Data memory */
@@ -261,6 +324,12 @@ static TCGv_i32 load_env(uint32_t offset) {
 
 static uint32_t ext_mode(const DisasContext *ctx) {
     return (ctx->ext_state & C166_EXT_MODE) >> C166_EXT_MODE_SHIFT;
+}
+
+static TCGv_i32 load_dpp_base(DisasContext *ctx, uint32_t index) {
+    if (ctx->is_dpp_old && index == ctx->old_dpp)
+        return load_env(offsetof(CPUC166State, old_dpp_base));
+    return load_env(offsetof(CPUC166State, dpp_base[index]));
 }
 
 /* Extends a 16-bit data pointer with DPPn or the EXT page or segment. */
@@ -278,12 +347,17 @@ static TCGv_i32 extend_pointer(DisasContext *ctx, TCGv_i32 pointer) {
         default: {
             TCGv_ptr dpp = tcg_temp_new_ptr();
             TCGv_i32 base = tcg_temp_new_i32();
+            TCGv_i32 index = tcg_temp_new_i32();
 
-            tcg_gen_extract_i32(base, pointer, 14, 2);
-            tcg_gen_shli_i32(base, base, 2);
+            tcg_gen_extract_i32(index, pointer, 14, 2);
+            tcg_gen_shli_i32(base, index, 2);
             tcg_gen_ext_i32_ptr(dpp, base);
             tcg_gen_add_ptr(dpp, dpp, tcg_env);
             tcg_gen_ld_i32(base, dpp, offsetof(CPUC166State, dpp_base));
+            if (ctx->is_dpp_old) {
+                TCGv_i32 old = load_env(offsetof(CPUC166State, old_dpp_base));
+                tcg_gen_movcond_i32(TCG_COND_EQ, base, index, tcg_constant_i32(ctx->old_dpp), old, base);
+            }
             tcg_gen_andi_i32(addr, pointer, 0x3FFF);
             tcg_gen_or_i32(addr, addr, base);
             break;
@@ -303,7 +377,7 @@ static TCGv_i32 extend_address(DisasContext *ctx, uint32_t mem) {
             tcg_gen_ori_i32(addr, load_env(offsetof(CPUC166State, ext_base)), mem & 0x3FFF);
             break;
         default:
-            tcg_gen_ori_i32(addr, load_env(offsetof(CPUC166State, dpp_base[mem >> 14])), mem & 0x3FFF);
+            tcg_gen_ori_i32(addr, load_dpp_base(ctx, mem >> 14), mem & 0x3FFF);
             break;
     }
     return addr;
@@ -426,6 +500,12 @@ static void store_sfr(DisasContext *ctx, uint32_t addr, TCGv_i32 value) {
         case C166_DPP1:
         case C166_DPP2:
         case C166_DPP3:
+            if (ctx->env->model->delays_pointers) {
+                ctx->is_dpp_written = true;
+                ctx->written_dpp = (reg - C166_DPP0) / 2;
+                TCGv_i32 old = load_env(offsetof(CPUC166State, dpp_base[ctx->written_dpp]));
+                tcg_gen_st_i32(old, tcg_env, offsetof(CPUC166State, old_dpp_base));
+            }
             tcg_gen_andi_i32(field, value, C166_DPP_PN);
             tcg_gen_shli_i32(field, field, 14);
             tcg_gen_st_i32(field, tcg_env, offsetof(CPUC166State, dpp_base[(reg - C166_DPP0) / 2]));
@@ -438,6 +518,7 @@ static void store_sfr(DisasContext *ctx, uint32_t addr, TCGv_i32 value) {
             tcg_gen_st_i32(value, tcg_env, offsetof(CPUC166State, mdh));
             set_mdriu();
             break;
+        case C166_CP:
         case C166_PSW:
         case C166_SYSCON:
         case C166_CPUCON1:
@@ -451,12 +532,12 @@ static void store_sfr(DisasContext *ctx, uint32_t addr, TCGv_i32 value) {
 }
 
 static TCGv_i32 load_short(DisasContext *ctx, ShortOperand operand) {
-    return operand.is_gpr ? load_gpr(operand.index) : load_sfr(ctx, operand.addr);
+    return operand.is_gpr ? load_gpr(ctx, operand.index) : load_sfr(ctx, operand.addr);
 }
 
 static void store_short(DisasContext *ctx, ShortOperand operand, TCGv_i32 value) {
     if (operand.is_gpr) {
-        store_gpr(operand.index, value);
+        store_gpr(ctx, operand.index, value);
     } else {
         store_sfr(ctx, operand.addr, value);
     }
@@ -466,7 +547,7 @@ static TCGv_i32 load_short_sized(DisasContext *ctx, ShortOperand operand, bool i
     if (!is_byte)
         return load_short(ctx, operand);
     if (operand.is_gpr)
-        return load_gpr_sized(operand.index, true);
+        return load_gpr_sized(ctx, operand.index, true);
 
     TCGv_i32 value = tcg_temp_new_i32();
     tcg_gen_ext8u_i32(value, load_sfr(ctx, operand.addr));
@@ -490,7 +571,7 @@ static void store_sfr_byte(DisasContext *ctx, uint32_t addr, TCGv_i32 value) {
 
 static void store_short_sized(DisasContext *ctx, ShortOperand operand, TCGv_i32 value, bool is_byte) {
     if (operand.is_gpr) {
-        store_gpr_sized(operand.index, value, is_byte);
+        store_gpr_sized(ctx, operand.index, value, is_byte);
     } else if (is_byte) {
         store_sfr_byte(ctx, operand.addr, value);
     } else {
@@ -507,6 +588,10 @@ static void select_destination(DisasContext *ctx, ShortOperand operand) {
 static void set_flags(DisasContext *ctx, TCGv_i32 n, TCGv_i32 z, TCGv_i32 v, TCGv_i32 c, TCGv_i32 e) {
     if (ctx->is_psw_written)
         return;
+    if (ctx->are_flags_held) {
+        ctx->held_flags = (AluFlags) { n, z, v, c, e };
+        return;
+    }
     tcg_gen_mov_i32(cc_n, n);
     tcg_gen_mov_i32(cc_z, z);
     tcg_gen_mov_i32(cc_v, v);
@@ -655,15 +740,31 @@ static uint32_t advance_ext_state(uint32_t state) {
     return count > 1 ? state - 1 : 0;
 }
 
+/* The cycles beyond those of a simple instruction, for code in the internal program memory. */
+#define JUMP_CYCLES 2
+#define LOAD_DISPLACED_CYCLES 2
+#define MULTIPLY_CYCLES 8
+#define DIVIDE_CYCLES 18
+
+static void count_cycles(DisasContext *ctx, uint32_t cycles, bool is_dynamic) {
+    if (ctx->env->model->has_state_times && (tb_cflags(ctx->base.tb) & CF_COUNT_CYCLES))
+        translator_count_cycles(&ctx->base, cycles, is_dynamic);
+}
+
 static void store_ext_state(DisasContext *ctx) {
     if (ctx->next_ext_state != ctx->stored_ext_state) {
         tcg_gen_st_i32(tcg_constant_i32(ctx->next_ext_state), tcg_env, offsetof(CPUC166State, ext_state));
     }
 }
 
+/* The delays can end in this block, so the next one can have other flags. */
+static bool is_counted(const DisasContext *ctx) {
+    return ctx->base.tb->flags & C166_TB_COUNTED;
+}
+
 static void goto_tb(DisasContext *ctx, unsigned slot, uint32_t target) {
     store_ext_state(ctx);
-    if (translator_use_goto_tb(&ctx->base, target)) {
+    if (!is_counted(ctx) && translator_use_goto_tb(&ctx->base, target)) {
         tcg_gen_goto_tb(slot);
         tcg_gen_movi_i32(cpu_pc, target);
         tcg_gen_exit_tb(ctx->base.tb, slot);
@@ -699,6 +800,7 @@ static void check_stack_limit(DisasContext *ctx, uint32_t flag, TCGv_i32 target)
 }
 
 static void jump(DisasContext *ctx, unsigned slot, uint32_t target) {
+    end_bank_window(ctx);
     if (target & 1) {
         gen_helper_illegal_jump(tcg_env, tcg_constant_i32(target));
     } else {
@@ -710,6 +812,7 @@ static void jump(DisasContext *ctx, unsigned slot, uint32_t target) {
 static void jump_indirect(DisasContext *ctx, TCGv_i32 target) {
     TCGLabel *valid = gen_new_label();
 
+    end_bank_window(ctx);
     tcg_gen_brcondi_i32(TCG_COND_TSTEQ, target, 1, valid);
     gen_helper_illegal_jump(tcg_env, target);
     gen_set_label(valid);
@@ -732,7 +835,7 @@ static TCGv_i32 indirect_target(DisasContext *ctx, TCGv_i32 ip) {
 
     if (ctx->is_crossed) {
         tcg_gen_deposit_i32(target, ip, load_env(offsetof(CPUC166State, csp)), 16, 8);
-        set_crossed(false);
+        set_block_flag(C166_TB_CROSSED, false);
     } else {
         tcg_gen_ori_i32(target, ip, ctx->pc & 0xFF0000);
     }
@@ -740,11 +843,12 @@ static TCGv_i32 indirect_target(DisasContext *ctx, TCGv_i32 ip) {
 }
 
 /* Starts the code for a false condition, ends with skip_end(). */
-static TCGLabel *skip_unless(DisasCondition condition) {
+static TCGLabel *skip_unless(DisasContext *ctx, DisasCondition condition, uint32_t cycles) {
     TCGLabel *skipped = gen_new_label();
 
     if (condition.cond != TCG_COND_ALWAYS)
         tcg_gen_brcondi_i32(tcg_invert_cond(condition.cond), condition.value, 0, skipped);
+    count_cycles(ctx, cycles, condition.cond != TCG_COND_ALWAYS);
     return skipped;
 }
 
@@ -757,7 +861,7 @@ static void skip_end(DisasContext *ctx, DisasCondition condition, TCGLabel *skip
 }
 
 static void jump_if(DisasContext *ctx, DisasCondition condition, uint32_t target) {
-    TCGLabel *skipped = skip_unless(condition);
+    TCGLabel *skipped = skip_unless(ctx, condition, JUMP_CYCLES);
 
     jump(ctx, 0, target);
     skip_end(ctx, condition, skipped);
@@ -765,12 +869,16 @@ static void jump_if(DisasContext *ctx, DisasCondition condition, uint32_t target
 
 /* Starts the taken path of a jump that some cores do not count in an ATOMIC or EXT sequence. */
 static void begin_uncounted_jump(DisasContext *ctx) {
-    if (ctx->env->model->skips_taken_jumps)
-        ctx->next_ext_state = ctx->ext_state;
+    if (!ctx->env->model->skips_taken_jumps || !ctx->ext_state)
+        return;
+
+    ctx->next_ext_state = ctx->ext_state;
+    if ((ctx->ext_state & C166_EXT_COUNT) == 1)
+        set_block_flag(C166_TB_UNLOCKED, true);
 }
 
 static void jump_if_bit(DisasContext *ctx, DisasCondition condition, uint32_t target) {
-    TCGLabel *skipped = skip_unless(condition);
+    TCGLabel *skipped = skip_unless(ctx, condition, ctx->env->model->bit_jump_cycles);
 
     begin_uncounted_jump(ctx);
     jump(ctx, 0, target);
@@ -928,7 +1036,7 @@ static void check_sp_change(DisasContext *ctx, enum C166AluOp op) {
     if (op > ALU_SUBC)
         return;
 
-    gen_helper_check_sp_change(tcg_env, tcg_constant_i32(ctx->next_pc));
+    gen_helper_check_sp_change(tcg_env);
     ctx->base.is_jmp = DISAS_UPDATE;
 }
 
@@ -936,7 +1044,7 @@ static bool execute_alu_gpr(DisasContext *ctx, enum C166AluOp op, uint32_t n, TC
     TCGv_i32 result = execute_alu(ctx, op, a, b, is_byte);
 
     if (op != ALU_CMP)
-        store_gpr_sized(n, result, is_byte);
+        store_gpr_sized(ctx, n, result, is_byte);
     return true;
 }
 
@@ -961,29 +1069,29 @@ static TCGv_i32 immediate(uint32_t value, bool is_byte) {
 }
 
 static bool trans_ALU_rr(DisasContext *ctx, arg_ALU_rr *a) {
-    TCGv_i32 value = load_gpr_sized(a->n, a->byte);
+    TCGv_i32 value = load_changed_gpr(ctx, a->n, a->byte);
 
-    return execute_alu_gpr(ctx, a->op, a->n, value, load_gpr_sized(a->m, a->byte), a->byte);
+    return execute_alu_gpr(ctx, a->op, a->n, value, load_gpr_sized(ctx, a->m, a->byte), a->byte);
 }
 
 static bool trans_ALU_rd(DisasContext *ctx, arg_ALU_rd *a) {
-    return execute_alu_gpr(ctx, a->op, a->n, load_gpr_sized(a->n, a->byte), tcg_constant_i32(a->imm), a->byte);
+    return execute_alu_gpr(ctx, a->op, a->n, load_changed_gpr(ctx, a->n, a->byte), tcg_constant_i32(a->imm), a->byte);
 }
 
 static bool trans_ALU_rind(DisasContext *ctx, arg_ALU_rind *a) {
-    TCGv_i32 value = load_gpr_sized(a->n, a->byte);
-    TCGv_i32 b = load_operand(ctx, extend_pointer(ctx, load_gpr(a->m)), a->byte);
+    TCGv_i32 value = load_changed_gpr(ctx, a->n, a->byte);
+    TCGv_i32 b = load_operand(ctx, extend_pointer(ctx, load_gpr(ctx, a->m)), a->byte);
 
     return execute_alu_gpr(ctx, a->op, a->n, value, b, a->byte);
 }
 
 /* The pointer can be the destination too: the result of its old value replaces the advanced one. */
 static bool trans_ALU_rpost(DisasContext *ctx, arg_ALU_rpost *a) {
-    TCGv_i32 value = load_gpr_sized(a->n, a->byte);
-    TCGv_i32 pointer = load_gpr(a->m);
+    TCGv_i32 value = load_changed_gpr(ctx, a->n, a->byte);
+    TCGv_i32 pointer = load_gpr(ctx, a->m);
     TCGv_i32 b = load_operand(ctx, extend_pointer(ctx, pointer), a->byte);
 
-    advance_pointer(a->m, pointer, operand_size(a->byte));
+    advance_pointer(ctx, a->m, pointer, operand_size(a->byte));
     return execute_alu_gpr(ctx, a->op, a->n, value, b, a->byte);
 }
 
@@ -1005,7 +1113,12 @@ static bool trans_ALU_mr(DisasContext *ctx, arg_ALU_mr *a) {
     TCGv_i32 addr = extend_address(ctx, a->mem);
     TCGv_i32 value = load_direct_operand(ctx, addr, a->byte);
 
-    store_operand(ctx, addr, execute_alu(ctx, a->op, value, b, a->byte), a->byte);
+    /* The write can start the instruction again, which then needs the old carry. */
+    ctx->are_flags_held = true;
+    TCGv_i32 result = execute_alu(ctx, a->op, value, b, a->byte);
+    ctx->are_flags_held = false;
+    store_operand(ctx, addr, result, a->byte);
+    set_flags(ctx, ctx->held_flags.n, ctx->held_flags.z, ctx->held_flags.v, ctx->held_flags.c, ctx->held_flags.e);
     if ((a->mem & 0x3FFF) == (SP_ADDR & 0x3FFF)) {
         TCGLabel *is_other_address = gen_new_label();
         tcg_gen_brcondi_i32(TCG_COND_NE, addr, SP_ADDR, is_other_address);
@@ -1016,10 +1129,10 @@ static bool trans_ALU_mr(DisasContext *ctx, arg_ALU_mr *a) {
 }
 
 static bool compare_and_step(DisasContext *ctx, uint32_t n, TCGv_i32 b, bool is_decrement, uint32_t step) {
-    TCGv_i32 value = load_gpr(n);
+    TCGv_i32 value = load_gpr(ctx, n);
 
     subtract(ctx, value, b, false, false);
-    advance_pointer(n, value, is_decrement ? -(int) step : (int) step);
+    advance_pointer(ctx, n, value, is_decrement ? -(int) step : (int) step);
     return true;
 }
 
@@ -1038,9 +1151,9 @@ static bool trans_CMPX_m(DisasContext *ctx, arg_CMPX_m *a) {
 }
 
 static bool negate(DisasContext *ctx, uint32_t n, bool is_byte) {
-    TCGv_i32 value = load_gpr_sized(n, is_byte);
+    TCGv_i32 value = load_changed_gpr(ctx, n, is_byte);
 
-    store_gpr_sized(n, subtract(ctx, tcg_constant_i32(0), value, false, is_byte), is_byte);
+    store_gpr_sized(ctx, n, subtract(ctx, tcg_constant_i32(0), value, false, is_byte), is_byte);
     return true;
 }
 
@@ -1053,11 +1166,11 @@ static bool trans_NEGB(DisasContext *ctx, arg_NEGB *a) {
 }
 
 static bool complement(DisasContext *ctx, uint32_t n, bool is_byte) {
-    TCGv_i32 value = load_gpr_sized(n, is_byte);
+    TCGv_i32 value = load_changed_gpr(ctx, n, is_byte);
     TCGv_i32 result = tcg_temp_new_i32();
 
     tcg_gen_xori_i32(result, value, is_byte ? 0xFF : 0xFFFF);
-    store_gpr_sized(n, result, is_byte);
+    store_gpr_sized(ctx, n, result, is_byte);
     set_logic_flags(ctx, result, value, is_byte);
     return true;
 }
@@ -1074,6 +1187,7 @@ static bool trans_CPLB(DisasContext *ctx, arg_CPLB *a) {
 
 /* Under icount an interrupt can stop the operation between two steps. */
 static bool execute_muldiv(DisasContext *ctx, enum C166MuldivOp op, TCGv_i32 a, TCGv_i32 b) {
+    count_cycles(ctx, op == C166_MUL || op == C166_MULU ? MULTIPLY_CYCLES : DIVIDE_CYCLES, false);
     if (!(tb_cflags(ctx->base.tb) & CF_USE_ICOUNT) || (ctx->ext_state & C166_EXT_COUNT)) {
         gen_helper_muldiv(tcg_env, tcg_constant_i32(op), a, b);
         return true;
@@ -1092,16 +1206,38 @@ static bool execute_muldiv(DisasContext *ctx, enum C166MuldivOp op, TCGv_i32 a, 
     return true;
 }
 
+static bool multiply(DisasContext *ctx, enum C166MuldivOp op, uint32_t n, uint32_t m) {
+    TCGv_i32 a = load_gpr(ctx, n);
+    TCGv_i32 b = load_gpr(ctx, m);
+
+    if (ctx->read_bank == cpu_gpr)
+        return execute_muldiv(ctx, op, a, b);
+
+    uint32_t old_bits = ctx->write_bank == cpu_gpr ? 4 : 8;
+    TCGv_i32 old = tcg_temp_new_i32();
+    TCGv_i32 new = tcg_temp_new_i32();
+
+    finish_long_instruction(ctx);
+    tcg_gen_deposit_i32(old, a, b, 16, 16);
+    tcg_gen_deposit_i32(new, load_changed_gpr(ctx, n, false), load_changed_gpr(ctx, m, false), 16, 16);
+    count_cycles(ctx, MULTIPLY_CYCLES, false);
+    gen_helper_multiply_two_banks(
+        tcg_env, tcg_constant_i32(op == C166_MUL), tcg_constant_i32(old_bits), old, new
+    );
+    return true;
+}
+
 static bool trans_MUL(DisasContext *ctx, arg_MUL *a) {
-    return execute_muldiv(ctx, C166_MUL, load_gpr(a->n), load_gpr(a->m));
+    return multiply(ctx, C166_MUL, a->n, a->m);
 }
 
 static bool trans_MULU(DisasContext *ctx, arg_MULU *a) {
-    return execute_muldiv(ctx, C166_MULU, load_gpr(a->n), load_gpr(a->m));
+    return multiply(ctx, C166_MULU, a->n, a->m);
 }
 
 static bool divide(DisasContext *ctx, enum C166MuldivOp op, uint32_t n) {
-    return execute_muldiv(ctx, op, load_gpr(n), tcg_constant_i32(0));
+    finish_long_instruction(ctx);
+    return execute_muldiv(ctx, op, load_changed_gpr(ctx, n, false), tcg_constant_i32(0));
 }
 
 static bool trans_DIV(DisasContext *ctx, arg_DIV *a) {
@@ -1123,28 +1259,28 @@ static bool trans_DIVLU(DisasContext *ctx, arg_DIVLU *a) {
 }
 
 static bool trans_PRIOR(DisasContext *ctx, arg_PRIOR *a) {
-    TCGv_i32 value = load_gpr(a->m);
+    TCGv_i32 value = load_gpr(ctx, a->m);
     TCGv_i32 zero = tcg_constant_i32(0);
     TCGv_i32 count = tcg_temp_new_i32();
 
     tcg_gen_clzi_i32(count, value, 16);
     tcg_gen_andi_i32(count, count, 15);
-    store_gpr(a->n, count);
+    store_gpr(ctx, a->n, count);
     set_flags(ctx, zero, value, zero, zero, tcg_constant_i32(1));
     return true;
 }
 
 /* Shifts and rotates */
 
-static TCGv_i32 load_shift_count(uint32_t n) {
-    TCGv_i32 count = load_gpr(n);
+static TCGv_i32 load_shift_count(DisasContext *ctx, uint32_t n) {
+    TCGv_i32 count = load_gpr(ctx, n);
 
     tcg_gen_andi_i32(count, count, 15);
     return count;
 }
 
 static void finish_shift(DisasContext *ctx, uint32_t n, TCGv_i32 result, TCGv_i32 carry, TCGv_i32 overflow) {
-    store_gpr(n, result);
+    store_gpr(ctx, n, result);
     set_flags(ctx, result, result, overflow, carry, tcg_constant_i32(1));
 }
 
@@ -1154,7 +1290,7 @@ static bool shift_left(DisasContext *ctx, uint32_t n, TCGv_i32 count, bool is_ro
     TCGv_i32 result = tcg_temp_new_i32();
     TCGv_i32 carry = tcg_temp_new_i32();
 
-    tcg_gen_shl_i32(shifted, load_gpr(n), count);
+    tcg_gen_shl_i32(shifted, load_changed_gpr(ctx, n, false), count);
     tcg_gen_extract_i32(carry, shifted, 16, 1);
     tcg_gen_ext16u_i32(result, shifted);
     if (is_rotate) {
@@ -1176,7 +1312,7 @@ static bool shift_right(DisasContext *ctx, uint32_t n, TCGv_i32 count, TCGv_i32 
     tcg_gen_shr_i32(result, extended, count);
     tcg_gen_ext16u_i32(result, result);
 
-    tcg_gen_shli_i32(lost, load_gpr(n), 1);
+    tcg_gen_shli_i32(lost, load_changed_gpr(ctx, n, false), 1);
     tcg_gen_shr_i32(carry, lost, count);
     tcg_gen_andi_i32(carry, carry, 1);
     tcg_gen_shl_i32(mask, tcg_constant_i32(1), count);
@@ -1190,18 +1326,18 @@ static bool shift_right(DisasContext *ctx, uint32_t n, TCGv_i32 count, TCGv_i32 
 }
 
 static bool shift_right_logical(DisasContext *ctx, uint32_t n, TCGv_i32 count) {
-    return shift_right(ctx, n, count, load_gpr(n));
+    return shift_right(ctx, n, count, load_changed_gpr(ctx, n, false));
 }
 
 static bool shift_right_arithmetic(DisasContext *ctx, uint32_t n, TCGv_i32 count) {
     TCGv_i32 extended = tcg_temp_new_i32();
 
-    tcg_gen_ext16s_i32(extended, load_gpr(n));
+    tcg_gen_ext16s_i32(extended, load_changed_gpr(ctx, n, false));
     return shift_right(ctx, n, count, extended);
 }
 
 static bool rotate_right(DisasContext *ctx, uint32_t n, TCGv_i32 count) {
-    TCGv_i32 value = load_gpr(n);
+    TCGv_i32 value = load_changed_gpr(ctx, n, false);
     TCGv_i32 doubled = tcg_temp_new_i32();
 
     tcg_gen_deposit_i32(doubled, value, value, 16, 16);
@@ -1209,7 +1345,7 @@ static bool rotate_right(DisasContext *ctx, uint32_t n, TCGv_i32 count) {
 }
 
 static bool trans_ROL_r(DisasContext *ctx, arg_ROL_r *a) {
-    return shift_left(ctx, a->n, load_shift_count(a->m), true);
+    return shift_left(ctx, a->n, load_shift_count(ctx, a->m), true);
 }
 
 static bool trans_ROL_i(DisasContext *ctx, arg_ROL_i *a) {
@@ -1217,7 +1353,7 @@ static bool trans_ROL_i(DisasContext *ctx, arg_ROL_i *a) {
 }
 
 static bool trans_ROR_r(DisasContext *ctx, arg_ROR_r *a) {
-    return rotate_right(ctx, a->n, load_shift_count(a->m));
+    return rotate_right(ctx, a->n, load_shift_count(ctx, a->m));
 }
 
 static bool trans_ROR_i(DisasContext *ctx, arg_ROR_i *a) {
@@ -1225,7 +1361,7 @@ static bool trans_ROR_i(DisasContext *ctx, arg_ROR_i *a) {
 }
 
 static bool trans_SHL_r(DisasContext *ctx, arg_SHL_r *a) {
-    return shift_left(ctx, a->n, load_shift_count(a->m), false);
+    return shift_left(ctx, a->n, load_shift_count(ctx, a->m), false);
 }
 
 static bool trans_SHL_i(DisasContext *ctx, arg_SHL_i *a) {
@@ -1233,7 +1369,7 @@ static bool trans_SHL_i(DisasContext *ctx, arg_SHL_i *a) {
 }
 
 static bool trans_SHR_r(DisasContext *ctx, arg_SHR_r *a) {
-    return shift_right_logical(ctx, a->n, load_shift_count(a->m));
+    return shift_right_logical(ctx, a->n, load_shift_count(ctx, a->m));
 }
 
 static bool trans_SHR_i(DisasContext *ctx, arg_SHR_i *a) {
@@ -1241,7 +1377,7 @@ static bool trans_SHR_i(DisasContext *ctx, arg_SHR_i *a) {
 }
 
 static bool trans_ASHR_r(DisasContext *ctx, arg_ASHR_r *a) {
-    return shift_right_arithmetic(ctx, a->n, load_shift_count(a->m));
+    return shift_right_arithmetic(ctx, a->n, load_shift_count(ctx, a->m));
 }
 
 static bool trans_ASHR_i(DisasContext *ctx, arg_ASHR_i *a) {
@@ -1312,7 +1448,9 @@ static BitPair load_bit_pair(DisasContext *ctx, arg_bit2 *a) {
     BitPair pair = { .target = decode_bitoff(ctx, a->word & 0xFF), .target_bit = extract32(a->word, 8, 4) };
 
     pair.source_value = extract_bit(load_short(ctx, decode_bitoff(ctx, a->q)), extract32(a->word, 12, 4));
-    pair.target_word = load_short(ctx, pair.target);
+    pair.target_word = pair.target.is_gpr
+        ? load_changed_gpr(ctx, pair.target.index, false)
+        : load_sfr(ctx, pair.target.addr);
     pair.target_value = extract_bit(pair.target_word, pair.target_bit);
     return pair;
 }
@@ -1388,7 +1526,7 @@ static bool trans_BXOR(DisasContext *ctx, arg_BXOR *a) {
 /* Moves */
 
 static bool move_to_gpr(DisasContext *ctx, uint32_t n, TCGv_i32 value, bool is_byte) {
-    store_gpr_sized(n, value, is_byte);
+    store_gpr_sized(ctx, n, value, is_byte);
     set_move_flags(ctx, value, is_byte);
     return true;
 }
@@ -1407,7 +1545,7 @@ static bool move_to_reg(DisasContext *ctx, uint32_t reg, TCGv_i32 value, bool is
     select_destination(ctx, operand);
     set_move_flags(ctx, value, is_byte);
     if (operand.is_gpr) {
-        store_gpr_sized(operand.index, value, is_byte);
+        store_gpr_sized(ctx, operand.index, value, is_byte);
     } else {
         store_sfr(ctx, operand.addr, value);
     }
@@ -1415,7 +1553,7 @@ static bool move_to_reg(DisasContext *ctx, uint32_t reg, TCGv_i32 value, bool is
 }
 
 static TCGv_i32 displaced_address(DisasContext *ctx, uint32_t m, uint32_t displacement) {
-    TCGv_i32 pointer = load_gpr(m);
+    TCGv_i32 pointer = load_gpr(ctx, m);
 
     tcg_gen_addi_i32(pointer, pointer, displacement);
     tcg_gen_ext16u_i32(pointer, pointer);
@@ -1423,7 +1561,7 @@ static TCGv_i32 displaced_address(DisasContext *ctx, uint32_t m, uint32_t displa
 }
 
 static bool trans_MOV_rr(DisasContext *ctx, arg_MOV_rr *a) {
-    return move_to_gpr(ctx, a->n, load_gpr_sized(a->m, a->byte), a->byte);
+    return move_to_gpr(ctx, a->n, load_gpr_sized(ctx, a->m, a->byte), a->byte);
 }
 
 static bool trans_MOV_rd(DisasContext *ctx, arg_MOV_rd *a) {
@@ -1445,95 +1583,114 @@ static bool trans_MOV_mr(DisasContext *ctx, arg_MOV_mr *a) {
 }
 
 static bool trans_MOV_rind(DisasContext *ctx, arg_MOV_rind *a) {
-    return move_to_gpr(ctx, a->n, load_operand(ctx, extend_pointer(ctx, load_gpr(a->m)), a->byte), a->byte);
+    return move_to_gpr(ctx, a->n, load_operand(ctx, extend_pointer(ctx, load_gpr(ctx, a->m)), a->byte), a->byte);
 }
 
 static bool trans_MOV_rpost(DisasContext *ctx, arg_MOV_rpost *a) {
-    TCGv_i32 pointer = load_gpr(a->m);
+    TCGv_i32 pointer = load_gpr(ctx, a->m);
     TCGv_i32 value = load_operand(ctx, extend_pointer(ctx, pointer), a->byte);
 
-    advance_pointer(a->m, pointer, operand_size(a->byte));
+    advance_pointer(ctx, a->m, pointer, operand_size(a->byte));
     return move_to_gpr(ctx, a->n, value, a->byte);
 }
 
 static bool trans_MOV_indr(DisasContext *ctx, arg_MOV_indr *a) {
-    return move_to_memory(ctx, extend_pointer(ctx, load_gpr(a->m)), load_gpr_sized(a->n, a->byte), a->byte);
+    return move_to_memory(ctx, extend_pointer(ctx, load_gpr(ctx, a->m)), load_changed_gpr(ctx, a->n, a->byte), a->byte);
 }
 
 /* Unlike the other moves, a pre-decrement is not undone by an odd address. */
-static void check_predecremented(uint32_t m, TCGv_i32 pointer) {
+static void check_predecremented(DisasContext *ctx, uint32_t m, TCGv_i32 pointer) {
     TCGLabel *valid = gen_new_label();
 
     tcg_gen_brcondi_i32(TCG_COND_TSTEQ, pointer, 1, valid);
-    store_gpr(m, pointer);
+    store_gpr(ctx, m, pointer);
     gen_helper_raise_class_b(tcg_env, tcg_constant_i32(C166_TFR_ILLOPA));
     gen_set_label(valid);
 }
 
 static bool trans_MOV_predec(DisasContext *ctx, arg_MOV_predec *a) {
-    TCGv_i32 value = load_gpr_sized(a->n, a->byte);
-    TCGv_i32 pointer = load_gpr(a->m);
+    TCGv_i32 value = load_changed_gpr(ctx, a->n, a->byte);
+    TCGv_i32 pointer = load_gpr(ctx, a->m);
 
     tcg_gen_subi_i32(pointer, pointer, operand_size(a->byte));
     tcg_gen_ext16u_i32(pointer, pointer);
     if (!a->byte && !ctx->env->model->completes_odd_words)
-        check_predecremented(a->m, pointer);
+        check_predecremented(ctx, a->m, pointer);
     move_to_memory(ctx, extend_pointer(ctx, pointer), value, a->byte);
-    store_gpr(a->m, pointer);
+    store_gpr(ctx, a->m, pointer);
     return true;
 }
 
 static bool trans_MOV_ii(DisasContext *ctx, arg_MOV_ii *a) {
-    TCGv_i32 value = load_operand(ctx, extend_pointer(ctx, load_gpr(a->m)), a->byte);
+    TCGv_i32 value = load_operand(ctx, extend_pointer(ctx, load_gpr(ctx, a->m)), a->byte);
 
-    return move_to_memory(ctx, extend_pointer(ctx, load_gpr(a->n)), value, a->byte);
+    return move_to_memory(ctx, extend_pointer(ctx, load_changed_gpr(ctx, a->n, false)), value, a->byte);
+}
+
+/* The words of the internal RAM from 0xFA00 also appear at 0xF200. */
+#define IRAM_MIRROR_BASE 0xF200
+#define IRAM_MIRROR_MASK 0x7FE
+
+/*
+ * Rn changes before the write, so a write to Rn itself wins. The write comes first here,
+ * because it can start the instruction again, and is repeated when it has hit Rn.
+ */
+static void repeat_pointer_write(DisasContext *ctx, uint32_t n, TCGv_i32 addr, TCGv_i32 value, bool is_byte) {
+    TCGLabel *other_word = gen_new_label();
+    TCGv_i32 distance = tcg_temp_new_i32();
+    uint32_t cp_offset = ctx->write_bank == cpu_gpr ? offsetof(CPUC166State, cp) : offsetof(CPUC166State, old_cp);
+
+    tcg_gen_addi_i32(distance, load_env(cp_offset), n * 2);
+    tcg_gen_xor_i32(distance, distance, addr);
+    tcg_gen_brcondi_i32(TCG_COND_TSTNE, distance, IRAM_MIRROR_MASK, other_word);
+    tcg_gen_brcondi_i32(TCG_COND_LTU, addr, IRAM_MIRROR_BASE, other_word);
+    tcg_gen_brcondi_i32(TCG_COND_GEU, addr, C166_IRAM_END, other_word);
+    store_operand(ctx, addr, value, is_byte);
+    gen_set_label(other_word);
 }
 
 static bool trans_MOV_posti(DisasContext *ctx, arg_MOV_posti *a) {
-    bool is_pointer_first = ctx->env->model->advances_pointer_first;
-    TCGv_i32 value = load_operand(ctx, extend_pointer(ctx, load_gpr(a->m)), a->byte);
-    TCGv_i32 pointer = load_gpr(a->n);
+    TCGv_i32 value = load_operand(ctx, extend_pointer(ctx, load_gpr(ctx, a->m)), a->byte);
+    TCGv_i32 pointer = load_changed_gpr(ctx, a->n, false);
+    TCGv_i32 addr = extend_pointer(ctx, pointer);
 
-    if (is_pointer_first) {
-        /* The first run has already advanced the pointer. */
-        if (ctx->base.tb->flags & C166_TB_ODD_WRITE) {
-            tcg_gen_subi_i32(pointer, pointer, operand_size(a->byte));
-            tcg_gen_ext16u_i32(pointer, pointer);
-        }
-        advance_pointer(a->n, pointer, operand_size(a->byte));
-    }
-    move_to_memory(ctx, extend_pointer(ctx, pointer), value, a->byte);
-    if (!is_pointer_first)
-        advance_pointer(a->n, pointer, operand_size(a->byte));
+    move_to_memory(ctx, addr, value, a->byte);
+    advance_pointer(ctx, a->n, pointer, operand_size(a->byte));
+    if (ctx->env->model->advances_pointer_first)
+        repeat_pointer_write(ctx, a->n, addr, value, a->byte);
     return true;
 }
 
 static bool trans_MOV_ipost(DisasContext *ctx, arg_MOV_ipost *a) {
-    TCGv_i32 pointer = load_gpr(a->m);
+    TCGv_i32 pointer = load_gpr(ctx, a->m);
 
     trans_MOV_ii(ctx, a);
-    advance_pointer(a->m, pointer, operand_size(a->byte));
+    advance_pointer(ctx, a->m, pointer, operand_size(a->byte));
     return true;
 }
 
 static bool trans_MOV_imem(DisasContext *ctx, arg_MOV_imem *a) {
     TCGv_i32 value = load_direct_operand(ctx, extend_address(ctx, a->mem), a->byte);
 
-    return move_to_memory(ctx, extend_pointer(ctx, load_gpr(a->n)), value, a->byte);
+    return move_to_memory(ctx, extend_pointer(ctx, load_gpr(ctx, a->n)), value, a->byte);
 }
 
 static bool trans_MOV_memi(DisasContext *ctx, arg_MOV_memi *a) {
-    TCGv_i32 value = load_operand(ctx, extend_pointer(ctx, load_gpr(a->n)), a->byte);
+    TCGv_i32 value = load_operand(ctx, extend_pointer(ctx, load_gpr(ctx, a->n)), a->byte);
 
     return move_to_memory(ctx, extend_address(ctx, a->mem), value, a->byte);
 }
 
 static bool trans_MOV_dispr(DisasContext *ctx, arg_MOV_dispr *a) {
-    return move_to_memory(ctx, displaced_address(ctx, a->m, a->imm), load_gpr_sized(a->n, a->byte), a->byte);
+    return move_to_memory(ctx, displaced_address(ctx, a->m, a->imm), load_changed_gpr(ctx, a->n, a->byte), a->byte);
 }
 
 static bool trans_MOV_rdisp(DisasContext *ctx, arg_MOV_rdisp *a) {
-    return move_to_gpr(ctx, a->n, load_operand(ctx, displaced_address(ctx, a->m, a->imm), a->byte), a->byte);
+    count_cycles(ctx, LOAD_DISPLACED_CYCLES, false);
+    TCGv_i32 value = load_operand(ctx, displaced_address(ctx, a->m, a->imm), a->byte);
+
+    finish_long_instruction(ctx);
+    return move_to_gpr(ctx, a->n, value, a->byte);
 }
 
 static TCGv_i32 extend_byte(TCGv_i32 value, bool is_signed) {
@@ -1557,9 +1714,9 @@ static void set_extend_flags(DisasContext *ctx, TCGv_i32 value) {
 }
 
 static bool trans_MOVBX_rr(DisasContext *ctx, arg_MOVBX_rr *a) {
-    TCGv_i32 value = extend_byte(load_gpr_sized(a->m, true), a->sign);
+    TCGv_i32 value = extend_byte(load_gpr_sized(ctx, a->m, true), a->sign);
 
-    store_gpr(a->n, value);
+    store_gpr(ctx, a->n, value);
     set_extend_flags(ctx, value);
     return true;
 }
@@ -1698,7 +1855,7 @@ static bool trans_JMPA(DisasContext *ctx, arg_JMPA *a) {
         return true;
     }
 
-    TCGLabel *skipped = skip_unless(condition);
+    TCGLabel *skipped = skip_unless(ctx, condition, JUMP_CYCLES);
     jump_indirect(ctx, indirect_target(ctx, tcg_constant_i32(a->target)));
     skip_end(ctx, condition, skipped);
     return true;
@@ -1711,10 +1868,11 @@ static bool is_segmented(const DisasContext *ctx) {
 static void set_segment(DisasContext *ctx, TCGv_i32 segment) {
     tcg_gen_st_i32(segment, tcg_env, offsetof(CPUC166State, csp));
     if (ctx->is_crossed)
-        set_crossed(false);
+        set_block_flag(C166_TB_CROSSED, false);
 }
 
 static bool trans_JMPS(DisasContext *ctx, arg_JMPS *a) {
+    count_cycles(ctx, JUMP_CYCLES, false);
     if (is_segmented(ctx)) {
         set_segment(ctx, tcg_constant_i32(a->seg));
         jump(ctx, 0, c166_make_pc(a->seg, a->target));
@@ -1726,9 +1884,9 @@ static bool trans_JMPS(DisasContext *ctx, arg_JMPS *a) {
 
 static bool trans_JMPI(DisasContext *ctx, arg_JMPI *a) {
     DisasCondition condition = test_condition(a->cond);
-    TCGLabel *skipped = skip_unless(condition);
+    TCGLabel *skipped = skip_unless(ctx, condition, JUMP_CYCLES);
 
-    jump_indirect(ctx, indirect_target(ctx, load_gpr(a->n)));
+    jump_indirect(ctx, indirect_target(ctx, load_gpr(ctx, a->n)));
     skip_end(ctx, condition, skipped);
     return true;
 }
@@ -1739,7 +1897,7 @@ static bool trans_CALLA(DisasContext *ctx, arg_CALLA *a) {
     if (!test_absolute_condition(ctx, a->cond, a->extended, &condition))
         return false;
 
-    TCGLabel *skipped = skip_unless(condition);
+    TCGLabel *skipped = skip_unless(ctx, condition, JUMP_CYCLES);
     begin_uncounted_jump(ctx);
     call_near(ctx, a->target);
     skip_end(ctx, condition, skipped);
@@ -1747,11 +1905,13 @@ static bool trans_CALLA(DisasContext *ctx, arg_CALLA *a) {
 }
 
 static bool trans_CALLR(DisasContext *ctx, arg_CALLR *a) {
+    count_cycles(ctx, JUMP_CYCLES, false);
     call(ctx, relative_target(ctx, a->rel));
     return true;
 }
 
 static bool trans_CALLS(DisasContext *ctx, arg_CALLS *a) {
+    count_cycles(ctx, JUMP_CYCLES, false);
     TCGv_i32 segment = tcg_constant_i32(ctx->pc >> 16);
     TCGv_i32 ip = next_ip(ctx);
 
@@ -1783,15 +1943,16 @@ static bool trans_CALLS(DisasContext *ctx, arg_CALLS *a) {
 
 static bool trans_CALLI(DisasContext *ctx, arg_CALLI *a) {
     DisasCondition condition = test_condition(a->cond);
-    TCGLabel *skipped = skip_unless(condition);
+    TCGLabel *skipped = skip_unless(ctx, condition, JUMP_CYCLES);
 
     begin_uncounted_jump(ctx);
-    call_indirect(ctx, load_gpr(a->n));
+    call_indirect(ctx, load_gpr(ctx, a->n));
     skip_end(ctx, condition, skipped);
     return true;
 }
 
 static bool trans_PCALL(DisasContext *ctx, arg_PCALL *a) {
+    count_cycles(ctx, JUMP_CYCLES, false);
     TCGv_i32 value = load_short(ctx, decode_reg(ctx, a->r));
 
     set_move_flags(ctx, value, false);
@@ -1801,6 +1962,8 @@ static bool trans_PCALL(DisasContext *ctx, arg_PCALL *a) {
 }
 
 static bool trans_TRAP(DisasContext *ctx, arg_TRAP *a) {
+    end_bank_window(ctx);
+    count_cycles(ctx, JUMP_CYCLES, false);
     store_ext_state(ctx);
     gen_helper_trap(tcg_env, tcg_constant_i32(a->trap), tcg_constant_i32(ctx->next_pc));
     tcg_gen_lookup_and_goto_ptr();
@@ -1809,6 +1972,7 @@ static bool trans_TRAP(DisasContext *ctx, arg_TRAP *a) {
 }
 
 static void return_to(DisasContext *ctx, TCGv_i32 target) {
+    count_cycles(ctx, JUMP_CYCLES, false);
     check_stack_limit(ctx, C166_TFR_STKUF, target);
     jump_indirect(ctx, target);
 }
@@ -1842,6 +2006,8 @@ static bool trans_RETP(DisasContext *ctx, arg_RETP *a) {
 }
 
 static bool trans_RETI(DisasContext *ctx, arg_RETI *_a) {
+    end_bank_window(ctx);
+    count_cycles(ctx, JUMP_CYCLES, false);
     store_ext_state(ctx);
     gen_helper_reti(tcg_env);
     tcg_gen_lookup_and_goto_ptr();
@@ -1974,9 +2140,9 @@ static TCGv_i32 step_mac_pointer(TCGv_i32 pointer, enum MacPointerMode mode, uin
     return result;
 }
 
-static void step_mac_gpr(uint32_t n, TCGv_i32 pointer, enum MacPointerMode mode) {
+static void step_mac_gpr(DisasContext *ctx, uint32_t n, TCGv_i32 pointer, enum MacPointerMode mode) {
     if (mode != MAC_POINTER_KEEP)
-        store_gpr(n, step_mac_pointer(pointer, mode, offsetof(CPUC166State, mac.qr)));
+        store_gpr(ctx, n, step_mac_pointer(pointer, mode, offsetof(CPUC166State, mac.qr)));
 }
 
 static void step_mac_idx(uint32_t offset, TCGv_i32 pointer, enum MacPointerMode mode) {
@@ -2022,7 +2188,7 @@ static bool trans_MAC_reg(DisasContext *ctx, arg_mac *a) {
         case MAC_OPERANDS_PAIR:
             if (count)
                 return false;
-            execute_mac(a, load_gpr(a->n), load_gpr(a->m));
+            execute_mac(a, load_gpr(ctx, a->n), load_gpr(ctx, a->m));
             return true;
         case MAC_OPERANDS_NONE:
             if (count || has_operands)
@@ -2037,7 +2203,7 @@ static bool trans_MAC_reg(DisasContext *ctx, arg_mac *a) {
         case MAC_OPERANDS_COUNT_R:
             if (count || a->n != a->m)
                 return false;
-            shift_mac(a, load_gpr(a->n));
+            shift_mac(a, load_gpr(ctx, a->n));
             return true;
         default:
             return false;
@@ -2051,14 +2217,14 @@ static bool trans_MAC_mem(DisasContext *ctx, arg_mac *a) {
     if (!check_mac_pointer(ctx, a) || !(is_shift || operands == MAC_OPERANDS_PAIR))
         return false;
 
-    TCGv_i32 pointer = load_gpr(a->m);
+    TCGv_i32 pointer = load_gpr(ctx, a->m);
     TCGv_i32 operand = load_data(extend_pointer(ctx, pointer), false);
     if (is_shift) {
         shift_mac(a, operand);
     } else {
-        execute_mac(a, load_gpr(a->n), operand);
+        execute_mac(a, load_gpr(ctx, a->n), operand);
     }
-    step_mac_gpr(a->m, pointer, mac_control(a));
+    step_mac_gpr(ctx, a->m, pointer, mac_control(a));
     return true;
 }
 
@@ -2081,7 +2247,7 @@ static bool trans_MAC_idx(DisasContext *ctx, arg_mac *a) {
         return false;
 
     TCGv_i32 idx = load_mac_register(idx_offset(a));
-    TCGv_i32 pointer = load_gpr(a->m);
+    TCGv_i32 pointer = load_gpr(ctx, a->m);
     if (has_pair) {
         TCGv_i32 op1 = load_data(make_idx_address(idx), false);
         TCGv_i32 op2 = load_data(extend_pointer(ctx, pointer), false);
@@ -2092,7 +2258,7 @@ static bool trans_MAC_idx(DisasContext *ctx, arg_mac *a) {
         count_repeat(a);
     }
     step_mac_idx(idx_offset(a), idx, idx_mode);
-    step_mac_gpr(a->m, pointer, mac_control(a));
+    step_mac_gpr(ctx, a->m, pointer, mac_control(a));
     return true;
 }
 
@@ -2103,13 +2269,13 @@ static bool trans_COMOV(DisasContext *ctx, arg_mac *a) {
         return false;
 
     TCGv_i32 idx = load_mac_register(idx_offset(a));
-    TCGv_i32 pointer = load_gpr(a->m);
+    TCGv_i32 pointer = load_gpr(ctx, a->m);
     TCGv_i32 value = load_data(extend_pointer(ctx, pointer), false);
     store_data(make_idx_address(idx), value, false);
     set_move_flags(ctx, value, false);
     count_repeat(a);
     step_mac_idx(idx_offset(a), idx, idx_mode);
-    step_mac_gpr(a->m, pointer, mac_control(a));
+    step_mac_gpr(ctx, a->m, pointer, mac_control(a));
     return true;
 }
 
@@ -2149,7 +2315,7 @@ static bool trans_COSTORE_reg(DisasContext *ctx, arg_mac *a) {
     if (!check_mac(ctx, a) || !check_mac_store(a) || mac_control(a))
         return false;
 
-    store_gpr(a->n, load_mac_store_value(a));
+    store_gpr(ctx, a->n, load_mac_store_value(a));
     count_repeat(a);
     return true;
 }
@@ -2158,10 +2324,10 @@ static bool trans_COSTORE_mem(DisasContext *ctx, arg_mac *a) {
     if (!check_mac_pointer(ctx, a) || !check_mac_store(a))
         return false;
 
-    TCGv_i32 pointer = load_gpr(a->n);
+    TCGv_i32 pointer = load_gpr(ctx, a->n);
     store_data(extend_pointer(ctx, pointer), load_mac_store_value(a), false);
     count_repeat(a);
-    step_mac_gpr(a->n, pointer, mac_control(a));
+    step_mac_gpr(ctx, a->n, pointer, mac_control(a));
     return true;
 }
 
@@ -2201,7 +2367,7 @@ static bool trans_EXT_i(DisasContext *ctx, arg_EXT_i *a) {
 }
 
 static bool trans_EXT_r(DisasContext *ctx, arg_EXT_r *a) {
-    TCGv_i32 base = load_gpr(a->n);
+    TCGv_i32 base = load_gpr(ctx, a->n);
 
     begin_ext(ctx, a->count, ext_override(a->page, a->esfr));
     tcg_gen_andi_i32(base, base, a->page ? C166_DPP_PN : 0xFF);
@@ -2279,15 +2445,36 @@ static void c166_tr_init_disas_context(DisasContextBase *base, CPUState *cs) {
     ctx->stored_ext_state = ctx->ext_state;
     ctx->next_pc = base->pc_first;
     ctx->is_crossed = base->tb->flags & C166_TB_CROSSED;
+    ctx->is_signed_division = base->tb->flags & C166_TB_AFTER_DIVISION;
+    ctx->bank_window = base->tb->flags & (C166_TB_OLD_BANK | C166_TB_OLD_BANK_READS);
+    ctx->is_dpp_written = base->tb->flags & C166_TB_OLD_DPP;
+    ctx->written_dpp = (base->tb->flags & C166_TB_OLD_DPP_INDEX) >> C166_TB_OLD_DPP_INDEX_SHIFT;
 }
 
-static void c166_tr_tb_start(DisasContextBase *_base, CPUState *_cs) {
+static void c166_tr_tb_start(DisasContextBase *base, CPUState *_cs) {
+    if (base->tb->flags & C166_TB_AFTER_DIVISION)
+        set_block_flag(C166_TB_AFTER_DIVISION, false);
+    if (base->tb->flags & C166_TB_UNLOCKED)
+        set_block_flag(C166_TB_UNLOCKED, false);
+    if (base->tb->flags & C166_TB_OLD_DPP)
+        set_block_flag(C166_TB_OLD_DPP | C166_TB_OLD_DPP_INDEX, false);
+}
+
+/* The effects of the previous instructions on the next one. */
+static uint32_t pipeline_flags(const DisasContext *ctx) {
+    uint32_t flags = ctx->bank_window;
+
+    if (ctx->is_signed_division && ctx->env->model->corrupts_division_overflow)
+        flags |= C166_TB_AFTER_DIVISION;
+    if (ctx->is_dpp_written)
+        flags |= C166_TB_OLD_DPP | (ctx->written_dpp << C166_TB_OLD_DPP_INDEX_SHIFT);
+    return flags;
 }
 
 static void c166_tr_insn_start(DisasContextBase *base, CPUState *_cs) {
     DisasContext *ctx = container_of(base, DisasContext, base);
 
-    tcg_gen_insn_start(base->pc_next, ctx->ext_state, 0);
+    tcg_gen_insn_start(base->pc_next, ctx->ext_state | pipeline_flags(ctx), 0);
 }
 
 /* A block stays in its first page. An instruction at the end of a segment has its own block. */
@@ -2321,11 +2508,21 @@ static void c166_tr_translate_insn(DisasContextBase *base, CPUState *_cs) {
     ctx->is_odd_word_allowed = false;
     ctx->is_after_signed_division = ctx->is_signed_division;
     ctx->is_signed_division = false;
+    ctx->is_dpp_old = ctx->is_dpp_written;
+    ctx->old_dpp = ctx->written_dpp;
+    ctx->is_dpp_written = false;
     if (base->tb->flags & C166_TB_ODD_WORD) {
-        uint32_t flags = base->tb->flags & (C166_TB_UNSEGMENTED | C166_TB_CROSSED);
+        uint32_t flags = base->tb->flags & (C166_TB_UNSEGMENTED | C166_TB_CROSSED | C166_TB_COUNTED);
         tcg_gen_st_i32(tcg_constant_i32(flags), tcg_env, offsetof(CPUC166State, block_flags));
         tcg_gen_st8_i32(tcg_constant_i32(0), tcg_env, offsetof(CPUC166State, is_operand_illegal));
+    } else if (is_counted(ctx)) {
+        gen_helper_count_delays(tcg_env);
     }
+
+    select_banks(ctx);
+
+    /* A simple instruction takes two cycles, the translator loop counts one of them. */
+    count_cycles(ctx, 1, false);
     if (!decode_insn(ctx, next_word(ctx)))
         raise_class_b(ctx, C166_TFR_UNDOPC);
 
@@ -2339,6 +2536,11 @@ static void c166_tr_translate_insn(DisasContextBase *base, CPUState *_cs) {
 
 static void c166_tr_tb_stop(DisasContextBase *base, CPUState *_cs) {
     DisasContext *ctx = container_of(base, DisasContext, base);
+
+    if (ctx->is_signed_division && ctx->env->model->corrupts_division_overflow)
+        set_block_flag(C166_TB_AFTER_DIVISION, true);
+    if (ctx->is_dpp_written)
+        set_block_flag(C166_TB_OLD_DPP | (ctx->written_dpp << C166_TB_OLD_DPP_INDEX_SHIFT), true);
 
     switch (base->is_jmp) {
         case DISAS_NEXT:
@@ -2373,5 +2575,7 @@ static const TranslatorOps c166_tr_ops = {
 void c166_cpu_translate_code(CPUState *cs, TranslationBlock *tb, int *max_insns, vaddr pc, void *host_pc) {
     DisasContext ctx = { };
 
+    if (tb->flags & C166_TB_COUNTED)
+        *max_insns = 1;
     translator_loop(cs, tb, max_insns, pc, host_pc, &c166_tr_ops, &ctx.base, TCG_TYPE_I32);
 }

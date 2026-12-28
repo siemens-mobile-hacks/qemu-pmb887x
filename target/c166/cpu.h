@@ -89,12 +89,28 @@ enum C166ExtMode {
 #define C166_TB_IDLE 0x40
 /* Runs one instruction again after an access to a word at an odd address. */
 #define C166_TB_ODD_WORD 0x80
-/* The first run ended at the write of the word. */
-#define C166_TB_ODD_WRITE 0x100
 /* SGTDIS fixes the code segment. */
 #define C166_TB_UNSEGMENTED 0x200
 /* The code has run past the end of its segment, so CSP can differ from the segment of pc. */
 #define C166_TB_CROSSED 0x400
+/* The block has one instruction, which counts for the delays of the requests. */
+#define C166_TB_COUNTED 0x800
+/* The previous block ended with a DIV or DIVL of a core with corrupts_division_overflow. */
+#define C166_TB_AFTER_DIVISION 0x1000
+/* The next instruction uses the bank before the last write of CP. */
+#define C166_TB_OLD_BANK 0x2000
+/* The next instruction reads its source registers from the old bank and uses the new one for the destination. */
+#define C166_TB_OLD_BANK_READS 0x4000
+/* The previous block ended with a write of the DPP with this index. */
+#define C166_TB_OLD_DPP 0x8000
+#define C166_TB_OLD_DPP_INDEX 0x30000
+#define C166_TB_OLD_DPP_INDEX_SHIFT 16
+/* A jump has extended a sequence after its last instruction, which does not hold the requests any longer. */
+#define C166_TB_UNLOCKED 0x40000
+/* The effects of the last instructions, which a service does not see. */
+#define C166_TB_PIPELINE \
+    (C166_TB_AFTER_DIVISION | C166_TB_OLD_BANK | C166_TB_OLD_BANK_READS | C166_TB_OLD_DPP | C166_TB_OLD_DPP_INDEX | \
+        C166_TB_UNLOCKED)
 
 typedef struct C166IrqController C166IrqController;
 typedef struct C166IrqControllerClass C166IrqControllerClass;
@@ -115,7 +131,8 @@ DECLARE_CLASS_CHECKERS(C166IrqControllerClass, C166_IRQ_CONTROLLER, TYPE_C166_IR
 #define C166_IRQ_CONTROLLER(obj) INTERFACE_CHECK(C166IrqController, (obj), TYPE_C166_IRQ_CONTROLLER)
 
 /*
- * The controller announces its winning request with c166_cpu_set_irq_request().
+ * The controller announces its winning request with c166_cpu_set_irq_request(),
+ * or with c166_cpu_write_irq_request() when software has written a control register.
  * The CPU calls one of these when it accepts the request, and the controller
  * announces the next winner before it returns.
  */
@@ -136,7 +153,7 @@ struct C166Model {
     bool extends_bit_ram;
     /* BFLDL and BFLDH ignore the data bits outside of the mask. */
     bool masks_field_data;
-    /* DIV and DIVU store a result after a division by zero, and DIV sets V when 0x8000 / -1 wraps. */
+    /* A division by zero or with an overflow stores the result of its steps, otherwise it leaves MD unchanged. */
     bool stores_invalid_quotient;
     /* MOV [Rn+], [Rm] writes the pointer before the data, which can replace it in the register bank. */
     bool advances_pointer_first;
@@ -152,6 +169,14 @@ struct C166Model {
     bool delays_requested_trap;
     /* A word access to an odd address completes before the trap, otherwise it cancels the instruction. */
     bool completes_odd_words;
+    /* An interrupt that a write or RETI allows comes some instructions later, otherwise at once. */
+    bool delays_allowed_irq;
+    /* Some instructions after a write of CP or DPPn still use the old value, otherwise it is valid at once. */
+    bool delays_pointers;
+    /* The cycles follow the state times of the instruction set manual, otherwise every instruction takes one. */
+    bool has_state_times;
+    /* A taken JB, JBC, JNB or JNBS takes this many cycles more than one that is not taken. */
+    uint8_t bit_jump_cycles;
     /* EINIT with wrong bytes ends the initialization before the trap, otherwise it has no effect. */
     bool accepts_invalid_einit;
     /* An instruction with the operand reg = MDL finds V set right after a DIV or DIVL with a negative quotient. */
@@ -238,8 +263,10 @@ typedef struct CPUArchState {
 
     /* The register bank: a part of the IRAM, a local bank or detached_bank. */
     uint8_t *gpr;
+    uint8_t *old_gpr;
 
     uint32_t dpp_base[4];
+    uint32_t old_dpp_base;
     uint32_t ext_base;
     uint32_t ext_state;
     uint32_t stack_base;
@@ -248,6 +275,7 @@ typedef struct CPUArchState {
     /* The value of the CSP register. Software can change it, pc keeps the executed segment. */
     uint32_t csp;
     uint32_t cp;
+    uint32_t old_cp;
     uint32_t stkov;
     uint32_t stkun;
     uint32_t mdh;
@@ -267,12 +295,12 @@ typedef struct CPUArchState {
     bool is_muldiv_active;
     uint8_t insn_length;
 
-    /* Traps wait for the given number of instructions. An explicit SP change sets its flags after them. */
+    /* Traps and interrupts wait for the given number of instructions. An explicit SP change sets its flags after them. */
     uint32_t delayed_tfr;
-    uint32_t delayed_tfr_pc;
-    uint32_t delayed_tfr_insns;
+    uint32_t trap_delay;
+    uint32_t irq_delay;
 
-    /* C166_TB_ODD_WORD and C166_TB_ODD_WRITE of the next block, the others of every block. */
+    /* C166_TB_ODD_WORD of the next block, the others of every block. */
     uint32_t block_flags;
     /* The instruction of this block has to end with an illegal operand trap. */
     bool is_operand_illegal;
@@ -332,9 +360,11 @@ struct C166CPUClass {
 extern const VMStateDescription vmstate_c166_cpu;
 
 void c166_cpu_set_irq_request(C166CPU *cpu, const C166IrqRequest *request);
+void c166_cpu_write_irq_request(C166CPU *cpu, const C166IrqRequest *request);
 
 /* cpu.c */
 void c166_cpu_select_bank(CPUC166State *env);
+void c166_cpu_restore_banks(CPUC166State *env);
 bool c166_is_sfr(uint32_t addr);
 /* The internal memory transfers the whole word of an odd address, the external bus only its high byte. */
 bool c166_cpu_is_internal(const C166CPU *cpu, uint32_t addr);
@@ -351,11 +381,13 @@ void c166_set_psw_flags(CPUC166State *env, uint32_t value);
 void c166_update_stack_window(CPUC166State *env);
 void c166_update_rom_location(CPUC166State *env);
 void c166_set_cp(CPUC166State *env, uint32_t value);
+void c166_write_cp(CPUC166State *env, uint32_t value);
 
 /* interrupt.c */
 void c166_cpu_do_interrupt(CPUState *cs);
 bool c166_cpu_exec_interrupt(CPUState *cs, int interrupt_request);
 void c166_update_interrupt(CPUC166State *env);
+void c166_write_psw(CPUC166State *env, uint32_t value);
 void c166_request_traps(CPUC166State *env, uint32_t tfr);
 G_NORETURN void c166_cpu_do_unaligned_access(
     CPUState *cs,

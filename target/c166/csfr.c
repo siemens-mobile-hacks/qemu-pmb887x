@@ -135,7 +135,7 @@ static uint32_t make_written_psw(const CPUC166State *env, uint32_t value) {
 void c166_commit_pending_psw(CPUC166State *env) {
     if (env->is_psw_pending) {
         env->is_psw_pending = false;
-        c166_set_psw(env, env->pending_psw);
+        c166_write_psw(env, env->pending_psw);
     }
 }
 
@@ -145,6 +145,16 @@ void c166_set_cp(CPUC166State *env, uint32_t value) {
     if (!(env->cp & 0x0E00))
         env->cp |= 0x0C00;
     c166_cpu_select_bank(env);
+}
+
+void c166_write_cp(CPUC166State *env, uint32_t value) {
+    if (env->model->delays_pointers) {
+        env->old_cp = env->cp;
+        env->old_gpr = env->gpr;
+        env->block_flags &= ~C166_TB_OLD_BANK_READS;
+        env->block_flags |= C166_TB_OLD_BANK;
+    }
+    c166_set_cp(env, value);
 }
 
 /* The physical stack repeats in a window of the internal RAM below 0xFC00. */
@@ -280,7 +290,7 @@ void c166_write_csfr(CPUC166State *env, uint32_t reg, uint32_t value) {
             env->mdc |= C166_MDC_MDRIU;
             break;
         case C166_CP:
-            c166_set_cp(env, value);
+            c166_write_cp(env, value);
             break;
         case C166_SP:
             env->sp = c166_make_stack_pointer(value);
@@ -301,8 +311,7 @@ void c166_write_csfr(CPUC166State *env, uint32_t reg, uint32_t value) {
             env->mdc = value & 0xFF;
             break;
         case C166_PSW:
-            c166_set_psw(env, make_written_psw(env, value));
-            c166_update_interrupt(env);
+            c166_write_psw(env, make_written_psw(env, value));
             break;
         case C166_SYSCON:
             write_syscon(env, value);

@@ -61,41 +61,106 @@ static void set_division_error(CPUC166State *env) {
     set_muldiv_flags(env, 0, 1, true);
 }
 
-static void divide_signed(CPUC166State *env, int64_t dividend, int16_t divisor) {
-    if (divisor == 0 || dividend / divisor != (int16_t) (dividend / divisor)) {
-        set_division_error(env);
+/*
+ * The core divides in 16 steps and keeps only the low half of the remainder,
+ * so a quotient that is too long leaves the result of diverged steps.
+ */
+static void overflow_unsigned_division(CPUC166State *env, uint32_t dividend, uint32_t divisor) {
+    uint32_t quotient = 0;
+    uint32_t remainder = (dividend >> 16) - divisor;
+
+    for (int bit = 15; bit >= 0; bit--) {
+        uint32_t partial = ((remainder & 0xFFFF) << 1) | extract32(dividend, bit, 1);
+        bool is_subtracted = partial >= divisor;
+        quotient = (quotient << 1) | is_subtracted;
+        remainder = is_subtracted ? partial - divisor : partial;
+    }
+
+    if (quotient == 0) {
+        quotient = 0xFFFF;
+        remainder += divisor;
+    } else if ((remainder & 0xFFFF) == 0) {
+        quotient = 0xFFFF;
+        remainder = divisor;
+    }
+    set_quotient(env, quotient, remainder, true);
+    env->cc_n = 0x8000;
+}
+
+/* The steps add or subtract the divisor by the signs, and the last correction expects a remainder below the divisor. */
+static void overflow_signed_division(CPUC166State *env, uint32_t dividend, int16_t divisor) {
+    bool is_negative = dividend >> 31;
+    int step = divisor < 0 ? -1 : 1;
+    uint32_t low = dividend & 0xFFFF;
+    uint32_t quotient = 0;
+    int remainder = (int32_t) dividend >> 16;
+
+    for (int bit = 15; bit >= 0; bit--) {
+        bool is_subtracted = (remainder < 0) == (divisor < 0);
+        int partial = remainder * 2 + extract32(dividend, bit, 1) + (is_subtracted ? -divisor : divisor);
+        quotient = (quotient << 1) | is_subtracted;
+        remainder = (partial & 0xFFFF) - (partial < 0 ? 0x10000 : 0);
+    }
+    quotient = (2 * quotient - 0xFFFF) & 0xFFFF;
+
+    bool is_divisor = (remainder & 0xFFFF) == (divisor & 0xFFFF);
+    bool is_opposite = (remainder & 0xFFFF) == (-divisor & 0xFFFF);
+
+    if (divisor == 0) {
+        if (low == (is_negative ? 0 : 0xFFFF))
+            quotient = 0;
+    } else if (is_negative ? remainder > 0 : remainder < 0) {
+        quotient += is_negative ? step : -step;
+        remainder += is_negative ? -abs(divisor) : abs(divisor);
+    } else if (divisor < 0) {
+        if (is_divisor) {
+            quotient += is_negative ? 1 : -1;
+            remainder = 0;
+        } else if (is_negative && is_opposite) {
+            quotient++;
+        }
+    } else if (!is_negative) {
+        if (quotient == 0xFFFF && low != 0xFFFF)
+            quotient = 0;
+    } else if (remainder != 0 && (is_divisor || is_opposite)) {
+        quotient--;
+        remainder = 0;
+    } else if (remainder != 0 && quotient == 1) {
+        quotient = 0;
+    }
+
+    bool is_lost_overflow = dividend == 0xFFFF0000 && abs(divisor) == 1;
+    set_quotient(env, quotient & 0xFFFF, remainder, !is_lost_overflow);
+}
+
+static void divide_signed(CPUC166State *env, int32_t dividend, int16_t divisor) {
+    int64_t quotient = divisor != 0 ? (int64_t) dividend / divisor : 0;
+
+    if (divisor != 0 && quotient == (int16_t) quotient) {
+        set_quotient(env, quotient, (int64_t) dividend % divisor, false);
+    } else if (env->model->stores_invalid_quotient) {
+        overflow_signed_division(env, dividend, divisor);
     } else {
-        set_quotient(env, dividend / divisor, dividend % divisor, false);
+        set_division_error(env);
     }
 }
 
 static void divide_unsigned(CPUC166State *env, uint32_t dividend, uint32_t divisor) {
-    if (divisor == 0 || dividend / divisor > 0xFFFF) {
-        set_division_error(env);
-    } else {
+    if (divisor != 0 && dividend / divisor <= 0xFFFF) {
         set_quotient(env, dividend / divisor, dividend % divisor, false);
+    } else if (env->model->stores_invalid_quotient) {
+        overflow_unsigned_division(env, dividend, divisor);
+    } else {
+        set_division_error(env);
     }
 }
 
 /* The quotient of 0x8000 / -1 wraps to 0x8000. */
 static void divide_signed_word(CPUC166State *env, int16_t dividend, int16_t divisor) {
-    bool stores_invalid = env->model->stores_invalid_quotient;
-
-    if (divisor != 0) {
-        int quotient = dividend / divisor;
-        set_quotient(env, quotient, dividend % divisor, stores_invalid && quotient > INT16_MAX);
-    } else if (stores_invalid) {
-        set_quotient(env, dividend < 0 ? 1 : -1, dividend, true);
+    if (dividend == INT16_MIN && divisor == -1) {
+        set_quotient(env, 0x8000, 0, env->model->stores_invalid_quotient);
     } else {
-        set_division_error(env);
-    }
-}
-
-static void divide_unsigned_word(CPUC166State *env, uint32_t dividend, uint32_t divisor) {
-    if (divisor == 0 && env->model->stores_invalid_quotient) {
-        set_quotient(env, 0xFFFF, dividend, true);
-    } else {
-        divide_unsigned(env, dividend, divisor);
+        divide_signed(env, dividend, divisor);
     }
 }
 
@@ -113,10 +178,10 @@ static void execute_muldiv(CPUC166State *env, enum C166MuldivOp op, uint32_t a, 
             divide_signed_word(env, env->mdl, a);
             break;
         case C166_DIVU:
-            divide_unsigned_word(env, env->mdl, a);
+            divide_unsigned(env, env->mdl, a);
             break;
         case C166_DIVL:
-            divide_signed(env, (int32_t) md, a);
+            divide_signed(env, md, a);
             break;
         case C166_DIVLU:
             divide_unsigned(env, md, a);
@@ -126,6 +191,33 @@ static void execute_muldiv(CPUC166State *env, enum C166MuldivOp op, uint32_t a, 
 
 void HELPER(muldiv)(CPUC166State *env, uint32_t op, uint32_t a, uint32_t b) {
     execute_muldiv(env, op, a, b);
+}
+
+/*
+ * The multiplier is recoded into signed digits from its lowest bit up. After a
+ * write of CP the lowest old_bits bits still come from the old bank. With 8 old
+ * bits the first digit of 2 bits also multiplies the old multiplicand. Z tells only
+ * whether an operand of the new bank is zero.
+ * The operands hold the multiplicand in the low half and the multiplier in the high half.
+ */
+void HELPER(multiply_two_banks)(
+    CPUC166State *env,
+    uint32_t is_signed,
+    uint32_t old_bits,
+    uint32_t old,
+    uint32_t new
+) {
+    int64_t old_multiplicand = is_signed ? sextract32(old, 0, 16) : (int64_t) extract32(old, 0, 16);
+    int64_t multiplicand = is_signed ? sextract32(new, 0, 16) : (int64_t) extract32(new, 0, 16);
+    int64_t multiplier = is_signed ? sextract32(new, 16, 16) : (int64_t) extract32(new, 16, 16);
+    int64_t first_digit = old_bits == 8 ? sextract32(old, 16, 2) : 0;
+    bool is_zero = !multiplicand || !multiplier;
+
+    multiplier += sextract32(old, 16, old_bits) - sextract32(new, 16, old_bits);
+
+    int64_t product = multiplicand * (multiplier - first_digit) + old_multiplicand * first_digit;
+    set_product(env, product, is_signed ? product != (int16_t) product : (uint32_t) product > 0xFFFF);
+    env->cc_z = !is_zero;
 }
 
 /* MD receives the result at once, MDC keeps the flags until the last step. */
