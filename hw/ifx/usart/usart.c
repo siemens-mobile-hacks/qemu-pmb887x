@@ -76,10 +76,6 @@ static void usart_write(IfxUsartKernel *p, uint32_t offset, uint32_t value) {
             break;
         case USART_ICR:
             ifx_srb_set_icr(&s->srb, value);
-            if (value & USART_ICR_ABDET) {
-                p->autobaud_pending = false;
-                uart_bus_accept_input(&p->uart);
-            }
             break;
         case USART_ISR:
             ifx_srb_set_isr(&s->srb, value);

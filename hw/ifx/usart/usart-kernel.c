@@ -338,31 +338,27 @@ static void usart_receive_wire_frame(
     }
 }
 
-static bool usart_autobaud_receive(IfxUsartKernel *p, uint8_t value) {
-    if (!(p->abcon & USART_ABCON_ABEN))
-        return false;
-
+static void usart_autobaud_receive(IfxUsartKernel *p, uint8_t value) {
     if (p->abstat & USART_ABSTAT_DETWAIT) {
         if (value == 'a') {
             p->abstat = USART_ABSTAT_FCSDET;
         } else if (value == 'A') {
             p->abstat = USART_ABSTAT_FCCDET;
         } else {
-            return true;
+            return;
         }
         if ((p->abcon & (USART_ABCON_ABDETEN | USART_ABCON_FCDETEN)) ==
-            (USART_ABCON_ABDETEN | USART_ABCON_FCDETEN)) {
-            p->autobaud_pending = true;
+            (USART_ABCON_ABDETEN | USART_ABCON_FCDETEN))
             p->klass->raise_event(p, USART_EVENT_ABDET);
-        }
-        return true;
+        return;
     }
 
     bool lowercase = (p->abstat & USART_ABSTAT_FCSDET) != 0;
     if ((lowercase && value != 't') || (!lowercase && value != 'T'))
-        return true;
+        return;
 
-    uint64_t divider_frequency = p->klass->get_clock_hz(p) * (p->fdv ? p->fdv : USART_FDV_SCALE) / USART_FDV_SCALE;
+    uint64_t frequency = p->klass->get_clock_hz(p);
+    uint64_t divider_frequency = frequency * (p->fdv ? p->fdv : USART_FDV_SCALE) / USART_FDV_SCALE;
     uint64_t baud_divider = 16 * USART_AUTOBAUD_RATE;
     uint64_t reload = (divider_frequency + baud_divider / 2) / baud_divider;
     p->abstat = lowercase ? USART_ABSTAT_SCSDET : USART_ABSTAT_SCCDET;
@@ -373,12 +369,13 @@ static bool usart_autobaud_receive(IfxUsartKernel *p, uint8_t value) {
 
     p->abcon &= ~USART_ABCON_ABEN;
     usart_update_rate(p);
-    if (p->abcon & USART_ABCON_ABDETEN) {
-        p->autobaud_pending = true;
+    if (p->abcon & USART_ABCON_ABDETEN)
         p->klass->raise_event(p, USART_EVENT_ABDET);
-    }
+}
 
-    return true;
+static bool usart_is_echo_active(IfxUsartKernel *p) {
+    return (p->abcon & USART_ABCON_ABEM_ECHO_ALWAYS) ||
+        ((p->abcon & USART_ABCON_ABEM_ECHO_DET) && (p->abcon & USART_ABCON_ABEN));
 }
 
 static void usart_rx_start(DeviceState *dev, uint8_t _byte, int64_t _frame_end_ns) {
@@ -401,20 +398,23 @@ static void usart_uart_receive(DeviceState *dev, uint8_t byte, uint32_t baud, in
     if (!rate)
         return;
 
+    bool is_detecting = (p->abcon & USART_ABCON_ABEN) != 0;
     if (baud == UART_BAUD_AUTO)
-        baud = rate;
+        baud = is_detecting ? USART_AUTOBAUD_RATE : rate;
 
-    if (usart_autobaud_receive(p, byte))
-        return;
+    if (usart_is_echo_active(p))
+        uart_bus_send(&p->uart, byte, baud, frame_end_ns);
     if ((p->con & USART_CON_REN) && !usart_is_synchronous(p)) {
         uint32_t sampling_rate = uart_is_baud_compatible(rate, baud) ? baud : rate;
         usart_receive_wire_frame(p, byte, baud, sampling_rate, frame_end_ns);
     }
+    if (is_detecting)
+        usart_autobaud_receive(p, byte);
 }
 
 static int64_t usart_rx_frame_ns(DeviceState *dev) {
     IfxUsartKernel *p = IFX_USART_KERNEL(dev);
-    if (!p->klass->get_clock_hz(p) || p->autobaud_pending)
+    if (!p->klass->get_clock_hz(p))
         return 0;
     if (p->abcon & USART_ABCON_ABEN)
         return muldiv64(USART_AUTOBAUD_FRAME_BITS, NANOSECONDS_PER_SECOND, USART_AUTOBAUD_RATE);
@@ -463,6 +463,7 @@ static void usart_load_character(IfxUsartKernel *p, int64_t now) {
     p->tx_data_end_ns = start_ns + usart_samples_to_ns(data_samples, p->tx_millibaud);
     p->tx_frame_end_ns = start_ns + usart_samples_to_ns(frame_samples, p->tx_millibaud);
     p->is_tx_busy = true;
+    p->is_tx_on_line = (p->con & USART_CON_LB) == 0;
     p->is_tx_looped = (p->con & USART_CON_LB) != 0 && (p->con & USART_CON_REN) != 0;
     if (p->is_tx_looped && usart_is_synchronous(p)) {
         uint32_t latch_samples = data_samples - USART_SAMPLES_PER_BIT / 2;
@@ -508,7 +509,7 @@ static void usart_finish_character(IfxUsartKernel *p) {
     int64_t data_end_ns = p->tx_data_end_ns;
 
     if (!usart_is_synchronous(p) && !usart_is_pulse_suppressed(p)) {
-        if ((p->con & USART_CON_LB) == 0) {
+        if (p->is_tx_on_line && (p->con & USART_CON_LB) == 0) {
             uint8_t byte = usart_get_frame_data(p, p->tx_frame);
             uint32_t baud = MAX(1, p->tx_millibaud / 1000);
             uart_bus_send(&p->uart, byte, baud, p->tx_frame_end_ns);
@@ -587,7 +588,10 @@ static void usart_update_rate(IfxUsartKernel *p) {
     if (p->is_tx_running) {
         usart_tx_advance(p, now);
         p->tx_frame_end_ns = MAX(p->tx_frame_end_ns, usart_get_bit_edge_ns(p, now));
-        p->tx_stopped_ns = now;
+        /* The start reloads the baud rate timer, so the sample that the stop has cut begins again. */
+        uint64_t remaining_picobits = (p->tx_frame_end_ns - now) * p->tx_millibaud;
+        uint32_t samples = DIV_ROUND_UP(remaining_picobits, USART_PICOSECONDS_PER_SECOND / USART_SAMPLES_PER_BIT);
+        p->tx_stopped_ns = p->tx_frame_end_ns - usart_samples_to_ns(samples, p->tx_millibaud);
         p->is_tx_running = false;
         ifx_clc_pause_timer(p->tmo_timer, &p->tmo_remaining_ns);
     }
@@ -688,7 +692,7 @@ uint32_t ifx_usart_kernel_read(IfxUsartKernel *p, uint32_t offset) {
         case USART_RXB:
             if (!fifo32_is_empty(p->rx_fifo)) {
                 bool is_full = fifo32_is_full(p->rx_fifo);
-                value = fifo32_pop(p->rx_fifo);
+                p->rxb = fifo32_pop(p->rx_fifo);
                 usart_flow_control_update(p);
                 if (is_full)
                     uart_bus_accept_input(&p->uart);
@@ -697,6 +701,7 @@ uint32_t ifx_usart_kernel_read(IfxUsartKernel *p, uint32_t offset) {
             } else if (usart_is_rx_fifo_enabled(p) && (p->con & USART_CON_OEN)) {
                 usart_raise_error(p, USART_CON_OE);
             }
+            value = p->rxb;
             break;
 
         case USART_ABCON:
@@ -792,7 +797,7 @@ void ifx_usart_kernel_write(IfxUsartKernel *p, uint32_t offset, uint32_t value) 
             break;
 
         case USART_ABCON:
-            p->abcon = value;
+            p->abcon = (value & ~USART_ABCON_ABEN) | (p->abcon & USART_ABCON_ABEN);
             usart_update_txd(p);
             usart_update_break(p);
             break;
@@ -814,7 +819,6 @@ void ifx_usart_kernel_write(IfxUsartKernel *p, uint32_t offset, uint32_t value) 
             if (value & USART_WHBABCON_SETABEN) {
                 p->abcon |= USART_ABCON_ABEN;
                 p->abstat = USART_ABSTAT_DETWAIT;
-                p->autobaud_pending = false;
                 if (p->abcon & USART_ABCON_AUREN)
                     p->con &= ~USART_CON_REN;
                 uart_bus_accept_input(&p->uart);
@@ -953,7 +957,6 @@ void ifx_usart_kernel_reset(IfxUsartKernel *p) {
     p->is_tx_stalled = false;
     p->is_rx_pending = false;
     p->tx_millibaud = 0;
-    p->autobaud_pending = false;
 
     p->pisel = 0;
     p->con = 0;
@@ -961,6 +964,7 @@ void ifx_usart_kernel_reset(IfxUsartKernel *p) {
     p->fdv = 0;
     p->pmw = 0;
     p->txb = 0;
+    p->rxb = 0;
     p->abcon = 0;
     p->abstat = 0;
     p->rxfcon = 1 << USART_RXFCON_RXFITL_SHIFT;

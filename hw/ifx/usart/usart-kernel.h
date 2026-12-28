@@ -42,8 +42,8 @@ struct IfxUsartKernel {
     bool is_tx_busy;
     bool is_tx_stalled;
     bool is_tx_looped;
+    bool is_tx_on_line;
     bool is_rx_pending;
-    bool autobaud_pending;
     bool cts_input_active;
     bool rxd_level;
     bool is_break_level;
@@ -68,6 +68,7 @@ struct IfxUsartKernel {
     uint32_t fdv;
     uint32_t pmw;
     uint16_t txb;
+    uint16_t rxb;
     uint32_t abcon;
     uint32_t abstat;
     uint32_t rxfcon;
