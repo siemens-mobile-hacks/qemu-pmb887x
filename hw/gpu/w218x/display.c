@@ -131,6 +131,7 @@ static void display_finish_frame(W218xState *s) {
         return;
     }
     s->scan.line = 0;
+    s->scan.frame++;
 }
 
 /* The line before @line has ended. A released command can write registers, so the scan state is complete by then. */
@@ -184,8 +185,10 @@ static void display_skip_frames(W218xState *s, int64_t now) {
     int64_t frame_ns = display_get_lines(s) * s->scan.line_ns;
     int64_t frames = (now - s->scan.line_start_ns) / frame_ns;
 
-    if (s->scan.mode == W218X_SCAN_FREE && frames > 1)
+    if (s->scan.mode == W218X_SCAN_FREE && frames > 1) {
         s->scan.line_start_ns += (frames - 1) * frame_ns;
+        s->scan.frame += frames - 1;
+    }
 }
 
 void w218x_display_sync(W218xState *s) {
@@ -374,6 +377,35 @@ bool w218x_display_get_stream_position(W218xState *s, W218xScanPosition *positio
         .time_ns = w218x_clock_get_ns(s) - s->scan.line_start_ns,
         .line_ns = s->scan.line_ns,
         .line_pixels = display_get_line_pixels(s),
+    };
+    return true;
+}
+
+/* Measured on a W2182: the LINE counter, which the scan state follows, is one line ahead of the pads. */
+bool w218x_display_get_crtc_point(W218xState *s, int64_t time_ns, W218xCrtcPoint *point) {
+    uint32_t line_pixels = display_get_line_pixels(s);
+    uint32_t lines = display_get_lines(s);
+
+    w218x_display_sync(s);
+    if (!s->scan.is_running)
+        return false;
+
+    int64_t line_ns = s->scan.line_ns;
+    int64_t position_ns = ((int64_t) s->scan.line - 1) * line_ns + time_ns - s->scan.line_start_ns;
+    uint64_t frame = s->scan.frame;
+
+    for (; position_ns < 0; frame--)
+        position_ns += lines * line_ns;
+
+    uint64_t half_pixels = muldiv64(position_ns, line_pixels * 2, line_ns);
+    uint32_t pixels = half_pixels / 2;
+    *point = (W218xCrtcPoint) {
+        .frame = frame,
+        .lines = lines,
+        .line_pixels = line_pixels,
+        .line = pixels / line_pixels,
+        .pixel = pixels % line_pixels,
+        .is_first_half = !(half_pixels & 1),
     };
     return true;
 }

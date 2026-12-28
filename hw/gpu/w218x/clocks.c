@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
+#include "accel/tcg/device-cpu.h"
 #include "hw/core/clock.h"
 
 #include "regs.h"
@@ -57,6 +58,10 @@ static const uint8_t PLL2_FRACTIONS[] = { 0, 6, 4, 3, 0, 6, 8, 9 };
 
 int64_t w218x_clock_get_ns(W218xState *s) {
     return MIN(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), s->power.sleep_ns) - s->power.slept_ns;
+}
+
+int64_t w218x_clock_get_access_ns(W218xState *s) {
+    return MIN(tcg_device_cpu_get_access_ns(), s->power.sleep_ns) - s->power.slept_ns;
 }
 
 /* Measured on a W2182: while the PLL does not run, the chip runs from the crystal. */

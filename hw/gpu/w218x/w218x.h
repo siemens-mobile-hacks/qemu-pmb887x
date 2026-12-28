@@ -95,6 +95,8 @@ enum W218xJpegComponent {
 enum W218xGpioGroup {
     W218X_GPIO_GROUP_0,
     W218X_GPIO_GROUP_16,
+    W218X_GPIO_GROUP_20,
+    W218X_GPIO_GROUP_36,
     W218X_GPIO_GROUP_C,
     W218X_GPIO_GROUPS,
 };
@@ -122,6 +124,8 @@ typedef struct W218xCommandFifo W218xCommandFifo;
 typedef struct W218xCp W218xCp;
 typedef struct W218xCpQueue W218xCpQueue;
 typedef struct W218xCpRegs W218xCpRegs;
+typedef struct W218xCrtcPoint W218xCrtcPoint;
+typedef struct W218xCrtcSignals W218xCrtcSignals;
 typedef struct W218xCursor W218xCursor;
 typedef struct W218xDma W218xDma;
 typedef struct W218xEngine W218xEngine;
@@ -141,6 +145,7 @@ typedef struct W218xMemoryMap W218xMemoryMap;
 typedef struct W218xMmLatch W218xMmLatch;
 typedef struct W218xOverlay W218xOverlay;
 typedef struct W218xOverlayFrame W218xOverlayFrame;
+typedef struct W218xPanel W218xPanel;
 typedef struct W218xPower W218xPower;
 typedef struct W218xReadBuffer W218xReadBuffer;
 typedef struct W218xRectangle W218xRectangle;
@@ -208,7 +213,9 @@ struct W218xGpioPin {
 
 struct W218xGpio {
     W218xGpioPin pins[W218X_GPIO_GROUPS][W218X_GPIO_GROUP_PINS];
-    uint16_t external_levels[W218X_GPIO_GROUPS];
+    /* The levels that the pins have or keep while the chip does not drive them. */
+    uint16_t released_levels[W218X_GPIO_GROUPS];
+    uint8_t interrupt_levels;
     QEMUTimer pwm_timer;
 };
 
@@ -228,9 +235,9 @@ struct W218xLcdPads {
     qemu_irq gclk_out;
     qemu_irq lcdd16_out;
     uint32_t levels;
-    uint8_t panel_data;
+    /* The levels that the pads have or keep while the chip does not drive them. */
+    uint32_t released_levels;
     uint8_t host_low_data;
-    bool dclk_in;
     bool ad0;
     bool ad2;
     bool ad20;
@@ -248,6 +255,7 @@ struct W218xScan {
     bool is_status_frozen;
     uint32_t frozen_line;
     uint32_t frames_left;
+    uint64_t frame;
     uint32_t line;
     int64_t line_start_ns;
     int64_t line_ns;
@@ -260,6 +268,42 @@ struct W218xScanPosition {
     int64_t time_ns;
     int64_t line_ns;
     uint32_t line_pixels;
+};
+
+/* The pixel that the CRTC scans. The first half of a pixel is the high phase of DCLK. */
+struct W218xCrtcPoint {
+    uint64_t frame;
+    uint32_t lines;
+    uint32_t line_pixels;
+    uint32_t line;
+    uint32_t pixel;
+    bool is_first_half;
+};
+
+/* The levels of the CRTC signals at one moment: the LCD pads, then the panel signals of the GPIO pins. */
+struct W218xCrtcSignals {
+    bool dclk;
+    bool ss;
+    bool ls;
+    bool gs;
+    bool gclk;
+    bool goe;
+    bool frame;
+    bool ps1;
+    bool rev;
+    bool eck;
+    bool cv4;
+    bool serial_clock;
+    bool serial_data;
+};
+
+/* The partial refresh and the serial port of the panel. */
+struct W218xPanel {
+    uint64_t first_refresh_frame;
+    bool has_serial_start;
+    bool is_serial_started;
+    uint32_t serial_value;
+    int64_t serial_start_ns;
 };
 
 /* The signals of the panel port at one moment. */
@@ -792,6 +836,7 @@ struct W218xState {
     W218xLcdPads lcd_pads;
     W218xGpio gpio;
     W218xScan scan;
+    W218xPanel panel;
     W218xTftCli tft_cli;
     W218xLayers layers;
     W218xVip vip;
@@ -941,6 +986,8 @@ void w218x_power_init(W218xState *s);
 
 /* The guest time without the time in Suspend. */
 int64_t w218x_clock_get_ns(W218xState *s);
+/* The time of the running register access; a media DSP executes behind the virtual clock. */
+int64_t w218x_clock_get_access_ns(W218xState *s);
 uint32_t w218x_clock_get_reference_hz(W218xState *s);
 bool w218x_clock_is_pll2_running(W218xState *s);
 bool w218x_clock_is_system_from_pll2(W218xState *s);
@@ -976,7 +1023,16 @@ void w218x_display_update(W218xState *s);
 void w218x_display_trigger_frame(W218xState *s);
 /* False if no frame is on the TFT-CLI port. */
 bool w218x_display_get_stream_position(W218xState *s, W218xScanPosition *position);
+/* The pixel at @time_ns, now or shortly before. False while the CRTC does not scan. */
+bool w218x_display_get_crtc_point(W218xState *s, int64_t time_ns, W218xCrtcPoint *point);
 void w218x_display_init(W218xState *s);
+
+W218xCrtcSignals w218x_crtc_get_signals(W218xState *s);
+/* The levels without the scan. */
+W218xCrtcSignals w218x_crtc_get_idle_signals(W218xState *s);
+/* A new refresh setting starts with a refreshed frame. */
+void w218x_crtc_write_refresh_control(W218xState *s);
+void w218x_crtc_write_serial_port(W218xState *s, uint32_t value);
 
 void w218x_lcd_format_start(W218xLcdFormat *format);
 /* Turns the colours of the active line @line into words of the 18 port lines; @control is LCD_FORMAT. */
@@ -1140,6 +1196,8 @@ void w218x_i2c_reset(W218xState *s);
 void w218x_i2c_init(W218xState *s);
 
 uint32_t w218x_gpio_read(W218xState *s, enum W218xGpioGroup group);
+/* The input of GPIO@gpio without the signals of a running scan. */
+bool w218x_gpio_get_input(W218xState *s, uint32_t gpio);
 void w218x_gpio_update(W218xState *s);
 void w218x_gpio_init(W218xState *s);
 

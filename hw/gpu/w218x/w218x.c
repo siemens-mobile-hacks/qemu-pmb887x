@@ -364,6 +364,14 @@ static uint32_t w218x_mm_read_register(W218xState *s, uint32_t offset) {
             value = w218x_gpio_read(s, W218X_GPIO_GROUP_16);
             break;
 
+        case W218X_GPIO_CNTL7:
+            value = w218x_gpio_read(s, W218X_GPIO_GROUP_20);
+            break;
+
+        case W218X_GPIO_CNTL8:
+            value = w218x_gpio_read(s, W218X_GPIO_GROUP_36);
+            break;
+
         case W218X_GPIOC_CNTL2:
             value = w218x_gpio_read(s, W218X_GPIO_GROUP_C);
             break;
@@ -884,17 +892,38 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
 
         case W218X_GPIO_DATA:
         case W218X_GPIO_DATA2:
+        case W218X_GPIO_DATA3:
+        case W218X_GPIO_DATA4:
         case W218X_GPIOC_DATA:
         case W218X_GPIO_CNTL1:
         case W218X_GPIO_CNTL3:
+        case W218X_GPIO_CNTL5:
+        case W218X_GPIO_CNTL6:
         case W218X_GPIOC_CNTL1:
+        case W218X_GPIO_FUNC1:
         case W218X_GPIO_FUNC2:
+        case W218X_MMREG_480:
+        case W218X_MMREG_488:
+        case W218X_MMREG_4A4:
+        case W218X_GENLCD_CNTL3:
+        case W218X_CRTC_PS1_ACTIVE:
+        case W218X_CRTC_CV4_START:
+        case W218X_HW_INT:
         case W218X_PWM_CNTL:
         case W218X_PWM_CNTL2:
         case W218X_PWM_CNTL3:
         case W218X_PWM_CNTL4:
         case W218X_PWM_PERIOD_HI:
             w218x_gpio_update(s);
+            break;
+
+        case W218X_MMREG_468:
+            w218x_crtc_write_serial_port(s, value);
+            w218x_gpio_update(s);
+            break;
+
+        case W218X_REFRESH_CNTL:
+            w218x_crtc_write_refresh_control(s);
             break;
 
         case W218X_PLL_32_REF_FB_DIV:
@@ -936,18 +965,27 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
         case W218X_DISP_INT_CNTL:
         case W218X_DISP_CLK_CNTL:
         case W218X_GRAPHIC_CNTL:
-        case W218X_TFT_CLI_CNTL:
             w218x_display_update(s);
             break;
 
+        case W218X_TFT_CLI_CNTL:
+            w218x_display_update(s);
+            w218x_lcd_pads_update(s);
+            break;
+
         case W218X_HOST_IF_CNTL:
+        case W218X_LCDD_CNTL1:
         case W218X_LCDD_CNTL2:
         case W218X_GENLCD_CNTL1:
         case W218X_GENLCD_CNTL2:
         case W218X_LCD_PAD_OUT:
         case W218X_LCD_PAD_GPIO:
         case W218X_CLIBYP:
+        case W218X_CLI_ACCESS_CNTL:
         case W218X_CLI_PAD_OWNER:
+        case W218X_CRTC_DCLK:
+        case W218X_CRTC_SS:
+        case W218X_MMREG_478:
             w218x_lcd_pads_update(s);
             break;
     }
@@ -1311,6 +1349,7 @@ static void w218x_reset_registers(W218xState *s) {
     w218x_engine_reset(s);
     w218x_i2c_reset(s);
     s->vip.is_started = false;
+    s->panel = (W218xPanel) { };
     w218x_vip_reset(s);
     w218x_flash_reset(s);
     w218x_image_path_reset(s);
@@ -1318,7 +1357,6 @@ static void w218x_reset_registers(W218xState *s) {
     w218x_layers_reset(s);
     w218x_clock_update(s);
     w218x_irq_update(s);
-    w218x_lcd_pads_update(s);
     w218x_memory_update(s);
     for (int i = 0; i < W218X_DSPS; i++)
         device_cold_reset(DEVICE(s->dsps[i]));

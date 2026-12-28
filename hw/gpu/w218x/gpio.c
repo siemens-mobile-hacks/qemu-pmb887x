@@ -2,28 +2,76 @@
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
 #include "qemu/host-utils.h"
+#include "accel/tcg/device-cpu.h"
 #include "hw/core/irq.h"
 
 #include "regs.h"
 #include "w218x.h"
 
+#define FUNCTION_BITS 2
+#define FUNCTION_PINS 8
+#define HW_INTERRUPTS 2
 #define PWM_CHANNELS 4
-#define PWM_COUNTER_DIVIDER 16
-#define PWM_DUTY_BITS 4
+#define PWM_PHASES 16
+#define PWM_DUTY_BITS 5
 #define PWM_PERIOD_LOW_BITS 16
 #define PWM_PERIOD_HIGH_BITS 8
-#define FLASH_IN_PIN 3
+#define FLASH_IN_GPIO 19
+/* The code of GPIO_FUNC2.GPIO20_FUNC that keeps the pin low; the others leave it a GPIO. */
+#define GPIO20_FUNCTION_LOW 1
+
+/* Codes of the GPIO_FUNC1 fields. */
+enum PinFunction {
+    PIN_FUNCTION_GPIO = 0,
+    PIN_FUNCTION_PANEL = 1,
+    PIN_FUNCTION_CLI = 2,
+    PIN_FUNCTION_LEVEL = 3,
+};
+
+/* The pins of the panel signals. */
+enum PanelPin {
+    PANEL_PIN_PS1 = 0,
+    PANEL_PIN_REV = 1,
+    PANEL_PIN_ECK = 2,
+    PANEL_PIN_SERIAL_CLOCK = 4,
+    PANEL_PIN_SERIAL_DATA = 5,
+    PANEL_PIN_CV4 = 7,
+};
+
+/* The pins of the CLI signals. */
+enum CliPin {
+    CLI_PIN_CHIP_SELECT0 = 4,
+    CLI_PIN_CHIP_SELECT1 = 5,
+    CLI_PIN_WRITE = 6,
+    CLI_PIN_DATA_PHASE = 7,
+};
+
+#define PANEL_PINS (BIT(PANEL_PIN_PS1) | BIT(PANEL_PIN_REV) | BIT(PANEL_PIN_ECK) | BIT(PANEL_PIN_SERIAL_CLOCK) | \
+    BIT(PANEL_PIN_SERIAL_DATA) | BIT(PANEL_PIN_CV4))
+/* The function of GPIO3 was not measured, so it stays a GPIO. */
+#define CLI_PINS (MAKE_64BIT_MASK(0, FUNCTION_PINS) & ~BIT(3))
+#define CLI_IDLE_LEVELS (BIT(CLI_PIN_CHIP_SELECT0) | BIT(CLI_PIN_CHIP_SELECT1) | BIT(CLI_PIN_WRITE))
+#define LEVEL_OVERRIDE_PIN BIT(6)
+#define LEVEL_FUNCTION_PINS (BIT(2) | LEVEL_OVERRIDE_PIN)
 
 typedef struct GpioGroupConfig GpioGroupConfig;
 typedef struct PwmConfig PwmConfig;
 
-/* The three groups share the field layout of GPIO_DATA, GPIO_CNTL1 and GPIO_CNTL2. */
+/*
+ * Every register holds one bit per pin: the data register the levels and the output enables, the pad control the
+ * pull-downs and the receiver enables. The second field of both starts at @field_bits. A set bit of the pull-up
+ * register turns the pull-up of its pin off.
+ */
 struct GpioGroupConfig {
     const char *pin_format;
     uint8_t first_pin;
+    uint8_t pins;
+    uint8_t field_bits;
     uint16_t data;
     uint16_t pad_control;
     uint16_t input;
+    uint16_t pull_up_off;
+    uint8_t pull_up_shift;
 };
 
 /* A PWM channel and the pin of the second group that it drives. */
@@ -35,9 +83,21 @@ struct PwmConfig {
 };
 
 static const GpioGroupConfig GROUP_CONFIGS[W218X_GPIO_GROUPS] = {
-    [W218X_GPIO_GROUP_0] = { "GPIO%d", 0, W218X_GPIO_DATA, W218X_GPIO_CNTL1, W218X_GPIO_CNTL2 },
-    [W218X_GPIO_GROUP_16] = { "GPIO%d", 16, W218X_GPIO_DATA2, W218X_GPIO_CNTL3, W218X_GPIO_CNTL4 },
-    [W218X_GPIO_GROUP_C] = { "GPIOC%d", 0, W218X_GPIOC_DATA, W218X_GPIOC_CNTL1, W218X_GPIOC_CNTL2 },
+    [W218X_GPIO_GROUP_0] = {
+        "GPIO%d", 0, 16, 16, W218X_GPIO_DATA, W218X_GPIO_CNTL1, W218X_GPIO_CNTL2, W218X_MMREG_480, 0,
+    },
+    [W218X_GPIO_GROUP_16] = {
+        "GPIO%d", 16, 4, 16, W218X_GPIO_DATA2, W218X_GPIO_CNTL3, W218X_GPIO_CNTL4, W218X_MMREG_480, 16,
+    },
+    [W218X_GPIO_GROUP_20] = {
+        "GPIO%d", 20, 16, 16, W218X_GPIO_DATA3, W218X_GPIO_CNTL5, W218X_GPIO_CNTL7, W218X_MMREG_488, 0,
+    },
+    [W218X_GPIO_GROUP_36] = {
+        "GPIO%d", 36, 2, 2, W218X_GPIO_DATA4, W218X_GPIO_CNTL6, W218X_GPIO_CNTL8, W218X_MMREG_488, 16,
+    },
+    [W218X_GPIO_GROUP_C] = {
+        "GPIOC%d", 0, 16, 16, W218X_GPIOC_DATA, W218X_GPIOC_CNTL1, W218X_GPIOC_CNTL2,
+    },
 };
 
 static const PwmConfig PWM_CONFIGS[PWM_CHANNELS] = {
@@ -59,103 +119,262 @@ static uint32_t pwm_get_period(W218xState *s, int channel) {
     return low | (high << PWM_PERIOD_LOW_BITS);
 }
 
-/* Counts of the high part of the period; 0 for a stopped channel. */
-static uint32_t pwm_get_high_counts(W218xState *s, int channel) {
+static uint32_t pwm_get_duty(W218xState *s, int channel) {
     uint32_t control = s->mm[PWM_CONFIGS[channel].control / 4];
-    uint32_t duty = extract32(control, W218X_PWM_CNTL_PWM_DUTY_CNTL_SHIFT, PWM_DUTY_BITS);
 
-    if (!(control & W218X_PWM_CNTL_EN_PWM) || !(s->mm[W218X_CLI_CNTL / 4] & W218X_CLI_CNTL_EN_CLI))
-        return 0;
-    return ((uint64_t) pwm_get_period(s, channel) * duty) >> PWM_DUTY_BITS;
+    return extract32(control, W218X_PWM_CNTL_PWM_DUTY_CNTL_SHIFT, PWM_DUTY_BITS);
 }
 
-static uint32_t pwm_get_counter_hz(W218xState *s) {
-    return w218x_clock_get_reference_hz(s) / PWM_COUNTER_DIVIDER;
+static bool pwm_is_running(W218xState *s, int channel) {
+    return (s->mm[PWM_CONFIGS[channel].control / 4] & W218X_PWM_CNTL_EN_PWM) != 0;
 }
 
-static bool pwm_get_level(W218xState *s, int channel, uint64_t counter) {
-    uint32_t high_counts = pwm_get_high_counts(s, channel);
+/* The period counts the reference clocks of one of the 16 phases. */
+static uint64_t pwm_get_phase_count(W218xState *s, int channel, uint64_t reference_clocks) {
+    return reference_clocks / MAX(pwm_get_period(s, channel), 1);
+}
 
-    return high_counts && counter % pwm_get_period(s, channel) < high_counts;
+/* Measured on a W2182: a disabled modulator holds its first phase. */
+static bool pwm_get_level(W218xState *s, int channel, uint64_t reference_clocks) {
+    uint32_t phase = pwm_is_running(s, channel) ? pwm_get_phase_count(s, channel, reference_clocks) % PWM_PHASES : 0;
+
+    return phase < pwm_get_duty(s, channel);
+}
+
+static uint64_t gpio_get_reference_clocks(W218xState *s) {
+    return muldiv64(tcg_device_cpu_get_access_ns(), w218x_clock_get_reference_hz(s), NANOSECONDS_PER_SECOND);
+}
+
+static uint32_t gpio_get_pins(enum W218xGpioGroup group) {
+    return MAKE_64BIT_MASK(0, GROUP_CONFIGS[group].pins);
 }
 
 static uint32_t gpio_get_outputs(W218xState *s, enum W218xGpioGroup group) {
-    return s->mm[GROUP_CONFIGS[group].data / 4] >> W218X_GPIO_DATA_GIO_OE_SHIFT;
+    const GpioGroupConfig *config = &GROUP_CONFIGS[group];
+
+    return (s->mm[config->data / 4] >> config->field_bits) & gpio_get_pins(group);
 }
 
-static uint32_t gpio_get_driven_levels(W218xState *s, enum W218xGpioGroup group, uint64_t pwm_counter) {
-    uint32_t levels = s->mm[GROUP_CONFIGS[group].data / 4] & W218X_GPIO_DATA_GIO_OUT;
+static uint32_t gpio_get_pull_downs(W218xState *s, enum W218xGpioGroup group) {
+    return s->mm[GROUP_CONFIGS[group].pad_control / 4] & gpio_get_pins(group);
+}
 
-    if (group == W218X_GPIO_GROUP_16) {
+static uint32_t gpio_get_receivers(W218xState *s, enum W218xGpioGroup group) {
+    const GpioGroupConfig *config = &GROUP_CONFIGS[group];
+
+    return (s->mm[config->pad_control / 4] >> config->field_bits) & gpio_get_pins(group);
+}
+
+static uint32_t gpio_get_pull_ups(W218xState *s, enum W218xGpioGroup group) {
+    const GpioGroupConfig *config = &GROUP_CONFIGS[group];
+
+    if (!config->pull_up_off)
+        return 0;
+    return ~(s->mm[config->pull_up_off / 4] >> config->pull_up_shift) & gpio_get_pins(group);
+}
+
+static uint32_t gpio_get_pins_with_function(W218xState *s, enum PinFunction function) {
+    uint32_t pins = 0;
+
+    for (int pin = 0; pin < FUNCTION_PINS; pin++) {
+        if (extract32(s->mm[W218X_GPIO_FUNC1 / 4], pin * FUNCTION_BITS, FUNCTION_BITS) == function)
+            pins |= BIT(pin);
+    }
+    return pins;
+}
+
+/* The panel signals reach their pins with the panel function or with an enable of their own. */
+static uint32_t gpio_get_panel_pins(W218xState *s) {
+    uint32_t control = s->mm[W218X_GENLCD_CNTL3 / 4];
+    uint32_t pins = gpio_get_pins_with_function(s, PIN_FUNCTION_PANEL) & PANEL_PINS;
+
+    pins |= (control & W218X_GENLCD_CNTL3_PS1_OUT) ? BIT(PANEL_PIN_PS1) : 0;
+    pins |= (control & W218X_GENLCD_CNTL3_REV_OUT) ? BIT(PANEL_PIN_REV) : 0;
+    pins |= (control & W218X_GENLCD_CNTL3_ECK_OUT) ? BIT(PANEL_PIN_ECK) : 0;
+    pins |= (control & W218X_GENLCD_CNTL3_CV4_OUT) ? BIT(PANEL_PIN_CV4) : 0;
+    if (s->mm[W218X_MMREG_468 / 4] & W218X_MMREG_468_OUTPUT_EN)
+        pins |= BIT(PANEL_PIN_SERIAL_CLOCK) | BIT(PANEL_PIN_SERIAL_DATA);
+    return pins;
+}
+
+static uint32_t gpio_get_panel_levels(const W218xCrtcSignals *signals) {
+    uint32_t levels = 0;
+
+    levels |= signals->ps1 ? BIT(PANEL_PIN_PS1) : 0;
+    levels |= signals->rev ? BIT(PANEL_PIN_REV) : 0;
+    levels |= signals->eck ? BIT(PANEL_PIN_ECK) : 0;
+    levels |= signals->serial_clock ? BIT(PANEL_PIN_SERIAL_CLOCK) : 0;
+    levels |= signals->serial_data ? BIT(PANEL_PIN_SERIAL_DATA) : 0;
+    levels |= signals->cv4 ? BIT(PANEL_PIN_CV4) : 0;
+    return levels;
+}
+
+static uint32_t gpio_apply_level_control(W218xState *s, uint32_t levels) {
+    uint32_t control = s->mm[W218X_MMREG_4A4 / 4];
+    uint32_t pins = gpio_get_pins_with_function(s, PIN_FUNCTION_LEVEL) & LEVEL_FUNCTION_PINS;
+
+    if (control & W218X_MMREG_4A4_GPIO6_OVERRIDE)
+        pins |= LEVEL_OVERRIDE_PIN;
+    return (control & W218X_MMREG_4A4_GPIO6_LEVEL) ? (levels | pins) : (levels & ~pins);
+}
+
+static uint32_t gpio_get_driven_levels(W218xState *s, enum W218xGpioGroup group, const W218xCrtcSignals *signals) {
+    uint32_t levels = s->mm[GROUP_CONFIGS[group].data / 4] & gpio_get_pins(group);
+
+    if (group == W218X_GPIO_GROUP_0) {
+        uint32_t cli_pins = gpio_get_pins_with_function(s, PIN_FUNCTION_CLI) & CLI_PINS;
+        uint32_t panel_pins = gpio_get_panel_pins(s);
+
+        levels = (levels & ~cli_pins) | (CLI_IDLE_LEVELS & cli_pins);
+        levels = (levels & ~panel_pins) | (gpio_get_panel_levels(signals) & panel_pins);
+        levels = gpio_apply_level_control(s, levels);
+    } else if (group == W218X_GPIO_GROUP_16) {
+        uint64_t reference_clocks = gpio_get_reference_clocks(s);
+
         for (int i = 0; i < PWM_CHANNELS; i++) {
             if (pwm_is_routed(s, &PWM_CONFIGS[i]))
-                levels = deposit32(levels, PWM_CONFIGS[i].pin, 1, pwm_get_level(s, i, pwm_counter));
+                levels = deposit32(levels, PWM_CONFIGS[i].pin, 1, pwm_get_level(s, i, reference_clocks));
         }
+    } else if (group == W218X_GPIO_GROUP_20) {
+        uint32_t function =
+            (s->mm[W218X_GPIO_FUNC2 / 4] & W218X_GPIO_FUNC2_GPIO20_FUNC) >> W218X_GPIO_FUNC2_GPIO20_FUNC_SHIFT;
+        if (function == GPIO20_FUNCTION_LOW)
+            levels &= ~BIT(0);
     }
     return w218x_flash_override_levels(s, group, levels);
 }
 
-static uint64_t gpio_get_pwm_counter(W218xState *s) {
-    return muldiv64(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), pwm_get_counter_hz(s), NANOSECONDS_PER_SECOND);
+static uint32_t gpio_get_inputs(W218xState *s, enum W218xGpioGroup group, const W218xCrtcSignals *signals) {
+    uint32_t outputs = gpio_get_outputs(s, group);
+    uint32_t levels = gpio_get_driven_levels(s, group, signals) & outputs;
+
+    levels |= s->gpio.released_levels[group] & ~outputs;
+    return levels & gpio_get_receivers(s, group);
 }
 
 uint32_t w218x_gpio_read(W218xState *s, enum W218xGpioGroup group) {
     const GpioGroupConfig *config = &GROUP_CONFIGS[group];
-    uint32_t outputs = gpio_get_outputs(s, group);
-    uint32_t driven = gpio_get_driven_levels(s, group, gpio_get_pwm_counter(s));
-    uint32_t levels = (driven & outputs) | (s->gpio.external_levels[group] & ~outputs);
-    uint32_t receivers = s->mm[config->pad_control / 4] >> W218X_GPIO_CNTL1_GIO_SCHMEN_SHIFT;
+    bool has_panel_signals = group == W218X_GPIO_GROUP_0 && gpio_get_panel_pins(s) != 0;
+    W218xCrtcSignals signals = has_panel_signals ? w218x_crtc_get_signals(s) : w218x_crtc_get_idle_signals(s);
+    uint32_t control = s->mm[config->input / 4] & ~MAKE_64BIT_MASK(0, config->field_bits);
 
-    return (s->mm[config->input / 4] & ~W218X_GPIO_CNTL2_GIO_IN) | (levels & receivers);
+    return control | gpio_get_inputs(s, group, &signals);
+}
+
+bool w218x_gpio_get_input(W218xState *s, uint32_t gpio) {
+    W218xCrtcSignals signals = w218x_crtc_get_idle_signals(s);
+    enum W218xGpioGroup group = W218X_GPIO_GROUP_0;
+
+    while (gpio >= GROUP_CONFIGS[group].first_pin + GROUP_CONFIGS[group].pins)
+        group++;
+    return (gpio_get_inputs(s, group, &signals) & BIT(gpio - GROUP_CONFIGS[group].first_pin)) != 0;
+}
+
+/*
+ * Measured on a W2182: the status follows a rise of the input level xor POL, whatever changed it: the pin, its receiver
+ * or HW_INT.
+ */
+static void gpio_update_interrupts(W218xState *s) {
+    static const uint32_t STATUS[HW_INTERRUPTS] = {
+        W218X_GEN_INT_STATUS_CRTC_HWINT1_STAT, W218X_GEN_INT_STATUS_CRTC_HWINT2_STAT,
+    };
+    uint32_t control = s->mm[W218X_HW_INT / 4];
+    const uint32_t gpios[HW_INTERRUPTS] = {
+        (control & W218X_HW_INT_HWINT1_POS) >> W218X_HW_INT_HWINT1_POS_SHIFT,
+        (control & W218X_HW_INT_HWINT2_POS) >> W218X_HW_INT_HWINT2_POS_SHIFT,
+    };
+    const bool is_falling[HW_INTERRUPTS] = {
+        (control & W218X_HW_INT_HWINT1_POL) != 0, (control & W218X_HW_INT_HWINT2_POL) != 0,
+    };
+    uint32_t raised = 0;
+
+    for (int i = 0; i < HW_INTERRUPTS; i++) {
+        bool level = w218x_gpio_get_input(s, gpios[i]) != is_falling[i];
+
+        if (level && !(s->gpio.interrupt_levels & BIT(i)))
+            raised |= STATUS[i];
+        s->gpio.interrupt_levels = deposit32(s->gpio.interrupt_levels, i, 1, level);
+    }
+    if (raised) {
+        s->mm[W218X_GEN_INT_STATUS / 4] |= raised;
+        w218x_irq_update(s);
+    }
 }
 
 /* Only a PWM channel that drives a connected pin needs an event per edge. */
-static void gpio_schedule_pwm_edge(W218xState *s, uint64_t counter) {
+static void gpio_schedule_pwm_edge(W218xState *s) {
+    uint64_t reference_clocks = gpio_get_reference_clocks(s);
     uint32_t outputs = gpio_get_outputs(s, W218X_GPIO_GROUP_16);
     uint64_t next_edge = UINT64_MAX;
 
     for (int i = 0; i < PWM_CHANNELS; i++) {
         const PwmConfig *config = &PWM_CONFIGS[i];
-        uint32_t high_counts = pwm_get_high_counts(s, i);
+        uint32_t duty = pwm_get_duty(s, i);
+        bool has_edges = pwm_is_running(s, i) && duty > 0 && duty < PWM_PHASES;
         bool is_driving = s->gpio.pins[W218X_GPIO_GROUP_16][config->pin].out && (outputs & BIT(config->pin));
 
-        if (!high_counts || !is_driving || !pwm_is_routed(s, config))
+        if (!has_edges || !is_driving || !pwm_is_routed(s, config))
             continue;
 
-        uint32_t period = pwm_get_period(s, i);
-        uint32_t phase = counter % period;
-        next_edge = MIN(next_edge, counter + (phase < high_counts ? high_counts : period) - phase);
+        uint64_t phase_count = pwm_get_phase_count(s, i, reference_clocks);
+        uint32_t phase = phase_count % PWM_PHASES;
+        uint64_t edge_count = phase_count - phase + (phase < duty ? duty : PWM_PHASES);
+        next_edge = MIN(next_edge, edge_count * MAX(pwm_get_period(s, i), 1));
     }
 
     if (next_edge == UINT64_MAX) {
         timer_del(&s->gpio.pwm_timer);
         return;
     }
-    timer_mod(&s->gpio.pwm_timer, muldiv64_round_up(next_edge, NANOSECONDS_PER_SECOND, pwm_get_counter_hz(s)));
+    timer_mod(&s->gpio.pwm_timer,
+        muldiv64_round_up(next_edge, NANOSECONDS_PER_SECOND, w218x_clock_get_reference_hz(s)));
 }
 
-static void gpio_update_flash_input(W218xState *s) {
-    w218x_flash_handle_input(s, (w218x_gpio_read(s, W218X_GPIO_GROUP_16) & BIT(FLASH_IN_PIN)) != 0);
+static void gpio_handle_level_change(W218xState *s) {
+    w218x_flash_handle_input(s, w218x_gpio_get_input(s, FLASH_IN_GPIO));
+    gpio_update_interrupts(s);
+    w218x_lcd_pads_update(s);
+}
+
+static int gpio_get_released_level(uint32_t pull_ups, uint32_t pull_downs, int pin) {
+    bool is_pulled_up = (pull_ups & BIT(pin)) != 0;
+    bool is_pulled_down = (pull_downs & BIT(pin)) != 0;
+
+    if (is_pulled_up == is_pulled_down)
+        return PIN_NET_RELEASED;
+    return is_pulled_up ? PIN_NET_WEAK_HIGH : PIN_NET_WEAK_LOW;
+}
+
+/* An unconnected pin has no net that keeps its level, so the model keeps it here. */
+static void gpio_drive_pin(W218xGpioPin *pin, int level) {
+    uint16_t *released_levels = &pin->owner->gpio.released_levels[pin->group];
+
+    if (pin->out) {
+        qemu_set_irq(pin->out, level);
+    } else if (level != PIN_NET_RELEASED) {
+        *released_levels = deposit32(*released_levels, pin->index, 1,
+            level == PIN_NET_HIGH || level == PIN_NET_WEAK_HIGH);
+    }
 }
 
 void w218x_gpio_update(W218xState *s) {
-    uint64_t pwm_counter = gpio_get_pwm_counter(s);
+    W218xCrtcSignals signals = w218x_crtc_get_idle_signals(s);
 
     for (int group = 0; group < W218X_GPIO_GROUPS; group++) {
         uint32_t outputs = gpio_get_outputs(s, group);
-        uint32_t levels = gpio_get_driven_levels(s, group, pwm_counter);
-        uint32_t pull_downs = s->mm[GROUP_CONFIGS[group].pad_control / 4] & W218X_GPIO_CNTL1_GIO_PD;
+        uint32_t levels = gpio_get_driven_levels(s, group, &signals);
+        uint32_t pull_ups = gpio_get_pull_ups(s, group);
+        uint32_t pull_downs = gpio_get_pull_downs(s, group);
 
-        for (int pin = 0; pin < W218X_GPIO_GROUP_PINS; pin++) {
-            int released_level = (pull_downs & BIT(pin)) ? PIN_NET_WEAK_LOW : PIN_NET_RELEASED;
+        for (int pin = 0; pin < GROUP_CONFIGS[group].pins; pin++) {
+            int released_level = gpio_get_released_level(pull_ups, pull_downs, pin);
 
-            qemu_set_irq(s->gpio.pins[group][pin].out,
+            gpio_drive_pin(&s->gpio.pins[group][pin],
                 (outputs & BIT(pin)) ? extract32(levels, pin, 1) : released_level);
         }
     }
-    gpio_schedule_pwm_edge(s, pwm_counter);
-    gpio_update_flash_input(s);
-    w218x_lcd_pads_update(s);
+    gpio_schedule_pwm_edge(s);
+    gpio_handle_level_change(s);
 }
 
 static void gpio_handle_pwm_edge(void *opaque) {
@@ -164,11 +383,10 @@ static void gpio_handle_pwm_edge(void *opaque) {
 
 static void gpio_handle_pin(void *opaque, int _n, int level) {
     W218xGpioPin *pin = opaque;
-    uint16_t *levels = &pin->owner->gpio.external_levels[pin->group];
+    uint16_t *levels = &pin->owner->gpio.released_levels[pin->group];
 
     *levels = deposit32(*levels, pin->index, 1, level != 0);
-    gpio_update_flash_input(pin->owner);
-    w218x_lcd_pads_update(pin->owner);
+    gpio_handle_level_change(pin->owner);
 }
 
 void w218x_gpio_init(W218xState *s) {
@@ -177,7 +395,7 @@ void w218x_gpio_init(W218xState *s) {
     for (int group = 0; group < W218X_GPIO_GROUPS; group++) {
         const GpioGroupConfig *config = &GROUP_CONFIGS[group];
 
-        for (int i = 0; i < W218X_GPIO_GROUP_PINS; i++) {
+        for (int i = 0; i < config->pins; i++) {
             W218xGpioPin *pin = &s->gpio.pins[group][i];
             g_autofree char *name = g_strdup_printf(config->pin_format, config->first_pin + i);
 

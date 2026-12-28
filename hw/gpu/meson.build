@@ -24,6 +24,7 @@ system_ss.add(when: 'CONFIG_W218X', if_true: files(
   'w218x/clocks.c',
   'w218x/command-fifo.c',
   'w218x/cp.c',
+  'w218x/crtc-signals.c',
   'w218x/cursor.c',
   'w218x/display.c',
   'w218x/dma.c',

@@ -16,15 +16,19 @@ enum LcdPad {
     LCD_PAD_LS = 20,
     LCD_PAD_GS = 21,
     LCD_PAD_GCLK = 22,
+    LCD_PAD_GOE = 23,
+    LCD_PAD_FRAME = 25,
 };
 
-/* Bits of LCD_PAD_IE, which orders the control pads differently. */
+/* Bits of LCD_PAD_IE and MMREG_478, which order the control pads differently. */
 enum LcdPadInput {
     LCD_PAD_INPUT_LS = 18,
     LCD_PAD_INPUT_GS = 19,
     LCD_PAD_INPUT_SS = 20,
+    LCD_PAD_INPUT_GOE = 21,
     LCD_PAD_INPUT_DCLK = 23,
     LCD_PAD_INPUT_GCLK = 24,
+    LCD_PAD_INPUT_FRAME = 25,
 };
 
 /* Codes of CLIBYP.CLIBYP_PIN. */
@@ -33,6 +37,16 @@ enum BypassPin {
     BYPASS_PIN_GPIO2 = 1,
     BYPASS_PIN_GPIO18 = 2,
     BYPASS_PIN_GPIO19 = 3,
+};
+
+typedef struct ControlPad ControlPad;
+
+struct ControlPad {
+    enum LcdPad pad;
+    enum LcdPadInput input;
+    uint16_t control;
+    uint32_t output_enable;
+    uint32_t pull_down;
 };
 
 #define LCDD_PADS MAKE_64BIT_MASK(0, 18)
@@ -48,29 +62,66 @@ enum BypassPin {
 #define BYPASS_SECONDARY_GPIO0 0x20
 #define BYPASS_SECONDARY_GPIOS 20
 
+/* REV has no input, and its output reaches no other device, so the model does not have the pad. */
+static const ControlPad CONTROL_PADS[] = {
+    {
+        LCD_PAD_DCLK, LCD_PAD_INPUT_DCLK,
+        W218X_GENLCD_CNTL1, W218X_GENLCD_CNTL1_DCLK_OE, W218X_GENLCD_CNTL1_DCLK_PD,
+    },
+    {
+        LCD_PAD_SS, LCD_PAD_INPUT_SS,
+        W218X_GENLCD_CNTL1, W218X_GENLCD_CNTL1_SS_OE, W218X_GENLCD_CNTL1_SS_PD,
+    },
+    {
+        LCD_PAD_LS, LCD_PAD_INPUT_LS,
+        W218X_GENLCD_CNTL1, W218X_GENLCD_CNTL1_LS_OE, W218X_GENLCD_CNTL1_LS_PD,
+    },
+    {
+        LCD_PAD_GS, LCD_PAD_INPUT_GS,
+        W218X_GENLCD_CNTL1, W218X_GENLCD_CNTL1_GS_OE, W218X_GENLCD_CNTL1_GS_PD,
+    },
+    {
+        LCD_PAD_GCLK, LCD_PAD_INPUT_GCLK,
+        W218X_GENLCD_CNTL2, W218X_GENLCD_CNTL2_GCLK_OE, W218X_GENLCD_CNTL2_GCLK_PD,
+    },
+    {
+        LCD_PAD_GOE, LCD_PAD_INPUT_GOE,
+        W218X_GENLCD_CNTL1, W218X_GENLCD_CNTL1_GOE_OE, W218X_GENLCD_CNTL1_GOE_PD,
+    },
+    {
+        LCD_PAD_FRAME, LCD_PAD_INPUT_FRAME,
+        W218X_GENLCD_CNTL1, W218X_GENLCD_CNTL1_FRAME_OE, W218X_GENLCD_CNTL1_FRAME_PD,
+    },
+};
+
 static uint32_t lcd_pads_get_outputs(W218xState *s) {
-    uint32_t genlcd1 = s->mm[W218X_GENLCD_CNTL1 / 4];
-    uint32_t genlcd2 = s->mm[W218X_GENLCD_CNTL2 / 4];
     uint32_t outputs = s->mm[W218X_LCDD_CNTL2 / 4] & LCDD_PADS;
 
-    outputs |= (genlcd1 & W218X_GENLCD_CNTL1_DCLK_OE) ? BIT(LCD_PAD_DCLK) : 0;
-    outputs |= (genlcd1 & W218X_GENLCD_CNTL1_SS_OE) ? BIT(LCD_PAD_SS) : 0;
-    outputs |= (genlcd1 & W218X_GENLCD_CNTL1_LS_OE) ? BIT(LCD_PAD_LS) : 0;
-    outputs |= (genlcd1 & W218X_GENLCD_CNTL1_GS_OE) ? BIT(LCD_PAD_GS) : 0;
-    outputs |= (genlcd2 & W218X_GENLCD_CNTL2_GCLK_OE) ? BIT(LCD_PAD_GCLK) : 0;
+    for (size_t i = 0; i < ARRAY_SIZE(CONTROL_PADS); i++) {
+        if (s->mm[CONTROL_PADS[i].control / 4] & CONTROL_PADS[i].output_enable)
+            outputs |= BIT(CONTROL_PADS[i].pad);
+    }
     return outputs;
 }
 
-static uint32_t lcd_pads_get_enabled_inputs(W218xState *s) {
-    uint32_t enables = s->mm[W218X_LCD_PAD_IE / 4];
-    uint32_t inputs = enables & LCDD_PADS;
+static uint32_t lcd_pads_get_pull_downs(W218xState *s) {
+    uint32_t pull_downs = s->mm[W218X_LCDD_CNTL1 / 4] & LCDD_PADS;
 
-    inputs |= (enables & BIT(LCD_PAD_INPUT_DCLK)) ? BIT(LCD_PAD_DCLK) : 0;
-    inputs |= (enables & BIT(LCD_PAD_INPUT_SS)) ? BIT(LCD_PAD_SS) : 0;
-    inputs |= (enables & BIT(LCD_PAD_INPUT_LS)) ? BIT(LCD_PAD_LS) : 0;
-    inputs |= (enables & BIT(LCD_PAD_INPUT_GS)) ? BIT(LCD_PAD_GS) : 0;
-    inputs |= (enables & BIT(LCD_PAD_INPUT_GCLK)) ? BIT(LCD_PAD_GCLK) : 0;
-    return inputs;
+    for (size_t i = 0; i < ARRAY_SIZE(CONTROL_PADS); i++) {
+        if (s->mm[CONTROL_PADS[i].control / 4] & CONTROL_PADS[i].pull_down)
+            pull_downs |= BIT(CONTROL_PADS[i].pad);
+    }
+    return pull_downs;
+}
+
+static uint32_t lcd_pads_from_inputs(uint32_t inputs) {
+    uint32_t pads = inputs & LCDD_PADS;
+
+    for (size_t i = 0; i < ARRAY_SIZE(CONTROL_PADS); i++) {
+        if (inputs & BIT(CONTROL_PADS[i].input))
+            pads |= BIT(CONTROL_PADS[i].pad);
+    }
+    return pads;
 }
 
 static uint32_t lcd_pads_get_gpio_pads(W218xState *s) {
@@ -79,11 +130,42 @@ static uint32_t lcd_pads_get_gpio_pads(W218xState *s) {
     return is_gpio_only ? UINT32_MAX : s->mm[W218X_LCD_PAD_GPIO / 4];
 }
 
-static uint32_t lcd_pads_get_cli_idle_levels(W218xState *s) {
-    uint32_t levels = BIT(LCD_PAD_DCLK) | BIT(LCD_PAD_GS);
+static bool lcd_pads_are_cli_port(W218xState *s) {
+    return (s->mm[W218X_CLI_CNTL / 4] & W218X_CLI_CNTL_EN_CLI) &&
+        (s->mm[W218X_CLI_ACCESS_CNTL / 4] & W218X_CLI_ACCESS_CNTL_CLI1_ON_TFT_PORT);
+}
+
+static bool lcd_pads_are_stream_port(W218xState *s) {
+    return (s->mm[W218X_TFT_CLI_CNTL / 4] & W218X_TFT_CLI_CNTL_STREAM_EN) != 0;
+}
+
+/* The data pads of the idle CRTC are high. Measured on a W2182: with EN_CLI the first CLI port holds LCDD7:0 low. */
+static uint32_t lcd_pads_get_crtc_levels(W218xState *s, const W218xCrtcSignals *signals) {
+    bool has_cli = (s->mm[W218X_CLI_CNTL / 4] & W218X_CLI_CNTL_EN_CLI) != 0;
+    uint32_t levels = has_cli ? (LCDD_PADS & ~PANEL_LOW_DATA_PADS) : LCDD_PADS;
+
+    levels |= signals->dclk ? BIT(LCD_PAD_DCLK) : 0;
+    levels |= signals->ss ? BIT(LCD_PAD_SS) : 0;
+    levels |= signals->ls ? BIT(LCD_PAD_LS) : 0;
+    levels |= signals->gs ? BIT(LCD_PAD_GS) : 0;
+    levels |= signals->gclk ? BIT(LCD_PAD_GCLK) : 0;
+    levels |= signals->goe ? BIT(LCD_PAD_GOE) : 0;
+    levels |= signals->frame ? BIT(LCD_PAD_FRAME) : 0;
+    return levels;
+}
+
+/* The levels of the block that drives the pads: CLI1, the TFT-CLI port or the CRTC. */
+static uint32_t lcd_pads_get_port_levels(W218xState *s, const W218xCrtcSignals *signals) {
+    bool is_cli_port = lcd_pads_are_cli_port(s);
+    uint32_t levels = BIT(LCD_PAD_LCDD17) | BIT(LCD_PAD_DCLK) | BIT(LCD_PAD_GS);
+
+    if (!is_cli_port && !lcd_pads_are_stream_port(s))
+        return lcd_pads_get_crtc_levels(s, signals);
 
     if (s->mm[W218X_CLI_CNTL / 4] & W218X_CLI_CNTL_RESET_CLI)
         levels |= BIT(LCD_PAD_LCDD16);
+    if (!is_cli_port)
+        levels |= BIT(LCD_PAD_SS) | BIT(LCD_PAD_GCLK);
     return levels;
 }
 
@@ -110,36 +192,29 @@ static uint32_t lcd_pads_apply_owners(W218xState *s, uint32_t levels) {
     return lcd_pads_hold(levels, PANEL_DATA_PADS, high_data, DATA_HIGH_OWNERS);
 }
 
-static uint32_t lcd_pads_get_driven_levels(W218xState *s, uint32_t cli_levels) {
+static uint32_t lcd_pads_get_driven_levels(W218xState *s, uint32_t port_levels) {
     uint32_t gpio_pads = lcd_pads_get_gpio_pads(s);
-    uint32_t levels = (s->mm[W218X_LCD_PAD_OUT / 4] & gpio_pads) | (cli_levels & ~gpio_pads);
+    uint32_t levels = (s->mm[W218X_LCD_PAD_OUT / 4] & gpio_pads) | (port_levels & ~gpio_pads);
 
     return lcd_pads_have_owner(s) ? lcd_pads_apply_owners(s, levels) : levels;
 }
 
 uint32_t w218x_lcd_pads_read(W218xState *s) {
     uint32_t outputs = lcd_pads_get_outputs(s);
-    uint32_t external = (uint32_t) s->lcd_pads.panel_data << LCD_PAD_LCDD8;
-
-    external |= s->lcd_pads.dclk_in ? BIT(LCD_PAD_DCLK) : 0;
-
-    uint32_t cli_levels = lcd_pads_get_cli_idle_levels(s);
+    W218xCrtcSignals signals = w218x_crtc_get_signals(s);
+    uint32_t port_levels = lcd_pads_get_port_levels(s, &signals);
     W218xBusSample sample;
+
     if (w218x_cli_sample_bus(s, &sample) || w218x_tft_cli_sample_bus(s, &sample)) {
-        cli_levels &= ~CLI_CONTROL_PADS;
-        cli_levels |= sample.is_image ? BIT(LCD_PAD_LS) : 0;
-        cli_levels |= sample.is_strobe_high ? BIT(LCD_PAD_GS) : 0;
-        cli_levels |= (uint32_t) sample.data << LCD_PAD_LCDD8;
+        port_levels &= ~(CLI_CONTROL_PADS | PANEL_DATA_PADS);
+        port_levels |= sample.is_image ? BIT(LCD_PAD_LS) : 0;
+        port_levels |= sample.is_strobe_high ? BIT(LCD_PAD_GS) : 0;
+        port_levels |= (uint32_t) sample.data << LCD_PAD_LCDD8;
     }
 
-    uint32_t levels = (lcd_pads_get_driven_levels(s, cli_levels) & outputs) | (external & ~outputs);
-    return levels & lcd_pads_get_enabled_inputs(s);
-}
-
-static bool lcd_bypass_get_gpio_level(W218xState *s, uint32_t gpio) {
-    enum W218xGpioGroup group = gpio < W218X_GPIO_GROUP_PINS ? W218X_GPIO_GROUP_0 : W218X_GPIO_GROUP_16;
-
-    return (w218x_gpio_read(s, group) & BIT(gpio % W218X_GPIO_GROUP_PINS)) != 0;
+    uint32_t levels =
+        (lcd_pads_get_driven_levels(s, port_levels) & outputs) | (s->lcd_pads.released_levels & ~outputs);
+    return levels & lcd_pads_from_inputs(s->mm[W218X_LCD_PAD_IE / 4]);
 }
 
 static bool lcd_bypass_get_secondary_level(W218xState *s, uint32_t clibyp) {
@@ -148,7 +223,7 @@ static bool lcd_bypass_get_secondary_level(W218xState *s, uint32_t clibyp) {
     if ((clibyp & W218X_CLIBYP_CLIBYP_SEC_PIN) == W218X_CLIBYP_CLIBYP_SEC_PIN_AD2)
         return s->lcd_pads.ad2;
     if (pin >= BYPASS_SECONDARY_GPIO0 && pin < BYPASS_SECONDARY_GPIO0 + BYPASS_SECONDARY_GPIOS)
-        return lcd_bypass_get_gpio_level(s, pin - BYPASS_SECONDARY_GPIO0);
+        return w218x_gpio_get_input(s, pin - BYPASS_SECONDARY_GPIO0);
     return false;
 }
 
@@ -161,11 +236,11 @@ static bool lcd_bypass_get_control_level(W218xState *s) {
 
     switch ((clibyp & W218X_CLIBYP_CLIBYP_PIN) >> W218X_CLIBYP_CLIBYP_PIN_SHIFT) {
         case BYPASS_PIN_GPIO2:
-            return lcd_bypass_get_gpio_level(s, 2);
+            return w218x_gpio_get_input(s, 2);
         case BYPASS_PIN_GPIO18:
-            return lcd_bypass_get_gpio_level(s, 18);
+            return w218x_gpio_get_input(s, 18);
         case BYPASS_PIN_GPIO19:
-            return lcd_bypass_get_gpio_level(s, 19);
+            return w218x_gpio_get_input(s, 19);
         default:
             return false;
     }
@@ -187,14 +262,53 @@ static bool lcd_pads_are_bypassed(W218xState *s) {
     return (s->mm[W218X_CLIBYP / 4] & W218X_CLIBYP_CLIBYP_CLI_PORT_SELECT) && w218x_lcd_is_bypassed(s);
 }
 
-static void lcd_pad_drive(qemu_irq pad, uint32_t levels, uint32_t outputs, enum LcdPad bit) {
-    qemu_set_irq(pad, (outputs & BIT(bit)) ? extract32(levels, bit, 1) : PIN_NET_RELEASED);
+/* A clear bit turns the pull-up on. */
+static uint32_t lcd_pads_get_pull_ups(W218xState *s) {
+    return lcd_pads_from_inputs(~s->mm[W218X_MMREG_478 / 4]);
+}
+
+static uint32_t lcd_pads_get_pulled_low(W218xState *s) {
+    return lcd_pads_get_pull_downs(s) & ~lcd_pads_get_pull_ups(s);
+}
+
+static uint32_t lcd_pads_get_pulled_high(W218xState *s) {
+    return lcd_pads_get_pull_ups(s) & ~lcd_pads_get_pull_downs(s);
+}
+
+/* A released pad keeps its level without a pull resistor or with both. The net of a connected DCLK does it itself. */
+static void lcd_pads_update_released_levels(W218xState *s, uint32_t levels, uint32_t outputs) {
+    W218xLcdPads *pads = &s->lcd_pads;
+    uint32_t own_pads = pads->dclk_out ? ~BIT(LCD_PAD_DCLK) : UINT32_MAX;
+    uint32_t held = (pads->released_levels | lcd_pads_get_pulled_high(s)) & ~lcd_pads_get_pulled_low(s);
+    uint32_t kept = (levels & outputs) | (held & ~outputs);
+
+    pads->released_levels = (pads->released_levels & ~own_pads) | (kept & own_pads);
+}
+
+static void lcd_pad_drive(W218xState *s, qemu_irq line, uint32_t levels, uint32_t outputs, enum LcdPad pad) {
+    int level = PIN_NET_RELEASED;
+
+    if (outputs & BIT(pad)) {
+        level = extract32(levels, pad, 1);
+    } else if (lcd_pads_get_pulled_low(s) & BIT(pad)) {
+        level = PIN_NET_WEAK_LOW;
+    } else if (lcd_pads_get_pulled_high(s) & BIT(pad)) {
+        level = PIN_NET_WEAK_HIGH;
+    }
+    qemu_set_irq(line, level);
+}
+
+static void lcd_pads_read_panel(W218xState *s) {
+    uint32_t data = ssi_transfer(s->lcd_pads.cli_bus, 0) & 0xFF;
+
+    s->lcd_pads.released_levels = (s->lcd_pads.released_levels & ~PANEL_DATA_PADS) | (data << LCD_PAD_LCDD8);
 }
 
 void w218x_lcd_pads_update(W218xState *s) {
     W218xLcdPads *pads = &s->lcd_pads;
+    W218xCrtcSignals signals = w218x_crtc_get_idle_signals(s);
     uint32_t outputs = lcd_pads_get_outputs(s);
-    uint32_t levels = lcd_pads_get_driven_levels(s, lcd_pads_get_cli_idle_levels(s));
+    uint32_t levels = lcd_pads_get_driven_levels(s, lcd_pads_get_port_levels(s, &signals));
 
     if (lcd_pads_are_bypassed(s)) {
         outputs |= BIT(LCD_PAD_DCLK) | BIT(LCD_PAD_LS);
@@ -208,16 +322,17 @@ void w218x_lcd_pads_update(W218xState *s) {
     bool is_selected = (outputs & BIT(LCD_PAD_DCLK)) && !(levels & BIT(LCD_PAD_DCLK));
 
     pads->levels = driven;
-    lcd_pad_drive(pads->lcdd16_out, levels, outputs, LCD_PAD_LCDD16);
-    lcd_pad_drive(pads->dclk_out, levels, outputs, LCD_PAD_DCLK);
-    lcd_pad_drive(pads->ls_out, levels, outputs, LCD_PAD_LS);
-    lcd_pad_drive(pads->gclk_out, levels, outputs, LCD_PAD_GCLK);
-    lcd_pad_drive(pads->gs_out, levels, outputs, LCD_PAD_GS);
+    lcd_pads_update_released_levels(s, levels, outputs);
+    lcd_pad_drive(s, pads->lcdd16_out, levels, outputs, LCD_PAD_LCDD16);
+    lcd_pad_drive(s, pads->dclk_out, levels, outputs, LCD_PAD_DCLK);
+    lcd_pad_drive(s, pads->ls_out, levels, outputs, LCD_PAD_LS);
+    lcd_pad_drive(s, pads->gclk_out, levels, outputs, LCD_PAD_GCLK);
+    lcd_pad_drive(s, pads->gs_out, levels, outputs, LCD_PAD_GS);
 
     if (is_selected && (rising & BIT(LCD_PAD_GS)))
         ssi_transfer(pads->cli_bus, (driven & PANEL_DATA_PADS) >> LCD_PAD_LCDD8);
     if (is_selected && (falling & BIT(LCD_PAD_GCLK)))
-        pads->panel_data = ssi_transfer(pads->cli_bus, 0);
+        lcd_pads_read_panel(s);
 }
 
 /*
@@ -281,7 +396,9 @@ static void lcd_pads_handle_host_line(void *opaque, int _n, int level) {
 }
 
 static void lcd_pads_handle_dclk(void *opaque, int _n, int level) {
-    W218X(opaque)->lcd_pads.dclk_in = level != 0;
+    W218xLcdPads *pads = &W218X(opaque)->lcd_pads;
+
+    pads->released_levels = deposit32(pads->released_levels, LCD_PAD_DCLK, 1, level != 0);
 }
 
 static void lcd_pads_handle_ad0(void *opaque, int _n, int level) {
