@@ -26,6 +26,7 @@ static const Msm6250ChipModule msm6250_modules[] = {
     { "INTC",       "qcom-intc",        0x00000000, 0x84000240, NULL,               0 },
     { "UART1",      "qcom-uart",        0x00000000, 0x84000C00, msm6250_uart1_irqs, ARRAY_SIZE(msm6250_uart1_irqs) },
     { "UART2",      "qcom-uart",        0x00000000, 0x84000C80, msm6250_uart2_irqs, ARRAY_SIZE(msm6250_uart2_irqs) },
+    { "SBI",        "qcom-sbi",         0x00000000, 0x84000D00, NULL,               0 },
     { "UART3",      "qcom-uart",        0x00000000, 0x84000D40, msm6250_uart3_irqs, ARRAY_SIZE(msm6250_uart3_irqs) },
     { "CLK",        "qcom-clk",         0x00000000, 0x84001300, NULL,               0 },
     { "TIMETICK",   "qcom-timetick",    0x00000000, 0x8403F400, NULL,               0 },

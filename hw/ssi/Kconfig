@@ -2,6 +2,9 @@ config PL022
     bool
     select SSI
 
+config SBI_BUS
+    bool
+
 config SIFIVE_SPI
     bool
     select SSI

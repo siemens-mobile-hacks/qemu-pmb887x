@@ -5,10 +5,10 @@
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
+#include "hw/qcom/mod.h"
 #include "qemu/fifo32.h"
 #include "qemu/fifo8.h"
 #include "qemu/host-utils.h"
-#include "qemu/timer.h"
 #include "system/debug-channel.h"
 
 #include "regs.h"
@@ -23,24 +23,11 @@ OBJECT_DECLARE_SIMPLE_TYPE(QcomUart, QCOM_UART)
 /* A word of the RX FIFO holds the character and, above it, its error bits of SR. */
 #define UART_RX_ERRORS_SHIFT 8
 
-/* Counts cycles of the M/N counter and stops together with it. */
-typedef struct UartDelay UartDelay;
-
-struct UartDelay {
-    QEMUTimer *timer;
-    bool is_running;
-    uint64_t cycles;
-    uint32_t hz;
-    int64_t end_ns;
-};
-
 struct QcomUart {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
-    const MemoryRegionOps *io_ops;
-    void *io_opaque;
-    MemoryRegionOps stopped_ops;
     DebugChannel dbg;
+    QcomClockGate clock_gate;
     UARTBus uart;
     Clock *clock;
     qemu_irq irq;
@@ -52,7 +39,7 @@ struct QcomUart {
     bool is_cts_n_high;
 
     Fifo8 tx_fifo;
-    UartDelay tx_delay;
+    QcomCycleTimer tx_delay;
     uint8_t tx_char;
     uint32_t tx_baud;
     bool is_tx_enabled;
@@ -62,8 +49,8 @@ struct QcomUart {
     int64_t break_end_ns;
 
     Fifo32 rx_fifo;
-    UartDelay stale_delay;
-    UartDelay break_delay;
+    QcomCycleTimer stale_delay;
+    QcomCycleTimer break_delay;
     uint32_t rx_shift;
     bool is_rx_shift_full;
     bool is_rx_enabled;
@@ -95,33 +82,6 @@ static const uint16_t uart_sample_cycles[] = {
 };
 
 static const uint8_t uart_stop_samples[] = { 9, 16, 25, 32 };
-
-static void uart_delay_start(UartDelay *delay, int64_t start_ns, uint64_t cycles, uint32_t hz) {
-    delay->is_running = true;
-    delay->cycles = cycles;
-    delay->hz = hz;
-    if (!hz) {
-        timer_del(delay->timer);
-        return;
-    }
-    delay->end_ns = start_ns + muldiv64(cycles, NANOSECONDS_PER_SECOND, hz);
-    timer_mod_ns(delay->timer, delay->end_ns);
-}
-
-static void uart_delay_stop(UartDelay *delay) {
-    delay->is_running = false;
-    timer_del(delay->timer);
-}
-
-static void uart_delay_set_hz(UartDelay *delay, int64_t now_ns, uint32_t hz) {
-    if (!delay->is_running || delay->hz == hz)
-        return;
-
-    uint64_t cycles = delay->cycles;
-    if (delay->hz)
-        cycles = muldiv64(MAX(delay->end_ns - now_ns, 0), delay->hz, NANOSECONDS_PER_SECOND);
-    uart_delay_start(delay, now_ns, cycles, hz);
-}
 
 static hwaddr uart_get_clk_en_offset(QcomUart *p) {
     return p->has_usim ? UART_CLK_EN : UART_UART1_CLK_EN;
@@ -240,7 +200,8 @@ static void uart_start_tx(QcomUart *p, int64_t start_ns) {
     p->tx_char = fifo8_pop(&p->tx_fifo) & MAKE_64BIT_MASK(0, uart_get_char_bits(p));
     p->tx_baud = mn_hz / (sample_cycles * UART_SAMPLES_PER_BIT);
     p->is_tx_busy = true;
-    uart_delay_start(&p->tx_delay, MAX(start_ns, p->break_end_ns), uart_get_frame_samples(p) * sample_cycles, mn_hz);
+    qcom_cycle_timer_start(&p->tx_delay, MAX(start_ns, p->break_end_ns), uart_get_frame_samples(p) * sample_cycles,
+        mn_hz);
 }
 
 static void uart_start_stale_delay(QcomUart *p, int64_t start_ns) {
@@ -248,7 +209,7 @@ static void uart_start_stale_delay(QcomUart *p, int64_t start_ns) {
 
     if (!bits)
         return;
-    uart_delay_start(&p->stale_delay, start_ns, bits * UART_SAMPLES_PER_BIT * uart_get_rx_sample_cycles(p),
+    qcom_cycle_timer_start(&p->stale_delay, start_ns, bits * UART_SAMPLES_PER_BIT * uart_get_rx_sample_cycles(p),
         uart_get_mn_hz(p));
 }
 
@@ -292,7 +253,7 @@ static void uart_handle_tx_timer(void *opaque) {
     while (p->is_tx_busy && p->tx_delay.end_ns <= now_ns) {
         int64_t end_ns = p->tx_delay.end_ns;
 
-        uart_delay_stop(&p->tx_delay);
+        qcom_cycle_timer_stop(&p->tx_delay);
         p->is_tx_busy = false;
         uart_bus_send(&p->uart, p->tx_char, p->tx_baud, end_ns);
         if (uart_is_loopback(p))
@@ -305,7 +266,7 @@ static void uart_handle_tx_timer(void *opaque) {
 static void uart_handle_stale_timer(void *opaque) {
     QcomUart *p = opaque;
 
-    uart_delay_stop(&p->stale_delay);
+    qcom_cycle_timer_stop(&p->stale_delay);
     if (fifo32_num_used(&p->rx_fifo) <= (p->rfwr & UART_RFWR_RFW))
         p->latched_interrupts |= UART_ISR_RXSTALE;
     uart_update_outputs(p);
@@ -315,7 +276,7 @@ static void uart_handle_break_timer(void *opaque) {
     QcomUart *p = opaque;
     int64_t end_ns = p->break_delay.end_ns;
 
-    uart_delay_stop(&p->break_delay);
+    qcom_cycle_timer_stop(&p->break_delay);
     p->is_receiving_break = true;
     p->latched_interrupts |= UART_ISR_RXBREAK;
     uart_receive_char(p, 0, UART_SR_RX_BREAK, end_ns);
@@ -332,7 +293,7 @@ static bool uart_is_rx_line_low(QcomUart *p) {
 
 static void uart_update_break(QcomUart *p) {
     if (!p->is_rx_enabled || !uart_is_rx_line_low(p)) {
-        uart_delay_stop(&p->break_delay);
+        qcom_cycle_timer_stop(&p->break_delay);
         if (p->is_receiving_break && p->is_rx_enabled)
             p->latched_interrupts |= UART_ISR_RXBREAK;
         p->is_receiving_break = false;
@@ -340,7 +301,7 @@ static void uart_update_break(QcomUart *p) {
     }
     if (p->is_receiving_break || p->break_delay.is_running)
         return;
-    uart_delay_start(&p->break_delay, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
+    qcom_cycle_timer_start(&p->break_delay, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
         uart_get_frame_samples(p) * uart_get_rx_sample_cycles(p), uart_get_mn_hz(p));
 }
 
@@ -355,7 +316,7 @@ static uint8_t uart_read_rx_fifo(QcomUart *p) {
     }
 
     p->latched_interrupts &= ~UART_ISR_RXSTALE;
-    uart_delay_stop(&p->stale_delay);
+    qcom_cycle_timer_stop(&p->stale_delay);
     if (!fifo32_is_empty(&p->rx_fifo))
         uart_start_stale_delay(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 
@@ -380,8 +341,8 @@ static void uart_reset_receiver(QcomUart *p) {
     p->latched_status = 0;
     p->latched_interrupts &= ~(UART_ISR_RXSTALE | UART_ISR_RXBREAK);
     fifo32_reset(&p->rx_fifo);
-    uart_delay_stop(&p->stale_delay);
-    uart_delay_stop(&p->break_delay);
+    qcom_cycle_timer_stop(&p->stale_delay);
+    qcom_cycle_timer_stop(&p->break_delay);
 }
 
 static void uart_reset_transmitter(QcomUart *p) {
@@ -391,7 +352,7 @@ static void uart_reset_transmitter(QcomUart *p) {
     p->is_sending_break = false;
     p->break_end_ns = 0;
     fifo8_reset(&p->tx_fifo);
-    uart_delay_stop(&p->tx_delay);
+    qcom_cycle_timer_stop(&p->tx_delay);
 }
 
 /* The line stays high for at least one bit after a break. */
@@ -467,39 +428,16 @@ static void uart_update_rate(QcomUart *p) {
     int64_t now_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     uint32_t mn_hz = uart_get_mn_hz(p);
 
-    uart_delay_set_hz(&p->tx_delay, now_ns, mn_hz);
-    uart_delay_set_hz(&p->stale_delay, now_ns, mn_hz);
-    uart_delay_set_hz(&p->break_delay, now_ns, mn_hz);
+    qcom_cycle_timer_set_hz(&p->tx_delay, now_ns, mn_hz);
+    qcom_cycle_timer_set_hz(&p->stale_delay, now_ns, mn_hz);
+    qcom_cycle_timer_set_hz(&p->break_delay, now_ns, mn_hz);
     uart_start_tx(p, now_ns);
     uart_update_outputs(p);
     uart_bus_accept_input(&p->uart);
 }
 
-static MemTxResult uart_stopped_read(void *opaque, hwaddr addr, uint64_t *value, unsigned size, MemTxAttrs attrs) {
-    QcomUart *p = opaque;
-
-    if (addr == uart_get_clk_en_offset(p) && clock_get_hz(p->clock))
-        return p->io_ops->read_with_attrs(p->io_opaque, addr, value, size, attrs);
-    DEBUG_GUEST_ERROR(&p->dbg, "read of %02"HWADDR_PRIX" without the module clock\n", addr);
-    *value = 0;
-    return MEMTX_ERROR;
-}
-
-static MemTxResult uart_stopped_write(void *opaque, hwaddr addr, uint64_t value, unsigned size, MemTxAttrs attrs) {
-    QcomUart *p = opaque;
-
-    if (addr == uart_get_clk_en_offset(p) && clock_get_hz(p->clock))
-        return p->io_ops->write_with_attrs(p->io_opaque, addr, value, size, attrs);
-    DEBUG_GUEST_ERROR(&p->dbg, "write of %02"HWADDR_PRIX" = %08"PRIX64" without the module clock\n", addr, value);
-    return MEMTX_ERROR;
-}
-
 static void uart_update_clock(QcomUart *p) {
-    if (uart_is_clocked(p)) {
-        memory_region_set_ops(&p->mmio, p->io_ops, p->io_opaque);
-    } else {
-        memory_region_set_ops(&p->mmio, &p->stopped_ops, p);
-    }
+    qcom_clock_gate_set_open(&p->clock_gate, uart_is_clocked(p));
     uart_update_rate(p);
 }
 
@@ -697,9 +635,9 @@ static void uart_init(Object *obj) {
 
     fifo8_create(&p->tx_fifo, UART_FIFO_SIZE);
     fifo32_create(&p->rx_fifo, UART_FIFO_SIZE);
-    p->tx_delay.timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, uart_handle_tx_timer, p);
-    p->stale_delay.timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, uart_handle_stale_timer, p);
-    p->break_delay.timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, uart_handle_break_timer, p);
+    qcom_cycle_timer_init(&p->tx_delay, uart_handle_tx_timer, p);
+    qcom_cycle_timer_init(&p->stale_delay, uart_handle_stale_timer, p);
+    qcom_cycle_timer_init(&p->break_delay, uart_handle_break_timer, p);
 }
 
 static void uart_realize(DeviceState *dev, Error **_errp) {
@@ -707,20 +645,15 @@ static void uart_realize(DeviceState *dev, Error **_errp) {
 
     debug_channel_init_device_regs(&p->dbg, dev, &qcom_uart_debug_regs);
     debug_channel_attach_mr(&p->dbg, &p->mmio, 0);
-
-    p->io_ops = p->mmio.ops;
-    p->io_opaque = p->mmio.opaque;
-    p->stopped_ops = *p->io_ops;
-    p->stopped_ops.read_with_attrs = uart_stopped_read;
-    p->stopped_ops.write_with_attrs = uart_stopped_write;
+    qcom_clock_gate_init(&p->clock_gate, &p->dbg, &p->mmio, p->clock, uart_get_clk_en_offset(p));
 }
 
 static void uart_finalize(Object *obj) {
     QcomUart *p = QCOM_UART(obj);
 
-    timer_free(p->tx_delay.timer);
-    timer_free(p->stale_delay.timer);
-    timer_free(p->break_delay.timer);
+    qcom_cycle_timer_destroy(&p->tx_delay);
+    qcom_cycle_timer_destroy(&p->stale_delay);
+    qcom_cycle_timer_destroy(&p->break_delay);
     fifo8_destroy(&p->tx_fifo);
     fifo32_destroy(&p->rx_fifo);
 }

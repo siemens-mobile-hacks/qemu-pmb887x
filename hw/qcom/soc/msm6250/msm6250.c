@@ -169,6 +169,7 @@ static void soc_connect_clocks(Msm6250Soc *p) {
     qdev_connect_clock_in(soc_get_device(p, "NAND"), "HCLK", qdev_get_clock_out(clk, "HCLK"));
     for (size_t i = 0; MSM6250_UARTS[i]; i++)
         qdev_connect_clock_in(soc_get_device(p, MSM6250_UARTS[i]), "UART_CLK", qdev_get_clock_out(clk, "UART_CLK"));
+    qdev_connect_clock_in(soc_get_device(p, "SBI"), "SBI_CLK", qdev_get_clock_out(clk, "SBI_CLK"));
     qdev_connect_clock_in(soc_get_device(p, "TIMETICK"), "SLEEP_XTAL", p->sleep_xtal);
     qdev_connect_clock_in(soc_get_device(p, "SLEEP"), "SLEEP_XTAL", p->sleep_xtal);
 }

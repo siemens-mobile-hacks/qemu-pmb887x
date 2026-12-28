@@ -22,6 +22,7 @@ struct QcomClk {
     Clock *mclk;
     Clock *hclk;
     Clock *uart_clk;
+    Clock *sbi_clk;
 
     uint32_t pll0_mode;
     uint32_t pll0_lmn;
@@ -101,6 +102,10 @@ static uint64_t clk_get_uart_clk_hz(QcomClk *p) {
     return clock_get_hz(p->tcxo) >> ((p->uart_clk_sel & CLK_UART_CLK_SEL_DIVIDER) >> CLK_UART_CLK_SEL_DIVIDER_SHIFT);
 }
 
+static uint64_t clk_get_sbi_clk_hz(QcomClk *p) {
+    return (p->msm_clk_ena0 & CLK_MSM_CLK_ENA0_UART_SBI) ? clock_get_hz(p->tcxo) : 0;
+}
+
 static void clk_set_clock(QcomClk *p, Clock *clock, uint64_t hz) {
     if (clock_get_hz(clock) == hz)
         return;
@@ -115,6 +120,7 @@ static void clk_update_clocks(QcomClk *p) {
     clk_set_clock(p, p->mclk, mclk_hz);
     clk_set_clock(p, p->hclk, mclk_hz / hclk_divider);
     clk_set_clock(p, p->uart_clk, clk_get_uart_clk_hz(p));
+    clk_set_clock(p, p->sbi_clk, clk_get_sbi_clk_hz(p));
 }
 
 static void clk_apply_arm_clk(QcomClk *p) {
@@ -271,6 +277,7 @@ static void clk_init(Object *obj) {
     p->mclk = qdev_init_clock_out(dev, "MCLK");
     p->hclk = qdev_init_clock_out(dev, "HCLK");
     p->uart_clk = qdev_init_clock_out(dev, "UART_CLK");
+    p->sbi_clk = qdev_init_clock_out(dev, "SBI_CLK");
 }
 
 static void clk_realize(DeviceState *dev, Error **_errp) {
