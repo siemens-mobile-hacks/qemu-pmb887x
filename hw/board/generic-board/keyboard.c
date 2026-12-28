@@ -40,6 +40,7 @@ static const keyboard_key_t keyboard_map[] = {
 	{ "APP", Q_KEY_CODE_F10 },
 	{ "APP", Q_KEY_CODE_MENU },
 	{ "SHIFT", Q_KEY_CODE_F11 },
+	{ "VIDEO_CALL", Q_KEY_CODE_F12 },
 
 	{ "VOLUME_UP", Q_KEY_CODE_KP_ADD },
 	{ "VOLUME_DOWN", Q_KEY_CODE_KP_SUBTRACT },
