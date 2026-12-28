@@ -29,6 +29,7 @@ struct QcomClk {
     Clock *hkadc_clk;
     Clock *gsm_clk;
     Clock *chipx8;
+    Clock *mdsp_clk;
 
     uint32_t pll0_mode;
     uint32_t pll0_lmn;
@@ -43,6 +44,9 @@ struct QcomClk {
     bool is_arm_clk_off_armed;
     uint32_t hclk_div;
     uint32_t mdsp_clk_mn;
+    uint32_t mdsp_clk_div;
+    uint32_t applied_mdsp_clk_mn;
+    uint32_t applied_mdsp_clk_div;
     uint32_t msm_clk_ena0;
     uint32_t clk_en2;
     uint32_t unk108;
@@ -74,8 +78,8 @@ static uint64_t clk_get_pll_hz(QcomClk *p, uint32_t mode, uint32_t lmn) {
     return muldiv64(tcxo_hz, (l - 1) * n + m, n * pre_divider);
 }
 
-static uint64_t clk_get_arm_source_hz(QcomClk *p) {
-    switch (p->applied_arm_clk_div & CLK_ARM_CLK_DIV_SOURCE_A) {
+static uint64_t clk_get_core_source_hz(QcomClk *p, uint32_t div) {
+    switch (div & CLK_ARM_CLK_DIV_SOURCE_A) {
         case CLK_ARM_CLK_DIV_SOURCE_A_TCXO:
             return clock_get_hz(p->tcxo);
         case CLK_ARM_CLK_DIV_SOURCE_A_PLL0:
@@ -87,15 +91,15 @@ static uint64_t clk_get_arm_source_hz(QcomClk *p) {
     }
 }
 
-static uint64_t clk_get_mclk_hz(QcomClk *p) {
-    uint32_t div = p->applied_arm_clk_div;
+/* The clock settings of the ARM and of the modem DSP have the same register layout. */
+static uint64_t clk_get_core_hz(QcomClk *p, uint32_t mn, uint32_t div) {
     uint32_t divider = ((div & CLK_ARM_CLK_DIV_DIVIDER_A) >> CLK_ARM_CLK_DIV_DIVIDER_A_SHIFT) + 1;
-    uint64_t hz = clk_get_arm_source_hz(p) / divider;
+    uint64_t hz = clk_get_core_source_hz(p, div) / divider;
 
     if (!(div & CLK_ARM_CLK_DIV_MN_EN))
         return hz;
 
-    uint32_t m = (p->applied_arm_clk_mn & CLK_ARM_CLK_MN_M) >> CLK_ARM_CLK_MN_M_SHIFT;
+    uint32_t m = (mn & CLK_ARM_CLK_MN_M) >> CLK_ARM_CLK_MN_M_SHIFT;
     uint32_t n_minus_m = (~div & CLK_ARM_CLK_DIV_N_M_INV) >> CLK_ARM_CLK_DIV_N_M_INV_SHIFT;
     if (!m)
         return 0;
@@ -140,6 +144,12 @@ static uint64_t clk_get_chipx8_hz(QcomClk *p) {
     return clk_get_pll_hz(p, p->pll0_mode, p->pll0_lmn) / CLK_CHIPX8_DIVIDER;
 }
 
+static uint64_t clk_get_mdsp_clk_hz(QcomClk *p) {
+    if (!(p->msm_clk_ena0 & CLK_MSM_CLK_ENA0_MDSP))
+        return 0;
+    return clk_get_core_hz(p, p->applied_mdsp_clk_mn, p->applied_mdsp_clk_div);
+}
+
 static void clk_set_clock(QcomClk *p, Clock *clock, uint64_t hz) {
     if (clock_get_hz(clock) == hz)
         return;
@@ -148,7 +158,7 @@ static void clk_set_clock(QcomClk *p, Clock *clock, uint64_t hz) {
 }
 
 static void clk_update_clocks(QcomClk *p) {
-    uint64_t mclk_hz = clk_get_mclk_hz(p);
+    uint64_t mclk_hz = clk_get_core_hz(p, p->applied_arm_clk_mn, p->applied_arm_clk_div);
     uint32_t hclk_divider = ((p->hclk_div & CLK_HCLK_DIV_DIVIDER) >> CLK_HCLK_DIV_DIVIDER_SHIFT) + 1;
 
     clk_set_clock(p, p->mclk, mclk_hz);
@@ -158,11 +168,18 @@ static void clk_update_clocks(QcomClk *p) {
     clk_set_clock(p, p->hkadc_clk, clk_get_hkadc_clk_hz(p));
     clk_set_clock(p, p->gsm_clk, clk_get_gsm_clk_hz(p));
     clk_set_clock(p, p->chipx8, clk_get_chipx8_hz(p));
+    clk_set_clock(p, p->mdsp_clk, clk_get_mdsp_clk_hz(p));
 }
 
 static void clk_apply_arm_clk(QcomClk *p) {
     p->applied_arm_clk_mn = p->arm_clk_mn;
     p->applied_arm_clk_div = p->arm_clk_div;
+    clk_update_clocks(p);
+}
+
+static void clk_apply_mdsp_clk(QcomClk *p) {
+    p->applied_mdsp_clk_mn = p->mdsp_clk_mn;
+    p->applied_mdsp_clk_div = p->mdsp_clk_div;
     clk_update_clocks(p);
 }
 
@@ -200,6 +217,8 @@ static uint64_t clk_io_read(void *opaque, hwaddr addr, unsigned _size) {
             return p->hclk_div;
         case CLK_MDSP_CLK_MN:
             return p->mdsp_clk_mn;
+        case CLK_MDSP_CLK_DIV:
+            return p->mdsp_clk_div;
         case CLK_MSM_CLK_ENA0:
             return p->msm_clk_ena0;
         case CLK_CLK_EN2:
@@ -269,6 +288,13 @@ static void clk_io_write(void *opaque, hwaddr addr, uint64_t value, unsigned _si
         case CLK_MDSP_CLK_MN:
             p->mdsp_clk_mn = value;
             break;
+        case CLK_MDSP_CLK_DIV:
+            p->mdsp_clk_div = value;
+            break;
+        case CLK_MDSP_CLK_APPLY:
+            if (value & CLK_MDSP_CLK_APPLY_APPLY)
+                clk_apply_mdsp_clk(p);
+            break;
         case CLK_MSM_CLK_ENA0:
             p->msm_clk_ena0 = value;
             clk_update_clocks(p);
@@ -331,6 +357,7 @@ static void clk_init(Object *obj) {
     p->hkadc_clk = qdev_init_clock_out(dev, "HKADC_CLK");
     p->gsm_clk = qdev_init_clock_out(dev, "GSM_CLK");
     p->chipx8 = qdev_init_clock_out(dev, "CHIPX8");
+    p->mdsp_clk = qdev_init_clock_out(dev, "MDSP_CLK");
 }
 
 static void clk_realize(DeviceState *dev, Error **_errp) {
@@ -354,6 +381,9 @@ static void clk_reset(DeviceState *dev) {
     p->is_arm_clk_off_armed = false;
     p->hclk_div = 0;
     p->mdsp_clk_mn = 0;
+    p->mdsp_clk_div = 0;
+    p->applied_mdsp_clk_mn = 0;
+    p->applied_mdsp_clk_div = 0;
     p->msm_clk_ena0 = 0;
     p->clk_en2 = 0;
     p->unk108 = 0;

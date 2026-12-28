@@ -3,6 +3,8 @@
 
 static const int msm6250_gpio2_irqs[] = { 24 };
 
+static const int msm6250_mdsp_irqs[] = { 4, 5, 6, 7, 8, 9 };
+
 static const int msm6250_nand_irqs[] = { 33, 34 };
 
 static const int msm6250_stmr_irqs[] = { 12, 13, 14 };
@@ -21,6 +23,7 @@ static const int msm6250_uart3_irqs[] = { 19 };
 
 static const Msm6250ChipModule msm6250_modules[] = {
     { "GPIO2",      "qcom-gpio2",       0x00000000, 0x48000000, msm6250_gpio2_irqs,     ARRAY_SIZE(msm6250_gpio2_irqs) },
+    { "MDSP",       "qcom-mdsp",        0x00000000, 0x50000000, msm6250_mdsp_irqs,      ARRAY_SIZE(msm6250_mdsp_irqs) },
     { "EBI",        "qcom-ebi",         0x00000000, 0x60000000, NULL,                   0 },
     { "MPMC",       "pl172-mpmc",       0x07141172, 0x63800000, NULL,                   0 },
     { "NAND",       "qcom-nand",        0x00000000, 0x64000000, msm6250_nand_irqs,      ARRAY_SIZE(msm6250_nand_irqs) },
