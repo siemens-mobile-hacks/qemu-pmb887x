@@ -151,6 +151,11 @@ static const DebugRegField mcbsp_xcr1_fields[] = {
     {"XFRLEN1", MCBSP_XCR1_XFRLEN1, MCBSP_XCR1_XFRLEN1_SHIFT,   NULL,                               0},
 };
 
+static const DebugRegValue mcbsp_mcbsp_srgr2_clksm_values[] = {
+    {"CLKS",        MCBSP_SRGR2_CLKSM_CLKS},
+    {"INTERNAL",    MCBSP_SRGR2_CLKSM_INTERNAL},
+};
+
 static const DebugRegValue mcbsp_mcbsp_srgr2_clksp_values[] = {
     {"RISING",  MCBSP_SRGR2_CLKSP_RISING},
     {"FALLING", MCBSP_SRGR2_CLKSP_FALLING},
@@ -159,7 +164,7 @@ static const DebugRegValue mcbsp_mcbsp_srgr2_clksp_values[] = {
 static const DebugRegField mcbsp_srgr2_fields[] = {
     {"FPER",    MCBSP_SRGR2_FPER,   MCBSP_SRGR2_FPER_SHIFT,     NULL,                           0},
     {"FSGM",    MCBSP_SRGR2_FSGM,   MCBSP_SRGR2_FSGM_SHIFT,     NULL,                           0},
-    {"CLKSM",   MCBSP_SRGR2_CLKSM,  MCBSP_SRGR2_CLKSM_SHIFT,    NULL,                           0},
+    {"CLKSM",   MCBSP_SRGR2_CLKSM,  MCBSP_SRGR2_CLKSM_SHIFT,    mcbsp_mcbsp_srgr2_clksm_values, ARRAY_SIZE(mcbsp_mcbsp_srgr2_clksm_values)},
     {"CLKSP",   MCBSP_SRGR2_CLKSP,  MCBSP_SRGR2_CLKSP_SHIFT,    mcbsp_mcbsp_srgr2_clksp_values, ARRAY_SIZE(mcbsp_mcbsp_srgr2_clksp_values)},
     {"GSYNC",   MCBSP_SRGR2_GSYNC,  MCBSP_SRGR2_GSYNC_SHIFT,    NULL,                           0},
 };
@@ -329,6 +334,6 @@ static const DebugReg mcbsp_regs[] = {
 const DebugRegs ti_mcbsp_debug_regs = {
     .regs = mcbsp_regs,
     .count = ARRAY_SIZE(mcbsp_regs),
-    .reg_size = 4,
+    .reg_size = 2,
     .addr_digits = 8,
 };

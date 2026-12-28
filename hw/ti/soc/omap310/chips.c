@@ -1,12 +1,6 @@
 #include "qemu/osdep.h"
 #include "chip.h"
 
-static const int omap310_mcbsp1_irqs[] = { 44, 45 };
-
-static const int omap310_mcbsp3_irqs[] = { 42, 43 };
-
-static const int omap310_mcbsp2_irqs[] = { 4, 5, 63 };
-
 static const int omap310_microwire_irqs[] = { 34, 35 };
 
 static const int omap310_ih2_irqs[] = { 0 };
@@ -21,9 +15,15 @@ static const int omap310_mpuio_irqs[] = { 33, 37 };
 
 static const int omap310_camera_irqs[] = { 1 };
 
+static const int omap310_mcbsp1_irqs[] = { 44, 45 };
+
+static const int omap310_mcbsp3_irqs[] = { 42, 43 };
+
 static const int omap310_uart1_irqs[] = { 46 };
 
 static const int omap310_uart2_irqs[] = { 47 };
+
+static const int omap310_mcbsp2_irqs[] = { 4, 5, 63 };
 
 static const int omap310_i2c_irqs[] = { 36 };
 
@@ -48,9 +48,6 @@ static const int omap310_wdt_irqs[] = { 27 };
 static const int omap310_dma_irqs[] = { 19, 20, 21, 22, 23, 24, 25 };
 
 static const Omap310ChipModule omap310_modules[] = {
-    { "MCBSP1",             "ti-mcbsp",             0xE1011800, "",             omap310_mcbsp1_irqs,    ARRAY_SIZE(omap310_mcbsp1_irqs) },
-    { "MCBSP3",             "ti-mcbsp",             0xE1017000, "",             omap310_mcbsp3_irqs,    ARRAY_SIZE(omap310_mcbsp3_irqs) },
-    { "MCBSP2",             "ti-mcbsp",             0xFFFB1000, "",             omap310_mcbsp2_irqs,    ARRAY_SIZE(omap310_mcbsp2_irqs) },
     { "MICROWIRE",          "ti-microwire",         0xFFFB3000, "",             omap310_microwire_irqs, ARRAY_SIZE(omap310_microwire_irqs) },
     { "UART_TIPB_SWITCH",   "ti-uart-tipb-switch",  0xFFFBC800, "",             NULL,                   0 },
     { "IH2",                "ti-ih",                0xFFFE0000, "",             omap310_ih2_irqs,       ARRAY_SIZE(omap310_ih2_irqs) },
@@ -63,9 +60,12 @@ static const Omap310ChipModule omap310_modules[] = {
     { "IH1",                "ti-ih",                0xFFFECB00, "",             NULL,                   0 },
     { "DPLL1",              "ti-dpll",              0xFFFECF00, "",             NULL,                   0 },
     { "DSP_CLKM",           "ti-dsp-clkm",          0xE1008000, "",             NULL,                   0 },
+    { "MCBSP1",             "ti-mcbsp",             0xE1011800, "",             omap310_mcbsp1_irqs,    ARRAY_SIZE(omap310_mcbsp1_irqs) },
+    { "MCBSP3",             "ti-mcbsp",             0xE1017000, "",             omap310_mcbsp3_irqs,    ARRAY_SIZE(omap310_mcbsp3_irqs) },
     { "CLKM",               "ti-clkm",              0xFFFECE00, "",             NULL,                   0 },
     { "UART1",              "ti-uart",              0xFFFB0000, "",             omap310_uart1_irqs,     ARRAY_SIZE(omap310_uart1_irqs) },
     { "UART2",              "ti-uart",              0xFFFB0800, "",             omap310_uart2_irqs,     ARRAY_SIZE(omap310_uart2_irqs) },
+    { "MCBSP2",             "ti-mcbsp",             0xFFFB1000, "",             omap310_mcbsp2_irqs,    ARRAY_SIZE(omap310_mcbsp2_irqs) },
     { "I2C",                "ti-i2c",               0xFFFB3800, "",             omap310_i2c_irqs,       ARRAY_SIZE(omap310_i2c_irqs) },
     { "MMC",                "ti-mmc",               0xFFFB7800, "",             omap310_mmc_irqs,       ARRAY_SIZE(omap310_mmc_irqs) },
     { "TIMER32K",           "ti-timer32k",          0xFFFB9000, "",             omap310_timer32k_irqs,  ARRAY_SIZE(omap310_timer32k_irqs) },
@@ -602,6 +602,12 @@ static const Omap310ChipMmio omap310_mmio[] = {
 
 static const Omap310ChipWire omap310_wires[] = {
     { OMAP310_CHIP_CONNECT, "CPU",              "standby-wfi",      0,  "CLKM",             "STANDBYWFI",       0 },
+    { OMAP310_CHIP_CONNECT, "MCBSP1",           "DMA_TX",           0,  "DMA",              "DMA_REQ",          8 },
+    { OMAP310_CHIP_CONNECT, "MCBSP1",           "DMA_RX",           0,  "DMA",              "DMA_REQ",          9 },
+    { OMAP310_CHIP_CONNECT, "MCBSP3",           "DMA_TX",           0,  "DMA",              "DMA_REQ",          10 },
+    { OMAP310_CHIP_CONNECT, "MCBSP3",           "DMA_RX",           0,  "DMA",              "DMA_REQ",          11 },
+    { OMAP310_CHIP_CONNECT, "MCBSP2",           "DMA_TX",           0,  "DMA",              "DMA_REQ",          16 },
+    { OMAP310_CHIP_CONNECT, "MCBSP2",           "DMA_RX",           0,  "DMA",              "DMA_REQ",          17 },
     { OMAP310_CHIP_CONNECT, "UART_TIPB_SWITCH", "MPU_LOCK",         0,  "UART1",            "MPU_LOCK",         0 },
     { OMAP310_CHIP_CONNECT, "UART_TIPB_SWITCH", "MPU_LOCK",         1,  "UART2",            "MPU_LOCK",         0 },
     { OMAP310_CHIP_CONNECT, "UART_TIPB_SWITCH", "MPU_LOCK",         2,  "UART3",            "MPU_LOCK",         0 },
@@ -680,6 +686,9 @@ static const Omap310ChipWire omap310_wires[] = {
     { OMAP310_CHIP_CLOCK,   "DSP_CLKM",         "DSPXOR_CK",        0,  "UART3",            "CLKIN_DSP",        0 },
     { OMAP310_CHIP_CLOCK,   "DSP_CLKM",         "DSPXOR_CK",        0,  "MCBSP1",           "TIPB_CK",          0 },
     { OMAP310_CHIP_CLOCK,   "DSP_CLKM",         "DSPXOR_CK",        0,  "MCBSP3",           "TIPB_CK",          0 },
+    { OMAP310_CHIP_CLOCK,   "DSP_CLKM",         "DSPXOR_CK",        0,  "MCBSP1",           "clk",              0 },
+    { OMAP310_CHIP_CLOCK,   "CLKM",             "MPUPER_CK",        0,  "MCBSP2",           "clk",              0 },
+    { OMAP310_CHIP_CLOCK,   "DSP_CLKM",         "DSPXOR_CK",        0,  "MCBSP3",           "clk",              0 },
     { OMAP310_CHIP_CLOCK,   "ULPD",             "CLK32K",           0,  "TIMER32K",         "clk",              0 },
     { OMAP310_CHIP_CLOCK,   "ULPD",             "CLK32K",           0,  "MPUIO",            "clk",              0 },
     { OMAP310_CHIP_CLOCK,   "ULPD",             "CLK32K",           0,  "RTC",              "clk",              0 },

@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "qemu/host-utils.h"
+#include "qemu/timer.h"
 #include "hw/core/irq.h"
 #include "hw/core/pin-net.h"
+#include "hw/core/qdev-clock.h"
 #include "hw/core/sysbus.h"
 #include "hw/ti/tipb.h"
 #include "system/debug-channel.h"
@@ -11,11 +14,21 @@
 #define TYPE_TI_MCBSP "ti-mcbsp"
 OBJECT_DECLARE_SIMPLE_TYPE(TiMcbsp, TI_MCBSP)
 
-#define MCBSP_INTERRUPTS 3
 #define MCBSP_REGS (MCBSP_IO_SIZE / 2)
 /* SPRU592E Figure 12-6: SRGR1.CLKGDV and SRGR2.CLKSM reset to 1. */
 #define MCBSP_SRGR1_RESET 0x0001
 #define MCBSP_SRGR2_RESET 0x2000
+/* SPRU592E section 4.2: DRR, RBR and RSR hold three received words before one is lost. */
+#define MCBSP_RX_WORDS 3
+#define MCBSP_MAX_PHASES 2
+#define MCBSP_NO_EVENT UINT64_MAX
+
+enum McbspInterrupt {
+    MCBSP_INTERRUPT_TX,
+    MCBSP_INTERRUPT_RX,
+    MCBSP_INTERRUPT_RX_OVERFLOW,
+    MCBSP_INTERRUPTS,
+};
 
 enum McbspPin {
     MCBSP_PIN_CLKX,
@@ -45,18 +58,59 @@ struct TiMcbspLine {
     enum McbspPin pin;
 };
 
+typedef struct McbspFormat McbspFormat;
+
+/* The frame that XCR1 and XCR2, or RCR1 and RCR2 with the same layout, describe. */
+struct McbspFormat {
+    uint32_t words[MCBSP_MAX_PHASES];
+    uint32_t word_bits[MCBSP_MAX_PHASES];
+    uint32_t data_delay;
+    bool is_sync_ignored;
+};
+
+typedef struct McbspShifter McbspShifter;
+
+/* The transmitter or the receiver; its events are counted in CLKG cycles. */
+struct McbspShifter {
+    bool is_in_frame;
+    uint32_t word;
+    uint64_t word_end;
+    bool is_framed_by_fsg;
+    uint64_t next_frame;
+};
+
 struct TiMcbsp {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
     TiTipbPort tipb;
+    Clock *clk;
     qemu_irq interrupts[MCBSP_INTERRUPTS];
+    qemu_irq dma_tx;
+    qemu_irq dma_rx;
     qemu_irq pins[MCBSP_PINS];
     TiMcbspLine inputs[MCBSP_PINS];
 
     uint16_t regs[MCBSP_REGS];
     uint8_t pin_levels;
     bool is_held_in_reset;
+
+    QEMUTimer timer;
+    uint64_t srg_hz;
+    uint32_t srg_divider;
+    int64_t epoch_ns;
+    uint64_t epoch_cycle;
+
+    McbspShifter tx;
+    uint32_t xsr;
+    bool is_xsr_waiting;
+    /* The last bits on DX; bit 0 ends at cycle dx_end. */
+    uint64_t dx_bits;
+    uint64_t dx_end;
+
+    McbspShifter rx;
+    uint32_t rx_words[MCBSP_RX_WORDS];
+    uint32_t rx_count;
 };
 
 /* SPRU592E section 9.1: the transmitter pins are general-purpose I/O while XRST = 0 and XIOEN = 1. */
@@ -120,15 +174,421 @@ static uint16_t mcbsp_read_pcr(TiMcbsp *p) {
     return pcr;
 }
 
+static McbspFormat mcbsp_get_format(uint16_t control1, uint16_t control2) {
+    /* SPRU592E Table 12-5: codes 6 and 7 are reserved. */
+    static const uint8_t WORD_BITS[] = { 8, 12, 16, 20, 24, 32, 32, 32 };
+
+    return (McbspFormat) {
+        .words = {
+            ((control1 & MCBSP_XCR1_XFRLEN1) >> MCBSP_XCR1_XFRLEN1_SHIFT) + 1,
+            (control2 & MCBSP_XCR2_XPHASE) ? ((control2 & MCBSP_XCR2_XFRLEN2) >> MCBSP_XCR2_XFRLEN2_SHIFT) + 1 : 0,
+        },
+        .word_bits = {
+            WORD_BITS[(control1 & MCBSP_XCR1_XWDLEN1) >> MCBSP_XCR1_XWDLEN1_SHIFT],
+            WORD_BITS[(control2 & MCBSP_XCR2_XWDLEN2) >> MCBSP_XCR2_XWDLEN2_SHIFT],
+        },
+        .data_delay = control2 & MCBSP_XCR2_XDATDLY,
+        .is_sync_ignored = control2 & MCBSP_XCR2_XFIG,
+    };
+}
+
+static McbspFormat mcbsp_get_tx_format(TiMcbsp *p) {
+    return mcbsp_get_format(p->regs[MCBSP_XCR1 / 2], p->regs[MCBSP_XCR2 / 2]);
+}
+
+static McbspFormat mcbsp_get_rx_format(TiMcbsp *p) {
+    return mcbsp_get_format(p->regs[MCBSP_RCR1 / 2], p->regs[MCBSP_RCR2 / 2]);
+}
+
+static uint32_t mcbsp_get_word_bits(const McbspFormat *format, uint32_t word) {
+    return format->word_bits[word < format->words[0] ? 0 : 1];
+}
+
+static bool mcbsp_is_last_word(const McbspFormat *format, uint32_t word) {
+    return word + 1 >= format->words[0] + format->words[1];
+}
+
+static bool mcbsp_is_tx_running(TiMcbsp *p) {
+    return p->regs[MCBSP_SPCR2 / 2] & MCBSP_SPCR2_XRST;
+}
+
+static bool mcbsp_is_rx_running(TiMcbsp *p) {
+    return p->regs[MCBSP_SPCR1 / 2] & MCBSP_SPCR1_RRST;
+}
+
+/* SPRU592E Tables 8-18 and 8-21: FSX and CLKX come from the port itself; nothing on the pins clocks the port. */
+static bool mcbsp_is_tx_master(TiMcbsp *p) {
+    uint16_t internal = MCBSP_PCR0_FSXM | MCBSP_PCR0_CLKXM;
+    return (p->regs[MCBSP_PCR0 / 2] & internal) == internal;
+}
+
+static bool mcbsp_is_fsg_running(TiMcbsp *p) {
+    uint16_t enables = MCBSP_SPCR2_GRST | MCBSP_SPCR2_FRST;
+    return (p->regs[MCBSP_SPCR2 / 2] & enables) == enables;
+}
+
+static bool mcbsp_is_tx_framed_by_fsg(TiMcbsp *p) {
+    return mcbsp_is_tx_master(p) && (p->regs[MCBSP_SRGR2 / 2] & MCBSP_SRGR2_FSGM);
+}
+
+/* SPRU592E section 7.5: digital loopback runs the receiver from DX, FSX and CLKX. */
+static bool mcbsp_is_loopback(TiMcbsp *p) {
+    return p->regs[MCBSP_SPCR1 / 2] & MCBSP_SPCR1_DLB;
+}
+
+static bool mcbsp_is_rx_framed_by_fsg(TiMcbsp *p) {
+    uint16_t internal = MCBSP_PCR0_FSRM | MCBSP_PCR0_CLKRM;
+
+    if (mcbsp_is_loopback(p))
+        return mcbsp_is_tx_framed_by_fsg(p);
+    return (p->regs[MCBSP_PCR0 / 2] & internal) == internal;
+}
+
+static uint32_t mcbsp_get_frame_period(TiMcbsp *p) {
+    return (p->regs[MCBSP_SRGR2 / 2] & MCBSP_SRGR2_FPER) + 1;
+}
+
+static int64_t mcbsp_cycle_to_ns(TiMcbsp *p, uint64_t cycle) {
+    uint64_t input_cycles = (cycle - p->epoch_cycle) * p->srg_divider;
+    return p->epoch_ns + muldiv64_round_up(input_cycles, NANOSECONDS_PER_SECOND, p->srg_hz);
+}
+
+static uint64_t mcbsp_get_cycle(TiMcbsp *p) {
+    if (!p->srg_hz)
+        return p->epoch_cycle;
+    int64_t elapsed_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - p->epoch_ns;
+    return p->epoch_cycle + muldiv64(elapsed_ns, p->srg_hz, NANOSECONDS_PER_SECOND) / p->srg_divider;
+}
+
+static uint64_t mcbsp_get_next_event(TiMcbsp *p) {
+    uint64_t cycle = MIN(p->tx.next_frame, p->rx.next_frame);
+
+    if (p->tx.is_in_frame)
+        cycle = MIN(cycle, p->tx.word_end);
+    if (p->rx.is_in_frame)
+        cycle = MIN(cycle, p->rx.word_end);
+    return cycle;
+}
+
+static void mcbsp_arm(TiMcbsp *p) {
+    uint64_t cycle = mcbsp_get_next_event(p);
+
+    if (cycle == MCBSP_NO_EVENT || !p->srg_hz) {
+        timer_del(&p->timer);
+        return;
+    }
+    timer_mod_ns(&p->timer, mcbsp_cycle_to_ns(p, cycle));
+}
+
+static void mcbsp_interrupt_tx(TiMcbsp *p, uint16_t mode) {
+    if ((p->regs[MCBSP_SPCR2 / 2] & MCBSP_SPCR2_XINTM) == mode)
+        qemu_irq_pulse(p->interrupts[MCBSP_INTERRUPT_TX]);
+}
+
+static void mcbsp_interrupt_rx(TiMcbsp *p, uint16_t mode) {
+    if ((p->regs[MCBSP_SPCR1 / 2] & MCBSP_SPCR1_RINTM) == mode)
+        qemu_irq_pulse(p->interrupts[MCBSP_INTERRUPT_RX]);
+}
+
+/* SPRU592E Table 2-2: XRDY requests the next word from the DMA controller, RRDY offers it a received one. */
+static void mcbsp_set_xrdy(TiMcbsp *p, bool is_ready) {
+    p->regs[MCBSP_SPCR2 / 2] &= ~MCBSP_SPCR2_XRDY;
+    if (is_ready) {
+        p->regs[MCBSP_SPCR2 / 2] |= MCBSP_SPCR2_XRDY;
+        mcbsp_interrupt_tx(p, MCBSP_SPCR2_XINTM_XRDY);
+    }
+    qemu_set_irq(p->dma_tx, is_ready);
+}
+
+static void mcbsp_set_rrdy(TiMcbsp *p, bool is_ready) {
+    p->regs[MCBSP_SPCR1 / 2] &= ~MCBSP_SPCR1_RRDY;
+    if (is_ready) {
+        p->regs[MCBSP_SPCR1 / 2] |= MCBSP_SPCR1_RRDY;
+        mcbsp_interrupt_rx(p, MCBSP_SPCR1_RINTM_RRDY);
+    }
+    qemu_set_irq(p->dma_rx, is_ready);
+}
+
+/* SPRU592E section 2.6: with FSGM = 0 the copy makes the port send a frame. */
+static void mcbsp_load_xsr(TiMcbsp *p, uint64_t cycle) {
+    p->xsr = (p->regs[MCBSP_DXR2 / 2] << 16) | p->regs[MCBSP_DXR1 / 2];
+    p->is_xsr_waiting = true;
+    p->regs[MCBSP_SPCR2 / 2] |= MCBSP_SPCR2_XEMPTY;
+    if (mcbsp_is_tx_master(p) && !mcbsp_is_tx_framed_by_fsg(p) && !p->tx.is_in_frame) {
+        p->tx.next_frame = cycle + 1 + mcbsp_get_tx_format(p).data_delay;
+        if (mcbsp_is_loopback(p))
+            p->rx.next_frame = cycle + 1 + mcbsp_get_rx_format(p).data_delay;
+    }
+    mcbsp_set_xrdy(p, true);
+}
+
+static void mcbsp_write_dxr1(TiMcbsp *p, uint16_t value) {
+    p->regs[MCBSP_DXR1 / 2] = value;
+    if (!mcbsp_is_tx_running(p))
+        return;
+    mcbsp_set_xrdy(p, false);
+    if (!p->is_xsr_waiting && !p->tx.is_in_frame) {
+        mcbsp_load_xsr(p, mcbsp_get_cycle(p));
+        mcbsp_arm(p);
+    }
+}
+
+/* The bits that DX carried up to a cycle, the last one in bit 0. */
+static uint64_t mcbsp_get_dx_bits(TiMcbsp *p, uint64_t cycle) {
+    uint64_t distance = cycle > p->dx_end ? cycle - p->dx_end : p->dx_end - cycle;
+
+    if (distance >= 64)
+        return 0;
+    return cycle > p->dx_end ? p->dx_bits << distance : p->dx_bits >> distance;
+}
+
+/* SPRU592E section 4.5: without a new word in DXR the transmitter repeats the old one. */
+static void mcbsp_start_tx_word(TiMcbsp *p, const McbspFormat *format, uint64_t cycle) {
+    uint32_t bits = mcbsp_get_word_bits(format, p->tx.word);
+
+    p->is_xsr_waiting = false;
+    p->tx.word_end = cycle + bits;
+    p->dx_bits = (mcbsp_get_dx_bits(p, cycle) << bits) | extract32(p->xsr, 0, bits);
+    p->dx_end = p->tx.word_end;
+}
+
+static void mcbsp_finish_tx_word(TiMcbsp *p, uint64_t cycle) {
+    McbspFormat format = mcbsp_get_tx_format(p);
+    bool is_frame_end = mcbsp_is_last_word(&format, p->tx.word);
+
+    p->tx.is_in_frame = !is_frame_end;
+    p->tx.word++;
+    if (p->regs[MCBSP_SPCR2 / 2] & MCBSP_SPCR2_XRDY) {
+        p->regs[MCBSP_SPCR2 / 2] &= ~MCBSP_SPCR2_XEMPTY;
+    } else {
+        mcbsp_load_xsr(p, cycle);
+    }
+    if (!is_frame_end)
+        mcbsp_start_tx_word(p, &format, cycle);
+}
+
+/* SPRU592E Table 7-16 and Table 7-17 */
+static uint32_t mcbsp_justify(TiMcbsp *p, uint32_t value, uint32_t bits) {
+    uint32_t register_bits = bits > 16 ? 32 : 16;
+
+    switch (p->regs[MCBSP_SPCR1 / 2] & MCBSP_SPCR1_RJUST) {
+        case MCBSP_SPCR1_RJUST_RIGHT_SIGN:
+            return sextract32(value, 0, bits);
+        case MCBSP_SPCR1_RJUST_LEFT_ZERO:
+            return value << (register_bits - bits);
+        default:
+            return value;
+    }
+}
+
+/* SPRU592E section 4.2: a word that finds DRR, RBR and RSR full replaces the one in RSR. */
+static void mcbsp_receive_word(TiMcbsp *p, uint32_t value) {
+    if (p->rx_count == MCBSP_RX_WORDS) {
+        p->rx_words[MCBSP_RX_WORDS - 1] = value;
+        return;
+    }
+    p->rx_words[p->rx_count++] = value;
+    if (p->rx_count == 1)
+        mcbsp_set_rrdy(p, true);
+    if (p->rx_count == MCBSP_RX_WORDS) {
+        p->regs[MCBSP_SPCR1 / 2] |= MCBSP_SPCR1_RFULL;
+        qemu_irq_pulse(p->interrupts[MCBSP_INTERRUPT_RX_OVERFLOW]);
+    }
+}
+
+static uint16_t mcbsp_read_drr1(TiMcbsp *p) {
+    uint16_t value = p->rx_words[0];
+
+    if (!p->rx_count)
+        return value;
+    p->rx_count--;
+    p->regs[MCBSP_SPCR1 / 2] &= ~MCBSP_SPCR1_RFULL;
+    mcbsp_set_rrdy(p, false);
+    if (p->rx_count) {
+        memmove(&p->rx_words[0], &p->rx_words[1], p->rx_count * sizeof(p->rx_words[0]));
+        mcbsp_set_rrdy(p, true);
+    }
+    return value;
+}
+
+static void mcbsp_finish_rx_word(TiMcbsp *p, uint64_t cycle) {
+    McbspFormat format = mcbsp_get_rx_format(p);
+    uint32_t bits = mcbsp_get_word_bits(&format, p->rx.word);
+    uint64_t line = extract32(p->pin_levels, MCBSP_PIN_DR, 1) ? UINT64_MAX : 0;
+
+    if (mcbsp_is_loopback(p))
+        line = mcbsp_get_dx_bits(p, cycle);
+    if (mcbsp_is_last_word(&format, p->rx.word)) {
+        p->rx.is_in_frame = false;
+    } else {
+        p->rx.word++;
+        p->rx.word_end = cycle + mcbsp_get_word_bits(&format, p->rx.word);
+    }
+    mcbsp_receive_word(p, mcbsp_justify(p, extract64(line, 0, bits), bits));
+}
+
+/* SPRU592E section 4.3: a frame sync inside a frame is an error that starts the frame again, unless RFIG = 1. */
+static void mcbsp_start_rx_frame(TiMcbsp *p, uint64_t cycle) {
+    McbspFormat format = mcbsp_get_rx_format(p);
+
+    mcbsp_interrupt_rx(p, MCBSP_SPCR1_RINTM_NEW_FRAME);
+    if (!mcbsp_is_rx_running(p) || (p->rx.is_in_frame && format.is_sync_ignored))
+        return;
+    if (p->rx.is_in_frame) {
+        p->regs[MCBSP_SPCR1 / 2] |= MCBSP_SPCR1_RSYNCERR;
+        mcbsp_interrupt_rx(p, MCBSP_SPCR1_RINTM_RSYNCERR);
+    }
+    p->rx.is_in_frame = true;
+    p->rx.word = 0;
+    p->rx.word_end = cycle + mcbsp_get_word_bits(&format, 0);
+}
+
+/* SPRU592E section 4.6: the same for the transmitter, which sends the interrupted word again. */
+static void mcbsp_start_tx_frame(TiMcbsp *p, uint64_t cycle) {
+    McbspFormat format = mcbsp_get_tx_format(p);
+
+    mcbsp_interrupt_tx(p, MCBSP_SPCR2_XINTM_NEW_FRAME);
+    if (!mcbsp_is_tx_running(p) || (p->tx.is_in_frame && format.is_sync_ignored))
+        return;
+    if (p->tx.is_in_frame) {
+        p->regs[MCBSP_SPCR2 / 2] |= MCBSP_SPCR2_XSYNCERR;
+        mcbsp_interrupt_tx(p, MCBSP_SPCR2_XINTM_XSYNCERR);
+    }
+    p->tx.is_in_frame = true;
+    p->tx.word = 0;
+    mcbsp_start_tx_word(p, &format, cycle);
+}
+
+/* The words that end at a cycle leave the shifters before the frame that starts at it. */
+static void mcbsp_handle_event(TiMcbsp *p, uint64_t cycle) {
+    if (p->tx.is_in_frame && p->tx.word_end == cycle)
+        mcbsp_finish_tx_word(p, cycle);
+    if (p->rx.is_in_frame && p->rx.word_end == cycle)
+        mcbsp_finish_rx_word(p, cycle);
+    if (p->tx.next_frame == cycle) {
+        p->tx.next_frame = p->tx.is_framed_by_fsg ? cycle + mcbsp_get_frame_period(p) : MCBSP_NO_EVENT;
+        mcbsp_start_tx_frame(p, cycle);
+    }
+    if (p->rx.next_frame == cycle) {
+        p->rx.next_frame = p->rx.is_framed_by_fsg ? cycle + mcbsp_get_frame_period(p) : MCBSP_NO_EVENT;
+        mcbsp_start_rx_frame(p, cycle);
+    }
+}
+
+static void mcbsp_handle_timer(void *opaque) {
+    TiMcbsp *p = opaque;
+
+    mcbsp_handle_event(p, mcbsp_get_next_event(p));
+    mcbsp_arm(p);
+}
+
+/* SPRU592E section 3.5: without the internal clock the generator runs from CLKS, CLKR or CLKX, which nothing drives. */
+static uint64_t mcbsp_get_srg_input_hz(TiMcbsp *p) {
+    if (!(p->regs[MCBSP_SPCR2 / 2] & MCBSP_SPCR2_GRST))
+        return 0;
+    if ((p->regs[MCBSP_PCR0 / 2] & MCBSP_PCR0_SCLKME) || !(p->regs[MCBSP_SRGR2 / 2] & MCBSP_SRGR2_CLKSM))
+        return 0;
+    return clock_get_hz(p->clk);
+}
+
+static void mcbsp_update_srg_clock(TiMcbsp *p) {
+    uint64_t hz = mcbsp_get_srg_input_hz(p);
+    uint32_t divider = (p->regs[MCBSP_SRGR1 / 2] & MCBSP_SRGR1_CLKGDV) + 1;
+
+    if (p->srg_hz == hz && p->srg_divider == divider)
+        return;
+    /* An event that is due but not handled yet stays ahead of the new epoch. */
+    p->epoch_cycle = MIN(mcbsp_get_cycle(p), mcbsp_get_next_event(p));
+    p->epoch_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    p->srg_hz = hz;
+    p->srg_divider = divider;
+    DEBUG_LOG(&p->dbg, "CLKG %"PRIu64" / %u Hz\n", hz, divider);
+}
+
+/* SPRU592E section 3.5: the first FSG pulse comes FPER + 1 cycles after FRST = 1. */
+static void mcbsp_set_framed_by_fsg(TiMcbsp *p, McbspShifter *shifter, bool is_framed, uint32_t data_delay) {
+    if (shifter->is_framed_by_fsg == is_framed)
+        return;
+    shifter->is_framed_by_fsg = is_framed;
+    shifter->next_frame = MCBSP_NO_EVENT;
+    if (is_framed)
+        shifter->next_frame = mcbsp_get_cycle(p) + mcbsp_get_frame_period(p) + data_delay;
+}
+
+static void mcbsp_update_fsg(TiMcbsp *p) {
+    bool is_running = mcbsp_is_fsg_running(p);
+
+    mcbsp_set_framed_by_fsg(p, &p->tx, is_running && mcbsp_is_tx_framed_by_fsg(p),
+        mcbsp_get_tx_format(p).data_delay);
+    mcbsp_set_framed_by_fsg(p, &p->rx, is_running && mcbsp_is_rx_framed_by_fsg(p),
+        mcbsp_get_rx_format(p).data_delay);
+}
+
+static void mcbsp_update_serial(TiMcbsp *p) {
+    mcbsp_update_srg_clock(p);
+    mcbsp_update_fsg(p);
+    mcbsp_arm(p);
+}
+
+static void mcbsp_handle_clock(void *opaque, ClockEvent _event) {
+    mcbsp_update_serial(opaque);
+}
+
+static void mcbsp_stop_tx(TiMcbsp *p) {
+    p->tx.is_in_frame = false;
+    if (!p->tx.is_framed_by_fsg)
+        p->tx.next_frame = MCBSP_NO_EVENT;
+    if (!p->rx.is_framed_by_fsg)
+        p->rx.next_frame = MCBSP_NO_EVENT;
+    p->is_xsr_waiting = false;
+    p->xsr = 0;
+    p->regs[MCBSP_SPCR2 / 2] &= ~(MCBSP_SPCR2_XEMPTY | MCBSP_SPCR2_XSYNCERR);
+    mcbsp_set_xrdy(p, false);
+}
+
+static void mcbsp_stop_rx(TiMcbsp *p) {
+    p->rx.is_in_frame = false;
+    p->rx_count = 0;
+    p->regs[MCBSP_SPCR1 / 2] &= ~(MCBSP_SPCR1_RFULL | MCBSP_SPCR1_RSYNCERR);
+    mcbsp_set_rrdy(p, false);
+}
+
+/* SPRU592E section 4.5: the transmitter leaves its reset ready and empty. */
+static void mcbsp_write_spcr2(TiMcbsp *p, uint16_t value) {
+    uint16_t status = MCBSP_SPCR2_XRDY | MCBSP_SPCR2_XEMPTY;
+    uint16_t old = p->regs[MCBSP_SPCR2 / 2];
+
+    p->regs[MCBSP_SPCR2 / 2] = (value & ~status) | (old & status);
+    if ((old ^ value) & MCBSP_SPCR2_XRST) {
+        if (value & MCBSP_SPCR2_XRST) {
+            mcbsp_set_xrdy(p, true);
+        } else {
+            mcbsp_stop_tx(p);
+        }
+    }
+    mcbsp_update_pins(p);
+    mcbsp_update_serial(p);
+}
+
+static void mcbsp_write_spcr1(TiMcbsp *p, uint16_t value) {
+    uint16_t status = MCBSP_SPCR1_RRDY | MCBSP_SPCR1_RFULL;
+    uint16_t old = p->regs[MCBSP_SPCR1 / 2];
+
+    p->regs[MCBSP_SPCR1 / 2] = (value & ~status) | (old & status);
+    if (!(value & MCBSP_SPCR1_RRST))
+        mcbsp_stop_rx(p);
+    mcbsp_update_pins(p);
+    mcbsp_update_serial(p);
+}
+
 static uint64_t mcbsp_io_read(void *opaque, hwaddr addr, unsigned _size) {
     TiMcbsp *p = opaque;
 
     switch (addr) {
         case MCBSP_DRR2:
+            return p->rx_words[0] >> 16;
         case MCBSP_DRR1:
-        case MCBSP_DXR2:
-        case MCBSP_DXR1:
-            return 0;
+            return mcbsp_read_drr1(p);
         case MCBSP_PCR0:
             return mcbsp_read_pcr(p);
         default:
@@ -144,14 +604,27 @@ static void mcbsp_io_write(void *opaque, hwaddr addr, uint64_t value, unsigned _
     switch (addr) {
         case MCBSP_DRR2:
         case MCBSP_DRR1:
-        case MCBSP_DXR2:
+            break;
         case MCBSP_DXR1:
+            mcbsp_write_dxr1(p, value);
             break;
         case MCBSP_SPCR2:
+            mcbsp_write_spcr2(p, value);
+            break;
         case MCBSP_SPCR1:
+            mcbsp_write_spcr1(p, value);
+            break;
         case MCBSP_PCR0:
             p->regs[addr / 2] = value;
             mcbsp_update_pins(p);
+            mcbsp_update_serial(p);
+            break;
+        case MCBSP_XCR2:
+        case MCBSP_XCR1:
+        case MCBSP_SRGR2:
+        case MCBSP_SRGR1:
+            p->regs[addr / 2] = value;
+            mcbsp_update_serial(p);
             break;
         default:
             p->regs[addr / 2] = value;
@@ -181,7 +654,15 @@ static void mcbsp_reset(TiMcbsp *p) {
     memset(p->regs, 0, sizeof(p->regs));
     p->regs[MCBSP_SRGR1 / 2] = MCBSP_SRGR1_RESET;
     p->regs[MCBSP_SRGR2 / 2] = MCBSP_SRGR2_RESET;
+    memset(p->rx_words, 0, sizeof(p->rx_words));
+    p->tx.is_framed_by_fsg = false;
+    p->rx.is_framed_by_fsg = false;
+    p->tx.next_frame = MCBSP_NO_EVENT;
+    p->rx.next_frame = MCBSP_NO_EVENT;
+    mcbsp_stop_tx(p);
+    mcbsp_stop_rx(p);
     mcbsp_update_pins(p);
+    mcbsp_update_serial(p);
 }
 
 /* SPRU678A Tables 14 and 22: MPUPER_nRST or DSPPER_nRST resets the module. */
@@ -200,6 +681,8 @@ static void mcbsp_init(Object *obj) {
     memory_region_init_io(&p->mmio, obj, &mcbsp_io_ops, p, TYPE_TI_MCBSP, MCBSP_IO_SIZE);
     ti_tipb_port_init(&p->tipb, &p->mmio, &p->dbg);
     ti_tipb_port_add_clock(&p->tipb, dev, "TIPB_CK");
+    p->clk = qdev_init_clock_in(dev, "clk", mcbsp_handle_clock, p, ClockUpdate);
+    timer_init_ns(&p->timer, QEMU_CLOCK_VIRTUAL, mcbsp_handle_timer, p);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
     for (int i = 0; i < MCBSP_INTERRUPTS; i++)
         sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->interrupts[i]);
@@ -209,6 +692,8 @@ static void mcbsp_init(Object *obj) {
         qdev_init_gpio_out_named(dev, &p->pins[i], mcbsp_pin_names[i], 1);
     }
     qdev_init_gpio_in_named(dev, mcbsp_handle_nreset, "NRESET", 1);
+    qdev_init_gpio_out_named(dev, &p->dma_tx, "DMA_TX", 1);
+    qdev_init_gpio_out_named(dev, &p->dma_rx, "DMA_RX", 1);
 }
 
 static void mcbsp_realize(DeviceState *dev, Error **_errp) {

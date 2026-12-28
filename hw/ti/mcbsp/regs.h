@@ -167,6 +167,8 @@
 #define MCBSP_SRGR2_FSGM_SHIFT              12
 #define MCBSP_SRGR2_CLKSM                   (1 << 13)        // Sample rate generator input clock mode, with PCR0.SCLKME
 #define MCBSP_SRGR2_CLKSM_SHIFT             13
+#define MCBSP_SRGR2_CLKSM_CLKS              0x0
+#define MCBSP_SRGR2_CLKSM_INTERNAL          0x2000
 #define MCBSP_SRGR2_CLKSP                   (1 << 14)        // CLKS pin polarity
 #define MCBSP_SRGR2_CLKSP_SHIFT             14
 #define MCBSP_SRGR2_CLKSP_RISING            0x0
