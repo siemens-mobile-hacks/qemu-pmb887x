@@ -30,6 +30,7 @@ struct QcomGsmCore {
     Clock *clock;
     QEMUTimer *timer;
     qemu_irq irq;
+    qemu_irq pp_frame;
 
     uint32_t hz;
     int64_t base_ns;
@@ -89,21 +90,25 @@ static uint64_t gsm_core_find_match(QcomGsmCore *p, uint64_t now) {
     return next_frame_start + first;
 }
 
-static void gsm_core_schedule_irq(QcomGsmCore *p, uint64_t now) {
+/* The next event is the interrupt or the start of the next frame. */
+static void gsm_core_schedule(QcomGsmCore *p, uint64_t now) {
     bool is_enabled = p->irq_config & GSM_CORE_MICRO_IRQ_CONFIG_RW_EN;
 
     p->irq_clocks = is_enabled ? gsm_core_find_match(p, now) : GSM_NO_IRQ;
-    if (p->irq_clocks == GSM_NO_IRQ || !p->hz) {
+    if (!p->hz) {
         timer_del(p->timer);
         return;
     }
+
+    uint64_t event_clocks = MIN(p->irq_clocks, p->frame_start + p->frame_length);
+
     timer_mod_ns(p->timer,
-        p->base_ns + muldiv64_round_up(p->irq_clocks - p->base_clocks, NANOSECONDS_PER_SECOND, p->hz));
+        p->base_ns + muldiv64_round_up(event_clocks - p->base_clocks, NANOSECONDS_PER_SECOND, p->hz));
 }
 
-static void gsm_core_advance_frame(QcomGsmCore *p, uint64_t now) {
+static bool gsm_core_advance_frame(QcomGsmCore *p, uint64_t now) {
     if (now < p->frame_start + p->frame_length)
-        return;
+        return false;
     p->frame_start += p->frame_length;
     p->previous_frame_length = p->frame_length;
     p->frame_length = GSM_CLOCKS_PER_FRAME;
@@ -113,6 +118,7 @@ static void gsm_core_advance_frame(QcomGsmCore *p, uint64_t now) {
         p->previous_frame_length = GSM_CLOCKS_PER_FRAME;
     p->frame_start += frames * GSM_CLOCKS_PER_FRAME;
     p->is_odd_frame ^= !(frames & 1);
+    return true;
 }
 
 static uint64_t gsm_core_ns_to_clocks(QcomGsmCore *p, int64_t time_ns) {
@@ -121,15 +127,19 @@ static uint64_t gsm_core_ns_to_clocks(QcomGsmCore *p, int64_t time_ns) {
     return p->base_clocks + muldiv64(elapsed_ns, p->hz, NANOSECONDS_PER_SECOND);
 }
 
-/* Brings the frame and the interrupt up to the present time, which it returns in clocks. */
+/* Brings the frame and its events up to the present time, which it returns in clocks. */
 static uint64_t gsm_core_update(QcomGsmCore *p) {
     uint64_t now = gsm_core_ns_to_clocks(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 
-    gsm_core_advance_frame(p, now);
-    if (now >= p->irq_clocks) {
-        gsm_core_schedule_irq(p, now);
+    bool is_new_frame = gsm_core_advance_frame(p, now);
+    bool is_irq = now >= p->irq_clocks;
+
+    if (is_new_frame || is_irq)
+        gsm_core_schedule(p, now);
+    if (is_new_frame)
+        qemu_irq_pulse(p->pp_frame);
+    if (is_irq)
         qemu_irq_pulse(p->irq);
-    }
     return now;
 }
 
@@ -162,7 +172,7 @@ static void gsm_core_set_irq_config(QcomGsmCore *p, uint32_t value) {
     uint64_t now = gsm_core_update(p);
 
     p->irq_config = value;
-    gsm_core_schedule_irq(p, now);
+    gsm_core_schedule(p, now);
 }
 
 static void gsm_core_adjust_frame(QcomGsmCore *p, uint32_t value) {
@@ -176,7 +186,7 @@ static void gsm_core_adjust_frame(QcomGsmCore *p, uint32_t value) {
         return;
     }
     p->frame_length = length;
-    gsm_core_schedule_irq(p, now);
+    gsm_core_schedule(p, now);
 }
 
 static void gsm_core_restart_time(QcomGsmCore *p) {
@@ -186,7 +196,7 @@ static void gsm_core_restart_time(QcomGsmCore *p) {
     p->frame_length = GSM_CLOCKS_PER_FRAME;
     p->previous_frame_length = GSM_CLOCKS_PER_FRAME;
     p->is_odd_frame = false;
-    gsm_core_schedule_irq(p, 0);
+    gsm_core_schedule(p, 0);
 }
 
 static void gsm_core_update_clock(QcomGsmCore *p) {
@@ -197,7 +207,7 @@ static void gsm_core_update_clock(QcomGsmCore *p) {
     p->base_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     p->hz = is_in_reset ? 0 : clock_get_hz(p->clock);
     qcom_clock_gate_set_open(&p->clock_gate, clock_is_enabled(p->clock));
-    gsm_core_schedule_irq(p, now);
+    gsm_core_schedule(p, now);
 }
 
 static void gsm_core_set_reset(QcomGsmCore *p, uint32_t value) {
@@ -303,6 +313,7 @@ static void gsm_core_init(Object *obj) {
     memory_region_init_io(&p->mmio, obj, &gsm_core_io_ops, p, TYPE_QCOM_GSM_CORE, GSM_CORE_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
     sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->pp_frame, "PP_FRAME", 1);
     p->clock = qdev_init_clock_in(DEVICE(obj), "GSM_CLK", gsm_core_handle_clock, p, ClockUpdate);
     p->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gsm_core_handle_timer, p);
 }
