@@ -496,7 +496,7 @@ static void uart_update_rate(QcomUart *p) {
 }
 
 static void uart_update_clock(QcomUart *p) {
-    qcom_clock_gate_set_open(&p->clock_gate, uart_is_clocked(p));
+    qcom_clock_gate_set_open(&p->clock_gate, clock_is_enabled(p->clock));
     uart_update_card_clock(p);
     uart_update_rate(p);
 }
@@ -743,7 +743,7 @@ static void uart_realize(DeviceState *dev, Error **_errp) {
 
     debug_channel_init_device_regs(&p->dbg, dev, &qcom_uart_debug_regs);
     debug_channel_attach_mr(&p->dbg, &p->mmio, 0);
-    qcom_clock_gate_init(&p->clock_gate, &p->dbg, &p->mmio, p->clock, uart_get_clk_en_offset(p));
+    qcom_clock_gate_init(&p->clock_gate, &p->dbg, &p->mmio, p->clock, HWADDR_MAX);
 }
 
 static void uart_finalize(Object *obj) {
