@@ -338,3 +338,16 @@ void tcg_device_cpu_stop(CPUState *cpu) {
     while (!d->started && qatomic_read(&d->executing))
         qemu_cond_wait_bql(&d->ready_cond);
 }
+
+int64_t tcg_device_cpu_get_access_ns(void) {
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    TCGDeviceCPU *d = current_cpu ? current_cpu->device_cpu : NULL;
+
+    if (!d)
+        return now;
+
+    device_cpu_update_cycles(d);
+    QEMU_LOCK_GUARD(&d->clock_lock);
+    int64_t behind = device_cpu_clock_cycles_locked(d, now) - d->cycles;
+    return behind > 0 ? now - device_cpu_cycles_to_ns(behind, d->period) : now;
+}

@@ -63,4 +63,13 @@ void tcg_device_cpu_start(CPUState *cpu);
  */
 void tcg_device_cpu_stop(CPUState *cpu);
 
+/**
+ * tcg_device_cpu_get_access_ns: The virtual time of the running device access
+ *
+ * A device CPU executes in slices behind the virtual clock, so its accesses
+ * belong to the time that its cycle count has reached.  For every other thread
+ * this is the current virtual time.
+ */
+int64_t tcg_device_cpu_get_access_ns(void);
+
 #endif
