@@ -27,6 +27,7 @@
 #define TYPE_MSM6250_SOC "msm6250"
 #define TYPE_MSM6250_UNKNOWN "msm6250-unknown"
 #define TYPE_BOOT_SEQUENCER "qcom-boot-sequencer"
+#define TYPE_ADIE "qcom-adie"
 
 #define MSM6250_TCXO_HZ 19200000
 #define MSM6250_SLEEP_XTAL_HZ 32768
@@ -39,6 +40,7 @@ struct Msm6250Soc {
     ARMCPU *cpu;
     DeviceState **modules;
     DeviceState *boot_sequencer;
+    DeviceState *adie;
     Clock *tcxo;
     Clock *sleep_xtal;
     PinNetList *nets;
@@ -56,11 +58,11 @@ struct Msm6250Unknown {
 static const char *const MSM6250_UARTS[] = { "UART1", "UART2", "UART3", NULL };
 
 static DeviceState *soc_get_device(Msm6250Soc *p, const char *name) {
-    for (size_t i = 0; i < msm6250_chip.modules_count; i++) {
-        if (strcmp(msm6250_chip.modules[i].name, name) == 0)
-            return p->modules[i];
-    }
-    hw_error("Unknown SoC device: %s", name);
+    Object *dev = object_resolve_path_component(OBJECT(p), name);
+
+    if (!dev)
+        hw_error("Unknown SoC device: %s", name);
+    return DEVICE(dev);
 }
 
 static DeviceState *soc_new_device(Msm6250Soc *p, const char *type, const char *name) {
@@ -98,6 +100,7 @@ static void soc_init(Object *obj) {
             qdev_prop_set_uint32(p->modules[i], "peripheral-id", module->id);
     }
     p->boot_sequencer = soc_new_device(p, TYPE_BOOT_SEQUENCER, "BOOT");
+    p->adie = soc_new_device(p, TYPE_ADIE, "ADIE");
     qdev_init_gpio_in_named(DEVICE(obj), soc_set_cpu_run, "CPU_RUN", 1);
 
     p->tcxo = clock_new(obj, "TCXO");
@@ -170,6 +173,7 @@ static void soc_connect_clocks(Msm6250Soc *p) {
     for (size_t i = 0; MSM6250_UARTS[i]; i++)
         qdev_connect_clock_in(soc_get_device(p, MSM6250_UARTS[i]), "UART_CLK", qdev_get_clock_out(clk, "UART_CLK"));
     qdev_connect_clock_in(soc_get_device(p, "SBI"), "SBI_CLK", qdev_get_clock_out(clk, "SBI_CLK"));
+    qdev_connect_clock_in(p->adie, "HKADC_CLK", qdev_get_clock_out(clk, "HKADC_CLK"));
     qdev_connect_clock_in(soc_get_device(p, "TIMETICK"), "SLEEP_XTAL", p->sleep_xtal);
     qdev_connect_clock_in(soc_get_device(p, "SLEEP"), "SLEEP_XTAL", p->sleep_xtal);
 }
@@ -226,7 +230,7 @@ static bool soc_realize_modules(Msm6250Soc *p, Error **errp) {
             sysbus_connect_irq(sbd, j, soc_get_irq_input(p, i, module->irqs[j]));
     }
     sysbus_connect_irq(SYS_BUS_DEVICE(intc), 0, qdev_get_gpio_in(DEVICE(p->cpu), ARM_CPU_IRQ));
-    return true;
+    return qdev_realize_and_unref(p->adie, qdev_get_child_bus(soc_get_device(p, "SBI"), "SBI"), errp);
 }
 
 static void soc_map_windows(Msm6250Soc *p) {
@@ -268,6 +272,10 @@ static DeviceState *soc_get_pad(Msm6250Soc *p, size_t pin) {
     return DEVICE(pad ?: object_resolve_path_component(OBJECT(soc_get_device(p, "GPIO2")), name));
 }
 
+static void soc_count_net_member(PinNet *_net, DeviceState *_dev, const char *_line, int _n, void *opaque) {
+    (*(unsigned *) opaque)++;
+}
+
 static bool soc_connect_pins(Msm6250Soc *p, Error **errp) {
     for (size_t i = 0; i < msm6250_chip.pin_functions_count; i++) {
         const Msm6250ChipPinFunction *function = &msm6250_chip.pin_functions[i];
@@ -284,9 +292,11 @@ static bool soc_connect_pins(Msm6250Soc *p, Error **errp) {
     }
     for (size_t i = 0; i < msm6250_chip.dedicated_pins_count; i++) {
         const Msm6250ChipDedicatedPin *pin = &msm6250_chip.dedicated_pins[i];
-        DeviceState *dev = soc_get_device(p, pin->module);
+        PinNet *net = pin_net_list_find(p->nets, pin->name);
+        unsigned members = 0;
 
-        if (!pin_net_attach(pin_net_list_find(p->nets, pin->name), dev, pin->line, 0, errp))
+        pin_net_foreach_member(net, soc_count_net_member, &members);
+        if (members && !pin_net_attach(net, soc_get_device(p, pin->module), pin->line, 0, errp))
             return false;
     }
     if (!pin_net_attach(pin_net_list_find(p->nets, "BOOT_MODE"), p->boot_sequencer, "BOOT_MODE", 0, errp))

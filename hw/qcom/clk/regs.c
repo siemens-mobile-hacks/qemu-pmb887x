@@ -197,6 +197,7 @@ static const DebugRegValue clk_clk_hkadc_clk_ctl_hkadc_clk_src_sel_values[] = {
 
 static const DebugRegField clk_hkadc_clk_ctl_fields[] = {
     {"HKADC_CLK_SRC_SEL",   CLK_HKADC_CLK_CTL_HKADC_CLK_SRC_SEL,    CLK_HKADC_CLK_CTL_HKADC_CLK_SRC_SEL_SHIFT,  clk_clk_hkadc_clk_ctl_hkadc_clk_src_sel_values, ARRAY_SIZE(clk_clk_hkadc_clk_ctl_hkadc_clk_src_sel_values)},
+    {"UNK2",                CLK_HKADC_CLK_CTL_UNK2,                 CLK_HKADC_CLK_CTL_UNK2_SHIFT,               NULL,                                           0},
     {"EN",                  CLK_HKADC_CLK_CTL_EN,                   CLK_HKADC_CLK_CTL_EN_SHIFT,                 NULL,                                           0},
 };
 

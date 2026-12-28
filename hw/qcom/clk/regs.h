@@ -325,6 +325,8 @@
 #define CLK_HKADC_CLK_CTL_HKADC_CLK_SRC_SEL_SHIFT       0
 #define CLK_HKADC_CLK_CTL_HKADC_CLK_SRC_SEL_TCXO        0x0
 #define CLK_HKADC_CLK_CTL_HKADC_CLK_SRC_SEL_USB_XTAL    0x1
+#define CLK_HKADC_CLK_CTL_UNK2                          (1 << 2)         // Set by the boot firmware, 0 in AMSS; probably a bit of the divider
+#define CLK_HKADC_CLK_CTL_UNK2_SHIFT                    2
 #define CLK_HKADC_CLK_CTL_EN                            (1 << 4)         // Clock enable
 #define CLK_HKADC_CLK_CTL_EN_SHIFT                      4
 

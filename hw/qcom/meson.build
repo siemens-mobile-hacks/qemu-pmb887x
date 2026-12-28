@@ -1,4 +1,6 @@
 arm_common_ss.add(when: 'CONFIG_MSM6250_SOC', if_true: files(
+  'adie/adie.c',
+  'adie/regs.c',
   'clk/clk.c',
   'clk/regs.c',
   'ebi/ebi.c',

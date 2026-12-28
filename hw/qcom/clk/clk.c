@@ -12,6 +12,8 @@
 #define TYPE_QCOM_CLK "qcom-clk"
 OBJECT_DECLARE_SIMPLE_TYPE(QcomClk, QCOM_CLK)
 
+#define CLK_HKADC_DIVIDER 4
+
 struct QcomClk {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
@@ -23,6 +25,7 @@ struct QcomClk {
     Clock *hclk;
     Clock *uart_clk;
     Clock *sbi_clk;
+    Clock *hkadc_clk;
 
     uint32_t pll0_mode;
     uint32_t pll0_lmn;
@@ -43,6 +46,7 @@ struct QcomClk {
     uint32_t gsm_clk_0;
     uint32_t pcm_clk_ctl;
     uint32_t uart_clk_sel;
+    uint32_t hkadc_clk_ctl;
 };
 
 /* PLL0 and PLL1 have the same register layout. */
@@ -106,6 +110,14 @@ static uint64_t clk_get_sbi_clk_hz(QcomClk *p) {
     return (p->msm_clk_ena0 & CLK_MSM_CLK_ENA0_UART_SBI) ? clock_get_hz(p->tcxo) : 0;
 }
 
+static uint64_t clk_get_hkadc_clk_hz(QcomClk *p) {
+    if (!(p->hkadc_clk_ctl & CLK_HKADC_CLK_CTL_EN))
+        return 0;
+    if ((p->hkadc_clk_ctl & CLK_HKADC_CLK_CTL_HKADC_CLK_SRC_SEL) != CLK_HKADC_CLK_CTL_HKADC_CLK_SRC_SEL_TCXO)
+        return 0;
+    return clock_get_hz(p->tcxo) / CLK_HKADC_DIVIDER;
+}
+
 static void clk_set_clock(QcomClk *p, Clock *clock, uint64_t hz) {
     if (clock_get_hz(clock) == hz)
         return;
@@ -121,6 +133,7 @@ static void clk_update_clocks(QcomClk *p) {
     clk_set_clock(p, p->hclk, mclk_hz / hclk_divider);
     clk_set_clock(p, p->uart_clk, clk_get_uart_clk_hz(p));
     clk_set_clock(p, p->sbi_clk, clk_get_sbi_clk_hz(p));
+    clk_set_clock(p, p->hkadc_clk, clk_get_hkadc_clk_hz(p));
 }
 
 static void clk_apply_arm_clk(QcomClk *p) {
@@ -177,6 +190,8 @@ static uint64_t clk_io_read(void *opaque, hwaddr addr, unsigned _size) {
             return p->pcm_clk_ctl;
         case CLK_UART_CLK_SEL:
             return p->uart_clk_sel;
+        case CLK_HKADC_CLK_CTL:
+            return p->hkadc_clk_ctl;
         default:
             return 0;
     }
@@ -248,6 +263,10 @@ static void clk_io_write(void *opaque, hwaddr addr, uint64_t value, unsigned _si
             p->uart_clk_sel = value;
             clk_update_clocks(p);
             break;
+        case CLK_HKADC_CLK_CTL:
+            p->hkadc_clk_ctl = value;
+            clk_update_clocks(p);
+            break;
         default:
             break;
     }
@@ -278,6 +297,7 @@ static void clk_init(Object *obj) {
     p->hclk = qdev_init_clock_out(dev, "HCLK");
     p->uart_clk = qdev_init_clock_out(dev, "UART_CLK");
     p->sbi_clk = qdev_init_clock_out(dev, "SBI_CLK");
+    p->hkadc_clk = qdev_init_clock_out(dev, "HKADC_CLK");
 }
 
 static void clk_realize(DeviceState *dev, Error **_errp) {
@@ -307,6 +327,7 @@ static void clk_reset(DeviceState *dev) {
     p->gsm_clk_0 = 0;
     p->pcm_clk_ctl = 0;
     p->uart_clk_sel = 0;
+    p->hkadc_clk_ctl = 0;
     clk_apply_arm_clk(p);
 }
 
