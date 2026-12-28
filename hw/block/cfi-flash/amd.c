@@ -5,7 +5,7 @@
 
 #define CFI_AMD_UNLOCK1_ADDR                    0x555
 #define CFI_AMD_UNLOCK2_ADDR                    0x2AA
-#define CFI_AMD_UNLOCK_ADDR_MASK                0x7FF
+#define CFI_AMD_UNLOCK_ADDR_MASK                0xFFF
 
 #define CFI_AMD_SUSPEND_MIN_NS                  500
 #define CFI_AMD_SUSPEND_MAX_NS                  6000
