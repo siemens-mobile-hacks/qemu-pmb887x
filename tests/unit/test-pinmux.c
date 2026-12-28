@@ -20,6 +20,8 @@ struct TestModule {
     int in[TEST_LINES];
     unsigned in_events[TEST_LINES];
     Clock *clock_out;
+    qemu_irq level_and_clock_line;
+    Clock *level_and_clock;
     Clock *clock_in;
 };
 
@@ -38,6 +40,8 @@ static void test_module_init(Object *obj) {
     for (int i = 0; i < TEST_LINES; i++)
         module->in[i] = -1;
     module->clock_out = qdev_init_clock_out(DEVICE(obj), "CLKOUT");
+    qdev_init_gpio_out_named(DEVICE(obj), &module->level_and_clock_line, "LEVEL_AND_CLOCK", 1);
+    module->level_and_clock = qdev_init_clock_out(DEVICE(obj), "LEVEL_AND_CLOCK");
     module->clock_in = qdev_init_clock_in(DEVICE(obj), "CLKIN", NULL, NULL, 0);
 }
 
@@ -87,6 +91,7 @@ enum TestAlt {
     ALT_TIMER = 4,
     ALT_CLOCK = 5,
     ALT_WAVEFORM = 6,
+    ALT_LEVEL_AND_CLOCK = 7,
 };
 
 typedef struct TestChip TestChip;
@@ -248,6 +253,25 @@ static void test_clock_function(void) {
     test_chip_cleanup(&chip);
 }
 
+static void test_level_and_clock_function(void) {
+    TestChip chip;
+    test_chip_init(&chip, false);
+    pin_pad_add_function(chip.pad, ALT_LEVEL_AND_CLOCK, DEVICE(chip.soc), "LEVEL_AND_CLOCK", 0, PIN_PAD_OUTPUT, -1,
+        &error_abort);
+    test_select(&chip, PIN_PAD_NONE, ALT_LEVEL_AND_CLOCK, true, PIN_PAD_PULL_NONE);
+
+    qemu_set_irq(chip.soc->level_and_clock_line, 1);
+    g_assert_cmpint(chip.peer->in[0], ==, 1);
+    g_assert_cmpuint(clock_get_hz(chip.peer->clock_in), ==, 0);
+    clock_update_hz(chip.soc->level_and_clock, 13000000);
+    g_assert_cmpint(chip.peer->in[0], ==, 1);
+    g_assert_cmpuint(clock_get_hz(chip.peer->clock_in), ==, 13000000);
+    qemu_set_irq(chip.soc->level_and_clock_line, 0);
+    g_assert_cmpint(chip.peer->in[0], ==, 0);
+    g_assert_cmpuint(clock_get_hz(chip.peer->clock_in), ==, 13000000);
+    test_chip_cleanup(&chip);
+}
+
 static void test_level_source(void) {
     TestChip chip;
     test_chip_init(&chip, false);
@@ -298,6 +322,7 @@ int main(int argc, char **argv) {
     g_test_add_func("/pinmux/input-routing", test_input_routing);
     g_test_add_func("/pinmux/reselect-resends", test_reselect_resends);
     g_test_add_func("/pinmux/clock-function", test_clock_function);
+    g_test_add_func("/pinmux/level-and-clock-function", test_level_and_clock_function);
     g_test_add_func("/pinmux/level-source", test_level_source);
     g_test_add_func("/pinmux/missing-line", test_missing_line);
     return g_test_run();

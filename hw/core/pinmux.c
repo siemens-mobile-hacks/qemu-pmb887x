@@ -172,15 +172,16 @@ bool pin_pad_add_function(
             object_get_typename(OBJECT(dev)), line, n, pad->name);
         return false;
     }
-    if (has_output && !qdev_has_gpio_out_named(dev, line, n)) {
-        bool clock_output = false;
-        Clock *clock = n == 0 ? qdev_find_clock(dev, line, &clock_output) : NULL;
+    bool has_gpio_output = has_output && qdev_has_gpio_out_named(dev, line, n);
+    bool is_clock_output = false;
+    Clock *clock = has_output && n == 0 ? qdev_find_clock(dev, line, &is_clock_output) : NULL;
 
-        if (!clock || !clock_output) {
-            error_setg(errp, "Device '%s' has no output GPIO line or clock '%s[%d]' for pad '%s'",
-                object_get_typename(OBJECT(dev)), line, n, pad->name);
-            return false;
-        }
+    if (has_output && !has_gpio_output && !is_clock_output) {
+        error_setg(errp, "Device '%s' has no output GPIO line or clock '%s[%d]' for pad '%s'",
+            object_get_typename(OBJECT(dev)), line, n, pad->name);
+        return false;
+    }
+    if (is_clock_output) {
         function.clock = clock_new(OBJECT(pad), "function-clock[*]");
         clock_set_source(function.clock, clock);
         clock_set_callback(function.clock, pin_pad_handle_function_clock, pad, ClockUpdate);
@@ -191,7 +192,7 @@ bool pin_pad_add_function(
         function.level_source = PIN_LEVEL_SOURCE(dev);
     function.line = g_strdup(line);
     g_array_append_val(pad->functions, function);
-    if (has_output && !function.clock) {
+    if (has_gpio_output) {
         qemu_irq output = qemu_allocate_irq(pin_pad_handle_output, pad, pad->functions->len - 1);
 
         g_ptr_array_add(pad->outputs, output);

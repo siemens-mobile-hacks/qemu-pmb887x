@@ -170,8 +170,12 @@ static void soc_connect_clocks(Msm6250Soc *p) {
     clock_set_source(cpu_clock, qdev_get_clock_out(clk, "MCLK"));
     qdev_connect_clock_in(soc_get_device(p, "EBI"), "HCLK", qdev_get_clock_out(clk, "HCLK"));
     qdev_connect_clock_in(soc_get_device(p, "NAND"), "HCLK", qdev_get_clock_out(clk, "HCLK"));
-    for (size_t i = 0; MSM6250_UARTS[i]; i++)
-        qdev_connect_clock_in(soc_get_device(p, MSM6250_UARTS[i]), "UART_CLK", qdev_get_clock_out(clk, "UART_CLK"));
+    for (size_t i = 0; MSM6250_UARTS[i]; i++) {
+        DeviceState *uart = soc_get_device(p, MSM6250_UARTS[i]);
+
+        qdev_connect_clock_in(uart, "TCXO", p->tcxo);
+        qdev_connect_clock_in(uart, "UART_CLK", qdev_get_clock_out(clk, "UART_CLK"));
+    }
     qdev_connect_clock_in(soc_get_device(p, "SBI"), "SBI_CLK", qdev_get_clock_out(clk, "SBI_CLK"));
     qdev_connect_clock_in(p->adie, "HKADC_CLK", qdev_get_clock_out(clk, "HKADC_CLK"));
     qdev_connect_clock_in(soc_get_device(p, "TIMETICK"), "SLEEP_XTAL", p->sleep_xtal);

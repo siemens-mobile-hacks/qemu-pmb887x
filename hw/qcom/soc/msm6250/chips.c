@@ -39,7 +39,7 @@ static const Msm6250ChipPinFunction msm6250_pin_functions[] = {
     { 85,   "UART3",    "RX_DATA",      PIN_PAD_INPUT },
     { 86,   "UART3",    "CTS_N",        PIN_PAD_INPUT },
     { 87,   "UART3",    "RFR_N",        PIN_PAD_OUTPUT },
-    { 88,   "UART2",    "TX_DATA",      PIN_PAD_OUTPUT },
+    { 88,   "UART2",    "TX_DATA",      PIN_PAD_INPUT | PIN_PAD_OUTPUT },
     { 89,   "UART2",    "RX_DATA",      PIN_PAD_INPUT },
     { 90,   "UART2",    "CTS_N",        PIN_PAD_INPUT },
     { 91,   "UART2",    "RFR_N",        PIN_PAD_OUTPUT },

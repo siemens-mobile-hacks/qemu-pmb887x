@@ -74,11 +74,11 @@ PinPad *pin_pad_new(Object *owner, const char *name);
  * pin_pad_add_function: connect GPIO line @line[@n] of @dev as function @alt.
  *
  * @directions is PIN_PAD_INPUT, PIN_PAD_OUTPUT or both, and the line must
- * exist in each of them. An output may instead be the clock output @line of
- * @dev (with @n 0): the pad's own clock output PIN_PAD_LINE then follows it
- * while the function drives the pad, and is off otherwise. The input sees
- * @idle_level while the function is not selected, or nothing when
- * @idle_level is negative.
+ * exist in each of them. An output may also be the clock output @line of
+ * @dev (with @n 0), instead of the GPIO line or in addition to it: the pad's
+ * own clock output PIN_PAD_LINE then follows it while the function drives the
+ * pad, and is off otherwise. The input sees @idle_level while the function is
+ * not selected, or nothing when @idle_level is negative.
  */
 bool pin_pad_add_function(
     PinPad *pad,

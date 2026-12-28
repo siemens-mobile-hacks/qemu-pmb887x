@@ -2,6 +2,7 @@
 #include "qemu/osdep.h"
 #include "hw/char/uart-bus.h"
 #include "hw/core/irq.h"
+#include "hw/core/pin-net.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
@@ -19,6 +20,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(QcomUart, QCOM_UART)
 #define UART_FIFO_SIZE 512
 #define UART_SAMPLES_PER_BIT 16
 #define UART_STALE_CHAR_BITS 10
+#define UART_SIM_CLK_TD8_DIVIDER 8
+#define UART_SIM_CLK_FAST_DIVIDER 5
 
 /* A word of the RX FIFO holds the character and, above it, its error bits of SR. */
 #define UART_RX_ERRORS_SHIFT 8
@@ -29,12 +32,16 @@ struct QcomUart {
     DebugChannel dbg;
     QcomClockGate clock_gate;
     UARTBus uart;
+    UARTBus card;
     Clock *clock;
+    Clock *tcxo;
+    Clock *card_clock;
     qemu_irq irq;
     qemu_irq tx_data;
     qemu_irq rfr_n;
     bool has_usim;
 
+    bool is_tx_data_high;
     bool is_rx_data_high;
     bool is_cts_n_high;
 
@@ -73,6 +80,7 @@ struct QcomUart {
     uint32_t nreg;
     uint32_t dreg;
     uint32_t irda;
+    uint32_t sim_cfg;
     uint32_t clk_en;
 };
 
@@ -91,13 +99,21 @@ static bool uart_is_clocked(QcomUart *p) {
     return (p->clk_en & UART_CLK_EN_EN) && clock_get_hz(p->clock);
 }
 
+static bool uart_is_card_selected(QcomUart *p) {
+    return p->sim_cfg & UART_SIM_CFG_SIM_SEL;
+}
+
+static bool uart_is_card_clock_running(QcomUart *p) {
+    return uart_is_card_selected(p) && uart_is_clocked(p) && (p->sim_cfg & UART_SIM_CFG_SIM_CLK_ON);
+}
+
 static uint32_t uart_get_mn_hz(QcomUart *p) {
     uint32_t m = (p->mreg & UART_MREG_DATA) >> UART_MREG_DATA_SHIFT;
     uint32_t n_minus_m = (~p->nreg & UART_NREG_DATA) >> UART_NREG_DATA_SHIFT;
 
     if (!m || !uart_is_clocked(p))
         return 0;
-    return muldiv64(clock_get_hz(p->clock), m, m + n_minus_m);
+    return muldiv64(clock_get_hz(uart_is_card_selected(p) ? p->tcxo : p->clock), m, m + n_minus_m);
 }
 
 static uint32_t uart_get_tx_sample_cycles(QcomUart *p) {
@@ -112,12 +128,20 @@ static uint32_t uart_get_char_bits(QcomUart *p) {
     return 5 + ((p->mr2 & UART_MR2_BITS_PER_CHAR) >> UART_MR2_BITS_PER_CHAR_SHIFT);
 }
 
+static uint32_t uart_get_stop_samples(QcomUart *p) {
+    if (uart_is_card_selected(p)) {
+        uint32_t stop_bits = (p->sim_cfg & UART_SIM_CFG_SIM_STOP_BIT_LEN) >> UART_SIM_CFG_SIM_STOP_BIT_LEN_SHIFT;
+
+        return stop_bits * UART_SAMPLES_PER_BIT;
+    }
+    return uart_stop_samples[(p->mr2 & UART_MR2_STOP_BIT_LEN) >> UART_MR2_STOP_BIT_LEN_SHIFT];
+}
+
 static uint32_t uart_get_frame_samples(QcomUart *p) {
     uint32_t start_bits = 1;
     uint32_t parity_bits = (p->mr2 & UART_MR2_PARITY_MODE) != UART_MR2_PARITY_MODE_NONE;
-    uint32_t stop_samples = uart_stop_samples[(p->mr2 & UART_MR2_STOP_BIT_LEN) >> UART_MR2_STOP_BIT_LEN_SHIFT];
 
-    return (start_bits + uart_get_char_bits(p) + parity_bits) * UART_SAMPLES_PER_BIT + stop_samples;
+    return (start_bits + uart_get_char_bits(p) + parity_bits) * UART_SAMPLES_PER_BIT + uart_get_stop_samples(p);
 }
 
 static uint32_t uart_get_stale_timeout(QcomUart *p) {
@@ -180,8 +204,20 @@ static uint32_t uart_get_interrupts(QcomUart *p) {
 
 static void uart_update_outputs(QcomUart *p) {
     qemu_set_irq(p->irq, (uart_get_interrupts(p) & p->imr & ~UART_IMR_CURRENT_CTS) != 0);
-    qemu_set_irq(p->tx_data, !p->is_sending_break);
-    qemu_set_irq(p->rfr_n, uart_is_rfr_n_high(p));
+
+    if (uart_is_card_selected(p)) {
+        qemu_set_irq(p->tx_data, p->is_sending_break ? PIN_NET_LOW : PIN_NET_RELEASED);
+        qemu_set_irq(p->rfr_n, !uart_is_card_clock_running(p) && (p->sim_cfg & UART_SIM_CFG_SIM_CLK_STOP_HIGH));
+    } else {
+        qemu_set_irq(p->tx_data, !p->is_sending_break);
+        qemu_set_irq(p->rfr_n, uart_is_rfr_n_high(p));
+    }
+}
+
+static void uart_update_card_clock(QcomUart *p) {
+    uint32_t divider = p->sim_cfg & UART_SIM_CFG_SIM_CLK_TD8_SEL ? UART_SIM_CLK_TD8_DIVIDER : UART_SIM_CLK_FAST_DIVIDER;
+
+    clock_update_hz(p->card_clock, uart_is_card_clock_running(p) ? clock_get_hz(p->tcxo) / divider : 0);
 }
 
 static void uart_start_tx(QcomUart *p, int64_t start_ns) {
@@ -241,9 +277,28 @@ static void uart_receive_frame(QcomUart *p, uint8_t byte, uint32_t baud, int64_t
     if (!rx_baud)
         return;
 
-    bool is_rate_valid = baud == UART_BAUD_AUTO || (rx_baud >= baud - baud / 20 && rx_baud <= baud + baud / 20);
-    uart_receive_char(p, byte & MAKE_64BIT_MASK(0, uart_get_char_bits(p)), is_rate_valid ? 0 : UART_SR_PAR_FRAME_ERR,
-        end_ns);
+    uint32_t errors = uart_is_baud_compatible(rx_baud, baud) ? 0 : UART_SR_PAR_FRAME_ERR;
+    uart_receive_char(p, byte & MAKE_64BIT_MASK(0, uart_get_char_bits(p)), errors, end_ns);
+}
+
+/* The registers hold the logical value, the line may carry it inverted and with the most significant bit first. */
+static uint8_t uart_convert_card_byte(QcomUart *p, uint8_t value) {
+    if (p->sim_cfg & UART_SIM_CFG_INV_D)
+        value = ~value;
+    return p->sim_cfg & UART_SIM_CFG_SWAP_D ? revbit8(value) : value;
+}
+
+/* The transmitter and the receiver share the data line of the card. */
+static void uart_send_char_to_card(QcomUart *p, int64_t end_ns) {
+    if (!(p->sim_cfg & UART_SIM_CFG_MASK_RX))
+        uart_receive_char(p, p->tx_char, 0, end_ns);
+    uart_bus_send(&p->card, uart_convert_card_byte(p, p->tx_char), p->tx_baud, end_ns);
+}
+
+static void uart_send_char(QcomUart *p, int64_t end_ns) {
+    uart_bus_send(&p->uart, p->tx_char, p->tx_baud, end_ns);
+    if (uart_is_loopback(p))
+        uart_receive_frame(p, p->tx_char, p->tx_baud, end_ns);
 }
 
 static void uart_handle_tx_timer(void *opaque) {
@@ -255,9 +310,11 @@ static void uart_handle_tx_timer(void *opaque) {
 
         qcom_cycle_timer_stop(&p->tx_delay);
         p->is_tx_busy = false;
-        uart_bus_send(&p->uart, p->tx_char, p->tx_baud, end_ns);
-        if (uart_is_loopback(p))
-            uart_receive_frame(p, p->tx_char, p->tx_baud, end_ns);
+        if (uart_is_card_selected(p)) {
+            uart_send_char_to_card(p, end_ns);
+        } else {
+            uart_send_char(p, end_ns);
+        }
         uart_start_tx(p, end_ns);
     }
     uart_update_outputs(p);
@@ -288,6 +345,8 @@ static void uart_handle_break_timer(void *opaque) {
  * level of RX_DATA counts, and an open pin is low because of its pull-down.
  */
 static bool uart_is_rx_line_low(QcomUart *p) {
+    if (uart_is_card_selected(p))
+        return !p->is_tx_data_high && !(p->sim_cfg & UART_SIM_CFG_MASK_RX);
     return !p->is_rx_data_high && QTAILQ_EMPTY(&BUS(&p->uart)->children) && !(p->irda & UART_IRDA_IRDA_EN);
 }
 
@@ -438,6 +497,7 @@ static void uart_update_rate(QcomUart *p) {
 
 static void uart_update_clock(QcomUart *p) {
     qcom_clock_gate_set_open(&p->clock_gate, uart_is_clocked(p));
+    uart_update_card_clock(p);
     uart_update_rate(p);
 }
 
@@ -487,9 +547,18 @@ static uint64_t uart_io_read(void *opaque, hwaddr addr, unsigned _size) {
             return p->dreg;
         case UART_IRDA:
             return p->irda;
+        case UART_SIM_CFG:
+            return p->sim_cfg;
         default:
             return 0;
     }
+}
+
+static void uart_write_sim_cfg(QcomUart *p, uint32_t value) {
+    p->sim_cfg = value;
+    uart_update_card_clock(p);
+    uart_update_break(p);
+    uart_update_rate(p);
 }
 
 static void uart_io_write(void *opaque, hwaddr addr, uint64_t value, unsigned _size) {
@@ -553,6 +622,9 @@ static void uart_io_write(void *opaque, hwaddr addr, uint64_t value, unsigned _s
             uart_update_break(p);
             uart_update_outputs(p);
             break;
+        case UART_SIM_CFG:
+            uart_write_sim_cfg(p, value);
+            break;
         default:
             break;
     }
@@ -580,9 +652,27 @@ static int64_t uart_rx_frame_ns(DeviceState *dev) {
 static void uart_receive(DeviceState *dev, uint8_t byte, uint32_t baud, int64_t frame_end_ns) {
     QcomUart *p = QCOM_UART(dev);
 
-    if (uart_is_loopback(p))
+    if (uart_is_loopback(p) || uart_is_card_selected(p))
         return;
     uart_receive_frame(p, byte, baud, frame_end_ns);
+    uart_update_outputs(p);
+}
+
+static void uart_receive_from_card(DeviceState *dev, uint8_t byte, uint32_t baud, int64_t frame_end_ns) {
+    QcomUart *p = QCOM_UART(dev);
+
+    if (!uart_is_card_selected(p) || (p->sim_cfg & UART_SIM_CFG_MASK_RX))
+        return;
+    uart_receive_frame(p, uart_convert_card_byte(p, byte), baud, frame_end_ns);
+    uart_update_outputs(p);
+}
+
+/* The line carries the data of the card in both directions. */
+static void uart_handle_tx_data(void *opaque, int _n, int level) {
+    QcomUart *p = opaque;
+
+    p->is_tx_data_high = level;
+    uart_update_break(p);
     uart_update_outputs(p);
 }
 
@@ -614,6 +704,7 @@ static void uart_init(Object *obj) {
         [UART_PIN_RTS] = "RFR_N",
         [UART_PIN_CTS] = "CTS_N",
     };
+    static const char *const card_lines[UART_SINGLE_WIRE_PINS] = { [UART_SINGLE_WIRE_PIN_CONTROLLER] = "TX_DATA" };
     QcomUart *p = QCOM_UART(obj);
     DeviceState *dev = DEVICE(obj);
 
@@ -621,16 +712,23 @@ static void uart_init(Object *obj) {
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
     sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq);
     p->clock = qdev_init_clock_in(dev, "UART_CLK", uart_clock_update, p, ClockUpdate);
+    p->tcxo = qdev_init_clock_in(dev, "TCXO", uart_clock_update, p, ClockUpdate);
+    p->card_clock = qdev_init_clock_out(dev, "RFR_N");
 
     qbus_init(&p->uart, sizeof(p->uart), TYPE_UART_BUS, dev, "UART");
     p->uart.rx_frame_ns = uart_rx_frame_ns;
     p->uart.receive = uart_receive;
     pin_group_add_bus(dev, "UART", &uart_pin_protocol, uart_lines, BUS(&p->uart));
+    qbus_init(&p->card, sizeof(p->card), TYPE_UART_BUS, dev, "CARD");
+    p->card.receive = uart_receive_from_card;
+    pin_group_add_bus(dev, "CARD", &uart_single_wire_pin_protocol, card_lines, BUS(&p->card));
 
     qdev_init_gpio_out_named(dev, &p->tx_data, "TX_DATA", 1);
     qdev_init_gpio_out_named(dev, &p->rfr_n, "RFR_N", 1);
+    qdev_init_gpio_in_named(dev, uart_handle_tx_data, "TX_DATA", 1);
     qdev_init_gpio_in_named(dev, uart_handle_rx_data, "RX_DATA", 1);
     qdev_init_gpio_in_named(dev, uart_handle_cts_n, "CTS_N", 1);
+    p->is_tx_data_high = true;
     p->is_rx_data_high = true;
 
     fifo8_create(&p->tx_fifo, UART_FIFO_SIZE);
@@ -677,6 +775,7 @@ static void uart_reset(DeviceState *dev) {
     p->nreg = 0;
     p->dreg = 0;
     p->irda = 0;
+    p->sim_cfg = 0;
     p->clk_en = 0;
     uart_update_clock(p);
 }

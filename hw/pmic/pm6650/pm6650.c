@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/analog/analog-wire.h"
+#include "hw/char/uart-bus.h"
 #include "hw/core/irq.h"
 #include "hw/core/pin-net.h"
+#include "hw/core/qdev-clock.h"
 #include "hw/core/qdev.h"
 #include "qemu/cutils.h"
 #include "qemu/timer.h"
@@ -22,6 +24,13 @@ OBJECT_DECLARE_SIMPLE_TYPE(Pm6650, PM6650)
 #define PM6650_MPP_COUNT 12
 #define PM6650_AMUX_IN_COUNT 2
 #define PM6650_MPPS_PER_IRQ_GROUP 8
+
+/* The pairs of multipurpose pins that shift the levels of the RUIM card signals. */
+#define PM6650_MPP_RUIM_M_CLK 8
+#define PM6650_MPP_RUIM_CLK 9
+#define PM6650_MPP_RUIM_M_IO 10
+#define PM6650_MPP_RUIM_IO 11
+
 #define PM6650_SMPS_TRIM_COUNT 4
 #define PM6650_RTC_DATA_COUNT 4
 
@@ -84,6 +93,10 @@ struct Pm6650 {
     AnalogPort vchg;
     AnalogPort amux_out;
     AnalogWire *vreg_msma;
+    UARTPort ruim_host_port;
+    UARTBus ruim_card_bus;
+    Clock *ruim_m_clk;
+    Clock *ruim_clk;
     qemu_irq sbdt_out;
     qemu_irq msm_int_n;
     QEMUTimer key_timer;
@@ -246,10 +259,14 @@ static void pm6650_handle_ps_hold_timer(void *opaque) {
     pm6650_power_off(opaque);
 }
 
-static bool pm6650_get_mpp_input(Pm6650 *p, int id) {
+static bool pm6650_is_mpp_input(Pm6650 *p, int id) {
     uint8_t type = p->mpp[id].ctrl & PM6650_MPP_TYPE;
 
-    return (type == PM6650_MPP_TYPE_DIGITAL_INPUT || type == PM6650_MPP_TYPE_BIDIRECTIONAL) && p->mpp[id].level;
+    return type == PM6650_MPP_TYPE_DIGITAL_INPUT || type == PM6650_MPP_TYPE_BIDIRECTIONAL;
+}
+
+static bool pm6650_get_mpp_input(Pm6650 *p, int id) {
+    return pm6650_is_mpp_input(p, id) && p->mpp[id].level;
 }
 
 static int pm6650_get_mpp_output(Pm6650 *p, int id) {
@@ -271,6 +288,40 @@ static int pm6650_get_mpp_output(Pm6650 *p, int id) {
         default:
             return pm6650_get_mpp_input(p, id ^ 1) ? PIN_NET_LOW : PIN_NET_HIGH;
     }
+}
+
+static void pm6650_update_ruim_clock(void *opaque, ClockEvent _event) {
+    Pm6650 *p = opaque;
+    uint8_t ctrl = p->mpp[PM6650_MPP_RUIM_CLK].ctrl;
+    uint8_t drive = ctrl & PM6650_MPP_CTRL;
+    bool is_output = (ctrl & PM6650_MPP_TYPE) == PM6650_MPP_TYPE_DIGITAL_OUTPUT;
+    bool is_following = drive == MPP_DRIVE_PAIRED_INPUT || drive == MPP_DRIVE_INVERTED_PAIRED_INPUT;
+    bool is_shifted = is_output && is_following && pm6650_is_mpp_input(p, PM6650_MPP_RUIM_M_CLK);
+
+    clock_update(p->ruim_clk, is_shifted ? clock_get(p->ruim_m_clk) : 0);
+}
+
+static bool pm6650_is_ruim_io_shifted(Pm6650 *p) {
+    return (p->mpp[PM6650_MPP_RUIM_M_IO].ctrl & PM6650_MPP_TYPE) == PM6650_MPP_TYPE_BIDIRECTIONAL &&
+        (p->mpp[PM6650_MPP_RUIM_IO].ctrl & PM6650_MPP_TYPE) == PM6650_MPP_TYPE_BIDIRECTIONAL;
+}
+
+static void pm6650_receive_from_host(UARTPort *port, uint8_t byte, uint32_t baud, int64_t frame_end_ns) {
+    Pm6650 *p = container_of(port, Pm6650, ruim_host_port);
+
+    if (pm6650_is_ruim_io_shifted(p))
+        uart_bus_send(&p->ruim_card_bus, byte, baud, frame_end_ns);
+}
+
+static const UARTPortOps pm6650_ruim_host_ops = {
+    .receive = pm6650_receive_from_host,
+};
+
+static void pm6650_receive_from_card(DeviceState *dev, uint8_t byte, uint32_t baud, int64_t frame_end_ns) {
+    Pm6650 *p = PM6650(dev);
+
+    if (pm6650_is_ruim_io_shifted(p))
+        uart_port_send(&p->ruim_host_port, byte, baud, frame_end_ns);
 }
 
 static bool pm6650_update_mpp(Pm6650 *p, int id) {
@@ -614,6 +665,7 @@ static void pm6650_reset_registers(Pm6650 *p) {
         p->mpp[i].ctrl = i < PM6650_AMUX_IN_COUNT ? PM6650_MPP_TYPE_ANALOG_INPUT : PM6650_MPP_TYPE_DIGITAL_INPUT;
     for (int i = 0; i < PM6650_MPP_COUNT; i++)
         pm6650_update_mpp(p, i);
+    pm6650_update_ruim_clock(p, ClockUpdate);
 }
 
 static uint8_t pm6650_read(Pm6650 *p, uint8_t reg) {
@@ -669,6 +721,7 @@ static void pm6650_write(Pm6650 *p, uint8_t reg, uint8_t value) {
             break;
         case PM6650_MPP(0) ... PM6650_MPP(11):
             pm6650_update_mpp(p, reg - PM6650_MPP(0));
+            pm6650_update_ruim_clock(p, ClockUpdate);
             break;
     }
 }
@@ -765,6 +818,8 @@ static void pm6650_handle_sbdt(void *opaque, int _n, int level) {
 }
 
 static void pm6650_init(Object *obj) {
+    static const char *const ruim_host_lines[UART_SINGLE_WIRE_PINS] = { [UART_SINGLE_WIRE_PIN_DEVICE] = "MPP11" };
+    static const char *const ruim_card_lines[UART_SINGLE_WIRE_PINS] = { [UART_SINGLE_WIRE_PIN_CONTROLLER] = "MPP12" };
     Pm6650 *p = PM6650(obj);
     DeviceState *dev = DEVICE(obj);
 
@@ -788,6 +843,13 @@ static void pm6650_init(Object *obj) {
         qdev_init_gpio_in_named_with_opaque(dev, pm6650_handle_mpp, &p->mpp[i], line, 1);
         qdev_init_gpio_out_named(dev, &p->mpp[i].out, line, 1);
     }
+    p->ruim_m_clk = qdev_init_clock_in(dev, "MPP9", pm6650_update_ruim_clock, p, ClockUpdate);
+    p->ruim_clk = qdev_init_clock_out(dev, "MPP10");
+    uart_port_init(dev, &p->ruim_host_port, "RUIM_HOST", &pm6650_ruim_host_ops);
+    pin_group_add_port(dev, "RUIM_HOST", &uart_single_wire_pin_protocol, ruim_host_lines, "RUIM_HOST");
+    qbus_init(&p->ruim_card_bus, sizeof(p->ruim_card_bus), TYPE_UART_BUS, dev, "RUIM_CARD");
+    p->ruim_card_bus.receive = pm6650_receive_from_card;
+    pin_group_add_bus(dev, "RUIM_CARD", &uart_single_wire_pin_protocol, ruim_card_lines, BUS(&p->ruim_card_bus));
 
     timer_init_ns(&p->key_timer, QEMU_CLOCK_VIRTUAL, pm6650_handle_key_timer, p);
     timer_init_ns(&p->ps_hold_timer, QEMU_CLOCK_VIRTUAL, pm6650_handle_ps_hold_timer, p);
