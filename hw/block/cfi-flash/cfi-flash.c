@@ -327,11 +327,6 @@ void cfi_flash_otp_program(CFIFlashState *flash, uint16_t *otp_data, uint32_t da
     }
 }
 
-static bool cfi_flash_can_map(const CFIFlashPart *p) {
-    bool is_checked = p->flash->strict && (p->active || p->program.is_suspended || p->erase.is_suspended);
-    return !is_checked;
-}
-
 static uint64_t cfi_flash_io_read(void *opaque, hwaddr part_offset, uint32_t size) {
     CFIFlashPart *p = opaque;
     uint32_t offset = p->offset + part_offset;
@@ -342,7 +337,8 @@ static uint64_t cfi_flash_io_read(void *opaque, hwaddr part_offset, uint32_t siz
         return p->flash->cmdset->read(p, offset, size);
 
     uint32_t value = cfi_flash_array_read(p, offset, size);
-    if (++p->mmio_array_reads > p->romd_threshold && cfi_flash_can_map(p))
+    bool needs_read_checks = p->flash->strict && cfi_flash_has_unfinished_operation(p);
+    if (++p->mmio_array_reads > p->romd_threshold && !needs_read_checks)
         cfi_flash_romd_map(p);
     return value;
 }

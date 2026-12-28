@@ -37,6 +37,10 @@ CFIFlashPart *cfi_flash_find_busy_part(CFIFlashState *flash) {
     return NULL;
 }
 
+bool cfi_flash_has_unfinished_operation(const CFIFlashPart *p) {
+    return p->active || p->program.is_suspended || p->erase.is_suspended;
+}
+
 static int64_t cfi_flash_random_ns(CFIFlashState *flash, int64_t min_ns, int64_t max_ns) {
     return min_ns + (max_ns - min_ns) * g_rand_double(flash->random);
 }

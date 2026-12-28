@@ -257,6 +257,7 @@ void cfi_flash_otp_program(CFIFlashState *flash, uint16_t *otp_data, uint32_t da
 
 void cfi_flash_violation(CFIFlashState *flash, const char *format, ...) G_GNUC_PRINTF(2, 3);
 CFIFlashPart *cfi_flash_find_busy_part(CFIFlashState *flash);
+bool cfi_flash_has_unfinished_operation(const CFIFlashPart *p);
 int64_t cfi_flash_program_ns(CFIFlashState *flash, uint32_t words);
 int64_t cfi_flash_erase_ns(CFIFlashState *flash, uint32_t blocks);
 void cfi_flash_schedule_power_cut(CFIFlashState *flash);
