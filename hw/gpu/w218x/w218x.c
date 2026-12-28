@@ -16,6 +16,8 @@
 
 #define DSP_BLOCK_STRIDE (W218X_DSP1_CTRL_UNK00 - W218X_DSP0_CTRL_UNK00)
 #define MM_BASE_SHIFT 16
+#define MM_COPY_BYTES 0x4000
+#define MMREG_150_BLOCKING_BITS MAKE_64BIT_MASK(2, 3)
 #define CHIP_ADDRESS_MASK 0xFFFFFF
 #define HOST_HALFWORD_BITS 16
 #define HOST_INDEX_ADDRESS 2
@@ -546,6 +548,18 @@ static void w218x_handle_int0b_discharged(void *opaque) {
     w218x_irq_update(opaque);
 }
 
+/* Measured on a W2182: these writes block the host. The registers repeat, but only RBBM_CNTL itself takes ones. */
+static bool w218x_is_blocking_write(uint32_t offset, uint32_t value) {
+    switch (offset % MM_COPY_BYTES) {
+        case W218X_MMREG_150:
+            return (value & MMREG_150_BLOCKING_BITS) != 0;
+        case W218X_RBBM_CNTL:
+            return offset != W218X_RBBM_CNTL && value;
+        default:
+            return false;
+    }
+}
+
 /* The first halfword cycle already changes the register; the effects follow the complete register. */
 void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_complete) {
     uint32_t block_offset;
@@ -558,6 +572,8 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
             ati_dsp_write(dsp, block_offset, value);
         return;
     }
+    if (is_complete && w218x_is_blocking_write(offset, value))
+        s->is_silent = true;
     if (!test_bit(offset / 4, s->mm_known))
         return;
 

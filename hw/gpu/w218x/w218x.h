@@ -938,6 +938,7 @@ void w218x_engine_reset(W218xState *s);
 void w218x_engine_init(W218xState *s);
 
 bool w218x_2d_has_register(uint32_t offset);
+bool w218x_2d_is_host_data(uint32_t offset);
 bool w218x_2d_is_blocked(W218xState *s, uint32_t offset);
 bool w218x_2d_is_busy(W218xState *s);
 void w218x_2d_handle_write(W218xState *s, uint32_t offset, uint32_t value);

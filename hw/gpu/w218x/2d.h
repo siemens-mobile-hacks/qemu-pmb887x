@@ -9,6 +9,7 @@
 
 enum W218x2dDstDatatype {
     DST_DATATYPE_NONE = 0,
+    DST_DATATYPE_4BPP = 1,
     DST_DATATYPE_8BPP = 2,
     DST_DATATYPE_ARGB1555 = 3,
     DST_DATATYPE_RGB565 = 4,
@@ -17,10 +18,13 @@ enum W218x2dDstDatatype {
 
 enum W218x2dSrcDatatype {
     SRC_DATATYPE_MONO_OPAQUE = 0,
-    SRC_DATATYPE_MONO_TRANSPARENT = 1,
+    SRC_DATATYPE_MONO_ZEROS_TRANSPARENT = 1,
+    SRC_DATATYPE_MONO_ONES_TRANSPARENT = 2,
     SRC_DATATYPE_SAME_AS_DST = 3,
     SRC_DATATYPE_SOLID = 4,
     SRC_DATATYPE_4BPP = 5,
+    SRC_DATATYPE_SAME_AS_DST_6 = 6,
+    SRC_DATATYPE_SAME_AS_DST_7 = 7,
 };
 
 enum W218x2dSource {
@@ -31,11 +35,13 @@ enum W218x2dSource {
 };
 
 enum W218x2dBrush {
-    BRUSH_8X8_MONO_OPAQUE = 0,
-    BRUSH_8X8_MONO_TRANSPARENT = 1,
-    BRUSH_32X1_MONO_OPAQUE = 6,
-    BRUSH_32X1_MONO_TRANSPARENT = 7,
-    BRUSH_8X8_COLOR = 10,
+    BRUSH_MONO_OPAQUE = 0,
+    BRUSH_MONO_ZEROS_TRANSPARENT = 1,
+    BRUSH_MONO_ONES_TRANSPARENT = 2,
+    BRUSH_PEN_OPAQUE = 6,
+    BRUSH_PEN_ZEROS_TRANSPARENT = 7,
+    BRUSH_PEN_ONES_TRANSPARENT = 8,
+    BRUSH_COLOR = 10,
     BRUSH_SOLID = 13,
     BRUSH_NONE = 15,
 };
@@ -70,6 +76,7 @@ enum W218x2dPath {
 typedef struct W218x2d W218x2d;
 typedef struct W218x2dOperation W218x2dOperation;
 typedef struct W218x2dStep W218x2dStep;
+typedef struct W218x2dStream W218x2dStream;
 typedef struct W218x2dSurface W218x2dSurface;
 
 struct W218x2dSurface {
@@ -87,6 +94,12 @@ struct W218x2dStep {
     int8_t line_y;
 };
 
+/* The size of a source that repeats over the destination, 0 when the source has the size of the destination. */
+struct W218x2dStream {
+    int width;
+    int height;
+};
+
 /* The registers of the operation, decoded at its start; pixel and line are the next ones to draw. */
 struct W218x2dOperation {
     enum W218x2dDstDatatype dst_datatype;
@@ -100,16 +113,22 @@ struct W218x2dOperation {
     uint8_t host_bits;
     uint8_t rop3;
     uint8_t rop4_bkgd;
+    uint8_t brush_pixels;
     bool is_e2;
     bool is_rop4;
     bool is_line;
     bool is_lsb_first;
+    bool is_brush_readable;
+    bool is_src_bit_reversed;
     bool has_src2_surface;
+    bool has_repeated_row_start;
     bool has_color_compare;
     bool is_write_disabled;
     W218x2dSurface dst;
     W218x2dSurface src;
     W218x2dSurface src2;
+    W218x2dStream src_stream;
+    W218x2dStream src2_stream;
     W218x2dStep dst_step;
     W218x2dStep src_step;
     uint32_t write_mask;
