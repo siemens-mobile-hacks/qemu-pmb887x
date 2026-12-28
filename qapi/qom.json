@@ -1262,6 +1262,18 @@
 # @lu-reject-cause: reject every location update with this cause
 #     of 3GPP TS 24.008 10.5.3.6 (default: 0, accept)
 #
+# @attach-reject-cause: reject every GPRS attach with this cause of
+#     3GPP TS 24.008 10.5.5.14 (default: 0, accept)
+#
+# @access-reject-count: answer the first channel requests for a
+#     dedicated channel, this many of them, with Immediate Assignment
+#     Reject and a wait indication of 1 s (default: 0)
+#
+# @ccch-timeslots: the timeslots that carry a CCCH, 1 to 4
+#     (3GPP TS 45.002 6.5.1).  With 1, TS0 combines the CCCH with
+#     SDCCH/4; with more, TS0, TS2, TS4 and TS6 carry CCCHs and
+#     SDCCH/8 is on TS1 (default: 1)
+#
 # Since: 11.1
 ##
 { 'struct': 'GsmBtsProperties',
@@ -1270,7 +1282,10 @@
             '*arfcn': 'uint16',
             '*pcs1900': 'bool',
             '*plmn': 'str',
-            '*lu-reject-cause': 'uint8' } }
+            '*lu-reject-cause': 'uint8',
+            '*attach-reject-cause': 'uint8',
+            '*access-reject-count': 'uint8',
+            '*ccch-timeslots': 'uint8' } }
 
 ##
 # @GsmCellsProperties:

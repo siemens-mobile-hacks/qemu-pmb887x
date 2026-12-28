@@ -19,6 +19,8 @@
 #define LLC_UI_E 0x02
 #define LLC_NU_MASK 0x1FF
 #define LLC_NU_MODULUS 512
+#define LLC_DUMMY_MIN 6
+#define LLC_DUMMY_FILL 0x2B
 /* 44.064 8.9.5: N201 is at least 140 octets. */
 #define LLC_N201_MIN 140
 /* 44.064 5.5: without protected mode the FCS covers the header and the first N202 octets. */
@@ -268,9 +270,25 @@ static void gsm_ms_llc_handle_xid(GSMMs *ms, uint8_t sapi, const uint8_t *xid, s
     gsm_ms_rlcmac_send(ms, response, response_length + GSM_LLC_FCS_BYTES);
 }
 
-/* 44.064 8.5.4: in ADM the mobile takes UI and XID commands; other frames are not used here and are ignored. */
+/* 44.064 6.4.2.2 Figure 11a: the UI Dummy command, a UI frame on SAPI 3 with N(U) 0 padded with 2B. */
+static bool gsm_ms_llc_is_dummy(const uint8_t *frame, size_t length) {
+    static const uint8_t header[] = { LLC_CR | GSM_MS_LLC_SAPI_DATA, LLC_UI, LLC_UI_PM };
+
+    if (length < LLC_DUMMY_MIN || memcmp(frame, header, sizeof(header)) != 0)
+        return false;
+    for (size_t i = sizeof(header); i < length; i++) {
+        if (frame[i] != LLC_DUMMY_FILL)
+            return false;
+    }
+    return true;
+}
+
+/*
+ * 44.064 8.5.4: in ADM the mobile takes UI and XID commands; other frames are not used here and are ignored.
+ * 6.4.2.2: a UI Dummy command is discarded without any further action.
+ */
 void gsm_ms_llc_handle_frame(GSMMs *ms, const uint8_t *frame, size_t length) {
-    if (length < LLC_U_HEADER_BYTES + GSM_LLC_FCS_BYTES)
+    if (length < LLC_U_HEADER_BYTES + GSM_LLC_FCS_BYTES || gsm_ms_llc_is_dummy(frame, length))
         return;
     if ((frame[1] & LLC_UI_MASK) == LLC_UI) {
         if (length >= LLC_UI_HEADER_BYTES + GSM_LLC_FCS_BYTES)

@@ -26,6 +26,8 @@ enum GSMMsMmState {
  * GSMMsMm:
  * @timer: T3210 while updating, T3211 while an update waits for a retry, T3212 while registered, T3220 while
  * detaching.
+ * @connection_timer: T3230 while a CM Service Request waits for its answer, T3240 while the mobile waits for the
+ * network to release an RR connection that no MM connection uses.
  * @is_attached: the IMSI was attached since the radio went on.
  * @attempts: the location updating attempts counter of 24.008 4.4.4.9.
  * @update_type: the type of the last location update, repeated by T3211.
@@ -44,6 +46,7 @@ enum GSMMsMmState {
 struct GSMMsMm {
     GSMMsMmState state;
     QEMUTimer *timer;
+    QEMUTimer *connection_timer;
     bool is_attached;
     uint32_t attempts;
     GSM48LocationUpdatingType update_type;
@@ -76,7 +79,7 @@ bool gsm_ms_mm_is_forbidden_plmn(GSMMs *ms, const uint8_t *plmn);
 void gsm_ms_mm_handle_cell(GSMMs *ms);
 void gsm_ms_mm_handle_no_cell(GSMMs *ms);
 void gsm_ms_mm_handle_established(GSMMs *ms);
-void gsm_ms_mm_handle_establish_failure(GSMMs *ms);
+void gsm_ms_mm_handle_establish_failure(GSMMs *ms, bool is_rejected);
 void gsm_ms_mm_handle_data(GSMMs *ms, const uint8_t *message, size_t length);
 void gsm_ms_mm_handle_released(GSMMs *ms);
 void gsm_ms_mm_handle_idle(GSMMs *ms);

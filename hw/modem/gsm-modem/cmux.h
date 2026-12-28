@@ -18,6 +18,10 @@ struct CmuxServerOps {
     void (*receive)(void *opaque, uint8_t dlci, const uint8_t *data, size_t size);
     /* The TE closed the multiplexer with CLD or DISC of DLCI 0. */
     void (*close)(void *opaque);
+    /* The TE closed one channel with DISC. */
+    void (*close_channel)(void *opaque, uint8_t dlci);
+    /* 3GPP TS 27.010 section 5.4.6.3.7: the RTC signal of a channel, the DTR of the TE. */
+    void (*set_ready)(void *opaque, uint8_t dlci, bool is_ready);
 };
 
 /* The responding station of a 3GPP TS 27.010 basic option multiplexer. */

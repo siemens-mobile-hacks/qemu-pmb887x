@@ -10,6 +10,7 @@ typedef struct GSMMs GSMMs;
 typedef struct GSMMsRr GSMMsRr;
 typedef struct GSMMsRrCell GSMMsRrCell;
 typedef struct GSMMsRrFound GSMMsRrFound;
+typedef struct GSMMsRrWait GSMMsRrWait;
 typedef enum GSMMsRrState GSMMsRrState;
 typedef enum GSMMsRrCause GSMMsRrCause;
 
@@ -68,6 +69,12 @@ struct GSMMsRrFound {
     bool is_suitable;
 };
 
+/* The wait indication of 44.018 10.5.2.43 in an Immediate Assignment Reject: the end of its timer and its cell. */
+struct GSMMsRrWait {
+    int64_t end_ns;
+    uint16_t arfcn;
+};
+
 /*
  * GSMMsRr:
  * @ra: the random reference of the pending access burst.
@@ -79,6 +86,9 @@ struct GSMMsRrFound {
  * @is_camping: the search is over and the mobile synchronizes to the cell it picked.
  * @downlink_counter: DSC of 45.008 6.5 while camped.
  * @radio_link_counter: S of 45.008 5.2 in dedicated mode.
+ * @is_rejected: an Immediate Assignment Reject answered the access; RR listens to the CCCH until T3126 or T3146
+ * ends.
+ * @t3122, @t3142: the wait of the last reject of an RR connection and of a packet access.
  */
 struct GSMMsRr {
     GSMMsRrState state;
@@ -101,6 +111,9 @@ struct GSMMsRr {
     int downlink_counter;
     int radio_link_counter;
     GSMMsL1ChannelDescription channel;
+    bool is_rejected;
+    GSMMsRrWait t3122;
+    GSMMsRrWait t3142;
 };
 
 void gsm_ms_rr_init(GSMMs *ms);
@@ -115,6 +128,7 @@ void gsm_ms_rr_establish(GSMMs *ms, GSMMsRrCause cause, const uint8_t *message, 
 void gsm_ms_rr_send(GSMMs *ms, const uint8_t *message, size_t length);
 void gsm_ms_rr_abort(GSMMs *ms);
 bool gsm_ms_rr_is_connected(GSMMs *ms);
+int64_t gsm_ms_rr_get_wait_ns(GSMMs *ms, const GSMMsRrWait *wait);
 void gsm_ms_rr_put_classmark1(GSMMs *ms, uint8_t *classmark);
 size_t gsm_ms_rr_put_classmark2(GSMMs *ms, uint8_t *classmark);
 
@@ -137,4 +151,4 @@ size_t gsm_ms_rr_measurement_report(GSMMs *ms, uint8_t *report, size_t size);
 /* rr-si.c and rr-select.c */
 void gsm_ms_rr_parse_system_information(GSMMs *ms, const uint8_t *message, size_t length);
 bool gsm_ms_rr_is_suitable(GSMMs *ms);
-uint16_t gsm_ms_rr_paging_group(GSMMs *ms);
+GSMMsL1Paging gsm_ms_rr_get_paging(GSMMs *ms);

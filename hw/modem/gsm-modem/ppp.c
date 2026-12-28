@@ -272,6 +272,7 @@ static void ppp_server_handle_lcp_request(PppServer *ppp, const PppControl *requ
     uint8_t rejected[PPP_MRU];
     size_t rejected_length = 0;
     uint32_t accm = HDLC_DEFAULT_ACCM;
+    uint16_t mru = PPP_MRU;
 
     if (ppp->phase == PPP_PHASE_TERMINATE)
         return;
@@ -284,6 +285,8 @@ static void ppp_server_handle_lcp_request(PppServer *ppp, const PppControl *requ
         switch (option[0]) {
             case LCP_MRU:
                 is_accepted = option_length == PPP_OPTION_HEADER_BYTES + sizeof(uint16_t);
+                if (is_accepted)
+                    mru = MIN(lduw_be_p(&option[PPP_OPTION_HEADER_BYTES]), PPP_MRU);
                 break;
             case LCP_ACCM:
                 is_accepted = option_length == PPP_OPTION_HEADER_BYTES + sizeof(uint32_t);
@@ -316,6 +319,7 @@ static void ppp_server_handle_lcp_request(PppServer *ppp, const PppControl *requ
     }
     ppp_server_send_control(ppp, PPP_PROTOCOL_LCP, PPP_CONFIGURE_ACK, request->id, request->data, request->length);
     ppp->tx_accm = accm;
+    ppp->tx_mru = mru;
     ppp->is_lcp_peer_acked = true;
     ppp_server_check_lcp_open(ppp);
 }
@@ -638,8 +642,9 @@ void ppp_server_set_network(
         ppp_server_answer_ipcp_request(ppp);
 }
 
+/* RFC 1661 section 6.1: a packet longer than the MRU of the TE does not go to it. */
 void ppp_server_send_packet(PppServer *ppp, const uint8_t *packet, size_t length) {
-    if (ppp_server_is_network_open(ppp) && length <= PPP_MRU)
+    if (ppp_server_is_network_open(ppp) && length <= ppp->tx_mru)
         ppp_server_send(ppp, PPP_PROTOCOL_IP, packet, length);
 }
 
@@ -648,7 +653,7 @@ void ppp_server_start(PppServer *ppp) {
     timer_del(ppp->timer);
     *ppp = (PppServer) {
         .ops = ppp->ops, .opaque = ppp->opaque, .timer = ppp->timer, .phase = PPP_PHASE_ESTABLISH,
-        .tx_accm = HDLC_DEFAULT_ACCM, .restarts = PPP_MAX_CONFIGURE + 1, .is_auth_requested = true,
+        .tx_accm = HDLC_DEFAULT_ACCM, .tx_mru = PPP_MRU, .restarts = PPP_MAX_CONFIGURE + 1, .is_auth_requested = true,
         .is_accm_requested = true, .is_magic_requested = true, .is_address_requested = true,
     };
     timer_mod(ppp->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));

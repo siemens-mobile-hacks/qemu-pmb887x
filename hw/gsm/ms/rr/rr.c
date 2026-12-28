@@ -26,6 +26,7 @@
 #define IAR_REQUEST_REFERENCES 3
 #define IAR_ENTRY_BYTES 4
 #define IAR_ENTRIES 4
+#define IAR_WAIT_INDICATION 3
 #define REQUEST_REFERENCE_BYTES 3
 #define TIMING_ADVANCE_MASK 0x3F
 
@@ -63,6 +64,8 @@
 #define CIPHER_ALGORITHM_SHIFT 1
 #define CIPHER_ALGORITHM_MASK 0x07
 #define CIPHER_RESPONSE_IMEISV 0x10
+/* 44.018 10.5.2.31: RR cause 111. */
+#define RR_CAUSE_PROTOCOL_ERROR 0x6F
 
 typedef enum CipherAlgorithm CipherAlgorithm;
 
@@ -103,7 +106,6 @@ static const uint8_t RACH_S_COMBINED[] = { 41, 52, 58, 86, 115, 41, 52, 58, 86, 
 #define RA_RANDOM_4_BITS 0x0F
 #define RA_RANDOM_5_BITS 0x1F
 
-/* 44.018 11.1.2: T3126 lasts T + 2S slots, at least 250 ms and at most 5 s. */
 #define T3126_MIN_NS (250 * SCALE_MS)
 #define T3126_MAX_NS (5 * NANOSECONDS_PER_SECOND)
 /* 44.018 11.1.2: T3110 lets the release of the main link finish; a 51-multiframe carries the UA on SDCCH/4. */
@@ -298,7 +300,7 @@ static void gsm_ms_rr_camp(GSMMs *ms) {
     rr->downlink_counter = gsm_ms_rr_initial_dsc(cell);
     gsm_ms_l1_read_bcch(ms, false);
     gsm_ms_l1_configure_ccch(ms, cell->is_combined, cell->ag_blocks_reserved, cell->pa_multiframes,
-        gsm_ms_rr_paging_group(ms));
+        gsm_ms_rr_get_paging(ms));
     DEBUG_LOG(&ms->dbg, "RR: camped on ARFCN %u, LAC %04x\n", cell->arfcn & GSM_ARFCN_NUMBER,
         lduw_be_p(&cell->lai[3]));
     gsm_ms_mm_handle_cell(ms);
@@ -395,7 +397,7 @@ static void gsm_ms_rr_fail_access(GSMMs *ms) {
         gsm_ms_rlcmac_handle_access_failure(ms);
         gsm_ms_mm_handle_idle(ms);
     } else {
-        gsm_ms_mm_handle_establish_failure(ms);
+        gsm_ms_mm_handle_establish_failure(ms, rr->is_rejected);
         gsm_ms_rlcmac_request_uplink(ms);
     }
 }
@@ -445,15 +447,52 @@ static void gsm_ms_rr_handle_assignment_extended(GSMMs *ms, const uint8_t *messa
     }
 }
 
+static uint32_t gsm_ms_rr_rach_s(GSMMsRrCell *cell) {
+    return cell->is_combined ? RACH_S_COMBINED[cell->tx_integer] : RACH_S_NON_COMBINED[cell->tx_integer];
+}
+
+/* 44.018 11.1.2: T3126, or T3146 of a packet access, lasts T + 2S slots, at least 250 ms and at most 5 s. */
+static void gsm_ms_rr_start_response_timer(GSMMs *ms) {
+    GSMMsRr *rr = &ms->rr;
+    uint32_t slots = RACH_TX_INTEGER_SLOTS[rr->cell.tx_integer] + 2 * gsm_ms_rr_rach_s(&rr->cell);
+
+    gsm_ms_rr_set_timer(ms, MIN(MAX(gsm_air_frames_to_ns(slots), T3126_MIN_NS), T3126_MAX_NS));
+}
+
+/*
+ * 44.018 3.3.1.1.3.2 and 3.5.2.1.3.4: a reject of one of the last requests stops the access bursts and starts T3122,
+ * or T3142 for a packet access, with its wait indication; RR keeps listening for an assignment until T3126 or T3146
+ * ends and ignores further rejects.
+ */
 static void gsm_ms_rr_handle_assignment_reject(GSMMs *ms, const uint8_t *message, size_t length) {
+    GSMMsRr *rr = &ms->rr;
+
+    if (rr->is_rejected)
+        return;
     for (size_t i = 0; i < IAR_ENTRIES; i++) {
         size_t offset = IAR_REQUEST_REFERENCES + i * IAR_ENTRY_BYTES;
-        if (offset + REQUEST_REFERENCE_BYTES <= length && gsm_ms_rr_is_our_reference(ms, &message[offset])) {
-            DEBUG_LOG(&ms->dbg, "RR: assignment rejected\n");
-            gsm_ms_rr_fail_access(ms);
-            return;
-        }
+        if (offset + IAR_WAIT_INDICATION >= length || !gsm_ms_rr_is_our_reference(ms, &message[offset]))
+            continue;
+        uint8_t wait_s = message[offset + IAR_WAIT_INDICATION];
+        GSMMsRrWait *wait = rr->cause == GSM_MS_RR_CAUSE_PACKET_ACCESS ? &rr->t3142 : &rr->t3122;
+        DEBUG_LOG(&ms->dbg, "RR: assignment rejected, wait %u s\n", wait_s);
+        rr->is_rejected = true;
+        *wait = (GSMMsRrWait) {
+            .end_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + wait_s * NANOSECONDS_PER_SECOND,
+            .arfcn = rr->cell.arfcn,
+        };
+        ms->l1.is_rach_pending = false;
+        if (!timer_pending(rr->timer))
+            gsm_ms_rr_start_response_timer(ms);
+        return;
     }
+}
+
+/* 44.018 3.3.1.1.3.2 and 3.5.2.1.3.4: the time a wait still holds back an access in its cell, 0 when none. */
+int64_t gsm_ms_rr_get_wait_ns(GSMMs *ms, const GSMMsRrWait *wait) {
+    int64_t remaining_ns = wait->end_ns - qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    return ms->rr.cell.arfcn == wait->arfcn && remaining_ns > 0 ? remaining_ns : 0;
 }
 
 static void gsm_ms_rr_put_paging_response(GSMMs *ms) {
@@ -550,10 +589,6 @@ static uint8_t gsm_ms_rr_random_reference(GSMMs *ms) {
     return rr->cell.neci ? RA_OTHER_NECI | (random & RA_RANDOM_4_BITS) : RA_OTHER | (random & RA_RANDOM_5_BITS);
 }
 
-static uint32_t gsm_ms_rr_rach_s(GSMMsRrCell *cell) {
-    return cell->is_combined ? RACH_S_COMBINED[cell->tx_integer] : RACH_S_NON_COMBINED[cell->tx_integer];
-}
-
 /* 44.018 3.3.1.1.2: the first request waits 0..max(T, 8) - 1 slots, each later one S..S + T - 1. */
 static void gsm_ms_rr_send_rach(GSMMs *ms) {
     GSMMsRr *rr = &ms->rr;
@@ -588,15 +623,18 @@ void gsm_ms_rr_handle_rach_sent(GSMMs *ms, uint32_t frame) {
         gsm_ms_rr_send_rach(ms);
         return;
     }
-    uint32_t slots = RACH_TX_INTEGER_SLOTS[rr->cell.tx_integer] + 2 * gsm_ms_rr_rach_s(&rr->cell);
-    gsm_ms_rr_set_timer(ms, MIN(MAX(gsm_air_frames_to_ns(slots), T3126_MIN_NS), T3126_MAX_NS));
+    gsm_ms_rr_start_response_timer(ms);
 }
 
 void gsm_ms_rr_establish(GSMMs *ms, GSMMsRrCause cause, const uint8_t *message, size_t length) {
     GSMMsRr *rr = &ms->rr;
 
     if (rr->state != GSM_MS_RR_IDLE) {
-        gsm_ms_mm_handle_establish_failure(ms);
+        gsm_ms_mm_handle_establish_failure(ms, false);
+        return;
+    }
+    if (gsm_ms_rr_get_wait_ns(ms, &rr->t3122)) {
+        gsm_ms_mm_handle_establish_failure(ms, true);
         return;
     }
     if (ms->l1.is_packet) {
@@ -611,20 +649,29 @@ void gsm_ms_rr_establish(GSMMs *ms, GSMMsRrCause cause, const uint8_t *message, 
     rr->cause = cause;
     rr->rach_count = 0;
     rr->rach_attempts = 0;
+    rr->is_rejected = false;
     rr->state = GSM_MS_RR_ACCESS;
     gsm_ms_l1_read_all_ccch(ms, true);
     gsm_ms_rr_send_rach(ms);
 }
 
-/* 44.018 3.5.2.1.2: the one phase packet access of 44.060 7.1.2.1 asks for an uplink TBF on RACH. */
+/*
+ * 44.018 3.5.2.1.2: the one phase packet access of 44.060 7.1.2.1 asks for an uplink TBF on RACH. 3.5.2.1.3.4: while
+ * T3142 runs in its cell the access fails at once.
+ */
 bool gsm_ms_rr_request_packet_access(GSMMs *ms) {
     GSMMsRr *rr = &ms->rr;
 
     if (rr->state != GSM_MS_RR_IDLE)
         return false;
+    if (gsm_ms_rr_get_wait_ns(ms, &rr->t3142)) {
+        gsm_ms_rlcmac_handle_access_failure(ms);
+        return false;
+    }
     rr->cause = GSM_MS_RR_CAUSE_PACKET_ACCESS;
     rr->rach_count = 0;
     rr->rach_attempts = 0;
+    rr->is_rejected = false;
     rr->state = GSM_MS_RR_ACCESS;
     gsm_ms_l1_read_all_ccch(ms, true);
     gsm_ms_rr_send_rach(ms);
@@ -678,6 +725,10 @@ void gsm_ms_rr_handle_sacch_result(GSMMs *ms, bool is_decoded) {
     gsm_ms_rr_leave_dedicated(ms);
 }
 
+/*
+ * 44.018 3.4.7.2: "start ciphering" is valid only in the "not ciphered" mode and "no ciphering" in both; an erroneous
+ * command gets RR STATUS with cause "Protocol error unspecified" and no further action.
+ */
 static void gsm_ms_rr_handle_ciphering(GSMMs *ms, const uint8_t *message, size_t length) {
     uint8_t response[GSM48_L3_HEADER_BYTES + 1 + 1 + GSM48_MOBILE_IDENTITY_MAX];
     size_t response_length = 0;
@@ -686,13 +737,23 @@ static void gsm_ms_rr_handle_ciphering(GSMMs *ms, const uint8_t *message, size_t
         return;
     uint8_t setting = message[CIPHER_MODE];
     uint8_t algorithm = (setting >> CIPHER_ALGORITHM_SHIFT) & CIPHER_ALGORITHM_MASK;
-    if (setting & CIPHER_START) {
-        if (algorithm != CIPHER_ALGORITHM_A5_1 && algorithm != CIPHER_ALGORITHM_A5_3) {
-            DEBUG_LOG(&ms->dbg, "RR: cipher algorithm A5/%u not supported\n", algorithm + 1);
-            return;
-        }
+    bool is_start = setting & CIPHER_START;
+    bool is_supported = algorithm == CIPHER_ALGORITHM_A5_1 || algorithm == CIPHER_ALGORITHM_A5_3;
+    if (is_start && ms->l1.is_ciphering) {
+        uint8_t status[] = { GSM48_PD_RR, GSM48_MT_RR_STATUS, RR_CAUSE_PROTOCOL_ERROR };
+        DEBUG_LOG(&ms->dbg, "RR: ciphering already started\n");
+        gsm_ms_lapdm_send(ms, GSM_MS_LAPDM_SAPI_0, status, sizeof(status));
+        return;
+    }
+    if (is_start && !is_supported) {
+        DEBUG_LOG(&ms->dbg, "RR: cipher algorithm A5/%u not supported\n", algorithm + 1);
+        return;
+    }
+    if (is_start) {
         gsm_ms_l1_start_ciphering(ms, algorithm == CIPHER_ALGORITHM_A5_3 ? GSM_A5_3 : GSM_A5_1, ms->subscriber.kc);
         DEBUG_LOG(&ms->dbg, "RR: ciphering with A5/%u\n", algorithm + 1);
+    } else {
+        ms->l1.is_ciphering = false;
     }
 
     response[response_length++] = GSM48_PD_RR;

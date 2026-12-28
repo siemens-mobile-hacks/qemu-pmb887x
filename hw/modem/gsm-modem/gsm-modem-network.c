@@ -73,6 +73,7 @@ static GSMMsUpdateStatus gsm_modem_decode_update_status(uint8_t status) {
         case GSM_LOCI_UPDATED:
             return GSM_MS_UPDATED;
         case GSM_LOCI_PLMN_NOT_ALLOWED:
+            return GSM_MS_PLMN_NOT_ALLOWED;
         case GSM_LOCI_AREA_NOT_ALLOWED:
             return GSM_MS_ROAMING_NOT_ALLOWED;
         default:
@@ -128,6 +129,7 @@ static void coroutine_fn gsm_modem_run_radio_start(void *opaque) {
     GSMMsSubscriber subscriber;
 
     gsm_modem_read_subscriber(s, &subscriber);
+    s->is_ms_starting = false;
     if (s->is_radio_on) {
         gsm_ms_start(s->ms, &subscriber);
     } else {
@@ -140,6 +142,7 @@ static void gsm_modem_start_radio(GsmModem *s) {
     if (s->is_ms_running)
         return;
     s->is_ms_running = true;
+    s->is_ms_starting = true;
     qemu_coroutine_enter(qemu_coroutine_create(gsm_modem_run_radio_start, s));
 }
 
@@ -162,19 +165,17 @@ void gsm_modem_update_radio(GsmModem *s) {
     if (is_wanted == s->is_radio_on)
         return;
     s->is_radio_on = is_wanted;
+    s->is_ms_starting = is_wanted;
     if (is_wanted) {
         gsm_modem_start_radio(s);
     } else {
+        gsm_modem_waiters_wake(&s->plmn_waiters);
         gsm_ms_detach(s->ms);
     }
 }
 
 void gsm_modem_cancel_plmn_wait(GsmModem *s) {
-    Coroutine *waiter = s->plmn_waiter;
-
-    s->plmn_waiter = NULL;
-    if (waiter)
-        aio_co_schedule(qemu_get_aio_context(), waiter);
+    gsm_modem_waiters_wake(&s->plmn_waiters);
 }
 
 static void gsm_modem_handle_network_registration(void *opaque, GSMMsRegistration state, const GSMMsCell *cell) {
@@ -194,6 +195,7 @@ static void gsm_modem_handle_network_registration(void *opaque, GSMMsRegistratio
         gsm_modem_finish_sim_stop(s);
     }
     gsm_modem_update_registration(s);
+    gsm_modem_report_gprs_registration(s);
 }
 
 static void coroutine_fn gsm_modem_run_authentication(void *opaque) {
@@ -291,14 +293,11 @@ static void gsm_modem_handle_network_name(void *opaque, bool is_full, const uint
 
 static void gsm_modem_handle_plmn_list(void *opaque, const GSMMsPlmn *plmns, size_t count) {
     GsmModem *s = opaque;
-    Coroutine *waiter = s->plmn_waiter;
 
     memcpy(s->plmns, plmns, count * sizeof(*plmns));
     s->plmn_count = count;
-    s->is_plmn_list_ready = true;
-    s->plmn_waiter = NULL;
-    if (waiter)
-        aio_co_schedule(qemu_get_aio_context(), waiter);
+    s->plmn_searches++;
+    gsm_modem_waiters_wake(&s->plmn_waiters);
 }
 
 static const GSMMsOps gsm_modem_ms_ops = {

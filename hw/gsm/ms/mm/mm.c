@@ -46,6 +46,8 @@ enum MmInfoIei {
 #define MM_MAX_ATTEMPTS 4
 #define T3212_DECIHOUR_NS (6 * 60 * NANOSECONDS_PER_SECOND)
 #define T3220_NS (5 * NANOSECONDS_PER_SECOND)
+#define T3230_NS (15 * NANOSECONDS_PER_SECOND)
+#define T3240_NS (10 * NANOSECONDS_PER_SECOND)
 
 static size_t gsm_ms_mm_put_digits(GSM48MobileIdentityType type, const char *digits, uint8_t *identity) {
     size_t count = strlen(digits);
@@ -256,6 +258,12 @@ static void gsm_ms_mm_forget_location(GSMMs *ms, GSMMsUpdateStatus status) {
     ms->ops->update_subscriber(ms->opaque, subscriber);
 }
 
+/* 24.008 4.4.4.6, 4.4.4.7 and 4.5.3.1: with no MM connection left the mobile waits T3240 for the RR release. */
+static void gsm_ms_mm_wait_release(GSMMs *ms) {
+    if (gsm_ms_rr_is_connected(ms))
+        timer_mod(ms->mm.connection_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + T3240_NS);
+}
+
 /* 24.008 4.4.4.1: Location Updating Request with the stored LAI and the TMSI or IMSI; T3210 guards the answer. */
 static void gsm_ms_mm_start_update(GSMMs *ms, GSM48LocationUpdatingType type) {
     GSMMsMm *mm = &ms->mm;
@@ -276,6 +284,7 @@ static void gsm_ms_mm_start_update(GSMMs *ms, GSM48LocationUpdatingType type) {
     length += gsm_ms_mm_put_identity(ms, ms->subscriber.tmsi, &message[length]);
 
     mm->state = GSM_MS_MM_UPDATING;
+    timer_del(mm->connection_timer);
     timer_mod(mm->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + T3210_NS);
     DEBUG_LOG(&ms->dbg, "MM: location updating, type %u\n", type);
     gsm_ms_mm_report(ms, GSM_MS_REGISTRATION_SEARCHING);
@@ -377,9 +386,13 @@ void gsm_ms_mm_handle_no_cell(GSMMs *ms) {
     gsm_ms_mm_report(ms, GSM_MS_REGISTRATION_SEARCHING);
 }
 
+/* 24.008 4.5.1.1 and 4.5.1.2: the answer to a CM Service Request stops T3230; a refused one leaves no MM connection. */
 static void gsm_ms_mm_end_connection(GSMMs *ms, bool is_accepted) {
     DEBUG_LOG(&ms->dbg, "MM: connection %s\n", is_accepted ? "accepted" : "refused");
+    timer_del(ms->mm.connection_timer);
     ms->mm.state = is_accepted ? GSM_MS_MM_CONNECTED : GSM_MS_MM_REGISTERED;
+    if (!is_accepted)
+        gsm_ms_mm_wait_release(ms);
     gsm_ms_sms_handle_connection(ms, is_accepted);
 }
 
@@ -411,6 +424,7 @@ void gsm_ms_mm_request_connection(GSMMs *ms) {
     if (gsm_ms_rr_is_connected(ms)) {
         mm->state = GSM_MS_MM_CONNECTING;
         mm->is_request_reusing = true;
+        timer_mod(mm->connection_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + T3230_NS);
         gsm_ms_rr_send(ms, message, length);
     } else if (ms->rr.state == GSM_MS_RR_IDLE) {
         mm->state = GSM_MS_MM_CONNECTING;
@@ -430,13 +444,16 @@ void gsm_ms_mm_handle_ciphering(GSMMs *ms) {
 /* 24.008 4.5.3.1: the mobile releases its MM connection once its short message transfer has ended. */
 void gsm_ms_mm_release_connection(GSMMs *ms) {
     ms->mm.is_connection_pending = false;
-    if (ms->mm.state == GSM_MS_MM_CONNECTED)
-        ms->mm.state = GSM_MS_MM_REGISTERED;
+    if (ms->mm.state != GSM_MS_MM_CONNECTED)
+        return;
+    ms->mm.state = GSM_MS_MM_REGISTERED;
+    gsm_ms_mm_wait_release(ms);
 }
 
 /*
  * The main link is up: an IMSI Detach Indication sent in the SABM is done with its UA (24.008 4.3.4.1), a waiting
- * detach or CM Service Request goes out on the new connection.
+ * detach or CM Service Request goes out on the new connection, and a CM Service Request sent in the SABM starts T3230
+ * (24.008 4.5.1.1).
  */
 void gsm_ms_mm_handle_established(GSMMs *ms) {
     GSMMsMm *mm = &ms->mm;
@@ -449,16 +466,33 @@ void gsm_ms_mm_handle_established(GSMMs *ms) {
     } else if (mm->state == GSM_MS_MM_REGISTERED && mm->is_connection_pending) {
         mm->is_connection_pending = false;
         gsm_ms_mm_request_connection(ms);
+    } else if (mm->state == GSM_MS_MM_CONNECTING) {
+        timer_mod(mm->connection_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + T3230_NS);
     }
 }
 
-void gsm_ms_mm_handle_establish_failure(GSMMs *ms) {
+/*
+ * 24.008 4.4.4.9 b: an update whose access got an Immediate Assignment Reject, or that T3122 kept from starting, is
+ * not counted as an attempt; it starts again when T3122 has run out.
+ */
+static void gsm_ms_mm_handle_update_failure(GSMMs *ms, bool is_rejected) {
+    GSMMsMm *mm = &ms->mm;
+
+    if (!is_rejected) {
+        gsm_ms_mm_retry_later(ms);
+        return;
+    }
+    mm->state = GSM_MS_MM_UPDATE_NEEDED;
+    timer_mod(mm->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + gsm_ms_rr_get_wait_ns(ms, &ms->rr.t3122));
+}
+
+void gsm_ms_mm_handle_establish_failure(GSMMs *ms, bool is_rejected) {
     if (ms->mm.state == GSM_MS_MM_DETACHING) {
         gsm_ms_stop(ms);
     } else if (ms->mm.state == GSM_MS_MM_CONNECTING) {
         gsm_ms_mm_end_connection(ms, false);
     } else if (ms->mm.state == GSM_MS_MM_UPDATING) {
-        gsm_ms_mm_retry_later(ms);
+        gsm_ms_mm_handle_update_failure(ms, is_rejected);
     }
 }
 
@@ -466,6 +500,7 @@ void gsm_ms_mm_handle_establish_failure(GSMMs *ms) {
 void gsm_ms_mm_handle_released(GSMMs *ms) {
     GSMMsMm *mm = &ms->mm;
 
+    timer_del(mm->connection_timer);
     gsm_ms_sms_handle_released(ms);
     switch (mm->state) {
         case GSM_MS_MM_DETACHING:
@@ -602,6 +637,7 @@ static void gsm_ms_mm_handle_accept(GSMMs *ms, const uint8_t *message, size_t le
     mm->attempts = 0;
     mm->state = GSM_MS_MM_REGISTERED;
     gsm_ms_mm_start_t3212(ms);
+    gsm_ms_mm_wait_release(ms);
     DEBUG_LOG(&ms->dbg, "MM: location updating accepted\n");
     gsm_ms_mm_report_registered(ms);
 }
@@ -615,10 +651,11 @@ static void gsm_ms_mm_handle_area_reject(GSMMs *ms, uint8_t cause) {
 
     if (cause == GSM48_REJECT_PLMN_NOT_ALLOWED) {
         gsm_ms_mm_forbid_plmn(ms, ms->rr.cell.lai);
+        gsm_ms_mm_forget_location(ms, GSM_MS_PLMN_NOT_ALLOWED);
     } else {
         gsm_ms_mm_forbid_la(ms, ms->rr.cell.lai);
+        gsm_ms_mm_forget_location(ms, GSM_MS_ROAMING_NOT_ALLOWED);
     }
-    gsm_ms_mm_forget_location(ms, GSM_MS_ROAMING_NOT_ALLOWED);
     mm->attempts = 0;
     if (mm->is_manual) {
         mm->state = GSM_MS_MM_DENIED;
@@ -637,6 +674,7 @@ static void gsm_ms_mm_handle_reject(GSMMs *ms, const uint8_t *message, size_t le
     if (mm->state != GSM_MS_MM_UPDATING)
         return;
     DEBUG_LOG(&ms->dbg, "MM: location updating rejected, cause %u\n", cause);
+    gsm_ms_mm_wait_release(ms);
     switch (cause) {
         case GSM48_REJECT_IMSI_UNKNOWN_IN_HLR:
         case GSM48_REJECT_ILLEGAL_MS:
@@ -751,6 +789,8 @@ static void gsm_ms_mm_handle_timer(void *opaque) {
 
     switch (mm->state) {
         case GSM_MS_MM_UPDATE_NEEDED:
+            gsm_ms_mm_start_update(ms, mm->update_type);
+            break;
         case GSM_MS_MM_REGISTERED:
             gsm_ms_mm_start_update(ms, type);
             break;
@@ -772,12 +812,35 @@ static void gsm_ms_mm_handle_timer(void *opaque) {
     }
 }
 
+/*
+ * 24.008 4.5.1.2 b: T3230 aborts the MM connection establishment, then the mobile waits for the RR release.
+ * 11.2.1: T3240 aborts an RR connection the network keeps without an MM connection; a short message the network
+ * delivers on it is one.
+ */
+static void gsm_ms_mm_handle_connection_timer(void *opaque) {
+    GSMMs *ms = opaque;
+
+    if (ms->mm.state == GSM_MS_MM_CONNECTING) {
+        DEBUG_LOG(&ms->dbg, "MM: no answer to the CM service request (T3230)\n");
+        gsm_ms_mm_end_connection(ms, false);
+        return;
+    }
+    if (ms->sms.mt_state != GSM_MS_SMS_MT_IDLE) {
+        gsm_ms_mm_wait_release(ms);
+        return;
+    }
+    DEBUG_LOG(&ms->dbg, "MM: RR connection not released (T3240)\n");
+    gsm_ms_rr_abort(ms);
+}
+
 void gsm_ms_mm_init(GSMMs *ms) {
     ms->mm.timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gsm_ms_mm_handle_timer, ms);
+    ms->mm.connection_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gsm_ms_mm_handle_connection_timer, ms);
 }
 
 void gsm_ms_mm_finalize(GSMMs *ms) {
     timer_free(ms->mm.timer);
+    timer_free(ms->mm.connection_timer);
 }
 
 /* The PLMN selection mode is a setting of the user and outlives the radio. */
@@ -785,7 +848,12 @@ void gsm_ms_mm_start(GSMMs *ms) {
     GSMMsMm *mm = &ms->mm;
     GSMMsMm selection = *mm;
 
-    *mm = (GSMMsMm) { .timer = mm->timer, .state = GSM_MS_MM_NO_CELL, .is_manual = selection.is_manual };
+    *mm = (GSMMsMm) {
+        .timer = mm->timer,
+        .connection_timer = mm->connection_timer,
+        .state = GSM_MS_MM_NO_CELL,
+        .is_manual = selection.is_manual,
+    };
     memcpy(mm->selected_plmn, selection.selected_plmn, GSM_MS_PLMN_BYTES);
 }
 
@@ -814,5 +882,6 @@ void gsm_ms_mm_detach(GSMMs *ms) {
 
 void gsm_ms_mm_stop(GSMMs *ms) {
     timer_del(ms->mm.timer);
+    timer_del(ms->mm.connection_timer);
     ms->mm.state = GSM_MS_MM_NULL;
 }

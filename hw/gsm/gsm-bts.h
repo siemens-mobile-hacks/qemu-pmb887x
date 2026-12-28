@@ -13,6 +13,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(GSMBts, GSM_BTS)
 #define GSM_BTS_RAC 0
 #define GSM_BTS_TSC 0
 #define GSM_BTS_PDCH_TIMESLOT 7
+#define GSM_BTS_SDCCH8_TIMESLOT 1
+#define GSM_BTS_CCCH_TIMESLOTS_MAX 4
 #define GSM_CCCH_QUEUE_SIZE 8
 #define GSM_LAPDM_QUEUE_SIZE 4
 #define GSM_L3_MAX_BYTES 251
@@ -28,6 +30,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(GSMBts, GSM_BTS)
 #define GSMTAP_CHANNEL_CCCH 0x02
 #define GSMTAP_CHANNEL_RACH 0x03
 #define GSMTAP_CHANNEL_SDCCH4 0x07
+#define GSMTAP_CHANNEL_SDCCH8 0x08
 #define GSMTAP_CHANNEL_PACCH 0x0B
 #define GSMTAP_CHANNEL_PDTCH 0x0D
 #define GSMTAP_CHANNEL_ACCH 0x80
@@ -105,9 +108,13 @@ struct GSMBts {
     uint16_t channel;
     char *plmn;
     uint8_t lu_reject_cause;
+    uint8_t attach_reject_cause;
+    uint8_t access_reject_count;
+    uint8_t ccch_timeslots;
     uint8_t lai[GSM48_LAI_BYTES];
 
-    GSMBtsDownlinkBlock ts0_block;
+    GSMBtsDownlinkBlock downlink_blocks[GSM_TIMESLOTS];
+    uint8_t ccch_timeslot;
     GSMBtsUplinkBlock sdcch_uplink;
     uint8_t ccch_queue[GSM_CCCH_QUEUE_SIZE][GSM_XCCH_BLOCK_BYTES];
     size_t ccch_head;

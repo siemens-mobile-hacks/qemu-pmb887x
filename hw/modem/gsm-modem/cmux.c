@@ -30,8 +30,14 @@ enum CmuxFrameType {
 
 /* 3GPP TS 27.010 section 5.4.6.3: the control channel message types, without the C/R and EA bits. */
 enum CmuxControlType {
+    CMUX_MSC = 0xE0,
     CMUX_CLD = 0xC0,
 };
+
+/* 3GPP TS 27.010 section 5.4.6.3.7: the type and length octets, the DLCI and the V.24 signals of an MSC. */
+#define CMUX_MSC_DLCI 2
+#define CMUX_MSC_SIGNALS 3
+#define CMUX_MSC_RTC BIT(2)
 
 static uint8_t cmux_fcs_update(uint8_t crc, const uint8_t *data, size_t size) {
     for (size_t i = 0; i < size; i++) {
@@ -88,9 +94,17 @@ static void cmux_server_handle_control(CmuxServer *s, const uint8_t *info, size_
     memcpy(response, info, response_size);
     response[0] &= ~CMUX_CR;
     cmux_server_send(s, CMUX_CONTROL_DLCI, response, response_size);
-    if ((info[0] & ~(CMUX_CR | CMUX_EA)) == CMUX_CLD) {
-        cmux_server_close_all(s);
-        s->ops->close(s->opaque);
+    switch (info[0] & ~(CMUX_CR | CMUX_EA)) {
+        case CMUX_CLD:
+            cmux_server_close_all(s);
+            s->ops->close(s->opaque);
+            break;
+        case CMUX_MSC:
+            if (size > CMUX_MSC_SIGNALS) {
+                uint8_t dlci = info[CMUX_MSC_DLCI] >> CMUX_DLCI_SHIFT;
+                s->ops->set_ready(s->opaque, dlci, info[CMUX_MSC_SIGNALS] & CMUX_MSC_RTC);
+            }
+            break;
     }
 }
 
@@ -110,18 +124,18 @@ static void cmux_server_handle_frame(
             s->is_open[dlci] = true;
             cmux_server_transmit_frame(s, cmux_address(dlci, true), CMUX_UA | pf, NULL, 0);
             break;
-        case CMUX_DISC:
-            if (s->is_open[dlci]) {
-                s->is_open[dlci] = false;
-                cmux_server_transmit_frame(s, cmux_address(dlci, true), CMUX_UA | pf, NULL, 0);
-            } else {
-                cmux_server_transmit_frame(s, cmux_address(dlci, true), CMUX_DM | pf, NULL, 0);
-            }
+        case CMUX_DISC: {
+            bool was_open = s->is_open[dlci];
+            s->is_open[dlci] = false;
+            cmux_server_transmit_frame(s, cmux_address(dlci, true), (was_open ? CMUX_UA : CMUX_DM) | pf, NULL, 0);
             if (dlci == CMUX_CONTROL_DLCI) {
                 cmux_server_close_all(s);
                 s->ops->close(s->opaque);
+            } else if (was_open) {
+                s->ops->close_channel(s->opaque, dlci);
             }
             break;
+        }
         case CMUX_UIH:
         case CMUX_UI:
             if (!s->is_open[dlci])

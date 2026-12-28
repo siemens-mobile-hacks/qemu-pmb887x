@@ -9,6 +9,7 @@ typedef struct GSMMs GSMMs;
 typedef struct GSMMsL1 GSMMsL1;
 typedef struct GSMMsL1Block GSMMsL1Block;
 typedef struct GSMMsL1ChannelDescription GSMMsL1ChannelDescription;
+typedef struct GSMMsL1Paging GSMMsL1Paging;
 typedef enum GSMMsL1Mode GSMMsL1Mode;
 typedef enum GSMMsL1Channel GSMMsL1Channel;
 
@@ -39,6 +40,15 @@ struct GSMMsL1ChannelDescription {
     uint8_t timeslot;
     uint8_t tsc;
     uint16_t arfcn;
+};
+
+/*
+ * GSMMsL1Paging: where the mobile listens in idle mode, the CCCH timeslot of its CCCH group and its paging group
+ * on it (45.002 6.5.2).
+ */
+struct GSMMsL1Paging {
+    uint8_t timeslot;
+    uint16_t group;
 };
 
 /*
@@ -81,6 +91,7 @@ struct GSMMsL1 {
     uint32_t fn_offset;
 
     bool is_combined;
+    uint8_t ccch_timeslot;
     uint8_t pa_multiframes;
     uint8_t paging_multiframe;
     uint8_t paging_block;
@@ -121,7 +132,7 @@ void gsm_ms_l1_configure_ccch(
     bool is_combined,
     uint8_t ag_blocks_reserved,
     uint8_t pa_multiframes,
-    uint16_t paging_group
+    GSMMsL1Paging paging
 );
 void gsm_ms_l1_read_bcch(GSMMs *ms, bool reads_bcch);
 void gsm_ms_l1_read_all_ccch(GSMMs *ms, bool reads_all_ccch);

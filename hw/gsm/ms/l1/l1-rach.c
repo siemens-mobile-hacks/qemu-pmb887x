@@ -19,7 +19,10 @@ bool gsm_ms_l1_rach_frame(GSMMs *ms, uint64_t frame) {
     return l1->is_rach_pending && gsm_ms_l1_is_rach_position(l1->is_combined, position);
 }
 
-/* 44.018 3.3.1.1.2: the access burst goes out after the random number of RACH slots RR chose. */
+/*
+ * 44.018 3.3.1.1.2: the access burst goes out after the random number of RACH slots RR chose, on the CCCH of the
+ * CCCH group (45.002 6.5.1 iii).
+ */
 void gsm_ms_l1_handle_rach(GSMMs *ms, uint64_t frame) {
     GSMMsL1 *l1 = &ms->l1;
 
@@ -34,7 +37,7 @@ void gsm_ms_l1_handle_rach(GSMMs *ms, uint64_t frame) {
     GSMUplinkBurst burst;
     gsm_rach_encode(l1->rach_ra, l1->bsic, coded);
     gsm_uplink_access_burst(&burst, coded);
-    gsm_ms_l1_send_burst(ms, frame, 0, &burst);
+    gsm_ms_l1_send_burst(ms, frame, l1->ccch_timeslot, &burst);
     l1->is_rach_pending = false;
     gsm_ms_rr_handle_rach_sent(ms, gsm_ms_l1_network_frame(ms, frame));
 }

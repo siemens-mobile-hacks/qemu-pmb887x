@@ -87,7 +87,7 @@ static GSMMsRegistration gsm_modem_get_registration(GsmModem *s) {
 }
 
 /* The LAC and cell identity of the serving cell, 0 without one. */
-static uint32_t gsm_modem_get_location(GsmModem *s) {
+uint32_t gsm_modem_get_location(GsmModem *s) {
     if (!s->ms || !s->has_network_cell)
         return 0;
     return ((uint32_t) lduw_be_p(&s->network_cell.lai[GSM_LAI_LAC]) << 16) | s->network_cell.cell_identity;
@@ -392,7 +392,10 @@ static void coroutine_fn gsm_modem_get_serving_plmn(GsmModem *s, char *plmn) {
     gsm_modem_plmn_to_text(s->network_cell.lai, plmn);
 }
 
-/* The service provider name of the SIM names its home PLMN; another PLMN goes by its number. */
+/*
+ * The service provider name of the SIM names its home PLMN; another PLMN goes by its number. 3GPP TS 27.007 section
+ * 7.3: either is an alphanumeric <oper> in the character set of +CSCS.
+ */
 static void coroutine_fn gsm_modem_append_operator_name(GsmModemChannel *channel, GString *response, const char *plmn) {
     char home_plmn[GSM_MODEM_PLMN_TEXT_SIZE];
     uint8_t spn[GSM_SPN_SIZE];
@@ -406,8 +409,9 @@ static void coroutine_fn gsm_modem_append_operator_name(GsmModemChannel *channel
             size = charset_decode_sim_alpha(&spn[1], sizeof(spn) - 1, name, ARRAY_SIZE(name));
     }
     if (!size) {
-        g_string_append_printf(response, "\"%s\"", plmn);
-        return;
+        size = strlen(plmn);
+        for (size_t i = 0; i < size; i++)
+            name[i] = plmn[i];
     }
     gsm_modem_append_quoted_text(channel, response, name, size);
 }
@@ -460,12 +464,14 @@ static AtResult coroutine_fn gsm_handle_copn(GsmModemChannel *channel, const AtC
     return at_ok();
 }
 
-/* Waits for the end of the search the stack runs; false when the stack stops first. One command waits at a time. */
+/* Waits for the end of the search the stack runs; false when the stack stops first, unless it starts again. */
 static bool coroutine_fn gsm_modem_wait_plmn_list(GsmModem *s) {
-    s->is_plmn_list_ready = false;
-    s->plmn_waiter = qemu_coroutine_self();
-    qemu_coroutine_yield();
-    return s->is_plmn_list_ready;
+    uint32_t searches = s->plmn_searches;
+
+    do {
+        gsm_modem_waiters_wait(&s->plmn_waiters);
+    } while (s->plmn_searches == searches && s->is_ms_starting);
+    return s->plmn_searches != searches;
 }
 
 /* 3GPP TS 27.007 section 7.3: the PLMNs of the last search, the serving one current, then the supported values. */
@@ -473,8 +479,6 @@ static AtResult coroutine_fn gsm_modem_list_operators(GsmModemChannel *channel, 
     GsmModem *s = channel->modem;
     char serving[GSM_MODEM_PLMN_TEXT_SIZE] = "";
 
-    if (s->plmn_waiter)
-        return at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
     if (!s->is_radio_on || !gsm_ms_list_plmns(s->ms) || !gsm_modem_wait_plmn_list(s))
         return at_cme_error(AT_CME_NO_NETWORK_SERVICE);
     if (gsm_modem_is_registered(s))
@@ -501,7 +505,7 @@ static AtResult coroutine_fn gsm_modem_list_operators(GsmModemChannel *channel, 
 
 /*
  * 3GPP TS 27.007 section 7.3 and 3GPP TS 23.122 4.4.3: a PLMN selected by hand must be found by the search; with
- * <mode> 4 the selection falls back to automatic.
+ * <mode> 4 the selection falls back to automatic. A stack still starting keeps the selection and searches with it.
  */
 static AtResult coroutine_fn gsm_modem_select_operator(GsmModem *s, long mode, const char *operator) {
     uint8_t plmn[GSM_MS_PLMN_BYTES];
@@ -521,11 +525,10 @@ static AtResult coroutine_fn gsm_modem_select_operator(GsmModem *s, long mode, c
     }
     if (!operator || !gsm_modem_plmn_from_text(operator, plmn))
         return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
-    if (s->plmn_waiter)
-        return at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
     s->cops_mode = mode;
     gsm_modem_update_radio(s);
-    if (!gsm_ms_select_plmn(s->ms, plmn) || !gsm_modem_wait_plmn_list(s))
+    bool is_searching = gsm_ms_select_plmn(s->ms, plmn) || s->is_ms_starting;
+    if (!is_searching || !gsm_modem_wait_plmn_list(s))
         return at_cme_error(AT_CME_NO_NETWORK_SERVICE);
     for (size_t i = 0; i < s->plmn_count; i++) {
         if (!memcmp(s->plmns[i].plmn, plmn, GSM_MS_PLMN_BYTES))
@@ -846,8 +849,8 @@ const GsmModemCommand gsm_modem_general_commands[] = {
     { "", gsm_handle_accepted, true },
     { "A", gsm_handle_no_call, true },
     { "D", gsm_modem_gprs_handle_dial, true },
-    { "O", gsm_handle_no_call, true },
-    { "H", gsm_handle_accepted, true },
+    { "O", gsm_modem_gprs_handle_online, true },
+    { "H", gsm_modem_gprs_handle_hook, true },
     { "I", gsm_handle_i, true },
     { "X", gsm_handle_accepted, true },
     { "L", gsm_handle_accepted, true },

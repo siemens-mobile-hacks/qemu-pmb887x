@@ -18,24 +18,21 @@ static uint32_t gsm_ms_rr_ccch_blocks(const GSMMsRrCell *cell) {
 
 /*
  * 43.022 3.2.1 and 45.008 6.4: a cell is suitable when it is not barred and its path loss criterion C1 is above 0.
- * 44.018 10.5.2.11: BS_AG_BLKS_RES leaves at least one CCCH block for paging. Paging over several CCCH timeslots
- * (45.002 6.5.2) is not modelled, so such cells are not camped on.
+ * 44.018 10.5.2.11: BS_AG_BLKS_RES leaves at least one CCCH block for paging.
  */
 bool gsm_ms_rr_is_suitable(GSMMs *ms) {
     GSMMsRrCell *cell = &ms->rr.cell;
 
-    if (cell->ccch_timeslots != 1)
-        return false;
     if (cell->ag_blocks_reserved >= gsm_ms_rr_ccch_blocks(cell))
         return false;
     return !cell->is_barred && GSM_MS_RR_RXLEV > cell->rxlev_access_min;
 }
 
 /*
- * 45.002 6.5.2: PAGING_GROUP = ((IMSI mod 1000) mod (BS_CC_CHANS * N)) mod N, with N the paging blocks of
- * BS_PA_MFRMS multiframes and one CCCH timeslot.
+ * 45.002 6.5.2: CCCH_GROUP = ((IMSI mod 1000) mod (BS_CC_CHANS * N)) div N and PAGING_GROUP = the same mod N, with N
+ * the paging blocks of BS_PA_MFRMS multiframes on one CCCH.
  */
-uint16_t gsm_ms_rr_paging_group(GSMMs *ms) {
+GSMMsL1Paging gsm_ms_rr_get_paging(GSMMs *ms) {
     GSMMsRrCell *cell = &ms->rr.cell;
     const char *imsi = ms->subscriber.imsi;
     size_t digits = strlen(imsi);
@@ -45,5 +42,9 @@ uint16_t gsm_ms_rr_paging_group(GSMMs *ms) {
         tail = tail * 10 + (imsi[i] - '0');
 
     uint32_t paging_blocks = (gsm_ms_rr_ccch_blocks(cell) - cell->ag_blocks_reserved) * cell->pa_multiframes;
-    return tail % GSM_MS_RR_IMSI_MODULUS % paging_blocks;
+    uint32_t index = tail % GSM_MS_RR_IMSI_MODULUS % (cell->ccch_timeslots * paging_blocks);
+    return (GSMMsL1Paging) {
+        .timeslot = GSM_CCCH_TIMESLOT_SPACING * (index / paging_blocks),
+        .group = index % paging_blocks,
+    };
 }

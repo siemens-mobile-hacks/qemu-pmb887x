@@ -10,6 +10,7 @@
 #define AT_S4 4
 #define AT_S5 5
 #define AT_S_REGISTER_MAX 127
+#define AT_S12_DEFAULT 50
 /* 3GPP TS 27.005 section 3.5.1: CTRL-Z ends the text of a message, ESC cancels it. */
 #define AT_CTRL_Z 0x1A
 #define AT_ESC 0x1B
@@ -238,9 +239,11 @@ static void at_server_reset_settings(AtServer *at) {
     at->is_quiet = false;
     at->is_verbose = true;
     memset(at->s_registers, 0, sizeof(at->s_registers));
+    at->s_registers[AT_S2] = '+';
     at->s_registers[AT_S3] = '\r';
     at->s_registers[AT_S4] = '\n';
     at->s_registers[AT_S5] = '\b';
+    at->s_registers[AT_S12] = AT_S12_DEFAULT;
     at->cmee = 0;
 }
 
@@ -476,7 +479,8 @@ static void at_server_receive_text(AtServer *at, char c) {
 /*
  * ITU-T V.250 sections 5.2.2 to 5.2.4: the DCE echoes characters while E1 is set, executes a line on S3, deletes a
  * character on S5, ignores the other control characters and repeats the last line on "A/". Characters that arrive
- * while a line runs are dropped.
+ * while a line runs are dropped. Section 5.2.1: a command line starts with its prefix; what comes before an "A" is
+ * not part of it.
  */
 void at_server_receive(AtServer *at, const uint8_t *data, size_t size) {
     for (size_t i = 0; i < size; i++) {
@@ -493,6 +497,8 @@ void at_server_receive(AtServer *at, const uint8_t *data, size_t size) {
         } else if (c == at->s_registers[AT_S5]) {
             if (at->line_size)
                 at->line_size--;
+        } else if (at->line_size == 0 && g_ascii_toupper(c) != 'A') {
+            continue;
         } else if (!g_ascii_iscntrl(c) && at->line_size < AT_LINE_MAX - 1) {
             at->line[at->line_size++] = c;
             bool is_repeat = at->line_size == 2 && g_ascii_toupper(at->line[0]) == 'A' && at->line[1] == '/';

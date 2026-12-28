@@ -169,6 +169,7 @@ enum GSMBtsPacketAccess {
 #define GSM48_TLV_HEADER_BYTES 2U
 #define GMM_ATTACH_REQUEST 0x01U
 #define GMM_ATTACH_ACCEPT 0x02U
+#define GMM_ATTACH_REJECT 0x04U
 #define GMM_DETACH_REQUEST 0x05U
 #define GMM_DETACH_ACCEPT 0x06U
 #define GMM_RAU_REQUEST 0x08U
@@ -461,6 +462,12 @@ static void gmm_handle(GSMBts *bts, const uint8_t *message, size_t length) {
     switch (message[GSM48_MESSAGE_TYPE_OFFSET]) {
         case GMM_ATTACH_REQUEST:
             bts->gprs->pdp_active = false;
+            if (bts->attach_reject_cause) {
+                reply[position++] = GMM_ATTACH_REJECT;
+                reply[position++] = bts->attach_reject_cause;
+                llc_send_ui(bts, LLC_SAPI_GMM, reply, position);
+                return;
+            }
             reply[position++] = GMM_ATTACH_ACCEPT;
             reply[position++] = GMM_ATTACH_RESULT_GPRS;
             reply[position++] = GMM_TIMER_DEACTIVATED;

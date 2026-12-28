@@ -1158,8 +1158,8 @@ void gsm_modem_sms_handle_sent(void *opaque, uint8_t cause) {
 }
 
 /*
- * 3GPP TS 27.005 section 3.4.1: +CMT gives the originator and time stamp and the data in text mode, the length and
- * the PDU in PDU mode.
+ * 3GPP TS 27.005 section 3.4.1: +CMT gives the originator and time stamp and the data in text mode, after +CSDH=1
+ * also the address type, first octet, PID, DCS, service centre and length; the length and the PDU in PDU mode.
  */
 static void sms_route_delivery(GsmModemChannel *channel, const GsmModemSms *sms) {
     g_autoptr(GString) urc = g_string_new(NULL);
@@ -1170,6 +1170,14 @@ static void sms_route_delivery(GsmModemChannel *channel, const GsmModemSms *sms)
     if (channel->is_sms_text_mode && sms_get_tpdu(sms, &tpdu, &length)) {
         g_string_append_printf(urc, "+CMT: \"%s\",,", tpdu.address);
         sms_append_scts(urc, tpdu.scts);
+        if (channel->is_sms_text_header_shown) {
+            char sca[SMS_ADDRESS_DIGITS_MAX + 2] = "";
+            uint8_t sca_type = SMS_TYPE_UNKNOWN;
+            if (sms->pdu[0] >= 2 && sms->pdu[0] < SMS_ADDRESS_SIZE)
+                sms_decode_sca(sms->pdu, sca, &sca_type);
+            g_string_append_printf(urc, ",%u,%u,%u,%u,\"%s\",%u,%u", tpdu.address_type, tpdu.fo, tpdu.pid, tpdu.dcs,
+                sca, sca_type, tpdu.udl);
+        }
         g_string_append(urc, "\r\n");
         sms_append_text(channel, urc, &tpdu);
     } else {

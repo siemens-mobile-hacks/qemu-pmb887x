@@ -44,10 +44,14 @@ enum GSMMsRpCause {
     GSM_MS_RP_CAUSE_INVALID_MANDATORY_INFORMATION = 96,
 };
 
-/* 24.008 4.1.2.2: the location update status kept on the SIM (EF LOCI). */
+/*
+ * 24.008 4.1.2.2: the location update status kept on the SIM, in the coding of GSM 11.11 10.3.17: ROAMING NOT
+ * ALLOWED (U3) is stored as "PLMN not allowed" or "Location Area not allowed".
+ */
 enum GSMMsUpdateStatus {
     GSM_MS_UPDATED = 0,
     GSM_MS_NOT_UPDATED = 1,
+    GSM_MS_PLMN_NOT_ALLOWED = 2,
     GSM_MS_ROAMING_NOT_ALLOWED = 3,
 };
 

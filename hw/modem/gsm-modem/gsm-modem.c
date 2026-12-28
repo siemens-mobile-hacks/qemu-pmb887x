@@ -12,6 +12,11 @@
 /* One start bit, eight data bits and one stop bit. */
 #define GSM_MODEM_FRAME_BITS 10
 #define GSM_MODEM_PLAIN_CHANNEL 0
+/*
+ * ITU-T V.250 section 3.1.2 leaves the way into the online command state to the DCE: the Hayes escape, three S2
+ * characters with the S12 guard time of silence before and after them.
+ */
+#define GSM_MODEM_ESCAPE_LENGTH 3
 /* 3GPP TS 27.005 section 3.3.2: SMS-SUBMIT with a relative validity period of one day. */
 #define GSM_MODEM_CSMP_FO 17
 #define GSM_MODEM_CSMP_VP 167
@@ -66,6 +71,22 @@ void gsm_modem_send(GsmModem *s, uint8_t dlci, const uint8_t *data, size_t size)
     }
 }
 
+void coroutine_fn gsm_modem_waiters_wait(GsmModemWaiters *waiters) {
+    GsmModemWaiter waiter = { .coroutine = qemu_coroutine_self() };
+
+    QSLIST_INSERT_HEAD(&waiters->list, &waiter, next);
+    qemu_coroutine_yield();
+}
+
+/* The waiters resume from the main loop, not from inside the stack that reports the change. */
+void gsm_modem_waiters_wake(GsmModemWaiters *waiters) {
+    while (!QSLIST_EMPTY(&waiters->list)) {
+        GsmModemWaiter *waiter = QSLIST_FIRST(&waiters->list);
+        QSLIST_REMOVE_HEAD(&waiters->list, next);
+        aio_co_schedule(qemu_get_aio_context(), waiter->coroutine);
+    }
+}
+
 static void gsm_modem_cmux_transmit(void *opaque, const uint8_t *data, size_t size) {
     gsm_modem_transmit(opaque, data, size);
 }
@@ -108,10 +129,30 @@ static void gsm_modem_cmux_close(void *opaque) {
     }
 }
 
+/* 3GPP TS 27.010 section 5.8.2: closing the channel of a data call ends the call; a reopened channel starts afresh. */
+static void gsm_modem_cmux_close_channel(void *opaque, uint8_t dlci) {
+    GsmModem *s = opaque;
+
+    if (s->ppp_channel == &s->channels[dlci])
+        gsm_modem_gprs_hang_up(s);
+    at_server_reset(&s->channels[dlci].at);
+    gsm_modem_reset_channel_settings(&s->channels[dlci]);
+}
+
+/* ITU-T V.250 section 6.2.9 with the default &D2: the TE dropping DTR during a data call clears the call. */
+static void gsm_modem_cmux_set_ready(void *opaque, uint8_t dlci, bool is_ready) {
+    GsmModem *s = opaque;
+
+    if (!is_ready && s->ppp_channel == &s->channels[dlci])
+        gsm_modem_gprs_end_call(s);
+}
+
 static const CmuxServerOps gsm_modem_cmux_ops = {
     .transmit = gsm_modem_cmux_transmit,
     .receive = gsm_modem_cmux_receive,
     .close = gsm_modem_cmux_close,
+    .close_channel = gsm_modem_cmux_close_channel,
+    .set_ready = gsm_modem_cmux_set_ready,
 };
 
 static void gsm_modem_handle_mux_start(void *opaque) {
@@ -317,16 +358,44 @@ static void gsm_modem_handle_sim_state(void *opaque, enum SimAccessState state) 
     gsm_modem_update_registration(s);
 }
 
+static void gsm_modem_handle_escape(void *opaque) {
+    GsmModem *s = opaque;
+
+    if (!s->ppp_channel)
+        return;
+    s->is_online_command = true;
+    at_server_send_urc(&s->channels[GSM_MODEM_PLAIN_CHANNEL].at, "OK");
+}
+
+/* The escape characters reach PPP like any data: HDLC ignores them outside a frame. */
+static void gsm_modem_receive_data(GsmModem *s, uint8_t byte, int64_t frame_end_ns) {
+    const uint8_t *s_registers = s->channels[GSM_MODEM_PLAIN_CHANNEL].at.s_registers;
+    int64_t guard_ns = s_registers[AT_S12] * AT_S12_UNIT_NS;
+    bool is_after_silence = frame_end_ns - s->escape_last_ns >= guard_ns;
+    bool is_escape = byte == s_registers[AT_S2] && (s->escape_count ? !is_after_silence : is_after_silence);
+
+    s->escape_last_ns = frame_end_ns;
+    s->escape_count = is_escape ? s->escape_count + 1 : 0;
+    if (s->escape_count == GSM_MODEM_ESCAPE_LENGTH) {
+        s->escape_count = 0;
+        timer_mod_ns(&s->escape_timer, frame_end_ns + guard_ns);
+    } else {
+        timer_del(&s->escape_timer);
+    }
+    ppp_server_receive(&s->ppp, &byte, 1);
+}
+
 /* The modem sends at the rate of the last character it received. */
-static void gsm_modem_receive(UARTPort *port, uint8_t byte, uint32_t baud, int64_t _frame_end_ns) {
+static void gsm_modem_receive(UARTPort *port, uint8_t byte, uint32_t baud, int64_t frame_end_ns) {
     GsmModem *s = container_of(port, GsmModem, uart);
+    bool is_plain_data = s->ppp_channel == &s->channels[GSM_MODEM_PLAIN_CHANNEL] && !s->is_online_command;
 
     if (baud != UART_BAUD_AUTO)
         s->baud = baud;
     if (s->is_mux) {
         cmux_server_receive_byte(&s->cmux, byte);
-    } else if (s->ppp_channel == &s->channels[GSM_MODEM_PLAIN_CHANNEL]) {
-        ppp_server_receive(&s->ppp, &byte, 1);
+    } else if (is_plain_data) {
+        gsm_modem_receive_data(s, byte, frame_end_ns);
     } else {
         at_server_receive(&s->channels[GSM_MODEM_PLAIN_CHANNEL].at, &byte, 1);
     }
@@ -357,6 +426,7 @@ static void gsm_modem_reset(void *opaque) {
 
     timer_del(&s->tx_timer);
     timer_del(&s->cnma_timer);
+    timer_del(&s->escape_timer);
     qemu_bh_cancel(s->mux_bh);
     fifo8_reset(&s->tx_fifo);
     s->is_tx_busy = false;
@@ -418,6 +488,7 @@ static void gsm_modem_init(Object *obj) {
     fifo8_create(&s->tx_fifo, GSM_MODEM_TX_FIFO_SIZE);
     timer_init_ns(&s->tx_timer, QEMU_CLOCK_VIRTUAL, gsm_modem_handle_tx_timer, s);
     timer_init_ns(&s->cnma_timer, QEMU_CLOCK_VIRTUAL, gsm_modem_sms_handle_cnma_timeout, s);
+    timer_init_ns(&s->escape_timer, QEMU_CLOCK_VIRTUAL, gsm_modem_handle_escape, s);
     s->mux_bh = qemu_bh_new(gsm_modem_handle_mux_start, s);
     cmux_server_init(&s->cmux, &gsm_modem_cmux_ops, s);
     for (int i = 0; i < CMUX_DLCIS; i++) {

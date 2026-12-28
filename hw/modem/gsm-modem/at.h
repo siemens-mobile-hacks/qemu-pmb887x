@@ -5,6 +5,10 @@
 
 #define AT_LINE_MAX 512
 #define AT_S_REGISTERS 32
+/* The Hayes escape: S2 holds the escape character, S12 the guard time in units of 1/50 s. */
+#define AT_S2 2
+#define AT_S12 12
+#define AT_S12_UNIT_NS (NANOSECONDS_PER_SECOND / 50)
 #define AT_ARGS_MAX 16
 
 typedef struct AtServer AtServer;

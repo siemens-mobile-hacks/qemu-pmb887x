@@ -2,6 +2,7 @@
 #pragma once
 
 #include "qemu/fifo8.h"
+#include "qemu/queue.h"
 #include "qemu/timer.h"
 #include "hw/char/uart-bus.h"
 #include "hw/core/qdev.h"
@@ -55,6 +56,8 @@ typedef struct GsmModemSms GsmModemSms;
 typedef struct GsmModemLock GsmModemLock;
 typedef struct GsmModemNetworkName GsmModemNetworkName;
 typedef struct GsmModemPdpContext GsmModemPdpContext;
+typedef struct GsmModemWaiter GsmModemWaiter;
+typedef struct GsmModemWaiters GsmModemWaiters;
 
 typedef AtResult coroutine_fn GsmModemCommandHandler(
     GsmModemChannel *channel,
@@ -227,6 +230,16 @@ enum GsmModemPresentation {
     GSM_MODEM_PRESENTATION_COUNT,
 };
 
+struct GsmModemWaiter {
+    Coroutine *coroutine;
+    QSLIST_ENTRY(GsmModemWaiter) next;
+};
+
+/* The coroutines that wait for a change of the stack; each checks its own condition again when woken. */
+struct GsmModemWaiters {
+    QSLIST_HEAD(, GsmModemWaiter) list;
+};
+
 /* One TE connection: the plain line before +CMUX, or one DLCI of the multiplexer. */
 struct GsmModemChannel {
     GsmModem *modem;
@@ -292,6 +305,7 @@ struct GsmModem {
     GSMMs *ms;
     bool is_radio_on;
     bool is_ms_running;
+    bool is_ms_starting;
     bool is_sim_stop_pending;
     uint32_t subscriber_writes;
     GSMMsRegistration network_registration;
@@ -302,8 +316,8 @@ struct GsmModem {
     enum GsmCopsMode cops_mode;
     GSMMsPlmn plmns[GSM_MS_PLMNS_MAX];
     size_t plmn_count;
-    Coroutine *plmn_waiter;
-    bool is_plmn_list_ready;
+    GsmModemWaiters plmn_waiters;
+    uint32_t plmn_searches;
     Coroutine *sms_sender;
     bool is_sms_sending;
     uint8_t sms_cause;
@@ -333,11 +347,16 @@ struct GsmModem {
     GsmModemPdpContext pdp_contexts[GSM_MODEM_PDP_CONTEXTS];
     PppServer ppp;
     GsmModemChannel *ppp_channel;
+    bool is_online_command;
+    uint32_t escape_count;
+    int64_t escape_last_ns;
+    QEMUTimer escape_timer;
     size_t ppp_cid;
     bool is_gprs_attached;
     GSMMsRegistration gprs_registration;
     GSMMsRegistration reported_gprs_registration;
-    Coroutine *gprs_waiter;
+    uint32_t reported_gprs_location;
+    GsmModemWaiters gprs_waiters;
     enum GsmModemGprsClass gprs_class;
     uint8_t mo_sms_service;
     int64_t clock_offset_s;
@@ -371,6 +390,8 @@ struct GsmModemClass {
 };
 
 void gsm_modem_send(GsmModem *s, uint8_t dlci, const uint8_t *data, size_t size);
+void coroutine_fn gsm_modem_waiters_wait(GsmModemWaiters *waiters);
+void gsm_modem_waiters_wake(GsmModemWaiters *waiters);
 bool gsm_modem_is_at_channel(GsmModem *s, uint8_t dlci);
 void gsm_modem_schedule_mux_start(GsmModem *s);
 const GsmModemCommand *gsm_modem_find_command(const GsmModemCommand *commands, size_t count, const char *name);
@@ -398,6 +419,8 @@ extern const size_t gsm_modem_gprs_commands_count;
 void gsm_modem_reset_channel_settings(GsmModemChannel *channel);
 bool gsm_modem_is_registered(GsmModem *s);
 void gsm_modem_update_registration(GsmModem *s);
+uint32_t gsm_modem_get_location(GsmModem *s);
+void gsm_modem_report_gprs_registration(GsmModem *s);
 const char *gsm_modem_get_imei(GsmModem *s);
 void gsm_modem_network_init(GsmModem *s);
 void gsm_modem_network_finalize(GsmModem *s);
@@ -410,9 +433,20 @@ AtResult coroutine_fn gsm_modem_gprs_handle_dial(
     const AtCommand *command,
     GString *response
 );
+AtResult coroutine_fn gsm_modem_gprs_handle_online(
+    GsmModemChannel *channel,
+    const AtCommand *command,
+    GString *response
+);
+AtResult coroutine_fn gsm_modem_gprs_handle_hook(
+    GsmModemChannel *channel,
+    const AtCommand *command,
+    GString *response
+);
 void gsm_modem_gprs_init(GsmModem *s);
 void gsm_modem_gprs_finalize(GsmModem *s);
 void gsm_modem_gprs_hang_up(GsmModem *s);
+void gsm_modem_gprs_end_call(GsmModem *s);
 void gsm_modem_gprs_handle_pdp_context(
     void *opaque,
     uint8_t nsapi,

@@ -40,6 +40,7 @@ enum PppPhase {
  * (RFC 1334) and gives the TE the address and DNS servers of the network with IPCP (RFC 1332, RFC 1877).
  * @rx: the frame being received, unescaped.
  * @tx_accm: the Async-Control-Character-Map the TE asked for, used once LCP is open.
+ * @tx_mru: the Maximum-Receive-Unit of the TE, the longest packet the modem sends it.
  * @is_lcp_acked, @is_lcp_peer_acked: our and the TE's LCP Configure-Request are acknowledged.
  * @is_auth_requested, @is_accm_requested, @is_magic_requested: the options our LCP Configure-Request carries.
  * @is_ipcp_acked, @is_ipcp_peer_acked: our and the TE's IPCP Configure-Request are acknowledged.
@@ -59,6 +60,7 @@ struct PppServer {
     bool is_escaped;
     bool is_rx_overrun;
     uint32_t tx_accm;
+    uint16_t tx_mru;
 
     uint8_t id;
     uint8_t lcp_id;

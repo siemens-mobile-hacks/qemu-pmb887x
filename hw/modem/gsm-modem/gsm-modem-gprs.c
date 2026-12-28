@@ -12,8 +12,9 @@
 #define GSM_CGDCONT_H_COMP_MAX 3
 /* 3GPP TS 27.007 section 10.1.19: <mode> 0 to 2 and <bfr> 0 to 1 of +CGEREP. */
 #define GSM_CGEREP_MODE_MAX 2
-/* 3GPP TS 27.007 section 10.1.20: <n> 2 adds the location to the +CGREG URC; the model has none to add. */
+/* 3GPP TS 27.007 section 10.1.20: <n> 0 to 2 of +CGREG; 2 adds the location. */
 #define GSM_CGREG_MAX 2
+#define GSM_CGREG_LOCATION 2
 /* 3GPP TS 27.007 section 10.1.21: <service> 0 to 3 of +CGSMS; 1 is circuit switched. */
 #define GSM_CGSMS_MAX 3
 
@@ -65,31 +66,35 @@ static bool gsm_modem_is_gprs_attached(GsmModem *s) {
     return registration == GSM_MS_REGISTRATION_HOME || registration == GSM_MS_REGISTRATION_ROAMING;
 }
 
-static void gsm_modem_wake_gprs_waiter(GsmModem *s) {
-    Coroutine *waiter = s->gprs_waiter;
+/* 3GPP TS 27.007 section 10.1.20: <n> 2 adds the LAC and cell identity while the mobile is attached. */
+static void gsm_modem_append_gprs_registration(GsmModem *s, GString *text, uint8_t mode) {
+    uint32_t location = gsm_modem_is_gprs_attached(s) ? gsm_modem_get_location(s) : 0;
 
-    s->gprs_waiter = NULL;
-    if (waiter)
-        aio_co_schedule(qemu_get_aio_context(), waiter);
+    g_string_append_printf(text, "%u", gsm_modem_get_gprs_registration(s));
+    if (mode == GSM_CGREG_LOCATION && location)
+        g_string_append_printf(text, ",\"%04X\",\"%04X\"", location >> 16, location & 0xFFFF);
 }
 
-/* One command waits at a time for the attach or a PDP context; the stack wakes it with every change. */
-static void coroutine_fn gsm_modem_wait_gprs(GsmModem *s) {
-    s->gprs_waiter = qemu_coroutine_self();
-    qemu_coroutine_yield();
-}
-
-/* 3GPP TS 27.007 section 10.1.20: the channels with <n> 1 or 2 hear about a change of the registration. */
-static void gsm_modem_report_gprs_registration(GsmModem *s) {
+/*
+ * 3GPP TS 27.007 section 10.1.20: the channels with <n> 1 hear about a change of the registration, those with <n> 2
+ * also about a change of the location.
+ */
+void gsm_modem_report_gprs_registration(GsmModem *s) {
     GSMMsRegistration registration = gsm_modem_get_gprs_registration(s);
+    uint32_t location = gsm_modem_is_gprs_attached(s) ? gsm_modem_get_location(s) : 0;
+    bool is_registration_changed = registration != s->reported_gprs_registration;
+    bool is_location_changed = location != s->reported_gprs_location;
 
-    if (registration == s->reported_gprs_registration)
-        return;
     s->reported_gprs_registration = registration;
-    g_autofree char *urc = g_strdup_printf("+CGREG: %u", registration);
+    s->reported_gprs_location = location;
     for (size_t i = 0; i < ARRAY_SIZE(s->channels); i++) {
-        if (s->channels[i].cgreg && gsm_modem_is_at_channel(s, i))
-            at_server_send_urc(&s->channels[i].at, urc);
+        uint8_t mode = s->channels[i].cgreg;
+        bool is_reported = is_registration_changed || (mode == GSM_CGREG_LOCATION && is_location_changed);
+        if (!mode || !is_reported || !gsm_modem_is_at_channel(s, i))
+            continue;
+        g_autoptr(GString) urc = g_string_new("+CGREG: ");
+        gsm_modem_append_gprs_registration(s, urc, mode);
+        at_server_send_urc(&s->channels[i].at, urc->str);
     }
 }
 
@@ -229,7 +234,7 @@ void gsm_modem_gprs_handle_registration(void *opaque, GSMMsRegistration state) {
 
     s->gprs_registration = state;
     gsm_modem_report_gprs_registration(s);
-    gsm_modem_wake_gprs_waiter(s);
+    gsm_modem_waiters_wake(&s->gprs_waiters);
 }
 
 /* A PPP link ends when the network deactivates its context. */
@@ -252,7 +257,7 @@ void gsm_modem_gprs_handle_pdp_context(
     context->is_deactivating = false;
     memcpy(context->active_address, address, GSM_MS_IPV4_BYTES);
     memcpy(context->active_dns, dns, sizeof(context->active_dns));
-    gsm_modem_wake_gprs_waiter(s);
+    gsm_modem_waiters_wake(&s->gprs_waiters);
     if (was_active && !is_active && s->ppp_channel && cid == s->ppp_cid)
         ppp_server_close(&s->ppp);
 }
@@ -266,12 +271,10 @@ void gsm_modem_gprs_handle_packet(void *opaque, uint8_t nsapi, const uint8_t *pa
 
 /* 24.008 4.7.3: the attach of the stack ends registered, rejected or given up. */
 static AtResult coroutine_fn gsm_modem_attach_gprs(GsmModem *s) {
-    if (s->gprs_waiter)
-        return at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
     if (!gsm_ms_gprs_attach(s->ms))
         return at_cme_error(AT_CME_NO_NETWORK_SERVICE);
     while (!gsm_modem_is_gprs_attached(s)) {
-        gsm_modem_wait_gprs(s);
+        gsm_modem_waiters_wait(&s->gprs_waiters);
         GSMMsRegistration registration = gsm_modem_get_gprs_registration(s);
         if (registration == GSM_MS_REGISTRATION_DENIED || registration == GSM_MS_REGISTRATION_IDLE)
             return at_cme_error(AT_CME_NO_NETWORK_SERVICE);
@@ -281,12 +284,10 @@ static AtResult coroutine_fn gsm_modem_attach_gprs(GsmModem *s) {
 
 /* 24.008 4.7.4.1: the detach ends when the network accepts it or the stack gives up. */
 static AtResult coroutine_fn gsm_modem_detach_gprs(GsmModem *s) {
-    if (s->gprs_waiter)
-        return at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
     if (!gsm_ms_gprs_detach(s->ms))
         return at_ok();
     while (gsm_modem_get_gprs_registration(s) != GSM_MS_REGISTRATION_IDLE)
-        gsm_modem_wait_gprs(s);
+        gsm_modem_waiters_wait(&s->gprs_waiters);
     return at_ok();
 }
 
@@ -320,14 +321,23 @@ static AtResult coroutine_fn gsm_handle_cgatt(GsmModemChannel *channel, const At
     }
 }
 
-/* The NSAPI of a context being deactivated is taken until the network confirms it; false while another one waits. */
-static bool coroutine_fn gsm_modem_wait_deactivation(GsmModem *s, GsmModemPdpContext *context) {
-    if (!context->is_deactivating)
-        return true;
-    if (s->gprs_waiter)
-        return false;
+/* The NSAPI of a context being deactivated is taken until the network confirms it. */
+static void coroutine_fn gsm_modem_wait_deactivation(GsmModem *s, GsmModemPdpContext *context) {
     while (context->is_deactivating)
-        gsm_modem_wait_gprs(s);
+        gsm_modem_waiters_wait(&s->gprs_waiters);
+}
+
+/* A command that finds the context being activated waits for the same activation. */
+static bool coroutine_fn gsm_modem_start_activation(GsmModem *s, size_t cid, const char *user, const char *password) {
+    GsmModemPdpContext *context = &s->pdp_contexts[cid];
+
+    if (!context->is_activating) {
+        if (!gsm_ms_pdp_activate(s->ms, cid + GSM_CID_NSAPI_OFFSET, context->apn, user, password))
+            return false;
+        context->is_activating = true;
+    }
+    while (context->is_activating)
+        gsm_modem_waiters_wait(&s->gprs_waiters);
     return true;
 }
 
@@ -335,8 +345,7 @@ static bool coroutine_fn gsm_modem_wait_deactivation(GsmModem *s, GsmModemPdpCon
 static AtResult coroutine_fn gsm_modem_activate_context(GsmModem *s, size_t cid) {
     GsmModemPdpContext *context = &s->pdp_contexts[cid];
 
-    if (!gsm_modem_wait_deactivation(s, context))
-        return at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
+    gsm_modem_wait_deactivation(s, context);
     if (context->is_active)
         return at_ok();
     if (!gsm_modem_is_gprs_attached(s)) {
@@ -344,13 +353,10 @@ static AtResult coroutine_fn gsm_modem_activate_context(GsmModem *s, size_t cid)
         if (result.code != AT_RESULT_OK)
             return result;
     }
-    if (s->gprs_waiter || context->type != GSM_MODEM_PDP_IP)
+    if (context->type != GSM_MODEM_PDP_IP)
         return at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
-    if (!gsm_ms_pdp_activate(s->ms, cid + GSM_CID_NSAPI_OFFSET, context->apn, "", ""))
+    if (!gsm_modem_start_activation(s, cid, "", ""))
         return at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
-    context->is_activating = true;
-    while (context->is_activating)
-        gsm_modem_wait_gprs(s);
     return context->is_active ? at_ok() : at_cme_error(AT_CME_NO_NETWORK_SERVICE);
 }
 
@@ -360,12 +366,11 @@ static AtResult coroutine_fn gsm_modem_deactivate_context(GsmModem *s, size_t ci
 
     if (!context->is_active)
         return at_ok();
-    if (s->gprs_waiter)
-        return at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
-    gsm_ms_pdp_deactivate(s->ms, cid + GSM_CID_NSAPI_OFFSET);
-    context->is_deactivating = true;
-    while (context->is_deactivating)
-        gsm_modem_wait_gprs(s);
+    if (!context->is_deactivating) {
+        gsm_ms_pdp_deactivate(s->ms, cid + GSM_CID_NSAPI_OFFSET);
+        context->is_deactivating = true;
+    }
+    gsm_modem_wait_deactivation(s, context);
     return at_ok();
 }
 
@@ -441,6 +446,7 @@ static void gsm_modem_end_ppp(GsmModem *s) {
     GsmModemChannel *channel = s->ppp_channel;
 
     s->ppp_channel = NULL;
+    s->is_online_command = false;
     at_server_send_urc(&channel->at, "NO CARRIER");
 }
 
@@ -456,12 +462,15 @@ void gsm_modem_gprs_reset(GsmModem *s) {
         s->pdp_contexts[cid].is_deactivating = false;
     }
     gsm_modem_report_gprs_registration(s);
-    gsm_modem_wake_gprs_waiter(s);
+    gsm_modem_waiters_wake(&s->gprs_waiters);
 }
 
+/* ITU-T V.250 section 3.1.2: data from the network may be discarded in the online command state. */
 static void gsm_modem_ppp_transmit(void *opaque, const uint8_t *data, size_t size) {
     GsmModem *s = opaque;
 
+    if (s->is_online_command)
+        return;
     gsm_modem_send(s, s->ppp_channel->dlci, data, size);
 }
 
@@ -480,16 +489,9 @@ static void coroutine_fn gsm_modem_run_ppp_login(void *opaque) {
     size_t cid = s->ppp_cid;
     GsmModemPdpContext *context = &s->pdp_contexts[cid];
 
-    if (!context->is_active) {
-        bool is_started = !s->gprs_waiter &&
-            gsm_ms_pdp_activate(s->ms, cid + GSM_CID_NSAPI_OFFSET, context->apn, login->user, login->password);
-        if (!is_started) {
-            ppp_server_close(&s->ppp);
-            return;
-        }
-        context->is_activating = true;
-        while (context->is_activating)
-            gsm_modem_wait_gprs(s);
+    if (!context->is_active && !gsm_modem_start_activation(s, cid, login->user, login->password)) {
+        ppp_server_close(&s->ppp);
+        return;
     }
     if (!s->ppp_channel || cid != s->ppp_cid)
         return;
@@ -549,8 +551,9 @@ static AtResult coroutine_fn gsm_modem_start_ppp(GsmModemChannel *channel, size_
 
     if (!s->ms)
         return (AtResult) { AT_RESULT_NO_CARRIER, 0 };
-    if (s->ppp_channel || !gsm_modem_wait_deactivation(s, context))
+    if (s->ppp_channel)
         return at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
+    gsm_modem_wait_deactivation(s, context);
     if (!context->is_defined)
         *context = (GsmModemPdpContext) { .is_defined = true, .type = GSM_MODEM_PDP_IP };
     if (context->type != GSM_MODEM_PDP_IP)
@@ -564,6 +567,7 @@ static AtResult coroutine_fn gsm_modem_start_ppp(GsmModemChannel *channel, size_
         return at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
     s->ppp_channel = channel;
     s->ppp_cid = cid;
+    s->escape_count = 0;
     ppp_server_start(&s->ppp);
     return (AtResult) { AT_RESULT_CONNECT, 0 };
 }
@@ -601,6 +605,34 @@ AtResult coroutine_fn gsm_modem_gprs_handle_dial(
     return gsm_modem_start_ppp(channel, cid);
 }
 
+/* ITU-T V.250 section 6.3.7: O returns from the online command state to the data call. */
+AtResult coroutine_fn gsm_modem_gprs_handle_online(
+    GsmModemChannel *channel,
+    const AtCommand *_command,
+    GString *_response
+) {
+    GsmModem *s = channel->modem;
+
+    if (s->ppp_channel != channel || !s->is_online_command)
+        return (AtResult) { AT_RESULT_NO_CARRIER, 0 };
+    s->is_online_command = false;
+    s->escape_count = 0;
+    return (AtResult) { AT_RESULT_CONNECT, 0 };
+}
+
+/* ITU-T V.250 section 6.3.6: H in the online command state clears the data call. */
+AtResult coroutine_fn gsm_modem_gprs_handle_hook(
+    GsmModemChannel *channel,
+    const AtCommand *_command,
+    GString *_response
+) {
+    GsmModem *s = channel->modem;
+
+    if (s->ppp_channel == channel)
+        gsm_modem_gprs_hang_up(s);
+    return at_ok();
+}
+
 /* 3GPP TS 27.007 section 10.1.12: +CGDATA="PPP",<cid> enters the data state like D*99***<cid>#. */
 static AtResult coroutine_fn gsm_handle_cgdata(GsmModemChannel *channel, const AtCommand *command, GString *response) {
     AtArgs args;
@@ -628,7 +660,17 @@ void gsm_modem_gprs_hang_up(GsmModem *s) {
         return;
     ppp_server_stop(&s->ppp);
     s->ppp_channel = NULL;
+    s->is_online_command = false;
     gsm_modem_ppp_release_context(s);
+}
+
+/* ITU-T V.250 section 6.2.9 and Table 1: a call the TE clears with DTR ends with NO CARRIER. */
+void gsm_modem_gprs_end_call(GsmModem *s) {
+    if (!s->ppp_channel)
+        return;
+    ppp_server_stop(&s->ppp);
+    gsm_modem_ppp_release_context(s);
+    gsm_modem_end_ppp(s);
 }
 
 void gsm_modem_gprs_init(GsmModem *s) {
@@ -700,8 +742,9 @@ static AtResult coroutine_fn gsm_handle_cgreg(GsmModemChannel *channel, const At
             g_string_append(response, "+CGREG: (0-2)\r\n");
             return at_ok();
         case AT_FORM_READ:
-            g_string_append_printf(response, "+CGREG: %u,%u\r\n", channel->cgreg,
-                gsm_modem_get_gprs_registration(channel->modem));
+            g_string_append_printf(response, "+CGREG: %u,", channel->cgreg);
+            gsm_modem_append_gprs_registration(channel->modem, response, channel->cgreg);
+            g_string_append(response, "\r\n");
             return at_ok();
         default:
             if (!at_args_parse(&args, command->args) ||
