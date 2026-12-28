@@ -22,6 +22,7 @@ config TI_DSP_CLKM
 config TI_DMA
     bool
     select TI_TIPB
+    select DMA_SINK
 
 config TI_GPIO
     bool
@@ -49,6 +50,7 @@ config TI_LCDC
 
 config TI_MCBSP
     bool
+    select DMA_STREAM_READER
     select I2S
     select TI_TIPB
 

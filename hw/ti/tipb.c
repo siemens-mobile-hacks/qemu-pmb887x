@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "qemu/timer.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/ti/tipb.h"
 
@@ -44,6 +45,7 @@ static MemTxResult tipb_port_write_timeout(
 static void tipb_port_update(TiTipbPort *port) {
     if (!port->ops)
         return;
+    qemu_clock_revoke_deferred_cb(NULL);
     if (tipb_port_get_stop_reason(port)) {
         memory_region_set_ops(port->mmio, &port->timeout_ops, port);
     } else {

@@ -112,7 +112,7 @@ int64_t dma_stream_reader_reserve_horizon(DMAStreamReader *reader,
                                           uint64_t burst_ps,
                                           uint32_t max_bursts)
 {
-    DMAStreamState state;
+    DMAStreamState state = { 0 };
 
     if (!qemu_virtual_timers_on_vcpu) {
         return wake_ns;
@@ -129,6 +129,9 @@ int64_t dma_stream_reader_reserve_horizon(DMAStreamReader *reader,
     }
     if (state.dest_width != reader->sink_width ||
         state.burst_bytes != burst_bytes) {
+        return wake_ns;
+    }
+    if (state.request_ns * 1000 >= burst_ps) {
         return wake_ns;
     }
     uint32_t bursts = dma_stream_reader_count_bursts(reader, &state,

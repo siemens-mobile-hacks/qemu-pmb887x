@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "qemu/bswap.h"
 #include "qemu/host-utils.h"
 #include "qemu/timer.h"
 #include "hw/audio/i2s.h"
@@ -8,6 +9,7 @@
 #include "hw/core/pin-net.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/sysbus.h"
+#include "hw/dma/dma-stream-reader.h"
 #include "hw/ti/tipb.h"
 #include "system/debug-channel.h"
 
@@ -122,6 +124,8 @@ struct TiMcbsp {
     I2SFormat i2s_format;
     int16_t i2s_samples[MCBSP_I2S_BATCH_FRAMES * MCBSP_I2S_WORDS];
     uint32_t i2s_count;
+    DMAStreamReader tx_reader;
+    bool is_in_batch;
 };
 
 /* SPRU592E section 9.1: the transmitter pins are general-purpose I/O while XRST = 0 and XIOEN = 1. */
@@ -281,6 +285,33 @@ static uint64_t mcbsp_get_next_event(TiMcbsp *p) {
     return cycle;
 }
 
+/*
+ * An I2S master whose words come from a DMA stream runs unseen by the CPU until the stream ends: neither the words nor
+ * their requests interrupt it.
+ */
+static bool mcbsp_is_i2s_hidden(TiMcbsp *p) {
+    uint32_t frame_bits = MCBSP_I2S_WORDS * MCBSP_I2S_WORD_BITS;
+
+    if (p->mmio.ops != p->tipb.ops)
+        return false;
+    if (!p->i2s_format.sample_rate_hz || mcbsp_get_frame_period(p) < frame_bits)
+        return false;
+    if ((p->regs[MCBSP_SPCR2 / 2] & MCBSP_SPCR2_XINTM) != MCBSP_SPCR2_XINTM_XSYNCERR)
+        return false;
+    return !mcbsp_is_rx_running(p) &&
+        (p->regs[MCBSP_SPCR1 / 2] & MCBSP_SPCR1_RINTM) != MCBSP_SPCR1_RINTM_NEW_FRAME;
+}
+
+static int64_t mcbsp_reserve_horizon(TiMcbsp *p, int64_t wake_ns) {
+    if (!mcbsp_is_i2s_hidden(p))
+        return wake_ns;
+
+    uint64_t word_input_cycles = (uint64_t) MCBSP_I2S_WORD_BITS * p->srg_divider;
+    uint64_t word_ps = word_input_cycles * NANOSECONDS_PER_SECOND * 1000 / p->srg_hz;
+    return dma_stream_reader_reserve_horizon(&p->tx_reader, wake_ns, sizeof(uint16_t), word_ps,
+        DMA_STREAM_READER_MAX_BURSTS);
+}
+
 static void mcbsp_arm(TiMcbsp *p) {
     uint64_t cycle = mcbsp_get_next_event(p);
 
@@ -288,7 +319,8 @@ static void mcbsp_arm(TiMcbsp *p) {
         timer_del(&p->timer);
         return;
     }
-    timer_mod_ns(&p->timer, mcbsp_cycle_to_ns(p, cycle));
+    int64_t wake_ns = mcbsp_cycle_to_ns(p, cycle);
+    timer_mod_deferred_ns(&p->timer, wake_ns, mcbsp_reserve_horizon(p, wake_ns));
 }
 
 static void mcbsp_interrupt_tx(TiMcbsp *p, uint16_t mode) {
@@ -308,7 +340,8 @@ static void mcbsp_set_xrdy(TiMcbsp *p, bool is_ready) {
         p->regs[MCBSP_SPCR2 / 2] |= MCBSP_SPCR2_XRDY;
         mcbsp_interrupt_tx(p, MCBSP_SPCR2_XINTM_XRDY);
     }
-    qemu_set_irq(p->dma_tx, is_ready);
+    if (!p->is_in_batch)
+        qemu_set_irq(p->dma_tx, is_ready);
 }
 
 static void mcbsp_set_rrdy(TiMcbsp *p, bool is_ready) {
@@ -525,10 +558,53 @@ static void mcbsp_handle_event(TiMcbsp *p, uint64_t cycle) {
     }
 }
 
+static void mcbsp_trace_dma_write(TiMcbsp *p, uint16_t value) {
+    DEBUG_IO_ACCESS(&p->dbg, memory_region_to_absolute_addr(&p->mmio, MCBSP_DXR1), MCBSP_DXR1, sizeof(value), value,
+        true, false, 0, 0);
+}
+
+static void mcbsp_take_stream_word(TiMcbsp *p) {
+    uint8_t data[sizeof(uint16_t)];
+
+    p->tx_reader.stream->read_bursts(p->tx_reader.stream, data, 1);
+    mcbsp_trace_dma_write(p, lduw_le_p(data));
+    mcbsp_write_dxr1(p, lduw_le_p(data));
+}
+
+/*
+ * Runs the events before the end of the timer pass in one go. A request is served in place when the event after it is
+ * in the pass too: the DMA controller answers before that. The event that hands samples to the I2S bus waits for its
+ * own guest time.
+ */
+static bool mcbsp_run_batch(TiMcbsp *p, uint64_t cycle) {
+    int64_t now_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    int64_t end_ns = MIN(qemu_clock_get_batch_end_ns(), mcbsp_reserve_horizon(p, now_ns));
+    bool is_dxr_full = !(p->regs[MCBSP_SPCR2 / 2] & MCBSP_SPCR2_XRDY);
+    uint32_t frame_period = mcbsp_get_frame_period(p);
+
+    if (end_ns <= now_ns || !is_dxr_full)
+        return false;
+
+    uint64_t end_cycle = cycle + muldiv64(end_ns - now_ns, p->srg_hz, NANOSECONDS_PER_SECOND) / p->srg_divider;
+    bool has_run = false;
+    p->is_in_batch = true;
+    while (cycle + frame_period <= end_cycle && p->i2s_count + 1 < ARRAY_SIZE(p->i2s_samples)) {
+        mcbsp_handle_event(p, cycle);
+        if (p->regs[MCBSP_SPCR2 / 2] & MCBSP_SPCR2_XRDY)
+            mcbsp_take_stream_word(p);
+        cycle = mcbsp_get_next_event(p);
+        has_run = true;
+    }
+    p->is_in_batch = false;
+    return has_run;
+}
+
 static void mcbsp_handle_timer(void *opaque) {
     TiMcbsp *p = opaque;
+    uint64_t cycle = mcbsp_get_next_event(p);
 
-    mcbsp_handle_event(p, mcbsp_get_next_event(p));
+    if (!mcbsp_run_batch(p, cycle))
+        mcbsp_handle_event(p, cycle);
     mcbsp_arm(p);
 }
 
@@ -580,6 +656,7 @@ static void mcbsp_update_serial(TiMcbsp *p) {
 }
 
 static void mcbsp_handle_clock(void *opaque, ClockEvent _event) {
+    qemu_clock_revoke_deferred_cb(NULL);
     mcbsp_update_serial(opaque);
 }
 
@@ -592,6 +669,7 @@ static void mcbsp_stop_tx(TiMcbsp *p) {
     p->is_xsr_waiting = false;
     p->xsr = 0;
     p->regs[MCBSP_SPCR2 / 2] &= ~(MCBSP_SPCR2_XEMPTY | MCBSP_SPCR2_XSYNCERR);
+    dma_stream_reader_reset(&p->tx_reader);
     mcbsp_set_xrdy(p, false);
 }
 
@@ -691,6 +769,29 @@ static const MemoryRegionOps mcbsp_io_ops = {
     },
 };
 
+static bool mcbsp_dma_write_block(
+    DMASink *sink,
+    MemoryRegion *mr,
+    hwaddr addr,
+    const uint8_t *data,
+    uint32_t width,
+    uint32_t count,
+    bool _is_increment,
+    DMAStream *stream
+) {
+    TiMcbsp *p = TI_MCBSP(sink);
+
+    if (mr != &p->mmio || mr->ops != p->tipb.ops || p->is_held_in_reset)
+        return false;
+    if (addr != MCBSP_DXR1 || width != sizeof(uint16_t) || count != 1)
+        return false;
+
+    mcbsp_trace_dma_write(p, lduw_le_p(data));
+    dma_stream_reader_set_stream(&p->tx_reader, stream);
+    mcbsp_write_dxr1(p, lduw_le_p(data));
+    return true;
+}
+
 static void mcbsp_handle_pin(void *opaque, int _n, int level) {
     TiMcbspLine *line = opaque;
     TiMcbsp *p = line->mcbsp;
@@ -733,6 +834,7 @@ static void mcbsp_init(Object *obj) {
     p->clk = qdev_init_clock_in(dev, "clk", mcbsp_handle_clock, p, ClockUpdate);
     p->clks = qdev_init_clock_in(dev, "CLKS", mcbsp_handle_clock, p, ClockUpdate);
     timer_init_ns(&p->timer, QEMU_CLOCK_VIRTUAL, mcbsp_handle_timer, p);
+    dma_stream_reader_init(&p->tx_reader, &p->mmio, MCBSP_DXR1, MCBSP_DXR1 + 1, sizeof(uint16_t));
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
     for (int i = 0; i < MCBSP_INTERRUPTS; i++)
         sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->interrupts[i]);
@@ -768,6 +870,7 @@ static void mcbsp_class_init(ObjectClass *klass, const void *_data) {
 
     dc->realize = mcbsp_realize;
     RESETTABLE_CLASS(klass)->phases.hold = mcbsp_reset_hold;
+    DMA_SINK_CLASS(klass)->write_block = mcbsp_dma_write_block;
 }
 
 static const TypeInfo mcbsp_types[] = {
@@ -777,6 +880,10 @@ static const TypeInfo mcbsp_types[] = {
         .instance_size = sizeof(TiMcbsp),
         .instance_init = mcbsp_init,
         .class_init = mcbsp_class_init,
+        .interfaces = (const InterfaceInfo[]) {
+            { TYPE_DMA_SINK },
+            { },
+        },
     },
 };
 

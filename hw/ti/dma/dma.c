@@ -4,6 +4,7 @@
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
+#include "hw/dma/dma-sink.h"
 #include "hw/ti/dma.h"
 #include "hw/ti/tipb.h"
 #include "qapi/error.h"
@@ -63,6 +64,7 @@ struct DmaChannelConfig {
 struct DmaChannel {
     TiDma *dma;
     QEMUTimer timer;
+    DMAStream stream;
     uint16_t csdp;
     uint16_t ccr;
     uint16_t cicr;
@@ -93,6 +95,7 @@ struct TiDma {
     Clock *clk;
     MemoryRegion *downstream;
     AddressSpace downstream_as;
+    DMASinkCache downstream_sink;
     qemu_irq irqs[DMA_IRQS];
 
     uint16_t gcr;
@@ -312,22 +315,87 @@ static void dma_channel_account_element(DmaChannel *ch, uint32_t dst_addr) {
     ch->frame++;
 }
 
-/* SPRU674 section 3.1.12: the element moves with accesses of its own size on both ports. */
-static void dma_channel_move_element(DmaChannel *ch) {
-    TiDma *p = ch->dma;
-    unsigned bytes = dma_channel_element_bytes(ch);
+static void dma_channel_finish_element(DmaChannel *ch) {
     bool is_frame_end = ch->element + 1 == ch->active.elements;
     uint32_t dst_addr = ch->dst_addr;
-    uint8_t data[4];
-
-    address_space_read(&p->downstream_as, ch->src_addr, MEMTXATTRS_UNSPECIFIED, data, bytes);
-    address_space_write(&p->downstream_as, dst_addr, MEMTXATTRS_UNSPECIFIED, data, bytes);
     enum DmaAddressMode src_mode = (ch->ccr & DMA_CCR_SRC_AMODE) >> DMA_CCR_SRC_AMODE_SHIFT;
     enum DmaAddressMode dst_mode = (ch->ccr & DMA_CCR_DST_AMODE) >> DMA_CCR_DST_AMODE_SHIFT;
 
     ch->src_addr = dma_next_address(ch, ch->src_addr, src_mode, is_frame_end);
     ch->dst_addr = dma_next_address(ch, dst_addr, dst_mode, is_frame_end);
     dma_channel_account_element(ch, dst_addr);
+}
+
+/* SPRU674 section 3.1.12: the element moves with accesses of its own size on both ports. */
+static void dma_channel_move_element(DmaChannel *ch) {
+    TiDma *p = ch->dma;
+    unsigned bytes = dma_channel_element_bytes(ch);
+    uint8_t data[4];
+
+    address_space_read(&p->downstream_as, ch->src_addr, MEMTXATTRS_UNSPECIFIED, data, bytes);
+    if (!dma_sink_write_block(&p->downstream_sink, ch->dst_addr, data, bytes, 1, false, &ch->stream))
+        address_space_write(&p->downstream_as, ch->dst_addr, MEMTXATTRS_UNSPECIFIED, data, bytes);
+    dma_channel_finish_element(ch);
+}
+
+static bool dma_channel_is_ram_destination(DmaChannel *ch) {
+    hwaddr length = 1;
+    hwaddr offset;
+
+    RCU_READ_LOCK_GUARD();
+    MemoryRegion *mr = address_space_translate(&ch->dma->downstream_as, ch->dst_addr, &offset, &length, true,
+        MEMTXATTRS_UNSPECIFIED);
+    return memory_access_is_direct(mr, true, MEMTXATTRS_UNSPECIFIED);
+}
+
+/* A memory-to-device transfer of one element per request that raises no event before the end of its block. */
+static bool dma_channel_is_stream(DmaChannel *ch) {
+    enum DmaAddressMode src_mode = (ch->ccr & DMA_CCR_SRC_AMODE) >> DMA_CCR_SRC_AMODE_SHIFT;
+    enum DmaAddressMode dst_mode = (ch->ccr & DMA_CCR_DST_AMODE) >> DMA_CCR_DST_AMODE_SHIFT;
+
+    if (!ch->is_running || ch->is_waiting_end_prog)
+        return false;
+    if (!dma_channel_is_synchronized(ch) || (ch->ccr & DMA_CCR_FS))
+        return false;
+    if (ch->cicr & (DMA_CICR_HALF_IE | DMA_CICR_FRAME_IE | DMA_CICR_LAST_IE))
+        return false;
+    return src_mode == DMA_AMODE_POST_INC && dst_mode == DMA_AMODE_CONSTANT;
+}
+
+static bool dma_stream_get_state(DMAStream *stream, DMAStreamState *state) {
+    DmaChannel *stream_ch = stream->controller;
+    TiDma *p = stream_ch->dma;
+    unsigned bytes = dma_channel_element_bytes(stream_ch);
+
+    if (!clock_get_hz(p->clk) || !dma_channel_is_stream(stream_ch))
+        return false;
+    for (int i = 0; i < DMA_CHANNELS; i++) {
+        DmaChannel *ch = &p->channels[i];
+
+        if (ch != stream_ch && ch->is_running && !dma_channel_is_ram_destination(ch))
+            return false;
+    }
+
+    *state = (DMAStreamState) {
+        .as = &p->downstream_as,
+        .source_addr = stream_ch->src_addr,
+        .dest_addr = stream_ch->dst_addr,
+        .dest_width = bytes,
+        .burst_bytes = bytes,
+        .request_ns = dma_channel_element_ns(stream_ch, 1),
+        .bursts_left = dma_channel_elements_left(stream_ch),
+    };
+    return true;
+}
+
+static void dma_stream_read_bursts(DMAStream *stream, uint8_t *data, uint32_t bursts) {
+    DmaChannel *ch = stream->controller;
+    unsigned bytes = dma_channel_element_bytes(ch);
+
+    for (uint32_t i = 0; i < bursts; i++) {
+        address_space_read(&ch->dma->downstream_as, ch->src_addr, MEMTXATTRS_UNSPECIFIED, data + i * bytes, bytes);
+        dma_channel_finish_element(ch);
+    }
 }
 
 /*
@@ -364,6 +432,7 @@ static void dma_handle_clock(void *opaque, ClockEvent _event) {
     TiDma *p = opaque;
     int64_t now_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
+    qemu_clock_revoke_deferred_cb(NULL);
     for (int i = 0; i < DMA_CHANNELS; i++) {
         DmaChannel *ch = &p->channels[i];
 
@@ -621,6 +690,11 @@ static void dma_init(Object *obj) {
     qdev_init_gpio_in_named(DEVICE(obj), dma_handle_request, "DMA_REQ", DMA_REQUESTS);
     for (int i = 0; i < DMA_CHANNELS; i++) {
         p->channels[i].dma = p;
+        p->channels[i].stream = (DMAStream) {
+            .controller = &p->channels[i],
+            .get_state = dma_stream_get_state,
+            .read_bursts = dma_stream_read_bursts,
+        };
         timer_init_ns(&p->channels[i].timer, QEMU_CLOCK_VIRTUAL, dma_channel_handle_timer, &p->channels[i]);
     }
 }
@@ -633,6 +707,7 @@ static void dma_realize(DeviceState *dev, Error **errp) {
         return;
     }
     address_space_init(&p->downstream_as, p->downstream, "ti-dma");
+    dma_sink_cache_init(&p->downstream_sink, &p->downstream_as);
     debug_channel_init_device_regs(&p->dbg, dev, &ti_dma_debug_regs);
     debug_channel_attach_mr(&p->dbg, &p->mmio, 0);
     ti_tipb_port_realize(&p->tipb);
