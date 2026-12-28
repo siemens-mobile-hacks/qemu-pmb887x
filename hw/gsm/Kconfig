@@ -70,3 +70,8 @@ config PMB627X
     bool
     select GSM_AIR
     select THREE_WIRE_SERIAL
+
+config RTR6250
+    bool
+    select GSM_AIR
+    select SBI_BUS

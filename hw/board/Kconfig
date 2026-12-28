@@ -98,3 +98,4 @@ config GENERIC_BOARD
     select BRIGHT_6PLA
     select HD15515X
     select PMB627X
+    select RTR6250
