@@ -11,6 +11,7 @@ config GENERIC_BOARD
     select MEMORY_BUS
     select AND_GATE
     select TRISTATE_BUFFER
+    select OSCILLATOR
     select SDRAM
     select NAND_FLASH
     select PSRAM

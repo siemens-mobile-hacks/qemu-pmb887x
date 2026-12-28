@@ -65,6 +65,9 @@ config TRISTATE_BUFFER
     bool
     select PIN_GROUP
 
+config OSCILLATOR
+    bool
+
 config EIF
     bool
     depends on LIBCBOR && GNUTLS

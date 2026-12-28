@@ -85,6 +85,7 @@ struct TiMcbsp {
     DebugChannel dbg;
     TiTipbPort tipb;
     Clock *clk;
+    Clock *clks;
     qemu_irq interrupts[MCBSP_INTERRUPTS];
     qemu_irq dma_tx;
     qemu_irq dma_rx;
@@ -482,13 +483,11 @@ static void mcbsp_handle_timer(void *opaque) {
     mcbsp_arm(p);
 }
 
-/* SPRU592E section 3.5: without the internal clock the generator runs from CLKS, CLKR or CLKX, which nothing drives. */
+/* SPRU592E section 3.5: SCLKME = 1 takes the clock from the CLKR or CLKX pin, which nothing drives. */
 static uint64_t mcbsp_get_srg_input_hz(TiMcbsp *p) {
-    if (!(p->regs[MCBSP_SPCR2 / 2] & MCBSP_SPCR2_GRST))
+    if (!(p->regs[MCBSP_SPCR2 / 2] & MCBSP_SPCR2_GRST) || (p->regs[MCBSP_PCR0 / 2] & MCBSP_PCR0_SCLKME))
         return 0;
-    if ((p->regs[MCBSP_PCR0 / 2] & MCBSP_PCR0_SCLKME) || !(p->regs[MCBSP_SRGR2 / 2] & MCBSP_SRGR2_CLKSM))
-        return 0;
-    return clock_get_hz(p->clk);
+    return clock_get_hz((p->regs[MCBSP_SRGR2 / 2] & MCBSP_SRGR2_CLKSM) ? p->clk : p->clks);
 }
 
 static void mcbsp_update_srg_clock(TiMcbsp *p) {
@@ -682,6 +681,7 @@ static void mcbsp_init(Object *obj) {
     ti_tipb_port_init(&p->tipb, &p->mmio, &p->dbg);
     ti_tipb_port_add_clock(&p->tipb, dev, "TIPB_CK");
     p->clk = qdev_init_clock_in(dev, "clk", mcbsp_handle_clock, p, ClockUpdate);
+    p->clks = qdev_init_clock_in(dev, "CLKS", mcbsp_handle_clock, p, ClockUpdate);
     timer_init_ns(&p->timer, QEMU_CLOCK_VIRTUAL, mcbsp_handle_timer, p);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
     for (int i = 0; i < MCBSP_INTERRUPTS; i++)
