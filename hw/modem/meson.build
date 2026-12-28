@@ -15,4 +15,7 @@ system_ss.add(when: 'CONFIG_GSM_MODEM', if_true: files(
   'gsm-modem/sim-access.c',
   'gsm-modem/sim-host.c',
 ))
-system_ss.add(when: 'CONFIG_SX1_MODEM', if_true: files('gsm-modem/sx1-modem.c'))
+system_ss.add(when: 'CONFIG_SX1_MODEM', if_true: files(
+  'gsm-modem/sx1-modem.c',
+  'gsm-modem/sx1-sound.c',
+))

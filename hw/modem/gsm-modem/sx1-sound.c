@@ -1,0 +1,334 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "qemu/osdep.h"
+
+#include "sx1-sound.h"
+
+#define SX1_SOUND_ASIC_ADDR 0x31
+#define SX1_SOUND_LEVELS 10
+
+/* The timers of the modem firmware count TDMA frames of 60/13 ms: 866 frames to the switch-off, 65 to its last step. */
+#define SX1_SOUND_OFF_DELAY_NS (866 * 60LL * SCALE_MS / 13)
+#define SX1_SOUND_AMPLIFIER_OFF_DELAY_NS (65 * 60LL * SCALE_MS / 13)
+
+/* System tone 2 of the modem firmware: 2500 Hz for 210 ms with a duty cycle of 50 %, counted at 812.5 kHz. */
+#define SX1_SOUND_TONE_CLOCK_HZ 812500
+#define SX1_SOUND_TONE_HZ 2500
+#define SX1_SOUND_TONE_NS (210 * SCALE_MS)
+
+#define SX1_SOUND_MUTE 0xB9
+#define SX1_SOUND_RING_MUTE 0x39
+/* A phone takes the ring volume from its EEPROM; this is the start-up value of the register. */
+#define SX1_SOUND_RING_VOLUME 0x20
+#define SX1_SOUND_UNK16_RESET 0x10
+
+#define SX1_SOUND_AUDIO_CTRL_RING_EN BIT(5)
+#define SX1_SOUND_POWER_AFTER_AMPLIFIER_OFF 0x70
+#define SX1_SOUND_DAC_CTRL_RATE_SHIFT 3
+
+enum Sx1SoundAsicReg {
+    SX1_SOUND_ASIC_AUDIO_CTRL = 0x10,
+    SX1_SOUND_ASIC_AUDIO_POWER = 0x11,
+    SX1_SOUND_ASIC_DAC_CTRL = 0x12,
+    SX1_SOUND_ASIC_MIX_13 = 0x13,
+    SX1_SOUND_ASIC_MIX_14 = 0x14,
+    SX1_SOUND_ASIC_MIX_15 = 0x15,
+    SX1_SOUND_ASIC_UNK16 = 0x16,
+    SX1_SOUND_ASIC_UNK18 = 0x18,
+    SX1_SOUND_ASIC_VOLUME_MONO1 = 0x1A,
+    SX1_SOUND_ASIC_VOLUME_MONO2 = 0x1B,
+    SX1_SOUND_ASIC_VOLUME_STEREO1 = 0x1C,
+    SX1_SOUND_ASIC_VOLUME_STEREO2 = 0x1D,
+    SX1_SOUND_ASIC_VOLUME_RING = 0x1F,
+};
+
+/* The argument of SetAudioDevice. */
+enum Sx1SoundDevice {
+    SX1_SOUND_DEVICE_LOUDSPEAKER = 0,
+    SX1_SOUND_DEVICE_BLUETOOTH_1F = 1,
+    SX1_SOUND_DEVICE_BLUETOOTH_1E = 2,
+    SX1_SOUND_DEVICE_HANDSET = 3,
+    SX1_SOUND_DEVICE_HEADSET_0C = 4,
+    SX1_SOUND_DEVICE_HEADSET_05 = 5,
+    SX1_SOUND_DEVICE_ACCESSORY = 6,
+};
+
+/* The first argument of DacOpenRing and DacOpenDefault. */
+enum Sx1SoundRate {
+    SX1_SOUND_RATE_12000 = 2,
+    SX1_SOUND_RATE_16000 = 3,
+};
+
+typedef struct Sx1SoundProfile Sx1SoundProfile;
+
+struct Sx1SoundProfile {
+    uint8_t audio_ctrl;
+    uint8_t audio_power;
+    uint8_t dac_ctrl;
+    uint8_t mix_13;
+    uint8_t mix_14;
+    uint8_t mix_15;
+    uint8_t unk16;
+    uint8_t unk18;
+    uint8_t volume_mono1[SX1_SOUND_LEVELS];
+    uint8_t volume_stereo1;
+};
+
+/* The default audio profiles of the modem firmware; a phone may replace them from its EEPROM. */
+static const Sx1SoundProfile sx1_sound_dac_loudspeaker_profile = {
+    .audio_ctrl = 0x80,
+    .audio_power = 0xC0,
+    .dac_ctrl = 0x82,
+    .mix_13 = 0x03,
+    .unk16 = 0x10,
+    .unk18 = 0x72,
+    .volume_mono1 = { 0x9C, 0x99, 0x96, 0x93, 0x90, 0x8D, 0x8A, 0x88, 0x86, 0x84 },
+    .volume_stereo1 = SX1_SOUND_MUTE,
+};
+
+static const Sx1SoundProfile sx1_sound_dac_handset_profile = {
+    .audio_ctrl = 0x80,
+    .audio_power = 0xC0,
+    .dac_ctrl = 0x80,
+    .mix_15 = 0x05,
+    .unk16 = 0x90,
+    .unk18 = 0x72,
+    .volume_mono1 = { 0x9E, 0x9C, 0x9B, 0x9A, 0x99, 0x98, 0x97, 0x96, 0x95, 0x94 },
+    .volume_stereo1 = SX1_SOUND_MUTE,
+};
+
+/* The firmware keeps a copy of the registers and leaves out writes that change nothing. */
+static void sx1_sound_write_asic(Sx1Sound *s, enum Sx1SoundAsicReg reg, uint8_t value) {
+    if (s->asic_regs[reg] == value)
+        return;
+    s->asic_regs[reg] = value;
+
+    if (i2c_start_send(s->i2c, SX1_SOUND_ASIC_ADDR)) {
+        DEBUG_LOG(s->dbg, "Sound: no answer from the audio ASIC\n");
+    } else {
+        i2c_send(s->i2c, reg);
+        i2c_send(s->i2c, value);
+    }
+    i2c_end_transfer(s->i2c);
+}
+
+static void sx1_sound_mute(Sx1Sound *s) {
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_VOLUME_MONO1, SX1_SOUND_MUTE);
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_VOLUME_MONO2, SX1_SOUND_MUTE);
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_VOLUME_STEREO1, SX1_SOUND_MUTE);
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_VOLUME_STEREO2, SX1_SOUND_MUTE);
+}
+
+static uint8_t sx1_sound_get_dac_rate_range(uint8_t rate) {
+    if (rate <= SX1_SOUND_RATE_12000)
+        return 2;
+    return rate == SX1_SOUND_RATE_16000 ? 1 : 0;
+}
+
+static bool sx1_sound_is_dac_open(const Sx1Sound *s) {
+    return s->mode == SX1_SOUND_MODE_DAC_LOUDSPEAKER || s->mode == SX1_SOUND_MODE_DAC_HANDSET;
+}
+
+static void sx1_sound_apply_dac_mode(Sx1Sound *s, enum Sx1SoundMode mode) {
+    const Sx1SoundProfile *profile = mode == SX1_SOUND_MODE_DAC_HANDSET ?
+        &sx1_sound_dac_handset_profile : &sx1_sound_dac_loudspeaker_profile;
+    uint8_t ring_enable = s->asic_regs[SX1_SOUND_ASIC_AUDIO_CTRL] & SX1_SOUND_AUDIO_CTRL_RING_EN;
+    uint8_t rate_range = sx1_sound_get_dac_rate_range(s->rate) << SX1_SOUND_DAC_CTRL_RATE_SHIFT;
+
+    timer_del(&s->off_timer);
+    if (s->mode != mode)
+        sx1_sound_mute(s);
+    s->mode = mode;
+
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_AUDIO_CTRL, profile->audio_ctrl | ring_enable);
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_AUDIO_POWER, profile->audio_power);
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_MIX_15, profile->mix_15);
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_MIX_14, profile->mix_14);
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_MIX_13, profile->mix_13);
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_UNK16, profile->unk16);
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_DAC_CTRL, profile->dac_ctrl | rate_range);
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_UNK18, profile->unk18);
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_VOLUME_MONO1, profile->volume_mono1[s->level]);
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_VOLUME_MONO2, 0);
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_VOLUME_STEREO1, profile->volume_stereo1);
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_VOLUME_STEREO2, 0);
+}
+
+static void sx1_sound_disable_amplifier(Sx1Sound *s) {
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_AUDIO_POWER,
+        s->asic_regs[SX1_SOUND_ASIC_AUDIO_POWER] & SX1_SOUND_POWER_AFTER_AMPLIFIER_OFF);
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_AUDIO_CTRL,
+        s->asic_regs[SX1_SOUND_ASIC_AUDIO_CTRL] & SX1_SOUND_AUDIO_CTRL_RING_EN);
+}
+
+static void sx1_sound_disable_path(Sx1Sound *s) {
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_AUDIO_POWER, 0);
+    sx1_sound_mute(s);
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_MIX_15, 0);
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_MIX_14, 0);
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_MIX_13, 0);
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_DAC_CTRL, 0);
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_UNK18, 0);
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_UNK16, 0);
+}
+
+static void sx1_sound_handle_off_timer(void *opaque) {
+    Sx1Sound *s = opaque;
+
+    if (s->is_amplifier_off) {
+        sx1_sound_disable_path(s);
+        return;
+    }
+    sx1_sound_disable_amplifier(s);
+    s->is_amplifier_off = true;
+    timer_mod_ns(&s->off_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + SX1_SOUND_AMPLIFIER_OFF_DELAY_NS);
+}
+
+static void sx1_sound_set_level(Sx1Sound *s, uint8_t level) {
+    if (level >= SX1_SOUND_LEVELS) {
+        DEBUG_GUEST_ERROR(s->dbg, "Sound: volume level %u\n", level);
+        level = SX1_SOUND_LEVELS - 1;
+    }
+    s->level = level;
+}
+
+void sx1_sound_set_volume(Sx1Sound *s, uint8_t level) {
+    if (!sx1_sound_is_dac_open(s))
+        return;
+    sx1_sound_set_level(s, level);
+    sx1_sound_apply_dac_mode(s, s->mode);
+}
+
+static void sx1_sound_set_accessory_mode(Sx1Sound *s, enum Sx1SoundMode mode) {
+    s->accessory_mode = mode;
+    if (!sx1_sound_is_dac_open(s)) {
+        s->mode = mode;
+        return;
+    }
+    sx1_sound_apply_dac_mode(s,
+        mode == SX1_SOUND_MODE_HANDSET ? SX1_SOUND_MODE_DAC_HANDSET : SX1_SOUND_MODE_DAC_LOUDSPEAKER);
+}
+
+void sx1_sound_set_device(Sx1Sound *s, uint8_t device) {
+    switch (device) {
+        case SX1_SOUND_DEVICE_LOUDSPEAKER:
+            if (sx1_sound_is_dac_open(s)) {
+                sx1_sound_apply_dac_mode(s, SX1_SOUND_MODE_DAC_LOUDSPEAKER);
+            } else {
+                s->mode = SX1_SOUND_MODE_LOUDSPEAKER;
+            }
+            break;
+
+        case SX1_SOUND_DEVICE_BLUETOOTH_1F:
+            sx1_sound_set_accessory_mode(s, SX1_SOUND_MODE_BLUETOOTH_1F);
+            break;
+
+        case SX1_SOUND_DEVICE_BLUETOOTH_1E:
+            sx1_sound_set_accessory_mode(s, SX1_SOUND_MODE_BLUETOOTH_1E);
+            break;
+
+        case SX1_SOUND_DEVICE_HANDSET:
+            sx1_sound_set_accessory_mode(s, SX1_SOUND_MODE_HANDSET);
+            break;
+
+        case SX1_SOUND_DEVICE_HEADSET_0C:
+        case SX1_SOUND_DEVICE_HEADSET_05:
+        case SX1_SOUND_DEVICE_ACCESSORY:
+            DEBUG_LOG(s->dbg, "Sound: device %u is not connected\n", device);
+            break;
+
+        default:
+            DEBUG_GUEST_ERROR(s->dbg, "Sound: device %u\n", device);
+            break;
+    }
+}
+
+void sx1_sound_open_dac(Sx1Sound *s, uint8_t rate, uint8_t level, bool is_ring) {
+    enum Sx1SoundMode mode = SX1_SOUND_MODE_DAC_LOUDSPEAKER;
+
+    if (sx1_sound_is_dac_open(s)) {
+        mode = s->mode;
+    } else if (s->mode == SX1_SOUND_MODE_HANDSET && !is_ring) {
+        mode = SX1_SOUND_MODE_DAC_HANDSET;
+    }
+    s->rate = rate;
+    sx1_sound_set_level(s, level);
+    sx1_sound_apply_dac_mode(s, mode);
+}
+
+/* The loudspeaker that SetAudioDevice selected lasts until the DAC closes; then the mode of the accessory is back. */
+void sx1_sound_close_dac(Sx1Sound *s) {
+    if (!sx1_sound_is_dac_open(s))
+        return;
+    s->mode = s->accessory_mode;
+    sx1_sound_mute(s);
+    s->is_amplifier_off = false;
+    timer_mod_ns(&s->off_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + SX1_SOUND_OFF_DELAY_NS);
+}
+
+static void sx1_sound_stop_ring_output(Sx1Sound *s) {
+    static const PWMSignal low = { 0 };
+
+    pwm_bus_set(s->ring, &low, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+}
+
+static void sx1_sound_stop_tone(void *opaque) {
+    Sx1Sound *s = opaque;
+
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_VOLUME_RING, SX1_SOUND_RING_MUTE);
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_AUDIO_CTRL,
+        s->asic_regs[SX1_SOUND_ASIC_AUDIO_CTRL] & ~SX1_SOUND_AUDIO_CTRL_RING_EN);
+    sx1_sound_stop_ring_output(s);
+}
+
+void sx1_sound_play_tone(Sx1Sound *s) {
+    const uint32_t period = SX1_SOUND_TONE_CLOCK_HZ / SX1_SOUND_TONE_HZ;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    PWMSignal tone = {
+        .epoch_ns = now,
+        .clock_hz = SX1_SOUND_TONE_CLOCK_HZ,
+        .rise_ticks = period - (period / 2),
+        .high_ticks = period / 2,
+        .period_ticks = period,
+    };
+
+    pwm_bus_set(s->ring, &tone, now);
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_VOLUME_RING, SX1_SOUND_RING_VOLUME);
+    sx1_sound_write_asic(s, SX1_SOUND_ASIC_AUDIO_CTRL,
+        s->asic_regs[SX1_SOUND_ASIC_AUDIO_CTRL] | SX1_SOUND_AUDIO_CTRL_RING_EN);
+    timer_mod_ns(&s->tone_timer, now + SX1_SOUND_TONE_NS);
+}
+
+void sx1_sound_reset(Sx1Sound *s) {
+    timer_del(&s->off_timer);
+    timer_del(&s->tone_timer);
+    sx1_sound_stop_ring_output(s);
+    memset(s->asic_regs, 0, sizeof(s->asic_regs));
+    s->asic_regs[SX1_SOUND_ASIC_UNK16] = SX1_SOUND_UNK16_RESET;
+    s->mode = SX1_SOUND_MODE_HANDSET;
+    s->accessory_mode = SX1_SOUND_MODE_HANDSET;
+    s->rate = 0;
+    s->level = 0;
+    s->is_amplifier_off = false;
+}
+
+void sx1_sound_init(Sx1Sound *s, DeviceState *dev, const DebugChannel *dbg) {
+    static const char *const i2c_lines[I2C_PINS] = {
+        [I2C_PIN_SCL] = "SCL",
+        [I2C_PIN_SDA] = "SDA",
+    };
+
+    s->dbg = dbg;
+    s->i2c = i2c_init_bus(dev, "I2C");
+    for (size_t i = 0; i < I2C_PINS; i++)
+        qdev_init_gpio_out_named(dev, &s->i2c_pins[i], i2c_lines[i], 1);
+    pin_group_add_bus(dev, "I2C", &i2c_pin_protocol, i2c_lines, BUS(s->i2c));
+    s->ring = pwm_bus_init(dev, "RINGIN", NULL);
+    pwm_bus_add_pin(s->ring);
+    timer_init_ns(&s->off_timer, QEMU_CLOCK_VIRTUAL, sx1_sound_handle_off_timer, s);
+    timer_init_ns(&s->tone_timer, QEMU_CLOCK_VIRTUAL, sx1_sound_stop_tone, s);
+}
+
+void sx1_sound_finalize(Sx1Sound *s) {
+    timer_deinit(&s->off_timer);
+    timer_deinit(&s->tone_timer);
+}
