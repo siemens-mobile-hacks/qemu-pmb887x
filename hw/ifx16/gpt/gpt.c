@@ -52,6 +52,7 @@ struct C166Gpt {
     Ifx16Module parent_obj;
 
     Clock *clock;
+    Ifx16Prescaler prescaler;
     qemu_irq irqs[GPT_IRQ_COUNT];
     GptTimer timers[GPT_TIMER_COUNT];
     uint16_t caprel;
@@ -225,8 +226,12 @@ static void gpt_stop(void *opaque, int _n, int level) {
 static void gpt_clock_update(void *opaque, ClockEvent event) {
     C166Gpt *p = opaque;
 
+    if (event == ClockPreUpdate) {
+        ifx16_prescaler_rebase(&p->prescaler);
+        return;
+    }
     for (int i = 0; i < GPT_TIMER_COUNT; i++)
-        ifx16_counter_clock_event(&p->timers[i].counter, event);
+        ifx16_counter_schedule(&p->timers[i].counter);
 }
 
 static void gpt_reset_hold(Object *obj, ResetType _type) {
@@ -235,6 +240,7 @@ static void gpt_reset_hold(Object *obj, ResetType _type) {
     p->is_stopped = false;
     p->caprel = 0;
     p->pisel = 0;
+    ifx16_prescaler_reset(&p->prescaler);
     for (int i = 0; i < GPT_TIMER_COUNT; i++)
         p->timers[i].con = 0;
     gpt_update_timers(p);
@@ -247,9 +253,10 @@ static void gpt_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
 
     p->clock = qdev_init_clock_in(dev, "clk", gpt_clock_update, p, ClockPreUpdate | ClockUpdate);
+    p->prescaler.clock = p->clock;
     for (int i = 0; i < GPT_TIMER_COUNT; i++) {
         p->timers[i].gpt = p;
-        ifx16_counter_init(&p->timers[i].counter, p->clock, gpt_timer_overflow, &p->timers[i]);
+        ifx16_counter_init(&p->timers[i].counter, &p->prescaler, gpt_timer_overflow, &p->timers[i]);
     }
     qdev_init_gpio_in_named(dev, gpt_stop, "STOP", 1);
     qdev_init_gpio_out_named(dev, p->irqs, "irq", GPT_IRQ_COUNT);
@@ -257,10 +264,10 @@ static void gpt_init(Object *obj) {
 
 static const VMStateDescription vmstate_gpt_timer = {
     .name = "c166-gpt/timer",
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
     .fields = (const VMStateField[]) {
-        VMSTATE_STRUCT(counter, GptTimer, 1, vmstate_ifx16_counter, Ifx16Counter),
+        VMSTATE_STRUCT(counter, GptTimer, 2, vmstate_ifx16_counter, Ifx16Counter),
         VMSTATE_UINT16(con, GptTimer),
         VMSTATE_END_OF_LIST()
     }
@@ -268,10 +275,11 @@ static const VMStateDescription vmstate_gpt_timer = {
 
 static const VMStateDescription vmstate_gpt = {
     .name = TYPE_C166_GPT,
-    .version_id = 3,
-    .minimum_version_id = 3,
+    .version_id = 4,
+    .minimum_version_id = 4,
     .fields = (const VMStateField[]) {
-        VMSTATE_STRUCT_ARRAY(timers, C166Gpt, GPT_TIMER_COUNT, 1, vmstate_gpt_timer, GptTimer),
+        VMSTATE_STRUCT(prescaler, C166Gpt, 1, vmstate_ifx16_prescaler, Ifx16Prescaler),
+        VMSTATE_STRUCT_ARRAY(timers, C166Gpt, GPT_TIMER_COUNT, 2, vmstate_gpt_timer, GptTimer),
         VMSTATE_UINT16(caprel, C166Gpt),
         VMSTATE_UINT16(pisel, C166Gpt),
         VMSTATE_BOOL(is_stopped, C166Gpt),

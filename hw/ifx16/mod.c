@@ -98,17 +98,58 @@ static const TypeInfo ifx16_types[] = {
 
 DEFINE_TYPES(ifx16_types)
 
-/* Counter */
+/* Prescaler */
 
-static int64_t counter_overflow_time(const Ifx16Counter *counter) {
-    uint64_t steps = counter->is_down ? counter->count + 1 : 0x10000 - counter->count;
+static uint64_t prescaler_get_cycles(const Ifx16Prescaler *prescaler) {
+    int64_t elapsed = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - prescaler->start;
 
-    return counter->start + MAX(clock_ticks_to_ns(counter->clock, steps * counter->divider), 1);
+    return prescaler->start_cycles + clock_ns_to_ticks(prescaler->clock, elapsed);
 }
 
-static void counter_schedule(Ifx16Counter *counter) {
-    if (counter->is_running && clock_is_enabled(counter->clock)) {
-        timer_mod(counter->timer, counter_overflow_time(counter));
+/* The first nanosecond at which the prescaler has counted the cycles, or its start if they are over by then. */
+static int64_t prescaler_cycles_to_time(const Ifx16Prescaler *prescaler, uint64_t cycles) {
+    if (cycles <= prescaler->start_cycles)
+        return prescaler->start;
+
+    uint64_t elapsed_cycles = cycles - prescaler->start_cycles;
+    uint64_t elapsed = clock_ticks_to_ns(prescaler->clock, elapsed_cycles);
+
+    if (clock_ns_to_ticks(prescaler->clock, elapsed) < elapsed_cycles)
+        elapsed++;
+    return prescaler->start + elapsed;
+}
+
+void ifx16_prescaler_reset(Ifx16Prescaler *prescaler) {
+    prescaler->start = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    prescaler->start_cycles = 0;
+}
+
+void ifx16_prescaler_rebase(Ifx16Prescaler *prescaler) {
+    prescaler->start_cycles = prescaler_get_cycles(prescaler);
+    prescaler->start = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+}
+
+const VMStateDescription vmstate_ifx16_prescaler = {
+    .name = "ifx16-prescaler",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_INT64(start, Ifx16Prescaler),
+        VMSTATE_UINT64(start_cycles, Ifx16Prescaler),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+/* Counter */
+
+static uint64_t counter_overflow_pulse(const Ifx16Counter *counter) {
+    return counter->start_pulse + (counter->is_down ? counter->count + 1 : 0x10000 - counter->count);
+}
+
+void ifx16_counter_schedule(Ifx16Counter *counter) {
+    if (counter->is_running && clock_is_enabled(counter->prescaler->clock)) {
+        uint64_t cycles = counter_overflow_pulse(counter) * counter->divider;
+        timer_mod(counter->timer, prescaler_cycles_to_time(counter->prescaler, cycles));
     } else {
         timer_del(counter->timer);
     }
@@ -117,14 +158,19 @@ static void counter_schedule(Ifx16Counter *counter) {
 static void counter_tick(void *opaque) {
     Ifx16Counter *counter = opaque;
 
-    counter->start = counter_overflow_time(counter);
+    counter->start_pulse = counter_overflow_pulse(counter);
     counter->count = counter->is_down ? 0xFFFF : 0;
-    counter_schedule(counter);
+    ifx16_counter_schedule(counter);
     counter->overflow(counter->opaque);
 }
 
-void ifx16_counter_init(Ifx16Counter *counter, const Clock *clock, Ifx16CounterOverflow *overflow, void *opaque) {
-    counter->clock = clock;
+void ifx16_counter_init(
+    Ifx16Counter *counter,
+    const Ifx16Prescaler *prescaler,
+    Ifx16CounterOverflow *overflow,
+    void *opaque
+) {
+    counter->prescaler = prescaler;
     counter->overflow = overflow;
     counter->opaque = opaque;
     counter->divider = 1;
@@ -135,30 +181,20 @@ uint16_t ifx16_counter_get(const Ifx16Counter *counter) {
     if (!counter->is_running)
         return counter->count;
 
-    int64_t elapsed = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - counter->start;
-    uint32_t ticks = clock_ns_to_ticks(counter->clock, elapsed) / counter->divider;
+    uint32_t pulses = prescaler_get_cycles(counter->prescaler) / counter->divider - counter->start_pulse;
 
-    return counter->is_down ? counter->count - ticks : counter->count + ticks;
+    return counter->is_down ? counter->count - pulses : counter->count + pulses;
 }
 
 void ifx16_counter_set(Ifx16Counter *counter, uint16_t count) {
     counter->count = count;
-    counter->start = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-    counter_schedule(counter);
+    counter->start_pulse = prescaler_get_cycles(counter->prescaler) / counter->divider;
+    ifx16_counter_schedule(counter);
 }
 
 void ifx16_counter_reload(Ifx16Counter *counter, uint16_t count) {
     counter->count = count;
-    counter_schedule(counter);
-}
-
-void ifx16_counter_clock_event(Ifx16Counter *counter, ClockEvent event) {
-    if (event == ClockPreUpdate) {
-        counter->count = ifx16_counter_get(counter);
-        counter->start = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-    } else {
-        counter_schedule(counter);
-    }
+    ifx16_counter_schedule(counter);
 }
 
 void ifx16_counter_configure(Ifx16Counter *counter, uint32_t divider, bool is_running, bool is_down) {
@@ -172,22 +208,17 @@ void ifx16_counter_configure(Ifx16Counter *counter, uint32_t divider, bool is_ru
     ifx16_counter_set(counter, count);
 }
 
-static int counter_post_load(void *opaque, int _version_id) {
-    counter_schedule(opaque);
-    return 0;
-}
-
 const VMStateDescription vmstate_ifx16_counter = {
     .name = "ifx16-counter",
-    .version_id = 1,
-    .minimum_version_id = 1,
-    .post_load = counter_post_load,
+    .version_id = 2,
+    .minimum_version_id = 2,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32(divider, Ifx16Counter),
         VMSTATE_UINT16(count, Ifx16Counter),
         VMSTATE_BOOL(is_running, Ifx16Counter),
         VMSTATE_BOOL(is_down, Ifx16Counter),
-        VMSTATE_INT64(start, Ifx16Counter),
+        VMSTATE_UINT64(start_pulse, Ifx16Counter),
+        VMSTATE_TIMER_PTR(timer, Ifx16Counter),
         VMSTATE_END_OF_LIST()
     }
 };

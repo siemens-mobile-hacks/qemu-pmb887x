@@ -18,6 +18,7 @@ struct C166Wdt {
     Ifx16Module parent_obj;
 
     Clock *clock;
+    Ifx16Prescaler prescaler;
     Ifx16Counter timer;
     uint16_t wdtcon;
     bool is_disabled;
@@ -75,6 +76,7 @@ static void wdt_service(void *opaque, int _n, int level) {
     if (level) {
         p->is_disable_locked = true;
         p->wdtcon &= ~WDT_WDTCON_WDTR;
+        ifx16_prescaler_reset(&p->prescaler);
         ifx16_counter_set(&p->timer, p->wdtcon & WDT_WDTCON_WDTREL);
     }
 }
@@ -134,6 +136,7 @@ static void wdt_reset_hold(Object *obj, ResetType _type) {
     p->is_disabled = false;
     p->is_disable_locked = false;
     p->is_stopped = false;
+    ifx16_prescaler_reset(&p->prescaler);
     wdt_update(p);
     ifx16_counter_set(&p->timer, 0);
 }
@@ -141,7 +144,11 @@ static void wdt_reset_hold(Object *obj, ResetType _type) {
 static void wdt_clock_update(void *opaque, ClockEvent event) {
     C166Wdt *p = opaque;
 
-    ifx16_counter_clock_event(&p->timer, event);
+    if (event == ClockPreUpdate) {
+        ifx16_prescaler_rebase(&p->prescaler);
+    } else {
+        ifx16_counter_schedule(&p->timer);
+    }
 }
 
 static void wdt_init(Object *obj) {
@@ -149,7 +156,8 @@ static void wdt_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
 
     p->clock = qdev_init_clock_in(dev, "clk", wdt_clock_update, p, ClockPreUpdate | ClockUpdate);
-    ifx16_counter_init(&p->timer, p->clock, wdt_overflow, p);
+    p->prescaler.clock = p->clock;
+    ifx16_counter_init(&p->timer, &p->prescaler, wdt_overflow, p);
     qdev_init_gpio_in_named(dev, wdt_software_reset, "SRST", 1);
     qdev_init_gpio_in_named(dev, wdt_service, "SRVWDT", 1);
     qdev_init_gpio_in_named(dev, wdt_disable, "DISWDT", 1);
@@ -159,10 +167,11 @@ static void wdt_init(Object *obj) {
 
 static const VMStateDescription vmstate_wdt = {
     .name = TYPE_C166_WDT,
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
     .fields = (const VMStateField[]) {
-        VMSTATE_STRUCT(timer, C166Wdt, 1, vmstate_ifx16_counter, Ifx16Counter),
+        VMSTATE_STRUCT(prescaler, C166Wdt, 1, vmstate_ifx16_prescaler, Ifx16Prescaler),
+        VMSTATE_STRUCT(timer, C166Wdt, 2, vmstate_ifx16_counter, Ifx16Counter),
         VMSTATE_UINT16(wdtcon, C166Wdt),
         VMSTATE_BOOL(is_disabled, C166Wdt),
         VMSTATE_BOOL(is_disable_locked, C166Wdt),

@@ -52,9 +52,22 @@ void ifx16_module_map(
 
 typedef void Ifx16CounterOverflow(void *opaque);
 
-/* A 16-bit counter behind a prescaler, computed from the virtual time. */
-typedef struct Ifx16Counter {
+/* The free-running divider of a module clock, computed from the virtual time. */
+typedef struct Ifx16Prescaler {
     const Clock *clock;
+    int64_t start;
+    uint64_t start_cycles;
+} Ifx16Prescaler;
+
+extern const VMStateDescription vmstate_ifx16_prescaler;
+
+void ifx16_prescaler_reset(Ifx16Prescaler *prescaler);
+/* Counts the cycles of the old period. The owner calls it for ClockPreUpdate of the clock. */
+void ifx16_prescaler_rebase(Ifx16Prescaler *prescaler);
+
+/* A 16-bit counter of the pulses of a prescaler. Counters with a common prescaler count at the same moments. */
+typedef struct Ifx16Counter {
+    const Ifx16Prescaler *prescaler;
     QEMUTimer *timer;
     Ifx16CounterOverflow *overflow;
     void *opaque;
@@ -63,18 +76,24 @@ typedef struct Ifx16Counter {
     uint16_t count;
     bool is_running;
     bool is_down;
-    int64_t start;
+    /* The number of the prescaler pulse at which count was valid. */
+    uint64_t start_pulse;
 } Ifx16Counter;
 
 extern const VMStateDescription vmstate_ifx16_counter;
 
-void ifx16_counter_init(Ifx16Counter *counter, const Clock *clock, Ifx16CounterOverflow *overflow, void *opaque);
+void ifx16_counter_init(
+    Ifx16Counter *counter,
+    const Ifx16Prescaler *prescaler,
+    Ifx16CounterOverflow *overflow,
+    void *opaque
+);
 void ifx16_counter_configure(Ifx16Counter *counter, uint32_t divider, bool is_running, bool is_down);
 uint16_t ifx16_counter_get(const Ifx16Counter *counter);
 void ifx16_counter_set(Ifx16Counter *counter, uint16_t count);
-/* For the overflow callback: the counter goes on from count without losing the time since the overflow. */
+/* For the overflow callback: the counter goes on from count without losing the pulses since the overflow. */
 void ifx16_counter_reload(Ifx16Counter *counter, uint16_t count);
-/* The owner calls it for ClockPreUpdate and ClockUpdate of the clock. */
-void ifx16_counter_clock_event(Ifx16Counter *counter, ClockEvent event);
+/* The owner calls it for ClockUpdate of the clock. */
+void ifx16_counter_schedule(Ifx16Counter *counter);
 
 #endif
