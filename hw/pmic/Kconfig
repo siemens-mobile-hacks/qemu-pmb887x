@@ -1,3 +1,9 @@
+config BQ27000
+    bool
+    select ANALOG_WIRE
+    select PIN_GROUP
+    select UART_BUS
+
 config D0950
     bool
 
