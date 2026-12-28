@@ -16,3 +16,7 @@ config PMB6812
     bool
     depends on I2C
     select AUDIO_ROUTER
+
+config PM6650
+    bool
+    select ANALOG_WIRE
