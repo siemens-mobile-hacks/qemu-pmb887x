@@ -249,9 +249,14 @@ static void test_port_flow(void) {
     g_assert_cmpmem(peer->received, peer->count, "AC", 2);
     g_assert_cmpmem(received, count, "ab", 2);
 
+    qdev_bus_port_set_flow(dev, "HCI", QDEV_BUS_PORT_FLOW_ALL | QDEV_BUS_PORT_FLOW_ECHO, &error_abort);
+    uart_bus_send(UART_BUS(bus), 'E', UART_BAUD_AUTO, 0);
+    g_assert_cmpmem(peer->received, peer->count, "ACE", 3);
+    g_assert_cmpmem(received, count, "abE", 3);
+
     qdev_bus_port_bind(dev, "HCI", NULL, &error_abort);
     uart_port_send(&peer->port, 'd', UART_BAUD_AUTO, 0);
-    g_assert_cmpmem(received, count, "ab", 2);
+    g_assert_cmpmem(received, count, "abE", 3);
     object_unparent(OBJECT(dev));
     object_unref(dev);
     object_unparent(OBJECT(controller));

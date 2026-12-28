@@ -56,6 +56,7 @@ const PinProtocol uart_single_wire_pin_protocol = {
         [UART_SINGLE_WIRE_PIN_DEVICE] = { "DATA", UART_SINGLE_WIRE_PIN_CONTROLLER, PIN_ROLE_BIDIRECTIONAL, true },
     },
     .roles_count = UART_SINGLE_WIRE_PINS,
+    .split = &uart_pin_protocol,
 };
 
 bool uart_is_baud_compatible(uint32_t rx_baud, uint32_t tx_baud) {
@@ -76,6 +77,8 @@ struct UARTPortEndpoint {
 
 static void uart_port_endpoint_receive(UARTDevice *dev, uint8_t byte, uint32_t baud, int64_t frame_end_ns) {
     UARTPort *port = UART_PORT_ENDPOINT(dev)->port;
+    if (port->port.flow & QDEV_BUS_PORT_FLOW_ECHO)
+        uart_send(dev, byte, baud, frame_end_ns);
     if (port->port.flow & QDEV_BUS_PORT_FLOW_TO_PORT)
         port->ops->receive(port, byte, baud, frame_end_ns);
 }

@@ -29,12 +29,38 @@ static const PinProtocol test_serial = {
     .roles_count = ROLES_COUNT,
 };
 
+enum TestSingleWireRole {
+    ROLE_CONTROLLER,
+    ROLE_DEVICE,
+    SINGLE_WIRE_ROLES_COUNT,
+};
+
+static const PinRole test_single_wire_roles[SINGLE_WIRE_ROLES_COUNT] = {
+    [ROLE_CONTROLLER] = { "DATA", ROLE_DEVICE, PIN_ROLE_BIDIRECTIONAL, true },
+    [ROLE_DEVICE] = { "DATA", ROLE_CONTROLLER, PIN_ROLE_BIDIRECTIONAL, true },
+};
+
+static const PinProtocol test_single_wire = {
+    .name = "test-single-wire",
+    .roles = test_single_wire_roles,
+    .roles_count = SINGLE_WIRE_ROLES_COUNT,
+    .split = &test_serial,
+};
+
+#define TYPE_TEST_BUFFER "pin-group-test-buffer"
 #define TYPE_TEST_SERIAL_BUS "pin-group-test-bus"
 #define TYPE_TEST_ENDPOINT "pin-group-test-endpoint"
 #define TYPE_TEST_CONTROLLER "pin-group-test-controller"
 #define TYPE_TEST_PERIPHERAL "pin-group-test-peripheral"
+OBJECT_DECLARE_SIMPLE_TYPE(TestBuffer, TEST_BUFFER)
 OBJECT_DECLARE_SIMPLE_TYPE(TestController, TEST_CONTROLLER)
 OBJECT_DECLARE_SIMPLE_TYPE(TestPeripheral, TEST_PERIPHERAL)
+
+struct TestBuffer {
+    DeviceState parent_obj;
+    PinBuffer *buffer;
+    qemu_irq y;
+};
 
 struct TestController {
     DeviceState parent_obj;
@@ -48,12 +74,22 @@ struct TestPeripheral {
     QDevBusPort port;
     qemu_irq tx;
     bool owns_binding;
+    bool is_single_wire;
     BusState *linked_bus;
     unsigned linked_flow;
     unsigned links;
 };
 
 static void test_controller_handle_input(void *_opaque, int _n, int _level) {
+}
+
+static void test_buffer_init(Object *obj) {
+    TestBuffer *s = TEST_BUFFER(obj);
+    DeviceState *dev = DEVICE(obj);
+
+    qdev_init_gpio_in_named(dev, test_controller_handle_input, "A", 1);
+    qdev_init_gpio_out_named(dev, &s->y, "Y", 1);
+    s->buffer = pin_buffer_new(dev, "A", "Y");
 }
 
 static void test_controller_init(Object *obj) {
@@ -92,8 +128,11 @@ static void test_peripheral_link(DeviceState *dev, BusState *bus, unsigned flow)
 
 static void test_peripheral_realize(DeviceState *dev, Error **_errp) {
     static const char *const lines[ROLES_COUNT] = { "TX_HCI", "RX_HCI", NULL, NULL };
+    static const char *const single_wire_lines[SINGLE_WIRE_ROLES_COUNT] = { [ROLE_DEVICE] = "RX_HCI" };
 
-    if (TEST_PERIPHERAL(dev)->owns_binding) {
+    if (TEST_PERIPHERAL(dev)->is_single_wire) {
+        pin_group_add_port(dev, "HCI", &test_single_wire, single_wire_lines, "HCI");
+    } else if (TEST_PERIPHERAL(dev)->owns_binding) {
         pin_group_add_port_link(dev, "HCI", &test_serial, lines, "HCI", test_peripheral_link);
     } else {
         pin_group_add_port(dev, "HCI", &test_serial, lines, "HCI");
@@ -102,6 +141,7 @@ static void test_peripheral_realize(DeviceState *dev, Error **_errp) {
 
 static const Property test_peripheral_properties[] = {
     DEFINE_PROP_BOOL("owns-binding", TestPeripheral, owns_binding, false),
+    DEFINE_PROP_BOOL("single-wire", TestPeripheral, is_single_wire, false),
 };
 
 static void test_peripheral_class_init(ObjectClass *klass, const void *_data) {
@@ -128,6 +168,12 @@ static const TypeInfo test_types[] = {
         .class_init = test_endpoint_class_init,
     },
     {
+        .name = TYPE_TEST_BUFFER,
+        .parent = TYPE_DEVICE,
+        .instance_size = sizeof(TestBuffer),
+        .instance_init = test_buffer_init,
+    },
+    {
         .name = TYPE_TEST_CONTROLLER,
         .parent = TYPE_DEVICE,
         .instance_size = sizeof(TestController),
@@ -152,26 +198,26 @@ struct TestBoard {
     TestPeripheral *bt;
 };
 
-static DeviceState *test_device_new(Object *owner, const char *name, const char *type, bool owns_binding) {
+static DeviceState *test_device_new(Object *owner, const char *name, const char *type, const char *flag) {
     DeviceState *dev = qdev_new(type);
 
-    if (owns_binding)
-        qdev_prop_set_bit(dev, "owns-binding", true);
+    if (flag)
+        qdev_prop_set_bit(dev, flag, true);
     object_property_add_child(owner, name, OBJECT(dev));
     qdev_realize_and_unref(dev, NULL, &error_abort);
     return dev;
 }
 
-static void test_board_init_binding(TestBoard *board, bool owns_binding) {
+static void test_board_init_peripheral(TestBoard *board, const char *flag) {
     board->owner = object_property_add_new_container(object_get_root(), "board");
     board->nets = pin_net_list_new(board->owner, "nets");
-    board->usart0 = TEST_CONTROLLER(test_device_new(board->owner, "USART0", TYPE_TEST_CONTROLLER, false));
-    board->usart1 = TEST_CONTROLLER(test_device_new(board->owner, "USART1", TYPE_TEST_CONTROLLER, false));
-    board->bt = TEST_PERIPHERAL(test_device_new(board->owner, "BT", TYPE_TEST_PERIPHERAL, owns_binding));
+    board->usart0 = TEST_CONTROLLER(test_device_new(board->owner, "USART0", TYPE_TEST_CONTROLLER, NULL));
+    board->usart1 = TEST_CONTROLLER(test_device_new(board->owner, "USART1", TYPE_TEST_CONTROLLER, NULL));
+    board->bt = TEST_PERIPHERAL(test_device_new(board->owner, "BT", TYPE_TEST_PERIPHERAL, flag));
 }
 
 static void test_board_init(TestBoard *board) {
-    test_board_init_binding(board, false);
+    test_board_init_peripheral(board, NULL);
 }
 
 static void test_board_cleanup(TestBoard *board) {
@@ -335,7 +381,7 @@ static void test_required_line(void) {
  */
 static void test_owned_binding(void) {
     TestBoard board;
-    test_board_init_binding(&board, true);
+    test_board_init_peripheral(&board, "owns-binding");
     PinPad *rx_pad = pin_pad_new(board.owner, "USART1_RXD");
 
     pin_pad_add_function(rx_pad, ALT_USART1, DEVICE(board.usart1), "RXD", 0, PIN_PAD_INPUT, 1, &error_abort);
@@ -353,6 +399,49 @@ static void test_owned_binding(void) {
     test_board_cleanup(&board);
 }
 
+static void test_half_duplex(void) {
+    TestBoard board;
+    test_board_init_peripheral(&board, "single-wire");
+
+    test_attach(&board, "TX", board.usart1, "TXD");
+    test_attach(&board, "TX", board.bt, "RX_HCI");
+    test_attach(&board, "RX", board.usart1, "RXD");
+    test_attach(&board, "RX", board.bt, "RX_HCI");
+    pin_net_pull(pin_net_list_get(board.nets, "RX"), true);
+    test_realize(&board);
+    test_assert_link(&board, board.usart1, QDEV_BUS_PORT_FLOW_ALL | QDEV_BUS_PORT_FLOW_ECHO);
+    test_board_cleanup(&board);
+}
+
+static void test_buffers(void) {
+    TestBoard board;
+    test_board_init_peripheral(&board, "single-wire");
+    TestBuffer *tx = TEST_BUFFER(test_device_new(board.owner, "TX_BUFFER", TYPE_TEST_BUFFER, NULL));
+    TestBuffer *rx = TEST_BUFFER(test_device_new(board.owner, "RX_BUFFER", TYPE_TEST_BUFFER, NULL));
+
+    test_attach(&board, "TX", board.usart1, "TXD");
+    test_attach(&board, "TX", tx, "A");
+    test_attach(&board, "WIRE_TX", tx, "Y");
+    test_attach(&board, "WIRE_TX", board.bt, "RX_HCI");
+    test_attach(&board, "WIRE_RX", board.bt, "RX_HCI");
+    test_attach(&board, "WIRE_RX", rx, "A");
+    test_attach(&board, "RX", rx, "Y");
+    test_attach(&board, "RX", board.usart1, "RXD");
+    pin_net_pull(pin_net_list_get(board.nets, "WIRE_RX"), true);
+    test_realize(&board);
+    test_assert_link(&board, NULL, 0);
+
+    pin_buffer_set_open(tx->buffer, true);
+    test_assert_link(&board, board.usart1, QDEV_BUS_PORT_FLOW_TO_PORT);
+    pin_buffer_set_open(rx->buffer, true);
+    test_assert_link(&board, board.usart1, QDEV_BUS_PORT_FLOW_ALL | QDEV_BUS_PORT_FLOW_ECHO);
+    pin_buffer_set_open(tx->buffer, false);
+    test_assert_link(&board, board.usart1, QDEV_BUS_PORT_FLOW_TO_BUS);
+    pin_buffer_set_open(rx->buffer, false);
+    test_assert_link(&board, NULL, 0);
+    test_board_cleanup(&board);
+}
+
 int main(int argc, char **argv) {
     g_test_init(&argc, &argv, NULL);
     module_call_init(MODULE_INIT_QOM);
@@ -366,5 +455,7 @@ int main(int argc, char **argv) {
     g_test_add_func("/pin-group/no-controller", test_no_controller);
     g_test_add_func("/pin-group/required-line", test_required_line);
     g_test_add_func("/pin-group/owned-binding", test_owned_binding);
+    g_test_add_func("/pin-group/half-duplex", test_half_duplex);
+    g_test_add_func("/pin-group/buffers", test_buffers);
     return g_test_run();
 }

@@ -20,6 +20,13 @@
  *
  * A port group must have a net on every line it declares for a required role.
  * A role with an optional peer does not rule out controllers without that line.
+ *
+ * The one data line of a half-duplex port may be on several nets. The board
+ * then joins the separate data lines of a controller in it, so the port is
+ * linked to a controller of the split protocol, which hears itself.
+ *
+ * The path of an input or output line may lead through one buffer. A data line
+ * carries its direction only while that buffer is open.
  */
 
 enum PinRoleDirection {
@@ -45,10 +52,26 @@ struct PinProtocol {
     const char *name;
     const PinRole *roles;
     unsigned roles_count;
+    const PinProtocol *split;
 };
 
 #define TYPE_PIN_GROUP "pin-group"
 OBJECT_DECLARE_SIMPLE_TYPE(PinGroup, PIN_GROUP)
+
+#define TYPE_PIN_BUFFER "pin-buffer"
+OBJECT_DECLARE_SIMPLE_TYPE(PinBuffer, PIN_BUFFER)
+
+/**
+ * pin_buffer_new: declare that @dev repeats its line @input on its line @output.
+ *
+ * The buffer is closed at first. The device drives the level of @output itself.
+ */
+PinBuffer *pin_buffer_new(DeviceState *dev, const char *input, const char *output);
+
+/**
+ * pin_buffer_set_open: tell whether @buffer passes its input on.
+ */
+void pin_buffer_set_open(PinBuffer *buffer, bool is_open);
 
 /**
  * pin_group_add_bus: declare that @bus of @dev is reached through @lines.

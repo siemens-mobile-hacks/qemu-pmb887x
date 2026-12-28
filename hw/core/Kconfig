@@ -63,7 +63,7 @@ config AND_GATE
 
 config TRISTATE_BUFFER
     bool
-    select PIN_NET
+    select PIN_GROUP
 
 config EIF
     bool
