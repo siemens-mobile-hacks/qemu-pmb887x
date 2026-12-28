@@ -226,6 +226,7 @@ static bool soc_realize_modules(Msm6250Soc *p, Error **errp) {
         &error_abort);
     object_property_set_link(OBJECT(mdsp), "sbi", OBJECT(qdev_get_child_bus(soc_get_device(p, "SBI"), "SBI")),
         &error_abort);
+    object_property_set_link(OBJECT(mdsp), "stmr", OBJECT(soc_get_device(p, "STMR")), &error_abort);
     qdev_connect_gpio_out_named(soc_get_device(p, "GSM_CORE"), "PP_FRAME", 0,
         qdev_get_gpio_in_named(mdsp, "GSM_FRAME", 0));
     soc_configure_gpio(p, "GPIO1");

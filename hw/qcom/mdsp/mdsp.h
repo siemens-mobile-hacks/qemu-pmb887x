@@ -39,6 +39,7 @@ struct QcomMdsp {
     QcomClockGate clock_gate;
     Clock *clock;
     SbiBus *sbi;
+    DeviceState *stmr;
     qemu_irq irqs[MDSP_IRQ_COUNT];
     uint32_t reset;
     MdspFirmware *firmware;

@@ -5,6 +5,7 @@
 #include "qemu/timer.h"
 
 #include "firmware-gsm.h"
+#include "firmware-wcdma.h"
 #include "firmware.h"
 
 #define MDSP_START_DELAY_NS (100 * SCALE_US)
@@ -32,6 +33,7 @@ enum MdspControlCommand {
 
 /* Bits of the module masks. */
 #define MDSP_MODULE_GSM BIT(5)
+#define MDSP_MODULE_WCDMA BIT(6)
 
 typedef struct MdspProgram MdspProgram;
 
@@ -50,6 +52,7 @@ struct MdspFirmware {
     bool is_control_pending;
     uint32_t active_modules;
     MdspGsm *gsm;
+    MdspWcdma *wcdma;
 };
 
 static const MdspProgram mdsp_programs[] = {
@@ -97,20 +100,22 @@ static void firmware_run_program(MdspFirmware *fw) {
 }
 
 static void firmware_set_modules(MdspFirmware *fw, uint32_t modules) {
-    uint32_t changed = fw->active_modules ^ modules;
-    uint32_t unknown_modules = modules & ~MDSP_MODULE_GSM;
+    uint32_t started = modules & ~fw->active_modules;
+    uint32_t stopped = fw->active_modules & ~modules;
+    uint32_t unknown_modules = modules & ~(MDSP_MODULE_GSM | MDSP_MODULE_WCDMA);
 
     DEBUG_LOG(&fw->dsp->dbg, "modules %02X\n", modules);
     if (unknown_modules)
         DEBUG_UNIMP(&fw->dsp->dbg, "modules %02X do not answer\n", unknown_modules);
     fw->active_modules = modules;
-    if (changed & MDSP_MODULE_GSM) {
-        if (modules & MDSP_MODULE_GSM) {
-            mdsp_gsm_start(fw->gsm);
-        } else {
-            mdsp_gsm_stop(fw->gsm);
-        }
-    }
+    if (stopped & MDSP_MODULE_GSM)
+        mdsp_gsm_stop(fw->gsm);
+    if (stopped & MDSP_MODULE_WCDMA)
+        mdsp_wcdma_stop(fw->wcdma);
+    if (started & MDSP_MODULE_GSM)
+        mdsp_gsm_start(fw->gsm);
+    if (started & MDSP_MODULE_WCDMA)
+        mdsp_wcdma_start(fw->wcdma);
     mdsp_write32(fw->dsp, MDSP_CELL_ACTIVE_MODULES, modules);
 }
 
@@ -152,11 +157,13 @@ MdspFirmware *mdsp_firmware_new(QcomMdsp *dsp) {
     fw->dsp = dsp;
     fw->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, firmware_handle_timer, fw);
     fw->gsm = mdsp_gsm_new(dsp);
+    fw->wcdma = mdsp_wcdma_new(dsp);
     return fw;
 }
 
 void mdsp_firmware_free(MdspFirmware *fw) {
     mdsp_gsm_free(fw->gsm);
+    mdsp_wcdma_free(fw->wcdma);
     timer_free(fw->timer);
     g_free(fw);
 }
@@ -164,6 +171,7 @@ void mdsp_firmware_free(MdspFirmware *fw) {
 void mdsp_firmware_stop(MdspFirmware *fw) {
     timer_del(fw->timer);
     mdsp_gsm_stop(fw->gsm);
+    mdsp_wcdma_stop(fw->wcdma);
     fw->active_modules = 0;
     fw->state = MDSP_FIRMWARE_STOPPED;
     fw->is_control_pending = false;
@@ -177,11 +185,18 @@ void mdsp_firmware_start(MdspFirmware *fw) {
 void mdsp_firmware_pause(MdspFirmware *fw) {
     timer_del(fw->timer);
     mdsp_gsm_pause(fw->gsm);
+    mdsp_wcdma_pause(fw->wcdma);
 }
 
 void mdsp_firmware_resume(MdspFirmware *fw) {
     firmware_schedule(fw);
     mdsp_gsm_resume(fw->gsm);
+    mdsp_wcdma_resume(fw->wcdma);
+}
+
+void mdsp_firmware_handle_command_interrupt(MdspFirmware *fw) {
+    if (fw->state != MDSP_FIRMWARE_STOPPED)
+        mdsp_wcdma_handle_command_interrupt(fw->wcdma);
 }
 
 void mdsp_firmware_handle_interrupts(MdspFirmware *fw, uint32_t sources) {

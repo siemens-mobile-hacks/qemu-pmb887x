@@ -2,6 +2,7 @@
 #include "qemu/osdep.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/qcom/stmr.h"
 #include "qapi/error.h"
 #include "qemu/bswap.h"
 #include "qemu/units.h"
@@ -106,6 +107,10 @@ static void mdsp_io_write(void *opaque, hwaddr addr, uint64_t value, unsigned _s
         case MDSP_RESET:
             mdsp_write_reset(p, value);
             break;
+        case MDSP_CMD_INT:
+            if (value & MDSP_CMD_INT_REQUEST)
+                mdsp_firmware_handle_command_interrupt(p->firmware);
+            break;
         case MDSP_DSP_INT:
             mdsp_firmware_handle_interrupts(p->firmware, value);
             break;
@@ -157,6 +162,10 @@ static void mdsp_realize(DeviceState *dev, Error **errp) {
         error_setg(errp, "link property 'sbi' is not set");
         return;
     }
+    if (!p->stmr) {
+        error_setg(errp, "link property 'stmr' is not set");
+        return;
+    }
     debug_channel_init_device_regs(&p->dbg, dev, &qcom_mdsp_debug_regs);
     debug_channel_attach_mr(&p->dbg, &p->mmio, 0);
     qcom_clock_gate_init(&p->clock_gate, &p->dbg, &p->mmio, p->clock, HWADDR_MAX);
@@ -183,6 +192,7 @@ static void mdsp_reset(DeviceState *dev) {
 
 static const Property mdsp_properties[] = {
     DEFINE_PROP_LINK("sbi", QcomMdsp, sbi, TYPE_SBI_BUS, SbiBus *),
+    DEFINE_PROP_LINK("stmr", QcomMdsp, stmr, TYPE_QCOM_STMR, DeviceState *),
 };
 
 static void mdsp_class_init(ObjectClass *klass, const void *_data) {

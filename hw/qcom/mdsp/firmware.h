@@ -18,6 +18,9 @@ void mdsp_firmware_start(MdspFirmware *fw);
 void mdsp_firmware_pause(MdspFirmware *fw);
 void mdsp_firmware_resume(MdspFirmware *fw);
 
+/* A command of the WCDMA module. */
+void mdsp_firmware_handle_command_interrupt(MdspFirmware *fw);
+
 /* @sources are the bits of DSP_INT. */
 void mdsp_firmware_handle_interrupts(MdspFirmware *fw, uint32_t sources);
 

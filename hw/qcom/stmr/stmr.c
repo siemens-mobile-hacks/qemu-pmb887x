@@ -6,6 +6,7 @@
 #include "hw/core/sysbus.h"
 #include "hw/qcom/gsm-core.h"
 #include "hw/qcom/mod.h"
+#include "hw/qcom/stmr.h"
 #include "qapi/error.h"
 #include "qemu/host-utils.h"
 #include "qemu/timer.h"
@@ -13,7 +14,6 @@
 
 #include "regs.h"
 
-#define TYPE_QCOM_STMR "qcom-stmr"
 OBJECT_DECLARE_SIMPLE_TYPE(QcomStmr, QCOM_STMR)
 
 #define STMR_TICKS_PER_CHIP 8
@@ -193,6 +193,13 @@ static void stmr_handle_timer(void *opaque) {
     stmr_update(opaque);
 }
 
+uint32_t qcom_stmr_get_ref_count(DeviceState *dev) {
+    QcomStmr *p = QCOM_STMR(dev);
+    uint64_t now = stmr_update(p);
+
+    return stmr_get_ref_time(p, now) / STMR_TICKS_PER_CHIP;
+}
+
 static void stmr_write_time_cmd(QcomStmr *p, uint32_t value, uint64_t now) {
     uint32_t wall_time_cmd = value & STMR_TIME_CMD_WALL_TIME_CMD;
     uint32_t sample_ram_cmd = value & STMR_TIME_CMD_SAMPLE_RAM_CMD;
@@ -245,7 +252,7 @@ static uint64_t stmr_io_read(void *opaque, hwaddr addr, unsigned _size) {
         case STMR_ST_EVENT_CTL:
             return p->st_event_ctl;
         case STMR_REF_COUNT:
-            return stmr_get_ref_time(p, now) / STMR_TICKS_PER_CHIP;
+            return qcom_stmr_get_ref_count(DEVICE(p));
         case STMR_COMBINER_COUNT:
             return now % STMR_TICKS_PER_FRAME / STMR_TICKS_PER_STEP * 0x01010101;
         case STMR_REF_COUNT_STATUS:
