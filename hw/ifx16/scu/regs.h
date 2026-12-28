@@ -12,6 +12,12 @@
 /* Redesign tracing */
 #define SCU_IDRT                        0x70
 
+/* Identification of the emulator, no register on the chip */
+#define SCU_EMU_ID                      0x74
+#define SCU_EMU_ID_VALUE                (0xFFFF << 0)
+#define SCU_EMU_ID_VALUE_SHIFT          0
+#define SCU_EMU_ID_VALUE_QEMU           0x5145
+
 /* Identification of the memory 2 */
 #define SCU_IDMEM2                      0x76
 #define SCU_IDMEM2_SIZE                 (0xFFF << 0)     // Size

@@ -66,6 +66,7 @@ static const C166ChipConstant pmb7850_constants[] = {
     { "KEYPAD.ID",      0xEF18, 0xA801 },
     { "SCCU.ID",        0xEF88, 0xAC01 },
     { "CGU.ID",         0xEFC8, 0xAE01 },
+    { "SCU.EMU_ID",     0xF074, 0x5145 },
 };
 
 static const C166ChipMmio pmb7850_asc0_mmio[] = {
@@ -279,6 +280,7 @@ static const C166ChipMmio pmb7850_port_mmio[] = {
 
 static const C166ChipMmio pmb7850_scu_mmio[] = {
     { 0x000E,   0xF00E },
+    { 0x0074,   0xF074 },
     { 0x0076,   0xF076 },
     { 0x0078,   0xF078 },
     { 0x007A,   0xF07A },
@@ -522,6 +524,7 @@ static const int pmb7860_pec_irqs[] = { 95 };
 static const C166ChipMmio pmb7860_scu_mmio[] = {
     { 0x000E,   0xF00E },
     { 0x0070,   0xF070 },
+    { 0x0074,   0xF074 },
     { 0x0076,   0xF076 },
     { 0x0078,   0xF078 },
     { 0x007A,   0xF07A },
@@ -761,6 +764,7 @@ static const int pmb7870_pec_irqs[] = { 95 };
 static const C166ChipMmio pmb7870_scu_mmio[] = {
     { 0x000E,   0xF00E },
     { 0x0070,   0xF070 },
+    { 0x0074,   0xF074 },
     { 0x0076,   0xF076 },
     { 0x0078,   0xF078 },
     { 0x007A,   0xF07A },
@@ -993,6 +997,7 @@ static const int pmb7880_pec_irqs[] = { 95 };
 static const C166ChipMmio pmb7880_scu_mmio[] = {
     { 0x000E,   0xF00E },
     { 0x0070,   0xF070 },
+    { 0x0074,   0xF074 },
     { 0x0076,   0xF076 },
     { 0x0078,   0xF078 },
     { 0x007A,   0xF07A },

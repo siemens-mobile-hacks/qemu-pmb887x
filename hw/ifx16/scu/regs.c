@@ -6,6 +6,14 @@ static const DebugRegField scu_id_fields[] = {
     {"NUMBER",  MOD16_ID_NUMBER,    MOD16_ID_NUMBER_SHIFT,  NULL,   0},
 };
 
+static const DebugRegValue scu_scu_emu_id_value_values[] = {
+    {"QEMU",    SCU_EMU_ID_VALUE_QEMU},
+};
+
+static const DebugRegField scu_emu_id_fields[] = {
+    {"VALUE",   SCU_EMU_ID_VALUE,   SCU_EMU_ID_VALUE_SHIFT, scu_scu_emu_id_value_values,    ARRAY_SIZE(scu_scu_emu_id_value_values)},
+};
+
 static const DebugRegValue scu_scu_idmem2_type_values[] = {
     {"ROMLESS",     SCU_IDMEM2_TYPE_ROMLESS},
     {"MASK_ROM",    SCU_IDMEM2_TYPE_MASK_ROM},
@@ -247,6 +255,7 @@ static const DebugRegField scu_focon_fields[] = {
 static const DebugReg scu_regs[] = {
     {"ID",      SCU_ID,         scu_id_fields,      ARRAY_SIZE(scu_id_fields)},
     {"IDRT",    SCU_IDRT,       NULL,               0},
+    {"EMU_ID",  SCU_EMU_ID,     scu_emu_id_fields,  ARRAY_SIZE(scu_emu_id_fields)},
     {"IDMEM2",  SCU_IDMEM2,     scu_idmem2_fields,  ARRAY_SIZE(scu_idmem2_fields)},
     {"IDPROG",  SCU_IDPROG,     NULL,               0},
     {"IDMEM",   SCU_IDMEM,      scu_idmem_fields,   ARRAY_SIZE(scu_idmem_fields)},
