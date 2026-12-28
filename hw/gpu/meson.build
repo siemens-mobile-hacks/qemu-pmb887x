@@ -45,6 +45,8 @@ system_ss.add(when: 'CONFIG_W218X', if_true: files(
   'w218x/rtdma.c',
   'w218x/rtdma-transfer.c',
   'w218x/scaler.c',
+  'w218x/sd.c',
+  'w218x/sd_regs.c',
   'w218x/surface.c',
   'w218x/tft-cli.c',
   'w218x/vip.c',

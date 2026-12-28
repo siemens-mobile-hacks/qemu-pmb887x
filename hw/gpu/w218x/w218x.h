@@ -50,6 +50,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(W218xState, W218X)
 /* Audio time counts the reference clock with this many fractional bits. */
 #define W218X_AUDIO_TIME_BITS 16
 #define W218X_AUDIO_LINE_FRAMES 512
+#define W218X_SD_CORE_SIZE 0x200
 
 enum W218xChannelId {
     W218X_CHANNEL_A,
@@ -159,6 +160,7 @@ typedef struct W218xRtdmaTransfer W218xRtdmaTransfer;
 typedef struct W218xScaler W218xScaler;
 typedef struct W218xScan W218xScan;
 typedef struct W218xScanPosition W218xScanPosition;
+typedef struct W218xSd W218xSd;
 typedef struct W218xSurface W218xSurface;
 typedef struct W218xTftCli W218xTftCli;
 typedef struct W218xVip W218xVip;
@@ -476,6 +478,33 @@ struct W218xI2c {
     bool is_aborted;
     uint8_t bytes_done;
     uint32_t result;
+};
+
+/*
+ * The SD core with its pins, which no card is connected to, so that the shared pull of CD and WP gives both one level.
+ * The core sees CD only after card_timer, and CMD and DAT0 as the clock pin sampled them. dat3_timer runs while DAT3 is
+ * high until it counts as a card.
+ */
+struct W218xSd {
+    DebugChannel dbg;
+    uint32_t regs[W218X_SD_CORE_SIZE / 4];
+    uint32_t info1_events;
+    uint32_t info2_events;
+    QEMUTimer command_timer;
+    QEMUTimer card_timer;
+    QEMUTimer dat3_timer;
+    uint32_t command_errors;
+    bool is_busy;
+    bool has_card;
+    bool has_dat3_card;
+    bool has_spare_status;
+    bool has_range_error;
+    bool cd_wp_level;
+    bool cmd_level;
+    bool cmd_sample;
+    bool dat0_level;
+    bool dat0_sample;
+    bool dat3_level;
 };
 
 /*
@@ -857,6 +886,7 @@ struct W218xState {
     W218xJpeg jpeg;
     W218xI2c i2c;
     W218xAudio audio;
+    W218xSd sd;
     W218xRtdmaFifo rtdma_done;
     /* Cleared by a start: the next filled buffer applies BUSY_INIT. */
     bool rtdma_has_filled[W218X_RTDMA_CHANNELS];
@@ -1215,6 +1245,23 @@ uint32_t w218x_gpio_read(W218xState *s, enum W218xGpioGroup group);
 bool w218x_gpio_get_input(W218xState *s, uint32_t gpio);
 void w218x_gpio_update(W218xState *s);
 void w218x_gpio_init(W218xState *s);
+
+/* The window of the SD core in the chip memory; w218x_get_memory() must have refused the address. */
+bool w218x_sd_has_address(W218xState *s, uint32_t address);
+uint32_t w218x_sd_read(W218xState *s, uint32_t address);
+void w218x_sd_write(W218xState *s, uint32_t address, uint32_t value, uint32_t size);
+uint32_t w218x_sd_read_status(W218xState *s);
+void w218x_sd_write_status(W218xState *s, uint32_t value);
+/* Applies the pulls of the pins. */
+void w218x_sd_update_pins(W218xState *s);
+/* Sets SD_INT while the core has an unmasked event. */
+void w218x_sd_update_interrupt(W218xState *s);
+void w218x_sd_reset_core(W218xState *s);
+void w218x_sd_reset(W218xState *s);
+void w218x_sd_power_on(W218xState *s);
+void w218x_sd_init(W218xState *s);
+void w218x_sd_realize(W218xState *s);
+void w218x_sd_unrealize(W218xState *s);
 
 /* Brings the audio ports to the current guest time; must precede every change of their settings and clocks. */
 void w218x_audio_sync(W218xState *s);

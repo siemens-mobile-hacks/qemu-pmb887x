@@ -403,6 +403,10 @@ static uint32_t w218x_mm_read_register(W218xState *s, uint32_t offset) {
             value = s->mm[offset / 4];
             break;
 
+        case W218X_SD_STATUS:
+            value = w218x_sd_read_status(s);
+            break;
+
         case W218X_AUDIO_STATUS:
         case W218X_AUDIO_RX_DONE_FIFO ... W218X_AUDIO_RX_CNTL:
         case W218X_AUDIO_TX_BUF_ADDR ... W218X_AUDIO_TX_TIME:
@@ -539,6 +543,8 @@ static void w218x_write_soft_reset(W218xState *s, uint32_t value) {
         w218x_vip_reset(s);
     if (value & W218X_RBBM_SOFT_RESET_JPEG)
         w218x_image_path_reset(s);
+    if (value & W218X_RBBM_SOFT_RESET_SOFT_RESET_SD)
+        w218x_sd_reset_core(s);
     w218x_display_update(s);
     w218x_audio_update(s);
     w218x_dsp_update_reset(s);
@@ -592,6 +598,7 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
         case W218X_GEN_INT_STATUS:
             w218x_display_sync(s);
             s->mm[offset / 4] &= ~value;
+            w218x_sd_update_interrupt(s);
             w218x_engine_update(s);
             w218x_display_update(s);
             return;
@@ -913,6 +920,14 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
             w218x_flash_update(s);
             break;
 
+        case W218X_SD_STATUS:
+            w218x_sd_write_status(s, value);
+            break;
+
+        case W218X_MMREG_914:
+            w218x_sd_update_pins(s);
+            break;
+
         case W218X_GPIO_DATA:
         case W218X_GPIO_DATA2:
         case W218X_GPIO_DATA3:
@@ -1076,6 +1091,8 @@ static void w218x_write_half(W218xState *s, uint32_t address, uint16_t value) {
             stw_le_p(memory, value);
             w218x_memory_written(s, memory, 2);
         }
+    } else if (w218x_sd_has_address(s, address)) {
+        w218x_sd_write(s, address, value, 2);
     } else {
         DEBUG_GUEST_ERROR(&s->dbg, "write to unmapped address %06X = %04X\n", address, value);
     }
@@ -1088,6 +1105,8 @@ static uint32_t w218x_read_memory_dword(W218xState *s, uint32_t address) {
     const uint8_t *memory = w218x_get_memory(s, address, DWORD_BYTES);
     if (memory)
         return ldl_le_p(memory);
+    if (w218x_sd_has_address(s, address))
+        return w218x_sd_read(s, address);
 
     uint32_t value = ldl_le_p(w218x_get_unmapped_memory(s, address));
     DEBUG_GUEST_ERROR(&s->dbg, "read from unmapped address %06X = %08X\n", address, value);
@@ -1113,6 +1132,8 @@ static void w218x_write_byte(W218xState *s, uint32_t address, uint8_t value) {
     } else if (memory) {
         *memory = value;
         w218x_memory_written(s, memory, 1);
+    } else if (w218x_sd_has_address(s, address)) {
+        w218x_sd_write(s, address, value, 1);
     } else {
         DEBUG_GUEST_ERROR(&s->dbg, "write to unmapped address %06X = %02X\n", address, value);
     }
@@ -1377,6 +1398,7 @@ static void w218x_reset_registers(W218xState *s) {
     w218x_flash_reset(s);
     w218x_image_path_reset(s);
     w218x_audio_reset(s);
+    w218x_sd_reset(s);
     w218x_layers_reset(s);
     w218x_clock_update(s);
     w218x_irq_update(s);
@@ -1596,6 +1618,7 @@ static void w218x_reset(DeviceState *dev) {
     memset(s->cp.ram_hi, 0, sizeof(s->cp.ram_hi));
     s->cp.regs = (W218xCpRegs) { };
     s->is_silent_until_resetb = false;
+    w218x_sd_power_on(s);
     w218x_reset_registers(s);
     w218x_memory_clear(s);
     qemu_set_irq(s->waitb_out, PIN_NET_RELEASED);
@@ -1656,6 +1679,7 @@ static void w218x_realize(DeviceState *dev, Error **errp) {
     for (size_t i = 0; i < w218x_debug_regs.count; i++)
         set_bit(w218x_debug_regs.regs[i].offset / 4, s->mm_known);
     debug_channel_init_device_regs(&s->dbg, dev, &w218x_debug_regs);
+    w218x_sd_realize(s);
     if (w218x_memory_realize(s, errp))
         w218x_realize_dsps(s, errp);
 }
@@ -1674,6 +1698,7 @@ static void w218x_unrealize(DeviceState *dev) {
     timer_del(&s->gpio.pwm_timer);
     timer_del(&s->audio.timer);
     timer_del(&s->power.timer);
+    w218x_sd_unrealize(s);
     g_free(s->mm_known);
     debug_channel_cleanup(&s->dbg);
 }
@@ -1718,6 +1743,7 @@ static void w218x_init(Object *obj) {
     w218x_flash_init(s);
     w218x_image_path_init(s);
     w218x_audio_init(s);
+    w218x_sd_init(s);
     s->vip0clko = qdev_init_clock_out(dev, "VIP0CLKO");
     s->sclk = qdev_init_clock_out(dev, "SCLK");
     w218x_memory_init(s);
