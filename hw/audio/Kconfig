@@ -69,6 +69,11 @@ config MICROPHONE
 config AUDIO_ROUTER
     bool
 
+config PWM_AUDIO_INPUT
+    bool
+    select AUDIO_ROUTER
+    select PWM_BUS
+
 config B00B10B
     bool
     depends on SSI

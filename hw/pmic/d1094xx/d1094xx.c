@@ -9,8 +9,8 @@
 #include "hw/audio/audio-input.h"
 #include "hw/audio/audio-router.h"
 #include "hw/audio/i2s.h"
+#include "hw/audio/pwm-audio-input.h"
 #include "hw/i2c/i2c.h"
-#include "hw/timer/pwm-bus.h"
 #include "system/debug-channel.h"
 #include "regs.h"
 
@@ -21,8 +21,6 @@ OBJECT_DECLARE_SIMPLE_TYPE(D1094XXState, D1094XX)
 #define D1094XX_WDOG_PERIOD_NS (2954LL * SCALE_MS)
 
 #define D1094XX_AUDIO_RATE_HZ 48000
-#define D1094XX_RING_BATCH_MS 5
-#define D1094XX_RING_DC_CUTOFF_HZ 20
 #define D1094XX_CLICK_WAKE_NS (2500 * SCALE_US)
 #define D1094XX_CLICK_IDLE_NS (950 * SCALE_MS)
 #define D1094XX_CLICK_BATCH_MS 2
@@ -334,21 +332,6 @@ struct D1094XXClick {
     int64_t limit_ncycles;
 };
 
-typedef struct D1094XXRinger D1094XXRinger;
-
-struct D1094XXRinger {
-    QEMUTimer timer;
-    PWMSinkPort input;
-    PWMSignal signal;
-    int64_t frame_start_ns;
-    int64_t last_ns;
-    uint32_t remainder;
-    uint32_t high_ns;
-    bool dc_primed;
-    int32_t dc_last_level;
-    double dc_output;
-};
-
 struct D1094XXState {
     SysBusDevice parent_obj;
     DebugChannel dbg;
@@ -392,7 +375,7 @@ struct D1094XXState {
     bool charger_event;
     qemu_irq reset_n;
     D1094XXClick click;
-    D1094XXRinger ringer;
+    PWMAudioInput ringer;
     QEMUTimer watchdog;
     int64_t watchdog_edge_ns;
     bool watchdog_level;
@@ -434,94 +417,14 @@ static uint8_t d1094xx_route_decode(
     return 0;
 }
 
-/* The output of the ringer modulator has no DC level: an idle pin is silent. */
-static int16_t d1094xx_ringer_remove_dc(D1094XXRinger *ringer, int32_t level) {
-    const double pole = 1.0 - 2.0 * M_PI * D1094XX_RING_DC_CUTOFF_HZ / D1094XX_AUDIO_RATE_HZ;
-
-    if (!ringer->dc_primed) {
-        ringer->dc_primed = true;
-        ringer->dc_last_level = level;
-        ringer->dc_output = 0;
-    }
-    ringer->dc_output = level - ringer->dc_last_level + pole * ringer->dc_output;
-    ringer->dc_last_level = level;
-    return lround(MIN(MAX(ringer->dc_output, INT16_MIN), INT16_MAX));
-}
-
-static void d1094xx_ringer_render(D1094XXState *s, int64_t now) {
-    D1094XXRinger *ringer = &s->ringer;
-    int16_t frames[D1094XX_AUDIO_RATE_HZ * D1094XX_RING_BATCH_MS / 1000];
-    bool audible = s->regs[D1094XX_AMPLIFIER_GAIN_0] < D1094XX_GAIN_MUTE;
-    uint64_t high_ns = pwm_signal_high_time_ns(&ringer->signal, ringer->last_ns);
-    size_t count = 0;
-    while (ringer->last_ns < now) {
-        uint32_t duration = NANOSECONDS_PER_SECOND + ringer->remainder;
-        uint32_t frame_ns = duration / D1094XX_AUDIO_RATE_HZ;
-        int64_t end_ns = ringer->frame_start_ns + frame_ns;
-        ringer->last_ns = MIN(now, end_ns);
-        uint64_t total_ns = pwm_signal_high_time_ns(&ringer->signal, ringer->last_ns);
-        ringer->high_ns += total_ns - high_ns;
-        high_ns = total_ns;
-        if (now < end_ns)
-            break;
-
-        int32_t level = audible ? (int64_t) INT16_MAX * ringer->high_ns / frame_ns : 0;
-        frames[count++] = d1094xx_ringer_remove_dc(ringer, level);
-        ringer->frame_start_ns = end_ns;
-        ringer->remainder = duration % D1094XX_AUDIO_RATE_HZ;
-        ringer->high_ns = 0;
-        if (count == ARRAY_SIZE(frames)) {
-            audio_router_write(&s->router, D1094XX_INPUT_RINGIN, 0, frames, count);
-            count = 0;
-        }
-    }
-    if (count)
-        audio_router_write(&s->router, D1094XX_INPUT_RINGIN, 0, frames, count);
-}
-
-static void d1094xx_ringer_tick(void *opaque) {
-    D1094XXState *s = opaque;
-    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-
-    d1094xx_ringer_render(s, now);
-    timer_mod_ns(&s->ringer.timer, now + D1094XX_RING_BATCH_MS * SCALE_MS);
-}
-
-static void d1094xx_ringin_update(PWMSinkPort *port, const PWMSignal *signal, int64_t now_ns) {
-    D1094XXState *s = D1094XX(port->parent.dev);
-    if (timer_pending(&s->ringer.timer))
-        d1094xx_ringer_render(s, now_ns);
-    s->ringer.signal = *signal;
-}
-
 static void d1094xx_ringer_update(D1094XXState *s) {
-    D1094XXRinger *ringer = &s->ringer;
     bool mono = s->regs[D1094XX_MONO_CONTROL] & D1094XX_MONO_CONTROL_RINGIN;
     bool stereo = s->regs[D1094XX_STEREO_CONTROL] & D1094XX_STEREO_CONTROL_RINGIN;
     int gain = D1094XX_RINGIN_GAIN_MAX_MB - D1094XX_GAIN_STEP_MB * s->regs[D1094XX_AMPLIFIER_GAIN_0];
+
+    pwm_audio_input_update(&s->ringer, mono || stereo, s->regs[D1094XX_AMPLIFIER_GAIN_0] < D1094XX_GAIN_MUTE);
     audio_router_set_route(&s->router, D1094XX_OUTPUT_MONO, D1094XX_INPUT_RINGIN, mono, gain);
     audio_router_set_route(&s->router, D1094XX_OUTPUT_STEREO, D1094XX_INPUT_RINGIN, stereo, gain);
-
-    if (!mono && !stereo) {
-        if (timer_pending(&ringer->timer)) {
-            timer_del(&ringer->timer);
-            audio_router_stop(&s->router, D1094XX_INPUT_RINGIN, 0);
-        }
-    } else if (!timer_pending(&ringer->timer)) {
-        AudioLineFormat format = {
-            .sample_rate_hz = D1094XX_AUDIO_RATE_HZ,
-            .channels = 1,
-            .packet_ms = D1094XX_RING_BATCH_MS,
-            .buffer_ms = D1094XX_STREAM_BUFFER_MS,
-        };
-        ringer->last_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-        ringer->frame_start_ns = ringer->last_ns;
-        ringer->remainder = D1094XX_AUDIO_RATE_HZ - 1;
-        ringer->high_ns = 0;
-        ringer->dc_primed = false;
-        audio_router_start(&s->router, D1094XX_INPUT_RINGIN, 0, &format);
-        timer_mod_ns(&ringer->timer, ringer->last_ns + D1094XX_RING_BATCH_MS * SCALE_MS);
-    }
 }
 
 static void d1094xx_audio_register_write(D1094XXState *s, uint8_t reg, uint8_t value) {
@@ -1132,14 +1035,6 @@ static int d1094xx_send(I2CTarget *target, uint8_t data) {
                 data = d1094xx_click_write(s, s->reg, data);
                 break;
         }
-        switch (s->reg) {
-            case D1094XX_MONO_CONTROL:
-            case D1094XX_STEREO_CONTROL:
-            case D1094XX_AMPLIFIER_GAIN_0:
-                if (timer_pending(&s->ringer.timer))
-                    d1094xx_ringer_render(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
-                break;
-        }
         s->regs[s->reg] = data;
         switch (s->reg) {
             case D1094XX_POWER:
@@ -1204,7 +1099,7 @@ static void d1094xx_reset(DeviceState *dev) {
     s->adc_noise_state = D1094XX_ADC_NOISE_SEED;
     timer_del(&s->click.timer);
     s->click.end_ns = 0;
-    timer_del(&s->ringer.timer);
+    pwm_audio_input_reset(&s->ringer);
     audio_router_reset(&s->router);
     audio_router_set_route(&s->router, D1094XX_OUTPUT_MONO, D1094XX_INPUT_CLICK, true, 0);
 
@@ -1240,7 +1135,7 @@ static void d1094xx_realize(DeviceState *dev, Error **errp) {
 static void d1094xx_unrealize(DeviceState *dev) {
     D1094XXState *s = D1094XX(dev);
     timer_del(&s->click.timer);
-    timer_del(&s->ringer.timer);
+    pwm_audio_input_reset(&s->ringer);
     timer_del(&s->watchdog);
     debug_channel_cleanup(&s->dbg);
 }
@@ -1254,9 +1149,7 @@ static void d1094xx_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
     D1094XXState *s = D1094XX(obj);
 
-    timer_init_ns(&s->ringer.timer, QEMU_CLOCK_VIRTUAL, d1094xx_ringer_tick, s);
-    pwm_sink_port_init(&s->ringer.input, dev, "RINGIN", d1094xx_ringin_update);
-    pwm_sink_port_add_pin(&s->ringer.input, "RINGIN");
+    pwm_audio_input_init(&s->ringer, dev, "RINGIN", &s->router, D1094XX_INPUT_RINGIN);
     timer_init_ns(&s->click.timer, QEMU_CLOCK_VIRTUAL, d1094xx_click_tick, s);
     timer_init_ns(&s->watchdog, QEMU_CLOCK_VIRTUAL, d1094xx_watchdog_expire, s);
     qdev_init_gpio_in_named(dev, d1094xx_watchdog_input, "WDOG", 1);
@@ -1294,7 +1187,7 @@ static void d1094xx_init(Object *obj) {
 
 static void d1094xx_finalize(Object *obj) {
     D1094XXState *s = D1094XX(obj);
-    timer_deinit(&s->ringer.timer);
+    pwm_audio_input_finalize(&s->ringer);
     timer_deinit(&s->click.timer);
     timer_deinit(&s->watchdog);
     audio_router_cleanup(&s->router);
