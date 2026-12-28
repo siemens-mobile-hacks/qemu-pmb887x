@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/core/qdev-clock.h"
+#include "hw/core/qdev-properties.h"
+#include "qapi/error.h"
 #include "qemu/bswap.h"
 #include "qemu/units.h"
 
@@ -129,6 +131,13 @@ static void mdsp_handle_clock(void *opaque, ClockEvent _event) {
         mdsp_update_clock(p);
 }
 
+static void mdsp_handle_gsm_frame(void *opaque, int _n, int level) {
+    QcomMdsp *p = opaque;
+
+    if (level)
+        mdsp_firmware_handle_gsm_frame(p->firmware);
+}
+
 static void mdsp_init(Object *obj) {
     QcomMdsp *p = QCOM_MDSP(obj);
 
@@ -137,12 +146,17 @@ static void mdsp_init(Object *obj) {
     for (size_t i = 0; i < ARRAY_SIZE(p->irqs); i++)
         sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irqs[i]);
     p->clock = qdev_init_clock_in(DEVICE(obj), "MDSP_CLK", mdsp_handle_clock, p, ClockUpdate);
+    qdev_init_gpio_in_named(DEVICE(obj), mdsp_handle_gsm_frame, "GSM_FRAME", 1);
     p->firmware = mdsp_firmware_new(p);
 }
 
 static void mdsp_realize(DeviceState *dev, Error **errp) {
     QcomMdsp *p = QCOM_MDSP(dev);
 
+    if (!p->sbi) {
+        error_setg(errp, "link property 'sbi' is not set");
+        return;
+    }
     debug_channel_init_device_regs(&p->dbg, dev, &qcom_mdsp_debug_regs);
     debug_channel_attach_mr(&p->dbg, &p->mmio, 0);
     qcom_clock_gate_init(&p->clock_gate, &p->dbg, &p->mmio, p->clock, HWADDR_MAX);
@@ -167,11 +181,16 @@ static void mdsp_reset(DeviceState *dev) {
     mdsp_update_clock(p);
 }
 
+static const Property mdsp_properties[] = {
+    DEFINE_PROP_LINK("sbi", QcomMdsp, sbi, TYPE_SBI_BUS, SbiBus *),
+};
+
 static void mdsp_class_init(ObjectClass *klass, const void *_data) {
     DeviceClass *dc = DEVICE_CLASS(klass);
 
     dc->realize = mdsp_realize;
     device_class_set_legacy_reset(dc, mdsp_reset);
+    device_class_set_props(dc, mdsp_properties);
 }
 
 static const TypeInfo mdsp_types[] = {

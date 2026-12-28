@@ -3,6 +3,7 @@
 
 #include "hw/core/sysbus.h"
 #include "hw/qcom/mod.h"
+#include "hw/ssi/sbi-bus.h"
 #include "system/debug-channel.h"
 
 #include "regs.h"
@@ -37,6 +38,7 @@ struct QcomMdsp {
     DebugChannel dbg;
     QcomClockGate clock_gate;
     Clock *clock;
+    SbiBus *sbi;
     qemu_irq irqs[MDSP_IRQ_COUNT];
     uint32_t reset;
     MdspFirmware *firmware;

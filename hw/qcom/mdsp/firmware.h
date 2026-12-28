@@ -20,3 +20,6 @@ void mdsp_firmware_resume(MdspFirmware *fw);
 
 /* @sources are the bits of DSP_INT. */
 void mdsp_firmware_handle_interrupts(MdspFirmware *fw, uint32_t sources);
+
+/* The start of a frame in the GSM core. */
+void mdsp_firmware_handle_gsm_frame(MdspFirmware *fw);
