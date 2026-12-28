@@ -5,6 +5,7 @@
 #include "qemu/module.h"
 #include "qemu/error-report.h"
 #include "hw/core/hw-error.h"
+#include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/ssi/ssi.h"
 #include "qemu/atomic.h"
@@ -625,9 +626,54 @@ static uint32_t lcd_transfer_byte(LCDState *lcd, uint32_t data) {
     return 0;
 }
 
+/* A 16-bit bus carries commands, parameters and register values on D7..0 and pixels on D15..0. */
+static uint32_t lcd_transfer_word(LCDState *lcd, uint32_t data) {
+    bool is_ram_selected = lcd->wr_state == LCD_WR_STATE_RAM && !lcd->cd;
+
+    if (lcd->k->data_lines_count <= 8 || !is_ram_selected)
+        return lcd_transfer_byte(lcd, data);
+
+    uint32_t high = lcd_transfer_byte(lcd, data >> 8);
+    return (high << 8) | lcd_transfer_byte(lcd, data);
+}
+
+static void lcd_schedule_frame_sync(LCDState *lcd) {
+    lcd->frame_sync_deadline += lcd->frame_sync_level ? lcd->frame_sync_ns : lcd->frame_ns - lcd->frame_sync_ns;
+    timer_mod(&lcd->frame_sync_timer, lcd->frame_sync_deadline);
+}
+
+static void lcd_toggle_frame_sync(void *opaque) {
+    LCDState *lcd = opaque;
+
+    lcd->frame_sync_level = !lcd->frame_sync_level;
+    qemu_set_irq(lcd->frame_sync_line, lcd->frame_sync_level);
+    lcd_schedule_frame_sync(lcd);
+}
+
+void lcd_init_frame_sync(LCDState *lcd, const char *line) {
+    qdev_init_gpio_out_named(DEVICE(lcd), &lcd->frame_sync_line, line, 1);
+    timer_init_ns(&lcd->frame_sync_timer, QEMU_CLOCK_VIRTUAL, lcd_toggle_frame_sync, lcd);
+}
+
+void lcd_set_frame_sync(LCDState *lcd, int64_t frame_ns, int64_t sync_ns) {
+    if (!lcd->frame_sync_line || (lcd->frame_ns == frame_ns && lcd->frame_sync_ns == sync_ns))
+        return;
+
+    lcd->frame_ns = frame_ns;
+    lcd->frame_sync_ns = sync_ns;
+    lcd->frame_sync_level = false;
+    qemu_irq_lower(lcd->frame_sync_line);
+    timer_del(&lcd->frame_sync_timer);
+    if (!frame_ns)
+        return;
+
+    lcd->frame_sync_deadline = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    lcd_schedule_frame_sync(lcd);
+}
+
 static uint32_t lcd_transfer(SSITarget *target, uint32_t data) {
     LCDState *lcd = LCD(OBJECT(target));
-    return lcd->selected ? lcd_transfer_byte(lcd, data) : 0;
+    return lcd->selected ? lcd_transfer_word(lcd, data) : 0;
 }
 
 static void lcd_transfer_block(SSITarget *target, const uint32_t *tx, uint32_t *rx, size_t count) {
@@ -637,7 +683,7 @@ static void lcd_transfer_block(SSITarget *target, const uint32_t *tx, uint32_t *
             memset(rx, 0, count * sizeof(*rx));
         return;
     }
-    if (lcd_is_writing_ram(lcd) && count <= LCD_RAM_QUEUE_SIZE) {
+    if (lcd->k->data_lines_count <= 8 && lcd_is_writing_ram(lcd) && count <= LCD_RAM_QUEUE_SIZE) {
         lcd_queue_ram_bytes(lcd, tx, count);
         if (rx)
             memset(rx, 0, count * sizeof(*rx));
@@ -645,7 +691,7 @@ static void lcd_transfer_block(SSITarget *target, const uint32_t *tx, uint32_t *
     }
 
     for (size_t i = 0; i < count; i++) {
-        uint32_t reply = lcd_transfer_byte(lcd, tx[i]);
+        uint32_t reply = lcd_transfer_word(lcd, tx[i]);
         if (rx)
             rx[i] = reply;
     }
@@ -684,6 +730,9 @@ static void lcd_handle_rd(void *opaque, int _n, int level) {
 static void lcd_handle_wr(void *_opaque, int _n, int _level) {
 }
 
+static void lcd_handle_data_line(void *_opaque, int _n, int _level) {
+}
+
 static void lcd_handle_cd(void *opaque, int _n, int level) {
     LCDState *lcd = LCD(opaque);
     bool old_cd = lcd->cd;
@@ -720,7 +769,8 @@ static void lcd_handle_cs(void *opaque, int _n, int level) {
 
 static void lcd_init(Object *obj) {
     LCDState *lcd = LCD(obj);
-    const LCDGeometry *geometry = LCD_GET_CLASS(obj)->geometry;
+    LCDClass *k = LCD_GET_CLASS(obj);
+    const LCDGeometry *geometry = k->geometry;
     if (geometry) {
         lcd->width = geometry->width;
         lcd->height = geometry->height;
@@ -739,10 +789,14 @@ static void lcd_init(Object *obj) {
     qdev_init_gpio_in_named(dev, lcd_handle_reset, "RESET", 1);
     qdev_init_gpio_in_named(dev, lcd_handle_cs, "CS", 1);
 
-    static const char *const parallel_lines[SSI_PARALLEL_PINS] = {
+    const char *parallel_lines[SSI_PARALLEL_PINS] = {
         [SSI_PARALLEL_PIN_TARGET_WR] = "WR",
         [SSI_PARALLEL_PIN_TARGET_RD] = "RD",
     };
+    for (int i = 0; i < k->data_lines_count; i++) {
+        qdev_init_gpio_in_named(dev, lcd_handle_data_line, k->data_lines[i], 1);
+        parallel_lines[SSI_PARALLEL_PIN_TARGET_D0 + i] = k->data_lines[i];
+    }
     ssi_target_port_init(&lcd->ssi_port, dev, "SSI", SSI_TARGET(obj));
     ssi_target_port_add_serial_pins(&lcd->ssi_port, "SCLK", "SDI", "SDO");
     pin_group_add_port(dev, "SSI-parallel", &ssi_parallel_pin_protocol, parallel_lines, "SSI");

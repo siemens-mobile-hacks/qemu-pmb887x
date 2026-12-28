@@ -10,4 +10,5 @@ config MSM6250_SOC
     select PL172_MPMC
     select SBI_BUS
     select SPLIT_IRQ
+    select SSI
     select UART_BUS

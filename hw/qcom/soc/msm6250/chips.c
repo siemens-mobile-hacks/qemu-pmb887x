@@ -33,6 +33,8 @@ static const Msm6250ChipModule msm6250_modules[] = {
 };
 
 static const Msm6250ChipPinFunction msm6250_pin_functions[] = {
+    { 34,   "EBI",      "A2_20",        PIN_PAD_OUTPUT },
+    { 38,   "EBI",      "LCD2_CS_N",    PIN_PAD_OUTPUT },
     { 84,   "UART3",    "TX_DATA",      PIN_PAD_OUTPUT },
     { 85,   "UART3",    "RX_DATA",      PIN_PAD_INPUT },
     { 86,   "UART3",    "CTS_N",        PIN_PAD_INPUT },
@@ -190,13 +192,29 @@ static const Msm6250ChipDedicatedPin msm6250_dedicated_pins[] = {
     { "D1_8",           "MPMC", "DATA8" },
     { "D1_9",           "MPMC", "DATA9" },
     { "D2_0",           "NAND", "D0" },
+    { "D2_0",           "EBI",  "D2_0" },
     { "D2_1",           "NAND", "D1" },
+    { "D2_1",           "EBI",  "D2_1" },
+    { "D2_10",          "EBI",  "D2_10" },
+    { "D2_11",          "EBI",  "D2_11" },
+    { "D2_12",          "EBI",  "D2_12" },
+    { "D2_13",          "EBI",  "D2_13" },
+    { "D2_14",          "EBI",  "D2_14" },
+    { "D2_15",          "EBI",  "D2_15" },
     { "D2_2",           "NAND", "D2" },
+    { "D2_2",           "EBI",  "D2_2" },
     { "D2_3",           "NAND", "D3" },
+    { "D2_3",           "EBI",  "D2_3" },
     { "D2_4",           "NAND", "D4" },
+    { "D2_4",           "EBI",  "D2_4" },
     { "D2_5",           "NAND", "D5" },
+    { "D2_5",           "EBI",  "D2_5" },
     { "D2_6",           "NAND", "D6" },
+    { "D2_6",           "EBI",  "D2_6" },
     { "D2_7",           "NAND", "D7" },
+    { "D2_7",           "EBI",  "D2_7" },
+    { "D2_8",           "EBI",  "D2_8" },
+    { "D2_9",           "EBI",  "D2_9" },
     { "GPIO33",         "NAND", "READY" },
     { "GPIO67",         "MPMC", "DATA16" },
     { "GPIO68",         "MPMC", "DATA17" },
@@ -218,6 +236,7 @@ static const Msm6250ChipDedicatedPin msm6250_dedicated_pins[] = {
     { "LB1_N",          "MPMC", "DQMOUT0" },
     { "LB2_N",          "NAND", "ALE" },
     { "OE2_N",          "NAND", "RE_N" },
+    { "OE2_N",          "EBI",  "OE2_N" },
     { "ROM1_ADV_N",     "MPMC", "RASOUT" },
     { "ROM1_CLK",       "MPMC", "CLKOUT0" },
     { "ROM1_WAIT_N",    "MPMC", "CASOUT" },
@@ -226,12 +245,14 @@ static const Msm6250ChipDedicatedPin msm6250_dedicated_pins[] = {
     { "VDD_A",          "ADIE", "VDD_A" },
     { "WE1_N",          "MPMC", "WEOUT" },
     { "WE2_N",          "NAND", "WE_N" },
+    { "WE2_N",          "EBI",  "WE2_N" },
     { "XMEM1_CS_N2",    "MPMC", "DYCSOUT0" },
     { "XMEM2_CS_N0",    "NAND", "CS_N" },
 };
 
 static const Msm6250ChipWindow msm6250_windows[] = {
     { 0x00000000,   0x04000000, "MPMC", 5 },
+    { 0x20000000,   0x00200000, "EBI",  1 },
 };
 
 static const Msm6250ChipSram msm6250_sram[] = {

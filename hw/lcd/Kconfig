@@ -53,3 +53,7 @@ config R61505
 config R63400
     bool
     select LCD
+
+config S1D19XXX
+    bool
+    select LCD

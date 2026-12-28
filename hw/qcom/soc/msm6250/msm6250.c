@@ -237,7 +237,14 @@ static void soc_map_windows(Msm6250Soc *p) {
     p->windows = g_new0(MemoryRegion, msm6250_chip.windows_count);
     for (size_t i = 0; i < msm6250_chip.windows_count; i++) {
         const Msm6250ChipWindow *window = &msm6250_chip.windows[i];
-        MemoryRegion *mr = sysbus_mmio_get_region(SYS_BUS_DEVICE(soc_get_device(p, window->module)), window->region);
+        SysBusDevice *sbd = SYS_BUS_DEVICE(soc_get_device(p, window->module));
+        MemoryRegion *mr = sysbus_mmio_get_region(sbd, window->region);
+
+        if (memory_region_size(mr) == window->size) {
+            sysbus_mmio_map(sbd, window->region, window->base);
+            continue;
+        }
+
         g_autofree char *name = g_strdup_printf("WINDOW%zu", i);
 
         memory_region_init_alias(&p->windows[i], OBJECT(p), name, mr, 0, window->size);
