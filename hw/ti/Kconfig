@@ -49,6 +49,7 @@ config TI_LCDC
 
 config TI_MCBSP
     bool
+    select I2S
     select TI_TIPB
 
 config TI_MICROWIRE

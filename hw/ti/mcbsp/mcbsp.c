@@ -2,7 +2,9 @@
 #include "qemu/osdep.h"
 #include "qemu/host-utils.h"
 #include "qemu/timer.h"
+#include "hw/audio/i2s.h"
 #include "hw/core/irq.h"
+#include "hw/core/pin-group.h"
 #include "hw/core/pin-net.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/sysbus.h"
@@ -22,6 +24,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(TiMcbsp, TI_MCBSP)
 #define MCBSP_RX_WORDS 3
 #define MCBSP_MAX_PHASES 2
 #define MCBSP_NO_EVENT UINT64_MAX
+#define MCBSP_I2S_WORDS 2
+#define MCBSP_I2S_WORD_BITS 16
+#define MCBSP_I2S_BATCH_FRAMES 64
 
 enum McbspInterrupt {
     MCBSP_INTERRUPT_TX,
@@ -112,6 +117,11 @@ struct TiMcbsp {
     McbspShifter rx;
     uint32_t rx_words[MCBSP_RX_WORDS];
     uint32_t rx_count;
+
+    I2STxBus *i2s;
+    I2SFormat i2s_format;
+    int16_t i2s_samples[MCBSP_I2S_BATCH_FRAMES * MCBSP_I2S_WORDS];
+    uint32_t i2s_count;
 };
 
 /* SPRU592E section 9.1: the transmitter pins are general-purpose I/O while XRST = 0 and XIOEN = 1. */
@@ -353,10 +363,49 @@ static void mcbsp_start_tx_word(TiMcbsp *p, const McbspFormat *format, uint64_t 
     p->dx_end = p->tx.word_end;
 }
 
+static void mcbsp_flush_i2s(TiMcbsp *p) {
+    if (p->i2s_count >= MCBSP_I2S_WORDS)
+        i2s_tx_write(p->i2s, p->i2s_samples, p->i2s_count / MCBSP_I2S_WORDS);
+    p->i2s_count = 0;
+}
+
+/* Every sample pair starts with the first word of a frame, also when the port joins the bus inside a frame. */
+static void mcbsp_send_i2s_word(TiMcbsp *p) {
+    if (!p->i2s_format.sample_rate_hz || p->i2s_count % MCBSP_I2S_WORDS != p->tx.word)
+        return;
+    p->i2s_samples[p->i2s_count++] = p->xsr;
+    if (p->i2s_count == ARRAY_SIZE(p->i2s_samples))
+        mcbsp_flush_i2s(p);
+}
+
+/* The port is an I2S master while it sends frames of two 16-bit words at the rate of the sample rate generator. */
+static void mcbsp_update_i2s(TiMcbsp *p) {
+    McbspFormat tx = mcbsp_get_tx_format(p);
+    bool is_stereo = tx.words[0] == MCBSP_I2S_WORDS && !tx.words[1] && tx.word_bits[0] == MCBSP_I2S_WORD_BITS;
+    bool is_active = mcbsp_is_tx_running(p) && p->srg_hz && p->tx.is_framed_by_fsg;
+    I2SFormat format = { 0 };
+
+    if (is_active && is_stereo) {
+        uint64_t frame_cycles = (uint64_t) p->srg_divider * mcbsp_get_frame_period(p);
+
+        format = (I2SFormat) {
+            .sample_rate_hz = (p->srg_hz + frame_cycles / 2) / frame_cycles,
+            .channels = MCBSP_I2S_WORDS,
+            .data_delay = tx.data_delay,
+        };
+    }
+    if (i2s_format_is_equal(&p->i2s_format, &format))
+        return;
+    mcbsp_flush_i2s(p);
+    p->i2s_format = format;
+    i2s_tx_configure(p->i2s, &format);
+}
+
 static void mcbsp_finish_tx_word(TiMcbsp *p, uint64_t cycle) {
     McbspFormat format = mcbsp_get_tx_format(p);
     bool is_frame_end = mcbsp_is_last_word(&format, p->tx.word);
 
+    mcbsp_send_i2s_word(p);
     p->tx.is_in_frame = !is_frame_end;
     p->tx.word++;
     if (p->regs[MCBSP_SPCR2 / 2] & MCBSP_SPCR2_XRDY) {
@@ -526,6 +575,7 @@ static void mcbsp_update_fsg(TiMcbsp *p) {
 static void mcbsp_update_serial(TiMcbsp *p) {
     mcbsp_update_srg_clock(p);
     mcbsp_update_fsg(p);
+    mcbsp_update_i2s(p);
     mcbsp_arm(p);
 }
 
@@ -694,6 +744,10 @@ static void mcbsp_init(Object *obj) {
     qdev_init_gpio_in_named(dev, mcbsp_handle_nreset, "NRESET", 1);
     qdev_init_gpio_out_named(dev, &p->dma_tx, "DMA_TX", 1);
     qdev_init_gpio_out_named(dev, &p->dma_rx, "DMA_RX", 1);
+
+    const char *i2s_lines[I2S_PINS] = { [I2S_PIN_DATA_OUT] = "DX" };
+    p->i2s = i2s_tx_bus_init(dev, "I2S_TX");
+    pin_group_add_bus(dev, "I2S_TX", &i2s_pin_protocol, i2s_lines, BUS(p->i2s));
 }
 
 static void mcbsp_realize(DeviceState *dev, Error **_errp) {
