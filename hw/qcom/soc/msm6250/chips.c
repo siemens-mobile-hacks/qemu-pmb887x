@@ -5,6 +5,8 @@ static const int msm6250_gpio2_irqs[] = { 24 };
 
 static const int msm6250_nand_irqs[] = { 33, 34 };
 
+static const int msm6250_stmr_irqs[] = { 12, 13, 14 };
+
 static const int msm6250_sleep_irqs[] = { 0, 1, 2, 3 };
 
 static const int msm6250_gsm_core_irqs[] = { 20 };
@@ -22,6 +24,7 @@ static const Msm6250ChipModule msm6250_modules[] = {
     { "EBI",        "qcom-ebi",         0x00000000, 0x60000000, NULL,                   0 },
     { "MPMC",       "pl172-mpmc",       0x07141172, 0x63800000, NULL,                   0 },
     { "NAND",       "qcom-nand",        0x00000000, 0x64000000, msm6250_nand_irqs,      ARRAY_SIZE(msm6250_nand_irqs) },
+    { "STMR",       "qcom-stmr",        0x00000000, 0x80003000, msm6250_stmr_irqs,      ARRAY_SIZE(msm6250_stmr_irqs) },
     { "SLEEP",      "qcom-sleep",       0x00000000, 0x80003400, msm6250_sleep_irqs,     ARRAY_SIZE(msm6250_sleep_irqs) },
     { "GSM_CORE",   "qcom-gsm-core",    0x00000000, 0x80003800, msm6250_gsm_core_irqs,  ARRAY_SIZE(msm6250_gsm_core_irqs) },
     { "MISC",       "qcom-misc",        0x00000000, 0x84000100, NULL,                   0 },

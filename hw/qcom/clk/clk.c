@@ -13,6 +13,7 @@
 OBJECT_DECLARE_SIMPLE_TYPE(QcomClk, QCOM_CLK)
 
 #define CLK_HKADC_DIVIDER 4
+#define CLK_CHIPX8_DIVIDER 4
 
 struct QcomClk {
     SysBusDevice parent_obj;
@@ -27,6 +28,7 @@ struct QcomClk {
     Clock *sbi_clk;
     Clock *hkadc_clk;
     Clock *gsm_clk;
+    Clock *chipx8;
 
     uint32_t pll0_mode;
     uint32_t pll0_lmn;
@@ -131,6 +133,13 @@ static uint64_t clk_get_gsm_clk_hz(QcomClk *p) {
     return muldiv64(clk_get_pll_hz(p, p->pll0_mode, p->pll0_lmn), m, m + n_minus_m);
 }
 
+/* The chip rate is 3.84 MHz, PLL0 runs at 122.88 MHz. */
+static uint64_t clk_get_chipx8_hz(QcomClk *p) {
+    if ((p->msm_clk_ena0 & CLK_MSM_CLK_ENA0_WCDMA) != CLK_MSM_CLK_ENA0_WCDMA)
+        return 0;
+    return clk_get_pll_hz(p, p->pll0_mode, p->pll0_lmn) / CLK_CHIPX8_DIVIDER;
+}
+
 static void clk_set_clock(QcomClk *p, Clock *clock, uint64_t hz) {
     if (clock_get_hz(clock) == hz)
         return;
@@ -148,6 +157,7 @@ static void clk_update_clocks(QcomClk *p) {
     clk_set_clock(p, p->sbi_clk, clk_get_sbi_clk_hz(p));
     clk_set_clock(p, p->hkadc_clk, clk_get_hkadc_clk_hz(p));
     clk_set_clock(p, p->gsm_clk, clk_get_gsm_clk_hz(p));
+    clk_set_clock(p, p->chipx8, clk_get_chipx8_hz(p));
 }
 
 static void clk_apply_arm_clk(QcomClk *p) {
@@ -320,6 +330,7 @@ static void clk_init(Object *obj) {
     p->sbi_clk = qdev_init_clock_out(dev, "SBI_CLK");
     p->hkadc_clk = qdev_init_clock_out(dev, "HKADC_CLK");
     p->gsm_clk = qdev_init_clock_out(dev, "GSM_CLK");
+    p->chipx8 = qdev_init_clock_out(dev, "CHIPX8");
 }
 
 static void clk_realize(DeviceState *dev, Error **_errp) {

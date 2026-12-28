@@ -178,6 +178,7 @@ static void soc_connect_clocks(Msm6250Soc *p) {
     }
     qdev_connect_clock_in(soc_get_device(p, "SBI"), "SBI_CLK", qdev_get_clock_out(clk, "SBI_CLK"));
     qdev_connect_clock_in(soc_get_device(p, "GSM_CORE"), "GSM_CLK", qdev_get_clock_out(clk, "GSM_CLK"));
+    qdev_connect_clock_in(soc_get_device(p, "STMR"), "CHIPX8", qdev_get_clock_out(clk, "CHIPX8"));
     qdev_connect_clock_in(p->adie, "HKADC_CLK", qdev_get_clock_out(clk, "HKADC_CLK"));
     qdev_connect_clock_in(soc_get_device(p, "TIMETICK"), "SLEEP_XTAL", p->sleep_xtal);
     qdev_connect_clock_in(soc_get_device(p, "SLEEP"), "SLEEP_XTAL", p->sleep_xtal);
@@ -219,6 +220,8 @@ static bool soc_realize_modules(Msm6250Soc *p, Error **errp) {
     DeviceState *intc = soc_get_device(p, "INTC");
 
     soc_connect_clocks(p);
+    object_property_set_link(OBJECT(soc_get_device(p, "STMR")), "gsm-core", OBJECT(soc_get_device(p, "GSM_CORE")),
+        &error_abort);
     soc_configure_gpio(p, "GPIO1");
     soc_configure_gpio(p, "GPIO2");
     qdev_prop_set_bit(soc_get_device(p, "UART2"), "has-usim", true);
