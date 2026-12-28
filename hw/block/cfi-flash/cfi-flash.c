@@ -387,6 +387,39 @@ static const MemoryRegionOps io_ops = {
     .endianness     = DEVICE_NATIVE_ENDIAN
 };
 
+static void cfi_flash_power_on(void *opaque) {
+    CFIFlashState *flash = opaque;
+    memory_region_set_enabled(&flash->unpowered_mmio, false);
+    DEBUG_LOG(&flash->dbg, "power on\n");
+}
+
+static void cfi_flash_schedule_power_on(CFIFlashState *flash) {
+    if (!timer_pending(flash->power_on_timer))
+        timer_mod(flash->power_on_timer, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + flash->unpowered_ms);
+}
+
+static uint64_t cfi_flash_unpowered_read(void *opaque, hwaddr _offset, uint32_t _size) {
+    cfi_flash_schedule_power_on(opaque);
+    return UINT64_MAX;
+}
+
+static void cfi_flash_unpowered_write(void *opaque, hwaddr _offset, uint64_t _value, uint32_t _size) {
+    cfi_flash_schedule_power_on(opaque);
+}
+
+static const MemoryRegionOps unpowered_ops = {
+    .read           = cfi_flash_unpowered_read,
+    .write          = cfi_flash_unpowered_write,
+    .endianness     = DEVICE_NATIVE_ENDIAN
+};
+
+static void cfi_flash_init_unpowered(CFIFlashState *flash) {
+    g_autofree char *name = g_strdup_printf("cfi-flash[%s][unpowered]", flash->name);
+    memory_region_init_io(&flash->unpowered_mmio, OBJECT(flash->dev), &unpowered_ops, flash, name, flash->size);
+    memory_region_add_subregion_overlap(&flash->mmio, 0, &flash->unpowered_mmio, 1);
+    flash->power_on_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, cfi_flash_power_on, flash);
+}
+
 static bool fill_data_from_hex(uint8_t *dst, size_t max_size, const char *src_hex) {
     if (!src_hex)
         return true;
@@ -900,6 +933,8 @@ static void cfi_flash_realize(DeviceState *dev, Error **errp) {
     cfi_flash_choose_bad_blocks(flash);
     cfi_flash_weaken_blank_blocks(flash);
     flash->cmdset->init(flash);
+    if (flash->unpowered_ms)
+        cfi_flash_init_unpowered(flash);
 
     sysbus_init_mmio(SYS_BUS_DEVICE(flash->dev), &flash->mmio);
     cfi_flash_init_bus_port(flash);
@@ -941,6 +976,9 @@ static const Property cfi_flash_properties[] = {
     DEFINE_PROP_UINT16("pid2", CFIFlashState, pid[1], 0),
     DEFINE_PROP_UINT16("pid3", CFIFlashState, pid[2], 0),
     DEFINE_PROP_BOOL("dyb-protected", CFIFlashState, dyb_protected, false),
+
+    /* Time without power, counted from the first access */
+    DEFINE_PROP_UINT32("unpowered-ms", CFIFlashState, unpowered_ms, 0),
 
     /*
      * 0: operations end almost at once; 1: a good chip;

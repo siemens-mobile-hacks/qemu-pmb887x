@@ -156,6 +156,7 @@ struct CFIFlashState {
     DebugChannel dbg;
     DeviceState *dev;
     MemoryRegion mmio;
+    MemoryRegion unpowered_mmio;
     MemoryBusPort bus_port;
 
     BlockBackend *blk;
@@ -173,6 +174,9 @@ struct CFIFlashState {
     CFIFlashDirtyRange otp0_dirty;
     CFIFlashDirtyRange otp1_dirty;
     CFIFlashDirtyRange efa_dirty;
+
+    uint32_t unpowered_ms;
+    QEMUTimer *power_on_timer;
 
     bool writable;
     BlockWriteback writeback;
