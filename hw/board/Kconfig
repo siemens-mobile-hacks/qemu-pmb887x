@@ -6,6 +6,7 @@ config GENERIC_BOARD
     select OMAP310_SOC if ARM
     select MSM6250_SOC if ARM
     select C166_SOC if C166
+    select CFI_FLASH
     select BASE_SOC
     select PIN_GROUP
     select MEMORY_BUS

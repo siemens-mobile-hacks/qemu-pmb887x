@@ -6,6 +6,8 @@
 #define CFI_AMD_UNLOCK1_ADDR                    0x555
 #define CFI_AMD_UNLOCK2_ADDR                    0x2AA
 #define CFI_AMD_UNLOCK_ADDR_MASK                0xFFF
+#define CFI_AMD_PRI_1_3_UNLOCK_ADDR_MASK        0x7FF
+#define CFI_AMD_PRI_1_3_QUERY_ADDR_MASK         0x0FF
 
 #define CFI_AMD_SUSPEND_MIN_NS                  500
 #define CFI_AMD_SUSPEND_MAX_NS                  6000
@@ -37,11 +39,17 @@
 
 #define CFI_AMD_PRI_MAGIC                       0x495250
 #define CFI_AMD_PRI_UNLOCK_AND_TECHNOLOGY       0x05
+#define CFI_AMD_PRI_PROTECTION_SCHEME           0x09
+#define CFI_AMD_PRI_BURST_MODE                  0x0B
 #define CFI_AMD_PRI_PROGRAM_SUSPEND             0x10
 #define CFI_AMD_PRI_SECSI_SECTOR_SIZE           0x12
 #define CFI_AMD_PRI_BANK_ORGANIZATION           0x17
 #define CFI_AMD_PRI_ADDRESS_INSENSITIVE_UNLOCK  (BIT(1) | BIT(0))
 #define CFI_AMD_PRI_ERASE_SUSPEND_PROGRAM       2
+#define CFI_AMD_PRI_ADVANCED_PROTECTION         8
+
+/* PRI 1.3 does not declare the size of the SecSi sector (S29GLxxxM: 256 bytes). */
+#define CFI_AMD_PRI_1_3_SECSI_SIZE              256
 
 typedef enum CFIAmdCommand CFIAmdCommand;
 typedef enum CFIAmdAutoselectWord CFIAmdAutoselectWord;
@@ -173,10 +181,13 @@ struct CFIAmdPart {
 };
 
 struct CFIAmdState {
-    bool address_sensitive_unlock;
+    uint32_t unlock_addr_mask;
+    uint32_t query_addr_mask;
     bool erase_suspend;
     bool program_in_erase_suspend;
     bool program_suspend;
+    bool has_advanced_protection;
+    bool has_burst_mode;
     uint8_t unlock_cycles;
     bool program_setup;
     bool erase_setup;
@@ -261,9 +272,7 @@ static void cfi_amd_operation_suspended(CFIFlashPart *p, const CFIFlashOperation
 }
 
 static bool cfi_amd_unlock_addr_is(CFIAmdState *chip_state, uint32_t offset, uint32_t addr) {
-    if (!chip_state->address_sensitive_unlock)
-        return true;
-    return ((offset >> 1) & CFI_AMD_UNLOCK_ADDR_MASK) == addr;
+    return (((offset >> 1) ^ addr) & chip_state->unlock_addr_mask) == 0;
 }
 
 static bool cfi_amd_block_contains(CFIFlashPart *p, CFIFlashBlock *blk, uint32_t offset) {
@@ -344,7 +353,10 @@ static uint16_t cfi_amd_read_autoselect(CFIAmdPart *ap, uint32_t offset) {
 
         case CFI_AMD_AUTOSELECT_INDICATOR_BITS: {
             CFIAmdState *chip_state = flash->cmdset_state;
-            uint16_t indicator = flash->chip->indicator_bits & ~CFI_AMD_INDICATOR_CUSTOMER_LOCKED;
+            uint16_t indicator = flash->chip->indicator_bits;
+            if (!chip_state->has_advanced_protection)
+                return indicator;
+            indicator &= ~CFI_AMD_INDICATOR_CUSTOMER_LOCKED;
             if (!flash->dyb_protected)
                 indicator |= CFI_AMD_INDICATOR_DYB_UNLOCKED;
             if (!(chip_state->lock_register & CFI_AMD_LOCK_CUSTOMER_SECSI))
@@ -543,14 +555,15 @@ static void cfi_amd_buffer_start(CFIAmdPart *ap, uint32_t offset) {
 static void cfi_amd_buffer_write(CFIAmdPart *ap, uint32_t offset, uint16_t value) {
     CFIFlashPart *p = &ap->parent;
     uint32_t page_size = p->flash->write_buffer_size;
+    uint8_t command = value;
 
     switch (ap->pending) {
         case CFI_AMD_PENDING_BUFFER_COUNT:
-            if (!cfi_amd_block_contains(p, ap->buffer_block, offset) || value >= page_size / 2) {
+            if (!cfi_amd_block_contains(p, ap->buffer_block, offset) || command >= page_size / 2) {
                 cfi_amd_buffer_abort(ap, offset, value);
                 return;
             }
-            ap->buffer_loads = value + 1;
+            ap->buffer_loads = command + 1;
             ap->pending = CFI_AMD_PENDING_BUFFER_LOAD;
             break;
 
@@ -566,7 +579,7 @@ static void cfi_amd_buffer_write(CFIAmdPart *ap, uint32_t offset, uint16_t value
             break;
 
         case CFI_AMD_PENDING_BUFFER_CONFIRM: {
-            if (value != CFI_AMD_CMD_PROGRAM_BUFFER_TO_FLASH) {
+            if (command != CFI_AMD_CMD_PROGRAM_BUFFER_TO_FLASH) {
                 cfi_amd_buffer_abort(ap, offset, ap->polling_data);
                 return;
             }
@@ -637,7 +650,7 @@ static void cfi_amd_erase_resume(CFIAmdPart *ap) {
 }
 
 /* The erase timer accepts only more sectors and a suspend: "DQ3: Sector Erase Timer" in the S29WS-N datasheet. */
-static void cfi_amd_write_in_erase_window(CFIAmdPart *ap, uint32_t offset, uint16_t value) {
+static void cfi_amd_write_in_erase_window(CFIAmdPart *ap, uint32_t offset, uint8_t value) {
     CFIFlashPart *p = &ap->parent;
 
     if (value == CFI_AMD_CMD_SECTOR_ERASE) {
@@ -692,7 +705,7 @@ static void cfi_amd_program_resume(CFIAmdPart *ap) {
     cfi_amd_set_operation(ap, operation, ap->suspended_polling_data);
 }
 
-static void cfi_amd_dyb_write(CFIAmdPart *ap, uint32_t offset, uint16_t value) {
+static void cfi_amd_dyb_write(CFIAmdPart *ap, uint32_t offset, uint8_t value) {
     CFIFlashPart *p = &ap->parent;
     CFIFlashBlock *blk = cfi_flash_part_find_block(p, offset);
     uint32_t index = blk - p->blocks;
@@ -715,7 +728,7 @@ static void cfi_amd_dyb_write(CFIAmdPart *ap, uint32_t offset, uint16_t value) {
         ap->dyb_protected[index] ? "protected" : "unprotected");
 }
 
-static void cfi_amd_ppb_program(CFIAmdPart *ap, uint32_t offset, uint16_t value) {
+static void cfi_amd_ppb_program(CFIAmdPart *ap, uint32_t offset, uint8_t value) {
     CFIFlashPart *p = &ap->parent;
     CFIAmdState *chip_state = p->flash->cmdset_state;
     CFIFlashBlock *blk = cfi_flash_part_find_block(p, offset);
@@ -768,7 +781,7 @@ static void cfi_amd_lock_register_program(CFIAmdPart *ap, uint16_t value) {
     cfi_amd_start_program(ap, CFI_AMD_OPERATION_PROGRAM, value, cfi_flash_program_ns(p->flash, 1));
 }
 
-static void cfi_amd_ppb_lock_set(CFIAmdPart *ap, uint16_t value) {
+static void cfi_amd_ppb_lock_set(CFIAmdPart *ap, uint8_t value) {
     CFIFlashPart *p = &ap->parent;
     CFIAmdState *chip_state = p->flash->cmdset_state;
 
@@ -797,10 +810,11 @@ static void cfi_amd_password_program(CFIAmdPart *ap, uint32_t offset, uint16_t v
 static void cfi_amd_password_unlock_write(CFIAmdPart *ap, uint32_t offset, uint16_t value) {
     CFIFlashPart *p = &ap->parent;
     CFIAmdState *chip_state = p->flash->cmdset_state;
+    uint8_t command = value;
     uint8_t cycle = chip_state->password_unlock_cycle++;
 
     if (cycle == 0) {
-        if (value != CFI_AMD_CMD_PASSWORD_UNLOCK_WORD_COUNT) {
+        if (command != CFI_AMD_CMD_PASSWORD_UNLOCK_WORD_COUNT) {
             DEBUG_GUEST_ERROR(&p->flash->dbg, "<%d> invalid password unlock word count %04X\n", p->n, value);
             ap->pending = CFI_AMD_PENDING_NONE;
         }
@@ -812,7 +826,7 @@ static void cfi_amd_password_unlock_write(CFIAmdPart *ap, uint32_t offset, uint1
     }
 
     ap->pending = CFI_AMD_PENDING_NONE;
-    if (value != CFI_AMD_CMD_PASSWORD_UNLOCK_CONFIRM) {
+    if (command != CFI_AMD_CMD_PASSWORD_UNLOCK_CONFIRM) {
         DEBUG_GUEST_ERROR(&p->flash->dbg, "<%d> invalid password unlock confirm %04X\n", p->n, value);
         return;
     }
@@ -853,6 +867,7 @@ static void cfi_amd_command_set_program(CFIAmdPart *ap, uint32_t offset, uint16_
 static bool cfi_amd_command_set_write(CFIAmdPart *ap, uint32_t offset, uint16_t value) {
     CFIFlashPart *p = &ap->parent;
     CFIAmdState *chip_state = p->flash->cmdset_state;
+    uint8_t command = value;
 
     switch (ap->pending) {
         case CFI_AMD_PENDING_COMMAND_SET_PROGRAM:
@@ -862,7 +877,7 @@ static bool cfi_amd_command_set_write(CFIAmdPart *ap, uint32_t offset, uint16_t 
 
         case CFI_AMD_PENDING_PPB_ERASE:
             ap->pending = CFI_AMD_PENDING_NONE;
-            if (value == CFI_AMD_CMD_ALL_PPB_ERASE) {
+            if (command == CFI_AMD_CMD_ALL_PPB_ERASE) {
                 cfi_amd_ppb_erase_all(ap);
             } else {
                 DEBUG_GUEST_ERROR(&p->flash->dbg, "<%d> invalid all PPB erase command %04X\n", p->n, value);
@@ -877,7 +892,7 @@ static bool cfi_amd_command_set_write(CFIAmdPart *ap, uint32_t offset, uint16_t 
             break;
     }
 
-    switch (value) {
+    switch (command) {
         case CFI_AMD_CMD_COMMAND_SET_EXIT:
             ap->pending = CFI_AMD_PENDING_COMMAND_SET_EXIT;
             return true;
@@ -904,7 +919,7 @@ static bool cfi_amd_command_set_write(CFIAmdPart *ap, uint32_t offset, uint16_t 
     }
 }
 
-static bool cfi_amd_unlock_bypass_write(CFIAmdPart *ap, uint16_t value) {
+static bool cfi_amd_unlock_bypass_write(CFIAmdPart *ap, uint8_t value) {
     CFIAmdState *chip_state = ap->parent.flash->cmdset_state;
 
     switch (value) {
@@ -921,7 +936,23 @@ static bool cfi_amd_unlock_bypass_write(CFIAmdPart *ap, uint16_t value) {
     }
 }
 
-static void cfi_amd_unlocked_command(CFIAmdPart *ap, uint32_t offset, uint16_t value) {
+static bool cfi_amd_has_command(const CFIAmdState *chip_state, uint8_t command) {
+    switch (command) {
+        case CFI_AMD_CMD_DYB_ENTRY:
+        case CFI_AMD_CMD_PPB_ENTRY:
+        case CFI_AMD_CMD_GLOBAL_PPB_LOCK_ENTRY:
+        case CFI_AMD_CMD_LOCK_REGISTER_ENTRY:
+        case CFI_AMD_CMD_PASSWORD_PROTECTION_ENTRY:
+            return chip_state->has_advanced_protection;
+
+        case CFI_AMD_CMD_READ_CONFIGURATION_REGISTER:
+        case CFI_AMD_CMD_SET_CONFIGURATION_REGISTER:
+            return chip_state->has_burst_mode;
+    }
+    return true;
+}
+
+static void cfi_amd_unlocked_command(CFIAmdPart *ap, uint32_t offset, uint8_t value) {
     CFIFlashPart *p = &ap->parent;
     CFIFlashState *flash = p->flash;
     CFIAmdState *chip_state = flash->cmdset_state;
@@ -959,6 +990,10 @@ static void cfi_amd_unlocked_command(CFIAmdPart *ap, uint32_t offset, uint16_t v
     if (!at_unlock1_addr) {
         DEBUG_LOG(&flash->dbg, "<%d> command %04X at %08X: wrong unlock address, ignored\n", p->n, value,
             flash->offset + offset);
+        return;
+    }
+    if (!cfi_amd_has_command(chip_state, value)) {
+        DEBUG_GUEST_ERROR(&flash->dbg, "<%d> the chip has no command %04X\n", p->n, value);
         return;
     }
 
@@ -1031,7 +1066,7 @@ static void cfi_amd_unlocked_command(CFIAmdPart *ap, uint32_t offset, uint16_t v
     }
 }
 
-static bool cfi_amd_unlock_cycle(CFIAmdState *chip_state, uint32_t offset, uint16_t value) {
+static bool cfi_amd_unlock_cycle(CFIAmdState *chip_state, uint32_t offset, uint8_t value) {
     switch (chip_state->unlock_cycles) {
         case 0:
             if (value == CFI_AMD_CMD_UNLOCK1 && cfi_amd_unlock_addr_is(chip_state, offset, CFI_AMD_UNLOCK1_ADDR)) {
@@ -1059,11 +1094,12 @@ static void cfi_amd_write(CFIFlashPart *p, uint32_t offset, uint64_t value64, ui
     CFIAmdState *chip_state = flash->cmdset_state;
     uint16_t value = value64;
 
-    if (size != 2) {
-        DEBUG_GUEST_ERROR(&flash->dbg, "<%d> %u-byte write %08"PRIX64" at %08X\n", p->n, size, value64,
-            flash->offset + offset);
-        return;
+    /* The chip has no byte select pins, and the bus controller repeats a byte on both halves of the bus. */
+    if (size == 1) {
+        value = (value << 8) | value;
+        offset &= ~1;
     }
+    uint8_t command = value;
 
     CFIFlashPart *busy = cfi_flash_find_busy_part(flash);
     if (busy && busy != p) {
@@ -1075,7 +1111,7 @@ static void cfi_amd_write(CFIFlashPart *p, uint32_t offset, uint64_t value64, ui
         case CFI_AMD_OPERATION_PROGRAM:
         case CFI_AMD_OPERATION_ARRAY_PROGRAM:
         case CFI_AMD_OPERATION_PROGRAM_FAILING:
-            if (value == CFI_AMD_CMD_PROGRAM_SUSPEND && chip_state->program_suspend) {
+            if (command == CFI_AMD_CMD_PROGRAM_SUSPEND && chip_state->program_suspend) {
                 cfi_operation_suspend(p);
             } else {
                 cfi_flash_violation(flash, "<%d> write %04X during program ignored", p->n, value);
@@ -1083,7 +1119,7 @@ static void cfi_amd_write(CFIFlashPart *p, uint32_t offset, uint64_t value64, ui
             return;
 
         case CFI_AMD_OPERATION_ERASE:
-            if (value == CFI_AMD_CMD_ERASE_SUSPEND && chip_state->erase_suspend && !ap->chip_erase) {
+            if (command == CFI_AMD_CMD_ERASE_SUSPEND && chip_state->erase_suspend && !ap->chip_erase) {
                 ap->erase_window_end_ns = 0;
                 cfi_operation_suspend(p);
             } else if (cfi_amd_erase_window_is_open(ap)) {
@@ -1096,7 +1132,7 @@ static void cfi_amd_write(CFIFlashPart *p, uint32_t offset, uint64_t value64, ui
         case CFI_AMD_OPERATION_PROGRAM_FAILED:
         case CFI_AMD_OPERATION_ERASE_FAILED:
             chip_state->program_setup = false;
-            if (value == CFI_AMD_CMD_RESET) {
+            if (command == CFI_AMD_CMD_RESET) {
                 ap->operation = CFI_AMD_OPERATION_NONE;
                 cfi_amd_set_mode(ap, CFI_AMD_MODE_READ_ARRAY);
             }
@@ -1121,7 +1157,7 @@ static void cfi_amd_write(CFIFlashPart *p, uint32_t offset, uint64_t value64, ui
             return;
 
         case CFI_AMD_PENDING_COMMAND_SET_EXIT:
-            if (value == CFI_AMD_CMD_COMMAND_SET_EXIT_CONFIRM) {
+            if (command == CFI_AMD_CMD_COMMAND_SET_EXIT_CONFIRM) {
                 cfi_amd_set_mode(ap, CFI_AMD_MODE_READ_ARRAY);
             } else {
                 ap->pending = CFI_AMD_PENDING_NONE;
@@ -1136,7 +1172,7 @@ static void cfi_amd_write(CFIFlashPart *p, uint32_t offset, uint64_t value64, ui
 
         case CFI_AMD_PENDING_UNLOCK_BYPASS_RESET:
             ap->pending = CFI_AMD_PENDING_NONE;
-            if (value == CFI_AMD_CMD_UNLOCK_BYPASS_RESET_CONFIRM) {
+            if (command == CFI_AMD_CMD_UNLOCK_BYPASS_RESET_CONFIRM) {
                 DEBUG_LOG(&flash->dbg, "<%d> unlock bypass reset\n", p->n);
                 ap->unlock_bypass = false;
             }
@@ -1174,23 +1210,23 @@ static void cfi_amd_write(CFIFlashPart *p, uint32_t offset, uint64_t value64, ui
     }
 
     bool query_allowed = ap->mode == CFI_AMD_MODE_READ_ARRAY || ap->mode == CFI_AMD_MODE_AUTOSELECT;
-    bool query_command = value == CFI_AMD_CMD_CFI_QUERY &&
-        cfi_amd_unlock_addr_is(chip_state, offset, CFI_AMD_UNLOCK1_ADDR);
+    bool query_command = command == CFI_AMD_CMD_CFI_QUERY &&
+        (((offset >> 1) ^ CFI_AMD_UNLOCK1_ADDR) & chip_state->query_addr_mask) == 0;
     if (query_command && query_allowed) {
         cfi_amd_set_mode(ap, CFI_AMD_MODE_CFI_QUERY);
         return;
     }
-    if (value == CFI_AMD_CMD_PROGRAM_RESUME && p->program.is_suspended) {
+    if (command == CFI_AMD_CMD_PROGRAM_RESUME && p->program.is_suspended) {
         cfi_amd_program_resume(ap);
         return;
     }
-    if (value == CFI_AMD_CMD_ERASE_RESUME && p->erase.is_suspended) {
+    if (command == CFI_AMD_CMD_ERASE_RESUME && p->erase.is_suspended) {
         cfi_amd_erase_resume(ap);
         return;
     }
 
     bool identification_mode = ap->mode == CFI_AMD_MODE_AUTOSELECT || ap->mode == CFI_AMD_MODE_CFI_QUERY;
-    bool resets_mode = value == CFI_AMD_CMD_RESET && ap->mode != CFI_AMD_MODE_SECSI_SECTOR;
+    bool resets_mode = command == CFI_AMD_CMD_RESET && ap->mode != CFI_AMD_MODE_SECSI_SECTOR;
     if (identification_mode || resets_mode) {
         DEBUG_LOG(&flash->dbg, "<%d> write %04X at %08X returns to read array\n", p->n, value, flash->offset + offset);
         cfi_amd_set_mode(ap, CFI_AMD_MODE_READ_ARRAY);
@@ -1273,14 +1309,27 @@ static bool cfi_amd_decode_pri(CFIFlashState *flash) {
     r.pos = CFI_AMD_PRI_UNLOCK_AND_TECHNOLOGY;
     uint32_t unlock_and_technology = cfi_query_read_le(&r, 1);
     uint32_t erase_suspend = cfi_query_read_le(&r, 1);
+    r.pos = CFI_AMD_PRI_PROTECTION_SCHEME;
+    uint32_t protection_scheme = cfi_query_read_le(&r, 1);
+    r.pos = CFI_AMD_PRI_BURST_MODE;
+    uint32_t burst_mode = cfi_query_read_le(&r, 1);
+    r.pos = CFI_AMD_PRI_PROGRAM_SUSPEND;
+    uint32_t program_suspend = cfi_query_read_le(&r, 1);
     if (r.overrun) {
         cfi_flash_error(flash, "truncated PRI");
         return false;
     }
     CFIAmdState *chip_state = g_new0(CFIAmdState, 1);
-    chip_state->address_sensitive_unlock = (unlock_and_technology & CFI_AMD_PRI_ADDRESS_INSENSITIVE_UNLOCK) == 0;
+    if ((unlock_and_technology & CFI_AMD_PRI_ADDRESS_INSENSITIVE_UNLOCK) == 0) {
+        bool is_pri_1_3 = version == CFI_AMD_PRI_VERSION_1_3;
+        chip_state->unlock_addr_mask = is_pri_1_3 ? CFI_AMD_PRI_1_3_UNLOCK_ADDR_MASK : CFI_AMD_UNLOCK_ADDR_MASK;
+        chip_state->query_addr_mask = is_pri_1_3 ? CFI_AMD_PRI_1_3_QUERY_ADDR_MASK : CFI_AMD_UNLOCK_ADDR_MASK;
+    }
     chip_state->erase_suspend = erase_suspend != 0;
     chip_state->program_in_erase_suspend = erase_suspend == CFI_AMD_PRI_ERASE_SUSPEND_PROGRAM;
+    chip_state->program_suspend = program_suspend != 0;
+    chip_state->has_advanced_protection = protection_scheme == CFI_AMD_PRI_ADVANCED_PROTECTION;
+    chip_state->has_burst_mode = burst_mode != 0;
     chip_state->lock_register = UINT16_MAX;
     bool is_customer_locked = flash->otp_locked == ON_OFF_AUTO_AUTO ?
         (chip->indicator_bits & CFI_AMD_INDICATOR_CUSTOMER_LOCKED) != 0 : flash->otp_locked == ON_OFF_AUTO_ON;
@@ -1290,8 +1339,6 @@ static bool cfi_amd_decode_pri(CFIFlashState *flash) {
     flash->cmdset_state = chip_state;
 
     if (version == CFI_AMD_PRI_VERSION_1_4) {
-        r.pos = CFI_AMD_PRI_PROGRAM_SUSPEND;
-        chip_state->program_suspend = cfi_query_read_le(&r, 1) != 0;
         r.pos = CFI_AMD_PRI_SECSI_SECTOR_SIZE;
         uint32_t secsi_region_shift = cfi_query_read_le(&r, 1);
         if (secsi_region_shift >= 16) {
@@ -1308,6 +1355,11 @@ static bool cfi_amd_decode_pri(CFIFlashState *flash) {
         r.pos = CFI_AMD_PRI_BANK_ORGANIZATION;
         return cfi_amd_add_banks(flash, &r);
     }
+    flash->otp0 = (CFIFlashOtp) {
+        .addr = 0,
+        .size = CFI_AMD_PRI_1_3_SECSI_SIZE,
+        .factory_size = CFI_AMD_PRI_1_3_SECSI_SIZE,
+    };
     flash->chip_parts = g_new(CFIFlashChipPart, 1);
     flash->chip_parts[0] = (CFIFlashChipPart) { 0, flash->size, flash->cfi_erase_regions, flash->cfi_erase_regions_n };
     flash->chip_parts_n = 1;
