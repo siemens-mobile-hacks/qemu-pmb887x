@@ -66,6 +66,14 @@ static const C166ChipConstant pmb7850_constants[] = {
     { "KEYPAD.ID",      0xEF18, 0xA801 },
     { "SCCU.ID",        0xEF88, 0xAC01 },
     { "CGU.ID",         0xEFC8, 0xAE01 },
+    { "AFC.ID",         0xEF08, 0xA701 },
+    { "SIM.ID",         0xEF48, 0xAB02 },
+    { "I2C.ID",         0xEC08, 0xA300 },
+    { "GEA.ID",         0xEC48, 0xA401 },
+    { "LPSA.ID",        0xED08, 0xA100 },
+    { "SSC.ID",         0xF044, 0x4503 },
+    { "CAPCOM1.ID",     0xFFEC, 0x5001 },
+    { "CAPCOM2.ID",     0xFFEE, 0x5001 },
     { "SCU.EMU_ID",     0xF074, 0x5145 },
 };
 
@@ -262,8 +270,11 @@ static const C166ChipMmio pmb7850_pec_mmio[] = {
 static const int pmb7850_pec_irqs[] = { 76 };
 
 static const C166ChipMmio pmb7850_port_mmio[] = {
+    { 0x009C,   0xF09C },
     { 0x0024,   0xF124 },
     { 0x0026,   0xF126 },
+    { 0x002C,   0xF12C },
+    { 0x002E,   0xF12E },
     { 0x0030,   0xF130 },
     { 0x0032,   0xF132 },
     { 0x0034,   0xF134 },
@@ -272,6 +283,8 @@ static const C166ChipMmio pmb7850_port_mmio[] = {
     { 0x0EC6,   0xFFC6 },
     { 0x0EC8,   0xFFC8 },
     { 0x0ECA,   0xFFCA },
+    { 0x0ECC,   0xFFCC },
+    { 0x0ECE,   0xFFCE },
     { 0x0ED0,   0xFFD0 },
     { 0x0ED2,   0xFFD2 },
     { 0x0ED4,   0xFFD4 },
@@ -331,6 +344,8 @@ static const C166ChipModule pmb7850_modules[] = {
 
 static const C166ChipPad pmb7850_pads[] = {
     { "P4_1" },
+    { "P6_12" },
+    { "P6_13" },
     { "P7_3" },
     { "P7_4" },
 };

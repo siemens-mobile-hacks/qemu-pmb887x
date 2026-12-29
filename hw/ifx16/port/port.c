@@ -18,6 +18,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(Pmb7850Port, PMB7850_PORT)
 #define PORT_FUNCTION_DATA 0
 #define PORT_FUNCTION_INPUT 1
 
+/* Measured after the boot ROM, which does not write the register: P6.12-P6.14 start with the function 1. */
+#define P6ALT0_RESET_VALUE 0x7000
+
 typedef struct PortState {
     uint16_t data;
     uint16_t direction;
@@ -32,6 +35,7 @@ struct Pmb7850Port {
     qemu_irq data_outputs[PIN_COUNT];
     qemu_irq first_functions[PIN_COUNT];
     PortState ports[PORT_COUNT];
+    uint16_t open_drain;
 };
 
 static int port_get_function(const PortState *port, int bit) {
@@ -110,6 +114,8 @@ static int find_control_port(uint32_t offset) {
         case PORT_DP4:
             return 4;
         case PORT_DP6:
+        case PORT_P6ALT0:
+        case PORT_P6ALT1:
             return 6;
         case PORT_DP7:
         case PORT_P7ALT0:
@@ -126,10 +132,12 @@ static int find_control_port(uint32_t offset) {
 static uint16_t *find_control(PortState *port, uint32_t offset) {
     switch (offset) {
         case PORT_P3ALT0:
+        case PORT_P6ALT0:
         case PORT_P7ALT0:
         case PORT_P8ALT0:
             return &port->function[0];
         case PORT_P3ALT1:
+        case PORT_P6ALT1:
         case PORT_P7ALT1:
         case PORT_P8ALT1:
             return &port->function[1];
@@ -139,8 +147,10 @@ static uint16_t *find_control(PortState *port, uint32_t offset) {
 
 static uint32_t port_read(Ifx16Module *module, uint32_t offset) {
     Pmb7850Port *p = PMB7850_PORT(module);
-    int data_port = find_data_port(offset);
+    if (offset == PORT_PADOD)
+        return p->open_drain;
 
+    int data_port = find_data_port(offset);
     if (data_port >= 0)
         return port_read_pins(p, data_port);
 
@@ -150,6 +160,11 @@ static uint32_t port_read(Ifx16Module *module, uint32_t offset) {
 
 static void port_write(Ifx16Module *module, uint32_t offset, uint32_t value) {
     Pmb7850Port *p = PMB7850_PORT(module);
+    if (offset == PORT_PADOD) {
+        p->open_drain = value;
+        return;
+    }
+
     int data_port = find_data_port(offset);
     int index = data_port >= 0 ? data_port : find_control_port(offset);
 
@@ -175,6 +190,8 @@ static void port_reset_hold(Object *obj, ResetType _type) {
     Pmb7850Port *p = PMB7850_PORT(obj);
 
     memset(p->ports, 0, sizeof(p->ports));
+    p->ports[6].function[0] = P6ALT0_RESET_VALUE;
+    p->open_drain = 0;
     port_update_all(p);
 }
 
@@ -215,11 +232,12 @@ static const VMStateDescription vmstate_port_state = {
 
 static const VMStateDescription vmstate_port = {
     .name = TYPE_PMB7850_PORT,
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
     .post_load = port_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_STRUCT_ARRAY(ports, Pmb7850Port, PORT_COUNT, 1, vmstate_port_state, PortState),
+        VMSTATE_UINT16(open_drain, Pmb7850Port),
         VMSTATE_END_OF_LIST()
     }
 };
