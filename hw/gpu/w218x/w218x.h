@@ -874,6 +874,7 @@ struct W218xState {
     qemu_irq int0b_out;
     int int0b_level;
     QEMUTimer int0b_timer;
+    qemu_irq int1b_out;
     W218xLcdPads lcd_pads;
     W218xGpio gpio;
     W218xScan scan;

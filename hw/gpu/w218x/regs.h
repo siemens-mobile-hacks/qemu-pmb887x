@@ -81,7 +81,7 @@
 #define W218X_CIF_CNTL_EN_WAIT_TIMEOUT_SHIFT                            18
 #define W218X_CIF_CNTL_EN_ONE_CLK_SETUP_BEFORE_WAIT                     BIT(19)                  // Marvin map; writable on the W2182
 #define W218X_CIF_CNTL_EN_ONE_CLK_SETUP_BEFORE_WAIT_SHIFT               19
-#define W218X_CIF_CNTL_INTERRUPT_ACTIVE_HIGH                            BIT(20)                  // A pending interrupt drives the pin high instead of low; the idle pin is released (ati-irq)
+#define W218X_CIF_CNTL_INTERRUPT_ACTIVE_HIGH                            BIT(20)                  // A pending interrupt drives the pin high instead of low; the idle pin is released without CIF_WRITE_DBG.INT0_ALWAYS_DRIVEN (ati-irq)
 #define W218X_CIF_CNTL_INTERRUPT_ACTIVE_HIGH_SHIFT                      20
 #define W218X_CIF_CNTL_EN_OVERWRITE_STRAPS                              BIT(21)                  // Marvin map; writable on the W2182
 #define W218X_CIF_CNTL_EN_OVERWRITE_STRAPS_SHIFT                        21
@@ -135,7 +135,7 @@
 #define W218X_CIF_IO_INTB_SP_SHIFT                                      22
 #define W218X_CIF_IO_INTB_SN                                            MAKE_64BIT_MASK(26, 4)   // Marvin map; writable on the W2182
 #define W218X_CIF_IO_INTB_SN_SHIFT                                      26
-#define W218X_CIF_IO_EN_INTB_PD                                         BIT(30)                  // Pull the released interrupt pin down (ati-irq)
+#define W218X_CIF_IO_EN_INTB_PD                                         BIT(30)                  // Pull the released MM_INT0 pin down, only with INTERRUPT_ACTIVE_HIGH (ati-irq)
 #define W218X_CIF_IO_EN_INTB_PD_SHIFT                                   30
 #define W218X_CIF_IO_DIS_IO_PD_CNTL                                     BIT(31)                  // Marvin map; writable on the W2182
 #define W218X_CIF_IO_DIS_IO_PD_CNTL_SHIFT                               31
@@ -255,8 +255,12 @@
 #define W218X_CIF_WRITE_DBG_DIS_PC_FLPEN_SHIFT                          26
 #define W218X_CIF_WRITE_DBG_CIF_WRITE_DBG_REZERVED_27                   BIT(27)                  // Marvin map; writable on the W2182
 #define W218X_CIF_WRITE_DBG_CIF_WRITE_DBG_REZERVED_27_SHIFT             27
-#define W218X_CIF_WRITE_DBG_CIF_SPARE_3                                 MAKE_64BIT_MASK(28, 3)   // Marvin map; writable on the W2182
-#define W218X_CIF_WRITE_DBG_CIF_SPARE_3_SHIFT                           28
+#define W218X_CIF_WRITE_DBG_INT0_ALWAYS_DRIVEN                          BIT(28)                  // The idle MM_INT0 pin is driven to its inactive level instead of released, while INTB_OE is set (ati-irq)
+#define W218X_CIF_WRITE_DBG_INT0_ALWAYS_DRIVEN_SHIFT                    28
+#define W218X_CIF_WRITE_DBG_INT1_ALWAYS_DRIVEN                          BIT(29)                  // The same for MM_INT1 and INT1_OE (ati-irq)
+#define W218X_CIF_WRITE_DBG_INT1_ALWAYS_DRIVEN_SHIFT                    29
+#define W218X_CIF_WRITE_DBG_CIF_SPARE_3                                 BIT(30)                  // Upper bit of the Marvin field CIF_SPARE_3; writable on the W2182
+#define W218X_CIF_WRITE_DBG_CIF_SPARE_3_SHIFT                           30
 #define W218X_CIF_WRITE_DBG_MUX_DBG_BUS                                 BIT(31)                  // Marvin map; writable on the W2182
 #define W218X_CIF_WRITE_DBG_MUX_DBG_BUS_SHIFT                           31
 
@@ -384,8 +388,8 @@
 #define W218X_CIF_CNTL_DBG_UNK20_SHIFT                                  20
 #define W218X_CIF_CNTL_DBG_INT1_OE                                      BIT(21)                  // Drive the MM_INT1 pin (ati_initialize_interrupt_manager, srmintmgr.cpp)
 #define W218X_CIF_CNTL_DBG_INT1_OE_SHIFT                                21
-#define W218X_CIF_CNTL_DBG_UNK22                                        BIT(22)                  // Writable, reset 0
-#define W218X_CIF_CNTL_DBG_UNK22_SHIFT                                  22
+#define W218X_CIF_CNTL_DBG_EN_INT1_PD                                   BIT(22)                  // Pull the released MM_INT1 pin down, only with INT1_ACTIVE_HIGH (ati-irq)
+#define W218X_CIF_CNTL_DBG_EN_INT1_PD_SHIFT                             22
 #define W218X_CIF_CNTL_DBG_INT1_ACTIVE_HIGH                             BIT(23)                  // MM_INT1 active high; the OEM polarity of CIF_CNTL.INTERRUPT_ACTIVE_HIGH
 #define W218X_CIF_CNTL_DBG_INT1_ACTIVE_HIGH_SHIFT                       23
 #define W218X_CIF_CNTL_DBG_UNK24                                        BIT(24)                  // Writable, reset 0

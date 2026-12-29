@@ -141,6 +141,8 @@ static const DebugRegField w218x_cif_write_dbg_fields[] = {
     { "CIF_SPARE_2",                        W218X_CIF_WRITE_DBG_CIF_SPARE_2,                        W218X_CIF_WRITE_DBG_CIF_SPARE_2_SHIFT,                          NULL,   0 },
     { "DIS_PC_FLPEN",                       W218X_CIF_WRITE_DBG_DIS_PC_FLPEN,                       W218X_CIF_WRITE_DBG_DIS_PC_FLPEN_SHIFT,                         NULL,   0 },
     { "CIF_WRITE_DBG_REZERVED_27",          W218X_CIF_WRITE_DBG_CIF_WRITE_DBG_REZERVED_27,          W218X_CIF_WRITE_DBG_CIF_WRITE_DBG_REZERVED_27_SHIFT,            NULL,   0 },
+    { "INT0_ALWAYS_DRIVEN",                 W218X_CIF_WRITE_DBG_INT0_ALWAYS_DRIVEN,                 W218X_CIF_WRITE_DBG_INT0_ALWAYS_DRIVEN_SHIFT,                   NULL,   0 },
+    { "INT1_ALWAYS_DRIVEN",                 W218X_CIF_WRITE_DBG_INT1_ALWAYS_DRIVEN,                 W218X_CIF_WRITE_DBG_INT1_ALWAYS_DRIVEN_SHIFT,                   NULL,   0 },
     { "CIF_SPARE_3",                        W218X_CIF_WRITE_DBG_CIF_SPARE_3,                        W218X_CIF_WRITE_DBG_CIF_SPARE_3_SHIFT,                          NULL,   0 },
     { "MUX_DBG_BUS",                        W218X_CIF_WRITE_DBG_MUX_DBG_BUS,                        W218X_CIF_WRITE_DBG_MUX_DBG_BUS_SHIFT,                          NULL,   0 },
 };
@@ -213,7 +215,7 @@ static const DebugRegField w218x_cif_cntl_dbg_fields[] = {
     { "EN_LT_ENDIAN_DW_ACCESS_TO_IND_ADDR",     W218X_CIF_CNTL_DBG_EN_LT_ENDIAN_DW_ACCESS_TO_IND_ADDR,      W218X_CIF_CNTL_DBG_EN_LT_ENDIAN_DW_ACCESS_TO_IND_ADDR_SHIFT,        NULL,   0 },
     { "UNK20",                                  W218X_CIF_CNTL_DBG_UNK20,                                   W218X_CIF_CNTL_DBG_UNK20_SHIFT,                                     NULL,   0 },
     { "INT1_OE",                                W218X_CIF_CNTL_DBG_INT1_OE,                                 W218X_CIF_CNTL_DBG_INT1_OE_SHIFT,                                   NULL,   0 },
-    { "UNK22",                                  W218X_CIF_CNTL_DBG_UNK22,                                   W218X_CIF_CNTL_DBG_UNK22_SHIFT,                                     NULL,   0 },
+    { "EN_INT1_PD",                             W218X_CIF_CNTL_DBG_EN_INT1_PD,                              W218X_CIF_CNTL_DBG_EN_INT1_PD_SHIFT,                                NULL,   0 },
     { "INT1_ACTIVE_HIGH",                       W218X_CIF_CNTL_DBG_INT1_ACTIVE_HIGH,                        W218X_CIF_CNTL_DBG_INT1_ACTIVE_HIGH_SHIFT,                          NULL,   0 },
     { "UNK24",                                  W218X_CIF_CNTL_DBG_UNK24,                                   W218X_CIF_CNTL_DBG_UNK24_SHIFT,                                     NULL,   0 },
     { "DIS_WAITB_IN_4BIT",                      W218X_CIF_CNTL_DBG_DIS_WAITB_IN_4BIT,                       W218X_CIF_CNTL_DBG_DIS_WAITB_IN_4BIT_SHIFT,                         NULL,   0 },

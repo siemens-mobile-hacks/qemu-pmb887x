@@ -472,12 +472,14 @@ void w218x_irq_update(W218xState *s) {
     uint32_t cif_cntl = s->mm[W218X_CIF_CNTL / 4];
     uint32_t status = s->mm[W218X_GEN_INT_STATUS / 4] & ~w218x_get_masked_interrupts(s);
     uint32_t pending = status & s->mm[W218X_GEN_INT_CNTL / 4];
+    bool is_active_high = cif_cntl & W218X_CIF_CNTL_INTERRUPT_ACTIVE_HIGH;
+    bool is_always_driven = s->mm[W218X_CIF_WRITE_DBG / 4] & W218X_CIF_WRITE_DBG_INT0_ALWAYS_DRIVEN;
     int level = PIN_NET_LEAK_LOW;
 
     w218x_handle_pending_interrupts(s, pending);
-    if (pending && (cif_cntl & W218X_CIF_CNTL_INTB_OE)) {
-        level = (cif_cntl & W218X_CIF_CNTL_INTERRUPT_ACTIVE_HIGH) ? PIN_NET_HIGH : PIN_NET_LOW;
-    } else if (s->mm[W218X_CIF_IO / 4] & W218X_CIF_IO_EN_INTB_PD) {
+    if ((pending || is_always_driven) && (cif_cntl & W218X_CIF_CNTL_INTB_OE)) {
+        level = (pending != 0) == is_active_high ? PIN_NET_HIGH : PIN_NET_LOW;
+    } else if (is_active_high && (s->mm[W218X_CIF_IO / 4] & W218X_CIF_IO_EN_INTB_PD)) {
         level = PIN_NET_WEAK_LOW;
     } else if (s->int0b_level == PIN_NET_HIGH) {
         level = PIN_NET_RELEASED;
@@ -489,6 +491,21 @@ void w218x_irq_update(W218xState *s) {
         timer_del(&s->int0b_timer);
     s->int0b_level = level;
     qemu_set_irq(s->int0b_out, level);
+}
+
+/* Measured on a W2182: no source of GEN_INT_STATUS reaches INT1B, so the pin is always idle. */
+static void w218x_update_int1b(W218xState *s) {
+    uint32_t control = s->mm[W218X_CIF_CNTL_DBG / 4];
+    bool is_active_high = control & W218X_CIF_CNTL_DBG_INT1_ACTIVE_HIGH;
+    bool is_always_driven = s->mm[W218X_CIF_WRITE_DBG / 4] & W218X_CIF_WRITE_DBG_INT1_ALWAYS_DRIVEN;
+    int level = PIN_NET_RELEASED;
+
+    if (is_always_driven && (control & W218X_CIF_CNTL_DBG_INT1_OE)) {
+        level = is_active_high ? PIN_NET_LOW : PIN_NET_HIGH;
+    } else if (is_active_high && (control & W218X_CIF_CNTL_DBG_EN_INT1_PD)) {
+        level = PIN_NET_WEAK_LOW;
+    }
+    qemu_set_irq(s->int1b_out, level);
 }
 
 static void w218x_handle_dsp_interrupt(void *opaque, int dsp, int level) {
@@ -862,8 +879,14 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
                 w218x_image_path_start(s);
             break;
 
+        case W218X_CIF_WRITE_DBG:
+            w218x_irq_update(s);
+            w218x_update_int1b(s);
+            break;
+
         case W218X_CIF_CNTL_DBG:
             w218x_cp_update_write_counter(s);
+            w218x_update_int1b(s);
             break;
 
         case W218X_CP_RB_BASE:
@@ -1404,6 +1427,7 @@ static void w218x_reset_registers(W218xState *s) {
     w218x_layers_reset(s);
     w218x_clock_update(s);
     w218x_irq_update(s);
+    w218x_update_int1b(s);
     w218x_memory_update(s);
     for (int i = 0; i < W218X_DSPS; i++)
         device_cold_reset(DEVICE(s->dsps[i]));
@@ -1755,6 +1779,7 @@ static void w218x_init(Object *obj) {
 
     qdev_init_gpio_in_named(dev, w218x_handle_resetb, "RESETB", 1);
     qdev_init_gpio_out_named(dev, &s->int0b_out, "INT0B", 1);
+    qdev_init_gpio_out_named(dev, &s->int1b_out, "INT1B", 1);
     timer_init_ns(&s->int0b_timer, QEMU_CLOCK_VIRTUAL, w218x_handle_int0b_discharged, s);
     w218x_lcd_pads_init(s);
     w218x_init_host(s, dev);
