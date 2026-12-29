@@ -1761,7 +1761,13 @@ static bool trans_SCXT_ri(DisasContext *ctx, arg_SCXT_ri *a) {
 }
 
 static bool trans_SCXT_rm(DisasContext *ctx, arg_SCXT_rm *a) {
-    return switch_context(ctx, a->r, load_direct_operand(ctx, extend_address(ctx, a->mem), false));
+    TCGv_i32 addr = extend_address(ctx, a->mem);
+    TCGv_i32 value = load_direct_operand(ctx, addr, false);
+
+    /* Measured: SP is read after the push, contrary to the manual and unlike any other word. */
+    if ((a->mem & 0x3FFF) == (SP_ADDR & 0x3FFF))
+        tcg_gen_movcond_i32(TCG_COND_EQ, value, addr, tcg_constant_i32(SP_ADDR), offset_sp(-2), value);
+    return switch_context(ctx, a->r, value);
 }
 
 static bool trans_PUSH(DisasContext *ctx, arg_PUSH *a) {
