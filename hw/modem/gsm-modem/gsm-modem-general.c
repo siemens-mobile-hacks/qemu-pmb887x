@@ -4,7 +4,7 @@
 #include "qemu/cutils.h"
 #include "system/rtc.h"
 
-#include "hw/modem/gsm-modem.h"
+#include "gsm-modem-internal.h"
 
 #define GSM_EF_AD 0x6FAD
 #define GSM_EF_SPN 0x6F46
@@ -696,6 +696,10 @@ void gsm_modem_get_local_time(GsmModem *s, struct tm *tm) {
     qemu_get_timedate(tm, s->clock_offset_s);
 }
 
+void gsm_modem_set_local_time(GsmModem *s, struct tm *tm) {
+    s->clock_offset_s = qemu_timedate_diff(tm);
+}
+
 /* 3GPP TS 27.007 section 8.15: <time> is "yy/MM/dd,hh:mm:ss" and the time zone "+zz" or "-zz" in quarter hours. */
 static bool gsm_modem_parse_time(const char *text, struct tm *tm, int *zone_quarters) {
     unsigned year, month, day, hour, minute, second, zone;
@@ -741,7 +745,7 @@ static AtResult coroutine_fn gsm_handle_cclk(GsmModemChannel *channel, const AtC
             if (!at_args_parse(&args, command->args) || !at_args_has(&args, 0) ||
                 !gsm_modem_parse_time(at_args_get_string(&args, 0), &tm, &zone))
                 return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
-            s->clock_offset_s = qemu_timedate_diff(&tm);
+            gsm_modem_set_local_time(s, &tm);
             s->time_zone_quarters = zone;
             return at_ok();
     }

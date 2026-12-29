@@ -4,9 +4,9 @@
 #include "qemu/cutils.h"
 #include "qemu/main-loop.h"
 
-#include "hw/modem/gsm-modem.h"
+#include "gsm-modem-internal.h"
 
-/* 3GPP TS 27.007 section 10.1.1: +CGDCONT reaches the contexts after the Siemens default context 0. */
+/* 3GPP TS 27.007 section 10.1.1: <cid> from 1, <d_comp> 0 to 2 and <h_comp> 0 to 3 of +CGDCONT. */
 #define GSM_CGDCONT_FIRST_CID 1
 #define GSM_CGDCONT_D_COMP_MAX 2
 #define GSM_CGDCONT_H_COMP_MAX 3
@@ -98,20 +98,16 @@ void gsm_modem_report_gprs_registration(GsmModem *s) {
     }
 }
 
-/*
- * 3GPP TS 27.007 section 10.1.1 and R75 AT^SGDCONT: a <cid> alone undefines the context; R75 AT^SGDCONT has no
- * compression and reports 0 for it.
- */
+/* 3GPP TS 27.007 section 10.1.1: a <cid> alone undefines the context. */
 AtResult coroutine_fn gsm_modem_handle_pdp_context(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *response,
-    size_t first_cid
+    size_t first_cid,
+    long d_comp_max,
+    long h_comp_max
 ) {
     GsmModem *s = channel->modem;
-    bool is_siemens = first_cid < GSM_CGDCONT_FIRST_CID;
-    long d_comp_max = is_siemens ? 0 : GSM_CGDCONT_D_COMP_MAX;
-    long h_comp_max = is_siemens ? 0 : GSM_CGDCONT_H_COMP_MAX;
     AtArgs args;
     long cid, d_comp, h_comp;
     size_t type;
@@ -162,7 +158,8 @@ AtResult coroutine_fn gsm_modem_handle_pdp_context(
 }
 
 static AtResult coroutine_fn gsm_handle_cgdcont(GsmModemChannel *channel, const AtCommand *command, GString *response) {
-    return gsm_modem_handle_pdp_context(channel, command, response, GSM_CGDCONT_FIRST_CID);
+    return gsm_modem_handle_pdp_context(channel, command, response, GSM_CGDCONT_FIRST_CID, GSM_CGDCONT_D_COMP_MAX,
+        GSM_CGDCONT_H_COMP_MAX);
 }
 
 /* 3GPP TS 27.007 sections 10.1.4 and 10.1.5: a <cid> alone undefines the profile; omitted classes are 0, subscribed. */

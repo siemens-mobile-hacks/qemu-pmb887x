@@ -2,7 +2,7 @@
 #include "qemu/osdep.h"
 #include "qemu/cutils.h"
 
-#include "hw/modem/gsm-modem.h"
+#include "gsm-modem-internal.h"
 
 /* GSM 11.11 section 10.5.1: an ADN record ends with 14 bytes after the alpha identifier. */
 #define PB_RECORD_TAIL 14
@@ -47,13 +47,6 @@ static const GsmModemPhonebookInfo gsm_modem_phonebooks[GSM_MODEM_PB_COUNT] = {
     [GSM_MODEM_PB_DC] = { "DC", PB_KIND_ME },
     [GSM_MODEM_PB_MC] = { "MC", PB_KIND_ME },
     [GSM_MODEM_PB_RC] = { "RC", PB_KIND_ME },
-    [GSM_MODEM_PB_BL] = { "BL", PB_KIND_ME },
-    [GSM_MODEM_PB_CD] = { "CD", PB_KIND_ME },
-    [GSM_MODEM_PB_MD] = { "MD", PB_KIND_ME },
-    [GSM_MODEM_PB_MS] = { "MS", PB_KIND_ME },
-    [GSM_MODEM_PB_OW] = { "OW", PB_KIND_ME },
-    [GSM_MODEM_PB_BD] = { "BD", PB_KIND_ME },
-    [GSM_MODEM_PB_MB] = { "MB", PB_KIND_ME },
 };
 
 /*
@@ -62,18 +55,33 @@ static const GsmModemPhonebookInfo gsm_modem_phonebooks[GSM_MODEM_PB_COUNT] = {
  */
 static const char gsm_modem_bcd_digits[] = "0123456789*#p??";
 
-const char *gsm_modem_phonebook_get_name(enum GsmModemPhonebookStorage storage) {
-    return gsm_modem_phonebooks[storage].name;
+const char *gsm_modem_phonebook_get_name(GsmModem *s, size_t storage) {
+    if (storage < GSM_MODEM_PB_COUNT)
+        return gsm_modem_phonebooks[storage].name;
+    return GSM_MODEM_GET_CLASS(s)->vendor_phonebooks[storage - GSM_MODEM_PB_COUNT];
 }
 
-bool gsm_modem_phonebook_find(const char *name, enum GsmModemPhonebookStorage *storage) {
-    for (size_t i = 0; i < GSM_MODEM_PB_COUNT; i++) {
-        if (!g_ascii_strcasecmp(name, gsm_modem_phonebooks[i].name)) {
+bool gsm_modem_phonebook_find(GsmModem *s, const char *name, size_t *storage) {
+    size_t count = GSM_MODEM_PB_COUNT + GSM_MODEM_GET_CLASS(s)->vendor_phonebooks_count;
+
+    for (size_t i = 0; i < count; i++) {
+        if (!g_ascii_strcasecmp(name, gsm_modem_phonebook_get_name(s, i))) {
             *storage = i;
             return true;
         }
     }
     return false;
+}
+
+/* NULL for a book of the SIM. */
+static GsmModemPhonebook *gsm_modem_get_me_phonebook(GsmModem *s, size_t storage) {
+    if (storage >= GSM_MODEM_PB_COUNT)
+        return &s->vendor_phonebooks[storage - GSM_MODEM_PB_COUNT];
+    return gsm_modem_phonebooks[storage].kind == PB_KIND_ME ? &s->me_phonebooks[storage] : NULL;
+}
+
+void gsm_modem_phonebook_clear_vendor(GsmModem *s, size_t index) {
+    s->vendor_phonebooks[index] = (GsmModemPhonebook) { 0 };
 }
 
 static void gsm_modem_decode_adn(const uint8_t *record, size_t record_size, GsmModemPhonebookEntry *entry) {
@@ -144,18 +152,18 @@ static AtResult coroutine_fn gsm_modem_select_phonebook_ef(GsmModem *s, uint16_t
 
 AtResult coroutine_fn gsm_modem_phonebook_get_size(
     GsmModem *s,
-    enum GsmModemPhonebookStorage storage,
+    size_t storage,
     size_t *total,
     size_t *used,
     size_t *text_max
 ) {
-    const GsmModemPhonebookInfo *info = &gsm_modem_phonebooks[storage];
     SimAccessFile file;
 
     *text_max = GSM_MODEM_PHONEBOOK_TEXT_MAX;
-    if (info->kind == PB_KIND_ME) {
+    if (gsm_modem_get_me_phonebook(s, storage)) {
         *total = GSM_MODEM_PHONEBOOK_ENTRIES;
     } else {
+        const GsmModemPhonebookInfo *info = &gsm_modem_phonebooks[storage];
         AtResult result = gsm_modem_select_phonebook_ef(s, info->ef, &file);
         if (result.code != AT_RESULT_OK)
             return result;
@@ -216,18 +224,20 @@ static AtResult coroutine_fn gsm_modem_read_ecc(
 
 AtResult coroutine_fn gsm_modem_phonebook_read(
     GsmModem *s,
-    enum GsmModemPhonebookStorage storage,
+    size_t storage,
     size_t first,
     size_t count,
     GsmModemPhonebookEntry *entries
 ) {
-    const GsmModemPhonebookInfo *info = &gsm_modem_phonebooks[storage];
+    const GsmModemPhonebook *me_phonebook = gsm_modem_get_me_phonebook(s, storage);
     SimAccessFile file;
 
-    if (info->kind == PB_KIND_ME) {
-        memcpy(entries, &s->me_phonebooks[storage].entries[first - 1], count * sizeof(*entries));
+    if (me_phonebook) {
+        memcpy(entries, &me_phonebook->entries[first - 1], count * sizeof(*entries));
         return at_ok();
     }
+
+    const GsmModemPhonebookInfo *info = &gsm_modem_phonebooks[storage];
     if (info->kind == PB_KIND_SIM_ECC)
         return gsm_modem_read_ecc(s, first, count, entries);
 
@@ -247,21 +257,22 @@ AtResult coroutine_fn gsm_modem_phonebook_read(
 
 static AtResult coroutine_fn gsm_modem_phonebook_write(
     GsmModem *s,
-    enum GsmModemPhonebookStorage storage,
+    size_t storage,
     size_t index,
     const GsmModemPhonebookEntry *entry
 ) {
-    const GsmModemPhonebookInfo *info = &gsm_modem_phonebooks[storage];
+    GsmModemPhonebook *me_phonebook = gsm_modem_get_me_phonebook(s, storage);
     uint8_t record[PB_RECORD_MAX];
     SimAccessFile file;
 
-    if (info->is_read_only)
-        return at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
-    if (info->kind == PB_KIND_ME) {
-        s->me_phonebooks[storage].entries[index - 1] = *entry;
+    if (me_phonebook) {
+        me_phonebook->entries[index - 1] = *entry;
         return at_ok();
     }
 
+    const GsmModemPhonebookInfo *info = &gsm_modem_phonebooks[storage];
+    if (info->is_read_only)
+        return at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
     AtResult result = gsm_modem_select_phonebook_ef(s, info->ef, &file);
     if (result.code != AT_RESULT_OK)
         return result;
@@ -290,12 +301,12 @@ void gsm_modem_phonebook_append_entry(
 /* 3GPP TS 27.007 section 8.11: FD needs PIN2, which <passwd> gives. */
 AtResult coroutine_fn gsm_modem_phonebook_select(
     GsmModemChannel *channel,
-    enum GsmModemPhonebookStorage storage,
+    size_t storage,
     const char *password
 ) {
     GsmModem *s = channel->modem;
 
-    if (gsm_modem_phonebooks[storage].needs_pin2 && password) {
+    if (password && storage < GSM_MODEM_PB_COUNT && gsm_modem_phonebooks[storage].needs_pin2) {
         uint16_t sw = sim_access_verify_chv(&s->sim, SIM_CHV2, password);
         if (sw != GSM11_STATUS_SUCCESS)
             return at_cme_error(AT_CME_INCORRECT_PASSWORD);
@@ -309,8 +320,7 @@ static AtResult coroutine_fn gsm_modem_handle_cpbs(
     const AtCommand *command,
     GString *response
 ) {
-    enum GsmModemPhonebookStorage storage;
-    size_t total, used, text_max;
+    size_t storage, total, used, text_max;
     AtArgs args;
 
     if (command->form == AT_FORM_TEST) {
@@ -321,12 +331,13 @@ static AtResult coroutine_fn gsm_modem_handle_cpbs(
         AtResult result = gsm_modem_phonebook_get_size(channel->modem, channel->phonebook, &total, &used, &text_max);
         if (result.code != AT_RESULT_OK)
             return result;
-        g_string_append_printf(response, "+CPBS: \"%s\",%zu,%zu\r\n", gsm_modem_phonebook_get_name(channel->phonebook),
-            used, total);
+        g_string_append_printf(response, "+CPBS: \"%s\",%zu,%zu\r\n",
+            gsm_modem_phonebook_get_name(channel->modem, channel->phonebook), used, total);
         return at_ok();
     }
     if (!at_args_parse(&args, command->args) || !at_args_has(&args, 0) ||
-        !gsm_modem_phonebook_find(at_args_get_string(&args, 0), &storage) || storage > GSM_MODEM_PB_RC)
+        !gsm_modem_phonebook_find(channel->modem, at_args_get_string(&args, 0), &storage) ||
+        storage >= GSM_MODEM_PB_COUNT)
         return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
     return gsm_modem_phonebook_select(channel, storage, at_args_get_string(&args, 1));
 }

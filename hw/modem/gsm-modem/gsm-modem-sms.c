@@ -4,7 +4,7 @@
 #include "qemu/main-loop.h"
 #include "qemu/aio.h"
 
-#include "hw/modem/gsm-modem.h"
+#include "gsm-modem-internal.h"
 
 /* GSM 11.11 sections 10.5.3 to 10.5.6: EF SMS, SMSP, SMSS and CBMI. */
 #define SMS_EF_SMS 0x6F3C

@@ -1,15 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 
-#include "hw/modem/gsm-modem.h"
-#include "system/rtc.h"
 #include "system/runstate.h"
 
-#include "sx1-pcm.h"
-#include "sx1-sound.h"
-
-#define TYPE_SX1_MODEM "sx1-modem"
-OBJECT_DECLARE_SIMPLE_TYPE(Sx1Modem, SX1_MODEM)
+#include "sx1-modem.h"
 
 #define SX1_MODEM_PROFILES 3
 
@@ -212,17 +206,6 @@ static const Sx1ModemIpcMessage sx1_modem_ipc_indications[] = {
 /* doc/sx1.ipc.ods: 4 network bars in the recorded traffic; the model has no signal strength, so 4 while registered. */
 #define SX1_MODEM_IPC_REGISTERED_BARS 4
 
-struct Sx1Modem {
-    GsmModem parent_obj;
-    Sx1Sound sound;
-    Sx1Pcm pcm;
-    bool is_observer_ready;
-    /* The modem keeps its settings across a reset of the application processor. */
-    uint16_t sw_startup_reason;
-    uint8_t domestic_language;
-    uint8_t offline_mode_state;
-};
-
 static void sx1_modem_send_ipc(
     GsmModem *s,
     uint8_t dlci,
@@ -287,7 +270,7 @@ static void sx1_modem_handle_rtc_setup(GsmModem *s, const uint8_t *data, size_t 
         .tm_mon = month - 1,
         .tm_year = year - 1900,
     };
-    s->clock_offset_s = qemu_timedate_diff(&tm);
+    gsm_modem_set_local_time(s, &tm);
     if (size > SX1_MODEM_RTC_SIZE)
         DEBUG_LOG(&s->dbg, "RTC setup octet %02x\n", data[SX1_MODEM_RTC_SIZE]);
 }
@@ -584,7 +567,7 @@ static void sx1_modem_receive_data(GsmModem *s, uint8_t dlci, const uint8_t *dat
 }
 
 static void sx1_modem_handle_sim_state(GsmModem *s, enum SimAccessState state) {
-    gsm_modem_siemens_report_card(s, state);
+    sx1_at_report_card(&SX1_MODEM(s)->at, state);
     sx1_modem_report_sim(s);
 }
 
@@ -595,27 +578,33 @@ static void sx1_modem_handle_registration(GsmModem *s, bool is_registered) {
 
 static void sx1_modem_reset(GsmModem *s) {
     SX1_MODEM(s)->is_observer_ready = false;
+    sx1_at_reset(&SX1_MODEM(s)->at);
     sx1_sound_reset(&SX1_MODEM(s)->sound);
     sx1_pcm_reset(&SX1_MODEM(s)->pcm);
 }
 
+static void sx1_modem_reset_channel(GsmModemChannel *channel) {
+    sx1_at_reset_channel(&SX1_MODEM(channel->modem)->at, channel->dlci);
+}
+
 /* VDD_CHARGE is the charger input of the modem power supply; a high level stands for a USB host, not a charger. */
 static void sx1_modem_handle_vdd_charge(void *opaque, int _id, int level) {
-    gsm_modem_siemens_report_accessory(opaque, SIEMENS_ACCESSORY_USB_CABLE, level);
+    sx1_at_report_accessory(&SX1_MODEM(opaque)->at, SX1_ACCESSORY_USB_CABLE, level);
 }
 
 /* How the modem recognises a headset is not known, so HEADSET stands for the result of its detection. */
 static void sx1_modem_handle_headset(void *opaque, int _id, int level) {
     SX1_MODEM(opaque)->sound.is_headset_connected = level;
-    gsm_modem_siemens_report_accessory(opaque, SIEMENS_ACCESSORY_HEADSET, level);
+    sx1_at_report_accessory(&SX1_MODEM(opaque)->at, SX1_ACCESSORY_HEADSET, level);
 }
 
 /*
  * The channel profiles AT&F1 to AT&F3 of this modem select the UCS2 TE character set and show the USSD-String of
- * +CUSD as its octets in hexadecimal; R75 documents only AT&F0.
+ * +CUSD as its octets in hexadecimal; R75 documents only AT&F0. Every profile and ATZ select the default ALS line.
  */
 static void sx1_modem_apply_profile(GsmModemChannel *channel, unsigned profile) {
-    if (profile > SX1_MODEM_PROFILES)
+    SX1_MODEM(channel->modem)->at.als_line = SX1_AT_ALS_LINE_DEFAULT;
+    if (!profile || profile > SX1_MODEM_PROFILES)
         return;
     channel->charset = CHARSET_UCS2;
     channel->is_ussd_hex = true;
@@ -630,6 +619,7 @@ static void sx1_modem_init(Object *obj) {
     SX1_MODEM(obj)->domestic_language = SX1_MODEM_IPC_DEFAULT_DOMESTIC_LANGUAGE;
     qdev_init_gpio_in_named(DEVICE(obj), sx1_modem_handle_vdd_charge, "VDD_CHARGE", 1);
     qdev_init_gpio_in_named(DEVICE(obj), sx1_modem_handle_headset, "HEADSET", 1);
+    sx1_at_init(&SX1_MODEM(obj)->at, GSM_MODEM(obj));
     sx1_sound_init(&SX1_MODEM(obj)->sound, DEVICE(obj), &GSM_MODEM(obj)->dbg);
     sx1_pcm_init(&SX1_MODEM(obj)->pcm, DEVICE(obj), &GSM_MODEM(obj)->dbg, sx1_modem_handle_pcm_closed, obj);
 }
@@ -649,8 +639,10 @@ static void sx1_modem_class_init(ObjectClass *klass, const void *_data) {
 
     mc->manufacturer = "SIEMENS";
     mc->model = "SX1";
-    mc->vendor_commands = gsm_modem_siemens_commands;
-    mc->vendor_commands_count = gsm_modem_siemens_commands_count;
+    mc->vendor_commands = sx1_at_commands;
+    mc->vendor_commands_count = sx1_at_commands_count;
+    mc->vendor_phonebooks = sx1_at_phonebooks;
+    mc->vendor_phonebooks_count = sx1_at_phonebooks_count;
     mc->is_mux_at_start = true;
     mc->data_dlcis = BIT_ULL(SX1_MODEM_IPC_REQUEST_DLCI) | BIT_ULL(SX1_MODEM_IPC_INDICATION_DLCI) |
         BIT_ULL(SX1_MODEM_SOUND_DLCI);
@@ -658,6 +650,7 @@ static void sx1_modem_class_init(ObjectClass *klass, const void *_data) {
     mc->handle_sim_state = sx1_modem_handle_sim_state;
     mc->handle_registration = sx1_modem_handle_registration;
     mc->reset = sx1_modem_reset;
+    mc->reset_channel = sx1_modem_reset_channel;
     mc->apply_profile = sx1_modem_apply_profile;
     SSI_TARGET_CLASS(klass)->transfer = sx1_modem_transfer_ssc_word;
 }

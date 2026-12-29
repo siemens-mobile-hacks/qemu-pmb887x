@@ -2,68 +2,96 @@
 #include "qemu/osdep.h"
 #include "qemu/cutils.h"
 
-#include "hw/modem/gsm-modem.h"
+#include "sx1-modem.h"
 
 /*
  * The Siemens commands of "AT Command set for Master BenQ mobile phones and modems", A30880-A10-A001-75-D376
  * (Master R75), section 2.9.
  */
-#define SIEMENS_PLMN_SIZE 3
-#define SIEMENS_ACM_SIZE 3
-#define SIEMENS_EF_ACM 0x6F39
-#define SIEMENS_EF_ACMMAX 0x6F37
-#define SIEMENS_EF_PLMNSEL 0x6F30
-#define SIEMENS_PLMN_TEXT_SIZE 7
+#define SX1_AT_PLMN_SIZE 3
+#define SX1_AT_ACM_SIZE 3
+#define SX1_AT_EF_ACM 0x6F39
+#define SX1_AT_EF_ACMMAX 0x6F37
+#define SX1_AT_EF_PLMNSEL 0x6F30
+#define SX1_AT_PLMN_TEXT_SIZE 7
 /* The ME locks keep no count of wrong codes; AT^SPIC reports the attempts of a SIM, 3 and 10 (GSM 11.11 9.3). */
-#define SIEMENS_ME_LOCK_PIN_ATTEMPTS 3
-#define SIEMENS_ME_LOCK_PUK_ATTEMPTS 10
+#define SX1_AT_ME_LOCK_PIN_ATTEMPTS 3
+#define SX1_AT_ME_LOCK_PUK_ATTEMPTS 10
 /* GSM 11.14 section 13.2: the BER-TLV tags of ENVELOPE start at 0xD1; a TERMINAL RESPONSE starts with a simple TLV. */
-#define SIEMENS_ENVELOPE_TAG_MIN 0xD1
-#define SIEMENS_ENVELOPE_TAG_MAX 0xD9
+#define SX1_AT_ENVELOPE_TAG_MIN 0xD1
+#define SX1_AT_ENVELOPE_TAG_MAX 0xD9
 
-/* R75 AT^SNFV: volume 0 to 4. */
-#define SIEMENS_SNFV_MAX 4
+/* R75 AT^SNFV: volume 0 to 4; the default is not documented. */
+#define SX1_AT_SNFV_MAX 4
+#define SX1_AT_SNFV_DEFAULT 2
 /*
  * R75 AT^SACD: modes 0 to 2. The SX1 software also sets mode 3 and takes the accessory notifications as
  * "^SACD: 3,<accessory>,<state>".
  */
-#define SIEMENS_SACD_NOTIFICATIONS 3
+#define SX1_AT_SACD_NOTIFICATIONS 3
 
-typedef struct SiemensSetting SiemensSetting;
+typedef struct Sx1AtSetting Sx1AtSetting;
 
-/* A command of siemens_handle_setting and what its read command answers before the first write. */
-struct SiemensSetting {
+/* A command of sx1_at_handle_setting and what its read command answers before the first write. */
+struct Sx1AtSetting {
     const char *name;
     const char *initial;
 };
 
-/* The commands of siemens_handle_setting, in the order of GsmModem.siemens_settings. */
-static const SiemensSetting siemens_settings[GSM_MODEM_SIEMENS_SETTINGS] = {
+/* The commands of sx1_at_handle_setting, in the order of Sx1At.settings. */
+static const Sx1AtSetting sx1_at_settings[SX1_AT_SETTINGS] = {
     { "^SCUG" }, { "^SDPC" }, { "^SCBS" }, { "^SALB", "0,\"\"" }, { "^SCII" }, { "^SISS" }, { "^SSEP" },
     { "^SSAS" }, { "^SSPR" }, { "^SSGP" }, { "^SMCA" }, { "^SWDT" },
 };
 
+/* R75 AT^SPBS: the books that +CPBS does not know. */
+enum Sx1AtPhonebook {
+    SX1_AT_PB_BL,
+    SX1_AT_PB_CD,
+    SX1_AT_PB_MD,
+    SX1_AT_PB_MS,
+    SX1_AT_PB_OW,
+    SX1_AT_PB_BD,
+    SX1_AT_PB_MB,
+};
+
+const char *const sx1_at_phonebooks[] = {
+    [SX1_AT_PB_BL] = "BL",
+    [SX1_AT_PB_CD] = "CD",
+    [SX1_AT_PB_MD] = "MD",
+    [SX1_AT_PB_MS] = "MS",
+    [SX1_AT_PB_OW] = "OW",
+    [SX1_AT_PB_BD] = "BD",
+    [SX1_AT_PB_MB] = "MB",
+};
+
+const size_t sx1_at_phonebooks_count = ARRAY_SIZE(sx1_at_phonebooks);
+
 /* R75 AT^SNFS: <dev>, the audio hardware. */
-enum SiemensAudioDevice {
-    SIEMENS_AUDIO_PHONE = 0,
-    SIEMENS_AUDIO_HANDSFREE = 1,
-    SIEMENS_AUDIO_BLUETOOTH = 2,
-    SIEMENS_AUDIO_STREAM = 3,
+enum Sx1AtAudioDevice {
+    SX1_AT_AUDIO_PHONE = 0,
+    SX1_AT_AUDIO_HANDSFREE = 1,
+    SX1_AT_AUDIO_BLUETOOTH = 2,
+    SX1_AT_AUDIO_STREAM = 3,
 };
 
 /* R75 AT^SCKA and AT^SCKS: AT^SCKA reports a card as 2, AT^SCKS and its URC as 1. */
-enum SiemensCardStatus {
-    SIEMENS_CARD_ABSENT = 0,
-    SIEMENS_CARD_PRESENT = 1,
-    SIEMENS_CARD_IN_READER = 2,
+enum Sx1AtCardStatus {
+    SX1_AT_CARD_ABSENT = 0,
+    SX1_AT_CARD_PRESENT = 1,
+    SX1_AT_CARD_IN_READER = 2,
 };
 
-static bool siemens_is_card_present(GsmModem *s) {
+static Sx1AtChannel *sx1_at_get_channel(GsmModemChannel *channel) {
+    return &SX1_MODEM(channel->modem)->at.channels[channel->dlci];
+}
+
+static bool sx1_at_is_card_present(GsmModem *s) {
     return s->sim.state != SIM_STATE_ABSENT;
 }
 
 /* R75 AT^SPIC: the attempts left for a PIN and its PUK. */
-static AtResult coroutine_fn siemens_handle_spic(
+static AtResult coroutine_fn sx1_at_handle_spic(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *response
@@ -76,7 +104,7 @@ static AtResult coroutine_fn siemens_handle_spic(
         g_string_append(response, "^SPIC: (\"PS\",\"PF\",\"SC\",\"PN\",\"PC\",\"PP\",\"PU\",\"P2\")\r\n");
         return at_ok();
     }
-    if (!siemens_is_card_present(channel->modem))
+    if (!sx1_at_is_card_present(channel->modem))
         return at_cme_error(AT_CME_SIM_NOT_INSERTED);
     if (!sim_access_refresh_chv(sim))
         return at_cme_error(AT_CME_SIM_FAILURE);
@@ -106,15 +134,15 @@ static AtResult coroutine_fn siemens_handle_spic(
     }
     for (size_t i = 0; i < ARRAY_SIZE(facilities); i++) {
         if (!g_ascii_strcasecmp(name, facilities[i])) {
-            g_string_append_printf(response, "^SPIC: %u,%u\r\n", SIEMENS_ME_LOCK_PIN_ATTEMPTS,
-                SIEMENS_ME_LOCK_PUK_ATTEMPTS);
+            g_string_append_printf(response, "^SPIC: %u,%u\r\n", SX1_AT_ME_LOCK_PIN_ATTEMPTS,
+                SX1_AT_ME_LOCK_PUK_ATTEMPTS);
             return at_ok();
         }
     }
     return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
 }
 
-static AtResult coroutine_fn siemens_handle_slck(
+static AtResult coroutine_fn sx1_at_handle_slck(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *response
@@ -122,7 +150,7 @@ static AtResult coroutine_fn siemens_handle_slck(
     return gsm_modem_handle_lock(channel, command, response, "^SLCK");
 }
 
-static AtResult coroutine_fn siemens_handle_spwd(
+static AtResult coroutine_fn sx1_at_handle_spwd(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *response
@@ -130,20 +158,20 @@ static AtResult coroutine_fn siemens_handle_spwd(
     return gsm_modem_handle_password(channel, command, response, "^SPWD");
 }
 
-static AtResult coroutine_fn siemens_handle_scka(
+static AtResult coroutine_fn sx1_at_handle_scka(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *response
 ) {
     if (command->form == AT_FORM_READ) {
-        g_string_append_printf(response, "^SCKA: %d\r\n", siemens_is_card_present(channel->modem) ?
-            SIEMENS_CARD_IN_READER : SIEMENS_CARD_ABSENT);
+        g_string_append_printf(response, "^SCKA: %d\r\n", sx1_at_is_card_present(channel->modem) ?
+            SX1_AT_CARD_IN_READER : SX1_AT_CARD_ABSENT);
     }
     return at_ok();
 }
 
 /* R75 AT^SCKS: <n> turns the ^SCKS URC on card insertion and removal on. */
-static AtResult coroutine_fn siemens_handle_scks(
+static AtResult coroutine_fn sx1_at_handle_scks(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *response
@@ -153,31 +181,31 @@ static AtResult coroutine_fn siemens_handle_scks(
             g_string_append(response, "^SCKS: (0,1)\r\n");
             return at_ok();
         case AT_FORM_READ:
-            g_string_append_printf(response, "^SCKS: %d,%d\r\n", channel->is_card_status_reporting,
-                siemens_is_card_present(channel->modem) ? SIEMENS_CARD_PRESENT : SIEMENS_CARD_ABSENT);
+            g_string_append_printf(response, "^SCKS: %d,%d\r\n", sx1_at_get_channel(channel)->is_card_status_reporting,
+                sx1_at_is_card_present(channel->modem) ? SX1_AT_CARD_PRESENT : SX1_AT_CARD_ABSENT);
             return at_ok();
         default:
             if (strcmp(command->args, "0") && strcmp(command->args, "1"))
                 return at_error();
-            channel->is_card_status_reporting = !strcmp(command->args, "1");
+            sx1_at_get_channel(channel)->is_card_status_reporting = !strcmp(command->args, "1");
             return at_ok();
     }
 }
 
-void gsm_modem_siemens_report_card(GsmModem *s, enum SimAccessState state) {
+void sx1_at_report_card(Sx1At *s, enum SimAccessState state) {
     bool is_present = state != SIM_STATE_ABSENT;
 
     if (state == SIM_STATE_INITIALIZING || is_present == s->is_card_reported_present)
         return;
     s->is_card_reported_present = is_present;
-    g_autofree char *urc = g_strdup_printf("^SCKS: %d", is_present ? SIEMENS_CARD_PRESENT : SIEMENS_CARD_ABSENT);
+    g_autofree char *urc = g_strdup_printf("^SCKS: %d", is_present ? SX1_AT_CARD_PRESENT : SX1_AT_CARD_ABSENT);
     for (int i = 0; i < CMUX_DLCIS; i++) {
-        if (s->channels[i].is_card_status_reporting && gsm_modem_is_at_channel(s, i))
-            at_server_send_urc(&s->channels[i].at, urc);
+        if (s->channels[i].is_card_status_reporting && gsm_modem_is_at_channel(s->modem, i))
+            at_server_send_urc(&s->modem->channels[i].at, urc);
     }
 }
 
-static AtResult coroutine_fn siemens_handle_scid(
+static AtResult coroutine_fn sx1_at_handle_scid(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *response
@@ -186,7 +214,7 @@ static AtResult coroutine_fn siemens_handle_scid(
 
     if (command->form == AT_FORM_TEST)
         return at_ok();
-    if (!siemens_is_card_present(channel->modem))
+    if (!sx1_at_is_card_present(channel->modem))
         return at_cme_error(AT_CME_SIM_NOT_INSERTED);
     sim_access_get_iccid_digits(&channel->modem->sim, iccid, sizeof(iccid));
     g_string_append_printf(response, "^SCID: %s\r\n", iccid);
@@ -194,38 +222,39 @@ static AtResult coroutine_fn siemens_handle_scid(
 }
 
 /* R75 AT^SPBS: AT+CPBS with the Siemens books. */
-static AtResult coroutine_fn siemens_handle_spbs(
+static AtResult coroutine_fn sx1_at_handle_spbs(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *response
 ) {
-    enum GsmModemPhonebookStorage storage;
-    size_t total, used, text_max;
+    GsmModem *s = channel->modem;
+    size_t storage, total, used, text_max;
     AtArgs args;
 
     if (command->form == AT_FORM_TEST) {
+        size_t count = GSM_MODEM_PB_COUNT + sx1_at_phonebooks_count;
         g_string_append(response, "^SPBS: (");
-        for (int i = 0; i < GSM_MODEM_PB_COUNT; i++)
-            g_string_append_printf(response, "%s\"%s\"", i ? "," : "", gsm_modem_phonebook_get_name(i));
+        for (size_t i = 0; i < count; i++)
+            g_string_append_printf(response, "%s\"%s\"", i ? "," : "", gsm_modem_phonebook_get_name(s, i));
         g_string_append(response, ")\r\n");
         return at_ok();
     }
     if (command->form == AT_FORM_READ) {
-        AtResult result = gsm_modem_phonebook_get_size(channel->modem, channel->phonebook, &total, &used, &text_max);
+        AtResult result = gsm_modem_phonebook_get_size(s, channel->phonebook, &total, &used, &text_max);
         if (result.code != AT_RESULT_OK)
             return result;
-        g_string_append_printf(response, "^SPBS: \"%s\",%zu,%zu\r\n", gsm_modem_phonebook_get_name(channel->phonebook),
-            used, total);
+        g_string_append_printf(response, "^SPBS: \"%s\",%zu,%zu\r\n",
+            gsm_modem_phonebook_get_name(s, channel->phonebook), used, total);
         return at_ok();
     }
     if (!at_args_parse(&args, command->args) || !at_args_has(&args, 0) ||
-        !gsm_modem_phonebook_find(at_args_get_string(&args, 0), &storage))
+        !gsm_modem_phonebook_find(s, at_args_get_string(&args, 0), &storage))
         return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
     return gsm_modem_phonebook_select(channel, storage, NULL);
 }
 
 /* R75 AT^SPBA: the default book is the phonebook. */
-static AtResult coroutine_fn siemens_handle_spba(
+static AtResult coroutine_fn sx1_at_handle_spba(
     GsmModemChannel *_channel,
     const AtCommand *command,
     GString *response
@@ -237,7 +266,7 @@ static AtResult coroutine_fn siemens_handle_spba(
     return at_ok();
 }
 
-static int siemens_compare_entries(const void *a, const void *b) {
+static int sx1_at_compare_entries(const void *a, const void *b) {
     const GsmModemPhonebookEntry *x = a;
     const GsmModemPhonebookEntry *y = b;
 
@@ -251,7 +280,7 @@ static int siemens_compare_entries(const void *a, const void *b) {
 }
 
 /* R75 AT^SPBS: CS is the sorted combination of SM, ME and FD. */
-static AtResult coroutine_fn siemens_read_sorted_book(GsmModem *s, GArray *book) {
+static AtResult coroutine_fn sx1_at_read_sorted_book(GsmModem *s, GArray *book) {
     static const enum GsmModemPhonebookStorage sources[] = { GSM_MODEM_PB_SM, GSM_MODEM_PB_ME, GSM_MODEM_PB_FD };
     size_t total, text_max;
 
@@ -268,12 +297,12 @@ static AtResult coroutine_fn siemens_read_sorted_book(GsmModem *s, GArray *book)
                 g_array_append_val(book, entries[j]);
         }
     }
-    g_array_sort(book, siemens_compare_entries);
+    g_array_sort(book, sx1_at_compare_entries);
     return at_ok();
 }
 
 /* R75 AT^SPBC: the index of the first sorted entry that begins with the letter. */
-static AtResult coroutine_fn siemens_handle_spbc(
+static AtResult coroutine_fn sx1_at_handle_spbc(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *response
@@ -287,7 +316,7 @@ static AtResult coroutine_fn siemens_handle_spbc(
     }
     if (command->form != AT_FORM_SET || !at_args_parse(&args, command->args) || !at_args_has(&args, 0))
         return at_cme_error(AT_CME_INCORRECT_PARAMETERS);
-    AtResult result = siemens_read_sorted_book(channel->modem, book);
+    AtResult result = sx1_at_read_sorted_book(channel->modem, book);
     if (result.code != AT_RESULT_OK)
         return result;
 
@@ -304,7 +333,7 @@ static AtResult coroutine_fn siemens_handle_spbc(
 }
 
 /* R75 AT^SPBG: reads the sorted book by its sorted index. */
-static AtResult coroutine_fn siemens_handle_spbg(
+static AtResult coroutine_fn sx1_at_handle_spbg(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *response
@@ -313,7 +342,7 @@ static AtResult coroutine_fn siemens_handle_spbg(
     AtArgs args;
     long first, last;
 
-    AtResult result = siemens_read_sorted_book(channel->modem, book);
+    AtResult result = sx1_at_read_sorted_book(channel->modem, book);
     if (result.code != AT_RESULT_OK)
         return result;
     if (command->form == AT_FORM_TEST) {
@@ -331,7 +360,7 @@ static AtResult coroutine_fn siemens_handle_spbg(
     return at_ok();
 }
 
-static AtResult coroutine_fn siemens_handle_smgl(
+static AtResult coroutine_fn sx1_at_handle_smgl(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *response
@@ -339,7 +368,7 @@ static AtResult coroutine_fn siemens_handle_smgl(
     return gsm_modem_sms_list(channel, command, response, "^SMGL", true);
 }
 
-static AtResult coroutine_fn siemens_handle_smgr(
+static AtResult coroutine_fn sx1_at_handle_smgr(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *response
@@ -348,7 +377,7 @@ static AtResult coroutine_fn siemens_handle_smgr(
 }
 
 /* R75 AT^SMGO: <mode> 1 when the SM and ME storages are full. */
-static AtResult coroutine_fn siemens_handle_smgo(
+static AtResult coroutine_fn sx1_at_handle_smgo(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *response
@@ -358,19 +387,19 @@ static AtResult coroutine_fn siemens_handle_smgo(
             g_string_append(response, "^SMGO: (0,1)\r\n");
             return at_ok();
         case AT_FORM_READ:
-            g_string_append_printf(response, "^SMGO: %d,%d\r\n", channel->is_sms_overflow_reporting,
-                gsm_modem_sms_is_memory_full(channel->modem));
+            g_string_append_printf(response, "^SMGO: %d,%d\r\n",
+                sx1_at_get_channel(channel)->is_sms_overflow_reporting, gsm_modem_sms_is_memory_full(channel->modem));
             return at_ok();
         default:
             if (strcmp(command->args, "0") && strcmp(command->args, "1"))
                 return at_cms_error(GSM_MODEM_CMS_OPERATION_NOT_SUPPORTED);
-            channel->is_sms_overflow_reporting = !strcmp(command->args, "1");
+            sx1_at_get_channel(channel)->is_sms_overflow_reporting = !strcmp(command->args, "1");
             return at_ok();
     }
 }
 
 /* R75 AT^SPLM: the operators the ME knows, numeric and long name; this one knows the home operator. */
-static AtResult coroutine_fn siemens_handle_splm(
+static AtResult coroutine_fn sx1_at_handle_splm(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *response
@@ -381,7 +410,7 @@ static AtResult coroutine_fn siemens_handle_splm(
 }
 
 /* R75 AT^SPLR and AT^SPLW: the entries of EF PLMNsel by index, in numeric form. */
-static AtResult coroutine_fn siemens_handle_splr(
+static AtResult coroutine_fn sx1_at_handle_splr(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *response
@@ -390,7 +419,7 @@ static AtResult coroutine_fn siemens_handle_splr(
     size_t count;
     AtArgs args;
     long first, last;
-    char oper[SIEMENS_PLMN_TEXT_SIZE];
+    char oper[SX1_AT_PLMN_TEXT_SIZE];
 
     AtResult result = gsm_modem_read_plmn_list(&channel->modem->sim, list, &count);
     if (result.code != AT_RESULT_OK)
@@ -404,20 +433,20 @@ static AtResult coroutine_fn siemens_handle_splr(
         !at_args_get_optional_number(&args, 1, first, first, count, &last))
         return at_cme_error(AT_CME_INVALID_INDEX);
     for (long i = first; i <= last; i++) {
-        if (gsm_modem_decode_plmn(&list[(i - 1) * SIEMENS_PLMN_SIZE], oper))
+        if (gsm_modem_decode_plmn(&list[(i - 1) * SX1_AT_PLMN_SIZE], oper))
             g_string_append_printf(response, "^SPLR: %ld,\"%s\"\r\n", i, oper);
     }
     return at_ok();
 }
 
-static AtResult coroutine_fn siemens_handle_splw(
+static AtResult coroutine_fn sx1_at_handle_splw(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *response
 ) {
     SimAccess *sim = &channel->modem->sim;
     uint8_t list[ISO7816_MAX_DATA_SIZE];
-    uint8_t plmn[SIEMENS_PLMN_SIZE] = { 0xFF, 0xFF, 0xFF };
+    uint8_t plmn[SX1_AT_PLMN_SIZE] = { 0xFF, 0xFF, 0xFF };
     size_t count;
     AtArgs args;
     long index;
@@ -435,19 +464,19 @@ static AtResult coroutine_fn siemens_handle_splw(
     const char *oper = at_args_get_string(&args, 1);
     if (oper && !gsm_modem_encode_plmn(oper, plmn))
         return at_cme_error(AT_CME_INCORRECT_PARAMETERS);
-    uint16_t offset = (index - 1) * SIEMENS_PLMN_SIZE;
-    return gsm_modem_sw_to_result(sim_access_update_binary(sim, SIEMENS_EF_PLMNSEL, offset, plmn, sizeof(plmn)));
+    uint16_t offset = (index - 1) * SX1_AT_PLMN_SIZE;
+    return gsm_modem_sw_to_result(sim_access_update_binary(sim, SX1_AT_EF_PLMNSEL, offset, plmn, sizeof(plmn)));
 }
 
 /* R75 AT^SACM: ACM and ACMmax of the SIM; <n> turns the ^SACM URC on. */
-static AtResult coroutine_fn siemens_handle_sacm(
+static AtResult coroutine_fn sx1_at_handle_sacm(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *response
 ) {
     SimAccess *sim = &channel->modem->sim;
-    uint8_t acm[SIEMENS_ACM_SIZE] = { 0 };
-    uint8_t acm_max[SIEMENS_ACM_SIZE] = { 0 };
+    uint8_t acm[SX1_AT_ACM_SIZE] = { 0 };
+    uint8_t acm_max[SX1_AT_ACM_SIZE] = { 0 };
 
     switch (command->form) {
         case AT_FORM_TEST:
@@ -456,23 +485,23 @@ static AtResult coroutine_fn siemens_handle_sacm(
         case AT_FORM_SET:
             if (strcmp(command->args, "0") && strcmp(command->args, "1"))
                 return at_cme_error(AT_CME_INCORRECT_PARAMETERS);
-            channel->is_acm_reporting = !strcmp(command->args, "1");
+            sx1_at_get_channel(channel)->is_acm_reporting = !strcmp(command->args, "1");
             return at_ok();
         default:
             break;
     }
-    uint16_t sw = sim_access_read_record(sim, SIEMENS_EF_ACM, 1, acm, sizeof(acm));
+    uint16_t sw = sim_access_read_record(sim, SX1_AT_EF_ACM, 1, acm, sizeof(acm));
     if (sw == GSM11_STATUS_SUCCESS)
-        sw = sim_access_read_binary(sim, SIEMENS_EF_ACMMAX, 0, acm_max, sizeof(acm_max));
+        sw = sim_access_read_binary(sim, SX1_AT_EF_ACMMAX, 0, acm_max, sizeof(acm_max));
     if (sw != GSM11_STATUS_SUCCESS)
         return gsm_modem_sw_to_result(sw);
-    g_string_append_printf(response, "^SACM: %d,\"%02X%02X%02X\",\"%02X%02X%02X\"\r\n", channel->is_acm_reporting,
-        acm[0], acm[1], acm[2], acm_max[0], acm_max[1], acm_max[2]);
+    g_string_append_printf(response, "^SACM: %d,\"%02X%02X%02X\",\"%02X%02X%02X\"\r\n",
+        sx1_at_get_channel(channel)->is_acm_reporting, acm[0], acm[1], acm[2], acm_max[0], acm_max[1], acm_max[2]);
     return at_ok();
 }
 
 /* R75 AT^SSTK: the PDU after the prompt is an ENVELOPE (BER-TLV tag D1 to D9) or a TERMINAL RESPONSE. */
-static AtResult coroutine_fn siemens_handle_sstk(
+static AtResult coroutine_fn sx1_at_handle_sstk(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *response
@@ -501,7 +530,7 @@ static AtResult coroutine_fn siemens_handle_sstk(
     if (size != length)
         return at_cme_error(AT_CME_INCORRECT_PARAMETERS);
 
-    bool is_envelope = data[0] >= SIEMENS_ENVELOPE_TAG_MIN && data[0] <= SIEMENS_ENVELOPE_TAG_MAX;
+    bool is_envelope = data[0] >= SX1_AT_ENVELOPE_TAG_MIN && data[0] <= SX1_AT_ENVELOPE_TAG_MAX;
     uint16_t sw = is_envelope ? sim_access_envelope(&s->sim, data, size, reply, &reply_size) :
         sim_access_terminal_response(&s->sim, data, size);
     gsm_modem_poll_proactive(s);
@@ -509,12 +538,12 @@ static AtResult coroutine_fn siemens_handle_sstk(
 }
 
 /* TC35i AT^SALS: <view> turns the ^SALS URC of the called line on; <line> is the line of outgoing calls. */
-static AtResult coroutine_fn siemens_handle_sals(
+static AtResult coroutine_fn sx1_at_handle_sals(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *response
 ) {
-    GsmModem *s = channel->modem;
+    Sx1At *s = &SX1_MODEM(channel->modem)->at;
     AtArgs args;
     long view, line;
 
@@ -523,13 +552,14 @@ static AtResult coroutine_fn siemens_handle_sals(
             g_string_append(response, "^SALS: (0,1),(1,2)\r\n");
             return at_ok();
         case AT_FORM_READ:
-            g_string_append_printf(response, "^SALS: %d,%u\r\n", channel->is_als_reporting, s->als_line);
+            g_string_append_printf(response, "^SALS: %d,%u\r\n", sx1_at_get_channel(channel)->is_als_reporting,
+                s->als_line);
             return at_ok();
         default:
             if (!at_args_parse(&args, command->args) || !at_args_get_number(&args, 0, 0, 1, &view) ||
                 !at_args_get_optional_number(&args, 1, s->als_line, 1, 2, &line))
                 return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
-            channel->is_als_reporting = view;
+            sx1_at_get_channel(channel)->is_als_reporting = view;
             s->als_line = line;
             return at_ok();
     }
@@ -539,12 +569,12 @@ static AtResult coroutine_fn siemens_handle_sals(
  * R75 AT^SNFS: handsfree and Bluetooth need a wired or Bluetooth connection. The model has no such accessory; the
  * document does not say whether a headset counts as one.
  */
-static AtResult coroutine_fn siemens_handle_snfs(
+static AtResult coroutine_fn sx1_at_handle_snfs(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *response
 ) {
-    GsmModem *s = channel->modem;
+    Sx1At *s = &SX1_MODEM(channel->modem)->at;
     AtArgs args;
     long device;
 
@@ -556,21 +586,21 @@ static AtResult coroutine_fn siemens_handle_snfs(
             g_string_append_printf(response, "^SNFS: %u\r\n", s->audio_device);
             return at_ok();
         default:
-            if (!at_args_parse(&args, command->args) || !at_args_get_number(&args, 0, 0, SIEMENS_AUDIO_STREAM, &device))
+            if (!at_args_parse(&args, command->args) || !at_args_get_number(&args, 0, 0, SX1_AT_AUDIO_STREAM, &device))
                 return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
-            if (device == SIEMENS_AUDIO_HANDSFREE || device == SIEMENS_AUDIO_BLUETOOTH)
+            if (device == SX1_AT_AUDIO_HANDSFREE || device == SX1_AT_AUDIO_BLUETOOTH)
                 return at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
             s->audio_device = device;
             return at_ok();
     }
 }
 
-static AtResult coroutine_fn siemens_handle_snfv(
+static AtResult coroutine_fn sx1_at_handle_snfv(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *response
 ) {
-    GsmModem *s = channel->modem;
+    Sx1At *s = &SX1_MODEM(channel->modem)->at;
     AtArgs args;
     long volume;
 
@@ -582,7 +612,7 @@ static AtResult coroutine_fn siemens_handle_snfv(
             g_string_append_printf(response, "^SNFV: %u\r\n", s->audio_volume);
             return at_ok();
         default:
-            if (!at_args_parse(&args, command->args) || !at_args_get_number(&args, 0, 0, SIEMENS_SNFV_MAX, &volume))
+            if (!at_args_parse(&args, command->args) || !at_args_get_number(&args, 0, 0, SX1_AT_SNFV_MAX, &volume))
                 return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
             s->audio_volume = volume;
             return at_ok();
@@ -590,20 +620,18 @@ static AtResult coroutine_fn siemens_handle_snfv(
 }
 
 /* R75 AT^SBLK: clears the black list. */
-static AtResult coroutine_fn siemens_handle_sblk(
+static AtResult coroutine_fn sx1_at_handle_sblk(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *_response
 ) {
-    GsmModemPhonebook *black_list = &channel->modem->me_phonebooks[GSM_MODEM_PB_BL];
-
     if (command->form == AT_FORM_ACTION)
-        memset(black_list, 0, sizeof(*black_list));
+        gsm_modem_phonebook_clear_vendor(channel->modem, SX1_AT_PB_BL);
     return at_ok();
 }
 
-static char *siemens_format_accessory(enum SiemensAccessory accessory, bool is_connected) {
-    return g_strdup_printf("^SACD: %d,%d,%d", SIEMENS_SACD_NOTIFICATIONS, accessory, is_connected);
+static char *sx1_at_format_accessory(enum Sx1Accessory accessory, bool is_connected) {
+    return g_strdup_printf("^SACD: %d,%d,%d", SX1_AT_SACD_NOTIFICATIONS, accessory, is_connected);
 }
 
 /*
@@ -611,33 +639,33 @@ static char *siemens_format_accessory(enum SiemensAccessory accessory, bool is_c
  * "^SACD: <data>"; in mode 3 it reports the accessories that are already plugged in, which the SX1 software
  * otherwise would not see after it starts. No accessory sends data to the modem.
  */
-static AtResult coroutine_fn siemens_handle_sacd(
+static AtResult coroutine_fn sx1_at_handle_sacd(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *response
 ) {
-    GsmModem *s = channel->modem;
+    Sx1At *s = &SX1_MODEM(channel->modem)->at;
     AtArgs args;
     long mode;
 
     switch (command->form) {
         case AT_FORM_TEST:
-            g_string_append_printf(response, "^SACD: (0-%d)\r\n", SIEMENS_SACD_NOTIFICATIONS);
+            g_string_append_printf(response, "^SACD: (0-%d)\r\n", SX1_AT_SACD_NOTIFICATIONS);
             return at_ok();
         case AT_FORM_READ:
-            g_string_append_printf(response, "^SACD: %u\r\n", channel->accessory_mode);
+            g_string_append_printf(response, "^SACD: %u\r\n", sx1_at_get_channel(channel)->accessory_mode);
             return at_ok();
         default:
             if (!at_args_parse(&args, command->args))
                 return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
-            if (!at_args_get_number(&args, 0, 0, SIEMENS_SACD_NOTIFICATIONS, &mode))
+            if (!at_args_get_number(&args, 0, 0, SX1_AT_SACD_NOTIFICATIONS, &mode))
                 return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
-            channel->accessory_mode = mode;
-            if (mode != SIEMENS_SACD_NOTIFICATIONS)
+            sx1_at_get_channel(channel)->accessory_mode = mode;
+            if (mode != SX1_AT_SACD_NOTIFICATIONS)
                 return at_ok();
-            for (int accessory = 0; accessory < SIEMENS_ACCESSORIES; accessory++) {
+            for (int accessory = 0; accessory < SX1_ACCESSORIES; accessory++) {
                 if (s->connected_accessories & BIT(accessory)) {
-                    g_autofree char *notification = siemens_format_accessory(accessory, true);
+                    g_autofree char *notification = sx1_at_format_accessory(accessory, true);
                     g_string_append_printf(response, "%s\r\n", notification);
                 }
             }
@@ -645,29 +673,30 @@ static AtResult coroutine_fn siemens_handle_sacd(
     }
 }
 
-void gsm_modem_siemens_report_accessory(GsmModem *s, enum SiemensAccessory accessory, bool is_connected) {
+void sx1_at_report_accessory(Sx1At *s, enum Sx1Accessory accessory, bool is_connected) {
     bool was_connected = s->connected_accessories & BIT(accessory);
 
     if (is_connected == was_connected)
         return;
     s->connected_accessories ^= BIT(accessory);
-    g_autofree char *urc = siemens_format_accessory(accessory, is_connected);
+    g_autofree char *urc = sx1_at_format_accessory(accessory, is_connected);
     for (int i = 0; i < CMUX_DLCIS; i++) {
-        if (s->channels[i].accessory_mode == SIEMENS_SACD_NOTIFICATIONS && gsm_modem_is_at_channel(s, i))
-            at_server_send_urc(&s->channels[i].at, urc);
+        if (s->channels[i].accessory_mode == SX1_AT_SACD_NOTIFICATIONS && gsm_modem_is_at_channel(s->modem, i))
+            at_server_send_urc(&s->modem->channels[i].at, urc);
     }
 }
 
-static AtResult coroutine_fn siemens_handle_sgdcont(
+/* R75 AT^SGDCONT: context 0 is the default context; there is no compression, reported as 0. */
+static AtResult coroutine_fn sx1_at_handle_sgdcont(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *response
 ) {
-    return gsm_modem_handle_pdp_context(channel, command, response, 0);
+    return gsm_modem_handle_pdp_context(channel, command, response, 0, 0, 0);
 }
 
 /* R75 AT^SGDV: the data volume of every defined context; nothing is transferred without the network. */
-static AtResult coroutine_fn siemens_handle_sgdv(
+static AtResult coroutine_fn sx1_at_handle_sgdv(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *response
@@ -694,7 +723,7 @@ static AtResult coroutine_fn siemens_handle_sgdv(
 }
 
 /* The SX1 software sends AT^SHLD=5 among the call holding commands; there is no call without the network. */
-static AtResult coroutine_fn siemens_handle_shld(
+static AtResult coroutine_fn sx1_at_handle_shld(
     GsmModemChannel *_channel,
     const AtCommand *command,
     GString *_response
@@ -706,28 +735,28 @@ static AtResult coroutine_fn siemens_handle_shld(
  * The SX1 software sends these commands, but no document describes them: the modem keeps the parameters of the last
  * write command and the read command returns them.
  */
-static AtResult coroutine_fn siemens_handle_setting(
+static AtResult coroutine_fn sx1_at_handle_setting(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *response
 ) {
     size_t index = 0;
-    while (strcmp(siemens_settings[index].name, command->name))
+    while (strcmp(sx1_at_settings[index].name, command->name))
         index++;
-    char *setting = channel->modem->siemens_settings[index];
+    char *setting = SX1_MODEM(channel->modem)->at.settings[index];
 
     switch (command->form) {
         case AT_FORM_READ:
             if (*setting) {
                 g_string_append_printf(response, "%s: %s\r\n", command->name, setting);
-            } else if (siemens_settings[index].initial) {
-                g_string_append_printf(response, "%s: %s\r\n", command->name, siemens_settings[index].initial);
+            } else if (sx1_at_settings[index].initial) {
+                g_string_append_printf(response, "%s: %s\r\n", command->name, sx1_at_settings[index].initial);
             }
             return at_ok();
         case AT_FORM_SET:
-            if (strlen(command->args) > GSM_MODEM_SIEMENS_SETTING_MAX)
+            if (strlen(command->args) > SX1_AT_SETTING_MAX)
                 return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
-            pstrcpy(setting, GSM_MODEM_SIEMENS_SETTING_MAX + 1, command->args);
+            pstrcpy(setting, SX1_AT_SETTING_MAX + 1, command->args);
             return at_ok();
         default:
             return at_ok();
@@ -735,7 +764,7 @@ static AtResult coroutine_fn siemens_handle_setting(
 }
 
 /* The SX1 software sends these queries, but no document describes their answer: the modem reports nothing. */
-static AtResult coroutine_fn siemens_handle_query(
+static AtResult coroutine_fn sx1_at_handle_query(
     GsmModemChannel *_channel,
     const AtCommand *_command,
     GString *_response
@@ -743,48 +772,64 @@ static AtResult coroutine_fn siemens_handle_query(
     return at_ok();
 }
 
-const GsmModemCommand gsm_modem_siemens_commands[] = {
-    { "^SPIC", siemens_handle_spic, true },
-    { "^SLCK", siemens_handle_slck, true },
-    { "^SPWD", siemens_handle_spwd, true },
-    { "^SCKA", siemens_handle_scka, true },
-    { "^SCKS", siemens_handle_scks, true },
-    { "^SCID", siemens_handle_scid },
-    { "^SPBS", siemens_handle_spbs },
-    { "^SPBA", siemens_handle_spba },
-    { "^SPBC", siemens_handle_spbc },
-    { "^SPBG", siemens_handle_spbg },
-    { "^SMGL", siemens_handle_smgl, .is_sms = true },
-    { "^SMGR", siemens_handle_smgr, .is_sms = true },
-    { "^SMGO", siemens_handle_smgo, .is_sms = true },
-    { "^SPLM", siemens_handle_splm },
-    { "^SPLR", siemens_handle_splr },
-    { "^SPLW", siemens_handle_splw },
-    { "^SACM", siemens_handle_sacm },
-    { "^SSTK", siemens_handle_sstk },
-    { "^SALS", siemens_handle_sals },
-    { "^SNFS", siemens_handle_snfs, true },
-    { "^SNFV", siemens_handle_snfv, true },
-    { "^SBLK", siemens_handle_sblk },
-    { "^SACD", siemens_handle_sacd, true },
-    { "^SGDCONT", siemens_handle_sgdcont },
-    { "^SGDV", siemens_handle_sgdv },
-    { "^SHLD", siemens_handle_shld },
-    { "^SCUG", siemens_handle_setting },
-    { "^SDPC", siemens_handle_setting },
-    { "^SCBS", siemens_handle_setting },
-    { "^SALB", siemens_handle_setting },
-    { "^SCII", siemens_handle_setting },
-    { "^SISS", siemens_handle_setting },
-    { "^SSEP", siemens_handle_setting },
-    { "^SSAS", siemens_handle_setting },
-    { "^SSPR", siemens_handle_setting },
-    { "^SSGP", siemens_handle_setting },
-    { "^SMCA", siemens_handle_setting },
-    { "^SWDT", siemens_handle_setting },
-    { "^SCDI", siemens_handle_query },
-    { "^SSPI", siemens_handle_query },
-    { "^SSAI", siemens_handle_query },
+const GsmModemCommand sx1_at_commands[] = {
+    { "^SPIC", sx1_at_handle_spic, true },
+    { "^SLCK", sx1_at_handle_slck, true },
+    { "^SPWD", sx1_at_handle_spwd, true },
+    { "^SCKA", sx1_at_handle_scka, true },
+    { "^SCKS", sx1_at_handle_scks, true },
+    { "^SCID", sx1_at_handle_scid },
+    { "^SPBS", sx1_at_handle_spbs },
+    { "^SPBA", sx1_at_handle_spba },
+    { "^SPBC", sx1_at_handle_spbc },
+    { "^SPBG", sx1_at_handle_spbg },
+    { "^SMGL", sx1_at_handle_smgl, .is_sms = true },
+    { "^SMGR", sx1_at_handle_smgr, .is_sms = true },
+    { "^SMGO", sx1_at_handle_smgo, .is_sms = true },
+    { "^SPLM", sx1_at_handle_splm },
+    { "^SPLR", sx1_at_handle_splr },
+    { "^SPLW", sx1_at_handle_splw },
+    { "^SACM", sx1_at_handle_sacm },
+    { "^SSTK", sx1_at_handle_sstk },
+    { "^SALS", sx1_at_handle_sals },
+    { "^SNFS", sx1_at_handle_snfs, true },
+    { "^SNFV", sx1_at_handle_snfv, true },
+    { "^SBLK", sx1_at_handle_sblk },
+    { "^SACD", sx1_at_handle_sacd, true },
+    { "^SGDCONT", sx1_at_handle_sgdcont },
+    { "^SGDV", sx1_at_handle_sgdv },
+    { "^SHLD", sx1_at_handle_shld },
+    { "^SCUG", sx1_at_handle_setting },
+    { "^SDPC", sx1_at_handle_setting },
+    { "^SCBS", sx1_at_handle_setting },
+    { "^SALB", sx1_at_handle_setting },
+    { "^SCII", sx1_at_handle_setting },
+    { "^SISS", sx1_at_handle_setting },
+    { "^SSEP", sx1_at_handle_setting },
+    { "^SSAS", sx1_at_handle_setting },
+    { "^SSPR", sx1_at_handle_setting },
+    { "^SSGP", sx1_at_handle_setting },
+    { "^SMCA", sx1_at_handle_setting },
+    { "^SWDT", sx1_at_handle_setting },
+    { "^SCDI", sx1_at_handle_query },
+    { "^SSPI", sx1_at_handle_query },
+    { "^SSAI", sx1_at_handle_query },
 };
 
-const size_t gsm_modem_siemens_commands_count = ARRAY_SIZE(gsm_modem_siemens_commands);
+const size_t sx1_at_commands_count = ARRAY_SIZE(sx1_at_commands);
+
+/* The settings that the modem does not keep across a reset. */
+void sx1_at_reset(Sx1At *s) {
+    s->audio_device = SX1_AT_AUDIO_PHONE;
+    memset(s->settings, 0, sizeof(s->settings));
+}
+
+void sx1_at_reset_channel(Sx1At *s, uint8_t dlci) {
+    s->channels[dlci] = (Sx1AtChannel) { 0 };
+}
+
+void sx1_at_init(Sx1At *s, GsmModem *modem) {
+    s->modem = modem;
+    s->als_line = SX1_AT_ALS_LINE_DEFAULT;
+    s->audio_volume = SX1_AT_SNFV_DEFAULT;
+}

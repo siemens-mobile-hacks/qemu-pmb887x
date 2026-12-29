@@ -6,7 +6,7 @@
 #include "hw/core/qdev-properties.h"
 #include "system/reset.h"
 
-#include "hw/modem/gsm-modem.h"
+#include "gsm-modem-internal.h"
 
 #define GSM_MODEM_TX_FIFO_SIZE 4096
 /* One start bit, eight data bits and one stop bit. */
@@ -24,12 +24,8 @@
 #define GSM_MODEM_CBST_SPEED 0
 #define GSM_MODEM_CBST_NAME 0
 #define GSM_MODEM_CBST_CE 1
-/* TC35i AT^SALS: AT&F selects line 1. */
-#define GSM_MODEM_ALS_LINE 1
 /* 3GPP TS 27.007 section 10.1.21: mobile originated SMS use the circuit switched service. */
 #define GSM_MODEM_MO_SMS_SERVICE 1
-/* R75 AT^SNFV: volume 0 to 4; the default is not documented. */
-#define GSM_MODEM_AUDIO_VOLUME 2
 
 static void gsm_modem_start_frame(GsmModem *s, int64_t start_ns) {
     if (s->is_tx_busy || !s->is_cts_active || !s->baud || fifo8_is_empty(&s->tx_fifo))
@@ -298,6 +294,8 @@ static void gsm_modem_at_transmit(void *opaque, const uint8_t *data, size_t size
 }
 
 void gsm_modem_reset_channel_settings(GsmModemChannel *channel) {
+    GsmModemClass *klass = GSM_MODEM_GET_CLASS(channel->modem);
+
     channel->charset = CHARSET_GSM;
     channel->phonebook = GSM_MODEM_PB_SM;
     channel->sms_storages[0] = GSM_MODEM_SMS_SM;
@@ -318,9 +316,6 @@ void gsm_modem_reset_channel_settings(GsmModemChannel *channel) {
     channel->is_aoc_reporting = false;
     channel->is_call_meter_warning = false;
     channel->is_emergency_reporting = false;
-    channel->is_card_status_reporting = false;
-    channel->is_acm_reporting = false;
-    channel->is_sms_overflow_reporting = false;
     channel->cbst[0] = GSM_MODEM_CBST_SPEED;
     channel->cbst[1] = GSM_MODEM_CBST_NAME;
     channel->cbst[2] = GSM_MODEM_CBST_CE;
@@ -330,18 +325,17 @@ void gsm_modem_reset_channel_settings(GsmModemChannel *channel) {
     channel->is_time_zone_reporting = false;
     memset(channel->cgerep, 0, sizeof(channel->cgerep));
     channel->cgreg = 0;
-    channel->is_als_reporting = false;
-    channel->accessory_mode = 0;
+
+    if (klass->reset_channel)
+        klass->reset_channel(channel);
 }
 
-/* TC35i AT^SALS: AT&F and ATZ also select line 1, which the ME keeps. A modem may give &F its own profiles. */
 static void gsm_modem_at_reset_settings(void *opaque, AtServer *_at, unsigned profile) {
     GsmModemChannel *channel = opaque;
     GsmModemClass *klass = GSM_MODEM_GET_CLASS(channel->modem);
 
     gsm_modem_reset_channel_settings(channel);
-    channel->modem->als_line = GSM_MODEM_ALS_LINE;
-    if (profile && klass->apply_profile)
+    if (klass->apply_profile)
         klass->apply_profile(channel, profile);
 }
 
@@ -462,8 +456,6 @@ static void gsm_modem_reset(void *opaque) {
     s->cops_mode = GSM_COPS_AUTOMATIC;
     s->plmn_count = 0;
     gsm_modem_cancel_plmn_wait(s);
-    s->audio_device = 0;
-    memset(s->siemens_settings, 0, sizeof(s->siemens_settings));
     if (klass->reset)
         klass->reset(s);
     qemu_set_irq(s->txd, 1);
@@ -502,8 +494,7 @@ static void gsm_modem_init(Object *obj) {
     }
     gsm_modem_gprs_init(s);
     s->mo_sms_service = GSM_MODEM_MO_SMS_SERVICE;
-    s->als_line = GSM_MODEM_ALS_LINE;
-    s->audio_volume = GSM_MODEM_AUDIO_VOLUME;
+    s->vendor_phonebooks = g_new0(GsmModemPhonebook, GSM_MODEM_GET_CLASS(s)->vendor_phonebooks_count);
 }
 
 static void gsm_modem_realize(DeviceState *dev, Error **_errp) {
@@ -530,6 +521,7 @@ static void gsm_modem_finalize(Object *obj) {
     timer_deinit(&s->tx_timer);
     qemu_bh_delete(s->mux_bh);
     fifo8_destroy(&s->tx_fifo);
+    g_free(s->vendor_phonebooks);
     sim_access_finalize(&s->sim);
     gsm_modem_gprs_finalize(s);
     for (int i = 0; i < CMUX_DLCIS; i++)

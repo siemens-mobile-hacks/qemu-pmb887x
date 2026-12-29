@@ -31,7 +31,7 @@ OBJECT_DECLARE_TYPE(GsmModem, GsmModemClass, GSM_MODEM)
 #define GSM_MODEM_LOCK_CODE_MAX 8
 /* GSM 11.14 section 5.2: the profile bytes the modem keeps for TERMINAL PROFILE. */
 #define GSM_MODEM_TERMINAL_PROFILE_MAX 32
-/* R75 AT^SGDCONT: contexts 0 to 4; context 0 is the default context, which +CGDCONT does not reach. */
+/* 3GPP TS 27.007 section 10.1.1: +CGDCONT defines the contexts from 1; context 0 is left to the vendor commands. */
 #define GSM_MODEM_PDP_CONTEXTS 5
 /* 3GPP TS 23.003 section 9.1: an APN has at most 100 octets. */
 #define GSM_MODEM_APN_MAX 100
@@ -41,9 +41,6 @@ OBJECT_DECLARE_TYPE(GsmModem, GsmModemClass, GSM_MODEM)
 #define GSM_MODEM_QOS_PARAMETERS 5
 /* 3GPP TS 27.007 section 8.15: the longest <time> is "yy/MM/dd,hh:mm:ss+zz". */
 #define GSM_MODEM_TIME_MAX 20
-/* The Siemens commands that no document describes keep their parameters as the TE sent them. */
-#define GSM_MODEM_SIEMENS_SETTINGS 12
-#define GSM_MODEM_SIEMENS_SETTING_MAX 64
 /* A test IMEI whose last digit is the Luhn check digit of 3GPP TS 23.003 section 6.2.1. */
 #define GSM_MODEM_DEFAULT_IMEI "490154203237518"
 
@@ -94,8 +91,8 @@ enum GsmModemCmsError {
 };
 
 /*
- * 3GPP TS 27.007 section 8.11 and Siemens R75 AT^SPBS: the phonebook memories; the books after RC are the Siemens
- * ones that only AT^SPBS selects.
+ * 3GPP TS 27.007 section 8.11: the phonebook memories. The numbers from GSM_MODEM_PB_COUNT are the vendor_phonebooks of
+ * the class, which +CPBS does not select.
  */
 enum GsmModemPhonebookStorage {
     GSM_MODEM_PB_SM,
@@ -108,13 +105,6 @@ enum GsmModemPhonebookStorage {
     GSM_MODEM_PB_DC,
     GSM_MODEM_PB_MC,
     GSM_MODEM_PB_RC,
-    GSM_MODEM_PB_BL,
-    GSM_MODEM_PB_CD,
-    GSM_MODEM_PB_MD,
-    GSM_MODEM_PB_MS,
-    GSM_MODEM_PB_OW,
-    GSM_MODEM_PB_BD,
-    GSM_MODEM_PB_MB,
     GSM_MODEM_PB_COUNT,
 };
 
@@ -219,14 +209,6 @@ struct GsmModemPdpContext {
     uint8_t active_dns[GSM_MS_DNS_SERVERS][GSM_MS_IPV4_BYTES];
 };
 
-/* The accessory codes of "^SACD: 3,<accessory>,<state>", doc/sx1.ipc.ods of linux-on-sx1. */
-enum SiemensAccessory {
-    SIEMENS_ACCESSORY_COM_CABLE = 1,
-    SIEMENS_ACCESSORY_USB_CABLE = 15,
-    SIEMENS_ACCESSORY_HEADSET = 31,
-    SIEMENS_ACCESSORIES,
-};
-
 /* 3GPP TS 27.007 sections 7.6 to 7.12: the presentation settings the TA keeps per channel. */
 enum GsmModemPresentation {
     GSM_MODEM_CLIP,
@@ -257,7 +239,7 @@ struct GsmModemChannel {
     AtServer at;
 
     enum Charset charset;
-    enum GsmModemPhonebookStorage phonebook;
+    size_t phonebook;
     enum GsmModemSmsStorage sms_storages[3];
     bool is_sms_text_mode;
     bool is_sms_text_header_shown;
@@ -271,9 +253,6 @@ struct GsmModemChannel {
     bool is_aoc_reporting;
     bool is_call_meter_warning;
     bool is_emergency_reporting;
-    bool is_card_status_reporting;
-    bool is_acm_reporting;
-    bool is_sms_overflow_reporting;
     uint8_t cbst[3];
     uint8_t fclass;
     bool is_ussd_reporting;
@@ -281,8 +260,6 @@ struct GsmModemChannel {
     bool is_time_zone_reporting;
     uint8_t cgerep[2];
     uint8_t cgreg;
-    bool is_als_reporting;
-    uint8_t accessory_mode;
 };
 
 struct GsmModem {
@@ -306,8 +283,6 @@ struct GsmModem {
 
     SimAccess sim;
     uint8_t functionality;
-    bool is_card_reported_present;
-    uint32_t connected_accessories;
     bool is_reported_registered;
     GSMMsRegistration reported_registration;
     uint32_t reported_location;
@@ -344,6 +319,7 @@ struct GsmModem {
     char *imei;
 
     GsmModemPhonebook me_phonebooks[GSM_MODEM_PB_COUNT];
+    GsmModemPhonebook *vendor_phonebooks;
     GsmModemSms me_sms[GSM_MODEM_SMS_ENTRIES];
     GsmModemLock locks[GSM_MODEM_LOCK_COUNT];
     uint32_t ccm;
@@ -376,10 +352,6 @@ struct GsmModem {
     bool is_alarm_set;
     char alarm_time[GSM_MODEM_TIME_MAX + 1];
     bool is_vibration_enabled;
-    uint8_t als_line;
-    uint8_t audio_device;
-    uint8_t audio_volume;
-    char siemens_settings[GSM_MODEM_SIEMENS_SETTINGS][GSM_MODEM_SIEMENS_SETTING_MAX + 1];
 };
 
 struct GsmModemClass {
@@ -391,6 +363,9 @@ struct GsmModemClass {
 
     const GsmModemCommand *vendor_commands;
     size_t vendor_commands_count;
+    /* The names of the phonebooks that the ME keeps besides those of 3GPP TS 27.007. */
+    const char *const *vendor_phonebooks;
+    size_t vendor_phonebooks_count;
     bool is_mux_at_start;
     /* The DLCIs that carry no AT commands; receive_data takes their data. */
     uint64_t data_dlcis;
@@ -398,91 +373,38 @@ struct GsmModemClass {
     void (*handle_sim_state)(GsmModem *s, enum SimAccessState state);
     void (*handle_registration)(GsmModem *s, bool is_registered);
     void (*reset)(GsmModem *s);
-    /* The settings of AT&F with a nonzero profile on top of the factory ones. */
+    /* Follows every reset of the channel to its default settings. */
+    void (*reset_channel)(GsmModemChannel *channel);
+    /* The settings that ATZ (profile 0) and AT&F<profile> select on top of the default ones. */
     void (*apply_profile)(GsmModemChannel *channel, unsigned profile);
 };
 
 void gsm_modem_send(GsmModem *s, uint8_t dlci, const uint8_t *data, size_t size);
-void coroutine_fn gsm_modem_waiters_wait(GsmModemWaiters *waiters);
-void gsm_modem_waiters_wake(GsmModemWaiters *waiters);
 bool gsm_modem_is_at_channel(GsmModem *s, uint8_t dlci);
-void gsm_modem_schedule_mux_start(GsmModem *s);
-const GsmModemCommand *gsm_modem_find_command(const GsmModemCommand *commands, size_t count, const char *name);
-
-AtResult gsm_modem_get_sim_error(GsmModem *s);
-AtResult gsm_modem_get_sms_sim_error(GsmModem *s);
-AtResult gsm_modem_sw_to_result(uint16_t sw);
-void gsm_modem_append_quoted_text(GsmModemChannel *channel, GString *response, const gunichar *chars, size_t count);
-
-extern const GsmModemCommand gsm_modem_general_commands[];
-extern const size_t gsm_modem_general_commands_count;
-extern const GsmModemCommand gsm_modem_sim_commands[];
-extern const size_t gsm_modem_sim_commands_count;
-extern const GsmModemCommand gsm_modem_phonebook_commands[];
-extern const size_t gsm_modem_phonebook_commands_count;
-extern const GsmModemCommand gsm_modem_sms_commands[];
-extern const size_t gsm_modem_sms_commands_count;
-extern const GsmModemCommand gsm_modem_siemens_commands[];
-extern const size_t gsm_modem_siemens_commands_count;
-extern const GsmModemCommand gsm_modem_call_commands[];
-extern const size_t gsm_modem_call_commands_count;
-extern const GsmModemCommand gsm_modem_gprs_commands[];
-extern const size_t gsm_modem_gprs_commands_count;
-
-void gsm_modem_reset_channel_settings(GsmModemChannel *channel);
 bool gsm_modem_is_registered(GsmModem *s);
-void gsm_modem_update_registration(GsmModem *s);
-uint32_t gsm_modem_get_location(GsmModem *s);
-void gsm_modem_report_gprs_registration(GsmModem *s);
-const char *gsm_modem_get_imei(GsmModem *s);
-void gsm_modem_network_init(GsmModem *s);
-void gsm_modem_network_finalize(GsmModem *s);
-void gsm_modem_update_radio(GsmModem *s);
-void gsm_modem_finish_sim_stop(GsmModem *s);
-void gsm_modem_cancel_plmn_wait(GsmModem *s);
-void gsm_modem_gprs_handle_registration(void *opaque, GSMMsRegistration state);
-AtResult coroutine_fn gsm_modem_gprs_handle_dial(
-    GsmModemChannel *channel,
-    const AtCommand *command,
-    GString *response
-);
-AtResult coroutine_fn gsm_modem_gprs_handle_online(
-    GsmModemChannel *channel,
-    const AtCommand *command,
-    GString *response
-);
-AtResult coroutine_fn gsm_modem_gprs_handle_hook(
-    GsmModemChannel *channel,
-    const AtCommand *command,
-    GString *response
-);
-void gsm_modem_gprs_init(GsmModem *s);
-void gsm_modem_gprs_finalize(GsmModem *s);
-void gsm_modem_gprs_hang_up(GsmModem *s);
-void gsm_modem_gprs_end_call(GsmModem *s);
-void gsm_modem_handle_ussd(void *opaque, GSMMsUssdResult result, uint8_t dcs, const uint8_t *string, size_t length);
-void gsm_modem_gprs_handle_pdp_context(
-    void *opaque,
-    uint8_t nsapi,
-    bool is_active,
-    const uint8_t address[GSM_MS_IPV4_BYTES],
-    const uint8_t dns[GSM_MS_DNS_SERVERS][GSM_MS_IPV4_BYTES]
-);
-void gsm_modem_gprs_handle_packet(void *opaque, uint8_t nsapi, const uint8_t *packet, size_t length);
-void gsm_modem_gprs_reset(GsmModem *s);
-void gsm_modem_plmn_to_text(const uint8_t *plmn, char *text);
-bool gsm_modem_plmn_from_text(const char *text, uint8_t *plmn);
-void gsm_modem_sms_handle_sent(void *opaque, uint8_t cause);
-void gsm_modem_sms_handle_cnma_timeout(void *opaque);
-void gsm_modem_sms_deliver(void *opaque, const uint8_t *smsc, size_t smsc_length, const uint8_t *tpdu, size_t length);
+AtResult gsm_modem_sw_to_result(uint16_t sw);
 void gsm_modem_get_local_time(GsmModem *s, struct tm *tm);
-AtResult coroutine_fn gsm_modem_handle_pdp_context(
+void gsm_modem_set_local_time(GsmModem *s, struct tm *tm);
+void coroutine_fn gsm_modem_poll_proactive(GsmModem *s);
+
+bool gsm_modem_decode_plmn(const uint8_t *plmn, char *text);
+bool gsm_modem_encode_plmn(const char *text, uint8_t *plmn);
+AtResult coroutine_fn gsm_modem_read_plmn_list(SimAccess *sim, uint8_t *list, size_t *count);
+void coroutine_fn gsm_modem_append_operator_list(GsmModemChannel *channel, GString *response, const char *prefix);
+
+/* Commands that a vendor may also offer under its own name; prefix starts the lines of the response. */
+AtResult coroutine_fn gsm_modem_handle_lock(
     GsmModemChannel *channel,
     const AtCommand *command,
     GString *response,
-    size_t first_cid
+    const char *prefix
 );
-
+AtResult coroutine_fn gsm_modem_handle_password(
+    GsmModemChannel *channel,
+    const AtCommand *command,
+    GString *response,
+    const char *prefix
+);
 AtResult coroutine_fn gsm_modem_sms_list(
     GsmModemChannel *channel,
     const AtCommand *command,
@@ -497,53 +419,46 @@ AtResult coroutine_fn gsm_modem_sms_read(
     const char *prefix,
     bool keep_unread
 );
+/*
+ * The same for +CGDCONT: first_cid is the lowest context that the command reaches, d_comp_max and h_comp_max are the
+ * highest <d_comp> and <h_comp> that it takes.
+ */
+AtResult coroutine_fn gsm_modem_handle_pdp_context(
+    GsmModemChannel *channel,
+    const AtCommand *command,
+    GString *response,
+    size_t first_cid,
+    long d_comp_max,
+    long h_comp_max
+);
 bool coroutine_fn gsm_modem_sms_is_memory_full(GsmModem *s);
 
-const char *gsm_modem_phonebook_get_name(enum GsmModemPhonebookStorage storage);
-bool gsm_modem_phonebook_find(const char *name, enum GsmModemPhonebookStorage *storage);
+const char *gsm_modem_phonebook_get_name(GsmModem *s, size_t storage);
+bool gsm_modem_phonebook_find(GsmModem *s, const char *name, size_t *storage);
 AtResult coroutine_fn gsm_modem_phonebook_select(
     GsmModemChannel *channel,
-    enum GsmModemPhonebookStorage storage,
+    size_t storage,
     const char *password
 );
 AtResult coroutine_fn gsm_modem_phonebook_get_size(
     GsmModem *s,
-    enum GsmModemPhonebookStorage storage,
+    size_t storage,
     size_t *total,
     size_t *used,
     size_t *text_max
 );
 AtResult coroutine_fn gsm_modem_phonebook_read(
     GsmModem *s,
-    enum GsmModemPhonebookStorage storage,
+    size_t storage,
     size_t first,
     size_t count,
     GsmModemPhonebookEntry *entries
 );
+void gsm_modem_phonebook_clear_vendor(GsmModem *s, size_t index);
 void gsm_modem_phonebook_append_entry(
     GsmModemChannel *channel,
     GString *response,
     const char *prefix,
     size_t index,
     const GsmModemPhonebookEntry *entry
-);
-void coroutine_fn gsm_modem_poll_proactive(GsmModem *s);
-bool gsm_modem_decode_plmn(const uint8_t *plmn, char *text);
-bool gsm_modem_encode_plmn(const char *text, uint8_t *plmn);
-AtResult coroutine_fn gsm_modem_read_plmn_list(SimAccess *sim, uint8_t *list, size_t *count);
-void gsm_modem_siemens_report_card(GsmModem *s, enum SimAccessState state);
-void gsm_modem_siemens_report_accessory(GsmModem *s, enum SiemensAccessory accessory, bool is_connected);
-void coroutine_fn gsm_modem_get_home_plmn(GsmModem *s, char *plmn);
-void coroutine_fn gsm_modem_append_operator_list(GsmModemChannel *channel, GString *response, const char *prefix);
-AtResult coroutine_fn gsm_modem_handle_lock(
-    GsmModemChannel *channel,
-    const AtCommand *command,
-    GString *response,
-    const char *prefix
-);
-AtResult coroutine_fn gsm_modem_handle_password(
-    GsmModemChannel *channel,
-    const AtCommand *command,
-    GString *response,
-    const char *prefix
 );
