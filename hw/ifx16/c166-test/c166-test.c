@@ -7,7 +7,6 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-properties-system.h"
 #include "hw/core/sysbus.h"
-#include "hw/ifx16/mod.h"
 #include "hw/ifx16/soc.h"
 #include "loader.h"
 #include "qapi/error.h"
@@ -26,7 +25,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(C166TestMachine, C166_TEST_MACHINE)
 /* With the smallest prescaler T3 counts instructions under -icount shift=0. */
 #define FGPT_HZ 8000000000ULL
 /* The tests print a lot, so the characters are far shorter than on a real line. */
-#define FASC0_HZ 8000000000ULL
+#define FASC0_HZ 4000000000ULL
 #define ASC0_CON 0x10
 #define ASC0_CON_RUNNING 0x8011
 
@@ -124,9 +123,10 @@ static void c166_test_reset(MachineState *ms, ResetType type) {
 
     qemu_devices_reset(type);
     if (!machine->profile || g_str_equal(machine->profile->soc_type, TYPE_PMB78XX_SOC)) {
-        Ifx16Module *asc0 = IFX16_MODULE(base_soc_find_module(BASE_SOC(machine->soc), "ASC0"));
+        DeviceState *asc0 = base_soc_find_module(BASE_SOC(machine->soc), "ASC0");
+        MemoryRegion *registers = sysbus_mmio_get_region(SYS_BUS_DEVICE(asc0), 0);
 
-        IFX16_MODULE_GET_CLASS(asc0)->write(asc0, ASC0_CON, ASC0_CON_RUNNING);
+        memory_region_dispatch_write(registers, ASC0_CON, ASC0_CON_RUNNING, MO_LEUW, MEMTXATTRS_UNSPECIFIED);
     }
 }
 

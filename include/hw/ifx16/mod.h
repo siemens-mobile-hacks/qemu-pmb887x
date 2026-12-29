@@ -50,6 +50,18 @@ void ifx16_module_map(
     bool clears_other_byte
 );
 
+/*
+ * Places one register of a module with an ordinary register map at its own address. The owner must not be the module.
+ */
+void ifx16_map_register(
+    Object *owner,
+    MemoryRegion *registers,
+    MemoryRegion *space,
+    uint32_t offset,
+    uint32_t addr,
+    bool clears_other_byte
+);
+
 typedef void Ifx16CounterOverflow(void *opaque);
 
 /* The free-running divider of a module clock, computed from the virtual time. */

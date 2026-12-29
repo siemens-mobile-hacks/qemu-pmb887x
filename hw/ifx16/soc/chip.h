@@ -54,6 +54,12 @@ typedef struct C166ChipDedicatedPin {
     const char *line;
 } C166ChipDedicatedPin;
 
+typedef struct C166ChipProperty {
+    const char *module;
+    const char *name;
+    const char *value;
+} C166ChipProperty;
+
 typedef struct C166ChipWire {
     const char *out_device;
     const char *out_line;
@@ -78,6 +84,8 @@ typedef struct C166Chip {
     size_t gpios_count;
     const C166ChipDedicatedPin *dedicated_pins;
     size_t dedicated_pins_count;
+    const C166ChipProperty *properties;
+    size_t properties_count;
     const C166ChipWire *wires;
     size_t wires_count;
     /* NULL without a boot ROM. */

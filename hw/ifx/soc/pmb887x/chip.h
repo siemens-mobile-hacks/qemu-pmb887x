@@ -12,6 +12,7 @@ typedef struct Pmb887xChipGpioFunction Pmb887xChipGpioFunction;
 typedef struct Pmb887xChipDma Pmb887xChipDma;
 typedef struct Pmb887xChipPad Pmb887xChipPad;
 typedef struct Pmb887xChipDedicatedPin Pmb887xChipDedicatedPin;
+typedef struct Pmb887xChipProperty Pmb887xChipProperty;
 typedef struct Pmb887xChipWire Pmb887xChipWire;
 typedef struct Pmb887xChipMmio Pmb887xChipMmio;
 
@@ -68,6 +69,12 @@ struct Pmb887xChipDedicatedPin {
     const char *line;
 };
 
+struct Pmb887xChipProperty {
+    const char *module;
+    const char *name;
+    const char *value;
+};
+
 /* For a LINK, out_line names the link property of out_device that points to in_device. */
 struct Pmb887xChipWire {
     enum Pmb887xChipWireKind kind;
@@ -106,6 +113,8 @@ struct Pmb887xChip {
     size_t dedicated_pins_count;
     const char *const *irq_names;
     size_t irq_names_count;
+    const Pmb887xChipProperty *properties;
+    size_t properties_count;
     const Pmb887xChipWire *wires;
     size_t wires_count;
     const Pmb887xChipMmio *mmio;

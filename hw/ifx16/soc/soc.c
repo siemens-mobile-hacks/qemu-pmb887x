@@ -235,6 +235,12 @@ static void soc_create_modules(C166Soc *soc) {
         object_unref(OBJECT(dev));
         dev->id = g_strdup(module->name);
     }
+    for (size_t i = 0; i < chip->properties_count; i++) {
+        const C166ChipProperty *property = &chip->properties[i];
+        Object *module = OBJECT(soc_get_module(soc, property->module));
+
+        object_property_parse(module, property->name, property->value, &error_abort);
+    }
 }
 
 static Clock *soc_get_clock(C166Soc *soc, const char *name) {
@@ -452,6 +458,8 @@ static void soc_connect_core(C166Soc *soc) {
         const char *signal = watchdog_signals[i];
         qdev_connect_gpio_out_named(cpu, signal, 0, qdev_get_gpio_in_named(wdt, signal, 0));
     }
+    if (has_module(soc, "SCU"))
+        split_irq_connect_gpio_out(cpu, "EINIT", 0, qdev_get_gpio_in_named(soc_get_module(soc, "SCU"), "EINIT", 0));
 }
 
 static void soc_connect_power_down(C166Soc *soc) {
@@ -476,6 +484,7 @@ static bool soc_realize_modules(C166Soc *soc, Error **errp) {
     for (size_t i = 0; i < chip->modules_count; i++) {
         const C166ChipModule *module = &chip->modules[i];
         DeviceState *dev = soc_get_module(soc, module->name);
+        bool is_ifx16 = object_dynamic_cast(OBJECT(dev), TYPE_IFX16_MODULE) != NULL;
 
         if (!sysbus_realize(SYS_BUS_DEVICE(dev), errp))
             return false;
@@ -483,12 +492,19 @@ static bool soc_realize_modules(C166Soc *soc, Error **errp) {
             uint32_t address = module->mmio[j].addr;
             MemoryRegion *space = soc_find_register_space(soc, &address);
             bool is_sfr = space == &soc->cpu->internal;
+            bool clears_other_byte = is_sfr && soc->cpu->env.model->clears_sfr_byte;
 
-            ifx16_module_map(IFX16_MODULE(dev), space, module->mmio[j].offset, address,
-                is_sfr && soc->cpu->env.model->clears_sfr_byte);
+            if (is_ifx16) {
+                ifx16_module_map(IFX16_MODULE(dev), space, module->mmio[j].offset, address, clears_other_byte);
+            } else {
+                ifx16_map_register(OBJECT(soc), sysbus_mmio_get_region(SYS_BUS_DEVICE(dev), 0), space,
+                    module->mmio[j].offset, address, clears_other_byte);
+            }
         }
-        for (size_t j = 0; j < module->irqs_count; j++)
-            qdev_connect_gpio_out_named(dev, "irq", j, qdev_get_gpio_in_named(itc, "irq", module->irqs[j]));
+        for (size_t j = 0; j < module->irqs_count; j++) {
+            split_irq_connect_gpio_out(dev, is_ifx16 ? "irq" : SYSBUS_DEVICE_GPIO_IRQ, j,
+                qdev_get_gpio_in_named(itc, "irq", module->irqs[j]));
+        }
     }
     return true;
 }

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/core/qdev-properties.h"
+#include "migration/vmstate.h"
 #include "qemu/timer.h"
 
 #include "regs.h"
@@ -24,6 +25,7 @@
 static void usart_tx_start(IfxUsartKernel *p);
 static void usart_update_rate(IfxUsartKernel *p);
 static void usart_start_clocked_reception(IfxUsartKernel *p);
+static int64_t usart_rx_frame_ns(DeviceState *dev);
 
 static uint64_t usart_get_millibaud(IfxUsartKernel *p) {
     uint64_t frequency = p->klass->get_clock_hz(p);
@@ -378,8 +380,12 @@ static bool usart_is_echo_active(IfxUsartKernel *p) {
         ((p->abcon & USART_ABCON_ABEM_ECHO_DET) && (p->abcon & USART_ABCON_ABEN));
 }
 
-static void usart_rx_start(DeviceState *dev, uint8_t _byte, int64_t _frame_end_ns) {
+static void usart_rx_start(DeviceState *dev, uint8_t byte, int64_t frame_end_ns) {
     IfxUsartKernel *p = IFX_USART_KERNEL(dev);
+    p->wire_byte = byte;
+    p->wire_frame_ns = usart_rx_frame_ns(dev);
+    p->wire_end_ns = frame_end_ns;
+
     uint32_t required = USART_ABCON_ABEN | USART_ABCON_ABDETEN | USART_ABCON_ABSTEN;
     if ((p->abcon & required) != required || !(p->abstat & USART_ABSTAT_DETWAIT))
         return;
@@ -402,7 +408,7 @@ static void usart_uart_receive(DeviceState *dev, uint8_t byte, uint32_t baud, in
     if (baud == UART_BAUD_AUTO)
         baud = is_detecting ? USART_AUTOBAUD_RATE : rate;
 
-    if (usart_is_echo_active(p))
+    if (usart_is_echo_active(p) && p->is_txd_selected)
         uart_bus_send(&p->uart, byte, baud, frame_end_ns);
     if ((p->con & USART_CON_REN) && !usart_is_synchronous(p)) {
         uint32_t sampling_rate = uart_is_baud_compatible(rate, baud) ? baud : rate;
@@ -416,7 +422,7 @@ static int64_t usart_rx_frame_ns(DeviceState *dev) {
     IfxUsartKernel *p = IFX_USART_KERNEL(dev);
     if (!p->klass->get_clock_hz(p))
         return 0;
-    if (p->abcon & USART_ABCON_ABEN)
+    if ((p->abcon & USART_ABCON_ABEN) || !p->is_tx_running)
         return muldiv64(USART_AUTOBAUD_FRAME_BITS, NANOSECONDS_PER_SECOND, USART_AUTOBAUD_RATE);
     if (!(p->con & USART_CON_LB) && (p->con & USART_CON_REN) && fifo32_is_full(p->rx_fifo))
         return 0;
@@ -463,7 +469,7 @@ static void usart_load_character(IfxUsartKernel *p, int64_t now) {
     p->tx_data_end_ns = start_ns + usart_samples_to_ns(data_samples, p->tx_millibaud);
     p->tx_frame_end_ns = start_ns + usart_samples_to_ns(frame_samples, p->tx_millibaud);
     p->is_tx_busy = true;
-    p->is_tx_on_line = (p->con & USART_CON_LB) == 0;
+    p->is_tx_on_line = (p->con & USART_CON_LB) == 0 && p->is_txd_selected;
     p->is_tx_looped = (p->con & USART_CON_LB) != 0 && (p->con & USART_CON_REN) != 0;
     if (p->is_tx_looped && usart_is_synchronous(p)) {
         uint32_t latch_samples = data_samples - USART_SAMPLES_PER_BIT / 2;
@@ -524,6 +530,29 @@ static void usart_finish_character(IfxUsartKernel *p) {
         p->klass->raise_event(p, USART_EVENT_TX);
     usart_load_character(p, data_end_ns);
     p->klass->update_dma(p);
+}
+
+int ifx_usart_kernel_get_rxd_level(IfxUsartKernel *p, int64_t now_ns) {
+    int64_t elapsed_ns = now_ns - (p->wire_end_ns - p->wire_frame_ns);
+    if (elapsed_ns < 0 || now_ns >= p->wire_end_ns)
+        return p->rxd_level;
+    return usart_get_wire_bit(p->wire_byte, elapsed_ns * (USART_WIRE_STOP_BIT + 1) / p->wire_frame_ns);
+}
+
+int ifx_usart_kernel_get_txd_level(IfxUsartKernel *p, int64_t now_ns) {
+    bool is_inverted = (p->abcon & USART_ABCON_TXINV) != 0;
+    if (!p->is_tx_running)
+        now_ns = p->tx_stopped_ns;
+    if (!p->is_tx_busy || usart_is_synchronous(p) || now_ns >= p->tx_data_end_ns)
+        return !is_inverted;
+
+    uint32_t bits = usart_frame_bits(p) - usart_stop_bits(p);
+    uint64_t remaining_bits = (p->tx_data_end_ns - now_ns) * p->tx_millibaud / USART_PICOSECONDS_PER_SECOND;
+    if (remaining_bits >= bits)
+        return !is_inverted;
+
+    uint32_t levels = usart_get_frame_data(p, p->tx_frame) << 1;
+    return extract32(levels, bits - 1 - remaining_bits, 1) != is_inverted;
 }
 
 static void usart_tx_advance(IfxUsartKernel *p, int64_t now) {
@@ -657,6 +686,23 @@ static void usart_update_break(IfxUsartKernel *p) {
     timer_mod_ns(p->break_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + MAX(1, frame_time_ns));
 }
 
+static uint32_t usart_read_baud_timer(IfxUsartKernel *p) {
+    uint32_t period = (p->bg & 0x1FFF) + 1;
+    uint32_t clocks_per_bit = usart_is_synchronous(p) ? 4 : 16;
+    uint32_t timer_hz = p->tx_millibaud * clocks_per_bit * period / 1000;
+    uint64_t clocks = muldiv64(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), timer_hz, NANOSECONDS_PER_SECOND);
+
+    return period - 1 - clocks % period;
+}
+
+static void usart_start_detection(IfxUsartKernel *p) {
+    p->abcon |= USART_ABCON_ABEN;
+    p->abstat = USART_ABSTAT_DETWAIT;
+    if (p->abcon & USART_ABCON_AUREN)
+        p->con &= ~USART_CON_REN;
+    uart_bus_accept_input(&p->uart);
+}
+
 uint32_t ifx_usart_kernel_read(IfxUsartKernel *p, uint32_t offset) {
     uint32_t value = 0;
 
@@ -674,7 +720,7 @@ uint32_t ifx_usart_kernel_read(IfxUsartKernel *p, uint32_t offset) {
             break;
 
         case USART_BG:
-            value = p->bg;
+            value = p->is_tx_running && !p->reads_baud_reload ? usart_read_baud_timer(p) : p->bg;
             break;
 
         case USART_FDV:
@@ -768,7 +814,9 @@ void ifx_usart_kernel_write(IfxUsartKernel *p, uint32_t offset, uint32_t value) 
 
         case USART_CON: {
             bool baudrate_generator_start = (p->con & USART_CON_CON_R) == 0 && (value & USART_CON_CON_R) != 0;
-            p->con = (value & ~USART_CON_HARDWARE_MODIFIED_MASK) | (p->con & USART_CON_HARDWARE_MODIFIED_MASK);
+            if (p->has_whb)
+                value = (value & ~USART_CON_HARDWARE_MODIFIED_MASK) | (p->con & USART_CON_HARDWARE_MODIFIED_MASK);
+            p->con = value;
             usart_update_rate(p);
             usart_start_clocked_reception(p);
             usart_flow_control_update(p);
@@ -796,10 +844,21 @@ void ifx_usart_kernel_write(IfxUsartKernel *p, uint32_t offset, uint32_t value) 
             usart_write_txb(p, value);
             break;
 
-        case USART_ABCON:
-            p->abcon = (value & ~USART_ABCON_ABEN) | (p->abcon & USART_ABCON_ABEN);
+        case USART_ABCON: {
+            if (p->has_whb)
+                value = (value & ~USART_ABCON_ABEN) | (p->abcon & USART_ABCON_ABEN);
+            bool detection_start = (p->abcon & USART_ABCON_ABEN) == 0 && (value & USART_ABCON_ABEN) != 0;
+            p->abcon = value;
             usart_update_txd(p);
             usart_update_break(p);
+            if (detection_start)
+                usart_start_detection(p);
+            break;
+        }
+
+        case USART_ABSTAT:
+            if (!p->has_whb)
+                p->abstat = value & USART_ABSTAT_MASK;
             break;
 
         case USART_RXFCON:
@@ -816,13 +875,8 @@ void ifx_usart_kernel_write(IfxUsartKernel *p, uint32_t offset, uint32_t value) 
             break;
 
         case USART_WHBABCON:
-            if (value & USART_WHBABCON_SETABEN) {
-                p->abcon |= USART_ABCON_ABEN;
-                p->abstat = USART_ABSTAT_DETWAIT;
-                if (p->abcon & USART_ABCON_AUREN)
-                    p->con &= ~USART_CON_REN;
-                uart_bus_accept_input(&p->uart);
-            }
+            if (value & USART_WHBABCON_SETABEN)
+                usart_start_detection(p);
             if (value & USART_WHBABCON_CLRABEN)
                 p->abcon &= ~USART_ABCON_ABEN;
             break;
@@ -905,6 +959,7 @@ static void usart_init(Object *obj) {
     pin_group_add_bus(dev, "UART", &uart_pin_protocol, uart_lines, BUS(&p->uart));
     p->klass = IFX_USART_KERNEL_GET_CLASS(obj);
     p->rxd_level = true;
+    p->is_txd_selected = true;
     p->uart.rx_start = usart_rx_start;
     p->uart.receive = usart_uart_receive;
     p->uart.rx_frame_ns = usart_rx_frame_ns;
@@ -982,8 +1037,69 @@ void ifx_usart_kernel_reset(IfxUsartKernel *p) {
     ifx_usart_kernel_update(p);
 }
 
+static int usart_post_load(void *opaque, int _version_id) {
+    IfxUsartKernel *p = opaque;
+    p->tx_fifo = usart_is_tx_fifo_enabled(p) ? &p->tx_fifo_buffered : &p->tx_fifo_single;
+    p->rx_fifo = usart_is_rx_fifo_enabled(p) ? &p->rx_fifo_buffered : &p->rx_fifo_single;
+    return 0;
+}
+
+const VMStateDescription vmstate_ifx_usart_kernel = {
+    .name = TYPE_IFX_USART_KERNEL,
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .post_load = usart_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_TIMER_PTR(tx_timer, IfxUsartKernel),
+        VMSTATE_TIMER_PTR(tmo_timer, IfxUsartKernel),
+        VMSTATE_TIMER_PTR(break_timer, IfxUsartKernel),
+        VMSTATE_INT64(tmo_remaining_ns, IfxUsartKernel),
+        VMSTATE_INT64(tx_data_end_ns, IfxUsartKernel),
+        VMSTATE_INT64(tx_frame_end_ns, IfxUsartKernel),
+        VMSTATE_INT64(rx_end_ns, IfxUsartKernel),
+        VMSTATE_INT64(tx_stopped_ns, IfxUsartKernel),
+        VMSTATE_UINT64(tx_millibaud, IfxUsartKernel),
+        VMSTATE_BOOL(is_tx_running, IfxUsartKernel),
+        VMSTATE_BOOL(is_tx_busy, IfxUsartKernel),
+        VMSTATE_BOOL(is_tx_stalled, IfxUsartKernel),
+        VMSTATE_BOOL(is_tx_looped, IfxUsartKernel),
+        VMSTATE_BOOL(is_tx_on_line, IfxUsartKernel),
+        VMSTATE_BOOL(is_txd_selected, IfxUsartKernel),
+        VMSTATE_BOOL(is_rx_pending, IfxUsartKernel),
+        VMSTATE_BOOL(cts_input_active, IfxUsartKernel),
+        VMSTATE_BOOL(rxd_level, IfxUsartKernel),
+        VMSTATE_BOOL(is_break_level, IfxUsartKernel),
+        VMSTATE_INT64(wire_frame_ns, IfxUsartKernel),
+        VMSTATE_INT64(wire_end_ns, IfxUsartKernel),
+        VMSTATE_UINT8(wire_byte, IfxUsartKernel),
+        VMSTATE_FIFO32(tx_fifo_buffered, IfxUsartKernel),
+        VMSTATE_FIFO32(rx_fifo_buffered, IfxUsartKernel),
+        VMSTATE_FIFO32(tx_fifo_single, IfxUsartKernel),
+        VMSTATE_FIFO32(rx_fifo_single, IfxUsartKernel),
+        VMSTATE_UINT16(tx_frame, IfxUsartKernel),
+        VMSTATE_UINT16(rx_frame, IfxUsartKernel),
+        VMSTATE_UINT32(pisel, IfxUsartKernel),
+        VMSTATE_UINT32(con, IfxUsartKernel),
+        VMSTATE_UINT32(bg, IfxUsartKernel),
+        VMSTATE_UINT32(fdv, IfxUsartKernel),
+        VMSTATE_UINT32(pmw, IfxUsartKernel),
+        VMSTATE_UINT16(txb, IfxUsartKernel),
+        VMSTATE_UINT16(rxb, IfxUsartKernel),
+        VMSTATE_UINT32(abcon, IfxUsartKernel),
+        VMSTATE_UINT32(abstat, IfxUsartKernel),
+        VMSTATE_UINT32(rxfcon, IfxUsartKernel),
+        VMSTATE_UINT32(txfcon, IfxUsartKernel),
+        VMSTATE_UINT32(fccon, IfxUsartKernel),
+        VMSTATE_UINT32(fcstat, IfxUsartKernel),
+        VMSTATE_UINT32(tmo, IfxUsartKernel),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const Property usart_properties[] = {
     DEFINE_PROP_UINT32("revision", IfxUsartKernel, revision, 0),
+    DEFINE_PROP_BOOL("whb", IfxUsartKernel, has_whb, false),
+    DEFINE_PROP_BOOL("baud-reload-read", IfxUsartKernel, reads_baud_reload, false),
 };
 
 static void usart_class_init(ObjectClass *klass, const void *_data) {

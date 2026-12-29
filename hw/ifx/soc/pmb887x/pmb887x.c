@@ -168,6 +168,12 @@ static void soc_init(Object *obj) {
             qdev_prop_set_uint32(dev, "peripheral-id", mod->id);
         p->modules[i] = dev;
     }
+    for (size_t i = 0; i < chip->properties_count; i++) {
+        const Pmb887xChipProperty *property = &chip->properties[i];
+        Object *module = OBJECT(soc_get_device(p, property->module));
+
+        object_property_parse(module, property->name, property->value, &error_abort);
+    }
     qdev_init_gpio_out_named(DEVICE(obj), &p->reset_request, "RESET_REQUEST", 1);
     qdev_connect_gpio_out_named(soc_get_device(p, "SCU"), "RESET_REQUEST", 0,
         qemu_allocate_irq(soc_handle_reset_request, p, 0));

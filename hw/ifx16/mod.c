@@ -76,6 +76,61 @@ void ifx16_module_map(
     g_free(window.name);
 }
 
+typedef struct Ifx16RegisterWindow {
+    MemoryRegion region;
+    MemoryRegion *registers;
+    uint32_t offset;
+    bool clears_other_byte;
+} Ifx16RegisterWindow;
+
+static MemTxResult window_read(void *opaque, hwaddr addr, uint64_t *value, unsigned size, MemTxAttrs attrs) {
+    Ifx16RegisterWindow *window = opaque;
+    uint64_t word = 0;
+    MemTxResult result = memory_region_dispatch_read(window->registers, window->offset, &word, MO_LEUW, attrs);
+
+    *value = extract64(word, addr * 8, size * 8);
+    return result;
+}
+
+static MemTxResult window_write(void *opaque, hwaddr addr, uint64_t value, unsigned size, MemTxAttrs attrs) {
+    Ifx16RegisterWindow *window = opaque;
+
+    if (size == 1) {
+        uint64_t word = 0;
+        if (!window->clears_other_byte)
+            memory_region_dispatch_read(window->registers, window->offset, &word, MO_LEUW, attrs);
+        value = deposit64(word, addr * 8, 8, value);
+    }
+    return memory_region_dispatch_write(window->registers, window->offset, value, MO_LEUW, attrs);
+}
+
+static const MemoryRegionOps window_ops = {
+    .read_with_attrs = window_read,
+    .write_with_attrs = window_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 2,
+    .impl.min_access_size = 1,
+    .impl.max_access_size = 2,
+};
+
+void ifx16_map_register(
+    Object *owner,
+    MemoryRegion *registers,
+    MemoryRegion *space,
+    uint32_t offset,
+    uint32_t addr,
+    bool clears_other_byte
+) {
+    Ifx16RegisterWindow *window = g_new0(Ifx16RegisterWindow, 1);
+
+    window->registers = registers;
+    window->offset = offset;
+    window->clears_other_byte = clears_other_byte;
+    memory_region_init_io(&window->region, owner, &window_ops, window, memory_region_name(registers), 2);
+    memory_region_add_subregion_overlap(space, addr, &window->region, IFX16_REGISTER_PRIORITY);
+}
+
 static void ifx16_module_init(Object *obj) {
     debug_channel_init_device_regs(&IFX16_MODULE(obj)->dbg, DEVICE(obj), IFX16_MODULE_GET_CLASS(obj)->regs);
 }

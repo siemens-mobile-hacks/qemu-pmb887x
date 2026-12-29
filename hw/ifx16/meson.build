@@ -1,7 +1,6 @@
 c166_ss = ss.source_set()
 c166_ss.add(when: 'CONFIG_C166_SOC', if_true: files(
   'mod.c',
-  'asc0/asc0.c', 'asc0/regs.c',
   'cgu/cgu.c', 'cgu/regs.c',
   'ebu/ebu.c', 'ebu/regs.c',
   'gpt/gpt.c', 'gpt/regs.c',

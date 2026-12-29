@@ -28,6 +28,10 @@ struct IfxUsartKernel {
     MemoryRegion mmio;
     DebugChannel dbg;
     uint32_t revision;
+    /* The Write Hardware Bits registers exist: CON.REN, the error flags and ABCON.ABEN change only through them. */
+    bool has_whb;
+    /* BG shows the reload value, not the running baud rate timer. */
+    bool reads_baud_reload;
 
     QEMUTimer *tx_timer;
     QEMUTimer *tmo_timer;
@@ -43,10 +47,16 @@ struct IfxUsartKernel {
     bool is_tx_stalled;
     bool is_tx_looped;
     bool is_tx_on_line;
+    bool is_txd_selected;
     bool is_rx_pending;
     bool cts_input_active;
     bool rxd_level;
     bool is_break_level;
+
+    /* The character that the peer sends. */
+    int64_t wire_frame_ns;
+    int64_t wire_end_ns;
+    uint8_t wire_byte;
 
     UARTBus uart;
 
@@ -93,9 +103,13 @@ struct IfxUsartKernelClass {
     void (*write)(IfxUsartKernel *p, uint32_t offset, uint32_t value);
 };
 
+extern const VMStateDescription vmstate_ifx_usart_kernel;
+
 uint32_t ifx_usart_kernel_read(IfxUsartKernel *p, uint32_t offset);
 void ifx_usart_kernel_write(IfxUsartKernel *p, uint32_t offset, uint32_t value);
 void ifx_usart_kernel_reset(IfxUsartKernel *p);
 /* Follows a change of the settings or of the clock. */
 void ifx_usart_kernel_update(IfxUsartKernel *p);
 bool ifx_usart_kernel_has_receive_level(IfxUsartKernel *p);
+int ifx_usart_kernel_get_rxd_level(IfxUsartKernel *p, int64_t now_ns);
+int ifx_usart_kernel_get_txd_level(IfxUsartKernel *p, int64_t now_ns);

@@ -1,6 +1,7 @@
 config C166_SOC
     bool
     select BASE_SOC
+    select IFX_USART
     select MEMORY_BUS
     select PIN_GROUP
     select SPLIT_IRQ

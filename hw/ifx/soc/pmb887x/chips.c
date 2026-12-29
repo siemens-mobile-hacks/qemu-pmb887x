@@ -733,6 +733,13 @@ static const char *const pmb8876_irq_names[] = {
     "I2C_PROTOCOL",
 };
 
+static const Pmb887xChipProperty pmb8876_properties[] = {
+    { "USART0", "whb",              "on" },
+    { "USART0", "baud-reload-read", "on" },
+    { "USART1", "whb",              "on" },
+    { "USART1", "baud-reload-read", "on" },
+};
+
 static const Pmb887xChipWire pmb8876_wires[] = {
     { PMB887X_CHIP_CONNECT, "CPU",      "standby-wfi",          0,  "SCU",      "STANDBYWFI",   0 },
     { PMB887X_CHIP_CONNECT, "CGU",      "FPI2_PLL_SELECTED",    0,  "STM",      "RMC2_ENABLE",  0 },
@@ -813,6 +820,8 @@ const Pmb887xChip pmb8876_chip = {
     .dedicated_pins_count = ARRAY_SIZE(pmb8876_dedicated_pins),
     .irq_names = pmb8876_irq_names,
     .irq_names_count = ARRAY_SIZE(pmb8876_irq_names),
+    .properties = pmb8876_properties,
+    .properties_count = ARRAY_SIZE(pmb8876_properties),
     .wires = pmb8876_wires,
     .wires_count = ARRAY_SIZE(pmb8876_wires),
     .mmio = pmb8876_mmio,
@@ -1376,6 +1385,13 @@ static const char *const pmb8875_irq_names[] = {
     "GPRSCU_INT1",
 };
 
+static const Pmb887xChipProperty pmb8875_properties[] = {
+    { "USART0", "whb",              "on" },
+    { "USART0", "baud-reload-read", "on" },
+    { "USART1", "whb",              "on" },
+    { "USART1", "baud-reload-read", "on" },
+};
+
 static const Pmb887xChipWire pmb8875_wires[] = {
     { PMB887X_CHIP_CONNECT, "CPU",      "standby-wfi",          0,  "SCU",      "STANDBYWFI",   0 },
     { PMB887X_CHIP_CONNECT, "CGU",      "FPI2_PLL_SELECTED",    0,  "STM",      "RMC2_ENABLE",  0 },
@@ -1448,6 +1464,8 @@ const Pmb887xChip pmb8875_chip = {
     .dedicated_pins_count = ARRAY_SIZE(pmb8875_dedicated_pins),
     .irq_names = pmb8875_irq_names,
     .irq_names_count = ARRAY_SIZE(pmb8875_irq_names),
+    .properties = pmb8875_properties,
+    .properties_count = ARRAY_SIZE(pmb8875_properties),
     .wires = pmb8875_wires,
     .wires_count = ARRAY_SIZE(pmb8875_wires),
     .mmio = NULL,
