@@ -23,6 +23,9 @@ typedef enum MoveRegister {
     MOVE_REGISTER_ACCUMULATOR,
 } MoveRegister;
 
+typedef uint8_t MoveBytes __attribute__((vector_size(MOVE_LINE_BYTES)));
+typedef int16_t MoveDifferences __attribute__((vector_size(MOVE_LINE_BYTES * 2)));
+
 static uint32_t *move_current_line(CPUARMState *env)
 {
     return &env->move.buffer[env->move.line * 2];
@@ -92,21 +95,31 @@ void HELPER(move_line_load_second)(CPUARMState *env, uint32_t word)
     move_line_advance(env);
 }
 
+static uint32_t move_sum_absolute_differences(uint64_t block, uint64_t reference)
+{
+    MoveDifferences differences =
+        __builtin_convertvector((MoveBytes) block, MoveDifferences) -
+        __builtin_convertvector((MoveBytes) reference, MoveDifferences);
+    MoveDifferences negative = differences < 0;
+    uint64_t sums[2];
+
+    differences = (differences ^ negative) - negative;
+    memcpy(sums, &differences, sizeof(sums));
+    return ((sums[0] + sums[1]) * dup_const(MO_16, 1)) >> 48;
+}
+
 /* @reference holds the bytes at the word address, @next the word after them. */
 void HELPER(move_accumulate)(CPUARMState *env, uint64_t reference, uint32_t next)
 {
     const uint32_t *line = move_current_line(env);
     uint64_t block = deposit64(line[0], 32, 32, line[1]);
     uint32_t shift = env->move.byte_offset * 8;
-    uint32_t sum = 0;
+    uint32_t sum;
 
     if (shift) {
         reference = (reference >> shift) | ((uint64_t) next << (64 - shift));
     }
-    for (int i = 0; i < MOVE_LINE_BYTES; i++) {
-        sum += abs((uint8_t) (block >> (i * 8)) -
-                   (uint8_t) (reference >> (i * 8)));
-    }
+    sum = move_sum_absolute_differences(block, reference);
     env->move.accumulator = (env->move.accumulator + sum) &
                             MOVE_ACCUMULATOR_MASK;
     move_line_advance(env);
