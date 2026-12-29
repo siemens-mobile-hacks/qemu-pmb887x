@@ -7,7 +7,7 @@
 #include "qemu/aio.h"
 #include "hw/smartcard/gsm11.h"
 
-#include "gsm-modem.h"
+#include "hw/modem/gsm-modem.h"
 
 /* GSM 11.11 10.3.13, 10.3.16, 10.3.17, 10.3.32 and 10.3.33: the files the stack keeps on the SIM. */
 enum GsmEf {

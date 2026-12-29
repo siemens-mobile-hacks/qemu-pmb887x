@@ -2,9 +2,8 @@
 #pragma once
 
 #include "qemu/coroutine.h"
+#include "hw/modem/sim-host.h"
 #include "hw/smartcard/gsm11.h"
-
-#include "sim-host.h"
 
 #define SIM_ACCESS_ICCID_SIZE 10
 #define SIM_ACCESS_IMSI_SIZE 9

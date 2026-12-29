@@ -3,7 +3,7 @@
 #include "qemu/bswap.h"
 #include "qemu/crc-ccitt.h"
 
-#include "ppp.h"
+#include "hw/modem/ppp.h"
 
 /* RFC 1662 sections 3.1, 4.2 and 7.1: flag, control escape, address and control fields, FCS, default ACCM. */
 #define HDLC_FLAG 0x7E

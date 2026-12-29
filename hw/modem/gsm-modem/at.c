@@ -3,7 +3,7 @@
 #include "qemu/aio.h"
 #include "qemu/cutils.h"
 
-#include "at.h"
+#include "hw/modem/at.h"
 
 /* ITU-T V.250 section 6.2: S3 terminates a command line, S5 deletes a character. */
 #define AT_S3 3

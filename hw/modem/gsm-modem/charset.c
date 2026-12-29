@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 
-#include "charset.h"
+#include "hw/modem/charset.h"
 
 #define CHARSET_GSM7_ESCAPE 0x1B
 #define CHARSET_GSM7_SIZE 128

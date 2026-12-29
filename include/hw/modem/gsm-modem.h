@@ -7,13 +7,12 @@
 #include "hw/char/uart-bus.h"
 #include "hw/core/qdev.h"
 #include "hw/gsm/gsm-ms.h"
+#include "hw/modem/at.h"
+#include "hw/modem/charset.h"
+#include "hw/modem/cmux.h"
+#include "hw/modem/ppp.h"
+#include "hw/modem/sim-access.h"
 #include "system/debug-channel.h"
-
-#include "at.h"
-#include "charset.h"
-#include "cmux.h"
-#include "ppp.h"
-#include "sim-access.h"
 
 #define TYPE_GSM_MODEM "gsm-modem"
 OBJECT_DECLARE_TYPE(GsmModem, GsmModemClass, GSM_MODEM)

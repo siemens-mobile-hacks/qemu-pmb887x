@@ -2,7 +2,7 @@
 #include "qemu/osdep.h"
 #include "qemu/cutils.h"
 
-#include "gsm-modem.h"
+#include "hw/modem/gsm-modem.h"
 
 /* GSM 11.11 section 10: the EFs these commands use. */
 #define SIM_EF_PLMNSEL 0x6F30

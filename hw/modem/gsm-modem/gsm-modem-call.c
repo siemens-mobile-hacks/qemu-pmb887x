@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 
-#include "gsm-modem.h"
+#include "hw/modem/gsm-modem.h"
 
 /* 3GPP TS 27.007 section 7.11: <reason> 0 to 5 and <mode> 0 to 4 of +CCFC. */
 #define GSM_CCFC_REASON_MAX 5

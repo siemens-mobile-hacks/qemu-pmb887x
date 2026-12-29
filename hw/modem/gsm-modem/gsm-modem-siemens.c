@@ -2,7 +2,7 @@
 #include "qemu/osdep.h"
 #include "qemu/cutils.h"
 
-#include "gsm-modem.h"
+#include "hw/modem/gsm-modem.h"
 
 /*
  * The Siemens commands of "AT Command set for Master BenQ mobile phones and modems", A30880-A10-A001-75-D376

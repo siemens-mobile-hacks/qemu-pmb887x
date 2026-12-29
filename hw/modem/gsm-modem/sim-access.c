@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 
-#include "sim-access.h"
+#include "hw/modem/sim-access.h"
 
 /* GSM 11.11 section 5.7: the card runs at 1 to 5 MHz; 13/4 MHz is the rate GSM modems derive from 13 MHz. */
 #define SIM_ACCESS_CLK_HZ 3250000

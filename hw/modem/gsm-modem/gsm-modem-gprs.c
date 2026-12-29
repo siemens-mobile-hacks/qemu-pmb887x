@@ -4,7 +4,7 @@
 #include "qemu/cutils.h"
 #include "qemu/main-loop.h"
 
-#include "gsm-modem.h"
+#include "hw/modem/gsm-modem.h"
 
 /* 3GPP TS 27.007 section 10.1.1: +CGDCONT reaches the contexts after the Siemens default context 0. */
 #define GSM_CGDCONT_FIRST_CID 1

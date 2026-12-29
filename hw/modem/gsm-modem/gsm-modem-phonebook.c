@@ -2,7 +2,7 @@
 #include "qemu/osdep.h"
 #include "qemu/cutils.h"
 
-#include "gsm-modem.h"
+#include "hw/modem/gsm-modem.h"
 
 /* GSM 11.11 section 10.5.1: an ADN record ends with 14 bytes after the alpha identifier. */
 #define PB_RECORD_TAIL 14

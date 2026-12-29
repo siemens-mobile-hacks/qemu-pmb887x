@@ -4,7 +4,7 @@
 #include "hw/core/pin-group.h"
 #include "hw/core/qdev-clock.h"
 
-#include "sim-host.h"
+#include "hw/modem/sim-host.h"
 
 /* ISO/IEC 7816-3 sections 7.1 and 8: the initial etu is 372 clocks, a character takes 12 etu. */
 #define SIM_HOST_DEFAULT_FI 372

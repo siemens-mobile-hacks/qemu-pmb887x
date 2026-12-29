@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 
+#include "hw/modem/gsm-modem.h"
 #include "system/rtc.h"
 #include "system/runstate.h"
 
-#include "gsm-modem.h"
 #include "sx1-pcm.h"
 #include "sx1-sound.h"
 

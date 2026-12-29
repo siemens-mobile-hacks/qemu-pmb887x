@@ -6,7 +6,7 @@
 #include "hw/core/qdev-properties.h"
 #include "system/reset.h"
 
-#include "gsm-modem.h"
+#include "hw/modem/gsm-modem.h"
 
 #define GSM_MODEM_TX_FIFO_SIZE 4096
 /* One start bit, eight data bits and one stop bit. */

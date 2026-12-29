@@ -2,7 +2,7 @@
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
 
-#include "cmux.h"
+#include "hw/modem/cmux.h"
 
 /* 3GPP TS 27.010 section 5.2: basic option frame fields. */
 #define CMUX_FLAG 0xF9

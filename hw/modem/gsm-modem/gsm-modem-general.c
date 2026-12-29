@@ -4,7 +4,7 @@
 #include "qemu/cutils.h"
 #include "system/rtc.h"
 
-#include "gsm-modem.h"
+#include "hw/modem/gsm-modem.h"
 
 #define GSM_EF_AD 0x6FAD
 #define GSM_EF_SPN 0x6F46
