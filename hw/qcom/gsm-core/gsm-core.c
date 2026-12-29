@@ -3,6 +3,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/sysbus.h"
+#include "hw/gsm/gea.h"
 #include "hw/qcom/gsm-core.h"
 #include "hw/qcom/mod.h"
 #include "qemu/bswap.h"
@@ -22,6 +23,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(QcomGsmCore, QCOM_GSM_CORE)
 /* ODD_FRAME and QSYMBOL */
 #define GSM_QSYMBOL_COMPARE_BITS 15
 #define GSM_NO_IRQ UINT64_MAX
+#define GSM_GEA_KEY_STREAM_WORDS 7
 
 struct QcomGsmCore {
     SysBusDevice parent_obj;
@@ -53,6 +55,9 @@ struct QcomGsmCore {
     uint32_t gea_config;
     uint32_t gea_kc_0;
     uint32_t gea_kc_1;
+    uint32_t gea_input;
+    uint32_t gea_key_stream[GSM_GEA_KEY_STREAM_WORDS];
+    GEAKeystream gea;
 };
 
 static uint32_t gsm_core_get_prescale(uint32_t time) {
@@ -194,6 +199,39 @@ static void gsm_core_start_a5(QcomGsmCore *p) {
     gsm_a5_keystream(GSM_A5_1, kc, p->a5_count, p->a5_keystream.downlink, p->a5_keystream.uplink);
 }
 
+static uint32_t gsm_core_get_next_gea_word(QcomGsmCore *p) {
+    uint8_t bytes[4];
+
+    for (size_t i = 0; i < ARRAY_SIZE(bytes); i++)
+        bytes[i] = gea_next_byte(&p->gea);
+    return ldl_le_p(bytes);
+}
+
+static void gsm_core_start_gea(QcomGsmCore *p) {
+    uint32_t algorithm = p->gea_config & GSM_CORE_GEA_CONFIG_ALGORITHM;
+    uint32_t kc_lo = (p->gea_kc_0 & GSM_CORE_GEA_KC_0_KC) | ((p->gea_config & GSM_CORE_GEA_CONFIG_KC_LSB) != 0);
+    uint64_t kc = ((uint64_t) p->gea_kc_1 << 32) | kc_lo;
+    bool is_downlink = p->gea_kc_0 & GSM_CORE_GEA_KC_0_DIRECTION;
+
+    if (algorithm != GSM_CORE_GEA_CONFIG_ALGORITHM_GEA1 && algorithm != GSM_CORE_GEA_CONFIG_ALGORITHM_GEA2) {
+        DEBUG_GUEST_ERROR(&p->dbg, "unknown GEA algorithm\n");
+        return;
+    }
+    gea_start(&p->gea, algorithm == GSM_CORE_GEA_CONFIG_ALGORITHM_GEA1 ? GEA_ALGORITHM_GEA1 : GEA_ALGORITHM_GEA2,
+        p->gea_input, is_downlink, kc);
+    for (int i = 0; i < GSM_GEA_KEY_STREAM_WORDS; i++)
+        p->gea_key_stream[i] = gsm_core_get_next_gea_word(p);
+}
+
+/* The registers are a window that moves along the key stream: a word that has been read makes room for the next one. */
+static uint32_t gsm_core_read_gea_key_stream(QcomGsmCore *p, int index) {
+    uint32_t value = p->gea_key_stream[index];
+
+    if (p->gea_config & GSM_CORE_GEA_CONFIG_AUTO_CONTINUE)
+        p->gea_key_stream[index] = gsm_core_get_next_gea_word(p);
+    return value;
+}
+
 static void gsm_core_set_irq_config(QcomGsmCore *p, uint32_t value) {
     uint64_t now = gsm_core_update(p);
 
@@ -267,6 +305,10 @@ static uint64_t gsm_core_io_read(void *opaque, hwaddr addr, unsigned _size) {
             return p->gea_kc_1;
         case GSM_CORE_GEA_KC_0:
             return p->gea_kc_0;
+        case GSM_CORE_GEA_INPUT:
+            return p->gea_input;
+        case GSM_CORE_GEA_KEY_STREAM0 ... GSM_CORE_GEA_KEY_STREAM6:
+            return gsm_core_read_gea_key_stream(p, (addr - GSM_CORE_GEA_KEY_STREAM0) / 4);
         default:
             return 0;
     }
@@ -304,7 +346,10 @@ static void gsm_core_io_write(void *opaque, hwaddr addr, uint64_t value, unsigne
         case GSM_CORE_GEA_CONFIG:
             p->gea_config = value;
             if (value & GSM_CORE_GEA_CONFIG_START)
-                DEBUG_UNIMP(&p->dbg, "GEA cipher\n");
+                gsm_core_start_gea(p);
+            break;
+        case GSM_CORE_GEA_INPUT:
+            p->gea_input = value;
             break;
         case GSM_CORE_GEA_KC_1:
             p->gea_kc_1 = value;
@@ -369,6 +414,9 @@ static void gsm_core_reset(DeviceState *dev) {
     p->gea_config = 0;
     p->gea_kc_0 = 0;
     p->gea_kc_1 = 0;
+    p->gea_input = 0;
+    memset(p->gea_key_stream, 0, sizeof(p->gea_key_stream));
+    memset(&p->gea, 0, sizeof(p->gea));
     gsm_core_restart_time(p);
     gsm_core_set_reset(p, GSM_CORE_MICRO_RESET_GSMCLK | GSM_CORE_MICRO_RESET_MDSPCLK |
         GSM_CORE_MICRO_RESET_ENCRYPTCLK);
