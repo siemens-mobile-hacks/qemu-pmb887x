@@ -1,31 +1,54 @@
 #include "qemu/osdep.h"
 #include "regs.h"
 
-static const DebugRegField d0950_int_status1_fields[] = {
-    { "UNK0",           D0950_INT_STATUS1_UNK0,         D0950_INT_STATUS1_UNK0_SHIFT,           NULL,   0 },
-    { "UNK2",           D0950_INT_STATUS1_UNK2,         D0950_INT_STATUS1_UNK2_SHIFT,           NULL,   0 },
-    { "MEASURE_DONE",   D0950_INT_STATUS1_MEASURE_DONE, D0950_INT_STATUS1_MEASURE_DONE_SHIFT,   NULL,   0 },
+static const DebugRegValue d0950_identification_fields_vendor_values[] = {
+    { "DIALOG", D0950_IDENTIFICATION_VENDOR_DIALOG },
 };
 
-static const DebugRegField d0950_int_status2_fields[] = {
-    { "UNK1",   D0950_INT_STATUS2_UNK1, D0950_INT_STATUS2_UNK1_SHIFT,   NULL,   0 },
-    { "UNK2",   D0950_INT_STATUS2_UNK2, D0950_INT_STATUS2_UNK2_SHIFT,   NULL,   0 },
-    { "UNK4",   D0950_INT_STATUS2_UNK4, D0950_INT_STATUS2_UNK4_SHIFT,   NULL,   0 },
+static const DebugRegField d0950_identification_fields[] = {
+    { "MODEL",      D0950_IDENTIFICATION_MODEL,     D0950_IDENTIFICATION_MODEL_SHIFT,       NULL,                                       0 },
+    { "REVISION",   D0950_IDENTIFICATION_REVISION,  D0950_IDENTIFICATION_REVISION_SHIFT,    NULL,                                       0 },
+    { "VENDOR",     D0950_IDENTIFICATION_VENDOR,    D0950_IDENTIFICATION_VENDOR_SHIFT,      d0950_identification_fields_vendor_values,  ARRAY_SIZE(d0950_identification_fields_vendor_values) },
+};
+
+static const DebugRegField d0950_irq_status_1_fields[] = {
+    { "CHARGER",            D0950_IRQ_STATUS_1_CHARGER,         D0950_IRQ_STATUS_1_CHARGER_SHIFT,           NULL,   0 },
+    { "OVER_TEMP",          D0950_IRQ_STATUS_1_OVER_TEMP,       D0950_IRQ_STATUS_1_OVER_TEMP_SHIFT,         NULL,   0 },
+    { "CHARGE_MEASURED",    D0950_IRQ_STATUS_1_CHARGE_MEASURED, D0950_IRQ_STATUS_1_CHARGE_MEASURED_SHIFT,   NULL,   0 },
+};
+
+static const DebugRegField d0950_irq_status_2_fields[] = {
+    { "SUPPLY_SHORT",   D0950_IRQ_STATUS_2_SUPPLY_SHORT,    D0950_IRQ_STATUS_2_SUPPLY_SHORT_SHIFT,  NULL,   0 },
+    { "UNEXP_CHARGE",   D0950_IRQ_STATUS_2_UNEXP_CHARGE,    D0950_IRQ_STATUS_2_UNEXP_CHARGE_SHIFT,  NULL,   0 },
+    { "USB_PRESENT",    D0950_IRQ_STATUS_2_USB_PRESENT,     D0950_IRQ_STATUS_2_USB_PRESENT_SHIFT,   NULL,   0 },
+};
+
+static const DebugRegField d0950_irq_mask_1_fields[] = {
+    { "VALUE",  D0950_IRQ_MASK_1_VALUE, D0950_IRQ_MASK_1_VALUE_SHIFT,   NULL,   0 },
+};
+
+static const DebugRegField d0950_irq_mask_2_fields[] = {
+    { "VALUE",  D0950_IRQ_MASK_2_VALUE, D0950_IRQ_MASK_2_VALUE_SHIFT,   NULL,   0 },
 };
 
 static const DebugRegField d0950_unk07_fields[] = {
-    { "UNK0",   D0950_UNK07_UNK0,   D0950_UNK07_UNK0_SHIFT, NULL,   0 },
+    { "AUDIO_OFF",  D0950_UNK07_AUDIO_OFF,  D0950_UNK07_AUDIO_OFF_SHIFT,    NULL,   0 },
 };
 
 static const DebugRegField d0950_unk09_fields[] = {
     { "UNK0",   D0950_UNK09_UNK0,   D0950_UNK09_UNK0_SHIFT, NULL,   0 },
 };
 
-static const DebugRegField d0950_charge_fields[] = {
-    { "CHANNEL",        D0950_CHARGE_CHANNEL,       D0950_CHARGE_CHANNEL_SHIFT,         NULL,   0 },
-    { "CHARGE_EN",      D0950_CHARGE_CHARGE_EN,     D0950_CHARGE_CHARGE_EN_SHIFT,       NULL,   0 },
-    { "UNK4",           D0950_CHARGE_UNK4,          D0950_CHARGE_UNK4_SHIFT,            NULL,   0 },
-    { "MEASURE_START",  D0950_CHARGE_MEASURE_START, D0950_CHARGE_MEASURE_START_SHIFT,   NULL,   0 },
+static const DebugRegField d0950_charge_control_fields[] = {
+    { "CURRENT",        D0950_CHARGE_CONTROL_CURRENT,       D0950_CHARGE_CONTROL_CURRENT_SHIFT,         NULL,   0 },
+    { "ACCESSORY_EN",   D0950_CHARGE_CONTROL_ACCESSORY_EN,  D0950_CHARGE_CONTROL_ACCESSORY_EN_SHIFT,    NULL,   0 },
+    { "UNK4",           D0950_CHARGE_CONTROL_UNK4,          D0950_CHARGE_CONTROL_UNK4_SHIFT,            NULL,   0 },
+    { "CURRENT_EN",     D0950_CHARGE_CONTROL_CURRENT_EN,    D0950_CHARGE_CONTROL_CURRENT_EN_SHIFT,      NULL,   0 },
+};
+
+static const DebugRegField d0950_charge_status_fields[] = {
+    { "CURRENT",    D0950_CHARGE_STATUS_CURRENT,    D0950_CHARGE_STATUS_CURRENT_SHIFT,  NULL,   0 },
+    { "START",      D0950_CHARGE_STATUS_START,      D0950_CHARGE_STATUS_START_SHIFT,    NULL,   0 },
 };
 
 static const DebugRegField d0950_audio_ctrl_fields[] = {
@@ -120,15 +143,15 @@ static const DebugRegField d0950_volume_ring_fields[] = {
 };
 
 static const DebugReg d0950_regs[] = {
-    { "STATUS",         D0950_STATUS,           NULL,                           0 },
-    { "INT_STATUS1",    D0950_INT_STATUS1,      d0950_int_status1_fields,       ARRAY_SIZE(d0950_int_status1_fields) },
-    { "INT_STATUS2",    D0950_INT_STATUS2,      d0950_int_status2_fields,       ARRAY_SIZE(d0950_int_status2_fields) },
-    { "UNK03",          D0950_UNK03,            NULL,                           0 },
-    { "UNK04",          D0950_UNK04,            NULL,                           0 },
+    { "IDENTIFICATION", D0950_IDENTIFICATION,   d0950_identification_fields,    ARRAY_SIZE(d0950_identification_fields) },
+    { "IRQ_STATUS_1",   D0950_IRQ_STATUS_1,     d0950_irq_status_1_fields,      ARRAY_SIZE(d0950_irq_status_1_fields) },
+    { "IRQ_STATUS_2",   D0950_IRQ_STATUS_2,     d0950_irq_status_2_fields,      ARRAY_SIZE(d0950_irq_status_2_fields) },
+    { "IRQ_MASK_1",     D0950_IRQ_MASK_1,       d0950_irq_mask_1_fields,        ARRAY_SIZE(d0950_irq_mask_1_fields) },
+    { "IRQ_MASK_2",     D0950_IRQ_MASK_2,       d0950_irq_mask_2_fields,        ARRAY_SIZE(d0950_irq_mask_2_fields) },
     { "UNK07",          D0950_UNK07,            d0950_unk07_fields,             ARRAY_SIZE(d0950_unk07_fields) },
     { "UNK09",          D0950_UNK09,            d0950_unk09_fields,             ARRAY_SIZE(d0950_unk09_fields) },
-    { "CHARGE",         D0950_CHARGE,           d0950_charge_fields,            ARRAY_SIZE(d0950_charge_fields) },
-    { "MEASURE",        D0950_MEASURE,          NULL,                           0 },
+    { "CHARGE_CONTROL", D0950_CHARGE_CONTROL,   d0950_charge_control_fields,    ARRAY_SIZE(d0950_charge_control_fields) },
+    { "CHARGE_STATUS",  D0950_CHARGE_STATUS,    d0950_charge_status_fields,     ARRAY_SIZE(d0950_charge_status_fields) },
     { "AUDIO_CTRL",     D0950_AUDIO_CTRL,       d0950_audio_ctrl_fields,        ARRAY_SIZE(d0950_audio_ctrl_fields) },
     { "AUDIO_POWER",    D0950_AUDIO_POWER,      d0950_audio_power_fields,       ARRAY_SIZE(d0950_audio_power_fields) },
     { "DAC_CTRL",       D0950_DAC_CTRL,         d0950_dac_ctrl_fields,          ARRAY_SIZE(d0950_dac_ctrl_fields) },

@@ -8,6 +8,8 @@
 #include "hw/core/sysbus.h"
 #include "hw/i2c/i2c.h"
 #include "migration/vmstate.h"
+#include "qapi/qapi-builtin-type-infos.h"
+#include "qapi/visitor.h"
 #include "qemu/module.h"
 #include "qemu/timer.h"
 #include "system/debug-channel.h"
@@ -19,7 +21,17 @@ OBJECT_DECLARE_SIMPLE_TYPE(D0950State, D0950)
 #define D0950_WDOG_MIN_NS (360LL * SCALE_MS)
 #define D0950_WDOG_PERIOD_NS (2860LL * SCALE_MS)
 
+#define D0950_CHARGER_MIN_MV 6400
+#define D0950_USB_MIN_MV 3600
+#define D0950_USB_MAX_MV 5400
+/* Measured on hardware, the same with and without a charger. */
+#define D0950_CHARGE_MEASUREMENT_NS (164LL * SCALE_MS)
+
 #define D0950_REGS 0x20
+/* Measured on hardware after power-on. */
+#define D0950_IDENTIFICATION_RESET_VALUE 0x91
+#define D0950_UNK07_RESET_VALUE 0x95
+#define D0950_UNK09_RESET_VALUE 0x08
 #define D0950_AUDIO_BUFFER_MS 60
 #define D0950_I2S_CHUNK_FRAMES 256
 /* The volume registers attenuate in steps of about 1.5 dB from 0 dB at code 0x0E; code 0x39 mutes. */
@@ -44,7 +56,13 @@ enum D0950Output {
     D0950_OUTPUTS,
 };
 
-/* The supplies, the charger, the measurements and the interrupt output are not modelled. */
+enum D0950IrqGroup {
+    D0950_IRQ_GROUP_1,
+    D0950_IRQ_GROUP_2,
+    D0950_IRQ_GROUPS,
+};
+
+/* The supplies and the charge current are not modelled. */
 struct D0950State {
     SysBusDevice parent_obj;
 
@@ -67,6 +85,14 @@ struct D0950State {
     int64_t watchdog_edge_ns;
     bool watchdog_level;
     qemu_irq reset2_n;
+
+    uint32_t charger_mv;
+    QEMUTimer charge_measurement;
+    bool is_charge_measured;
+    uint8_t irq_status[D0950_IRQ_GROUPS];
+    uint8_t irq_events[D0950_IRQ_GROUPS];
+    bool is_irq_status_read[D0950_IRQ_GROUPS];
+    qemu_irq twi_int;
 };
 
 static void d0950_power_off(D0950State *s, const char *reason) {
@@ -101,6 +127,67 @@ static void d0950_watchdog_input(void *opaque, int _n, int level) {
 
     s->watchdog_edge_ns = now;
     timer_mod_ns(&s->watchdog, now + D0950_WDOG_PERIOD_NS);
+}
+
+static void d0950_update_twi_int(D0950State *s) {
+    qemu_set_irq(s->twi_int, s->irq_events[D0950_IRQ_GROUP_1] || s->irq_events[D0950_IRQ_GROUP_2]);
+}
+
+/* The status holds the state of the first event until it is read. A masked source has no events. */
+static void d0950_update_irq_group(D0950State *s, enum D0950IrqGroup group, uint8_t state, uint8_t mask) {
+    uint8_t held = s->irq_events[group] & ~mask;
+    uint8_t changed = (s->irq_status[group] ^ state) & ~held;
+    /* Measured: after power-on there are no events until both status registers were read. */
+    bool is_enabled = s->is_irq_status_read[D0950_IRQ_GROUP_1] && s->is_irq_status_read[D0950_IRQ_GROUP_2];
+
+    s->irq_status[group] ^= changed;
+    s->irq_events[group] = held | (is_enabled ? changed & ~mask : 0);
+}
+
+static void d0950_update_irqs(D0950State *s) {
+    bool is_charger = s->charger_mv > D0950_CHARGER_MIN_MV;
+    bool is_usb = s->charger_mv >= D0950_USB_MIN_MV && s->charger_mv <= D0950_USB_MAX_MV;
+    uint8_t group_1 = (is_charger ? D0950_IRQ_STATUS_1_CHARGER : 0) |
+        (s->is_charge_measured ? D0950_IRQ_STATUS_1_CHARGE_MEASURED : 0);
+    uint8_t group_2 = is_usb ? D0950_IRQ_STATUS_2_USB_PRESENT : 0;
+
+    d0950_update_irq_group(s, D0950_IRQ_GROUP_1, group_1, s->regs[D0950_IRQ_MASK_1]);
+    d0950_update_irq_group(s, D0950_IRQ_GROUP_2, group_2, s->regs[D0950_IRQ_MASK_2]);
+    d0950_update_twi_int(s);
+}
+
+static uint8_t d0950_read_irq_status(D0950State *s, enum D0950IrqGroup group) {
+    uint8_t status = s->irq_status[group];
+
+    s->is_irq_status_read[group] = true;
+    s->irq_events[group] = 0;
+    d0950_update_twi_int(s);
+    if (group == D0950_IRQ_GROUP_1) {
+        s->irq_status[group] &= ~D0950_IRQ_STATUS_1_CHARGE_MEASURED;
+        s->is_charge_measured = false;
+    }
+    d0950_update_irqs(s);
+    return status;
+}
+
+/* No charge current flows in the model, so the result is always zero. */
+static void d0950_finish_charge_measurement(void *opaque) {
+    D0950State *s = opaque;
+
+    s->regs[D0950_CHARGE_STATUS] = 0;
+    s->is_charge_measured = true;
+    d0950_update_irqs(s);
+}
+
+static void d0950_get_charger_mv(Object *obj, Visitor *v, const char *name, void *_opaque, Error **errp) {
+    visit_type_uint32(v, name, &D0950(obj)->charger_mv, errp);
+}
+
+static void d0950_set_charger_mv(Object *obj, Visitor *v, const char *name, void *_opaque, Error **errp) {
+    D0950State *s = D0950(obj);
+
+    if (visit_type_uint32(v, name, &s->charger_mv, errp))
+        d0950_update_irqs(s);
 }
 
 static int d0950_get_gain_mb(const D0950State *s, uint8_t reg) {
@@ -152,6 +239,14 @@ static uint8_t d0950_recv(I2CTarget *target) {
     D0950State *s = D0950(OBJECT(target));
     uint8_t value = s->reg < D0950_REGS ? s->regs[s->reg] : 0;
 
+    switch (s->reg) {
+        case D0950_IRQ_STATUS_1:
+            value = d0950_read_irq_status(s, D0950_IRQ_GROUP_1);
+            break;
+        case D0950_IRQ_STATUS_2:
+            value = d0950_read_irq_status(s, D0950_IRQ_GROUP_2);
+            break;
+    }
     DEBUG_IO_READ(&s->dbg, s->reg, 1, value);
     s->reg++;
     return value;
@@ -170,6 +265,17 @@ static int d0950_send(I2CTarget *target, uint8_t data) {
     if (s->reg < D0950_REGS) {
         s->regs[s->reg] = data;
         d0950_update_routes(s);
+    }
+    switch (s->reg) {
+        case D0950_IRQ_MASK_1:
+        case D0950_IRQ_MASK_2:
+            d0950_update_irqs(s);
+            break;
+        case D0950_CHARGE_STATUS:
+            if (data & D0950_CHARGE_STATUS_START)
+                timer_mod_ns(&s->charge_measurement,
+                    qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + D0950_CHARGE_MEASUREMENT_NS);
+            break;
     }
     s->reg++;
     return 0;
@@ -237,7 +343,17 @@ static void d0950_reset_hold(Object *obj, ResetType _type) {
 
     s->is_reg_selected = false;
     memset(s->regs, 0, sizeof(s->regs));
+    s->regs[D0950_IDENTIFICATION] = D0950_IDENTIFICATION_RESET_VALUE;
+    s->regs[D0950_UNK07] = D0950_UNK07_RESET_VALUE;
+    s->regs[D0950_UNK09] = D0950_UNK09_RESET_VALUE;
     s->regs[D0950_UNK16] = D0950_UNK16_UNK4;
+
+    timer_del(&s->charge_measurement);
+    s->is_charge_measured = false;
+    memset(s->irq_events, 0, sizeof(s->irq_events));
+    memset(s->is_irq_status_read, 0, sizeof(s->is_irq_status_read));
+    d0950_update_irqs(s);
+
     s->is_i2s_running = false;
     pwm_audio_input_reset(&s->ring_in);
     audio_router_reset(&s->router);
@@ -254,6 +370,8 @@ static void d0950_init(Object *obj) {
     timer_init_ns(&s->watchdog, QEMU_CLOCK_VIRTUAL, d0950_watchdog_expire, s);
     qdev_init_gpio_in_named(dev, d0950_watchdog_input, "WDOG", 1);
     qdev_init_gpio_out_named(dev, &s->reset2_n, "RESET2_N", 1);
+    timer_init_ns(&s->charge_measurement, QEMU_CLOCK_VIRTUAL, d0950_finish_charge_measurement, s);
+    qdev_init_gpio_out_named(dev, &s->twi_int, "TWI_INT", 1);
     i2c_target_port_init(&s->i2c_port, dev, "I2C", I2C_TARGET(obj), &s->i2c_address);
     i2c_target_port_add_pins(&s->i2c_port, "TWI_CLK", "TWI_DATA");
     i2s_sink_port_init(&s->i2s_port, dev, "I2S", I2S_SINK(obj));
@@ -274,18 +392,34 @@ static void d0950_finalize(Object *obj) {
     D0950State *s = D0950(obj);
 
     timer_deinit(&s->watchdog);
+    timer_deinit(&s->charge_measurement);
     pwm_audio_input_finalize(&s->ring_in);
     audio_router_cleanup(&s->router);
 }
 
+static int d0950_post_load(void *opaque, int _version_id) {
+    d0950_update_routes(opaque);
+    return 0;
+}
+
 static const VMStateDescription vmstate_d0950 = {
     .name = TYPE_D0950,
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
+    .post_load = d0950_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_TIMER(watchdog, D0950State),
         VMSTATE_INT64(watchdog_edge_ns, D0950State),
         VMSTATE_BOOL(watchdog_level, D0950State),
+        VMSTATE_UINT8_ARRAY(regs, D0950State, D0950_REGS),
+        VMSTATE_UINT8(reg, D0950State),
+        VMSTATE_BOOL(is_reg_selected, D0950State),
+        VMSTATE_UINT32(charger_mv, D0950State),
+        VMSTATE_TIMER(charge_measurement, D0950State),
+        VMSTATE_BOOL(is_charge_measured, D0950State),
+        VMSTATE_UINT8_ARRAY(irq_status, D0950State, D0950_IRQ_GROUPS),
+        VMSTATE_UINT8_ARRAY(irq_events, D0950State, D0950_IRQ_GROUPS),
+        VMSTATE_BOOL_ARRAY(is_irq_status_read, D0950State, D0950_IRQ_GROUPS),
         VMSTATE_END_OF_LIST()
     }
 };
@@ -302,6 +436,8 @@ static void d0950_class_init(ObjectClass *klass, const void *_data) {
     dc->realize = d0950_realize;
     dc->vmsd = &vmstate_d0950;
     device_class_set_props(dc, d0950_properties);
+    object_class_property_add(klass, "charger-mv", "uint32", &uint32_type_info,
+        d0950_get_charger_mv, d0950_set_charger_mv, NULL, NULL);
     RESETTABLE_CLASS(klass)->phases.hold = d0950_reset_hold;
     target_class->event = d0950_event;
     target_class->recv = d0950_recv;
