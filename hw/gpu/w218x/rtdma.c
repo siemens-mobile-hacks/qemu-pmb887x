@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "qemu/atomic.h"
 
 #include "regs.h"
 #include "w218x.h"
@@ -125,7 +126,7 @@ static void rtdma_push_done(W218xState *s, uint32_t buffer) {
         return;
     fifo->entries[(fifo->read_index + *count) % W218X_RTDMA_BUFFERS] =
         (buffer << W218X_RTDMA_VP_WR_DONE_FIFO_BUF_SHIFT) | (kind << W218X_RTDMA_VP_WR_DONE_FIFO_UNK2_SHIFT);
-    (*count)++;
+    qatomic_set(count, *count + 1);
 }
 
 /* Measured on a W2182: an empty FIFO repeats the entry that was read last. */
@@ -138,7 +139,7 @@ uint32_t w218x_rtdma_pop_done(W218xState *s) {
 
     uint32_t entry = fifo->entries[fifo->read_index];
     fifo->read_index = (fifo->read_index + 1) % W218X_RTDMA_BUFFERS;
-    (*count)--;
+    qatomic_set(count, *count - 1);
     return entry;
 }
 
@@ -216,7 +217,7 @@ void w218x_rtdma_reset(W218xState *s, enum W218xRtdmaChannel channel) {
     s->rtdma_has_finished[channel] = false;
     if (channel == W218X_RTDMA_VP_WR) {
         s->rtdma_done = (W218xRtdmaFifo) { };
-        s->mm[W218X_RTDMA_VP_WR_DONE_COUNT / 4] = 0;
+        qatomic_set(&s->mm[W218X_RTDMA_VP_WR_DONE_COUNT / 4], 0);
     }
     w218x_overlay_update_buffer(s);
 }

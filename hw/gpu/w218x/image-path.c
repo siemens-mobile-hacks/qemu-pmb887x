@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "qemu/atomic.h"
 #include "qemu/timer.h"
 
 #include "regs.h"
@@ -387,22 +388,30 @@ static void path_run(W218xState *s, int64_t start_ns) {
 
     if (path->is_processing || !path->is_active || !path_is_row_ready(path))
         return;
-    path->is_processing = true;
     w218x_jpeg_latch_tables(s);
-    path->mcu_end_ns = start_ns + path_get_mcu_ns(s);
+    qatomic_set(&path->mcu_end_ns, start_ns + path_get_mcu_ns(s));
+    qatomic_store_release(&path->is_processing, true);
     path_schedule(s);
+}
+
+bool w218x_image_path_is_due(W218xState *s) {
+    W218xImagePath *path = &s->image_path;
+
+    return qatomic_load_acquire(&path->is_processing) &&
+        qatomic_load_acquire(&path->mcu_end_ns) <= qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 }
 
 void w218x_image_path_sync(W218xState *s) {
     W218xImagePath *path = &s->image_path;
-    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
-    if (!path->is_processing || path->mcu_end_ns > now)
+    if (!w218x_image_path_is_due(s))
         return;
+
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     while (path->is_processing && path->mcu_end_ns <= now) {
         path_process_mcu(s);
-        path->is_processing = path->is_active && path_is_row_ready(path);
-        path->mcu_end_ns += path_get_mcu_ns(s);
+        qatomic_store_release(&path->is_processing, path->is_active && path_is_row_ready(path));
+        qatomic_store_release(&path->mcu_end_ns, path->mcu_end_ns + path_get_mcu_ns(s));
         w218x_jpeg_latch_tables(s);
     }
     path_schedule(s);
@@ -439,7 +448,7 @@ static void path_activate(W218xState *s, bool is_following_vip) {
     W218xImagePath *path = &s->image_path;
 
     path->is_active = true;
-    path->is_processing = false;
+    qatomic_set(&path->is_processing, false);
     path->is_following_vip = is_following_vip;
     path->is_vip_ended = false;
     path->has_finished_image = false;
@@ -573,7 +582,7 @@ void w218x_image_path_reset_codec(W218xState *s) {
 
     if (path->is_processing) {
         path->is_broken = true;
-        path->is_processing = false;
+        qatomic_set(&path->is_processing, false);
     }
     path->mcu = 0;
     w218x_jpeg_reset_stream(s);
@@ -581,7 +590,7 @@ void w218x_image_path_reset_codec(W218xState *s) {
 
 void w218x_image_path_reset(W218xState *s) {
     s->image_path.is_active = false;
-    s->image_path.is_processing = false;
+    qatomic_set(&s->image_path.is_processing, false);
     s->image_path.is_broken = false;
     s->image_path.has_held_image = false;
     s->image_path.mcu = 0;

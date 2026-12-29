@@ -412,6 +412,7 @@ static void dsp_init_bus(AtiDsp *dsp) {
     memory_region_add_subregion(&dsp->bus, 0, &dsp->bus_memory);
     memory_region_init_io(&dsp->bus_registers, obj, &registers_ops, dsp, "ati-dsp-registers",
         memory_region_size(dsp->chip_registers));
+    memory_region_enable_lockless_io(&dsp->bus_registers);
     memory_region_add_subregion(&dsp->bus, BUS_REGISTERS_BASE, &dsp->bus_registers);
     memory_region_init_io(&dsp->bus_block, obj, &block_ops, dsp, "ati-dsp-block", ATI_DSP_BLOCK_SIZE);
     memory_region_enable_lockless_io(&dsp->bus_block);

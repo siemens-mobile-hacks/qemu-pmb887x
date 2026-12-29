@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "qemu/atomic.h"
 #include "qemu/timer.h"
 
 #include "regs.h"
@@ -21,7 +22,7 @@ static void engine_advance(void *opaque) {
     engine->is_advancing = true;
     while (engine->has_work && engine->time_ns + turn_ns <= now) {
         engine->time_ns += turn_ns;
-        engine->has_work = false;
+        qatomic_set(&engine->has_work, false);
         w218x_cp_run(s, TURN_CLOCKS);
         w218x_2d_run(s, TURN_CLOCKS);
         w218x_dma_run(s, TURN_CLOCKS);
@@ -29,7 +30,7 @@ static void engine_advance(void *opaque) {
     engine->is_advancing = false;
 
     if (!engine->has_work && s->cp.is_polling) {
-        engine->has_work = true;
+        qatomic_set(&engine->has_work, true);
         engine->time_ns = now;
     }
     if (engine->has_work && !timer_pending(&engine->timer))
@@ -42,7 +43,7 @@ void w218x_engine_kick(W218xState *s) {
     W218xEngine *engine = &s->engine;
     bool is_sleeping = !engine->has_work && !engine->is_advancing;
 
-    engine->has_work = true;
+    qatomic_set(&engine->has_work, true);
     if (!is_sleeping)
         return;
     engine->time_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
@@ -94,7 +95,7 @@ uint32_t w218x_engine_read_status(W218xState *s) {
 }
 
 void w218x_engine_reset(W218xState *s) {
-    s->engine.has_work = false;
+    qatomic_set(&s->engine.has_work, false);
     s->engine.is_active = false;
     timer_del(&s->engine.timer);
     s->command_fifo.count = 0;

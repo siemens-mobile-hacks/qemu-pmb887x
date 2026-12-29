@@ -1203,6 +1203,8 @@ void w218x_scaler_halve_chroma(W218xMcu *mcu, bool is_enlarged);
 W218xReducedMcu w218x_scaler_reduce(W218xScaler *scaler, const W218xMcu *mcu, uint32_t shift, bool is_line_start);
 
 void w218x_image_path_start(W218xState *s);
+/* Whether the path is behind the current guest time. May be called without the BQL. */
+bool w218x_image_path_is_due(W218xState *s);
 /* Brings the path to the current guest time; must precede every access that a running image can observe. */
 void w218x_image_path_sync(W218xState *s);
 void w218x_image_path_write_output(W218xState *s, const uint8_t *data, uint32_t size);

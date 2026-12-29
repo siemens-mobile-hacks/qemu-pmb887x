@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "qemu/atomic.h"
 #include "qemu/bitmap.h"
 #include "qemu/bitops.h"
 #include "qemu/bswap.h"
+#include "qemu/main-loop.h"
 #include "qemu/timer.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-clock.h"
@@ -1624,13 +1626,34 @@ static void w218x_reset(DeviceState *dev) {
     qemu_set_irq(s->waitb_out, PIN_NET_RELEASED);
 }
 
-/* The MM registers on the bus of the media DSPs. Measured on a W2182: CHIP_ID reads 0 there. */
+/*
+ * A DSP polls this count in a loop. Work that is due may change it. Other registers change in groups, so their reads
+ * need the BQL.
+ */
+static bool w218x_can_read_without_bql(W218xState *s, uint32_t reg) {
+    return reg == W218X_RTDMA_VP_WR_DONE_COUNT && !qatomic_read(&s->engine.has_work) && !w218x_image_path_is_due(s);
+}
+
+static uint32_t w218x_read_without_bql(W218xState *s, uint32_t reg) {
+    uint32_t value = qatomic_read(&s->mm[reg / 4]) | w218x_get_semaphore_read_bus(s, NULL);
+
+    DEBUG_IO_READ(&s->dbg, reg, 4, value);
+    return value;
+}
+
+/* Measured on a W2182: CHIP_ID reads 0 on the bus of the media DSPs. */
+static uint32_t w218x_read_with_bql(W218xState *s, uint32_t reg) {
+    BQL_LOCK_GUARD();
+    w218x_engine_sync(s);
+    return reg == W218X_CHIP_ID ? 0 : w218x_mm_read(s, reg);
+}
+
+/* The MM registers on the bus of the media DSPs */
 static uint64_t w218x_dsp_registers_read(void *opaque, hwaddr offset, unsigned size) {
     W218xState *s = opaque;
     uint32_t reg = offset & ~3;
+    uint32_t value = w218x_can_read_without_bql(s, reg) ? w218x_read_without_bql(s, reg) : w218x_read_with_bql(s, reg);
 
-    w218x_engine_sync(s);
-    uint32_t value = reg == W218X_CHIP_ID ? 0 : w218x_mm_read(s, reg);
     return extract32(value, (offset & 3) * 8, size * 8);
 }
 
@@ -1647,6 +1670,7 @@ static uint32_t w218x_widen_dsp_store(W218xState *s, uint32_t offset, uint32_t v
 static void w218x_dsp_registers_write(void *opaque, hwaddr offset, uint64_t value, unsigned size) {
     W218xState *s = opaque;
 
+    BQL_LOCK_GUARD();
     w218x_engine_sync(s);
     w218x_mm_write(s, offset & ~3, w218x_widen_dsp_store(s, offset, value, size), true);
 }
@@ -1748,8 +1772,7 @@ static void w218x_init(Object *obj) {
     s->sclk = qdev_init_clock_out(dev, "SCLK");
     w218x_memory_init(s);
     memory_region_init_io(&s->dsp_registers, obj, &w218x_dsp_registers_ops, s, "w218x-dsp-registers", W218X_MM_SIZE);
-    /* A core that a host write stops still finishes its register access before the write returns. */
-    s->dsp_registers.disable_reentrancy_guard = true;
+    memory_region_enable_lockless_io(&s->dsp_registers);
     for (int i = 0; i < W218X_DSPS; i++) {
         char *name = g_strdup_printf("DSP%d", i);
 
