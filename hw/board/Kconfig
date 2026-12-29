@@ -51,6 +51,7 @@ config GENERIC_BOARD
     select B00B10B
     select LM4946
     select TEA5761UK
+    select TEA5767HN
     select CAMERA_BUS
     select L2F50021P00
     select OV9650

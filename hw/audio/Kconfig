@@ -86,3 +86,7 @@ config LM4946
 config TEA5761UK
     bool
     depends on I2C
+
+config TEA5767HN
+    bool
+    depends on I2C

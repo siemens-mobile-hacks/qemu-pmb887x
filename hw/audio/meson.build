@@ -24,3 +24,4 @@ system_ss.add(when: 'CONFIG_PWM_AUDIO_INPUT', if_true: files('pwm-audio-input.c'
 system_ss.add(when: 'CONFIG_B00B10B', if_true: files('b00b10b/b00b10b.c'))
 system_ss.add(when: 'CONFIG_LM4946', if_true: files('lm4946/lm4946.c', 'lm4946/regs.c'))
 system_ss.add(when: 'CONFIG_TEA5761UK', if_true: files('tea5761uk/tea5761uk.c', 'tea5761uk/regs.c'))
+system_ss.add(when: 'CONFIG_TEA5767HN', if_true: files('tea5767hn/tea5767hn.c', 'tea5767hn/regs.c'))
