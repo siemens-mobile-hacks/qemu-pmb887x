@@ -94,6 +94,8 @@ struct Pmb887xChipMmio {
 
 struct Pmb887xChip {
     int icache_kb;
+    bool has_jazelle;
+    bool has_move;
     uint32_t chip_id;
     uint32_t default_revision;
     uint32_t default_uid[3];

@@ -801,6 +801,8 @@ static const Pmb887xChipMmio pmb8876_mmio[] = {
 
 const Pmb887xChip pmb8876_chip = {
     .icache_kb = 16,
+    .has_jazelle = true,
+    .has_move = true,
     .chip_id = 0x1B00,
     .default_revision = 0x10,
     .default_uid = { 0x006025DB, 0x180121A5, 0x00071303 },
@@ -1445,6 +1447,7 @@ static const Pmb887xChipWire pmb8875_wires[] = {
 
 const Pmb887xChip pmb8875_chip = {
     .icache_kb = 8,
+    .has_jazelle = true,
     .chip_id = 0x1A00,
     .default_revision = 0x05,
     .default_uid = { 0x1324A000, 0x008D3106, 0x00051F1F },

@@ -196,6 +196,8 @@ static bool soc_realize_cpu(Pmb887xSoc *p, Error **errp) {
         object_property_set_bool(cpu, "vfp", false, &error_abort);
     p->cpu->ctr = p->chip->icache_kb == 16 ? CTR_ICACHE_16K : CTR_ICACHE_8K;
     object_property_set_bool(cpu, "stop-on-exception", p->stop_on_exception, &error_abort);
+    object_property_set_bool(cpu, "jazelle", p->chip->has_jazelle, &error_abort);
+    object_property_set_bool(cpu, "move", p->chip->has_move, &error_abort);
     object_property_set_uint(cpu, "itcm-size", PMB887X_TCM_SIZE, &error_abort);
     object_property_set_uint(cpu, "dtcm-size", PMB887X_TCM_SIZE, &error_abort);
     return qdev_realize(DEVICE(cpu), NULL, errp);
