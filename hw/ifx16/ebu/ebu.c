@@ -14,7 +14,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(C166Ebu, C166_EBU)
 #define EBU_WINDOW_COUNT 5
 #define EBU_BUS_SIZE (16 * MiB)
 #define EBU_MIN_WINDOW_SIZE (4 * KiB)
-#define EBU_ADDRESS_LINES 22
+#define EBU_ADDRESS_LINES 24
 #define EBU_DATA_LINES 16
 /* A device repeats in a window that is larger than it. */
 #define EBU_MAX_COPIES 16
@@ -173,7 +173,7 @@ static void ebu_init_bus(C166Ebu *p) {
     static const char *const address_lines[EBU_ADDRESS_LINES] = {
         "A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7",
         "A8", "A9", "A10", "A11", "A12", "A13", "A14", "A15",
-        "A16", "A17", "A18", "A19", "A20", "A21",
+        "A16", "A17", "A18", "A19", "A20", "A21", "A22", "A23",
     };
     const MemoryBusPins pins = {
         .write_enable = "WR",

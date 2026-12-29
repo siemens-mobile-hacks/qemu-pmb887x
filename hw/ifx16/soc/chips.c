@@ -356,11 +356,13 @@ static const C166ChipModule pmb7850_modules[] = {
 };
 
 static const C166ChipPad pmb7850_pads[] = {
+    { "P3_10" },
     { "P4_1" },
     { "P6_12" },
     { "P6_13" },
     { "P7_3" },
     { "P7_4" },
+    { "P7_10" },
     { "P8_2" },
 };
 
@@ -388,6 +390,8 @@ static const C166ChipDedicatedPin pmb7850_dedicated_pins[] = {
     { "A2",         "EBU",  "A2" },
     { "A20",        "EBU",  "A20" },
     { "A21",        "EBU",  "A21" },
+    { "A22",        "EBU",  "A22" },
+    { "A23",        "EBU",  "A23" },
     { "A3",         "EBU",  "A3" },
     { "A4",         "EBU",  "A4" },
     { "A5",         "EBU",  "A5" },
