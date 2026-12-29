@@ -5,6 +5,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-properties-system.h"
 #include "qapi/error.h"
+#include "qemu/cutils.h"
 #include "nand-flash.h"
 
 
@@ -216,10 +217,32 @@ static bool nand_flash_is_data_blank(NandFlash *flash, uint32_t page) {
     return data[0] == 0xFF && !memcmp(data, data + 1, flash->part->page_size - 1);
 }
 
+static bool nand_flash_is_data_zero(NandFlash *flash, uint32_t page) {
+    return buffer_is_zero(nand_flash_get_data(flash, page), flash->part->page_size);
+}
+
+/*
+ * A bad block reads as zeros in the dumps. Zeros that continue in the next page or come from the previous one are
+ * ordinary data.
+ */
+static bool nand_flash_is_block_bad(NandFlash *flash, uint32_t block) {
+    const NandFlashPart *part = flash->part;
+    uint32_t first_page = block * part->pages_per_block;
+    uint32_t next_page = first_page + part->pages_per_block;
+
+    for (uint32_t page = first_page; page < next_page; page++) {
+        if (!nand_flash_is_data_zero(flash, page))
+            return false;
+    }
+    if (block > 0 && nand_flash_is_data_zero(flash, first_page - 1))
+        return false;
+    return block == part->blocks - 1 || !nand_flash_is_data_zero(flash, next_page);
+}
+
 /*
  * A data-only image has lost what the spare areas held. The pages of a block are programmed in order, so a page of FF
  * data before a programmed one is programmed too: its spare area held an ECC code and must not look erased. Byte 0 says
- * so, because byte 5 is the bad block mark.
+ * so, because byte 5 is the bad block mark. The spare areas of a bad block are zeros like its data.
  */
 static void nand_flash_restore_spare(NandFlash *flash) {
     const NandFlashPart *part = flash->part;
@@ -228,6 +251,10 @@ static void nand_flash_restore_spare(NandFlash *flash) {
         uint32_t first_page = block * part->pages_per_block;
         bool is_programmed = false;
 
+        if (nand_flash_is_block_bad(flash, block)) {
+            memset(nand_flash_get_spare(flash, first_page), 0x00, part->pages_per_block * part->spare_size);
+            continue;
+        }
         for (uint32_t i = part->pages_per_block; i > 0; i--) {
             uint32_t page = first_page + i - 1;
 
