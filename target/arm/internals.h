@@ -1885,6 +1885,21 @@ static inline uint64_t pauth_ptr_mask(ARMVAParameters param)
 /* Add the cpreg definitions for debug related system registers */
 void define_debug_regs(ARMCPU *cpu);
 
+/* The CPU executes bytecodes; with CPSR.T they are undefined instructions. */
+static inline bool arm_is_jazelle(CPUARMState *env)
+{
+    return env_archcpu(env)->has_jazelle && (env->uncached_cpsr & CPSR_J);
+}
+
+/* Add the cpreg definitions of a CPU that executes bytecodes */
+void define_arm_jazelle_regs(ARMCPU *cpu);
+
+/*
+ * The Jazelle configuration is constant in a TB.  Gives a changed one a new
+ * number, which is a part of the TB flags.
+ */
+void arm_jazelle_update_tb_config(CPUARMState *env);
+
 /* Add the cpreg definitions for TLBI instructions */
 void define_tlb_insn_regs(ARMCPU *cpu);
 /* Add the cpreg definitions for AT instructions */

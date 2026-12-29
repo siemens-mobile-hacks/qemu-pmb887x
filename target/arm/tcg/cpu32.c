@@ -13,11 +13,19 @@
 #include "cpu.h"
 #include "accel/tcg/cpu-ops.h"
 #include "internals.h"
+#include "hw/core/qdev-properties.h"
 #if !defined(CONFIG_USER_ONLY)
 #include "hw/core/boards.h"
 #endif
 #include "cpregs.h"
 
+
+#ifndef CONFIG_USER_ONLY
+static const Property arm926_jazelle_property =
+    DEFINE_PROP_BOOL("jazelle", ARMCPU, has_jazelle, false);
+static const Property arm926_move_property =
+    DEFINE_PROP_BOOL("move", ARMCPU, has_move, false);
+#endif
 
 static void arm926_initfn(Object *obj)
 {
@@ -51,6 +59,8 @@ static void arm926_initfn(Object *obj)
                                    OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint32_ptr(obj, "dtcm-size", &cpu->dtcm_size,
                                    OBJ_PROP_FLAG_READWRITE);
+    qdev_property_add_static(DEVICE(obj), &arm926_jazelle_property);
+    qdev_property_add_static(DEVICE(obj), &arm926_move_property);
 #endif
 }
 

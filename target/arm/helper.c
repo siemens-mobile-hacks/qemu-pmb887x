@@ -6574,6 +6574,9 @@ void register_cp_regs_for_features(ARMCPU *cpu)
 
 #ifndef CONFIG_USER_ONLY
     if (tcg_enabled()) {
+        if (cpu->has_jazelle) {
+            define_arm_jazelle_regs(cpu);
+        }
         define_tlb_insn_regs(cpu);
         define_at_insn_regs(cpu);
         define_gicv5_cpuif_regs(cpu);
@@ -7381,7 +7384,7 @@ void register_cp_regs_for_features(ARMCPU *cpu)
             define_arm_cp_regs(cpu, lpae_vmsa_cp_reginfo);
         }
     }
-    if (cpu_isar_feature(aa32_jazelle, cpu)) {
+    if (cpu_isar_feature(aa32_jazelle, cpu) && !cpu->has_jazelle) {
         define_arm_cp_regs(cpu, jazelle_regs);
     }
     /*
@@ -8531,7 +8534,8 @@ void cpsr_write(CPUARMState *env, uint32_t val, uint32_t mask,
         val |= 0x10;
     }
     rebuild_hflags = (write_type != CPSRWriteRaw) &&
-        ((cpsr_read(env) ^ val) & mask & (CPSR_M | CPSR_E | CPSR_IL | CPSR_PAN));
+        ((cpsr_read(env) ^ val) & mask &
+         (CPSR_M | CPSR_E | CPSR_J | CPSR_IL | CPSR_PAN));
 
     if (mask & CPSR_NZCV) {
         env->ZF = (~val) & CPSR_Z;

@@ -96,6 +96,8 @@ typedef struct DisasContext {
     /* The label that will be jumped to when the instruction is skipped.  */
     DisasLabel condlabel;
     bool arm9e_cycles;
+    /* The ARM MOVE Coprocessor is present */
+    bool has_move;
     uint32_t arm9e_late;
     int absorbed_jumps;
     DisasDeferredExit deferred_exits[ARM_MAX_DEFERRED_EXITS];
@@ -275,6 +277,7 @@ typedef struct DisasCompare {
 } DisasCompare;
 
 /* Share the TCG temporaries common between 32 and 64 bit modes.  */
+extern TCGv_i32 cpu_R[16];
 extern TCGv_i32 cpu_NF, cpu_ZF, cpu_CF, cpu_VF;
 extern TCGv_i64 cpu_exclusive_addr;
 extern TCGv_i64 cpu_exclusive_val;

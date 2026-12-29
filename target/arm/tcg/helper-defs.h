@@ -68,6 +68,16 @@ DEF_HELPER_3(cpsr_write, void, env, i32, i32)
 DEF_HELPER_2(cpsr_write_eret, void, env, i32)
 DEF_HELPER_1(cpsr_read, i32, env)
 
+DEF_HELPER_2(bxj, void, env, i32)
+DEF_HELPER_2(jazelle_call_handler, void, env, i32)
+DEF_HELPER_1(jazelle_breakpoint, noreturn, env)
+
+DEF_HELPER_FLAGS_2(move_register_read, TCG_CALL_NO_RWG, i32, env, i32)
+DEF_HELPER_FLAGS_3(move_register_write, TCG_CALL_NO_RWG, void, env, i32, i32)
+DEF_HELPER_FLAGS_2(move_line_load_first, TCG_CALL_NO_RWG, void, env, i32)
+DEF_HELPER_FLAGS_2(move_line_load_second, TCG_CALL_NO_RWG, void, env, i32)
+DEF_HELPER_FLAGS_3(move_accumulate, TCG_CALL_NO_RWG, void, env, i64, i32)
+
 DEF_HELPER_3(v7m_msr, void, env, i32, i32)
 DEF_HELPER_2(v7m_mrs, i32, env, i32)
 

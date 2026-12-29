@@ -334,6 +334,9 @@ static CPUARMTBFlags rebuild_hflags_a32(CPUARMState *env, int fp_el,
     DP_TBFLAG_A32(flags, NEONEXC_EL, neon_exception_el(env, el));
 
     DP_TBFLAG_A32(flags, D32DIS, arm_d32dis(env, el));
+    if (arm_is_jazelle(env)) {
+        DP_TBFLAG_A32(flags, JAZELLE, 1);
+    }
 
     return flags;
 }
@@ -734,6 +737,9 @@ static bool rebuild_hflags_a32_pre_v6(CPUARMState *env, CPUARMTBFlags *out)
     if (cpsr & CPSR_E) {
         DP_TBFLAG_ANY(flags, BE_DATA, 1);
     }
+    if (arm_is_jazelle(env)) {
+        DP_TBFLAG_A32(flags, JAZELLE, 1);
+    }
     DP_TBFLAG_A32(flags, NS, 1);
     DP_TBFLAG_ANY(flags, MMUIDX, arm_to_core_mmu_idx(mmu_idx));
 
@@ -897,6 +903,11 @@ TCGTBCPUState arm_get_tb_cpu_state(CPUState *cs)
 
         DP_TBFLAG_AM32(flags, THUMB, env->thumb);
         DP_TBFLAG_AM32(flags, CONDEXEC, env->condexec_bits);
+        if (unlikely(EX_TBFLAG_A32(flags, JAZELLE))) {
+            DP_TBFLAG_A32(flags, JAZELLE_STACK, env->regs[5]);
+            flags.flags2 = deposit64(flags.flags2, 32, 32,
+                                     env->jazelle_tb_config_id);
+        }
     }
 
     /*

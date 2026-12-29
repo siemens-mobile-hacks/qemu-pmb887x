@@ -7,12 +7,19 @@
 #include "qemu/bitops.h"
 #include "qemu/host-utils.h"
 #include "arm9e-cycles.h"
+#include "move.h"
 
 uint32_t arm9e_a32_cycles(uint32_t insn)
 {
     uint32_t registers;
     uint32_t cycles;
 
+    if (arm_is_move_transfer(insn)) {
+        return 2;
+    }
+    if (arm_is_move_load(insn)) {
+        return 3;
+    }
     if ((insn >> 28) == 0xf) {
         /* Unconditional space: only BLX immediate refills the pipeline. */
         return (insn & 0x0e000000) == 0x0a000000 ? 3 : 1;
@@ -154,6 +161,13 @@ static uint32_t arm9e_a32_sources(uint32_t insn)
     uint32_t rm = 1u << extract32(insn, 0, 4);
     uint32_t sources;
 
+    /* A read of the MOVE waits for a late Rd too. */
+    if (arm_is_move_transfer(insn)) {
+        return rd;
+    }
+    if (arm_is_move_load(insn)) {
+        return rn;
+    }
     if ((insn >> 28) == 0xf || (insn & 0x0e000000) == 0x0a000000) {
         return 0;
     }
@@ -215,12 +229,16 @@ static uint32_t arm9e_a32_sources(uint32_t insn)
 
 /*
  * Registers an instruction writes late: a word load (the last register of
- * LDM) or a multiply for one cycle, a byte or halfword load for two.
+ * LDM), a multiply or a read of the MOVE for one cycle, a byte or halfword
+ * load for two.
  */
 static uint32_t arm9e_a32_late(uint32_t insn)
 {
     uint32_t rd = extract32(insn, 12, 4);
 
+    if (arm_is_move_transfer(insn)) {
+        return (insn & (1 << 20)) && rd != 15 ? 1u << rd : 0;
+    }
     if ((insn >> 28) == 0xf) {
         return 0;
     }

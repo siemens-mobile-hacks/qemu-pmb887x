@@ -995,6 +995,47 @@ static const VMStateDescription vmstate_fpmr = {
     },
 };
 
+static bool jazelle_needed(void *opaque)
+{
+    ARMCPU *cpu = opaque;
+
+    return cpu->has_jazelle;
+}
+
+static const VMStateDescription vmstate_jazelle = {
+    .name = "cpu/jazelle",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = jazelle_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32_ARRAY(env.jazelle.config.opcodes, ARMCPU, 4),
+        VMSTATE_UINT32(env.jazelle.config.opcodes_count, ARMCPU),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+static bool move_needed(void *opaque)
+{
+    ARMCPU *cpu = opaque;
+
+    return cpu->has_move;
+}
+
+static const VMStateDescription vmstate_move = {
+    .name = "cpu/move",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = move_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32(env.move.configuration, ARMCPU),
+        VMSTATE_UINT32(env.move.byte_offset, ARMCPU),
+        VMSTATE_UINT32(env.move.line, ARMCPU),
+        VMSTATE_UINT32(env.move.accumulator, ARMCPU),
+        VMSTATE_UINT32_ARRAY(env.move.buffer, ARMCPU, 16),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
 static bool secure_banked_regs_ok_needed(void *opaque)
 {
     ARMCPU *cpu = opaque;
@@ -1334,6 +1375,7 @@ static int cpu_post_load(void *opaque, int version_id)
     }
 
     if (tcg_enabled()) {
+        arm_jazelle_update_tb_config(env);
         arm_rebuild_hflags(env);
     }
 
@@ -1438,6 +1480,8 @@ const VMStateDescription vmstate_arm_cpu = {
         &vmstate_pstate64,
         &vmstate_event,
         &vmstate_fpmr,
+        &vmstate_jazelle,
+        &vmstate_move,
         &vmstate_secure_banked_regs_ok,
         NULL
     }

@@ -26,6 +26,7 @@
 #include "accel/tcg/cpu-loop.h"
 #include "accel/tcg/probe.h"
 #include "cpregs.h"
+#include "jazelle.h"
 
 #define SIGNBIT (uint32_t)0x80000000
 #define SIGNBIT64 ((uint64_t)1 << 63)
@@ -829,9 +830,11 @@ void HELPER(cpsr_write_eret)(CPUARMState *env, uint32_t val)
     /* Generated code has already stored the new PC value, but
      * without masking out its low bits, because which bits need
      * masking depends on whether we're returning to Thumb or ARM
-     * state. Do the masking now.
+     * state. Do the masking now.  A bytecode has any address.
      */
-    env->regs[15] &= (env->thumb ? ~1 : ~3);
+    if (!arm_is_jazelle(env)) {
+        env->regs[15] &= (env->thumb ? ~1 : ~3);
+    }
 
     if (!QLIST_EMPTY(&cpu->el_change_hooks)) {
         bql_lock();
@@ -840,6 +843,10 @@ void HELPER(cpsr_write_eret)(CPUARMState *env, uint32_t val)
     }
 
     arm_request_unmasked_interrupt_exit(env);
+
+    if (arm_is_jazelle(env) && !env->thumb) {
+        arm_jazelle_return(env);
+    }
 }
 
 /* Access to user mode registers from privileged modes.  */

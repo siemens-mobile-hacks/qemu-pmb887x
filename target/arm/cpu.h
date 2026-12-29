@@ -239,6 +239,14 @@ typedef enum {
     HALT_WFE
 } ARMHaltReason;
 
+/* The Jazelle registers that decide how bytecodes execute */
+typedef struct ARMJazelleConfig {
+    uint32_t main;
+    uint32_t array;
+    uint32_t opcodes[4];
+    uint32_t opcodes_count;
+} ARMJazelleConfig;
+
 typedef struct CPUArchState {
     /* Regs for current mode.  */
     uint32_t regs[16];
@@ -773,10 +781,28 @@ typedef struct CPUArchState {
      */
     bool event_register;
 
+    struct {
+        uint32_t os_control;
+        ARMJazelleConfig config;
+    } jazelle;
+
+    /* ARM MOVE Coprocessor (DDI 0235C) */
+    struct {
+        uint32_t configuration;
+        uint32_t byte_offset;
+        uint32_t line;
+        uint32_t accumulator;
+        uint32_t buffer[16];
+    } move;
+
     /* Fields up to this point are cleared by a CPU reset */
     struct {} end_reset_fields;
 
     /* Fields after this point are preserved across CPU reset. */
+
+    /* The configuration of the current Jazelle TBs and its number */
+    ARMJazelleConfig jazelle_tb_config;
+    uint32_t jazelle_tb_config_id;
 
     /* Internal CPU feature flags.  */
     uint64_t features;
@@ -1006,6 +1032,11 @@ struct ArchCPU {
     /* MemoryRegion to use for allocation tag accesses */
     MemoryRegion *tag_memory;
     MemoryRegion *secure_tag_memory;
+
+    /* The CPU executes bytecodes in hardware */
+    bool has_jazelle;
+    /* The MOVE coprocessor is present as CP8 */
+    bool has_move;
 
     /* ARM926EJ-S TCM sizes in bytes, 0 when absent */
     uint32_t itcm_size;
@@ -2503,6 +2534,7 @@ uint64_t arm_sctlr(CPUARMState *env, int el);
  * The flags that are shared between all execution modes, TBFLAG_ANY, are stored
  * in flags. The flags that are specific to a given mode are stored in flags2.
  * flags2 always has 64-bits, even though only 32-bits are used for A32 and M32.
+ * In Jazelle state its upper half is the number of the Jazelle configuration.
  *
  * The bits for 32-bit A-profile and M-profile partially overlap:
  *
@@ -2563,6 +2595,10 @@ FIELD(TBFLAG_A32, SME_TRAP_NONSTREAMING, 11, 1)
 FIELD(TBFLAG_A32, NEONEXC_EL, 12, 2)
 /* Should VFP insns touching D16..D31 UNDEF? (CPACR.D32DIS) */
 FIELD(TBFLAG_A32, D32DIS, 14, 1)
+/* The CPU executes bytecodes */
+FIELD(TBFLAG_A32, JAZELLE, 15, 1)
+/* The state of the Jazelle stack cache, R5[4:0] */
+FIELD(TBFLAG_A32, JAZELLE_STACK, 16, 5)      /* Not cached. */
 
 /*
  * Bit usage when in AArch32 state, for M-profile only.

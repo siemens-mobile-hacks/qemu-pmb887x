@@ -34,6 +34,8 @@
 #include "system/memory.h"
 #include "accel/tcg/probe.h"
 #include "arm9e-cycles.h"
+#include "jazelle.h"
+#include "move.h"
 #include "helper.h"
 #include "helper-mve.h"
 
@@ -52,7 +54,7 @@
 #include "exec/helper-info.c.inc"
 
 /* These are TCG globals which alias CPUARMState fields */
-static TCGv_i32 cpu_R[16];
+TCGv_i32 cpu_R[16];
 TCGv_i32 cpu_CF, cpu_NF, cpu_VF, cpu_ZF;
 TCGv_i64 cpu_exclusive_addr;
 TCGv_i64 cpu_exclusive_val;
@@ -265,7 +267,7 @@ static int64_t jmp_diff(DisasContext *s, int64_t diff)
     return diff + (s->thumb ? 4 : 8);
 }
 
-static void gen_pc_plus_diff(DisasContext *s, TCGv_i32 var, int64_t diff)
+void gen_pc_plus_diff(DisasContext *s, TCGv_i32 var, int64_t diff)
 {
     assert(s->pc_save != -1);
     if (tb_cflags(s->base.tb) & CF_PCREL) {
@@ -486,7 +488,7 @@ static void gen_sub_carry(TCGv_i32 dest, TCGv_i32 t0, TCGv_i32 t1)
 }
 
 /* dest = T0 + T1. Compute C, N, V and Z flags */
-static void gen_add_CC(TCGv_i32 dest, TCGv_i32 t0, TCGv_i32 t1)
+void gen_add_CC(TCGv_i32 dest, TCGv_i32 t0, TCGv_i32 t1)
 {
     TCGv_i32 tmp = tcg_temp_new_i32();
     tcg_gen_movi_i32(tmp, 0);
@@ -513,7 +515,7 @@ static void gen_adc_CC(TCGv_i32 dest, TCGv_i32 t0, TCGv_i32 t1)
 }
 
 /* dest = T0 - T1. Compute C, N, V and Z flags */
-static void gen_sub_CC(TCGv_i32 dest, TCGv_i32 t0, TCGv_i32 t1)
+void gen_sub_CC(TCGv_i32 dest, TCGv_i32 t0, TCGv_i32 t1)
 {
     TCGv_i32 tmp;
     tcg_gen_sub_i32(cpu_NF, t0, t1);
@@ -527,7 +529,7 @@ static void gen_sub_CC(TCGv_i32 dest, TCGv_i32 t0, TCGv_i32 t1)
 }
 
 /* dest = T0 + ~T1 + CF.  Compute C, N, V and Z flags */
-static void gen_sbc_CC(TCGv_i32 dest, TCGv_i32 t0, TCGv_i32 t1)
+void gen_sbc_CC(TCGv_i32 dest, TCGv_i32 t0, TCGv_i32 t1)
 {
     TCGv_i32 tmp = tcg_temp_new_i32();
     tcg_gen_not_i32(tmp, t1);
@@ -1493,7 +1495,7 @@ static void gen_return_link_push(DisasContext *s)
  * cpu_loop_exec. Any live exit_requests will be processed as we
  * enter the next TB.
  */
-static void gen_goto_tb(DisasContext *s, unsigned tb_slot_idx, int64_t diff)
+void gen_goto_tb(DisasContext *s, unsigned tb_slot_idx, int64_t diff)
 {
     if (translator_use_goto_tb(&s->base, s->pc_curr + diff)) {
         /*
@@ -3851,6 +3853,11 @@ static bool trans_BXJ(DisasContext *s, arg_BXJ *a)
         arm_dc_feature(s, ARM_FEATURE_EL2) &&
         s->current_el < 2 && s->ns) {
         gen_helper_check_bxj_trap(tcg_env, tcg_constant_i32(a->rm));
+    }
+    if (env_archcpu(s->env)->has_jazelle) {
+        gen_helper_bxj(tcg_env, load_reg(s, a->rm));
+        gen_exception_return_end(s);
+        return true;
     }
     /* Trivial implementation equivalent to bx.  */
     gen_bx(s, load_reg(s, a->rm));
@@ -6839,6 +6846,10 @@ static void disas_arm_insn(DisasContext *s, unsigned int insn)
                                     false);
         }
 
+        if (s->has_move && arm_translate_move(s, insn)) {
+            return;
+        }
+
         /* Unconditional instructions.  */
         /* TODO: Perhaps merge these into one decodetree output file.  */
         if (disas_a32_uncond(s, insn) ||
@@ -6859,6 +6870,10 @@ static void disas_arm_insn(DisasContext *s, unsigned int insn)
     if (s->arm9e_cycles) {
         translator_count_cycles(&s->base, arm9e_a32_cycles(insn) - 1,
                                 s->condjmp);
+    }
+
+    if (s->has_move && arm_translate_move(s, insn)) {
+        return;
     }
 
     /* TODO: Perhaps merge these into one decodetree output file.  */
@@ -7043,7 +7058,7 @@ static bool insn_crosses_page(CPUARMState *env, DisasContext *s)
     return !thumb_insn_is_16bit(s, s->base.pc_next, insn);
 }
 
-static void arm_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
+void arm_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
 {
     DisasContext *dc = container_of(dcbase, DisasContext, base);
     CPUARMState *env = cpu_env(cs);
@@ -7125,6 +7140,7 @@ static void arm_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
     dc->lse2 = false; /* applies only to aarch64 */
     dc->cp_regs = cpu->cp_regs;
     dc->features = env->features;
+    dc->has_move = cpu->has_move;
     dc->arm9e_cycles = (tb_cflags(dc->base.tb) & CF_COUNT_CYCLES) &&
                        arm_dc_feature(dc, ARM_FEATURE_V5) &&
                        !arm_dc_feature(dc, ARM_FEATURE_V6);
@@ -7972,6 +7988,9 @@ void arm_translate_code(CPUState *cpu, TranslationBlock *tb,
 
     if (EX_TBFLAG_ANY(tb_flags, AARCH64_STATE)) {
         aarch64_translate_code(cpu, tb, max_insns, pc, host_pc);
+    } else if (!arm_feature(cpu_env(cpu), ARM_FEATURE_M) &&
+               EX_TBFLAG_A32(tb_flags, JAZELLE)) {
+        arm_translate_jazelle(cpu, tb, max_insns, pc, host_pc);
     } else {
         DisasContext dc = { };
         translator_loop(cpu, tb, max_insns, pc, host_pc,
