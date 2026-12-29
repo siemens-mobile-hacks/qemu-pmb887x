@@ -506,6 +506,7 @@ static AtResult coroutine_fn gsm_modem_list_operators(GsmModemChannel *channel, 
 /*
  * 3GPP TS 27.007 section 7.3 and 3GPP TS 23.122 4.4.3: a PLMN selected by hand must be found by the search; with
  * <mode> 4 the selection falls back to automatic. A stack still starting keeps the selection and searches with it.
+ * <mode> 2 answers when the deregistration attempt has ended and the stack has stopped.
  */
 static AtResult coroutine_fn gsm_modem_select_operator(GsmModem *s, long mode, const char *operator) {
     uint8_t plmn[GSM_MS_PLMN_BYTES];
@@ -513,6 +514,8 @@ static AtResult coroutine_fn gsm_modem_select_operator(GsmModem *s, long mode, c
     if (mode == GSM_COPS_DEREGISTER) {
         s->cops_mode = mode;
         gsm_modem_update_radio(s);
+        while (s->is_ms_running && !s->is_radio_on)
+            gsm_modem_waiters_wait(&s->plmn_waiters);
         return at_ok();
     }
     if (mode == GSM_COPS_AUTOMATIC) {

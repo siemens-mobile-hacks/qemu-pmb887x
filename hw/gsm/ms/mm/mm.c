@@ -497,9 +497,9 @@ void gsm_ms_mm_release_connection(GSMMs *ms, GSMMsCmService service) {
 }
 
 /*
- * The main link is up: an IMSI Detach Indication sent in the SABM is done with its UA (24.008 4.3.4.1), a waiting
- * detach or CM Service Request goes out on the new connection, and a CM Service Request sent in the SABM starts T3230
- * (24.008 4.5.1.1).
+ * The main link is up: a waiting detach or CM Service Request goes out on the new connection, and a CM Service Request
+ * sent in the SABM starts T3230 (24.008 4.5.1.1). An IMSI Detach Indication sent in the SABM leaves the release of
+ * the channel to the network until T3220 (24.008 4.3.4.3).
  */
 void gsm_ms_mm_handle_established(GSMMs *ms) {
     GSMMsMm *mm = &ms->mm;
@@ -507,8 +507,6 @@ void gsm_ms_mm_handle_established(GSMMs *ms) {
     if (mm->state == GSM_MS_MM_DETACHING && mm->is_detach_pending) {
         mm->is_detach_pending = false;
         gsm_ms_mm_send_detach(ms);
-    } else if (mm->state == GSM_MS_MM_DETACHING) {
-        gsm_ms_stop(ms);
     } else if (mm->state == GSM_MS_MM_REGISTERED && mm->pending_services) {
         gsm_ms_mm_request_pending(ms);
     } else if (mm->state == GSM_MS_MM_CONNECTING) {

@@ -134,6 +134,7 @@ static void coroutine_fn gsm_modem_run_radio_start(void *opaque) {
         gsm_ms_start(s->ms, &subscriber);
     } else {
         s->is_ms_running = false;
+        gsm_modem_cancel_plmn_wait(s);
         gsm_modem_finish_sim_stop(s);
     }
 }
