@@ -34,6 +34,7 @@ struct Pmb7850Port {
     PinPad *pads[PIN_COUNT];
     qemu_irq data_outputs[PIN_COUNT];
     qemu_irq first_functions[PIN_COUNT];
+    qemu_irq open_drain_outputs[PORT_PINS];
     PortState ports[PORT_COUNT];
     uint16_t open_drain;
 };
@@ -145,6 +146,12 @@ static uint16_t *find_control(PortState *port, uint32_t offset) {
     return &port->direction;
 }
 
+static void port_set_open_drain(Pmb7850Port *p, uint16_t value) {
+    p->open_drain = value;
+    for (int bit = 0; bit < PORT_PINS; bit++)
+        qemu_set_irq(p->open_drain_outputs[bit], extract32(value, bit, 1));
+}
+
 static uint32_t port_read(Ifx16Module *module, uint32_t offset) {
     Pmb7850Port *p = PMB7850_PORT(module);
     if (offset == PORT_PADOD)
@@ -161,7 +168,7 @@ static uint32_t port_read(Ifx16Module *module, uint32_t offset) {
 static void port_write(Ifx16Module *module, uint32_t offset, uint32_t value) {
     Pmb7850Port *p = PMB7850_PORT(module);
     if (offset == PORT_PADOD) {
-        p->open_drain = value;
+        port_set_open_drain(p, value);
         return;
     }
 
@@ -191,7 +198,7 @@ static void port_reset_hold(Object *obj, ResetType _type) {
 
     memset(p->ports, 0, sizeof(p->ports));
     p->ports[6].function[0] = P6ALT0_RESET_VALUE;
-    p->open_drain = 0;
+    port_set_open_drain(p, 0);
     port_update_all(p);
 }
 
@@ -216,6 +223,7 @@ static void port_init(Object *obj) {
 
     qdev_init_gpio_out_named(DEVICE(obj), p->data_outputs, "DATA", PIN_COUNT);
     qdev_init_gpio_out_named(DEVICE(obj), p->first_functions, "FUNCTION1", PIN_COUNT);
+    qdev_init_gpio_out_named(DEVICE(obj), p->open_drain_outputs, "OPEN_DRAIN", PORT_PINS);
 }
 
 static const VMStateDescription vmstate_port_state = {

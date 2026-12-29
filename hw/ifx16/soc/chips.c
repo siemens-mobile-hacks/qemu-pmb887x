@@ -143,6 +143,18 @@ static const C166ChipMmio pmb7850_gpt_mmio[] = {
 
 static const int pmb7850_gpt_irqs[] = { 35, 34, 36, 37, 38, 39 };
 
+static const C166ChipMmio pmb7850_i2c_mmio[] = {
+    { 0x0008,   0xEC08 },
+    { 0x0010,   0xEC10 },
+    { 0x0012,   0xEC12 },
+    { 0x0014,   0xEC14 },
+    { 0x0016,   0xEC16 },
+    { 0x0018,   0xEC18 },
+    { 0x0080,   0xEC80 },
+};
+
+static const int pmb7850_i2c_irqs[] = { 80 };
+
 static const C166ChipMmio pmb7850_itc_mmio[] = {
     { 0x00A0,   0xF140 },
     { 0x00A2,   0xF142 },
@@ -334,6 +346,7 @@ static const C166ChipModule pmb7850_modules[] = {
     { "CGU",    "pmb7850-cgu",  "",         pmb7850_cgu_mmio,   ARRAY_SIZE(pmb7850_cgu_mmio),   NULL,               0 },
     { "EBU",    "c166-ebu",     "",         pmb7850_ebu_mmio,   ARRAY_SIZE(pmb7850_ebu_mmio),   NULL,               0 },
     { "GPT",    "c166-gpt",     "FGPT",     pmb7850_gpt_mmio,   ARRAY_SIZE(pmb7850_gpt_mmio),   pmb7850_gpt_irqs,   ARRAY_SIZE(pmb7850_gpt_irqs) },
+    { "I2C",    "pmb7850-i2c",  "OSC",      pmb7850_i2c_mmio,   ARRAY_SIZE(pmb7850_i2c_mmio),   pmb7850_i2c_irqs,   ARRAY_SIZE(pmb7850_i2c_irqs) },
     { "ITC",    "c166-itc",     "",         pmb7850_itc_mmio,   ARRAY_SIZE(pmb7850_itc_mmio),   NULL,               0 },
     { "PEC",    "c166s-pec",    "",         pmb7850_pec_mmio,   ARRAY_SIZE(pmb7850_pec_mmio),   pmb7850_pec_irqs,   ARRAY_SIZE(pmb7850_pec_irqs) },
     { "PORT",   "pmb7850-port", "",         pmb7850_port_mmio,  ARRAY_SIZE(pmb7850_port_mmio),  NULL,               0 },
@@ -352,6 +365,8 @@ static const C166ChipPad pmb7850_pads[] = {
 };
 
 static const C166ChipGpioFunction pmb7850_gpios[] = {
+    { "P6_12",  1,  "I2C",  "SCL",  PIN_PAD_INPUT | PIN_PAD_OUTPUT },
+    { "P6_13",  1,  "I2C",  "SDA",  PIN_PAD_INPUT | PIN_PAD_OUTPUT },
     { "P7_3",   1,  "ASC0", "RXD",  PIN_PAD_INPUT },
     { "P7_4",   1,  "ASC0", "TXD",  PIN_PAD_OUTPUT },
     { "P8_2",   1,  "SCU",  "EXA6", PIN_PAD_INPUT },
@@ -417,8 +432,9 @@ static const C166ChipProperty pmb7850_properties[] = {
 };
 
 static const C166ChipWire pmb7850_wires[] = {
-    { "PORT",   "FUNCTION1",    116,    "ASC0", "TXD_EN",   0 },
-    { "ASC0",   "sysbus-irq",   2,      "SCU",  "EXB",      0 },
+    { "PORT",   "FUNCTION1",    116,    "ASC0", "TXD_EN",           0 },
+    { "PORT",   "OPEN_DRAIN",   6,      "I2C",  "SDA_OPEN_DRAIN",   0 },
+    { "ASC0",   "sysbus-irq",   2,      "SCU",  "EXB",              0 },
 };
 
 const C166Chip pmb7850_chip = {

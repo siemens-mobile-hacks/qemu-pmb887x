@@ -15,6 +15,7 @@ struct Pmb7850Cgu {
     Ifx16Module parent_obj;
 
     uint32_t xtal;
+    Clock *osc;
     Clock *core;
     Clock *asc0;
     Clock *gpt;
@@ -29,6 +30,7 @@ static void cgu_update(Pmb7850Cgu *p) {
 
     if (core_divider > 1)
         qemu_log_mask(LOG_UNIMP, "%s: unknown core divider %u\n", TYPE_PMB7850_CGU, core_divider);
+    clock_update(p->osc, period);
     clock_update(p->core, core_divider ? period * 2 : period);
     clock_update(p->asc0, p->mod_clk & CGU_MOD_CLK_ASC0 ? period : period * 2);
     clock_update(p->gpt, p->mod_clk & CGU_MOD_CLK_GPT ? period : period * 4);
@@ -74,6 +76,7 @@ static void cgu_init(Object *obj) {
     Pmb7850Cgu *p = PMB7850_CGU(obj);
     DeviceState *dev = DEVICE(obj);
 
+    p->osc = qdev_init_clock_out(dev, "OSC");
     p->core = qdev_init_clock_out(dev, "FCPU");
     p->asc0 = qdev_init_clock_out(dev, "FASC0");
     p->gpt = qdev_init_clock_out(dev, "FGPT");
