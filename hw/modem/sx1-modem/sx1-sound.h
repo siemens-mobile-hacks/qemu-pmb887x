@@ -8,7 +8,7 @@
 
 #define SX1_SOUND_ASIC_REGS 0x20
 
-/* The audio modes of the modem firmware that the sound commands reach without the radio and other accessories. */
+/* The audio modes of the modem firmware that the sound commands reach without an accessory or with a headset. */
 enum Sx1SoundMode {
     SX1_SOUND_MODE_HANDSET = 0x01,
     SX1_SOUND_MODE_HEADSET = 0x0C,
@@ -17,6 +17,8 @@ enum Sx1SoundMode {
     SX1_SOUND_MODE_DAC_HEADSET = 0x15,
     SX1_SOUND_MODE_DAC_RING_HEADSET = 0x16,
     SX1_SOUND_MODE_DAC_HANDSET = 0x18,
+    SX1_SOUND_MODE_RADIO_LOUDSPEAKER = 0x1C,
+    SX1_SOUND_MODE_RADIO_HEADSET = 0x1D,
     SX1_SOUND_MODE_BLUETOOTH_1E = 0x1E,
     SX1_SOUND_MODE_BLUETOOTH_1F = 0x1F,
 };
@@ -26,7 +28,7 @@ enum Sx1SoundRouteStep {
     SX1_SOUND_ROUTE_STEP_ENABLE_VOICE,
     SX1_SOUND_ROUTE_STEP_DISABLE_AMPLIFIER,
     SX1_SOUND_ROUTE_STEP_DISABLE_PATH,
-    SX1_SOUND_ROUTE_STEP_RESTORE_DAC,
+    SX1_SOUND_ROUTE_STEP_RESTORE_MEDIA,
 };
 
 typedef struct Sx1Sound Sx1Sound;
@@ -57,6 +59,8 @@ void sx1_sound_set_volume(Sx1Sound *s, uint8_t level);
 void sx1_sound_set_device(Sx1Sound *s, uint8_t device);
 void sx1_sound_open_dac(Sx1Sound *s, uint8_t rate, uint8_t level, bool is_ring);
 void sx1_sound_close_dac(Sx1Sound *s);
+void sx1_sound_open_radio(Sx1Sound *s, uint8_t level);
+void sx1_sound_close_radio(Sx1Sound *s);
 void sx1_sound_open_voice(Sx1Sound *s);
 void sx1_sound_close_voice(Sx1Sound *s);
 void sx1_sound_play_tone(Sx1Sound *s);

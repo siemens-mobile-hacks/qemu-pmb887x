@@ -469,8 +469,10 @@ static void sx1_modem_apply_sound_command(
             sx1_sound_close_dac(&s->sound);
             break;
         case SX1_MODEM_SOUND_DAC_FM_RADIO_OPEN:
+            sx1_sound_open_radio(&s->sound, first);
+            break;
         case SX1_MODEM_SOUND_DAC_FM_RADIO_CLOSE:
-            DEBUG_UNIMP(&GSM_MODEM(s)->dbg, "Sound: the radio\n");
+            sx1_sound_close_radio(&s->sound);
             break;
         case SX1_MODEM_SOUND_DAC_PLAY_TONE:
             if (first <= SX1_MODEM_SOUND_TONE_ARGUMENT_MAX)

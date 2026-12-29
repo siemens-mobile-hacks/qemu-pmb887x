@@ -8,10 +8,10 @@
 
 /* The timers of the modem firmware count TDMA frames of 60/13 ms. */
 #define SX1_SOUND_TDMA_FRAMES_NS(frames) ((frames) * 60LL * SCALE_MS / 13)
-#define SX1_SOUND_DAC_OFF_DELAY_NS SX1_SOUND_TDMA_FRAMES_NS(866)
+#define SX1_SOUND_MEDIA_OFF_DELAY_NS SX1_SOUND_TDMA_FRAMES_NS(866)
 #define SX1_SOUND_PATH_OFF_DELAY_NS SX1_SOUND_TDMA_FRAMES_NS(65)
 #define SX1_SOUND_VOICE_ENABLE_DELAY_NS SX1_SOUND_TDMA_FRAMES_NS(66)
-#define SX1_SOUND_DAC_RESTORE_DELAY_NS SX1_SOUND_TDMA_FRAMES_NS(108)
+#define SX1_SOUND_MEDIA_RESTORE_DELAY_NS SX1_SOUND_TDMA_FRAMES_NS(108)
 
 /* A phone keeps the volume of the voice in its EEPROM; the modem firmware falls back to the middle level. */
 #define SX1_SOUND_VOICE_LEVEL ((SX1_SOUND_LEVELS - 1) / 2)
@@ -127,6 +127,21 @@ static const Sx1SoundProfile sx1_sound_dac_ring_headset_profile = {
     .volume_stereo1 = { 0xB3, 0xB1, 0xAE, 0xAB, 0xA8, 0xA5, 0xA2, 0x9F, 0x9C, 0x99 },
 };
 
+static const Sx1SoundProfile sx1_sound_radio_loudspeaker_profile = {
+    .audio_ctrl = 0x80,
+    .mix_13 = 0x05,
+    .unk16 = 0x20,
+    .volume_mono1 = { 0x96, 0x94, 0x92, 0x90, 0x8E, 0x8C, 0x8A, 0x88, 0x87, 0x86 },
+    .volume_stereo1 = { [0 ... SX1_SOUND_LEVELS - 1] = SX1_SOUND_MUTE },
+};
+
+static const Sx1SoundProfile sx1_sound_radio_headset_profile = {
+    .audio_power = 0xC0,
+    .mix_15 = 0x18,
+    .volume_mono1 = { [0 ... SX1_SOUND_LEVELS - 1] = SX1_SOUND_MUTE },
+    .volume_stereo1 = { 0xAA, 0xA7, 0xA4, 0xA1, 0x9E, 0x9B, 0x98, 0x95, 0x92, 0x8F },
+};
+
 static const Sx1SoundProfile sx1_sound_handset_profile = {
     .audio_ctrl = 0x80,
     .audio_power = 0x20,
@@ -196,6 +211,14 @@ static bool sx1_sound_is_dac_open(const Sx1Sound *s) {
     }
 }
 
+static bool sx1_sound_is_radio_open(const Sx1Sound *s) {
+    return s->mode == SX1_SOUND_MODE_RADIO_LOUDSPEAKER || s->mode == SX1_SOUND_MODE_RADIO_HEADSET;
+}
+
+static bool sx1_sound_is_media_open(const Sx1Sound *s) {
+    return sx1_sound_is_dac_open(s) || sx1_sound_is_radio_open(s);
+}
+
 static const Sx1SoundProfile *sx1_sound_get_profile(enum Sx1SoundMode mode) {
     switch (mode) {
         case SX1_SOUND_MODE_HANDSET:
@@ -212,6 +235,10 @@ static const Sx1SoundProfile *sx1_sound_get_profile(enum Sx1SoundMode mode) {
             return &sx1_sound_dac_ring_headset_profile;
         case SX1_SOUND_MODE_DAC_HANDSET:
             return &sx1_sound_dac_handset_profile;
+        case SX1_SOUND_MODE_RADIO_LOUDSPEAKER:
+            return &sx1_sound_radio_loudspeaker_profile;
+        case SX1_SOUND_MODE_RADIO_HEADSET:
+            return &sx1_sound_radio_headset_profile;
         case SX1_SOUND_MODE_BLUETOOTH_1E:
         case SX1_SOUND_MODE_BLUETOOTH_1F:
             return &sx1_sound_bluetooth_profile;
@@ -248,7 +275,7 @@ static void sx1_sound_write_path(Sx1Sound *s, const Sx1SoundProfile *profile, ui
     sx1_sound_write_asic(s, SX1_SOUND_ASIC_VOLUME_STEREO2, 0);
 }
 
-static void sx1_sound_apply_dac_mode(Sx1Sound *s, enum Sx1SoundMode mode) {
+static void sx1_sound_apply_media_mode(Sx1Sound *s, enum Sx1SoundMode mode) {
     const Sx1SoundProfile *profile = sx1_sound_get_profile(mode);
 
     timer_del(&s->route_timer);
@@ -307,8 +334,8 @@ static void sx1_sound_handle_route_timer(void *opaque) {
         case SX1_SOUND_ROUTE_STEP_DISABLE_PATH:
             sx1_sound_disable_path(s);
             break;
-        case SX1_SOUND_ROUTE_STEP_RESTORE_DAC:
-            sx1_sound_apply_dac_mode(s, s->mode);
+        case SX1_SOUND_ROUTE_STEP_RESTORE_MEDIA:
+            sx1_sound_apply_media_mode(s, s->mode);
             break;
     }
 }
@@ -322,24 +349,25 @@ static void sx1_sound_set_level(Sx1Sound *s, uint8_t level) {
 }
 
 void sx1_sound_set_volume(Sx1Sound *s, uint8_t level) {
-    if (!sx1_sound_is_dac_open(s))
+    if (!sx1_sound_is_media_open(s))
         return;
     sx1_sound_set_level(s, level);
-    sx1_sound_apply_dac_mode(s, s->mode);
+    sx1_sound_apply_media_mode(s, s->mode);
 }
 
 static void sx1_sound_set_accessory_mode(Sx1Sound *s, enum Sx1SoundMode mode) {
     s->accessory_mode = mode;
-    if (!sx1_sound_is_dac_open(s)) {
+    if (!sx1_sound_is_media_open(s)) {
         sx1_sound_set_voice_mode(s, mode);
-        return;
-    }
-    if (mode == SX1_SOUND_MODE_HEADSET) {
-        sx1_sound_apply_dac_mode(s, s->is_ring ? SX1_SOUND_MODE_DAC_RING_HEADSET : SX1_SOUND_MODE_DAC_HEADSET);
+    } else if (sx1_sound_is_radio_open(s)) {
+        sx1_sound_apply_media_mode(s,
+            mode == SX1_SOUND_MODE_HEADSET ? SX1_SOUND_MODE_RADIO_HEADSET : SX1_SOUND_MODE_RADIO_LOUDSPEAKER);
+    } else if (mode == SX1_SOUND_MODE_HEADSET) {
+        sx1_sound_apply_media_mode(s, s->is_ring ? SX1_SOUND_MODE_DAC_RING_HEADSET : SX1_SOUND_MODE_DAC_HEADSET);
     } else if (mode == SX1_SOUND_MODE_HANDSET) {
-        sx1_sound_apply_dac_mode(s, SX1_SOUND_MODE_DAC_HANDSET);
+        sx1_sound_apply_media_mode(s, SX1_SOUND_MODE_DAC_HANDSET);
     } else {
-        sx1_sound_apply_dac_mode(s, SX1_SOUND_MODE_DAC_LOUDSPEAKER);
+        sx1_sound_apply_media_mode(s, SX1_SOUND_MODE_DAC_LOUDSPEAKER);
     }
 }
 
@@ -347,7 +375,9 @@ void sx1_sound_set_device(Sx1Sound *s, uint8_t device) {
     switch (device) {
         case SX1_SOUND_DEVICE_LOUDSPEAKER:
             if (sx1_sound_is_dac_open(s)) {
-                sx1_sound_apply_dac_mode(s, SX1_SOUND_MODE_DAC_LOUDSPEAKER);
+                sx1_sound_apply_media_mode(s, SX1_SOUND_MODE_DAC_LOUDSPEAKER);
+            } else if (sx1_sound_is_radio_open(s)) {
+                sx1_sound_apply_media_mode(s, SX1_SOUND_MODE_RADIO_LOUDSPEAKER);
             } else {
                 sx1_sound_set_voice_mode(s, SX1_SOUND_MODE_LOUDSPEAKER);
             }
@@ -400,37 +430,61 @@ static enum Sx1SoundMode sx1_sound_select_dac_mode(enum Sx1SoundMode mode, bool 
 }
 
 void sx1_sound_open_dac(Sx1Sound *s, uint8_t rate, uint8_t level, bool is_ring) {
+    if (sx1_sound_is_radio_open(s))
+        s->accessory_mode = s->mode;
     s->rate = rate;
     s->is_ring = is_ring;
     sx1_sound_set_level(s, level);
-    sx1_sound_apply_dac_mode(s, sx1_sound_select_dac_mode(s->mode, is_ring));
+    sx1_sound_apply_media_mode(s, sx1_sound_select_dac_mode(s->mode, is_ring));
 }
 
-/* The loudspeaker that SetAudioDevice selected lasts until the DAC closes; then the mode of the accessory is back. */
-void sx1_sound_close_dac(Sx1Sound *s) {
-    if (!sx1_sound_is_dac_open(s))
-        return;
+/* The loudspeaker that SetAudioDevice selected lasts until the DAC or radio closes; then the accessory mode is back. */
+static void sx1_sound_leave_media_mode(Sx1Sound *s) {
     sx1_sound_mute(s);
-    sx1_sound_start_route_timer(s, SX1_SOUND_ROUTE_STEP_DISABLE_AMPLIFIER, SX1_SOUND_DAC_OFF_DELAY_NS);
+    if (s->mode == SX1_SOUND_MODE_RADIO_LOUDSPEAKER)
+        sx1_sound_disable_amplifier(s);
+    sx1_sound_start_route_timer(s, SX1_SOUND_ROUTE_STEP_DISABLE_AMPLIFIER, SX1_SOUND_MEDIA_OFF_DELAY_NS);
     sx1_sound_set_voice_mode(s, s->accessory_mode);
 }
 
-/* An open DAC already holds the ASIC. */
+void sx1_sound_close_dac(Sx1Sound *s) {
+    if (sx1_sound_is_dac_open(s))
+        sx1_sound_leave_media_mode(s);
+}
+
+void sx1_sound_open_radio(Sx1Sound *s, uint8_t level) {
+    enum Sx1SoundMode mode = s->mode;
+
+    if (!sx1_sound_is_radio_open(s)) {
+        if (s->mode != SX1_SOUND_MODE_LOUDSPEAKER)
+            s->accessory_mode = s->mode;
+        mode = s->mode == SX1_SOUND_MODE_HEADSET ? SX1_SOUND_MODE_RADIO_HEADSET : SX1_SOUND_MODE_RADIO_LOUDSPEAKER;
+    }
+    sx1_sound_set_level(s, level);
+    sx1_sound_apply_media_mode(s, mode);
+}
+
+void sx1_sound_close_radio(Sx1Sound *s) {
+    if (sx1_sound_is_radio_open(s))
+        sx1_sound_leave_media_mode(s);
+}
+
+/* An open DAC or radio already holds the ASIC. */
 void sx1_sound_open_voice(Sx1Sound *s) {
     s->is_voice_on = true;
-    if (!sx1_sound_is_dac_open(s))
+    if (!sx1_sound_is_media_open(s))
         sx1_sound_apply_voice_mode(s);
 }
 
-/* The end of the voice path also silences an open DAC for a moment. */
+/* The end of the voice path also silences an open DAC or radio for a moment. */
 void sx1_sound_close_voice(Sx1Sound *s) {
     if (!s->is_voice_on)
         return;
     s->is_voice_on = false;
     sx1_sound_mute(s);
     sx1_sound_disable_amplifier(s);
-    if (sx1_sound_is_dac_open(s)) {
-        sx1_sound_start_route_timer(s, SX1_SOUND_ROUTE_STEP_RESTORE_DAC, SX1_SOUND_DAC_RESTORE_DELAY_NS);
+    if (sx1_sound_is_media_open(s)) {
+        sx1_sound_start_route_timer(s, SX1_SOUND_ROUTE_STEP_RESTORE_MEDIA, SX1_SOUND_MEDIA_RESTORE_DELAY_NS);
     } else {
         sx1_sound_start_route_timer(s, SX1_SOUND_ROUTE_STEP_DISABLE_PATH, SX1_SOUND_PATH_OFF_DELAY_NS);
     }
