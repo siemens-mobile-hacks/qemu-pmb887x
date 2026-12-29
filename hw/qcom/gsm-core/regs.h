@@ -46,6 +46,10 @@
 #define GSM_CORE_A5_CTL                                 0x24
 #define GSM_CORE_A5_CTL_UNK1                            (1 << 1)             // Always set
 #define GSM_CORE_A5_CTL_UNK1_SHIFT                      1
+#define GSM_CORE_A5_CTL_ALGORITHM                       (1 << 2)             // Algorithm
+#define GSM_CORE_A5_CTL_ALGORITHM_SHIFT                 2
+#define GSM_CORE_A5_CTL_ALGORITHM_A5_2                  0x0
+#define GSM_CORE_A5_CTL_ALGORITHM_A5_1                  0x4
 
 /* Frame number for A5, plus 1 */
 #define GSM_CORE_A5_COUNT                               0x28

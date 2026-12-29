@@ -24,8 +24,14 @@ static const DebugRegField gsm_core_micro_reset_fields[] = {
     {"ENCRYPTCLK",  GSM_CORE_MICRO_RESET_ENCRYPTCLK,    GSM_CORE_MICRO_RESET_ENCRYPTCLK_SHIFT,  NULL,   0},
 };
 
+static const DebugRegValue gsm_core_gsm_core_a5_ctl_algorithm_values[] = {
+    {"A5_2",    GSM_CORE_A5_CTL_ALGORITHM_A5_2},
+    {"A5_1",    GSM_CORE_A5_CTL_ALGORITHM_A5_1},
+};
+
 static const DebugRegField gsm_core_a5_ctl_fields[] = {
-    {"UNK1",    GSM_CORE_A5_CTL_UNK1,   GSM_CORE_A5_CTL_UNK1_SHIFT, NULL,   0},
+    {"UNK1",        GSM_CORE_A5_CTL_UNK1,       GSM_CORE_A5_CTL_UNK1_SHIFT,         NULL,                                       0},
+    {"ALGORITHM",   GSM_CORE_A5_CTL_ALGORITHM,  GSM_CORE_A5_CTL_ALGORITHM_SHIFT,    gsm_core_gsm_core_a5_ctl_algorithm_values,  ARRAY_SIZE(gsm_core_gsm_core_a5_ctl_algorithm_values)},
 };
 
 static const DebugRegField gsm_core_a5_count_fields[] = {

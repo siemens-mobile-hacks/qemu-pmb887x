@@ -5,6 +5,7 @@
 #include "hw/core/sysbus.h"
 #include "hw/qcom/gsm-core.h"
 #include "hw/qcom/mod.h"
+#include "qemu/bswap.h"
 #include "qemu/host-utils.h"
 #include "qemu/timer.h"
 #include "system/debug-channel.h"
@@ -48,6 +49,7 @@ struct QcomGsmCore {
     uint32_t a5_count;
     uint32_t a5_kc_hi;
     uint32_t a5_kc_lo;
+    QcomA5Keystream a5_keystream;
     uint32_t gea_config;
     uint32_t gea_kc_0;
     uint32_t gea_kc_1;
@@ -175,6 +177,23 @@ int64_t qcom_gsm_core_get_frame_start_ns(DeviceState *dev) {
     return gsm_core_clocks_to_ns(p, p->frame_start);
 }
 
+const QcomA5Keystream *qcom_gsm_core_get_a5_keystream(DeviceState *dev) {
+    return &QCOM_GSM_CORE(dev)->a5_keystream;
+}
+
+static void gsm_core_start_a5(QcomGsmCore *p) {
+    uint8_t kc[GSM_KC_BYTES];
+
+    if ((p->a5_ctl & GSM_CORE_A5_CTL_ALGORITHM) != GSM_CORE_A5_CTL_ALGORITHM_A5_1) {
+        DEBUG_UNIMP(&p->dbg, "A5/2 cipher\n");
+        memset(&p->a5_keystream, 0, sizeof(p->a5_keystream));
+        return;
+    }
+    stl_be_p(&kc[0], p->a5_kc_hi);
+    stl_be_p(&kc[4], p->a5_kc_lo);
+    gsm_a5_keystream(GSM_A5_1, kc, p->a5_count, p->a5_keystream.downlink, p->a5_keystream.uplink);
+}
+
 static void gsm_core_set_irq_config(QcomGsmCore *p, uint32_t value) {
     uint64_t now = gsm_core_update(p);
 
@@ -271,6 +290,7 @@ static void gsm_core_io_write(void *opaque, hwaddr addr, uint64_t value, unsigne
             break;
         case GSM_CORE_A5_CTL:
             p->a5_ctl = value;
+            gsm_core_start_a5(p);
             break;
         case GSM_CORE_A5_COUNT:
             p->a5_count = value;
@@ -345,6 +365,7 @@ static void gsm_core_reset(DeviceState *dev) {
     p->a5_count = 0;
     p->a5_kc_hi = 0;
     p->a5_kc_lo = 0;
+    memset(&p->a5_keystream, 0, sizeof(p->a5_keystream));
     p->gea_config = 0;
     p->gea_kc_0 = 0;
     p->gea_kc_1 = 0;
