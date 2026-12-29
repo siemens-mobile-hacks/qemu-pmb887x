@@ -153,8 +153,10 @@ static void mdsp_init(Object *obj) {
         sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irqs[i]);
     p->clock = qdev_init_clock_in(DEVICE(obj), "MDSP_CLK", mdsp_handle_clock, p, ClockUpdate);
     qdev_init_gpio_in_named(DEVICE(obj), mdsp_handle_gsm_frame, "GSM_FRAME", 1);
-    p->iq_bus = IQ_BUS(qbus_new(TYPE_IQ_BUS, DEVICE(obj), "RX_CH0"));
-    iq_bus_add_pins(p->iq_bus, "I_IP_CH0", "I_IM_CH0", "Q_IP_CH0", "Q_IM_CH0");
+    p->rx_bus = IQ_BUS(qbus_new(TYPE_IQ_BUS, DEVICE(obj), "RX_CH0"));
+    iq_bus_add_pins(p->rx_bus, "I_IP_CH0", "I_IM_CH0", "Q_IP_CH0", "Q_IM_CH0");
+    p->tx_bus = IQ_BUS(qbus_new(TYPE_IQ_BUS, DEVICE(obj), "TX"));
+    iq_bus_add_pins(p->tx_bus, "I_OUT", "I_OUT_N", "Q_OUT", "Q_OUT_N");
     p->firmware = mdsp_firmware_new(p);
 }
 

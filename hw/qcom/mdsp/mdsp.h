@@ -40,7 +40,8 @@ struct QcomMdsp {
     QcomClockGate clock_gate;
     Clock *clock;
     SbiBus *sbi;
-    IQBus *iq_bus;
+    IQBus *rx_bus;
+    IQBus *tx_bus;
     DeviceState *stmr;
     DeviceState *gsm_core;
     qemu_irq irqs[MDSP_IRQ_COUNT];
