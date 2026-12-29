@@ -10,6 +10,7 @@
 #include "hw/core/qdev-clock.h"
 #include "hw/core/sysbus.h"
 #include "hw/dma/dma-stream-reader.h"
+#include "hw/ssi/ssi-port.h"
 #include "hw/ti/tipb.h"
 #include "system/debug-channel.h"
 
@@ -112,6 +113,7 @@ struct TiMcbsp {
     McbspShifter tx;
     uint32_t xsr;
     bool is_xsr_waiting;
+    bool is_dxr_loaded_in_reset;
     /* The last bits on DX; bit 0 ends at cycle dx_end. */
     uint64_t dx_bits;
     uint64_t dx_end;
@@ -126,6 +128,9 @@ struct TiMcbsp {
     uint32_t i2s_count;
     DMAStreamReader tx_reader;
     bool is_in_batch;
+
+    SSIBus *spi;
+    uint32_t spi_reply;
 };
 
 /* SPRU592E section 9.1: the transmitter pins are general-purpose I/O while XRST = 0 and XIOEN = 1. */
@@ -251,10 +256,25 @@ static bool mcbsp_is_loopback(TiMcbsp *p) {
     return p->regs[MCBSP_SPCR1 / 2] & MCBSP_SPCR1_DLB;
 }
 
+static bool mcbsp_is_clock_stop(TiMcbsp *p) {
+    uint16_t mode = p->regs[MCBSP_SPCR1 / 2] & MCBSP_SPCR1_CLKSTP;
+    return mode == MCBSP_SPCR1_CLKSTP_NO_DELAY || mode == MCBSP_SPCR1_CLKSTP_HALF_CYCLE_DELAY;
+}
+
+/* SPRU592E sections 6.2 and 7.5: the clock stop mode and digital loopback run the receiver from FSX and CLKX. */
+static bool mcbsp_is_rx_framed_by_tx(TiMcbsp *p) {
+    return mcbsp_is_loopback(p) || mcbsp_is_clock_stop(p);
+}
+
+/* SPRU592E section 6.6: in the clock stop mode a port that drives CLKX is the SPI master. */
+static bool mcbsp_has_spi_slave(TiMcbsp *p) {
+    return mcbsp_is_clock_stop(p) && mcbsp_is_tx_master(p) && !QTAILQ_EMPTY(&BUS(p->spi)->children);
+}
+
 static bool mcbsp_is_rx_framed_by_fsg(TiMcbsp *p) {
     uint16_t internal = MCBSP_PCR0_FSRM | MCBSP_PCR0_CLKRM;
 
-    if (mcbsp_is_loopback(p))
+    if (mcbsp_is_rx_framed_by_tx(p))
         return mcbsp_is_tx_framed_by_fsg(p);
     return (p->regs[MCBSP_PCR0 / 2] & internal) == internal;
 }
@@ -360,7 +380,7 @@ static void mcbsp_load_xsr(TiMcbsp *p, uint64_t cycle) {
     p->regs[MCBSP_SPCR2 / 2] |= MCBSP_SPCR2_XEMPTY;
     if (mcbsp_is_tx_master(p) && !mcbsp_is_tx_framed_by_fsg(p) && !p->tx.is_in_frame) {
         p->tx.next_frame = cycle + 1 + mcbsp_get_tx_format(p).data_delay;
-        if (mcbsp_is_loopback(p))
+        if (mcbsp_is_rx_framed_by_tx(p))
             p->rx.next_frame = cycle + 1 + mcbsp_get_rx_format(p).data_delay;
     }
     mcbsp_set_xrdy(p, true);
@@ -368,8 +388,10 @@ static void mcbsp_load_xsr(TiMcbsp *p, uint64_t cycle) {
 
 static void mcbsp_write_dxr1(TiMcbsp *p, uint16_t value) {
     p->regs[MCBSP_DXR1 / 2] = value;
-    if (!mcbsp_is_tx_running(p))
+    if (!mcbsp_is_tx_running(p)) {
+        p->is_dxr_loaded_in_reset = true;
         return;
+    }
     mcbsp_set_xrdy(p, false);
     if (!p->is_xsr_waiting && !p->tx.is_in_frame) {
         mcbsp_load_xsr(p, mcbsp_get_cycle(p));
@@ -439,6 +461,8 @@ static void mcbsp_finish_tx_word(TiMcbsp *p, uint64_t cycle) {
     bool is_frame_end = mcbsp_is_last_word(&format, p->tx.word);
 
     mcbsp_send_i2s_word(p);
+    if (mcbsp_has_spi_slave(p))
+        p->spi_reply = ssi_transfer(p->spi, extract32(p->xsr, 0, mcbsp_get_word_bits(&format, p->tx.word)));
     p->tx.is_in_frame = !is_frame_end;
     p->tx.word++;
     if (p->regs[MCBSP_SPCR2 / 2] & MCBSP_SPCR2_XRDY) {
@@ -499,8 +523,11 @@ static void mcbsp_finish_rx_word(TiMcbsp *p, uint64_t cycle) {
     uint32_t bits = mcbsp_get_word_bits(&format, p->rx.word);
     uint64_t line = extract32(p->pin_levels, MCBSP_PIN_DR, 1) ? UINT64_MAX : 0;
 
-    if (mcbsp_is_loopback(p))
+    if (mcbsp_is_loopback(p)) {
         line = mcbsp_get_dx_bits(p, cycle);
+    } else if (mcbsp_has_spi_slave(p)) {
+        line = p->spi_reply;
+    }
     if (mcbsp_is_last_word(&format, p->rx.word)) {
         p->rx.is_in_frame = false;
     } else {
@@ -680,7 +707,20 @@ static void mcbsp_stop_rx(TiMcbsp *p) {
     mcbsp_set_rrdy(p, false);
 }
 
-/* SPRU592E section 4.5: the transmitter leaves its reset ready and empty. */
+/*
+ * SPRU592E section 4.5: the transmitter leaves its reset ready and empty. The document does not tell what becomes of a
+ * word that DXR1 got in the reset. The Symbian sound driver of the Siemens SX1 needs it to be sent first: a DMA request
+ * left from the previous stream (SPRZ016F SYS_DMA_2) writes one before XRST. Not measured.
+ */
+static void mcbsp_start_tx(TiMcbsp *p) {
+    if (p->is_dxr_loaded_in_reset) {
+        p->is_dxr_loaded_in_reset = false;
+        mcbsp_load_xsr(p, mcbsp_get_cycle(p));
+    } else {
+        mcbsp_set_xrdy(p, true);
+    }
+}
+
 static void mcbsp_write_spcr2(TiMcbsp *p, uint16_t value) {
     uint16_t status = MCBSP_SPCR2_XRDY | MCBSP_SPCR2_XEMPTY;
     uint16_t old = p->regs[MCBSP_SPCR2 / 2];
@@ -688,7 +728,7 @@ static void mcbsp_write_spcr2(TiMcbsp *p, uint16_t value) {
     p->regs[MCBSP_SPCR2 / 2] = (value & ~status) | (old & status);
     if ((old ^ value) & MCBSP_SPCR2_XRST) {
         if (value & MCBSP_SPCR2_XRST) {
-            mcbsp_set_xrdy(p, true);
+            mcbsp_start_tx(p);
         } else {
             mcbsp_stop_tx(p);
         }
@@ -809,6 +849,7 @@ static void mcbsp_reset(TiMcbsp *p) {
     p->rx.is_framed_by_fsg = false;
     p->tx.next_frame = MCBSP_NO_EVENT;
     p->rx.next_frame = MCBSP_NO_EVENT;
+    p->is_dxr_loaded_in_reset = false;
     mcbsp_stop_tx(p);
     mcbsp_stop_rx(p);
     mcbsp_update_pins(p);
@@ -850,6 +891,14 @@ static void mcbsp_init(Object *obj) {
     const char *i2s_lines[I2S_PINS] = { [I2S_PIN_DATA_OUT] = "DX" };
     p->i2s = i2s_tx_bus_init(dev, "I2S_TX");
     pin_group_add_bus(dev, "I2S_TX", &i2s_pin_protocol, i2s_lines, BUS(p->i2s));
+
+    const char *spi_lines[SSI_SERIAL_PINS] = {
+        [SSI_SERIAL_PIN_SCLK] = "CLKX",
+        [SSI_SERIAL_PIN_MTSR] = "DX",
+        [SSI_SERIAL_PIN_MRST] = "DR",
+    };
+    p->spi = ssi_create_bus(dev, "SPI");
+    pin_group_add_bus(dev, "SPI", &ssi_serial_pin_protocol, spi_lines, BUS(p->spi));
 }
 
 static void mcbsp_realize(DeviceState *dev, Error **_errp) {

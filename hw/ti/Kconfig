@@ -52,6 +52,7 @@ config TI_MCBSP
     bool
     select DMA_STREAM_READER
     select I2S
+    select SSI
     select TI_TIPB
 
 config TI_MICROWIRE
