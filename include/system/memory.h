@@ -2826,6 +2826,24 @@ MemTxResult flatview_read_continue(FlatView *fv, hwaddr addr,
 void *qemu_map_ram_ptr(RAMBlock *ram_block, ram_addr_t addr);
 
 int memory_access_size(MemoryRegion *mr, unsigned l, hwaddr addr);
+
+/**
+ * memory_region_section_resolve_read: find the device behind a page that
+ * several regions share, so that a read is dispatched once.
+ *
+ * Returns @section unchanged when the read needs the common path: another page
+ * layout, RAM, an IOMMU, an unassigned address or a read that has to be split.
+ * Regions with lockless I/O also keep it, because it reads them under the BQL.
+ * Called within RCU critical section.
+ *
+ * @section: section of the page
+ * @mr_offset: offset in the region of @section, updated for the returned one
+ * @size: size of the read in bytes
+ * @attrs: memory transaction attributes
+ */
+MemoryRegionSection *memory_region_section_resolve_read(MemoryRegionSection *section,
+                                                        hwaddr *mr_offset, unsigned size,
+                                                        MemTxAttrs attrs);
 bool prepare_mmio_access(MemoryRegion *mr);
 
 static inline bool memory_region_supports_direct_access(const MemoryRegion *mr)

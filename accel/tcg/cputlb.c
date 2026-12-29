@@ -2067,6 +2067,7 @@ static uint64_t do_ld_mmio_beN(CPUState *cpu, CPUTLBEntryFull *full,
     tcg_debug_assert(size > 0 && size <= 8);
 
     section = io_prepare(&mr_offset, cpu, full, addr, ra);
+    section = memory_region_section_resolve_read(section, &mr_offset, size, full->attrs);
     mr = section->mr;
 
     if (mr->lockless_io) {

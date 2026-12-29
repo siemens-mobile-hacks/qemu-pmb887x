@@ -4721,6 +4721,10 @@ foreach target : target_dirs
         'config': 'CONFIG_TCG',
         'sources': files('tests/unit/test-memory-readonly.c'),
       },
+      'memory-shared-page': {
+        'config': 'CONFIG_TCG',
+        'sources': files('tests/unit/test-memory-shared-page.c'),
+      },
       'memory-bus': {
         'config': 'CONFIG_MEMORY_BUS',
         'sources': files('tests/unit/test-memory-bus.c'),

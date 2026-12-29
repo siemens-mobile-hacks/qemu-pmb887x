@@ -3454,6 +3454,36 @@ static bool flatview_access_allowed(MemoryRegion *mr, MemTxAttrs attrs,
     return false;
 }
 
+MemoryRegionSection *memory_region_section_resolve_read(MemoryRegionSection *section,
+                                                        hwaddr *mr_offset, unsigned size,
+                                                        MemTxAttrs attrs)
+{
+    MemoryRegionSection *target;
+    MemoryRegion *mr;
+    subpage_t *subpage;
+    hwaddr offset;
+
+    if (!section->mr->subpage) {
+        return section;
+    }
+    subpage = container_of(section->mr, subpage_t, iomem);
+    target = &flatview_to_dispatch(subpage->fv)->map.sections[subpage->sub_section[SUBPAGE_IDX(*mr_offset)]];
+    mr = target->mr;
+    if (mr->lockless_io || memory_region_get_iommu(mr) || memory_access_is_direct(mr, false, attrs)) {
+        return section;
+    }
+    offset = subpage->base + *mr_offset - target->offset_within_address_space;
+    if (int128_lt(target->size, int128_make64(offset + size))) {
+        return section;
+    }
+    offset += target->offset_within_region;
+    if (memory_access_size(mr, size, offset) != size || !flatview_access_allowed(mr, attrs, offset, size)) {
+        return section;
+    }
+    *mr_offset = offset;
+    return target;
+}
+
 static MemTxResult flatview_write_continue_step(MemTxAttrs attrs,
                                                 const uint8_t *buf,
                                                 hwaddr len, hwaddr mr_addr,
