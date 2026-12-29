@@ -95,6 +95,17 @@ bool gsm_xcch_decode(
 );
 
 /**
+ * gsm_pdtch_encode: code an RLC/MAC block of @length octets (23, 33, 39 or 53, 44.060 10.2) like a PDTCH block of
+ * CS-1 to CS-4 (45.003 5.1) into the data bits of four bursts. The spare bits of CS-2 to CS-4 are in the octet after
+ * the block.
+ */
+void gsm_pdtch_encode(
+    const uint8_t *block,
+    size_t length,
+    uint8_t data[GSM_XCCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS]
+);
+
+/**
  * gsm_pdtch_decode: decode a PDTCH block of CS-1 to CS-4 (45.003 5.1), the coding scheme told by the stealing
  * flags; returns the octets of its RLC/MAC block (23, 33, 39 or 53, 44.060 10.2), 0 when the parity fails.
  */

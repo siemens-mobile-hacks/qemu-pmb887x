@@ -396,6 +396,69 @@ size_t gsm_pdtch_decode(
     return GSM_CS_DATA_BITS[coding_scheme] / 8;
 }
 
+static enum GsmCodingScheme gsm_pdtch_length_to_coding_scheme(size_t length) {
+    enum GsmCodingScheme coding_scheme = GSM_CS1;
+
+    while (GSM_CS_DATA_BITS[coding_scheme] / 8 != length)
+        coding_scheme++;
+    return coding_scheme;
+}
+
+void gsm_pdtch_encode(
+    const uint8_t *block,
+    size_t length,
+    uint8_t data[GSM_XCCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS]
+) {
+    enum GsmCodingScheme coding_scheme = gsm_pdtch_length_to_coding_scheme(length);
+    size_t data_bits = GSM_CS_DATA_BITS[coding_scheme];
+    bool is_cs4 = coding_scheme == GSM_CS4;
+    size_t usf_code_bits = is_cs4 ? GSM_CS4_USF_CODE_BITS : GSM_CS_USF_CODE_BITS;
+    size_t uncoded_bits = usf_code_bits + data_bits - GSM_CS_USF_BITS + GSM_CS_PARITY_BITS;
+    uint8_t bits[GSM_CS4_DATA_BITS];
+    uint8_t uncoded[GSM_CS4_USF_CODE_BITS + GSM_CS4_DATA_BITS + GSM_CS_PARITY_BITS];
+    uint8_t coded[GSM_CS3_CODED_BITS];
+
+    if (coding_scheme == GSM_CS1) {
+        gsm_xcch_encode(block, data);
+        return;
+    }
+
+    gsm_bytes_to_bits(block, data_bits, bits);
+
+    uint8_t usf = (bits[0] << 2) | (bits[1] << 1) | bits[2];
+    uint16_t usf_code = is_cs4 ? GSM_CS4_USF_CODES[usf] : GSM_CS_USF_CODES[usf];
+
+    gsm_crc_to_bits(usf_code, usf_code_bits, uncoded);
+    memcpy(&uncoded[usf_code_bits], &bits[GSM_CS_USF_BITS], data_bits - GSM_CS_USF_BITS);
+    gsm_crc_to_bits(gsm_crc(bits, data_bits, GSM_CS_POLYNOMIAL, GSM_CS_PARITY_BITS), GSM_CS_PARITY_BITS,
+        &uncoded[uncoded_bits - GSM_CS_PARITY_BITS]);
+
+    if (is_cs4) {
+        memcpy(coded, uncoded, uncoded_bits);
+    } else {
+        uint8_t full[GSM_CS3_CODED_BITS];
+        size_t count = 0;
+
+        gsm_conv_encode(uncoded, uncoded_bits, full);
+        for (size_t k = 0; k < 2 * (uncoded_bits + GSM_CONV_MEMORY); k++) {
+            if (!gsm_pdtch_is_punctured(coding_scheme, k))
+                coded[count++] = full[k];
+        }
+    }
+
+    for (size_t k = 0; k < GSM_XCCH_CODED_BITS; k++) {
+        size_t burst;
+        size_t bit = gsm_xcch_interleaved_position(k, &burst);
+
+        data[burst][bit] = coded[k];
+    }
+    for (size_t m = 0; m < GSM_STEALING_FLAGS_PER_BLOCK; m++) {
+        size_t bit = m % 2 ? GSM_STEALING_FLAG_SECOND : GSM_STEALING_FLAG_FIRST;
+
+        data[m / 2][bit] = (GSM_CS_STEALING_FLAGS[coding_scheme] >> (GSM_STEALING_FLAGS_PER_BLOCK - 1 - m)) & 1;
+    }
+}
+
 bool gsm_rach_decode(const uint8_t soft_bits[GSM_RACH_CODED_BITS], uint8_t bsic, uint8_t *ra) {
     uint8_t uncoded[GSM_RACH_UNCODED_BITS];
     uint8_t parity[GSM_RACH_PARITY_BITS];

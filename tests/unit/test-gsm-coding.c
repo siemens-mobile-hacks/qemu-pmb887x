@@ -227,6 +227,18 @@ static void pdtch_vector_soft_bits(
     }
 }
 
+static void test_pdtch_encode(void) {
+    for (size_t v = 0; v < ARRAY_SIZE(PDTCH_VECTORS); v++) {
+        uint8_t data[GSM_XCCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS];
+
+        gsm_pdtch_encode(PDTCH_VECTORS[v].block, PDTCH_VECTORS[v].length, data);
+        for (size_t burst = 0; burst < GSM_XCCH_BLOCK_BURSTS; burst++) {
+            for (size_t bit = 0; bit < GSM_BURST_DATA_BITS; bit++)
+                g_assert_cmpuint(data[burst][bit], ==, PDTCH_VECTORS[v].bursts[burst][bit] == '1');
+        }
+    }
+}
+
 static void test_pdtch_decode(void) {
     for (size_t v = 0; v < ARRAY_SIZE(PDTCH_VECTORS); v++) {
         const PDTCHVector *vector = &PDTCH_VECTORS[v];
@@ -335,6 +347,7 @@ int main(int argc, char **argv) {
     g_test_add_func("/gsm-coding/xcch-encode", test_xcch_encode);
     g_test_add_func("/gsm-coding/xcch-decode-erased-bits", test_xcch_decode_erased_bits);
     g_test_add_func("/gsm-coding/xcch-decode-rejects-parity-error", test_xcch_decode_rejects_parity_error);
+    g_test_add_func("/gsm-coding/pdtch-encode", test_pdtch_encode);
     g_test_add_func("/gsm-coding/pdtch-decode", test_pdtch_decode);
     g_test_add_func("/gsm-coding/pdtch-decode-rejects-parity-error", test_pdtch_decode_rejects_parity_error);
     g_test_add_func("/gsm-coding/rach-decode", test_rach_decode);
