@@ -21,11 +21,17 @@ OBJECT_DECLARE_SIMPLE_TYPE(C166Scu, C166_SCU)
 /* A reset sequence of 4096 TCL. */
 #define SCU_RSTCON_POWER_ON 0x0002
 
+typedef struct ScuPin {
+    C166Scu *scu;
+    int n;
+} ScuPin;
+
 struct C166Scu {
     Ifx16Module parent_obj;
 
     qemu_irq irqs[SCU_EXT_COUNT];
     qemu_irq reset_request;
+    ScuPin pins[SCU_EXT_COUNT];
 
     /* The levels of the inputs, one bit per interrupt. The input A is a pin, the input B another module. */
     uint8_t input_a;
@@ -71,11 +77,12 @@ static void scu_update_source(C166Scu *p, int n) {
         qemu_irq_pulse(p->irqs[n]);
 }
 
-static void scu_handle_input_a(void *opaque, int n, int level) {
-    C166Scu *p = opaque;
+static void scu_handle_input_a(void *opaque, int _n, int level) {
+    ScuPin *pin = opaque;
+    C166Scu *p = pin->scu;
 
-    p->input_a = deposit32(p->input_a, n, 1, !!level);
-    scu_update_source(p, n);
+    p->input_a = deposit32(p->input_a, pin->n, 1, !!level);
+    scu_update_source(p, pin->n);
 }
 
 static void scu_handle_input_b(void *opaque, int n, int level) {
@@ -210,7 +217,12 @@ static void scu_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
 
     qdev_init_gpio_out_named(dev, p->irqs, "irq", SCU_EXT_COUNT);
-    qdev_init_gpio_in_named(dev, scu_handle_input_a, "EXA", SCU_EXT_COUNT);
+    for (int i = 0; i < SCU_EXT_COUNT; i++) {
+        g_autofree char *name = g_strdup_printf("EXA%d", i);
+
+        p->pins[i] = (ScuPin) { p, i };
+        qdev_init_gpio_in_named_with_opaque(dev, scu_handle_input_a, &p->pins[i], name, 1);
+    }
     qdev_init_gpio_in_named(dev, scu_handle_input_b, "EXB", SCU_EXT_COUNT);
     qdev_init_gpio_in_named(dev, scu_end_of_init, "EINIT", 1);
     qdev_init_gpio_in_named(dev, scu_handle_reset_pin, "RESET", 1);

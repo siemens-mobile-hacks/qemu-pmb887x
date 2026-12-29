@@ -306,7 +306,7 @@ static const C166ChipMmio pmb7850_scu_mmio[] = {
     { 0x01DC,   0xF1DC },
 };
 
-static const int pmb7850_scu_irqs[] = { 24 };
+static const int pmb7850_scu_irqs[] = { 24, 25, 26, 27, 28, 29, 30, 31 };
 
 static const C166ChipMmio pmb7850_wdt_mmio[] = {
     { 0x0000,   0xFEAE },
@@ -348,11 +348,13 @@ static const C166ChipPad pmb7850_pads[] = {
     { "P6_13" },
     { "P7_3" },
     { "P7_4" },
+    { "P8_2" },
 };
 
 static const C166ChipGpioFunction pmb7850_gpios[] = {
     { "P7_3",   1,  "ASC0", "RXD",  PIN_PAD_INPUT },
     { "P7_4",   1,  "ASC0", "TXD",  PIN_PAD_OUTPUT },
+    { "P8_2",   1,  "SCU",  "EXA6", PIN_PAD_INPUT },
 };
 
 static const C166ChipDedicatedPin pmb7850_dedicated_pins[] = {
