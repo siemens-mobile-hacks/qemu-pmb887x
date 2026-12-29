@@ -8,6 +8,9 @@
 /* 45.002 5.2.4: the number of fixed bits. */
 #define GSM_TONE_SYMBOLS 142
 
+/* One wrong bit in this number of training bits is accepted. */
+#define GSM_DEMOD_TRAINING_BITS_PER_ERROR 8
+
 typedef struct GsmCorrelation GsmCorrelation;
 
 struct GsmCorrelation {
@@ -39,12 +42,11 @@ static GsmCorrelation gsm_demod_get_bit(const IQSample *samples, size_t bit) {
 static GsmCorrelation gsm_demod_correlate(
     const IQSample *samples,
     const GSMBurst *reference,
-    size_t training_start,
-    size_t training_bits
+    const GsmTraining *training
 ) {
     GsmCorrelation sum = { 0, 0 };
 
-    for (size_t bit = training_start; bit < training_start + training_bits; bit++) {
+    for (size_t bit = training->start; bit < training->start + training->count; bit++) {
         GsmCorrelation value = gsm_demod_get_bit(samples, bit);
         int sign = reference->bits[bit] ? 1 : -1;
 
@@ -54,35 +56,47 @@ static GsmCorrelation gsm_demod_correlate(
     return sum;
 }
 
-size_t gsm_demod_burst(
+static bool gsm_demod_is_training_received(
+    const GSMBurst *burst,
+    const GSMBurst *reference,
+    const GsmTraining *training
+) {
+    size_t errors = 0;
+
+    for (size_t bit = training->start; bit < training->start + training->count; bit++)
+        errors += burst->bits[bit] != reference->bits[bit];
+    return errors <= training->count / GSM_DEMOD_TRAINING_BITS_PER_ERROR;
+}
+
+bool gsm_demod_burst(
     const IQSample *samples,
     size_t starts_count,
     const GSMBurst *reference,
-    size_t training_start,
-    size_t training_bits,
-    GSMBurst *burst
+    const GsmTraining *training,
+    GSMBurst *burst,
+    size_t *start
 ) {
     GsmCorrelation carrier = { 0, 0 };
     int64_t best_power = -1;
-    size_t best_start = 0;
 
-    for (size_t start = 0; start < starts_count; start++) {
-        GsmCorrelation sum = gsm_demod_correlate(&samples[start], reference, training_start, training_bits);
+    *start = 0;
+    for (size_t i = 0; i < starts_count; i++) {
+        GsmCorrelation sum = gsm_demod_correlate(&samples[i], reference, training);
         int64_t power = sum.real * sum.real + sum.imaginary * sum.imaginary;
 
         if (power > best_power) {
             best_power = power;
-            best_start = start;
+            *start = i;
             carrier = sum;
         }
     }
 
     for (size_t bit = 0; bit < GSM_BURST_BITS; bit++) {
-        GsmCorrelation value = gsm_demod_get_bit(&samples[best_start], bit);
+        GsmCorrelation value = gsm_demod_get_bit(&samples[*start], bit);
 
         burst->bits[bit] = value.real * carrier.real + value.imaginary * carrier.imaginary > 0;
     }
-    return best_start;
+    return gsm_demod_is_training_received(burst, reference, training);
 }
 
 /* All bits of the burst are zero, so the carrier makes a quarter turn clockwise in every symbol. */

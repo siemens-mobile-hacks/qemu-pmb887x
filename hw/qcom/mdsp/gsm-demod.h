@@ -26,19 +26,27 @@ struct GsmToneDetector {
  */
 bool gsm_tone_detector_put(GsmToneDetector *detector, IQSample sample);
 
+typedef struct GsmTraining GsmTraining;
+
+/* The bits of the training sequence in a burst. */
+struct GsmTraining {
+    size_t start;
+    size_t count;
+};
+
 /*
- * Finds a burst by its training sequence, the bits from @training_start on of @reference, and demodulates it into
- * @burst.
+ * Finds a burst by its training sequence, the bits @training of @reference, and demodulates it into @burst.
  * @samples: four samples per symbol, GSM_DEMOD_BURST_SAMPLES + @starts_count - 1 in total.
  * @starts_count: the number of start positions to try, one sample apart.
+ * @start: the sample where the timeslot of the burst starts.
  *
- * Returns the sample where the timeslot of the burst starts.
+ * Returns false if the training sequence is not there; @start and @burst are then the best guess.
  */
-size_t gsm_demod_burst(
+bool gsm_demod_burst(
     const IQSample *samples,
     size_t starts_count,
     const GSMBurst *reference,
-    size_t training_start,
-    size_t training_bits,
-    GSMBurst *burst
+    const GsmTraining *training,
+    GSMBurst *burst,
+    size_t *start
 );
