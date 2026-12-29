@@ -7,6 +7,7 @@
 #include "hw/core/memory-bus.h"
 #include "hw/gpu/ati-dsp.h"
 #include "hw/i2c/i2c.h"
+#include "hw/power/power-pin.h"
 #include "hw/sensor/camera-bus.h"
 #include "hw/ssi/ssi-port.h"
 #include "system/debug-channel.h"
@@ -901,6 +902,9 @@ struct W218xState {
     W218xEngine engine;
     W218xPower power;
     W218xCli cli;
+    PowerInput vddc;
+    PowerInput vddr1;
+    bool is_powered;
     bool reset_active;
 
     uint8_t index;

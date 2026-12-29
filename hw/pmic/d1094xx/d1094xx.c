@@ -11,6 +11,7 @@
 #include "hw/audio/i2s.h"
 #include "hw/audio/pwm-audio-input.h"
 #include "hw/i2c/i2c.h"
+#include "hw/power/power-pin.h"
 #include "system/debug-channel.h"
 #include "regs.h"
 
@@ -69,6 +70,8 @@ enum D1094XXOutput {
     D1094XX_OUTPUT_COUNT,
 };
 
+#define D1094XX_SUPPLY_OHMS 0.1
+
 enum D1094XXSupply {
     D1094XX_SUPPLY_VREG1,
     D1094XX_SUPPLY_VREG2A,
@@ -81,14 +84,15 @@ enum D1094XXSupply {
     D1094XX_SUPPLY_VAUDREGA,
     D1094XX_SUPPLY_VAUDREGB,
     D1094XX_SUPPLY_VREGUSB,
-    D1094XX_SUPPLY_USBHS1,
-    D1094XX_SUPPLY_BOOST_OUT,
     D1094XX_SUPPLY_VBUCK,
-    D1094XX_SUPPLY_MICBIAS,
     D1094XX_SUPPLY_VIBRA,
     D1094XX_SUPPLY_VRF1,
     D1094XX_SUPPLY_VRF2,
     D1094XX_SUPPLY_VRF3,
+    D1094XX_POWER_OUTPUT_COUNT,
+    D1094XX_SUPPLY_USBHS1 = D1094XX_POWER_OUTPUT_COUNT,
+    D1094XX_SUPPLY_BOOST_OUT,
+    D1094XX_SUPPLY_MICBIAS,
     D1094XX_SUPPLY_COUNT,
 };
 
@@ -127,6 +131,7 @@ struct D1094XXEnablePin {
     bool level;
 };
 
+/* Code 7 is the reset value of the VREG2A and VREG2B fields and gives 1.5 V. */
 static const D1094XXSupplyInfo D1094XX_SUPPLIES[D1094XX_SUPPLY_COUNT] = {
     [D1094XX_SUPPLY_VREG1] = {
         "VREG1", D1094XX_SUPPLY_VOLTAGE_1, D1094XX_SUPPLY_VOLTAGE_1_VREG1, D1094XX_SUPPLY_VOLTAGE_1_VREG1_SHIFT,
@@ -134,11 +139,11 @@ static const D1094XXSupplyInfo D1094XX_SUPPLIES[D1094XX_SUPPLY_COUNT] = {
     },
     [D1094XX_SUPPLY_VREG2A] = {
         "VREG2A", D1094XX_SUPPLY_VOLTAGE_1, D1094XX_SUPPLY_VOLTAGE_1_VREG2A, D1094XX_SUPPLY_VOLTAGE_1_VREG2A_SHIFT,
-        { 0, 1300, 1400, 1500 },
+        { [1] = 1300, [2] = 1400, [3] = 1500, [7] = 1500 },
     },
     [D1094XX_SUPPLY_VREG2B] = {
         "VREG2B", D1094XX_SUPPLY_VOLTAGE_1, D1094XX_SUPPLY_VOLTAGE_1_VREG2B, D1094XX_SUPPLY_VOLTAGE_1_VREG2B_SHIFT,
-        { 0, 1300, 1400, 1500 },
+        { [1] = 1300, [2] = 1400, [3] = 1500, [7] = 1500 },
     },
     [D1094XX_SUPPLY_VREG3] = {
         "VREG3", D1094XX_SUPPLY_VOLTAGE_1, D1094XX_SUPPLY_VOLTAGE_1_VREG3, D1094XX_SUPPLY_VOLTAGE_1_VREG3_SHIFT,
@@ -148,7 +153,7 @@ static const D1094XXSupplyInfo D1094XX_SUPPLIES[D1094XX_SUPPLY_COUNT] = {
         "VREGMEM1", D1094XX_SUPPLY_VOLTAGE_2, D1094XX_SUPPLY_VOLTAGE_2_VREGMEM1,
         D1094XX_SUPPLY_VOLTAGE_2_VREGMEM1_SHIFT, { 1800, 2500 },
     },
-    [D1094XX_SUPPLY_VREGMEM2] = { "VREGMEM2" },
+    [D1094XX_SUPPLY_VREGMEM2] = { "VREGMEM2", .level_mv = { 1800 } },
     [D1094XX_SUPPLY_VSIMREGA] = {
         "VSIMREGA", D1094XX_SUPPLY_VOLTAGE_2, D1094XX_SUPPLY_VOLTAGE_2_VSIMREGA,
         D1094XX_SUPPLY_VOLTAGE_2_VSIMREGA_SHIFT, { 1800, 2900 },
@@ -157,9 +162,9 @@ static const D1094XXSupplyInfo D1094XX_SUPPLIES[D1094XX_SUPPLY_COUNT] = {
         "VSIMREGB", D1094XX_SUPPLY_VOLTAGE_2, D1094XX_SUPPLY_VOLTAGE_2_VSIMREGB,
         D1094XX_SUPPLY_VOLTAGE_2_VSIMREGB_SHIFT, { 1800, 2900 },
     },
-    [D1094XX_SUPPLY_VAUDREGA] = { "VAUDREGA" },
-    [D1094XX_SUPPLY_VAUDREGB] = { "VAUDREGB" },
-    [D1094XX_SUPPLY_VREGUSB] = { "VREGUSB" },
+    [D1094XX_SUPPLY_VAUDREGA] = { "VAUDREGA", .level_mv = { 2900 } },
+    [D1094XX_SUPPLY_VAUDREGB] = { "VAUDREGB", .level_mv = { 2650 } },
+    [D1094XX_SUPPLY_VREGUSB] = { "VREGUSB", .level_mv = { 3100 } },
     [D1094XX_SUPPLY_USBHS1] = { "USBHS1" },
     [D1094XX_SUPPLY_BOOST_OUT] = { "BOOST_OUT" },
     [D1094XX_SUPPLY_VBUCK] = {
@@ -167,7 +172,7 @@ static const D1094XXSupplyInfo D1094XX_SUPPLIES[D1094XX_SUPPLY_COUNT] = {
         { 1500, 2100 },
     },
     [D1094XX_SUPPLY_MICBIAS] = { "MICBIAS" },
-    [D1094XX_SUPPLY_VIBRA] = { "VIBRA" },
+    [D1094XX_SUPPLY_VIBRA] = { "VIBRA", .level_mv = { 2800 } },
     [D1094XX_SUPPLY_VRF1] = {
         "VRF1", D1094XX_SUPPLY_VOLTAGE_3, D1094XX_SUPPLY_VOLTAGE_3_VRF1, D1094XX_SUPPLY_VOLTAGE_3_VRF1_SHIFT,
         { 2500, 2700, 2850 },
@@ -361,14 +366,17 @@ struct D1094XXState {
     bool on_pressed;
     qemu_irq on_off_out;
     qemu_irq power_on;
-    qemu_irq supplies[D1094XX_SUPPLY_COUNT];
+    PowerOutput power_outputs[D1094XX_POWER_OUTPUT_COUNT];
+    PowerInput stereo_vdd;
+    PowerInput vddaudregb;
+    qemu_irq usbhs1;
     D1094XXSupplyState supply_states[D1094XX_SUPPLY_COUNT];
     bool supplies_logged;
     bool powered;
     D1094XXEnablePin enable_pins[D1094XX_ENABLE_COUNT];
     qemu_irq outport;
     qemu_irq pm_int;
-    bool vbus;
+    PowerInput vbus;
     bool vbus_event;
     bool charger;
     bool charger_status;
@@ -385,6 +393,8 @@ static bool d1094xx_output_is_enabled(const D1094XXState *s, D1094XXOutput outpu
     uint8_t enabled_outputs = s->mono_control_outputs | s->stereo_control_outputs;
 
     if ((enabled_outputs & BIT(output)) == 0)
+        return false;
+    if (output == D1094XX_OUTPUT_STEREO && !power_input_is_on(&s->stereo_vdd))
         return false;
     return s->output_gains[output] != D1094XX_GAIN_MUTE;
 }
@@ -419,7 +429,8 @@ static uint8_t d1094xx_route_decode(
 
 static void d1094xx_ringer_update(D1094XXState *s) {
     bool mono = s->regs[D1094XX_MONO_CONTROL] & D1094XX_MONO_CONTROL_RINGIN;
-    bool stereo = s->regs[D1094XX_STEREO_CONTROL] & D1094XX_STEREO_CONTROL_RINGIN;
+    bool stereo = (s->regs[D1094XX_STEREO_CONTROL] & D1094XX_STEREO_CONTROL_RINGIN) &&
+        power_input_is_on(&s->stereo_vdd);
     int gain = D1094XX_RINGIN_GAIN_MAX_MB - D1094XX_GAIN_STEP_MB * s->regs[D1094XX_AMPLIFIER_GAIN_0];
 
     pwm_audio_input_update(&s->ringer, mono || stereo, s->regs[D1094XX_AMPLIFIER_GAIN_0] < D1094XX_GAIN_MUTE);
@@ -793,7 +804,7 @@ static bool d1094xx_supply_is_on(const D1094XXState *s, D1094XXSupply supply) {
         case D1094XX_SUPPLY_VAUDREGA:
             return enable_1 & D1094XX_SUPPLY_ENABLE_1_VAUDREGA_EN;
         case D1094XX_SUPPLY_VAUDREGB:
-            return enable_1 & D1094XX_SUPPLY_ENABLE_1_VAUDREGB_EN;
+            return (enable_1 & D1094XX_SUPPLY_ENABLE_1_VAUDREGB_EN) && power_input_is_on(&s->vddaudregb);
         case D1094XX_SUPPLY_VREGUSB:
             return enable_2 & D1094XX_SUPPLY_ENABLE_2_VREGUSB_EN;
         case D1094XX_SUPPLY_USBHS1:
@@ -833,7 +844,7 @@ static void d1094xx_supply_log(D1094XXState *s, D1094XXSupply supply) {
     if (supply == D1094XX_SUPPLY_VRF1 || supply == D1094XX_SUPPLY_VRF2 || supply == D1094XX_SUPPLY_VRF3)
         control = state->register_control ? ", register control" : ", pin control";
 
-    if (!info->level_mask) {
+    if (supply >= D1094XX_POWER_OUTPUT_COUNT) {
         DEBUG_LOG(&s->dbg, "supply %s: %s%s\n", info->name, state->on ? "on" : "off", control);
         return;
     }
@@ -887,10 +898,12 @@ static void d1094xx_supplies_update(D1094XXState *s) {
             continue;
 
         *last = state;
-        qemu_set_irq(s->supplies[supply], state.on);
+        if (supply < D1094XX_POWER_OUTPUT_COUNT)
+            power_output_set(&s->power_outputs[supply], state.on ? info->level_mv[state.level] : 0);
         d1094xx_supply_log(s, supply);
     }
     s->supplies_logged = true;
+    qemu_set_irq(s->usbhs1, s->supply_states[D1094XX_SUPPLY_USBHS1].on);
     d1094xx_mic_update(s);
     d1094xx_update_capture_clock(s);
 }
@@ -961,11 +974,13 @@ static void d1094xx_update_charger_event(D1094XXState *s) {
     d1094xx_update_pm_int(s);
 }
 
-static void d1094xx_set_vbus(void *opaque, int _id, int level) {
-    D1094XXState *s = opaque;
-    if (s->vbus == (level != 0))
-        return;
-    s->vbus = level;
+static const PowerInputSpec d1094xx_vbus = {
+    .name = "VBUS",
+};
+
+static void d1094xx_handle_vbus(PowerInput *input) {
+    D1094XXState *s = container_of(input, D1094XXState, vbus);
+
     if (!(s->regs[D1094XX_IRQ_MASK_2] & D1094XX_IRQ_STATUS_2_USB_PRESENT))
         s->vbus_event = true;
     d1094xx_update_pm_int(s);
@@ -1001,7 +1016,7 @@ static uint8_t d1094xx_recv(I2CTarget *target) {
             d1094xx_update_charger_event(s);
             break;
         case D1094XX_IRQ_STATUS_2:
-            if (s->vbus)
+            if (power_input_is_on(&s->vbus))
                 data |= D1094XX_IRQ_STATUS_2_USB_PRESENT;
             s->vbus_event = false;
             d1094xx_update_pm_int(s);
@@ -1145,6 +1160,28 @@ static const Property d1094xx_properties[] = {
     DEFINE_PROP_UINT32("revision", D1094XXState, revision, 0xAA),
 };
 
+/* No data sheet is public. The minima only separate a regulator that is on from one that is off. */
+static const PowerInputSpec d1094xx_stereo_vdd = {
+    .name = "STEREO_VDD",
+    .min_mv = 1620,
+};
+
+static const PowerInputSpec d1094xx_vddaudregb = {
+    .name = "VDDAUDREGB",
+    .min_mv = 1620,
+};
+
+static void d1094xx_handle_stereo_vdd(PowerInput *input) {
+    D1094XXState *s = D1094XX(input->dev);
+
+    d1094xx_ringer_update(s);
+    d1094xx_routes_update(s);
+}
+
+static void d1094xx_handle_vddaudregb(PowerInput *input) {
+    d1094xx_supplies_update(D1094XX(input->dev));
+}
+
 static void d1094xx_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
     D1094XXState *s = D1094XX(obj);
@@ -1155,16 +1192,19 @@ static void d1094xx_init(Object *obj) {
     qdev_init_gpio_in_named(dev, d1094xx_watchdog_input, "WDOG", 1);
     qdev_init_gpio_out_named(dev, &s->reset_n, "RESET_N", 1);
     qdev_init_gpio_in_named(dev, d1094xx_on_off_handler, "ON_OFF", 1);
-    qdev_init_gpio_in_named(dev, d1094xx_set_vbus, "VBUS", 1);
+    power_input_init(&s->vbus, dev, &d1094xx_vbus, d1094xx_handle_vbus);
+    power_input_init(&s->stereo_vdd, dev, &d1094xx_stereo_vdd, d1094xx_handle_stereo_vdd);
+    power_input_init(&s->vddaudregb, dev, &d1094xx_vddaudregb, d1094xx_handle_vddaudregb);
     qdev_init_gpio_out_named(dev, &s->pm_int, "PM_INT", 1);
     qdev_init_gpio_out_named(dev, &s->outport, "OUTPORT", 1);
     qdev_init_gpio_out_named(dev, &s->power_on, "POWER_ON", 1);
-    for (D1094XXSupply supply = 0; supply < D1094XX_SUPPLY_COUNT; supply++)
-        qdev_init_gpio_out_named(dev, &s->supplies[supply], D1094XX_SUPPLIES[supply].name, 1);
+    for (D1094XXSupply supply = 0; supply < D1094XX_POWER_OUTPUT_COUNT; supply++)
+        power_output_init(&s->power_outputs[supply], dev, D1094XX_SUPPLIES[supply].name, D1094XX_SUPPLY_OHMS);
+    qdev_init_gpio_out_named(dev, &s->usbhs1, "USBHS1", 1);
     for (D1094XXEnableInput input = 0; input < D1094XX_ENABLE_COUNT; input++) {
         D1094XXEnablePin *pin = &s->enable_pins[input];
         pin->s = s;
-        pin->level = input == D1094XX_ENABLE_SLEEP1_N || input == D1094XX_ENABLE_SLEEP2_N;
+        pin->level = input == D1094XX_ENABLE_SLEEP1_N;
         qdev_init_gpio_in_named_with_opaque(dev, d1094xx_enable_input, pin, D1094XX_ENABLE_INPUT_NAMES[input], 1);
     }
     qdev_init_gpio_out_named(dev, &s->on_off_out, "ON_OFF_OUT", 1);

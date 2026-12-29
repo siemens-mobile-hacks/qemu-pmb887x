@@ -5,10 +5,12 @@ config S1D13705
 config S1D13716
     bool
     depends on SSI
+    select POWER_PIN
 
 config S1D13732
     bool
     depends on SSI
+    select POWER_PIN
 
 config ATI_DSP
     bool
@@ -21,3 +23,4 @@ config W218X
     select ATI_DSP
     select CAMERA_BUS
     select MEMORY_BUS
+    select POWER_PIN

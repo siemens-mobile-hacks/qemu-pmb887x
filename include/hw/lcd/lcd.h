@@ -3,6 +3,7 @@
 
 #include "qemu/timer.h"
 #include "hw/core/qdev.h"
+#include "hw/power/power-pin.h"
 #include "qapi-builtin-types.h"
 #include "qom/object.h"
 #include "hw/ssi/ssi-port.h"
@@ -78,6 +79,9 @@ struct LCDState {
     Fifo8 fifo;
     bool cd;
     bool read_active;
+    PowerInput vddio;
+    PowerInput vci;
+    bool is_reset_low;
     bool reset_active;
 
     uint32_t width;

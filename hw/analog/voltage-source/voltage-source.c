@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
-#include "hw/analog/analog-wire.h"
+#include "hw/power/power-pin.h"
 #include "qapi/qapi-builtin-type-infos.h"
 #include "qapi/visitor.h"
 
@@ -11,7 +11,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(VoltageSource, VOLTAGE_SOURCE)
 
 struct VoltageSource {
     DeviceState parent_obj;
-    AnalogWire *out;
+    PowerOutput out;
     uint32_t voltage;
 };
 
@@ -25,13 +25,12 @@ static void voltage_source_set_voltage(Object *obj, Visitor *v, const char *name
     if (!visit_type_uint32(v, name, &voltage, errp))
         return;
     s->voltage = voltage;
-    analog_wire_set_source(s->out, voltage / 1000.0, VOLTAGE_SOURCE_OHMS);
+    power_output_set(&s->out, voltage);
 }
 
 static void voltage_source_init(Object *obj) {
     VoltageSource *s = VOLTAGE_SOURCE(obj);
-    s->out = analog_wire_init(DEVICE(obj), "OUT");
-    analog_wire_set_source(s->out, 0, VOLTAGE_SOURCE_OHMS);
+    power_output_init(&s->out, DEVICE(obj), "OUT", VOLTAGE_SOURCE_OHMS);
 }
 
 static void voltage_source_class_init(ObjectClass *klass, const void *_data) {

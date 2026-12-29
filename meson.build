@@ -4168,11 +4168,13 @@ if have_system
     'usb-slave': {
       'sources': files(
         'tests/unit/test-usb-slave.c',
+        'hw/analog/analog-wire.c',
         'hw/bluetooth/hci-transport.c',
         'hw/core/pin-group.c',
         'hw/core/pin-net.c',
         'hw/core/pinmux.c',
         'hw/core/split-irq.c',
+        'hw/power/power-pin.c',
         'hw/usb/slave-bluetooth.c',
         'hw/usb/slave.c',
         'hw/usb/slave-port.c',
@@ -4221,6 +4223,19 @@ if have_system
       ),
       'dependencies': [qom, hwcore],
     },
+    'power-pin': {
+      'sources': files(
+        'tests/unit/test-power-pin.c',
+        'hw/analog/analog-wire.c',
+        'hw/core/pin-group.c',
+        'hw/core/pin-net.c',
+        'hw/core/pinmux.c',
+        'hw/core/split-irq.c',
+        'hw/power/power-pin.c',
+        'hw/power/regulator/regulator.c',
+      ),
+      'dependencies': [qom, hwcore],
+    },
     'audio-router': {
       'sources': files(
         'tests/unit/test-audio-router.c',
@@ -4248,6 +4263,7 @@ if have_system
     'accessory-connector': {
       'sources': files(
         'tests/unit/test-accessory-connector.c',
+        'hw/analog/analog-wire.c',
         'hw/audio/audio-line.c',
         'hw/audio/i2s.c',
         'hw/core/pin-group.c',
@@ -4255,6 +4271,7 @@ if have_system
         'hw/core/pinmux.c',
         'hw/core/split-irq.c',
         'hw/misc/phone/accessory-connector.c',
+        'hw/power/power-pin.c',
       ),
       'dependencies': [qom, hwcore],
     },

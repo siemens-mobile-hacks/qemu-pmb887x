@@ -2,6 +2,7 @@
 #pragma once
 
 #include "hw/modem/gsm-modem.h"
+#include "hw/power/power-pin.h"
 
 #include "sx1-at.h"
 #include "sx1-pcm.h"
@@ -15,6 +16,7 @@ struct Sx1Modem {
     Sx1At at;
     Sx1Sound sound;
     Sx1Pcm pcm;
+    PowerInput vdd_charge;
     bool is_observer_ready;
     /* The modem keeps its settings across a reset of the application processor. */
     uint16_t sw_startup_reason;

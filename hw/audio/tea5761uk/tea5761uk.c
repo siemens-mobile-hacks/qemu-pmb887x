@@ -5,6 +5,7 @@
 #include "hw/audio/audio-line.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/i2c/i2c.h"
+#include "hw/power/power-pin.h"
 #include "system/debug-channel.h"
 #include "regs.h"
 
@@ -37,6 +38,8 @@ struct TEA5761UKState {
     int64_t audio_deadline_ns;
     uint32_t noise_state;
     bool audio_active;
+    PowerInput vcca;
+    PowerInput vccd;
 };
 
 static const uint8_t TEA5761UK_RESET_REGS[TEA5761UK_REG_COUNT] = {
@@ -131,18 +134,26 @@ static void tea5761uk_finish_write(TEA5761UKState *s) {
     s->regs[TEA5761UK_INTREG_STATUS] |= TEA5761UK_INTREG_STATUS_FRRFLAG;
 }
 
+static bool tea5761uk_is_powered(const TEA5761UKState *s) {
+    return power_input_is_on(&s->vcca) && power_input_is_on(&s->vccd);
+}
+
 static int tea5761uk_event(I2CTarget *target, enum i2c_event event) {
     TEA5761UKState *s = TEA5761UK(OBJECT(target));
 
     switch (event) {
         case I2C_START_SEND:
         case I2C_START_SEND_ASYNC:
+            if (!tea5761uk_is_powered(s))
+                return -1;
             s->write_index = 0;
             s->writing = true;
             s->frequency_written = false;
             break;
 
         case I2C_START_RECV:
+            if (!tea5761uk_is_powered(s))
+                return -1;
             s->read_index = 0;
             s->writing = false;
             break;
@@ -204,6 +215,26 @@ static void tea5761uk_reset(DeviceState *dev) {
     tea5761uk_audio_update(s);
 }
 
+/* TEA5761UK data sheet, limiting values and characteristics. */
+static const PowerInputSpec tea5761uk_vcca = {
+    .name = "VCCA",
+    .min_mv = 2400,
+    .max_mv = 3600,
+    .absolute_max_mv = 8000,
+};
+
+static const PowerInputSpec tea5761uk_vccd = {
+    .name = "VCCD",
+    .min_mv = 2400,
+    .max_mv = 3600,
+    .absolute_max_mv = 5500,
+};
+
+static void tea5761uk_handle_supply(PowerInput *input) {
+    if (!power_input_is_on(input))
+        tea5761uk_reset(input->dev);
+}
+
 static void tea5761uk_realize(DeviceState *dev, Error **_errp) {
     TEA5761UKState *s = TEA5761UK(dev);
 
@@ -223,6 +254,8 @@ static void tea5761uk_init(Object *obj) {
 
     s->audio_output = audio_line_bus_init(DEVICE(obj), "OUT");
     audio_line_bus_add_pins(s->audio_output, "VAFL", "VAFR");
+    power_input_init(&s->vcca, DEVICE(obj), &tea5761uk_vcca, tea5761uk_handle_supply);
+    power_input_init(&s->vccd, DEVICE(obj), &tea5761uk_vccd, tea5761uk_handle_supply);
     i2c_target_port_init(&s->i2c_port, DEVICE(obj), "I2C", I2C_TARGET(obj), &s->i2c_address);
     i2c_target_port_add_pins(&s->i2c_port, "SCL", "SDA");
 }

@@ -348,13 +348,33 @@ static void iso7816_slot_handle_io(void *_opaque, int _line, int _level)
 {
 }
 
-static void iso7816_slot_set_reset(void *opaque, int line, int level)
+static void iso7816_slot_update_reset(ISO7816Slot *slot)
 {
-    ISO7816Card *card = iso7816_slot_get_card(opaque);
+    ISO7816Card *card = iso7816_slot_get_card(slot);
 
     if (card) {
-        iso7816_card_set_reset(card, level != 0);
+        iso7816_card_set_reset(card, slot->is_rst_high && power_input_is_on(&slot->vcc));
     }
+}
+
+static void iso7816_slot_handle_rst(void *opaque, int _line, int level)
+{
+    ISO7816Slot *slot = opaque;
+
+    slot->is_rst_high = level != 0;
+    iso7816_slot_update_reset(slot);
+}
+
+/* ISO/IEC 7816-3: from the lowest voltage of class C to the highest voltage of class A. */
+static const PowerInputSpec iso7816_slot_vcc = {
+    .name = "VCC",
+    .min_mv = 1620,
+    .max_mv = 5500,
+};
+
+static void iso7816_slot_handle_vcc(PowerInput *input)
+{
+    iso7816_slot_update_reset(ISO7816_SLOT(input->dev));
 }
 
 static void iso7816_slot_init(Object *obj)
@@ -365,7 +385,8 @@ static void iso7816_slot_init(Object *obj)
         [UART_SINGLE_WIRE_PIN_DEVICE] = "IO",
     };
 
-    qdev_init_gpio_in_named(dev, iso7816_slot_set_reset, "RST", 1);
+    power_input_init(&slot->vcc, dev, &iso7816_slot_vcc, iso7816_slot_handle_vcc);
+    qdev_init_gpio_in_named(dev, iso7816_slot_handle_rst, "RST", 1);
     slot->clock = qdev_init_clock_in(dev, "CLK", NULL, NULL, 0);
     slot->bus = qbus_new(TYPE_ISO7816_BUS, dev, NULL);
     qdev_init_gpio_in_named(dev, iso7816_slot_handle_io, "IO", 1);

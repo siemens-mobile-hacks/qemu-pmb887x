@@ -1557,10 +1557,28 @@ static uint16_t w218x_host_read_cfg(W218xState *s, bool is_after_status_read) {
     return s->index == W218X_CFG_SCRATCH ? w218x_scratch_read(s) : w218x_cfg_read(s);
 }
 
+static void w218x_log_missing_supply(W218xState *s, const PowerInput *input) {
+    PinNet *net = pin_supply_get_net(input->supply);
+
+    if (!power_input_is_on(input)) {
+        DEBUG_LOG(&s->dbg, "host access without power: %s = %u mV, net '%s'\n", input->spec->name,
+            pin_supply_get(input->supply), net ? pin_net_get_label(net) : "none");
+    }
+}
+
+static bool w218x_is_host_connected(W218xState *s) {
+    if (!s->is_powered) {
+        w218x_log_missing_supply(s, &s->vddc);
+        w218x_log_missing_supply(s, &s->vddr1);
+        return false;
+    }
+    return !s->reset_active && !w218x_lcd_is_bypassed(s);
+}
+
 static uint64_t w218x_host_read(void *opaque, hwaddr addr, unsigned _size) {
     W218xState *s = opaque;
 
-    if (s->reset_active || w218x_lcd_is_bypassed(s))
+    if (!w218x_is_host_connected(s))
         return UINT16_MAX;
     w218x_engine_sync(s);
     w218x_power_handle_host_access(s, addr == HOST_INDEX_ADDRESS);
@@ -1583,7 +1601,7 @@ static uint64_t w218x_host_read(void *opaque, hwaddr addr, unsigned _size) {
 static void w218x_host_write(void *opaque, hwaddr addr, uint64_t value, unsigned _size) {
     W218xState *s = opaque;
 
-    if (s->reset_active || w218x_lcd_is_bypassed(s))
+    if (!w218x_is_host_connected(s))
         return;
     w218x_engine_sync(s);
     w218x_power_handle_host_access(s, false);
@@ -1648,6 +1666,30 @@ static void w218x_reset(DeviceState *dev) {
     w218x_reset_registers(s);
     w218x_memory_clear(s);
     qemu_set_irq(s->waitb_out, PIN_NET_RELEASED);
+}
+
+/* W2282 Technical Reference Manual, tables 5.5 and 5.7. */
+static const PowerInputSpec w218x_vddc = {
+    .name = "VDDC",
+    .min_mv = 1080,
+    .max_mv = 1650,
+    .absolute_max_mv = 1650,
+};
+
+static const PowerInputSpec w218x_vddr1 = {
+    .name = "VDDR1",
+    .min_mv = 1350,
+    .max_mv = 3600,
+    .absolute_max_mv = 3600,
+};
+
+static void w218x_handle_supply(PowerInput *input) {
+    W218xState *s = W218X(input->dev);
+    bool was_powered = s->is_powered;
+
+    s->is_powered = power_input_is_on(&s->vddc) && power_input_is_on(&s->vddr1);
+    if (was_powered && !s->is_powered)
+        w218x_reset(input->dev);
 }
 
 /*
@@ -1777,6 +1819,8 @@ static void w218x_init(Object *obj) {
     W218xState *s = W218X(obj);
     DeviceState *dev = DEVICE(obj);
 
+    power_input_init(&s->vddc, dev, &w218x_vddc, w218x_handle_supply);
+    power_input_init(&s->vddr1, dev, &w218x_vddr1, w218x_handle_supply);
     qdev_init_gpio_in_named(dev, w218x_handle_resetb, "RESETB", 1);
     qdev_init_gpio_out_named(dev, &s->int0b_out, "INT0B", 1);
     qdev_init_gpio_out_named(dev, &s->int1b_out, "INT1B", 1);

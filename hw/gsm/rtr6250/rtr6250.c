@@ -6,7 +6,9 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
 #include "hw/gsm/gsm-air.h"
+#include "hw/power/power-pin.h"
 #include "hw/ssi/sbi-bus.h"
+#include "qemu/timer.h"
 #include "system/debug-channel.h"
 
 #include "regs.h"
@@ -51,6 +53,9 @@ struct Rtr6250 {
     IQSourcePort rx_port;
     IQSourcePort tx_port;
     GSMAir air;
+    PowerInput vddm;
+    PowerInput vdda1;
+    PowerInput vdda14;
 
     uint8_t mode_ctl;
     uint8_t plln1_tx1;
@@ -125,7 +130,8 @@ static int32_t rtr6250_get_amplitude(const Rtr6250 *p, const Rtr6250Receiver *re
 static void rtr6250_tune(Rtr6250 *p, int64_t time_ns) {
     const Rtr6250Receiver *receiver = rtr6250_get_receiver(p);
     const Rtr6250Transmitter *transmitter = rtr6250_get_transmitter(p);
-    bool is_gsm = (p->mode_ctl & RTR6250_MODE_CTL_STATE) == RTR6250_MODE_CTL_STATE_GSM;
+    bool is_powered = power_input_is_on(&p->vddm) && power_input_is_on(&p->vdda1) && power_input_is_on(&p->vdda14);
+    bool is_gsm = is_powered && (p->mode_ctl & RTR6250_MODE_CTL_STATE) == RTR6250_MODE_CTL_STATE_GSM;
     uint32_t divider = (p->plln1_tx1 << 8) | p->plln2_tx1;
 
     if (is_gsm && receiver) {
@@ -159,7 +165,7 @@ static uint8_t rtr6250_get_reg(const Rtr6250 *p, uint8_t reg) {
 
 static uint8_t rtr6250_read(SbiSlave *slave, uint8_t reg, int64_t _end_ns) {
     Rtr6250 *p = RTR6250(slave);
-    uint8_t value = rtr6250_get_reg(p, reg);
+    uint8_t value = power_input_is_on(&p->vddm) ? rtr6250_get_reg(p, reg) : 0;
 
     DEBUG_IO_READ(&p->dbg, reg, 1, value);
     return value;
@@ -177,6 +183,9 @@ static void rtr6250_write(SbiSlave *slave, uint8_t reg, uint8_t value, int64_t e
     Rtr6250 *p = RTR6250(slave);
 
     DEBUG_IO_WRITE(&p->dbg, reg, 1, value);
+    if (!power_input_is_on(&p->vddm))
+        return;
+
     switch (reg) {
         case RTR6250_RESET:
             if (value == 0)
@@ -220,6 +229,39 @@ static void rtr6250_reset(DeviceState *dev) {
     gsm_air_reset(&p->air);
 }
 
+/*
+ * RTR6250 Device Specification, tables 3-1 and 3-2. The analog pins have no names of their own there: VDDA1 stands for
+ * the pins 4, 7, 10, 15, 23, 26, 36, 39, 41, 48, 50, 52, 54 and 56, VDDA14 is pin 5.
+ */
+static const PowerInputSpec rtr6250_vddm = {
+    .name = "VDDM",
+    .min_mv = 1800,
+    .max_mv = 3000,
+    .absolute_max_mv = 3200,
+};
+
+static const PowerInputSpec rtr6250_vdda1 = {
+    .name = "VDDA1",
+    .min_mv = 2700,
+    .max_mv = 3000,
+    .absolute_max_mv = 3200,
+};
+
+static const PowerInputSpec rtr6250_vdda14 = {
+    .name = "VDDA14",
+    .min_mv = 2700,
+    .max_mv = 3000,
+    .absolute_max_mv = 3200,
+};
+
+static void rtr6250_handle_supply(PowerInput *input) {
+    Rtr6250 *p = RTR6250(input->dev);
+
+    if (!power_input_is_on(&p->vddm))
+        rtr6250_clear_regs(p);
+    rtr6250_tune(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+}
+
 static void rtr6250_init(Object *obj) {
     Rtr6250 *p = RTR6250(obj);
     DeviceState *dev = DEVICE(obj);
@@ -231,6 +273,9 @@ static void rtr6250_init(Object *obj) {
     iq_source_port_init(&p->tx_port, dev, "TX", IQ_SOURCE(obj));
     iq_source_port_add_pins(&p->tx_port, "TX_IP", "TX_IN", "TX_QP", "TX_QN");
     gsm_air_init_uplink(&p->air);
+    power_input_init(&p->vddm, dev, &rtr6250_vddm, rtr6250_handle_supply);
+    power_input_init(&p->vdda1, dev, &rtr6250_vdda1, rtr6250_handle_supply);
+    power_input_init(&p->vdda14, dev, &rtr6250_vdda14, rtr6250_handle_supply);
 }
 
 static void rtr6250_finalize(Object *obj) {

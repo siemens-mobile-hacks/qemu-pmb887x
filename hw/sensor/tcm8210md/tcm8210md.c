@@ -4,6 +4,7 @@
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/i2c/i2c.h"
+#include "hw/power/power-pin.h"
 #include "hw/sensor/camera-bus.h"
 #include "hw/sensor/camera-renderer.h"
 #include "system/debug-channel.h"
@@ -112,7 +113,7 @@ struct Tcm8210mdState {
     uint8_t regs[TCM8210MD_REG_COUNT];
     uint8_t index;
     bool has_index;
-    bool is_powered;
+    PowerInput dvdd;
     bool is_reset_released;
     Clock *extclk;
     CameraSourcePort video;
@@ -131,7 +132,7 @@ static bool tcm8210md_is_read_only(uint8_t reg) {
 }
 
 static bool tcm8210md_is_active(Tcm8210mdState *s) {
-    return s->is_powered && s->is_reset_released;
+    return power_input_is_on(&s->dvdd) && s->is_reset_released;
 }
 
 static uint32_t tcm8210md_get_picsiz(Tcm8210mdState *s) {
@@ -393,12 +394,16 @@ static void tcm8210md_update_active(Tcm8210mdState *s, bool was_active) {
     tcm8210md_update_output(s);
 }
 
-static void tcm8210md_handle_dvdd(void *opaque, int _line, int level) {
-    Tcm8210mdState *s = opaque;
-    bool was_active = tcm8210md_is_active(s);
+/* TCM8210MD datasheet, absolute maximum ratings and operating conditions. */
+static const PowerInputSpec tcm8210md_dvdd = {
+    .name = "DVDD",
+    .min_mv = 2600,
+    .max_mv = 3000,
+    .absolute_max_mv = 3600,
+};
 
-    s->is_powered = level > 0;
-    tcm8210md_update_active(s, was_active);
+static void tcm8210md_handle_dvdd(PowerInput *input) {
+    tcm8210md_update_active(container_of(input, Tcm8210mdState, dvdd), false);
 }
 
 static void tcm8210md_handle_reset(void *opaque, int _line, int level) {
@@ -457,7 +462,7 @@ static void tcm8210md_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
 
     s->extclk = qdev_init_clock_in(dev, "EXTCLK", tcm8210md_handle_extclk, s, ClockUpdate);
-    qdev_init_gpio_in_named(dev, tcm8210md_handle_dvdd, "DVDD", 1);
+    power_input_init(&s->dvdd, dev, &tcm8210md_dvdd, tcm8210md_handle_dvdd);
     qdev_init_gpio_in_named(dev, tcm8210md_handle_reset, "RESET", 1);
     camera_source_port_init(&s->video, dev, "VIDEO");
     camera_source_port_add_pins(&s->video, video_lines);

@@ -36,6 +36,8 @@ struct PinNet {
     PinNet *pull_supply;
     GPtrArray *pulled_nets;
     GPtrArray *switches;
+    PinSupply *supply_source;
+    GPtrArray *supply_sinks;
     NotifierList notifiers;
     int level;
 };
@@ -51,6 +53,14 @@ struct PinSwitch {
     char *lines[2];
     PinNet *nets[2];
     bool is_closed;
+};
+
+struct PinSupply {
+    Object parent_obj;
+    PinSupplyFunc *func;
+    void *opaque;
+    PinNet *net;
+    uint32_t millivolts;
 };
 
 /* The levels, as BIT(level), that the members of joined nets set in each class of strength. */
@@ -96,7 +106,7 @@ static int pin_net_and_levels(uint8_t levels) {
 }
 
 static void pin_net_add_drive(PinNetDrive *drive, PinNet *net) {
-    pin_net_add_level(&drive->ties, net->tie);
+    pin_net_add_level(&drive->ties, net->supply_source ? net->supply_source->millivolts > 0 : net->tie);
     pin_net_add_level(&drive->pulls, pin_net_get_pull(net));
     for (guint i = 0; i < net->driver_levels->len; i++) {
         switch (g_array_index(net->driver_levels, uint8_t, i)) {
@@ -191,6 +201,22 @@ static void pin_net_handle_driver(void *opaque, int n, int level) {
     pin_net_update(net);
 }
 
+static void pin_net_update_supply(PinNet *net) {
+    if (!net->realized)
+        return;
+
+    for (guint i = 0; i < net->supply_sinks->len; i++) {
+        PinSupply *sink = g_ptr_array_index(net->supply_sinks, i);
+        uint32_t millivolts = net->supply_source->millivolts;
+
+        if (sink->millivolts == millivolts)
+            continue;
+        sink->millivolts = millivolts;
+        sink->func(sink->opaque, millivolts);
+    }
+    pin_net_update(net);
+}
+
 static int pin_net_find_switch_line(Object *child, void *opaque) {
     PinSwitchLines *lines = (PinSwitchLines *) object_dynamic_cast(child, TYPE_PIN_SWITCH_LINES);
     const char *line = opaque;
@@ -219,9 +245,29 @@ static int pin_net_bind_switch(Object *child, void *opaque) {
     return 0;
 }
 
+static PinSupply *pin_net_find_supply(DeviceState *dev, const char *line) {
+    g_autofree char *child = g_strdup_printf("supply[%s]", line);
+
+    return (PinSupply *) object_dynamic_cast(object_resolve_path_component(OBJECT(dev), child), TYPE_PIN_SUPPLY);
+}
+
+static bool pin_net_attach_supply(PinNet *net, PinSupply *supply, Error **errp) {
+    if (!supply->func && net->supply_source) {
+        error_setg(errp, "Net '%s' has more than one supply source", pin_net_get_label(net));
+        return false;
+    }
+    supply->net = net;
+    if (supply->func)
+        g_ptr_array_add(net->supply_sinks, supply);
+    else
+        net->supply_source = supply;
+    return true;
+}
+
 bool pin_net_attach(PinNet *net, DeviceState *dev, const char *line, int n, Error **errp) {
     bool has_output = qdev_has_gpio_out_named(dev, line, n);
     bool is_switch_line = false;
+    PinSupply *supply = NULL;
     PinNetMember member = {
         .dev = dev,
         .n = n,
@@ -230,12 +276,15 @@ bool pin_net_attach(PinNet *net, DeviceState *dev, const char *line, int n, Erro
     if (n == 0) {
         member.clock = qdev_find_clock(dev, line, &member.clock_output);
         is_switch_line = object_child_foreach(OBJECT(dev), pin_net_find_switch_line, (void *) line);
+        supply = pin_net_find_supply(dev, line);
     }
-    if (!qdev_has_gpio_in_named(dev, line, n) && !has_output && !member.clock && !is_switch_line) {
+    if (!qdev_has_gpio_in_named(dev, line, n) && !has_output && !member.clock && !is_switch_line && !supply) {
         error_setg(errp, "Device '%s' has no GPIO line '%s[%d]' for net '%s'",
             object_get_typename(OBJECT(dev)), line, n, net->name);
         return false;
     }
+    if (supply && !pin_net_attach_supply(net, supply, errp))
+        return false;
     member.line = g_strdup(line);
     g_array_append_val(net->members, member);
     if (is_switch_line) {
@@ -332,11 +381,20 @@ static bool pin_net_realize(PinNet *net, Error **errp) {
     guint drivers = net->drivers->len;
 
     pin_net_collect_receivers(net);
+    if (net->supply_sinks->len && !net->supply_source) {
+        error_setg(errp, "Net '%s' supplies a chip but has no supply source", pin_net_get_label(net));
+        return false;
+    }
+    if (net->supply_source && net->tie >= 0) {
+        error_setg(errp, "Supply net '%s' is tied to %s", pin_net_get_label(net), net->tie ? "VCC" : "GND");
+        return false;
+    }
     if (net->tie >= 0 && drivers) {
         error_setg(errp, "Net '%s' is tied to %s and also driven", net->name, net->tie ? "VCC" : "GND");
         return false;
     }
-    bool has_source = drivers || net->tie >= 0 || net->pull >= 0 || net->pull_supply || net->switches->len;
+    bool has_source = drivers || net->tie >= 0 || net->pull >= 0 || net->pull_supply || net->switches->len ||
+        net->supply_source;
     if (net->receivers->len && !has_source) {
         error_setg(errp, "Net '%s' has inputs but no driver", net->name);
         return false;
@@ -344,7 +402,10 @@ static bool pin_net_realize(PinNet *net, Error **errp) {
     if (!pin_net_connect_clocks(net, errp))
         return false;
     net->realized = true;
-    pin_net_update(net);
+    if (net->supply_source)
+        pin_net_update_supply(net);
+    else
+        pin_net_update(net);
     return true;
 }
 
@@ -393,6 +454,49 @@ void pin_switch_set_closed(PinSwitch *sw, bool is_closed) {
         if (sw->nets[i])
             pin_net_update(sw->nets[i]);
     }
+}
+
+static PinSupply *pin_supply_new(DeviceState *dev, const char *line) {
+    g_autofree char *child = g_strdup_printf("supply[%s]", line);
+    PinSupply *supply = PIN_SUPPLY(object_new(TYPE_PIN_SUPPLY));
+
+    object_property_add_child(OBJECT(dev), child, OBJECT(supply));
+    object_unref(OBJECT(supply));
+    return supply;
+}
+
+bool pin_supply_is_source(DeviceState *dev, const char *line) {
+    PinSupply *supply = pin_net_find_supply(dev, line);
+
+    return supply && !supply->func;
+}
+
+PinSupply *pin_supply_new_source(DeviceState *dev, const char *line) {
+    return pin_supply_new(dev, line);
+}
+
+PinSupply *pin_supply_new_sink(DeviceState *dev, const char *line, PinSupplyFunc *func, void *opaque) {
+    PinSupply *supply = pin_supply_new(dev, line);
+
+    supply->func = func;
+    supply->opaque = opaque;
+    return supply;
+}
+
+void pin_supply_set(PinSupply *source, uint32_t millivolts) {
+    if (source->millivolts == millivolts)
+        return;
+    source->millivolts = millivolts;
+    if (source->net)
+        pin_net_update_supply(source->net);
+}
+
+uint32_t pin_supply_get(PinSupply *supply) {
+    return supply->millivolts;
+}
+
+PinNet *pin_supply_get_net(PinSupply *supply) {
+    return supply->net;
 }
 
 PinNetList *pin_net_list_new(Object *owner, const char *name) {
@@ -481,6 +585,7 @@ static void pin_net_init(Object *obj) {
     net->receivers = g_ptr_array_new();
     net->pulled_nets = g_ptr_array_new();
     net->switches = g_ptr_array_new();
+    net->supply_sinks = g_ptr_array_new();
     notifier_list_init(&net->notifiers);
     net->tie = -1;
     net->pull = -1;
@@ -496,6 +601,7 @@ static void pin_net_finalize(Object *obj) {
     g_ptr_array_free(net->receivers, true);
     g_ptr_array_free(net->pulled_nets, true);
     g_ptr_array_free(net->switches, true);
+    g_ptr_array_free(net->supply_sinks, true);
     g_free(net->name);
     g_free(net->label);
 }
@@ -547,6 +653,11 @@ static const TypeInfo pin_net_types[] = {
         .parent = TYPE_OBJECT,
         .instance_size = sizeof(PinSwitch),
         .instance_finalize = pin_switch_finalize,
+    },
+    {
+        .name = TYPE_PIN_SUPPLY,
+        .parent = TYPE_OBJECT,
+        .instance_size = sizeof(PinSupply),
     },
     {
         .name = TYPE_PIN_NET_LIST,

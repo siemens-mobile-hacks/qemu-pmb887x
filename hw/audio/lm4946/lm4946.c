@@ -3,6 +3,7 @@
 #include "hw/audio/audio-router.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/i2c/i2c.h"
+#include "hw/power/power-pin.h"
 #include "system/debug-channel.h"
 #include "regs.h"
 
@@ -67,6 +68,8 @@ struct LM4946State {
     uint8_t mono_vol;
     uint8_t left_vol;
     uint8_t right_vol;
+    PowerInput vdd;
+    PowerInput i2cspi_vdd;
 };
 
 static void lm4946_routes_update(LM4946State *s) {
@@ -83,8 +86,14 @@ static void lm4946_routes_update(LM4946State *s) {
     audio_router_update(&s->router);
 }
 
-static int lm4946_event(I2CTarget *_target, enum i2c_event _event) {
-    return 0;
+static bool lm4946_is_powered(const LM4946State *s) {
+    return power_input_is_on(&s->vdd) && power_input_is_on(&s->i2cspi_vdd);
+}
+
+static int lm4946_event(I2CTarget *target, enum i2c_event event) {
+    bool is_start = event == I2C_START_SEND || event == I2C_START_SEND_ASYNC || event == I2C_START_RECV;
+
+    return is_start && !lm4946_is_powered(LM4946(OBJECT(target))) ? -1 : 0;
 }
 
 static uint8_t lm4946_recv(I2CTarget *_target) {
@@ -126,6 +135,26 @@ static void lm4946_reset(DeviceState *dev) {
     lm4946_routes_update(s);
 }
 
+/* LM4946 data sheet, absolute maximum ratings and operating ratings. */
+static const PowerInputSpec lm4946_vdd = {
+    .name = "VDD",
+    .min_mv = 2700,
+    .max_mv = 5500,
+    .absolute_max_mv = 6000,
+};
+
+static const PowerInputSpec lm4946_i2cspi_vdd = {
+    .name = "I2CSPI_VDD",
+    .min_mv = 1700,
+    .max_mv = 5500,
+    .absolute_max_mv = 6000,
+};
+
+static void lm4946_handle_supply(PowerInput *input) {
+    if (!power_input_is_on(input))
+        lm4946_reset(input->dev);
+}
+
 static void lm4946_realize(DeviceState *dev, Error **_errp) {
     debug_channel_init_device_regs(&LM4946(dev)->dbg, dev, &lm4946_debug_regs);
 }
@@ -138,6 +167,8 @@ static void lm4946_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
     LM4946State *s = LM4946(obj);
 
+    power_input_init(&s->vdd, dev, &lm4946_vdd, lm4946_handle_supply);
+    power_input_init(&s->i2cspi_vdd, dev, &lm4946_i2cspi_vdd, lm4946_handle_supply);
     s->output_buses[LM4946_OUTPUT_SPEAKER] = audio_line_bus_init(dev, "SPEAKER");
     s->output_buses[LM4946_OUTPUT_HEADPHONE] = audio_line_bus_init(dev, "HEADPHONE");
     audio_line_bus_add_pins(s->output_buses[LM4946_OUTPUT_SPEAKER], "MONO+", "MONO-");

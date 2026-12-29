@@ -6,6 +6,7 @@
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
+#include "hw/power/power-pin.h"
 #include "hw/ti/tipb.h"
 #include "system/debug-channel.h"
 
@@ -31,7 +32,7 @@ struct TiConfig {
     qemu_irq uart_dpll_req[CONFIG_UARTS];
     qemu_irq mmc_dpll_req;
     qemu_irq usb_vbus;
-    bool is_dvdd2_on;
+    PowerInput dvdd2;
     bool is_gpio0_vbus;
     /* SPRS197D Table 3-38: every register resets to 0. */
     uint32_t regs[CONFIG_REGS_COUNT];
@@ -130,7 +131,7 @@ static void config_update_usb_vbus(TiConfig *p) {
         is_vbus = mux & CONFIG_FUNC_MUX_CTRL_0_VBUS_CTRL;
     } else if (config_is_native(p) &&
         (p->regs[CONFIG_MOD_CONF_CTRL_0 / 4] & CONFIG_MOD_CONF_CTRL_0_CONF_MOD_USB_W2FC_VBUS_MODE_R)) {
-        is_vbus = p->is_dvdd2_on;
+        is_vbus = power_input_is_on(&p->dvdd2);
     } else {
         is_vbus = p->is_gpio0_vbus;
     }
@@ -204,11 +205,16 @@ static void config_uart_clock_update(void *opaque, ClockEvent _event) {
     config_update_uart_clocks(opaque);
 }
 
-static void config_set_dvdd2(void *opaque, int _n, int level) {
-    TiConfig *p = opaque;
+/* SPRS197D sections 5.1 and 5.2. */
+static const PowerInputSpec config_dvdd2 = {
+    .name = "DVDD2",
+    .min_mv = 3000,
+    .max_mv = 3600,
+    .absolute_max_mv = 4000,
+};
 
-    p->is_dvdd2_on = level;
-    config_update_usb_vbus(p);
+static void config_handle_dvdd2(PowerInput *input) {
+    config_update_usb_vbus(container_of(input, TiConfig, dvdd2));
 }
 
 static void config_set_gpio0_vbus(void *opaque, int _n, int level) {
@@ -237,7 +243,7 @@ static void config_init(Object *obj) {
     qdev_init_gpio_out_named(dev, p->uart_dpll_req, "UART_DPLL_REQ", CONFIG_UARTS);
     qdev_init_gpio_out_named(dev, &p->mmc_dpll_req, "MMC_DPLL_REQ", 1);
     qdev_init_gpio_out_named(dev, &p->usb_vbus, "USB_VBUS", 1);
-    qdev_init_gpio_in_named(dev, config_set_dvdd2, "DVDD2", 1);
+    power_input_init(&p->dvdd2, dev, &config_dvdd2, config_handle_dvdd2);
     qdev_init_gpio_in_named(dev, config_set_gpio0_vbus, "GPIO0_VBUS", 1);
 }
 

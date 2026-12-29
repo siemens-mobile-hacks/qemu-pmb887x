@@ -56,13 +56,16 @@ config MT9M111
     bool
     depends on I2C
     select CAMERA_BUS
+    select POWER_PIN
 
 config OV9650
     bool
     depends on I2C
     select CAMERA_BUS
+    select POWER_PIN
 
 config TCM8210MD
     bool
     depends on I2C
     select CAMERA_BUS
+    select POWER_PIN

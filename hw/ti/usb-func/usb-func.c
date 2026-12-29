@@ -1290,6 +1290,7 @@ static void usb_func_init(Object *obj) {
     qdev_init_gpio_in_named(dev, usb_func_handle_pin, usb_func_lines[USB_PIN_DEVICE_DPLUS], 1);
     qdev_init_gpio_in_named(dev, usb_func_handle_pin, usb_func_lines[USB_PIN_DEVICE_DMINUS], 1);
     p->bus = usb_slave_bus_init(dev, "USB", &usb_func_ops, p);
+    pin_group_add_bus(dev, "USB", &usb_pin_protocol, usb_func_lines, BUS(p->bus));
     timer_init_ns(&p->suspend_timer, QEMU_CLOCK_VIRTUAL, usb_func_handle_suspend_timer, p);
 }
 
@@ -1299,7 +1300,6 @@ static void usb_func_realize(DeviceState *dev, Error **_errp) {
     debug_channel_init_device_regs(&p->dbg, dev, &ti_usb_func_debug_regs);
     debug_channel_attach_mr(&p->dbg, &p->mmio, 0);
     ti_tipb_port_realize(&p->tipb);
-    pin_group_add_bus(dev, "USB", &usb_pin_protocol, usb_func_lines, BUS(p->bus));
     usb_slave_bus_set_enabled(p->bus, true);
 }
 

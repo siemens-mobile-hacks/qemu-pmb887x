@@ -5,6 +5,7 @@
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/i2c/i2c.h"
+#include "hw/power/power-pin.h"
 #include "hw/sensor/camera-bus.h"
 #include "hw/sensor/camera-renderer.h"
 #include "qapi/error.h"
@@ -45,7 +46,7 @@ struct OV9650State {
     uint8_t regs[OV9650_REG_COUNT];
     uint8_t index;
     bool has_index;
-    bool is_powered;
+    PowerInput dvdd;
     Clock *xclk;
     CameraSourcePort video;
     QEMUTimer *frame_timer;
@@ -219,7 +220,7 @@ static void ov9650_frame_timer_cb(void *opaque) {
 }
 
 static void ov9650_update_output(OV9650State *s) {
-    bool is_running = s->is_powered && clock_get_hz(s->xclk) != 0;
+    bool is_running = power_input_is_on(&s->dvdd) && clock_get_hz(s->xclk) != 0;
 
     if (is_running == s->is_running)
         return;
@@ -261,7 +262,7 @@ static void ov9650_write(OV9650State *s, uint8_t reg, uint8_t value) {
 static int ov9650_event(I2CTarget *target, enum i2c_event event) {
     OV9650State *s = OV9650(OBJECT(target));
 
-    if (!s->is_powered)
+    if (!power_input_is_on(&s->dvdd))
         return -1;
 
     if (event == I2C_START_SEND || event == I2C_START_SEND_ASYNC)
@@ -290,14 +291,14 @@ static int ov9650_send(I2CTarget *target, uint8_t data) {
     return 0;
 }
 
-static void ov9650_handle_dvdd(void *opaque, int _line, int level) {
-    OV9650State *s = opaque;
+static const PowerInputSpec ov9650_dvdd = {
+    .name = "DVDD",
+};
 
-    if (s->is_powered == (level != 0))
-        return;
+static void ov9650_handle_dvdd(PowerInput *input) {
+    OV9650State *s = container_of(input, OV9650State, dvdd);
 
-    s->is_powered = level != 0;
-    if (s->is_powered)
+    if (power_input_is_on(input))
         ov9650_reset_registers(s);
     ov9650_update_output(s);
 }
@@ -351,7 +352,7 @@ static void ov9650_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
 
     s->xclk = qdev_init_clock_in(dev, "XCLK", ov9650_xclk_update, s, ClockUpdate);
-    qdev_init_gpio_in_named(dev, ov9650_handle_dvdd, "DVDD", 1);
+    power_input_init(&s->dvdd, dev, &ov9650_dvdd, ov9650_handle_dvdd);
     camera_source_port_init(&s->video, dev, "VIDEO");
     camera_source_port_add_pins(&s->video, video_lines);
     i2c_target_port_init(&s->i2c_port, dev, "I2C", I2C_TARGET(obj), &s->i2c_address);

@@ -4,6 +4,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/pin-group.h"
 #include "hw/core/qdev.h"
+#include "hw/power/power-pin.h"
 #include "qemu/module.h"
 
 #define TYPE_TRISTATE_BUFFER "tristate-buffer"
@@ -11,7 +12,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(TristateBuffer, TRISTATE_BUFFER)
 
 struct TristateBuffer {
     DeviceState parent_obj;
-    bool is_powered;
+    PowerInput vcc;
     bool is_output_enabled;
     bool a;
     qemu_irq y;
@@ -19,7 +20,7 @@ struct TristateBuffer {
 };
 
 static void tristate_buffer_update(TristateBuffer *s) {
-    bool is_open = s->is_powered && s->is_output_enabled;
+    bool is_open = power_input_is_on(&s->vcc) && s->is_output_enabled;
 
     pin_buffer_set_open(s->buffer, is_open);
     if (is_open) {
@@ -29,11 +30,12 @@ static void tristate_buffer_update(TristateBuffer *s) {
     }
 }
 
-static void tristate_buffer_set_vcc(void *opaque, int _n, int level) {
-    TristateBuffer *s = opaque;
+static const PowerInputSpec tristate_buffer_vcc = {
+    .name = "VCC",
+};
 
-    s->is_powered = level;
-    tristate_buffer_update(s);
+static void tristate_buffer_handle_vcc(PowerInput *input) {
+    tristate_buffer_update(container_of(input, TristateBuffer, vcc));
 }
 
 static void tristate_buffer_set_oe(void *opaque, int _n, int level) {
@@ -60,8 +62,7 @@ static void tristate_buffer_set_a(void *opaque, int _n, int level) {
 static void tristate_buffer_init(Object *obj) {
     TristateBuffer *s = TRISTATE_BUFFER(obj);
 
-    s->is_powered = true;
-    qdev_init_gpio_in_named(DEVICE(obj), tristate_buffer_set_vcc, "VCC", 1);
+    power_input_init(&s->vcc, DEVICE(obj), &tristate_buffer_vcc, tristate_buffer_handle_vcc);
     qdev_init_gpio_in_named(DEVICE(obj), tristate_buffer_set_noe, "NOE", 1);
     qdev_init_gpio_in_named(DEVICE(obj), tristate_buffer_set_oe, "OE", 1);
     qdev_init_gpio_in_named(DEVICE(obj), tristate_buffer_set_a, "A", 1);

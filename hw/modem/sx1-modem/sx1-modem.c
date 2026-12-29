@@ -589,9 +589,15 @@ static void sx1_modem_reset_channel(GsmModemChannel *channel) {
     sx1_at_reset_channel(&SX1_MODEM(channel->modem)->at, channel->dlci);
 }
 
-/* VDD_CHARGE is the charger input of the modem power supply; a high level stands for a USB host, not a charger. */
-static void sx1_modem_handle_vdd_charge(void *opaque, int _id, int level) {
-    sx1_at_report_accessory(&SX1_MODEM(opaque)->at, SX1_ACCESSORY_USB_CABLE, level);
+/* VDD_CHARGE is the charger input of the modem power supply; 3.6 to 5.4 V stand for a USB host, not a charger. */
+static const PowerInputSpec sx1_modem_vdd_charge = {
+    .name = "VDD_CHARGE",
+    .min_mv = 3600,
+    .max_mv = 5400,
+};
+
+static void sx1_modem_handle_vdd_charge(PowerInput *input) {
+    sx1_at_report_accessory(&SX1_MODEM(input->dev)->at, SX1_ACCESSORY_USB_CABLE, power_input_is_on(input));
 }
 
 /* How the modem recognises a headset is not known, so HEADSET stands for the result of its detection. */
@@ -619,7 +625,7 @@ static uint32_t sx1_modem_transfer_ssc_word(SSITarget *target, uint32_t value) {
 static void sx1_modem_init(Object *obj) {
     SX1_MODEM(obj)->sw_startup_reason = SX1_MODEM_IPC_DEFAULT_SW_STARTUP_REASON;
     SX1_MODEM(obj)->domestic_language = SX1_MODEM_IPC_DEFAULT_DOMESTIC_LANGUAGE;
-    qdev_init_gpio_in_named(DEVICE(obj), sx1_modem_handle_vdd_charge, "VDD_CHARGE", 1);
+    power_input_init(&SX1_MODEM(obj)->vdd_charge, DEVICE(obj), &sx1_modem_vdd_charge, sx1_modem_handle_vdd_charge);
     qdev_init_gpio_in_named(DEVICE(obj), sx1_modem_handle_headset, "HEADSET", 1);
     sx1_at_init(&SX1_MODEM(obj)->at, GSM_MODEM(obj));
     sx1_sound_init(&SX1_MODEM(obj)->sound, DEVICE(obj), &GSM_MODEM(obj)->dbg);

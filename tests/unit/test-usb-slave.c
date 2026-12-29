@@ -328,17 +328,25 @@ static void test_port(void) {
     DeviceState *port = qdev_new(TYPE_USB_SLAVE_PORT);
     object_property_set_link(OBJECT(port), "host", host, &error_abort);
     qdev_realize(port, NULL, &error_abort);
-    qemu_irq power = qdev_get_gpio_in_named(port, "POWER", 0);
+    DeviceState *regulator = qdev_new(TYPE_TEST_USB_CONTROLLER);
+    PinSupply *power = pin_supply_new_source(regulator, "VUSB");
+    Object *owner = object_new(TYPE_CONTAINER);
+    PinNetList *nets = pin_net_list_new(owner, "nets");
+    PinNet *vusb = pin_net_list_get(nets, "VUSB");
+    qdev_realize(regulator, NULL, &error_abort);
+    pin_net_attach(vusb, regulator, "VUSB", 0, &error_abort);
+    pin_net_attach(vusb, port, "POWER", 0, &error_abort);
+    pin_net_list_realize(nets, &error_abort);
     qemu_irq pullup = qdev_get_gpio_in_named(port, "PULLUP", 0);
 
     usb_slave_bus_set_enabled(bus, true);
     g_assert_cmpint(dev.link, ==, USB_SLAVE_DISCONNECTED);
-    qemu_irq_lower(power);
+    pin_supply_set(power, 0);
     qdev_bus_port_bind(port, "DEVICE", usb, &error_abort);
     advance_ns(113000000);
     g_assert_cmpuint(dev.resets, ==, 0);
     qemu_irq_lower(pullup);
-    qemu_irq_raise(power);
+    pin_supply_set(power, 3100);
     advance_ns(113000000);
     g_assert_cmpuint(dev.resets, ==, 0);
     qemu_irq_raise(pullup);
@@ -376,6 +384,8 @@ static void test_port(void) {
     g_assert_false(dev.connected);
     object_unparent(OBJECT(port));
     object_unref(port);
+    object_unref(owner);
+    object_unref(regulator);
     object_unparent(OBJECT(controller));
     object_unref(controller);
     g_assert_true(user_creatable_del("usb-host", &error_abort));

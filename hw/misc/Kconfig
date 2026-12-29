@@ -218,6 +218,7 @@ config AUX
 
 config ACCESSORY_CONNECTOR
     bool
+    select POWER_PIN
 
 config UNIMP
     bool

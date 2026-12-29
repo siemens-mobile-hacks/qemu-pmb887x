@@ -770,15 +770,49 @@ static void lcd_handle_cd(void *opaque, int _n, int level) {
         lcd_set_ram_mode(lcd, !lcd->cd);
 }
 
-static void lcd_handle_reset(void *opaque, int _n, int level) {
-    LCDState *lcd = LCD(opaque);
-    bool reset_active = level == 0;
-    lcd_drain_ram_queue(lcd);
+static void lcd_update_reset(LCDState *lcd) {
+    bool reset_active = lcd->is_reset_low || !power_input_is_on(&lcd->vddio) || !power_input_is_on(&lcd->vci);
 
+    lcd_drain_ram_queue(lcd);
     if (reset_active && !lcd->reset_active)
         lcd_reset_internal_state(lcd);
     lcd->reset_active = reset_active;
     DEBUG_LOG(&lcd->dbg, "reset: %s\n", reset_active ? "active" : "released");
+}
+
+static void lcd_handle_reset(void *opaque, int _n, int level) {
+    LCDState *lcd = LCD(opaque);
+
+    lcd->is_reset_low = level == 0;
+    lcd_update_reset(lcd);
+}
+
+/*
+ * The operating range of the SSD1286 (tables of section 13) and the lowest absolute maximum of the panel controllers
+ * with a public datasheet (S6B33B2).
+ */
+static const PowerInputSpec lcd_vddio = {
+    .name = "VDDIO",
+    .min_mv = 1650,
+    .max_mv = 3600,
+    .absolute_max_mv = 4000,
+};
+
+static const PowerInputSpec lcd_vci = {
+    .name = "VCI",
+    .min_mv = 2400,
+    .max_mv = 3600,
+    .absolute_max_mv = 4000,
+};
+
+static void lcd_handle_supply(PowerInput *input) {
+    LCDState *lcd = LCD(input->dev);
+
+    lcd_update_reset(lcd);
+    if (!power_input_is_on(input) && lcd->gram) {
+        memset(lcd->gram, 0, lcd->gram_width * lcd->gram_height * sizeof(lcd->gram[0]));
+        lcd_invalidate_full(lcd);
+    }
 }
 
 static void lcd_handle_cs(void *opaque, int _n, int level) {
@@ -799,11 +833,14 @@ static void lcd_init(Object *obj) {
     }
 
     lcd->selected = true;
+    lcd->reset_active = true;
 
     DeviceState *dev = DEVICE(obj);
     qdev_init_gpio_in_named(dev, lcd_handle_rd, "RD", 1);
     qdev_init_gpio_in_named(dev, lcd_handle_wr, "WR", 1);
     qdev_init_gpio_in_named(dev, lcd_handle_cd, "CD", 1);
+    power_input_init(&lcd->vddio, dev, &lcd_vddio, lcd_handle_supply);
+    power_input_init(&lcd->vci, dev, &lcd_vci, lcd_handle_supply);
     qdev_init_gpio_in_named(dev, lcd_handle_reset, "RESET", 1);
     qdev_init_gpio_in_named(dev, lcd_handle_cs, "CS", 1);
 
@@ -829,7 +866,6 @@ static void lcd_realize(DeviceState *d, Error **errp) {
         debug_channel_init_device(&lcd->dbg, DEVICE(d));
     }
     lcd->read_active = false;
-    lcd->reset_active = false;
 
     if (lcd->gram_width == 0)
         lcd->gram_width = lcd->width;

@@ -39,6 +39,7 @@ config GENERIC_BOARD
     select THERMISTOR
     select BATTERY
     select VOLTAGE_SOURCE
+    select POWER_REGULATOR
     select ROTARY_ENCODER
     select SIEMENS_KEYPAD_EXPANDER
     select SLIDER_SENSOR

@@ -349,8 +349,8 @@ static const DebugRegValue pmb6812_pwctrl6_fields_lmmcmd_values[] = {
 };
 
 static const DebugRegValue pmb6812_pwctrl6_fields_lmmcv_values[] = {
-    { "1V8",    PMB6812_PWCTRL6_LMMCV_1V8 },
     { "2V85",   PMB6812_PWCTRL6_LMMCV_2V85 },
+    { "1V8",    PMB6812_PWCTRL6_LMMCV_1V8 },
 };
 
 static const DebugRegField pmb6812_pwctrl6_fields[] = {

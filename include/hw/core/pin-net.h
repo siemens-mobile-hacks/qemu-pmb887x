@@ -22,6 +22,10 @@
  * is stronger than every driver. A strong driver against a tie, or two ties
  * to different levels, is a short circuit: the tie keeps its level, and of
  * two ties the one to GND wins.
+ *
+ * A supply net carries a voltage. Its one supply source sets the millivolts,
+ * the supply sinks of the net receive them, and for everything else the net is
+ * tied to VCC while the voltage is above zero and to GND while it is not.
  */
 enum PinNetLevel {
     PIN_NET_LOW = 0,
@@ -43,6 +47,11 @@ OBJECT_DECLARE_SIMPLE_TYPE(PinSwitch, PIN_SWITCH)
 
 #define TYPE_PIN_SWITCH_LINES "pin-switch-lines"
 OBJECT_DECLARE_SIMPLE_TYPE(PinSwitchLines, PIN_SWITCH_LINES)
+
+#define TYPE_PIN_SUPPLY "pin-supply"
+OBJECT_DECLARE_SIMPLE_TYPE(PinSupply, PIN_SUPPLY)
+
+typedef void PinSupplyFunc(void *opaque, uint32_t millivolts);
 
 /*
  * A device without state between its lines, such as a logic gate, tells what
@@ -83,6 +92,40 @@ PinSwitch *pin_switch_new(DeviceState *dev, const char *line_a, const char *line
  * pin_switch_set_closed: close or open @sw.
  */
 void pin_switch_set_closed(PinSwitch *sw, bool is_closed);
+
+/**
+ * pin_supply_new_source: make @line of @dev the source of a supply net.
+ *
+ * Create supplies before the lines are attached to nets.
+ */
+PinSupply *pin_supply_new_source(DeviceState *dev, const char *line);
+
+/**
+ * pin_supply_new_sink: make @line of @dev a supply input.
+ *
+ * @func receives every new voltage of the net. An unconnected sink stays at 0.
+ */
+PinSupply *pin_supply_new_sink(DeviceState *dev, const char *line, PinSupplyFunc *func, void *opaque);
+
+/**
+ * pin_supply_is_source: whether @line of @dev is the source of a supply net.
+ */
+bool pin_supply_is_source(DeviceState *dev, const char *line);
+
+/**
+ * pin_supply_set: set the voltage of @source.
+ */
+void pin_supply_set(PinSupply *source, uint32_t millivolts);
+
+/**
+ * pin_supply_get: the voltage on the line of @supply.
+ */
+uint32_t pin_supply_get(PinSupply *supply);
+
+/**
+ * pin_supply_get_net: the net of @supply, or NULL while it is unconnected.
+ */
+PinNet *pin_supply_get_net(PinSupply *supply);
 
 /**
  * pin_net_list_new: create the nets of @owner as its child @name.
@@ -127,8 +170,8 @@ const char *pin_net_get_label(PinNet *net);
 /**
  * pin_net_attach: connect GPIO line @line[@n] of @dev to @net.
  *
- * The line must exist as an input, an output or both, or be a clock or a
- * switch line of @dev (with @n 0). An output drives the net from now on;
+ * The line must exist as an input, an output or both, or be a clock, a switch
+ * line or a supply line of @dev (with @n 0). An output drives the net from now on;
  * inputs receive its level once the list is realized. The one clock output of
  * a net feeds all its clock inputs.
  */
@@ -168,7 +211,8 @@ void pin_net_add_notifier(PinNet *net, Notifier *notifier);
  * pin_net_list_realize: validate and wire every net of @list.
  *
  * A net with receivers needs a driver, a tie, a pull or a switch, and a tied
- * net cannot have drivers of its own. Receivers get the current level of
+ * net cannot have drivers of its own. A supply sink needs a supply source, and
+ * a net has at most one of them. Receivers get the current level of
  * every net with a defined level, including levels its drivers set before.
  */
 bool pin_net_list_realize(PinNetList *list, Error **errp);

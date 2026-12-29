@@ -19,6 +19,7 @@ config SD_SLOT
     select SD
     select SDMMC_CARD
     select PIN_GROUP
+    select POWER_PIN
 
 config SDHCI
     bool

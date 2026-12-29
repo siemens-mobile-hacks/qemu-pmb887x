@@ -1,28 +1,37 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
-#include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
 #include "hw/i2c/i2c.h"
+#include "hw/power/power-pin.h"
 #include "system/debug-channel.h"
 #include "regs.h"
 
 #define TYPE_D0951BA "d0951ba"
 OBJECT_DECLARE_SIMPLE_TYPE(D0951BAState, D0951BA)
 
+#define D0951BA_SUPPLY_OHMS 0.1
+
 /* Read back before the first write. */
 #define D0951BA_POWER1_RESET \
     (D0951BA_POWER1_MEM | D0951BA_POWER1_VIBRA | D0951BA_POWER1_RAM | D0951BA_POWER1_AUX)
 
-static const char *const d0951ba_supplies[] = {
-    [D0951BA_POWER1_USB_SHIFT] = "SOF_VDD_USB",
-    [D0951BA_POWER1_MEM_SHIFT] = "SOF_VDD_MEM",
-    [D0951BA_POWER1_MMC_SHIFT] = "SOF_VDD_MMC",
-    [D0951BA_POWER1_BLUETOOTH_SHIFT] = "SOF_VDD_BT",
-    [D0951BA_POWER1_VIBRA_SHIFT] = "SOF_VDD_IO",
-    [D0951BA_POWER1_MMI_SHIFT] = "SOF_VDD_MMI",
-    [D0951BA_POWER1_RAM_SHIFT] = "SOF_VDD_SDRAM",
-    [D0951BA_POWER1_AUX_SHIFT] = "SOF_VDD_FLASH",
+typedef struct D0951BASupply D0951BASupply;
+
+struct D0951BASupply {
+    const char *name;
+    uint32_t millivolts;
+};
+
+static const D0951BASupply d0951ba_supplies[] = {
+    [D0951BA_POWER1_USB_SHIFT] = { "SOF_VDD_USB", 3100 },
+    [D0951BA_POWER1_MEM_SHIFT] = { "SOF_VDD_MEM", 1800 },
+    [D0951BA_POWER1_MMC_SHIFT] = { "SOF_VDD_MMC", 3000 },
+    [D0951BA_POWER1_BLUETOOTH_SHIFT] = { "SOF_VDD_BT", 2650 },
+    [D0951BA_POWER1_VIBRA_SHIFT] = { "SOF_VDD_IO", 2850 },
+    [D0951BA_POWER1_MMI_SHIFT] = { "SOF_VDD_MMI", 15000 },
+    [D0951BA_POWER1_RAM_SHIFT] = { "SOF_VDD_SDRAM", 2500 },
+    [D0951BA_POWER1_AUX_SHIFT] = { "SOF_VDD_FLASH", 2850 },
 };
 
 struct D0951BAState {
@@ -30,7 +39,7 @@ struct D0951BAState {
     DebugChannel dbg;
     I2CTargetPort i2c_port;
     uint32_t i2c_address;
-    qemu_irq supplies[ARRAY_SIZE(d0951ba_supplies)];
+    PowerOutput supplies[ARRAY_SIZE(d0951ba_supplies)];
 
     uint8_t reg;
     bool is_reg_selected;
@@ -44,7 +53,7 @@ struct D0951BAState {
 
 static void d0951ba_update_supplies(D0951BAState *s) {
     for (size_t i = 0; i < ARRAY_SIZE(s->supplies); i++)
-        qemu_set_irq(s->supplies[i], extract32(s->power1, i, 1));
+        power_output_set(&s->supplies[i], s->power1 & BIT(i) ? d0951ba_supplies[i].millivolts : 0);
 }
 
 /* Unverified: the register pointer advances after every data byte. */
@@ -143,7 +152,7 @@ static void d0951ba_init(Object *obj) {
     D0951BAState *s = D0951BA(obj);
 
     for (size_t i = 0; i < ARRAY_SIZE(s->supplies); i++)
-        qdev_init_gpio_out_named(dev, &s->supplies[i], d0951ba_supplies[i], 1);
+        power_output_init(&s->supplies[i], dev, d0951ba_supplies[i].name, D0951BA_SUPPLY_OHMS);
     i2c_target_port_init(&s->i2c_port, dev, "I2C", I2C_TARGET(obj), &s->i2c_address);
     i2c_target_port_add_pins(&s->i2c_port, "TWI_CLK", "TWI_DATA");
 }

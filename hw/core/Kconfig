@@ -64,6 +64,7 @@ config AND_GATE
 config TRISTATE_BUFFER
     bool
     select PIN_GROUP
+    select POWER_PIN
 
 config OSCILLATOR
     bool

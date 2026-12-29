@@ -40,6 +40,7 @@ source pci-bridge/Kconfig
 source pci-host/Kconfig
 source pci/Kconfig
 source pmic/Kconfig
+source power/Kconfig
 source qcom/Kconfig
 source remote/Kconfig
 source rtc/Kconfig

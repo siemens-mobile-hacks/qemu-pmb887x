@@ -8,6 +8,7 @@
 #include "hw/core/clock.h"
 #include "hw/core/qdev.h"
 #include "hw/core/sysbus.h"
+#include "hw/power/power-pin.h"
 
 #define ISO7816_HEADER_SIZE 5
 #define ISO7816_MAX_DATA_SIZE 256
@@ -54,6 +55,8 @@ struct ISO7816Slot {
     Clock *clock;
     UARTPort host_port;
     qemu_irq io;
+    PowerInput vcc;
+    bool is_rst_high;
 };
 
 typedef enum ISO7816CardState {

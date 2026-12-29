@@ -16,8 +16,8 @@ config THERMISTOR
 
 config BATTERY
     bool
-    select ANALOG_WIRE
+    select POWER_PIN
 
 config VOLTAGE_SOURCE
     bool
-    select ANALOG_WIRE
+    select POWER_PIN

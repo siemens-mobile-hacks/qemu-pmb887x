@@ -1,6 +1,7 @@
 config LCD
     bool
     depends on SSI
+    select POWER_PIN
 
 config RGB_BUS
     bool

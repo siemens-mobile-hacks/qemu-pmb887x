@@ -4,6 +4,7 @@
 #include "hw/core/bus-port.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/power/power-pin.h"
 #include "hw/sd/sd.h"
 #include "hw/sd/sd-slot.h"
 #include "qapi/error.h"
@@ -33,8 +34,15 @@ struct SDSlot {
     char *state_file;
     bool is_cd_pull_up;
     bool is_cd_active_high;
-    bool is_powered;
+    PowerInput power;
     bool is_inserted;
+};
+
+/* SD Physical Layer Simplified Specification 2.00, section 6.6.1; MMC cards 3.x take the same range. */
+static const PowerInputSpec sd_slot_power = {
+    .name = "POWER",
+    .min_mv = 2700,
+    .max_mv = 3600,
 };
 
 static uint8_t sd_slot_get_wired_dat_lines(SDSlot *s) {
@@ -124,7 +132,7 @@ static void sd_slot_update_cd(SDSlot *s) {
     DriveInfo *drive = drive_get(IF_SD, 0, s->index);
     bool has_card = s->is_inserted && drive && blk_is_inserted(blk_by_legacy_dinfo(drive));
 
-    if (s->is_cd_pull_up && !s->is_powered) {
+    if (s->is_cd_pull_up && !power_input_is_on(&s->power)) {
         qemu_set_irq(s->cd, 0);
         return;
     }
@@ -137,7 +145,7 @@ static void sd_slot_apply_power(SDSlot *s) {
 
     SDBus *host_bus = SD_BUS(s->card_bus);
 
-    if (s->is_powered) {
+    if (power_input_is_on(&s->power)) {
         sdbus_reparent_card(&s->unpowered_bus, host_bus);
         return;
     }
@@ -169,14 +177,9 @@ static void sd_slot_set_inserted(Object *obj, bool is_inserted, Error **errp) {
     sd_slot_update_cd(s);
 }
 
-static void sd_slot_handle_power(void *opaque, int _n, int level) {
-    SDSlot *s = opaque;
-    bool is_powered = level;
+static void sd_slot_handle_power(PowerInput *input) {
+    SDSlot *s = container_of(input, SDSlot, power);
 
-    if (is_powered == s->is_powered)
-        return;
-
-    s->is_powered = is_powered;
     if (!DEVICE(s)->realized)
         return;
     sd_slot_apply_power(s);
@@ -230,7 +233,7 @@ static void sd_slot_init(Object *obj) {
     qbus_init(&s->unpowered_bus, sizeof(s->unpowered_bus), TYPE_SD_BUS, DEVICE(obj), "unpowered");
     qdev_init_bus_port(DEVICE(obj), &s->card_port, "CARD", TYPE_SD_BUS, sd_slot_create_card);
     qdev_init_gpio_out_named(DEVICE(obj), &s->cd, "CD", 1);
-    qdev_init_gpio_in_named(DEVICE(obj), sd_slot_handle_power, "POWER", 1);
+    power_input_init(&s->power, DEVICE(obj), &sd_slot_power, sd_slot_handle_power);
 
     static const char *const pins[SD_SIGNALS] = { "CLK", "CMD", "DAT0", "DAT1", "DAT2", "DAT3" };
     const char *lines[SD_PINS] = { NULL };

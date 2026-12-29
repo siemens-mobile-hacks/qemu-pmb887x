@@ -1,6 +1,7 @@
 config ISO7816
     bool
     select PIN_GROUP
+    select POWER_PIN
     select UART_BUS
 
 config GSM_SIM

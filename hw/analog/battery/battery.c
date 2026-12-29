@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/core/qdev-properties.h"
-#include "hw/analog/analog-wire.h"
+#include "hw/power/power-pin.h"
 #include "qapi/qapi-builtin-type-infos.h"
 #include "qapi/visitor.h"
 
@@ -12,7 +12,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(Battery, BATTERY)
 
 struct Battery {
     DeviceState parent_obj;
-    AnalogWire *vbat;
+    PowerOutput vbat;
     AnalogPort bsi;
     uint32_t bsi_ohms;
     uint32_t voltage;
@@ -33,13 +33,12 @@ static void battery_set_voltage(Object *obj, Visitor *v, const char *name, void 
     if (!visit_type_uint32(v, name, &voltage, errp))
         return;
     s->voltage = voltage;
-    analog_wire_set_source(s->vbat, voltage / 1000.0, BATTERY_OHMS);
+    power_output_set(&s->vbat, voltage);
 }
 
 static void battery_init(Object *obj) {
     Battery *s = BATTERY(obj);
-    s->vbat = analog_wire_init(DEVICE(obj), "VBAT");
-    analog_wire_set_source(s->vbat, 0, BATTERY_OHMS);
+    power_output_init(&s->vbat, DEVICE(obj), "VBAT", BATTERY_OHMS);
     analog_port_init(&s->bsi, DEVICE(obj), "BSI", battery_get_bsi_load);
 }
 

@@ -6,6 +6,7 @@
 #include "hw/core/pin-net.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev.h"
+#include "hw/power/power-pin.h"
 #include "qemu/cutils.h"
 #include "qemu/timer.h"
 #include "system/debug-channel.h"
@@ -92,7 +93,12 @@ struct Pm6650 {
     AnalogPort vbat;
     AnalogPort vchg;
     AnalogPort amux_out;
-    AnalogWire *vreg_msma;
+    PowerOutput vreg_msmp_out;
+    PowerOutput vreg_msma_out;
+    PowerOutput vreg_msme_out;
+    PowerOutput vreg_ruim_out;
+    PowerOutput vreg_rftx_out;
+    PowerOutput vreg_synt_out;
     UARTPort ruim_host_port;
     UARTBus ruim_card_bus;
     Clock *ruim_m_clk;
@@ -406,10 +412,29 @@ static AnalogLoad pm6650_get_amux_out_load(AnalogPort *port) {
     };
 }
 
-static void pm6650_update_vreg_msma(Pm6650 *p) {
-    uint32_t code = (p->vreg_msma_ctrl & PM6650_VREG_MSMA_VOLTAGE) >> PM6650_VREG_MSMA_VOLTAGE_SHIFT;
+static uint32_t pm6650_get_buck_mv(uint8_t control) {
+    uint32_t code = control & PM6650_VREG_MSME_VOLTAGE;
 
-    analog_wire_set_source(p->vreg_msma, 1.5 + code * 0.05, PM6650_VREG_OHMS);
+    return control & PM6650_VREG_MSME_FINE ? 750 + (code * 25) : 1500 + (code * 50);
+}
+
+static uint32_t pm6650_get_linear_mv(uint8_t control) {
+    return 1500 + ((control & PM6650_VREG_MSMP_VOLTAGE) * 50);
+}
+
+/* The regulators MSMP and MSMA are always on. */
+static void pm6650_update_vregs(Pm6650 *p) {
+    bool is_msme_on = p->vreg_enable_1 & PM6650_VREG_ENABLE_1_MSME;
+    bool is_ruim_on = p->vreg_enable_2 & PM6650_VREG_ENABLE_2_RUIM;
+    bool is_rftx_on = p->vreg_enable_3 & PM6650_VREG_ENABLE_3_RFTX;
+    bool is_synt_on = p->vreg_enable_3 & PM6650_VREG_ENABLE_3_SYNT;
+
+    power_output_set(&p->vreg_msmp_out, pm6650_get_linear_mv(p->vreg_msmp));
+    power_output_set(&p->vreg_msma_out, pm6650_get_linear_mv(p->vreg_msma_ctrl));
+    power_output_set(&p->vreg_msme_out, is_msme_on ? pm6650_get_buck_mv(p->vreg_msme) : 0);
+    power_output_set(&p->vreg_ruim_out, is_ruim_on ? pm6650_get_linear_mv(p->vreg_ruim) : 0);
+    power_output_set(&p->vreg_rftx_out, is_rftx_on ? pm6650_get_linear_mv(p->vreg_rftx) : 0);
+    power_output_set(&p->vreg_synt_out, is_synt_on ? pm6650_get_linear_mv(p->vreg_synt) : 0);
 }
 
 static uint32_t pm6650_get_rtc_time(Pm6650 *p) {
@@ -659,7 +684,7 @@ static void pm6650_reset_registers(Pm6650 *p) {
     p->power_on_cmd = 0;
     p->cable_pwr_on_unlock = 0;
 
-    pm6650_update_vreg_msma(p);
+    pm6650_update_vregs(p);
     pm6650_update_irq(p);
     for (int i = 0; i < PM6650_MPP_COUNT; i++)
         p->mpp[i].ctrl = i < PM6650_AMUX_IN_COUNT ? PM6650_MPP_TYPE_ANALOG_INPUT : PM6650_MPP_TYPE_DIGITAL_INPUT;
@@ -713,8 +738,16 @@ static void pm6650_write(Pm6650 *p, uint8_t reg, uint8_t value) {
     *storage = value;
 
     switch (reg) {
+        case PM6650_VREG_MSME:
+        case PM6650_VREG_MSMP:
         case PM6650_VREG_MSMA:
-            pm6650_update_vreg_msma(p);
+        case PM6650_VREG_RFTX:
+        case PM6650_VREG_SYNT:
+        case PM6650_VREG_RUIM:
+        case PM6650_VREG_ENABLE_1:
+        case PM6650_VREG_ENABLE_2:
+        case PM6650_VREG_ENABLE_3:
+            pm6650_update_vregs(p);
             break;
         case PM6650_IRQ_MASK_1 ... PM6650_IRQ_MASK_7:
             pm6650_update_irq(p);
@@ -827,7 +860,12 @@ static void pm6650_init(Object *obj) {
     analog_port_init(&p->vbat, dev, "VBAT", pm6650_get_no_load);
     analog_port_init(&p->vchg, dev, "VCHG", pm6650_get_no_load);
     analog_port_init(&p->amux_out, dev, "AMUX_OUT", pm6650_get_amux_out_load);
-    p->vreg_msma = analog_wire_init(dev, "VREG_MSMA");
+    power_output_init(&p->vreg_msmp_out, dev, "VREG_MSMP", PM6650_VREG_OHMS);
+    power_output_init(&p->vreg_msma_out, dev, "VREG_MSMA", PM6650_VREG_OHMS);
+    power_output_init(&p->vreg_msme_out, dev, "VREG_MSME", PM6650_VREG_OHMS);
+    power_output_init(&p->vreg_ruim_out, dev, "VREG_RUIM", PM6650_VREG_OHMS);
+    power_output_init(&p->vreg_rftx_out, dev, "VREG_RFTX", PM6650_VREG_OHMS);
+    power_output_init(&p->vreg_synt_out, dev, "VREG_SYNT", PM6650_VREG_OHMS);
 
     qdev_init_gpio_in_named(dev, pm6650_handle_sbck, "SBCK", 1);
     qdev_init_gpio_in_named(dev, pm6650_handle_sbst, "SBST", 1);

@@ -569,6 +569,7 @@ static const Pmb887xChipDedicatedPin pmb8876_dedicated_pins[] = {
     { "RF_DATA",    "TPU",  "RFDATA" },
     { "USB_DMINUS", "USB",  "DMINUS" },
     { "USB_DPLUS",  "USB",  "DPLUS" },
+    { "VCXO_EN",    "SCCU", "VCXO_EN" },
 };
 
 static const char *const pmb8876_irq_names[] = {
@@ -1259,6 +1260,7 @@ static const Pmb887xChipDedicatedPin pmb8875_dedicated_pins[] = {
     { "RF_DATA",    "TPU",  "RFDATA" },
     { "USB_DMINUS", "USB",  "DMINUS" },
     { "USB_DPLUS",  "USB",  "DPLUS" },
+    { "VCXO_EN",    "SCCU", "VCXO_EN" },
 };
 
 static const char *const pmb8875_irq_names[] = {

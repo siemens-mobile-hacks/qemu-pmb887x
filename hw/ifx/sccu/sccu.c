@@ -49,6 +49,7 @@ struct IfxSccu {
 
     qemu_irq irq[2];
     qemu_irq clk_cpu_en;
+    qemu_irq vcxo_en;
 
     IfxClc clc;
     IfxSrc src[2];
@@ -159,6 +160,7 @@ static void sccu_set_state(IfxSccu *p, uint32_t state) {
     p->sccumsta = state;
     sccu_update_sleep_end(p);
     qemu_set_irq(p->clk_cpu_en, cpu_clock_enabled);
+    qemu_set_irq(p->vcxo_en, state != SCCU_SCCUMSTA_TCXO_OFF);
 }
 
 static void sccu_enter_standby_later(IfxSccu *p) {
@@ -173,6 +175,7 @@ static void sccu_wakeup(IfxSccu *p) {
         uint32_t wait = (p->wait & SCCU_WAIT_WAIT) >> SCCU_WAIT_WAIT_SHIFT;
 
         p->sccumsta = SCCU_SCCUMSTA_TCXO_ON;
+        qemu_irq_raise(p->vcxo_en);
         timer_mod(p->state_timer, sccu_get_standby_edge_ns(p, wait * SCCU_WAIT_CLOCKS + 1));
     }
 }
@@ -495,6 +498,7 @@ static void sccu_init(Object *obj) {
         sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq[i]);
 
     qdev_init_gpio_out_named(DEVICE(obj), &p->clk_cpu_en, "CLK_CPU_EN", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->vcxo_en, "VCXO_EN", 1);
     qdev_init_gpio_in_named(DEVICE(obj), sccu_handle_slpstart, "SLPSTART", 1);
     qdev_init_gpio_in_named(DEVICE(obj), sccu_handle_rtc_wakeup, "RTC_WAKEUP", 1);
     qdev_init_gpio_in_named(DEVICE(obj), sccu_handle_kpd_wakeup, "KPD_WAKEUP", 1);

@@ -11,6 +11,7 @@ config TI_CONFIG
     bool
     select TI_TIPB
     select PINMUX
+    select POWER_PIN
 
 config TI_DPLL
     bool

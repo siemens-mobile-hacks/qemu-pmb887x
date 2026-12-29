@@ -5,6 +5,7 @@
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/i2c/i2c.h"
+#include "hw/power/power-pin.h"
 #include "hw/sensor/camera-bus.h"
 #include "hw/sensor/camera-renderer.h"
 #include "qapi/error.h"
@@ -78,7 +79,7 @@ struct MT9M111State {
     uint32_t i2c_address;
     DebugChannel dbg;
     Clock *clkin;
-    bool is_powered;
+    PowerInput vdd;
     uint16_t regs[MT9M111_REG_COUNT];
     uint16_t page;
 
@@ -432,7 +433,7 @@ static GBytes *mt9m111_render_frame(GBytes *scene, const void *opaque) {
 static bool mt9m111_is_streaming(MT9M111State *s) {
     uint16_t stopped = MT9M111_RESET_RESET_MODE | MT9M111_RESET_ANALOG_STANDBY | MT9M111_RESET_RESET_SOC;
 
-    if (!s->is_powered || !clock_get_hz(s->clkin))
+    if (!power_input_is_on(&s->vdd) || !clock_get_hz(s->clkin))
         return false;
     if (!(s->regs[MT9M111_RESET] & MT9M111_RESET_CHIP_ENABLE) || (s->regs[MT9M111_RESET] & stopped))
         return false;
@@ -596,7 +597,7 @@ static void mt9m111_write(MT9M111State *s, uint8_t index, uint16_t value) {
 static int mt9m111_event(I2CTarget *target, enum i2c_event event) {
     MT9M111State *s = MT9M111(OBJECT(target));
 
-    if (!s->is_powered || !clock_get_hz(s->clkin))
+    if (!power_input_is_on(&s->vdd) || !clock_get_hz(s->clkin))
         return -1;
 
     if (event == I2C_START_SEND || event == I2C_START_SEND_ASYNC)
@@ -658,15 +659,17 @@ static void mt9m111_reset(DeviceState *dev) {
     mt9m111_update_output(s);
 }
 
-static void mt9m111_handle_vdd(void *opaque, int _line, int level) {
-    MT9M111State *s = opaque;
-    bool is_powered = level != 0;
+/* MT9M111 datasheet, DC electrical characteristics. */
+static const PowerInputSpec mt9m111_vdd = {
+    .name = "VDD",
+    .min_mv = 2500,
+    .max_mv = 3100,
+};
 
-    if (s->is_powered == is_powered)
-        return;
+static void mt9m111_handle_vdd(PowerInput *input) {
+    MT9M111State *s = container_of(input, MT9M111State, vdd);
 
-    s->is_powered = is_powered;
-    if (is_powered) {
+    if (power_input_is_on(input)) {
         mt9m111_reset(DEVICE(s));
     } else {
         mt9m111_update_output(s);
@@ -712,7 +715,7 @@ static void mt9m111_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
 
     s->clkin = qdev_init_clock_in(dev, "CLKIN", mt9m111_handle_clkin, s, ClockUpdate);
-    qdev_init_gpio_in_named(dev, mt9m111_handle_vdd, "VDD", 1);
+    power_input_init(&s->vdd, dev, &mt9m111_vdd, mt9m111_handle_vdd);
     camera_source_port_init(&s->video, dev, "VIDEO");
     camera_source_port_add_pins(&s->video, video_lines);
     i2c_target_port_init(&s->i2c_port, dev, "I2C", I2C_TARGET(obj), &s->i2c_address);
