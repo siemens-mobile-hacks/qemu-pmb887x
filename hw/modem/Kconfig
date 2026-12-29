@@ -10,3 +10,4 @@ config SX1_MODEM
     depends on I2C
     select GSM_MODEM
     select PWM_BUS
+    select SSI

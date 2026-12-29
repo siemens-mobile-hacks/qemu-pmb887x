@@ -21,6 +21,14 @@ enum Sx1SoundMode {
     SX1_SOUND_MODE_BLUETOOTH_1F = 0x1F,
 };
 
+/* What the route timer does when it expires. */
+enum Sx1SoundRouteStep {
+    SX1_SOUND_ROUTE_STEP_ENABLE_VOICE,
+    SX1_SOUND_ROUTE_STEP_DISABLE_AMPLIFIER,
+    SX1_SOUND_ROUTE_STEP_DISABLE_PATH,
+    SX1_SOUND_ROUTE_STEP_RESTORE_DAC,
+};
+
 typedef struct Sx1Sound Sx1Sound;
 
 /* The sound control of the SX1 modem: it switches the paths and the volume of the power supply ASIC over I2C. */
@@ -29,7 +37,8 @@ struct Sx1Sound {
     I2CBus *i2c;
     qemu_irq i2c_pins[I2C_PINS];
     PWMBus *ring;
-    QEMUTimer off_timer;
+    QEMUTimer route_timer;
+    enum Sx1SoundRouteStep route_step;
     QEMUTimer tone_timer;
     uint8_t asic_regs[SX1_SOUND_ASIC_REGS];
     enum Sx1SoundMode mode;
@@ -38,7 +47,7 @@ struct Sx1Sound {
     uint8_t level;
     bool is_ring;
     bool is_headset_connected;
-    bool is_amplifier_off;
+    bool is_voice_on;
 };
 
 void sx1_sound_init(Sx1Sound *s, DeviceState *dev, const DebugChannel *dbg);
@@ -48,4 +57,6 @@ void sx1_sound_set_volume(Sx1Sound *s, uint8_t level);
 void sx1_sound_set_device(Sx1Sound *s, uint8_t device);
 void sx1_sound_open_dac(Sx1Sound *s, uint8_t rate, uint8_t level, bool is_ring);
 void sx1_sound_close_dac(Sx1Sound *s);
+void sx1_sound_open_voice(Sx1Sound *s);
+void sx1_sound_close_voice(Sx1Sound *s);
 void sx1_sound_play_tone(Sx1Sound *s);

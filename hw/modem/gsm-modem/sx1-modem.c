@@ -5,6 +5,7 @@
 #include "system/runstate.h"
 
 #include "gsm-modem.h"
+#include "sx1-pcm.h"
 #include "sx1-sound.h"
 
 #define TYPE_SX1_MODEM "sx1-modem"
@@ -81,6 +82,12 @@ enum Sx1ModemSoundDacCommand {
 static const char *const sx1_modem_sound_dac_commands[] = {
     "VolumeUpdate", "SetAudioDevice", "DacOpenRing", "DacOpenDefault", "DacClose", "FMRadioOpen", "FMRadioClose",
     "PlayTone",
+};
+
+enum Sx1ModemSoundPcmCommand {
+    SX1_MODEM_SOUND_PCM_PLAY = 0,
+    SX1_MODEM_SOUND_PCM_RECORD = 1,
+    SX1_MODEM_SOUND_PCM_CLOSE = 2,
 };
 
 static const char *const sx1_modem_sound_pcm_commands[] = { "PcmPlay", "PcmRecord", "PcmClose" };
@@ -208,6 +215,7 @@ static const Sx1ModemIpcMessage sx1_modem_ipc_indications[] = {
 struct Sx1Modem {
     GsmModem parent_obj;
     Sx1Sound sound;
+    Sx1Pcm pcm;
     bool is_observer_ready;
     /* The modem keeps its settings across a reset of the application processor. */
     uint16_t sw_startup_reason;
@@ -488,7 +496,34 @@ static void sx1_modem_apply_sound_command(
     }
 }
 
-/* The PCM stream (group 1) is not modelled; every request succeeds. */
+static void sx1_modem_send_sound_reply(GsmModem *s, uint8_t group, uint8_t command) {
+    Sx1ModemIpcMessage reply = { group, command };
+    sx1_modem_send_ipc(s, SX1_MODEM_SOUND_DLCI, SX1_MODEM_IPC_DEST_OMAP, SX1_MODEM_SOUND_STATUS_OK, &reply);
+}
+
+static void sx1_modem_handle_pcm_closed(void *opaque) {
+    sx1_sound_close_voice(&SX1_MODEM(opaque)->sound);
+    sx1_modem_send_sound_reply(opaque, SX1_MODEM_SOUND_GROUP_PCM, SX1_MODEM_SOUND_PCM_CLOSE);
+}
+
+/* PcmClose is answered when the stream has ended. */
+static void sx1_modem_handle_pcm_command(Sx1Modem *s, uint8_t command, uint8_t route) {
+    bool is_opened = false;
+
+    if (command == SX1_MODEM_SOUND_PCM_CLOSE) {
+        sx1_pcm_close(&s->pcm);
+        return;
+    }
+    if (command == SX1_MODEM_SOUND_PCM_PLAY) {
+        is_opened = sx1_pcm_play(&s->pcm, route);
+    } else if (command == SX1_MODEM_SOUND_PCM_RECORD) {
+        is_opened = sx1_pcm_record(&s->pcm);
+    }
+    if (is_opened)
+        sx1_sound_open_voice(&s->sound);
+    sx1_modem_send_sound_reply(GSM_MODEM(s), SX1_MODEM_SOUND_GROUP_PCM, command);
+}
+
 static void sx1_modem_handle_sound_request(GsmModem *s, const uint8_t *message, size_t size) {
     uint8_t group = message[1];
     uint8_t command = message[2];
@@ -506,11 +541,13 @@ static void sx1_modem_handle_sound_request(GsmModem *s, const uint8_t *message, 
     } else {
         DEBUG_UNIMP(&s->dbg, "Sound group %02x command %02x\n", group, command);
     }
+    if (group == SX1_MODEM_SOUND_GROUP_PCM) {
+        sx1_modem_handle_pcm_command(SX1_MODEM(s), command, first);
+        return;
+    }
     if (group == SX1_MODEM_SOUND_GROUP_DAC)
         sx1_modem_apply_sound_command(SX1_MODEM(s), command, first, second);
-
-    Sx1ModemIpcMessage reply = { group, command };
-    sx1_modem_send_ipc(s, SX1_MODEM_SOUND_DLCI, SX1_MODEM_IPC_DEST_OMAP, SX1_MODEM_SOUND_STATUS_OK, &reply);
+    sx1_modem_send_sound_reply(s, group, command);
 }
 
 static void sx1_modem_receive_messages(
@@ -559,6 +596,7 @@ static void sx1_modem_handle_registration(GsmModem *s, bool is_registered) {
 static void sx1_modem_reset(GsmModem *s) {
     SX1_MODEM(s)->is_observer_ready = false;
     sx1_sound_reset(&SX1_MODEM(s)->sound);
+    sx1_pcm_reset(&SX1_MODEM(s)->pcm);
 }
 
 /* VDD_CHARGE is the charger input of the modem power supply; a high level stands for a USB host, not a charger. */
@@ -583,16 +621,22 @@ static void sx1_modem_apply_profile(GsmModemChannel *channel, unsigned profile) 
     channel->is_ussd_hex = true;
 }
 
+static uint32_t sx1_modem_transfer_ssc_word(SSITarget *target, uint32_t value) {
+    return sx1_pcm_transfer(&SX1_MODEM(target)->pcm, value);
+}
+
 static void sx1_modem_init(Object *obj) {
     SX1_MODEM(obj)->sw_startup_reason = SX1_MODEM_IPC_DEFAULT_SW_STARTUP_REASON;
     SX1_MODEM(obj)->domestic_language = SX1_MODEM_IPC_DEFAULT_DOMESTIC_LANGUAGE;
     qdev_init_gpio_in_named(DEVICE(obj), sx1_modem_handle_vdd_charge, "VDD_CHARGE", 1);
     qdev_init_gpio_in_named(DEVICE(obj), sx1_modem_handle_headset, "HEADSET", 1);
     sx1_sound_init(&SX1_MODEM(obj)->sound, DEVICE(obj), &GSM_MODEM(obj)->dbg);
+    sx1_pcm_init(&SX1_MODEM(obj)->pcm, DEVICE(obj), &GSM_MODEM(obj)->dbg, sx1_modem_handle_pcm_closed, obj);
 }
 
 static void sx1_modem_finalize(Object *obj) {
     sx1_sound_finalize(&SX1_MODEM(obj)->sound);
+    sx1_pcm_finalize(&SX1_MODEM(obj)->pcm);
 }
 
 /*
@@ -615,6 +659,7 @@ static void sx1_modem_class_init(ObjectClass *klass, const void *_data) {
     mc->handle_registration = sx1_modem_handle_registration;
     mc->reset = sx1_modem_reset;
     mc->apply_profile = sx1_modem_apply_profile;
+    SSI_TARGET_CLASS(klass)->transfer = sx1_modem_transfer_ssc_word;
 }
 
 static const TypeInfo sx1_modem_types[] = {
@@ -625,6 +670,10 @@ static const TypeInfo sx1_modem_types[] = {
         .instance_init = sx1_modem_init,
         .instance_finalize = sx1_modem_finalize,
         .class_init = sx1_modem_class_init,
+        .interfaces = (const InterfaceInfo[]) {
+            { TYPE_SSI_TARGET },
+            { },
+        },
     },
 };
 
