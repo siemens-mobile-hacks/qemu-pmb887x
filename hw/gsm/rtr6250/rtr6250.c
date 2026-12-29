@@ -37,11 +37,19 @@ struct Rtr6250Receiver {
     double gains_db[RTR6250_GAIN_MODES];
 };
 
+typedef struct Rtr6250Transmitter Rtr6250Transmitter;
+
+struct Rtr6250Transmitter {
+    uint8_t band_path;
+    uint32_t step_hz;
+};
+
 struct Rtr6250 {
     SysBusDevice parent_obj;
     DebugChannel dbg;
     SbiSlavePort sbi_port;
-    IQSourcePort iq_port;
+    IQSourcePort rx_port;
+    IQSourcePort tx_port;
     GSMAir air;
 
     uint8_t mode_ctl;
@@ -50,6 +58,13 @@ struct Rtr6250 {
     uint8_t rx_gain;
     /* The other registers only keep their values. */
     uint8_t settings[RTR6250_REGS];
+};
+
+static const Rtr6250Transmitter rtr6250_transmitters[] = {
+    { RTR6250_MODE_CTL_BAND_PATH_GSM850_TX, RTR6250_LOW_BAND_STEP_HZ },
+    { RTR6250_MODE_CTL_BAND_PATH_GSM900_TX, RTR6250_LOW_BAND_STEP_HZ },
+    { RTR6250_MODE_CTL_BAND_PATH_DCS1800_TX, RTR6250_HIGH_BAND_STEP_HZ },
+    { RTR6250_MODE_CTL_BAND_PATH_PCS1900_TX, RTR6250_HIGH_BAND_STEP_HZ },
 };
 
 /* The gain modes 0 to 3 with the typical gains of the chip specification. */
@@ -78,12 +93,17 @@ static const Rtr6250Receiver rtr6250_receivers[] = {
 };
 
 static const Rtr6250Receiver *rtr6250_get_receiver(const Rtr6250 *p) {
-    if ((p->mode_ctl & RTR6250_MODE_CTL_STATE) != RTR6250_MODE_CTL_STATE_GSM)
-        return NULL;
-
     for (size_t i = 0; i < ARRAY_SIZE(rtr6250_receivers); i++) {
         if (rtr6250_receivers[i].band_path == (p->mode_ctl & RTR6250_MODE_CTL_BAND_PATH))
             return &rtr6250_receivers[i];
+    }
+    return NULL;
+}
+
+static const Rtr6250Transmitter *rtr6250_get_transmitter(const Rtr6250 *p) {
+    for (size_t i = 0; i < ARRAY_SIZE(rtr6250_transmitters); i++) {
+        if (rtr6250_transmitters[i].band_path == (p->mode_ctl & RTR6250_MODE_CTL_BAND_PATH))
+            return &rtr6250_transmitters[i];
     }
     return NULL;
 }
@@ -96,19 +116,26 @@ static double rtr6250_get_gain_db(const Rtr6250 *p, const Rtr6250Receiver *recei
     return receiver->gains_db[RTR6250_GAIN_MODES - 1];
 }
 
+static int32_t rtr6250_get_amplitude(const Rtr6250 *p, const Rtr6250Receiver *receiver) {
+    double level_db = RTR6250_SIGNAL_LEVEL_DBM + rtr6250_get_gain_db(p, receiver) + RTR6250_CONVERTER_OFFSET_DB;
+
+    return lround(pow(10, level_db / 20));
+}
+
 static void rtr6250_tune(Rtr6250 *p, int64_t time_ns) {
     const Rtr6250Receiver *receiver = rtr6250_get_receiver(p);
-
-    if (!receiver) {
-        gsm_air_tune(&p->air, GSM_AIR_PATH_OFF, 0, 0, time_ns);
-        return;
-    }
-
+    const Rtr6250Transmitter *transmitter = rtr6250_get_transmitter(p);
+    bool is_gsm = (p->mode_ctl & RTR6250_MODE_CTL_STATE) == RTR6250_MODE_CTL_STATE_GSM;
     uint32_t divider = (p->plln1_tx1 << 8) | p->plln2_tx1;
-    double level_db = RTR6250_SIGNAL_LEVEL_DBM + rtr6250_get_gain_db(p, receiver) + RTR6250_CONVERTER_OFFSET_DB;
-    int32_t amplitude = lround(pow(10, level_db / 20));
 
-    gsm_air_tune(&p->air, GSM_AIR_PATH_RECEIVE, divider * receiver->step_hz, amplitude, time_ns);
+    if (is_gsm && receiver) {
+        gsm_air_tune(&p->air, GSM_AIR_PATH_RECEIVE, divider * receiver->step_hz, rtr6250_get_amplitude(p, receiver),
+            time_ns);
+    } else if (is_gsm && transmitter) {
+        gsm_air_tune(&p->air, GSM_AIR_PATH_TRANSMIT, divider * transmitter->step_hz, 0, time_ns);
+    } else {
+        gsm_air_tune(&p->air, GSM_AIR_PATH_OFF, 0, 0, time_ns);
+    }
 }
 
 static uint8_t rtr6250_get_reg(const Rtr6250 *p, uint8_t reg) {
@@ -178,6 +205,14 @@ static IQSample rtr6250_read_iq(IQSource *source, int64_t timestamp, uint64_t _s
     return gsm_air_read_iq(&RTR6250(source)->air, timestamp);
 }
 
+static void rtr6250_transmit(IQSource *source, int64_t timestamp, bool symbol) {
+    gsm_air_transmit(&RTR6250(source)->air, timestamp, symbol);
+}
+
+static void rtr6250_transmit_until(IQSource *source, int64_t timestamp) {
+    gsm_air_transmit_until(&RTR6250(source)->air, timestamp);
+}
+
 static void rtr6250_reset(DeviceState *dev) {
     Rtr6250 *p = RTR6250(dev);
 
@@ -191,8 +226,10 @@ static void rtr6250_init(Object *obj) {
 
     sbi_slave_port_init(&p->sbi_port, dev, "SBI", SBI_SLAVE(obj));
     sbi_slave_port_add_pins(&p->sbi_port, "SBCK", "SBST", "SBDT");
-    iq_source_port_init(&p->iq_port, dev, "RX", IQ_SOURCE(obj));
-    iq_source_port_add_pins(&p->iq_port, "RX_IP", "RX_IN", "RX_QP", "RX_QN");
+    iq_source_port_init(&p->rx_port, dev, "RX", IQ_SOURCE(obj));
+    iq_source_port_add_pins(&p->rx_port, "RX_IP", "RX_IN", "RX_QP", "RX_QN");
+    iq_source_port_init(&p->tx_port, dev, "TX", IQ_SOURCE(obj));
+    iq_source_port_add_pins(&p->tx_port, "TX_IP", "TX_IN", "TX_QP", "TX_QN");
     gsm_air_init_uplink(&p->air);
 }
 
@@ -220,6 +257,8 @@ static void rtr6250_class_init(ObjectClass *klass, const void *_data) {
     sc->read = rtr6250_read;
     sc->write = rtr6250_write;
     ic->read = rtr6250_read_iq;
+    ic->transmit = rtr6250_transmit;
+    ic->transmit_until = rtr6250_transmit_until;
 }
 
 static const TypeInfo rtr6250_types[] = {
