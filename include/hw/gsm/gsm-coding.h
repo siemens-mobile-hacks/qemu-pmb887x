@@ -219,6 +219,13 @@ void gsm_burst_data(const GSMBurst *burst, uint8_t data[GSM_BURST_DATA_BITS]);
 void gsm_rach_encode(uint8_t ra, uint8_t bsic, uint8_t coded[GSM_RACH_CODED_BITS]);
 
 /**
+ * gsm_rach_extended_encode: code the 11-bit message @ra for a cell with @bsic
+ * into the 36 coded bits of an access burst (45.003 5.3.2). The upper 8 bits
+ * of @ra are the first octet of the message, the lower 3 bits the second.
+ */
+void gsm_rach_extended_encode(uint16_t ra, uint8_t bsic, uint8_t coded[GSM_RACH_CODED_BITS]);
+
+/**
  * gsm_uplink_normal_burst: fill @uplink with the normal burst @burst sent
  * @timing_advance symbols before the start of the timeslot.
  */

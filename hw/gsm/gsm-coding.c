@@ -55,6 +55,10 @@
 #define GSM_RACH_DATA_BITS 8
 #define GSM_RACH_PARITY_BITS 6
 #define GSM_RACH_UNCODED_BITS (GSM_RACH_DATA_BITS + GSM_RACH_PARITY_BITS)
+/* 45.003 5.3.2: the code word of 11 bits is punctured to the size of the access burst. */
+#define GSM_RACH_EXTENDED_DATA_BITS 11
+#define GSM_RACH_EXTENDED_UNCODED_BITS (GSM_RACH_EXTENDED_DATA_BITS + GSM_RACH_PARITY_BITS)
+#define GSM_RACH_EXTENDED_CODED_BITS (2 * (GSM_RACH_EXTENDED_UNCODED_BITS + GSM_CONV_MEMORY))
 #define GSM_RACH_POLYNOMIAL 0x2F
 #define GSM_BSIC_BITS 6
 
@@ -764,16 +768,40 @@ void gsm_burst_data(const GSMBurst *burst, uint8_t data[GSM_BURST_DATA_BITS]) {
     }
 }
 
-void gsm_rach_encode(uint8_t ra, uint8_t bsic, uint8_t coded[GSM_RACH_CODED_BITS]) {
-    uint8_t uncoded[GSM_RACH_UNCODED_BITS];
+static void gsm_rach_add_parity(uint8_t *uncoded, size_t data_bits, uint8_t bsic) {
     uint8_t parity[GSM_RACH_PARITY_BITS];
 
-    gsm_bytes_to_bits(&ra, GSM_RACH_DATA_BITS, uncoded);
-    gsm_crc_to_bits(gsm_crc(uncoded, GSM_RACH_DATA_BITS, GSM_RACH_POLYNOMIAL, GSM_RACH_PARITY_BITS),
+    gsm_crc_to_bits(gsm_crc(uncoded, data_bits, GSM_RACH_POLYNOMIAL, GSM_RACH_PARITY_BITS),
         GSM_RACH_PARITY_BITS, parity);
     for (size_t i = 0; i < GSM_RACH_PARITY_BITS; i++)
-        uncoded[GSM_RACH_DATA_BITS + i] = parity[i] ^ ((bsic >> (GSM_BSIC_BITS - 1 - i)) & 1);
+        uncoded[data_bits + i] = parity[i] ^ ((bsic >> (GSM_BSIC_BITS - 1 - i)) & 1);
+}
+
+void gsm_rach_encode(uint8_t ra, uint8_t bsic, uint8_t coded[GSM_RACH_CODED_BITS]) {
+    uint8_t uncoded[GSM_RACH_UNCODED_BITS];
+
+    gsm_bytes_to_bits(&ra, GSM_RACH_DATA_BITS, uncoded);
+    gsm_rach_add_parity(uncoded, GSM_RACH_DATA_BITS, bsic);
     gsm_conv_encode(uncoded, GSM_RACH_UNCODED_BITS, coded);
+}
+
+static bool gsm_rach_extended_is_punctured(size_t bit) {
+    return bit == 0 || bit == 2 || bit == 5 || bit == 37 || bit == 39 || bit == 41;
+}
+
+void gsm_rach_extended_encode(uint16_t ra, uint8_t bsic, uint8_t coded[GSM_RACH_CODED_BITS]) {
+    uint8_t octets[] = { ra >> 3, ra & 7 };
+    uint8_t uncoded[GSM_RACH_EXTENDED_UNCODED_BITS];
+    uint8_t code_word[GSM_RACH_EXTENDED_CODED_BITS];
+    size_t count = 0;
+
+    gsm_bytes_to_bits(octets, GSM_RACH_EXTENDED_DATA_BITS, uncoded);
+    gsm_rach_add_parity(uncoded, GSM_RACH_EXTENDED_DATA_BITS, bsic);
+    gsm_conv_encode(uncoded, GSM_RACH_EXTENDED_UNCODED_BITS, code_word);
+    for (size_t i = 0; i < GSM_RACH_EXTENDED_CODED_BITS; i++) {
+        if (!gsm_rach_extended_is_punctured(i))
+            coded[count++] = code_word[i];
+    }
 }
 
 static void gsm_uplink_put_bits(GSMUplinkBurst *uplink, size_t start, const uint8_t *bits, size_t count) {

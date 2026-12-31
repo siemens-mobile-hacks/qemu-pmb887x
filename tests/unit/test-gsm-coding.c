@@ -10,6 +10,7 @@
 
 typedef struct XCCHVector XCCHVector;
 typedef struct RACHVector RACHVector;
+typedef struct RACHExtendedVector RACHExtendedVector;
 typedef struct PDTCHVector PDTCHVector;
 typedef struct TCHVector TCHVector;
 
@@ -35,6 +36,12 @@ struct TCHVector {
 
 struct RACHVector {
     uint8_t ra;
+    uint8_t bsic;
+    const char *coded;
+};
+
+struct RACHExtendedVector {
+    uint16_t ra;
     uint8_t bsic;
     const char *coded;
 };
@@ -152,6 +159,13 @@ static const RACHVector RACH_VECTORS[] = {
     { 0x7A, 0x00, "001101110101010111011111001001110011" },
     { 0x7A, 0x3F, "001101110101010100110110100000110000" },
     { 0xE5, 0x1A, "110111101100011001011110100001111111" },
+};
+
+/* The output of gsm0503_rach_ext_encode() of libosmocoding. */
+static const RACHExtendedVector RACH_EXTENDED_VECTORS[] = {
+    { 0x000, 0x3F, "000000000000000000000000000000000000" },
+    { 0x7F9, 0x07, "101011010101010010000000111010110001" },
+    { 0x2A5, 0x2B, "001011110001000100001011011011111100" },
 };
 
 /*
@@ -448,6 +462,16 @@ static void test_rach_encode(void) {
     }
 }
 
+static void test_rach_extended_encode(void) {
+    for (size_t v = 0; v < ARRAY_SIZE(RACH_EXTENDED_VECTORS); v++) {
+        uint8_t coded[GSM_RACH_CODED_BITS];
+
+        gsm_rach_extended_encode(RACH_EXTENDED_VECTORS[v].ra, RACH_EXTENDED_VECTORS[v].bsic, coded);
+        for (size_t bit = 0; bit < GSM_RACH_CODED_BITS; bit++)
+            g_assert_cmpuint(coded[bit], ==, RACH_EXTENDED_VECTORS[v].coded[bit] == '1');
+    }
+}
+
 /* The access burst the mobile builds must be found and decoded by the uplink receiver of the network. */
 static void test_uplink_access_burst(void) {
     for (size_t v = 0; v < ARRAY_SIZE(RACH_VECTORS); v++) {
@@ -483,6 +507,7 @@ int main(int argc, char **argv) {
     g_test_add_func("/gsm-coding/sch-decode", test_sch_decode);
     g_test_add_func("/gsm-coding/sch-decode-rejects-parity-error", test_sch_decode_rejects_parity_error);
     g_test_add_func("/gsm-coding/rach-encode", test_rach_encode);
+    g_test_add_func("/gsm-coding/rach-extended-encode", test_rach_extended_encode);
     g_test_add_func("/gsm-coding/uplink-access-burst", test_uplink_access_burst);
     return g_test_run();
 }
