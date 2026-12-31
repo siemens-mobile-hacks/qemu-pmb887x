@@ -67,6 +67,8 @@ bool gsm_ms_l1_dedicated_frame(GSMMs *ms, uint64_t frame) {
     uint32_t burst_index;
     bool is_sacch;
 
+    if (ms->l1.dedicated.channel == GSM_MS_L1_TCH_F)
+        return gsm_ms_l1_tch_frame(ms, frame);
     return gsm_ms_l1_dedicated_block(ms, network_frame, 0, &is_sacch, &burst_index) ||
         gsm_ms_l1_dedicated_block(ms, network_frame, GSM_MS_UPLINK_SHIFT, &is_sacch, &burst_index);
 }
@@ -89,20 +91,36 @@ static void gsm_ms_l1_cipher(GSMMs *ms, uint32_t network_frame, bool is_uplink, 
     }
 }
 
-static void gsm_ms_l1_receive_dedicated(GSMMs *ms, uint64_t frame, uint32_t burst_index, bool is_sacch) {
-    GSMMsL1 *l1 = &ms->l1;
-    uint32_t network_frame = gsm_ms_l1_network_frame(ms, frame);
+/* Read and decipher the burst of the dedicated channel in @frame; a missing one leaves @data alone. */
+void gsm_ms_l1_read_dedicated(GSMMs *ms, uint64_t frame, uint8_t data[GSM_BURST_DATA_BITS]) {
     GSMBurst burst;
 
-    bool is_burst = gsm_ms_l1_read_burst(ms, frame, l1->dedicated.timeslot, &burst);
-    gsm_ms_l1_collect(&l1->rx, network_frame - burst_index, burst_index, is_burst ? &burst : NULL);
-    if (is_burst)
-        gsm_ms_l1_cipher(ms, network_frame, false, l1->rx.data[burst_index]);
-    if (burst_index != GSM_XCCH_BLOCK_BURSTS - 1)
+    if (!gsm_ms_l1_read_burst(ms, frame, ms->l1.dedicated.timeslot, &burst))
         return;
+    gsm_burst_data(&burst, data);
+    gsm_ms_l1_cipher(ms, gsm_ms_l1_network_frame(ms, frame), false, data);
+}
 
+/* Cipher and send @coded in the burst of the dedicated channel in @frame. */
+void gsm_ms_l1_send_dedicated(GSMMs *ms, uint64_t frame, const uint8_t coded[GSM_BURST_DATA_BITS]) {
+    GSMMsL1 *l1 = &ms->l1;
+    uint8_t data[GSM_BURST_DATA_BITS];
+    GSMBurst normal;
+    GSMUplinkBurst burst;
+
+    memcpy(data, coded, sizeof(data));
+    gsm_ms_l1_cipher(ms, gsm_ms_l1_network_frame(ms, frame), true, data);
+    gsm_normal_burst(&normal, l1->dedicated.tsc, data);
+    gsm_uplink_normal_burst(&burst, &normal, l1->timing_advance);
+    gsm_ms_l1_send_burst(ms, frame, l1->dedicated.timeslot, &burst);
+}
+
+/* Decode the SDCCH or SACCH block collected in the receive buffer. */
+void gsm_ms_l1_handle_dedicated_block(GSMMs *ms, bool is_sacch) {
+    GSMMsL1 *l1 = &ms->l1;
     uint8_t block[GSM_XCCH_BLOCK_BYTES];
     bool is_decoded = gsm_xcch_decode(l1->rx.data, block);
+
     if (is_sacch)
         gsm_ms_rr_handle_sacch_result(ms, is_decoded);
     if (!is_decoded)
@@ -116,47 +134,68 @@ static void gsm_ms_l1_receive_dedicated(GSMMs *ms, uint64_t frame, uint32_t burs
     gsm_ms_lapdm_receive(ms, true, &block[GSM_MS_L1_SACCH_HEADER_BYTES], GSM_MS_L1_SACCH_L2_BYTES);
 }
 
-static void gsm_ms_l1_transmit_dedicated(GSMMs *ms, uint64_t frame, uint32_t burst_index, bool is_sacch) {
+/*
+ * Code the SDCCH or SACCH block that starts in network frame @start before its first burst; false when burst
+ * @burst_index belongs to a block that was not started. A link that fails here may end or change the channel, which
+ * takes the block back.
+ */
+bool gsm_ms_l1_prepare_dedicated_block(GSMMs *ms, uint32_t start, uint32_t burst_index, bool is_sacch) {
     GSMMsL1 *l1 = &ms->l1;
-    uint32_t network_frame = gsm_ms_l1_network_frame(ms, frame);
+    uint8_t block[GSM_XCCH_BLOCK_BYTES];
 
-    if (burst_index == 0) {
-        uint8_t block[GSM_XCCH_BLOCK_BYTES];
-        if (is_sacch) {
-            block[0] = l1->ms_power_level;
-            block[1] = l1->timing_advance;
-            gsm_ms_lapdm_transmit(ms, true, &block[GSM_MS_L1_SACCH_HEADER_BYTES], GSM_MS_L1_SACCH_L2_BYTES);
-        } else {
-            gsm_ms_lapdm_transmit(ms, false, block, sizeof(block));
-        }
-        if (l1->dedicated.channel == GSM_MS_L1_NO_CHANNEL)
-            return;
-        gsm_xcch_encode(block, l1->tx.data);
-        l1->tx.has_start = true;
-        l1->tx.start = network_frame;
-    } else if (!l1->tx.has_start || l1->tx.start != network_frame - burst_index) {
-        return;
+    if (burst_index != 0)
+        return l1->tx.has_start && l1->tx.start == start;
+    l1->tx.has_start = true;
+    l1->tx.start = start;
+    if (is_sacch) {
+        block[0] = l1->ms_power_level;
+        block[1] = l1->timing_advance;
+        gsm_ms_lapdm_transmit(ms, true, &block[GSM_MS_L1_SACCH_HEADER_BYTES], GSM_MS_L1_SACCH_L2_BYTES);
+    } else {
+        gsm_ms_lapdm_transmit(ms, false, block, sizeof(block));
     }
+    if (!l1->tx.has_start)
+        return false;
+    gsm_xcch_encode(block, l1->tx.data);
+    return true;
+}
 
-    uint8_t data[GSM_BURST_DATA_BITS];
-    GSMBurst normal;
-    GSMUplinkBurst burst;
-    memcpy(data, l1->tx.data[burst_index], sizeof(data));
-    gsm_ms_l1_cipher(ms, network_frame, true, data);
-    gsm_normal_burst(&normal, l1->dedicated.tsc, data);
-    gsm_uplink_normal_burst(&burst, &normal, l1->timing_advance);
-    gsm_ms_l1_send_burst(ms, frame, l1->dedicated.timeslot, &burst);
+static void gsm_ms_l1_receive_dedicated(GSMMs *ms, uint64_t frame, uint32_t burst_index, bool is_sacch) {
+    GSMMsL1 *l1 = &ms->l1;
+
+    gsm_ms_l1_collect(&l1->rx, gsm_ms_l1_network_frame(ms, frame) - burst_index, burst_index, NULL);
+    gsm_ms_l1_read_dedicated(ms, frame, l1->rx.data[burst_index]);
+    if (burst_index == GSM_XCCH_BLOCK_BURSTS - 1)
+        gsm_ms_l1_handle_dedicated_block(ms, is_sacch);
+}
+
+static void gsm_ms_l1_transmit_dedicated(GSMMs *ms, uint64_t frame, uint32_t burst_index, bool is_sacch) {
+    if (gsm_ms_l1_prepare_dedicated_block(ms, gsm_ms_l1_network_frame(ms, frame) - burst_index, burst_index, is_sacch))
+        gsm_ms_l1_send_dedicated(ms, frame, ms->l1.tx.data[burst_index]);
 }
 
 void gsm_ms_l1_handle_dedicated(GSMMs *ms, uint64_t frame) {
     uint32_t network_frame = gsm_ms_l1_network_frame(ms, frame);
+    GSMMsL1Channel channel = ms->l1.dedicated.channel;
     uint32_t burst_index;
     bool is_sacch;
 
+    if (channel == GSM_MS_L1_TCH_F) {
+        gsm_ms_l1_handle_tch(ms, frame);
+        return;
+    }
     if (gsm_ms_l1_dedicated_block(ms, network_frame, 0, &is_sacch, &burst_index))
         gsm_ms_l1_receive_dedicated(ms, frame, burst_index, is_sacch);
+    if (ms->l1.dedicated.channel != channel)
+        return;
     if (gsm_ms_l1_dedicated_block(ms, network_frame, GSM_MS_UPLINK_SHIFT, &is_sacch, &burst_index))
         gsm_ms_l1_transmit_dedicated(ms, frame, burst_index, is_sacch);
+}
+
+static void gsm_ms_l1_reset_dedicated(GSMMsL1 *l1) {
+    l1->rx.has_start = false;
+    l1->tx.has_start = false;
+    l1->tch = (GSMMsL1Tch) { 0 };
 }
 
 /* 44.018 3.3.1.1.3.1: the mobile goes to the assigned channel with the timing advance of the assignment. */
@@ -169,17 +208,24 @@ void gsm_ms_l1_establish(GSMMs *ms, const GSMMsL1ChannelDescription *description
     l1->timing_advance = timing_advance;
     l1->is_ciphering = false;
     l1->is_rach_pending = false;
-    l1->rx.has_start = false;
-    l1->tx.has_start = false;
+    gsm_ms_l1_reset_dedicated(l1);
     gsm_ms_l1_schedule(ms);
+}
+
+/* 44.018 3.4.3.1: the assigned channel keeps the timing advance and the ciphering of the one before. */
+void gsm_ms_l1_change_channel(GSMMs *ms, const GSMMsL1ChannelDescription *description) {
+    GSMMsL1 *l1 = &ms->l1;
+
+    l1->dedicated = *description;
+    l1->arfcn = description->arfcn;
+    gsm_ms_l1_reset_dedicated(l1);
 }
 
 void gsm_ms_l1_release(GSMMs *ms) {
     ms->l1.dedicated.channel = GSM_MS_L1_NO_CHANNEL;
     ms->l1.arfcn = ms->l1.bcch_arfcn;
     ms->l1.is_ciphering = false;
-    ms->l1.rx.has_start = false;
-    ms->l1.tx.has_start = false;
+    gsm_ms_l1_reset_dedicated(&ms->l1);
     gsm_ms_l1_schedule(ms);
 }
 

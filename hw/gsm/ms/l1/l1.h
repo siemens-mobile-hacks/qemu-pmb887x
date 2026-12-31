@@ -10,6 +10,7 @@ typedef struct GSMMsL1 GSMMsL1;
 typedef struct GSMMsL1Block GSMMsL1Block;
 typedef struct GSMMsL1ChannelDescription GSMMsL1ChannelDescription;
 typedef struct GSMMsL1Paging GSMMsL1Paging;
+typedef struct GSMMsL1Tch GSMMsL1Tch;
 typedef enum GSMMsL1Mode GSMMsL1Mode;
 typedef enum GSMMsL1Channel GSMMsL1Channel;
 
@@ -24,11 +25,12 @@ enum GSMMsL1Mode {
     GSM_MS_L1_CAMPED,
 };
 
-/* 44.018 10.5.2.5: the dedicated control channels of a Channel Description. */
+/* 44.018 10.5.2.5: the dedicated channels of a Channel Description. */
 enum GSMMsL1Channel {
     GSM_MS_L1_NO_CHANNEL,
     GSM_MS_L1_SDCCH4,
     GSM_MS_L1_SDCCH8,
+    GSM_MS_L1_TCH_F,
 };
 
 /*
@@ -59,6 +61,19 @@ struct GSMMsL1Block {
     bool has_start;
     uint32_t start;
     uint8_t data[GSM_XCCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS];
+};
+
+/*
+ * GSMMsL1Tch: the traffic bursts of a TCH/F, numbered over the hyperframe without the SACCH and idle frames.
+ * @rx: the last bursts received, each at its number modulo GSM_TCH_BLOCK_BURSTS; @next_rx is the next one due.
+ * @tx: the bursts to send, in the same places, once a block was started (@has_tx) at burst @tx_start.
+ */
+struct GSMMsL1Tch {
+    uint32_t next_rx;
+    uint8_t rx[GSM_TCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS];
+    bool has_tx;
+    uint32_t tx_start;
+    uint8_t tx[GSM_TCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS];
 };
 
 /*
@@ -111,6 +126,7 @@ struct GSMMsL1 {
     GSMA5Algorithm cipher;
     uint8_t kc[GSM_KC_BYTES];
     GSMMsL1Block tx;
+    GSMMsL1Tch tch;
 
     bool is_packet;
     uint8_t packet_timeslots;
@@ -139,6 +155,7 @@ void gsm_ms_l1_read_all_ccch(GSMMs *ms, bool reads_all_ccch);
 void gsm_ms_l1_set_non_drx(GSMMs *ms, bool is_non_drx);
 void gsm_ms_l1_send_rach(GSMMs *ms, uint8_t ra, uint32_t slots);
 void gsm_ms_l1_establish(GSMMs *ms, const GSMMsL1ChannelDescription *description, uint8_t timing_advance);
+void gsm_ms_l1_change_channel(GSMMs *ms, const GSMMsL1ChannelDescription *description);
 void gsm_ms_l1_release(GSMMs *ms);
 void gsm_ms_l1_start_ciphering(GSMMs *ms, GSMA5Algorithm cipher, const uint8_t kc[GSM_KC_BYTES]);
 void gsm_ms_l1_start_packet(GSMMs *ms, uint8_t timeslots, uint8_t tsc, uint8_t timing_advance);
@@ -158,5 +175,11 @@ bool gsm_ms_l1_rach_frame(GSMMs *ms, uint64_t frame);
 void gsm_ms_l1_handle_rach(GSMMs *ms, uint64_t frame);
 bool gsm_ms_l1_dedicated_frame(GSMMs *ms, uint64_t frame);
 void gsm_ms_l1_handle_dedicated(GSMMs *ms, uint64_t frame);
+void gsm_ms_l1_read_dedicated(GSMMs *ms, uint64_t frame, uint8_t data[GSM_BURST_DATA_BITS]);
+void gsm_ms_l1_send_dedicated(GSMMs *ms, uint64_t frame, const uint8_t coded[GSM_BURST_DATA_BITS]);
+void gsm_ms_l1_handle_dedicated_block(GSMMs *ms, bool is_sacch);
+bool gsm_ms_l1_prepare_dedicated_block(GSMMs *ms, uint32_t start, uint32_t burst_index, bool is_sacch);
+bool gsm_ms_l1_tch_frame(GSMMs *ms, uint64_t frame);
+void gsm_ms_l1_handle_tch(GSMMs *ms, uint64_t frame);
 bool gsm_ms_l1_pdch_frame(GSMMs *ms, uint64_t frame);
 void gsm_ms_l1_handle_pdch(GSMMs *ms, uint64_t frame);

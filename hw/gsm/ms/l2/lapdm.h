@@ -67,13 +67,20 @@ struct GSMMsLapdmLink {
     size_t receive_length;
 };
 
+/*
+ * GSMMsLapdm:
+ * @sends_sapi3: the turn of SAPI 3 on the DCCH that both links share.
+ * @is_report_due: the last SACCH block carried a SAPI 3 frame instead of a measurement report.
+ */
 struct GSMMsLapdm {
     GSMMsLapdmLink links[GSM_MS_LAPDM_SAPIS];
     bool sends_sapi3;
+    bool is_report_due;
 };
 
 void gsm_ms_lapdm_reset(GSMMs *ms);
 void gsm_ms_lapdm_establish(GSMMs *ms, GSMMsLapdmSapi sapi, const uint8_t *message, size_t length);
+void gsm_ms_lapdm_reestablish(GSMMs *ms);
 void gsm_ms_lapdm_send(GSMMs *ms, GSMMsLapdmSapi sapi, const uint8_t *message, size_t length);
 void gsm_ms_lapdm_release(GSMMs *ms, GSMMsLapdmSapi sapi);
 bool gsm_ms_lapdm_is_established(GSMMs *ms, GSMMsLapdmSapi sapi);

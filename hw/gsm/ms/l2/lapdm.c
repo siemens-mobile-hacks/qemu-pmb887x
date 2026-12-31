@@ -42,12 +42,16 @@ enum LapdmUnnumbered {
 
 /*
  * 44.006 8.8.1 leaves T200 to the implementation: 220 ms on SAPI 0 and 500 ms on SAPI 3, in frames of 60/13 ms,
- * rounded up. 8.8.2.1: N200 is 5 for establishment and release and 23 in timer recovery on SDCCH; 8.8.3: N201 is 20.
+ * rounded up, and four SACCH blocks on SACCH. 8.8.2.1: N200 is 5 for establishment and release, in timer recovery 23
+ * on SDCCH, 34 on FACCH/F and 5 on SACCH; 8.8.3: N201 is 20.
  */
 #define LAPDM_T200_SAPI0_FRAMES 48
 #define LAPDM_T200_SAPI3_FRAMES 109
+#define LAPDM_T200_SACCH_FRAMES 416
 #define LAPDM_N200_ESTABLISH_RELEASE 5
-#define LAPDM_N200_TIMER_RECOVERY 23
+#define LAPDM_N200_TIMER_RECOVERY_SDCCH 23
+#define LAPDM_N200_TIMER_RECOVERY_FACCH 34
+#define LAPDM_N200_TIMER_RECOVERY_SACCH 5
 #define LAPDM_N201 20
 
 static GSMMsLapdmLink *gsm_ms_lapdm_link(GSMMs *ms, GSMMsLapdmSapi sapi) {
@@ -70,6 +74,7 @@ void gsm_ms_lapdm_reset(GSMMs *ms) {
     for (size_t i = 0; i < GSM_MS_LAPDM_SAPIS; i++)
         gsm_ms_lapdm_clear(&ms->lapdm.links[i]);
     ms->lapdm.sends_sapi3 = false;
+    ms->lapdm.is_report_due = false;
 }
 
 /* 44.006 8.4.1.4: SABM on SAPI 0 carries the first L3 message for contention resolution. */
@@ -85,12 +90,35 @@ void gsm_ms_lapdm_establish(GSMMs *ms, GSMMsLapdmSapi sapi, const uint8_t *messa
     link->needs_command = true;
 }
 
+/*
+ * 44.018 3.4.3.1: on a new channel the main link starts over without a message, and SAPI 3 is released. The messages
+ * the network has not acknowledged on the old channel wait for the main link, the unfinished one from its start.
+ */
+void gsm_ms_lapdm_reestablish(GSMMs *ms) {
+    GSMMsLapdmLink *link = gsm_ms_lapdm_link(ms, GSM_MS_LAPDM_SAPI_0);
+    GSMMsLapdmLink old = *link;
+    bool is_sapi3_cut = gsm_ms_lapdm_link(ms, GSM_MS_LAPDM_SAPI_3)->state != GSM_MS_LAPDM_RELEASED;
+
+    gsm_ms_lapdm_reset(ms);
+    gsm_ms_lapdm_establish(ms, GSM_MS_LAPDM_SAPI_0, NULL, 0);
+    if (old.state == GSM_MS_LAPDM_ESTABLISHED && old.sent < old.send_length) {
+        memcpy(link->queue[0].data, old.send, old.send_length);
+        link->queue[0].length = old.send_length;
+        link->queued = 1;
+    }
+    for (size_t i = 0; i < old.queued && link->queued < GSM_MS_LAPDM_QUEUE; i++)
+        link->queue[link->queued++] = old.queue[i];
+    if (is_sapi3_cut)
+        gsm_ms_rr_handle_l2_error(ms, GSM_MS_LAPDM_SAPI_3);
+}
+
 void gsm_ms_lapdm_send(GSMMs *ms, GSMMsLapdmSapi sapi, const uint8_t *message, size_t length) {
     GSMMsLapdmLink *link = gsm_ms_lapdm_link(ms, sapi);
+    bool is_establishing = link->state == GSM_MS_LAPDM_ESTABLISHING;
 
-    if (link->state != GSM_MS_LAPDM_ESTABLISHED || length > GSM_MS_LAPDM_MESSAGE_MAX)
+    if ((link->state != GSM_MS_LAPDM_ESTABLISHED && !is_establishing) || length > GSM_MS_LAPDM_MESSAGE_MAX)
         return;
-    if (link->sent < link->send_length) {
+    if (is_establishing || link->sent < link->send_length) {
         if (link->queued == GSM_MS_LAPDM_QUEUE) {
             DEBUG_LOG(&ms->dbg, "L2: SAPI %u queue full, message dropped\n", sapi);
             return;
@@ -211,7 +239,7 @@ static void gsm_ms_lapdm_handle_ua(GSMMs *ms, GSMMsLapdmLink *link, const uint8_
         return;
     DEBUG_LOG(&ms->dbg, "L2: SAPI %u UA\n", sapi);
     if (length != link->send_length || memcmp(info, link->send, length) != 0) {
-        gsm_ms_lapdm_clear(link);
+        link->state = GSM_MS_LAPDM_RELEASED;
         gsm_ms_rr_handle_l2_error(ms, sapi);
         return;
     }
@@ -223,6 +251,7 @@ static void gsm_ms_lapdm_handle_ua(GSMMs *ms, GSMMsLapdmLink *link, const uint8_
     link->vs = 0;
     link->vr = 0;
     gsm_ms_rr_handle_l2_established(ms, sapi);
+    gsm_ms_lapdm_send_next(link);
 }
 
 /* 44.006 8.4.1.2: the network sets up SAPI 3 for a short message to the mobile; a repeated SABM gets UA again. */
@@ -267,7 +296,7 @@ static void gsm_ms_lapdm_handle_unnumbered(
             break;
         case LAPDM_DM:
             if (link->state != GSM_MS_LAPDM_RELEASED) {
-                gsm_ms_lapdm_clear(link);
+                link->state = GSM_MS_LAPDM_RELEASED;
                 gsm_ms_rr_handle_l2_released(ms, sapi);
             }
             break;
@@ -324,17 +353,33 @@ void gsm_ms_lapdm_receive(GSMMs *ms, bool is_sacch, const uint8_t *frame, size_t
     gsm_ms_lapdm_handle_frame(ms, frame, length);
 }
 
-static uint32_t gsm_ms_lapdm_t200(GSMMsLapdmSapi sapi) {
+/* 44.006 6.3.3 and 45.002 6.2: next to a TCH, SAPI 3 goes on SACCH. */
+static bool gsm_ms_lapdm_is_on_sacch(GSMMs *ms, GSMMsLapdmSapi sapi) {
+    return sapi == GSM_MS_LAPDM_SAPI_3 && ms->l1.dedicated.channel == GSM_MS_L1_TCH_F;
+}
+
+static uint32_t gsm_ms_lapdm_t200(GSMMs *ms, GSMMsLapdmSapi sapi) {
+    if (gsm_ms_lapdm_is_on_sacch(ms, sapi))
+        return LAPDM_T200_SACCH_FRAMES;
     return sapi == GSM_MS_LAPDM_SAPI_0 ? LAPDM_T200_SAPI0_FRAMES : LAPDM_T200_SAPI3_FRAMES;
+}
+
+static uint32_t gsm_ms_lapdm_n200_timer_recovery(GSMMs *ms, GSMMsLapdmSapi sapi) {
+    if (ms->l1.dedicated.channel != GSM_MS_L1_TCH_F)
+        return LAPDM_N200_TIMER_RECOVERY_SDCCH;
+    return sapi == GSM_MS_LAPDM_SAPI_0 ? LAPDM_N200_TIMER_RECOVERY_FACCH : LAPDM_N200_TIMER_RECOVERY_SACCH;
 }
 
 static bool gsm_ms_lapdm_is_t200_expired(GSMMs *ms, GSMMsLapdmLink *link) {
     uint32_t elapsed = (gsm_ms_lapdm_now(ms) + GSM_HYPERFRAME_FRAMES - link->sent_frame) % GSM_HYPERFRAME_FRAMES;
 
-    return elapsed >= gsm_ms_lapdm_t200(gsm_ms_lapdm_link_sapi(ms, link));
+    return elapsed >= gsm_ms_lapdm_t200(ms, gsm_ms_lapdm_link_sapi(ms, link));
 }
 
-/* 44.006 8.4.1.3, 8.4.4.3 and 8.7.2: a frame is repeated on T200 up to N200 times, then the link fails. */
+/*
+ * 44.006 8.4.1.3, 8.4.4.3 and 8.7.2: a frame is repeated on T200 up to N200 times, then the link fails. Its queue stays
+ * for gsm_ms_lapdm_reestablish.
+ */
 static bool gsm_ms_lapdm_may_retransmit(GSMMs *ms, GSMMsLapdmLink *link, uint32_t n200) {
     GSMMsLapdmSapi sapi = gsm_ms_lapdm_link_sapi(ms, link);
 
@@ -342,7 +387,7 @@ static bool gsm_ms_lapdm_may_retransmit(GSMMs *ms, GSMMsLapdmLink *link, uint32_
         return false;
     if (++link->retransmissions <= n200)
         return true;
-    gsm_ms_lapdm_clear(link);
+    link->state = GSM_MS_LAPDM_RELEASED;
     gsm_ms_rr_handle_l2_error(ms, sapi);
     return false;
 }
@@ -391,7 +436,7 @@ static bool gsm_ms_lapdm_transmit_link(GSMMs *ms, GSMMsLapdmLink *link, uint8_t 
 
     bool is_rejected = link->segment != 0 && link->needs_retransmission;
     bool is_timed_out = link->segment != 0 && !is_rejected &&
-        gsm_ms_lapdm_may_retransmit(ms, link, LAPDM_N200_TIMER_RECOVERY);
+        gsm_ms_lapdm_may_retransmit(ms, link, gsm_ms_lapdm_n200_timer_recovery(ms, sapi));
     if (link->state != GSM_MS_LAPDM_ESTABLISHED)
         return false;
     bool has_unsent = link->sent < link->send_length;
@@ -417,23 +462,40 @@ static bool gsm_ms_lapdm_transmit_link(GSMMs *ms, GSMMsLapdmLink *link, uint8_t 
 }
 
 /*
- * 44.006 8.4.2.3: with nothing to send the mobile sends a fill frame, a UI command on SAPI 0 without information.
- * On SACCH every block carries a measurement report (44.018 3.4.1.2).
+ * 44.018 3.4.1.2: SACCH carries a measurement report at least in every second block, SAPI 3 messages of a mobile on a
+ * TCH in the others.
  */
-void gsm_ms_lapdm_transmit(GSMMs *ms, bool is_sacch, uint8_t *frame, size_t length) {
+static void gsm_ms_lapdm_transmit_sacch(GSMMs *ms, uint8_t *frame, size_t length) {
     GSMMsLapdm *lapdm = &ms->lapdm;
+    uint8_t report[GSM_XCCH_BLOCK_BYTES];
 
-    if (is_sacch) {
-        uint8_t report[GSM_XCCH_BLOCK_BYTES];
-        size_t report_length = gsm_ms_rr_measurement_report(ms, report, length - LAPDM_HEADER_BYTES);
-        gsm_ms_lapdm_put_frame(frame, length, GSM_MS_LAPDM_SAPI_0, true, LAPDM_UI, report, report_length, false);
+    if (!lapdm->is_report_due && gsm_ms_lapdm_is_on_sacch(ms, GSM_MS_LAPDM_SAPI_3) &&
+        gsm_ms_lapdm_transmit_link(ms, gsm_ms_lapdm_link(ms, GSM_MS_LAPDM_SAPI_3), frame, length)) {
+        lapdm->is_report_due = true;
         return;
     }
+    lapdm->is_report_due = false;
+    size_t report_length = gsm_ms_rr_measurement_report(ms, report, length - LAPDM_HEADER_BYTES);
+    gsm_ms_lapdm_put_frame(frame, length, GSM_MS_LAPDM_SAPI_0, true, LAPDM_UI, report, report_length, false);
+}
 
+static bool gsm_ms_lapdm_transmit_dcch(GSMMs *ms, uint8_t *frame, size_t length) {
+    GSMMsLapdm *lapdm = &ms->lapdm;
+
+    if (gsm_ms_lapdm_is_on_sacch(ms, GSM_MS_LAPDM_SAPI_3))
+        return gsm_ms_lapdm_transmit_link(ms, gsm_ms_lapdm_link(ms, GSM_MS_LAPDM_SAPI_0), frame, length);
     GSMMsLapdmLink *first = &lapdm->links[lapdm->sends_sapi3 ? 1 : 0];
     GSMMsLapdmLink *second = &lapdm->links[lapdm->sends_sapi3 ? 0 : 1];
     lapdm->sends_sapi3 = !lapdm->sends_sapi3;
-    if (gsm_ms_lapdm_transmit_link(ms, first, frame, length) || gsm_ms_lapdm_transmit_link(ms, second, frame, length))
-        return;
-    gsm_ms_lapdm_put_frame(frame, length, GSM_MS_LAPDM_SAPI_0, true, LAPDM_UI, NULL, 0, false);
+    return gsm_ms_lapdm_transmit_link(ms, first, frame, length) ||
+        gsm_ms_lapdm_transmit_link(ms, second, frame, length);
+}
+
+/* 44.006 8.4.2.3: with nothing to send the mobile sends a fill frame, a UI command on SAPI 0 without information. */
+void gsm_ms_lapdm_transmit(GSMMs *ms, bool is_sacch, uint8_t *frame, size_t length) {
+    if (is_sacch) {
+        gsm_ms_lapdm_transmit_sacch(ms, frame, length);
+    } else if (!gsm_ms_lapdm_transmit_dcch(ms, frame, length)) {
+        gsm_ms_lapdm_put_frame(frame, length, GSM_MS_LAPDM_SAPI_0, true, LAPDM_UI, NULL, 0, false);
+    }
 }

@@ -33,6 +33,7 @@
 /* 44.018 10.5.2.5: Channel Description without hopping. */
 #define CD_TYPE_SHIFT 3
 #define CD_TIMESLOT_MASK 0x07
+#define CD_TCH_F 0x01
 #define CD_SDCCH4_MASK 0x1C
 #define CD_SDCCH4 0x04
 #define CD_SDCCH4_SUBCHANNEL_MASK 0x03
@@ -64,10 +65,51 @@
 #define CIPHER_ALGORITHM_SHIFT 1
 #define CIPHER_ALGORITHM_MASK 0x07
 #define CIPHER_RESPONSE_IMEISV 0x10
-/* 44.018 10.5.2.31: RR cause 111. */
-#define RR_CAUSE_PROTOCOL_ERROR 0x6F
+
+/* 44.018 9.1.2: Assignment Command, offsets from the protocol discriminator. */
+#define ASSIGNMENT_CHANNEL_DESCRIPTION 2
+#define ASSIGNMENT_POWER 5
+#define ASSIGNMENT_POWER_MASK 0x1F
+#define ASSIGNMENT_BYTES 6
+/* 44.018 9.1.5 and 9.1.6: Channel Mode Modify and its acknowledgement. */
+#define MODE_MODIFY_MODE 5
+#define MODE_MODIFY_BYTES 6
+/* 44.018 10.5.2.6: the only channel mode this stack has. */
+#define CHANNEL_MODE_SIGNALLING 0x00
+
+/* 24.007 11.2.1.1: an IEI with bit 8 set is a whole element of one octet; a type 1 value is in its low nibble. */
+#define IEI_ONE_OCTET 0x80
+#define IEI_TYPE_1_MASK 0xF0
+#define IEI_TYPE_1_VALUE_MASK 0x0F
 
 typedef enum CipherAlgorithm CipherAlgorithm;
+typedef enum RrCause RrCause;
+typedef enum AssignmentIei AssignmentIei;
+
+/* 44.018 10.5.2.31: the RR causes this stack reports. */
+enum RrCause {
+    RR_CAUSE_NORMAL = 0x00,
+    RR_CAUSE_MODE_UNACCEPTABLE = 0x09,
+    RR_CAUSE_PROTOCOL_ERROR = 0x6F,
+};
+
+/* 44.018 9.1.2: the optional elements of an Assignment Command the stack reads or has to skip by their length. */
+enum AssignmentIei {
+    ASSIGNMENT_CHANNEL_SET_2_MODE = 0x11,
+    ASSIGNMENT_CHANNEL_SET_3_MODE = 0x13,
+    ASSIGNMENT_CHANNEL_SET_8_MODE = 0x18,
+    ASSIGNMENT_CHANNEL_1_BEFORE_TIME = 0x1C,
+    ASSIGNMENT_CHANNEL_2_BEFORE_TIME = 0x1D,
+    ASSIGNMENT_FREQUENCY_SEQUENCE = 0x1E,
+    ASSIGNMENT_CELL_CHANNELS = 0x62,
+    ASSIGNMENT_CHANNEL_MODE = 0x63,
+    ASSIGNMENT_CHANNEL_2 = 0x64,
+    ASSIGNMENT_CHANNEL_MODE_2 = 0x66,
+    ASSIGNMENT_EXTENDED_TSC = 0x6D,
+    ASSIGNMENT_EXTENDED_TSC_BEFORE_TIME = 0x6E,
+    ASSIGNMENT_STARTING_TIME = 0x7C,
+    ASSIGNMENT_CIPHER_MODE = 0x90,
+};
 
 /* 44.018 10.5.2.9: the algorithm identifier of the Cipher Mode Setting; the stack has A5/1 and A5/3. */
 enum CipherAlgorithm {
@@ -357,6 +399,9 @@ static bool gsm_ms_rr_decode_channel(const uint8_t *description, GSMMsL1ChannelD
     } else if ((type & CD_SDCCH8_MASK) == CD_SDCCH8) {
         channel->channel = GSM_MS_L1_SDCCH8;
         channel->subchannel = type & CD_SDCCH8_SUBCHANNEL_MASK;
+    } else if (type == CD_TCH_F) {
+        channel->channel = GSM_MS_L1_TCH_F;
+        channel->subchannel = 0;
     } else {
         return false;
     }
@@ -364,6 +409,20 @@ static bool gsm_ms_rr_decode_channel(const uint8_t *description, GSMMsL1ChannelD
     channel->tsc = description[1] >> CD_TSC_SHIFT;
     channel->arfcn = ((description[1] & CD_ARFCN_HIGH_MASK) << 8) | description[2];
     return true;
+}
+
+static const char *gsm_ms_rr_get_channel_name(const GSMMsL1ChannelDescription *channel) {
+    switch (channel->channel) {
+        case GSM_MS_L1_SDCCH4:
+            return "SDCCH/4";
+        case GSM_MS_L1_SDCCH8:
+            return "SDCCH/8";
+        case GSM_MS_L1_TCH_F:
+            return "TCH/F";
+        case GSM_MS_L1_NO_CHANNEL:
+            break;
+    }
+    return "no channel";
 }
 
 static void gsm_ms_rr_enter_dedicated(GSMMs *ms, const uint8_t *description, uint8_t timing_advance) {
@@ -377,13 +436,15 @@ static void gsm_ms_rr_enter_dedicated(GSMMs *ms, const uint8_t *description, uin
     timer_del(rr->timer);
     rr->channel = channel;
     rr->state = GSM_MS_RR_DEDICATED;
+    rr->is_ciphering_ordered = false;
+    rr->assignment = GSM_MS_RR_ASSIGNMENT_NONE;
     rr->radio_link_counter = rr->cell.radio_link_timeout;
     gsm_ms_l1_read_all_ccch(ms, false);
     gsm_ms_l1_establish(ms, &channel, timing_advance & TIMING_ADVANCE_MASK);
     gsm_ms_lapdm_reset(ms);
     gsm_ms_lapdm_establish(ms, GSM_MS_LAPDM_SAPI_0, rr->initial, rr->initial_length);
-    DEBUG_LOG(&ms->dbg, "RR: %s subchannel %u on TS %u\n", channel.channel == GSM_MS_L1_SDCCH4 ? "SDCCH/4" : "SDCCH/8",
-        channel.subchannel, channel.timeslot);
+    DEBUG_LOG(&ms->dbg, "RR: %s subchannel %u on TS %u\n", gsm_ms_rr_get_channel_name(&channel), channel.subchannel,
+        channel.timeslot);
 }
 
 static void gsm_ms_rr_fail_access(GSMMs *ms) {
@@ -688,10 +749,13 @@ void gsm_ms_rr_send(GSMMs *ms, const uint8_t *message, size_t length) {
     gsm_ms_lapdm_send(ms, GSM_MS_LAPDM_SAPI_0, numbered, length);
 }
 
-/* The dedicated connection carries messages from the UA of its main link until its release starts T3110. */
+/*
+ * The dedicated connection carries messages from the UA of its main link until its release starts T3110; during a
+ * change of channel they wait for the new main link.
+ */
 bool gsm_ms_rr_is_connected(GSMMs *ms) {
     return ms->rr.state == GSM_MS_RR_DEDICATED && !timer_pending(ms->rr.timer) &&
-        gsm_ms_lapdm_is_established(ms, GSM_MS_LAPDM_SAPI_0);
+        (ms->rr.assignment != GSM_MS_RR_ASSIGNMENT_NONE || gsm_ms_lapdm_is_established(ms, GSM_MS_LAPDM_SAPI_0));
 }
 
 static void gsm_ms_rr_leave_dedicated(GSMMs *ms) {
@@ -725,6 +789,29 @@ void gsm_ms_rr_handle_sacch_result(GSMMs *ms, bool is_decoded) {
     gsm_ms_rr_leave_dedicated(ms);
 }
 
+static void gsm_ms_rr_send_cause(GSMMs *ms, GSM48RrMessage type, RrCause cause) {
+    uint8_t message[] = { GSM48_PD_RR, type, cause };
+
+    gsm_ms_lapdm_send(ms, GSM_MS_LAPDM_SAPI_0, message, sizeof(message));
+}
+
+/* 44.018 10.5.2.9: apply a Cipher Mode Setting; false when its algorithm is missing here. */
+static bool gsm_ms_rr_set_ciphering(GSMMs *ms, uint8_t setting) {
+    CipherAlgorithm algorithm = (setting >> CIPHER_ALGORITHM_SHIFT) & CIPHER_ALGORITHM_MASK;
+
+    if (!(setting & CIPHER_START)) {
+        ms->l1.is_ciphering = false;
+        return true;
+    }
+    if (algorithm != CIPHER_ALGORITHM_A5_1 && algorithm != CIPHER_ALGORITHM_A5_3) {
+        DEBUG_LOG(&ms->dbg, "RR: cipher algorithm A5/%u not supported\n", algorithm + 1);
+        return false;
+    }
+    gsm_ms_l1_start_ciphering(ms, algorithm == CIPHER_ALGORITHM_A5_3 ? GSM_A5_3 : GSM_A5_1, ms->subscriber.kc);
+    DEBUG_LOG(&ms->dbg, "RR: ciphering with A5/%u\n", algorithm + 1);
+    return true;
+}
+
 /*
  * 44.018 3.4.7.2: "start ciphering" is valid only in the "not ciphered" mode and "no ciphering" in both; an erroneous
  * command gets RR STATUS with cause "Protocol error unspecified" and no further action.
@@ -736,25 +823,14 @@ static void gsm_ms_rr_handle_ciphering(GSMMs *ms, const uint8_t *message, size_t
     if (length <= CIPHER_MODE)
         return;
     uint8_t setting = message[CIPHER_MODE];
-    uint8_t algorithm = (setting >> CIPHER_ALGORITHM_SHIFT) & CIPHER_ALGORITHM_MASK;
-    bool is_start = setting & CIPHER_START;
-    bool is_supported = algorithm == CIPHER_ALGORITHM_A5_1 || algorithm == CIPHER_ALGORITHM_A5_3;
-    if (is_start && ms->l1.is_ciphering) {
-        uint8_t status[] = { GSM48_PD_RR, GSM48_MT_RR_STATUS, RR_CAUSE_PROTOCOL_ERROR };
+    ms->rr.is_ciphering_ordered = true;
+    if ((setting & CIPHER_START) && ms->l1.is_ciphering) {
         DEBUG_LOG(&ms->dbg, "RR: ciphering already started\n");
-        gsm_ms_lapdm_send(ms, GSM_MS_LAPDM_SAPI_0, status, sizeof(status));
+        gsm_ms_rr_send_cause(ms, GSM48_MT_RR_STATUS, RR_CAUSE_PROTOCOL_ERROR);
         return;
     }
-    if (is_start && !is_supported) {
-        DEBUG_LOG(&ms->dbg, "RR: cipher algorithm A5/%u not supported\n", algorithm + 1);
+    if (!gsm_ms_rr_set_ciphering(ms, setting))
         return;
-    }
-    if (is_start) {
-        gsm_ms_l1_start_ciphering(ms, algorithm == CIPHER_ALGORITHM_A5_3 ? GSM_A5_3 : GSM_A5_1, ms->subscriber.kc);
-        DEBUG_LOG(&ms->dbg, "RR: ciphering with A5/%u\n", algorithm + 1);
-    } else {
-        ms->l1.is_ciphering = false;
-    }
 
     response[response_length++] = GSM48_PD_RR;
     response[response_length++] = GSM48_MT_RR_CIPHERING_MODE_COMPLETE;
@@ -781,6 +857,148 @@ static void gsm_ms_rr_send_classmark(GSMMs *ms) {
     gsm_ms_lapdm_send(ms, GSM_MS_LAPDM_SAPI_0, message, length);
 }
 
+/* The value of the optional element @iei after the @offset octets of mandatory ones, NULL when it is absent. */
+static const uint8_t *gsm_ms_rr_find_assignment_element(
+    const uint8_t *message,
+    size_t length,
+    size_t offset,
+    AssignmentIei iei
+) {
+    while (offset < length) {
+        size_t size;
+
+        if (message[offset] & IEI_ONE_OCTET) {
+            if ((message[offset] & IEI_TYPE_1_MASK) == iei)
+                return &message[offset];
+            offset++;
+            continue;
+        }
+        switch (message[offset]) {
+            case ASSIGNMENT_CHANNEL_MODE:
+            case ASSIGNMENT_CHANNEL_MODE_2:
+            case ASSIGNMENT_CHANNEL_SET_2_MODE:
+            case ASSIGNMENT_CHANNEL_SET_3_MODE ... ASSIGNMENT_CHANNEL_SET_8_MODE:
+            case ASSIGNMENT_EXTENDED_TSC:
+            case ASSIGNMENT_EXTENDED_TSC_BEFORE_TIME:
+                size = 2;
+                break;
+            case ASSIGNMENT_STARTING_TIME:
+                size = 3;
+                break;
+            case ASSIGNMENT_CHANNEL_1_BEFORE_TIME:
+            case ASSIGNMENT_CHANNEL_2_BEFORE_TIME:
+            case ASSIGNMENT_CHANNEL_2:
+                size = 4;
+                break;
+            case ASSIGNMENT_FREQUENCY_SEQUENCE:
+                size = 10;
+                break;
+            case ASSIGNMENT_CELL_CHANNELS:
+                size = 17;
+                break;
+            default:
+                size = offset + 1 < length ? 2 + message[offset + 1] : 2;
+                break;
+        }
+        if (offset + size > length)
+            return NULL;
+        if (message[offset] == iei)
+            return &message[offset + 1];
+        offset += size;
+    }
+    return NULL;
+}
+
+/* 44.018 3.4.3.1: the main link starts over on the new channel. */
+static void gsm_ms_rr_change_channel(GSMMs *ms, const GSMMsL1ChannelDescription *channel) {
+    GSMMsRr *rr = &ms->rr;
+
+    rr->channel = *channel;
+    rr->radio_link_counter = rr->cell.radio_link_timeout;
+    gsm_ms_l1_change_channel(ms, channel);
+    gsm_ms_lapdm_reestablish(ms);
+    DEBUG_LOG(&ms->dbg, "RR: moved to %s on TS %u\n", gsm_ms_rr_get_channel_name(channel), channel->timeslot);
+}
+
+static void gsm_ms_rr_restore_channel(GSMMs *ms) {
+    const GSMMsRrOldChannel *old = &ms->rr.old_channel;
+
+    ms->l1.ms_power_level = old->ms_power_level;
+    ms->l1.is_ciphering = old->is_ciphering;
+    ms->l1.cipher = old->cipher;
+    gsm_ms_rr_change_channel(ms, &old->description);
+}
+
+/*
+ * 44.018 3.4.3.1: "start ciphering" is valid only after a Ciphering Mode Command, here in the "ciphered" mode too;
+ * false for an erroneous setting.
+ */
+static bool gsm_ms_rr_set_assigned_ciphering(GSMMs *ms, uint8_t setting) {
+    if ((setting & CIPHER_START) && !ms->rr.is_ciphering_ordered)
+        return false;
+    return gsm_ms_rr_set_ciphering(ms, setting);
+}
+
+/* 44.018 3.4.3. The starting time is not used: the mobile takes the new channel at once. */
+static void gsm_ms_rr_handle_assignment_command(GSMMs *ms, const uint8_t *message, size_t length) {
+    GSMMsRr *rr = &ms->rr;
+    GSMMsL1 *l1 = &ms->l1;
+    GSMMsL1ChannelDescription channel;
+
+    if (length < ASSIGNMENT_BYTES || rr->assignment != GSM_MS_RR_ASSIGNMENT_NONE)
+        return;
+    const uint8_t *mode =
+        gsm_ms_rr_find_assignment_element(message, length, ASSIGNMENT_BYTES, ASSIGNMENT_CHANNEL_MODE);
+    if (!gsm_ms_rr_decode_channel(&message[ASSIGNMENT_CHANNEL_DESCRIPTION], &channel) ||
+        (mode && *mode != CHANNEL_MODE_SIGNALLING)) {
+        DEBUG_LOG(&ms->dbg, "RR: assignment of an unsupported channel or mode\n");
+        gsm_ms_rr_send_cause(ms, GSM48_MT_RR_ASSIGNMENT_FAILURE, RR_CAUSE_MODE_UNACCEPTABLE);
+        return;
+    }
+
+    rr->old_channel = (GSMMsRrOldChannel) {
+        .description = rr->channel,
+        .ms_power_level = l1->ms_power_level,
+        .is_ciphering = l1->is_ciphering,
+        .cipher = l1->cipher,
+    };
+    const uint8_t *cipher =
+        gsm_ms_rr_find_assignment_element(message, length, ASSIGNMENT_BYTES, ASSIGNMENT_CIPHER_MODE);
+    if (cipher && !gsm_ms_rr_set_assigned_ciphering(ms, *cipher & IEI_TYPE_1_VALUE_MASK)) {
+        gsm_ms_rr_send_cause(ms, GSM48_MT_RR_ASSIGNMENT_FAILURE, RR_CAUSE_PROTOCOL_ERROR);
+        return;
+    }
+    l1->ms_power_level = message[ASSIGNMENT_POWER] & ASSIGNMENT_POWER_MASK;
+    rr->assignment = GSM_MS_RR_ASSIGNMENT_NEW_CHANNEL;
+    gsm_ms_rr_change_channel(ms, &channel);
+}
+
+/* 44.018 3.4.3.2 and 3.4.3.3: the main link is up on the new channel, or again on the old one after a failure. */
+static void gsm_ms_rr_finish_assignment(GSMMs *ms) {
+    bool is_failed = ms->rr.assignment == GSM_MS_RR_ASSIGNMENT_OLD_CHANNEL;
+
+    ms->rr.assignment = GSM_MS_RR_ASSIGNMENT_NONE;
+    if (is_failed) {
+        gsm_ms_rr_send_cause(ms, GSM48_MT_RR_ASSIGNMENT_FAILURE, RR_CAUSE_PROTOCOL_ERROR);
+    } else {
+        gsm_ms_rr_send_cause(ms, GSM48_MT_RR_ASSIGNMENT_COMPLETE, RR_CAUSE_NORMAL);
+    }
+}
+
+/* 44.018 3.4.6.1.3: the mobile acknowledges with the mode it has when it does not support the ordered one. */
+static void gsm_ms_rr_handle_mode_modify(GSMMs *ms, const uint8_t *message, size_t length) {
+    uint8_t answer[MODE_MODIFY_BYTES];
+
+    if (length < sizeof(answer))
+        return;
+    if (message[MODE_MODIFY_MODE] != CHANNEL_MODE_SIGNALLING)
+        DEBUG_LOG(&ms->dbg, "RR: unsupported channel mode %02x\n", message[MODE_MODIFY_MODE]);
+    memcpy(answer, message, sizeof(answer));
+    answer[RR_MESSAGE_TYPE] = GSM48_MT_RR_CHANNEL_MODE_MODIFY_ACKNOWLEDGE;
+    answer[MODE_MODIFY_MODE] = CHANNEL_MODE_SIGNALLING;
+    gsm_ms_lapdm_send(ms, GSM_MS_LAPDM_SAPI_0, answer, sizeof(answer));
+}
+
 static void gsm_ms_rr_handle_rr_message(GSMMs *ms, const uint8_t *message, size_t length) {
     switch (message[RR_MESSAGE_TYPE]) {
         case GSM48_MT_RR_CHANNEL_RELEASE:
@@ -793,6 +1011,12 @@ static void gsm_ms_rr_handle_rr_message(GSMMs *ms, const uint8_t *message, size_
         case GSM48_MT_RR_CLASSMARK_ENQUIRY:
             gsm_ms_rr_send_classmark(ms);
             break;
+        case GSM48_MT_RR_ASSIGNMENT_COMMAND:
+            gsm_ms_rr_handle_assignment_command(ms, message, length);
+            break;
+        case GSM48_MT_RR_CHANNEL_MODE_MODIFY:
+            gsm_ms_rr_handle_mode_modify(ms, message, length);
+            break;
         default:
             DEBUG_LOG(&ms->dbg, "RR: message type %02x ignored\n", message[RR_MESSAGE_TYPE]);
             break;
@@ -800,10 +1024,12 @@ static void gsm_ms_rr_handle_rr_message(GSMMs *ms, const uint8_t *message, size_
 }
 
 void gsm_ms_rr_handle_l2_established(GSMMs *ms, GSMMsLapdmSapi sapi) {
-    if (sapi == GSM_MS_LAPDM_SAPI_0) {
-        gsm_ms_mm_handle_established(ms);
-    } else {
+    if (sapi == GSM_MS_LAPDM_SAPI_3) {
         gsm_ms_sms_handle_link(ms);
+    } else if (ms->rr.assignment != GSM_MS_RR_ASSIGNMENT_NONE) {
+        gsm_ms_rr_finish_assignment(ms);
+    } else {
+        gsm_ms_mm_handle_established(ms);
     }
 }
 
@@ -830,8 +1056,13 @@ void gsm_ms_rr_handle_l2_data(GSMMs *ms, GSMMsLapdmSapi sapi, const uint8_t *mes
 }
 
 void gsm_ms_rr_handle_l2_released(GSMMs *ms, GSMMsLapdmSapi sapi) {
-    if (sapi == GSM_MS_LAPDM_SAPI_0 && ms->rr.state == GSM_MS_RR_DEDICATED && !timer_pending(ms->rr.timer))
+    if (sapi != GSM_MS_LAPDM_SAPI_0 || ms->rr.state != GSM_MS_RR_DEDICATED)
+        return;
+    if (ms->rr.assignment != GSM_MS_RR_ASSIGNMENT_NONE) {
+        gsm_ms_rr_handle_l2_error(ms, sapi);
+    } else if (!timer_pending(ms->rr.timer)) {
         gsm_ms_rr_set_timer(ms, T3110_NS);
+    }
 }
 
 /* 44.018 3.4.13.3: an upper layer that gives up on the network aborts the RR connection locally. */
@@ -840,11 +1071,20 @@ void gsm_ms_rr_abort(GSMMs *ms) {
         gsm_ms_rr_leave_dedicated(ms);
 }
 
-/* 44.018 3.4.13.2: a main link failure ends the dedicated mode at once; a SAPI 3 failure ends the short message. */
+/*
+ * 44.018 3.4.3.3 and 3.4.13.2: without a main link on the assigned channel the mobile goes back to the old one; any
+ * other main link failure ends the dedicated mode at once. A SAPI 3 failure ends the short message.
+ */
 void gsm_ms_rr_handle_l2_error(GSMMs *ms, GSMMsLapdmSapi sapi) {
+    GSMMsRr *rr = &ms->rr;
+
     if (sapi == GSM_MS_LAPDM_SAPI_3) {
         gsm_ms_sms_handle_link_error(ms);
-    } else if (ms->rr.state == GSM_MS_RR_DEDICATED) {
+    } else if (rr->assignment == GSM_MS_RR_ASSIGNMENT_NEW_CHANNEL) {
+        DEBUG_LOG(&ms->dbg, "RR: no main link on the assigned channel\n");
+        rr->assignment = GSM_MS_RR_ASSIGNMENT_OLD_CHANNEL;
+        gsm_ms_rr_restore_channel(ms);
+    } else if (rr->state == GSM_MS_RR_DEDICATED) {
         DEBUG_LOG(&ms->dbg, "RR: main link failure\n");
         gsm_ms_rr_leave_dedicated(ms);
     }

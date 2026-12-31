@@ -13,6 +13,7 @@ system_ss.add(when: 'CONFIG_GSM_MS', if_true: files(
   'ms/l1/l1-ccch.c',
   'ms/l1/l1-rach.c',
   'ms/l1/l1-ded.c',
+  'ms/l1/l1-tch.c',
   'ms/l1/l1-pdch.c',
   'ms/l2/lapdm.c',
   'ms/rr/rr.c',

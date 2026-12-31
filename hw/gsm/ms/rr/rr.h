@@ -11,8 +11,10 @@ typedef struct GSMMsRr GSMMsRr;
 typedef struct GSMMsRrCell GSMMsRrCell;
 typedef struct GSMMsRrFound GSMMsRrFound;
 typedef struct GSMMsRrWait GSMMsRrWait;
+typedef struct GSMMsRrOldChannel GSMMsRrOldChannel;
 typedef enum GSMMsRrState GSMMsRrState;
 typedef enum GSMMsRrCause GSMMsRrCause;
+typedef enum GSMMsRrAssignment GSMMsRrAssignment;
 
 #define GSM_MS_RR_RACH_HISTORY 3
 #define GSM_MS_RR_FOUND_MAX GSM_MS_PLMNS_MAX
@@ -32,6 +34,13 @@ enum GSMMsRrCause {
     GSM_MS_RR_CAUSE_PAGING_RESPONSE,
     GSM_MS_RR_CAUSE_OTHER_SDCCH,
     GSM_MS_RR_CAUSE_PACKET_ACCESS,
+};
+
+/* 44.018 3.4.3: a change of the dedicated channel, up to the main link on the new one or back on the old one. */
+enum GSMMsRrAssignment {
+    GSM_MS_RR_ASSIGNMENT_NONE,
+    GSM_MS_RR_ASSIGNMENT_NEW_CHANNEL,
+    GSM_MS_RR_ASSIGNMENT_OLD_CHANNEL,
 };
 
 /*
@@ -75,6 +84,14 @@ struct GSMMsRrWait {
     uint16_t arfcn;
 };
 
+/* 44.018 3.4.3.3: a dedicated channel with the operational parameters it had before an assignment. */
+struct GSMMsRrOldChannel {
+    GSMMsL1ChannelDescription description;
+    uint8_t ms_power_level;
+    bool is_ciphering;
+    GSMA5Algorithm cipher;
+};
+
 /*
  * GSMMsRr:
  * @ra: the random reference of the pending access burst.
@@ -86,6 +103,8 @@ struct GSMMsRrWait {
  * @is_camping: the search is over and the mobile synchronizes to the cell it picked.
  * @downlink_counter: DSC of 45.008 6.5 while camped.
  * @radio_link_counter: S of 45.008 5.2 in dedicated mode.
+ * @is_ciphering_ordered: a Ciphering Mode Command arrived on this RR connection.
+ * @old_channel: the channel to go back to when @assignment fails.
  * @is_rejected: an Immediate Assignment Reject answered the access; RR listens to the CCCH until T3126 or T3146
  * ends.
  * @t3122, @t3142: the wait of the last reject of an RR connection and of a packet access.
@@ -111,6 +130,9 @@ struct GSMMsRr {
     int downlink_counter;
     int radio_link_counter;
     GSMMsL1ChannelDescription channel;
+    bool is_ciphering_ordered;
+    GSMMsRrAssignment assignment;
+    GSMMsRrOldChannel old_channel;
     bool is_rejected;
     GSMMsRrWait t3122;
     GSMMsRrWait t3142;
