@@ -12,9 +12,34 @@
 /* Channel 0 takes 16 bytes for Y, 8 for U and 8 for V from the stream in turn, whatever the block size is. */
 #define PLANE_UNIT_PIXELS 16
 #define STREAM_BLOCK_PIXELS_MAX 16
-#define FIFO_DWORDS 16
-#define WATERMARK_OVERFLOW 11
+/* A smaller WATERMARK reads the FIFO without a pause, one above BURST_DWORDS in double bursts. */
+#define WATERMARK_BURSTS_MIN 4
+#define BURST_DWORDS 8
+#define CLOCK_TICKS 16
+#define BURST_PAUSE_TICKS (3 * CLOCK_TICKS)
+#define UNCHECKED_START_TICKS (5 * CLOCK_TICKS)
+/* The reader sees a dword of the camera this long after it is in the FIFO. */
+#define FIFO_LEVEL_DELAY_TICKS (3 * CLOCK_TICKS)
 #define DECIMATION_CODE_HALF 3
+
+typedef struct VipFifo VipFifo;
+
+/*
+ * A line on its way through the FIFO: arrivals has the time of every dword, now is the time of the reader, both in
+ * 1/CLOCK_TICKS of a system clock.
+ */
+struct VipFifo {
+    const uint8_t *line;
+    const uint32_t *arrivals;
+    uint32_t dwords;
+    uint32_t *ring;
+    uint32_t written;
+    uint32_t seen;
+    uint32_t read;
+    uint32_t now;
+    bool has_overflow;
+    GByteArray *stream;
+};
 
 static bool vip_is_routed_to_memory(W218xState *s) {
     uint32_t field = s->mm[W218X_VIP_FIELD_CNTL / 4];
@@ -280,31 +305,150 @@ static uint32_t vip_order_planes(W218xState *s, const uint8_t *line, uint8_t *st
     return vip_convert_line(s, line, stream, bytes, !is_shortened);
 }
 
-/*
- * Measured on a W2182: the FIFO overflows with a WATERMARK of 11 and more. From 12 on every 32 dwords of a line lose
- * the first 16, and 16 - WATERMARK stale dwords follow the rest. That they are the last ones is an assumption.
- */
-static uint32_t vip_overflow_fifo(W218xState *s, uint8_t *stream, uint32_t bytes) {
-    uint32_t watermark = s->mm[W218X_VIP_FIFO_CNTL / 4] & W218X_VIP_FIFO_CNTL_WATERMARK;
-    uint32_t dwords = bytes / DWORD_BYTES;
-    uint32_t kept = 0;
+/* The pixels of the camera that have arrived when the kept pixel is complete. */
+static uint32_t vip_count_source_pixels(W218xState *s, uint32_t kept_pixel) {
+    uint32_t period = vip_get_pixel_period(s);
+    uint32_t pixels = kept_pixel + (period ? kept_pixel / (period - 1) : 0) + 1;
 
-    if (watermark < WATERMARK_OVERFLOW || dwords < FIFO_DWORDS)
-        return bytes;
-    s->mm[W218X_VIP_FIFO_STATUS / 4] |= W218X_VIP_FIFO_STATUS_OVERFLOW;
-    if (watermark == WATERMARK_OVERFLOW)
-        return bytes;
+    return vip_is_line_halved(s) ? pixels * 2 : pixels;
+}
 
-    for (uint32_t first = 0; first < dwords; first += 2 * FIFO_DWORDS) {
-        uint32_t end = MIN(first + 2 * FIFO_DWORDS, dwords);
-        uint32_t source = end - first > FIFO_DWORDS ? first + FIFO_DWORDS : first;
-        uint32_t stale = end - first == 2 * FIFO_DWORDS ? FIFO_DWORDS - watermark : 0;
-        memmove(&stream[kept * DWORD_BYTES], &stream[source * DWORD_BYTES], (end - source) * DWORD_BYTES);
-        kept += end - source;
-        memmove(&stream[kept * DWORD_BYTES], &stream[(kept - stale) * DWORD_BYTES], stale * DWORD_BYTES);
-        kept += stale;
+static void vip_fifo_write_before(VipFifo *fifo, uint32_t time) {
+    while (fifo->written < fifo->dwords && fifo->arrivals[fifo->written] < time) {
+        fifo->ring[fifo->written % W218X_VIP_FIFO_DWORDS] = ldl_le_p(&fifo->line[fifo->written * DWORD_BYTES]);
+        fifo->written++;
     }
-    return kept * DWORD_BYTES;
+}
+
+static uint32_t vip_fifo_get_level(VipFifo *fifo) {
+    while (fifo->seen < fifo->dwords && fifo->arrivals[fifo->seen] < fifo->now)
+        fifo->seen++;
+    return fifo->seen > fifo->read ? fifo->seen - fifo->read : 0;
+}
+
+static void vip_fifo_output(VipFifo *fifo, uint32_t slot) {
+    uint8_t dword[DWORD_BYTES];
+
+    stl_le_p(dword, fifo->ring[slot % W218X_VIP_FIFO_DWORDS]);
+    g_byte_array_append(fifo->stream, dword, sizeof(dword));
+}
+
+/* The FIFO does not know that it is full: the reader misses the 16 dwords that the next ones replaced. */
+static void vip_fifo_check_overflow(VipFifo *fifo, uint32_t time) {
+    vip_fifo_write_before(fifo, time + 1);
+    uint32_t level = fifo->written > fifo->read ? fifo->written - fifo->read : 0;
+
+    if (level >= W218X_VIP_FIFO_DWORDS)
+        fifo->has_overflow = true;
+    if (level > W218X_VIP_FIFO_DWORDS)
+        fifo->read += W218X_VIP_FIFO_DWORDS;
+}
+
+static void vip_fifo_read(VipFifo *fifo, uint32_t dwords) {
+    for (uint32_t i = 0; i < dwords && fifo->read < fifo->dwords; i++) {
+        vip_fifo_output(fifo, fifo->read++);
+        fifo->now += CLOCK_TICKS;
+        vip_fifo_check_overflow(fifo, fifo->now + FIFO_LEVEL_DELAY_TICKS);
+    }
+}
+
+/* Reads a burst or several in a row; returns false at the end of the line. */
+static bool vip_fifo_read_bursts(VipFifo *fifo, uint32_t watermark, uint32_t burst_dwords) {
+    uint32_t dwords = 0;
+
+    while (true) {
+        vip_fifo_read(fifo, watermark);
+        dwords += watermark;
+        uint32_t level = vip_fifo_get_level(fifo);
+        if (fifo->read >= fifo->dwords)
+            return false;
+        if (dwords % burst_dwords == 0 && level < watermark)
+            return true;
+        if (fifo->seen == fifo->dwords)
+            return false;
+        if (level < watermark) {
+            uint32_t missing = burst_dwords - dwords % burst_dwords;
+            for (uint32_t i = 0; i < missing; i++)
+                vip_fifo_output(fifo, fifo->read - 1);
+            fifo->now += missing * CLOCK_TICKS;
+            return true;
+        }
+    }
+}
+
+/*
+ * Measured on a W2182: the FIFO holds WATERMARK dwords when a burst starts. A burst that finds fewer dwords than
+ * WATERMARK on the way repeats the last one. The end of a line sends the rest as it is.
+ */
+static void vip_fifo_pass_in_bursts(VipFifo *fifo, uint32_t watermark) {
+    uint32_t burst_dwords = watermark <= BURST_DWORDS ? BURST_DWORDS : 2 * BURST_DWORDS;
+    uint32_t line_end = fifo->arrivals[fifo->dwords - 1];
+    bool is_running = true;
+
+    while (is_running && fifo->read + watermark <= fifo->dwords) {
+        fifo->now = MAX(fifo->now, fifo->arrivals[fifo->read + watermark - 1]);
+        if (line_end < fifo->now)
+            break;
+        fifo->now += CLOCK_TICKS;
+        vip_fifo_check_overflow(fifo, fifo->now + CLOCK_TICKS + FIFO_LEVEL_DELAY_TICKS);
+        is_running = vip_fifo_read_bursts(fifo, watermark, burst_dwords);
+        fifo->now += BURST_PAUSE_TICKS;
+    }
+
+    vip_fifo_check_overflow(fifo, line_end);
+    while (fifo->read < fifo->dwords)
+        vip_fifo_output(fifo, fifo->read++);
+}
+
+/* Measured on a W2182: a reader that overtakes the camera sends the whole FIFO once more. */
+static void vip_fifo_pass_unchecked(VipFifo *fifo, uint32_t watermark) {
+    fifo->now = (watermark ? fifo->arrivals[watermark - 1] : 0) + UNCHECKED_START_TICKS;
+    while (fifo->read < fifo->dwords) {
+        vip_fifo_write_before(fifo, fifo->now + CLOCK_TICKS);
+        if (fifo->written > fifo->read) {
+            vip_fifo_output(fifo, fifo->read++);
+            fifo->now += CLOCK_TICKS;
+        } else {
+            for (uint32_t i = 0; i < W218X_VIP_FIFO_DWORDS; i++)
+                vip_fifo_output(fifo, fifo->read + i);
+            fifo->now += W218X_VIP_FIFO_DWORDS * CLOCK_TICKS;
+            fifo->has_overflow = true;
+        }
+    }
+}
+
+static void vip_pass_fifo(W218xState *s, const uint8_t *line, uint32_t bytes, GByteArray *stream) {
+    W218xVip *vip = &s->vip;
+    uint32_t watermark = s->mm[W218X_VIP_FIFO_CNTL / 4] & W218X_VIP_FIFO_CNTL_WATERMARK;
+    uint64_t system_hz = w218x_clock_get_system_hz(s);
+    uint32_t dwords = bytes / DWORD_BYTES;
+    bool is_reader_faster = system_hz * DWORD_BYTES >= vip->signals.pclk_hz;
+
+    if (dwords <= watermark || (watermark == BURST_DWORDS && is_reader_faster)) {
+        g_byte_array_append(stream, line, bytes);
+        return;
+    }
+
+    g_autofree uint32_t *arrivals = g_new(uint32_t, dwords);
+    for (uint32_t i = 0; i < dwords; i++) {
+        uint64_t pclks = vip_count_source_pixels(s, i * 2 + 1) * BYTES_PER_PIXEL;
+        arrivals[i] = (pclks * CLOCK_TICKS * system_hz + vip->signals.pclk_hz / 2) / vip->signals.pclk_hz;
+    }
+
+    VipFifo fifo = {
+        .line = line,
+        .arrivals = arrivals,
+        .dwords = dwords,
+        .ring = vip->fifo,
+        .stream = stream,
+    };
+    if (watermark < WATERMARK_BURSTS_MIN) {
+        vip_fifo_pass_unchecked(&fifo, watermark);
+    } else {
+        vip_fifo_pass_in_bursts(&fifo, watermark);
+    }
+    if (fifo.has_overflow)
+        s->mm[W218X_VIP_FIFO_STATUS / 4] |= W218X_VIP_FIFO_STATUS_OVERFLOW;
 }
 
 /*
@@ -328,17 +472,20 @@ static uint32_t vip_lose_odd_blocks(W218xState *s, uint8_t *stream, uint32_t byt
 }
 
 /* Measured on a W2182: BUF_MODE 0 keeps the byte order of the camera. */
-static uint32_t vip_read_line(W218xState *s, uint8_t *line, uint8_t *stream) {
+static void vip_read_line(W218xState *s, uint8_t *line, GByteArray *stream) {
     W218xVip *vip = &s->vip;
     size_t source_line = (size_t) (vip->first_line + vip->line) * vip->signals.active_width * BYTES_PER_PIXEL;
 
     memcpy(line, &vip->data[source_line + vip->first_byte], vip->line_bytes);
     vip_order_bytes(s, line, vip->line_bytes);
     uint32_t bytes = vip_decimate_line(s, line, vip->line_bytes);
-    if (s->mm[W218X_VIP_CAPTURE_CONF / 4] & W218X_VIP_CAPTURE_CONF_BUF_MODE)
-        return vip_order_planes(s, line, stream, bytes);
-    memcpy(stream, line, bytes);
-    return vip_overflow_fifo(s, stream, bytes);
+    if (s->mm[W218X_VIP_CAPTURE_CONF / 4] & W218X_VIP_CAPTURE_CONF_BUF_MODE) {
+        g_byte_array_set_size(stream, MAX(bytes, sizeof(vip->last_luma)));
+        g_byte_array_set_size(stream, vip_order_planes(s, line, stream->data, bytes));
+    } else {
+        g_byte_array_set_size(stream, 0);
+        vip_pass_fifo(s, line, bytes, stream);
+    }
 }
 
 /* Measured on a W2182: channel 0 has blocks of one line, and an even BLOCK_HSIZE does not change the frame. */
@@ -406,12 +553,14 @@ static void vip_finish_frame(W218xState *s) {
 static void vip_capture_lines(W218xState *s) {
     W218xVip *vip = &s->vip;
     g_autofree uint8_t *line = g_malloc0(vip->line_bytes);
-    g_autofree uint8_t *stream = g_malloc0(vip->line_bytes + sizeof(vip->last_luma));
+    g_autoptr(GByteArray) stream = g_byte_array_sized_new(vip->line_bytes + sizeof(vip->last_luma));
     uint32_t end_line = vip->line + vip->event_lines;
 
     for (; vip->line < end_line; vip->line++) {
-        if (!vip_is_dropped(vip->line, vip_get_line_period(s)))
-            vip_write_stream(s, stream, vip_lose_odd_blocks(s, stream, vip_read_line(s, line, stream)));
+        if (vip_is_dropped(vip->line, vip_get_line_period(s)))
+            continue;
+        vip_read_line(s, line, stream);
+        vip_write_stream(s, stream->data, vip_lose_odd_blocks(s, stream->data, stream->len));
     }
 }
 
@@ -603,6 +752,7 @@ void w218x_vip_reset(W218xState *s) {
     s->vip.is_frame_open = false;
     timer_del(&s->vip.line_timer);
     s->mm[W218X_VIP_FIFO_STATUS / 4] &= ~W218X_VIP_FIFO_STATUS_OVERFLOW;
+    memset(s->vip.fifo, 0, sizeof(s->vip.fifo));
     w218x_rtdma_reset(s, W218X_RTDMA_VIP);
 }
 

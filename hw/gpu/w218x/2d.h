@@ -154,6 +154,7 @@ struct W218x2d {
     int64_t units_left;
     int64_t latency_units;
     uint32_t pixel_units;
+    uint32_t padding_units;
     uint32_t host_data[W218X_2D_HOST_DATA_DWORDS];
     uint8_t host_data_count;
     uint32_t host_shifter;

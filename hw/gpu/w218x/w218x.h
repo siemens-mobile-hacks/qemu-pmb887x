@@ -33,6 +33,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(W218xState, W218X)
 #define W218X_COMMAND_FIFO_ENTRIES 16
 #define W218X_HOST_FIFO_ENTRIES 18
 #define W218X_I2C_FIFO_BYTES 16
+#define W218X_VIP_FIFO_DWORDS 16
 #define W218X_JPEG_BLOCK_SIZE 8
 #define W218X_JPEG_COEFFICIENTS 64
 #define W218X_JPEG_BURST_BYTES 16
@@ -671,6 +672,7 @@ struct W218xVip {
     uint32_t event_lines;
     uint32_t event_bytes;
     uint8_t last_luma[4];
+    uint32_t fifo[W218X_VIP_FIFO_DWORDS];
     uint32_t buffer;
     bool is_buffer_open;
     uint32_t written_bytes;

@@ -312,9 +312,19 @@ static uint32_t d2_get_pixel_units(W218xState *s, const W218x2dOperation *op) {
 
         return MAX(x_increment, W218X_2D_SCALE_ONE) + skipped_rows / 4;
     }
-    if (is_solid_fill && op->dst_bits == 16 && op->line_pixels > 1)
+    if (is_solid_fill && op->dst_bits == 16)
         return CLOCK_UNITS / 2;
     return CLOCK_UNITS;
+}
+
+/* Measured on a W2182: a 16 bpp row takes the time of whole dwords. */
+static uint32_t d2_count_padding_pixels(const W218x2dOperation *op) {
+    bool is_scaled = op->is_e2 && (op->e2_opcode == E2_SCALE_SRC2 || op->e2_opcode == E2_STRETCH_SRC2);
+
+    if (op->dst_bits != 16 || is_scaled || op->is_line || op->host_bits || !op->dst_step.pixel_x)
+        return 0;
+    int first_x = op->dst_step.pixel_x > 0 ? op->dst.x : op->dst.x - op->line_pixels + 1;
+    return (first_x & 1) + ((first_x + op->line_pixels) & 1);
 }
 
 /* Measured on a W2182: such operations never end. */
@@ -355,7 +365,9 @@ static void d2_start(W218xState *s, const W218x2dOperation *op) {
     d2->operation.path = d2_get_path(op);
     d2->is_running = true;
     d2->pixel_units = d2_get_pixel_units(s, op);
-    d2->latency_units = OPERATION_CLOCKS_MIN * CLOCK_UNITS - (int64_t) op->line_pixels * op->lines * d2->pixel_units;
+    d2->padding_units = d2_count_padding_pixels(op) * d2->pixel_units;
+    int64_t row_units = (int64_t) op->line_pixels * d2->pixel_units + d2->padding_units;
+    d2->latency_units = OPERATION_CLOCKS_MIN * CLOCK_UNITS - row_units * op->lines;
     d2->host_shifter_bits = 0;
     w218x_engine_update(s);
     if (!d2->is_hung)
@@ -600,6 +612,7 @@ void w218x_2d_run(W218xState *s, uint32_t clocks) {
             if (op->pixel == op->line_pixels) {
                 op->pixel = 0;
                 op->line++;
+                d2->units_left -= d2->padding_units;
             }
         }
     }
