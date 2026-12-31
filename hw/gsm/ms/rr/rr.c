@@ -74,8 +74,6 @@
 /* 44.018 9.1.5 and 9.1.6: Channel Mode Modify and its acknowledgement. */
 #define MODE_MODIFY_MODE 5
 #define MODE_MODIFY_BYTES 6
-/* 44.018 10.5.2.6: the only channel mode this stack has. */
-#define CHANNEL_MODE_SIGNALLING 0x00
 
 /* 24.007 11.2.1.1: an IEI with bit 8 set is a whole element of one octet; a type 1 value is in its low nibble. */
 #define IEI_ONE_OCTET 0x80
@@ -84,6 +82,7 @@
 
 typedef enum CipherAlgorithm CipherAlgorithm;
 typedef enum RrCause RrCause;
+typedef enum ChannelMode ChannelMode;
 typedef enum AssignmentIei AssignmentIei;
 
 /* 44.018 10.5.2.31: the RR causes this stack reports. */
@@ -91,6 +90,12 @@ enum RrCause {
     RR_CAUSE_NORMAL = 0x00,
     RR_CAUSE_MODE_UNACCEPTABLE = 0x09,
     RR_CAUSE_PROTOCOL_ERROR = 0x6F,
+};
+
+/* 44.018 10.5.2.6: the channel modes this stack has. */
+enum ChannelMode {
+    CHANNEL_MODE_SIGNALLING = 0x00,
+    CHANNEL_MODE_SPEECH_FULL_RATE_V1 = 0x01,
 };
 
 /* 44.018 9.1.2: the optional elements of an Assignment Command the stack reads or has to skip by their length. */
@@ -135,7 +140,8 @@ static const uint8_t RACH_S_COMBINED[] = { 41, 52, 58, 86, 115, 41, 52, 58, 86, 
 
 /*
  * 44.018 9.1.8 Table 9.1.8.1: Channel Request random references. Location updating takes 0000xxxx with NECI and
- * 000xxxxx without, other SDCCH procedures 0001xxxx with NECI and 111xxxxx without, and answer to paging 100xxxxx.
+ * 000xxxxx without, other SDCCH procedures 0001xxxx with NECI and 111xxxxx without, an originating call on a TCH/F
+ * 111xxxxx, and answer to paging 100xxxxx.
  */
 #define RA_LU_NECI 0x00
 #define RA_LU 0x00
@@ -425,6 +431,18 @@ static const char *gsm_ms_rr_get_channel_name(const GSMMsL1ChannelDescription *c
     return "no channel";
 }
 
+/* The owner hears of speech only when it starts or stops, not when an assignment moves it to another channel. */
+static void gsm_ms_rr_set_speech(GSMMs *ms, bool is_speech) {
+    GSMMsRr *rr = &ms->rr;
+
+    ms->l1.tch.is_speech = is_speech;
+    if (rr->is_speech == is_speech)
+        return;
+    rr->is_speech = is_speech;
+    DEBUG_LOG(&ms->dbg, "RR: speech %s\n", is_speech ? "on" : "off");
+    ms->ops->speech_channel(ms->opaque, is_speech);
+}
+
 static void gsm_ms_rr_enter_dedicated(GSMMs *ms, const uint8_t *description, uint8_t timing_advance) {
     GSMMsRr *rr = &ms->rr;
     GSMMsL1ChannelDescription channel;
@@ -644,6 +662,8 @@ static uint8_t gsm_ms_rr_random_reference(GSMMs *ms) {
             return RA_PAGING | (random & RA_RANDOM_5_BITS);
         case GSM_MS_RR_CAUSE_PACKET_ACCESS:
             return RA_ONE_PHASE_PACKET_ACCESS + random % RA_ONE_PHASE_RANDOM_VALUES;
+        case GSM_MS_RR_CAUSE_ORIGINATING_CALL:
+            return RA_OTHER | (random & RA_RANDOM_5_BITS);
         case GSM_MS_RR_CAUSE_OTHER_SDCCH:
             break;
     }
@@ -762,6 +782,7 @@ static void gsm_ms_rr_leave_dedicated(GSMMs *ms) {
     GSMMsRr *rr = &ms->rr;
 
     timer_del(rr->timer);
+    gsm_ms_rr_set_speech(ms, false);
     gsm_ms_lapdm_reset(ms);
     gsm_ms_l1_release(ms);
     rr->state = GSM_MS_RR_IDLE;
@@ -909,13 +930,23 @@ static const uint8_t *gsm_ms_rr_find_assignment_element(
     return NULL;
 }
 
+static ChannelMode gsm_ms_rr_get_channel_mode(const GSMMsRr *rr) {
+    return rr->is_speech ? CHANNEL_MODE_SPEECH_FULL_RATE_V1 : CHANNEL_MODE_SIGNALLING;
+}
+
+static bool gsm_ms_rr_is_mode_supported(const GSMMsL1ChannelDescription *channel, uint8_t mode) {
+    return mode == CHANNEL_MODE_SIGNALLING ||
+        (mode == CHANNEL_MODE_SPEECH_FULL_RATE_V1 && channel->channel == GSM_MS_L1_TCH_F);
+}
+
 /* 44.018 3.4.3.1: the main link starts over on the new channel. */
-static void gsm_ms_rr_change_channel(GSMMs *ms, const GSMMsL1ChannelDescription *channel) {
+static void gsm_ms_rr_change_channel(GSMMs *ms, const GSMMsL1ChannelDescription *channel, bool is_speech) {
     GSMMsRr *rr = &ms->rr;
 
     rr->channel = *channel;
     rr->radio_link_counter = rr->cell.radio_link_timeout;
     gsm_ms_l1_change_channel(ms, channel);
+    gsm_ms_rr_set_speech(ms, is_speech);
     gsm_ms_lapdm_reestablish(ms);
     DEBUG_LOG(&ms->dbg, "RR: moved to %s on TS %u\n", gsm_ms_rr_get_channel_name(channel), channel->timeslot);
 }
@@ -926,7 +957,7 @@ static void gsm_ms_rr_restore_channel(GSMMs *ms) {
     ms->l1.ms_power_level = old->ms_power_level;
     ms->l1.is_ciphering = old->is_ciphering;
     ms->l1.cipher = old->cipher;
-    gsm_ms_rr_change_channel(ms, &old->description);
+    gsm_ms_rr_change_channel(ms, &old->description, old->is_speech);
 }
 
 /*
@@ -939,7 +970,10 @@ static bool gsm_ms_rr_set_assigned_ciphering(GSMMs *ms, uint8_t setting) {
     return gsm_ms_rr_set_ciphering(ms, setting);
 }
 
-/* 44.018 3.4.3. The starting time is not used: the mobile takes the new channel at once. */
+/*
+ * 44.018 3.4.3. The starting time is not used: the mobile takes the new channel at once. 9.1.2.1: without a Mode of the
+ * First Channel the mode stays.
+ */
 static void gsm_ms_rr_handle_assignment_command(GSMMs *ms, const uint8_t *message, size_t length) {
     GSMMsRr *rr = &ms->rr;
     GSMMsL1 *l1 = &ms->l1;
@@ -947,10 +981,11 @@ static void gsm_ms_rr_handle_assignment_command(GSMMs *ms, const uint8_t *messag
 
     if (length < ASSIGNMENT_BYTES || rr->assignment != GSM_MS_RR_ASSIGNMENT_NONE)
         return;
-    const uint8_t *mode =
+    const uint8_t *assigned_mode =
         gsm_ms_rr_find_assignment_element(message, length, ASSIGNMENT_BYTES, ASSIGNMENT_CHANNEL_MODE);
+    uint8_t mode = assigned_mode ? *assigned_mode : gsm_ms_rr_get_channel_mode(rr);
     if (!gsm_ms_rr_decode_channel(&message[ASSIGNMENT_CHANNEL_DESCRIPTION], &channel) ||
-        (mode && *mode != CHANNEL_MODE_SIGNALLING)) {
+        !gsm_ms_rr_is_mode_supported(&channel, mode)) {
         DEBUG_LOG(&ms->dbg, "RR: assignment of an unsupported channel or mode\n");
         gsm_ms_rr_send_cause(ms, GSM48_MT_RR_ASSIGNMENT_FAILURE, RR_CAUSE_MODE_UNACCEPTABLE);
         return;
@@ -958,6 +993,7 @@ static void gsm_ms_rr_handle_assignment_command(GSMMs *ms, const uint8_t *messag
 
     rr->old_channel = (GSMMsRrOldChannel) {
         .description = rr->channel,
+        .is_speech = rr->is_speech,
         .ms_power_level = l1->ms_power_level,
         .is_ciphering = l1->is_ciphering,
         .cipher = l1->cipher,
@@ -970,7 +1006,7 @@ static void gsm_ms_rr_handle_assignment_command(GSMMs *ms, const uint8_t *messag
     }
     l1->ms_power_level = message[ASSIGNMENT_POWER] & ASSIGNMENT_POWER_MASK;
     rr->assignment = GSM_MS_RR_ASSIGNMENT_NEW_CHANNEL;
-    gsm_ms_rr_change_channel(ms, &channel);
+    gsm_ms_rr_change_channel(ms, &channel, mode == CHANNEL_MODE_SPEECH_FULL_RATE_V1);
 }
 
 /* 44.018 3.4.3.2 and 3.4.3.3: the main link is up on the new channel, or again on the old one after a failure. */
@@ -983,20 +1019,28 @@ static void gsm_ms_rr_finish_assignment(GSMMs *ms) {
     } else {
         gsm_ms_rr_send_cause(ms, GSM48_MT_RR_ASSIGNMENT_COMPLETE, RR_CAUSE_NORMAL);
     }
+    if (ms->rr.is_speech)
+        gsm_ms_cc_handle_speech_channel(ms);
 }
 
 /* 44.018 3.4.6.1.3: the mobile acknowledges with the mode it has when it does not support the ordered one. */
 static void gsm_ms_rr_handle_mode_modify(GSMMs *ms, const uint8_t *message, size_t length) {
+    GSMMsRr *rr = &ms->rr;
     uint8_t answer[MODE_MODIFY_BYTES];
 
     if (length < sizeof(answer))
         return;
-    if (message[MODE_MODIFY_MODE] != CHANNEL_MODE_SIGNALLING)
+    if (gsm_ms_rr_is_mode_supported(&rr->channel, message[MODE_MODIFY_MODE])) {
+        gsm_ms_rr_set_speech(ms, message[MODE_MODIFY_MODE] == CHANNEL_MODE_SPEECH_FULL_RATE_V1);
+    } else {
         DEBUG_LOG(&ms->dbg, "RR: unsupported channel mode %02x\n", message[MODE_MODIFY_MODE]);
+    }
     memcpy(answer, message, sizeof(answer));
     answer[RR_MESSAGE_TYPE] = GSM48_MT_RR_CHANNEL_MODE_MODIFY_ACKNOWLEDGE;
-    answer[MODE_MODIFY_MODE] = CHANNEL_MODE_SIGNALLING;
+    answer[MODE_MODIFY_MODE] = gsm_ms_rr_get_channel_mode(rr);
     gsm_ms_lapdm_send(ms, GSM_MS_LAPDM_SAPI_0, answer, sizeof(answer));
+    if (rr->is_speech)
+        gsm_ms_cc_handle_speech_channel(ms);
 }
 
 static void gsm_ms_rr_handle_rr_message(GSMMs *ms, const uint8_t *message, size_t length) {
@@ -1048,6 +1092,9 @@ void gsm_ms_rr_handle_l2_data(GSMMs *ms, GSMMsLapdmSapi sapi, const uint8_t *mes
             break;
         case GSM48_PD_SS:
             gsm_ms_ss_handle_data(ms, message, length);
+            break;
+        case GSM48_PD_CC:
+            gsm_ms_cc_handle_data(ms, message, length);
             break;
         default:
             gsm_ms_mm_handle_data(ms, message, length);
@@ -1158,5 +1205,6 @@ void gsm_ms_rr_start(GSMMs *ms) {
 
 void gsm_ms_rr_stop(GSMMs *ms) {
     timer_del(ms->rr.timer);
+    gsm_ms_rr_set_speech(ms, false);
     ms->rr.state = GSM_MS_RR_NULL;
 }

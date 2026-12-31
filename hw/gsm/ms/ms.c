@@ -13,6 +13,7 @@ GSMMs *gsm_ms_new(GSMNetwork *network, const DebugChannel *parent_dbg, const GSM
     gsm_ms_rr_init(ms);
     gsm_ms_mm_init(ms);
     gsm_ms_sms_init(ms);
+    gsm_ms_cc_init(ms);
     gsm_ms_rlcmac_init(ms);
     gsm_ms_gmm_init(ms);
     gsm_ms_sm_init(ms);
@@ -23,6 +24,7 @@ void gsm_ms_free(GSMMs *ms) {
     gsm_ms_sm_finalize(ms);
     gsm_ms_gmm_finalize(ms);
     gsm_ms_rlcmac_finalize(ms);
+    gsm_ms_cc_finalize(ms);
     gsm_ms_sms_finalize(ms);
     gsm_ms_mm_finalize(ms);
     gsm_ms_rr_finalize(ms);
@@ -61,6 +63,7 @@ void gsm_ms_stop(GSMMs *ms) {
     gsm_ms_mm_stop(ms);
     gsm_ms_sms_stop(ms);
     gsm_ms_ss_stop(ms);
+    gsm_ms_cc_stop(ms);
     gsm_ms_sm_reset(ms);
     gsm_ms_gmm_reset(ms);
     gsm_ms_rlcmac_reset(ms);

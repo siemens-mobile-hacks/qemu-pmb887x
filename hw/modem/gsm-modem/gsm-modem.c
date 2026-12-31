@@ -256,6 +256,7 @@ static const GsmModemCommand *gsm_modem_lookup(GsmModem *s, const char *name) {
         { gsm_modem_phonebook_commands, gsm_modem_phonebook_commands_count },
         { gsm_modem_sms_commands, gsm_modem_sms_commands_count },
         { gsm_modem_call_commands, gsm_modem_call_commands_count },
+        { gsm_modem_voice_commands, gsm_modem_voice_commands_count },
         { gsm_modem_gprs_commands, gsm_modem_gprs_commands_count },
     };
 
@@ -313,6 +314,7 @@ void gsm_modem_reset_channel_settings(GsmModemChannel *channel) {
     channel->cops_format = 0;
     memset(channel->presentation, 0, sizeof(channel->presentation));
     memset(channel->cmer, 0, sizeof(channel->cmer));
+    channel->is_cring = false;
     channel->is_aoc_reporting = false;
     channel->is_call_meter_warning = false;
     channel->is_emergency_reporting = false;
@@ -438,10 +440,12 @@ static void gsm_modem_reset(void *opaque) {
     s->is_radio_on = false;
     s->is_sim_stop_pending = false;
     gsm_modem_gprs_hang_up(s);
+    gsm_modem_voice_reset(s);
     if (s->ms) {
         gsm_ms_stop(s->ms);
         gsm_ms_select_plmn(s->ms, NULL);
     }
+    s->call_cause = 0;
     s->functionality = 1;
     s->is_reported_registered = false;
     s->reported_registration = GSM_MS_REGISTRATION_IDLE;
@@ -493,6 +497,7 @@ static void gsm_modem_init(Object *obj) {
         at_server_init(&s->channels[i].at, &gsm_modem_at_ops, &s->channels[i]);
     }
     gsm_modem_gprs_init(s);
+    gsm_modem_voice_init(s);
     s->mo_sms_service = GSM_MODEM_MO_SMS_SERVICE;
     s->vendor_phonebooks = g_new0(GsmModemPhonebook, GSM_MODEM_GET_CLASS(s)->vendor_phonebooks_count);
 }
@@ -524,6 +529,7 @@ static void gsm_modem_finalize(Object *obj) {
     g_free(s->vendor_phonebooks);
     sim_access_finalize(&s->sim);
     gsm_modem_gprs_finalize(s);
+    gsm_modem_voice_finalize(s);
     for (int i = 0; i < CMUX_DLCIS; i++)
         at_server_finalize(&s->channels[i].at);
 }

@@ -56,39 +56,17 @@ enum GsmCusdStatus {
 /* R75 AT+CBST: the data rates of the asynchronous modem bearer, non-transparent. */
 static const uint8_t gsm_cbst_speeds[] = { 0, 4, 6, 7, 14, 68, 70, 71, 75 };
 
-/*
- * 3GPP TS 27.007 sections 7.13, 7.14 and C.2.11 (+VTS), R75 AT+CMUT: holding, transfer, DTMF and muting act on a
- * call, and there is none without the network.
- */
-static AtResult coroutine_fn gsm_handle_chld(GsmModemChannel *_channel, const AtCommand *command, GString *response) {
-    if (command->form != AT_FORM_TEST)
-        return at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
-    g_string_append(response, "+CHLD: (0,1,1x,2,2x,3,4)\r\n");
-    return at_ok();
-}
-
+/* 3GPP TS 27.007 section 7.14: the stack does not deflect calls. */
 static AtResult coroutine_fn gsm_handle_ctfr(GsmModemChannel *_channel, const AtCommand *command, GString *_response) {
     return command->form == AT_FORM_TEST ? at_ok() : at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
 }
 
+/* 3GPP TS 27.007 section C.2.11: the stack sends no DTMF. */
 static AtResult coroutine_fn gsm_handle_vts(GsmModemChannel *_channel, const AtCommand *command, GString *response) {
     if (command->form != AT_FORM_TEST)
         return at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
     g_string_append(response, "+VTS: (0-9,#,*,A-D),(1-255)\r\n");
     return at_ok();
-}
-
-static AtResult coroutine_fn gsm_handle_cmut(GsmModemChannel *_channel, const AtCommand *command, GString *response) {
-    switch (command->form) {
-        case AT_FORM_TEST:
-            g_string_append(response, "+CMUT: (0,1)\r\n");
-            return at_ok();
-        case AT_FORM_READ:
-            g_string_append(response, "+CMUT: 0\r\n");
-            return at_ok();
-        default:
-            return at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
-    }
 }
 
 static bool gsm_modem_is_cbst_speed(long speed) {
@@ -323,10 +301,8 @@ static AtResult coroutine_fn gsm_handle_cusd(GsmModemChannel *channel, const AtC
 }
 
 const GsmModemCommand gsm_modem_call_commands[] = {
-    { "+CHLD", gsm_handle_chld },
     { "+CTFR", gsm_handle_ctfr },
     { "+VTS", gsm_handle_vts },
-    { "+CMUT", gsm_handle_cmut },
     { "+CBST", gsm_handle_cbst, true },
     { "+FCLASS", gsm_handle_fclass, true },
     { "+CHSD", gsm_handle_hscsd, true },

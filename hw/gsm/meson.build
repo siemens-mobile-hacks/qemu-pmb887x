@@ -23,6 +23,7 @@ system_ss.add(when: 'CONFIG_GSM_MS', if_true: files(
   'ms/sms/sms-cp.c',
   'ms/sms/sms-rp.c',
   'ms/ss/ss.c',
+  'ms/cc/cc.c',
   'ms/gprs/rlcmac.c',
   'ms/gprs/llc.c',
   'ms/gprs/sndcp.c',

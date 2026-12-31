@@ -491,11 +491,17 @@ static bool gsm_ms_lapdm_transmit_dcch(GSMMs *ms, uint8_t *frame, size_t length)
         gsm_ms_lapdm_transmit_link(ms, second, frame, length);
 }
 
-/* 44.006 8.4.2.3: with nothing to send the mobile sends a fill frame, a UI command on SAPI 0 without information. */
-void gsm_ms_lapdm_transmit(GSMMs *ms, bool is_sacch, uint8_t *frame, size_t length) {
+/*
+ * 44.006 8.4.2.3: with nothing to send the mobile sends a fill frame, a UI command on SAPI 0 without information;
+ * returns false for it, as speech may take its place.
+ */
+bool gsm_ms_lapdm_transmit(GSMMs *ms, bool is_sacch, uint8_t *frame, size_t length) {
     if (is_sacch) {
         gsm_ms_lapdm_transmit_sacch(ms, frame, length);
-    } else if (!gsm_ms_lapdm_transmit_dcch(ms, frame, length)) {
-        gsm_ms_lapdm_put_frame(frame, length, GSM_MS_LAPDM_SAPI_0, true, LAPDM_UI, NULL, 0, false);
+        return true;
     }
+    if (gsm_ms_lapdm_transmit_dcch(ms, frame, length))
+        return true;
+    gsm_ms_lapdm_put_frame(frame, length, GSM_MS_LAPDM_SAPI_0, true, LAPDM_UI, NULL, 0, false);
+    return false;
 }

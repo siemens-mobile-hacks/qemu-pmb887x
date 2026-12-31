@@ -86,4 +86,4 @@ void gsm_ms_lapdm_release(GSMMs *ms, GSMMsLapdmSapi sapi);
 bool gsm_ms_lapdm_is_established(GSMMs *ms, GSMMsLapdmSapi sapi);
 
 void gsm_ms_lapdm_receive(GSMMs *ms, bool is_sacch, const uint8_t *frame, size_t length);
-void gsm_ms_lapdm_transmit(GSMMs *ms, bool is_sacch, uint8_t *frame, size_t length);
+bool gsm_ms_lapdm_transmit(GSMMs *ms, bool is_sacch, uint8_t *frame, size_t length);

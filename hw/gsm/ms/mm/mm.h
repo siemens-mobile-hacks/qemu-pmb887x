@@ -27,9 +27,10 @@ enum GSMMsMmState {
 enum GSMMsCmService {
     GSM_MS_CM_SMS,
     GSM_MS_CM_SS,
+    GSM_MS_CM_CC,
 };
 
-#define GSM_MS_CM_SERVICES (GSM_MS_CM_SS + 1)
+#define GSM_MS_CM_SERVICES (GSM_MS_CM_CC + 1)
 
 /*
  * GSMMsMm:
@@ -85,6 +86,8 @@ void gsm_ms_mm_start(GSMMs *ms);
 void gsm_ms_mm_stop(GSMMs *ms);
 void gsm_ms_mm_detach(GSMMs *ms);
 void gsm_ms_mm_request_connection(GSMMs *ms, GSMMsCmService service);
+void gsm_ms_mm_accept_connection(GSMMs *ms, GSMMsCmService service);
+void gsm_ms_mm_abort_connection(GSMMs *ms, GSMMsCmService service);
 void gsm_ms_mm_release_connection(GSMMs *ms, GSMMsCmService service);
 int gsm_ms_mm_rank_cell(GSMMs *ms, const uint8_t *lai);
 bool gsm_ms_mm_is_forbidden_plmn(GSMMs *ms, const uint8_t *plmn);

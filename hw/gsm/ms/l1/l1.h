@@ -65,10 +65,12 @@ struct GSMMsL1Block {
 
 /*
  * GSMMsL1Tch: the traffic bursts of a TCH/F, numbered over the hyperframe without the SACCH and idle frames.
+ * @is_speech: the channel mode is speech full rate version 1, otherwise signalling only.
  * @rx: the last bursts received, each at its number modulo GSM_TCH_BLOCK_BURSTS; @next_rx is the next one due.
  * @tx: the bursts to send, in the same places, once a block was started (@has_tx) at burst @tx_start.
  */
 struct GSMMsL1Tch {
+    bool is_speech;
     uint32_t next_rx;
     uint8_t rx[GSM_TCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS];
     bool has_tx;

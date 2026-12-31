@@ -13,6 +13,8 @@ extern const GsmModemCommand gsm_modem_sms_commands[];
 extern const size_t gsm_modem_sms_commands_count;
 extern const GsmModemCommand gsm_modem_call_commands[];
 extern const size_t gsm_modem_call_commands_count;
+extern const GsmModemCommand gsm_modem_voice_commands[];
+extern const size_t gsm_modem_voice_commands_count;
 extern const GsmModemCommand gsm_modem_gprs_commands[];
 extern const size_t gsm_modem_gprs_commands_count;
 
@@ -49,6 +51,12 @@ AtResult coroutine_fn gsm_modem_gprs_handle_hook(
     const AtCommand *command,
     GString *response
 );
+void gsm_modem_voice_init(GsmModem *s);
+void gsm_modem_voice_finalize(GsmModem *s);
+void gsm_modem_voice_reset(GsmModem *s);
+void gsm_modem_voice_handle_call(void *opaque, const GSMMsCall *call);
+void gsm_modem_voice_handle_channel(void *opaque, bool is_on);
+void gsm_modem_voice_handle_requested(void *opaque, GSMFrFrame *frame);
 void gsm_modem_gprs_init(GsmModem *s);
 void gsm_modem_gprs_finalize(GsmModem *s);
 void gsm_modem_gprs_hang_up(GsmModem *s);

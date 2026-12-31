@@ -32,6 +32,7 @@ enum GSMMsRrState {
 enum GSMMsRrCause {
     GSM_MS_RR_CAUSE_LOCATION_UPDATING,
     GSM_MS_RR_CAUSE_PAGING_RESPONSE,
+    GSM_MS_RR_CAUSE_ORIGINATING_CALL,
     GSM_MS_RR_CAUSE_OTHER_SDCCH,
     GSM_MS_RR_CAUSE_PACKET_ACCESS,
 };
@@ -87,6 +88,7 @@ struct GSMMsRrWait {
 /* 44.018 3.4.3.3: a dedicated channel with the operational parameters it had before an assignment. */
 struct GSMMsRrOldChannel {
     GSMMsL1ChannelDescription description;
+    bool is_speech;
     uint8_t ms_power_level;
     bool is_ciphering;
     GSMA5Algorithm cipher;
@@ -103,6 +105,7 @@ struct GSMMsRrOldChannel {
  * @is_camping: the search is over and the mobile synchronizes to the cell it picked.
  * @downlink_counter: DSC of 45.008 6.5 while camped.
  * @radio_link_counter: S of 45.008 5.2 in dedicated mode.
+ * @is_speech: the mode of @channel is speech full rate version 1, otherwise signalling only.
  * @is_ciphering_ordered: a Ciphering Mode Command arrived on this RR connection.
  * @old_channel: the channel to go back to when @assignment fails.
  * @is_rejected: an Immediate Assignment Reject answered the access; RR listens to the CCCH until T3126 or T3146
@@ -130,6 +133,7 @@ struct GSMMsRr {
     int downlink_counter;
     int radio_link_counter;
     GSMMsL1ChannelDescription channel;
+    bool is_speech;
     bool is_ciphering_ordered;
     GSMMsRrAssignment assignment;
     GSMMsRrOldChannel old_channel;

@@ -187,15 +187,6 @@ static AtResult coroutine_fn gsm_handle_accepted(
     return at_ok();
 }
 
-/* ITU-T V.250 sections 6.3.1 and 6.3.5: without the network there is no call to set up or answer. */
-static AtResult coroutine_fn gsm_handle_no_call(
-    GsmModemChannel *_channel,
-    const AtCommand *_command,
-    GString *_response
-) {
-    return (AtResult) { AT_RESULT_NO_CARRIER, 0 };
-}
-
 static AtResult coroutine_fn gsm_handle_cscs(GsmModemChannel *channel, const AtCommand *command, GString *response) {
     AtArgs args;
     enum Charset charset;
@@ -292,12 +283,6 @@ static AtResult coroutine_fn gsm_handle_cfun(GsmModemChannel *channel, const AtC
             gsm_modem_finish_sim_stop(s);
             return at_ok();
     }
-}
-
-/* 3GPP TS 27.007 section 8.1: 0 ready; no call can be in progress without the network. */
-static AtResult coroutine_fn gsm_handle_cpas(GsmModemChannel *_channel, const AtCommand *command, GString *response) {
-    g_string_append(response, command->form == AT_FORM_TEST ? "+CPAS: (0-5)\r\n" : "+CPAS: 0\r\n");
-    return at_ok();
 }
 
 static AtResult coroutine_fn gsm_handle_gcap(GsmModemChannel *_channel, const AtCommand *_command, GString *response) {
@@ -590,7 +575,7 @@ static AtResult coroutine_fn gsm_handle_cops(GsmModemChannel *channel, const AtC
     return at_ok();
 }
 
-/* 3GPP TS 27.007 section 8.9: the indicators the SX1 software asks for, with their current values. */
+/* 3GPP TS 27.007 section 8.9: the indicators with their current values. */
 static AtResult coroutine_fn gsm_handle_cind(GsmModemChannel *channel, const AtCommand *command, GString *response) {
     bool is_registered = gsm_modem_is_registered(channel->modem);
 
@@ -601,13 +586,17 @@ static AtResult coroutine_fn gsm_handle_cind(GsmModemChannel *channel, const AtC
         return at_ok();
     }
     if (command->form == AT_FORM_READ) {
-        g_string_append_printf(response, "+CIND: 4,%d,%d,0,0,0,0,0,0\r\n", is_registered ? 4 : 0, is_registered);
+        g_string_append_printf(response, "+CIND: 4,%d,%d,0,0,%d,0,0,0\r\n", is_registered ? 4 : 0, is_registered,
+            channel->modem->is_in_call);
         return at_ok();
     }
     return at_ok();
 }
 
-/* 3GPP TS 27.007 section 8.10: the TA keeps <mode>, <keyp>, <disp>, <ind> and <bfr>; there are no events to report. */
+/*
+ * 3GPP TS 27.007 section 8.10: the TA keeps <mode>, <keyp>, <disp>, <ind> and <bfr>; of the indicators it reports only
+ * the ones of a call.
+ */
 static AtResult coroutine_fn gsm_handle_cmer(GsmModemChannel *channel, const AtCommand *command, GString *response) {
     static const long maximums[ARRAY_SIZE(channel->cmer)] = { 3, 0, 0, 2, 1 };
     long values[ARRAY_SIZE(channel->cmer)];
@@ -634,17 +623,6 @@ static AtResult coroutine_fn gsm_handle_cmer(GsmModemChannel *channel, const AtC
     }
 }
 
-/* 3GPP TS 27.007 section 7.18: there are no calls without the network. */
-static AtResult coroutine_fn gsm_handle_clcc(GsmModemChannel *_channel, const AtCommand *_command, GString *_response) {
-    return at_ok();
-}
-
-static AtResult coroutine_fn gsm_handle_ceer(GsmModemChannel *_channel, const AtCommand *command, GString *response) {
-    if (command->form != AT_FORM_TEST)
-        g_string_append(response, "+CEER: \"No cause\"\r\n");
-    return at_ok();
-}
-
 /*
  * 3GPP TS 27.007 sections 7.6 to 7.12: the TA keeps the setting <n>; +CLIP, +CLIR, +COLP and +CSSN also report what
  * the network provisions, which is unknown (2) without the network.
@@ -655,20 +633,23 @@ static AtResult coroutine_fn gsm_handle_presentation(
     GString *response,
     enum GsmModemPresentation setting
 ) {
+    bool is_clir = setting == GSM_MODEM_CLIR;
     AtArgs args;
     long value;
 
     switch (command->form) {
         case AT_FORM_TEST:
-            g_string_append_printf(response, "%s: (0,1)\r\n", command->name);
+            g_string_append_printf(response, "%s: %s\r\n", command->name, is_clir ? "(0-2)" : "(0,1)");
             return at_ok();
         case AT_FORM_READ:
             g_string_append_printf(response, setting == GSM_MODEM_CCWA ? "%s: %u\r\n" : "%s: %u,2\r\n", command->name,
                 channel->presentation[setting]);
             return at_ok();
         default:
-            if (!at_args_parse(&args, command->args) || !at_args_get_optional_number(&args, 0, 0, 0, 1, &value))
+            if (!at_args_parse(&args, command->args) ||
+                !at_args_get_optional_number(&args, 0, 0, 0, is_clir ? GSM_MS_CLIR_SUPPRESSION : 1, &value)) {
                 return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
+            }
             channel->presentation[setting] = value;
             return at_ok();
     }
@@ -854,10 +835,7 @@ static AtResult coroutine_fn gsm_handle_cvib(GsmModemChannel *channel, const AtC
 
 const GsmModemCommand gsm_modem_general_commands[] = {
     { "", gsm_handle_accepted, true },
-    { "A", gsm_handle_no_call, true },
-    { "D", gsm_modem_gprs_handle_dial, true },
     { "O", gsm_modem_gprs_handle_online, true },
-    { "H", gsm_modem_gprs_handle_hook, true },
     { "I", gsm_handle_i, true },
     { "X", gsm_handle_accepted, true },
     { "L", gsm_handle_accepted, true },
@@ -881,12 +859,10 @@ const GsmModemCommand gsm_modem_general_commands[] = {
     { "+CMEE", gsm_handle_cmee, true },
     { "+CMUX", gsm_handle_cmux, true },
     { "+CFUN", gsm_handle_cfun, true },
-    { "+CPAS", gsm_handle_cpas, true },
     { "+IPR", gsm_handle_accepted, true },
     { "+ICF", gsm_handle_accepted, true },
     { "+IFC", gsm_handle_accepted, true },
     { "+CR", gsm_handle_accepted, true },
-    { "+CRC", gsm_handle_accepted, true },
     { "+CSQ", gsm_handle_csq, true },
     { "+CBC", gsm_handle_cbc, true },
     { "+CREG", gsm_handle_creg, true },
@@ -894,9 +870,6 @@ const GsmModemCommand gsm_modem_general_commands[] = {
     { "+COPN", gsm_handle_copn },
     { "+CIND", gsm_handle_cind, true },
     { "+CMER", gsm_handle_cmer, true },
-    { "+CLCC", gsm_handle_clcc },
-    { "+CHUP", gsm_handle_accepted },
-    { "+CEER", gsm_handle_ceer, true },
     { "+CLIP", gsm_handle_clip },
     { "+CLIR", gsm_handle_clir },
     { "+COLP", gsm_handle_colp },

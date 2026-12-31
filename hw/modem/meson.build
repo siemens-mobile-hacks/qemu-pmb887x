@@ -10,6 +10,7 @@ system_ss.add(when: 'CONFIG_GSM_MODEM', if_true: files(
   'gsm-modem/gsm-modem-phonebook.c',
   'gsm-modem/gsm-modem-sim.c',
   'gsm-modem/gsm-modem-sms.c',
+  'gsm-modem/gsm-modem-voice.c',
   'gsm-modem/ppp.c',
   'gsm-modem/sim-access.c',
   'gsm-modem/sim-host.c',

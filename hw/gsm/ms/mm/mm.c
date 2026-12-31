@@ -24,10 +24,14 @@
 #define TMSI_REALLOCATION_IDENTITY (TMSI_REALLOCATION_LAI + GSM48_LAI_BYTES)
 #define LU_REQUEST_TYPE_CKSN_SHIFT 4
 
-/* 24.008 10.5.3.3: the CM service types of short message service and of supplementary service activation. */
+/*
+ * 24.008 10.5.3.3: the CM service types of short message service, supplementary service activation and mobile
+ * originating call establishment.
+ */
 static const uint8_t CM_SERVICE_TYPES[GSM_MS_CM_SERVICES] = {
     [GSM_MS_CM_SMS] = 4,
     [GSM_MS_CM_SS] = 8,
+    [GSM_MS_CM_CC] = 1,
 };
 
 /* 24.008 Table 9.2.18: the information elements of MM Information; the time zone and time are TV, the rest TLV. */
@@ -345,6 +349,9 @@ static void gsm_ms_mm_notify_connection(GSMMs *ms, GSMMsCmService service, bool 
         case GSM_MS_CM_SS:
             gsm_ms_ss_handle_connection(ms, is_accepted);
             break;
+        case GSM_MS_CM_CC:
+            gsm_ms_cc_handle_connection(ms, is_accepted);
+            break;
     }
 }
 
@@ -470,7 +477,9 @@ void gsm_ms_mm_request_connection(GSMMs *ms, GSMMsCmService service) {
         mm->state = GSM_MS_MM_CONNECTING;
         mm->requested_service = service;
         mm->is_request_reusing = false;
-        gsm_ms_rr_establish(ms, GSM_MS_RR_CAUSE_OTHER_SDCCH, message, length);
+        GSMMsRrCause cause =
+            service == GSM_MS_CM_CC ? GSM_MS_RR_CAUSE_ORIGINATING_CALL : GSM_MS_RR_CAUSE_OTHER_SDCCH;
+        gsm_ms_rr_establish(ms, cause, message, length);
     } else {
         mm->pending_services |= BIT(service);
     }
@@ -480,6 +489,17 @@ void gsm_ms_mm_request_connection(GSMMs *ms, GSMMsCmService service) {
 void gsm_ms_mm_handle_ciphering(GSMMs *ms) {
     if (ms->mm.state == GSM_MS_MM_CONNECTING)
         gsm_ms_mm_end_connection(ms, true);
+}
+
+/* 24.008 4.5.1.3: the first CM message of the network on the RR connection is an MM connection. */
+void gsm_ms_mm_accept_connection(GSMMs *ms, GSMMsCmService service) {
+    GSMMsMm *mm = &ms->mm;
+
+    mm->connected_services |= BIT(service);
+    if (mm->state != GSM_MS_MM_REGISTERED)
+        return;
+    mm->state = GSM_MS_MM_CONNECTED;
+    timer_del(mm->connection_timer);
 }
 
 /* 24.008 4.5.3.1: a CM entity releases its MM connection once its transaction has ended. */
@@ -494,6 +514,18 @@ void gsm_ms_mm_release_connection(GSMMs *ms, GSMMsCmService service) {
         return;
     mm->state = GSM_MS_MM_REGISTERED;
     gsm_ms_mm_wait_release(ms);
+}
+
+/*
+ * 24.008 4.5.1.7: a CM entity gives up its accepted MM connection before its first message; beside another MM
+ * connection it is only released.
+ */
+void gsm_ms_mm_abort_connection(GSMMs *ms, GSMMsCmService service) {
+    uint8_t message[] = { GSM48_PD_MM, GSM48_MT_MM_CM_SERVICE_ABORT };
+
+    if (ms->mm.connected_services == BIT(service))
+        gsm_ms_rr_send(ms, message, sizeof(message));
+    gsm_ms_mm_release_connection(ms, service);
 }
 
 /*
@@ -547,6 +579,7 @@ void gsm_ms_mm_handle_released(GSMMs *ms) {
     mm->connected_services = 0;
     gsm_ms_sms_handle_released(ms);
     gsm_ms_ss_handle_released(ms);
+    gsm_ms_cc_handle_released(ms);
     switch (mm->state) {
         case GSM_MS_MM_DETACHING:
             if (!mm->is_detach_pending) {

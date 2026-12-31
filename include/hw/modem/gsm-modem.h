@@ -250,6 +250,7 @@ struct GsmModemChannel {
     uint8_t cops_format;
     uint8_t presentation[GSM_MODEM_PRESENTATION_COUNT];
     uint8_t cmer[5];
+    bool is_cring;
     bool is_aoc_reporting;
     bool is_call_meter_warning;
     bool is_emergency_reporting;
@@ -330,6 +331,16 @@ struct GsmModem {
     size_t terminal_profile_size;
     bool is_usat_active;
     uint8_t usat_dlci;
+
+    /* The channel that dialed or answered the call; it gets the result code when the call ends. */
+    GsmModemChannel *call_channel;
+    GsmModemWaiters call_waiters;
+    QEMUTimer ring_timer;
+    bool is_in_call;
+    bool is_hanging_up;
+    bool is_call_muted;
+    uint8_t call_cause;
+    GSMFrEncoder speech_encoder;
 
     GsmModemPdpContext pdp_contexts[GSM_MODEM_PDP_CONTEXTS];
     PppServer ppp;

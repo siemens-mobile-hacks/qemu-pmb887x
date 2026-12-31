@@ -3,11 +3,12 @@
 
 #include "qemu/debug-channel.h"
 #include "hw/gsm/a5.h"
+#include "hw/gsm/gsm-fr.h"
 #include "hw/gsm/gsm-network.h"
 #include "hw/gsm/gsm48.h"
 
 /*
- * GSMMs is the protocol stack of a mobile station from L1 up to MM, SMS and GPRS.
+ * GSMMs is the protocol stack of a mobile station from L1 up to MM, CC, SMS and GPRS.
  * It sends and receives bursts on a GSMNetwork in TDMA frames of
  * virtual time and reports to its owner, the terminal adapter, through
  * GSMMsOps. The owner keeps the SIM: it runs the authentication algorithm and
@@ -37,6 +38,11 @@ typedef enum GSMMsRegistration GSMMsRegistration;
 typedef enum GSMMsUpdateStatus GSMMsUpdateStatus;
 typedef enum GSMMsRpCause GSMMsRpCause;
 typedef enum GSMMsDomain GSMMsDomain;
+typedef struct GSMMsCall GSMMsCall;
+typedef struct GSMMsCallNumber GSMMsCallNumber;
+typedef enum GSMMsCallState GSMMsCallState;
+typedef enum GSMMsCcCause GSMMsCcCause;
+typedef enum GSMMsClir GSMMsClir;
 
 /* 24.011 8.2.5.4: the RP causes the mobile itself gives. */
 enum GSMMsRpCause {
@@ -135,6 +141,68 @@ enum GSMMsUssdResult {
     GSM_MS_USSD_FAILED,
 };
 
+/* Longer than any number of the public network; 24.008 10.5.4.7 allows as much in SETUP. */
+#define GSM_MS_CALL_DIGITS_MAX 40
+
+/* The call as its user sees it. */
+enum GSMMsCallState {
+    GSM_MS_CALL_NONE,
+    GSM_MS_CALL_DIALING,
+    GSM_MS_CALL_ALERTING,
+    GSM_MS_CALL_INCOMING,
+    GSM_MS_CALL_ACTIVE,
+};
+
+/* 24.008 Table 10.5.123: the causes the stack gives or its owner tells apart. */
+enum GSMMsCcCause {
+    GSM_MS_CC_CAUSE_NORMAL = 16,
+    GSM_MS_CC_CAUSE_USER_BUSY = 17,
+    GSM_MS_CC_CAUSE_NO_USER_RESPONDING = 18,
+    GSM_MS_CC_CAUSE_NO_ANSWER = 19,
+    GSM_MS_CC_CAUSE_STATUS_RESPONSE = 30,
+    GSM_MS_CC_CAUSE_TEMPORARY_FAILURE = 41,
+    GSM_MS_CC_CAUSE_INVALID_TRANSACTION = 81,
+    GSM_MS_CC_CAUSE_INCOMPATIBLE_DESTINATION = 88,
+    GSM_MS_CC_CAUSE_MESSAGE_NOT_IMPLEMENTED = 97,
+    GSM_MS_CC_CAUSE_TYPE_NOT_COMPATIBLE_WITH_STATE = 98,
+    GSM_MS_CC_CAUSE_NOT_COMPATIBLE_WITH_STATE = 101,
+    GSM_MS_CC_CAUSE_TIMER_RECOVERY = 102,
+    GSM_MS_CC_CAUSE_INTERWORKING = 127,
+};
+
+/* 27.007 7.7: whether the called user may see the own number, by the subscription or as asked for one call. */
+enum GSMMsClir {
+    GSM_MS_CLIR_SUBSCRIPTION = 0,
+    GSM_MS_CLIR_INVOCATION = 1,
+    GSM_MS_CLIR_SUPPRESSION = 2,
+};
+
+/**
+ * GSMMsCallNumber: a party number.
+ * @digits: 0-9, *, #, a, b and c, NUL-terminated; empty when it is unknown.
+ * @type: the type of number and numbering plan octet of 24.008 10.5.4.7, 0x81 or 0x91 in most cases.
+ * @is_withheld: the network does not present it.
+ */
+struct GSMMsCallNumber {
+    char digits[GSM_MS_CALL_DIGITS_MAX + 1];
+    uint8_t type;
+    bool is_withheld;
+};
+
+/**
+ * GSMMsCall:
+ * @number: the called number, or the calling one when @is_incoming.
+ * @connected_number: the number that answered an outgoing call, if the network tells it.
+ * @cause: with GSM_MS_CALL_NONE, the cause of 24.008 10.5.4.11 the call ended with.
+ */
+struct GSMMsCall {
+    GSMMsCallState state;
+    bool is_incoming;
+    GSMMsCallNumber number;
+    GSMMsCallNumber connected_number;
+    uint8_t cause;
+};
+
 /**
  * GSMMsOps:
  * @registration: the registration state changed; @cell is NULL without a serving cell.
@@ -146,6 +214,9 @@ enum GSMMsUssdResult {
  * answer with gsm_ms_sms_report().
  * @ussd: the network answered gsm_ms_ussd_send() or started a dialogue; @string is the USSD-String of 29.002
  * coded by the data coding scheme @dcs of 23.038 5, NULL with length 0 when the answer carries none.
+ * @call: the state of @call changed.
+ * @speech_channel: the network switched the traffic channel to speech, or back to signalling or off.
+ * @speech_requested: fill @frame with the next 20 ms of speech for the network, on average every 20 ms.
  * @network_name: MM Information named the serving network: @name is the value of a Network Name IE of 24.008
  * 10.5.3.5a, @is_full tells the full name from the short one.
  * @plmn_list: a search for cells ended; @plmns are the PLMNs it found, @count of them.
@@ -161,6 +232,9 @@ struct GSMMsOps {
     void (*sms_sent)(void *opaque, uint8_t cause);
     void (*sms_received)(void *opaque, const uint8_t *smsc, size_t smsc_length, const uint8_t *tpdu, size_t length);
     void (*ussd)(void *opaque, GSMMsUssdResult result, uint8_t dcs, const uint8_t *string, size_t length);
+    void (*call)(void *opaque, const GSMMsCall *call);
+    void (*speech_channel)(void *opaque, bool is_on);
+    void (*speech_requested)(void *opaque, GSMFrFrame *frame);
     void (*network_name)(void *opaque, bool is_full, const uint8_t *name, size_t length);
     void (*plmn_list)(void *opaque, const GSMMsPlmn *plmns, size_t count);
     void (*gprs_registration)(void *opaque, GSMMsRegistration state);
@@ -272,3 +346,25 @@ bool gsm_ms_ussd_send(GSMMs *ms, uint8_t dcs, const uint8_t *string, size_t leng
  * gsm_ms_ussd_cancel: end the USSD dialogue in progress, if any.
  */
 void gsm_ms_ussd_cancel(GSMMs *ms);
+
+/**
+ * gsm_ms_call_dial: call @number, presenting the own number as @clir says; GSMMsOps.call reports how the call goes,
+ * also a failure. Returns false beside another call or for a number that is empty or has other characters.
+ */
+bool gsm_ms_call_dial(GSMMs *ms, const GSMMsCallNumber *number, GSMMsClir clir);
+
+/**
+ * gsm_ms_call_answer: accept the incoming call. Returns false when none rings.
+ */
+bool gsm_ms_call_answer(GSMMs *ms);
+
+/**
+ * gsm_ms_call_hang_up: end or refuse the call with @cause; GSMMsOps.call reports GSM_MS_CALL_NONE once the network has
+ * released it. Returns false without a call.
+ */
+bool gsm_ms_call_hang_up(GSMMs *ms, GSMMsCcCause cause);
+
+/**
+ * gsm_ms_get_call: the current call, with GSM_MS_CALL_NONE when there is none.
+ */
+const GSMMsCall *gsm_ms_get_call(GSMMs *ms);

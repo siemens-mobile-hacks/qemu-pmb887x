@@ -61,8 +61,9 @@ static void gsm_ms_l1_receive_tch(GSMMs *ms, uint64_t frame, uint32_t burst_numb
 }
 
 /*
- * Code the FACCH block that starts at @burst_number into the bits it owns, next to those of the block before it. A
- * link that fails here may end or change the channel, which takes the block back.
+ * Code the block that starts at @burst_number into the bits it owns, next to those of the block before it: FACCH
+ * steals the speech it needs and fills the channel when there is no speech. A link that fails here may end or change
+ * the channel, which takes the block back.
  */
 static void gsm_ms_l1_prepare_tch_block(GSMMs *ms, uint32_t burst_number) {
     GSMMsL1Tch *tch = &ms->l1.tch;
@@ -73,11 +74,17 @@ static void gsm_ms_l1_prepare_tch_block(GSMMs *ms, uint32_t burst_number) {
         memset(tch->tx, 0, sizeof(tch->tx));
     tch->has_tx = true;
     tch->tx_start = burst_number;
-    gsm_ms_lapdm_transmit(ms, false, block, sizeof(block));
+    bool is_signalling = gsm_ms_lapdm_transmit(ms, false, block, sizeof(block));
     if (!tch->has_tx)
         return;
 
-    gsm_facch_encode(block, data);
+    if (is_signalling || !tch->is_speech) {
+        gsm_facch_encode(block, data);
+    } else {
+        GSMFrFrame speech;
+        ms->ops->speech_requested(ms->opaque, &speech);
+        gsm_tch_fs_encode(&speech, data);
+    }
     for (uint32_t i = 0; i < GSM_TCH_BLOCK_BURSTS; i++) {
         uint8_t *burst = tch->tx[(burst_number + i) % GSM_TCH_BLOCK_BURSTS];
         if (i >= GSM_MS_TCH_BLOCK_PERIOD)
