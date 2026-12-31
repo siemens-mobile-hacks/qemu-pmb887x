@@ -39,6 +39,7 @@ struct board_machine_t {
 	char *startup;
 	bool memory_timing;
 	bool wait_for_serial;
+	bool test_point;
 	bool stop_on_exception;
 	bool has_quirks;
 };
@@ -317,6 +318,14 @@ static void machine_set_wait_for_serial(Object *obj, bool value, Error **_errp) 
 	OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE)->wait_for_serial = value;
 }
 
+static bool machine_get_test_point(Object *obj, Error **_errp) {
+	return OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE)->test_point;
+}
+
+static void machine_set_test_point(Object *obj, bool value, Error **_errp) {
+	OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE)->test_point = value;
+}
+
 static bool machine_get_stop_on_exception(Object *obj, Error **_errp) {
 	return OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE)->stop_on_exception;
 }
@@ -364,6 +373,9 @@ static void machine_class_init(ObjectClass *oc, const void *data) {
 	object_class_property_add_str(oc, "startup", machine_get_startup, machine_set_startup);
 	object_class_property_add_bool(oc, "memory-timing", machine_get_memory_timing, machine_set_memory_timing);
 	object_class_property_add_bool(oc, "wait-for-serial", machine_get_wait_for_serial, machine_set_wait_for_serial);
+	object_class_property_add_bool(oc, "test-point", machine_get_test_point, machine_set_test_point);
+	object_class_property_set_description(oc, "test-point",
+		"Cut the boot flash power for one second from its first access");
 	object_class_property_add_bool(oc, "stop-on-exception", machine_get_stop_on_exception,
 		machine_set_stop_on_exception);
 }

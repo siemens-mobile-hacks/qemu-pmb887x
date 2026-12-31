@@ -23,6 +23,8 @@
 #include "qom/qom-qobject.h"
 #include "system/reset.h"
 
+#define TEST_POINT_DURATION_MS 1000
+
 typedef struct device_hook_t device_hook_t;
 
 struct device_hook_t {
@@ -217,6 +219,8 @@ static void device_configure_fullflash(GHashTable *devices) {
 			device_set_machine_string(dev, "otp0-file", "flash-otp0-file");
 			device_set_machine_string(dev, "otp1-file", "flash-otp1-file");
 			device_set_machine_string(dev, "efa-file", "flash-efa-file");
+			if (object_property_get_bool(OBJECT(qdev_get_machine()), "test-point", &error_fatal))
+				object_property_set_uint(OBJECT(dev), "unpowered-ms", TEST_POINT_DURATION_MS, &error_fatal);
 		}
 		if (node[0]) {
 			object_property_set_str(OBJECT(dev), "drive", node, &error_fatal);
