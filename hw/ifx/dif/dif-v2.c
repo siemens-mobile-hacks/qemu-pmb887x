@@ -22,6 +22,7 @@
 #define TYPE_IFX_DIF    "ifx-dif-v2"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxDif, IFX_DIF)
 
+#define DIF_ID_BASE 0xF043C000
 #define FIFO_IO_SIZE    0x3FFF
 #define FIFO_SIZE       16
 #define DIF_TX_ENTRY_MAX_BUS_WORDS  16
@@ -77,7 +78,7 @@ struct IfxDif {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    uint32_t revision;
+    uint32_t module_id;
     SSIBus *bus;
 
     qemu_irq irq[4];
@@ -1396,7 +1397,7 @@ static uint64_t dif_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case DIFv2_ID:
-            value = 0xF043C000 | p->revision;
+            value = p->module_id;
             break;
 
         case DIFv2_RUNCTRL:
@@ -1899,6 +1900,7 @@ static void dif_init(Object *obj) {
 
 static void dif_realize(DeviceState *dev, Error **errp) {
     IfxDif *p = IFX_DIF(dev);
+    g_assert((p->module_id & ~MOD_ID_REV) == DIF_ID_BASE);
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_difv2_debug_regs);
     ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
@@ -2012,7 +2014,7 @@ static void dif_reset(DeviceState *dev) {
 }
 
 static const Property dif_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxDif, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxDif, module_id, DIF_ID_BASE),
 };
 
 static void dif_class_init(ObjectClass *klass, const void *data) {

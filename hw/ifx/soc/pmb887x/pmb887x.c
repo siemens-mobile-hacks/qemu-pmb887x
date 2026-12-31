@@ -21,7 +21,6 @@
 #include "system/cpu-timers.h"
 #include "system/reset.h"
 
-#include "hw/ifx/mod-regs.h"
 #include "brom.h"
 #include "chip.h"
 #include "timings/bus.h"
@@ -165,7 +164,8 @@ static void soc_init(Object *obj) {
             object_property_add_child(obj, mod->name, OBJECT(dev));
         }
         dev->id = g_strdup(mod->name);
-        qdev_prop_set_uint32(dev, "revision", mod->id & MOD_ID_REV);
+        if (mod->id != 0 && object_property_find(OBJECT(dev), "module-id"))
+            qdev_prop_set_uint32(dev, "module-id", mod->id);
         if (object_property_find(OBJECT(dev), "peripheral-id"))
             qdev_prop_set_uint32(dev, "peripheral-id", mod->id);
         p->modules[i] = dev;

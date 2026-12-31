@@ -234,6 +234,8 @@ static void soc_create_modules(C166Soc *soc) {
         object_property_add_child(OBJECT(soc), module->name, OBJECT(dev));
         object_unref(OBJECT(dev));
         dev->id = g_strdup(module->name);
+        if (module->id != 0 && object_property_find(OBJECT(dev), "module-id"))
+            qdev_prop_set_uint32(dev, "module-id", module->id);
     }
     for (size_t i = 0; i < chip->properties_count; i++) {
         const C166ChipProperty *property = &chip->properties[i];

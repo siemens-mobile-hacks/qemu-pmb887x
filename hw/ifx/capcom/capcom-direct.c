@@ -38,6 +38,7 @@ static void capcom_reset_hold(Object *obj, ResetType _type) {
 static void capcom_realize(DeviceState *dev, Error **_errp) {
     IfxCapcomKernel *p = IFX_CAPCOM_KERNEL(dev);
 
+    g_assert((p->module_id & ~MOD_ID_REV) == CAPCOM_ID_BASE);
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_capcom_debug_regs);
 }
 

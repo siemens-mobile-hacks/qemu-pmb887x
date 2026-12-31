@@ -49,6 +49,7 @@ static void usart_reset_hold(Object *obj, ResetType _type) {
 static void usart_realize(DeviceState *dev, Error **_errp) {
     IfxUsartKernel *p = IFX_USART_KERNEL(dev);
 
+    g_assert((p->module_id & ~MOD_ID_REV) == USART_ID_BASE);
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_usart_debug_regs);
 }
 

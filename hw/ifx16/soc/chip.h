@@ -14,6 +14,7 @@ typedef struct C166ChipMmio {
 typedef struct C166ChipModule {
     const char *name;
     const char *type;
+    uint32_t id;
     const char *clock;
     const C166ChipMmio *mmio;
     size_t mmio_count;

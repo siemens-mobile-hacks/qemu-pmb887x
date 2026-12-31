@@ -15,6 +15,8 @@
 
 #define TYPE_IFX_RTC    "ifx-rtc"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxRtc, IFX_RTC)
+
+#define RTC_ID_BASE 0xF049C000
 #define RTC_ISNC_ENABLES    (RTC_ISNC_T14IE | RTC_ISNC_RTC0IE | RTC_ISNC_RTC1IE | RTC_ISNC_RTC2IE | RTC_ISNC_RTC3IE | RTC_ISNC_ALARMIE)
 #define RTC_ISNC_REQUESTS   (RTC_ISNC_T14IR | RTC_ISNC_RTC0IR | RTC_ISNC_RTC1IR | RTC_ISNC_RTC2IR | RTC_ISNC_RTC3IR | RTC_ISNC_ALARMIR)
 #define RTC_ISNRC_CLEARS    (RTC_ISNRC_T14 | RTC_ISNRC_RTC0 | RTC_ISNRC_RTC1 | RTC_ISNRC_RTC2 | \
@@ -30,7 +32,7 @@ struct IfxRtc {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    uint32_t revision;
+    uint32_t module_id;
     char *cnt_format;
 
     IfxClc clc;
@@ -99,7 +101,7 @@ static void rtc_increment_counter(IfxRtc *p) {
         p->cnt = (p->cnt & ~(mask << shifts[i])) | (value << shifts[i]);
     }
 
-    bool is_alarm_raised = p->revision == 0 ? p->cnt == p->alarm : was_alarm_time;
+    bool is_alarm_raised = (p->module_id & MOD_ID_REV) == 0 ? p->cnt == p->alarm : was_alarm_time;
     if (is_alarm_raised)
         raised |= RTC_ISNC_ALARMIR;
     if (raised)
@@ -201,7 +203,7 @@ static uint64_t rtc_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case RTC_ID:
-            value = 0xF049C000 | p->revision;
+            value = p->module_id;
             break;
 
         case RTC_CTRL:
@@ -416,6 +418,7 @@ static void rtc_reset(DeviceState *dev) {
 
 static void rtc_realize(DeviceState *dev, Error **errp) {
     IfxRtc *p = IFX_RTC(dev);
+    g_assert((p->module_id & ~MOD_ID_REV) == RTC_ID_BASE);
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_rtc_debug_regs);
     ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
@@ -436,7 +439,7 @@ static void rtc_realize(DeviceState *dev, Error **errp) {
 }
 
 static const Property rtc_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxRtc, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxRtc, module_id, RTC_ID_BASE),
     DEFINE_PROP_STRING("cnt-format", IfxRtc, cnt_format),
 };
 

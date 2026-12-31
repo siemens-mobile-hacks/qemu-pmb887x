@@ -37,7 +37,7 @@ struct IfxTpuKernel {
     SysBusDevice parent_obj;
     const IfxTpuKernelClass *klass;
     DebugChannel dbg;
-    uint32_t revision;
+    uint32_t module_id;
 
     uint8_t ram[TPU_RAM_SIZE];
     uint32_t correction;
@@ -124,6 +124,7 @@ struct IfxTpuKernelClass {
 
 uint32_t ifx_tpu_kernel_read(IfxTpuKernel *p, uint32_t offset, unsigned size);
 void ifx_tpu_kernel_write(IfxTpuKernel *p, uint32_t offset, uint32_t value, unsigned size);
+void ifx_tpu_kernel_realize(IfxTpuKernel *p);
 void ifx_tpu_kernel_reset(IfxTpuKernel *p);
 /* Follows a change of the clock. */
 void ifx_tpu_kernel_update(IfxTpuKernel *p);

@@ -11,6 +11,7 @@
 #define TYPE_IFX_KEYPAD "ifx-keypad"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxKeypad, IFX_KEYPAD)
 
+#define KEYPAD_ID_BASE 0xF046C000
 #define KEYPAD_INPUTS           8
 #define KEYPAD_OUTPUTS          8
 #define KEYPAD_COLUMNS          9
@@ -42,7 +43,7 @@ struct IfxKeypad {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    uint32_t revision;
+    uint32_t module_id;
 
     qemu_irq irq[KEYPAD_IRQS];
     IfxSrc src[KEYPAD_IRQS];
@@ -149,7 +150,7 @@ static uint64_t keypad_io_read(void *opaque, hwaddr haddr, unsigned _size) {
 
     switch (haddr) {
         case KEYPAD_ID:
-            value = 0xF046C000 | p->revision;
+            value = p->module_id;
             break;
         case KEYPAD_CON:
             value = p->con;
@@ -230,6 +231,7 @@ static void keypad_init(Object *obj) {
 static void keypad_realize(DeviceState *dev, Error **errp) {
     IfxKeypad *p = IFX_KEYPAD(dev);
 
+    g_assert((p->module_id & ~MOD_ID_REV) == KEYPAD_ID_BASE);
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_keypad_debug_regs);
     for (size_t i = 0; i < ARRAY_SIZE(p->src); i++) {
         if (!p->irq[i]) {
@@ -259,7 +261,7 @@ static void keypad_reset(DeviceState *dev) {
 }
 
 static const Property keypad_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxKeypad, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxKeypad, module_id, KEYPAD_ID_BASE),
 };
 
 static void keypad_class_init(ObjectClass *klass, const void *_data) {

@@ -83,7 +83,7 @@ struct IfxCif {
     IfxSrbExt errirq;
     CameraBus *camera;
     QEMUTimer *timer;
-    uint32_t revision;
+    uint32_t module_id;
 
     uint32_t unk10;
     uint32_t ctrl;
@@ -543,7 +543,7 @@ static MemTxResult cif_io_read(void *opaque, hwaddr haddr, uint64_t *data, unsig
             break;
 
         case CIF_ID:
-            value = CIF_ID_VALUE | p->revision;
+            value = p->module_id;
             break;
 
         case CIF_UNK10:
@@ -848,6 +848,7 @@ static void cif_reset(DeviceState *dev) {
 static void cif_realize(DeviceState *dev, Error **errp) {
     IfxCif *p = IFX_CIF(dev);
 
+    g_assert((p->module_id & ~MOD_ID_REV) == CIF_ID_VALUE);
     ifx_srb_init(&p->srb, p->irqs, CIF_IRQ_COUNT);
     ifx_srb_ext_init(&p->errirq, &p->srb, CIF_ISR_ERR);
     p->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, cif_timer_cb, p);
@@ -856,7 +857,7 @@ static void cif_realize(DeviceState *dev, Error **errp) {
 }
 
 static const Property cif_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxCif, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxCif, module_id, CIF_ID_VALUE),
 };
 
 static void cif_class_init(ObjectClass *klass, const void *data) {

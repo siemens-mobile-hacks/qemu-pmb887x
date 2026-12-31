@@ -9,6 +9,7 @@
 #define TYPE_IFX_CAPCOM_KERNEL "ifx-capcom-kernel"
 OBJECT_DECLARE_TYPE(IfxCapcomKernel, IfxCapcomKernelClass, IFX_CAPCOM_KERNEL)
 
+#define CAPCOM_ID_BASE 0x5000
 #define CAPCOM_TIMER_COUNT      2
 #define CAPCOM_CHANNEL_COUNT    8
 
@@ -43,7 +44,7 @@ struct IfxCapcomKernel {
     const IfxCapcomKernelClass *klass;
     MemoryRegion mmio;
     DebugChannel dbg;
-    uint32_t revision;
+    uint32_t module_id;
     /* A software write of a timer compares its channels with the new value. */
     bool compares_timer_writes;
     QEMUTimer *event_timer;

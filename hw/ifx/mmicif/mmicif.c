@@ -15,6 +15,7 @@
 #define TYPE_IFX_MMICIF "ifx-mmicif"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxMmicif, IFX_MMICIF)
 
+#define MMICIF_ID_BASE 0xF053C000
 #define MMICIF_MMAP_A17 BIT(17)
 #define MMICIF_DATA_LINES 16
 #define MMICIF_HOST_HALFWORD_BITS 16
@@ -55,7 +56,7 @@ struct IfxMmicif {
     qemu_irq rd_out;
     qemu_irq burst_clock_out;
     qemu_irq aux_out;
-    uint32_t revision;
+    uint32_t module_id;
     IfxClc clc;
     uint32_t config;
     uint32_t dmapace;
@@ -299,7 +300,7 @@ static uint64_t mmicif_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case MMICIF_ID:
-            value = 0xF053C000 | p->revision;
+            value = p->module_id;
             break;
 
         case MMICIF_CONFIG:
@@ -624,6 +625,7 @@ static void mmicif_reset(DeviceState *dev) {
 static void mmicif_realize(DeviceState *dev, Error **errp) {
     IfxMmicif *p = IFX_MMICIF(dev);
 
+    g_assert((p->module_id & ~MOD_ID_REV) == MMICIF_ID_BASE);
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_mmicif_debug_regs);
     ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
     debug_channel_attach_mr(&p->dbg, &p->mmap, MMICIF_MMAP_BASE);
@@ -642,7 +644,7 @@ static void mmicif_unrealize(DeviceState *dev) {
 }
 
 static const Property mmicif_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxMmicif, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxMmicif, module_id, MMICIF_ID_BASE),
 };
 
 static void mmicif_class_init(ObjectClass *klass, const void *data) {

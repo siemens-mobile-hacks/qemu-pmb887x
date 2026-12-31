@@ -45,7 +45,6 @@ struct IfxSccu {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    uint32_t revision;
 
     qemu_irq irq[2];
     qemu_irq clk_cpu_en;
@@ -562,7 +561,6 @@ static void sccu_reset(DeviceState *dev) {
 }
 
 static const Property sccu_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxSccu, revision, 0),
     DEFINE_PROP_LINK("tpu", IfxSccu, tpu, TYPE_DEVICE, DeviceState *),
 };
 

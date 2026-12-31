@@ -13,6 +13,7 @@
 #include "hw/ifx/mod.h"
 #include "sim.h"
 
+#define SIM_ID_BASE 0xF000C000
 #define SIM_IRQ_MASK (SIM_IMSC_ERR | SIM_IMSC_IN | SIM_IMSC_OK)
 #define SIM_EVENT_ENABLE_MASK ( \
     SIM_IRQEN_ENOKINT | \
@@ -56,7 +57,7 @@ struct IfxSim {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    uint32_t revision;
+    uint32_t module_id;
     qemu_irq irq[SIM_IRQ_COUNT];
 
     IfxClc clc;
@@ -413,7 +414,7 @@ static uint64_t sim_io_read(void *opaque, hwaddr haddr, unsigned size) {
             value = ifx_clc_get(&p->clc);
             break;
         case SIM_ID:
-            value = 0xF000C000 | p->revision;
+            value = p->module_id;
             break;
         case SIM_CON:
             value = p->con;
@@ -686,6 +687,7 @@ static void sim_init(Object *obj) {
 
 static void sim_realize(DeviceState *dev, Error **errp) {
     IfxSim *p = IFX_SIM(dev);
+    g_assert((p->module_id & ~MOD_ID_REV) == SIM_ID_BASE);
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_sim_debug_regs);
     ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
     ifx_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
@@ -751,7 +753,7 @@ static void sim_finalize(Object *obj) {
 }
 
 static const Property sim_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxSim, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxSim, module_id, SIM_ID_BASE),
 };
 
 static void sim_class_init(ObjectClass *klass, const void *data) {

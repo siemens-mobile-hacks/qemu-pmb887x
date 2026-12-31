@@ -13,6 +13,7 @@
 #define TYPE_IFX_I2C    "ifx-i2c-v1"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxI2c, IFX_I2C)
 
+#define I2C_ID_BASE 0x4600
 #define FIFO_SIZE 4
 #define I2C_START_HALF_BITS 1
 #define I2C_ADDRESS_SETUP_HALF_BITS 1
@@ -47,7 +48,7 @@ struct IfxI2c {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    uint32_t revision;
+    uint32_t module_id;
 
     I2CBus *bus;
 
@@ -379,7 +380,7 @@ static uint64_t i2c_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case I2Cv1_ID:
-            value = 0x00004600 | p->revision;
+            value = p->module_id;
             break;
 
         case I2Cv1_PISEL:
@@ -616,6 +617,7 @@ static void i2c_init(Object *obj) {
 
 static void i2c_realize(DeviceState *dev, Error **_errp) {
     IfxI2c *p = IFX_I2C(dev);
+    g_assert((p->module_id & ~MOD_ID_REV) == I2C_ID_BASE);
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_i2cv1_debug_regs);
     ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
@@ -660,7 +662,7 @@ static void i2c_reset(DeviceState *dev) {
 }
 
 static const Property i2c_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxI2c, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxI2c, module_id, I2C_ID_BASE),
 };
 
 static void i2c_class_init(ObjectClass *klass, const void *_data) {

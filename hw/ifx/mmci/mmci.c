@@ -14,6 +14,8 @@
 #define TYPE_IFX_MMCI "ifx-mmci"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxMmci, IFX_MMCI)
 
+#define MMCI_ID_BASE 0xF041C000
+
 struct IfxMmci {
     SysBusDevice parent_obj;
     MemoryRegion window;
@@ -21,7 +23,7 @@ struct IfxMmci {
     MemoryRegion kernel_mmio;
     MemoryRegion kernel_off_mmio;
     DebugChannel dbg;
-    uint32_t revision;
+    uint32_t module_id;
     DeviceState *kernel;
     qemu_irq kernel_reset;
     IfxClc clc;
@@ -43,7 +45,7 @@ static uint64_t mmci_io_read(void *opaque, hwaddr haddr, unsigned size) {
             value = ifx_clc_get(&p->clc);
             break;
         case MMCI_ID:
-            value = 0xF041C000 | p->revision;
+            value = p->module_id;
             break;
     }
 
@@ -175,6 +177,7 @@ static void mmci_realize(DeviceState *dev, Error **errp) {
     static const char *const card_lines[SD_PINS] = { "CLK", "CMD", "DAT0", "DAT1", "DAT2", "DAT3" };
     IfxMmci *p = IFX_MMCI(dev);
 
+    g_assert((p->module_id & ~MOD_ID_REV) == MMCI_ID_BASE);
     if (!sysbus_realize(SYS_BUS_DEVICE(p->kernel), errp))
         return;
 
@@ -189,7 +192,7 @@ static void mmci_realize(DeviceState *dev, Error **errp) {
 }
 
 static const Property mmci_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxMmci, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxMmci, module_id, MMCI_ID_BASE),
 };
 
 static void mmci_class_init(ObjectClass *klass, const void *_data) {

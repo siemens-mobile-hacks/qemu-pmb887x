@@ -712,7 +712,7 @@ uint32_t ifx_usart_kernel_read(IfxUsartKernel *p, uint32_t offset) {
             break;
 
         case USART_ID:
-            value = 0x00004400 | p->revision;
+            value = p->module_id;
             break;
 
         case USART_CON:
@@ -1095,7 +1095,7 @@ const VMStateDescription vmstate_ifx_usart_kernel = {
 };
 
 static const Property usart_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxUsartKernel, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxUsartKernel, module_id, USART_ID_BASE),
     DEFINE_PROP_BOOL("whb", IfxUsartKernel, has_whb, false),
     DEFINE_PROP_BOOL("baud-reload-read", IfxUsartKernel, reads_baud_reload, false),
 };

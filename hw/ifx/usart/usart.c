@@ -125,6 +125,7 @@ static void usart_realize(DeviceState *dev, Error **errp) {
     IfxUsart *s = IFX_USART(dev);
     IfxUsartKernel *p = IFX_USART_KERNEL(dev);
 
+    g_assert((p->module_id & ~MOD_ID_REV) == USART_ID_BASE);
     for (int i = 0; i < ARRAY_SIZE(s->irqs); i++) {
         if (!s->irqs[i]) {
             error_setg(errp, "%s: IRQ %d is not connected", object_get_typename(OBJECT(dev)), i);

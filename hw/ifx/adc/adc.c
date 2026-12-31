@@ -15,6 +15,7 @@
 
 OBJECT_DECLARE_SIMPLE_TYPE(IfxAdc, IFX_ADC)
 
+#define ADC_ID_BASE 0xF024C000
 #define ADC_ZERO_VALUE      0x800
 #define ADC_MAX_VALUE       0xFFF
 #define ADC_LSB_PER_VOLT    2075.0
@@ -66,7 +67,7 @@ struct IfxAdc {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    uint32_t revision;
+    uint32_t module_id;
 
     qemu_irq irq[2];
 
@@ -335,7 +336,7 @@ static uint64_t adc_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case ADC_ID:
-            value = 0xF024C000 | p->revision;
+            value = p->module_id;
             break;
 
         case ADC_STAT:
@@ -462,6 +463,7 @@ static void adc_reset(DeviceState *dev) {
 
 static void adc_realize(DeviceState *dev, Error **errp) {
     IfxAdc *p = IFX_ADC(dev);
+    g_assert((p->module_id & ~MOD_ID_REV) == ADC_ID_BASE);
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_adc_debug_regs);
     ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
@@ -479,7 +481,7 @@ static void adc_unrealize(DeviceState *dev) {
 }
 
 static const Property adc_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxAdc, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxAdc, module_id, ADC_ID_BASE),
 };
 
 static void adc_class_init(ObjectClass *klass, const void *data) {

@@ -69,7 +69,6 @@ struct Pl180Mci {
     qemu_irq irq[2];
     qemu_irq dma_tx[MCI_DMA_REQUESTS];
     qemu_irq dma_rx[MCI_DMA_REQUESTS];
-    uint32_t revision;
     uint32_t peripheral_id;
     bool quirk_sync_on_datactrl;
 
@@ -925,7 +924,6 @@ static void mci_reset(DeviceState *dev) {
 }
 
 static const Property mci_properties[] = {
-    DEFINE_PROP_UINT32("revision", Pl180Mci, revision, 0),
     DEFINE_PROP_UINT32("peripheral-id", Pl180Mci, peripheral_id, 0),
     DEFINE_PROP_BOOL("quirk-sync-on-datactrl", Pl180Mci, quirk_sync_on_datactrl, false),
 };

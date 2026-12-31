@@ -14,6 +14,7 @@
 #define TYPE_IFX_EBU    "ifx-ebu"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxEbu, IFX_EBU)
 
+#define EBU_ID_BASE 0x0014C000
 #define EBU_SELF_REFRESH_STATUS (EBU_SDRMREF_SELFRENST | EBU_SDRMREF_SELFREXST)
 #define EBU_SELF_REFRESH_EXIT_NS 150
 #define EBU_CS_COUNT 4
@@ -38,7 +39,7 @@ struct IfxEbu {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    uint32_t revision;
+    uint32_t module_id;
     MemoryBus *bus;
     qemu_irq cs_lines[EBU_CS_COUNT];
     qemu_irq address_lines[EBU_ADDRESS_LINES];
@@ -149,7 +150,7 @@ static uint64_t ebu_io_read(void *opaque, hwaddr haddr, unsigned _size) {
             break;
 
         case EBU_ID:
-            value = 0x0014C000 | p->revision;
+            value = p->module_id;
             break;
 
         case EBU_CON:
@@ -508,6 +509,7 @@ static void ebu_reset(DeviceState *dev) {
 
 static void ebu_realize(DeviceState *dev, Error **_errp) {
     IfxEbu *p = IFX_EBU(dev);
+    g_assert((p->module_id & ~MOD_ID_REV) == EBU_ID_BASE);
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_ebu_debug_regs);
 
     for (int i = 0; i < ARRAY_SIZE(p->regions); i++) {
@@ -520,7 +522,7 @@ static void ebu_realize(DeviceState *dev, Error **_errp) {
 }
 
 static const Property ebu_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxEbu, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxEbu, module_id, EBU_ID_BASE),
 };
 
 static void ebu_class_init(ObjectClass *klass, const void *data) {

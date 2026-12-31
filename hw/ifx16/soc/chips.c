@@ -37,11 +37,11 @@ static const C166ChipMmio c167_wdt_mmio[] = {
 };
 
 static const C166ChipModule c167_modules[] = {
-    { "ASC0",   "ifx-usart-direct", "FASC0",    c167_asc0_mmio, ARRAY_SIZE(c167_asc0_mmio), c167_asc0_irqs, ARRAY_SIZE(c167_asc0_irqs) },
-    { "GPT",    "c166-gpt",         "FGPT",     c167_gpt_mmio,  ARRAY_SIZE(c167_gpt_mmio),  c167_gpt_irqs,  ARRAY_SIZE(c167_gpt_irqs) },
-    { "ITC",    "c166-itc",         "",         c167_itc_mmio,  ARRAY_SIZE(c167_itc_mmio),  NULL,           0 },
-    { "PEC",    "c166-pec",         "",         c167_pec_mmio,  ARRAY_SIZE(c167_pec_mmio),  NULL,           0 },
-    { "WDT",    "c166-wdt",         "FCPU",     c167_wdt_mmio,  ARRAY_SIZE(c167_wdt_mmio),  NULL,           0 },
+    { "ASC0",   "ifx-usart-direct", 0x0000, "FASC0",    c167_asc0_mmio, ARRAY_SIZE(c167_asc0_mmio), c167_asc0_irqs, ARRAY_SIZE(c167_asc0_irqs) },
+    { "GPT",    "c166-gpt",         0x0000, "FGPT",     c167_gpt_mmio,  ARRAY_SIZE(c167_gpt_mmio),  c167_gpt_irqs,  ARRAY_SIZE(c167_gpt_irqs) },
+    { "ITC",    "c166-itc",         0x0000, "",         c167_itc_mmio,  ARRAY_SIZE(c167_itc_mmio),  NULL,           0 },
+    { "PEC",    "c166-pec",         0x0000, "",         c167_pec_mmio,  ARRAY_SIZE(c167_pec_mmio),  NULL,           0 },
+    { "WDT",    "c166-wdt",         0x0000, "FCPU",     c167_wdt_mmio,  ARRAY_SIZE(c167_wdt_mmio),  NULL,           0 },
 };
 
 const C166Chip c167_chip = {
@@ -394,20 +394,20 @@ static const C166ChipMmio pmb7850_xbus_mmio[] = {
 };
 
 static const C166ChipModule pmb7850_modules[] = {
-    { "ASC0",       "ifx-usart-direct",     "FASC0",    pmb7850_asc0_mmio,      ARRAY_SIZE(pmb7850_asc0_mmio),      pmb7850_asc0_irqs,      ARRAY_SIZE(pmb7850_asc0_irqs) },
-    { "ASC1",       "ifx-usart-direct",     "FASC0",    pmb7850_asc1_mmio,      ARRAY_SIZE(pmb7850_asc1_mmio),      pmb7850_asc1_irqs,      ARRAY_SIZE(pmb7850_asc1_irqs) },
-    { "CAPCOM1",    "ifx-capcom-direct",    "FCAPCOM",  pmb7850_capcom1_mmio,   ARRAY_SIZE(pmb7850_capcom1_mmio),   pmb7850_capcom1_irqs,   ARRAY_SIZE(pmb7850_capcom1_irqs) },
-    { "CAPCOM2",    "ifx-capcom-direct",    "FCAPCOM",  pmb7850_capcom2_mmio,   ARRAY_SIZE(pmb7850_capcom2_mmio),   pmb7850_capcom2_irqs,   ARRAY_SIZE(pmb7850_capcom2_irqs) },
-    { "CGU",        "pmb7850-cgu",          "",         pmb7850_cgu_mmio,       ARRAY_SIZE(pmb7850_cgu_mmio),       NULL,                   0 },
-    { "EBU",        "c166-ebu",             "",         pmb7850_ebu_mmio,       ARRAY_SIZE(pmb7850_ebu_mmio),       NULL,                   0 },
-    { "GPT",        "c166-gpt",             "FGPT",     pmb7850_gpt_mmio,       ARRAY_SIZE(pmb7850_gpt_mmio),       pmb7850_gpt_irqs,       ARRAY_SIZE(pmb7850_gpt_irqs) },
-    { "I2C",        "pmb7850-i2c",          "OSC",      pmb7850_i2c_mmio,       ARRAY_SIZE(pmb7850_i2c_mmio),       pmb7850_i2c_irqs,       ARRAY_SIZE(pmb7850_i2c_irqs) },
-    { "ITC",        "c166-itc",             "",         pmb7850_itc_mmio,       ARRAY_SIZE(pmb7850_itc_mmio),       NULL,                   0 },
-    { "PEC",        "c166s-pec",            "",         pmb7850_pec_mmio,       ARRAY_SIZE(pmb7850_pec_mmio),       pmb7850_pec_irqs,       ARRAY_SIZE(pmb7850_pec_irqs) },
-    { "PORT",       "pmb7850-port",         "",         pmb7850_port_mmio,      ARRAY_SIZE(pmb7850_port_mmio),      NULL,                   0 },
-    { "SCU",        "c166-scu",             "",         pmb7850_scu_mmio,       ARRAY_SIZE(pmb7850_scu_mmio),       pmb7850_scu_irqs,       ARRAY_SIZE(pmb7850_scu_irqs) },
-    { "WDT",        "c166s-wdt",            "FCPU",     pmb7850_wdt_mmio,       ARRAY_SIZE(pmb7850_wdt_mmio),       NULL,                   0 },
-    { "XBUS",       "c166-xbus",            "",         pmb7850_xbus_mmio,      ARRAY_SIZE(pmb7850_xbus_mmio),      NULL,                   0 },
+    { "ASC0",       "ifx-usart-direct",     0x44E2, "FASC0",    pmb7850_asc0_mmio,      ARRAY_SIZE(pmb7850_asc0_mmio),      pmb7850_asc0_irqs,      ARRAY_SIZE(pmb7850_asc0_irqs) },
+    { "ASC1",       "ifx-usart-direct",     0x4462, "FASC0",    pmb7850_asc1_mmio,      ARRAY_SIZE(pmb7850_asc1_mmio),      pmb7850_asc1_irqs,      ARRAY_SIZE(pmb7850_asc1_irqs) },
+    { "CAPCOM1",    "ifx-capcom-direct",    0x5001, "FCAPCOM",  pmb7850_capcom1_mmio,   ARRAY_SIZE(pmb7850_capcom1_mmio),   pmb7850_capcom1_irqs,   ARRAY_SIZE(pmb7850_capcom1_irqs) },
+    { "CAPCOM2",    "ifx-capcom-direct",    0x5001, "FCAPCOM",  pmb7850_capcom2_mmio,   ARRAY_SIZE(pmb7850_capcom2_mmio),   pmb7850_capcom2_irqs,   ARRAY_SIZE(pmb7850_capcom2_irqs) },
+    { "CGU",        "pmb7850-cgu",          0xAE01, "",         pmb7850_cgu_mmio,       ARRAY_SIZE(pmb7850_cgu_mmio),       NULL,                   0 },
+    { "EBU",        "c166-ebu",             0x0000, "",         pmb7850_ebu_mmio,       ARRAY_SIZE(pmb7850_ebu_mmio),       NULL,                   0 },
+    { "GPT",        "c166-gpt",             0x0000, "FGPT",     pmb7850_gpt_mmio,       ARRAY_SIZE(pmb7850_gpt_mmio),       pmb7850_gpt_irqs,       ARRAY_SIZE(pmb7850_gpt_irqs) },
+    { "I2C",        "pmb7850-i2c",          0xA300, "OSC",      pmb7850_i2c_mmio,       ARRAY_SIZE(pmb7850_i2c_mmio),       pmb7850_i2c_irqs,       ARRAY_SIZE(pmb7850_i2c_irqs) },
+    { "ITC",        "c166-itc",             0x0000, "",         pmb7850_itc_mmio,       ARRAY_SIZE(pmb7850_itc_mmio),       NULL,                   0 },
+    { "PEC",        "c166s-pec",            0x0000, "",         pmb7850_pec_mmio,       ARRAY_SIZE(pmb7850_pec_mmio),       pmb7850_pec_irqs,       ARRAY_SIZE(pmb7850_pec_irqs) },
+    { "PORT",       "pmb7850-port",         0x0000, "",         pmb7850_port_mmio,      ARRAY_SIZE(pmb7850_port_mmio),      NULL,                   0 },
+    { "SCU",        "c166-scu",             0x6101, "",         pmb7850_scu_mmio,       ARRAY_SIZE(pmb7850_scu_mmio),       pmb7850_scu_irqs,       ARRAY_SIZE(pmb7850_scu_irqs) },
+    { "WDT",        "c166s-wdt",            0x0000, "FCPU",     pmb7850_wdt_mmio,       ARRAY_SIZE(pmb7850_wdt_mmio),       NULL,                   0 },
+    { "XBUS",       "c166-xbus",            0x0000, "",         pmb7850_xbus_mmio,      ARRAY_SIZE(pmb7850_xbus_mmio),      NULL,                   0 },
 };
 
 static const C166ChipPad pmb7850_pads[] = {
@@ -482,14 +482,10 @@ static const C166ChipDedicatedPin pmb7850_dedicated_pins[] = {
 };
 
 static const C166ChipProperty pmb7850_properties[] = {
-    { "ASC0",       "revision",             "0xE2" },
     { "ASC0",       "whb",                  "off" },
     { "ASC0",       "baud-reload-read",     "off" },
-    { "ASC1",       "revision",             "0x62" },
     { "ASC1",       "whb",                  "off" },
     { "ASC1",       "baud-reload-read",     "off" },
-    { "CAPCOM1",    "revision",             "0x01" },
-    { "CAPCOM2",    "revision",             "0x01" },
     { "CAPCOM1",    "timer-write-compare",  "on" },
     { "CAPCOM2",    "timer-write-compare",  "on" },
 };
@@ -675,14 +671,14 @@ static const C166ChipMmio pmb7860_xbus_mmio[] = {
 };
 
 static const C166ChipModule pmb7860_modules[] = {
-    { "ASC0",   "ifx-usart-direct", "FASC0",    pmb7860_asc0_mmio,  ARRAY_SIZE(pmb7860_asc0_mmio),  pmb7860_asc0_irqs,  ARRAY_SIZE(pmb7860_asc0_irqs) },
-    { "EBU",    "c166-ebu",         "",         pmb7860_ebu_mmio,   ARRAY_SIZE(pmb7860_ebu_mmio),   NULL,               0 },
-    { "GPT",    "c166-gpt",         "FGPT",     pmb7860_gpt_mmio,   ARRAY_SIZE(pmb7860_gpt_mmio),   pmb7860_gpt_irqs,   ARRAY_SIZE(pmb7860_gpt_irqs) },
-    { "ITC",    "c166-itc",         "",         pmb7860_itc_mmio,   ARRAY_SIZE(pmb7860_itc_mmio),   NULL,               0 },
-    { "PEC",    "c166s-pec",        "",         pmb7860_pec_mmio,   ARRAY_SIZE(pmb7860_pec_mmio),   pmb7860_pec_irqs,   ARRAY_SIZE(pmb7860_pec_irqs) },
-    { "SCU",    "c166-scu",         "",         pmb7860_scu_mmio,   ARRAY_SIZE(pmb7860_scu_mmio),   NULL,               0 },
-    { "WDT",    "c166-wdt",         "FCPU",     pmb7860_wdt_mmio,   ARRAY_SIZE(pmb7860_wdt_mmio),   NULL,               0 },
-    { "XBUS",   "c166-xbus",        "",         pmb7860_xbus_mmio,  ARRAY_SIZE(pmb7860_xbus_mmio),  NULL,               0 },
+    { "ASC0",   "ifx-usart-direct", 0x0000, "FASC0",    pmb7860_asc0_mmio,  ARRAY_SIZE(pmb7860_asc0_mmio),  pmb7860_asc0_irqs,  ARRAY_SIZE(pmb7860_asc0_irqs) },
+    { "EBU",    "c166-ebu",         0x0000, "",         pmb7860_ebu_mmio,   ARRAY_SIZE(pmb7860_ebu_mmio),   NULL,               0 },
+    { "GPT",    "c166-gpt",         0x0000, "FGPT",     pmb7860_gpt_mmio,   ARRAY_SIZE(pmb7860_gpt_mmio),   pmb7860_gpt_irqs,   ARRAY_SIZE(pmb7860_gpt_irqs) },
+    { "ITC",    "c166-itc",         0x0000, "",         pmb7860_itc_mmio,   ARRAY_SIZE(pmb7860_itc_mmio),   NULL,               0 },
+    { "PEC",    "c166s-pec",        0x0000, "",         pmb7860_pec_mmio,   ARRAY_SIZE(pmb7860_pec_mmio),   pmb7860_pec_irqs,   ARRAY_SIZE(pmb7860_pec_irqs) },
+    { "SCU",    "c166-scu",         0x0000, "",         pmb7860_scu_mmio,   ARRAY_SIZE(pmb7860_scu_mmio),   NULL,               0 },
+    { "WDT",    "c166-wdt",         0x0000, "FCPU",     pmb7860_wdt_mmio,   ARRAY_SIZE(pmb7860_wdt_mmio),   NULL,               0 },
+    { "XBUS",   "c166-xbus",        0x0000, "",         pmb7860_xbus_mmio,  ARRAY_SIZE(pmb7860_xbus_mmio),  NULL,               0 },
 };
 
 const C166Chip pmb7860_chip = {
@@ -917,14 +913,14 @@ static const C166ChipMmio pmb7870_xbus_mmio[] = {
 };
 
 static const C166ChipModule pmb7870_modules[] = {
-    { "ASC0",   "ifx-usart-direct", "FASC0",    pmb7870_asc0_mmio,  ARRAY_SIZE(pmb7870_asc0_mmio),  pmb7870_asc0_irqs,  ARRAY_SIZE(pmb7870_asc0_irqs) },
-    { "EBU",    "c166-ebu",         "",         pmb7870_ebu_mmio,   ARRAY_SIZE(pmb7870_ebu_mmio),   NULL,               0 },
-    { "GPT",    "c166-gpt",         "FGPT",     pmb7870_gpt_mmio,   ARRAY_SIZE(pmb7870_gpt_mmio),   pmb7870_gpt_irqs,   ARRAY_SIZE(pmb7870_gpt_irqs) },
-    { "ITC",    "c166-itc",         "",         pmb7870_itc_mmio,   ARRAY_SIZE(pmb7870_itc_mmio),   NULL,               0 },
-    { "PEC",    "c166s-pec",        "",         pmb7870_pec_mmio,   ARRAY_SIZE(pmb7870_pec_mmio),   pmb7870_pec_irqs,   ARRAY_SIZE(pmb7870_pec_irqs) },
-    { "SCU",    "c166-scu",         "",         pmb7870_scu_mmio,   ARRAY_SIZE(pmb7870_scu_mmio),   pmb7870_scu_irqs,   ARRAY_SIZE(pmb7870_scu_irqs) },
-    { "WDT",    "c166-wdt",         "FCPU",     pmb7870_wdt_mmio,   ARRAY_SIZE(pmb7870_wdt_mmio),   NULL,               0 },
-    { "XBUS",   "c166-xbus",        "",         pmb7870_xbus_mmio,  ARRAY_SIZE(pmb7870_xbus_mmio),  NULL,               0 },
+    { "ASC0",   "ifx-usart-direct", 0x44E4, "FASC0",    pmb7870_asc0_mmio,  ARRAY_SIZE(pmb7870_asc0_mmio),  pmb7870_asc0_irqs,  ARRAY_SIZE(pmb7870_asc0_irqs) },
+    { "EBU",    "c166-ebu",         0x0000, "",         pmb7870_ebu_mmio,   ARRAY_SIZE(pmb7870_ebu_mmio),   NULL,               0 },
+    { "GPT",    "c166-gpt",         0x5803, "FGPT",     pmb7870_gpt_mmio,   ARRAY_SIZE(pmb7870_gpt_mmio),   pmb7870_gpt_irqs,   ARRAY_SIZE(pmb7870_gpt_irqs) },
+    { "ITC",    "c166-itc",         0x0000, "",         pmb7870_itc_mmio,   ARRAY_SIZE(pmb7870_itc_mmio),   NULL,               0 },
+    { "PEC",    "c166s-pec",        0x0000, "",         pmb7870_pec_mmio,   ARRAY_SIZE(pmb7870_pec_mmio),   pmb7870_pec_irqs,   ARRAY_SIZE(pmb7870_pec_irqs) },
+    { "SCU",    "c166-scu",         0x6101, "",         pmb7870_scu_mmio,   ARRAY_SIZE(pmb7870_scu_mmio),   pmb7870_scu_irqs,   ARRAY_SIZE(pmb7870_scu_irqs) },
+    { "WDT",    "c166-wdt",         0x0000, "FCPU",     pmb7870_wdt_mmio,   ARRAY_SIZE(pmb7870_wdt_mmio),   NULL,               0 },
+    { "XBUS",   "c166-xbus",        0x0000, "",         pmb7870_xbus_mmio,  ARRAY_SIZE(pmb7870_xbus_mmio),  NULL,               0 },
 };
 
 const C166Chip pmb7870_chip = {
@@ -1150,14 +1146,14 @@ static const C166ChipMmio pmb7880_xbus_mmio[] = {
 };
 
 static const C166ChipModule pmb7880_modules[] = {
-    { "ASC0",   "ifx-usart-direct", "FASC0",    pmb7880_asc0_mmio,  ARRAY_SIZE(pmb7880_asc0_mmio),  pmb7880_asc0_irqs,  ARRAY_SIZE(pmb7880_asc0_irqs) },
-    { "EBU",    "c166-ebu",         "",         pmb7880_ebu_mmio,   ARRAY_SIZE(pmb7880_ebu_mmio),   NULL,               0 },
-    { "GPT",    "c166-gpt",         "FGPT",     pmb7880_gpt_mmio,   ARRAY_SIZE(pmb7880_gpt_mmio),   pmb7880_gpt_irqs,   ARRAY_SIZE(pmb7880_gpt_irqs) },
-    { "ITC",    "c166-itc",         "",         pmb7880_itc_mmio,   ARRAY_SIZE(pmb7880_itc_mmio),   NULL,               0 },
-    { "PEC",    "c166s-pec",        "",         pmb7880_pec_mmio,   ARRAY_SIZE(pmb7880_pec_mmio),   pmb7880_pec_irqs,   ARRAY_SIZE(pmb7880_pec_irqs) },
-    { "SCU",    "c166-scu",         "",         pmb7880_scu_mmio,   ARRAY_SIZE(pmb7880_scu_mmio),   pmb7880_scu_irqs,   ARRAY_SIZE(pmb7880_scu_irqs) },
-    { "WDT",    "c166-wdt",         "FCPU",     pmb7880_wdt_mmio,   ARRAY_SIZE(pmb7880_wdt_mmio),   NULL,               0 },
-    { "XBUS",   "c166-xbus",        "",         pmb7880_xbus_mmio,  ARRAY_SIZE(pmb7880_xbus_mmio),  NULL,               0 },
+    { "ASC0",   "ifx-usart-direct", 0x44E4, "FASC0",    pmb7880_asc0_mmio,  ARRAY_SIZE(pmb7880_asc0_mmio),  pmb7880_asc0_irqs,  ARRAY_SIZE(pmb7880_asc0_irqs) },
+    { "EBU",    "c166-ebu",         0x0000, "",         pmb7880_ebu_mmio,   ARRAY_SIZE(pmb7880_ebu_mmio),   NULL,               0 },
+    { "GPT",    "c166-gpt",         0x5803, "FGPT",     pmb7880_gpt_mmio,   ARRAY_SIZE(pmb7880_gpt_mmio),   pmb7880_gpt_irqs,   ARRAY_SIZE(pmb7880_gpt_irqs) },
+    { "ITC",    "c166-itc",         0x0000, "",         pmb7880_itc_mmio,   ARRAY_SIZE(pmb7880_itc_mmio),   NULL,               0 },
+    { "PEC",    "c166s-pec",        0x0000, "",         pmb7880_pec_mmio,   ARRAY_SIZE(pmb7880_pec_mmio),   pmb7880_pec_irqs,   ARRAY_SIZE(pmb7880_pec_irqs) },
+    { "SCU",    "c166-scu",         0x0000, "",         pmb7880_scu_mmio,   ARRAY_SIZE(pmb7880_scu_mmio),   pmb7880_scu_irqs,   ARRAY_SIZE(pmb7880_scu_irqs) },
+    { "WDT",    "c166-wdt",         0x0000, "FCPU",     pmb7880_wdt_mmio,   ARRAY_SIZE(pmb7880_wdt_mmio),   NULL,               0 },
+    { "XBUS",   "c166-xbus",        0x0000, "",         pmb7880_xbus_mmio,  ARRAY_SIZE(pmb7880_xbus_mmio),  NULL,               0 },
 };
 
 const C166Chip pmb7880_chip = {
@@ -1237,11 +1233,11 @@ static const C166ChipMmio pmb78xx_wdt_mmio[] = {
 };
 
 static const C166ChipModule pmb78xx_modules[] = {
-    { "ASC0",   "ifx-usart-direct", "FASC0",    pmb78xx_asc0_mmio,  ARRAY_SIZE(pmb78xx_asc0_mmio),  pmb78xx_asc0_irqs,  ARRAY_SIZE(pmb78xx_asc0_irqs) },
-    { "GPT",    "c166-gpt",         "FGPT",     pmb78xx_gpt_mmio,   ARRAY_SIZE(pmb78xx_gpt_mmio),   pmb78xx_gpt_irqs,   ARRAY_SIZE(pmb78xx_gpt_irqs) },
-    { "ITC",    "c166-itc",         "",         pmb78xx_itc_mmio,   ARRAY_SIZE(pmb78xx_itc_mmio),   NULL,               0 },
-    { "PEC",    "c166s-pec",        "",         pmb78xx_pec_mmio,   ARRAY_SIZE(pmb78xx_pec_mmio),   pmb78xx_pec_irqs,   ARRAY_SIZE(pmb78xx_pec_irqs) },
-    { "WDT",    "c166-wdt",         "FCPU",     pmb78xx_wdt_mmio,   ARRAY_SIZE(pmb78xx_wdt_mmio),   NULL,               0 },
+    { "ASC0",   "ifx-usart-direct", 0x0000, "FASC0",    pmb78xx_asc0_mmio,  ARRAY_SIZE(pmb78xx_asc0_mmio),  pmb78xx_asc0_irqs,  ARRAY_SIZE(pmb78xx_asc0_irqs) },
+    { "GPT",    "c166-gpt",         0x0000, "FGPT",     pmb78xx_gpt_mmio,   ARRAY_SIZE(pmb78xx_gpt_mmio),   pmb78xx_gpt_irqs,   ARRAY_SIZE(pmb78xx_gpt_irqs) },
+    { "ITC",    "c166-itc",         0x0000, "",         pmb78xx_itc_mmio,   ARRAY_SIZE(pmb78xx_itc_mmio),   NULL,               0 },
+    { "PEC",    "c166s-pec",        0x0000, "",         pmb78xx_pec_mmio,   ARRAY_SIZE(pmb78xx_pec_mmio),   pmb78xx_pec_irqs,   ARRAY_SIZE(pmb78xx_pec_irqs) },
+    { "WDT",    "c166-wdt",         0x0000, "FCPU",     pmb78xx_wdt_mmio,   ARRAY_SIZE(pmb78xx_wdt_mmio),   NULL,               0 },
 };
 
 const C166Chip pmb78xx_chip = {
@@ -1285,11 +1281,11 @@ static const C166ChipMmio super10_wdt_mmio[] = {
 };
 
 static const C166ChipModule super10_modules[] = {
-    { "ASC0",   "ifx-usart-direct", "FASC0",    super10_asc0_mmio,  ARRAY_SIZE(super10_asc0_mmio),  super10_asc0_irqs,  ARRAY_SIZE(super10_asc0_irqs) },
-    { "GPT",    "c166-gpt",         "FGPT",     super10_gpt_mmio,   ARRAY_SIZE(super10_gpt_mmio),   super10_gpt_irqs,   ARRAY_SIZE(super10_gpt_irqs) },
-    { "ITC",    "c166-itc",         "",         super10_itc_mmio,   ARRAY_SIZE(super10_itc_mmio),   NULL,               0 },
-    { "PEC",    "c166-pec",         "",         super10_pec_mmio,   ARRAY_SIZE(super10_pec_mmio),   NULL,               0 },
-    { "WDT",    "c166-wdt",         "FCPU",     super10_wdt_mmio,   ARRAY_SIZE(super10_wdt_mmio),   NULL,               0 },
+    { "ASC0",   "ifx-usart-direct", 0x0000, "FASC0",    super10_asc0_mmio,  ARRAY_SIZE(super10_asc0_mmio),  super10_asc0_irqs,  ARRAY_SIZE(super10_asc0_irqs) },
+    { "GPT",    "c166-gpt",         0x0000, "FGPT",     super10_gpt_mmio,   ARRAY_SIZE(super10_gpt_mmio),   super10_gpt_irqs,   ARRAY_SIZE(super10_gpt_irqs) },
+    { "ITC",    "c166-itc",         0x0000, "",         super10_itc_mmio,   ARRAY_SIZE(super10_itc_mmio),   NULL,               0 },
+    { "PEC",    "c166-pec",         0x0000, "",         super10_pec_mmio,   ARRAY_SIZE(super10_pec_mmio),   NULL,               0 },
+    { "WDT",    "c166-wdt",         0x0000, "FCPU",     super10_wdt_mmio,   ARRAY_SIZE(super10_wdt_mmio),   NULL,               0 },
 };
 
 const C166Chip super10_chip = {

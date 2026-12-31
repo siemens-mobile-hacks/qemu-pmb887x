@@ -9,6 +9,8 @@
 #define TYPE_IFX_USART_KERNEL "ifx-usart-kernel"
 OBJECT_DECLARE_TYPE(IfxUsartKernel, IfxUsartKernelClass, IFX_USART_KERNEL)
 
+#define USART_ID_BASE 0x4400
+
 enum UsartEvent {
     USART_EVENT_TX,
     USART_EVENT_TBUF,
@@ -27,7 +29,7 @@ struct IfxUsartKernel {
     const IfxUsartKernelClass *klass;
     MemoryRegion mmio;
     DebugChannel dbg;
-    uint32_t revision;
+    uint32_t module_id;
     /* The Write Hardware Bits registers exist: CON.REN, the error flags and ABCON.ABEN change only through them. */
     bool has_whb;
     /* BG shows the reload value, not the running baud rate timer. */

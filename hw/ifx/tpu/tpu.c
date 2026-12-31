@@ -182,6 +182,8 @@ static void tpu_reset(DeviceState *dev) {
 static void tpu_realize(DeviceState *dev, Error **errp) {
     IfxTpu *s = IFX_TPU(dev);
 
+    ifx_tpu_kernel_realize(&s->kernel);
+
     for (size_t i = 0; i < TPU_REQUEST_RFSSC; i++) {
         if (!s->irqs[i]) {
             error_setg(errp, "%s: IRQ %zu is not connected", object_get_typename(OBJECT(dev)), i);

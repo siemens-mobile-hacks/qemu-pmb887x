@@ -10,6 +10,7 @@
 #include "hw/ifx/dsp.h"
 #include "regs.h"
 
+#define TPU_ID_BASE 0xF021C000
 #define TPU_RF_RAM_WORDS 512
 #define TPU_RF_CONTROL_RAM_BASE 64U /* X-Bus offset 0x080 */
 #define TPU_TIMER_RAM_WORDS (TPU_RAM_WORDS - TPU_RF_RAM_WORDS)
@@ -718,7 +719,7 @@ uint32_t ifx_tpu_kernel_read(IfxTpuKernel *p, uint32_t offset, unsigned size) {
 
     switch (offset) {
         case TPU_ID:
-            value = 0xF021C000 | p->revision;
+            value = p->module_id;
             break;
 
         case TPU_RFCON1:
@@ -1006,6 +1007,10 @@ static void tpu_finalize(Object *obj) {
     timer_free(p->timer);
 }
 
+void ifx_tpu_kernel_realize(IfxTpuKernel *p) {
+    g_assert((p->module_id & ~MOD_ID_REV) == TPU_ID_BASE);
+}
+
 void ifx_tpu_kernel_reset(IfxTpuKernel *p) {
     timer_del(p->timer);
     p->clock_stopped = false;
@@ -1070,7 +1075,7 @@ void ifx_tpu_kernel_reset(IfxTpuKernel *p) {
 }
 
 static const Property tpu_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxTpuKernel, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxTpuKernel, module_id, TPU_ID_BASE),
     DEFINE_PROP_LINK("dsp", IfxTpuKernel, dsp, TYPE_IFX_DSP, DeviceState *),
     DEFINE_PROP_LINK("adc", IfxTpuKernel, adc, TYPE_IFX_ADC, DeviceState *),
 };

@@ -17,6 +17,7 @@
 #define TYPE_IFX_SSC    "ifx-ssc"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxSsc, IFX_SSC)
 
+#define SSC_ID_BASE 0x4500
 #define SSC_CON_STATUS      (SSC_CON_EN | SSC_CON_MS)
 #define FIFO_SIZE           32
 #define PS_PER_S            1000000000000ULL
@@ -36,7 +37,7 @@ struct IfxSsc {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    uint32_t revision;
+    uint32_t module_id;
 
     qemu_irq irq[4];
 
@@ -336,7 +337,7 @@ static bool ssc_read_register(IfxSsc *p, hwaddr haddr, uint32_t *result) {
             break;
 
         case SSC_ID:
-            value = 0x00004500 | p->revision;
+            value = p->module_id;
             break;
 
         case SSC_CON:
@@ -599,6 +600,7 @@ static void ssc_init(Object *obj) {
 
 static void ssc_realize(DeviceState *dev, Error **errp) {
     IfxSsc *p = IFX_SSC(dev);
+    g_assert((p->module_id & ~MOD_ID_REV) == SSC_ID_BASE);
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_ssc_debug_regs);
     ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
     ifx_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
@@ -661,7 +663,7 @@ static void ssc_reset(DeviceState *dev) {
 }
 
 static const Property ssc_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxSsc, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxSsc, module_id, SSC_ID_BASE),
 };
 
 static void ssc_class_init(ObjectClass *klass, const void *data) {

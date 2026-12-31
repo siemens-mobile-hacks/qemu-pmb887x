@@ -75,7 +75,7 @@ struct IfxUsb {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    uint32_t revision;
+    uint32_t module_id;
 
     qemu_irq irq;
     qemu_irq dplus;
@@ -535,7 +535,7 @@ static void usb_bus_reset_detect_start(IfxUsb *p) {
 static uint32_t usb_get_line_state(IfxUsb *p) {
     if (p->host_reset || !(p->cfg & USB_CFG_PHY_ENABLE))
         return USB_PHY_CONTROL_LINE_STATE_SE0;
-    bool drive_enabled = p->revision == 0 || (p->cfg & USB_CFG_DRIVE_ENABLE);
+    bool drive_enabled = (p->module_id & MOD_ID_REV) == 0 || (p->cfg & USB_CFG_DRIVE_ENABLE);
     if (p->bus_phase == USB_BUS_DRIVE_K && drive_enabled)
         return USB_PHY_CONTROL_LINE_STATE_K;
     return USB_PHY_CONTROL_LINE_STATE_J;
@@ -684,7 +684,7 @@ static void usb_reset_input(void *opaque, int _id, int level) {
     if (!level)
         return;
     usb_reset_state(p);
-    if (p->revision == 0)
+    if ((p->module_id & MOD_ID_REV) == 0)
         ifx_clc_set(&p->clc, MOD_CLC_DISR);
 }
 
@@ -860,7 +860,7 @@ static uint64_t usb_io_read(void *opaque, hwaddr haddr, unsigned _size) {
             return p->cfg;
 
         case USB_ID:
-            return USB_ID_BASE | p->revision;
+            return p->module_id;
     }
 
     return 0;
@@ -1103,6 +1103,7 @@ static void usb_reset(DeviceState *dev) {
 
 static void usb_realize(DeviceState *dev, Error **_errp) {
     IfxUsb *p = IFX_USB(dev);
+    g_assert((p->module_id & ~MOD_ID_REV) == USB_ID_BASE);
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_usb_debug_regs);
     ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, USB_CLC);
 
@@ -1118,7 +1119,7 @@ static void usb_unrealize(DeviceState *dev) {
 }
 
 static const Property usb_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxUsb, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxUsb, module_id, USB_ID_BASE),
 };
 
 static void usb_class_init(ObjectClass *klass, const void *data) {

@@ -14,13 +14,15 @@
 
 #define TYPE_IFX_STM    "ifx-stm"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxStm, IFX_STM)
+
+#define STM_ID_BASE 0x0000C000
 #define STM_CLC_RESET_VALUE ((1U << MOD_CLC_RMC_SHIFT) | (1U << STM_CLC_RMC2_SHIFT))
 
 struct IfxStm {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    uint32_t revision;
+    uint32_t module_id;
 
     IfxClc clc;
     bool rmc2_enabled;
@@ -114,7 +116,7 @@ static uint64_t stm_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case STM_ID:
-            value = 0x0000C000 | p->revision;
+            value = p->module_id;
             break;
 
         case STM_TIM0:
@@ -216,6 +218,7 @@ static void stm_reset(DeviceState *dev) {
 
 static void stm_realize(DeviceState *dev, Error **errp) {
     struct IfxStm *p = IFX_STM(dev);
+    g_assert((p->module_id & ~MOD_ID_REV) == STM_ID_BASE);
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_stm_debug_regs);
     ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
@@ -225,7 +228,7 @@ static void stm_realize(DeviceState *dev, Error **errp) {
 }
 
 static const Property stm_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxStm, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxStm, module_id, STM_ID_BASE),
 };
 
 static void stm_class_init(ObjectClass *klass, const void *data) {

@@ -15,6 +15,7 @@
 #define TYPE_IFX_USIF   "ifx-usif"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxUsif, IFX_USIF)
 
+#define USIF_ID_BASE 0xF051C000
 #define USIF_FIFO_STAGES    8
 #define USIF_OVERSAMPLING   16
 #define USIF_TX_START_TICKS 2
@@ -52,7 +53,7 @@ struct IfxUsif {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    uint32_t revision;
+    uint32_t module_id;
     UARTBus uart;
 
     qemu_irq irq[USIF_IRQ_COUNT];
@@ -540,7 +541,7 @@ static uint64_t usif_io_read(void *opaque, hwaddr haddr, unsigned _size) {
             value = ifx_clc_get(&p->clc);
             break;
         case USIF_ID:
-            value = 0xF051C000 | p->revision;
+            value = p->module_id;
             break;
         case USIF_RUNCTRL:
             value = p->runctrl;
@@ -813,6 +814,7 @@ static void usif_init(Object *obj) {
 
 static void usif_realize(DeviceState *dev, Error **_errp) {
     IfxUsif *p = IFX_USIF(dev);
+    g_assert((p->module_id & ~MOD_ID_REV) == USIF_ID_BASE);
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_usif_debug_regs);
     ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
@@ -870,7 +872,7 @@ static void usif_reset(DeviceState *dev) {
 }
 
 static const Property usif_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxUsif, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxUsif, module_id, USIF_ID_BASE),
 };
 
 static void usif_class_init(ObjectClass *klass, const void *_data) {

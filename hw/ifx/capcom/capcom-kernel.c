@@ -588,7 +588,7 @@ uint32_t ifx_capcom_kernel_read(IfxCapcomKernel *p, uint32_t offset) {
         case CAPCOM_PISEL:
             return p->pisel;
         case CAPCOM_ID:
-            return 0x00005000 | p->revision;
+            return p->module_id;
         case CAPCOM_T01CON:
             return p->t01con;
         case CAPCOM_CCM0:
@@ -912,7 +912,7 @@ const VMStateDescription vmstate_ifx_capcom_kernel = {
 };
 
 static const Property capcom_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxCapcomKernel, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxCapcomKernel, module_id, CAPCOM_ID_BASE),
     DEFINE_PROP_BOOL("timer-write-compare", IfxCapcomKernel, compares_timer_writes, false),
 };
 

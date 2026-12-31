@@ -33,6 +33,8 @@
 #define DSP_RUN_CYCLES      16384
 OBJECT_DECLARE_SIMPLE_TYPE(IfxDsp, IFX_DSP)
 
+#define DSP_ID_BASE 0xF022C000
+
 enum {
     DSP_BOOT_PLOAD,
     DSP_BOOT_DLOAD,
@@ -55,7 +57,7 @@ struct IfxDsp {
     MemoryRegion regs;
     MemoryRegion ram;
     DebugChannel dbg;
-    uint32_t revision;
+    uint32_t module_id;
     uint32_t rom_version;
     uint16_t default_rom_version;
     uint16_t hardware_version;
@@ -490,7 +492,7 @@ static uint64_t dsp_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case DSP_ID:
-            value = (0xF022C000 | p->revision);
+            value = p->module_id;
             break;
 
         case DSP_COM_STATUS:
@@ -668,7 +670,7 @@ static void dsp_reset(DeviceState *dev) {
 }
 
 static const Property dsp_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxDsp, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxDsp, module_id, DSP_ID_BASE),
     DEFINE_PROP_UINT32("rom-version", IfxDsp, rom_version, 0),
     DEFINE_PROP_UINT16("hardware-version", IfxDsp, hardware_version, 0),
     DEFINE_PROP_UINT16("default-rom-version", IfxDsp, default_rom_version, 0),
@@ -681,6 +683,7 @@ static void dsp_realize(DeviceState *dev, Error **errp) {
     const IfxDspRom *rom;
     size_t shared_ram_size;
 
+    g_assert((p->module_id & ~MOD_ID_REV) == DSP_ID_BASE);
     ifx_mod_debug_init(&p->dbg, dev, &p->regs, &ifx_dsp_debug_regs);
     ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->regs, 0);
     p->config = ifx_dsp_config_find(p->hardware_version);
@@ -744,7 +747,7 @@ static void dsp_realize(DeviceState *dev, Error **errp) {
     p->vmstate = qdev_add_vm_change_state_handler(dev, dsp_vm_state_change, NULL, p);
     ifx_clc_set(&p->clc, MOD_CLC_DISR);
     dsp_reset_internal_state(p);
-    DEBUG_LOG(&p->dbg, "core initialized: dsp=%s revision=%02X rom_version=%04X\n", config->name, p->revision, p->rom_version);
+    DEBUG_LOG(&p->dbg, "core initialized: dsp=%s id=%08X rom_version=%04X\n", config->name, p->module_id, p->rom_version);
 }
 
 static void dsp_unrealize(DeviceState *dev) {

@@ -74,6 +74,7 @@ static void capcom_realize(DeviceState *dev, Error **errp) {
     IfxCapcom *s = IFX_CAPCOM(dev);
     IfxCapcomKernel *p = IFX_CAPCOM_KERNEL(dev);
 
+    g_assert((p->module_id & ~MOD_ID_REV) == CAPCOM_ID_BASE);
     if (!clock_has_source(s->clc.clock)) {
         error_setg(errp, "CAPCOM 'clk' input is not connected");
         return;
