@@ -1,7 +1,11 @@
 system_ss.add(when: 'CONFIG_IFX_MOD', if_true: files('mod.c'))
 system_ss.add(when: 'CONFIG_IFX_ADC', if_true: files('adc/adc.c', 'adc/regs.c'))
 system_ss.add(when: 'CONFIG_IFX_AFC', if_true: files('afc/afc.c', 'afc/regs.c'))
-system_ss.add(when: 'CONFIG_IFX_CAPCOM', if_true: files('capcom/capcom.c', 'capcom/regs.c'))
+system_ss.add(when: 'CONFIG_IFX_CAPCOM', if_true: files(
+  'capcom/capcom.c',
+  'capcom/capcom-kernel.c',
+  'capcom/regs.c',
+))
 system_ss.add(when: 'CONFIG_IFX_CGU', if_true: files('cgu/cgu.c', 'cgu/regs.c'))
 system_ss.add(when: 'CONFIG_IFX_CIF', if_true: files('cif/cif.c', 'cif/regs.c'))
 system_ss.add(when: 'CONFIG_IFX_DIF', if_true: files('dif/dif-v1.c', 'dif/dif-v2.c', 'dif/regs-v1.c', 'dif/regs-v2.c'))
