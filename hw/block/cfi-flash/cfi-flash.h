@@ -5,6 +5,7 @@
 #include "system/memory.h"
 #include "hw/core/memory-bus.h"
 #include "hw/core/sysbus.h"
+#include "hw/power/power-pin.h"
 #include "system/debug-channel.h"
 #include "parts.h"
 
@@ -158,6 +159,11 @@ struct CFIFlashState {
     MemoryRegion mmio;
     MemoryRegion unpowered_mmio;
     MemoryBusPort bus_port;
+    PowerInputSpec vcc_spec;
+    PowerInputSpec vccq_spec;
+    PowerInput vcc;
+    PowerInput vccq;
+    bool is_powered;
 
     BlockBackend *blk;
     const CFIFlashChip *chip;

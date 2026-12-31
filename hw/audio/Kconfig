@@ -68,6 +68,7 @@ config MICROPHONE
 
 config AUDIO_ROUTER
     bool
+    select POWER_PIN
 
 config PWM_AUDIO_INPUT
     bool
@@ -93,3 +94,4 @@ config TEA5761UK
 config TEA5767HN
     bool
     depends on I2C
+    select POWER_PIN

@@ -2,6 +2,7 @@ config BQ27000
     bool
     select ANALOG_WIRE
     select PIN_GROUP
+    select POWER_PIN
     select UART_BUS
 
 config D0950
@@ -10,6 +11,7 @@ config D0950
     select AUDIO_ROUTER
     select PWM_AUDIO_INPUT
     select I2S
+    select POWER_PIN
 
 config D0951BA
     bool

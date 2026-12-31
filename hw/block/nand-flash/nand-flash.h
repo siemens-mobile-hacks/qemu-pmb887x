@@ -5,6 +5,7 @@
 #include "hw/block/block-writeback.h"
 #include "hw/core/memory-bus.h"
 #include "hw/core/sysbus.h"
+#include "hw/power/power-pin.h"
 #include "system/debug-channel.h"
 
 #define TYPE_NAND_FLASH "nand-flash"
@@ -56,6 +57,7 @@ struct NandFlashPart {
     uint32_t reset_ready_us;
     uint32_t reset_program_us;
     uint32_t reset_erase_us;
+    PowerInputSpec vcc;
 };
 
 struct NandFlash {
@@ -63,6 +65,7 @@ struct NandFlash {
     DebugChannel dbg;
     MemoryRegion region;
     MemoryBusPort bus_port;
+    PowerInput vcc;
     qemu_irq ready_busy;
     bool is_write_protected;
 

@@ -4,6 +4,7 @@
 #include "hw/audio/audio-line.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/i2c/i2c.h"
+#include "hw/power/power-pin.h"
 #include "system/debug-channel.h"
 
 #include "regs.h"
@@ -46,6 +47,9 @@ struct Tea5767hn {
     DeviceState parent_obj;
     I2CTargetPort i2c_port;
     uint32_t i2c_address;
+    PowerInput vcca;
+    PowerInput vccd;
+    PowerInput vcc;
     DebugChannel dbg;
     AudioLineBus *audio_output;
     bool is_bus_enabled;
@@ -238,6 +242,10 @@ static uint8_t tea5767hn_read_reg(const Tea5767hn *s, uint8_t reg) {
     }
 }
 
+static bool tea5767hn_is_powered(const Tea5767hn *s) {
+    return power_input_is_on(&s->vcca) && power_input_is_on(&s->vccd) && power_input_is_on(&s->vcc);
+}
+
 static int tea5767hn_event(I2CTarget *target, enum i2c_event event) {
     Tea5767hn *s = TEA5767HN(target);
 
@@ -245,7 +253,7 @@ static int tea5767hn_event(I2CTarget *target, enum i2c_event event) {
         case I2C_START_SEND:
         case I2C_START_SEND_ASYNC:
         case I2C_START_RECV:
-            if (!s->is_bus_enabled)
+            if (!s->is_bus_enabled || !tea5767hn_is_powered(s))
                 return -1;
             s->byte_index = 0;
             s->is_writing = event != I2C_START_RECV;
@@ -309,6 +317,32 @@ static void tea5767hn_reset_hold(Object *obj, ResetType _type) {
     tea5767hn_update_audio(s);
 }
 
+/* TEA5767HN data sheet, limiting values and characteristics. */
+static const PowerInputSpec tea5767hn_vcca = {
+    .name = "VCCA",
+    .min_mv = 2500,
+    .max_mv = 5000,
+    .absolute_max_mv = 8000,
+};
+
+static const PowerInputSpec tea5767hn_vccd = {
+    .name = "VCCD",
+    .min_mv = 2500,
+    .max_mv = 5000,
+    .absolute_max_mv = 5000,
+};
+
+static const PowerInputSpec tea5767hn_vcc = {
+    .name = "VCC",
+    .min_mv = 2500,
+    .max_mv = 5000,
+};
+
+static void tea5767hn_handle_supply(PowerInput *input) {
+    if (!power_input_is_on(input))
+        tea5767hn_reset_hold(OBJECT(input->dev), RESET_TYPE_COLD);
+}
+
 static void tea5767hn_realize(DeviceState *dev, Error **_errp) {
     debug_channel_init_device_regs(&TEA5767HN(dev)->dbg, dev, &tea5767hn_debug_regs);
 }
@@ -321,6 +355,9 @@ static void tea5767hn_init(Object *obj) {
     timer_init_ns(&s->audio_timer, QEMU_CLOCK_VIRTUAL, tea5767hn_handle_audio, s);
     s->audio_output = audio_line_bus_init(dev, "OUT");
     audio_line_bus_add_pins(s->audio_output, "VAFL", "VAFR");
+    power_input_init(&s->vcca, dev, &tea5767hn_vcca, tea5767hn_handle_supply);
+    power_input_init(&s->vccd, dev, &tea5767hn_vccd, tea5767hn_handle_supply);
+    power_input_init(&s->vcc, dev, &tea5767hn_vcc, tea5767hn_handle_supply);
     i2c_target_port_init(&s->i2c_port, dev, "I2C", I2C_TARGET(obj), &s->i2c_address);
     i2c_target_port_add_pins(&s->i2c_port, "CLOCK", "DATA");
     qdev_init_gpio_in_named(dev, tea5767hn_handle_bus_enable, "BUSENABLE", 1);

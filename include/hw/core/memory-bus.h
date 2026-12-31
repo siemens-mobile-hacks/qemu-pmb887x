@@ -138,7 +138,8 @@ void memory_bus_set_write_address_fixed(MemoryBus *bus, int select, bool is_fixe
 /**
  * memory_bus_read: read D15..0 with the number @address on the address lines.
  *
- * Reads all ones without a device.
+ * Reads all ones without a device, or with a device that has disabled its
+ * region because it has no power.
  */
 uint16_t memory_bus_read(MemoryBus *bus, uint32_t address);
 void memory_bus_write(MemoryBus *bus, uint32_t address, uint16_t value);

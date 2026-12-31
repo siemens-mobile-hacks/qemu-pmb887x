@@ -42,10 +42,13 @@ config KEY_SWITCH
 
 config ROTARY_ENCODER
     bool
+    select POWER_PIN
 
 config SLIDER_SENSOR
     bool
+    select POWER_PIN
 
 config SIEMENS_KEYPAD_EXPANDER
     bool
     depends on I2C
+    select POWER_PIN

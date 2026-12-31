@@ -7,6 +7,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
 #include "hw/i2c/i2c.h"
+#include "hw/power/power-pin.h"
 #include "migration/vmstate.h"
 #include "qapi/qapi-builtin-type-infos.h"
 #include "qapi/visitor.h"
@@ -20,6 +21,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(D0950State, D0950)
 
 #define D0950_WDOG_MIN_NS (360LL * SCALE_MS)
 #define D0950_WDOG_PERIOD_NS (2860LL * SCALE_MS)
+
+#define D0950_SUPPLY_OHMS 0.1
 
 #define D0950_CHARGER_MIN_MV 6400
 #define D0950_USB_MIN_MV 3600
@@ -62,7 +65,21 @@ enum D0950IrqGroup {
     D0950_IRQ_GROUPS,
 };
 
-/* The supplies and the charge current are not modelled. */
+typedef struct D0950Regulator D0950Regulator;
+
+struct D0950Regulator {
+    const char *name;
+    uint32_t millivolts;
+};
+
+/* The registers of the regulators VREGSIM, VREGA, VREGRF1, VREGRF2 and VLPREG are not known. */
+static const D0950Regulator d0950_regulators[] = {
+    { "VREG1", 2900 },
+    { "VREG2", 1820 },
+    { "VREG3", 2650 },
+};
+
+/* The charge current is not modelled. */
 struct D0950State {
     SysBusDevice parent_obj;
 
@@ -85,6 +102,7 @@ struct D0950State {
     int64_t watchdog_edge_ns;
     bool watchdog_level;
     qemu_irq reset2_n;
+    PowerOutput supplies[ARRAY_SIZE(d0950_regulators)];
 
     uint32_t charger_mv;
     QEMUTimer charge_measurement;
@@ -95,9 +113,15 @@ struct D0950State {
     qemu_irq twi_int;
 };
 
+static void d0950_set_supplies(D0950State *s, bool is_on) {
+    for (size_t i = 0; i < ARRAY_SIZE(s->supplies); i++)
+        power_output_set(&s->supplies[i], is_on ? d0950_regulators[i].millivolts : 0);
+}
+
 static void d0950_power_off(D0950State *s, const char *reason) {
     timer_del(&s->watchdog);
     DEBUG_LOG(&s->dbg, "power-off, watchdog edge is %s\n", reason);
+    d0950_set_supplies(s, false);
     qemu_irq_lower(s->reset2_n);
 }
 
@@ -339,6 +363,7 @@ static void d0950_reset_hold(Object *obj, ResetType _type) {
 
     timer_del(&s->watchdog);
     s->watchdog_level = false;
+    d0950_set_supplies(s, true);
     qemu_irq_raise(s->reset2_n);
 
     s->is_reg_selected = false;
@@ -370,6 +395,8 @@ static void d0950_init(Object *obj) {
     timer_init_ns(&s->watchdog, QEMU_CLOCK_VIRTUAL, d0950_watchdog_expire, s);
     qdev_init_gpio_in_named(dev, d0950_watchdog_input, "WDOG", 1);
     qdev_init_gpio_out_named(dev, &s->reset2_n, "RESET2_N", 1);
+    for (size_t i = 0; i < ARRAY_SIZE(s->supplies); i++)
+        power_output_init(&s->supplies[i], dev, d0950_regulators[i].name, D0950_SUPPLY_OHMS);
     timer_init_ns(&s->charge_measurement, QEMU_CLOCK_VIRTUAL, d0950_finish_charge_measurement, s);
     qdev_init_gpio_out_named(dev, &s->twi_int, "TWI_INT", 1);
     i2c_target_port_init(&s->i2c_port, dev, "I2C", I2C_TARGET(obj), &s->i2c_address);

@@ -3,6 +3,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/qdev.h"
 #include "hw/lcd/rgb-bus.h"
+#include "hw/power/power-pin.h"
 #include "system/debug-channel.h"
 #include "ui/console.h"
 
@@ -43,6 +44,8 @@ struct L2f50021p00 {
     DeviceState parent_obj;
     DebugChannel dbg;
     RgbBus *bus;
+    PowerInput vddi;
+    PowerInput vddl;
     QemuConsole *console;
     DisplaySurface *surface;
     L2f50021p00Line inputs[L2F50021P00_PINS];
@@ -139,6 +142,27 @@ static void l2f50021p00_reset(L2f50021p00 *p) {
     l2f50021p00_blank(p);
 }
 
+static const PowerInputSpec l2f50021p00_vddi = {
+    .name = "VDDI",
+    .min_mv = 2700,
+    .max_mv = 3000,
+    .absolute_max_mv = 3300,
+};
+
+/* MP02049 gives VDDL 2.5 V, this module runs it on 1.8 V. */
+static const PowerInputSpec l2f50021p00_vddl = {
+    .name = "VDDL",
+};
+
+static bool l2f50021p00_is_powered(const L2f50021p00 *p) {
+    return power_input_is_on(&p->vddi) && power_input_is_on(&p->vddl);
+}
+
+static void l2f50021p00_handle_supply(PowerInput *input) {
+    if (!power_input_is_on(input))
+        l2f50021p00_reset(L2F50021P00(input->dev));
+}
+
 /* MF1387-04 section 8.1.3: XCS high clears the serial-to-parallel counter; SI is sampled on the rising edge of SCLK. */
 static void l2f50021p00_handle_pin(void *opaque, int _n, int level) {
     L2f50021p00Line *line = opaque;
@@ -152,7 +176,7 @@ static void l2f50021p00_handle_pin(void *opaque, int _n, int level) {
             l2f50021p00_reset(p);
         return;
     }
-    if (!p->levels[L2F50021P00_PIN_RES])
+    if (!p->levels[L2F50021P00_PIN_RES] || !l2f50021p00_is_powered(p))
         return;
 
     switch (line->pin) {
@@ -243,6 +267,8 @@ static void l2f50021p00_init(Object *obj) {
     }
     qdev_init_gpio_in_named(dev, l2f50021p00_handle_unused_pin, "SA0", 1);
     qdev_init_gpio_in_named(dev, l2f50021p00_handle_unused_pin, "XRD", 1);
+    power_input_init(&p->vddi, dev, &l2f50021p00_vddi, l2f50021p00_handle_supply);
+    power_input_init(&p->vddl, dev, &l2f50021p00_vddl, l2f50021p00_handle_supply);
     p->bus = rgb_bus_init(dev, "RGB", &l2f50021p00_bus_ops, p);
     rgb_bus_add_pins(p->bus, dev, rgb_lines);
 }

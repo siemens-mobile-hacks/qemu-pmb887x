@@ -310,6 +310,24 @@ static bool nand_flash_load_image(NandFlash *flash, Error **errp) {
     return true;
 }
 
+static void nand_flash_device_reset(DeviceState *dev) {
+    NandFlash *flash = NAND_FLASH(dev);
+
+    timer_del(flash->operation_timer);
+    flash->operation = NAND_FLASH_IDLE;
+    flash->part->family->reset(flash);
+    qemu_set_irq(flash->ready_busy, PIN_NET_RELEASED);
+}
+
+/* An operation that loses its power leaves the array as it was. */
+static void nand_flash_handle_vcc(PowerInput *input) {
+    bool is_powered = power_input_is_on(input);
+
+    memory_region_set_enabled(&NAND_FLASH(input->dev)->region, is_powered);
+    if (!is_powered)
+        nand_flash_device_reset(input->dev);
+}
+
 static void nand_flash_realize(DeviceState *dev, Error **errp) {
     NandFlash *flash = NAND_FLASH(dev);
 
@@ -333,16 +351,9 @@ static void nand_flash_realize(DeviceState *dev, Error **errp) {
     memory_region_init_io(&flash->region, OBJECT(dev), &nand_flash_io_ops, flash, TYPE_NAND_FLASH,
         NAND_FLASH_CYCLES * sizeof(uint16_t));
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &flash->region);
+    memory_region_set_enabled(&flash->region, false);
     nand_flash_init_bus_port(flash);
-}
-
-static void nand_flash_device_reset(DeviceState *dev) {
-    NandFlash *flash = NAND_FLASH(dev);
-
-    timer_del(flash->operation_timer);
-    flash->operation = NAND_FLASH_IDLE;
-    flash->part->family->reset(flash);
-    qemu_set_irq(flash->ready_busy, PIN_NET_RELEASED);
+    power_input_init(&flash->vcc, dev, &flash->part->vcc, nand_flash_handle_vcc);
 }
 
 static void nand_flash_init(Object *obj) {

@@ -1703,6 +1703,13 @@ static const PowerInputSpec w218x_vddr1 = {
     .absolute_max_mv = 3600,
 };
 
+static const PowerInputSpec w218x_i_vdd = {
+    .name = "I_VDD",
+    .min_mv = 1700,
+    .max_mv = 1950,
+    .absolute_max_mv = 1950,
+};
+
 static void w218x_handle_supply(PowerInput *input) {
     W218xState *s = W218X(input->dev);
     bool was_powered = s->is_powered;
@@ -1710,6 +1717,14 @@ static void w218x_handle_supply(PowerInput *input) {
     s->is_powered = power_input_is_on(&s->vddc) && power_input_is_on(&s->vddr1);
     if (was_powered && !s->is_powered)
         w218x_reset(input->dev);
+}
+
+static void w218x_handle_sdram_supply(PowerInput *input) {
+    W218xState *s = W218X(input->dev);
+
+    w218x_memory_update(s);
+    if (!power_input_is_on(input))
+        w218x_sdram_clear(s);
 }
 
 /*
@@ -1841,6 +1856,7 @@ static void w218x_init(Object *obj) {
 
     power_input_init(&s->vddc, dev, &w218x_vddc, w218x_handle_supply);
     power_input_init(&s->vddr1, dev, &w218x_vddr1, w218x_handle_supply);
+    power_input_init(&s->i_vdd, dev, &w218x_i_vdd, w218x_handle_sdram_supply);
     qdev_init_gpio_in_named(dev, w218x_handle_resetb, "RESETB", 1);
     qdev_init_gpio_out_named(dev, &s->int0b_out, "INT0B", 1);
     qdev_init_gpio_out_named(dev, &s->int1b_out, "INT1B", 1);

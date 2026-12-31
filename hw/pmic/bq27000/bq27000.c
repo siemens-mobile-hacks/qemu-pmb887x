@@ -3,6 +3,7 @@
 #include "hw/analog/analog-wire.h"
 #include "hw/char/uart-bus.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/power/power-pin.h"
 #include "qapi/error.h"
 #include "qemu/bitops.h"
 #include "qemu/timer.h"
@@ -29,13 +30,14 @@ OBJECT_DECLARE_SIMPLE_TYPE(Bq27000, BQ27000)
 
 /*
  * TI SLUS556D. The gauge of a battery at rest: no current flows through the sense resistor, the charge stays the same.
- * The battery powers it, so a reset of the host does not reach it.
+ * The battery powers it, so a reset of the host does not reach it. The backup supply RBI is not modelled.
  */
 struct Bq27000 {
     DeviceState parent_obj;
     DebugChannel dbg;
     UARTPort hdq;
     AnalogPort bat;
+    PowerInput vcc;
     QEMUTimer *tx_timer;
 
     uint32_t capacity;
@@ -206,7 +208,7 @@ static void bq27000_reset_line(Bq27000 *s) {
 static void bq27000_receive(UARTPort *port, uint8_t byte, uint32_t baud, int64_t frame_end_ns) {
     Bq27000 *s = container_of(port, Bq27000, hdq);
 
-    if (!baud)
+    if (!baud || !power_input_is_on(&s->vcc))
         return;
     s->host_baud = baud;
 
@@ -238,6 +240,23 @@ static void bq27000_handle_hdq(void *opaque, int _n, int level) {
     s->is_line_low = !level;
 }
 
+static const PowerInputSpec bq27000_vcc = {
+    .name = "VCC",
+    .min_mv = 2600,
+    .max_mv = 4500,
+    .absolute_max_mv = 7000,
+};
+
+static void bq27000_handle_vcc(PowerInput *input) {
+    Bq27000 *s = BQ27000(input->dev);
+
+    if (power_input_is_on(input))
+        return;
+    bq27000_reset_line(s);
+    s->mode = BQ27000_MODE_GPSTAT;
+    s->at_rate = 0;
+}
+
 static const UARTPortOps bq27000_hdq_ops = {
     .receive = bq27000_receive,
 };
@@ -251,6 +270,7 @@ static void bq27000_init(Object *obj) {
     uart_port_init(dev, &s->hdq, "HDQ", &bq27000_hdq_ops);
     pin_group_add_port(dev, "HDQ", &uart_single_wire_pin_protocol, hdq_lines, "HDQ");
     analog_port_init(&s->bat, dev, "BAT", bq27000_get_no_load);
+    power_input_init(&s->vcc, dev, &bq27000_vcc, bq27000_handle_vcc);
     s->tx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, bq27000_send_bit, s);
     s->mode = BQ27000_MODE_GPSTAT;
 }

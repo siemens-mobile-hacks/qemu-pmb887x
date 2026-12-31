@@ -3,8 +3,10 @@
 #include "qemu/module.h"
 #include "qemu/timer.h"
 #include "hw/core/irq.h"
+#include "hw/core/pin-net.h"
 #include "hw/core/qdev.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/power/power-pin.h"
 #include "qapi/error.h"
 
 #define TYPE_SLIDER_SENSOR "slider-sensor"
@@ -12,6 +14,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(SliderSensorState, SLIDER_SENSOR)
 
 struct SliderSensorState {
     DeviceState parent_obj;
+    PowerInput vs;
     qemu_irq open_out;
     qemu_irq closed_out;
     QEMUTimer *travel_timer;
@@ -21,11 +24,25 @@ struct SliderSensorState {
 };
 
 static void slider_sensor_update(SliderSensorState *s) {
+    if (!power_input_is_on(&s->vs)) {
+        qemu_set_irq(s->open_out, PIN_NET_RELEASED);
+        qemu_set_irq(s->closed_out, PIN_NET_RELEASED);
+        return;
+    }
+
     bool is_at_open = s->is_open && !s->is_moving;
     bool is_at_closed = !s->is_open && !s->is_moving;
 
     qemu_set_irq(s->open_out, !is_at_open);
     qemu_set_irq(s->closed_out, !is_at_closed);
+}
+
+static const PowerInputSpec slider_sensor_vs = {
+    .name = "VS",
+};
+
+static void slider_sensor_handle_vs(PowerInput *input) {
+    slider_sensor_update(SLIDER_SENSOR(input->dev));
 }
 
 static void slider_sensor_arrive(void *opaque) {
@@ -77,6 +94,7 @@ static void slider_sensor_init(Object *obj) {
     SliderSensorState *s = SLIDER_SENSOR(obj);
 
     s->is_open = true;
+    power_input_init(&s->vs, DEVICE(obj), &slider_sensor_vs, slider_sensor_handle_vs);
     qdev_init_gpio_out_named(DEVICE(obj), &s->open_out, "OPEN", 1);
     qdev_init_gpio_out_named(DEVICE(obj), &s->closed_out, "CLOSED", 1);
 }

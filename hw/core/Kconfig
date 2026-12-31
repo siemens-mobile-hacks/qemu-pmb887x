@@ -60,6 +60,7 @@ config MEMORY_BUS
 config AND_GATE
     bool
     select PIN_NET
+    select POWER_PIN
 
 config TRISTATE_BUFFER
     bool
@@ -68,6 +69,7 @@ config TRISTATE_BUFFER
 
 config OSCILLATOR
     bool
+    select POWER_PIN
 
 config EIF
     bool

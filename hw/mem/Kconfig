@@ -15,10 +15,12 @@ config SPARSE_MEM
 config PSRAM
     bool
     select MEMORY_BUS
+    select POWER_PIN
 
 config SDRAM
     bool
     select MEMORY_BUS
+    select POWER_PIN
 
 config CXL_MEM_DEVICE
     bool

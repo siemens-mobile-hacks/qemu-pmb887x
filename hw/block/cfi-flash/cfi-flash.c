@@ -13,10 +13,17 @@
 #include "cfi-flash.h"
 
 #define CFI_QUERY_MAGIC         0x595251
+#define CFI_VCC_RANGE           0x1B
 #define CFI_TYPICAL_TIMEOUTS    0x1F
 #define CFI_DEVICE_SIZE         0x27
 #define CFI_WRITE_BUFFER_SIZE   0x2A
 #define CFI_ERASE_REGIONS       0x2C
+
+/* The I/O supply of a 3 V chip starts at 1.65 V. A 1.8 V chip has one range for both supplies. */
+#define CFI_FLASH_3V_CORE_MIN_MV        2700
+#define CFI_FLASH_3V_CORE_VCCQ_MIN_MV   1650
+#define CFI_FLASH_1V8_ABSOLUTE_MAX_MV   2450
+#define CFI_FLASH_3V_ABSOLUTE_MAX_MV    4000
 
 #define CFI_FLASH_ROMD_THRESHOLD_MIN        42
 #define CFI_FLASH_ROMD_THRESHOLD_MAX        (64 * 1024)
@@ -651,6 +658,26 @@ static bool cfi_flash_decode_device_size(const CFIFlashChip *chip, uint32_t *siz
     return true;
 }
 
+static uint32_t cfi_voltage_to_mv(uint8_t bcd) {
+    return (((bcd >> 4) * 10) + (bcd & 0xF)) * 100;
+}
+
+static void cfi_flash_set_supply_limits(CFIFlashState *flash, uint8_t vcc_min, uint8_t vcc_max) {
+    PowerInputSpec *vcc = &flash->vcc_spec;
+    PowerInputSpec *vccq = &flash->vccq_spec;
+    bool is_3v = cfi_voltage_to_mv(vcc_min) >= CFI_FLASH_3V_CORE_MIN_MV;
+
+    vcc->name = "VCC";
+    vcc->min_mv = cfi_voltage_to_mv(vcc_min);
+    vcc->max_mv = cfi_voltage_to_mv(vcc_max);
+    vcc->absolute_max_mv = is_3v ? CFI_FLASH_3V_ABSOLUTE_MAX_MV : CFI_FLASH_1V8_ABSOLUTE_MAX_MV;
+
+    *vccq = *vcc;
+    vccq->name = "VCCQ";
+    if (is_3v)
+        vccq->min_mv = CFI_FLASH_3V_CORE_VCCQ_MIN_MV;
+}
+
 static bool cfi_flash_decode_cfi(CFIFlashState *flash) {
     const CFIFlashChip *chip = flash->chip;
     CFIQueryReader r = { .data = chip->cfi, .size = chip->cfi_size };
@@ -658,6 +685,9 @@ static bool cfi_flash_decode_cfi(CFIFlashState *flash) {
     uint32_t magic = cfi_query_read_le(&r, 3);
     flash->algorithm = cfi_query_read_le(&r, 2);
     flash->pri_addr = cfi_query_read_le(&r, 2);
+    r.pos = CFI_VCC_RANGE - CFI_ADDR;
+    uint8_t vcc_min = cfi_query_read_le(&r, 1);
+    uint8_t vcc_max = cfi_query_read_le(&r, 1);
     r.pos = CFI_TYPICAL_TIMEOUTS - CFI_ADDR;
     uint32_t word_program_shift = cfi_query_read_le(&r, 1);
     uint32_t buffer_program_shift = cfi_query_read_le(&r, 1);
@@ -679,6 +709,7 @@ static bool cfi_flash_decode_cfi(CFIFlashState *flash) {
         cfi_flash_error(flash, "invalid CFI typical timeout or write buffer size");
         return false;
     }
+    cfi_flash_set_supply_limits(flash, vcc_min, vcc_max);
     flash->word_program_typical_us = word_program_shift ? 1U << word_program_shift : 0;
     flash->buffer_program_typical_us = buffer_program_shift ? 1U << buffer_program_shift : 0;
     flash->block_erase_typical_ms = block_erase_shift ? 1U << block_erase_shift : 0;
@@ -765,6 +796,21 @@ static void cfi_flash_reset_pin_changed(void *opaque, int _n, int level) {
     if (level)
         return;
     DEBUG_LOG(&flash->dbg, "reset by the RST# pin\n");
+    cfi_flash_stop_operations(flash);
+    cfi_flash_reset_chip(flash, true);
+}
+
+static void cfi_flash_handle_supply(PowerInput *input) {
+    CFIFlashState *flash = CFI_FLASH(input->dev);
+    bool is_powered = power_input_is_on(&flash->vcc) && power_input_is_on(&flash->vccq);
+
+    if (is_powered == flash->is_powered)
+        return;
+    flash->is_powered = is_powered;
+    memory_region_set_enabled(&flash->mmio, is_powered);
+    DEBUG_LOG(&flash->dbg, "supplies are %s\n", is_powered ? "on" : "off");
+    if (is_powered)
+        return;
     cfi_flash_stop_operations(flash);
     cfi_flash_reset_chip(flash, true);
 }
@@ -881,6 +927,7 @@ static void cfi_flash_realize(DeviceState *dev, Error **errp) {
     char *mmio_name = g_strdup_printf("cfi-flash[%s]", flash->name);
     memory_region_init(&flash->mmio, OBJECT(flash->dev), mmio_name, flash->size);
     memory_region_set_fetch_kind(&flash->mmio, MEMORY_FETCH_NOR_FLASH);
+    memory_region_set_enabled(&flash->mmio, false);
     g_free(mmio_name);
 
     // OTP0
@@ -939,6 +986,8 @@ static void cfi_flash_realize(DeviceState *dev, Error **errp) {
     sysbus_init_mmio(SYS_BUS_DEVICE(flash->dev), &flash->mmio);
     cfi_flash_init_bus_port(flash);
     qdev_init_gpio_in_named(flash->dev, cfi_flash_reset_pin_changed, "RST", 1);
+    power_input_init(&flash->vcc, dev, &flash->vcc_spec, cfi_flash_handle_supply);
+    power_input_init(&flash->vccq, dev, &flash->vccq_spec, cfi_flash_handle_supply);
 }
 
 void cfi_flash_reset_chip(CFIFlashState *flash, bool is_power_loss) {

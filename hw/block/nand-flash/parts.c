@@ -21,6 +21,12 @@ static const NandFlashPart parts[] = {
         .reset_ready_us = 5,
         .reset_program_us = 10,
         .reset_erase_us = 500,
+        .vcc = {
+            .name = "VCC",
+            .min_mv = 1700,
+            .max_mv = 1950,
+            .absolute_max_mv = 2700,
+        },
     },
     {
         .model = "TH58DYG0AA2XGP5",
@@ -40,6 +46,12 @@ static const NandFlashPart parts[] = {
         .reset_ready_us = 6,
         .reset_program_us = 10,
         .reset_erase_us = 500,
+        .vcc = {
+            .name = "VCC",
+            .min_mv = 1700,
+            .max_mv = 1950,
+            .absolute_max_mv = 2700,
+        },
     },
 };
 

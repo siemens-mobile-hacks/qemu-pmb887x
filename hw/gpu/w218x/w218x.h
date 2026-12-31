@@ -909,6 +909,7 @@ struct W218xState {
     W218xCli cli;
     PowerInput vddc;
     PowerInput vddr1;
+    PowerInput i_vdd;
     bool is_powered;
     bool reset_active;
 
@@ -973,6 +974,7 @@ const uint8_t *w218x_get_unmapped_memory(W218xState *s, uint32_t address);
 /* Must follow every write through a pointer of w218x_get_memory(): the media DSPs execute code from this memory. */
 void w218x_memory_written(W218xState *s, const uint8_t *memory, uint32_t size);
 void w218x_memory_clear(W218xState *s);
+void w218x_sdram_clear(W218xState *s);
 bool w218x_memory_realize(W218xState *s, Error **errp);
 void w218x_memory_init(W218xState *s);
 

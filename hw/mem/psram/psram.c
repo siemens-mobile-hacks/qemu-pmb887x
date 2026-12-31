@@ -4,6 +4,7 @@
 #include "hw/core/memory-bus.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
+#include "hw/power/power-pin.h"
 #include "qapi/error.h"
 #include "qemu/module.h"
 #include "qemu/units.h"
@@ -14,11 +15,15 @@ OBJECT_DECLARE_SIMPLE_TYPE(Psram, PSRAM)
 #define PSRAM_ADDRESS_LINES 24
 #define PSRAM_MAX_SIZE ((uint32_t) sizeof(uint16_t) << PSRAM_ADDRESS_LINES)
 
-/* An asynchronous 16-bit RAM with byte enables. */
+/*
+ * An asynchronous 16-bit RAM with byte enables. The contents survive a loss of
+ * power, unlike in a real chip.
+ */
 struct Psram {
     SysBusDevice parent_obj;
     MemoryRegion ram;
     MemoryBusPort bus_port;
+    PowerInput vcc;
     uint32_t size;
 };
 
@@ -48,6 +53,14 @@ static void psram_init_bus_port(Psram *s) {
     memory_bus_port_init(&s->bus_port, DEVICE(s), "BUS", &s->ram, &pins);
 }
 
+static const PowerInputSpec psram_vcc = {
+    .name = "VCC",
+};
+
+static void psram_handle_vcc(PowerInput *input) {
+    memory_region_set_enabled(&PSRAM(input->dev)->ram, power_input_is_on(input));
+}
+
 static void psram_realize(DeviceState *dev, Error **errp) {
     Psram *s = PSRAM(dev);
     g_autofree char *name = qdev_get_human_name(dev);
@@ -58,6 +71,7 @@ static void psram_realize(DeviceState *dev, Error **errp) {
     }
     if (!memory_region_init_ram(&s->ram, OBJECT(dev), name, s->size, errp))
         return;
+    memory_region_set_enabled(&s->ram, false);
     psram_init_bus_port(s);
 }
 
@@ -65,6 +79,7 @@ static void psram_init(Object *obj) {
     Psram *s = PSRAM(obj);
 
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->ram);
+    power_input_init(&s->vcc, DEVICE(obj), &psram_vcc, psram_handle_vcc);
     qdev_init_gpio_in_named(DEVICE(obj), psram_handle_byte_enable, "LB", 1);
     qdev_init_gpio_in_named(DEVICE(obj), psram_handle_byte_enable, "UB", 1);
 }

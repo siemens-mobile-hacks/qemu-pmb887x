@@ -378,8 +378,9 @@ hwaddr memory_bus_port_get_write_step(MemoryBusPort *port, hwaddr offset) {
 
 static MemoryRegion *memory_bus_get_region(MemoryBus *bus) {
     BusChild *child = QTAILQ_FIRST(&BUS(bus)->children);
+    MemoryRegion *region = child ? MEMORY_BUS_ENDPOINT(child->child)->port->region : NULL;
 
-    return child ? MEMORY_BUS_ENDPOINT(child->child)->port->region : NULL;
+    return region && region->enabled ? region : NULL;
 }
 
 uint16_t memory_bus_read(MemoryBus *bus, uint32_t address) {

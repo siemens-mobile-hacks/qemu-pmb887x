@@ -4247,6 +4247,7 @@ if have_system
     'audio-router': {
       'sources': files(
         'tests/unit/test-audio-router.c',
+        'hw/analog/analog-wire.c',
         'hw/audio/audio-line.c',
         'hw/audio/audio-router.c',
         'hw/audio/audio-switch.c',
@@ -4254,6 +4255,7 @@ if have_system
         'hw/core/pin-net.c',
         'hw/core/pinmux.c',
         'hw/core/split-irq.c',
+        'hw/power/power-pin.c',
       ),
       'dependencies': [qom, hwcore],
     },

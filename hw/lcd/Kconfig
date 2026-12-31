@@ -10,6 +10,7 @@ config RGB_BUS
 config L2F50021P00
     bool
     select RGB_BUS
+    select POWER_PIN
 
 config JBT6K71
     bool

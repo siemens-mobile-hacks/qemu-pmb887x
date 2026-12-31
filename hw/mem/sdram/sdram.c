@@ -4,6 +4,7 @@
 #include "hw/core/memory-bus.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
+#include "hw/power/power-pin.h"
 #include "qapi/error.h"
 #include "qemu/module.h"
 
@@ -20,12 +21,17 @@ OBJECT_DECLARE_SIMPLE_TYPE(Sdram, SDRAM)
  * An SDRAM of four banks. A controller that maps it by bank, row and column
  * needs the geometry: "rows" and "columns" are the numbers of address bits.
  * Without them the chip has only a "size".
+ *
+ * The contents survive a loss of power, unlike in a real chip.
  */
 struct Sdram {
     SysBusDevice parent_obj;
     MemoryRegion ram;
     MemoryBusPort bus_port;
     MemoryBusSdram geometry;
+    PowerInput vdd;
+    PowerInput vddq;
+    uint32_t voltage;
     uint32_t size;
     uint8_t bus_width;
     uint8_t rows;
@@ -61,9 +67,35 @@ static void sdram_init_bus_port(Sdram *s) {
         s->bus_port.sdram = &s->geometry;
 }
 
+static const PowerInputSpec sdram_vdd_1v8 = {
+    .name = "VDD",
+    .min_mv = 1700,
+    .max_mv = 1950,
+};
+
+static const PowerInputSpec sdram_vdd_2v5 = {
+    .name = "VDD",
+    .min_mv = 2300,
+    .max_mv = 2700,
+};
+
+static const PowerInputSpec sdram_vddq = {
+    .name = "VDDQ",
+    .min_mv = 1700,
+};
+
+static void sdram_handle_supply(PowerInput *input) {
+    Sdram *s = SDRAM(input->dev);
+    memory_region_set_enabled(&s->ram, power_input_is_on(&s->vdd) && power_input_is_on(&s->vddq));
+}
+
 static bool sdram_check_properties(Sdram *s, Error **errp) {
     if (s->bus_width != 16 && s->bus_width != 32) {
         error_setg(errp, "SDRAM bus width must be 16 or 32 bits");
+        return false;
+    }
+    if (s->voltage != 1800 && s->voltage != 2500) {
+        error_setg(errp, "SDRAM voltage must be 1800 or 2500 mV");
         return false;
     }
     if (!s->size && !s->rows && !s->columns) {
@@ -105,6 +137,9 @@ static void sdram_realize(DeviceState *dev, Error **errp) {
     if (!memory_region_init_ram(&s->ram, OBJECT(dev), name, size, errp))
         return;
     memory_region_set_fetch_kind(&s->ram, MEMORY_FETCH_SDRAM);
+    memory_region_set_enabled(&s->ram, false);
+    power_input_init(&s->vdd, dev, s->voltage == 2500 ? &sdram_vdd_2v5 : &sdram_vdd_1v8, sdram_handle_supply);
+    power_input_init(&s->vddq, dev, &sdram_vddq, sdram_handle_supply);
     sdram_init_bus_port(s);
 }
 
@@ -124,6 +159,7 @@ static void sdram_init(Object *obj) {
 
 static const Property sdram_properties[] = {
     DEFINE_PROP_UINT32("size", Sdram, size, 0),
+    DEFINE_PROP_UINT32("voltage", Sdram, voltage, 1800),
     DEFINE_PROP_UINT8("bus-width", Sdram, bus_width, 16),
     DEFINE_PROP_UINT8("rows", Sdram, rows, 0),
     DEFINE_PROP_UINT8("columns", Sdram, columns, 0),

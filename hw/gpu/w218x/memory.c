@@ -138,7 +138,7 @@ void w218x_memory_update(W218xState *s) {
         status |= W218X_MC_STATUS_MEM_POWER_DOWN_STAT;
     s->mm[W218X_MC_STATUS / 4] = status;
 
-    bool is_open = s->sdram_started && !is_powered_down;
+    bool is_open = power_input_is_on(&s->i_vdd) && s->sdram_started && !is_powered_down;
     if (is_open)
         sdram_update_layout(s);
     sram_update_map(s);
@@ -176,11 +176,15 @@ void w218x_memory_written(W218xState *s, const uint8_t *memory, uint32_t size) {
         tb_invalidate_phys_range(NULL, start, start + size - 1);
 }
 
+void w218x_sdram_clear(W218xState *s) {
+    memset(s->sdram, 0, W218X_SDRAM_SIZE);
+    w218x_memory_written(s, s->sdram, W218X_SDRAM_SIZE);
+}
+
 void w218x_memory_clear(W218xState *s) {
     memset(s->sram, 0, W218X_SRAM_SIZE);
     w218x_memory_written(s, s->sram, W218X_SRAM_SIZE);
-    memset(s->sdram, 0, W218X_SDRAM_SIZE);
-    w218x_memory_written(s, s->sdram, W218X_SDRAM_SIZE);
+    w218x_sdram_clear(s);
 }
 
 bool w218x_memory_realize(W218xState *s, Error **errp) {
