@@ -177,6 +177,9 @@ enum GsmChannel {
     GSM_CHANNEL_PDTCH_TX_CS4 = 0x0B,
     GSM_CHANNEL_PDTCH_RX = 0x0C,
     GSM_CHANNEL_PACCH_ACCESS_BURST = 0x0D,
+    GSM_CHANNEL_PACCH_EXTENDED_ACCESS_BURST = 0x0F,
+    GSM_CHANNEL_PTCCH_TX = 0x10,
+    GSM_CHANNEL_PTCCH_TX_EXTENDED = 0x11,
     GSM_CHANNEL_BCCH_LIST = 0x1D,
 };
 
@@ -318,6 +321,7 @@ struct GsmReception {
     uint8_t channel;
     uint8_t timeslot;
     uint8_t tsc;
+    bool is_packet;
     bool has_data;
     bool is_early;
     bool is_ciphered;
@@ -344,6 +348,7 @@ struct MdspGsm {
     GsmDeinterleaver bcch_list;
     GsmInterleaver xcch_tx;
     GsmDeinterleaver pdch[GSM_TIMESLOTS];
+    GsmDeinterleaver ptcch;
     /* The USF of the last block of each timeslot, it grants the next uplink block. */
     uint8_t usf[GSM_TIMESLOTS];
     GsmPacketTransmission pdch_tx[GSM_TIMESLOTS];
@@ -777,7 +782,12 @@ static void gsm_publish_xcch_block(
         data[i] = lduw_le_p(&block[i * 2]);
     DEBUG_LOG(&gsm->dsp->dbg, "GSM block %04X: %s, %02X %02X %02X\n", reception->seq, is_valid ? "valid" : "CRC error",
         block[0], block[1], block[2]);
-    gsm_publish_data(gsm, reception, is_valid ? GSM_CRC_OK : 0, data, GSM_XCCH_DATA_WORDS);
+
+    uint16_t status = reception->timeslot << GSM_PACKET_STATUS_TIMESLOT_SHIFT;
+
+    if (is_valid)
+        status |= GSM_CRC_OK;
+    gsm_publish_data(gsm, reception, status, data, GSM_XCCH_DATA_WORDS);
 }
 
 static int gsm_receive_normal_burst(
@@ -847,6 +857,14 @@ static void gsm_publish_packet_block(MdspGsm *gsm, const GsmReception *reception
         length ? GSM_USF_VALID | gsm->usf[reception->timeslot] : 0);
 }
 
+/* 45.003 5.2: the PTCCH is coded like CS-1. Its bursts are 26 frames apart, with blocks of the PDTCH between them. */
+static int gsm_finish_ptcch_reception(MdspGsm *gsm, const GsmReception *reception) {
+    int time_error = gsm_finish_xcch_reception(gsm, reception, &gsm->ptcch);
+
+    gsm_publish_timeslot_word(gsm, reception, reception->burst_status, 0);
+    return time_error;
+}
+
 static int gsm_finish_packet_reception(MdspGsm *gsm, const GsmReception *reception) {
     int time_error = gsm_receive_normal_burst(gsm, reception, &gsm->pdch[reception->timeslot]);
 
@@ -863,7 +881,8 @@ static void gsm_finish_reception(MdspGsm *gsm, const GsmReception *reception) {
 
     switch (reception->channel) {
         case GSM_CHANNEL_XCCH:
-            time_error = gsm_finish_xcch_reception(gsm, reception, &gsm->xcch);
+            time_error = reception->is_packet ? gsm_finish_ptcch_reception(gsm, reception) :
+                gsm_finish_xcch_reception(gsm, reception, &gsm->xcch);
             break;
         case GSM_CHANNEL_BCCH_LIST:
             time_error = gsm_finish_xcch_reception(gsm, reception, &gsm->bcch_list);
@@ -941,6 +960,7 @@ static void gsm_add_packet_receptions(MdspGsm *gsm, uint32_t command, uint16_t s
         GsmReception reception = {
             .channel = gsm_read_word(gsm, command, 1),
             .timeslot = gsm_read_word(gsm, command, entry) % GSM_TIMESLOTS,
+            .is_packet = true,
             .tsc = (flags & GSM_RX_TSC) >> GSM_RX_TSC_SHIFT,
             .has_data = has_data,
             .seq = seq,
@@ -1089,13 +1109,31 @@ static void gsm_encode_packet_block(MdspGsm *gsm, uint32_t buffer, int coding_sc
     }
 }
 
-/* 44.060 11.2.2: an acknowledgement may be four identical access bursts instead of a block. */
-static void gsm_encode_packet_access_bursts(MdspGsm *gsm, uint32_t buffer, uint8_t bsic, uint8_t timeslot) {
-    uint8_t ra = gsm_read_word(gsm, buffer, GSM_TX_DATA_HEADER_WORDS);
+/*
+ * 44.060 11.2.2: an acknowledgement may be four identical access bursts instead of a block. The PTCCH uses only one of
+ * them. 44.004 7.9: a message of 11 bits has its lower 3 bits in the second octet.
+ */
+static void gsm_encode_packet_access_bursts(
+    MdspGsm *gsm,
+    uint32_t buffer,
+    bool is_extended,
+    uint8_t bsic,
+    uint8_t timeslot
+) {
+    uint16_t octets = gsm_read_word(gsm, buffer, GSM_TX_DATA_HEADER_WORDS);
     uint8_t coded[GSM_RACH_CODED_BITS];
 
-    DEBUG_LOG(&gsm->dsp->dbg, "GPRS access bursts %02X, timeslot %u\n", ra, timeslot);
-    gsm_rach_encode(ra, bsic, coded);
+    if (is_extended) {
+        uint16_t message = ((octets & 0xFF) << 3) | ((octets >> 8) & 7);
+
+        DEBUG_LOG(&gsm->dsp->dbg, "GPRS access bursts %03X of 11 bits, timeslot %u\n", message, timeslot);
+        gsm_rach_extended_encode(message, bsic, coded);
+    } else {
+        uint8_t message = octets & 0xFF;
+
+        DEBUG_LOG(&gsm->dsp->dbg, "GPRS access bursts %02X, timeslot %u\n", message, timeslot);
+        gsm_rach_encode(message, bsic, coded);
+    }
     for (int i = 0; i < GSM_XCCH_BLOCK_BURSTS; i++)
         gsm_uplink_access_burst(&gsm->pdch_tx[timeslot].bursts[i], coded);
 }
@@ -1103,17 +1141,29 @@ static void gsm_encode_packet_access_bursts(MdspGsm *gsm, uint32_t buffer, uint8
 static void gsm_start_packet_transmission(MdspGsm *gsm, uint32_t command, uint32_t buffer, uint8_t timeslot) {
     uint16_t flags = gsm_read_word(gsm, command, 1);
     uint8_t channel = gsm_read_word(gsm, buffer, 1) & GSM_PACKET_TX_BUFFER_CHANNEL;
+    uint8_t bsic = flags >> GSM_TX_BSIC_SHIFT;
+    int first_burst = 0;
 
-    if (channel >= GSM_CHANNEL_PDTCH_TX_CS1 && channel <= GSM_CHANNEL_PDTCH_TX_CS4) {
-        gsm_encode_packet_block(gsm, buffer, channel - GSM_CHANNEL_PDTCH_TX_CS1,
-            (flags & GSM_TX_TSC) >> GSM_TX_TSC_SHIFT, timeslot);
-    } else if (channel == GSM_CHANNEL_PACCH_ACCESS_BURST) {
-        gsm_encode_packet_access_bursts(gsm, buffer, flags >> GSM_TX_BSIC_SHIFT, timeslot);
-    } else {
-        DEBUG_UNIMP(&gsm->dsp->dbg, "GPRS transmission of the channel %02X\n", channel);
-        return;
+    switch (channel) {
+        case GSM_CHANNEL_PDTCH_TX_CS1 ... GSM_CHANNEL_PDTCH_TX_CS4:
+            gsm_encode_packet_block(gsm, buffer, channel - GSM_CHANNEL_PDTCH_TX_CS1,
+                (flags & GSM_TX_TSC) >> GSM_TX_TSC_SHIFT, timeslot);
+            break;
+        case GSM_CHANNEL_PACCH_ACCESS_BURST:
+        case GSM_CHANNEL_PACCH_EXTENDED_ACCESS_BURST:
+            gsm_encode_packet_access_bursts(gsm, buffer, channel == GSM_CHANNEL_PACCH_EXTENDED_ACCESS_BURST, bsic,
+                timeslot);
+            break;
+        case GSM_CHANNEL_PTCCH_TX:
+        case GSM_CHANNEL_PTCCH_TX_EXTENDED:
+            gsm_encode_packet_access_bursts(gsm, buffer, channel == GSM_CHANNEL_PTCCH_TX_EXTENDED, bsic, timeslot);
+            first_burst = GSM_XCCH_BLOCK_BURSTS - 1;
+            break;
+        default:
+            DEBUG_UNIMP(&gsm->dsp->dbg, "GPRS transmission of the channel %02X\n", channel);
+            return;
     }
-    gsm->pdch_tx[timeslot].position = 0;
+    gsm->pdch_tx[timeslot].position = first_burst;
 }
 
 /*
@@ -1367,6 +1417,7 @@ void mdsp_gsm_start(MdspGsm *gsm) {
     gsm->is_active = true;
     gsm_deinterleaver_clear(&gsm->xcch);
     gsm_deinterleaver_clear(&gsm->bcch_list);
+    gsm_deinterleaver_clear(&gsm->ptcch);
     gsm->xcch_tx.position = GSM_XCCH_BLOCK_BURSTS;
     for (int i = 0; i < GSM_TIMESLOTS; i++) {
         gsm_deinterleaver_clear(&gsm->pdch[i]);
