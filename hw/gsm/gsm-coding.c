@@ -1,12 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "qemu/host-utils.h"
 #include "hw/gsm/gsm-coding.h"
 
-#define GSM_SOFT_BIT_THRESHOLD 128
+#include "gsm-coding-internal.h"
+
 #define GSM_TAIL_BITS 3
-#define GSM_BURST_HALF_DATA_BITS 58
-#define GSM_STEALING_FLAG_FIRST (GSM_BURST_HALF_DATA_BITS - 1)
-#define GSM_STEALING_FLAG_SECOND GSM_BURST_HALF_DATA_BITS
 #define GSM_STEALING_FLAG_BITS 2
 #define GSM_NORMAL_TSC_START 61
 #define GSM_NORMAL_TSC_MIN_MATCHES 23
@@ -14,14 +13,11 @@
 #define GSM_ACCESS_SYNC_MIN_MATCHES 37
 
 #define GSM_CONV_MEMORY 4
-#define GSM_CONV_STATES (1 << GSM_CONV_MEMORY)
-#define GSM_CONV_STATE_MASK (GSM_CONV_STATES - 1)
-#define GSM_CONV_OLDEST_SHIFT (GSM_CONV_MEMORY - 1)
+#define GSM_CONV_STATES_MAX (1 << GSM_CONV_MEMORY_MAX)
 
 #define GSM_XCCH_DATA_BITS 184
 #define GSM_XCCH_PARITY_BITS 40
 #define GSM_XCCH_UNCODED_BITS (GSM_XCCH_DATA_BITS + GSM_XCCH_PARITY_BITS)
-#define GSM_XCCH_CODED_BITS 456
 #define GSM_XCCH_INTERLEAVE_COLUMNS 57
 #define GSM_XCCH_INTERLEAVE_STEP 49
 #define GSM_XCCH_INTERLEAVE_HALF_GROUP 4
@@ -93,7 +89,7 @@
 #define GSM_COUNT_T1_MODULUS 2048
 
 #define GSM_CONV_MAX_STEPS (GSM_CS3_UNCODED_BITS + GSM_CONV_MEMORY)
-#define GSM_CONV_UNREACHABLE_METRIC (2 * GSM_SOFT_BIT_ONE * GSM_CONV_MAX_STEPS + 1)
+#define GSM_CONV_UNREACHABLE_METRIC (GSM_CONV_OUTPUTS_MAX * GSM_SOFT_BIT_ONE * GSM_CONV_MAX_STEPS + 1)
 
 /* 45.003 table 2: the bits of a full rate speech frame, as they follow in GSMFrFrame, in order of importance. */
 static const uint16_t GSM_TCH_FS_BIT_ORDER[GSM_FR_FRAME_BITS] = {
@@ -129,6 +125,10 @@ static const char GSM_DUMMY_BURST[] =
     "0001111101101110110000010100100111000001001000100000001111100011100010111000101110001010111010010100"
     "011001100111001111010011111000100101111101010000";
 
+const GSMConvCode GSM_CONV_HALF_RATE = {
+    .memory = GSM_CONV_MEMORY, .outputs_count = 2, .feedback = 0x01, .polynomials = { 0x19, 0x1B },
+};
+
 void gsm_normal_burst(GSMBurst *burst, uint8_t tsc, const uint8_t data[GSM_BURST_DATA_BITS]) {
     memset(burst->bits, 0, sizeof(burst->bits));
     memcpy(&burst->bits[GSM_TAIL_BITS], data, GSM_BURST_HALF_DATA_BITS);
@@ -143,7 +143,7 @@ void gsm_dummy_burst(GSMBurst *burst) {
         burst->bits[i] = GSM_DUMMY_BURST[i] == '1';
 }
 
-static uint64_t gsm_crc(const uint8_t *bits, size_t count, uint64_t polynomial, uint32_t width) {
+uint64_t gsm_crc(const uint8_t *bits, size_t count, uint64_t polynomial, uint32_t width) {
     uint64_t top = 1ULL << (width - 1);
     uint64_t mask = (top << 1) - 1;
     uint64_t crc = 0;
@@ -156,77 +156,81 @@ static uint64_t gsm_crc(const uint8_t *bits, size_t count, uint64_t polynomial, 
     return crc ^ mask;
 }
 
-static void gsm_crc_to_bits(uint64_t crc, uint32_t width, uint8_t *bits) {
+void gsm_crc_to_bits(uint64_t crc, uint32_t width, uint8_t *bits) {
     for (uint32_t i = 0; i < width; i++)
         bits[i] = (crc >> (width - 1 - i)) & 1;
 }
 
-static uint8_t gsm_conv_output(uint32_t state, uint8_t input) {
-    uint8_t d1 = state & 1;
-    uint8_t d3 = (state >> 2) & 1;
-    uint8_t d4 = (state >> 3) & 1;
-    uint8_t g0 = input ^ d3 ^ d4;
-    uint8_t g1 = input ^ d1 ^ d3 ^ d4;
-
-    return (g0 << 1) | g1;
+static uint8_t gsm_conv_parity(uint32_t value) {
+    return ctpop32(value) & 1;
 }
 
-static uint32_t gsm_conv_next_state(uint32_t state, uint8_t input) {
-    return ((state << 1) | input) & GSM_CONV_STATE_MASK;
-}
+/*
+ * A recursive code is the same as the code without the feedback for the bits r(k) of 45.003, which are the input bits
+ * plus the feedback. The termination makes these bits zero.
+ */
+void gsm_conv_encode(const GSMConvCode *code, const uint8_t *input, size_t count, uint8_t *coded) {
+    uint32_t history = 0;
 
-static void gsm_conv_encode(const uint8_t *input, size_t count, uint8_t *coded) {
-    uint32_t state = 0;
-
-    for (size_t i = 0; i < count + GSM_CONV_MEMORY; i++) {
-        uint8_t bit = i < count ? input[i] : 0;
-        uint8_t output = gsm_conv_output(state, bit);
-
-        coded[2 * i] = output >> 1;
-        coded[2 * i + 1] = output & 1;
-        state = gsm_conv_next_state(state, bit);
+    for (size_t i = 0; i < count + code->memory; i++) {
+        history <<= 1;
+        if (i < count)
+            history |= input[i] ^ gsm_conv_parity(history & code->feedback);
+        for (size_t output = 0; output < code->outputs_count; output++)
+            *coded++ = gsm_conv_parity(history & code->polynomials[output]);
     }
 }
 
-static uint32_t gsm_soft_bit_cost(uint8_t soft_bit, uint8_t expected) {
+uint32_t gsm_soft_bit_cost(uint8_t soft_bit, uint8_t expected) {
     return expected ? GSM_SOFT_BIT_ONE - soft_bit : soft_bit;
 }
 
-static uint32_t gsm_conv_branch_metric(const uint8_t *soft_bits, uint32_t state, uint8_t input) {
-    uint8_t expected = gsm_conv_output(state, input);
-
-    return gsm_soft_bit_cost(soft_bits[0], expected >> 1) + gsm_soft_bit_cost(soft_bits[1], expected & 1);
+/* The outputs for each history, one bit per output. */
+static void gsm_conv_expected_outputs(const GSMConvCode *code, uint8_t *expected) {
+    for (uint32_t history = 0; history < 2 << code->memory; history++) {
+        expected[history] = 0;
+        for (size_t output = 0; output < code->outputs_count; output++)
+            expected[history] |= gsm_conv_parity(history & code->polynomials[output]) << output;
+    }
 }
 
-static void gsm_conv_decode(const uint8_t *soft_bits, size_t count, uint8_t *output) {
-    size_t steps = count + GSM_CONV_MEMORY;
-    uint8_t decisions[GSM_CONV_MAX_STEPS][GSM_CONV_STATES];
-    uint32_t metrics[GSM_CONV_STATES];
+void gsm_conv_decode(const GSMConvCode *code, const uint8_t *soft_bits, size_t count, uint8_t *output) {
+    size_t steps = count + code->memory;
+    uint32_t states_count = 1 << code->memory;
+    uint8_t expected[2 * GSM_CONV_STATES_MAX];
+    uint8_t oldest_bits[GSM_CONV_MAX_STEPS][GSM_CONV_STATES_MAX];
+    uint32_t metrics[GSM_CONV_STATES_MAX] = { 0 };
     uint32_t state = 0;
 
-    for (uint32_t s = 0; s < GSM_CONV_STATES; s++)
-        metrics[s] = s == 0 ? 0 : GSM_CONV_UNREACHABLE_METRIC;
+    gsm_conv_expected_outputs(code, expected);
+    for (uint32_t s = 1; s < states_count; s++)
+        metrics[s] = GSM_CONV_UNREACHABLE_METRIC;
 
     for (size_t i = 0; i < steps; i++) {
-        uint32_t next[GSM_CONV_STATES];
+        uint32_t costs[1 << GSM_CONV_OUTPUTS_MAX] = { 0 };
+        uint32_t next[GSM_CONV_STATES_MAX];
 
-        for (uint32_t to = 0; to < GSM_CONV_STATES; to++) {
-            uint8_t input = to & 1;
-            uint32_t from0 = to >> 1;
-            uint32_t from1 = (to >> 1) | (1 << GSM_CONV_OLDEST_SHIFT);
-            uint32_t metric0 = metrics[from0] + gsm_conv_branch_metric(&soft_bits[2 * i], from0, input);
-            uint32_t metric1 = metrics[from1] + gsm_conv_branch_metric(&soft_bits[2 * i], from1, input);
+        for (uint32_t bits = 0; bits < 1 << code->outputs_count; bits++) {
+            for (size_t o = 0; o < code->outputs_count; o++)
+                costs[bits] += gsm_soft_bit_cost(soft_bits[i * code->outputs_count + o], (bits >> o) & 1);
+        }
+        for (uint32_t to = 0; to < states_count; to++) {
+            uint32_t history1 = to | states_count;
+            uint32_t metric0 = metrics[to >> 1] + costs[expected[to]];
+            uint32_t metric1 = metrics[history1 >> 1] + costs[expected[history1]];
 
             next[to] = MIN(metric0, metric1);
-            decisions[i][to] = metric0 <= metric1 ? from0 : from1;
+            oldest_bits[i][to] = metric1 < metric0;
         }
-        memcpy(metrics, next, sizeof(metrics));
+        memcpy(metrics, next, states_count * sizeof(metrics[0]));
     }
 
     for (size_t i = steps; i-- > 0;) {
+        uint32_t history = state | (oldest_bits[i][state] << code->memory);
+
         if (i < count)
-            output[i] = state & 1;
-        state = decisions[i][state];
+            output[i] = gsm_conv_parity(history & code->feedback);
+        state = history >> 1;
     }
 }
 
@@ -241,32 +245,35 @@ static void gsm_bits_to_bytes(const uint8_t *bits, size_t bit_count, uint8_t *by
         bytes[i / 8] |= bits[i] << (i % 8);
 }
 
-static size_t gsm_interleaved_bit(size_t k) {
-    size_t bit = (2 * ((GSM_XCCH_INTERLEAVE_STEP * k) % GSM_XCCH_INTERLEAVE_COLUMNS)) +
-        ((k % GSM_XCCH_INTERLEAVE_GROUP) / GSM_XCCH_INTERLEAVE_HALF_GROUP);
-
-    return bit < GSM_STEALING_FLAG_FIRST ? bit : bit + GSM_STEALING_FLAG_BITS;
+size_t gsm_interleaved_to_data_bit(size_t position) {
+    return position < GSM_STEALING_FLAG_FIRST ? position : position + GSM_STEALING_FLAG_BITS;
 }
 
-static size_t gsm_xcch_interleaved_position(size_t k, size_t *burst) {
+static size_t gsm_interleaved_bit(size_t k) {
+    return gsm_interleaved_to_data_bit((2 * ((GSM_XCCH_INTERLEAVE_STEP * k) % GSM_XCCH_INTERLEAVE_COLUMNS)) +
+        ((k % GSM_XCCH_INTERLEAVE_GROUP) / GSM_XCCH_INTERLEAVE_HALF_GROUP));
+}
+
+size_t gsm_xcch_interleaved_position(size_t k, size_t *burst) {
     *burst = k % GSM_XCCH_BLOCK_BURSTS;
     return gsm_interleaved_bit(k);
 }
 
-static void gsm_xcch_encode_bits(const uint8_t block[GSM_XCCH_BLOCK_BYTES], uint8_t coded[GSM_XCCH_CODED_BITS]) {
+void gsm_xcch_encode_bits(const uint8_t block[GSM_XCCH_BLOCK_BYTES], uint8_t coded[GSM_XCCH_CODED_BITS]) {
     uint8_t uncoded[GSM_XCCH_UNCODED_BITS];
+    uint64_t parity;
 
     gsm_bytes_to_bits(block, GSM_XCCH_DATA_BITS, uncoded);
-    uint64_t parity = gsm_crc(uncoded, GSM_XCCH_DATA_BITS, GSM_FIRE_POLYNOMIAL, GSM_XCCH_PARITY_BITS);
+    parity = gsm_crc(uncoded, GSM_XCCH_DATA_BITS, GSM_FIRE_POLYNOMIAL, GSM_XCCH_PARITY_BITS);
     gsm_crc_to_bits(parity, GSM_XCCH_PARITY_BITS, &uncoded[GSM_XCCH_DATA_BITS]);
-    gsm_conv_encode(uncoded, GSM_XCCH_UNCODED_BITS, coded);
+    gsm_conv_encode(&GSM_CONV_HALF_RATE, uncoded, GSM_XCCH_UNCODED_BITS, coded);
 }
 
-static bool gsm_xcch_decode_bits(const uint8_t coded[GSM_XCCH_CODED_BITS], uint8_t block[GSM_XCCH_BLOCK_BYTES]) {
+bool gsm_xcch_decode_bits(const uint8_t coded[GSM_XCCH_CODED_BITS], uint8_t block[GSM_XCCH_BLOCK_BYTES]) {
     uint8_t uncoded[GSM_XCCH_UNCODED_BITS];
     uint8_t parity[GSM_XCCH_PARITY_BITS];
 
-    gsm_conv_decode(coded, GSM_XCCH_UNCODED_BITS, uncoded);
+    gsm_conv_decode(&GSM_CONV_HALF_RATE, coded, GSM_XCCH_UNCODED_BITS, uncoded);
     gsm_crc_to_bits(gsm_crc(uncoded, GSM_XCCH_DATA_BITS, GSM_FIRE_POLYNOMIAL, GSM_XCCH_PARITY_BITS),
         GSM_XCCH_PARITY_BITS, parity);
     if (memcmp(parity, &uncoded[GSM_XCCH_DATA_BITS], sizeof(parity)) != 0)
@@ -360,7 +367,7 @@ void gsm_tch_fs_encode(const GSMFrFrame *frame, uint8_t data[GSM_TCH_BLOCK_BURST
         uncoded[gsm_tch_fs_reordered_position(i)] = bits[i];
     gsm_crc_to_bits(parity, GSM_TCH_FS_PARITY_BITS, &uncoded[GSM_TCH_FS_CLASS_1_BITS / 2]);
 
-    gsm_conv_encode(uncoded, GSM_TCH_FS_UNCODED_BITS, coded);
+    gsm_conv_encode(&GSM_CONV_HALF_RATE, uncoded, GSM_TCH_FS_UNCODED_BITS, coded);
     memcpy(&coded[GSM_TCH_FS_CLASS_1_CODED_BITS], &bits[GSM_TCH_FS_CLASS_1_BITS],
         GSM_FR_FRAME_BITS - GSM_TCH_FS_CLASS_1_BITS);
     gsm_tch_interleave(coded, false, data);
@@ -371,7 +378,7 @@ static bool gsm_tch_fs_decode_bits(const uint8_t coded[GSM_XCCH_CODED_BITS], GSM
     uint8_t uncoded[GSM_TCH_FS_UNCODED_BITS];
     uint8_t parity[GSM_TCH_FS_PARITY_BITS];
 
-    gsm_conv_decode(coded, GSM_TCH_FS_UNCODED_BITS, uncoded);
+    gsm_conv_decode(&GSM_CONV_HALF_RATE, coded, GSM_TCH_FS_UNCODED_BITS, uncoded);
     for (size_t i = 0; i < GSM_TCH_FS_CLASS_1_BITS; i++)
         bits[i] = uncoded[gsm_tch_fs_reordered_position(i)];
     for (size_t i = GSM_TCH_FS_CLASS_1_BITS; i < GSM_FR_FRAME_BITS; i++) {
@@ -507,7 +514,7 @@ static bool gsm_pdtch_decode_bits(
         size_t next = 0;
         for (size_t k = 0; k < full_bits; k++)
             full[k] = gsm_pdtch_is_punctured(coding_scheme, k) ? GSM_SOFT_BIT_UNKNOWN : coded[next++];
-        gsm_conv_decode(full, uncoded_bits, uncoded);
+        gsm_conv_decode(&GSM_CONV_HALF_RATE, full, uncoded_bits, uncoded);
     }
     uint8_t usf = gsm_pdtch_decode_usf(uncoded, usf_code_bits);
     for (size_t i = 0; i < GSM_CS_USF_BITS; i++)
@@ -581,7 +588,7 @@ void gsm_pdtch_encode(
         uint8_t full[GSM_CS3_CODED_BITS];
         size_t count = 0;
 
-        gsm_conv_encode(uncoded, uncoded_bits, full);
+        gsm_conv_encode(&GSM_CONV_HALF_RATE, uncoded, uncoded_bits, full);
         for (size_t k = 0; k < 2 * (uncoded_bits + GSM_CONV_MEMORY); k++) {
             if (!gsm_pdtch_is_punctured(coding_scheme, k))
                 coded[count++] = full[k];
@@ -605,7 +612,7 @@ bool gsm_rach_decode(const uint8_t soft_bits[GSM_RACH_CODED_BITS], uint8_t bsic,
     uint8_t uncoded[GSM_RACH_UNCODED_BITS];
     uint8_t parity[GSM_RACH_PARITY_BITS];
 
-    gsm_conv_decode(soft_bits, GSM_RACH_UNCODED_BITS, uncoded);
+    gsm_conv_decode(&GSM_CONV_HALF_RATE, soft_bits, GSM_RACH_UNCODED_BITS, uncoded);
     gsm_crc_to_bits(gsm_crc(uncoded, GSM_RACH_DATA_BITS, GSM_RACH_POLYNOMIAL, GSM_RACH_PARITY_BITS),
         GSM_RACH_PARITY_BITS, parity);
     for (size_t i = 0; i < GSM_RACH_PARITY_BITS; i++) {
@@ -717,7 +724,7 @@ void gsm_sch_burst(GSMBurst *burst, uint8_t bsic, uint32_t frame_number) {
         uncoded[i] = (information >> i) & 1;
     gsm_crc_to_bits(gsm_crc(uncoded, GSM_SCH_DATA_BITS, GSM_SCH_POLYNOMIAL, GSM_SCH_PARITY_BITS),
         GSM_SCH_PARITY_BITS, &uncoded[GSM_SCH_DATA_BITS]);
-    gsm_conv_encode(uncoded, GSM_SCH_UNCODED_BITS, coded);
+    gsm_conv_encode(&GSM_CONV_HALF_RATE, uncoded, GSM_SCH_UNCODED_BITS, coded);
 
     memset(burst->bits, 0, sizeof(burst->bits));
     memcpy(&burst->bits[GSM_TAIL_BITS], coded, GSM_SCH_CODED_HALF_BITS);
@@ -737,7 +744,7 @@ bool gsm_sch_decode(const GSMBurst *burst, uint8_t *bsic, uint32_t *frame_number
         coded[GSM_SCH_CODED_HALF_BITS + i] = burst->bits[GSM_SCH_DATA_SECOND_START + i] ? GSM_SOFT_BIT_ONE :
             GSM_SOFT_BIT_ZERO;
     }
-    gsm_conv_decode(coded, GSM_SCH_UNCODED_BITS, uncoded);
+    gsm_conv_decode(&GSM_CONV_HALF_RATE, coded, GSM_SCH_UNCODED_BITS, uncoded);
     gsm_crc_to_bits(gsm_crc(uncoded, GSM_SCH_DATA_BITS, GSM_SCH_POLYNOMIAL, GSM_SCH_PARITY_BITS),
         GSM_SCH_PARITY_BITS, parity);
     if (memcmp(parity, &uncoded[GSM_SCH_DATA_BITS], sizeof(parity)) != 0)
@@ -782,7 +789,7 @@ void gsm_rach_encode(uint8_t ra, uint8_t bsic, uint8_t coded[GSM_RACH_CODED_BITS
 
     gsm_bytes_to_bits(&ra, GSM_RACH_DATA_BITS, uncoded);
     gsm_rach_add_parity(uncoded, GSM_RACH_DATA_BITS, bsic);
-    gsm_conv_encode(uncoded, GSM_RACH_UNCODED_BITS, coded);
+    gsm_conv_encode(&GSM_CONV_HALF_RATE, uncoded, GSM_RACH_UNCODED_BITS, coded);
 }
 
 static bool gsm_rach_extended_is_punctured(size_t bit) {
@@ -790,17 +797,17 @@ static bool gsm_rach_extended_is_punctured(size_t bit) {
 }
 
 void gsm_rach_extended_encode(uint16_t ra, uint8_t bsic, uint8_t coded[GSM_RACH_CODED_BITS]) {
-    uint8_t octets[] = { ra >> 3, ra & 7 };
+    uint8_t octets[] = { ra >> (GSM_RACH_EXTENDED_DATA_BITS - 8), ra & 7 };
     uint8_t uncoded[GSM_RACH_EXTENDED_UNCODED_BITS];
     uint8_t code_word[GSM_RACH_EXTENDED_CODED_BITS];
-    size_t count = 0;
+    size_t position = 0;
 
     gsm_bytes_to_bits(octets, GSM_RACH_EXTENDED_DATA_BITS, uncoded);
     gsm_rach_add_parity(uncoded, GSM_RACH_EXTENDED_DATA_BITS, bsic);
-    gsm_conv_encode(uncoded, GSM_RACH_EXTENDED_UNCODED_BITS, code_word);
+    gsm_conv_encode(&GSM_CONV_HALF_RATE, uncoded, GSM_RACH_EXTENDED_UNCODED_BITS, code_word);
     for (size_t i = 0; i < GSM_RACH_EXTENDED_CODED_BITS; i++) {
         if (!gsm_rach_extended_is_punctured(i))
-            coded[count++] = code_word[i];
+            coded[position++] = code_word[i];
     }
 }
 

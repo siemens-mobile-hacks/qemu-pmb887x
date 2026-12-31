@@ -4302,6 +4302,14 @@ if have_system
     'gsm-fr': {
       'sources': files('tests/unit/test-gsm-fr.c', 'hw/gsm/gsm-fr.c'),
     },
+    'gsm-tch': {
+      'sources': files(
+        'tests/unit/test-gsm-tch.c',
+        'hw/gsm/gsm-amr.c',
+        'hw/gsm/gsm-coding.c',
+        'hw/gsm/gsm-tch.c',
+      ),
+    },
     'gsm-network': {
       'sources': files(
         'tests/unit/test-gsm-network.c',
