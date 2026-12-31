@@ -12,6 +12,13 @@ OBJECT_DECLARE_SIMPLE_TYPE(IfxDspKernel, IFX_DSP_KERNEL)
 
 #define DSP_OUTPUT_COUNT 3
 
+typedef struct DspGsmInput DspGsmInput;
+
+struct DspGsmInput {
+    IfxDspKernel *dsp;
+    IfxDspGsmSignal signal;
+};
+
 struct IfxDspKernel {
     SysBusDevice parent_obj;
     DebugChannel dbg;
@@ -41,6 +48,7 @@ struct IfxDspKernel {
     qemu_irq mcu_interrupts[IFX_DSP_MCU_INT_COUNT];
     qemu_irq outputs[DSP_OUTPUT_COUNT];
     qemu_irq active_output;
+    DspGsmInput gsm_inputs[IFX_DSP_GSM_SIGNAL_COUNT];
     DspPorts ports;
 };
 

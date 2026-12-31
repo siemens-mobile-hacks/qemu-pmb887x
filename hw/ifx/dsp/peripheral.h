@@ -9,7 +9,7 @@
 #include "hw/audio/i2s.h"
 #include "hw/core/irq.h"
 #include "hw/ifx/dsp/config.h"
-#include "hw/ifx/dsp-signals.h"
+#include "hw/ifx/dsp/dsp-signals.h"
 
 typedef struct DspBus DspBus;
 typedef struct DspClocks DspClocks;
@@ -69,11 +69,6 @@ void dsp_bus_external_write(DspBus *bus, size_t index, uint16_t value);
 void dsp_bus_set_request(DspBus *bus, size_t index, bool level);
 void dsp_bus_set_input(DspBus *bus, size_t index, bool level);
 void dsp_bus_commit_transmit(DspBus *bus, int64_t idle_until_ns);
-void dsp_bus_set_gsm_signal(
-    DspBus *bus,
-    IfxDspGsmSignal signal,
-    bool level,
-    int64_t timestamp_ns
-);
+void dsp_bus_set_gsm_signal(DspBus *bus, IfxDspGsmSignal signal, bool level);
 
 #endif

@@ -592,13 +592,8 @@ void dsp_runtime_commit_transmit(DspRuntime *runtime, int64_t idle_until_ns) {
     dsp_bus_commit_transmit(runtime->bus, idle_until_ns);
 }
 
-void dsp_runtime_set_gsm_signal(
-    DspRuntime *runtime,
-    IfxDspGsmSignal signal,
-    bool level,
-    int64_t timestamp_ns
-) {
-    dsp_bus_set_gsm_signal(runtime->bus, signal, level, timestamp_ns);
+void dsp_runtime_set_gsm_signal(DspRuntime *runtime, IfxDspGsmSignal signal, bool level) {
+    dsp_bus_set_gsm_signal(runtime->bus, signal, level);
 
     dsp_runtime_wake(runtime);
     runtime->notify_activity(runtime->device_opaque);

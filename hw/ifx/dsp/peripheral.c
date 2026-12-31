@@ -501,12 +501,7 @@ void dsp_bus_commit_transmit(DspBus *bus, int64_t idle_until_ns) {
         modulator_commit_transmit(bus->modulator, idle_until_ns);
 }
 
-void dsp_bus_set_gsm_signal(
-    DspBus *bus,
-    IfxDspGsmSignal signal,
-    bool level,
-    int64_t timestamp_ns
-) {
+void dsp_bus_set_gsm_signal(DspBus *bus, IfxDspGsmSignal signal, bool level) {
     uint16_t mask;
     uint16_t old_signals;
 
@@ -523,9 +518,9 @@ void dsp_bus_set_gsm_signal(
     }
 
     if (signal <= IFX_DSP_GSM_SIGNAL_RXON && bus->baseband != NULL)
-        baseband_set_signal(bus->baseband, signal, level, timestamp_ns);
+        baseband_set_signal(bus->baseband, signal, level);
     if (signal == IFX_DSP_GSM_SIGNAL_CODON && bus->modulator != NULL)
-        modulator_set_codon(bus->modulator, level, timestamp_ns);
+        modulator_set_codon(bus->modulator, level);
 
     const DspGsmInterrupts *interrupts = &bus->wiring->gsm_interrupts[signal];
     uint16_t flags = level ? interrupts->high_flags : interrupts->low_flags;

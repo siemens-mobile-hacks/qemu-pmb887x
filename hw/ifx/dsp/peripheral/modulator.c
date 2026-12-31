@@ -73,10 +73,10 @@ static void modulator_read_word(IfxDspModulator *p) {
         qemu_irq_pulse(p->irq);
 }
 
-static void modulator_start(IfxDspModulator *p, int64_t timestamp_ns) {
+static void modulator_start(IfxDspModulator *p) {
     p->position = 0;
     p->word_phase = 0;
-    p->start_ns = timestamp_ns;
+    p->start_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     p->words_sent = 0;
     modulator_read_word(p);
 }
@@ -172,7 +172,7 @@ static void modulator_write(void *opaque, hwaddr address, uint64_t value, unsign
 
             qatomic_set(&p->registers[offset], value & mask);
             if (!was_active && modulator_active(p))
-                modulator_start(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+                modulator_start(p);
             break;
         }
 
@@ -215,14 +215,14 @@ uint16_t modulator_ram_stored_bits(uint16_t hardware_version) {
     return hardware_version == IFX_DSP_HW_VERSION_E101 ? 0x000F : 0x0001;
 }
 
-void modulator_set_codon(DeviceState *dev, bool level, int64_t timestamp_ns) {
+void modulator_set_codon(DeviceState *dev, bool level) {
     IfxDspModulator *p = IFX_DSP_MODULATOR(dev);
     bool was_active = modulator_active(p);
 
     modulator_update(&p->peripheral);
     qatomic_set(&p->codon, level);
     if (!was_active && modulator_active(p))
-        modulator_start(p, timestamp_ns);
+        modulator_start(p);
     modulator_arm(p);
 }
 

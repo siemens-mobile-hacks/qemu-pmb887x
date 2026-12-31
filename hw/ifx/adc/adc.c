@@ -9,10 +9,10 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/analog/analog-wire.h"
 
-#include "hw/ifx/adc.h"
 #include "regs.h"
 #include "hw/ifx/mod.h"
 
+#define TYPE_IFX_ADC "ifx-adc"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxAdc, IFX_ADC)
 
 #define ADC_ID_BASE 0xF024C000
@@ -281,15 +281,16 @@ static void adc_timer_callback(void *opaque) {
     adc_complete_elapsed_samples(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 }
 
-void ifx_adc_set_trigger(DeviceState *dev, bool level, int64_t timestamp_ns) {
-    IfxAdc *p = IFX_ADC(dev);
+static void adc_handle_trigger(void *opaque, int _n, int level) {
+    IfxAdc *p = opaque;
     bool is_rising_edge = level && !p->is_triggered;
-    p->is_triggered = level;
+    p->is_triggered = level != 0;
     if (!is_rising_edge || !(p->con1 & ADC_CTRL_ENTRIG))
         return;
 
-    adc_complete_elapsed_samples(p, timestamp_ns);
-    adc_start_sequence(p, timestamp_ns);
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    adc_complete_elapsed_samples(p, now);
+    adc_start_sequence(p, now);
 }
 
 static void adc_write_ctrl(IfxAdc *p, uint32_t value) {
@@ -437,6 +438,7 @@ static void adc_init(Object *obj) {
 
     for (size_t i = ADC_INPUT_M0; i < ADC_INPUT_COUNT; i++)
         p->wires[i] = analog_wire_init(DEVICE(obj), INPUT_NAMES[i]);
+    qdev_init_gpio_in_named(DEVICE(obj), adc_handle_trigger, "ADCTRIG", 1);
 }
 
 static void adc_reset(DeviceState *dev) {

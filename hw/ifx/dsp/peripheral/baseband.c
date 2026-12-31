@@ -691,13 +691,13 @@ void baseband_connect(DeviceState *dev, DeviceState *interrupt, IQBus *iq_bus) {
     p->iq_bus = iq_bus;
 }
 
-void baseband_set_signal(DeviceState *dev, IfxDspGsmSignal signal, bool level, int64_t timestamp_ns) {
+void baseband_set_signal(DeviceState *dev, IfxDspGsmSignal signal, bool level) {
     IfxDspBaseband *p = IFX_DSP_BASEBAND(dev);
     BasebandEvent *event = g_new(BasebandEvent, 1);
 
     event->signal = signal;
     event->level = level;
-    event->timestamp_ns = timestamp_ns;
+    event->timestamp_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     QTAILQ_INSERT_TAIL(&p->events, event, entry);
     baseband_arm(p);
 }

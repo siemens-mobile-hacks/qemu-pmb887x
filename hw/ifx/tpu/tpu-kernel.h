@@ -2,7 +2,6 @@
 #pragma once
 
 #include "hw/core/sysbus.h"
-#include "hw/ifx/dsp-signals.h"
 #include "hw/ssi/three-wire-serial.h"
 #include "qemu/timer.h"
 #include "system/debug-channel.h"
@@ -23,6 +22,22 @@ enum TpuRequest {
     TPU_REQUEST_GP0,
     TPU_REQUEST_RFSSC = TPU_REQUEST_GP0 + TPU_GP_COUNT,
     TPU_REQUEST_COUNT,
+};
+
+enum TpuSignal {
+    TPU_SIGNAL_EQON,
+    TPU_SIGNAL_MONON,
+    TPU_SIGNAL_SCON,
+    TPU_SIGNAL_FCON,
+    TPU_SIGNAL_RXON,
+    TPU_SIGNAL_TXON,
+    TPU_SIGNAL_CODON,
+    TPU_SIGNAL_FRAME,
+    TPU_SIGNAL_SYSMCU,
+    TPU_SIGNAL_MONON2,
+    TPU_SIGNAL_TPU14,
+    TPU_SIGNAL_TPU15,
+    TPU_SIGNAL_COUNT,
 };
 
 typedef struct IfxTpuConfig IfxTpuConfig;
@@ -52,13 +67,12 @@ struct IfxTpuKernel {
     qemu_irq rfclk;
     qemu_irq rfdata;
     qemu_irq rfstr[TPU_RFSSC_STROBE_COUNT];
-    qemu_irq gsm_outputs[IFX_DSP_GSM_SIGNAL_COUNT];
-    DeviceState *dsp;
-    DeviceState *adc;
+    qemu_irq signal_outputs[TPU_SIGNAL_COUNT];
+    qemu_irq adctrig;
     ThreeWireSerialBus *rfssc_bus[TPU_RFSSC_STROBE_COUNT];
     Clock *gsm_clock;
     qemu_irq slpstart;
-    uint16_t gsm_signals;
+    uint16_t signals;
 
     uint32_t gsmclk1;
     uint32_t gsmclk2;

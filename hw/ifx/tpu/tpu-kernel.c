@@ -6,8 +6,6 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-clock.h"
 
-#include "hw/ifx/adc.h"
-#include "hw/ifx/dsp.h"
 #include "regs.h"
 
 #define TPU_ID_BASE 0xF021C000
@@ -76,48 +74,62 @@ struct IfxTpuConfig {
     size_t event_code_count;
 };
 
+static const char *const SIGNAL_NAMES[] = {
+    [TPU_SIGNAL_EQON] = "EQON",
+    [TPU_SIGNAL_MONON] = "MONON",
+    [TPU_SIGNAL_SCON] = "SCON",
+    [TPU_SIGNAL_FCON] = "FCON",
+    [TPU_SIGNAL_RXON] = "RXON",
+    [TPU_SIGNAL_TXON] = "TXON",
+    [TPU_SIGNAL_CODON] = "CODON",
+    [TPU_SIGNAL_FRAME] = "FRAME",
+    [TPU_SIGNAL_SYSMCU] = "SYSMCU",
+    [TPU_SIGNAL_MONON2] = "MONON2",
+    [TPU_SIGNAL_TPU14] = "TPU14",
+    [TPU_SIGNAL_TPU15] = "TPU15",
+};
+
 static const TpuEventCode tpu_21_event_codes[] = {
-    [1] = { .set = BIT(IFX_DSP_GSM_SIGNAL_EQON) },
-    [2] = { .set = BIT(IFX_DSP_GSM_SIGNAL_MONON) },
-    [3] = { .set = BIT(IFX_DSP_GSM_SIGNAL_SCON) },
-    [4] = { .set = BIT(IFX_DSP_GSM_SIGNAL_FCON) },
+    [1] = { .set = BIT(TPU_SIGNAL_EQON) },
+    [2] = { .set = BIT(TPU_SIGNAL_MONON) },
+    [3] = { .set = BIT(TPU_SIGNAL_SCON) },
+    [4] = { .set = BIT(TPU_SIGNAL_FCON) },
     [5] = {
-        .clear = BIT(IFX_DSP_GSM_SIGNAL_EQON) | BIT(IFX_DSP_GSM_SIGNAL_MONON) | BIT(IFX_DSP_GSM_SIGNAL_SCON) |
-            BIT(IFX_DSP_GSM_SIGNAL_FCON),
+        .clear = BIT(TPU_SIGNAL_EQON) | BIT(TPU_SIGNAL_MONON) | BIT(TPU_SIGNAL_SCON) | BIT(TPU_SIGNAL_FCON),
     },
-    [6] = { .set = BIT(IFX_DSP_GSM_SIGNAL_RXON) },
-    [7] = { .clear = BIT(IFX_DSP_GSM_SIGNAL_RXON) },
-    [8] = { .set = BIT(IFX_DSP_GSM_SIGNAL_TXON) },
-    [9] = { .clear = BIT(IFX_DSP_GSM_SIGNAL_TXON) },
+    [6] = { .set = BIT(TPU_SIGNAL_RXON) },
+    [7] = { .clear = BIT(TPU_SIGNAL_RXON) },
+    [8] = { .set = BIT(TPU_SIGNAL_TXON) },
+    [9] = { .clear = BIT(TPU_SIGNAL_TXON) },
     [10] = { .gp_requests = BIT(0) },
     [11] = { .gp_requests = BIT(1) },
     [12] = { .gp_requests = BIT(2) },
     [13] = { .gp_requests = BIT(3) },
     [14] = { .gp_requests = BIT(4) },
-    [15] = { .set = BIT(IFX_DSP_GSM_SIGNAL_FRAME), .clear = BIT(IFX_DSP_GSM_SIGNAL_FRAME) },
-    [16] = { .set = BIT(IFX_DSP_GSM_SIGNAL_SYSMCU), .clear = BIT(IFX_DSP_GSM_SIGNAL_SYSMCU) },
-    [17] = { .set = BIT(IFX_DSP_GSM_SIGNAL_CODON) },
-    [18] = { .clear = BIT(IFX_DSP_GSM_SIGNAL_CODON) },
+    [15] = { .set = BIT(TPU_SIGNAL_FRAME), .clear = BIT(TPU_SIGNAL_FRAME) },
+    [16] = { .set = BIT(TPU_SIGNAL_SYSMCU), .clear = BIT(TPU_SIGNAL_SYSMCU) },
+    [17] = { .set = BIT(TPU_SIGNAL_CODON) },
+    [18] = { .clear = BIT(TPU_SIGNAL_CODON) },
 };
 
 static const TpuEventCode tpu_af_event_codes[] = {
-    [1] = { .set = BIT(IFX_DSP_GSM_SIGNAL_EQON) },
-    [2] = { .set = BIT(IFX_DSP_GSM_SIGNAL_MONON) },
-    [3] = { .set = BIT(IFX_DSP_GSM_SIGNAL_SCON) },
-    [4] = { .set = BIT(IFX_DSP_GSM_SIGNAL_FCON) },
-    [5] = { .set = BIT(IFX_DSP_GSM_SIGNAL_MONON2) },
+    [1] = { .set = BIT(TPU_SIGNAL_EQON) },
+    [2] = { .set = BIT(TPU_SIGNAL_MONON) },
+    [3] = { .set = BIT(TPU_SIGNAL_SCON) },
+    [4] = { .set = BIT(TPU_SIGNAL_FCON) },
+    [5] = { .set = BIT(TPU_SIGNAL_MONON2) },
     [6] = {
-        .clear = BIT(IFX_DSP_GSM_SIGNAL_EQON) | BIT(IFX_DSP_GSM_SIGNAL_MONON) | BIT(IFX_DSP_GSM_SIGNAL_SCON) |
-            BIT(IFX_DSP_GSM_SIGNAL_FCON) | BIT(IFX_DSP_GSM_SIGNAL_MONON2),
+        .clear = BIT(TPU_SIGNAL_EQON) | BIT(TPU_SIGNAL_MONON) | BIT(TPU_SIGNAL_SCON) |
+            BIT(TPU_SIGNAL_FCON) | BIT(TPU_SIGNAL_MONON2),
     },
-    [7] = { .set = BIT(IFX_DSP_GSM_SIGNAL_CODON) },
-    [8] = { .clear = BIT(IFX_DSP_GSM_SIGNAL_CODON) },
+    [7] = { .set = BIT(TPU_SIGNAL_CODON) },
+    [8] = { .clear = BIT(TPU_SIGNAL_CODON) },
     [9] = { .gp_requests = BIT(0) },
     [10] = { .gp_requests = BIT(1) },
     [11] = { .gp_requests = BIT(2) },
     [12] = { .gp_requests = BIT(3) },
-    [14] = { .set = BIT(IFX_DSP_GSM_SIGNAL_TPU14), .clear = BIT(IFX_DSP_GSM_SIGNAL_TPU14) },
-    [15] = { .set = BIT(IFX_DSP_GSM_SIGNAL_TPU15), .clear = BIT(IFX_DSP_GSM_SIGNAL_TPU15) },
+    [14] = { .set = BIT(TPU_SIGNAL_TPU14), .clear = BIT(TPU_SIGNAL_TPU14) },
+    [15] = { .set = BIT(TPU_SIGNAL_TPU15), .clear = BIT(TPU_SIGNAL_TPU15) },
 };
 
 static const IfxTpuConfig tpu_configs[] = {
@@ -416,63 +428,40 @@ static void tpu_begin_event_frame(IfxTpuKernel *p) {
     tpu_fetch_event(p);
 }
 
-static void tpu_set_gsm_signal(
-    IfxTpuKernel *p,
-    IfxDspGsmSignal signal,
-    bool level,
-    int64_t timestamp_ns
-) {
-    static const char *const SIGNAL_NAMES[] = {
-        [IFX_DSP_GSM_SIGNAL_EQON] = "EQON",
-        [IFX_DSP_GSM_SIGNAL_MONON] = "MONON",
-        [IFX_DSP_GSM_SIGNAL_SCON] = "SCON",
-        [IFX_DSP_GSM_SIGNAL_FCON] = "FCON",
-        [IFX_DSP_GSM_SIGNAL_RXON] = "RXON",
-        [IFX_DSP_GSM_SIGNAL_TXON] = "TXON",
-        [IFX_DSP_GSM_SIGNAL_CODON] = "CODON",
-        [IFX_DSP_GSM_SIGNAL_FRAME] = "FRAME",
-        [IFX_DSP_GSM_SIGNAL_SYSMCU] = "SYSMCU",
-        [IFX_DSP_GSM_SIGNAL_MONON2] = "MONON2",
-        [IFX_DSP_GSM_SIGNAL_TPU14] = "TPU14",
-        [IFX_DSP_GSM_SIGNAL_TPU15] = "TPU15",
-    };
+static void tpu_set_signal(IfxTpuKernel *p, enum TpuSignal signal, bool level) {
     uint16_t mask = (uint16_t) BIT(signal);
 
-    if (((p->gsm_signals & mask) != 0) == level)
+    if (((p->signals & mask) != 0) == level)
         return;
     if (level) {
-        p->gsm_signals |= mask;
+        p->signals |= mask;
     } else {
-        p->gsm_signals &= (uint16_t) ~mask;
+        p->signals &= (uint16_t) ~mask;
     }
-    DEBUG_LOG(&p->dbg, "GSM signal: counter=%04X time=%" PRId64 " ns signal=%s level=%u\n", p->current_counter,
-        timestamp_ns, SIGNAL_NAMES[signal], level);
-    if (p->dsp != NULL)
-        ifx_dsp_set_gsm_signal(p->dsp, signal, level, timestamp_ns);
-    qemu_set_irq(p->gsm_outputs[signal], level);
+    DEBUG_LOG(&p->dbg, "GSM signal: counter=%04X signal=%s level=%u\n", p->current_counter, SIGNAL_NAMES[signal], level);
+    qemu_set_irq(p->signal_outputs[signal], level);
 }
 
-static void tpu_set_triggers(IfxTpuKernel *p, uint32_t triggers, int64_t timestamp_ns) {
+static void tpu_set_triggers(IfxTpuKernel *p, uint32_t triggers) {
     p->triggers = triggers & TPU_EVENT_TRIGGER_MASK;
     if (p->config->rxon_trigger != 0) {
         bool level = (p->triggers & p->config->rxon_trigger) != 0;
 
-        tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_RXON, level, timestamp_ns);
+        tpu_set_signal(p, TPU_SIGNAL_RXON, level);
     }
-    if (p->adc != NULL)
-        ifx_adc_set_trigger(p->adc, (p->triggers & p->config->adc_trigger) != 0, timestamp_ns);
+    qemu_set_irq(p->adctrig, (p->triggers & p->config->adc_trigger) != 0);
 }
 
-static void tpu_execute_event_code(IfxTpuKernel *p, uint32_t code, int64_t timestamp_ns) {
+static void tpu_execute_event_code(IfxTpuKernel *p, uint32_t code) {
     if (code >= p->config->event_code_count)
         return;
 
     const TpuEventCode *event_code = &p->config->event_codes[code];
-    for (int i = 0; i < IFX_DSP_GSM_SIGNAL_COUNT; i++) {
+    for (int i = 0; i < TPU_SIGNAL_COUNT; i++) {
         if (event_code->set & BIT(i))
-            tpu_set_gsm_signal(p, i, true, timestamp_ns);
+            tpu_set_signal(p, i, true);
         if (event_code->clear & BIT(i))
-            tpu_set_gsm_signal(p, i, false, timestamp_ns);
+            tpu_set_signal(p, i, false);
     }
     for (int i = 0; i < TPU_GP_COUNT; i++) {
         if (event_code->gp_requests & BIT(i))
@@ -506,14 +495,14 @@ static void tpu_execute_event(IfxTpuKernel *p, const TpuEvent *event, int64_t ti
             abort();
     }
 
-    tpu_set_triggers(p, new_triggers, timestamp_ns);
+    tpu_set_triggers(p, new_triggers);
     decoder = (p->triggers >> TPU_EVENT_DECODER_SHIFT) & TPU_EVENT_DECODER_MASK;
     uint32_t rf_trigger = (p->triggers & TPU_RF_TRIGGER_MASK);
     DEBUG_LOG(&p->dbg, "event execute: event=%03X counter=%04X control=%04X action=%04X triggers=%06X->%06X decoder=%u rf=%u\n",
         event->address, p->current_counter, event->control, event->timer_bits_low,
         old_triggers, p->triggers, decoder, rf_trigger);
     tpu_rf_control_trigger(p, timestamp_ns);
-    tpu_execute_event_code(p, decoder, timestamp_ns);
+    tpu_execute_event_code(p, decoder);
 }
 
 static int64_t tpu_run_events(IfxTpuKernel *p, int64_t next) {
@@ -664,7 +653,7 @@ void ifx_tpu_kernel_update(IfxTpuKernel *p) {
         tpu_restart_counters(p);
         p->ceap = p->eapb;
         p->event_pending = false;
-        tpu_set_triggers(p, 0, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+        tpu_set_triggers(p, 0);
     }
 
     bool enabled = p->klass->is_enabled(p) && (p->param & TPU_PARAM_TINI) != 0 && p->overflow >= 2;
@@ -689,7 +678,7 @@ void ifx_tpu_kernel_update(IfxTpuKernel *p) {
         } else {
             tpu_begin_event_frame(p);
         }
-        tpu_set_triggers(p, 0, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+        tpu_set_triggers(p, 0);
         p->start = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
         p->start_ticks = 0;
     }
@@ -996,10 +985,12 @@ static void tpu_init(Object *obj) {
         p->rfssc_bus[i] = three_wire_serial_bus_init(DEVICE(obj), bus_name);
         pin_group_add_bus(DEVICE(obj), bus_name, &three_wire_serial_pin_protocol, lines, BUS(p->rfssc_bus[i]));
     }
-    qdev_init_gpio_out_named(DEVICE(obj), p->gsm_outputs, "GSM", IFX_DSP_GSM_SIGNAL_COUNT);
+    for (size_t i = 0; i < TPU_SIGNAL_COUNT; i++)
+        qdev_init_gpio_out_named(DEVICE(obj), &p->signal_outputs[i], SIGNAL_NAMES[i], 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->adctrig, "ADCTRIG", 1);
     p->gsm_clock = qdev_init_clock_out(DEVICE(obj), "GSM_CLOCK");
     qdev_init_gpio_out_named(DEVICE(obj), &p->slpstart, "SLPSTART", 1);
-    p->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, tpu_timer_callback, p);
+    p->timer = timer_new_full(NULL, QEMU_CLOCK_VIRTUAL, SCALE_NS, QEMU_TIMER_ATTR_EXACT, tpu_timer_callback, p);
     p->rfssc_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, tpu_rfssc_timer_callback, p);
 }
 
@@ -1053,9 +1044,8 @@ void ifx_tpu_kernel_reset(IfxTpuKernel *p) {
     p->rfssc_deadline = 0;
     tpu_rfssc_drive_idle_strobes(p);
     p->fade = TPU_FADE_RESET;
-    int64_t now_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-    for (size_t i = 0; i < IFX_DSP_GSM_SIGNAL_COUNT; i++)
-        tpu_set_gsm_signal(p, i, false, now_ns);
+    for (size_t i = 0; i < TPU_SIGNAL_COUNT; i++)
+        tpu_set_signal(p, i, false);
 
     p->enabled = false;
     p->freq = 0;
@@ -1066,7 +1056,7 @@ void ifx_tpu_kernel_reset(IfxTpuKernel *p) {
     tpu_restart_counters(p);
     p->event_pending = false;
     p->timing_advance = 0;
-    tpu_set_triggers(p, 0, now_ns);
+    tpu_set_triggers(p, 0);
     p->L = p->config->gsmclk2;
     p->K = p->config->gsmclk1;
     p->unk = 0;
@@ -1076,8 +1066,6 @@ void ifx_tpu_kernel_reset(IfxTpuKernel *p) {
 
 static const Property tpu_properties[] = {
     DEFINE_PROP_UINT32("module-id", IfxTpuKernel, module_id, TPU_ID_BASE),
-    DEFINE_PROP_LINK("dsp", IfxTpuKernel, dsp, TYPE_IFX_DSP, DeviceState *),
-    DEFINE_PROP_LINK("adc", IfxTpuKernel, adc, TYPE_IFX_ADC, DeviceState *),
 };
 
 static void tpu_class_init(ObjectClass *klass, const void *_data) {

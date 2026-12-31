@@ -40,12 +40,7 @@ void dsp_runtime_shared_write_bytes(DspRuntime *runtime, size_t offset, uint64_t
 void dsp_runtime_set_request(DspRuntime *runtime, size_t index, bool level);
 void dsp_runtime_set_input(DspRuntime *runtime, size_t index, bool level);
 void dsp_runtime_commit_transmit(DspRuntime *runtime, int64_t idle_until_ns);
-void dsp_runtime_set_gsm_signal(
-    DspRuntime *runtime,
-    IfxDspGsmSignal signal,
-    bool level,
-    int64_t timestamp_ns
-);
+void dsp_runtime_set_gsm_signal(DspRuntime *runtime, IfxDspGsmSignal signal, bool level);
 uint16_t dsp_runtime_get_outputs(DspRuntime *runtime);
 uint32_t dsp_runtime_get_pc(const DspRuntime *runtime);
 uint16_t dsp_runtime_take_output_events(DspRuntime *runtime);

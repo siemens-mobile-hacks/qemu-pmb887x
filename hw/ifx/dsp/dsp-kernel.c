@@ -59,8 +59,8 @@ static void dsp_publish_events(IfxDspKernel *p, const DspEvents *events) {
 }
 
 static void dsp_account_time(IfxDspKernel *p) {
-    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-    uint64_t elapsed = MAX(now - p->sync_time_ns, 0);
+    int64_t now = MAX(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), p->sync_time_ns);
+    uint64_t elapsed = now - p->sync_time_ns;
     uint64_t scaled_cycles = elapsed * p->clocks.core_hz + p->cycle_remainder;
     uint64_t elapsed_cycles = scaled_cycles / NANOSECONDS_PER_SECOND;
 
@@ -302,22 +302,13 @@ void ifx_dsp_kernel_set_input(IfxDspKernel *p, size_t index, bool level) {
     ifx_dsp_kernel_schedule_sync(p);
 }
 
-void ifx_dsp_set_gsm_signal(
-    DeviceState *dev,
-    IfxDspGsmSignal signal,
-    bool level,
-    int64_t timestamp_ns
-) {
-    IfxDspKernel *p = IFX_DSP_KERNEL(dev);
+static void dsp_handle_gsm_input(void *opaque, int _n, int level) {
+    const DspGsmInput *input = opaque;
+    IfxDspKernel *p = input->dsp;
 
     ifx_dsp_kernel_sync_access(p);
-    dsp_runtime_set_gsm_signal(p->runtime, signal, level, timestamp_ns);
+    dsp_runtime_set_gsm_signal(p->runtime, input->signal, level != 0);
     ifx_dsp_kernel_schedule_sync(p);
-}
-
-static void dsp_gsm_input(void *opaque, int signal, int level) {
-    ifx_dsp_set_gsm_signal(DEVICE(opaque), signal, level != 0,
-        qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 }
 
 uint16_t ifx_dsp_kernel_get_flags(IfxDspKernel *p) {
@@ -342,11 +333,29 @@ void ifx_dsp_kernel_clear_flags(IfxDspKernel *p, uint16_t flags) {
 }
 
 static void dsp_init(Object *obj) {
+    static const char *const GSM_INPUT_NAMES[] = {
+        [IFX_DSP_GSM_SIGNAL_EQON] = "EQON",
+        [IFX_DSP_GSM_SIGNAL_MONON] = "MONON",
+        [IFX_DSP_GSM_SIGNAL_SCON] = "SCON",
+        [IFX_DSP_GSM_SIGNAL_FCON] = "FCON",
+        [IFX_DSP_GSM_SIGNAL_RXON] = "RXON",
+        [IFX_DSP_GSM_SIGNAL_TXON] = "TXON",
+        [IFX_DSP_GSM_SIGNAL_CODON] = "CODON",
+        [IFX_DSP_GSM_SIGNAL_FRAME] = "FRAME",
+        [IFX_DSP_GSM_SIGNAL_SYSMCU] = "SYSMCU",
+        [IFX_DSP_GSM_SIGNAL_MONON2] = "MONON2",
+        [IFX_DSP_GSM_SIGNAL_TPU14] = "TPU14",
+        [IFX_DSP_GSM_SIGNAL_TPU15] = "TPU15",
+    };
     IfxDspKernel *p = IFX_DSP_KERNEL(obj);
 
     qdev_init_gpio_in_named(DEVICE(obj), dsp_reset_input, "MODULE_RESET", 1);
     qdev_init_gpio_out_named(DEVICE(obj), p->mcu_interrupts, "TOMCU", ARRAY_SIZE(p->mcu_interrupts));
-    qdev_init_gpio_in_named(DEVICE(obj), dsp_gsm_input, "GSM", IFX_DSP_GSM_SIGNAL_COUNT);
+    for (size_t i = 0; i < IFX_DSP_GSM_SIGNAL_COUNT; i++) {
+        p->gsm_inputs[i] = (DspGsmInput) { p, i };
+        qdev_init_gpio_in_named_with_opaque(DEVICE(obj), dsp_handle_gsm_input, &p->gsm_inputs[i],
+            GSM_INPUT_NAMES[i], 1);
+    }
     qdev_init_gpio_out_named(DEVICE(obj), &p->active_output, "ACTIVE", 1);
 }
 

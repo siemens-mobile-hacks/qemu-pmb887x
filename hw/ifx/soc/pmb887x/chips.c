@@ -752,6 +752,16 @@ static const Pmb887xChipWire pmb8876_wires[] = {
     { PMB887X_CHIP_CONNECT, "DSP",      "ACTIVE",               0,  "CGU",      "DSP_ACTIVE",   0 },
     { PMB887X_CHIP_CONNECT, "SCCU",     "CLK_CPU_EN",           0,  "CGU",      "CLK_CPU_EN",   0 },
     { PMB887X_CHIP_CONNECT, "TPU",      "SLPSTART",             0,  "SCCU",     "SLPSTART",     0 },
+    { PMB887X_CHIP_CONNECT, "TPU",      "EQON",                 0,  "DSP",      "EQON",         0 },
+    { PMB887X_CHIP_CONNECT, "TPU",      "MONON",                0,  "DSP",      "MONON",        0 },
+    { PMB887X_CHIP_CONNECT, "TPU",      "SCON",                 0,  "DSP",      "SCON",         0 },
+    { PMB887X_CHIP_CONNECT, "TPU",      "FCON",                 0,  "DSP",      "FCON",         0 },
+    { PMB887X_CHIP_CONNECT, "TPU",      "RXON",                 0,  "DSP",      "RXON",         0 },
+    { PMB887X_CHIP_CONNECT, "TPU",      "TXON",                 0,  "DSP",      "TXON",         0 },
+    { PMB887X_CHIP_CONNECT, "TPU",      "CODON",                0,  "DSP",      "CODON",        0 },
+    { PMB887X_CHIP_CONNECT, "TPU",      "FRAME",                0,  "DSP",      "FRAME",        0 },
+    { PMB887X_CHIP_CONNECT, "TPU",      "SYSMCU",               0,  "DSP",      "SYSMCU",       0 },
+    { PMB887X_CHIP_CONNECT, "TPU",      "ADCTRIG",              0,  "ADC",      "ADCTRIG",      0 },
     { PMB887X_CHIP_CONNECT, "SCU",      "RTCIF",                0,  "RTC",      "RTCIF",        0 },
     { PMB887X_CHIP_CONNECT, "SCU",      "DSP_RESET",            0,  "DSP",      "MODULE_RESET", 0 },
     { PMB887X_CHIP_CONNECT, "SCU",      "USB_RESET",            0,  "USB",      "MODULE_RESET", 0 },
@@ -797,8 +807,6 @@ static const Pmb887xChipWire pmb8876_wires[] = {
     { PMB887X_CHIP_LINK,    "SCU",      "sccu",                 0,  "SCCU",     "",             0 },
     { PMB887X_CHIP_LINK,    "SCU",      "dmac",                 0,  "DMAC",     "",             0 },
     { PMB887X_CHIP_LINK,    "SCCU",     "tpu",                  0,  "TPU",      "",             0 },
-    { PMB887X_CHIP_LINK,    "TPU",      "dsp",                  0,  "DSP",      "",             0 },
-    { PMB887X_CHIP_LINK,    "TPU",      "adc",                  0,  "ADC",      "",             0 },
 };
 
 static const Pmb887xChipMmio pmb8876_mmio[] = {
@@ -1407,6 +1415,16 @@ static const Pmb887xChipWire pmb8875_wires[] = {
     { PMB887X_CHIP_CONNECT, "DSP",      "ACTIVE",               0,  "CGU",      "DSP_ACTIVE",   0 },
     { PMB887X_CHIP_CONNECT, "SCCU",     "CLK_CPU_EN",           0,  "CGU",      "CLK_CPU_EN",   0 },
     { PMB887X_CHIP_CONNECT, "TPU",      "SLPSTART",             0,  "SCCU",     "SLPSTART",     0 },
+    { PMB887X_CHIP_CONNECT, "TPU",      "EQON",                 0,  "DSP",      "EQON",         0 },
+    { PMB887X_CHIP_CONNECT, "TPU",      "MONON",                0,  "DSP",      "MONON",        0 },
+    { PMB887X_CHIP_CONNECT, "TPU",      "SCON",                 0,  "DSP",      "SCON",         0 },
+    { PMB887X_CHIP_CONNECT, "TPU",      "FCON",                 0,  "DSP",      "FCON",         0 },
+    { PMB887X_CHIP_CONNECT, "TPU",      "RXON",                 0,  "DSP",      "RXON",         0 },
+    { PMB887X_CHIP_CONNECT, "TPU",      "TXON",                 0,  "DSP",      "TXON",         0 },
+    { PMB887X_CHIP_CONNECT, "TPU",      "CODON",                0,  "DSP",      "CODON",        0 },
+    { PMB887X_CHIP_CONNECT, "TPU",      "FRAME",                0,  "DSP",      "FRAME",        0 },
+    { PMB887X_CHIP_CONNECT, "TPU",      "SYSMCU",               0,  "DSP",      "SYSMCU",       0 },
+    { PMB887X_CHIP_CONNECT, "TPU",      "ADCTRIG",              0,  "ADC",      "ADCTRIG",      0 },
     { PMB887X_CHIP_CONNECT, "SCU",      "RTCIF",                0,  "RTC",      "RTCIF",        0 },
     { PMB887X_CHIP_CONNECT, "SCU",      "DSP_RESET",            0,  "DSP",      "MODULE_RESET", 0 },
     { PMB887X_CHIP_CONNECT, "SCU",      "USB_RESET",            0,  "USB",      "MODULE_RESET", 0 },
@@ -1448,8 +1466,6 @@ static const Pmb887xChipWire pmb8875_wires[] = {
     { PMB887X_CHIP_LINK,    "SCU",      "sccu",                 0,  "SCCU",     "",             0 },
     { PMB887X_CHIP_LINK,    "SCU",      "dmac",                 0,  "DMAC",     "",             0 },
     { PMB887X_CHIP_LINK,    "SCCU",     "tpu",                  0,  "TPU",      "",             0 },
-    { PMB887X_CHIP_LINK,    "TPU",      "dsp",                  0,  "DSP",      "",             0 },
-    { PMB887X_CHIP_LINK,    "TPU",      "adc",                  0,  "ADC",      "",             0 },
 };
 
 const Pmb887xChip pmb8875_chip = {

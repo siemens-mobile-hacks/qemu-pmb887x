@@ -80,7 +80,7 @@ void afe_set_buses(
 );
 
 void baseband_connect(DeviceState *dev, DeviceState *interrupt, IQBus *iq_bus);
-void baseband_set_signal(DeviceState *dev, IfxDspGsmSignal signal, bool level, int64_t timestamp_ns);
+void baseband_set_signal(DeviceState *dev, IfxDspGsmSignal signal, bool level);
 
 uint16_t chdec_external_read(DeviceState *dev);
 void chdec_external_write(DeviceState *dev, uint16_t value);
@@ -111,7 +111,7 @@ void mcs_release_mcu_semaphores(DeviceState *dev, uint16_t value);
 
 uint16_t modulator_ram_stored_bits(uint16_t hardware_version);
 void modulator_set_iq_bus(DeviceState *dev, IQBus *iq_bus);
-void modulator_set_codon(DeviceState *dev, bool level, int64_t timestamp_ns);
+void modulator_set_codon(DeviceState *dev, bool level);
 void modulator_commit_transmit(DeviceState *dev, int64_t idle_until_ns);
 void ssc_set_bus(DeviceState *dev, SSIBus *bus);
 
