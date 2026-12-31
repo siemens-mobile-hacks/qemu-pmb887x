@@ -192,7 +192,7 @@
 #define CLK_MSM_CLK_ENA0_GPS_0_SHIFT                    9
 #define CLK_MSM_CLK_ENA0_GPS_1                          (1 << 11)        // GPS receiver, together with GPS_0
 #define CLK_MSM_CLK_ENA0_GPS_1_SHIFT                    11
-#define CLK_MSM_CLK_ENA0_MODEM                          (1 << 12)        // Layer 1 of WCDMA and of GSM
+#define CLK_MSM_CLK_ENA0_MODEM                          (1 << 12)        // Layer 1 of WCDMA and of GSM, with the system timer of WCDMA
 #define CLK_MSM_CLK_ENA0_MODEM_SHIFT                    12
 #define CLK_MSM_CLK_ENA0_WCDMA                          (0x3 << 14)      // Layer 1 of WCDMA
 #define CLK_MSM_CLK_ENA0_WCDMA_SHIFT                    14

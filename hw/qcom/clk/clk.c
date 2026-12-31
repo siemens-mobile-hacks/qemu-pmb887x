@@ -139,7 +139,7 @@ static uint64_t clk_get_gsm_clk_hz(QcomClk *p) {
 
 /* The chip rate is 3.84 MHz, PLL0 runs at 122.88 MHz. */
 static uint64_t clk_get_chipx8_hz(QcomClk *p) {
-    if ((p->msm_clk_ena0 & CLK_MSM_CLK_ENA0_WCDMA) != CLK_MSM_CLK_ENA0_WCDMA)
+    if (!(p->msm_clk_ena0 & CLK_MSM_CLK_ENA0_MODEM))
         return 0;
     return clk_get_pll_hz(p, p->pll0_mode, p->pll0_lmn) / CLK_CHIPX8_DIVIDER;
 }
