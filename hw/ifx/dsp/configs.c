@@ -2,6 +2,145 @@
 #include "config.h"
 #include "peripheral/regs.h"
 
+static const IfxDspPeripheralConfig dsp_a030_peripherals[] = {
+    {
+        .name = "INT",
+        .type = IFX_DSP_PERIPHERAL_INTERRUPT,
+        .version = 2,
+        .base = 0xE501,
+        .size = 0x000D,
+        .ram_base = 0x0000,
+        .ram_size = 0x0000,
+        .regs = &ifx_dsp_interruptv2_debug_regs,
+    },
+    {
+        .name = "CIPH",
+        .type = IFX_DSP_PERIPHERAL_CIPHER,
+        .version = 2,
+        .base = 0xE520,
+        .size = 0x0008,
+        .ram_base = 0xE400,
+        .ram_size = 0x0040,
+        .regs = &ifx_dsp_cipherv2_debug_regs,
+    },
+    {
+        .name = "TMR1",
+        .type = IFX_DSP_PERIPHERAL_TIMER1,
+        .base = 0xE530,
+        .size = 0x0004,
+        .ram_base = 0x0000,
+        .ram_size = 0x0000,
+        .regs = &ifx_dsp_timer1_debug_regs,
+    },
+    {
+        .name = "TMR2",
+        .type = IFX_DSP_PERIPHERAL_TIMER2,
+        .base = 0xE538,
+        .size = 0x0003,
+        .ram_base = 0x0000,
+        .ram_size = 0x0000,
+        .regs = &ifx_dsp_timer2_debug_regs,
+    },
+    {
+        .name = "ACS",
+        .type = IFX_DSP_PERIPHERAL_ACS,
+        .base = 0xE540,
+        .size = 0x000D,
+        .ram_base = 0x0000,
+        .ram_size = 0x0000,
+        .regs = &ifx_dsp_acs_debug_regs,
+    },
+    {
+        .name = "MOD",
+        .type = IFX_DSP_PERIPHERAL_MODULATOR,
+        .version = 2,
+        .base = 0xE550,
+        .size = 0x0008,
+        .ram_base = 0xE200,
+        .ram_size = 0x0200,
+        .regs = &ifx_dsp_modulatorv2_debug_regs,
+    },
+    {
+        .name = "I2S",
+        .type = IFX_DSP_PERIPHERAL_I2S_TX,
+        .version = 2,
+        .base = 0xE560,
+        .size = 0x0003,
+        .ram_base = 0x0000,
+        .ram_size = 0x0000,
+        .regs = &ifx_dsp_i2s_txv2_debug_regs,
+    },
+    {
+        .name = "AFE",
+        .type = IFX_DSP_PERIPHERAL_AFE,
+        .version = 3,
+        .base = 0xE570,
+        .size = 0x0003,
+        .ram_base = 0x0000,
+        .ram_size = 0x0000,
+        .regs = &ifx_dsp_afev3_debug_regs,
+    },
+    {
+        .name = "BB",
+        .type = IFX_DSP_PERIPHERAL_BASEBAND,
+        .version = 2,
+        .base = 0xE581,
+        .size = 0x000C,
+        .ram_base = 0x0000,
+        .ram_size = 0x0000,
+        .regs = &ifx_dsp_basebandv2_debug_regs,
+    },
+    {
+        .name = "XBIU",
+        .type = IFX_DSP_PERIPHERAL_XBIU,
+        .base = 0xE590,
+        .size = 0x0004,
+        .ram_base = 0x0000,
+        .ram_size = 0x0000,
+        .regs = &ifx_dsp_xbiu_debug_regs,
+    },
+    {
+        .name = "MCS",
+        .type = IFX_DSP_PERIPHERAL_MCS,
+        .base = 0xE599,
+        .size = 0x0006,
+        .ram_base = 0x0000,
+        .ram_size = 0x0000,
+        .regs = &ifx_dsp_mcs_debug_regs,
+    },
+    {
+        .name = "DSP",
+        .type = IFX_DSP_PERIPHERAL_DSP,
+        .version = 3,
+        .base = 0xE59F,
+        .size = 0x0003,
+        .ram_base = 0x0000,
+        .ram_size = 0x0000,
+        .regs = &ifx_dsp_dspv3_debug_regs,
+    },
+};
+
+static const IfxDspConfig dsp_a030_config = {
+    .name = "A030",
+    .hardware_version = 0xA030,
+    .page_field_mask = 0x0000,
+    .program_page_shift = 0,
+    .program_rom_base = 0x1000,
+    .program_bank_base = 0x1000,
+    .program_bank_count = 1,
+    .data_rom_base = 0x4000,
+    .data_bank_base = 0x4000,
+    .data_bank_size = 0x9000,
+    .data_bank_count = 1,
+    .shared_base = 0xE000,
+    .shared_size = 0x0200,
+    .y_space_base = 0xF800,
+    .mmio_base = 0xE500,
+    .mmio_size = 0x0100,
+    .peripherals = dsp_a030_peripherals,
+    .peripheral_count = ARRAY_SIZE(dsp_a030_peripherals),
+};
+
 static const IfxDspPeripheralConfig dsp_e001_peripherals[] = {
     {
         .name = "INT",
@@ -326,6 +465,8 @@ static const IfxDspConfig dsp_e101_config = {
 
 const IfxDspConfig *ifx_dsp_config_find(uint16_t hardware_version) {
     switch (hardware_version) {
+        case 0xA030:
+            return &dsp_a030_config;
         case 0xE001:
             return &dsp_e001_config;
         case 0xE101:

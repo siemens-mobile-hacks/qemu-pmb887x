@@ -16,6 +16,7 @@ typedef struct IfxDspPeripheralConfig IfxDspPeripheralConfig;
 typedef enum IfxDspPeripheralType IfxDspPeripheralType;
 
 enum IfxDspPeripheralType {
+    IFX_DSP_PERIPHERAL_ACS,
     IFX_DSP_PERIPHERAL_AFE,
     IFX_DSP_PERIPHERAL_BASEBAND,
     IFX_DSP_PERIPHERAL_CHANNEL_DECODER,

@@ -2336,6 +2336,63 @@
 /* Transmit ring-buffer interrupt position */
 #define TEAK_I2S_TXINTADDR_TXINTPTR             0x003F
 #define TEAK_I2S_TXINTADDR_TXINTPTR_SHIFT       0
+/* Control register */
+#define TEAK_ACS_CTRL                           0x00
+/* Enable the unit */
+#define TEAK_ACS_CTRL_ENABLE                    0x0001
+#define TEAK_ACS_CTRL_ENABLE_SHIFT              0
+/* ext2 collects the decisions, two bits for each step, and a write of ext2 also sets METRIC_B */
+#define TEAK_ACS_CTRL_DECISIONS                 0x0002
+#define TEAK_ACS_CTRL_DECISIONS_SHIFT           1
+/* Next path metric A, the same register as a write of ext0 */
+#define TEAK_ACS_IN0                            0x01
+/* Next path metric B, the same register as a write of ext1 */
+#define TEAK_ACS_IN1                            0x02
+/* Branch metric of path A, the same register as a write of ext2 */
+#define TEAK_ACS_IN2                            0x03
+/* Common branch metric, the same register as a write of ext3 */
+#define TEAK_ACS_IN3                            0x04
+/* Start value of ext2 (write-only) */
+#define TEAK_ACS_OUT2_INIT                      0x08
+/* Start value of ext3 (write-only) */
+#define TEAK_ACS_OUT3_INIT                      0x09
+/* Branch metric of path B */
+#define TEAK_ACS_METRIC_B                       0x0A
+/* Current path metric A */
+#define TEAK_ACS_PATH_A                         0x0B
+/* Current path metric B */
+#define TEAK_ACS_PATH_B                         0x0C
+/* Control register (read/write) */
+#define TEAK_XBIU_CTRL                          0x00
+/* Transfer request and acknowledge */
+#define TEAK_XBIU_CTRL_RQACK                    0x0001
+#define TEAK_XBIU_CTRL_RQACK_SHIFT              0
+/* Transfer instruction */
+#define TEAK_XBIU_CTRL_INSTR                    0x0006
+#define TEAK_XBIU_CTRL_INSTR_SHIFT              1
+#define TEAK_XBIU_CTRL_INSTR_BYTE_WRITE         0x2
+#define TEAK_XBIU_CTRL_INSTR_WORD_WRITE         0x4
+#define TEAK_XBIU_CTRL_INSTR_WORD_READ          0x6
+/* Controller-space address low register (read/write) */
+#define TEAK_XBIU_SD_ADDRL                      0x01
+/* Controller-space address bits 15:0 */
+#define TEAK_XBIU_SD_ADDRL_ADDR                 0xFFFF
+#define TEAK_XBIU_SD_ADDRL_ADDR_SHIFT           0
+/* Controller-space address high register (read/write) */
+#define TEAK_XBIU_SD_ADDRH                      0x02
+/* Controller-space address bits 23:16 */
+#define TEAK_XBIU_SD_ADDRH_ADDR                 0x00FF
+#define TEAK_XBIU_SD_ADDRH_ADDR_SHIFT           0
+/* Read data register (read-only) */
+#define TEAK_XBIU_DATA_R                        0x03
+/* Data read from controller space */
+#define TEAK_XBIU_DATA_R_DATA                   0xFFFF
+#define TEAK_XBIU_DATA_R_DATA_SHIFT             0
+/* Write data register (write-only) */
+#define TEAK_XBIU_DATA_W                        0x03
+/* Data written to controller space */
+#define TEAK_XBIU_DATA_W_DATA                   0xFFFF
+#define TEAK_XBIU_DATA_W_DATA_SHIFT             0
 /* Interrupt pointer */
 #define TEAK_AFE_INTPTR                         0x00
 /* Receive ring-buffer interrupt position */
@@ -2536,19 +2593,669 @@
 #define TEAK_DSP_DSPOUT_MONIN4                  0x0100
 #define TEAK_DSP_DSPOUT_MONIN4_SHIFT            8
 
+// AFEv3 register offsets
+/* Output sample */
+#define TEAK_AFEv3_OUT_DATA             0x00
+/* Sample */
+#define TEAK_AFEv3_OUT_DATA_VALUE       0xFFFF
+#define TEAK_AFEv3_OUT_DATA_VALUE_SHIFT 0
+/* Input sample (read-only) */
+#define TEAK_AFEv3_IN_DATA              0x01
+/* Sample */
+#define TEAK_AFEv3_IN_DATA_VALUE        0xFFFF
+#define TEAK_AFEv3_IN_DATA_VALUE_SHIFT  0
+/* Control register */
+#define TEAK_AFEv3_CTRL                 0x02
+/* Stop the samples and their interrupt */
+#define TEAK_AFEv3_CTRL_STOP            0x0001
+#define TEAK_AFEv3_CTRL_STOP_SHIFT      0
+#define TEAK_AFEv3_CTRL_UNK1            0x0002
+#define TEAK_AFEv3_CTRL_UNK1_SHIFT      1
+#define TEAK_AFEv3_CTRL_UNK2            0x0004
+#define TEAK_AFEv3_CTRL_UNK2_SHIFT      2
+#define TEAK_AFEv3_CTRL_UNK3            0x0008
+#define TEAK_AFEv3_CTRL_UNK3_SHIFT      3
+
+// BASEBANDv2 register offsets
+/* Control and status register */
+#define TEAK_BASEBANDv2_CTRL                    0x00
+/* Receiver is running; a write of 1 enables the unit from the next window on, 0 stops it */
+#define TEAK_BASEBANDv2_CTRL_RXON               0x0001
+#define TEAK_BASEBANDv2_CTRL_RXON_SHIFT         0
+/* Equalizer window (read-only) */
+#define TEAK_BASEBANDv2_CTRL_EQON               0x0002
+#define TEAK_BASEBANDv2_CTRL_EQON_SHIFT         1
+/* Frequency-correction window (read-only) */
+#define TEAK_BASEBANDv2_CTRL_FCON               0x0004
+#define TEAK_BASEBANDv2_CTRL_FCON_SHIFT         2
+/* Monitor window (read-only) */
+#define TEAK_BASEBANDv2_CTRL_MONON              0x0008
+#define TEAK_BASEBANDv2_CTRL_MONON_SHIFT        3
+/* Synchronization window (read-only) */
+#define TEAK_BASEBANDv2_CTRL_SCON               0x0010
+#define TEAK_BASEBANDv2_CTRL_SCON_SHIFT         4
+/* Address of the next sample (read-only) */
+#define TEAK_BASEBANDv2_WR_POINTER              0x01
+/* Address in the X RAM */
+#define TEAK_BASEBANDv2_WR_POINTER_VALUE        0x3FFF
+#define TEAK_BASEBANDv2_WR_POINTER_VALUE_SHIFT  0
+/* Start address of the EQ buffer */
+#define TEAK_BASEBANDv2_EQ_START                0x02
+/* Address in the X RAM */
+#define TEAK_BASEBANDv2_EQ_START_VALUE          0x3FFF
+#define TEAK_BASEBANDv2_EQ_START_VALUE_SHIFT    0
+/* Interrupt address of the EQ buffer */
+#define TEAK_BASEBANDv2_EQ_INT                  0x03
+/* Address in the X RAM */
+#define TEAK_BASEBANDv2_EQ_INT_VALUE            0x3FFF
+#define TEAK_BASEBANDv2_EQ_INT_VALUE_SHIFT      0
+/* End address of the EQ buffer */
+#define TEAK_BASEBANDv2_EQ_END                  0x04
+/* Address in the X RAM */
+#define TEAK_BASEBANDv2_EQ_END_VALUE            0x3FFF
+#define TEAK_BASEBANDv2_EQ_END_VALUE_SHIFT      0
+/* Start address of the FC buffer */
+#define TEAK_BASEBANDv2_FC_START                0x05
+/* Address in the X RAM */
+#define TEAK_BASEBANDv2_FC_START_VALUE          0x3FFF
+#define TEAK_BASEBANDv2_FC_START_VALUE_SHIFT    0
+/* Interrupt address of the FC buffer */
+#define TEAK_BASEBANDv2_FC_INT                  0x06
+/* Address in the X RAM */
+#define TEAK_BASEBANDv2_FC_INT_VALUE            0x3FFF
+#define TEAK_BASEBANDv2_FC_INT_VALUE_SHIFT      0
+/* End address of the FC buffer */
+#define TEAK_BASEBANDv2_FC_END                  0x07
+/* Address in the X RAM */
+#define TEAK_BASEBANDv2_FC_END_VALUE            0x3FFF
+#define TEAK_BASEBANDv2_FC_END_VALUE_SHIFT      0
+/* Start address of the MON buffer */
+#define TEAK_BASEBANDv2_MON_START               0x08
+/* Address in the X RAM */
+#define TEAK_BASEBANDv2_MON_START_VALUE         0x3FFF
+#define TEAK_BASEBANDv2_MON_START_VALUE_SHIFT   0
+/* End address of the MON buffer */
+#define TEAK_BASEBANDv2_MON_END                 0x09
+/* Address in the X RAM */
+#define TEAK_BASEBANDv2_MON_END_VALUE           0x3FFF
+#define TEAK_BASEBANDv2_MON_END_VALUE_SHIFT     0
+/* Start address of the SC buffer */
+#define TEAK_BASEBANDv2_SC_START                0x0A
+/* Address in the X RAM */
+#define TEAK_BASEBANDv2_SC_START_VALUE          0x3FFF
+#define TEAK_BASEBANDv2_SC_START_VALUE_SHIFT    0
+/* End address of the SC buffer */
+#define TEAK_BASEBANDv2_SC_END                  0x0B
+/* Address in the X RAM */
+#define TEAK_BASEBANDv2_SC_END_VALUE            0x3FFF
+#define TEAK_BASEBANDv2_SC_END_VALUE_SHIFT      0
+
+// CIPHERv2 register offsets
+/* Status and control register */
+#define TEAK_CIPHERv2_CSTAT             0x00
+/* Cipher unit active and start */
+#define TEAK_CIPHERv2_CSTAT_CACT        0x0001
+#define TEAK_CIPHERv2_CSTAT_CACT_SHIFT  0
+/* A52 algorithm select */
+#define TEAK_CIPHERv2_CSTAT_A52         0x0002
+#define TEAK_CIPHERv2_CSTAT_A52_SHIFT   1
+/* Key word 0 */
+#define TEAK_CIPHERv2_KEY0              0x01
+/* Cipher key bits 15:0 */
+#define TEAK_CIPHERv2_KEY0_VALUE        0xFFFF
+#define TEAK_CIPHERv2_KEY0_VALUE_SHIFT  0
+/* Key word 1 */
+#define TEAK_CIPHERv2_KEY1              0x02
+/* Cipher key bits 31:16 */
+#define TEAK_CIPHERv2_KEY1_VALUE        0xFFFF
+#define TEAK_CIPHERv2_KEY1_VALUE_SHIFT  0
+/* Key word 2 */
+#define TEAK_CIPHERv2_KEY2              0x03
+/* Cipher key bits 47:32 */
+#define TEAK_CIPHERv2_KEY2_VALUE        0xFFFF
+#define TEAK_CIPHERv2_KEY2_VALUE_SHIFT  0
+/* Key word 3 */
+#define TEAK_CIPHERv2_KEY3              0x04
+/* Cipher key bits 63:48 */
+#define TEAK_CIPHERv2_KEY3_VALUE        0xFFFF
+#define TEAK_CIPHERv2_KEY3_VALUE_SHIFT  0
+/* A51/A52 T modulo 26 */
+#define TEAK_CIPHERv2_TMOD26            0x05
+/* TDMA frame number modulo 26 */
+#define TEAK_CIPHERv2_TMOD26_T26N       0x001F
+#define TEAK_CIPHERv2_TMOD26_T26N_SHIFT 0
+/* A51/A52 T modulo 51 */
+#define TEAK_CIPHERv2_TMOD51            0x06
+/* TDMA frame number modulo 51 */
+#define TEAK_CIPHERv2_TMOD51_T51N       0x003F
+#define TEAK_CIPHERv2_TMOD51_T51N_SHIFT 0
+/* A51/A52 superframe number */
+#define TEAK_CIPHERv2_SFNUM             0x07
+/* Superframe number within a hyperframe */
+#define TEAK_CIPHERv2_SFNUM_SFN         0x07FF
+#define TEAK_CIPHERv2_SFNUM_SFN_SHIFT   0
+
+// DSPv3 register offsets
+/* DSP debug register */
+#define TEAK_DSPv3_DEBUG                0x00
+/* DSP control register (write-only) */
+#define TEAK_DSPv3_CTRL                 0x01
+/* Disable the DSP core clock */
+#define TEAK_DSPv3_CTRL_DSPDIS          0x0001
+#define TEAK_DSPv3_CTRL_DSPDIS_SHIFT    0
+/* DSP identification register (read-only, hard-wired) */
+#define TEAK_DSPv3_ID                   0x02
+/* Hardware revision number */
+#define TEAK_DSPv3_ID_DSPID             0xFFFF
+#define TEAK_DSPv3_ID_DSPID_SHIFT       0
+
+// I2S_TXv2 register offsets
+/* Sample buffer of the channel 0 */
+#define TEAK_I2S_TXv2_DATA0                     0x00
+/* Write position (read-only) */
+#define TEAK_I2S_TXv2_DATA0_WRADDR              0x001F
+#define TEAK_I2S_TXv2_DATA0_WRADDR_SHIFT        0
+/* Read position (read-only) */
+#define TEAK_I2S_TXv2_DATA0_RDADDR              0x03E0
+#define TEAK_I2S_TXv2_DATA0_RDADDR_SHIFT        5
+/* Sample buffer of the channel 1 */
+#define TEAK_I2S_TXv2_DATA1                     0x01
+/* Write position (read-only) */
+#define TEAK_I2S_TXv2_DATA1_WRADDR              0x001F
+#define TEAK_I2S_TXv2_DATA1_WRADDR_SHIFT        0
+/* Read position (read-only) */
+#define TEAK_I2S_TXv2_DATA1_RDADDR              0x03E0
+#define TEAK_I2S_TXv2_DATA1_RDADDR_SHIFT        5
+/* Control register */
+#define TEAK_I2S_TXv2_CTRL                      0x02
+/* Module clock enable */
+#define TEAK_I2S_TXv2_CTRL_I2SON                0x0001
+#define TEAK_I2S_TXv2_CTRL_I2SON_SHIFT          0
+/* Start data transmission */
+#define TEAK_I2S_TXv2_CTRL_I2STXSTART           0x0002
+#define TEAK_I2S_TXv2_CTRL_I2STXSTART_SHIFT     1
+#define TEAK_I2S_TXv2_CTRL_UNK2                 0x0004
+#define TEAK_I2S_TXv2_CTRL_UNK2_SHIFT           2
+#define TEAK_I2S_TXv2_CTRL_UNK3                 0x0008
+#define TEAK_I2S_TXv2_CTRL_UNK3_SHIFT           3
+/* Sample period in module clocks */
+#define TEAK_I2S_TXv2_CTRL_RATE                 0x0030
+#define TEAK_I2S_TXv2_CTRL_RATE_SHIFT           4
+#define TEAK_I2S_TXv2_CTRL_RATE_CLOCKS_3264     0x0
+#define TEAK_I2S_TXv2_CTRL_RATE_CLOCKS_6528     0x10
+#define TEAK_I2S_TXv2_CTRL_RATE_CLOCKS_13056    0x20
+#define TEAK_I2S_TXv2_CTRL_UNK6                 0x0040
+#define TEAK_I2S_TXv2_CTRL_UNK6_SHIFT           6
+#define TEAK_I2S_TXv2_CTRL_UNK7                 0x0080
+#define TEAK_I2S_TXv2_CTRL_UNK7_SHIFT           7
+/* Interrupt level: half of the number of samples in the buffer */
+#define TEAK_I2S_TXv2_CTRL_INTLEVEL             0x0F00
+#define TEAK_I2S_TXv2_CTRL_INTLEVEL_SHIFT       8
+
+// INTERRUPTv2 register offsets
+/* Interrupt 0 flag register (read-only, modified by hardware) */
+#define TEAK_INTERRUPTv2_FINT0                  0x00
+/* MCU interrupt 0 */
+#define TEAK_INTERRUPTv2_FINT0_MCU0             0x0001
+#define TEAK_INTERRUPTv2_FINT0_MCU0_SHIFT       0
+/* MCU interrupt 1 */
+#define TEAK_INTERRUPTv2_FINT0_MCU1             0x0002
+#define TEAK_INTERRUPTv2_FINT0_MCU1_SHIFT       1
+/* MCU interrupt 2 */
+#define TEAK_INTERRUPTv2_FINT0_MCU2             0x0004
+#define TEAK_INTERRUPTv2_FINT0_MCU2_SHIFT       2
+/* Transmit start signal */
+#define TEAK_INTERRUPTv2_FINT0_TXSTART          0x0020
+#define TEAK_INTERRUPTv2_FINT0_TXSTART_SHIFT    5
+/* Equalizer window start */
+#define TEAK_INTERRUPTv2_FINT0_EQSTART          0x0040
+#define TEAK_INTERRUPTv2_FINT0_EQSTART_SHIFT    6
+/* Frequency-correction window start */
+#define TEAK_INTERRUPTv2_FINT0_FCSTART          0x0080
+#define TEAK_INTERRUPTv2_FINT0_FCSTART_SHIFT    7
+/* Monitor window start */
+#define TEAK_INTERRUPTv2_FINT0_MONSTART         0x0100
+#define TEAK_INTERRUPTv2_FINT0_MONSTART_SHIFT   8
+/* Synchronization window start */
+#define TEAK_INTERRUPTv2_FINT0_SCSTART          0x0200
+#define TEAK_INTERRUPTv2_FINT0_SCSTART_SHIFT    9
+/* Transmit stop signal */
+#define TEAK_INTERRUPTv2_FINT0_TXSTOP           0x0400
+#define TEAK_INTERRUPTv2_FINT0_TXSTOP_SHIFT     10
+/* Equalizer window stop */
+#define TEAK_INTERRUPTv2_FINT0_EQSTOP           0x0800
+#define TEAK_INTERRUPTv2_FINT0_EQSTOP_SHIFT     11
+/* Frequency-correction window stop */
+#define TEAK_INTERRUPTv2_FINT0_FCSTOP           0x1000
+#define TEAK_INTERRUPTv2_FINT0_FCSTOP_SHIFT     12
+/* I2S transmit interrupt */
+#define TEAK_INTERRUPTv2_FINT0_I2STX            0x4000
+#define TEAK_INTERRUPTv2_FINT0_I2STX_SHIFT      14
+/* Interrupt 0 enable register */
+#define TEAK_INTERRUPTv2_EINT0                  0x01
+/* MCU interrupt 0 enable */
+#define TEAK_INTERRUPTv2_EINT0_MCU0             0x0001
+#define TEAK_INTERRUPTv2_EINT0_MCU0_SHIFT       0
+/* MCU interrupt 1 enable */
+#define TEAK_INTERRUPTv2_EINT0_MCU1             0x0002
+#define TEAK_INTERRUPTv2_EINT0_MCU1_SHIFT       1
+/* MCU interrupt 2 enable */
+#define TEAK_INTERRUPTv2_EINT0_MCU2             0x0004
+#define TEAK_INTERRUPTv2_EINT0_MCU2_SHIFT       2
+/* Transmit start signal enable */
+#define TEAK_INTERRUPTv2_EINT0_TXSTART          0x0020
+#define TEAK_INTERRUPTv2_EINT0_TXSTART_SHIFT    5
+/* Equalizer window start enable */
+#define TEAK_INTERRUPTv2_EINT0_EQSTART          0x0040
+#define TEAK_INTERRUPTv2_EINT0_EQSTART_SHIFT    6
+/* Frequency-correction window start enable */
+#define TEAK_INTERRUPTv2_EINT0_FCSTART          0x0080
+#define TEAK_INTERRUPTv2_EINT0_FCSTART_SHIFT    7
+/* Monitor window start enable */
+#define TEAK_INTERRUPTv2_EINT0_MONSTART         0x0100
+#define TEAK_INTERRUPTv2_EINT0_MONSTART_SHIFT   8
+/* Synchronization window start enable */
+#define TEAK_INTERRUPTv2_EINT0_SCSTART          0x0200
+#define TEAK_INTERRUPTv2_EINT0_SCSTART_SHIFT    9
+/* Transmit stop signal enable */
+#define TEAK_INTERRUPTv2_EINT0_TXSTOP           0x0400
+#define TEAK_INTERRUPTv2_EINT0_TXSTOP_SHIFT     10
+/* Equalizer window stop enable */
+#define TEAK_INTERRUPTv2_EINT0_EQSTOP           0x0800
+#define TEAK_INTERRUPTv2_EINT0_EQSTOP_SHIFT     11
+/* Frequency-correction window stop enable */
+#define TEAK_INTERRUPTv2_EINT0_FCSTOP           0x1000
+#define TEAK_INTERRUPTv2_EINT0_FCSTOP_SHIFT     12
+/* I2S transmit interrupt enable */
+#define TEAK_INTERRUPTv2_EINT0_I2STX            0x4000
+#define TEAK_INTERRUPTv2_EINT0_I2STX_SHIFT      14
+/* Interrupt 0 reset register (write-only) */
+#define TEAK_INTERRUPTv2_RINT0                  0x02
+/* MCU interrupt 0 reset */
+#define TEAK_INTERRUPTv2_RINT0_MCU0             0x0001
+#define TEAK_INTERRUPTv2_RINT0_MCU0_SHIFT       0
+/* MCU interrupt 1 reset */
+#define TEAK_INTERRUPTv2_RINT0_MCU1             0x0002
+#define TEAK_INTERRUPTv2_RINT0_MCU1_SHIFT       1
+/* MCU interrupt 2 reset */
+#define TEAK_INTERRUPTv2_RINT0_MCU2             0x0004
+#define TEAK_INTERRUPTv2_RINT0_MCU2_SHIFT       2
+/* Transmit start signal reset */
+#define TEAK_INTERRUPTv2_RINT0_TXSTART          0x0020
+#define TEAK_INTERRUPTv2_RINT0_TXSTART_SHIFT    5
+/* Equalizer window start reset */
+#define TEAK_INTERRUPTv2_RINT0_EQSTART          0x0040
+#define TEAK_INTERRUPTv2_RINT0_EQSTART_SHIFT    6
+/* Frequency-correction window start reset */
+#define TEAK_INTERRUPTv2_RINT0_FCSTART          0x0080
+#define TEAK_INTERRUPTv2_RINT0_FCSTART_SHIFT    7
+/* Monitor window start reset */
+#define TEAK_INTERRUPTv2_RINT0_MONSTART         0x0100
+#define TEAK_INTERRUPTv2_RINT0_MONSTART_SHIFT   8
+/* Synchronization window start reset */
+#define TEAK_INTERRUPTv2_RINT0_SCSTART          0x0200
+#define TEAK_INTERRUPTv2_RINT0_SCSTART_SHIFT    9
+/* Transmit stop signal reset */
+#define TEAK_INTERRUPTv2_RINT0_TXSTOP           0x0400
+#define TEAK_INTERRUPTv2_RINT0_TXSTOP_SHIFT     10
+/* Equalizer window stop reset */
+#define TEAK_INTERRUPTv2_RINT0_EQSTOP           0x0800
+#define TEAK_INTERRUPTv2_RINT0_EQSTOP_SHIFT     11
+/* Frequency-correction window stop reset */
+#define TEAK_INTERRUPTv2_RINT0_FCSTOP           0x1000
+#define TEAK_INTERRUPTv2_RINT0_FCSTOP_SHIFT     12
+/* I2S transmit interrupt reset */
+#define TEAK_INTERRUPTv2_RINT0_I2STX            0x4000
+#define TEAK_INTERRUPTv2_RINT0_I2STX_SHIFT      14
+/* Interrupt 0 set register (write-only) */
+#define TEAK_INTERRUPTv2_SINT0                  0x03
+/* MCU interrupt 0 set */
+#define TEAK_INTERRUPTv2_SINT0_MCU0             0x0001
+#define TEAK_INTERRUPTv2_SINT0_MCU0_SHIFT       0
+/* MCU interrupt 1 set */
+#define TEAK_INTERRUPTv2_SINT0_MCU1             0x0002
+#define TEAK_INTERRUPTv2_SINT0_MCU1_SHIFT       1
+/* MCU interrupt 2 set */
+#define TEAK_INTERRUPTv2_SINT0_MCU2             0x0004
+#define TEAK_INTERRUPTv2_SINT0_MCU2_SHIFT       2
+/* Transmit start signal set */
+#define TEAK_INTERRUPTv2_SINT0_TXSTART          0x0020
+#define TEAK_INTERRUPTv2_SINT0_TXSTART_SHIFT    5
+/* Equalizer window start set */
+#define TEAK_INTERRUPTv2_SINT0_EQSTART          0x0040
+#define TEAK_INTERRUPTv2_SINT0_EQSTART_SHIFT    6
+/* Frequency-correction window start set */
+#define TEAK_INTERRUPTv2_SINT0_FCSTART          0x0080
+#define TEAK_INTERRUPTv2_SINT0_FCSTART_SHIFT    7
+/* Monitor window start set */
+#define TEAK_INTERRUPTv2_SINT0_MONSTART         0x0100
+#define TEAK_INTERRUPTv2_SINT0_MONSTART_SHIFT   8
+/* Synchronization window start set */
+#define TEAK_INTERRUPTv2_SINT0_SCSTART          0x0200
+#define TEAK_INTERRUPTv2_SINT0_SCSTART_SHIFT    9
+/* Transmit stop signal set */
+#define TEAK_INTERRUPTv2_SINT0_TXSTOP           0x0400
+#define TEAK_INTERRUPTv2_SINT0_TXSTOP_SHIFT     10
+/* Equalizer window stop set */
+#define TEAK_INTERRUPTv2_SINT0_EQSTOP           0x0800
+#define TEAK_INTERRUPTv2_SINT0_EQSTOP_SHIFT     11
+/* Frequency-correction window stop set */
+#define TEAK_INTERRUPTv2_SINT0_FCSTOP           0x1000
+#define TEAK_INTERRUPTv2_SINT0_FCSTOP_SHIFT     12
+/* I2S transmit interrupt set */
+#define TEAK_INTERRUPTv2_SINT0_I2STX            0x4000
+#define TEAK_INTERRUPTv2_SINT0_I2STX_SHIFT      14
+/* Interrupt 1 flag register (read-only, modified by hardware) */
+#define TEAK_INTERRUPTv2_FINT1                  0x04
+/* MCU interrupt 3 */
+#define TEAK_INTERRUPTv2_FINT1_MCU3             0x0001
+#define TEAK_INTERRUPTv2_FINT1_MCU3_SHIFT       0
+/* Voice sample */
+#define TEAK_INTERRUPTv2_FINT1_AFE              0x0002
+#define TEAK_INTERRUPTv2_FINT1_AFE_SHIFT        1
+/* Cipher interrupt */
+#define TEAK_INTERRUPTv2_FINT1_CIPH             0x0004
+#define TEAK_INTERRUPTv2_FINT1_CIPH_SHIFT       2
+/* Modulator interrupt */
+#define TEAK_INTERRUPTv2_FINT1_MODU             0x0008
+#define TEAK_INTERRUPTv2_FINT1_MODU_SHIFT       3
+/* Event 14 of the GSM timer */
+#define TEAK_INTERRUPTv2_FINT1_TPU14            0x0010
+#define TEAK_INTERRUPTv2_FINT1_TPU14_SHIFT      4
+/* Timer 1 compare 0 interrupt */
+#define TEAK_INTERRUPTv2_FINT1_TMR10            0x0020
+#define TEAK_INTERRUPTv2_FINT1_TMR10_SHIFT      5
+/* Timer 1 compare 1 interrupt */
+#define TEAK_INTERRUPTv2_FINT1_TMR11            0x0040
+#define TEAK_INTERRUPTv2_FINT1_TMR11_SHIFT      6
+/* Timer 2 interrupt */
+#define TEAK_INTERRUPTv2_FINT1_TMR2             0x0080
+#define TEAK_INTERRUPTv2_FINT1_TMR2_SHIFT       7
+/* Event 15 of the GSM timer */
+#define TEAK_INTERRUPTv2_FINT1_TPU15            0x0200
+#define TEAK_INTERRUPTv2_FINT1_TPU15_SHIFT      9
+/* Interrupt 1 enable register */
+#define TEAK_INTERRUPTv2_EINT1                  0x05
+/* MCU interrupt 3 enable */
+#define TEAK_INTERRUPTv2_EINT1_MCU3             0x0001
+#define TEAK_INTERRUPTv2_EINT1_MCU3_SHIFT       0
+/* Voice sample enable */
+#define TEAK_INTERRUPTv2_EINT1_AFE              0x0002
+#define TEAK_INTERRUPTv2_EINT1_AFE_SHIFT        1
+/* Cipher interrupt enable */
+#define TEAK_INTERRUPTv2_EINT1_CIPH             0x0004
+#define TEAK_INTERRUPTv2_EINT1_CIPH_SHIFT       2
+/* Modulator interrupt enable */
+#define TEAK_INTERRUPTv2_EINT1_MODU             0x0008
+#define TEAK_INTERRUPTv2_EINT1_MODU_SHIFT       3
+/* Event 14 of the GSM timer enable */
+#define TEAK_INTERRUPTv2_EINT1_TPU14            0x0010
+#define TEAK_INTERRUPTv2_EINT1_TPU14_SHIFT      4
+/* Timer 1 compare 0 interrupt enable */
+#define TEAK_INTERRUPTv2_EINT1_TMR10            0x0020
+#define TEAK_INTERRUPTv2_EINT1_TMR10_SHIFT      5
+/* Timer 1 compare 1 interrupt enable */
+#define TEAK_INTERRUPTv2_EINT1_TMR11            0x0040
+#define TEAK_INTERRUPTv2_EINT1_TMR11_SHIFT      6
+/* Timer 2 interrupt enable */
+#define TEAK_INTERRUPTv2_EINT1_TMR2             0x0080
+#define TEAK_INTERRUPTv2_EINT1_TMR2_SHIFT       7
+/* Event 15 of the GSM timer enable */
+#define TEAK_INTERRUPTv2_EINT1_TPU15            0x0200
+#define TEAK_INTERRUPTv2_EINT1_TPU15_SHIFT      9
+/* Interrupt 1 reset register (write-only) */
+#define TEAK_INTERRUPTv2_RINT1                  0x06
+/* MCU interrupt 3 reset */
+#define TEAK_INTERRUPTv2_RINT1_MCU3             0x0001
+#define TEAK_INTERRUPTv2_RINT1_MCU3_SHIFT       0
+/* Voice sample reset */
+#define TEAK_INTERRUPTv2_RINT1_AFE              0x0002
+#define TEAK_INTERRUPTv2_RINT1_AFE_SHIFT        1
+/* Cipher interrupt reset */
+#define TEAK_INTERRUPTv2_RINT1_CIPH             0x0004
+#define TEAK_INTERRUPTv2_RINT1_CIPH_SHIFT       2
+/* Modulator interrupt reset */
+#define TEAK_INTERRUPTv2_RINT1_MODU             0x0008
+#define TEAK_INTERRUPTv2_RINT1_MODU_SHIFT       3
+/* Event 14 of the GSM timer reset */
+#define TEAK_INTERRUPTv2_RINT1_TPU14            0x0010
+#define TEAK_INTERRUPTv2_RINT1_TPU14_SHIFT      4
+/* Timer 1 compare 0 interrupt reset */
+#define TEAK_INTERRUPTv2_RINT1_TMR10            0x0020
+#define TEAK_INTERRUPTv2_RINT1_TMR10_SHIFT      5
+/* Timer 1 compare 1 interrupt reset */
+#define TEAK_INTERRUPTv2_RINT1_TMR11            0x0040
+#define TEAK_INTERRUPTv2_RINT1_TMR11_SHIFT      6
+/* Timer 2 interrupt reset */
+#define TEAK_INTERRUPTv2_RINT1_TMR2             0x0080
+#define TEAK_INTERRUPTv2_RINT1_TMR2_SHIFT       7
+/* Event 15 of the GSM timer reset */
+#define TEAK_INTERRUPTv2_RINT1_TPU15            0x0200
+#define TEAK_INTERRUPTv2_RINT1_TPU15_SHIFT      9
+/* Interrupt 1 set register (write-only) */
+#define TEAK_INTERRUPTv2_SINT1                  0x07
+/* MCU interrupt 3 set */
+#define TEAK_INTERRUPTv2_SINT1_MCU3             0x0001
+#define TEAK_INTERRUPTv2_SINT1_MCU3_SHIFT       0
+/* Voice sample set */
+#define TEAK_INTERRUPTv2_SINT1_AFE              0x0002
+#define TEAK_INTERRUPTv2_SINT1_AFE_SHIFT        1
+/* Cipher interrupt set */
+#define TEAK_INTERRUPTv2_SINT1_CIPH             0x0004
+#define TEAK_INTERRUPTv2_SINT1_CIPH_SHIFT       2
+/* Modulator interrupt set */
+#define TEAK_INTERRUPTv2_SINT1_MODU             0x0008
+#define TEAK_INTERRUPTv2_SINT1_MODU_SHIFT       3
+/* Event 14 of the GSM timer set */
+#define TEAK_INTERRUPTv2_SINT1_TPU14            0x0010
+#define TEAK_INTERRUPTv2_SINT1_TPU14_SHIFT      4
+/* Timer 1 compare 0 interrupt set */
+#define TEAK_INTERRUPTv2_SINT1_TMR10            0x0020
+#define TEAK_INTERRUPTv2_SINT1_TMR10_SHIFT      5
+/* Timer 1 compare 1 interrupt set */
+#define TEAK_INTERRUPTv2_SINT1_TMR11            0x0040
+#define TEAK_INTERRUPTv2_SINT1_TMR11_SHIFT      6
+/* Timer 2 interrupt set */
+#define TEAK_INTERRUPTv2_SINT1_TMR2             0x0080
+#define TEAK_INTERRUPTv2_SINT1_TMR2_SHIFT       7
+/* Event 15 of the GSM timer set */
+#define TEAK_INTERRUPTv2_SINT1_TPU15            0x0200
+#define TEAK_INTERRUPTv2_SINT1_TPU15_SHIFT      9
+/* Interrupt 2 flag register (read-only, modified by hardware) */
+#define TEAK_INTERRUPTv2_FINT2                  0x08
+/* Equalizer buffer position */
+#define TEAK_INTERRUPTv2_FINT2_EQPOS            0x0001
+#define TEAK_INTERRUPTv2_FINT2_EQPOS_SHIFT      0
+/* Frequency-correction buffer position */
+#define TEAK_INTERRUPTv2_FINT2_FCPOS            0x0002
+#define TEAK_INTERRUPTv2_FINT2_FCPOS_SHIFT      1
+/* Synchronization buffer full */
+#define TEAK_INTERRUPTv2_FINT2_SCFULL           0x0008
+#define TEAK_INTERRUPTv2_FINT2_SCFULL_SHIFT     3
+/* Equalizer samples complete */
+#define TEAK_INTERRUPTv2_FINT2_EQDONE           0x0010
+#define TEAK_INTERRUPTv2_FINT2_EQDONE_SHIFT     4
+/* Frequency-correction samples complete */
+#define TEAK_INTERRUPTv2_FINT2_FCDONE           0x0020
+#define TEAK_INTERRUPTv2_FINT2_FCDONE_SHIFT     5
+/* Activity of the transmit line of the ASC0, first event */
+#define TEAK_INTERRUPTv2_FINT2_ASC0A            0x0040
+#define TEAK_INTERRUPTv2_FINT2_ASC0A_SHIFT      6
+/* Activity of the transmit line of the ASC0, second event */
+#define TEAK_INTERRUPTv2_FINT2_ASC0B            0x0200
+#define TEAK_INTERRUPTv2_FINT2_ASC0B_SHIFT      9
+/* Monitor samples complete */
+#define TEAK_INTERRUPTv2_FINT2_MONDONE          0x2000
+#define TEAK_INTERRUPTv2_FINT2_MONDONE_SHIFT    13
+/* Monitor samples of the event 5 complete */
+#define TEAK_INTERRUPTv2_FINT2_MON2DONE         0x4000
+#define TEAK_INTERRUPTv2_FINT2_MON2DONE_SHIFT   14
+/* Interrupt 2 enable register */
+#define TEAK_INTERRUPTv2_EINT2                  0x09
+/* Equalizer buffer position enable */
+#define TEAK_INTERRUPTv2_EINT2_EQPOS            0x0001
+#define TEAK_INTERRUPTv2_EINT2_EQPOS_SHIFT      0
+/* Frequency-correction buffer position enable */
+#define TEAK_INTERRUPTv2_EINT2_FCPOS            0x0002
+#define TEAK_INTERRUPTv2_EINT2_FCPOS_SHIFT      1
+/* Synchronization buffer full enable */
+#define TEAK_INTERRUPTv2_EINT2_SCFULL           0x0008
+#define TEAK_INTERRUPTv2_EINT2_SCFULL_SHIFT     3
+/* Equalizer samples complete enable */
+#define TEAK_INTERRUPTv2_EINT2_EQDONE           0x0010
+#define TEAK_INTERRUPTv2_EINT2_EQDONE_SHIFT     4
+/* Frequency-correction samples complete enable */
+#define TEAK_INTERRUPTv2_EINT2_FCDONE           0x0020
+#define TEAK_INTERRUPTv2_EINT2_FCDONE_SHIFT     5
+/* Activity of the transmit line of the ASC0, first event enable */
+#define TEAK_INTERRUPTv2_EINT2_ASC0A            0x0040
+#define TEAK_INTERRUPTv2_EINT2_ASC0A_SHIFT      6
+/* Activity of the transmit line of the ASC0, second event enable */
+#define TEAK_INTERRUPTv2_EINT2_ASC0B            0x0200
+#define TEAK_INTERRUPTv2_EINT2_ASC0B_SHIFT      9
+/* Monitor samples complete enable */
+#define TEAK_INTERRUPTv2_EINT2_MONDONE          0x2000
+#define TEAK_INTERRUPTv2_EINT2_MONDONE_SHIFT    13
+/* Monitor samples of the event 5 complete enable */
+#define TEAK_INTERRUPTv2_EINT2_MON2DONE         0x4000
+#define TEAK_INTERRUPTv2_EINT2_MON2DONE_SHIFT   14
+/* Interrupt 2 reset register (write-only) */
+#define TEAK_INTERRUPTv2_RINT2                  0x0A
+/* Equalizer buffer position reset */
+#define TEAK_INTERRUPTv2_RINT2_EQPOS            0x0001
+#define TEAK_INTERRUPTv2_RINT2_EQPOS_SHIFT      0
+/* Frequency-correction buffer position reset */
+#define TEAK_INTERRUPTv2_RINT2_FCPOS            0x0002
+#define TEAK_INTERRUPTv2_RINT2_FCPOS_SHIFT      1
+/* Synchronization buffer full reset */
+#define TEAK_INTERRUPTv2_RINT2_SCFULL           0x0008
+#define TEAK_INTERRUPTv2_RINT2_SCFULL_SHIFT     3
+/* Equalizer samples complete reset */
+#define TEAK_INTERRUPTv2_RINT2_EQDONE           0x0010
+#define TEAK_INTERRUPTv2_RINT2_EQDONE_SHIFT     4
+/* Frequency-correction samples complete reset */
+#define TEAK_INTERRUPTv2_RINT2_FCDONE           0x0020
+#define TEAK_INTERRUPTv2_RINT2_FCDONE_SHIFT     5
+/* Activity of the transmit line of the ASC0, first event reset */
+#define TEAK_INTERRUPTv2_RINT2_ASC0A            0x0040
+#define TEAK_INTERRUPTv2_RINT2_ASC0A_SHIFT      6
+/* Activity of the transmit line of the ASC0, second event reset */
+#define TEAK_INTERRUPTv2_RINT2_ASC0B            0x0200
+#define TEAK_INTERRUPTv2_RINT2_ASC0B_SHIFT      9
+/* Monitor samples complete reset */
+#define TEAK_INTERRUPTv2_RINT2_MONDONE          0x2000
+#define TEAK_INTERRUPTv2_RINT2_MONDONE_SHIFT    13
+/* Monitor samples of the event 5 complete reset */
+#define TEAK_INTERRUPTv2_RINT2_MON2DONE         0x4000
+#define TEAK_INTERRUPTv2_RINT2_MON2DONE_SHIFT   14
+/* Interrupt 2 set register (write-only) */
+#define TEAK_INTERRUPTv2_SINT2                  0x0B
+/* Equalizer buffer position set */
+#define TEAK_INTERRUPTv2_SINT2_EQPOS            0x0001
+#define TEAK_INTERRUPTv2_SINT2_EQPOS_SHIFT      0
+/* Frequency-correction buffer position set */
+#define TEAK_INTERRUPTv2_SINT2_FCPOS            0x0002
+#define TEAK_INTERRUPTv2_SINT2_FCPOS_SHIFT      1
+/* Synchronization buffer full set */
+#define TEAK_INTERRUPTv2_SINT2_SCFULL           0x0008
+#define TEAK_INTERRUPTv2_SINT2_SCFULL_SHIFT     3
+/* Equalizer samples complete set */
+#define TEAK_INTERRUPTv2_SINT2_EQDONE           0x0010
+#define TEAK_INTERRUPTv2_SINT2_EQDONE_SHIFT     4
+/* Frequency-correction samples complete set */
+#define TEAK_INTERRUPTv2_SINT2_FCDONE           0x0020
+#define TEAK_INTERRUPTv2_SINT2_FCDONE_SHIFT     5
+/* Activity of the transmit line of the ASC0, first event set */
+#define TEAK_INTERRUPTv2_SINT2_ASC0A            0x0040
+#define TEAK_INTERRUPTv2_SINT2_ASC0A_SHIFT      6
+/* Activity of the transmit line of the ASC0, second event set */
+#define TEAK_INTERRUPTv2_SINT2_ASC0B            0x0200
+#define TEAK_INTERRUPTv2_SINT2_ASC0B_SHIFT      9
+/* Monitor samples complete set */
+#define TEAK_INTERRUPTv2_SINT2_MONDONE          0x2000
+#define TEAK_INTERRUPTv2_SINT2_MONDONE_SHIFT    13
+/* Monitor samples of the event 5 complete set */
+#define TEAK_INTERRUPTv2_SINT2_MON2DONE         0x4000
+#define TEAK_INTERRUPTv2_SINT2_MON2DONE_SHIFT   14
+/* DSP-to-MCU interrupt register, a write of 1 inverts the bit */
+#define TEAK_INTERRUPTv2_TOMCU                  0x0C
+/* MCU interrupt line 0 request */
+#define TEAK_INTERRUPTv2_TOMCU_TOMCU0           0x0001
+#define TEAK_INTERRUPTv2_TOMCU_TOMCU0_SHIFT     0
+/* MCU interrupt line 1 request */
+#define TEAK_INTERRUPTv2_TOMCU_TOMCU1           0x0002
+#define TEAK_INTERRUPTv2_TOMCU_TOMCU1_SHIFT     1
+/* MCU interrupt line 2 request */
+#define TEAK_INTERRUPTv2_TOMCU_TOMCU2           0x0004
+#define TEAK_INTERRUPTv2_TOMCU_TOMCU2_SHIFT     2
+
+// MODULATORv2 register offsets
+/* Control register */
+#define TEAK_MODULATORv2_CTRL                       0x00
+/* Swap I and Q outputs */
+#define TEAK_MODULATORv2_CTRL_IQSWAP                0x0001
+#define TEAK_MODULATORv2_CTRL_IQSWAP_SHIFT          0
+/* Software modulator clock enable */
+#define TEAK_MODULATORv2_CTRL_MSWACT                0x0100
+#define TEAK_MODULATORv2_CTRL_MSWACT_SHIFT          8
+/* Status register (read-only) */
+#define TEAK_MODULATORv2_STAT                       0x01
+/* Modulator active status */
+#define TEAK_MODULATORv2_STAT_MSTAT                 0x0001
+#define TEAK_MODULATORv2_STAT_MSTAT_SHIFT           0
+/* Interrupt address */
+#define TEAK_MODULATORv2_INT_ADDR                   0x02
+/* Dual-port RAM interrupt address */
+#define TEAK_MODULATORv2_INT_ADDR_MINT_ADDR         0x01FF
+#define TEAK_MODULATORv2_INT_ADDR_MINT_ADDR_SHIFT   0
+/* I offset correction register */
+#define TEAK_MODULATORv2_OCI                        0x03
+/* Signed I offset correction value */
+#define TEAK_MODULATORv2_OCI_VALUE                  0x07FF
+#define TEAK_MODULATORv2_OCI_VALUE_SHIFT            0
+/* Q offset correction register */
+#define TEAK_MODULATORv2_OCQ                        0x04
+/* Signed Q offset correction value */
+#define TEAK_MODULATORv2_OCQ_VALUE                  0x07FF
+#define TEAK_MODULATORv2_OCQ_VALUE_SHIFT            0
+/* I amplitude correction register */
+#define TEAK_MODULATORv2_ACI                        0x05
+/* I amplitude correction value */
+#define TEAK_MODULATORv2_ACI_VALUE                  0x007F
+#define TEAK_MODULATORv2_ACI_VALUE_SHIFT            0
+/* Q amplitude correction register */
+#define TEAK_MODULATORv2_ACQ                        0x06
+/* Q amplitude correction value */
+#define TEAK_MODULATORv2_ACQ_VALUE                  0x007F
+#define TEAK_MODULATORv2_ACQ_VALUE_SHIFT            0
+/* Frequency correction register */
+#define TEAK_MODULATORv2_FC                         0x07
+/* Signed GMSK frequency correction value */
+#define TEAK_MODULATORv2_FC_VALUE                   0x0FFF
+#define TEAK_MODULATORv2_FC_VALUE_SHIFT             0
+
+extern const DebugRegs ifx_dsp_acs_debug_regs;
 extern const DebugRegs ifx_dsp_afev1_debug_regs;
 extern const DebugRegs ifx_dsp_afev2_debug_regs;
+extern const DebugRegs ifx_dsp_afev3_debug_regs;
 extern const DebugRegs ifx_dsp_baseband_debug_regs;
+extern const DebugRegs ifx_dsp_basebandv2_debug_regs;
 extern const DebugRegs ifx_dsp_channel_decoder_debug_regs;
 extern const DebugRegs ifx_dsp_cipher_debug_regs;
+extern const DebugRegs ifx_dsp_cipherv2_debug_regs;
 extern const DebugRegs ifx_dsp_dspv1_debug_regs;
 extern const DebugRegs ifx_dsp_dspv2_debug_regs;
+extern const DebugRegs ifx_dsp_dspv3_debug_regs;
 extern const DebugRegs ifx_dsp_equalizer_debug_regs;
 extern const DebugRegs ifx_dsp_i2s_debug_regs;
 extern const DebugRegs ifx_dsp_i2s_tx_debug_regs;
+extern const DebugRegs ifx_dsp_i2s_txv2_debug_regs;
 extern const DebugRegs ifx_dsp_interrupt_debug_regs;
+extern const DebugRegs ifx_dsp_interruptv2_debug_regs;
 extern const DebugRegs ifx_dsp_mcs_debug_regs;
 extern const DebugRegs ifx_dsp_modulator_debug_regs;
+extern const DebugRegs ifx_dsp_modulatorv2_debug_regs;
 extern const DebugRegs ifx_dsp_ssc_debug_regs;
 extern const DebugRegs ifx_dsp_timer1_debug_regs;
 extern const DebugRegs ifx_dsp_timer2_debug_regs;
+extern const DebugRegs ifx_dsp_xbiu_debug_regs;

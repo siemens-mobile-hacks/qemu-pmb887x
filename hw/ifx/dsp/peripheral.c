@@ -56,6 +56,7 @@ struct DspBus {
 };
 
 static const DspPeripheralType PERIPHERAL_TYPES[] = {
+    [IFX_DSP_PERIPHERAL_ACS] = { TYPE_IFX_DSP_UNKNOWN },
     [IFX_DSP_PERIPHERAL_AFE] = {
         TYPE_IFX_DSP_AFE, 2, {
             IRQ_SOURCE(1, TEAK_INT_FINTB0_VBRX_SHIFT),
