@@ -15,6 +15,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/misc/phone/accessory-connector.h"
 #include "qapi/error.h"
+#include "qemu/cutils.h"
 #include "block/block.h"
 #include "qobject/qbool.h"
 #include "qobject/qnum.h"
@@ -167,6 +168,23 @@ static void device_set_machine_string(DeviceState *dev, const char *name, const 
 		object_property_set_str(OBJECT(dev), name, value, &error_fatal);
 }
 
+static void device_replace_flash_chip(DeviceState *dev) {
+	static const char *const PROPERTIES[] = { "vid", "pid", "pid2", "pid3" };
+	g_autofree char *flash_id = object_property_get_str(OBJECT(qdev_get_machine()), "flash-id", &error_fatal);
+	if (!flash_id[0])
+		return;
+
+	g_auto(GStrv) words = g_strsplit(flash_id, ":", -1);
+	if (g_strv_length(words) != ARRAY_SIZE(PROPERTIES))
+		hw_error("Invalid flash-id: %s", flash_id);
+	for (size_t i = 0; i < ARRAY_SIZE(PROPERTIES); i++) {
+		uint64_t word;
+		if (qemu_strtou64(words[i], NULL, 16, &word) != 0)
+			hw_error("Invalid flash-id: %s", flash_id);
+		object_property_set_uint(OBJECT(dev), PROPERTIES[i], word, &error_fatal);
+	}
+}
+
 static void device_check_fullflash_size(const char *node, uint64_t flash_size) {
 	int64_t fullflash_size = bdrv_getlength(bdrv_lookup_bs(NULL, node, &error_fatal));
 	if (fullflash_size != flash_size)
@@ -193,6 +211,7 @@ static void device_configure_fullflash(GHashTable *devices) {
 			break;
 
 		if (i == 0) {
+			device_replace_flash_chip(dev);
 			device_set_machine_string(dev, "otp0-data", "flash-otp0");
 			device_set_machine_string(dev, "otp1-data", "flash-otp1");
 			device_set_machine_string(dev, "otp0-file", "flash-otp0-file");

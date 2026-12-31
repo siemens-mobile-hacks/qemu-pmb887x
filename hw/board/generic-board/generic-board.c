@@ -29,6 +29,7 @@ struct board_machine_t {
 	MachineState parent_obj;
 	Object *gsm_network;
 	char *fullflash;
+	char *flash_id;
 	char *flash_otp0;
 	char *flash_otp1;
 	char *flash_otp0_file;
@@ -220,6 +221,16 @@ static void machine_set_fullflash(Object *obj, const char *value, Error **_errp)
 	machine->fullflash = g_strdup(value);
 }
 
+static char *machine_get_flash_id(Object *obj, Error **_errp) {
+	return g_strdup(OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE)->flash_id ?: "");
+}
+
+static void machine_set_flash_id(Object *obj, const char *value, Error **_errp) {
+	board_machine_t *machine = OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE);
+	g_free(machine->flash_id);
+	machine->flash_id = g_strdup(value);
+}
+
 static char *machine_get_flash_otp0(Object *obj, Error **_errp) {
 	return g_strdup(OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE)->flash_otp0 ?: "");
 }
@@ -317,6 +328,7 @@ static void machine_set_stop_on_exception(Object *obj, bool value, Error **_errp
 static void machine_instance_finalize(Object *obj) {
 	board_machine_t *machine = OBJECT_CHECK(board_machine_t, obj, TYPE_BOARD_MACHINE);
 	g_free(machine->fullflash);
+	g_free(machine->flash_id);
 	g_free(machine->flash_otp0);
 	g_free(machine->flash_otp1);
 	g_free(machine->flash_otp0_file);
@@ -340,6 +352,9 @@ static void machine_class_init(ObjectClass *oc, const void *data) {
 	object_class_property_add_bool(oc, "quirks", machine_get_quirks, machine_set_quirks);
 	object_class_property_set_description(oc, "quirks", "Apply the quirks of the board config");
 	object_class_property_add_str(oc, "fullflash", machine_get_fullflash, machine_set_fullflash);
+	object_class_property_add_str(oc, "flash-id", machine_get_flash_id, machine_set_flash_id);
+	object_class_property_set_description(oc, "flash-id",
+		"Replace the chip of FLASH0: VID:PID:PID2:PID3 in hex");
 	object_class_property_add_str(oc, "flash-otp0", machine_get_flash_otp0, machine_set_flash_otp0);
 	object_class_property_add_str(oc, "flash-otp1", machine_get_flash_otp1, machine_set_flash_otp1);
 	object_class_property_add_str(oc, "flash-otp0-file", machine_get_flash_otp0_file, machine_set_flash_otp0_file);
