@@ -78,12 +78,12 @@ static void dsp_runtime_map_program_bank(DspRuntime *runtime, size_t bank) {
 
 static const uint16_t *dsp_runtime_data_bank(const DspRuntime *runtime, size_t bank) {
     const IfxDspConfig *config = runtime->config;
-    return runtime->data_banks + bank * (config->shared_base - config->data_bank_base);
+    return runtime->data_banks + bank * config->data_bank_size;
 }
 
 static bool dsp_runtime_is_data_bank(const DspRuntime *runtime, uint16_t address) {
     const IfxDspConfig *config = runtime->config;
-    return address >= config->data_bank_base && address < config->shared_base;
+    return address >= config->data_bank_base && address - config->data_bank_base < config->data_bank_size;
 }
 
 static uint16_t dsp_runtime_data_bank_read(const DspRuntime *runtime, uint16_t address) {
@@ -93,7 +93,6 @@ static uint16_t dsp_runtime_data_bank_read(const DspRuntime *runtime, uint16_t a
 
 static void dsp_runtime_map_data_bank(DspRuntime *runtime, size_t bank) {
     const IfxDspConfig *config = runtime->config;
-    size_t bank_words = config->shared_base - config->data_bank_base;
 
     if (runtime->active_data_bank == bank)
         return;
@@ -103,7 +102,8 @@ static void dsp_runtime_map_data_bank(DspRuntime *runtime, size_t bank) {
         return;
     }
 
-    teak_cpu_map_data_read(runtime->cpu, config->data_bank_base, bank_words, dsp_runtime_data_bank(runtime, bank));
+    teak_cpu_map_data_read(runtime->cpu, config->data_bank_base, config->data_bank_size,
+        dsp_runtime_data_bank(runtime, bank));
     runtime->active_data_bank = bank;
 }
 
@@ -258,7 +258,7 @@ DspRuntime *dsp_runtime_create(
     DspRuntime *runtime;
     TeakMemory memory;
     size_t fixed_data_words = config->data_bank_base - config->data_rom_base;
-    size_t data_bank_words = config->shared_base - config->data_bank_base;
+    size_t data_bank_words = config->data_bank_size;
 
     runtime = g_new0(DspRuntime, 1);
     debug_channel_init_child(&runtime->dbg, dbg, "TCG");

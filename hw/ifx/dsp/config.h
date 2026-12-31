@@ -54,6 +54,7 @@ struct IfxDspConfig {
     size_t program_bank_count;
     uint16_t data_rom_base;
     uint16_t data_bank_base;
+    uint16_t data_bank_size;
     size_t data_bank_count;
     uint16_t shared_base;
     uint16_t shared_size;
