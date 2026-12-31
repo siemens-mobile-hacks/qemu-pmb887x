@@ -104,6 +104,7 @@ meson_options_help() {
   printf "%s\n" ''
   printf "%s\n" '  af-xdp          AF_XDP network backend support'
   printf "%s\n" '  alsa            ALSA sound support'
+  printf "%s\n" '  amrnb           AMR and EFR speech codecs from opencore-amrnb (Apache-2.0)'
   printf "%s\n" '  attr            attr/xattr support'
   printf "%s\n" '  auth-pam        PAM access control'
   printf "%s\n" '  blkio           libblkio block device driver'
@@ -250,6 +251,8 @@ _meson_option_parse() {
     --disable-af-xdp) printf "%s" -Daf_xdp=disabled ;;
     --enable-alsa) printf "%s" -Dalsa=enabled ;;
     --disable-alsa) printf "%s" -Dalsa=disabled ;;
+    --enable-amrnb) printf "%s" -Damrnb=enabled ;;
+    --disable-amrnb) printf "%s" -Damrnb=disabled ;;
     --enable-asan) printf "%s" -Dasan=true ;;
     --disable-asan) printf "%s" -Dasan=false ;;
     --enable-attr) printf "%s" -Dattr=enabled ;;

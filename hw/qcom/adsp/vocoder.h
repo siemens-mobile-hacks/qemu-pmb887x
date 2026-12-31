@@ -8,6 +8,7 @@
 #define ADSP_VOCODER_FRAME_WORDS 17
 
 typedef struct AdspVocoder AdspVocoder;
+typedef struct AdspVocoderCodec AdspVocoderCodec;
 typedef struct AdspVocoderFrame AdspVocoderFrame;
 
 /* The numbers of the vocoders in the command that starts one. */
@@ -27,23 +28,36 @@ struct AdspVocoderFrame {
     uint16_t words[ADSP_VOCODER_FRAME_WORDS];
 };
 
-struct AdspVocoder {
-    GSMFrEncoder fr_encoder;
-    GSMFrDecoder fr_decoder;
+/*
+ * @encode fills in a zeroed @frame. @amr_mode is the codec mode of AMR, 0 to 7; the other vocoders have a single rate.
+ * @decode_lost makes up the speech for a frame that did not come.
+ */
+struct AdspVocoderCodec {
+    void (*start)(AdspVocoder *vocoder);
+    void (*stop)(AdspVocoder *vocoder);
+    void (*encode)(
+        AdspVocoder *vocoder,
+        uint8_t amr_mode,
+        const int16_t samples[ADSP_VOCODER_FRAME_SAMPLES],
+        AdspVocoderFrame *frame
+    );
+    void (*decode)(
+        AdspVocoder *vocoder,
+        const AdspVocoderFrame *frame,
+        int16_t samples[ADSP_VOCODER_FRAME_SAMPLES]
+    );
+    void (*decode_lost)(AdspVocoder *vocoder, int16_t samples[ADSP_VOCODER_FRAME_SAMPLES]);
 };
 
-/* Returns false for a vocoder that is not implemented. Only FR is. */
-bool adsp_vocoder_start(AdspVocoder *vocoder, enum AdspVocoderType type);
+/* @codec is NULL while the vocoder is stopped. */
+struct AdspVocoder {
+    const AdspVocoderCodec *codec;
+    GSMFrEncoder fr_encoder;
+    GSMFrDecoder fr_decoder;
+    void *amr_encoder;
+    void *amr_decoder;
+};
 
-void adsp_vocoder_encode(
-    AdspVocoder *vocoder,
-    const int16_t samples[ADSP_VOCODER_FRAME_SAMPLES],
-    AdspVocoderFrame *frame
-);
-void adsp_vocoder_decode(
-    AdspVocoder *vocoder,
-    const AdspVocoderFrame *frame,
-    int16_t samples[ADSP_VOCODER_FRAME_SAMPLES]
-);
-/* Makes up the speech for a frame that did not come. */
-void adsp_vocoder_decode_lost(AdspVocoder *vocoder, int16_t samples[ADSP_VOCODER_FRAME_SAMPLES]);
+/* Returns false for a vocoder that is not implemented. FR always is, AMR and EFR need opencore-amrnb. */
+bool adsp_vocoder_start(AdspVocoder *vocoder, enum AdspVocoderType type);
+void adsp_vocoder_stop(AdspVocoder *vocoder);

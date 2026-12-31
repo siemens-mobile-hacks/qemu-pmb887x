@@ -17,12 +17,14 @@
 
 /* The number of the vocoder in the parameter of the command that starts it. */
 #define VOICE_FORMAT_VOCODER 0xF
+#define VOICE_AMR_MODE 0x7
 
 /* The cells of the shared memory. The DSP sets the flags, the ARM clears them. */
 #define VOICE_TX_FULL 0x8B6
 #define VOICE_TX_MODE 0x8B8
 #define VOICE_TX_DATA 0x20025C
 #define VOICE_TX_VOLUME 0x8D4
+#define VOICE_TX_AMR_MODE 0x954
 #define VOICE_RX_EMPTY 0x8BA
 #define VOICE_RX_MODE 0x8BC
 #define VOICE_RX_DATA 0x20027E
@@ -68,7 +70,6 @@ struct AdspVoice {
     int64_t vfr_ns;
     bool is_running;
     AdspVocoder vocoder;
-    bool is_vocoder_running;
     bool is_rx_requested;
     AdspTone tone;
     int16_t tone_samples[ADSP_VOCODER_FRAME_SAMPLES];
@@ -90,20 +91,21 @@ static void voice_receive_frame(AdspVoice *voice, int16_t samples[ADSP_VOCODER_F
 
     voice->is_rx_requested = false;
     if (!has_frame) {
-        adsp_vocoder_decode_lost(&voice->vocoder, samples);
+        voice->vocoder.codec->decode_lost(&voice->vocoder, samples);
         return;
     }
     frame.mode = adsp_read16(dsp, VOICE_RX_MODE);
     for (size_t i = 0; i < ARRAY_SIZE(frame.words); i++)
         frame.words[i] = adsp_read16(dsp, VOICE_RX_DATA + i * 2);
-    adsp_vocoder_decode(&voice->vocoder, &frame, samples);
+    voice->vocoder.codec->decode(&voice->vocoder, &frame, samples);
 }
 
 static void voice_send_frame(AdspVoice *voice, const int16_t samples[ADSP_VOCODER_FRAME_SAMPLES]) {
     QcomAdsp *dsp = voice->dsp;
-    AdspVocoderFrame frame;
+    uint8_t amr_mode = adsp_read16(dsp, VOICE_TX_AMR_MODE) & VOICE_AMR_MODE;
+    AdspVocoderFrame frame = { 0 };
 
-    adsp_vocoder_encode(&voice->vocoder, samples, &frame);
+    voice->vocoder.codec->encode(&voice->vocoder, amr_mode, samples, &frame);
     adsp_write16(dsp, VOICE_TX_MODE, frame.mode);
     for (size_t i = 0; i < ARRAY_SIZE(frame.words); i++)
         adsp_write16(dsp, VOICE_TX_DATA + i * 2, frame.words[i]);
@@ -144,7 +146,7 @@ static void voice_read_pcm(AdspVoice *voice, enum VoicePcmPort port, int16_t sam
 static void voice_handle_request_timer(void *opaque) {
     AdspVoice *voice = opaque;
 
-    if (!voice->is_vocoder_running)
+    if (!voice->vocoder.codec)
         return;
     voice->is_rx_requested = true;
     adsp_write16(voice->dsp, VOICE_RX_EMPTY, 1);
@@ -161,10 +163,10 @@ static void voice_handle_encode_timer(void *opaque) {
     voice_write_pcm(voice, VOICE_PCM_TX_OUT, samples);
     voice_read_pcm(voice, VOICE_PCM_TX_IN, samples);
     adsp_mix(samples, voice->tone_samples, ARRAY_SIZE(samples), voice->tone_tx_volume);
-    if (voice->is_vocoder_running)
+    if (voice->vocoder.codec)
         voice_send_frame(voice, samples);
 
-    if (voice->is_vocoder_running || voice_is_pcm_enabled(voice, VOICE_PCM_TX_OUT) ||
+    if (voice->vocoder.codec || voice_is_pcm_enabled(voice, VOICE_PCM_TX_OUT) ||
         voice_is_pcm_enabled(voice, VOICE_PCM_TX_IN)) {
         qemu_irq_pulse(dsp->irqs[ADSP_IRQ_INT0]);
     }
@@ -175,7 +177,7 @@ static void voice_handle_decode_timer(void *opaque) {
     QcomAdsp *dsp = voice->dsp;
     int16_t samples[ADSP_VOCODER_FRAME_SAMPLES] = { 0 };
 
-    if (voice->is_vocoder_running)
+    if (voice->vocoder.codec)
         voice_receive_frame(voice, samples);
     voice_write_pcm(voice, VOICE_PCM_RX_OUT, samples);
     voice_read_pcm(voice, VOICE_PCM_RX_IN, samples);
@@ -195,7 +197,7 @@ static void voice_start_frame(AdspVoice *voice, int64_t start_ns) {
 
 /* The ARM may change the source of the frame reference while the vocoder runs. */
 static bool voice_is_vfr_external(AdspVoice *voice) {
-    return voice->is_vocoder_running && adsp_read16(voice->dsp, VOICE_VFR_IS_EXTERNAL);
+    return voice->vocoder.codec && adsp_read16(voice->dsp, VOICE_VFR_IS_EXTERNAL);
 }
 
 static void voice_handle_frame_timer(void *opaque) {
@@ -232,6 +234,7 @@ void adsp_voice_free(AdspVoice *voice) {
     timer_free(voice->vfr_timer);
     for (size_t i = 0; i < ARRAY_SIZE(voice->event_timers); i++)
         timer_free(voice->event_timers[i]);
+    adsp_vocoder_stop(&voice->vocoder);
     g_free(voice);
 }
 
@@ -250,7 +253,7 @@ void adsp_voice_start(AdspVoice *voice) {
 }
 
 void adsp_voice_stop(AdspVoice *voice) {
-    voice->is_vocoder_running = false;
+    adsp_vocoder_stop(&voice->vocoder);
     memset(voice->event_samples, 0, sizeof(voice->event_samples));
     adsp_tone_stop(&voice->tone);
     memset(voice->tone_samples, 0, sizeof(voice->tone_samples));
@@ -275,15 +278,14 @@ void adsp_voice_start_vocoder(AdspVoice *voice, const uint16_t *params) {
     enum AdspVocoderType type = params[0] & VOICE_FORMAT_VOCODER;
 
     voice->is_rx_requested = false;
-    voice->is_vocoder_running = adsp_vocoder_start(&voice->vocoder, type);
-    if (!voice->is_vocoder_running)
+    if (!adsp_vocoder_start(&voice->vocoder, type))
         DEBUG_UNIMP(&voice->dsp->dbg, "vocoder %d\n", type);
 }
 
 void adsp_voice_stop_vocoder(AdspVoice *voice) {
-    if (!voice->is_vocoder_running)
+    if (!voice->vocoder.codec)
         return;
-    voice->is_vocoder_running = false;
+    adsp_vocoder_stop(&voice->vocoder);
     adsp_write16(voice->dsp, VOICE_TX_FULL, 0);
     adsp_write16(voice->dsp, VOICE_RX_EMPTY, 0);
 }

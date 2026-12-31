@@ -1,4 +1,4 @@
-arm_common_ss.add(when: 'CONFIG_MSM6250_SOC', if_true: files(
+arm_common_ss.add(when: 'CONFIG_MSM6250_SOC', if_true: [amrnb, files(
   'adie/adie.c',
   'adie/regs.c',
   'adsp/adsp.c',
@@ -47,4 +47,4 @@ arm_common_ss.add(when: 'CONFIG_MSM6250_SOC', if_true: files(
   'timetick/timetick.c',
   'uart/regs.c',
   'uart/uart.c',
-))
+)])

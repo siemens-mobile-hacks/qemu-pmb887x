@@ -1957,6 +1957,10 @@ if get_option('png').allowed() and have_system
    png = dependency('libpng', version: '>=1.6.34', required: get_option('png'),
                     method: 'pkg-config')
 endif
+amrnb = not_found
+if get_option('amrnb').allowed() and have_system
+  amrnb = dependency('opencore-amrnb', required: get_option('amrnb'), method: 'pkg-config')
+endif
 gstreamer = not_found
 if get_option('gstreamer').allowed() and have_system
   gstreamer_app = dependency('gstreamer-app-1.0', required: get_option('gstreamer'), method: 'pkg-config')
@@ -2514,6 +2518,7 @@ if seccomp.found()
 endif
 config_host_data.set('CONFIG_PIXMAN', pixman.found())
 config_host_data.set('CONFIG_PASST', enable_passt)
+config_host_data.set('CONFIG_AMRNB', amrnb.found())
 config_host_data.set('CONFIG_SLIRP', slirp.found())
 config_host_data.set('CONFIG_SNAPPY', snappy.found())
 config_host_data.set('CONFIG_SOLARIS', host_os == 'sunos')
@@ -5400,6 +5405,7 @@ summary_info += {'Query Processing Library support': qpl}
 summary_info += {'UADK Library support': uadk}
 summary_info += {'qatzip support':    qatzip}
 summary_info += {'NUMA host support': numa}
+summary_info += {'AMR speech codecs': amrnb}
 summary_info += {'capstone':          capstone}
 summary_info += {'libpmem support':   libpmem}
 summary_info += {'libdaxctl support': libdaxctl}
