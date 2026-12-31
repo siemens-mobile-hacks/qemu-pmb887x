@@ -42,4 +42,5 @@ struct QcomAdsp {
 /* The memories as the DSP sees them; @addr is an offset in the window of the module. */
 void *adsp_get_memory(QcomAdsp *p, uint32_t addr, size_t size);
 uint16_t adsp_read16(QcomAdsp *p, uint32_t addr);
+uint32_t adsp_read32(QcomAdsp *p, uint32_t addr);
 void adsp_write16(QcomAdsp *p, uint32_t addr, uint16_t value);

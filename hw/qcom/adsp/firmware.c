@@ -3,6 +3,7 @@
 #include <zlib.h>
 #include "qemu/timer.h"
 
+#include "firmware-jpeg.h"
 #include "firmware-voice.h"
 #include "firmware.h"
 
@@ -60,6 +61,7 @@ struct AdspFirmware {
     QcomAdsp *dsp;
     QEMUTimer *timer;
     AdspVoice *voice;
+    AdspJpegDecoder *jpeg_decoder;
     const AdspProgram *program;
     enum AdspFirmwareState state;
     bool is_command_pending;
@@ -114,8 +116,7 @@ static void firmware_schedule(AdspFirmware *fw) {
 }
 
 static void firmware_set_state(AdspFirmware *fw, enum AdspState state) {
-    if (fw->program->type != ADSP_PROGRAM_JPEG_DECODER)
-        adsp_write16(fw->dsp, fw->program->state_cell, state);
+    adsp_write16(fw->dsp, fw->program->state_cell, state);
 }
 
 static void firmware_run_program(AdspFirmware *fw) {
@@ -127,11 +128,15 @@ static void firmware_run_program(AdspFirmware *fw) {
     }
 
     DEBUG_LOG(&fw->dsp->dbg, "program %s\n", fw->program->name);
-    if (fw->program->type != ADSP_PROGRAM_VOICE)
+    if (fw->program->type == ADSP_PROGRAM_SYNTH || fw->program->type == ADSP_PROGRAM_PLAYER)
         DEBUG_UNIMP(&fw->dsp->dbg, "program %s only accepts its commands\n", fw->program->name);
     fw->state = ADSP_FIRMWARE_RUNNING;
     adsp_write16(fw->dsp, fw->program->command_cell, ADSP_COMMAND_NONE);
-    firmware_set_state(fw, ADSP_STATE_INIT);
+    if (fw->program->type == ADSP_PROGRAM_JPEG_DECODER) {
+        adsp_jpeg_decoder_start(fw->jpeg_decoder);
+    } else {
+        firmware_set_state(fw, ADSP_STATE_INIT);
+    }
 }
 
 /* A running program takes a new format of the codec and keeps its state. */
@@ -173,7 +178,9 @@ static void firmware_execute_command(AdspFirmware *fw) {
     DEBUG_LOG(&fw->dsp->dbg, "command %04X: %04X %04X %04X %04X %04X %04X %04X\n",
         command, params[0], params[1], params[2], params[3], params[4], params[5], params[6]);
 
-    if (command == ADSP_COMMAND_RESTART) {
+    if (fw->program->type == ADSP_PROGRAM_JPEG_DECODER) {
+        adsp_jpeg_decoder_execute_command(fw->jpeg_decoder, command, params);
+    } else if (command == ADSP_COMMAND_RESTART) {
         adsp_voice_stop(fw->voice);
         firmware_set_state(fw, ADSP_STATE_INIT);
     } else if (command == ADSP_COMMAND_CONFIGURE_CODEC) {
@@ -200,6 +207,7 @@ AdspFirmware *adsp_firmware_new(QcomAdsp *dsp) {
 
     fw->dsp = dsp;
     fw->voice = adsp_voice_new(dsp);
+    fw->jpeg_decoder = adsp_jpeg_decoder_new(dsp);
     fw->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, firmware_handle_timer, fw);
     return fw;
 }
@@ -207,12 +215,14 @@ AdspFirmware *adsp_firmware_new(QcomAdsp *dsp) {
 void adsp_firmware_free(AdspFirmware *fw) {
     timer_free(fw->timer);
     adsp_voice_free(fw->voice);
+    adsp_jpeg_decoder_free(fw->jpeg_decoder);
     g_free(fw);
 }
 
 void adsp_firmware_stop(AdspFirmware *fw) {
     timer_del(fw->timer);
     adsp_voice_stop(fw->voice);
+    adsp_jpeg_decoder_stop(fw->jpeg_decoder);
     fw->state = ADSP_FIRMWARE_STOPPED;
     fw->is_command_pending = false;
 }
@@ -225,11 +235,13 @@ void adsp_firmware_start(AdspFirmware *fw) {
 void adsp_firmware_pause(AdspFirmware *fw) {
     timer_del(fw->timer);
     adsp_voice_pause(fw->voice);
+    adsp_jpeg_decoder_pause(fw->jpeg_decoder);
 }
 
 void adsp_firmware_resume(AdspFirmware *fw) {
     firmware_schedule(fw);
     adsp_voice_resume(fw->voice);
+    adsp_jpeg_decoder_resume(fw->jpeg_decoder);
 }
 
 void adsp_firmware_handle_command_interrupt(AdspFirmware *fw) {

@@ -42,6 +42,12 @@ uint16_t adsp_read16(QcomAdsp *p, uint32_t addr) {
     return memory ? lduw_le_p(memory) : 0;
 }
 
+uint32_t adsp_read32(QcomAdsp *p, uint32_t addr) {
+    const void *memory = adsp_get_memory(p, addr, sizeof(uint32_t));
+
+    return memory ? ldl_le_p(memory) : 0;
+}
+
 void adsp_write16(QcomAdsp *p, uint32_t addr, uint16_t value) {
     void *memory = adsp_get_memory(p, addr, sizeof(uint16_t));
 
