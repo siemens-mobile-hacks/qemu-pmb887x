@@ -61,7 +61,7 @@ static void dsp_publish_events(IfxDspKernel *p, const DspEvents *events) {
 static void dsp_account_time(IfxDspKernel *p) {
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     uint64_t elapsed = MAX(now - p->sync_time_ns, 0);
-    uint64_t scaled_cycles = elapsed * p->clock_hz + p->cycle_remainder;
+    uint64_t scaled_cycles = elapsed * p->clocks.core_hz + p->cycle_remainder;
     uint64_t elapsed_cycles = scaled_cycles / NANOSECONDS_PER_SECOND;
 
     p->sync_time_ns = now;
@@ -77,17 +77,17 @@ static void dsp_account_time(IfxDspKernel *p) {
 static int64_t dsp_get_position_ns(IfxDspKernel *p) {
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
-    if (p->clock_hz == 0)
+    if (p->clocks.core_hz == 0)
         return now;
-    return now - muldiv64(p->pending_cycles, NANOSECONDS_PER_SECOND, p->clock_hz) +
-        muldiv64(p->cycle_debt, NANOSECONDS_PER_SECOND, p->clock_hz);
+    return now - muldiv64(p->pending_cycles, NANOSECONDS_PER_SECOND, p->clocks.core_hz) +
+        muldiv64(p->cycle_debt, NANOSECONDS_PER_SECOND, p->clocks.core_hz);
 }
 
 static void dsp_sync(IfxDspKernel *p) {
     DspEvents events = {};
 
     dsp_account_time(p);
-    if (!p->vm_running || p->clock_hz == 0)
+    if (!p->vm_running || p->clocks.core_hz == 0)
         return;
 
     size_t remaining_cycles = p->pending_cycles;
@@ -155,7 +155,7 @@ static void dsp_sync_on_cpu(CPUState *_cpu, run_on_cpu_data data) {
 }
 
 void ifx_dsp_kernel_schedule_sync(IfxDspKernel *p) {
-    if (!p->vm_running || p->clock_hz == 0 || p->syncing || p->sync_queued)
+    if (!p->vm_running || p->clocks.core_hz == 0 || p->syncing || p->sync_queued)
         return;
 
     p->sync_queued = true;
@@ -192,25 +192,25 @@ static void dsp_sync_timer(void *opaque) {
      */
     p->transmit_until_ns = p->sync_deadline_ns;
     ifx_dsp_kernel_sync_access(p);
-    if (p->vm_running && p->clock_hz != 0)
+    if (p->vm_running && p->clocks.core_hz != 0)
         dsp_arm_sync_timer(p);
 }
 
 static void dsp_update_timer(IfxDspKernel *p) {
-    if (p->vm_running && p->clock_hz != 0) {
+    if (p->vm_running && p->clocks.core_hz != 0) {
         dsp_arm_sync_timer(p);
     } else {
         timer_del(p->sync_timer);
     }
 }
 
-void ifx_dsp_kernel_set_clock_hz(IfxDspKernel *p, uint32_t clock_hz) {
-    if (clock_hz != p->clock_hz) {
+void ifx_dsp_kernel_set_clocks(IfxDspKernel *p, const DspClocks *clocks) {
+    if (memcmp(clocks, &p->clocks, sizeof(*clocks)) != 0) {
         p->comm_transition_pending = false;
         dsp_sync(p);
     }
-    p->clock_hz = clock_hz;
-    dsp_runtime_set_clock_hz(p->runtime, p->clock_hz, dsp_get_position_ns(p));
+    p->clocks = *clocks;
+    dsp_runtime_set_clocks(p->runtime, &p->clocks, dsp_get_position_ns(p));
     dsp_runtime_set_clock_divider(p->runtime, 1);
     dsp_update_active_output(p);
     dsp_update_timer(p);
@@ -252,7 +252,7 @@ static void dsp_notify_comm(void *opaque, uint16_t flags, bool set) {
     }
     p->comm_transition_pending = true;
     dsp_runtime_request_reschedule(p->runtime);
-    if (p->vm_running && p->clock_hz != 0)
+    if (p->vm_running && p->clocks.core_hz != 0)
         dsp_arm_sync_timer(p);
 }
 
@@ -279,7 +279,7 @@ static void dsp_reset_input(void *opaque, int _id, int level) {
         return;
 
     dsp_reset_internal_state(p);
-    if (p->vm_running && p->clock_hz != 0) {
+    if (p->vm_running && p->clocks.core_hz != 0) {
         /* Let the reset vector start before the MCU resumes. */
         p->pending_cycles = DSP_RESET_START_CYCLES;
         dsp_runtime_set_position(p->runtime, dsp_get_position_ns(p));
@@ -351,8 +351,8 @@ static void dsp_init(Object *obj) {
 }
 
 void ifx_dsp_kernel_reset(IfxDspKernel *p) {
-    p->clock_hz = 0;
-    dsp_runtime_set_clock_hz(p->runtime, 0, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    p->clocks = (DspClocks) {};
+    dsp_runtime_set_clocks(p->runtime, &p->clocks, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
     dsp_update_active_output(p);
     dsp_update_timer(p);
     dsp_reset_internal_state(p);

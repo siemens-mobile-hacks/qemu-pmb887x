@@ -22,7 +22,7 @@ DspRuntime *dsp_runtime_create(
 void dsp_runtime_destroy(DspRuntime *runtime);
 void dsp_runtime_reset(DspRuntime *runtime);
 void dsp_runtime_set_position(DspRuntime *runtime, int64_t position_ns);
-void dsp_runtime_set_clock_hz(DspRuntime *runtime, uint32_t frequency_hz, int64_t position_ns);
+void dsp_runtime_set_clocks(DspRuntime *runtime, const DspClocks *clocks, int64_t position_ns);
 void dsp_runtime_set_ms_clock_hz(DspRuntime *runtime, uint32_t frequency_hz);
 void dsp_runtime_set_clock_divider(DspRuntime *runtime, uint32_t divider);
 size_t dsp_runtime_run(DspRuntime *runtime, size_t max_cycles, bool *deferred);

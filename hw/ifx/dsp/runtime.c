@@ -328,8 +328,8 @@ void dsp_runtime_set_position(DspRuntime *runtime, int64_t position_ns) {
     dsp_bus_set_position(runtime->bus, position_ns);
 }
 
-void dsp_runtime_set_clock_hz(DspRuntime *runtime, uint32_t frequency_hz, int64_t position_ns) {
-    dsp_bus_set_clock_hz(runtime->bus, frequency_hz, position_ns);
+void dsp_runtime_set_clocks(DspRuntime *runtime, const DspClocks *clocks, int64_t position_ns) {
+    dsp_bus_set_clocks(runtime->bus, clocks, position_ns);
 }
 
 void dsp_runtime_set_ms_clock_hz(DspRuntime *runtime, uint32_t frequency_hz) {

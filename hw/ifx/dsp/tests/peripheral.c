@@ -324,12 +324,23 @@ static void test_bus_destroy(TestHost *host, DspBus *bus) {
     qemu_free_irqs(host->mcu_irqs, IFX_DSP_MCU_INT_COUNT);
 }
 
+static void test_set_clock(DspBus *bus, uint32_t frequency_hz) {
+    const DspClocks clocks = {
+        .core_hz = frequency_hz,
+        .peripheral_hz = frequency_hz,
+        .afe_hz = frequency_hz,
+        .baseband_hz = frequency_hz,
+    };
+
+    dsp_bus_set_clocks(bus, &clocks, 0);
+}
+
 static void test_timer_clock(void) {
     TestHost host = {};
     DspBus *bus = test_bus_create(&host);
 
     dsp_bus_reset(bus);
-    dsp_bus_set_clock_hz(bus, 104000000, 0);
+    test_set_clock(bus, 104000000);
     dsp_bus_write(bus, TEST_TIMER1_BASE + TEAK_TMR1_CTRL, TEAK_TMR1_CTRL_DT1ENA);
     dsp_bus_write(bus, TEST_TIMER1_BASE + TEAK_TMR1_CTRL, TEAK_TMR1_CTRL_DT1ENA | TEAK_TMR1_CTRL_RESTART);
     dsp_bus_write(bus, TEST_TIMER2_BASE + TEAK_TMR2_CTRL, TEAK_TMR2_CTRL_DT2ACT);
@@ -470,7 +481,7 @@ static void test_afe_clock(void) {
     DeviceState *interrupt = dsp_bus_get_peripheral(bus, IFX_DSP_PERIPHERAL_INTERRUPT);
 
     /* With these clocks one DSP cycle is one AFE cycle. */
-    dsp_bus_set_clock_hz(bus, 8000000, 0);
+    test_set_clock(bus, 8000000);
     dsp_bus_set_ms_clock_hz(bus, 104000000);
     host.data[TEST_AFE_DAC_RING_OFFSET] = 0x1234;
     test_afe_ep_line = (TestAudioLine) { };
@@ -563,7 +574,7 @@ static void test_afe_outputs(void) {
     TestHost host = {};
     DspBus *bus = test_bus_create(&host);
 
-    dsp_bus_set_clock_hz(bus, 8000000, 0);
+    test_set_clock(bus, 8000000);
     dsp_bus_set_ms_clock_hz(bus, 104000000);
     host.data[TEST_AFE_DAC_RING_OFFSET] = 0x1234;
     for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
@@ -621,7 +632,7 @@ static void test_i2s_clock(void) {
     DeviceState *interrupt = dsp_bus_get_peripheral(bus, IFX_DSP_PERIPHERAL_INTERRUPT);
 
     dsp_bus_reset(bus);
-    dsp_bus_set_clock_hz(bus, 26000000, 0);
+    test_set_clock(bus, 26000000);
     dsp_bus_set_ms_clock_hz(bus, 104000000);
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_CTRL, TEAK_I2S_CTRL_I2SON);
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_TXINTADDR, 6);
@@ -748,9 +759,9 @@ static void test_i2s_clock(void) {
     dsp_bus_advance(bus, 512);
     g_assert_cmpint(host.i2s_output[0], ==, INT16_MIN);
     g_assert_cmpint(host.i2s_output[1], ==, 0);
-    dsp_bus_set_clock_hz(bus, 0, 0);
+    test_set_clock(bus, 0);
     g_assert_cmpuint(host.i2s_channels, ==, 0);
-    dsp_bus_set_clock_hz(bus, 26000000, 0);
+    test_set_clock(bus, 26000000);
     dsp_bus_advance(bus, 512);
     g_assert_cmpuint(host.i2s_channels, ==, 2);
     test_bus_destroy(&host, bus);
@@ -761,7 +772,7 @@ static void test_i2s_tx_clock(void) {
     DspBus *bus = test_bus_create(&host);
 
     dsp_bus_reset(bus);
-    dsp_bus_set_clock_hz(bus, 26000000, 0);
+    test_set_clock(bus, 26000000);
     dsp_bus_set_ms_clock_hz(bus, 104000000);
     dsp_bus_write(bus, TEST_I2S_TX_BASE + TEAK_I2S3_NUM, TEAK_I2S3_NUM_FREF_CLOCK_104MHZ | 441);
     dsp_bus_write(bus, TEST_I2S_TX_BASE + TEAK_I2S3_DEN, 32500);

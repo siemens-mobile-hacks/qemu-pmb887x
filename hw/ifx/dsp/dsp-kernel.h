@@ -31,7 +31,7 @@ struct IfxDspKernel {
     int64_t sync_time_ns;
     int64_t sync_deadline_ns;
     int64_t transmit_until_ns;
-    uint32_t clock_hz;
+    DspClocks clocks;
     uint16_t comm_status;
     bool vm_running;
     bool comm_transition_pending;
@@ -46,9 +46,9 @@ struct IfxDspKernel {
 
 /* The device sets its buses in ports and initializes the debug channel before. */
 bool ifx_dsp_kernel_realize(IfxDspKernel *p, Error **errp);
-/* Leaves the clock stopped until the device sets it. */
+/* Leaves the clocks stopped until the device sets them. */
 void ifx_dsp_kernel_reset(IfxDspKernel *p);
-void ifx_dsp_kernel_set_clock_hz(IfxDspKernel *p, uint32_t clock_hz);
+void ifx_dsp_kernel_set_clocks(IfxDspKernel *p, const DspClocks *clocks);
 void ifx_dsp_kernel_set_ms_clock_hz(IfxDspKernel *p, uint32_t clock_hz);
 
 void ifx_dsp_kernel_sync_access(IfxDspKernel *p);

@@ -39,6 +39,8 @@ struct DspBus {
     AddressSpace mmio_as;
     DspTime time;
     Clock *clock;
+    Clock *afe_clock;
+    Clock *baseband_clock;
     Clock *ms_clock;
     IfxDspPeripheralConfig unknown_config;
     DspMmioWord *mmio_words;
@@ -141,6 +143,17 @@ static void dsp_bus_timers_changed(void *opaque) {
     dsp_runtime_request_exit(bus->runtime);
 }
 
+static Clock *dsp_bus_get_clock(const DspBus *bus, IfxDspPeripheralType type) {
+    switch (type) {
+        case IFX_DSP_PERIPHERAL_AFE:
+            return bus->afe_clock;
+        case IFX_DSP_PERIPHERAL_BASEBAND:
+            return bus->baseband_clock;
+        default:
+            return bus->clock;
+    }
+}
+
 static DeviceState *dsp_bus_create_peripheral(
     DspBus *bus,
     const DspPeripheralType *type,
@@ -156,7 +169,7 @@ static DeviceState *dsp_bus_create_peripheral(
     peripheral->runtime = bus->runtime;
     peripheral->time = &bus->time;
     peripheral->parent_dbg = bus->dbg;
-    qdev_connect_clock_in(dev, "CLK", bus->clock);
+    qdev_connect_clock_in(dev, "CLK", dsp_bus_get_clock(bus, config->type));
     qdev_connect_clock_in(dev, "MS_CLK", bus->ms_clock);
     object_property_add_child(bus->container, config->name, OBJECT(dev));
     sysbus_realize_and_unref(sbd, &error_abort);
@@ -266,6 +279,8 @@ DspBus *dsp_bus_create(
     };
     bus->container = object_property_add_new_container(parent, "peripherals");
     bus->clock = clock_new(bus->container, "CLK");
+    bus->afe_clock = clock_new(bus->container, "AFE_CLK");
+    bus->baseband_clock = clock_new(bus->container, "BASEBAND_CLK");
     bus->ms_clock = clock_new(bus->container, "MS_CLK");
     memory_region_init(&bus->mmio, bus->container, "ifx-dsp-data-mmio", mmio_bytes);
     dsp_time_init(&bus->time, dsp_bus_timers_changed, bus);
@@ -329,12 +344,13 @@ void dsp_bus_set_position(DspBus *bus, int64_t position_ns) {
         dsp_peripheral_restart_time(bus->peripherals[i]);
 }
 
-void dsp_bus_set_clock_hz(DspBus *bus, uint32_t frequency_hz, int64_t position_ns) {
-    if (bus->time.clock_hz == frequency_hz)
-        return;
-    dsp_time_set_anchor(&bus->time, MAX(position_ns, dsp_time_get_ns(&bus->time)), frequency_hz);
+void dsp_bus_set_clocks(DspBus *bus, const DspClocks *clocks, int64_t position_ns) {
+    if (bus->time.clock_hz != clocks->core_hz)
+        dsp_time_set_anchor(&bus->time, MAX(position_ns, dsp_time_get_ns(&bus->time)), clocks->core_hz);
 
-    clock_update_hz(bus->clock, frequency_hz);
+    clock_update_hz(bus->clock, clocks->peripheral_hz);
+    clock_update_hz(bus->afe_clock, clocks->afe_hz);
+    clock_update_hz(bus->baseband_clock, clocks->baseband_hz);
 }
 
 void dsp_bus_set_ms_clock_hz(DspBus *bus, uint32_t frequency_hz) {

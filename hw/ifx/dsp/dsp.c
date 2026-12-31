@@ -49,7 +49,14 @@ static void dsp_clock_update(void *opaque) {
 
     if (!dsp_mcu_interface_is_enabled(p) && dsp_runtime_is_idle(p->kernel.runtime))
         clock_hz = 0;
-    ifx_dsp_kernel_set_clock_hz(&p->kernel, clock_hz);
+
+    const DspClocks clocks = {
+        .core_hz = clock_hz,
+        .peripheral_hz = clock_hz,
+        .afe_hz = clock_hz,
+        .baseband_hz = clock_hz,
+    };
+    ifx_dsp_kernel_set_clocks(&p->kernel, &clocks);
 }
 
 static void dsp_ms_clock_update(void *opaque, ClockEvent _event) {
