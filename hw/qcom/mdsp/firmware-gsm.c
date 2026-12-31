@@ -7,7 +7,9 @@
 #include "qemu/timer.h"
 
 #include "firmware-gsm.h"
+#include "gsm-commands.h"
 #include "gsm-demod.h"
+#include "traffic-channel.h"
 
 /* The commands give times in quarter symbols, 12/13 us, from the start of the frame that executes them. */
 #define GSM_QUARTER_SYMBOLS_TO_NS(time) ((int64_t) (time) * 12000 / 13)
@@ -42,7 +44,6 @@
 #define GSM_SCH_RECORD_WORDS 11
 #define GSM_SCH_DATA_WORDS 2
 #define GSM_XCCH_DATA_WORDS DIV_ROUND_UP(GSM_XCCH_BLOCK_BYTES, 2)
-#define GSM_CRC_OK BIT(1)
 /* The ARM accepts 8 and more. The scale of the real DSP is not known. */
 #define GSM_FCCH_SNR 100
 
@@ -86,6 +87,8 @@
 #define GSM_RX_TIME 6
 #define GSM_RX_CHANNEL 0x3F
 #define GSM_RX_EARLY_DECODE BIT(6)
+#define GSM_RX_FACCH_END BIT(9)
+#define GSM_RX_AMR_INDICATION BIT(11)
 #define GSM_RX_DECODE BIT(0)
 #define GSM_RX_TSC (7 << 3)
 #define GSM_RX_TSC_SHIFT 3
@@ -93,9 +96,18 @@
 #define GSM_METRICS_TIME_ERROR 8
 #define GSM_DATA_HEADER_WORDS 5
 #define GSM_DATA_STATUS 2
+/*
+ * 1 - 2 * BER, 0x7FFF without errors: the ARM turns it into the RXQUAL of 45.008. The word after it must be near the
+ * maximum too or the ARM drops a speech frame, what the real DSP measures there is not known.
+ */
+#define GSM_DATA_QUALITY 3
+#define GSM_DATA_SPEECH_QUALITY 4
 #define GSM_METRICS_WORDS 11
 #define GSM_METRICS_TIMESLOT 2
 #define GSM_METRICS_ENERGY 3
+/* The ARM drops a speech frame if the average of its bursts is below 291. The scale of the real DSP is not known. */
+#define GSM_METRICS_SNR 9
+#define GSM_BURST_SNR 1000
 #define GSM_CM_POWER_RESULTS 9
 #define GSM_PA_PROFILE_WORDS 0x3E
 #define GSM_PEEK_WORDS 3
@@ -130,10 +142,8 @@
 #define GSM_TX_TSC_SHIFT 3
 #define GSM_TX_BSIC_SHIFT 8
 #define GSM_TX_DATA_HEADER_WORDS 2
-
-/* The stealing flags of a normal burst are not ciphered. */
-#define GSM_STEALING_FLAGS_POSITION (GSM_A5_BURST_BITS / 2)
-#define GSM_STEALING_FLAGS_COUNT 2
+#define GSM_TX_TRAFFIC_DATA 1
+#define GSM_CODEC_SET_MODES 2
 
 enum GsmCommand {
     GSM_CMD_TX = 0x00,
@@ -168,19 +178,10 @@ enum GsmCommand {
     GSM_CMD_COUNT,
 };
 
-/* The other channels are not received or sent. */
-enum GsmChannel {
-    GSM_CHANNEL_XCCH = 4,
-    GSM_CHANNEL_SCH = 6,
-    GSM_CHANNEL_RACH = 7,
-    GSM_CHANNEL_PDTCH_TX_CS1 = 8,
-    GSM_CHANNEL_PDTCH_TX_CS4 = 0x0B,
-    GSM_CHANNEL_PDTCH_RX = 0x0C,
-    GSM_CHANNEL_PACCH_ACCESS_BURST = 0x0D,
-    GSM_CHANNEL_PACCH_EXTENDED_ACCESS_BURST = 0x0F,
-    GSM_CHANNEL_PTCCH_TX = 0x10,
-    GSM_CHANNEL_PTCCH_TX_EXTENDED = 0x11,
-    GSM_CHANNEL_BCCH_LIST = 0x1D,
+enum GsmLoopback {
+    GSM_LOOPBACK_OFF = 0,
+    /* Loop C of 44.014 5.1.4. */
+    GSM_LOOPBACK_BURSTS = 3,
 };
 
 enum GsmSleepCommand {
@@ -287,14 +288,14 @@ struct GsmAcquisition {
 
 typedef struct GsmDeinterleaver GsmDeinterleaver;
 
-/* The last bursts of a channel as soft bits, the latest one at the end. */
+/* The last bursts of a control or packet channel as soft bits, the latest one at the end. */
 struct GsmDeinterleaver {
     uint8_t bursts[GSM_XCCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS];
 };
 
 typedef struct GsmInterleaver GsmInterleaver;
 
-/* The bursts of the block that is being sent. */
+/* The bursts of the block of a control channel that is being sent. */
 struct GsmInterleaver {
     uint8_t bursts[GSM_XCCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS];
     int position;
@@ -324,6 +325,8 @@ struct GsmReception {
     bool is_packet;
     bool has_data;
     bool is_early;
+    bool is_facch_end;
+    bool is_amr_indication;
     bool is_ciphered;
     uint16_t seq;
     int half_search_quarter_symbols;
@@ -347,6 +350,7 @@ struct MdspGsm {
     GsmDeinterleaver xcch;
     GsmDeinterleaver bcch_list;
     GsmInterleaver xcch_tx;
+    TrafficChannel traffic;
     GsmDeinterleaver pdch[GSM_TIMESLOTS];
     GsmDeinterleaver ptcch;
     /* The USF of the last block of each timeslot, it grants the next uplink block. */
@@ -632,7 +636,7 @@ static void gsm_publish_sch(MdspGsm *gsm) {
     for (int i = 0; i < GSM_SCH_RECORD_WORDS; i++)
         gsm_write_word(gsm, record, i, 0);
     gsm_write_word(gsm, record, 0, acquisition->fcch_id);
-    gsm_write_word(gsm, record, 1, is_valid ? GSM_CRC_OK : 0);
+    gsm_write_word(gsm, record, 1, is_valid ? GSM_STATUS_CRC_OK : 0);
     gsm_write_word(gsm, record, 4, GSM_SCH_DATA_WORDS);
     gsm_write_word(gsm, record, 5, data[0]);
     gsm_write_word(gsm, record, 6, data[1]);
@@ -709,12 +713,13 @@ static void gsm_publish_data(
     MdspGsm *gsm,
     const GsmReception *reception,
     uint16_t status,
+    uint16_t quality,
     const uint16_t *data,
     int words
 ) {
     gsm_write_word(gsm, reception->data, GSM_DATA_STATUS, status);
-    gsm_write_word(gsm, reception->data, 3, 0);
-    gsm_write_word(gsm, reception->data, 4, 0);
+    gsm_write_word(gsm, reception->data, GSM_DATA_QUALITY, quality);
+    gsm_write_word(gsm, reception->data, GSM_DATA_SPEECH_QUALITY, quality);
     for (int i = 0; i < words; i++)
         gsm_write_word(gsm, reception->data, GSM_DATA_HEADER_WORDS + i, data[i]);
     gsm_publish_answer(gsm, reception->data, reception->seq, GSM_DATA_HEADER_WORDS + words);
@@ -727,7 +732,7 @@ static int gsm_finish_sch_reception(MdspGsm *gsm, const GsmReception *reception)
     bool is_valid = gsm_receive_sch(gsm, gsm_get_search_start_ns(reception), 2 * half_search + 1, &start, data);
 
     if (reception->has_data)
-        gsm_publish_data(gsm, reception, is_valid ? GSM_CRC_OK : 0, data, GSM_SCH_DATA_WORDS);
+        gsm_publish_data(gsm, reception, is_valid ? GSM_STATUS_CRC_OK : 0, 0, data, GSM_SCH_DATA_WORDS);
     return is_valid ? half_search - (int) start : 0;
 }
 
@@ -771,13 +776,20 @@ static void gsm_publish_xcch_block(
     uint8_t bursts[GSM_XCCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS];
     uint8_t block[GSM_XCCH_DATA_WORDS * 2] = { 0 };
     uint16_t data[GSM_XCCH_DATA_WORDS];
-    int first_burst = reception->is_early ? 1 : 0;
+    uint16_t quality = 0;
+    int bursts_count = GSM_XCCH_BLOCK_BURSTS - (reception->is_early ? 1 : 0);
 
     memset(bursts, GSM_SOFT_BIT_UNKNOWN, sizeof(bursts));
-    memcpy(bursts, deinterleaver->bursts[first_burst], (GSM_XCCH_BLOCK_BURSTS - first_burst) * GSM_BURST_DATA_BITS);
+    memcpy(bursts, deinterleaver->bursts[GSM_XCCH_BLOCK_BURSTS - bursts_count], bursts_count * GSM_BURST_DATA_BITS);
 
     bool is_valid = gsm_xcch_decode(bursts, block);
 
+    if (is_valid) {
+        uint8_t expected[GSM_XCCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS];
+
+        gsm_xcch_encode(block, expected);
+        quality = gsm_get_quality(bursts, expected, bursts_count);
+    }
     for (int i = 0; i < GSM_XCCH_DATA_WORDS; i++)
         data[i] = lduw_le_p(&block[i * 2]);
     DEBUG_LOG(&gsm->dsp->dbg, "GSM block %04X: %s, %02X %02X %02X\n", reception->seq, is_valid ? "valid" : "CRC error",
@@ -786,36 +798,43 @@ static void gsm_publish_xcch_block(
     uint16_t status = reception->timeslot << GSM_PACKET_STATUS_TIMESLOT_SHIFT;
 
     if (is_valid)
-        status |= GSM_CRC_OK;
-    gsm_publish_data(gsm, reception, status, data, GSM_XCCH_DATA_WORDS);
+        status |= GSM_STATUS_CRC_OK;
+    gsm_publish_data(gsm, reception, status, quality, data, GSM_XCCH_DATA_WORDS);
 }
 
+static void gsm_publish_traffic_block(MdspGsm *gsm, const GsmReception *reception) {
+    TrafficBlock block;
+
+    traffic_channel_decode(&gsm->traffic, reception->channel, reception->is_facch_end, reception->is_amr_indication,
+        &block);
+    DEBUG_LOG(&gsm->dsp->dbg, "GSM traffic block %04X: channel %02X, status %04X, quality %04X, %04X %04X %04X\n",
+        reception->seq, reception->channel, block.status, block.quality, block.data[0], block.data[1], block.data[2]);
+    gsm_publish_data(gsm, reception, block.status, block.quality, block.data, ARRAY_SIZE(block.data));
+}
+
+/* A burst that is not found has only unknown bits. Returns the time error. */
 static int gsm_receive_normal_burst(
     MdspGsm *gsm,
     const GsmReception *reception,
-    GsmDeinterleaver *deinterleaver
+    uint8_t soft_bits[GSM_BURST_DATA_BITS]
 ) {
     static const uint8_t no_data[GSM_BURST_DATA_BITS];
     int half_search = reception->half_search_quarter_symbols;
     GSMBurst reference;
     GSMBurst burst;
-    uint8_t soft_bits[GSM_BURST_DATA_BITS];
     size_t start;
 
     gsm_normal_burst(&reference, reception->tsc, no_data);
 
-    bool is_received = gsm_receive_burst(gsm, gsm_get_search_start_ns(reception), 2 * half_search + 1, &reference,
-        &gsm_normal_training, &burst, &start);
-
-    if (is_received) {
-        gsm_burst_data(&burst, soft_bits);
-        if (reception->is_ciphered)
-            gsm_decipher_soft_bits(gsm, soft_bits);
-    } else {
-        memset(soft_bits, GSM_SOFT_BIT_UNKNOWN, sizeof(soft_bits));
+    if (!gsm_receive_burst(gsm, gsm_get_search_start_ns(reception), 2 * half_search + 1, &reference,
+        &gsm_normal_training, &burst, &start)) {
+        memset(soft_bits, GSM_SOFT_BIT_UNKNOWN, GSM_BURST_DATA_BITS);
+        return 0;
     }
-    gsm_deinterleaver_add(deinterleaver, soft_bits);
-    return is_received ? half_search - (int) start : 0;
+    gsm_burst_data(&burst, soft_bits);
+    if (reception->is_ciphered)
+        gsm_decipher_soft_bits(gsm, soft_bits);
+    return half_search - (int) start;
 }
 
 static int gsm_finish_xcch_reception(
@@ -823,10 +842,22 @@ static int gsm_finish_xcch_reception(
     const GsmReception *reception,
     GsmDeinterleaver *deinterleaver
 ) {
-    int time_error = gsm_receive_normal_burst(gsm, reception, deinterleaver);
+    uint8_t soft_bits[GSM_BURST_DATA_BITS];
+    int time_error = gsm_receive_normal_burst(gsm, reception, soft_bits);
 
+    gsm_deinterleaver_add(deinterleaver, soft_bits);
     if (reception->has_data)
         gsm_publish_xcch_block(gsm, reception, deinterleaver);
+    return time_error;
+}
+
+static int gsm_finish_traffic_reception(MdspGsm *gsm, const GsmReception *reception) {
+    uint8_t soft_bits[GSM_BURST_DATA_BITS];
+    int time_error = gsm_receive_normal_burst(gsm, reception, soft_bits);
+
+    traffic_channel_add_burst(&gsm->traffic, soft_bits);
+    if (reception->has_data)
+        gsm_publish_traffic_block(gsm, reception);
     return time_error;
 }
 
@@ -839,12 +870,18 @@ static void gsm_publish_timeslot_word(MdspGsm *gsm, const GsmReception *receptio
 static void gsm_publish_packet_block(MdspGsm *gsm, const GsmReception *reception) {
     uint8_t block[ROUND_UP(GSM_PDTCH_BLOCK_BYTES_MAX, 2)] = { 0 };
     uint16_t data[ARRAY_SIZE(block) / 2];
-    size_t length = gsm_pdtch_decode(gsm->pdch[reception->timeslot].bursts, block);
+    const uint8_t (*received)[GSM_BURST_DATA_BITS] = gsm->pdch[reception->timeslot].bursts;
+    size_t length = gsm_pdtch_decode(received, block);
     int words = DIV_ROUND_UP(length ? length : GSM_XCCH_BLOCK_BYTES, 2);
     uint16_t status = reception->timeslot << GSM_PACKET_STATUS_TIMESLOT_SHIFT;
+    uint16_t quality = 0;
 
     if (length) {
-        status |= GSM_CRC_OK | (gsm_get_coding_scheme(length) << GSM_PACKET_STATUS_CODING_SCHEME_SHIFT);
+        uint8_t expected[GSM_XCCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS];
+
+        gsm_pdtch_encode(block, length, expected);
+        quality = gsm_get_quality(received, expected, GSM_XCCH_BLOCK_BURSTS);
+        status |= GSM_STATUS_CRC_OK | (gsm_get_coding_scheme(length) << GSM_PACKET_STATUS_CODING_SCHEME_SHIFT);
         gsm->usf[reception->timeslot] = block[0] & GSM_USF_MASK;
     }
     DEBUG_LOG(&gsm->dsp->dbg, "GPRS block %04X, timeslot %u: %zu octets, %02X %02X %02X\n", reception->seq,
@@ -852,7 +889,7 @@ static void gsm_publish_packet_block(MdspGsm *gsm, const GsmReception *reception
 
     for (int i = 0; i < words; i++)
         data[i] = lduw_le_p(&block[i * 2]);
-    gsm_publish_data(gsm, reception, status, data, words);
+    gsm_publish_data(gsm, reception, status, quality, data, words);
     gsm_publish_timeslot_word(gsm, reception, reception->usf,
         length ? GSM_USF_VALID | gsm->usf[reception->timeslot] : 0);
 }
@@ -866,8 +903,10 @@ static int gsm_finish_ptcch_reception(MdspGsm *gsm, const GsmReception *receptio
 }
 
 static int gsm_finish_packet_reception(MdspGsm *gsm, const GsmReception *reception) {
-    int time_error = gsm_receive_normal_burst(gsm, reception, &gsm->pdch[reception->timeslot]);
+    uint8_t soft_bits[GSM_BURST_DATA_BITS];
+    int time_error = gsm_receive_normal_burst(gsm, reception, soft_bits);
 
+    gsm_deinterleaver_add(&gsm->pdch[reception->timeslot], soft_bits);
     gsm->usf[reception->timeslot] = GSM_USF_NONE;
     if (reception->has_data)
         gsm_publish_packet_block(gsm, reception);
@@ -880,6 +919,15 @@ static void gsm_finish_reception(MdspGsm *gsm, const GsmReception *reception) {
     int time_error = 0;
 
     switch (reception->channel) {
+        case GSM_CHANNEL_TCH_FS:
+        case GSM_CHANNEL_TCH_EFS:
+        case GSM_CHANNEL_TCH_F96:
+        case GSM_CHANNEL_TCH_F144:
+        case GSM_CHANNEL_TCH_HS:
+        case GSM_CHANNEL_TCH_AFS:
+        case GSM_CHANNEL_TCH_AHS:
+            time_error = gsm_finish_traffic_reception(gsm, reception);
+            break;
         case GSM_CHANNEL_XCCH:
             time_error = reception->is_packet ? gsm_finish_ptcch_reception(gsm, reception) :
                 gsm_finish_xcch_reception(gsm, reception, &gsm->xcch);
@@ -905,6 +953,7 @@ static void gsm_finish_reception(MdspGsm *gsm, const GsmReception *reception) {
     gsm_write_word(gsm, reception->metrics, GSM_METRICS_TIMESLOT, reception->timeslot);
     gsm_write_energy(gsm, reception->metrics + GSM_METRICS_ENERGY * 2, energy);
     gsm_write_word(gsm, reception->metrics, GSM_METRICS_TIME_ERROR, time_error);
+    gsm_write_word(gsm, reception->metrics, GSM_METRICS_SNR, GSM_BURST_SNR);
     gsm_publish_answer(gsm, reception->metrics, reception->seq, GSM_METRICS_WORDS);
 }
 
@@ -936,6 +985,8 @@ static void gsm_add_reception(MdspGsm *gsm, uint32_t command, uint16_t seq) {
         .tsc = (flags & GSM_RX_TSC) >> GSM_RX_TSC_SHIFT,
         .has_data = flags & GSM_RX_DECODE,
         .is_early = channel_flags & GSM_RX_EARLY_DECODE,
+        .is_facch_end = channel_flags & GSM_RX_FACCH_END,
+        .is_amr_indication = channel_flags & GSM_RX_AMR_INDICATION,
         .is_ciphered = gsm->is_rx_ciphered && channel != GSM_CHANNEL_BCCH_LIST,
         .seq = seq,
         .half_search_quarter_symbols = half_search,
@@ -1039,22 +1090,11 @@ static void gsm_start_xcch_transmission(MdspGsm *gsm, uint32_t data) {
     gsm->xcch_tx.position = 0;
 }
 
-/* The command of the first burst brings the block. */
-static void gsm_transmit_xcch_burst(MdspGsm *gsm, uint32_t command) {
+static void gsm_transmit_normal_burst(MdspGsm *gsm, uint32_t command, uint8_t data[GSM_BURST_DATA_BITS]) {
     uint16_t flags = gsm_read_word(gsm, command, 2);
-    uint8_t data[GSM_BURST_DATA_BITS];
     GSMBurst burst;
     GSMUplinkBurst uplink_burst;
 
-    if (flags & GSM_TX_HAS_DATA)
-        gsm_start_xcch_transmission(gsm, gsm_read_pointer(gsm, command, 4));
-    if (gsm->xcch_tx.position == GSM_XCCH_BLOCK_BURSTS) {
-        DEBUG_GUEST_ERROR(&gsm->dsp->dbg, "GSM transmission without data\n");
-        return;
-    }
-
-    memcpy(data, gsm->xcch_tx.bursts[gsm->xcch_tx.position], sizeof(data));
-    gsm->xcch_tx.position++;
     if (gsm->is_tx_ciphered) {
         for (size_t i = 0; i < GSM_A5_BURST_BITS; i++)
             data[gsm_get_ciphered_position(i)] ^= gsm->keystream.uplink[i];
@@ -1064,10 +1104,62 @@ static void gsm_transmit_xcch_burst(MdspGsm *gsm, uint32_t command) {
     gsm_add_transmission(gsm, gsm_read_time(gsm, command, GSM_TX_TIME), &uplink_burst);
 }
 
+/* The command of the first burst brings the block. */
+static void gsm_transmit_xcch_burst(MdspGsm *gsm, uint32_t command) {
+    GsmInterleaver *interleaver = &gsm->xcch_tx;
+
+    if (gsm_read_word(gsm, command, 2) & GSM_TX_HAS_DATA)
+        gsm_start_xcch_transmission(gsm, gsm_read_pointer(gsm, command, 4));
+    if (interleaver->position == GSM_XCCH_BLOCK_BURSTS) {
+        DEBUG_GUEST_ERROR(&gsm->dsp->dbg, "GSM transmission without data\n");
+        return;
+    }
+    gsm_transmit_normal_burst(gsm, command, interleaver->bursts[interleaver->position]);
+    interleaver->position++;
+}
+
+static void gsm_start_traffic_transmission(MdspGsm *gsm, uint8_t channel, uint32_t buffer) {
+    uint16_t data[TRAFFIC_TX_WORDS];
+
+    for (int i = 0; i < TRAFFIC_TX_WORDS; i++)
+        data[i] = gsm_read_word(gsm, buffer, GSM_TX_TRAFFIC_DATA + i);
+    DEBUG_LOG(&gsm->dsp->dbg, "GSM transmission of a traffic block: channel %02X, %04X %04X %04X %04X\n", channel,
+        data[0], data[1], data[2], data[3]);
+    if (!traffic_channel_encode(&gsm->traffic, channel, data))
+        DEBUG_GUEST_ERROR(&gsm->dsp->dbg, "GSM transmission of a wrong frame, header %04X %04X\n", data[0], data[1]);
+}
+
+static void gsm_transmit_traffic_burst(MdspGsm *gsm, uint8_t channel, uint32_t command) {
+    uint8_t data[GSM_BURST_DATA_BITS];
+
+    if (gsm_read_word(gsm, command, 2) & GSM_TX_HAS_DATA)
+        gsm_start_traffic_transmission(gsm, channel, gsm_read_pointer(gsm, command, 4));
+    if (!traffic_channel_take_burst(&gsm->traffic, data)) {
+        DEBUG_GUEST_ERROR(&gsm->dsp->dbg, "GSM transmission without data\n");
+        return;
+    }
+    gsm_transmit_normal_burst(gsm, command, data);
+}
+
 static void gsm_transmit(MdspGsm *gsm, uint32_t command) {
     uint16_t channel = gsm_read_word(gsm, command, 1);
 
     switch (channel) {
+        case GSM_CHANNEL_TCH_FS:
+        case GSM_CHANNEL_TCH_EFS:
+        case GSM_CHANNEL_TCH_F96:
+        case GSM_CHANNEL_TCH_F144:
+        case GSM_CHANNEL_FACCH_FS:
+        case GSM_CHANNEL_TCH_F96_WITH_FACCH:
+        case GSM_CHANNEL_TCH_F144_WITH_FACCH:
+        case GSM_CHANNEL_TCH_HS:
+        case GSM_CHANNEL_TCH_AFS:
+        case GSM_CHANNEL_TCH_AHS:
+        case GSM_CHANNEL_FACCH_HS:
+        case GSM_CHANNEL_FACCH_AFS:
+        case GSM_CHANNEL_FACCH_AHS:
+            gsm_transmit_traffic_burst(gsm, channel, command);
+            break;
         case GSM_CHANNEL_XCCH:
             gsm_transmit_xcch_burst(gsm, command);
             break;
@@ -1250,10 +1342,35 @@ static void gsm_execute_command_lists(MdspGsm *gsm, uint32_t command, uint16_t s
     }
 }
 
+/* The ARM makes the other loops of 44.014 itself. */
+static void gsm_set_loopback(MdspGsm *gsm, uint16_t type) {
+    if (type != GSM_LOOPBACK_OFF && type != GSM_LOOPBACK_BURSTS)
+        DEBUG_UNIMP(&gsm->dsp->dbg, "GSM loopback %04X\n", type);
+    gsm->traffic.is_burst_loopback = type == GSM_LOOPBACK_BURSTS;
+}
+
+static void gsm_configure_codec_set(MdspGsm *gsm, uint32_t command) {
+    for (int i = 0; i < GSM_AMR_SET_MODES; i++) {
+        uint16_t mode = gsm_read_word(gsm, command, GSM_CODEC_SET_MODES + i);
+
+        if (mode >= GSM_AMR_MODES) {
+            DEBUG_GUEST_ERROR(&gsm->dsp->dbg, "GSM codec mode %04X\n", mode);
+            mode = 0;
+        }
+        gsm->traffic.amr_modes[i] = mode;
+    }
+}
+
 static void gsm_answer_command(MdspGsm *gsm, uint32_t command, uint16_t seq, int entries_count) {
     switch (gsm_read_word(gsm, command, 0)) {
         case GSM_CMD_TX:
             gsm_transmit(gsm, command);
+            break;
+        case GSM_CMD_LOOPBACK:
+            gsm_set_loopback(gsm, gsm_read_word(gsm, command, 1));
+            break;
+        case GSM_CMD_CODEC_SET_CONFIGURE:
+            gsm_configure_codec_set(gsm, command);
             break;
         case GSM_CMD_CIPHER_CONTROL:
             gsm->is_rx_ciphered = gsm_read_word(gsm, command, 1) != 0;
@@ -1418,6 +1535,7 @@ void mdsp_gsm_start(MdspGsm *gsm) {
     gsm_deinterleaver_clear(&gsm->xcch);
     gsm_deinterleaver_clear(&gsm->bcch_list);
     gsm_deinterleaver_clear(&gsm->ptcch);
+    traffic_channel_reset(&gsm->traffic);
     gsm->xcch_tx.position = GSM_XCCH_BLOCK_BURSTS;
     for (int i = 0; i < GSM_TIMESLOTS; i++) {
         gsm_deinterleaver_clear(&gsm->pdch[i]);

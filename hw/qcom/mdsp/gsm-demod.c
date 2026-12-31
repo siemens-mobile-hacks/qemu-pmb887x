@@ -113,3 +113,24 @@ bool gsm_tone_detector_put(GsmToneDetector *detector, IQSample sample) {
     detector->tone_symbols++;
     return detector->tone_symbols == GSM_TONE_SYMBOLS;
 }
+
+uint16_t gsm_get_quality(
+    const uint8_t received[][GSM_BURST_DATA_BITS],
+    const uint8_t expected[][GSM_BURST_DATA_BITS],
+    int bursts_count
+) {
+    int64_t sum = 0;
+    int bits_count = 0;
+
+    for (int burst = 0; burst < bursts_count; burst++) {
+        for (int bit = 0; bit < GSM_BURST_DATA_BITS; bit++) {
+            int value = 2 * received[burst][bit] - GSM_SOFT_BIT_ONE;
+
+            if (expected[burst][bit] == GSM_SOFT_BIT_UNKNOWN)
+                continue;
+            sum += expected[burst][bit] ? value : -value;
+            bits_count++;
+        }
+    }
+    return MAX(sum, 0) * GSM_QUALITY_MAX / (bits_count * GSM_SOFT_BIT_ONE);
+}

@@ -21,6 +21,7 @@ arm_common_ss.add(when: 'CONFIG_MSM6250_SOC', if_true: files(
   'mdsp/gsm-demod.c',
   'mdsp/mdsp.c',
   'mdsp/regs.c',
+  'mdsp/traffic-channel.c',
   'misc/misc.c',
   'misc/regs.c',
   'mod.c',

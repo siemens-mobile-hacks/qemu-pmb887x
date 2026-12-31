@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #pragma once
 
-#include "hw/gsm/gsm-network.h"
+#include "hw/gsm/gsm-coding.h"
 #include "hw/gsm/iq-bus.h"
 
 #define GSM_QUARTERS_PER_SYMBOL 4
+#define GSM_QUALITY_MAX 0x7FFF
 
 /* The number of samples, four per symbol, that gsm_demod_burst() takes for one start position. */
 #define GSM_DEMOD_BURST_SAMPLES (GSM_BURST_BITS * GSM_QUARTERS_PER_SYMBOL + 8)
@@ -49,4 +50,14 @@ bool gsm_demod_burst(
     const GsmTraining *training,
     GSMBurst *burst,
     size_t *start
+);
+
+/*
+ * Compares the soft bits of received bursts with the bits @expected that code the decoded block. The bits of other
+ * blocks are GSM_SOFT_BIT_UNKNOWN in @expected. Returns 1 - 2 * BER, GSM_QUALITY_MAX without errors.
+ */
+uint16_t gsm_get_quality(
+    const uint8_t received[][GSM_BURST_DATA_BITS],
+    const uint8_t expected[][GSM_BURST_DATA_BITS],
+    int bursts_count
 );
