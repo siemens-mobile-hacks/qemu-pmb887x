@@ -703,6 +703,12 @@ bool timer_expired(const QEMUTimer *timer_head, int64_t current_time)
     return timer_expired_ns(timer_head, current_time * timer_head->scale);
 }
 
+static bool timer_runs_at_expiry(const QEMUTimer *ts)
+{
+    return ts->horizon_time > ts->expire_time || ts->is_lagging ||
+           (ts->attributes & QEMU_TIMER_ATTR_EXACT);
+}
+
 /*
  * The timer its callback armed again, if it runs right away: no other timer
  * comes first.  Otherwise it goes into the sorted list.
@@ -741,8 +747,8 @@ static QEMUTimer *timerlist_take_rerun(QEMUTimerList *timer_list,
 /*
  * Runs @timer, which expired at @expire_time, then the timers its callback
  * arms for no later than its time, then @timer again while it is armed again
- * and comes first.  A deferred or lagging timer sees the virtual clock at its
- * own expiry, unless an earlier callback of the pass saw a later clock; the
+ * and comes first.  A deferred, lagging or exact timer sees the virtual clock at
+ * its own expiry, unless an earlier callback of the pass saw a later clock; the
  * due timers see the clock of @timer.
  */
 static void timerlist_run_with_due(QEMUTimerList *timer_list,
@@ -771,8 +777,7 @@ static void timerlist_run_with_due(QEMUTimerList *timer_list,
         timer = timerlist_take_rerun(timer_list, current_time);
         if (timer) {
             expire_time = timer->expire_time;
-            is_late = timer->horizon_time > timer->expire_time ||
-                      timer->is_lagging;
+            is_late = timer_runs_at_expiry(timer);
             timer->expire_time = -1;
             timer->horizon_time = -1;
         }
@@ -865,7 +870,7 @@ bool timerlist_run_timers_until(QEMUTimerList *timer_list,
         timer_list->running_expire = ts->expire_time;
         timerlist_publish_cap(timer_list);
         expire_time = ts->expire_time;
-        is_late = ts->horizon_time > ts->expire_time || ts->is_lagging;
+        is_late = timer_runs_at_expiry(ts);
         ts->next = NULL;
         ts->expire_time = -1;
         ts->horizon_time = -1;
@@ -966,7 +971,8 @@ void qemu_clock_revoke_deferred_cb(void *opaque)
 bool qemu_clock_is_catching_up(void)
 {
     return virtual_clock_override >= 0 &&
-           virtual_clock_override < cpus_get_virtual_clock();
+           virtual_clock_override < cpus_get_virtual_clock() &&
+           !(running_timer_list->running_timer->attributes & QEMU_TIMER_ATTR_EXACT);
 }
 
 int64_t qemu_clock_get_batch_end_ns(void)

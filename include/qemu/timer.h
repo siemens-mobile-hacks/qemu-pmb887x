@@ -63,14 +63,17 @@ typedef enum {
  * The following attributes are available:
  *
  * QEMU_TIMER_ATTR_EXTERNAL: drives external subsystem
+ * QEMU_TIMER_ATTR_EXACT: with qemu_virtual_timers_on_vcpu, the callback sees
+ * the virtual clock at the expiry of the timer, not where the vCPU stopped
  * QEMU_TIMER_ATTR_ALL: mask for all existing attributes
  *
- * Timers with this attribute do not recorded in rr mode, therefore it could be
+ * External timers do not recorded in rr mode, therefore it could be
  * used for the subsystems that operate outside the guest core. Applicable only
  * with virtual clock type.
  */
 
 #define QEMU_TIMER_ATTR_EXTERNAL ((int)BIT(0))
+#define QEMU_TIMER_ATTR_EXACT    ((int)BIT(1))
 #define QEMU_TIMER_ATTR_ALL      0xffffffff
 
 typedef struct QEMUTimerList QEMUTimerList;
@@ -439,7 +442,7 @@ void qemu_clock_revoke_deferred_cb(void *opaque);
  * qemu_clock_is_catching_up:
  *
  * Returns: whether a timer callback runs with the virtual clock behind the
- * vCPU.
+ * vCPU, except an exact timer: the vCPU stopped for it.
  */
 bool qemu_clock_is_catching_up(void);
 
