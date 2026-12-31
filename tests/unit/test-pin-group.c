@@ -286,6 +286,45 @@ static void test_select(PinPad *pad, int input_alt, int output_alt) {
     pin_pad_select(pad, &selection);
 }
 
+static void test_handle_flow(void *opaque, unsigned flow) {
+    *(unsigned *) opaque = flow;
+}
+
+/* USART1 has its TXD on two pads and its RXD on one, USART0 has no pads. */
+static void test_bus_watch(void) {
+    TestBoard board;
+    test_board_init(&board);
+    PinPad *tx_pad = pin_pad_new(board.owner, "USART1_TXD");
+    PinPad *other_tx_pad = pin_pad_new(board.owner, "IRDA_TX");
+    PinPad *rx_pad = pin_pad_new(board.owner, "USART1_RXD");
+    unsigned flow0;
+    unsigned flow1;
+
+    pin_pad_add_function(tx_pad, ALT_USART1, DEVICE(board.usart1), "TXD", 0, PIN_PAD_OUTPUT, -1, &error_abort);
+    pin_pad_add_function(other_tx_pad, ALT_USART1, DEVICE(board.usart1), "TXD", 0, PIN_PAD_OUTPUT, -1, &error_abort);
+    pin_pad_add_function(rx_pad, ALT_USART1, DEVICE(board.usart1), "RXD", 0, PIN_PAD_INPUT, -1, &error_abort);
+    PinBusWatch *watch0 = pin_bus_watch_new(&board.usart0->bus, test_handle_flow, &flow0);
+    PinBusWatch *watch1 = pin_bus_watch_new(&board.usart1->bus, test_handle_flow, &flow1);
+
+    g_assert_cmpuint(flow0, ==, QDEV_BUS_PORT_FLOW_ALL);
+    g_assert_cmpuint(flow1, ==, 0);
+    test_select(rx_pad, ALT_USART1, PIN_PAD_NONE);
+    g_assert_cmpuint(flow1, ==, QDEV_BUS_PORT_FLOW_TO_BUS);
+    test_select(other_tx_pad, PIN_PAD_NONE, ALT_USART1);
+    g_assert_cmpuint(flow1, ==, QDEV_BUS_PORT_FLOW_ALL);
+    test_select(tx_pad, PIN_PAD_NONE, ALT_USART1);
+    test_select(other_tx_pad, PIN_PAD_NONE, ALT_GPIO);
+    g_assert_cmpuint(flow1, ==, QDEV_BUS_PORT_FLOW_ALL);
+    test_select(tx_pad, PIN_PAD_NONE, ALT_GPIO);
+    g_assert_cmpuint(flow1, ==, QDEV_BUS_PORT_FLOW_TO_BUS);
+
+    object_unref(OBJECT(watch1));
+    test_select(tx_pad, PIN_PAD_NONE, ALT_USART1);
+    g_assert_cmpuint(flow1, ==, QDEV_BUS_PORT_FLOW_TO_BUS);
+    object_unref(OBJECT(watch0));
+    test_board_cleanup(&board);
+}
+
 /*
  * Two pads can reach either controller: BT_TX carries the controller TXD,
  * BT_RX its RXD. The firmware moves both pads between the controllers.
@@ -457,5 +496,6 @@ int main(int argc, char **argv) {
     g_test_add_func("/pin-group/owned-binding", test_owned_binding);
     g_test_add_func("/pin-group/half-duplex", test_half_duplex);
     g_test_add_func("/pin-group/buffers", test_buffers);
+    g_test_add_func("/pin-group/bus-watch", test_bus_watch);
     return g_test_run();
 }

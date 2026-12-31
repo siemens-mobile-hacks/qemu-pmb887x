@@ -11,6 +11,7 @@ typedef struct PinLinkPath PinLinkPath;
 typedef struct PinLink PinLink;
 typedef struct PinPort PinPort;
 typedef struct PinPortNotifier PinPortNotifier;
+typedef struct PinBusPad PinBusPad;
 
 struct PinBuffer {
     Object parent_obj;
@@ -58,6 +59,22 @@ struct PinGroup {
     GPtrArray *notifiers;
     bool linked;
     bool is_half_duplex;
+};
+
+struct PinBusPad {
+    Notifier notifier;
+    PinBusWatch *watch;
+    int role;
+    PinLinkPath path;
+};
+
+struct PinBusWatch {
+    Object parent_obj;
+    PinGroup *bus_group;
+    GPtrArray *pads;
+    PinBusFlowFunc *func;
+    void *opaque;
+    unsigned flow;
 };
 
 PinBuffer *pin_buffer_new(DeviceState *dev, const char *input, const char *output) {
@@ -665,6 +682,128 @@ bool pin_groups_resolve(PinNetList *nets, Error **errp) {
     return ok;
 }
 
+static bool pin_bus_watch_carries_role(PinBusWatch *watch, int role) {
+    enum PinRoleDirection direction = watch->bus_group->protocol->roles[role].direction;
+    bool has_pad = false;
+
+    for (guint i = 0; i < watch->pads->len; i++) {
+        PinBusPad *bus_pad = watch->pads->pdata[i];
+
+        if (bus_pad->role != role)
+            continue;
+        if (pin_link_path_is_active(&bus_pad->path, direction))
+            return true;
+        has_pad = true;
+    }
+    return !has_pad;
+}
+
+static unsigned pin_bus_watch_get_flow(PinBusWatch *watch) {
+    const PinProtocol *protocol = watch->bus_group->protocol;
+    unsigned flow = 0;
+
+    for (unsigned i = 0; i < protocol->roles_count; i++) {
+        if (!protocol->roles[i].data || !watch->bus_group->lines[i] || !pin_bus_watch_carries_role(watch, i))
+            continue;
+        switch (protocol->roles[i].direction) {
+            case PIN_ROLE_OUTPUT:
+                flow |= QDEV_BUS_PORT_FLOW_TO_PORT;
+                break;
+            case PIN_ROLE_INPUT:
+                flow |= QDEV_BUS_PORT_FLOW_TO_BUS;
+                break;
+            case PIN_ROLE_BIDIRECTIONAL:
+                flow |= QDEV_BUS_PORT_FLOW_ALL;
+                break;
+        }
+    }
+    return flow;
+}
+
+static void pin_bus_watch_handle_pad(Notifier *notifier, void *_data) {
+    PinBusWatch *watch = container_of(notifier, PinBusPad, notifier)->watch;
+    unsigned flow = pin_bus_watch_get_flow(watch);
+
+    if (flow == watch->flow)
+        return;
+    watch->flow = flow;
+    watch->func(watch->opaque, flow);
+}
+
+static void pin_bus_watch_add_function(
+    PinPad *pad,
+    int alt,
+    DeviceState *dev,
+    const char *line,
+    int _line_index,
+    void *opaque
+) {
+    PinBusWatch *watch = opaque;
+    int role = dev == watch->bus_group->dev ? pin_group_find_role(watch->bus_group, line) : -1;
+
+    if (role < 0)
+        return;
+
+    PinBusPad *bus_pad = g_new0(PinBusPad, 1);
+    bus_pad->notifier.notify = pin_bus_watch_handle_pad;
+    bus_pad->watch = watch;
+    bus_pad->role = role;
+    bus_pad->path.pad = pad;
+    bus_pad->path.alt = alt;
+    g_ptr_array_add(watch->pads, bus_pad);
+    pin_pad_add_notifier(pad, &bus_pad->notifier);
+}
+
+static int pin_bus_watch_add_pad(Object *child, void *opaque) {
+    PinPad *pad = (PinPad *) object_dynamic_cast(child, TYPE_PIN_PAD);
+
+    if (pad)
+        pin_pad_foreach_function(pad, pin_bus_watch_add_function, opaque);
+    return 0;
+}
+
+static PinGroup *pin_group_find_by_bus(BusState *bus) {
+    g_autoptr(GPtrArray) bus_groups = pin_group_list(bus->parent, false);
+
+    for (guint i = 0; i < bus_groups->len; i++) {
+        PinGroup *bus_group = bus_groups->pdata[i];
+
+        if (bus_group->bus == bus)
+            return bus_group;
+    }
+    return NULL;
+}
+
+PinBusWatch *pin_bus_watch_new(BusState *bus, PinBusFlowFunc *func, void *opaque) {
+    PinBusWatch *watch = PIN_BUS_WATCH(object_new(TYPE_PIN_BUS_WATCH));
+
+    watch->bus_group = pin_group_find_by_bus(bus);
+    watch->func = func;
+    watch->opaque = opaque;
+    watch->flow = QDEV_BUS_PORT_FLOW_ALL;
+    if (watch->bus_group) {
+        object_child_foreach_recursive(object_get_root(), pin_bus_watch_add_pad, watch);
+        watch->flow = pin_bus_watch_get_flow(watch);
+    }
+    func(opaque, watch->flow);
+    return watch;
+}
+
+static void pin_bus_pad_free(gpointer data) {
+    PinBusPad *bus_pad = data;
+
+    notifier_remove(&bus_pad->notifier);
+    g_free(bus_pad);
+}
+
+static void pin_bus_watch_init(Object *obj) {
+    PIN_BUS_WATCH(obj)->pads = g_ptr_array_new_with_free_func(pin_bus_pad_free);
+}
+
+static void pin_bus_watch_finalize(Object *obj) {
+    g_ptr_array_free(PIN_BUS_WATCH(obj)->pads, true);
+}
+
 static void pin_group_init(Object *obj) {
     PinGroup *group = PIN_GROUP(obj);
 
@@ -715,6 +854,13 @@ static const TypeInfo pin_group_types[] = {
         .instance_size = sizeof(PinGroup),
         .instance_init = pin_group_init,
         .instance_finalize = pin_group_finalize,
+    },
+    {
+        .name = TYPE_PIN_BUS_WATCH,
+        .parent = TYPE_OBJECT,
+        .instance_size = sizeof(PinBusWatch),
+        .instance_init = pin_bus_watch_init,
+        .instance_finalize = pin_bus_watch_finalize,
     },
 };
 

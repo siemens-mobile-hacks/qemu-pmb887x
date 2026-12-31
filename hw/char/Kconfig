@@ -104,6 +104,7 @@ config UART_BUS
 
 config UART_CHARDEV
     bool
+    select PIN_GROUP
     select UART_BUS
 
 config DW8250

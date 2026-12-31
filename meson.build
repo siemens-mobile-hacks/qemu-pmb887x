@@ -4159,7 +4159,15 @@ common_ss.add(hwcore)
 if have_system
   host_unit_tests += {
     'uart-bus': {
-      'sources': files('tests/unit/test-uart-bus.c', 'hw/char/uart-bus.c', 'hw/char/uart-chardev.c'),
+      'sources': files(
+        'tests/unit/test-uart-bus.c',
+        'hw/char/uart-bus.c',
+        'hw/char/uart-chardev.c',
+        'hw/core/pin-group.c',
+        'hw/core/pin-net.c',
+        'hw/core/pinmux.c',
+        'hw/core/split-irq.c',
+      ),
       'dependencies': [qom, io, chardev, hwcore],
     },
     'bt-classic': {

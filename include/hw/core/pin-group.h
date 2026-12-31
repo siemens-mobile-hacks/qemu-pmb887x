@@ -169,4 +169,20 @@ BusState *pin_groups_find_bus(
  */
 bool pin_groups_bus_is_linked(BusState *bus);
 
+#define TYPE_PIN_BUS_WATCH "pin-bus-watch"
+OBJECT_DECLARE_SIMPLE_TYPE(PinBusWatch, PIN_BUS_WATCH)
+
+typedef void PinBusFlowFunc(void *opaque, unsigned flow);
+
+/**
+ * pin_bus_watch_new: follow the directions that the pads of @bus carry.
+ *
+ * For a device that sits on @bus itself, without a net, such as a host
+ * console. @func receives a QDEV_BUS_PORT_FLOW_* mask at once and after every
+ * change. A data line that several pads offer is carried while one of them
+ * selects it, a data line without a pad always. Create the watch after the
+ * functions of the pads; object_unref() ends it.
+ */
+PinBusWatch *pin_bus_watch_new(BusState *bus, PinBusFlowFunc *func, void *opaque);
+
 #endif
