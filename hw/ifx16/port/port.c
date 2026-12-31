@@ -33,7 +33,6 @@ struct Pmb7850Port {
 
     PinPad *pads[PIN_COUNT];
     qemu_irq data_outputs[PIN_COUNT];
-    qemu_irq first_functions[PIN_COUNT];
     qemu_irq open_drain_outputs[PORT_PINS];
     PortState ports[PORT_COUNT];
     uint16_t open_drain;
@@ -57,7 +56,6 @@ static void port_update_pin(Pmb7850Port *p, int index, int bit) {
 
     qemu_set_irq(p->data_outputs[pin], extract32(port->data, bit, 1));
     pin_pad_select(p->pads[pin], &selection);
-    qemu_set_irq(p->first_functions[pin], function == 1);
 }
 
 /* Applies the registers of the port to its pins that differ from the previous state. */
@@ -222,7 +220,6 @@ static void port_init(Object *obj) {
     Pmb7850Port *p = PMB7850_PORT(obj);
 
     qdev_init_gpio_out_named(DEVICE(obj), p->data_outputs, "DATA", PIN_COUNT);
-    qdev_init_gpio_out_named(DEVICE(obj), p->first_functions, "FUNCTION1", PIN_COUNT);
     qdev_init_gpio_out_named(DEVICE(obj), p->open_drain_outputs, "OPEN_DRAIN", PORT_PINS);
 }
 

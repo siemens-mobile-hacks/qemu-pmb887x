@@ -47,7 +47,6 @@ struct IfxUsartKernel {
     bool is_tx_stalled;
     bool is_tx_looped;
     bool is_tx_on_line;
-    bool is_txd_selected;
     bool is_rx_pending;
     bool cts_input_active;
     bool rxd_level;

@@ -495,11 +495,10 @@ static const C166ChipProperty pmb7850_properties[] = {
 };
 
 static const C166ChipWire pmb7850_wires[] = {
-    { "PORT",   "FUNCTION1",    116,    "ASC0",     "TXD_EN",           0 },
-    { "PORT",   "OPEN_DRAIN",   6,      "I2C",      "SDA_OPEN_DRAIN",   0 },
-    { "ASC0",   "sysbus-irq",   2,      "SCU",      "EXB",              0 },
-    { "GPT",    "T6OFL",        0,      "CAPCOM1",  "T6OFL",            0 },
-    { "GPT",    "T6OFL",        0,      "CAPCOM2",  "T6OFL",            0 },
+    { "PORT",   "OPEN_DRAIN",   6,  "I2C",      "SDA_OPEN_DRAIN",   0 },
+    { "ASC0",   "sysbus-irq",   2,  "SCU",      "EXB",              0 },
+    { "GPT",    "T6OFL",        0,  "CAPCOM1",  "T6OFL",            0 },
+    { "GPT",    "T6OFL",        0,  "CAPCOM2",  "T6OFL",            0 },
 };
 
 const C166Chip pmb7850_chip = {

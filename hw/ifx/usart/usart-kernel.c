@@ -408,7 +408,7 @@ static void usart_uart_receive(DeviceState *dev, uint8_t byte, uint32_t baud, in
     if (baud == UART_BAUD_AUTO)
         baud = is_detecting ? USART_AUTOBAUD_RATE : rate;
 
-    if (usart_is_echo_active(p) && p->is_txd_selected)
+    if (usart_is_echo_active(p))
         uart_bus_send(&p->uart, byte, baud, frame_end_ns);
     if ((p->con & USART_CON_REN) && !usart_is_synchronous(p)) {
         uint32_t sampling_rate = uart_is_baud_compatible(rate, baud) ? baud : rate;
@@ -469,7 +469,7 @@ static void usart_load_character(IfxUsartKernel *p, int64_t now) {
     p->tx_data_end_ns = start_ns + usart_samples_to_ns(data_samples, p->tx_millibaud);
     p->tx_frame_end_ns = start_ns + usart_samples_to_ns(frame_samples, p->tx_millibaud);
     p->is_tx_busy = true;
-    p->is_tx_on_line = (p->con & USART_CON_LB) == 0 && p->is_txd_selected;
+    p->is_tx_on_line = (p->con & USART_CON_LB) == 0;
     p->is_tx_looped = (p->con & USART_CON_LB) != 0 && (p->con & USART_CON_REN) != 0;
     if (p->is_tx_looped && usart_is_synchronous(p)) {
         uint32_t latch_samples = data_samples - USART_SAMPLES_PER_BIT / 2;
@@ -959,7 +959,6 @@ static void usart_init(Object *obj) {
     pin_group_add_bus(dev, "UART", &uart_pin_protocol, uart_lines, BUS(&p->uart));
     p->klass = IFX_USART_KERNEL_GET_CLASS(obj);
     p->rxd_level = true;
-    p->is_txd_selected = true;
     p->uart.rx_start = usart_rx_start;
     p->uart.receive = usart_uart_receive;
     p->uart.rx_frame_ns = usart_rx_frame_ns;
@@ -1046,8 +1045,8 @@ static int usart_post_load(void *opaque, int _version_id) {
 
 const VMStateDescription vmstate_ifx_usart_kernel = {
     .name = TYPE_IFX_USART_KERNEL,
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
     .post_load = usart_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_TIMER_PTR(tx_timer, IfxUsartKernel),
@@ -1064,7 +1063,6 @@ const VMStateDescription vmstate_ifx_usart_kernel = {
         VMSTATE_BOOL(is_tx_stalled, IfxUsartKernel),
         VMSTATE_BOOL(is_tx_looped, IfxUsartKernel),
         VMSTATE_BOOL(is_tx_on_line, IfxUsartKernel),
-        VMSTATE_BOOL(is_txd_selected, IfxUsartKernel),
         VMSTATE_BOOL(is_rx_pending, IfxUsartKernel),
         VMSTATE_BOOL(cts_input_active, IfxUsartKernel),
         VMSTATE_BOOL(rxd_level, IfxUsartKernel),

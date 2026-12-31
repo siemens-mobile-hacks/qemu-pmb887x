@@ -34,10 +34,6 @@ static void usart_update_clock(void *opaque, ClockEvent _event) {
     ifx_usart_kernel_update(opaque);
 }
 
-static void usart_select_txd(void *opaque, int _n, int level) {
-    IFX_USART_KERNEL(opaque)->is_txd_selected = level != 0;
-}
-
 static int usart_get_output_level(PinLevelSource *source, const char *line, int _n, int64_t now_ns) {
     return g_str_equal(line, "TXD") ? ifx_usart_kernel_get_txd_level(IFX_USART_KERNEL(source), now_ns) : -1;
 }
@@ -61,7 +57,6 @@ static void usart_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
 
     s->clock = qdev_init_clock_in(dev, "clk", usart_update_clock, s, ClockUpdate);
-    qdev_init_gpio_in_named(dev, usart_select_txd, "TXD_EN", 1);
     for (int i = 0; i < ARRAY_SIZE(s->irqs); i++)
         sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->irqs[i]);
 }
