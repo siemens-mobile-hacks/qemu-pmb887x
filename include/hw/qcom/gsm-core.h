@@ -23,8 +23,8 @@ int64_t qcom_gsm_core_get_frame_start_ns(DeviceState *dev);
 int64_t qcom_gsm_core_get_sleep_start_ns(DeviceState *dev);
 
 /*
- * Ends the sleep: the next frame starts at @time_ns of the virtual clock, now or shortly before.
- * If the GSM clock is off, the frame starts when the clock returns.
+ * Ends the sleep: the time goes on from its last clock at @time_ns of the virtual clock, now or shortly before.
+ * If the GSM clock is off, the time goes on when the clock returns.
  */
 void qcom_gsm_core_wake_up(DeviceState *dev, int64_t time_ns);
 

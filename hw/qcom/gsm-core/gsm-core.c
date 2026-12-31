@@ -141,7 +141,7 @@ static uint64_t gsm_core_ns_to_clocks(QcomGsmCore *p, int64_t time_ns) {
     return p->base_clocks + muldiv64(elapsed_ns, p->hz, NANOSECONDS_PER_SECOND);
 }
 
-/* The time stops at the last clock of the frame. The next frame and its events start with the wake-up. */
+/* The time stops at the last clock of the frame and goes on from there after the wake-up. */
 static uint64_t gsm_core_fall_asleep(QcomGsmCore *p) {
     uint64_t frame_end = p->frame_start + p->frame_length;
 
@@ -215,9 +215,7 @@ void qcom_gsm_core_wake_up(DeviceState *dev, int64_t time_ns) {
         return;
     p->is_asleep = false;
     p->base_ns = time_ns;
-    if (p->hz)
-        p->base_clocks = p->frame_start + p->frame_length;
-    gsm_core_update(p);
+    gsm_core_schedule(p, gsm_core_update(p));
 }
 
 const QcomA5Keystream *qcom_gsm_core_get_a5_keystream(DeviceState *dev) {

@@ -171,13 +171,16 @@ static uint32_t sleep_sequence_get_count(QcomSleep *p) {
     return (now - p->sequence.first_cycle) & SLEEP_SLEEP_TIME_CYCLES;
 }
 
-/* The time from the stop of the GSM time to the last edge of the sleep clock. */
+/*
+ * The time from the stop of the GSM time to the last edge of the sleep clock. The clock in which the time stops counts
+ * too: the firmware takes a remainder of 0 for a whole turn of the counter.
+ */
 static uint32_t sleep_sequence_get_fast_cycles(QcomSleep *p) {
     if (p->sequence.state == SLEEP_STATE_AWAKE)
         return 0;
 
     int64_t edge_ns = clock_ticks_to_ns(p->sleep_xtal, p->sequence.first_cycle + sleep_sequence_get_count(p));
-    return clock_ns_to_ticks(p->gsm_clk, edge_ns - p->sequence.start_ns) & SLEEP_FAST_CYCLES_CYCLES;
+    return (clock_ns_to_ticks(p->gsm_clk, edge_ns - p->sequence.start_ns) + 1) & SLEEP_FAST_CYCLES_CYCLES;
 }
 
 /* The warm-up starts with edge SLEEP_TIME, where the edge that starts the count is number 1. */
