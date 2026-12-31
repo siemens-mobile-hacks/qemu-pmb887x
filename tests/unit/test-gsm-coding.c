@@ -11,6 +11,7 @@
 typedef struct XCCHVector XCCHVector;
 typedef struct RACHVector RACHVector;
 typedef struct PDTCHVector PDTCHVector;
+typedef struct TCHVector TCHVector;
 
 struct XCCHVector {
     uint8_t block[GSM_XCCH_BLOCK_BYTES];
@@ -21,6 +22,15 @@ struct PDTCHVector {
     size_t length;
     uint8_t block[GSM_PDTCH_BLOCK_BYTES_MAX];
     const char *bursts[GSM_XCCH_BLOCK_BURSTS];
+};
+
+/* '-' marks a bit of the block before or after. */
+struct TCHVector {
+    union {
+        uint8_t data[GSM_FR_FRAME_BYTES];
+        uint8_t block[GSM_XCCH_BLOCK_BYTES];
+    };
+    const char *bursts[GSM_TCH_BLOCK_BURSTS];
 };
 
 struct RACHVector {
@@ -262,6 +272,121 @@ static void test_pdtch_decode_rejects_parity_error(void) {
     g_assert_cmpuint(gsm_pdtch_decode(soft_bits, block), ==, 0);
 }
 
+/* libosmocore tests/coding/coding_test.ok: the data bits of each burst with the stealing flags. */
+static const TCHVector SPEECH_VECTOR = {
+    .data = {
+        0xd0, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+        0x20,
+    },
+    .bursts = {
+        "0-1-0-1-1-0-0-0-0-0-1-0-0-0-1-1-1-0-1-0-0-0-0-0-1-1-1-1-0-"
+        "0-0-0-0-1-1-1-1-0-1-1-1-0-1-0-0-0-0-1-0-1-0-0-0-0-1-1-0-0-",
+        "1-0-1-0-1-0-1-0-1-0-1-1-1-0-1-1-0-1-0-1-0-0-0-0-1-1-0-0-1-"
+        "0-1-1-1-0-1-0-0-1-0-0-0-1-0-0-0-0-1-0-0-0-0-1-0-0-1-1-0-1-",
+        "1-1-1-0-0-1-0-1-1-0-0-0-0-1-1-1-1-0-0-1-0-0-1-1-1-0-0-0-0-"
+        "0-1-0-0-1-0-1-0-1-0-0-0-0-0-1-0-0-0-1-0-1-0-0-1-1-0-0-0-1-",
+        "0-0-0-0-0-1-0-1-0-1-1-1-0-1-1-0-1-0-1-0-0-1-0-0-0-1-1-0-0-"
+        "0-1-0-1-0-0-1-1-0-0-1-0-0-0-0-1-1-0-0-0-1-0-0-0-0-0-0-1-1-",
+        "-0-0-1-0-1-0-1-0-1-0-0-0-1-1-1-1-0-0-1-0-1-0-0-0-0-1-0-1-0"
+        "-0-1-1-0-0-0-1-1-1-1-1-1-1-0-1-1-1-1-1-1-1-1-0-1-0-1-1-0-0",
+        "-1-0-1-0-1-0-1-1-0-1-1-0-0-0-0-1-0-1-0-1-0-0-0-0-0-1-0-0-0"
+        "-0-1-0-1-1-1-1-0-1-1-0-1-1-1-0-1-0-0-0-1-0-0-0-1-0-1-0-1-1",
+        "-1-0-0-1-1-0-1-1-0-0-0-1-1-1-1-0-1-1-0-1-0-0-0-0-0-1-1-1-0"
+        "-0-1-0-1-1-0-0-0-1-0-1-0-1-1-0-0-0-1-1-0-1-0-1-1-1-1-0-1-0",
+        "-0-1-0-1-1-0-1-0-0-1-1-0-0-0-1-1-1-1-1-0-0-1-1-0-1-1-0-0-0"
+        "-1-0-0-0-0-1-0-0-1-1-1-1-1-0-1-0-1-1-0-1-1-1-0-0-1-0-0-1-1",
+    },
+};
+
+static const TCHVector FACCH_VECTOR = {
+    .block = {
+        0xa3, 0xaf, 0x5f, 0x00, 0x36, 0x43, 0x44, 0xab, 0xd9, 0x6d, 0x7d, 0x62, 0x24, 0xc9, 0xd2, 0x92,
+        0xfa, 0x27, 0x5d, 0x71, 0x7a, 0x59, 0xa8,
+    },
+    .bursts = {
+        "1-0-0-1-1-0-0-0-0-0-1-0-0-1-1-1-1-0-1-0-0-1-1-0-0-0-0-0-0-"
+        "1-0-0-0-0-0-1-0-0-0-1-1-0-0-0-0-1-0-0-1-1-1-0-0-0-0-0-0-0-",
+        "0-1-1-0-0-0-0-1-1-0-0-0-1-1-0-0-1-0-1-1-1-1-0-0-1-0-1-1-1-"
+        "1-0-0-0-0-1-1-1-1-1-0-0-1-0-0-0-1-0-1-1-0-1-0-1-1-0-0-1-1-",
+        "0-1-0-1-1-0-0-1-0-1-1-1-1-0-1-0-0-1-1-0-1-1-0-0-1-0-0-0-0-"
+        "1-1-1-1-0-1-0-1-0-0-0-0-0-1-1-1-0-1-1-1-1-0-0-0-1-1-0-1-1-",
+        "1-0-0-1-0-1-1-1-0-0-1-0-1-1-0-0-1-1-0-1-1-0-0-0-1-1-0-0-1-"
+        "1-0-1-1-0-0-1-0-0-1-1-1-1-0-0-0-0-0-0-1-1-1-1-0-0-0-1-1-1-",
+        "-0-1-1-1-0-1-1-0-1-0-0-0-0-1-0-1-1-1-0-1-0-1-0-0-1-0-1-1-1"
+        "-0-1-1-1-0-0-1-1-0-1-0-1-1-1-1-0-1-1-0-1-0-1-1-1-1-1-0-0-0",
+        "-0-0-0-1-1-1-0-0-1-1-1-0-0-0-1-1-0-1-0-1-0-0-0-1-0-0-0-0-1"
+        "-0-0-0-1-1-0-0-1-1-1-0-1-0-0-1-1-0-0-1-0-0-1-1-1-0-1-1-0-0",
+        "-0-0-1-1-1-0-1-0-1-1-0-1-0-0-1-1-1-0-0-0-0-1-0-0-0-0-0-1-1"
+        "-1-1-0-0-0-0-0-0-0-0-1-0-0-1-0-1-0-0-0-1-0-0-0-0-1-1-1-0-0",
+        "-1-1-1-1-1-0-1-0-1-0-0-1-0-0-1-1-0-0-0-1-1-1-1-1-1-1-1-1-1"
+        "-0-1-0-1-1-1-1-1-1-0-1-0-1-0-1-1-0-1-0-0-1-0-0-1-1-0-0-0-1",
+    },
+};
+
+static void tch_assert_encoded(const TCHVector *vector, uint8_t data[GSM_TCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS]) {
+    for (size_t burst = 0; burst < GSM_TCH_BLOCK_BURSTS; burst++) {
+        for (size_t bit = 0; bit < GSM_BURST_DATA_BITS; bit++) {
+            uint8_t expected = vector->bursts[burst][bit] == '-' ? UINT8_MAX : vector->bursts[burst][bit] - '0';
+            g_assert_cmpuint(data[burst][bit], ==, expected);
+        }
+    }
+}
+
+static void test_tch_encode(void) {
+    uint8_t data[GSM_TCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS];
+    GSMFrFrame frame;
+
+    memset(data, UINT8_MAX, sizeof(data));
+    memcpy(frame.data, SPEECH_VECTOR.data, sizeof(frame.data));
+    gsm_tch_fs_encode(&frame, data);
+    tch_assert_encoded(&SPEECH_VECTOR, data);
+
+    memset(data, UINT8_MAX, sizeof(data));
+    gsm_facch_encode(FACCH_VECTOR.block, data);
+    tch_assert_encoded(&FACCH_VECTOR, data);
+}
+
+static GSMTchBlock tch_decode_vector(
+    const TCHVector *vector,
+    size_t erased_bits,
+    GSMFrFrame *frame,
+    uint8_t block[GSM_XCCH_BLOCK_BYTES]
+) {
+    uint8_t soft_bits[GSM_TCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS];
+    const uint8_t *bursts[GSM_TCH_BLOCK_BURSTS];
+
+    for (size_t burst = 0; burst < GSM_TCH_BLOCK_BURSTS; burst++) {
+        for (size_t bit = 0; bit < GSM_BURST_DATA_BITS; bit++)
+            soft_bits[burst][bit] = vector->bursts[burst][bit] == '1' ? GSM_SOFT_BIT_ONE : GSM_SOFT_BIT_ZERO;
+        bursts[burst] = soft_bits[burst];
+    }
+    memset(&soft_bits[0][6], GSM_SOFT_BIT_UNKNOWN, erased_bits);
+    return gsm_tch_decode(bursts, frame, block);
+}
+
+static void test_tch_decode(void) {
+    uint8_t block[GSM_XCCH_BLOCK_BYTES];
+    GSMFrFrame frame;
+
+    g_assert_cmpint(tch_decode_vector(&SPEECH_VECTOR, 20, &frame, block), ==, GSM_TCH_BLOCK_SPEECH);
+    g_assert_cmpmem(frame.data, sizeof(frame.data), SPEECH_VECTOR.data, sizeof(SPEECH_VECTOR.data));
+    g_assert_cmpint(tch_decode_vector(&FACCH_VECTOR, 20, &frame, block), ==, GSM_TCH_BLOCK_FACCH);
+    g_assert_cmpmem(block, sizeof(block), FACCH_VECTOR.block, sizeof(FACCH_VECTOR.block));
+}
+
+/* osmo-bts sends a block without speech as zero bits, parity included, to make the receiver discard it. */
+static void test_tch_decode_rejects_empty_block(void) {
+    uint8_t soft_bits[GSM_BURST_DATA_BITS] = { 0 };
+    const uint8_t *bursts[GSM_TCH_BLOCK_BURSTS];
+    uint8_t block[GSM_XCCH_BLOCK_BYTES];
+    GSMFrFrame frame;
+
+    for (size_t burst = 0; burst < GSM_TCH_BLOCK_BURSTS; burst++)
+        bursts[burst] = soft_bits;
+    g_assert_cmpint(gsm_tch_decode(bursts, &frame, block), ==, GSM_TCH_BLOCK_BAD);
+}
+
 static void test_rach_decode(void) {
     for (size_t v = 0; v < ARRAY_SIZE(RACH_VECTORS); v++) {
         uint8_t soft_bits[GSM_RACH_CODED_BITS];
@@ -350,6 +475,9 @@ int main(int argc, char **argv) {
     g_test_add_func("/gsm-coding/pdtch-encode", test_pdtch_encode);
     g_test_add_func("/gsm-coding/pdtch-decode", test_pdtch_decode);
     g_test_add_func("/gsm-coding/pdtch-decode-rejects-parity-error", test_pdtch_decode_rejects_parity_error);
+    g_test_add_func("/gsm-coding/tch-encode", test_tch_encode);
+    g_test_add_func("/gsm-coding/tch-decode", test_tch_decode);
+    g_test_add_func("/gsm-coding/tch-decode-rejects-empty-block", test_tch_decode_rejects_empty_block);
     g_test_add_func("/gsm-coding/rach-decode", test_rach_decode);
     g_test_add_func("/gsm-coding/sch-encode", test_sch_encode);
     g_test_add_func("/gsm-coding/sch-decode", test_sch_decode);

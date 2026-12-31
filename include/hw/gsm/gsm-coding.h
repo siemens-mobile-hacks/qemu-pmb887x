@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #pragma once
 
+#include "hw/gsm/gsm-fr.h"
 #include "hw/gsm/gsm-network.h"
 
 #define GSM_TSC_COUNT 8
@@ -9,6 +10,8 @@
 #define GSM_XCCH_BLOCK_BURSTS 4
 /* 45.003 5.1.4: CS-4 carries 431 bits, an RLC/MAC block of 53 octets and 7 spare bits. */
 #define GSM_PDTCH_BLOCK_BYTES_MAX 54
+/* 45.003 3.1 and 4.2: a speech frame or a FACCH block is spread over eight bursts. */
+#define GSM_TCH_BLOCK_BURSTS 8
 #define GSM_RACH_CODED_BITS 36
 #define GSM_CONTROL_MULTIFRAME_FRAMES 51U
 #define GSM_TRAFFIC_MULTIFRAME_FRAMES 26U
@@ -20,6 +23,7 @@
 
 typedef struct GSMBitWriter GSMBitWriter;
 typedef struct GSMBitReader GSMBitReader;
+typedef enum GSMTchBlock GSMTchBlock;
 
 /* A CSN.1 bit string being written, MSB first; the buffer must hold every bit written. */
 struct GSMBitWriter {
@@ -36,6 +40,13 @@ struct GSMBitReader {
     size_t size;
     size_t position;
     bool is_overrun;
+};
+
+/* What eight bursts of a full rate traffic channel carry. */
+enum GSMTchBlock {
+    GSM_TCH_BLOCK_BAD,
+    GSM_TCH_BLOCK_SPEECH,
+    GSM_TCH_BLOCK_FACCH,
 };
 
 /**
@@ -112,6 +123,32 @@ void gsm_pdtch_encode(
 size_t gsm_pdtch_decode(
     const uint8_t soft_bits[GSM_XCCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS],
     uint8_t block[GSM_PDTCH_BLOCK_BYTES_MAX]
+);
+
+/**
+ * gsm_tch_fs_encode: code the speech frame @frame (45.003 3.1) into the data bits of eight bursts: the even bits of
+ * the first four and the odd bits of the last four, each with its stealing flag. The other bits are left alone, they
+ * belong to the blocks before and after.
+ */
+void gsm_tch_fs_encode(const GSMFrFrame *frame, uint8_t data[GSM_TCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS]);
+
+/**
+ * gsm_facch_encode: code the 23-byte L2 block @block as a FACCH/F block (45.003 4.2) into the same bits as
+ * gsm_tch_fs_encode.
+ */
+void gsm_facch_encode(
+    const uint8_t block[GSM_XCCH_BLOCK_BYTES],
+    uint8_t data[GSM_TCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS]
+);
+
+/**
+ * gsm_tch_decode: decode the soft data bits of eight bursts of a full rate traffic channel; the stealing flags tell
+ * a speech frame, stored in @frame, from a FACCH block, stored in @block.
+ */
+GSMTchBlock gsm_tch_decode(
+    const uint8_t *const soft_bits[GSM_TCH_BLOCK_BURSTS],
+    GSMFrFrame *frame,
+    uint8_t block[GSM_XCCH_BLOCK_BYTES]
 );
 
 /**

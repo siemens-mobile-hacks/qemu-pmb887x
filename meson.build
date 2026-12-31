@@ -4299,6 +4299,9 @@ if have_system
         'hw/gsm/gsm-coding.c',
       ),
     },
+    'gsm-fr': {
+      'sources': files('tests/unit/test-gsm-fr.c', 'hw/gsm/gsm-fr.c'),
+    },
     'gsm-network': {
       'sources': files(
         'tests/unit/test-gsm-network.c',

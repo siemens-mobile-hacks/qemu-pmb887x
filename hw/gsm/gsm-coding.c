@@ -43,6 +43,15 @@
 #define GSM_CS3_CODED_BITS (2 * (GSM_CS3_UNCODED_BITS + GSM_CONV_MEMORY))
 #define GSM_STEALING_FLAGS_PER_BLOCK 8
 
+/* 45.003 3.1: 50 class Ia bits with 3 parity bits and 132 class Ib bits are coded, 78 class II bits are not. */
+#define GSM_TCH_FS_CLASS_1A_BITS 50
+#define GSM_TCH_FS_CLASS_1_BITS 182
+#define GSM_TCH_FS_PARITY_BITS 3
+#define GSM_TCH_FS_POLYNOMIAL 0x3
+#define GSM_TCH_FS_UNCODED_BITS (GSM_TCH_FS_CLASS_1_BITS + GSM_TCH_FS_PARITY_BITS)
+#define GSM_TCH_FS_CLASS_1_CODED_BITS (2 * (GSM_TCH_FS_UNCODED_BITS + GSM_CONV_MEMORY))
+#define GSM_TCH_HALF_BLOCK_BURSTS (GSM_TCH_BLOCK_BURSTS / 2)
+
 #define GSM_RACH_DATA_BITS 8
 #define GSM_RACH_PARITY_BITS 6
 #define GSM_RACH_UNCODED_BITS (GSM_RACH_DATA_BITS + GSM_RACH_PARITY_BITS)
@@ -81,6 +90,23 @@
 
 #define GSM_CONV_MAX_STEPS (GSM_CS3_UNCODED_BITS + GSM_CONV_MEMORY)
 #define GSM_CONV_UNREACHABLE_METRIC (2 * GSM_SOFT_BIT_ONE * GSM_CONV_MAX_STEPS + 1)
+
+/* 45.003 table 2: the bits of a full rate speech frame, as they follow in GSMFrFrame, in order of importance. */
+static const uint16_t GSM_TCH_FS_BIT_ORDER[GSM_FR_FRAME_BITS] = {
+    0, 47, 103, 159, 215, 1, 6, 12, 2, 7, 13, 17, 36, 92, 148, 204, 48, 104, 160, 216,
+    8, 22, 26, 37, 93, 149, 205, 38, 94, 150, 206, 39, 95, 151, 207, 40, 96, 152, 208, 49,
+    105, 161, 217, 3, 18, 30, 41, 97, 153, 209, 23, 27, 43, 99, 155, 211, 42, 98, 154, 210,
+    45, 101, 157, 213, 4, 9, 14, 33, 19, 24, 31, 44, 100, 156, 212, 50, 106, 162, 218, 53,
+    56, 59, 62, 65, 68, 71, 74, 77, 80, 83, 86, 89, 109, 112, 115, 118, 121, 124, 127, 130,
+    133, 136, 139, 142, 145, 165, 168, 171, 174, 177, 180, 183, 186, 189, 192, 195, 198, 201, 221, 224,
+    227, 230, 233, 236, 239, 242, 245, 248, 251, 254, 257, 46, 102, 158, 214, 51, 107, 163, 219, 54,
+    57, 60, 63, 66, 69, 72, 75, 78, 81, 84, 87, 90, 110, 113, 116, 119, 122, 125, 128, 131,
+    134, 137, 140, 143, 146, 166, 169, 172, 175, 178, 181, 184, 187, 190, 193, 196, 199, 202, 222, 225,
+    228, 231, 234, 237, 240, 243, 246, 249, 252, 255, 258, 5, 10, 15, 28, 32, 34, 35, 16, 20,
+    21, 25, 52, 108, 164, 220, 55, 58, 61, 64, 67, 70, 73, 76, 79, 82, 85, 88, 91, 111,
+    114, 117, 120, 123, 126, 129, 132, 135, 138, 141, 144, 147, 167, 170, 173, 176, 179, 182, 185, 188,
+    191, 194, 197, 200, 203, 223, 226, 229, 232, 235, 238, 241, 244, 247, 250, 253, 256, 259, 11, 29,
+};
 
 static const char *const GSM_NORMAL_TSC[GSM_TSC_COUNT] = {
     "00100101110000100010010111",
@@ -211,27 +237,48 @@ static void gsm_bits_to_bytes(const uint8_t *bits, size_t bit_count, uint8_t *by
         bytes[i / 8] |= bits[i] << (i % 8);
 }
 
-static size_t gsm_xcch_interleaved_position(size_t k, size_t *burst) {
+static size_t gsm_interleaved_bit(size_t k) {
     size_t bit = (2 * ((GSM_XCCH_INTERLEAVE_STEP * k) % GSM_XCCH_INTERLEAVE_COLUMNS)) +
         ((k % GSM_XCCH_INTERLEAVE_GROUP) / GSM_XCCH_INTERLEAVE_HALF_GROUP);
 
-    *burst = k % GSM_XCCH_BLOCK_BURSTS;
     return bit < GSM_STEALING_FLAG_FIRST ? bit : bit + GSM_STEALING_FLAG_BITS;
+}
+
+static size_t gsm_xcch_interleaved_position(size_t k, size_t *burst) {
+    *burst = k % GSM_XCCH_BLOCK_BURSTS;
+    return gsm_interleaved_bit(k);
+}
+
+static void gsm_xcch_encode_bits(const uint8_t block[GSM_XCCH_BLOCK_BYTES], uint8_t coded[GSM_XCCH_CODED_BITS]) {
+    uint8_t uncoded[GSM_XCCH_UNCODED_BITS];
+
+    gsm_bytes_to_bits(block, GSM_XCCH_DATA_BITS, uncoded);
+    uint64_t parity = gsm_crc(uncoded, GSM_XCCH_DATA_BITS, GSM_FIRE_POLYNOMIAL, GSM_XCCH_PARITY_BITS);
+    gsm_crc_to_bits(parity, GSM_XCCH_PARITY_BITS, &uncoded[GSM_XCCH_DATA_BITS]);
+    gsm_conv_encode(uncoded, GSM_XCCH_UNCODED_BITS, coded);
+}
+
+static bool gsm_xcch_decode_bits(const uint8_t coded[GSM_XCCH_CODED_BITS], uint8_t block[GSM_XCCH_BLOCK_BYTES]) {
+    uint8_t uncoded[GSM_XCCH_UNCODED_BITS];
+    uint8_t parity[GSM_XCCH_PARITY_BITS];
+
+    gsm_conv_decode(coded, GSM_XCCH_UNCODED_BITS, uncoded);
+    gsm_crc_to_bits(gsm_crc(uncoded, GSM_XCCH_DATA_BITS, GSM_FIRE_POLYNOMIAL, GSM_XCCH_PARITY_BITS),
+        GSM_XCCH_PARITY_BITS, parity);
+    if (memcmp(parity, &uncoded[GSM_XCCH_DATA_BITS], sizeof(parity)) != 0)
+        return false;
+
+    gsm_bits_to_bytes(uncoded, GSM_XCCH_DATA_BITS, block);
+    return true;
 }
 
 void gsm_xcch_encode(
     const uint8_t block[GSM_XCCH_BLOCK_BYTES],
     uint8_t data[GSM_XCCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS]
 ) {
-    uint8_t uncoded[GSM_XCCH_UNCODED_BITS];
     uint8_t coded[GSM_XCCH_CODED_BITS];
-    uint64_t parity;
 
-    gsm_bytes_to_bits(block, GSM_XCCH_DATA_BITS, uncoded);
-    parity = gsm_crc(uncoded, GSM_XCCH_DATA_BITS, GSM_FIRE_POLYNOMIAL, GSM_XCCH_PARITY_BITS);
-    gsm_crc_to_bits(parity, GSM_XCCH_PARITY_BITS, &uncoded[GSM_XCCH_DATA_BITS]);
-    gsm_conv_encode(uncoded, GSM_XCCH_UNCODED_BITS, coded);
-
+    gsm_xcch_encode_bits(block, coded);
     for (size_t k = 0; k < GSM_XCCH_CODED_BITS; k++) {
         size_t burst;
         size_t bit = gsm_xcch_interleaved_position(k, &burst);
@@ -249,8 +296,6 @@ bool gsm_xcch_decode(
     uint8_t block[GSM_XCCH_BLOCK_BYTES]
 ) {
     uint8_t coded[GSM_XCCH_CODED_BITS];
-    uint8_t uncoded[GSM_XCCH_UNCODED_BITS];
-    uint8_t parity[GSM_XCCH_PARITY_BITS];
 
     for (size_t k = 0; k < GSM_XCCH_CODED_BITS; k++) {
         size_t burst;
@@ -258,14 +303,107 @@ bool gsm_xcch_decode(
 
         coded[k] = soft_bits[burst][bit];
     }
-    gsm_conv_decode(coded, GSM_XCCH_UNCODED_BITS, uncoded);
-    gsm_crc_to_bits(gsm_crc(uncoded, GSM_XCCH_DATA_BITS, GSM_FIRE_POLYNOMIAL, GSM_XCCH_PARITY_BITS),
-        GSM_XCCH_PARITY_BITS, parity);
-    if (memcmp(parity, &uncoded[GSM_XCCH_DATA_BITS], sizeof(parity)) != 0)
+    return gsm_xcch_decode_bits(coded, block);
+}
+
+/* 45.003 3.1.4 and 4.2.5: hu, the second flag, tells about the even bits and hl, the first flag, about the odd ones. */
+static size_t gsm_tch_stealing_flag(size_t burst) {
+    return burst < GSM_TCH_HALF_BLOCK_BURSTS ? GSM_STEALING_FLAG_SECOND : GSM_STEALING_FLAG_FIRST;
+}
+
+/* 45.003 3.1.3: a block takes the even bits of its first four bursts and the odd bits of the last four. */
+static void gsm_tch_interleave(
+    const uint8_t coded[GSM_XCCH_CODED_BITS],
+    bool is_stolen,
+    uint8_t data[GSM_TCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS]
+) {
+    for (size_t k = 0; k < GSM_XCCH_CODED_BITS; k++)
+        data[k % GSM_TCH_BLOCK_BURSTS][gsm_interleaved_bit(k)] = coded[k];
+    for (size_t burst = 0; burst < GSM_TCH_BLOCK_BURSTS; burst++)
+        data[burst][gsm_tch_stealing_flag(burst)] = is_stolen;
+}
+
+void gsm_facch_encode(
+    const uint8_t block[GSM_XCCH_BLOCK_BYTES],
+    uint8_t data[GSM_TCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS]
+) {
+    uint8_t coded[GSM_XCCH_CODED_BITS];
+
+    gsm_xcch_encode_bits(block, coded);
+    gsm_tch_interleave(coded, true, data);
+}
+
+static size_t gsm_fr_frame_bit(size_t position) {
+    return GSM_FR_SIGNATURE_BITS + GSM_TCH_FS_BIT_ORDER[position];
+}
+
+/* 45.003 3.1.2.1: the even class I bits go up from the start, the odd ones down from the end, the parity between. */
+static size_t gsm_tch_fs_reordered_position(size_t position) {
+    return position % 2 == 0 ? position / 2 : GSM_TCH_FS_UNCODED_BITS - 1 - position / 2;
+}
+
+void gsm_tch_fs_encode(const GSMFrFrame *frame, uint8_t data[GSM_TCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS]) {
+    uint8_t bits[GSM_FR_FRAME_BITS];
+    uint8_t uncoded[GSM_TCH_FS_UNCODED_BITS];
+    uint8_t coded[GSM_XCCH_CODED_BITS];
+
+    for (size_t i = 0; i < GSM_FR_FRAME_BITS; i++) {
+        size_t bit = gsm_fr_frame_bit(i);
+        bits[i] = (frame->data[bit / 8] >> (7 - bit % 8)) & 1;
+    }
+    uint64_t parity = gsm_crc(bits, GSM_TCH_FS_CLASS_1A_BITS, GSM_TCH_FS_POLYNOMIAL, GSM_TCH_FS_PARITY_BITS);
+    for (size_t i = 0; i < GSM_TCH_FS_CLASS_1_BITS; i++)
+        uncoded[gsm_tch_fs_reordered_position(i)] = bits[i];
+    gsm_crc_to_bits(parity, GSM_TCH_FS_PARITY_BITS, &uncoded[GSM_TCH_FS_CLASS_1_BITS / 2]);
+
+    gsm_conv_encode(uncoded, GSM_TCH_FS_UNCODED_BITS, coded);
+    memcpy(&coded[GSM_TCH_FS_CLASS_1_CODED_BITS], &bits[GSM_TCH_FS_CLASS_1_BITS],
+        GSM_FR_FRAME_BITS - GSM_TCH_FS_CLASS_1_BITS);
+    gsm_tch_interleave(coded, false, data);
+}
+
+static bool gsm_tch_fs_decode_bits(const uint8_t coded[GSM_XCCH_CODED_BITS], GSMFrFrame *frame) {
+    uint8_t bits[GSM_FR_FRAME_BITS];
+    uint8_t uncoded[GSM_TCH_FS_UNCODED_BITS];
+    uint8_t parity[GSM_TCH_FS_PARITY_BITS];
+
+    gsm_conv_decode(coded, GSM_TCH_FS_UNCODED_BITS, uncoded);
+    for (size_t i = 0; i < GSM_TCH_FS_CLASS_1_BITS; i++)
+        bits[i] = uncoded[gsm_tch_fs_reordered_position(i)];
+    for (size_t i = GSM_TCH_FS_CLASS_1_BITS; i < GSM_FR_FRAME_BITS; i++) {
+        size_t k = GSM_TCH_FS_CLASS_1_CODED_BITS + i - GSM_TCH_FS_CLASS_1_BITS;
+        bits[i] = coded[k] >= GSM_SOFT_BIT_THRESHOLD;
+    }
+    gsm_crc_to_bits(gsm_crc(bits, GSM_TCH_FS_CLASS_1A_BITS, GSM_TCH_FS_POLYNOMIAL, GSM_TCH_FS_PARITY_BITS),
+        GSM_TCH_FS_PARITY_BITS, parity);
+    if (memcmp(parity, &uncoded[GSM_TCH_FS_CLASS_1_BITS / 2], sizeof(parity)) != 0)
         return false;
 
-    gsm_bits_to_bytes(uncoded, GSM_XCCH_DATA_BITS, block);
+    memset(frame, 0, sizeof(*frame));
+    frame->data[0] = GSM_FR_SIGNATURE << (8 - GSM_FR_SIGNATURE_BITS);
+    for (size_t i = 0; i < GSM_FR_FRAME_BITS; i++) {
+        size_t bit = gsm_fr_frame_bit(i);
+        frame->data[bit / 8] |= bits[i] << (7 - bit % 8);
+    }
     return true;
+}
+
+GSMTchBlock gsm_tch_decode(
+    const uint8_t *const soft_bits[GSM_TCH_BLOCK_BURSTS],
+    GSMFrFrame *frame,
+    uint8_t block[GSM_XCCH_BLOCK_BYTES]
+) {
+    uint8_t coded[GSM_XCCH_CODED_BITS];
+    size_t stolen = 0;
+
+    for (size_t k = 0; k < GSM_XCCH_CODED_BITS; k++)
+        coded[k] = soft_bits[k % GSM_TCH_BLOCK_BURSTS][gsm_interleaved_bit(k)];
+    for (size_t burst = 0; burst < GSM_TCH_BLOCK_BURSTS; burst++)
+        stolen += soft_bits[burst][gsm_tch_stealing_flag(burst)] >= GSM_SOFT_BIT_THRESHOLD;
+
+    if (stolen > GSM_TCH_BLOCK_BURSTS / 2)
+        return gsm_xcch_decode_bits(coded, block) ? GSM_TCH_BLOCK_FACCH : GSM_TCH_BLOCK_BAD;
+    return gsm_tch_fs_decode_bits(coded, frame) ? GSM_TCH_BLOCK_SPEECH : GSM_TCH_BLOCK_BAD;
 }
 
 /* 45.003 5.1: the coding schemes of the PDTCH. */

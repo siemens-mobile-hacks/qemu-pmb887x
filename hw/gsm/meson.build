@@ -3,7 +3,7 @@ system_ss.add(when: 'CONFIG_GSM_NETWORK', if_true: files('gsm-network.c'))
 system_ss.add(when: 'CONFIG_GSM_AIR', if_true: files('gsm-air.c'))
 system_ss.add(when: 'CONFIG_GSM_KASUMI', if_true: files('kasumi.c'))
 system_ss.add(when: 'CONFIG_GSM_GEA', if_true: files('gea.c'))
-system_ss.add(when: 'CONFIG_GSM_CODING', if_true: files('gsm-coding.c'))
+system_ss.add(when: 'CONFIG_GSM_CODING', if_true: files('gsm-coding.c', 'gsm-fr.c'))
 system_ss.add(when: 'CONFIG_GSM_LLC', if_true: files('gsm-llc.c'))
 system_ss.add(when: 'CONFIG_GSM_A5', if_true: files('a5.c'))
 system_ss.add(when: 'CONFIG_GSM_MS', if_true: files(
