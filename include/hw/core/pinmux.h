@@ -2,6 +2,7 @@
 #ifndef HW_CORE_PINMUX_H
 #define HW_CORE_PINMUX_H
 
+#include "hw/core/pin-net.h"
 #include "hw/core/qdev.h"
 #include "qemu/notify.h"
 
@@ -20,29 +21,6 @@
 
 #define TYPE_PIN_PAD "pin-pad"
 OBJECT_DECLARE_SIMPLE_TYPE(PinPad, PIN_PAD)
-
-/*
- * A device whose output line carries a waveform described on a bus, without
- * an event per edge, reports the line level at a virtual time. A pad driven
- * by such a line reads that level instead of the net level. The same holds
- * for a pad that is not driven and whose selected input line receives such a
- * waveform.
- */
-#define TYPE_PIN_LEVEL_SOURCE "pin-level-source"
-
-typedef struct PinLevelSource PinLevelSource;
-typedef struct PinLevelSourceClass PinLevelSourceClass;
-
-DECLARE_CLASS_CHECKERS(PinLevelSourceClass, PIN_LEVEL_SOURCE, TYPE_PIN_LEVEL_SOURCE)
-#define PIN_LEVEL_SOURCE(obj) INTERFACE_CHECK(PinLevelSource, (obj), TYPE_PIN_LEVEL_SOURCE)
-
-struct PinLevelSourceClass {
-    InterfaceClass parent_class;
-    /* Returns -1 when @line[@n] is an ordinary output. */
-    int (*get_level)(PinLevelSource *source, const char *line, int n, int64_t now_ns);
-    /* Optional. Returns -1 when no waveform reaches the input @line[@n]. */
-    int (*get_input_level)(PinLevelSource *source, const char *line, int n, int64_t now_ns);
-};
 
 #define PIN_PAD_LINE "PAD"
 #define PIN_PAD_NONE (-1)
@@ -69,6 +47,11 @@ struct PinPadSelection {
  * pin_pad_new: create a realized pad called @name as a child of @owner.
  */
 PinPad *pin_pad_new(Object *owner, const char *name);
+
+/**
+ * pin_pad_attach: connect @pad to @net, whose waveforms pin_pad_get_level() then reads.
+ */
+bool pin_pad_attach(PinPad *pad, PinNet *net, Error **errp);
 
 /**
  * pin_pad_add_function: connect GPIO line @line[@n] of @dev as function @alt.
@@ -105,9 +88,9 @@ bool pin_pad_has_output(PinPad *pad, int alt);
 /**
  * pin_pad_get_level: the level at @pad, -1 while undefined.
  *
- * While a pin level source drives the pad or receives its input, the level is
- * the one it reports for the current virtual time; otherwise it is the level
- * of the net.
+ * While a pin level source drives the pad or its net or receives its input, the
+ * level is the one it reports for the current virtual time; otherwise it is the
+ * level of the net.
  */
 int pin_pad_get_level(PinPad *pad);
 

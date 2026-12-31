@@ -3,7 +3,6 @@
 
 #include "hw/core/clock.h"
 #include "hw/core/irq.h"
-#include "hw/core/pin-net.h"
 #include "hw/core/pinmux.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/split-irq.h"
@@ -30,6 +29,7 @@ struct PinPad {
     DeviceState parent_obj;
     char *name;
     qemu_irq pad;
+    PinNet *net;
     Clock *clock;
     GArray *functions;
     GPtrArray *outputs;
@@ -240,20 +240,32 @@ static int pin_pad_get_waveform_level(PinPad *pad) {
         return klass->get_level(output->level_source, output->line, output->n, now_ns);
     }
 
-    PinPadFunction *input = pad->selection.output_enable ? NULL : pin_pad_find_input(pad, pad->selection.input_alt);
+    if (pad->selection.output_enable)
+        return -1;
+
+    PinPadFunction *input = pin_pad_find_input(pad, pad->selection.input_alt);
     if (input && input->level_source) {
         PinLevelSourceClass *klass = PIN_LEVEL_SOURCE_GET_CLASS(input->level_source);
+        int level = klass->get_input_level ?
+            klass->get_input_level(input->level_source, input->line, input->n, now_ns) : -1;
 
-        if (klass->get_input_level)
-            return klass->get_input_level(input->level_source, input->line, input->n, now_ns);
+        if (level >= 0)
+            return level;
     }
-    return -1;
+    return pad->net ? pin_net_get_waveform_level(pad->net, now_ns) : -1;
 }
 
 int pin_pad_get_level(PinPad *pad) {
     int level = pin_pad_get_waveform_level(pad);
 
     return level >= 0 ? level : pad->net_level;
+}
+
+bool pin_pad_attach(PinPad *pad, PinNet *net, Error **errp) {
+    if (!pin_net_attach(net, DEVICE(pad), PIN_PAD_LINE, 0, errp))
+        return false;
+    pad->net = net;
+    return true;
 }
 
 PinPad *pin_pad_new(Object *owner, const char *name) {
@@ -295,11 +307,6 @@ static void pin_pad_finalize(Object *obj) {
 }
 
 static const TypeInfo pin_pad_types[] = {
-    {
-        .name = TYPE_PIN_LEVEL_SOURCE,
-        .parent = TYPE_INTERFACE,
-        .class_size = sizeof(PinLevelSourceClass),
-    },
     {
         .name = TYPE_PIN_PAD,
         .parent = TYPE_DEVICE,

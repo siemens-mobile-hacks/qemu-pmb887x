@@ -5,6 +5,7 @@
 #include "qemu/timer.h"
 #include "hw/audio/i2s.h"
 #include "hw/core/memory-bus.h"
+#include "hw/core/pin-net.h"
 #include "hw/gpu/ati-dsp.h"
 #include "hw/i2c/i2c.h"
 #include "hw/power/power-pin.h"
@@ -1255,6 +1256,7 @@ void w218x_i2c_init(W218xState *s);
 uint32_t w218x_gpio_read(W218xState *s, enum W218xGpioGroup group);
 /* The input of GPIO@gpio without the signals of a running scan. */
 bool w218x_gpio_get_input(W218xState *s, uint32_t gpio);
+int w218x_gpio_get_waveform_level(PinLevelSource *source, const char *line, int n, int64_t now_ns);
 void w218x_gpio_update(W218xState *s);
 void w218x_gpio_init(W218xState *s);
 

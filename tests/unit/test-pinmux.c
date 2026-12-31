@@ -298,6 +298,33 @@ static void test_level_source(void) {
     object_unref(OBJECT(dev));
 }
 
+static void test_net_level_source(void) {
+    Object *owner = object_property_add_new_container(object_get_root(), "waveform");
+    PinNetList *nets = pin_net_list_new(owner, "nets");
+    PinNet *net = pin_net_list_get(nets, "PWM");
+    PinPad *pad = pin_pad_new(owner, "PAD");
+    DeviceState *dev = qdev_new(TYPE_TEST_WAVEFORM);
+    TestWaveform *waveform = TEST_WAVEFORM(dev);
+
+    qdev_realize(dev, NULL, &error_abort);
+    pin_net_attach(net, dev, "WAVE", 0, &error_abort);
+    pin_pad_attach(pad, net, &error_abort);
+    pin_net_list_realize(nets, &error_abort);
+    qemu_set_irq(waveform->out, 0);
+
+    waveform->level = 1;
+    g_assert_cmpint(pin_net_get_level(net), ==, 0);
+    g_assert_cmpint(pin_pad_get_level(pad), ==, 1);
+
+    waveform->level = -1;
+    g_assert_cmpint(pin_pad_get_level(pad), ==, 0);
+    qemu_set_irq(waveform->out, 1);
+    g_assert_cmpint(pin_pad_get_level(pad), ==, 1);
+
+    object_unparent(owner);
+    object_unref(OBJECT(dev));
+}
+
 static void test_missing_line(void) {
     TestChip chip;
     test_chip_init(&chip, false);
@@ -324,6 +351,7 @@ int main(int argc, char **argv) {
     g_test_add_func("/pinmux/clock-function", test_clock_function);
     g_test_add_func("/pinmux/level-and-clock-function", test_level_and_clock_function);
     g_test_add_func("/pinmux/level-source", test_level_source);
+    g_test_add_func("/pinmux/net-level-source", test_net_level_source);
     g_test_add_func("/pinmux/missing-line", test_missing_line);
     return g_test_run();
 }

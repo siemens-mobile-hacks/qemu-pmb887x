@@ -311,7 +311,7 @@ static bool soc_connect_pins(Msm6250Soc *p, Error **errp) {
     for (size_t i = 0; i < msm6250_chip.gpios_count; i++) {
         PinNet *net = pin_net_list_find(p->nets, msm6250_chip.gpios[i].name);
 
-        if (!pin_net_attach(net, soc_get_pad(p, i), PIN_PAD_LINE, 0, errp))
+        if (!pin_pad_attach(PIN_PAD(soc_get_pad(p, i)), net, errp))
             return false;
     }
     for (size_t i = 0; i < msm6250_chip.dedicated_pins_count; i++) {

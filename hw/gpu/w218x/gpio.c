@@ -76,6 +76,7 @@ struct GpioGroupConfig {
 
 /* A PWM channel and the pin of the second group that it drives. */
 struct PwmConfig {
+    const char *line;
     uint16_t control;
     uint8_t pin;
     uint32_t function_mask;
@@ -101,10 +102,10 @@ static const GpioGroupConfig GROUP_CONFIGS[W218X_GPIO_GROUPS] = {
 };
 
 static const PwmConfig PWM_CONFIGS[PWM_CHANNELS] = {
-    { W218X_PWM_CNTL, 0, W218X_GPIO_FUNC2_GPIO16_FUNC, W218X_GPIO_FUNC2_GPIO16_FUNC_PWM },
-    { W218X_PWM_CNTL2, 1, W218X_GPIO_FUNC2_GPIO17_FUNC, W218X_GPIO_FUNC2_GPIO17_FUNC_PWM },
-    { W218X_PWM_CNTL3, 2, W218X_GPIO_FUNC2_GPIO18_FUNC, W218X_GPIO_FUNC2_GPIO18_FUNC_PWM },
-    { W218X_PWM_CNTL4, 3, W218X_GPIO_FUNC2_GPIO19_FUNC, W218X_GPIO_FUNC2_GPIO19_FUNC_PWM },
+    { "GPIO16", W218X_PWM_CNTL, 0, W218X_GPIO_FUNC2_GPIO16_FUNC, W218X_GPIO_FUNC2_GPIO16_FUNC_PWM },
+    { "GPIO17", W218X_PWM_CNTL2, 1, W218X_GPIO_FUNC2_GPIO17_FUNC, W218X_GPIO_FUNC2_GPIO17_FUNC_PWM },
+    { "GPIO18", W218X_PWM_CNTL3, 2, W218X_GPIO_FUNC2_GPIO18_FUNC, W218X_GPIO_FUNC2_GPIO18_FUNC_PWM },
+    { "GPIO19", W218X_PWM_CNTL4, 3, W218X_GPIO_FUNC2_GPIO19_FUNC, W218X_GPIO_FUNC2_GPIO19_FUNC_PWM },
 };
 
 static bool pwm_is_routed(W218xState *s, const PwmConfig *config) {
@@ -141,8 +142,8 @@ static bool pwm_get_level(W218xState *s, int channel, uint64_t reference_clocks)
     return phase < pwm_get_duty(s, channel);
 }
 
-static uint64_t gpio_get_reference_clocks(W218xState *s) {
-    return muldiv64(tcg_device_cpu_get_access_ns(), w218x_clock_get_reference_hz(s), NANOSECONDS_PER_SECOND);
+static uint64_t gpio_get_reference_clocks(W218xState *s, int64_t time_ns) {
+    return muldiv64(time_ns, w218x_clock_get_reference_hz(s), NANOSECONDS_PER_SECOND);
 }
 
 static uint32_t gpio_get_pins(enum W218xGpioGroup group) {
@@ -229,7 +230,7 @@ static uint32_t gpio_get_driven_levels(W218xState *s, enum W218xGpioGroup group,
         levels = (levels & ~panel_pins) | (gpio_get_panel_levels(signals) & panel_pins);
         levels = gpio_apply_level_control(s, levels);
     } else if (group == W218X_GPIO_GROUP_16) {
-        uint64_t reference_clocks = gpio_get_reference_clocks(s);
+        uint64_t reference_clocks = gpio_get_reference_clocks(s, tcg_device_cpu_get_access_ns());
 
         for (int i = 0; i < PWM_CHANNELS; i++) {
             if (pwm_is_routed(s, &PWM_CONFIGS[i]))
@@ -270,6 +271,23 @@ bool w218x_gpio_get_input(W218xState *s, uint32_t gpio) {
     return (gpio_get_inputs(s, group, &signals) & BIT(gpio - GROUP_CONFIGS[group].first_pin)) != 0;
 }
 
+int w218x_gpio_get_waveform_level(PinLevelSource *source, const char *line, int _n, int64_t now_ns) {
+    W218xState *s = W218X(source);
+
+    for (int i = 0; i < PWM_CHANNELS; i++) {
+        const PwmConfig *config = &PWM_CONFIGS[i];
+
+        if (!g_str_equal(line, config->line))
+            continue;
+        if (!(gpio_get_outputs(s, W218X_GPIO_GROUP_16) & BIT(config->pin)) || !pwm_is_routed(s, config))
+            return -1;
+
+        uint32_t level = pwm_get_level(s, i, gpio_get_reference_clocks(s, now_ns)) ? BIT(config->pin) : 0;
+        return extract32(w218x_flash_override_levels(s, W218X_GPIO_GROUP_16, level), config->pin, 1);
+    }
+    return -1;
+}
+
 /*
  * Measured on a W2182: the status follows a rise of the input level xor POL, whatever changed it: the pin, its receiver
  * or HW_INT.
@@ -303,7 +321,7 @@ static void gpio_update_interrupts(W218xState *s) {
 
 /* Only a PWM channel that drives a connected pin needs an event per edge. */
 static void gpio_schedule_pwm_edge(W218xState *s) {
-    uint64_t reference_clocks = gpio_get_reference_clocks(s);
+    uint64_t reference_clocks = gpio_get_reference_clocks(s, tcg_device_cpu_get_access_ns());
     uint32_t outputs = gpio_get_outputs(s, W218X_GPIO_GROUP_16);
     uint64_t next_edge = UINT64_MAX;
 

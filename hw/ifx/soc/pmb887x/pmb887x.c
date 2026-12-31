@@ -318,8 +318,8 @@ static void soc_attach_pads(Pmb887xSoc *p, DeviceState *gpio) {
     for (size_t i = 0; i < p->chip->pads_count; i++) {
         g_autofree char *pad_name = g_strdup_printf("pad[%zu]", i);
         g_autofree char *net_name = g_strdup_printf("PIN%zu", i);
-        DeviceState *pad = DEVICE(object_resolve_path_component(OBJECT(gpio), pad_name));
-        pin_net_attach(pin_net_list_find(p->nets, net_name), pad, PIN_PAD_LINE, 0, &error_fatal);
+        PinPad *pad = PIN_PAD(object_resolve_path_component(OBJECT(gpio), pad_name));
+        pin_pad_attach(pad, pin_net_list_find(p->nets, net_name), &error_fatal);
     }
 }
 

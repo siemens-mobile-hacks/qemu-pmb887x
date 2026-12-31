@@ -20,6 +20,7 @@ struct PinNetMember {
     int n;
     Clock *clock;
     bool clock_output;
+    PinLevelSource *level_source;
 };
 
 struct PinNet {
@@ -285,6 +286,8 @@ bool pin_net_attach(PinNet *net, DeviceState *dev, const char *line, int n, Erro
     }
     if (supply && !pin_net_attach_supply(net, supply, errp))
         return false;
+    if (has_output && object_dynamic_cast(OBJECT(dev), TYPE_PIN_LEVEL_SOURCE))
+        member.level_source = PIN_LEVEL_SOURCE(dev);
     member.line = g_strdup(line);
     g_array_append_val(net->members, member);
     if (is_switch_line) {
@@ -317,6 +320,20 @@ void pin_net_pull_to(PinNet *net, PinNet *supply) {
 
 int pin_net_get_level(PinNet *net) {
     return net->level;
+}
+
+int pin_net_get_waveform_level(PinNet *net, int64_t now_ns) {
+    for (guint i = 0; i < net->members->len; i++) {
+        PinNetMember *member = &g_array_index(net->members, PinNetMember, i);
+
+        if (!member->level_source)
+            continue;
+        PinLevelSourceClass *klass = PIN_LEVEL_SOURCE_GET_CLASS(member->level_source);
+        int level = klass->get_level(member->level_source, member->line, member->n, now_ns);
+        if (level >= 0)
+            return level;
+    }
+    return -1;
 }
 
 void pin_net_add_notifier(PinNet *net, Notifier *notifier) {
@@ -634,6 +651,11 @@ static const TypeInfo pin_net_types[] = {
         .name = TYPE_PIN_LOGIC,
         .parent = TYPE_INTERFACE,
         .class_size = sizeof(PinLogicClass),
+    },
+    {
+        .name = TYPE_PIN_LEVEL_SOURCE,
+        .parent = TYPE_INTERFACE,
+        .class_size = sizeof(PinLevelSourceClass),
     },
     {
         .name = TYPE_PIN_NET,

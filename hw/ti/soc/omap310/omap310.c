@@ -294,7 +294,7 @@ static void soc_connect_pads(Omap310Soc *p) {
             pin_pad_add_function(pad, fn->mode, soc_get_device(p, fn->module), fn->line, 0, fn->directions,
                 fn->idle_level, &error_fatal);
         }
-        pin_net_attach(pin_net_list_find(p->nets, chip_pad->name), DEVICE(pad), PIN_PAD_LINE, 0, &error_fatal);
+        pin_pad_attach(pad, pin_net_list_find(p->nets, chip_pad->name), &error_fatal);
     }
 }
 

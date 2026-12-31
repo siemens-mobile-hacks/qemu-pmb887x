@@ -301,8 +301,7 @@ static void soc_connect_pads(C166Soc *soc) {
     for (size_t i = 0; i < chip->pads_count; i++) {
         const char *name = chip->pads[i].name;
 
-        pin_net_attach(pin_net_list_find(soc->nets, name), DEVICE(soc_get_pad(soc, name)), PIN_PAD_LINE, 0,
-            &error_fatal);
+        pin_pad_attach(soc_get_pad(soc, name), pin_net_list_find(soc->nets, name), &error_fatal);
     }
 }
 

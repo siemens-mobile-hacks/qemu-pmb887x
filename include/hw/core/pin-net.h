@@ -73,6 +73,29 @@ struct PinLogicClass {
     bool (*get_output)(PinLogic *logic, const char *line, PinLogicGetInput *get_input, void *opaque);
 };
 
+/*
+ * A device whose output line carries a waveform, without an event per edge or
+ * with events that a timer delivers late, reports the line level at a virtual
+ * time. A pad driven by such a line, directly or through its net, reads that
+ * level instead of the net level. The same holds for a pad that is not driven
+ * and whose selected input line receives such a waveform.
+ */
+#define TYPE_PIN_LEVEL_SOURCE "pin-level-source"
+
+typedef struct PinLevelSource PinLevelSource;
+typedef struct PinLevelSourceClass PinLevelSourceClass;
+
+DECLARE_CLASS_CHECKERS(PinLevelSourceClass, PIN_LEVEL_SOURCE, TYPE_PIN_LEVEL_SOURCE)
+#define PIN_LEVEL_SOURCE(obj) INTERFACE_CHECK(PinLevelSource, (obj), TYPE_PIN_LEVEL_SOURCE)
+
+struct PinLevelSourceClass {
+    InterfaceClass parent_class;
+    /* Returns -1 when @line[@n] is an ordinary output. */
+    int (*get_level)(PinLevelSource *source, const char *line, int n, int64_t now_ns);
+    /* Optional. Returns -1 when no waveform reaches the input @line[@n]. */
+    int (*get_input_level)(PinLevelSource *source, const char *line, int n, int64_t now_ns);
+};
+
 /**
  * pin_switch_init_lines: give @dev the lines @prefix0 to @prefix<@count - 1>
  * that only its switches connect, such as the wires of a key matrix.
@@ -201,6 +224,14 @@ void pin_net_pull_to(PinNet *net, PinNet *supply);
  * pin_net_get_level: the level of @net, -1 while it never had one.
  */
 int pin_net_get_level(PinNet *net);
+
+/**
+ * pin_net_get_waveform_level: the level that a pin level source attached to
+ * @net reports for @now_ns, -1 while no waveform drives the net.
+ *
+ * A waveform is the only strong driver of its net.
+ */
+int pin_net_get_waveform_level(PinNet *net, int64_t now_ns);
 
 /**
  * pin_net_add_notifier: call @notifier with @net after every level change.
