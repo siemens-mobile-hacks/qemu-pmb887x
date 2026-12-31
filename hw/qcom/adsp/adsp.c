@@ -3,6 +3,7 @@
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/qcom/adie.h"
+#include "hw/qcom/gsm-core.h"
 #include "qapi/error.h"
 #include "qemu/bswap.h"
 #include "qemu/units.h"
@@ -119,6 +120,13 @@ static const MemoryRegionOps adsp_io_ops = {
     },
 };
 
+static void adsp_handle_vfr(void *opaque, int _id, int level) {
+    QcomAdsp *p = opaque;
+
+    if (level && clock_is_enabled(p->clock))
+        adsp_firmware_handle_vfr(p->firmware, qcom_gsm_core_get_vfr_ns(p->gsm_core));
+}
+
 static void adsp_handle_clock(void *opaque, ClockEvent _event) {
     QcomAdsp *p = opaque;
 
@@ -133,6 +141,7 @@ static void adsp_init(Object *obj) {
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
     for (size_t i = 0; i < ARRAY_SIZE(p->irqs); i++)
         sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irqs[i]);
+    qdev_init_gpio_in_named(DEVICE(obj), adsp_handle_vfr, "VFR", 1);
     p->clock = qdev_init_clock_in(DEVICE(obj), "ADSP_CLK", adsp_handle_clock, p, ClockUpdate);
     p->firmware = adsp_firmware_new(p);
 }
@@ -142,6 +151,10 @@ static void adsp_realize(DeviceState *dev, Error **errp) {
 
     if (!p->adie) {
         error_setg(errp, "link property 'adie' is not set");
+        return;
+    }
+    if (!p->gsm_core) {
+        error_setg(errp, "link property 'gsm-core' is not set");
         return;
     }
     debug_channel_init_device_regs(&p->dbg, dev, &qcom_adsp_debug_regs);
@@ -170,6 +183,7 @@ static void adsp_reset(DeviceState *dev) {
 
 static const Property adsp_properties[] = {
     DEFINE_PROP_LINK("adie", QcomAdsp, adie, TYPE_QCOM_ADIE, DeviceState *),
+    DEFINE_PROP_LINK("gsm-core", QcomAdsp, gsm_core, TYPE_QCOM_GSM_CORE, DeviceState *),
 };
 
 static void adsp_class_init(ObjectClass *klass, const void *_data) {

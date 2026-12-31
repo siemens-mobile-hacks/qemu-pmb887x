@@ -4,6 +4,7 @@
 #include <math.h>
 
 #include "hw/analog/analog-wire.h"
+#include "hw/audio/audio-input.h"
 #include "hw/audio/audio-router.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/sysbus.h"
@@ -27,10 +28,19 @@ OBJECT_DECLARE_SIMPLE_TYPE(QcomAdie, QCOM_ADIE)
 #define CODEC_DAC_INPUT 0
 #define CODEC_DAC_STREAM 0
 
+/* MICAMP2 is an external filter circuit; this is its typical gain. */
+#define CODEC_MIC_AMP2_GAIN_DB 18
+
 enum CodecOutput {
     CODEC_OUTPUT_EAR1,
     CODEC_OUTPUT_AUXO,
     CODEC_OUTPUT_COUNT,
+};
+
+enum CodecInput {
+    CODEC_INPUT_MIC1,
+    CODEC_INPUT_MIC2,
+    CODEC_INPUT_COUNT,
 };
 
 struct QcomAdie {
@@ -50,6 +60,9 @@ struct QcomAdie {
     uint8_t codec[ADIE_REGS];
     AudioLineBus *outputs[CODEC_OUTPUT_COUNT];
     AudioRouter router;
+    AudioInputBus *inputs[CODEC_INPUT_COUNT];
+    AudioInputBus *captured_input;
+    uint32_t capture_hz;
 };
 
 static const char *const HKADC_INPUT_NAMES[HKADC_EXTERNAL_INPUTS] = {
@@ -158,6 +171,45 @@ static void codec_update_outputs(QcomAdie *p) {
     audio_router_update(&p->router);
 }
 
+static AudioInputBus *codec_get_selected_input(QcomAdie *p) {
+    switch (p->codec[ADIE_CODEC_C1] & ADIE_CODEC_C1_MICSEL) {
+        case ADIE_CODEC_C1_MICSEL_MIC1:
+            return p->inputs[CODEC_INPUT_MIC1];
+        case ADIE_CODEC_C1_MICSEL_MIC2:
+            return p->inputs[CODEC_INPUT_MIC2];
+        default:
+            return NULL;
+    }
+}
+
+static void codec_update_capture(QcomAdie *p) {
+    AudioInputBus *input = p->capture_hz ? codec_get_selected_input(p) : NULL;
+
+    if (input == p->captured_input)
+        return;
+    if (p->captured_input)
+        audio_input_stop(p->captured_input);
+    p->captured_input = input;
+    if (input)
+        audio_input_start(input, p->capture_hz);
+}
+
+static int codec_get_capture_gain_db(QcomAdie *p) {
+    switch (p->codec[ADIE_CODEC_C1] & ADIE_CODEC_C1_MIC_AMP1_GAIN) {
+        case ADIE_CODEC_C1_MIC_AMP1_GAIN_MINUS_2DB:
+            return CODEC_MIC_AMP2_GAIN_DB - 2;
+        case ADIE_CODEC_C1_MIC_AMP1_GAIN_PLUS_6DB:
+            return CODEC_MIC_AMP2_GAIN_DB + 6;
+        case ADIE_CODEC_C1_MIC_AMP1_GAIN_PLUS_8DB:
+            return CODEC_MIC_AMP2_GAIN_DB + 8;
+        case ADIE_CODEC_C1_MIC_AMP1_GAIN_PLUS_16DB:
+            return CODEC_MIC_AMP2_GAIN_DB + 16;
+        default:
+            DEBUG_UNIMP(&p->dbg, "microphone gain in CODEC_C1 = %02X\n", p->codec[ADIE_CODEC_C1]);
+            return CODEC_MIC_AMP2_GAIN_DB;
+    }
+}
+
 void qcom_adie_start_playback(DeviceState *dev, const AudioLineFormat *format) {
     audio_router_start(&QCOM_ADIE(dev)->router, CODEC_DAC_INPUT, CODEC_DAC_STREAM, format);
 }
@@ -168,6 +220,34 @@ void qcom_adie_stop_playback(DeviceState *dev) {
 
 void qcom_adie_write_playback(DeviceState *dev, const int16_t *frames, size_t frame_count) {
     audio_router_write(&QCOM_ADIE(dev)->router, CODEC_DAC_INPUT, CODEC_DAC_STREAM, frames, frame_count);
+}
+
+void qcom_adie_start_capture(DeviceState *dev, uint32_t sample_rate_hz) {
+    QcomAdie *p = QCOM_ADIE(dev);
+
+    p->capture_hz = sample_rate_hz;
+    codec_update_capture(p);
+}
+
+void qcom_adie_stop_capture(DeviceState *dev) {
+    QcomAdie *p = QCOM_ADIE(dev);
+
+    p->capture_hz = 0;
+    codec_update_capture(p);
+}
+
+void qcom_adie_read_capture(DeviceState *dev, int16_t *frames, size_t frame_count) {
+    QcomAdie *p = QCOM_ADIE(dev);
+
+    if (!p->captured_input) {
+        memset(frames, 0, frame_count * sizeof(frames[0]));
+        return;
+    }
+    audio_input_read(p->captured_input, frames, frame_count);
+
+    float gain = powf(10.0f, codec_get_capture_gain_db(p) / 20.0f);
+    for (size_t i = 0; i < frame_count; i++)
+        frames[i] = CLAMP(lrintf(frames[i] * gain), INT16_MIN, INT16_MAX);
 }
 
 static uint8_t adie_get_reg(QcomAdie *p, uint8_t reg) {
@@ -217,6 +297,10 @@ static void adie_write(SbiSlave *slave, uint8_t reg, uint8_t value, int64_t end_
         case ADIE_HKADC_DATA:
         case ADIE_HKADC_STATUS:
             break;
+        case ADIE_CODEC_C1:
+            p->codec[reg] = value;
+            codec_update_capture(p);
+            break;
         case ADIE_CODEC_OUTPUT:
             p->codec[reg] = value;
             codec_update_outputs(p);
@@ -241,6 +325,10 @@ static void adie_init(Object *obj) {
     audio_line_bus_add_pins(p->outputs[CODEC_OUTPUT_EAR1], "EAR1OP", "EAR1ON");
     audio_line_bus_add_pins(p->outputs[CODEC_OUTPUT_AUXO], "AUXOP_AUXOL", "AUXON_AUXOR");
     audio_router_init(&p->router, p->outputs, CODEC_OUTPUT_COUNT, CODEC_DAC_INPUT + 1, &p->dbg);
+    p->inputs[CODEC_INPUT_MIC1] = audio_input_bus_init(dev, "MIC1");
+    p->inputs[CODEC_INPUT_MIC2] = audio_input_bus_init(dev, "MIC2");
+    audio_input_bus_add_pins(p->inputs[CODEC_INPUT_MIC1], "MIC1P", "MIC1N");
+    audio_input_bus_add_pins(p->inputs[CODEC_INPUT_MIC2], "MIC2P", "MIC2N");
     p->hkadc_clock = qdev_init_clock_in(dev, "HKADC_CLK", hkadc_handle_clock, p, ClockUpdate);
 }
 
@@ -263,6 +351,7 @@ static void adie_reset(DeviceState *dev) {
     p->hkadc_setup = 0;
     memset(p->codec, 0, sizeof(p->codec));
     codec_update_outputs(p);
+    codec_update_capture(p);
 }
 
 static void adie_class_init(ObjectClass *klass, const void *_data) {

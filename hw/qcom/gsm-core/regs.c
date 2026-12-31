@@ -18,6 +18,10 @@ static const DebugRegField gsm_core_gsm_time_tc_adj_cmd_fields[] = {
     {"EN",  GSM_CORE_GSM_TIME_TC_ADJ_CMD_EN,    GSM_CORE_GSM_TIME_TC_ADJ_CMD_EN_SHIFT,  NULL,   0},
 };
 
+static const DebugRegField gsm_core_vfr_irq_align_cmd_fields[] = {
+    {"VFR_IRQ_FRAME_ALIGN", GSM_CORE_VFR_IRQ_ALIGN_CMD_VFR_IRQ_FRAME_ALIGN, GSM_CORE_VFR_IRQ_ALIGN_CMD_VFR_IRQ_FRAME_ALIGN_SHIFT,   NULL,   0},
+};
+
 static const DebugRegField gsm_core_go_to_sleep_cmd_fields[] = {
     {"GEN_GO_TO_SLEEP", GSM_CORE_GO_TO_SLEEP_CMD_GEN_GO_TO_SLEEP,   GSM_CORE_GO_TO_SLEEP_CMD_GEN_GO_TO_SLEEP_SHIFT, NULL,   0},
 };
@@ -76,6 +80,7 @@ static const DebugReg gsm_core_regs[] = {
     {"MICRO_GSM_TIME_RD",   GSM_CORE_MICRO_GSM_TIME_RD,     gsm_core_micro_gsm_time_rd_fields,      ARRAY_SIZE(gsm_core_micro_gsm_time_rd_fields)},
     {"MICRO_IRQ_CONFIG_RW", GSM_CORE_MICRO_IRQ_CONFIG_RW,   gsm_core_micro_irq_config_rw_fields,    ARRAY_SIZE(gsm_core_micro_irq_config_rw_fields)},
     {"GSM_TIME_TC_ADJ_CMD", GSM_CORE_GSM_TIME_TC_ADJ_CMD,   gsm_core_gsm_time_tc_adj_cmd_fields,    ARRAY_SIZE(gsm_core_gsm_time_tc_adj_cmd_fields)},
+    {"VFR_IRQ_ALIGN_CMD",   GSM_CORE_VFR_IRQ_ALIGN_CMD,     gsm_core_vfr_irq_align_cmd_fields,      ARRAY_SIZE(gsm_core_vfr_irq_align_cmd_fields)},
     {"GO_TO_SLEEP_CMD",     GSM_CORE_GO_TO_SLEEP_CMD,       gsm_core_go_to_sleep_cmd_fields,        ARRAY_SIZE(gsm_core_go_to_sleep_cmd_fields)},
     {"MICRO_RESET",         GSM_CORE_MICRO_RESET,           gsm_core_micro_reset_fields,            ARRAY_SIZE(gsm_core_micro_reset_fields)},
     {"A5_CTL",              GSM_CORE_A5_CTL,                gsm_core_a5_ctl_fields,                 ARRAY_SIZE(gsm_core_a5_ctl_fields)},

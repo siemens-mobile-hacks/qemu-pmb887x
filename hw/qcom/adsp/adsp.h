@@ -35,6 +35,7 @@ struct QcomAdsp {
     Clock *clock;
     qemu_irq irqs[ADSP_IRQ_COUNT];
     DeviceState *adie;
+    DeviceState *gsm_core;
     uint32_t reset;
     AdspFirmware *firmware;
 };

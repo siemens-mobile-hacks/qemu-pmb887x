@@ -39,6 +39,11 @@ void adsp_tone_generate(AdspTone *tone, int16_t *samples, size_t count) {
     tone->remaining_samples -= active_count;
 }
 
+void adsp_mix(int16_t *samples, const int16_t *added, size_t count, uint16_t volume) {
+    for (size_t i = 0; i < count; i++)
+        samples[i] = CLAMP(samples[i] + added[i] * volume / ADSP_UNITY_VOLUME, INT16_MIN, INT16_MAX);
+}
+
 void adsp_scale(int16_t *samples, size_t count, uint16_t volume) {
     for (size_t i = 0; i < count; i++)
         samples[i] = CLAMP(samples[i] * volume / ADSP_UNITY_VOLUME, INT16_MIN, INT16_MAX);

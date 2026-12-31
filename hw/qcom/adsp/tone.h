@@ -19,4 +19,6 @@ void adsp_tone_stop(AdspTone *tone);
 /* Writes silence when no tone plays. */
 void adsp_tone_generate(AdspTone *tone, int16_t *samples, size_t count);
 
+/* Adds @added to @samples with @volume. */
+void adsp_mix(int16_t *samples, const int16_t *added, size_t count, uint16_t volume);
 void adsp_scale(int16_t *samples, size_t count, uint16_t volume);

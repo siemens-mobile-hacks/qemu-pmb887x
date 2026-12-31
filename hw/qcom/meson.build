@@ -7,6 +7,7 @@ arm_common_ss.add(when: 'CONFIG_MSM6250_SOC', if_true: files(
   'adsp/firmware.c',
   'adsp/regs.c',
   'adsp/tone.c',
+  'adsp/vocoder.c',
   'clk/clk.c',
   'clk/regs.c',
   'ebi/ebi.c',

@@ -18,4 +18,6 @@ void adsp_firmware_start(AdspFirmware *fw);
 void adsp_firmware_pause(AdspFirmware *fw);
 void adsp_firmware_resume(AdspFirmware *fw);
 
+/* The frame reference of the modem at @vfr_ns of the virtual clock, every 20 ms. */
+void adsp_firmware_handle_vfr(AdspFirmware *fw, int64_t vfr_ns);
 void adsp_firmware_handle_command_interrupt(AdspFirmware *fw);

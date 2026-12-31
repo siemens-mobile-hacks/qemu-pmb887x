@@ -23,7 +23,8 @@ enum AdspCommand {
     ADSP_COMMAND_NONE = 0x0000,
     ADSP_COMMAND_RESTART = 0x0002,
     ADSP_COMMAND_STOP_VOCODER = 0x0007,
-    ADSP_COMMAND_START_VOCODER = 0x0101,
+    ADSP_COMMAND_START_VOCODER = 0x0100,
+    ADSP_COMMAND_SET_VOCODER_TIMING = 0x0101,
     ADSP_COMMAND_CONFIGURE_CODEC = 0x0301,
     ADSP_COMMAND_PLAY_TONE = 0x0302,
 };
@@ -152,10 +153,14 @@ static void firmware_configure_codec(AdspFirmware *fw) {
 static void firmware_execute_voice_command(AdspFirmware *fw, uint16_t command, const uint16_t *params) {
     switch (command) {
         case ADSP_COMMAND_STOP_VOCODER:
+            adsp_voice_stop_vocoder(fw->voice);
             firmware_set_state(fw, ADSP_STATE_STANDBY);
             break;
         case ADSP_COMMAND_START_VOCODER:
-            DEBUG_UNIMP(&fw->dsp->dbg, "vocoder\n");
+            adsp_voice_start_vocoder(fw->voice, params);
+            break;
+        case ADSP_COMMAND_SET_VOCODER_TIMING:
+            adsp_voice_set_timing(fw->voice, params);
             firmware_set_state(fw, ADSP_STATE_VOCODER);
             break;
         case ADSP_COMMAND_PLAY_TONE:
@@ -181,6 +186,7 @@ static void firmware_execute_command(AdspFirmware *fw) {
     if (fw->program->type == ADSP_PROGRAM_JPEG_DECODER) {
         adsp_jpeg_decoder_execute_command(fw->jpeg_decoder, command, params);
     } else if (command == ADSP_COMMAND_RESTART) {
+        adsp_voice_stop_vocoder(fw->voice);
         adsp_voice_stop(fw->voice);
         firmware_set_state(fw, ADSP_STATE_INIT);
     } else if (command == ADSP_COMMAND_CONFIGURE_CODEC) {
@@ -242,6 +248,10 @@ void adsp_firmware_resume(AdspFirmware *fw) {
     firmware_schedule(fw);
     adsp_voice_resume(fw->voice);
     adsp_jpeg_decoder_resume(fw->jpeg_decoder);
+}
+
+void adsp_firmware_handle_vfr(AdspFirmware *fw, int64_t vfr_ns) {
+    adsp_voice_handle_vfr(fw->voice, vfr_ns);
 }
 
 void adsp_firmware_handle_command_interrupt(AdspFirmware *fw) {

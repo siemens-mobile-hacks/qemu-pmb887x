@@ -223,6 +223,7 @@ static qemu_irq soc_get_irq_input(Msm6250Soc *p, size_t module_index, int irq) {
 static bool soc_realize_modules(Msm6250Soc *p, Error **errp) {
     DeviceState *intc = soc_get_device(p, "INTC");
     DeviceState *mdsp = soc_get_device(p, "MDSP");
+    DeviceState *adsp = soc_get_device(p, "ADSP");
     DeviceState *gsm_core = soc_get_device(p, "GSM_CORE");
     BusState *sbi_bus = qdev_get_child_bus(soc_get_device(p, "SBI"), "SBI");
 
@@ -230,10 +231,12 @@ static bool soc_realize_modules(Msm6250Soc *p, Error **errp) {
     object_property_set_link(OBJECT(soc_get_device(p, "STMR")), "gsm-core", OBJECT(gsm_core), &error_abort);
     object_property_set_link(OBJECT(mdsp), "sbi", OBJECT(sbi_bus), &error_abort);
     qdev_bus_port_bind(p->adie, "SBI", sbi_bus, &error_abort);
-    object_property_set_link(OBJECT(soc_get_device(p, "ADSP")), "adie", OBJECT(p->adie), &error_abort);
+    object_property_set_link(OBJECT(adsp), "adie", OBJECT(p->adie), &error_abort);
+    object_property_set_link(OBJECT(adsp), "gsm-core", OBJECT(gsm_core), &error_abort);
     object_property_set_link(OBJECT(mdsp), "stmr", OBJECT(soc_get_device(p, "STMR")), &error_abort);
     object_property_set_link(OBJECT(mdsp), "gsm-core", OBJECT(gsm_core), &error_abort);
     qdev_connect_gpio_out_named(gsm_core, "PP_FRAME", 0, qdev_get_gpio_in_named(mdsp, "GSM_FRAME", 0));
+    qdev_connect_gpio_out_named(gsm_core, "VFR", 0, qdev_get_gpio_in_named(adsp, "VFR", 0));
     object_property_set_link(OBJECT(soc_get_device(p, "SLEEP")), "gsm-core", OBJECT(gsm_core), &error_abort);
     qdev_connect_gpio_out_named(gsm_core, "ASLEEP", 0,
         qdev_get_gpio_in_named(soc_get_device(p, "SLEEP"), "GSM_ASLEEP", 0));

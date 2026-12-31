@@ -19,6 +19,9 @@ uint32_t qcom_gsm_core_get_time(DeviceState *dev, int64_t time_ns);
 /* The time on the virtual clock when the present frame has started. Only valid during the pulse of PP_FRAME. */
 int64_t qcom_gsm_core_get_frame_start_ns(DeviceState *dev);
 
+/* The time on the virtual clock of the last vocoder frame reference. Only valid during the pulse of VFR. */
+int64_t qcom_gsm_core_get_vfr_ns(DeviceState *dev);
+
 /* The time on the virtual clock when the sleep has stopped the time counter. Only valid during the pulse of ASLEEP. */
 int64_t qcom_gsm_core_get_sleep_start_ns(DeviceState *dev);
 
