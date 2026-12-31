@@ -184,6 +184,7 @@ static void soc_connect_clocks(Msm6250Soc *p) {
     qdev_connect_clock_in(p->adie, "HKADC_CLK", qdev_get_clock_out(clk, "HKADC_CLK"));
     qdev_connect_clock_in(soc_get_device(p, "TIMETICK"), "SLEEP_XTAL", p->sleep_xtal);
     qdev_connect_clock_in(soc_get_device(p, "SLEEP"), "SLEEP_XTAL", p->sleep_xtal);
+    qdev_connect_clock_in(soc_get_device(p, "SLEEP"), "GSM_CLK", qdev_get_clock_out(clk, "GSM_CLK"));
 }
 
 /* Modules that share a line of INTC reach it through an OR gate. */
@@ -231,6 +232,9 @@ static bool soc_realize_modules(Msm6250Soc *p, Error **errp) {
     object_property_set_link(OBJECT(mdsp), "stmr", OBJECT(soc_get_device(p, "STMR")), &error_abort);
     object_property_set_link(OBJECT(mdsp), "gsm-core", OBJECT(gsm_core), &error_abort);
     qdev_connect_gpio_out_named(gsm_core, "PP_FRAME", 0, qdev_get_gpio_in_named(mdsp, "GSM_FRAME", 0));
+    object_property_set_link(OBJECT(soc_get_device(p, "SLEEP")), "gsm-core", OBJECT(gsm_core), &error_abort);
+    qdev_connect_gpio_out_named(gsm_core, "ASLEEP", 0,
+        qdev_get_gpio_in_named(soc_get_device(p, "SLEEP"), "GSM_ASLEEP", 0));
     soc_configure_gpio(p, "GPIO1");
     soc_configure_gpio(p, "GPIO2");
     qdev_prop_set_bit(soc_get_device(p, "UART2"), "has-usim", true);

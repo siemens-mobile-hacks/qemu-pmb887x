@@ -32,6 +32,8 @@
 
 /* Writing 1 starts the sleep */
 #define GSM_CORE_GO_TO_SLEEP_CMD                        0x18
+#define GSM_CORE_GO_TO_SLEEP_CMD_GEN_GO_TO_SLEEP        (1 << 0)             // The time stops at the end of the frame and the sleep controller starts
+#define GSM_CORE_GO_TO_SLEEP_CMD_GEN_GO_TO_SLEEP_SHIFT  0
 
 /* Resets the parts of the core by their clock, 1 holds the reset */
 #define GSM_CORE_MICRO_RESET                            0x1C

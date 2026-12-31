@@ -34,10 +34,14 @@ struct QcomGsmCore {
     QEMUTimer *timer;
     qemu_irq irq;
     qemu_irq pp_frame;
+    qemu_irq asleep;
 
     uint32_t hz;
     int64_t base_ns;
     uint64_t base_clocks;
+    bool is_sleep_pending;
+    bool is_asleep;
+    int64_t sleep_start_ns;
 
     uint64_t frame_start;
     uint32_t frame_length;
@@ -106,7 +110,7 @@ static void gsm_core_schedule(QcomGsmCore *p, uint64_t now) {
     bool is_enabled = p->irq_config & GSM_CORE_MICRO_IRQ_CONFIG_RW_EN;
 
     p->irq_clocks = is_enabled ? gsm_core_find_match(p, now) : GSM_NO_IRQ;
-    if (!p->hz) {
+    if (!p->hz || p->is_asleep) {
         timer_del(p->timer);
         return;
     }
@@ -132,12 +136,30 @@ static bool gsm_core_advance_frame(QcomGsmCore *p, uint64_t now) {
 static uint64_t gsm_core_ns_to_clocks(QcomGsmCore *p, int64_t time_ns) {
     int64_t elapsed_ns = MAX(time_ns - p->base_ns, 0);
 
+    if (p->is_asleep)
+        return p->base_clocks;
     return p->base_clocks + muldiv64(elapsed_ns, p->hz, NANOSECONDS_PER_SECOND);
+}
+
+/* The time stops at the last clock of the frame. The next frame and its events start with the wake-up. */
+static uint64_t gsm_core_fall_asleep(QcomGsmCore *p) {
+    uint64_t frame_end = p->frame_start + p->frame_length;
+
+    p->sleep_start_ns = gsm_core_clocks_to_ns(p, frame_end);
+    p->base_clocks = frame_end - 1;
+    p->is_sleep_pending = false;
+    p->is_asleep = true;
+    timer_del(p->timer);
+    qemu_irq_pulse(p->asleep);
+    return p->base_clocks;
 }
 
 /* Brings the frame and its events up to the present time, which it returns in clocks. */
 static uint64_t gsm_core_update(QcomGsmCore *p) {
     uint64_t now = gsm_core_ns_to_clocks(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+
+    if (p->is_sleep_pending && now >= p->frame_start + p->frame_length)
+        now = gsm_core_fall_asleep(p);
 
     bool is_new_frame = gsm_core_advance_frame(p, now);
     bool is_irq = now >= p->irq_clocks;
@@ -180,6 +202,22 @@ int64_t qcom_gsm_core_get_frame_start_ns(DeviceState *dev) {
     QcomGsmCore *p = QCOM_GSM_CORE(dev);
 
     return gsm_core_clocks_to_ns(p, p->frame_start);
+}
+
+int64_t qcom_gsm_core_get_sleep_start_ns(DeviceState *dev) {
+    return QCOM_GSM_CORE(dev)->sleep_start_ns;
+}
+
+void qcom_gsm_core_wake_up(DeviceState *dev, int64_t time_ns) {
+    QcomGsmCore *p = QCOM_GSM_CORE(dev);
+
+    if (!p->is_asleep)
+        return;
+    p->is_asleep = false;
+    p->base_ns = time_ns;
+    if (p->hz)
+        p->base_clocks = p->frame_start + p->frame_length;
+    gsm_core_update(p);
 }
 
 const QcomA5Keystream *qcom_gsm_core_get_a5_keystream(DeviceState *dev) {
@@ -260,6 +298,8 @@ static void gsm_core_restart_time(QcomGsmCore *p) {
     p->frame_length = GSM_CLOCKS_PER_FRAME;
     p->previous_frame_length = GSM_CLOCKS_PER_FRAME;
     p->is_odd_frame = false;
+    p->is_sleep_pending = false;
+    p->is_asleep = false;
     gsm_core_schedule(p, 0);
 }
 
@@ -325,7 +365,8 @@ static void gsm_core_io_write(void *opaque, hwaddr addr, uint64_t value, unsigne
             gsm_core_adjust_frame(p, value);
             break;
         case GSM_CORE_GO_TO_SLEEP_CMD:
-            DEBUG_UNIMP(&p->dbg, "sleep\n");
+            gsm_core_update(p);
+            p->is_sleep_pending = value & GSM_CORE_GO_TO_SLEEP_CMD_GEN_GO_TO_SLEEP;
             break;
         case GSM_CORE_MICRO_RESET:
             gsm_core_set_reset(p, value);
@@ -386,6 +427,7 @@ static void gsm_core_init(Object *obj) {
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
     sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq);
     qdev_init_gpio_out_named(DEVICE(obj), &p->pp_frame, "PP_FRAME", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->asleep, "ASLEEP", 1);
     p->clock = qdev_init_clock_in(DEVICE(obj), "GSM_CLK", gsm_core_handle_clock, p, ClockUpdate);
     p->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gsm_core_handle_timer, p);
 }
