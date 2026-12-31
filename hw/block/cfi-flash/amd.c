@@ -381,7 +381,7 @@ static uint16_t cfi_amd_read_autoselect(CFIAmdPart *ap, uint32_t offset) {
 }
 
 static bool cfi_amd_secsi_find(CFIFlashState *flash, uint32_t offset, uint16_t **otp_data, uint32_t *data_index) {
-    uint32_t index = offset >> 1;
+    uint32_t index = (offset >> 1) & CFI_INDEX_MASK;
 
     if (index >= flash->otp0.addr && index < flash->otp0.addr + flash->otp0.size / 2) {
         *otp_data = flash->otp0_data;
