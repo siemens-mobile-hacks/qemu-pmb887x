@@ -575,6 +575,14 @@ void ifx_capcom_kernel_update(IfxCapcomKernel *p) {
     capcom_state_update(p);
 }
 
+static bool capcom_timer_counts_t6(const IfxCapcomKernel *p, unsigned timer_index) {
+    uint32_t control = p->t01con >> (timer_index * 8);
+    uint32_t input = control & CAPCOM_T01CON_T0I;
+
+    return (control & CAPCOM_T01CON_T0M) && (control & CAPCOM_T01CON_T0R) &&
+        input == CAPCOM_T01CON_T0I_OVERFLOW_UNDERFLOW;
+}
+
 uint32_t ifx_capcom_kernel_read(IfxCapcomKernel *p, uint32_t offset) {
     switch (offset) {
         case CAPCOM_PISEL:
@@ -682,12 +690,16 @@ void ifx_capcom_kernel_write(IfxCapcomKernel *p, uint32_t offset, uint32_t value
             break;
         case CAPCOM_T0:
             p->timers[0].value = value & 0xFFFF;
+            if (p->compares_timer_writes)
+                capcom_timer_event(p, 0, false);
             break;
         case CAPCOM_T0REL:
             p->timers[0].reload = value & 0xFFFF;
             break;
         case CAPCOM_T1:
             p->timers[1].value = value & 0xFFFF;
+            if (p->compares_timer_writes)
+                capcom_timer_event(p, 1, false);
             break;
         case CAPCOM_T1REL:
             p->timers[1].reload = value & 0xFFFF;
@@ -769,6 +781,20 @@ static void capcom_input_t1in_handler(void *opaque, int _id, int level) {
     capcom_input_set(opaque, CAPCOM_INPUT_T1IN, level);
 }
 
+static void capcom_input_t6ofl_handler(void *opaque, int _id, int level) {
+    IfxCapcomKernel *p = opaque;
+
+    if (!level || (!capcom_timer_counts_t6(p, 0) && !capcom_timer_counts_t6(p, 1)))
+        return;
+
+    capcom_sync(p);
+    for (unsigned timer_index = 0; timer_index < CAPCOM_TIMER_COUNT; timer_index++) {
+        if (capcom_timer_counts_t6(p, timer_index))
+            capcom_timer_advance(p, timer_index, 1);
+    }
+    capcom_state_update(p);
+}
+
 static const MemoryRegionOps capcom_io_ops = {
     .read = capcom_io_read,
     .write = capcom_io_write,
@@ -805,6 +831,7 @@ static void capcom_init(Object *obj) {
     qdev_init_gpio_in_named(dev, capcom_input_cc7_handler, "CC7", 1);
     qdev_init_gpio_in_named(dev, capcom_input_t0in_handler, "T0IN", 1);
     qdev_init_gpio_in_named(dev, capcom_input_t1in_handler, "T1IN", 1);
+    qdev_init_gpio_in_named(dev, capcom_input_t6ofl_handler, "T6OFL", 1);
 }
 
 void ifx_capcom_kernel_reset(IfxCapcomKernel *p) {
@@ -886,6 +913,7 @@ const VMStateDescription vmstate_ifx_capcom_kernel = {
 
 static const Property capcom_properties[] = {
     DEFINE_PROP_UINT32("revision", IfxCapcomKernel, revision, 0),
+    DEFINE_PROP_BOOL("timer-write-compare", IfxCapcomKernel, compares_timer_writes, false),
 };
 
 static void capcom_class_init(ObjectClass *klass, const void *_data) {

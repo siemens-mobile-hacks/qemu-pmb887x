@@ -280,7 +280,7 @@ static void soc_connect_wires(C166Soc *soc) {
         DeviceState *out = soc_get_module(soc, wire->out_device);
         DeviceState *in = soc_get_module(soc, wire->in_device);
 
-        qdev_connect_gpio_out_named(out, wire->out_line, wire->out_n,
+        split_irq_connect_gpio_out(out, wire->out_line, wire->out_n,
             qdev_get_gpio_in_named(in, wire->in_line, wire->in_n));
     }
 }

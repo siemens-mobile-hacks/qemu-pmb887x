@@ -44,6 +44,8 @@ struct IfxCapcomKernel {
     MemoryRegion mmio;
     DebugChannel dbg;
     uint32_t revision;
+    /* A software write of a timer compares its channels with the new value. */
+    bool compares_timer_writes;
     QEMUTimer *event_timer;
 
     PWMBus *outputs[CAPCOM_CHANNEL_COUNT];

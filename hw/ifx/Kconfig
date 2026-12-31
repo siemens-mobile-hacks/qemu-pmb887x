@@ -12,6 +12,7 @@ config IFX_AFC
 config IFX_CAPCOM
     bool
     select IFX_MOD
+    select PWM_BUS
 
 config IFX_CGU
     bool

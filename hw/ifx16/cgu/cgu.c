@@ -18,18 +18,27 @@ struct Pmb7850Cgu {
     Clock *osc;
     Clock *core;
     Clock *asc0;
+    Clock *capcom;
     Clock *gpt;
     uint16_t core_clk;
     uint16_t mod_clk;
 };
 
+static const uint8_t capcom_dividers[] = { 4, 2, 1 };
+
 /* The PLL is not modelled: the oscillator is the source of all clocks. */
 static void cgu_update(Pmb7850Cgu *p) {
     uint64_t period = CLOCK_PERIOD_FROM_HZ(p->xtal);
     uint32_t core_divider = (p->core_clk & CGU_CORE_CLK_DIV) >> CGU_CORE_CLK_DIV_SHIFT;
+    uint32_t capcom_selection = (p->mod_clk & CGU_MOD_CLK_CAPCOM) >> CGU_MOD_CLK_CAPCOM_SHIFT;
 
     if (core_divider > 1)
         qemu_log_mask(LOG_UNIMP, "%s: unknown core divider %u\n", TYPE_PMB7850_CGU, core_divider);
+    if (capcom_selection >= ARRAY_SIZE(capcom_dividers)) {
+        qemu_log_mask(LOG_UNIMP, "%s: unknown CAPCOM clock %u\n", TYPE_PMB7850_CGU, capcom_selection);
+    } else {
+        clock_update(p->capcom, period * capcom_dividers[capcom_selection]);
+    }
     clock_update(p->osc, period);
     clock_update(p->core, core_divider ? period * 2 : period);
     clock_update(p->asc0, p->mod_clk & CGU_MOD_CLK_ASC0 ? period : period * 2);
@@ -79,16 +88,18 @@ static void cgu_init(Object *obj) {
     p->osc = qdev_init_clock_out(dev, "OSC");
     p->core = qdev_init_clock_out(dev, "FCPU");
     p->asc0 = qdev_init_clock_out(dev, "FASC0");
+    p->capcom = qdev_init_clock_out(dev, "FCAPCOM");
     p->gpt = qdev_init_clock_out(dev, "FGPT");
 }
 
 static const VMStateDescription vmstate_cgu = {
     .name = TYPE_PMB7850_CGU,
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
     .fields = (const VMStateField[]) {
         VMSTATE_CLOCK(core, Pmb7850Cgu),
         VMSTATE_CLOCK(asc0, Pmb7850Cgu),
+        VMSTATE_CLOCK(capcom, Pmb7850Cgu),
         VMSTATE_CLOCK(gpt, Pmb7850Cgu),
         VMSTATE_UINT16(core_clk, Pmb7850Cgu),
         VMSTATE_UINT16(mod_clk, Pmb7850Cgu),

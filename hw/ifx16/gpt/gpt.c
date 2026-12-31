@@ -54,6 +54,7 @@ struct C166Gpt {
     Clock *clock;
     Ifx16Prescaler prescaler;
     qemu_irq irqs[GPT_IRQ_COUNT];
+    qemu_irq t6_overflow;
     GptTimer timers[GPT_TIMER_COUNT];
     uint16_t caprel;
     uint16_t pisel;
@@ -137,6 +138,8 @@ static void gpt_timer_overflow(void *opaque) {
     }
     if (index == GPT_TIMER_T6 && (timer->con & GPT_T6CON_T6SR))
         ifx16_counter_reload(&timer->counter, p->caprel);
+    if (index == GPT_TIMER_T6)
+        qemu_irq_pulse(p->t6_overflow);
     qemu_irq_pulse(p->irqs[gpt_timers[index].irq]);
 }
 
@@ -260,6 +263,7 @@ static void gpt_init(Object *obj) {
     }
     qdev_init_gpio_in_named(dev, gpt_stop, "STOP", 1);
     qdev_init_gpio_out_named(dev, p->irqs, "irq", GPT_IRQ_COUNT);
+    qdev_init_gpio_out_named(dev, &p->t6_overflow, "T6OFL", 1);
 }
 
 static const VMStateDescription vmstate_gpt_timer = {
