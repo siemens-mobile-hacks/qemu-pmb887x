@@ -6,8 +6,9 @@
 #define CFI_AMD_UNLOCK1_ADDR                    0x555
 #define CFI_AMD_UNLOCK2_ADDR                    0x2AA
 #define CFI_AMD_UNLOCK_ADDR_MASK                0xFFF
-#define CFI_AMD_PRI_1_3_UNLOCK_ADDR_MASK        0x7FF
-#define CFI_AMD_PRI_1_3_QUERY_ADDR_MASK         0x0FF
+#define CFI_AMD_QUERY_ADDR                      0x55
+#define CFI_AMD_QUERY_ADDR_MASK                 0xFF
+#define CFI_AMD_AUTOSELECT_ADDR_MASK            0x4F
 
 #define CFI_AMD_SUSPEND_MIN_NS                  500
 #define CFI_AMD_SUSPEND_MAX_NS                  6000
@@ -110,6 +111,7 @@ enum CFIAmdAutoselectWord {
     CFI_AMD_AUTOSELECT_DEVICE1              = 0x01,
     CFI_AMD_AUTOSELECT_SECTOR_PROTECTION    = 0x02,
     CFI_AMD_AUTOSELECT_INDICATOR_BITS       = 0x03,
+    CFI_AMD_AUTOSELECT_WORD4                = 0x04,
     CFI_AMD_AUTOSELECT_DEVICE2              = 0x0E,
     CFI_AMD_AUTOSELECT_DEVICE3              = 0x0F,
 };
@@ -182,7 +184,6 @@ struct CFIAmdPart {
 
 struct CFIAmdState {
     uint32_t unlock_addr_mask;
-    uint32_t query_addr_mask;
     bool erase_suspend;
     bool program_in_erase_suspend;
     bool program_suspend;
@@ -339,7 +340,7 @@ static uint16_t cfi_amd_read_status(CFIAmdPart *ap, uint32_t offset) {
 static uint16_t cfi_amd_read_autoselect(CFIAmdPart *ap, uint32_t offset) {
     CFIFlashPart *p = &ap->parent;
     CFIFlashState *flash = p->flash;
-    uint16_t index = (offset >> 1) & CFI_INDEX_MASK;
+    uint16_t index = (offset >> 1) & CFI_AMD_AUTOSELECT_ADDR_MASK;
 
     switch (index) {
         case CFI_AMD_AUTOSELECT_MANUFACTURER:
@@ -363,6 +364,9 @@ static uint16_t cfi_amd_read_autoselect(CFIAmdPart *ap, uint32_t offset) {
                 indicator |= CFI_AMD_INDICATOR_CUSTOMER_LOCKED;
             return indicator;
         }
+
+        case CFI_AMD_AUTOSELECT_WORD4:
+            return flash->chip->autoselect_word4;
 
         case CFI_AMD_AUTOSELECT_DEVICE2:
             return flash->pid[1];
@@ -1211,7 +1215,7 @@ static void cfi_amd_write(CFIFlashPart *p, uint32_t offset, uint64_t value64, ui
 
     bool query_allowed = ap->mode == CFI_AMD_MODE_READ_ARRAY || ap->mode == CFI_AMD_MODE_AUTOSELECT;
     bool query_command = command == CFI_AMD_CMD_CFI_QUERY &&
-        (((offset >> 1) ^ CFI_AMD_UNLOCK1_ADDR) & chip_state->query_addr_mask) == 0;
+        ((offset >> 1) & CFI_AMD_QUERY_ADDR_MASK) == CFI_AMD_QUERY_ADDR;
     if (query_command && query_allowed) {
         cfi_amd_set_mode(ap, CFI_AMD_MODE_CFI_QUERY);
         return;
@@ -1320,11 +1324,8 @@ static bool cfi_amd_decode_pri(CFIFlashState *flash) {
         return false;
     }
     CFIAmdState *chip_state = g_new0(CFIAmdState, 1);
-    if ((unlock_and_technology & CFI_AMD_PRI_ADDRESS_INSENSITIVE_UNLOCK) == 0) {
-        bool is_pri_1_3 = version == CFI_AMD_PRI_VERSION_1_3;
-        chip_state->unlock_addr_mask = is_pri_1_3 ? CFI_AMD_PRI_1_3_UNLOCK_ADDR_MASK : CFI_AMD_UNLOCK_ADDR_MASK;
-        chip_state->query_addr_mask = is_pri_1_3 ? CFI_AMD_PRI_1_3_QUERY_ADDR_MASK : CFI_AMD_UNLOCK_ADDR_MASK;
-    }
+    if ((unlock_and_technology & CFI_AMD_PRI_ADDRESS_INSENSITIVE_UNLOCK) == 0)
+        chip_state->unlock_addr_mask = CFI_AMD_UNLOCK_ADDR_MASK;
     chip_state->erase_suspend = erase_suspend != 0;
     chip_state->program_in_erase_suspend = erase_suspend == CFI_AMD_PRI_ERASE_SUSPEND_PROGRAM;
     chip_state->program_suspend = program_suspend != 0;
