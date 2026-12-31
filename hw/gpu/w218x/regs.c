@@ -2823,11 +2823,11 @@ static const DebugRegField w218x_mmreg_c38_fields[] = {
 };
 
 static const DebugRegField w218x_mmreg_c3c_fields[] = {
-    { "UNK0",   W218X_MMREG_C3C_UNK0,   W218X_MMREG_C3C_UNK0_SHIFT,     NULL,   0 },
-    { "UNK7",   W218X_MMREG_C3C_UNK7,   W218X_MMREG_C3C_UNK7_SHIFT,     NULL,   0 },
-    { "UNK8",   W218X_MMREG_C3C_UNK8,   W218X_MMREG_C3C_UNK8_SHIFT,     NULL,   0 },
-    { "UNK9",   W218X_MMREG_C3C_UNK9,   W218X_MMREG_C3C_UNK9_SHIFT,     NULL,   0 },
-    { "UNK10",  W218X_MMREG_C3C_UNK10,  W218X_MMREG_C3C_UNK10_SHIFT,    NULL,   0 },
+    { "UNK0",       W218X_MMREG_C3C_UNK0,       W218X_MMREG_C3C_UNK0_SHIFT,         NULL,   0 },
+    { "DCT_BYPASS", W218X_MMREG_C3C_DCT_BYPASS, W218X_MMREG_C3C_DCT_BYPASS_SHIFT,   NULL,   0 },
+    { "UNK8",       W218X_MMREG_C3C_UNK8,       W218X_MMREG_C3C_UNK8_SHIFT,         NULL,   0 },
+    { "UNK9",       W218X_MMREG_C3C_UNK9,       W218X_MMREG_C3C_UNK9_SHIFT,         NULL,   0 },
+    { "UNK10",      W218X_MMREG_C3C_UNK10,      W218X_MMREG_C3C_UNK10_SHIFT,        NULL,   0 },
 };
 
 static const DebugRegField w218x_mmreg_c40_fields[] = {

@@ -33,6 +33,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(W218xState, W218X)
 #define W218X_COMMAND_FIFO_ENTRIES 16
 #define W218X_HOST_FIFO_ENTRIES 18
 #define W218X_I2C_FIFO_BYTES 16
+#define W218X_JPEG_BLOCK_SIZE 8
 #define W218X_JPEG_COEFFICIENTS 64
 #define W218X_JPEG_BURST_BYTES 16
 #define W218X_RTDMA_PLANES 3
@@ -728,6 +729,7 @@ struct W218xJpeg {
     uint8_t latched_reciprocals[W218X_JPEG_TABLES][W218X_JPEG_COEFFICIENTS];
     uint32_t table_index;
     int previous_dc[W218X_JPEG_COMPONENTS];
+    int held_coefficients[W218X_JPEG_BLOCK_SIZE];
     uint32_t bits;
     uint32_t bit_count;
     uint8_t burst[W218X_JPEG_BURST_BYTES];
@@ -923,6 +925,7 @@ struct W218xState {
     /* A silent chip answers no memory and register access; its configuration space still works. */
     bool is_silent;
     bool is_silent_until_resetb;
+    bool is_read_hung;
     bool has_cp_reset;
     bool has_host_reset;
     uint32_t held_resets;

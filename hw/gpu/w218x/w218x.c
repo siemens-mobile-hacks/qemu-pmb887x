@@ -35,6 +35,7 @@
 #define BROKEN_MEMORY_WORD 0
 /* Measured on a W2182: status reads advance a read, pauses do not. The few us after them are left out. */
 #define READ_STATUS_POLLS 4
+#define READ_SAMPLE_POLLS 2
 #define WRITE_FIFO_EMPTY 3
 /* Measured on a W2182 whose released high INT0B has no pull: it falls after 26 to 29 ms. */
 #define INT0B_DISCHARGE_NS (26 * SCALE_MS)
@@ -1335,22 +1336,37 @@ static void w218x_channel_write_data(W218xState *s, enum W218xChannelId id, uint
     w218x_channel_advance(s, id, 2);
 }
 
+/*
+ * Measured on a W2182: with this bit a read that puts another dword into the slot of the last one is never answered,
+ * and neither is any later read. Writes go on.
+ */
+static bool w218x_channel_is_invalidated(W218xState *s, const W218xReadBuffer *buffer, uint32_t dword_address) {
+    return (s->mm[W218X_CIF_READ_DBG / 4] & W218X_CIF_READ_DBG_EN_INVALIDATE_BY_DW_ADDR_CHANGED) &&
+        buffer->unread_slot == extract32(dword_address, 2, 1) && buffer->dword_address != dword_address;
+}
+
 /* A dword whose second half is not read yet stays in the buffer: reading a register twice has side effects. */
-static void w218x_channel_fetch(W218xState *s, enum W218xChannelId id) {
+static bool w218x_channel_sample(W218xState *s, enum W218xChannelId id) {
     W218xReadBuffer *buffer = &s->read_buffers[id];
     uint32_t dword_address = s->channel_address[id] & ~(DWORD_BYTES - 1);
     uint32_t address = w218x_map_wrap_window(s, id, dword_address);
     uint32_t slot = extract32(dword_address, 2, 1);
 
     w218x_check_held_blocks(s, address, false);
-    if (s->is_silent)
-        return;
+    if (w218x_channel_is_invalidated(s, buffer, dword_address))
+        s->is_read_hung = true;
+    if (s->is_silent || s->is_read_hung)
+        return false;
     if (!buffer->is_open || buffer->dword_address != dword_address)
         buffer->dwords[slot] = w218x_read_dword(s, address);
     buffer->dword_address = dword_address;
     buffer->unread_slot = slot;
     buffer->is_open = true;
-    buffer->is_unread = true;
+    return true;
+}
+
+static void w218x_channel_fetch(W218xState *s, enum W218xChannelId id) {
+    s->read_buffers[id].is_unread = w218x_channel_sample(s, id);
 }
 
 /* With WAITb the bus waits for the dword. A prefetch does not work for registers. */
@@ -1409,6 +1425,7 @@ static void w218x_reset_registers(W218xState *s) {
     s->is_status_read_last = false;
     s->is_fetch_blocked = false;
     s->is_silent = s->is_silent_until_resetb;
+    s->is_read_hung = false;
     s->has_cp_reset = false;
     s->has_host_reset = false;
     s->held_resets = 0;
@@ -1512,6 +1529,7 @@ static void w218x_cfg_write(W218xState *s, uint8_t value) {
 
 /*
  * Measured on a W2182: only polling the status port starts a fetch, and none starts before a fetched dword is read.
+ * The second poll samples the dword, a later one reports it.
  * That dword is reported to its own channel for an address of the same slot, and to the other channel always.
  */
 static bool w218x_poll_read_ready(W218xState *s) {
@@ -1523,7 +1541,7 @@ static bool w218x_poll_read_ready(W218xState *s) {
             return !is_selected || buffer->unread_slot == extract32(s->channel_address[i], 2, 1);
         }
     }
-    if (s->is_silent || s->is_fetch_blocked)
+    if (s->is_silent || s->is_read_hung || s->is_fetch_blocked)
         return false;
 
     for (int i = 0; i < W218X_CHANNELS; i++) {
@@ -1531,6 +1549,8 @@ static bool w218x_poll_read_ready(W218xState *s) {
             continue;
         if (s->read_polls_left) {
             s->read_polls_left--;
+            if (READ_STATUS_POLLS - s->read_polls_left == READ_SAMPLE_POLLS)
+                w218x_channel_sample(s, i);
             return false;
         }
         w218x_channel_fetch(s, i);

@@ -5,20 +5,23 @@
 #include "regs.h"
 #include "w218x.h"
 
-#define DCT_SIZE 8
 #define LEVEL_SHIFT 128
-#define MATRIX_FRACTION_BITS 12
-/*
- * Measured on a W2182: with these bits the recorded streams of divisors from 8 up are exact. With a divisor below 4 a
- * few coefficients differ, the arithmetic of the chip is not known.
- */
-#define ROW_FRACTION_BITS 7
+#define DCT_FACTORS 8
+#define ROW_FRACTION_BITS 4
+#define ROW_ROUNDING 18
+#define ROW_SHIFT 5
+#define COLUMN_ROUNDING 254
+#define COLUMN_SHIFT 9
+#define BYPASS_PIXEL_BITS 5
+#define BYPASS_PIXEL_SHIFT 4
+#define BYPASS_HELD_BITS 6
 #define RECIPROCAL_SHIFT 8
 #define RECIPROCALS_PER_WRITE 4
 #define HUFFMAN_LENGTHS 16
 #define AC_SYMBOLS 162
 #define AC_END_OF_BLOCK 0x00
 #define AC_ZERO_RUN 0xF0
+#define AC_MAGNITUDE_BITS_MAX 10
 #define ZERO_RUN_LENGTH 16
 #define MARKER_PREFIX 0xFF
 #define MARKER_RESTART 0xD0
@@ -39,15 +42,16 @@ struct HuffmanTable {
     const uint8_t *symbols;
 };
 
-static const int16_t DCT_MATRIX[DCT_SIZE][DCT_SIZE] = {
-    { 1448, 1448, 1448, 1448, 1448, 1448, 1448, 1448 },
-    { 2009, 1703, 1138, 400, -400, -1138, -1703, -2009 },
-    { 1892, 784, -784, -1892, -1892, -784, 784, 1892 },
-    { 1703, -400, -2009, -1138, 1138, 2009, 400, -1703 },
-    { 1448, -1448, -1448, 1448, 1448, -1448, -1448, 1448 },
-    { 1138, -2009, 400, 1703, -1703, -400, 2009, -1138 },
-    { 784, -1892, 1892, -784, -784, 1892, -1892, 784 },
-    { 400, -1138, 1703, -2009, 2009, -1703, 1138, -400 },
+/* An entry k stands for the factor cos(k * pi / 16) / 2 of a sample, a negative one for its opposite. */
+static const int8_t DCT_MATRIX[W218X_JPEG_BLOCK_SIZE][W218X_JPEG_BLOCK_SIZE] = {
+    { 4, 4, 4, 4, 4, 4, 4, 4 },
+    { 1, 3, 5, 7, -7, -5, -3, -1 },
+    { 2, 6, -6, -2, -2, -6, 6, 2 },
+    { 3, -7, -1, -5, 5, 1, 7, -3 },
+    { 4, -4, -4, 4, 4, -4, -4, 4 },
+    { 5, -1, 7, 3, -3, -7, 1, -5 },
+    { 6, -2, 2, -6, -6, 2, -2, 6 },
+    { 7, -5, 3, -1, 1, -3, 5, -7 },
 };
 
 static const uint8_t ZIGZAG[W218X_JPEG_COEFFICIENTS] = {
@@ -137,29 +141,94 @@ static uint32_t jpeg_get_magnitude_bits(int value) {
     return 32 - clz32(abs(value));
 }
 
-static void jpeg_write_magnitude(W218xState *s, int value) {
-    jpeg_write_bits(s, value < 0 ? value - 1 : value, jpeg_get_magnitude_bits(value));
+static void jpeg_write_magnitude(W218xState *s, int value, uint32_t bits) {
+    jpeg_write_bits(s, value < 0 ? value - 1 : value, bits);
 }
 
-static void jpeg_transform(const uint8_t *pixels, uint32_t pitch, int level_shift, int *coefficients) {
-    int rows[DCT_SIZE][DCT_SIZE];
-    int row_shift = MATRIX_FRACTION_BITS - ROW_FRACTION_BITS;
-    int column_shift = MATRIX_FRACTION_BITS + ROW_FRACTION_BITS;
+/*
+ * Measured on a W2182: the chip multiplies with shifts and adds, and each term loses its fraction. products[k] are
+ * about 32 * cos(k * pi / 16) / 2 of the samples. This gives every coefficient recorded from the chip exactly.
+ */
+static void jpeg_multiply_samples(const int *samples, int products[DCT_FACTORS][W218X_JPEG_BLOCK_SIZE]) {
+    for (uint32_t i = 0; i < W218X_JPEG_BLOCK_SIZE; i++) {
+        int sample = samples[i];
 
-    for (uint32_t y = 0; y < DCT_SIZE; y++) {
-        for (uint32_t u = 0; u < DCT_SIZE; u++) {
-            int sum = 1 << (row_shift - 1);
-            for (uint32_t x = 0; x < DCT_SIZE; x++)
-                sum += DCT_MATRIX[u][x] * (pixels[y * pitch + x] - level_shift);
-            rows[y][u] = sum >> row_shift;
+        products[1][i] = ((63 * sample) >> 2) - ((7 * sample) >> 7);
+        products[2][i] = 14 * sample + ((3 * sample) >> 2) + (sample >> 5);
+        products[3][i] = 14 * sample - ((3 * sample) >> 2) + ((7 * sample) >> 7);
+        products[4][i] = ((23 * sample) >> 1) - ((3 * sample) >> 4);
+        products[5][i] = ((71 * sample) >> 3) + ((7 * sample) >> 9);
+        products[6][i] = 6 * sample + (sample >> 3) - (sample >> 9);
+        products[7][i] = ((25 * sample) >> 3) - (sample >> 8);
+    }
+}
+
+/* Transforms the columns of the input. */
+static void jpeg_transform_columns(
+    const int input[W218X_JPEG_BLOCK_SIZE][W218X_JPEG_BLOCK_SIZE],
+    int rounding,
+    int shift,
+    int output[W218X_JPEG_BLOCK_SIZE][W218X_JPEG_BLOCK_SIZE]
+) {
+    int sums[W218X_JPEG_BLOCK_SIZE][W218X_JPEG_BLOCK_SIZE] = { };
+
+    for (uint32_t y = 0; y < W218X_JPEG_BLOCK_SIZE; y++) {
+        int products[DCT_FACTORS][W218X_JPEG_BLOCK_SIZE];
+
+        jpeg_multiply_samples(input[y], products);
+        for (uint32_t v = 0; v < W218X_JPEG_BLOCK_SIZE; v++) {
+            const int *product = products[abs(DCT_MATRIX[v][y])];
+            int sign = DCT_MATRIX[v][y] < 0 ? -1 : 1;
+
+            for (uint32_t x = 0; x < W218X_JPEG_BLOCK_SIZE; x++)
+                sums[v][x] += sign * product[x];
         }
     }
-    for (uint32_t v = 0; v < DCT_SIZE; v++) {
-        for (uint32_t u = 0; u < DCT_SIZE; u++) {
-            int sum = 1 << (column_shift - 1);
-            for (uint32_t y = 0; y < DCT_SIZE; y++)
-                sum += DCT_MATRIX[v][y] * rows[y][u];
-            coefficients[v * DCT_SIZE + u] = sum >> column_shift;
+    for (uint32_t v = 0; v < W218X_JPEG_BLOCK_SIZE; v++) {
+        for (uint32_t x = 0; x < W218X_JPEG_BLOCK_SIZE; x++)
+            output[v][x] = (sums[v][x] + rounding) >> shift;
+    }
+}
+
+static void jpeg_transform(W218xState *s, const uint8_t *pixels, uint32_t pitch, int level_shift, int *coefficients) {
+    int samples[W218X_JPEG_BLOCK_SIZE][W218X_JPEG_BLOCK_SIZE];
+    int rows[W218X_JPEG_BLOCK_SIZE][W218X_JPEG_BLOCK_SIZE];
+    int transposed_rows[W218X_JPEG_BLOCK_SIZE][W218X_JPEG_BLOCK_SIZE];
+    int columns[W218X_JPEG_BLOCK_SIZE][W218X_JPEG_BLOCK_SIZE];
+
+    for (uint32_t y = 0; y < W218X_JPEG_BLOCK_SIZE; y++) {
+        for (uint32_t x = 0; x < W218X_JPEG_BLOCK_SIZE; x++)
+            samples[x][y] = (pixels[y * pitch + x] - level_shift) * (1 << ROW_FRACTION_BITS);
+    }
+    jpeg_transform_columns(samples, ROW_ROUNDING, ROW_SHIFT, transposed_rows);
+    for (uint32_t y = 0; y < W218X_JPEG_BLOCK_SIZE; y++) {
+        for (uint32_t u = 0; u < W218X_JPEG_BLOCK_SIZE; u++)
+            rows[y][u] = transposed_rows[u][y];
+    }
+    jpeg_transform_columns(rows, COLUMN_ROUNDING, COLUMN_SHIFT, columns);
+    memcpy(coefficients, columns, sizeof(columns));
+    for (uint32_t v = 0; v < W218X_JPEG_BLOCK_SIZE; v++)
+        s->jpeg.held_coefficients[v] = columns[v][W218X_JPEG_BLOCK_SIZE - 1];
+}
+
+/*
+ * Measured on a W2182: the pixels replace the low bits of the transform output. Its other bits hold the last
+ * coefficient of the row from the last transformed block, also after a reset of the codec.
+ */
+static void jpeg_bypass_transform(
+    W218xState *s,
+    const uint8_t *pixels,
+    uint32_t pitch,
+    int level_shift,
+    int *coefficients
+) {
+    for (uint32_t y = 0; y < W218X_JPEG_BLOCK_SIZE; y++) {
+        uint32_t held = extract32(s->jpeg.held_coefficients[y], BYPASS_PIXEL_BITS, BYPASS_HELD_BITS);
+
+        for (uint32_t x = 0; x < W218X_JPEG_BLOCK_SIZE; x++) {
+            int sample = pixels[y * pitch + x] - level_shift;
+            coefficients[y * W218X_JPEG_BLOCK_SIZE + x] =
+                (held << BYPASS_PIXEL_BITS) | extract32(sample, BYPASS_PIXEL_SHIFT, BYPASS_PIXEL_BITS);
         }
     }
 }
@@ -173,10 +242,12 @@ static void jpeg_encode_dc(W218xState *s, enum W218xJpegComponent component, int
     int difference = dc - s->jpeg.previous_dc[component];
 
     s->jpeg.previous_dc[component] = dc;
-    jpeg_write_symbol(s, &DC_TABLE, jpeg_get_magnitude_bits(difference));
-    jpeg_write_magnitude(s, difference);
+    uint32_t bits = jpeg_get_magnitude_bits(difference);
+    jpeg_write_symbol(s, &DC_TABLE, bits);
+    jpeg_write_magnitude(s, difference, bits);
 }
 
+/* Measured on a W2182: a level of 11 bits, which only the bypass of the transform gives, loses its top bit. */
 static void jpeg_encode_ac(W218xState *s, const int *levels) {
     uint32_t zeros = 0;
 
@@ -187,8 +258,9 @@ static void jpeg_encode_ac(W218xState *s, const int *levels) {
         }
         for (; zeros >= ZERO_RUN_LENGTH; zeros -= ZERO_RUN_LENGTH)
             jpeg_write_symbol(s, &AC_TABLE, AC_ZERO_RUN);
-        jpeg_write_symbol(s, &AC_TABLE, (zeros << 4) | jpeg_get_magnitude_bits(levels[i]));
-        jpeg_write_magnitude(s, levels[i]);
+        uint32_t bits = MIN(jpeg_get_magnitude_bits(levels[i]), AC_MAGNITUDE_BITS_MAX);
+        jpeg_write_symbol(s, &AC_TABLE, (zeros << 4) | bits);
+        jpeg_write_magnitude(s, levels[i], bits);
         zeros = 0;
     }
     if (zeros)
@@ -237,7 +309,11 @@ static void jpeg_encode_block(
     int coefficients[W218X_JPEG_COEFFICIENTS];
     int levels[W218X_JPEG_COEFFICIENTS];
 
-    jpeg_transform(pixels, pitch, level_shift, coefficients);
+    if (s->mm[W218X_MMREG_C3C / 4] & W218X_MMREG_C3C_DCT_BYPASS) {
+        jpeg_bypass_transform(s, pixels, pitch, level_shift, coefficients);
+    } else {
+        jpeg_transform(s, pixels, pitch, level_shift, coefficients);
+    }
     for (uint32_t i = 0; i < W218X_JPEG_COEFFICIENTS; i++)
         levels[i] = jpeg_quantize(coefficients[ZIGZAG[i]], reciprocals[i]);
 
@@ -292,11 +368,11 @@ void w218x_jpeg_encode_mcu(W218xState *s, uint32_t index, const W218xMcu *mcu) {
         jpeg_restart(s, index / restart_mcus - 1);
     }
     for (uint32_t block = 0; block < LUMA_BLOCKS; block++) {
-        uint32_t offset = (block / 2) * DCT_SIZE * W218X_MCU_PIXELS + (block % 2) * DCT_SIZE;
+        uint32_t offset = (block / 2) * W218X_JPEG_BLOCK_SIZE * W218X_MCU_PIXELS + (block % 2) * W218X_JPEG_BLOCK_SIZE;
         jpeg_encode_block(s, mode, W218X_JPEG_Y, &mcu->luma[offset], W218X_MCU_PIXELS);
     }
-    jpeg_encode_block(s, mode, W218X_JPEG_CB, mcu->chroma[0], DCT_SIZE);
-    jpeg_encode_block(s, mode, W218X_JPEG_CR, mcu->chroma[1], DCT_SIZE);
+    jpeg_encode_block(s, mode, W218X_JPEG_CB, mcu->chroma[0], W218X_JPEG_BLOCK_SIZE);
+    jpeg_encode_block(s, mode, W218X_JPEG_CR, mcu->chroma[1], W218X_JPEG_BLOCK_SIZE);
     jpeg_publish_count(s);
 }
 
