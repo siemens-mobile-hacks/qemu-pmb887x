@@ -11,8 +11,8 @@
 OBJECT_DECLARE_TYPE(IfxTpuKernel, IfxTpuKernelClass, IFX_TPU_KERNEL)
 
 #define TPU_RAM_WORDS 1024
-#define TPU_RAM_WORD_STRIDE 4
-#define TPU_RAM_SIZE (TPU_RAM_WORDS * TPU_RAM_WORD_STRIDE)
+#define TPU_RF_RAM_WORDS 512
+#define TPU_TIMER_RAM_BASE TPU_RF_RAM_WORDS
 #define TPU_COMPARE_COUNT 2
 #define TPU_GP_COUNT 5
 #define TPU_RFSSC_STROBE_COUNT 4U
@@ -25,6 +25,7 @@ enum TpuRequest {
     TPU_REQUEST_COUNT,
 };
 
+typedef struct IfxTpuConfig IfxTpuConfig;
 typedef struct TpuEvent TpuEvent;
 struct TpuEvent {
     uint16_t address;
@@ -38,8 +39,9 @@ struct IfxTpuKernel {
     const IfxTpuKernelClass *klass;
     DebugChannel dbg;
     uint32_t module_id;
+    const IfxTpuConfig *config;
 
-    uint8_t ram[TPU_RAM_SIZE];
+    uint16_t ram[TPU_RAM_WORDS];
     uint32_t correction;
     uint32_t overflow;
     uint32_t offset;
@@ -91,15 +93,15 @@ struct IfxTpuKernel {
     bool enabled;
     uint32_t freq;
     uint32_t counter_input_hz;
-    uint32_t counter;
+    uint32_t reference_counter;
+    uint32_t current_counter;
+    uint32_t active_offset;
     int64_t start;
     uint64_t start_ticks;
     int64_t next;
     uint32_t frame_ticks;
     uint32_t next_frame_ticks;
     bool frame_corrected;
-    bool skip_extended;
-    bool offset_pending;
     TpuEvent event;
     bool event_pending;
     bool clock_stopped;
@@ -122,11 +124,22 @@ struct IfxTpuKernelClass {
     void (*raise_request)(IfxTpuKernel *p, enum TpuRequest request);
 };
 
+typedef struct TpuRegisterMap {
+    uint32_t size;
+    const DebugRegs *debug_regs;
+    uint32_t (*read)(IfxTpuKernel *p, uint32_t offset, unsigned size);
+    void (*write)(IfxTpuKernel *p, uint32_t offset, uint32_t value, unsigned size);
+} TpuRegisterMap;
+
+extern const TpuRegisterMap ifx_tpu_register_map_16;
+extern const TpuRegisterMap ifx_tpu_register_map_32;
+
 uint32_t ifx_tpu_kernel_read(IfxTpuKernel *p, uint32_t offset, unsigned size);
 void ifx_tpu_kernel_write(IfxTpuKernel *p, uint32_t offset, uint32_t value, unsigned size);
+void ifx_tpu_kernel_write_ram(IfxTpuKernel *p, uint32_t index, uint16_t value);
 void ifx_tpu_kernel_realize(IfxTpuKernel *p);
 void ifx_tpu_kernel_reset(IfxTpuKernel *p);
-/* Follows a change of the clock. */
+/* Follows a change of the clock or of the parameters. */
 void ifx_tpu_kernel_update(IfxTpuKernel *p);
 void ifx_tpu_kernel_advance_rfssc(IfxTpuKernel *p, int64_t now);
 int64_t ifx_tpu_kernel_stop_clock(IfxTpuKernel *p);

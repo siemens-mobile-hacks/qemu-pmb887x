@@ -89,6 +89,8 @@ config IFX_STM
 
 config IFX_TPU
     bool
+    select IFX_ADC
+    select IFX_DSP
     select IFX_MOD
 
 config IFX_USART

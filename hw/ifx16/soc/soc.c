@@ -236,6 +236,8 @@ static void soc_create_modules(C166Soc *soc) {
         dev->id = g_strdup(module->name);
         if (module->id != 0 && object_property_find(OBJECT(dev), "module-id"))
             qdev_prop_set_uint32(dev, "module-id", module->id);
+        if (object_property_find(OBJECT(dev), "module-width"))
+            qdev_prop_set_uint32(dev, "module-width", module->width);
     }
     for (size_t i = 0; i < chip->properties_count; i++) {
         const C166ChipProperty *property = &chip->properties[i];
@@ -478,6 +480,20 @@ static void soc_connect_power_down(C166Soc *soc) {
     qdev_connect_gpio_out_named(DEVICE(soc->cpu), "PWRDN", 0, qdev_get_gpio_in(splitter, 0));
 }
 
+static void soc_map_module_memory(
+    C166Soc *soc,
+    DeviceState *dev,
+    MemoryRegion *space,
+    const C166ChipMmio *mmio,
+    uint32_t address
+) {
+    MemoryRegion *memory = g_new0(MemoryRegion, 1);
+
+    memory_region_init_alias(memory, OBJECT(soc), "c166-soc.module-memory",
+        sysbus_mmio_get_region(SYS_BUS_DEVICE(dev), 0), mmio->offset, mmio->size);
+    memory_region_add_subregion_overlap(space, address, memory, IFX16_REGISTER_PRIORITY);
+}
+
 static bool soc_realize_modules(C166Soc *soc, Error **errp) {
     const C166Chip *chip = C166_SOC_GET_CLASS(soc)->chip;
     DeviceState *itc = soc_get_module(soc, "ITC");
@@ -497,6 +513,8 @@ static bool soc_realize_modules(C166Soc *soc, Error **errp) {
 
             if (is_ifx16) {
                 ifx16_module_map(IFX16_MODULE(dev), space, module->mmio[j].offset, address, clears_other_byte);
+            } else if (module->mmio[j].size) {
+                soc_map_module_memory(soc, dev, space, &module->mmio[j], address);
             } else {
                 ifx16_map_register(OBJECT(soc), sysbus_mmio_get_region(SYS_BUS_DEVICE(dev), 0), space,
                     module->mmio[j].offset, address, clears_other_byte);

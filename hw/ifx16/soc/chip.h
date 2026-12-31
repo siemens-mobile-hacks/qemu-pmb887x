@@ -4,10 +4,14 @@
 
 #include "hw/core/pinmux.h"
 
-/* The position of a register in the register map of its module and its data address. */
+/*
+ * The position of a register in the register map of its module and its data address.
+ * The size is zero for a register and not zero for a memory of the module.
+ */
 typedef struct C166ChipMmio {
     uint32_t offset;
     uint32_t addr;
+    uint32_t size;
 } C166ChipMmio;
 
 /* irqs are the interrupt nodes of the "irq" outputs. */
@@ -15,6 +19,7 @@ typedef struct C166ChipModule {
     const char *name;
     const char *type;
     uint32_t id;
+    uint32_t width;
     const char *clock;
     const C166ChipMmio *mmio;
     size_t mmio_count;

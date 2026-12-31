@@ -24,7 +24,14 @@ system_ss.add(when: 'CONFIG_IFX_SCU', if_true: files('scu/scu.c', 'scu/regs-v1.c
 system_ss.add(when: 'CONFIG_IFX_SIM', if_true: files('sim/sim.c', 'sim/regs.c'))
 system_ss.add(when: 'CONFIG_IFX_SSC', if_true: files('ssc/ssc.c', 'ssc/regs.c'))
 system_ss.add(when: 'CONFIG_IFX_STM', if_true: files('stm/stm.c', 'stm/regs.c'))
-system_ss.add(when: 'CONFIG_IFX_TPU', if_true: files('tpu/tpu.c', 'tpu/tpu-kernel.c', 'tpu/regs.c'))
+system_ss.add(when: 'CONFIG_IFX_TPU', if_true: files(
+  'tpu/regs.c',
+  'tpu/regs-16.c',
+  'tpu/tpu.c',
+  'tpu/tpu-direct.c',
+  'tpu/tpu-kernel.c',
+  'tpu/tpu-kernel-16.c',
+))
 system_ss.add(when: 'CONFIG_IFX_USART', if_true: files(
   'usart/regs.c',
   'usart/usart.c',

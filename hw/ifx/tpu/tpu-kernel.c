@@ -11,10 +11,10 @@
 #include "regs.h"
 
 #define TPU_ID_BASE 0xF021C000
-#define TPU_RF_RAM_WORDS 512
+#define TPU_RAM_WORD_STRIDE 4
+#define TPU_RAM_SIZE (TPU_RAM_WORDS * TPU_RAM_WORD_STRIDE)
 #define TPU_RF_CONTROL_RAM_BASE 64U /* X-Bus offset 0x080 */
 #define TPU_TIMER_RAM_WORDS (TPU_RAM_WORDS - TPU_RF_RAM_WORDS)
-#define TPU_TIMER_RAM_BASE TPU_RF_RAM_WORDS
 #define TPU_RF_RAM_WORD_MASK 0x07FF
 
 #define TPU_RF_TRIGGER_MASK MAKE_64BIT_MASK(0, 6)
@@ -52,29 +52,100 @@
 #define TPU_EVENT_TRIGGER_MASK 0x00FFFFFF
 #define TPU_EVENT_TRIGGER_LOW_MASK 0x00000FFF
 #define TPU_EVENT_TRIGGER_HIGH_MASK 0x00FFF000
-#define TPU_EVENT_TRIGGER_ADCTRIG BIT(11)
 #define TPU_EVENT_DECODER_SHIFT 6
 #define TPU_EVENT_DECODER_MASK 0x1F
-#define TPU_EVENT_DECODER_EQON_SET 1
-#define TPU_EVENT_DECODER_MONON_SET 2
-#define TPU_EVENT_DECODER_SCON_SET 3
-#define TPU_EVENT_DECODER_FCON_SET 4
-#define TPU_EVENT_DECODER_RECEIVE_CLEAR 5
-#define TPU_EVENT_DECODER_RXON_SET 6
-#define TPU_EVENT_DECODER_RXON_CLEAR 7
-#define TPU_EVENT_DECODER_TXON_SET 8
-#define TPU_EVENT_DECODER_TXON_CLEAR 9
-#define TPU_EVENT_DECODER_FRAME 15
-#define TPU_EVENT_DECODER_SYSMCU 16
-#define TPU_EVENT_DECODER_CODON_SET 17
-#define TPU_EVENT_DECODER_CODON_CLEAR 18
-#define TPU_EVENT_GP_FIRST 10
-#define TPU_EVENT_GP_LAST 14
 #define TPU_OVERFLOW_RESET 0x270F
 #define TPU_FADE_RESET 0x0700
-#define TPU_GSMCLK1_RESET (1U << TPU_GSMCLK1_K_SHIFT)
-#define TPU_GSMCLK2_RESET (2U << TPU_GSMCLK2_L_SHIFT)
 #define TPU_COUNTER_INPUT_DIVIDER 6U
+
+typedef struct TpuEventCode TpuEventCode;
+
+struct TpuEventCode {
+    uint16_t set;
+    uint16_t clear;
+    uint8_t gp_requests;
+};
+
+struct IfxTpuConfig {
+    uint32_t module_id;
+    uint32_t gsmclk1;
+    uint32_t gsmclk2;
+    uint32_t adc_trigger;
+    uint32_t rxon_trigger;
+    const TpuEventCode *event_codes;
+    size_t event_code_count;
+};
+
+static const TpuEventCode tpu_21_event_codes[] = {
+    [1] = { .set = BIT(IFX_DSP_GSM_SIGNAL_EQON) },
+    [2] = { .set = BIT(IFX_DSP_GSM_SIGNAL_MONON) },
+    [3] = { .set = BIT(IFX_DSP_GSM_SIGNAL_SCON) },
+    [4] = { .set = BIT(IFX_DSP_GSM_SIGNAL_FCON) },
+    [5] = {
+        .clear = BIT(IFX_DSP_GSM_SIGNAL_EQON) | BIT(IFX_DSP_GSM_SIGNAL_MONON) | BIT(IFX_DSP_GSM_SIGNAL_SCON) |
+            BIT(IFX_DSP_GSM_SIGNAL_FCON),
+    },
+    [6] = { .set = BIT(IFX_DSP_GSM_SIGNAL_RXON) },
+    [7] = { .clear = BIT(IFX_DSP_GSM_SIGNAL_RXON) },
+    [8] = { .set = BIT(IFX_DSP_GSM_SIGNAL_TXON) },
+    [9] = { .clear = BIT(IFX_DSP_GSM_SIGNAL_TXON) },
+    [10] = { .gp_requests = BIT(0) },
+    [11] = { .gp_requests = BIT(1) },
+    [12] = { .gp_requests = BIT(2) },
+    [13] = { .gp_requests = BIT(3) },
+    [14] = { .gp_requests = BIT(4) },
+    [15] = { .set = BIT(IFX_DSP_GSM_SIGNAL_FRAME), .clear = BIT(IFX_DSP_GSM_SIGNAL_FRAME) },
+    [16] = { .set = BIT(IFX_DSP_GSM_SIGNAL_SYSMCU), .clear = BIT(IFX_DSP_GSM_SIGNAL_SYSMCU) },
+    [17] = { .set = BIT(IFX_DSP_GSM_SIGNAL_CODON) },
+    [18] = { .clear = BIT(IFX_DSP_GSM_SIGNAL_CODON) },
+};
+
+static const TpuEventCode tpu_af_event_codes[] = {
+    [1] = { .set = BIT(IFX_DSP_GSM_SIGNAL_EQON) },
+    [2] = { .set = BIT(IFX_DSP_GSM_SIGNAL_MONON) },
+    [3] = { .set = BIT(IFX_DSP_GSM_SIGNAL_SCON) },
+    [4] = { .set = BIT(IFX_DSP_GSM_SIGNAL_FCON) },
+    [5] = { .set = BIT(IFX_DSP_GSM_SIGNAL_MONON2) },
+    [6] = {
+        .clear = BIT(IFX_DSP_GSM_SIGNAL_EQON) | BIT(IFX_DSP_GSM_SIGNAL_MONON) | BIT(IFX_DSP_GSM_SIGNAL_SCON) |
+            BIT(IFX_DSP_GSM_SIGNAL_FCON) | BIT(IFX_DSP_GSM_SIGNAL_MONON2),
+    },
+    [7] = { .set = BIT(IFX_DSP_GSM_SIGNAL_CODON) },
+    [8] = { .clear = BIT(IFX_DSP_GSM_SIGNAL_CODON) },
+    [9] = { .gp_requests = BIT(0) },
+    [10] = { .gp_requests = BIT(1) },
+    [11] = { .gp_requests = BIT(2) },
+    [12] = { .gp_requests = BIT(3) },
+    [14] = { .set = BIT(IFX_DSP_GSM_SIGNAL_TPU14), .clear = BIT(IFX_DSP_GSM_SIGNAL_TPU14) },
+    [15] = { .set = BIT(IFX_DSP_GSM_SIGNAL_TPU15), .clear = BIT(IFX_DSP_GSM_SIGNAL_TPU15) },
+};
+
+static const IfxTpuConfig tpu_configs[] = {
+    {
+        .module_id = TPU_ID_BASE,
+        .gsmclk1 = 1,
+        .gsmclk2 = 2,
+        .adc_trigger = BIT(11),
+        .event_codes = tpu_21_event_codes,
+        .event_code_count = ARRAY_SIZE(tpu_21_event_codes),
+    },
+    {
+        .module_id = 0x2100,
+        .gsmclk1 = 1,
+        .gsmclk2 = 2,
+        .adc_trigger = BIT(11),
+        .event_codes = tpu_21_event_codes,
+        .event_code_count = ARRAY_SIZE(tpu_21_event_codes),
+    },
+    {
+        .module_id = 0xAF00,
+        .gsmclk1 = 0,
+        .gsmclk2 = 0,
+        .rxon_trigger = BIT(11),
+        .event_codes = tpu_af_event_codes,
+        .event_code_count = ARRAY_SIZE(tpu_af_event_codes),
+    },
+};
 
 static uint64_t tpu_get_elapsed_ticks(IfxTpuKernel *p) {
     int64_t now = p->clock_stopped ? p->stop_ns : qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
@@ -82,17 +153,8 @@ static uint64_t tpu_get_elapsed_ticks(IfxTpuKernel *p) {
     return muldiv64(elapsed_ns, p->counter_input_hz, NANOSECONDS_PER_SECOND) / TPU_COUNTER_INPUT_DIVIDER;
 }
 
-static uint64_t tpu_get_counter(IfxTpuKernel *p) {
-    uint64_t counter = p->counter;
-
-    if (p->enabled)
-        counter += tpu_get_elapsed_ticks(p) - p->start_ticks;
-
-    return counter;
-}
-
-static int64_t tpu_counter_time(IfxTpuKernel *p, uint32_t counter) {
-    int64_t ticks = (int64_t) p->start_ticks + counter - p->counter;
+static int64_t tpu_ticks_to_time(IfxTpuKernel *p, int64_t ticks_ahead) {
+    int64_t ticks = (int64_t) p->start_ticks + ticks_ahead;
     uint64_t input_clocks = (uint64_t) llabs(ticks) * TPU_COUNTER_INPUT_DIVIDER;
 
     if (ticks < 0)
@@ -100,24 +162,18 @@ static int64_t tpu_counter_time(IfxTpuKernel *p, uint32_t counter) {
     return p->start + (int64_t) muldiv64_round_up(input_clocks, NANOSECONDS_PER_SECOND, p->counter_input_hz);
 }
 
-static int64_t tpu_run_irq(IfxTpuKernel *p, int64_t counter, int64_t next) {
+static int64_t tpu_run_irq(IfxTpuKernel *p, int64_t next) {
     for (int i = 0; i < TPU_COMPARE_COUNT; i++) {
         if (!(p->irq_fired & (1 << i))) {
-            if (counter >= p->intr[i]) {
+            if (p->reference_counter >= p->intr[i]) {
                 p->klass->raise_request(p, TPU_REQUEST_INT0 + i);
                 p->irq_fired |= (1 << i);
             } else {
-                next = MIN(next, tpu_counter_time(p, p->intr[i]));
+                next = MIN(next, tpu_ticks_to_time(p, (int64_t) p->intr[i] - p->reference_counter));
             }
         }
     }
     return next;
-}
-
-static uint16_t tpu_ram_word_read(IfxTpuKernel *p, uint32_t index) {
-    uint32_t offset = index * TPU_RAM_WORD_STRIDE;
-
-    return p->ram[offset] | p->ram[offset + 1] << 8;
 }
 
 static bool tpu_rf_telegram_index(IfxTpuKernel *p, uint32_t trigger, uint32_t *index, uint32_t *limit) {
@@ -231,7 +287,7 @@ static void tpu_rfssc_load_buffer(IfxTpuKernel *p, int64_t timestamp) {
 
 static void tpu_rfssc_start_telegram(IfxTpuKernel *p, int64_t timestamp) {
     uint32_t word = TPU_RF_CONTROL_RAM_BASE + p->rfssc_series_index * TPU_RF_TELEGRAM_WORDS;
-    uint16_t control = tpu_ram_word_read(p, word);
+    uint16_t control = p->ram[word];
     uint32_t length = (control & TPU_RF_TELEGRAM_LENGTH_MASK) >> TPU_RF_TELEGRAM_LENGTH_SHIFT;
 
     if (length == TPU_RF_TELEGRAM_LENGTH_STOP) {
@@ -244,7 +300,7 @@ static void tpu_rfssc_start_telegram(IfxTpuKernel *p, int64_t timestamp) {
     uint8_t bits = bytes * 8;
     uint32_t value = 0;
     for (uint32_t i = 0; i < bytes; i++)
-        value = (value << 8) | (tpu_ram_word_read(p, word + i + 1) & TPU_RF_TELEGRAM_DATA_MASK);
+        value = (value << 8) | (p->ram[word + i + 1] & TPU_RF_TELEGRAM_DATA_MASK);
 
     DEBUG_LOG(&p->dbg, "RF telegram: slot=%u control=%04X bits=%u value=%08X\n",
         p->rfssc_series_index, control, bits, value);
@@ -311,7 +367,7 @@ static void tpu_rf_control_trigger(IfxTpuKernel *p, int64_t event_time) {
     if (!tpu_rf_telegram_index(p, trigger, &index, &limit))
         return;
 
-    DEBUG_LOG(&p->dbg, "RF trigger: counter=%04X trigger=%u slot=%u\n", p->counter, trigger, index);
+    DEBUG_LOG(&p->dbg, "RF trigger: counter=%04X trigger=%u slot=%u\n", p->current_counter, trigger, index);
     tpu_rfssc_abort(p, event_time);
     p->rfssc_series = true;
     p->rfssc_series_index = index;
@@ -319,12 +375,6 @@ static void tpu_rf_control_trigger(IfxTpuKernel *p, int64_t event_time) {
     p->rfssc_start_pending = true;
     p->rfssc_deadline = event_time + tpu_gsm_if_cycles_ns(p, TPU_RF_TELEGRAM_START_CYCLES);
     ifx_tpu_kernel_advance_rfssc(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
-}
-
-static void tpu_set_triggers(IfxTpuKernel *p, uint32_t triggers, int64_t timestamp_ns) {
-    p->triggers = triggers & TPU_EVENT_TRIGGER_MASK;
-    if (p->adc != NULL)
-        ifx_adc_set_trigger(p->adc, (p->triggers & TPU_EVENT_TRIGGER_ADCTRIG) != 0, timestamp_ns);
 }
 
 static void tpu_fetch_event(IfxTpuKernel *p) {
@@ -336,8 +386,8 @@ static void tpu_fetch_event(IfxTpuKernel *p) {
 
         uint32_t address = p->ceap;
         uint32_t word = TPU_TIMER_RAM_BASE + address;
-        uint16_t control = tpu_ram_word_read(p, word);
-        uint16_t value = tpu_ram_word_read(p, word + 1);
+        uint16_t control = p->ram[word];
+        uint16_t value = p->ram[word + 1];
         uint32_t group = (control & TPU_EVENT_GROUP_MASK) >> TPU_EVENT_GROUP_SHIFT;
 
         p->ceap += TPU_EVENT_WORDS;
@@ -355,7 +405,7 @@ static void tpu_fetch_event(IfxTpuKernel *p) {
         p->event.address = address;
         p->event.control = control;
         p->event.compare = MAX((value + p->timing_advance) & TPU_COUNTER_VALUE, 1);
-        p->event.timer_bits_low = tpu_ram_word_read(p, word + 2);
+        p->event.timer_bits_low = p->ram[word + 2];
         p->event_pending = true;
         return;
     }
@@ -382,6 +432,9 @@ static void tpu_set_gsm_signal(
         [IFX_DSP_GSM_SIGNAL_CODON] = "CODON",
         [IFX_DSP_GSM_SIGNAL_FRAME] = "FRAME",
         [IFX_DSP_GSM_SIGNAL_SYSMCU] = "SYSMCU",
+        [IFX_DSP_GSM_SIGNAL_MONON2] = "MONON2",
+        [IFX_DSP_GSM_SIGNAL_TPU14] = "TPU14",
+        [IFX_DSP_GSM_SIGNAL_TPU15] = "TPU15",
     };
     uint16_t mask = (uint16_t) BIT(signal);
 
@@ -392,71 +445,38 @@ static void tpu_set_gsm_signal(
     } else {
         p->gsm_signals &= (uint16_t) ~mask;
     }
-    DEBUG_LOG(&p->dbg, "GSM signal: counter=%04X time=%" PRId64 " ns signal=%s level=%u\n", p->counter,
+    DEBUG_LOG(&p->dbg, "GSM signal: counter=%04X time=%" PRId64 " ns signal=%s level=%u\n", p->current_counter,
         timestamp_ns, SIGNAL_NAMES[signal], level);
     if (p->dsp != NULL)
         ifx_dsp_set_gsm_signal(p->dsp, signal, level, timestamp_ns);
     qemu_set_irq(p->gsm_outputs[signal], level);
 }
 
-static void tpu_decode_gsm_signal(IfxTpuKernel *p, uint32_t decoder, int64_t timestamp_ns) {
-    switch (decoder) {
-        case TPU_EVENT_DECODER_EQON_SET:
-            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_EQON, true, timestamp_ns);
-            break;
+static void tpu_set_triggers(IfxTpuKernel *p, uint32_t triggers, int64_t timestamp_ns) {
+    p->triggers = triggers & TPU_EVENT_TRIGGER_MASK;
+    if (p->config->rxon_trigger != 0) {
+        bool level = (p->triggers & p->config->rxon_trigger) != 0;
 
-        case TPU_EVENT_DECODER_MONON_SET:
-            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_MONON, true, timestamp_ns);
-            break;
+        tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_RXON, level, timestamp_ns);
+    }
+    if (p->adc != NULL)
+        ifx_adc_set_trigger(p->adc, (p->triggers & p->config->adc_trigger) != 0, timestamp_ns);
+}
 
-        case TPU_EVENT_DECODER_SCON_SET:
-            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_SCON, true, timestamp_ns);
-            break;
+static void tpu_execute_event_code(IfxTpuKernel *p, uint32_t code, int64_t timestamp_ns) {
+    if (code >= p->config->event_code_count)
+        return;
 
-        case TPU_EVENT_DECODER_FCON_SET:
-            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_FCON, true, timestamp_ns);
-            break;
-
-        case TPU_EVENT_DECODER_RECEIVE_CLEAR:
-            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_EQON, false, timestamp_ns);
-            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_MONON, false, timestamp_ns);
-            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_SCON, false, timestamp_ns);
-            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_FCON, false, timestamp_ns);
-            break;
-
-        case TPU_EVENT_DECODER_RXON_SET:
-            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_RXON, true, timestamp_ns);
-            break;
-
-        case TPU_EVENT_DECODER_RXON_CLEAR:
-            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_RXON, false, timestamp_ns);
-            break;
-
-        case TPU_EVENT_DECODER_TXON_SET:
-            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_TXON, true, timestamp_ns);
-            break;
-
-        case TPU_EVENT_DECODER_TXON_CLEAR:
-            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_TXON, false, timestamp_ns);
-            break;
-
-        case TPU_EVENT_DECODER_FRAME:
-            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_FRAME, true, timestamp_ns);
-            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_FRAME, false, timestamp_ns);
-            break;
-
-        case TPU_EVENT_DECODER_SYSMCU:
-            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_SYSMCU, true, timestamp_ns);
-            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_SYSMCU, false, timestamp_ns);
-            break;
-
-        case TPU_EVENT_DECODER_CODON_SET:
-            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_CODON, true, timestamp_ns);
-            break;
-
-        case TPU_EVENT_DECODER_CODON_CLEAR:
-            tpu_set_gsm_signal(p, IFX_DSP_GSM_SIGNAL_CODON, false, timestamp_ns);
-            break;
+    const TpuEventCode *event_code = &p->config->event_codes[code];
+    for (int i = 0; i < IFX_DSP_GSM_SIGNAL_COUNT; i++) {
+        if (event_code->set & BIT(i))
+            tpu_set_gsm_signal(p, i, true, timestamp_ns);
+        if (event_code->clear & BIT(i))
+            tpu_set_gsm_signal(p, i, false, timestamp_ns);
+    }
+    for (int i = 0; i < TPU_GP_COUNT; i++) {
+        if (event_code->gp_requests & BIT(i))
+            p->klass->raise_request(p, TPU_REQUEST_GP0 + i);
     }
 }
 
@@ -490,22 +510,21 @@ static void tpu_execute_event(IfxTpuKernel *p, const TpuEvent *event, int64_t ti
     decoder = (p->triggers >> TPU_EVENT_DECODER_SHIFT) & TPU_EVENT_DECODER_MASK;
     uint32_t rf_trigger = (p->triggers & TPU_RF_TRIGGER_MASK);
     DEBUG_LOG(&p->dbg, "event execute: event=%03X counter=%04X control=%04X action=%04X triggers=%06X->%06X decoder=%u rf=%u\n",
-        event->address, p->counter, event->control, event->timer_bits_low,
+        event->address, p->current_counter, event->control, event->timer_bits_low,
         old_triggers, p->triggers, decoder, rf_trigger);
     tpu_rf_control_trigger(p, timestamp_ns);
-    tpu_decode_gsm_signal(p, decoder, timestamp_ns);
-    if (decoder >= TPU_EVENT_GP_FIRST && decoder <= TPU_EVENT_GP_LAST)
-        p->klass->raise_request(p, TPU_REQUEST_GP0 + decoder - TPU_EVENT_GP_FIRST);
+    tpu_execute_event_code(p, decoder, timestamp_ns);
 }
 
-static int64_t tpu_run_events(IfxTpuKernel *p, uint32_t counter, int64_t next) {
+static int64_t tpu_run_events(IfxTpuKernel *p, int64_t next) {
     while (p->event_pending) {
         TpuEvent event = p->event;
+        int64_t event_ns = tpu_ticks_to_time(p, (int64_t) event.compare - p->current_counter);
 
-        if (counter < event.compare)
-            return MIN(next, tpu_counter_time(p, event.compare));
+        if (p->current_counter < event.compare)
+            return MIN(next, event_ns);
 
-        tpu_execute_event(p, &event, tpu_counter_time(p, event.compare));
+        tpu_execute_event(p, &event, event_ns);
         tpu_fetch_event(p);
 
         bool is_table_restarted = p->event.address <= event.address;
@@ -521,39 +540,66 @@ static uint32_t tpu_regular_frame_ticks(IfxTpuKernel *p) {
     return p->overflow + 1;
 }
 
-static void tpu_finish_frame(IfxTpuKernel *p) {
-    uint32_t regular_frame_ticks = tpu_regular_frame_ticks(p);
-    uint32_t final_counter = p->frame_ticks - 1;
-    int64_t final_time_ns = tpu_counter_time(p, final_counter);
-
-    tpu_run_irq(p, final_counter, final_time_ns);
-    tpu_run_events(p, final_counter, final_time_ns);
-
-    if ((p->skip & TPU_SKIP_SKIPC) && !p->skip_extended) {
-        p->frame_ticks += regular_frame_ticks;
-        p->skip_extended = true;
-        return;
-    }
-
-    p->counter -= p->frame_ticks;
+static void tpu_begin_frame(IfxTpuKernel *p) {
+    p->reference_counter = 0;
     p->irq_fired = 0;
     p->frame_corrected = p->next_frame_ticks != 0;
-    p->frame_ticks = p->next_frame_ticks ? p->next_frame_ticks : regular_frame_ticks;
+    p->frame_ticks = p->next_frame_ticks ? p->next_frame_ticks : tpu_regular_frame_ticks(p);
     p->next_frame_ticks = 0;
+    p->active_offset = p->offset;
+}
+
+static void tpu_load_events(IfxTpuKernel *p) {
     p->eapt = p->next_eapt;
     p->eapb = p->next_eapb;
     p->tger = p->next_tger;
     tpu_begin_event_frame(p);
+}
 
-    if (p->skip_extended) {
-        p->skip &= ~TPU_SKIP_SKIPC;
-        p->skip_extended = false;
-    }
-    if (p->skip & TPU_SKIP_SKIPN) {
-        p->skip &= ~TPU_SKIP_SKIPN;
-        p->skip |= TPU_SKIP_SKIPC;
-    }
+static void tpu_begin_current_frame(IfxTpuKernel *p) {
+    bool is_skipped = (p->skip & TPU_SKIP_SKIPC) != 0;
+
+    p->skip = (p->skip & TPU_SKIP_SKIPN) ? TPU_SKIP_SKIPC : 0;
+    if (is_skipped)
+        return;
+
+    p->current_counter = 0;
+    tpu_load_events(p);
     qemu_irq_pulse(p->slpstart);
+}
+
+static uint32_t tpu_get_ticks_to_next_frame(IfxTpuKernel *p) {
+    uint32_t offset = p->active_offset & TPU_OFFSET_VALUE;
+    uint32_t end = offset > p->reference_counter ? MIN(p->frame_ticks, offset) : p->frame_ticks;
+
+    return end > p->reference_counter ? end - p->reference_counter : 1;
+}
+
+static void tpu_advance_counters(IfxTpuKernel *p, uint32_t ticks) {
+    p->start_ticks += ticks;
+    p->reference_counter += ticks;
+    p->current_counter += ticks;
+}
+
+static uint64_t tpu_get_pending_ticks(IfxTpuKernel *p) {
+    return tpu_get_elapsed_ticks(p) - p->start_ticks;
+}
+
+static void tpu_finish_frames(IfxTpuKernel *p) {
+    uint32_t ticks_to_frame = tpu_get_ticks_to_next_frame(p);
+
+    while (tpu_get_pending_ticks(p) >= ticks_to_frame) {
+        tpu_advance_counters(p, ticks_to_frame - 1);
+        tpu_run_irq(p, 0);
+        tpu_run_events(p, 0);
+
+        tpu_advance_counters(p, 1);
+        if (p->reference_counter >= p->frame_ticks)
+            tpu_begin_frame(p);
+        if (p->reference_counter == (p->active_offset & TPU_OFFSET_VALUE))
+            tpu_begin_current_frame(p);
+        ticks_to_frame = tpu_get_ticks_to_next_frame(p);
+    }
 }
 
 static void tpu_update_timer(IfxTpuKernel *p) {
@@ -562,16 +608,11 @@ static void tpu_update_timer(IfxTpuKernel *p) {
         return;
     }
 
-    uint64_t elapsed_ticks = tpu_get_elapsed_ticks(p);
-    p->counter += elapsed_ticks - p->start_ticks;
-    p->start_ticks = elapsed_ticks;
-
-    while (p->counter >= p->frame_ticks)
-        tpu_finish_frame(p);
-
-    p->next = tpu_counter_time(p, p->frame_ticks);
-    p->next = tpu_run_irq(p, p->counter, p->next);
-    p->next = tpu_run_events(p, p->counter, p->next);
+    tpu_finish_frames(p);
+    tpu_advance_counters(p, MIN(tpu_get_pending_ticks(p), tpu_get_ticks_to_next_frame(p) - 1));
+    p->next = tpu_ticks_to_time(p, tpu_get_ticks_to_next_frame(p));
+    p->next = tpu_run_irq(p, p->next);
+    p->next = tpu_run_events(p, p->next);
     timer_mod(p->timer, p->next);
 }
 
@@ -579,16 +620,15 @@ static void tpu_timer_callback(void *opaque) {
     tpu_update_timer(opaque);
 }
 
-static void tpu_apply_offset(IfxTpuKernel *p) {
-    uint32_t offset = p->offset & TPU_OFFSET_VALUE;
-
-    if (offset == 0)
-        return;
-    if (p->offset & TPU_OFFSET_CTRL) {
-        p->frame_ticks += offset + 1;
-    } else {
-        p->frame_ticks = offset + 1;
-    }
+static void tpu_restart_counters(IfxTpuKernel *p) {
+    p->reference_counter = 0;
+    p->current_counter = 0;
+    p->irq_fired = 0;
+    p->next = 0;
+    p->frame_ticks = tpu_regular_frame_ticks(p);
+    p->next_frame_ticks = 0;
+    p->frame_corrected = false;
+    p->active_offset = p->offset;
 }
 
 void ifx_tpu_kernel_update(IfxTpuKernel *p) {
@@ -621,13 +661,7 @@ void ifx_tpu_kernel_update(IfxTpuKernel *p) {
 
     // Reset counter when TPU_PARAM_TINI=0
     if (!(p->param & TPU_PARAM_TINI)) {
-        p->counter = 0;
-        p->irq_fired = 0;
-        p->next = 0;
-        p->frame_ticks = tpu_regular_frame_ticks(p);
-        p->next_frame_ticks = 0;
-        p->frame_corrected = false;
-        p->skip_extended = false;
+        tpu_restart_counters(p);
         p->ceap = p->eapb;
         p->event_pending = false;
         tpu_set_triggers(p, 0, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
@@ -649,69 +683,35 @@ void ifx_tpu_kernel_update(IfxTpuKernel *p) {
     }
 
     if (p->enabled && !was_enabled) {
-        p->counter = 0;
-        p->irq_fired = 0;
-        p->frame_ticks = tpu_regular_frame_ticks(p);
-        p->next_frame_ticks = 0;
-        p->frame_corrected = false;
-        p->skip_extended = false;
-        p->eapt = p->next_eapt;
-        p->eapb = p->next_eapb;
-        p->tger = p->next_tger;
-        tpu_begin_event_frame(p);
+        tpu_restart_counters(p);
+        if ((p->active_offset & TPU_OFFSET_VALUE) == 0) {
+            tpu_load_events(p);
+        } else {
+            tpu_begin_event_frame(p);
+        }
         tpu_set_triggers(p, 0, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
         p->start = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
         p->start_ticks = 0;
-        if (p->offset_pending)
-            tpu_apply_offset(p);
-        p->offset_pending = false;
     }
 
     tpu_update_timer(p);
 }
 
-static uint32_t tpu_ram_read(IfxTpuKernel *p, uint32_t offset, size_t size) {
-    uint8_t *data = p->ram;
-    offset -= TPU_RAM0;
-    switch (size) {
-        case 1:     return data[offset];
-        case 2:     return data[offset] | (data[offset + 1] << 8);
-        case 4:     return data[offset] | (data[offset + 1] << 8) | (data[offset + 2] << 16) | (data[offset + 3] << 24);
-        default:    abort();
-    }
+static uint32_t tpu_ram_read(IfxTpuKernel *p, uint32_t offset, unsigned size) {
+    uint32_t word = p->ram[offset / TPU_RAM_WORD_STRIDE];
+
+    return extract32(word, (offset % TPU_RAM_WORD_STRIDE) * 8, size * 8);
 }
 
-static void tpu_ram_write(IfxTpuKernel *p, uint32_t offset, uint32_t value, size_t size) {
-    uint8_t *data = p->ram;
-    offset -= TPU_RAM0;
-    switch (size) {
-        case 1:
-            data[offset] = value & 0xFF;
-            break;
+void ifx_tpu_kernel_write_ram(IfxTpuKernel *p, uint32_t index, uint16_t value) {
+    tpu_update_timer(p);
+    p->ram[index] = index < TPU_RF_RAM_WORDS ? value & TPU_RF_RAM_WORD_MASK : value;
+}
 
-        case 2:
-            data[offset] = value & 0xFF;
-            data[offset + 1] = (value >> 8) & 0xFF;
-            break;
+static void tpu_ram_write(IfxTpuKernel *p, uint32_t offset, uint32_t value, unsigned size) {
+    uint32_t index = offset / TPU_RAM_WORD_STRIDE;
 
-        case 4:
-            data[offset] = value & 0xFF;
-            data[offset + 1] = (value >> 8) & 0xFF;
-            data[offset + 2] = (value >> 16) & 0xFF;
-            data[offset + 3] = (value >> 24) & 0xFF;
-            break;
-
-        default:
-            abort();
-    }
-
-    uint32_t word_offset = offset / TPU_RAM_WORD_STRIDE * TPU_RAM_WORD_STRIDE;
-    uint16_t word_mask = word_offset / TPU_RAM_WORD_STRIDE < TPU_RF_RAM_WORDS ? TPU_RF_RAM_WORD_MASK : UINT16_MAX;
-    uint16_t word = (data[word_offset] | data[word_offset + 1] << 8) & word_mask;
-    data[word_offset] = word;
-    data[word_offset + 1] = word >> 8;
-    data[word_offset + 2] = 0;
-    data[word_offset + 3] = 0;
+    ifx_tpu_kernel_write_ram(p, index, deposit32(p->ram[index], (offset % TPU_RAM_WORD_STRIDE) * 8, size * 8, value));
 }
 
 uint32_t ifx_tpu_kernel_read(IfxTpuKernel *p, uint32_t offset, unsigned size) {
@@ -752,7 +752,7 @@ uint32_t ifx_tpu_kernel_read(IfxTpuKernel *p, uint32_t offset, unsigned size) {
             break;
 
         case TPU_OFFSET:
-            value = p->offset;
+            value = p->active_offset;
             break;
 
         case TPU_SKIP:
@@ -780,7 +780,8 @@ uint32_t ifx_tpu_kernel_read(IfxTpuKernel *p, uint32_t offset, unsigned size) {
             break;
 
         case TPU_COUNTER:
-            value = tpu_get_counter(p);
+            tpu_update_timer(p);
+            value = p->current_counter & TPU_COUNTER_VALUE;
             break;
 
         case TPU_CEAP:
@@ -804,7 +805,7 @@ uint32_t ifx_tpu_kernel_read(IfxTpuKernel *p, uint32_t offset, unsigned size) {
             break;
 
         case TPU_RAM0 ... (TPU_RAM0 + TPU_RAM_SIZE - 1):
-            value = tpu_ram_read(p, offset, size);
+            value = tpu_ram_read(p, offset - TPU_RAM0, size);
             break;
 
         default:
@@ -858,7 +859,7 @@ void ifx_tpu_kernel_write(IfxTpuKernel *p, uint32_t offset, uint32_t value, unsi
             p->correction = value;
             if (p->enabled) {
                 uint32_t correction_ticks = (p->correction & TPU_CORRECTION_VALUE) + 1;
-                bool next_frame = (p->correction & TPU_CORRECTION_CTRL) != 0 || correction_ticks <= p->counter;
+                bool next_frame = (p->correction & TPU_CORRECTION_CTRL) != 0 || correction_ticks <= p->reference_counter;
 
                 if (next_frame) {
                     p->next_frame_ticks = correction_ticks;
@@ -888,17 +889,13 @@ void ifx_tpu_kernel_write(IfxTpuKernel *p, uint32_t offset, uint32_t value, unsi
         case TPU_OFFSET:
             tpu_update_timer(p);
             p->offset = value;
-            if (p->enabled) {
-                tpu_apply_offset(p);
-            } else {
-                p->offset_pending = true;
-            }
+            if (!(value & TPU_OFFSET_CTRL))
+                p->active_offset = value;
             break;
 
         case TPU_SKIP:
             tpu_update_timer(p);
             p->skip = value & (TPU_SKIP_SKIPN | TPU_SKIP_SKIPC);
-            p->skip_extended = false;
             break;
 
         case TPU_PARAM:
@@ -942,8 +939,7 @@ void ifx_tpu_kernel_write(IfxTpuKernel *p, uint32_t offset, uint32_t value, unsi
             break;
 
         case TPU_RAM0 ... (TPU_RAM0 + TPU_RAM_SIZE - 1):
-            tpu_update_timer(p);
-            tpu_ram_write(p, offset, value, size);
+            tpu_ram_write(p, offset - TPU_RAM0, value, size);
             break;
 
         default:
@@ -953,6 +949,13 @@ void ifx_tpu_kernel_write(IfxTpuKernel *p, uint32_t offset, uint32_t value, unsi
 
     ifx_tpu_kernel_update(p);
 }
+
+const TpuRegisterMap ifx_tpu_register_map_32 = {
+    .size = TPU_IO_SIZE,
+    .debug_regs = &ifx_tpu_debug_regs,
+    .read = ifx_tpu_kernel_read,
+    .write = ifx_tpu_kernel_write,
+};
 
 int64_t ifx_tpu_kernel_stop_clock(IfxTpuKernel *p) {
     tpu_update_timer(p);
@@ -1008,7 +1011,11 @@ static void tpu_finalize(Object *obj) {
 }
 
 void ifx_tpu_kernel_realize(IfxTpuKernel *p) {
-    g_assert((p->module_id & ~MOD_ID_REV) == TPU_ID_BASE);
+    for (size_t i = 0; i < ARRAY_SIZE(tpu_configs); i++) {
+        if ((p->module_id & ~MOD_ID_REV) == tpu_configs[i].module_id)
+            p->config = &tpu_configs[i];
+    }
+    g_assert(p->config != NULL);
 }
 
 void ifx_tpu_kernel_reset(IfxTpuKernel *p) {
@@ -1025,8 +1032,8 @@ void ifx_tpu_kernel_reset(IfxTpuKernel *p) {
     for (size_t i = 0; i < ARRAY_SIZE(p->intr); i++)
         p->intr[i] = TPU_INT_VALUE;
 
-    p->gsmclk1 = TPU_GSMCLK1_RESET;
-    p->gsmclk2 = TPU_GSMCLK2_RESET;
+    p->gsmclk1 = p->config->gsmclk1;
+    p->gsmclk2 = p->config->gsmclk2;
     p->gsmclk3 = 0;
     p->ceap = 0;
     p->eapt = 0;
@@ -1046,7 +1053,6 @@ void ifx_tpu_kernel_reset(IfxTpuKernel *p) {
     p->rfssc_deadline = 0;
     tpu_rfssc_drive_idle_strobes(p);
     p->fade = TPU_FADE_RESET;
-    p->irq_fired = 0;
     int64_t now_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     for (size_t i = 0; i < IFX_DSP_GSM_SIGNAL_COUNT; i++)
         tpu_set_gsm_signal(p, i, false, now_ns);
@@ -1055,20 +1061,14 @@ void ifx_tpu_kernel_reset(IfxTpuKernel *p) {
     p->freq = 0;
     clock_update_hz(p->gsm_clock, 0);
     p->counter_input_hz = 0;
-    p->counter = 0;
     p->start = 0;
     p->start_ticks = 0;
-    p->next = 0;
-    p->frame_ticks = tpu_regular_frame_ticks(p);
-    p->next_frame_ticks = 0;
-    p->frame_corrected = false;
-    p->skip_extended = false;
-    p->offset_pending = false;
+    tpu_restart_counters(p);
     p->event_pending = false;
     p->timing_advance = 0;
     tpu_set_triggers(p, 0, now_ns);
-    p->L = 2;
-    p->K = 1;
+    p->L = p->config->gsmclk2;
+    p->K = p->config->gsmclk1;
     p->unk = 0;
 
     ifx_tpu_kernel_update(p);
