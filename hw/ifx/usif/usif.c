@@ -57,6 +57,7 @@ struct IfxUsif {
 
     qemu_irq irq[USIF_IRQ_COUNT];
     qemu_irq dmac_requests[8];
+    qemu_irq gpio_txd;
     uint32_t dma_requests;
     bool dmac_tx_clr;
     bool dmac_rx_clr;
@@ -776,11 +777,19 @@ static void usif_clock_changed(void *opaque) {
     uart_bus_accept_input(&p->uart);
 }
 
+static void usif_handle_rxd_input(void *_opaque, int _n, int _level) {
+}
+
 static void usif_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
     IfxUsif *p = IFX_USIF(obj);
     ifx_clc_init(&p->clc, dev);
     qbus_init(&p->uart, sizeof(p->uart), TYPE_UART_BUS, dev, "UART");
+    static const char *const uart_lines[UART_PINS] = {
+        [UART_PIN_TXD] = "TXD_MTSR",
+        [UART_PIN_RXD] = "RXD_MRST",
+    };
+    pin_group_add_bus(dev, "UART", &uart_pin_protocol, uart_lines, BUS(&p->uart));
     p->uart.receive = usif_uart_receive;
     p->uart.rx_frame_ns = usif_char_ns;
     memory_region_init_io(&p->mmio, obj, &io_ops, p, "ifx-usif", USIF_IO_SIZE);
@@ -788,6 +797,9 @@ static void usif_init(Object *obj) {
 
     for (size_t i = 0; i < ARRAY_SIZE(p->irq); i++)
         sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq[i]);
+
+    qdev_init_gpio_out_named(dev, &p->gpio_txd, "TXD_MTSR", 1);
+    qdev_init_gpio_in_named(dev, usif_handle_rxd_input, "RXD_MRST", 1);
 
     static const char *const DMA_REQUEST_NAMES[] = {
         "DMAC_RX_LSREQ", "DMAC_RX_SREQ", "DMAC_RX_LBREQ", "DMAC_RX_BREQ",
@@ -854,6 +866,7 @@ static void usif_reset(DeviceState *dev) {
     p->dmac_tx_clr = false;
     p->dmac_rx_clr = false;
     usif_update_dma(p);
+    qemu_irq_raise(p->gpio_txd);
 }
 
 static const Property usif_properties[] = {

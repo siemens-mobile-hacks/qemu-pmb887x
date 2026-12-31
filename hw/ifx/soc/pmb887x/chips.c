@@ -288,6 +288,11 @@ static const Pmb887xChipDma pmb8876_mci_dma[] = {
 
 static const int pmb8876_usif_irqs[] = { 128, 129, 130, 131, 132, 133 };
 
+static const Pmb887xChipGpioFunction pmb8876_usif_gpios[] = {
+    { "TXD_MTSR",   107,    0,  PMB887X_GPIO_DIR_OUT,   PMB887X_GPIO_PULL_NONE },
+    { "RXD_MRST",   108,    0,  PMB887X_GPIO_DIR_IN,    PMB887X_GPIO_PULL_NONE },
+};
+
 static const Pmb887xChipDma pmb8876_usif_dma[] = {
     { "TX", 10, 1 },
     { "RX", 5,  1 },
@@ -373,7 +378,7 @@ static const Pmb887xChipModule pmb8876_modules[] = {
     { "DIF",        "ifx-dif-v2",   0xF043C012, 0xF7100000, "AHB_PER",  "AHB_PER",  "",     pmb8876_dif_irqs,       ARRAY_SIZE(pmb8876_dif_irqs),       pmb8876_dif_gpios,      ARRAY_SIZE(pmb8876_dif_gpios),      pmb8876_dif_dma,    ARRAY_SIZE(pmb8876_dif_dma) },
     { "MMCI",       "ifx-mmci",     0xF041C022, 0xF7300000, "MMCI",     "AHB_PER",  "",     NULL,                   0,                                  pmb8876_mmci_gpios,     ARRAY_SIZE(pmb8876_mmci_gpios),     NULL,               0 },
     { "MCI",        "pl180-mci",    0x00041180, 0xF7301000, "",         "AHB_PER",  "MMCI", pmb8876_mci_irqs,       ARRAY_SIZE(pmb8876_mci_irqs),       NULL,                   0,                                  pmb8876_mci_dma,    ARRAY_SIZE(pmb8876_mci_dma) },
-    { "USIF",       "ifx-usif",     0xF051C012, 0xF7500000, "MMCI",     "AHB_PER",  "",     pmb8876_usif_irqs,      ARRAY_SIZE(pmb8876_usif_irqs),      NULL,                   0,                                  pmb8876_usif_dma,   ARRAY_SIZE(pmb8876_usif_dma) },
+    { "USIF",       "ifx-usif",     0xF051C012, 0xF7500000, "MMCI",     "AHB_PER",  "",     pmb8876_usif_irqs,      ARRAY_SIZE(pmb8876_usif_irqs),      pmb8876_usif_gpios,     ARRAY_SIZE(pmb8876_usif_gpios),     pmb8876_usif_dma,   ARRAY_SIZE(pmb8876_usif_dma) },
     { "I2C",        "ifx-i2c-v2",   0xF057C012, 0xF7600000, "AHB_PER",  "AHB_PER",  "",     pmb8876_i2c_irqs,       ARRAY_SIZE(pmb8876_i2c_irqs),       pmb8876_i2c_gpios,      ARRAY_SIZE(pmb8876_i2c_gpios),      pmb8876_i2c_dma,    ARRAY_SIZE(pmb8876_i2c_dma) },
     { "MMICIF",     "ifx-mmicif",   0xF053C012, 0xF8000000, "FSYS",     "AHB_PER",  "",     pmb8876_mmicif_irqs,    ARRAY_SIZE(pmb8876_mmicif_irqs),    pmb8876_mmicif_gpios,   ARRAY_SIZE(pmb8876_mmicif_gpios),   pmb8876_mmicif_dma, ARRAY_SIZE(pmb8876_mmicif_dma) },
 };
