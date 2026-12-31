@@ -724,7 +724,7 @@ static void teak_synchronize_data_access(CPUTeakState *env, uint32_t address, ui
 
     uint32_t cycle = env_cpu(env)->neg.cycle_count - cycles_left;
     if (env->state.repeat_active)
-        cycle -= env->state.repc - env->repeat_stop_repc;
+        cycle -= (env->state.repc - env->repeat_stop_repc) * env->repeat_iteration_cycles;
 
     int32_t elapsed_cycles = cycle - env->advanced_cycles;
     if (elapsed_cycles <= 0)
@@ -734,8 +734,7 @@ static void teak_synchronize_data_access(CPUTeakState *env, uint32_t address, ui
 }
 
 static void teak_add_data_wait_cycles(CPUTeakState *env, uint32_t address) {
-    if (address - env->memory.wait_state_base < env->memory.wait_state_size)
-        env_cpu(env)->neg.cycle_count += env->memory.wait_state_cycles;
+    env_cpu(env)->neg.cycle_count += env->memory.wait_cycles[(uint16_t) address / TEAK_WAIT_PAGE_WORDS];
 }
 
 uint32_t HELPER(teak_tcg_data_read_at)(void *opaque, uint32_t address, uint32_t pc, uint32_t cycles_left) {
@@ -777,12 +776,15 @@ void HELPER(teak_tcg_alb_memory)(
     if (!teak_mapped_data_read(env, address, &value)) {
         env->state.trace_pc = pc;
         teak_synchronize_data_access(env, address, cycles_left);
+        teak_add_data_wait_cycles(env, address);
         value = teak_data_read(env, address);
     }
 
     uint16_t result = teak_alb_result(&env->state, alb_operation, value, mask);
-    if (teak_alb_modifies_operand(alb_operation) && !teak_mapped_data_write(env, address, result))
+    if (teak_alb_modifies_operand(alb_operation) && !teak_mapped_data_write(env, address, result)) {
+        teak_add_data_wait_cycles(env, address);
         teak_data_write(env, address, result);
+    }
 }
 
 uint32_t HELPER(teak_tcg_program_read)(void *opaque, uint32_t address) {
@@ -793,20 +795,21 @@ void HELPER(teak_tcg_program_write)(void *opaque, uint32_t address, uint32_t val
     teak_program_write(opaque, address, value);
 }
 
-void HELPER(teak_tcg_repeat_start)(void *opaque, uint32_t resumed) {
+void HELPER(teak_tcg_repeat_start)(void *opaque, uint32_t resumed, uint32_t iteration_cycles) {
     CPUTeakState *env = opaque;
     CPUState *cs = env_cpu(env);
     uint32_t setup_cycles = resumed ? 0 : 1;
     uint32_t iterations = env->state.repc + 1;
-    uint32_t block_start = cs->neg.cycle_count - setup_cycles - 1;
+    uint32_t block_start = cs->neg.cycle_count - setup_cycles - iteration_cycles;
     uint32_t remaining_cycles = cs->neg.cycle_limit - block_start - setup_cycles;
     /* A new repeat accepts interrupts only after its second iteration (rep, remark <1>). */
-    uint32_t stop_iterations = MAX(remaining_cycles, resumed ? 1 : 2);
+    uint32_t stop_iterations = MAX(DIV_ROUND_UP(remaining_cycles, iteration_cycles), resumed ? 1 : 2);
 
+    env->repeat_iteration_cycles = iteration_cycles;
     env->repeat_stop_repc = 0;
     if (!env->state.repeat_suspended && stop_iterations < iterations)
         env->repeat_stop_repc = iterations - stop_iterations;
-    cs->neg.cycle_count += env->state.repc - env->repeat_stop_repc;
+    cs->neg.cycle_count += (env->state.repc - env->repeat_stop_repc) * iteration_cycles;
 }
 
 void HELPER(teak_tcg_block_repeat_complete)(void *opaque, uint32_t breaks) {

@@ -237,6 +237,11 @@ static void dsp_runtime_load_program(DspRuntime *runtime, const uint8_t *program
     memcpy(program + config->program_rom_base * sizeof(uint16_t), program_rom, rom_words * sizeof(uint16_t));
 }
 
+static void dsp_runtime_set_range_wait_cycles(TeakMemory *memory, uint32_t base, uint32_t size, uint8_t cycles) {
+    for (uint32_t address = base; address < base + size; address += TEAK_WAIT_PAGE_WORDS)
+        memory->wait_cycles[address / TEAK_WAIT_PAGE_WORDS] = cycles;
+}
+
 DspRuntime *dsp_runtime_create(
     Object *parent,
     CPUState *runner,
@@ -296,11 +301,9 @@ DspRuntime *dsp_runtime_create(
         .advance_cycles = dsp_runtime_advance_cycles,
         .cycle_sensitive_base = config->mmio_base,
         .cycle_sensitive_size = config->mmio_size,
-        .wait_state_base = config->shared_base,
-        .wait_state_size = config->shared_size,
-        .wait_state_cycles = 2,
         .y_space_base = config->y_space_base,
     };
+    dsp_runtime_set_range_wait_cycles(&memory, config->shared_base, config->shared_size, 2);
 
     runtime->cpu = teak_cpu_create(parent, runner, &memory, errp);
     if (runtime->cpu == NULL) {

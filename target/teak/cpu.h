@@ -82,6 +82,9 @@ struct TeakMemorySpace {
     teak_write_fn *write;
 };
 
+#define TEAK_WAIT_PAGE_WORDS 0x100
+#define TEAK_WAIT_PAGE_COUNT (0x10000 / TEAK_WAIT_PAGE_WORDS)
+
 struct TeakMemory {
     uint32_t program_rom_base;
     uint32_t program_bank_base;
@@ -92,9 +95,8 @@ struct TeakMemory {
     teak_advance_cycles_fn *advance_cycles;
     uint32_t cycle_sensitive_base;
     uint32_t cycle_sensitive_size;
-    uint32_t wait_state_base;
-    uint32_t wait_state_size;
-    uint32_t wait_state_cycles;
+    /* The additional cycles of a data access that no direct mapping covers. */
+    uint8_t wait_cycles[TEAK_WAIT_PAGE_COUNT];
     uint16_t y_space_base;
 };
 
@@ -186,6 +188,7 @@ struct CPUArchState {
     uint32_t program_bank;
     uint32_t advanced_cycles;
     uint32_t repeat_stop_repc;
+    uint32_t repeat_iteration_cycles;
     uint32_t translation_error_address;
     TeakTranslationError translation_error;
     TeakMemory memory;

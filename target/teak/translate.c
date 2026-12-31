@@ -690,6 +690,45 @@ static uint8_t teak_delayed_transfer_cycles(const TeakInsn *instruction) {
     }
 }
 
+/*
+ * The cycles of an instruction without PSYNC_FAST (TeakLite 4.41, 4.4). A conditional transfer is counted as taken.
+ */
+static uint32_t teak_get_cycles(const TeakInsn *instruction) {
+    switch (instruction->opcode) {
+        case TEAK_OP_BRANCH_ABSOLUTE:
+        case TEAK_OP_CALL_ABSOLUTE:
+        case TEAK_OP_CALL_ACCUMULATOR:
+        case TEAK_OP_MOVP_ACCUMULATOR_LOW_REGISTER:
+        case TEAK_OP_MOVP_RN_RN:
+        case TEAK_OP_RETURN:
+        case TEAK_OP_RETURN_INTERRUPT:
+        case TEAK_OP_RETURN_STACK:
+            return 3;
+        case TEAK_OP_BRANCH_RELATIVE:
+        case TEAK_OP_CALL_RELATIVE:
+        case TEAK_OP_NORMALIZE:
+        case TEAK_OP_TRAP:
+            return 2;
+        case TEAK_OP_MOVD_RN_RN:
+            return 4;
+        default:
+            return instruction->words;
+    }
+}
+
+/* A relative transfer takes the same time when its condition is not met. */
+static uint32_t teak_get_not_taken_cycles(const TeakInsn *instruction) {
+    return MIN(teak_get_cycles(instruction), 2);
+}
+
+static uint32_t teak_get_block_cycles(const DisasContext *ctx, size_t first) {
+    uint32_t cycles = 0;
+
+    for (size_t i = first; i < ctx->instruction_count; i++)
+        cycles += teak_get_cycles(&ctx->instructions[i]);
+    return cycles;
+}
+
 static bool teak_is_loop_control(const TeakInsn *instruction) {
     if (teak_delayed_transfer_cycles(instruction) != 0)
         return true;
@@ -3938,6 +3977,7 @@ static void teak_gen_direct_transfer(DisasContext *ctx, const TeakInsn *instruct
 
     if (not_taken != NULL) {
         gen_set_label(not_taken);
+        translator_refund_cycles(teak_get_cycles(instruction) - teak_get_not_taken_cycles(instruction));
         teak_gen_goto_next(ctx, teak_fallthrough_pc(ctx, instruction));
     }
 }
@@ -3976,6 +4016,7 @@ static void teak_gen_return(DisasContext *ctx, const TeakInsn *instruction) {
 
     if (not_taken != NULL) {
         gen_set_label(not_taken);
+        translator_refund_cycles(teak_get_cycles(instruction) - teak_get_not_taken_cycles(instruction));
         teak_gen_goto_next(ctx, teak_fallthrough_pc(ctx, instruction));
     }
 }
@@ -4041,7 +4082,7 @@ static void teak_gen_split_block_repeat_end(DisasContext *ctx, const TeakInsn *i
     teak_gen_store_pc(instruction->address);
     tcg_gen_st8_i32(tcg_constant_i32(1), tcg_env, offsetof(TeakState, fetch_split_pending));
     tcg_gen_st_i32(tcg_constant_i32(ctx->block_repeat_start), tcg_env, offsetof(TeakState, fetch_split_target));
-    translator_refund_cycles(1);
+    translator_refund_cycles(teak_get_cycles(instruction));
     tcg_gen_lookup_and_goto_ptr();
 
     gen_set_label(last_pass);
@@ -4062,7 +4103,10 @@ static void teak_gen_split_block_repeat_end(DisasContext *ctx, const TeakInsn *i
 }
 
 static void teak_gen_repeat_start(DisasContext *ctx) {
-    gen_helper_teak_tcg_repeat_start(tcg_env, tcg_constant_i32(ctx->repeat_resume));
+    const TeakInsn *body = &ctx->instructions[ctx->instruction_count - 1];
+
+    gen_helper_teak_tcg_repeat_start(tcg_env, tcg_constant_i32(ctx->repeat_resume),
+        tcg_constant_i32(teak_get_cycles(body)));
     teak_mark_call(TEAK_TCG_CALL_NO_FLAG_READS | TEAK_TCG_CALL_NO_MODE_WRITES | TEAK_TCG_CALL_NO_REGISTER_ACCESS);
     ctx->repeat = gen_new_label();
 }
@@ -4188,7 +4232,8 @@ static void teak_tr_translate_insn(DisasContextBase *base, CPUState *_cs) {
 
     base->pc_next += instruction->words * sizeof(uint16_t);
     teak_memory_pc = tcg_constant_i32(instruction->address);
-    teak_memory_cycles_left = tcg_constant_i32(ctx->instruction_count - index);
+    teak_memory_cycles_left = tcg_constant_i32(teak_get_block_cycles(ctx, index));
+    translator_count_cycles(base, teak_get_cycles(instruction) - 1, false);
 
     if (index == 0 && ctx->repeat_resume)
         teak_gen_repeat_start(ctx);
@@ -4238,7 +4283,7 @@ static void teak_gen_early_exits(DisasContext *ctx) {
             continue;
         gen_set_label(ctx->early_exits[i]);
         teak_gen_store_pc(teak_instruction_end(&ctx->instructions[i]));
-        translator_refund_cycles(ctx->instruction_count - 1 - i);
+        translator_refund_cycles(teak_get_block_cycles(ctx, i + 1));
         tcg_gen_exit_tb(NULL, 0);
     }
 }
