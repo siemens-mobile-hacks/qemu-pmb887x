@@ -16,10 +16,12 @@
 #define TYPE_IFX_DSP_CHDEC      "ifx-dsp-chdec"
 #define TYPE_IFX_DSP_CIPHER     "ifx-dsp-cipher"
 #define TYPE_IFX_DSP_CONTROL    "ifx-dsp-control"
+#define TYPE_IFX_DSP_CONTROL_V3 "ifx-dsp-control-v3"
 #define TYPE_IFX_DSP_EQUALIZER  "ifx-dsp-equalizer"
 #define TYPE_IFX_DSP_I2S        "ifx-dsp-i2s"
 #define TYPE_IFX_DSP_I2S_TX     "ifx-dsp-i2s-tx"
 #define TYPE_IFX_DSP_INT        "ifx-dsp-int"
+#define TYPE_IFX_DSP_INT_V2     "ifx-dsp-int-v2"
 #define TYPE_IFX_DSP_MCS        "ifx-dsp-mcs"
 #define TYPE_IFX_DSP_MODULATOR  "ifx-dsp-modulator"
 #define TYPE_IFX_DSP_SSC        "ifx-dsp-ssc"
@@ -82,6 +84,8 @@ void baseband_set_signal(DeviceState *dev, IfxDspGsmSignal signal, bool level, i
 
 uint16_t chdec_external_read(DeviceState *dev);
 void chdec_external_write(DeviceState *dev, uint16_t value);
+
+size_t cipher_get_ram_word_bits(const IfxDspPeripheralConfig *config);
 
 int control_set_input(DeviceState *dev, size_t index, bool level);
 uint16_t control_get_outputs(DeviceState *dev);

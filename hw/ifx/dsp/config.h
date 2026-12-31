@@ -8,6 +8,7 @@
 #include "qemu/debug-regs.h"
 
 #define IFX_DSP_ADDRESS_SPACE_WORDS 0x10000U
+#define IFX_DSP_HW_VERSION_A030 0xA030U
 #define IFX_DSP_HW_VERSION_E001 0xE001U
 #define IFX_DSP_HW_VERSION_E101 0xE101U
 

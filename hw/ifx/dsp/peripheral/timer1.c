@@ -98,6 +98,11 @@ static uint64_t timer1_read(void *opaque, hwaddr address, unsigned _size) {
     return value;
 }
 
+/* A030 ignores a restart in the write that enables the clock, E101 obeys it, measured on hardware. */
+static bool timer1_can_restart(const IfxDspTimer1 *p) {
+    return p->enabled || p->peripheral.hardware_version != IFX_DSP_HW_VERSION_A030;
+}
+
 static void timer1_write(void *opaque, hwaddr address, uint64_t value, unsigned _size) {
     IfxDspTimer1 *p = opaque;
     uint16_t offset = address / sizeof(uint16_t);
@@ -105,16 +110,19 @@ static void timer1_write(void *opaque, hwaddr address, uint64_t value, unsigned 
     dsp_peripheral_debug_io(&p->peripheral, offset, value, true);
     timer1_update(&p->peripheral);
     switch (offset) {
-        case TEAK_TMR1_CTRL:
+        case TEAK_TMR1_CTRL: {
+            bool restart = (value & TEAK_TMR1_CTRL_RESTART) != 0 && timer1_can_restart(p);
+
             p->enabled = (value & TEAK_TMR1_CTRL_DT1ENA) != 0;
             if (!p->enabled) {
                 p->running = false;
-            } else if ((value & TEAK_TMR1_CTRL_RESTART) != 0) {
+            } else if (restart) {
                 p->running = true;
                 p->counter_before_restart = timer1_get_counter(p);
                 p->cycles = -TIMER1_RESTART_CYCLES;
             }
             break;
+        }
 
         case TEAK_TMR1_INT0:
             p->compare[0] = value & TEAK_TMR1_INT0_T1INT0;

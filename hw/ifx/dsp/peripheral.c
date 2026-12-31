@@ -9,19 +9,34 @@
 #include "hw/ifx/dsp/peripheral/internal.h"
 #include "hw/ifx/dsp/peripheral/regs.h"
 
-#define DSP_REQUEST_COUNT       3
+#define DSP_REQUEST_COUNT       4
 #define IRQ_SOURCE_COUNT        3
 #define IRQ_SOURCE(group, flag) ((group) * 16 + (flag))
 
 #define E001_INT_FINTB0_I2S3TX_SHIFT    4
 
+typedef struct DspGsmInterrupts DspGsmInterrupts;
 typedef struct DspMmioWord DspMmioWord;
 typedef struct DspPeripheralType DspPeripheralType;
+typedef struct DspWiring DspWiring;
 
 struct DspPeripheralType {
     const char *name;
     size_t irq_count;
     uint8_t irq_sources[IRQ_SOURCE_COUNT];
+};
+
+/* The interrupt flags of the edges of a signal, 0 for an edge without an interrupt. */
+struct DspGsmInterrupts {
+    uint8_t group;
+    uint16_t high_flags;
+    uint16_t low_flags;
+};
+
+struct DspWiring {
+    const DspPeripheralType *types;
+    uint8_t request_sources[DSP_REQUEST_COUNT];
+    DspGsmInterrupts gsm_interrupts[IFX_DSP_GSM_SIGNAL_COUNT];
 };
 
 /* The regions are mapped once, so the region of a word is looked up once, like in a TLB entry. */
@@ -33,6 +48,7 @@ struct DspMmioWord {
 struct DspBus {
     struct rcu_head rcu;
     const DebugChannel *dbg;
+    const DspWiring *wiring;
     DspRuntime *runtime;
     Object *container;
     MemoryRegion mmio;
@@ -115,6 +131,32 @@ static const DspPeripheralType PERIPHERAL_TYPES[] = {
     [IFX_DSP_PERIPHERAL_XBIU] = { TYPE_IFX_DSP_UNKNOWN },
 };
 
+static const DspPeripheralType A030_PERIPHERAL_TYPES[] = {
+    [IFX_DSP_PERIPHERAL_ACS] = { TYPE_IFX_DSP_UNKNOWN },
+    [IFX_DSP_PERIPHERAL_AFE] = { TYPE_IFX_DSP_UNKNOWN },
+    [IFX_DSP_PERIPHERAL_BASEBAND] = { TYPE_IFX_DSP_UNKNOWN },
+    [IFX_DSP_PERIPHERAL_CIPHER] = {
+        TYPE_IFX_DSP_CIPHER, 1, { IRQ_SOURCE(1, TEAK_INTERRUPTv2_FINT1_CIPH_SHIFT) },
+    },
+    [IFX_DSP_PERIPHERAL_DSP] = { TYPE_IFX_DSP_CONTROL_V3 },
+    [IFX_DSP_PERIPHERAL_I2S_TX] = { TYPE_IFX_DSP_UNKNOWN },
+    [IFX_DSP_PERIPHERAL_INTERRUPT] = { TYPE_IFX_DSP_INT_V2 },
+    [IFX_DSP_PERIPHERAL_MCS] = { TYPE_IFX_DSP_MCS },
+    [IFX_DSP_PERIPHERAL_MODULATOR] = {
+        TYPE_IFX_DSP_MODULATOR, 1, { IRQ_SOURCE(1, TEAK_INTERRUPTv2_FINT1_MODU_SHIFT) },
+    },
+    [IFX_DSP_PERIPHERAL_TIMER1] = {
+        TYPE_IFX_DSP_TIMER1, 2, {
+            IRQ_SOURCE(1, TEAK_INTERRUPTv2_FINT1_TMR10_SHIFT),
+            IRQ_SOURCE(1, TEAK_INTERRUPTv2_FINT1_TMR11_SHIFT),
+        },
+    },
+    [IFX_DSP_PERIPHERAL_TIMER2] = {
+        TYPE_IFX_DSP_TIMER2, 1, { IRQ_SOURCE(1, TEAK_INTERRUPTv2_FINT1_TMR2_SHIFT) },
+    },
+    [IFX_DSP_PERIPHERAL_XBIU] = { TYPE_IFX_DSP_UNKNOWN },
+};
+
 static const DspPeripheralType I2S2_TYPE = {
     TYPE_IFX_DSP_I2S, 2, {
         IRQ_SOURCE(1, TEAK_INT_FINTB0_I2S2TX_SHIFT),
@@ -126,6 +168,39 @@ static const DspPeripheralType E001_I2S_TX_TYPE = {
 };
 static const DspPeripheralType UNKNOWN_TYPE = { TYPE_IFX_DSP_UNKNOWN };
 
+static const DspWiring TEAK_WIRING = {
+    .types = PERIPHERAL_TYPES,
+    .request_sources = {
+        IRQ_SOURCE(0, TEAK_INT_FINTA0_MCU0_SHIFT),
+        IRQ_SOURCE(0, TEAK_INT_FINTA0_MCU1_SHIFT),
+        IRQ_SOURCE(0, TEAK_INT_FINTA0_MCU2_SHIFT),
+        IRQ_SOURCE(0, TEAK_INT_FINTA0_MCU3_SHIFT),
+    },
+    .gsm_interrupts = {
+        [IFX_DSP_GSM_SIGNAL_CODON] = { 0, TEAK_INT_FINTA0_CODONHI, TEAK_INT_FINTA0_CODONLO },
+        [IFX_DSP_GSM_SIGNAL_FRAME] = { 0, TEAK_INT_FINTA0_FRAME },
+        [IFX_DSP_GSM_SIGNAL_SYSMCU] = { 1, TEAK_INT_FINTB0_SYSMCU },
+    },
+};
+static const DspWiring A030_WIRING = {
+    .types = A030_PERIPHERAL_TYPES,
+    .request_sources = {
+        IRQ_SOURCE(0, TEAK_INTERRUPTv2_FINT0_MCU0_SHIFT),
+        IRQ_SOURCE(0, TEAK_INTERRUPTv2_FINT0_MCU1_SHIFT),
+        IRQ_SOURCE(0, TEAK_INTERRUPTv2_FINT0_MCU2_SHIFT),
+        IRQ_SOURCE(1, TEAK_INTERRUPTv2_FINT1_MCU3_SHIFT),
+    },
+    .gsm_interrupts = {
+        [IFX_DSP_GSM_SIGNAL_EQON] = { 0, TEAK_INTERRUPTv2_FINT0_EQSTART, TEAK_INTERRUPTv2_FINT0_EQSTOP },
+        [IFX_DSP_GSM_SIGNAL_MONON] = { 0, TEAK_INTERRUPTv2_FINT0_MONSTART },
+        [IFX_DSP_GSM_SIGNAL_SCON] = { 0, TEAK_INTERRUPTv2_FINT0_SCSTART },
+        [IFX_DSP_GSM_SIGNAL_FCON] = { 0, TEAK_INTERRUPTv2_FINT0_FCSTART, TEAK_INTERRUPTv2_FINT0_FCSTOP },
+        [IFX_DSP_GSM_SIGNAL_CODON] = { 0, TEAK_INTERRUPTv2_FINT0_TXSTART, TEAK_INTERRUPTv2_FINT0_TXSTOP },
+        [IFX_DSP_GSM_SIGNAL_TPU14] = { 1, TEAK_INTERRUPTv2_FINT1_TPU14 },
+        [IFX_DSP_GSM_SIGNAL_TPU15] = { 1, TEAK_INTERRUPTv2_FINT1_TPU15 },
+    },
+};
+
 static const DspPeripheralType *dsp_bus_get_peripheral_type(
     const DspBus *bus,
     const IfxDspPeripheralConfig *config,
@@ -135,7 +210,7 @@ static const DspPeripheralType *dsp_bus_get_peripheral_type(
         return &I2S2_TYPE;
     if (config->type == IFX_DSP_PERIPHERAL_I2S_TX && hardware_version == IFX_DSP_HW_VERSION_E001)
         return &E001_I2S_TX_TYPE;
-    return &PERIPHERAL_TYPES[config->type];
+    return &bus->wiring->types[config->type];
 }
 
 static void dsp_bus_timers_changed(void *opaque) {
@@ -227,7 +302,7 @@ static void dsp_bus_create_interrupt(DspBus *bus, const IfxDspConfig *config, qe
 
         if (peripheral->type != IFX_DSP_PERIPHERAL_INTERRUPT)
             continue;
-        bus->interrupt = dsp_bus_create_peripheral(bus, &PERIPHERAL_TYPES[peripheral->type], peripheral,
+        bus->interrupt = dsp_bus_create_peripheral(bus, &bus->wiring->types[peripheral->type], peripheral,
             config->hardware_version);
     }
     g_assert(bus->interrupt != NULL);
@@ -270,6 +345,7 @@ DspBus *dsp_bus_create(
     uint64_t mmio_bytes = config->mmio_size * sizeof(uint16_t);
 
     bus->dbg = dbg;
+    bus->wiring = config->hardware_version == IFX_DSP_HW_VERSION_A030 ? &A030_WIRING : &TEAK_WIRING;
     bus->runtime = runtime;
     bus->ports = *ports;
     bus->unknown_config = (IfxDspPeripheralConfig) {
@@ -403,8 +479,11 @@ void dsp_bus_external_write(DspBus *bus, size_t index, uint16_t value) {
 
 void dsp_bus_set_request(DspBus *bus, size_t index, bool level) {
     g_assert(index < DSP_REQUEST_COUNT);
-    if (level)
-        dsp_int_set_flags(bus->interrupt, 0, BIT(index));
+    if (level) {
+        uint8_t source = bus->wiring->request_sources[index];
+
+        dsp_int_set_flags(bus->interrupt, source / 16, BIT(source % 16));
+    }
 }
 
 void dsp_bus_set_input(DspBus *bus, size_t index, bool level) {
@@ -443,24 +522,14 @@ void dsp_bus_set_gsm_signal(
         qatomic_and(&bus->gsm_signals, (uint16_t) ~mask);
     }
 
-    if (signal <= IFX_DSP_GSM_SIGNAL_RXON) {
-        if (bus->baseband != NULL)
-            baseband_set_signal(bus->baseband, signal, level, timestamp_ns);
-        return;
-    }
+    if (signal <= IFX_DSP_GSM_SIGNAL_RXON && bus->baseband != NULL)
+        baseband_set_signal(bus->baseband, signal, level, timestamp_ns);
+    if (signal == IFX_DSP_GSM_SIGNAL_CODON && bus->modulator != NULL)
+        modulator_set_codon(bus->modulator, level, timestamp_ns);
 
-    if (signal == IFX_DSP_GSM_SIGNAL_CODON) {
-        if (bus->modulator != NULL)
-            modulator_set_codon(bus->modulator, level, timestamp_ns);
+    const DspGsmInterrupts *interrupts = &bus->wiring->gsm_interrupts[signal];
+    uint16_t flags = level ? interrupts->high_flags : interrupts->low_flags;
 
-        uint16_t flag = level ? TEAK_INT_FINTA0_CODONHI : TEAK_INT_FINTA0_CODONLO;
-        dsp_int_set_flags(bus->interrupt, 0, flag);
-        return;
-    }
-
-    if (signal == IFX_DSP_GSM_SIGNAL_FRAME && level)
-        dsp_int_set_flags(bus->interrupt, 0, TEAK_INT_FINTA0_FRAME);
-
-    if (signal == IFX_DSP_GSM_SIGNAL_SYSMCU && level)
-        dsp_int_set_flags(bus->interrupt, 1, TEAK_INT_FINTB0_SYSMCU);
+    if (flags != 0)
+        dsp_int_set_flags(bus->interrupt, interrupts->group, flags);
 }

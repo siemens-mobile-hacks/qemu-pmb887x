@@ -11,7 +11,7 @@
 #define MODULATOR_REGISTER_COUNT    (TEAK_MOD_UNKA + 1)
 #define MODULATOR_RESERVED  0x02
 #define MODULATOR_RAM_WORDS (TEAK_MOD_INT_ADDR_MINT_ADDR + 1U)
-/* E101 and E001 read one RAM word per 384 MS clock cycles, measured on hardware. */
+/* A030, E001 and E101 read one RAM word per 384 MS clock cycles, measured on hardware. */
 #define MODULATOR_MS_CYCLES_PER_WORD    384U
 #define MODULATOR_SYMBOL_BIT    BIT(0)
 /* RAM word read to antenna: six GSM symbols of 48/13 us. */
@@ -37,13 +37,20 @@ struct IfxDspModulator {
 
 OBJECT_DECLARE_SIMPLE_TYPE(IfxDspModulator, IFX_DSP_MODULATOR)
 
+/* The second version has no reserved register, so the registers after it lie one word lower. */
+static uint16_t modulator_get_register(const IfxDspModulator *p, hwaddr address) {
+    uint16_t offset = address / sizeof(uint16_t);
+
+    return p->peripheral.config->version == 2 && offset >= MODULATOR_RESERVED ? offset + 1 : offset;
+}
+
 static bool modulator_is_mswact_set(const IfxDspModulator *p) {
     return qatomic_read(&p->registers[TEAK_MOD_CTRL]) & TEAK_MOD_CTRL_MSWACT;
 }
 
 /* E001 sets MSTAT for MSWACT but reads RAM only while CODON is high, measured on hardware. */
 static bool modulator_active(const IfxDspModulator *p) {
-    bool mswact_starts_reads = p->peripheral.hardware_version == IFX_DSP_HW_VERSION_E101;
+    bool mswact_starts_reads = p->peripheral.hardware_version != IFX_DSP_HW_VERSION_E001;
 
     return qatomic_read(&p->codon) || (mswact_starts_reads && modulator_is_mswact_set(p));
 }
@@ -126,7 +133,7 @@ static void modulator_clock_changed(DspPeripheral *peripheral) {
 
 static uint64_t modulator_read(void *opaque, hwaddr address, unsigned _size) {
     IfxDspModulator *p = opaque;
-    uint16_t offset = address / sizeof(uint16_t);
+    uint16_t offset = modulator_get_register(p, address);
     uint16_t value = 0;
 
     modulator_update(&p->peripheral);
@@ -144,13 +151,13 @@ static uint64_t modulator_read(void *opaque, hwaddr address, unsigned _size) {
             break;
     }
 
-    dsp_peripheral_debug_io(&p->peripheral, offset, value, false);
+    dsp_peripheral_debug_io(&p->peripheral, address / sizeof(uint16_t), value, false);
     return value;
 }
 
 static void modulator_write(void *opaque, hwaddr address, uint64_t value, unsigned _size) {
     IfxDspModulator *p = opaque;
-    uint16_t offset = address / sizeof(uint16_t);
+    uint16_t offset = modulator_get_register(p, address);
 
     modulator_update(&p->peripheral);
     switch (offset) {
@@ -191,7 +198,7 @@ static void modulator_write(void *opaque, hwaddr address, uint64_t value, unsign
     }
 
     modulator_arm(p);
-    dsp_peripheral_debug_io(&p->peripheral, offset, value, true);
+    dsp_peripheral_debug_io(&p->peripheral, address / sizeof(uint16_t), value, true);
 }
 
 static const MemoryRegionOps modulator_mmio_ops = {
@@ -232,12 +239,13 @@ void modulator_commit_transmit(DeviceState *dev, int64_t idle_until_ns) {
 
 static void modulator_reset(DeviceState *dev) {
     IfxDspModulator *p = IFX_DSP_MODULATOR(dev);
+    uint16_t amplitude = p->peripheral.config->version == 2 ? TEAK_MODULATORv2_ACI_VALUE : TEAK_MOD_ACI_VALUE;
 
     memset(p->registers, 0, sizeof(p->registers));
     p->registers[TEAK_MOD_CTRL] = p->peripheral.hardware_version == IFX_DSP_HW_VERSION_E101 ?
         E101_MOD_CTRL_RESET : E001_MOD_CTRL_RESET;
-    p->registers[TEAK_MOD_ACI] = 0x00FF;
-    p->registers[TEAK_MOD_ACQ] = 0x00FF;
+    p->registers[TEAK_MOD_ACI] = amplitude;
+    p->registers[TEAK_MOD_ACQ] = amplitude;
     p->word_phase = 0;
     p->start_ns = 0;
     p->words_sent = 0;
