@@ -66,6 +66,7 @@ static const char *const at_cme_error_texts[] = {
     [AT_CME_CORPORATE_PUK_REQUIRED] = "corporate personalization PUK required",
     [AT_CME_INCORRECT_PARAMETERS] = "Incorrect parameters",
     [AT_CME_UNKNOWN] = "unknown",
+    [AT_CME_OPERATION_TEMPORARILY_NOT_ALLOWED] = "operation temporary not allowed",
 };
 
 AtResult at_ok(void) {

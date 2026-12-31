@@ -4,7 +4,7 @@
 #include "hw/modem/gsm-modem.h"
 
 /* The commands that no document describes keep their parameters as the TE sent them. */
-#define SX1_AT_SETTINGS 12
+#define SX1_AT_SETTINGS 11
 #define SX1_AT_SETTING_MAX 64
 /* TC35i AT^SALS: AT&F and ATZ select line 1. */
 #define SX1_AT_ALS_LINE_DEFAULT 1
@@ -15,6 +15,14 @@ enum Sx1Accessory {
     SX1_ACCESSORY_USB_CABLE = 15,
     SX1_ACCESSORY_HEADSET = 31,
     SX1_ACCESSORIES,
+};
+
+/* R75 AT+CIND: the indicators, counted from 1. */
+enum Sx1Indicator {
+    SX1_INDICATOR_CALL = 5,
+    SX1_INDICATOR_CALL_STATUS = 8,
+    SX1_INDICATOR_GPRS_COVERAGE = 9,
+    SX1_INDICATORS = SX1_INDICATOR_GPRS_COVERAGE,
 };
 
 typedef struct Sx1AtChannel Sx1AtChannel;
@@ -28,7 +36,11 @@ struct Sx1AtChannel {
     uint8_t accessory_mode;
 };
 
-/* The Siemens AT commands and their state. */
+/*
+ * The Siemens AT commands and their state.
+ * @call_status: <call status> of +CIND, 0 before the first call.
+ * @dtmf_digit: the key that AT^SDPC=1 holds down, 0 for none.
+ */
 struct Sx1At {
     GsmModem *modem;
     Sx1AtChannel channels[CMUX_DLCIS];
@@ -37,6 +49,8 @@ struct Sx1At {
     uint8_t als_line;
     uint8_t audio_device;
     uint8_t audio_volume;
+    uint8_t call_status;
+    char dtmf_digit;
     char settings[SX1_AT_SETTINGS][SX1_AT_SETTING_MAX + 1];
 };
 
@@ -49,4 +63,5 @@ void sx1_at_init(Sx1At *s, GsmModem *modem);
 void sx1_at_reset(Sx1At *s);
 void sx1_at_reset_channel(Sx1At *s, uint8_t dlci);
 void sx1_at_report_card(Sx1At *s, enum SimAccessState state);
+void sx1_at_report_call(Sx1At *s, const GSMMsCall *call);
 void sx1_at_report_accessory(Sx1At *s, enum Sx1Accessory accessory, bool is_connected);

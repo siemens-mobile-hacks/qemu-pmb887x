@@ -41,6 +41,8 @@ static const char CC_BCD_DIGITS[] = "0123456789*#abc";
 #define T308_NS (30 * NANOSECONDS_PER_SECOND)
 #define T310_NS (30 * NANOSECONDS_PER_SECOND)
 #define T313_NS (30 * NANOSECONDS_PER_SECOND)
+#define T336_NS (10 * NANOSECONDS_PER_SECOND)
+#define T337_NS (10 * NANOSECONDS_PER_SECOND)
 
 #define CC_MESSAGE_MAX 64
 
@@ -60,7 +62,12 @@ enum CcMessage {
     CC_DISCONNECT = 0x25,
     CC_RELEASE_COMPLETE = 0x2A,
     CC_RELEASE = 0x2D,
+    CC_STOP_DTMF = 0x31,
+    CC_STOP_DTMF_ACKNOWLEDGE = 0x32,
     CC_STATUS_ENQUIRY = 0x34,
+    CC_START_DTMF = 0x35,
+    CC_START_DTMF_ACKNOWLEDGE = 0x36,
+    CC_START_DTMF_REJECT = 0x37,
     CC_FACILITY = 0x3A,
     CC_STATUS = 0x3D,
     CC_NOTIFY = 0x3E,
@@ -71,6 +78,7 @@ enum CcIei {
     CC_IEI_BEARER_CAPABILITY = 0x04,
     CC_IEI_CAUSE = 0x08,
     CC_IEI_PROGRESS_INDICATOR = 0x1E,
+    CC_IEI_KEYPAD_FACILITY = 0x2C,
     CC_IEI_SIGNAL = 0x34,
     CC_IEI_CONNECTED_NUMBER = 0x4C,
     CC_IEI_CALLING_NUMBER = 0x5C,
@@ -199,7 +207,14 @@ static size_t gsm_ms_cc_put_bearer(uint8_t *ie) {
 
 static void gsm_ms_cc_reset(GSMMsCc *cc) {
     timer_del(cc->timer);
-    *cc = (GSMMsCc) { .timer = cc->timer };
+    timer_del(cc->dtmf_timer);
+    *cc = (GSMMsCc) { .timer = cc->timer, .dtmf_timer = cc->dtmf_timer };
+}
+
+static void gsm_ms_cc_abort_dtmf(GSMMsCc *cc) {
+    timer_del(cc->dtmf_timer);
+    cc->dtmf_state = GSM_MS_DTMF_IDLE;
+    cc->dtmf_count = 0;
 }
 
 static void gsm_ms_cc_set_call_state(GSMMs *ms, GSMMsCallState state) {
@@ -224,6 +239,7 @@ static void gsm_ms_cc_disconnect(GSMMs *ms, uint8_t cause) {
     GSMMsCc *cc = &ms->cc;
 
     cc->cause = cause;
+    gsm_ms_cc_abort_dtmf(cc);
     gsm_ms_cc_send_disconnect(ms, cause);
     cc->state = GSM_MS_CC_DISCONNECT_REQUEST;
     gsm_ms_cc_set_timer(ms, T305_NS);
@@ -232,6 +248,7 @@ static void gsm_ms_cc_disconnect(GSMMs *ms, uint8_t cause) {
 static void gsm_ms_cc_release(GSMMs *ms) {
     GSMMsCc *cc = &ms->cc;
 
+    gsm_ms_cc_abort_dtmf(cc);
     gsm_ms_cc_send_release(ms, CC_RELEASE, cc->cause);
     cc->state = GSM_MS_CC_RELEASE_REQUEST;
     gsm_ms_cc_set_timer(ms, T308_NS);
@@ -353,6 +370,99 @@ bool gsm_ms_call_hang_up(GSMMs *ms, GSMMsCcCause cause) {
             break;
     }
     return true;
+}
+
+static void gsm_ms_cc_set_dtmf_state(GSMMs *ms, GSMMsDtmfState state, int64_t delay_ns) {
+    ms->cc.dtmf_state = state;
+    timer_mod(ms->cc.dtmf_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + delay_ns);
+}
+
+static void gsm_ms_cc_start_dtmf(GSMMs *ms) {
+    uint8_t ie[] = { CC_IEI_KEYPAD_FACILITY, ms->cc.dtmf_tones[0].digit };
+
+    gsm_ms_cc_send(ms, CC_START_DTMF, ie, sizeof(ie));
+    gsm_ms_cc_set_dtmf_state(ms, GSM_MS_DTMF_STARTING, T336_NS);
+}
+
+static void gsm_ms_cc_stop_dtmf(GSMMs *ms) {
+    gsm_ms_cc_send(ms, CC_STOP_DTMF, NULL, 0);
+    gsm_ms_cc_set_dtmf_state(ms, GSM_MS_DTMF_STOPPING, T337_NS);
+}
+
+/* The first tone is over, played, refused or given up; the next one follows. */
+static void gsm_ms_cc_finish_dtmf(GSMMs *ms) {
+    GSMMsCc *cc = &ms->cc;
+
+    timer_del(cc->dtmf_timer);
+    cc->dtmf_state = GSM_MS_DTMF_IDLE;
+    cc->dtmf_count--;
+    memmove(cc->dtmf_tones, &cc->dtmf_tones[1], cc->dtmf_count * sizeof(cc->dtmf_tones[0]));
+    if (cc->dtmf_count)
+        gsm_ms_cc_start_dtmf(ms);
+}
+
+/* 24.008 5.5.7.2 to 5.5.7.4; an answer that comes after its timer ran out is ignored. */
+static void gsm_ms_cc_handle_dtmf_answer(GSMMs *ms, CcMessage type) {
+    GSMMsCc *cc = &ms->cc;
+    GSMMsDtmfState expected = type == CC_STOP_DTMF_ACKNOWLEDGE ? GSM_MS_DTMF_STOPPING : GSM_MS_DTMF_STARTING;
+
+    if (cc->dtmf_state != expected)
+        return;
+    if (type != CC_START_DTMF_ACKNOWLEDGE) {
+        gsm_ms_cc_finish_dtmf(ms);
+        return;
+    }
+    if (cc->dtmf_tones[0].is_held) {
+        timer_del(cc->dtmf_timer);
+        cc->dtmf_state = GSM_MS_DTMF_SOUNDING;
+    } else {
+        gsm_ms_cc_set_dtmf_state(ms, GSM_MS_DTMF_SOUNDING, (int64_t) cc->dtmf_tones[0].duration_ms * SCALE_MS);
+    }
+}
+
+static void gsm_ms_cc_handle_dtmf_timer(void *opaque) {
+    GSMMs *ms = opaque;
+
+    if (ms->cc.dtmf_state == GSM_MS_DTMF_SOUNDING) {
+        gsm_ms_cc_stop_dtmf(ms);
+    } else {
+        DEBUG_LOG(&ms->dbg, "CC: no answer to a DTMF message\n");
+        gsm_ms_cc_finish_dtmf(ms);
+    }
+}
+
+static void gsm_ms_cc_add_dtmf_tone(GSMMs *ms, const GSMMsDtmfTone *tone) {
+    GSMMsCc *cc = &ms->cc;
+
+    cc->dtmf_tones[cc->dtmf_count++] = *tone;
+    if (cc->dtmf_state == GSM_MS_DTMF_IDLE)
+        gsm_ms_cc_start_dtmf(ms);
+}
+
+bool gsm_ms_call_send_dtmf(GSMMs *ms, const char *digits, uint32_t duration_ms) {
+    if (ms->cc.state != GSM_MS_CC_ACTIVE || strlen(digits) > GSM_MS_DTMF_TONES_MAX - ms->cc.dtmf_count)
+        return false;
+    for (const char *digit = digits; *digit; digit++)
+        gsm_ms_cc_add_dtmf_tone(ms, &(GSMMsDtmfTone) { .digit = *digit, .duration_ms = duration_ms });
+    return true;
+}
+
+bool gsm_ms_call_hold_dtmf(GSMMs *ms, char digit) {
+    if (ms->cc.state != GSM_MS_CC_ACTIVE || ms->cc.dtmf_count == GSM_MS_DTMF_TONES_MAX)
+        return false;
+    gsm_ms_cc_add_dtmf_tone(ms, &(GSMMsDtmfTone) { .digit = digit, .is_held = true });
+    return true;
+}
+
+/* 24.008 5.5.7.3: STOP DTMF follows START DTMF ACKNOWLEDGE only, so a tone that has not started yet ends then. */
+void gsm_ms_call_release_dtmf(GSMMs *ms) {
+    GSMMsCc *cc = &ms->cc;
+    bool is_held_tone_sounding = cc->dtmf_state == GSM_MS_DTMF_SOUNDING && cc->dtmf_tones[0].is_held;
+
+    for (size_t i = 0; i < cc->dtmf_count; i++)
+        cc->dtmf_tones[i].is_held = false;
+    if (is_held_tone_sounding)
+        gsm_ms_cc_stop_dtmf(ms);
 }
 
 const GSMMsCall *gsm_ms_get_call(GSMMs *ms) {
@@ -499,6 +609,11 @@ static void gsm_ms_cc_handle_message(GSMMs *ms, CcMessage type, const uint8_t *i
         case CC_STATUS:
             gsm_ms_cc_handle_status(ms, ies, length);
             break;
+        case CC_START_DTMF_ACKNOWLEDGE:
+        case CC_START_DTMF_REJECT:
+        case CC_STOP_DTMF_ACKNOWLEDGE:
+            gsm_ms_cc_handle_dtmf_answer(ms, type);
+            break;
         case CC_FACILITY:
         case CC_NOTIFY:
             break;
@@ -582,10 +697,12 @@ void gsm_ms_cc_handle_released(GSMMs *ms) {
 
 void gsm_ms_cc_init(GSMMs *ms) {
     ms->cc.timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gsm_ms_cc_handle_timer, ms);
+    ms->cc.dtmf_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gsm_ms_cc_handle_dtmf_timer, ms);
 }
 
 void gsm_ms_cc_finalize(GSMMs *ms) {
     timer_free(ms->cc.timer);
+    timer_free(ms->cc.dtmf_timer);
 }
 
 void gsm_ms_cc_stop(GSMMs *ms) {

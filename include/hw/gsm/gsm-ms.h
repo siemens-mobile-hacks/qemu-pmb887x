@@ -143,6 +143,8 @@ enum GSMMsUssdResult {
 
 /* Longer than any number of the public network; 24.008 10.5.4.7 allows as much in SETUP. */
 #define GSM_MS_CALL_DIGITS_MAX 40
+/* 24.008 5.5.7.1: the digits of START DTMF. */
+#define GSM_MS_DTMF_DIGITS "0123456789*#ABCD"
 
 /* The call as its user sees it. */
 enum GSMMsCallState {
@@ -363,6 +365,22 @@ bool gsm_ms_call_answer(GSMMs *ms);
  * released it. Returns false without a call.
  */
 bool gsm_ms_call_hang_up(GSMMs *ms, GSMMsCcCause cause);
+
+/**
+ * gsm_ms_call_send_dtmf: have the network send a tone of @duration_ms for each of @digits, out of GSM_MS_DTMF_DIGITS,
+ * after the tones already asked for. Returns false without an active call or when too many tones wait.
+ */
+bool gsm_ms_call_send_dtmf(GSMMs *ms, const char *digits, uint32_t duration_ms);
+
+/**
+ * gsm_ms_call_hold_dtmf: as gsm_ms_call_send_dtmf for one digit, whose tone lasts until gsm_ms_call_release_dtmf.
+ */
+bool gsm_ms_call_hold_dtmf(GSMMs *ms, char digit);
+
+/**
+ * gsm_ms_call_release_dtmf: end the tone of gsm_ms_call_hold_dtmf, if any.
+ */
+void gsm_ms_call_release_dtmf(GSMMs *ms);
 
 /**
  * gsm_ms_get_call: the current call, with GSM_MS_CALL_NONE when there is none.

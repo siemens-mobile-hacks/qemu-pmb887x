@@ -6,7 +6,11 @@
 
 typedef struct GSMMs GSMMs;
 typedef struct GSMMsCc GSMMsCc;
+typedef struct GSMMsDtmfTone GSMMsDtmfTone;
 typedef enum GSMMsCcState GSMMsCcState;
+typedef enum GSMMsDtmfState GSMMsDtmfState;
+
+#define GSM_MS_DTMF_TONES_MAX 32
 
 /* 24.008 5.1.2.1: the call states of the mobile, with the values of the Call State IE of 10.5.4.6. */
 enum GSMMsCcState {
@@ -23,6 +27,21 @@ enum GSMMsCcState {
     GSM_MS_CC_RELEASE_REQUEST = 19,
 };
 
+/* 24.008 5.5.7: the tone of one digit, from START DTMF to the answer to STOP DTMF. */
+enum GSMMsDtmfState {
+    GSM_MS_DTMF_IDLE,
+    GSM_MS_DTMF_STARTING,
+    GSM_MS_DTMF_SOUNDING,
+    GSM_MS_DTMF_STOPPING,
+};
+
+/* A tone lasts @duration_ms, or as long as @is_held. */
+struct GSMMsDtmfTone {
+    char digit;
+    bool is_held;
+    uint32_t duration_ms;
+};
+
 /*
  * GSMMsCc: the one call of the mobile.
  * @timer: the timer of @state: T303, T310, T313, T305 or T308.
@@ -30,6 +49,8 @@ enum GSMMsCcState {
  * @is_release_repeated: T308 ran out once and RELEASE was repeated.
  * @cause: the cause of 10.5.4.11 the call ends with.
  * @clir: whether SETUP asks to withhold the own number.
+ * @dtmf_timer: T336, the duration of the tone or T337, by @dtmf_state; not running while the tone is held.
+ * @dtmf_tones: the @dtmf_count tones asked for; @dtmf_state is the one of the first.
  */
 struct GSMMsCc {
     GSMMsCcState state;
@@ -39,6 +60,10 @@ struct GSMMsCc {
     uint8_t cause;
     GSMMsClir clir;
     GSMMsCall call;
+    GSMMsDtmfState dtmf_state;
+    QEMUTimer *dtmf_timer;
+    GSMMsDtmfTone dtmf_tones[GSM_MS_DTMF_TONES_MAX];
+    size_t dtmf_count;
 };
 
 void gsm_ms_cc_init(GSMMs *ms);

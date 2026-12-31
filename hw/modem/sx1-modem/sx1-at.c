@@ -29,8 +29,22 @@
  * "^SACD: 3,<accessory>,<state>".
  */
 #define SX1_AT_SACD_NOTIFICATIONS 3
+/* R75 AT+CIND: the battery at the 80 % of +CBC, and the signal of a cell in service. */
+#define SX1_AT_CIND_BATTERY 4
+#define SX1_AT_CIND_SIGNAL 4
+/* R75 AT+CIND: <call status> is an event followed by the digit of the call number. */
+#define SX1_AT_CALL_STATUS_RADIX 10
 
 typedef struct Sx1AtSetting Sx1AtSetting;
+
+/* R75 AT+CIND: the events of <call status>. */
+enum Sx1AtCallEvent {
+    SX1_AT_CALL_RELEASED = 10,
+    SX1_AT_CALL_DIALING = 11,
+    SX1_AT_CALL_ALERTING = 12,
+    SX1_AT_CALL_INCOMING = 13,
+    SX1_AT_CALL_ESTABLISHED = 14,
+};
 
 /* A command of sx1_at_handle_setting and what its read command answers before the first write. */
 struct Sx1AtSetting {
@@ -40,7 +54,7 @@ struct Sx1AtSetting {
 
 /* The commands of sx1_at_handle_setting, in the order of Sx1At.settings. */
 static const Sx1AtSetting sx1_at_settings[SX1_AT_SETTINGS] = {
-    { "^SCUG" }, { "^SDPC" }, { "^SCBS" }, { "^SALB", "0,\"\"" }, { "^SCII" }, { "^SISS" }, { "^SSEP" },
+    { "^SCUG" }, { "^SCBS" }, { "^SALB", "0,\"\"" }, { "^SCII" }, { "^SISS" }, { "^SSEP" },
     { "^SSAS" }, { "^SSPR" }, { "^SSGP" }, { "^SMCA" }, { "^SWDT" },
 };
 
@@ -203,6 +217,64 @@ void sx1_at_report_card(Sx1At *s, enum SimAccessState state) {
         if (s->channels[i].is_card_status_reporting && gsm_modem_is_at_channel(s->modem, i))
             at_server_send_urc(&s->modem->channels[i].at, urc);
     }
+}
+
+/*
+ * R75 AT+CIND without the tenth indicator, "callsetup", which the SX1 modem does not have. The write command selects
+ * the indicators for AT+CMER=<mode>,,,1, where 0 stands for reported.
+ */
+static AtResult coroutine_fn sx1_at_handle_cind(
+    GsmModemChannel *channel,
+    const AtCommand *command,
+    GString *response
+) {
+    GsmModem *modem = channel->modem;
+    bool is_registered = gsm_modem_is_registered(modem);
+    bool is_roaming = modem->reported_registration == GSM_MS_REGISTRATION_ROAMING;
+    bool has_gprs = modem->reported_gprs_registration == GSM_MS_REGISTRATION_HOME ||
+        modem->reported_gprs_registration == GSM_MS_REGISTRATION_ROAMING;
+    uint32_t hidden_indicators = channel->hidden_indicators;
+    AtArgs args;
+
+    switch (command->form) {
+        case AT_FORM_TEST:
+            g_string_append(response, "+CIND: (\"battchg\",(0-5)),(\"signal\",(0-5)),(\"service\",(0,1)),"
+                "(\"message\",(0,1)),(\"call\",(0,1)),(\"roam\",(0,1)),(\"smsfull\",(0,1)),"
+                "(\"call status\",(10x-20x,31x,33x,34x,51x,53x,54x)),(\"GPRS coverage\",(0,1))\r\n");
+            return at_ok();
+        case AT_FORM_READ:
+            g_string_append_printf(response, "+CIND: %u,%u,%u,0,%u,%u,0,%u,%u\r\n", SX1_AT_CIND_BATTERY,
+                is_registered ? SX1_AT_CIND_SIGNAL : 0, is_registered, modem->is_in_call, is_roaming,
+                SX1_MODEM(modem)->at.call_status, has_gprs);
+            return at_ok();
+        default:
+            if (!at_args_parse(&args, command->args))
+                return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
+            for (unsigned indicator = 1; indicator <= SX1_INDICATORS; indicator++) {
+                long is_hidden;
+                bool was_hidden = hidden_indicators & BIT(indicator);
+                if (!at_args_get_optional_number(&args, indicator - 1, was_hidden, 0, 1, &is_hidden))
+                    return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
+                hidden_indicators = deposit32(hidden_indicators, indicator, 1, is_hidden);
+            }
+            channel->hidden_indicators = hidden_indicators;
+            return at_ok();
+    }
+}
+
+/* A change of the call also lets go of the key of AT^SDPC. */
+void sx1_at_report_call(Sx1At *s, const GSMMsCall *call) {
+    static const enum Sx1AtCallEvent events[] = {
+        [GSM_MS_CALL_NONE] = SX1_AT_CALL_RELEASED,
+        [GSM_MS_CALL_DIALING] = SX1_AT_CALL_DIALING,
+        [GSM_MS_CALL_ALERTING] = SX1_AT_CALL_ALERTING,
+        [GSM_MS_CALL_INCOMING] = SX1_AT_CALL_INCOMING,
+        [GSM_MS_CALL_ACTIVE] = SX1_AT_CALL_ESTABLISHED,
+    };
+
+    s->dtmf_digit = 0;
+    s->call_status = (events[call->state] * SX1_AT_CALL_STATUS_RADIX) + GSM_MODEM_CALL_ID;
+    gsm_modem_send_indicator(s->modem, SX1_INDICATOR_CALL_STATUS, s->call_status);
 }
 
 static AtResult coroutine_fn sx1_at_handle_scid(
@@ -722,13 +794,58 @@ static AtResult coroutine_fn sx1_at_handle_sgdv(
     }
 }
 
-/* The SX1 software sends AT^SHLD=5 among the call holding commands; there is no call without the network. */
+/* The SX1 software sends AT^SHLD=5 among the call holding commands; the modem has no second call to act on. */
 static AtResult coroutine_fn sx1_at_handle_shld(
     GsmModemChannel *_channel,
     const AtCommand *command,
     GString *_response
 ) {
     return command->form == AT_FORM_TEST ? at_ok() : at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
+}
+
+/*
+ * No document describes this command. "1,<digit>" presses a key and "0" releases it; the DTMF tone lasts as long as
+ * the key is down.
+ */
+static AtResult coroutine_fn sx1_at_handle_sdpc(
+    GsmModemChannel *channel,
+    const AtCommand *command,
+    GString *response
+) {
+    GSMMs *ms = channel->modem->ms;
+    Sx1At *s = &SX1_MODEM(channel->modem)->at;
+    AtArgs args;
+    long is_pressed;
+
+    if (command->form == AT_FORM_TEST) {
+        g_string_append(response, "^SDPC: (0,1),(0-9,#,*,A-D)\r\n");
+        return at_ok();
+    }
+    if (command->form == AT_FORM_READ) {
+        if (s->dtmf_digit)
+            g_string_append_printf(response, "^SDPC: %c\r\n", s->dtmf_digit);
+        return at_ok();
+    }
+    if (!at_args_parse(&args, command->args) || !at_args_get_number(&args, 0, 0, 1, &is_pressed) ||
+        at_args_has(&args, 1) != is_pressed) {
+        return at_cme_error(AT_CME_INVALID_INDEX);
+    }
+    if (!is_pressed) {
+        if (s->dtmf_digit)
+            gsm_ms_call_release_dtmf(ms);
+        s->dtmf_digit = 0;
+        return at_ok();
+    }
+    const char *key = at_args_get_string(&args, 1);
+    char digit = g_ascii_toupper(key[0]);
+    if (strlen(key) != 1 || !strchr(GSM_MS_DTMF_DIGITS, digit))
+        return at_cme_error(AT_CME_INVALID_INDEX);
+    if (s->dtmf_digit)
+        return at_cme_error(AT_CME_OPERATION_TEMPORARILY_NOT_ALLOWED);
+    if (!ms || !gsm_ms_call_hold_dtmf(ms, digit))
+        return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
+    s->dtmf_digit = digit;
+    return at_ok();
 }
 
 /*
@@ -799,8 +916,9 @@ const GsmModemCommand sx1_at_commands[] = {
     { "^SGDCONT", sx1_at_handle_sgdcont },
     { "^SGDV", sx1_at_handle_sgdv },
     { "^SHLD", sx1_at_handle_shld },
+    { "+CIND", sx1_at_handle_cind, true },
     { "^SCUG", sx1_at_handle_setting },
-    { "^SDPC", sx1_at_handle_setting },
+    { "^SDPC", sx1_at_handle_sdpc },
     { "^SCBS", sx1_at_handle_setting },
     { "^SALB", sx1_at_handle_setting },
     { "^SCII", sx1_at_handle_setting },
@@ -821,6 +939,8 @@ const size_t sx1_at_commands_count = ARRAY_SIZE(sx1_at_commands);
 /* The settings that the modem does not keep across a reset. */
 void sx1_at_reset(Sx1At *s) {
     s->audio_device = SX1_AT_AUDIO_PHONE;
+    s->call_status = 0;
+    s->dtmf_digit = 0;
     memset(s->settings, 0, sizeof(s->settings));
 }
 

@@ -5,7 +5,12 @@
 
 #include "sx1-modem.h"
 
-#define SX1_MODEM_PROFILES 3
+/* The channel profiles AT&F1 to AT&F3; R75 documents only AT&F0. */
+enum Sx1ModemProfile {
+    SX1_MODEM_PROFILE_DATA = 1,
+    SX1_MODEM_PROFILE_CALLS = 2,
+    SX1_MODEM_PROFILE_SIM = 3,
+};
 
 /*
  * The SX1 IPC daemon (/sbin/SX1Ipc) sends its requests on DLCI 4 and confirms the modem messages of DLCI 5; it
@@ -578,6 +583,10 @@ static void sx1_modem_handle_registration(GsmModem *s, bool is_registered) {
         sx1_modem_report_network_bars(s, is_registered);
 }
 
+static void sx1_modem_handle_call(GsmModem *s, const GSMMsCall *call) {
+    sx1_at_report_call(&SX1_MODEM(s)->at, call);
+}
+
 static void sx1_modem_reset(GsmModem *s) {
     SX1_MODEM(s)->is_observer_ready = false;
     sx1_at_reset(&SX1_MODEM(s)->at);
@@ -607,15 +616,27 @@ static void sx1_modem_handle_headset(void *opaque, int _id, int level) {
 }
 
 /*
- * The channel profiles AT&F1 to AT&F3 of this modem select the UCS2 TE character set and show the USSD-String of
- * +CUSD as its octets in hexadecimal; R75 documents only AT&F0. Every profile and ATZ select the default ALS line.
+ * Every channel profile selects ATE0, AT+CMEE=1 and AT+CRC=1, the ones for calls and for the SIM the UCS2 TE character
+ * set, the one for calls the supplementary service notifications. With UCS2 the USSD-String of +CUSD shows as its
+ * octets in hexadecimal. Every profile and ATZ select the default ALS line.
  */
 static void sx1_modem_apply_profile(GsmModemChannel *channel, unsigned profile) {
     SX1_MODEM(channel->modem)->at.als_line = SX1_AT_ALS_LINE_DEFAULT;
-    if (!profile || profile > SX1_MODEM_PROFILES)
+    if (!profile || profile > SX1_MODEM_PROFILE_SIM)
+        return;
+    channel->at.is_echo = false;
+    channel->at.cmee = 1;
+    channel->is_cring = true;
+    if (profile == SX1_MODEM_PROFILE_DATA)
         return;
     channel->charset = CHARSET_UCS2;
     channel->is_ussd_hex = true;
+    if (profile == SX1_MODEM_PROFILE_CALLS) {
+        channel->presentation[GSM_MODEM_CLIP] = 1;
+        channel->presentation[GSM_MODEM_COLP] = 1;
+        channel->presentation[GSM_MODEM_CCWA] = 1;
+        channel->presentation[GSM_MODEM_CSSN] = 1;
+    }
 }
 
 static uint32_t sx1_modem_transfer_ssc_word(SSITarget *target, uint32_t value) {
@@ -657,6 +678,9 @@ static void sx1_modem_class_init(ObjectClass *klass, const void *_data) {
     mc->receive_data = sx1_modem_receive_data;
     mc->handle_sim_state = sx1_modem_handle_sim_state;
     mc->handle_registration = sx1_modem_handle_registration;
+    mc->handle_call = sx1_modem_handle_call;
+    mc->call_indicator = SX1_INDICATOR_CALL;
+    mc->voice_cring = "+CRING: VOICE,1";
     mc->reset = sx1_modem_reset;
     mc->reset_channel = sx1_modem_reset_channel;
     mc->apply_profile = sx1_modem_apply_profile;

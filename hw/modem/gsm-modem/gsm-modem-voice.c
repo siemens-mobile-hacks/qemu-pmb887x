@@ -8,19 +8,20 @@
 #define GSM_NUMBER_INTERNATIONAL 0x91
 /* 3GPP TS 27.007 sections 7.6 and 7.18: <type> of a number that is not known. */
 #define GSM_NUMBER_TYPE_DEFAULT 128
-/* 3GPP TS 27.007 section 8.10: <ind> 1 reports the indicators by +CIEV. */
+/* 3GPP TS 27.007 section 8.10: <mode> and <ind> of +CMER. */
 #define GSM_CMER_MODE 0
 #define GSM_CMER_IND 3
-/* 3GPP TS 27.007 section 8.9: the place of "call" in the indicators of +CIND. */
-#define GSM_CIND_CALL 6
 /* The ringing cadence of ETS 300 001 in most networks: a second of tone and four of pause. */
 #define GSM_RING_PERIOD_NS (5 * NANOSECONDS_PER_SECOND)
-/* The number of the only call of the stack in +CLCC and AT+CHLD=1<x>. */
-#define GSM_CALL_ID 1
+/* R75 AT+VTS: the longest string of digits and the longest tone, in tenths of a second. */
+#define GSM_VTS_DIGITS_MAX 29
+#define GSM_VTD_MAX 255
+#define GSM_VTD_UNIT_MS 100
 
 typedef enum GsmClccStatus GsmClccStatus;
 typedef enum GsmClipValidity GsmClipValidity;
 typedef enum GsmCpasStatus GsmCpasStatus;
+typedef enum GsmCmerIndicators GsmCmerIndicators;
 
 /* 3GPP TS 27.007 section 7.18: <stat> of +CLCC. */
 enum GsmClccStatus {
@@ -42,6 +43,13 @@ enum GsmCpasStatus {
     GSM_CPAS_READY = 0,
     GSM_CPAS_RINGING = 3,
     GSM_CPAS_CALL = 4,
+};
+
+/* R75 AT+CMER: <ind>, which indicators +CIEV reports. */
+enum GsmCmerIndicators {
+    GSM_CMER_IND_NONE = 0,
+    GSM_CMER_IND_SELECTED = 1,
+    GSM_CMER_IND_ALL = 2,
 };
 
 static GSMMsCallState gsm_modem_get_call_state(GsmModem *s) {
@@ -75,6 +83,7 @@ static void gsm_modem_send_call_urc(GsmModem *s, const char *urc) {
 
 /* 3GPP TS 27.007 sections 6.11 and 7.6: RING, or +CRING with the bearer after AT+CRC=1, then +CLIP. */
 static void gsm_modem_ring(GsmModem *s) {
+    GsmModemClass *klass = GSM_MODEM_GET_CLASS(s);
     const GSMMsCallNumber *number = &gsm_ms_get_call(s->ms)->number;
     g_autofree char *clip = NULL;
 
@@ -89,7 +98,7 @@ static void gsm_modem_ring(GsmModem *s) {
         GsmModemChannel *channel = &s->channels[i];
         if (!gsm_modem_is_at_channel(s, i))
             continue;
-        at_server_send_urc(&channel->at, channel->is_cring ? "+CRING: VOICE" : "RING");
+        at_server_send_urc(&channel->at, channel->is_cring ? klass->voice_cring : "RING");
         if (channel->presentation[GSM_MODEM_CLIP])
             at_server_send_urc(&channel->at, clip);
     }
@@ -100,12 +109,25 @@ static void gsm_modem_handle_ring_timer(void *opaque) {
     gsm_modem_ring(opaque);
 }
 
-static void gsm_modem_send_indicator(GsmModem *s, unsigned indicator, unsigned value) {
+static bool gsm_modem_reports_indicator(const GsmModemChannel *channel, unsigned indicator) {
+    if (!channel->cmer[GSM_CMER_MODE])
+        return false;
+    switch (channel->cmer[GSM_CMER_IND]) {
+        case GSM_CMER_IND_SELECTED:
+            return !(channel->hidden_indicators & BIT(indicator));
+        case GSM_CMER_IND_ALL:
+            return true;
+        default:
+            return false;
+    }
+}
+
+void gsm_modem_send_indicator(GsmModem *s, unsigned indicator, unsigned value) {
     g_autofree char *urc = g_strdup_printf("+CIEV: %u,%u", indicator, value);
 
     for (size_t i = 0; i < ARRAY_SIZE(s->channels); i++) {
         GsmModemChannel *channel = &s->channels[i];
-        if (channel->cmer[GSM_CMER_MODE] && channel->cmer[GSM_CMER_IND] && gsm_modem_is_at_channel(s, i))
+        if (gsm_modem_reports_indicator(channel, indicator) && gsm_modem_is_at_channel(s, i))
             at_server_send_urc(&channel->at, urc);
     }
 }
@@ -115,7 +137,7 @@ static void gsm_modem_report_call_indicator(GsmModem *s, bool is_in_call) {
     if (s->is_in_call == is_in_call)
         return;
     s->is_in_call = is_in_call;
-    gsm_modem_send_indicator(s, GSM_CIND_CALL, is_in_call);
+    gsm_modem_send_indicator(s, GSM_MODEM_GET_CLASS(s)->call_indicator, is_in_call);
 }
 
 static const char *gsm_modem_get_end_code(uint8_t cause) {
@@ -168,6 +190,7 @@ static void gsm_modem_report_connected(GsmModem *s, const GSMMsCall *call) {
 
 void gsm_modem_voice_handle_call(void *opaque, const GSMMsCall *call) {
     GsmModem *s = opaque;
+    GsmModemClass *klass = GSM_MODEM_GET_CLASS(s);
 
     switch (call->state) {
         case GSM_MS_CALL_NONE:
@@ -185,6 +208,8 @@ void gsm_modem_voice_handle_call(void *opaque, const GSMMsCall *call) {
             break;
     }
     gsm_modem_report_call_indicator(s, call->state != GSM_MS_CALL_NONE);
+    if (klass->handle_call)
+        klass->handle_call(s, call);
     gsm_modem_waiters_wake(&s->call_waiters);
 }
 
@@ -308,11 +333,61 @@ static AtResult coroutine_fn gsm_handle_chld(GsmModemChannel *channel, const AtC
     }
     if (is_ringing && (operation == 1 || operation == 2))
         return gsm_modem_answer_call(channel);
-    bool ends_call = operation == 10 + GSM_CALL_ID || (operation == 0 && is_ringing) || operation == 1;
+    bool ends_call = operation == 10 + GSM_MODEM_CALL_ID || (operation == 0 && is_ringing) || operation == 1;
     if (state == GSM_MS_CALL_NONE || !ends_call)
         return at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
     gsm_modem_hang_up_call(s);
     return at_ok();
+}
+
+/*
+ * R75 AT+VTS: one digit, with a duration of its own if given, or a string of digits. OK comes when the network has
+ * been asked for the tones, not when they are over.
+ */
+static AtResult coroutine_fn gsm_handle_vts(GsmModemChannel *channel, const AtCommand *command, GString *response) {
+    GsmModem *s = channel->modem;
+    AtArgs args;
+    long duration;
+
+    if (command->form == AT_FORM_TEST) {
+        g_string_append(response, "(0-9,#,*,A-D),(1-255)\r\n");
+        return at_ok();
+    }
+    if (command->form != AT_FORM_SET || !at_args_parse(&args, command->args) || !at_args_has(&args, 0) ||
+        !at_args_get_optional_number(&args, 1, channel->dtmf_duration, 1, GSM_VTD_MAX, &duration)) {
+        return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
+    }
+    g_autofree char *digits = g_ascii_strup(at_args_get_string(&args, 0), -1);
+    size_t length = strlen(digits);
+    if (length > GSM_VTS_DIGITS_MAX)
+        return at_cme_error(AT_CME_TEXT_STRING_TOO_LONG);
+    if (length > 1 && at_args_has(&args, 1))
+        return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
+    if (!length || strspn(digits, GSM_MS_DTMF_DIGITS) != length)
+        return at_cme_error(AT_CME_INVALID_CHARACTERS_IN_TEXT);
+    if (!s->ms || !gsm_ms_call_send_dtmf(s->ms, digits, duration * GSM_VTD_UNIT_MS))
+        return at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
+    return at_ok();
+}
+
+/* R75 AT+VTD: the answers have no command name in front. */
+static AtResult coroutine_fn gsm_handle_vtd(GsmModemChannel *channel, const AtCommand *command, GString *response) {
+    AtArgs args;
+    long duration;
+
+    switch (command->form) {
+        case AT_FORM_TEST:
+            g_string_append(response, "(1-255)\r\n");
+            return at_ok();
+        case AT_FORM_READ:
+            g_string_append_printf(response, "%u\r\n", channel->dtmf_duration);
+            return at_ok();
+        default:
+            if (!at_args_parse(&args, command->args) || !at_args_get_number(&args, 0, 1, GSM_VTD_MAX, &duration))
+                return at_cme_error(AT_CME_OPERATION_NOT_SUPPORTED);
+            channel->dtmf_duration = duration;
+            return at_ok();
+    }
 }
 
 /* 3GPP TS 27.007 section 8.24: the uplink is muted for the rest of the call. */
@@ -352,7 +427,7 @@ static AtResult coroutine_fn gsm_handle_clcc(GsmModemChannel *channel, const AtC
     if (command->form == AT_FORM_TEST || state == GSM_MS_CALL_NONE)
         return at_ok();
     const GSMMsCall *call = gsm_ms_get_call(s->ms);
-    g_string_append_printf(response, "+CLCC: %u,%u,%u,0,0", GSM_CALL_ID, call->is_incoming, statuses[state]);
+    g_string_append_printf(response, "+CLCC: %u,%u,%u,0,0", GSM_MODEM_CALL_ID, call->is_incoming, statuses[state]);
     if (call->number.digits[0] && !call->number.is_withheld) {
         g_string_append_printf(response, ",\"%s%s\",%u", gsm_modem_get_number_prefix(&call->number),
             call->number.digits, call->number.type);
@@ -422,6 +497,8 @@ const GsmModemCommand gsm_modem_voice_commands[] = {
     { "H", gsm_handle_hook, true },
     { "+CHUP", gsm_handle_chup, true },
     { "+CHLD", gsm_handle_chld },
+    { "+VTS", gsm_handle_vts },
+    { "+VTD", gsm_handle_vtd },
     { "+CMUT", gsm_handle_cmut },
     { "+CLCC", gsm_handle_clcc },
     { "+CEER", gsm_handle_ceer, true },

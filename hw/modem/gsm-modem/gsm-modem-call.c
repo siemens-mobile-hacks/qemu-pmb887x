@@ -61,14 +61,6 @@ static AtResult coroutine_fn gsm_handle_ctfr(GsmModemChannel *_channel, const At
     return command->form == AT_FORM_TEST ? at_ok() : at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
 }
 
-/* 3GPP TS 27.007 section C.2.11: the stack sends no DTMF. */
-static AtResult coroutine_fn gsm_handle_vts(GsmModemChannel *_channel, const AtCommand *command, GString *response) {
-    if (command->form != AT_FORM_TEST)
-        return at_cme_error(AT_CME_OPERATION_NOT_ALLOWED);
-    g_string_append(response, "+VTS: (0-9,#,*,A-D),(1-255)\r\n");
-    return at_ok();
-}
-
 static bool gsm_modem_is_cbst_speed(long speed) {
     for (size_t i = 0; i < ARRAY_SIZE(gsm_cbst_speeds); i++) {
         if (gsm_cbst_speeds[i] == speed)
@@ -302,7 +294,6 @@ static AtResult coroutine_fn gsm_handle_cusd(GsmModemChannel *channel, const AtC
 
 const GsmModemCommand gsm_modem_call_commands[] = {
     { "+CTFR", gsm_handle_ctfr },
-    { "+VTS", gsm_handle_vts },
     { "+CBST", gsm_handle_cbst, true },
     { "+FCLASS", gsm_handle_fclass, true },
     { "+CHSD", gsm_handle_hscsd, true },

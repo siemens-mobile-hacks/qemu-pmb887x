@@ -26,6 +26,10 @@
 #define GSM_MODEM_CBST_CE 1
 /* 3GPP TS 27.007 section 10.1.21: mobile originated SMS use the circuit switched service. */
 #define GSM_MODEM_MO_SMS_SERVICE 1
+/* 3GPP TS 27.007 section 8.9: the place of "call" among the indicators of +CIND. */
+#define GSM_MODEM_CIND_CALL 6
+/* R75 AT+VTD: a tenth of a second; the default is not documented. */
+#define GSM_MODEM_DTMF_DURATION 1
 
 static void gsm_modem_start_frame(GsmModem *s, int64_t start_ns) {
     if (s->is_tx_busy || !s->is_cts_active || !s->baud || fifo8_is_empty(&s->tx_fifo))
@@ -314,6 +318,8 @@ void gsm_modem_reset_channel_settings(GsmModemChannel *channel) {
     channel->cops_format = 0;
     memset(channel->presentation, 0, sizeof(channel->presentation));
     memset(channel->cmer, 0, sizeof(channel->cmer));
+    channel->hidden_indicators = 0;
+    channel->dtmf_duration = GSM_MODEM_DTMF_DURATION;
     channel->is_cring = false;
     channel->is_aoc_reporting = false;
     channel->is_call_meter_warning = false;
@@ -549,6 +555,8 @@ static void gsm_modem_class_init(ObjectClass *klass, const void *_data) {
     mc->manufacturer = "QEMU";
     mc->model = "GSM modem";
     mc->revision = "1.0";
+    mc->call_indicator = GSM_MODEM_CIND_CALL;
+    mc->voice_cring = "+CRING: VOICE";
     dc->realize = gsm_modem_realize;
     dc->unrealize = gsm_modem_unrealize;
     device_class_set_props(dc, gsm_modem_properties);

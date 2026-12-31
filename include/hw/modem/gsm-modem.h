@@ -43,6 +43,8 @@ OBJECT_DECLARE_TYPE(GsmModem, GsmModemClass, GSM_MODEM)
 #define GSM_MODEM_TIME_MAX 20
 /* A test IMEI whose last digit is the Luhn check digit of 3GPP TS 23.003 section 6.2.1. */
 #define GSM_MODEM_DEFAULT_IMEI "490154203237518"
+/* The number of the only call of the stack in +CLCC and AT+CHLD=1<x>. */
+#define GSM_MODEM_CALL_ID 1
 
 typedef struct GsmModemChannel GsmModemChannel;
 typedef struct GsmModemCommand GsmModemCommand;
@@ -231,6 +233,8 @@ struct GsmModemWaiters {
 
 /*
  * One TE connection: the plain line before +CMUX, or one DLCI of the multiplexer.
+ * @hidden_indicators: a bit for each indicator of +CIND, counted from 1, that AT+CMER=<mode>,,,1 does not report.
+ * @dtmf_duration: the length of a +VTS tone in tenths of a second.
  * @is_ussd_hex: +CUSD shows the USSD-String octets in hexadecimal whatever the data coding scheme.
  */
 struct GsmModemChannel {
@@ -250,6 +254,8 @@ struct GsmModemChannel {
     uint8_t cops_format;
     uint8_t presentation[GSM_MODEM_PRESENTATION_COUNT];
     uint8_t cmer[5];
+    uint32_t hidden_indicators;
+    uint8_t dtmf_duration;
     bool is_cring;
     bool is_aoc_reporting;
     bool is_call_meter_warning;
@@ -383,6 +389,10 @@ struct GsmModemClass {
     void (*receive_data)(GsmModem *s, uint8_t dlci, const uint8_t *data, size_t size);
     void (*handle_sim_state)(GsmModem *s, enum SimAccessState state);
     void (*handle_registration)(GsmModem *s, bool is_registered);
+    void (*handle_call)(GsmModem *s, const GSMMsCall *call);
+    /* The place of "call" among the indicators of +CIND, counted from 1. */
+    uint8_t call_indicator;
+    const char *voice_cring;
     void (*reset)(GsmModem *s);
     /* Follows every reset of the channel to its default settings. */
     void (*reset_channel)(GsmModemChannel *channel);
@@ -394,6 +404,7 @@ void gsm_modem_send(GsmModem *s, uint8_t dlci, const uint8_t *data, size_t size)
 bool gsm_modem_is_at_channel(GsmModem *s, uint8_t dlci);
 bool gsm_modem_is_registered(GsmModem *s);
 AtResult gsm_modem_sw_to_result(uint16_t sw);
+void gsm_modem_send_indicator(GsmModem *s, unsigned indicator, unsigned value);
 void gsm_modem_get_local_time(GsmModem *s, struct tm *tm);
 void gsm_modem_set_local_time(GsmModem *s, struct tm *tm);
 void coroutine_fn gsm_modem_poll_proactive(GsmModem *s);
