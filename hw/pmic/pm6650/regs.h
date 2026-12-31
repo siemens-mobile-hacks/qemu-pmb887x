@@ -819,8 +819,8 @@
 #define PM6650_SPEAKER                                  0x4B
 #define PM6650_SPEAKER_DELAY                            BIT(2)                   // Switch-on delay, 10 ms or 100 ms
 #define PM6650_SPEAKER_DELAY_SHIFT                      2
-#define PM6650_SPEAKER_MUTE                             BIT(3)
-#define PM6650_SPEAKER_MUTE_SHIFT                       3
+#define PM6650_SPEAKER_UNMUTE                           BIT(3)
+#define PM6650_SPEAKER_UNMUTE_SHIFT                     3
 #define PM6650_SPEAKER_EN                               BIT(4)
 #define PM6650_SPEAKER_EN_SHIFT                         4
 #define PM6650_SPEAKER_GAIN                             MAKE_64BIT_MASK(5, 3)    // -16 dB + 4 dB * code

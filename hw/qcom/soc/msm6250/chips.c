@@ -5,6 +5,8 @@ static const int msm6250_gpio2_irqs[] = { 24 };
 
 static const int msm6250_mdsp_irqs[] = { 4, 5, 6, 7, 8, 9 };
 
+static const int msm6250_adsp_irqs[] = { 10, 40 };
+
 static const int msm6250_nand_irqs[] = { 33, 34 };
 
 static const int msm6250_stmr_irqs[] = { 12, 13, 14 };
@@ -24,6 +26,7 @@ static const int msm6250_uart3_irqs[] = { 19 };
 static const Msm6250ChipModule msm6250_modules[] = {
     { "GPIO2",      "qcom-gpio2",       0x00000000, 0x48000000, msm6250_gpio2_irqs,     ARRAY_SIZE(msm6250_gpio2_irqs) },
     { "MDSP",       "qcom-mdsp",        0x00000000, 0x50000000, msm6250_mdsp_irqs,      ARRAY_SIZE(msm6250_mdsp_irqs) },
+    { "ADSP",       "qcom-adsp",        0x00000000, 0x58000000, msm6250_adsp_irqs,      ARRAY_SIZE(msm6250_adsp_irqs) },
     { "EBI",        "qcom-ebi",         0x00000000, 0x60000000, NULL,                   0 },
     { "MPMC",       "pl172-mpmc",       0x07141172, 0x63800000, NULL,                   0 },
     { "NAND",       "qcom-nand",        0x00000000, 0x64000000, msm6250_nand_irqs,      ARRAY_SIZE(msm6250_nand_irqs) },
@@ -183,6 +186,8 @@ static const Msm6250ChipDedicatedPin msm6250_dedicated_pins[] = {
     { "A1_7",           "MPMC", "ADDROUT7" },
     { "A1_8",           "MPMC", "ADDROUT8" },
     { "A1_9",           "MPMC", "ADDROUT9" },
+    { "AUXON_AUXOR",    "ADIE", "AUXON_AUXOR" },
+    { "AUXOP_AUXOL",    "ADIE", "AUXOP_AUXOL" },
     { "CRE",            "MPMC", "CKEOUT0" },
     { "D1_0",           "MPMC", "DATA0" },
     { "D1_1",           "MPMC", "DATA1" },
@@ -224,6 +229,8 @@ static const Msm6250ChipDedicatedPin msm6250_dedicated_pins[] = {
     { "D2_7",           "EBI",  "D2_7" },
     { "D2_8",           "EBI",  "D2_8" },
     { "D2_9",           "EBI",  "D2_9" },
+    { "EAR1ON",         "ADIE", "EAR1ON" },
+    { "EAR1OP",         "ADIE", "EAR1OP" },
     { "GPIO33",         "NAND", "READY" },
     { "GPIO67",         "MPMC", "DATA16" },
     { "GPIO68",         "MPMC", "DATA17" },

@@ -16,6 +16,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/split-irq.h"
 #include "hw/core/sysbus.h"
+#include "hw/qcom/adie.h"
 #include "hw/qcom/gpio.h"
 #include "system/address-spaces.h"
 #include "system/cpu-timers.h"
@@ -28,7 +29,6 @@
 #define TYPE_MSM6250_SOC "msm6250"
 #define TYPE_MSM6250_UNKNOWN "msm6250-unknown"
 #define TYPE_BOOT_SEQUENCER "qcom-boot-sequencer"
-#define TYPE_ADIE "qcom-adie"
 
 #define MSM6250_TCXO_HZ 19200000
 #define MSM6250_SLEEP_XTAL_HZ 32768
@@ -101,7 +101,7 @@ static void soc_init(Object *obj) {
             qdev_prop_set_uint32(p->modules[i], "peripheral-id", module->id);
     }
     p->boot_sequencer = soc_new_device(p, TYPE_BOOT_SEQUENCER, "BOOT");
-    p->adie = soc_new_device(p, TYPE_ADIE, "ADIE");
+    p->adie = soc_new_device(p, TYPE_QCOM_ADIE, "ADIE");
     qdev_init_gpio_in_named(DEVICE(obj), soc_set_cpu_run, "CPU_RUN", 1);
 
     p->tcxo = clock_new(obj, "TCXO");
@@ -181,6 +181,7 @@ static void soc_connect_clocks(Msm6250Soc *p) {
     qdev_connect_clock_in(soc_get_device(p, "GSM_CORE"), "GSM_CLK", qdev_get_clock_out(clk, "GSM_CLK"));
     qdev_connect_clock_in(soc_get_device(p, "STMR"), "CHIPX8", qdev_get_clock_out(clk, "CHIPX8"));
     qdev_connect_clock_in(soc_get_device(p, "MDSP"), "MDSP_CLK", qdev_get_clock_out(clk, "MDSP_CLK"));
+    qdev_connect_clock_in(soc_get_device(p, "ADSP"), "ADSP_CLK", qdev_get_clock_out(clk, "ADSP_CLK"));
     qdev_connect_clock_in(p->adie, "HKADC_CLK", qdev_get_clock_out(clk, "HKADC_CLK"));
     qdev_connect_clock_in(soc_get_device(p, "TIMETICK"), "SLEEP_XTAL", p->sleep_xtal);
     qdev_connect_clock_in(soc_get_device(p, "SLEEP"), "SLEEP_XTAL", p->sleep_xtal);
@@ -229,6 +230,7 @@ static bool soc_realize_modules(Msm6250Soc *p, Error **errp) {
     object_property_set_link(OBJECT(soc_get_device(p, "STMR")), "gsm-core", OBJECT(gsm_core), &error_abort);
     object_property_set_link(OBJECT(mdsp), "sbi", OBJECT(sbi_bus), &error_abort);
     qdev_bus_port_bind(p->adie, "SBI", sbi_bus, &error_abort);
+    object_property_set_link(OBJECT(soc_get_device(p, "ADSP")), "adie", OBJECT(p->adie), &error_abort);
     object_property_set_link(OBJECT(mdsp), "stmr", OBJECT(soc_get_device(p, "STMR")), &error_abort);
     object_property_set_link(OBJECT(mdsp), "gsm-core", OBJECT(gsm_core), &error_abort);
     qdev_connect_gpio_out_named(gsm_core, "PP_FRAME", 0, qdev_get_gpio_in_named(mdsp, "GSM_FRAME", 0));

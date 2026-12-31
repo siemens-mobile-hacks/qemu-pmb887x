@@ -162,7 +162,7 @@
 #define CLK_ADSP_CLK_DIV_SOURCE_A_TCXO                  0x0
 #define CLK_ADSP_CLK_DIV_SOURCE_A_PLL0                  0x4
 #define CLK_ADSP_CLK_DIV_SOURCE_A_PLL1                  0x8
-#define CLK_ADSP_CLK_DIV_DIVIDER_A                      (0x3 << 4)       // Clock divider minus 1
+#define CLK_ADSP_CLK_DIV_DIVIDER_A                      (0x3 << 4)       // Clock divider: the codes 0, 1 and 2 divide by 1, 2 and 4
 #define CLK_ADSP_CLK_DIV_DIVIDER_A_SHIFT                4
 #define CLK_ADSP_CLK_DIV_MN_EN                          (0x3 << 6)       // M/N counter: 3 = on, 0 = off
 #define CLK_ADSP_CLK_DIV_MN_EN_SHIFT                    6

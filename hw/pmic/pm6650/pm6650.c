@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/analog/analog-wire.h"
+#include "hw/audio/audio-router.h"
 #include "hw/char/uart-bus.h"
 #include "hw/core/irq.h"
 #include "hw/core/pin-net.h"
@@ -42,6 +43,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(Pm6650, PM6650)
 #define PM6650_AMUX_OUT_OHMS 250.0
 #define PM6650_AMUX_MIN_VOLTS 0.05
 #define PM6650_AMUX_MAX_VOLTS 2.5
+#define PM6650_SPEAKER_GAIN_MIN_MB (-1600)
+#define PM6650_SPEAKER_GAIN_STEP_MB 400
 #define PM6650_VREF_VOLTS 1.25
 #define PM6650_DIE_TEMP_25C_VOLTS 1.491
 
@@ -164,6 +167,9 @@ struct Pm6650 {
     uint8_t flash_drv;
     uint8_t vib_drv;
     uint8_t speaker;
+    AudioLineBus *speaker_output;
+    AudioRouter speaker_router;
+    AudioRouterInput speaker_input;
     uint8_t usb_xcvr;
     uint8_t usb_otg;
     uint8_t usb_carkit;
@@ -176,6 +182,15 @@ struct Pm6650 {
     uint8_t cable_pwr_on;
     uint8_t cable_pwr_on_unlock;
 };
+
+static void pm6650_update_speaker(Pm6650 *p) {
+    bool is_on = (p->speaker & PM6650_SPEAKER_EN) && (p->speaker & PM6650_SPEAKER_UNMUTE);
+    int gain_code = (p->speaker & PM6650_SPEAKER_GAIN) >> PM6650_SPEAKER_GAIN_SHIFT;
+    int gain_mb = PM6650_SPEAKER_GAIN_MIN_MB + PM6650_SPEAKER_GAIN_STEP_MB * gain_code;
+
+    audio_router_set_route(&p->speaker_router, 0, 0, is_on, gain_mb);
+    audio_router_update(&p->speaker_router);
+}
 
 static uint8_t pm6650_get_irq_summary(Pm6650 *p) {
     uint8_t summary = 0;
@@ -674,6 +689,7 @@ static void pm6650_reset_registers(Pm6650 *p) {
     p->flash_drv = 0;
     p->vib_drv = 0;
     p->speaker = 0;
+    pm6650_update_speaker(p);
     p->usb_xcvr = 0x0C;
     p->usb_otg = 0x30;
     p->usb_carkit = 0x08;
@@ -755,6 +771,9 @@ static void pm6650_write(Pm6650 *p, uint8_t reg, uint8_t value) {
         case PM6650_MPP(0) ... PM6650_MPP(11):
             pm6650_update_mpp(p, reg - PM6650_MPP(0));
             pm6650_update_ruim_clock(p, ClockUpdate);
+            break;
+        case PM6650_SPEAKER:
+            pm6650_update_speaker(p);
             break;
     }
 }
@@ -889,6 +908,12 @@ static void pm6650_init(Object *obj) {
     p->ruim_card_bus.receive = pm6650_receive_from_card;
     pin_group_add_bus(dev, "RUIM_CARD", &uart_single_wire_pin_protocol, ruim_card_lines, BUS(&p->ruim_card_bus));
 
+    p->speaker_output = audio_line_bus_init(dev, "SPKR_OUT");
+    audio_line_bus_add_pins(p->speaker_output, "SPKR_OUT_P", "SPKR_OUT_M");
+    audio_router_init(&p->speaker_router, &p->speaker_output, 1, 1, &p->dbg);
+    audio_router_input_init(&p->speaker_input, dev, "SPKR_IN", &p->speaker_router, 0);
+    audio_line_sink_port_add_pins(&p->speaker_input.port, "SPKR_IN_P", "SPKR_IN_M");
+
     timer_init_ns(&p->key_timer, QEMU_CLOCK_VIRTUAL, pm6650_handle_key_timer, p);
     timer_init_ns(&p->ps_hold_timer, QEMU_CLOCK_VIRTUAL, pm6650_handle_ps_hold_timer, p);
     timer_init_ns(&p->rtc_alarm_timer, QEMU_CLOCK_VIRTUAL, pm6650_handle_rtc_alarm_timer, p);
@@ -900,6 +925,7 @@ static void pm6650_finalize(Object *obj) {
     timer_deinit(&p->key_timer);
     timer_deinit(&p->ps_hold_timer);
     timer_deinit(&p->rtc_alarm_timer);
+    audio_router_cleanup(&p->speaker_router);
 }
 
 static void pm6650_realize(DeviceState *dev, Error **_errp) {
@@ -944,6 +970,7 @@ static void pm6650_class_init(ObjectClass *klass, const void *_data) {
     DEVICE_CLASS(klass)->realize = pm6650_realize;
     rc->phases.enter = pm6650_reset_enter;
     rc->phases.hold = pm6650_reset_hold;
+    audio_router_sink_class_init(AUDIO_LINE_SINK_CLASS(klass));
 }
 
 static const TypeInfo pm6650_types[] = {
@@ -954,6 +981,10 @@ static const TypeInfo pm6650_types[] = {
         .instance_init = pm6650_init,
         .instance_finalize = pm6650_finalize,
         .class_init = pm6650_class_init,
+        .interfaces = (const InterfaceInfo[]) {
+            { TYPE_AUDIO_LINE_SINK },
+            { }
+        },
     },
 };
 

@@ -35,6 +35,7 @@ config PMB6812
 config PM6650
     bool
     select ANALOG_WIRE
+    select AUDIO_ROUTER
     select PIN_GROUP
     select POWER_PIN
     select UART_BUS

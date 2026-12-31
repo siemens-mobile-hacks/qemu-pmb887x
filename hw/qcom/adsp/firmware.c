@@ -1,0 +1,240 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "qemu/osdep.h"
+#include <zlib.h>
+#include "qemu/timer.h"
+
+#include "firmware-voice.h"
+#include "firmware.h"
+
+#define ADSP_START_DELAY_NS (100 * SCALE_US)
+#define ADSP_COMMAND_DELAY_NS (20 * SCALE_US)
+#define ADSP_COMMAND_PARAMS 7
+
+/* What the program writes into its state cell. */
+enum AdspState {
+    ADSP_STATE_IDLE = 0,
+    ADSP_STATE_STANDBY = 1,
+    ADSP_STATE_VOCODER = 3,
+    ADSP_STATE_INIT = 0xFFFF,
+};
+
+enum AdspCommand {
+    ADSP_COMMAND_NONE = 0x0000,
+    ADSP_COMMAND_RESTART = 0x0002,
+    ADSP_COMMAND_STOP_VOCODER = 0x0007,
+    ADSP_COMMAND_START_VOCODER = 0x0101,
+    ADSP_COMMAND_CONFIGURE_CODEC = 0x0301,
+    ADSP_COMMAND_PLAY_TONE = 0x0302,
+};
+
+enum AdspFirmwareState {
+    ADSP_FIRMWARE_STOPPED,
+    ADSP_FIRMWARE_STARTING,
+    ADSP_FIRMWARE_RUNNING,
+};
+
+enum AdspProgramType {
+    ADSP_PROGRAM_VOICE,
+    ADSP_PROGRAM_SYNTH,
+    ADSP_PROGRAM_PLAYER,
+    ADSP_PROGRAM_JPEG_DECODER,
+};
+
+typedef struct AdspProgram AdspProgram;
+
+/*
+ * A known program: the checksum of its largest segment and the cells of the shared memory it uses. The JPEG decoder has
+ * no state cell.
+ */
+struct AdspProgram {
+    const char *name;
+    enum AdspProgramType type;
+    uint32_t segment_addr;
+    uint32_t segment_size;
+    uint32_t segment_crc;
+    uint32_t state_cell;
+    uint32_t command_cell;
+};
+
+struct AdspFirmware {
+    QcomAdsp *dsp;
+    QEMUTimer *timer;
+    AdspVoice *voice;
+    const AdspProgram *program;
+    enum AdspFirmwareState state;
+    bool is_command_pending;
+};
+
+static const AdspProgram ADSP_PROGRAMS[] = {
+    { "00", ADSP_PROGRAM_VOICE, 0x802BB0, 0x2450, 0x868845FC, 0x08CE, 0x20005E },
+    { "01", ADSP_PROGRAM_VOICE, 0x800400, 0x1830, 0x31F93EBA, 0x08CE, 0x20005E },
+    { "01", ADSP_PROGRAM_VOICE, 0x800400, 0x1828, 0x393A112D, 0x08CE, 0x20005E },
+    { "03", ADSP_PROGRAM_VOICE, 0x803088, 0x1F40, 0xC6466660, 0x08CE, 0x20005E },
+    { "05", ADSP_PROGRAM_VOICE, 0x802A28, 0x2598, 0x69DADBB0, 0x08CE, 0x20005E },
+    { "07", ADSP_PROGRAM_VOICE, 0x802A28, 0x2408, 0x090C361D, 0x08CE, 0x20005E },
+    { "09", ADSP_PROGRAM_VOICE, 0x800400, 0x2828, 0x0B2D6D48, 0x08CE, 0x20005E },
+    { "0A", ADSP_PROGRAM_VOICE, 0x800400, 0x2828, 0xE8C64FF5, 0x08CE, 0x20005E },
+    { "0B", ADSP_PROGRAM_VOICE, 0x801DC8, 0x3238, 0x7ED61CD1, 0x08CE, 0x20005E },
+    { "0C", ADSP_PROGRAM_SYNTH, 0x800200, 0x3948, 0x5DF5EC7C, 0x7B72, 0x206D5A },
+    { "0C", ADSP_PROGRAM_SYNTH, 0x800400, 0x37F0, 0xFBE2D3EA, 0x7B80, 0x206DBA },
+    { "0D", ADSP_PROGRAM_PLAYER, 0x800400, 0x2250, 0x6E3AED4D, 0x6CB0, 0x206DD6 },
+    { "0E", ADSP_PROGRAM_PLAYER, 0x800000, 0x1600, 0xF69C74CE, 0x6DFE, 0x206F08 },
+    { "0F", ADSP_PROGRAM_PLAYER, 0x800400, 0x0D48, 0x925F4E09, 0x7DFC, 0x207EC8 },
+    { "0F", ADSP_PROGRAM_PLAYER, 0x800400, 0x0D40, 0xB5C9FA8F, 0x7DFC, 0x207EC8 },
+    { "10", ADSP_PROGRAM_PLAYER, 0x801A40, 0x1790, 0xCDA24AA3, 0x5CCA, 0x204D88 },
+    { "12", ADSP_PROGRAM_JPEG_DECODER, 0x800400, 0x0BA8, 0x6018087D, 0, 0x200000 },
+    { "1B", ADSP_PROGRAM_PLAYER, 0x801EE8, 0x2F80, 0x2FE8CFC6, 0x6282, 0x2045C2 },
+    { "1C", ADSP_PROGRAM_PLAYER, 0x801EE8, 0x2AA8, 0xAA2604C9, 0x6348, 0x202804 },
+    { "21", ADSP_PROGRAM_PLAYER, 0x800F50, 0x0EB8, 0xBADF9ACE, 0x6DFE, 0x206EC8 },
+    { "25", ADSP_PROGRAM_SYNTH, 0x800400, 0x1AC0, 0xA3E9A0AC, 0x058E, 0x201E3C },
+    { "26", ADSP_PROGRAM_PLAYER, 0x800400, 0x2508, 0xF4D7BF4C, 0x6DFE, 0x206EC8 },
+};
+
+static const AdspProgram *firmware_find_program(AdspFirmware *fw) {
+    for (size_t i = 0; i < ARRAY_SIZE(ADSP_PROGRAMS); i++) {
+        const AdspProgram *program = &ADSP_PROGRAMS[i];
+        const void *segment = adsp_get_memory(fw->dsp, program->segment_addr, program->segment_size);
+
+        if (crc32(0, segment, program->segment_size) == program->segment_crc)
+            return program;
+    }
+    return NULL;
+}
+
+static void firmware_schedule(AdspFirmware *fw) {
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    if (timer_pending(fw->timer))
+        return;
+    if (fw->state == ADSP_FIRMWARE_STARTING) {
+        timer_mod_ns(fw->timer, now + ADSP_START_DELAY_NS);
+    } else if (fw->state == ADSP_FIRMWARE_RUNNING && fw->is_command_pending) {
+        timer_mod_ns(fw->timer, now + ADSP_COMMAND_DELAY_NS);
+    }
+}
+
+static void firmware_set_state(AdspFirmware *fw, enum AdspState state) {
+    if (fw->program->type != ADSP_PROGRAM_JPEG_DECODER)
+        adsp_write16(fw->dsp, fw->program->state_cell, state);
+}
+
+static void firmware_run_program(AdspFirmware *fw) {
+    fw->program = firmware_find_program(fw);
+    if (!fw->program) {
+        DEBUG_UNIMP(&fw->dsp->dbg, "unknown program, the DSP does not answer\n");
+        fw->state = ADSP_FIRMWARE_STOPPED;
+        return;
+    }
+
+    DEBUG_LOG(&fw->dsp->dbg, "program %s\n", fw->program->name);
+    if (fw->program->type != ADSP_PROGRAM_VOICE)
+        DEBUG_UNIMP(&fw->dsp->dbg, "program %s only accepts its commands\n", fw->program->name);
+    fw->state = ADSP_FIRMWARE_RUNNING;
+    adsp_write16(fw->dsp, fw->program->command_cell, ADSP_COMMAND_NONE);
+    firmware_set_state(fw, ADSP_STATE_INIT);
+}
+
+/* A running program takes a new format of the codec and keeps its state. */
+static void firmware_configure_codec(AdspFirmware *fw) {
+    if (fw->program->type != ADSP_PROGRAM_VOICE) {
+        firmware_set_state(fw, ADSP_STATE_IDLE);
+    } else if (!adsp_voice_is_running(fw->voice)) {
+        adsp_voice_start(fw->voice);
+        firmware_set_state(fw, ADSP_STATE_STANDBY);
+    }
+}
+
+static void firmware_execute_voice_command(AdspFirmware *fw, uint16_t command, const uint16_t *params) {
+    switch (command) {
+        case ADSP_COMMAND_STOP_VOCODER:
+            firmware_set_state(fw, ADSP_STATE_STANDBY);
+            break;
+        case ADSP_COMMAND_START_VOCODER:
+            DEBUG_UNIMP(&fw->dsp->dbg, "vocoder\n");
+            firmware_set_state(fw, ADSP_STATE_VOCODER);
+            break;
+        case ADSP_COMMAND_PLAY_TONE:
+            adsp_voice_play_tone(fw->voice, params);
+            break;
+        default:
+            DEBUG_UNIMP(&fw->dsp->dbg, "command %04X\n", command);
+            break;
+    }
+}
+
+static void firmware_execute_command(AdspFirmware *fw) {
+    uint32_t params_cell = fw->program->command_cell + sizeof(uint16_t);
+    uint16_t command = adsp_read16(fw->dsp, fw->program->command_cell);
+    uint16_t params[ADSP_COMMAND_PARAMS];
+
+    fw->is_command_pending = false;
+    for (size_t i = 0; i < ARRAY_SIZE(params); i++)
+        params[i] = adsp_read16(fw->dsp, params_cell + i * sizeof(uint16_t));
+    DEBUG_LOG(&fw->dsp->dbg, "command %04X: %04X %04X %04X %04X %04X %04X %04X\n",
+        command, params[0], params[1], params[2], params[3], params[4], params[5], params[6]);
+
+    if (command == ADSP_COMMAND_RESTART) {
+        adsp_voice_stop(fw->voice);
+        firmware_set_state(fw, ADSP_STATE_INIT);
+    } else if (command == ADSP_COMMAND_CONFIGURE_CODEC) {
+        firmware_configure_codec(fw);
+    } else if (fw->program->type == ADSP_PROGRAM_VOICE) {
+        firmware_execute_voice_command(fw, command, params);
+    }
+    adsp_write16(fw->dsp, fw->program->command_cell, ADSP_COMMAND_NONE);
+}
+
+static void firmware_handle_timer(void *opaque) {
+    AdspFirmware *fw = opaque;
+
+    if (fw->state == ADSP_FIRMWARE_STARTING) {
+        firmware_run_program(fw);
+    } else {
+        firmware_execute_command(fw);
+    }
+    firmware_schedule(fw);
+}
+
+AdspFirmware *adsp_firmware_new(QcomAdsp *dsp) {
+    AdspFirmware *fw = g_new0(AdspFirmware, 1);
+
+    fw->dsp = dsp;
+    fw->voice = adsp_voice_new(dsp);
+    fw->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, firmware_handle_timer, fw);
+    return fw;
+}
+
+void adsp_firmware_free(AdspFirmware *fw) {
+    timer_free(fw->timer);
+    adsp_voice_free(fw->voice);
+    g_free(fw);
+}
+
+void adsp_firmware_stop(AdspFirmware *fw) {
+    timer_del(fw->timer);
+    adsp_voice_stop(fw->voice);
+    fw->state = ADSP_FIRMWARE_STOPPED;
+    fw->is_command_pending = false;
+}
+
+void adsp_firmware_start(AdspFirmware *fw) {
+    fw->state = ADSP_FIRMWARE_STARTING;
+    firmware_schedule(fw);
+}
+
+void adsp_firmware_pause(AdspFirmware *fw) {
+    timer_del(fw->timer);
+    adsp_voice_pause(fw->voice);
+}
+
+void adsp_firmware_resume(AdspFirmware *fw) {
+    firmware_schedule(fw);
+    adsp_voice_resume(fw->voice);
+}
+
+void adsp_firmware_handle_command_interrupt(AdspFirmware *fw) {
+    if (fw->state != ADSP_FIRMWARE_RUNNING)
+        return;
+    fw->is_command_pending = true;
+    firmware_schedule(fw);
+}

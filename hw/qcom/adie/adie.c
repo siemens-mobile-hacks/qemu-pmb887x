@@ -4,15 +4,16 @@
 #include <math.h>
 
 #include "hw/analog/analog-wire.h"
+#include "hw/audio/audio-router.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/sysbus.h"
+#include "hw/qcom/adie.h"
 #include "hw/qcom/mod.h"
 #include "hw/ssi/sbi-bus.h"
 #include "system/debug-channel.h"
 
 #include "regs.h"
 
-#define TYPE_QCOM_ADIE "qcom-adie"
 OBJECT_DECLARE_SIMPLE_TYPE(QcomAdie, QCOM_ADIE)
 
 #define ADIE_SBI_ADDRESS 0x25
@@ -22,6 +23,15 @@ OBJECT_DECLARE_SIMPLE_TYPE(QcomAdie, QCOM_ADIE)
 #define HKADC_INTERNAL_INPUT 7
 #define HKADC_INTERNAL_INPUT_VOLTS 1.826
 #define HKADC_CONVERSION_CLOCKS 16
+
+#define CODEC_DAC_INPUT 0
+#define CODEC_DAC_STREAM 0
+
+enum CodecOutput {
+    CODEC_OUTPUT_EAR1,
+    CODEC_OUTPUT_AUXO,
+    CODEC_OUTPUT_COUNT,
+};
 
 struct QcomAdie {
     SysBusDevice parent_obj;
@@ -38,6 +48,8 @@ struct QcomAdie {
     uint8_t hkadc_status;
 
     uint8_t codec[ADIE_REGS];
+    AudioLineBus *outputs[CODEC_OUTPUT_COUNT];
+    AudioRouter router;
 };
 
 static const char *const HKADC_INPUT_NAMES[HKADC_EXTERNAL_INPUTS] = {
@@ -138,6 +150,26 @@ static void hkadc_handle_clock(void *opaque, ClockEvent _event) {
     qcom_cycle_timer_set_hz(&p->conversion_timer, now_ns, hkadc_get_hz(p));
 }
 
+static void codec_update_outputs(QcomAdie *p) {
+    bool is_auxo_on = p->codec[ADIE_CODEC_OUTPUT] & ADIE_CODEC_OUTPUT_AUXO;
+
+    audio_router_set_route(&p->router, CODEC_OUTPUT_EAR1, CODEC_DAC_INPUT, !is_auxo_on, 0);
+    audio_router_set_route(&p->router, CODEC_OUTPUT_AUXO, CODEC_DAC_INPUT, is_auxo_on, 0);
+    audio_router_update(&p->router);
+}
+
+void qcom_adie_start_playback(DeviceState *dev, const AudioLineFormat *format) {
+    audio_router_start(&QCOM_ADIE(dev)->router, CODEC_DAC_INPUT, CODEC_DAC_STREAM, format);
+}
+
+void qcom_adie_stop_playback(DeviceState *dev) {
+    audio_router_stop(&QCOM_ADIE(dev)->router, CODEC_DAC_INPUT, CODEC_DAC_STREAM);
+}
+
+void qcom_adie_write_playback(DeviceState *dev, const int16_t *frames, size_t frame_count) {
+    audio_router_write(&QCOM_ADIE(dev)->router, CODEC_DAC_INPUT, CODEC_DAC_STREAM, frames, frame_count);
+}
+
 static uint8_t adie_get_reg(QcomAdie *p, uint8_t reg) {
     switch (reg) {
         case ADIE_HKADC_CONFIG:
@@ -185,6 +217,10 @@ static void adie_write(SbiSlave *slave, uint8_t reg, uint8_t value, int64_t end_
         case ADIE_HKADC_DATA:
         case ADIE_HKADC_STATUS:
             break;
+        case ADIE_CODEC_OUTPUT:
+            p->codec[reg] = value;
+            codec_update_outputs(p);
+            break;
         default:
             p->codec[reg] = value;
             break;
@@ -200,6 +236,11 @@ static void adie_init(Object *obj) {
     analog_port_init(&p->vdd_a, dev, "VDD_A", adie_get_vdd_a_load);
     qcom_cycle_timer_init(&p->conversion_timer, hkadc_handle_timer, p);
     sbi_slave_port_init(&p->sbi_port, dev, "SBI", SBI_SLAVE(obj));
+    p->outputs[CODEC_OUTPUT_EAR1] = audio_line_bus_init(dev, "EAR1");
+    p->outputs[CODEC_OUTPUT_AUXO] = audio_line_bus_init(dev, "AUXO");
+    audio_line_bus_add_pins(p->outputs[CODEC_OUTPUT_EAR1], "EAR1OP", "EAR1ON");
+    audio_line_bus_add_pins(p->outputs[CODEC_OUTPUT_AUXO], "AUXOP_AUXOL", "AUXON_AUXOR");
+    audio_router_init(&p->router, p->outputs, CODEC_OUTPUT_COUNT, CODEC_DAC_INPUT + 1, &p->dbg);
     p->hkadc_clock = qdev_init_clock_in(dev, "HKADC_CLK", hkadc_handle_clock, p, ClockUpdate);
 }
 
@@ -208,7 +249,10 @@ static void adie_realize(DeviceState *dev, Error **_errp) {
 }
 
 static void adie_finalize(Object *obj) {
-    qcom_cycle_timer_destroy(&QCOM_ADIE(obj)->conversion_timer);
+    QcomAdie *p = QCOM_ADIE(obj);
+
+    qcom_cycle_timer_destroy(&p->conversion_timer);
+    audio_router_cleanup(&p->router);
 }
 
 static void adie_reset(DeviceState *dev) {
@@ -218,6 +262,7 @@ static void adie_reset(DeviceState *dev) {
     p->hkadc_config = 0;
     p->hkadc_setup = 0;
     memset(p->codec, 0, sizeof(p->codec));
+    codec_update_outputs(p);
 }
 
 static void adie_class_init(ObjectClass *klass, const void *_data) {

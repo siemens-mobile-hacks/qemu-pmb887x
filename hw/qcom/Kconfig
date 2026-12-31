@@ -2,6 +2,7 @@ config MSM6250_SOC
     bool
     depends on TCG && ARM
     select ANALOG_WIRE
+    select AUDIO_ROUTER
     select BASE_SOC
     select GSM_A5
     select GSM_CODING

@@ -589,10 +589,10 @@ static const DebugRegField pm6650_vib_drv_fields[] = {
 };
 
 static const DebugRegField pm6650_speaker_fields[] = {
-    { "DELAY",  PM6650_SPEAKER_DELAY,   PM6650_SPEAKER_DELAY_SHIFT, NULL,   0 },
-    { "MUTE",   PM6650_SPEAKER_MUTE,    PM6650_SPEAKER_MUTE_SHIFT,  NULL,   0 },
-    { "EN",     PM6650_SPEAKER_EN,      PM6650_SPEAKER_EN_SHIFT,    NULL,   0 },
-    { "GAIN",   PM6650_SPEAKER_GAIN,    PM6650_SPEAKER_GAIN_SHIFT,  NULL,   0 },
+    { "DELAY",  PM6650_SPEAKER_DELAY,   PM6650_SPEAKER_DELAY_SHIFT,     NULL,   0 },
+    { "UNMUTE", PM6650_SPEAKER_UNMUTE,  PM6650_SPEAKER_UNMUTE_SHIFT,    NULL,   0 },
+    { "EN",     PM6650_SPEAKER_EN,      PM6650_SPEAKER_EN_SHIFT,        NULL,   0 },
+    { "GAIN",   PM6650_SPEAKER_GAIN,    PM6650_SPEAKER_GAIN_SHIFT,      NULL,   0 },
 };
 
 static const DebugRegValue pm6650_usb_xcvr_fields_power_values[] = {

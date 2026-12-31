@@ -15,6 +15,10 @@ OBJECT_DECLARE_SIMPLE_TYPE(QcomClk, QCOM_CLK)
 #define CLK_HKADC_DIVIDER 4
 #define CLK_CHIPX8_DIVIDER 4
 
+/* The M/N setting that divides the clock of the application DSP by 3. */
+#define ADSP_CLK_MN_THIRD 0x3FFE4005
+#define ADSP_CLK_DIV_THIRD 0x80030000
+
 struct QcomClk {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
@@ -30,6 +34,7 @@ struct QcomClk {
     Clock *gsm_clk;
     Clock *chipx8;
     Clock *mdsp_clk;
+    Clock *adsp_clk;
 
     uint32_t pll0_mode;
     uint32_t pll0_lmn;
@@ -47,6 +52,10 @@ struct QcomClk {
     uint32_t mdsp_clk_div;
     uint32_t applied_mdsp_clk_mn;
     uint32_t applied_mdsp_clk_div;
+    uint32_t adsp_clk_mn;
+    uint32_t adsp_clk_div;
+    uint32_t applied_adsp_clk_mn;
+    uint32_t applied_adsp_clk_div;
     uint32_t msm_clk_ena0;
     uint32_t clk_en2;
     uint32_t unk108;
@@ -150,6 +159,22 @@ static uint64_t clk_get_mdsp_clk_hz(QcomClk *p) {
     return clk_get_core_hz(p, p->applied_mdsp_clk_mn, p->applied_mdsp_clk_div);
 }
 
+static uint64_t clk_get_adsp_clk_hz(QcomClk *p) {
+    uint32_t div = p->applied_adsp_clk_div;
+    uint32_t divider_log2 = (div & CLK_ADSP_CLK_DIV_DIVIDER_A) >> CLK_ADSP_CLK_DIV_DIVIDER_A_SHIFT;
+    uint64_t hz = clk_get_core_source_hz(p, div) >> divider_log2;
+
+    if (!(p->msm_clk_ena0 & CLK_MSM_CLK_ENA0_ADSP))
+        return 0;
+    if (!(div & CLK_ADSP_CLK_DIV_MN_EN))
+        return hz;
+    if (p->applied_adsp_clk_mn != ADSP_CLK_MN_THIRD || (div & CLK_ADSP_CLK_DIV_UNK16) != ADSP_CLK_DIV_THIRD) {
+        DEBUG_UNIMP(&p->dbg, "M/N counter of ADSP_CLK %08X %08X\n", p->applied_adsp_clk_mn, div);
+        return 0;
+    }
+    return hz / 3;
+}
+
 static void clk_set_clock(QcomClk *p, Clock *clock, uint64_t hz) {
     if (clock_get_hz(clock) == hz)
         return;
@@ -169,6 +194,7 @@ static void clk_update_clocks(QcomClk *p) {
     clk_set_clock(p, p->gsm_clk, clk_get_gsm_clk_hz(p));
     clk_set_clock(p, p->chipx8, clk_get_chipx8_hz(p));
     clk_set_clock(p, p->mdsp_clk, clk_get_mdsp_clk_hz(p));
+    clk_set_clock(p, p->adsp_clk, clk_get_adsp_clk_hz(p));
 }
 
 static void clk_apply_arm_clk(QcomClk *p) {
@@ -180,6 +206,12 @@ static void clk_apply_arm_clk(QcomClk *p) {
 static void clk_apply_mdsp_clk(QcomClk *p) {
     p->applied_mdsp_clk_mn = p->mdsp_clk_mn;
     p->applied_mdsp_clk_div = p->mdsp_clk_div;
+    clk_update_clocks(p);
+}
+
+static void clk_apply_adsp_clk(QcomClk *p) {
+    p->applied_adsp_clk_mn = p->adsp_clk_mn;
+    p->applied_adsp_clk_div = p->adsp_clk_div;
     clk_update_clocks(p);
 }
 
@@ -219,6 +251,10 @@ static uint64_t clk_io_read(void *opaque, hwaddr addr, unsigned _size) {
             return p->mdsp_clk_mn;
         case CLK_MDSP_CLK_DIV:
             return p->mdsp_clk_div;
+        case CLK_ADSP_CLK_MN:
+            return p->adsp_clk_mn;
+        case CLK_ADSP_CLK_DIV:
+            return p->adsp_clk_div;
         case CLK_MSM_CLK_ENA0:
             return p->msm_clk_ena0;
         case CLK_CLK_EN2:
@@ -295,6 +331,16 @@ static void clk_io_write(void *opaque, hwaddr addr, uint64_t value, unsigned _si
             if (value & CLK_MDSP_CLK_APPLY_APPLY)
                 clk_apply_mdsp_clk(p);
             break;
+        case CLK_ADSP_CLK_MN:
+            p->adsp_clk_mn = value;
+            break;
+        case CLK_ADSP_CLK_DIV:
+            p->adsp_clk_div = value;
+            break;
+        case CLK_ADSP_CLK_APPLY:
+            if (value & CLK_ADSP_CLK_APPLY_APPLY)
+                clk_apply_adsp_clk(p);
+            break;
         case CLK_MSM_CLK_ENA0:
             p->msm_clk_ena0 = value;
             clk_update_clocks(p);
@@ -358,6 +404,7 @@ static void clk_init(Object *obj) {
     p->gsm_clk = qdev_init_clock_out(dev, "GSM_CLK");
     p->chipx8 = qdev_init_clock_out(dev, "CHIPX8");
     p->mdsp_clk = qdev_init_clock_out(dev, "MDSP_CLK");
+    p->adsp_clk = qdev_init_clock_out(dev, "ADSP_CLK");
 }
 
 static void clk_realize(DeviceState *dev, Error **_errp) {
@@ -384,6 +431,10 @@ static void clk_reset(DeviceState *dev) {
     p->mdsp_clk_div = 0;
     p->applied_mdsp_clk_mn = 0;
     p->applied_mdsp_clk_div = 0;
+    p->adsp_clk_mn = 0;
+    p->adsp_clk_div = 0;
+    p->applied_adsp_clk_mn = 0;
+    p->applied_adsp_clk_div = 0;
     p->msm_clk_ena0 = 0;
     p->clk_en2 = 0;
     p->unk108 = 0;
