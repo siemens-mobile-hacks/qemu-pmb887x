@@ -56,7 +56,10 @@ static void gsm_ms_l1_receive_tch(GSMMs *ms, uint64_t frame, uint32_t burst_numb
 
     for (uint32_t i = 0; i < GSM_TCH_BLOCK_BURSTS; i++)
         bursts[i] = tch->rx[(tch->next_rx + i) % GSM_TCH_BLOCK_BURSTS];
-    if (gsm_tch_decode(bursts, &speech, block) == GSM_TCH_BLOCK_FACCH)
+    GSMTchBlock type = gsm_tch_decode(bursts, &speech, block);
+    if (tch->is_speech)
+        ms->ops->speech_received(ms->opaque, type == GSM_TCH_BLOCK_SPEECH ? &speech : NULL);
+    if (type == GSM_TCH_BLOCK_FACCH)
         gsm_ms_lapdm_receive(ms, false, block, sizeof(block));
 }
 
@@ -69,6 +72,7 @@ static void gsm_ms_l1_prepare_tch_block(GSMMs *ms, uint32_t burst_number) {
     GSMMsL1Tch *tch = &ms->l1.tch;
     uint8_t data[GSM_TCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS] = { 0 };
     uint8_t block[GSM_XCCH_BLOCK_BYTES];
+    GSMFrFrame speech;
 
     if (!tch->has_tx || tch->tx_start + GSM_MS_TCH_BLOCK_PERIOD != burst_number)
         memset(tch->tx, 0, sizeof(tch->tx));
@@ -78,11 +82,11 @@ static void gsm_ms_l1_prepare_tch_block(GSMMs *ms, uint32_t burst_number) {
     if (!tch->has_tx)
         return;
 
+    if (tch->is_speech)
+        ms->ops->speech_requested(ms->opaque, &speech);
     if (is_signalling || !tch->is_speech) {
         gsm_facch_encode(block, data);
     } else {
-        GSMFrFrame speech;
-        ms->ops->speech_requested(ms->opaque, &speech);
         gsm_tch_fs_encode(&speech, data);
     }
     for (uint32_t i = 0; i < GSM_TCH_BLOCK_BURSTS; i++) {

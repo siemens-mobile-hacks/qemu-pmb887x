@@ -218,7 +218,9 @@ struct GSMMsCall {
  * coded by the data coding scheme @dcs of 23.038 5, NULL with length 0 when the answer carries none.
  * @call: the state of @call changed.
  * @speech_channel: the network switched the traffic channel to speech, or back to signalling or off.
- * @speech_requested: fill @frame with the next 20 ms of speech for the network, on average every 20 ms.
+ * @speech_requested: fill @frame with the next 20 ms of speech for the network, on average every 20 ms; signalling
+ * may take its place.
+ * @speech_received: the next 20 ms of speech from the network, NULL when they are lost or signalling took their place.
  * @network_name: MM Information named the serving network: @name is the value of a Network Name IE of 24.008
  * 10.5.3.5a, @is_full tells the full name from the short one.
  * @plmn_list: a search for cells ended; @plmns are the PLMNs it found, @count of them.
@@ -237,6 +239,7 @@ struct GSMMsOps {
     void (*call)(void *opaque, const GSMMsCall *call);
     void (*speech_channel)(void *opaque, bool is_on);
     void (*speech_requested)(void *opaque, GSMFrFrame *frame);
+    void (*speech_received)(void *opaque, const GSMFrFrame *frame);
     void (*network_name)(void *opaque, bool is_full, const uint8_t *name, size_t length);
     void (*plmn_list)(void *opaque, const GSMMsPlmn *plmns, size_t count);
     void (*gprs_registration)(void *opaque, GSMMsRegistration state);

@@ -57,6 +57,7 @@ void gsm_modem_voice_reset(GsmModem *s);
 void gsm_modem_voice_handle_call(void *opaque, const GSMMsCall *call);
 void gsm_modem_voice_handle_channel(void *opaque, bool is_on);
 void gsm_modem_voice_handle_requested(void *opaque, GSMFrFrame *frame);
+void gsm_modem_voice_handle_received(void *opaque, const GSMFrFrame *frame);
 void gsm_modem_gprs_init(GsmModem *s);
 void gsm_modem_gprs_finalize(GsmModem *s);
 void gsm_modem_gprs_hang_up(GsmModem *s);

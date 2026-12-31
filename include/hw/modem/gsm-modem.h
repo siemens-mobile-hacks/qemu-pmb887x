@@ -346,7 +346,10 @@ struct GsmModem {
     bool is_hanging_up;
     bool is_call_muted;
     uint8_t call_cause;
+    bool has_speech_channel;
+    bool is_voice_on;
     GSMFrEncoder speech_encoder;
+    GSMFrDecoder speech_decoder;
 
     GsmModemPdpContext pdp_contexts[GSM_MODEM_PDP_CONTEXTS];
     PppServer ppp;
@@ -393,6 +396,13 @@ struct GsmModemClass {
     /* The place of "call" among the indicators of +CIND, counted from 1. */
     uint8_t call_indicator;
     const char *voice_cring;
+    /*
+     * The voice path between the call and the audio of the phone: 20 ms blocks of 8 kHz samples, which follow the
+     * frames of the traffic channel and so come 18.5 or 23 ms apart. Each block written is followed by one read.
+     */
+    void (*set_voice)(GsmModem *s, bool is_on);
+    void (*read_voice)(GsmModem *s, int16_t samples[GSM_FR_FRAME_SAMPLES]);
+    void (*write_voice)(GsmModem *s, const int16_t samples[GSM_FR_FRAME_SAMPLES]);
     void (*reset)(GsmModem *s);
     /* Follows every reset of the channel to its default settings. */
     void (*reset_channel)(GsmModemChannel *channel);

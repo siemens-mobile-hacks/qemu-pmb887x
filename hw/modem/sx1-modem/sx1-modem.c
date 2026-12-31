@@ -491,26 +491,49 @@ static void sx1_modem_send_sound_reply(GsmModem *s, uint8_t group, uint8_t comma
     sx1_modem_send_ipc(s, SX1_MODEM_SOUND_DLCI, SX1_MODEM_IPC_DEST_OMAP, SX1_MODEM_SOUND_STATUS_OK, &reply);
 }
 
+/* The voice path of the audio ASIC serves the call and the PCM stream. */
+static void sx1_modem_update_voice_path(Sx1Modem *s) {
+    bool is_needed = s->pcm.is_call_on || s->pcm.state != SX1_PCM_STATE_IDLE;
+
+    if (is_needed == s->sound.is_voice_on)
+        return;
+    if (is_needed) {
+        sx1_sound_open_voice(&s->sound);
+    } else {
+        sx1_sound_close_voice(&s->sound);
+    }
+}
+
+static void sx1_modem_set_voice(GsmModem *s, bool is_on) {
+    sx1_pcm_set_call(&SX1_MODEM(s)->pcm, is_on);
+    sx1_modem_update_voice_path(SX1_MODEM(s));
+}
+
+static void sx1_modem_read_voice(GsmModem *s, int16_t samples[GSM_FR_FRAME_SAMPLES]) {
+    sx1_pcm_run_dsp(&SX1_MODEM(s)->pcm, samples);
+}
+
+static void sx1_modem_write_voice(GsmModem *s, const int16_t samples[GSM_FR_FRAME_SAMPLES]) {
+    sx1_pcm_write_downlink(&SX1_MODEM(s)->pcm, samples);
+}
+
 static void sx1_modem_handle_pcm_closed(void *opaque) {
-    sx1_sound_close_voice(&SX1_MODEM(opaque)->sound);
+    sx1_modem_update_voice_path(SX1_MODEM(opaque));
     sx1_modem_send_sound_reply(opaque, SX1_MODEM_SOUND_GROUP_PCM, SX1_MODEM_SOUND_PCM_CLOSE);
 }
 
 /* PcmClose is answered when the stream has ended. */
 static void sx1_modem_handle_pcm_command(Sx1Modem *s, uint8_t command, uint8_t route) {
-    bool is_opened = false;
-
     if (command == SX1_MODEM_SOUND_PCM_CLOSE) {
         sx1_pcm_close(&s->pcm);
         return;
     }
     if (command == SX1_MODEM_SOUND_PCM_PLAY) {
-        is_opened = sx1_pcm_play(&s->pcm, route);
+        sx1_pcm_play(&s->pcm, route);
     } else if (command == SX1_MODEM_SOUND_PCM_RECORD) {
-        is_opened = sx1_pcm_record(&s->pcm);
+        sx1_pcm_record(&s->pcm);
     }
-    if (is_opened)
-        sx1_sound_open_voice(&s->sound);
+    sx1_modem_update_voice_path(s);
     sx1_modem_send_sound_reply(GSM_MODEM(s), SX1_MODEM_SOUND_GROUP_PCM, command);
 }
 
@@ -681,6 +704,9 @@ static void sx1_modem_class_init(ObjectClass *klass, const void *_data) {
     mc->handle_call = sx1_modem_handle_call;
     mc->call_indicator = SX1_INDICATOR_CALL;
     mc->voice_cring = "+CRING: VOICE,1";
+    mc->set_voice = sx1_modem_set_voice;
+    mc->read_voice = sx1_modem_read_voice;
+    mc->write_voice = sx1_modem_write_voice;
     mc->reset = sx1_modem_reset;
     mc->reset_channel = sx1_modem_reset_channel;
     mc->apply_profile = sx1_modem_apply_profile;

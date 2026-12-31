@@ -56,18 +56,57 @@ static GSMMsCallState gsm_modem_get_call_state(GsmModem *s) {
     return s->ms ? gsm_ms_get_call(s->ms)->state : GSM_MS_CALL_NONE;
 }
 
+/*
+ * The voice path of the phone is open while the network has a speech channel for an outgoing call, whose tones the
+ * user hears before the answer, or for an answered one.
+ */
+static void gsm_modem_update_voice(GsmModem *s) {
+    GsmModemClass *klass = GSM_MODEM_GET_CLASS(s);
+    GSMMsCallState state = gsm_modem_get_call_state(s);
+    bool is_on = s->has_speech_channel && state != GSM_MS_CALL_NONE && state != GSM_MS_CALL_INCOMING;
+
+    if (s->is_voice_on == is_on)
+        return;
+    s->is_voice_on = is_on;
+    if (klass->set_voice)
+        klass->set_voice(s, is_on);
+}
+
 void gsm_modem_voice_handle_channel(void *opaque, bool is_on) {
     GsmModem *s = opaque;
 
-    if (is_on)
+    s->has_speech_channel = is_on;
+    if (is_on) {
         gsm_fr_encoder_init(&s->speech_encoder);
+        gsm_fr_decoder_init(&s->speech_decoder);
+    }
+    gsm_modem_update_voice(s);
 }
 
 void gsm_modem_voice_handle_requested(void *opaque, GSMFrFrame *frame) {
-    static const int16_t SILENCE[GSM_FR_FRAME_SAMPLES];
     GsmModem *s = opaque;
+    GsmModemClass *klass = GSM_MODEM_GET_CLASS(s);
+    int16_t samples[GSM_FR_FRAME_SAMPLES] = { 0 };
 
-    gsm_fr_encode(&s->speech_encoder, SILENCE, frame);
+    if (s->is_voice_on && klass->read_voice)
+        klass->read_voice(s, samples);
+    if (s->is_call_muted || gsm_modem_get_call_state(s) != GSM_MS_CALL_ACTIVE)
+        memset(samples, 0, sizeof(samples));
+    gsm_fr_encode(&s->speech_encoder, samples, frame);
+}
+
+void gsm_modem_voice_handle_received(void *opaque, const GSMFrFrame *frame) {
+    GsmModem *s = opaque;
+    GsmModemClass *klass = GSM_MODEM_GET_CLASS(s);
+    int16_t samples[GSM_FR_FRAME_SAMPLES];
+
+    if (frame) {
+        gsm_fr_decode(&s->speech_decoder, frame, samples);
+    } else {
+        gsm_fr_decode_lost(&s->speech_decoder, samples);
+    }
+    if (s->is_voice_on && klass->write_voice)
+        klass->write_voice(s, samples);
 }
 
 static const char *gsm_modem_get_number_prefix(const GSMMsCallNumber *number) {
@@ -210,6 +249,7 @@ void gsm_modem_voice_handle_call(void *opaque, const GSMMsCall *call) {
     gsm_modem_report_call_indicator(s, call->state != GSM_MS_CALL_NONE);
     if (klass->handle_call)
         klass->handle_call(s, call);
+    gsm_modem_update_voice(s);
     gsm_modem_waiters_wake(&s->call_waiters);
 }
 

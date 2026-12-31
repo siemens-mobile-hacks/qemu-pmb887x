@@ -311,6 +311,7 @@ static const GSMMsOps gsm_modem_ms_ops = {
     .call = gsm_modem_voice_handle_call,
     .speech_channel = gsm_modem_voice_handle_channel,
     .speech_requested = gsm_modem_voice_handle_requested,
+    .speech_received = gsm_modem_voice_handle_received,
     .network_name = gsm_modem_handle_network_name,
     .plmn_list = gsm_modem_handle_plmn_list,
     .gprs_registration = gsm_modem_gprs_handle_registration,
