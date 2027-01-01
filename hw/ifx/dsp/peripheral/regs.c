@@ -1085,21 +1085,26 @@ static const DebugRegField dsp_i2s_txv2_data1_fields[] = {
     { "RDADDR", 0x000003E0, 5,  NULL,   0 },
 };
 
-static const DebugRegValue dsp_i2s_txv2_ctrl_fields_rate_values[] = {
-    { "CLOCKS_3264",    0x00000000 },
-    { "CLOCKS_6528",    0x00000010 },
-    { "CLOCKS_13056",   0x00000020 },
+static const DebugRegValue dsp_i2s_txv2_ctrl_fields_period_values[] = {
+    { "CLOCKS_2368",    0x00000000 },
+    { "CLOCKS_2176",    0x00000004 },
+    { "CLOCKS_3264",    0x00000008 },
+};
+
+static const DebugRegValue dsp_i2s_txv2_ctrl_fields_div_values[] = {
+    { "DIV1",   0x00000000 },
+    { "DIV2",   0x00000010 },
+    { "DIV4",   0x00000020 },
 };
 
 static const DebugRegField dsp_i2s_txv2_ctrl_fields[] = {
-    { "I2SON",      0x00000001, 0,  NULL,                                   0 },
-    { "I2STXSTART", 0x00000002, 1,  NULL,                                   0 },
-    { "UNK2",       0x00000004, 2,  NULL,                                   0 },
-    { "UNK3",       0x00000008, 3,  NULL,                                   0 },
-    { "RATE",       0x00000030, 4,  dsp_i2s_txv2_ctrl_fields_rate_values,   ARRAY_SIZE(dsp_i2s_txv2_ctrl_fields_rate_values) },
-    { "UNK6",       0x00000040, 6,  NULL,                                   0 },
-    { "UNK7",       0x00000080, 7,  NULL,                                   0 },
-    { "INTLEVEL",   0x00000F00, 8,  NULL,                                   0 },
+    { "I2SON",          0x00000001, 0,  NULL,                                   0 },
+    { "I2STXSTART",     0x00000002, 1,  NULL,                                   0 },
+    { "PERIOD",         0x0000000C, 2,  dsp_i2s_txv2_ctrl_fields_period_values, ARRAY_SIZE(dsp_i2s_txv2_ctrl_fields_period_values) },
+    { "DIV",            0x00000030, 4,  dsp_i2s_txv2_ctrl_fields_div_values,    ARRAY_SIZE(dsp_i2s_txv2_ctrl_fields_div_values) },
+    { "LEFT_ALIGNED",   0x00000040, 6,  NULL,                                   0 },
+    { "UNK7",           0x00000080, 7,  NULL,                                   0 },
+    { "INTLEVEL",       0x00000F00, 8,  NULL,                                   0 },
 };
 
 static const DebugReg dsp_i2s_txv2_regs[] = {

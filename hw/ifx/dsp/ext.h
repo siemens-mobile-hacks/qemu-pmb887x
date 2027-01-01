@@ -39,6 +39,7 @@ struct IfxDspExt {
     Clock *ms_clock;
     qemu_irq requests[DSP_EXT_REQUEST_COUNT];
     qemu_irq inputs[DSP_EXT_INPUT_COUNT];
+    qemu_irq chip_reset;
     qemu_irq gsm_lines[DSP_EXT_GSM_LINE_COUNT];
     uint16_t input_levels;
     uint16_t gsm_levels;

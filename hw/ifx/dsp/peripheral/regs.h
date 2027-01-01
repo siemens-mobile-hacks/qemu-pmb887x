@@ -2774,18 +2774,21 @@
 /* Start data transmission */
 #define TEAK_I2S_TXv2_CTRL_I2STXSTART           0x0002
 #define TEAK_I2S_TXv2_CTRL_I2STXSTART_SHIFT     1
-#define TEAK_I2S_TXv2_CTRL_UNK2                 0x0004
-#define TEAK_I2S_TXv2_CTRL_UNK2_SHIFT           2
-#define TEAK_I2S_TXv2_CTRL_UNK3                 0x0008
-#define TEAK_I2S_TXv2_CTRL_UNK3_SHIFT           3
-/* Sample period in module clocks */
-#define TEAK_I2S_TXv2_CTRL_RATE                 0x0030
-#define TEAK_I2S_TXv2_CTRL_RATE_SHIFT           4
-#define TEAK_I2S_TXv2_CTRL_RATE_CLOCKS_3264     0x0
-#define TEAK_I2S_TXv2_CTRL_RATE_CLOCKS_6528     0x10
-#define TEAK_I2S_TXv2_CTRL_RATE_CLOCKS_13056    0x20
-#define TEAK_I2S_TXv2_CTRL_UNK6                 0x0040
-#define TEAK_I2S_TXv2_CTRL_UNK6_SHIFT           6
+/* Frame period in module clocks, 3 gives 2368 clocks without the divider */
+#define TEAK_I2S_TXv2_CTRL_PERIOD               0x000C
+#define TEAK_I2S_TXv2_CTRL_PERIOD_SHIFT         2
+#define TEAK_I2S_TXv2_CTRL_PERIOD_CLOCKS_2368   0x0
+#define TEAK_I2S_TXv2_CTRL_PERIOD_CLOCKS_2176   0x4
+#define TEAK_I2S_TXv2_CTRL_PERIOD_CLOCKS_3264   0x8
+/* Divider of the frame rate, 3 gives 2368 clocks with every PERIOD */
+#define TEAK_I2S_TXv2_CTRL_DIV                  0x0030
+#define TEAK_I2S_TXv2_CTRL_DIV_SHIFT            4
+#define TEAK_I2S_TXv2_CTRL_DIV_DIV1             0x0
+#define TEAK_I2S_TXv2_CTRL_DIV_DIV2             0x10
+#define TEAK_I2S_TXv2_CTRL_DIV_DIV4             0x20
+/* The first bit comes with the edge of the word select line, 0 delays it by one clock */
+#define TEAK_I2S_TXv2_CTRL_LEFT_ALIGNED         0x0040
+#define TEAK_I2S_TXv2_CTRL_LEFT_ALIGNED_SHIFT   6
 #define TEAK_I2S_TXv2_CTRL_UNK7                 0x0080
 #define TEAK_I2S_TXv2_CTRL_UNK7_SHIFT           7
 /* Interrupt level: half of the number of samples in the buffer */

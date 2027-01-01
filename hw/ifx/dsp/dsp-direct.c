@@ -3,6 +3,7 @@
 #include "dsp-kernel.h"
 #include "hw/audio/audio-input.h"
 #include "hw/audio/audio-line.h"
+#include "hw/audio/i2s.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/gsm/iq-bus.h"
 #include "hw/ifx/dsp/peripheral/regs.h"
@@ -17,6 +18,13 @@
 #define TYPE_IFX_DSP_DIRECT "ifx-dsp-direct"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxDspDirect, IFX_DSP_DIRECT)
 
+enum {
+    DSP_I2S_OUTPUT_TX,
+    DSP_I2S_OUTPUT_CLK,
+    DSP_I2S_OUTPUT_WA,
+    DSP_I2S_OUTPUT_COUNT,
+};
+
 /*
  * The registers hold only the flags and the semaphores, the shared RAM is a memory of its own, and the clock unit gates
  * the clocks.
@@ -29,6 +37,8 @@ struct IfxDspDirect {
     Clock *peripheral_clock;
     Clock *afe_clock;
     Clock *baseband_clock;
+    /* The lines give the signals a place on the pins. The samples use the I2S bus and the levels never change. */
+    qemu_irq i2s_outputs[DSP_I2S_OUTPUT_COUNT];
 };
 
 static void dsp_direct_update_clocks(void *opaque, ClockEvent _event) {
@@ -131,6 +141,16 @@ static void dsp_direct_request(void *opaque, int index, int level) {
         ifx_dsp_kernel_request(&p->kernel, index);
 }
 
+static void dsp_direct_create_i2s_bus(IfxDspDirect *p) {
+    DeviceState *dev = DEVICE(p);
+    const char *lines[I2S_PINS] = { [I2S_PIN_DATA_OUT] = "I2S_TX" };
+
+    pin_group_add_bus(dev, "I2S_TX", &i2s_pin_protocol, lines, BUS(i2s_tx_bus_init(dev, "I2S_TX")));
+    qdev_init_gpio_out_named(dev, &p->i2s_outputs[DSP_I2S_OUTPUT_TX], "I2S_TX", 1);
+    qdev_init_gpio_out_named(dev, &p->i2s_outputs[DSP_I2S_OUTPUT_CLK], "I2S_CLK", 1);
+    qdev_init_gpio_out_named(dev, &p->i2s_outputs[DSP_I2S_OUTPUT_WA], "I2S_WA", 1);
+}
+
 static void dsp_direct_init(Object *obj) {
     IfxDspDirect *p = IFX_DSP_DIRECT(obj);
     DeviceState *dev = DEVICE(obj);
@@ -145,6 +165,7 @@ static void dsp_direct_init(Object *obj) {
     qbus_new(TYPE_IQ_BUS, dev, "IQ_RX");
     audio_line_bus_init(dev, "AFE_EP");
     audio_input_bus_init(dev, "AFE_MIC1");
+    dsp_direct_create_i2s_bus(p);
     qdev_init_gpio_in_named(dev, dsp_direct_request, "INT", DSP_EXT_REQUEST_COUNT);
     p->core_clock = qdev_init_clock_in(dev, "CORE", NULL, NULL, 0);
     p->peripheral_clock = qdev_init_clock_in(dev, "PERIPHERALS", NULL, NULL, 0);

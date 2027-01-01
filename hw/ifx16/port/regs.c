@@ -14,6 +14,8 @@ static const DebugReg port_regs[] = {
     {"DP1H",    PORT_DP1H,      NULL,               0},
     {"P3ALT0",  PORT_P3ALT0,    NULL,               0},
     {"P3ALT1",  PORT_P3ALT1,    NULL,               0},
+    {"P4ALT0",  PORT_P4ALT0,    NULL,               0},
+    {"P4ALT1",  PORT_P4ALT1,    NULL,               0},
     {"P6ALT0",  PORT_P6ALT0,    NULL,               0},
     {"P6ALT1",  PORT_P6ALT1,    NULL,               0},
     {"P7ALT0",  PORT_P7ALT0,    NULL,               0},

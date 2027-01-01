@@ -71,6 +71,7 @@ static void ext_init(Object *obj) {
     ext->ms_clock = qdev_init_clock_out(dev, "MS");
     qdev_init_gpio_out_named(dev, ext->requests, "INT", ARRAY_SIZE(ext->requests));
     qdev_init_gpio_out_named(dev, ext->inputs, "DSPIN", ARRAY_SIZE(ext->inputs));
+    qdev_init_gpio_out_named(dev, &ext->chip_reset, "CHIP_RESET", 1);
     for (size_t i = 0; i < ARRAY_SIZE(ext->gsm_lines); i++)
         qdev_init_gpio_out_named(dev, &ext->gsm_lines[i], dsp_gsm_line_names[i], 1);
     qdev_init_gpio_in_named(dev, ext_handle_mcu_interrupt, "TOMCU", IFX_DSP_MCU_INT_COUNT);

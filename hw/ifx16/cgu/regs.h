@@ -19,6 +19,10 @@
 #define CGU_CORE_CLK_DIV_SHIFT          8
 #define CGU_CORE_CLK_DIV_DIV1           0x0
 #define CGU_CORE_CLK_DIV_DIV2           0x100
+#define CGU_CORE_CLK_MODULE_CLK         (1 << 15)    // Clock of the modules outside the DSP and input of the PLL
+#define CGU_CORE_CLK_MODULE_CLK_SHIFT   15
+#define CGU_CORE_CLK_MODULE_CLK_DIV2    0x0
+#define CGU_CORE_CLK_MODULE_CLK_DIV1    0x8000
 
 /* Clock requests */
 #define CGU_CLK_REQ                     0x14
@@ -60,7 +64,7 @@
 #define CGU_DSP_CTRL                    0x20
 #define CGU_DSP_CTRL_RESET              (1 << 0)     // DSP reset
 #define CGU_DSP_CTRL_RESET_SHIFT        0
-#define CGU_DSP_CTRL_DIV2               (1 << 15)    // Halve the core clock of the DSP
+#define CGU_DSP_CTRL_DIV2               (1 << 15)    // Divide the clock of the DSP core by 2 and the clock of the DSP modules by 1.5
 #define CGU_DSP_CTRL_DIV2_SHIFT         15
 
 extern const DebugRegs c166_cgu_debug_regs;

@@ -353,6 +353,8 @@ static const C166ChipMmio pmb7850_port_mmio[] = {
     { 0x009C,   0xF09C },
     { 0x0024,   0xF124 },
     { 0x0026,   0xF126 },
+    { 0x0028,   0xF128 },
+    { 0x002A,   0xF12A },
     { 0x002C,   0xF12C },
     { 0x002E,   0xF12E },
     { 0x0030,   0xF130 },
@@ -438,14 +440,14 @@ static const C166ChipModule pmb7850_modules[] = {
     { "CGU",        "pmb7850-cgu",          0xAE01, 16, "",         pmb7850_cgu_mmio,       ARRAY_SIZE(pmb7850_cgu_mmio),       NULL,                   0 },
     { "EBU",        "c166-ebu",             0x0000, 16, "",         pmb7850_ebu_mmio,       ARRAY_SIZE(pmb7850_ebu_mmio),       NULL,                   0 },
     { "GPT",        "c166-gpt",             0x0000, 16, "FGPT",     pmb7850_gpt_mmio,       ARRAY_SIZE(pmb7850_gpt_mmio),       pmb7850_gpt_irqs,       ARRAY_SIZE(pmb7850_gpt_irqs) },
-    { "I2C",        "pmb7850-i2c",          0xA300, 16, "OSC",      pmb7850_i2c_mmio,       ARRAY_SIZE(pmb7850_i2c_mmio),       pmb7850_i2c_irqs,       ARRAY_SIZE(pmb7850_i2c_irqs) },
+    { "I2C",        "pmb7850-i2c",          0xA300, 16, "FMODULE",  pmb7850_i2c_mmio,       ARRAY_SIZE(pmb7850_i2c_mmio),       pmb7850_i2c_irqs,       ARRAY_SIZE(pmb7850_i2c_irqs) },
     { "INTR_EXT",   "c166-intr-ext",        0x0000, 16, "",         pmb7850_intr_ext_mmio,  ARRAY_SIZE(pmb7850_intr_ext_mmio),  pmb7850_intr_ext_irqs,  ARRAY_SIZE(pmb7850_intr_ext_irqs) },
     { "ITC",        "c166-itc",             0x0000, 16, "",         pmb7850_itc_mmio,       ARRAY_SIZE(pmb7850_itc_mmio),       NULL,                   0 },
     { "MCS",        "ifx-dsp-direct",       0xAA01, 16, "",         pmb7850_mcs_mmio,       ARRAY_SIZE(pmb7850_mcs_mmio),       NULL,                   0 },
     { "PEC",        "c166s-pec",            0x0000, 16, "",         pmb7850_pec_mmio,       ARRAY_SIZE(pmb7850_pec_mmio),       pmb7850_pec_irqs,       ARRAY_SIZE(pmb7850_pec_irqs) },
     { "PORT",       "pmb7850-port",         0x0000, 16, "",         pmb7850_port_mmio,      ARRAY_SIZE(pmb7850_port_mmio),      NULL,                   0 },
     { "SCU",        "c166-scu",             0x6101, 16, "",         pmb7850_scu_mmio,       ARRAY_SIZE(pmb7850_scu_mmio),       pmb7850_scu_irqs,       ARRAY_SIZE(pmb7850_scu_irqs) },
-    { "TPU",        "ifx-tpu-direct",       0xAF01, 16, "OSC",      pmb7850_tpu_mmio,       ARRAY_SIZE(pmb7850_tpu_mmio),       pmb7850_tpu_irqs,       ARRAY_SIZE(pmb7850_tpu_irqs) },
+    { "TPU",        "ifx-tpu-direct",       0xAF01, 16, "FMODULE",  pmb7850_tpu_mmio,       ARRAY_SIZE(pmb7850_tpu_mmio),       pmb7850_tpu_irqs,       ARRAY_SIZE(pmb7850_tpu_irqs) },
     { "WDT",        "c166s-wdt",            0x0000, 16, "FCPU",     pmb7850_wdt_mmio,       ARRAY_SIZE(pmb7850_wdt_mmio),       NULL,                   0 },
     { "XBUS",       "c166-xbus",            0x0000, 16, "",         pmb7850_xbus_mmio,      ARRAY_SIZE(pmb7850_xbus_mmio),      NULL,                   0 },
 };
@@ -453,6 +455,9 @@ static const C166ChipModule pmb7850_modules[] = {
 static const C166ChipPad pmb7850_pads[] = {
     { "P3_10" },
     { "P4_1" },
+    { "P4_5" },
+    { "P4_6" },
+    { "P4_7" },
     { "P6_12" },
     { "P6_13" },
     { "P7_3" },
@@ -462,11 +467,14 @@ static const C166ChipPad pmb7850_pads[] = {
 };
 
 static const C166ChipGpioFunction pmb7850_gpios[] = {
-    { "P6_12",  1,  "I2C",  "SCL",  PIN_PAD_INPUT | PIN_PAD_OUTPUT },
-    { "P6_13",  1,  "I2C",  "SDA",  PIN_PAD_INPUT | PIN_PAD_OUTPUT },
-    { "P7_3",   1,  "ASC0", "RXD",  PIN_PAD_INPUT },
-    { "P7_4",   1,  "ASC0", "TXD",  PIN_PAD_OUTPUT },
-    { "P8_2",   1,  "SCU",  "EXA6", PIN_PAD_INPUT },
+    { "P4_5",   3,  "MCS",  "I2S_TX",   PIN_PAD_OUTPUT },
+    { "P4_6",   3,  "MCS",  "I2S_CLK",  PIN_PAD_OUTPUT },
+    { "P4_7",   3,  "MCS",  "I2S_WA",   PIN_PAD_OUTPUT },
+    { "P6_12",  1,  "I2C",  "SCL",      PIN_PAD_INPUT | PIN_PAD_OUTPUT },
+    { "P6_13",  1,  "I2C",  "SDA",      PIN_PAD_INPUT | PIN_PAD_OUTPUT },
+    { "P7_3",   1,  "ASC0", "RXD",      PIN_PAD_INPUT },
+    { "P7_4",   1,  "ASC0", "TXD",      PIN_PAD_OUTPUT },
+    { "P8_2",   1,  "SCU",  "EXA6",     PIN_PAD_INPUT },
 };
 
 static const C166ChipDedicatedPin pmb7850_dedicated_pins[] = {

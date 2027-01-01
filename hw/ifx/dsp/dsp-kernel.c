@@ -267,6 +267,7 @@ void ifx_dsp_kernel_reset(IfxDspKernel *p) {
     dsp_update_active_output(p);
     dsp_update_timer(p);
     dsp_reset_internal_state(p);
+    qemu_irq_pulse(p->ext->chip_reset);
 }
 
 static const Property dsp_properties[] = {

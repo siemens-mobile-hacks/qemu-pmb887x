@@ -23,6 +23,12 @@
 /* Port P3 function selection, bit 1 */
 #define PORT_P3ALT1             0x26
 
+/* Port P4 function selection, bit 0 */
+#define PORT_P4ALT0             0x28
+
+/* Port P4 function selection, bit 1 */
+#define PORT_P4ALT1             0x2A
+
 /* Port P6 function selection, bit 0 */
 #define PORT_P6ALT0             0x2C
 

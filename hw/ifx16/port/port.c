@@ -111,6 +111,8 @@ static int find_control_port(uint32_t offset) {
         case PORT_P3ALT1:
             return 3;
         case PORT_DP4:
+        case PORT_P4ALT0:
+        case PORT_P4ALT1:
             return 4;
         case PORT_DP6:
         case PORT_P6ALT0:
@@ -131,11 +133,13 @@ static int find_control_port(uint32_t offset) {
 static uint16_t *find_control(PortState *port, uint32_t offset) {
     switch (offset) {
         case PORT_P3ALT0:
+        case PORT_P4ALT0:
         case PORT_P6ALT0:
         case PORT_P7ALT0:
         case PORT_P8ALT0:
             return &port->function[0];
         case PORT_P3ALT1:
+        case PORT_P4ALT1:
         case PORT_P6ALT1:
         case PORT_P7ALT1:
         case PORT_P8ALT1:

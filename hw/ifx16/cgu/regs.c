@@ -11,10 +11,16 @@ static const DebugRegValue cgu_cgu_core_clk_div_values[] = {
     {"DIV2",    CGU_CORE_CLK_DIV_DIV2},
 };
 
+static const DebugRegValue cgu_cgu_core_clk_module_clk_values[] = {
+    {"DIV2",    CGU_CORE_CLK_MODULE_CLK_DIV2},
+    {"DIV1",    CGU_CORE_CLK_MODULE_CLK_DIV1},
+};
+
 static const DebugRegField cgu_core_clk_fields[] = {
-    {"PLL_ENABLE",  CGU_CORE_CLK_PLL_ENABLE,    CGU_CORE_CLK_PLL_ENABLE_SHIFT,  NULL,                           0},
-    {"DSP_PLL",     CGU_CORE_CLK_DSP_PLL,       CGU_CORE_CLK_DSP_PLL_SHIFT,     NULL,                           0},
-    {"DIV",         CGU_CORE_CLK_DIV,           CGU_CORE_CLK_DIV_SHIFT,         cgu_cgu_core_clk_div_values,    ARRAY_SIZE(cgu_cgu_core_clk_div_values)},
+    {"PLL_ENABLE",  CGU_CORE_CLK_PLL_ENABLE,    CGU_CORE_CLK_PLL_ENABLE_SHIFT,  NULL,                               0},
+    {"DSP_PLL",     CGU_CORE_CLK_DSP_PLL,       CGU_CORE_CLK_DSP_PLL_SHIFT,     NULL,                               0},
+    {"DIV",         CGU_CORE_CLK_DIV,           CGU_CORE_CLK_DIV_SHIFT,         cgu_cgu_core_clk_div_values,        ARRAY_SIZE(cgu_cgu_core_clk_div_values)},
+    {"MODULE_CLK",  CGU_CORE_CLK_MODULE_CLK,    CGU_CORE_CLK_MODULE_CLK_SHIFT,  cgu_cgu_core_clk_module_clk_values, ARRAY_SIZE(cgu_cgu_core_clk_module_clk_values)},
 };
 
 static const DebugRegField cgu_clk_req_fields[] = {

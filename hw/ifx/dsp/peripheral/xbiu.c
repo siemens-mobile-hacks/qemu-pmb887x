@@ -7,13 +7,17 @@
 #include "hw/ifx/dsp/peripheral/regs.h"
 #include "system/memory.h"
 
+/* Measured on hardware for the internal memory of the MCU, independent of the clocks of the DSP. */
+#define XBIU_TRANSFER_NS    600
+
 typedef struct IfxDspXbiu IfxDspXbiu;
 
-/* A transfer takes less time than the program needs to look at its end, so it ends at once. */
 struct IfxDspXbiu {
     DspPeripheral peripheral;
     MemoryRegion *mcu_memory;
     AddressSpace mcu_as;
+    bool is_busy;
+    int64_t end_ns;
     uint16_t instruction;
     uint32_t address;
     uint16_t write_data;
@@ -37,14 +41,31 @@ static void xbiu_transfer(IfxDspXbiu *p) {
     }
 }
 
+static void xbiu_update(DspPeripheral *peripheral) {
+    IfxDspXbiu *p = container_of(peripheral, IfxDspXbiu, peripheral);
+
+    if (!p->is_busy || dsp_time_get_ns(peripheral->time) < p->end_ns)
+        return;
+    p->is_busy = false;
+    timer_del(peripheral->background_timer);
+    xbiu_transfer(p);
+}
+
+static void xbiu_start(IfxDspXbiu *p) {
+    p->is_busy = true;
+    p->end_ns = dsp_time_get_ns(p->peripheral.time) + XBIU_TRANSFER_NS;
+    dsp_peripheral_set_timer(p->peripheral.background_timer, p->end_ns);
+}
+
 static uint64_t xbiu_read(void *opaque, hwaddr address, unsigned _size) {
     IfxDspXbiu *p = opaque;
     uint16_t offset = address / sizeof(uint16_t);
     uint16_t value = 0;
 
+    xbiu_update(&p->peripheral);
     switch (offset) {
         case TEAK_XBIU_CTRL:
-            value = p->instruction;
+            value = p->instruction | (p->is_busy ? TEAK_XBIU_CTRL_RQACK : 0);
             break;
 
         case TEAK_XBIU_SD_ADDRL:
@@ -69,11 +90,12 @@ static void xbiu_write(void *opaque, hwaddr address, uint64_t value, unsigned _s
     uint16_t offset = address / sizeof(uint16_t);
 
     dsp_peripheral_debug_io(&p->peripheral, offset, value, true);
+    xbiu_update(&p->peripheral);
     switch (offset) {
         case TEAK_XBIU_CTRL:
             p->instruction = value & TEAK_XBIU_CTRL_INSTR;
             if (value & TEAK_XBIU_CTRL_RQACK)
-                xbiu_transfer(p);
+                xbiu_start(p);
             break;
 
         case TEAK_XBIU_SD_ADDRL:
@@ -113,6 +135,8 @@ static void xbiu_unrealize(DspPeripheral *peripheral) {
 static void xbiu_reset(DeviceState *dev) {
     IfxDspXbiu *p = IFX_DSP_XBIU(dev);
 
+    p->is_busy = false;
+    timer_del(p->peripheral.background_timer);
     p->instruction = 0;
     p->address = 0;
     p->write_data = 0;
@@ -127,6 +151,7 @@ static void xbiu_class_init(ObjectClass *klass, const void *_data) {
     DspPeripheralClass *class = IFX_DSP_PERIPHERAL_CLASS(klass);
 
     class->mmio_ops = &xbiu_mmio_ops;
+    class->update = xbiu_update;
     class->realize = xbiu_realize;
     class->unrealize = xbiu_unrealize;
     device_class_set_props(DEVICE_CLASS(klass), xbiu_properties);

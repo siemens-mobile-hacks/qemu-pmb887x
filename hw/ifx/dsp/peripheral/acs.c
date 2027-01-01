@@ -18,7 +18,8 @@ struct AcsSums {
 
 /*
  * One step of a Viterbi decoder. The program writes the next metrics of the paths A and B, the branch metric and the
- * common metric to ext0-ext3, then reads the metrics of two new states from ext0 and ext1.
+ * common metric to ext0-ext3, then reads the metrics of two new states from ext0 and ext1. Without ENABLE the unit keeps
+ * its state: it ignores writes and steps, measured on hardware.
  */
 struct IfxDspAcs {
     DspPeripheral peripheral;
@@ -87,7 +88,8 @@ static uint64_t acs_external_read(void *opaque, hwaddr address, unsigned _size) 
             return acs_get_maximum(p, 0);
         case 1:
             value = acs_get_maximum(p, 1);
-            acs_finish_step(p);
+            if (p->control & TEAK_ACS_CTRL_ENABLE)
+                acs_finish_step(p);
             return value;
         case 2:
             return p->ext2;
@@ -98,7 +100,10 @@ static uint64_t acs_external_read(void *opaque, hwaddr address, unsigned _size) 
 }
 
 static void acs_external_write(void *opaque, hwaddr address, uint64_t value, unsigned _size) {
-    acs_write_input(opaque, address / sizeof(uint16_t), value);
+    IfxDspAcs *p = opaque;
+
+    if (p->control & TEAK_ACS_CTRL_ENABLE)
+        acs_write_input(p, address / sizeof(uint16_t), value);
 }
 
 static const MemoryRegionOps acs_external_ops = {
@@ -143,6 +148,8 @@ static void acs_write(void *opaque, hwaddr address, uint64_t value, unsigned _si
     uint16_t offset = address / sizeof(uint16_t);
 
     dsp_peripheral_debug_io(&p->peripheral, offset, value, true);
+    if (offset != TEAK_ACS_CTRL && !(p->control & TEAK_ACS_CTRL_ENABLE))
+        return;
     switch (offset) {
         case TEAK_ACS_CTRL:
             p->control = value;
