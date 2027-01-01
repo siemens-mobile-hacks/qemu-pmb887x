@@ -2,6 +2,7 @@
 #pragma once
 
 #define ADSP_UNITY_VOLUME 0x4000
+#define ADSP_MAX_CHANNELS 2
 
 typedef struct AdspTone AdspTone;
 
@@ -22,3 +23,9 @@ void adsp_tone_generate(AdspTone *tone, int16_t *samples, size_t count);
 /* Adds @added to @samples with @volume. */
 void adsp_mix(int16_t *samples, const int16_t *added, size_t count, uint16_t volume);
 void adsp_scale(int16_t *samples, size_t count, uint16_t volume);
+
+/*
+ * Converts a position from -64 (left) to 64 (right) to the gains of the channels. Both sides of a stereo output have
+ * @center_gain in the middle. A mono output ignores the position.
+ */
+void adsp_get_pan_gains(int position, float center_gain, uint32_t channels, float gains[ADSP_MAX_CHANNELS]);

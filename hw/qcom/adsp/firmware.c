@@ -4,12 +4,16 @@
 #include "qemu/timer.h"
 
 #include "firmware-jpeg.h"
+#include "firmware-synth.h"
 #include "firmware-voice.h"
 #include "firmware.h"
+#include "tone.h"
 
 #define ADSP_START_DELAY_NS (100 * SCALE_US)
 #define ADSP_COMMAND_DELAY_NS (20 * SCALE_US)
 #define ADSP_COMMAND_PARAMS 7
+/* In the first parameter of ADSP_COMMAND_CONFIGURE_CODEC. */
+#define ADSP_CODEC_STEREO BIT(13)
 
 /* What the program writes into its state cell. */
 enum AdspState {
@@ -27,6 +31,7 @@ enum AdspCommand {
     ADSP_COMMAND_SET_VOCODER_TIMING = 0x0101,
     ADSP_COMMAND_CONFIGURE_CODEC = 0x0301,
     ADSP_COMMAND_PLAY_TONE = 0x0302,
+    ADSP_COMMAND_RESET_CHANNELS = 0x0308,
 };
 
 enum AdspFirmwareState {
@@ -46,7 +51,8 @@ typedef struct AdspProgram AdspProgram;
 
 /*
  * A known program: the checksum of its largest segment and the cells of the shared memory it uses. The JPEG decoder has
- * no state cell.
+ * no state cell, only the synthesizers have @synth. They restart a PCM channel by its restart cell, which the ARM sets
+ * after ADSP_COMMAND_RESET_CHANNELS.
  */
 struct AdspProgram {
     const char *name;
@@ -56,12 +62,14 @@ struct AdspProgram {
     uint32_t segment_crc;
     uint32_t state_cell;
     uint32_t command_cell;
+    AdspSynthCells synth;
 };
 
 struct AdspFirmware {
     QcomAdsp *dsp;
     QEMUTimer *timer;
     AdspVoice *voice;
+    AdspSynth *synth;
     AdspJpegDecoder *jpeg_decoder;
     const AdspProgram *program;
     enum AdspFirmwareState state;
@@ -78,8 +86,72 @@ static const AdspProgram ADSP_PROGRAMS[] = {
     { "09", ADSP_PROGRAM_VOICE, 0x800400, 0x2828, 0x0B2D6D48, 0x08CE, 0x20005E },
     { "0A", ADSP_PROGRAM_VOICE, 0x800400, 0x2828, 0xE8C64FF5, 0x08CE, 0x20005E },
     { "0B", ADSP_PROGRAM_VOICE, 0x801DC8, 0x3238, 0x7ED61CD1, 0x08CE, 0x20005E },
-    { "0C", ADSP_PROGRAM_SYNTH, 0x800200, 0x3948, 0x5DF5EC7C, 0x7B72, 0x206D5A },
-    { "0C", ADSP_PROGRAM_SYNTH, 0x800400, 0x37F0, 0xFBE2D3EA, 0x7B80, 0x206DBA },
+    {
+        "0C", ADSP_PROGRAM_SYNTH, 0x800200, 0x3948, 0x5DF5EC7C, 0x7B72, 0x206D5A,
+        .synth = {
+            .packet_cell = 0x206842,
+            .midi_volume_cell = 0x2012AE,
+            .output_volume_cell = 0x2012B2,
+            .output_pan_cell = 0x7B6C,
+            .bank = {
+                .address_cell = 0x400FDC,
+                .size = 0xC0000,
+                .mode_cell = 0x5D6C,
+                .voice_table = 0x200914,
+                .hp_program_table = 0x20040C,
+                .hp_regions = 0xB8F74,
+                .hp_drums = 0xBC734,
+                .hp_waves = 0xBE754,
+                .hp_sample_bytes = 2,
+                .hp_rate_hz = 32000,
+                .effects = 0x7F4D8,
+                .hq_program_table = 0x20020C,
+                .hq_layer_table = 0x20030C,
+                .hq_regions = 0x793D8,
+                .hq_waves = 0x821D8,
+            },
+            .sampler = {
+                .channel_addrs = { 0x203080, 0x203150, 0x203220, 0x2032F0 },
+                .settings_addr = 0x20126C,
+                .volume_cell = 0x2012B0,
+                .request_flag_cell = 0x206D6E,
+                .interrupt_reason_cell = 0x5D4A,
+            },
+        },
+    },
+    {
+        "0C", ADSP_PROGRAM_SYNTH, 0x800400, 0x37F0, 0xFBE2D3EA, 0x7B80, 0x206DBA,
+        .synth = {
+            .packet_cell = 0x2068A2,
+            .midi_volume_cell = 0x2012D6,
+            .output_volume_cell = 0x2012DA,
+            .output_pan_cell = 0x7B7C,
+            .bank = {
+                .address_cell = 0x401004,
+                .size = 0xC0000,
+                .mode_cell = 0x5D70,
+                .voice_table = 0x200914,
+                .hp_program_table = 0x20040C,
+                .hp_regions = 0xB9154,
+                .hp_drums = 0xBC914,
+                .hp_waves = 0xBE934,
+                .hp_sample_bytes = 2,
+                .hp_rate_hz = 32000,
+                .effects = 0x7F6B8,
+                .hq_program_table = 0x20020C,
+                .hq_layer_table = 0x20030C,
+                .hq_regions = 0x795B8,
+                .hq_waves = 0x823B8,
+            },
+            .sampler = {
+                .channel_addrs = { 0x203048, 0x203118, 0x2031E8, 0x2032B8 },
+                .settings_addr = 0x201294,
+                .volume_cell = 0x2012D8,
+                .request_flag_cell = 0x206DCE,
+                .interrupt_reason_cell = 0x5D4E,
+            },
+        },
+    },
     { "0D", ADSP_PROGRAM_PLAYER, 0x800400, 0x2250, 0x6E3AED4D, 0x6CB0, 0x206DD6 },
     { "0E", ADSP_PROGRAM_PLAYER, 0x800000, 0x1600, 0xF69C74CE, 0x6DFE, 0x206F08 },
     { "0F", ADSP_PROGRAM_PLAYER, 0x800400, 0x0D48, 0x925F4E09, 0x7DFC, 0x207EC8 },
@@ -89,7 +161,35 @@ static const AdspProgram ADSP_PROGRAMS[] = {
     { "1B", ADSP_PROGRAM_PLAYER, 0x801EE8, 0x2F80, 0x2FE8CFC6, 0x6282, 0x2045C2 },
     { "1C", ADSP_PROGRAM_PLAYER, 0x801EE8, 0x2AA8, 0xAA2604C9, 0x6348, 0x202804 },
     { "21", ADSP_PROGRAM_PLAYER, 0x800F50, 0x0EB8, 0xBADF9ACE, 0x6DFE, 0x206EC8 },
-    { "25", ADSP_PROGRAM_SYNTH, 0x800400, 0x1AC0, 0xA3E9A0AC, 0x058E, 0x201E3C },
+    {
+        "25", ADSP_PROGRAM_SYNTH, 0x800400, 0x1AC0, 0xA3E9A0AC, 0x058E, 0x201E3C,
+        .synth = {
+            .packet_cell = 0x201AC2,
+            .midi_volume_cell = 0x201E66,
+            .output_volume_cell = 0x20076A,
+            .output_pan_cell = 0x057A,
+            .bank = {
+                .address_cell = 0x401080,
+                .size = 0x9A00,
+                .hp_voices = 20,
+                .hp_program_table = 0x200200,
+                .hp_regions = 0x5584,
+                .hp_drums = 0x70A4,
+                .hp_waves = 0x9384,
+                .hp_sample_bytes = 1,
+                .hp_rate_hz = 24000,
+                .effects = 0x7A84,
+                .game_drums = 0x7684,
+            },
+            .sampler = {
+                .channel_addrs = { 0x201BFA, 0x201CA2, 0x201D14, 0x201D86 },
+                .settings_addr = 0x200704,
+                .volume_cell = 0x201E68,
+                .request_flag_cell = 0x201E52,
+                .interrupt_reason_cell = 0x3860,
+            },
+        },
+    },
     { "26", ADSP_PROGRAM_PLAYER, 0x800400, 0x2508, 0xF4D7BF4C, 0x6DFE, 0x206EC8 },
 };
 
@@ -129,25 +229,31 @@ static void firmware_run_program(AdspFirmware *fw) {
     }
 
     DEBUG_LOG(&fw->dsp->dbg, "program %s\n", fw->program->name);
-    if (fw->program->type == ADSP_PROGRAM_SYNTH || fw->program->type == ADSP_PROGRAM_PLAYER)
+    if (fw->program->type == ADSP_PROGRAM_PLAYER)
         DEBUG_UNIMP(&fw->dsp->dbg, "program %s only accepts its commands\n", fw->program->name);
     fw->state = ADSP_FIRMWARE_RUNNING;
     adsp_write16(fw->dsp, fw->program->command_cell, ADSP_COMMAND_NONE);
     if (fw->program->type == ADSP_PROGRAM_JPEG_DECODER) {
         adsp_jpeg_decoder_start(fw->jpeg_decoder);
-    } else {
-        firmware_set_state(fw, ADSP_STATE_INIT);
+        return;
     }
+    if (fw->program->type == ADSP_PROGRAM_SYNTH)
+        adsp_synth_configure(fw->synth, &fw->program->synth);
+    firmware_set_state(fw, ADSP_STATE_INIT);
 }
 
 /* A running program takes a new format of the codec and keeps its state. */
-static void firmware_configure_codec(AdspFirmware *fw) {
-    if (fw->program->type != ADSP_PROGRAM_VOICE) {
-        firmware_set_state(fw, ADSP_STATE_IDLE);
-    } else if (!adsp_voice_is_running(fw->voice)) {
-        adsp_voice_start(fw->voice);
-        firmware_set_state(fw, ADSP_STATE_STANDBY);
+static void firmware_configure_codec(AdspFirmware *fw, const uint16_t *params) {
+    if (fw->program->type == ADSP_PROGRAM_VOICE) {
+        if (!adsp_voice_is_running(fw->voice)) {
+            adsp_voice_start(fw->voice);
+            firmware_set_state(fw, ADSP_STATE_STANDBY);
+        }
+        return;
     }
+    if (fw->program->type == ADSP_PROGRAM_SYNTH)
+        adsp_synth_start(fw->synth, (params[0] & ADSP_CODEC_STEREO) ? ADSP_MAX_CHANNELS : 1);
+    firmware_set_state(fw, ADSP_STATE_IDLE);
 }
 
 static void firmware_execute_voice_command(AdspFirmware *fw, uint16_t command, const uint16_t *params) {
@@ -188,11 +294,14 @@ static void firmware_execute_command(AdspFirmware *fw) {
     } else if (command == ADSP_COMMAND_RESTART) {
         adsp_voice_stop_vocoder(fw->voice);
         adsp_voice_stop(fw->voice);
+        adsp_synth_stop(fw->synth);
         firmware_set_state(fw, ADSP_STATE_INIT);
     } else if (command == ADSP_COMMAND_CONFIGURE_CODEC) {
-        firmware_configure_codec(fw);
+        firmware_configure_codec(fw, params);
     } else if (fw->program->type == ADSP_PROGRAM_VOICE) {
         firmware_execute_voice_command(fw, command, params);
+    } else if (fw->program->type == ADSP_PROGRAM_SYNTH && command != ADSP_COMMAND_RESET_CHANNELS) {
+        DEBUG_UNIMP(&fw->dsp->dbg, "synthesizer command %04X\n", command);
     }
     adsp_write16(fw->dsp, fw->program->command_cell, ADSP_COMMAND_NONE);
 }
@@ -213,6 +322,7 @@ AdspFirmware *adsp_firmware_new(QcomAdsp *dsp) {
 
     fw->dsp = dsp;
     fw->voice = adsp_voice_new(dsp);
+    fw->synth = adsp_synth_new(dsp);
     fw->jpeg_decoder = adsp_jpeg_decoder_new(dsp);
     fw->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, firmware_handle_timer, fw);
     return fw;
@@ -221,6 +331,7 @@ AdspFirmware *adsp_firmware_new(QcomAdsp *dsp) {
 void adsp_firmware_free(AdspFirmware *fw) {
     timer_free(fw->timer);
     adsp_voice_free(fw->voice);
+    adsp_synth_free(fw->synth);
     adsp_jpeg_decoder_free(fw->jpeg_decoder);
     g_free(fw);
 }
@@ -228,6 +339,7 @@ void adsp_firmware_free(AdspFirmware *fw) {
 void adsp_firmware_stop(AdspFirmware *fw) {
     timer_del(fw->timer);
     adsp_voice_stop(fw->voice);
+    adsp_synth_stop(fw->synth);
     adsp_jpeg_decoder_stop(fw->jpeg_decoder);
     fw->state = ADSP_FIRMWARE_STOPPED;
     fw->is_command_pending = false;
@@ -241,12 +353,14 @@ void adsp_firmware_start(AdspFirmware *fw) {
 void adsp_firmware_pause(AdspFirmware *fw) {
     timer_del(fw->timer);
     adsp_voice_pause(fw->voice);
+    adsp_synth_pause(fw->synth);
     adsp_jpeg_decoder_pause(fw->jpeg_decoder);
 }
 
 void adsp_firmware_resume(AdspFirmware *fw) {
     firmware_schedule(fw);
     adsp_voice_resume(fw->voice);
+    adsp_synth_resume(fw->synth);
     adsp_jpeg_decoder_resume(fw->jpeg_decoder);
 }
 
