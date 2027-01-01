@@ -29,6 +29,15 @@ enum {
     DSP_BOOT_DREAD,
 };
 
+enum {
+    DSP_I2S_OUTPUT_CLK0,
+    DSP_I2S_OUTPUT_TX,
+    DSP_I2S_OUTPUT_WA0,
+    DSP_I2S_OUTPUT_CLK1,
+    DSP_I2S_OUTPUT_WA1,
+    DSP_I2S_OUTPUT_COUNT,
+};
+
 struct IfxDsp {
     IfxDspKernel kernel;
     MemoryRegion mmio;
@@ -37,8 +46,8 @@ struct IfxDsp {
     IfxClc clc;
     Clock *gsm_clock;
     Clock *ms_clock;
-    qemu_irq i2s1_outputs[IFX_DSP_I2S_OUTPUT_COUNT];
-    qemu_irq i2s2_outputs[IFX_DSP_I2S_OUTPUT_COUNT];
+    qemu_irq i2s1_outputs[DSP_I2S_OUTPUT_COUNT];
+    qemu_irq i2s2_outputs[DSP_I2S_OUTPUT_COUNT];
 };
 
 static bool dsp_mcu_interface_is_enabled(IfxDsp *p) {
@@ -291,14 +300,14 @@ static void dsp_init(Object *obj) {
     qdev_init_gpio_out_named(DEVICE(obj), &p->kernel.outputs[0], "DSPOUT0", 1);
     qdev_init_gpio_out_named(DEVICE(obj), &p->kernel.outputs[1], "DSPOUT1", 1);
     qdev_init_gpio_out_named(DEVICE(obj), &p->kernel.outputs[2], "DSPOUT2", 1);
-    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s1_outputs[IFX_DSP_I2S_OUTPUT_CLK0], "I2S1_CLK0", 1);
-    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s1_outputs[IFX_DSP_I2S_OUTPUT_TX], "I2S1_TX", 1);
-    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s1_outputs[IFX_DSP_I2S_OUTPUT_WA0], "I2S1_WA0", 1);
-    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s2_outputs[IFX_DSP_I2S_OUTPUT_CLK0], "I2S2_CLK0", 1);
-    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s2_outputs[IFX_DSP_I2S_OUTPUT_TX], "I2S2_TX", 1);
-    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s2_outputs[IFX_DSP_I2S_OUTPUT_WA0], "I2S2_WA0", 1);
-    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s2_outputs[IFX_DSP_I2S_OUTPUT_CLK1], "I2S2_CLK1", 1);
-    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s2_outputs[IFX_DSP_I2S_OUTPUT_WA1], "I2S2_WA1", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s1_outputs[DSP_I2S_OUTPUT_CLK0], "I2S1_CLK0", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s1_outputs[DSP_I2S_OUTPUT_TX], "I2S1_TX", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s1_outputs[DSP_I2S_OUTPUT_WA0], "I2S1_WA0", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s2_outputs[DSP_I2S_OUTPUT_CLK0], "I2S2_CLK0", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s2_outputs[DSP_I2S_OUTPUT_TX], "I2S2_TX", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s2_outputs[DSP_I2S_OUTPUT_WA0], "I2S2_WA0", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s2_outputs[DSP_I2S_OUTPUT_CLK1], "I2S2_CLK1", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->i2s2_outputs[DSP_I2S_OUTPUT_WA1], "I2S2_WA1", 1);
 }
 
 static void dsp_reset(DeviceState *dev) {

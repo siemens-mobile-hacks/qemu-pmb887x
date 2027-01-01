@@ -123,11 +123,15 @@ static void dsp_peripheral_realize(DeviceState *dev, Error **_errp) {
         dsp_peripheral_timer, peripheral);
     peripheral->background_timer = timer_new_full(&peripheral->time->background.group, QEMU_CLOCK_VIRTUAL, SCALE_NS, 0,
         dsp_peripheral_timer, peripheral);
+    if (class->realize != NULL)
+        class->realize(peripheral);
 }
 
 static void dsp_peripheral_unrealize(DeviceState *dev) {
     DspPeripheral *peripheral = IFX_DSP_PERIPHERAL(dev);
 
+    if (peripheral->class->unrealize != NULL)
+        peripheral->class->unrealize(peripheral);
     timer_free(peripheral->event_timer);
     timer_free(peripheral->background_timer);
     debug_channel_cleanup(&peripheral->dbg);

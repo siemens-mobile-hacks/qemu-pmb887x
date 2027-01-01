@@ -15,6 +15,7 @@ DspRuntime *dsp_runtime_create(
     void *device_opaque,
     void (*notify_activity)(void *opaque),
     void (*notify_comm)(void *opaque, uint16_t flags, bool set),
+    IfxDspExt *ext,
     const DspPorts *ports,
     const DebugChannel *dbg,
     Error **errp
@@ -23,7 +24,6 @@ void dsp_runtime_destroy(DspRuntime *runtime);
 void dsp_runtime_reset(DspRuntime *runtime);
 void dsp_runtime_set_position(DspRuntime *runtime, int64_t position_ns);
 void dsp_runtime_set_clocks(DspRuntime *runtime, const DspClocks *clocks, int64_t position_ns);
-void dsp_runtime_set_ms_clock_hz(DspRuntime *runtime, uint32_t frequency_hz);
 void dsp_runtime_set_clock_divider(DspRuntime *runtime, uint32_t divider);
 size_t dsp_runtime_run(DspRuntime *runtime, size_t max_cycles, bool *deferred);
 size_t dsp_runtime_advance_idle_until_event(DspRuntime *runtime, size_t max_cycles);
@@ -37,13 +37,8 @@ uint16_t dsp_runtime_shared_read(DspRuntime *runtime, uint16_t offset);
 void dsp_runtime_shared_write(DspRuntime *runtime, uint16_t offset, uint16_t value);
 uint64_t dsp_runtime_shared_read_bytes(DspRuntime *runtime, size_t offset, size_t size);
 void dsp_runtime_shared_write_bytes(DspRuntime *runtime, size_t offset, uint64_t value, size_t size);
-void dsp_runtime_set_request(DspRuntime *runtime, size_t index, bool level);
-void dsp_runtime_set_input(DspRuntime *runtime, size_t index, bool level);
-void dsp_runtime_commit_transmit(DspRuntime *runtime, int64_t idle_until_ns);
-void dsp_runtime_set_gsm_signal(DspRuntime *runtime, IfxDspGsmSignal signal, bool level);
-uint16_t dsp_runtime_get_outputs(DspRuntime *runtime);
+void dsp_runtime_commit(DspRuntime *runtime, int64_t idle_until_ns);
 uint32_t dsp_runtime_get_pc(const DspRuntime *runtime);
-uint16_t dsp_runtime_take_output_events(DspRuntime *runtime);
 uint16_t dsp_runtime_get_comm(DspRuntime *runtime);
 void dsp_runtime_set_comm(DspRuntime *runtime, uint16_t value);
 void dsp_runtime_clear_comm(DspRuntime *runtime, uint16_t value);

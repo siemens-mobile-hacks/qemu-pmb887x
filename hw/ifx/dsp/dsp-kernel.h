@@ -10,13 +10,11 @@
 #define TYPE_IFX_DSP_KERNEL "ifx-dsp-kernel"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxDspKernel, IFX_DSP_KERNEL)
 
-#define DSP_OUTPUT_COUNT 3
-
 typedef struct DspGsmInput DspGsmInput;
 
 struct DspGsmInput {
     IfxDspKernel *dsp;
-    IfxDspGsmSignal signal;
+    size_t line;
 };
 
 struct IfxDspKernel {
@@ -28,6 +26,7 @@ struct IfxDspKernel {
     uint16_t hardware_version;
     const IfxDspConfig *config;
     bool trace_boot_mode;
+    IfxDspExt *ext;
     DspRuntime *runtime;
     CPUState *cpu;
     QEMUTimer *sync_timer;
@@ -44,11 +43,10 @@ struct IfxDspKernel {
     bool comm_transition_pending;
     bool sync_queued;
     bool syncing;
-    uint16_t mcu_events;
     qemu_irq mcu_interrupts[IFX_DSP_MCU_INT_COUNT];
-    qemu_irq outputs[DSP_OUTPUT_COUNT];
+    qemu_irq outputs[DSP_EXT_OUTPUT_COUNT];
     qemu_irq active_output;
-    DspGsmInput gsm_inputs[IFX_DSP_GSM_SIGNAL_COUNT];
+    DspGsmInput gsm_inputs[DSP_EXT_GSM_LINE_COUNT];
     DspPorts ports;
 };
 

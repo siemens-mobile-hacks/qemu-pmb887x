@@ -44,6 +44,7 @@ system_ss.add(when: 'CONFIG_IFX_USIF', if_true: files('usif/usif.c', 'usif/regs.
 system_ss.add(when: 'CONFIG_IFX_VIC', if_true: files('vic/vic.c', 'vic/regs.c'))
 
 dsp_peripheral_sources = files(
+  'dsp/ext.c',
   'dsp/peripheral.c',
   'dsp/peripheral/afe.c',
   'dsp/peripheral/base.c',

@@ -17,21 +17,31 @@
 #define E101_FINTB0_VALID_MASK  0x0FEF
 #define INTERRUPT_ALL_FLAGS     0xFFFF
 
-#define INTERRUPT_SOURCE_BITS   16
+#define INTERRUPT_GROUP_FLAG_COUNT  16
 
 typedef struct DspIntLayout DspIntLayout;
+typedef struct DspIntInputs DspIntInputs;
 typedef struct IfxDspInt IfxDspInt;
+typedef struct IfxDspIntClass IfxDspIntClass;
 
 /* The registers of the groups come first, TOMCU follows them. */
 struct DspIntLayout {
     size_t group_count;
+    const char *group_names[INTERRUPT_MAX_GROUP_COUNT];
     uint8_t group_lines[INTERRUPT_MAX_GROUP_COUNT];
     uint16_t mcu_interrupts;
+};
+
+/* The signals that set the flags of a group at their edges. */
+struct DspIntInputs {
+    IfxDspInt *unit;
+    size_t group;
 };
 
 struct IfxDspInt {
     DspPeripheral peripheral;
     const DspIntLayout *layout;
+    DspIntInputs inputs[INTERRUPT_MAX_GROUP_COUNT];
     uint16_t flags[INTERRUPT_MAX_GROUP_COUNT];
     uint16_t enable[INTERRUPT_MAX_GROUP_COUNT];
     uint8_t lines;
@@ -39,15 +49,22 @@ struct IfxDspInt {
     qemu_irq mcu_irqs[IFX_DSP_MCU_INT_COUNT];
 };
 
-OBJECT_DECLARE_SIMPLE_TYPE(IfxDspInt, IFX_DSP_INT)
+struct IfxDspIntClass {
+    DspPeripheralClass parent_class;
+    const DspIntLayout *layout;
+};
+
+OBJECT_DECLARE_TYPE(IfxDspInt, IfxDspIntClass, IFX_DSP_INT)
 
 static const DspIntLayout INTERRUPT_V1_LAYOUT = {
     .group_count = TEAK_INT_TOMCU / INTERRUPT_GROUP_STRIDE,
+    .group_names = { "FINTA0", "FINTB0", "FINT1", "FINT2" },
     .group_lines = { 0, 0, 1, 2 },
     .mcu_interrupts = TEAK_INT_TOMCU_TOMCU0 | TEAK_INT_TOMCU_TOMCU1 | TEAK_INT_TOMCU_TOMCU2 | TEAK_INT_TOMCU_TOMCU3,
 };
 static const DspIntLayout INTERRUPT_V2_LAYOUT = {
     .group_count = TEAK_INTERRUPTv2_TOMCU / INTERRUPT_GROUP_STRIDE,
+    .group_names = { "FINT0", "FINT1", "FINT2" },
     .group_lines = { 0, 1, 2 },
     .mcu_interrupts = TEAK_INTERRUPTv2_TOMCU_TOMCU0 | TEAK_INTERRUPTv2_TOMCU_TOMCU1 | TEAK_INTERRUPTv2_TOMCU_TOMCU2,
 };
@@ -150,28 +167,22 @@ static const MemoryRegionOps dsp_int_mmio_ops = {
     },
 };
 
-uint8_t dsp_int_get_lines(DeviceState *dev) {
-    return dsp_int_compute_lines(IFX_DSP_INT(dev));
-}
+static void dsp_int_set_flag(const DspIntInputs *inputs, int flag) {
+    IfxDspInt *p = inputs->unit;
 
-uint16_t dsp_int_get_flags(DeviceState *dev, size_t group) {
-    IfxDspInt *p = IFX_DSP_INT(dev);
-
-    g_assert(group < p->layout->group_count);
-    return qatomic_read(&p->flags[group]);
-}
-
-void dsp_int_set_flags(DeviceState *dev, size_t group, uint16_t flags) {
-    IfxDspInt *p = IFX_DSP_INT(dev);
-
-    g_assert(group < p->layout->group_count);
-    qatomic_or(&p->flags[group], flags & dsp_int_valid_mask(p, group));
+    qatomic_or(&p->flags[inputs->group], BIT(flag) & dsp_int_valid_mask(p, inputs->group));
     dsp_int_update_lines(p);
 }
 
-static void dsp_int_source_input(void *opaque, int source, int level) {
+/* A driver reports only changes of its line, so a level means an edge. */
+static void dsp_int_handle_rise(void *opaque, int flag, int level) {
     if (level)
-        dsp_int_set_flags(opaque, source / INTERRUPT_SOURCE_BITS, BIT(source % INTERRUPT_SOURCE_BITS));
+        dsp_int_set_flag(opaque, flag);
+}
+
+static void dsp_int_handle_fall(void *opaque, int flag, int level) {
+    if (!level)
+        dsp_int_set_flag(opaque, flag);
 }
 
 static void dsp_int_reset(DeviceState *dev) {
@@ -185,21 +196,26 @@ static void dsp_int_reset(DeviceState *dev) {
 static void dsp_int_init(Object *obj) {
     IfxDspInt *p = IFX_DSP_INT(obj);
 
-    p->layout = &INTERRUPT_V1_LAYOUT;
-    qdev_init_gpio_in_named(DEVICE(obj), dsp_int_source_input, "SOURCE",
-        INTERRUPT_MAX_GROUP_COUNT * INTERRUPT_SOURCE_BITS);
+    p->layout = IFX_DSP_INT_GET_CLASS(obj)->layout;
+    for (size_t group = 0; group < p->layout->group_count; group++) {
+        g_autofree char *rise_name = g_strdup_printf("%s_RISE", p->layout->group_names[group]);
+        g_autofree char *fall_name = g_strdup_printf("%s_FALL", p->layout->group_names[group]);
+
+        p->inputs[group] = (DspIntInputs) { p, group };
+        qdev_init_gpio_in_named_with_opaque(DEVICE(obj), dsp_int_handle_rise, &p->inputs[group], rise_name,
+            INTERRUPT_GROUP_FLAG_COUNT);
+        qdev_init_gpio_in_named_with_opaque(DEVICE(obj), dsp_int_handle_fall, &p->inputs[group], fall_name,
+            INTERRUPT_GROUP_FLAG_COUNT);
+    }
     qdev_init_gpio_out_named(DEVICE(obj), p->core_irqs, "CORE", ARRAY_SIZE(p->core_irqs));
     qdev_init_gpio_out_named(DEVICE(obj), p->mcu_irqs, "TOMCU", ARRAY_SIZE(p->mcu_irqs));
 }
 
-static void dsp_int_v2_init(Object *obj) {
-    IFX_DSP_INT(obj)->layout = &INTERRUPT_V2_LAYOUT;
-}
-
-static void dsp_int_class_init(ObjectClass *klass, const void *_data) {
+static void dsp_int_class_init(ObjectClass *klass, const void *data) {
     DspPeripheralClass *class = IFX_DSP_PERIPHERAL_CLASS(klass);
 
     class->mmio_ops = &dsp_int_mmio_ops;
+    IFX_DSP_INT_CLASS(klass)->layout = data;
     device_class_set_legacy_reset(DEVICE_CLASS(klass), dsp_int_reset);
 }
 
@@ -208,13 +224,16 @@ static const TypeInfo dsp_int_info = {
     .parent = TYPE_IFX_DSP_PERIPHERAL,
     .instance_size = sizeof(IfxDspInt),
     .instance_init = dsp_int_init,
+    .class_size = sizeof(IfxDspIntClass),
     .class_init = dsp_int_class_init,
+    .class_data = &INTERRUPT_V1_LAYOUT,
 };
 
 static const TypeInfo dsp_int_v2_info = {
     .name = TYPE_IFX_DSP_INT_V2,
     .parent = TYPE_IFX_DSP_INT,
-    .instance_init = dsp_int_v2_init,
+    .class_init = dsp_int_class_init,
+    .class_data = &INTERRUPT_V2_LAYOUT,
 };
 
 static void dsp_int_register_types(void) {

@@ -15,6 +15,7 @@
     TEAK_BB_BRFILTER_CTRL_DECIMATION)
 #define BASEBAND_WINDOW_STATUS  (TEAK_BB_STATUS_EQON | TEAK_BB_STATUS_FCON | TEAK_BB_STATUS_MONON | \
     TEAK_BB_STATUS_SCON)
+#define BASEBAND_INPUT_COUNT    5U
 #define BASEBAND_RING_WORDS     0x03C0U
 #define BASEBAND_WORDS_PER_PAIR 2U
 #define BASEBAND_FILTER_MAX_HALF_LENGTH 32U
@@ -28,20 +29,18 @@
 #define BASEBAND_Q_DELAY_CYCLES 17U
 
 typedef struct IfxDspBaseband IfxDspBaseband;
-typedef enum BasebandIrq BasebandIrq;
+typedef struct BasebandInput BasebandInput;
 
-/* In the order of the interrupt sources. */
-enum BasebandIrq {
-    BASEBAND_IRQ_HIGH,
-    BASEBAND_IRQ_LOW,
-    BASEBAND_IRQ_FULL,
-    BASEBAND_IRQ_COUNT,
+struct BasebandInput {
+    IfxDspBaseband *receiver;
+    uint16_t status;
 };
 
 struct IfxDspBaseband {
     DspPeripheral peripheral;
     IQBus *iq_bus;
-    qemu_irq irqs[BASEBAND_IRQ_COUNT];
+    BasebandInput inputs[BASEBAND_INPUT_COUNT];
+    qemu_irq full_irq;
     uint16_t control;
     uint16_t interrupt_pointer;
     uint16_t write_pointer;
@@ -212,7 +211,7 @@ static void baseband_store_word(IfxDspBaseband *p) {
     p->next_word++;
     p->write_pointer = (p->write_pointer + 1U) % BASEBAND_RING_WORDS;
     if (p->write_pointer == p->interrupt_pointer)
-        qemu_irq_pulse(p->irqs[BASEBAND_IRQ_FULL]);
+        qemu_irq_pulse(p->full_irq);
 }
 
 static void baseband_advance(IfxDspBaseband *p, int64_t time_ns) {
@@ -300,32 +299,10 @@ static void baseband_update_capture(IfxDspBaseband *p, int64_t now_ns) {
     if (p->capturing && !was_capturing) {
         p->next_word = baseband_first_word_after(p, baseband_ns_to_cycle(p, now_ns));
         if (p->write_pointer == p->interrupt_pointer)
-            qemu_irq_pulse(p->irqs[BASEBAND_IRQ_FULL]);
+            qemu_irq_pulse(p->full_irq);
     }
     if (was_capturing && !p->capturing)
         baseband_discard_words_from(p, baseband_ns_to_cycle(p, now_ns));
-}
-
-static uint16_t baseband_signal_to_status(IfxDspGsmSignal signal) {
-    switch (signal) {
-        case IFX_DSP_GSM_SIGNAL_EQON:
-            return TEAK_BB_STATUS_EQON;
-
-        case IFX_DSP_GSM_SIGNAL_MONON:
-            return TEAK_BB_STATUS_MONON;
-
-        case IFX_DSP_GSM_SIGNAL_SCON:
-            return TEAK_BB_STATUS_SCON;
-
-        case IFX_DSP_GSM_SIGNAL_FCON:
-            return TEAK_BB_STATUS_FCON;
-
-        case IFX_DSP_GSM_SIGNAL_RXON:
-            return TEAK_BB_STATUS_RXON;
-
-        default:
-            return 0;
-    }
 }
 
 static uint64_t baseband_read(void *opaque, hwaddr address, unsigned _size) {
@@ -446,22 +423,22 @@ void baseband_set_iq_bus(DeviceState *dev, IQBus *iq_bus) {
     IFX_DSP_BASEBAND(dev)->iq_bus = iq_bus;
 }
 
-void baseband_set_signal(DeviceState *dev, IfxDspGsmSignal signal, bool level) {
-    IfxDspBaseband *p = IFX_DSP_BASEBAND(dev);
+static void baseband_handle_input(void *opaque, int _n, int level) {
+    const BasebandInput *input = opaque;
+    IfxDspBaseband *p = input->receiver;
     int64_t now_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-    uint16_t mask = baseband_signal_to_status(signal);
     bool was_window = (p->status & BASEBAND_WINDOW_STATUS) != 0;
 
     baseband_advance(p, now_ns);
     if (level) {
-        p->status |= mask;
+        p->status |= input->status;
     } else {
-        p->status &= (uint16_t) ~mask;
+        p->status &= (uint16_t) ~input->status;
     }
 
     if ((p->status & BASEBAND_WINDOW_STATUS) != 0 && !was_window)
         p->write_pointer = 0;
-    if (signal == IFX_DSP_GSM_SIGNAL_RXON && !level) {
+    if (input->status == TEAK_BB_STATUS_RXON && !level) {
         uint16_t preserved_control = TEAK_BB_CTRL_BBADAP_EN;
 
         if (p->peripheral.hardware_version == IFX_DSP_HW_VERSION_E101)
@@ -470,9 +447,6 @@ void baseband_set_signal(DeviceState *dev, IfxDspGsmSignal signal, bool level) {
     }
     baseband_update_capture(p, now_ns);
     baseband_arm(p);
-
-    if ((mask & BASEBAND_WINDOW_STATUS) != 0)
-        qemu_irq_pulse(p->irqs[level ? BASEBAND_IRQ_HIGH : BASEBAND_IRQ_LOW]);
 }
 
 static void baseband_reset(DeviceState *dev) {
@@ -500,10 +474,23 @@ static void baseband_reset(DeviceState *dev) {
 }
 
 static void baseband_init(Object *obj) {
+    static const struct {
+        const char *name;
+        uint16_t status;
+    } INPUTS[BASEBAND_INPUT_COUNT] = {
+        { "EQON", TEAK_BB_STATUS_EQON },
+        { "FCON", TEAK_BB_STATUS_FCON },
+        { "MONON", TEAK_BB_STATUS_MONON },
+        { "SCON", TEAK_BB_STATUS_SCON },
+        { "RXON", TEAK_BB_STATUS_RXON },
+    };
     IfxDspBaseband *p = IFX_DSP_BASEBAND(obj);
 
-    for (size_t i = 0; i < ARRAY_SIZE(p->irqs); i++)
-        sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irqs[i]);
+    for (size_t i = 0; i < ARRAY_SIZE(INPUTS); i++) {
+        p->inputs[i] = (BasebandInput) { p, INPUTS[i].status };
+        qdev_init_gpio_in_named_with_opaque(DEVICE(obj), baseband_handle_input, &p->inputs[i], INPUTS[i].name, 1);
+    }
+    sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->full_irq);
 }
 
 static void baseband_class_init(ObjectClass *klass, const void *_data) {

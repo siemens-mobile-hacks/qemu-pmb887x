@@ -31,8 +31,6 @@ struct DspRuntime {
     void (*notify_comm)(void *opaque, uint16_t flags, bool set);
     TeakCPU *cpu;
     DspBus *bus;
-    DeviceState *control;
-    DeviceState *interrupt;
     DeviceState *mcs;
     qemu_irq *core_irqs;
     uint16_t *data;
@@ -308,6 +306,7 @@ DspRuntime *dsp_runtime_create(
     void *device_opaque,
     void (*notify_activity)(void *opaque),
     void (*notify_comm)(void *opaque, uint16_t flags, bool set),
+    IfxDspExt *ext,
     const DspPorts *ports,
     const DebugChannel *dbg,
     Error **errp
@@ -367,9 +366,7 @@ DspRuntime *dsp_runtime_create(
     dsp_runtime_map_data(runtime);
 
     runtime->core_irqs = qemu_allocate_irqs(dsp_runtime_core_interrupt, runtime, DSP_CORE_IRQ_COUNT);
-    runtime->bus = dsp_bus_create(config, parent, runtime, runtime->core_irqs, ports, dbg);
-    runtime->control = dsp_bus_get_peripheral(runtime->bus, IFX_DSP_PERIPHERAL_DSP);
-    runtime->interrupt = dsp_bus_get_peripheral(runtime->bus, IFX_DSP_PERIPHERAL_INTERRUPT);
+    runtime->bus = dsp_bus_create(config, parent, runtime, ext, runtime->core_irqs, ports, dbg);
     runtime->mcs = dsp_bus_get_peripheral(runtime->bus, IFX_DSP_PERIPHERAL_MCS);
     g_assert(runtime->mcs != NULL);
 
@@ -383,10 +380,6 @@ void dsp_runtime_set_position(DspRuntime *runtime, int64_t position_ns) {
 
 void dsp_runtime_set_clocks(DspRuntime *runtime, const DspClocks *clocks, int64_t position_ns) {
     dsp_bus_set_clocks(runtime->bus, clocks, position_ns);
-}
-
-void dsp_runtime_set_ms_clock_hz(DspRuntime *runtime, uint32_t frequency_hz) {
-    dsp_bus_set_ms_clock_hz(runtime->bus, frequency_hz);
 }
 
 void dsp_runtime_destroy(DspRuntime *runtime) {
@@ -440,7 +433,7 @@ static bool dsp_runtime_wait_core_enable(DspRuntime *runtime) {
         return true;
 
     dsp_bus_advance(runtime->bus, 0);
-    if (dsp_int_get_lines(runtime->interrupt) == 0) {
+    if (runtime->cpu->env.state.interrupt_lines == 0) {
         qatomic_set(&runtime->idle, true);
         return false;
     }
@@ -576,39 +569,12 @@ void dsp_runtime_shared_write_bytes(DspRuntime *runtime, size_t offset, uint64_t
     }
 }
 
-void dsp_runtime_set_request(DspRuntime *runtime, size_t index, bool level) {
-    if (!level)
-        return;
-
-    dsp_bus_set_request(runtime->bus, index, level);
-    dsp_runtime_wake(runtime);
-}
-
-void dsp_runtime_set_input(DspRuntime *runtime, size_t index, bool level) {
-    dsp_bus_set_input(runtime->bus, index, level);
-}
-
-void dsp_runtime_commit_transmit(DspRuntime *runtime, int64_t idle_until_ns) {
-    dsp_bus_commit_transmit(runtime->bus, idle_until_ns);
-}
-
-void dsp_runtime_set_gsm_signal(DspRuntime *runtime, IfxDspGsmSignal signal, bool level) {
-    dsp_bus_set_gsm_signal(runtime->bus, signal, level);
-
-    dsp_runtime_wake(runtime);
-    runtime->notify_activity(runtime->device_opaque);
-}
-
-uint16_t dsp_runtime_get_outputs(DspRuntime *runtime) {
-    return control_get_outputs(runtime->control);
+void dsp_runtime_commit(DspRuntime *runtime, int64_t idle_until_ns) {
+    dsp_bus_commit(runtime->bus, idle_until_ns);
 }
 
 uint32_t dsp_runtime_get_pc(const DspRuntime *runtime) {
     return runtime->cpu->env.state.pc;
-}
-
-uint16_t dsp_runtime_take_output_events(DspRuntime *runtime) {
-    return control_take_output_events(runtime->control);
 }
 
 uint16_t dsp_runtime_get_comm(DspRuntime *runtime) {

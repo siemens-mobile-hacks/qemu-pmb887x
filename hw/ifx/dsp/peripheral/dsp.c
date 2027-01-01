@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
-#include "qemu/atomic.h"
 #include "qemu/bitops.h"
 
 #include "hw/ifx/dsp/peripheral/internal.h"
 #include "hw/ifx/dsp/peripheral/regs.h"
 
-#define DSP_OUTPUT_MASK (TEAK_DSP_DSPOUT_DSPOUT0 | TEAK_DSP_DSPOUT_DSPOUT1 | TEAK_DSP_DSPOUT_DSPOUT2)
-#define DSP_INPUT_COUNT 2
+#define DSP_OUTPUT_MASK     (TEAK_DSP_DSPOUT_DSPOUT0 | TEAK_DSP_DSPOUT_DSPOUT1 | TEAK_DSP_DSPOUT_DSPOUT2)
+#define DSP_INPUT_COUNT     2
+#define DSP_OUTPUT_COUNT    3
 
 typedef struct IfxDspControl IfxDspControl;
 
@@ -17,18 +17,31 @@ struct IfxDspControl {
     uint16_t page;
     uint16_t inputs;
     uint16_t outputs;
-    uint16_t output_events;
+    qemu_irq output_irqs[DSP_OUTPUT_COUNT];
 };
 
 OBJECT_DECLARE_SIMPLE_TYPE(IfxDspControl, IFX_DSP_CONTROL)
+
+static void control_handle_input(void *opaque, int n, int level) {
+    IfxDspControl *p = opaque;
+    p->inputs = deposit32(p->inputs, n, 1, level != 0);
+}
+
+static void control_set_outputs(IfxDspControl *p, uint16_t outputs) {
+    uint16_t changed = outputs ^ p->outputs;
+
+    p->outputs = outputs;
+    for (size_t i = 0; i < ARRAY_SIZE(p->output_irqs); i++)
+        if ((changed & BIT(i)) != 0)
+            qemu_set_irq(p->output_irqs[i], (outputs & BIT(i)) != 0);
+}
 
 static void control_reset(DeviceState *dev) {
     IfxDspControl *p = IFX_DSP_CONTROL(dev);
 
     p->debug = 0;
     p->page = 0;
-    qatomic_set(&p->outputs, 0);
-    qatomic_set(&p->output_events, 0);
+    control_set_outputs(p, 0);
     dsp_runtime_set_page(p->peripheral.runtime, 0);
     dsp_runtime_set_core_disabled(p->peripheral.runtime, false);
 }
@@ -51,8 +64,7 @@ static uint64_t control_read(void *opaque, hwaddr address, unsigned _size) {
             break;
 
         case TEAK_DSP_DSPOUT:
-            value = qatomic_read(&p->outputs) |
-                qatomic_read(&p->inputs) << TEAK_DSP_DSPOUT_DSPIN0_SHIFT;
+            value = p->outputs | (p->inputs << TEAK_DSP_DSPOUT_DSPIN0_SHIFT);
             break;
     }
 
@@ -69,14 +81,9 @@ static void control_write(void *opaque, hwaddr address, uint64_t value, unsigned
             dsp_runtime_set_core_disabled(p->peripheral.runtime, true);
             break;
 
-        case TEAK_DSP_DSPOUT: {
-            uint16_t outputs = value & DSP_OUTPUT_MASK;
-            uint16_t changed = outputs ^ qatomic_read(&p->outputs);
-
-            qatomic_set(&p->outputs, outputs);
-            qatomic_or(&p->output_events, changed);
+        case TEAK_DSP_DSPOUT:
+            control_set_outputs(p, value & DSP_OUTPUT_MASK);
             break;
-        }
 
         case TEAK_DSP_PAGE:
             p->page = value;
@@ -144,34 +151,11 @@ static const MemoryRegionOps control_v3_mmio_ops = {
     },
 };
 
-int control_set_input(DeviceState *dev, size_t index, bool level) {
-    IfxDspControl *p = IFX_DSP_CONTROL(dev);
-    uint16_t mask;
-    uint16_t old_inputs;
+static void control_init(Object *obj) {
+    IfxDspControl *p = IFX_DSP_CONTROL(obj);
 
-    g_assert(index < DSP_INPUT_COUNT);
-    mask = (uint16_t) BIT(index);
-    old_inputs = qatomic_read(&p->inputs);
-
-    if (((old_inputs & mask) != 0) == level)
-        return 0;
-
-    if (level) {
-        qatomic_or(&p->inputs, mask);
-        return 1;
-    }
-    qatomic_and(&p->inputs, (uint16_t) ~mask);
-    return -1;
-}
-
-uint16_t control_get_outputs(DeviceState *dev) {
-    IfxDspControl *p = IFX_DSP_CONTROL(dev);
-    return qatomic_read(&p->outputs);
-}
-
-uint16_t control_take_output_events(DeviceState *dev) {
-    IfxDspControl *p = IFX_DSP_CONTROL(dev);
-    return qatomic_xchg(&p->output_events, 0);
+    qdev_init_gpio_in_named(DEVICE(obj), control_handle_input, "DSPIN", DSP_INPUT_COUNT);
+    qdev_init_gpio_out_named(DEVICE(obj), p->output_irqs, "DSPOUT", ARRAY_SIZE(p->output_irqs));
 }
 
 static void control_class_init(ObjectClass *klass, const void *_data) {
@@ -189,6 +173,7 @@ static const TypeInfo control_info = {
     .name = TYPE_IFX_DSP_CONTROL,
     .parent = TYPE_IFX_DSP_PERIPHERAL,
     .instance_size = sizeof(IfxDspControl),
+    .instance_init = control_init,
     .class_init = control_class_init,
 };
 

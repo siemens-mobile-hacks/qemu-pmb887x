@@ -25,6 +25,7 @@ void dsp_time_init(DspTime *time, void (*notify)(void *opaque), void *opaque) {
     time->notify_opaque = opaque;
     time->events.changed = true;
     time->background.changed = true;
+    notifier_list_init(&time->commit_notifiers);
     timerlistgroup_init(&time->events.group, dsp_time_events_changed, time);
     timerlistgroup_init(&time->background.group, dsp_time_background_changed, time);
 }
@@ -91,4 +92,8 @@ size_t dsp_time_get_cycles_until_event(DspTime *time) {
     if (next_cycles == UINT64_MAX)
         return SIZE_MAX;
     return next_cycles > time->cycles ? next_cycles - time->cycles : 0;
+}
+
+void dsp_time_commit(DspTime *time, int64_t until_ns) {
+    notifier_list_notify(&time->commit_notifiers, &until_ns);
 }

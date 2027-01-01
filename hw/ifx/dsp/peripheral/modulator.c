@@ -28,6 +28,7 @@ struct IfxDspModulator {
     uint16_t registers[MODULATOR_REGISTER_COUNT];
     IQBus *iq_bus;
     qemu_irq irq;
+    Notifier commit_notifier;
     uint64_t word_phase;
     int64_t start_ns;
     uint64_t words_sent;
@@ -215,12 +216,12 @@ uint16_t modulator_ram_stored_bits(uint16_t hardware_version) {
     return hardware_version == IFX_DSP_HW_VERSION_E101 ? 0x000F : 0x0001;
 }
 
-void modulator_set_codon(DeviceState *dev, bool level) {
-    IfxDspModulator *p = IFX_DSP_MODULATOR(dev);
+static void modulator_handle_codon(void *opaque, int _n, int level) {
+    IfxDspModulator *p = opaque;
     bool was_active = modulator_active(p);
 
     modulator_update(&p->peripheral);
-    qatomic_set(&p->codon, level);
+    qatomic_set(&p->codon, level != 0);
     if (!was_active && modulator_active(p))
         modulator_start(p);
     modulator_arm(p);
@@ -230,11 +231,23 @@ void modulator_set_iq_bus(DeviceState *dev, IQBus *iq_bus) {
     IFX_DSP_MODULATOR(dev)->iq_bus = iq_bus;
 }
 
-void modulator_commit_transmit(DeviceState *dev, int64_t idle_until_ns) {
-    IfxDspModulator *p = IFX_DSP_MODULATOR(dev);
-    int64_t until_ns = modulator_active(p) ? modulator_next_word_ns(p) : idle_until_ns;
+static void modulator_commit_transmit(Notifier *notifier, void *data) {
+    IfxDspModulator *p = container_of(notifier, IfxDspModulator, commit_notifier);
+    const int64_t *idle_until_ns = data;
+    int64_t until_ns = modulator_active(p) ? modulator_next_word_ns(p) : *idle_until_ns;
 
     iq_bus_transmit_until(p->iq_bus, until_ns);
+}
+
+static void modulator_realize(DspPeripheral *peripheral) {
+    IfxDspModulator *p = container_of(peripheral, IfxDspModulator, peripheral);
+
+    p->commit_notifier.notify = modulator_commit_transmit;
+    notifier_list_add(&peripheral->time->commit_notifiers, &p->commit_notifier);
+}
+
+static void modulator_unrealize(DspPeripheral *peripheral) {
+    notifier_remove(&container_of(peripheral, IfxDspModulator, peripheral)->commit_notifier);
 }
 
 static void modulator_reset(DeviceState *dev) {
@@ -254,13 +267,18 @@ static void modulator_reset(DeviceState *dev) {
 }
 
 static void modulator_init(Object *obj) {
-    sysbus_init_irq(SYS_BUS_DEVICE(obj), &IFX_DSP_MODULATOR(obj)->irq);
+    IfxDspModulator *p = IFX_DSP_MODULATOR(obj);
+
+    qdev_init_gpio_in_named(DEVICE(obj), modulator_handle_codon, "CODON", 1);
+    sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq);
 }
 
 static void modulator_class_init(ObjectClass *klass, const void *_data) {
     DspPeripheralClass *class = IFX_DSP_PERIPHERAL_CLASS(klass);
 
     class->mmio_ops = &modulator_mmio_ops;
+    class->realize = modulator_realize;
+    class->unrealize = modulator_unrealize;
     class->update = modulator_update;
     class->clock_changed = modulator_clock_changed;
     class->is_active = modulator_is_active;

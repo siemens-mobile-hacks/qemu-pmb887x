@@ -3,16 +3,19 @@
 #include "qemu/bitops.h"
 #include "qemu/rcu.h"
 #include "hw/core/qdev-clock.h"
+#include "hw/core/split-irq.h"
 #include "qapi/error.h"
 
 #include "hw/ifx/dsp.h"
+#include "hw/ifx/dsp/ext.h"
 #include "hw/ifx/dsp/peripheral/internal.h"
 #include "hw/ifx/dsp/peripheral/regs.h"
 
-#define DSP_REQUEST_COUNT       4
 #define DSP_EXTERNAL_COUNT      4
 #define IRQ_SOURCE_COUNT        3
 #define IRQ_SOURCE(group, flag) ((group) * 16 + (flag))
+#define INTERRUPT_GROUP_COUNT   4
+#define DSPIN_INTERRUPT_GROUP   2
 
 #define E001_INT_FINTB0_I2S3TX_SHIFT    4
 
@@ -27,8 +30,9 @@ struct DspPeripheralType {
     uint8_t irq_sources[IRQ_SOURCE_COUNT];
 };
 
-/* The interrupt flags of the edges of a signal, 0 for an edge without an interrupt. */
+/* The interrupt flags of the edges of a line, 0 for an edge without an interrupt. */
 struct DspGsmInterrupts {
+    const char *line;
     uint8_t group;
     uint16_t high_flags;
     uint16_t low_flags;
@@ -36,8 +40,9 @@ struct DspGsmInterrupts {
 
 struct DspWiring {
     const DspPeripheralType *types;
-    uint8_t request_sources[DSP_REQUEST_COUNT];
-    DspGsmInterrupts gsm_interrupts[IFX_DSP_GSM_SIGNAL_COUNT];
+    const char *interrupt_groups[INTERRUPT_GROUP_COUNT];
+    uint8_t request_sources[DSP_EXT_REQUEST_COUNT];
+    DspGsmInterrupts gsm_interrupts[DSP_EXT_GSM_LINE_COUNT];
 };
 
 /* The regions are mapped once, so the region of a word is looked up once, like in a TLB entry. */
@@ -51,20 +56,16 @@ struct DspBus {
     const DebugChannel *dbg;
     const DspWiring *wiring;
     DspRuntime *runtime;
+    IfxDspExt *ext;
     Object *container;
     MemoryRegion mmio;
     AddressSpace mmio_as;
     DspTime time;
-    Clock *clock;
-    Clock *afe_clock;
-    Clock *baseband_clock;
-    Clock *ms_clock;
     IfxDspPeripheralConfig unknown_config;
     DspMmioWord *mmio_words;
     DspMmioWord external_words[DSP_EXTERNAL_COUNT];
     DspPeripheral **peripherals;
     size_t peripheral_count;
-    uint16_t gsm_signals;
     DeviceState *baseband;
     DeviceState *control;
     DeviceState *interrupt;
@@ -82,11 +83,7 @@ static const DspPeripheralType PERIPHERAL_TYPES[] = {
         },
     },
     [IFX_DSP_PERIPHERAL_BASEBAND] = {
-        TYPE_IFX_DSP_BASEBAND, 3, {
-            IRQ_SOURCE(0, TEAK_INT_FINTA0_BBHI_SHIFT),
-            IRQ_SOURCE(0, TEAK_INT_FINTA0_BBLO_SHIFT),
-            IRQ_SOURCE(0, TEAK_INT_FINTA0_BB_FULL_SHIFT),
-        },
+        TYPE_IFX_DSP_BASEBAND, 1, { IRQ_SOURCE(0, TEAK_INT_FINTA0_BB_FULL_SHIFT) },
     },
     [IFX_DSP_PERIPHERAL_CHANNEL_DECODER] = {
         TYPE_IFX_DSP_CHDEC, 1, { IRQ_SOURCE(0, TEAK_INT_FINTA0_CHADEC_SHIFT) },
@@ -170,6 +167,7 @@ static const DspPeripheralType UNKNOWN_TYPE = { TYPE_IFX_DSP_UNKNOWN };
 
 static const DspWiring TEAK_WIRING = {
     .types = PERIPHERAL_TYPES,
+    .interrupt_groups = { "FINTA0", "FINTB0", "FINT1", "FINT2" },
     .request_sources = {
         IRQ_SOURCE(0, TEAK_INT_FINTA0_MCU0_SHIFT),
         IRQ_SOURCE(0, TEAK_INT_FINTA0_MCU1_SHIFT),
@@ -177,13 +175,18 @@ static const DspWiring TEAK_WIRING = {
         IRQ_SOURCE(0, TEAK_INT_FINTA0_MCU3_SHIFT),
     },
     .gsm_interrupts = {
-        [IFX_DSP_GSM_SIGNAL_CODON] = { 0, TEAK_INT_FINTA0_CODONHI, TEAK_INT_FINTA0_CODONLO },
-        [IFX_DSP_GSM_SIGNAL_FRAME] = { 0, TEAK_INT_FINTA0_FRAME },
-        [IFX_DSP_GSM_SIGNAL_SYSMCU] = { 1, TEAK_INT_FINTB0_SYSMCU },
+        { "EQON", 0, TEAK_INT_FINTA0_BBHI, TEAK_INT_FINTA0_BBLO },
+        { "MONON", 0, TEAK_INT_FINTA0_BBHI, TEAK_INT_FINTA0_BBLO },
+        { "SCON", 0, TEAK_INT_FINTA0_BBHI, TEAK_INT_FINTA0_BBLO },
+        { "FCON", 0, TEAK_INT_FINTA0_BBHI, TEAK_INT_FINTA0_BBLO },
+        { "CODON", 0, TEAK_INT_FINTA0_CODONHI, TEAK_INT_FINTA0_CODONLO },
+        { "FRAME", 0, TEAK_INT_FINTA0_FRAME },
+        { "SYSMCU", 1, TEAK_INT_FINTB0_SYSMCU },
     },
 };
 static const DspWiring A030_WIRING = {
     .types = A030_PERIPHERAL_TYPES,
+    .interrupt_groups = { "FINT0", "FINT1", "FINT2" },
     .request_sources = {
         IRQ_SOURCE(0, TEAK_INTERRUPTv2_FINT0_MCU0_SHIFT),
         IRQ_SOURCE(0, TEAK_INTERRUPTv2_FINT0_MCU1_SHIFT),
@@ -191,13 +194,13 @@ static const DspWiring A030_WIRING = {
         IRQ_SOURCE(1, TEAK_INTERRUPTv2_FINT1_MCU3_SHIFT),
     },
     .gsm_interrupts = {
-        [IFX_DSP_GSM_SIGNAL_EQON] = { 0, TEAK_INTERRUPTv2_FINT0_EQSTART, TEAK_INTERRUPTv2_FINT0_EQSTOP },
-        [IFX_DSP_GSM_SIGNAL_MONON] = { 0, TEAK_INTERRUPTv2_FINT0_MONSTART },
-        [IFX_DSP_GSM_SIGNAL_SCON] = { 0, TEAK_INTERRUPTv2_FINT0_SCSTART },
-        [IFX_DSP_GSM_SIGNAL_FCON] = { 0, TEAK_INTERRUPTv2_FINT0_FCSTART, TEAK_INTERRUPTv2_FINT0_FCSTOP },
-        [IFX_DSP_GSM_SIGNAL_CODON] = { 0, TEAK_INTERRUPTv2_FINT0_TXSTART, TEAK_INTERRUPTv2_FINT0_TXSTOP },
-        [IFX_DSP_GSM_SIGNAL_TPU14] = { 1, TEAK_INTERRUPTv2_FINT1_TPU14 },
-        [IFX_DSP_GSM_SIGNAL_TPU15] = { 1, TEAK_INTERRUPTv2_FINT1_TPU15 },
+        { "EQON", 0, TEAK_INTERRUPTv2_FINT0_EQSTART, TEAK_INTERRUPTv2_FINT0_EQSTOP },
+        { "MONON", 0, TEAK_INTERRUPTv2_FINT0_MONSTART },
+        { "SCON", 0, TEAK_INTERRUPTv2_FINT0_SCSTART },
+        { "FCON", 0, TEAK_INTERRUPTv2_FINT0_FCSTART, TEAK_INTERRUPTv2_FINT0_FCSTOP },
+        { "CODON", 0, TEAK_INTERRUPTv2_FINT0_TXSTART, TEAK_INTERRUPTv2_FINT0_TXSTOP },
+        { "TPU14", 1, TEAK_INTERRUPTv2_FINT1_TPU14 },
+        { "TPU15", 1, TEAK_INTERRUPTv2_FINT1_TPU15 },
     },
 };
 
@@ -221,12 +224,25 @@ static void dsp_bus_timers_changed(void *opaque) {
 static Clock *dsp_bus_get_clock(const DspBus *bus, IfxDspPeripheralType type) {
     switch (type) {
         case IFX_DSP_PERIPHERAL_AFE:
-            return bus->afe_clock;
+            return bus->ext->afe_clock;
         case IFX_DSP_PERIPHERAL_BASEBAND:
-            return bus->baseband_clock;
+            return bus->ext->baseband_clock;
         default:
-            return bus->clock;
+            return bus->ext->peripheral_clock;
     }
+}
+
+static void dsp_bus_connect_interrupt(
+    const DspBus *bus,
+    DeviceState *out,
+    const char *line,
+    int n,
+    uint8_t source,
+    const char *edge
+) {
+    g_autofree char *input = g_strdup_printf("%s_%s", bus->wiring->interrupt_groups[source / 16], edge);
+
+    split_irq_connect_gpio_out(out, line, n, qdev_get_gpio_in_named(bus->interrupt, input, source % 16));
 }
 
 static DeviceState *dsp_bus_create_peripheral(
@@ -245,11 +261,11 @@ static DeviceState *dsp_bus_create_peripheral(
     peripheral->time = &bus->time;
     peripheral->parent_dbg = bus->dbg;
     qdev_connect_clock_in(dev, "CLK", dsp_bus_get_clock(bus, config->type));
-    qdev_connect_clock_in(dev, "MS_CLK", bus->ms_clock);
+    qdev_connect_clock_in(dev, "MS_CLK", bus->ext->ms_clock);
     object_property_add_child(bus->container, config->name, OBJECT(dev));
     sysbus_realize_and_unref(sbd, &error_abort);
     for (size_t i = 0; i < type->irq_count; i++)
-        sysbus_connect_irq(sbd, i, qdev_get_gpio_in_named(bus->interrupt, "SOURCE", type->irq_sources[i]));
+        dsp_bus_connect_interrupt(bus, dev, SYSBUS_DEVICE_GPIO_IRQ, i, type->irq_sources[i], "RISE");
     bus->peripherals[bus->peripheral_count++] = peripheral;
     return dev;
 }
@@ -310,7 +326,51 @@ static void dsp_bus_create_interrupt(DspBus *bus, const IfxDspConfig *config, qe
     for (int i = 0; i < DSP_CORE_IRQ_COUNT; i++)
         qdev_connect_gpio_out_named(bus->interrupt, "CORE", i, core_irqs[i]);
     for (int i = 0; i < IFX_DSP_MCU_INT_COUNT; i++)
-        qdev_connect_gpio_out_named(bus->interrupt, "TOMCU", i, bus->ports.mcu_irqs[i]);
+        qdev_connect_gpio_out_named(bus->interrupt, "TOMCU", i,
+            qdev_get_gpio_in_named(DEVICE(bus->ext), "TOMCU", i));
+}
+
+static void dsp_bus_connect_gsm_line(const DspBus *bus, const char *line) {
+    DeviceState *const receivers[] = { bus->baseband, bus->modulator };
+
+    for (size_t i = 0; i < ARRAY_SIZE(receivers); i++)
+        if (receivers[i] != NULL && qdev_has_gpio_in_named(receivers[i], line, 0))
+            split_irq_connect_gpio_out(DEVICE(bus->ext), line, 0, qdev_get_gpio_in_named(receivers[i], line, 0));
+}
+
+static void dsp_bus_connect_ext(const DspBus *bus) {
+    DeviceState *ext = DEVICE(bus->ext);
+
+    for (size_t i = 0; i < DSP_EXT_REQUEST_COUNT; i++)
+        dsp_bus_connect_interrupt(bus, ext, "INT", i, bus->wiring->request_sources[i], "RISE");
+
+    for (size_t i = 0; i < DSP_EXT_INPUT_COUNT; i++) {
+        uint8_t source = IRQ_SOURCE(DSPIN_INTERRUPT_GROUP, TEAK_INT_FINT1_DSPIN0HI_SHIFT + i * 2);
+
+        split_irq_connect_gpio_out(ext, "DSPIN", i, qdev_get_gpio_in_named(bus->control, "DSPIN", i));
+        dsp_bus_connect_interrupt(bus, ext, "DSPIN", i, source, "RISE");
+        dsp_bus_connect_interrupt(bus, ext, "DSPIN", i, source + 1, "FALL");
+    }
+    for (size_t i = 0; i < DSP_EXT_OUTPUT_COUNT; i++)
+        qdev_connect_gpio_out_named(bus->control, "DSPOUT", i, qdev_get_gpio_in_named(ext, "DSPOUT", i));
+
+    for (size_t i = 0; i < DSP_EXT_GSM_LINE_COUNT; i++)
+        dsp_bus_connect_gsm_line(bus, dsp_gsm_line_names[i]);
+
+    for (size_t i = 0; i < ARRAY_SIZE(bus->wiring->gsm_interrupts); i++) {
+        const DspGsmInterrupts *interrupts = &bus->wiring->gsm_interrupts[i];
+
+        if (interrupts->high_flags != 0) {
+            uint8_t source = IRQ_SOURCE(interrupts->group, ctz32(interrupts->high_flags));
+
+            dsp_bus_connect_interrupt(bus, ext, interrupts->line, 0, source, "RISE");
+        }
+        if (interrupts->low_flags != 0) {
+            uint8_t source = IRQ_SOURCE(interrupts->group, ctz32(interrupts->low_flags));
+
+            dsp_bus_connect_interrupt(bus, ext, interrupts->line, 0, source, "FALL");
+        }
+    }
 }
 
 static void dsp_bus_map(DspBus *bus, DspPeripheral *peripheral, int priority) {
@@ -337,6 +397,7 @@ DspBus *dsp_bus_create(
     const IfxDspConfig *config,
     Object *parent,
     DspRuntime *runtime,
+    IfxDspExt *ext,
     qemu_irq *core_irqs,
     const DspPorts *ports,
     const DebugChannel *dbg
@@ -347,6 +408,7 @@ DspBus *dsp_bus_create(
     bus->dbg = dbg;
     bus->wiring = config->hardware_version == IFX_DSP_HW_VERSION_A030 ? &A030_WIRING : &TEAK_WIRING;
     bus->runtime = runtime;
+    bus->ext = ext;
     bus->ports = *ports;
     bus->unknown_config = (IfxDspPeripheralConfig) {
         .name = "UNKNOWN",
@@ -354,10 +416,6 @@ DspBus *dsp_bus_create(
         .size = config->mmio_size,
     };
     bus->container = object_property_add_new_container(parent, "peripherals");
-    bus->clock = clock_new(bus->container, "CLK");
-    bus->afe_clock = clock_new(bus->container, "AFE_CLK");
-    bus->baseband_clock = clock_new(bus->container, "BASEBAND_CLK");
-    bus->ms_clock = clock_new(bus->container, "MS_CLK");
     memory_region_init(&bus->mmio, bus->container, "ifx-dsp-data-mmio", mmio_bytes);
     dsp_time_init(&bus->time, dsp_bus_timers_changed, bus);
 
@@ -376,6 +434,7 @@ DspBus *dsp_bus_create(
         dsp_bus_connect_peripheral(bus, peripheral->type, dev);
     }
     g_assert(bus->control != NULL);
+    dsp_bus_connect_ext(bus);
 
     for (size_t i = 0; i < bus->peripheral_count; i++)
         dsp_bus_map(bus, bus->peripherals[i], bus->peripherals[i]->config == &bus->unknown_config ? -1 : 0);
@@ -410,6 +469,7 @@ DeviceState *dsp_bus_get_peripheral(const DspBus *bus, IfxDspPeripheralType type
 void dsp_bus_reset(DspBus *bus) {
     for (size_t i = 0; i < bus->peripheral_count; i++)
         device_cold_reset(DEVICE(bus->peripherals[i]));
+    device_cold_reset(DEVICE(bus->ext));
 }
 
 void dsp_bus_set_position(DspBus *bus, int64_t position_ns) {
@@ -423,13 +483,7 @@ void dsp_bus_set_clocks(DspBus *bus, const DspClocks *clocks, int64_t position_n
     if (bus->time.clock_hz != clocks->core_hz)
         dsp_time_set_anchor(&bus->time, MAX(position_ns, dsp_time_get_ns(&bus->time)), clocks->core_hz);
 
-    clock_update_hz(bus->clock, clocks->peripheral_hz);
-    clock_update_hz(bus->afe_clock, clocks->afe_hz);
-    clock_update_hz(bus->baseband_clock, clocks->baseband_hz);
-}
-
-void dsp_bus_set_ms_clock_hz(DspBus *bus, uint32_t frequency_hz) {
-    clock_update_hz(bus->ms_clock, frequency_hz);
+    dsp_ext_set_clocks(bus->ext, clocks);
 }
 
 void dsp_bus_advance(DspBus *bus, size_t cycles) {
@@ -476,54 +530,6 @@ void dsp_bus_external_write(DspBus *bus, size_t index, uint16_t value) {
         word->mr->ops->write(word->mr->opaque, word->offset, value, sizeof(uint16_t));
 }
 
-void dsp_bus_set_request(DspBus *bus, size_t index, bool level) {
-    g_assert(index < DSP_REQUEST_COUNT);
-    if (level) {
-        uint8_t source = bus->wiring->request_sources[index];
-
-        dsp_int_set_flags(bus->interrupt, source / 16, BIT(source % 16));
-    }
-}
-
-void dsp_bus_set_input(DspBus *bus, size_t index, bool level) {
-    int edge = control_set_input(bus->control, index, level);
-    uint16_t flag;
-
-    if (edge == 0)
-        return;
-    flag = (uint16_t) BIT(4 + index * 2 + (edge < 0));
-    dsp_int_set_flags(bus->interrupt, 2, flag);
-}
-
-void dsp_bus_commit_transmit(DspBus *bus, int64_t idle_until_ns) {
-    if (bus->modulator != NULL)
-        modulator_commit_transmit(bus->modulator, idle_until_ns);
-}
-
-void dsp_bus_set_gsm_signal(DspBus *bus, IfxDspGsmSignal signal, bool level) {
-    uint16_t mask;
-    uint16_t old_signals;
-
-    g_assert(signal < IFX_DSP_GSM_SIGNAL_COUNT);
-
-    mask = (uint16_t) BIT(signal);
-    old_signals = qatomic_read(&bus->gsm_signals);
-    if (((old_signals & mask) != 0) == level)
-        return;
-    if (level) {
-        qatomic_or(&bus->gsm_signals, mask);
-    } else {
-        qatomic_and(&bus->gsm_signals, (uint16_t) ~mask);
-    }
-
-    if (signal <= IFX_DSP_GSM_SIGNAL_RXON && bus->baseband != NULL)
-        baseband_set_signal(bus->baseband, signal, level);
-    if (signal == IFX_DSP_GSM_SIGNAL_CODON && bus->modulator != NULL)
-        modulator_set_codon(bus->modulator, level);
-
-    const DspGsmInterrupts *interrupts = &bus->wiring->gsm_interrupts[signal];
-    uint16_t flags = level ? interrupts->high_flags : interrupts->low_flags;
-
-    if (flags != 0)
-        dsp_int_set_flags(bus->interrupt, interrupts->group, flags);
+void dsp_bus_commit(DspBus *bus, int64_t idle_until_ns) {
+    dsp_time_commit(&bus->time, idle_until_ns);
 }

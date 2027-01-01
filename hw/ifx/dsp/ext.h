@@ -1,0 +1,56 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef HW_IFX_DSP_EXT_H
+#define HW_IFX_DSP_EXT_H
+
+#include "hw/core/clock.h"
+#include "hw/core/irq.h"
+#include "hw/core/qdev.h"
+#include "hw/ifx/dsp.h"
+
+#define TYPE_IFX_DSP_EXT "ifx-dsp-ext"
+OBJECT_DECLARE_SIMPLE_TYPE(IfxDspExt, IFX_DSP_EXT)
+
+#define DSP_EXT_REQUEST_COUNT   4
+#define DSP_EXT_INPUT_COUNT     2
+#define DSP_EXT_OUTPUT_COUNT    3
+#define DSP_EXT_GSM_LINE_COUNT  12
+
+typedef struct DspClocks DspClocks;
+
+struct DspClocks {
+    uint32_t core_hz;
+    uint32_t peripheral_hz;
+    uint32_t afe_hz;
+    uint32_t baseband_hz;
+};
+
+/*
+ * The boundary of the DSP.  Inside the DSP it drives the clocks and the signals from outside.  In the other direction it
+ * collects what the blocks signal during a slice, and the DSP device passes it on after the slice.
+ */
+struct IfxDspExt {
+    DeviceState parent_obj;
+    Clock *peripheral_clock;
+    Clock *afe_clock;
+    Clock *baseband_clock;
+    Clock *ms_clock;
+    qemu_irq requests[DSP_EXT_REQUEST_COUNT];
+    qemu_irq inputs[DSP_EXT_INPUT_COUNT];
+    qemu_irq gsm_lines[DSP_EXT_GSM_LINE_COUNT];
+    uint16_t input_levels;
+    uint16_t gsm_levels;
+    uint16_t mcu_interrupts;
+    uint16_t output_levels;
+    uint16_t output_changes;
+};
+
+extern const char *const dsp_gsm_line_names[DSP_EXT_GSM_LINE_COUNT];
+
+IfxDspExt *dsp_ext_create(Object *parent);
+void dsp_ext_set_clocks(IfxDspExt *ext, const DspClocks *clocks);
+
+/* The lines keep their levels over a reset of the DSP, and the blocks see only changes. */
+void dsp_ext_set_input(IfxDspExt *ext, size_t index, bool level);
+void dsp_ext_set_gsm_line(IfxDspExt *ext, size_t index, bool level);
+
+#endif

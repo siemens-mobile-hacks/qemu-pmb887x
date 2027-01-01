@@ -59,6 +59,8 @@ struct DspPeripheralClass {
     const MemoryRegionOps *mmio_ops;
     /* The external register of the core, for a block that implements one. */
     const MemoryRegionOps *external_ops;
+    void (*realize)(DspPeripheral *peripheral);
+    void (*unrealize)(DspPeripheral *peripheral);
     /* Brings the state to the current time and arms the timers. */
     void (*update)(DspPeripheral *peripheral);
     void (*clock_changed)(DspPeripheral *peripheral);
@@ -84,19 +86,10 @@ void afe_set_buses(
 );
 
 void baseband_set_iq_bus(DeviceState *dev, IQBus *iq_bus);
-void baseband_set_signal(DeviceState *dev, IfxDspGsmSignal signal, bool level);
 
 size_t cipher_get_ram_word_bits(const IfxDspPeripheralConfig *config);
 
-int control_set_input(DeviceState *dev, size_t index, bool level);
-uint16_t control_get_outputs(DeviceState *dev);
-uint16_t control_take_output_events(DeviceState *dev);
-
 void dsp_i2s_set_port(DeviceState *dev, const DspI2sPort *port);
-
-uint8_t dsp_int_get_lines(DeviceState *dev);
-uint16_t dsp_int_get_flags(DeviceState *dev, size_t group);
-void dsp_int_set_flags(DeviceState *dev, size_t group, uint16_t flags);
 
 uint16_t mcs_get_flags(DeviceState *dev);
 void mcs_set_flags(DeviceState *dev, uint16_t value);
@@ -108,8 +101,6 @@ void mcs_release_mcu_semaphores(DeviceState *dev, uint16_t value);
 
 uint16_t modulator_ram_stored_bits(uint16_t hardware_version);
 void modulator_set_iq_bus(DeviceState *dev, IQBus *iq_bus);
-void modulator_set_codon(DeviceState *dev, bool level);
-void modulator_commit_transmit(DeviceState *dev, int64_t idle_until_ns);
 void ssc_set_bus(DeviceState *dev, SSIBus *bus);
 
 #endif

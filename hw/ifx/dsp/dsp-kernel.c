@@ -17,45 +17,27 @@
 #define DSP_RUN_CYCLES      16384
 #define DSP_ID_BASE 0xF022C000
 
-typedef struct DspEvents DspEvents;
-
-struct DspEvents {
-    uint16_t interrupts;
-    uint16_t output_events;
-    uint16_t outputs;
-};
-
 static void dsp_update_active_output(IfxDspKernel *p) {
     bool active = dsp_runtime_is_running(p->runtime) && !dsp_runtime_is_idle(p->runtime);
 
     qemu_set_irq(p->active_output, active);
 }
 
-/* The MCU sees the interrupts of a slice after it, together with the state they announce. */
-static void dsp_latch_mcu_event(void *opaque, int id, int level) {
-    IfxDspKernel *p = opaque;
+/* The MCU sees the signals of a slice after it, together with the state they announce. */
+static void dsp_publish_signals(IfxDspKernel *p) {
+    uint16_t interrupts = p->ext->mcu_interrupts;
+    uint16_t output_changes = p->ext->output_changes;
+    uint16_t output_levels = p->ext->output_levels;
 
-    if (level)
-        p->mcu_events |= BIT(id);
-}
-
-static void dsp_take_events(IfxDspKernel *p, DspEvents *events) {
-    events->interrupts = p->mcu_events;
-    p->mcu_events = 0;
-    events->output_events = dsp_runtime_take_output_events(p->runtime);
-    events->outputs = dsp_runtime_get_outputs(p->runtime);
-}
-
-static void dsp_publish_events(IfxDspKernel *p, const DspEvents *events) {
-    uint16_t interrupts = (events->interrupts & MAKE_64BIT_MASK(0, IFX_DSP_MCU_INT_COUNT));
-
+    p->ext->mcu_interrupts = 0;
+    p->ext->output_changes = 0;
     for (size_t i = 0; i < ARRAY_SIZE(p->mcu_interrupts); i++)
         if ((interrupts & BIT(i)) != 0)
             qemu_irq_pulse(p->mcu_interrupts[i]);
 
     for (size_t i = 0; i < ARRAY_SIZE(p->outputs); i++)
-        if ((events->output_events & BIT(i)) != 0)
-            qemu_set_irq(p->outputs[i], (events->outputs & BIT(i)) != 0);
+        if ((output_changes & BIT(i)) != 0)
+            qemu_set_irq(p->outputs[i], (output_levels & BIT(i)) != 0);
 }
 
 static void dsp_account_time(IfxDspKernel *p) {
@@ -84,8 +66,6 @@ static int64_t dsp_get_position_ns(IfxDspKernel *p) {
 }
 
 static void dsp_sync(IfxDspKernel *p) {
-    DspEvents events = {};
-
     dsp_account_time(p);
     if (!p->vm_running || p->clocks.core_hz == 0)
         return;
@@ -138,12 +118,11 @@ static void dsp_sync(IfxDspKernel *p) {
     }
     dsp_runtime_advance_idle(p->runtime, remaining_cycles);
     p->syncing = false;
-    dsp_runtime_commit_transmit(p->runtime, p->transmit_until_ns);
+    dsp_runtime_commit(p->runtime, p->transmit_until_ns);
 
     p->comm_status = dsp_runtime_get_comm(p->runtime);
     dsp_update_active_output(p);
-    dsp_take_events(p, &events);
-    dsp_publish_events(p, &events);
+    dsp_publish_signals(p);
 }
 
 static void dsp_sync_on_cpu(CPUState *_cpu, run_on_cpu_data data) {
@@ -219,7 +198,7 @@ void ifx_dsp_kernel_set_clocks(IfxDspKernel *p, const DspClocks *clocks) {
 
 void ifx_dsp_kernel_set_ms_clock_hz(IfxDspKernel *p, uint32_t clock_hz) {
     dsp_account_time(p);
-    dsp_runtime_set_ms_clock_hz(p->runtime, clock_hz);
+    clock_update_hz(p->ext->ms_clock, clock_hz);
     ifx_dsp_kernel_schedule_sync(p);
 }
 
@@ -258,7 +237,6 @@ static void dsp_notify_comm(void *opaque, uint16_t flags, bool set) {
 
 static void dsp_reset_internal_state(IfxDspKernel *p) {
     dsp_runtime_reset(p->runtime);
-    p->mcu_events = 0;
     p->comm_status = 0;
     p->comm_transition_pending = false;
     p->pending_cycles = 0;
@@ -290,7 +268,8 @@ static void dsp_reset_input(void *opaque, int _id, int level) {
 }
 
 void ifx_dsp_kernel_request(IfxDspKernel *p, size_t index) {
-    dsp_runtime_set_request(p->runtime, index, true);
+    qemu_irq_pulse(p->ext->requests[index]);
+    dsp_runtime_wake(p->runtime);
     p->comm_transition_pending = false;
     dsp_update_active_output(p);
     ifx_dsp_kernel_schedule_sync(p);
@@ -298,7 +277,7 @@ void ifx_dsp_kernel_request(IfxDspKernel *p, size_t index) {
 
 void ifx_dsp_kernel_set_input(IfxDspKernel *p, size_t index, bool level) {
     p->comm_transition_pending = false;
-    dsp_runtime_set_input(p->runtime, index, level);
+    dsp_ext_set_input(p->ext, index, level);
     ifx_dsp_kernel_schedule_sync(p);
 }
 
@@ -307,8 +286,8 @@ static void dsp_handle_gsm_input(void *opaque, int _n, int level) {
     IfxDspKernel *p = input->dsp;
 
     ifx_dsp_kernel_sync_access(p);
-    dsp_runtime_set_gsm_signal(p->runtime, input->signal, level != 0);
-    ifx_dsp_kernel_schedule_sync(p);
+    dsp_ext_set_gsm_line(p->ext, input->line, level != 0);
+    dsp_notify_activity(p);
 }
 
 uint16_t ifx_dsp_kernel_get_flags(IfxDspKernel *p) {
@@ -333,28 +312,14 @@ void ifx_dsp_kernel_clear_flags(IfxDspKernel *p, uint16_t flags) {
 }
 
 static void dsp_init(Object *obj) {
-    static const char *const GSM_INPUT_NAMES[] = {
-        [IFX_DSP_GSM_SIGNAL_EQON] = "EQON",
-        [IFX_DSP_GSM_SIGNAL_MONON] = "MONON",
-        [IFX_DSP_GSM_SIGNAL_SCON] = "SCON",
-        [IFX_DSP_GSM_SIGNAL_FCON] = "FCON",
-        [IFX_DSP_GSM_SIGNAL_RXON] = "RXON",
-        [IFX_DSP_GSM_SIGNAL_TXON] = "TXON",
-        [IFX_DSP_GSM_SIGNAL_CODON] = "CODON",
-        [IFX_DSP_GSM_SIGNAL_FRAME] = "FRAME",
-        [IFX_DSP_GSM_SIGNAL_SYSMCU] = "SYSMCU",
-        [IFX_DSP_GSM_SIGNAL_MONON2] = "MONON2",
-        [IFX_DSP_GSM_SIGNAL_TPU14] = "TPU14",
-        [IFX_DSP_GSM_SIGNAL_TPU15] = "TPU15",
-    };
     IfxDspKernel *p = IFX_DSP_KERNEL(obj);
 
     qdev_init_gpio_in_named(DEVICE(obj), dsp_reset_input, "MODULE_RESET", 1);
     qdev_init_gpio_out_named(DEVICE(obj), p->mcu_interrupts, "TOMCU", ARRAY_SIZE(p->mcu_interrupts));
-    for (size_t i = 0; i < IFX_DSP_GSM_SIGNAL_COUNT; i++) {
+    for (size_t i = 0; i < ARRAY_SIZE(p->gsm_inputs); i++) {
         p->gsm_inputs[i] = (DspGsmInput) { p, i };
         qdev_init_gpio_in_named_with_opaque(DEVICE(obj), dsp_handle_gsm_input, &p->gsm_inputs[i],
-            GSM_INPUT_NAMES[i], 1);
+            dsp_gsm_line_names[i], 1);
     }
     qdev_init_gpio_out_named(DEVICE(obj), &p->active_output, "ACTIVE", 1);
 }
@@ -398,13 +363,11 @@ bool ifx_dsp_kernel_realize(IfxDspKernel *p, Error **errp) {
         return false;
     }
 
-    p->ports.mcu_irqs = qemu_allocate_irqs(dsp_latch_mcu_event, p, IFX_DSP_MCU_INT_COUNT);
+    p->ext = dsp_ext_create(OBJECT(p));
     p->runtime = dsp_runtime_create(OBJECT(p), p->cpu, p->config, rom->program_rom, rom->data_rom,
-        p, dsp_notify_activity, dsp_notify_comm, &p->ports, &p->dbg, errp);
-    if (p->runtime == NULL) {
-        qemu_free_irqs(p->ports.mcu_irqs, IFX_DSP_MCU_INT_COUNT);
+        p, dsp_notify_activity, dsp_notify_comm, p->ext, &p->ports, &p->dbg, errp);
+    if (p->runtime == NULL)
         return false;
-    }
 
     p->sync_timer = timer_new_full(NULL, QEMU_CLOCK_VIRTUAL, SCALE_NS, QEMU_TIMER_ATTR_EXACT, dsp_sync_timer, p);
     p->sync_time_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
@@ -427,7 +390,8 @@ static void dsp_unrealize(DeviceState *dev) {
 
     dsp_runtime_destroy(p->runtime);
     p->runtime = NULL;
-    qemu_free_irqs(p->ports.mcu_irqs, IFX_DSP_MCU_INT_COUNT);
+    object_unparent(OBJECT(p->ext));
+    p->ext = NULL;
 }
 
 static void dsp_class_init(ObjectClass *klass, const void *_data) {

@@ -4370,6 +4370,7 @@ if have_system
     'ifx-dsp-peripheral': {
       'sources': files(
         'hw/core/qdev-fw.c',
+        'hw/core/split-irq.c',
         'hw/core/sysbus.c',
         'hw/gsm/kasumi.c',
         'hw/ifx/dsp/tests/peripheral.c',
