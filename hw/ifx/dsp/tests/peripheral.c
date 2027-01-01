@@ -189,6 +189,22 @@ void hw_error(const char *format, ...) {
     abort();
 }
 
+/* These devices use dsp_core_map_region(). No sysbus address space
+ * exists in this fixture. Catch any attempt to map into one. */
+void memory_region_add_subregion(MemoryRegion *mr, hwaddr offset,
+                                 MemoryRegion *subregion) {
+    g_assert_not_reached();
+}
+
+void memory_region_add_subregion_overlap(MemoryRegion *mr, hwaddr offset,
+                                         MemoryRegion *subregion, int priority) {
+    g_assert_not_reached();
+}
+
+void memory_region_del_subregion(MemoryRegion *mr, MemoryRegion *subregion) {
+    g_assert_not_reached();
+}
+
 void memory_region_init(MemoryRegion *mr, Object *_owner, const char *name, uint64_t size) {
     *mr = (MemoryRegion) { .name = name, .size = int128_make64(size) };
     QTAILQ_INIT(&mr->subregions);

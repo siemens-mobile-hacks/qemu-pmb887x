@@ -3848,9 +3848,6 @@ host_unit_tests = {
   'fifo': {
     'sources': files('tests/unit/test-fifo.c'),
   },
-  'pcm-out': {
-    'sources': files('tests/unit/test-pcm-out.c', 'hw/audio/pcm-out.c'),
-  },
 }
 
 if have_system
@@ -4184,6 +4181,10 @@ common_ss.add(hwcore)
 
 if have_system
   host_unit_tests += {
+    'pcm-out': {
+      'sources': files('tests/unit/test-pcm-out.c', 'hw/audio/pcm-out.c'),
+      'dependencies': [migration],
+    },
     'uart-bus': {
       'sources': files(
         'tests/unit/test-uart-bus.c',
@@ -4194,7 +4195,7 @@ if have_system
         'hw/core/pinmux.c',
         'hw/core/split-irq.c',
       ),
-      'dependencies': [qom, io, chardev, hwcore],
+      'dependencies': [qom, io, chardev, hwcore, migration],
     },
     'bt-classic': {
       'sources': files('tests/unit/test-bt-classic.c', 'hw/bluetooth/bt-classic.c'),
@@ -4217,7 +4218,7 @@ if have_system
         'hw/usb/slave-cdc-acm.c',
         'hw/usb/slave-pl2303.c',
       ),
-      'dependencies': [qom, io, chardev, hwcore],
+      'dependencies': [qom, io, chardev, hwcore, migration],
     },
     'qdev': {
       'sources': files('tests/unit/test-qdev.c', 'hw/core/split-irq.c'),
@@ -4371,6 +4372,7 @@ if have_system
         'hw/core/pinmux.c',
         'hw/core/split-irq.c',
         'hw/i2c/core.c',
+        'hw/i2c/target-bitbang.c',
         'hw/ssi/three-wire-serial.c',
         'hw/timer/pwm-bus.c',
       ),
@@ -4378,6 +4380,7 @@ if have_system
     },
     'ifx-dsp-peripheral': {
       'sources': files(
+        'hw/core/fw-path-provider.c',
         'hw/core/qdev-fw.c',
         'hw/core/split-irq.c',
         'hw/core/sysbus.c',

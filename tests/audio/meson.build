@@ -21,7 +21,7 @@ endif
 test_audio = executable('test-audio',
     build_by_default: get_option('tests').allowed(),
     sources: [files('test-audio.c', 'audio-stubs.c', '../../hw/audio/pcm-out.c'), dbus_display1],
-    dependencies: [audio, qemuutil, modinfo_dep, gio, spice, sdl])
+    dependencies: [audio, qemuutil, migration, modinfo_dep, gio, spice, sdl])
 
 test('audio-burst', test_audio, suite: ['unit'],
      args: ['-a', 'none,out.voices=1,out.frequency=44100', '-p', '/audio/out/burst'])
