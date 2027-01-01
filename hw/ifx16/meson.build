@@ -5,6 +5,7 @@ c166_ss.add(when: 'CONFIG_C166_SOC', if_true: files(
   'ebu/ebu.c', 'ebu/regs.c',
   'gpt/gpt.c', 'gpt/regs.c',
   'i2c/i2c.c', 'i2c/regs.c',
+  'intr-ext/intr-ext.c', 'intr-ext/regs.c',
   'itc/itc.c', 'itc/regs.c',
   'pec/pec-v1.c', 'pec/pec-v2.c', 'pec/regs-v1.c', 'pec/regs-v2.c', 'pec/transfer.c',
   'port/port.c', 'port/regs.c',

@@ -10,12 +10,10 @@
 #include "dsp-kernel.h"
 #include "dsp-rom.h"
 #include "hw/ifx/dsp/config.h"
-#include "hw/ifx/mod-regs.h"
 
 #define DSP_SYNC_PERIOD_NS  (100 * SCALE_US)
 #define DSP_RESET_START_CYCLES  512
 #define DSP_RUN_CYCLES      16384
-#define DSP_ID_BASE 0xF022C000
 
 static void dsp_update_active_output(IfxDspKernel *p) {
     bool active = dsp_core_is_running(p->core) && !dsp_core_is_idle(p->core);
@@ -71,6 +69,9 @@ static void dsp_arm_sync_timer(IfxDspKernel *p) {
 }
 
 static void dsp_sync(IfxDspKernel *p) {
+    /* The program of the DSP reaches the registers of the MCU side. */
+    if (p->syncing)
+        return;
     dsp_account_time(p);
     if (!p->vm_running || p->clocks.core_hz == 0)
         return;
@@ -338,7 +339,6 @@ static const Property dsp_properties[] = {
 bool ifx_dsp_kernel_realize(IfxDspKernel *p, Error **errp) {
     const IfxDspRom *rom;
 
-    g_assert((p->module_id & ~MOD_ID_REV) == DSP_ID_BASE);
     p->config = ifx_dsp_config_find(p->hardware_version);
     if (p->config == NULL) {
         error_setg(errp, "DSP hardware version %04X is not supported", p->hardware_version);

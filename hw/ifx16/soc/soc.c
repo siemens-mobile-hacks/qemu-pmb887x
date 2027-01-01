@@ -63,7 +63,6 @@ struct C166Soc {
     MemoryRegion code_sram_above_rom_block;
     MemoryRegion code_sram_wrapped;
     MemoryRegion *xbus_modules;
-    MemoryRegion xbus_ram;
     MemoryRegion *constants;
     DebugChannel dbg;
 };
@@ -238,6 +237,10 @@ static void soc_create_modules(C166Soc *soc) {
             qdev_prop_set_uint32(dev, "module-id", module->id);
         if (object_property_find(OBJECT(dev), "module-width"))
             qdev_prop_set_uint32(dev, "module-width", module->width);
+        if (object_property_find(OBJECT(dev), "hardware-version")) {
+            qdev_prop_set_uint16(dev, "hardware-version", chip->dsp_hardware_version);
+            qdev_prop_set_uint16(dev, "default-rom-version", chip->dsp_rom_version);
+        }
     }
     for (size_t i = 0; i < chip->properties_count; i++) {
         const IfxProperty *property = &chip->properties[i];
@@ -276,13 +279,17 @@ static void soc_connect_clocks(C166Soc *soc) {
     soc_update_cpu_clock(soc, ClockUpdate);
 }
 
+static DeviceState *soc_get_wire_device(C166Soc *soc, const char *name) {
+    return strcmp(name, "CPU") == 0 ? DEVICE(soc->cpu) : soc_get_module(soc, name);
+}
+
 static void soc_connect_wires(C166Soc *soc) {
     const C166Chip *chip = C166_SOC_GET_CLASS(soc)->chip;
 
     for (size_t i = 0; i < chip->wires_count; i++) {
         const IfxWire *wire = &chip->wires[i];
 
-        ifx_wiring_connect(wire, soc_get_module(soc, wire->out_device), soc_get_module(soc, wire->in_device));
+        ifx_wiring_connect(wire, soc_get_wire_device(soc, wire->out_device), soc_get_wire_device(soc, wire->in_device));
     }
 }
 
@@ -378,34 +385,14 @@ static MemoryRegion *soc_find_register_space(C166Soc *soc, uint32_t *address) {
     return &soc->cpu->internal;
 }
 
-/* This RAM takes only whole words, a byte write puts the byte into both halves. */
-static void xbus_ram_write(void *opaque, hwaddr offset, uint64_t value, unsigned size) {
-    MemoryRegion *ram = opaque;
-    hwaddr word_offset = offset & ~1;
-    uint16_t word = size == 1 ? (value << 8) | value : value;
-
-    stw_le_p(memory_region_get_ram_ptr(ram) + word_offset, word);
-    memory_region_flush_rom_device(ram, word_offset, sizeof(word));
-}
-
-static const MemoryRegionOps xbus_ram_ops = {
-    .write = xbus_ram_write,
-    .endianness = DEVICE_LITTLE_ENDIAN,
-    .impl.max_access_size = 2,
-};
-
-static bool soc_create_xbus_ram(C166Soc *soc, Error **errp) {
+static void soc_map_xbus_ram(C166Soc *soc) {
     const C166Chip *chip = C166_SOC_GET_CLASS(soc)->chip;
     uint32_t address = chip->xbus_ram_base;
     MemoryRegion *space = soc_find_register_space(soc, &address);
+    MemoryRegion *ram = sysbus_mmio_get_region(SYS_BUS_DEVICE(soc_get_module(soc, chip->xbus_ram_module)), 1);
 
-    if (!memory_region_init_rom_device(&soc->xbus_ram, OBJECT(soc), &xbus_ram_ops, &soc->xbus_ram, "XBUS_RAM",
-            chip->xbus_ram_size, errp)) {
-        return false;
-    }
-    memory_region_add_subregion(space, address, &soc->xbus_ram);
-    object_property_set_link(OBJECT(soc->cpu), "xbus-ram", OBJECT(&soc->xbus_ram), &error_abort);
-    return true;
+    memory_region_add_subregion(space, address, ram);
+    object_property_set_link(OBJECT(soc->cpu), "xbus-ram", OBJECT(ram), &error_abort);
 }
 
 static uint64_t constant_read(void *opaque, hwaddr _offset, unsigned _size) {
@@ -436,6 +423,8 @@ static void soc_create_constants(C166Soc *soc) {
         MemoryRegion *space = soc_find_register_space(soc, &address);
 
         memory_region_init_io(&soc->constants[i], OBJECT(soc), &constant_ops, (void *) constant, constant->name, 2);
+        /* An access to another register can run a DSP that reads this one. */
+        soc->constants[i].disable_reentrancy_guard = true;
         debug_channel_attach_mr(&soc->dbg, &soc->constants[i], constant->address);
         memory_region_add_subregion_overlap(space, address, &soc->constants[i], IFX16_REGISTER_PRIORITY + 1);
     }
@@ -545,8 +534,8 @@ static void soc_realize(DeviceState *dev, Error **errp) {
     soc_create_xbus_modules(soc);
     if (!soc_create_memory(soc, errp))
         return;
-    if (C166_SOC_GET_CLASS(soc)->chip->xbus_ram_size && !soc_create_xbus_ram(soc, errp))
-        return;
+    if (C166_SOC_GET_CLASS(soc)->chip->xbus_ram_module)
+        soc_map_xbus_ram(soc);
     if (!qdev_realize(DEVICE(cpu), NULL, errp))
         return;
 

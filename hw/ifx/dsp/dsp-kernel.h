@@ -7,6 +7,8 @@
 #include "qemu/timer.h"
 #include "system/debug-channel.h"
 
+#define DSP_ID_BASE 0xF022C000
+
 #define TYPE_IFX_DSP_KERNEL "ifx-dsp-kernel"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxDspKernel, IFX_DSP_KERNEL)
 

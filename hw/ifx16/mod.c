@@ -128,6 +128,8 @@ void ifx16_map_register(
     window->offset = offset;
     window->clears_other_byte = clears_other_byte;
     memory_region_init_io(&window->region, owner, &window_ops, window, memory_region_name(registers), 2);
+    /* The window has no state, and an access can run a DSP that reaches other registers of the owner. */
+    window->region.disable_reentrancy_guard = true;
     memory_region_add_subregion_overlap(space, addr, &window->region, IFX16_REGISTER_PRIORITY);
 }
 

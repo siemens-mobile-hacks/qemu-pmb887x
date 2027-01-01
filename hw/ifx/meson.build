@@ -73,11 +73,13 @@ system_ss.add(when: 'CONFIG_IFX_DSP', if_true: dsp_peripheral_sources + files(
   'dsp/configs.c',
   'dsp/core.c',
   'dsp/dsp.c',
+  'dsp/dsp-direct.c',
   'dsp/dsp-kernel.c',
   'dsp/dsp-rom.c',
   'dsp/peripheral/regs.c',
   'dsp/peripheral/xbiu.c',
   'dsp/regs.c',
+  'dsp/regs-mcs.c',
 ))
 
 arm_common_ss.add(when: 'CONFIG_PMB887X_SOC', if_true: files(

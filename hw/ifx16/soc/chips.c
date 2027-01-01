@@ -207,6 +207,12 @@ static const C166ChipMmio pmb7850_i2c_mmio[] = {
 
 static const int pmb7850_i2c_irqs[] = { 80 };
 
+static const C166ChipMmio pmb7850_intr_ext_mmio[] = {
+    { 0x0F7A,   0xF1B2 },
+};
+
+static const int pmb7850_intr_ext_irqs[] = { 23, 40, 41 };
+
 static const C166ChipMmio pmb7850_itc_mmio[] = {
     { 0x00A0,   0xF140 },
     { 0x00A2,   0xF142 },
@@ -288,6 +294,16 @@ static const C166ChipMmio pmb7850_itc_mmio[] = {
     { 0x0052,   0xFF9A },
     { 0x0040,   0xFF9C },
     { 0x0042,   0xFF9E },
+};
+
+static const C166ChipMmio pmb7850_mcs_mmio[] = {
+    { 0x0008,   0xEF32 },
+    { 0x000A,   0xEF34 },
+    { 0x000C,   0xEF36 },
+    { 0x0006,   0xEF38 },
+    { 0x0000,   0xEF3A },
+    { 0x0002,   0xEF3C },
+    { 0x0004,   0xEF3E },
 };
 
 static const C166ChipMmio pmb7850_pec_mmio[] = {
@@ -423,7 +439,9 @@ static const C166ChipModule pmb7850_modules[] = {
     { "EBU",        "c166-ebu",             0x0000, 16, "",         pmb7850_ebu_mmio,       ARRAY_SIZE(pmb7850_ebu_mmio),       NULL,                   0 },
     { "GPT",        "c166-gpt",             0x0000, 16, "FGPT",     pmb7850_gpt_mmio,       ARRAY_SIZE(pmb7850_gpt_mmio),       pmb7850_gpt_irqs,       ARRAY_SIZE(pmb7850_gpt_irqs) },
     { "I2C",        "pmb7850-i2c",          0xA300, 16, "OSC",      pmb7850_i2c_mmio,       ARRAY_SIZE(pmb7850_i2c_mmio),       pmb7850_i2c_irqs,       ARRAY_SIZE(pmb7850_i2c_irqs) },
+    { "INTR_EXT",   "c166-intr-ext",        0x0000, 16, "",         pmb7850_intr_ext_mmio,  ARRAY_SIZE(pmb7850_intr_ext_mmio),  pmb7850_intr_ext_irqs,  ARRAY_SIZE(pmb7850_intr_ext_irqs) },
     { "ITC",        "c166-itc",             0x0000, 16, "",         pmb7850_itc_mmio,       ARRAY_SIZE(pmb7850_itc_mmio),       NULL,                   0 },
+    { "MCS",        "ifx-dsp-direct",       0xAA01, 16, "",         pmb7850_mcs_mmio,       ARRAY_SIZE(pmb7850_mcs_mmio),       NULL,                   0 },
     { "PEC",        "c166s-pec",            0x0000, 16, "",         pmb7850_pec_mmio,       ARRAY_SIZE(pmb7850_pec_mmio),       pmb7850_pec_irqs,       ARRAY_SIZE(pmb7850_pec_irqs) },
     { "PORT",       "pmb7850-port",         0x0000, 16, "",         pmb7850_port_mmio,      ARRAY_SIZE(pmb7850_port_mmio),      NULL,                   0 },
     { "SCU",        "c166-scu",             0x6101, 16, "",         pmb7850_scu_mmio,       ARRAY_SIZE(pmb7850_scu_mmio),       pmb7850_scu_irqs,       ARRAY_SIZE(pmb7850_scu_irqs) },
@@ -513,10 +531,36 @@ static const IfxProperty pmb7850_properties[] = {
 };
 
 static const IfxWire pmb7850_wires[] = {
-    { IFX_WIRE_CONNECT, "PORT", "OPEN_DRAIN",   6,  "I2C",      "SDA_OPEN_DRAIN",   0 },
-    { IFX_WIRE_CONNECT, "ASC0", "sysbus-irq",   2,  "SCU",      "EXB",              0 },
-    { IFX_WIRE_CONNECT, "GPT",  "T6OFL",        0,  "CAPCOM1",  "T6OFL",            0 },
-    { IFX_WIRE_CONNECT, "GPT",  "T6OFL",        0,  "CAPCOM2",  "T6OFL",            0 },
+    { IFX_WIRE_CONNECT, "PORT",     "OPEN_DRAIN",       6,  "I2C",      "SDA_OPEN_DRAIN",   0 },
+    { IFX_WIRE_CONNECT, "ASC0",     "sysbus-irq",       2,  "SCU",      "EXB",              0 },
+    { IFX_WIRE_CONNECT, "GPT",      "T6OFL",            0,  "CAPCOM1",  "T6OFL",            0 },
+    { IFX_WIRE_CONNECT, "GPT",      "T6OFL",            0,  "CAPCOM2",  "T6OFL",            0 },
+    { IFX_WIRE_CONNECT, "CGU",      "DSP_RESET",        0,  "MCS",      "MODULE_RESET",     0 },
+    { IFX_WIRE_CONNECT, "TPU",      "EQON",             0,  "MCS",      "EQON",             0 },
+    { IFX_WIRE_CONNECT, "TPU",      "MONON",            0,  "MCS",      "MONON",            0 },
+    { IFX_WIRE_CONNECT, "TPU",      "SCON",             0,  "MCS",      "SCON",             0 },
+    { IFX_WIRE_CONNECT, "TPU",      "FCON",             0,  "MCS",      "FCON",             0 },
+    { IFX_WIRE_CONNECT, "TPU",      "RXON",             0,  "MCS",      "RXON",             0 },
+    { IFX_WIRE_CONNECT, "TPU",      "TXON",             0,  "MCS",      "TXON",             0 },
+    { IFX_WIRE_CONNECT, "TPU",      "CODON",            0,  "MCS",      "CODON",            0 },
+    { IFX_WIRE_CONNECT, "TPU",      "FRAME",            0,  "MCS",      "FRAME",            0 },
+    { IFX_WIRE_CONNECT, "TPU",      "SYSMCU",           0,  "MCS",      "SYSMCU",           0 },
+    { IFX_WIRE_CONNECT, "TPU",      "MONON2",           0,  "MCS",      "MONON2",           0 },
+    { IFX_WIRE_CONNECT, "TPU",      "TPU14",            0,  "MCS",      "TPU14",            0 },
+    { IFX_WIRE_CONNECT, "TPU",      "TPU15",            0,  "MCS",      "TPU15",            0 },
+    { IFX_WIRE_CONNECT, "INTR_EXT", "TO_DSP",           0,  "MCS",      "INT",              0 },
+    { IFX_WIRE_CONNECT, "INTR_EXT", "TO_DSP",           1,  "MCS",      "INT",              1 },
+    { IFX_WIRE_CONNECT, "INTR_EXT", "TO_DSP",           2,  "MCS",      "INT",              2 },
+    { IFX_WIRE_CONNECT, "INTR_EXT", "TO_DSP",           3,  "MCS",      "INT",              3 },
+    { IFX_WIRE_CONNECT, "MCS",      "TOMCU",            0,  "INTR_EXT", "FROM_DSP",         0 },
+    { IFX_WIRE_CONNECT, "MCS",      "TOMCU",            1,  "INTR_EXT", "FROM_DSP",         1 },
+    { IFX_WIRE_CONNECT, "MCS",      "TOMCU",            2,  "INTR_EXT", "FROM_DSP",         2 },
+    { IFX_WIRE_CLOCK,   "CGU",      "FDSP",             0,  "MCS",      "CORE",             0 },
+    { IFX_WIRE_CLOCK,   "CGU",      "FDSP_PERIPHERALS", 0,  "MCS",      "PERIPHERALS",      0 },
+    { IFX_WIRE_CLOCK,   "CGU",      "FAFE",             0,  "MCS",      "AFE",              0 },
+    { IFX_WIRE_CLOCK,   "CGU",      "FBASEBAND",        0,  "MCS",      "BASEBAND",         0 },
+    { IFX_WIRE_LINK,    "MCS",      "cpu",              0,  "CPU",      "",                 0 },
+    { IFX_WIRE_LINK,    "MCS",      "mcu-memory",       0,  "CPU",      "memory",           0 },
 };
 
 const C166Chip pmb7850_chip = {
@@ -542,8 +586,10 @@ const C166Chip pmb7850_chip = {
     .brom_size = sizeof(pmb7850_brom),
     .sram_base = 0x010800,
     .sram_size = 0x3F800,
+    .xbus_ram_module = "MCS",
     .xbus_ram_base = 0xE800,
-    .xbus_ram_size = 0x400,
+    .dsp_hardware_version = 0xA030,
+    .dsp_rom_version = 0x1203,
 };
 
 static const C166ChipMmio pmb7860_asc0_mmio[] = {

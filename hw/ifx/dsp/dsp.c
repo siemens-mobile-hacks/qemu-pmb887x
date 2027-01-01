@@ -315,6 +315,7 @@ static void dsp_realize(DeviceState *dev, Error **errp) {
     IfxDsp *p = IFX_DSP(dev);
     size_t shared_ram_size;
 
+    g_assert((p->kernel.module_id & ~MOD_ID_REV) == DSP_ID_BASE);
     ifx_mod_debug_init(&p->kernel.dbg, dev, &p->regs, &ifx_dsp_debug_regs);
     ifx_clc_guard_mmio(&p->clc, &p->kernel.dbg, &p->regs, 0);
     if (!ifx_dsp_kernel_realize(&p->kernel, errp))

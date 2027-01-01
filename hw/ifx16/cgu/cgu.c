@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "hw/core/irq.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/ifx16/mod.h"
@@ -11,6 +12,8 @@
 #define TYPE_PMB7850_CGU "pmb7850-cgu"
 OBJECT_DECLARE_SIMPLE_TYPE(Pmb7850Cgu, PMB7850_CGU)
 
+#define PLL_MULTIPLIER 6
+
 struct Pmb7850Cgu {
     Ifx16Module parent_obj;
 
@@ -20,13 +23,37 @@ struct Pmb7850Cgu {
     Clock *asc0;
     Clock *capcom;
     Clock *gpt;
+    Clock *dsp_core;
+    Clock *dsp_peripherals;
+    Clock *afe;
+    Clock *baseband;
+    qemu_irq dsp_reset;
     uint16_t core_clk;
     uint16_t mod_clk;
+    uint16_t clk_req;
+    uint16_t dsp_ctrl;
 };
 
 static const uint8_t capcom_dividers[] = { 4, 2, 1 };
 
-/* The PLL is not modelled: the oscillator is the source of all clocks. */
+static void cgu_update_dsp(Pmb7850Cgu *p) {
+    bool is_from_pll = p->core_clk & CGU_CORE_CLK_DSP_PLL;
+    bool is_running = (p->clk_req & CGU_CLK_REQ_DSP) && !(p->dsp_ctrl & CGU_DSP_CTRL_RESET);
+    uint64_t core = CLOCK_PERIOD_FROM_HZ(is_from_pll ? p->xtal * PLL_MULTIPLIER : p->xtal);
+    uint64_t peripherals = core;
+
+    /* Measured on hardware: the divider also slows the peripherals, to two thirds. */
+    if (p->dsp_ctrl & CGU_DSP_CTRL_DIV2) {
+        core *= 2;
+        peripherals = peripherals * 3 / 2;
+    }
+    clock_update(p->dsp_peripherals, peripherals);
+    clock_update(p->afe, p->clk_req & CGU_CLK_REQ_AFE ? peripherals : 0);
+    clock_update(p->baseband, p->clk_req & CGU_CLK_REQ_BASEBAND ? peripherals : 0);
+    clock_update(p->dsp_core, is_running ? core : 0);
+}
+
+/* The PLL is modelled only for the DSP: the oscillator is the source of all other clocks. */
 static void cgu_update(Pmb7850Cgu *p) {
     uint64_t period = CLOCK_PERIOD_FROM_HZ(p->xtal);
     uint32_t core_divider = (p->core_clk & CGU_CORE_CLK_DIV) >> CGU_CORE_CLK_DIV_SHIFT;
@@ -43,6 +70,7 @@ static void cgu_update(Pmb7850Cgu *p) {
     clock_update(p->core, core_divider ? period * 2 : period);
     clock_update(p->asc0, p->mod_clk & CGU_MOD_CLK_ASC0 ? period : period * 2);
     clock_update(p->gpt, p->mod_clk & CGU_MOD_CLK_GPT ? period : period * 4);
+    cgu_update_dsp(p);
 }
 
 static uint32_t cgu_read(Ifx16Module *module, uint32_t offset) {
@@ -53,8 +81,19 @@ static uint32_t cgu_read(Ifx16Module *module, uint32_t offset) {
             return p->core_clk;
         case CGU_MOD_CLK:
             return p->mod_clk;
+        case CGU_CLK_REQ:
+        case CGU_CLK_STAT:
+            return p->clk_req;
+        case CGU_DSP_CTRL:
+            return p->dsp_ctrl;
     }
     return 0;
+}
+
+static void cgu_write_dsp_ctrl(Pmb7850Cgu *p, uint16_t value) {
+    p->dsp_ctrl = value;
+    cgu_update(p);
+    qemu_set_irq(p->dsp_reset, (value & CGU_DSP_CTRL_RESET) != 0);
 }
 
 static void cgu_write(Ifx16Module *module, uint32_t offset, uint32_t value) {
@@ -67,6 +106,12 @@ static void cgu_write(Ifx16Module *module, uint32_t offset, uint32_t value) {
         case CGU_MOD_CLK:
             p->mod_clk = value;
             break;
+        case CGU_CLK_REQ:
+            p->clk_req = value;
+            break;
+        case CGU_DSP_CTRL:
+            cgu_write_dsp_ctrl(p, value);
+            return;
         default:
             return;
     }
@@ -78,6 +123,8 @@ static void cgu_reset_hold(Object *obj, ResetType _type) {
 
     p->core_clk = 0;
     p->mod_clk = 0;
+    p->clk_req = CGU_CLK_REQ_DSP;
+    p->dsp_ctrl = 0;
     cgu_update(p);
 }
 
@@ -90,19 +137,30 @@ static void cgu_init(Object *obj) {
     p->asc0 = qdev_init_clock_out(dev, "FASC0");
     p->capcom = qdev_init_clock_out(dev, "FCAPCOM");
     p->gpt = qdev_init_clock_out(dev, "FGPT");
+    p->dsp_core = qdev_init_clock_out(dev, "FDSP");
+    p->dsp_peripherals = qdev_init_clock_out(dev, "FDSP_PERIPHERALS");
+    p->afe = qdev_init_clock_out(dev, "FAFE");
+    p->baseband = qdev_init_clock_out(dev, "FBASEBAND");
+    qdev_init_gpio_out_named(dev, &p->dsp_reset, "DSP_RESET", 1);
 }
 
 static const VMStateDescription vmstate_cgu = {
     .name = TYPE_PMB7850_CGU,
-    .version_id = 2,
-    .minimum_version_id = 2,
+    .version_id = 3,
+    .minimum_version_id = 3,
     .fields = (const VMStateField[]) {
         VMSTATE_CLOCK(core, Pmb7850Cgu),
         VMSTATE_CLOCK(asc0, Pmb7850Cgu),
         VMSTATE_CLOCK(capcom, Pmb7850Cgu),
         VMSTATE_CLOCK(gpt, Pmb7850Cgu),
+        VMSTATE_CLOCK(dsp_core, Pmb7850Cgu),
+        VMSTATE_CLOCK(dsp_peripherals, Pmb7850Cgu),
+        VMSTATE_CLOCK(afe, Pmb7850Cgu),
+        VMSTATE_CLOCK(baseband, Pmb7850Cgu),
         VMSTATE_UINT16(core_clk, Pmb7850Cgu),
         VMSTATE_UINT16(mod_clk, Pmb7850Cgu),
+        VMSTATE_UINT16(clk_req, Pmb7850Cgu),
+        VMSTATE_UINT16(dsp_ctrl, Pmb7850Cgu),
         VMSTATE_END_OF_LIST()
     }
 };
