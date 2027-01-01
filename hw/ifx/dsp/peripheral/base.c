@@ -33,6 +33,11 @@ size_t dsp_peripheral_take_cycles(DspPeripheral *peripheral) {
     return cycles - taken_cycles;
 }
 
+void dsp_peripheral_set_timer(QEMUTimer *timer, int64_t expire_ns) {
+    if (!timer_pending(timer) || timer_expire_time_ns(timer) != expire_ns)
+        timer_mod_ns(timer, expire_ns);
+}
+
 static void dsp_peripheral_arm(DspPeripheral *peripheral, QEMUTimer *timer, size_t cycles) {
     if (cycles == SIZE_MAX || !clock_is_enabled(peripheral->clock)) {
         if (timer_pending(timer))
@@ -43,8 +48,7 @@ static void dsp_peripheral_arm(DspPeripheral *peripheral, QEMUTimer *timer, size
     int64_t expire_ns = peripheral->base_ns +
         clock_ticks_to_ns(peripheral->clock, peripheral->taken_cycles + MAX(cycles, 1));
 
-    if (!timer_pending(timer) || timer_expire_time_ns(timer) != expire_ns)
-        timer_mod_ns(timer, expire_ns);
+    dsp_peripheral_set_timer(timer, expire_ns);
 }
 
 void dsp_peripheral_arm_event(DspPeripheral *peripheral, size_t cycles) {

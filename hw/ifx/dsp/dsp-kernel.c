@@ -406,7 +406,7 @@ bool ifx_dsp_kernel_realize(IfxDspKernel *p, Error **errp) {
         return false;
     }
 
-    p->sync_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, dsp_sync_timer, p);
+    p->sync_timer = timer_new_full(NULL, QEMU_CLOCK_VIRTUAL, SCALE_NS, QEMU_TIMER_ATTR_EXACT, dsp_sync_timer, p);
     p->sync_time_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
     p->vmstate = qdev_add_vm_change_state_handler(DEVICE(p), dsp_vm_state_change, NULL, p);

@@ -67,6 +67,7 @@ size_t dsp_peripheral_take_cycles(DspPeripheral *peripheral);
 /* The timers count from the last dsp_peripheral_take_cycles(); SIZE_MAX stops them. */
 void dsp_peripheral_arm_event(DspPeripheral *peripheral, size_t cycles);
 void dsp_peripheral_arm_background(DspPeripheral *peripheral, size_t cycles);
+void dsp_peripheral_set_timer(QEMUTimer *timer, int64_t expire_ns);
 /* After the position of the DSP was set. */
 void dsp_peripheral_restart_time(DspPeripheral *peripheral);
 void dsp_peripheral_debug_io(DspPeripheral *peripheral, uint16_t offset, uint16_t value, bool is_write);
@@ -79,7 +80,7 @@ void afe_set_buses(
     AudioInputBus *mic2_bus
 );
 
-void baseband_connect(DeviceState *dev, DeviceState *interrupt, IQBus *iq_bus);
+void baseband_set_iq_bus(DeviceState *dev, IQBus *iq_bus);
 void baseband_set_signal(DeviceState *dev, IfxDspGsmSignal signal, bool level);
 
 uint16_t chdec_external_read(DeviceState *dev);
@@ -98,7 +99,6 @@ void dsp_i2s_set_port(DeviceState *dev, const DspI2sPort *port);
 
 uint8_t dsp_int_get_lines(DeviceState *dev);
 uint16_t dsp_int_get_flags(DeviceState *dev, size_t group);
-uint16_t dsp_int_get_pending_flags(DeviceState *dev, size_t group);
 void dsp_int_set_flags(DeviceState *dev, size_t group, uint16_t flags);
 
 uint16_t mcs_get_flags(DeviceState *dev);

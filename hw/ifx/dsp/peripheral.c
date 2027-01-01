@@ -261,7 +261,7 @@ static void dsp_bus_connect_peripheral(DspBus *bus, IfxDspPeripheralType type, D
             break;
 
         case IFX_DSP_PERIPHERAL_BASEBAND:
-            baseband_connect(dev, bus->interrupt, bus->ports.iq);
+            baseband_set_iq_bus(dev, bus->ports.iq);
             bus->baseband = dev;
             break;
 
@@ -408,7 +408,6 @@ DeviceState *dsp_bus_get_peripheral(const DspBus *bus, IfxDspPeripheralType type
 }
 
 void dsp_bus_reset(DspBus *bus) {
-    qatomic_set(&bus->gsm_signals, 0);
     for (size_t i = 0; i < bus->peripheral_count; i++)
         device_cold_reset(DEVICE(bus->peripherals[i]));
 }

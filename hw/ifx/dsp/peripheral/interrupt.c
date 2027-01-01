@@ -161,13 +161,6 @@ uint16_t dsp_int_get_flags(DeviceState *dev, size_t group) {
     return qatomic_read(&p->flags[group]);
 }
 
-uint16_t dsp_int_get_pending_flags(DeviceState *dev, size_t group) {
-    IfxDspInt *p = IFX_DSP_INT(dev);
-
-    g_assert(group < p->layout->group_count);
-    return qatomic_read(&p->flags[group]) & qatomic_read(&p->enable[group]);
-}
-
 void dsp_int_set_flags(DeviceState *dev, size_t group, uint16_t flags) {
     IfxDspInt *p = IFX_DSP_INT(dev);
 
