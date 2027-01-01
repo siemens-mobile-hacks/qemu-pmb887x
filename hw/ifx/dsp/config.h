@@ -45,8 +45,6 @@ struct IfxDspWaitRegion {
 struct IfxDspConfig {
     const char *name;
     uint16_t hardware_version;
-    uint16_t page_field_mask;
-    uint8_t program_page_shift;
     uint16_t program_rom_base;
     uint16_t program_bank_base;
     size_t program_bank_count;

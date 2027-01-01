@@ -8,6 +8,7 @@
 #define DSP_OUTPUT_MASK     (TEAK_DSP_DSPOUT_DSPOUT0 | TEAK_DSP_DSPOUT_DSPOUT1 | TEAK_DSP_DSPOUT_DSPOUT2)
 #define DSP_INPUT_COUNT     2
 #define DSP_OUTPUT_COUNT    3
+#define DSP_PAGE_LINE_COUNT 4
 
 typedef struct IfxDspControl IfxDspControl;
 
@@ -18,6 +19,8 @@ struct IfxDspControl {
     uint16_t inputs;
     uint16_t outputs;
     qemu_irq output_irqs[DSP_OUTPUT_COUNT];
+    qemu_irq page_lines[DSP_PAGE_LINE_COUNT];
+    qemu_irq disable;
 };
 
 #define TYPE_IFX_DSP_CONTROL    "ifx-dsp-control"
@@ -38,14 +41,21 @@ static void control_set_outputs(IfxDspControl *p, uint16_t outputs) {
             qemu_set_irq(p->output_irqs[i], (outputs & BIT(i)) != 0);
 }
 
+static void control_set_page(IfxDspControl *p, uint16_t page) {
+    uint16_t changed = page ^ p->page;
+
+    p->page = page;
+    for (size_t i = 0; i < ARRAY_SIZE(p->page_lines); i++)
+        if ((changed & BIT(i)) != 0)
+            qemu_set_irq(p->page_lines[i], (page & BIT(i)) != 0);
+}
+
 static void control_reset(DeviceState *dev) {
     IfxDspControl *p = IFX_DSP_CONTROL(dev);
 
     p->debug = 0;
-    p->page = 0;
+    control_set_page(p, 0);
     control_set_outputs(p, 0);
-    dsp_core_set_page(p->peripheral.core, 0);
-    dsp_core_set_core_disabled(p->peripheral.core, false);
 }
 
 static uint64_t control_read(void *opaque, hwaddr address, unsigned _size) {
@@ -80,7 +90,7 @@ static void control_write(void *opaque, hwaddr address, uint64_t value, unsigned
 
     switch (offset) {
         case TEAK_DSP_CTRL:
-            dsp_core_set_core_disabled(p->peripheral.core, true);
+            qemu_irq_pulse(p->disable);
             break;
 
         case TEAK_DSP_DSPOUT:
@@ -88,8 +98,7 @@ static void control_write(void *opaque, hwaddr address, uint64_t value, unsigned
             break;
 
         case TEAK_DSP_PAGE:
-            p->page = value;
-            dsp_core_set_page(p->peripheral.core, value);
+            control_set_page(p, value);
             break;
     }
 
@@ -136,7 +145,7 @@ static void control_v3_write(void *opaque, hwaddr address, uint64_t value, unsig
 
         case TEAK_DSPv3_CTRL:
             if ((value & TEAK_DSPv3_CTRL_DSPDIS) != 0)
-                dsp_core_set_core_disabled(p->peripheral.core, true);
+                qemu_irq_pulse(p->disable);
             break;
     }
 
@@ -158,6 +167,8 @@ static void control_init(Object *obj) {
 
     qdev_init_gpio_in_named(DEVICE(obj), control_handle_input, "DSPIN", DSP_INPUT_COUNT);
     qdev_init_gpio_out_named(DEVICE(obj), p->output_irqs, "DSPOUT", ARRAY_SIZE(p->output_irqs));
+    qdev_init_gpio_out_named(DEVICE(obj), p->page_lines, "PAGE", ARRAY_SIZE(p->page_lines));
+    qdev_init_gpio_out_named(DEVICE(obj), &p->disable, "DISABLE", 1);
 }
 
 static void control_class_init(ObjectClass *klass, const void *_data) {

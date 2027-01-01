@@ -34,7 +34,5 @@ void dsp_core_shared_write_bytes(IfxDspCore *core, size_t offset, uint64_t value
 /* For the peripherals. */
 uint16_t dsp_core_ram_read(IfxDspCore *core, uint16_t address);
 void dsp_core_ram_write(IfxDspCore *core, uint16_t address, uint16_t value);
-void dsp_core_set_page(IfxDspCore *core, uint16_t page);
-void dsp_core_set_core_disabled(IfxDspCore *core, bool disabled);
 
 #endif

@@ -31,6 +31,7 @@
 #define TEST_TIMER1_BASE    0x1090
 #define TEST_TIMER2_BASE    0x10A0
 #define TEST_CORE_INTERRUPT_COUNT   3
+#define TEST_PAGE_LINE_COUNT    4
 #define TEST_AFE_DAC_RING_OFFSET    0x40
 #define TEST_I2S_RX_RAM_BASE    (TEAK_I2S_RWADDR_RDADDR + 1U)
 
@@ -108,7 +109,7 @@ struct TestHost {
     IfxDspExt *ext;
     uint8_t core_lines;
     uint16_t page;
-    bool core_disabled;
+    size_t disable_count;
     uint16_t data[128];
     uint32_t i2s_sample_rate_hz;
     unsigned i2s_channels;
@@ -127,14 +128,6 @@ DEBUG_CHANNEL_INFO(test_dsp_info, .name = "dsp")
 
 static DebugChannel test_dsp_dbg;
 static const uint32_t test_core_pc;
-
-void dsp_core_set_page(IfxDspCore *core, uint16_t page) {
-    ((TestHost *) core)->page = page;
-}
-
-void dsp_core_set_core_disabled(IfxDspCore *core, bool disabled) {
-    ((TestHost *) core)->core_disabled = disabled;
-}
 
 static void test_stop_core(void *_opaque) {
 }
@@ -243,6 +236,16 @@ static void test_core_interrupt(void *opaque, int line, int level) {
     host->core_lines = deposit32(host->core_lines, line, 1, level != 0);
 }
 
+static void test_core_disable(void *opaque, int _n, int level) {
+    TestHost *host = opaque;
+    host->disable_count += level != 0;
+}
+
+static void test_core_page(void *opaque, int line, int level) {
+    TestHost *host = opaque;
+    host->page = deposit32(host->page, line, 1, level != 0);
+}
+
 static void test_i2s_configure(TestHost *host, bool transmit, const I2SFormat *format) {
     host->i2s_sample_rate_hz = format->sample_rate_hz;
     host->i2s_channels = format->channels;
@@ -317,6 +320,11 @@ static DspBus *test_bus_create(TestHost *host) {
         { IFX_WIRE_CONNECT, "INT",  "CORE",       0, "CORE", "INT",         0 },
         { IFX_WIRE_CONNECT, "INT",  "CORE",       1, "CORE", "INT",         1 },
         { IFX_WIRE_CONNECT, "INT",  "CORE",       2, "CORE", "INT",         2 },
+        { IFX_WIRE_CONNECT, "DSP",  "DISABLE",    0, "CORE", "DISABLE",     0 },
+        { IFX_WIRE_CONNECT, "DSP",  "PAGE",       0, "CORE", "PAGE",        0 },
+        { IFX_WIRE_CONNECT, "DSP",  "PAGE",       1, "CORE", "PAGE",        1 },
+        { IFX_WIRE_CONNECT, "DSP",  "PAGE",       2, "CORE", "PAGE",        2 },
+        { IFX_WIRE_CONNECT, "DSP",  "PAGE",       3, "CORE", "PAGE",        3 },
         { IFX_WIRE_CONNECT, "AFE",  "RX",         0, "INT",  "FINTB0_RISE", TEAK_INT_FINTB0_VBRX_SHIFT },
         { IFX_WIRE_CONNECT, "AFE",  "TX",         0, "INT",  "FINTB0_RISE", TEAK_INT_FINTB0_VBTX_SHIFT },
         { IFX_WIRE_CONNECT, "I2S1", "RX",         0, "INT",  "FINTB0_RISE", TEAK_INT_FINTB0_I2S1RX_SHIFT },
@@ -354,6 +362,8 @@ static DspBus *test_bus_create(TestHost *host) {
     host->core = qdev_new(TYPE_TEST_DEVICE);
     object_property_add_child(object_get_root(), core_name, OBJECT(host->core));
     qdev_init_gpio_in_named_with_opaque(host->core, test_core_interrupt, host, "INT", TEST_CORE_INTERRUPT_COUNT);
+    qdev_init_gpio_in_named_with_opaque(host->core, test_core_disable, host, "DISABLE", 1);
+    qdev_init_gpio_in_named_with_opaque(host->core, test_core_page, host, "PAGE", TEST_PAGE_LINE_COUNT);
 
     host->dsp = qdev_new(TYPE_TEST_DEVICE);
     object_property_add_child(object_get_root(), dsp_name, OBJECT(host->dsp));
@@ -407,19 +417,20 @@ static void test_timer_clock(void) {
 }
 
 static void test_control(void) {
-    TestHost host = { .page = UINT16_MAX };
+    TestHost host = {};
     DspBus *bus = test_bus_create(&host);
 
     dsp_bus_reset(bus);
-    g_assert_cmphex(host.page, ==, 0);
-    g_assert_false(host.core_disabled);
+    g_assert_cmpuint(host.disable_count, ==, 0);
     g_assert_cmphex(dsp_bus_read(bus, TEST_DSP_BASE), ==, 0xE101);
     g_assert_cmphex(dsp_bus_read(bus, TEST_DSP_BASE + 2), ==, 0);
     dsp_bus_write(bus, TEST_DSP_BASE + 1, 0);
-    g_assert_true(host.core_disabled);
+    g_assert_cmpuint(host.disable_count, ==, 1);
     dsp_bus_write(bus, TEST_DSP_BASE + 3, 5);
     g_assert_cmphex(host.page, ==, 5);
     g_assert_cmphex(dsp_bus_read(bus, TEST_DSP_BASE + 3), ==, 5);
+    dsp_bus_reset(bus);
+    g_assert_cmphex(host.page, ==, 0);
     test_bus_destroy(&host, bus);
 }
 

@@ -13,6 +13,7 @@
 #define DSP_PROGRAM_ROM_ENTRY_OFFSET    2
 #define DSP_MAX_NARROW_RAM_COUNT    2
 #define DSP_CORE_INTERRUPT_COUNT    3
+#define DSP_CORE_PAGE_BITS  2
 #define DSP_WORD_BITS   16
 
 typedef struct DspNarrowRam DspNarrowRam;
@@ -37,8 +38,8 @@ struct IfxDspCore {
     uint16_t *data_banks;
     DspNarrowRam narrow_rams[DSP_MAX_NARROW_RAM_COUNT];
     size_t narrow_ram_count;
-    size_t active_program_bank;
-    size_t active_data_bank;
+    uint8_t program_page;
+    uint8_t data_page;
     bool idle;
     bool halted;
     bool core_disabled;
@@ -57,21 +58,6 @@ void dsp_core_wake(IfxDspCore *core) {
     qatomic_set(&core->idle, false);
 }
 
-static void dsp_core_map_program_bank(IfxDspCore *core, size_t bank) {
-    const IfxDspConfig *config = core->config;
-
-    if (core->active_program_bank == bank)
-        return;
-
-    if (bank >= config->program_bank_count) {
-        DEBUG_LOG(&core->dbg, "unknown program ROM bank: dsp=%s bank=%zu count=%zu\n", config->name, bank, config->program_bank_count);
-        return;
-    }
-
-    teak_cpu_set_program_bank(core->cpu, bank);
-    core->active_program_bank = bank;
-}
-
 static const uint16_t *dsp_core_data_bank(const IfxDspCore *core, size_t bank) {
     const IfxDspConfig *config = core->config;
     return core->data_banks + bank * config->data_bank_size;
@@ -83,42 +69,45 @@ static bool dsp_core_is_data_bank(const IfxDspCore *core, uint16_t address) {
 }
 
 static uint16_t dsp_core_data_bank_read(const IfxDspCore *core, uint16_t address) {
-    const uint16_t *bank = dsp_core_data_bank(core, core->active_data_bank);
+    const uint16_t *bank = dsp_core_data_bank(core, core->data_page);
     return bank[address - core->config->data_bank_base];
 }
 
-static void dsp_core_map_data_bank(IfxDspCore *core, size_t bank) {
+static void dsp_core_map_data_bank(IfxDspCore *core) {
     const IfxDspConfig *config = core->config;
-
-    if (core->active_data_bank == bank)
-        return;
-
-    if (bank >= config->data_bank_count) {
-        DEBUG_LOG(&core->dbg, "unknown data ROM bank: dsp=%s bank=%zu count=%zu\n", config->name, bank, config->data_bank_count);
-        return;
-    }
 
     teak_cpu_map_data_read(core->cpu, config->data_bank_base, config->data_bank_size,
-        dsp_core_data_bank(core, bank));
-    core->active_data_bank = bank;
+        dsp_core_data_bank(core, core->data_page));
 }
 
-void dsp_core_set_page(IfxDspCore *core, uint16_t page) {
-    const IfxDspConfig *config = core->config;
-    uint16_t program_page_mask = (config->page_field_mask << config->program_page_shift);
-    uint16_t page_mask = (program_page_mask | config->page_field_mask);
+static void dsp_core_handle_program_page(void *opaque, int bit, int level) {
+    IfxDspCore *core = opaque;
+    uint8_t page = deposit32(core->program_page, bit, 1, level != 0);
 
-    if ((page & ~page_mask) != 0)
-        DEBUG_LOG(&core->dbg, "unknown DSP page bits: dsp=%s value=%04X unknown=%04X\n", config->name, page, (page & ~page_mask));
-
-    dsp_core_map_program_bank(core, (page >> config->program_page_shift) & config->page_field_mask);
-    dsp_core_map_data_bank(core, (page & config->page_field_mask));
+    if (page == core->program_page)
+        return;
+    core->program_page = page;
+    teak_cpu_set_program_bank(core->cpu, page);
 }
 
-void dsp_core_set_core_disabled(IfxDspCore *core, bool disabled) {
-    qatomic_set(&core->core_disabled, disabled);
-    if (disabled)
-        teak_cpu_request_exit(core->cpu);
+static void dsp_core_handle_data_page(void *opaque, int bit, int level) {
+    IfxDspCore *core = opaque;
+    uint8_t page = deposit32(core->data_page, bit, 1, level != 0);
+
+    if (page == core->data_page)
+        return;
+    g_assert(page < core->config->data_bank_count);
+    core->data_page = page;
+    dsp_core_map_data_bank(core);
+}
+
+static void dsp_core_handle_disable(void *opaque, int _n, int level) {
+    IfxDspCore *core = opaque;
+
+    if (!level)
+        return;
+    qatomic_set(&core->core_disabled, true);
+    teak_cpu_request_exit(core->cpu);
 }
 
 static void dsp_core_handle_interrupt(void *opaque, int line, int level) {
@@ -211,6 +200,7 @@ static void dsp_core_map_data(IfxDspCore *core) {
 
     teak_cpu_map_data_read(core->cpu, 0, config->shared_base, core->data);
     teak_cpu_map_data_read(core->cpu, high_base, high_words, core->data + high_base);
+    dsp_core_map_data_bank(core);
     teak_cpu_map_data_write(core->cpu, 0, config->data_rom_base, core->data);
     teak_cpu_map_data_write(core->cpu, high_base, high_words, core->data + high_base);
 }
@@ -285,8 +275,6 @@ IfxDspCore *dsp_core_create(
 
         dsp_core_load_words(core->data_banks + bank * data_bank_words, bank_data, data_bank_words);
     }
-    core->active_program_bank = SIZE_MAX;
-    core->active_data_bank = SIZE_MAX;
     dsp_core_find_narrow_rams(core);
 
     memory = (TeakMemory) {
@@ -322,6 +310,11 @@ IfxDspCore *dsp_core_create(
 
     qdev_init_gpio_in_named_with_opaque(DEVICE(core->cpu), dsp_core_handle_interrupt, core, "INT",
         DSP_CORE_INTERRUPT_COUNT);
+    qdev_init_gpio_in_named_with_opaque(DEVICE(core->cpu), dsp_core_handle_disable, core, "DISABLE", 1);
+    qdev_init_gpio_in_named_with_opaque(DEVICE(core->cpu), dsp_core_handle_program_page, core, "PROGRAM_PAGE",
+        DSP_CORE_PAGE_BITS);
+    qdev_init_gpio_in_named_with_opaque(DEVICE(core->cpu), dsp_core_handle_data_page, core, "DATA_PAGE",
+        DSP_CORE_PAGE_BITS);
     core->bus = dsp_bus_create(config, parent, core, ext, DEVICE(core->cpu), dbg);
 
     dsp_core_reset(core);
