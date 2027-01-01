@@ -6,15 +6,13 @@ static const IfxDspPeripheralConfig dsp_a030_peripherals[] = {
     {
         .name = "INT",
         .type = "ifx-dsp-int-v2",
-        .version = 2,
         .base = 0xE501,
         .size = 0x000D,
         .regs = &ifx_dsp_interruptv2_debug_regs,
     },
     {
         .name = "CIPH",
-        .type = "ifx-dsp-cipher",
-        .version = 2,
+        .type = "ifx-dsp-cipher-v2",
         .base = 0xE520,
         .size = 0x0008,
         .ram_base = 0xE400,
@@ -45,8 +43,7 @@ static const IfxDspPeripheralConfig dsp_a030_peripherals[] = {
     },
     {
         .name = "MOD",
-        .type = "ifx-dsp-modulator",
-        .version = 2,
+        .type = "ifx-dsp-modulator-v2",
         .base = 0xE550,
         .size = 0x0008,
         .ram_base = 0xE200,
@@ -57,7 +54,6 @@ static const IfxDspPeripheralConfig dsp_a030_peripherals[] = {
     {
         .name = "I2S",
         .type = "ifx-dsp-unknown",
-        .version = 2,
         .base = 0xE560,
         .size = 0x0003,
         .regs = &ifx_dsp_i2s_txv2_debug_regs,
@@ -65,7 +61,6 @@ static const IfxDspPeripheralConfig dsp_a030_peripherals[] = {
     {
         .name = "AFE",
         .type = "ifx-dsp-unknown",
-        .version = 3,
         .base = 0xE570,
         .size = 0x0003,
         .regs = &ifx_dsp_afev3_debug_regs,
@@ -73,7 +68,6 @@ static const IfxDspPeripheralConfig dsp_a030_peripherals[] = {
     {
         .name = "BB",
         .type = "ifx-dsp-unknown",
-        .version = 2,
         .base = 0xE581,
         .size = 0x000C,
         .regs = &ifx_dsp_basebandv2_debug_regs,
@@ -95,7 +89,6 @@ static const IfxDspPeripheralConfig dsp_a030_peripherals[] = {
     {
         .name = "DSP",
         .type = "ifx-dsp-control-v3",
-        .version = 3,
         .base = 0xE59F,
         .size = 0x0003,
         .regs = &ifx_dsp_dspv3_debug_regs,
@@ -146,6 +139,11 @@ static const IfxWire dsp_a030_wires[] = {
     { IFX_WIRE_LINK,    "MOD",  "iq-bus",       0,  "EXT",  "IQ_RX",        0 },
 };
 
+static const IfxProperty dsp_a030_properties[] = {
+    { "DSP",    "id",                   "0xA030" },
+    { "TMR1",   "restart-with-enable",  "off" },
+};
+
 static const IfxDspWaitRegion dsp_a030_wait_regions[] = {
     { 0xE000, 0x0200, 1 },
     { 0xE200, 0x0200, 1 },
@@ -154,7 +152,6 @@ static const IfxDspWaitRegion dsp_a030_wait_regions[] = {
 
 static const IfxDspConfig dsp_a030_config = {
     .name = "A030",
-    .hardware_version = 0xA030,
     .program_rom_base = 0x1000,
     .program_bank_base = 0x1000,
     .program_bank_count = 1,
@@ -172,6 +169,8 @@ static const IfxDspConfig dsp_a030_config = {
     .peripheral_count = ARRAY_SIZE(dsp_a030_peripherals),
     .wires = dsp_a030_wires,
     .wire_count = ARRAY_SIZE(dsp_a030_wires),
+    .properties = dsp_a030_properties,
+    .property_count = ARRAY_SIZE(dsp_a030_properties),
     .wait_regions = dsp_a030_wait_regions,
     .wait_region_count = ARRAY_SIZE(dsp_a030_wait_regions),
 };
@@ -225,7 +224,6 @@ static const IfxDspPeripheralConfig dsp_e001_peripherals[] = {
     {
         .name = "AFE",
         .type = "ifx-dsp-afe",
-        .version = 1,
         .base = 0xE670,
         .size = 0x0007,
         .ram_base = 0xEF00,
@@ -253,7 +251,6 @@ static const IfxDspPeripheralConfig dsp_e001_peripherals[] = {
     {
         .name = "DSP",
         .type = "ifx-dsp-control",
-        .version = 1,
         .base = 0xE6A0,
         .size = 0x0009,
         .regs = &ifx_dsp_dspv1_debug_regs,
@@ -400,6 +397,12 @@ static const IfxWire dsp_e001_wires[] = {
     { IFX_WIRE_LINK,    "I2S2",     "rx-bus",       0,  "EXT",      "I2S2_RX",      0 },
 };
 
+static const IfxProperty dsp_e001_properties[] = {
+    { "DSP",    "id",                   "0xE001" },
+    { "MOD",    "mswact-starts-reads",  "off" },
+    { "EQ",     "edge-packed-output",   "on" },
+};
+
 static const IfxDspExternal dsp_e001_externals[] = {
     { "CHDEC", 0 },
     { "EQ", 1 },
@@ -411,7 +414,6 @@ static const IfxDspWaitRegion dsp_e001_wait_regions[] = {
 
 static const IfxDspConfig dsp_e001_config = {
     .name = "E001",
-    .hardware_version = 0xE001,
     .program_rom_base = 0x1000,
     .program_bank_base = 0xB000,
     .program_bank_count = 2,
@@ -429,6 +431,8 @@ static const IfxDspConfig dsp_e001_config = {
     .peripheral_count = ARRAY_SIZE(dsp_e001_peripherals),
     .wires = dsp_e001_wires,
     .wire_count = ARRAY_SIZE(dsp_e001_wires),
+    .properties = dsp_e001_properties,
+    .property_count = ARRAY_SIZE(dsp_e001_properties),
     .externals = dsp_e001_externals,
     .external_count = ARRAY_SIZE(dsp_e001_externals),
     .wait_regions = dsp_e001_wait_regions,
@@ -483,8 +487,7 @@ static const IfxDspPeripheralConfig dsp_e101_peripherals[] = {
     },
     {
         .name = "AFE",
-        .type = "ifx-dsp-afe",
-        .version = 2,
+        .type = "ifx-dsp-afe-v2",
         .base = 0xDE70,
         .size = 0x0007,
         .ram_base = 0xE700,
@@ -512,7 +515,6 @@ static const IfxDspPeripheralConfig dsp_e101_peripherals[] = {
     {
         .name = "DSP",
         .type = "ifx-dsp-control",
-        .version = 2,
         .base = 0xDEA0,
         .size = 0x0009,
         .regs = &ifx_dsp_dspv2_debug_regs,
@@ -661,6 +663,13 @@ static const IfxWire dsp_e101_wires[] = {
     { IFX_WIRE_LINK,    "I2S2",     "rx-bus",       0,  "EXT",      "I2S2_RX",      0 },
 };
 
+static const IfxProperty dsp_e101_properties[] = {
+    { "DSP",    "id",               "0xE101" },
+    { "MOD",    "ctrl-reset",       "0x0600" },
+    { "MOD",    "ctrl-mask",        "0x071F" },
+    { "BB",     "rxoff-ctrl-mask",  "0x0110" },
+};
+
 static const IfxDspExternal dsp_e101_externals[] = {
     { "CHDEC", 0 },
     { "EQ", 1 },
@@ -672,7 +681,6 @@ static const IfxDspWaitRegion dsp_e101_wait_regions[] = {
 
 static const IfxDspConfig dsp_e101_config = {
     .name = "E101",
-    .hardware_version = 0xE101,
     .program_rom_base = 0x2000,
     .program_bank_base = 0xA000,
     .program_bank_count = 4,
@@ -690,6 +698,8 @@ static const IfxDspConfig dsp_e101_config = {
     .peripheral_count = ARRAY_SIZE(dsp_e101_peripherals),
     .wires = dsp_e101_wires,
     .wire_count = ARRAY_SIZE(dsp_e101_wires),
+    .properties = dsp_e101_properties,
+    .property_count = ARRAY_SIZE(dsp_e101_properties),
     .externals = dsp_e101_externals,
     .external_count = ARRAY_SIZE(dsp_e101_externals),
     .wait_regions = dsp_e101_wait_regions,

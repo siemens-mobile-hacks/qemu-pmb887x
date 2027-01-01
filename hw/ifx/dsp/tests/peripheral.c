@@ -294,7 +294,7 @@ static void test_dsp_create(TestHost *host) {
         { "MCS", "ifx-dsp-mcs", TEST_MCS_BASE, 0x06 },
         { "DSP", "ifx-dsp-control", TEST_DSP_BASE, 0x09 },
         { "MOD", "ifx-dsp-modulator", TEST_MODULATOR_BASE, 0x0B, TEST_MODULATOR_RAM_BASE, 0x200, 4 },
-        { "AFE", "ifx-dsp-afe", TEST_AFE_BASE, 0x10, TEST_AFE_RAM_BASE, 0x80, 16, .version = 2 },
+        { "AFE", "ifx-dsp-afe-v2", TEST_AFE_BASE, 0x10, TEST_AFE_RAM_BASE, 0x80, 16 },
         { "I2S1", "ifx-dsp-i2s", TEST_I2S_BASE, 0x0B, TEST_I2S_RAM_BASE, 0x80, 16 },
         { "I2S3", "ifx-dsp-i2s-tx", TEST_I2S_TX_BASE, 0x0B },
         { "TMR1", "ifx-dsp-timer1", TEST_TIMER1_BASE, 0x04 },
@@ -341,12 +341,18 @@ static void test_dsp_create(TestHost *host) {
         { IFX_WIRE_LINK,    "I2S1", "tx-bus",     0, "EXT",  "I2S1_TX",     0 },
         { IFX_WIRE_LINK,    "I2S1", "rx-bus",     0, "EXT",  "I2S1_RX",     0 },
     };
+    static const IfxProperty properties[] = {
+        { "DSP", "id",         "0xE101" },
+        { "MOD", "ctrl-reset", "0x0600" },
+        { "MOD", "ctrl-mask",  "0x071F" },
+    };
     static const IfxDspConfig config = {
-        .hardware_version = IFX_DSP_HW_VERSION_E101,
         .peripherals = peripherals,
         .peripheral_count = ARRAY_SIZE(peripherals),
         .wires = wires,
         .wire_count = ARRAY_SIZE(wires),
+        .properties = properties,
+        .property_count = ARRAY_SIZE(properties),
     };
     g_autofree char *dsp_name = g_strdup_printf("dsp%zu", bus_index);
     g_autofree char *core_name = g_strdup_printf("core%zu", bus_index++);

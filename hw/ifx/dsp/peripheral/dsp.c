@@ -2,6 +2,7 @@
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
 
+#include "hw/core/qdev-properties.h"
 #include "hw/ifx/dsp/peripheral/internal.h"
 #include "hw/ifx/dsp/peripheral/regs.h"
 
@@ -14,6 +15,7 @@ typedef struct IfxDspControl IfxDspControl;
 
 struct IfxDspControl {
     DspPeripheral peripheral;
+    uint16_t id;
     uint16_t debug;
     uint16_t page;
     uint16_t inputs;
@@ -65,7 +67,7 @@ static uint64_t control_read(void *opaque, hwaddr address, unsigned _size) {
 
     switch (offset) {
         case TEAK_DSP_ID:
-            value = p->peripheral.hardware_version;
+            value = p->id;
             break;
 
         case TEAK_DSP_DEBUG:
@@ -126,7 +128,7 @@ static uint64_t control_v3_read(void *opaque, hwaddr address, unsigned _size) {
             break;
 
         case TEAK_DSPv3_ID:
-            value = p->peripheral.hardware_version;
+            value = p->id;
             break;
     }
 
@@ -162,6 +164,10 @@ static const MemoryRegionOps control_v3_mmio_ops = {
     },
 };
 
+static const Property control_properties[] = {
+    DEFINE_PROP_UINT16("id", IfxDspControl, id, 0),
+};
+
 static void control_init(Object *obj) {
     IfxDspControl *p = IFX_DSP_CONTROL(obj);
 
@@ -176,6 +182,7 @@ static void control_class_init(ObjectClass *klass, const void *_data) {
 
     class->mmio_ops = &control_mmio_ops;
     device_class_set_legacy_reset(DEVICE_CLASS(klass), control_reset);
+    device_class_set_props(DEVICE_CLASS(klass), control_properties);
 }
 
 static void control_v3_class_init(ObjectClass *klass, const void *_data) {

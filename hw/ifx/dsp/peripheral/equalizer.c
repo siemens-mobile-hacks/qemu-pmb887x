@@ -2,6 +2,7 @@
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
 
+#include "hw/core/qdev-properties.h"
 #include "hw/ifx/dsp/peripheral/internal.h"
 #include "hw/ifx/dsp/peripheral/regs.h"
 
@@ -105,6 +106,7 @@ struct EqualizerState {
 
 struct IfxDspEqualizer {
     DspPeripheral peripheral;
+    bool edge_packed_output;
     qemu_irq irq;
     EqualizerState state;
 };
@@ -428,7 +430,7 @@ static uint16_t equalizer_combine_pair(const EqualizerState *state, size_t high_
     return ((uint16_t) high << 8) | low;
 }
 
-static uint8_t equalizer_e001_combine_soft(const EqualizerState *state, int source) {
+static uint8_t equalizer_packed_combine_soft(const EqualizerState *state, int source) {
     int timestamp = source / 3;
     int bit = source % 3;
 
@@ -449,7 +451,7 @@ static uint8_t equalizer_e001_combine_soft(const EqualizerState *state, int sour
     return equalizer_apply_hard_sign(soft, negative);
 }
 
-static uint16_t equalizer_e001_combined_read(const EqualizerState *state, size_t word, bool segment) {
+static uint16_t equalizer_packed_combined_read(const EqualizerState *state, size_t word, bool segment) {
     size_t group_word = word % 4;
 
     if ((!segment && group_word == 3) || (segment && group_word == 1))
@@ -462,8 +464,8 @@ static uint16_t equalizer_e001_combined_read(const EqualizerState *state, size_t
         packed_word += group_word;
 
     int source = (int) (packed_word * 2) - (segment ? 29 : 30);
-    uint8_t high = equalizer_e001_combine_soft(state, source);
-    uint8_t low = equalizer_e001_combine_soft(state, source + 1);
+    uint8_t high = equalizer_packed_combine_soft(state, source);
+    uint8_t low = equalizer_packed_combine_soft(state, source + 1);
     return ((uint16_t) high << 8) | low;
 }
 
@@ -523,8 +525,8 @@ static uint16_t equalizer_combined_read(IfxDspEqualizer *p, size_t word) {
     bool edge = (config & TEAK_EQ_CONF2_EQ_EDGE) != 0;
     if (word >= EQUALIZER_COMBINED_WORDS)
         return 0;
-    if (p->peripheral.hardware_version == IFX_DSP_HW_VERSION_E001 && edge)
-        return equalizer_e001_combined_read(state, word, segment);
+    if (edge && p->edge_packed_output)
+        return equalizer_packed_combined_read(state, word, segment);
     if (!edge)
         return equalizer_gmsk_combined_read(state, word, right, (state->config2 & TEAK_EQ_CONF2_S_SEG) != 0);
 
@@ -1162,6 +1164,11 @@ static void equalizer_reset(DeviceState *dev) {
     equalizer_reset_state(&IFX_DSP_EQUALIZER(dev)->state);
 }
 
+static const Property equalizer_properties[] = {
+    /* The soft bits of EDGE fill three of every four combined words. */
+    DEFINE_PROP_BOOL("edge-packed-output", IfxDspEqualizer, edge_packed_output, false),
+};
+
 static void equalizer_init(Object *obj) {
     qdev_init_gpio_out_named(DEVICE(obj), &IFX_DSP_EQUALIZER(obj)->irq, "IRQ", 1);
 }
@@ -1174,6 +1181,7 @@ static void equalizer_class_init(ObjectClass *klass, const void *_data) {
     class->update = equalizer_update;
     class->is_active = equalizer_is_active;
     device_class_set_legacy_reset(DEVICE_CLASS(klass), equalizer_reset);
+    device_class_set_props(DEVICE_CLASS(klass), equalizer_properties);
 }
 
 static const TypeInfo equalizer_info = {

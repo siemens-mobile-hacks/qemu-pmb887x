@@ -9,9 +9,6 @@
 #include "qemu/debug-regs.h"
 
 #define IFX_DSP_ADDRESS_SPACE_WORDS 0x10000U
-#define IFX_DSP_HW_VERSION_A030 0xA030U
-#define IFX_DSP_HW_VERSION_E001 0xE001U
-#define IFX_DSP_HW_VERSION_E101 0xE101U
 
 typedef struct IfxDspConfig IfxDspConfig;
 typedef struct IfxDspExternal IfxDspExternal;
@@ -27,7 +24,6 @@ struct IfxDspPeripheralConfig {
     uint16_t ram_size;
     uint8_t ram_bits;
     const DebugRegs *regs;
-    uint8_t version;
 };
 
 /* The block implements the external register of the core with this index. */
@@ -44,7 +40,6 @@ struct IfxDspWaitRegion {
 
 struct IfxDspConfig {
     const char *name;
-    uint16_t hardware_version;
     uint16_t program_rom_base;
     uint16_t program_bank_base;
     size_t program_bank_count;
@@ -62,6 +57,8 @@ struct IfxDspConfig {
     size_t peripheral_count;
     const IfxWire *wires;
     size_t wire_count;
+    const IfxProperty *properties;
+    size_t property_count;
     const IfxDspExternal *externals;
     size_t external_count;
     const IfxDspWaitRegion *wait_regions;

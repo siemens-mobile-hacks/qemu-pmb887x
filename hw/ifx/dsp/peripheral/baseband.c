@@ -40,6 +40,8 @@ struct BasebandInput {
 struct IfxDspBaseband {
     DspPeripheral peripheral;
     IQBus *iq_bus;
+    /* The bits of CTRL that survive the end of RXON. */
+    uint16_t rxoff_ctrl_mask;
     BasebandInput inputs[BASEBAND_INPUT_COUNT];
     qemu_irq full_irq;
     uint16_t control;
@@ -436,19 +438,15 @@ static void baseband_handle_input(void *opaque, int _n, int level) {
 
     if ((p->status & BASEBAND_WINDOW_STATUS) != 0 && !was_window)
         p->write_pointer = 0;
-    if (input->status == TEAK_BB_STATUS_RXON && !level) {
-        uint16_t preserved_control = TEAK_BB_CTRL_BBADAP_EN;
-
-        if (p->peripheral.hardware_version == IFX_DSP_HW_VERSION_E101)
-            preserved_control |= BASEBAND_CTRL_UNDOCUMENTED;
-        p->control &= preserved_control;
-    }
+    if (input->status == TEAK_BB_STATUS_RXON && !level)
+        p->control &= p->rxoff_ctrl_mask;
     baseband_update_capture(p, now_ns);
     baseband_arm(p);
 }
 
 static const Property baseband_properties[] = {
     DEFINE_PROP_LINK("iq-bus", IfxDspBaseband, iq_bus, TYPE_IQ_BUS, IQBus *),
+    DEFINE_PROP_UINT16("rxoff-ctrl-mask", IfxDspBaseband, rxoff_ctrl_mask, TEAK_BB_CTRL_BBADAP_EN),
 };
 
 static void baseband_reset(DeviceState *dev) {

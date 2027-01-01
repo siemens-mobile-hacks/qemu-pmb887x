@@ -20,7 +20,6 @@ struct DspPeripheral {
     /* Every update needs the class, so it is looked up once. */
     const DspPeripheralClass *class;
     const IfxDspPeripheralConfig *config;
-    uint16_t hardware_version;
     const DebugChannel *parent_dbg;
     DspTime *time;
     MemoryRegion mmio;

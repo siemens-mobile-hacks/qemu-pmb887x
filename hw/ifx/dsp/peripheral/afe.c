@@ -49,15 +49,10 @@ static const uint16_t AFE_POWER_DOWN_SAMPLES[] = {
 typedef enum AfeInputId AfeInputId;
 typedef enum AfeIrq AfeIrq;
 typedef enum AfeOutputId AfeOutputId;
-typedef enum AfeVersion AfeVersion;
 typedef struct AfeOutput AfeOutput;
 typedef struct IfxDspAfe IfxDspAfe;
+typedef struct IfxDspAfeClass IfxDspAfeClass;
 typedef struct AfeTransmitControl AfeTransmitControl;
-
-enum AfeVersion {
-    AFE_VERSION_1 = 1,
-    AFE_VERSION_2 = 2,
-};
 
 enum AfeInputId {
     AFE_INPUT_MIC1,
@@ -108,6 +103,7 @@ struct AfeTransmitControl {
 
 struct IfxDspAfe {
     DspPeripheral peripheral;
+    AfeTransmitControl (*decode_transmit)(uint16_t control);
     uint16_t registers[AFE_REGISTER_COUNT];
     uint16_t receive_position;
     uint16_t receive_first_word;
@@ -124,8 +120,14 @@ struct IfxDspAfe {
     int32_t input_gain_q16;
 };
 
-#define TYPE_IFX_DSP_AFE "ifx-dsp-afe"
-OBJECT_DECLARE_SIMPLE_TYPE(IfxDspAfe, IFX_DSP_AFE)
+struct IfxDspAfeClass {
+    DspPeripheralClass parent_class;
+    AfeTransmitControl (*decode_transmit)(uint16_t control);
+};
+
+#define TYPE_IFX_DSP_AFE    "ifx-dsp-afe"
+#define TYPE_IFX_DSP_AFE_V2 "ifx-dsp-afe-v2"
+OBJECT_DECLARE_TYPE(IfxDspAfe, IfxDspAfeClass, IFX_DSP_AFE)
 
 static bool afe_receive_active(const IfxDspAfe *p) {
     uint16_t control = p->registers[TEAK_AFE_BCON];
@@ -258,15 +260,7 @@ static AfeTransmitControl afe_transmit_decode_v2(uint16_t control) {
 }
 
 static AfeTransmitControl afe_transmit_decode(const IfxDspAfe *p) {
-    uint16_t control = p->registers[TEAK_AFE_VTXCTRL];
-
-    switch ((AfeVersion) p->peripheral.config->version) {
-        case AFE_VERSION_1:
-            return afe_transmit_decode_v1(control);
-        case AFE_VERSION_2:
-            return afe_transmit_decode_v2(control);
-    }
-    g_assert_not_reached();
+    return p->decode_transmit(p->registers[TEAK_AFE_VTXCTRL]);
 }
 
 static AudioInputBus *afe_input_get_selected(const IfxDspAfe *p, const AfeTransmitControl *control) {
@@ -578,6 +572,7 @@ static void afe_reset(DeviceState *dev) {
 static void afe_init(Object *obj) {
     IfxDspAfe *p = IFX_DSP_AFE(obj);
 
+    p->decode_transmit = IFX_DSP_AFE_GET_CLASS(obj)->decode_transmit;
     qdev_init_gpio_out_named(DEVICE(obj), &p->irqs[AFE_IRQ_RX], "RX", 1);
     qdev_init_gpio_out_named(DEVICE(obj), &p->irqs[AFE_IRQ_TX], "TX", 1);
 }
@@ -589,8 +584,13 @@ static void afe_class_init(ObjectClass *klass, const void *_data) {
     class->update = afe_update;
     class->clock_changed = afe_clock_changed;
     class->is_active = afe_is_active;
+    IFX_DSP_AFE_CLASS(klass)->decode_transmit = afe_transmit_decode_v1;
     device_class_set_legacy_reset(DEVICE_CLASS(klass), afe_reset);
     device_class_set_props(DEVICE_CLASS(klass), afe_properties);
+}
+
+static void afe_v2_class_init(ObjectClass *klass, const void *_data) {
+    IFX_DSP_AFE_CLASS(klass)->decode_transmit = afe_transmit_decode_v2;
 }
 
 static const TypeInfo afe_info = {
@@ -598,10 +598,18 @@ static const TypeInfo afe_info = {
     .parent = TYPE_IFX_DSP_PERIPHERAL,
     .instance_size = sizeof(IfxDspAfe),
     .instance_init = afe_init,
+    .class_size = sizeof(IfxDspAfeClass),
     .class_init = afe_class_init,
+};
+
+static const TypeInfo afe_v2_info = {
+    .name = TYPE_IFX_DSP_AFE_V2,
+    .parent = TYPE_IFX_DSP_AFE,
+    .class_init = afe_v2_class_init,
 };
 
 static void afe_register_types(void) {
     type_register_static(&afe_info);
+    type_register_static(&afe_v2_info);
 }
 type_init(afe_register_types)

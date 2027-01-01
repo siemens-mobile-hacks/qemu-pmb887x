@@ -20,7 +20,6 @@ static DeviceState *dsp_peripherals_get(Object *peripherals, const char *name) {
 static void dsp_create_peripheral(
     Object *peripherals,
     const IfxDspPeripheralConfig *config,
-    uint16_t hardware_version,
     DspTime *time,
     const DebugChannel *dbg
 ) {
@@ -28,10 +27,18 @@ static void dsp_create_peripheral(
     DspPeripheral *peripheral = IFX_DSP_PERIPHERAL(dev);
 
     peripheral->config = config;
-    peripheral->hardware_version = hardware_version;
     peripheral->parent_dbg = dbg;
     object_property_set_link(OBJECT(dev), "time", OBJECT(time), &error_abort);
     object_property_add_child(peripherals, config->name, OBJECT(dev));
+}
+
+static void dsp_set_properties(Object *peripherals, const IfxDspConfig *config) {
+    for (size_t i = 0; i < config->property_count; i++) {
+        const IfxProperty *property = &config->properties[i];
+        Object *peripheral = OBJECT(dsp_peripherals_get(peripherals, property->device));
+
+        object_property_parse(peripheral, property->name, property->value, &error_abort);
+    }
 }
 
 static void dsp_realize_peripheral(Object *peripherals, const IfxDspPeripheralConfig *config, IfxDspCore *core) {
@@ -88,10 +95,11 @@ Object *dsp_peripherals_create(
 ) {
     Object *peripherals = object_property_add_new_container(dsp, "peripherals");
 
-    dsp_create_peripheral(peripherals, &dsp_unknown_config, config->hardware_version, ext->time, dbg);
+    dsp_create_peripheral(peripherals, &dsp_unknown_config, ext->time, dbg);
     for (size_t i = 0; i < config->peripheral_count; i++)
-        dsp_create_peripheral(peripherals, &config->peripherals[i], config->hardware_version, ext->time, dbg);
+        dsp_create_peripheral(peripherals, &config->peripherals[i], ext->time, dbg);
 
+    dsp_set_properties(peripherals, config);
     /* Clocks and links must be there before realize, GPIOs may need the realized device. */
     dsp_connect_wires(peripherals, config, ext, core, false);
     dsp_realize_peripheral(peripherals, &dsp_unknown_config, core);

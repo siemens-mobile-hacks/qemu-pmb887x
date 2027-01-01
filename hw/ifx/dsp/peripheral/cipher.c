@@ -6,6 +6,9 @@
 #include "hw/gsm/kasumi.h"
 
 #define CIPHER_REGISTER_COUNT   (TEAK_CIPH_KDATA4 + 1)
+#define CIPHER_V1_CONTROL_MASK  0xFFFF
+/* The second version knows neither EDGE nor A5/3. */
+#define CIPHER_V2_CONTROL_MASK  (TEAK_CIPHERv2_CSTAT_CACT | TEAK_CIPHERv2_CSTAT_A52)
 #define CIPHER_STREAM_OFFSET    0x0020
 #define CIPHER_GSM_BITS     114
 #define CIPHER_EDGE_BITS        348
@@ -34,17 +37,25 @@
 #define A52_R4_CLOCK2       0x000080
 
 typedef struct IfxDspCipher IfxDspCipher;
+typedef struct IfxDspCipherClass IfxDspCipherClass;
 
 struct IfxDspCipher {
     DspPeripheral peripheral;
+    uint16_t control_mask;
     uint16_t registers[CIPHER_REGISTER_COUNT];
     qemu_irq irq;
     size_t cycles_remaining;
     bool active;
 };
 
-#define TYPE_IFX_DSP_CIPHER "ifx-dsp-cipher"
-OBJECT_DECLARE_SIMPLE_TYPE(IfxDspCipher, IFX_DSP_CIPHER)
+struct IfxDspCipherClass {
+    DspPeripheralClass parent_class;
+    uint16_t control_mask;
+};
+
+#define TYPE_IFX_DSP_CIPHER     "ifx-dsp-cipher"
+#define TYPE_IFX_DSP_CIPHER_V2  "ifx-dsp-cipher-v2"
+OBJECT_DECLARE_TYPE(IfxDspCipher, IfxDspCipherClass, IFX_DSP_CIPHER)
 
 static uint32_t cipher_parity(uint32_t value) {
     value ^= value >> 16;
@@ -311,14 +322,15 @@ static void cipher_write(void *opaque, hwaddr address, uint64_t value, unsigned 
     cipher_update(&p->peripheral);
     switch (offset) {
         case TEAK_CIPH_CSTAT: {
+            uint16_t control = value & p->control_mask;
             uint16_t a53_start_mask = TEAK_CIPH_CSTAT_A53 | TEAK_CIPH_CSTAT_INIT;
-            bool a53_start = (value & a53_start_mask) == a53_start_mask;
-            bool a512_start = (value & TEAK_CIPH_CSTAT_A53) == 0 && (value & TEAK_CIPH_CSTAT_CACT) != 0;
+            bool a53_start = (control & a53_start_mask) == a53_start_mask;
+            bool a512_start = (control & TEAK_CIPH_CSTAT_A53) == 0 && (control & TEAK_CIPH_CSTAT_CACT) != 0;
 
-            p->registers[offset] = value;
+            p->registers[offset] = control;
             p->active = a53_start || a512_start;
             if (p->active)
-                p->cycles_remaining = cipher_operation_cycles(value);
+                p->cycles_remaining = cipher_operation_cycles(control);
             cipher_arm(p);
             break;
         }
@@ -351,7 +363,10 @@ static void cipher_reset(DeviceState *dev) {
 }
 
 static void cipher_init(Object *obj) {
-    qdev_init_gpio_out_named(DEVICE(obj), &IFX_DSP_CIPHER(obj)->irq, "IRQ", 1);
+    IfxDspCipher *p = IFX_DSP_CIPHER(obj);
+
+    p->control_mask = IFX_DSP_CIPHER_GET_CLASS(obj)->control_mask;
+    qdev_init_gpio_out_named(DEVICE(obj), &p->irq, "IRQ", 1);
 }
 
 static void cipher_class_init(ObjectClass *klass, const void *_data) {
@@ -359,7 +374,12 @@ static void cipher_class_init(ObjectClass *klass, const void *_data) {
 
     class->mmio_ops = &cipher_mmio_ops;
     class->update = cipher_update;
+    IFX_DSP_CIPHER_CLASS(klass)->control_mask = CIPHER_V1_CONTROL_MASK;
     device_class_set_legacy_reset(DEVICE_CLASS(klass), cipher_reset);
+}
+
+static void cipher_v2_class_init(ObjectClass *klass, const void *_data) {
+    IFX_DSP_CIPHER_CLASS(klass)->control_mask = CIPHER_V2_CONTROL_MASK;
 }
 
 static const TypeInfo cipher_info = {
@@ -367,10 +387,18 @@ static const TypeInfo cipher_info = {
     .parent = TYPE_IFX_DSP_PERIPHERAL,
     .instance_size = sizeof(IfxDspCipher),
     .instance_init = cipher_init,
+    .class_size = sizeof(IfxDspCipherClass),
     .class_init = cipher_class_init,
+};
+
+static const TypeInfo cipher_v2_info = {
+    .name = TYPE_IFX_DSP_CIPHER_V2,
+    .parent = TYPE_IFX_DSP_CIPHER,
+    .class_init = cipher_v2_class_init,
 };
 
 static void cipher_register_types(void) {
     type_register_static(&cipher_info);
+    type_register_static(&cipher_v2_info);
 }
 type_init(cipher_register_types)

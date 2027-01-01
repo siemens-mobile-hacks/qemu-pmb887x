@@ -13,9 +13,6 @@
 #define INTERRUPT_ENABLE_REGISTER   TEAK_INT_EINTA0
 #define INTERRUPT_RESET_REGISTER        TEAK_INT_RINTA0
 #define INTERRUPT_SET_REGISTER      TEAK_INT_SINTA0
-#define E001_FINTB0_VALID_MASK  0x07FF
-#define E101_FINTB0_VALID_MASK  0x0FEF
-#define INTERRUPT_ALL_FLAGS     0xFFFF
 
 #define INTERRUPT_GROUP_FLAG_COUNT  16
 #define INTERRUPT_CORE_LINE_COUNT   3
@@ -71,19 +68,6 @@ static const DspIntLayout INTERRUPT_V2_LAYOUT = {
     .group_lines = { 0, 1, 2 },
     .mcu_interrupts = TEAK_INTERRUPTv2_TOMCU_TOMCU0 | TEAK_INTERRUPTv2_TOMCU_TOMCU1 | TEAK_INTERRUPTv2_TOMCU_TOMCU2,
 };
-
-static uint16_t dsp_int_valid_mask(const IfxDspInt *p, size_t group) {
-    if (group != 1)
-        return INTERRUPT_ALL_FLAGS;
-    switch (p->peripheral.hardware_version) {
-        case IFX_DSP_HW_VERSION_E001:
-            return E001_FINTB0_VALID_MASK;
-        case IFX_DSP_HW_VERSION_E101:
-            return E101_FINTB0_VALID_MASK;
-        default:
-            return INTERRUPT_ALL_FLAGS;
-    }
-}
 
 static uint8_t dsp_int_compute_lines(const IfxDspInt *p) {
     uint8_t lines = 0;
@@ -142,19 +126,18 @@ static void dsp_int_write(void *opaque, hwaddr address, uint64_t value, unsigned
         return;
 
     size_t group = offset / INTERRUPT_GROUP_STRIDE;
-    uint16_t bits = value & dsp_int_valid_mask(p, group);
 
     switch (offset % INTERRUPT_GROUP_STRIDE) {
         case INTERRUPT_ENABLE_REGISTER:
-            qatomic_set(&p->enable[group], bits);
+            qatomic_set(&p->enable[group], value);
             break;
 
         case INTERRUPT_RESET_REGISTER:
-            qatomic_and(&p->flags[group], (uint16_t) ~bits);
+            qatomic_and(&p->flags[group], (uint16_t) ~value);
             break;
 
         case INTERRUPT_SET_REGISTER:
-            qatomic_or(&p->flags[group], bits);
+            qatomic_or(&p->flags[group], value);
             break;
     }
     dsp_int_update_lines(p);
@@ -173,7 +156,7 @@ static const MemoryRegionOps dsp_int_mmio_ops = {
 static void dsp_int_set_flag(const DspIntInputs *inputs, int flag) {
     IfxDspInt *p = inputs->unit;
 
-    qatomic_or(&p->flags[inputs->group], BIT(flag) & dsp_int_valid_mask(p, inputs->group));
+    qatomic_or(&p->flags[inputs->group], BIT(flag));
     dsp_int_update_lines(p);
 }
 

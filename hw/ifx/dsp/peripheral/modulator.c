@@ -12,20 +12,27 @@
 #define MODULATOR_REGISTER_COUNT    (TEAK_MOD_UNKA + 1)
 #define MODULATOR_RESERVED  0x02
 #define MODULATOR_RAM_WORDS (TEAK_MOD_INT_ADDR_MINT_ADDR + 1U)
-/* A030, E001 and E101 read one RAM word per 384 MS clock cycles, measured on hardware. */
+/* One RAM word per 384 MS clock cycles, measured on hardware. */
 #define MODULATOR_MS_CYCLES_PER_WORD    384U
 #define MODULATOR_SYMBOL_BIT    BIT(0)
 /* RAM word read to antenna: six GSM symbols of 48/13 us. */
 #define MODULATOR_OUTPUT_DELAY_NS   22154
-#define E001_MOD_CTRL_RESET 0x0000
-#define E001_MOD_CTRL_MASK  (TEAK_MOD_CTRL_IQSWAP | TEAK_MOD_CTRL_MSWACT)
-#define E101_MOD_CTRL_RESET 0x0600
-#define E101_MOD_CTRL_MASK  0x071F
 
 typedef struct IfxDspModulator IfxDspModulator;
+typedef struct IfxDspModulatorClass IfxDspModulatorClass;
+typedef struct ModulatorLayout ModulatorLayout;
+
+struct ModulatorLayout {
+    bool has_reserved_register;
+    uint16_t amplitude_reset;
+};
 
 struct IfxDspModulator {
     DspPeripheral peripheral;
+    const ModulatorLayout *layout;
+    uint16_t ctrl_reset;
+    uint16_t ctrl_mask;
+    bool mswact_starts_reads;
     uint16_t registers[MODULATOR_REGISTER_COUNT];
     IQBus *iq_bus;
     qemu_irq irq;
@@ -37,25 +44,37 @@ struct IfxDspModulator {
     bool codon;
 };
 
-#define TYPE_IFX_DSP_MODULATOR "ifx-dsp-modulator"
-OBJECT_DECLARE_SIMPLE_TYPE(IfxDspModulator, IFX_DSP_MODULATOR)
+struct IfxDspModulatorClass {
+    DspPeripheralClass parent_class;
+    const ModulatorLayout *layout;
+};
 
-/* The second version has no reserved register, so the registers after it lie one word lower. */
+#define TYPE_IFX_DSP_MODULATOR      "ifx-dsp-modulator"
+#define TYPE_IFX_DSP_MODULATOR_V2   "ifx-dsp-modulator-v2"
+OBJECT_DECLARE_TYPE(IfxDspModulator, IfxDspModulatorClass, IFX_DSP_MODULATOR)
+
+static const ModulatorLayout MODULATOR_V1_LAYOUT = {
+    .has_reserved_register = true,
+    .amplitude_reset = TEAK_MOD_ACI_VALUE,
+};
+static const ModulatorLayout MODULATOR_V2_LAYOUT = {
+    .has_reserved_register = false,
+    .amplitude_reset = TEAK_MODULATORv2_ACI_VALUE,
+};
+
+/* Without the reserved register the registers after it lie one word lower. */
 static uint16_t modulator_get_register(const IfxDspModulator *p, hwaddr address) {
     uint16_t offset = address / sizeof(uint16_t);
 
-    return p->peripheral.config->version == 2 && offset >= MODULATOR_RESERVED ? offset + 1 : offset;
+    return !p->layout->has_reserved_register && offset >= MODULATOR_RESERVED ? offset + 1 : offset;
 }
 
 static bool modulator_is_mswact_set(const IfxDspModulator *p) {
     return qatomic_read(&p->registers[TEAK_MOD_CTRL]) & TEAK_MOD_CTRL_MSWACT;
 }
 
-/* E001 sets MSTAT for MSWACT but reads RAM only while CODON is high, measured on hardware. */
 static bool modulator_active(const IfxDspModulator *p) {
-    bool mswact_starts_reads = p->peripheral.hardware_version != IFX_DSP_HW_VERSION_E001;
-
-    return qatomic_read(&p->codon) || (mswact_starts_reads && modulator_is_mswact_set(p));
+    return qatomic_read(&p->codon) || (p->mswact_starts_reads && modulator_is_mswact_set(p));
 }
 
 static int64_t modulator_next_word_ns(const IfxDspModulator *p) {
@@ -170,10 +189,8 @@ static void modulator_write(void *opaque, hwaddr address, uint64_t value, unsign
 
         case TEAK_MOD_CTRL: {
             bool was_active = modulator_active(p);
-            uint16_t mask = p->peripheral.hardware_version == IFX_DSP_HW_VERSION_E101 ?
-                E101_MOD_CTRL_MASK : E001_MOD_CTRL_MASK;
 
-            qatomic_set(&p->registers[offset], value & mask);
+            qatomic_set(&p->registers[offset], value & p->ctrl_mask);
             if (!was_active && modulator_active(p))
                 modulator_start(p);
             break;
@@ -246,17 +263,19 @@ static void modulator_unrealize(DspPeripheral *peripheral) {
 
 static const Property modulator_properties[] = {
     DEFINE_PROP_LINK("iq-bus", IfxDspModulator, iq_bus, TYPE_IQ_BUS, IQBus *),
+    DEFINE_PROP_UINT16("ctrl-reset", IfxDspModulator, ctrl_reset, 0),
+    DEFINE_PROP_UINT16("ctrl-mask", IfxDspModulator, ctrl_mask, TEAK_MOD_CTRL_IQSWAP | TEAK_MOD_CTRL_MSWACT),
+    /* Without it MSWACT only sets MSTAT, and the RAM is read only while CODON is high. */
+    DEFINE_PROP_BOOL("mswact-starts-reads", IfxDspModulator, mswact_starts_reads, true),
 };
 
 static void modulator_reset(DeviceState *dev) {
     IfxDspModulator *p = IFX_DSP_MODULATOR(dev);
-    uint16_t amplitude = p->peripheral.config->version == 2 ? TEAK_MODULATORv2_ACI_VALUE : TEAK_MOD_ACI_VALUE;
 
     memset(p->registers, 0, sizeof(p->registers));
-    p->registers[TEAK_MOD_CTRL] = p->peripheral.hardware_version == IFX_DSP_HW_VERSION_E101 ?
-        E101_MOD_CTRL_RESET : E001_MOD_CTRL_RESET;
-    p->registers[TEAK_MOD_ACI] = amplitude;
-    p->registers[TEAK_MOD_ACQ] = amplitude;
+    p->registers[TEAK_MOD_CTRL] = p->ctrl_reset;
+    p->registers[TEAK_MOD_ACI] = p->layout->amplitude_reset;
+    p->registers[TEAK_MOD_ACQ] = p->layout->amplitude_reset;
     p->word_phase = 0;
     p->start_ns = 0;
     p->words_sent = 0;
@@ -267,6 +286,7 @@ static void modulator_reset(DeviceState *dev) {
 static void modulator_init(Object *obj) {
     IfxDspModulator *p = IFX_DSP_MODULATOR(obj);
 
+    p->layout = IFX_DSP_MODULATOR_GET_CLASS(obj)->layout;
     qdev_init_gpio_in_named(DEVICE(obj), modulator_handle_codon, "CODON", 1);
     qdev_init_gpio_out_named(DEVICE(obj), &p->irq, "IRQ", 1);
 }
@@ -280,8 +300,13 @@ static void modulator_class_init(ObjectClass *klass, const void *_data) {
     class->update = modulator_update;
     class->clock_changed = modulator_clock_changed;
     class->is_active = modulator_is_active;
+    IFX_DSP_MODULATOR_CLASS(klass)->layout = &MODULATOR_V1_LAYOUT;
     device_class_set_legacy_reset(DEVICE_CLASS(klass), modulator_reset);
     device_class_set_props(DEVICE_CLASS(klass), modulator_properties);
+}
+
+static void modulator_v2_class_init(ObjectClass *klass, const void *_data) {
+    IFX_DSP_MODULATOR_CLASS(klass)->layout = &MODULATOR_V2_LAYOUT;
 }
 
 static const TypeInfo modulator_info = {
@@ -289,10 +314,18 @@ static const TypeInfo modulator_info = {
     .parent = TYPE_IFX_DSP_PERIPHERAL,
     .instance_size = sizeof(IfxDspModulator),
     .instance_init = modulator_init,
+    .class_size = sizeof(IfxDspModulatorClass),
     .class_init = modulator_class_init,
+};
+
+static const TypeInfo modulator_v2_info = {
+    .name = TYPE_IFX_DSP_MODULATOR_V2,
+    .parent = TYPE_IFX_DSP_MODULATOR,
+    .class_init = modulator_v2_class_init,
 };
 
 static void modulator_register_types(void) {
     type_register_static(&modulator_info);
+    type_register_static(&modulator_v2_info);
 }
 type_init(modulator_register_types)
