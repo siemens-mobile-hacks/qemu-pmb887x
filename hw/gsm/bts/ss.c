@@ -91,7 +91,7 @@ static void gsm_bts_ss_release(GSMBtsConnection *connection, const uint8_t *comp
     gsm_bts_ss_send(connection, gsm_bts_ss_get_transaction_octet(&connection->ss), GSM_SS_RELEASE_COMPLETE, component,
         component_length);
     gsm_bts_ss_reset(connection);
-    gsm_bts_mm_handle_service_end(connection);
+    gsm_bts_mm_run_services(connection);
 }
 
 /* 24.090 5.1.1 and 5.2.1: a request or notification, in REGISTER when it starts the transaction. */
@@ -273,7 +273,7 @@ void gsm_bts_ss_handle_message(GSMBtsConnection *connection, const uint8_t *mess
                 gsm_bts_ss_reset(connection);
             break;
     }
-    gsm_bts_mm_handle_service_end(connection);
+    gsm_bts_mm_run_services(connection);
 }
 
 static void gsm_bts_ss_handle_timer(void *opaque) {

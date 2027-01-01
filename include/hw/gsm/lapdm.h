@@ -136,6 +136,11 @@ void gsm_lapdm_release(GSMLapdm *lapdm, GSMLapdmSapi sapi);
 bool gsm_lapdm_is_established(const GSMLapdm *lapdm, GSMLapdmSapi sapi);
 
 /**
+ * gsm_lapdm_is_sending: the peer has not acknowledged all messages of @sapi yet.
+ */
+bool gsm_lapdm_is_sending(const GSMLapdm *lapdm, GSMLapdmSapi sapi);
+
+/**
  * gsm_lapdm_receive: handle the frame of @length octets in @data, with a length indicator, from the DCCH or SACCH.
  */
 void gsm_lapdm_receive(GSMLapdm *lapdm, const uint8_t *data, size_t length);

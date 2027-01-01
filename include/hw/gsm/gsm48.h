@@ -10,6 +10,7 @@
 #define GSM48_TI_FLAG 0x80
 #define GSM48_TI_SHIFT 4
 #define GSM48_TI_MASK 0x07
+#define GSM48_TI_RESERVED 7
 #define GSM48_LAI_BYTES 5
 /* 24.008 10.5.5.15 and 10.5.5.8: the routing area identification and the P-TMSI signature. */
 #define GSM48_RAI_BYTES 6

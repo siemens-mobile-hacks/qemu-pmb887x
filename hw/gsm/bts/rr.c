@@ -277,9 +277,15 @@ void gsm_bts_rr_start_ciphering(GSMBtsConnection *connection, GSMA5Algorithm alg
 }
 
 void gsm_bts_rr_release(GSMBtsConnection *connection) {
+    if (connection->state == GSM_BTS_CONNECTION_ACTIVE)
+        gsm_bts_set_connection_state(connection, GSM_BTS_CONNECTION_CLOSING, T3109_NS);
+}
+
+/* 44.018 3.4.13.1.1: CHANNEL RELEASE ends the link of SAPI 3 too, so the last CP-ACK goes to the mobile before it. */
+void gsm_bts_rr_continue_release(GSMBtsConnection *connection) {
     static const uint8_t channel_release[] = { GSM48_PD_RR, GSM48_MT_RR_CHANNEL_RELEASE, GSM48_RR_CAUSE_NORMAL };
 
-    if (connection->state != GSM_BTS_CONNECTION_ACTIVE)
+    if (connection->state != GSM_BTS_CONNECTION_CLOSING || gsm_lapdm_is_sending(&connection->lapdm, GSM_LAPDM_SAPI_3))
         return;
     gsm_bts_rr_send(connection, channel_release, sizeof(channel_release));
     gsm_bts_set_connection_state(connection, GSM_BTS_CONNECTION_RELEASING, T3109_NS);
@@ -303,7 +309,11 @@ static void gsm_bts_rr_handle_established(
 ) {
     GSMBtsConnection *connection = container_of(lapdm, GSMBtsConnection, lapdm);
 
-    if (sapi != GSM_LAPDM_SAPI_0 || connection->state != GSM_BTS_CONNECTION_ASSIGNED)
+    if (sapi == GSM_LAPDM_SAPI_3) {
+        gsm_bts_sms_handle_link(connection);
+        return;
+    }
+    if (connection->state != GSM_BTS_CONNECTION_ASSIGNED)
         return;
     gsm_bts_set_connection_state(connection, GSM_BTS_CONNECTION_ACTIVE, RADIO_LINK_TIMEOUT_NS);
     if (length > 0)
@@ -362,6 +372,7 @@ static void gsm_bts_rr_handle_received(
             gsm_bts_mm_handle_message(connection, message, length);
             break;
         case GSM48_PD_SS:
+        case GSM48_PD_SMS:
             gsm_bts_mm_handle_service_message(connection, message, length);
             break;
     }
@@ -369,17 +380,24 @@ static void gsm_bts_rr_handle_received(
 
 /* 44.018 3.4.13.1.1: the mobile disconnected the main link; the channel stays for T3111. */
 static void gsm_bts_rr_handle_released(GSMLapdm *lapdm, GSMLapdmSapi sapi) {
-    if (sapi == GSM_LAPDM_SAPI_0)
-        gsm_bts_set_connection_state(container_of(lapdm, GSMBtsConnection, lapdm), GSM_BTS_CONNECTION_DISCONNECTED,
-            T3111_NS);
+    GSMBtsConnection *connection = container_of(lapdm, GSMBtsConnection, lapdm);
+
+    if (sapi == GSM_LAPDM_SAPI_3) {
+        gsm_bts_mm_handle_sms_link_lost(connection);
+    } else {
+        gsm_bts_set_connection_state(connection, GSM_BTS_CONNECTION_DISCONNECTED, T3111_NS);
+    }
 }
 
 /* 44.018 3.4.13.2.2: after a lower layer failure SACCH stops and the channel waits for T3109. */
 static void gsm_bts_rr_handle_failed(GSMLapdm *lapdm, GSMLapdmSapi sapi) {
     GSMBtsConnection *connection = container_of(lapdm, GSMBtsConnection, lapdm);
 
-    if (sapi == GSM_LAPDM_SAPI_0 && connection->state == GSM_BTS_CONNECTION_ACTIVE)
+    if (sapi == GSM_LAPDM_SAPI_3) {
+        gsm_bts_mm_handle_sms_link_lost(connection);
+    } else if (connection->state == GSM_BTS_CONNECTION_ACTIVE || connection->state == GSM_BTS_CONNECTION_CLOSING) {
         gsm_bts_set_connection_state(connection, GSM_BTS_CONNECTION_RELEASING, T3109_NS);
+    }
 }
 
 static const GSMLapdmOps gsm_bts_lapdm_ops = {

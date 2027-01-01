@@ -194,12 +194,13 @@ static bool gsm_bts_transmit_dedicated(
     if (connection->state == GSM_BTS_CONNECTION_FREE)
         return false;
     if (!is_sacch) {
+        gsm_bts_rr_continue_release(connection);
         gsm_lapdm_transmit_dcch(&connection->lapdm, block_start, block, GSM_XCCH_BLOCK_BYTES);
         if (connection->cipher_state == GSM_BTS_CIPHER_COMMANDED && gsm_bts_is_ciphering_command(block))
             connection->cipher_state = GSM_BTS_CIPHER_RECEIVING;
         return true;
     }
-    if (connection->state != GSM_BTS_CONNECTION_ASSIGNED && connection->state != GSM_BTS_CONNECTION_ACTIVE)
+    if (connection->state == GSM_BTS_CONNECTION_RELEASING || connection->state == GSM_BTS_CONNECTION_DISCONNECTED)
         return false;
     if (connection->sends_si6) {
         gsm_bts_encode_si6(connection->bts, block);

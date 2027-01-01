@@ -941,7 +941,7 @@ static AtResult coroutine_fn sms_handle_cnma(GsmModemChannel *channel, const AtC
 
     s->is_cnma_expected = false;
     timer_del(&s->cnma_timer);
-    uint8_t cause = reply == SMS_CNMA_REJECT ? GSM_MS_RP_CAUSE_TEMPORARY_FAILURE : 0;
+    uint8_t cause = reply == SMS_CNMA_REJECT ? GSM_RP_CAUSE_TEMPORARY_FAILURE : 0;
     gsm_ms_sms_report(s->ms, cause, report, report_length);
     return at_ok();
 }
@@ -954,7 +954,7 @@ void gsm_modem_sms_handle_cnma_timeout(void *opaque) {
     s->is_cnma_expected = false;
     channel->cnmi[SMS_CNMI_MT] = SMS_CNMI_MT_NONE;
     channel->cnmi[SMS_CNMI_DS] = 0;
-    gsm_ms_sms_report(s->ms, GSM_MS_RP_CAUSE_TEMPORARY_FAILURE, NULL, 0);
+    gsm_ms_sms_report(s->ms, GSM_RP_CAUSE_TEMPORARY_FAILURE, NULL, 0);
 }
 
 /* 3GPP TS 27.005 section 3.5.6: the link is kept open only while sending. */
@@ -1244,7 +1244,7 @@ static void coroutine_fn sms_run_delivery(void *opaque) {
     AtResult result = sms_find_free(s, storage, &index);
     if (result.code == AT_RESULT_OK)
         result = sms_write(s, storage, index, &delivery->sms);
-    gsm_ms_sms_report(s->ms, result.code == AT_RESULT_OK ? 0 : GSM_MS_RP_CAUSE_MEMORY_CAPACITY_EXCEEDED, NULL, 0);
+    gsm_ms_sms_report(s->ms, result.code == AT_RESULT_OK ? 0 : GSM_RP_CAUSE_MEMORY_CAPACITY_EXCEEDED, NULL, 0);
     if (result.code != AT_RESULT_OK || mt == SMS_CNMI_MT_NONE || !is_at_channel)
         return;
     g_autofree char *urc = g_strdup_printf("+CMTI: \"%s\",%zu", sms_storage_names[storage], index);
@@ -1256,7 +1256,7 @@ void gsm_modem_sms_deliver(void *opaque, const uint8_t *smsc, size_t smsc_length
     SmsDelivery *delivery;
 
     if (1 + smsc_length + length > GSM_MODEM_SMS_PDU_MAX) {
-        gsm_ms_sms_report(s->ms, GSM_MS_RP_CAUSE_MEMORY_CAPACITY_EXCEEDED, NULL, 0);
+        gsm_ms_sms_report(s->ms, GSM_RP_CAUSE_MEMORY_CAPACITY_EXCEEDED, NULL, 0);
         return;
     }
     delivery = g_new0(SmsDelivery, 1);

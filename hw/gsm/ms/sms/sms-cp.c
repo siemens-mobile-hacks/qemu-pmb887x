@@ -12,23 +12,20 @@
 /* 24.011 10: TR1M runs 35 to 45 s. */
 #define TR1M_NS (40 * NANOSECONDS_PER_SECOND)
 
-typedef enum CpMessage CpMessage;
-
-/* 24.011 8.1.3: the CP message types. */
-enum CpMessage {
-    CP_DATA = 0x01,
-    CP_ACK = 0x04,
-    CP_ERROR = 0x10,
-};
-
-static void gsm_ms_cp_send(GSMMs *ms, bool is_mobile_originated, CpMessage type, const uint8_t *rpdu, size_t length) {
+static void gsm_ms_cp_send(
+    GSMMs *ms,
+    bool is_mobile_originated,
+    GSMCpMessage type,
+    const uint8_t *rpdu,
+    size_t length
+) {
     uint8_t transaction = is_mobile_originated ? CP_MO_TRANSACTION : ms->sms.mt_transaction;
-    uint8_t message[CP_HEADER_BYTES + 1 + GSM_MS_SMS_RPDU_MAX];
+    uint8_t message[CP_HEADER_BYTES + 1 + GSM_SMS_RPDU_MAX];
     size_t message_length = CP_HEADER_BYTES;
 
     message[0] = (is_mobile_originated ? 0 : CP_TI_FLAG) | (transaction << CP_TI_SHIFT) | GSM48_PD_SMS;
     message[1] = type;
-    if (type == CP_DATA) {
+    if (type == GSM_CP_DATA) {
         message[message_length++] = length;
         memcpy(&message[message_length], rpdu, length);
         message_length += length;
@@ -41,7 +38,7 @@ static void gsm_ms_cp_send(GSMMs *ms, bool is_mobile_originated, CpMessage type,
 bool gsm_ms_cp_submit(GSMMs *ms, const uint8_t *rpdu, size_t length) {
     GSMMsSms *sms = &ms->sms;
 
-    if (sms->mo_state != GSM_MS_SMS_MO_IDLE || length > GSM_MS_SMS_RPDU_MAX)
+    if (sms->mo_state != GSM_MS_SMS_MO_IDLE || length > GSM_SMS_RPDU_MAX)
         return false;
     memcpy(sms->rpdu, rpdu, length);
     sms->rpdu_length = length;
@@ -55,7 +52,7 @@ bool gsm_ms_cp_submit(GSMMs *ms, const uint8_t *rpdu, size_t length) {
 void gsm_ms_cp_answer(GSMMs *ms, const uint8_t *rpdu, size_t length) {
     if (ms->sms.mt_state != GSM_MS_SMS_MT_WAIT_STORE)
         return;
-    gsm_ms_cp_send(ms, false, CP_DATA, rpdu, length);
+    gsm_ms_cp_send(ms, false, GSM_CP_DATA, rpdu, length);
     ms->sms.mt_state = GSM_MS_SMS_MT_WAIT_CP_ACK;
 }
 
@@ -64,7 +61,7 @@ static void gsm_ms_sms_end_mo(GSMMs *ms, bool is_failed) {
     timer_del(ms->sms.timer);
     gsm_ms_mm_release_connection(ms, GSM_MS_CM_SMS);
     if (is_failed)
-        ms->ops->sms_sent(ms->opaque, GSM_MS_RP_CAUSE_TEMPORARY_FAILURE);
+        ms->ops->sms_sent(ms->opaque, GSM_RP_CAUSE_TEMPORARY_FAILURE);
 }
 
 /* 24.011 5.2.1: the SAPI 3 link may already be up for a message the network delivers. */
@@ -90,7 +87,7 @@ void gsm_ms_sms_handle_link(GSMMs *ms) {
 
     if (sms->mo_state != GSM_MS_SMS_MO_WAIT_LINK)
         return;
-    gsm_ms_cp_send(ms, true, CP_DATA, sms->rpdu, sms->rpdu_length);
+    gsm_ms_cp_send(ms, true, GSM_CP_DATA, sms->rpdu, sms->rpdu_length);
     sms->mo_state = GSM_MS_SMS_MO_WAIT_CP_ACK;
 }
 
@@ -103,23 +100,23 @@ void gsm_ms_sms_handle_link_error(GSMMs *ms) {
 }
 
 /* 24.011 5.2.1: the RP answer of the network ends the mobile originated transaction. */
-static void gsm_ms_sms_handle_mo_message(GSMMs *ms, CpMessage type, const uint8_t *rpdu, size_t length) {
+static void gsm_ms_sms_handle_mo_message(GSMMs *ms, GSMCpMessage type, const uint8_t *rpdu, size_t length) {
     GSMMsSms *sms = &ms->sms;
     bool is_waiting_answer = sms->mo_state == GSM_MS_SMS_MO_WAIT_CP_ACK || sms->mo_state == GSM_MS_SMS_MO_WAIT_RP_ACK;
 
     if (!is_waiting_answer)
         return;
     switch (type) {
-        case CP_DATA:
-            gsm_ms_cp_send(ms, true, CP_ACK, NULL, 0);
+        case GSM_CP_DATA:
+            gsm_ms_cp_send(ms, true, GSM_CP_ACK, NULL, 0);
             gsm_ms_sms_end_mo(ms, false);
             gsm_ms_rp_handle_answer(ms, rpdu, length);
             break;
-        case CP_ACK:
+        case GSM_CP_ACK:
             if (sms->mo_state == GSM_MS_SMS_MO_WAIT_CP_ACK)
                 sms->mo_state = GSM_MS_SMS_MO_WAIT_RP_ACK;
             break;
-        case CP_ERROR:
+        case GSM_CP_ERROR:
             gsm_ms_sms_end_mo(ms, true);
             break;
     }
@@ -132,7 +129,7 @@ static void gsm_ms_sms_handle_mo_message(GSMMs *ms, CpMessage type, const uint8_
 static void gsm_ms_sms_handle_mt_message(
     GSMMs *ms,
     uint8_t transaction,
-    CpMessage type,
+    GSMCpMessage type,
     const uint8_t *rpdu,
     size_t length
 ) {
@@ -141,22 +138,22 @@ static void gsm_ms_sms_handle_mt_message(
     bool can_deliver = sms->mt_state == GSM_MS_SMS_MT_IDLE || sms->mt_state == GSM_MS_SMS_MT_WAIT_CP_ACK;
 
     switch (type) {
-        case CP_DATA:
+        case GSM_CP_DATA:
             if (is_current) {
-                gsm_ms_cp_send(ms, false, CP_ACK, NULL, 0);
+                gsm_ms_cp_send(ms, false, GSM_CP_ACK, NULL, 0);
             } else if (can_deliver) {
                 sms->mt_transaction = transaction;
-                gsm_ms_cp_send(ms, false, CP_ACK, NULL, 0);
+                gsm_ms_cp_send(ms, false, GSM_CP_ACK, NULL, 0);
                 sms->mt_state = GSM_MS_SMS_MT_WAIT_STORE;
                 if (!gsm_ms_rp_handle_delivery(ms, rpdu, length))
                     sms->mt_state = GSM_MS_SMS_MT_IDLE;
             }
             break;
-        case CP_ACK:
+        case GSM_CP_ACK:
             if (is_current && sms->mt_state == GSM_MS_SMS_MT_WAIT_CP_ACK)
                 sms->mt_state = GSM_MS_SMS_MT_IDLE;
             break;
-        case CP_ERROR:
+        case GSM_CP_ERROR:
             if (is_current)
                 sms->mt_state = GSM_MS_SMS_MT_IDLE;
             break;
@@ -170,7 +167,7 @@ void gsm_ms_sms_handle_data(GSMMs *ms, const uint8_t *message, size_t length) {
     size_t rpdu_length = 0;
 
     DEBUG_LOG(&ms->dbg, "SMS: CP %02x received, TI %02x\n", message[1], message[0] >> CP_TI_SHIFT);
-    if (message[1] == CP_DATA) {
+    if (message[1] == GSM_CP_DATA) {
         if (length <= CP_USER_DATA_LENGTH || CP_HEADER_BYTES + 1 + message[CP_USER_DATA_LENGTH] > length)
             return;
         rpdu = &message[CP_HEADER_BYTES + 1];
@@ -217,5 +214,5 @@ void gsm_ms_sms_stop(GSMMs *ms) {
 
     gsm_ms_sms_reset(ms);
     if (is_sending)
-        ms->ops->sms_sent(ms->opaque, GSM_MS_RP_CAUSE_TEMPORARY_FAILURE);
+        ms->ops->sms_sent(ms->opaque, GSM_RP_CAUSE_TEMPORARY_FAILURE);
 }

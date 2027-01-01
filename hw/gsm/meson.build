@@ -41,6 +41,9 @@ system_ss.add(when: 'CONFIG_GSM_BTS', if_true: files(
   'bts/mm.c',
   'bts/ss.c',
   'bts/ussd.c',
+  'bts/sms.c',
+  'bts/smsc.c',
+  'bts/peer.c',
   'bts/gprs.c',
 ))
 system_ss.add(when: 'CONFIG_GSM_OSMOTRX', if_true: files('gsm-osmotrx.c'))

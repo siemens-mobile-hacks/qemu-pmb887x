@@ -1268,6 +1268,14 @@
 # @netdev: ID of the network backend that carries the IP traffic of
 #     the GPRS subscribers (default: none, no packet data)
 #
+# @lan: IPv4 address of the interface whose network has the other
+#     cells; short messages go between them (default: 127.0.0.1, the
+#     emulators of this host)
+#
+# @number: phone number of the subscriber, up to 15 digits.  When
+#     another cell has it, the next free number is taken (default:
+#     the last nine digits of the IMSI without leading zeros)
+#
 # @gsmtap: IPv4 address that receives a GSMTAP copy of every decoded
 #     radio block on UDP port 4729 (default: none)
 #
@@ -1303,6 +1311,8 @@
 ##
 { 'struct': 'GsmBtsProperties',
   'data': { '*netdev': 'str',
+            '*lan': 'str',
+            '*number': 'str',
             '*gsmtap': 'str',
             '*arfcn': 'uint16',
             '*pcs1900': 'bool',

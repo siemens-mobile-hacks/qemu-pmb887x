@@ -87,6 +87,30 @@ static void gsm_bts_connect_netdev(Notifier *notifier, void *_data) {
     bts->nic = qemu_new_nic(&gsm_bts_net_info, &bts->nic_conf, TYPE_GSM_BTS, NULL, &bts->reentrancy_guard, bts);
 }
 
+static void gsm_bts_handle_peer_session(void *opaque, GSMPeerSession *session, GSMPeerService service) {
+    switch (service) {
+        case GSM_PEER_SMS:
+            gsm_bts_smsc_handle_session(opaque, session);
+            return;
+    }
+    gsm_peer_close(session);
+}
+
+static void gsm_bts_handle_peer_announced(void *opaque) {
+    gsm_bts_smsc_retry(opaque);
+}
+
+static const GSMPeerOps gsm_bts_peer_ops = {
+    .opened = gsm_bts_handle_peer_session,
+    .announced = gsm_bts_handle_peer_announced,
+};
+
+static bool gsm_bts_is_number(const char *text) {
+    size_t digits = strspn(text, "0123456789");
+
+    return digits > 0 && digits <= GSM_PEER_NUMBER_DIGITS_MAX && text[digits] == '\0';
+}
+
 static void gsm_bts_complete(UserCreatable *uc, Error **errp) {
     GSMBts *bts = GSM_BTS(uc);
 
@@ -118,8 +142,16 @@ static void gsm_bts_complete(UserCreatable *uc, Error **errp) {
     }
     bts->subscriber.tmsi = GSM48_TMSI_NONE;
     bts->subscriber.new_tmsi = GSM48_TMSI_NONE;
+    if (bts->number && !gsm_bts_is_number(bts->number)) {
+        error_setg(errp, "gsm-bts: number '%s' is not 1 to %u digits", bts->number, GSM_PEER_NUMBER_DIGITS_MAX);
+        return;
+    }
+    bts->peer = gsm_peer_new(bts->lan, &gsm_bts_peer_ops, bts, errp);
+    if (!bts->peer)
+        return;
     gsm_bts_rr_init(bts);
     gsm_bts_ussd_init(bts);
+    gsm_bts_smsc_init(bts);
     gsm_bts_gprs_init(bts);
 }
 
@@ -132,6 +164,28 @@ static void gsm_bts_set_netdev(Object *obj, const char *value, Error **_errp) {
 
     g_free(bts->netdev);
     bts->netdev = g_strdup(value);
+}
+
+static char *gsm_bts_get_lan(Object *obj, Error **_errp) {
+    return g_strdup(GSM_BTS(obj)->lan);
+}
+
+static void gsm_bts_set_lan(Object *obj, const char *value, Error **_errp) {
+    GSMBts *bts = GSM_BTS(obj);
+
+    g_free(bts->lan);
+    bts->lan = g_strdup(value);
+}
+
+static char *gsm_bts_get_number(Object *obj, Error **_errp) {
+    return g_strdup(GSM_BTS(obj)->number);
+}
+
+static void gsm_bts_set_number(Object *obj, const char *value, Error **_errp) {
+    GSMBts *bts = GSM_BTS(obj);
+
+    g_free(bts->number);
+    bts->number = g_strdup(value);
 }
 
 static char *gsm_bts_get_plmn(Object *obj, Error **_errp) {
@@ -201,7 +255,10 @@ static void gsm_bts_instance_init(Object *obj) {
 static void gsm_bts_instance_finalize(Object *obj) {
     GSMBts *bts = GSM_BTS(obj);
 
+    if (bts->peer)
+        gsm_peer_free(bts->peer);
     gsm_bts_gprs_cleanup(bts);
+    gsm_bts_smsc_cleanup(bts);
     gsm_bts_ussd_cleanup(bts);
     gsm_bts_rr_cleanup(bts);
     if (bts->machine_done.notify)
@@ -211,6 +268,8 @@ static void gsm_bts_instance_finalize(Object *obj) {
     if (bts->gsmtap_fd >= 0)
         close(bts->gsmtap_fd);
     g_free(bts->netdev);
+    g_free(bts->lan);
+    g_free(bts->number);
     g_free(bts->gsmtap);
     g_free(bts->plmn);
     g_free(bts->ki_text);
@@ -224,6 +283,8 @@ static void gsm_bts_class_init(ObjectClass *klass, const void *_data) {
     network_class->uplink_burst = gsm_bts_uplink_burst;
     ucc->complete = gsm_bts_complete;
     object_class_property_add_str(klass, "netdev", gsm_bts_get_netdev, gsm_bts_set_netdev);
+    object_class_property_add_str(klass, "lan", gsm_bts_get_lan, gsm_bts_set_lan);
+    object_class_property_add_str(klass, "number", gsm_bts_get_number, gsm_bts_set_number);
     object_class_property_add_str(klass, "gsmtap", gsm_bts_get_gsmtap, gsm_bts_set_gsmtap);
     object_class_property_add_str(klass, "plmn", gsm_bts_get_plmn, gsm_bts_set_plmn);
     object_class_property_add_enum(klass, "cipher", "GsmBtsCipher", &GsmBtsCipher_type_info,

@@ -2,14 +2,12 @@
 #pragma once
 
 #include "qemu/timer.h"
+#include "hw/gsm/gsm-sms.h"
 
 typedef struct GSMMs GSMMs;
 typedef struct GSMMsSms GSMMsSms;
 typedef enum GSMMsSmsMoState GSMMsSmsMoState;
 typedef enum GSMMsSmsMtState GSMMsSmsMtState;
-
-/* 24.011 8.1.4.1: CP-User data, an LV of up to 249 octets, holds an RPDU of up to 248. */
-#define GSM_MS_SMS_RPDU_MAX 248
 
 enum GSMMsSmsMoState {
     GSM_MS_SMS_MO_IDLE,
@@ -37,7 +35,7 @@ enum GSMMsSmsMtState {
 struct GSMMsSms {
     QEMUTimer *timer;
     GSMMsSmsMoState mo_state;
-    uint8_t rpdu[GSM_MS_SMS_RPDU_MAX];
+    uint8_t rpdu[GSM_SMS_RPDU_MAX];
     size_t rpdu_length;
     uint8_t rp_reference;
 

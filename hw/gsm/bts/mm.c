@@ -6,6 +6,11 @@
 
 /* 24.008 table 11.2: T3250, T3260 and T3270 of the network; the classmark and ciphering steps of RR share them. */
 #define MM_NETWORK_TIMER_NS (12 * NANOSECONDS_PER_SECOND)
+/* Time for the CM message after CM SERVICE ACCEPT; a long short message takes 14 s on SACCH. */
+#define MM_SERVICE_TIMER_NS (30 * NANOSECONDS_PER_SECOND)
+
+/* A number is the last nine digits of the IMSI without leading zeros, as in bts/services/stack.py. */
+#define NUMBER_IMSI_DIGITS 9
 
 /*
  * 24.008 9.2.15, 9.2.9, 9.2.11 and 9.2.12 and 44.018 9.1.25: the offsets of the fields the cell reads; CM SERVICE
@@ -105,13 +110,19 @@ static bool gsm_bts_mm_is_registered(const GSMBts *bts, const MmIdentity *identi
 }
 
 static void gsm_bts_mm_start_procedure(GSMBtsConnection *connection, GSMBtsMmProcedure procedure) {
+    int64_t timeout_ns = procedure == GSM_BTS_MM_SERVICE ? MM_SERVICE_TIMER_NS : MM_NETWORK_TIMER_NS;
+
     connection->mm_procedure = procedure;
-    timer_mod(connection->mm_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + MM_NETWORK_TIMER_NS);
+    timer_mod(connection->mm_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + timeout_ns);
 }
 
 static void gsm_bts_mm_stop(GSMBtsConnection *connection) {
     connection->mm_procedure = GSM_BTS_MM_NONE;
     timer_del(connection->mm_timer);
+}
+
+static bool gsm_bts_mm_is_service_waiting(const GSMBts *bts) {
+    return bts->is_ussd_pending || gsm_bts_sms_is_waiting(bts);
 }
 
 /*
@@ -123,11 +134,12 @@ void gsm_bts_mm_reset(GSMBtsConnection *connection) {
     bool was_paged = connection->mm_request == GSM_BTS_MM_PAGING_RESPONSE;
 
     gsm_bts_mm_stop(connection);
-    gsm_bts_ss_reset(connection);
     connection->mm_request = GSM_BTS_MM_LOCATION_UPDATE;
     connection->is_service_open = false;
     connection->has_classmark_2 = false;
-    if (!connection->bts->is_ussd_pending)
+    gsm_bts_ss_reset(connection);
+    gsm_bts_sms_reset(connection);
+    if (!gsm_bts_mm_is_service_waiting(connection->bts))
         return;
     if (was_service_open) {
         gsm_bts_mm_request_service(connection->bts);
@@ -136,18 +148,30 @@ void gsm_bts_mm_reset(GSMBtsConnection *connection) {
     }
 }
 
-/* 24.008 4.3.1.5, 4.3.2.6 and 4.3.3.4: T3250, T3260 and T3270 end in the release of the RR connection. */
+/*
+ * 24.008 4.3.1.5, 4.3.2.6 and 4.3.3.4: T3250, T3260 and T3270 end in the release of the RR connection. An accepted
+ * service that the mobile does not start leaves the connection to the others.
+ */
 static void gsm_bts_mm_handle_timer(void *opaque) {
-    gsm_bts_rr_release(opaque);
+    GSMBtsConnection *connection = opaque;
+
+    if (connection->is_service_open) {
+        gsm_bts_mm_stop(connection);
+        gsm_bts_mm_run_services(connection);
+    } else {
+        gsm_bts_rr_release(connection);
+    }
 }
 
 void gsm_bts_mm_init(GSMBtsConnection *connection) {
     connection->mm_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gsm_bts_mm_handle_timer, connection);
     gsm_bts_ss_init(connection);
+    gsm_bts_sms_init(connection);
 }
 
 void gsm_bts_mm_cleanup(GSMBtsConnection *connection) {
     gsm_bts_ss_cleanup(connection);
+    gsm_bts_sms_cleanup(connection);
     timer_free(connection->mm_timer);
 }
 
@@ -155,6 +179,20 @@ static void gsm_bts_mm_send_cause(GSMBtsConnection *connection, GSM48MmMessage t
     uint8_t message[] = { GSM48_PD_MM, type, cause };
 
     gsm_bts_rr_send(connection, message, sizeof(message));
+}
+
+/* A new subscriber takes a number, a known one gets the messages that waited for it. */
+static void gsm_bts_mm_handle_attached(GSMBts *bts, bool is_new) {
+    const char *imsi = bts->subscriber.imsi;
+    const char *digits = &imsi[MAX(strlen(imsi), NUMBER_IMSI_DIGITS) - NUMBER_IMSI_DIGITS];
+    char number[GSM_PEER_NUMBER_DIGITS_MAX + 1];
+
+    bts->subscriber.is_attached = true;
+    if (is_new) {
+        snprintf(number, sizeof(number), "%" PRIu64, g_ascii_strtoull(digits, NULL, 10));
+        gsm_peer_claim(bts->peer, bts->number ? bts->number : number);
+    }
+    gsm_bts_smsc_alert(bts);
 }
 
 /* 24.008 4.4.4.6 and 9.2.13: the accept carries a new TMSI, which the mobile confirms. */
@@ -166,11 +204,11 @@ static void gsm_bts_mm_accept_location_update(GSMBtsConnection *connection) {
     };
     uint8_t *identity = &accept[GSM48_L3_HEADER_BYTES + GSM48_LAI_BYTES];
 
-    if (strcmp(connection->imsi, subscriber->imsi) != 0) {
+    bool is_new = strcmp(connection->imsi, subscriber->imsi) != 0;
+    if (is_new) {
         pstrcpy(subscriber->imsi, sizeof(subscriber->imsi), connection->imsi);
         subscriber->tmsi = GSM48_TMSI_NONE;
     }
-    subscriber->is_attached = true;
     subscriber->new_tmsi = g_random_int() & TMSI_VALUE_MASK;
     memcpy(&accept[GSM48_L3_HEADER_BYTES], bts->lai, GSM48_LAI_BYTES);
     identity[0] = GSM48_MOBILE_IDENTITY_IEI;
@@ -179,6 +217,7 @@ static void gsm_bts_mm_accept_location_update(GSMBtsConnection *connection) {
     stl_be_p(&identity[3], subscriber->new_tmsi);
     gsm_bts_rr_send(connection, accept, sizeof(accept));
     gsm_bts_mm_start_procedure(connection, GSM_BTS_MM_TMSI_REALLOCATION);
+    gsm_bts_mm_handle_attached(bts, is_new);
 }
 
 /* 24.008 4.4.4.7 and 4.5.1.1; a paged mobile has no request to reject. */
@@ -221,7 +260,7 @@ static void gsm_bts_mm_handle_secured(GSMBtsConnection *connection) {
             break;
         case GSM_BTS_MM_PAGING_RESPONSE:
             gsm_bts_mm_open_service(connection);
-            gsm_bts_mm_handle_service_end(connection);
+            gsm_bts_mm_run_services(connection);
             break;
     }
 }
@@ -374,7 +413,8 @@ static void gsm_bts_mm_handle_service_request(GSMBtsConnection *connection, cons
         gsm_bts_mm_reject(connection, MM_CAUSE_IMSI_UNKNOWN_IN_VLR);
         return;
     }
-    if ((message[SERVICE_REQUEST_TYPE] & GSM48_CM_SERVICE_TYPE_MASK) != GSM48_CM_SERVICE_SS) {
+    uint8_t service = message[SERVICE_REQUEST_TYPE] & GSM48_CM_SERVICE_TYPE_MASK;
+    if (service != GSM48_CM_SERVICE_SS && service != GSM48_CM_SERVICE_SMS) {
         if (connection->is_service_open) {
             gsm_bts_mm_send_cause(connection, GSM48_MT_MM_CM_SERVICE_REJECT, MM_CAUSE_SERVICE_OPTION_NOT_SUPPORTED);
         } else {
@@ -433,7 +473,7 @@ size_t gsm_bts_mm_encode_paging_identity(const GSMBts *bts, uint8_t identity[GSM
 void gsm_bts_mm_request_service(GSMBts *bts) {
     for (size_t i = 0; i < GSM_BTS_CONNECTIONS_MAX; i++) {
         if (bts->connections[i].is_service_open) {
-            gsm_bts_mm_handle_service_end(&bts->connections[i]);
+            gsm_bts_mm_run_services(&bts->connections[i]);
             return;
         }
     }
@@ -446,23 +486,48 @@ void gsm_bts_mm_request_service(GSMBts *bts) {
 
 void gsm_bts_mm_handle_paging_failed(GSMBts *bts) {
     bts->is_ussd_pending = false;
+    gsm_bts_sms_fail_waiting(bts);
+}
+
+/* The messages with which the mobile starts a transaction of a service that the cell accepted. */
+static bool gsm_bts_mm_is_service_start(const uint8_t *message) {
+    uint8_t type = message[GSM48_MESSAGE_TYPE_OFFSET] & GSM48_MT_MASK;
+
+    switch (message[0] & GSM48_PD_MASK) {
+        case GSM48_PD_SS:
+            return type == GSM_SS_REGISTER;
+        case GSM48_PD_SMS:
+            return type == GSM_CP_DATA && !(message[0] & GSM48_TI_FLAG);
+        default:
+            return false;
+    }
 }
 
 void gsm_bts_mm_handle_service_message(GSMBtsConnection *connection, const uint8_t *message, size_t length) {
     if (!connection->is_service_open)
         return;
-    if (connection->mm_procedure == GSM_BTS_MM_SERVICE &&
-        (message[GSM48_MESSAGE_TYPE_OFFSET] & GSM48_MT_MASK) == GSM_SS_REGISTER)
+    if (connection->mm_procedure == GSM_BTS_MM_SERVICE && gsm_bts_mm_is_service_start(message))
         gsm_bts_mm_stop(connection);
-    gsm_bts_ss_handle_message(connection, message, length);
+    if ((message[0] & GSM48_PD_MASK) == GSM48_PD_SMS) {
+        gsm_bts_sms_handle_message(connection, message, length);
+        gsm_bts_mm_run_services(connection);
+    } else {
+        gsm_bts_ss_handle_message(connection, message, length);
+    }
 }
 
-/* 24.008 4.5.3.1: without a transaction and a service waiting to start, the connection is released. */
-void gsm_bts_mm_handle_service_end(GSMBtsConnection *connection) {
-    if (!connection->is_service_open || connection->mm_procedure != GSM_BTS_MM_NONE || connection->ss.is_active)
+/* Starts the services that wait; without any transaction the connection is released (24.008 4.5.3.1). */
+void gsm_bts_mm_run_services(GSMBtsConnection *connection) {
+    if (!connection->is_service_open || connection->mm_procedure != GSM_BTS_MM_NONE)
         return;
-    if (!gsm_bts_ussd_start_pending(connection))
+    gsm_bts_sms_start_delivery(connection);
+    if (!connection->ss.is_active && !gsm_bts_ussd_start_pending(connection) && !gsm_bts_sms_is_active(connection))
         gsm_bts_rr_release(connection);
+}
+
+void gsm_bts_mm_handle_sms_link_lost(GSMBtsConnection *connection) {
+    gsm_bts_sms_reset(connection);
+    gsm_bts_mm_run_services(connection);
 }
 
 /* 24.008 8.4: a message type the network does not know gets MM STATUS. */

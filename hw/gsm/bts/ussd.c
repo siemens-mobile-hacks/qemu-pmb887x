@@ -10,21 +10,15 @@
 #define USSD_CODE_NETWORK_DIALOGUE "*#201#"
 #define USSD_NETWORK_DIALOGUE_DELAY_NS (2 * NANOSECONDS_PER_SECOND)
 
-/* A phone number is the last nine digits of the IMSI without leading zeros, as in bts/services/stack.py. */
-#define NUMBER_IMSI_DIGITS 9
-
 void gsm_bts_ussd_handle_request(GSMBtsConnection *connection, const char *text) {
     GSMBts *bts = connection->bts;
-    const char *imsi = bts->subscriber.imsi;
     g_autofree char *answer = NULL;
 
     if (strcmp(text, USSD_CODE_OWN_NUMBER) == 0) {
-        size_t digits = strlen(imsi);
-        const char *number = &imsi[digits - MIN(digits, NUMBER_IMSI_DIGITS)];
-        answer = g_strdup_printf("Your extension is %" PRIu64, g_ascii_strtoull(number, NULL, 10));
+        answer = g_strdup_printf("Your extension is %s", gsm_peer_get_number(bts->peer));
         gsm_bts_ss_finish(connection, answer);
     } else if (strcmp(text, USSD_CODE_OWN_IMSI) == 0) {
-        answer = g_strdup_printf("Your IMSI is %s", imsi);
+        answer = g_strdup_printf("Your IMSI is %s", bts->subscriber.imsi);
         gsm_bts_ss_finish(connection, answer);
     } else if (strcmp(text, USSD_CODE_IDLE_SESSION) == 0) {
         connection->ss.service = GSM_BTS_USSD_IDLE_SESSION;

@@ -5,6 +5,7 @@
 #include "hw/gsm/a5.h"
 #include "hw/gsm/gsm-fr.h"
 #include "hw/gsm/gsm-network.h"
+#include "hw/gsm/gsm-sms.h"
 #include "hw/gsm/gsm-ss.h"
 #include "hw/gsm/gsm48.h"
 
@@ -37,20 +38,12 @@ typedef struct GSMMsOps GSMMsOps;
 typedef enum GSMMsUssdResult GSMMsUssdResult;
 typedef enum GSMMsRegistration GSMMsRegistration;
 typedef enum GSMMsUpdateStatus GSMMsUpdateStatus;
-typedef enum GSMMsRpCause GSMMsRpCause;
 typedef enum GSMMsDomain GSMMsDomain;
 typedef struct GSMMsCall GSMMsCall;
 typedef struct GSMMsCallNumber GSMMsCallNumber;
 typedef enum GSMMsCallState GSMMsCallState;
 typedef enum GSMMsCcCause GSMMsCcCause;
 typedef enum GSMMsClir GSMMsClir;
-
-/* 24.011 8.2.5.4: the RP causes the mobile itself gives. */
-enum GSMMsRpCause {
-    GSM_MS_RP_CAUSE_MEMORY_CAPACITY_EXCEEDED = 22,
-    GSM_MS_RP_CAUSE_TEMPORARY_FAILURE = 41,
-    GSM_MS_RP_CAUSE_INVALID_MANDATORY_INFORMATION = 96,
-};
 
 /*
  * 24.008 4.1.2.2: the location update status kept on the SIM, in the coding of GSM 11.11 10.3.17: ROAMING NOT

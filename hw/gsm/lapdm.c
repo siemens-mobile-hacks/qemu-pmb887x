@@ -134,6 +134,10 @@ bool gsm_lapdm_is_established(const GSMLapdm *lapdm, GSMLapdmSapi sapi) {
     return lapdm->links[sapi == GSM_LAPDM_SAPI_0 ? 0 : 1].state == GSM_LAPDM_ESTABLISHED;
 }
 
+bool gsm_lapdm_is_sending(const GSMLapdm *lapdm, GSMLapdmSapi sapi) {
+    return gsm_lapdm_is_established(lapdm, sapi) && lapdm->links[sapi == GSM_LAPDM_SAPI_0 ? 0 : 1].queued > 0;
+}
+
 static void gsm_lapdm_fail(GSMLapdm *lapdm, GSMLapdmLink *link) {
     link->state = GSM_LAPDM_IDLE;
     link->is_contention_open = false;

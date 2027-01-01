@@ -6,9 +6,11 @@
 #include "net/net.h"
 #include "qemu/timer.h"
 #include "hw/gsm/a5.h"
+#include "hw/gsm/bts/peer.h"
 #include "hw/gsm/gsm-channels.h"
 #include "hw/gsm/gsm-coding.h"
 #include "hw/gsm/gsm-network.h"
+#include "hw/gsm/gsm-sms.h"
 #include "hw/gsm/gsm-ss.h"
 #include "hw/gsm/gsm48.h"
 #include "hw/gsm/lapdm.h"
@@ -31,6 +33,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(GSMBts, GSM_BTS)
 #define GSM_BTS_IMSI_DIGITS_MAX 15
 #define GSM_BTS_CONNECTIONS_MAX GSM_SDCCH8_SUBCHANNELS
 #define GSM_CHANNEL_DESCRIPTION_BYTES 3
+/* 23.040 9.2.2.2a: SMS-SUBMIT-REPORT for RP-ERROR without the optional fields. */
+#define GSM_BTS_SUBMIT_REPORT_BYTES (3 + GSM_SMS_TIMESTAMP_BYTES)
 #define GSM_IA_REST_OCTETS_BYTES 11
 #define CSN_ABSENT 0
 #define CSN_PRESENT 1
@@ -56,6 +60,14 @@ typedef struct GSMBtsSubscriber GSMBtsSubscriber;
 typedef enum GSMBtsMmRequest GSMBtsMmRequest;
 typedef enum GSMBtsUssdService GSMBtsUssdService;
 typedef struct GSMBtsSs GSMBtsSs;
+typedef enum GSMBtsSmsState GSMBtsSmsState;
+typedef enum GSMBtsSmsResult GSMBtsSmsResult;
+typedef struct GSMBtsSmsAddress GSMBtsSmsAddress;
+typedef struct GSMBtsSmsTransfer GSMBtsSmsTransfer;
+typedef struct GSMBtsSmsDelivery GSMBtsSmsDelivery;
+typedef struct GSMBtsSms GSMBtsSms;
+typedef struct GSMBtsStoredMessage GSMBtsStoredMessage;
+typedef void GSMBtsSmsDone(void *opaque, GSMBtsSmsResult result);
 typedef struct GSMBtsGprs GSMBtsGprs;
 
 struct QEMU_PACKED GSMSystemInformationHeader {
@@ -111,11 +123,13 @@ struct GSMBtsUplinkBlock {
 /*
  * 44.018 3.3.1, 3.4.13 and 11.1.2: the life of a dedicated channel on the network side. The timer of a connection is
  * T3101 while ASSIGNED, the radio link timeout while ACTIVE, T3109 while RELEASING and T3111 while DISCONNECTED.
+ * A CLOSING connection has no services any more and waits for SAPI 3 before its CHANNEL RELEASE, at most for T3109.
  */
 enum GSMBtsConnectionState {
     GSM_BTS_CONNECTION_FREE,
     GSM_BTS_CONNECTION_ASSIGNED,
     GSM_BTS_CONNECTION_ACTIVE,
+    GSM_BTS_CONNECTION_CLOSING,
     GSM_BTS_CONNECTION_RELEASING,
     GSM_BTS_CONNECTION_DISCONNECTED,
 };
@@ -174,6 +188,60 @@ struct GSMBtsSs {
     QEMUTimer *timer;
 };
 
+enum GSMBtsSmsState {
+    GSM_BTS_SMS_IDLE,
+    GSM_BTS_SMS_WAIT_LINK,
+    GSM_BTS_SMS_WAIT_CP_ACK,
+    GSM_BTS_SMS_WAIT_RP_ACK,
+};
+
+/* The end of a delivery; after ABSENT and MEMORY_FULL a later attempt may succeed. Cells exchange these values. */
+enum GSMBtsSmsResult {
+    GSM_BTS_SMS_DELIVERED,
+    GSM_BTS_SMS_ABSENT,
+    GSM_BTS_SMS_MEMORY_FULL,
+    GSM_BTS_SMS_REJECTED,
+};
+
+/* GSMBtsSmsAddress: the value of an RP address (24.011 8.2.5.1). */
+struct GSMBtsSmsAddress {
+    uint8_t value[GSM_SMS_RP_ADDRESS_MAX];
+    uint8_t length;
+};
+
+/*
+ * GSMBtsSmsTransfer: a transaction of 24.011; @rpdu is the last one the cell sent and @attempts counts its CP-DATA.
+ */
+struct GSMBtsSmsTransfer {
+    GSMBtsSmsState state;
+    uint8_t transaction;
+    uint8_t rpdu[GSM_SMS_RPDU_MAX];
+    size_t rpdu_length;
+    unsigned attempts;
+    QEMUTimer *timer;
+};
+
+/* GSMBtsSmsDelivery: a message for the subscriber, in the queue until its result goes to @done. */
+struct GSMBtsSmsDelivery {
+    GSMBtsSmsAddress smsc;
+    uint8_t tpdu[GSM_SMS_TPDU_MAX];
+    size_t tpdu_length;
+    bool is_sending;
+    GSMBtsSmsDone *done;
+    void *opaque;
+    QTAILQ_ENTRY(GSMBtsSmsDelivery) next;
+};
+
+/*
+ * GSMBtsSms: 24.011 5.2 lets a message of the mobile, @submission, and one for it, @delivery, go at the same time.
+ * @current: the message of @delivery.
+ */
+struct GSMBtsSms {
+    GSMBtsSmsTransfer submission;
+    GSMBtsSmsTransfer delivery;
+    GSMBtsSmsDelivery *current;
+};
+
 /*
  * GSMBtsConnection: the RR connection on one SDCCH subchannel.
  * @sends_si6: the next SACCH block carries SI6 instead of SI5.
@@ -202,12 +270,16 @@ struct GSMBtsConnection {
     uint8_t classmark[GSM48_CLASSMARK_2_BYTES];
     uint8_t sres[GSM48_SRES_BYTES];
     GSMBtsSs ss;
+    GSMBtsSms sms;
 };
 
 struct GSMBts {
     Object parent_obj;
 
     char *netdev;
+    char *lan;
+    char *number;
+    GSMPeer *peer;
     char *gsmtap;
     NICState *nic;
     NICConf nic_conf;
@@ -240,6 +312,11 @@ struct GSMBts {
     uint8_t cksn;
     bool is_ussd_pending;
     QEMUTimer *ussd_timer;
+    uint8_t rp_reference;
+    QTAILQ_HEAD(, GSMBtsSmsDelivery) sms_deliveries;
+    QTAILQ_HEAD(, GSMBtsStoredMessage) sms_messages;
+    size_t sms_message_count;
+    QEMUTimer *smsc_timer;
 
     GSMBtsGprs *gprs;
 };
@@ -304,6 +381,7 @@ void gsm_bts_rr_handle_sacch_received(GSMBtsConnection *connection);
 void gsm_bts_rr_send(GSMBtsConnection *connection, const uint8_t *message, size_t length);
 void gsm_bts_rr_start_ciphering(GSMBtsConnection *connection, GSMA5Algorithm algorithm);
 void gsm_bts_rr_release(GSMBtsConnection *connection);
+void gsm_bts_rr_continue_release(GSMBtsConnection *connection);
 
 /* mm.c */
 void gsm_bts_mm_init(GSMBtsConnection *connection);
@@ -317,7 +395,8 @@ void gsm_bts_mm_handle_ciphered(GSMBtsConnection *connection);
 void gsm_bts_mm_handle_service_message(GSMBtsConnection *connection, const uint8_t *message, size_t length);
 void gsm_bts_mm_request_service(GSMBts *bts);
 void gsm_bts_mm_handle_paging_failed(GSMBts *bts);
-void gsm_bts_mm_handle_service_end(GSMBtsConnection *connection);
+void gsm_bts_mm_run_services(GSMBtsConnection *connection);
+void gsm_bts_mm_handle_sms_link_lost(GSMBtsConnection *connection);
 
 /* ss.c */
 void gsm_bts_ss_init(GSMBtsConnection *connection);
@@ -334,6 +413,41 @@ void gsm_bts_ussd_cleanup(GSMBts *bts);
 void gsm_bts_ussd_handle_request(GSMBtsConnection *connection, const char *text);
 void gsm_bts_ussd_handle_reply(GSMBtsConnection *connection, const char *text);
 bool gsm_bts_ussd_start_pending(GSMBtsConnection *connection);
+
+/* sms.c */
+void gsm_bts_sms_init(GSMBtsConnection *connection);
+void gsm_bts_sms_cleanup(GSMBtsConnection *connection);
+void gsm_bts_sms_reset(GSMBtsConnection *connection);
+bool gsm_bts_sms_is_active(const GSMBtsConnection *connection);
+bool gsm_bts_sms_is_waiting(const GSMBts *bts);
+void gsm_bts_sms_deliver(
+    GSMBts *bts,
+    const GSMBtsSmsAddress *smsc,
+    const uint8_t *tpdu,
+    size_t tpdu_length,
+    GSMBtsSmsDone *done,
+    void *opaque
+);
+void gsm_bts_sms_cancel(GSMBts *bts, void *opaque);
+void gsm_bts_sms_fail_waiting(GSMBts *bts);
+void gsm_bts_sms_start_delivery(GSMBtsConnection *connection);
+void gsm_bts_sms_handle_link(GSMBtsConnection *connection);
+void gsm_bts_sms_handle_message(GSMBtsConnection *connection, const uint8_t *message, size_t length);
+
+/* smsc.c */
+void gsm_bts_smsc_init(GSMBts *bts);
+void gsm_bts_smsc_cleanup(GSMBts *bts);
+GSMRpCause gsm_bts_smsc_submit(
+    GSMBts *bts,
+    const GSMBtsSmsAddress *smsc,
+    const uint8_t *tpdu,
+    size_t length,
+    uint8_t report[GSM_BTS_SUBMIT_REPORT_BYTES],
+    size_t *report_length
+);
+void gsm_bts_smsc_retry(GSMBts *bts);
+void gsm_bts_smsc_alert(GSMBts *bts);
+void gsm_bts_smsc_handle_session(GSMBts *bts, GSMPeerSession *session);
 
 /* gprs.c */
 void gsm_bts_gprs_init(GSMBts *bts);
