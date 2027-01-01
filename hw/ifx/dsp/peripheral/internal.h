@@ -42,8 +42,9 @@ struct DspPeripheral {
 struct DspPeripheralClass {
     SysBusDeviceClass parent_class;
     const MemoryRegionOps *mmio_ops;
-    /* The external register of the core, for a block that implements one. */
+    /* The external registers of the core, for a block that implements some. */
     const MemoryRegionOps *external_ops;
+    size_t external_count;
     void (*realize)(DspPeripheral *peripheral);
     void (*unrealize)(DspPeripheral *peripheral);
     /* Brings the state to the current time and arms the timers. */

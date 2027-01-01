@@ -155,7 +155,7 @@ static void dsp_peripheral_realize(DeviceState *dev, Error **_errp) {
         config->size * sizeof(uint16_t));
     if (class->external_ops != NULL)
         memory_region_init_io(&peripheral->external, OBJECT(dev), class->external_ops, peripheral, "external",
-            sizeof(uint16_t));
+            class->external_count * sizeof(uint16_t));
     if (config->ram_size != 0)
         dsp_peripheral_init_ram(peripheral);
     debug_channel_init_child(&peripheral->dbg, peripheral->parent_dbg, config->name);

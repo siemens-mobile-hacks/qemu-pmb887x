@@ -416,6 +416,7 @@ static void chdec_class_init(ObjectClass *klass, const void *_data) {
 
     class->mmio_ops = &chdec_mmio_ops;
     class->external_ops = &chdec_external_ops;
+    class->external_count = 1;
     class->update = chdec_update;
     class->is_active = chdec_is_active;
     device_class_set_legacy_reset(DEVICE_CLASS(klass), chdec_reset);

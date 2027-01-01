@@ -16,6 +16,7 @@
 #define DSP_MAX_DATA_SECTION_COUNT  64
 
 typedef struct DspDataSection DspDataSection;
+typedef struct DspExternalRegister DspExternalRegister;
 
 /* A part of the data space in one region. The RAM pointers start at the base; without one, mr is called. */
 struct DspDataSection {
@@ -25,6 +26,11 @@ struct DspDataSection {
     uint32_t size;
     uint16_t *read_ram;
     uint16_t *write_ram;
+};
+
+struct DspExternalRegister {
+    MemoryRegion *mr;
+    hwaddr offset;
 };
 
 struct IfxDspCore {
@@ -42,7 +48,7 @@ struct IfxDspCore {
     MemoryRegion data_rom_banks;
     MemoryRegion data_rom_window;
     uint16_t *shared_words;
-    MemoryRegion *external[DSP_CORE_EXTERNAL_COUNT];
+    DspExternalRegister external[DSP_CORE_EXTERNAL_COUNT];
     DspDataSection data_sections[DSP_MAX_DATA_SECTION_COUNT];
     size_t data_section_count;
     uint8_t data_section_map[IFX_DSP_ADDRESS_SPACE_WORDS];
@@ -174,15 +180,15 @@ static void dsp_core_data_write(void *opaque, uint32_t address, uint16_t value) 
 }
 
 static uint16_t dsp_core_external_read(void *opaque, uint32_t index) {
-    IfxDspCore *core = opaque;
-    return core->external[index] != NULL ? dsp_core_region_read(core->external[index], 0) : 0;
+    const DspExternalRegister *external = &((IfxDspCore *) opaque)->external[index];
+    return external->mr != NULL ? dsp_core_region_read(external->mr, external->offset) : 0;
 }
 
 static void dsp_core_external_write(void *opaque, uint32_t index, uint16_t value) {
-    IfxDspCore *core = opaque;
+    const DspExternalRegister *external = &((IfxDspCore *) opaque)->external[index];
 
-    if (core->external[index] != NULL)
-        dsp_core_region_write(core->external[index], 0, value);
+    if (external->mr != NULL)
+        dsp_core_region_write(external->mr, external->offset, value);
 }
 
 static void dsp_core_load_program(IfxDspCore *core, const uint8_t *program_rom) {
@@ -258,8 +264,11 @@ void dsp_core_map_region(IfxDspCore *core, uint16_t base, MemoryRegion *mr, int 
 }
 
 void dsp_core_map_external(IfxDspCore *core, size_t index, MemoryRegion *mr) {
-    g_assert(index < ARRAY_SIZE(core->external));
-    core->external[index] = mr;
+    size_t count = memory_region_size(mr) / sizeof(uint16_t);
+
+    g_assert(index + count <= ARRAY_SIZE(core->external));
+    for (size_t i = 0; i < count; i++)
+        core->external[index + i] = (DspExternalRegister) { mr, i * sizeof(uint16_t) };
 }
 
 static void dsp_core_add_data_section(IfxDspCore *core, uint32_t base, const MemoryRegionSection *region) {

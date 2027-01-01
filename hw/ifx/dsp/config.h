@@ -26,7 +26,7 @@ struct IfxDspPeripheralConfig {
     const DebugRegs *regs;
 };
 
-/* The block implements the external register of the core with this index. */
+/* The external registers of the core that the block implements start at this index. */
 struct IfxDspExternal {
     const char *peripheral;
     uint8_t index;

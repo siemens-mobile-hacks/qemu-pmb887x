@@ -23,6 +23,7 @@ IfxDspCore *dsp_core_create(
 );
 /* The regions of the peripherals are mapped once; after the last one the core builds its tables. */
 void dsp_core_map_region(IfxDspCore *core, uint16_t base, MemoryRegion *mr, int priority);
+/* The region holds the external registers from index on. */
 void dsp_core_map_external(IfxDspCore *core, size_t index, MemoryRegion *mr);
 void dsp_core_finish_map(IfxDspCore *core);
 

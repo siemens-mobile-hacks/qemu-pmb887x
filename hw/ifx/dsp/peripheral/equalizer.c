@@ -1178,6 +1178,7 @@ static void equalizer_class_init(ObjectClass *klass, const void *_data) {
 
     class->mmio_ops = &equalizer_mmio_ops;
     class->external_ops = &equalizer_external_ops;
+    class->external_count = 1;
     class->update = equalizer_update;
     class->is_active = equalizer_is_active;
     device_class_set_legacy_reset(DEVICE_CLASS(klass), equalizer_reset);
