@@ -10,6 +10,7 @@ GSMMs *gsm_ms_new(GSMNetwork *network, const DebugChannel *parent_dbg, const GSM
     ms->opaque = opaque;
     debug_channel_init_child(&ms->dbg, parent_dbg, "MS");
     gsm_ms_l1_init(ms);
+    gsm_ms_l2_init(ms);
     gsm_ms_rr_init(ms);
     gsm_ms_mm_init(ms);
     gsm_ms_sms_init(ms);
@@ -36,7 +37,7 @@ void gsm_ms_free(GSMMs *ms) {
 void gsm_ms_start(GSMMs *ms, const GSMMsSubscriber *subscriber) {
     ms->subscriber = *subscriber;
     ms->is_started = true;
-    gsm_ms_lapdm_reset(ms);
+    gsm_ms_l2_reset(ms);
     gsm_ms_sms_reset(ms);
     gsm_ms_ss_reset(ms);
     gsm_ms_rlcmac_reset(ms);
@@ -67,7 +68,7 @@ void gsm_ms_stop(GSMMs *ms) {
     gsm_ms_sm_reset(ms);
     gsm_ms_gmm_reset(ms);
     gsm_ms_rlcmac_reset(ms);
-    gsm_ms_lapdm_reset(ms);
+    gsm_ms_l2_reset(ms);
     ms->ops->registration(ms->opaque, GSM_MS_REGISTRATION_IDLE, NULL);
 }
 

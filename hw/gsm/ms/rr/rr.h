@@ -4,7 +4,7 @@
 #include "qemu/timer.h"
 #include "hw/gsm/gsm48.h"
 #include "hw/gsm/ms/l1/l1.h"
-#include "hw/gsm/lapdm.h"
+#include "hw/gsm/ms/l2/l2.h"
 
 typedef struct GSMMs GSMMs;
 typedef struct GSMMsRr GSMMsRr;
@@ -124,7 +124,7 @@ struct GSMMsRr {
     uint32_t rach_frames[GSM_MS_RR_RACH_HISTORY];
     uint32_t rach_count;
     uint32_t rach_attempts;
-    uint8_t initial[GSM_MS_LAPDM_MESSAGE_MAX];
+    uint8_t initial[GSM_LAPDM_MESSAGE_MAX];
     size_t initial_length;
     uint8_t send_sequence;
     GSMMsRrFound found[GSM_MS_RR_FOUND_MAX];
@@ -166,12 +166,12 @@ void gsm_ms_rr_handle_ccch(GSMMs *ms, uint32_t frame, const uint8_t *block);
 void gsm_ms_rr_handle_rach_sent(GSMMs *ms, uint32_t frame);
 
 /* Indications of LAPDm. */
-void gsm_ms_rr_handle_l2_established(GSMMs *ms, GSMMsLapdmSapi sapi);
-void gsm_ms_rr_handle_l2_data(GSMMs *ms, GSMMsLapdmSapi sapi, const uint8_t *message, size_t length);
-void gsm_ms_rr_handle_l2_released(GSMMs *ms, GSMMsLapdmSapi sapi);
+void gsm_ms_rr_handle_l2_established(GSMMs *ms, GSMLapdmSapi sapi);
+void gsm_ms_rr_handle_l2_data(GSMMs *ms, GSMLapdmSapi sapi, const uint8_t *message, size_t length);
+void gsm_ms_rr_handle_l2_released(GSMMs *ms, GSMLapdmSapi sapi);
 void gsm_ms_rr_handle_paging_result(GSMMs *ms, bool is_decoded);
 void gsm_ms_rr_handle_sacch_result(GSMMs *ms, bool is_decoded);
-void gsm_ms_rr_handle_l2_error(GSMMs *ms, GSMMsLapdmSapi sapi);
+void gsm_ms_rr_handle_l2_error(GSMMs *ms, GSMLapdmSapi sapi);
 size_t gsm_ms_rr_measurement_report(GSMMs *ms, uint8_t *report, size_t size);
 
 /* rr-si.c and rr-select.c */

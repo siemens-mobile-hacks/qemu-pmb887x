@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #pragma once
 
-#include "hw/gsm/lapdm.h"
+#include "hw/gsm/ms/l2/l2.h"
 
 typedef struct GSMMs GSMMs;
 typedef struct GSMMsSs GSMMsSs;
@@ -28,7 +28,7 @@ struct GSMMsSs {
     bool is_mobile_originated;
     uint8_t transaction;
     uint8_t invoke_id;
-    uint8_t message[GSM_MS_LAPDM_MESSAGE_MAX];
+    uint8_t message[GSM_LAPDM_MESSAGE_MAX];
     size_t message_length;
 };
 

@@ -2,8 +2,8 @@
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
 #include "net/eth.h"
-#include "hw/gsm/gsm-air.h"
 #include "hw/gsm/bts/bts.h"
+#include "hw/gsm/gsm-air.h"
 #include "hw/gsm/gsm-llc.h"
 
 #define PDCH_BLOCKS_PER_MULTIFRAME 12U
@@ -160,9 +160,6 @@ enum GSMBtsPacketAccess {
 #define LLC_XID_N201_U 5U
 #define LLC_MAX_BYTES (LLC_N201_U + LLC_UI_HEADER_BYTES + GSM_LLC_FCS_BYTES)
 
-#define GSM48_PD_GMM 0x08U
-#define GSM48_PD_SM 0x0AU
-#define GSM48_PD_MASK 0x0FU
 #define GSM48_TI_FLAG 0x80U
 #define GSM48_LV_LENGTH_BYTES 1U
 #define GSM48_TLV_LENGTH_OFFSET 1
@@ -1516,7 +1513,7 @@ static void gsm_bts_gprs_handle_uplink_block(
     uint8_t payload_type = block[RLC_MAC_HEADER_OCTET] >> RLC_PAYLOAD_TYPE_SHIFT;
     uint8_t channel = payload_type == RLCMAC_PT_DATA ? GSMTAP_CHANNEL_PDTCH : GSMTAP_CHANNEL_PACCH;
 
-    gsm_bts_gsmtap(bts, true, GSM_BTS_PDCH_TIMESLOT, block_start, channel, block, GSM_XCCH_BLOCK_BYTES);
+    gsm_bts_gsmtap(bts, true, GSM_BTS_PDCH_TIMESLOT, 0, block_start, channel, block, GSM_XCCH_BLOCK_BYTES);
 
     GSMBtsPoll poll = GSM_BTS_POLL_NONE;
 
@@ -1635,7 +1632,7 @@ void gsm_bts_gprs_downlink_burst(GSMBts *bts, uint32_t frame_number, GSMBurst *b
         gsm_xcch_encode(block, cache->data);
         cache->frame_number = block_start;
         cache->valid = true;
-        gsm_bts_gsmtap(bts, false, GSM_BTS_PDCH_TIMESLOT, block_start, channel, block, sizeof(block));
+        gsm_bts_gsmtap(bts, false, GSM_BTS_PDCH_TIMESLOT, 0, block_start, channel, block, sizeof(block));
     }
     gsm_normal_burst(burst, GSM_BTS_TSC, cache->data[burst_index]);
 }

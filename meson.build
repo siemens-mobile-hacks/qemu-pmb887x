@@ -4327,6 +4327,9 @@ if have_system
         'hw/gsm/gsm-tch.c',
       ),
     },
+    'gsm-lapdm': {
+      'sources': files('tests/unit/test-gsm-lapdm.c', 'hw/gsm/lapdm.c'),
+    },
     'gsm-network': {
       'sources': files(
         'tests/unit/test-gsm-network.c',

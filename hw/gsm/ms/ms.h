@@ -3,7 +3,7 @@
 
 #include "hw/gsm/gsm-ms.h"
 #include "l1/l1.h"
-#include "hw/gsm/lapdm.h"
+#include "l2/l2.h"
 #include "rr/rr.h"
 #include "mm/mm.h"
 #include "sms/sms.h"
@@ -28,7 +28,7 @@ struct GSMMs {
     GSMMsSubscriber subscriber;
 
     GSMMsL1 l1;
-    GSMMsLapdm lapdm;
+    GSMMsL2 l2;
     GSMMsRr rr;
     GSMMsMm mm;
     GSMMsSms sms;

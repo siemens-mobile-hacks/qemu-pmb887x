@@ -34,7 +34,7 @@ static void gsm_ms_cp_send(GSMMs *ms, bool is_mobile_originated, CpMessage type,
         message_length += length;
     }
     DEBUG_LOG(&ms->dbg, "SMS: CP %02x sent, TI %02x\n", type, message[0] >> CP_TI_SHIFT);
-    gsm_ms_lapdm_send(ms, GSM_MS_LAPDM_SAPI_3, message, message_length);
+    gsm_lapdm_send(&ms->l2.lapdm, GSM_LAPDM_SAPI_3, message, message_length);
 }
 
 /* 24.011 5.2.1: a mobile originated message waits for an MM connection and the SAPI 3 link. */
@@ -78,10 +78,10 @@ void gsm_ms_sms_handle_connection(GSMMs *ms, bool is_accepted) {
         return;
     }
     sms->mo_state = GSM_MS_SMS_MO_WAIT_LINK;
-    if (gsm_ms_lapdm_is_established(ms, GSM_MS_LAPDM_SAPI_3)) {
+    if (gsm_lapdm_is_established(&ms->l2.lapdm, GSM_LAPDM_SAPI_3)) {
         gsm_ms_sms_handle_link(ms);
     } else {
-        gsm_ms_lapdm_establish(ms, GSM_MS_LAPDM_SAPI_3, NULL, 0);
+        gsm_lapdm_establish(&ms->l2.lapdm, GSM_LAPDM_SAPI_3, NULL, 0);
     }
 }
 
@@ -94,8 +94,11 @@ void gsm_ms_sms_handle_link(GSMMs *ms) {
     sms->mo_state = GSM_MS_SMS_MO_WAIT_CP_ACK;
 }
 
+/* 24.011 5.3.2: a lost link or RR connection ends only a transfer that already uses it, not one waiting for its own. */
 void gsm_ms_sms_handle_link_error(GSMMs *ms) {
-    if (ms->sms.mo_state != GSM_MS_SMS_MO_IDLE)
+    GSMMsSmsMoState state = ms->sms.mo_state;
+
+    if (state != GSM_MS_SMS_MO_IDLE && state != GSM_MS_SMS_MO_WAIT_CONNECTION)
         gsm_ms_sms_end_mo(ms, true);
 }
 
@@ -183,11 +186,8 @@ void gsm_ms_sms_handle_data(GSMMs *ms, const uint8_t *message, size_t length) {
 
 /* 24.011 5.3.2: the release of the RR connection ends the delivery and a transfer past its MM connection. */
 void gsm_ms_sms_handle_released(GSMMs *ms) {
-    GSMMsSms *sms = &ms->sms;
-
-    sms->mt_state = GSM_MS_SMS_MT_IDLE;
-    if (sms->mo_state != GSM_MS_SMS_MO_IDLE && sms->mo_state != GSM_MS_SMS_MO_WAIT_CONNECTION)
-        gsm_ms_sms_end_mo(ms, true);
+    ms->sms.mt_state = GSM_MS_SMS_MT_IDLE;
+    gsm_ms_sms_handle_link_error(ms);
 }
 
 static void gsm_ms_sms_handle_timer(void *opaque) {

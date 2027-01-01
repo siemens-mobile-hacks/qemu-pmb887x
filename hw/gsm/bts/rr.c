@@ -1,0 +1,309 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "qemu/osdep.h"
+#include "qemu/bswap.h"
+#include "qemu/error-report.h"
+#include "hw/gsm/bts/bts.h"
+
+#define GSM_BTS_REJECT_ENTRIES 4
+#define GSM_BTS_T3122_S 1
+#define GSM48_RR_CAUSE_NORMAL 0x00
+#define GSM48_RR_CAUSE_MESSAGE_TYPE_UNKNOWN 0x61
+#define GSM48_MODE_DEDICATED 0x00
+#define GSM48_PAGE_MODE_NORMAL 0x00
+#define GSM48_MOBILE_IDENTITY_NONE 0xF0
+#define GSM48_MOBILE_IDENTITY_NONE_BYTES 1
+#define GSM48_CHANNEL_SDCCH4 0x20
+#define GSM48_CHANNEL_SDCCH8 0x40
+#define GSM48_CHANNEL_SUBCHANNEL_SHIFT 3
+#define GSM48_CHANNEL_TSC_SHIFT 5
+#define GSM48_CHANNEL_ARFCN_HIGH_SHIFT 8
+
+/*
+ * 44.018 11.1.2 leaves the values to the network. T3101 outlasts the N200 + 1 SABM of the mobile, one every 51 frames,
+ * and the wait for the assignment. RADIO-LINK-TIMEOUT is 64 SACCH blocks of 102 frames (45.008 5.2), about 30.1 s, and
+ * T3109 outlasts it. T3111 leaves two blocks for a repeated DISC.
+ */
+#define T3101_NS (3 * NANOSECONDS_PER_SECOND)
+#define RADIO_LINK_TIMEOUT_NS (INT64_C(30200) * SCALE_MS)
+#define T3109_NS (31 * NANOSECONDS_PER_SECOND)
+#define T3111_NS (600 * SCALE_MS)
+
+typedef struct GSMPagingRequest1 GSMPagingRequest1;
+typedef struct GSMRejectedRequest GSMRejectedRequest;
+typedef struct GSMImmediateAssignmentReject GSMImmediateAssignmentReject;
+
+struct QEMU_PACKED GSMPagingRequest1 {
+    GSMSystemInformationHeader header;
+    uint8_t page_mode;
+    uint8_t mobile_identity_length;
+    uint8_t mobile_identity;
+    uint8_t rest_octets[17];
+};
+
+/* 44.018 9.1.20: a Request Reference and its Wait Indication. */
+struct QEMU_PACKED GSMRejectedRequest {
+    uint8_t request_reference_ra;
+    uint8_t request_reference_time[2];
+    uint8_t wait_indication;
+};
+
+struct QEMU_PACKED GSMImmediateAssignmentReject {
+    uint8_t l2_pseudo_length;
+    uint8_t protocol_discriminator;
+    uint8_t message_type;
+    uint8_t page_mode;
+    GSMRejectedRequest requests[GSM_BTS_REJECT_ENTRIES];
+    uint8_t rest_octets[3];
+};
+
+_Static_assert(sizeof(GSMPagingRequest1) == GSM_XCCH_BLOCK_BYTES, "Paging Request Type 1 layout");
+_Static_assert(sizeof(GSMImmediateAssignmentReject) == GSM_XCCH_BLOCK_BYTES, "Immediate Assignment Reject layout");
+
+void gsm_bts_encode_immediate_assignment(
+    GSMImmediateAssignment *ia,
+    uint8_t mode,
+    const uint8_t channel_description[GSM_CHANNEL_DESCRIPTION_BYTES],
+    uint8_t ra,
+    uint32_t frame_number
+) {
+    size_t rest_offset = offsetof(GSMImmediateAssignment, rest_octets);
+
+    memset(ia, GSM_MACBLOCK_PADDING, sizeof(*ia));
+    ia->l2_pseudo_length = gsm_l2_pseudo_length(rest_offset - sizeof(ia->l2_pseudo_length));
+    ia->protocol_discriminator = GSM48_PD_RR;
+    ia->message_type = GSM48_MT_RR_IMMEDIATE_ASSIGNMENT;
+    ia->mode = mode;
+    memcpy(ia->channel_description, channel_description, GSM_CHANNEL_DESCRIPTION_BYTES);
+    ia->request_reference_ra = ra;
+    stw_be_p(ia->request_reference_time, gsm_starting_time(frame_number));
+    ia->timing_advance = 0;
+    ia->mobile_allocation_length = 0;
+}
+
+/* 44.018 10.5.2.5: a subchannel of SDCCH/4 on TS0 or of SDCCH/8 on its own timeslot. */
+static void gsm_bts_encode_sdcch_assignment(
+    const GSMBtsConnection *connection,
+    uint8_t block[GSM_XCCH_BLOCK_BYTES],
+    uint8_t ra,
+    uint32_t frame_number
+) {
+    const GSMBts *bts = connection->bts;
+    uint8_t channel = gsm_bts_is_combined(bts) ? GSM48_CHANNEL_SDCCH4 : GSM48_CHANNEL_SDCCH8 | GSM_BTS_SDCCH8_TIMESLOT;
+    const uint8_t channel_description[GSM_CHANNEL_DESCRIPTION_BYTES] = {
+        channel | (connection->subchannel << GSM48_CHANNEL_SUBCHANNEL_SHIFT),
+        (GSM_BTS_TSC << GSM48_CHANNEL_TSC_SHIFT) | (bts->arfcn >> GSM48_CHANNEL_ARFCN_HIGH_SHIFT),
+        bts->arfcn & 0xFF,
+    };
+
+    gsm_bts_encode_immediate_assignment((GSMImmediateAssignment *) block, GSM48_MODE_DEDICATED,
+        channel_description, ra, frame_number);
+}
+
+/* 44.018 9.1.20: Immediate Assignment Reject of the request, its reference in all four places. */
+static void gsm_bts_encode_assignment_reject(GSMImmediateAssignmentReject *reject, uint8_t ra, uint32_t frame_number) {
+    size_t rest_offset = offsetof(GSMImmediateAssignmentReject, rest_octets);
+
+    memset(reject, GSM_MACBLOCK_PADDING, sizeof(*reject));
+    reject->l2_pseudo_length = gsm_l2_pseudo_length(rest_offset - sizeof(reject->l2_pseudo_length));
+    reject->protocol_discriminator = GSM48_PD_RR;
+    reject->message_type = GSM48_MT_RR_IMMEDIATE_ASSIGNMENT_REJECT;
+    reject->page_mode = GSM48_PAGE_MODE_NORMAL;
+    for (size_t i = 0; i < GSM_BTS_REJECT_ENTRIES; i++) {
+        reject->requests[i].request_reference_ra = ra;
+        stw_be_p(reject->requests[i].request_reference_time, gsm_starting_time(frame_number));
+        reject->requests[i].wait_indication = GSM_BTS_T3122_S;
+    }
+}
+
+void gsm_bts_encode_empty_paging(uint8_t block[GSM_XCCH_BLOCK_BYTES]) {
+    GSMPagingRequest1 *paging = (GSMPagingRequest1 *) block;
+
+    memset(block, GSM_MACBLOCK_PADDING, GSM_XCCH_BLOCK_BYTES);
+    gsm_bts_encode_header(&paging->header, GSM48_MT_RR_PAGING_REQUEST_1, offsetof(GSMPagingRequest1, rest_octets));
+    paging->page_mode = GSM48_PAGE_MODE_NORMAL;
+    paging->mobile_identity_length = GSM48_MOBILE_IDENTITY_NONE_BYTES;
+    paging->mobile_identity = GSM48_MOBILE_IDENTITY_NONE;
+}
+
+void gsm_bts_ccch_enqueue(GSMBts *bts, const uint8_t message[GSM_XCCH_BLOCK_BYTES]) {
+    size_t tail = (bts->ccch_head + bts->ccch_count) % GSM_CCCH_QUEUE_SIZE;
+
+    if (bts->ccch_count == GSM_CCCH_QUEUE_SIZE) {
+        warn_report("gsm-bts: CCCH queue full, dropping a message");
+        return;
+    }
+    memcpy(bts->ccch_queue[tail], message, GSM_XCCH_BLOCK_BYTES);
+    bts->ccch_count++;
+}
+
+void gsm_bts_ccch_dequeue(GSMBts *bts, uint32_t frame_number, uint8_t block[GSM_XCCH_BLOCK_BYTES]) {
+    if (bts->ccch_count == 0) {
+        if (!gsm_bts_gprs_take_ccch_block(bts, frame_number, block))
+            gsm_bts_encode_empty_paging(block);
+        return;
+    }
+    memcpy(block, bts->ccch_queue[bts->ccch_head], GSM_XCCH_BLOCK_BYTES);
+    bts->ccch_head = (bts->ccch_head + 1) % GSM_CCCH_QUEUE_SIZE;
+    bts->ccch_count--;
+}
+
+static void gsm_bts_set_connection_state(
+    GSMBtsConnection *connection,
+    GSMBtsConnectionState state,
+    int64_t timeout_ns
+) {
+    connection->state = state;
+    timer_mod(connection->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + timeout_ns);
+}
+
+/* 44.018 3.3.1.1.3.2: without a free channel the request is rejected for T3122. */
+void gsm_bts_rr_handle_rach(GSMBts *bts, uint8_t ra, uint32_t frame_number) {
+    size_t count = gsm_bts_is_combined(bts) ? GSM_SDCCH4_SUBCHANNELS : GSM_SDCCH8_SUBCHANNELS;
+    uint8_t message[GSM_XCCH_BLOCK_BYTES];
+    GSMBtsConnection *connection = NULL;
+
+    if (gsm_bts_gprs_handle_rach(bts, ra, frame_number))
+        return;
+    if (bts->access_reject_count) {
+        bts->access_reject_count--;
+    } else {
+        for (size_t i = 0; i < count && !connection; i++) {
+            if (bts->connections[i].state == GSM_BTS_CONNECTION_FREE)
+                connection = &bts->connections[i];
+        }
+    }
+    if (!connection) {
+        gsm_bts_encode_assignment_reject((GSMImmediateAssignmentReject *) message, ra, frame_number);
+        gsm_bts_ccch_enqueue(bts, message);
+        return;
+    }
+
+    gsm_lapdm_reset(&connection->lapdm, GSM_LAPDM_SDCCH);
+    connection->sends_si6 = false;
+    gsm_bts_set_connection_state(connection, GSM_BTS_CONNECTION_ASSIGNED, T3101_NS);
+    gsm_bts_encode_sdcch_assignment(connection, message, ra, frame_number);
+    gsm_bts_ccch_enqueue(bts, message);
+}
+
+/* 45.008 5.3 leaves the radio link failure criterion to the network: here, no SACCH block for RADIO-LINK-TIMEOUT. */
+void gsm_bts_rr_handle_sacch_received(GSMBtsConnection *connection) {
+    if (connection->state == GSM_BTS_CONNECTION_ACTIVE)
+        gsm_bts_set_connection_state(connection, GSM_BTS_CONNECTION_ACTIVE, RADIO_LINK_TIMEOUT_NS);
+}
+
+void gsm_bts_rr_send(GSMBtsConnection *connection, const uint8_t *message, size_t length) {
+    if (!gsm_lapdm_send(&connection->lapdm, GSM_LAPDM_SAPI_0, message, length))
+        warn_report("gsm-bts: cannot queue a message on the signalling link, dropping it");
+}
+
+void gsm_bts_rr_release(GSMBtsConnection *connection) {
+    static const uint8_t channel_release[] = { GSM48_PD_RR, GSM48_MT_RR_CHANNEL_RELEASE, GSM48_RR_CAUSE_NORMAL };
+
+    if (connection->state != GSM_BTS_CONNECTION_ACTIVE)
+        return;
+    gsm_bts_rr_send(connection, channel_release, sizeof(channel_release));
+    gsm_bts_set_connection_state(connection, GSM_BTS_CONNECTION_RELEASING, T3109_NS);
+}
+
+static void gsm_bts_rr_handle_timer(void *opaque) {
+    GSMBtsConnection *connection = opaque;
+
+    if (connection->state == GSM_BTS_CONNECTION_ACTIVE) {
+        gsm_bts_set_connection_state(connection, GSM_BTS_CONNECTION_RELEASING, T3109_NS);
+    } else {
+        connection->state = GSM_BTS_CONNECTION_FREE;
+    }
+}
+
+static void gsm_bts_rr_handle_established(
+    GSMLapdm *lapdm,
+    GSMLapdmSapi sapi,
+    const uint8_t *message,
+    size_t length
+) {
+    GSMBtsConnection *connection = container_of(lapdm, GSMBtsConnection, lapdm);
+
+    if (sapi != GSM_LAPDM_SAPI_0 || connection->state != GSM_BTS_CONNECTION_ASSIGNED)
+        return;
+    gsm_bts_set_connection_state(connection, GSM_BTS_CONNECTION_ACTIVE, RADIO_LINK_TIMEOUT_NS);
+    if (length > 0)
+        gsm_bts_mm_handle_initial(connection, message, length);
+}
+
+/* 44.018 8.4: a message type the network does not know gets RR STATUS. */
+static void gsm_bts_rr_handle_message(GSMBtsConnection *connection, const uint8_t *message) {
+    static const uint8_t status[] = { GSM48_PD_RR, GSM48_MT_RR_STATUS, GSM48_RR_CAUSE_MESSAGE_TYPE_UNKNOWN };
+
+    switch (message[GSM48_MESSAGE_TYPE_OFFSET]) {
+        case GSM48_MT_RR_MEASUREMENT_REPORT:
+        case GSM48_MT_RR_CLASSMARK_CHANGE:
+        case GSM48_MT_RR_STATUS:
+            break;
+        default:
+            gsm_bts_rr_send(connection, status, sizeof(status));
+            break;
+    }
+}
+
+static void gsm_bts_rr_handle_received(
+    GSMLapdm *lapdm,
+    GSMLapdmSapi _sapi,
+    const uint8_t *message,
+    size_t length
+) {
+    GSMBtsConnection *connection = container_of(lapdm, GSMBtsConnection, lapdm);
+
+    if (connection->state != GSM_BTS_CONNECTION_ACTIVE || length < GSM48_L3_HEADER_BYTES)
+        return;
+
+    /* 44.018 and 24.008 10.3.1: a message of RR or MM with a skip indicator is ignored. */
+    uint8_t protocol = message[0] & GSM48_PD_MASK;
+    if ((protocol == GSM48_PD_RR || protocol == GSM48_PD_MM) && message[0] != protocol)
+        return;
+    switch (protocol) {
+        case GSM48_PD_RR:
+            gsm_bts_rr_handle_message(connection, message);
+            break;
+        case GSM48_PD_MM:
+            gsm_bts_mm_handle_message(connection, message);
+            break;
+    }
+}
+
+/* 44.018 3.4.13.1.1: the mobile disconnected the main link; the channel stays for T3111. */
+static void gsm_bts_rr_handle_released(GSMLapdm *lapdm, GSMLapdmSapi sapi) {
+    if (sapi == GSM_LAPDM_SAPI_0)
+        gsm_bts_set_connection_state(container_of(lapdm, GSMBtsConnection, lapdm), GSM_BTS_CONNECTION_DISCONNECTED,
+            T3111_NS);
+}
+
+/* 44.018 3.4.13.2.2: after a lower layer failure SACCH stops and the channel waits for T3109. */
+static void gsm_bts_rr_handle_failed(GSMLapdm *lapdm, GSMLapdmSapi sapi) {
+    GSMBtsConnection *connection = container_of(lapdm, GSMBtsConnection, lapdm);
+
+    if (sapi == GSM_LAPDM_SAPI_0 && connection->state == GSM_BTS_CONNECTION_ACTIVE)
+        gsm_bts_set_connection_state(connection, GSM_BTS_CONNECTION_RELEASING, T3109_NS);
+}
+
+static const GSMLapdmOps gsm_bts_lapdm_ops = {
+    .established = gsm_bts_rr_handle_established,
+    .received = gsm_bts_rr_handle_received,
+    .released = gsm_bts_rr_handle_released,
+    .failed = gsm_bts_rr_handle_failed,
+};
+
+void gsm_bts_rr_init(GSMBts *bts) {
+    for (size_t i = 0; i < GSM_BTS_CONNECTIONS_MAX; i++) {
+        GSMBtsConnection *connection = &bts->connections[i];
+
+        connection->bts = bts;
+        connection->subchannel = i;
+        connection->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gsm_bts_rr_handle_timer, connection);
+        gsm_lapdm_init(&connection->lapdm, GSM_LAPDM_NETWORK, &gsm_bts_lapdm_ops);
+    }
+}
+
+void gsm_bts_rr_cleanup(GSMBts *bts) {
+    for (size_t i = 0; i < GSM_BTS_CONNECTIONS_MAX; i++)
+        timer_free(bts->connections[i].timer);
+}

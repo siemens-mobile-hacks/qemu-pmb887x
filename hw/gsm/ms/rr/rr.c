@@ -459,8 +459,8 @@ static void gsm_ms_rr_enter_dedicated(GSMMs *ms, const uint8_t *description, uin
     rr->radio_link_counter = rr->cell.radio_link_timeout;
     gsm_ms_l1_read_all_ccch(ms, false);
     gsm_ms_l1_establish(ms, &channel, timing_advance & TIMING_ADVANCE_MASK);
-    gsm_ms_lapdm_reset(ms);
-    gsm_ms_lapdm_establish(ms, GSM_MS_LAPDM_SAPI_0, rr->initial, rr->initial_length);
+    gsm_ms_l2_reset(ms);
+    gsm_lapdm_establish(&ms->l2.lapdm, GSM_LAPDM_SAPI_0, rr->initial, rr->initial_length);
     DEBUG_LOG(&ms->dbg, "RR: %s subchannel %u on TS %u\n", gsm_ms_rr_get_channel_name(&channel), channel.subchannel,
         channel.timeslot);
 }
@@ -760,13 +760,13 @@ bool gsm_ms_rr_request_packet_access(GSMMs *ms) {
 }
 
 void gsm_ms_rr_send(GSMMs *ms, const uint8_t *message, size_t length) {
-    uint8_t numbered[GSM_MS_LAPDM_MESSAGE_MAX];
+    uint8_t numbered[GSM_LAPDM_MESSAGE_MAX];
 
     if (ms->rr.state != GSM_MS_RR_DEDICATED || length > sizeof(numbered))
         return;
     memcpy(numbered, message, length);
     gsm_ms_rr_number_message(&ms->rr, numbered);
-    gsm_ms_lapdm_send(ms, GSM_MS_LAPDM_SAPI_0, numbered, length);
+    gsm_lapdm_send(&ms->l2.lapdm, GSM_LAPDM_SAPI_0, numbered, length);
 }
 
 /*
@@ -775,7 +775,8 @@ void gsm_ms_rr_send(GSMMs *ms, const uint8_t *message, size_t length) {
  */
 bool gsm_ms_rr_is_connected(GSMMs *ms) {
     return ms->rr.state == GSM_MS_RR_DEDICATED && !timer_pending(ms->rr.timer) &&
-        (ms->rr.assignment != GSM_MS_RR_ASSIGNMENT_NONE || gsm_ms_lapdm_is_established(ms, GSM_MS_LAPDM_SAPI_0));
+        (ms->rr.assignment != GSM_MS_RR_ASSIGNMENT_NONE ||
+        gsm_lapdm_is_established(&ms->l2.lapdm, GSM_LAPDM_SAPI_0));
 }
 
 static void gsm_ms_rr_leave_dedicated(GSMMs *ms) {
@@ -783,7 +784,7 @@ static void gsm_ms_rr_leave_dedicated(GSMMs *ms) {
 
     timer_del(rr->timer);
     gsm_ms_rr_set_speech(ms, false);
-    gsm_ms_lapdm_reset(ms);
+    gsm_ms_l2_reset(ms);
     gsm_ms_l1_release(ms);
     rr->state = GSM_MS_RR_IDLE;
     DEBUG_LOG(&ms->dbg, "RR: back to idle\n");
@@ -813,7 +814,7 @@ void gsm_ms_rr_handle_sacch_result(GSMMs *ms, bool is_decoded) {
 static void gsm_ms_rr_send_cause(GSMMs *ms, GSM48RrMessage type, RrCause cause) {
     uint8_t message[] = { GSM48_PD_RR, type, cause };
 
-    gsm_ms_lapdm_send(ms, GSM_MS_LAPDM_SAPI_0, message, sizeof(message));
+    gsm_lapdm_send(&ms->l2.lapdm, GSM_LAPDM_SAPI_0, message, sizeof(message));
 }
 
 /* 44.018 10.5.2.9: apply a Cipher Mode Setting; false when its algorithm is missing here. */
@@ -859,7 +860,7 @@ static void gsm_ms_rr_handle_ciphering(GSMMs *ms, const uint8_t *message, size_t
         response[response_length++] = GSM48_MOBILE_IDENTITY_IEI;
         response_length += gsm_ms_mm_put_imeisv(ms, &response[response_length]);
     }
-    gsm_ms_lapdm_send(ms, GSM_MS_LAPDM_SAPI_0, response, response_length);
+    gsm_lapdm_send(&ms->l2.lapdm, GSM_LAPDM_SAPI_0, response, response_length);
     gsm_ms_mm_handle_ciphering(ms);
 }
 
@@ -875,7 +876,7 @@ static void gsm_ms_rr_send_classmark(GSMMs *ms) {
     message[length++] = sizeof(CLASSMARK_3);
     memcpy(&message[length], CLASSMARK_3, sizeof(CLASSMARK_3));
     length += sizeof(CLASSMARK_3);
-    gsm_ms_lapdm_send(ms, GSM_MS_LAPDM_SAPI_0, message, length);
+    gsm_lapdm_send(&ms->l2.lapdm, GSM_LAPDM_SAPI_0, message, length);
 }
 
 /* The value of the optional element @iei after the @offset octets of mandatory ones, NULL when it is absent. */
@@ -947,7 +948,7 @@ static void gsm_ms_rr_change_channel(GSMMs *ms, const GSMMsL1ChannelDescription 
     rr->radio_link_counter = rr->cell.radio_link_timeout;
     gsm_ms_l1_change_channel(ms, channel);
     gsm_ms_rr_set_speech(ms, is_speech);
-    gsm_ms_lapdm_reestablish(ms);
+    gsm_ms_l2_reestablish(ms);
     DEBUG_LOG(&ms->dbg, "RR: moved to %s on TS %u\n", gsm_ms_rr_get_channel_name(channel), channel->timeslot);
 }
 
@@ -1038,7 +1039,7 @@ static void gsm_ms_rr_handle_mode_modify(GSMMs *ms, const uint8_t *message, size
     memcpy(answer, message, sizeof(answer));
     answer[RR_MESSAGE_TYPE] = GSM48_MT_RR_CHANNEL_MODE_MODIFY_ACKNOWLEDGE;
     answer[MODE_MODIFY_MODE] = gsm_ms_rr_get_channel_mode(rr);
-    gsm_ms_lapdm_send(ms, GSM_MS_LAPDM_SAPI_0, answer, sizeof(answer));
+    gsm_lapdm_send(&ms->l2.lapdm, GSM_LAPDM_SAPI_0, answer, sizeof(answer));
     if (rr->is_speech)
         gsm_ms_cc_handle_speech_channel(ms);
 }
@@ -1067,8 +1068,8 @@ static void gsm_ms_rr_handle_rr_message(GSMMs *ms, const uint8_t *message, size_
     }
 }
 
-void gsm_ms_rr_handle_l2_established(GSMMs *ms, GSMMsLapdmSapi sapi) {
-    if (sapi == GSM_MS_LAPDM_SAPI_3) {
+void gsm_ms_rr_handle_l2_established(GSMMs *ms, GSMLapdmSapi sapi) {
+    if (sapi == GSM_LAPDM_SAPI_3) {
         gsm_ms_sms_handle_link(ms);
     } else if (ms->rr.assignment != GSM_MS_RR_ASSIGNMENT_NONE) {
         gsm_ms_rr_finish_assignment(ms);
@@ -1078,10 +1079,10 @@ void gsm_ms_rr_handle_l2_established(GSMMs *ms, GSMMsLapdmSapi sapi) {
 }
 
 /* 44.006 6.3.3: SAPI 3 carries only short messages. */
-void gsm_ms_rr_handle_l2_data(GSMMs *ms, GSMMsLapdmSapi sapi, const uint8_t *message, size_t length) {
+void gsm_ms_rr_handle_l2_data(GSMMs *ms, GSMLapdmSapi sapi, const uint8_t *message, size_t length) {
     if (length < GSM48_L3_HEADER_BYTES)
         return;
-    if (sapi == GSM_MS_LAPDM_SAPI_3 && (message[0] & GSM48_PD_MASK) != GSM48_PD_SMS)
+    if (sapi == GSM_LAPDM_SAPI_3 && (message[0] & GSM48_PD_MASK) != GSM48_PD_SMS)
         return;
     switch (message[0] & GSM48_PD_MASK) {
         case GSM48_PD_RR:
@@ -1102,8 +1103,8 @@ void gsm_ms_rr_handle_l2_data(GSMMs *ms, GSMMsLapdmSapi sapi, const uint8_t *mes
     }
 }
 
-void gsm_ms_rr_handle_l2_released(GSMMs *ms, GSMMsLapdmSapi sapi) {
-    if (sapi != GSM_MS_LAPDM_SAPI_0 || ms->rr.state != GSM_MS_RR_DEDICATED)
+void gsm_ms_rr_handle_l2_released(GSMMs *ms, GSMLapdmSapi sapi) {
+    if (sapi != GSM_LAPDM_SAPI_0 || ms->rr.state != GSM_MS_RR_DEDICATED)
         return;
     if (ms->rr.assignment != GSM_MS_RR_ASSIGNMENT_NONE) {
         gsm_ms_rr_handle_l2_error(ms, sapi);
@@ -1122,10 +1123,10 @@ void gsm_ms_rr_abort(GSMMs *ms) {
  * 44.018 3.4.3.3 and 3.4.13.2: without a main link on the assigned channel the mobile goes back to the old one; any
  * other main link failure ends the dedicated mode at once. A SAPI 3 failure ends the short message.
  */
-void gsm_ms_rr_handle_l2_error(GSMMs *ms, GSMMsLapdmSapi sapi) {
+void gsm_ms_rr_handle_l2_error(GSMMs *ms, GSMLapdmSapi sapi) {
     GSMMsRr *rr = &ms->rr;
 
-    if (sapi == GSM_MS_LAPDM_SAPI_3) {
+    if (sapi == GSM_LAPDM_SAPI_3) {
         gsm_ms_sms_handle_link_error(ms);
     } else if (rr->assignment == GSM_MS_RR_ASSIGNMENT_NEW_CHANNEL) {
         DEBUG_LOG(&ms->dbg, "RR: no main link on the assigned channel\n");

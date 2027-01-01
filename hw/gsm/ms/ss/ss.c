@@ -116,7 +116,7 @@ static size_t gsm_ms_ss_put_header(GSMMs *ms, uint8_t *message, SsMessage type) 
 
 /* 24.080 2.3 and 2.5: FACILITY carries @component as an LV, RELEASE COMPLETE as an optional Facility TLV. */
 static void gsm_ms_ss_send(GSMMs *ms, SsMessage type, const uint8_t *component, size_t component_length) {
-    uint8_t message[GSM_MS_LAPDM_MESSAGE_MAX];
+    uint8_t message[GSM_LAPDM_MESSAGE_MAX];
     size_t length = gsm_ms_ss_put_header(ms, message, type);
 
     if (type == SS_FACILITY) {
@@ -138,11 +138,11 @@ static size_t gsm_ms_ss_put_return_result(
     const uint8_t *string,
     size_t length
 ) {
-    uint8_t content[GSM_MS_LAPDM_MESSAGE_MAX];
+    uint8_t content[GSM_LAPDM_MESSAGE_MAX];
     size_t content_length = gsm_ms_ss_put_integer(content, SS_TAG_INTEGER, invoke_id);
 
     if (string) {
-        uint8_t result[GSM_MS_LAPDM_MESSAGE_MAX];
+        uint8_t result[GSM_LAPDM_MESSAGE_MAX];
         size_t result_length = gsm_ms_ss_put_integer(result, SS_TAG_INTEGER, SS_OP_USS_REQUEST);
         result_length += gsm_ms_ss_put_ussd(&result[result_length], dcs, string, length);
         content_length += gsm_ms_ss_put_tlv(&content[content_length], SS_TAG_SEQUENCE, result, result_length);
@@ -158,7 +158,7 @@ static size_t gsm_ms_ss_put_invoke(
     const uint8_t *string,
     size_t length
 ) {
-    uint8_t content[GSM_MS_LAPDM_MESSAGE_MAX];
+    uint8_t content[GSM_LAPDM_MESSAGE_MAX];
     size_t content_length = gsm_ms_ss_put_integer(content, SS_TAG_INTEGER, invoke_id);
 
     content_length += gsm_ms_ss_put_integer(&content[content_length], SS_TAG_INTEGER, SS_OP_PROCESS_USS_REQUEST);
@@ -178,7 +178,7 @@ static void gsm_ms_ss_end(GSMMs *ms) {
  */
 bool gsm_ms_ussd_send(GSMMs *ms, uint8_t dcs, const uint8_t *string, size_t length) {
     GSMMsSs *ss = &ms->ss;
-    uint8_t component[GSM_MS_LAPDM_MESSAGE_MAX];
+    uint8_t component[GSM_LAPDM_MESSAGE_MAX];
     size_t component_length;
 
     if (!ms->is_started || length == 0 || length > GSM_MS_USSD_STRING_MAX)

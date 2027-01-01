@@ -60,7 +60,7 @@ static void gsm_ms_l1_receive_tch(GSMMs *ms, uint64_t frame, uint32_t burst_numb
     if (tch->is_speech)
         ms->ops->speech_received(ms->opaque, type == GSM_TCH_BLOCK_SPEECH ? &speech : NULL);
     if (type == GSM_TCH_BLOCK_FACCH)
-        gsm_ms_lapdm_receive(ms, false, block, sizeof(block));
+        gsm_lapdm_receive(&ms->l2.lapdm, block, sizeof(block));
 }
 
 /*
@@ -68,7 +68,7 @@ static void gsm_ms_l1_receive_tch(GSMMs *ms, uint64_t frame, uint32_t burst_numb
  * steals the speech it needs and fills the channel when there is no speech. A link that fails here may end or change
  * the channel, which takes the block back.
  */
-static void gsm_ms_l1_prepare_tch_block(GSMMs *ms, uint32_t burst_number) {
+static void gsm_ms_l1_prepare_tch_block(GSMMs *ms, uint32_t network_frame, uint32_t burst_number) {
     GSMMsL1Tch *tch = &ms->l1.tch;
     uint8_t data[GSM_TCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS] = { 0 };
     uint8_t block[GSM_XCCH_BLOCK_BYTES];
@@ -78,7 +78,7 @@ static void gsm_ms_l1_prepare_tch_block(GSMMs *ms, uint32_t burst_number) {
         memset(tch->tx, 0, sizeof(tch->tx));
     tch->has_tx = true;
     tch->tx_start = burst_number;
-    bool is_signalling = gsm_ms_lapdm_transmit(ms, false, block, sizeof(block));
+    bool is_signalling = gsm_lapdm_transmit_dcch(&ms->l2.lapdm, network_frame, block, sizeof(block));
     if (!tch->has_tx)
         return;
 
@@ -102,7 +102,7 @@ static void gsm_ms_l1_transmit_tch(GSMMs *ms, uint64_t frame, uint32_t burst_num
     GSMMsL1Tch *tch = &ms->l1.tch;
 
     if (burst_number % GSM_MS_TCH_BLOCK_PERIOD == 0)
-        gsm_ms_l1_prepare_tch_block(ms, burst_number);
+        gsm_ms_l1_prepare_tch_block(ms, gsm_ms_l1_network_frame(ms, frame), burst_number);
     if (tch->has_tx && burst_number - tch->tx_start < GSM_MS_TCH_BLOCK_PERIOD)
         gsm_ms_l1_send_dedicated(ms, frame, tch->tx[burst_number % GSM_TCH_BLOCK_BURSTS]);
 }
