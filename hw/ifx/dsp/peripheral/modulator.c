@@ -37,6 +37,7 @@ struct IfxDspModulator {
     bool codon;
 };
 
+#define TYPE_IFX_DSP_MODULATOR "ifx-dsp-modulator"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxDspModulator, IFX_DSP_MODULATOR)
 
 /* The second version has no reserved register, so the registers after it lie one word lower. */
@@ -267,7 +268,7 @@ static void modulator_init(Object *obj) {
     IfxDspModulator *p = IFX_DSP_MODULATOR(obj);
 
     qdev_init_gpio_in_named(DEVICE(obj), modulator_handle_codon, "CODON", 1);
-    sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irq);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->irq, "IRQ", 1);
 }
 
 static void modulator_class_init(ObjectClass *klass, const void *_data) {

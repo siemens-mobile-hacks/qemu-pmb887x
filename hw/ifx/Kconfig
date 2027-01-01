@@ -118,7 +118,6 @@ config IFX_DSP
     select TEAK
     select IFX_MOD
     select IFX_WIRING
-    select SPLIT_IRQ
 
 config PMB887X_SOC
     bool

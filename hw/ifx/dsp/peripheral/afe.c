@@ -124,6 +124,7 @@ struct IfxDspAfe {
     int32_t input_gain_q16;
 };
 
+#define TYPE_IFX_DSP_AFE "ifx-dsp-afe"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxDspAfe, IFX_DSP_AFE)
 
 static bool afe_receive_active(const IfxDspAfe *p) {
@@ -579,8 +580,8 @@ static void afe_reset(DeviceState *dev) {
 static void afe_init(Object *obj) {
     IfxDspAfe *p = IFX_DSP_AFE(obj);
 
-    for (size_t i = 0; i < ARRAY_SIZE(p->irqs); i++)
-        sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irqs[i]);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->irqs[AFE_IRQ_RX], "RX", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->irqs[AFE_IRQ_TX], "TX", 1);
 }
 
 static void afe_class_init(ObjectClass *klass, const void *_data) {

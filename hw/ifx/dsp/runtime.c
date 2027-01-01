@@ -12,6 +12,7 @@
 #define DSP_BRANCH_ALWAYS_WORD  0x4180U
 #define DSP_PROGRAM_ROM_ENTRY_OFFSET    2
 #define DSP_MAX_NARROW_RAM_COUNT    2
+#define DSP_CORE_INTERRUPT_COUNT    3
 #define DSP_WORD_BITS   16
 
 typedef struct DspNarrowRam DspNarrowRam;
@@ -33,7 +34,6 @@ struct DspRuntime {
     TeakCPU *cpu;
     DspBus *bus;
     DeviceState *mcs;
-    qemu_irq *core_irqs;
     uint16_t *data;
     uint16_t *data_banks;
     DspNarrowRam narrow_rams[DSP_MAX_NARROW_RAM_COUNT];
@@ -342,9 +342,10 @@ DspRuntime *dsp_runtime_create(
     dsp_runtime_load_program(runtime, program_rom);
     dsp_runtime_map_data(runtime);
 
-    runtime->core_irqs = qemu_allocate_irqs(dsp_runtime_core_interrupt, runtime, DSP_CORE_IRQ_COUNT);
-    runtime->bus = dsp_bus_create(config, parent, runtime, ext, runtime->core_irqs, dbg);
-    runtime->mcs = dsp_bus_get_peripheral(runtime->bus, IFX_DSP_PERIPHERAL_MCS);
+    qdev_init_gpio_in_named_with_opaque(DEVICE(runtime->cpu), dsp_runtime_core_interrupt, runtime, "INT",
+        DSP_CORE_INTERRUPT_COUNT);
+    runtime->bus = dsp_bus_create(config, parent, runtime, ext, DEVICE(runtime->cpu), dbg);
+    runtime->mcs = dsp_bus_get_device(runtime->bus, "MCS");
     g_assert(runtime->mcs != NULL);
 
     dsp_runtime_reset(runtime);
@@ -365,8 +366,6 @@ void dsp_runtime_destroy(DspRuntime *runtime) {
 
     if (runtime->bus != NULL)
         dsp_bus_destroy(runtime->bus);
-    if (runtime->core_irqs != NULL)
-        qemu_free_irqs(runtime->core_irqs, DSP_CORE_IRQ_COUNT);
     g_free(runtime->data_banks);
     g_free(runtime->data);
     debug_channel_cleanup(&runtime->dbg);

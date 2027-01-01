@@ -67,6 +67,7 @@ struct IfxDspBaseband {
     uint8_t filter_position;
 };
 
+#define TYPE_IFX_DSP_BASEBAND "ifx-dsp-baseband"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxDspBaseband, IFX_DSP_BASEBAND)
 
 /* The signal edges lie on clock cycles, but their times are rounded to nanoseconds. */
@@ -491,7 +492,7 @@ static void baseband_init(Object *obj) {
         p->inputs[i] = (BasebandInput) { p, INPUTS[i].status };
         qdev_init_gpio_in_named_with_opaque(DEVICE(obj), baseband_handle_input, &p->inputs[i], INPUTS[i].name, 1);
     }
-    sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->full_irq);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->full_irq, "FULL", 1);
 }
 
 static void baseband_class_init(ObjectClass *klass, const void *_data) {

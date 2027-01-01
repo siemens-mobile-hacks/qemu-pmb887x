@@ -25,6 +25,7 @@ struct IfxDspI2sTx {
     uint64_t phase;
 };
 
+#define TYPE_IFX_DSP_I2S_TX "ifx-dsp-i2s-tx"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxDspI2sTx, IFX_DSP_I2S_TX)
 
 static bool i2s_tx_active(const IfxDspI2sTx *p) {
@@ -211,7 +212,7 @@ static void i2s_tx_reset(DeviceState *dev) {
 }
 
 static void i2s_tx_init(Object *obj) {
-    sysbus_init_irq(SYS_BUS_DEVICE(obj), &IFX_DSP_I2S_TX(obj)->irq);
+    qdev_init_gpio_out_named(DEVICE(obj), &IFX_DSP_I2S_TX(obj)->irq, "TX", 1);
 }
 
 static void i2s_tx_class_init(ObjectClass *klass, const void *_data) {

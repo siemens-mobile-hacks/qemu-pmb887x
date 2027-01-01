@@ -4,25 +4,24 @@
 
 #include <stdbool.h>
 
-#include "hw/core/irq.h"
+#include "hw/core/qdev.h"
 #include "hw/ifx/dsp/config.h"
 #include "hw/ifx/dsp/ext.h"
 
 typedef struct DspBus DspBus;
 typedef struct DspRuntime DspRuntime;
 
-#define DSP_CORE_IRQ_COUNT  3
-
 DspBus *dsp_bus_create(
     const IfxDspConfig *config,
     Object *parent,
     DspRuntime *runtime,
     IfxDspExt *ext,
-    qemu_irq *core_irqs,
+    DeviceState *core,
     const DebugChannel *dbg
 );
 void dsp_bus_destroy(DspBus *bus);
-DeviceState *dsp_bus_get_peripheral(const DspBus *bus, IfxDspPeripheralType type);
+/* A block, or EXT and CORE, by the names of the DSP configuration. */
+DeviceState *dsp_bus_get_device(const DspBus *bus, const char *name);
 void dsp_bus_reset(DspBus *bus);
 void dsp_bus_set_position(DspBus *bus, int64_t position_ns);
 void dsp_bus_set_clocks(DspBus *bus, const DspClocks *clocks, int64_t position_ns);

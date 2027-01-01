@@ -109,6 +109,7 @@ struct IfxDspEqualizer {
     EqualizerState state;
 };
 
+#define TYPE_IFX_DSP_EQUALIZER "ifx-dsp-equalizer"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxDspEqualizer, IFX_DSP_EQUALIZER)
 
 static void equalizer_reset_state(EqualizerState *state) {
@@ -1162,7 +1163,7 @@ static void equalizer_reset(DeviceState *dev) {
 }
 
 static void equalizer_init(Object *obj) {
-    sysbus_init_irq(SYS_BUS_DEVICE(obj), &IFX_DSP_EQUALIZER(obj)->irq);
+    qdev_init_gpio_out_named(DEVICE(obj), &IFX_DSP_EQUALIZER(obj)->irq, "IRQ", 1);
 }
 
 static void equalizer_class_init(ObjectClass *klass, const void *_data) {

@@ -21,6 +21,7 @@ struct IfxDspTimer1 {
     uint16_t counter_before_restart;
 };
 
+#define TYPE_IFX_DSP_TIMER1 "ifx-dsp-timer1"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxDspTimer1, IFX_DSP_TIMER1)
 
 static uint16_t timer1_get_count(const IfxDspTimer1 *p) {
@@ -158,8 +159,7 @@ static void timer1_reset(DeviceState *dev) {
 static void timer1_init(Object *obj) {
     IfxDspTimer1 *p = IFX_DSP_TIMER1(obj);
 
-    for (size_t i = 0; i < ARRAY_SIZE(p->compare_irqs); i++)
-        sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->compare_irqs[i]);
+    qdev_init_gpio_out_named(DEVICE(obj), p->compare_irqs, "IRQ", ARRAY_SIZE(p->compare_irqs));
 }
 
 static void timer1_class_init(ObjectClass *klass, const void *_data) {

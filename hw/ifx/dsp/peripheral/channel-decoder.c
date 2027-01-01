@@ -53,6 +53,7 @@ struct IfxDspChdec {
     ChdecState state;
 };
 
+#define TYPE_IFX_DSP_CHDEC "ifx-dsp-chdec"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxDspChdec, IFX_DSP_CHDEC)
 
 static void chdec_reset_state(ChdecState *state) {
@@ -407,7 +408,7 @@ static void chdec_reset(DeviceState *dev) {
 }
 
 static void chdec_init(Object *obj) {
-    sysbus_init_irq(SYS_BUS_DEVICE(obj), &IFX_DSP_CHDEC(obj)->irq);
+    qdev_init_gpio_out_named(DEVICE(obj), &IFX_DSP_CHDEC(obj)->irq, "IRQ", 1);
 }
 
 static void chdec_class_init(ObjectClass *klass, const void *_data) {

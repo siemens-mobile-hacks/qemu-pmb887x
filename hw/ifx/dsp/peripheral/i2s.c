@@ -60,6 +60,7 @@ struct IfxDspI2s {
     I2sTiming receive_timing;
 };
 
+#define TYPE_IFX_DSP_I2S "ifx-dsp-i2s"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxDspI2s, IFX_DSP_I2S)
 
 static bool i2s_transmit_active(const IfxDspI2s *p) {
@@ -517,8 +518,8 @@ static void i2s_reset(DeviceState *dev) {
 static void i2s_init(Object *obj) {
     IfxDspI2s *p = IFX_DSP_I2S(obj);
 
-    for (size_t i = 0; i < ARRAY_SIZE(p->irqs); i++)
-        sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irqs[i]);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->irqs[I2S_IRQ_TX], "TX", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->irqs[I2S_IRQ_RX], "RX", 1);
 }
 
 static void i2s_class_init(ObjectClass *klass, const void *_data) {

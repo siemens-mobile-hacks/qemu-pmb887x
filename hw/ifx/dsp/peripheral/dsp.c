@@ -20,6 +20,8 @@ struct IfxDspControl {
     qemu_irq output_irqs[DSP_OUTPUT_COUNT];
 };
 
+#define TYPE_IFX_DSP_CONTROL    "ifx-dsp-control"
+#define TYPE_IFX_DSP_CONTROL_V3 "ifx-dsp-control-v3"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxDspControl, IFX_DSP_CONTROL)
 
 static void control_handle_input(void *opaque, int n, int level) {

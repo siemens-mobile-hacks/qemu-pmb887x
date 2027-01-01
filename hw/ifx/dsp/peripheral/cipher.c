@@ -43,6 +43,7 @@ struct IfxDspCipher {
     bool active;
 };
 
+#define TYPE_IFX_DSP_CIPHER "ifx-dsp-cipher"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxDspCipher, IFX_DSP_CIPHER)
 
 static uint32_t cipher_parity(uint32_t value) {
@@ -356,7 +357,7 @@ static void cipher_reset(DeviceState *dev) {
 }
 
 static void cipher_init(Object *obj) {
-    sysbus_init_irq(SYS_BUS_DEVICE(obj), &IFX_DSP_CIPHER(obj)->irq);
+    qdev_init_gpio_out_named(DEVICE(obj), &IFX_DSP_CIPHER(obj)->irq, "IRQ", 1);
 }
 
 static void cipher_class_init(ObjectClass *klass, const void *_data) {

@@ -18,6 +18,7 @@
 #define INTERRUPT_ALL_FLAGS     0xFFFF
 
 #define INTERRUPT_GROUP_FLAG_COUNT  16
+#define INTERRUPT_CORE_LINE_COUNT   3
 
 typedef struct DspIntLayout DspIntLayout;
 typedef struct DspIntInputs DspIntInputs;
@@ -45,7 +46,7 @@ struct IfxDspInt {
     uint16_t flags[INTERRUPT_MAX_GROUP_COUNT];
     uint16_t enable[INTERRUPT_MAX_GROUP_COUNT];
     uint8_t lines;
-    qemu_irq core_irqs[DSP_CORE_IRQ_COUNT];
+    qemu_irq core_irqs[INTERRUPT_CORE_LINE_COUNT];
     qemu_irq mcu_irqs[IFX_DSP_MCU_INT_COUNT];
 };
 
@@ -54,6 +55,8 @@ struct IfxDspIntClass {
     const DspIntLayout *layout;
 };
 
+#define TYPE_IFX_DSP_INT    "ifx-dsp-int"
+#define TYPE_IFX_DSP_INT_V2 "ifx-dsp-int-v2"
 OBJECT_DECLARE_TYPE(IfxDspInt, IfxDspIntClass, IFX_DSP_INT)
 
 static const DspIntLayout INTERRUPT_V1_LAYOUT = {

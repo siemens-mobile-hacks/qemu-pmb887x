@@ -30,6 +30,7 @@
 #define TEST_I2S_TX_BASE    0x1080
 #define TEST_TIMER1_BASE    0x1090
 #define TEST_TIMER2_BASE    0x10A0
+#define TEST_CORE_INTERRUPT_COUNT   3
 #define TEST_AFE_DAC_RING_OFFSET    0x40
 #define TEST_I2S_RX_RAM_BASE    (TEAK_I2S_RWADDR_RDADDR + 1U)
 
@@ -103,8 +104,8 @@ void iq_bus_transmit_until(IQBus *_bus, int64_t _timestamp) {
 
 struct TestHost {
     DeviceState *dsp;
+    DeviceState *core;
     IfxDspExt *ext;
-    qemu_irq *core_irqs;
     uint8_t core_lines;
     uint16_t page;
     bool core_disabled;
@@ -243,7 +244,7 @@ int monitor_hmp_printf(MonitorHMP *_mon, const char *_format, ...) {
     g_assert_not_reached();
 }
 
-static void test_core_irq(void *opaque, int line, int level) {
+static void test_core_interrupt(void *opaque, int line, int level) {
     TestHost *host = opaque;
     host->core_lines = deposit32(host->core_lines, line, 1, level != 0);
 }
@@ -298,15 +299,51 @@ static void test_create_bus(TestHost *host, const char *type, const char *name, 
 static DspBus *test_bus_create(TestHost *host) {
     static size_t bus_index;
     static const IfxDspPeripheralConfig peripherals[] = {
-        { "INT", IFX_DSP_PERIPHERAL_INTERRUPT, TEST_INTERRUPT_BASE, 0x16 },
-        { "MCS", IFX_DSP_PERIPHERAL_MCS, TEST_MCS_BASE, 0x06 },
-        { "DSP", IFX_DSP_PERIPHERAL_DSP, TEST_DSP_BASE, 0x09 },
-        { "MOD", IFX_DSP_PERIPHERAL_MODULATOR, TEST_MODULATOR_BASE, 0x0B },
-        { .name = "AFE", .type = IFX_DSP_PERIPHERAL_AFE, .base = TEST_AFE_BASE, .size = 0x10, .version = 2 },
-        { "I2S1", IFX_DSP_PERIPHERAL_I2S, TEST_I2S_BASE, 0x0B },
-        { "I2S3", IFX_DSP_PERIPHERAL_I2S_TX, TEST_I2S_TX_BASE, 0x0B },
-        { "TIMER1", IFX_DSP_PERIPHERAL_TIMER1, TEST_TIMER1_BASE, 0x04 },
-        { "TIMER2", IFX_DSP_PERIPHERAL_TIMER2, TEST_TIMER2_BASE, 0x03 },
+        { "INT", "ifx-dsp-int", TEST_INTERRUPT_BASE, 0x16 },
+        { "MCS", "ifx-dsp-mcs", TEST_MCS_BASE, 0x06 },
+        { "DSP", "ifx-dsp-control", TEST_DSP_BASE, 0x09 },
+        { "MOD", "ifx-dsp-modulator", TEST_MODULATOR_BASE, 0x0B },
+        { .name = "AFE", .type = "ifx-dsp-afe", .base = TEST_AFE_BASE, .size = 0x10, .version = 2 },
+        { "I2S1", "ifx-dsp-i2s", TEST_I2S_BASE, 0x0B },
+        { "I2S3", "ifx-dsp-i2s-tx", TEST_I2S_TX_BASE, 0x0B },
+        { "TMR1", "ifx-dsp-timer1", TEST_TIMER1_BASE, 0x04 },
+        { "TMR2", "ifx-dsp-timer2", TEST_TIMER2_BASE, 0x03 },
+    };
+    static const IfxWire wires[] = {
+        { IFX_WIRE_CONNECT, "EXT",  "INT",        0, "INT",  "FINTA0_RISE", 0 },
+        { IFX_WIRE_CONNECT, "EXT",  "DSPIN",      0, "DSP",  "DSPIN",       0 },
+        { IFX_WIRE_CONNECT, "EXT",  "DSPIN",      0, "INT",  "FINT1_RISE",  4 },
+        { IFX_WIRE_CONNECT, "EXT",  "DSPIN",      0, "INT",  "FINT1_FALL",  5 },
+        { IFX_WIRE_CONNECT, "DSP",  "DSPOUT",     0, "EXT",  "DSPOUT",      0 },
+        { IFX_WIRE_CONNECT, "DSP",  "DSPOUT",     1, "EXT",  "DSPOUT",      1 },
+        { IFX_WIRE_CONNECT, "DSP",  "DSPOUT",     2, "EXT",  "DSPOUT",      2 },
+        { IFX_WIRE_CONNECT, "INT",  "TOMCU",      0, "EXT",  "TOMCU",       0 },
+        { IFX_WIRE_CONNECT, "INT",  "TOMCU",      1, "EXT",  "TOMCU",       1 },
+        { IFX_WIRE_CONNECT, "INT",  "TOMCU",      2, "EXT",  "TOMCU",       2 },
+        { IFX_WIRE_CONNECT, "INT",  "CORE",       0, "CORE", "INT",         0 },
+        { IFX_WIRE_CONNECT, "INT",  "CORE",       1, "CORE", "INT",         1 },
+        { IFX_WIRE_CONNECT, "INT",  "CORE",       2, "CORE", "INT",         2 },
+        { IFX_WIRE_CONNECT, "AFE",  "RX",         0, "INT",  "FINTB0_RISE", TEAK_INT_FINTB0_VBRX_SHIFT },
+        { IFX_WIRE_CONNECT, "AFE",  "TX",         0, "INT",  "FINTB0_RISE", TEAK_INT_FINTB0_VBTX_SHIFT },
+        { IFX_WIRE_CONNECT, "I2S1", "RX",         0, "INT",  "FINTB0_RISE", TEAK_INT_FINTB0_I2S1RX_SHIFT },
+        { IFX_WIRE_CONNECT, "I2S1", "TX",         0, "INT",  "FINTB0_RISE", TEAK_INT_FINTB0_I2S1TX_SHIFT },
+        { IFX_WIRE_CLOCK,   "EXT",  "PERIPHERAL", 0, "MOD",  "CLK",         0 },
+        { IFX_WIRE_CLOCK,   "EXT",  "AFE",        0, "AFE",  "CLK",         0 },
+        { IFX_WIRE_CLOCK,   "EXT",  "PERIPHERAL", 0, "I2S1", "CLK",         0 },
+        { IFX_WIRE_CLOCK,   "EXT",  "PERIPHERAL", 0, "I2S3", "CLK",         0 },
+        { IFX_WIRE_CLOCK,   "EXT",  "PERIPHERAL", 0, "TMR1", "CLK",         0 },
+        { IFX_WIRE_CLOCK,   "EXT",  "PERIPHERAL", 0, "TMR2", "CLK",         0 },
+        { IFX_WIRE_CLOCK,   "EXT",  "MS",         0, "MOD",  "MS_CLK",      0 },
+        { IFX_WIRE_CLOCK,   "EXT",  "MS",         0, "AFE",  "MS_CLK",      0 },
+        { IFX_WIRE_CLOCK,   "EXT",  "MS",         0, "I2S1", "MS_CLK",      0 },
+        { IFX_WIRE_CLOCK,   "EXT",  "MS",         0, "I2S3", "MS_CLK",      0 },
+        { IFX_WIRE_LINK,    "AFE",  "ep-bus",     0, "EXT",  "AFE_EP",      0 },
+        { IFX_WIRE_LINK,    "AFE",  "eppa-bus",   0, "EXT",  "AFE_EPPA",    0 },
+        { IFX_WIRE_LINK,    "AFE",  "mic1-bus",   0, "EXT",  "AFE_MIC1",    0 },
+        { IFX_WIRE_LINK,    "AFE",  "mic2-bus",   0, "EXT",  "AFE_MIC2",    0 },
+        { IFX_WIRE_LINK,    "MOD",  "iq-bus",     0, "EXT",  "IQ_RX",       0 },
+        { IFX_WIRE_LINK,    "I2S1", "tx-bus",     0, "EXT",  "I2S1_TX",     0 },
+        { IFX_WIRE_LINK,    "I2S1", "rx-bus",     0, "EXT",  "I2S1_RX",     0 },
     };
     static const IfxDspConfig config = {
         .hardware_version = IFX_DSP_HW_VERSION_E101,
@@ -314,11 +351,18 @@ static DspBus *test_bus_create(TestHost *host) {
         .mmio_size = 0x100,
         .peripherals = peripherals,
         .peripheral_count = ARRAY_SIZE(peripherals),
+        .wires = wires,
+        .wire_count = ARRAY_SIZE(wires),
     };
-    g_autofree char *name = g_strdup_printf("dsp%zu", bus_index++);
+    g_autofree char *dsp_name = g_strdup_printf("dsp%zu", bus_index);
+    g_autofree char *core_name = g_strdup_printf("core%zu", bus_index++);
+
+    host->core = qdev_new(TYPE_TEST_DEVICE);
+    object_property_add_child(object_get_root(), core_name, OBJECT(host->core));
+    qdev_init_gpio_in_named_with_opaque(host->core, test_core_interrupt, host, "INT", TEST_CORE_INTERRUPT_COUNT);
 
     host->dsp = qdev_new(TYPE_TEST_DEVICE);
-    object_property_add_child(object_get_root(), name, OBJECT(host->dsp));
+    object_property_add_child(object_get_root(), dsp_name, OBJECT(host->dsp));
     test_create_bus(host, TYPE_AUDIO_LINE_BUS, "AFE_EP", &test_afe_ep_line);
     test_create_bus(host, TYPE_AUDIO_LINE_BUS, "AFE_EPPA", &test_afe_eppa_line);
     test_create_bus(host, TYPE_AUDIO_INPUT_BUS, "AFE_MIC1", NULL);
@@ -327,16 +371,16 @@ static DspBus *test_bus_create(TestHost *host) {
     test_create_bus(host, TYPE_I2S_TX_BUS, "I2S1_TX", NULL);
     test_create_bus(host, TYPE_I2S_RX_BUS, "I2S1_RX", NULL);
     host->ext = dsp_ext_create(host->dsp);
-    host->core_irqs = qemu_allocate_irqs(test_core_irq, host, DSP_CORE_IRQ_COUNT);
 
-    return dsp_bus_create(&config, OBJECT(host->dsp), (DspRuntime *) host, host->ext, host->core_irqs, &test_dsp_dbg);
+    return dsp_bus_create(&config, OBJECT(host->dsp), (DspRuntime *) host, host->ext, host->core, &test_dsp_dbg);
 }
 
 static void test_bus_destroy(TestHost *host, DspBus *bus) {
     dsp_bus_destroy(bus);
     object_unparent(OBJECT(host->dsp));
+    object_unparent(OBJECT(host->core));
     object_unref(OBJECT(host->dsp));
-    qemu_free_irqs(host->core_irqs, DSP_CORE_IRQ_COUNT);
+    object_unref(OBJECT(host->core));
 }
 
 static void test_set_clock(DspBus *bus, uint32_t frequency_hz) {
@@ -416,7 +460,7 @@ static void test_pads(void) {
 static void test_mcs(void) {
     TestHost host = {};
     DspBus *bus = test_bus_create(&host);
-    DeviceState *mcs = dsp_bus_get_peripheral(bus, IFX_DSP_PERIPHERAL_MCS);
+    DeviceState *mcs = dsp_bus_get_device(bus, "MCS");
 
     dsp_bus_reset(bus);
     mcs_set_flags(mcs, 3);

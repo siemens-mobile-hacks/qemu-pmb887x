@@ -29,6 +29,7 @@ struct IfxDspMcs {
     uint64_t semaphores;
 };
 
+#define TYPE_IFX_DSP_MCS "ifx-dsp-mcs"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxDspMcs, IFX_DSP_MCS)
 
 static uint64_t mcs_waiting_mask(McsSemaphoreOwner owner) {

@@ -53,6 +53,7 @@ struct IfxDspSsc {
     qemu_irq irqs[SSC_IRQ_COUNT];
 };
 
+#define TYPE_IFX_DSP_SSC "ifx-dsp-ssc"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxDspSsc, IFX_DSP_SSC)
 
 static bool ssc_running(const IfxDspSsc *p) {
@@ -425,8 +426,9 @@ static void ssc_init(Object *obj) {
 
     fifo32_create(&p->receive_fifo, SSC_FIFO_SIZE);
     fifo32_create(&p->transmit_fifo, SSC_FIFO_SIZE);
-    for (size_t i = 0; i < ARRAY_SIZE(p->irqs); i++)
-        sysbus_init_irq(SYS_BUS_DEVICE(obj), &p->irqs[i]);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->irqs[SSC_IRQ_RX], "RX", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->irqs[SSC_IRQ_TX], "TX", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &p->irqs[SSC_IRQ_ERR], "ERR", 1);
 }
 
 static void ssc_class_init(ObjectClass *klass, const void *_data) {

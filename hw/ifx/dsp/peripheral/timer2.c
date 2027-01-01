@@ -17,6 +17,7 @@ struct IfxDspTimer2 {
     size_t prescaler;
 };
 
+#define TYPE_IFX_DSP_TIMER2 "ifx-dsp-timer2"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxDspTimer2, IFX_DSP_TIMER2)
 
 static uint32_t timer2_get_ticks_until_maximum(const IfxDspTimer2 *p) {
@@ -130,7 +131,7 @@ static void timer2_reset(DeviceState *dev) {
 }
 
 static void timer2_init(Object *obj) {
-    sysbus_init_irq(SYS_BUS_DEVICE(obj), &IFX_DSP_TIMER2(obj)->irq);
+    qdev_init_gpio_out_named(DEVICE(obj), &IFX_DSP_TIMER2(obj)->irq, "IRQ", 1);
 }
 
 static void timer2_class_init(ObjectClass *klass, const void *_data) {

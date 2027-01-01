@@ -11,22 +11,6 @@
 #include "system/debug-channel.h"
 
 #define TYPE_IFX_DSP_PERIPHERAL "ifx-dsp-peripheral"
-#define TYPE_IFX_DSP_AFE        "ifx-dsp-afe"
-#define TYPE_IFX_DSP_BASEBAND   "ifx-dsp-baseband"
-#define TYPE_IFX_DSP_CHDEC      "ifx-dsp-chdec"
-#define TYPE_IFX_DSP_CIPHER     "ifx-dsp-cipher"
-#define TYPE_IFX_DSP_CONTROL    "ifx-dsp-control"
-#define TYPE_IFX_DSP_CONTROL_V3 "ifx-dsp-control-v3"
-#define TYPE_IFX_DSP_EQUALIZER  "ifx-dsp-equalizer"
-#define TYPE_IFX_DSP_I2S        "ifx-dsp-i2s"
-#define TYPE_IFX_DSP_I2S_TX     "ifx-dsp-i2s-tx"
-#define TYPE_IFX_DSP_INT        "ifx-dsp-int"
-#define TYPE_IFX_DSP_INT_V2     "ifx-dsp-int-v2"
-#define TYPE_IFX_DSP_MCS        "ifx-dsp-mcs"
-#define TYPE_IFX_DSP_MODULATOR  "ifx-dsp-modulator"
-#define TYPE_IFX_DSP_SSC        "ifx-dsp-ssc"
-#define TYPE_IFX_DSP_TIMER1     "ifx-dsp-timer1"
-#define TYPE_IFX_DSP_TIMER2     "ifx-dsp-timer2"
 #define TYPE_IFX_DSP_UNKNOWN    "ifx-dsp-unknown"
 
 OBJECT_DECLARE_TYPE(DspPeripheral, DspPeripheralClass, IFX_DSP_PERIPHERAL)
