@@ -131,7 +131,7 @@ static uint16_t i2s_transmit_fifo_capacity(const IfxDspI2s *p) {
 static void i2s_transmit_fetch(IfxDspI2s *p, uint16_t words) {
     for (uint16_t i = 0; i < words && i2s_transmit_active(p); i++) {
         uint16_t address = p->peripheral.config->ram_base + p->transmit_position;
-        p->transmit_fifo[p->transmit_fifo_words++] = dsp_runtime_ram_read(p->peripheral.runtime, address);
+        p->transmit_fifo[p->transmit_fifo_words++] = dsp_core_ram_read(p->peripheral.core, address);
         p->transmit_position = (p->transmit_position + 1) & TEAK_I2S_RWADDR_RDADDR;
         if (p->transmit_position == p->registers[TEAK_I2S_TXINTADDR]) {
             if (i2s_transmit_pcm(p))
@@ -321,9 +321,9 @@ static void i2s_advance(IfxDspI2s *p, size_t cycles) {
                 uint16_t address = p->peripheral.config->ram_base + I2S_RING_WORDS + p->receive_position;
                 const int16_t *frame = &samples[i * channels];
 
-                dsp_runtime_ram_write(p->peripheral.runtime, address, frame[0]);
+                dsp_core_ram_write(p->peripheral.core, address, frame[0]);
                 if (!pcm)
-                    dsp_runtime_ram_write(p->peripheral.runtime, address + 1, frame[1]);
+                    dsp_core_ram_write(p->peripheral.core, address + 1, frame[1]);
 
                 frames--;
                 p->receive_position += i2s_positions_per_frame(pcm);

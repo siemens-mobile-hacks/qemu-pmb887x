@@ -6,7 +6,7 @@
 
 #include "hw/ifx/dsp/peripheral.h"
 
-DspRuntime *dsp_runtime_create(
+IfxDspCore *dsp_core_create(
     Object *parent,
     CPUState *runner,
     const IfxDspConfig *config,
@@ -19,40 +19,40 @@ DspRuntime *dsp_runtime_create(
     const DebugChannel *dbg,
     Error **errp
 );
-void dsp_runtime_destroy(DspRuntime *runtime);
-void dsp_runtime_reset(DspRuntime *runtime);
-void dsp_runtime_set_position(DspRuntime *runtime, int64_t position_ns);
-void dsp_runtime_set_clocks(DspRuntime *runtime, const DspClocks *clocks, int64_t position_ns);
-void dsp_runtime_set_clock_divider(DspRuntime *runtime, uint32_t divider);
-size_t dsp_runtime_run(DspRuntime *runtime, size_t max_cycles, bool *deferred);
-size_t dsp_runtime_advance_idle_until_event(DspRuntime *runtime, size_t max_cycles);
-void dsp_runtime_advance_idle(DspRuntime *runtime, size_t cycles);
-bool dsp_runtime_is_running(const DspRuntime *runtime);
-bool dsp_runtime_is_idle(const DspRuntime *runtime);
-bool dsp_runtime_needs_core_catchup(const DspRuntime *runtime);
-void dsp_runtime_wake(DspRuntime *runtime);
-void dsp_runtime_request_reschedule(DspRuntime *runtime);
-uint16_t dsp_runtime_shared_read(DspRuntime *runtime, uint16_t offset);
-void dsp_runtime_shared_write(DspRuntime *runtime, uint16_t offset, uint16_t value);
-uint64_t dsp_runtime_shared_read_bytes(DspRuntime *runtime, size_t offset, size_t size);
-void dsp_runtime_shared_write_bytes(DspRuntime *runtime, size_t offset, uint64_t value, size_t size);
-void dsp_runtime_commit(DspRuntime *runtime, int64_t idle_until_ns);
-uint32_t dsp_runtime_get_pc(const DspRuntime *runtime);
-uint16_t dsp_runtime_get_comm(DspRuntime *runtime);
-void dsp_runtime_set_comm(DspRuntime *runtime, uint16_t value);
-void dsp_runtime_clear_comm(DspRuntime *runtime, uint16_t value);
-uint16_t dsp_runtime_take_comm_clear(DspRuntime *runtime);
-uint16_t dsp_runtime_get_mcu_semaphores(DspRuntime *runtime);
-void dsp_runtime_request_mcu_semaphores(DspRuntime *runtime, uint16_t value);
-void dsp_runtime_release_mcu_semaphores(DspRuntime *runtime, uint16_t value);
+void dsp_core_destroy(IfxDspCore *core);
+void dsp_core_reset(IfxDspCore *core);
+void dsp_core_set_position(IfxDspCore *core, int64_t position_ns);
+void dsp_core_set_clocks(IfxDspCore *core, const DspClocks *clocks, int64_t position_ns);
+void dsp_core_set_clock_divider(IfxDspCore *core, uint32_t divider);
+size_t dsp_core_run(IfxDspCore *core, size_t max_cycles, bool *deferred);
+size_t dsp_core_advance_idle_until_event(IfxDspCore *core, size_t max_cycles);
+void dsp_core_advance_idle(IfxDspCore *core, size_t cycles);
+bool dsp_core_is_running(const IfxDspCore *core);
+bool dsp_core_is_idle(const IfxDspCore *core);
+bool dsp_core_needs_core_catchup(const IfxDspCore *core);
+void dsp_core_wake(IfxDspCore *core);
+void dsp_core_request_reschedule(IfxDspCore *core);
+uint16_t dsp_core_shared_read(IfxDspCore *core, uint16_t offset);
+void dsp_core_shared_write(IfxDspCore *core, uint16_t offset, uint16_t value);
+uint64_t dsp_core_shared_read_bytes(IfxDspCore *core, size_t offset, size_t size);
+void dsp_core_shared_write_bytes(IfxDspCore *core, size_t offset, uint64_t value, size_t size);
+void dsp_core_commit(IfxDspCore *core, int64_t idle_until_ns);
+uint32_t dsp_core_get_pc(const IfxDspCore *core);
+uint16_t dsp_core_get_comm(IfxDspCore *core);
+void dsp_core_set_comm(IfxDspCore *core, uint16_t value);
+void dsp_core_clear_comm(IfxDspCore *core, uint16_t value);
+uint16_t dsp_core_take_comm_clear(IfxDspCore *core);
+uint16_t dsp_core_get_mcu_semaphores(IfxDspCore *core);
+void dsp_core_request_mcu_semaphores(IfxDspCore *core, uint16_t value);
+void dsp_core_release_mcu_semaphores(IfxDspCore *core, uint16_t value);
 
 /* For the peripherals. */
-uint32_t dsp_runtime_get_trace_pc(const DspRuntime *runtime);
-uint16_t dsp_runtime_ram_read(DspRuntime *runtime, uint16_t address);
-void dsp_runtime_ram_write(DspRuntime *runtime, uint16_t address, uint16_t value);
-void dsp_runtime_set_page(DspRuntime *runtime, uint16_t page);
-void dsp_runtime_set_core_disabled(DspRuntime *runtime, bool disabled);
-void dsp_runtime_notify_comm(DspRuntime *runtime, uint16_t flags, bool set);
-void dsp_runtime_request_exit(DspRuntime *runtime);
+uint32_t dsp_core_get_trace_pc(const IfxDspCore *core);
+uint16_t dsp_core_ram_read(IfxDspCore *core, uint16_t address);
+void dsp_core_ram_write(IfxDspCore *core, uint16_t address, uint16_t value);
+void dsp_core_set_page(IfxDspCore *core, uint16_t page);
+void dsp_core_set_core_disabled(IfxDspCore *core, bool disabled);
+void dsp_core_notify_comm(IfxDspCore *core, uint16_t flags, bool set);
+void dsp_core_request_exit(IfxDspCore *core);
 
 #endif

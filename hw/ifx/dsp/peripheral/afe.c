@@ -325,7 +325,7 @@ static void afe_receive_publish(IfxDspAfe *p, uint16_t word) {
 
 static void afe_receive_word(IfxDspAfe *p) {
     uint16_t interrupt_position = p->registers[TEAK_AFE_INTPTR] & TEAK_AFE_INTPTR_RXINTPTR;
-    uint16_t word = dsp_runtime_ram_read(p->peripheral.runtime,
+    uint16_t word = dsp_core_ram_read(p->peripheral.core,
         p->peripheral.config->ram_base + AFE_DAC_RING_OFFSET + p->receive_position);
 
     afe_receive_publish(p, word);
@@ -355,7 +355,7 @@ static uint16_t afe_transmit_convert(IfxDspAfe *p) {
 static void afe_transmit_sample(IfxDspAfe *p) {
     uint16_t interrupt_position = p->registers[TEAK_AFE_INTPTR] >> TEAK_AFE_INTPTR_TXINTPTR_SHIFT;
 
-    dsp_runtime_ram_write(p->peripheral.runtime, p->peripheral.config->ram_base + p->transmit_position,
+    dsp_core_ram_write(p->peripheral.core, p->peripheral.config->ram_base + p->transmit_position,
         afe_transmit_convert(p));
 
     p->transmit_position++;

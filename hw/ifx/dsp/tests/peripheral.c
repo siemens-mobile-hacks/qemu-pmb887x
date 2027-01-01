@@ -127,34 +127,34 @@ DEBUG_CHANNEL_INFO(test_dsp_info, .name = "dsp")
 
 static DebugChannel test_dsp_dbg;
 
-void dsp_runtime_set_page(DspRuntime *runtime, uint16_t page) {
-    ((TestHost *) runtime)->page = page;
+void dsp_core_set_page(IfxDspCore *core, uint16_t page) {
+    ((TestHost *) core)->page = page;
 }
 
-void dsp_runtime_set_core_disabled(DspRuntime *runtime, bool disabled) {
-    ((TestHost *) runtime)->core_disabled = disabled;
+void dsp_core_set_core_disabled(IfxDspCore *core, bool disabled) {
+    ((TestHost *) core)->core_disabled = disabled;
 }
 
-void dsp_runtime_notify_comm(DspRuntime *_runtime, uint16_t _flags, bool _set) {
+void dsp_core_notify_comm(IfxDspCore *_core, uint16_t _flags, bool _set) {
 }
 
-void dsp_runtime_request_exit(DspRuntime *_runtime) {
+void dsp_core_request_exit(IfxDspCore *_core) {
 }
 
-uint32_t dsp_runtime_get_trace_pc(const DspRuntime *_runtime) {
+uint32_t dsp_core_get_trace_pc(const IfxDspCore *_core) {
     return 0;
 }
 
-uint16_t dsp_runtime_ram_read(DspRuntime *runtime, uint16_t address) {
-    TestHost *host = (TestHost *) runtime;
+uint16_t dsp_core_ram_read(IfxDspCore *core, uint16_t address) {
+    TestHost *host = (TestHost *) core;
 
     host->data_read_count++;
     host->data_read_address = address;
     return address < ARRAY_SIZE(host->data) ? host->data[address] : 0;
 }
 
-void dsp_runtime_ram_write(DspRuntime *runtime, uint16_t address, uint16_t value) {
-    TestHost *host = (TestHost *) runtime;
+void dsp_core_ram_write(IfxDspCore *core, uint16_t address, uint16_t value) {
+    TestHost *host = (TestHost *) core;
 
     if (address < ARRAY_SIZE(host->data))
         host->data[address] = value;
@@ -372,7 +372,7 @@ static DspBus *test_bus_create(TestHost *host) {
     test_create_bus(host, TYPE_I2S_RX_BUS, "I2S1_RX", NULL);
     host->ext = dsp_ext_create(host->dsp);
 
-    return dsp_bus_create(&config, OBJECT(host->dsp), (DspRuntime *) host, host->ext, host->core, &test_dsp_dbg);
+    return dsp_bus_create(&config, OBJECT(host->dsp), (IfxDspCore *) host, host->ext, host->core, &test_dsp_dbg);
 }
 
 static void test_bus_destroy(TestHost *host, DspBus *bus) {

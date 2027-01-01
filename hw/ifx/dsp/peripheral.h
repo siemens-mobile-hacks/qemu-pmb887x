@@ -9,14 +9,14 @@
 #include "hw/ifx/dsp/ext.h"
 
 typedef struct DspBus DspBus;
-typedef struct DspRuntime DspRuntime;
+typedef struct IfxDspCore IfxDspCore;
 
 DspBus *dsp_bus_create(
     const IfxDspConfig *config,
     Object *parent,
-    DspRuntime *runtime,
+    IfxDspCore *core,
     IfxDspExt *ext,
-    DeviceState *core,
+    DeviceState *cpu,
     const DebugChannel *dbg
 );
 void dsp_bus_destroy(DspBus *bus);

@@ -140,7 +140,7 @@ static IQSample baseband_filter_output(IfxDspBaseband *p, size_t half_length) {
 
     for (size_t tap = 0; tap <= half_length; tap++) {
         size_t mirror_tap = taps - tap - 1U;
-        int16_t coefficient = dsp_runtime_ram_read(p->peripheral.runtime, coefficient_base + tap);
+        int16_t coefficient = dsp_core_ram_read(p->peripheral.core, coefficient_base + tap);
         int pair_i = window_i[tap];
         int pair_q = window_q[tap];
 
@@ -209,7 +209,7 @@ static void baseband_store_word(IfxDspBaseband *p) {
 
     uint16_t word = is_q ? p->filter_sample.q : p->filter_sample.i;
 
-    dsp_runtime_ram_write(p->peripheral.runtime, p->peripheral.config->ram_base + p->write_pointer, word);
+    dsp_core_ram_write(p->peripheral.core, p->peripheral.config->ram_base + p->write_pointer, word);
     p->next_word++;
     p->write_pointer = (p->write_pointer + 1U) % BASEBAND_RING_WORDS;
     if (p->write_pointer == p->interrupt_pointer)
@@ -466,7 +466,7 @@ static void baseband_reset(DeviceState *dev) {
     p->adjacent_power = 0;
     p->iq_imbalance = 0;
     for (size_t i = 0; i < MIN(config->ram_size, BASEBAND_RING_WORDS); i++)
-        dsp_runtime_ram_write(p->peripheral.runtime, config->ram_base + i, 0);
+        dsp_core_ram_write(p->peripheral.core, config->ram_base + i, 0);
 
     /* The signals keep their levels, so an open window goes on with a new sample grid. */
     baseband_update_state(p);

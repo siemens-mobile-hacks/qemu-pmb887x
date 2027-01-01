@@ -22,7 +22,7 @@ struct DspPeripheral {
     const DspPeripheralClass *class;
     const IfxDspPeripheralConfig *config;
     uint16_t hardware_version;
-    DspRuntime *runtime;
+    IfxDspCore *core;
     DspTime *time;
     const DebugChannel *parent_dbg;
     MemoryRegion mmio;

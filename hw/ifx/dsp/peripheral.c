@@ -19,10 +19,10 @@ struct DspMmioWord {
 
 struct DspBus {
     struct rcu_head rcu;
-    DspRuntime *runtime;
+    IfxDspCore *core;
     Object *container;
     IfxDspExt *ext;
-    DeviceState *core;
+    DeviceState *cpu;
     MemoryRegion mmio;
     AddressSpace mmio_as;
     DspTime time;
@@ -35,7 +35,7 @@ struct DspBus {
 
 static void dsp_bus_timers_changed(void *opaque) {
     DspBus *bus = opaque;
-    dsp_runtime_request_exit(bus->runtime);
+    dsp_core_request_exit(bus->core);
 }
 
 static void dsp_bus_create_peripheral(
@@ -49,7 +49,7 @@ static void dsp_bus_create_peripheral(
 
     peripheral->config = config;
     peripheral->hardware_version = hardware_version;
-    peripheral->runtime = bus->runtime;
+    peripheral->core = bus->core;
     peripheral->time = &bus->time;
     peripheral->parent_dbg = dbg;
     object_property_add_child(bus->container, config->name, OBJECT(dev));
@@ -60,7 +60,7 @@ DeviceState *dsp_bus_get_device(const DspBus *bus, const char *name) {
     if (strcmp(name, "EXT") == 0)
         return DEVICE(bus->ext);
     if (strcmp(name, "CORE") == 0)
-        return bus->core;
+        return bus->cpu;
     return DEVICE(object_resolve_path_component(bus->container, name));
 }
 
@@ -120,17 +120,17 @@ static void dsp_bus_map_external_registers(DspBus *bus, const IfxDspConfig *conf
 DspBus *dsp_bus_create(
     const IfxDspConfig *config,
     Object *parent,
-    DspRuntime *runtime,
+    IfxDspCore *core,
     IfxDspExt *ext,
-    DeviceState *core,
+    DeviceState *cpu,
     const DebugChannel *dbg
 ) {
     DspBus *bus = g_new0(DspBus, 1);
     uint64_t mmio_bytes = config->mmio_size * sizeof(uint16_t);
 
-    bus->runtime = runtime;
-    bus->ext = ext;
     bus->core = core;
+    bus->ext = ext;
+    bus->cpu = cpu;
     bus->unknown_config = (IfxDspPeripheralConfig) {
         .name = "UNKNOWN",
         .type = TYPE_IFX_DSP_UNKNOWN,

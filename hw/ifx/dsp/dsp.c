@@ -58,7 +58,7 @@ static void dsp_clock_update(void *opaque) {
     IfxDsp *p = opaque;
     uint32_t clock_hz = ifx_clc_get_input_hz(&p->clc);
 
-    if (!dsp_mcu_interface_is_enabled(p) && dsp_runtime_is_idle(p->kernel.runtime))
+    if (!dsp_mcu_interface_is_enabled(p) && dsp_core_is_idle(p->kernel.core))
         clock_hz = 0;
 
     const DspClocks clocks = {
@@ -72,7 +72,7 @@ static void dsp_clock_update(void *opaque) {
 
 static void dsp_ms_clock_update(void *opaque, ClockEvent _event) {
     IfxDsp *p = opaque;
-    if (p->kernel.runtime == NULL)
+    if (p->kernel.core == NULL)
         return;
     ifx_dsp_kernel_set_ms_clock_hz(&p->kernel, clock_get_hz(p->ms_clock));
 }
@@ -96,12 +96,12 @@ static const char *dsp_boot_command_name(uint16_t command) {
 
 static void dsp_trace_command(IfxDsp *p, size_t pipe) {
     if (p->kernel.trace_boot_mode) {
-        uint16_t command = dsp_runtime_shared_read(p->kernel.runtime, DSP_BOOT_DATA_OFFSET);
-        uint16_t address = dsp_runtime_shared_read(p->kernel.runtime, DSP_BOOT_DATA_OFFSET + 1);
+        uint16_t command = dsp_core_shared_read(p->kernel.core, DSP_BOOT_DATA_OFFSET);
+        uint16_t address = dsp_core_shared_read(p->kernel.core, DSP_BOOT_DATA_OFFSET + 1);
         uint16_t words = 0;
 
         if (command != DSP_BOOT_BRANCH)
-            words = dsp_runtime_shared_read(p->kernel.runtime, DSP_BOOT_DATA_OFFSET + 2);
+            words = dsp_core_shared_read(p->kernel.core, DSP_BOOT_DATA_OFFSET + 2);
 
         DEBUG_LOG(&p->kernel.dbg, "boot command: %s(%u) address=%04X words=%u\n", dsp_boot_command_name(command), command, address, words);
 
@@ -111,10 +111,10 @@ static void dsp_trace_command(IfxDsp *p, size_t pipe) {
     }
 
     uint16_t offset = DSP_RUNTIME_PIPE_OFFSET + pipe * DSP_RUNTIME_PIPE_STRIDE;
-    uint16_t command = dsp_runtime_shared_read(p->kernel.runtime, offset);
+    uint16_t command = dsp_core_shared_read(p->kernel.core, offset);
     g_autoptr(GString) args = g_string_new("");
     for (uint16_t i = 1; i < DSP_RUNTIME_PIPE_STRIDE; i++)
-        g_string_append_printf(args, " %04X", dsp_runtime_shared_read(p->kernel.runtime, offset + i));
+        g_string_append_printf(args, " %04X", dsp_core_shared_read(p->kernel.core, offset + i));
 
     DEBUG_LOG(&p->kernel.dbg, "runtime command: pipe=%zu command=%u (0x%04X) args:%s\n", pipe, command, command, args->str);
 }
@@ -170,7 +170,7 @@ static uint64_t dsp_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case DSP_SEM_STATUS:
-            value = dsp_runtime_get_mcu_semaphores(p->kernel.runtime);
+            value = dsp_core_get_mcu_semaphores(p->kernel.core);
             break;
 
         default:
@@ -200,11 +200,11 @@ static void dsp_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
             break;
 
         case DSP_SEM_SET:
-            dsp_runtime_request_mcu_semaphores(p->kernel.runtime, (value & DSP_SEM_SET_FLAGS));
+            dsp_core_request_mcu_semaphores(p->kernel.core, (value & DSP_SEM_SET_FLAGS));
             break;
 
         case DSP_SEM_CLEAR:
-            dsp_runtime_release_mcu_semaphores(p->kernel.runtime, (value & DSP_SEM_CLEAR_FLAGS));
+            dsp_core_release_mcu_semaphores(p->kernel.core, (value & DSP_SEM_CLEAR_FLAGS));
             break;
 
         default:
@@ -229,14 +229,14 @@ static uint64_t dsp_ram_read(void *opaque, hwaddr haddr, unsigned size) {
     IfxDsp *p = opaque;
 
     ifx_dsp_kernel_sync_ram_access(&p->kernel);
-    return dsp_runtime_shared_read_bytes(p->kernel.runtime, haddr, size);
+    return dsp_core_shared_read_bytes(p->kernel.core, haddr, size);
 }
 
 static void dsp_ram_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
     IfxDsp *p = opaque;
 
     ifx_dsp_kernel_sync_ram_access(&p->kernel);
-    dsp_runtime_shared_write_bytes(p->kernel.runtime, haddr, value, size);
+    dsp_core_shared_write_bytes(p->kernel.core, haddr, value, size);
 }
 
 static const MemoryRegionOps ram_io_ops = {

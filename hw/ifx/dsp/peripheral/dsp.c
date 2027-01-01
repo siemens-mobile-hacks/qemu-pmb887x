@@ -44,8 +44,8 @@ static void control_reset(DeviceState *dev) {
     p->debug = 0;
     p->page = 0;
     control_set_outputs(p, 0);
-    dsp_runtime_set_page(p->peripheral.runtime, 0);
-    dsp_runtime_set_core_disabled(p->peripheral.runtime, false);
+    dsp_core_set_page(p->peripheral.core, 0);
+    dsp_core_set_core_disabled(p->peripheral.core, false);
 }
 
 static uint64_t control_read(void *opaque, hwaddr address, unsigned _size) {
@@ -80,7 +80,7 @@ static void control_write(void *opaque, hwaddr address, uint64_t value, unsigned
 
     switch (offset) {
         case TEAK_DSP_CTRL:
-            dsp_runtime_set_core_disabled(p->peripheral.runtime, true);
+            dsp_core_set_core_disabled(p->peripheral.core, true);
             break;
 
         case TEAK_DSP_DSPOUT:
@@ -89,7 +89,7 @@ static void control_write(void *opaque, hwaddr address, uint64_t value, unsigned
 
         case TEAK_DSP_PAGE:
             p->page = value;
-            dsp_runtime_set_page(p->peripheral.runtime, value);
+            dsp_core_set_page(p->peripheral.core, value);
             break;
     }
 
@@ -136,7 +136,7 @@ static void control_v3_write(void *opaque, hwaddr address, uint64_t value, unsig
 
         case TEAK_DSPv3_CTRL:
             if ((value & TEAK_DSPv3_CTRL_DSPDIS) != 0)
-                dsp_runtime_set_core_disabled(p->peripheral.runtime, true);
+                dsp_core_set_core_disabled(p->peripheral.core, true);
             break;
     }
 

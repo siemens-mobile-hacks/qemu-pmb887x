@@ -18,7 +18,7 @@
 #define DSP_ID_BASE 0xF022C000
 
 static void dsp_update_active_output(IfxDspKernel *p) {
-    bool active = dsp_runtime_is_running(p->runtime) && !dsp_runtime_is_idle(p->runtime);
+    bool active = dsp_core_is_running(p->core) && !dsp_core_is_idle(p->core);
 
     qemu_set_irq(p->active_output, active);
 }
@@ -80,7 +80,7 @@ static void dsp_sync(IfxDspKernel *p) {
      * The core gets a complete maximum-frequency sync slice. Independent
      * peripherals can advance in bulk without making it carry their backlog.
      */
-    bool core_catchup = dsp_runtime_needs_core_catchup(p->runtime);
+    bool core_catchup = dsp_core_needs_core_catchup(p->core);
 
     if (remaining_cycles > DSP_RUN_CYCLES) {
         if (core_catchup) {
@@ -91,16 +91,16 @@ static void dsp_sync(IfxDspKernel *p) {
         remaining_cycles = DSP_RUN_CYCLES;
     }
     if (peripheral_cycles != 0)
-        dsp_runtime_advance_idle(p->runtime, peripheral_cycles);
+        dsp_core_advance_idle(p->core, peripheral_cycles);
     p->syncing = true;
-    while (remaining_cycles != 0 && dsp_runtime_is_running(p->runtime)) {
-        if (dsp_runtime_is_idle(p->runtime)) {
-            remaining_cycles -= dsp_runtime_advance_idle_until_event(p->runtime, remaining_cycles);
+    while (remaining_cycles != 0 && dsp_core_is_running(p->core)) {
+        if (dsp_core_is_idle(p->core)) {
+            remaining_cycles -= dsp_core_advance_idle_until_event(p->core, remaining_cycles);
             continue;
         }
 
         bool deferred;
-        size_t executed = dsp_runtime_run(p->runtime, remaining_cycles, &deferred);
+        size_t executed = dsp_core_run(p->core, remaining_cycles, &deferred);
 
         if (executed > remaining_cycles) {
             p->cycle_debt += executed - remaining_cycles;
@@ -108,7 +108,7 @@ static void dsp_sync(IfxDspKernel *p) {
         } else {
             remaining_cycles -= executed;
         }
-        if (executed == 0 && !deferred && dsp_runtime_is_idle(p->runtime))
+        if (executed == 0 && !deferred && dsp_core_is_idle(p->core))
             continue;
         if (executed == 0 || deferred || p->comm_transition_pending) {
             p->pending_cycles += remaining_cycles;
@@ -116,11 +116,11 @@ static void dsp_sync(IfxDspKernel *p) {
             break;
         }
     }
-    dsp_runtime_advance_idle(p->runtime, remaining_cycles);
+    dsp_core_advance_idle(p->core, remaining_cycles);
     p->syncing = false;
-    dsp_runtime_commit(p->runtime, p->transmit_until_ns);
+    dsp_core_commit(p->core, p->transmit_until_ns);
 
-    p->comm_status = dsp_runtime_get_comm(p->runtime);
+    p->comm_status = dsp_core_get_comm(p->core);
     dsp_update_active_output(p);
     dsp_publish_signals(p);
 }
@@ -189,8 +189,8 @@ void ifx_dsp_kernel_set_clocks(IfxDspKernel *p, const DspClocks *clocks) {
         dsp_sync(p);
     }
     p->clocks = *clocks;
-    dsp_runtime_set_clocks(p->runtime, &p->clocks, dsp_get_position_ns(p));
-    dsp_runtime_set_clock_divider(p->runtime, 1);
+    dsp_core_set_clocks(p->core, &p->clocks, dsp_get_position_ns(p));
+    dsp_core_set_clock_divider(p->core, 1);
     dsp_update_active_output(p);
     dsp_update_timer(p);
     ifx_dsp_kernel_schedule_sync(p);
@@ -214,7 +214,7 @@ static void dsp_vm_state_change(void *opaque, bool running, RunState _state) {
 static void dsp_notify_activity(void *opaque) {
     IfxDspKernel *p = opaque;
 
-    dsp_runtime_wake(p->runtime);
+    dsp_core_wake(p->core);
     dsp_update_active_output(p);
     ifx_dsp_kernel_schedule_sync(p);
 }
@@ -222,7 +222,7 @@ static void dsp_notify_activity(void *opaque) {
 static void dsp_notify_comm(void *opaque, uint16_t flags, bool set) {
     IfxDspKernel *p = opaque;
     DEBUG_LOG(&p->dbg, "comm: flags=%04X set=%u pc=%05X time=%" PRId64 "\n", flags, set,
-        dsp_runtime_get_pc(p->runtime), qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+        dsp_core_get_pc(p->core), qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 
     if (set) {
         p->comm_status |= flags;
@@ -230,20 +230,20 @@ static void dsp_notify_comm(void *opaque, uint16_t flags, bool set) {
         p->comm_status &= (uint16_t) ~flags;
     }
     p->comm_transition_pending = true;
-    dsp_runtime_request_reschedule(p->runtime);
+    dsp_core_request_reschedule(p->core);
     if (p->vm_running && p->clocks.core_hz != 0)
         dsp_arm_sync_timer(p);
 }
 
 static void dsp_reset_internal_state(IfxDspKernel *p) {
-    dsp_runtime_reset(p->runtime);
+    dsp_core_reset(p->core);
     p->comm_status = 0;
     p->comm_transition_pending = false;
     p->pending_cycles = 0;
     p->cycle_debt = 0;
     p->cycle_remainder = 0;
     p->sync_time_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-    dsp_runtime_set_position(p->runtime, p->sync_time_ns);
+    dsp_core_set_position(p->core, p->sync_time_ns);
     for (size_t i = 0; i < ARRAY_SIZE(p->outputs); i++)
         qemu_irq_lower(p->outputs[i]);
     dsp_update_active_output(p);
@@ -260,7 +260,7 @@ static void dsp_reset_input(void *opaque, int _id, int level) {
     if (p->vm_running && p->clocks.core_hz != 0) {
         /* Let the reset vector start before the MCU resumes. */
         p->pending_cycles = DSP_RESET_START_CYCLES;
-        dsp_runtime_set_position(p->runtime, dsp_get_position_ns(p));
+        dsp_core_set_position(p->core, dsp_get_position_ns(p));
         dsp_sync(p);
     } else {
         ifx_dsp_kernel_schedule_sync(p);
@@ -269,7 +269,7 @@ static void dsp_reset_input(void *opaque, int _id, int level) {
 
 void ifx_dsp_kernel_request(IfxDspKernel *p, size_t index) {
     qemu_irq_pulse(p->ext->requests[index]);
-    dsp_runtime_wake(p->runtime);
+    dsp_core_wake(p->core);
     p->comm_transition_pending = false;
     dsp_update_active_output(p);
     ifx_dsp_kernel_schedule_sync(p);
@@ -302,12 +302,12 @@ uint16_t ifx_dsp_kernel_get_flags(IfxDspKernel *p) {
 }
 
 void ifx_dsp_kernel_set_flags(IfxDspKernel *p, uint16_t flags) {
-    dsp_runtime_set_comm(p->runtime, flags);
+    dsp_core_set_comm(p->core, flags);
     p->comm_status |= flags;
 }
 
 void ifx_dsp_kernel_clear_flags(IfxDspKernel *p, uint16_t flags) {
-    dsp_runtime_clear_comm(p->runtime, flags);
+    dsp_core_clear_comm(p->core, flags);
     p->comm_status &= (uint16_t) ~flags;
 }
 
@@ -326,7 +326,7 @@ static void dsp_init(Object *obj) {
 
 void ifx_dsp_kernel_reset(IfxDspKernel *p) {
     p->clocks = (DspClocks) {};
-    dsp_runtime_set_clocks(p->runtime, &p->clocks, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    dsp_core_set_clocks(p->core, &p->clocks, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
     dsp_update_active_output(p);
     dsp_update_timer(p);
     dsp_reset_internal_state(p);
@@ -364,9 +364,9 @@ bool ifx_dsp_kernel_realize(IfxDspKernel *p, Error **errp) {
     }
 
     p->ext = dsp_ext_create(DEVICE(p));
-    p->runtime = dsp_runtime_create(OBJECT(p), p->cpu, p->config, rom->program_rom, rom->data_rom,
+    p->core = dsp_core_create(OBJECT(p), p->cpu, p->config, rom->program_rom, rom->data_rom,
         p, dsp_notify_activity, dsp_notify_comm, p->ext, &p->dbg, errp);
-    if (p->runtime == NULL)
+    if (p->core == NULL)
         return false;
 
     p->sync_timer = timer_new_full(NULL, QEMU_CLOCK_VIRTUAL, SCALE_NS, QEMU_TIMER_ATTR_EXACT, dsp_sync_timer, p);
@@ -388,8 +388,8 @@ static void dsp_unrealize(DeviceState *dev) {
     timer_free(p->sync_timer);
     p->sync_timer = NULL;
 
-    dsp_runtime_destroy(p->runtime);
-    p->runtime = NULL;
+    dsp_core_destroy(p->core);
+    p->core = NULL;
     object_unparent(OBJECT(p->ext));
     p->ext = NULL;
 }

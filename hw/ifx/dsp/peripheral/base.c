@@ -19,7 +19,7 @@ static const DebugIoFormat dsp_peripheral_debug_format = {
 
 void dsp_peripheral_debug_io(DspPeripheral *peripheral, uint16_t offset, uint16_t value, bool is_write) {
     DEBUG_IO_ACCESS(&peripheral->dbg, peripheral->config->base + offset, offset, sizeof(value), value, is_write, false,
-        dsp_runtime_get_trace_pc(peripheral->runtime), 0);
+        dsp_core_get_trace_pc(peripheral->core), 0);
 }
 
 size_t dsp_peripheral_take_cycles(DspPeripheral *peripheral) {

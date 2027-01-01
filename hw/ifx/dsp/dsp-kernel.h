@@ -27,7 +27,7 @@ struct IfxDspKernel {
     const IfxDspConfig *config;
     bool trace_boot_mode;
     IfxDspExt *ext;
-    DspRuntime *runtime;
+    IfxDspCore *core;
     CPUState *cpu;
     QEMUTimer *sync_timer;
     VMChangeStateEntry *vmstate;

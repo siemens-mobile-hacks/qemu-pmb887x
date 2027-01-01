@@ -151,7 +151,7 @@ static void mcs_write(void *opaque, hwaddr address, uint64_t value, unsigned _si
             uint16_t set = value & ~previous;
 
             if (set != 0)
-                dsp_runtime_notify_comm(p->peripheral.runtime, set, true);
+                dsp_core_notify_comm(p->peripheral.core, set, true);
             break;
         }
 
@@ -162,7 +162,7 @@ static void mcs_write(void *opaque, hwaddr address, uint64_t value, unsigned _si
             qatomic_or(&p->comm_cleared, cleared);
 
             if (cleared != 0)
-                dsp_runtime_notify_comm(p->peripheral.runtime, cleared, false);
+                dsp_core_notify_comm(p->peripheral.core, cleared, false);
             break;
         }
 
