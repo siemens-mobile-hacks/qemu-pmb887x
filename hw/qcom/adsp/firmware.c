@@ -122,6 +122,7 @@ static const AdspProgram ADSP_PROGRAMS[] = {
             .sampler = {
                 .channel_addrs = { 0x203080, 0x203150, 0x203220, 0x2032F0 },
                 .settings_addr = 0x20126C,
+                .mode_cell = 0x206E06,
                 .volume_cell = 0x2012B0,
                 .request_flag_cell = 0x206D6E,
                 .interrupt_reason_cell = 0x5D4A,
@@ -164,6 +165,7 @@ static const AdspProgram ADSP_PROGRAMS[] = {
             .sampler = {
                 .channel_addrs = { 0x203048, 0x203118, 0x2031E8, 0x2032B8 },
                 .settings_addr = 0x201294,
+                .mode_cell = 0x206E66,
                 .volume_cell = 0x2012D8,
                 .request_flag_cell = 0x206DCE,
                 .interrupt_reason_cell = 0x5D4E,
@@ -202,9 +204,11 @@ static const AdspProgram ADSP_PROGRAMS[] = {
             .sampler = {
                 .channel_addrs = { 0x201BFA, 0x201CA2, 0x201D14, 0x201D86 },
                 .settings_addr = 0x200704,
+                .mode_cell = 0x201E50,
                 .volume_cell = 0x201E68,
                 .request_flag_cell = 0x201E52,
                 .interrupt_reason_cell = 0x3860,
+                .has_only_ima_adpcm = true,
             },
         },
     },

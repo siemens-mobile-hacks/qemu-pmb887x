@@ -1,6 +1,7 @@
 arm_common_ss.add(when: 'CONFIG_MSM6250_SOC', if_true: [amrnb, files(
   'adie/adie.c',
   'adie/regs.c',
+  'adsp/adpcm.c',
   'adsp/adsp.c',
   'adsp/firmware-jpeg.c',
   'adsp/firmware-sampler.c',

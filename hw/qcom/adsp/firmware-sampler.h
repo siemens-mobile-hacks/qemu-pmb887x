@@ -17,9 +17,11 @@ typedef struct AdspSamplerCells AdspSamplerCells;
 struct AdspSamplerCells {
     uint32_t channel_addrs[ADSP_SAMPLER_CHANNELS];
     uint32_t settings_addr;
+    uint32_t mode_cell;
     uint32_t volume_cell;
     uint32_t request_flag_cell;
     uint32_t interrupt_reason_cell;
+    bool has_only_ima_adpcm;
 };
 
 /*
