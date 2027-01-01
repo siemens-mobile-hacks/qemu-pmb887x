@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
-#include "qemu/atomic.h"
 #include "qemu/bitops.h"
 #include "qemu/timer.h"
 
@@ -41,7 +40,10 @@ struct IfxDspModulator {
     int64_t start_ns;
     uint64_t words_sent;
     uint16_t position;
+    bool codon_input;
+    /* Both follow their inputs only with the MS clock. */
     bool codon;
+    bool reading;
 };
 
 struct IfxDspModulatorClass {
@@ -70,11 +72,7 @@ static uint16_t modulator_get_register(const IfxDspModulator *p, hwaddr address)
 }
 
 static bool modulator_is_mswact_set(const IfxDspModulator *p) {
-    return qatomic_read(&p->registers[TEAK_MOD_CTRL]) & TEAK_MOD_CTRL_MSWACT;
-}
-
-static bool modulator_active(const IfxDspModulator *p) {
-    return qatomic_read(&p->codon) || (p->mswact_starts_reads && modulator_is_mswact_set(p));
+    return (p->registers[TEAK_MOD_CTRL] & TEAK_MOD_CTRL_MSWACT) != 0;
 }
 
 static int64_t modulator_next_word_ns(const IfxDspModulator *p) {
@@ -103,6 +101,18 @@ static void modulator_start(IfxDspModulator *p) {
     modulator_read_word(p);
 }
 
+static void modulator_sample_inputs(IfxDspModulator *p) {
+    if (p->peripheral.ms_clock_hz == 0)
+        return;
+
+    bool was_reading = p->reading;
+
+    p->codon = p->codon_input;
+    p->reading = p->codon || (p->mswact_starts_reads && modulator_is_mswact_set(p));
+    if (p->reading && !was_reading)
+        modulator_start(p);
+}
+
 static uint64_t modulator_word_phase_period(const IfxDspModulator *p) {
     return (uint64_t) p->peripheral.clock_hz * MODULATOR_MS_CYCLES_PER_WORD;
 }
@@ -123,7 +133,7 @@ static void modulator_advance(IfxDspModulator *p, size_t cycles) {
 static size_t modulator_get_cycles_until_word(const IfxDspModulator *p, size_t words_before) {
     uint64_t period = modulator_word_phase_period(p);
 
-    if (!modulator_active(p) || period == 0 || p->peripheral.ms_clock_hz == 0)
+    if (!p->reading || period == 0 || p->peripheral.ms_clock_hz == 0)
         return SIZE_MAX;
     return DIV_ROUND_UP((words_before + 1U) * period - p->word_phase, p->peripheral.ms_clock_hz);
 }
@@ -135,22 +145,23 @@ static void modulator_arm(IfxDspModulator *p) {
     dsp_peripheral_arm_event(&p->peripheral, modulator_get_cycles_until_word(p, interrupt_distance));
 }
 
-static bool modulator_is_active(DspPeripheral *peripheral) {
-    return modulator_active(container_of(peripheral, IfxDspModulator, peripheral));
-}
-
 static void modulator_update(DspPeripheral *peripheral) {
     IfxDspModulator *p = container_of(peripheral, IfxDspModulator, peripheral);
     size_t cycles = dsp_peripheral_take_cycles(peripheral);
 
-    if (!modulator_active(p))
+    if (!p->reading)
         return;
     modulator_advance(p, cycles);
     modulator_arm(p);
 }
 
 static void modulator_clock_changed(DspPeripheral *peripheral) {
-    container_of(peripheral, IfxDspModulator, peripheral)->word_phase = 0;
+    IfxDspModulator *p = container_of(peripheral, IfxDspModulator, peripheral);
+
+    p->word_phase = 0;
+    p->start_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    p->words_sent = 1;
+    modulator_sample_inputs(p);
 }
 
 static uint64_t modulator_read(void *opaque, hwaddr address, unsigned _size) {
@@ -161,7 +172,7 @@ static uint64_t modulator_read(void *opaque, hwaddr address, unsigned _size) {
     modulator_update(&p->peripheral);
     switch (offset) {
         case TEAK_MOD_STAT:
-            value = (qatomic_read(&p->codon) || modulator_is_mswact_set(p)) * TEAK_MOD_STAT_MSTAT;
+            value = (p->codon || modulator_is_mswact_set(p)) * TEAK_MOD_STAT_MSTAT;
             break;
 
         case MODULATOR_RESERVED:
@@ -187,14 +198,10 @@ static void modulator_write(void *opaque, hwaddr address, uint64_t value, unsign
         case MODULATOR_RESERVED:
             break;
 
-        case TEAK_MOD_CTRL: {
-            bool was_active = modulator_active(p);
-
-            qatomic_set(&p->registers[offset], value & p->ctrl_mask);
-            if (!was_active && modulator_active(p))
-                modulator_start(p);
+        case TEAK_MOD_CTRL:
+            p->registers[offset] = value & p->ctrl_mask;
+            modulator_sample_inputs(p);
             break;
-        }
 
         case TEAK_MOD_INT_ADDR:
             p->registers[offset] = value & TEAK_MOD_INT_ADDR_MINT_ADDR;
@@ -233,19 +240,18 @@ static const MemoryRegionOps modulator_mmio_ops = {
 
 static void modulator_handle_codon(void *opaque, int _n, int level) {
     IfxDspModulator *p = opaque;
-    bool was_active = modulator_active(p);
 
     modulator_update(&p->peripheral);
-    qatomic_set(&p->codon, level != 0);
-    if (!was_active && modulator_active(p))
-        modulator_start(p);
+    p->codon_input = level != 0;
+    modulator_sample_inputs(p);
     modulator_arm(p);
 }
 
 static void modulator_commit_transmit(Notifier *notifier, void *data) {
     IfxDspModulator *p = container_of(notifier, IfxDspModulator, commit_notifier);
     const int64_t *idle_until_ns = data;
-    int64_t until_ns = modulator_active(p) ? modulator_next_word_ns(p) : *idle_until_ns;
+    bool has_next_word = p->reading && p->peripheral.ms_clock_hz != 0;
+    int64_t until_ns = has_next_word ? modulator_next_word_ns(p) : *idle_until_ns;
 
     iq_bus_transmit_until(p->iq_bus, until_ns);
 }
@@ -280,7 +286,10 @@ static void modulator_reset(DeviceState *dev) {
     p->start_ns = 0;
     p->words_sent = 0;
     p->position = 0;
-    qatomic_set(&p->codon, false);
+    p->codon = false;
+    p->reading = false;
+    /* The TPU keeps the level of CODON, so a transmission starts again. */
+    modulator_sample_inputs(p);
 }
 
 static void modulator_init(Object *obj) {
@@ -299,7 +308,6 @@ static void modulator_class_init(ObjectClass *klass, const void *_data) {
     class->unrealize = modulator_unrealize;
     class->update = modulator_update;
     class->clock_changed = modulator_clock_changed;
-    class->is_active = modulator_is_active;
     IFX_DSP_MODULATOR_CLASS(klass)->layout = &MODULATOR_V1_LAYOUT;
     device_class_set_legacy_reset(DEVICE_CLASS(klass), modulator_reset);
     device_class_set_props(DEVICE_CLASS(klass), modulator_properties);

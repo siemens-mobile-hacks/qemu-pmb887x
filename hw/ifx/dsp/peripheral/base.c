@@ -76,13 +76,6 @@ static void dsp_peripheral_position_changed(Notifier *notifier, void *_data) {
         peripheral->class->update(peripheral);
 }
 
-static void dsp_peripheral_report_busy(Notifier *notifier, void *data) {
-    DspPeripheral *peripheral = container_of(notifier, DspPeripheral, busy_notifier);
-    bool *busy = data;
-
-    *busy = *busy || peripheral->class->is_active(peripheral);
-}
-
 static void dsp_peripheral_timer(void *opaque) {
     DspPeripheral *peripheral = opaque;
     peripheral->class->update(peripheral);
@@ -167,10 +160,6 @@ static void dsp_peripheral_realize(DeviceState *dev, Error **_errp) {
         dsp_peripheral_timer, peripheral);
     peripheral->position_notifier.notify = dsp_peripheral_position_changed;
     notifier_list_add(&peripheral->time->position_notifiers, &peripheral->position_notifier);
-    if (class->is_active != NULL) {
-        peripheral->busy_notifier.notify = dsp_peripheral_report_busy;
-        notifier_list_add(&peripheral->time->busy_notifiers, &peripheral->busy_notifier);
-    }
     if (class->realize != NULL)
         class->realize(peripheral);
 }
@@ -181,8 +170,6 @@ static void dsp_peripheral_unrealize(DeviceState *dev) {
     if (peripheral->class->unrealize != NULL)
         peripheral->class->unrealize(peripheral);
     notifier_remove(&peripheral->position_notifier);
-    if (peripheral->class->is_active != NULL)
-        notifier_remove(&peripheral->busy_notifier);
     timer_free(peripheral->event_timer);
     timer_free(peripheral->background_timer);
     debug_channel_cleanup(&peripheral->dbg);

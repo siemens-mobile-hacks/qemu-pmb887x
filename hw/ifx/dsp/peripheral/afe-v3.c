@@ -82,10 +82,6 @@ static void afe_v3_clock_changed(DspPeripheral *peripheral) {
     afe_v3_update_buses(container_of(peripheral, IfxDspAfeV3, peripheral));
 }
 
-static bool afe_v3_is_active(DspPeripheral *peripheral) {
-    return afe_v3_active(container_of(peripheral, IfxDspAfeV3, peripheral));
-}
-
 static uint64_t afe_v3_read(void *opaque, hwaddr address, unsigned _size) {
     IfxDspAfeV3 *p = opaque;
     uint16_t offset = address / sizeof(uint16_t);
@@ -164,7 +160,6 @@ static void afe_v3_class_init(ObjectClass *klass, const void *_data) {
     class->mmio_ops = &afe_v3_mmio_ops;
     class->update = afe_v3_update;
     class->clock_changed = afe_v3_clock_changed;
-    class->is_active = afe_v3_is_active;
     device_class_set_legacy_reset(DEVICE_CLASS(klass), afe_v3_reset);
     device_class_set_props(DEVICE_CLASS(klass), afe_v3_properties);
 }

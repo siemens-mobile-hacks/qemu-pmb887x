@@ -38,6 +38,8 @@ struct IfxDspCore {
     const IfxDspConfig *config;
     DebugChannel dbg;
     DspTime *time;
+    /* The cycles until the end of the run. The last instruction can go beyond it, the peripherals stop there. */
+    size_t run_cycles;
     TeakCPU *cpu;
     MemoryRegion data_space;
     AddressSpace data_as;
@@ -141,7 +143,10 @@ static void dsp_core_stop(void *opaque) {
 
 static void dsp_core_advance_cycles(void *opaque, size_t cycles) {
     IfxDspCore *core = opaque;
-    dsp_time_advance(core->time, cycles);
+    size_t time_cycles = MIN(cycles, core->run_cycles);
+
+    core->run_cycles -= time_cycles;
+    dsp_time_advance(core->time, time_cycles);
 }
 
 /* Programs poll registers, and the common dispatcher is measurably slower than a direct call. */
@@ -405,11 +410,12 @@ static bool dsp_core_wait_core_enable(IfxDspCore *core) {
     return true;
 }
 
-size_t dsp_core_run(IfxDspCore *core, size_t max_cycles, bool *deferred) {
+size_t dsp_core_run(IfxDspCore *core, size_t max_cycles, bool exact, bool *deferred) {
     size_t slices = 0;
     size_t cycles = 0;
 
     *deferred = false;
+    core->run_cycles = max_cycles;
     qatomic_set(&core->idle, false);
 
     while (cycles < max_cycles && !core->halted) {
@@ -420,10 +426,10 @@ size_t dsp_core_run(IfxDspCore *core, size_t max_cycles, bool *deferred) {
         if (!dsp_core_wait_core_enable(core))
             break;
 
-        TeakStop stop = teak_cpu_run(core->cpu, slice_cycles, &executed);
+        TeakStop stop = teak_cpu_run(core->cpu, slice_cycles, max_cycles - cycles, exact, &executed);
         cycles += executed;
         slices++;
-        if (stop == TEAK_STOP_RETRY) {
+        if (stop == TEAK_STOP_RETRY || stop == TEAK_STOP_LIMIT) {
             *deferred = true;
             break;
         }
@@ -432,8 +438,6 @@ size_t dsp_core_run(IfxDspCore *core, size_t max_cycles, bool *deferred) {
             core->halted = true;
             break;
         }
-        if (core->time->slice_ended)
-            break;
     }
 
     if (slices != 0)

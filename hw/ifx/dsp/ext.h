@@ -28,7 +28,7 @@ struct DspClocks {
 /*
  * The boundary of the DSP, the device EXT in the wires.  Inside the DSP it drives the time, the clocks and the signals
  * from outside, and the buses of the DSP device and the memory of the MCU are its children.  In the other direction it
- * collects what the blocks signal during a slice, and the DSP device passes it on after the slice.
+ * passes the signals of the blocks to the lines of the DSP device.
  */
 struct IfxDspExt {
     DeviceState parent_obj;
@@ -42,15 +42,14 @@ struct IfxDspExt {
     qemu_irq gsm_lines[DSP_EXT_GSM_LINE_COUNT];
     uint16_t input_levels;
     uint16_t gsm_levels;
-    uint16_t mcu_interrupts;
-    uint16_t output_levels;
-    uint16_t output_changes;
+    qemu_irq *mcu_interrupts;
+    qemu_irq *outputs;
 };
 
 extern const char *const dsp_gsm_line_names[DSP_EXT_GSM_LINE_COUNT];
 
-/* mcu_memory can be NULL. */
-IfxDspExt *dsp_ext_create(DeviceState *dsp, MemoryRegion *mcu_memory);
+/* mcu_memory can be NULL.  The lines stay with the DSP device, which can connect them later. */
+IfxDspExt *dsp_ext_create(DeviceState *dsp, MemoryRegion *mcu_memory, qemu_irq *mcu_interrupts, qemu_irq *outputs);
 void dsp_ext_set_clocks(IfxDspExt *ext, const DspClocks *clocks);
 
 /* The lines keep their levels over a reset of the DSP, and the blocks see only changes. */

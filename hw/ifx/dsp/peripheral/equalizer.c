@@ -912,10 +912,6 @@ static void equalizer_update(DspPeripheral *peripheral) {
     equalizer_arm(p);
 }
 
-static bool equalizer_is_active(DspPeripheral *peripheral) {
-    return container_of(peripheral, IfxDspEqualizer, peripheral)->state.active;
-}
-
 static uint64_t equalizer_read(void *opaque, hwaddr address, unsigned _size) {
     IfxDspEqualizer *p = opaque;
     EqualizerState *state = &p->state;
@@ -1180,7 +1176,6 @@ static void equalizer_class_init(ObjectClass *klass, const void *_data) {
     class->external_ops = &equalizer_external_ops;
     class->external_count = 1;
     class->update = equalizer_update;
-    class->is_active = equalizer_is_active;
     device_class_set_legacy_reset(DEVICE_CLASS(klass), equalizer_reset);
     device_class_set_props(DEVICE_CLASS(klass), equalizer_properties);
 }

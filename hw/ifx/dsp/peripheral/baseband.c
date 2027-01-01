@@ -231,14 +231,6 @@ static void baseband_advance(IfxDspBaseband *p, int64_t time_ns) {
         baseband_store_word(p);
 }
 
-/* The DSP can be a few instructions ahead of the machine when the signal edge that ends a window comes. */
-static void baseband_discard_words_from(IfxDspBaseband *p, uint64_t cycle) {
-    while (p->next_word > 0 && baseband_word_to_cycle(p, p->next_word - 1U) >= cycle) {
-        p->next_word--;
-        p->write_pointer = (p->write_pointer + BASEBAND_RING_WORDS - 1U) % BASEBAND_RING_WORDS;
-    }
-}
-
 static int64_t baseband_word_stored_ns(const IfxDspBaseband *p, uint64_t word) {
     return baseband_cycle_to_ns(p, baseband_word_to_cycle(p, word) + 1U);
 }
@@ -281,10 +273,6 @@ static void baseband_clock_changed(DspPeripheral *peripheral) {
     p->sample_clock_hz = peripheral->ms_clock_hz;
 }
 
-static bool baseband_is_active(DspPeripheral *peripheral) {
-    return container_of(peripheral, IfxDspBaseband, peripheral)->capturing;
-}
-
 static void baseband_update_state(IfxDspBaseband *p) {
     p->receiving = (p->status & TEAK_BB_STATUS_RXON) != 0 && (p->control & TEAK_BB_CTRL_BB_STOP) == 0;
     p->capturing = p->receiving && (p->status & BASEBAND_WINDOW_STATUS) != 0;
@@ -308,8 +296,6 @@ static void baseband_update_capture(IfxDspBaseband *p, int64_t now_ns) {
         if (p->write_pointer == p->interrupt_pointer)
             qemu_irq_pulse(p->full_irq);
     }
-    if (was_capturing && !p->capturing)
-        baseband_discard_words_from(p, baseband_ns_to_cycle(p, now_ns));
 }
 
 static uint64_t baseband_read(void *opaque, hwaddr address, unsigned _size) {
@@ -501,7 +487,6 @@ static void baseband_class_init(ObjectClass *klass, const void *_data) {
     class->mmio_ops = &baseband_mmio_ops;
     class->update = baseband_update;
     class->clock_changed = baseband_clock_changed;
-    class->is_active = baseband_is_active;
     device_class_set_legacy_reset(DEVICE_CLASS(klass), baseband_reset);
     device_class_set_props(DEVICE_CLASS(klass), baseband_properties);
 }

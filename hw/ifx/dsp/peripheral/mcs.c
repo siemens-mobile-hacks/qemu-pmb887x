@@ -121,13 +121,6 @@ static void mcs_reset(DeviceState *dev) {
     qatomic_set(&p->semaphores, preserved);
 }
 
-static void mcs_set_flags(IfxDspMcs *p, uint16_t flags) {
-    if (flags == p->comm_status)
-        return;
-    p->comm_status = flags;
-    dsp_time_end_slice(p->peripheral.time);
-}
-
 static uint64_t mcs_read(void *opaque, hwaddr address, unsigned _size) {
     IfxDspMcs *p = opaque;
     uint16_t offset = address / sizeof(uint16_t);
@@ -153,11 +146,11 @@ static void mcs_write(void *opaque, hwaddr address, uint64_t value, unsigned _si
 
     switch (offset) {
         case TEAK_MCS_CFSET:
-            mcs_set_flags(p, p->comm_status | value);
+            p->comm_status |= value;
             break;
 
         case TEAK_MCS_CFR:
-            mcs_set_flags(p, p->comm_status & ~value);
+            p->comm_status &= ~value;
             break;
 
         case TEAK_MCS_MCU_SEMS:

@@ -244,10 +244,6 @@ static void ssc_update(DspPeripheral *peripheral) {
     dsp_peripheral_arm_event(peripheral, ssc_get_cycles_until_event(p));
 }
 
-static bool ssc_is_active(DspPeripheral *peripheral) {
-    return ssc_get_cycles_until_event(container_of(peripheral, IfxDspSsc, peripheral)) != SIZE_MAX;
-}
-
 static uint64_t ssc_read(void *opaque, hwaddr address, unsigned _size) {
     IfxDspSsc *p = opaque;
     uint16_t offset = address / sizeof(uint16_t);
@@ -436,7 +432,6 @@ static void ssc_class_init(ObjectClass *klass, const void *_data) {
 
     class->mmio_ops = &ssc_mmio_ops;
     class->update = ssc_update;
-    class->is_active = ssc_is_active;
     device_class_set_legacy_reset(DEVICE_CLASS(klass), ssc_reset);
     device_class_set_props(DEVICE_CLASS(klass), ssc_properties);
 }

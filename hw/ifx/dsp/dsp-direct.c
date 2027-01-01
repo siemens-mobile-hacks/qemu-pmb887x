@@ -47,11 +47,7 @@ static void dsp_direct_update_clocks(void *opaque, ClockEvent _event) {
 static uint64_t dsp_direct_read(void *opaque, hwaddr offset, unsigned _size) {
     IfxDspDirect *p = opaque;
 
-    if (offset == MCS_MCU_CFSTA) {
-        ifx_dsp_kernel_sync_flags_access(&p->kernel);
-    } else {
-        ifx_dsp_kernel_sync_access(&p->kernel);
-    }
+    ifx_dsp_kernel_sync_access(&p->kernel);
 
     switch (offset) {
         case MCS_MCU_CFID:

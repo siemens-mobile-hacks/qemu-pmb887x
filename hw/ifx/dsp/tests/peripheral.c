@@ -122,6 +122,11 @@ struct TestHost {
     Object *peripherals;
     TestRegion regions[TEST_MAX_REGION_COUNT];
     size_t region_count;
+    qemu_irq mcu_interrupts[IFX_DSP_MCU_INT_COUNT];
+    qemu_irq outputs[DSP_EXT_OUTPUT_COUNT];
+    size_t mcu_interrupt_count[IFX_DSP_MCU_INT_COUNT];
+    uint16_t output_levels;
+    size_t output_change_count;
     uint8_t core_lines;
     uint16_t page;
     size_t disable_count;
@@ -141,6 +146,20 @@ DEBUG_CHANNEL_INFO(test_dsp_info, .name = "dsp")
 static DebugChannel test_dsp_dbg;
 static TestHost *test_host;
 static const uint32_t test_core_pc;
+
+static void test_handle_mcu_interrupt(void *opaque, int n, int level) {
+    TestHost *host = opaque;
+
+    if (level != 0)
+        host->mcu_interrupt_count[n]++;
+}
+
+static void test_handle_output(void *opaque, int n, int level) {
+    TestHost *host = opaque;
+
+    host->output_levels = deposit32(host->output_levels, n, 1, level);
+    host->output_change_count++;
+}
 
 static void test_stop_core(void *_opaque) {
 }
@@ -372,7 +391,13 @@ static void test_dsp_create(TestHost *host) {
     test_create_bus(host, TYPE_IQ_BUS, "IQ_RX", NULL);
     test_create_bus(host, TYPE_I2S_TX_BUS, "I2S1_TX", NULL);
     test_create_bus(host, TYPE_I2S_RX_BUS, "I2S1_RX", NULL);
-    host->ext = dsp_ext_create(host->dsp, NULL);
+    qdev_init_gpio_in_named_with_opaque(host->dsp, test_handle_mcu_interrupt, host, "TOMCU", IFX_DSP_MCU_INT_COUNT);
+    qdev_init_gpio_in_named_with_opaque(host->dsp, test_handle_output, host, "DSPOUT", DSP_EXT_OUTPUT_COUNT);
+    for (size_t i = 0; i < ARRAY_SIZE(host->mcu_interrupts); i++)
+        host->mcu_interrupts[i] = qdev_get_gpio_in_named(host->dsp, "TOMCU", i);
+    for (size_t i = 0; i < ARRAY_SIZE(host->outputs); i++)
+        host->outputs[i] = qdev_get_gpio_in_named(host->dsp, "DSPOUT", i);
+    host->ext = dsp_ext_create(host->dsp, NULL, host->mcu_interrupts, host->outputs);
     dsp_time_attach_core(host->ext->time, test_stop_core, NULL, &test_core_pc);
 
     test_host = host;
@@ -485,11 +510,10 @@ static void test_pads(void) {
     test_dsp_create(&host);
     test_reset(&host);
     test_write(&host, TEST_DSP_BASE + 8, 5);
-    g_assert_cmphex(host.ext->output_levels, ==, 5);
-    g_assert_cmphex(host.ext->output_changes, ==, 5);
-    host.ext->output_changes = 0;
+    g_assert_cmphex(host.output_levels, ==, 5);
+    g_assert_cmpuint(host.output_change_count, ==, 2);
     test_write(&host, TEST_DSP_BASE + 8, 5);
-    g_assert_cmphex(host.ext->output_changes, ==, 0);
+    g_assert_cmpuint(host.output_change_count, ==, 2);
     g_assert_cmphex(test_read(&host, TEST_DSP_BASE + 8), ==, 5);
 
     test_write(&host, TEST_INTERRUPT_BASE + 9, 0x0030);
@@ -504,7 +528,7 @@ static void test_pads(void) {
     g_assert_cmphex(test_read(&host, TEST_INTERRUPT_BASE + 8), ==, 0x0020);
 
     test_write(&host, TEST_DSP_BASE + 8, UINT16_MAX);
-    g_assert_cmphex(host.ext->output_levels, ==, 7);
+    g_assert_cmphex(host.output_levels, ==, 7);
     g_assert_cmphex(test_read(&host, TEST_DSP_BASE + 8), ==, 7);
     test_dsp_destroy(&host);
 }
@@ -531,12 +555,9 @@ static void test_mcs(void) {
     test_reset(&host);
     test_mcu_write(&host, TEAK_MCS_CFSET, 3);
     g_assert_cmphex(test_read(&host, TEST_MCS_BASE), ==, 3);
-    g_assert_false(dsp_time_take_slice_end(host.ext->time));
     test_write(&host, TEST_MCS_BASE + 2, 1);
     g_assert_cmphex(test_mcu_read(&host, TEAK_MCS_CFSTA), ==, 2);
-    g_assert_true(dsp_time_take_slice_end(host.ext->time));
     test_write(&host, TEST_MCS_BASE + 2, 1);
-    g_assert_false(dsp_time_take_slice_end(host.ext->time));
     test_mcu_write(&host, TEAK_MCS_CFR, 2);
     g_assert_cmphex(test_mcu_read(&host, TEAK_MCS_CFSTA), ==, 0);
     g_assert_cmphex(test_read(&host, TEST_MCS_BASE + 3), ==, UINT16_MAX);
@@ -565,7 +586,9 @@ static void test_interrupt(void) {
     test_write(&host, TEST_INTERRUPT_BASE + 2, 1);
     g_assert_cmphex(host.core_lines, ==, 0);
     test_write(&host, TEST_INTERRUPT_BASE + 0x10, 5);
-    g_assert_cmphex(host.ext->mcu_interrupts, ==, 5);
+    g_assert_cmpuint(host.mcu_interrupt_count[0], ==, 1);
+    g_assert_cmpuint(host.mcu_interrupt_count[1], ==, 0);
+    g_assert_cmpuint(host.mcu_interrupt_count[2], ==, 1);
     test_dsp_destroy(&host);
 }
 

@@ -34,7 +34,6 @@ struct DspPeripheral {
     QEMUTimer *event_timer;
     QEMUTimer *background_timer;
     Notifier position_notifier;
-    Notifier busy_notifier;
     int64_t base_ns;
     uint64_t taken_cycles;
 };
@@ -50,7 +49,6 @@ struct DspPeripheralClass {
     /* Brings the state to the current time and arms the timers. */
     void (*update)(DspPeripheral *peripheral);
     void (*clock_changed)(DspPeripheral *peripheral);
-    bool (*is_active)(DspPeripheral *peripheral);
 };
 
 /* Module clock cycles since the previous call. */

@@ -63,6 +63,7 @@ enum TeakDataSpace {
 
 enum TeakStop {
     TEAK_STOP_BUDGET,
+    TEAK_STOP_LIMIT,
     TEAK_STOP_RETRY,
     TEAK_STOP_INVALID,
 };
@@ -207,8 +208,12 @@ DECLARE_INSTANCE_CHECKER(TeakCPU, TEAK_CPU, TYPE_TEAK_CPU)
 /* Program words are little endian; the banks follow the first one, which is part of the address space. */
 TeakCPU *teak_cpu_create(Object *parent, CPUState *runner, const TeakMemory *memory, Error **errp);
 void teak_cpu_reset(TeakCPU *cpu, uint16_t pc);
-/* Runs at least max_cycles unless the CPU has to stop earlier; the last block may run past them. */
-TeakStop teak_cpu_run(TeakCPU *cpu, uint32_t max_cycles, uint32_t *cycles);
+/*
+ * Runs at least target_cycles unless the CPU has to stop earlier. The last block may run past them, but not past
+ * max_cycles: there the CPU stops before the block with TEAK_STOP_LIMIT, or, with exact, goes on by instructions and
+ * only the last one may run past.
+ */
+TeakStop teak_cpu_run(TeakCPU *cpu, uint32_t target_cycles, uint32_t max_cycles, bool exact, uint32_t *cycles);
 void teak_cpu_request_exit(TeakCPU *cpu);
 void teak_cpu_request_interrupt(TeakCPU *cpu, uint8_t interrupt);
 void teak_cpu_set_interrupt_lines(TeakCPU *cpu, uint8_t lines);

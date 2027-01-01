@@ -51,17 +51,9 @@ struct IfxDsp {
     qemu_irq i2s2_outputs[DSP_I2S_OUTPUT_COUNT];
 };
 
-static bool dsp_mcu_interface_is_enabled(IfxDsp *p) {
-    return ifx_clc_is_enabled(&p->clc) && ifx_clc_get_rmc(&p->clc) != 0;
-}
-
 static void dsp_clock_update(void *opaque) {
     IfxDsp *p = opaque;
     uint32_t clock_hz = ifx_clc_get_input_hz(&p->clc);
-
-    if (!dsp_mcu_interface_is_enabled(p) && dsp_core_is_idle(p->kernel.core))
-        clock_hz = 0;
-
     const DspClocks clocks = {
         .core_hz = clock_hz,
         .peripheral_hz = clock_hz,
@@ -148,11 +140,7 @@ static uint64_t dsp_io_read(void *opaque, hwaddr haddr, unsigned size) {
     IfxDsp *p = opaque;
     uint64_t value = 0;
 
-    if (haddr == DSP_COM_STATUS) {
-        ifx_dsp_kernel_sync_flags_access(&p->kernel);
-    } else {
-        ifx_dsp_kernel_sync_access(&p->kernel);
-    }
+    ifx_dsp_kernel_sync_access(&p->kernel);
 
     switch (haddr) {
         case DSP_CLC:

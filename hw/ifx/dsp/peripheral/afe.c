@@ -451,16 +451,11 @@ static void afe_arm(IfxDspAfe *p) {
     dsp_peripheral_arm_event(&p->peripheral, afe_cycles_to_dsp_cycles(p, interrupt_cycles));
 }
 
-static bool afe_is_active(DspPeripheral *peripheral) {
-    IfxDspAfe *p = container_of(peripheral, IfxDspAfe, peripheral);
-    return afe_receive_active(p) || afe_transmit_active(p);
-}
-
 static void afe_update(DspPeripheral *peripheral) {
     IfxDspAfe *p = container_of(peripheral, IfxDspAfe, peripheral);
     size_t cycles = dsp_peripheral_take_cycles(peripheral);
 
-    if (!afe_is_active(peripheral))
+    if (!afe_receive_active(p) && !afe_transmit_active(p))
         return;
     afe_advance(p, cycles);
     afe_arm(p);
@@ -583,7 +578,6 @@ static void afe_class_init(ObjectClass *klass, const void *_data) {
     class->mmio_ops = &afe_mmio_ops;
     class->update = afe_update;
     class->clock_changed = afe_clock_changed;
-    class->is_active = afe_is_active;
     IFX_DSP_AFE_CLASS(klass)->decode_transmit = afe_transmit_decode_v1;
     device_class_set_legacy_reset(DEVICE_CLASS(klass), afe_reset);
     device_class_set_props(DEVICE_CLASS(klass), afe_properties);

@@ -27,7 +27,8 @@ void dsp_core_map_region(IfxDspCore *core, uint16_t base, MemoryRegion *mr, int 
 void dsp_core_map_external(IfxDspCore *core, size_t index, MemoryRegion *mr);
 void dsp_core_finish_map(IfxDspCore *core);
 
-size_t dsp_core_run(IfxDspCore *core, size_t max_cycles, bool *deferred);
+/* deferred: the core stopped before max_cycles and runs the rest later. With exact it does so only for a retry. */
+size_t dsp_core_run(IfxDspCore *core, size_t max_cycles, bool exact, bool *deferred);
 size_t dsp_core_advance_idle_until_event(IfxDspCore *core, size_t max_cycles);
 void dsp_core_advance_idle(IfxDspCore *core, size_t cycles);
 bool dsp_core_is_running(const IfxDspCore *core);

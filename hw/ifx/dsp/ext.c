@@ -49,22 +49,13 @@ void dsp_ext_set_clocks(IfxDspExt *ext, const DspClocks *clocks) {
 static void ext_handle_mcu_interrupt(void *opaque, int n, int level) {
     IfxDspExt *ext = opaque;
 
-    if (level)
-        ext->mcu_interrupts |= BIT(n);
+    qemu_set_irq(ext->mcu_interrupts[n], level);
 }
 
 static void ext_handle_output(void *opaque, int n, int level) {
     IfxDspExt *ext = opaque;
 
-    ext->output_levels = deposit32(ext->output_levels, n, 1, level);
-    ext->output_changes |= BIT(n);
-}
-
-static void ext_reset(DeviceState *dev) {
-    IfxDspExt *ext = IFX_DSP_EXT(dev);
-
-    ext->mcu_interrupts = 0;
-    ext->output_changes = 0;
+    qemu_set_irq(ext->outputs[n], level);
 }
 
 static void ext_init(Object *obj) {
@@ -89,21 +80,23 @@ static void ext_init(Object *obj) {
 static void ext_class_init(ObjectClass *klass, const void *_data) {
     DeviceClass *dc = DEVICE_CLASS(klass);
 
-    device_class_set_legacy_reset(dc, ext_reset);
     dc->user_creatable = false;
 }
 
-IfxDspExt *dsp_ext_create(DeviceState *dsp, MemoryRegion *mcu_memory) {
+IfxDspExt *dsp_ext_create(DeviceState *dsp, MemoryRegion *mcu_memory, qemu_irq *mcu_interrupts, qemu_irq *outputs) {
     DeviceState *dev = qdev_new(TYPE_IFX_DSP_EXT);
+    IfxDspExt *ext = IFX_DSP_EXT(dev);
     BusState *bus;
 
+    ext->mcu_interrupts = mcu_interrupts;
+    ext->outputs = outputs;
     object_property_add_child(OBJECT(dsp), "ext", OBJECT(dev));
     QLIST_FOREACH(bus, &dsp->child_bus, sibling)
         object_property_add_const_link(OBJECT(dev), bus->name, OBJECT(bus));
     if (mcu_memory != NULL)
         object_property_add_const_link(OBJECT(dev), "MCU_MEMORY", OBJECT(mcu_memory));
     qdev_realize_and_unref(dev, NULL, &error_abort);
-    return IFX_DSP_EXT(dev);
+    return ext;
 }
 
 static const TypeInfo ext_info = {

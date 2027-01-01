@@ -150,12 +150,14 @@ void teak_cpu_set_program_bank(TeakCPU *cpu, uint32_t bank) {
     teak_cpu_request_exit(cpu);
 }
 
-TeakStop teak_cpu_run(TeakCPU *cpu, uint32_t max_cycles, uint32_t *cycles) {
+TeakStop teak_cpu_run(TeakCPU *cpu, uint32_t target_cycles, uint32_t max_cycles, bool exact, uint32_t *cycles) {
     CPUState *cs = CPU(cpu);
     CPUTeakState *env = &cpu->env;
 
     cs->neg.cycle_count = 0;
-    cs->neg.cycle_limit = max_cycles;
+    cs->neg.cycle_limit = target_cycles;
+    cs->cycle_limit_max = max_cycles;
+    cs->cycle_limit_exact = exact;
     env->advanced_cycles = 0;
     env->translation_error = TEAK_TRANSLATION_ERROR_NONE;
 
@@ -167,6 +169,8 @@ TeakStop teak_cpu_run(TeakCPU *cpu, uint32_t max_cycles, uint32_t *cycles) {
 
     if (env->translation_error != TEAK_TRANSLATION_ERROR_NONE)
         return TEAK_STOP_INVALID;
+    if (exception == EXCP_CYCLE_LIMIT)
+        return TEAK_STOP_LIMIT;
     return exception == EXCP_INTERRUPT ? TEAK_STOP_RETRY : TEAK_STOP_BUDGET;
 }
 

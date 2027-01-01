@@ -3690,7 +3690,7 @@ static bool teak_decode_block(DisasContext *ctx, uint16_t pc, size_t max_instruc
         bool first = ctx->instruction_count == 0;
         TeakInsn *instruction = &ctx->instructions[ctx->instruction_count];
         bool limit_reached = ctx->instruction_count >= max_instructions && !repeat_pending &&
-            delayed_transfer_cycles == 0 && !movd_next_fetched;
+            delayed_transfer_cycles == 0 && interrupt_sample_delay == 0 && !movd_next_fetched;
         if (limit_reached)
             break;
 
@@ -4208,6 +4208,7 @@ static void teak_tr_init_disas_context(DisasContextBase *base, CPUState *cs) {
         ctx->instruction_count = 1;
     }
     base->max_insns = ctx->instruction_count;
+    base->fit_cycle_limit = true;
 }
 
 static void teak_tr_tb_start(DisasContextBase *_base, CPUState *_cs) {

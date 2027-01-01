@@ -121,10 +121,6 @@ static void i2s_tx_arm(IfxDspI2sTx *p) {
     dsp_peripheral_arm_background(&p->peripheral, i2s_tx_get_cycles_until_interrupt(p));
 }
 
-static bool i2s_tx_is_active(DspPeripheral *peripheral) {
-    return i2s_tx_active(container_of(peripheral, IfxDspI2sTx, peripheral));
-}
-
 static void i2s_tx_update(DspPeripheral *peripheral) {
     IfxDspI2sTx *p = container_of(peripheral, IfxDspI2sTx, peripheral);
     size_t cycles = dsp_peripheral_take_cycles(peripheral);
@@ -221,7 +217,6 @@ static void i2s_tx_class_init(ObjectClass *klass, const void *_data) {
     class->mmio_ops = &i2s_tx_mmio_ops;
     class->update = i2s_tx_update;
     class->clock_changed = i2s_tx_clock_changed;
-    class->is_active = i2s_tx_is_active;
     device_class_set_legacy_reset(DEVICE_CLASS(klass), i2s_tx_reset);
 }
 

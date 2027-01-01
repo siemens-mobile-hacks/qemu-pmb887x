@@ -380,16 +380,11 @@ static void i2s_arm(IfxDspI2s *p) {
     dsp_peripheral_arm_event(&p->peripheral, i2s_get_cycles_until_receive_interrupt(p));
 }
 
-static bool i2s_is_active(DspPeripheral *peripheral) {
-    IfxDspI2s *p = container_of(peripheral, IfxDspI2s, peripheral);
-    return i2s_transmit_active(p) || i2s_receive_active(p);
-}
-
 static void i2s_update(DspPeripheral *peripheral) {
     IfxDspI2s *p = container_of(peripheral, IfxDspI2s, peripheral);
     size_t cycles = dsp_peripheral_take_cycles(peripheral);
 
-    if (!i2s_is_active(peripheral))
+    if (!i2s_transmit_active(p) && !i2s_receive_active(p))
         return;
     i2s_advance(p, cycles);
     i2s_arm(p);
@@ -528,7 +523,6 @@ static void i2s_class_init(ObjectClass *klass, const void *_data) {
     class->realize = i2s_realize;
     class->update = i2s_update;
     class->clock_changed = i2s_clock_changed;
-    class->is_active = i2s_is_active;
     device_class_set_legacy_reset(DEVICE_CLASS(klass), i2s_reset);
     device_class_set_props(DEVICE_CLASS(klass), i2s_properties);
 }

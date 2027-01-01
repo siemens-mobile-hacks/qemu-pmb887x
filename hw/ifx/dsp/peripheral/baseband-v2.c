@@ -197,10 +197,6 @@ static void baseband_v2_update(DspPeripheral *peripheral) {
     baseband_v2_arm(p);
 }
 
-static bool baseband_v2_is_active(DspPeripheral *peripheral) {
-    return container_of(peripheral, IfxDspBasebandV2, peripheral)->is_running;
-}
-
 /* The signals change in the virtual time of the machine, which the DSP reaches later. */
 static int64_t baseband_v2_get_cycles_until(const IfxDspBasebandV2 *p, int64_t time_ns) {
     int64_t delay_ns = time_ns - dsp_time_get_ns(p->peripheral.time);
@@ -369,7 +365,6 @@ static void baseband_v2_class_init(ObjectClass *klass, const void *_data) {
     class->mmio_ops = &baseband_v2_mmio_ops;
     class->realize = baseband_v2_realize;
     class->update = baseband_v2_update;
-    class->is_active = baseband_v2_is_active;
     device_class_set_legacy_reset(DEVICE_CLASS(klass), baseband_v2_reset);
     device_class_set_props(DEVICE_CLASS(klass), baseband_v2_properties);
 }

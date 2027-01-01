@@ -84,10 +84,6 @@ static void i2s_tx_v2_update(DspPeripheral *peripheral) {
     i2s_tx_v2_arm(p);
 }
 
-static bool i2s_tx_v2_is_active(DspPeripheral *peripheral) {
-    return i2s_tx_v2_active(container_of(peripheral, IfxDspI2sTxV2, peripheral));
-}
-
 static uint64_t i2s_tx_v2_read(void *opaque, hwaddr address, unsigned _size) {
     IfxDspI2sTxV2 *p = opaque;
     uint16_t offset = address / sizeof(uint16_t);
@@ -159,7 +155,6 @@ static void i2s_tx_v2_class_init(ObjectClass *klass, const void *_data) {
 
     class->mmio_ops = &i2s_tx_v2_mmio_ops;
     class->update = i2s_tx_v2_update;
-    class->is_active = i2s_tx_v2_is_active;
 }
 
 static const TypeInfo i2s_tx_v2_info = {

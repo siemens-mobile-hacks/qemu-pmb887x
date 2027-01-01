@@ -267,10 +267,6 @@ static void chdec_update(DspPeripheral *peripheral) {
     chdec_arm(p);
 }
 
-static bool chdec_is_active(DspPeripheral *peripheral) {
-    return container_of(peripheral, IfxDspChdec, peripheral)->state.active;
-}
-
 static uint64_t chdec_read(void *opaque, hwaddr address, unsigned _size) {
     IfxDspChdec *p = opaque;
     ChdecState *state = &p->state;
@@ -418,7 +414,6 @@ static void chdec_class_init(ObjectClass *klass, const void *_data) {
     class->external_ops = &chdec_external_ops;
     class->external_count = 1;
     class->update = chdec_update;
-    class->is_active = chdec_is_active;
     device_class_set_legacy_reset(DEVICE_CLASS(klass), chdec_reset);
 }
 
