@@ -56,9 +56,5 @@ arm_common_ss.add(when: 'CONFIG_MSM6250_SOC', if_true: [amrnb, files(
   'uart/uart.c',
 )])
 
-if faad2.found()
-  arm_common_ss.add(when: 'CONFIG_MSM6250_SOC', if_true: [faad2, files('adsp/aac-decoder.c')])
-endif
-if mpg123.found()
-  arm_common_ss.add(when: 'CONFIG_MSM6250_SOC', if_true: [mpg123, files('adsp/mp3-decoder.c')])
-endif
+arm_common_ss.add(when: [faad2, 'CONFIG_MSM6250_SOC'], if_true: files('adsp/aac-decoder.c'))
+arm_common_ss.add(when: [mpg123, 'CONFIG_MSM6250_SOC'], if_true: files('adsp/mp3-decoder.c'))

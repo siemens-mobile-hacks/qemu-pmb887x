@@ -258,7 +258,7 @@ option('rutabaga_gfx', type : 'feature', value : 'auto',
        description: 'rutabaga_gfx support')
 option('png', type : 'feature', value : 'auto',
        description: 'PNG support with libpng')
-option('amrnb', type : 'feature', value : 'disabled',
+option('amrnb', type : 'feature', value : 'auto',
        description: 'AMR and EFR speech codecs from opencore-amrnb (Apache-2.0)')
 option('faad2', type : 'feature', value : 'auto',
        description: 'AAC decoder from FAAD2')

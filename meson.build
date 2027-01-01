@@ -1963,7 +1963,9 @@ if get_option('amrnb').allowed() and have_system
 endif
 faad2 = not_found
 if get_option('faad2').allowed() and have_system
-  faad2 = dependency('faad2', required: get_option('faad2'), method: 'pkg-config')
+  # FAAD2 2.12 wraps FAAD3, which does not report the size of a raw frame.
+  faad2 = dependency('faad2', version: '<2.12', required: get_option('faad2'),
+                     method: 'pkg-config')
 endif
 mpg123 = not_found
 if get_option('mpg123').allowed() and have_system
