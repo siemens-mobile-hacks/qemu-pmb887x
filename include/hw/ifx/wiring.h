@@ -4,6 +4,7 @@
 
 #include "hw/core/qdev.h"
 
+typedef struct IfxProperty IfxProperty;
 typedef struct IfxWire IfxWire;
 
 enum IfxWireKind {
@@ -24,6 +25,13 @@ struct IfxWire {
     const char *in_device;
     const char *in_line;
     int in_n;
+};
+
+/* The value has the form of a -device argument. */
+struct IfxProperty {
+    const char *device;
+    const char *name;
+    const char *value;
 };
 
 /* Reports an input that the device does not have as a fatal error of the chip table. */

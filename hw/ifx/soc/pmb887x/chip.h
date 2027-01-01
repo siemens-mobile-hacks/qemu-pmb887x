@@ -13,7 +13,6 @@ typedef struct Pmb887xChipGpioFunction Pmb887xChipGpioFunction;
 typedef struct Pmb887xChipDma Pmb887xChipDma;
 typedef struct Pmb887xChipPad Pmb887xChipPad;
 typedef struct Pmb887xChipDedicatedPin Pmb887xChipDedicatedPin;
-typedef struct Pmb887xChipProperty Pmb887xChipProperty;
 typedef struct Pmb887xChipMmio Pmb887xChipMmio;
 
 enum Pmb887xGpioPull {
@@ -63,12 +62,6 @@ struct Pmb887xChipDedicatedPin {
     const char *line;
 };
 
-struct Pmb887xChipProperty {
-    const char *module;
-    const char *name;
-    const char *value;
-};
-
 struct Pmb887xChipMmio {
     const char *module;
     int index;
@@ -98,7 +91,7 @@ struct Pmb887xChip {
     size_t dedicated_pins_count;
     const char *const *irq_names;
     size_t irq_names_count;
-    const Pmb887xChipProperty *properties;
+    const IfxProperty *properties;
     size_t properties_count;
     const IfxWire *wires;
     size_t wires_count;

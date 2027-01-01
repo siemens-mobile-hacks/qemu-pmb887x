@@ -158,8 +158,8 @@ static void soc_init(Object *obj) {
         p->modules[i] = dev;
     }
     for (size_t i = 0; i < chip->properties_count; i++) {
-        const Pmb887xChipProperty *property = &chip->properties[i];
-        Object *module = OBJECT(soc_get_device(p, property->module));
+        const IfxProperty *property = &chip->properties[i];
+        Object *module = OBJECT(soc_get_device(p, property->device));
 
         object_property_parse(module, property->name, property->value, &error_abort);
     }

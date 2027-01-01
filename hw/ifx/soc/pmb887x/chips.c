@@ -739,7 +739,7 @@ static const char *const pmb8876_irq_names[] = {
     "I2C_PROTOCOL",
 };
 
-static const Pmb887xChipProperty pmb8876_properties[] = {
+static const IfxProperty pmb8876_properties[] = {
     { "USART0", "whb",              "on" },
     { "USART0", "baud-reload-read", "on" },
     { "USART1", "whb",              "on" },
@@ -1402,7 +1402,7 @@ static const char *const pmb8875_irq_names[] = {
     "GPRSCU_INT1",
 };
 
-static const Pmb887xChipProperty pmb8875_properties[] = {
+static const IfxProperty pmb8875_properties[] = {
     { "USART0", "whb",              "on" },
     { "USART0", "baud-reload-read", "on" },
     { "USART1", "whb",              "on" },
