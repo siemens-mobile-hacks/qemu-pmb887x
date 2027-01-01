@@ -6,7 +6,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/sysbus.h"
 #include "hw/ifx/dsp/peripheral.h"
-#include "hw/ifx/dsp/runtime.h"
+#include "hw/ifx/dsp/core.h"
 #include "hw/ifx/dsp/time.h"
 #include "system/debug-channel.h"
 

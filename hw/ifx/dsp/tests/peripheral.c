@@ -7,7 +7,7 @@
 #include "hw/audio/i2s.h"
 #include "hw/core/hw-error.h"
 #include "hw/ifx/dsp/peripheral/internal.h"
-#include "hw/ifx/dsp/runtime.h"
+#include "hw/ifx/dsp/core.h"
 #include "hw/gsm/iq-bus.h"
 #include "hw/ssi/ssi.h"
 #include "monitor/hmp.h"

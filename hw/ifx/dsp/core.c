@@ -5,7 +5,7 @@
 #include "qemu/bswap.h"
 #include "hw/core/irq.h"
 #include "hw/ifx/dsp/peripheral/internal.h"
-#include "hw/ifx/dsp/runtime.h"
+#include "hw/ifx/dsp/core.h"
 #include "target/teak/cpu.h"
 
 #define DSP_SLICE_CYCLES    4096

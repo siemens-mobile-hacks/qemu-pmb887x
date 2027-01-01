@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-#ifndef HW_IFX_DSP_RUNTIME_H
-#define HW_IFX_DSP_RUNTIME_H
+#ifndef HW_IFX_DSP_CORE_H
+#define HW_IFX_DSP_CORE_H
 
 #include <stdbool.h>
 

@@ -5,7 +5,7 @@
 #include "hw/core/qdev-properties.h"
 #include "system/runstate.h"
 
-#include "hw/ifx/dsp/runtime.h"
+#include "hw/ifx/dsp/core.h"
 
 #include "dsp-kernel.h"
 #include "dsp-rom.h"

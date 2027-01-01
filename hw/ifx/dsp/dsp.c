@@ -6,7 +6,7 @@
 #include "hw/audio/i2s.h"
 #include "hw/ssi/ssi.h"
 
-#include "hw/ifx/dsp/runtime.h"
+#include "hw/ifx/dsp/core.h"
 
 #include "regs.h"
 #include "dsp-kernel.h"
