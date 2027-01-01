@@ -71,6 +71,9 @@ static void ext_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
     IfxDspExt *ext = IFX_DSP_EXT(obj);
 
+    ext->time = IFX_DSP_TIME(object_new(TYPE_IFX_DSP_TIME));
+    object_property_add_child(obj, "TIME", OBJECT(ext->time));
+    object_unref(OBJECT(ext->time));
     ext->peripheral_clock = qdev_init_clock_out(dev, "PERIPHERAL");
     ext->afe_clock = qdev_init_clock_out(dev, "AFE");
     ext->baseband_clock = qdev_init_clock_out(dev, "BASEBAND");

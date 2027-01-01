@@ -80,10 +80,8 @@ static void dsp_sync(IfxDspKernel *p) {
      * The core gets a complete maximum-frequency sync slice. Independent
      * peripherals can advance in bulk without making it carry their backlog.
      */
-    bool core_catchup = dsp_core_needs_core_catchup(p->core);
-
     if (remaining_cycles > DSP_RUN_CYCLES) {
-        if (core_catchup) {
+        if (dsp_time_is_busy(p->ext->time)) {
             p->pending_cycles += remaining_cycles - DSP_RUN_CYCLES;
         } else {
             peripheral_cycles = remaining_cycles - DSP_RUN_CYCLES;
@@ -118,7 +116,7 @@ static void dsp_sync(IfxDspKernel *p) {
     }
     dsp_core_advance_idle(p->core, remaining_cycles);
     p->syncing = false;
-    dsp_core_commit(p->core, p->transmit_until_ns);
+    dsp_time_commit(p->ext->time, p->transmit_until_ns);
 
     p->comm_status = dsp_core_get_comm(p->core);
     dsp_update_active_output(p);
@@ -183,14 +181,21 @@ static void dsp_update_timer(IfxDspKernel *p) {
     }
 }
 
+static void dsp_apply_clocks(IfxDspKernel *p, int64_t position_ns) {
+    DspTime *time = p->ext->time;
+
+    if (time->clock_hz != p->clocks.core_hz)
+        dsp_time_set_clock(time, MAX(position_ns, dsp_time_get_ns(time)), p->clocks.core_hz);
+    dsp_ext_set_clocks(p->ext, &p->clocks);
+}
+
 void ifx_dsp_kernel_set_clocks(IfxDspKernel *p, const DspClocks *clocks) {
     if (memcmp(clocks, &p->clocks, sizeof(*clocks)) != 0) {
         p->comm_transition_pending = false;
         dsp_sync(p);
     }
     p->clocks = *clocks;
-    dsp_core_set_clocks(p->core, &p->clocks, dsp_get_position_ns(p));
-    dsp_core_set_clock_divider(p->core, 1);
+    dsp_apply_clocks(p, dsp_get_position_ns(p));
     dsp_update_active_output(p);
     dsp_update_timer(p);
     ifx_dsp_kernel_schedule_sync(p);
@@ -243,7 +248,7 @@ static void dsp_reset_internal_state(IfxDspKernel *p) {
     p->cycle_debt = 0;
     p->cycle_remainder = 0;
     p->sync_time_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-    dsp_core_set_position(p->core, p->sync_time_ns);
+    dsp_time_set_position(p->ext->time, p->sync_time_ns);
     for (size_t i = 0; i < ARRAY_SIZE(p->outputs); i++)
         qemu_irq_lower(p->outputs[i]);
     dsp_update_active_output(p);
@@ -260,7 +265,7 @@ static void dsp_reset_input(void *opaque, int _id, int level) {
     if (p->vm_running && p->clocks.core_hz != 0) {
         /* Let the reset vector start before the MCU resumes. */
         p->pending_cycles = DSP_RESET_START_CYCLES;
-        dsp_core_set_position(p->core, dsp_get_position_ns(p));
+        dsp_time_set_position(p->ext->time, dsp_get_position_ns(p));
         dsp_sync(p);
     } else {
         ifx_dsp_kernel_schedule_sync(p);
@@ -326,7 +331,7 @@ static void dsp_init(Object *obj) {
 
 void ifx_dsp_kernel_reset(IfxDspKernel *p) {
     p->clocks = (DspClocks) {};
-    dsp_core_set_clocks(p->core, &p->clocks, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    dsp_apply_clocks(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
     dsp_update_active_output(p);
     dsp_update_timer(p);
     dsp_reset_internal_state(p);

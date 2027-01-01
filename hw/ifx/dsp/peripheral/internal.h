@@ -15,7 +15,7 @@
 
 OBJECT_DECLARE_TYPE(DspPeripheral, DspPeripheralClass, IFX_DSP_PERIPHERAL)
 
-/* The creator fills the fields from config to parent_dbg before realize. */
+/* The creator fills the fields from config to parent_dbg and sets the link "time" before realize. */
 struct DspPeripheral {
     SysBusDevice parent_obj;
     /* Every update needs the class, so it is looked up once. */
@@ -23,8 +23,8 @@ struct DspPeripheral {
     const IfxDspPeripheralConfig *config;
     uint16_t hardware_version;
     IfxDspCore *core;
-    DspTime *time;
     const DebugChannel *parent_dbg;
+    DspTime *time;
     MemoryRegion mmio;
     MemoryRegion external;
     DebugChannel dbg;
@@ -34,6 +34,8 @@ struct DspPeripheral {
     uint32_t ms_clock_hz;
     QEMUTimer *event_timer;
     QEMUTimer *background_timer;
+    Notifier position_notifier;
+    Notifier busy_notifier;
     int64_t base_ns;
     uint64_t taken_cycles;
 };
@@ -57,8 +59,6 @@ size_t dsp_peripheral_take_cycles(DspPeripheral *peripheral);
 void dsp_peripheral_arm_event(DspPeripheral *peripheral, size_t cycles);
 void dsp_peripheral_arm_background(DspPeripheral *peripheral, size_t cycles);
 void dsp_peripheral_set_timer(QEMUTimer *timer, int64_t expire_ns);
-/* After the position of the DSP was set. */
-void dsp_peripheral_restart_time(DspPeripheral *peripheral);
 void dsp_peripheral_debug_io(DspPeripheral *peripheral, uint16_t offset, uint16_t value, bool is_write);
 
 uint16_t mcs_get_flags(DeviceState *dev);

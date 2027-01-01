@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/core/qdev-clock.h"
+#include "hw/core/qdev-properties.h"
 
 #include "hw/ifx/dsp/peripheral/internal.h"
 
@@ -19,7 +20,7 @@ static const DebugIoFormat dsp_peripheral_debug_format = {
 
 void dsp_peripheral_debug_io(DspPeripheral *peripheral, uint16_t offset, uint16_t value, bool is_write) {
     DEBUG_IO_ACCESS(&peripheral->dbg, peripheral->config->base + offset, offset, sizeof(value), value, is_write, false,
-        dsp_core_get_trace_pc(peripheral->core), 0);
+        *peripheral->time->core_pc, 0);
 }
 
 size_t dsp_peripheral_take_cycles(DspPeripheral *peripheral) {
@@ -64,12 +65,19 @@ static void dsp_peripheral_set_base(DspPeripheral *peripheral) {
     peripheral->taken_cycles = 0;
 }
 
-void dsp_peripheral_restart_time(DspPeripheral *peripheral) {
-    const DspPeripheralClass *class = peripheral->class;
+static void dsp_peripheral_position_changed(Notifier *notifier, void *_data) {
+    DspPeripheral *peripheral = container_of(notifier, DspPeripheral, position_notifier);
 
     dsp_peripheral_set_base(peripheral);
-    if (class->update != NULL)
-        class->update(peripheral);
+    if (peripheral->class->update != NULL)
+        peripheral->class->update(peripheral);
+}
+
+static void dsp_peripheral_report_busy(Notifier *notifier, void *data) {
+    DspPeripheral *peripheral = container_of(notifier, DspPeripheral, busy_notifier);
+    bool *busy = data;
+
+    *busy = *busy || peripheral->class->is_active(peripheral);
 }
 
 static void dsp_peripheral_timer(void *opaque) {
@@ -123,6 +131,12 @@ static void dsp_peripheral_realize(DeviceState *dev, Error **_errp) {
         dsp_peripheral_timer, peripheral);
     peripheral->background_timer = timer_new_full(&peripheral->time->background.group, QEMU_CLOCK_VIRTUAL, SCALE_NS, 0,
         dsp_peripheral_timer, peripheral);
+    peripheral->position_notifier.notify = dsp_peripheral_position_changed;
+    notifier_list_add(&peripheral->time->position_notifiers, &peripheral->position_notifier);
+    if (class->is_active != NULL) {
+        peripheral->busy_notifier.notify = dsp_peripheral_report_busy;
+        notifier_list_add(&peripheral->time->busy_notifiers, &peripheral->busy_notifier);
+    }
     if (class->realize != NULL)
         class->realize(peripheral);
 }
@@ -132,10 +146,17 @@ static void dsp_peripheral_unrealize(DeviceState *dev) {
 
     if (peripheral->class->unrealize != NULL)
         peripheral->class->unrealize(peripheral);
+    notifier_remove(&peripheral->position_notifier);
+    if (peripheral->class->is_active != NULL)
+        notifier_remove(&peripheral->busy_notifier);
     timer_free(peripheral->event_timer);
     timer_free(peripheral->background_timer);
     debug_channel_cleanup(&peripheral->dbg);
 }
+
+static const Property dsp_peripheral_properties[] = {
+    DEFINE_PROP_LINK("time", DspPeripheral, time, TYPE_IFX_DSP_TIME, DspTime *),
+};
 
 static void dsp_peripheral_class_init(ObjectClass *klass, const void *_data) {
     DeviceClass *dc = DEVICE_CLASS(klass);
@@ -143,6 +164,7 @@ static void dsp_peripheral_class_init(ObjectClass *klass, const void *_data) {
     dc->realize = dsp_peripheral_realize;
     dc->unrealize = dsp_peripheral_unrealize;
     dc->user_creatable = false;
+    device_class_set_props(dc, dsp_peripheral_properties);
 }
 
 static const TypeInfo dsp_peripheral_info = {

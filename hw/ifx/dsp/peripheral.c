@@ -25,18 +25,12 @@ struct DspBus {
     DeviceState *cpu;
     MemoryRegion mmio;
     AddressSpace mmio_as;
-    DspTime time;
     IfxDspPeripheralConfig unknown_config;
     DspMmioWord *mmio_words;
     DspMmioWord external_words[DSP_EXTERNAL_REGISTER_COUNT];
     DspPeripheral **peripherals;
     size_t peripheral_count;
 };
-
-static void dsp_bus_timers_changed(void *opaque) {
-    DspBus *bus = opaque;
-    dsp_core_request_exit(bus->core);
-}
 
 static void dsp_bus_create_peripheral(
     DspBus *bus,
@@ -50,8 +44,8 @@ static void dsp_bus_create_peripheral(
     peripheral->config = config;
     peripheral->hardware_version = hardware_version;
     peripheral->core = bus->core;
-    peripheral->time = &bus->time;
     peripheral->parent_dbg = dbg;
+    object_property_set_link(OBJECT(dev), "time", OBJECT(bus->ext->time), &error_abort);
     object_property_add_child(bus->container, config->name, OBJECT(dev));
     bus->peripherals[bus->peripheral_count++] = peripheral;
 }
@@ -139,7 +133,6 @@ DspBus *dsp_bus_create(
     };
     bus->container = object_property_add_new_container(parent, "peripherals");
     memory_region_init(&bus->mmio, bus->container, "ifx-dsp-data-mmio", mmio_bytes);
-    dsp_time_init(&bus->time, dsp_bus_timers_changed, bus);
     dsp_bus_create_peripherals(bus, config, dbg);
 
     for (size_t i = 0; i < bus->peripheral_count; i++)
@@ -157,7 +150,6 @@ void dsp_bus_destroy(DspBus *bus) {
         object_unparent(OBJECT(bus->peripherals[i]));
     }
     object_unparent(bus->container);
-    dsp_time_cleanup(&bus->time);
     g_free(bus->mmio_words);
     g_free(bus->peripherals);
     g_free_rcu(bus, rcu);
@@ -167,38 +159,6 @@ void dsp_bus_reset(DspBus *bus) {
     for (size_t i = 0; i < bus->peripheral_count; i++)
         device_cold_reset(DEVICE(bus->peripherals[i]));
     device_cold_reset(DEVICE(bus->ext));
-}
-
-void dsp_bus_set_position(DspBus *bus, int64_t position_ns) {
-    dsp_time_set_anchor(&bus->time, position_ns, bus->time.clock_hz);
-
-    for (size_t i = 0; i < bus->peripheral_count; i++)
-        dsp_peripheral_restart_time(bus->peripherals[i]);
-}
-
-void dsp_bus_set_clocks(DspBus *bus, const DspClocks *clocks, int64_t position_ns) {
-    if (bus->time.clock_hz != clocks->core_hz)
-        dsp_time_set_anchor(&bus->time, MAX(position_ns, dsp_time_get_ns(&bus->time)), clocks->core_hz);
-
-    dsp_ext_set_clocks(bus->ext, clocks);
-}
-
-void dsp_bus_advance(DspBus *bus, size_t cycles) {
-    dsp_time_advance(&bus->time, cycles);
-}
-
-size_t dsp_bus_get_cycles_until_event(DspBus *bus) {
-    return dsp_time_get_cycles_until_event(&bus->time);
-}
-
-bool dsp_bus_needs_core_catchup(const DspBus *bus) {
-    for (size_t i = 0; i < bus->peripheral_count; i++) {
-        DspPeripheral *peripheral = bus->peripherals[i];
-
-        if (peripheral->class->is_active != NULL && peripheral->class->is_active(peripheral))
-            return true;
-    }
-    return false;
 }
 
 uint16_t dsp_bus_read(DspBus *bus, uint16_t address) {
@@ -225,8 +185,4 @@ void dsp_bus_external_write(DspBus *bus, size_t index, uint16_t value) {
 
     if (word->mr != NULL)
         word->mr->ops->write(word->mr->opaque, word->offset, value, sizeof(uint16_t));
-}
-
-void dsp_bus_commit(DspBus *bus, int64_t idle_until_ns) {
-    dsp_time_commit(&bus->time, idle_until_ns);
 }

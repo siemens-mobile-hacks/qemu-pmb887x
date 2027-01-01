@@ -6,6 +6,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/qdev.h"
 #include "hw/ifx/dsp.h"
+#include "hw/ifx/dsp/time.h"
 
 #define TYPE_IFX_DSP_EXT "ifx-dsp-ext"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxDspExt, IFX_DSP_EXT)
@@ -25,12 +26,13 @@ struct DspClocks {
 };
 
 /*
- * The boundary of the DSP, the device EXT in the wires.  Inside the DSP it drives the clocks and the signals from
- * outside, and the buses of the DSP device are its children.  In the other direction it collects what the blocks signal
- * during a slice, and the DSP device passes it on after the slice.
+ * The boundary of the DSP, the device EXT in the wires.  Inside the DSP it drives the time, the clocks and the signals
+ * from outside, and the buses of the DSP device are its children.  In the other direction it collects what the blocks
+ * signal during a slice, and the DSP device passes it on after the slice.
  */
 struct IfxDspExt {
     DeviceState parent_obj;
+    DspTime *time;
     Clock *peripheral_clock;
     Clock *afe_clock;
     Clock *baseband_clock;

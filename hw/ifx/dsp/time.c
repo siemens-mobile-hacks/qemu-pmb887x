@@ -17,22 +17,13 @@ static void dsp_time_events_changed(void *opaque, QEMUClockType type) {
     if (type != QEMU_CLOCK_VIRTUAL)
         return;
     time->events.changed = true;
-    time->notify(time->notify_opaque);
+    time->stop_core(time->core_opaque);
 }
 
-void dsp_time_init(DspTime *time, void (*notify)(void *opaque), void *opaque) {
-    time->notify = notify;
-    time->notify_opaque = opaque;
-    time->events.changed = true;
-    time->background.changed = true;
-    notifier_list_init(&time->commit_notifiers);
-    timerlistgroup_init(&time->events.group, dsp_time_events_changed, time);
-    timerlistgroup_init(&time->background.group, dsp_time_background_changed, time);
-}
-
-void dsp_time_cleanup(DspTime *time) {
-    timerlistgroup_deinit(&time->events.group);
-    timerlistgroup_deinit(&time->background.group);
+void dsp_time_attach_core(DspTime *time, void (*stop_core)(void *opaque), void *opaque, const uint32_t *pc) {
+    time->stop_core = stop_core;
+    time->core_opaque = opaque;
+    time->core_pc = pc;
 }
 
 int64_t dsp_time_get_ns(const DspTime *time) {
@@ -41,12 +32,17 @@ int64_t dsp_time_get_ns(const DspTime *time) {
     return time->anchor_ns + muldiv64(time->cycles, NANOSECONDS_PER_SECOND, time->clock_hz);
 }
 
-void dsp_time_set_anchor(DspTime *time, int64_t position_ns, uint32_t clock_hz) {
+void dsp_time_set_clock(DspTime *time, int64_t position_ns, uint32_t clock_hz) {
     time->anchor_ns = position_ns;
     time->clock_hz = clock_hz;
     time->cycles = 0;
     time->events.changed = true;
     time->background.changed = true;
+}
+
+void dsp_time_set_position(DspTime *time, int64_t position_ns) {
+    dsp_time_set_clock(time, position_ns, time->clock_hz);
+    notifier_list_notify(&time->position_notifiers, NULL);
 }
 
 static uint64_t dsp_time_get_next_cycles(DspTime *time, DspTimerList *list) {
@@ -97,3 +93,42 @@ size_t dsp_time_get_cycles_until_event(DspTime *time) {
 void dsp_time_commit(DspTime *time, int64_t until_ns) {
     notifier_list_notify(&time->commit_notifiers, &until_ns);
 }
+
+bool dsp_time_is_busy(DspTime *time) {
+    bool busy = false;
+
+    notifier_list_notify(&time->busy_notifiers, &busy);
+    return busy;
+}
+
+static void dsp_time_init(Object *obj) {
+    DspTime *time = IFX_DSP_TIME(obj);
+
+    time->events.changed = true;
+    time->background.changed = true;
+    notifier_list_init(&time->position_notifiers);
+    notifier_list_init(&time->commit_notifiers);
+    notifier_list_init(&time->busy_notifiers);
+    timerlistgroup_init(&time->events.group, dsp_time_events_changed, time);
+    timerlistgroup_init(&time->background.group, dsp_time_background_changed, time);
+}
+
+static void dsp_time_finalize(Object *obj) {
+    DspTime *time = IFX_DSP_TIME(obj);
+
+    timerlistgroup_deinit(&time->events.group);
+    timerlistgroup_deinit(&time->background.group);
+}
+
+static const TypeInfo dsp_time_info = {
+    .name = TYPE_IFX_DSP_TIME,
+    .parent = TYPE_OBJECT,
+    .instance_size = sizeof(DspTime),
+    .instance_init = dsp_time_init,
+    .instance_finalize = dsp_time_finalize,
+};
+
+static void dsp_time_register_types(void) {
+    type_register_static(&dsp_time_info);
+}
+type_init(dsp_time_register_types)

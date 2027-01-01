@@ -126,6 +126,7 @@ struct TestHost {
 DEBUG_CHANNEL_INFO(test_dsp_info, .name = "dsp")
 
 static DebugChannel test_dsp_dbg;
+static const uint32_t test_core_pc;
 
 void dsp_core_set_page(IfxDspCore *core, uint16_t page) {
     ((TestHost *) core)->page = page;
@@ -138,11 +139,7 @@ void dsp_core_set_core_disabled(IfxDspCore *core, bool disabled) {
 void dsp_core_notify_comm(IfxDspCore *_core, uint16_t _flags, bool _set) {
 }
 
-void dsp_core_request_exit(IfxDspCore *_core) {
-}
-
-uint32_t dsp_core_get_trace_pc(const IfxDspCore *_core) {
-    return 0;
+static void test_stop_core(void *_opaque) {
 }
 
 uint16_t dsp_core_ram_read(IfxDspCore *core, uint16_t address) {
@@ -371,6 +368,7 @@ static DspBus *test_bus_create(TestHost *host) {
     test_create_bus(host, TYPE_I2S_TX_BUS, "I2S1_TX", NULL);
     test_create_bus(host, TYPE_I2S_RX_BUS, "I2S1_RX", NULL);
     host->ext = dsp_ext_create(host->dsp);
+    dsp_time_attach_core(host->ext->time, test_stop_core, NULL, &test_core_pc);
 
     return dsp_bus_create(&config, OBJECT(host->dsp), (IfxDspCore *) host, host->ext, host->core, &test_dsp_dbg);
 }
@@ -383,7 +381,7 @@ static void test_bus_destroy(TestHost *host, DspBus *bus) {
     object_unref(OBJECT(host->core));
 }
 
-static void test_set_clock(DspBus *bus, uint32_t frequency_hz) {
+static void test_set_clock(TestHost *host, uint32_t frequency_hz) {
     const DspClocks clocks = {
         .core_hz = frequency_hz,
         .peripheral_hz = frequency_hz,
@@ -391,7 +389,8 @@ static void test_set_clock(DspBus *bus, uint32_t frequency_hz) {
         .baseband_hz = frequency_hz,
     };
 
-    dsp_bus_set_clocks(bus, &clocks, 0);
+    dsp_time_set_clock(host->ext->time, dsp_time_get_ns(host->ext->time), frequency_hz);
+    dsp_ext_set_clocks(host->ext, &clocks);
 }
 
 static void test_timer_clock(void) {
@@ -399,11 +398,11 @@ static void test_timer_clock(void) {
     DspBus *bus = test_bus_create(&host);
 
     dsp_bus_reset(bus);
-    test_set_clock(bus, 104000000);
+    test_set_clock(&host, 104000000);
     dsp_bus_write(bus, TEST_TIMER1_BASE + TEAK_TMR1_CTRL, TEAK_TMR1_CTRL_DT1ENA);
     dsp_bus_write(bus, TEST_TIMER1_BASE + TEAK_TMR1_CTRL, TEAK_TMR1_CTRL_DT1ENA | TEAK_TMR1_CTRL_RESTART);
     dsp_bus_write(bus, TEST_TIMER2_BASE + TEAK_TMR2_CTRL, TEAK_TMR2_CTRL_DT2ACT);
-    dsp_bus_advance(bus, 104000);
+    dsp_time_advance(host.ext->time, 104000);
     g_assert_cmphex(dsp_bus_read(bus, TEST_TIMER1_BASE + TEAK_TMR1_CNT), ==, 270);
     g_assert_cmphex(dsp_bus_read(bus, TEST_TIMER2_BASE + TEAK_TMR2_CNT), ==, 1083);
 
@@ -538,7 +537,7 @@ static void test_afe_clock(void) {
     DspBus *bus = test_bus_create(&host);
 
     /* With these clocks one DSP cycle is one AFE cycle. */
-    test_set_clock(bus, 8000000);
+    test_set_clock(&host, 8000000);
     clock_update_hz(host.ext->ms_clock, 104000000);
     host.data[TEST_AFE_DAC_RING_OFFSET] = 0x1234;
     test_afe_ep_line = (TestAudioLine) { };
@@ -547,7 +546,7 @@ static void test_afe_clock(void) {
     dsp_bus_write(bus, TEST_AFE_BASE + TEAK_AFE_INTPTR, 0x3F3F);
     dsp_bus_write(bus, TEST_AFE_BASE + TEAK_AFE_BCON,
         TEAK_AFE_BCON_MODE | TEAK_AFE_BCON_RXSTART | TEAK_AFE_BCON_RXRATE_KHZ_8);
-    dsp_bus_advance(bus, 1000);
+    dsp_time_advance(host.ext->time, 1000);
     g_assert_cmpuint(host.data_read_count, ==, 1);
     g_assert_cmphex(host.data_read_address, ==, TEST_AFE_DAC_RING_OFFSET);
     g_assert_cmpuint(test_afe_ep_line.frame_count, ==, 1);
@@ -561,9 +560,9 @@ static void test_afe_clock(void) {
             TEAK_AFE_BCON_MODE | TEAK_AFE_BCON_RXSTART | receive_rates[i].rate);
         g_assert_cmpuint(test_afe_ep_line.format.sample_rate_hz, ==, receive_rates[i].sample_rate_hz);
         g_assert_cmpuint(test_afe_ep_line.format.channels, ==, receive_rates[i].channels);
-        dsp_bus_advance(bus, receive_rates[i].word_cycles - 1);
+        dsp_time_advance(host.ext->time, receive_rates[i].word_cycles - 1);
         g_assert_cmphex(dsp_bus_read(bus, TEST_AFE_BASE + TEAK_AFE_RWADDR), ==, 0);
-        dsp_bus_advance(bus, 1);
+        dsp_time_advance(host.ext->time, 1);
         g_assert_cmphex(dsp_bus_read(bus, TEST_AFE_BASE + TEAK_AFE_RWADDR), ==, 1);
     }
 
@@ -572,7 +571,7 @@ static void test_afe_clock(void) {
     g_assert_cmphex(dsp_bus_read(bus, TEST_AFE_BASE + TEAK_AFE_INTPTR), ==, 0x0101);
     dsp_bus_write(bus, TEST_AFE_BASE + TEAK_AFE_BCON,
         TEAK_AFE_BCON_MODE | TEAK_AFE_BCON_RXSTART | TEAK_AFE_BCON_RXRATE_KHZ_47_619);
-    dsp_bus_advance(bus, 84);
+    dsp_time_advance(host.ext->time, 84);
     g_assert_cmphex(dsp_bus_read(bus, TEST_INTERRUPT_BASE + TEAK_INT_FINTB0), ==, TEAK_INT_FINTB0_VBRX);
 
     dsp_bus_reset(bus);
@@ -580,10 +579,10 @@ static void test_afe_clock(void) {
     dsp_bus_write(bus, TEST_AFE_BASE + TEAK_AFE_BCON,
         TEAK_AFE_BCON_MODE | TEAK_AFE_BCON_RXSTART | TEAK_AFE_BCON_RXRATE_KHZ_8);
     dsp_bus_write(bus, TEST_AFE_BASE + TEAK_AFE_VRXCTRL2, TEAK_AFE_VRXCTRL2_RXDAC | TEAK_AFE_VRXCTRL2_VEPSP);
-    dsp_bus_advance(bus, 255);
+    dsp_time_advance(host.ext->time, 255);
     dsp_bus_write(bus, TEST_AFE_BASE + TEAK_AFE_BCON,
         TEAK_AFE_BCON_MODE | TEAK_AFE_BCON_RXSTART | TEAK_AFE_BCON_RXRATE_KHZ_47_619);
-    dsp_bus_advance(bus, 1);
+    dsp_time_advance(host.ext->time, 1);
     g_assert_cmpuint(test_afe_ep_line.format.sample_rate_hz, ==, 47619);
     g_assert_cmpuint(test_afe_ep_line.format.channels, ==, 2);
     g_assert_cmphex(dsp_bus_read(bus, TEST_AFE_BASE + TEAK_AFE_RWADDR), ==, 1);
@@ -592,10 +591,10 @@ static void test_afe_clock(void) {
     dsp_bus_write(bus, TEST_AFE_BASE + TEAK_AFE_INTPTR, 0x3F3F);
     dsp_bus_write(bus, TEST_AFE_BASE + TEAK_AFE_BCON,
         TEAK_AFE_BCON_MODE | TEAK_AFE_BCON_TXSTART | TEAK_AFE_BCON_TXRATE_KHZ_8);
-    dsp_bus_advance(bus, 750);
+    dsp_time_advance(host.ext->time, 750);
     dsp_bus_write(bus, TEST_AFE_BASE + TEAK_AFE_BCON,
         TEAK_AFE_BCON_MODE | TEAK_AFE_BCON_TXSTART | TEAK_AFE_BCON_TXRATE_KHZ_16);
-    dsp_bus_advance(bus, 1);
+    dsp_time_advance(host.ext->time, 1);
     g_assert_cmphex(dsp_bus_read(bus, TEST_AFE_BASE + TEAK_AFE_RWADDR), ==, 0x0100);
 
     for (size_t i = 0; i < ARRAY_SIZE(transmit_rates); i++) {
@@ -603,9 +602,9 @@ static void test_afe_clock(void) {
         dsp_bus_write(bus, TEST_AFE_BASE + TEAK_AFE_INTPTR, 0x0101);
         dsp_bus_write(bus, TEST_AFE_BASE + TEAK_AFE_BCON,
             TEAK_AFE_BCON_MODE | TEAK_AFE_BCON_TXSTART | transmit_rates[i].rate);
-        dsp_bus_advance(bus, transmit_rates[i].sample_cycles - 1);
+        dsp_time_advance(host.ext->time, transmit_rates[i].sample_cycles - 1);
         g_assert_cmphex(dsp_bus_read(bus, TEST_AFE_BASE + TEAK_AFE_RWADDR), ==, 0);
-        dsp_bus_advance(bus, 1);
+        dsp_time_advance(host.ext->time, 1);
         g_assert_cmphex(dsp_bus_read(bus, TEST_AFE_BASE + TEAK_AFE_RWADDR), ==, 0x0100);
         g_assert_cmphex(dsp_bus_read(bus, TEST_INTERRUPT_BASE + TEAK_INT_FINTB0), ==, TEAK_INT_FINTB0_VBTX);
     }
@@ -631,7 +630,7 @@ static void test_afe_outputs(void) {
     TestHost host = {};
     DspBus *bus = test_bus_create(&host);
 
-    test_set_clock(bus, 8000000);
+    test_set_clock(&host, 8000000);
     clock_update_hz(host.ext->ms_clock, 104000000);
     host.data[TEST_AFE_DAC_RING_OFFSET] = 0x1234;
     for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
@@ -642,7 +641,7 @@ static void test_afe_outputs(void) {
         dsp_bus_write(bus, TEST_AFE_BASE + TEAK_AFE_INTPTR, 0x3F3F);
         dsp_bus_write(bus, TEST_AFE_BASE + TEAK_AFE_BCON,
             TEAK_AFE_BCON_MODE | TEAK_AFE_BCON_RXSTART | TEAK_AFE_BCON_RXRATE_KHZ_8);
-        dsp_bus_advance(bus, 1000);
+        dsp_time_advance(host.ext->time, 1000);
         g_assert_cmpuint(test_afe_ep_line.frame_count, ==, cases[i].line_out);
         g_assert_cmpuint(test_afe_eppa_line.frame_count, ==, cases[i].power_audio);
 
@@ -688,12 +687,12 @@ static void test_i2s_clock(void) {
     DspBus *bus = test_bus_create(&host);
 
     dsp_bus_reset(bus);
-    test_set_clock(bus, 26000000);
+    test_set_clock(&host, 26000000);
     clock_update_hz(host.ext->ms_clock, 104000000);
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_CTRL, TEAK_I2S_CTRL_I2SON);
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_TXINTADDR, 6);
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_CTRL, TEAK_I2S_CTRL_I2SON | TEAK_I2S_CTRL_I2STXSTART);
-    dsp_bus_advance(bus, 512);
+    dsp_time_advance(host.ext->time, 512);
     g_assert_cmphex(dsp_bus_read(bus, TEST_I2S_BASE + TEAK_I2S_RWADDR), ==, 6);
     g_assert_cmphex(dsp_bus_read(bus, TEST_INTERRUPT_BASE + TEAK_INT_FINTB0), ==, TEAK_INT_FINTB0_I2S1TX);
 
@@ -704,26 +703,26 @@ static void test_i2s_clock(void) {
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_TXCONF, TEAK_I2S_TXCONF_PERIOD_CLOCKS_32);
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_CTRL, TEAK_I2S_CTRL_I2SON | TEAK_I2S_CTRL_I2STXSTART);
     size_t configure_count = host.i2s_configure_count;
-    dsp_bus_advance(bus, 9433);
+    dsp_time_advance(host.ext->time, 9433);
     g_assert_cmpuint(host.i2s_configure_count, ==, configure_count + 1);
     g_assert_true(host.i2s_transmit);
     g_assert_cmphex(dsp_bus_read(bus, TEST_I2S_BASE + TEAK_I2S_RWADDR), ==, 4);
-    dsp_bus_advance(bus, 1);
+    dsp_time_advance(host.ext->time, 1);
     g_assert_cmpuint(host.i2s_configure_count, ==, configure_count + 1);
     g_assert_cmphex(dsp_bus_read(bus, TEST_I2S_BASE + TEAK_I2S_RWADDR), ==, 6);
 
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_CTRL, TEAK_I2S_CTRL_I2SON);
     g_assert_cmpuint(host.i2s_channels, ==, 0);
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_CTRL, TEAK_I2S_CTRL_I2SON | TEAK_I2S_CTRL_I2STXSTART);
-    dsp_bus_advance(bus, 1);
+    dsp_time_advance(host.ext->time, 1);
     g_assert_cmpuint(host.i2s_channels, ==, 2);
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_CTRL, 0);
     g_assert_cmpuint(host.i2s_channels, ==, 0);
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_NUM0, TEAK_I2S_NUM0_FREF_CLOCK_104MHZ | 441);
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_CTRL, TEAK_I2S_CTRL_I2SON | TEAK_I2S_CTRL_I2STXSTART);
-    dsp_bus_advance(bus, 2358);
+    dsp_time_advance(host.ext->time, 2358);
     g_assert_cmphex(dsp_bus_read(bus, TEST_I2S_BASE + TEAK_I2S_RWADDR), ==, 4);
-    dsp_bus_advance(bus, 1);
+    dsp_time_advance(host.ext->time, 1);
     g_assert_cmphex(dsp_bus_read(bus, TEST_I2S_BASE + TEAK_I2S_RWADDR), ==, 6);
 
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_CTRL, 0);
@@ -731,23 +730,23 @@ static void test_i2s_clock(void) {
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_DEN1, 8125);
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_CSEL, TEAK_I2S_CSEL_TXCLKSEL);
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_CTRL, TEAK_I2S_CTRL_I2SON | TEAK_I2S_CTRL_I2STXSTART);
-    dsp_bus_advance(bus, 589);
+    dsp_time_advance(host.ext->time, 589);
     g_assert_cmphex(dsp_bus_read(bus, TEST_I2S_BASE + TEAK_I2S_RWADDR), ==, 4);
-    dsp_bus_advance(bus, 1);
+    dsp_time_advance(host.ext->time, 1);
     g_assert_cmphex(dsp_bus_read(bus, TEST_I2S_BASE + TEAK_I2S_RWADDR), ==, 6);
 
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_CTRL, 0);
     clock_update_hz(host.ext->ms_clock, 26000000);
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_CTRL, TEAK_I2S_CTRL_I2SON | TEAK_I2S_CTRL_I2STXSTART);
-    dsp_bus_advance(bus, 2358);
+    dsp_time_advance(host.ext->time, 2358);
     g_assert_cmphex(dsp_bus_read(bus, TEST_I2S_BASE + TEAK_I2S_RWADDR), ==, 4);
-    dsp_bus_advance(bus, 1);
+    dsp_time_advance(host.ext->time, 1);
     g_assert_cmphex(dsp_bus_read(bus, TEST_I2S_BASE + TEAK_I2S_RWADDR), ==, 6);
 
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_CTRL, 0);
     clock_update_hz(host.ext->ms_clock, 0);
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_CTRL, TEAK_I2S_CTRL_I2SON | TEAK_I2S_CTRL_I2STXSTART);
-    dsp_bus_advance(bus, 10000);
+    dsp_time_advance(host.ext->time, 10000);
     g_assert_cmphex(dsp_bus_read(bus, TEST_I2S_BASE + TEAK_I2S_RWADDR), ==, 4);
     clock_update_hz(host.ext->ms_clock, 104000000);
 
@@ -760,7 +759,7 @@ static void test_i2s_clock(void) {
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_TXCONF,
         TEAK_I2S_TXCONF_PERIOD_CLOCKS_32 | TEAK_I2S_TXCONF_WIDTH_BITS_32);
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_CTRL, TEAK_I2S_CTRL_I2SON | TEAK_I2S_CTRL_I2STXSTART);
-    dsp_bus_advance(bus, 590);
+    dsp_time_advance(host.ext->time, 590);
     g_assert_cmphex(dsp_bus_read(bus, TEST_I2S_BASE + TEAK_I2S_RWADDR), ==, 8);
 
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_CTRL, 0);
@@ -771,7 +770,7 @@ static void test_i2s_clock(void) {
         TEAK_I2S_CTRL_I2SON | TEAK_I2S_CTRL_I2STXSTART | TEAK_I2S_CTRL_TXPCM);
     g_assert_cmphex(dsp_bus_read(bus, TEST_I2S_BASE + TEAK_I2S_RWADDR), ==, 1);
     size_t frames = host.i2s_frame_count;
-    dsp_bus_advance(bus, 590);
+    dsp_time_advance(host.ext->time, 590);
     g_assert_cmpuint(host.i2s_frame_count, ==, frames + 1);
     g_assert_cmpint(host.i2s_output[0], ==, INT16_MIN);
     g_assert_cmpuint(host.i2s_channels, ==, 0);
@@ -787,7 +786,7 @@ static void test_i2s_clock(void) {
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_CTRL, TEAK_I2S_CTRL_I2SON);
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_RXINTADDR, 4);
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_CTRL, TEAK_I2S_CTRL_I2SON | TEAK_I2S_CTRL_I2SRXSTART);
-    dsp_bus_advance(bus, 1180);
+    dsp_time_advance(host.ext->time, 1180);
     g_assert_cmpuint(host.i2s_sample_rate_hz, ==, 44100);
     g_assert_cmpuint(host.i2s_channels, ==, 2);
     g_assert_cmphex(host.data[0], ==, 0x8000);
@@ -803,7 +802,7 @@ static void test_i2s_clock(void) {
     dsp_bus_reset(bus);
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_TXCONF, TEAK_I2S_TXCONF_MONO_LEFT);
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_CTRL, TEAK_I2S_CTRL_I2SON | TEAK_I2S_CTRL_I2STXSTART);
-    dsp_bus_advance(bus, 512);
+    dsp_time_advance(host.ext->time, 512);
     g_assert_cmpuint(host.i2s_sample_rate_hz, ==, 50781);
     g_assert_cmpuint(host.i2s_channels, ==, 2);
     g_assert_cmpint(host.i2s_output[0], ==, INT16_MIN);
@@ -812,13 +811,13 @@ static void test_i2s_clock(void) {
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_CTRL, 0);
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_TXCONF, TEAK_I2S_TXCONF_MONO_STEREO);
     dsp_bus_write(bus, TEST_I2S_BASE + TEAK_I2S_CTRL, TEAK_I2S_CTRL_I2SON | TEAK_I2S_CTRL_I2STXSTART);
-    dsp_bus_advance(bus, 512);
+    dsp_time_advance(host.ext->time, 512);
     g_assert_cmpint(host.i2s_output[0], ==, INT16_MIN);
     g_assert_cmpint(host.i2s_output[1], ==, 0);
-    test_set_clock(bus, 0);
+    test_set_clock(&host, 0);
     g_assert_cmpuint(host.i2s_channels, ==, 0);
-    test_set_clock(bus, 26000000);
-    dsp_bus_advance(bus, 512);
+    test_set_clock(&host, 26000000);
+    dsp_time_advance(host.ext->time, 512);
     g_assert_cmpuint(host.i2s_channels, ==, 2);
     test_bus_destroy(&host, bus);
 }
@@ -828,34 +827,34 @@ static void test_i2s_tx_clock(void) {
     DspBus *bus = test_bus_create(&host);
 
     dsp_bus_reset(bus);
-    test_set_clock(bus, 26000000);
+    test_set_clock(&host, 26000000);
     clock_update_hz(host.ext->ms_clock, 104000000);
     dsp_bus_write(bus, TEST_I2S_TX_BASE + TEAK_I2S3_NUM, TEAK_I2S3_NUM_FREF_CLOCK_104MHZ | 441);
     dsp_bus_write(bus, TEST_I2S_TX_BASE + TEAK_I2S3_DEN, 32500);
     dsp_bus_write(bus, TEST_I2S_TX_BASE + TEAK_I2S3_TXCONF, TEAK_I2S3_TXCONF_PERIOD_CLOCKS_32);
     dsp_bus_write(bus, TEST_I2S_TX_BASE + TEAK_I2S3_CTRL, TEAK_I2S3_CTRL_I2SON | TEAK_I2S3_CTRL_I2STXSTART);
-    dsp_bus_advance(bus, 2359);
+    dsp_time_advance(host.ext->time, 2359);
     g_assert_cmphex(dsp_bus_read(bus, TEST_I2S_TX_BASE + TEAK_I2S3_RADDR), ==, 2);
 
     dsp_bus_write(bus, TEST_I2S_TX_BASE + TEAK_I2S3_CTRL, 0);
     clock_update_hz(host.ext->ms_clock, 26000000);
     dsp_bus_write(bus, TEST_I2S_TX_BASE + TEAK_I2S3_CTRL, TEAK_I2S3_CTRL_I2SON | TEAK_I2S3_CTRL_I2STXSTART);
-    dsp_bus_advance(bus, 9433);
+    dsp_time_advance(host.ext->time, 9433);
     g_assert_cmphex(dsp_bus_read(bus, TEST_I2S_TX_BASE + TEAK_I2S3_RADDR), ==, 0);
-    dsp_bus_advance(bus, 1);
+    dsp_time_advance(host.ext->time, 1);
     g_assert_cmphex(dsp_bus_read(bus, TEST_I2S_TX_BASE + TEAK_I2S3_RADDR), ==, 2);
 
     dsp_bus_write(bus, TEST_I2S_TX_BASE + TEAK_I2S3_CTRL, 0);
     clock_update_hz(host.ext->ms_clock, 0);
     dsp_bus_write(bus, TEST_I2S_TX_BASE + TEAK_I2S3_CTRL, TEAK_I2S3_CTRL_I2SON | TEAK_I2S3_CTRL_I2STXSTART);
-    dsp_bus_advance(bus, 10000);
+    dsp_time_advance(host.ext->time, 10000);
     g_assert_cmphex(dsp_bus_read(bus, TEST_I2S_TX_BASE + TEAK_I2S3_RADDR), ==, 0);
 
     dsp_bus_write(bus, TEST_I2S_TX_BASE + TEAK_I2S3_CTRL, 0);
     clock_update_hz(host.ext->ms_clock, 104000000);
     dsp_bus_write(bus, TEST_I2S_TX_BASE + TEAK_I2S3_CSEL, TEAK_I2S3_CSEL_TXCLKSEL);
     dsp_bus_write(bus, TEST_I2S_TX_BASE + TEAK_I2S3_CTRL, TEAK_I2S3_CTRL_I2SON | TEAK_I2S3_CTRL_I2STXSTART);
-    dsp_bus_advance(bus, 2359);
+    dsp_time_advance(host.ext->time, 2359);
     g_assert_cmphex(dsp_bus_read(bus, TEST_I2S_TX_BASE + TEAK_I2S3_RADDR), ==, 0);
     test_bus_destroy(&host, bus);
 }

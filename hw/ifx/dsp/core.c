@@ -32,6 +32,7 @@ struct IfxDspCore {
     void (*notify_activity)(void *opaque);
     void (*notify_comm)(void *opaque, uint16_t flags, bool set);
     TeakCPU *cpu;
+    DspTime *time;
     DspBus *bus;
     DeviceState *mcs;
     uint16_t *data;
@@ -44,7 +45,6 @@ struct IfxDspCore {
     bool halted;
     bool core_disabled;
     bool reschedule;
-    uint32_t clock_divider;
 };
 
 static uint16_t dsp_core_read_u16(const uint8_t *data) {
@@ -149,12 +149,9 @@ void dsp_core_notify_comm(IfxDspCore *core, uint16_t flags, bool set) {
     dsp_core_kick(core);
 }
 
-void dsp_core_request_exit(IfxDspCore *core) {
+static void dsp_core_stop(void *opaque) {
+    IfxDspCore *core = opaque;
     teak_cpu_request_exit(core->cpu);
-}
-
-uint32_t dsp_core_get_trace_pc(const IfxDspCore *core) {
-    return core->cpu->env.state.trace_pc;
 }
 
 static bool dsp_core_is_mmio(const IfxDspCore *core, uint16_t address) {
@@ -163,7 +160,7 @@ static bool dsp_core_is_mmio(const IfxDspCore *core, uint16_t address) {
 
 static void dsp_core_advance_cycles(void *opaque, size_t cycles) {
     IfxDspCore *core = opaque;
-    dsp_bus_advance(core->bus, cycles * core->clock_divider);
+    dsp_time_advance(core->time, cycles);
 }
 
 static uint16_t dsp_core_data_read(void *opaque, uint32_t address) {
@@ -297,6 +294,7 @@ IfxDspCore *dsp_core_create(
     debug_channel_init_child(&core->dbg, dbg, "TCG");
     core->config = config;
     core->data_rom = data_rom;
+    core->time = ext->time;
     core->device_opaque = device_opaque;
     core->notify_activity = notify_activity;
     core->notify_comm = notify_comm;
@@ -309,7 +307,6 @@ IfxDspCore *dsp_core_create(
     }
     core->active_program_bank = SIZE_MAX;
     core->active_data_bank = SIZE_MAX;
-    core->clock_divider = 1;
     dsp_core_find_narrow_rams(core);
 
     memory = (TeakMemory) {
@@ -339,6 +336,7 @@ IfxDspCore *dsp_core_create(
         dsp_core_destroy(core);
         return NULL;
     }
+    dsp_time_attach_core(core->time, dsp_core_stop, core, &core->cpu->env.state.trace_pc);
     dsp_core_load_program(core, program_rom);
     dsp_core_map_data(core);
 
@@ -350,14 +348,6 @@ IfxDspCore *dsp_core_create(
 
     dsp_core_reset(core);
     return core;
-}
-
-void dsp_core_set_position(IfxDspCore *core, int64_t position_ns) {
-    dsp_bus_set_position(core->bus, position_ns);
-}
-
-void dsp_core_set_clocks(IfxDspCore *core, const DspClocks *clocks, int64_t position_ns) {
-    dsp_bus_set_clocks(core->bus, clocks, position_ns);
 }
 
 void dsp_core_destroy(IfxDspCore *core) {
@@ -388,7 +378,7 @@ void dsp_core_reset(IfxDspCore *core) {
 }
 
 static size_t dsp_core_get_event_cycles(const IfxDspCore *core) {
-    return MAX(dsp_bus_get_cycles_until_event(core->bus) / core->clock_divider, (size_t) 1);
+    return MAX(dsp_time_get_cycles_until_event(core->time), (size_t) 1);
 }
 
 static void dsp_core_log_stop(IfxDspCore *core) {
@@ -408,7 +398,7 @@ static bool dsp_core_wait_core_enable(IfxDspCore *core) {
     if (!qatomic_read(&core->core_disabled))
         return true;
 
-    dsp_bus_advance(core->bus, 0);
+    dsp_time_advance(core->time, 0);
     if (core->cpu->env.state.interrupt_lines == 0) {
         qatomic_set(&core->idle, true);
         return false;
@@ -457,18 +447,13 @@ size_t dsp_core_run(IfxDspCore *core, size_t max_cycles, bool *deferred) {
 size_t dsp_core_advance_idle_until_event(IfxDspCore *core, size_t max_cycles) {
     size_t cycles = MIN(max_cycles, dsp_core_get_event_cycles(core));
 
-    dsp_bus_advance(core->bus, cycles * core->clock_divider);
+    dsp_time_advance(core->time, cycles);
     return cycles;
 }
 
 void dsp_core_advance_idle(IfxDspCore *core, size_t cycles) {
     if (cycles != 0)
-        dsp_bus_advance(core->bus, cycles * core->clock_divider);
-}
-
-void dsp_core_set_clock_divider(IfxDspCore *core, uint32_t divider) {
-    g_assert(divider != 0);
-    core->clock_divider = divider;
+        dsp_time_advance(core->time, cycles);
 }
 
 bool dsp_core_is_running(const IfxDspCore *core) {
@@ -477,10 +462,6 @@ bool dsp_core_is_running(const IfxDspCore *core) {
 
 bool dsp_core_is_idle(const IfxDspCore *core) {
     return qatomic_read(&core->idle);
-}
-
-bool dsp_core_needs_core_catchup(const IfxDspCore *core) {
-    return dsp_bus_needs_core_catchup(core->bus);
 }
 
 uint16_t dsp_core_shared_read(IfxDspCore *core, uint16_t offset) {
@@ -543,10 +524,6 @@ void dsp_core_shared_write_bytes(IfxDspCore *core, size_t offset, uint64_t value
         size -= bytes;
         value_shift += bytes * 8;
     }
-}
-
-void dsp_core_commit(IfxDspCore *core, int64_t idle_until_ns) {
-    dsp_bus_commit(core->bus, idle_until_ns);
 }
 
 uint32_t dsp_core_get_pc(const IfxDspCore *core) {
