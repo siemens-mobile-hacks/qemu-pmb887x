@@ -109,7 +109,7 @@ void gsm_modem_voice_handle_received(void *opaque, const GSMFrFrame *frame) {
         klass->write_voice(s, samples);
 }
 
-static const char *gsm_modem_get_number_prefix(const GSMMsCallNumber *number) {
+static const char *gsm_modem_get_number_prefix(const GSMCallNumber *number) {
     return number->type == GSM_NUMBER_INTERNATIONAL ? "+" : "";
 }
 
@@ -123,7 +123,7 @@ static void gsm_modem_send_call_urc(GsmModem *s, const char *urc) {
 /* 3GPP TS 27.007 sections 6.11 and 7.6: RING, or +CRING with the bearer after AT+CRC=1, then +CLIP. */
 static void gsm_modem_ring(GsmModem *s) {
     GsmModemClass *klass = GSM_MODEM_GET_CLASS(s);
-    const GSMMsCallNumber *number = &gsm_ms_get_call(s->ms)->number;
+    const GSMCallNumber *number = &gsm_ms_get_call(s->ms)->number;
     g_autofree char *clip = NULL;
 
     if (number->digits[0] && !number->is_withheld) {
@@ -181,10 +181,10 @@ static void gsm_modem_report_call_indicator(GsmModem *s, bool is_in_call) {
 
 static const char *gsm_modem_get_end_code(uint8_t cause) {
     switch (cause) {
-        case GSM_MS_CC_CAUSE_USER_BUSY:
+        case GSM_CC_CAUSE_USER_BUSY:
             return "BUSY";
-        case GSM_MS_CC_CAUSE_NO_USER_RESPONDING:
-        case GSM_MS_CC_CAUSE_NO_ANSWER:
+        case GSM_CC_CAUSE_NO_USER_RESPONDING:
+        case GSM_CC_CAUSE_NO_ANSWER:
             return "NO ANSWER";
         default:
             return "NO CARRIER";
@@ -214,7 +214,7 @@ static void gsm_modem_report_call_end(GsmModem *s, uint8_t cause) {
 
 /* 3GPP TS 27.007 section 7.8: +COLP tells who answered, when the network does. */
 static void gsm_modem_report_connected(GsmModem *s, const GSMMsCall *call) {
-    const GSMMsCallNumber *number = &call->connected_number;
+    const GSMCallNumber *number = &call->connected_number;
 
     if (!number->digits[0] || number->is_withheld)
         return;
@@ -258,10 +258,10 @@ void gsm_modem_voice_handle_call(void *opaque, const GSMMsCall *call) {
  * restrict or allow the presentation of the own number for this call. ITU-T V.250 section 6.3.1: spaces, hyphens and
  * parentheses are for the reader.
  */
-static bool gsm_modem_parse_dial(const char *dial, size_t length, GSMMsCallNumber *number, GSMMsClir *clir) {
+static bool gsm_modem_parse_dial(const char *dial, size_t length, GSMCallNumber *number, GSMMsClir *clir) {
     size_t count = 0;
 
-    *number = (GSMMsCallNumber) { .type = GSM_NUMBER_UNKNOWN };
+    *number = (GSMCallNumber) { .type = GSM_NUMBER_UNKNOWN };
     for (size_t i = 0; i < length; i++) {
         char c = g_ascii_tolower(dial[i]);
         if (strchr("tp -()", c))
@@ -270,7 +270,7 @@ static bool gsm_modem_parse_dial(const char *dial, size_t length, GSMMsCallNumbe
             *clir = dial[i] == 'I' ? GSM_MS_CLIR_INVOCATION : GSM_MS_CLIR_SUPPRESSION;
         } else if (c == '+' && count == 0) {
             number->type = GSM_NUMBER_INTERNATIONAL;
-        } else if (strchr("0123456789*#abc", c) && count < GSM_MS_CALL_DIGITS_MAX) {
+        } else if (strchr("0123456789*#abc", c) && count < GSM_CALL_DIGITS_MAX) {
             number->digits[count++] = c;
         } else {
             return false;
@@ -284,7 +284,7 @@ static AtResult coroutine_fn gsm_handle_dial(GsmModemChannel *channel, const AtC
     GsmModem *s = channel->modem;
     size_t length = strlen(command->args);
     GSMMsClir clir = channel->presentation[GSM_MODEM_CLIR];
-    GSMMsCallNumber number;
+    GSMCallNumber number;
 
     if (!length || command->args[length - 1] != ';')
         return gsm_modem_gprs_handle_dial(channel, command, response);
@@ -329,7 +329,7 @@ static void coroutine_fn gsm_modem_hang_up_call(GsmModem *s) {
 
     s->is_hanging_up = true;
     timer_del(&s->ring_timer);
-    gsm_ms_call_hang_up(s->ms, is_ringing ? GSM_MS_CC_CAUSE_USER_BUSY : GSM_MS_CC_CAUSE_NORMAL);
+    gsm_ms_call_hang_up(s->ms, is_ringing ? GSM_CC_CAUSE_USER_BUSY : GSM_CC_CAUSE_NORMAL);
     while (s->is_hanging_up)
         gsm_modem_waiters_wait(&s->call_waiters);
 }

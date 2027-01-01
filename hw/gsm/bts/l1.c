@@ -184,22 +184,16 @@ static bool gsm_bts_is_ciphering_command(const uint8_t block[GSM_XCCH_BLOCK_BYTE
         message[GSM48_MESSAGE_TYPE_OFFSET] == GSM48_MT_RR_CIPHERING_MODE_COMMAND;
 }
 
-/* 44.018 3.4.13.1.1: the release deactivates SACCH first and the main DCCH at its end. */
-static bool gsm_bts_transmit_dedicated(
+/*
+ * 44.018 3.4.13.1.1: the release deactivates SACCH before the main DCCH. Next to a TCH/F, SAPI 3 shares SACCH with the
+ * system information; both are UI frames or I frames after the same L1 header.
+ */
+bool gsm_bts_l1_transmit_sacch(
     GSMBtsConnection *connection,
-    bool is_sacch,
+    GSMLapdm *lapdm,
     uint32_t block_start,
     uint8_t block[GSM_XCCH_BLOCK_BYTES]
 ) {
-    if (connection->state == GSM_BTS_CONNECTION_FREE)
-        return false;
-    if (!is_sacch) {
-        gsm_bts_rr_continue_release(connection);
-        gsm_lapdm_transmit_dcch(&connection->lapdm, block_start, block, GSM_XCCH_BLOCK_BYTES);
-        if (connection->cipher_state == GSM_BTS_CIPHER_COMMANDED && gsm_bts_is_ciphering_command(block))
-            connection->cipher_state = GSM_BTS_CIPHER_RECEIVING;
-        return true;
-    }
     if (connection->state == GSM_BTS_CONNECTION_RELEASING || connection->state == GSM_BTS_CONNECTION_DISCONNECTED)
         return false;
     if (connection->sends_si6) {
@@ -208,6 +202,38 @@ static bool gsm_bts_transmit_dedicated(
         gsm_bts_encode_si5(block);
     }
     connection->sends_si6 = !connection->sends_si6;
+    gsm_lapdm_transmit_sacch(lapdm, block_start, &block[GSM_SACCH_HEADER_BYTES],
+        GSM_XCCH_BLOCK_BYTES - GSM_SACCH_HEADER_BYTES);
+    return true;
+}
+
+void gsm_bts_l1_receive_sacch(
+    GSMBtsConnection *connection,
+    GSMLapdm *lapdm,
+    const uint8_t block[GSM_XCCH_BLOCK_BYTES]
+) {
+    gsm_bts_rr_handle_sacch_received(connection);
+    gsm_lapdm_receive(lapdm, &block[GSM_SACCH_HEADER_BYTES], GSM_XCCH_BLOCK_BYTES - GSM_SACCH_HEADER_BYTES);
+}
+
+static bool gsm_bts_is_sdcch_active(const GSMBtsConnection *connection) {
+    return connection->state != GSM_BTS_CONNECTION_FREE && connection->lapdm == &connection->sdcch;
+}
+
+static bool gsm_bts_transmit_dedicated(
+    GSMBtsConnection *connection,
+    bool is_sacch,
+    uint32_t block_start,
+    uint8_t block[GSM_XCCH_BLOCK_BYTES]
+) {
+    if (!gsm_bts_is_sdcch_active(connection))
+        return false;
+    if (is_sacch)
+        return gsm_bts_l1_transmit_sacch(connection, &connection->sdcch, block_start, block);
+    gsm_bts_rr_continue_release(connection);
+    gsm_lapdm_transmit_dcch(&connection->sdcch, block_start, block, GSM_XCCH_BLOCK_BYTES);
+    if (connection->cipher_state == GSM_BTS_CIPHER_COMMANDED && gsm_bts_is_ciphering_command(block))
+        connection->cipher_state = GSM_BTS_CIPHER_RECEIVING;
     return true;
 }
 
@@ -246,6 +272,38 @@ static bool gsm_bts_is_block_ciphered(const GSMBts *bts, const GSMBtsControlBurs
     return is_dedicated && bts->connections[burst->subchannel].cipher_state == GSM_BTS_CIPHERED;
 }
 
+void gsm_bts_l1_put_burst(
+    GSMBurst *burst,
+    const uint8_t data[GSM_BURST_DATA_BITS],
+    const GSMBtsConnection *cipher,
+    uint32_t frame_number
+) {
+    uint8_t bits[GSM_BURST_DATA_BITS];
+
+    memcpy(bits, data, sizeof(bits));
+    if (cipher)
+        gsm_a5_cipher_burst(cipher->cipher, cipher->kc, gsm_frame_number_to_count(frame_number), false, 1, bits);
+    gsm_normal_burst(burst, GSM_BTS_TSC, bits);
+}
+
+bool gsm_bts_l1_read_burst(
+    const GSMUplinkBurst *burst,
+    uint8_t soft_bits[GSM_BURST_DATA_BITS],
+    const GSMBtsConnection *cipher,
+    uint32_t frame_number
+) {
+    size_t start;
+
+    if (!gsm_uplink_find_normal_burst(burst, GSM_BTS_TSC, &start))
+        return false;
+    gsm_uplink_normal_burst_data(burst, start, soft_bits);
+    if (cipher) {
+        gsm_a5_cipher_burst(cipher->cipher, cipher->kc, gsm_frame_number_to_count(frame_number), true,
+            GSM_SOFT_BIT_ONE, soft_bits);
+    }
+    return true;
+}
+
 static void gsm_bts_control_burst(GSMBts *bts, uint8_t timeslot, uint32_t frame_number, GSMBurst *burst) {
     GSMBtsControlBurst control = gsm_bts_get_downlink_burst(bts, timeslot, frame_number);
     GSMBtsDownlinkBlock *cache = &bts->downlink_blocks[timeslot];
@@ -280,21 +338,15 @@ static void gsm_bts_control_burst(GSMBts *bts, uint8_t timeslot, uint32_t frame_
         return;
     }
 
-    uint8_t data[GSM_BURST_DATA_BITS];
-
-    memcpy(data, cache->data[control.burst_index], sizeof(data));
-    if (cache->is_ciphered) {
-        const GSMBtsConnection *connection = &bts->connections[control.subchannel];
-        uint32_t count = gsm_frame_number_to_count(frame_number);
-
-        gsm_a5_cipher_burst(connection->cipher, connection->kc, count, false, 1, data);
-    }
-    gsm_normal_burst(burst, GSM_BTS_TSC, data);
+    gsm_bts_l1_put_burst(burst, cache->data[control.burst_index],
+        cache->is_ciphered ? &bts->connections[control.subchannel] : NULL, frame_number);
 }
 
 void gsm_bts_l1_downlink_burst(GSMBts *bts, uint32_t frame_number, uint8_t timeslot, GSMBurst *burst) {
     if (timeslot == GSM_BTS_PDCH_TIMESLOT) {
         gsm_bts_gprs_downlink_burst(bts, frame_number, burst);
+    } else if (timeslot == GSM_BTS_TCH_TIMESLOT) {
+        gsm_bts_tch_downlink_burst(&bts->tch, frame_number, burst);
     } else {
         gsm_bts_control_burst(bts, timeslot, frame_number, burst);
     }
@@ -327,25 +379,17 @@ static void gsm_bts_uplink_dedicated(
     GSMBtsUplinkBlock *uplink = &bts->uplink_blocks[timeslot];
     uint32_t block_start = frame_number - sdcch->burst_index;
     uint8_t block[GSM_XCCH_BLOCK_BYTES];
-    size_t start;
 
-    if (connection->state == GSM_BTS_CONNECTION_FREE)
-        return;
-    if (!gsm_uplink_find_normal_burst(burst, GSM_BTS_TSC, &start))
+    if (!gsm_bts_is_sdcch_active(connection))
         return;
     if (uplink->frame_number != block_start) {
         uplink->frame_number = block_start;
         uplink->is_ciphered = connection->cipher_state >= GSM_BTS_CIPHER_RECEIVING;
         memset(uplink->soft_bits, GSM_SOFT_BIT_UNKNOWN, sizeof(uplink->soft_bits));
     }
-
-    uint8_t *soft_bits = uplink->soft_bits[sdcch->burst_index];
-
-    gsm_uplink_normal_burst_data(burst, start, soft_bits);
-    if (uplink->is_ciphered) {
-        gsm_a5_cipher_burst(connection->cipher, connection->kc, gsm_frame_number_to_count(frame_number), true,
-            GSM_SOFT_BIT_ONE, soft_bits);
-    }
+    if (!gsm_bts_l1_read_burst(burst, uplink->soft_bits[sdcch->burst_index], uplink->is_ciphered ? connection : NULL,
+            frame_number))
+        return;
     if (sdcch->burst_index != GSM_XCCH_BLOCK_BURSTS - 1)
         return;
     if (!gsm_xcch_decode(uplink->soft_bits, block))
@@ -356,10 +400,9 @@ static void gsm_bts_uplink_dedicated(
     gsm_bts_gsmtap(bts, true, timeslot, sdcch->subchannel, block_start,
         gsm_bts_get_sdcch_gsmtap_channel(bts, sdcch->is_sacch), block, sizeof(block));
     if (sdcch->is_sacch) {
-        gsm_bts_rr_handle_sacch_received(connection);
-        gsm_lapdm_receive(&connection->lapdm, &block[GSM_SACCH_HEADER_BYTES], sizeof(block) - GSM_SACCH_HEADER_BYTES);
+        gsm_bts_l1_receive_sacch(connection, &connection->sdcch, block);
     } else {
-        gsm_lapdm_receive(&connection->lapdm, block, sizeof(block));
+        gsm_lapdm_receive(&connection->sdcch, block, sizeof(block));
     }
 }
 
@@ -369,6 +412,8 @@ void gsm_bts_l1_uplink_burst(GSMBts *bts, uint32_t frame_number, uint8_t timeslo
 
     if (timeslot == GSM_BTS_PDCH_TIMESLOT) {
         gsm_bts_gprs_uplink_burst(bts, frame_number, burst);
+    } else if (timeslot == GSM_BTS_TCH_TIMESLOT) {
+        gsm_bts_tch_uplink_burst(&bts->tch, frame_number, burst);
     } else if (gsm_bts_is_sdcch_timeslot(bts, timeslot) && gsm_bts_find_sdcch_burst(bts, frame_number, true, &sdcch)) {
         gsm_bts_uplink_dedicated(bts, timeslot, &sdcch, frame_number, burst);
     } else if (gsm_bts_is_ccch_timeslot(bts, timeslot)) {

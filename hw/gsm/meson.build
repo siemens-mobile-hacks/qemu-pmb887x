@@ -3,11 +3,12 @@ system_ss.add(when: 'CONFIG_GSM_NETWORK', if_true: files('gsm-network.c'))
 system_ss.add(when: 'CONFIG_GSM_AIR', if_true: files('gsm-air.c'))
 system_ss.add(when: 'CONFIG_GSM_KASUMI', if_true: files('kasumi.c'))
 system_ss.add(when: 'CONFIG_GSM_GEA', if_true: files('gea.c'))
-system_ss.add(when: 'CONFIG_GSM_CHANNELS', if_true: files('gsm-channels.c'))
+system_ss.add(when: 'CONFIG_GSM_CHANNELS', if_true: files('gsm-channels.c', 'gsm-tch-f.c'))
 system_ss.add(when: 'CONFIG_GSM_CODING', if_true: files('gsm-amr.c', 'gsm-coding.c', 'gsm-fr.c', 'gsm-tch.c'))
 system_ss.add(when: 'CONFIG_GSM_LAPDM', if_true: files('lapdm.c'))
 system_ss.add(when: 'CONFIG_GSM_LLC', if_true: files('gsm-llc.c'))
 system_ss.add(when: 'CONFIG_GSM_SS', if_true: files('gsm-ss.c'))
+system_ss.add(when: 'CONFIG_GSM_CC', if_true: files('gsm-cc.c'))
 system_ss.add(when: 'CONFIG_GSM_A5', if_true: files('a5.c'))
 system_ss.add(when: 'CONFIG_GSM_MS', if_true: files(
   'ms/ms.c',
@@ -38,11 +39,14 @@ system_ss.add(when: 'CONFIG_GSM_BTS', if_true: files(
   'bts/l1.c',
   'bts/si.c',
   'bts/rr.c',
+  'bts/tch.c',
   'bts/mm.c',
   'bts/ss.c',
   'bts/ussd.c',
   'bts/sms.c',
   'bts/smsc.c',
+  'bts/cc.c',
+  'bts/voice.c',
   'bts/peer.c',
   'bts/gprs.c',
 ))

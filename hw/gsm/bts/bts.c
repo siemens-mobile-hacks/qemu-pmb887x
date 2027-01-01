@@ -92,6 +92,9 @@ static void gsm_bts_handle_peer_session(void *opaque, GSMPeerSession *session, G
         case GSM_PEER_SMS:
             gsm_bts_smsc_handle_session(opaque, session);
             return;
+        case GSM_PEER_CALL:
+            gsm_bts_cc_handle_session(opaque, session);
+            return;
     }
     gsm_peer_close(session);
 }
@@ -150,6 +153,7 @@ static void gsm_bts_complete(UserCreatable *uc, Error **errp) {
     if (!bts->peer)
         return;
     gsm_bts_rr_init(bts);
+    gsm_bts_cc_init(bts);
     gsm_bts_ussd_init(bts);
     gsm_bts_smsc_init(bts);
     gsm_bts_gprs_init(bts);
@@ -260,6 +264,7 @@ static void gsm_bts_instance_finalize(Object *obj) {
     gsm_bts_gprs_cleanup(bts);
     gsm_bts_smsc_cleanup(bts);
     gsm_bts_ussd_cleanup(bts);
+    gsm_bts_cc_cleanup(bts);
     gsm_bts_rr_cleanup(bts);
     if (bts->machine_done.notify)
         qemu_remove_machine_init_done_notifier(&bts->machine_done);

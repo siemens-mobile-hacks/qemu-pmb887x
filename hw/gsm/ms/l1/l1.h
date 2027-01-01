@@ -4,6 +4,7 @@
 #include "qemu/timer.h"
 #include "hw/gsm/a5.h"
 #include "hw/gsm/gsm-coding.h"
+#include "hw/gsm/gsm-tch-f.h"
 
 typedef struct GSMMs GSMMs;
 typedef struct GSMMsL1 GSMMsL1;
@@ -63,19 +64,11 @@ struct GSMMsL1Block {
     uint8_t data[GSM_XCCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS];
 };
 
-/*
- * GSMMsL1Tch: the traffic bursts of a TCH/F, numbered over the hyperframe without the SACCH and idle frames.
- * @is_speech: the channel mode is speech full rate version 1, otherwise signalling only.
- * @rx: the last bursts received, each at its number modulo GSM_TCH_BLOCK_BURSTS; @next_rx is the next one due.
- * @tx: the bursts to send, in the same places, once a block was started (@has_tx) at burst @tx_start.
- */
+/* GSMMsL1Tch: @is_speech when the channel mode is speech full rate version 1, otherwise signalling only. */
 struct GSMMsL1Tch {
     bool is_speech;
-    uint32_t next_rx;
-    uint8_t rx[GSM_TCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS];
-    bool has_tx;
-    uint32_t tx_start;
-    uint8_t tx[GSM_TCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS];
+    GSMTchReceiver rx;
+    GSMTchTransmitter tx;
 };
 
 /*

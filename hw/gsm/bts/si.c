@@ -98,7 +98,6 @@
 /* 44.018 9.1.37 and 9.1.40. */
 #define SI5_L2_PSEUDO_LENGTH 18
 #define SI6_L2_PSEUDO_LENGTH 11
-#define SACCH_MS_POWER_LEVEL 5
 #define SACCH_TIMING_ADVANCE 0
 #define SACCH_UI_COMMAND_SAPI_0 0x03
 #define SACCH_UI_CONTROL 0x03
@@ -374,7 +373,7 @@ void gsm_bts_encode_bcch(const GSMBts *bts, uint32_t frame_number, uint8_t block
 }
 
 static void gsm_bts_encode_sacch_header(GSMSacchHeader *header, uint8_t l2_pseudo_length) {
-    header->ms_power_level = SACCH_MS_POWER_LEVEL;
+    header->ms_power_level = GSM_BTS_MS_POWER_LEVEL;
     header->timing_advance = SACCH_TIMING_ADVANCE;
     header->address = SACCH_UI_COMMAND_SAPI_0;
     header->control = SACCH_UI_CONTROL;

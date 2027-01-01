@@ -17,6 +17,7 @@ config GSM_GEA
 
 config GSM_CHANNELS
     bool
+    select GSM_CODING
 
 config GSM_CODING
     bool
@@ -32,6 +33,9 @@ config GSM_LLC
 config GSM_SS
     bool
 
+config GSM_CC
+    bool
+
 config GSM_A5
     bool
     select GSM_KASUMI
@@ -40,6 +44,7 @@ config GSM_MS
     bool
     select GSM_A5
     select GSM_AIR
+    select GSM_CC
     select GSM_CHANNELS
     select GSM_CODING
     select GSM_LAPDM
@@ -51,6 +56,7 @@ config GSM_BTS
     bool
     select GSM_A5
     select GSM_AIR
+    select GSM_CC
     select GSM_CHANNELS
     select GSM_CHARSET
     select GSM_CODING

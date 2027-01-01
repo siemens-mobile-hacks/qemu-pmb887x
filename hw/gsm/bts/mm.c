@@ -122,7 +122,7 @@ static void gsm_bts_mm_stop(GSMBtsConnection *connection) {
 }
 
 static bool gsm_bts_mm_is_service_waiting(const GSMBts *bts) {
-    return bts->is_ussd_pending || gsm_bts_sms_is_waiting(bts);
+    return bts->is_ussd_pending || gsm_bts_sms_is_waiting(bts) || gsm_bts_cc_is_paging(bts);
 }
 
 /*
@@ -137,6 +137,7 @@ void gsm_bts_mm_reset(GSMBtsConnection *connection) {
     connection->mm_request = GSM_BTS_MM_LOCATION_UPDATE;
     connection->is_service_open = false;
     connection->has_classmark_2 = false;
+    gsm_bts_cc_reset(connection);
     gsm_bts_ss_reset(connection);
     gsm_bts_sms_reset(connection);
     if (!gsm_bts_mm_is_service_waiting(connection->bts))
@@ -414,7 +415,7 @@ static void gsm_bts_mm_handle_service_request(GSMBtsConnection *connection, cons
         return;
     }
     uint8_t service = message[SERVICE_REQUEST_TYPE] & GSM48_CM_SERVICE_TYPE_MASK;
-    if (service != GSM48_CM_SERVICE_SS && service != GSM48_CM_SERVICE_SMS) {
+    if (service != GSM48_CM_SERVICE_CALL && service != GSM48_CM_SERVICE_SS && service != GSM48_CM_SERVICE_SMS) {
         if (connection->is_service_open) {
             gsm_bts_mm_send_cause(connection, GSM48_MT_MM_CM_SERVICE_REJECT, MM_CAUSE_SERVICE_OPTION_NOT_SUPPORTED);
         } else {
@@ -487,6 +488,7 @@ void gsm_bts_mm_request_service(GSMBts *bts) {
 void gsm_bts_mm_handle_paging_failed(GSMBts *bts) {
     bts->is_ussd_pending = false;
     gsm_bts_sms_fail_waiting(bts);
+    gsm_bts_cc_fail_paging(bts);
 }
 
 /* The messages with which the mobile starts a transaction of a service that the cell accepted. */
@@ -494,6 +496,8 @@ static bool gsm_bts_mm_is_service_start(const uint8_t *message) {
     uint8_t type = message[GSM48_MESSAGE_TYPE_OFFSET] & GSM48_MT_MASK;
 
     switch (message[0] & GSM48_PD_MASK) {
+        case GSM48_PD_CC:
+            return type == GSM_CC_SETUP;
         case GSM48_PD_SS:
             return type == GSM_SS_REGISTER;
         case GSM48_PD_SMS:
@@ -508,20 +512,35 @@ void gsm_bts_mm_handle_service_message(GSMBtsConnection *connection, const uint8
         return;
     if (connection->mm_procedure == GSM_BTS_MM_SERVICE && gsm_bts_mm_is_service_start(message))
         gsm_bts_mm_stop(connection);
-    if ((message[0] & GSM48_PD_MASK) == GSM48_PD_SMS) {
-        gsm_bts_sms_handle_message(connection, message, length);
-        gsm_bts_mm_run_services(connection);
-    } else {
-        gsm_bts_ss_handle_message(connection, message, length);
+    switch (message[0] & GSM48_PD_MASK) {
+        case GSM48_PD_CC:
+            gsm_bts_cc_handle_message(connection, message, length);
+            break;
+        case GSM48_PD_SMS:
+            gsm_bts_sms_handle_message(connection, message, length);
+            gsm_bts_mm_run_services(connection);
+            break;
+        case GSM48_PD_SS:
+            gsm_bts_ss_handle_message(connection, message, length);
+            break;
     }
 }
 
-/* Starts the services that wait; without any transaction the connection is released (24.008 4.5.3.1). */
+/*
+ * Starts the services that wait; without any transaction the connection is released (24.008 4.5.3.1). During an
+ * assignment nothing starts or ends. A call that has no traffic channel yet holds up the others, because the assignment
+ * would cut the link of a short message.
+ */
 void gsm_bts_mm_run_services(GSMBtsConnection *connection) {
-    if (!connection->is_service_open || connection->mm_procedure != GSM_BTS_MM_NONE)
+    if (!connection->is_service_open || connection->mm_procedure != GSM_BTS_MM_NONE || connection->is_assigning)
+        return;
+    gsm_bts_cc_start_pending(connection);
+    bool has_call = gsm_bts_cc_is_active(connection);
+    if (has_call && connection->lapdm == &connection->sdcch)
         return;
     gsm_bts_sms_start_delivery(connection);
-    if (!connection->ss.is_active && !gsm_bts_ussd_start_pending(connection) && !gsm_bts_sms_is_active(connection))
+    bool has_ss = connection->ss.is_active || gsm_bts_ussd_start_pending(connection);
+    if (!has_call && !has_ss && !gsm_bts_sms_is_active(connection))
         gsm_bts_rr_release(connection);
 }
 

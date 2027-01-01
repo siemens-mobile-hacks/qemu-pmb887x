@@ -11,6 +11,7 @@
 #define GSM48_MODE_DEDICATED 0x00
 #define GSM48_PAGE_MODE_NORMAL 0x00
 #define GSM48_MOBILE_IDENTITY_NONE 0xF0
+#define GSM48_CHANNEL_TCH_F 0x08
 #define GSM48_CHANNEL_SDCCH4 0x20
 #define GSM48_CHANNEL_SDCCH8 0x40
 #define GSM48_CHANNEL_SUBCHANNEL_SHIFT 3
@@ -21,15 +22,21 @@
 #define CIPHER_MODE_START 0x01
 #define CIPHER_MODE_ALGORITHM_SHIFT 1
 
+/* 44.018 9.1.2 and 10.5.2.6: Channel Mode of an ASSIGNMENT COMMAND for full rate speech version 1. */
+#define ASSIGNMENT_CHANNEL_MODE_IEI 0x63
+#define CHANNEL_MODE_SPEECH_FR_V1 0x01
+
 /* 44.018 9.1.11: Classmark 2 with its length octet. */
 #define CLASSMARK_CHANGE_CLASSMARK 2
 
 /*
  * 44.018 11.1.2 leaves the values to the network. T3101 outlasts the N200 + 1 SABM of the mobile, one every 51 frames,
- * and the wait for the assignment. RADIO-LINK-TIMEOUT is 64 SACCH blocks of 102 frames (45.008 5.2), about 30.1 s, and
- * T3109 outlasts it. T3111 leaves two blocks for a repeated DISC.
+ * and the wait for the assignment. T3107 covers the command, six SABM on FACCH and as many back on SDCCH.
+ * RADIO-LINK-TIMEOUT is 64 SACCH blocks of 102 frames (45.008 5.2), about 30.1 s, and T3109 outlasts it. T3111 leaves
+ * two blocks for a repeated DISC.
  */
 #define T3101_NS (3 * NANOSECONDS_PER_SECOND)
+#define T3107_NS (5 * NANOSECONDS_PER_SECOND)
 #define RADIO_LINK_TIMEOUT_NS (INT64_C(30200) * SCALE_MS)
 #define T3109_NS (31 * NANOSECONDS_PER_SECOND)
 #define T3111_NS (600 * SCALE_MS)
@@ -217,9 +224,21 @@ static void gsm_bts_set_connection_state(
     int64_t timeout_ns
 ) {
     connection->state = state;
-    if (state != GSM_BTS_CONNECTION_ACTIVE)
+    if (state != GSM_BTS_CONNECTION_ACTIVE) {
+        connection->is_assigning = false;
+        connection->held_count = 0;
         gsm_bts_mm_reset(connection);
+    }
     timer_mod(connection->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + timeout_ns);
+}
+
+static void gsm_bts_free_connection(GSMBtsConnection *connection) {
+    GSMBtsTch *tch = &connection->bts->tch;
+
+    gsm_bts_set_connection_state(connection, GSM_BTS_CONNECTION_FREE, 0);
+    timer_del(connection->timer);
+    if (tch->connection == connection)
+        gsm_bts_tch_stop(tch);
 }
 
 /* 44.018 3.3.1.1.3.2: without a free channel the request is rejected for T3122. */
@@ -244,7 +263,8 @@ void gsm_bts_rr_handle_rach(GSMBts *bts, uint8_t ra, uint32_t frame_number) {
         return;
     }
 
-    gsm_lapdm_reset(&connection->lapdm, GSM_LAPDM_SDCCH);
+    gsm_lapdm_reset(&connection->sdcch, GSM_LAPDM_SDCCH);
+    connection->lapdm = &connection->sdcch;
     connection->sends_si6 = false;
     connection->cipher_state = GSM_BTS_NOT_CIPHERED;
     gsm_bts_set_connection_state(connection, GSM_BTS_CONNECTION_ASSIGNED, T3101_NS);
@@ -258,9 +278,83 @@ void gsm_bts_rr_handle_sacch_received(GSMBtsConnection *connection) {
         gsm_bts_set_connection_state(connection, GSM_BTS_CONNECTION_ACTIVE, RADIO_LINK_TIMEOUT_NS);
 }
 
+/* 44.018 3.4.3.1: during an assignment only the messages of RR go out. */
 void gsm_bts_rr_send(GSMBtsConnection *connection, const uint8_t *message, size_t length) {
-    if (!gsm_lapdm_send(&connection->lapdm, GSM_LAPDM_SAPI_0, message, length))
+    bool is_held = connection->is_assigning && (message[0] & GSM48_PD_MASK) != GSM48_PD_RR;
+
+    if (is_held && connection->held_count < ARRAY_SIZE(connection->held)) {
+        GSMLapdmMessage *held = &connection->held[connection->held_count++];
+        memcpy(held->data, message, length);
+        held->length = length;
+    } else if (is_held || !gsm_lapdm_send(connection->lapdm, GSM_LAPDM_SAPI_0, message, length)) {
         warn_report("gsm-bts: cannot queue a message on the signalling link, dropping it");
+    }
+}
+
+/*
+ * 44.018 3.4.3.1: the mobile goes on to the TCH/F, in the ciphering mode it has. The channel belongs to the only
+ * subscriber, so another connection on it is one the mobile lost.
+ */
+void gsm_bts_rr_assign_traffic(GSMBtsConnection *connection) {
+    GSMBts *bts = connection->bts;
+    const uint8_t command[] = {
+        GSM48_PD_RR,
+        GSM48_MT_RR_ASSIGNMENT_COMMAND,
+        GSM48_CHANNEL_TCH_F | GSM_BTS_TCH_TIMESLOT,
+        (GSM_BTS_TSC << GSM48_CHANNEL_TSC_SHIFT) | (bts->arfcn >> GSM48_CHANNEL_ARFCN_HIGH_SHIFT),
+        bts->arfcn & 0xFF,
+        GSM_BTS_MS_POWER_LEVEL,
+        ASSIGNMENT_CHANNEL_MODE_IEI,
+        CHANNEL_MODE_SPEECH_FR_V1,
+    };
+
+    if (connection->is_assigning)
+        return;
+    if (connection->lapdm == &bts->tch.lapdm) {
+        gsm_bts_cc_handle_assigned(connection, true);
+        return;
+    }
+    if (bts->tch.connection)
+        gsm_bts_free_connection(bts->tch.connection);
+    gsm_bts_tch_start(&bts->tch, connection);
+    gsm_bts_rr_send(connection, command, sizeof(command));
+    connection->is_assigning = true;
+    timer_mod(bts->tch.assignment_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + T3107_NS);
+}
+
+static void gsm_bts_rr_finish_assignment(GSMBtsConnection *connection, bool is_assigned) {
+    connection->is_assigning = false;
+    for (size_t i = 0; i < connection->held_count; i++)
+        gsm_bts_rr_send(connection, connection->held[i].data, connection->held[i].length);
+    connection->held_count = 0;
+    gsm_bts_cc_handle_assigned(connection, is_assigned);
+    gsm_bts_mm_run_services(connection);
+}
+
+/* 44.018 3.4.3.2. The link of a short message ends with the SDCCH. */
+static void gsm_bts_rr_handle_assignment_complete(GSMBtsConnection *connection) {
+    GSMBtsTch *tch = &connection->bts->tch;
+
+    timer_del(tch->assignment_timer);
+    connection->lapdm = &tch->lapdm;
+    gsm_bts_sms_reset(connection);
+    gsm_bts_rr_finish_assignment(connection, true);
+}
+
+/* 44.018 3.4.3.3: the mobile is back on the SDCCH. */
+static void gsm_bts_rr_handle_assignment_failure(GSMBtsConnection *connection) {
+    if (!connection->is_assigning)
+        return;
+    gsm_bts_tch_stop(&connection->bts->tch);
+    gsm_bts_rr_finish_assignment(connection, false);
+}
+
+/* 44.018 3.4.3.3: without an answer both channels are released. */
+static void gsm_bts_rr_handle_assignment_timer(void *opaque) {
+    GSMBtsTch *tch = opaque;
+
+    if (tch->connection->is_assigning)
+        gsm_bts_set_connection_state(tch->connection, GSM_BTS_CONNECTION_RELEASING, T3109_NS);
 }
 
 /* 44.018 3.4.7.1. */
@@ -285,7 +379,7 @@ void gsm_bts_rr_release(GSMBtsConnection *connection) {
 void gsm_bts_rr_continue_release(GSMBtsConnection *connection) {
     static const uint8_t channel_release[] = { GSM48_PD_RR, GSM48_MT_RR_CHANNEL_RELEASE, GSM48_RR_CAUSE_NORMAL };
 
-    if (connection->state != GSM_BTS_CONNECTION_CLOSING || gsm_lapdm_is_sending(&connection->lapdm, GSM_LAPDM_SAPI_3))
+    if (connection->state != GSM_BTS_CONNECTION_CLOSING || gsm_lapdm_is_sending(connection->lapdm, GSM_LAPDM_SAPI_3))
         return;
     gsm_bts_rr_send(connection, channel_release, sizeof(channel_release));
     gsm_bts_set_connection_state(connection, GSM_BTS_CONNECTION_RELEASING, T3109_NS);
@@ -297,8 +391,14 @@ static void gsm_bts_rr_handle_timer(void *opaque) {
     if (connection->state == GSM_BTS_CONNECTION_ACTIVE) {
         gsm_bts_set_connection_state(connection, GSM_BTS_CONNECTION_RELEASING, T3109_NS);
     } else {
-        connection->state = GSM_BTS_CONNECTION_FREE;
+        gsm_bts_free_connection(connection);
     }
+}
+
+static GSMBtsConnection *gsm_bts_rr_get_connection(GSMLapdm *lapdm) {
+    if (lapdm->channel == GSM_LAPDM_FACCH_F)
+        return container_of(lapdm, GSMBtsTch, lapdm)->connection;
+    return container_of(lapdm, GSMBtsConnection, sdcch);
 }
 
 static void gsm_bts_rr_handle_established(
@@ -307,7 +407,7 @@ static void gsm_bts_rr_handle_established(
     const uint8_t *message,
     size_t length
 ) {
-    GSMBtsConnection *connection = container_of(lapdm, GSMBtsConnection, lapdm);
+    GSMBtsConnection *connection = gsm_bts_rr_get_connection(lapdm);
 
     if (sapi == GSM_LAPDM_SAPI_3) {
         gsm_bts_sms_handle_link(connection);
@@ -340,6 +440,9 @@ static void gsm_bts_rr_handle_message(GSMBtsConnection *connection, const uint8_
         case GSM48_MT_RR_CIPHERING_MODE_COMPLETE:
             gsm_bts_mm_handle_ciphered(connection);
             break;
+        case GSM48_MT_RR_ASSIGNMENT_FAILURE:
+            gsm_bts_rr_handle_assignment_failure(connection);
+            break;
         case GSM48_MT_RR_MEASUREMENT_REPORT:
         case GSM48_MT_RR_STATUS:
             break;
@@ -349,16 +452,24 @@ static void gsm_bts_rr_handle_message(GSMBtsConnection *connection, const uint8_
     }
 }
 
+/* On the new channel of an assignment, ASSIGNMENT COMPLETE comes before anything else. */
 static void gsm_bts_rr_handle_received(
     GSMLapdm *lapdm,
     GSMLapdmSapi _sapi,
     const uint8_t *message,
     size_t length
 ) {
-    GSMBtsConnection *connection = container_of(lapdm, GSMBtsConnection, lapdm);
+    GSMBtsConnection *connection = gsm_bts_rr_get_connection(lapdm);
 
     if (connection->state != GSM_BTS_CONNECTION_ACTIVE || length < GSM48_L3_HEADER_BYTES)
         return;
+    if (lapdm != connection->lapdm) {
+        bool is_complete = message[0] == GSM48_PD_RR &&
+            message[GSM48_MESSAGE_TYPE_OFFSET] == GSM48_MT_RR_ASSIGNMENT_COMPLETE;
+        if (connection->is_assigning && is_complete)
+            gsm_bts_rr_handle_assignment_complete(connection);
+        return;
+    }
 
     /* 44.018 and 24.008 10.3.1: a message of RR or MM with a skip indicator is ignored. */
     uint8_t protocol = message[0] & GSM48_PD_MASK;
@@ -371,6 +482,7 @@ static void gsm_bts_rr_handle_received(
         case GSM48_PD_MM:
             gsm_bts_mm_handle_message(connection, message, length);
             break;
+        case GSM48_PD_CC:
         case GSM48_PD_SS:
         case GSM48_PD_SMS:
             gsm_bts_mm_handle_service_message(connection, message, length);
@@ -380,8 +492,10 @@ static void gsm_bts_rr_handle_received(
 
 /* 44.018 3.4.13.1.1: the mobile disconnected the main link; the channel stays for T3111. */
 static void gsm_bts_rr_handle_released(GSMLapdm *lapdm, GSMLapdmSapi sapi) {
-    GSMBtsConnection *connection = container_of(lapdm, GSMBtsConnection, lapdm);
+    GSMBtsConnection *connection = gsm_bts_rr_get_connection(lapdm);
 
+    if (lapdm != connection->lapdm)
+        return;
     if (sapi == GSM_LAPDM_SAPI_3) {
         gsm_bts_mm_handle_sms_link_lost(connection);
     } else {
@@ -389,10 +503,15 @@ static void gsm_bts_rr_handle_released(GSMLapdm *lapdm, GSMLapdmSapi sapi) {
     }
 }
 
-/* 44.018 3.4.13.2.2: after a lower layer failure SACCH stops and the channel waits for T3109. */
+/*
+ * 44.018 3.4.13.2.2: after a lower layer failure SACCH stops and the channel waits for T3109. 3.4.3.3: during an
+ * assignment the failures of the old channel do not count, and T3107 waits for the end of those of the new one.
+ */
 static void gsm_bts_rr_handle_failed(GSMLapdm *lapdm, GSMLapdmSapi sapi) {
-    GSMBtsConnection *connection = container_of(lapdm, GSMBtsConnection, lapdm);
+    GSMBtsConnection *connection = gsm_bts_rr_get_connection(lapdm);
 
+    if (lapdm != connection->lapdm || connection->is_assigning)
+        return;
     if (sapi == GSM_LAPDM_SAPI_3) {
         gsm_bts_mm_handle_sms_link_lost(connection);
     } else if (connection->state == GSM_BTS_CONNECTION_ACTIVE || connection->state == GSM_BTS_CONNECTION_CLOSING) {
@@ -416,8 +535,11 @@ void gsm_bts_rr_init(GSMBts *bts) {
         connection->subchannel = i;
         connection->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gsm_bts_rr_handle_timer, connection);
         gsm_bts_mm_init(connection);
-        gsm_lapdm_init(&connection->lapdm, GSM_LAPDM_NETWORK, &gsm_bts_lapdm_ops);
+        connection->lapdm = &connection->sdcch;
+        gsm_lapdm_init(&connection->sdcch, GSM_LAPDM_NETWORK, &gsm_bts_lapdm_ops);
     }
+    bts->tch.assignment_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gsm_bts_rr_handle_assignment_timer, &bts->tch);
+    gsm_lapdm_init(&bts->tch.lapdm, GSM_LAPDM_NETWORK, &gsm_bts_lapdm_ops);
 }
 
 void gsm_bts_rr_cleanup(GSMBts *bts) {
@@ -425,5 +547,6 @@ void gsm_bts_rr_cleanup(GSMBts *bts) {
         gsm_bts_mm_cleanup(&bts->connections[i]);
         timer_free(bts->connections[i].timer);
     }
+    timer_free(bts->tch.assignment_timer);
     timer_free(bts->paging_timer);
 }

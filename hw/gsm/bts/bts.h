@@ -7,11 +7,13 @@
 #include "qemu/timer.h"
 #include "hw/gsm/a5.h"
 #include "hw/gsm/bts/peer.h"
+#include "hw/gsm/gsm-cc.h"
 #include "hw/gsm/gsm-channels.h"
 #include "hw/gsm/gsm-coding.h"
 #include "hw/gsm/gsm-network.h"
 #include "hw/gsm/gsm-sms.h"
 #include "hw/gsm/gsm-ss.h"
+#include "hw/gsm/gsm-tch-f.h"
 #include "hw/gsm/gsm48.h"
 #include "hw/gsm/lapdm.h"
 #include "hw/smartcard/gsm-test-algorithm.h"
@@ -22,8 +24,11 @@ OBJECT_DECLARE_SIMPLE_TYPE(GSMBts, GSM_BTS)
 #define GSM_BTS_BSIC 0
 #define GSM_BTS_RAC 0
 #define GSM_BTS_TSC 0
+/* 45.005 4.1.1: 33 dBm in GSM850 and GSM900, 20 dBm in DCS1800 and PCS1900. */
+#define GSM_BTS_MS_POWER_LEVEL 5
 #define GSM_BTS_PDCH_TIMESLOT 7
 #define GSM_BTS_SDCCH8_TIMESLOT 1
+#define GSM_BTS_TCH_TIMESLOT 3
 #define GSM_BTS_CCCH_TIMESLOTS_MAX 4
 #define GSM_BTS_AG_BLOCKS_RESERVED 1
 #define GSM_BTS_PAGING_MULTIFRAMES 2
@@ -33,6 +38,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(GSMBts, GSM_BTS)
 #define GSM_BTS_IMSI_DIGITS_MAX 15
 #define GSM_BTS_CONNECTIONS_MAX GSM_SDCCH8_SUBCHANNELS
 #define GSM_CHANNEL_DESCRIPTION_BYTES 3
+/* 60 ms of speech smooth out the way between two emulators; more than 200 ms of delay are dropped. */
+#define GSM_BTS_SPEECH_PREFILL 3
+#define GSM_BTS_SPEECH_QUEUE 10
 /* 23.040 9.2.2.2a: SMS-SUBMIT-REPORT for RP-ERROR without the optional fields. */
 #define GSM_BTS_SUBMIT_REPORT_BYTES (3 + GSM_SMS_TIMESTAMP_BYTES)
 #define GSM_IA_REST_OCTETS_BYTES 11
@@ -44,6 +52,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(GSMBts, GSM_BTS)
 #define GSMTAP_CHANNEL_RACH 0x03
 #define GSMTAP_CHANNEL_SDCCH4 0x07
 #define GSMTAP_CHANNEL_SDCCH8 0x08
+#define GSMTAP_CHANNEL_TCH_F 0x09
 #define GSMTAP_CHANNEL_PACCH 0x0B
 #define GSMTAP_CHANNEL_PDTCH 0x0D
 #define GSMTAP_CHANNEL_ACCH 0x80
@@ -67,6 +76,11 @@ typedef struct GSMBtsSmsTransfer GSMBtsSmsTransfer;
 typedef struct GSMBtsSmsDelivery GSMBtsSmsDelivery;
 typedef struct GSMBtsSms GSMBtsSms;
 typedef struct GSMBtsStoredMessage GSMBtsStoredMessage;
+typedef enum GSMBtsCallState GSMBtsCallState;
+typedef struct GSMBtsTone GSMBtsTone;
+typedef struct GSMBtsCall GSMBtsCall;
+typedef struct GSMBtsSpeech GSMBtsSpeech;
+typedef struct GSMBtsTch GSMBtsTch;
 typedef void GSMBtsSmsDone(void *opaque, GSMBtsSmsResult result);
 typedef struct GSMBtsGprs GSMBtsGprs;
 
@@ -243,7 +257,83 @@ struct GSMBtsSms {
 };
 
 /*
- * GSMBtsConnection: the RR connection on one SDCCH subchannel.
+ * 24.008 5.1.2.2: the states of a call in the network, by the codes of 10.5.4.6. The last two have none: OFFERED waits
+ * for the SETUP of the other cell, and PAGING is N0.1.
+ */
+enum GSMBtsCallState {
+    GSM_BTS_CALL_NULL = 0,
+    GSM_BTS_CALL_PROCEEDING = 3,
+    GSM_BTS_CALL_DELIVERED = 4,
+    GSM_BTS_CALL_PRESENT = 6,
+    GSM_BTS_CALL_RECEIVED = 7,
+    GSM_BTS_CALL_CONFIRMED = 9,
+    GSM_BTS_CALL_ACTIVE = 10,
+    GSM_BTS_CALL_DISCONNECT_INDICATION = 12,
+    GSM_BTS_CALL_RELEASE_REQUEST = 19,
+    GSM_BTS_CALL_CONNECT_INDICATION = 28,
+    GSM_BTS_CALL_OFFERED = 64,
+    GSM_BTS_CALL_PAGING,
+};
+
+/* GSMBtsTone: the DTMF tone of a key; @time counts its samples. */
+struct GSMBtsTone {
+    bool is_on;
+    uint16_t low_hz;
+    uint16_t high_hz;
+    uint32_t time;
+    GSMFrEncoder encoder;
+};
+
+/*
+ * GSMBtsCall: the call of the subscriber, free in GSM_BTS_CALL_NULL.
+ * @connection: NULL while the cell pages the mobile.
+ * @session: the way to the cell of the other party, NULL for the echo and after that party left.
+ * @number: the other party.
+ * @timer: the wait of GSM_BTS_CALL_OFFERED, or T301, T303, T305, T308, T310 or T313, by @state.
+ * @cause: the cause of the release under way.
+ */
+struct GSMBtsCall {
+    GSMBtsCallState state;
+    bool is_mobile_originated;
+    uint8_t transaction;
+    GSMBtsConnection *connection;
+    GSMPeerSession *session;
+    GSMCallNumber number;
+    QEMUTimer *timer;
+    uint8_t cause;
+    bool is_release_repeated;
+    GSMBtsTone tone;
+};
+
+struct GSMBtsSpeech {
+    bool is_lost;
+    GSMFrFrame frame;
+};
+
+/*
+ * GSMBtsTch: the TCH/F of the cell on GSM_BTS_TCH_TIMESLOT, free without a @connection.
+ * @assignment_timer: T3107.
+ * @speech: the frames for the mobile; @is_buffering until GSM_BTS_SPEECH_PREFILL of them wait.
+ * @last_speech: the frame that takes the place of a lost one.
+ */
+struct GSMBtsTch {
+    GSMBtsConnection *connection;
+    QEMUTimer *assignment_timer;
+    GSMLapdm lapdm;
+    GSMTchReceiver rx;
+    GSMTchTransmitter tx;
+    GSMBtsSpeech speech[GSM_BTS_SPEECH_QUEUE];
+    size_t speech_head;
+    size_t speech_count;
+    bool is_buffering;
+    GSMFrFrame last_speech;
+    GSMFrFrame silence;
+};
+
+/*
+ * GSMBtsConnection: an RR connection, which starts on the SDCCH of @subchannel and may go on to the TCH/F.
+ * @sdcch: the data links of the SDCCH; @lapdm points to those of the channel the mobile is on.
+ * @is_assigning: an ASSIGNMENT COMMAND is out; the @held messages wait for its end.
  * @sends_si6: the next SACCH block carries SI6 instead of SI5.
  * @cipher: the A5 algorithm of the connection under @kc, unless @cipher_state is GSM_BTS_NOT_CIPHERED.
  * @is_service_open: the mobile is identified and secured, and CM messages may go both ways.
@@ -256,7 +346,11 @@ struct GSMBtsConnection {
     uint8_t subchannel;
     GSMBtsConnectionState state;
     QEMUTimer *timer;
-    GSMLapdm lapdm;
+    GSMLapdm sdcch;
+    GSMLapdm *lapdm;
+    bool is_assigning;
+    GSMLapdmMessage held[GSM_LAPDM_QUEUE];
+    size_t held_count;
     bool sends_si6;
     GSMBtsCipherState cipher_state;
     GSMA5Algorithm cipher;
@@ -308,6 +402,8 @@ struct GSMBts {
     bool is_paging;
     QEMUTimer *paging_timer;
     GSMBtsConnection connections[GSM_BTS_CONNECTIONS_MAX];
+    GSMBtsTch tch;
+    GSMBtsCall call;
     GSMBtsSubscriber subscriber;
     uint8_t cksn;
     bool is_ussd_pending;
@@ -333,6 +429,30 @@ uint8_t gsm_bts_create_challenge(
 /* l1.c */
 void gsm_bts_l1_downlink_burst(GSMBts *bts, uint32_t frame_number, uint8_t timeslot, GSMBurst *burst);
 void gsm_bts_l1_uplink_burst(GSMBts *bts, uint32_t frame_number, uint8_t timeslot, const GSMUplinkBurst *burst);
+bool gsm_bts_l1_transmit_sacch(
+    GSMBtsConnection *connection,
+    GSMLapdm *lapdm,
+    uint32_t block_start,
+    uint8_t block[GSM_XCCH_BLOCK_BYTES]
+);
+void gsm_bts_l1_receive_sacch(
+    GSMBtsConnection *connection,
+    GSMLapdm *lapdm,
+    const uint8_t block[GSM_XCCH_BLOCK_BYTES]
+);
+/* The keys of @cipher cover the burst, unless it is NULL. */
+void gsm_bts_l1_put_burst(
+    GSMBurst *burst,
+    const uint8_t data[GSM_BURST_DATA_BITS],
+    const GSMBtsConnection *cipher,
+    uint32_t frame_number
+);
+bool gsm_bts_l1_read_burst(
+    const GSMUplinkBurst *burst,
+    uint8_t soft_bits[GSM_BURST_DATA_BITS],
+    const GSMBtsConnection *cipher,
+    uint32_t frame_number
+);
 uint32_t gsm_bts_frame_number_add(uint32_t frame_number, uint32_t frames);
 uint16_t gsm_starting_time(uint32_t frame_number);
 bool gsm_bts_open_gsmtap(GSMBts *bts, Error **errp);
@@ -382,6 +502,14 @@ void gsm_bts_rr_send(GSMBtsConnection *connection, const uint8_t *message, size_
 void gsm_bts_rr_start_ciphering(GSMBtsConnection *connection, GSMA5Algorithm algorithm);
 void gsm_bts_rr_release(GSMBtsConnection *connection);
 void gsm_bts_rr_continue_release(GSMBtsConnection *connection);
+void gsm_bts_rr_assign_traffic(GSMBtsConnection *connection);
+
+/* tch.c */
+void gsm_bts_tch_start(GSMBtsTch *tch, GSMBtsConnection *connection);
+void gsm_bts_tch_stop(GSMBtsTch *tch);
+void gsm_bts_tch_put_speech(GSMBtsTch *tch, const GSMFrFrame *speech);
+void gsm_bts_tch_downlink_burst(GSMBtsTch *tch, uint32_t frame_number, GSMBurst *burst);
+void gsm_bts_tch_uplink_burst(GSMBtsTch *tch, uint32_t frame_number, const GSMUplinkBurst *burst);
 
 /* mm.c */
 void gsm_bts_mm_init(GSMBtsConnection *connection);
@@ -448,6 +576,23 @@ GSMRpCause gsm_bts_smsc_submit(
 void gsm_bts_smsc_retry(GSMBts *bts);
 void gsm_bts_smsc_alert(GSMBts *bts);
 void gsm_bts_smsc_handle_session(GSMBts *bts, GSMPeerSession *session);
+
+/* cc.c */
+void gsm_bts_cc_init(GSMBts *bts);
+void gsm_bts_cc_cleanup(GSMBts *bts);
+void gsm_bts_cc_reset(GSMBtsConnection *connection);
+bool gsm_bts_cc_is_paging(const GSMBts *bts);
+bool gsm_bts_cc_is_active(const GSMBtsConnection *connection);
+void gsm_bts_cc_fail_paging(GSMBts *bts);
+void gsm_bts_cc_start_pending(GSMBtsConnection *connection);
+void gsm_bts_cc_handle_assigned(GSMBtsConnection *connection, bool is_assigned);
+void gsm_bts_cc_handle_message(GSMBtsConnection *connection, const uint8_t *message, size_t length);
+void gsm_bts_cc_handle_speech(GSMBtsConnection *connection, const GSMFrFrame *speech);
+void gsm_bts_cc_handle_session(GSMBts *bts, GSMPeerSession *session);
+
+/* voice.c */
+bool gsm_bts_tone_start(GSMBtsTone *tone, char key);
+void gsm_bts_tone_get_speech(GSMBtsTone *tone, GSMFrFrame *speech);
 
 /* gprs.c */
 void gsm_bts_gprs_init(GSMBts *bts);

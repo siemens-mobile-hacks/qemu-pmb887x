@@ -29,7 +29,7 @@ static void gsm_bts_cp_send(
     uint8_t message[CP_USER_DATA + GSM_SMS_RPDU_MAX] = { transaction_octet | GSM48_PD_SMS, type };
 
     memcpy(&message[GSM48_L3_HEADER_BYTES], data, length);
-    gsm_lapdm_send(&connection->lapdm, GSM_LAPDM_SAPI_3, message, GSM48_L3_HEADER_BYTES + length);
+    gsm_lapdm_send(connection->lapdm, GSM_LAPDM_SAPI_3, message, GSM48_L3_HEADER_BYTES + length);
 }
 
 static void gsm_bts_cp_send_error(GSMBtsConnection *connection, uint8_t transaction_octet, uint8_t cause) {
@@ -165,11 +165,11 @@ void gsm_bts_sms_start_delivery(GSMBtsConnection *connection) {
     memcpy(&transfer->rpdu[length], delivery->tpdu, delivery->tpdu_length);
     transfer->rpdu_length = length + delivery->tpdu_length;
 
-    if (gsm_lapdm_is_established(&connection->lapdm, GSM_LAPDM_SAPI_3)) {
+    if (gsm_lapdm_is_established(connection->lapdm, GSM_LAPDM_SAPI_3)) {
         gsm_bts_sms_transmit(connection, transfer);
     } else {
         transfer->state = GSM_BTS_SMS_WAIT_LINK;
-        gsm_lapdm_establish(&connection->lapdm, GSM_LAPDM_SAPI_3, NULL, 0);
+        gsm_lapdm_establish(connection->lapdm, GSM_LAPDM_SAPI_3, NULL, 0);
     }
 }
 

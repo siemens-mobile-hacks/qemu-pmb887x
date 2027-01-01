@@ -3,6 +3,7 @@
 
 #include "qemu/debug-channel.h"
 #include "hw/gsm/a5.h"
+#include "hw/gsm/gsm-cc.h"
 #include "hw/gsm/gsm-fr.h"
 #include "hw/gsm/gsm-network.h"
 #include "hw/gsm/gsm-sms.h"
@@ -40,9 +41,7 @@ typedef enum GSMMsRegistration GSMMsRegistration;
 typedef enum GSMMsUpdateStatus GSMMsUpdateStatus;
 typedef enum GSMMsDomain GSMMsDomain;
 typedef struct GSMMsCall GSMMsCall;
-typedef struct GSMMsCallNumber GSMMsCallNumber;
 typedef enum GSMMsCallState GSMMsCallState;
-typedef enum GSMMsCcCause GSMMsCcCause;
 typedef enum GSMMsClir GSMMsClir;
 
 /*
@@ -132,8 +131,6 @@ enum GSMMsUssdResult {
     GSM_MS_USSD_FAILED,
 };
 
-/* Longer than any number of the public network; 24.008 10.5.4.7 allows as much in SETUP. */
-#define GSM_MS_CALL_DIGITS_MAX 40
 /* 24.008 5.5.7.1: the digits of START DTMF. */
 #define GSM_MS_DTMF_DIGITS "0123456789*#ABCD"
 
@@ -146,40 +143,11 @@ enum GSMMsCallState {
     GSM_MS_CALL_ACTIVE,
 };
 
-/* 24.008 Table 10.5.123: the causes the stack gives or its owner tells apart. */
-enum GSMMsCcCause {
-    GSM_MS_CC_CAUSE_NORMAL = 16,
-    GSM_MS_CC_CAUSE_USER_BUSY = 17,
-    GSM_MS_CC_CAUSE_NO_USER_RESPONDING = 18,
-    GSM_MS_CC_CAUSE_NO_ANSWER = 19,
-    GSM_MS_CC_CAUSE_STATUS_RESPONSE = 30,
-    GSM_MS_CC_CAUSE_TEMPORARY_FAILURE = 41,
-    GSM_MS_CC_CAUSE_INVALID_TRANSACTION = 81,
-    GSM_MS_CC_CAUSE_INCOMPATIBLE_DESTINATION = 88,
-    GSM_MS_CC_CAUSE_MESSAGE_NOT_IMPLEMENTED = 97,
-    GSM_MS_CC_CAUSE_TYPE_NOT_COMPATIBLE_WITH_STATE = 98,
-    GSM_MS_CC_CAUSE_NOT_COMPATIBLE_WITH_STATE = 101,
-    GSM_MS_CC_CAUSE_TIMER_RECOVERY = 102,
-    GSM_MS_CC_CAUSE_INTERWORKING = 127,
-};
-
 /* 27.007 7.7: whether the called user may see the own number, by the subscription or as asked for one call. */
 enum GSMMsClir {
     GSM_MS_CLIR_SUBSCRIPTION = 0,
     GSM_MS_CLIR_INVOCATION = 1,
     GSM_MS_CLIR_SUPPRESSION = 2,
-};
-
-/**
- * GSMMsCallNumber: a party number.
- * @digits: 0-9, *, #, a, b and c, NUL-terminated; empty when it is unknown.
- * @type: the type of number and numbering plan octet of 24.008 10.5.4.7, 0x81 or 0x91 in most cases.
- * @is_withheld: the network does not present it.
- */
-struct GSMMsCallNumber {
-    char digits[GSM_MS_CALL_DIGITS_MAX + 1];
-    uint8_t type;
-    bool is_withheld;
 };
 
 /**
@@ -191,8 +159,8 @@ struct GSMMsCallNumber {
 struct GSMMsCall {
     GSMMsCallState state;
     bool is_incoming;
-    GSMMsCallNumber number;
-    GSMMsCallNumber connected_number;
+    GSMCallNumber number;
+    GSMCallNumber connected_number;
     uint8_t cause;
 };
 
@@ -347,7 +315,7 @@ void gsm_ms_ussd_cancel(GSMMs *ms);
  * gsm_ms_call_dial: call @number, presenting the own number as @clir says; GSMMsOps.call reports how the call goes,
  * also a failure. Returns false beside another call or for a number that is empty or has other characters.
  */
-bool gsm_ms_call_dial(GSMMs *ms, const GSMMsCallNumber *number, GSMMsClir clir);
+bool gsm_ms_call_dial(GSMMs *ms, const GSMCallNumber *number, GSMMsClir clir);
 
 /**
  * gsm_ms_call_answer: accept the incoming call. Returns false when none rings.
@@ -358,7 +326,7 @@ bool gsm_ms_call_answer(GSMMs *ms);
  * gsm_ms_call_hang_up: end or refuse the call with @cause; GSMMsOps.call reports GSM_MS_CALL_NONE once the network has
  * released it. Returns false without a call.
  */
-bool gsm_ms_call_hang_up(GSMMs *ms, GSMMsCcCause cause);
+bool gsm_ms_call_hang_up(GSMMs *ms, GSMCcCause cause);
 
 /**
  * gsm_ms_call_send_dtmf: have the network send a tone of @duration_ms for each of @digits, out of GSM_MS_DTMF_DIGITS,

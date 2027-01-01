@@ -3,8 +3,8 @@
 
 /*
  * GSMPeer connects the cells of several emulators. Every cell owns the number of its subscriber: cells find a number
- * with multicast queries and then open one TCP connection, a session, for each short message. The protocol is our own;
- * the mobiles do not see it.
+ * with multicast queries and then open one TCP connection, a session, for each short message or call. The protocol is
+ * our own; the mobiles do not see it.
  */
 
 /* 24.008 10.5.4.7 allows longer numbers, but E.164 stops at 15 digits. */
@@ -19,6 +19,7 @@ typedef enum GSMPeerService GSMPeerService;
 
 enum GSMPeerService {
     GSM_PEER_SMS = 1,
+    GSM_PEER_CALL = 2,
 };
 
 /**
