@@ -62,6 +62,10 @@ enum SynthLfoShape {
  * ones are bytes from the start of the bank in the memory of the ARM. A zero address means that the program has no
  * such data. The HP voices run at @hp_rate_hz, a multiple of 8000: program 25 has them at half the rate of its output.
  *
+ * The ARM builds the instruments that come with a file, a DLS or a SMAF one, in its memory. The dls_* and smaf_* cells
+ * have the addresses of their tables, in 16-bit words. The cell @smaf_cell is 1 for a SMAF file: its notes take the
+ * volumes of the HQ regions from @hq_smaf_volumes.
+ *
  * With @has_one_shot_drums a drum sounds to the end of its decay, the end of the note does not release it.
  */
 struct SynthBankLayout {
@@ -82,21 +86,37 @@ struct SynthBankLayout {
     uint32_t hq_layer_table;
     uint32_t hq_regions;
     uint32_t hq_waves;
+    uint32_t hq_smaf_volumes;
     bool has_one_shot_drums;
+    uint32_t smaf_cell;
+    uint32_t dls_drums_cell;
+    uint32_t dls_programs_cell;
+    uint32_t dls_waves_cell;
+    uint32_t smaf_drums_cell;
+    uint32_t smaf_programs_cell;
+    uint32_t smaf_waves_cell;
 };
 
 struct SynthBank {
+    QcomAdsp *dsp;
     const SynthBankLayout *layout;
     uint8_t *data;
     enum SynthMode mode;
+    bool is_smaf;
     uint32_t voices[SYNTH_KIND_COUNT];
     uint16_t hp_programs[SYNTH_PROGRAMS];
     uint16_t hq_programs[SYNTH_PROGRAMS];
     uint16_t hq_layers[SYNTH_PROGRAMS];
 };
 
-/* A note of @SYNTH_TUNE_KEY takes @tune samples of the wave for each sample at the rate of its kind. */
+/*
+ * A note of @SYNTH_TUNE_KEY takes @tune samples of the wave for each sample at the rate of its kind. The wave starts
+ * at byte @addr of @data, which is the bank or @mapping, the memory of the ARM with a wave that comes with a file.
+ */
 struct SynthWave {
+    const uint8_t *data;
+    uint32_t data_size;
+    void *mapping;
     uint32_t addr;
     uint32_t sample_bytes;
     uint32_t loop_start;
@@ -157,7 +177,7 @@ uint8_t synth_bank_resolve(const SynthBank *bank, uint8_t number, bool is_drum_c
 enum SynthKind synth_bank_get_kind(uint8_t number);
 bool synth_bank_is_one_shot(const SynthBank *bank, uint8_t number);
 
-/* Writes the layers of a note and returns their number. */
+/* Writes the layers of a note and returns their number. The caller must unload their waves. */
 int synth_bank_find_regions(
     const SynthBank *bank,
     uint8_t number,
@@ -167,4 +187,5 @@ int synth_bank_find_regions(
 );
 
 /* Returns the sample as a fraction of the full scale. */
-float synth_bank_get_sample(const SynthBank *bank, const SynthWave *wave, uint32_t index);
+float synth_wave_get_sample(const SynthWave *wave, uint32_t index);
+void synth_wave_unload(SynthWave *wave);

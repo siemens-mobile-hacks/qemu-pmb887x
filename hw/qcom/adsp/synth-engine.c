@@ -19,6 +19,7 @@
 /* Leaves room for the sum of the voices. The real headroom is not known. */
 #define ENGINE_VOICE_GAIN 0.25f
 #define ENGINE_SILENCE 0.0005f
+#define ENGINE_LINEAR_VOLUME_UNITY 128.0f
 
 /* The filter is not stable much above this step. The limit of the DSP is not known. */
 #define ENGINE_MAX_FILTER_STEP 1.0f
@@ -121,7 +122,7 @@ struct EngineVoice {
     uint8_t key;
     uint32_t age;
     SynthRegion region;
-    float velocity_gain;
+    uint8_t velocity;
     double position;
     float filter_step;
     float damping;
@@ -277,6 +278,11 @@ static void voice_release(EngineVoice *voice) {
     voice->frequency.phase = ENVELOPE_RELEASE;
 }
 
+static void voice_stop(EngineVoice *voice) {
+    voice->is_active = false;
+    synth_wave_unload(&voice->region.wave);
+}
+
 /* A free voice, or the oldest one; the released voices go first. */
 static EngineVoice *engine_allocate_voice(SynthEngine *engine, enum SynthKind kind) {
     EngineVoice *best = NULL;
@@ -336,8 +342,11 @@ static void engine_start_note(SynthEngine *engine, uint8_t channel, uint8_t key,
         EngineVoice *voice = engine_allocate_voice(engine, kind);
         float step_ms;
 
-        if (!voice)
-            return;
+        if (!voice) {
+            synth_wave_unload(&regions[i].wave);
+            continue;
+        }
+        voice_stop(voice);
         *voice = (EngineVoice) {
             .rate_hz = kind == SYNTH_KIND_HP ? engine->bank->layout->hp_rate_hz : SYNTH_RATE_HZ,
             .is_active = true,
@@ -346,7 +355,7 @@ static void engine_start_note(SynthEngine *engine, uint8_t channel, uint8_t key,
             .key = key,
             .age = engine->note_count++,
             .region = regions[i],
-            .velocity_gain = synth_level_to_gain(velocity),
+            .velocity = velocity,
         };
         voice_init_filter(voice);
         step_ms = voice_get_step_ms(voice);
@@ -470,12 +479,12 @@ void synth_engine_handle_event(
     }
 }
 
-static float voice_get_sample(const SynthEngine *engine, EngineVoice *voice, float step) {
+static float voice_get_sample(EngineVoice *voice, float step) {
     const SynthWave *wave = &voice->region.wave;
     uint32_t index = voice->position;
     uint32_t next_index = index + 1 < wave->loop_end ? index + 1 : wave->loop_start;
-    float sample = synth_bank_get_sample(engine->bank, wave, index);
-    float next_sample = synth_bank_get_sample(engine->bank, wave, next_index);
+    float sample = synth_wave_get_sample(wave, index);
+    float next_sample = synth_wave_get_sample(wave, next_index);
     float fraction = voice->position - index;
 
     voice->position += step;
@@ -502,6 +511,11 @@ static float voice_filter_sample(EngineVoice *voice, float sample, float filter_
         default:
             return voice->damping * voice->filter_band;
     }
+}
+
+/* The volume, the expression and the velocity of a SMAF file are linear. */
+static float engine_level_to_gain(const SynthEngine *engine, uint8_t level) {
+    return engine->bank->is_smaf ? level / ENGINE_LINEAR_VOLUME_UNITY : synth_level_to_gain(level);
 }
 
 static void engine_render_step(SynthEngine *engine, EngineVoice *voice, float *mix, size_t count) {
@@ -532,8 +546,9 @@ static void engine_render_step(SynthEngine *engine, EngineVoice *voice, float *m
     envelope_advance(&voice->filter, &region->filter, step_ms);
     envelope_advance(&voice->frequency, &region->frequency, step_ms);
 
-    gain *= voice->velocity_gain * synth_level_to_gain(region->volume) * exp2f(volume_octaves);
-    gain *= synth_level_to_gain(channel->volume) * synth_level_to_gain(channel->expression);
+    gain *= synth_level_to_gain(region->volume) * exp2f(volume_octaves);
+    gain *= engine_level_to_gain(engine, voice->velocity);
+    gain *= engine_level_to_gain(engine, channel->volume) * engine_level_to_gain(engine, channel->expression);
     adsp_get_pan_gains(channel->pan - MIDI_PAN_CENTER, (float) M_SQRT1_2, engine->output_channels, pan_gains);
     adsp_get_pan_gains(sequence->balance, 1.0f, engine->output_channels, balance_gains);
     pitch_octaves += voice->frequency.value + (pitch - SYNTH_TUNE_KEY) / 12.0f;
@@ -542,13 +557,13 @@ static void engine_render_step(SynthEngine *engine, EngineVoice *voice, float *m
 
     for (size_t i = 0; i < count; i++) {
         float level = previous_level + (voice->amplitude.value - previous_level) * (i + 1) / count;
-        float sample = voice_filter_sample(voice, voice_get_sample(engine, voice, step), filter_step) * gain * level;
+        float sample = voice_filter_sample(voice, voice_get_sample(voice, step), filter_step) * gain * level;
 
         for (uint32_t side = 0; side < engine->output_channels; side++)
             *mix++ += sample * pan_gains[side] * balance_gains[side];
     }
     if (voice->amplitude.phase != ENVELOPE_ATTACK && voice->amplitude.value < ENGINE_SILENCE)
-        voice->is_active = false;
+        voice_stop(voice);
 }
 
 static void engine_render_voices(SynthEngine *engine, enum SynthKind kind, float *mix, size_t count) {
@@ -637,6 +652,10 @@ void synth_engine_set_output_channels(SynthEngine *engine, uint32_t channels) {
 }
 
 void synth_engine_free(SynthEngine *engine) {
+    for (int kind = 0; kind < SYNTH_KIND_COUNT; kind++) {
+        for (int i = 0; i < ENGINE_MAX_VOICES; i++)
+            voice_stop(&engine->voices[kind][i]);
+    }
     g_free(engine);
 }
 
@@ -648,7 +667,7 @@ void synth_engine_reset_sequence(SynthEngine *engine, uint8_t sequence) {
             EngineVoice *voice = &engine->voices[kind][i];
 
             if (voice->channel / SYNTH_CHANNELS_PER_SEQUENCE == sequence % SYNTH_SEQUENCES)
-                voice->is_active = false;
+                voice_stop(voice);
         }
     }
     engine->sequences[sequence % SYNTH_SEQUENCES] = (EngineSequence) { .gain = 1.0f };
