@@ -3,7 +3,7 @@
 #include "qemu/bswap.h"
 #include "net/eth.h"
 #include "hw/gsm/gsm-air.h"
-#include "hw/gsm/gsm-bts.h"
+#include "hw/gsm/bts/bts.h"
 #include "hw/gsm/gsm-llc.h"
 
 #define PDCH_BLOCKS_PER_MULTIFRAME 12U

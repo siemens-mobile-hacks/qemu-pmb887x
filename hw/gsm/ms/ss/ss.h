@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #pragma once
 
-#include "hw/gsm/ms/l2/lapdm.h"
+#include "hw/gsm/lapdm.h"
 
 typedef struct GSMMs GSMMs;
 typedef struct GSMMsSs GSMMsSs;

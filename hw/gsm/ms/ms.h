@@ -3,7 +3,7 @@
 
 #include "hw/gsm/gsm-ms.h"
 #include "l1/l1.h"
-#include "l2/lapdm.h"
+#include "hw/gsm/lapdm.h"
 #include "rr/rr.h"
 #include "mm/mm.h"
 #include "sms/sms.h"

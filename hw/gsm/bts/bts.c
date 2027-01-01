@@ -8,7 +8,7 @@
 #include "qapi/error.h"
 #include "qom/object_interfaces.h"
 #include "system/system.h"
-#include "hw/gsm/gsm-bts.h"
+#include "hw/gsm/bts/bts.h"
 
 #define GSM_STARTING_TIME_T1_MODULUS 32
 #define GSM_STARTING_TIME_T1_SHIFT 11

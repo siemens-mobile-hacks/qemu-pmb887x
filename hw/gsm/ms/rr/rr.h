@@ -4,7 +4,7 @@
 #include "qemu/timer.h"
 #include "hw/gsm/gsm48.h"
 #include "hw/gsm/ms/l1/l1.h"
-#include "hw/gsm/ms/l2/lapdm.h"
+#include "hw/gsm/lapdm.h"
 
 typedef struct GSMMs GSMMs;
 typedef struct GSMMsRr GSMMsRr;
