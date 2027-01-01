@@ -30,20 +30,6 @@
 #define BASEBAND_INTERRUPT_GROUP    0U
 #define BASEBAND_CTRL_RESET     0x0110U
 #define BASEBAND_NO_DEADLINE        0
-#define BASEBAND_NORMAL_BURST_SYMBOLS   148U
-#define BASEBAND_TRAINING_START     61U
-#define BASEBAND_SIGNAL_AMPLITUDE   16000
-
-/* GSM normal-burst training sequence code 0. Payload, stealing, and tail bits are zero. */
-static const char BASEBAND_TRAINING_SEQUENCE[] = "00100101110000100010010111";
-static const int16_t BASEBAND_PHASE_I[] = {
-    BASEBAND_SIGNAL_AMPLITUDE, 11314, 0, -11314,
-    -BASEBAND_SIGNAL_AMPLITUDE, -11314, 0, 11314,
-};
-static const int16_t BASEBAND_PHASE_Q[] = {
-    0, -11314, -BASEBAND_SIGNAL_AMPLITUDE, -11314,
-    0, 11314, BASEBAND_SIGNAL_AMPLITUDE, 11314,
-};
 
 typedef struct IfxDspBaseband IfxDspBaseband;
 typedef struct BasebandEvent BasebandEvent;
@@ -68,8 +54,6 @@ struct BasebandEvent {
 struct IfxDspBaseband {
     DspPeripheral peripheral;
     DeviceState *interrupt;
-    uint8_t normal_burst_phases[BASEBAND_NORMAL_BURST_SYMBOLS];
-    uint8_t fcch_phases[BASEBAND_NORMAL_BURST_SYMBOLS];
     IQBus *iq_bus;
     qemu_irq irqs[BASEBAND_IRQ_COUNT];
     QEMUTimer *full_timer;
@@ -150,17 +134,6 @@ static uint64_t baseband_words_at(const IfxDspBaseband *p, int64_t now) {
         (sample_clock_divisor * BASEBAND_SAMPLE_PHASE_PARTS);
 
     return samples / rate_divisor * BASEBAND_WORDS_PER_SAMPLE;
-}
-
-static bool baseband_is_normal_burst_bit(size_t symbol) {
-    if (symbol < BASEBAND_TRAINING_START)
-        return false;
-
-    size_t training_symbol = symbol - BASEBAND_TRAINING_START;
-    if (training_symbol >= ARRAY_SIZE(BASEBAND_TRAINING_SEQUENCE) - 1)
-        return false;
-
-    return BASEBAND_TRAINING_SEQUENCE[training_symbol] == '1';
 }
 
 static size_t baseband_filter_get_half_length(const IfxDspBaseband *p) {
@@ -271,39 +244,11 @@ static IQSample baseband_filter_sample(IfxDspBaseband *p, uint64_t output_sample
     return baseband_filter_output(p, half_length);
 }
 
-/* Symbol-rate MSK approximation of GMSK: differential encoding followed by +/-pi/2 phase steps. */
-static void baseband_init_symbol_phases(uint8_t phases[BASEBAND_NORMAL_BURST_SYMBOLS], bool fcch) {
-    uint8_t phase = 0;
-    bool previous_bit = false;
-
-    for (size_t symbol = 0; symbol < BASEBAND_NORMAL_BURST_SYMBOLS; symbol++) {
-        bool bit = !fcch && baseband_is_normal_burst_bit(symbol);
-        uint8_t phase_delta = bit != previous_bit ? 3U : 1U;
-        phase = (phase + phase_delta) % ARRAY_SIZE(BASEBAND_PHASE_I);
-        previous_bit = bit;
-        phases[symbol] = phase;
-    }
-}
-
 static uint16_t baseband_signal_word(IfxDspBaseband *p, uint64_t word) {
-    IQBus *iq_bus = qatomic_read(&p->iq_bus);
-    bool fcch = qatomic_read(&p->job_signal) == IFX_DSP_GSM_SIGNAL_FCON;
+    if ((word % BASEBAND_WORDS_PER_SAMPLE) == 0)
+        p->filter_sample = baseband_filter_sample(p, word / BASEBAND_WORDS_PER_SAMPLE);
 
-    if (iq_bus_has_source(iq_bus)) {
-        uint64_t sample_index = word / BASEBAND_WORDS_PER_SAMPLE;
-
-        if ((word % BASEBAND_WORDS_PER_SAMPLE) == 0)
-            p->filter_sample = baseband_filter_sample(p, sample_index);
-
-        return word % BASEBAND_WORDS_PER_SAMPLE ?
-            (uint16_t) p->filter_sample.q : (uint16_t) p->filter_sample.i;
-    }
-
-    size_t symbol = word / BASEBAND_WORDS_PER_SAMPLE % BASEBAND_NORMAL_BURST_SYMBOLS;
-    uint8_t phase = fcch ? p->fcch_phases[symbol] : p->normal_burst_phases[symbol];
-
-    int16_t sample = word % BASEBAND_WORDS_PER_SAMPLE ? BASEBAND_PHASE_Q[phase] : BASEBAND_PHASE_I[phase];
-    return (uint16_t) sample;
+    return word % BASEBAND_WORDS_PER_SAMPLE ? (uint16_t) p->filter_sample.q : (uint16_t) p->filter_sample.i;
 }
 
 static uint16_t baseband_publish_words(IfxDspBaseband *p, uint64_t words) {
@@ -749,8 +694,6 @@ static void baseband_finalize(Object *obj) {
 static void baseband_init(Object *obj) {
     IfxDspBaseband *p = IFX_DSP_BASEBAND(obj);
 
-    baseband_init_symbol_phases(p->normal_burst_phases, false);
-    baseband_init_symbol_phases(p->fcch_phases, true);
     QTAILQ_INIT(&p->events);
     p->full_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, baseband_full_timer, p);
     for (size_t i = 0; i < ARRAY_SIZE(p->irqs); i++)
