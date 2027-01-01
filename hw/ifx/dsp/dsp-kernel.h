@@ -28,6 +28,8 @@ struct IfxDspKernel {
     bool trace_boot_mode;
     IfxDspExt *ext;
     IfxDspCore *core;
+    /* The registers of the MCU side. */
+    MemoryRegion *mcs;
     CPUState *cpu;
     QEMUTimer *sync_timer;
     VMChangeStateEntry *vmstate;
@@ -38,7 +40,6 @@ struct IfxDspKernel {
     int64_t sync_deadline_ns;
     int64_t transmit_until_ns;
     DspClocks clocks;
-    uint16_t comm_status;
     bool vm_running;
     bool comm_transition_pending;
     bool sync_queued;
@@ -62,7 +63,8 @@ void ifx_dsp_kernel_schedule_sync(IfxDspKernel *p);
 
 void ifx_dsp_kernel_request(IfxDspKernel *p, size_t index);
 void ifx_dsp_kernel_set_input(IfxDspKernel *p, size_t index, bool level);
-/* Synchronizes itself: a flag that the DSP has just changed is visible before the DSP runs on. */
-uint16_t ifx_dsp_kernel_get_flags(IfxDspKernel *p);
-void ifx_dsp_kernel_set_flags(IfxDspKernel *p, uint16_t flags);
-void ifx_dsp_kernel_clear_flags(IfxDspKernel *p, uint16_t flags);
+/* Before the MCU reads the flags: a flag that the DSP has just changed is visible before the DSP runs on. */
+void ifx_dsp_kernel_sync_flags_access(IfxDspKernel *p);
+/* The MCU side of the block MCS by its register numbers TEAK_MCS_*; the caller synchronizes before. */
+uint16_t ifx_dsp_kernel_mcs_read(IfxDspKernel *p, uint16_t reg);
+void ifx_dsp_kernel_mcs_write(IfxDspKernel *p, uint16_t reg, uint16_t value);

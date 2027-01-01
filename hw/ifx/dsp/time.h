@@ -37,6 +37,7 @@ struct DspTime {
     int64_t anchor_ns;
     uint32_t clock_hz;
     uint64_t cycles;
+    bool slice_ended;
     void (*stop_core)(void *opaque);
     void *core_opaque;
     /* Where the program accesses a peripheral, for the trace. */
@@ -52,6 +53,9 @@ void dsp_time_set_clock(DspTime *time, int64_t position_ns, uint32_t clock_hz);
 int64_t dsp_time_get_ns(const DspTime *time);
 void dsp_time_advance(DspTime *time, size_t cycles);
 size_t dsp_time_get_cycles_until_event(DspTime *time);
+/* For a change that the MCU must see before the program goes on. */
+void dsp_time_end_slice(DspTime *time);
+bool dsp_time_take_slice_end(DspTime *time);
 void dsp_time_commit(DspTime *time, int64_t until_ns);
 bool dsp_time_is_busy(DspTime *time);
 

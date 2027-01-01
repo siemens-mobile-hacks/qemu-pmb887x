@@ -65,6 +65,11 @@ static int64_t dsp_get_position_ns(IfxDspKernel *p) {
         muldiv64(p->cycle_debt, NANOSECONDS_PER_SECOND, p->clocks.core_hz);
 }
 
+static void dsp_arm_sync_timer(IfxDspKernel *p) {
+    p->sync_deadline_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + DSP_SYNC_PERIOD_NS;
+    timer_mod(p->sync_timer, p->sync_deadline_ns);
+}
+
 static void dsp_sync(IfxDspKernel *p) {
     dsp_account_time(p);
     if (!p->vm_running || p->clocks.core_hz == 0)
@@ -100,6 +105,10 @@ static void dsp_sync(IfxDspKernel *p) {
         bool deferred;
         size_t executed = dsp_core_run(p->core, remaining_cycles, &deferred);
 
+        if (dsp_time_take_slice_end(p->ext->time)) {
+            p->comm_transition_pending = true;
+            dsp_arm_sync_timer(p);
+        }
         if (executed > remaining_cycles) {
             p->cycle_debt += executed - remaining_cycles;
             remaining_cycles = 0;
@@ -118,7 +127,6 @@ static void dsp_sync(IfxDspKernel *p) {
     p->syncing = false;
     dsp_time_commit(p->ext->time, p->transmit_until_ns);
 
-    p->comm_status = dsp_core_get_comm(p->core);
     dsp_update_active_output(p);
     dsp_publish_signals(p);
 }
@@ -153,11 +161,6 @@ void ifx_dsp_kernel_sync_ram_access(IfxDspKernel *p) {
     dsp_account_time(p);
     if (p->pending_cycles != 0)
         ifx_dsp_kernel_sync_access(p);
-}
-
-static void dsp_arm_sync_timer(IfxDspKernel *p) {
-    p->sync_deadline_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + DSP_SYNC_PERIOD_NS;
-    timer_mod(p->sync_timer, p->sync_deadline_ns);
 }
 
 static void dsp_sync_timer(void *opaque) {
@@ -224,25 +227,8 @@ static void dsp_notify_activity(void *opaque) {
     ifx_dsp_kernel_schedule_sync(p);
 }
 
-static void dsp_notify_comm(void *opaque, uint16_t flags, bool set) {
-    IfxDspKernel *p = opaque;
-    DEBUG_LOG(&p->dbg, "comm: flags=%04X set=%u pc=%05X time=%" PRId64 "\n", flags, set,
-        dsp_core_get_pc(p->core), qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
-
-    if (set) {
-        p->comm_status |= flags;
-    } else {
-        p->comm_status &= (uint16_t) ~flags;
-    }
-    p->comm_transition_pending = true;
-    dsp_core_request_reschedule(p->core);
-    if (p->vm_running && p->clocks.core_hz != 0)
-        dsp_arm_sync_timer(p);
-}
-
 static void dsp_reset_internal_state(IfxDspKernel *p) {
     dsp_core_reset(p->core);
-    p->comm_status = 0;
     p->comm_transition_pending = false;
     p->pending_cycles = 0;
     p->cycle_debt = 0;
@@ -295,25 +281,26 @@ static void dsp_handle_gsm_input(void *opaque, int _n, int level) {
     dsp_notify_activity(p);
 }
 
-uint16_t ifx_dsp_kernel_get_flags(IfxDspKernel *p) {
+void ifx_dsp_kernel_sync_flags_access(IfxDspKernel *p) {
     if (!p->comm_transition_pending) {
         ifx_dsp_kernel_sync_access(p);
-        return p->comm_status;
+        return;
     }
 
     p->comm_transition_pending = false;
     ifx_dsp_kernel_schedule_sync(p);
-    return p->comm_status;
 }
 
-void ifx_dsp_kernel_set_flags(IfxDspKernel *p, uint16_t flags) {
-    dsp_core_set_comm(p->core, flags);
-    p->comm_status |= flags;
+uint16_t ifx_dsp_kernel_mcs_read(IfxDspKernel *p, uint16_t reg) {
+    uint64_t value;
+
+    memory_region_dispatch_read(p->mcs, reg * sizeof(uint16_t), &value, MO_LEUW, MEMTXATTRS_UNSPECIFIED);
+    return value;
 }
 
-void ifx_dsp_kernel_clear_flags(IfxDspKernel *p, uint16_t flags) {
-    dsp_core_clear_comm(p->core, flags);
-    p->comm_status &= (uint16_t) ~flags;
+void ifx_dsp_kernel_mcs_write(IfxDspKernel *p, uint16_t reg, uint16_t value) {
+    memory_region_dispatch_write(p->mcs, reg * sizeof(uint16_t), value, MO_LEUW, MEMTXATTRS_UNSPECIFIED);
+    dsp_core_wake(p->core);
 }
 
 static void dsp_init(Object *obj) {
@@ -370,9 +357,11 @@ bool ifx_dsp_kernel_realize(IfxDspKernel *p, Error **errp) {
 
     p->ext = dsp_ext_create(DEVICE(p));
     p->core = dsp_core_create(OBJECT(p), p->cpu, p->config, rom->program_rom, rom->data_rom,
-        p, dsp_notify_activity, dsp_notify_comm, p->ext, &p->dbg, errp);
+        p, dsp_notify_activity, p->ext, &p->dbg, errp);
     if (p->core == NULL)
         return false;
+    p->mcs = sysbus_mmio_get_region(SYS_BUS_DEVICE(object_resolve_path_at(OBJECT(p), "peripherals/MCS")),
+        DSP_MCS_MCU_REGION);
 
     p->sync_timer = timer_new_full(NULL, QEMU_CLOCK_VIRTUAL, SCALE_NS, QEMU_TIMER_ATTR_EXACT, dsp_sync_timer, p);
     p->sync_time_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);

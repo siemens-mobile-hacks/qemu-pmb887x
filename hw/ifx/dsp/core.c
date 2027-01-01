@@ -30,11 +30,9 @@ struct IfxDspCore {
     const uint8_t *data_rom;
     void *device_opaque;
     void (*notify_activity)(void *opaque);
-    void (*notify_comm)(void *opaque, uint16_t flags, bool set);
     TeakCPU *cpu;
     DspTime *time;
     DspBus *bus;
-    DeviceState *mcs;
     uint16_t *data;
     uint16_t *data_banks;
     DspNarrowRam narrow_rams[DSP_MAX_NARROW_RAM_COUNT];
@@ -44,7 +42,6 @@ struct IfxDspCore {
     bool idle;
     bool halted;
     bool core_disabled;
-    bool reschedule;
 };
 
 static uint16_t dsp_core_read_u16(const uint8_t *data) {
@@ -58,16 +55,6 @@ static void dsp_core_load_words(uint16_t *destination, const uint8_t *source, si
 
 void dsp_core_wake(IfxDspCore *core) {
     qatomic_set(&core->idle, false);
-}
-
-static void dsp_core_kick(IfxDspCore *core) {
-    dsp_core_wake(core);
-    qatomic_set(&core->reschedule, true);
-    teak_cpu_request_exit(core->cpu);
-}
-
-void dsp_core_request_reschedule(IfxDspCore *core) {
-    dsp_core_kick(core);
 }
 
 static void dsp_core_map_program_bank(IfxDspCore *core, size_t bank) {
@@ -142,11 +129,6 @@ static void dsp_core_handle_interrupt(void *opaque, int line, int level) {
         dsp_core_wake(core);
         core->notify_activity(core->device_opaque);
     }
-}
-
-void dsp_core_notify_comm(IfxDspCore *core, uint16_t flags, bool set) {
-    core->notify_comm(core->device_opaque, flags, set);
-    dsp_core_kick(core);
 }
 
 static void dsp_core_stop(void *opaque) {
@@ -280,7 +262,6 @@ IfxDspCore *dsp_core_create(
     const uint8_t *data_rom,
     void *device_opaque,
     void (*notify_activity)(void *opaque),
-    void (*notify_comm)(void *opaque, uint16_t flags, bool set),
     IfxDspExt *ext,
     const DebugChannel *dbg,
     Error **errp
@@ -297,7 +278,6 @@ IfxDspCore *dsp_core_create(
     core->time = ext->time;
     core->device_opaque = device_opaque;
     core->notify_activity = notify_activity;
-    core->notify_comm = notify_comm;
     core->data = g_new0(uint16_t, IFX_DSP_ADDRESS_SPACE_WORDS);
     core->data_banks = g_new(uint16_t, config->data_bank_count * data_bank_words);
     for (size_t bank = 0; bank < config->data_bank_count; bank++) {
@@ -343,8 +323,6 @@ IfxDspCore *dsp_core_create(
     qdev_init_gpio_in_named_with_opaque(DEVICE(core->cpu), dsp_core_handle_interrupt, core, "INT",
         DSP_CORE_INTERRUPT_COUNT);
     core->bus = dsp_bus_create(config, parent, core, ext, DEVICE(core->cpu), dbg);
-    core->mcs = dsp_bus_get_device(core->bus, "MCS");
-    g_assert(core->mcs != NULL);
 
     dsp_core_reset(core);
     return core;
@@ -371,7 +349,6 @@ void dsp_core_reset(IfxDspCore *core) {
     dsp_bus_reset(core->bus);
     teak_cpu_reset(core->cpu, config->program_rom_base + DSP_PROGRAM_ROM_ENTRY_OFFSET);
 
-    qatomic_set(&core->reschedule, false);
     qatomic_set(&core->idle, false);
     qatomic_set(&core->core_disabled, false);
     core->halted = false;
@@ -434,7 +411,7 @@ size_t dsp_core_run(IfxDspCore *core, size_t max_cycles, bool *deferred) {
             core->halted = true;
             break;
         }
-        if (qatomic_xchg(&core->reschedule, false))
+        if (core->time->slice_ended)
             break;
     }
 
@@ -524,44 +501,4 @@ void dsp_core_shared_write_bytes(IfxDspCore *core, size_t offset, uint64_t value
         size -= bytes;
         value_shift += bytes * 8;
     }
-}
-
-uint32_t dsp_core_get_pc(const IfxDspCore *core) {
-    return core->cpu->env.state.pc;
-}
-
-uint16_t dsp_core_get_comm(IfxDspCore *core) {
-    return mcs_get_flags(core->mcs);
-}
-
-void dsp_core_set_comm(IfxDspCore *core, uint16_t value) {
-    mcs_set_flags(core->mcs, value);
-
-    dsp_core_wake(core);
-}
-
-void dsp_core_clear_comm(IfxDspCore *core, uint16_t value) {
-    mcs_clear_flags(core->mcs, value);
-
-    dsp_core_wake(core);
-}
-
-uint16_t dsp_core_take_comm_clear(IfxDspCore *core) {
-    return mcs_take_clear(core->mcs);
-}
-
-uint16_t dsp_core_get_mcu_semaphores(IfxDspCore *core) {
-    return mcs_get_mcu_semaphore_status(core->mcs);
-}
-
-void dsp_core_request_mcu_semaphores(IfxDspCore *core, uint16_t value) {
-    mcs_request_mcu_semaphores(core->mcs, value);
-
-    dsp_core_wake(core);
-}
-
-void dsp_core_release_mcu_semaphores(IfxDspCore *core, uint16_t value) {
-    mcs_release_mcu_semaphores(core->mcs, value);
-
-    dsp_core_wake(core);
 }

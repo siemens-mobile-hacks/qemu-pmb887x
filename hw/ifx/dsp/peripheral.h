@@ -8,6 +8,9 @@
 #include "hw/ifx/dsp/config.h"
 #include "hw/ifx/dsp/ext.h"
 
+/* The memory region of the block MCS with the registers of the MCU side, at the offsets of the DSP side. */
+#define DSP_MCS_MCU_REGION  1
+
 typedef struct DspBus DspBus;
 typedef struct IfxDspCore IfxDspCore;
 

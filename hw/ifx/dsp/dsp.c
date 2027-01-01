@@ -11,6 +11,7 @@
 #include "regs.h"
 #include "dsp-kernel.h"
 #include "hw/ifx/dsp/config.h"
+#include "hw/ifx/dsp/peripheral/regs.h"
 #include "hw/ifx/mod.h"
 #include "hw/gsm/iq-bus.h"
 
@@ -147,8 +148,11 @@ static uint64_t dsp_io_read(void *opaque, hwaddr haddr, unsigned size) {
     IfxDsp *p = opaque;
     uint64_t value = 0;
 
-    if (haddr != DSP_COM_STATUS)
+    if (haddr == DSP_COM_STATUS) {
+        ifx_dsp_kernel_sync_flags_access(&p->kernel);
+    } else {
         ifx_dsp_kernel_sync_access(&p->kernel);
+    }
 
     switch (haddr) {
         case DSP_CLC:
@@ -160,7 +164,7 @@ static uint64_t dsp_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case DSP_COM_STATUS:
-            value = ifx_dsp_kernel_get_flags(&p->kernel);
+            value = ifx_dsp_kernel_mcs_read(&p->kernel, TEAK_MCS_CFSTA);
             break;
 
         case DSP_COM_SET:
@@ -170,7 +174,7 @@ static uint64_t dsp_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case DSP_SEM_STATUS:
-            value = dsp_core_get_mcu_semaphores(p->kernel.core);
+            value = ifx_dsp_kernel_mcs_read(&p->kernel, TEAK_MCS_MCU_SEM);
             break;
 
         default:
@@ -192,19 +196,19 @@ static void dsp_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
             break;
 
         case DSP_COM_SET:
-            ifx_dsp_kernel_set_flags(&p->kernel, (value & DSP_COM_SET_FLAGS));
+            ifx_dsp_kernel_mcs_write(&p->kernel, TEAK_MCS_CFSET, (value & DSP_COM_SET_FLAGS));
             break;
 
         case DSP_COM_CLEAR:
-            ifx_dsp_kernel_clear_flags(&p->kernel, (value & DSP_COM_CLEAR_FLAGS));
+            ifx_dsp_kernel_mcs_write(&p->kernel, TEAK_MCS_CFR, (value & DSP_COM_CLEAR_FLAGS));
             break;
 
         case DSP_SEM_SET:
-            dsp_core_request_mcu_semaphores(p->kernel.core, (value & DSP_SEM_SET_FLAGS));
+            ifx_dsp_kernel_mcs_write(&p->kernel, TEAK_MCS_MCU_SEMS, (value & DSP_SEM_SET_FLAGS));
             break;
 
         case DSP_SEM_CLEAR:
-            dsp_core_release_mcu_semaphores(p->kernel.core, (value & DSP_SEM_CLEAR_FLAGS));
+            ifx_dsp_kernel_mcs_write(&p->kernel, TEAK_MCS_MCU_SEMR, (value & DSP_SEM_CLEAR_FLAGS));
             break;
 
         default:

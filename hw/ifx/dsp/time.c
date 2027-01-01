@@ -90,6 +90,18 @@ size_t dsp_time_get_cycles_until_event(DspTime *time) {
     return next_cycles > time->cycles ? next_cycles - time->cycles : 0;
 }
 
+void dsp_time_end_slice(DspTime *time) {
+    time->slice_ended = true;
+    time->stop_core(time->core_opaque);
+}
+
+bool dsp_time_take_slice_end(DspTime *time) {
+    bool slice_ended = time->slice_ended;
+
+    time->slice_ended = false;
+    return slice_ended;
+}
+
 void dsp_time_commit(DspTime *time, int64_t until_ns) {
     notifier_list_notify(&time->commit_notifiers, &until_ns);
 }

@@ -136,9 +136,6 @@ void dsp_core_set_core_disabled(IfxDspCore *core, bool disabled) {
     ((TestHost *) core)->core_disabled = disabled;
 }
 
-void dsp_core_notify_comm(IfxDspCore *_core, uint16_t _flags, bool _set) {
-}
-
 static void test_stop_core(void *_opaque) {
 }
 
@@ -456,30 +453,45 @@ static void test_pads(void) {
     test_bus_destroy(&host, bus);
 }
 
+static MemoryRegion *test_get_mcu_registers(const DspBus *bus) {
+    return sysbus_mmio_get_region(SYS_BUS_DEVICE(dsp_bus_get_device(bus, "MCS")), DSP_MCS_MCU_REGION);
+}
+
+static uint16_t test_mcu_read(const DspBus *bus, uint16_t reg) {
+    MemoryRegion *mr = test_get_mcu_registers(bus);
+    return mr->ops->read(mr->opaque, reg * sizeof(uint16_t), sizeof(uint16_t));
+}
+
+static void test_mcu_write(const DspBus *bus, uint16_t reg, uint16_t value) {
+    MemoryRegion *mr = test_get_mcu_registers(bus);
+    mr->ops->write(mr->opaque, reg * sizeof(uint16_t), value, sizeof(uint16_t));
+}
+
 static void test_mcs(void) {
     TestHost host = {};
     DspBus *bus = test_bus_create(&host);
-    DeviceState *mcs = dsp_bus_get_device(bus, "MCS");
 
     dsp_bus_reset(bus);
-    mcs_set_flags(mcs, 3);
+    test_mcu_write(bus, TEAK_MCS_CFSET, 3);
     g_assert_cmphex(dsp_bus_read(bus, TEST_MCS_BASE), ==, 3);
+    g_assert_false(dsp_time_take_slice_end(host.ext->time));
     dsp_bus_write(bus, TEST_MCS_BASE + 2, 1);
-    g_assert_cmphex(mcs_get_flags(mcs), ==, 2);
-    g_assert_cmphex(mcs_take_clear(mcs), ==, 1);
-    g_assert_cmphex(mcs_take_clear(mcs), ==, 0);
-    mcs_clear_flags(mcs, 2);
-    g_assert_cmphex(mcs_get_flags(mcs), ==, 0);
+    g_assert_cmphex(test_mcu_read(bus, TEAK_MCS_CFSTA), ==, 2);
+    g_assert_true(dsp_time_take_slice_end(host.ext->time));
+    dsp_bus_write(bus, TEST_MCS_BASE + 2, 1);
+    g_assert_false(dsp_time_take_slice_end(host.ext->time));
+    test_mcu_write(bus, TEAK_MCS_CFR, 2);
+    g_assert_cmphex(test_mcu_read(bus, TEAK_MCS_CFSTA), ==, 0);
     g_assert_cmphex(dsp_bus_read(bus, TEST_MCS_BASE + 3), ==, UINT16_MAX);
     dsp_bus_write(bus, TEST_MCS_BASE + 4, 5);
     g_assert_cmphex(dsp_bus_read(bus, TEST_MCS_BASE + 3), ==, 0xFFFA);
     dsp_bus_write(bus, TEST_MCS_BASE + 5, 1);
     g_assert_cmphex(dsp_bus_read(bus, TEST_MCS_BASE + 3), ==, 0xFFFB);
 
-    mcs_request_mcu_semaphores(mcs, 3);
+    test_mcu_write(bus, TEAK_MCS_MCU_SEMS, 3);
     dsp_bus_write(bus, TEST_MCS_BASE + 4, 1);
     dsp_bus_reset(bus);
-    g_assert_cmphex(mcs_get_mcu_semaphore_status(mcs), ==, 0xFFFC);
+    g_assert_cmphex(test_mcu_read(bus, TEAK_MCS_MCU_SEM), ==, 0xFFFC);
     g_assert_cmphex(dsp_bus_read(bus, TEST_MCS_BASE + 3), ==, UINT16_MAX);
     test_bus_destroy(&host, bus);
 }
