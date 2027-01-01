@@ -4,11 +4,13 @@ arm_common_ss.add(when: 'CONFIG_MSM6250_SOC', if_true: [amrnb, files(
   'adsp/adpcm.c',
   'adsp/adsp.c',
   'adsp/firmware-jpeg.c',
+  'adsp/firmware-player.c',
   'adsp/firmware-sampler.c',
   'adsp/firmware-synth.c',
   'adsp/firmware-voice.c',
   'adsp/firmware.c',
   'adsp/regs.c',
+  'adsp/stream-decoder.c',
   'adsp/synth-bank.c',
   'adsp/synth-engine.c',
   'adsp/tone.c',
@@ -53,3 +55,10 @@ arm_common_ss.add(when: 'CONFIG_MSM6250_SOC', if_true: [amrnb, files(
   'uart/regs.c',
   'uart/uart.c',
 )])
+
+if faad2.found()
+  arm_common_ss.add(when: 'CONFIG_MSM6250_SOC', if_true: [faad2, files('adsp/aac-decoder.c')])
+endif
+if mpg123.found()
+  arm_common_ss.add(when: 'CONFIG_MSM6250_SOC', if_true: [mpg123, files('adsp/mp3-decoder.c')])
+endif

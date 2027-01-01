@@ -260,6 +260,10 @@ option('png', type : 'feature', value : 'auto',
        description: 'PNG support with libpng')
 option('amrnb', type : 'feature', value : 'disabled',
        description: 'AMR and EFR speech codecs from opencore-amrnb (Apache-2.0)')
+option('faad2', type : 'feature', value : 'auto',
+       description: 'AAC decoder from FAAD2')
+option('mpg123', type : 'feature', value : 'auto',
+       description: 'MP3 decoder from libmpg123')
 option('gstreamer', type : 'feature', value : 'auto',
        description: 'GStreamer video input backend')
 option('vnc', type : 'feature', value : 'auto',

@@ -1961,6 +1961,14 @@ amrnb = not_found
 if get_option('amrnb').allowed() and have_system
   amrnb = dependency('opencore-amrnb', required: get_option('amrnb'), method: 'pkg-config')
 endif
+faad2 = not_found
+if get_option('faad2').allowed() and have_system
+  faad2 = dependency('faad2', required: get_option('faad2'), method: 'pkg-config')
+endif
+mpg123 = not_found
+if get_option('mpg123').allowed() and have_system
+  mpg123 = dependency('libmpg123', required: get_option('mpg123'), method: 'pkg-config')
+endif
 gstreamer = not_found
 if get_option('gstreamer').allowed() and have_system
   gstreamer_app = dependency('gstreamer-app-1.0', required: get_option('gstreamer'), method: 'pkg-config')
@@ -2519,6 +2527,8 @@ endif
 config_host_data.set('CONFIG_PIXMAN', pixman.found())
 config_host_data.set('CONFIG_PASST', enable_passt)
 config_host_data.set('CONFIG_AMRNB', amrnb.found())
+config_host_data.set('CONFIG_FAAD2', faad2.found())
+config_host_data.set('CONFIG_MPG123', mpg123.found())
 config_host_data.set('CONFIG_SLIRP', slirp.found())
 config_host_data.set('CONFIG_SNAPPY', snappy.found())
 config_host_data.set('CONFIG_SOLARIS', host_os == 'sunos')
@@ -5406,6 +5416,8 @@ summary_info += {'UADK Library support': uadk}
 summary_info += {'qatzip support':    qatzip}
 summary_info += {'NUMA host support': numa}
 summary_info += {'AMR speech codecs': amrnb}
+summary_info += {'AAC decoder':       faad2}
+summary_info += {'MP3 decoder':       mpg123}
 summary_info += {'capstone':          capstone}
 summary_info += {'libpmem support':   libpmem}
 summary_info += {'libdaxctl support': libdaxctl}

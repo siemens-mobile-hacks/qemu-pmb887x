@@ -3,6 +3,14 @@
 
 #include "adsp.h"
 
+/* What the program writes into its state cell. */
+enum AdspState {
+    ADSP_STATE_IDLE = 0,
+    ADSP_STATE_STANDBY = 1,
+    ADSP_STATE_VOCODER = 3,
+    ADSP_STATE_INIT = 0xFFFF,
+};
+
 /*
  * Answers for the programs of the application DSP. The ISA of the DSP is not documented, so the loaded code cannot run.
  * Only known programs get answers.
