@@ -3,41 +3,49 @@
 #include "qemu/atomic.h"
 #include "qemu/bitops.h"
 #include "qemu/bswap.h"
-#include "hw/core/irq.h"
-#include "hw/ifx/dsp/peripheral/internal.h"
+#include "qapi/error.h"
 #include "hw/ifx/dsp/core.h"
 #include "target/teak/cpu.h"
 
 #define DSP_SLICE_CYCLES    4096
 #define DSP_BRANCH_ALWAYS_WORD  0x4180U
 #define DSP_PROGRAM_ROM_ENTRY_OFFSET    2
-#define DSP_MAX_NARROW_RAM_COUNT    2
 #define DSP_CORE_INTERRUPT_COUNT    3
 #define DSP_CORE_PAGE_BITS  2
-#define DSP_WORD_BITS   16
+#define DSP_CORE_EXTERNAL_COUNT 4
+#define DSP_MAX_DATA_SECTION_COUNT  64
 
-typedef struct DspNarrowRam DspNarrowRam;
+typedef struct DspDataSection DspDataSection;
 
-/* A RAM of a peripheral that stores only some bits of a word. */
-struct DspNarrowRam {
-    uint16_t base;
-    uint16_t size;
-    uint16_t stored_bits;
+/* A part of the data space in one region. The RAM pointers start at the base; without one, mr is called. */
+struct DspDataSection {
+    MemoryRegion *mr;
+    hwaddr mr_offset;
+    uint32_t base;
+    uint32_t size;
+    uint16_t *read_ram;
+    uint16_t *write_ram;
 };
 
 struct IfxDspCore {
+    DeviceState parent_obj;
     const IfxDspConfig *config;
     DebugChannel dbg;
-    const uint8_t *data_rom;
-    void *device_opaque;
-    void (*notify_activity)(void *opaque);
-    TeakCPU *cpu;
     DspTime *time;
-    DspBus *bus;
-    uint16_t *data;
-    uint16_t *data_banks;
-    DspNarrowRam narrow_rams[DSP_MAX_NARROW_RAM_COUNT];
-    size_t narrow_ram_count;
+    TeakCPU *cpu;
+    MemoryRegion data_space;
+    AddressSpace data_as;
+    MemoryRegion x_ram;
+    MemoryRegion y_ram;
+    MemoryRegion shared_ram;
+    MemoryRegion data_rom;
+    MemoryRegion data_rom_banks;
+    MemoryRegion data_rom_window;
+    uint16_t *shared_words;
+    MemoryRegion *external[DSP_CORE_EXTERNAL_COUNT];
+    DspDataSection data_sections[DSP_MAX_DATA_SECTION_COUNT];
+    size_t data_section_count;
+    uint8_t data_section_map[IFX_DSP_ADDRESS_SPACE_WORDS];
     uint8_t program_page;
     uint8_t data_page;
     bool idle;
@@ -58,26 +66,21 @@ void dsp_core_wake(IfxDspCore *core) {
     qatomic_set(&core->idle, false);
 }
 
-static const uint16_t *dsp_core_data_bank(const IfxDspCore *core, size_t bank) {
-    const IfxDspConfig *config = core->config;
-    return core->data_banks + bank * config->data_bank_size;
+static DspDataSection *dsp_core_find_data_section(IfxDspCore *core, uint16_t address) {
+    return &core->data_sections[core->data_section_map[address]];
 }
 
-static bool dsp_core_is_data_bank(const IfxDspCore *core, uint16_t address) {
-    const IfxDspConfig *config = core->config;
-    return address >= config->data_bank_base && address - config->data_bank_base < config->data_bank_size;
-}
+static void dsp_core_map_data_pages(IfxDspCore *core, const DspDataSection *section) {
+    uint32_t first = ROUND_UP(section->base, TEAK_DATA_PAGE_WORDS);
+    uint32_t end = ROUND_DOWN(section->base + section->size, TEAK_DATA_PAGE_WORDS);
+    uint32_t offset = first - section->base;
 
-static uint16_t dsp_core_data_bank_read(const IfxDspCore *core, uint16_t address) {
-    const uint16_t *bank = dsp_core_data_bank(core, core->data_page);
-    return bank[address - core->config->data_bank_base];
-}
-
-static void dsp_core_map_data_bank(IfxDspCore *core) {
-    const IfxDspConfig *config = core->config;
-
-    teak_cpu_map_data_read(core->cpu, config->data_bank_base, config->data_bank_size,
-        dsp_core_data_bank(core, core->data_page));
+    if (first >= end || core->cpu->env.memory.wait_cycles[section->base / TEAK_WAIT_PAGE_WORDS] != 0)
+        return;
+    if (section->read_ram != NULL)
+        teak_cpu_map_data_read(core->cpu, first, end - first, section->read_ram + offset);
+    if (section->write_ram != NULL)
+        teak_cpu_map_data_write(core->cpu, first, end - first, section->write_ram + offset);
 }
 
 static void dsp_core_handle_program_page(void *opaque, int bit, int level) {
@@ -90,15 +93,22 @@ static void dsp_core_handle_program_page(void *opaque, int bit, int level) {
     teak_cpu_set_program_bank(core->cpu, page);
 }
 
+/* The bank changes too often to rebuild the memory map, so the section gets the words of the new one. */
 static void dsp_core_handle_data_page(void *opaque, int bit, int level) {
     IfxDspCore *core = opaque;
+    const IfxDspConfig *config = core->config;
     uint8_t page = deposit32(core->data_page, bit, 1, level != 0);
 
     if (page == core->data_page)
         return;
-    g_assert(page < core->config->data_bank_count);
+    g_assert(page < config->data_bank_count);
     core->data_page = page;
-    dsp_core_map_data_bank(core);
+
+    DspDataSection *section = dsp_core_find_data_section(core, config->data_bank_base);
+    uint16_t *banks = memory_region_get_ram_ptr(&core->data_rom_banks);
+
+    section->read_ram = banks + page * config->data_bank_size;
+    dsp_core_map_data_pages(core, section);
 }
 
 static void dsp_core_handle_disable(void *opaque, int _n, int level) {
@@ -113,11 +123,9 @@ static void dsp_core_handle_disable(void *opaque, int _n, int level) {
 static void dsp_core_handle_interrupt(void *opaque, int line, int level) {
     IfxDspCore *core = opaque;
 
-    teak_cpu_set_interrupt_lines(core->cpu, deposit32(core->cpu->env.state.interrupt_lines, line, 1, level));
-    if (level) {
+    teak_cpu_set_interrupt_lines(core->cpu, deposit32(core->cpu->env.state.interrupt_lines, line, 1, level != 0));
+    if (level)
         dsp_core_wake(core);
-        core->notify_activity(core->device_opaque);
-    }
 }
 
 static void dsp_core_stop(void *opaque) {
@@ -125,84 +133,56 @@ static void dsp_core_stop(void *opaque) {
     teak_cpu_request_exit(core->cpu);
 }
 
-static bool dsp_core_is_mmio(const IfxDspCore *core, uint16_t address) {
-    return address >= core->config->mmio_base && address - core->config->mmio_base < core->config->mmio_size;
-}
-
 static void dsp_core_advance_cycles(void *opaque, size_t cycles) {
     IfxDspCore *core = opaque;
     dsp_time_advance(core->time, cycles);
 }
 
-static uint16_t dsp_core_data_read(void *opaque, uint32_t address) {
-    IfxDspCore *core = opaque;
-    uint16_t data_address = (uint16_t) address;
+/* Programs poll registers, and the common dispatcher is measurably slower than a direct call. */
+static uint16_t dsp_core_region_read(MemoryRegion *mr, hwaddr offset) {
+    return mr->ops->read(mr->opaque, offset, sizeof(uint16_t));
+}
 
-    if (dsp_core_is_mmio(core, data_address))
-        return dsp_bus_read(core->bus, data_address);
-    if (dsp_core_is_data_bank(core, data_address))
-        return dsp_core_data_bank_read(core, data_address);
-    if (data_address >= core->config->shared_base)
-        return qatomic_read(&core->data[data_address]);
-    return core->data[data_address];
+static void dsp_core_region_write(MemoryRegion *mr, hwaddr offset, uint16_t value) {
+    mr->ops->write(mr->opaque, offset, value, sizeof(uint16_t));
+}
+
+static uint16_t dsp_core_data_read(void *opaque, uint32_t address) {
+    const DspDataSection *section = dsp_core_find_data_section(opaque, address);
+    uint32_t offset = (uint16_t) address - section->base;
+
+    if (section->read_ram != NULL)
+        return qatomic_read(&section->read_ram[offset]);
+    return dsp_core_region_read(section->mr, section->mr_offset + offset * sizeof(uint16_t));
 }
 
 static void dsp_core_data_write(void *opaque, uint32_t address, uint16_t value) {
     IfxDspCore *core = opaque;
-    uint16_t data_address = (uint16_t) address;
+    const DspDataSection *section = dsp_core_find_data_section(core, address);
+    uint32_t offset = (uint16_t) address - section->base;
 
-    if (dsp_core_is_mmio(core, data_address)) {
-        dsp_bus_write(core->bus, data_address, value);
+    if (memory_region_is_rom(section->mr))
+        return;
+    if (section->write_ram == NULL) {
+        dsp_core_region_write(section->mr, section->mr_offset + offset * sizeof(uint16_t), value);
         return;
     }
-    for (size_t i = 0; i < core->narrow_ram_count; i++) {
-        const DspNarrowRam *ram = &core->narrow_rams[i];
-
-        if ((uint16_t) (data_address - ram->base) < ram->size)
-            value &= ram->stored_bits;
-    }
-    if (data_address >= core->config->shared_base) {
-        uint16_t offset = data_address - core->config->shared_base;
-        qatomic_set(&core->data[data_address], value);
-        DEBUG_LOG(&core->dbg, "shared write: address=%04X offset=%04X value=%04X pc=%05X\n", data_address,
-            offset, value, core->cpu->env.state.trace_pc);
-        return;
-    }
-
-    if (data_address < core->config->data_rom_base)
-        core->data[data_address] = value;
-}
-
-uint16_t dsp_core_ram_read(IfxDspCore *core, uint16_t address) {
-    if (dsp_core_is_data_bank(core, address))
-        return dsp_core_data_bank_read(core, address);
-    return qatomic_read(&core->data[address]);
-}
-
-void dsp_core_ram_write(IfxDspCore *core, uint16_t address, uint16_t value) {
-    qatomic_set(&core->data[address], value);
+    qatomic_set(&section->write_ram[offset], value);
+    if (section->mr == &core->shared_ram)
+        DEBUG_LOG(&core->dbg, "shared write: address=%04X offset=%04X value=%04X pc=%05X\n", (uint16_t) address, offset,
+            value, core->cpu->env.state.trace_pc);
 }
 
 static uint16_t dsp_core_external_read(void *opaque, uint32_t index) {
     IfxDspCore *core = opaque;
-    return dsp_bus_external_read(core->bus, index);
+    return core->external[index] != NULL ? dsp_core_region_read(core->external[index], 0) : 0;
 }
 
 static void dsp_core_external_write(void *opaque, uint32_t index, uint16_t value) {
     IfxDspCore *core = opaque;
-    dsp_bus_external_write(core->bus, index, value);
-}
 
-static void dsp_core_map_data(IfxDspCore *core) {
-    const IfxDspConfig *config = core->config;
-    uint32_t high_base = config->mmio_base + config->mmio_size;
-    uint32_t high_words = IFX_DSP_ADDRESS_SPACE_WORDS - high_base;
-
-    teak_cpu_map_data_read(core->cpu, 0, config->shared_base, core->data);
-    teak_cpu_map_data_read(core->cpu, high_base, high_words, core->data + high_base);
-    dsp_core_map_data_bank(core);
-    teak_cpu_map_data_write(core->cpu, 0, config->data_rom_base, core->data);
-    teak_cpu_map_data_write(core->cpu, high_base, high_words, core->data + high_base);
+    if (core->external[index] != NULL)
+        dsp_core_region_write(core->external[index], 0, value);
 }
 
 static void dsp_core_load_program(IfxDspCore *core, const uint8_t *program_rom) {
@@ -227,20 +207,95 @@ static void dsp_core_set_wait_cycles(TeakMemory *memory, const IfxDspConfig *con
     }
 }
 
-static void dsp_core_find_narrow_rams(IfxDspCore *core) {
+static void dsp_core_init_ram(IfxDspCore *core, MemoryRegion *mr, const char *name, uint32_t base, uint32_t words) {
+    memory_region_init_ram(mr, OBJECT(core), name, words * sizeof(uint16_t), &error_abort);
+    memory_region_add_subregion(&core->data_space, base * sizeof(uint16_t), mr);
+}
+
+static void dsp_core_init_rom(
+    IfxDspCore *core,
+    MemoryRegion *mr,
+    const char *name,
+    const uint8_t *words,
+    size_t word_count
+) {
+    memory_region_init_rom(mr, OBJECT(core), name, word_count * sizeof(uint16_t), &error_abort);
+    dsp_core_load_words(memory_region_get_ram_ptr(mr), words, word_count);
+}
+
+static void dsp_core_init_data_rom(IfxDspCore *core, const uint8_t *data_rom) {
+    const IfxDspConfig *config = core->config;
+    size_t fixed_words = config->data_bank_base - config->data_rom_base;
+
+    if (fixed_words != 0) {
+        dsp_core_init_rom(core, &core->data_rom, "ifx-dsp-data-rom", data_rom, fixed_words);
+        memory_region_add_subregion(&core->data_space, config->data_rom_base * sizeof(uint16_t), &core->data_rom);
+    }
+    dsp_core_init_rom(core, &core->data_rom_banks, "ifx-dsp-data-rom-banks", data_rom + fixed_words * sizeof(uint16_t),
+        config->data_bank_count * config->data_bank_size);
+    memory_region_init_alias(&core->data_rom_window, OBJECT(core), "ifx-dsp-data-rom-window", &core->data_rom_banks, 0,
+        config->data_bank_size * sizeof(uint16_t));
+    memory_region_add_subregion(&core->data_space, config->data_bank_base * sizeof(uint16_t),
+        &core->data_rom_window);
+}
+
+static void dsp_core_init_data_space(IfxDspCore *core, const uint8_t *data_rom) {
     const IfxDspConfig *config = core->config;
 
-    for (size_t i = 0; i < config->peripheral_count; i++) {
-        const IfxDspPeripheralConfig *peripheral = &config->peripherals[i];
+    memory_region_init(&core->data_space, OBJECT(core), "ifx-dsp-data",
+        IFX_DSP_ADDRESS_SPACE_WORDS * sizeof(uint16_t));
+    address_space_init(&core->data_as, &core->data_space, "ifx-dsp-data");
+    dsp_core_init_ram(core, &core->x_ram, "ifx-dsp-x-ram", 0, config->x_ram_size);
+    dsp_core_init_ram(core, &core->shared_ram, "ifx-dsp-shared-ram", config->shared_base, config->shared_size);
+    dsp_core_init_ram(core, &core->y_ram, "ifx-dsp-y-ram", config->y_space_base,
+        IFX_DSP_ADDRESS_SPACE_WORDS - config->y_space_base);
+    dsp_core_init_data_rom(core, data_rom);
+    core->shared_words = memory_region_get_ram_ptr(&core->shared_ram);
+}
 
-        if (peripheral->ram_size == 0 || peripheral->ram_bits == DSP_WORD_BITS)
-            continue;
-        g_assert(core->narrow_ram_count < ARRAY_SIZE(core->narrow_rams));
-        core->narrow_rams[core->narrow_ram_count++] = (DspNarrowRam) {
-            .base = peripheral->ram_base,
-            .size = peripheral->ram_size,
-            .stored_bits = MAKE_64BIT_MASK(0, peripheral->ram_bits),
-        };
+void dsp_core_map_region(IfxDspCore *core, uint16_t base, MemoryRegion *mr, int priority) {
+    memory_region_add_subregion_overlap(&core->data_space, base * sizeof(uint16_t), mr, priority);
+}
+
+void dsp_core_map_external(IfxDspCore *core, size_t index, MemoryRegion *mr) {
+    g_assert(index < ARRAY_SIZE(core->external));
+    core->external[index] = mr;
+}
+
+static void dsp_core_add_data_section(IfxDspCore *core, uint32_t base, const MemoryRegionSection *region) {
+    MemoryRegion *mr = region->mr;
+    bool is_ram = memory_region_is_ram(mr);
+    DspDataSection section = {
+        .mr = mr,
+        .mr_offset = region->offset_within_region,
+        .base = base,
+        .size = int128_get64(region->size) / sizeof(uint16_t),
+    };
+
+    g_assert(core->data_section_count < ARRAY_SIZE(core->data_sections));
+    if (is_ram || memory_region_is_romd(mr)) {
+        uint16_t *ram = memory_region_get_ram_ptr(mr) + region->offset_within_region;
+
+        section.read_ram = ram;
+        section.write_ram = is_ram && !memory_region_is_rom(mr) ? ram : NULL;
+    }
+    memset(&core->data_section_map[base], core->data_section_count, section.size);
+    core->data_sections[core->data_section_count++] = section;
+    dsp_core_map_data_pages(core, &section);
+}
+
+void dsp_core_finish_map(IfxDspCore *core) {
+    uint32_t base = 0;
+
+    while (base < IFX_DSP_ADDRESS_SPACE_WORDS) {
+        uint32_t words = IFX_DSP_ADDRESS_SPACE_WORDS - base;
+        MemoryRegionSection region =
+            memory_region_find(&core->data_space, base * sizeof(uint16_t), words * sizeof(uint16_t));
+
+        g_assert(region.mr != NULL && region.offset_within_address_space == base * sizeof(uint16_t));
+        dsp_core_add_data_section(core, base, &region);
+        base += int128_get64(region.size) / sizeof(uint16_t);
+        memory_region_unref(region.mr);
     }
 }
 
@@ -248,36 +303,13 @@ IfxDspCore *dsp_core_create(
     Object *parent,
     CPUState *runner,
     const IfxDspConfig *config,
-    const uint8_t *program_rom,
-    const uint8_t *data_rom,
-    void *device_opaque,
-    void (*notify_activity)(void *opaque),
-    IfxDspExt *ext,
+    const IfxDspRom *rom,
+    DspTime *time,
     const DebugChannel *dbg,
     Error **errp
 ) {
-    IfxDspCore *core;
-    TeakMemory memory;
-    size_t fixed_data_words = config->data_bank_base - config->data_rom_base;
-    size_t data_bank_words = config->data_bank_size;
-
-    core = g_new0(IfxDspCore, 1);
-    debug_channel_init_child(&core->dbg, dbg, "TCG");
-    core->config = config;
-    core->data_rom = data_rom;
-    core->time = ext->time;
-    core->device_opaque = device_opaque;
-    core->notify_activity = notify_activity;
-    core->data = g_new0(uint16_t, IFX_DSP_ADDRESS_SPACE_WORDS);
-    core->data_banks = g_new(uint16_t, config->data_bank_count * data_bank_words);
-    for (size_t bank = 0; bank < config->data_bank_count; bank++) {
-        const uint8_t *bank_data = data_rom + (fixed_data_words + bank * data_bank_words) * sizeof(uint16_t);
-
-        dsp_core_load_words(core->data_banks + bank * data_bank_words, bank_data, data_bank_words);
-    }
-    dsp_core_find_narrow_rams(core);
-
-    memory = (TeakMemory) {
+    IfxDspCore *core = IFX_DSP_CORE(qdev_new(TYPE_IFX_DSP_CORE));
+    TeakMemory memory = {
         .program_rom_base = config->program_rom_base,
         .program_bank_base = config->program_bank_base,
         .program_bank_count = config->program_bank_count,
@@ -297,51 +329,37 @@ IfxDspCore *dsp_core_create(
         .cycle_sensitive_size = config->mmio_size,
         .y_space_base = config->y_space_base,
     };
-    dsp_core_set_wait_cycles(&memory, config);
 
-    core->cpu = teak_cpu_create(parent, runner, &memory, errp);
+    object_property_add_child(parent, "core", OBJECT(core));
+    object_unref(OBJECT(core));
+    dsp_core_set_wait_cycles(&memory, config);
+    core->config = config;
+    core->time = time;
+    core->cpu = teak_cpu_create(OBJECT(core), runner, &memory, errp);
     if (core->cpu == NULL) {
-        dsp_core_destroy(core);
+        object_unparent(OBJECT(core));
         return NULL;
     }
-    dsp_time_attach_core(core->time, dsp_core_stop, core, &core->cpu->env.state.trace_pc);
-    dsp_core_load_program(core, program_rom);
-    dsp_core_map_data(core);
 
-    qdev_init_gpio_in_named_with_opaque(DEVICE(core->cpu), dsp_core_handle_interrupt, core, "INT",
-        DSP_CORE_INTERRUPT_COUNT);
-    qdev_init_gpio_in_named_with_opaque(DEVICE(core->cpu), dsp_core_handle_disable, core, "DISABLE", 1);
-    qdev_init_gpio_in_named_with_opaque(DEVICE(core->cpu), dsp_core_handle_program_page, core, "PROGRAM_PAGE",
-        DSP_CORE_PAGE_BITS);
-    qdev_init_gpio_in_named_with_opaque(DEVICE(core->cpu), dsp_core_handle_data_page, core, "DATA_PAGE",
-        DSP_CORE_PAGE_BITS);
-    core->bus = dsp_bus_create(config, parent, core, ext, DEVICE(core->cpu), dbg);
-
-    dsp_core_reset(core);
+    debug_channel_init_child(&core->dbg, dbg, "TCG");
+    dsp_core_load_program(core, rom->program_rom);
+    dsp_core_init_data_space(core, rom->data_rom);
+    dsp_time_attach_core(time, dsp_core_stop, core, &core->cpu->env.state.trace_pc);
+    qdev_realize(DEVICE(core), NULL, &error_abort);
     return core;
 }
 
-void dsp_core_destroy(IfxDspCore *core) {
-    if (core == NULL)
-        return;
+static void dsp_core_unrealize(DeviceState *dev) {
+    IfxDspCore *core = IFX_DSP_CORE(dev);
 
-    if (core->bus != NULL)
-        dsp_bus_destroy(core->bus);
-    g_free(core->data_banks);
-    g_free(core->data);
+    address_space_destroy(&core->data_as);
     debug_channel_cleanup(&core->dbg);
-    g_free(core);
 }
 
-void dsp_core_reset(IfxDspCore *core) {
-    const IfxDspConfig *config = core->config;
-    size_t data_fixed_words = config->data_bank_base - config->data_rom_base;
+static void dsp_core_reset(DeviceState *dev) {
+    IfxDspCore *core = IFX_DSP_CORE(dev);
 
-    dsp_core_load_words(core->data + config->data_rom_base, core->data_rom, data_fixed_words);
-
-    dsp_bus_reset(core->bus);
-    teak_cpu_reset(core->cpu, config->program_rom_base + DSP_PROGRAM_ROM_ENTRY_OFFSET);
-
+    teak_cpu_reset(core->cpu, core->config->program_rom_base + DSP_PROGRAM_ROM_ENTRY_OFFSET);
     qatomic_set(&core->idle, false);
     qatomic_set(&core->core_disabled, false);
     core->halted = false;
@@ -436,12 +454,7 @@ bool dsp_core_is_idle(const IfxDspCore *core) {
 
 uint16_t dsp_core_shared_read(IfxDspCore *core, uint16_t offset) {
     g_assert(offset < core->config->shared_size);
-    return qatomic_read(&core->data[core->config->shared_base + offset]);
-}
-
-void dsp_core_shared_write(IfxDspCore *core, uint16_t offset, uint16_t value) {
-    g_assert(offset < core->config->shared_size);
-    qatomic_set(&core->data[core->config->shared_base + offset], value);
+    return qatomic_read(&core->shared_words[offset]);
 }
 
 uint64_t dsp_core_shared_read_bytes(IfxDspCore *core, size_t offset, size_t size) {
@@ -480,7 +493,7 @@ void dsp_core_shared_write_bytes(IfxDspCore *core, size_t offset, uint64_t value
         uint16_t field_mask = bytes == sizeof(uint16_t) ? UINT16_MAX : UINT8_MAX;
         uint16_t mask = (field_mask << (byte_offset * 8));
         uint16_t field = (((uint16_t) (value >> value_shift) << (byte_offset * 8)) & mask);
-        uint16_t *word = &core->data[core->config->shared_base + word_offset];
+        uint16_t *word = &core->shared_words[word_offset];
         uint16_t previous;
         uint16_t updated;
 
@@ -495,3 +508,31 @@ void dsp_core_shared_write_bytes(IfxDspCore *core, size_t offset, uint64_t value
         value_shift += bytes * 8;
     }
 }
+
+static void dsp_core_init(Object *obj) {
+    qdev_init_gpio_in_named(DEVICE(obj), dsp_core_handle_interrupt, "INT", DSP_CORE_INTERRUPT_COUNT);
+    qdev_init_gpio_in_named(DEVICE(obj), dsp_core_handle_disable, "DISABLE", 1);
+    qdev_init_gpio_in_named(DEVICE(obj), dsp_core_handle_program_page, "PROGRAM_PAGE", DSP_CORE_PAGE_BITS);
+    qdev_init_gpio_in_named(DEVICE(obj), dsp_core_handle_data_page, "DATA_PAGE", DSP_CORE_PAGE_BITS);
+}
+
+static void dsp_core_class_init(ObjectClass *klass, const void *_data) {
+    DeviceClass *dc = DEVICE_CLASS(klass);
+
+    dc->unrealize = dsp_core_unrealize;
+    dc->user_creatable = false;
+    device_class_set_legacy_reset(dc, dsp_core_reset);
+}
+
+static const TypeInfo dsp_core_info = {
+    .name = TYPE_IFX_DSP_CORE,
+    .parent = TYPE_DEVICE,
+    .instance_size = sizeof(IfxDspCore),
+    .instance_init = dsp_core_init,
+    .class_init = dsp_core_class_init,
+};
+
+static void dsp_core_register_types(void) {
+    type_register_static(&dsp_core_info);
+}
+type_init(dsp_core_register_types)

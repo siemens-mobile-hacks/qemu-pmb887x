@@ -22,7 +22,7 @@ struct IfxDspPeripheralConfig {
     const char *name;
     const char *type;
     uint16_t base;
-    uint16_t size;
+    uint32_t size;
     uint16_t ram_base;
     uint16_t ram_size;
     uint8_t ram_bits;
@@ -52,6 +52,7 @@ struct IfxDspConfig {
     uint16_t data_bank_base;
     uint16_t data_bank_size;
     size_t data_bank_count;
+    uint32_t x_ram_size;
     uint16_t shared_base;
     uint16_t shared_size;
     uint16_t y_space_base;

@@ -134,13 +134,13 @@ static IQSample baseband_filter_output(IfxDspBaseband *p, size_t half_length) {
     size_t window_start = p->filter_position + BASEBAND_FILTER_MAX_TAPS - taps;
     const int16_t *window_i = &p->filter_history_i[window_start];
     const int16_t *window_q = &p->filter_history_q[window_start];
-    uint16_t coefficient_base = p->peripheral.config->ram_base + BASEBAND_RING_WORDS;
+    const uint16_t *coefficients = &p->peripheral.ram[BASEBAND_RING_WORDS];
     int64_t accumulator_i = 0;
     int64_t accumulator_q = 0;
 
     for (size_t tap = 0; tap <= half_length; tap++) {
         size_t mirror_tap = taps - tap - 1U;
-        int16_t coefficient = dsp_core_ram_read(p->peripheral.core, coefficient_base + tap);
+        int16_t coefficient = coefficients[tap];
         int pair_i = window_i[tap];
         int pair_q = window_q[tap];
 
@@ -209,7 +209,7 @@ static void baseband_store_word(IfxDspBaseband *p) {
 
     uint16_t word = is_q ? p->filter_sample.q : p->filter_sample.i;
 
-    dsp_core_ram_write(p->peripheral.core, p->peripheral.config->ram_base + p->write_pointer, word);
+    p->peripheral.ram[p->write_pointer] = word;
     p->next_word++;
     p->write_pointer = (p->write_pointer + 1U) % BASEBAND_RING_WORDS;
     if (p->write_pointer == p->interrupt_pointer)
@@ -453,7 +453,6 @@ static const Property baseband_properties[] = {
 
 static void baseband_reset(DeviceState *dev) {
     IfxDspBaseband *p = IFX_DSP_BASEBAND(dev);
-    const IfxDspPeripheralConfig *config = p->peripheral.config;
 
     p->control = BASEBAND_CTRL_RESET;
     p->interrupt_pointer = 0;
@@ -465,8 +464,7 @@ static void baseband_reset(DeviceState *dev) {
     p->base_power = 0;
     p->adjacent_power = 0;
     p->iq_imbalance = 0;
-    for (size_t i = 0; i < MIN(config->ram_size, BASEBAND_RING_WORDS); i++)
-        dsp_core_ram_write(p->peripheral.core, config->ram_base + i, 0);
+    memset(p->peripheral.ram, 0, BASEBAND_RING_WORDS * sizeof(uint16_t));
 
     /* The signals keep their levels, so an open window goes on with a new sample grid. */
     baseband_update_state(p);

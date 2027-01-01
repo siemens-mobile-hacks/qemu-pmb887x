@@ -33,7 +33,11 @@
 #define TEST_CORE_INTERRUPT_COUNT   3
 #define TEST_PAGE_LINE_COUNT    4
 #define TEST_AFE_DAC_RING_OFFSET    0x40
-#define TEST_I2S_RX_RAM_BASE    (TEAK_I2S_RWADDR_RDADDR + 1U)
+#define TEST_AFE_RAM_BASE   0x2000
+#define TEST_I2S_RAM_BASE   0x2100
+#define TEST_I2S_RX_RAM_BASE    (TEST_I2S_RAM_BASE + TEAK_I2S_RWADDR_RDADDR + 1U)
+#define TEST_MODULATOR_RAM_BASE 0x2200
+#define TEST_MAX_REGION_COUNT   16
 
 typedef struct TestAudioLine {
     AudioLineFormat format;
@@ -41,6 +45,13 @@ typedef struct TestAudioLine {
     size_t frame_count;
     int16_t last_sample;
 } TestAudioLine;
+
+/* A region that the peripherals mapped into the data space of the core. */
+typedef struct TestRegion {
+    uint32_t base;
+    int priority;
+    MemoryRegion *mr;
+} TestRegion;
 
 typedef struct TestHost TestHost;
 
@@ -107,15 +118,15 @@ struct TestHost {
     DeviceState *dsp;
     DeviceState *core;
     IfxDspExt *ext;
-    DspBus *bus;
+    const IfxDspConfig *config;
+    Object *peripherals;
+    TestRegion regions[TEST_MAX_REGION_COUNT];
+    size_t region_count;
     uint8_t core_lines;
     uint16_t page;
     size_t disable_count;
-    uint16_t data[128];
     uint32_t i2s_sample_rate_hz;
     unsigned i2s_channels;
-    size_t data_read_count;
-    uint16_t data_read_address;
     size_t i2s_configure_count;
     bool i2s_transmit;
     int16_t i2s_output[2];
@@ -128,24 +139,22 @@ struct TestHost {
 DEBUG_CHANNEL_INFO(test_dsp_info, .name = "dsp")
 
 static DebugChannel test_dsp_dbg;
+static TestHost *test_host;
 static const uint32_t test_core_pc;
 
 static void test_stop_core(void *_opaque) {
 }
 
-uint16_t dsp_core_ram_read(IfxDspCore *core, uint16_t address) {
-    TestHost *host = (TestHost *) core;
-
-    host->data_read_count++;
-    host->data_read_address = address;
-    return address < ARRAY_SIZE(host->data) ? host->data[address] : 0;
+void dsp_core_map_region(IfxDspCore *_core, uint16_t base, MemoryRegion *mr, int priority) {
+    g_assert_cmpuint(test_host->region_count, <, ARRAY_SIZE(test_host->regions));
+    test_host->regions[test_host->region_count++] = (TestRegion) { base, priority, mr };
 }
 
-void dsp_core_ram_write(IfxDspCore *core, uint16_t address, uint16_t value) {
-    TestHost *host = (TestHost *) core;
+void dsp_core_map_external(IfxDspCore *_core, size_t _index, MemoryRegion *_mr) {
+    g_assert_not_reached();
+}
 
-    if (address < ARRAY_SIZE(host->data))
-        host->data[address] = value;
+void dsp_core_finish_map(IfxDspCore *_core) {
 }
 
 uint32_t ssi_transfer(SSIBus *_bus, uint32_t _value) {
@@ -179,49 +188,33 @@ void memory_region_init_io(
     mr->opaque = opaque;
 }
 
+bool memory_region_init_ram(MemoryRegion *mr, Object *owner, const char *name, uint64_t size, Error **_errp) {
+    memory_region_init(mr, owner, name, size);
+    mr->ram_block = g_malloc0(size);
+    return true;
+}
+
+bool memory_region_init_rom_device(
+    MemoryRegion *mr,
+    Object *owner,
+    const MemoryRegionOps *ops,
+    void *opaque,
+    const char *name,
+    uint64_t size,
+    Error **errp
+) {
+    memory_region_init_ram(mr, owner, name, size, errp);
+    mr->ops = ops;
+    mr->opaque = opaque;
+    return true;
+}
+
+void *memory_region_get_ram_ptr(const MemoryRegion *mr) {
+    return mr->ram_block;
+}
+
 uint64_t memory_region_size(const MemoryRegion *mr) {
     return int128_get64(mr->size);
-}
-
-void memory_region_add_subregion_overlap(MemoryRegion *mr, hwaddr offset, MemoryRegion *subregion, int priority) {
-    subregion->addr = offset;
-    subregion->priority = priority;
-    QTAILQ_INSERT_TAIL(&mr->subregions, subregion, subregions_link);
-}
-
-void memory_region_add_subregion(MemoryRegion *mr, hwaddr offset, MemoryRegion *subregion) {
-    memory_region_add_subregion_overlap(mr, offset, subregion, 0);
-}
-
-void memory_region_del_subregion(MemoryRegion *mr, MemoryRegion *subregion) {
-    QTAILQ_REMOVE(&mr->subregions, subregion, subregions_link);
-}
-
-MemoryRegionSection memory_region_find(MemoryRegion *mr, hwaddr addr, uint64_t size) {
-    MemoryRegion *found = NULL;
-    MemoryRegion *subregion;
-
-    QTAILQ_FOREACH(subregion, &mr->subregions, subregions_link) {
-        if (addr < subregion->addr || addr + size > subregion->addr + memory_region_size(subregion))
-            continue;
-        if (found == NULL || subregion->priority > found->priority)
-            found = subregion;
-    }
-    g_assert_nonnull(found);
-    return (MemoryRegionSection) { .mr = found, .offset_within_region = addr - found->addr };
-}
-
-bool memory_region_access_valid(MemoryRegion *mr, hwaddr _addr, unsigned size, bool _is_write, MemTxAttrs _attrs) {
-    return size >= mr->ops->valid.min_access_size && size <= mr->ops->valid.max_access_size;
-}
-
-void memory_region_unref(MemoryRegion *_mr) {
-}
-
-void address_space_init(AddressSpace *_as, MemoryRegion *_root, const char *_name) {
-}
-
-void address_space_destroy(AddressSpace *_as) {
 }
 
 MemoryRegion *get_system_memory(void) {
@@ -300,9 +293,9 @@ static void test_dsp_create(TestHost *host) {
         { "INT", "ifx-dsp-int", TEST_INTERRUPT_BASE, 0x16 },
         { "MCS", "ifx-dsp-mcs", TEST_MCS_BASE, 0x06 },
         { "DSP", "ifx-dsp-control", TEST_DSP_BASE, 0x09 },
-        { "MOD", "ifx-dsp-modulator", TEST_MODULATOR_BASE, 0x0B },
-        { .name = "AFE", .type = "ifx-dsp-afe", .base = TEST_AFE_BASE, .size = 0x10, .version = 2 },
-        { "I2S1", "ifx-dsp-i2s", TEST_I2S_BASE, 0x0B },
+        { "MOD", "ifx-dsp-modulator", TEST_MODULATOR_BASE, 0x0B, TEST_MODULATOR_RAM_BASE, 0x200, 4 },
+        { "AFE", "ifx-dsp-afe", TEST_AFE_BASE, 0x10, TEST_AFE_RAM_BASE, 0x80, 16, .version = 2 },
+        { "I2S1", "ifx-dsp-i2s", TEST_I2S_BASE, 0x0B, TEST_I2S_RAM_BASE, 0x80, 16 },
         { "I2S3", "ifx-dsp-i2s-tx", TEST_I2S_TX_BASE, 0x0B },
         { "TMR1", "ifx-dsp-timer1", TEST_TIMER1_BASE, 0x04 },
         { "TMR2", "ifx-dsp-timer2", TEST_TIMER2_BASE, 0x03 },
@@ -350,8 +343,6 @@ static void test_dsp_create(TestHost *host) {
     };
     static const IfxDspConfig config = {
         .hardware_version = IFX_DSP_HW_VERSION_E101,
-        .mmio_base = TEST_INTERRUPT_BASE,
-        .mmio_size = 0x100,
         .peripherals = peripherals,
         .peripheral_count = ARRAY_SIZE(peripherals),
         .wires = wires,
@@ -378,23 +369,58 @@ static void test_dsp_create(TestHost *host) {
     host->ext = dsp_ext_create(host->dsp);
     dsp_time_attach_core(host->ext->time, test_stop_core, NULL, &test_core_pc);
 
-    host->bus = dsp_bus_create(&config, OBJECT(host->dsp), (IfxDspCore *) host, host->ext, host->core, &test_dsp_dbg);
+    test_host = host;
+    host->config = &config;
+    host->peripherals = dsp_peripherals_create(OBJECT(host->dsp), &config, host->ext, (IfxDspCore *) host->core,
+        &test_dsp_dbg);
+}
+
+static MemoryRegion *test_find_region(const TestHost *host, uint16_t address, hwaddr *offset) {
+    const TestRegion *found = NULL;
+
+    for (size_t i = 0; i < host->region_count; i++) {
+        const TestRegion *region = &host->regions[i];
+        uint32_t words = memory_region_size(region->mr) / sizeof(uint16_t);
+
+        if (address < region->base || address - region->base >= words)
+            continue;
+        if (found == NULL || region->priority > found->priority)
+            found = region;
+    }
+    g_assert_nonnull(found);
+    *offset = (address - found->base) * sizeof(uint16_t);
+    return found->mr;
 }
 
 static uint16_t test_read(const TestHost *host, uint16_t address) {
-    return dsp_bus_read(host->bus, address);
+    hwaddr offset;
+    MemoryRegion *mr = test_find_region(host, address, &offset);
+
+    if (mr->ops == NULL)
+        return ((uint16_t *) mr->ram_block)[offset / sizeof(uint16_t)];
+    return mr->ops->read(mr->opaque, offset, sizeof(uint16_t));
 }
 
 static void test_write(const TestHost *host, uint16_t address, uint16_t value) {
-    dsp_bus_write(host->bus, address, value);
+    hwaddr offset;
+    MemoryRegion *mr = test_find_region(host, address, &offset);
+
+    if (mr->ops == NULL) {
+        ((uint16_t *) mr->ram_block)[offset / sizeof(uint16_t)] = value;
+        return;
+    }
+    mr->ops->write(mr->opaque, offset, value, sizeof(uint16_t));
 }
 
 static void test_reset(TestHost *host) {
-    dsp_bus_reset(host->bus);
+    dsp_peripherals_reset(host->peripherals, host->config);
+    device_cold_reset(DEVICE(host->ext));
 }
 
 static void test_dsp_destroy(TestHost *host) {
-    dsp_bus_destroy(host->bus);
+    for (size_t i = 0; i < host->region_count; i++)
+        g_free(host->regions[i].mr->ram_block);
+    object_unparent(host->peripherals);
     object_unparent(OBJECT(host->dsp));
     object_unparent(OBJECT(host->core));
     object_unref(OBJECT(host->dsp));
@@ -478,7 +504,8 @@ static void test_pads(void) {
 }
 
 static MemoryRegion *test_get_mcu_registers(const TestHost *host) {
-    return sysbus_mmio_get_region(SYS_BUS_DEVICE(dsp_bus_get_device(host->bus, "MCS")), DSP_MCS_MCU_REGION);
+    return sysbus_mmio_get_region(SYS_BUS_DEVICE(object_resolve_path_component(host->peripherals, "MCS")),
+        DSP_MCS_MCU_REGION);
 }
 
 static uint16_t test_mcu_read(const TestHost *host, uint16_t reg) {
@@ -575,7 +602,7 @@ static void test_afe_clock(void) {
     /* With these clocks one DSP cycle is one AFE cycle. */
     test_set_clock(&host, 8000000);
     clock_update_hz(host.ext->ms_clock, 104000000);
-    host.data[TEST_AFE_DAC_RING_OFFSET] = 0x1234;
+    test_write(&host, TEST_AFE_RAM_BASE + TEST_AFE_DAC_RING_OFFSET, 0x1234);
     test_afe_ep_line = (TestAudioLine) { };
     test_reset(&host);
     test_write(&host, TEST_AFE_BASE + TEAK_AFE_VRXCTRL2, TEAK_AFE_VRXCTRL2_RXDAC | TEAK_AFE_VRXCTRL2_VEPSP);
@@ -583,8 +610,6 @@ static void test_afe_clock(void) {
     test_write(&host, TEST_AFE_BASE + TEAK_AFE_BCON,
         TEAK_AFE_BCON_MODE | TEAK_AFE_BCON_RXSTART | TEAK_AFE_BCON_RXRATE_KHZ_8);
     dsp_time_advance(host.ext->time, 1000);
-    g_assert_cmpuint(host.data_read_count, ==, 1);
-    g_assert_cmphex(host.data_read_address, ==, TEST_AFE_DAC_RING_OFFSET);
     g_assert_cmpuint(test_afe_ep_line.frame_count, ==, 1);
     g_assert_cmphex((uint16_t) test_afe_ep_line.last_sample, ==, 0x1234);
 
@@ -668,7 +693,7 @@ static void test_afe_outputs(void) {
     test_dsp_create(&host);
     test_set_clock(&host, 8000000);
     clock_update_hz(host.ext->ms_clock, 104000000);
-    host.data[TEST_AFE_DAC_RING_OFFSET] = 0x1234;
+    test_write(&host, TEST_AFE_RAM_BASE + TEST_AFE_DAC_RING_OFFSET, 0x1234);
     for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
         test_afe_ep_line = (TestAudioLine) { };
         test_afe_eppa_line = (TestAudioLine) { };
@@ -719,9 +744,10 @@ static void test_afe_gain(void) {
 }
 
 static void test_i2s_clock(void) {
-    TestHost host = { .data = { 0x8000, 0 } };
+    TestHost host = {};
 
     test_dsp_create(&host);
+    test_write(&host, TEST_I2S_RAM_BASE, 0x8000);
     test_reset(&host);
     test_set_clock(&host, 26000000);
     clock_update_hz(host.ext->ms_clock, 104000000);
@@ -825,16 +851,14 @@ static void test_i2s_clock(void) {
     dsp_time_advance(host.ext->time, 1180);
     g_assert_cmpuint(host.i2s_sample_rate_hz, ==, 44100);
     g_assert_cmpuint(host.i2s_channels, ==, 2);
-    g_assert_cmphex(host.data[0], ==, 0x8000);
-    g_assert_cmphex(host.data[TEST_I2S_RX_RAM_BASE], ==, 0x1234);
-    g_assert_cmphex(host.data[TEST_I2S_RX_RAM_BASE + 1], ==, 0xFEDC);
-    g_assert_cmphex(host.data[TEST_I2S_RX_RAM_BASE + 2], ==, 0);
-    g_assert_cmphex(host.data[TEST_I2S_RX_RAM_BASE + 3], ==, 0);
+    g_assert_cmphex(test_read(&host, TEST_I2S_RAM_BASE), ==, 0x8000);
+    g_assert_cmphex(test_read(&host, TEST_I2S_RX_RAM_BASE), ==, 0x1234);
+    g_assert_cmphex(test_read(&host, TEST_I2S_RX_RAM_BASE + 1), ==, 0xFEDC);
+    g_assert_cmphex(test_read(&host, TEST_I2S_RX_RAM_BASE + 2), ==, 0);
+    g_assert_cmphex(test_read(&host, TEST_I2S_RX_RAM_BASE + 3), ==, 0);
     g_assert_cmphex(test_read(&host, TEST_I2S_BASE + TEAK_I2S_RWADDR), ==, 0x0400);
     g_assert_cmphex(test_read(&host, TEST_INTERRUPT_BASE + TEAK_INT_FINTB0), ==, TEAK_INT_FINTB0_I2S1RX);
 
-    host.data[0] = 0x8000;
-    host.data[1] = 0;
     test_reset(&host);
     test_write(&host, TEST_I2S_BASE + TEAK_I2S_TXCONF, TEAK_I2S_TXCONF_MONO_LEFT);
     test_write(&host, TEST_I2S_BASE + TEAK_I2S_CTRL, TEAK_I2S_CTRL_I2SON | TEAK_I2S_CTRL_I2STXSTART);

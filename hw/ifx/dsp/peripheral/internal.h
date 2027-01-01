@@ -6,7 +6,6 @@
 #include "hw/core/irq.h"
 #include "hw/core/sysbus.h"
 #include "hw/ifx/dsp/peripheral.h"
-#include "hw/ifx/dsp/core.h"
 #include "hw/ifx/dsp/time.h"
 #include "system/debug-channel.h"
 
@@ -22,10 +21,11 @@ struct DspPeripheral {
     const DspPeripheralClass *class;
     const IfxDspPeripheralConfig *config;
     uint16_t hardware_version;
-    IfxDspCore *core;
     const DebugChannel *parent_dbg;
     DspTime *time;
     MemoryRegion mmio;
+    MemoryRegion ram_region;
+    uint16_t *ram;
     MemoryRegion external;
     DebugChannel dbg;
     Clock *clock;

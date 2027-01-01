@@ -2,33 +2,22 @@
 #ifndef HW_IFX_DSP_PERIPHERAL_H
 #define HW_IFX_DSP_PERIPHERAL_H
 
-#include <stdbool.h>
-
 #include "hw/core/qdev.h"
 #include "hw/ifx/dsp/config.h"
+#include "hw/ifx/dsp/core.h"
 #include "hw/ifx/dsp/ext.h"
 
 /* The memory region of the block MCS with the registers of the MCU side, at the offsets of the DSP side. */
 #define DSP_MCS_MCU_REGION  1
 
-typedef struct DspBus DspBus;
-typedef struct IfxDspCore IfxDspCore;
-
-DspBus *dsp_bus_create(
+/* Creates and wires the blocks of a DSP configuration and maps them into the core. Returns the parent of the blocks. */
+Object *dsp_peripherals_create(
+    Object *dsp,
     const IfxDspConfig *config,
-    Object *parent,
-    IfxDspCore *core,
     IfxDspExt *ext,
-    DeviceState *cpu,
+    IfxDspCore *core,
     const DebugChannel *dbg
 );
-void dsp_bus_destroy(DspBus *bus);
-/* A block, or EXT and CORE, by the names of the DSP configuration. */
-DeviceState *dsp_bus_get_device(const DspBus *bus, const char *name);
-void dsp_bus_reset(DspBus *bus);
-uint16_t dsp_bus_read(DspBus *bus, uint16_t address);
-void dsp_bus_write(DspBus *bus, uint16_t address, uint16_t value);
-uint16_t dsp_bus_external_read(DspBus *bus, size_t index);
-void dsp_bus_external_write(DspBus *bus, size_t index, uint16_t value);
+void dsp_peripherals_reset(Object *peripherals, const IfxDspConfig *config);
 
 #endif

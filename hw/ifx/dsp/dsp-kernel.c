@@ -219,16 +219,17 @@ static void dsp_vm_state_change(void *opaque, bool running, RunState _state) {
     ifx_dsp_kernel_schedule_sync(p);
 }
 
-static void dsp_notify_activity(void *opaque) {
-    IfxDspKernel *p = opaque;
-
+static void dsp_notify_activity(IfxDspKernel *p) {
     dsp_core_wake(p->core);
     dsp_update_active_output(p);
     ifx_dsp_kernel_schedule_sync(p);
 }
 
 static void dsp_reset_internal_state(IfxDspKernel *p) {
-    dsp_core_reset(p->core);
+    /* The blocks drive lines into the core, so the core is the last one. */
+    dsp_peripherals_reset(p->peripherals, p->config);
+    device_cold_reset(DEVICE(p->ext));
+    device_cold_reset(DEVICE(p->core));
     p->comm_transition_pending = false;
     p->pending_cycles = 0;
     p->cycle_debt = 0;
@@ -269,6 +270,7 @@ void ifx_dsp_kernel_request(IfxDspKernel *p, size_t index) {
 void ifx_dsp_kernel_set_input(IfxDspKernel *p, size_t index, bool level) {
     p->comm_transition_pending = false;
     dsp_ext_set_input(p->ext, index, level);
+    dsp_update_active_output(p);
     ifx_dsp_kernel_schedule_sync(p);
 }
 
@@ -300,7 +302,7 @@ uint16_t ifx_dsp_kernel_mcs_read(IfxDspKernel *p, uint16_t reg) {
 
 void ifx_dsp_kernel_mcs_write(IfxDspKernel *p, uint16_t reg, uint16_t value) {
     memory_region_dispatch_write(p->mcs, reg * sizeof(uint16_t), value, MO_LEUW, MEMTXATTRS_UNSPECIFIED);
-    dsp_core_wake(p->core);
+    dsp_notify_activity(p);
 }
 
 static void dsp_init(Object *obj) {
@@ -356,11 +358,11 @@ bool ifx_dsp_kernel_realize(IfxDspKernel *p, Error **errp) {
     }
 
     p->ext = dsp_ext_create(DEVICE(p));
-    p->core = dsp_core_create(OBJECT(p), p->cpu, p->config, rom->program_rom, rom->data_rom,
-        p, dsp_notify_activity, p->ext, &p->dbg, errp);
+    p->core = dsp_core_create(OBJECT(p), p->cpu, p->config, rom, p->ext->time, &p->dbg, errp);
     if (p->core == NULL)
         return false;
-    p->mcs = sysbus_mmio_get_region(SYS_BUS_DEVICE(object_resolve_path_at(OBJECT(p), "peripherals/MCS")),
+    p->peripherals = dsp_peripherals_create(OBJECT(p), p->config, p->ext, p->core, &p->dbg);
+    p->mcs = sysbus_mmio_get_region(SYS_BUS_DEVICE(object_resolve_path_component(p->peripherals, "MCS")),
         DSP_MCS_MCU_REGION);
 
     p->sync_timer = timer_new_full(NULL, QEMU_CLOCK_VIRTUAL, SCALE_NS, QEMU_TIMER_ATTR_EXACT, dsp_sync_timer, p);
@@ -382,7 +384,9 @@ static void dsp_unrealize(DeviceState *dev) {
     timer_free(p->sync_timer);
     p->sync_timer = NULL;
 
-    dsp_core_destroy(p->core);
+    object_unparent(p->peripherals);
+    p->peripherals = NULL;
+    object_unparent(OBJECT(p->core));
     p->core = NULL;
     object_unparent(OBJECT(p->ext));
     p->ext = NULL;

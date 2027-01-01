@@ -28,6 +28,7 @@ struct IfxDspKernel {
     bool trace_boot_mode;
     IfxDspExt *ext;
     IfxDspCore *core;
+    Object *peripherals;
     /* The registers of the MCU side. */
     MemoryRegion *mcs;
     CPUState *cpu;

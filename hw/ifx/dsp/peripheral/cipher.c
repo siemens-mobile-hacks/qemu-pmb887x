@@ -126,19 +126,16 @@ static uint32_t cipher_get_frame_count(const IfxDspCipher *p) {
     return t1 << 11 | t3 << 5 | t2;
 }
 
-static void cipher_write_bit(IfxDspCipher *p, uint16_t base, size_t bit, uint8_t value) {
+static void cipher_write_bit(IfxDspCipher *p, size_t stream, size_t bit, uint8_t value) {
     size_t word_bits = p->peripheral.config->ram_bits;
-    uint16_t address = base + bit / word_bits;
-    uint16_t word = dsp_core_ram_read(p->peripheral.core, address);
+    uint16_t *word = &p->peripheral.ram[stream * CIPHER_STREAM_OFFSET + bit / word_bits];
     uint16_t mask = (uint16_t) BIT(bit % word_bits);
 
     if (value != 0) {
-        word |= mask;
+        *word |= mask;
     } else {
-        word &= ~mask;
+        *word &= ~mask;
     }
-
-    dsp_core_ram_write(p->peripheral.core, address, word);
 }
 
 static void cipher_a51_generate(IfxDspCipher *p, size_t stream_bits) {
@@ -167,10 +164,9 @@ static void cipher_a51_generate(IfxDspCipher *p, size_t stream_bits) {
         cipher_a51_clock(registers, false);
 
     for (size_t stream = 0; stream < 2; stream++) {
-        uint16_t base = p->peripheral.config->ram_base + stream * CIPHER_STREAM_OFFSET;
         for (size_t bit = 0; bit < stream_bits; bit++) {
             cipher_a51_clock(registers, false);
-            cipher_write_bit(p, base, bit, cipher_a51_output(registers));
+            cipher_write_bit(p, stream, bit, cipher_a51_output(registers));
         }
     }
 }
@@ -204,10 +200,9 @@ static void cipher_a52_generate(IfxDspCipher *p) {
         cipher_a52_clock(registers, false);
 
     for (size_t stream = 0; stream < 2; stream++) {
-        uint16_t base = p->peripheral.config->ram_base + stream * CIPHER_STREAM_OFFSET;
         for (size_t bit = 0; bit < CIPHER_GSM_BITS; bit++) {
             cipher_a52_clock(registers, false);
-            cipher_write_bit(p, base, bit, cipher_a52_output(registers));
+            cipher_write_bit(p, stream, bit, cipher_a52_output(registers));
         }
     }
 }
@@ -246,11 +241,10 @@ static void cipher_a53_generate(IfxDspCipher *p) {
         output[i] = kgcore_next_byte(&kgcore);
 
     for (size_t stream = 0; stream < 2; stream++) {
-        uint16_t base = p->peripheral.config->ram_base + stream * CIPHER_STREAM_OFFSET;
         for (size_t bit = 0; bit < CIPHER_GSM_BITS; bit++) {
             size_t output_bit = stream * CIPHER_GSM_BITS + CIPHER_GSM_BITS - 1 - bit;
             uint8_t value = output[output_bit / 8] >> (7 - output_bit % 8) & 1;
-            cipher_write_bit(p, base, bit, value);
+            cipher_write_bit(p, stream, bit, value);
         }
     }
 }

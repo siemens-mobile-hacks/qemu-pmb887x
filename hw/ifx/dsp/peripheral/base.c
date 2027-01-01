@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "qapi/error.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
 
 #include "hw/ifx/dsp/peripheral/internal.h"
+
+#define DSP_WORD_BITS   16
 
 static void dsp_peripheral_debug_print(const DebugChannel *ch, const DebugIoAccess *io, GString *out) {
     if (ch->io_format_opaque) {
@@ -104,6 +107,35 @@ static void dsp_peripheral_clock_update(void *opaque, ClockEvent event) {
         class->update(peripheral);
 }
 
+static void dsp_peripheral_narrow_ram_write(void *opaque, hwaddr address, uint64_t value, unsigned _size) {
+    DspPeripheral *peripheral = opaque;
+    peripheral->ram[address / sizeof(uint16_t)] = extract64(value, 0, peripheral->config->ram_bits);
+}
+
+/* A read of a ROM device goes directly to its memory. */
+static const MemoryRegionOps dsp_peripheral_narrow_ram_ops = {
+    .write = dsp_peripheral_narrow_ram_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = {
+        .min_access_size = 2,
+        .max_access_size = 2,
+    },
+};
+
+static void dsp_peripheral_init_ram(DspPeripheral *peripheral) {
+    const IfxDspPeripheralConfig *config = peripheral->config;
+    g_autofree char *name = g_strdup_printf("ifx-dsp-%s-ram", config->name);
+    uint64_t size = config->ram_size * sizeof(uint16_t);
+
+    if (config->ram_bits == DSP_WORD_BITS) {
+        memory_region_init_ram(&peripheral->ram_region, OBJECT(peripheral), name, size, &error_abort);
+    } else {
+        memory_region_init_rom_device(&peripheral->ram_region, OBJECT(peripheral), &dsp_peripheral_narrow_ram_ops,
+            peripheral, name, size, &error_abort);
+    }
+    peripheral->ram = memory_region_get_ram_ptr(&peripheral->ram_region);
+}
+
 static void dsp_peripheral_init(Object *obj) {
     DspPeripheral *peripheral = IFX_DSP_PERIPHERAL(obj);
     unsigned int events = ClockPreUpdate | ClockUpdate;
@@ -124,6 +156,8 @@ static void dsp_peripheral_realize(DeviceState *dev, Error **_errp) {
     if (class->external_ops != NULL)
         memory_region_init_io(&peripheral->external, OBJECT(dev), class->external_ops, peripheral, "external",
             sizeof(uint16_t));
+    if (config->ram_size != 0)
+        dsp_peripheral_init_ram(peripheral);
     debug_channel_init_child(&peripheral->dbg, peripheral->parent_dbg, config->name);
     peripheral->dbg.io_format = &dsp_peripheral_debug_format;
     peripheral->dbg.io_format_opaque = config->regs;

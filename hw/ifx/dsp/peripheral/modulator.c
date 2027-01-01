@@ -67,7 +67,7 @@ static int64_t modulator_next_word_ns(const IfxDspModulator *p) {
 
 static void modulator_read_word(IfxDspModulator *p) {
     uint16_t address = p->position;
-    uint16_t word = dsp_core_ram_read(p->peripheral.core, p->peripheral.config->ram_base + address);
+    uint16_t word = p->peripheral.ram[address];
 
     iq_bus_transmit(p->iq_bus, modulator_next_word_ns(p), (word & MODULATOR_SYMBOL_BIT) != 0);
     p->words_sent++;
