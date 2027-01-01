@@ -228,6 +228,20 @@ bool memory_region_init_rom_device(
     return true;
 }
 
+void memory_region_init_alias(
+    MemoryRegion *mr,
+    Object *owner,
+    const char *name,
+    MemoryRegion *orig,
+    hwaddr offset,
+    uint64_t size
+) {
+    memory_region_init(mr, owner, name, size);
+    mr->ops = orig->ops;
+    mr->opaque = orig->opaque;
+    mr->ram_block = (void *) ((uint8_t *) orig->ram_block + offset);
+}
+
 void *memory_region_get_ram_ptr(const MemoryRegion *mr) {
     return mr->ram_block;
 }

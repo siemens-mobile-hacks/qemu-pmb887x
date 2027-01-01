@@ -23,6 +23,7 @@ struct IfxDspPeripheralConfig {
     uint16_t ram_base;
     uint16_t ram_size;
     uint8_t ram_bits;
+    uint16_t ram_period;
     const DebugRegs *regs;
 };
 

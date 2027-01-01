@@ -18,6 +18,7 @@ static const IfxDspPeripheralConfig dsp_a030_peripherals[] = {
         .ram_base = 0xE400,
         .ram_size = 0x0040,
         .ram_bits = 4,
+        .ram_period = 0x0040,
         .regs = &ifx_dsp_cipherv2_debug_regs,
     },
     {
@@ -428,7 +429,6 @@ static const IfxWire dsp_e001_wires[] = {
 static const IfxProperty dsp_e001_properties[] = {
     { "DSP",    "id",                   "0xE001" },
     { "MOD",    "mswact-starts-reads",  "off" },
-    { "EQ",     "edge-packed-output",   "on" },
     { "BB",     "word-delay-cycles",    "4" },
 };
 
@@ -484,6 +484,7 @@ static const IfxDspPeripheralConfig dsp_e101_peripherals[] = {
         .ram_base = 0xE100,
         .ram_size = 0x0040,
         .ram_bits = 16,
+        .ram_period = 0x0040,
         .regs = &ifx_dsp_cipher_debug_regs,
     },
     {
@@ -522,6 +523,7 @@ static const IfxDspPeripheralConfig dsp_e101_peripherals[] = {
         .ram_base = 0xE700,
         .ram_size = 0x0080,
         .ram_bits = 16,
+        .ram_period = 0x0080,
         .regs = &ifx_dsp_afev2_debug_regs,
     },
     {
@@ -573,6 +575,7 @@ static const IfxDspPeripheralConfig dsp_e101_peripherals[] = {
         .ram_base = 0xDF00,
         .ram_size = 0x0080,
         .ram_bits = 16,
+        .ram_period = 0x0080,
         .regs = &ifx_dsp_i2s_debug_regs,
     },
     {
@@ -583,6 +586,7 @@ static const IfxDspPeripheralConfig dsp_e101_peripherals[] = {
         .ram_base = 0xE000,
         .ram_size = 0x0080,
         .ram_bits = 16,
+        .ram_period = 0x0080,
         .regs = &ifx_dsp_i2s_debug_regs,
     },
     {
@@ -593,6 +597,7 @@ static const IfxDspPeripheralConfig dsp_e101_peripherals[] = {
         .ram_base = 0xE600,
         .ram_size = 0x0040,
         .ram_bits = 16,
+        .ram_period = 0x0080,
         .regs = &ifx_dsp_i2s_tx_debug_regs,
     },
 };

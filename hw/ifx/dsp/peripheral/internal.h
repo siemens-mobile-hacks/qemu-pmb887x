@@ -12,6 +12,9 @@
 #define TYPE_IFX_DSP_PERIPHERAL "ifx-dsp-peripheral"
 #define TYPE_IFX_DSP_UNKNOWN    "ifx-dsp-unknown"
 
+#define DSP_RAM_WINDOW_WORDS 0x100
+#define DSP_RAM_REPEATS_MAX 3
+
 OBJECT_DECLARE_TYPE(DspPeripheral, DspPeripheralClass, IFX_DSP_PERIPHERAL)
 
 /* The creator fills the fields from config to parent_dbg and sets the link "time" before realize. */
@@ -24,6 +27,7 @@ struct DspPeripheral {
     DspTime *time;
     MemoryRegion mmio;
     MemoryRegion ram_region;
+    MemoryRegion ram_repeats[DSP_RAM_REPEATS_MAX];
     uint16_t *ram;
     MemoryRegion external;
     DebugChannel dbg;

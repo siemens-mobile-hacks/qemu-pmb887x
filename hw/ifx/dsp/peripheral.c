@@ -41,6 +41,24 @@ static void dsp_set_properties(Object *peripherals, const IfxDspConfig *config) 
     }
 }
 
+static void dsp_map_ram(DspPeripheral *peripheral, IfxDspCore *core) {
+    const IfxDspPeripheralConfig *config = peripheral->config;
+
+    dsp_core_map_region(core, config->ram_base, &peripheral->ram_region, 0);
+    if (config->ram_period == 0)
+        return;
+
+    size_t repeat_count = DSP_RAM_WINDOW_WORDS / config->ram_period - 1;
+    g_assert(repeat_count <= ARRAY_SIZE(peripheral->ram_repeats));
+    for (size_t i = 0; i < repeat_count; i++) {
+        MemoryRegion *repeat = &peripheral->ram_repeats[i];
+
+        memory_region_init_alias(repeat, OBJECT(peripheral), "ram-repeat", &peripheral->ram_region, 0,
+            memory_region_size(&peripheral->ram_region));
+        dsp_core_map_region(core, config->ram_base + (i + 1) * config->ram_period, repeat, 0);
+    }
+}
+
 static void dsp_realize_peripheral(Object *peripherals, const IfxDspPeripheralConfig *config, IfxDspCore *core) {
     DeviceState *dev = dsp_peripherals_get(peripherals, config->name);
     DspPeripheral *peripheral = IFX_DSP_PERIPHERAL(dev);
@@ -49,7 +67,7 @@ static void dsp_realize_peripheral(Object *peripherals, const IfxDspPeripheralCo
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_abort);
     dsp_core_map_region(core, config->base, &peripheral->mmio, priority);
     if (config->ram_size != 0)
-        dsp_core_map_region(core, config->ram_base, &peripheral->ram_region, 0);
+        dsp_map_ram(peripheral, core);
 }
 
 static DeviceState *dsp_get_wire_device(Object *peripherals, IfxDspExt *ext, IfxDspCore *core, const char *name) {
