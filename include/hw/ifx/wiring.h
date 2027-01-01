@@ -12,7 +12,10 @@ enum IfxWireKind {
     IFX_WIRE_LINK,
 };
 
-/* For a LINK, out_line names the link property of out_device that points to in_device. */
+/*
+ * For a LINK, out_line names the link property of out_device.  It points to in_device, or to the child of in_device
+ * named in_line.
+ */
 struct IfxWire {
     enum IfxWireKind kind;
     const char *out_device;

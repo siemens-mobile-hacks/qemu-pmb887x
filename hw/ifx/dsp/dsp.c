@@ -255,36 +255,26 @@ static const MemoryRegionOps ram_io_ops = {
     },
 };
 
-static void dsp_add_i2s_pin_groups(DeviceState *dev, DspI2sPort *port, const char *tx, const char *rx) {
+static void dsp_create_i2s_buses(DeviceState *dev, const char *tx, const char *rx) {
     const char *tx_lines[I2S_PINS] = { [I2S_PIN_DATA_OUT] = tx };
     const char *rx_lines[I2S_PINS] = { [I2S_PIN_DATA_IN] = rx };
-    pin_group_add_bus(dev, tx, &i2s_pin_protocol, tx_lines, BUS(port->tx_bus));
-    pin_group_add_bus(dev, rx, &i2s_pin_protocol, rx_lines, BUS(port->rx_bus));
+    pin_group_add_bus(dev, tx, &i2s_pin_protocol, tx_lines, BUS(i2s_tx_bus_init(dev, tx)));
+    pin_group_add_bus(dev, rx, &i2s_pin_protocol, rx_lines, BUS(i2s_rx_bus_init(dev, rx)));
 }
 
 static void dsp_init(Object *obj) {
     IfxDsp *p = IFX_DSP(obj);
-    DspPorts *ports = &p->kernel.ports;
 
     ifx_clc_init(&p->clc, DEVICE(obj));
     ifx_clc_set_callback(&p->clc, dsp_clock_update, p);
-    ports->ssc = ssi_create_bus(DEVICE(obj), "SSC");
-    ports->i2s[0].tx_bus = i2s_tx_bus_init(DEVICE(obj), "I2S1_TX");
-    ports->i2s[0].rx_bus = i2s_rx_bus_init(DEVICE(obj), "I2S1_RX");
-    ports->i2s[1].tx_bus = i2s_tx_bus_init(DEVICE(obj), "I2S2_TX");
-    ports->i2s[1].rx_bus = i2s_rx_bus_init(DEVICE(obj), "I2S2_RX");
-    dsp_add_i2s_pin_groups(DEVICE(obj), &ports->i2s[0], "I2S1_TX", "I2S1_RX");
-    dsp_add_i2s_pin_groups(DEVICE(obj), &ports->i2s[1], "I2S2_TX", "I2S2_RX");
-    ports->iq = IQ_BUS(qbus_new(TYPE_IQ_BUS, DEVICE(obj), "IQ_RX"));
-    iq_bus_add_pins(ports->iq, "BB_I", "BB_IX", "BB_Q", "BB_QX");
-    ports->afe_ep = audio_line_bus_init(DEVICE(obj), "AFE_EP");
-    ports->afe_eppa = audio_line_bus_init(DEVICE(obj), "AFE_EPPA");
-    ports->afe_mic1 = audio_input_bus_init(DEVICE(obj), "AFE_MIC1");
-    ports->afe_mic2 = audio_input_bus_init(DEVICE(obj), "AFE_MIC2");
-    audio_line_bus_add_pins(ports->afe_ep, "EP_P1", "EP_N1");
-    audio_line_bus_add_pins(ports->afe_eppa, "EP_PA1", "EP_PA2");
-    audio_input_bus_add_pins(ports->afe_mic1, "MICP1", "MICN1");
-    audio_input_bus_add_pins(ports->afe_mic2, "MICP2", "MICN2");
+    ssi_create_bus(DEVICE(obj), "SSC");
+    dsp_create_i2s_buses(DEVICE(obj), "I2S1_TX", "I2S1_RX");
+    dsp_create_i2s_buses(DEVICE(obj), "I2S2_TX", "I2S2_RX");
+    iq_bus_add_pins(IQ_BUS(qbus_new(TYPE_IQ_BUS, DEVICE(obj), "IQ_RX")), "BB_I", "BB_IX", "BB_Q", "BB_QX");
+    audio_line_bus_add_pins(audio_line_bus_init(DEVICE(obj), "AFE_EP"), "EP_P1", "EP_N1");
+    audio_line_bus_add_pins(audio_line_bus_init(DEVICE(obj), "AFE_EPPA"), "EP_PA1", "EP_PA2");
+    audio_input_bus_add_pins(audio_input_bus_init(DEVICE(obj), "AFE_MIC1"), "MICP1", "MICN1");
+    audio_input_bus_add_pins(audio_input_bus_init(DEVICE(obj), "AFE_MIC2"), "MICP2", "MICN2");
     memory_region_init(&p->mmio, obj, "ifx-dsp", DSP_IO_SIZE);
     memory_region_init_io(&p->regs, obj, &io_ops, p, "ifx-dsp-regs", DSP_RAM0);
     memory_region_add_subregion(&p->mmio, 0, &p->regs);

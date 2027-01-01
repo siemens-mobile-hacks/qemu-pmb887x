@@ -77,18 +77,6 @@ void dsp_peripheral_set_timer(QEMUTimer *timer, int64_t expire_ns);
 void dsp_peripheral_restart_time(DspPeripheral *peripheral);
 void dsp_peripheral_debug_io(DspPeripheral *peripheral, uint16_t offset, uint16_t value, bool is_write);
 
-void afe_set_buses(
-    DeviceState *dev,
-    AudioLineBus *ep_bus,
-    AudioLineBus *eppa_bus,
-    AudioInputBus *mic1_bus,
-    AudioInputBus *mic2_bus
-);
-
-void baseband_set_iq_bus(DeviceState *dev, IQBus *iq_bus);
-
-void dsp_i2s_set_port(DeviceState *dev, const DspI2sPort *port);
-
 uint16_t mcs_get_flags(DeviceState *dev);
 void mcs_set_flags(DeviceState *dev, uint16_t value);
 void mcs_clear_flags(DeviceState *dev, uint16_t value);
@@ -96,8 +84,5 @@ uint16_t mcs_take_clear(DeviceState *dev);
 uint16_t mcs_get_mcu_semaphore_status(DeviceState *dev);
 void mcs_request_mcu_semaphores(DeviceState *dev, uint16_t value);
 void mcs_release_mcu_semaphores(DeviceState *dev, uint16_t value);
-
-void modulator_set_iq_bus(DeviceState *dev, IQBus *iq_bus);
-void ssc_set_bus(DeviceState *dev, SSIBus *bus);
 
 #endif

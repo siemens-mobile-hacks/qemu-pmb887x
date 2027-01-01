@@ -4,6 +4,7 @@
 #include "qemu/bitops.h"
 #include "qemu/timer.h"
 
+#include "hw/core/qdev-properties.h"
 #include "hw/ifx/dsp/peripheral/internal.h"
 #include "hw/ifx/dsp/peripheral/regs.h"
 #include "hw/gsm/iq-bus.h"
@@ -223,10 +224,6 @@ static void modulator_handle_codon(void *opaque, int _n, int level) {
     modulator_arm(p);
 }
 
-void modulator_set_iq_bus(DeviceState *dev, IQBus *iq_bus) {
-    IFX_DSP_MODULATOR(dev)->iq_bus = iq_bus;
-}
-
 static void modulator_commit_transmit(Notifier *notifier, void *data) {
     IfxDspModulator *p = container_of(notifier, IfxDspModulator, commit_notifier);
     const int64_t *idle_until_ns = data;
@@ -245,6 +242,10 @@ static void modulator_realize(DspPeripheral *peripheral) {
 static void modulator_unrealize(DspPeripheral *peripheral) {
     notifier_remove(&container_of(peripheral, IfxDspModulator, peripheral)->commit_notifier);
 }
+
+static const Property modulator_properties[] = {
+    DEFINE_PROP_LINK("iq-bus", IfxDspModulator, iq_bus, TYPE_IQ_BUS, IQBus *),
+};
 
 static void modulator_reset(DeviceState *dev) {
     IfxDspModulator *p = IFX_DSP_MODULATOR(dev);
@@ -279,6 +280,7 @@ static void modulator_class_init(ObjectClass *klass, const void *_data) {
     class->clock_changed = modulator_clock_changed;
     class->is_active = modulator_is_active;
     device_class_set_legacy_reset(DEVICE_CLASS(klass), modulator_reset);
+    device_class_set_props(DEVICE_CLASS(klass), modulator_properties);
 }
 
 static const TypeInfo modulator_info = {

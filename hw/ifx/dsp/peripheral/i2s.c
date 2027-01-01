@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 
+#include "hw/audio/i2s.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/ifx/dsp/peripheral/internal.h"
 #include "hw/ifx/dsp/peripheral/regs.h"
 
@@ -43,7 +45,8 @@ struct I2sTiming {
 struct IfxDspI2s {
     DspPeripheral peripheral;
     uint16_t registers[I2S_REGISTER_COUNT];
-    DspI2sPort port;
+    I2STxBus *tx_bus;
+    I2SRxBus *rx_bus;
     qemu_irq irqs[I2S_IRQ_COUNT];
     uint16_t transmit_position;
     uint16_t transmit_fifo_words;
@@ -158,9 +161,9 @@ static void i2s_configure(IfxDspI2s *p, bool transmit, uint32_t sample_rate_hz, 
         return;
     *line_format = format;
     if (transmit) {
-        i2s_tx_configure(p->port.tx_bus, &format);
+        i2s_tx_configure(p->tx_bus, &format);
     } else {
-        i2s_rx_configure(p->port.rx_bus, &format);
+        i2s_rx_configure(p->rx_bus, &format);
     }
 }
 
@@ -197,7 +200,7 @@ static I2sTiming i2s_timing_compute(const IfxDspI2s *p, bool transmit) {
     I2sTiming timing = {};
 
     if (!transmit && i2s_receive_clock_select(p) == I2S_CLOCK_LINE) {
-        timing.sample_rate_hz = i2s_rx_get_clock(p->port.rx_bus);
+        timing.sample_rate_hz = i2s_rx_get_clock(p->rx_bus);
         if (timing.sample_rate_hz) {
             timing.cycle_phase = timing.sample_rate_hz;
             timing.frame_phase = p->peripheral.clock_hz;
@@ -286,7 +289,7 @@ static void i2s_advance(IfxDspI2s *p, size_t cycles) {
                 frames--;
                 output_frames++;
             }
-            i2s_tx_write(p->port.tx_bus, samples, output_frames);
+            i2s_tx_write(p->tx_bus, samples, output_frames);
         }
         if (!i2s_transmit_active(p))
             i2s_configure(p, true, 0, 0);
@@ -311,7 +314,7 @@ static void i2s_advance(IfxDspI2s *p, size_t cycles) {
                     break;
                 }
             }
-            i2s_rx_read(p->port.rx_bus, samples, input_frames);
+            i2s_rx_read(p->rx_bus, samples, input_frames);
 
             for (size_t i = 0; i < input_frames; i++) {
                 uint16_t address = p->peripheral.config->ram_base + I2S_RING_WORDS + p->receive_position;
@@ -482,12 +485,16 @@ static void i2s_handle_line_clock(void *opaque) {
     i2s_arm(p);
 }
 
-void dsp_i2s_set_port(DeviceState *dev, const DspI2sPort *port) {
-    IfxDspI2s *p = IFX_DSP_I2S(dev);
+static void i2s_realize(DspPeripheral *peripheral) {
+    IfxDspI2s *p = container_of(peripheral, IfxDspI2s, peripheral);
 
-    p->port = *port;
-    i2s_rx_set_clock_notify(port->rx_bus, i2s_handle_line_clock, p);
+    i2s_rx_set_clock_notify(p->rx_bus, i2s_handle_line_clock, p);
 }
+
+static const Property i2s_properties[] = {
+    DEFINE_PROP_LINK("tx-bus", IfxDspI2s, tx_bus, TYPE_I2S_TX_BUS, I2STxBus *),
+    DEFINE_PROP_LINK("rx-bus", IfxDspI2s, rx_bus, TYPE_I2S_RX_BUS, I2SRxBus *),
+};
 
 static void i2s_reset(DeviceState *dev) {
     IfxDspI2s *p = IFX_DSP_I2S(dev);
@@ -518,10 +525,12 @@ static void i2s_class_init(ObjectClass *klass, const void *_data) {
     DspPeripheralClass *class = IFX_DSP_PERIPHERAL_CLASS(klass);
 
     class->mmio_ops = &i2s_mmio_ops;
+    class->realize = i2s_realize;
     class->update = i2s_update;
     class->clock_changed = i2s_clock_changed;
     class->is_active = i2s_is_active;
     device_class_set_legacy_reset(DEVICE_CLASS(klass), i2s_reset);
+    device_class_set_props(DEVICE_CLASS(klass), i2s_properties);
 }
 
 static const TypeInfo i2s_info = {

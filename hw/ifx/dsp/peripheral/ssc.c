@@ -4,6 +4,7 @@
 #include "qemu/fifo32.h"
 #include "hw/ssi/ssi.h"
 
+#include "hw/core/qdev-properties.h"
 #include "hw/ifx/dsp/peripheral/internal.h"
 #include "hw/ifx/dsp/peripheral/regs.h"
 
@@ -386,9 +387,9 @@ static const MemoryRegionOps ssc_mmio_ops = {
     },
 };
 
-void ssc_set_bus(DeviceState *dev, SSIBus *bus) {
-    IFX_DSP_SSC(dev)->bus = bus;
-}
+static const Property ssc_properties[] = {
+    DEFINE_PROP_LINK("bus", IfxDspSsc, bus, TYPE_SSI_BUS, SSIBus *),
+};
 
 static void ssc_reset(DeviceState *dev) {
     IfxDspSsc *p = IFX_DSP_SSC(dev);
@@ -435,6 +436,7 @@ static void ssc_class_init(ObjectClass *klass, const void *_data) {
     class->update = ssc_update;
     class->is_active = ssc_is_active;
     device_class_set_legacy_reset(DEVICE_CLASS(klass), ssc_reset);
+    device_class_set_props(DEVICE_CLASS(klass), ssc_properties);
 }
 
 static const TypeInfo ssc_info = {

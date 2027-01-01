@@ -2,8 +2,10 @@
 #include "qemu/osdep.h"
 
 #include "hw/ifx/dsp/peripheral/regs.h"
+#include "hw/audio/audio-input.h"
 #include "hw/audio/audio-line.h"
-#include "hw/ifx/dsp/ext.h"
+#include "hw/audio/i2s.h"
+#include "hw/core/hw-error.h"
 #include "hw/ifx/dsp/peripheral/internal.h"
 #include "hw/ifx/dsp/runtime.h"
 #include "hw/gsm/iq-bus.h"
@@ -15,6 +17,8 @@
 #include "qemu/timer.h"
 #include "system/address-spaces.h"
 #include "system/memory.h"
+
+#define TYPE_TEST_DEVICE    "test-ifx-dsp-device"
 
 #define TEST_INTERRUPT_BASE 0x1000
 #define TEST_MCS_BASE       0x1020
@@ -36,27 +40,36 @@ typedef struct TestAudioLine {
     int16_t last_sample;
 } TestAudioLine;
 
+typedef struct TestHost TestHost;
+
+/* Stands for every kind of bus outside of the DSP. */
+typedef struct TestBus {
+    BusState parent_obj;
+    TestHost *host;
+    TestAudioLine *line;
+} TestBus;
+
 /* The host-unit test replaces the core, external frontends and the memory tree, never DSP peripheral code. */
 static TestAudioLine test_afe_ep_line;
 static TestAudioLine test_afe_eppa_line;
 
 void audio_line_start(AudioLineBus *bus, unsigned stream, const AudioLineFormat *format) {
     g_assert_cmpuint(stream, ==, 0);
-    ((TestAudioLine *) bus)->format = *format;
+    ((TestBus *) bus)->line->format = *format;
 }
 
 void audio_line_set_gain(AudioLineBus *bus, unsigned stream, int gain_mb) {
     g_assert_cmpuint(stream, ==, 0);
-    ((TestAudioLine *) bus)->gain_mb = gain_mb;
+    ((TestBus *) bus)->line->gain_mb = gain_mb;
 }
 
 void audio_line_stop(AudioLineBus *bus, unsigned stream) {
     g_assert_cmpuint(stream, ==, 0);
-    ((TestAudioLine *) bus)->format = (AudioLineFormat) { };
+    ((TestBus *) bus)->line->format = (AudioLineFormat) { };
 }
 
 void audio_line_write(AudioLineBus *bus, unsigned stream, const int16_t *frames, size_t frame_count) {
-    TestAudioLine *line = (TestAudioLine *) bus;
+    TestAudioLine *line = ((TestBus *) bus)->line;
 
     g_assert_cmpuint(stream, ==, 0);
     g_assert_cmpuint(line->format.channels, !=, 0);
@@ -64,38 +77,32 @@ void audio_line_write(AudioLineBus *bus, unsigned stream, const int16_t *frames,
     line->last_sample = frames[frame_count * line->format.channels - 1];
 }
 
-void audio_input_start(AudioInputBus *bus, uint32_t _sample_rate_hz) {
-    g_assert_null(bus);
+void audio_input_start(AudioInputBus *_bus, uint32_t _sample_rate_hz) {
 }
 
-void audio_input_stop(AudioInputBus *bus) {
-    g_assert_null(bus);
+void audio_input_stop(AudioInputBus *_bus) {
 }
 
-void audio_input_read(AudioInputBus *bus, int16_t *_frames, size_t _frame_count) {
-    g_assert_null(bus);
+void audio_input_read(AudioInputBus *_bus, int16_t *frames, size_t frame_count) {
+    memset(frames, 0, frame_count * sizeof(*frames));
 }
 
-bool iq_bus_has_source(const IQBus *bus) {
-    g_assert_null(bus);
+bool iq_bus_has_source(const IQBus *_bus) {
     return false;
 }
 
-IQSample iq_bus_read(IQBus *bus, int64_t _timestamp, uint64_t _sample_index) {
-    g_assert_null(bus);
-    return (IQSample) { 0, 0 };
+IQSample iq_bus_read(IQBus *_bus, int64_t _timestamp, uint64_t _sample_index) {
+    g_assert_not_reached();
 }
 
-void iq_bus_transmit(IQBus *bus, int64_t _timestamp, bool _symbol) {
-    g_assert_null(bus);
+void iq_bus_transmit(IQBus *_bus, int64_t _timestamp, bool _symbol) {
 }
 
-void iq_bus_transmit_until(IQBus *bus, int64_t _timestamp) {
-    g_assert_null(bus);
+void iq_bus_transmit_until(IQBus *_bus, int64_t _timestamp) {
 }
 
-typedef struct TestHost {
-    Object *parent;
+struct TestHost {
+    DeviceState *dsp;
     IfxDspExt *ext;
     qemu_irq *core_irqs;
     uint8_t core_lines;
@@ -113,7 +120,7 @@ typedef struct TestHost {
     int16_t i2s_input[4];
     size_t i2s_input_frame_count;
     size_t i2s_input_position;
-} TestHost;
+};
 
 DEBUG_CHANNEL_INFO(test_dsp_info, .name = "dsp")
 
@@ -152,9 +159,17 @@ void dsp_runtime_ram_write(DspRuntime *runtime, uint16_t address, uint16_t value
         host->data[address] = value;
 }
 
-uint32_t ssi_transfer(SSIBus *bus, uint32_t _value) {
-    g_assert_null(bus);
-    return 0;
+uint32_t ssi_transfer(SSIBus *_bus, uint32_t _value) {
+    g_assert_not_reached();
+}
+
+void hw_error(const char *format, ...) {
+    va_list args;
+
+    va_start(args, format);
+    vfprintf(stderr, format, args);
+    va_end(args);
+    abort();
 }
 
 void memory_region_init(MemoryRegion *mr, Object *_owner, const char *name, uint64_t size) {
@@ -241,11 +256,11 @@ static void test_i2s_configure(TestHost *host, bool transmit, const I2SFormat *f
 }
 
 void i2s_tx_configure(I2STxBus *bus, const I2SFormat *format) {
-    test_i2s_configure((TestHost *) bus, true, format);
+    test_i2s_configure(((TestBus *) bus)->host, true, format);
 }
 
 void i2s_rx_configure(I2SRxBus *bus, const I2SFormat *format) {
-    test_i2s_configure((TestHost *) bus, false, format);
+    test_i2s_configure(((TestBus *) bus)->host, false, format);
 }
 
 uint32_t i2s_rx_get_clock(I2SRxBus *_bus) {
@@ -256,13 +271,13 @@ void i2s_rx_set_clock_notify(I2SRxBus *_bus, I2SClockNotify *_notify, void *_opa
 }
 
 void i2s_tx_write(I2STxBus *bus, const int16_t *samples, size_t frame_count) {
-    TestHost *host = (TestHost *) bus;
+    TestHost *host = ((TestBus *) bus)->host;
     host->i2s_frame_count += frame_count;
     memcpy(host->i2s_output, samples, host->i2s_channels * sizeof(*samples));
 }
 
 size_t i2s_rx_read(I2SRxBus *bus, int16_t *samples, size_t frame_capacity) {
-    TestHost *host = (TestHost *) bus;
+    TestHost *host = ((TestBus *) bus)->host;
     size_t available_frames = host->i2s_input_position < host->i2s_input_frame_count ?
         host->i2s_input_frame_count - host->i2s_input_position : 0;
     size_t read_frames = MIN(frame_capacity, available_frames);
@@ -271,6 +286,13 @@ size_t i2s_rx_read(I2SRxBus *bus, int16_t *samples, size_t frame_capacity) {
         read_frames * host->i2s_channels * sizeof(*samples));
     host->i2s_input_position += read_frames;
     return read_frames;
+}
+
+static void test_create_bus(TestHost *host, const char *type, const char *name, TestAudioLine *line) {
+    TestBus *bus = (TestBus *) qbus_new(type, host->dsp, name);
+
+    bus->host = host;
+    bus->line = line;
 }
 
 static DspBus *test_bus_create(TestHost *host) {
@@ -295,28 +317,25 @@ static DspBus *test_bus_create(TestHost *host) {
     };
     g_autofree char *name = g_strdup_printf("dsp%zu", bus_index++);
 
-    host->parent = object_property_add_new_container(object_get_root(), name);
-    host->ext = dsp_ext_create(host->parent);
+    host->dsp = qdev_new(TYPE_TEST_DEVICE);
+    object_property_add_child(object_get_root(), name, OBJECT(host->dsp));
+    test_create_bus(host, TYPE_AUDIO_LINE_BUS, "AFE_EP", &test_afe_ep_line);
+    test_create_bus(host, TYPE_AUDIO_LINE_BUS, "AFE_EPPA", &test_afe_eppa_line);
+    test_create_bus(host, TYPE_AUDIO_INPUT_BUS, "AFE_MIC1", NULL);
+    test_create_bus(host, TYPE_AUDIO_INPUT_BUS, "AFE_MIC2", NULL);
+    test_create_bus(host, TYPE_IQ_BUS, "IQ_RX", NULL);
+    test_create_bus(host, TYPE_I2S_TX_BUS, "I2S1_TX", NULL);
+    test_create_bus(host, TYPE_I2S_RX_BUS, "I2S1_RX", NULL);
+    host->ext = dsp_ext_create(host->dsp);
     host->core_irqs = qemu_allocate_irqs(test_core_irq, host, DSP_CORE_IRQ_COUNT);
 
-    const DspPorts ports = {
-        .i2s = {
-            {
-                .tx_bus = (I2STxBus *) host,
-                .rx_bus = (I2SRxBus *) host,
-            },
-        },
-        .afe_ep = (AudioLineBus *) &test_afe_ep_line,
-        .afe_eppa = (AudioLineBus *) &test_afe_eppa_line,
-    };
-
-    return dsp_bus_create(&config, host->parent, (DspRuntime *) host, host->ext, host->core_irqs, &ports,
-        &test_dsp_dbg);
+    return dsp_bus_create(&config, OBJECT(host->dsp), (DspRuntime *) host, host->ext, host->core_irqs, &test_dsp_dbg);
 }
 
 static void test_bus_destroy(TestHost *host, DspBus *bus) {
     dsp_bus_destroy(bus);
-    object_unparent(host->parent);
+    object_unparent(OBJECT(host->dsp));
+    object_unref(OBJECT(host->dsp));
     qemu_free_irqs(host->core_irqs, DSP_CORE_IRQ_COUNT);
 }
 
@@ -811,6 +830,16 @@ static void test_unknown(void) {
 
 static void test_clock_notify(void *_opaque, QEMUClockType _type) {
 }
+
+static const TypeInfo test_types[] = {
+    { .name = TYPE_TEST_DEVICE, .parent = TYPE_DEVICE, .instance_size = sizeof(DeviceState) },
+    { .name = TYPE_AUDIO_LINE_BUS, .parent = TYPE_BUS, .instance_size = sizeof(TestBus) },
+    { .name = TYPE_AUDIO_INPUT_BUS, .parent = TYPE_BUS, .instance_size = sizeof(TestBus) },
+    { .name = TYPE_IQ_BUS, .parent = TYPE_BUS, .instance_size = sizeof(TestBus) },
+    { .name = TYPE_I2S_TX_BUS, .parent = TYPE_BUS, .instance_size = sizeof(TestBus) },
+    { .name = TYPE_I2S_RX_BUS, .parent = TYPE_BUS, .instance_size = sizeof(TestBus) },
+};
+DEFINE_TYPES(test_types)
 
 static void test_machine_init(void) {
     Object *machine = object_property_add_new_container(object_get_root(), "machine");

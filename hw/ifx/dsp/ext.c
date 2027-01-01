@@ -90,10 +90,13 @@ static void ext_class_init(ObjectClass *klass, const void *_data) {
     dc->user_creatable = false;
 }
 
-IfxDspExt *dsp_ext_create(Object *parent) {
+IfxDspExt *dsp_ext_create(DeviceState *dsp) {
     DeviceState *dev = qdev_new(TYPE_IFX_DSP_EXT);
+    BusState *bus;
 
-    object_property_add_child(parent, "ext", OBJECT(dev));
+    object_property_add_child(OBJECT(dsp), "ext", OBJECT(dev));
+    QLIST_FOREACH(bus, &dsp->child_bus, sibling)
+        object_property_add_const_link(OBJECT(dev), bus->name, OBJECT(bus));
     qdev_realize_and_unref(dev, NULL, &error_abort);
     return IFX_DSP_EXT(dev);
 }

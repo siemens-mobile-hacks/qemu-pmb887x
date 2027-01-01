@@ -285,7 +285,6 @@ DspRuntime *dsp_runtime_create(
     void (*notify_activity)(void *opaque),
     void (*notify_comm)(void *opaque, uint16_t flags, bool set),
     IfxDspExt *ext,
-    const DspPorts *ports,
     const DebugChannel *dbg,
     Error **errp
 ) {
@@ -344,7 +343,7 @@ DspRuntime *dsp_runtime_create(
     dsp_runtime_map_data(runtime);
 
     runtime->core_irqs = qemu_allocate_irqs(dsp_runtime_core_interrupt, runtime, DSP_CORE_IRQ_COUNT);
-    runtime->bus = dsp_bus_create(config, parent, runtime, ext, runtime->core_irqs, ports, dbg);
+    runtime->bus = dsp_bus_create(config, parent, runtime, ext, runtime->core_irqs, dbg);
     runtime->mcs = dsp_bus_get_peripheral(runtime->bus, IFX_DSP_PERIPHERAL_MCS);
     g_assert(runtime->mcs != NULL);
 

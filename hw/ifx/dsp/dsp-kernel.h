@@ -47,10 +47,9 @@ struct IfxDspKernel {
     qemu_irq outputs[DSP_EXT_OUTPUT_COUNT];
     qemu_irq active_output;
     DspGsmInput gsm_inputs[DSP_EXT_GSM_LINE_COUNT];
-    DspPorts ports;
 };
 
-/* The device sets its buses in ports and initializes the debug channel before. */
+/* The device creates its buses and initializes the debug channel before. */
 bool ifx_dsp_kernel_realize(IfxDspKernel *p, Error **errp);
 /* Leaves the clocks stopped until the device sets them. */
 void ifx_dsp_kernel_reset(IfxDspKernel *p);

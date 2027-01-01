@@ -5,6 +5,7 @@
 
 #include "hw/audio/audio-input.h"
 #include "hw/audio/audio-line.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/ifx/dsp/peripheral/internal.h"
 #include "hw/ifx/dsp/peripheral/regs.h"
 
@@ -554,20 +555,12 @@ static const MemoryRegionOps afe_mmio_ops = {
     },
 };
 
-void afe_set_buses(
-    DeviceState *dev,
-    AudioLineBus *ep_bus,
-    AudioLineBus *eppa_bus,
-    AudioInputBus *mic1_bus,
-    AudioInputBus *mic2_bus
-) {
-    IfxDspAfe *p = IFX_DSP_AFE(dev);
-
-    p->output_buses[AFE_OUTPUT_LINE_OUT] = ep_bus;
-    p->output_buses[AFE_OUTPUT_POWER_AUDIO] = eppa_bus;
-    p->input_buses[AFE_INPUT_MIC1] = mic1_bus;
-    p->input_buses[AFE_INPUT_MIC2] = mic2_bus;
-}
+static const Property afe_properties[] = {
+    DEFINE_PROP_LINK("ep-bus", IfxDspAfe, output_buses[AFE_OUTPUT_LINE_OUT], TYPE_AUDIO_LINE_BUS, AudioLineBus *),
+    DEFINE_PROP_LINK("eppa-bus", IfxDspAfe, output_buses[AFE_OUTPUT_POWER_AUDIO], TYPE_AUDIO_LINE_BUS, AudioLineBus *),
+    DEFINE_PROP_LINK("mic1-bus", IfxDspAfe, input_buses[AFE_INPUT_MIC1], TYPE_AUDIO_INPUT_BUS, AudioInputBus *),
+    DEFINE_PROP_LINK("mic2-bus", IfxDspAfe, input_buses[AFE_INPUT_MIC2], TYPE_AUDIO_INPUT_BUS, AudioInputBus *),
+};
 
 static void afe_reset(DeviceState *dev) {
     IfxDspAfe *p = IFX_DSP_AFE(dev);
@@ -598,6 +591,7 @@ static void afe_class_init(ObjectClass *klass, const void *_data) {
     class->clock_changed = afe_clock_changed;
     class->is_active = afe_is_active;
     device_class_set_legacy_reset(DEVICE_CLASS(klass), afe_reset);
+    device_class_set_props(DEVICE_CLASS(klass), afe_properties);
 }
 
 static const TypeInfo afe_info = {

@@ -10,6 +10,7 @@
 #include "hw/ifx/dsp/ext.h"
 #include "hw/ifx/dsp/peripheral/internal.h"
 #include "hw/ifx/dsp/peripheral/regs.h"
+#include "hw/ifx/wiring.h"
 
 #define DSP_EXTERNAL_COUNT      4
 #define IRQ_SOURCE_COUNT        3
@@ -71,7 +72,6 @@ struct DspBus {
     DeviceState *interrupt;
     DeviceState *modulator;
     size_t i2s_count;
-    DspPorts ports;
 };
 
 static const DspPeripheralType PERIPHERAL_TYPES[] = {
@@ -204,6 +204,20 @@ static const DspWiring A030_WIRING = {
     },
 };
 
+static const IfxWire BUS_LINKS[] = {
+    { IFX_WIRE_LINK, "AFE",  "ep-bus",   0, "EXT", "AFE_EP",   0 },
+    { IFX_WIRE_LINK, "AFE",  "eppa-bus", 0, "EXT", "AFE_EPPA", 0 },
+    { IFX_WIRE_LINK, "AFE",  "mic1-bus", 0, "EXT", "AFE_MIC1", 0 },
+    { IFX_WIRE_LINK, "AFE",  "mic2-bus", 0, "EXT", "AFE_MIC2", 0 },
+    { IFX_WIRE_LINK, "BB",   "iq-bus",   0, "EXT", "IQ_RX",    0 },
+    { IFX_WIRE_LINK, "MOD",  "iq-bus",   0, "EXT", "IQ_RX",    0 },
+    { IFX_WIRE_LINK, "SSC",  "bus",      0, "EXT", "SSC",      0 },
+    { IFX_WIRE_LINK, "I2S1", "tx-bus",   0, "EXT", "I2S1_TX",  0 },
+    { IFX_WIRE_LINK, "I2S1", "rx-bus",   0, "EXT", "I2S1_RX",  0 },
+    { IFX_WIRE_LINK, "I2S2", "tx-bus",   0, "EXT", "I2S2_TX",  0 },
+    { IFX_WIRE_LINK, "I2S2", "rx-bus",   0, "EXT", "I2S2_RX",  0 },
+};
+
 static const DspPeripheralType *dsp_bus_get_peripheral_type(
     const DspBus *bus,
     const IfxDspPeripheralConfig *config,
@@ -263,6 +277,9 @@ static DeviceState *dsp_bus_create_peripheral(
     qdev_connect_clock_in(dev, "CLK", dsp_bus_get_clock(bus, config->type));
     qdev_connect_clock_in(dev, "MS_CLK", bus->ext->ms_clock);
     object_property_add_child(bus->container, config->name, OBJECT(dev));
+    for (size_t i = 0; i < ARRAY_SIZE(BUS_LINKS); i++)
+        if (g_str_equal(BUS_LINKS[i].out_device, config->name))
+            ifx_wiring_connect(&BUS_LINKS[i], dev, DEVICE(bus->ext));
     sysbus_realize_and_unref(sbd, &error_abort);
     for (size_t i = 0; i < type->irq_count; i++)
         dsp_bus_connect_interrupt(bus, dev, SYSBUS_DEVICE_GPIO_IRQ, i, type->irq_sources[i], "RISE");
@@ -272,12 +289,7 @@ static DeviceState *dsp_bus_create_peripheral(
 
 static void dsp_bus_connect_peripheral(DspBus *bus, IfxDspPeripheralType type, DeviceState *dev) {
     switch (type) {
-        case IFX_DSP_PERIPHERAL_AFE:
-            afe_set_buses(dev, bus->ports.afe_ep, bus->ports.afe_eppa, bus->ports.afe_mic1, bus->ports.afe_mic2);
-            break;
-
         case IFX_DSP_PERIPHERAL_BASEBAND:
-            baseband_set_iq_bus(dev, bus->ports.iq);
             bus->baseband = dev;
             break;
 
@@ -294,17 +306,11 @@ static void dsp_bus_connect_peripheral(DspBus *bus, IfxDspPeripheralType type, D
             break;
 
         case IFX_DSP_PERIPHERAL_I2S:
-            g_assert(bus->i2s_count < ARRAY_SIZE(bus->ports.i2s));
-            dsp_i2s_set_port(dev, &bus->ports.i2s[bus->i2s_count++]);
+            bus->i2s_count++;
             break;
 
         case IFX_DSP_PERIPHERAL_MODULATOR:
-            modulator_set_iq_bus(dev, bus->ports.iq);
             bus->modulator = dev;
-            break;
-
-        case IFX_DSP_PERIPHERAL_SSC:
-            ssc_set_bus(dev, bus->ports.ssc);
             break;
 
         default:
@@ -399,7 +405,6 @@ DspBus *dsp_bus_create(
     DspRuntime *runtime,
     IfxDspExt *ext,
     qemu_irq *core_irqs,
-    const DspPorts *ports,
     const DebugChannel *dbg
 ) {
     DspBus *bus = g_new0(DspBus, 1);
@@ -409,7 +414,6 @@ DspBus *dsp_bus_create(
     bus->wiring = config->hardware_version == IFX_DSP_HW_VERSION_A030 ? &A030_WIRING : &TEAK_WIRING;
     bus->runtime = runtime;
     bus->ext = ext;
-    bus->ports = *ports;
     bus->unknown_config = (IfxDspPeripheralConfig) {
         .name = "UNKNOWN",
         .base = config->mmio_base,

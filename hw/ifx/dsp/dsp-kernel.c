@@ -363,9 +363,9 @@ bool ifx_dsp_kernel_realize(IfxDspKernel *p, Error **errp) {
         return false;
     }
 
-    p->ext = dsp_ext_create(OBJECT(p));
+    p->ext = dsp_ext_create(DEVICE(p));
     p->runtime = dsp_runtime_create(OBJECT(p), p->cpu, p->config, rom->program_rom, rom->data_rom,
-        p, dsp_notify_activity, dsp_notify_comm, p->ext, &p->ports, &p->dbg, errp);
+        p, dsp_notify_activity, dsp_notify_comm, p->ext, &p->dbg, errp);
     if (p->runtime == NULL)
         return false;
 

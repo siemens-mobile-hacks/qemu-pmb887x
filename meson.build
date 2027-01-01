@@ -4374,6 +4374,7 @@ if have_system
         'hw/core/sysbus.c',
         'hw/gsm/kasumi.c',
         'hw/ifx/dsp/tests/peripheral.c',
+        'hw/ifx/wiring.c',
       ) + dsp_peripheral_sources,
       'dependencies': [qom, hwcore, libm],
     },

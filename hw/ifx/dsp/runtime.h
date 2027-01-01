@@ -16,7 +16,6 @@ DspRuntime *dsp_runtime_create(
     void (*notify_activity)(void *opaque),
     void (*notify_comm)(void *opaque, uint16_t flags, bool set),
     IfxDspExt *ext,
-    const DspPorts *ports,
     const DebugChannel *dbg,
     Error **errp
 );

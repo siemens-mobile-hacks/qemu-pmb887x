@@ -4,37 +4,14 @@
 
 #include <stdbool.h>
 
-#include "hw/audio/audio-input.h"
-#include "hw/audio/audio-line.h"
-#include "hw/audio/i2s.h"
 #include "hw/core/irq.h"
 #include "hw/ifx/dsp/config.h"
 #include "hw/ifx/dsp/ext.h"
 
 typedef struct DspBus DspBus;
-typedef struct DspI2sPort DspI2sPort;
-typedef struct DspPorts DspPorts;
-typedef struct IQBus IQBus;
 typedef struct DspRuntime DspRuntime;
-typedef struct SSIBus SSIBus;
 
-#define DSP_I2S_COUNT       2
 #define DSP_CORE_IRQ_COUNT  3
-
-struct DspI2sPort {
-    I2STxBus *tx_bus;
-    I2SRxBus *rx_bus;
-};
-
-struct DspPorts {
-    DspI2sPort i2s[DSP_I2S_COUNT];
-    AudioLineBus *afe_ep;
-    AudioLineBus *afe_eppa;
-    AudioInputBus *afe_mic1;
-    AudioInputBus *afe_mic2;
-    IQBus *iq;
-    SSIBus *ssc;
-};
 
 DspBus *dsp_bus_create(
     const IfxDspConfig *config,
@@ -42,7 +19,6 @@ DspBus *dsp_bus_create(
     DspRuntime *runtime,
     IfxDspExt *ext,
     qemu_irq *core_irqs,
-    const DspPorts *ports,
     const DebugChannel *dbg
 );
 void dsp_bus_destroy(DspBus *bus);

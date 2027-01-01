@@ -3,6 +3,7 @@
 #include "qemu/bitops.h"
 #include "qemu/timer.h"
 
+#include "hw/core/qdev-properties.h"
 #include "hw/ifx/dsp/peripheral/internal.h"
 #include "hw/ifx/dsp/peripheral/regs.h"
 #include "hw/gsm/iq-bus.h"
@@ -419,10 +420,6 @@ static const MemoryRegionOps baseband_mmio_ops = {
     },
 };
 
-void baseband_set_iq_bus(DeviceState *dev, IQBus *iq_bus) {
-    IFX_DSP_BASEBAND(dev)->iq_bus = iq_bus;
-}
-
 static void baseband_handle_input(void *opaque, int _n, int level) {
     const BasebandInput *input = opaque;
     IfxDspBaseband *p = input->receiver;
@@ -448,6 +445,10 @@ static void baseband_handle_input(void *opaque, int _n, int level) {
     baseband_update_capture(p, now_ns);
     baseband_arm(p);
 }
+
+static const Property baseband_properties[] = {
+    DEFINE_PROP_LINK("iq-bus", IfxDspBaseband, iq_bus, TYPE_IQ_BUS, IQBus *),
+};
 
 static void baseband_reset(DeviceState *dev) {
     IfxDspBaseband *p = IFX_DSP_BASEBAND(dev);
@@ -501,6 +502,7 @@ static void baseband_class_init(ObjectClass *klass, const void *_data) {
     class->clock_changed = baseband_clock_changed;
     class->is_active = baseband_is_active;
     device_class_set_legacy_reset(DEVICE_CLASS(klass), baseband_reset);
+    device_class_set_props(DEVICE_CLASS(klass), baseband_properties);
 }
 
 static const TypeInfo baseband_info = {
