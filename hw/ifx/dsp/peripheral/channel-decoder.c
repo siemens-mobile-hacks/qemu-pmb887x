@@ -355,8 +355,8 @@ static const MemoryRegionOps chdec_mmio_ops = {
     },
 };
 
-uint16_t chdec_external_read(DeviceState *dev) {
-    IfxDspChdec *p = IFX_DSP_CHDEC(dev);
+static uint64_t chdec_external_read(void *opaque, hwaddr _address, unsigned _size) {
+    IfxDspChdec *p = opaque;
     ChdecState *state = &p->state;
 
     chdec_update(&p->peripheral);
@@ -374,8 +374,8 @@ uint16_t chdec_external_read(DeviceState *dev) {
     return value;
 }
 
-void chdec_external_write(DeviceState *dev, uint16_t value) {
-    IfxDspChdec *p = IFX_DSP_CHDEC(dev);
+static void chdec_external_write(void *opaque, hwaddr _address, uint64_t value, unsigned _size) {
+    IfxDspChdec *p = opaque;
     ChdecState *state = &p->state;
 
     chdec_update(&p->peripheral);
@@ -392,6 +392,16 @@ void chdec_external_write(DeviceState *dev, uint16_t value) {
     memory[state->external_pointer++] = value;
 }
 
+static const MemoryRegionOps chdec_external_ops = {
+    .read = chdec_external_read,
+    .write = chdec_external_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = {
+        .min_access_size = 2,
+        .max_access_size = 2,
+    },
+};
+
 static void chdec_reset(DeviceState *dev) {
     chdec_reset_state(&IFX_DSP_CHDEC(dev)->state);
 }
@@ -404,6 +414,7 @@ static void chdec_class_init(ObjectClass *klass, const void *_data) {
     DspPeripheralClass *class = IFX_DSP_PERIPHERAL_CLASS(klass);
 
     class->mmio_ops = &chdec_mmio_ops;
+    class->external_ops = &chdec_external_ops;
     class->update = chdec_update;
     class->is_active = chdec_is_active;
     device_class_set_legacy_reset(DEVICE_CLASS(klass), chdec_reset);

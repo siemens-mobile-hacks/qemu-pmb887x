@@ -42,6 +42,7 @@ struct DspPeripheral {
     DspTime *time;
     const DebugChannel *parent_dbg;
     MemoryRegion mmio;
+    MemoryRegion external;
     DebugChannel dbg;
     Clock *clock;
     Clock *ms_clock;
@@ -56,6 +57,8 @@ struct DspPeripheral {
 struct DspPeripheralClass {
     SysBusDeviceClass parent_class;
     const MemoryRegionOps *mmio_ops;
+    /* The external register of the core, for a block that implements one. */
+    const MemoryRegionOps *external_ops;
     /* Brings the state to the current time and arms the timers. */
     void (*update)(DspPeripheral *peripheral);
     void (*clock_changed)(DspPeripheral *peripheral);
@@ -83,17 +86,11 @@ void afe_set_buses(
 void baseband_set_iq_bus(DeviceState *dev, IQBus *iq_bus);
 void baseband_set_signal(DeviceState *dev, IfxDspGsmSignal signal, bool level);
 
-uint16_t chdec_external_read(DeviceState *dev);
-void chdec_external_write(DeviceState *dev, uint16_t value);
-
 size_t cipher_get_ram_word_bits(const IfxDspPeripheralConfig *config);
 
 int control_set_input(DeviceState *dev, size_t index, bool level);
 uint16_t control_get_outputs(DeviceState *dev);
 uint16_t control_take_output_events(DeviceState *dev);
-
-uint16_t equalizer_external_read(DeviceState *dev);
-void equalizer_external_write(DeviceState *dev, uint16_t value);
 
 void dsp_i2s_set_port(DeviceState *dev, const DspI2sPort *port);
 

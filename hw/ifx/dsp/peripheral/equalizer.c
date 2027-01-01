@@ -1001,8 +1001,8 @@ static const MemoryRegionOps equalizer_mmio_ops = {
     },
 };
 
-uint16_t equalizer_external_read(DeviceState *dev) {
-    IfxDspEqualizer *p = IFX_DSP_EQUALIZER(dev);
+static uint64_t equalizer_external_read(void *opaque, hwaddr _address, unsigned _size) {
+    IfxDspEqualizer *p = opaque;
     EqualizerState *state = &p->state;
 
     equalizer_update(&p->peripheral);
@@ -1071,8 +1071,8 @@ uint16_t equalizer_external_read(DeviceState *dev) {
     return value;
 }
 
-void equalizer_external_write(DeviceState *dev, uint16_t value) {
-    IfxDspEqualizer *p = IFX_DSP_EQUALIZER(dev);
+static void equalizer_external_write(void *opaque, hwaddr _address, uint64_t value, unsigned _size) {
+    IfxDspEqualizer *p = opaque;
     EqualizerState *state = &p->state;
 
     equalizer_update(&p->peripheral);
@@ -1147,6 +1147,16 @@ void equalizer_external_write(DeviceState *dev, uint16_t value) {
         state->external_pointer++;
 }
 
+static const MemoryRegionOps equalizer_external_ops = {
+    .read = equalizer_external_read,
+    .write = equalizer_external_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = {
+        .min_access_size = 2,
+        .max_access_size = 2,
+    },
+};
+
 static void equalizer_reset(DeviceState *dev) {
     equalizer_reset_state(&IFX_DSP_EQUALIZER(dev)->state);
 }
@@ -1159,6 +1169,7 @@ static void equalizer_class_init(ObjectClass *klass, const void *_data) {
     DspPeripheralClass *class = IFX_DSP_PERIPHERAL_CLASS(klass);
 
     class->mmio_ops = &equalizer_mmio_ops;
+    class->external_ops = &equalizer_external_ops;
     class->update = equalizer_update;
     class->is_active = equalizer_is_active;
     device_class_set_legacy_reset(DEVICE_CLASS(klass), equalizer_reset);

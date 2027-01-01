@@ -10,6 +10,7 @@
 #include "hw/ifx/dsp/peripheral/regs.h"
 
 #define DSP_REQUEST_COUNT       4
+#define DSP_EXTERNAL_COUNT      4
 #define IRQ_SOURCE_COUNT        3
 #define IRQ_SOURCE(group, flag) ((group) * 16 + (flag))
 
@@ -60,13 +61,12 @@ struct DspBus {
     Clock *ms_clock;
     IfxDspPeripheralConfig unknown_config;
     DspMmioWord *mmio_words;
+    DspMmioWord external_words[DSP_EXTERNAL_COUNT];
     DspPeripheral **peripherals;
     size_t peripheral_count;
     uint16_t gsm_signals;
     DeviceState *baseband;
-    DeviceState *channel_decoder;
     DeviceState *control;
-    DeviceState *equalizer;
     DeviceState *interrupt;
     DeviceState *modulator;
     size_t i2s_count;
@@ -266,7 +266,7 @@ static void dsp_bus_connect_peripheral(DspBus *bus, IfxDspPeripheralType type, D
             break;
 
         case IFX_DSP_PERIPHERAL_CHANNEL_DECODER:
-            bus->channel_decoder = dev;
+            bus->external_words[0].mr = &IFX_DSP_PERIPHERAL(dev)->external;
             break;
 
         case IFX_DSP_PERIPHERAL_DSP:
@@ -274,7 +274,7 @@ static void dsp_bus_connect_peripheral(DspBus *bus, IfxDspPeripheralType type, D
             break;
 
         case IFX_DSP_PERIPHERAL_EQUALIZER:
-            bus->equalizer = dev;
+            bus->external_words[1].mr = &IFX_DSP_PERIPHERAL(dev)->external;
             break;
 
         case IFX_DSP_PERIPHERAL_I2S:
@@ -462,18 +462,18 @@ void dsp_bus_write(DspBus *bus, uint16_t address, uint16_t value) {
 }
 
 uint16_t dsp_bus_external_read(DspBus *bus, size_t index) {
-    if (index == 0 && bus->channel_decoder != NULL)
-        return chdec_external_read(bus->channel_decoder);
-    if (index == 1 && bus->equalizer != NULL)
-        return equalizer_external_read(bus->equalizer);
-    return 0;
+    const DspMmioWord *word = &bus->external_words[index];
+
+    if (word->mr == NULL)
+        return 0;
+    return word->mr->ops->read(word->mr->opaque, word->offset, sizeof(uint16_t));
 }
 
 void dsp_bus_external_write(DspBus *bus, size_t index, uint16_t value) {
-    if (index == 0 && bus->channel_decoder != NULL)
-        chdec_external_write(bus->channel_decoder, value);
-    if (index == 1 && bus->equalizer != NULL)
-        equalizer_external_write(bus->equalizer, value);
+    const DspMmioWord *word = &bus->external_words[index];
+
+    if (word->mr != NULL)
+        word->mr->ops->write(word->mr->opaque, word->offset, value, sizeof(uint16_t));
 }
 
 void dsp_bus_set_request(DspBus *bus, size_t index, bool level) {

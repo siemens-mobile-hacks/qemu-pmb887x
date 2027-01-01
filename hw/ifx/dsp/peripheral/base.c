@@ -108,10 +108,14 @@ static void dsp_peripheral_init(Object *obj) {
 
 static void dsp_peripheral_realize(DeviceState *dev, Error **_errp) {
     DspPeripheral *peripheral = IFX_DSP_PERIPHERAL(dev);
+    const DspPeripheralClass *class = peripheral->class;
     const IfxDspPeripheralConfig *config = peripheral->config;
 
-    memory_region_init_io(&peripheral->mmio, OBJECT(dev), peripheral->class->mmio_ops, peripheral, config->name,
+    memory_region_init_io(&peripheral->mmio, OBJECT(dev), class->mmio_ops, peripheral, config->name,
         config->size * sizeof(uint16_t));
+    if (class->external_ops != NULL)
+        memory_region_init_io(&peripheral->external, OBJECT(dev), class->external_ops, peripheral, "external",
+            sizeof(uint16_t));
     debug_channel_init_child(&peripheral->dbg, peripheral->parent_dbg, config->name);
     peripheral->dbg.io_format = &dsp_peripheral_debug_format;
     peripheral->dbg.io_format_opaque = config->regs;
