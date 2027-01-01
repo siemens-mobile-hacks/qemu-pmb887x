@@ -295,6 +295,9 @@ static EngineVoice *engine_allocate_voice(SynthEngine *engine, enum SynthKind ki
 }
 
 static void engine_release_keys(SynthEngine *engine, uint8_t channel, uint8_t first_key, uint8_t last_key) {
+    if (synth_bank_is_one_shot(engine->bank, engine->channels[channel].bank))
+        return;
+
     for (int kind = 0; kind < SYNTH_KIND_COUNT; kind++) {
         for (int i = 0; i < ENGINE_MAX_VOICES; i++) {
             EngineVoice *voice = &engine->voices[kind][i];
@@ -309,6 +312,9 @@ static void engine_release_keys(SynthEngine *engine, uint8_t channel, uint8_t fi
 }
 
 static void engine_release_pedal(SynthEngine *engine, uint8_t channel) {
+    if (synth_bank_is_one_shot(engine->bank, engine->channels[channel].bank))
+        return;
+
     for (int kind = 0; kind < SYNTH_KIND_COUNT; kind++) {
         for (int i = 0; i < ENGINE_MAX_VOICES; i++) {
             EngineVoice *voice = &engine->voices[kind][i];

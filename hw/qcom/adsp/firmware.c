@@ -109,6 +109,7 @@ static const AdspProgram ADSP_PROGRAMS[] = {
                 .hq_layer_table = 0x20030C,
                 .hq_regions = 0x793D8,
                 .hq_waves = 0x821D8,
+                .has_one_shot_drums = true,
             },
             .sampler = {
                 .channel_addrs = { 0x203080, 0x203150, 0x203220, 0x2032F0 },
@@ -142,6 +143,7 @@ static const AdspProgram ADSP_PROGRAMS[] = {
                 .hq_layer_table = 0x20030C,
                 .hq_regions = 0x795B8,
                 .hq_waves = 0x823B8,
+                .has_one_shot_drums = true,
             },
             .sampler = {
                 .channel_addrs = { 0x203048, 0x203118, 0x2031E8, 0x2032B8 },

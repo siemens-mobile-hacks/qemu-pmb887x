@@ -61,6 +61,8 @@ enum SynthLfoShape {
  * Where a program keeps its instruments. The *_cell and *_table addresses are in the memory of the DSP, the other
  * ones are bytes from the start of the bank in the memory of the ARM. A zero address means that the program has no
  * such data. The HP voices run at @hp_rate_hz, a multiple of 8000: program 25 has them at half the rate of its output.
+ *
+ * With @has_one_shot_drums a drum sounds to the end of its decay, the end of the note does not release it.
  */
 struct SynthBankLayout {
     uint32_t address_cell;
@@ -80,6 +82,7 @@ struct SynthBankLayout {
     uint32_t hq_layer_table;
     uint32_t hq_regions;
     uint32_t hq_waves;
+    bool has_one_shot_drums;
 };
 
 struct SynthBank {
@@ -152,6 +155,7 @@ void synth_bank_unload(SynthBank *bank);
 /* The bank that plays when a file selects @number on a channel. */
 uint8_t synth_bank_resolve(const SynthBank *bank, uint8_t number, bool is_drum_channel);
 enum SynthKind synth_bank_get_kind(uint8_t number);
+bool synth_bank_is_one_shot(const SynthBank *bank, uint8_t number);
 
 /* Writes the layers of a note and returns their number. */
 int synth_bank_find_regions(

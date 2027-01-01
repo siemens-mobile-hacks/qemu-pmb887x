@@ -449,6 +449,16 @@ enum SynthKind synth_bank_get_kind(uint8_t number) {
     return number == SYNTH_BANK_HQ_DRUMS || number == SYNTH_BANK_HQ_MELODIC ? SYNTH_KIND_HQ : SYNTH_KIND_HP;
 }
 
+bool synth_bank_is_one_shot(const SynthBank *bank, uint8_t number) {
+    switch (number) {
+        case SYNTH_BANK_HQ_DRUMS:
+        case SYNTH_BANK_HP_DRUMS:
+            return bank->layout->has_one_shot_drums;
+        default:
+            return false;
+    }
+}
+
 /* The instruments that come with a file are not supported: the channel plays the usual ones. */
 uint8_t synth_bank_resolve(const SynthBank *bank, uint8_t number, bool is_drum_channel) {
     bool is_drum = is_drum_channel;
