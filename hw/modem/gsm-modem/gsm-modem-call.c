@@ -11,39 +11,13 @@
 /* R75 AT+CUSD: <dcs> 15, the GSM 7 bit default alphabet with the language unspecified, when it is left out. */
 #define GSM_CUSD_DCS_DEFAULT 15
 #define GSM_CUSD_DCS_MAX 255
-/* 3GPP TS 23.038 section 5: the coding group in bits 7..4, the character set of groups 01xx and 1001 in bits 3..2. */
-#define GSM_DCS_GROUP_SHIFT 4
-#define GSM_DCS_GENERAL_GROUP_MASK 0x0C
-#define GSM_DCS_CHARSET_SHIFT 2
-#define GSM_DCS_CHARSET_MASK 0x03
-#define GSM_DCS_DATA_8BIT 0x04
-#define GSM_DCS_UCS2_WITH_LANGUAGE 0x11
-/* 3GPP TS 23.038 section 6.1.2.3.1: CR pads seven spare bits and doubles a CR that ends on an octet boundary. */
-#define GSM7_CR 0x0D
-#define GSM7_SEPTETS_PER_8_OCTETS 8
-#define GSM_USSD_SEPTETS_MAX (GSM_MS_USSD_STRING_MAX * 8 / 7)
+#define GSM_USSD_SEPTETS_MAX (GSM_USSD_STRING_MAX * 8 / 7)
 /* 3GPP TS 23.038 section 6.2.1.1: a character of the extension table takes two septets. */
 #define GSM7_SEPTETS_PER_CHAR_MAX 2
 /* R75 AT+FCLASS: data, fax class 1 and fax class 2. */
 #define GSM_FCLASS_MAX 2
 
-typedef enum GsmDcsGroup GsmDcsGroup;
-typedef enum GsmDcsCharset GsmDcsCharset;
 typedef enum GsmCusdStatus GsmCusdStatus;
-
-/* 3GPP TS 23.038 section 5: the CBS coding groups that name a character set other than the GSM default alphabet. */
-enum GsmDcsGroup {
-    GSM_DCS_GROUP_GENERAL = 0x4,
-    GSM_DCS_GROUP_UDH = 0x9,
-    GSM_DCS_GROUP_DATA = 0xF,
-};
-
-/* 3GPP TS 23.038 section 5: the character sets of a USSD string; a reserved coding means the GSM default alphabet. */
-enum GsmDcsCharset {
-    GSM_DCS_GSM7 = 0,
-    GSM_DCS_8BIT = 1,
-    GSM_DCS_UCS2 = 2,
-};
 
 /* 3GPP TS 27.007 section 7.15: the <m> of +CUSD this model reports. */
 enum GsmCusdStatus {
@@ -137,20 +111,6 @@ static AtResult coroutine_fn gsm_handle_ccfc(GsmModemChannel *_channel, const At
     return at_cme_error(AT_CME_NO_NETWORK_SERVICE);
 }
 
-static GsmDcsCharset gsm_dcs_get_charset(uint8_t dcs) {
-    GsmDcsCharset charset = (dcs >> GSM_DCS_CHARSET_SHIFT) & GSM_DCS_CHARSET_MASK;
-    uint8_t group = dcs >> GSM_DCS_GROUP_SHIFT;
-
-    if ((group & GSM_DCS_GENERAL_GROUP_MASK) == GSM_DCS_GROUP_GENERAL || group == GSM_DCS_GROUP_UDH) {
-        return charset == GSM_DCS_8BIT || charset == GSM_DCS_UCS2 ? charset : GSM_DCS_GSM7;
-    } else if (group == GSM_DCS_GROUP_DATA) {
-        return (dcs & GSM_DCS_DATA_8BIT) ? GSM_DCS_8BIT : GSM_DCS_GSM7;
-    } else if (dcs == GSM_DCS_UCS2_WITH_LANGUAGE) {
-        return GSM_DCS_UCS2;
-    }
-    return GSM_DCS_GSM7;
-}
-
 /*
  * 3GPP TS 27.007 section 7.15: <str> in the TE character set for the GSM 7 bit default alphabet, packed by 3GPP TS
  * 23.038 section 6.1.2.3.1, otherwise hexadecimal octets. On failure @error is the +CME ERROR of the text.
@@ -159,7 +119,7 @@ static bool gsm_ussd_encode(
     GsmModemChannel *channel,
     const char *text,
     uint8_t dcs,
-    uint8_t string[GSM_MS_USSD_STRING_MAX],
+    uint8_t string[GSM_USSD_STRING_MAX],
     size_t *length,
     enum AtCmeError *error
 ) {
@@ -167,12 +127,12 @@ static bool gsm_ussd_encode(
     uint8_t septets[AT_LINE_MAX * GSM7_SEPTETS_PER_CHAR_MAX + 1];
 
     *error = AT_CME_INVALID_CHARACTERS_IN_TEXT;
-    if (gsm_dcs_get_charset(dcs) != GSM_DCS_GSM7) {
-        if (strlen(text) > 2 * GSM_MS_USSD_STRING_MAX) {
+    if (charset_get_cbs_coding(dcs) != CHARSET_CODING_GSM7) {
+        if (strlen(text) > 2 * GSM_USSD_STRING_MAX) {
             *error = AT_CME_TEXT_STRING_TOO_LONG;
             return false;
         }
-        int size = charset_parse_hex(text, string, GSM_MS_USSD_STRING_MAX);
+        int size = charset_parse_hex(text, string, GSM_USSD_STRING_MAX);
         if (size <= 0)
             return false;
         *length = size;
@@ -184,10 +144,8 @@ static bool gsm_ussd_encode(
     int count = charset_unicode_to_gsm7(chars, char_count, septets, ARRAY_SIZE(septets) - 1);
     if (count < 0)
         return false;
-    bool ends_with_cr = count % GSM7_SEPTETS_PER_8_OCTETS == 0 && septets[count - 1] == GSM7_CR;
-    if (count % GSM7_SEPTETS_PER_8_OCTETS == GSM7_SEPTETS_PER_8_OCTETS - 1 || ends_with_cr)
-        septets[count++] = GSM7_CR;
-    if (DIV_ROUND_UP(count * 7, 8) > GSM_MS_USSD_STRING_MAX) {
+    count = charset_pad_ussd(septets, count);
+    if (DIV_ROUND_UP(count * 7, 8) > GSM_USSD_STRING_MAX) {
         *error = AT_CME_TEXT_STRING_TOO_LONG;
         return false;
     }
@@ -195,10 +153,7 @@ static bool gsm_ussd_encode(
     return true;
 }
 
-/*
- * 3GPP TS 23.038 section 6.1.2.3.1: the receiver drops a final CR that ends on an octet boundary. A channel with
- * is_ussd_hex gets the octets as they are.
- */
+/* 3GPP TS 27.007 section 7.15: <str> of +CUSD. A channel with is_ussd_hex gets the octets as they are. */
 static void gsm_ussd_append_text(
     GsmModemChannel *channel,
     GString *text,
@@ -209,16 +164,13 @@ static void gsm_ussd_append_text(
     uint8_t septets[GSM_USSD_SEPTETS_MAX];
     gunichar chars[GSM_USSD_SEPTETS_MAX];
 
-    if (channel->is_ussd_hex || gsm_dcs_get_charset(dcs) != GSM_DCS_GSM7) {
+    if (channel->is_ussd_hex || charset_get_cbs_coding(dcs) != CHARSET_CODING_GSM7) {
         g_string_append_c(text, '"');
         charset_append_hex(text, string, length);
         g_string_append_c(text, '"');
         return;
     }
-    size_t count = length * 8 / 7;
-    charset_unpack_gsm7(string, count, 0, septets);
-    if (count && count % GSM7_SEPTETS_PER_8_OCTETS == 0 && septets[count - 1] == GSM7_CR)
-        count--;
+    size_t count = charset_unpack_ussd(string, length, septets);
     size_t char_count = charset_gsm7_to_unicode(septets, count, chars, ARRAY_SIZE(chars));
     gsm_modem_append_quoted_text(channel, text, chars, char_count);
 }
@@ -254,7 +206,7 @@ void gsm_modem_handle_ussd(void *opaque, GSMMsUssdResult result, uint8_t dcs, co
  */
 static AtResult coroutine_fn gsm_handle_cusd(GsmModemChannel *channel, const AtCommand *command, GString *response) {
     GsmModem *s = channel->modem;
-    uint8_t string[GSM_MS_USSD_STRING_MAX];
+    uint8_t string[GSM_USSD_STRING_MAX];
     AtArgs args;
     long mode, dcs;
 

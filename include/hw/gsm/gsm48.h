@@ -6,6 +6,10 @@
 #define GSM48_MT_MASK 0x3F
 #define GSM48_L3_HEADER_BYTES 2
 #define GSM48_MESSAGE_TYPE_OFFSET 1
+/* 24.007 11.2.3.1.3: the transaction identifier in the first octet; the side that allocated it sends flag 0. */
+#define GSM48_TI_FLAG 0x80
+#define GSM48_TI_SHIFT 4
+#define GSM48_TI_MASK 0x07
 #define GSM48_LAI_BYTES 5
 /* 24.008 10.5.5.15 and 10.5.5.8: the routing area identification and the P-TMSI signature. */
 #define GSM48_RAI_BYTES 6
@@ -28,6 +32,7 @@ typedef enum GSM48MmMessage GSM48MmMessage;
 typedef enum GSM48MobileIdentityType GSM48MobileIdentityType;
 typedef enum GSM48LocationUpdatingType GSM48LocationUpdatingType;
 typedef enum GSM48RejectCause GSM48RejectCause;
+typedef enum GSM48CmServiceType GSM48CmServiceType;
 
 enum GSM48Pd {
     GSM48_PD_CC = 0x03,
@@ -103,6 +108,15 @@ enum GSM48LocationUpdatingType {
     GSM48_LU_NORMAL = 0,
     GSM48_LU_PERIODIC = 1,
     GSM48_LU_IMSI_ATTACH = 2,
+};
+
+/* 24.008 10.5.3.3: CM service type, the low nibble of its octet. */
+#define GSM48_CM_SERVICE_TYPE_MASK 0x0F
+enum GSM48CmServiceType {
+    GSM48_CM_SERVICE_CALL = 1,
+    GSM48_CM_SERVICE_EMERGENCY_CALL = 2,
+    GSM48_CM_SERVICE_SMS = 4,
+    GSM48_CM_SERVICE_SS = 8,
 };
 
 /* 24.008 10.5.3.6: the reject causes the mobile acts on. */

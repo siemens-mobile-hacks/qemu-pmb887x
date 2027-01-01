@@ -119,6 +119,7 @@ static void gsm_bts_complete(UserCreatable *uc, Error **errp) {
     bts->subscriber.tmsi = GSM48_TMSI_NONE;
     bts->subscriber.new_tmsi = GSM48_TMSI_NONE;
     gsm_bts_rr_init(bts);
+    gsm_bts_ussd_init(bts);
     gsm_bts_gprs_init(bts);
 }
 
@@ -201,6 +202,7 @@ static void gsm_bts_instance_finalize(Object *obj) {
     GSMBts *bts = GSM_BTS(obj);
 
     gsm_bts_gprs_cleanup(bts);
+    gsm_bts_ussd_cleanup(bts);
     gsm_bts_rr_cleanup(bts);
     if (bts->machine_done.notify)
         qemu_remove_machine_init_done_notifier(&bts->machine_done);

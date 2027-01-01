@@ -9,6 +9,7 @@
 #include "hw/gsm/gsm-channels.h"
 #include "hw/gsm/gsm-coding.h"
 #include "hw/gsm/gsm-network.h"
+#include "hw/gsm/gsm-ss.h"
 #include "hw/gsm/gsm48.h"
 #include "hw/gsm/lapdm.h"
 #include "hw/smartcard/gsm-test-algorithm.h"
@@ -22,7 +23,11 @@ OBJECT_DECLARE_SIMPLE_TYPE(GSMBts, GSM_BTS)
 #define GSM_BTS_PDCH_TIMESLOT 7
 #define GSM_BTS_SDCCH8_TIMESLOT 1
 #define GSM_BTS_CCCH_TIMESLOTS_MAX 4
+#define GSM_BTS_AG_BLOCKS_RESERVED 1
+#define GSM_BTS_PAGING_MULTIFRAMES 2
 #define GSM_CCCH_QUEUE_SIZE 8
+/* 23.003 2.2: MCC, MNC and the MSIN. */
+#define GSM_BTS_IMSI_DIGITS_MIN 6
 #define GSM_BTS_IMSI_DIGITS_MAX 15
 #define GSM_BTS_CONNECTIONS_MAX GSM_SDCCH8_SUBCHANNELS
 #define GSM_CHANNEL_DESCRIPTION_BYTES 3
@@ -48,6 +53,9 @@ typedef struct GSMBtsUplinkBlock GSMBtsUplinkBlock;
 typedef struct GSMSystemInformationHeader GSMSystemInformationHeader;
 typedef struct GSMBtsConnection GSMBtsConnection;
 typedef struct GSMBtsSubscriber GSMBtsSubscriber;
+typedef enum GSMBtsMmRequest GSMBtsMmRequest;
+typedef enum GSMBtsUssdService GSMBtsUssdService;
+typedef struct GSMBtsSs GSMBtsSs;
 typedef struct GSMBtsGprs GSMBtsGprs;
 
 struct QEMU_PACKED GSMSystemInformationHeader {
@@ -112,7 +120,7 @@ enum GSMBtsConnectionState {
     GSM_BTS_CONNECTION_DISCONNECTED,
 };
 
-/* The step of a location update that waits for the mobile, under a network timer. */
+/* The step of an MM procedure that waits for the mobile, under a network timer; SERVICE waits for the CM message. */
 enum GSMBtsMmProcedure {
     GSM_BTS_MM_NONE,
     GSM_BTS_MM_IDENTIFICATION,
@@ -120,24 +128,59 @@ enum GSMBtsMmProcedure {
     GSM_BTS_MM_CLASSMARK,
     GSM_BTS_MM_CIPHERING,
     GSM_BTS_MM_TMSI_REALLOCATION,
+    GSM_BTS_MM_SERVICE,
+};
+
+/* What the mobile set the RR connection up for. */
+enum GSMBtsMmRequest {
+    GSM_BTS_MM_LOCATION_UPDATE,
+    GSM_BTS_MM_CM_SERVICE,
+    GSM_BTS_MM_PAGING_RESPONSE,
+};
+
+/* The USSD service whose question or notification the mobile has yet to answer. */
+enum GSMBtsUssdService {
+    GSM_BTS_USSD_NONE,
+    GSM_BTS_USSD_MENU,
+    GSM_BTS_USSD_IDLE_SESSION,
+    GSM_BTS_USSD_NETWORK_QUESTION,
+    GSM_BTS_USSD_NETWORK_NOTIFICATION,
 };
 
 /*
  * GSMBtsSubscriber: the mobile registered in the cell, with an empty @imsi when there is none.
  * @new_tmsi: the TMSI sent last; it becomes @tmsi once the mobile confirms it.
+ * @is_attached: false after an IMSI detach; the cell does not page such a mobile.
  */
 struct GSMBtsSubscriber {
     char imsi[GSM_BTS_IMSI_DIGITS_MAX + 1];
     uint32_t tmsi;
     uint32_t new_tmsi;
+    bool is_attached;
+};
+
+/*
+ * GSMBtsSs: the one call independent SS transaction of a connection (24.090); @timer waits for an answer.
+ * @mobile_invoke_id: the operation that started a mobile originated transaction and gets its result at the end.
+ * @network_invoke_id: the last operation the cell invoked.
+ */
+struct GSMBtsSs {
+    bool is_active;
+    bool is_mobile_originated;
+    uint8_t transaction;
+    uint8_t mobile_invoke_id;
+    uint8_t network_invoke_id;
+    GSMBtsUssdService service;
+    QEMUTimer *timer;
 };
 
 /*
  * GSMBtsConnection: the RR connection on one SDCCH subchannel.
  * @sends_si6: the next SACCH block carries SI6 instead of SI5.
  * @cipher: the A5 algorithm of the connection under @kc, unless @cipher_state is GSM_BTS_NOT_CIPHERED.
- * @imsi: the mobile that updates its location; it becomes the subscriber when the cell accepts it.
- * @classmark: Mobile Station Classmark 2 (24.008 10.5.1.6); Classmark 1 is its first octet.
+ * @is_service_open: the mobile is identified and secured, and CM messages may go both ways.
+ * @imsi: the mobile of the connection; a location update makes it the subscriber when the cell accepts it.
+ * @classmark: Mobile Station Classmark 2 (24.008 10.5.1.6); without @has_classmark_2 only its first octet, Classmark 1.
  * @sres: the response the cell expects to its challenge.
  */
 struct GSMBtsConnection {
@@ -150,11 +193,15 @@ struct GSMBtsConnection {
     GSMBtsCipherState cipher_state;
     GSMA5Algorithm cipher;
     uint8_t kc[GSM_KC_BYTES];
+    GSMBtsMmRequest mm_request;
     GSMBtsMmProcedure mm_procedure;
     QEMUTimer *mm_timer;
+    bool is_service_open;
     char imsi[GSM_BTS_IMSI_DIGITS_MAX + 1];
+    bool has_classmark_2;
     uint8_t classmark[GSM48_CLASSMARK_2_BYTES];
     uint8_t sres[GSM48_SRES_BYTES];
+    GSMBtsSs ss;
 };
 
 struct GSMBts {
@@ -186,9 +233,13 @@ struct GSMBts {
     uint8_t ccch_queue[GSM_CCCH_QUEUE_SIZE][GSM_XCCH_BLOCK_BYTES];
     size_t ccch_head;
     size_t ccch_count;
+    bool is_paging;
+    QEMUTimer *paging_timer;
     GSMBtsConnection connections[GSM_BTS_CONNECTIONS_MAX];
     GSMBtsSubscriber subscriber;
     uint8_t cksn;
+    bool is_ussd_pending;
+    QEMUTimer *ussd_timer;
 
     GSMBtsGprs *gprs;
 };
@@ -232,8 +283,15 @@ void gsm_bts_encode_si6(const GSMBts *bts, uint8_t block[GSM_XCCH_BLOCK_BYTES]);
 void gsm_bts_rr_init(GSMBts *bts);
 void gsm_bts_rr_cleanup(GSMBts *bts);
 void gsm_bts_ccch_enqueue(GSMBts *bts, const uint8_t message[GSM_XCCH_BLOCK_BYTES]);
-void gsm_bts_ccch_dequeue(GSMBts *bts, uint32_t frame_number, uint8_t block[GSM_XCCH_BLOCK_BYTES]);
-void gsm_bts_encode_empty_paging(uint8_t block[GSM_XCCH_BLOCK_BYTES]);
+void gsm_bts_rr_transmit_ccch(
+    GSMBts *bts,
+    uint8_t timeslot,
+    uint8_t ccch_block,
+    uint32_t frame_number,
+    uint8_t block[GSM_XCCH_BLOCK_BYTES]
+);
+void gsm_bts_rr_start_paging(GSMBts *bts);
+void gsm_bts_rr_stop_paging(GSMBts *bts);
 void gsm_bts_encode_immediate_assignment(
     GSMImmediateAssignment *ia,
     uint8_t mode,
@@ -249,11 +307,33 @@ void gsm_bts_rr_release(GSMBtsConnection *connection);
 
 /* mm.c */
 void gsm_bts_mm_init(GSMBtsConnection *connection);
+void gsm_bts_mm_cleanup(GSMBtsConnection *connection);
 void gsm_bts_mm_reset(GSMBtsConnection *connection);
+size_t gsm_bts_mm_encode_paging_identity(const GSMBts *bts, uint8_t identity[GSM48_MOBILE_IDENTITY_MAX]);
 void gsm_bts_mm_handle_initial(GSMBtsConnection *connection, const uint8_t *message, size_t length);
 void gsm_bts_mm_handle_message(GSMBtsConnection *connection, const uint8_t *message, size_t length);
 void gsm_bts_mm_handle_classmark(GSMBtsConnection *connection);
 void gsm_bts_mm_handle_ciphered(GSMBtsConnection *connection);
+void gsm_bts_mm_handle_service_message(GSMBtsConnection *connection, const uint8_t *message, size_t length);
+void gsm_bts_mm_request_service(GSMBts *bts);
+void gsm_bts_mm_handle_paging_failed(GSMBts *bts);
+void gsm_bts_mm_handle_service_end(GSMBtsConnection *connection);
+
+/* ss.c */
+void gsm_bts_ss_init(GSMBtsConnection *connection);
+void gsm_bts_ss_cleanup(GSMBtsConnection *connection);
+void gsm_bts_ss_reset(GSMBtsConnection *connection);
+void gsm_bts_ss_handle_message(GSMBtsConnection *connection, const uint8_t *message, size_t length);
+void gsm_bts_ss_invoke(GSMBtsConnection *connection, GSMSsOperation operation, const char *text);
+void gsm_bts_ss_finish(GSMBtsConnection *connection, const char *text);
+void gsm_bts_ss_refuse(GSMBtsConnection *connection, GSMSsError error);
+
+/* ussd.c */
+void gsm_bts_ussd_init(GSMBts *bts);
+void gsm_bts_ussd_cleanup(GSMBts *bts);
+void gsm_bts_ussd_handle_request(GSMBtsConnection *connection, const char *text);
+void gsm_bts_ussd_handle_reply(GSMBtsConnection *connection, const char *text);
+bool gsm_bts_ussd_start_pending(GSMBtsConnection *connection);
 
 /* gprs.c */
 void gsm_bts_gprs_init(GSMBts *bts);

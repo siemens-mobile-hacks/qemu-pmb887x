@@ -1049,6 +1049,7 @@ static void gsm_ms_rr_handle_rr_message(GSMMs *ms, const uint8_t *message, size_
         case GSM48_MT_RR_CHANNEL_RELEASE:
             DEBUG_LOG(&ms->dbg, "RR: channel release\n");
             gsm_ms_rr_set_timer(ms, T3110_NS);
+            gsm_lapdm_release(&ms->l2.lapdm, GSM_LAPDM_SAPI_0);
             break;
         case GSM48_MT_RR_CIPHERING_MODE_COMMAND:
             gsm_ms_rr_handle_ciphering(ms, message, length);
@@ -1103,12 +1104,18 @@ void gsm_ms_rr_handle_l2_data(GSMMs *ms, GSMLapdmSapi sapi, const uint8_t *messa
     }
 }
 
+/*
+ * 44.018 3.4.13.1.1: the release the mobile started under T3110 is confirmed; a DISC of the network starts T3110, which
+ * leaves time for the UA.
+ */
 void gsm_ms_rr_handle_l2_released(GSMMs *ms, GSMLapdmSapi sapi) {
     if (sapi != GSM_LAPDM_SAPI_0 || ms->rr.state != GSM_MS_RR_DEDICATED)
         return;
     if (ms->rr.assignment != GSM_MS_RR_ASSIGNMENT_NONE) {
         gsm_ms_rr_handle_l2_error(ms, sapi);
-    } else if (!timer_pending(ms->rr.timer)) {
+    } else if (timer_pending(ms->rr.timer)) {
+        gsm_ms_rr_leave_dedicated(ms);
+    } else {
         gsm_ms_rr_set_timer(ms, T3110_NS);
     }
 }

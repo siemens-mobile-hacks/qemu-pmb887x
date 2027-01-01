@@ -1,5 +1,9 @@
+config GSM_CHARSET
+    bool
+
 config GSM_MODEM
     bool
+    select GSM_CHARSET
     select GSM_MS
     select UART_BUS
     select PIN_GROUP

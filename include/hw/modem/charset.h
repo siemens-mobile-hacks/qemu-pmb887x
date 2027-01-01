@@ -11,6 +11,13 @@ enum Charset {
     CHARSET_UTF8,
 };
 
+/* 3GPP TS 23.038 section 5: the character sets of a data coding scheme; a reserved one means the default alphabet. */
+enum CharsetCoding {
+    CHARSET_CODING_GSM7,
+    CHARSET_CODING_8BIT,
+    CHARSET_CODING_UCS2,
+};
+
 bool charset_from_name(const char *name, enum Charset *charset);
 const char *charset_get_name(enum Charset charset);
 const char *charset_get_names(void);
@@ -30,6 +37,16 @@ size_t charset_gsm7_to_unicode(const uint8_t *septets, size_t count, gunichar *c
 /* 3GPP TS 23.038 section 6.1.2.1.1: septets packed into octets, the first septet in the low bits. */
 size_t charset_pack_gsm7(const uint8_t *septets, size_t count, unsigned fill_bits, uint8_t *data);
 void charset_unpack_gsm7(const uint8_t *data, size_t count, unsigned fill_bits, uint8_t *septets);
+
+/*
+ * 3GPP TS 23.038 section 6.1.2.3.1: a USSD string of @count septets gets a CR where seven spare bits would read as '@';
+ * the CR may take one more septet. The receiver drops a final CR on an octet boundary.
+ */
+size_t charset_pad_ussd(uint8_t *septets, size_t count);
+size_t charset_unpack_ussd(const uint8_t *data, size_t size, uint8_t *septets);
+
+/* 3GPP TS 23.038 section 5: the character set of a cell broadcast or USSD data coding scheme. */
+enum CharsetCoding charset_get_cbs_coding(uint8_t dcs);
 
 void charset_append_hex(GString *text, const uint8_t *data, size_t size);
 /* Returns the number of bytes, or -1 when text is not an even number of hexadecimal digits. */

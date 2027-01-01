@@ -11,6 +11,15 @@
 #define CHARSET_SIM_UCS2_HALF_PAGE 0x81
 #define CHARSET_SIM_UCS2_BASE 0x82
 #define CHARSET_REPLACEMENT '?'
+#define CHARSET_GSM7_CR 0x0D
+#define CHARSET_SEPTETS_PER_7_OCTETS 8
+/* 3GPP TS 23.038 section 5: the coding group in bits 7..4, the character set of groups 01xx and 1001 in bits 3..2. */
+#define CHARSET_DCS_GROUP_SHIFT 4
+#define CHARSET_DCS_GENERAL_GROUP_MASK 0x0C
+#define CHARSET_DCS_CODING_SHIFT 2
+#define CHARSET_DCS_CODING_MASK 0x03
+#define CHARSET_DCS_DATA_8BIT 0x04
+#define CHARSET_DCS_UCS2_WITH_LANGUAGE 0x11
 
 static const char *const charset_names[] = {
     [CHARSET_GSM] = "GSM",
@@ -41,7 +50,15 @@ static const gunichar charset_gsm7_default[CHARSET_GSM7_SIZE] = {
     'x', 'y', 'z', 0x00E4, 0x00F6, 0x00F1, 0x00FC, 0x00E0,
 };
 
+typedef enum CharsetDcsGroup CharsetDcsGroup;
 typedef struct CharsetExtension CharsetExtension;
+
+/* 3GPP TS 23.038 section 5: the CBS coding groups that name a character set other than the GSM default alphabet. */
+enum CharsetDcsGroup {
+    CHARSET_DCS_GROUP_GENERAL = 0x4,
+    CHARSET_DCS_GROUP_UDH = 0x9,
+    CHARSET_DCS_GROUP_DATA = 0xF,
+};
 
 struct CharsetExtension {
     uint8_t septet;
@@ -166,6 +183,38 @@ void charset_unpack_gsm7(const uint8_t *data, size_t count, unsigned fill_bits, 
             value |= (uint16_t) data[bits / 8 + 1] << 8;
         septets[i] = (value >> (bits % 8)) & 0x7F;
     }
+}
+
+size_t charset_pad_ussd(uint8_t *septets, size_t count) {
+    size_t last_septets = count % CHARSET_SEPTETS_PER_7_OCTETS;
+    bool ends_with_cr = count > 0 && last_septets == 0 && septets[count - 1] == CHARSET_GSM7_CR;
+
+    if (last_septets == CHARSET_SEPTETS_PER_7_OCTETS - 1 || ends_with_cr)
+        septets[count++] = CHARSET_GSM7_CR;
+    return count;
+}
+
+size_t charset_unpack_ussd(const uint8_t *data, size_t size, uint8_t *septets) {
+    size_t count = size * 8 / 7;
+
+    charset_unpack_gsm7(data, count, 0, septets);
+    if (count > 0 && count % CHARSET_SEPTETS_PER_7_OCTETS == 0 && septets[count - 1] == CHARSET_GSM7_CR)
+        count--;
+    return count;
+}
+
+enum CharsetCoding charset_get_cbs_coding(uint8_t dcs) {
+    enum CharsetCoding coding = (dcs >> CHARSET_DCS_CODING_SHIFT) & CHARSET_DCS_CODING_MASK;
+    uint8_t group = dcs >> CHARSET_DCS_GROUP_SHIFT;
+
+    if ((group & CHARSET_DCS_GENERAL_GROUP_MASK) == CHARSET_DCS_GROUP_GENERAL || group == CHARSET_DCS_GROUP_UDH) {
+        return coding == CHARSET_CODING_8BIT || coding == CHARSET_CODING_UCS2 ? coding : CHARSET_CODING_GSM7;
+    } else if (group == CHARSET_DCS_GROUP_DATA) {
+        return (dcs & CHARSET_DCS_DATA_8BIT) ? CHARSET_CODING_8BIT : CHARSET_CODING_GSM7;
+    } else if (dcs == CHARSET_DCS_UCS2_WITH_LANGUAGE) {
+        return CHARSET_CODING_UCS2;
+    }
+    return CHARSET_CODING_GSM7;
 }
 
 void charset_append_hex(GString *text, const uint8_t *data, size_t size) {

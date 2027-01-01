@@ -1,6 +1,6 @@
+system_ss.add(when: 'CONFIG_GSM_CHARSET', if_true: files('charset.c'))
 system_ss.add(when: 'CONFIG_GSM_MODEM', if_true: files(
   'gsm-modem/at.c',
-  'gsm-modem/charset.c',
   'gsm-modem/cmux.c',
   'gsm-modem/gsm-modem.c',
   'gsm-modem/gsm-modem-call.c',

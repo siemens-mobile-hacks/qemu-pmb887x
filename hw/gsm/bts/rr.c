@@ -11,14 +11,13 @@
 #define GSM48_MODE_DEDICATED 0x00
 #define GSM48_PAGE_MODE_NORMAL 0x00
 #define GSM48_MOBILE_IDENTITY_NONE 0xF0
-#define GSM48_MOBILE_IDENTITY_NONE_BYTES 1
 #define GSM48_CHANNEL_SDCCH4 0x20
 #define GSM48_CHANNEL_SDCCH8 0x40
 #define GSM48_CHANNEL_SUBCHANNEL_SHIFT 3
 #define GSM48_CHANNEL_TSC_SHIFT 5
 #define GSM48_CHANNEL_ARFCN_HIGH_SHIFT 8
 
-/* 44.018 9.1.9 and 10.5.2.9: the Cipher Mode Setting codes A5/n as n - 1 above the start bit; no IMEISV is asked. */
+/* 44.018 9.1.9 and 10.5.2.9: the Cipher Mode Setting codes A5/n as n - 1 above the start bit; no IMEISV request. */
 #define CIPHER_MODE_START 0x01
 #define CIPHER_MODE_ALGORITHM_SHIFT 1
 
@@ -34,6 +33,13 @@
 #define RADIO_LINK_TIMEOUT_NS (INT64_C(30200) * SCALE_MS)
 #define T3109_NS (31 * NANOSECONDS_PER_SECOND)
 #define T3111_NS (600 * SCALE_MS)
+/* Twenty occasions of the paging group: a mobile that updates its location or resumes from sleep hears a later one. */
+#define T3113_NS (10 * NANOSECONDS_PER_SECOND)
+
+/* 45.002 table 5: the CCCH blocks in a 51-multiframe with and without SDCCH/4, and 6.5.2: IMSI mod 1000. */
+#define CCCH_BLOCKS_COMBINED 3
+#define CCCH_BLOCKS 9
+#define PAGING_IMSI_DIGITS 3
 
 typedef struct GSMPagingRequest1 GSMPagingRequest1;
 typedef struct GSMRejectedRequest GSMRejectedRequest;
@@ -43,8 +49,7 @@ struct QEMU_PACKED GSMPagingRequest1 {
     GSMSystemInformationHeader header;
     uint8_t page_mode;
     uint8_t mobile_identity_length;
-    uint8_t mobile_identity;
-    uint8_t rest_octets[17];
+    uint8_t mobile_identity[18];
 };
 
 /* 44.018 9.1.20: a Request Reference and its Wait Indication. */
@@ -122,14 +127,30 @@ static void gsm_bts_encode_assignment_reject(GSMImmediateAssignmentReject *rejec
     }
 }
 
-void gsm_bts_encode_empty_paging(uint8_t block[GSM_XCCH_BLOCK_BYTES]) {
+/* 44.018 9.1.22: Paging Request Type 1 with one identity, for any channel; the rest octets follow the identity. */
+static void gsm_bts_encode_paging(uint8_t block[GSM_XCCH_BLOCK_BYTES], const uint8_t *identity, size_t length) {
     GSMPagingRequest1 *paging = (GSMPagingRequest1 *) block;
 
     memset(block, GSM_MACBLOCK_PADDING, GSM_XCCH_BLOCK_BYTES);
-    gsm_bts_encode_header(&paging->header, GSM48_MT_RR_PAGING_REQUEST_1, offsetof(GSMPagingRequest1, rest_octets));
+    gsm_bts_encode_header(&paging->header, GSM48_MT_RR_PAGING_REQUEST_1,
+        offsetof(GSMPagingRequest1, mobile_identity) + length);
     paging->page_mode = GSM48_PAGE_MODE_NORMAL;
-    paging->mobile_identity_length = GSM48_MOBILE_IDENTITY_NONE_BYTES;
-    paging->mobile_identity = GSM48_MOBILE_IDENTITY_NONE;
+    paging->mobile_identity_length = length;
+    memcpy(paging->mobile_identity, identity, length);
+}
+
+/* 45.002 6.5.2 and 6.5.3. */
+static bool gsm_bts_is_paging_block(const GSMBts *bts, uint8_t timeslot, uint8_t ccch_block, uint32_t frame_number) {
+    const char *imsi = bts->subscriber.imsi;
+    uint32_t blocks = (gsm_bts_is_combined(bts) ? CCCH_BLOCKS_COMBINED : CCCH_BLOCKS) - GSM_BTS_AG_BLOCKS_RESERVED;
+    uint32_t groups = blocks * GSM_BTS_PAGING_MULTIFRAMES;
+    uint32_t imsi_end = strtoul(&imsi[strlen(imsi) - PAGING_IMSI_DIGITS], NULL, 10);
+    uint32_t mobile = imsi_end % (bts->ccch_timeslots * groups);
+    uint32_t group = mobile % groups;
+    uint32_t multiframe = (frame_number / GSM_CONTROL_MULTIFRAME_FRAMES) % GSM_BTS_PAGING_MULTIFRAMES;
+
+    return timeslot == (mobile / groups) * GSM_CCCH_TIMESLOT_SPACING && multiframe == group / blocks &&
+        ccch_block == GSM_BTS_AG_BLOCKS_RESERVED + group % blocks;
 }
 
 void gsm_bts_ccch_enqueue(GSMBts *bts, const uint8_t message[GSM_XCCH_BLOCK_BYTES]) {
@@ -143,15 +164,51 @@ void gsm_bts_ccch_enqueue(GSMBts *bts, const uint8_t message[GSM_XCCH_BLOCK_BYTE
     bts->ccch_count++;
 }
 
-void gsm_bts_ccch_dequeue(GSMBts *bts, uint32_t frame_number, uint8_t block[GSM_XCCH_BLOCK_BYTES]) {
-    if (bts->ccch_count == 0) {
-        if (!gsm_bts_gprs_take_ccch_block(bts, frame_number, block))
-            gsm_bts_encode_empty_paging(block);
+/* The access grants go out on the CCCH of the last channel request; every block without a message is empty paging. */
+void gsm_bts_rr_transmit_ccch(
+    GSMBts *bts,
+    uint8_t timeslot,
+    uint8_t ccch_block,
+    uint32_t frame_number,
+    uint8_t block[GSM_XCCH_BLOCK_BYTES]
+) {
+    static const uint8_t no_identity[] = { GSM48_MOBILE_IDENTITY_NONE };
+
+    if (bts->is_paging && gsm_bts_is_paging_block(bts, timeslot, ccch_block, frame_number)) {
+        uint8_t identity[GSM48_MOBILE_IDENTITY_MAX];
+        size_t length = gsm_bts_mm_encode_paging_identity(bts, identity);
+        gsm_bts_encode_paging(block, identity, length);
         return;
     }
-    memcpy(block, bts->ccch_queue[bts->ccch_head], GSM_XCCH_BLOCK_BYTES);
-    bts->ccch_head = (bts->ccch_head + 1) % GSM_CCCH_QUEUE_SIZE;
-    bts->ccch_count--;
+    if (timeslot == bts->ccch_timeslot) {
+        if (bts->ccch_count > 0) {
+            memcpy(block, bts->ccch_queue[bts->ccch_head], GSM_XCCH_BLOCK_BYTES);
+            bts->ccch_head = (bts->ccch_head + 1) % GSM_CCCH_QUEUE_SIZE;
+            bts->ccch_count--;
+            return;
+        }
+        if (gsm_bts_gprs_take_ccch_block(bts, frame_number, block))
+            return;
+    }
+    gsm_bts_encode_paging(block, no_identity, sizeof(no_identity));
+}
+
+/* 44.018 3.3.2.1: the subscriber is paged in every block of its group until it answers or T3113 expires. */
+void gsm_bts_rr_start_paging(GSMBts *bts) {
+    bts->is_paging = true;
+    timer_mod(bts->paging_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + T3113_NS);
+}
+
+void gsm_bts_rr_stop_paging(GSMBts *bts) {
+    bts->is_paging = false;
+    timer_del(bts->paging_timer);
+}
+
+static void gsm_bts_rr_handle_paging_timer(void *opaque) {
+    GSMBts *bts = opaque;
+
+    bts->is_paging = false;
+    gsm_bts_mm_handle_paging_failed(bts);
 }
 
 static void gsm_bts_set_connection_state(
@@ -304,6 +361,9 @@ static void gsm_bts_rr_handle_received(
         case GSM48_PD_MM:
             gsm_bts_mm_handle_message(connection, message, length);
             break;
+        case GSM48_PD_SS:
+            gsm_bts_mm_handle_service_message(connection, message, length);
+            break;
     }
 }
 
@@ -330,6 +390,7 @@ static const GSMLapdmOps gsm_bts_lapdm_ops = {
 };
 
 void gsm_bts_rr_init(GSMBts *bts) {
+    bts->paging_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gsm_bts_rr_handle_paging_timer, bts);
     for (size_t i = 0; i < GSM_BTS_CONNECTIONS_MAX; i++) {
         GSMBtsConnection *connection = &bts->connections[i];
 
@@ -343,7 +404,8 @@ void gsm_bts_rr_init(GSMBts *bts) {
 
 void gsm_bts_rr_cleanup(GSMBts *bts) {
     for (size_t i = 0; i < GSM_BTS_CONNECTIONS_MAX; i++) {
-        timer_free(bts->connections[i].mm_timer);
+        gsm_bts_mm_cleanup(&bts->connections[i]);
         timer_free(bts->connections[i].timer);
     }
+    timer_free(bts->paging_timer);
 }

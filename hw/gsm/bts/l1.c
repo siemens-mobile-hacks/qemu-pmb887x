@@ -12,6 +12,7 @@
 
 #define GSM_TS0_FIRST_BLOCK 2U
 #define GSM_TS0_BCCH_START 2U
+#define GSM_BLOCKS_PER_FCCH_PERIOD 2
 #define GSM_TS0_CCCH_COMBINED_END 20U
 
 #define GSM_SACCH_HEADER_BYTES 2
@@ -40,10 +41,14 @@ enum GSMBtsControlChannel {
     GSM_BTS_CONTROL_IDLE,
 };
 
-/* GSMBtsControlBurst: what a downlink frame of a control timeslot carries; @subchannel of SDCCH and SACCH. */
+/*
+ * GSMBtsControlBurst: what a downlink frame of a control timeslot carries; @subchannel of SDCCH and SACCH,
+ * @ccch_block of the 51-multiframe (45.002 table 5).
+ */
 struct GSMBtsControlBurst {
     GSMBtsControlChannel channel;
     uint8_t subchannel;
+    uint8_t ccch_block;
     uint8_t burst_index;
 };
 
@@ -166,6 +171,8 @@ static GSMBtsControlBurst gsm_bts_get_downlink_burst(const GSMBts *bts, uint8_t 
         burst.channel = GSM_BTS_CONTROL_BCCH;
     } else if (!gsm_bts_is_combined(bts) || position < GSM_TS0_CCCH_COMBINED_END) {
         burst.channel = GSM_BTS_CONTROL_CCCH;
+        burst.ccch_block = GSM_BLOCKS_PER_FCCH_PERIOD * (position / GSM_SCH_FCCH_PERIOD) +
+            (group_position - GSM_TS0_FIRST_BLOCK) / GSM_XCCH_BLOCK_BURSTS - 1;
     }
     return burst;
 }
@@ -203,7 +210,6 @@ static bool gsm_bts_transmit_dedicated(
     return true;
 }
 
-/* The CCCH messages go out on the CCCH of the mobile, the one its last channel request came on. */
 static bool gsm_bts_transmit_block(
     GSMBts *bts,
     uint8_t timeslot,
@@ -220,11 +226,7 @@ static bool gsm_bts_transmit_block(
             gsmtap_channel = GSMTAP_CHANNEL_BCCH;
             break;
         case GSM_BTS_CONTROL_CCCH:
-            if (timeslot == bts->ccch_timeslot) {
-                gsm_bts_ccch_dequeue(bts, block_start, block);
-            } else {
-                gsm_bts_encode_empty_paging(block);
-            }
+            gsm_bts_rr_transmit_ccch(bts, timeslot, burst->ccch_block, block_start, block);
             gsmtap_channel = GSMTAP_CHANNEL_CCCH;
             break;
         default:

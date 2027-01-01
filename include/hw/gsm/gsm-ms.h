@@ -5,6 +5,7 @@
 #include "hw/gsm/a5.h"
 #include "hw/gsm/gsm-fr.h"
 #include "hw/gsm/gsm-network.h"
+#include "hw/gsm/gsm-ss.h"
 #include "hw/gsm/gsm48.h"
 
 /*
@@ -125,9 +126,6 @@ enum GSMMsDomain {
     GSM_MS_DOMAIN_CS,
     GSM_MS_DOMAIN_PS,
 };
-
-/* 29.002 17.7.4: maxUSSD-StringLength. */
-#define GSM_MS_USSD_STRING_MAX 160
 
 /*
  * GSMMsUssdResult: what a USSD answer means for the dialogue (24.090): a result or notification that needs no reply,
@@ -343,7 +341,7 @@ void gsm_ms_sms_report(GSMMs *ms, uint8_t cause, const uint8_t *report, size_t r
 /**
  * gsm_ms_ussd_send: start a USSD dialogue with @string coded by the data coding scheme @dcs, or answer the
  * GSM_MS_USSD_REQUEST of the network. Returns false when a dialogue is in progress that waits for no answer of the
- * user, or when the string is empty or longer than GSM_MS_USSD_STRING_MAX.
+ * user, or when the string is empty or longer than GSM_USSD_STRING_MAX.
  */
 bool gsm_ms_ussd_send(GSMMs *ms, uint8_t dcs, const uint8_t *string, size_t length);
 

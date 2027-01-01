@@ -7,6 +7,7 @@ system_ss.add(when: 'CONFIG_GSM_CHANNELS', if_true: files('gsm-channels.c'))
 system_ss.add(when: 'CONFIG_GSM_CODING', if_true: files('gsm-amr.c', 'gsm-coding.c', 'gsm-fr.c', 'gsm-tch.c'))
 system_ss.add(when: 'CONFIG_GSM_LAPDM', if_true: files('lapdm.c'))
 system_ss.add(when: 'CONFIG_GSM_LLC', if_true: files('gsm-llc.c'))
+system_ss.add(when: 'CONFIG_GSM_SS', if_true: files('gsm-ss.c'))
 system_ss.add(when: 'CONFIG_GSM_A5', if_true: files('a5.c'))
 system_ss.add(when: 'CONFIG_GSM_MS', if_true: files(
   'ms/ms.c',
@@ -38,6 +39,8 @@ system_ss.add(when: 'CONFIG_GSM_BTS', if_true: files(
   'bts/si.c',
   'bts/rr.c',
   'bts/mm.c',
+  'bts/ss.c',
+  'bts/ussd.c',
   'bts/gprs.c',
 ))
 system_ss.add(when: 'CONFIG_GSM_OSMOTRX', if_true: files('gsm-osmotrx.c'))
