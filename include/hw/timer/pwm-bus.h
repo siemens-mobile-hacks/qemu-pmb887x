@@ -61,9 +61,12 @@ void pwm_sink_port_init(
 void pwm_sink_port_add_pin(PWMSinkPort *port, const char *line);
 /*
  * Declare that the GPIO output line named like @bus carries it: the line
- * names the pad function, the signal itself travels on the bus.
+ * names the pad function and has the level of a constant signal. A waveform
+ * travels only on the bus and leaves the line low.
  */
 void pwm_bus_add_pin(PWMBus *bus);
+/* Stop driving the line of @bus, for example while its pin is an input. */
+void pwm_bus_set_released(PWMBus *bus, bool is_released);
 /*
  * PinLevelSourceClass::get_level for a device whose output lines are its PWM
  * buses: the level of the bus named @line.

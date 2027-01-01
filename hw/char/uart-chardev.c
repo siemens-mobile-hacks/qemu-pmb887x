@@ -27,6 +27,8 @@ struct UARTChardev {
     int64_t remaining_ns;
     bool sending;
     guint watch;
+    PinBusWatch *pins;
+    unsigned flow;
 };
 
 static gboolean uart_chardev_writable(void *_channel, GIOCondition condition, void *opaque) {
@@ -53,8 +55,15 @@ static gboolean uart_chardev_writable(void *_channel, GIOCondition condition, vo
     return G_SOURCE_REMOVE;
 }
 
+static void uart_chardev_handle_flow(void *opaque, unsigned flow) {
+    UARTChardev *s = opaque;
+    s->flow = flow;
+}
+
 static void uart_chardev_receive(UARTDevice *dev, uint8_t byte, uint32_t _baud, int64_t _frame_end_ns) {
     UARTChardev *s = UART_CHARDEV(dev);
+    if (!(s->flow & QDEV_BUS_PORT_FLOW_TO_PORT))
+        return;
     if (!s->watch) {
         int written = qemu_chr_fe_write(&s->chr, &byte, 1);
         if (written > 0 || (written < 0 && errno != EAGAIN))
@@ -78,6 +87,11 @@ static int uart_chardev_can_read(void *opaque) {
     UARTChardev *s = opaque;
     uint32_t available = fifo8_num_free(&s->input);
     return available >= UART_CHARDEV_REFILL_SIZE ? available : 0;
+}
+
+static void uart_chardev_start_frame(UARTChardev *s) {
+    if (s->flow & QDEV_BUS_PORT_FLOW_TO_BUS)
+        uart_start_frame(&s->parent_obj, fifo8_peek(&s->input), s->frame_end_ns);
 }
 
 static void uart_chardev_accept_input(UARTDevice *dev) {
@@ -111,7 +125,7 @@ static void uart_chardev_accept_input(UARTDevice *dev) {
     s->frame_ns = frame_ns;
     timer_mod_ns(&s->timer, s->frame_end_ns);
     if (!resume)
-        uart_start_frame(dev);
+        uart_chardev_start_frame(s);
 }
 
 static void uart_chardev_read(void *opaque, const uint8_t *buf, int size) {
@@ -134,14 +148,16 @@ static void uart_chardev_send(void *opaque) {
     bool blocked = !uart_chardev_can_read(s);
     s->sending = true;
     do {
-        uart_send(&s->parent_obj, fifo8_pop(&s->input), UART_BAUD_AUTO, s->frame_end_ns);
+        uint8_t byte = fifo8_pop(&s->input);
+        if (s->flow & QDEV_BUS_PORT_FLOW_TO_BUS)
+            uart_send(&s->parent_obj, byte, UART_BAUD_AUTO, s->frame_end_ns);
         if (fifo8_is_empty(&s->input))
             break;
         s->frame_ns = bus->rx_frame_ns(bus->parent_obj.parent);
         if (!s->frame_ns)
             break;
         s->frame_end_ns += s->frame_ns;
-        uart_start_frame(&s->parent_obj);
+        uart_chardev_start_frame(s);
     } while (s->frame_end_ns <= now);
     s->sending = false;
     if (s->frame_end_ns > now)
@@ -186,6 +202,7 @@ static void uart_chardev_realize(DeviceState *dev, Error **errp) {
     fifo8_create(&s->input, UART_CHARDEV_BUFFER_SIZE);
     fifo8_create(&s->output, UART_CHARDEV_OUTPUT_SIZE);
     timer_init_ns(&s->timer, QEMU_CLOCK_VIRTUAL, uart_chardev_send, s);
+    s->pins = pin_bus_watch_new(BUS(bus), uart_chardev_handle_flow, s);
     qemu_chr_fe_set_handlers(&s->chr, uart_chardev_can_read, uart_chardev_read,
         uart_chardev_event, NULL, s, NULL, true);
 }
@@ -194,6 +211,7 @@ static void uart_chardev_unrealize(DeviceState *dev) {
     UARTChardev *s = UART_CHARDEV(dev);
     qemu_chr_fe_set_handlers(&s->chr, NULL, NULL, NULL, NULL, NULL, NULL, true);
     uart_chardev_reset(dev);
+    g_clear_pointer(&s->pins, object_unref);
     timer_deinit(&s->timer);
     fifo8_destroy(&s->input);
     fifo8_destroy(&s->output);

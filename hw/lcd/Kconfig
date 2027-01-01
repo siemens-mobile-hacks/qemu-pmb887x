@@ -1,6 +1,16 @@
 config LCD
     bool
     depends on SSI
+    select POWER_PIN
+
+config RGB_BUS
+    bool
+    select PIN_GROUP
+
+config L2F50021P00
+    bool
+    select RGB_BUS
+    select POWER_PIN
 
 config JBT6K71
     bool
@@ -43,5 +53,9 @@ config R61505
     select LCD
 
 config R63400
+    bool
+    select LCD
+
+config S1D19XXX
     bool
     select LCD

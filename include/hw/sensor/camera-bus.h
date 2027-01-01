@@ -21,6 +21,11 @@ typedef struct CameraFrame CameraFrame;
 typedef struct CameraReceiverOps CameraReceiverOps;
 typedef struct CameraSourcePort CameraSourcePort;
 
+/*
+ * @vsync_lines: the lines from the frame start during which VSYNC is active.
+ * @is_data_valid_on_falling_pclk: D[7:0] changes on the rising PCLK edge and
+ * holds at the falling one; otherwise the other way round.
+ */
 struct CameraSignals {
     uint64_t pclk_hz;
     uint32_t line_pclks;
@@ -28,9 +33,11 @@ struct CameraSignals {
     uint32_t first_active_line;
     uint32_t active_lines;
     uint32_t active_width;
+    uint32_t vsync_lines;
     bool is_vsync_high;
     bool is_href_low;
     bool is_pclk_gated;
+    bool is_data_valid_on_falling_pclk;
 };
 
 /* @data holds active_lines lines of active_width * 2 bytes as driven on D[7:0]. */

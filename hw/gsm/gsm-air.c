@@ -153,7 +153,11 @@ static uint64_t gsm_air_quarter_symbols(int64_t timestamp) {
 }
 
 uint32_t gsm_air_frame_number(int64_t timestamp) {
-    return gsm_air_quarter_symbols(timestamp) / GSM_FRAME_QUARTER_SYMBOLS % GSM_HYPERFRAME_FRAMES;
+    return gsm_air_frame_count(timestamp) % GSM_HYPERFRAME_FRAMES;
+}
+
+uint64_t gsm_air_frame_count(int64_t timestamp) {
+    return gsm_air_quarter_symbols(timestamp) / GSM_FRAME_QUARTER_SYMBOLS;
 }
 
 int64_t gsm_air_frames_to_ns(uint32_t frames) {

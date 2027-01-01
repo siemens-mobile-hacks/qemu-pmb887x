@@ -12,6 +12,8 @@
 
 #define TYPE_IFX_VIC    "ifx-vic"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxVic, IFX_VIC)
+
+#define VIC_ID_BASE 0x0031C000
 #define IRQS_COUNT          ((VIC_CON169 - VIC_CON0) / 4 + 1)
 #define VIC_FRAME_DEPTH     15
 
@@ -33,7 +35,7 @@ struct IfxVic {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    uint32_t revision;
+    uint32_t module_id;
 
     IfxVicIrq irq_state[IRQS_COUNT];
     DECLARE_BITMAP(asserted, IRQS_COUNT);
@@ -189,7 +191,7 @@ static uint64_t vic_io_read(void *opaque, hwaddr haddr, unsigned size) {
 
     switch (haddr) {
         case VIC_ID:
-            value = 0x0031C000 | p->revision;
+            value = p->module_id;
             break;
 
         case VIC_FIQ_CON:
@@ -339,13 +341,14 @@ static const char *vic_debug_irq_suffix(const DebugChannel *ch, uint64_t offset)
 
 static void vic_realize(DeviceState *dev, Error **errp) {
     IfxVic *p = IFX_VIC(dev);
+    g_assert((p->module_id & ~MOD_ID_REV) == VIC_ID_BASE);
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_vic_debug_regs);
     p->dbg.get_reg_suffix = vic_debug_irq_suffix;
     vic_update_state(p);
 }
 
 static const Property vic_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxVic, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxVic, module_id, VIC_ID_BASE),
     DEFINE_PROP_ARRAY("irq-names", IfxVic, irq_names_count, irq_names, qdev_prop_string, char *),
 };
 

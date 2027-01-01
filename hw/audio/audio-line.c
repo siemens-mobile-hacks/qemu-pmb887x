@@ -2,9 +2,23 @@
 #include "qemu/osdep.h"
 
 #include "hw/audio/audio-line.h"
+#include "hw/core/pin-group.h"
 
 #define TYPE_AUDIO_LINE_SINK_ENDPOINT "audio-line-sink-endpoint"
 OBJECT_DECLARE_SIMPLE_TYPE(AudioLineSinkEndpoint, AUDIO_LINE_SINK_ENDPOINT)
+
+#define AUDIO_LINE_SOURCE_STREAMS 64
+
+static const PinRole audio_line_roles[AUDIO_LINE_PINS] = {
+    { "FIRST", 0, PIN_ROLE_BIDIRECTIONAL, true },
+    { "SECOND", 1, PIN_ROLE_BIDIRECTIONAL, true },
+};
+
+static const PinProtocol audio_line_protocol = {
+    .name = "audio line",
+    .roles = audio_line_roles,
+    .roles_count = AUDIO_LINE_PINS,
+};
 
 typedef struct AudioLineStream {
     bool started;
@@ -20,7 +34,7 @@ struct AudioLineBus {
 
 struct AudioLineSinkEndpoint {
     DeviceState parent_obj;
-    AudioLineSinkPort *port;
+    AudioLineSinkInput *input;
 };
 
 AudioLineBus *audio_line_bus_init(DeviceState *parent, const char *name)
@@ -28,13 +42,30 @@ AudioLineBus *audio_line_bus_init(DeviceState *parent, const char *name)
     return AUDIO_LINE_BUS(qbus_new(TYPE_AUDIO_LINE_BUS, parent, name));
 }
 
+static void audio_line_ignore_level(void *_opaque, int _n, int _level)
+{
+}
+
+void audio_line_bus_add_pins(AudioLineBus *bus, const char *first, const char *second)
+{
+    DeviceState *dev = BUS(bus)->parent;
+    const char *straight[AUDIO_LINE_PINS] = { first, second };
+    const char *crossed[AUDIO_LINE_PINS] = { second, first };
+    g_autofree char *crossed_name = g_strdup_printf("%s.crossed", BUS(bus)->name);
+
+    for (int i = 0; i < AUDIO_LINE_PINS; i++) {
+        qdev_init_gpio_in_named(dev, audio_line_ignore_level, straight[i], 1);
+    }
+    pin_group_add_bus(dev, BUS(bus)->name, &audio_line_protocol, straight, BUS(bus));
+    pin_group_add_bus(dev, crossed_name, &audio_line_protocol, crossed, BUS(bus));
+}
+
 static DeviceState *audio_line_sink_port_create_endpoint(QDevBusPort *base,
                                                          Error **_errp)
 {
-    AudioLineSinkPort *port = container_of(base, AudioLineSinkPort, parent);
     DeviceState *dev = qdev_new(TYPE_AUDIO_LINE_SINK_ENDPOINT);
 
-    AUDIO_LINE_SINK_ENDPOINT(dev)->port = port;
+    AUDIO_LINE_SINK_ENDPOINT(dev)->input = container_of(base, AudioLineSinkInput, parent);
     return dev;
 }
 
@@ -43,13 +74,39 @@ void audio_line_sink_port_init(AudioLineSinkPort *port, DeviceState *dev,
 {
     port->sink = sink;
     port->klass = AUDIO_LINE_SINK_GET_CLASS(sink);
-    qdev_init_bus_port(dev, &port->parent, name, TYPE_AUDIO_LINE_BUS,
-                       audio_line_sink_port_create_endpoint);
+    for (int i = 0; i < AUDIO_LINE_SOURCES; i++) {
+        g_autofree char *input_name = i ? g_strdup_printf("%s.%d", name, i) : g_strdup(name);
+
+        port->inputs[i].port = port;
+        qdev_init_bus_port(dev, &port->inputs[i].parent, input_name, TYPE_AUDIO_LINE_BUS,
+                           audio_line_sink_port_create_endpoint);
+    }
 }
 
-static AudioLineSinkPort *audio_line_child_get_port(BusChild *kid)
+void audio_line_sink_port_add_pins(AudioLineSinkPort *port, const char *first, const char *second)
 {
-    return AUDIO_LINE_SINK_ENDPOINT(kid->child)->port;
+    DeviceState *dev = port->inputs[0].parent.dev;
+    const char *pins[AUDIO_LINE_PINS] = { first, second };
+    const char *ports[AUDIO_LINE_SOURCES];
+
+    for (int i = 0; i < AUDIO_LINE_PINS; i++) {
+        qdev_init_gpio_out_named(dev, &port->pins[i], pins[i], 1);
+    }
+    for (int i = 0; i < AUDIO_LINE_SOURCES; i++) {
+        ports[i] = port->inputs[i].parent.name;
+    }
+    pin_group_add_shared_port(dev, ports[0], &audio_line_protocol, pins, ports, AUDIO_LINE_SOURCES);
+}
+
+static AudioLineSinkInput *audio_line_child_get_input(BusChild *kid)
+{
+    return AUDIO_LINE_SINK_ENDPOINT(kid->child)->input;
+}
+
+static unsigned audio_line_input_get_stream(AudioLineSinkInput *input, unsigned stream)
+{
+    assert(stream < AUDIO_LINE_SOURCE_STREAMS);
+    return (input - input->port->inputs) * AUDIO_LINE_SOURCE_STREAMS + stream;
 }
 
 static AudioLineStream *audio_line_get_stream(AudioLineBus *bus,
@@ -71,9 +128,10 @@ void audio_line_start(AudioLineBus *bus, unsigned stream,
     state->started = true;
     state->format = *format;
     QTAILQ_FOREACH(kid, &BUS(bus)->children, sibling) {
-        AudioLineSinkPort *port = audio_line_child_get_port(kid);
+        AudioLineSinkInput *input = audio_line_child_get_input(kid);
+        AudioLineSinkPort *port = input->port;
 
-        port->klass->start(port, stream, format);
+        port->klass->start(port, audio_line_input_get_stream(input, stream), format);
     }
 }
 
@@ -83,9 +141,10 @@ void audio_line_stop(AudioLineBus *bus, unsigned stream)
 
     audio_line_get_stream(bus, stream)->started = false;
     QTAILQ_FOREACH(kid, &BUS(bus)->children, sibling) {
-        AudioLineSinkPort *port = audio_line_child_get_port(kid);
+        AudioLineSinkInput *input = audio_line_child_get_input(kid);
+        AudioLineSinkPort *port = input->port;
 
-        port->klass->stop(port, stream);
+        port->klass->stop(port, audio_line_input_get_stream(input, stream));
     }
 }
 
@@ -97,9 +156,10 @@ void audio_line_set_gain(AudioLineBus *bus, unsigned stream, int gain_mb)
     state->gain_set = true;
     state->gain_mb = gain_mb;
     QTAILQ_FOREACH(kid, &BUS(bus)->children, sibling) {
-        AudioLineSinkPort *port = audio_line_child_get_port(kid);
+        AudioLineSinkInput *input = audio_line_child_get_input(kid);
+        AudioLineSinkPort *port = input->port;
 
-        port->klass->set_gain(port, stream, gain_mb);
+        port->klass->set_gain(port, audio_line_input_get_stream(input, stream), gain_mb);
     }
 }
 
@@ -109,9 +169,10 @@ void audio_line_write(AudioLineBus *bus, unsigned stream,
     BusChild *kid;
 
     QTAILQ_FOREACH(kid, &BUS(bus)->children, sibling) {
-        AudioLineSinkPort *port = audio_line_child_get_port(kid);
+        AudioLineSinkInput *input = audio_line_child_get_input(kid);
+        AudioLineSinkPort *port = input->port;
 
-        port->klass->write(port, stream, frames, frame_count);
+        port->klass->write(port, audio_line_input_get_stream(input, stream), frames, frame_count);
     }
 }
 
@@ -129,18 +190,20 @@ static void audio_line_bus_finalize(Object *obj)
 static void audio_line_sink_endpoint_realize(DeviceState *dev, Error **_errp)
 {
     AudioLineBus *bus = AUDIO_LINE_BUS(qdev_get_parent_bus(dev));
-    AudioLineSinkPort *port = AUDIO_LINE_SINK_ENDPOINT(dev)->port;
+    AudioLineSinkInput *input = AUDIO_LINE_SINK_ENDPOINT(dev)->input;
+    AudioLineSinkPort *port = input->port;
     AudioLineSinkClass *klass = port->klass;
 
     for (unsigned stream = 0; stream < bus->streams->len; stream++) {
         AudioLineStream *state = &g_array_index(bus->streams, AudioLineStream,
                                                 stream);
+        unsigned sink_stream = audio_line_input_get_stream(input, stream);
 
         if (state->gain_set) {
-            klass->set_gain(port, stream, state->gain_mb);
+            klass->set_gain(port, sink_stream, state->gain_mb);
         }
         if (state->started) {
-            klass->start(port, stream, &state->format);
+            klass->start(port, sink_stream, &state->format);
         }
     }
 }
@@ -148,18 +211,20 @@ static void audio_line_sink_endpoint_realize(DeviceState *dev, Error **_errp)
 static void audio_line_sink_endpoint_unrealize(DeviceState *dev)
 {
     AudioLineBus *bus = AUDIO_LINE_BUS(qdev_get_parent_bus(dev));
-    AudioLineSinkPort *port = AUDIO_LINE_SINK_ENDPOINT(dev)->port;
+    AudioLineSinkInput *input = AUDIO_LINE_SINK_ENDPOINT(dev)->input;
+    AudioLineSinkPort *port = input->port;
     AudioLineSinkClass *klass = port->klass;
 
     for (unsigned stream = 0; stream < bus->streams->len; stream++) {
         AudioLineStream *state = &g_array_index(bus->streams, AudioLineStream,
                                                 stream);
+        unsigned sink_stream = audio_line_input_get_stream(input, stream);
 
         if (state->started) {
-            klass->stop(port, stream);
+            klass->stop(port, sink_stream);
         }
         if (state->gain_set) {
-            klass->set_gain(port, stream, 0);
+            klass->set_gain(port, sink_stream, 0);
         }
     }
 }

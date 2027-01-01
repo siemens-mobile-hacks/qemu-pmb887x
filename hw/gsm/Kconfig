@@ -18,10 +18,32 @@ config GSM_GEA
 config GSM_CODING
     bool
 
+config GSM_LLC
+    bool
+
+config GSM_A5
+    bool
+    select GSM_KASUMI
+
+config GSM_MS
+    bool
+    select GSM_A5
+    select GSM_AIR
+    select GSM_CODING
+    select GSM_GEA
+    select GSM_KASUMI
+    select GSM_LLC
+    select GSM_NETWORK
+
 config GSM_BTS
     bool
     select GSM_AIR
     select GSM_CODING
+    select GSM_LLC
+    select GSM_NETWORK
+
+config GSM_CELLS
+    bool
     select GSM_NETWORK
 
 config GSM_OSMOTRX
@@ -37,14 +59,23 @@ config BCM2141
 config BRIGHT_6PLA
     bool
     select GSM_AIR
+    select POWER_PIN
     select THREE_WIRE_SERIAL
 
 config HD15515X
     bool
     select GSM_AIR
+    select POWER_PIN
     select THREE_WIRE_SERIAL
 
 config PMB627X
     bool
     select GSM_AIR
+    select POWER_PIN
     select THREE_WIRE_SERIAL
+
+config RTR6250
+    bool
+    select GSM_AIR
+    select POWER_PIN
+    select SBI_BUS

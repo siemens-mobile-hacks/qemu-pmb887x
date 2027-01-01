@@ -20,21 +20,24 @@ enum McsSemaphoreOwner {
     MCS_SEMAPHORE_DSP,
 };
 
-typedef struct McsState McsState;
+typedef struct IfxDspMcs IfxDspMcs;
 
-struct McsState {
-    DspHost host;
+struct IfxDspMcs {
+    DspPeripheral peripheral;
+    MemoryRegion mcu_mmio;
     uint16_t comm_status;
-    uint16_t comm_cleared;
     uint64_t semaphores;
 };
+
+#define TYPE_IFX_DSP_MCS "ifx-dsp-mcs"
+OBJECT_DECLARE_SIMPLE_TYPE(IfxDspMcs, IFX_DSP_MCS)
 
 static uint64_t mcs_waiting_mask(McsSemaphoreOwner owner) {
     return owner == MCS_SEMAPHORE_MCU ? MCS_SEMAPHORE_MCU_WAITING : MCS_SEMAPHORE_DSP_WAITING;
 }
 
-static uint16_t mcs_get_semaphore_status(McsState *state, McsSemaphoreOwner owner) {
-    uint64_t semaphores = qatomic_read(&state->semaphores);
+static uint16_t mcs_get_semaphore_status(IfxDspMcs *p, McsSemaphoreOwner owner) {
+    uint64_t semaphores = qatomic_read(&p->semaphores);
     uint16_t status = 0;
 
     for (size_t i = 0; i < MCS_SEMAPHORE_COUNT; i++) {
@@ -45,13 +48,13 @@ static uint16_t mcs_get_semaphore_status(McsState *state, McsSemaphoreOwner owne
     return status;
 }
 
-static void mcs_request_semaphores(McsState *state, uint16_t value, McsSemaphoreOwner owner) {
+static void mcs_request_semaphores(IfxDspMcs *p, uint16_t value, McsSemaphoreOwner owner) {
     uint64_t semaphores;
     uint64_t updated;
     uint64_t waiting = mcs_waiting_mask(owner);
 
     do {
-        semaphores = qatomic_read(&state->semaphores);
+        semaphores = qatomic_read(&p->semaphores);
         updated = semaphores;
         for (size_t i = 0; i < MCS_SEMAPHORE_COUNT; i++) {
             uint32_t shift = i * MCS_SEMAPHORE_STATE_BITS;
@@ -69,17 +72,17 @@ static void mcs_request_semaphores(McsState *state, uint16_t value, McsSemaphore
                 updated |= waiting << shift;
             }
         }
-    } while (qatomic_cmpxchg(&state->semaphores, semaphores, updated) != semaphores);
+    } while (qatomic_cmpxchg(&p->semaphores, semaphores, updated) != semaphores);
 }
 
-static void mcs_release_semaphores(McsState *state, uint16_t value, McsSemaphoreOwner owner) {
+static void mcs_release_semaphores(IfxDspMcs *p, uint16_t value, McsSemaphoreOwner owner) {
     uint64_t semaphores;
     uint64_t updated;
     McsSemaphoreOwner next_owner = owner == MCS_SEMAPHORE_MCU ? MCS_SEMAPHORE_DSP : MCS_SEMAPHORE_MCU;
     uint64_t next_waiting = mcs_waiting_mask(next_owner);
 
     do {
-        semaphores = qatomic_read(&state->semaphores);
+        semaphores = qatomic_read(&p->semaphores);
         updated = semaphores;
         for (size_t i = 0; i < MCS_SEMAPHORE_COUNT; i++) {
             uint32_t shift = i * MCS_SEMAPHORE_STATE_BITS;
@@ -98,16 +101,12 @@ static void mcs_release_semaphores(McsState *state, uint16_t value, McsSemaphore
                 updated |= (uint64_t) next_owner << shift;
             }
         }
-    } while (qatomic_cmpxchg(&state->semaphores, semaphores, updated) != semaphores);
+    } while (qatomic_cmpxchg(&p->semaphores, semaphores, updated) != semaphores);
 }
 
-static void mcs_destroy(DspDevice *device) {
-    g_free(device->state);
-}
-
-static void mcs_reset(DspDevice *device) {
-    McsState *state = device->state;
-    uint64_t semaphores = qatomic_read(&state->semaphores);
+static void mcs_reset(DeviceState *dev) {
+    IfxDspMcs *p = IFX_DSP_MCS(dev);
+    uint64_t semaphores = qatomic_read(&p->semaphores);
     uint64_t preserved = 0;
 
     for (size_t i = 0; i < MCS_SEMAPHORE_COUNT; i++) {
@@ -118,118 +117,134 @@ static void mcs_reset(DspDevice *device) {
             preserved |= (uint64_t) MCS_SEMAPHORE_MCU << shift;
     }
 
-    qatomic_set(&state->comm_status, 0);
-    qatomic_set(&state->comm_cleared, 0);
-    qatomic_set(&state->semaphores, preserved);
+    p->comm_status = 0;
+    qatomic_set(&p->semaphores, preserved);
 }
 
-static bool mcs_read(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t *value) {
-    McsState *state = device->state;
+static uint64_t mcs_read(void *opaque, hwaddr address, unsigned _size) {
+    IfxDspMcs *p = opaque;
+    uint16_t offset = address / sizeof(uint16_t);
+    uint16_t value = 0;
 
     switch (offset) {
         case TEAK_MCS_CFSTA:
-            *value = qatomic_read(&state->comm_status);
+            value = p->comm_status;
             break;
 
         case TEAK_MCS_MCU_SEM:
-            *value = mcs_get_semaphore_status(state, MCS_SEMAPHORE_DSP);
-            break;
-
-        default:
-            *value = 0;
+            value = mcs_get_semaphore_status(p, MCS_SEMAPHORE_DSP);
             break;
     }
 
-    dsp_device_debug_io(device, offset, *value, false, pc);
-    return true;
+    dsp_peripheral_debug_io(&p->peripheral, offset, value, false);
+    return value;
 }
 
-static bool mcs_write(DspDevice *device, uint16_t offset, uint32_t pc, uint16_t value) {
-    McsState *state = device->state;
+static void mcs_write(void *opaque, hwaddr address, uint64_t value, unsigned _size) {
+    IfxDspMcs *p = opaque;
+    uint16_t offset = address / sizeof(uint16_t);
 
     switch (offset) {
-        case TEAK_MCS_CFSET: {
-            uint16_t previous = qatomic_fetch_or(&state->comm_status, value);
-            uint16_t set = value & ~previous;
-
-            if (set != 0 && state->host.comm_changed != NULL)
-                state->host.comm_changed(state->host.opaque, set, true);
+        case TEAK_MCS_CFSET:
+            p->comm_status |= value;
             break;
-        }
 
-        case TEAK_MCS_CFR: {
-            uint16_t cleared = qatomic_read(&state->comm_status) & value;
-
-            qatomic_and(&state->comm_status, (uint16_t) ~value);
-            qatomic_or(&state->comm_cleared, cleared);
-
-            if (cleared != 0 && state->host.comm_changed != NULL)
-                state->host.comm_changed(state->host.opaque, cleared, false);
+        case TEAK_MCS_CFR:
+            p->comm_status &= ~value;
             break;
-        }
 
         case TEAK_MCS_MCU_SEMS:
-            mcs_request_semaphores(state, value, MCS_SEMAPHORE_DSP);
+            mcs_request_semaphores(p, value, MCS_SEMAPHORE_DSP);
             break;
 
         case TEAK_MCS_MCU_SEMR:
-            mcs_release_semaphores(state, value, MCS_SEMAPHORE_DSP);
+            mcs_release_semaphores(p, value, MCS_SEMAPHORE_DSP);
             break;
     }
 
-    dsp_device_debug_io(device, offset, value, true, pc);
-    return true;
+    dsp_peripheral_debug_io(&p->peripheral, offset, value, true);
 }
 
-
-static const DspDeviceOps mcs_ops = {
-    .destroy = mcs_destroy,
-    .reset = mcs_reset,
+static const MemoryRegionOps mcs_mmio_ops = {
     .read = mcs_read,
     .write = mcs_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = {
+        .min_access_size = 2,
+        .max_access_size = 2,
+    },
 };
 
-DspDevice *mcs_create(
-    const IfxDspPeripheralConfig *config,
-    const DebugChannel *parent,
-    const DspHost *host
-) {
-    McsState *state = g_new0(McsState, 1);
-    state->host = *host;
-    return dsp_device_create(config, parent, &mcs_ops, state);
+/* The side of the MCU: the registers have the same order, and the semaphore registers act for the MCU. */
+static uint64_t mcs_mcu_read(void *opaque, hwaddr address, unsigned _size) {
+    IfxDspMcs *p = opaque;
+
+    switch (address / sizeof(uint16_t)) {
+        case TEAK_MCS_CFSTA:
+            return p->comm_status;
+
+        case TEAK_MCS_MCU_SEM:
+            return mcs_get_semaphore_status(p, MCS_SEMAPHORE_MCU);
+    }
+    return 0;
 }
 
-uint16_t mcs_get_flags(DspDevice *device) {
-    McsState *state = device->state;
-    return qatomic_read(&state->comm_status);
+static void mcs_mcu_write(void *opaque, hwaddr address, uint64_t value, unsigned _size) {
+    IfxDspMcs *p = opaque;
+
+    switch (address / sizeof(uint16_t)) {
+        case TEAK_MCS_CFSET:
+            p->comm_status |= value;
+            break;
+
+        case TEAK_MCS_CFR:
+            p->comm_status &= ~value;
+            break;
+
+        case TEAK_MCS_MCU_SEMS:
+            mcs_request_semaphores(p, value, MCS_SEMAPHORE_MCU);
+            break;
+
+        case TEAK_MCS_MCU_SEMR:
+            mcs_release_semaphores(p, value, MCS_SEMAPHORE_MCU);
+            break;
+    }
 }
 
-void mcs_set_flags(DspDevice *device, uint16_t value) {
-    McsState *state = device->state;
-    qatomic_or(&state->comm_status, value);
+static const MemoryRegionOps mcs_mcu_ops = {
+    .read = mcs_mcu_read,
+    .write = mcs_mcu_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = {
+        .min_access_size = 2,
+        .max_access_size = 2,
+    },
+};
+
+static void mcs_init(Object *obj) {
+    IfxDspMcs *p = IFX_DSP_MCS(obj);
+
+    memory_region_init_io(&p->mcu_mmio, obj, &mcs_mcu_ops, p, "MCS-mcu",
+        (TEAK_MCS_MCU_SEMR + 1) * sizeof(uint16_t));
+    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mcu_mmio);
 }
 
-void mcs_clear_flags(DspDevice *device, uint16_t value) {
-    McsState *state = device->state;
-    qatomic_and(&state->comm_status, (uint16_t) ~value);
+static void mcs_class_init(ObjectClass *klass, const void *_data) {
+    DspPeripheralClass *class = IFX_DSP_PERIPHERAL_CLASS(klass);
+
+    class->mmio_ops = &mcs_mmio_ops;
+    device_class_set_legacy_reset(DEVICE_CLASS(klass), mcs_reset);
 }
 
-uint16_t mcs_take_clear(DspDevice *device) {
-    McsState *state = device->state;
-    return qatomic_xchg(&state->comm_cleared, 0);
-}
+static const TypeInfo mcs_info = {
+    .name = TYPE_IFX_DSP_MCS,
+    .parent = TYPE_IFX_DSP_PERIPHERAL,
+    .instance_size = sizeof(IfxDspMcs),
+    .instance_init = mcs_init,
+    .class_init = mcs_class_init,
+};
 
-uint16_t mcs_get_mcu_semaphore_status(DspDevice *device) {
-    McsState *state = device->state;
-    return mcs_get_semaphore_status(state, MCS_SEMAPHORE_MCU);
+static void mcs_register_types(void) {
+    type_register_static(&mcs_info);
 }
-
-void mcs_request_mcu_semaphores(DspDevice *device, uint16_t value) {
-    McsState *state = device->state;
-    mcs_request_semaphores(state, value, MCS_SEMAPHORE_MCU);
-}
-
-void mcs_release_mcu_semaphores(DspDevice *device, uint16_t value) {
-    McsState *state = device->state;
-    mcs_release_semaphores(state, value, MCS_SEMAPHORE_MCU);
-}
+type_init(mcs_register_types)

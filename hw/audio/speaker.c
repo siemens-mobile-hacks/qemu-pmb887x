@@ -198,6 +198,7 @@ static void speaker_init(Object *obj)
 
     audio_line_sink_port_init(&s->input, DEVICE(obj), "IN",
                               AUDIO_LINE_SINK(obj));
+    audio_line_sink_port_add_pins(&s->input, "A", "B");
 }
 
 static void speaker_class_init(ObjectClass *klass, const void *_data)

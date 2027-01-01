@@ -29,7 +29,7 @@
 #include "hw/core/boards.h"
 #include "chardev/char.h"
 #include "chardev/char-fe.h"
-#include "monitor/monitor.h"
+#include "monitor/hmp.h"
 #include "trace.h"
 #include "internals.h"
 
@@ -387,10 +387,14 @@ bool gdbserver_start(const char *device, Error **errp)
 
         qemu_add_vm_change_state_handler(gdb_vm_state_change, NULL);
 
+#ifdef CONFIG_HMP
         /* Initialize a monitor terminal for gdb */
         mon_chr = qemu_chardev_new(NULL, TYPE_CHARDEV_GDB,
                                    NULL, NULL, &error_abort);
         monitor_new_hmp(NULL, mon_chr->label, false, &error_abort);
+#else
+        mon_chr = NULL;
+#endif
     } else {
         qemu_chr_fe_deinit(&gdbserver_system_state.chr, true);
         mon_chr = gdbserver_system_state.mon_chr;
@@ -524,10 +528,14 @@ void gdb_handle_query_rcmd(GArray *params, void *ctx)
     len = len / 2;
     gdb_hextomem(gdbserver_state.mem_buf, gdb_get_cmd_param(params, 0)->data, len);
     g_byte_array_append(gdbserver_state.mem_buf, &zero, 1);
+#ifdef CONFIG_HMP
     qemu_chr_be_write(gdbserver_system_state.mon_chr,
                       gdbserver_state.mem_buf->data,
                       gdbserver_state.mem_buf->len);
     gdb_put_packet("OK");
+#else
+    gdb_put_packet("E01");
+#endif
 }
 
 /*
@@ -559,7 +567,7 @@ int gdb_continue_partial(char *newstates)
     if (!runstate_needs_reset()) {
         bool step_requested = false;
         CPU_FOREACH(cpu) {
-            if (newstates[cpu->cpu_index] == 's') {
+            if (!cpu_is_in_device(cpu) && newstates[cpu->cpu_index] == 's') {
                 step_requested = true;
                 break;
             }
@@ -570,6 +578,9 @@ int gdb_continue_partial(char *newstates)
         }
 
         CPU_FOREACH(cpu) {
+            if (cpu_is_in_device(cpu)) {
+                continue;
+            }
             switch (newstates[cpu->cpu_index]) {
             case 0:
             case 1:
@@ -592,6 +603,11 @@ int gdb_continue_partial(char *newstates)
         }
     }
     if (flag) {
+        CPU_FOREACH(cpu) {
+            if (cpu->device_cpu) {
+                cpu_resume(cpu);
+            }
+        }
         qemu_clock_enable(QEMU_CLOCK_VIRTUAL, true);
     }
     return res;

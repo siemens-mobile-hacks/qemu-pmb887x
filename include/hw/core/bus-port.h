@@ -16,10 +16,12 @@
  *
  * The flow mask says which directions of the link carry data. Endpoints of
  * protocols with separate directions drop the traffic of a direction that
- * is not set. A new port carries both directions.
+ * is not set. A new port carries both directions. ECHO marks a port whose
+ * two directions share one wire, so the bus also gets back what it sends.
  */
 #define QDEV_BUS_PORT_FLOW_TO_BUS (1u << 0)
 #define QDEV_BUS_PORT_FLOW_TO_PORT (1u << 1)
+#define QDEV_BUS_PORT_FLOW_ECHO (1u << 2)
 #define QDEV_BUS_PORT_FLOW_ALL \
     (QDEV_BUS_PORT_FLOW_TO_BUS | QDEV_BUS_PORT_FLOW_TO_PORT)
 

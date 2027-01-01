@@ -17,6 +17,7 @@
 #define TYPE_IFX_SSC    "ifx-ssc"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxSsc, IFX_SSC)
 
+#define SSC_ID_BASE 0x4500
 #define SSC_CON_STATUS      (SSC_CON_EN | SSC_CON_MS)
 #define FIFO_SIZE           32
 #define PS_PER_S            1000000000000ULL
@@ -36,7 +37,7 @@ struct IfxSsc {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    uint32_t revision;
+    uint32_t module_id;
 
     qemu_irq irq[4];
 
@@ -47,6 +48,7 @@ struct IfxSsc {
     uint32_t bmreg[6];
     uint32_t unk[5];
     uint16_t tb;
+    uint16_t rb;
     uint32_t rxfcon;
     uint32_t txfcon;
     uint32_t pbccon;
@@ -82,6 +84,7 @@ struct IfxSsc {
 
     int dmac_tx_clr;
     int dmac_rx_clr;
+    uint32_t dma_software_requests;
 
     qemu_irq dmac_tx_breq;
     qemu_irq dmac_rx_breq;
@@ -104,61 +107,78 @@ static void ssc_set_fifo(IfxSsc *p, enum SSCFifoType fifo, bool buffered) {
     ssc_reset_fifo(p, fifo);
 }
 
-static void ssc_trigger_dma(IfxSsc *p) {
-    uint32_t ris = ifx_srb_get_ris_dma(&p->srb);
-    if (p->dmac_tx_clr) {
-        qemu_set_irq(p->dmac_tx_breq, 0);
-    } else {
-        qemu_set_irq(p->dmac_tx_breq, (ris & SSC_RIS_TX) != 0);
-    }
-
-    if (p->dmac_rx_clr) {
-        qemu_set_irq(p->dmac_rx_breq, 0);
-    } else {
-        qemu_set_irq(p->dmac_rx_breq, (ris & SSC_RIS_RX) != 0);
-    }
-}
-
 static bool ssc_is_running(IfxSsc *p) {
     return ifx_clc_get_hz(&p->clc) != 0 &&
         (p->con & SSC_CON_EN) != 0 &&
         (p->con & SSC_CON_MS) == SSC_CON_MS_MASTER;
 }
 
-static void ssc_update_tx_request(IfxSsc *p) {
-    if ((p->txfcon & SSC_TXFCON_TXTMEN)) {
-        ifx_srb_set_isr(&p->srb, SSC_ISR_TX);
-        return;
-    }
-
-    uint32_t tx_level = (p->txfcon & SSC_TXFCON_TXFEN) ?
-        (p->txfcon & SSC_TXFCON_TXFITL) >> SSC_TXFCON_TXFITL_SHIFT :
-        1;
-    if (fifo32_num_used(p->tx_fifo) <= tx_level) {
-        ifx_srb_set_isr(&p->srb, SSC_ISR_TX);
-    } else {
-        ifx_srb_set_icr(&p->srb, SSC_ICR_TX);
-    }
+static bool ssc_is_tx_level_reached(IfxSsc *p) {
+    uint32_t tx_level = (p->txfcon & SSC_TXFCON_TXFITL) >> SSC_TXFCON_TXFITL_SHIFT;
+    return fifo32_num_used(p->tx_fifo) <= tx_level;
 }
 
-static void ssc_update_rx_request(IfxSsc *p) {
-    uint32_t rx_level = (p->rxfcon & SSC_RXFCON_RXFEN) ?
-        (p->rxfcon & SSC_RXFCON_RXFITL) >> SSC_RXFCON_RXFITL_SHIFT :
-        1;
-    bool request = (p->rxfcon & SSC_RXFCON_RXTMEN) ?
-        !fifo32_is_empty(p->rx_fifo) :
-        fifo32_num_used(p->rx_fifo) >= rx_level;
+static bool ssc_is_rx_level_reached(IfxSsc *p) {
+    uint32_t rx_level = (p->rxfcon & SSC_RXFCON_RXFITL) >> SSC_RXFCON_RXFITL_SHIFT;
+    return fifo32_num_used(p->rx_fifo) >= rx_level;
+}
 
-    if (request) {
-        ifx_srb_set_isr(&p->srb, SSC_ISR_RX);
+static bool ssc_is_tx_transparent(IfxSsc *p) {
+    return (p->txfcon & SSC_TXFCON_TXFEN) != 0 && (p->txfcon & SSC_TXFCON_TXTMEN) != 0;
+}
+
+static bool ssc_is_tx_request_active(IfxSsc *p) {
+    bool is_fifo_enabled = (p->txfcon & SSC_TXFCON_TXFEN) != 0;
+    return !is_fifo_enabled || ssc_is_tx_transparent(p) || ssc_is_tx_level_reached(p);
+}
+
+static bool ssc_is_rx_request_active(IfxSsc *p) {
+    bool is_fifo_enabled = (p->rxfcon & SSC_RXFCON_RXFEN) != 0;
+    bool is_transparent = (p->rxfcon & SSC_RXFCON_RXTMEN) != 0;
+    return !is_fifo_enabled || is_transparent || ssc_is_rx_level_reached(p);
+}
+
+static void ssc_update_dma(IfxSsc *p) {
+    uint32_t enabled = ifx_srb_get_dmae(&p->srb);
+    bool tx_request = (p->dma_software_requests & SSC_ISR_TX) != 0 || ssc_is_tx_request_active(p);
+    bool rx_request = (p->dma_software_requests & SSC_ISR_RX) != 0 || ssc_is_rx_request_active(p);
+
+    qemu_set_irq(p->dmac_tx_breq, (enabled & SSC_DMAE_TX) != 0 && !p->dmac_tx_clr && tx_request);
+    qemu_set_irq(p->dmac_rx_breq, (enabled & SSC_DMAE_RX) != 0 && !p->dmac_rx_clr && rx_request);
+}
+
+static void ssc_raise_error(IfxSsc *p, uint32_t flag) {
+    p->status |= flag;
+    ifx_srb_set_isr(&p->srb, SSC_ISR_ERR);
+}
+
+static void ssc_receive_word(IfxSsc *p, uint16_t value) {
+    bool is_first_word = fifo32_is_empty(p->rx_fifo);
+
+    if (fifo32_is_full(p->rx_fifo)) {
+        fifo32_replace_last(p->rx_fifo, value);
+        if ((p->con & SSC_CON_REN)) {
+            DEBUG_LOG(&p->dbg, "RX FIFO overflow\n");
+            ssc_raise_error(p, SSC_CON_RE);
+        }
     } else {
-        ifx_srb_set_icr(&p->srb, SSC_ICR_RX);
+        fifo32_push(p->rx_fifo, value);
     }
+
+    bool is_requested;
+    if ((p->rxfcon & SSC_RXFCON_RXFEN) == 0) {
+        is_requested = true;
+    } else if ((p->rxfcon & SSC_RXFCON_RXTMEN) != 0) {
+        is_requested = is_first_word;
+    } else {
+        is_requested = ssc_is_rx_level_reached(p);
+    }
+    if (is_requested)
+        ifx_srb_set_isr(&p->srb, SSC_ISR_RX);
+    ssc_update_dma(p);
 }
 
 static void ssc_transfer_word(IfxSsc *p) {
-    p->status &= ~(SSC_CON_TE | SSC_CON_RE);
-
     uint16_t received = 0;
     if ((p->con & SSC_CON_LB)) {
         received = p->tx_data;
@@ -172,16 +192,7 @@ static void ssc_transfer_word(IfxSsc *p) {
         }
     }
 
-    if (fifo32_is_full(p->rx_fifo)) {
-        if ((p->con & SSC_CON_REN)) {
-            DEBUG_LOG(&p->dbg, "RX FIFO overflow\n");
-            p->status |= SSC_CON_RE;
-            ifx_srb_set_isr(&p->srb, SSC_ISR_ERR);
-        }
-        fifo32_pop(p->rx_fifo); // overwrite last fifo stage
-    }
-    fifo32_push(p->rx_fifo, received & p->mask);
-    ssc_update_rx_request(p);
+    ssc_receive_word(p, received & p->mask);
 }
 
 static int64_t ssc_get_now_ps(void) {
@@ -200,7 +211,10 @@ static bool ssc_transfer_load(IfxSsc *p, int64_t start_ps) {
     p->transfer_pending = true;
     p->transfer_end_ps = start_ps + p->bits * 2 * ssc_get_half_bit_ps(p);
     p->status |= SSC_CON_BSY;
-    ssc_update_tx_request(p);
+
+    if (ssc_is_tx_request_active(p))
+        ifx_srb_set_isr(&p->srb, SSC_ISR_TX);
+    ssc_update_dma(p);
     return true;
 }
 
@@ -233,42 +247,72 @@ static void ssc_stop_transfer(IfxSsc *p) {
     p->transfer_pending = false;
     p->transfer_remaining_ps = 0;
     p->status &= ~SSC_CON_BSY;
-}
-
-static void ssc_update_transfer(IfxSsc *p) {
-    if (ssc_is_running(p)) {
-        ssc_schedule_transfer(p);
-    } else {
-        ssc_stop_transfer(p);
-    }
+    fifo32_reset(&p->tx_fifo_single);
 }
 
 static uint16_t ssc_read_fifo(IfxSsc *p) {
+    bool is_fifo_enabled = (p->rxfcon & SSC_RXFCON_RXFEN) != 0;
+
     if (fifo32_is_empty(p->rx_fifo)) {
-        if ((p->con & SSC_CON_REN)) {
+        if (is_fifo_enabled && (p->con & SSC_CON_REN)) {
             DEBUG_LOG(&p->dbg, "RX FIFO underflow\n");
-            p->status |= SSC_CON_RE;
-            ifx_srb_set_isr(&p->srb, SSC_ISR_ERR);
+            ssc_raise_error(p, SSC_CON_RE);
         }
-        return 0;
+        return is_fifo_enabled ? 0 : p->rb;
     }
-    uint16_t value = fifo32_pop(p->rx_fifo);
-    ssc_update_rx_request(p);
-    return value;
+
+    p->rb = fifo32_pop(p->rx_fifo);
+    if (is_fifo_enabled && (p->rxfcon & SSC_RXFCON_RXTMEN) && !fifo32_is_empty(p->rx_fifo))
+        ifx_srb_set_isr(&p->srb, SSC_ISR_RX);
+    ssc_update_dma(p);
+    return p->rb;
 }
 
-static void ssc_write_fifo(IfxSsc *p, uint16_t value) {
-    if (fifo32_is_full(p->tx_fifo)) {
-        if ((p->con & SSC_CON_TEN)) {
-            DEBUG_LOG(&p->dbg, "TX FIFO underflow\n");
-            p->status |= SSC_CON_TE;
-            ifx_srb_set_isr(&p->srb, SSC_ISR_ERR);
+static void ssc_write_error_flags(IfxSsc *p, uint32_t value) {
+    static const struct SscFlagCommand {
+        uint32_t clear;
+        uint32_t set;
+        uint32_t flag;
+    } commands[] = {
+        { SSC_WHBCON_CLRTE, SSC_WHBCON_SETTE, SSC_CON_TE },
+        { SSC_WHBCON_CLRRE, SSC_WHBCON_SETRE, SSC_CON_RE },
+        { SSC_WHBCON_CLRPE, SSC_WHBCON_SETPE, SSC_CON_PE },
+        { SSC_WHBCON_CLRBE, SSC_WHBCON_SETBE, SSC_CON_BE },
+    };
+
+    for (int i = 0; i < ARRAY_SIZE(commands); i++) {
+        bool is_clear = (value & commands[i].clear) != 0;
+        bool is_set = (value & commands[i].set) != 0;
+        if (is_clear && !is_set) {
+            p->status &= ~commands[i].flag;
+        } else if (is_set && !is_clear) {
+            p->status |= commands[i].flag;
         }
-        fifo32_pop(p->tx_fifo); // overwrite last fifo stage
     }
-    fifo32_push(p->tx_fifo, p->tb & p->mask);
-    ssc_update_tx_request(p);
-    ssc_schedule_transfer(p);
+}
+
+static void ssc_write_fifo(IfxSsc *p) {
+    bool is_fifo_enabled = (p->txfcon & SSC_TXFCON_TXFEN) != 0;
+    bool is_first_word = fifo32_is_empty(p->tx_fifo);
+
+    if (!is_fifo_enabled && !ssc_is_running(p))
+        return;
+
+    if (fifo32_is_full(p->tx_fifo)) {
+        fifo32_replace_last(p->tx_fifo, p->tb);
+        if (is_fifo_enabled && (p->con & SSC_CON_TEN)) {
+            DEBUG_LOG(&p->dbg, "TX FIFO overflow\n");
+            ssc_raise_error(p, SSC_CON_TE);
+        }
+        return;
+    }
+
+    fifo32_push(p->tx_fifo, p->tb);
+    if (ssc_is_tx_transparent(p))
+        ifx_srb_set_isr(&p->srb, SSC_ISR_TX);
+    ssc_update_dma(p);
+    if (is_first_word)
+        ssc_schedule_transfer(p);
 }
 
 static void ssc_update_state(IfxSsc *p) {
@@ -276,13 +320,12 @@ static void ssc_update_state(IfxSsc *p) {
     p->bits = bits;
     p->mask = (1 << bits) - 1;
 
-    ssc_update_transfer(p);
+    if (!ssc_is_running(p))
+        ssc_stop_transfer(p);
 }
 
-static uint64_t ssc_io_read(void *opaque, hwaddr haddr, unsigned size) {
-    IfxSsc *p = opaque;
-
-    uint64_t value = 0;
+static bool ssc_read_register(IfxSsc *p, hwaddr haddr, uint32_t *result) {
+    uint32_t value = 0;
 
     switch (haddr) {
         case SSC_CLC:
@@ -294,7 +337,7 @@ static uint64_t ssc_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case SSC_ID:
-            value = 0x00004500 | p->revision;
+            value = p->module_id;
             break;
 
         case SSC_CON:
@@ -340,6 +383,7 @@ static uint64_t ssc_io_read(void *opaque, hwaddr haddr, unsigned size) {
             value = ifx_srb_get_mis(&p->srb);
             break;
 
+        case SSC_WHBCON:
         case SSC_ICR:
         case SSC_ISR:
             value = 0;
@@ -350,16 +394,25 @@ static uint64_t ssc_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         default:
-            DEBUG_GUEST_ERROR(&p->dbg, "unknown reg read: %02"PRIX64"\n", haddr);
-            break;
+            *result = 0;
+            return false;
     }
 
-    return value;
+    *result = value;
+    return true;
 }
 
-static void ssc_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
+static uint64_t ssc_io_read(void *opaque, hwaddr haddr, unsigned _size) {
     IfxSsc *p = opaque;
+    uint32_t byte = haddr & 3;
+    uint32_t value;
 
+    if (!ssc_read_register(p, haddr - byte, &value))
+        DEBUG_GUEST_ERROR(&p->dbg, "unknown reg read: %02"PRIX64"\n", haddr);
+    return value >> (byte * 8);
+}
+
+static void ssc_write_register(IfxSsc *p, hwaddr haddr, uint32_t value) {
     switch (haddr) {
         case SSC_CLC:
             ifx_clc_set(&p->clc, value);
@@ -375,12 +428,16 @@ static void ssc_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
             break;
 
         case SSC_BR:
-            p->br = value;
+            p->br = value & SSC_BR_BR_VALUE;
             break;
 
         case SSC_TB:
             p->tb = value & p->mask;
-            ssc_write_fifo(p, value);
+            ssc_write_fifo(p);
+            break;
+
+        case SSC_WHBCON:
+            ssc_write_error_flags(p, value);
             break;
 
         case SSC_RXFCON:
@@ -393,20 +450,26 @@ static void ssc_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
             }
 
             p->rxfcon = value;
-            ssc_update_rx_request(p);
+            ssc_update_dma(p);
             break;
 
         case SSC_TXFCON: {
+            bool was_enabled = (p->txfcon & SSC_TXFCON_TXFEN) != 0;
+            bool was_transparent = ssc_is_tx_transparent(p);
+            bool is_flushed = (value & SSC_TXFCON_TXFLU) != 0;
+
             if ((value & SSC_TXFCON_TXFEN) != (p->txfcon & SSC_TXFCON_TXFEN))
                 ssc_set_fifo(p, SSC_FIFO_TX, (value & SSC_TXFCON_TXFEN) != 0);
 
-            if ((value & SSC_TXFCON_TXFLU)) {
+            if (is_flushed) {
                 ssc_reset_fifo(p, SSC_FIFO_TX);
                 value &= ~SSC_TXFCON_TXFLU;
             }
 
             p->txfcon = value;
-            ssc_update_tx_request(p);
+            if ((was_transparent && is_flushed) || (!was_enabled && ssc_is_tx_transparent(p)))
+                ifx_srb_set_isr(&p->srb, SSC_ISR_TX);
+            ssc_update_dma(p);
             break;
         }
 
@@ -416,28 +479,36 @@ static void ssc_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
 
         case SSC_ICR:
             ifx_srb_set_icr(&p->srb, value);
-            if ((value & SSC_ICR_RX) && (p->rxfcon & SSC_RXFCON_RXFEN))
-                ssc_update_rx_request(p);
             break;
 
         case SSC_ISR:
             ifx_srb_set_isr(&p->srb, value);
+            p->dma_software_requests |= value & ifx_srb_get_dmae(&p->srb);
+            ssc_update_dma(p);
             break;
 
         case SSC_DMAE:
             ifx_srb_set_dmae(&p->srb, value);
-            ssc_trigger_dma(p);
+            p->dma_software_requests &= value;
+            ssc_update_dma(p);
             break;
 
         default:
-            DEBUG_GUEST_ERROR(&p->dbg, "unknown reg write: %02"PRIX64" = %08"PRIX64"\n", haddr, value);
+            DEBUG_GUEST_ERROR(&p->dbg, "unknown reg write: %02"PRIX64" = %08"PRIX32"\n", haddr, value);
             break;
     }
 }
 
-static void ssc_event_handler(void *opaque, uint32_t _events, int _level) {
-    IfxSsc *p = opaque;
-    ssc_trigger_dma(p);
+static void ssc_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
+    uint32_t byte = haddr & 3;
+    hwaddr reg = haddr - byte;
+
+    if (size < sizeof(uint32_t) && reg != SSC_RB) {
+        uint32_t current;
+        ssc_read_register(opaque, reg, &current);
+        value = deposit32(current, byte * 8, size * 8, value);
+    }
+    ssc_write_register(opaque, reg, value);
 }
 
 static const MemoryRegionOps io_ops = {
@@ -457,13 +528,17 @@ static void ssc_handle_gpio_input(void *opaque, int id, int level) {
 static void ssc_handle_dmac_tx_clr(void *opaque, int id, int level) {
     IfxSsc *p = opaque;
     p->dmac_tx_clr = level;
-    ssc_trigger_dma(p);
+    if (level)
+        p->dma_software_requests &= ~SSC_ISR_TX;
+    ssc_update_dma(p);
 }
 
 static void ssc_handle_dmac_rx_clr(void *opaque, int id, int level) {
     IfxSsc *p = opaque;
     p->dmac_rx_clr = level;
-    ssc_trigger_dma(p);
+    if (level)
+        p->dma_software_requests &= ~SSC_ISR_RX;
+    ssc_update_dma(p);
 }
 
 static void ssc_reset(DeviceState *dev);
@@ -485,8 +560,6 @@ static void ssc_clock_changed(void *opaque) {
         p->transfer_end_ps = ssc_get_now_ps() + p->transfer_remaining_ps;
         p->transfer_remaining_ps = 0;
         timer_mod(p->transfer_timer, DIV_ROUND_UP(p->transfer_end_ps, 1000));
-    } else {
-        ssc_update_transfer(p);
     }
 }
 
@@ -527,11 +600,11 @@ static void ssc_init(Object *obj) {
 
 static void ssc_realize(DeviceState *dev, Error **errp) {
     IfxSsc *p = IFX_SSC(dev);
+    g_assert((p->module_id & ~MOD_ID_REV) == SSC_ID_BASE);
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_ssc_debug_regs);
     ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
     ifx_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
     ifx_srb_init(&p->srb, p->irq, ARRAY_SIZE(p->irq));
-    ifx_srb_set_event_handler(&p->srb, dev, ssc_event_handler);
 
     fifo32_create(&p->tx_fifo_buffered, FIFO_SIZE);
     fifo32_create(&p->rx_fifo_buffered, FIFO_SIZE);
@@ -566,6 +639,7 @@ static void ssc_reset(DeviceState *dev) {
     memset(p->bmreg, 0, sizeof(p->bmreg));
     memset(p->unk, 0, sizeof(p->unk));
     p->tb = 0;
+    p->rb = 0;
     p->rxfcon = 1 << SSC_RXFCON_RXFITL_SHIFT;
     p->txfcon = 1 << SSC_TXFCON_TXFITL_SHIFT;
     p->pbccon = 0;
@@ -577,6 +651,7 @@ static void ssc_reset(DeviceState *dev) {
     p->transfer_pending = false;
     p->dmac_tx_clr = 0;
     p->dmac_rx_clr = 0;
+    p->dma_software_requests = 0;
 
     qemu_set_irq(p->dmac_tx_breq, 0);
     qemu_set_irq(p->dmac_rx_breq, 0);
@@ -588,7 +663,7 @@ static void ssc_reset(DeviceState *dev) {
 }
 
 static const Property ssc_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxSsc, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxSsc, module_id, SSC_ID_BASE),
 };
 
 static void ssc_class_init(ObjectClass *klass, const void *data) {

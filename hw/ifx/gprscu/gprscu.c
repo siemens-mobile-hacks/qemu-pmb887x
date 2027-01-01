@@ -31,7 +31,7 @@ struct IfxGprscu {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    uint32_t revision;
+    uint32_t module_id;
 
     qemu_irq irq[2];
     IfxClc clc;
@@ -219,7 +219,7 @@ static uint64_t gprscu_io_read(void *opaque, hwaddr haddr, unsigned int size) {
             break;
 
         case GPRSCU_ID:
-            value = GPRSCU_ID_BASE | p->revision;
+            value = p->module_id;
             break;
 
         case GPRSCU_CON:
@@ -374,6 +374,7 @@ static void gprscu_reset(DeviceState *dev) {
 
 static void gprscu_realize(DeviceState *dev, Error **errp) {
     IfxGprscu *p = IFX_GPRSCU(dev);
+    g_assert((p->module_id & ~MOD_ID_REV) == GPRSCU_ID_BASE);
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_gprscu_debug_regs);
     ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
@@ -383,7 +384,7 @@ static void gprscu_realize(DeviceState *dev, Error **errp) {
 }
 
 static const Property gprscu_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxGprscu, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxGprscu, module_id, GPRSCU_ID_BASE),
 };
 
 static void gprscu_class_init(ObjectClass *klass, const void *data) {

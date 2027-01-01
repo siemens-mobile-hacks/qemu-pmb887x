@@ -2,6 +2,10 @@ config PL022
     bool
     select SSI
 
+config SBI_BUS
+    bool
+    select PIN_GROUP
+
 config SIFIVE_SPI
     bool
     select SSI
@@ -35,5 +39,9 @@ config PNV_SPI
     select SSI
 
 config ALLWINNER_A10_SPI
+    bool
+    select SSI
+
+config IMX_SPI
     bool
     select SSI

@@ -3,6 +3,7 @@
 
 #include "migration/vmstate.h"
 #include "hw/analog/analog-wire.h"
+#include "hw/core/pin-group.h"
 #include "qapi/error.h"
 #include "qemu/module.h"
 
@@ -74,7 +75,8 @@ static TestOwner *create_owner(void) {
 static bool create_resistor(double ohms, AnalogWire *a, AnalogWire *b, DeviceState **dev, Error **errp) {
     *dev = qdev_new(TYPE_TEST_RESISTOR);
     TEST_RESISTOR(*dev)->ohms = ohms;
-    qdev_bus_port_bind(*dev, "A", BUS(a), &error_abort);
+    if (a)
+        qdev_bus_port_bind(*dev, "A", BUS(a), &error_abort);
     if (b)
         qdev_bus_port_bind(*dev, "B", BUS(b), &error_abort);
     return qdev_realize(*dev, NULL, errp);
@@ -152,6 +154,88 @@ static void test_loop_is_rejected(void) {
     destroy_device(DEVICE(owner));
 }
 
+static void attach_line(PinNetList *nets, const char *net, DeviceState *dev, const char *line) {
+    pin_net_attach(pin_net_list_get(nets, net), dev, line, 0, &error_abort);
+}
+
+static bool resolve_nets(PinNetList *nets, Error **errp) {
+    pin_net_list_realize(nets, &error_abort);
+    return pin_groups_resolve(nets, errp);
+}
+
+static void test_pins(void) {
+    TestOwner *owner = create_owner();
+    PinNetList *nets = pin_net_list_new(OBJECT(owner), "nets");
+    analog_wire_set_source(owner->supply, 4.0, 1000);
+    DeviceState *top = attach_resistor(2000, NULL, NULL);
+    DeviceState *bottom = attach_resistor(3000, NULL, NULL);
+    attach_line(nets, "VSUPPLY", DEVICE(owner), "supply");
+    attach_line(nets, "VSUPPLY", top, "A");
+    attach_line(nets, "M_1", DEVICE(owner), "input");
+    attach_line(nets, "M_1", top, "B");
+    attach_line(nets, "M_1", bottom, "A");
+
+    g_assert_true(resolve_nets(nets, &error_abort));
+    assert_wire(owner->input, 1500, 2.0);
+    destroy_device(bottom);
+    destroy_device(top);
+    destroy_device(DEVICE(owner));
+}
+
+static void test_net_without_wire(void) {
+    TestOwner *owner = create_owner();
+    PinNetList *nets = pin_net_list_new(OBJECT(owner), "nets");
+    DeviceState *first = attach_resistor(1000, NULL, NULL);
+    DeviceState *second = attach_resistor(1000, NULL, NULL);
+    Error *err = NULL;
+    attach_line(nets, "MIDDLE", first, "A");
+    attach_line(nets, "MIDDLE", second, "A");
+
+    g_assert_false(resolve_nets(nets, &err));
+    g_assert_nonnull(strstr(error_get_pretty(err), "no single analog controller"));
+    error_free(err);
+    destroy_device(second);
+    destroy_device(first);
+    destroy_device(DEVICE(owner));
+}
+
+static void test_net_with_two_wires(void) {
+    TestOwner *owner = create_owner();
+    PinNetList *nets = pin_net_list_new(OBJECT(owner), "nets");
+    DeviceState *resistor = attach_resistor(1000, NULL, NULL);
+    Error *err = NULL;
+    attach_line(nets, "M_0", DEVICE(owner), "supply");
+    attach_line(nets, "M_0", DEVICE(owner), "input");
+    attach_line(nets, "M_0", resistor, "A");
+
+    g_assert_false(resolve_nets(nets, &err));
+    g_assert_nonnull(strstr(error_get_pretty(err), "no single analog controller"));
+    error_free(err);
+    destroy_device(resistor);
+    destroy_device(DEVICE(owner));
+}
+
+static void test_loop_through_pins(void) {
+    TestOwner *owner = create_owner();
+    PinNetList *nets = pin_net_list_new(OBJECT(owner), "nets");
+    DeviceState *resistors[2];
+    Error *err = NULL;
+    attach_line(nets, "M_0", DEVICE(owner), "input");
+    attach_line(nets, "M_1", DEVICE(owner), "middle");
+    for (int i = 0; i < ARRAY_SIZE(resistors); i++) {
+        resistors[i] = attach_resistor(1000, NULL, NULL);
+        attach_line(nets, "M_0", resistors[i], "A");
+        attach_line(nets, "M_1", resistors[i], "B");
+    }
+
+    g_assert_false(resolve_nets(nets, &err));
+    g_assert_nonnull(strstr(error_get_pretty(err), "resistor loop"));
+    error_free(err);
+    for (int i = 0; i < ARRAY_SIZE(resistors); i++)
+        destroy_device(resistors[i]);
+    destroy_device(DEVICE(owner));
+}
+
 int main(int argc, char **argv) {
     g_test_init(&argc, &argv, NULL);
     module_call_init(MODULE_INIT_QOM);
@@ -161,5 +245,9 @@ int main(int argc, char **argv) {
     g_test_add_func("/analog-wire/parallel", test_parallel_to_ground);
     g_test_add_func("/analog-wire/divider-chain", test_divider_chain);
     g_test_add_func("/analog-wire/loop", test_loop_is_rejected);
+    g_test_add_func("/analog-wire/pins", test_pins);
+    g_test_add_func("/analog-wire/net-without-wire", test_net_without_wire);
+    g_test_add_func("/analog-wire/net-with-two-wires", test_net_with_two_wires);
+    g_test_add_func("/analog-wire/loop-through-pins", test_loop_through_pins);
     return g_test_run();
 }

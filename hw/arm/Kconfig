@@ -100,21 +100,6 @@ config MUSCA
     select SPLIT_IRQ
     select UNIMP
 
-config MARVELL_88W8618
-    bool
-
-config MUSICPAL
-    bool
-    default y
-    depends on TCG && ARM
-    select OR_IRQ
-    select BITBANG_I2C
-    select MARVELL_88W8618
-    select PTIMER
-    select PFLASH_CFI02
-    select SERIAL_MM
-    select WM8750
-
 config NETDUINO2
     bool
     default y
@@ -155,7 +140,6 @@ config REALVIEW
     select ARM11MPCORE
     select ARM_TIMER
     select VERSATILE_PCI
-    select WM8750 # audio codec
     select LSI_SCSI_PCI
     select PCI
     select PL011 # UART
@@ -257,87 +241,6 @@ config VERSATILE
     select REALVIEW
     select USB_OHCI_SYSBUS
 
-config PMB887X
-    bool
-    default y
-    depends on TCG && ARM
-    select PMB887X_SOC
-    select PIN_GROUP
-    select MEMORY_BUS
-    select AND_GATE
-    select SDRAM
-    select I2S
-    select THREE_WIRE_SERIAL
-    select USB_SLAVE_PORT
-    select USB_SLAVE_USBIP
-    select USB_SLAVE_BLUETOOTH
-    select USB_SLAVE_CDC_ACM
-    select USB_SLAVE_PL2303
-    select ISO7816
-    select GSM_SIM
-    select DMA_SINK
-    select DMA_STREAM_READER
-    select SPEAKER
-    select MICROPHONE
-    select AUDIO_ROUTER
-    select PWM_BUS
-    select SPLIT_IRQ
-    select ACCESSORY_CONNECTOR
-    select ANALOG_WIRE
-    select RESISTOR
-    select VOLTAGE_DIVIDER
-    select THERMISTOR
-    select BATTERY
-    select VOLTAGE_SOURCE
-    select ROTARY_ENCODER
-    select SIEMENS_KEYPAD_EXPANDER
-    select SLIDER_SENSOR
-    select KEY_MATRIX
-    select KEY_SWITCH
-    select WIRED_AND
-    select SD_SLOT
-    select I2C
-    select SSI
-    select B00B10B
-    select LM4946
-    select TEA5761UK
-    select CAMERA_BUS
-    select OV9650
-    select PMB6812
-    select D1094XX
-    select UART_BUS
-    select UART_CHARDEV
-    select BRF6150
-    select HCI_VIRTUAL
-    select BT_VHCI
-    select HCI_LINUX
-    select S1D13705
-    select S1D13716
-    select S1D13732
-    select JBT6K71
-    select SSD1286
-    select S6B33B2
-    select PCF8882
-    select LH15KAH2
-    select L2F50333T
-    select L2F50126T
-    select L2F50250
-    select LR38826
-    select R61505
-    select R63400
-    select GSM_IQ_BUS
-    select GSM_NETWORK
-    select GSM_AIR
-    select GSM_CODING
-    select GSM_BTS
-    select GSM_OSMOTRX
-    select GSM_KASUMI
-    select GSM_GEA
-    select BCM2141
-    select BRIGHT_6PLA
-    select HD15515X
-    select PMB627X
-
 config VEXPRESS
     bool
     default y
@@ -393,6 +296,7 @@ config ALLWINNER_A10
     select ALLWINNER_EMAC
     select ALLWINNER_I2C
     select ALLWINNER_A10_SPI
+    select ALLWINNER_GPIO
     select AXP2XX_PMU
     select SERIAL_MM
     select UNIMP
@@ -576,9 +480,15 @@ config FSL_IMX25
     default y
     depends on TCG && ARM
     imply I2C_DEVICES
-    select IMX
+    select FSL_IMX25_CCM
+    select GPIO_IMX
+    select IMX_AVIC
+    select IMX_EPIT
     select IMX_FEC
+    select IMX_GPT
     select IMX_I2C
+    select IMX_RNG
+    select IMX_SERIAL
     select USB_CHIPIDEA
     select WDT_IMX2
     select SDHCI
@@ -588,9 +498,14 @@ config FSL_IMX31
     default y
     depends on TCG && ARM
     imply I2C_DEVICES
+    select FSL_IMX31_CCM
+    select GPIO_IMX
     select SERIAL_MM
-    select IMX
+    select IMX_AVIC
+    select IMX_EPIT
+    select IMX_GPT
     select IMX_I2C
+    select IMX_SERIAL
     select WDT_IMX2
     select LAN9118
 
@@ -599,9 +514,16 @@ config FSL_IMX6
     imply PCIE_DEVICES
     imply I2C_DEVICES
     select A9MPCORE
-    select IMX
+    select FSL_IMX6_CCM
+    select FSL_IMX6_SRC
+    select FSL_IMX7_SNVS
+    select GPIO_IMX
+    select IMX_EPIT
     select IMX_FEC
+    select IMX_GPT
     select IMX_I2C
+    select IMX_SERIAL
+    select IMX_SPI
     select IMX_USBPHY
     select CAN_FLEXCAN
     select WDT_IMX2
@@ -615,7 +537,10 @@ config ASPEED_SOC
     bool
     default y
     depends on TCG && ARM
+    imply GENERIC_LOADER
     imply PCI_DEVICES
+    imply E1000E_PCI_EXPRESS
+    select ASPEED_UDC
     select DS1338
     select FTGMAC100
     select I2C
@@ -633,14 +558,17 @@ config ASPEED_SOC
     select TMP105
     select TMP421
     select EMC141X
+    select OR_IRQ
     select UNIMP
     select LED
     select PMBUS
     select MAX31785
+    select ADC128D818
     select FSI_APB2OPB_ASPEED
     select AT24C
-    select PCI_EXPRESS
     select PCI_EXPRESS_ASPEED
+    select USB_EHCI_SYSBUS
+    select SDHCI
 
 config MPS2
     bool
@@ -667,10 +595,18 @@ config FSL_IMX7
     imply TEST_DEVICES
     imply I2C_DEVICES
     select A15MPCORE
+    select FSL_IMX7_CCM
+    select FSL_IMX7_GPR
+    select FSL_IMX7_SNVS
+    select FSL_IMX7_SRC
+    select GPIO_IMX
     select PCI
-    select IMX
     select IMX_FEC
+    select IMX_GPCV2
+    select IMX_GPT
     select IMX_I2C
+    select IMX_SERIAL
+    select IMX_SPI
     select WDT_IMX2
     select PCI_EXPRESS_DESIGNWARE
     select SDHCI
@@ -684,11 +620,15 @@ config FSL_IMX8MP
     imply PCI_DEVICES
     select ARM_GIC
     select CAN_FLEXCAN
+    select FSL_IMX7_SNVS
     select FSL_IMX8MP_ANALOG
     select FSL_IMX8MP_CCM
-    select IMX
+    select GPIO_IMX
     select IMX_FEC
+    select IMX_GPT
     select IMX_I2C
+    select IMX_SERIAL
+    select IMX_SPI
     select OR_IRQ
     select PCI_EXPRESS_DESIGNWARE
     select PCI_EXPRESS_FSL_IMX8M_PHY
@@ -709,15 +649,20 @@ config FSL_IMX8MM
     imply PCI_DEVICES
     imply I2C_DEVICES
     select ARM_GIC
+    select FSL_IMX7_SNVS
     select FSL_IMX8MP_ANALOG
     select FSL_IMX8MP_CCM
-    select IMX
+    select GPIO_IMX
     select IMX_FEC
+    select IMX_GPT
     select IMX_I2C
+    select IMX_SERIAL
+    select IMX_SPI
     select OR_IRQ
     select SDHCI
     select PCI_EXPRESS_DESIGNWARE
     select PCI_EXPRESS_FSL_IMX8M_PHY
+    select UNIMP
     select USB_DWC3
     select WDT_IMX2
 
@@ -747,10 +692,18 @@ config FSL_IMX6UL
     depends on TCG && ARM
     imply I2C_DEVICES
     select A15MPCORE
-    select IMX
+    select FSL_IMX6_SRC
+    select FSL_IMX6UL_CCM
+    select FSL_IMX7_SNVS
+    select GPIO_IMX
     select IMX6UL_LCDIF
+    select IMX_EPIT
     select IMX_FEC
+    select IMX_GPCV2
+    select IMX_GPT
     select IMX_I2C
+    select IMX_SERIAL
+    select IMX_SPI
     select IMX_USBPHY
     select WDT_IMX2
     select SDHCI
@@ -807,3 +760,18 @@ config ARMSSE
     select UNIMP
     select SSE_COUNTER
     select SSE_TIMER
+
+config AXIADO_SOC
+    bool
+    select ARM_GIC
+    select CADENCE # UART
+    select AXIADO_CLK
+    select CADENCE_GPIO
+    select AXIADO_SDHCI
+    select UNIMP
+
+config AXIADO_EVK
+    bool
+    default y
+    depends on TCG && ARM
+    select AXIADO_SOC

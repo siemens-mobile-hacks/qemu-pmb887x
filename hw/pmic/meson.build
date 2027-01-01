@@ -1,2 +1,6 @@
+system_ss.add(when: 'CONFIG_BQ27000', if_true: files('bq27000/bq27000.c', 'bq27000/regs.c'))
+system_ss.add(when: 'CONFIG_D0950', if_true: files('d0950/d0950.c', 'd0950/regs.c'))
+system_ss.add(when: 'CONFIG_D0951BA', if_true: files('d0951ba/d0951ba.c', 'd0951ba/regs.c'))
 system_ss.add(when: 'CONFIG_D1094XX', if_true: files('d1094xx/d1094xx.c', 'd1094xx/regs.c'))
 system_ss.add(when: 'CONFIG_PMB6812', if_true: files('pmb6812/pmb6812.c', 'pmb6812/regs.c'))
+system_ss.add(when: 'CONFIG_PM6650', if_true: files('pm6650/pm6650.c', 'pm6650/regs.c'))

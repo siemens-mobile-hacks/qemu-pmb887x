@@ -1,12 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 
+#include "hw/gsm/a5.h"
 #include "hw/gsm/gea.h"
 #include "hw/gsm/kasumi.h"
 
 #define GEA12_VECTOR_BYTES 18
 #define KGCORE_PROBE_BYTES 16
 
+#define A5_VECTOR_BYTES 15
+
+typedef struct A5Vector A5Vector;
 typedef struct GEA12Vector GEA12Vector;
 typedef struct KGCoreVector KGCoreVector;
 
@@ -17,6 +21,14 @@ struct GEA12Vector {
     bool direction;
     uint8_t plaintext[GEA12_VECTOR_BYTES];
     uint8_t ciphertext[GEA12_VECTOR_BYTES];
+};
+
+struct A5Vector {
+    GSMA5Algorithm algorithm;
+    uint8_t kc[GSM_KC_BYTES];
+    uint32_t count;
+    uint8_t downlink[A5_VECTOR_BYTES];
+    uint8_t uplink[A5_VECTOR_BYTES];
 };
 
 struct KGCoreVector {
@@ -103,6 +115,54 @@ static const KGCoreVector KGCORE_HARDWARE_VECTORS[] = {
     },
 };
 
+/*
+ * libosmocore tests/a5/a5_test.c: A5/1 for frame 123456, whose COUNT T1 || T3 || T2 is 93 || 36 || 8, and the A5/3
+ * vectors of 55.217 run on COUNT directly. The keystreams are packed with the first bit in the MSB.
+ */
+static const A5Vector A5_VECTORS[] = {
+    {
+        GSM_A5_1, { 0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF }, (93 << 11) | (36 << 5) | 8,
+        { 0xCB, 0xA2, 0x55, 0x76, 0x17, 0x5D, 0x3B, 0x1C, 0x7B, 0x2F, 0x29, 0xA8, 0xC1, 0xB6, 0x00 },
+        { 0xD9, 0x03, 0x5E, 0x0F, 0x2A, 0xEC, 0x13, 0x9A, 0x05, 0xD4, 0xA8, 0x7B, 0xB1, 0x64, 0x80 },
+    },
+    {
+        GSM_A5_3, { 0x2B, 0xD6, 0x45, 0x9F, 0x82, 0xC5, 0xBC, 0x00 }, 0x24F20F,
+        { 0x88, 0x9E, 0xEA, 0xAF, 0x9E, 0xD1, 0xBA, 0x1A, 0xBB, 0xD8, 0x43, 0x62, 0x32, 0xE4, 0x40 },
+        { 0x5C, 0xA3, 0x40, 0x6A, 0xA2, 0x44, 0xCF, 0x69, 0xCF, 0x04, 0x7A, 0xAD, 0xA2, 0xDF, 0x40 },
+    },
+    {
+        GSM_A5_3, { 0x95, 0x2C, 0x49, 0x10, 0x48, 0x81, 0xFF, 0x48 }, 0x061272,
+        { 0xFB, 0x4D, 0x5F, 0xBC, 0xEE, 0x13, 0xA3, 0x33, 0x89, 0x28, 0x56, 0x86, 0xE9, 0xA5, 0xC0 },
+        { 0x25, 0x09, 0x03, 0x78, 0xE0, 0x54, 0x04, 0x57, 0xC5, 0x7E, 0x36, 0x76, 0x62, 0xE4, 0x40 },
+    },
+    {
+        GSM_A5_3, { 0xEF, 0xA8, 0xB2, 0x22, 0x9E, 0x72, 0x0C, 0x2A }, 0x33FD3F,
+        { 0x0E, 0x40, 0x15, 0x75, 0x5A, 0x33, 0x64, 0x69, 0xC3, 0xDD, 0x86, 0x80, 0xE3, 0x03, 0x40 },
+        { 0x6F, 0x10, 0x66, 0x9E, 0x2B, 0x4E, 0x18, 0xB0, 0x42, 0x43, 0x1A, 0x28, 0xE4, 0x7F, 0x80 },
+    },
+};
+
+static void pack_bits(const uint8_t bits[GSM_A5_BURST_BITS], uint8_t packed[A5_VECTOR_BYTES]) {
+    memset(packed, 0, A5_VECTOR_BYTES);
+    for (size_t i = 0; i < GSM_A5_BURST_BITS; i++)
+        packed[i / 8] |= bits[i] << (7 - i % 8);
+}
+
+static void test_a5_vectors(void) {
+    for (size_t v = 0; v < ARRAY_SIZE(A5_VECTORS); v++) {
+        const A5Vector *vector = &A5_VECTORS[v];
+        uint8_t downlink[GSM_A5_BURST_BITS];
+        uint8_t uplink[GSM_A5_BURST_BITS];
+        uint8_t packed[A5_VECTOR_BYTES];
+
+        gsm_a5_keystream(vector->algorithm, vector->kc, vector->count, downlink, uplink);
+        pack_bits(downlink, packed);
+        g_assert_cmpmem(packed, sizeof(packed), vector->downlink, sizeof(vector->downlink));
+        pack_bits(uplink, packed);
+        g_assert_cmpmem(packed, sizeof(packed), vector->uplink, sizeof(vector->uplink));
+    }
+}
+
 static void kgcore_start_gea3(KGCore *kgcore, uint64_t input, uint64_t kc) {
     uint8_t key[KASUMI_KEY_BYTES];
 
@@ -149,6 +209,7 @@ static void test_kgcore_raw_input(void) {
 
 int main(int argc, char **argv) {
     g_test_init(&argc, &argv, NULL);
+    g_test_add_func("/gsm-cipher/a5-vectors", test_a5_vectors);
     g_test_add_func("/gsm-cipher/gea12-vectors", test_gea12_vectors);
     g_test_add_func("/gsm-cipher/gea3-vector", test_gea3_vector);
     g_test_add_func("/gsm-cipher/kgcore-raw-input", test_kgcore_raw_input);

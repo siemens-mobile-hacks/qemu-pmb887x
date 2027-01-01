@@ -11,7 +11,9 @@
 #include "accel/tcg/cpu-loop.h"
 #include "internals.h"
 #include "cpu-features.h"
+#include "exec/target_page.h"
 #include "hw/intc/armv7m_nvic.h"
+#include "jazelle.h"
 
 /*
  * Returns true if the stage 1 translation regime is using LPAE format page
@@ -194,6 +196,11 @@ void arm_deliver_fault(ARMCPU *cpu, vaddr addr,
     bool is_vncr = (access_type != MMU_INST_FETCH) &&
         FIELD_EX32(env->exception.syndrome, DABORT_ISS, VNCR);
 
+    if (access_type == MMU_INST_FETCH && arm_is_jazelle(env) &&
+        ((addr ^ env->regs[15]) & TARGET_PAGE_MASK)) {
+        arm_jazelle_operand_abort(env);
+    }
+
     if (is_vncr) {
         /* FEAT_NV2 faults on accesses via VNCR_EL2 go to EL2 */
         target_el = 2;
@@ -289,7 +296,7 @@ void arm_cpu_do_unaligned_access(CPUState *cs, vaddr vaddr,
     arm_deliver_fault(cpu, vaddr, access_type, mmu_idx, &fi);
 }
 
-void helper_exception_pc_alignment(CPUARMState *env, vaddr pc)
+void HELPER(exception_pc_alignment)(CPUARMState *env, vaddr pc)
 {
     ARMMMUFaultInfo fi = { .type = ARMFault_Alignment };
     int target_el = exception_target_el(env);
@@ -382,10 +389,9 @@ bool arm_cpu_tlb_fill_align(CPUState *cs, CPUTLBEntryFull *out, vaddr address,
      *
      */
     if (access_type == MMU_INST_FETCH && !cpu->env.thumb &&
-        (address & 3)) {
+        !arm_is_jazelle(&cpu->env) && (address & 3)) {
         fi->type = ARMFault_Alignment;
-    } else if (!arm_feature(&cpu->env, ARM_FEATURE_V5) &&
-               (address & ((1 << memop_alignment_bits(memop)) - 1))) {
+    } else if (address & ((1 << memop_alignment_bits(memop)) - 1)) {
         fi->type = ARMFault_Alignment;
     } else if (get_phys_addr(&cpu->env, address, access_type, memop,
                              core_to_arm_mmu_idx(&cpu->env, mmu_idx),
@@ -419,6 +425,11 @@ void arm_cpu_record_sigsegv(CPUState *cs, vaddr addr,
      * For now, it's easiest to deliver the fault normally.
      */
     cpu_restore_state(cs, ra);
+    if (access_type == MMU_INST_FETCH && !cpu->env.thumb &&
+        !arm_is_jazelle(&cpu->env) && (addr & 3)) {
+        /* Misaligned PC faults take precedence over insn abort */
+        fi.type = ARMFault_Alignment;
+    }
     arm_deliver_fault(cpu, addr, access_type, MMU_USER_IDX, &fi);
 }
 

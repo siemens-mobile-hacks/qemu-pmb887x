@@ -12,6 +12,7 @@
 #include "hw/bluetooth/hci-transport.h"
 #include "hw/char/uart-bus.h"
 #include "hw/bluetooth/bt-hci.h"
+#include "hw/power/power-pin.h"
 #include "system/debug-channel.h"
 #include "regs.h"
 
@@ -119,6 +120,9 @@ struct BRF6150State {
     Fifo8 tx;
     HCICommand command;
     size_t received;
+    PowerInput vdd_in;
+    PowerInput vdd_io;
+    bool is_nshut_down_high;
     bool enabled;
     bool cts;
     bool sleep_enabled;
@@ -199,7 +203,7 @@ static bool brf6150_start_frame(BRF6150State *s, int64_t start_ns) {
         return false;
 
     s->tx_deadline_ns = start_ns + 10LL * NANOSECONDS_PER_SECOND / s->baud;
-    uart_port_start_frame(&s->uart);
+    uart_port_start_frame(&s->uart, s->token ? s->token : fifo8_peek(&s->tx), s->tx_deadline_ns);
     qemu_set_irq(s->txd, 0);
     qemu_set_irq(s->txd, 1);
     return true;
@@ -1105,11 +1109,10 @@ static void brf6150_power_off(BRF6150State *s) {
     brf6150_reset_settings(s);
 }
 
-static void brf6150_set_reset(void *opaque, int _id, int level) {
-    BRF6150State *s = opaque;
-    if (level && s->enabled)
+static void brf6150_set_enabled(BRF6150State *s, bool enabled) {
+    if (enabled && s->enabled)
         return;
-    if (!level && s->enabled && qemu_chr_fe_backend_open(&s->hci.chr)) {
+    if (!enabled && s->enabled && qemu_chr_fe_backend_open(&s->hci.chr)) {
         GHashTableIter iter;
         gpointer key;
         g_hash_table_iter_init(&iter, s->links);
@@ -1124,11 +1127,11 @@ static void brf6150_set_reset(void *opaque, int _id, int level) {
             brf6150_send_hci(s, (const uint8_t *) &disconnect, offsetof(HCICommand, data) + disconnect.length);
         }
     }
-    if ((level || s->enabled) && !s->resetting && qemu_chr_fe_backend_open(&s->hci.chr)) {
+    if ((enabled || s->enabled) && !s->resetting && qemu_chr_fe_backend_open(&s->hci.chr)) {
         HCICommand reset = { .type = HCI_COMMAND_PKT, .opcode = cpu_to_le16(HCI_OP_RESET) };
         s->resetting = brf6150_send_hci(s, (const uint8_t *) &reset, offsetof(HCICommand, data));
     }
-    if (level) {
+    if (enabled) {
         s->enabled = true;
         timer_mod(&s->boot_timer, qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + BRF6150_BOOT_US);
         return;
@@ -1137,6 +1140,31 @@ static void brf6150_set_reset(void *opaque, int _id, int level) {
     brf6150_power_off(s);
     qemu_set_irq(s->txd, 1);
     qemu_set_irq(s->rts, 1);
+}
+
+static void brf6150_update_enabled(BRF6150State *s) {
+    brf6150_set_enabled(s, s->is_nshut_down_high && power_input_is_on(&s->vdd_in) && power_input_is_on(&s->vdd_io));
+}
+
+static void brf6150_handle_nshut_down(void *opaque, int _id, int level) {
+    BRF6150State *s = opaque;
+    s->is_nshut_down_high = level != 0;
+    brf6150_update_enabled(s);
+}
+
+/* The supply limits are not public. The minima only separate a regulator that is on from one that is off. */
+static const PowerInputSpec brf6150_vdd_in = {
+    .name = "VDD_IN",
+    .min_mv = 1620,
+};
+
+static const PowerInputSpec brf6150_vdd_io = {
+    .name = "VDD_IO",
+    .min_mv = 1620,
+};
+
+static void brf6150_handle_supply(PowerInput *input) {
+    brf6150_update_enabled(BRF6150(input->dev));
 }
 
 static void brf6150_set_cts(void *opaque, int _id, int level) {
@@ -1174,14 +1202,16 @@ static void brf6150_init(Object *obj) {
     timer_init_ns(&s->idle_timer, QEMU_CLOCK_VIRTUAL, brf6150_idle, s);
     s->links = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
     fifo8_create(&s->tx, BRF6150_TX_FIFO_BYTES);
-    qdev_init_gpio_in_named(DEVICE(obj), brf6150_set_reset, "NSHUT_DOWN", 1);
+    qdev_init_gpio_in_named(DEVICE(obj), brf6150_handle_nshut_down, "NSHUT_DOWN", 1);
+    power_input_init(&s->vdd_in, DEVICE(obj), &brf6150_vdd_in, brf6150_handle_supply);
+    power_input_init(&s->vdd_io, DEVICE(obj), &brf6150_vdd_io, brf6150_handle_supply);
     qdev_init_gpio_in_named(DEVICE(obj), brf6150_set_cts, "CTS_HCI", 1);
     qdev_init_gpio_out_named(DEVICE(obj), &s->txd, "TX_HCI", 1);
     qdev_init_gpio_out_named(DEVICE(obj), &s->rts, "RTS_HCI", 1);
     qdev_init_gpio_in_named(DEVICE(obj), brf6150_handle_rx_level, "RX_HCI", 1);
     uart_port_init(DEVICE(obj), &s->uart, "HCI", &brf6150_uart_ops);
     pin_group_add_port(DEVICE(obj), "HCI", &uart_pin_protocol, uart_lines, "HCI");
-    brf6150_set_reset(s, 0, 0);
+    brf6150_set_enabled(s, false);
 }
 
 static void brf6150_realize(DeviceState *dev, Error **_errp) {

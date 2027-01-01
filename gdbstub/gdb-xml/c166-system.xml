@@ -1,0 +1,6 @@
+<?xml version="1.0"?>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!DOCTYPE feature SYSTEM "gdb-target.dtd">
+<feature name="org.qemu.c166.system">
+  <reg name="syscon" bitsize="16" type="uint16"/>
+</feature>

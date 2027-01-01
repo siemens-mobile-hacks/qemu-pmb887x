@@ -36,17 +36,22 @@ struct SSITargetPort {
 
 void ssi_target_port_init(SSITargetPort *port, DeviceState *dev, const char *name, SSITarget *target);
 
+#define SSI_PARALLEL_MAX_DATA_LINES 16
+
 /*
  * Pin roles of the two SSI wirings: the parallel 8080 interface (write and
- * read strobes) and the serial interface (clock, data to the target, data
- * from the target). Every line has a controller role and a target role.
+ * read strobes, optional data lines) and the serial interface (clock, data to
+ * the target, data from the target). Every line has a controller role and a
+ * target role.
  */
 enum SSIParallelPin {
     SSI_PARALLEL_PIN_WR,
     SSI_PARALLEL_PIN_RD,
-    SSI_PARALLEL_PIN_TARGET_WR,
+    SSI_PARALLEL_PIN_D0,
+    SSI_PARALLEL_PIN_TARGET_WR = SSI_PARALLEL_PIN_D0 + SSI_PARALLEL_MAX_DATA_LINES,
     SSI_PARALLEL_PIN_TARGET_RD,
-    SSI_PARALLEL_PINS,
+    SSI_PARALLEL_PIN_TARGET_D0,
+    SSI_PARALLEL_PINS = SSI_PARALLEL_PIN_TARGET_D0 + SSI_PARALLEL_MAX_DATA_LINES,
 };
 
 enum SSISerialPin {

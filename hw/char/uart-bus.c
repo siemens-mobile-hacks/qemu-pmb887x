@@ -3,10 +3,12 @@
 #include "hw/char/uart-bus.h"
 #include "qapi/error.h"
 
-void uart_start_frame(UARTDevice *dev) {
+#define UART_BAUD_TOLERANCE_DIVIDER 20
+
+void uart_start_frame(UARTDevice *dev, uint8_t byte, int64_t frame_end_ns) {
     UARTBus *bus = UART_BUS(qdev_get_parent_bus(DEVICE(dev)));
     if (bus->rx_start)
-        bus->rx_start(bus->parent_obj.parent);
+        bus->rx_start(bus->parent_obj.parent, byte, frame_end_ns);
 }
 
 void uart_send(UARTDevice *dev, uint8_t byte, uint32_t baud, int64_t frame_end_ns) {
@@ -47,6 +49,24 @@ const PinProtocol uart_pin_protocol = {
     .roles_count = UART_PINS,
 };
 
+const PinProtocol uart_single_wire_pin_protocol = {
+    .name = "single-wire UART",
+    .roles = (const PinRole[UART_SINGLE_WIRE_PINS]) {
+        [UART_SINGLE_WIRE_PIN_CONTROLLER] = { "DATA", UART_SINGLE_WIRE_PIN_DEVICE, PIN_ROLE_BIDIRECTIONAL, true },
+        [UART_SINGLE_WIRE_PIN_DEVICE] = { "DATA", UART_SINGLE_WIRE_PIN_CONTROLLER, PIN_ROLE_BIDIRECTIONAL, true },
+    },
+    .roles_count = UART_SINGLE_WIRE_PINS,
+    .split = &uart_pin_protocol,
+};
+
+bool uart_is_baud_compatible(uint32_t rx_baud, uint32_t tx_baud) {
+    if (tx_baud == UART_BAUD_AUTO)
+        return true;
+
+    uint32_t tolerance = tx_baud / UART_BAUD_TOLERANCE_DIVIDER;
+    return rx_baud >= tx_baud - tolerance && rx_baud <= tx_baud + tolerance;
+}
+
 #define TYPE_UART_PORT_ENDPOINT "uart-port-endpoint"
 OBJECT_DECLARE_SIMPLE_TYPE(UARTPortEndpoint, UART_PORT_ENDPOINT)
 
@@ -57,6 +77,8 @@ struct UARTPortEndpoint {
 
 static void uart_port_endpoint_receive(UARTDevice *dev, uint8_t byte, uint32_t baud, int64_t frame_end_ns) {
     UARTPort *port = UART_PORT_ENDPOINT(dev)->port;
+    if (port->port.flow & QDEV_BUS_PORT_FLOW_ECHO)
+        uart_send(dev, byte, baud, frame_end_ns);
     if (port->port.flow & QDEV_BUS_PORT_FLOW_TO_PORT)
         port->ops->receive(port, byte, baud, frame_end_ns);
 }
@@ -78,10 +100,10 @@ static UARTDevice *uart_port_get_sender(UARTPort *port) {
     return UART_DEVICE(port->port.endpoint);
 }
 
-void uart_port_start_frame(UARTPort *port) {
+void uart_port_start_frame(UARTPort *port, uint8_t byte, int64_t frame_end_ns) {
     UARTDevice *sender = uart_port_get_sender(port);
     if (sender)
-        uart_start_frame(sender);
+        uart_start_frame(sender, byte, frame_end_ns);
 }
 
 void uart_port_send(UARTPort *port, uint8_t byte, uint32_t baud, int64_t frame_end_ns) {

@@ -4,8 +4,8 @@
 #include "net/eth.h"
 #include "hw/gsm/gsm-air.h"
 #include "hw/gsm/gsm-bts.h"
+#include "hw/gsm/gsm-llc.h"
 
-#define PDCH_MULTIFRAME_FRAMES 52U
 #define PDCH_BLOCKS_PER_MULTIFRAME 12U
 #define PDCH_BLOCKS_PER_GROUP 3U
 #define PDCH_GROUP_FRAMES 13U
@@ -104,9 +104,14 @@
 #define RLCMAC_TBF_ESTABLISHMENT_ALLOWED 1U
 #define RLCMAC_PDCH_TIMESLOT_BIT (0x80U >> GSM_BTS_PDCH_TIMESLOT)
 
+/* 44.018 Table 9.1.8.1: 01111xxx asks for a one phase packet access (01111111 is reserved), 01110xxx for one block. */
 #define RACH_PACKET_ACCESS_MASK 0xF8U
-#define RACH_ONE_PHASE 0x70U
-#define RACH_SINGLE_BLOCK 0x78U
+#define RACH_RESERVED 0x7FU
+
+enum GSMBtsPacketAccess {
+    GSM_BTS_PACKET_ACCESS_SINGLE_BLOCK = 0x70,
+    GSM_BTS_PACKET_ACCESS_ONE_PHASE = 0x78,
+};
 
 #define IA_MODE_TBF 0x10U
 #define IA_MODE_DOWNLINK 0x20U
@@ -141,9 +146,6 @@
 #define LLC_UI_PM 0x01U
 #define LLC_UI_HEADER_BYTES 3U
 #define LLC_U_HEADER_BYTES 2U
-#define LLC_FCS_BYTES 3U
-#define LLC_FCS_POLYNOMIAL 0xAD85DDU
-#define LLC_FCS_MASK 0xFFFFFFU
 #define LLC_N202 4U
 #define LLC_NU_MASK 0x1FFU
 #define LLC_SAPIS 16U
@@ -156,7 +158,7 @@
 #define LLC_XID_LENGTH_LOW_SHIFT 2
 #define LLC_XID_LENGTH_LOW_BITS 6
 #define LLC_XID_N201_U 5U
-#define LLC_MAX_BYTES (LLC_N201_U + LLC_UI_HEADER_BYTES + LLC_FCS_BYTES)
+#define LLC_MAX_BYTES (LLC_N201_U + LLC_UI_HEADER_BYTES + GSM_LLC_FCS_BYTES)
 
 #define GSM48_PD_GMM 0x08U
 #define GSM48_PD_SM 0x0AU
@@ -167,6 +169,7 @@
 #define GSM48_TLV_HEADER_BYTES 2U
 #define GMM_ATTACH_REQUEST 0x01U
 #define GMM_ATTACH_ACCEPT 0x02U
+#define GMM_ATTACH_REJECT 0x04U
 #define GMM_DETACH_REQUEST 0x05U
 #define GMM_DETACH_ACCEPT 0x06U
 #define GMM_RAU_REQUEST 0x08U
@@ -237,7 +240,6 @@
 typedef enum GSMBtsDownlinkState GSMBtsDownlinkState;
 typedef enum GSMBtsBlockState GSMBtsBlockState;
 typedef enum GSMBtsPoll GSMBtsPoll;
-typedef struct GSMBitReader GSMBitReader;
 typedef struct GSMBtsArpPacket GSMBtsArpPacket;
 typedef struct GSMBtsLlcFrame GSMBtsLlcFrame;
 typedef struct GSMBtsRlcChunk GSMBtsRlcChunk;
@@ -262,11 +264,6 @@ enum GSMBtsPoll {
     GSM_BTS_POLL_DOWNLINK_DATA,
     GSM_BTS_POLL_DOWNLINK_ASSIGNMENT,
     GSM_BTS_POLL_UPLINK_FINAL_ACK,
-};
-
-struct GSMBitReader {
-    const uint8_t *data;
-    size_t position;
 };
 
 struct QEMU_PACKED GSMBtsArpPacket {
@@ -364,20 +361,8 @@ static const uint8_t GPRS_MS_ADDRESS[IPV4_ADDRESS_BYTES] = { 10, 0, 2, 15 };
 static const uint8_t GPRS_DNS_ADDRESS[IPV4_ADDRESS_BYTES] = { 10, 0, 2, 3 };
 static const uint8_t SLIRP_GATEWAY_MAC[ETH_ALEN] = { 0x52, 0x55, 0x0A, 0x00, 0x02, 0x02 };
 
-static uint32_t gsm_bit_reader_get(GSMBitReader *reader, uint32_t count) {
-    uint32_t value = 0;
-
-    for (uint32_t i = 0; i < count; i++) {
-        uint8_t byte = reader->data[reader->position / 8];
-
-        value = (value << 1) | ((byte >> (7 - (reader->position % 8))) & 1);
-        reader->position++;
-    }
-    return value;
-}
-
 static bool pdch_block_position(uint32_t frame_number, uint32_t *block_start, uint32_t *burst_index) {
-    uint32_t position = frame_number % PDCH_MULTIFRAME_FRAMES;
+    uint32_t position = frame_number % GSM_PACKET_MULTIFRAME_FRAMES;
     uint32_t group = position / PDCH_GROUP_FRAMES;
 
     if (position % PDCH_GROUP_FRAMES == PDCH_GROUP_FRAMES - 1)
@@ -389,11 +374,11 @@ static bool pdch_block_position(uint32_t frame_number, uint32_t *block_start, ui
 }
 
 static uint32_t pdch_next_block(uint32_t block_start) {
-    uint32_t position = block_start % PDCH_MULTIFRAME_FRAMES;
+    uint32_t position = block_start % GSM_PACKET_MULTIFRAME_FRAMES;
     uint32_t block = (position - (position / PDCH_GROUP_FRAMES)) / GSM_XCCH_BLOCK_BURSTS;
     uint32_t next = (block + 1) % PDCH_BLOCKS_PER_MULTIFRAME;
     uint32_t next_position = (GSM_XCCH_BLOCK_BURSTS * next) + (next / PDCH_BLOCKS_PER_GROUP);
-    uint32_t step = next == 0 ? PDCH_MULTIFRAME_FRAMES - position : next_position - position;
+    uint32_t step = next == 0 ? GSM_PACKET_MULTIFRAME_FRAMES - position : next_position - position;
 
     return gsm_bts_frame_number_add(block_start, step);
 }
@@ -415,17 +400,6 @@ static bool frame_number_after(uint32_t a, uint32_t b) {
 
 static uint8_t rlc_mod(int value) {
     return (value + RLC_SNS) % RLC_SNS;
-}
-
-static uint32_t llc_fcs(const uint8_t *data, size_t length) {
-    uint32_t crc = LLC_FCS_MASK;
-
-    for (size_t i = 0; i < length; i++) {
-        crc ^= data[i];
-        for (uint32_t bit = 0; bit < 8; bit++)
-            crc = (crc & 1) ? ((crc >> 1) ^ LLC_FCS_POLYNOMIAL) : (crc >> 1);
-    }
-    return ~crc & LLC_FCS_MASK;
 }
 
 static void rlc_downlink_start(GSMBtsGprs *gprs);
@@ -456,16 +430,16 @@ static void llc_send_frame(
     size_t header = LLC_ADDRESS_BYTES + control_length;
     uint32_t fcs;
 
-    if (header + length + LLC_FCS_BYTES > sizeof(frame))
+    if (header + length + GSM_LLC_FCS_BYTES > sizeof(frame))
         return;
 
     frame[0] = address;
     memcpy(&frame[LLC_ADDRESS_BYTES], control, control_length);
     memcpy(&frame[header], info, length);
-    fcs = llc_fcs(frame, header + length);
-    for (size_t i = 0; i < LLC_FCS_BYTES; i++)
+    fcs = gsm_llc_fcs(frame, header + length);
+    for (size_t i = 0; i < GSM_LLC_FCS_BYTES; i++)
         frame[header + length + i] = (fcs >> (8 * i)) & 0xFF;
-    llc_enqueue(bts, frame, header + length + LLC_FCS_BYTES);
+    llc_enqueue(bts, frame, header + length + GSM_LLC_FCS_BYTES);
 }
 
 static void llc_send_ui(GSMBts *bts, uint8_t sapi, const uint8_t *info, size_t length) {
@@ -480,11 +454,6 @@ static void llc_send_ui(GSMBts *bts, uint8_t sapi, const uint8_t *info, size_t l
     llc_send_frame(bts, LLC_ADDRESS_COMMAND | sapi, control, sizeof(control), info, length);
 }
 
-static void gmm_encode_rai(uint8_t rai[GMM_RAI_BYTES]) {
-    gsm_bts_encode_lai(rai);
-    rai[GSM48_LAI_BYTES] = 0;
-}
-
 static void gmm_handle(GSMBts *bts, const uint8_t *message, size_t length) {
     uint8_t reply[GMM_ACCEPT_HEADER_MAX_BYTES + GMM_RAI_BYTES];
     size_t position = 0;
@@ -493,6 +462,12 @@ static void gmm_handle(GSMBts *bts, const uint8_t *message, size_t length) {
     switch (message[GSM48_MESSAGE_TYPE_OFFSET]) {
         case GMM_ATTACH_REQUEST:
             bts->gprs->pdp_active = false;
+            if (bts->attach_reject_cause) {
+                reply[position++] = GMM_ATTACH_REJECT;
+                reply[position++] = bts->attach_reject_cause;
+                llc_send_ui(bts, LLC_SAPI_GMM, reply, position);
+                return;
+            }
             reply[position++] = GMM_ATTACH_ACCEPT;
             reply[position++] = GMM_ATTACH_RESULT_GPRS;
             reply[position++] = GMM_TIMER_DEACTIVATED;
@@ -516,7 +491,8 @@ static void gmm_handle(GSMBts *bts, const uint8_t *message, size_t length) {
         default:
             return;
     }
-    gmm_encode_rai(&reply[position]);
+    memcpy(&reply[position], bts->lai, GSM48_LAI_BYTES);
+    reply[position + GSM48_LAI_BYTES] = GSM_BTS_RAC;
     llc_send_ui(bts, LLC_SAPI_GMM, reply, position + GMM_RAI_BYTES);
 }
 
@@ -742,14 +718,14 @@ static void sndcp_send(GSMBts *bts, const uint8_t *packet, size_t length) {
 }
 
 static bool llc_fcs_valid(const uint8_t *frame, size_t length, bool protected_mode) {
-    size_t covered = length - LLC_FCS_BYTES;
+    size_t covered = length - GSM_LLC_FCS_BYTES;
     uint32_t fcs;
 
     if (!protected_mode)
         covered = MIN(covered, LLC_UI_HEADER_BYTES + LLC_N202);
-    fcs = llc_fcs(frame, covered);
-    for (size_t i = 0; i < LLC_FCS_BYTES; i++) {
-        if (frame[length - LLC_FCS_BYTES + i] != ((fcs >> (8 * i)) & 0xFF))
+    fcs = gsm_llc_fcs(frame, covered);
+    for (size_t i = 0; i < GSM_LLC_FCS_BYTES; i++) {
+        if (frame[length - GSM_LLC_FCS_BYTES + i] != ((fcs >> (8 * i)) & 0xFF))
             return false;
     }
     return true;
@@ -760,12 +736,12 @@ static void llc_handle_ui(GSMBts *bts, const uint8_t *frame, size_t length) {
     const uint8_t *info = &frame[LLC_UI_HEADER_BYTES];
     size_t info_length;
 
-    if (length < LLC_UI_HEADER_BYTES + LLC_FCS_BYTES)
+    if (length < LLC_UI_HEADER_BYTES + GSM_LLC_FCS_BYTES)
         return;
     if (!llc_fcs_valid(frame, length, frame[2] & LLC_UI_PM))
         return;
 
-    info_length = length - LLC_UI_HEADER_BYTES - LLC_FCS_BYTES;
+    info_length = length - LLC_UI_HEADER_BYTES - GSM_LLC_FCS_BYTES;
     if (sapi == bts->gprs->data_sapi && info_length > 0) {
         sndcp_handle_unitdata(bts, info, info_length);
         return;
@@ -812,7 +788,7 @@ static void llc_handle_xid(GSMBts *bts, const uint8_t *frame, size_t length) {
         return;
 
     uint8_t parameters[LLC_MAX_BYTES];
-    size_t parameters_length = length - LLC_U_HEADER_BYTES - LLC_FCS_BYTES;
+    size_t parameters_length = length - LLC_U_HEADER_BYTES - GSM_LLC_FCS_BYTES;
 
     memcpy(parameters, &frame[LLC_U_HEADER_BYTES], parameters_length);
     llc_xid_limit_n201_u(parameters, parameters_length);
@@ -820,7 +796,7 @@ static void llc_handle_xid(GSMBts *bts, const uint8_t *frame, size_t length) {
 }
 
 static void llc_handle_frame(GSMBts *bts, const uint8_t *frame, size_t length) {
-    if (length < LLC_U_HEADER_BYTES + LLC_FCS_BYTES)
+    if (length < LLC_U_HEADER_BYTES + GSM_LLC_FCS_BYTES)
         return;
 
     bool ui = (frame[1] & LLC_UI_MASK) == LLC_UI;
@@ -1266,12 +1242,14 @@ bool gsm_bts_gprs_handle_rach(GSMBts *bts, uint8_t ra, uint32_t frame_number) {
     GSMBtsGprs *gprs = bts->gprs;
     uint8_t message[GSM_XCCH_BLOCK_BYTES];
 
+    if (ra == RACH_RESERVED)
+        return false;
     switch (ra & RACH_PACKET_ACCESS_MASK) {
-        case RACH_ONE_PHASE:
+        case GSM_BTS_PACKET_ACCESS_ONE_PHASE:
             rlc_uplink_start(gprs);
             gsm_bts_encode_uplink_assignment(message, bts->arfcn, ra, frame_number);
             break;
-        case RACH_SINGLE_BLOCK: {
+        case GSM_BTS_PACKET_ACCESS_SINGLE_BLOCK: {
             uint32_t earliest_frame = gsm_bts_frame_number_add(frame_number, GPRS_SINGLE_BLOCK_DELAY_FRAMES);
 
             gprs->single_block_pending = true;
@@ -1514,7 +1492,7 @@ static void rlcmac_handle_control(
     GSMBtsPoll poll
 ) {
     GSMBtsGprs *gprs = bts->gprs;
-    GSMBitReader reader = { .data = block, .position = RLCMAC_UPLINK_HEADER_BITS };
+    GSMBitReader reader = { .data = block, .size = GSM_XCCH_BLOCK_BYTES * 8, .position = RLCMAC_UPLINK_HEADER_BITS };
 
     switch (gsm_bit_reader_get(&reader, RLCMAC_MESSAGE_TYPE_BITS)) {
         case RLCMAC_UL_PACKET_CONTROL_ACK:

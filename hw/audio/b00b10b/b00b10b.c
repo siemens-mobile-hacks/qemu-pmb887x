@@ -2,6 +2,7 @@
 #include "qemu/osdep.h"
 #include "qemu/module.h"
 #include "hw/core/irq.h"
+#include "hw/power/power-pin.h"
 #include "hw/ssi/ssi-port.h"
 #include "system/debug-channel.h"
 
@@ -70,6 +71,10 @@ struct B00B10BState {
     bool has_response;
 
     qemu_irq gpio_int;
+    PowerInput hvdd;
+    PowerInput lvdd;
+    bool is_reset_low;
+    bool reset_active;
 };
 
 static void b00b10b_publish_response(B00B10BState *p, uint16_t msg_id, uint16_t payload_len) {
@@ -152,7 +157,7 @@ static void b00b10b_handle_message(B00B10BState *p) {
 static uint32_t b00b10b_transfer(SSITarget *target, uint32_t in) {
     B00B10BState *p = B00B10B(OBJECT(target));
     uint32_t out = 0;
-    if (!p->selected)
+    if (!p->selected || p->reset_active)
         return 0;
     if (p->state == B00B10B_STATE_NONE) {
         if (p->prev_byte == B00B10B_ISC_PADDING && in == B00B10B_ISC_START) {
@@ -213,9 +218,9 @@ static uint32_t b00b10b_transfer(SSITarget *target, uint32_t in) {
     return out;
 }
 
-static void b00b10b_handle_reset(void *opaque, int _n, int level) {
-    B00B10BState *p = B00B10B(opaque);
-    if (level == 0) {
+static void b00b10b_update_reset(B00B10BState *p) {
+    p->reset_active = p->is_reset_low || !power_input_is_on(&p->hvdd) || !power_input_is_on(&p->lvdd);
+    if (p->reset_active) {
         DEBUG_LOG(&p->dbg, "reset!\n");
         p->wcycle = 0;
         p->state = B00B10B_STATE_NONE;
@@ -223,6 +228,27 @@ static void b00b10b_handle_reset(void *opaque, int _n, int level) {
         p->has_response = false;
         memset(p->response, 0, sizeof(p->response));
     }
+}
+
+static void b00b10b_handle_reset(void *opaque, int _n, int level) {
+    B00B10BState *p = B00B10B(opaque);
+    p->is_reset_low = level == 0;
+    b00b10b_update_reset(p);
+}
+
+/* No data sheet is public. The minima only separate a regulator that is on from one that is off. */
+static const PowerInputSpec b00b10b_hvdd = {
+    .name = "HVDD",
+    .min_mv = 1620,
+};
+
+static const PowerInputSpec b00b10b_lvdd = {
+    .name = "LVDD",
+    .min_mv = 1350,
+};
+
+static void b00b10b_handle_supply(PowerInput *input) {
+    b00b10b_update_reset(B00B10B(input->dev));
 }
 
 static void b00b10b_handle_cs(void *opaque, int _n, int level) {
@@ -233,6 +259,9 @@ static void b00b10b_init(Object *obj) {
     B00B10BState *p = B00B10B(obj);
 
     p->selected = true;
+    p->reset_active = true;
+    power_input_init(&p->hvdd, DEVICE(obj), &b00b10b_hvdd, b00b10b_handle_supply);
+    power_input_init(&p->lvdd, DEVICE(obj), &b00b10b_lvdd, b00b10b_handle_supply);
     qdev_init_gpio_in_named(DEVICE(obj), b00b10b_handle_cs, "CS", 1);
     ssi_target_port_init(&p->ssi_port, DEVICE(obj), "SSI", SSI_TARGET(obj));
     ssi_target_port_add_serial_pins(&p->ssi_port, "SCLK", "SDI", "SDO");

@@ -2,5 +2,9 @@ config PL080_DMAC
     bool
     select IFX_MOD
 
+config PL172_MPMC
+    bool
+    select MEMORY_BUS
+
 config PL180_MCI
     bool

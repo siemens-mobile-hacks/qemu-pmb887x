@@ -5,10 +5,13 @@
 #include "hw/core/bus-port.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/power/power-pin.h"
 #include "qapi/error.h"
 #include "qemu/error-report.h"
 #include "qemu/timer.h"
 #include "system/debug-channel.h"
+
+#define CONNECTOR_POWER_OHMS 0.1
 
 typedef struct ConnectorGpio {
     bool from_input;
@@ -21,9 +24,15 @@ typedef struct ConnectorPort {
     char *name;
 } ConnectorPort;
 
+typedef struct ConnectorPowerInput {
+    AccessoryConnector *connector;
+    uint32_t millivolts;
+} ConnectorPowerInput;
+
 typedef struct ConnectorProfile {
     char *name;
     ConnectorGpio *gpio;
+    ConnectorPowerInput **power_inputs;
     BusState **port_buses;
 } ConnectorProfile;
 
@@ -42,8 +51,12 @@ struct AccessoryConnector {
     size_t port_count;
     unsigned input_count;
     unsigned output_count;
+    unsigned power_input_count;
+    unsigned power_output_count;
     bool *input_levels;
     qemu_irq *outputs;
+    ConnectorPowerInput *power_inputs;
+    PowerOutput *power_outputs;
 
     const ConnectorProfile *plugged;
     const ConnectorProfile *pending;
@@ -80,6 +93,10 @@ static void connector_count_lines(AccessoryConnector *s,
             s->input_count = MAX(s->input_count, route->input + 1);
         }
     }
+    for (size_t i = 0; i < profile->power_count; i++) {
+        s->power_input_count = MAX(s->power_input_count, profile->power[i].input + 1);
+        s->power_output_count = MAX(s->power_output_count, profile->power[i].output + 1);
+    }
     for (size_t i = 0; i < profile->port_count; i++) {
         connector_add_port(s, &profile->ports[i]);
     }
@@ -94,6 +111,7 @@ static void connector_copy_profile(AccessoryConnector *s,
 
     copy->name = g_strdup(profile->name);
     copy->gpio = g_new0(ConnectorGpio, s->output_count);
+    copy->power_inputs = g_new0(ConnectorPowerInput *, s->power_output_count);
     copy->port_buses = g_new0(BusState *, s->port_count);
 
     for (size_t i = 0; i < profile->gpio_count; i++) {
@@ -106,6 +124,12 @@ static void connector_copy_profile(AccessoryConnector *s,
             .input = route->input,
             .level = route->level,
         };
+    }
+    for (size_t i = 0; i < profile->power_count; i++) {
+        const AccessoryPowerRoute *route = &profile->power[i];
+
+        assert(!copy->power_inputs[route->output]);
+        copy->power_inputs[route->output] = &s->power_inputs[route->input];
     }
     for (size_t i = 0; i < profile->port_count; i++) {
         size_t port = connector_add_port(s, &profile->ports[i]);
@@ -123,6 +147,25 @@ static bool connector_get_level(AccessoryConnector *s,
         return gpio->level;
     }
     return s->input_levels[gpio->input] != gpio->level;
+}
+
+static void connector_update_power(AccessoryConnector *s)
+{
+    for (unsigned output = 0; output < s->power_output_count; output++) {
+        const ConnectorPowerInput *input = s->plugged->power_inputs[output];
+
+        power_output_set(&s->power_outputs[output], input ? input->millivolts : 0);
+    }
+}
+
+static void connector_handle_power(void *opaque, uint32_t millivolts)
+{
+    ConnectorPowerInput *input = opaque;
+
+    input->millivolts = millivolts;
+    if (input->connector->plugged) {
+        connector_update_power(input->connector);
+    }
 }
 
 static bool connector_bind_port(AccessoryConnector *s, size_t port,
@@ -173,6 +216,7 @@ static bool connector_plug(AccessoryConnector *s,
         qemu_set_irq(s->outputs[output],
                      connector_get_level(s, &profile->gpio[output]));
     }
+    connector_update_power(s);
 
     DEBUG_LOG(&s->dbg, "accessory %s plugged\n", profile->name);
     return ok;
@@ -218,6 +262,7 @@ void accessory_connector_set_profiles(AccessoryConnector *s,
         connector_count_lines(s, &profiles[i]);
     }
 
+    s->power_inputs = g_new0(ConnectorPowerInput, s->power_input_count);
     s->profile_count = count;
     s->profiles = g_new0(ConnectorProfile, count);
     for (size_t i = 0; i < count; i++) {
@@ -230,6 +275,18 @@ void accessory_connector_set_profiles(AccessoryConnector *s,
     qdev_init_gpio_in_named(dev, connector_input_changed, "IN",
                             s->input_count);
     qdev_init_gpio_out_named(dev, s->outputs, "OUT", s->output_count);
+    for (unsigned input = 0; input < s->power_input_count; input++) {
+        g_autofree char *name = g_strdup_printf("POWER_IN%u", input);
+
+        s->power_inputs[input].connector = s;
+        pin_supply_new_sink(dev, name, connector_handle_power, &s->power_inputs[input]);
+    }
+    s->power_outputs = g_new0(PowerOutput, s->power_output_count);
+    for (unsigned output = 0; output < s->power_output_count; output++) {
+        g_autofree char *name = g_strdup_printf("POWER_OUT%u", output);
+
+        power_output_init(&s->power_outputs[output], dev, name, CONNECTOR_POWER_OHMS);
+    }
 }
 
 static const ConnectorProfile *connector_find_profile(AccessoryConnector *s,
@@ -386,6 +443,7 @@ static void connector_finalize(Object *obj)
     for (size_t i = 0; i < s->profile_count; i++) {
         g_free(s->profiles[i].name);
         g_free(s->profiles[i].gpio);
+        g_free(s->profiles[i].power_inputs);
         g_free(s->profiles[i].port_buses);
     }
     for (size_t i = 0; i < s->port_count; i++) {
@@ -396,6 +454,8 @@ static void connector_finalize(Object *obj)
     g_free(s->port_bound);
     g_free(s->input_levels);
     g_free(s->outputs);
+    g_free(s->power_inputs);
+    g_free(s->power_outputs);
     g_free(s->accessory);
 }
 

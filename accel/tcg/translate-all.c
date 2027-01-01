@@ -291,14 +291,11 @@ typedef struct IOContextCache {
 
 static __thread IOContextCache io_context_cache;
 
-bool cpu_get_io_context(CPUState *cpu, uint64_t *pc, uint64_t *lr)
+const uint64_t *cpu_get_io_insn_data(CPUState *cpu)
 {
     IOContextCache *cache = &io_context_cache;
     unsigned tb_flush_count = qatomic_read(&tb_ctx.tb_flush_count);
 
-    if (!cpu->cc->tcg_ops->get_io_context) {
-        return false;
-    }
     if (cache->host_pc != cpu->mem_io_pc ||
         cache->tb_flush_count != tb_flush_count) {
         cache->host_pc = cpu->mem_io_pc;
@@ -306,16 +303,39 @@ bool cpu_get_io_context(CPUState *cpu, uint64_t *pc, uint64_t *lr)
         cache->found = cpu_unwind_state_data(cpu, cache->host_pc,
                                              cache->data);
     }
-    if (!cache->found) {
+    return cache->found ? cache->data : NULL;
+}
+
+bool cpu_get_io_context(CPUState *cpu, uint64_t *pc, uint64_t *lr)
+{
+    const uint64_t *data;
+
+    if (!cpu->cc->tcg_ops->get_io_context) {
         return false;
     }
-    cpu->cc->tcg_ops->get_io_context(cpu, cache->data, pc, lr);
+    data = cpu_get_io_insn_data(cpu);
+    if (!data) {
+        return false;
+    }
+    cpu->cc->tcg_ops->get_io_context(cpu, data, pc, lr);
     return true;
 }
 
 void page_init(void)
 {
     page_table_config_init();
+}
+
+/* CPUs of devices have TBs of their own and do not count. */
+static bool tcg_has_several_vcpus(void)
+{
+    CPUState *cpu;
+    int count = 0;
+
+    CPU_FOREACH(cpu) {
+        count += !cpu_is_in_device(cpu);
+    }
+    return count > 1;
 }
 
 /*
@@ -341,7 +361,7 @@ static int setjmp_gen_code(CPUArchState *env, TranslationBlock *tb,
     tcg_ctx->cpu = NULL;
     *max_insns = tb->icount;
     /* Every vCPU runs the TBs, so only a lone vCPU fixes their env */
-    if (!CPU_NEXT(first_cpu)) {
+    if (cpu_is_in_device(cs) || !tcg_has_several_vcpus()) {
         tcg_ctx->tb_env = env;
     }
 
@@ -382,12 +402,11 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
     assert_no_pages_locked();
     tb = tcg_tb_alloc(tcg_ctx);
     if (unlikely(!tb)) {
-        /* flush must be done */
-        if (cpu_in_serial_context(cpu)) {
-            trace_tb_gen_code_buffer_overflow("tcg_tb_alloc");
-            tb_flush__exclusive_or_serial();
-            goto buffer_overflow;
-        }
+        /*
+         * Flush must be done.  Always exit the cpu loop so that the
+         * last_tb linkage within the inner cpu loop does not apply.
+         */
+        trace_tb_gen_code_buffer_overflow("tcg_tb_alloc");
         queue_tb_flush(cpu);
         mmap_unlock();
         /* Make the execution loop process the flush as soon as possible.  */
@@ -661,8 +680,10 @@ void tb_check_watchpoint(CPUState *cpu, uintptr_t retaddr)
 
 #ifndef CONFIG_USER_ONLY
 /*
- * In deterministic execution mode, instructions doing device I/Os
- * must be at the end of the TB.
+ * Instructions doing device I/Os must happen at the end
+ * of the TB as they can change system state affecting following
+ * instructions. When we detect mid-block IO we trigger a re-compile
+ * with the TB cflags.
  *
  * Called by softmmu_template.h, with iothread mutex not held.
  */

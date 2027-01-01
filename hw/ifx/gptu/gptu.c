@@ -15,6 +15,7 @@
 #define TYPE_IFX_GPTU   "ifx-gptu"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxGptu, IFX_GPTU)
 
+#define GPTU_ID_BASE 0x0001C000
 #define GPTU_OVERFLOW   0x100
 #define GPTU_OUT_MASK   0xFF
 
@@ -77,7 +78,7 @@ struct IfxGptu {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    uint32_t revision;
+    uint32_t module_id;
 
     qemu_irq irq[8];
     QEMUTimer *timer;
@@ -898,7 +899,7 @@ static uint64_t gptu_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case GPTU_ID:
-            value = 0x0001C000 | p->revision;
+            value = p->module_id;
             break;
 
         case GPTU_T01IRS:
@@ -1213,6 +1214,7 @@ static void gptu_init(Object *obj) {
 
 static void gptu_realize(DeviceState *dev, Error **errp) {
     IfxGptu *p = IFX_GPTU(dev);
+    g_assert((p->module_id & ~MOD_ID_REV) == GPTU_ID_BASE);
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_gptu_debug_regs);
     ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
@@ -1281,7 +1283,7 @@ static void gptu_reset(DeviceState *dev) {
 }
 
 static const Property gptu_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxGptu, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxGptu, module_id, GPTU_ID_BASE),
 };
 
 static void gptu_class_init(ObjectClass *klass, const void *data) {

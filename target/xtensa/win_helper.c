@@ -109,6 +109,23 @@ void HELPER(entry)(CPUXtensaState *env, uint32_t pc, uint32_t s, uint32_t imm)
     env->sregs[WINDOW_START] |= windowstart_bit(env->windowbase_next, env);
 }
 
+/* @windowstart: the windows above the overflowing one, the next one in bit 0 */
+static G_NORETURN void raise_window_overflow(CPUXtensaState *env,
+                                             uint32_t windowstart)
+{
+    switch (ctz32(windowstart)) {
+    case 0:
+        HELPER(exception)(env, EXC_WINDOW_OVERFLOW4);
+        break;
+    case 1:
+        HELPER(exception)(env, EXC_WINDOW_OVERFLOW8);
+        break;
+    default:
+        HELPER(exception)(env, EXC_WINDOW_OVERFLOW12);
+        break;
+    }
+}
+
 void HELPER(window_check)(CPUXtensaState *env, uint32_t pc, uint32_t w)
 {
     uint32_t windowbase = windowbase_bound(env->sregs[WINDOW_BASE], env);
@@ -123,17 +140,7 @@ void HELPER(window_check)(CPUXtensaState *env, uint32_t pc, uint32_t w)
         (windowbase << PS_OWB_SHIFT) | PS_EXCM;
     env->sregs[EPC1] = env->pc = pc;
 
-    switch (ctz32(windowstart >> n)) {
-    case 0:
-        HELPER(exception)(env, EXC_WINDOW_OVERFLOW4);
-        break;
-    case 1:
-        HELPER(exception)(env, EXC_WINDOW_OVERFLOW8);
-        break;
-    default:
-        HELPER(exception)(env, EXC_WINDOW_OVERFLOW12);
-        break;
-    }
+    raise_window_overflow(env, windowstart >> n);
 }
 
 void HELPER(test_ill_retw)(CPUXtensaState *env, uint32_t pc)
@@ -181,6 +188,31 @@ void HELPER(test_underflow_retw)(CPUXtensaState *env, uint32_t pc)
             HELPER(exception)(env, EXC_WINDOW_UNDERFLOW12);
         }
     }
+}
+
+/*
+ * Measured on a T1050: a live window in the 12 registers above the current
+ * ones turns the underflow vector of retw into the overflow one.
+ */
+void HELPER(t1050_test_underflow_retw)(CPUXtensaState *env, uint32_t pc)
+{
+    uint32_t windowbase = windowbase_bound(env->sregs[WINDOW_BASE], env);
+    uint32_t windowstart = xtensa_replicate_windowstart(env) >>
+        (windowbase + 1);
+    uint32_t caller = windowbase - extract32(env->regs[0], 30, 2);
+    uint32_t distance = ctz32(windowstart) + 1;
+
+    if (distance > 3 ||
+        (env->sregs[WINDOW_START] & windowstart_bit(caller, env))) {
+        HELPER(test_underflow_retw)(env, pc);
+        return;
+    }
+
+    xtensa_rotate_window_abs(env, caller);
+    env->sregs[PS] = (env->sregs[PS] & ~PS_OWB) |
+        (windowbase << PS_OWB_SHIFT) | PS_EXCM;
+    env->sregs[EPC1] = env->pc = pc;
+    raise_window_overflow(env, windowstart >> distance);
 }
 
 void HELPER(retw)(CPUXtensaState *env, uint32_t a0)

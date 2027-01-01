@@ -2,13 +2,16 @@
 #include "qemu/osdep.h"
 
 #include "hw/audio/audio-line.h"
+#include "hw/core/pin-group.h"
 #include "hw/core/irq.h"
+#include "hw/power/power-pin.h"
 #include "qapi/error.h"
 #include "qemu/module.h"
 #include "system/debug-channel.h"
 
 #define TYPE_TEST_BUS_OWNER "test-bus-owner"
 #define TYPE_TEST_LINE_SINK "test-line-sink"
+#define TEST_SUPPLY_MV 2850
 #define TEST_STREAM_COUNT 4
 
 OBJECT_DECLARE_SIMPLE_TYPE(TestLineSink, TEST_LINE_SINK)
@@ -105,7 +108,20 @@ typedef struct TestNode {
     DeviceState *node;
     TestLineSink *sink;
     AudioLineBus *inputs[2];
+    PowerOutput supply;
 } TestNode;
+
+static void test_node_connect_supply(TestNode *t)
+{
+    PinNetList *nets = pin_net_list_new(OBJECT(t->owner), "supply-nets");
+    PinNet *net = pin_net_list_get(nets, "VCC");
+
+    power_output_init(&t->supply, t->owner, "VOUT", 0);
+    pin_net_attach(net, t->owner, "VOUT", 0, &error_abort);
+    pin_net_attach(net, t->node, "VCC", 0, &error_abort);
+    pin_net_list_realize(nets, &error_abort);
+    power_output_set(&t->supply, TEST_SUPPLY_MV);
+}
 
 static TestNode test_node_create(const char *type)
 {
@@ -127,6 +143,7 @@ static TestNode test_node_create(const char *type)
                              OBJECT(qdev_get_child_bus(t.node, "OUT")),
                              &error_fatal);
     qdev_realize(DEVICE(t.sink), NULL, &error_fatal);
+    test_node_connect_supply(&t);
     return t;
 }
 
@@ -143,12 +160,29 @@ static void test_node_destroy(TestNode *t)
 static const AudioLineFormat FORMAT_MONO = { 8000, 1 };
 static const AudioLineFormat FORMAT_STEREO = { 48000, 2 };
 
-static void test_junction(void)
+static void attach_pins(PinNetList *nets, DeviceState *dev, const char *first, const char *second)
+{
+    pin_net_attach(pin_net_list_get(nets, "LINEA"), dev, first, 0, &error_abort);
+    pin_net_attach(pin_net_list_get(nets, "LINEB"), dev, second, 0, &error_abort);
+}
+
+static void test_shared_net(void)
 {
     static const int16_t FIRST[] = { 100 };
     static const int16_t SECOND[] = { 200, 201 };
-    TestNode t = test_node_create("audio-junction");
+    TestNode t = test_node_create("audio-switch");
     TestStream *streams = t.sink->streams;
+    PinNetList *nets = pin_net_list_new(OBJECT(t.owner), "nets");
+
+    qdev_bus_port_bind(t.node, "IN0", NULL, &error_abort);
+    qdev_bus_port_bind(t.node, "IN1", NULL, &error_abort);
+    audio_line_bus_add_pins(t.inputs[0], "EP_P1", "EP_N1");
+    audio_line_bus_add_pins(t.inputs[1], "VAFL", "VAFR");
+    attach_pins(nets, t.owner, "EP_P1", "EP_N1");
+    attach_pins(nets, t.owner, "VAFR", "VAFL");
+    attach_pins(nets, t.node, "NC1", "NC2");
+    pin_net_list_realize(nets, &error_abort);
+    pin_groups_resolve(nets, &error_abort);
 
     audio_line_set_gain(t.inputs[0], 0, -300);
     audio_line_start(t.inputs[0], 0, &FORMAT_MONO);
@@ -188,6 +222,11 @@ static void test_switch(void)
     audio_line_write(t.inputs[1], 0, FRAME, 1);
     g_assert_cmpuint(streams[0].frames, ==, 0);
     g_assert_cmpuint(streams[1].frames, ==, 1);
+
+    power_output_set(&t.supply, 0);
+    g_assert_cmpuint(streams[1].format.channels, ==, 0);
+    power_output_set(&t.supply, TEST_SUPPLY_MV);
+    g_assert_cmpuint(streams[1].format.channels, ==, 2);
     test_node_destroy(&t);
 }
 
@@ -200,7 +239,7 @@ int main(int argc, char **argv)
         object_property_add_new_container(object_get_root(), "machine"),
         "unattached");
 
-    g_test_add_func("/audio/router/junction", test_junction);
+    g_test_add_func("/audio/router/shared-net", test_shared_net);
     g_test_add_func("/audio/router/switch", test_switch);
     return g_test_run();
 }

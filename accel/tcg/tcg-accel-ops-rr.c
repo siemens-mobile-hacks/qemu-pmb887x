@@ -39,13 +39,28 @@
 #include "tcg-accel-ops-rr.h"
 #include "tcg-accel-ops-icount.h"
 
-/* Kick all RR vCPUs */
-void rr_kick_vcpu_thread(CPUState *unused)
+static CPUState *rr_next_vcpu(CPUState *cpu)
+{
+    do {
+        cpu = CPU_NEXT(cpu);
+    } while (cpu && cpu_is_in_device(cpu));
+    return cpu;
+}
+
+/* Kick all RR vCPUs, or a CPU of a device alone */
+void rr_kick_vcpu_thread(CPUState *kicked)
 {
     CPUState *cpu;
 
+    if (kicked->device_cpu) {
+        tcg_kick_vcpu_thread(kicked);
+        return;
+    }
+
     CPU_FOREACH(cpu) {
-        tcg_kick_vcpu_thread(cpu);
+        if (!cpu->device_cpu) {
+            tcg_kick_vcpu_thread(cpu);
+        }
     };
 }
 
@@ -91,7 +106,7 @@ static void rr_kick_thread(void *opaque)
 
 static void rr_start_kick_timer(void)
 {
-    if (!rr_kick_vcpu_timer && CPU_NEXT(first_cpu)) {
+    if (!rr_kick_vcpu_timer && rr_next_vcpu(first_cpu)) {
         rr_kick_vcpu_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
                                            rr_kick_thread, NULL);
     }
@@ -124,7 +139,9 @@ static void rr_wait_io_event(void)
     rr_start_kick_timer();
 
     CPU_FOREACH(cpu) {
-        qemu_process_cpu_events_common(cpu);
+        if (!cpu->device_cpu) {
+            qemu_process_cpu_events_common(cpu);
+        }
     }
 }
 
@@ -137,7 +154,7 @@ static void rr_deal_with_unplugged_cpus(void)
     CPUState *cpu;
 
     CPU_FOREACH(cpu) {
-        if (cpu->unplug && !cpu_can_run(cpu)) {
+        if (!cpu->device_cpu && cpu->unplug && !cpu_can_run(cpu)) {
             tcg_cpu_destroy(cpu);
             break;
         }
@@ -167,7 +184,7 @@ static int rr_cpu_count(void)
 
     if (cpu_list_generation_id_get() != last_gen_id) {
         cpu_count = 0;
-        CPU_FOREACH(cpu) {
+        for (cpu = first_cpu; cpu; cpu = rr_next_vcpu(cpu)) {
             ++cpu_count;
         }
         last_gen_id = cpu_list_generation_id_get();
@@ -209,6 +226,9 @@ static void *rr_cpu_thread_fn(void *arg)
 
         /* process any pending work */
         CPU_FOREACH(cpu) {
+            if (cpu->device_cpu) {
+                continue;
+            }
             current_cpu = cpu;
             qemu_process_cpu_events_common(cpu);
         }
@@ -286,7 +306,7 @@ static void *rr_cpu_thread_fn(void *arg)
                               (cpu->singlestep_flags & SSTEP_NOTIMER) == 0);
 
             if (cpu_can_run(cpu)) {
-                int r;
+                int excp;
 
                 if (qemu_virtual_timers_on_vcpu &&
                     !tcg_vcpu_timers_prepare_exec(cpu)) {
@@ -296,16 +316,16 @@ static void *rr_cpu_thread_fn(void *arg)
                 if (icount_enabled()) {
                     icount_prepare_for_run(cpu, cpu_budget);
                 }
-                r = tcg_cpu_exec(cpu);
+                excp = tcg_cpu_exec(cpu);
                 if (icount_enabled()) {
                     icount_process_data(cpu);
                 }
                 bql_lock();
 
-                if (r == EXCP_DEBUG) {
+                if (excp == EXCP_DEBUG) {
                     cpu_handle_guest_debug(cpu);
                     break;
-                } else if (r == EXCP_ATOMIC) {
+                } else if (excp == EXCP_ATOMIC) {
                     bql_unlock();
                     cpu_exec_step_atomic(cpu);
                     bql_lock();
@@ -313,12 +333,12 @@ static void *rr_cpu_thread_fn(void *arg)
                 }
             } else if (cpu->stop) {
                 if (cpu->unplug) {
-                    cpu = CPU_NEXT(cpu);
+                    cpu = rr_next_vcpu(cpu);
                 }
                 break;
             }
 
-            cpu = CPU_NEXT(cpu);
+            cpu = rr_next_vcpu(cpu);
         } /* while (cpu && !cpu->exit_request).. */
 
         /* Does not need a memory barrier because a spurious wakeup is okay.  */

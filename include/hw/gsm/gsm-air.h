@@ -65,6 +65,12 @@ struct GSMAir {
 uint32_t gsm_air_frame_number(int64_t timestamp);
 
 /**
+ * gsm_air_frame_count: return the number of whole TDMA frames before virtual time @timestamp;
+ * gsm_air_frames_to_ns() of it is the start of the frame on air.
+ */
+uint64_t gsm_air_frame_count(int64_t timestamp);
+
+/**
  * gsm_air_frames_to_ns: return the duration of @frames TDMA frames in nanoseconds.
  */
 int64_t gsm_air_frames_to_ns(uint32_t frames);

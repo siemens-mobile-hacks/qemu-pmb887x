@@ -133,6 +133,7 @@ static const DebugReg pcf8882_regs[] = {
     { "PASET",      PCF8882_PASET,      pcf8882_paset_fields,   ARRAY_SIZE(pcf8882_paset_fields) },
     { "RAMWR",      PCF8882_RAMWR,      NULL,                   0 },
     { "RGBSET",     PCF8882_RGBSET,     NULL,                   0 },
+    { "RAMRD",      PCF8882_RAMRD,      NULL,                   0 },
     { "PTLAR",      PCF8882_PTLAR,      pcf8882_ptlar_fields,   ARRAY_SIZE(pcf8882_ptlar_fields) },
     { "VSCRDEF",    PCF8882_VSCRDEF,    pcf8882_vscrdef_fields, ARRAY_SIZE(pcf8882_vscrdef_fields) },
     { "TEOFF",      PCF8882_TEOFF,      NULL,                   0 },

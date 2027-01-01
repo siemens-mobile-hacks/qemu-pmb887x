@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/analog/analog-wire.h"
+#include "hw/core/pin-group.h"
 #include "qapi/error.h"
 
 #define TYPE_ANALOG_ENDPOINT "analog-endpoint"
@@ -20,8 +21,27 @@ struct AnalogEndpoint {
     AnalogPort *port;
 };
 
+static const PinRole analog_role = {
+    .name = "LINE",
+    .direction = PIN_ROLE_BIDIRECTIONAL,
+    .data = true,
+};
+
+static const PinProtocol analog_protocol = {
+    .name = "analog",
+    .roles = &analog_role,
+    .roles_count = 1,
+};
+
+static void analog_ignore_level(void *_opaque, int _n, int _level) {
+}
+
 AnalogWire *analog_wire_init(DeviceState *parent, const char *name) {
-    return ANALOG_WIRE(qbus_new(TYPE_ANALOG_WIRE, parent, name));
+    AnalogWire *wire = ANALOG_WIRE(qbus_new(TYPE_ANALOG_WIRE, parent, name));
+
+    qdev_init_gpio_in_named(parent, analog_ignore_level, name, 1);
+    pin_group_add_bus(parent, name, &analog_protocol, &name, BUS(wire));
+    return wire;
 }
 
 void analog_wire_set_source(AnalogWire *wire, double volts, double ohms) {
@@ -81,6 +101,8 @@ void analog_port_init(AnalogPort *port, DeviceState *dev, const char *name,
                       AnalogLoad (*get_load)(AnalogPort *port)) {
     port->get_load = get_load;
     qdev_init_bus_port(dev, &port->parent, name, TYPE_ANALOG_WIRE, analog_create_endpoint);
+    qdev_init_gpio_out_named(dev, &port->line, name, 1);
+    pin_group_add_port(dev, name, &analog_protocol, &name, name);
 }
 
 static void analog_endpoint_realize(DeviceState *dev, Error **errp) {

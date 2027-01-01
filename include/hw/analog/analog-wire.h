@@ -11,6 +11,10 @@
  * wire. Loads in parallel simply add up, and the voltage of the wire is the
  * total current divided by the total conductance. Networks must not contain
  * loops.
+ *
+ * In pin nets a wire is a GPIO input and a port is a GPIO output of the same
+ * name. They only name the pins and carry no level. A net with ports needs
+ * exactly one wire.
  */
 #define TYPE_ANALOG_WIRE "analog-wire"
 OBJECT_DECLARE_SIMPLE_TYPE(AnalogWire, ANALOG_WIRE)
@@ -30,6 +34,7 @@ struct AnalogLoad {
 
 struct AnalogPort {
     QDevBusPort parent;
+    qemu_irq line;
     AnalogLoad (*get_load)(AnalogPort *port);
 };
 

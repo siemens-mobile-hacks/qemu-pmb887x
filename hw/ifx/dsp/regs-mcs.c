@@ -1,0 +1,144 @@
+#include "qemu/osdep.h"
+#include "regs-mcs.h"
+
+static const DebugRegField mcs_mcu_cfs_fields[] = {
+    {"CFS0",    MCS_MCU_CFS_CFS0,   MCS_MCU_CFS_CFS0_SHIFT,     NULL,   0},
+    {"CFS1",    MCS_MCU_CFS_CFS1,   MCS_MCU_CFS_CFS1_SHIFT,     NULL,   0},
+    {"CFS2",    MCS_MCU_CFS_CFS2,   MCS_MCU_CFS_CFS2_SHIFT,     NULL,   0},
+    {"CFS3",    MCS_MCU_CFS_CFS3,   MCS_MCU_CFS_CFS3_SHIFT,     NULL,   0},
+    {"CFS4",    MCS_MCU_CFS_CFS4,   MCS_MCU_CFS_CFS4_SHIFT,     NULL,   0},
+    {"CFS5",    MCS_MCU_CFS_CFS5,   MCS_MCU_CFS_CFS5_SHIFT,     NULL,   0},
+    {"CFS6",    MCS_MCU_CFS_CFS6,   MCS_MCU_CFS_CFS6_SHIFT,     NULL,   0},
+    {"CFS7",    MCS_MCU_CFS_CFS7,   MCS_MCU_CFS_CFS7_SHIFT,     NULL,   0},
+    {"CFS8",    MCS_MCU_CFS_CFS8,   MCS_MCU_CFS_CFS8_SHIFT,     NULL,   0},
+    {"CFS9",    MCS_MCU_CFS_CFS9,   MCS_MCU_CFS_CFS9_SHIFT,     NULL,   0},
+    {"CFS10",   MCS_MCU_CFS_CFS10,  MCS_MCU_CFS_CFS10_SHIFT,    NULL,   0},
+    {"CFS11",   MCS_MCU_CFS_CFS11,  MCS_MCU_CFS_CFS11_SHIFT,    NULL,   0},
+    {"CFS12",   MCS_MCU_CFS_CFS12,  MCS_MCU_CFS_CFS12_SHIFT,    NULL,   0},
+    {"CFS13",   MCS_MCU_CFS_CFS13,  MCS_MCU_CFS_CFS13_SHIFT,    NULL,   0},
+    {"CFS14",   MCS_MCU_CFS_CFS14,  MCS_MCU_CFS_CFS14_SHIFT,    NULL,   0},
+    {"CFS15",   MCS_MCU_CFS_CFS15,  MCS_MCU_CFS_CFS15_SHIFT,    NULL,   0},
+};
+
+static const DebugRegField mcs_mcu_cfr_fields[] = {
+    {"CFR0",    MCS_MCU_CFR_CFR0,   MCS_MCU_CFR_CFR0_SHIFT,     NULL,   0},
+    {"CFR1",    MCS_MCU_CFR_CFR1,   MCS_MCU_CFR_CFR1_SHIFT,     NULL,   0},
+    {"CFR2",    MCS_MCU_CFR_CFR2,   MCS_MCU_CFR_CFR2_SHIFT,     NULL,   0},
+    {"CFR3",    MCS_MCU_CFR_CFR3,   MCS_MCU_CFR_CFR3_SHIFT,     NULL,   0},
+    {"CFR4",    MCS_MCU_CFR_CFR4,   MCS_MCU_CFR_CFR4_SHIFT,     NULL,   0},
+    {"CFR5",    MCS_MCU_CFR_CFR5,   MCS_MCU_CFR_CFR5_SHIFT,     NULL,   0},
+    {"CFR6",    MCS_MCU_CFR_CFR6,   MCS_MCU_CFR_CFR6_SHIFT,     NULL,   0},
+    {"CFR7",    MCS_MCU_CFR_CFR7,   MCS_MCU_CFR_CFR7_SHIFT,     NULL,   0},
+    {"CFR8",    MCS_MCU_CFR_CFR8,   MCS_MCU_CFR_CFR8_SHIFT,     NULL,   0},
+    {"CFR9",    MCS_MCU_CFR_CFR9,   MCS_MCU_CFR_CFR9_SHIFT,     NULL,   0},
+    {"CFR10",   MCS_MCU_CFR_CFR10,  MCS_MCU_CFR_CFR10_SHIFT,    NULL,   0},
+    {"CFR11",   MCS_MCU_CFR_CFR11,  MCS_MCU_CFR_CFR11_SHIFT,    NULL,   0},
+    {"CFR12",   MCS_MCU_CFR_CFR12,  MCS_MCU_CFR_CFR12_SHIFT,    NULL,   0},
+    {"CFR13",   MCS_MCU_CFR_CFR13,  MCS_MCU_CFR_CFR13_SHIFT,    NULL,   0},
+    {"CFR14",   MCS_MCU_CFR_CFR14,  MCS_MCU_CFR_CFR14_SHIFT,    NULL,   0},
+    {"CFR15",   MCS_MCU_CFR_CFR15,  MCS_MCU_CFR_CFR15_SHIFT,    NULL,   0},
+};
+
+static const DebugRegField mcs_mcu_cfsta_fields[] = {
+    {"CFSTA0",  MCS_MCU_CFSTA_CFSTA0,   MCS_MCU_CFSTA_CFSTA0_SHIFT,     NULL,   0},
+    {"CFSTA1",  MCS_MCU_CFSTA_CFSTA1,   MCS_MCU_CFSTA_CFSTA1_SHIFT,     NULL,   0},
+    {"CFSTA2",  MCS_MCU_CFSTA_CFSTA2,   MCS_MCU_CFSTA_CFSTA2_SHIFT,     NULL,   0},
+    {"CFSTA3",  MCS_MCU_CFSTA_CFSTA3,   MCS_MCU_CFSTA_CFSTA3_SHIFT,     NULL,   0},
+    {"CFSTA4",  MCS_MCU_CFSTA_CFSTA4,   MCS_MCU_CFSTA_CFSTA4_SHIFT,     NULL,   0},
+    {"CFSTA5",  MCS_MCU_CFSTA_CFSTA5,   MCS_MCU_CFSTA_CFSTA5_SHIFT,     NULL,   0},
+    {"CFSTA6",  MCS_MCU_CFSTA_CFSTA6,   MCS_MCU_CFSTA_CFSTA6_SHIFT,     NULL,   0},
+    {"CFSTA7",  MCS_MCU_CFSTA_CFSTA7,   MCS_MCU_CFSTA_CFSTA7_SHIFT,     NULL,   0},
+    {"CFSTA8",  MCS_MCU_CFSTA_CFSTA8,   MCS_MCU_CFSTA_CFSTA8_SHIFT,     NULL,   0},
+    {"CFSTA9",  MCS_MCU_CFSTA_CFSTA9,   MCS_MCU_CFSTA_CFSTA9_SHIFT,     NULL,   0},
+    {"CFSTA10", MCS_MCU_CFSTA_CFSTA10,  MCS_MCU_CFSTA_CFSTA10_SHIFT,    NULL,   0},
+    {"CFSTA11", MCS_MCU_CFSTA_CFSTA11,  MCS_MCU_CFSTA_CFSTA11_SHIFT,    NULL,   0},
+    {"CFSTA12", MCS_MCU_CFSTA_CFSTA12,  MCS_MCU_CFSTA_CFSTA12_SHIFT,    NULL,   0},
+    {"CFSTA13", MCS_MCU_CFSTA_CFSTA13,  MCS_MCU_CFSTA_CFSTA13_SHIFT,    NULL,   0},
+    {"CFSTA14", MCS_MCU_CFSTA_CFSTA14,  MCS_MCU_CFSTA_CFSTA14_SHIFT,    NULL,   0},
+    {"CFSTA15", MCS_MCU_CFSTA_CFSTA15,  MCS_MCU_CFSTA_CFSTA15_SHIFT,    NULL,   0},
+};
+
+static const DebugRegField mcs_mcu_cfid_fields[] = {
+    {"REV",     MOD16_ID_REV,       MOD16_ID_REV_SHIFT,     NULL,   0},
+    {"NUMBER",  MOD16_ID_NUMBER,    MOD16_ID_NUMBER_SHIFT,  NULL,   0},
+};
+
+static const DebugRegField mcs_mcu_sems_fields[] = {
+    {"SEMS0",   MCS_MCU_SEMS_SEMS0,     MCS_MCU_SEMS_SEMS0_SHIFT,   NULL,   0},
+    {"SEMS1",   MCS_MCU_SEMS_SEMS1,     MCS_MCU_SEMS_SEMS1_SHIFT,   NULL,   0},
+    {"SEMS2",   MCS_MCU_SEMS_SEMS2,     MCS_MCU_SEMS_SEMS2_SHIFT,   NULL,   0},
+    {"SEMS3",   MCS_MCU_SEMS_SEMS3,     MCS_MCU_SEMS_SEMS3_SHIFT,   NULL,   0},
+    {"SEMS4",   MCS_MCU_SEMS_SEMS4,     MCS_MCU_SEMS_SEMS4_SHIFT,   NULL,   0},
+    {"SEMS5",   MCS_MCU_SEMS_SEMS5,     MCS_MCU_SEMS_SEMS5_SHIFT,   NULL,   0},
+    {"SEMS6",   MCS_MCU_SEMS_SEMS6,     MCS_MCU_SEMS_SEMS6_SHIFT,   NULL,   0},
+    {"SEMS7",   MCS_MCU_SEMS_SEMS7,     MCS_MCU_SEMS_SEMS7_SHIFT,   NULL,   0},
+    {"SEMS8",   MCS_MCU_SEMS_SEMS8,     MCS_MCU_SEMS_SEMS8_SHIFT,   NULL,   0},
+    {"SEMS9",   MCS_MCU_SEMS_SEMS9,     MCS_MCU_SEMS_SEMS9_SHIFT,   NULL,   0},
+    {"SEMS10",  MCS_MCU_SEMS_SEMS10,    MCS_MCU_SEMS_SEMS10_SHIFT,  NULL,   0},
+    {"SEMS11",  MCS_MCU_SEMS_SEMS11,    MCS_MCU_SEMS_SEMS11_SHIFT,  NULL,   0},
+    {"SEMS12",  MCS_MCU_SEMS_SEMS12,    MCS_MCU_SEMS_SEMS12_SHIFT,  NULL,   0},
+    {"SEMS13",  MCS_MCU_SEMS_SEMS13,    MCS_MCU_SEMS_SEMS13_SHIFT,  NULL,   0},
+    {"SEMS14",  MCS_MCU_SEMS_SEMS14,    MCS_MCU_SEMS_SEMS14_SHIFT,  NULL,   0},
+    {"SEMS15",  MCS_MCU_SEMS_SEMS15,    MCS_MCU_SEMS_SEMS15_SHIFT,  NULL,   0},
+};
+
+static const DebugRegField mcs_mcu_semr_fields[] = {
+    {"SEMR0",   MCS_MCU_SEMR_SEMR0,     MCS_MCU_SEMR_SEMR0_SHIFT,   NULL,   0},
+    {"SEMR1",   MCS_MCU_SEMR_SEMR1,     MCS_MCU_SEMR_SEMR1_SHIFT,   NULL,   0},
+    {"SEMR2",   MCS_MCU_SEMR_SEMR2,     MCS_MCU_SEMR_SEMR2_SHIFT,   NULL,   0},
+    {"SEMR3",   MCS_MCU_SEMR_SEMR3,     MCS_MCU_SEMR_SEMR3_SHIFT,   NULL,   0},
+    {"SEMR4",   MCS_MCU_SEMR_SEMR4,     MCS_MCU_SEMR_SEMR4_SHIFT,   NULL,   0},
+    {"SEMR5",   MCS_MCU_SEMR_SEMR5,     MCS_MCU_SEMR_SEMR5_SHIFT,   NULL,   0},
+    {"SEMR6",   MCS_MCU_SEMR_SEMR6,     MCS_MCU_SEMR_SEMR6_SHIFT,   NULL,   0},
+    {"SEMR7",   MCS_MCU_SEMR_SEMR7,     MCS_MCU_SEMR_SEMR7_SHIFT,   NULL,   0},
+    {"SEMR8",   MCS_MCU_SEMR_SEMR8,     MCS_MCU_SEMR_SEMR8_SHIFT,   NULL,   0},
+    {"SEMR9",   MCS_MCU_SEMR_SEMR9,     MCS_MCU_SEMR_SEMR9_SHIFT,   NULL,   0},
+    {"SEMR10",  MCS_MCU_SEMR_SEMR10,    MCS_MCU_SEMR_SEMR10_SHIFT,  NULL,   0},
+    {"SEMR11",  MCS_MCU_SEMR_SEMR11,    MCS_MCU_SEMR_SEMR11_SHIFT,  NULL,   0},
+    {"SEMR12",  MCS_MCU_SEMR_SEMR12,    MCS_MCU_SEMR_SEMR12_SHIFT,  NULL,   0},
+    {"SEMR13",  MCS_MCU_SEMR_SEMR13,    MCS_MCU_SEMR_SEMR13_SHIFT,  NULL,   0},
+    {"SEMR14",  MCS_MCU_SEMR_SEMR14,    MCS_MCU_SEMR_SEMR14_SHIFT,  NULL,   0},
+    {"SEMR15",  MCS_MCU_SEMR_SEMR15,    MCS_MCU_SEMR_SEMR15_SHIFT,  NULL,   0},
+};
+
+static const DebugRegField mcs_mcu_sem_fields[] = {
+    {"SEM0",    MCS_MCU_SEM_SEM0,   MCS_MCU_SEM_SEM0_SHIFT,     NULL,   0},
+    {"SEM1",    MCS_MCU_SEM_SEM1,   MCS_MCU_SEM_SEM1_SHIFT,     NULL,   0},
+    {"SEM2",    MCS_MCU_SEM_SEM2,   MCS_MCU_SEM_SEM2_SHIFT,     NULL,   0},
+    {"SEM3",    MCS_MCU_SEM_SEM3,   MCS_MCU_SEM_SEM3_SHIFT,     NULL,   0},
+    {"SEM4",    MCS_MCU_SEM_SEM4,   MCS_MCU_SEM_SEM4_SHIFT,     NULL,   0},
+    {"SEM5",    MCS_MCU_SEM_SEM5,   MCS_MCU_SEM_SEM5_SHIFT,     NULL,   0},
+    {"SEM6",    MCS_MCU_SEM_SEM6,   MCS_MCU_SEM_SEM6_SHIFT,     NULL,   0},
+    {"SEM7",    MCS_MCU_SEM_SEM7,   MCS_MCU_SEM_SEM7_SHIFT,     NULL,   0},
+    {"SEM8",    MCS_MCU_SEM_SEM8,   MCS_MCU_SEM_SEM8_SHIFT,     NULL,   0},
+    {"SEM9",    MCS_MCU_SEM_SEM9,   MCS_MCU_SEM_SEM9_SHIFT,     NULL,   0},
+    {"SEM10",   MCS_MCU_SEM_SEM10,  MCS_MCU_SEM_SEM10_SHIFT,    NULL,   0},
+    {"SEM11",   MCS_MCU_SEM_SEM11,  MCS_MCU_SEM_SEM11_SHIFT,    NULL,   0},
+    {"SEM12",   MCS_MCU_SEM_SEM12,  MCS_MCU_SEM_SEM12_SHIFT,    NULL,   0},
+    {"SEM13",   MCS_MCU_SEM_SEM13,  MCS_MCU_SEM_SEM13_SHIFT,    NULL,   0},
+    {"SEM14",   MCS_MCU_SEM_SEM14,  MCS_MCU_SEM_SEM14_SHIFT,    NULL,   0},
+    {"SEM15",   MCS_MCU_SEM_SEM15,  MCS_MCU_SEM_SEM15_SHIFT,    NULL,   0},
+};
+
+static const DebugRegField mcs_mcu_semid_fields[] = {
+    {"REV",     MOD16_ID_REV,       MOD16_ID_REV_SHIFT,     NULL,   0},
+    {"NUMBER",  MOD16_ID_NUMBER,    MOD16_ID_NUMBER_SHIFT,  NULL,   0},
+};
+
+static const DebugReg mcs_regs[] = {
+    {"MCU_CFS",     MCS_MCU_CFS,    mcs_mcu_cfs_fields,     ARRAY_SIZE(mcs_mcu_cfs_fields)},
+    {"MCU_CFR",     MCS_MCU_CFR,    mcs_mcu_cfr_fields,     ARRAY_SIZE(mcs_mcu_cfr_fields)},
+    {"MCU_CFSTA",   MCS_MCU_CFSTA,  mcs_mcu_cfsta_fields,   ARRAY_SIZE(mcs_mcu_cfsta_fields)},
+    {"MCU_CFID",    MCS_MCU_CFID,   mcs_mcu_cfid_fields,    ARRAY_SIZE(mcs_mcu_cfid_fields)},
+    {"MCU_SEMS",    MCS_MCU_SEMS,   mcs_mcu_sems_fields,    ARRAY_SIZE(mcs_mcu_sems_fields)},
+    {"MCU_SEMR",    MCS_MCU_SEMR,   mcs_mcu_semr_fields,    ARRAY_SIZE(mcs_mcu_semr_fields)},
+    {"MCU_SEM",     MCS_MCU_SEM,    mcs_mcu_sem_fields,     ARRAY_SIZE(mcs_mcu_sem_fields)},
+    {"MCU_SEMID",   MCS_MCU_SEMID,  mcs_mcu_semid_fields,   ARRAY_SIZE(mcs_mcu_semid_fields)},
+};
+
+const DebugRegs ifx_mcs_debug_regs = {
+    .regs = mcs_regs,
+    .count = ARRAY_SIZE(mcs_regs),
+    .reg_size = 2,
+    .addr_digits = 8,
+};

@@ -5,6 +5,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/i2c/i2c.h"
+#include "hw/power/power-pin.h"
 #include "system/debug-channel.h"
 #include "regs.h"
 
@@ -28,6 +29,7 @@ struct SiemensKeypadExpanderState {
     DeviceState parent_obj;
     I2CTargetPort i2c_port;
     uint32_t i2c_address;
+    PowerInput vcc;
     DebugChannel dbg;
     SiemensKeypadExpanderInput px_in[SIEMENS_KEYPAD_EXPANDER_LINES];
     qemu_irq px_out[SIEMENS_KEYPAD_EXPANDER_LINES];
@@ -36,6 +38,7 @@ struct SiemensKeypadExpanderState {
 
     uint8_t high_inputs;
     bool is_reset_released;
+    bool is_running;
     bool is_scanning;
     uint16_t pressed[SIEMENS_KEYPAD_EXPANDER_LINES];
 
@@ -117,7 +120,7 @@ static void siemens_keypad_expander_scan(void *opaque) {
 }
 
 static void siemens_keypad_expander_schedule_scan(SiemensKeypadExpanderState *s) {
-    if (!s->is_reset_released || s->is_scanning || timer_pending(s->scan_timer))
+    if (!s->is_running || s->is_scanning || timer_pending(s->scan_timer))
         return;
     timer_mod(s->scan_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + SIEMENS_KEYPAD_EXPANDER_DEBOUNCE_NS);
 }
@@ -145,19 +148,33 @@ static void siemens_keypad_expander_start(SiemensKeypadExpanderState *s) {
     siemens_keypad_expander_schedule_scan(s);
 }
 
-static void siemens_keypad_expander_handle_px_reset(void *opaque, int _n, int level) {
-    SiemensKeypadExpanderState *s = opaque;
-    bool is_reset_released = level != 0;
+static const PowerInputSpec siemens_keypad_expander_vcc = {
+    .name = "VCC",
+};
 
-    if (is_reset_released == s->is_reset_released)
+static void siemens_keypad_expander_update_running(SiemensKeypadExpanderState *s) {
+    bool is_running = s->is_reset_released && power_input_is_on(&s->vcc);
+
+    if (is_running == s->is_running)
         return;
-    s->is_reset_released = is_reset_released;
+    s->is_running = is_running;
     siemens_keypad_expander_clear(s);
-    if (is_reset_released) {
+    if (is_running) {
         siemens_keypad_expander_start(s);
     } else {
         siemens_keypad_expander_drive_columns(s, 0);
     }
+}
+
+static void siemens_keypad_expander_handle_vcc(PowerInput *input) {
+    siemens_keypad_expander_update_running(SIEMENS_KEYPAD_EXPANDER(input->dev));
+}
+
+static void siemens_keypad_expander_handle_px_reset(void *opaque, int _n, int level) {
+    SiemensKeypadExpanderState *s = opaque;
+
+    s->is_reset_released = level != 0;
+    siemens_keypad_expander_update_running(s);
 }
 
 static void siemens_keypad_expander_start_read(SiemensKeypadExpanderState *s) {
@@ -180,6 +197,8 @@ static void siemens_keypad_expander_start_read(SiemensKeypadExpanderState *s) {
 static int siemens_keypad_expander_event(I2CTarget *target, enum i2c_event event) {
     SiemensKeypadExpanderState *s = SIEMENS_KEYPAD_EXPANDER(OBJECT(target));
 
+    if (!power_input_is_on(&s->vcc))
+        return -1;
     switch (event) {
         case I2C_START_SEND:
         case I2C_START_SEND_ASYNC:
@@ -223,7 +242,7 @@ static void siemens_keypad_expander_reset(DeviceState *dev) {
     s->read_index = 0;
     s->write_index = 0;
     siemens_keypad_expander_clear(s);
-    if (s->is_reset_released)
+    if (s->is_running)
         siemens_keypad_expander_start(s);
 }
 
@@ -247,6 +266,7 @@ static void siemens_keypad_expander_init(Object *obj) {
 
     s->high_inputs = SIEMENS_KEYPAD_EXPANDER_ALL_LINES;
     s->is_reset_released = true;
+    power_input_init(&s->vcc, dev, &siemens_keypad_expander_vcc, siemens_keypad_expander_handle_vcc);
     for (uint32_t i = 0; i < SIEMENS_KEYPAD_EXPANDER_LINES; i++) {
         g_autofree char *in_name = g_strdup_printf("PX_IN%u", i);
         g_autofree char *out_name = g_strdup_printf("PX_OUT%u", i);

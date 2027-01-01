@@ -10,12 +10,14 @@
 #define TYPE_IFX_AFC    "ifx-afc"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxAfc, IFX_AFC)
 
+#define AFC_ID_BASE 0xF004C000
+
 struct IfxAfc {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
     IfxClc clc;
-    uint32_t revision;
+    uint32_t module_id;
     uint32_t afcval;
 };
 
@@ -29,7 +31,7 @@ static uint64_t afc_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case AFC_ID:
-            value = 0xF004C000 | p->revision;
+            value = p->module_id;
             break;
 
         case AFC_AFCVAL:
@@ -89,12 +91,13 @@ static void afc_reset(DeviceState *dev) {
 
 static void afc_realize(DeviceState *dev, Error **errp) {
     IfxAfc *p = IFX_AFC(dev);
+    g_assert((p->module_id & ~MOD_ID_REV) == AFC_ID_BASE);
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_afc_debug_regs);
     ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 }
 
 static const Property afc_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxAfc, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxAfc, module_id, AFC_ID_BASE),
 };
 
 static void afc_class_init(ObjectClass *klass, const void *data) {

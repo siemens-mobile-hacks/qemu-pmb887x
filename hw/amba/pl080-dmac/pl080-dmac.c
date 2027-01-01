@@ -59,7 +59,6 @@ struct Pl080Dmac {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    uint32_t revision;
     uint32_t peripheral_id;
 
     Clock *clock;
@@ -1577,7 +1576,6 @@ static void dmac_reset(DeviceState *dev) {
 }
 
 static const Property dmac_properties[] = {
-    DEFINE_PROP_UINT32("revision", Pl080Dmac, revision, 0),
     DEFINE_PROP_UINT32("peripheral-id", Pl080Dmac, peripheral_id, 0),
     DEFINE_PROP_LINK("downstream", Pl080Dmac, downstream, TYPE_MEMORY_REGION, MemoryRegion *),
 };

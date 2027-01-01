@@ -10,32 +10,9 @@
 #include "system/system.h"
 #include "hw/gsm/gsm-bts.h"
 
-#define GSM_CONTROL_MULTIFRAME_FRAMES 51U
-#define GSM_TRAFFIC_MULTIFRAME_FRAMES 26U
 #define GSM_STARTING_TIME_T1_MODULUS 32
 #define GSM_STARTING_TIME_T1_SHIFT 11
 #define GSM_STARTING_TIME_T3_SHIFT 5
-
-#define GSM_SCH_DATA_BITS 25U
-#define GSM_SCH_PARITY_BITS 10U
-#define GSM_SCH_UNCODED_BITS (GSM_SCH_DATA_BITS + GSM_SCH_PARITY_BITS)
-#define GSM_SCH_CONV_TAIL_BITS 4U
-#define GSM_SCH_CODED_HALF_BITS (GSM_SCH_UNCODED_BITS + GSM_SCH_CONV_TAIL_BITS)
-#define GSM_SCH_CONV_TAP_D1 1
-#define GSM_SCH_CONV_TAP_D3 3
-#define GSM_SCH_CONV_TAP_D4 4
-#define GSM_BURST_TAIL_BITS 3U
-#define GSM_SCH_DATA_FIRST_START GSM_BURST_TAIL_BITS
-#define GSM_SCH_TRAINING_START 42U
-#define GSM_SCH_DATA_SECOND_START 106U
-#define GSM_SCH_TAIL_START (GSM_BURST_BITS - GSM_BURST_TAIL_BITS)
-#define GSM_SCH_CRC_MASK 0x03FFU
-#define GSM_SCH_CRC_POLYNOMIAL 0x0175U
-#define GSM_SCH_FCCH_PERIOD 10U
-#define GSM_SCH_BSIC_SHIFT 2
-#define GSM_SCH_T3_PRIME_HIGH_SHIFT 16
-#define GSM_SCH_T2_SHIFT 18
-#define GSM_SCH_T3_PRIME_LOW_SHIFT 24
 
 #define GSM_TS0_FIRST_BLOCK 2U
 #define GSM_TS0_BCCH_START 2U
@@ -45,6 +22,8 @@
 #define GSM_TS0_SDCCH0_START 22U
 #define GSM_TS0_SACCH0_START 42U
 #define GSM_TS0_UPLINK_SDCCH0_START 37U
+#define GSM_SDCCH8_SACCH0_START 32U
+#define GSM_SDCCH8_UPLINK_SDCCH0_START 15U
 #define GSM_BCCH_TYPES 8U
 
 #define GSMTAP_PORT 4729
@@ -67,8 +46,12 @@
 #define GSM48_MT_RR_SYSINFO_6 0x1E
 #define GSM48_MT_RR_PAGING_REQUEST_1 0x21
 #define GSM48_MT_RR_IMMEDIATE_ASSIGNMENT 0x3F
+#define GSM48_MT_RR_IMMEDIATE_ASSIGNMENT_REJECT 0x3A
+#define GSM_BTS_REJECT_ENTRIES 4
+#define GSM_BTS_T3122_S 1
 #define GSM48_MT_MM_IMSI_DETACH_INDICATION 0x01
 #define GSM48_MT_MM_LOCATION_UPDATING_ACCEPT 0x02
+#define GSM48_MT_MM_LOCATION_UPDATING_REJECT 0x04
 #define GSM48_MT_MM_LOCATION_UPDATING_REQUEST 0x08
 #define GSM48_MT_MM_CM_SERVICE_REJECT 0x22
 #define GSM48_MT_MM_CM_SERVICE_REQUEST 0x24
@@ -79,6 +62,7 @@
 #define GSM48_MOBILE_IDENTITY_NONE 0xF0
 #define GSM48_MOBILE_IDENTITY_NONE_BYTES 1
 #define GSM48_CHANNEL_SDCCH4_SUBCHANNEL0 0x20
+#define GSM48_CHANNEL_SDCCH8_SUBCHANNEL0 0x40
 #define GSM48_CHANNEL_TSC_SHIFT 5
 #define GSM48_CHANNEL_ARFCN_HIGH_SHIFT 8
 #define GSM48_CHANNEL_LIST_BYTES 16
@@ -105,6 +89,7 @@
 #define GSM48_BS_AG_BLKS_RES 1
 #define GSM48_BS_AG_BLKS_RES_SHIFT 3
 #define GSM48_CCCH_CONF_COMBINED 1
+#define GSM48_CCCH_CONF_TIMESLOTS_SHIFT 1
 #define GSM48_BS_PA_MFRMS_2 0
 #define GSM48_T3212_NO_PERIODIC_UPDATE 0
 #define GSM48_DTX_NOT_USED 2
@@ -119,9 +104,10 @@
 #define GSM48_NCC_PERMITTED_ALL 0xFF
 
 #define GSM_BTS_RA_COLOUR 0
-#define GSM_BTS_RAC 0
 #define GSM_BTS_LAC 1
 #define GSM_BTS_DEFAULT_ARFCN 512
+#define GSM_BTS_DEFAULT_PLMN "00101"
+#define GSM_BTS_PLMN_DIGITS_MAX 6
 #define GSM_BTS_CELL_IDENTITY 0
 #define GSM_BTS_CELL_OPTIONS ((GSM48_DTX_NOT_USED << GSM48_DTX_SHIFT) | GSM48_RADIO_LINK_TIMEOUT_64)
 #define SI3_ABSENT_FIELDS_BEFORE_GPRS 5
@@ -199,7 +185,7 @@
 #define SACCH_MS_POWER_LEVEL 5
 #define SACCH_TIMING_ADVANCE 0
 
-typedef enum GSMBtsTs0Channel GSMBtsTs0Channel;
+typedef enum GSMBtsControlChannel GSMBtsControlChannel;
 typedef struct GSMTapHeader GSMTapHeader;
 typedef struct GSMSystemInformationHeader GSMSystemInformationHeader;
 typedef struct GSMSystemInformation1 GSMSystemInformation1;
@@ -208,20 +194,21 @@ typedef struct GSMSystemInformation3 GSMSystemInformation3;
 typedef struct GSMSystemInformation4 GSMSystemInformation4;
 typedef struct GSMSystemInformation13 GSMSystemInformation13;
 typedef struct GSMPagingRequest1 GSMPagingRequest1;
+typedef struct GSMRejectedRequest GSMRejectedRequest;
+typedef struct GSMImmediateAssignmentReject GSMImmediateAssignmentReject;
 typedef struct GSMLapdmHeader GSMLapdmHeader;
 typedef struct GSMSacchHeader GSMSacchHeader;
 typedef struct GSMSacchSystemInformation5 GSMSacchSystemInformation5;
 typedef struct GSMSacchSystemInformation6 GSMSacchSystemInformation6;
-typedef struct GSMSchField GSMSchField;
 
-enum GSMBtsTs0Channel {
-    GSM_BTS_TS0_FCCH,
-    GSM_BTS_TS0_SCH,
-    GSM_BTS_TS0_BCCH,
-    GSM_BTS_TS0_CCCH,
-    GSM_BTS_TS0_SDCCH,
-    GSM_BTS_TS0_SACCH,
-    GSM_BTS_TS0_OTHER,
+enum GSMBtsControlChannel {
+    GSM_BTS_CONTROL_FCCH,
+    GSM_BTS_CONTROL_SCH,
+    GSM_BTS_CONTROL_BCCH,
+    GSM_BTS_CONTROL_CCCH,
+    GSM_BTS_CONTROL_SDCCH,
+    GSM_BTS_CONTROL_SACCH,
+    GSM_BTS_CONTROL_OTHER,
 };
 
 struct QEMU_PACKED GSMTapHeader {
@@ -291,6 +278,22 @@ struct QEMU_PACKED GSMPagingRequest1 {
     uint8_t rest_octets[17];
 };
 
+/* 44.018 9.1.20: a Request Reference and its Wait Indication. */
+struct QEMU_PACKED GSMRejectedRequest {
+    uint8_t request_reference_ra;
+    uint8_t request_reference_time[2];
+    uint8_t wait_indication;
+};
+
+struct QEMU_PACKED GSMImmediateAssignmentReject {
+    uint8_t l2_pseudo_length;
+    uint8_t protocol_discriminator;
+    uint8_t message_type;
+    uint8_t page_mode;
+    GSMRejectedRequest requests[GSM_BTS_REJECT_ENTRIES];
+    uint8_t rest_octets[3];
+};
+
 struct QEMU_PACKED GSMLapdmHeader {
     uint8_t address;
     uint8_t control;
@@ -319,12 +322,6 @@ struct QEMU_PACKED GSMSacchSystemInformation6 {
     uint8_t rest_octets[SI6_REST_OCTETS_BYTES];
 };
 
-struct GSMSchField {
-    uint32_t value_shift;
-    uint32_t bits;
-    uint32_t information_shift;
-};
-
 _Static_assert(sizeof(GSMTapHeader) == 16, "GSMTAP header layout");
 _Static_assert(sizeof(GSMSystemInformation1) == GSM_XCCH_BLOCK_BYTES, "SI1 layout");
 _Static_assert(sizeof(GSMSystemInformation2) == GSM_XCCH_BLOCK_BYTES, "SI2 layout");
@@ -332,10 +329,9 @@ _Static_assert(sizeof(GSMSystemInformation3) == GSM_XCCH_BLOCK_BYTES, "SI3 layou
 _Static_assert(sizeof(GSMSystemInformation4) == GSM_XCCH_BLOCK_BYTES, "SI4 layout");
 _Static_assert(sizeof(GSMSystemInformation13) == GSM_XCCH_BLOCK_BYTES, "SI13 layout");
 _Static_assert(sizeof(GSMPagingRequest1) == GSM_XCCH_BLOCK_BYTES, "Paging Request Type 1 layout");
+_Static_assert(sizeof(GSMImmediateAssignmentReject) == GSM_XCCH_BLOCK_BYTES, "Immediate Assignment Reject layout");
 _Static_assert(sizeof(GSMSacchHeader) + sizeof(GSMSacchSystemInformation5) <= GSM_XCCH_BLOCK_BYTES, "SI5 layout");
 
-static const uint8_t GSM_BTS_MCC[] = { 0, 0, 1 };
-static const uint8_t GSM_BTS_MNC[] = { 0, 1 };
 static const uint8_t GSM_BTS_RACH_CONTROL[] = {
     (GSM48_RACH_MAX_RETRANS_7 << GSM48_RACH_MAX_RETRANS_SHIFT) |
         (GSM48_RACH_TX_INTEGER_32_SLOTS << GSM48_RACH_TX_INTEGER_SHIFT) | GSM48_RACH_REESTABLISHMENT_NOT_ALLOWED,
@@ -344,7 +340,7 @@ static const uint8_t GSM_BTS_RACH_CONTROL[] = {
 };
 static const uint8_t GSM_BTS_CONTROL_CHANNELS[] = {
     (GSM48_MSCR_R99 << GSM48_MSCR_SHIFT) | (GSM48_ATT_IMSI_ATTACH << GSM48_ATT_SHIFT) |
-        (GSM48_BS_AG_BLKS_RES << GSM48_BS_AG_BLKS_RES_SHIFT) | GSM48_CCCH_CONF_COMBINED,
+        (GSM48_BS_AG_BLKS_RES << GSM48_BS_AG_BLKS_RES_SHIFT),
     GSM48_BS_PA_MFRMS_2,
     GSM48_T3212_NO_PERIODIC_UPDATE,
 };
@@ -353,38 +349,6 @@ static const uint8_t GSM_BTS_CELL_SELECTION[] = {
     (GSM48_NECI_SUPPORTED << GSM48_NECI_SHIFT) | GSM48_RXLEV_ACCESS_MIN,
 };
 static const uint8_t GSM_TS0_UPLINK_DEDICATED_BLOCKS[] = { 0, 6, 10, 37, 41, 47 };
-static const GSMSchField GSM_SCH_T1_FIELDS[] = {
-    { 9, 2, 0 },
-    { 1, 8, 8 },
-    { 0, 1, 23 },
-};
-static const char GSM_SCH_TRAINING_SEQUENCE[] =
-    "1011100101100010000001000000111100101101010001010111011000011011";
-
-void gsm_bit_writer_put(GSMBitWriter *writer, uint32_t value, uint32_t count) {
-    for (uint32_t i = count; i-- > 0;) {
-        size_t byte = writer->position / 8;
-        uint8_t mask = 0x80 >> (writer->position % 8);
-
-        if ((value >> i) & 1) {
-            writer->data[byte] |= mask;
-        } else {
-            writer->data[byte] &= ~mask;
-        }
-        writer->position++;
-    }
-}
-
-void gsm_bit_writer_put_lh(GSMBitWriter *writer, bool high) {
-    bool low = (GSM_MACBLOCK_PADDING >> (7 - (writer->position % 8))) & 1;
-
-    gsm_bit_writer_put(writer, high ? !low : low, 1);
-}
-
-void gsm_bit_writer_pad(GSMBitWriter *writer, size_t bytes) {
-    while (writer->position < bytes * 8)
-        gsm_bit_writer_put_lh(writer, false);
-}
 
 uint32_t gsm_bts_frame_number_add(uint32_t frame_number, uint32_t frames) {
     return (frame_number + frames) % GSM_HYPERFRAME_FRAMES;
@@ -399,11 +363,23 @@ uint16_t gsm_starting_time(uint32_t frame_number) {
     return (t1 << GSM_STARTING_TIME_T1_SHIFT) | (t3 << GSM_STARTING_TIME_T3_SHIFT) | t2;
 }
 
-void gsm_bts_encode_lai(uint8_t lai[GSM48_LAI_BYTES]) {
-    lai[0] = (GSM_BTS_MCC[1] << GSM48_BCD_HIGH_SHIFT) | GSM_BTS_MCC[0];
-    lai[1] = (GSM48_BCD_FILLER << GSM48_BCD_HIGH_SHIFT) | GSM_BTS_MCC[2];
-    lai[2] = (GSM_BTS_MNC[1] << GSM48_BCD_HIGH_SHIFT) | GSM_BTS_MNC[0];
+/* 3GPP TS 24.008 10.5.1.3: the MCC and MNC digits of @plmn and the LAC; a two-digit MNC fills its third digit. */
+static bool gsm_bts_encode_lai(const char *plmn, uint8_t lai[GSM48_LAI_BYTES]) {
+    size_t length = strlen(plmn);
+    uint8_t digits[GSM_BTS_PLMN_DIGITS_MAX];
+
+    if (length != GSM_BTS_PLMN_DIGITS_MAX - 1 && length != GSM_BTS_PLMN_DIGITS_MAX)
+        return false;
+    if (strspn(plmn, "0123456789") != length)
+        return false;
+    for (size_t i = 0; i < length; i++)
+        digits[i] = plmn[i] - '0';
+    uint8_t mnc3 = length == GSM_BTS_PLMN_DIGITS_MAX ? digits[5] : GSM48_BCD_FILLER;
+    lai[0] = (digits[1] << GSM48_BCD_HIGH_SHIFT) | digits[0];
+    lai[1] = (mnc3 << GSM48_BCD_HIGH_SHIFT) | digits[2];
+    lai[2] = (digits[4] << GSM48_BCD_HIGH_SHIFT) | digits[3];
     stw_be_p(&lai[3], GSM_BTS_LAC);
+    return true;
 }
 
 static uint8_t gsm_l2_pseudo_length(size_t length) {
@@ -459,15 +435,22 @@ static void gsm_bts_put_gprs_indicator(GSMBitWriter *writer) {
     gsm_bit_writer_put(writer, SI13_POSITION_BCCH_NORM, 1);
 }
 
-static void gsm_bts_encode_si3(const GSMBts *_bts, uint8_t block[GSM_XCCH_BLOCK_BYTES]) {
+/* 45.002 6.5.1: a single CCCH shares TS0 with SDCCH/4. */
+static bool gsm_bts_is_combined(const GSMBts *bts) {
+    return bts->ccch_timeslots == 1;
+}
+
+static void gsm_bts_encode_si3(const GSMBts *bts, uint8_t block[GSM_XCCH_BLOCK_BYTES]) {
     GSMSystemInformation3 *si = (GSMSystemInformation3 *) block;
     GSMBitWriter rest = { .data = si->rest_octets };
 
     memset(block, GSM_MACBLOCK_PADDING, GSM_XCCH_BLOCK_BYTES);
     gsm_bts_encode_header(&si->header, GSM48_MT_RR_SYSINFO_3, offsetof(GSMSystemInformation3, rest_octets));
     stw_be_p(&si->cell_identity, GSM_BTS_CELL_IDENTITY);
-    gsm_bts_encode_lai(si->lai);
+    memcpy(si->lai, bts->lai, GSM48_LAI_BYTES);
     memcpy(si->control_channels, GSM_BTS_CONTROL_CHANNELS, sizeof(si->control_channels));
+    si->control_channels[0] |= gsm_bts_is_combined(bts) ? GSM48_CCCH_CONF_COMBINED :
+        (bts->ccch_timeslots - 1) << GSM48_CCCH_CONF_TIMESLOTS_SHIFT;
     si->cell_options = GSM_BTS_CELL_OPTIONS;
     memcpy(si->cell_selection, GSM_BTS_CELL_SELECTION, sizeof(si->cell_selection));
     memcpy(si->rach_control, GSM_BTS_RACH_CONTROL, sizeof(si->rach_control));
@@ -478,13 +461,13 @@ static void gsm_bts_encode_si3(const GSMBts *_bts, uint8_t block[GSM_XCCH_BLOCK_
     gsm_bit_writer_put_lh(&rest, false);
 }
 
-static void gsm_bts_encode_si4(const GSMBts *_bts, uint8_t block[GSM_XCCH_BLOCK_BYTES]) {
+static void gsm_bts_encode_si4(const GSMBts *bts, uint8_t block[GSM_XCCH_BLOCK_BYTES]) {
     GSMSystemInformation4 *si = (GSMSystemInformation4 *) block;
     GSMBitWriter rest = { .data = si->rest_octets };
 
     memset(block, GSM_MACBLOCK_PADDING, GSM_XCCH_BLOCK_BYTES);
     gsm_bts_encode_header(&si->header, GSM48_MT_RR_SYSINFO_4, offsetof(GSMSystemInformation4, rest_octets));
-    gsm_bts_encode_lai(si->lai);
+    memcpy(si->lai, bts->lai, GSM48_LAI_BYTES);
     memcpy(si->cell_selection, GSM_BTS_CELL_SELECTION, sizeof(si->cell_selection));
     memcpy(si->rach_control, GSM_BTS_RACH_CONTROL, sizeof(si->rach_control));
 
@@ -559,20 +542,38 @@ void gsm_bts_encode_immediate_assignment(
     ia->mobile_allocation_length = 0;
 }
 
+/* 44.018 10.5.2.5: SDCCH/4 subchannel 0 on TS0, or SDCCH/8 subchannel 0 on its own timeslot. */
 static void gsm_bts_encode_sdcch_assignment(
+    const GSMBts *bts,
     uint8_t block[GSM_XCCH_BLOCK_BYTES],
-    uint16_t arfcn,
     uint8_t ra,
     uint32_t frame_number
 ) {
     const uint8_t channel_description[GSM_CHANNEL_DESCRIPTION_BYTES] = {
-        GSM48_CHANNEL_SDCCH4_SUBCHANNEL0,
-        (GSM_BTS_TSC << GSM48_CHANNEL_TSC_SHIFT) | (arfcn >> GSM48_CHANNEL_ARFCN_HIGH_SHIFT),
-        arfcn & 0xFF,
+        gsm_bts_is_combined(bts) ? GSM48_CHANNEL_SDCCH4_SUBCHANNEL0 :
+            GSM48_CHANNEL_SDCCH8_SUBCHANNEL0 | GSM_BTS_SDCCH8_TIMESLOT,
+        (GSM_BTS_TSC << GSM48_CHANNEL_TSC_SHIFT) | (bts->arfcn >> GSM48_CHANNEL_ARFCN_HIGH_SHIFT),
+        bts->arfcn & 0xFF,
     };
 
     gsm_bts_encode_immediate_assignment((GSMImmediateAssignment *) block, GSM48_MODE_DEDICATED,
         channel_description, ra, frame_number);
+}
+
+/* 44.018 9.1.20: Immediate Assignment Reject of the request, its reference in all four places. */
+static void gsm_bts_encode_assignment_reject(GSMImmediateAssignmentReject *reject, uint8_t ra, uint32_t frame_number) {
+    size_t rest_offset = offsetof(GSMImmediateAssignmentReject, rest_octets);
+
+    memset(reject, GSM_MACBLOCK_PADDING, sizeof(*reject));
+    reject->l2_pseudo_length = gsm_l2_pseudo_length(rest_offset - sizeof(reject->l2_pseudo_length));
+    reject->protocol_discriminator = GSM48_PD_RR;
+    reject->message_type = GSM48_MT_RR_IMMEDIATE_ASSIGNMENT_REJECT;
+    reject->page_mode = GSM48_PAGE_MODE_NORMAL;
+    for (size_t i = 0; i < GSM_BTS_REJECT_ENTRIES; i++) {
+        reject->requests[i].request_reference_ra = ra;
+        stw_be_p(reject->requests[i].request_reference_time, gsm_starting_time(frame_number));
+        reject->requests[i].wait_indication = GSM_BTS_T3122_S;
+    }
 }
 
 static void gsm_bts_encode_empty_paging(uint8_t block[GSM_XCCH_BLOCK_BYTES]) {
@@ -684,18 +685,26 @@ static void gsm_bts_release_channel(GSMBtsLapdm *lapdm) {
     lapdm->release = true;
 }
 
+/* 3GPP TS 24.008 9.2.13 and 9.2.14: a cell with a reject cause refuses every location update with it. */
+static void gsm_bts_handle_location_update(GSMBts *bts) {
+    if (bts->lu_reject_cause) {
+        uint8_t reject[] = { GSM48_PD_MM, GSM48_MT_MM_LOCATION_UPDATING_REJECT, bts->lu_reject_cause };
+        gsm_bts_lapdm_enqueue(&bts->lapdm, reject, sizeof(reject));
+    } else {
+        uint8_t accept[GSM48_L3_HEADER_BYTES + GSM48_LAI_BYTES] = {
+            GSM48_PD_MM, GSM48_MT_MM_LOCATION_UPDATING_ACCEPT
+        };
+        memcpy(&accept[GSM48_L3_HEADER_BYTES], bts->lai, GSM48_LAI_BYTES);
+        gsm_bts_lapdm_enqueue(&bts->lapdm, accept, sizeof(accept));
+    }
+    gsm_bts_release_channel(&bts->lapdm);
+}
+
 static void gsm_bts_handle_mm(GSMBtsLapdm *lapdm, const uint8_t *message) {
     switch (message[GSM48_MESSAGE_TYPE_OFFSET] & GSM48_MT_MASK) {
-        case GSM48_MT_MM_LOCATION_UPDATING_REQUEST: {
-            uint8_t accept[GSM48_L3_HEADER_BYTES + GSM48_LAI_BYTES] = {
-                GSM48_PD_MM, GSM48_MT_MM_LOCATION_UPDATING_ACCEPT
-            };
-
-            gsm_bts_encode_lai(&accept[GSM48_L3_HEADER_BYTES]);
-            gsm_bts_lapdm_enqueue(lapdm, accept, sizeof(accept));
-            gsm_bts_release_channel(lapdm);
+        case GSM48_MT_MM_LOCATION_UPDATING_REQUEST:
+            gsm_bts_handle_location_update(container_of(lapdm, GSMBts, lapdm));
             break;
-        }
         case GSM48_MT_MM_CM_SERVICE_REQUEST: {
             static const uint8_t reject[] = {
                 GSM48_PD_MM, GSM48_MT_MM_CM_SERVICE_REJECT, GSM48_MM_CAUSE_SERVICE_OPTION_NOT_SUPPORTED
@@ -863,7 +872,7 @@ static void gsm_bts_sacch_transmit(GSMBts *bts, uint8_t block[GSM_XCCH_BLOCK_BYT
         GSMBitWriter rest = { .data = si.rest_octets };
 
         stw_be_p(&si.cell_identity, GSM_BTS_CELL_IDENTITY);
-        gsm_bts_encode_lai(si.lai);
+        memcpy(si.lai, bts->lai, GSM48_LAI_BYTES);
         memset(si.rest_octets, GSM_MACBLOCK_PADDING, sizeof(si.rest_octets));
         for (size_t i = 0; i < SI6_ABSENT_FIELDS_BEFORE_BAND_INDICATOR; i++)
             gsm_bit_writer_put_lh(&rest, false);
@@ -880,140 +889,112 @@ static void gsm_bts_sacch_transmit(GSMBts *bts, uint8_t block[GSM_XCCH_BLOCK_BYT
     bts->sacch_si6 = !bts->sacch_si6;
 }
 
-static GSMBtsTs0Channel gsm_bts_ts0_downlink_channel(uint32_t frame_number, uint32_t *block_start) {
+/*
+ * 45.002 7 Table 3 and 6.4.1: the channel of a downlink burst on a CCCH timeslot. Only TS0 carries FCCH and SCH;
+ * in a combined cell its blocks after CCCH 2 are SDCCH/4 and SACCH/C4, otherwise every block after BCCH is CCCH.
+ */
+static GSMBtsControlChannel gsm_bts_ccch_downlink_channel(
+    const GSMBts *bts,
+    uint8_t timeslot,
+    uint32_t frame_number,
+    uint32_t *block_start
+) {
     uint32_t position = frame_number % GSM_CONTROL_MULTIFRAME_FRAMES;
     bool even_multiframe = ((frame_number / GSM_CONTROL_MULTIFRAME_FRAMES) % 2) == 0;
     uint32_t offset;
 
     if (position == GSM_CONTROL_MULTIFRAME_FRAMES - 1)
-        return GSM_BTS_TS0_OTHER;
+        return GSM_BTS_CONTROL_OTHER;
     if (position % GSM_SCH_FCCH_PERIOD == 0)
-        return GSM_BTS_TS0_FCCH;
+        return timeslot == 0 ? GSM_BTS_CONTROL_FCCH : GSM_BTS_CONTROL_OTHER;
     if (position % GSM_SCH_FCCH_PERIOD == 1)
-        return GSM_BTS_TS0_SCH;
+        return timeslot == 0 ? GSM_BTS_CONTROL_SCH : GSM_BTS_CONTROL_OTHER;
 
     offset = ((position % GSM_SCH_FCCH_PERIOD) - GSM_TS0_FIRST_BLOCK) % GSM_XCCH_BLOCK_BURSTS;
     *block_start = frame_number - offset;
+    if (position - offset == GSM_TS0_BCCH_START)
+        return GSM_BTS_CONTROL_BCCH;
+    if (!gsm_bts_is_combined(bts))
+        return GSM_BTS_CONTROL_CCCH;
     switch (position - offset) {
-        case GSM_TS0_BCCH_START:
-            return GSM_BTS_TS0_BCCH;
         case GSM_TS0_CCCH0_START:
         case GSM_TS0_CCCH1_START:
         case GSM_TS0_CCCH2_START:
-            return GSM_BTS_TS0_CCCH;
+            return GSM_BTS_CONTROL_CCCH;
         case GSM_TS0_SDCCH0_START:
-            return GSM_BTS_TS0_SDCCH;
+            return GSM_BTS_CONTROL_SDCCH;
         case GSM_TS0_SACCH0_START:
-            return even_multiframe ? GSM_BTS_TS0_SACCH : GSM_BTS_TS0_OTHER;
+            return even_multiframe ? GSM_BTS_CONTROL_SACCH : GSM_BTS_CONTROL_OTHER;
         default:
-            return GSM_BTS_TS0_OTHER;
+            return GSM_BTS_CONTROL_OTHER;
     }
 }
 
-static uint32_t gsm_frame_number_to_sch_information(uint32_t frame_number) {
-    uint32_t t1 = frame_number / (GSM_TRAFFIC_MULTIFRAME_FRAMES * GSM_CONTROL_MULTIFRAME_FRAMES);
-    uint32_t t2 = frame_number % GSM_TRAFFIC_MULTIFRAME_FRAMES;
-    uint32_t t3_prime = ((frame_number % GSM_CONTROL_MULTIFRAME_FRAMES) - 1) / GSM_SCH_FCCH_PERIOD;
-    uint32_t t3_prime_high = t3_prime >> 1;
-    uint32_t t3_prime_low = t3_prime & 1;
-    uint32_t information = (GSM_BTS_BSIC << GSM_SCH_BSIC_SHIFT) | (t3_prime_high << GSM_SCH_T3_PRIME_HIGH_SHIFT) |
-        (t2 << GSM_SCH_T2_SHIFT) | (t3_prime_low << GSM_SCH_T3_PRIME_LOW_SHIFT);
+/* 45.002 7 Table 3: SDCCH/8 subchannel 0 and its SACCH/C8, which comes in every second 51-multiframe. */
+static GSMBtsControlChannel gsm_bts_sdcch8_downlink_channel(uint32_t frame_number, uint32_t *block_start) {
+    uint32_t position = frame_number % GSM_CONTROL_MULTIFRAME_FRAMES;
+    bool even_multiframe = ((frame_number / GSM_CONTROL_MULTIFRAME_FRAMES) % 2) == 0;
 
-    for (size_t i = 0; i < ARRAY_SIZE(GSM_SCH_T1_FIELDS); i++) {
-        const GSMSchField *field = &GSM_SCH_T1_FIELDS[i];
-        uint32_t value = (t1 >> field->value_shift) & ((1U << field->bits) - 1);
-
-        information |= value << field->information_shift;
+    if (position < GSM_XCCH_BLOCK_BURSTS) {
+        *block_start = frame_number - position;
+        return GSM_BTS_CONTROL_SDCCH;
     }
-    return information;
-}
-
-static uint16_t gsm_sch_parity(uint32_t information) {
-    uint16_t remainder = 0;
-
-    for (size_t bit = 0; bit < GSM_SCH_DATA_BITS; bit++) {
-        bool input = (information >> bit) & 1;
-        bool feedback = ((remainder >> (GSM_SCH_PARITY_BITS - 1)) & 1) != input;
-
-        remainder = (remainder << 1) & GSM_SCH_CRC_MASK;
-        if (feedback)
-            remainder ^= GSM_SCH_CRC_POLYNOMIAL;
+    if (even_multiframe && position >= GSM_SDCCH8_SACCH0_START &&
+        position < GSM_SDCCH8_SACCH0_START + GSM_XCCH_BLOCK_BURSTS) {
+        *block_start = frame_number - (position - GSM_SDCCH8_SACCH0_START);
+        return GSM_BTS_CONTROL_SACCH;
     }
-    return remainder ^ GSM_SCH_CRC_MASK;
+    return GSM_BTS_CONTROL_OTHER;
 }
 
-static bool gsm_sch_uncoded_bit(uint32_t information, uint16_t parity, int bit) {
-    if (bit < 0 || bit >= (int) GSM_SCH_UNCODED_BITS)
-        return false;
-    if (bit < (int) GSM_SCH_DATA_BITS)
-        return (information >> bit) & 1;
-    return (parity >> (GSM_SCH_PARITY_BITS - 1 - (bit - GSM_SCH_DATA_BITS))) & 1;
-}
-
-static bool gsm_sch_encoded_bit(uint32_t information, uint16_t parity, size_t bit) {
-    int input = bit / 2;
-    bool value = gsm_sch_uncoded_bit(information, parity, input);
-
-    value ^= gsm_sch_uncoded_bit(information, parity, input - GSM_SCH_CONV_TAP_D3);
-    value ^= gsm_sch_uncoded_bit(information, parity, input - GSM_SCH_CONV_TAP_D4);
-    if (bit & 1)
-        value ^= gsm_sch_uncoded_bit(information, parity, input - GSM_SCH_CONV_TAP_D1);
-    return value;
-}
-
-static bool gsm_sch_burst_bit(uint32_t information, uint16_t parity, size_t symbol) {
-    if (symbol >= GSM_SCH_DATA_FIRST_START && symbol < GSM_SCH_TRAINING_START)
-        return gsm_sch_encoded_bit(information, parity, symbol - GSM_SCH_DATA_FIRST_START);
-    if (symbol >= GSM_SCH_TRAINING_START && symbol < GSM_SCH_DATA_SECOND_START)
-        return GSM_SCH_TRAINING_SEQUENCE[symbol - GSM_SCH_TRAINING_START] == '1';
-    if (symbol >= GSM_SCH_DATA_SECOND_START && symbol < GSM_SCH_TAIL_START)
-        return gsm_sch_encoded_bit(information, parity, symbol - GSM_SCH_DATA_SECOND_START + GSM_SCH_CODED_HALF_BITS);
-    return false;
-}
-
-static void gsm_bts_encode_sch(uint32_t frame_number, GSMBurst *burst) {
-    uint32_t information = gsm_frame_number_to_sch_information(frame_number);
-    uint16_t parity = gsm_sch_parity(information);
-
-    for (size_t symbol = 0; symbol < GSM_BURST_BITS; symbol++)
-        burst->bits[symbol] = gsm_sch_burst_bit(information, parity, symbol);
-}
-
-static uint8_t gsm_bts_ts0_transmit_block(
+/* The CCCH messages go out on the CCCH of the mobile, the one its last channel request came on. */
+static uint8_t gsm_bts_transmit_block(
     GSMBts *bts,
-    GSMBtsTs0Channel channel,
+    uint8_t timeslot,
+    GSMBtsControlChannel channel,
     uint32_t block_start,
     uint8_t block[GSM_XCCH_BLOCK_BYTES]
 ) {
+    uint8_t sdcch = gsm_bts_is_combined(bts) ? GSMTAP_CHANNEL_SDCCH4 : GSMTAP_CHANNEL_SDCCH8;
+
     switch (channel) {
-        case GSM_BTS_TS0_BCCH:
+        case GSM_BTS_CONTROL_BCCH:
             gsm_bts_encode_bcch(bts, block_start, block);
             return GSMTAP_CHANNEL_BCCH;
-        case GSM_BTS_TS0_CCCH:
-            gsm_bts_ccch_dequeue(bts, block_start, block);
+        case GSM_BTS_CONTROL_CCCH:
+            if (timeslot == bts->ccch_timeslot) {
+                gsm_bts_ccch_dequeue(bts, block_start, block);
+            } else {
+                gsm_bts_encode_empty_paging(block);
+            }
             return GSMTAP_CHANNEL_CCCH;
-        case GSM_BTS_TS0_SDCCH:
+        case GSM_BTS_CONTROL_SDCCH:
             gsm_bts_lapdm_transmit(&bts->lapdm, block);
-            return GSMTAP_CHANNEL_SDCCH4;
+            return sdcch;
         default:
             gsm_bts_sacch_transmit(bts, block);
-            return GSMTAP_CHANNEL_SDCCH4 | GSMTAP_CHANNEL_ACCH;
+            return sdcch | GSMTAP_CHANNEL_ACCH;
     }
 }
 
-static void gsm_bts_ts0_burst(GSMBts *bts, uint32_t frame_number, GSMBurst *burst) {
-    GSMBtsDownlinkBlock *cache = &bts->ts0_block;
-    uint32_t block_start = 0;
-    GSMBtsTs0Channel channel = gsm_bts_ts0_downlink_channel(frame_number, &block_start);
+static void gsm_bts_control_burst(
+    GSMBts *bts,
+    uint8_t timeslot,
+    GSMBtsControlChannel channel,
+    uint32_t block_start,
+    uint32_t frame_number,
+    GSMBurst *burst
+) {
+    GSMBtsDownlinkBlock *cache = &bts->downlink_blocks[timeslot];
 
     switch (channel) {
-        case GSM_BTS_TS0_FCCH:
+        case GSM_BTS_CONTROL_FCCH:
             memset(burst->bits, 0, sizeof(burst->bits));
             return;
-        case GSM_BTS_TS0_SCH:
-            gsm_bts_encode_sch(frame_number, burst);
+        case GSM_BTS_CONTROL_SCH:
+            gsm_sch_burst(burst, GSM_BTS_BSIC, frame_number);
             return;
-        case GSM_BTS_TS0_OTHER:
+        case GSM_BTS_CONTROL_OTHER:
             gsm_dummy_burst(burst);
             return;
         default:
@@ -1022,26 +1003,33 @@ static void gsm_bts_ts0_burst(GSMBts *bts, uint32_t frame_number, GSMBurst *burs
 
     if (!cache->valid || cache->frame_number != block_start) {
         uint8_t block[GSM_XCCH_BLOCK_BYTES];
-        uint8_t gsmtap_channel = gsm_bts_ts0_transmit_block(bts, channel, block_start, block);
+        uint8_t gsmtap_channel = gsm_bts_transmit_block(bts, timeslot, channel, block_start, block);
 
         gsm_xcch_encode(block, cache->data);
         cache->frame_number = block_start;
         cache->valid = true;
-        gsm_bts_gsmtap(bts, false, 0, block_start, gsmtap_channel, block, sizeof(block));
+        gsm_bts_gsmtap(bts, false, timeslot, block_start, gsmtap_channel, block, sizeof(block));
     }
     gsm_normal_burst(burst, GSM_BTS_TSC, cache->data[frame_number - block_start]);
 }
 
-static void gsm_bts_handle_rach(GSMBts *bts, uint8_t ra, uint32_t frame_number) {
+static void gsm_bts_handle_rach(GSMBts *bts, uint8_t timeslot, uint8_t ra, uint32_t frame_number) {
     uint8_t message[GSM_XCCH_BLOCK_BYTES];
 
-    gsm_bts_gsmtap(bts, true, 0, frame_number, GSMTAP_CHANNEL_RACH, &ra, sizeof(ra));
+    gsm_bts_gsmtap(bts, true, timeslot, frame_number, GSMTAP_CHANNEL_RACH, &ra, sizeof(ra));
+    bts->ccch_timeslot = timeslot;
     if (gsm_bts_gprs_handle_rach(bts, ra, frame_number))
         return;
+    if (bts->access_reject_count) {
+        bts->access_reject_count--;
+        gsm_bts_encode_assignment_reject((GSMImmediateAssignmentReject *) message, ra, frame_number);
+        gsm_bts_ccch_enqueue(bts, message);
+        return;
+    }
 
     memset(&bts->lapdm, 0, sizeof(bts->lapdm));
     bts->lapdm.active = true;
-    gsm_bts_encode_sdcch_assignment(message, bts->arfcn, ra, frame_number);
+    gsm_bts_encode_sdcch_assignment(bts, message, ra, frame_number);
     gsm_bts_ccch_enqueue(bts, message);
 }
 
@@ -1055,7 +1043,7 @@ static bool gsm_bts_ts0_uplink_is_rach(uint32_t position) {
     return true;
 }
 
-static void gsm_bts_ts0_uplink_rach(GSMBts *bts, uint32_t frame_number, const GSMUplinkBurst *burst) {
+static void gsm_bts_uplink_rach(GSMBts *bts, uint8_t timeslot, uint32_t frame_number, const GSMUplinkBurst *burst) {
     uint8_t coded[GSM_RACH_CODED_BITS];
     uint8_t ra;
     size_t start;
@@ -1065,11 +1053,12 @@ static void gsm_bts_ts0_uplink_rach(GSMBts *bts, uint32_t frame_number, const GS
 
     gsm_uplink_access_burst_data(burst, start, coded);
     if (gsm_rach_decode(coded, GSM_BTS_BSIC, &ra))
-        gsm_bts_handle_rach(bts, ra, frame_number);
+        gsm_bts_handle_rach(bts, timeslot, ra, frame_number);
 }
 
-static void gsm_bts_ts0_uplink_sdcch(
+static void gsm_bts_uplink_sdcch(
     GSMBts *bts,
+    uint8_t timeslot,
     uint32_t burst_index,
     uint32_t frame_number,
     const GSMUplinkBurst *burst
@@ -1092,20 +1081,40 @@ static void gsm_bts_ts0_uplink_sdcch(
     if (!gsm_xcch_decode(uplink->soft_bits, block))
         return;
 
-    gsm_bts_gsmtap(bts, true, 0, block_start, GSMTAP_CHANNEL_SDCCH4, block, sizeof(block));
+    gsm_bts_gsmtap(bts, true, timeslot, block_start,
+        gsm_bts_is_combined(bts) ? GSMTAP_CHANNEL_SDCCH4 : GSMTAP_CHANNEL_SDCCH8, block, sizeof(block));
     gsm_bts_lapdm_handle_frame(&bts->lapdm, block);
 }
 
-static void gsm_bts_ts0_uplink(GSMBts *bts, uint32_t frame_number, const GSMUplinkBurst *burst) {
+/* 45.002 7 Table 3: every uplink frame of a CCCH timeslot is RACH, except the SDCCH/4 blocks of a combined TS0. */
+static void gsm_bts_ccch_uplink(GSMBts *bts, uint8_t timeslot, uint32_t frame_number, const GSMUplinkBurst *burst) {
     uint32_t position = frame_number % GSM_CONTROL_MULTIFRAME_FRAMES;
     bool sdcch0 = position >= GSM_TS0_UPLINK_SDCCH0_START &&
         position < GSM_TS0_UPLINK_SDCCH0_START + GSM_XCCH_BLOCK_BURSTS;
 
-    if (gsm_bts_ts0_uplink_is_rach(position)) {
-        gsm_bts_ts0_uplink_rach(bts, frame_number, burst);
+    if (!gsm_bts_is_combined(bts) || gsm_bts_ts0_uplink_is_rach(position)) {
+        gsm_bts_uplink_rach(bts, timeslot, frame_number, burst);
     } else if (sdcch0) {
-        gsm_bts_ts0_uplink_sdcch(bts, position - GSM_TS0_UPLINK_SDCCH0_START, frame_number, burst);
+        gsm_bts_uplink_sdcch(bts, timeslot, position - GSM_TS0_UPLINK_SDCCH0_START, frame_number, burst);
     }
+}
+
+static void gsm_bts_sdcch8_uplink(GSMBts *bts, uint32_t frame_number, const GSMUplinkBurst *burst) {
+    uint32_t position = frame_number % GSM_CONTROL_MULTIFRAME_FRAMES;
+
+    if (position >= GSM_SDCCH8_UPLINK_SDCCH0_START &&
+        position < GSM_SDCCH8_UPLINK_SDCCH0_START + GSM_XCCH_BLOCK_BURSTS) {
+        gsm_bts_uplink_sdcch(bts, GSM_BTS_SDCCH8_TIMESLOT, position - GSM_SDCCH8_UPLINK_SDCCH0_START, frame_number,
+            burst);
+    }
+}
+
+static bool gsm_bts_is_ccch_timeslot(const GSMBts *bts, uint8_t timeslot) {
+    return timeslot % GSM_CCCH_TIMESLOT_SPACING == 0 && timeslot / GSM_CCCH_TIMESLOT_SPACING < bts->ccch_timeslots;
+}
+
+static bool gsm_bts_is_sdcch8_timeslot(const GSMBts *bts, uint8_t timeslot) {
+    return !gsm_bts_is_combined(bts) && timeslot == GSM_BTS_SDCCH8_TIMESLOT;
 }
 
 static bool gsm_bts_downlink_burst(
@@ -1116,12 +1125,18 @@ static bool gsm_bts_downlink_burst(
     GSMBurst *burst
 ) {
     GSMBts *bts = GSM_BTS(network);
+    GSMBtsControlChannel channel;
+    uint32_t block_start = 0;
 
     if (arfcn != bts->channel)
         return false;
 
-    if (timeslot == 0) {
-        gsm_bts_ts0_burst(bts, frame_number, burst);
+    if (gsm_bts_is_ccch_timeslot(bts, timeslot)) {
+        channel = gsm_bts_ccch_downlink_channel(bts, timeslot, frame_number, &block_start);
+        gsm_bts_control_burst(bts, timeslot, channel, block_start, frame_number, burst);
+    } else if (gsm_bts_is_sdcch8_timeslot(bts, timeslot)) {
+        channel = gsm_bts_sdcch8_downlink_channel(frame_number, &block_start);
+        gsm_bts_control_burst(bts, timeslot, channel, block_start, frame_number, burst);
     } else if (timeslot == GSM_BTS_PDCH_TIMESLOT) {
         gsm_bts_gprs_downlink_burst(bts, frame_number, burst);
     } else {
@@ -1142,8 +1157,10 @@ static void gsm_bts_uplink_burst(
     if (arfcn != bts->channel)
         return;
 
-    if (timeslot == 0) {
-        gsm_bts_ts0_uplink(bts, frame_number, burst);
+    if (gsm_bts_is_ccch_timeslot(bts, timeslot)) {
+        gsm_bts_ccch_uplink(bts, timeslot, frame_number, burst);
+    } else if (gsm_bts_is_sdcch8_timeslot(bts, timeslot)) {
+        gsm_bts_sdcch8_uplink(bts, frame_number, burst);
     } else if (timeslot == GSM_BTS_PDCH_TIMESLOT) {
         gsm_bts_gprs_uplink_burst(bts, frame_number, burst);
     }
@@ -1204,6 +1221,14 @@ static void gsm_bts_complete(UserCreatable *uc, Error **errp) {
         return;
     }
 
+    if (bts->ccch_timeslots < 1 || bts->ccch_timeslots > GSM_BTS_CCCH_TIMESLOTS_MAX) {
+        error_setg(errp, "gsm-bts: %u CCCH timeslots, not 1 to %u", bts->ccch_timeslots, GSM_BTS_CCCH_TIMESLOTS_MAX);
+        return;
+    }
+    if (!gsm_bts_encode_lai(bts->plmn, bts->lai)) {
+        error_setg(errp, "gsm-bts: PLMN '%s' is not an MCC and MNC of 5 or 6 digits", bts->plmn);
+        return;
+    }
     if (bts->gsmtap && !gsm_bts_open_gsmtap(bts, errp))
         return;
 
@@ -1223,6 +1248,17 @@ static void gsm_bts_set_netdev(Object *obj, const char *value, Error **_errp) {
 
     g_free(bts->netdev);
     bts->netdev = g_strdup(value);
+}
+
+static char *gsm_bts_get_plmn(Object *obj, Error **_errp) {
+    return g_strdup(GSM_BTS(obj)->plmn);
+}
+
+static void gsm_bts_set_plmn(Object *obj, const char *value, Error **_errp) {
+    GSMBts *bts = GSM_BTS(obj);
+
+    g_free(bts->plmn);
+    bts->plmn = g_strdup(value);
 }
 
 static char *gsm_bts_get_gsmtap(Object *obj, Error **_errp) {
@@ -1249,7 +1285,13 @@ static void gsm_bts_instance_init(Object *obj) {
 
     bts->gsmtap_fd = -1;
     bts->arfcn = GSM_BTS_DEFAULT_ARFCN;
+    bts->plmn = g_strdup(GSM_BTS_DEFAULT_PLMN);
+    bts->ccch_timeslots = 1;
     object_property_add_uint16_ptr(obj, "arfcn", &bts->arfcn, OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint8_ptr(obj, "lu-reject-cause", &bts->lu_reject_cause, OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint8_ptr(obj, "attach-reject-cause", &bts->attach_reject_cause, OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint8_ptr(obj, "access-reject-count", &bts->access_reject_count, OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint8_ptr(obj, "ccch-timeslots", &bts->ccch_timeslots, OBJ_PROP_FLAG_READWRITE);
 }
 
 static void gsm_bts_instance_finalize(Object *obj) {
@@ -1264,6 +1306,7 @@ static void gsm_bts_instance_finalize(Object *obj) {
         close(bts->gsmtap_fd);
     g_free(bts->netdev);
     g_free(bts->gsmtap);
+    g_free(bts->plmn);
 }
 
 static void gsm_bts_class_init(ObjectClass *klass, const void *_data) {
@@ -1275,6 +1318,7 @@ static void gsm_bts_class_init(ObjectClass *klass, const void *_data) {
     ucc->complete = gsm_bts_complete;
     object_class_property_add_str(klass, "netdev", gsm_bts_get_netdev, gsm_bts_set_netdev);
     object_class_property_add_str(klass, "gsmtap", gsm_bts_get_gsmtap, gsm_bts_set_gsmtap);
+    object_class_property_add_str(klass, "plmn", gsm_bts_get_plmn, gsm_bts_set_plmn);
     object_class_property_add_bool(klass, "pcs1900", gsm_bts_get_pcs1900, gsm_bts_set_pcs1900);
 }
 

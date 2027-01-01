@@ -33,6 +33,7 @@
 #include "exec/cpu-common.h"
 #include "exec/cpu-interrupt.h"
 #include "hw/core/clock.h"
+#include "hw/xtensa/device-cpu.h"
 #include "xtensa-isa.h"
 
 enum {
@@ -262,6 +263,8 @@ enum {
     EXC_MAX
 };
 
+const char *xtensa_exception_name(int excp);
+
 enum {
     ILLEGAL_INSTRUCTION_CAUSE = 0,
     SYSCALL_CAUSE,
@@ -347,6 +350,8 @@ typedef struct XtensaGdbRegmap {
 typedef struct XtensaCcompareTimer {
     CPUXtensaState *env;
     QEMUTimer *timer;
+    /* A core inside a device has this instead of @timer */
+    uint32_t start_cycle;
 } XtensaCcompareTimer;
 
 typedef struct XtensaMemory {
@@ -424,6 +429,9 @@ typedef struct XtensaOpcodeTranslators {
 extern const XtensaOpcodeTranslators xtensa_core_opcodes;
 extern const XtensaOpcodeTranslators xtensa_fpu2000_opcodes;
 extern const XtensaOpcodeTranslators xtensa_fpu_opcodes;
+extern const XtensaOpcodeTranslators xtensa_t1050_opcodes;
+bool xtensa_t1050_translate_insn(CPUXtensaState *env, DisasContext *dc,
+                                 uint32_t code);
 
 typedef struct XtensaConfig {
     const char *name;
@@ -474,6 +482,20 @@ typedef struct XtensaConfig {
     xtensa_isa isa;
     XtensaOpcodeOps **opcode_ops;
     const XtensaOpcodeTranslators **opcode_translators;
+    /* Translates a code that @isa does not know, returns false for others */
+    bool (*translate_insn)(CPUXtensaState *env, DisasContext *dc,
+                           uint32_t code);
+    /* Maps the other codes of the core to those of @isa or to an illegal one */
+    uint32_t (*normalize_insn)(uint32_t code);
+    /* Cycles of a taken branch beyond the first one, see CF_COUNT_CYCLES */
+    unsigned taken_branch_cycles;
+    /* DBREAK compares only the first byte of an access */
+    bool dbreak_matches_access_start;
+    /* Completes DEBUGCAUSE of a debug exception that was raised for @cause */
+    uint32_t (*get_debug_cause)(CPUXtensaState *env, uint32_t pc,
+                                uint32_t cause);
+    /* Sets the special registers that a reset of the core changes */
+    void (*reset)(CPUXtensaState *env);
     xtensa_regfile a_regfile;
     void ***regfile;
 
@@ -481,6 +503,9 @@ typedef struct XtensaConfig {
 
     xtensa_tlb itlb;
     xtensa_tlb dtlb;
+
+    /* Region protection attributes that allow no access, one bit for each */
+    uint16_t reserved_region_attributes;
 
     uint32_t mpu_align;
     unsigned n_mpu_fg_segments;
@@ -522,6 +547,9 @@ struct CPUArchState {
     uint32_t windowbase_next;
     uint32_t exclusive_addr;
     uint32_t exclusive_val;
+    /* HiFi: next step of a tree walk, offset from a code to its symbol */
+    uint32_t hifi_tree_offset;
+    uint32_t hifi_symbol_offset;
 
 #ifndef CONFIG_USER_ONLY
     xtensa_tlb_entry itlb[7][MAX_TLB_WAY_SIZE];
@@ -546,6 +574,8 @@ struct CPUArchState {
 
     /* Watchpoints for DBREAK registers */
     struct CPUWatchpoint *cpu_watchpoint[MAX_NDBREAK];
+    /* Of the access that is checked for watchpoints */
+    uint32_t access_address;
     /* Breakpoints for IBREAK registers */
     struct CPUBreakpoint *cpu_breakpoint[MAX_NIBREAK];
 };
@@ -561,6 +591,10 @@ struct ArchCPU {
 
     CPUXtensaState env;
     Clock *clock;
+
+    /* See xtensa_device_cpu_setup() */
+    const XtensaDeviceCPUOps *device_ops;
+    void *device_opaque;
 };
 
 /**
@@ -592,6 +626,8 @@ void xtensa_cpu_do_transaction_failed(CPUState *cs, hwaddr physaddr, vaddr addr,
                                       MemTxResult response, uintptr_t retaddr);
 hwaddr xtensa_cpu_get_phys_addr_debug(CPUState *cpu, vaddr addr);
 bool xtensa_debug_check_breakpoint(CPUState *cs);
+vaddr xtensa_adjust_watchpoint_address(CPUState *cs, vaddr addr, int len);
+bool xtensa_debug_check_watchpoint(CPUState *cs, CPUWatchpoint *wp);
 #endif
 void xtensa_cpu_dump_state(CPUState *cpu, FILE *f, int flags);
 void xtensa_count_regs(const XtensaConfig *config,
@@ -708,7 +744,7 @@ void xtensa_set_abi_call0(void);
 bool xtensa_abi_call0(void);
 #endif
 
-static inline uint32_t xtensa_replicate_windowstart(CPUXtensaState *env)
+static inline uint32_t xtensa_replicate_windowstart(const CPUXtensaState *env)
 {
     return env->sregs[WINDOW_START] |
         (env->sregs[WINDOW_START] << env->config->nareg / 4);

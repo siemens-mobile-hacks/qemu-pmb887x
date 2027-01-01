@@ -93,16 +93,28 @@
 #define RTC_ISNRC                   0x28
 #define RTC_ISNRC_T14               (1 << 0)             // Clear T14 Interrupt Request Flag
 #define RTC_ISNRC_T14_SHIFT         0
+#define RTC_ISNRC_T14_SET           (1 << 1)             // Set T14 Interrupt Request Flag
+#define RTC_ISNRC_T14_SET_SHIFT     1
 #define RTC_ISNRC_RTC0              (1 << 2)             // Clear RTC0 Interrupt Request Flag
 #define RTC_ISNRC_RTC0_SHIFT        2
+#define RTC_ISNRC_RTC0_SET          (1 << 3)             // Set RTC0 Interrupt Request Flag
+#define RTC_ISNRC_RTC0_SET_SHIFT    3
 #define RTC_ISNRC_RTC1              (1 << 4)             // Clear RTC1 Interrupt Request Flag
 #define RTC_ISNRC_RTC1_SHIFT        4
+#define RTC_ISNRC_RTC1_SET          (1 << 5)             // Set RTC1 Interrupt Request Flag
+#define RTC_ISNRC_RTC1_SET_SHIFT    5
 #define RTC_ISNRC_RTC2              (1 << 6)             // Clear RTC2 Interrupt Request Flag
 #define RTC_ISNRC_RTC2_SHIFT        6
+#define RTC_ISNRC_RTC2_SET          (1 << 7)             // Set RTC2 Interrupt Request Flag
+#define RTC_ISNRC_RTC2_SET_SHIFT    7
 #define RTC_ISNRC_RTC3              (1 << 8)             // Clear RTC3 Interrupt Request Flag
 #define RTC_ISNRC_RTC3_SHIFT        8
+#define RTC_ISNRC_RTC3_SET          (1 << 9)             // Set RTC3 Interrupt Request Flag
+#define RTC_ISNRC_RTC3_SET_SHIFT    9
 #define RTC_ISNRC_ALARM             (1 << 10)            // Clear Alarm Interrupt Request Flag
 #define RTC_ISNRC_ALARM_SHIFT       10
+#define RTC_ISNRC_ALARM_SET         (1 << 11)            // Set Alarm Interrupt Request Flag
+#define RTC_ISNRC_ALARM_SET_SHIFT   11
 
 /* RTC Alarm Register */
 #define RTC_ALARM                   0x2C

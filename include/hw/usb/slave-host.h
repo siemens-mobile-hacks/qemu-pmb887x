@@ -49,6 +49,7 @@ typedef struct USBSlavePipe USBSlavePipe;
 struct USBSlavePipe {
     GQueue queue;
     uint8_t max_packet;
+    uint8_t interface;
     bool data1;
     int64_t interval_ns;
     int64_t ready_ns;

@@ -4,10 +4,12 @@
 
 #include "qemu/bitops.h"
 #include "qemu/module.h"
+#include "qemu/timer.h"
 
 #include "system/debug-channel.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
+#include "hw/power/power-pin.h"
 #include "hw/ssi/three-wire-serial.h"
 #include "hw/gsm/gsm-air.h"
 #include "regs.h"
@@ -38,6 +40,8 @@ struct Bright6plaState {
     ThreeWireSerialTargetPort serial_port;
     IQSourcePort iq_port;
     GSMAir air;
+    PowerInput vccvcxo;
+    PowerInput vcclna;
     uint32_t frequency;
     int32_t amplitude;
     uint32_t shift_register;
@@ -48,7 +52,7 @@ struct Bright6plaState {
 };
 
 static void bright_6pla_update_air(Bright6plaState *p, int64_t timestamp) {
-    if (p->frequency == 0) {
+    if (p->frequency == 0 || !power_input_is_on(&p->vccvcxo) || !power_input_is_on(&p->vcclna)) {
         gsm_air_tune(&p->air, GSM_AIR_PATH_OFF, 0, 0, timestamp);
     } else if (p->transmitting) {
         gsm_air_tune(&p->air, GSM_AIR_PATH_TRANSMIT, p->frequency, 0, timestamp);
@@ -110,6 +114,9 @@ static void bright_6pla_write_telegram(Bright6plaState *p, uint32_t telegram, ui
 static void bright_6pla_set_strobe(ThreeWireSerialTarget *target, bool asserted, int64_t timestamp) {
     Bright6plaState *p = BRIGHT_6PLA(target);
 
+    if (!power_input_is_on(&p->vcclna))
+        return;
+
     if (asserted) {
         p->shift_register = 0;
         p->shift_bits = 0;
@@ -152,9 +159,7 @@ static void bright_6pla_transmit_until(IQSource *source, int64_t timestamp) {
     gsm_air_transmit_until(&BRIGHT_6PLA(source)->air, timestamp);
 }
 
-static void bright_6pla_reset(DeviceState *device) {
-    Bright6plaState *p = BRIGHT_6PLA(device);
-
+static void bright_6pla_clear_registers(Bright6plaState *p) {
     p->frequency = 0;
     p->amplitude = 0;
     p->shift_register = 0;
@@ -162,7 +167,33 @@ static void bright_6pla_reset(DeviceState *device) {
     p->strobe_asserted = false;
     p->shift_overflow = false;
     p->transmitting = false;
+}
+
+static void bright_6pla_reset(DeviceState *device) {
+    Bright6plaState *p = BRIGHT_6PLA(device);
+
+    bright_6pla_clear_registers(p);
     gsm_air_reset(&p->air);
+}
+
+/* No data sheet is public. The minima only separate a regulator that is on from one that is off. */
+static const PowerInputSpec bright_6pla_vccvcxo = {
+    .name = "VCCVCXO",
+    .min_mv = 1620,
+};
+
+/* The pins of the logic are on the same net as VCCLNA. */
+static const PowerInputSpec bright_6pla_vcclna = {
+    .name = "VCCLNA",
+    .min_mv = 1620,
+};
+
+static void bright_6pla_handle_supply(PowerInput *input) {
+    Bright6plaState *p = BRIGHT_6PLA(input->dev);
+
+    if (!power_input_is_on(&p->vcclna))
+        bright_6pla_clear_registers(p);
+    bright_6pla_update_air(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 }
 
 static void bright_6pla_init(Object *obj) {
@@ -171,7 +202,10 @@ static void bright_6pla_init(Object *obj) {
     three_wire_serial_target_port_init(&p->serial_port, DEVICE(obj), "RFSSC", THREE_WIRE_SERIAL_TARGET(obj));
     three_wire_serial_target_port_add_pins(&p->serial_port, "CLK", "SDATA", "LE");
     iq_source_port_init(&p->iq_port, DEVICE(obj), "IQ_TX", IQ_SOURCE(obj));
+    iq_source_port_add_pins(&p->iq_port, "IOUT_IIN", "IOUTB_IINB", "QOUT_QIN", "QOUTB_QINB");
     gsm_air_init_uplink(&p->air);
+    power_input_init(&p->vccvcxo, DEVICE(obj), &bright_6pla_vccvcxo, bright_6pla_handle_supply);
+    power_input_init(&p->vcclna, DEVICE(obj), &bright_6pla_vcclna, bright_6pla_handle_supply);
 }
 
 static void bright_6pla_finalize(Object *obj) {

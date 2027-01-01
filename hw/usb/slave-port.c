@@ -2,6 +2,7 @@
 #include "qemu/osdep.h"
 #include "hw/core/bus-port.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/power/power-pin.h"
 #include "hw/usb/slave.h"
 #include "hw/usb/slave-host.h"
 #include "qapi/error.h"
@@ -22,14 +23,16 @@ struct USBSlaveBus {
     USBSlaveLink link;
 };
 
+#define USB_SLAVE_PORT_VBUS_MV 5000
+#define USB_SLAVE_PORT_VBUS_OHMS 0.1
+
 struct USBSlavePort {
     DeviceState parent_obj;
     QDevBusPort device;
     USBSlaveHost *host;
-    bool power;
+    PowerInput power;
     bool pullup;
-    bool vbus;
-    BusState *reachable_bus;
+    PowerOutput vbus;
     qemu_irq dplus;
     qemu_irq dminus;
 };
@@ -44,7 +47,7 @@ USBSlaveBus *usb_slave_bus_init(DeviceState *parent, const char *name, const USB
 static void usb_slave_bus_update(USBSlaveBus *bus) {
     USBSlavePort *port = bus->port;
     USBSlaveLink link = bus->enabled ? USB_SLAVE_DISCONNECTED : USB_SLAVE_DISABLED;
-    if (bus->enabled && port && port->host && port->power && port->pullup)
+    if (bus->enabled && port && port->host && power_input_is_on(&port->power) && port->pullup)
         link = USB_SLAVE_ATTACHED;
     if (link == bus->link)
         return;
@@ -99,10 +102,15 @@ static void usb_slave_port_update(USBSlavePort *port) {
         usb_slave_bus_update(USB_SLAVE_BUS(port->device.bus));
 }
 
-static void usb_slave_port_set_power(void *opaque, int _id, int level) {
-    USBSlavePort *port = opaque;
-    port->power = level;
-    usb_slave_port_update(port);
+/* USB 2.0 specification, section 7.1.5: the voltage of the D+ pull-up. */
+static const PowerInputSpec usb_slave_port_power = {
+    .name = "POWER",
+    .min_mv = 3000,
+    .max_mv = 3600,
+};
+
+static void usb_slave_port_handle_power(PowerInput *input) {
+    usb_slave_port_update(container_of(input, USBSlavePort, power));
 }
 
 static void usb_slave_port_set_pullup(void *opaque, int _id, int level) {
@@ -122,37 +130,14 @@ const PinProtocol usb_pin_protocol = {
     .roles_count = USB_PINS,
 };
 
-static void usb_slave_port_update_cable(USBSlavePort *port) {
-    BusState *bus = port->vbus ? port->reachable_bus : NULL;
-
-    if (port->device.bus != bus)
-        qdev_bus_port_bind(DEVICE(port), "DEVICE", bus, &error_abort);
-}
-
-static void usb_slave_port_link(DeviceState *dev, BusState *bus, unsigned _flow) {
-    USBSlavePort *port = USB_SLAVE_PORT(dev);
-
-    port->reachable_bus = bus;
-    usb_slave_port_update_cable(port);
-}
-
-static void usb_slave_port_set_vbus(void *opaque, int _id, int level) {
-    USBSlavePort *port = opaque;
-
-    port->vbus = level;
-    if (DEVICE(port)->realized)
-        usb_slave_port_update_cable(port);
-}
-
 static void usb_slave_port_handle_data(void *_opaque, int _id, int _level) {
 }
 
 static void usb_slave_port_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
     USBSlavePort *port = USB_SLAVE_PORT(obj);
-    port->power = true;
     port->pullup = true;
-    qdev_init_gpio_in_named(dev, usb_slave_port_set_power, "POWER", 1);
+    power_input_init(&port->power, dev, &usb_slave_port_power, usb_slave_port_handle_power);
     qdev_init_gpio_in_named(dev, usb_slave_port_set_pullup, "PULLUP", 1);
     qdev_init_bus_port(dev, &port->device, "DEVICE", TYPE_USB_SLAVE_BUS, usb_slave_port_create_endpoint);
 
@@ -160,13 +145,13 @@ static void usb_slave_port_init(Object *obj) {
         [USB_PIN_PORT_DPLUS] = "DPLUS",
         [USB_PIN_PORT_DMINUS] = "DMINUS",
     };
-    port->vbus = true;
-    qdev_init_gpio_in_named(dev, usb_slave_port_set_vbus, "VBUS", 1);
+    power_output_init(&port->vbus, dev, "VBUS", USB_SLAVE_PORT_VBUS_OHMS);
+    power_output_set(&port->vbus, USB_SLAVE_PORT_VBUS_MV);
     qdev_init_gpio_in_named(dev, usb_slave_port_handle_data, "DPLUS", 1);
     qdev_init_gpio_in_named(dev, usb_slave_port_handle_data, "DMINUS", 1);
     qdev_init_gpio_out_named(dev, &port->dplus, "DPLUS", 1);
     qdev_init_gpio_out_named(dev, &port->dminus, "DMINUS", 1);
-    pin_group_add_port_link(dev, "DEVICE", &usb_pin_protocol, lines, "DEVICE", usb_slave_port_link);
+    pin_group_add_port(dev, "DEVICE", &usb_pin_protocol, lines, "DEVICE");
 }
 
 static const Property usb_slave_port_properties[] = {

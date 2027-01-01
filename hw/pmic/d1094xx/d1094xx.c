@@ -9,8 +9,9 @@
 #include "hw/audio/audio-input.h"
 #include "hw/audio/audio-router.h"
 #include "hw/audio/i2s.h"
+#include "hw/audio/pwm-audio-input.h"
 #include "hw/i2c/i2c.h"
-#include "hw/timer/pwm-bus.h"
+#include "hw/power/power-pin.h"
 #include "system/debug-channel.h"
 #include "regs.h"
 
@@ -21,8 +22,6 @@ OBJECT_DECLARE_SIMPLE_TYPE(D1094XXState, D1094XX)
 #define D1094XX_WDOG_PERIOD_NS (2954LL * SCALE_MS)
 
 #define D1094XX_AUDIO_RATE_HZ 48000
-#define D1094XX_RING_BATCH_MS 5
-#define D1094XX_RING_DC_CUTOFF_HZ 20
 #define D1094XX_CLICK_WAKE_NS (2500 * SCALE_US)
 #define D1094XX_CLICK_IDLE_NS (950 * SCALE_MS)
 #define D1094XX_CLICK_BATCH_MS 2
@@ -71,6 +70,8 @@ enum D1094XXOutput {
     D1094XX_OUTPUT_COUNT,
 };
 
+#define D1094XX_SUPPLY_OHMS 0.1
+
 enum D1094XXSupply {
     D1094XX_SUPPLY_VREG1,
     D1094XX_SUPPLY_VREG2A,
@@ -83,14 +84,15 @@ enum D1094XXSupply {
     D1094XX_SUPPLY_VAUDREGA,
     D1094XX_SUPPLY_VAUDREGB,
     D1094XX_SUPPLY_VREGUSB,
-    D1094XX_SUPPLY_USBHS1,
-    D1094XX_SUPPLY_BOOST_OUT,
     D1094XX_SUPPLY_VBUCK,
-    D1094XX_SUPPLY_MICBIAS,
     D1094XX_SUPPLY_VIBRA,
     D1094XX_SUPPLY_VRF1,
     D1094XX_SUPPLY_VRF2,
     D1094XX_SUPPLY_VRF3,
+    D1094XX_POWER_OUTPUT_COUNT,
+    D1094XX_SUPPLY_USBHS1 = D1094XX_POWER_OUTPUT_COUNT,
+    D1094XX_SUPPLY_BOOST_OUT,
+    D1094XX_SUPPLY_MICBIAS,
     D1094XX_SUPPLY_COUNT,
 };
 
@@ -129,6 +131,7 @@ struct D1094XXEnablePin {
     bool level;
 };
 
+/* Code 7 is the reset value of the VREG2A and VREG2B fields and gives 1.5 V. */
 static const D1094XXSupplyInfo D1094XX_SUPPLIES[D1094XX_SUPPLY_COUNT] = {
     [D1094XX_SUPPLY_VREG1] = {
         "VREG1", D1094XX_SUPPLY_VOLTAGE_1, D1094XX_SUPPLY_VOLTAGE_1_VREG1, D1094XX_SUPPLY_VOLTAGE_1_VREG1_SHIFT,
@@ -136,11 +139,11 @@ static const D1094XXSupplyInfo D1094XX_SUPPLIES[D1094XX_SUPPLY_COUNT] = {
     },
     [D1094XX_SUPPLY_VREG2A] = {
         "VREG2A", D1094XX_SUPPLY_VOLTAGE_1, D1094XX_SUPPLY_VOLTAGE_1_VREG2A, D1094XX_SUPPLY_VOLTAGE_1_VREG2A_SHIFT,
-        { 0, 1300, 1400, 1500 },
+        { [1] = 1300, [2] = 1400, [3] = 1500, [7] = 1500 },
     },
     [D1094XX_SUPPLY_VREG2B] = {
         "VREG2B", D1094XX_SUPPLY_VOLTAGE_1, D1094XX_SUPPLY_VOLTAGE_1_VREG2B, D1094XX_SUPPLY_VOLTAGE_1_VREG2B_SHIFT,
-        { 0, 1300, 1400, 1500 },
+        { [1] = 1300, [2] = 1400, [3] = 1500, [7] = 1500 },
     },
     [D1094XX_SUPPLY_VREG3] = {
         "VREG3", D1094XX_SUPPLY_VOLTAGE_1, D1094XX_SUPPLY_VOLTAGE_1_VREG3, D1094XX_SUPPLY_VOLTAGE_1_VREG3_SHIFT,
@@ -150,7 +153,7 @@ static const D1094XXSupplyInfo D1094XX_SUPPLIES[D1094XX_SUPPLY_COUNT] = {
         "VREGMEM1", D1094XX_SUPPLY_VOLTAGE_2, D1094XX_SUPPLY_VOLTAGE_2_VREGMEM1,
         D1094XX_SUPPLY_VOLTAGE_2_VREGMEM1_SHIFT, { 1800, 2500 },
     },
-    [D1094XX_SUPPLY_VREGMEM2] = { "VREGMEM2" },
+    [D1094XX_SUPPLY_VREGMEM2] = { "VREGMEM2", .level_mv = { 1800 } },
     [D1094XX_SUPPLY_VSIMREGA] = {
         "VSIMREGA", D1094XX_SUPPLY_VOLTAGE_2, D1094XX_SUPPLY_VOLTAGE_2_VSIMREGA,
         D1094XX_SUPPLY_VOLTAGE_2_VSIMREGA_SHIFT, { 1800, 2900 },
@@ -159,9 +162,9 @@ static const D1094XXSupplyInfo D1094XX_SUPPLIES[D1094XX_SUPPLY_COUNT] = {
         "VSIMREGB", D1094XX_SUPPLY_VOLTAGE_2, D1094XX_SUPPLY_VOLTAGE_2_VSIMREGB,
         D1094XX_SUPPLY_VOLTAGE_2_VSIMREGB_SHIFT, { 1800, 2900 },
     },
-    [D1094XX_SUPPLY_VAUDREGA] = { "VAUDREGA" },
-    [D1094XX_SUPPLY_VAUDREGB] = { "VAUDREGB" },
-    [D1094XX_SUPPLY_VREGUSB] = { "VREGUSB" },
+    [D1094XX_SUPPLY_VAUDREGA] = { "VAUDREGA", .level_mv = { 2900 } },
+    [D1094XX_SUPPLY_VAUDREGB] = { "VAUDREGB", .level_mv = { 2650 } },
+    [D1094XX_SUPPLY_VREGUSB] = { "VREGUSB", .level_mv = { 3100 } },
     [D1094XX_SUPPLY_USBHS1] = { "USBHS1" },
     [D1094XX_SUPPLY_BOOST_OUT] = { "BOOST_OUT" },
     [D1094XX_SUPPLY_VBUCK] = {
@@ -169,7 +172,7 @@ static const D1094XXSupplyInfo D1094XX_SUPPLIES[D1094XX_SUPPLY_COUNT] = {
         { 1500, 2100 },
     },
     [D1094XX_SUPPLY_MICBIAS] = { "MICBIAS" },
-    [D1094XX_SUPPLY_VIBRA] = { "VIBRA" },
+    [D1094XX_SUPPLY_VIBRA] = { "VIBRA", .level_mv = { 2800 } },
     [D1094XX_SUPPLY_VRF1] = {
         "VRF1", D1094XX_SUPPLY_VOLTAGE_3, D1094XX_SUPPLY_VOLTAGE_3_VRF1, D1094XX_SUPPLY_VOLTAGE_3_VRF1_SHIFT,
         { 2500, 2700, 2850 },
@@ -334,21 +337,6 @@ struct D1094XXClick {
     int64_t limit_ncycles;
 };
 
-typedef struct D1094XXRinger D1094XXRinger;
-
-struct D1094XXRinger {
-    QEMUTimer timer;
-    PWMSinkPort input;
-    PWMSignal signal;
-    int64_t frame_start_ns;
-    int64_t last_ns;
-    uint32_t remainder;
-    uint32_t high_ns;
-    bool dc_primed;
-    int32_t dc_last_level;
-    double dc_output;
-};
-
 struct D1094XXState {
     SysBusDevice parent_obj;
     DebugChannel dbg;
@@ -378,21 +366,24 @@ struct D1094XXState {
     bool on_pressed;
     qemu_irq on_off_out;
     qemu_irq power_on;
-    qemu_irq supplies[D1094XX_SUPPLY_COUNT];
+    PowerOutput power_outputs[D1094XX_POWER_OUTPUT_COUNT];
+    PowerInput stereo_vdd;
+    PowerInput vddaudregb;
+    qemu_irq usbhs1;
     D1094XXSupplyState supply_states[D1094XX_SUPPLY_COUNT];
     bool supplies_logged;
     bool powered;
     D1094XXEnablePin enable_pins[D1094XX_ENABLE_COUNT];
     qemu_irq outport;
     qemu_irq pm_int;
-    bool vbus;
+    PowerInput vbus;
     bool vbus_event;
     bool charger;
     bool charger_status;
     bool charger_event;
     qemu_irq reset_n;
     D1094XXClick click;
-    D1094XXRinger ringer;
+    PWMAudioInput ringer;
     QEMUTimer watchdog;
     int64_t watchdog_edge_ns;
     bool watchdog_level;
@@ -402,6 +393,8 @@ static bool d1094xx_output_is_enabled(const D1094XXState *s, D1094XXOutput outpu
     uint8_t enabled_outputs = s->mono_control_outputs | s->stereo_control_outputs;
 
     if ((enabled_outputs & BIT(output)) == 0)
+        return false;
+    if (output == D1094XX_OUTPUT_STEREO && !power_input_is_on(&s->stereo_vdd))
         return false;
     return s->output_gains[output] != D1094XX_GAIN_MUTE;
 }
@@ -434,94 +427,15 @@ static uint8_t d1094xx_route_decode(
     return 0;
 }
 
-/* The output of the ringer modulator has no DC level: an idle pin is silent. */
-static int16_t d1094xx_ringer_remove_dc(D1094XXRinger *ringer, int32_t level) {
-    const double pole = 1.0 - 2.0 * M_PI * D1094XX_RING_DC_CUTOFF_HZ / D1094XX_AUDIO_RATE_HZ;
-
-    if (!ringer->dc_primed) {
-        ringer->dc_primed = true;
-        ringer->dc_last_level = level;
-        ringer->dc_output = 0;
-    }
-    ringer->dc_output = level - ringer->dc_last_level + pole * ringer->dc_output;
-    ringer->dc_last_level = level;
-    return lround(MIN(MAX(ringer->dc_output, INT16_MIN), INT16_MAX));
-}
-
-static void d1094xx_ringer_render(D1094XXState *s, int64_t now) {
-    D1094XXRinger *ringer = &s->ringer;
-    int16_t frames[D1094XX_AUDIO_RATE_HZ * D1094XX_RING_BATCH_MS / 1000];
-    bool audible = s->regs[D1094XX_AMPLIFIER_GAIN_0] < D1094XX_GAIN_MUTE;
-    uint64_t high_ns = pwm_signal_high_time_ns(&ringer->signal, ringer->last_ns);
-    size_t count = 0;
-    while (ringer->last_ns < now) {
-        uint32_t duration = NANOSECONDS_PER_SECOND + ringer->remainder;
-        uint32_t frame_ns = duration / D1094XX_AUDIO_RATE_HZ;
-        int64_t end_ns = ringer->frame_start_ns + frame_ns;
-        ringer->last_ns = MIN(now, end_ns);
-        uint64_t total_ns = pwm_signal_high_time_ns(&ringer->signal, ringer->last_ns);
-        ringer->high_ns += total_ns - high_ns;
-        high_ns = total_ns;
-        if (now < end_ns)
-            break;
-
-        int32_t level = audible ? (int64_t) INT16_MAX * ringer->high_ns / frame_ns : 0;
-        frames[count++] = d1094xx_ringer_remove_dc(ringer, level);
-        ringer->frame_start_ns = end_ns;
-        ringer->remainder = duration % D1094XX_AUDIO_RATE_HZ;
-        ringer->high_ns = 0;
-        if (count == ARRAY_SIZE(frames)) {
-            audio_router_write(&s->router, D1094XX_INPUT_RINGIN, 0, frames, count);
-            count = 0;
-        }
-    }
-    if (count)
-        audio_router_write(&s->router, D1094XX_INPUT_RINGIN, 0, frames, count);
-}
-
-static void d1094xx_ringer_tick(void *opaque) {
-    D1094XXState *s = opaque;
-    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-
-    d1094xx_ringer_render(s, now);
-    timer_mod_ns(&s->ringer.timer, now + D1094XX_RING_BATCH_MS * SCALE_MS);
-}
-
-static void d1094xx_ringin_update(PWMSinkPort *port, const PWMSignal *signal, int64_t now_ns) {
-    D1094XXState *s = D1094XX(port->parent.dev);
-    if (timer_pending(&s->ringer.timer))
-        d1094xx_ringer_render(s, now_ns);
-    s->ringer.signal = *signal;
-}
-
 static void d1094xx_ringer_update(D1094XXState *s) {
-    D1094XXRinger *ringer = &s->ringer;
     bool mono = s->regs[D1094XX_MONO_CONTROL] & D1094XX_MONO_CONTROL_RINGIN;
-    bool stereo = s->regs[D1094XX_STEREO_CONTROL] & D1094XX_STEREO_CONTROL_RINGIN;
+    bool stereo = (s->regs[D1094XX_STEREO_CONTROL] & D1094XX_STEREO_CONTROL_RINGIN) &&
+        power_input_is_on(&s->stereo_vdd);
     int gain = D1094XX_RINGIN_GAIN_MAX_MB - D1094XX_GAIN_STEP_MB * s->regs[D1094XX_AMPLIFIER_GAIN_0];
+
+    pwm_audio_input_update(&s->ringer, mono || stereo, s->regs[D1094XX_AMPLIFIER_GAIN_0] < D1094XX_GAIN_MUTE);
     audio_router_set_route(&s->router, D1094XX_OUTPUT_MONO, D1094XX_INPUT_RINGIN, mono, gain);
     audio_router_set_route(&s->router, D1094XX_OUTPUT_STEREO, D1094XX_INPUT_RINGIN, stereo, gain);
-
-    if (!mono && !stereo) {
-        if (timer_pending(&ringer->timer)) {
-            timer_del(&ringer->timer);
-            audio_router_stop(&s->router, D1094XX_INPUT_RINGIN, 0);
-        }
-    } else if (!timer_pending(&ringer->timer)) {
-        AudioLineFormat format = {
-            .sample_rate_hz = D1094XX_AUDIO_RATE_HZ,
-            .channels = 1,
-            .packet_ms = D1094XX_RING_BATCH_MS,
-            .buffer_ms = D1094XX_STREAM_BUFFER_MS,
-        };
-        ringer->last_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-        ringer->frame_start_ns = ringer->last_ns;
-        ringer->remainder = D1094XX_AUDIO_RATE_HZ - 1;
-        ringer->high_ns = 0;
-        ringer->dc_primed = false;
-        audio_router_start(&s->router, D1094XX_INPUT_RINGIN, 0, &format);
-        timer_mod_ns(&ringer->timer, ringer->last_ns + D1094XX_RING_BATCH_MS * SCALE_MS);
-    }
 }
 
 static void d1094xx_audio_register_write(D1094XXState *s, uint8_t reg, uint8_t value) {
@@ -550,15 +464,14 @@ static void d1094xx_audio_register_write(D1094XXState *s, uint8_t reg, uint8_t v
             break;
 
         case D1094XX_SWITCH_MUX_4:
-            if (value & ~(D1094XX_SWITCH_MUX_4_FIRST_WORD | D1094XX_SWITCH_MUX_4_SECOND_WORD)) {
+            s->dac_mono_slots = value & (D1094XX_SWITCH_MUX_4_FIRST_WORD | D1094XX_SWITCH_MUX_4_SECOND_WORD |
+                D1094XX_SWITCH_MUX_4_SECOND_WORD_MUX);
+            if (value != s->dac_mono_slots)
                 DEBUG_UNIMP(&s->dbg, "audio register %02X value %02X\n", reg, value);
-                value = 0;
-            }
-            s->dac_mono_slots = value;
             break;
 
         case D1094XX_SWITCH_MUX_5:
-            s->dac_stereo_outputs = d1094xx_route_decode(s, reg, value,
+            s->dac_stereo_outputs = d1094xx_route_decode(s, reg, value & ~D1094XX_SWITCH_MUX_5_SECOND_EN,
                 D1094XX_DAC_STEREO_ROUTE_VALUES, ARRAY_SIZE(D1094XX_DAC_STEREO_ROUTE_VALUES));
             break;
 
@@ -730,7 +643,11 @@ static void d1094xx_i2s_write(I2SSink *sink, const int16_t *samples, size_t fram
     if (!s->i2s_channels)
         return;
 
-    if (!s->regs[D1094XX_DAC_CONTROL]) {
+    uint8_t dac_control = s->regs[D1094XX_DAC_CONTROL];
+    bool both_words_enabled = dac_control & D1094XX_DAC_CONTROL_EN;
+    bool second_word_enabled = both_words_enabled || ((dac_control & D1094XX_DAC_CONTROL_SECOND_EN) &&
+        (s->regs[D1094XX_SWITCH_MUX_5] & D1094XX_SWITCH_MUX_5_SECOND_EN));
+    if (!second_word_enabled) {
         static const int16_t silence[512];
         size_t capacity = ARRAY_SIZE(silence) / s->i2s_channels;
         while (frame_count) {
@@ -749,22 +666,35 @@ static void d1094xx_i2s_write(I2SSink *sink, const int16_t *samples, size_t fram
     if (!s->dac_mono_slots)
         return;
 
-    bool first = s->dac_mono_slots & D1094XX_SWITCH_MUX_4_FIRST_WORD;
+    bool first = both_words_enabled && (s->dac_mono_slots & D1094XX_SWITCH_MUX_4_FIRST_WORD);
     bool second = s->dac_mono_slots & D1094XX_SWITCH_MUX_4_SECOND_WORD;
+    bool second_mux = (s->dac_mono_slots & D1094XX_SWITCH_MUX_4_SECOND_WORD_MUX) &&
+        s->regs[D1094XX_MUX_INPUT] == D1094XX_MUX_INPUT_VALUE_SECOND_WORD;
+    int second_paths = second + second_mux;
     while (frame_count) {
         int16_t mono[256];
         size_t count = MIN(frame_count, ARRAY_SIZE(mono));
         for (size_t i = 0; i < count; i++) {
             const int16_t *frame = samples + i * s->i2s_channels;
             int sum = first ? frame[0] : 0;
-            if (second)
-                sum += frame[s->i2s_channels - 1];
+            sum += second_paths * frame[s->i2s_channels - 1];
             mono[i] = MIN(MAX(sum, INT16_MIN), INT16_MAX);
         }
         audio_router_write(&s->router, D1094XX_INPUT_DAC_MONO, 0, mono, count);
         samples += count * s->i2s_channels;
         frame_count -= count;
     }
+}
+
+/* With TX_EXT_CLOCK clear the PMIC drives TXCLO and TXWAO at the rate of the ADC. */
+static void d1094xx_update_capture_clock(D1094XXState *s) {
+    static const uint16_t SAMPLE_RATES_HZ[] = { 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000 };
+    uint32_t rate_code = s->regs[D1094XX_SAMPLE_RATE] & D1094XX_SAMPLE_RATE_ADC;
+    bool is_master = s->powered && (s->regs[D1094XX_ADC_CONTROL] & D1094XX_ADC_CONTROL_EN) &&
+        !(s->regs[D1094XX_STEREO_MODE] & D1094XX_STEREO_MODE_TX_EXT_CLOCK) &&
+        rate_code < ARRAY_SIZE(SAMPLE_RATES_HZ);
+
+    i2s_source_port_set_clock(&s->i2s_tx_port, is_master ? SAMPLE_RATES_HZ[rate_code] : 0);
 }
 
 static void d1094xx_capture_configure(I2SSource *source, const I2SFormat *format) {
@@ -874,7 +804,7 @@ static bool d1094xx_supply_is_on(const D1094XXState *s, D1094XXSupply supply) {
         case D1094XX_SUPPLY_VAUDREGA:
             return enable_1 & D1094XX_SUPPLY_ENABLE_1_VAUDREGA_EN;
         case D1094XX_SUPPLY_VAUDREGB:
-            return enable_1 & D1094XX_SUPPLY_ENABLE_1_VAUDREGB_EN;
+            return (enable_1 & D1094XX_SUPPLY_ENABLE_1_VAUDREGB_EN) && power_input_is_on(&s->vddaudregb);
         case D1094XX_SUPPLY_VREGUSB:
             return enable_2 & D1094XX_SUPPLY_ENABLE_2_VREGUSB_EN;
         case D1094XX_SUPPLY_USBHS1:
@@ -914,7 +844,7 @@ static void d1094xx_supply_log(D1094XXState *s, D1094XXSupply supply) {
     if (supply == D1094XX_SUPPLY_VRF1 || supply == D1094XX_SUPPLY_VRF2 || supply == D1094XX_SUPPLY_VRF3)
         control = state->register_control ? ", register control" : ", pin control";
 
-    if (!info->level_mask) {
+    if (supply >= D1094XX_POWER_OUTPUT_COUNT) {
         DEBUG_LOG(&s->dbg, "supply %s: %s%s\n", info->name, state->on ? "on" : "off", control);
         return;
     }
@@ -968,11 +898,14 @@ static void d1094xx_supplies_update(D1094XXState *s) {
             continue;
 
         *last = state;
-        qemu_set_irq(s->supplies[supply], state.on);
+        if (supply < D1094XX_POWER_OUTPUT_COUNT)
+            power_output_set(&s->power_outputs[supply], state.on ? info->level_mv[state.level] : 0);
         d1094xx_supply_log(s, supply);
     }
     s->supplies_logged = true;
+    qemu_set_irq(s->usbhs1, s->supply_states[D1094XX_SUPPLY_USBHS1].on);
     d1094xx_mic_update(s);
+    d1094xx_update_capture_clock(s);
 }
 
 static void d1094xx_enable_input(void *opaque, int _id, int level) {
@@ -1041,11 +974,13 @@ static void d1094xx_update_charger_event(D1094XXState *s) {
     d1094xx_update_pm_int(s);
 }
 
-static void d1094xx_set_vbus(void *opaque, int _id, int level) {
-    D1094XXState *s = opaque;
-    if (s->vbus == (level != 0))
-        return;
-    s->vbus = level;
+static const PowerInputSpec d1094xx_vbus = {
+    .name = "VBUS",
+};
+
+static void d1094xx_handle_vbus(PowerInput *input) {
+    D1094XXState *s = container_of(input, D1094XXState, vbus);
+
     if (!(s->regs[D1094XX_IRQ_MASK_2] & D1094XX_IRQ_STATUS_2_USB_PRESENT))
         s->vbus_event = true;
     d1094xx_update_pm_int(s);
@@ -1081,7 +1016,7 @@ static uint8_t d1094xx_recv(I2CTarget *target) {
             d1094xx_update_charger_event(s);
             break;
         case D1094XX_IRQ_STATUS_2:
-            if (s->vbus)
+            if (power_input_is_on(&s->vbus))
                 data |= D1094XX_IRQ_STATUS_2_USB_PRESENT;
             s->vbus_event = false;
             d1094xx_update_pm_int(s);
@@ -1115,14 +1050,6 @@ static int d1094xx_send(I2CTarget *target, uint8_t data) {
                 data = d1094xx_click_write(s, s->reg, data);
                 break;
         }
-        switch (s->reg) {
-            case D1094XX_MONO_CONTROL:
-            case D1094XX_STEREO_CONTROL:
-            case D1094XX_AMPLIFIER_GAIN_0:
-                if (timer_pending(&s->ringer.timer))
-                    d1094xx_ringer_render(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
-                break;
-        }
         s->regs[s->reg] = data;
         switch (s->reg) {
             case D1094XX_POWER:
@@ -1151,8 +1078,15 @@ static int d1094xx_send(I2CTarget *target, uint8_t data) {
             case D1094XX_PP_AMPLIFIER_1:
             case D1094XX_SWITCH_MUX_1:
             case D1094XX_PP_ROUTE_1:
+                d1094xx_mic_update(s);
+                break;
             case D1094XX_ADC_CONTROL:
                 d1094xx_mic_update(s);
+                d1094xx_update_capture_clock(s);
+                break;
+            case D1094XX_SAMPLE_RATE:
+            case D1094XX_STEREO_MODE:
+                d1094xx_update_capture_clock(s);
                 break;
         }
         d1094xx_audio_register_write(s, s->reg, data);
@@ -1180,7 +1114,7 @@ static void d1094xx_reset(DeviceState *dev) {
     s->adc_noise_state = D1094XX_ADC_NOISE_SEED;
     timer_del(&s->click.timer);
     s->click.end_ns = 0;
-    timer_del(&s->ringer.timer);
+    pwm_audio_input_reset(&s->ringer);
     audio_router_reset(&s->router);
     audio_router_set_route(&s->router, D1094XX_OUTPUT_MONO, D1094XX_INPUT_CLICK, true, 0);
 
@@ -1216,7 +1150,7 @@ static void d1094xx_realize(DeviceState *dev, Error **errp) {
 static void d1094xx_unrealize(DeviceState *dev) {
     D1094XXState *s = D1094XX(dev);
     timer_del(&s->click.timer);
-    timer_del(&s->ringer.timer);
+    pwm_audio_input_reset(&s->ringer);
     timer_del(&s->watchdog);
     debug_channel_cleanup(&s->dbg);
 }
@@ -1226,28 +1160,51 @@ static const Property d1094xx_properties[] = {
     DEFINE_PROP_UINT32("revision", D1094XXState, revision, 0xAA),
 };
 
+/* No data sheet is public. The minima only separate a regulator that is on from one that is off. */
+static const PowerInputSpec d1094xx_stereo_vdd = {
+    .name = "STEREO_VDD",
+    .min_mv = 1620,
+};
+
+static const PowerInputSpec d1094xx_vddaudregb = {
+    .name = "VDDAUDREGB",
+    .min_mv = 1620,
+};
+
+static void d1094xx_handle_stereo_vdd(PowerInput *input) {
+    D1094XXState *s = D1094XX(input->dev);
+
+    d1094xx_ringer_update(s);
+    d1094xx_routes_update(s);
+}
+
+static void d1094xx_handle_vddaudregb(PowerInput *input) {
+    d1094xx_supplies_update(D1094XX(input->dev));
+}
+
 static void d1094xx_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
     D1094XXState *s = D1094XX(obj);
 
-    timer_init_ns(&s->ringer.timer, QEMU_CLOCK_VIRTUAL, d1094xx_ringer_tick, s);
-    pwm_sink_port_init(&s->ringer.input, dev, "RINGIN", d1094xx_ringin_update);
-    pwm_sink_port_add_pin(&s->ringer.input, "RINGIN");
+    pwm_audio_input_init(&s->ringer, dev, "RINGIN", &s->router, D1094XX_INPUT_RINGIN);
     timer_init_ns(&s->click.timer, QEMU_CLOCK_VIRTUAL, d1094xx_click_tick, s);
     timer_init_ns(&s->watchdog, QEMU_CLOCK_VIRTUAL, d1094xx_watchdog_expire, s);
     qdev_init_gpio_in_named(dev, d1094xx_watchdog_input, "WDOG", 1);
     qdev_init_gpio_out_named(dev, &s->reset_n, "RESET_N", 1);
     qdev_init_gpio_in_named(dev, d1094xx_on_off_handler, "ON_OFF", 1);
-    qdev_init_gpio_in_named(dev, d1094xx_set_vbus, "VBUS", 1);
+    power_input_init(&s->vbus, dev, &d1094xx_vbus, d1094xx_handle_vbus);
+    power_input_init(&s->stereo_vdd, dev, &d1094xx_stereo_vdd, d1094xx_handle_stereo_vdd);
+    power_input_init(&s->vddaudregb, dev, &d1094xx_vddaudregb, d1094xx_handle_vddaudregb);
     qdev_init_gpio_out_named(dev, &s->pm_int, "PM_INT", 1);
     qdev_init_gpio_out_named(dev, &s->outport, "OUTPORT", 1);
     qdev_init_gpio_out_named(dev, &s->power_on, "POWER_ON", 1);
-    for (D1094XXSupply supply = 0; supply < D1094XX_SUPPLY_COUNT; supply++)
-        qdev_init_gpio_out_named(dev, &s->supplies[supply], D1094XX_SUPPLIES[supply].name, 1);
+    for (D1094XXSupply supply = 0; supply < D1094XX_POWER_OUTPUT_COUNT; supply++)
+        power_output_init(&s->power_outputs[supply], dev, D1094XX_SUPPLIES[supply].name, D1094XX_SUPPLY_OHMS);
+    qdev_init_gpio_out_named(dev, &s->usbhs1, "USBHS1", 1);
     for (D1094XXEnableInput input = 0; input < D1094XX_ENABLE_COUNT; input++) {
         D1094XXEnablePin *pin = &s->enable_pins[input];
         pin->s = s;
-        pin->level = input == D1094XX_ENABLE_SLEEP1_N || input == D1094XX_ENABLE_SLEEP2_N;
+        pin->level = input == D1094XX_ENABLE_SLEEP1_N;
         qdev_init_gpio_in_named_with_opaque(dev, d1094xx_enable_input, pin, D1094XX_ENABLE_INPUT_NAMES[input], 1);
     }
     qdev_init_gpio_out_named(dev, &s->on_off_out, "ON_OFF_OUT", 1);
@@ -1258,15 +1215,19 @@ static void d1094xx_init(Object *obj) {
     i2s_sink_port_add_pin(&s->i2s_rx_port, "I2S_RX");
     i2s_source_port_add_pin(&s->i2s_tx_port, "I2S_TX");
     s->mic1 = audio_input_bus_init(dev, "MIC1");
+    audio_input_bus_add_pins(s->mic1, "MIC1A", "MIC1B");
     s->output_buses[D1094XX_OUTPUT_MONO] = audio_line_bus_init(dev, "MONO");
     s->output_buses[D1094XX_OUTPUT_STEREO] = audio_line_bus_init(dev, "STEREO");
+    audio_line_bus_add_pins(s->output_buses[D1094XX_OUTPUT_MONO], "MONO1_OUT", "MONO2_OUT");
+    audio_line_bus_add_pins(s->output_buses[D1094XX_OUTPUT_STEREO], "STEREO1_OUT", "STEREO2_OUT");
     audio_router_init(&s->router, s->output_buses, D1094XX_OUTPUT_COUNT, D1094XX_INPUT_COUNT, &s->dbg);
     audio_router_input_init(&s->line_input, dev, "LINE", &s->router, D1094XX_INPUT_LINE);
+    audio_line_sink_port_add_pins(&s->line_input.port, "LINEA", "LINEB");
 }
 
 static void d1094xx_finalize(Object *obj) {
     D1094XXState *s = D1094XX(obj);
-    timer_deinit(&s->ringer.timer);
+    pwm_audio_input_finalize(&s->ringer);
     timer_deinit(&s->click.timer);
     timer_deinit(&s->watchdog);
     audio_router_cleanup(&s->router);

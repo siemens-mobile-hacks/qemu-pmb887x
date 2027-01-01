@@ -55,6 +55,8 @@ typedef enum DisasJumpType {
  * @pc_first: Address of first guest instruction in this TB.
  * @pc_next: Address of next guest instruction in this TB (current during
  *           disassembly).
+ * @pc_second_page: Address of the beginning of the second page of this TB,
+ *                  or -1 if the TB does not yet extend to a second page.
  * @is_jmp: What instruction to disassemble next.
  * @num_insns: Number of translated instructions (including current).
  * @max_insns: Maximum number of instructions to be translated in this TB.
@@ -69,6 +71,7 @@ struct DisasContextBase {
     TranslationBlock *tb;
     vaddr pc_first;
     vaddr pc_next;
+    vaddr pc_second_page;
     DisasJumpType is_jmp;
     int num_insns;
     /* CF_COUNT_CYCLES cycles beyond one per instruction. */
@@ -76,9 +79,20 @@ struct DisasContextBase {
     /* CF_COUNT_CYCLES cycles and code lines of entering the TB from a cold I-cache. */
     uint32_t fetch_cycles;
     uint32_t fetch_line_count;
+    /*
+     * Set by init_disas_context: a TB runs only if all its CF_COUNT_CYCLES
+     * cycles fit into CPUState::neg.cycle_limit; otherwise
+     * CPUState::cycle_limit_max and cycle_limit_exact decide.
+     */
+    bool fit_cycle_limit;
     int max_insns;
     /* One past the last code byte translated on the first page. */
     vaddr page0_end;
+    /*
+     * The first address on the next physical page, if a page with a ram_offset
+     * reaches it before its end, or -1.
+     */
+    vaddr phys_page_end;
     bool plugin_enabled;
     bool fake_insn;
     uint8_t code_mmuidx;
@@ -231,9 +245,8 @@ void translator_refund_cycles(uint32_t cycles);
  * translator_io_start
  * @db: Disassembly context
  *
- * If icount is enabled, set cpu->can_do_io, adjust db->is_jmp to
- * DISAS_TOO_MANY if it is still DISAS_NEXT, and return true.
- * Otherwise return false.
+ * Adjust db->is_jmp to DISAS_TOO_MANY if it is still DISAS_NEXT and return
+ * true.  The instruction will then be the last instruction in the TB.
  */
 bool translator_io_start(DisasContextBase *db);
 

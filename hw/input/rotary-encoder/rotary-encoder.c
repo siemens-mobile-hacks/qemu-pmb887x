@@ -2,7 +2,9 @@
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/irq.h"
+#include "hw/core/pin-net.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/power/power-pin.h"
 #include "qapi/error.h"
 #include "qemu/timer.h"
 #include "system/debug-channel.h"
@@ -13,6 +15,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(RotaryEncoder, ROTARY_ENCODER)
 struct RotaryEncoder {
     SysBusDevice parent_obj;
     DebugChannel dbg;
+    PowerInput vdd;
 
     uint32_t steps;
     uint32_t edge_us;
@@ -35,12 +38,23 @@ struct RotaryEncoder {
 
 static void rotary_encoder_set_a(RotaryEncoder *s, bool level) {
     s->a_level = level;
-    qemu_set_irq(s->a_out, level);
+    qemu_set_irq(s->a_out, power_input_is_on(&s->vdd) ? level : PIN_NET_RELEASED);
 }
 
 static void rotary_encoder_set_b(RotaryEncoder *s, bool level) {
     s->b_level = level;
-    qemu_set_irq(s->b_out, level);
+    qemu_set_irq(s->b_out, power_input_is_on(&s->vdd) ? level : PIN_NET_RELEASED);
+}
+
+static const PowerInputSpec rotary_encoder_vdd = {
+    .name = "VDD",
+};
+
+static void rotary_encoder_handle_vdd(PowerInput *input) {
+    RotaryEncoder *s = ROTARY_ENCODER(input->dev);
+
+    rotary_encoder_set_a(s, s->a_level);
+    rotary_encoder_set_b(s, s->b_level);
 }
 
 static void rotary_encoder_stop(RotaryEncoder *s) {
@@ -144,6 +158,7 @@ static void rotary_encoder_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
     RotaryEncoder *s = ROTARY_ENCODER(obj);
 
+    power_input_init(&s->vdd, dev, &rotary_encoder_vdd, rotary_encoder_handle_vdd);
     qdev_init_gpio_out_named(dev, &s->a_out, "A", 1);
     qdev_init_gpio_out_named(dev, &s->b_out, "B", 1);
     qdev_init_gpio_in_named(dev, rotary_encoder_cw_handler, "CW", 1);

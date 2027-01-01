@@ -30,6 +30,7 @@ user_ss.add(files(
 
 system_ss.add(files(
   'cputlb.c',
+  'device-cpu.c',
   'icount-common.c',
   'monitor.c',
   'tcg-accel-ops.c',

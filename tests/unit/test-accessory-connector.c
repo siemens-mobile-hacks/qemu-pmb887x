@@ -4,6 +4,7 @@
 #include "hw/audio/audio-line.h"
 #include "hw/audio/i2s.h"
 #include "hw/core/irq.h"
+#include "hw/core/pin-net.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/misc/phone/accessory-connector.h"
 #include "qapi/error.h"
@@ -261,7 +262,7 @@ static void test_initial_profile(void)
     g_assert_cmpint(output_levels[OUTPUT_DETECT], ==, 0);
     g_assert_cmpint(output_levels[OUTPUT_KEY], ==, 0);
     g_assert_cmpint(output_levels[OUTPUT_MIC], ==, 1);
-    g_assert_true(bench.sink->line_port.parent.bus == BUS(bench.line));
+    g_assert_true(bench.sink->line_port.inputs[0].parent.bus == BUS(bench.line));
     g_assert_true(bench.sink->started);
 
     bench_set_input(&bench, 0);
@@ -282,19 +283,72 @@ static void test_replug(void)
                                    &error_fatal);
     g_assert_cmpstr(name, ==, "speaker");
     g_assert_cmpint(output_levels[OUTPUT_DETECT], ==, 1);
-    g_assert_null(bench.sink->line_port.parent.bus);
+    g_assert_null(bench.sink->line_port.inputs[0].parent.bus);
     g_assert_false(bench.sink->started);
 
     advance_virtual_clock_ms(REPLUG_DELAY_MS - 1);
     g_assert_cmpint(output_levels[OUTPUT_DETECT], ==, 1);
-    g_assert_null(bench.sink->line_port.parent.bus);
+    g_assert_null(bench.sink->line_port.inputs[0].parent.bus);
 
     advance_virtual_clock_ms(1);
     g_assert_cmpint(output_levels[OUTPUT_DETECT], ==, 0);
     g_assert_cmpint(output_levels[OUTPUT_KEY], ==, 1);
-    g_assert_true(bench.sink->line_port.parent.bus == BUS(bench.other_line));
+    g_assert_true(bench.sink->line_port.inputs[0].parent.bus == BUS(bench.other_line));
     g_assert_true(bench.sink->started);
     bench_cleanup(&bench);
+}
+
+static void record_supply(void *opaque, uint32_t millivolts)
+{
+    *(uint32_t *) opaque = millivolts;
+}
+
+static void test_supply(void)
+{
+    static const AccessoryPowerRoute CABLE_POWER[] = {
+        { .output = 0, .input = 0 },
+    };
+    const AccessoryProfile profiles[] = {
+        { .name = "none" },
+        { .name = "cable", .power = CABLE_POWER, .power_count = ARRAY_SIZE(CABLE_POWER) },
+        { .name = "headset" },
+    };
+    AccessoryConnector *connector = ACCESSORY_CONNECTOR(qdev_new(TYPE_ACCESSORY_CONNECTOR));
+    DeviceState *phone = qdev_new(TYPE_TEST_BUS_OWNER);
+    DeviceState *host = qdev_new(TYPE_TEST_BUS_OWNER);
+    PinSupply *host_vbus = pin_supply_new_source(host, "VBUS");
+    Object *owner = object_new(TYPE_CONTAINER);
+    PinNetList *nets = pin_net_list_new(owner, "nets");
+    PinNet *vbus = pin_net_list_get(nets, "VBUS");
+    PinNet *host_net = pin_net_list_get(nets, "HOST_VBUS");
+    uint32_t vbus_mv = 0;
+
+    accessory_connector_set_profiles(connector, profiles, ARRAY_SIZE(profiles));
+    pin_supply_new_sink(phone, "VBUS", record_supply, &vbus_mv);
+    qdev_realize(phone, NULL, &error_fatal);
+    qdev_realize(host, NULL, &error_fatal);
+    pin_supply_set(host_vbus, 5000);
+    pin_net_attach(host_net, host, "VBUS", 0, &error_fatal);
+    pin_net_attach(host_net, DEVICE(connector), "POWER_IN0", 0, &error_fatal);
+    pin_net_attach(vbus, DEVICE(connector), "POWER_OUT0", 0, &error_fatal);
+    pin_net_attach(vbus, phone, "VBUS", 0, &error_fatal);
+    pin_net_list_realize(nets, &error_fatal);
+    qdev_prop_set_string(DEVICE(connector), "unplugged", "none");
+    object_property_set_str(OBJECT(connector), "accessory", "cable", &error_fatal);
+    qdev_realize(DEVICE(connector), NULL, &error_fatal);
+    g_assert_cmpuint(vbus_mv, ==, 5000);
+
+    object_property_set_str(OBJECT(connector), "accessory", "headset", &error_fatal);
+    g_assert_cmpuint(vbus_mv, ==, 0);
+    object_property_set_str(OBJECT(connector), "accessory", "cable", &error_fatal);
+    advance_virtual_clock_ms(REPLUG_DELAY_MS);
+    g_assert_cmpuint(vbus_mv, ==, 5000);
+    pin_supply_set(host_vbus, 0);
+    g_assert_cmpuint(vbus_mv, ==, 0);
+    object_unref(owner);
+    object_destroy(OBJECT(host));
+    object_destroy(OBJECT(connector));
+    object_destroy(OBJECT(phone));
 }
 
 static void test_replug_cancel(void)
@@ -307,7 +361,7 @@ static void test_replug_cancel(void)
     bench_select(&bench, "none");
     advance_virtual_clock_ms(2 * REPLUG_DELAY_MS);
     g_assert_cmpint(output_levels[OUTPUT_DETECT], ==, 1);
-    g_assert_null(bench.sink->line_port.parent.bus);
+    g_assert_null(bench.sink->line_port.inputs[0].parent.bus);
     bench_cleanup(&bench);
 }
 
@@ -319,7 +373,7 @@ static void test_direct_switch(void)
     bench_realize(&bench, "headset");
     bench_select(&bench, "speaker");
     g_assert_cmpint(output_levels[OUTPUT_KEY], ==, 1);
-    g_assert_true(bench.sink->line_port.parent.bus == BUS(bench.other_line));
+    g_assert_true(bench.sink->line_port.inputs[0].parent.bus == BUS(bench.other_line));
     bench_cleanup(&bench);
 }
 
@@ -405,7 +459,7 @@ static void check_invalid_port(TestBench *bench,
     g_assert_false(qdev_realize(DEVICE(connector), NULL, &err));
     g_assert_nonnull(strstr(error_get_pretty(err), message));
     error_free(err);
-    g_assert_null(bench->sink->line_port.parent.bus);
+    g_assert_null(bench->sink->line_port.inputs[0].parent.bus);
     object_unref(OBJECT(connector));
 }
 
@@ -437,6 +491,7 @@ int main(int argc, char **argv)
     g_test_add_func("/accessory-connector/initial-profile",
                     test_initial_profile);
     g_test_add_func("/accessory-connector/replug", test_replug);
+    g_test_add_func("/accessory-connector/supply", test_supply);
     g_test_add_func("/accessory-connector/replug-cancel", test_replug_cancel);
     g_test_add_func("/accessory-connector/direct-switch", test_direct_switch);
     g_test_add_func("/accessory-connector/single-endpoint-bus-move",

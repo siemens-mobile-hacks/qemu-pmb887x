@@ -19,7 +19,7 @@ if enable_modules
 endif
 
 test_audio = executable('test-audio',
-    build_by_default: get_option('tests'),
+    build_by_default: get_option('tests').allowed(),
     sources: [files('test-audio.c', 'audio-stubs.c', '../../hw/audio/pcm-out.c'), dbus_display1],
     dependencies: [audio, qemuutil, modinfo_dep, gio, spice, sdl])
 

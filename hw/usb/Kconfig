@@ -23,6 +23,7 @@ config USB_SLAVE_PORT
     bool
     select USB_SLAVE
     select PIN_GROUP
+    select POWER_PIN
 
 config USB_SLAVE
     bool
@@ -179,3 +180,7 @@ config XLNX_USB_SUBSYS
 config USB_CHIPIDEA
     bool
     select USB_EHCI_SYSBUS
+
+config ASPEED_UDC
+    bool
+    select USB

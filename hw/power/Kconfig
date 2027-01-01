@@ -1,0 +1,7 @@
+config POWER_PIN
+    bool
+    select ANALOG_WIRE
+
+config POWER_REGULATOR
+    bool
+    select POWER_PIN

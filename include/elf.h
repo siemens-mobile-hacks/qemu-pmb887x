@@ -182,6 +182,8 @@ typedef struct mips_elf_abiflags_v0 {
 
 #define EM_OPENRISC         92  /* OpenCores OpenRISC */
 
+#define EM_C166             116 /* Infineon C16x */
+
 #define EM_HEXAGON          164 /* Qualcomm Hexagon */
 
 #define EM_RX               173 /* Renesas RX family */
