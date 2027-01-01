@@ -125,12 +125,8 @@ static uint32_t cipher_get_frame_count(const IfxDspCipher *p) {
     return t1 << 11 | t3 << 5 | t2;
 }
 
-size_t cipher_get_ram_word_bits(const IfxDspPeripheralConfig *config) {
-    return config->version == 2 ? 4 : 16;
-}
-
 static void cipher_write_bit(IfxDspCipher *p, uint16_t base, size_t bit, uint8_t value) {
-    size_t word_bits = cipher_get_ram_word_bits(p->peripheral.config);
+    size_t word_bits = p->peripheral.config->ram_bits;
     uint16_t address = base + bit / word_bits;
     uint16_t word = dsp_runtime_ram_read(p->peripheral.runtime, address);
     uint16_t mask = (uint16_t) BIT(bit % word_bits);

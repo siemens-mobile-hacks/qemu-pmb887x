@@ -212,10 +212,6 @@ static const MemoryRegionOps modulator_mmio_ops = {
     },
 };
 
-uint16_t modulator_ram_stored_bits(uint16_t hardware_version) {
-    return hardware_version == IFX_DSP_HW_VERSION_E101 ? 0x000F : 0x0001;
-}
-
 static void modulator_handle_codon(void *opaque, int _n, int level) {
     IfxDspModulator *p = opaque;
     bool was_active = modulator_active(p);

@@ -14,6 +14,7 @@
 
 typedef struct IfxDspConfig IfxDspConfig;
 typedef struct IfxDspPeripheralConfig IfxDspPeripheralConfig;
+typedef struct IfxDspWaitRegion IfxDspWaitRegion;
 typedef enum IfxDspPeripheralType IfxDspPeripheralType;
 
 enum IfxDspPeripheralType {
@@ -42,8 +43,15 @@ struct IfxDspPeripheralConfig {
     uint16_t size;
     uint16_t ram_base;
     uint16_t ram_size;
+    uint8_t ram_bits;
     const DebugRegs *regs;
     uint8_t version;
+};
+
+struct IfxDspWaitRegion {
+    uint16_t base;
+    uint16_t size;
+    uint8_t cycles;
 };
 
 struct IfxDspConfig {
@@ -65,6 +73,8 @@ struct IfxDspConfig {
     uint16_t mmio_size;
     const IfxDspPeripheralConfig *peripherals;
     size_t peripheral_count;
+    const IfxDspWaitRegion *wait_regions;
+    size_t wait_region_count;
 };
 
 const IfxDspConfig *ifx_dsp_config_find(uint16_t hardware_version);

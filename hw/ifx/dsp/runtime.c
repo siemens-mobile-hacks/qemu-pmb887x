@@ -12,6 +12,7 @@
 #define DSP_BRANCH_ALWAYS_WORD  0x4180U
 #define DSP_PROGRAM_ROM_ENTRY_OFFSET    2
 #define DSP_MAX_NARROW_RAM_COUNT    2
+#define DSP_WORD_BITS   16
 
 typedef struct DspNarrowRam DspNarrowRam;
 
@@ -248,39 +249,13 @@ static void dsp_runtime_load_program(DspRuntime *runtime, const uint8_t *program
     memcpy(program + config->program_rom_base * sizeof(uint16_t), program_rom, rom_words * sizeof(uint16_t));
 }
 
-static void dsp_runtime_set_range_wait_cycles(TeakMemory *memory, uint32_t base, uint32_t size, uint8_t cycles) {
-    for (uint32_t address = base; address < base + size; address += TEAK_WAIT_PAGE_WORDS)
-        memory->wait_cycles[address / TEAK_WAIT_PAGE_WORDS] = cycles;
-}
-
 static void dsp_runtime_set_wait_cycles(TeakMemory *memory, const IfxDspConfig *config) {
-    if (config->hardware_version != IFX_DSP_HW_VERSION_A030) {
-        dsp_runtime_set_range_wait_cycles(memory, config->shared_base, config->shared_size, 2);
-        return;
+    for (size_t i = 0; i < config->wait_region_count; i++) {
+        const IfxDspWaitRegion *region = &config->wait_regions[i];
+
+        for (uint32_t offset = 0; offset < region->size; offset += TEAK_WAIT_PAGE_WORDS)
+            memory->wait_cycles[(region->base + offset) / TEAK_WAIT_PAGE_WORDS] = region->cycles;
     }
-
-    /* Measured on hardware. The RAM of the cipher unit has no wait cycles. */
-    dsp_runtime_set_range_wait_cycles(memory, config->shared_base, config->shared_size, 1);
-    dsp_runtime_set_range_wait_cycles(memory, config->mmio_base, config->mmio_size, 1);
-    for (size_t i = 0; i < config->peripheral_count; i++) {
-        const IfxDspPeripheralConfig *peripheral = &config->peripherals[i];
-
-        if (peripheral->type == IFX_DSP_PERIPHERAL_MODULATOR)
-            dsp_runtime_set_range_wait_cycles(memory, peripheral->ram_base, peripheral->ram_size, 1);
-    }
-}
-
-static void dsp_runtime_add_narrow_ram(
-    DspRuntime *runtime,
-    const IfxDspPeripheralConfig *peripheral,
-    uint16_t stored_bits
-) {
-    g_assert(runtime->narrow_ram_count < ARRAY_SIZE(runtime->narrow_rams));
-    runtime->narrow_rams[runtime->narrow_ram_count++] = (DspNarrowRam) {
-        .base = peripheral->ram_base,
-        .size = peripheral->ram_size,
-        .stored_bits = stored_bits,
-    };
 }
 
 static void dsp_runtime_find_narrow_rams(DspRuntime *runtime) {
@@ -289,11 +264,14 @@ static void dsp_runtime_find_narrow_rams(DspRuntime *runtime) {
     for (size_t i = 0; i < config->peripheral_count; i++) {
         const IfxDspPeripheralConfig *peripheral = &config->peripherals[i];
 
-        if (peripheral->type == IFX_DSP_PERIPHERAL_MODULATOR) {
-            dsp_runtime_add_narrow_ram(runtime, peripheral, modulator_ram_stored_bits(config->hardware_version));
-        } else if (peripheral->type == IFX_DSP_PERIPHERAL_CIPHER && cipher_get_ram_word_bits(peripheral) < 16) {
-            dsp_runtime_add_narrow_ram(runtime, peripheral, MAKE_64BIT_MASK(0, cipher_get_ram_word_bits(peripheral)));
-        }
+        if (peripheral->ram_size == 0 || peripheral->ram_bits == DSP_WORD_BITS)
+            continue;
+        g_assert(runtime->narrow_ram_count < ARRAY_SIZE(runtime->narrow_rams));
+        runtime->narrow_rams[runtime->narrow_ram_count++] = (DspNarrowRam) {
+            .base = peripheral->ram_base,
+            .size = peripheral->ram_size,
+            .stored_bits = MAKE_64BIT_MASK(0, peripheral->ram_bits),
+        };
     }
 }
 

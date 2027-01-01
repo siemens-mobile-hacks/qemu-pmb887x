@@ -87,8 +87,6 @@ void afe_set_buses(
 
 void baseband_set_iq_bus(DeviceState *dev, IQBus *iq_bus);
 
-size_t cipher_get_ram_word_bits(const IfxDspPeripheralConfig *config);
-
 void dsp_i2s_set_port(DeviceState *dev, const DspI2sPort *port);
 
 uint16_t mcs_get_flags(DeviceState *dev);
@@ -99,7 +97,6 @@ uint16_t mcs_get_mcu_semaphore_status(DeviceState *dev);
 void mcs_request_mcu_semaphores(DeviceState *dev, uint16_t value);
 void mcs_release_mcu_semaphores(DeviceState *dev, uint16_t value);
 
-uint16_t modulator_ram_stored_bits(uint16_t hardware_version);
 void modulator_set_iq_bus(DeviceState *dev, IQBus *iq_bus);
 void ssc_set_bus(DeviceState *dev, SSIBus *bus);
 

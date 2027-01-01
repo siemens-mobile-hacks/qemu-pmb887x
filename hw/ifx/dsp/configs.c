@@ -21,6 +21,7 @@ static const IfxDspPeripheralConfig dsp_a030_peripherals[] = {
         .size = 0x0008,
         .ram_base = 0xE400,
         .ram_size = 0x0040,
+        .ram_bits = 4,
         .regs = &ifx_dsp_cipherv2_debug_regs,
     },
     {
@@ -58,6 +59,7 @@ static const IfxDspPeripheralConfig dsp_a030_peripherals[] = {
         .size = 0x0008,
         .ram_base = 0xE200,
         .ram_size = 0x0200,
+        .ram_bits = 1,
         .regs = &ifx_dsp_modulatorv2_debug_regs,
     },
     {
@@ -120,6 +122,12 @@ static const IfxDspPeripheralConfig dsp_a030_peripherals[] = {
     },
 };
 
+static const IfxDspWaitRegion dsp_a030_wait_regions[] = {
+    { 0xE000, 0x0200, 1 },
+    { 0xE200, 0x0200, 1 },
+    { 0xE500, 0x0100, 1 },
+};
+
 static const IfxDspConfig dsp_a030_config = {
     .name = "A030",
     .hardware_version = 0xA030,
@@ -139,6 +147,8 @@ static const IfxDspConfig dsp_a030_config = {
     .mmio_size = 0x0100,
     .peripherals = dsp_a030_peripherals,
     .peripheral_count = ARRAY_SIZE(dsp_a030_peripherals),
+    .wait_regions = dsp_a030_wait_regions,
+    .wait_region_count = ARRAY_SIZE(dsp_a030_wait_regions),
 };
 
 static const IfxDspPeripheralConfig dsp_e001_peripherals[] = {
@@ -158,6 +168,7 @@ static const IfxDspPeripheralConfig dsp_e001_peripherals[] = {
         .size = 0x0010,
         .ram_base = 0xE900,
         .ram_size = 0x0040,
+        .ram_bits = 16,
         .regs = &ifx_dsp_cipher_debug_regs,
     },
     {
@@ -204,6 +215,7 @@ static const IfxDspPeripheralConfig dsp_e001_peripherals[] = {
         .size = 0x0007,
         .ram_base = 0xEF00,
         .ram_size = 0x0080,
+        .ram_bits = 16,
         .regs = &ifx_dsp_afev1_debug_regs,
     },
     {
@@ -213,6 +225,7 @@ static const IfxDspPeripheralConfig dsp_e001_peripherals[] = {
         .size = 0x000D,
         .ram_base = 0xEA00,
         .ram_size = 0x0400,
+        .ram_bits = 16,
         .regs = &ifx_dsp_baseband_debug_regs,
     },
     {
@@ -241,6 +254,7 @@ static const IfxDspPeripheralConfig dsp_e001_peripherals[] = {
         .size = 0x000B,
         .ram_base = 0xE400,
         .ram_size = 0x0200,
+        .ram_bits = 1,
         .regs = &ifx_dsp_modulator_debug_regs,
     },
     {
@@ -259,6 +273,7 @@ static const IfxDspPeripheralConfig dsp_e001_peripherals[] = {
         .size = 0x000B,
         .ram_base = 0xE700,
         .ram_size = 0x0080,
+        .ram_bits = 16,
         .regs = &ifx_dsp_i2s_debug_regs,
     },
     {
@@ -268,6 +283,7 @@ static const IfxDspPeripheralConfig dsp_e001_peripherals[] = {
         .size = 0x000B,
         .ram_base = 0xE800,
         .ram_size = 0x0080,
+        .ram_bits = 16,
         .regs = &ifx_dsp_i2s_debug_regs,
     },
     {
@@ -277,8 +293,13 @@ static const IfxDspPeripheralConfig dsp_e001_peripherals[] = {
         .size = 0x000B,
         .ram_base = 0xEE00,
         .ram_size = 0x0040,
+        .ram_bits = 16,
         .regs = &ifx_dsp_i2s_tx_debug_regs,
     },
+};
+
+static const IfxDspWaitRegion dsp_e001_wait_regions[] = {
+    { 0xD800, 0x0600, 2 },
 };
 
 static const IfxDspConfig dsp_e001_config = {
@@ -300,6 +321,8 @@ static const IfxDspConfig dsp_e001_config = {
     .mmio_size = 0x0100,
     .peripherals = dsp_e001_peripherals,
     .peripheral_count = ARRAY_SIZE(dsp_e001_peripherals),
+    .wait_regions = dsp_e001_wait_regions,
+    .wait_region_count = ARRAY_SIZE(dsp_e001_wait_regions),
 };
 
 static const IfxDspPeripheralConfig dsp_e101_peripherals[] = {
@@ -319,6 +342,7 @@ static const IfxDspPeripheralConfig dsp_e101_peripherals[] = {
         .size = 0x0010,
         .ram_base = 0xE100,
         .ram_size = 0x0040,
+        .ram_bits = 16,
         .regs = &ifx_dsp_cipher_debug_regs,
     },
     {
@@ -365,6 +389,7 @@ static const IfxDspPeripheralConfig dsp_e101_peripherals[] = {
         .size = 0x0007,
         .ram_base = 0xE700,
         .ram_size = 0x0080,
+        .ram_bits = 16,
         .regs = &ifx_dsp_afev2_debug_regs,
     },
     {
@@ -374,6 +399,7 @@ static const IfxDspPeripheralConfig dsp_e101_peripherals[] = {
         .size = 0x000D,
         .ram_base = 0xE200,
         .ram_size = 0x0400,
+        .ram_bits = 16,
         .regs = &ifx_dsp_baseband_debug_regs,
     },
     {
@@ -402,6 +428,7 @@ static const IfxDspPeripheralConfig dsp_e101_peripherals[] = {
         .size = 0x000B,
         .ram_base = 0xDC00,
         .ram_size = 0x0200,
+        .ram_bits = 4,
         .regs = &ifx_dsp_modulator_debug_regs,
     },
     {
@@ -420,6 +447,7 @@ static const IfxDspPeripheralConfig dsp_e101_peripherals[] = {
         .size = 0x000B,
         .ram_base = 0xDF00,
         .ram_size = 0x0080,
+        .ram_bits = 16,
         .regs = &ifx_dsp_i2s_debug_regs,
     },
     {
@@ -429,6 +457,7 @@ static const IfxDspPeripheralConfig dsp_e101_peripherals[] = {
         .size = 0x000B,
         .ram_base = 0xE000,
         .ram_size = 0x0080,
+        .ram_bits = 16,
         .regs = &ifx_dsp_i2s_debug_regs,
     },
     {
@@ -438,8 +467,13 @@ static const IfxDspPeripheralConfig dsp_e101_peripherals[] = {
         .size = 0x000B,
         .ram_base = 0xE600,
         .ram_size = 0x0040,
+        .ram_bits = 16,
         .regs = &ifx_dsp_i2s_tx_debug_regs,
     },
+};
+
+static const IfxDspWaitRegion dsp_e101_wait_regions[] = {
+    { 0xD000, 0x0C00, 2 },
 };
 
 static const IfxDspConfig dsp_e101_config = {
@@ -461,6 +495,8 @@ static const IfxDspConfig dsp_e101_config = {
     .mmio_size = 0x0100,
     .peripherals = dsp_e101_peripherals,
     .peripheral_count = ARRAY_SIZE(dsp_e101_peripherals),
+    .wait_regions = dsp_e101_wait_regions,
+    .wait_region_count = ARRAY_SIZE(dsp_e101_wait_regions),
 };
 
 const IfxDspConfig *ifx_dsp_config_find(uint16_t hardware_version) {
