@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #pragma once
 
+#include "hw/gsm/gsm-llc.h"
+
 typedef struct GSMMs GSMMs;
 typedef struct GSMMsLlc GSMMsLlc;
 
@@ -13,18 +15,16 @@ typedef struct GSMMsLlc GSMMsLlc;
 
 /*
  * GSMMsLlc: LLC in unacknowledged operation.
- * @nu: the N(U) of the next UI frame of each SAPI, with its overflow counter in @send_oc.
- * @receive_nu: the N(U) of the last UI frame received on each SAPI, with its overflow counter in @receive_oc.
- * @algorithm: the GEA of 24.008 10.5.5.3 that ciphers the UI frames, 0 for none.
+ * @send_count: the N(U) of the next UI frame of each SAPI plus its overflow counter.
+ * @receive_count: the N(U) of the latest UI frame received on each SAPI plus its overflow counter.
+ * @algorithm: ciphers the UI frames.
  * @iov_ui: the input offset of the UI frame ciphering, set by XID.
  * @n201_u: the N201-U of each SAPI, the default or the one XID agreed.
  */
 struct GSMMsLlc {
-    uint16_t nu[GSM_MS_LLC_SAPIS];
-    uint32_t send_oc[GSM_MS_LLC_SAPIS];
-    uint16_t receive_nu[GSM_MS_LLC_SAPIS];
-    uint32_t receive_oc[GSM_MS_LLC_SAPIS];
-    uint8_t algorithm;
+    uint32_t send_count[GSM_MS_LLC_SAPIS];
+    uint32_t receive_count[GSM_MS_LLC_SAPIS];
+    GSMLlcAlgorithm algorithm;
     uint32_t iov_ui;
     uint16_t n201_u[GSM_MS_LLC_SAPIS];
 };

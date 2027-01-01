@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/error-report.h"
+#include "qemu/guest-random.h"
 #include "qemu/main-loop.h"
 #include "qemu/module.h"
 #include "qapi/error.h"
+#include "qapi/qapi-type-infos-qom.h"
 #include "qom/object_interfaces.h"
 #include "system/system.h"
 #include "hw/gsm/bts/bts.h"
@@ -58,6 +60,19 @@ void gsm_bts_send_ethernet(GSMBts *bts, const uint8_t *frame, size_t size) {
     qemu_notify_event();
 }
 
+/* 43.020 4.3.1: the cell is the authentication centre of the only SIM. Returns the CKSN of the new Kc. */
+uint8_t gsm_bts_create_challenge(
+    GSMBts *bts,
+    uint8_t rand[GSM48_RAND_BYTES],
+    uint8_t sres[GSM48_SRES_BYTES],
+    uint8_t kc[GSM_KC_BYTES]
+) {
+    qemu_guest_getrandom_nofail(rand, GSM48_RAND_BYTES);
+    gsm_test_algorithm_run(bts->ki, rand, sres, kc);
+    bts->cksn = (bts->cksn + 1) % GSM48_CKSN_NONE;
+    return bts->cksn;
+}
+
 static void gsm_bts_connect_netdev(Notifier *notifier, void *_data) {
     GSMBts *bts = container_of(notifier, GSMBts, machine_done);
     NetClientState *peer = qemu_find_netdev(bts->netdev);
@@ -90,6 +105,10 @@ static void gsm_bts_complete(UserCreatable *uc, Error **errp) {
         error_setg(errp, "gsm-bts: PLMN '%s' is not an MCC and MNC of 5 or 6 digits", bts->plmn);
         return;
     }
+    if (!gsm_test_algorithm_parse_ki(bts->ki_text, bts->ki)) {
+        error_setg(errp, "gsm-bts: ki must contain exactly 32 hex digits");
+        return;
+    }
     if (bts->gsmtap && !gsm_bts_open_gsmtap(bts, errp))
         return;
 
@@ -97,6 +116,8 @@ static void gsm_bts_complete(UserCreatable *uc, Error **errp) {
         bts->machine_done.notify = gsm_bts_connect_netdev;
         qemu_add_machine_init_done_notifier(&bts->machine_done);
     }
+    bts->subscriber.tmsi = GSM48_TMSI_NONE;
+    bts->subscriber.new_tmsi = GSM48_TMSI_NONE;
     gsm_bts_rr_init(bts);
     gsm_bts_gprs_init(bts);
 }
@@ -121,6 +142,25 @@ static void gsm_bts_set_plmn(Object *obj, const char *value, Error **_errp) {
 
     g_free(bts->plmn);
     bts->plmn = g_strdup(value);
+}
+
+static int gsm_bts_get_cipher(Object *obj, Error **_errp) {
+    return GSM_BTS(obj)->cipher;
+}
+
+static void gsm_bts_set_cipher(Object *obj, int value, Error **_errp) {
+    GSM_BTS(obj)->cipher = value;
+}
+
+static char *gsm_bts_get_ki(Object *obj, Error **_errp) {
+    return g_strdup(GSM_BTS(obj)->ki_text);
+}
+
+static void gsm_bts_set_ki(Object *obj, const char *value, Error **_errp) {
+    GSMBts *bts = GSM_BTS(obj);
+
+    g_free(bts->ki_text);
+    bts->ki_text = g_strdup(value);
 }
 
 static char *gsm_bts_get_gsmtap(Object *obj, Error **_errp) {
@@ -149,6 +189,7 @@ static void gsm_bts_instance_init(Object *obj) {
     bts->arfcn = GSM_BTS_DEFAULT_ARFCN;
     bts->plmn = g_strdup(GSM_BTS_DEFAULT_PLMN);
     bts->ccch_timeslots = 1;
+    bts->ki_text = g_strdup(GSM_TEST_ALGORITHM_DEFAULT_KI);
     object_property_add_uint16_ptr(obj, "arfcn", &bts->arfcn, OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint8_ptr(obj, "lu-reject-cause", &bts->lu_reject_cause, OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint8_ptr(obj, "attach-reject-cause", &bts->attach_reject_cause, OBJ_PROP_FLAG_READWRITE);
@@ -170,6 +211,7 @@ static void gsm_bts_instance_finalize(Object *obj) {
     g_free(bts->netdev);
     g_free(bts->gsmtap);
     g_free(bts->plmn);
+    g_free(bts->ki_text);
 }
 
 static void gsm_bts_class_init(ObjectClass *klass, const void *_data) {
@@ -182,6 +224,9 @@ static void gsm_bts_class_init(ObjectClass *klass, const void *_data) {
     object_class_property_add_str(klass, "netdev", gsm_bts_get_netdev, gsm_bts_set_netdev);
     object_class_property_add_str(klass, "gsmtap", gsm_bts_get_gsmtap, gsm_bts_set_gsmtap);
     object_class_property_add_str(klass, "plmn", gsm_bts_get_plmn, gsm_bts_set_plmn);
+    object_class_property_add_enum(klass, "cipher", "GsmBtsCipher", &GsmBtsCipher_type_info,
+        gsm_bts_get_cipher, gsm_bts_set_cipher);
+    object_class_property_add_str(klass, "ki", gsm_bts_get_ki, gsm_bts_set_ki);
     object_class_property_add_bool(klass, "pcs1900", gsm_bts_get_pcs1900, gsm_bts_set_pcs1900);
 }
 

@@ -1,9 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
-#include "hw/gsm/gea.h"
 #include "hw/gsm/gsm-llc.h"
-#include "hw/gsm/kasumi.h"
 #include "hw/gsm/ms/ms.h"
 
 /* 44.064 6.2 and 6.3.5.2: the address octet and the UI frame control field. */
@@ -18,7 +16,6 @@
 #define LLC_UI_PM 0x01
 #define LLC_UI_E 0x02
 #define LLC_NU_MASK 0x1FF
-#define LLC_NU_MODULUS 512
 #define LLC_DUMMY_MIN 6
 #define LLC_DUMMY_FILL 0x2B
 /* 44.064 8.9.5: N201 is at least 140 octets. */
@@ -55,53 +52,10 @@ enum LlcXidType {
     LLC_XID_MAC_IOV_UI = 15,
 };
 
-/* 24.008 10.5.5.3: the ciphering algorithms. */
-enum LlcAlgorithm {
-    LLC_GEA1 = 1,
-    LLC_GEA2 = 2,
-    LLC_GEA3 = 3,
-};
-
-/* 44.064 A.2.1: the SAPI term of the UI frame input; 55.216 4.4: the KGCORE input register of GEA3. */
-#define LLC_SX_SAPI_SHIFT 27
-#define LLC_SX_UI (1U << 31)
-#define GEA3_CC_POSITION 32
-#define GEA3_CD_POSITION 26
-#define GEA3_CA_POSITION 16
-#define GEA3_CA 0xFFULL
-
 void gsm_ms_llc_reset(GSMMs *ms) {
     memset(&ms->llc, 0, sizeof(ms->llc));
     for (size_t sapi = 0; sapi < GSM_MS_LLC_SAPIS; sapi++)
         ms->llc.n201_u[sapi] = GSM_MS_LLC_N201_U;
-}
-
-/* 44.064 A.2.1 and 43.020 Annex A: the keystream of the UI frame input @input, XORed into @data. */
-static void gsm_ms_llc_cipher(GSMMs *ms, uint32_t input, bool is_downlink, uint8_t *data, size_t length) {
-    const uint8_t *kc = ms->subscriber.gprs_kc;
-
-    if (ms->llc.algorithm == LLC_GEA3) {
-        uint8_t key[KASUMI_KEY_BYTES];
-        KGCore kgcore;
-        memcpy(key, kc, GSM_KC_BYTES);
-        memcpy(&key[GSM_KC_BYTES], kc, GSM_KC_BYTES);
-        kgcore_start(&kgcore, ((uint64_t) input << GEA3_CC_POSITION) |
-            ((uint64_t) is_downlink << GEA3_CD_POSITION) | (GEA3_CA << GEA3_CA_POSITION), key);
-        for (size_t i = 0; i < length; i++)
-            data[i] ^= kgcore_next_byte(&kgcore);
-        return;
-    }
-
-    GEAAlgorithm algorithm = ms->llc.algorithm == LLC_GEA2 ? GEA_ALGORITHM_GEA2 : GEA_ALGORITHM_GEA1;
-    GEAKeystream gea;
-    gea_start(&gea, algorithm, input, is_downlink, ldq_be_p(kc));
-    for (size_t i = 0; i < length; i++)
-        data[i] ^= gea_next_byte(&gea);
-}
-
-static uint32_t gsm_ms_llc_ui_input(GSMMs *ms, uint8_t sapi, uint16_t nu, uint32_t oc) {
-    uint32_t sx = ((uint32_t) sapi << LLC_SX_SAPI_SHIFT) + LLC_SX_UI;
-    return (ms->llc.iov_ui ^ sx) + nu + oc;
 }
 
 static void gsm_ms_llc_put_fcs(uint8_t *frame, size_t covered) {
@@ -117,8 +71,9 @@ static void gsm_ms_llc_put_fcs(uint8_t *frame, size_t covered) {
  */
 bool gsm_ms_llc_send(GSMMs *ms, uint8_t sapi, const uint8_t *info, size_t length, bool is_cipherable) {
     uint8_t frame[LLC_UI_HEADER_BYTES + GSM_MS_LLC_N201_U + GSM_LLC_FCS_BYTES];
-    uint16_t nu = ms->llc.nu[sapi];
-    bool is_ciphered = is_cipherable && ms->llc.algorithm;
+    uint32_t count = ms->llc.send_count[sapi];
+    uint16_t nu = count & LLC_NU_MASK;
+    bool is_ciphered = is_cipherable && ms->llc.algorithm != GSM_LLC_NO_CIPHERING;
 
     if (length > ms->llc.n201_u[sapi])
         return false;
@@ -128,14 +83,12 @@ bool gsm_ms_llc_send(GSMMs *ms, uint8_t sapi, const uint8_t *info, size_t length
     memcpy(&frame[LLC_UI_HEADER_BYTES], info, length);
     gsm_ms_llc_put_fcs(frame, LLC_UI_HEADER_BYTES + length);
     if (is_ciphered) {
-        uint32_t input = gsm_ms_llc_ui_input(ms, sapi, nu, ms->llc.send_oc[sapi]);
-        gsm_ms_llc_cipher(ms, input, false, &frame[LLC_UI_HEADER_BYTES], length + GSM_LLC_FCS_BYTES);
+        gsm_llc_cipher_ui(ms->llc.algorithm, ms->subscriber.gprs_kc, ms->llc.iov_ui, sapi, count, false,
+            &frame[LLC_UI_HEADER_BYTES], length + GSM_LLC_FCS_BYTES);
     }
     if (!gsm_ms_rlcmac_send(ms, frame, LLC_UI_HEADER_BYTES + length + GSM_LLC_FCS_BYTES))
         return false;
-    ms->llc.nu[sapi] = (nu + 1) & LLC_NU_MASK;
-    if (ms->llc.nu[sapi] == 0)
-        ms->llc.send_oc[sapi] += LLC_NU_MODULUS;
+    ms->llc.send_count[sapi]++;
     return true;
 }
 
@@ -149,19 +102,6 @@ static bool gsm_ms_llc_is_fcs_valid(const uint8_t *frame, size_t length, size_t 
     return true;
 }
 
-/*
- * 44.064 A.2.1: the overflow counter of a received N(U) grows when N(U) passes 511 and comes back to 0. An N(U)
- * ahead of the last one moves the receive state once its frame has proved valid.
- */
-static uint32_t gsm_ms_llc_receive_oc(const GSMMsLlc *llc, uint8_t sapi, uint16_t nu, bool *is_ahead) {
-    uint16_t last = llc->receive_nu[sapi];
-
-    *is_ahead = ((nu - last) & LLC_NU_MASK) < LLC_NU_MODULUS / 2;
-    if (*is_ahead)
-        return nu < last ? llc->receive_oc[sapi] + LLC_NU_MODULUS : llc->receive_oc[sapi];
-    return nu > last ? llc->receive_oc[sapi] - LLC_NU_MODULUS : llc->receive_oc[sapi];
-}
-
 /* 44.064 8.4.2: a UI frame goes to GMM and SM on SAPI 1 and to SNDCP on the data SAPIs. */
 static void gsm_ms_llc_handle_ui(GSMMs *ms, const uint8_t *received, size_t length) {
     uint8_t frame[LLC_UI_HEADER_BYTES + GSM_MS_LLC_N201_U + GSM_LLC_FCS_BYTES];
@@ -172,25 +112,23 @@ static void gsm_ms_llc_handle_ui(GSMMs *ms, const uint8_t *received, size_t leng
     if (length > sizeof(frame))
         return;
     memcpy(frame, received, length);
-    bool is_ahead;
-    uint32_t oc = gsm_ms_llc_receive_oc(&ms->llc, sapi, nu, &is_ahead);
+    uint32_t last = ms->llc.receive_count[sapi];
+    uint32_t count = gsm_llc_receive_count(last, nu);
     if (frame[2] & LLC_UI_E) {
-        if (!ms->llc.algorithm) {
+        if (ms->llc.algorithm == GSM_LLC_NO_CIPHERING) {
             DEBUG_LOG(&ms->dbg, "LLC: ciphered UI frame on SAPI %u dropped, no ciphering\n", sapi);
             return;
         }
-        gsm_ms_llc_cipher(ms, gsm_ms_llc_ui_input(ms, sapi, nu, oc), true, &frame[LLC_UI_HEADER_BYTES],
-            length - LLC_UI_HEADER_BYTES);
+        gsm_llc_cipher_ui(ms->llc.algorithm, ms->subscriber.gprs_kc, ms->llc.iov_ui, sapi, count, true,
+            &frame[LLC_UI_HEADER_BYTES], length - LLC_UI_HEADER_BYTES);
     }
     size_t covered = is_protected ? length : LLC_UI_HEADER_BYTES + LLC_N202;
     if (!gsm_ms_llc_is_fcs_valid(frame, length, covered)) {
         DEBUG_LOG(&ms->dbg, "LLC: UI frame N(U) %u on SAPI %u dropped, FCS\n", nu, sapi);
         return;
     }
-    if (is_ahead) {
-        ms->llc.receive_nu[sapi] = nu;
-        ms->llc.receive_oc[sapi] = oc;
-    }
+    if ((int32_t) (count - last) > 0)
+        ms->llc.receive_count[sapi] = count;
 
     const uint8_t *info = &frame[LLC_UI_HEADER_BYTES];
     size_t info_length = length - LLC_UI_HEADER_BYTES - GSM_LLC_FCS_BYTES;
@@ -230,7 +168,7 @@ static void gsm_ms_llc_handle_xid(GSMMs *ms, uint8_t sapi, const uint8_t *xid, s
 
         switch (type) {
             case LLC_XID_RESET: {
-                uint8_t algorithm = ms->llc.algorithm;
+                GSMLlcAlgorithm algorithm = ms->llc.algorithm;
                 gsm_ms_llc_reset(ms);
                 ms->llc.algorithm = algorithm;
                 break;

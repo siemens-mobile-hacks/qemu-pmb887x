@@ -18,6 +18,13 @@
 #define GSM48_CHANNEL_TSC_SHIFT 5
 #define GSM48_CHANNEL_ARFCN_HIGH_SHIFT 8
 
+/* 44.018 9.1.9 and 10.5.2.9: the Cipher Mode Setting codes A5/n as n - 1 above the start bit; no IMEISV is asked. */
+#define CIPHER_MODE_START 0x01
+#define CIPHER_MODE_ALGORITHM_SHIFT 1
+
+/* 44.018 9.1.11: Classmark 2 with its length octet. */
+#define CLASSMARK_CHANGE_CLASSMARK 2
+
 /*
  * 44.018 11.1.2 leaves the values to the network. T3101 outlasts the N200 + 1 SABM of the mobile, one every 51 frames,
  * and the wait for the assignment. RADIO-LINK-TIMEOUT is 64 SACCH blocks of 102 frames (45.008 5.2), about 30.1 s, and
@@ -153,6 +160,8 @@ static void gsm_bts_set_connection_state(
     int64_t timeout_ns
 ) {
     connection->state = state;
+    if (state != GSM_BTS_CONNECTION_ACTIVE)
+        gsm_bts_mm_reset(connection);
     timer_mod(connection->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + timeout_ns);
 }
 
@@ -180,6 +189,7 @@ void gsm_bts_rr_handle_rach(GSMBts *bts, uint8_t ra, uint32_t frame_number) {
 
     gsm_lapdm_reset(&connection->lapdm, GSM_LAPDM_SDCCH);
     connection->sends_si6 = false;
+    connection->cipher_state = GSM_BTS_NOT_CIPHERED;
     gsm_bts_set_connection_state(connection, GSM_BTS_CONNECTION_ASSIGNED, T3101_NS);
     gsm_bts_encode_sdcch_assignment(connection, message, ra, frame_number);
     gsm_bts_ccch_enqueue(bts, message);
@@ -194,6 +204,19 @@ void gsm_bts_rr_handle_sacch_received(GSMBtsConnection *connection) {
 void gsm_bts_rr_send(GSMBtsConnection *connection, const uint8_t *message, size_t length) {
     if (!gsm_lapdm_send(&connection->lapdm, GSM_LAPDM_SAPI_0, message, length))
         warn_report("gsm-bts: cannot queue a message on the signalling link, dropping it");
+}
+
+/* 44.018 3.4.7.1. */
+void gsm_bts_rr_start_ciphering(GSMBtsConnection *connection, GSMA5Algorithm algorithm) {
+    const uint8_t command[] = {
+        GSM48_PD_RR,
+        GSM48_MT_RR_CIPHERING_MODE_COMMAND,
+        ((algorithm - 1) << CIPHER_MODE_ALGORITHM_SHIFT) | CIPHER_MODE_START,
+    };
+
+    connection->cipher = algorithm;
+    connection->cipher_state = GSM_BTS_CIPHER_COMMANDED;
+    gsm_bts_rr_send(connection, command, sizeof(command));
 }
 
 void gsm_bts_rr_release(GSMBtsConnection *connection) {
@@ -230,13 +253,27 @@ static void gsm_bts_rr_handle_established(
         gsm_bts_mm_handle_initial(connection, message, length);
 }
 
+static void gsm_bts_rr_handle_classmark(GSMBtsConnection *connection, const uint8_t *message, size_t length) {
+    const uint8_t *classmark = &message[CLASSMARK_CHANGE_CLASSMARK];
+
+    if (length < CLASSMARK_CHANGE_CLASSMARK + 1 + GSM48_CLASSMARK_2_BYTES || classmark[0] != GSM48_CLASSMARK_2_BYTES)
+        return;
+    memcpy(connection->classmark, &classmark[1], GSM48_CLASSMARK_2_BYTES);
+    gsm_bts_mm_handle_classmark(connection);
+}
+
 /* 44.018 8.4: a message type the network does not know gets RR STATUS. */
-static void gsm_bts_rr_handle_message(GSMBtsConnection *connection, const uint8_t *message) {
+static void gsm_bts_rr_handle_message(GSMBtsConnection *connection, const uint8_t *message, size_t length) {
     static const uint8_t status[] = { GSM48_PD_RR, GSM48_MT_RR_STATUS, GSM48_RR_CAUSE_MESSAGE_TYPE_UNKNOWN };
 
     switch (message[GSM48_MESSAGE_TYPE_OFFSET]) {
-        case GSM48_MT_RR_MEASUREMENT_REPORT:
         case GSM48_MT_RR_CLASSMARK_CHANGE:
+            gsm_bts_rr_handle_classmark(connection, message, length);
+            break;
+        case GSM48_MT_RR_CIPHERING_MODE_COMPLETE:
+            gsm_bts_mm_handle_ciphered(connection);
+            break;
+        case GSM48_MT_RR_MEASUREMENT_REPORT:
         case GSM48_MT_RR_STATUS:
             break;
         default:
@@ -262,10 +299,10 @@ static void gsm_bts_rr_handle_received(
         return;
     switch (protocol) {
         case GSM48_PD_RR:
-            gsm_bts_rr_handle_message(connection, message);
+            gsm_bts_rr_handle_message(connection, message, length);
             break;
         case GSM48_PD_MM:
-            gsm_bts_mm_handle_message(connection, message);
+            gsm_bts_mm_handle_message(connection, message, length);
             break;
     }
 }
@@ -299,11 +336,14 @@ void gsm_bts_rr_init(GSMBts *bts) {
         connection->bts = bts;
         connection->subchannel = i;
         connection->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gsm_bts_rr_handle_timer, connection);
+        gsm_bts_mm_init(connection);
         gsm_lapdm_init(&connection->lapdm, GSM_LAPDM_NETWORK, &gsm_bts_lapdm_ops);
     }
 }
 
 void gsm_bts_rr_cleanup(GSMBts *bts) {
-    for (size_t i = 0; i < GSM_BTS_CONNECTIONS_MAX; i++)
+    for (size_t i = 0; i < GSM_BTS_CONNECTIONS_MAX; i++) {
+        timer_free(bts->connections[i].mm_timer);
         timer_free(bts->connections[i].timer);
+    }
 }

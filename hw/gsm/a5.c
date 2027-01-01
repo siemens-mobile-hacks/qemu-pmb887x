@@ -22,6 +22,10 @@
 #define A53_CA_POSITION 16
 #define A53_COUNT_POSITION 32
 
+/* 45.003 4.1.5: the two stealing flags are in the middle of the 116 bits of a normal burst. */
+#define STEALING_FLAGS_POSITION 57
+#define STEALING_FLAGS 2
+
 typedef struct A51Register A51Register;
 
 struct A51Register {
@@ -122,5 +126,25 @@ void gsm_a5_keystream(
         case GSM_A5_3:
             a53_keystream(kc, count, downlink, uplink);
             break;
+    }
+}
+
+void gsm_a5_cipher_burst(
+    GSMA5Algorithm algorithm,
+    const uint8_t kc[GSM_KC_BYTES],
+    uint32_t count,
+    bool is_uplink,
+    uint8_t one,
+    uint8_t data[GSM_BURST_DATA_BITS]
+) {
+    uint8_t downlink[GSM_A5_BURST_BITS];
+    uint8_t uplink[GSM_A5_BURST_BITS];
+    const uint8_t *keystream = is_uplink ? uplink : downlink;
+
+    gsm_a5_keystream(algorithm, kc, count, downlink, uplink);
+    for (size_t i = 0; i < GSM_A5_BURST_BITS; i++) {
+        size_t bit = i < STEALING_FLAGS_POSITION ? i : i + STEALING_FLAGS;
+        if (keystream[i])
+            data[bit] = one - data[bit];
     }
 }

@@ -43,7 +43,7 @@ struct GSMMsGmm {
     bool is_authenticating;
     uint8_t ac_reference;
     uint8_t cksn;
-    uint8_t algorithm;
+    GSMLlcAlgorithm algorithm;
     bool is_imeisv_requested;
 };
 

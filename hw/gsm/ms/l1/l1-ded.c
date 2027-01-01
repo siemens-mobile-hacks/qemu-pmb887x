@@ -3,10 +3,6 @@
 #include "hw/gsm/gsm-channels.h"
 #include "hw/gsm/ms/ms.h"
 
-/* 45.002 3.3.2.2: the 114 coded bits of a normal burst around its two stealing flags. */
-#define GSM_MS_STEALING_FLAG 57
-#define GSM_MS_STEALING_FLAGS 2
-
 /* 44.004 7.2 and 7.3: the SACCH L1 header carries the ordered MS power level and timing advance. */
 #define GSM_MS_SACCH_POWER_MASK 0x1F
 #define GSM_MS_SACCH_TIMING_ADVANCE_MASK 0x3F
@@ -29,22 +25,13 @@ bool gsm_ms_l1_dedicated_frame(GSMMs *ms, uint64_t frame) {
         gsm_ms_l1_find_dedicated_burst(ms, network_frame, true, &burst);
 }
 
-/* 43.020 3.3: A5 adds its keystream of the burst's frame to the 114 coded bits. */
 static void gsm_ms_l1_cipher(GSMMs *ms, uint32_t network_frame, bool is_uplink, uint8_t data[GSM_BURST_DATA_BITS]) {
-    GSMMsL1 *l1 = &ms->l1;
-    uint8_t downlink[GSM_A5_BURST_BITS];
-    uint8_t uplink[GSM_A5_BURST_BITS];
+    const GSMMsL1 *l1 = &ms->l1;
 
     if (!l1->is_ciphering)
         return;
-    gsm_a5_keystream(l1->cipher, l1->kc, gsm_frame_number_to_count(network_frame), downlink, uplink);
-    const uint8_t *keystream = is_uplink ? uplink : downlink;
-    for (size_t i = 0; i < GSM_A5_BURST_BITS; i++) {
-        size_t bit = i < GSM_MS_STEALING_FLAG ? i : i + GSM_MS_STEALING_FLAGS;
-        if (!keystream[i])
-            continue;
-        data[bit] = is_uplink ? data[bit] ^ 1 : GSM_SOFT_BIT_ONE - data[bit];
-    }
+    gsm_a5_cipher_burst(l1->cipher, l1->kc, gsm_frame_number_to_count(network_frame), is_uplink,
+        is_uplink ? 1 : GSM_SOFT_BIT_ONE, data);
 }
 
 /* Read and decipher the burst of the dedicated channel in @frame; a missing one leaves @data alone. */

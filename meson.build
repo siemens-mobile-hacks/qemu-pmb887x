@@ -4307,6 +4307,7 @@ if have_system
         'tests/unit/test-gsm-cipher.c',
         'hw/gsm/a5.c',
         'hw/gsm/gea.c',
+        'hw/gsm/gsm-llc.c',
         'hw/gsm/kasumi.c',
       ),
     },

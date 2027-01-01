@@ -3,6 +3,7 @@
 
 #include "hw/gsm/a5.h"
 #include "hw/gsm/gea.h"
+#include "hw/gsm/gsm-llc.h"
 #include "hw/gsm/kasumi.h"
 
 #define GEA12_VECTOR_BYTES 18
@@ -13,6 +14,7 @@
 typedef struct A5Vector A5Vector;
 typedef struct GEA12Vector GEA12Vector;
 typedef struct KGCoreVector KGCoreVector;
+typedef struct LlcCountCase LlcCountCase;
 
 struct GEA12Vector {
     GEAAlgorithm algorithm;
@@ -35,6 +37,12 @@ struct KGCoreVector {
     uint64_t kc;
     uint64_t input;
     uint8_t keystream[KGCORE_PROBE_BYTES];
+};
+
+struct LlcCountCase {
+    uint32_t last;
+    uint16_t nu;
+    uint32_t count;
 };
 
 /* Known-answer vectors published with github.com/P1sec/gea-implementation. */
@@ -207,11 +215,27 @@ static void test_kgcore_raw_input(void) {
     }
 }
 
+static void test_llc_receive_count(void) {
+    static const LlcCountCase cases[] = {
+        { 0, 0, 0 },
+        { 510, 511, 511 },
+        { 511, 0, 512 },
+        { 510, 3, 515 },
+        { 512, 511, 511 },
+        { 1023, 0, 1024 },
+        { 1030, 2, 1026 },
+    };
+
+    for (size_t i = 0; i < ARRAY_SIZE(cases); i++)
+        g_assert_cmpuint(gsm_llc_receive_count(cases[i].last, cases[i].nu), ==, cases[i].count);
+}
+
 int main(int argc, char **argv) {
     g_test_init(&argc, &argv, NULL);
     g_test_add_func("/gsm-cipher/a5-vectors", test_a5_vectors);
     g_test_add_func("/gsm-cipher/gea12-vectors", test_gea12_vectors);
     g_test_add_func("/gsm-cipher/gea3-vector", test_gea3_vector);
     g_test_add_func("/gsm-cipher/kgcore-raw-input", test_kgcore_raw_input);
+    g_test_add_func("/gsm-cipher/llc-receive-count", test_llc_receive_count);
     return g_test_run();
 }

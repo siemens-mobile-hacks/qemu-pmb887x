@@ -4,6 +4,10 @@ config ISO7816
     select POWER_PIN
     select UART_BUS
 
+config GSM_TEST_ALGORITHM
+    bool
+
 config GSM_SIM
     bool
     depends on ISO7816
+    select GSM_TEST_ALGORITHM

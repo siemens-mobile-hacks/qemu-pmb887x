@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #pragma once
 
+#include "hw/gsm/gsm-coding.h"
+
 #define GSM_A5_BURST_BITS 114
 #define GSM_KC_BYTES 8
 
@@ -23,4 +25,17 @@ void gsm_a5_keystream(
     uint32_t count,
     uint8_t downlink[GSM_A5_BURST_BITS],
     uint8_t uplink[GSM_A5_BURST_BITS]
+);
+
+/**
+ * gsm_a5_cipher_burst: add the keystream of the 22-bit COUNT @count to the 114 coded bits of @data, leaving the
+ * stealing flags alone (43.020 3.3). @one is the value of a set bit: 1 for hard bits, GSM_SOFT_BIT_ONE for soft ones.
+ */
+void gsm_a5_cipher_burst(
+    GSMA5Algorithm algorithm,
+    const uint8_t kc[GSM_KC_BYTES],
+    uint32_t count,
+    bool is_uplink,
+    uint8_t one,
+    uint8_t data[GSM_BURST_DATA_BITS]
 );

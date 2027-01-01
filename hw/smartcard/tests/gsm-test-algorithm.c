@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 
-#include "../gsm-test-algorithm.h"
+#include "hw/smartcard/gsm-test-algorithm.h"
 
 static void test_default_ki(void)
 {

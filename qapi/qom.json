@@ -1242,6 +1242,25 @@
             '*close-action': 'MonitorQMPCloseAction' } }
 
 ##
+# @GsmBtsCipher:
+#
+# Authentication and ciphering in the cell of a gsm-bts object.
+#
+# @off: neither
+#
+# @a5-1: authentication and A5/1; a mobile without it is refused
+#
+# @a5-3: authentication and A5/3; a mobile without it is refused
+#
+# @auto: authentication and the strongest algorithm the mobile
+#     has, or none
+#
+# Since: 11.1
+##
+{ 'enum': 'GsmBtsCipher',
+  'data': [ 'off', 'a5-1', 'a5-3', 'auto' ] }
+
+##
 # @GsmBtsProperties:
 #
 # Properties for gsm-bts objects.
@@ -1274,6 +1293,12 @@
 #     SDCCH/4; with more, TS0, TS2, TS4 and TS6 carry CCCHs and
 #     SDCCH/8 is on TS1 (default: 1)
 #
+# @cipher: authentication and ciphering; packet data uses the
+#     strongest of GEA3, GEA2 and GEA1 the mobile has (default: off)
+#
+# @ki: the key of the SIM, 32 hex digits
+#     (default: 000102030405060708090A0B0C0D0E0F)
+#
 # Since: 11.1
 ##
 { 'struct': 'GsmBtsProperties',
@@ -1285,7 +1310,9 @@
             '*lu-reject-cause': 'uint8',
             '*attach-reject-cause': 'uint8',
             '*access-reject-count': 'uint8',
-            '*ccch-timeslots': 'uint8' } }
+            '*ccch-timeslots': 'uint8',
+            '*cipher': 'GsmBtsCipher',
+            '*ki': 'str' } }
 
 ##
 # @GsmCellsProperties:

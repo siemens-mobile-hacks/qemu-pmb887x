@@ -16,6 +16,10 @@
 
 #define GSM_SACCH_HEADER_BYTES 2
 
+/* 44.006 6.4: bit 1 of the control field is 0 in an I frame. */
+#define LAPDM_CONTROL_OFFSET 1
+#define LAPDM_NOT_INFORMATION 0x01
+
 #define GSMTAP_PORT 4729
 #define GSMTAP_VERSION 2
 #define GSMTAP_TYPE_UM 0x01
@@ -166,6 +170,13 @@ static GSMBtsControlBurst gsm_bts_get_downlink_burst(const GSMBts *bts, uint8_t 
     return burst;
 }
 
+static bool gsm_bts_is_ciphering_command(const uint8_t block[GSM_XCCH_BLOCK_BYTES]) {
+    const uint8_t *message = &block[GSM_LAPDM_HEADER_BYTES];
+
+    return !(block[LAPDM_CONTROL_OFFSET] & LAPDM_NOT_INFORMATION) && message[0] == GSM48_PD_RR &&
+        message[GSM48_MESSAGE_TYPE_OFFSET] == GSM48_MT_RR_CIPHERING_MODE_COMMAND;
+}
+
 /* 44.018 3.4.13.1.1: the release deactivates SACCH first and the main DCCH at its end. */
 static bool gsm_bts_transmit_dedicated(
     GSMBtsConnection *connection,
@@ -177,6 +188,8 @@ static bool gsm_bts_transmit_dedicated(
         return false;
     if (!is_sacch) {
         gsm_lapdm_transmit_dcch(&connection->lapdm, block_start, block, GSM_XCCH_BLOCK_BYTES);
+        if (connection->cipher_state == GSM_BTS_CIPHER_COMMANDED && gsm_bts_is_ciphering_command(block))
+            connection->cipher_state = GSM_BTS_CIPHER_RECEIVING;
         return true;
     }
     if (connection->state != GSM_BTS_CONNECTION_ASSIGNED && connection->state != GSM_BTS_CONNECTION_ACTIVE)
@@ -224,6 +237,12 @@ static bool gsm_bts_transmit_block(
     return true;
 }
 
+static bool gsm_bts_is_block_ciphered(const GSMBts *bts, const GSMBtsControlBurst *burst) {
+    bool is_dedicated = burst->channel == GSM_BTS_CONTROL_SDCCH || burst->channel == GSM_BTS_CONTROL_SACCH;
+
+    return is_dedicated && bts->connections[burst->subchannel].cipher_state == GSM_BTS_CIPHERED;
+}
+
 static void gsm_bts_control_burst(GSMBts *bts, uint8_t timeslot, uint32_t frame_number, GSMBurst *burst) {
     GSMBtsControlBurst control = gsm_bts_get_downlink_burst(bts, timeslot, frame_number);
     GSMBtsDownlinkBlock *cache = &bts->downlink_blocks[timeslot];
@@ -249,14 +268,25 @@ static void gsm_bts_control_burst(GSMBts *bts, uint8_t timeslot, uint32_t frame_
         cache->has_data = gsm_bts_transmit_block(bts, timeslot, &control, block_start, block);
         if (cache->has_data)
             gsm_xcch_encode(block, cache->data);
+        cache->is_ciphered = gsm_bts_is_block_ciphered(bts, &control);
         cache->frame_number = block_start;
         cache->valid = true;
     }
-    if (cache->has_data) {
-        gsm_normal_burst(burst, GSM_BTS_TSC, cache->data[control.burst_index]);
-    } else {
+    if (!cache->has_data) {
         gsm_dummy_burst(burst);
+        return;
     }
+
+    uint8_t data[GSM_BURST_DATA_BITS];
+
+    memcpy(data, cache->data[control.burst_index], sizeof(data));
+    if (cache->is_ciphered) {
+        const GSMBtsConnection *connection = &bts->connections[control.subchannel];
+        uint32_t count = gsm_frame_number_to_count(frame_number);
+
+        gsm_a5_cipher_burst(connection->cipher, connection->kc, count, false, 1, data);
+    }
+    gsm_normal_burst(burst, GSM_BTS_TSC, data);
 }
 
 void gsm_bts_l1_downlink_burst(GSMBts *bts, uint32_t frame_number, uint8_t timeslot, GSMBurst *burst) {
@@ -302,13 +332,23 @@ static void gsm_bts_uplink_dedicated(
         return;
     if (uplink->frame_number != block_start) {
         uplink->frame_number = block_start;
+        uplink->is_ciphered = connection->cipher_state >= GSM_BTS_CIPHER_RECEIVING;
         memset(uplink->soft_bits, GSM_SOFT_BIT_UNKNOWN, sizeof(uplink->soft_bits));
     }
-    gsm_uplink_normal_burst_data(burst, start, uplink->soft_bits[sdcch->burst_index]);
+
+    uint8_t *soft_bits = uplink->soft_bits[sdcch->burst_index];
+
+    gsm_uplink_normal_burst_data(burst, start, soft_bits);
+    if (uplink->is_ciphered) {
+        gsm_a5_cipher_burst(connection->cipher, connection->kc, gsm_frame_number_to_count(frame_number), true,
+            GSM_SOFT_BIT_ONE, soft_bits);
+    }
     if (sdcch->burst_index != GSM_XCCH_BLOCK_BURSTS - 1)
         return;
     if (!gsm_xcch_decode(uplink->soft_bits, block))
         return;
+    if (uplink->is_ciphered)
+        connection->cipher_state = GSM_BTS_CIPHERED;
 
     gsm_bts_gsmtap(bts, true, timeslot, sdcch->subchannel, block_start,
         gsm_bts_get_sdcch_gsmtap_channel(bts, sdcch->is_sacch), block, sizeof(block));

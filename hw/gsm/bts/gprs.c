@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
+#include "qemu/guest-random.h"
 #include "net/eth.h"
 #include "hw/gsm/bts/bts.h"
 #include "hw/gsm/gsm-air.h"
@@ -129,7 +130,6 @@ enum GSMBtsPacketAccess {
 #define IA_DOWNLINK_REFERENCE_RA 0x7DU
 #define IA_DOWNLINK_REFERENCE_AGE_FRAMES 21216U
 
-#define LLC_ADDRESS_BYTES 1U
 #define LLC_ADDRESS_COMMAND 0x40U
 #define LLC_SAPI_MASK 0x0FU
 #define LLC_SAPI_GMM 1U
@@ -144,6 +144,7 @@ enum GSMBtsPacketAccess {
 #define LLC_U_COMMAND_MASK 0x0FU
 #define LLC_U_XID 0x0BU
 #define LLC_UI_PM 0x01U
+#define LLC_UI_E 0x02U
 #define LLC_UI_HEADER_BYTES 3U
 #define LLC_U_HEADER_BYTES 2U
 #define LLC_N202 4U
@@ -157,7 +158,12 @@ enum GSMBtsPacketAccess {
 #define LLC_XID_LENGTH_HIGH_MASK 0x03U
 #define LLC_XID_LENGTH_LOW_SHIFT 2
 #define LLC_XID_LENGTH_LOW_BITS 6
+#define LLC_XID_IOV_UI 1U
 #define LLC_XID_N201_U 5U
+#define LLC_XID_RESET 12U
+/* 44.064 table 9: T200 and N200 of SAPI 1. */
+#define LLC_T200_NS (5 * NANOSECONDS_PER_SECOND)
+#define LLC_N200 3U
 #define LLC_MAX_BYTES (LLC_N201_U + LLC_UI_HEADER_BYTES + GSM_LLC_FCS_BYTES)
 
 #define GSM48_TI_FLAG 0x80U
@@ -171,6 +177,27 @@ enum GSMBtsPacketAccess {
 #define GMM_DETACH_ACCEPT 0x06U
 #define GMM_RAU_REQUEST 0x08U
 #define GMM_RAU_ACCEPT 0x09U
+#define GMM_RAU_REJECT 0x0BU
+#define GMM_AUTHENTICATION_REQUEST 0x12U
+#define GMM_AUTHENTICATION_RESPONSE 0x13U
+#define GMM_AUTHENTICATION_REJECT 0x14U
+#define GMM_ATTACH_CAPABILITY_OFFSET 2U
+#define GMM_CAPABILITY_GEA1 0x80U
+#define GMM_CAPABILITY_EXTENDED_GEA2 0x40U
+#define GMM_CAPABILITY_EXTENDED_GEA3 0x20U
+#define GMM_AUTHENTICATION_REQUEST_BYTES (GSM48_L3_HEADER_BYTES + 2U + 1U + GSM48_RAND_BYTES + 1U)
+#define GMM_AC_REFERENCE_SHIFT 4
+#define GMM_AC_REFERENCE_MASK 0x0FU
+#define GMM_AC_RESPONSE_REFERENCE_OFFSET 2U
+#define GMM_AC_RESPONSE_SRES_OFFSET 3U
+#define GMM_IEI_RAND 0x21U
+#define GMM_IEI_SRES 0x22U
+#define GMM_IEI_CKSN 0x80U
+#define GMM_CAUSE_IMPLICITLY_DETACHED 0x0AU
+#define GMM_CAUSE_NETWORK_FAILURE 0x11U
+/* 24.008 table 11.4 and 4.7.7.6: T3360 and its retransmissions. */
+#define GMM_T3360_NS (6 * NANOSECONDS_PER_SECOND)
+#define GMM_T3360_RETRANSMISSIONS 4U
 #define GMM_DETACH_TYPE_OFFSET 2U
 #define GMM_DETACH_POWER_OFF 0x08U
 #define GMM_ATTACH_RESULT_GPRS 0x01U
@@ -237,6 +264,7 @@ enum GSMBtsPacketAccess {
 typedef enum GSMBtsDownlinkState GSMBtsDownlinkState;
 typedef enum GSMBtsBlockState GSMBtsBlockState;
 typedef enum GSMBtsPoll GSMBtsPoll;
+typedef enum GSMBtsAttachStep GSMBtsAttachStep;
 typedef struct GSMBtsArpPacket GSMBtsArpPacket;
 typedef struct GSMBtsLlcFrame GSMBtsLlcFrame;
 typedef struct GSMBtsRlcChunk GSMBtsRlcChunk;
@@ -261,6 +289,13 @@ enum GSMBtsPoll {
     GSM_BTS_POLL_DOWNLINK_DATA,
     GSM_BTS_POLL_DOWNLINK_ASSIGNMENT,
     GSM_BTS_POLL_UPLINK_FINAL_ACK,
+};
+
+/* What the attach waits for: the response to the challenge, then the XID response that starts ciphering afresh. */
+enum GSMBtsAttachStep {
+    GSM_BTS_ATTACH_NONE,
+    GSM_BTS_ATTACH_AUTHENTICATION,
+    GSM_BTS_ATTACH_LLC_RESET,
 };
 
 struct QEMU_PACKED GSMBtsArpPacket {
@@ -318,6 +353,13 @@ struct GSMBtsDownlinkTbf {
     uint32_t release_frame;
 };
 
+/*
+ * GSMBtsGprs: the packet side of the cell, for one mobile.
+ * @send_count, @receive_count: the N(U) of the next UI frame to send and of the latest one received on each SAPI, plus
+ * their overflow counters.
+ * @attach_request: the message that started the attach.
+ * @offered_algorithm: goes to the mobile with the challenge and becomes @algorithm when it answers.
+ */
 struct GSMBtsGprs {
     GSMBtsDownlinkBlock downlink;
     GSMBtsUplinkBlock uplink;
@@ -339,7 +381,23 @@ struct GSMBtsGprs {
     size_t llc_head;
     size_t llc_count;
     size_t llc_offset;
-    uint16_t nu[LLC_SAPIS];
+    uint32_t send_count[LLC_SAPIS];
+    uint32_t receive_count[LLC_SAPIS];
+    GSMLlcAlgorithm algorithm;
+    uint8_t kc[GSM_KC_BYTES];
+    uint32_t iov_ui;
+
+    bool is_attached;
+    GSMBtsAttachStep attach_step;
+    QEMUTimer *attach_timer;
+    uint32_t attach_retransmissions;
+    uint8_t attach_request[LLC_N201_U];
+    size_t attach_request_length;
+    GSMLlcAlgorithm offered_algorithm;
+    uint8_t ac_reference;
+    uint8_t cksn;
+    uint8_t rand[GSM48_RAND_BYTES];
+    uint8_t sres[GSM48_SRES_BYTES];
 
     bool pdp_active;
     uint8_t nsapi;
@@ -415,82 +473,264 @@ static void llc_enqueue(GSMBts *bts, const uint8_t *frame, size_t length) {
         rlc_downlink_start(gprs);
 }
 
-static void llc_send_frame(
-    GSMBts *bts,
-    uint8_t address,
-    const uint8_t *control,
-    size_t control_length,
-    const uint8_t *info,
-    size_t length
-) {
-    uint8_t frame[LLC_MAX_BYTES];
-    size_t header = LLC_ADDRESS_BYTES + control_length;
-    uint32_t fcs;
+static void llc_put_fcs(uint8_t *frame, size_t covered) {
+    uint32_t fcs = gsm_llc_fcs(frame, covered);
 
-    if (header + length + GSM_LLC_FCS_BYTES > sizeof(frame))
-        return;
-
-    frame[0] = address;
-    memcpy(&frame[LLC_ADDRESS_BYTES], control, control_length);
-    memcpy(&frame[header], info, length);
-    fcs = gsm_llc_fcs(frame, header + length);
     for (size_t i = 0; i < GSM_LLC_FCS_BYTES; i++)
-        frame[header + length + i] = (fcs >> (8 * i)) & 0xFF;
-    llc_enqueue(bts, frame, header + length + GSM_LLC_FCS_BYTES);
+        frame[covered + i] = (fcs >> (8 * i)) & 0xFF;
 }
 
-static void llc_send_ui(GSMBts *bts, uint8_t sapi, const uint8_t *info, size_t length) {
+static void llc_send_xid(GSMBts *bts, uint8_t address, uint8_t control, const uint8_t *parameters, size_t length) {
+    uint8_t frame[LLC_MAX_BYTES] = { address, control };
+
+    assert(LLC_U_HEADER_BYTES + length + GSM_LLC_FCS_BYTES <= sizeof(frame));
+    memcpy(&frame[LLC_U_HEADER_BYTES], parameters, length);
+    llc_put_fcs(frame, LLC_U_HEADER_BYTES + length);
+    llc_enqueue(bts, frame, LLC_U_HEADER_BYTES + length + GSM_LLC_FCS_BYTES);
+}
+
+static void llc_send_ui(GSMBts *bts, uint8_t sapi, const uint8_t *info, size_t length, bool is_cipherable) {
     GSMBtsGprs *gprs = bts->gprs;
-    uint16_t nu = gprs->nu[sapi];
-    uint8_t control[] = {
+    uint32_t count = gprs->send_count[sapi]++;
+    uint16_t nu = count & LLC_NU_MASK;
+    bool is_ciphered = is_cipherable && gprs->algorithm != GSM_LLC_NO_CIPHERING;
+    uint8_t frame[LLC_MAX_BYTES] = {
+        LLC_ADDRESS_COMMAND | sapi,
         LLC_UI | (nu >> LLC_UI_NU_HIGH_SHIFT),
-        ((nu << LLC_UI_NU_LOW_SHIFT) & LLC_UI_NU_LOW_MASK) | LLC_UI_PM,
+        ((nu << LLC_UI_NU_LOW_SHIFT) & LLC_UI_NU_LOW_MASK) | LLC_UI_PM | (is_ciphered ? LLC_UI_E : 0),
     };
 
-    gprs->nu[sapi] = (nu + 1) & LLC_NU_MASK;
-    llc_send_frame(bts, LLC_ADDRESS_COMMAND | sapi, control, sizeof(control), info, length);
+    assert(length <= LLC_N201_U);
+    memcpy(&frame[LLC_UI_HEADER_BYTES], info, length);
+    llc_put_fcs(frame, LLC_UI_HEADER_BYTES + length);
+    if (is_ciphered) {
+        gsm_llc_cipher_ui(gprs->algorithm, gprs->kc, gprs->iov_ui, sapi, count, true, &frame[LLC_UI_HEADER_BYTES],
+            length + GSM_LLC_FCS_BYTES);
+    }
+    llc_enqueue(bts, frame, LLC_UI_HEADER_BYTES + length + GSM_LLC_FCS_BYTES);
+}
+
+/* 24.008 4.7.1.2: these GMM messages go unciphered. */
+static void gmm_send_cause(GSMBts *bts, uint8_t message_type, uint8_t cause) {
+    const uint8_t message[] = { GSM48_PD_GMM, message_type, cause };
+
+    llc_send_ui(bts, LLC_SAPI_GMM, message, sizeof(message), false);
+}
+
+static void gmm_send_accept(GSMBts *bts, const uint8_t *header, size_t header_length) {
+    uint8_t accept[GMM_ACCEPT_HEADER_MAX_BYTES + GMM_RAI_BYTES];
+
+    memcpy(accept, header, header_length);
+    memcpy(&accept[header_length], bts->lai, GSM48_LAI_BYTES);
+    accept[header_length + GSM48_LAI_BYTES] = GSM_BTS_RAC;
+    llc_send_ui(bts, LLC_SAPI_GMM, accept, header_length + GMM_RAI_BYTES, true);
+}
+
+static void gmm_stop_attach(GSMBtsGprs *gprs) {
+    gprs->attach_step = GSM_BTS_ATTACH_NONE;
+    timer_del(gprs->attach_timer);
+}
+
+static void gmm_accept_attach(GSMBts *bts) {
+    static const uint8_t header[] = {
+        GSM48_PD_GMM, GMM_ATTACH_ACCEPT, GMM_ATTACH_RESULT_GPRS, GMM_TIMER_DEACTIVATED, GMM_RADIO_PRIORITY_LOWEST
+    };
+
+    gmm_stop_attach(bts->gprs);
+    bts->gprs->is_attached = true;
+    gmm_send_accept(bts, header, sizeof(header));
+}
+
+/* 24.008 4.7.7.1 and 9.4.9. */
+static void gmm_send_authentication(GSMBts *bts) {
+    GSMBtsGprs *gprs = bts->gprs;
+    uint8_t request[GMM_AUTHENTICATION_REQUEST_BYTES] = {
+        GSM48_PD_GMM,
+        GMM_AUTHENTICATION_REQUEST,
+        gprs->offered_algorithm,
+        gprs->ac_reference << GMM_AC_REFERENCE_SHIFT,
+        GMM_IEI_RAND,
+    };
+
+    memcpy(&request[sizeof(request) - 1 - GSM48_RAND_BYTES], gprs->rand, GSM48_RAND_BYTES);
+    request[sizeof(request) - 1] = GMM_IEI_CKSN | gprs->cksn;
+    llc_send_ui(bts, LLC_SAPI_GMM, request, sizeof(request), false);
+    timer_mod(gprs->attach_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + GMM_T3360_NS);
+}
+
+/* 44.064 8.5.3.1 and 8.9.2: a new key starts with counters of 0 and a random IOV-UI. */
+static void llc_send_reset(GSMBts *bts) {
+    GSMBtsGprs *gprs = bts->gprs;
+    uint8_t parameters[] = {
+        LLC_XID_RESET << LLC_XID_TYPE_SHIFT,
+        LLC_XID_LONG_LENGTH | (LLC_XID_IOV_UI << LLC_XID_TYPE_SHIFT),
+        sizeof(gprs->iov_ui) << LLC_XID_LENGTH_LOW_SHIFT,
+        0, 0, 0, 0,
+    };
+
+    stl_be_p(&parameters[sizeof(parameters) - sizeof(gprs->iov_ui)], gprs->iov_ui);
+    llc_send_xid(bts, LLC_ADDRESS_COMMAND | LLC_SAPI_GMM, LLC_U | LLC_U_PF | LLC_U_XID, parameters,
+        sizeof(parameters));
+    timer_mod(gprs->attach_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + LLC_T200_NS);
+}
+
+static void gmm_send_attach_step(GSMBts *bts) {
+    if (bts->gprs->attach_step == GSM_BTS_ATTACH_AUTHENTICATION) {
+        gmm_send_authentication(bts);
+    } else {
+        llc_send_reset(bts);
+    }
+}
+
+static void gmm_start_attach_step(GSMBts *bts, GSMBtsAttachStep step) {
+    bts->gprs->attach_step = step;
+    bts->gprs->attach_retransmissions = 0;
+    gmm_send_attach_step(bts);
+}
+
+/* 24.008 4.7.7.6 b and 44.064 8.5.3: without an answer the attach ends, and the mobile repeats it under T3310. */
+static void gmm_handle_attach_timer(void *opaque) {
+    GSMBts *bts = opaque;
+    GSMBtsGprs *gprs = bts->gprs;
+    uint32_t retransmissions_max =
+        gprs->attach_step == GSM_BTS_ATTACH_AUTHENTICATION ? GMM_T3360_RETRANSMISSIONS : LLC_N200;
+
+    if (gprs->attach_retransmissions == retransmissions_max) {
+        gmm_stop_attach(gprs);
+        return;
+    }
+    gprs->attach_retransmissions++;
+    gmm_send_attach_step(bts);
+}
+
+static void llc_handle_reset_response(GSMBts *bts) {
+    GSMBtsGprs *gprs = bts->gprs;
+
+    if (gprs->attach_step != GSM_BTS_ATTACH_LLC_RESET)
+        return;
+    memset(gprs->send_count, 0, sizeof(gprs->send_count));
+    memset(gprs->receive_count, 0, sizeof(gprs->receive_count));
+    gmm_accept_attach(bts);
+}
+
+/* 24.008 10.5.5.12: the strongest algorithm in the MS network capability with its length octet at @capability. */
+static GSMLlcAlgorithm gmm_select_algorithm(const uint8_t *capability, size_t length) {
+    if (length < 2 || capability[0] == 0)
+        return GSM_LLC_NO_CIPHERING;
+
+    uint8_t extended = capability[0] > 1 && length > 2 ? capability[2] : 0;
+
+    if (extended & GMM_CAPABILITY_EXTENDED_GEA3)
+        return GSM_LLC_GEA3;
+    if (extended & GMM_CAPABILITY_EXTENDED_GEA2)
+        return GSM_LLC_GEA2;
+    return capability[1] & GMM_CAPABILITY_GEA1 ? GSM_LLC_GEA1 : GSM_LLC_NO_CIPHERING;
+}
+
+/* 24.008 4.7.3.1.6 d.2 and 4.7.7.6 d: the same request changes nothing in a pending attach, a new one restarts it. */
+static void gmm_handle_attach_request(GSMBts *bts, const uint8_t *message, size_t length) {
+    GSMBtsGprs *gprs = bts->gprs;
+    bool is_repeated = length == gprs->attach_request_length && memcmp(message, gprs->attach_request, length) == 0;
+
+    if (gprs->attach_step != GSM_BTS_ATTACH_NONE && is_repeated)
+        return;
+    gmm_stop_attach(gprs);
+    memcpy(gprs->attach_request, message, length);
+    gprs->attach_request_length = length;
+    gprs->pdp_active = false;
+    gprs->is_attached = false;
+    gprs->algorithm = GSM_LLC_NO_CIPHERING;
+    if (bts->attach_reject_cause) {
+        gmm_send_cause(bts, GMM_ATTACH_REJECT, bts->attach_reject_cause);
+        return;
+    }
+    if (bts->cipher == GSM_BTS_CIPHER_OFF) {
+        gmm_accept_attach(bts);
+        return;
+    }
+
+    gprs->offered_algorithm = gmm_select_algorithm(&message[GMM_ATTACH_CAPABILITY_OFFSET],
+        length - GMM_ATTACH_CAPABILITY_OFFSET);
+    if (gprs->offered_algorithm == GSM_LLC_NO_CIPHERING && bts->cipher != GSM_BTS_CIPHER_AUTO) {
+        gmm_send_cause(bts, GMM_ATTACH_REJECT, GMM_CAUSE_NETWORK_FAILURE);
+        return;
+    }
+    gprs->cksn = gsm_bts_create_challenge(bts, gprs->rand, gprs->sres, gprs->kc);
+    gprs->ac_reference = (gprs->ac_reference + 1) & GMM_AC_REFERENCE_MASK;
+    gmm_start_attach_step(bts, GSM_BTS_ATTACH_AUTHENTICATION);
+}
+
+/* 24.008 4.7.7.3 and 4.7.7.5. */
+static void gmm_handle_authentication_response(GSMBts *bts, const uint8_t *message, size_t length) {
+    static const uint8_t reject[] = { GSM48_PD_GMM, GMM_AUTHENTICATION_REJECT };
+    GSMBtsGprs *gprs = bts->gprs;
+
+    if (gprs->attach_step != GSM_BTS_ATTACH_AUTHENTICATION || length <= GMM_AC_RESPONSE_REFERENCE_OFFSET)
+        return;
+    if ((message[GMM_AC_RESPONSE_REFERENCE_OFFSET] & GMM_AC_REFERENCE_MASK) != gprs->ac_reference)
+        return;
+    if (length < GMM_AC_RESPONSE_SRES_OFFSET + 1 + GSM48_SRES_BYTES ||
+        message[GMM_AC_RESPONSE_SRES_OFFSET] != GMM_IEI_SRES ||
+        memcmp(&message[GMM_AC_RESPONSE_SRES_OFFSET + 1], gprs->sres, GSM48_SRES_BYTES) != 0) {
+        gmm_stop_attach(gprs);
+        llc_send_ui(bts, LLC_SAPI_GMM, reject, sizeof(reject), false);
+        return;
+    }
+    if (gprs->offered_algorithm == GSM_LLC_NO_CIPHERING) {
+        gmm_accept_attach(bts);
+        return;
+    }
+    gprs->algorithm = gprs->offered_algorithm;
+    qemu_guest_getrandom_nofail(&gprs->iov_ui, sizeof(gprs->iov_ui));
+    gmm_start_attach_step(bts, GSM_BTS_ATTACH_LLC_RESET);
+}
+
+static bool gmm_is_attach_missing(const GSMBts *bts) {
+    return bts->cipher != GSM_BTS_CIPHER_OFF && !bts->gprs->is_attached;
+}
+
+/* 24.008 4.7.5.1.4: a cell with security sends a mobile it does not know back to the attach. */
+static void gmm_handle_rau_request(GSMBts *bts) {
+    static const uint8_t header[] = {
+        GSM48_PD_GMM, GMM_RAU_ACCEPT, GMM_RAU_RESULT_RA_UPDATED, GMM_TIMER_DEACTIVATED
+    };
+
+    if (gmm_is_attach_missing(bts)) {
+        gmm_send_cause(bts, GMM_RAU_REJECT, GMM_CAUSE_IMPLICITLY_DETACHED);
+        return;
+    }
+    gmm_send_accept(bts, header, sizeof(header));
+}
+
+static void gmm_handle_detach_request(GSMBts *bts, const uint8_t *message, size_t length) {
+    static const uint8_t accept[] = { GSM48_PD_GMM, GMM_DETACH_ACCEPT, GMM_DETACH_NO_FORCE_TO_STANDBY };
+    GSMBtsGprs *gprs = bts->gprs;
+
+    if (length <= GMM_DETACH_TYPE_OFFSET)
+        return;
+    gmm_stop_attach(gprs);
+    gprs->pdp_active = false;
+    gprs->is_attached = false;
+    if (message[GMM_DETACH_TYPE_OFFSET] & GMM_DETACH_POWER_OFF)
+        return;
+    llc_send_ui(bts, LLC_SAPI_GMM, accept, sizeof(accept), true);
 }
 
 static void gmm_handle(GSMBts *bts, const uint8_t *message, size_t length) {
-    uint8_t reply[GMM_ACCEPT_HEADER_MAX_BYTES + GMM_RAI_BYTES];
-    size_t position = 0;
-
-    reply[position++] = GSM48_PD_GMM;
     switch (message[GSM48_MESSAGE_TYPE_OFFSET]) {
         case GMM_ATTACH_REQUEST:
-            bts->gprs->pdp_active = false;
-            if (bts->attach_reject_cause) {
-                reply[position++] = GMM_ATTACH_REJECT;
-                reply[position++] = bts->attach_reject_cause;
-                llc_send_ui(bts, LLC_SAPI_GMM, reply, position);
-                return;
-            }
-            reply[position++] = GMM_ATTACH_ACCEPT;
-            reply[position++] = GMM_ATTACH_RESULT_GPRS;
-            reply[position++] = GMM_TIMER_DEACTIVATED;
-            reply[position++] = GMM_RADIO_PRIORITY_LOWEST;
+            gmm_handle_attach_request(bts, message, length);
+            break;
+        case GMM_AUTHENTICATION_RESPONSE:
+            gmm_handle_authentication_response(bts, message, length);
             break;
         case GMM_RAU_REQUEST:
-            reply[position++] = GMM_RAU_ACCEPT;
-            reply[position++] = GMM_RAU_RESULT_RA_UPDATED;
-            reply[position++] = GMM_TIMER_DEACTIVATED;
+            gmm_handle_rau_request(bts);
             break;
         case GMM_DETACH_REQUEST:
-            bts->gprs->pdp_active = false;
-            if (length <= GMM_DETACH_TYPE_OFFSET)
-                return;
-            if (message[GMM_DETACH_TYPE_OFFSET] & GMM_DETACH_POWER_OFF)
-                return;
-            reply[position++] = GMM_DETACH_ACCEPT;
-            reply[position++] = GMM_DETACH_NO_FORCE_TO_STANDBY;
-            llc_send_ui(bts, LLC_SAPI_GMM, reply, position);
-            return;
-        default:
-            return;
+            gmm_handle_detach_request(bts, message, length);
+            break;
     }
-    memcpy(&reply[position], bts->lai, GSM48_LAI_BYTES);
-    reply[position + GSM48_LAI_BYTES] = GSM_BTS_RAC;
-    llc_send_ui(bts, LLC_SAPI_GMM, reply, position + GMM_RAI_BYTES);
 }
 
 static uint8_t pco_ipcp_identifier(const uint8_t *pco, size_t length) {
@@ -630,10 +870,12 @@ static void sm_handle_activate(GSMBts *bts, const uint8_t *message, size_t lengt
     accept[position] = sm_encode_pco(&accept[position + GSM48_LV_LENGTH_BYTES], ipcp_identifier);
     position += GSM48_LV_LENGTH_BYTES + accept[position];
     gsm_bts_announce_address(bts);
-    llc_send_ui(bts, LLC_SAPI_GMM, accept, position);
+    llc_send_ui(bts, LLC_SAPI_GMM, accept, position, true);
 }
 
 static void sm_handle(GSMBts *bts, const uint8_t *message, size_t length) {
+    if (gmm_is_attach_missing(bts))
+        return;
     switch (message[GSM48_MESSAGE_TYPE_OFFSET]) {
         case SM_ACTIVATE_PDP_REQUEST:
             sm_handle_activate(bts, message, length);
@@ -642,7 +884,7 @@ static void sm_handle(GSMBts *bts, const uint8_t *message, size_t length) {
             uint8_t accept[] = { message[0] ^ GSM48_TI_FLAG, SM_DEACTIVATE_PDP_ACCEPT };
 
             bts->gprs->pdp_active = false;
-            llc_send_ui(bts, LLC_SAPI_GMM, accept, sizeof(accept));
+            llc_send_ui(bts, LLC_SAPI_GMM, accept, sizeof(accept), true);
             break;
         }
     }
@@ -708,7 +950,7 @@ static void sndcp_send(GSMBts *bts, const uint8_t *packet, size_t length) {
         pdu[position++] = (segment << SNDCP_SEGMENT_SHIFT) | (npdu >> SNDCP_NPDU_HIGH_SHIFT);
         pdu[position++] = npdu & 0xFF;
         memcpy(&pdu[position], &packet[offset], chunk);
-        llc_send_ui(bts, gprs->data_sapi, pdu, position + chunk);
+        llc_send_ui(bts, gprs->data_sapi, pdu, position + chunk, true);
         offset += chunk;
         segment++;
     }
@@ -728,18 +970,32 @@ static bool llc_fcs_valid(const uint8_t *frame, size_t length, bool protected_mo
     return true;
 }
 
-static void llc_handle_ui(GSMBts *bts, const uint8_t *frame, size_t length) {
-    uint8_t sapi = frame[0] & LLC_SAPI_MASK;
-    const uint8_t *info = &frame[LLC_UI_HEADER_BYTES];
-    size_t info_length;
+static void llc_handle_ui(GSMBts *bts, const uint8_t *received, size_t length) {
+    GSMBtsGprs *gprs = bts->gprs;
+    uint8_t sapi = received[0] & LLC_SAPI_MASK;
+    uint8_t frame[LLC_MAX_BYTES];
 
     if (length < LLC_UI_HEADER_BYTES + GSM_LLC_FCS_BYTES)
         return;
+
+    uint16_t nu = ((received[1] << LLC_UI_NU_HIGH_SHIFT) | (received[2] >> LLC_UI_NU_LOW_SHIFT)) & LLC_NU_MASK;
+    uint32_t last = gprs->receive_count[sapi];
+    uint32_t count = gsm_llc_receive_count(last, nu);
+
+    memcpy(frame, received, length);
+    if (received[2] & LLC_UI_E) {
+        gsm_llc_cipher_ui(gprs->algorithm, gprs->kc, gprs->iov_ui, sapi, count, false, &frame[LLC_UI_HEADER_BYTES],
+            length - LLC_UI_HEADER_BYTES);
+    }
     if (!llc_fcs_valid(frame, length, frame[2] & LLC_UI_PM))
         return;
+    if ((int32_t) (count - last) > 0)
+        gprs->receive_count[sapi] = count;
 
-    info_length = length - LLC_UI_HEADER_BYTES - GSM_LLC_FCS_BYTES;
-    if (sapi == bts->gprs->data_sapi && info_length > 0) {
+    const uint8_t *info = &frame[LLC_UI_HEADER_BYTES];
+    size_t info_length = length - LLC_UI_HEADER_BYTES - GSM_LLC_FCS_BYTES;
+
+    if (sapi == gprs->data_sapi && info_length > 0) {
         sndcp_handle_unitdata(bts, info, info_length);
         return;
     }
@@ -778,18 +1034,24 @@ static void llc_xid_limit_n201_u(uint8_t *parameters, size_t length) {
     }
 }
 
+/* 44.064 6.2.2: the mobile sets C/R in its responses. */
 static void llc_handle_xid(GSMBts *bts, const uint8_t *frame, size_t length) {
     uint8_t control = LLC_U | (frame[1] & LLC_U_PF) | LLC_U_XID;
 
     if (!llc_fcs_valid(frame, length, true))
         return;
+    if (frame[0] & LLC_ADDRESS_COMMAND) {
+        if ((frame[0] & LLC_SAPI_MASK) == LLC_SAPI_GMM)
+            llc_handle_reset_response(bts);
+        return;
+    }
 
     uint8_t parameters[LLC_MAX_BYTES];
     size_t parameters_length = length - LLC_U_HEADER_BYTES - GSM_LLC_FCS_BYTES;
 
     memcpy(parameters, &frame[LLC_U_HEADER_BYTES], parameters_length);
     llc_xid_limit_n201_u(parameters, parameters_length);
-    llc_send_frame(bts, frame[0] & LLC_SAPI_MASK, &control, sizeof(control), parameters, parameters_length);
+    llc_send_xid(bts, frame[0] & LLC_SAPI_MASK, control, parameters, parameters_length);
 }
 
 static void llc_handle_frame(GSMBts *bts, const uint8_t *frame, size_t length) {
@@ -1665,9 +1927,12 @@ void gsm_bts_gprs_uplink_burst(GSMBts *bts, uint32_t frame_number, const GSMUpli
 void gsm_bts_gprs_init(GSMBts *bts) {
     bts->gprs = g_new0(GSMBtsGprs, 1);
     bts->gprs->data_sapi = LLC_SAPI_DATA_DEFAULT;
+    bts->gprs->attach_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gmm_handle_attach_timer, bts);
 }
 
 void gsm_bts_gprs_cleanup(GSMBts *bts) {
+    if (bts->gprs)
+        timer_free(bts->gprs->attach_timer);
     g_free(bts->gprs);
     bts->gprs = NULL;
 }

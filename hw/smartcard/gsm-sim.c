@@ -6,12 +6,12 @@
 #include "hw/core/qdev-properties.h"
 #include "qapi/error.h"
 
+#include "hw/smartcard/gsm-test-algorithm.h"
 #include "hw/smartcard/gsm11.h"
 #include "hw/smartcard/iso7816.h"
 #include "gsm-sim-fs.h"
 #include "gsm-sim-storage.h"
 #include "gsm-sim-toolkit.h"
-#include "gsm-test-algorithm.h"
 
 #define TYPE_GSM_SIM "gsm-sim"
 OBJECT_DECLARE_TYPE(GSMSim, GSMSimClass, GSM_SIM)
@@ -58,7 +58,6 @@ OBJECT_DECLARE_TYPE(GSMSim, GSMSimClass, GSM_SIM)
 
 #define GSM_SIM_DEFAULT_OPERATOR "00101"
 #define GSM_SIM_DEFAULT_SUBSCRIBER "0000001000"
-#define GSM_SIM_DEFAULT_KI "000102030405060708090A0B0C0D0E0F"
 #define GSM_SIM_DEFAULT_PIN "0000"
 #define GSM_SIM_DEFAULT_PUK "12345678"
 #define GSM_SIM_PIN_MIN_LENGTH 4
@@ -788,17 +787,12 @@ static bool gsm_sim_validate_imsi(const char *imsi, const char *operator_code,
 
 static bool gsm_sim_parse_ki(GSMSim *sim, Error **errp)
 {
-    const char *text = sim->ki_text ? sim->ki_text : GSM_SIM_DEFAULT_KI;
-    size_t digits = 2 * GSM_TEST_ALGORITHM_KI_SIZE;
+    const char *text = sim->ki_text ? sim->ki_text :
+                                      GSM_TEST_ALGORITHM_DEFAULT_KI;
 
-    if (strlen(text) != digits ||
-        strspn(text, "0123456789abcdefABCDEF") != digits) {
+    if (!gsm_test_algorithm_parse_ki(text, sim->ki)) {
         error_setg(errp, "gsm-sim: ki must contain exactly 32 hex digits");
         return false;
-    }
-    for (size_t i = 0; i < GSM_TEST_ALGORITHM_KI_SIZE; i++) {
-        sim->ki[i] = (g_ascii_xdigit_value(text[2 * i]) << 4) |
-                     g_ascii_xdigit_value(text[2 * i + 1]);
     }
     return true;
 }
