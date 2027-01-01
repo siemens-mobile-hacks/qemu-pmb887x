@@ -32,6 +32,8 @@ struct IfxDspKernel {
     /* The registers of the MCU side. */
     MemoryRegion *mcs;
     CPUState *cpu;
+    /* The address space of the MCU for a DSP that reaches it, NULL for the others. */
+    MemoryRegion *mcu_memory;
     QEMUTimer *sync_timer;
     VMChangeStateEntry *vmstate;
     uint64_t pending_cycles;

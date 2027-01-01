@@ -332,6 +332,7 @@ static const Property dsp_properties[] = {
     DEFINE_PROP_UINT16("hardware-version", IfxDspKernel, hardware_version, 0),
     DEFINE_PROP_UINT16("default-rom-version", IfxDspKernel, default_rom_version, 0),
     DEFINE_PROP_LINK("cpu", IfxDspKernel, cpu, TYPE_CPU, CPUState *),
+    DEFINE_PROP_LINK("mcu-memory", IfxDspKernel, mcu_memory, TYPE_MEMORY_REGION, MemoryRegion *),
 };
 
 bool ifx_dsp_kernel_realize(IfxDspKernel *p, Error **errp) {
@@ -357,7 +358,7 @@ bool ifx_dsp_kernel_realize(IfxDspKernel *p, Error **errp) {
         return false;
     }
 
-    p->ext = dsp_ext_create(DEVICE(p));
+    p->ext = dsp_ext_create(DEVICE(p), p->mcu_memory);
     p->core = dsp_core_create(OBJECT(p), p->cpu, p->config, rom, p->ext->time, &p->dbg, errp);
     if (p->core == NULL)
         return false;

@@ -46,15 +46,19 @@ system_ss.add(when: 'CONFIG_IFX_VIC', if_true: files('vic/vic.c', 'vic/regs.c'))
 dsp_peripheral_sources = files(
   'dsp/ext.c',
   'dsp/peripheral.c',
+  'dsp/peripheral/acs.c',
   'dsp/peripheral/afe.c',
+  'dsp/peripheral/afe-v3.c',
   'dsp/peripheral/base.c',
   'dsp/peripheral/baseband.c',
+  'dsp/peripheral/baseband-v2.c',
   'dsp/peripheral/channel-decoder.c',
   'dsp/peripheral/cipher.c',
   'dsp/peripheral/dsp.c',
   'dsp/peripheral/equalizer.c',
   'dsp/peripheral/i2s.c',
   'dsp/peripheral/i2s-tx.c',
+  'dsp/peripheral/i2s-tx-v2.c',
   'dsp/peripheral/interrupt.c',
   'dsp/peripheral/mcs.c',
   'dsp/peripheral/modulator.c',
@@ -72,6 +76,7 @@ system_ss.add(when: 'CONFIG_IFX_DSP', if_true: dsp_peripheral_sources + files(
   'dsp/dsp-kernel.c',
   'dsp/dsp-rom.c',
   'dsp/peripheral/regs.c',
+  'dsp/peripheral/xbiu.c',
   'dsp/regs.c',
 ))
 

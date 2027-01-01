@@ -27,8 +27,8 @@ struct DspClocks {
 
 /*
  * The boundary of the DSP, the device EXT in the wires.  Inside the DSP it drives the time, the clocks and the signals
- * from outside, and the buses of the DSP device are its children.  In the other direction it collects what the blocks
- * signal during a slice, and the DSP device passes it on after the slice.
+ * from outside, and the buses of the DSP device and the memory of the MCU are its children.  In the other direction it
+ * collects what the blocks signal during a slice, and the DSP device passes it on after the slice.
  */
 struct IfxDspExt {
     DeviceState parent_obj;
@@ -49,7 +49,8 @@ struct IfxDspExt {
 
 extern const char *const dsp_gsm_line_names[DSP_EXT_GSM_LINE_COUNT];
 
-IfxDspExt *dsp_ext_create(DeviceState *dsp);
+/* mcu_memory can be NULL. */
+IfxDspExt *dsp_ext_create(DeviceState *dsp, MemoryRegion *mcu_memory);
 void dsp_ext_set_clocks(IfxDspExt *ext, const DspClocks *clocks);
 
 /* The lines keep their levels over a reset of the DSP, and the blocks see only changes. */

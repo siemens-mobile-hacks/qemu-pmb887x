@@ -36,7 +36,7 @@ static const IfxDspPeripheralConfig dsp_a030_peripherals[] = {
     },
     {
         .name = "ACS",
-        .type = "ifx-dsp-unknown",
+        .type = "ifx-dsp-acs",
         .base = 0xE540,
         .size = 0x000D,
         .regs = &ifx_dsp_acs_debug_regs,
@@ -53,28 +53,28 @@ static const IfxDspPeripheralConfig dsp_a030_peripherals[] = {
     },
     {
         .name = "I2S",
-        .type = "ifx-dsp-unknown",
+        .type = "ifx-dsp-i2s-tx-v2",
         .base = 0xE560,
         .size = 0x0003,
         .regs = &ifx_dsp_i2s_txv2_debug_regs,
     },
     {
         .name = "AFE",
-        .type = "ifx-dsp-unknown",
+        .type = "ifx-dsp-afe-v3",
         .base = 0xE570,
         .size = 0x0003,
         .regs = &ifx_dsp_afev3_debug_regs,
     },
     {
         .name = "BB",
-        .type = "ifx-dsp-unknown",
+        .type = "ifx-dsp-baseband-v2",
         .base = 0xE581,
         .size = 0x000C,
         .regs = &ifx_dsp_basebandv2_debug_regs,
     },
     {
         .name = "XBIU",
-        .type = "ifx-dsp-unknown",
+        .type = "ifx-dsp-xbiu",
         .base = 0xE590,
         .size = 0x0004,
         .regs = &ifx_dsp_xbiu_debug_regs,
@@ -96,6 +96,12 @@ static const IfxDspPeripheralConfig dsp_a030_peripherals[] = {
 };
 
 static const IfxWire dsp_a030_wires[] = {
+    { IFX_WIRE_CONNECT, "EXT",  "EQON",         0,  "BB",   "EQON",         0 },
+    { IFX_WIRE_CONNECT, "EXT",  "FCON",         0,  "BB",   "FCON",         0 },
+    { IFX_WIRE_CONNECT, "EXT",  "MONON",        0,  "BB",   "MONON",        0 },
+    { IFX_WIRE_CONNECT, "EXT",  "MONON2",       0,  "BB",   "MONON2",       0 },
+    { IFX_WIRE_CONNECT, "EXT",  "SCON",         0,  "BB",   "SCON",         0 },
+    { IFX_WIRE_CONNECT, "EXT",  "RXON",         0,  "BB",   "RXON",         0 },
     { IFX_WIRE_CONNECT, "EXT",  "CODON",        0,  "MOD",  "CODON",        0 },
     { IFX_WIRE_CONNECT, "EXT",  "CODON",        0,  "INT",  "FINT0_RISE",   5 },
     { IFX_WIRE_CONNECT, "EXT",  "CODON",        0,  "INT",  "FINT0_FALL",   10 },
@@ -119,6 +125,15 @@ static const IfxWire dsp_a030_wires[] = {
     { IFX_WIRE_CONNECT, "TMR1", "IRQ",          0,  "INT",  "FINT1_RISE",   5 },
     { IFX_WIRE_CONNECT, "TMR1", "IRQ",          1,  "INT",  "FINT1_RISE",   6 },
     { IFX_WIRE_CONNECT, "TMR2", "IRQ",          0,  "INT",  "FINT1_RISE",   7 },
+    { IFX_WIRE_CONNECT, "AFE",  "IRQ",          0,  "INT",  "FINT1_RISE",   1 },
+    { IFX_WIRE_CONNECT, "I2S",  "TX",           0,  "INT",  "FINT0_RISE",   14 },
+    { IFX_WIRE_CONNECT, "BB",   "EQPOS",        0,  "INT",  "FINT2_RISE",   0 },
+    { IFX_WIRE_CONNECT, "BB",   "FCPOS",        0,  "INT",  "FINT2_RISE",   1 },
+    { IFX_WIRE_CONNECT, "BB",   "SCFULL",       0,  "INT",  "FINT2_RISE",   3 },
+    { IFX_WIRE_CONNECT, "BB",   "EQDONE",       0,  "INT",  "FINT2_RISE",   4 },
+    { IFX_WIRE_CONNECT, "BB",   "FCDONE",       0,  "INT",  "FINT2_RISE",   5 },
+    { IFX_WIRE_CONNECT, "BB",   "MONDONE",      0,  "INT",  "FINT2_RISE",   13 },
+    { IFX_WIRE_CONNECT, "BB",   "MON2DONE",     0,  "INT",  "FINT2_RISE",   14 },
     { IFX_WIRE_CONNECT, "INT",  "CORE",         0,  "CORE", "INT",          0 },
     { IFX_WIRE_CONNECT, "INT",  "CORE",         1,  "CORE", "INT",          1 },
     { IFX_WIRE_CONNECT, "INT",  "CORE",         2,  "CORE", "INT",          2 },
@@ -137,11 +152,20 @@ static const IfxWire dsp_a030_wires[] = {
     { IFX_WIRE_CLOCK,   "EXT",  "PERIPHERAL",   0,  "DSP",  "CLK",          0 },
     { IFX_WIRE_CLOCK,   "EXT",  "MS",           0,  "MOD",  "MS_CLK",       0 },
     { IFX_WIRE_LINK,    "MOD",  "iq-bus",       0,  "EXT",  "IQ_RX",        0 },
+    { IFX_WIRE_LINK,    "BB",   "iq-bus",       0,  "EXT",  "IQ_RX",        0 },
+    { IFX_WIRE_LINK,    "BB",   "x-ram",        0,  "CORE", "X_RAM",        0 },
+    { IFX_WIRE_LINK,    "AFE",  "ep-bus",       0,  "EXT",  "AFE_EP",       0 },
+    { IFX_WIRE_LINK,    "AFE",  "mic1-bus",     0,  "EXT",  "AFE_MIC1",     0 },
+    { IFX_WIRE_LINK,    "XBIU", "mcu-memory",   0,  "EXT",  "MCU_MEMORY",   0 },
 };
 
 static const IfxProperty dsp_a030_properties[] = {
     { "DSP",    "id",                   "0xA030" },
     { "TMR1",   "restart-with-enable",  "off" },
+};
+
+static const IfxDspExternal dsp_a030_externals[] = {
+    { "ACS", 0 },
 };
 
 static const IfxDspWaitRegion dsp_a030_wait_regions[] = {
@@ -171,6 +195,8 @@ static const IfxDspConfig dsp_a030_config = {
     .wire_count = ARRAY_SIZE(dsp_a030_wires),
     .properties = dsp_a030_properties,
     .property_count = ARRAY_SIZE(dsp_a030_properties),
+    .externals = dsp_a030_externals,
+    .external_count = ARRAY_SIZE(dsp_a030_externals),
     .wait_regions = dsp_a030_wait_regions,
     .wait_region_count = ARRAY_SIZE(dsp_a030_wait_regions),
 };

@@ -252,6 +252,7 @@ static void dsp_core_init_data_space(IfxDspCore *core, const uint8_t *data_rom) 
         IFX_DSP_ADDRESS_SPACE_WORDS * sizeof(uint16_t));
     address_space_init(&core->data_as, &core->data_space, "ifx-dsp-data");
     dsp_core_init_ram(core, &core->x_ram, "ifx-dsp-x-ram", 0, config->x_ram_size);
+    object_property_add_const_link(OBJECT(core), "X_RAM", OBJECT(&core->x_ram));
     dsp_core_init_ram(core, &core->shared_ram, "ifx-dsp-shared-ram", config->shared_base, config->shared_size);
     dsp_core_init_ram(core, &core->y_ram, "ifx-dsp-y-ram", config->y_space_base,
         IFX_DSP_ADDRESS_SPACE_WORDS - config->y_space_base);

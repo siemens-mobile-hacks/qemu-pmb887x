@@ -372,7 +372,7 @@ static void test_dsp_create(TestHost *host) {
     test_create_bus(host, TYPE_IQ_BUS, "IQ_RX", NULL);
     test_create_bus(host, TYPE_I2S_TX_BUS, "I2S1_TX", NULL);
     test_create_bus(host, TYPE_I2S_RX_BUS, "I2S1_RX", NULL);
-    host->ext = dsp_ext_create(host->dsp);
+    host->ext = dsp_ext_create(host->dsp, NULL);
     dsp_time_attach_core(host->ext->time, test_stop_core, NULL, &test_core_pc);
 
     test_host = host;
