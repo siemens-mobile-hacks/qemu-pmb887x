@@ -401,6 +401,7 @@ static const IfxProperty dsp_e001_properties[] = {
     { "DSP",    "id",                   "0xE001" },
     { "MOD",    "mswact-starts-reads",  "off" },
     { "EQ",     "edge-packed-output",   "on" },
+    { "BB",     "word-delay-cycles",    "4" },
 };
 
 static const IfxDspExternal dsp_e001_externals[] = {

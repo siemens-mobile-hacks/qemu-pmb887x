@@ -42,6 +42,8 @@ struct IfxDspBaseband {
     IQBus *iq_bus;
     /* The bits of CTRL that survive the end of RXON. */
     uint16_t rxoff_ctrl_mask;
+    /* Added to the delays of the I and Q words. */
+    uint8_t word_delay_cycles;
     BasebandInput inputs[BASEBAND_INPUT_COUNT];
     qemu_irq full_irq;
     uint16_t control;
@@ -99,15 +101,16 @@ static size_t baseband_filter_get_half_length(const IfxDspBaseband *p) {
 /* The decimating filter gives one word per sample: I at an even sample and Q at the next one. */
 static uint64_t baseband_word_to_cycle(const IfxDspBaseband *p, uint64_t word) {
     uint64_t filter_cycles = baseband_filter_get_half_length(p) * BASEBAND_FILTER_STEP_CYCLES;
+    uint64_t i_cycles = filter_cycles + BASEBAND_I_DELAY_CYCLES + p->word_delay_cycles;
 
     if (baseband_is_decimating(p))
-        return word * BASEBAND_SAMPLE_CYCLES + filter_cycles + BASEBAND_I_DELAY_CYCLES;
+        return word * BASEBAND_SAMPLE_CYCLES + i_cycles;
 
     uint64_t sample_cycle = word / BASEBAND_WORDS_PER_PAIR * BASEBAND_SAMPLE_CYCLES;
 
     if (word % BASEBAND_WORDS_PER_PAIR == 0)
-        return sample_cycle + filter_cycles + BASEBAND_I_DELAY_CYCLES;
-    return sample_cycle + filter_cycles * 2U + BASEBAND_Q_DELAY_CYCLES;
+        return sample_cycle + i_cycles;
+    return sample_cycle + filter_cycles * 2U + BASEBAND_Q_DELAY_CYCLES + p->word_delay_cycles;
 }
 
 /* A window starts with an I word. */
@@ -447,6 +450,7 @@ static void baseband_handle_input(void *opaque, int _n, int level) {
 static const Property baseband_properties[] = {
     DEFINE_PROP_LINK("iq-bus", IfxDspBaseband, iq_bus, TYPE_IQ_BUS, IQBus *),
     DEFINE_PROP_UINT16("rxoff-ctrl-mask", IfxDspBaseband, rxoff_ctrl_mask, TEAK_BB_CTRL_BBADAP_EN),
+    DEFINE_PROP_UINT8("word-delay-cycles", IfxDspBaseband, word_delay_cycles, 0),
 };
 
 static void baseband_reset(DeviceState *dev) {
