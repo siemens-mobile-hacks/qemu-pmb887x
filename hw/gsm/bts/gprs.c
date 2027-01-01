@@ -44,6 +44,8 @@
 #define GPRS_USF_FREE 7U
 #define GPRS_T3192_FRAMES 109U
 #define GPRS_SINGLE_BLOCK_DELAY_FRAMES 102U
+/* 44.060 5.5.2.1.3: at least every 15 s; 14 s here. */
+#define GPRS_PSI13_PERIOD_FRAMES 3033U
 
 #define RLCMAC_PAYLOAD_TYPE_BITS 2
 #define RLCMAC_RRBP_BITS 2
@@ -80,6 +82,7 @@
 #define RLCMAC_DL_PACKET_UPLINK_ACK_NACK 0x09U
 #define RLCMAC_DL_PACKET_UPLINK_ASSIGNMENT 0x0AU
 #define RLCMAC_DL_PACKET_DUMMY_CONTROL_BLOCK 0x25U
+#define RLCMAC_DL_PACKET_SYSTEM_INFORMATION_13 0x37U
 #define RLCMAC_ID_GLOBAL_TFI 0U
 #define RLCMAC_ID_TLLI 2U
 #define RLCMAC_REQUEST_ID_TLLI 1U
@@ -374,6 +377,7 @@ struct GSMBtsGprs {
     uint32_t poll_frame;
     bool single_block_pending;
     uint32_t single_block_frame;
+    uint32_t psi13_frame;
 
     bool uplink_ack_pending;
     bool uplink_assignment_pending;
@@ -1406,6 +1410,18 @@ static void rlcmac_encode_uplink_assignment(
     gsm_bit_writer_pad(&writer, GSM_XCCH_BLOCK_BYTES);
 }
 
+static void rlcmac_encode_psi13(uint8_t usf, uint8_t block[GSM_XCCH_BLOCK_BYTES]) {
+    GSMBitWriter writer = { .data = block };
+
+    rlcmac_put_control_header(&writer, false, usf);
+    rlcmac_put_message_type(&writer, RLCMAC_DL_PACKET_SYSTEM_INFORMATION_13);
+    gsm_bts_put_si13_content(&writer);
+    gsm_bit_writer_put(&writer, CSN_PRESENT, 1);
+    gsm_bit_writer_put(&writer, GSM_BTS_SGSN_RELEASE_99, 1);
+    gsm_bit_writer_put(&writer, CSN_ABSENT, 1);
+    gsm_bit_writer_pad(&writer, GSM_XCCH_BLOCK_BYTES);
+}
+
 static void rlcmac_encode_dummy(uint8_t usf, uint8_t block[GSM_XCCH_BLOCK_BYTES]) {
     GSMBitWriter writer = { .data = block };
 
@@ -1865,6 +1881,15 @@ static void gsm_bts_gprs_update_timers(GSMBts *bts, uint32_t block_start, uint8_
         rlc_downlink_start(gprs);
 }
 
+/* 44.060 5.5.1.3.1: a mobile without SI13 and PSI13 for 30 s leaves its TBF to read the BCCH. */
+static bool gsm_bts_gprs_is_psi13_due(const GSMBtsGprs *gprs, uint32_t block_start) {
+    uint32_t elapsed = (block_start + GSM_HYPERFRAME_FRAMES - gprs->psi13_frame) % GSM_HYPERFRAME_FRAMES;
+    bool is_mobile_listening = gprs->dl.state == GSM_BTS_DL_ACTIVE ||
+        (gprs->ul.active && gprs->ul.tlli_acknowledged);
+
+    return is_mobile_listening && elapsed >= GPRS_PSI13_PERIOD_FRAMES;
+}
+
 /* 44.060 10.3: control blocks use CS-1. */
 static uint8_t gsm_bts_gprs_transmit_block(GSMBts *bts, uint32_t block_start, GSMBtsRlcBlock *block) {
     GSMBtsGprs *gprs = bts->gprs;
@@ -1901,6 +1926,9 @@ static uint8_t gsm_bts_gprs_transmit_block(GSMBts *bts, uint32_t block_start, GS
         gprs->ul.unacknowledged_blocks = 0;
         gprs->ul.tlli_acknowledged = gprs->tlli_valid;
         gprs->ul.final_acknowledged = ul_final;
+    } else if (gsm_bts_gprs_is_psi13_due(gprs, block_start)) {
+        gprs->psi13_frame = block_start;
+        rlcmac_encode_psi13(usf, block->data);
     } else if (rlc_downlink_next_block(gprs, bts->coding_scheme, block_start, block, &want_poll)) {
         channel = GSMTAP_CHANNEL_PDTCH;
         if (want_poll && can_poll) {

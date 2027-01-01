@@ -39,6 +39,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(GSMBts, GSM_BTS)
 #define GSM_BTS_CONNECTIONS_MAX GSM_SDCCH8_SUBCHANNELS
 #define GSM_CHANNEL_DESCRIPTION_BYTES 3
 #define GSM48_MCC_DIGITS 3
+/* 44.018 10.5.2.37b and 44.060 11.2.25: SGSNR. */
+#define GSM_BTS_SGSN_RELEASE_99 1
 /* 45.003 5.1: CS-1 to CS-4. */
 #define GSM_BTS_CODING_SCHEMES 4
 /* 29.002 17.7.4: Password. */
@@ -559,6 +561,8 @@ bool gsm_bts_encode_lai(const char *plmn, uint8_t lai[GSM48_LAI_BYTES]);
 uint8_t gsm_l2_pseudo_length(size_t length);
 void gsm_bts_encode_header(GSMSystemInformationHeader *header, uint8_t message_type, size_t rest_offset);
 void gsm_bts_encode_bcch(const GSMBts *bts, uint32_t frame_number, uint8_t block[GSM_XCCH_BLOCK_BYTES]);
+/* The fields that SI13 and PSI13 share, up to the additions of release 99. */
+void gsm_bts_put_si13_content(GSMBitWriter *writer);
 void gsm_bts_encode_si5(uint8_t block[GSM_XCCH_BLOCK_BYTES]);
 void gsm_bts_encode_si6(const GSMBts *bts, uint8_t block[GSM_XCCH_BLOCK_BYTES]);
 

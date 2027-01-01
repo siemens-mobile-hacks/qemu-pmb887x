@@ -60,7 +60,6 @@
 #define SI13_NO_SPLIT_PAGING_CYCLE 0
 #define SI13_PRIORITY_ACCESS_ALL 6
 #define SI13_NETWORK_CONTROL_ORDER_NC0 0
-#define SI13_SGSN_RELEASE_99 1
 #define GPRS_NMO_II 1
 #define GPRS_T3168_2000_MS 3
 #define GPRS_T3192_500_MS 0
@@ -329,6 +328,23 @@ static void gsm_bts_put_gprs_cell_options(GSMBitWriter *writer) {
     gsm_bit_writer_put(writer, 0, GPRS_CELL_OPTIONS_EXTENSION_BITS);
 }
 
+void gsm_bts_put_si13_content(GSMBitWriter *writer) {
+    gsm_bit_writer_put(writer, SI13_BCCH_CHANGE_MARK, SI13_BCCH_CHANGE_MARK_BITS);
+    gsm_bit_writer_put(writer, SI13_SI_CHANGE_FIELD, SI13_SI_CHANGE_FIELD_BITS);
+    gsm_bit_writer_put(writer, CSN_ABSENT, 1);
+    gsm_bit_writer_put(writer, SI13_NO_PBCCH, 1);
+    gsm_bit_writer_put(writer, GSM_BTS_RAC, GSM_BTS_RAC_BITS);
+    gsm_bit_writer_put(writer, SI13_NO_SPLIT_PAGING_CYCLE, 1);
+    gsm_bit_writer_put(writer, SI13_PRIORITY_ACCESS_ALL, SI13_PRIORITY_ACCESS_BITS);
+    gsm_bit_writer_put(writer, SI13_NETWORK_CONTROL_ORDER_NC0, SI13_NETWORK_CONTROL_ORDER_BITS);
+    gsm_bts_put_gprs_cell_options(writer);
+    gsm_bit_writer_put(writer, GPRS_ALPHA, GPRS_ALPHA_BITS);
+    gsm_bit_writer_put(writer, GPRS_T_AVG_W, GPRS_T_AVG_BITS);
+    gsm_bit_writer_put(writer, GPRS_T_AVG_T, GPRS_T_AVG_BITS);
+    gsm_bit_writer_put(writer, GPRS_PC_MEAS_CHAN_BCCH, 1);
+    gsm_bit_writer_put(writer, GPRS_N_AVG_I, GPRS_N_AVG_I_BITS);
+}
+
 static void gsm_bts_encode_si13(const GSMBts *_bts, uint8_t block[GSM_XCCH_BLOCK_BYTES]) {
     GSMSystemInformation13 *si = (GSMSystemInformation13 *) block;
     GSMBitWriter rest = { .data = si->rest_octets };
@@ -339,22 +355,9 @@ static void gsm_bts_encode_si13(const GSMBts *_bts, uint8_t block[GSM_XCCH_BLOCK
     si->header.message_type = GSM48_MT_RR_SYSINFO_13;
 
     gsm_bit_writer_put_lh(&rest, true);
-    gsm_bit_writer_put(&rest, SI13_BCCH_CHANGE_MARK, SI13_BCCH_CHANGE_MARK_BITS);
-    gsm_bit_writer_put(&rest, SI13_SI_CHANGE_FIELD, SI13_SI_CHANGE_FIELD_BITS);
-    gsm_bit_writer_put(&rest, CSN_ABSENT, 1);
-    gsm_bit_writer_put(&rest, SI13_NO_PBCCH, 1);
-    gsm_bit_writer_put(&rest, GSM_BTS_RAC, GSM_BTS_RAC_BITS);
-    gsm_bit_writer_put(&rest, SI13_NO_SPLIT_PAGING_CYCLE, 1);
-    gsm_bit_writer_put(&rest, SI13_PRIORITY_ACCESS_ALL, SI13_PRIORITY_ACCESS_BITS);
-    gsm_bit_writer_put(&rest, SI13_NETWORK_CONTROL_ORDER_NC0, SI13_NETWORK_CONTROL_ORDER_BITS);
-    gsm_bts_put_gprs_cell_options(&rest);
-    gsm_bit_writer_put(&rest, GPRS_ALPHA, GPRS_ALPHA_BITS);
-    gsm_bit_writer_put(&rest, GPRS_T_AVG_W, GPRS_T_AVG_BITS);
-    gsm_bit_writer_put(&rest, GPRS_T_AVG_T, GPRS_T_AVG_BITS);
-    gsm_bit_writer_put(&rest, GPRS_PC_MEAS_CHAN_BCCH, 1);
-    gsm_bit_writer_put(&rest, GPRS_N_AVG_I, GPRS_N_AVG_I_BITS);
+    gsm_bts_put_si13_content(&rest);
     gsm_bit_writer_put_lh(&rest, true);
-    gsm_bit_writer_put(&rest, SI13_SGSN_RELEASE_99, 1);
+    gsm_bit_writer_put(&rest, GSM_BTS_SGSN_RELEASE_99, 1);
 }
 
 void gsm_bts_encode_bcch(const GSMBts *bts, uint32_t frame_number, uint8_t block[GSM_XCCH_BLOCK_BYTES]) {
