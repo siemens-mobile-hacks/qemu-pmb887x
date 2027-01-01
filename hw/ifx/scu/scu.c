@@ -19,6 +19,8 @@
 #define TYPE_IFX_SCU_V1 "ifx-scu-v1"
 #define TYPE_IFX_SCU_V2 "ifx-scu-v2"
 OBJECT_DECLARE_TYPE(IfxScu, IfxScuClass, IFX_SCU)
+
+#define SCU_ID_BASE 0xF040C000
 #define SCU_RTCIF_OPEN  0xAA
 
 typedef struct IfxScuVersion IfxScuVersion;
@@ -64,7 +66,7 @@ struct IfxScu {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    uint32_t revision;
+    uint32_t module_id;
 
     IfxSrc service_src[5];
     IfxSrc unk_src[5];
@@ -79,6 +81,7 @@ struct IfxScu {
     qemu_irq ebu_sync;
     qemu_irq rtc_interface;
     qemu_irq reset_request;
+    qemu_irq reset_out;
     qemu_irq dsp_request[IFX_DSP_INT_COUNT];
 
     uint32_t cpu_uid[3];
@@ -299,7 +302,7 @@ static uint64_t scu_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case SCUv2_ID:
-            value = 0xF040C000 | p->revision;
+            value = p->module_id;
             break;
 
         case SCUv2_MANID:
@@ -674,6 +677,7 @@ static const MemoryRegionOps io_ops = {
 
 static void scu_handle_reset_pin(void *opaque, int _n, int level) {
     IfxScu *p = opaque;
+    qemu_set_irq(p->reset_out, level);
     qemu_set_irq(p->reset_request, level);
 }
 
@@ -714,6 +718,7 @@ static void scu_init(Object *obj) {
     qdev_init_gpio_out_named(dev, &p->ebu_sync, "EBU_SYNC", 1);
     qdev_init_gpio_out_named(dev, &p->rtc_interface, "RTCIF", 1);
     qdev_init_gpio_in_named(dev, scu_handle_reset_pin, "RESET", 1);
+    qdev_init_gpio_out_named(dev, &p->reset_out, "RSTOUT", 1);
     qdev_init_gpio_out_named(dev, &p->reset_request, "RESET_REQUEST", 1);
     qdev_init_gpio_out_named(dev, p->dsp_request, "DSP_INT", ARRAY_SIZE(p->dsp_request));
 }
@@ -774,6 +779,7 @@ static void scu_reset(DeviceState *dev) {
 
 static void scu_realize(DeviceState *dev, Error **errp) {
     IfxScu *p = IFX_SCU(dev);
+    g_assert((p->module_id & ~MOD_ID_REV) == SCU_ID_BASE);
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, p->version->regs);
     ifx_sccu_clc_guard_scu(p->sccu, &p->dbg, &p->mmio, SCUv2_CLC);
 
@@ -797,7 +803,7 @@ static void scu_realize(DeviceState *dev, Error **errp) {
 }
 
 static const Property scu_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxScu, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxScu, module_id, SCU_ID_BASE),
     DEFINE_PROP_UINT32("chip-id", IfxScu, chip_id, 0),
     DEFINE_PROP_UINT32("cpu-uid0", IfxScu, cpu_uid[0], 0),
     DEFINE_PROP_UINT32("cpu-uid1", IfxScu, cpu_uid[1], 0),

@@ -1,5 +1,6 @@
 config ANALOG_WIRE
     bool
+    select PIN_GROUP
 
 config RESISTOR
     bool
@@ -15,8 +16,8 @@ config THERMISTOR
 
 config BATTERY
     bool
-    select ANALOG_WIRE
+    select POWER_PIN
 
 config VOLTAGE_SOURCE
     bool
-    select ANALOG_WIRE
+    select POWER_PIN

@@ -19,7 +19,6 @@ struct IfxCgu {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    uint32_t revision;
 
     IfxSrc src;
     qemu_irq irq;
@@ -569,7 +568,6 @@ static void cgu_realize(DeviceState *dev, Error **errp) {
 }
 
 static const Property cgu_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxCgu, revision, 0),
     DEFINE_PROP_UINT32("xtal", struct IfxCgu, xtal, 26000000),
     DEFINE_PROP_UINT32("hw-ns-throttle", struct IfxCgu, hw_ns_div, 1),
 };

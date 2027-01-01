@@ -11,10 +11,14 @@ static const DebugRegField usart_clc_fields[] = {
     {"RMC",     MOD_CLC_RMC,    MOD_CLC_RMC_SHIFT,  NULL,   0},
 };
 
+static const DebugRegField usart_pisel_fields[] = {
+    {"RIS", USART_PISEL_RIS,    USART_PISEL_RIS_SHIFT,  NULL,   0},
+};
+
 static const DebugRegField usart_id_fields[] = {
-    {"REV",     MOD_ID_REV,     MOD_ID_REV_SHIFT,       NULL,   0},
-    {"32B",     MOD_ID_32B,     MOD_ID_32B_SHIFT,       NULL,   0},
-    {"NUMBER",  MOD_ID_NUMBER,  MOD_ID_NUMBER_SHIFT,    NULL,   0},
+    {"REV",     USART_ID_REV,       USART_ID_REV_SHIFT,     NULL,   0},
+    {"CFG",     USART_ID_CFG,       USART_ID_CFG_SHIFT,     NULL,   0},
+    {"NUMBER",  USART_ID_NUMBER,    USART_ID_NUMBER_SHIFT,  NULL,   0},
 };
 
 static const DebugRegValue usart_usart_con_m_values[] = {
@@ -32,6 +36,11 @@ static const DebugRegValue usart_usart_con_stp_values[] = {
     {"TWO", USART_CON_STP_TWO},
 };
 
+static const DebugRegValue usart_usart_con_brs_values[] = {
+    {"DIV2",    USART_CON_BRS_DIV2},
+    {"DIV3",    USART_CON_BRS_DIV3},
+};
+
 static const DebugRegField usart_con_fields[] = {
     {"M",       USART_CON_M,        USART_CON_M_SHIFT,      usart_usart_con_m_values,   ARRAY_SIZE(usart_usart_con_m_values)},
     {"STP",     USART_CON_STP,      USART_CON_STP_SHIFT,    usart_usart_con_stp_values, ARRAY_SIZE(usart_usart_con_stp_values)},
@@ -44,14 +53,35 @@ static const DebugRegField usart_con_fields[] = {
     {"OE",      USART_CON_OE,       USART_CON_OE_SHIFT,     NULL,                       0},
     {"FDE",     USART_CON_FDE,      USART_CON_FDE_SHIFT,    NULL,                       0},
     {"ODD",     USART_CON_ODD,      USART_CON_ODD_SHIFT,    NULL,                       0},
-    {"BRS",     USART_CON_BRS,      USART_CON_BRS_SHIFT,    NULL,                       0},
+    {"BRS",     USART_CON_BRS,      USART_CON_BRS_SHIFT,    usart_usart_con_brs_values, ARRAY_SIZE(usart_usart_con_brs_values)},
     {"LB",      USART_CON_LB,       USART_CON_LB_SHIFT,     NULL,                       0},
     {"CON_R",   USART_CON_CON_R,    USART_CON_CON_R_SHIFT,  NULL,                       0},
 };
 
+static const DebugRegField usart_bg_fields[] = {
+    {"BR_VALUE",    USART_BG_BR_VALUE,  USART_BG_BR_VALUE_SHIFT,    NULL,   0},
+};
+
+static const DebugRegField usart_fdv_fields[] = {
+    {"FD_VALUE",    USART_FDV_FD_VALUE, USART_FDV_FD_VALUE_SHIFT,   NULL,   0},
+};
+
+static const DebugRegValue usart_usart_pmw_irpw_values[] = {
+    {"BIT_TIME_3_16",   USART_PMW_IRPW_BIT_TIME_3_16},
+    {"PW_VALUE",        USART_PMW_IRPW_PW_VALUE},
+};
+
 static const DebugRegField usart_pmw_fields[] = {
-    {"PW_VALUE",    USART_PMW_PW_VALUE, USART_PMW_PW_VALUE_SHIFT,   NULL,   0},
-    {"IRPW",        USART_PMW_IRPW,     USART_PMW_IRPW_SHIFT,       NULL,   0},
+    {"PW_VALUE",    USART_PMW_PW_VALUE, USART_PMW_PW_VALUE_SHIFT,   NULL,                           0},
+    {"IRPW",        USART_PMW_IRPW,     USART_PMW_IRPW_SHIFT,       usart_usart_pmw_irpw_values,    ARRAY_SIZE(usart_usart_pmw_irpw_values)},
+};
+
+static const DebugRegField usart_txb_fields[] = {
+    {"TD_VALUE",    USART_TXB_TD_VALUE, USART_TXB_TD_VALUE_SHIFT,   NULL,   0},
+};
+
+static const DebugRegField usart_rxb_fields[] = {
+    {"RD_VALUE",    USART_RXB_RD_VALUE, USART_RXB_RD_VALUE_SHIFT,   NULL,   0},
 };
 
 static const DebugRegField usart_abcon_fields[] = {
@@ -193,16 +223,20 @@ static const DebugRegField usart_dmae_fields[] = {
     {"RX",  USART_DMAE_RX,  USART_DMAE_RX_SHIFT,    NULL,   0},
 };
 
+static const DebugRegField usart_tmo_fields[] = {
+    {"TMO", USART_TMO_TMO,  USART_TMO_TMO_SHIFT,    NULL,   0},
+};
+
 static const DebugReg usart_regs[] = {
     {"CLC",         USART_CLC,          usart_clc_fields,       ARRAY_SIZE(usart_clc_fields)},
-    {"PISEL",       USART_PISEL,        NULL,                   0},
+    {"PISEL",       USART_PISEL,        usart_pisel_fields,     ARRAY_SIZE(usart_pisel_fields)},
     {"ID",          USART_ID,           usart_id_fields,        ARRAY_SIZE(usart_id_fields)},
     {"CON",         USART_CON,          usart_con_fields,       ARRAY_SIZE(usart_con_fields)},
-    {"BG",          USART_BG,           NULL,                   0},
-    {"FDV",         USART_FDV,          NULL,                   0},
+    {"BG",          USART_BG,           usart_bg_fields,        ARRAY_SIZE(usart_bg_fields)},
+    {"FDV",         USART_FDV,          usart_fdv_fields,       ARRAY_SIZE(usart_fdv_fields)},
     {"PMW",         USART_PMW,          usart_pmw_fields,       ARRAY_SIZE(usart_pmw_fields)},
-    {"TXB",         USART_TXB,          NULL,                   0},
-    {"RXB",         USART_RXB,          NULL,                   0},
+    {"TXB",         USART_TXB,          usart_txb_fields,       ARRAY_SIZE(usart_txb_fields)},
+    {"RXB",         USART_RXB,          usart_rxb_fields,       ARRAY_SIZE(usart_rxb_fields)},
     {"ABCON",       USART_ABCON,        usart_abcon_fields,     ARRAY_SIZE(usart_abcon_fields)},
     {"ABSTAT",      USART_ABSTAT,       usart_abstat_fields,    ARRAY_SIZE(usart_abstat_fields)},
     {"RXFCON",      USART_RXFCON,       usart_rxfcon_fields,    ARRAY_SIZE(usart_rxfcon_fields)},
@@ -219,7 +253,7 @@ static const DebugReg usart_regs[] = {
     {"ICR",         USART_ICR,          usart_icr_fields,       ARRAY_SIZE(usart_icr_fields)},
     {"ISR",         USART_ISR,          usart_isr_fields,       ARRAY_SIZE(usart_isr_fields)},
     {"DMAE",        USART_DMAE,         usart_dmae_fields,      ARRAY_SIZE(usart_dmae_fields)},
-    {"TMO",         USART_TMO,          NULL,                   0},
+    {"TMO",         USART_TMO,          usart_tmo_fields,       ARRAY_SIZE(usart_tmo_fields)},
 };
 
 const DebugRegs ifx_usart_debug_regs = {

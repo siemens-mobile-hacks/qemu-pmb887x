@@ -9,7 +9,7 @@
 #ifndef UI_PAGE_FORK_H
 #define UI_PAGE_FORK_H
 
-#include "hw/arm/pmb887x/card-assist.h"
+#include "hw/board/generic-board/card-assist.h"
 #include "hw/audio/page-mic.h"
 
 /*

@@ -15,9 +15,14 @@
 
 #define TYPE_IFX_RTC    "ifx-rtc"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxRtc, IFX_RTC)
+
+#define RTC_ID_BASE 0xF049C000
 #define RTC_ISNC_ENABLES    (RTC_ISNC_T14IE | RTC_ISNC_RTC0IE | RTC_ISNC_RTC1IE | RTC_ISNC_RTC2IE | RTC_ISNC_RTC3IE | RTC_ISNC_ALARMIE)
 #define RTC_ISNC_REQUESTS   (RTC_ISNC_T14IR | RTC_ISNC_RTC0IR | RTC_ISNC_RTC1IR | RTC_ISNC_RTC2IR | RTC_ISNC_RTC3IR | RTC_ISNC_ALARMIR)
-#define RTC_ISNRC_REQUESTS  (RTC_ISNRC_T14 | RTC_ISNRC_RTC0 | RTC_ISNRC_RTC1 | RTC_ISNRC_RTC2 | RTC_ISNRC_RTC3 | RTC_ISNRC_ALARM)
+#define RTC_ISNRC_CLEARS    (RTC_ISNRC_T14 | RTC_ISNRC_RTC0 | RTC_ISNRC_RTC1 | RTC_ISNRC_RTC2 | \
+                             RTC_ISNRC_RTC3 | RTC_ISNRC_ALARM)
+#define RTC_ISNRC_SETS      (RTC_ISNRC_T14_SET | RTC_ISNRC_RTC0_SET | RTC_ISNRC_RTC1_SET | RTC_ISNRC_RTC2_SET | \
+                             RTC_ISNRC_RTC3_SET | RTC_ISNRC_ALARM_SET)
 
 #define RTC_CNT_SEC_REL     964
 #define RTC_CNT_MIN_REL     4
@@ -27,7 +32,7 @@ struct IfxRtc {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    uint32_t revision;
+    uint32_t module_id;
     char *cnt_format;
 
     IfxClc clc;
@@ -57,16 +62,16 @@ static int64_t rtc_ticks_to_ns(IfxRtc *p, uint64_t ticks) {
     return muldiv64_round_up(ticks, NANOSECONDS_PER_SECOND, rtc_get_freq(p));
 }
 
-static uint32_t rtc_get_enabled_requests(IfxRtc *p) {
-    return ((p->isnc & RTC_ISNC_ENABLES) << 1);
+static bool rtc_has_enabled_request(IfxRtc *p) {
+    uint32_t enabled_requests = (p->isnc & RTC_ISNC_ENABLES) << 1;
+    return (p->isnc & enabled_requests) != 0;
 }
 
 static void rtc_raise_requests(IfxRtc *p, uint32_t requests) {
-    uint32_t new_requests = (requests & ~(p->isnc & RTC_ISNC_REQUESTS));
-    uint32_t enabled_requests = rtc_get_enabled_requests(p);
+    bool was_requested = rtc_has_enabled_request(p);
     p->isnc |= requests;
 
-    if ((new_requests & enabled_requests)) {
+    if (!was_requested && rtc_has_enabled_request(p)) {
         p->ctrl |= RTC_CTRL_RTCINT;
         qemu_irq_pulse(p->wakeup);
         ifx_src_update(&p->src, 0, MOD_SRC_SETR);
@@ -77,7 +82,7 @@ static void rtc_increment_counter(IfxRtc *p) {
     static const uint8_t shifts[] = { 0, 10, 16, 22 };
     static const uint8_t widths[] = { 10, 6, 6, 10 };
     static const uint32_t requests[] = { RTC_ISNC_RTC0IR, RTC_ISNC_RTC1IR, RTC_ISNC_RTC2IR, RTC_ISNC_RTC3IR };
-    bool alarm = p->cnt == p->alarm;
+    bool was_alarm_time = p->cnt == p->alarm;
     uint32_t raised = 0;
     bool carry = true;
 
@@ -96,7 +101,8 @@ static void rtc_increment_counter(IfxRtc *p) {
         p->cnt = (p->cnt & ~(mask << shifts[i])) | (value << shifts[i]);
     }
 
-    if (alarm)
+    bool is_alarm_raised = (p->module_id & MOD_ID_REV) == 0 ? p->cnt == p->alarm : was_alarm_time;
+    if (is_alarm_raised)
         raised |= RTC_ISNC_ALARMIR;
     if (raised)
         rtc_raise_requests(p, raised);
@@ -116,9 +122,8 @@ static void rtc_advance(IfxRtc *p, uint64_t ticks) {
         p->con &= ~RTC_CON_T14DEC;
     }
     if (ticks && (p->con & RTC_CON_T14INC)) {
-        if (p->revision != 0 && count != 0xFFFF) {
+        if (count != 0xFFFF)
             count++;
-        }
         p->con &= ~RTC_CON_T14INC;
     }
 
@@ -179,13 +184,13 @@ static void rtc_sync_handler(void *opaque) {
     rtc_sync(opaque);
 }
 
-static bool rtc_is_retained_register(hwaddr haddr) {
-    return haddr >= RTC_CTRL && haddr <= RTC_ALARM;
+static bool rtc_is_interface_register(hwaddr haddr) {
+    return haddr == RTC_ID || (haddr >= RTC_CTRL && haddr <= RTC_ALARM);
 }
 
 static uint64_t rtc_io_read(void *opaque, hwaddr haddr, unsigned size) {
     IfxRtc *p = opaque;
-    if (!p->is_interface_open && rtc_is_retained_register(haddr))
+    if (!p->is_interface_open && rtc_is_interface_register(haddr))
         return 0;
 
     rtc_sync(p);
@@ -198,7 +203,7 @@ static uint64_t rtc_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case RTC_ID:
-            value = 0xF049C000 | p->revision;
+            value = p->module_id;
             break;
 
         case RTC_CTRL:
@@ -247,7 +252,7 @@ static uint64_t rtc_io_read(void *opaque, hwaddr haddr, unsigned size) {
 
 static void rtc_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
     IfxRtc *p = opaque;
-    if (!p->is_interface_open && rtc_is_retained_register(haddr))
+    if (!p->is_interface_open && rtc_is_interface_register(haddr))
         return;
 
     rtc_sync(p);
@@ -283,16 +288,20 @@ static void rtc_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
             break;
 
         case RTC_ISNC:
-            p->isnc = (value & RTC_ISNC_ENABLES) | (p->isnc & value & RTC_ISNC_REQUESTS);
+            p->isnc = (value & RTC_ISNC_ENABLES) | (p->isnc & RTC_ISNC_REQUESTS);
             break;
 
         case RTC_ALARM:
             p->alarm = value;
             break;
 
-        case RTC_ISNRC:
-            p->isnc &= ~((value & RTC_ISNRC_REQUESTS) << 1);
+        case RTC_ISNRC: {
+            uint32_t set = value & RTC_ISNRC_SETS;
+            uint32_t clear = (value & RTC_ISNRC_CLEARS) << 1;
+            p->isnc &= ~(clear & ~set);
+            rtc_raise_requests(p, set & ~clear);
             break;
+        }
 
         case RTC_SRC:
             ifx_src_set(&p->src, value);
@@ -412,6 +421,7 @@ static void rtc_reset(DeviceState *dev) {
 
 static void rtc_realize(DeviceState *dev, Error **errp) {
     IfxRtc *p = IFX_RTC(dev);
+    g_assert((p->module_id & ~MOD_ID_REV) == RTC_ID_BASE);
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_rtc_debug_regs);
     ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
@@ -432,7 +442,7 @@ static void rtc_realize(DeviceState *dev, Error **errp) {
 }
 
 static const Property rtc_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxRtc, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxRtc, module_id, RTC_ID_BASE),
     DEFINE_PROP_STRING("cnt-format", IfxRtc, cnt_format),
 };
 

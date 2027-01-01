@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qapi/error.h"
+#include "qapi/qapi-builtin-type-infos.h"
 #include "qapi/visitor.h"
 #include "qemu/error-report.h"
 #include "qemu/main-loop.h"
@@ -154,7 +155,7 @@ static void vhci_finalize(Object *obj) {
 static void vhci_class_init(ObjectClass *klass, const void *_data) {
     USER_CREATABLE_CLASS(klass)->complete = vhci_complete;
     object_class_property_add_str(klass, "host", NULL, vhci_set_host);
-    object_class_property_add(klass, "port", "uint16", NULL, vhci_set_port, NULL, NULL);
+    object_class_property_add(klass, "port", "uint16", &uint16_type_info, NULL, vhci_set_port, NULL, NULL);
 }
 
 static const TypeInfo vhci_type = {

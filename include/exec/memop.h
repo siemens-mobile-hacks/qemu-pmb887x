@@ -125,6 +125,18 @@ typedef enum MemOp {
     MO_ATOM_NONE          = 5 << MO_ATOM_SHIFT,
     MO_ATOM_MASK          = 7 << MO_ATOM_SHIFT,
 
+    /*
+     * MO_ALIGN_DOWN:
+     * An access that is not aligned to MO_AMASK does not fault. It uses the
+     * address rounded down to that alignment.
+     * MO_ALIGN_DOWN_ROR:
+     * Together with MO_ALIGN_DOWN, a 32-bit load rotates the loaded value
+     * right by 8 bits for each byte that the rounding removed.
+     * This is used by target/arm before ARMv6. Not supported in user mode.
+     */
+    MO_ALIGN_DOWN         = 1 << 12,
+    MO_ALIGN_DOWN_ROR     = 1 << 13,
+
     /* Combinations of the above, for ease of use.  */
     MO_UB    = MO_8,
     MO_UW    = MO_16,

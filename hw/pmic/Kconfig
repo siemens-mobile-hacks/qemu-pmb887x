@@ -1,11 +1,41 @@
-config D1094XX
+config BQ27000
+    bool
+    select ANALOG_WIRE
+    select PIN_GROUP
+    select POWER_PIN
+    select UART_BUS
+
+config D0950
     bool
     depends on I2C
     select AUDIO_ROUTER
-    select PWM_BUS
+    select PWM_AUDIO_INPUT
+    select I2S
+    select POWER_PIN
+
+config D0951BA
+    bool
+    depends on I2C
+    select POWER_PIN
+
+config D1094XX
+    bool
+    depends on I2C
+    select POWER_PIN
+    select AUDIO_ROUTER
+    select PWM_AUDIO_INPUT
     select I2S
 
 config PMB6812
     bool
     depends on I2C
+    select POWER_PIN
     select AUDIO_ROUTER
+
+config PM6650
+    bool
+    select ANALOG_WIRE
+    select AUDIO_ROUTER
+    select PIN_GROUP
+    select POWER_PIN
+    select UART_BUS

@@ -99,15 +99,16 @@ static void *mttcg_cpu_thread_fn(void *arg)
         }
 
         if (cpu_can_run(cpu)) {
-            int r;
+            int excp;
+
             if (qemu_virtual_timers_on_vcpu &&
                 !tcg_vcpu_timers_prepare_exec(cpu)) {
                 continue;
             }
             bql_unlock();
-            r = tcg_cpu_exec(cpu);
+            excp = tcg_cpu_exec(cpu);
             bql_lock();
-            switch (r) {
+            switch (excp) {
             case EXCP_DEBUG:
                 cpu_handle_guest_debug(cpu);
                 break;

@@ -65,12 +65,18 @@ static const DebugRegField rtc_isnc_fields[] = {
 };
 
 static const DebugRegField rtc_isnrc_fields[] = {
-    {"T14",     RTC_ISNRC_T14,      RTC_ISNRC_T14_SHIFT,    NULL,   0},
-    {"RTC0",    RTC_ISNRC_RTC0,     RTC_ISNRC_RTC0_SHIFT,   NULL,   0},
-    {"RTC1",    RTC_ISNRC_RTC1,     RTC_ISNRC_RTC1_SHIFT,   NULL,   0},
-    {"RTC2",    RTC_ISNRC_RTC2,     RTC_ISNRC_RTC2_SHIFT,   NULL,   0},
-    {"RTC3",    RTC_ISNRC_RTC3,     RTC_ISNRC_RTC3_SHIFT,   NULL,   0},
-    {"ALARM",   RTC_ISNRC_ALARM,    RTC_ISNRC_ALARM_SHIFT,  NULL,   0},
+    {"T14",         RTC_ISNRC_T14,          RTC_ISNRC_T14_SHIFT,        NULL,   0},
+    {"T14_SET",     RTC_ISNRC_T14_SET,      RTC_ISNRC_T14_SET_SHIFT,    NULL,   0},
+    {"RTC0",        RTC_ISNRC_RTC0,         RTC_ISNRC_RTC0_SHIFT,       NULL,   0},
+    {"RTC0_SET",    RTC_ISNRC_RTC0_SET,     RTC_ISNRC_RTC0_SET_SHIFT,   NULL,   0},
+    {"RTC1",        RTC_ISNRC_RTC1,         RTC_ISNRC_RTC1_SHIFT,       NULL,   0},
+    {"RTC1_SET",    RTC_ISNRC_RTC1_SET,     RTC_ISNRC_RTC1_SET_SHIFT,   NULL,   0},
+    {"RTC2",        RTC_ISNRC_RTC2,         RTC_ISNRC_RTC2_SHIFT,       NULL,   0},
+    {"RTC2_SET",    RTC_ISNRC_RTC2_SET,     RTC_ISNRC_RTC2_SET_SHIFT,   NULL,   0},
+    {"RTC3",        RTC_ISNRC_RTC3,         RTC_ISNRC_RTC3_SHIFT,       NULL,   0},
+    {"RTC3_SET",    RTC_ISNRC_RTC3_SET,     RTC_ISNRC_RTC3_SET_SHIFT,   NULL,   0},
+    {"ALARM",       RTC_ISNRC_ALARM,        RTC_ISNRC_ALARM_SHIFT,      NULL,   0},
+    {"ALARM_SET",   RTC_ISNRC_ALARM_SET,    RTC_ISNRC_ALARM_SET_SHIFT,  NULL,   0},
 };
 
 static const DebugRegField rtc_alarm_fields[] = {

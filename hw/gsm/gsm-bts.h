@@ -10,9 +10,11 @@
 OBJECT_DECLARE_SIMPLE_TYPE(GSMBts, GSM_BTS)
 
 #define GSM_BTS_BSIC 0
+#define GSM_BTS_RAC 0
 #define GSM_BTS_TSC 0
 #define GSM_BTS_PDCH_TIMESLOT 7
-#define GSM_MACBLOCK_PADDING 0x2B
+#define GSM_BTS_SDCCH8_TIMESLOT 1
+#define GSM_BTS_CCCH_TIMESLOTS_MAX 4
 #define GSM_CCCH_QUEUE_SIZE 8
 #define GSM_LAPDM_QUEUE_SIZE 4
 #define GSM_L3_MAX_BYTES 251
@@ -35,11 +37,11 @@ OBJECT_DECLARE_SIMPLE_TYPE(GSMBts, GSM_BTS)
 #define GSMTAP_CHANNEL_CCCH 0x02
 #define GSMTAP_CHANNEL_RACH 0x03
 #define GSMTAP_CHANNEL_SDCCH4 0x07
+#define GSMTAP_CHANNEL_SDCCH8 0x08
 #define GSMTAP_CHANNEL_PACCH 0x0B
 #define GSMTAP_CHANNEL_PDTCH 0x0D
 #define GSMTAP_CHANNEL_ACCH 0x80
 
-typedef struct GSMBitWriter GSMBitWriter;
 typedef struct GSMImmediateAssignment GSMImmediateAssignment;
 typedef struct GSMBtsDownlinkBlock GSMBtsDownlinkBlock;
 typedef struct GSMBtsUplinkBlock GSMBtsUplinkBlock;
@@ -47,11 +49,6 @@ typedef struct GSMBtsMessage GSMBtsMessage;
 typedef struct GSMBtsLapdm GSMBtsLapdm;
 typedef struct GSMBtsGprs GSMBtsGprs;
 typedef struct GSMRelay GSMRelay;   /* PMB887X-WEB FEATURE (relay) */
-
-struct GSMBitWriter {
-    uint8_t *data;
-    size_t position;
-};
 
 struct QEMU_PACKED GSMImmediateAssignment {
     uint8_t l2_pseudo_length;
@@ -117,8 +114,15 @@ struct GSMBts {
     uint16_t arfcn;
     bool pcs1900;
     uint16_t channel;
+    char *plmn;
+    uint8_t lu_reject_cause;
+    uint8_t attach_reject_cause;
+    uint8_t access_reject_count;
+    uint8_t ccch_timeslots;
+    uint8_t lai[GSM48_LAI_BYTES];
 
-    GSMBtsDownlinkBlock ts0_block;
+    GSMBtsDownlinkBlock downlink_blocks[GSM_TIMESLOTS];
+    uint8_t ccch_timeslot;
     GSMBtsUplinkBlock sdcch_uplink;
     uint8_t ccch_queue[GSM_CCCH_QUEUE_SIZE][GSM_XCCH_BLOCK_BYTES];
     size_t ccch_head;
@@ -134,12 +138,8 @@ struct GSMBts {
     GSMRelay *relay_core;
 };
 
-void gsm_bit_writer_put(GSMBitWriter *writer, uint32_t value, uint32_t count);
-void gsm_bit_writer_put_lh(GSMBitWriter *writer, bool high);
-void gsm_bit_writer_pad(GSMBitWriter *writer, size_t bytes);
 uint32_t gsm_bts_frame_number_add(uint32_t frame_number, uint32_t frames);
 uint16_t gsm_starting_time(uint32_t frame_number);
-void gsm_bts_encode_lai(uint8_t lai[GSM48_LAI_BYTES]);
 void gsm_bts_ccch_enqueue(GSMBts *bts, const uint8_t message[GSM_XCCH_BLOCK_BYTES]);
 void gsm_bts_encode_immediate_assignment(
     GSMImmediateAssignment *ia,

@@ -1,0 +1,149 @@
+config TI_CAMERA
+    bool
+    select TI_TIPB
+    select CAMERA_BUS
+    select PIN_GROUP
+
+config TI_CLKM
+    bool
+
+config TI_CONFIG
+    bool
+    select TI_TIPB
+    select PINMUX
+    select POWER_PIN
+
+config TI_DPLL
+    bool
+    select TI_TIPB
+
+config TI_DSP_CLKM
+    bool
+
+config TI_DMA
+    bool
+    select TI_TIPB
+    select DMA_SINK
+
+config TI_GPIO
+    bool
+    select TI_TIPB
+
+config TI_I2C
+    bool
+    select TI_TIPB
+    select I2C
+    select PIN_GROUP
+
+config TI_IH
+    bool
+    select TI_TIPB
+
+config TI_JTAG
+    bool
+    select TI_TIPB
+
+config TI_LCDC
+    bool
+    select TI_TIPB
+    select RGB_BUS
+    select TI_DMA
+
+config TI_MCBSP
+    bool
+    select DMA_STREAM_READER
+    select I2S
+    select SSI
+    select TI_TIPB
+
+config TI_MICROWIRE
+    bool
+    select TI_TIPB
+
+config TI_MMC
+    bool
+    select TI_TIPB
+    select SD
+    select SD_SLOT
+    select PIN_GROUP
+
+config TI_MPUIO
+    bool
+    select TI_TIPB
+
+config TI_RTC
+    bool
+    select TI_TIPB
+
+config TI_TC
+    bool
+    select TI_TIPB
+    select MEMORY_BUS
+
+config TI_TIMER
+    bool
+    select TI_TIPB
+    select PTIMER
+
+config TI_TIMER32K
+    bool
+    select TI_TIPB
+    select PTIMER
+
+config TI_TIPB
+    bool
+
+config TI_UART
+    bool
+    select TI_TIPB
+    select UART_BUS
+
+config TI_UART_TIPB_SWITCH
+    bool
+    select TI_TIPB
+
+config TI_ULPD
+    bool
+    select TI_TIPB
+
+config TI_USB_FUNC
+    bool
+    select TI_TIPB
+    select USB_SLAVE_PORT
+    select PIN_GROUP
+
+config TI_WDT
+    bool
+    select TI_TIPB
+    select PTIMER
+
+config OMAP310_SOC
+    bool
+    depends on TCG && ARM
+    select BASE_SOC
+    select SPLIT_IRQ
+    select PIN_GROUP
+    select TI_CAMERA
+    select TI_CLKM
+    select TI_CONFIG
+    select TI_DPLL
+    select TI_DSP_CLKM
+    select TI_DMA
+    select TI_GPIO
+    select TI_I2C
+    select TI_IH
+    select TI_JTAG
+    select TI_LCDC
+    select TI_MCBSP
+    select TI_MICROWIRE
+    select TI_MMC
+    select TI_MPUIO
+    select TI_RTC
+    select TI_TC
+    select TI_TIMER
+    select TI_TIMER32K
+    select TI_UART
+    select TI_UART_TIPB_SWITCH
+    select TI_ULPD
+    select TI_USB_FUNC
+    select TI_WDT

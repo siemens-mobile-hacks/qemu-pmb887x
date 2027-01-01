@@ -117,6 +117,15 @@ struct w64_hint {
 /* runtime (wasm64.c), used by the emitters */
 uint32_t w64_alloc_tidx(void);   /* next shared-chain-table index (>=1) */
 /* batching API (wasm64.c) — called from tcg-target.c.inc */
+typedef struct W64ExecState {
+    uintptr_t tb_ptr;
+    unsigned depth;
+    unsigned interp_active;
+} W64ExecState;
+
+W64ExecState w64_exec_save(void);
+void w64_exec_restore(W64ExecState state);
+
 void w64_batch_begin_tb(void);
 uint8_t w64_union_type(unsigned np, const uint8_t *p, uint8_t ret);
 uint8_t w64_union_import(uint32_t fptr, uint8_t utype);

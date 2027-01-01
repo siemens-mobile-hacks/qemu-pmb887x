@@ -124,12 +124,64 @@ void usb_slave_cancel(USBSlaveHost *host, USBSlaveTransfer *transfer) {
         usb_host_schedule(host);
 }
 
+static bool usb_host_open_pipe(USBSlaveHost *host, uint8_t interface, const USBDescriptor *desc) {
+    if (desc->bLength < 7)
+        return false;
+    USBSlavePipe *pipe = usb_host_pipe(host, desc->u.endpoint.bEndpointAddress);
+    if (!pipe || pipe == host->pipes || pipe->max_packet)
+        return false;
+    uint8_t type = desc->u.endpoint.bmAttributes & 3;
+    if (type != USB_ENDPOINT_XFER_BULK && type != USB_ENDPOINT_XFER_INT)
+        return true;
+    uint16_t packet = lduw_le_p(&desc->u.endpoint.wMaxPacketSize_lo);
+    if (!packet || packet > USB_FS_MAX_PACKET)
+        return false;
+    pipe->max_packet = packet;
+    pipe->interface = interface;
+    if (type == USB_ENDPOINT_XFER_INT)
+        pipe->interval_ns = MAX(1, desc->u.endpoint.bInterval) * USB_FRAME_NS;
+    return true;
+}
+
+static void usb_host_close_pipe(USBSlaveHost *host, USBSlavePipe *pipe) {
+    pipe->max_packet = 0;
+    USBSlaveTransfer *transfer;
+    while ((transfer = g_queue_peek_head(&pipe->queue))) {
+        if (transfer->started && host->ops->cancel)
+            host->ops->cancel(host->device, transfer->endpoint);
+        usb_host_complete(host, pipe, USB_RET_IOERROR);
+    }
+    *pipe = (USBSlavePipe) { 0 };
+}
+
+static void usb_host_set_interface(USBSlaveHost *host, uint16_t interface, uint16_t setting) {
+    for (size_t i = 1; i < USB_PIPE_COUNT; i++) {
+        USBSlavePipe *pipe = &host->pipes[i];
+        if (pipe->max_packet && pipe->interface == interface)
+            usb_host_close_pipe(host, pipe);
+    }
+
+    const uint8_t *data = host->descriptors.config;
+    const uint8_t *end = data + host->descriptors.config_size;
+    bool selected = false;
+    for (; data < end; data += data[0]) {
+        const USBDescriptor *desc = (const USBDescriptor *) data;
+        if (desc->bDescriptorType == USB_DT_INTERFACE) {
+            selected = desc->u.interface.bInterfaceNumber == interface &&
+                desc->u.interface.bAlternateSetting == setting;
+        } else if (desc->bDescriptorType == USB_DT_ENDPOINT && selected) {
+            usb_host_open_pipe(host, interface, desc);
+        }
+    }
+}
+
 static bool usb_host_parse_config(USBSlaveHost *host) {
     const uint8_t *data = host->descriptors.config;
     size_t remaining = host->descriptors.config_size;
     if (memcmp(data, host->config_header, sizeof(host->config_header)))
         return false;
     bool selected = false;
+    uint8_t interface = 0;
     while (remaining) {
         const USBDescriptor *desc = (const USBDescriptor *) data;
         if (remaining < 2 || desc->bLength < 2 || desc->bLength > remaining)
@@ -137,22 +189,11 @@ static bool usb_host_parse_config(USBSlaveHost *host) {
         if (desc->bDescriptorType == USB_DT_INTERFACE) {
             if (desc->bLength < 9)
                 return false;
+            interface = desc->u.interface.bInterfaceNumber;
             selected = desc->u.interface.bAlternateSetting == 0;
         } else if (desc->bDescriptorType == USB_DT_ENDPOINT && selected) {
-            if (desc->bLength < 7)
+            if (!usb_host_open_pipe(host, interface, desc))
                 return false;
-            USBSlavePipe *pipe = usb_host_pipe(host, desc->u.endpoint.bEndpointAddress);
-            if (!pipe || pipe == host->pipes || pipe->max_packet)
-                return false;
-            uint8_t type = desc->u.endpoint.bmAttributes & 3;
-            if (type == USB_ENDPOINT_XFER_BULK || type == USB_ENDPOINT_XFER_INT) {
-                uint16_t packet = lduw_le_p(&desc->u.endpoint.wMaxPacketSize_lo);
-                if (!packet || packet > USB_FS_MAX_PACKET)
-                    return false;
-                pipe->max_packet = packet;
-                if (type == USB_ENDPOINT_XFER_INT)
-                    pipe->interval_ns = MAX(1, desc->u.endpoint.bInterval) * USB_FRAME_NS;
-            }
         }
         remaining -= desc->bLength;
         data += desc->bLength;
@@ -306,7 +347,11 @@ static void usb_host_control_complete(USBSlaveHost *host, USBSlaveSetup *setup) 
             pipe->data1 = false;
     } else if (setup->type == USB_RECIP_DEVICE && setup->request == USB_REQ_SET_CONFIGURATION) {
         for (size_t i = 1; i < USB_PIPE_COUNT; i++)
-            host->pipes[i].data1 = false;
+            usb_host_close_pipe(host, &host->pipes[i]);
+        if (setup->value)
+            usb_host_parse_config(host);
+    } else if (setup->type == USB_RECIP_INTERFACE && setup->request == USB_REQ_SET_INTERFACE) {
+        usb_host_set_interface(host, le16_to_cpu(setup->index), le16_to_cpu(setup->value));
     }
 }
 

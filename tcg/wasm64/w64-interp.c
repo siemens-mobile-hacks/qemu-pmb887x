@@ -30,8 +30,8 @@
 /* table uses; recycled at tb_flush, where the store is dropped)        */
 /* ------------------------------------------------------------------ */
 
-static struct w64_irec *w64_irecs;
-static uint32_t w64_irecs_n;            /* grown to the indices in use */
+static __thread struct w64_irec *w64_irecs;
+static __thread uint32_t w64_irecs_n;            /* grown to the indices in use */
 
 /*
  * A TB is interpreted for its first W64_INTERP_THRESH entries and only
@@ -45,7 +45,7 @@ static uint32_t w64_irecs_n;            /* grown to the indices in use */
  * of those members is being interpreted further up this thread's stack.
  * A record freed then waits until the outermost run on the thread returns.
  */
-static __thread unsigned w64_interp_active;
+__thread unsigned w64_interp_active;
 static __thread GPtrArray *w64_irec_deferred;
 
 static void w64_irec_free(uint32_t *code)
@@ -67,11 +67,13 @@ static void w64_irec_free_deferred(void)
     }
 }
 
-/* A cpu_loop_exit() longjmp left every interpreter run on this thread. */
-void w64_interp_unwound(void)
+/* A nested cpu_loop_exit() can leave an outer interpreter frame live. */
+void w64_interp_unwound(unsigned active)
 {
-    w64_interp_active = 0;
-    w64_irec_free_deferred();
+    w64_interp_active = active;
+    if (!active) {
+        w64_irec_free_deferred();
+    }
 }
 
 /* WASM PORT FAST PATH (removable): for target/arm/tcg/w64-fill.c */
@@ -148,7 +150,9 @@ bool w64_interp_try(uint32_t tidx, uint32_t icount, uintptr_t env,
         return false;
     }
     r->hits++;
-    wasm_guest_insns += icount;
+    if (icount) {
+        wasm_guest_insns += icount;
+    }
     w64_interp_active++;
     *res = w64_interp_run(r, env, sp, tp);
     if (--w64_interp_active == 0) {

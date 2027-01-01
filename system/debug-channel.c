@@ -121,7 +121,7 @@ void debug_channel_attach_mr(DebugChannel *ch, MemoryRegion *mr,
     d->ch = ch;
     d->mr = mr;
     d->offset = offset;
-    object_property_add(owner, "debug-channel-mr[*]", "DebugMr", NULL, NULL,
+    object_property_add(owner, "debug-channel-mr[*]", "DebugMr", NULL, NULL, NULL,
                         debug_mr_release, d);
     memory_region_set_ops(mr, &d->ops, d);
 }

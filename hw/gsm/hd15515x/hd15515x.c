@@ -4,10 +4,12 @@
 
 #include "qemu/bitops.h"
 #include "qemu/module.h"
+#include "qemu/timer.h"
 
 #include "system/debug-channel.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
+#include "hw/power/power-pin.h"
 #include "hw/ssi/three-wire-serial.h"
 #include "hw/gsm/gsm-air.h"
 #include "regs.h"
@@ -54,6 +56,9 @@ struct HD15515XState {
     ThreeWireSerialTargetPort serial_port;
     IQSourcePort iq_port;
     GSMAir air;
+    PowerInput vccvcxo;
+    PowerInput vccifsyn;
+    PowerInput vcclna;
     uint32_t telegram;
     uint32_t frequency;
     uint32_t transmit_offset;
@@ -72,8 +77,12 @@ struct HD15515XClass {
     int32_t (*receiver_gain_db)(HD15515XState *p, uint32_t pga_gain, uint32_t front_end);
 };
 
+static bool hd15515x_is_powered(const HD15515XState *p) {
+    return power_input_is_on(&p->vccvcxo) && power_input_is_on(&p->vccifsyn) && power_input_is_on(&p->vcclna);
+}
+
 static void hd15515x_update_air(HD15515XState *p, int64_t timestamp) {
-    if (p->frequency == 0) {
+    if (p->frequency == 0 || !hd15515x_is_powered(p)) {
         gsm_air_tune(&p->air, GSM_AIR_PATH_OFF, 0, 0, timestamp);
     } else if (p->transmitting) {
         gsm_air_tune(&p->air, GSM_AIR_PATH_TRANSMIT, p->frequency - p->transmit_offset, 0, timestamp);
@@ -166,6 +175,9 @@ static void hd15515x_write_telegram(HD15515XState *p, uint32_t telegram, uint8_t
 static void hd15515x_set_strobe(ThreeWireSerialTarget *target, bool asserted, int64_t timestamp) {
     HD15515XState *p = HD15515X(target);
 
+    if (!power_input_is_on(&p->vccifsyn))
+        return;
+
     if (asserted) {
         p->shift_register = 0;
         p->shift_bits = 0;
@@ -208,9 +220,7 @@ static void hd15515x_transmit_until(IQSource *source, int64_t timestamp) {
     gsm_air_transmit_until(&HD15515X(source)->air, timestamp);
 }
 
-static void hd15515x_reset(DeviceState *device) {
-    HD15515XState *p = HD15515X(device);
-
+static void hd15515x_clear_registers(HD15515XState *p) {
     p->telegram = 0;
     p->frequency = 0;
     p->transmit_offset = HD15515X_TRANSMIT_OFFSET_HZ;
@@ -222,7 +232,37 @@ static void hd15515x_reset(DeviceState *device) {
     p->strobe_asserted = false;
     p->shift_overflow = false;
     p->transmitting = false;
+}
+
+static void hd15515x_reset(DeviceState *device) {
+    HD15515XState *p = HD15515X(device);
+
+    hd15515x_clear_registers(p);
     gsm_air_reset(&p->air);
+}
+
+/* No data sheet is public. The minima only separate a regulator that is on from one that is off. */
+static const PowerInputSpec hd15515x_vccvcxo = {
+    .name = "VCCVCXO",
+    .min_mv = 1620,
+};
+
+static const PowerInputSpec hd15515x_vccifsyn = {
+    .name = "VCCIFSYN",
+    .min_mv = 1620,
+};
+
+static const PowerInputSpec hd15515x_vcclna = {
+    .name = "VCCLNA",
+    .min_mv = 1620,
+};
+
+static void hd15515x_handle_supply(PowerInput *input) {
+    HD15515XState *p = HD15515X(input->dev);
+
+    if (!power_input_is_on(&p->vccifsyn))
+        hd15515x_clear_registers(p);
+    hd15515x_update_air(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 }
 
 static void hd15515x_init(Object *obj) {
@@ -231,7 +271,11 @@ static void hd15515x_init(Object *obj) {
     three_wire_serial_target_port_init(&p->serial_port, DEVICE(obj), "RFSSC", THREE_WIRE_SERIAL_TARGET(obj));
     three_wire_serial_target_port_add_pins(&p->serial_port, "CLK", "SDATA", "LE");
     iq_source_port_init(&p->iq_port, DEVICE(obj), "IQ_TX", IQ_SOURCE(obj));
+    iq_source_port_add_pins(&p->iq_port, "IOUT_IIN", "IOUTB_IINB", "QOUT_QIN", "QOUTB_QINB");
     gsm_air_init_uplink(&p->air);
+    power_input_init(&p->vccvcxo, DEVICE(obj), &hd15515x_vccvcxo, hd15515x_handle_supply);
+    power_input_init(&p->vccifsyn, DEVICE(obj), &hd15515x_vccifsyn, hd15515x_handle_supply);
+    power_input_init(&p->vcclna, DEVICE(obj), &hd15515x_vcclna, hd15515x_handle_supply);
 }
 
 static void hd15515x_finalize(Object *obj) {

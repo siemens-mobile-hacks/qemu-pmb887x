@@ -21,11 +21,12 @@
 #define TYPE_IFX_DIF    "ifx-dif-v1"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxDif, IFX_DIF)
 
+#define DIF_ID_BASE 0xF043C000
 #define DIF_CON_STATUS      (DIFv1_CON_EN | DIFv1_CON_MS)
 #define TX_FIFO_SIZE        32
 #define RX_FIFO_SIZE        4
 #define DIF_OUTPUT_BITS     16
-#define DIF_DMA_REQUESTS    (DIFv1_RIS_TX | DIFv1_RIS_RX)
+#define DIF_DMA_REQUESTS    (DIFv1_DMAE_TX | DIFv1_DMAE_RX)
 #define PS_PER_S            1000000000000ULL
 
 enum DIFIrqType {
@@ -43,7 +44,7 @@ struct IfxDif {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    uint32_t revision;
+    uint32_t module_id;
 
     qemu_irq irq[4];
 
@@ -52,10 +53,11 @@ struct IfxDif {
     uint32_t con;
     uint32_t status;
     uint32_t bmreg[6];
-    uint32_t unk[3];
+    uint32_t unk[2];
     uint32_t lcd_unk64;
     uint32_t lcd_unk68;
     uint16_t tb;
+    uint16_t rb;
     uint32_t rxfcon;
     uint32_t txfcon;
     uint32_t pbccon;
@@ -77,6 +79,7 @@ struct IfxDif {
     uint16_t tx_data;
     bool transfer_pending;
     int64_t transfer_end_ps;
+    int64_t transfer_remaining_ps;
 
     uint32_t mask;
     uint32_t bits;
@@ -103,6 +106,7 @@ struct IfxDif {
     qemu_irq dmac_tx_breq;
     qemu_irq dmac_rx_breq;
     uint32_t dma_requests;
+    uint32_t dma_software_requests;
     bool are_dma_requests_driven;
 };
 
@@ -135,12 +139,49 @@ static void dif_reset_bit_mapping(IfxDif *p) {
     }
 }
 
-static void dif_trigger_dma(IfxDif *p) {
-    uint32_t requests = ifx_srb_get_ris_dma(&p->srb) & DIF_DMA_REQUESTS;
-    if (p->dmac_tx_clr)
-        requests &= ~DIFv1_RIS_TX;
-    if (p->dmac_rx_clr)
-        requests &= ~DIFv1_RIS_RX;
+static bool dif_is_running(IfxDif *p) {
+    return ifx_clc_get_hz(&p->clc) != 0 &&
+        (p->con & DIFv1_CON_EN) != 0 &&
+        (p->con & DIFv1_CON_MS) == DIFv1_CON_MS_MASTER;
+}
+
+static bool dif_is_tx_level_reached(IfxDif *p) {
+    uint32_t tx_level = (p->txfcon & DIFv1_TXFCON_TXFITL) >> DIFv1_TXFCON_TXFITL_SHIFT;
+    return fifo32_num_used(p->tx_fifo) <= tx_level;
+}
+
+static bool dif_is_rx_level_reached(IfxDif *p) {
+    uint32_t rx_level = (p->rxfcon & DIFv1_RXFCON_RXFITL) >> DIFv1_RXFCON_RXFITL_SHIFT;
+    return fifo32_num_used(p->rx_fifo) >= rx_level;
+}
+
+static bool dif_is_tx_transparent(IfxDif *p) {
+    return (p->txfcon & DIFv1_TXFCON_TXFEN) != 0 && (p->txfcon & DIFv1_TXFCON_TXTMEN) != 0;
+}
+
+static bool dif_is_tx_request_active(IfxDif *p) {
+    bool is_fifo_enabled = (p->txfcon & DIFv1_TXFCON_TXFEN) != 0;
+    return !is_fifo_enabled || dif_is_tx_transparent(p) || dif_is_tx_level_reached(p);
+}
+
+static bool dif_is_rx_request_active(IfxDif *p) {
+    bool is_fifo_enabled = (p->rxfcon & DIFv1_RXFCON_RXFEN) != 0;
+    bool is_transparent = (p->rxfcon & DIFv1_RXFCON_RXTMEN) != 0;
+    return !is_fifo_enabled || is_transparent || dif_is_rx_level_reached(p);
+}
+
+static void dif_update_dma(IfxDif *p) {
+    uint32_t enabled = ifx_srb_get_dmae(&p->srb);
+    if ((p->sync_config & DIFv1_SYNC_CONFIG_SYNCEN) != 0)
+        enabled = 0;
+
+    bool tx_request = (p->dma_software_requests & DIFv1_ISR_TX) != 0 || dif_is_tx_request_active(p);
+    bool rx_request = (p->dma_software_requests & DIFv1_ISR_RX) != 0 || dif_is_rx_request_active(p);
+    uint32_t requests = 0;
+    if ((enabled & DIFv1_DMAE_TX) != 0 && !p->dmac_tx_clr && tx_request)
+        requests |= DIFv1_DMAE_TX;
+    if ((enabled & DIFv1_DMAE_RX) != 0 && !p->dmac_rx_clr && rx_request)
+        requests |= DIFv1_DMAE_RX;
 
     uint32_t changed_requests = p->are_dma_requests_driven ? requests ^ p->dma_requests : DIF_DMA_REQUESTS;
     if (changed_requests == 0)
@@ -148,47 +189,36 @@ static void dif_trigger_dma(IfxDif *p) {
 
     p->dma_requests = requests;
     p->are_dma_requests_driven = true;
-    if ((changed_requests & DIFv1_RIS_TX) != 0)
-        qemu_set_irq(p->dmac_tx_breq, (requests & DIFv1_RIS_TX) != 0);
-    if ((changed_requests & DIFv1_RIS_RX) != 0)
-        qemu_set_irq(p->dmac_rx_breq, (requests & DIFv1_RIS_RX) != 0);
+    if ((changed_requests & DIFv1_DMAE_TX) != 0)
+        qemu_set_irq(p->dmac_tx_breq, (requests & DIFv1_DMAE_TX) != 0);
+    if ((changed_requests & DIFv1_DMAE_RX) != 0)
+        qemu_set_irq(p->dmac_rx_breq, (requests & DIFv1_DMAE_RX) != 0);
 }
 
-static bool dif_is_running(IfxDif *p) {
-    return ifx_clc_get_hz(&p->clc) != 0 &&
-        (p->con & DIFv1_CON_EN) != 0 &&
-        (p->con & DIFv1_CON_MS) == DIFv1_CON_MS_MASTER;
+static void dif_raise_error(IfxDif *p, uint32_t flag) {
+    p->status |= flag;
+    ifx_srb_set_isr(&p->srb, DIFv1_ISR_ERR);
 }
 
-static void dif_update_tx_request(IfxDif *p) {
-    if ((p->txfcon & DIFv1_TXFCON_TXTMEN)) {
-        ifx_srb_set_isr(&p->srb, DIFv1_ISR_TX);
-        return;
-    }
+static void dif_receive_word(IfxDif *p, uint16_t value) {
+    bool is_fifo_enabled = (p->rxfcon & DIFv1_RXFCON_RXFEN) != 0;
+    bool is_transparent = is_fifo_enabled && (p->rxfcon & DIFv1_RXFCON_RXTMEN) != 0;
+    bool is_first_word = fifo32_is_empty(p->rx_fifo);
 
-    uint32_t tx_level = (p->txfcon & DIFv1_TXFCON_TXFEN) ?
-        (p->txfcon & DIFv1_TXFCON_TXFITL) >> DIFv1_TXFCON_TXFITL_SHIFT :
-        1;
-    if (fifo32_num_used(p->tx_fifo) <= tx_level) {
-        ifx_srb_set_isr(&p->srb, DIFv1_ISR_TX);
+    if (fifo32_is_full(p->rx_fifo)) {
+        fifo32_replace_last(p->rx_fifo, value);
+        if ((p->con & DIFv1_CON_REN)) {
+            DEBUG_LOG(&p->dbg, "RX FIFO overflow\n");
+            dif_raise_error(p, DIFv1_CON_RE);
+        }
     } else {
-        ifx_srb_set_icr(&p->srb, DIFv1_ICR_TX);
+        fifo32_push(p->rx_fifo, value);
     }
-}
 
-static void dif_update_rx_request(IfxDif *p) {
-    uint32_t rx_level = (p->rxfcon & DIFv1_RXFCON_RXFEN) ?
-        (p->rxfcon & DIFv1_RXFCON_RXFITL) >> DIFv1_RXFCON_RXFITL_SHIFT :
-        1;
-    bool request = (p->rxfcon & DIFv1_RXFCON_RXTMEN) ?
-        !fifo32_is_empty(p->rx_fifo) :
-        fifo32_num_used(p->rx_fifo) >= rx_level;
-
-    if (request) {
+    bool is_requested = is_transparent ? is_first_word : !is_fifo_enabled || dif_is_rx_level_reached(p);
+    if (is_requested)
         ifx_srb_set_isr(&p->srb, DIFv1_ISR_RX);
-    } else {
-        ifx_srb_set_icr(&p->srb, DIFv1_ICR_RX);
-    }
+    dif_update_dma(p);
 }
 
 static uint16_t dif_mux(IfxDif *p, uint32_t value) {
@@ -223,8 +253,6 @@ static bool dif_convert_word(IfxDif *p, uint16_t value, uint16_t *output) {
 }
 
 static void dif_transfer_word(IfxDif *p) {
-    p->status &= ~(DIFv1_CON_TE | DIFv1_CON_RE);
-
     uint16_t transmitted;
     if (dif_convert_word(p, p->tx_data, &transmitted)) {
         uint16_t received = 0;
@@ -250,17 +278,7 @@ static void dif_transfer_word(IfxDif *p) {
                 received |= (replies[i] & 0xFF) << shifts[i];
         }
 
-        if (fifo32_is_full(p->rx_fifo)) {
-            if ((p->con & DIFv1_CON_REN)) {
-                DEBUG_LOG(&p->dbg, "RX FIFO overflow\n");
-                p->status |= DIFv1_CON_RE;
-                ifx_srb_set_isr(&p->srb, DIFv1_ISR_ERR);
-            }
-            fifo32_pop(p->rx_fifo); // overwrite last fifo stage
-        }
-
-        fifo32_push(p->rx_fifo, received & p->mask);
-        dif_update_rx_request(p);
+        dif_receive_word(p, received & p->mask);
     }
 }
 
@@ -281,7 +299,10 @@ static bool dif_transfer_load(IfxDif *p, int64_t start_ps) {
     p->transfer_pending = true;
     p->transfer_end_ps = start_ps + dif_get_word_ps(p);
     p->status |= DIFv1_CON_BSY;
-    dif_update_tx_request(p);
+
+    if (dif_is_tx_request_active(p))
+        ifx_srb_set_isr(&p->srb, DIFv1_ISR_TX);
+    dif_update_dma(p);
     return true;
 }
 
@@ -308,53 +329,85 @@ static void dif_schedule_transfer(IfxDif *p) {
 }
 
 static void dif_stop_transfer(IfxDif *p) {
+    /*
+     * The hardware keeps the queued words and sends nothing until a flush. Firmware that disables DIF right
+     * after a DMA block gets here before the FIFO drains, so keeping the words would block its display.
+     */
+    if (p->transfer_pending)
+        fifo32_reset(p->tx_fifo);
+
     timer_del(p->transfer_timer);
     p->transfer_pending = false;
+    p->transfer_remaining_ps = 0;
     p->status &= ~DIFv1_CON_BSY;
 }
 
-static void dif_update_transfer(IfxDif *p) {
-    if (dif_is_running(p)) {
-        dif_schedule_transfer(p);
-    } else {
-        dif_stop_transfer(p);
-    }
-}
-
 static uint16_t dif_read_fifo(IfxDif *p) {
+    bool is_fifo_enabled = (p->rxfcon & DIFv1_RXFCON_RXFEN) != 0;
+
     if (fifo32_is_empty(p->rx_fifo)) {
-        if ((p->con & DIFv1_CON_REN)) {
+        if (is_fifo_enabled && (p->con & DIFv1_CON_REN)) {
             DEBUG_LOG(&p->dbg, "RX FIFO underflow\n");
-            p->status |= DIFv1_CON_RE;
-            ifx_srb_set_isr(&p->srb, DIFv1_ISR_ERR);
+            dif_raise_error(p, DIFv1_CON_RE);
         }
-        return 0;
+        return is_fifo_enabled ? 0 : p->rb;
     }
-    uint16_t value = fifo32_pop(p->rx_fifo);
-    dif_update_rx_request(p);
-    return value;
+
+    p->rb = fifo32_pop(p->rx_fifo);
+    if (is_fifo_enabled && (p->rxfcon & DIFv1_RXFCON_RXTMEN) && !fifo32_is_empty(p->rx_fifo))
+        ifx_srb_set_isr(&p->srb, DIFv1_ISR_RX);
+    dif_update_dma(p);
+    return p->rb;
 }
 
-static void dif_write_fifo(IfxDif *p, uint16_t value) {
-    if ((p->sync_config & DIFv1_SYNC_CONFIG_SYNCEN) != 0)
-        return;
+static void dif_write_error_flags(IfxDif *p, uint32_t value) {
+    static const struct DifFlagCommand {
+        uint32_t clear;
+        uint32_t set;
+        uint32_t flag;
+    } commands[] = {
+        { DIFv1_WHBCON_CLRTE, DIFv1_WHBCON_SETTE, DIFv1_CON_TE },
+        { DIFv1_WHBCON_CLRRE, DIFv1_WHBCON_SETRE, DIFv1_CON_RE },
+        { DIFv1_WHBCON_CLRPE, DIFv1_WHBCON_SETPE, DIFv1_CON_PE },
+        { DIFv1_WHBCON_CLRBE, DIFv1_WHBCON_SETBE, DIFv1_CON_BE },
+    };
 
-    if (fifo32_is_full(p->tx_fifo)) {
-        if ((p->con & DIFv1_CON_TEN)) {
-            DEBUG_LOG(&p->dbg, "TX FIFO underflow\n");
-            p->status |= DIFv1_CON_TE;
-            ifx_srb_set_isr(&p->srb, DIFv1_ISR_ERR);
+    for (int i = 0; i < ARRAY_SIZE(commands); i++) {
+        bool is_clear = (value & commands[i].clear) != 0;
+        bool is_set = (value & commands[i].set) != 0;
+        if (is_clear && !is_set) {
+            p->status &= ~commands[i].flag;
+        } else if (is_set && !is_clear) {
+            p->status |= commands[i].flag;
         }
-        fifo32_pop(p->tx_fifo); // overwrite last fifo stage
     }
-    fifo32_push(p->tx_fifo, p->tb & p->mask);
-    dif_update_tx_request(p);
-    dif_schedule_transfer(p);
 }
 
 static void dif_write_tb(IfxDif *p, uint16_t value) {
+    bool is_fifo_enabled = (p->txfcon & DIFv1_TXFCON_TXFEN) != 0;
+    bool is_first_word = fifo32_is_empty(p->tx_fifo);
+
     p->tb = value & p->mask;
-    dif_write_fifo(p, value);
+    if ((p->sync_config & DIFv1_SYNC_CONFIG_SYNCEN) != 0)
+        return;
+    if (!is_fifo_enabled && !dif_is_running(p))
+        return;
+
+    if (fifo32_is_full(p->tx_fifo)) {
+        fifo32_replace_last(p->tx_fifo, p->tb);
+        if (is_fifo_enabled && (p->con & DIFv1_CON_TEN)) {
+            DEBUG_LOG(&p->dbg, "TX FIFO overflow\n");
+            dif_raise_error(p, DIFv1_CON_TE);
+        }
+        return;
+    }
+
+    fifo32_push(p->tx_fifo, p->tb);
+    if (dif_is_tx_transparent(p))
+        ifx_srb_set_isr(&p->srb, DIFv1_ISR_TX);
+    dif_update_dma(p);
+    if (is_first_word)
+        dif_schedule_transfer(p);
 }
 
 static bool dif_dma_write_block(
@@ -388,14 +441,16 @@ static void dif_update_state(IfxDif *p) {
     p->bits = bits;
     p->mask = (1 << bits) - 1;
 
-    dif_update_transfer(p);
+    if (!dif_is_running(p)) {
+        dif_stop_transfer(p);
+        dif_update_dma(p);
+    }
 }
 
 static int dif_get_unk_index_from_reg(uint32_t reg) {
     switch (reg) {
-        case DIFv1_UNK0:        return 0;
-        case DIFv1_UNK1:        return 1;
-        case DIFv1_UNK2:        return 2;
+        case DIFv1_UNK1:        return 0;
+        case DIFv1_UNK2:        return 1;
         default:                abort();
     };
 }
@@ -475,10 +530,8 @@ static void dif_update_mux(IfxDif *p) {
     dif_dump_bit_mux(p);
 }
 
-static uint64_t dif_io_read(void *opaque, hwaddr haddr, unsigned size) {
-    IfxDif *p = opaque;
-
-    uint64_t value = 0;
+static bool dif_read_register(IfxDif *p, hwaddr haddr, uint32_t *result) {
+    uint32_t value = 0;
 
     switch (haddr) {
         case DIFv1_CLC:
@@ -490,7 +543,7 @@ static uint64_t dif_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case DIFv1_ID:
-            value = 0xF043C000 | p->revision;
+            value = p->module_id;
             break;
 
         case DIFv1_CON:
@@ -536,6 +589,7 @@ static uint64_t dif_io_read(void *opaque, hwaddr haddr, unsigned size) {
             value = ifx_srb_get_mis(&p->srb);
             break;
 
+        case DIFv1_WHBCON:
         case DIFv1_ICR:
         case DIFv1_ISR:
             value = 0;
@@ -545,7 +599,6 @@ static uint64_t dif_io_read(void *opaque, hwaddr haddr, unsigned size) {
             value = ifx_srb_get_dmae(&p->srb);
             break;
 
-        case DIFv1_UNK0:
         case DIFv1_UNK1:
         case DIFv1_UNK2:
             value = p->unk[dif_get_unk_index_from_reg(haddr)];
@@ -594,20 +647,28 @@ static uint64_t dif_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         default:
-            DEBUG_GUEST_ERROR(&p->dbg, "unknown reg read: %02"PRIX64"\n", haddr);
-            break;
+            *result = 0;
+            return false;
     }
 
-    return value;
+    *result = value;
+    return true;
 }
 
-static void dif_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
+static uint64_t dif_io_read(void *opaque, hwaddr haddr, unsigned _size) {
     IfxDif *p = opaque;
+    uint32_t byte = haddr & 3;
+    uint32_t value;
 
+    if (!dif_read_register(p, haddr - byte, &value))
+        DEBUG_GUEST_ERROR(&p->dbg, "unknown reg read: %02"PRIX64"\n", haddr);
+    return value >> (byte * 8);
+}
+
+static void dif_write_register(IfxDif *p, hwaddr haddr, uint32_t value) {
     switch (haddr) {
         case DIFv1_CLC:
             ifx_clc_set(&p->clc, value);
-            dif_update_transfer(p);
             break;
 
         case DIFv1_PISEL:
@@ -620,11 +681,15 @@ static void dif_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
             break;
 
         case DIFv1_BR:
-            p->br = value;
+            p->br = value & DIFv1_BR_BR_VALUE;
             break;
 
         case DIFv1_TB:
             dif_write_tb(p, value);
+            break;
+
+        case DIFv1_WHBCON:
+            dif_write_error_flags(p, value);
             break;
 
         case DIFv1_RXFCON:
@@ -637,20 +702,26 @@ static void dif_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
             }
 
             p->rxfcon = value;
-            dif_update_rx_request(p);
+            dif_update_dma(p);
             break;
 
         case DIFv1_TXFCON: {
+            bool was_enabled = (p->txfcon & DIFv1_TXFCON_TXFEN) != 0;
+            bool was_transparent = dif_is_tx_transparent(p);
+            bool is_flushed = (value & DIFv1_TXFCON_TXFLU) != 0;
+
             if ((value & DIFv1_TXFCON_TXFEN) != (p->txfcon & DIFv1_TXFCON_TXFEN))
                 dif_set_fifo(p, DIF_FIFO_TX, (value & DIFv1_TXFCON_TXFEN) != 0);
 
-            if ((value & DIFv1_TXFCON_TXFLU)) {
+            if (is_flushed) {
                 dif_reset_fifo(p, DIF_FIFO_TX);
                 value &= ~DIFv1_TXFCON_TXFLU;
             }
 
             p->txfcon = value;
-            dif_update_tx_request(p);
+            if ((was_transparent && is_flushed) || (!was_enabled && dif_is_tx_transparent(p)))
+                ifx_srb_set_isr(&p->srb, DIFv1_ISR_TX);
+            dif_update_dma(p);
             break;
         }
 
@@ -660,20 +731,20 @@ static void dif_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
 
         case DIFv1_ICR:
             ifx_srb_set_icr(&p->srb, value);
-            if ((value & DIFv1_ICR_RX))
-                dif_update_rx_request(p);
             break;
 
         case DIFv1_ISR:
             ifx_srb_set_isr(&p->srb, value);
+            p->dma_software_requests |= value & ifx_srb_get_dmae(&p->srb);
+            dif_update_dma(p);
             break;
 
         case DIFv1_DMAE:
             ifx_srb_set_dmae(&p->srb, value);
-            dif_trigger_dma(p);
+            p->dma_software_requests &= value;
+            dif_update_dma(p);
             break;
 
-        case DIFv1_UNK0:
         case DIFv1_UNK1:
         case DIFv1_UNK2:
             p->unk[dif_get_unk_index_from_reg(haddr)] = value;
@@ -718,6 +789,7 @@ static void dif_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
             p->sync_config = value;
             if ((p->sync_config & DIFv1_SYNC_CONFIG_SYNCEN) != 0)
                 ifx_srb_set_icr(&p->srb, (DIFv1_ICR_TX | DIFv1_ICR_RX));
+            dif_update_dma(p);
             break;
 
         case DIFv1_LCD_UNK9C:
@@ -729,14 +801,21 @@ static void dif_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned si
             break;
 
         default:
-            DEBUG_GUEST_ERROR(&p->dbg, "unknown reg write: %02"PRIX64" = %08"PRIX64"\n", haddr, value);
+            DEBUG_GUEST_ERROR(&p->dbg, "unknown reg write: %02"PRIX64" = %08"PRIX32"\n", haddr, value);
             break;
     }
 }
 
-static void dif_event_handler(void *opaque, uint32_t _events, int _level) {
-    IfxDif *p = opaque;
-    dif_trigger_dma(p);
+static void dif_io_write(void *opaque, hwaddr haddr, uint64_t value, unsigned size) {
+    uint32_t byte = haddr & 3;
+    hwaddr reg = haddr - byte;
+
+    if (size < sizeof(uint32_t) && reg != DIFv1_RB) {
+        uint32_t current;
+        dif_read_register(opaque, reg, &current);
+        value = deposit32(current, byte * 8, size * 8, value);
+    }
+    dif_write_register(opaque, reg, value);
 }
 
 static const MemoryRegionOps io_ops = {
@@ -756,13 +835,17 @@ static void dif_handle_gpio_input(void *opaque, int id, int level) {
 static void dif_handle_dmac_tx_clr(void *opaque, int id, int level) {
     IfxDif *p = opaque;
     p->dmac_tx_clr = level;
-    dif_trigger_dma(p);
+    if (level)
+        p->dma_software_requests &= ~DIFv1_ISR_TX;
+    dif_update_dma(p);
 }
 
 static void dif_handle_dmac_rx_clr(void *opaque, int id, int level) {
     IfxDif *p = opaque;
     p->dmac_rx_clr = level;
-    dif_trigger_dma(p);
+    if (level)
+        p->dma_software_requests &= ~DIFv1_ISR_RX;
+    dif_update_dma(p);
 }
 
 static void dif_reset(DeviceState *dev);
@@ -772,10 +855,26 @@ static void dif_handle_reset(void *opaque, int _line, int level) {
         dif_reset(DEVICE(opaque));
 }
 
+static void dif_clock_changed(void *opaque) {
+    IfxDif *p = opaque;
+
+    if (ifx_clc_get_hz(&p->clc) == 0) {
+        if (timer_pending(p->transfer_timer)) {
+            p->transfer_remaining_ps = MAX(1, p->transfer_end_ps - dif_get_now_ps());
+            timer_del(p->transfer_timer);
+        }
+    } else if (p->transfer_remaining_ps != 0) {
+        p->transfer_end_ps = dif_get_now_ps() + p->transfer_remaining_ps;
+        p->transfer_remaining_ps = 0;
+        timer_mod(p->transfer_timer, DIV_ROUND_UP(p->transfer_end_ps, 1000));
+    }
+}
+
 static void dif_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
     IfxDif *p = IFX_DIF(obj);
     ifx_clc_init(&p->clc, dev);
+    ifx_clc_set_callback(&p->clc, dif_clock_changed, p);
     memory_region_init_io(&p->mmio, obj, &io_ops, p, TYPE_IFX_DIF, DIFv1_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
 
@@ -808,11 +907,11 @@ static void dif_init(Object *obj) {
 
 static void dif_realize(DeviceState *dev, Error **errp) {
     IfxDif *p = IFX_DIF(dev);
+    g_assert((p->module_id & ~MOD_ID_REV) == DIF_ID_BASE);
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_difv1_debug_regs);
     ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
     ifx_clc_set(&p->clc, 1U << MOD_CLC_RMC_SHIFT);
     ifx_srb_init(&p->srb, p->irq, ARRAY_SIZE(p->irq));
-    ifx_srb_set_event_handler(&p->srb, dev, dif_event_handler);
 
     fifo32_create(&p->tx_fifo_buffered, TX_FIFO_SIZE);
     fifo32_create(&p->rx_fifo_buffered, RX_FIFO_SIZE);
@@ -849,6 +948,7 @@ static void dif_reset(DeviceState *dev) {
     p->lcd_unk64 = 0;
     p->lcd_unk68 = 0;
     p->tb = 0;
+    p->rb = 0;
     p->rxfcon = 1 << DIFv1_RXFCON_RXFITL_SHIFT;
     p->txfcon = 1 << DIFv1_TXFCON_TXFITL_SHIFT;
     p->pbccon = 0;
@@ -865,10 +965,11 @@ static void dif_reset(DeviceState *dev) {
     p->is_pbc_word_valid = false;
     p->dmac_tx_clr = 0;
     p->dmac_rx_clr = 0;
+    p->dma_software_requests = 0;
     dif_update_mux(p);
 
     p->are_dma_requests_driven = false;
-    dif_trigger_dma(p);
+    dif_update_dma(p);
 
     dif_set_fifo(p, DIF_FIFO_RX, false);
     dif_set_fifo(p, DIF_FIFO_TX, false);
@@ -877,7 +978,7 @@ static void dif_reset(DeviceState *dev) {
 }
 
 static const Property dif_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxDif, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxDif, module_id, DIF_ID_BASE),
 };
 
 static void dif_class_init(ObjectClass *klass, const void *data) {

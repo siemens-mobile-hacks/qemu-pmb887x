@@ -37,3 +37,6 @@ config DMA_SINK
 config DMA_STREAM_READER
     bool
     select DMA_SINK
+
+config K230_GSDMA
+    bool

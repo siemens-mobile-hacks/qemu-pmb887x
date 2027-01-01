@@ -117,6 +117,17 @@ static const DebugRegField difv1_fstat_fields[] = {
     {"TXFFL",   DIFv1_FSTAT_TXFFL,  DIFv1_FSTAT_TXFFL_SHIFT,    NULL,   0},
 };
 
+static const DebugRegField difv1_whbcon_fields[] = {
+    {"CLRTE",   DIFv1_WHBCON_CLRTE, DIFv1_WHBCON_CLRTE_SHIFT,   NULL,   0},
+    {"CLRRE",   DIFv1_WHBCON_CLRRE, DIFv1_WHBCON_CLRRE_SHIFT,   NULL,   0},
+    {"CLRPE",   DIFv1_WHBCON_CLRPE, DIFv1_WHBCON_CLRPE_SHIFT,   NULL,   0},
+    {"CLRBE",   DIFv1_WHBCON_CLRBE, DIFv1_WHBCON_CLRBE_SHIFT,   NULL,   0},
+    {"SETTE",   DIFv1_WHBCON_SETTE, DIFv1_WHBCON_SETTE_SHIFT,   NULL,   0},
+    {"SETRE",   DIFv1_WHBCON_SETRE, DIFv1_WHBCON_SETRE_SHIFT,   NULL,   0},
+    {"SETPE",   DIFv1_WHBCON_SETPE, DIFv1_WHBCON_SETPE_SHIFT,   NULL,   0},
+    {"SETBE",   DIFv1_WHBCON_SETBE, DIFv1_WHBCON_SETBE_SHIFT,   NULL,   0},
+};
+
 static const DebugRegField difv1_imsc_fields[] = {
     {"TX",  DIFv1_IMSC_TX,  DIFv1_IMSC_TX_SHIFT,    NULL,   0},
     {"RX",  DIFv1_IMSC_RX,  DIFv1_IMSC_RX_SHIFT,    NULL,   0},
@@ -327,7 +338,7 @@ static const DebugReg difv1_regs[] = {
     {"RXFCON",      DIFv1_RXFCON,       difv1_rxfcon_fields,        ARRAY_SIZE(difv1_rxfcon_fields)},
     {"TXFCON",      DIFv1_TXFCON,       difv1_txfcon_fields,        ARRAY_SIZE(difv1_txfcon_fields)},
     {"FSTAT",       DIFv1_FSTAT,        difv1_fstat_fields,         ARRAY_SIZE(difv1_fstat_fields)},
-    {"UNK0",        DIFv1_UNK0,         NULL,                       0},
+    {"WHBCON",      DIFv1_WHBCON,       difv1_whbcon_fields,        ARRAY_SIZE(difv1_whbcon_fields)},
     {"UNK1",        DIFv1_UNK1,         NULL,                       0},
     {"IMSC",        DIFv1_IMSC,         difv1_imsc_fields,          ARRAY_SIZE(difv1_imsc_fields)},
     {"RIS",         DIFv1_RIS,          difv1_ris_fields,           ARRAY_SIZE(difv1_ris_fields)},

@@ -56,10 +56,12 @@ system_ss.add(png)
 system_ss.add(files(
   'input-barrier.c',
   'input.c',
-  'ui-hmp-cmds.c',
   'ui-qmp-cmds.c',
   'util.c',
 ))
+if have_hmp
+  system_ss.add(files('ui-hmp-cmds.c'))
+endif
 system_ss.add(ui)
 system_ss.add(when: pixman, if_true: files('console-vc.c'), if_false: files('console-vc-stubs.c'))
 if dbus_display
@@ -105,7 +107,7 @@ if config_host_data.get('CONFIG_PAGE_DISPLAY')
   system_ss.add(files('page.c', 'page-ipc.c'))
   # PMB887X-WEB FEATURE: page-fork.c (this fork's card, mic, relay,
   # ms-state) where the board is built
-  system_ss.add(when: 'CONFIG_PMB887X', if_true: files('page-fork.c'))
+  system_ss.add(when: 'CONFIG_PMB887X_SOC', if_true: files('page-fork.c'))
 endif
 
 if curses.found()

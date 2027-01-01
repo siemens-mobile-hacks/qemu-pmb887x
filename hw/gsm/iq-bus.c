@@ -1,11 +1,25 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qapi/error.h"
+#include "hw/core/pin-group.h"
 #include "hw/gsm/iq-bus.h"
 
 #define TYPE_IQ_SOURCE_ENDPOINT "iq-source-endpoint"
 
 OBJECT_DECLARE_SIMPLE_TYPE(IQSourceEndpoint, IQ_SOURCE_ENDPOINT)
+
+static const PinRole iq_bus_roles[IQ_BUS_PINS] = {
+    { "I", 0, PIN_ROLE_BIDIRECTIONAL, true, true },
+    { "IX", 1, PIN_ROLE_BIDIRECTIONAL, true, true },
+    { "Q", 2, PIN_ROLE_BIDIRECTIONAL, true, true },
+    { "QX", 3, PIN_ROLE_BIDIRECTIONAL, true, true },
+};
+
+static const PinProtocol iq_bus_protocol = {
+    .name = "I/Q",
+    .roles = iq_bus_roles,
+    .roles_count = IQ_BUS_PINS,
+};
 
 struct IQBus {
     BusState parent_obj;
@@ -16,6 +30,21 @@ struct IQSourceEndpoint {
     IQSource *source;
     IQSourceClass *source_class;
 };
+
+static void iq_bus_ignore_level(void *_opaque, int _n, int _level) {
+}
+
+void iq_bus_add_pins(IQBus *bus, const char *i, const char *ix, const char *q, const char *qx) {
+    DeviceState *dev = BUS(bus)->parent;
+    const char *straight[IQ_BUS_PINS] = { i, ix, q, qx };
+    const char *inverted[IQ_BUS_PINS] = { ix, i, qx, q };
+    g_autofree char *inverted_name = g_strdup_printf("%s.inverted", BUS(bus)->name);
+
+    for (int pin = 0; pin < IQ_BUS_PINS; pin++)
+        qdev_init_gpio_in_named(dev, iq_bus_ignore_level, straight[pin], 1);
+    pin_group_add_bus(dev, BUS(bus)->name, &iq_bus_protocol, straight, BUS(bus));
+    pin_group_add_bus(dev, inverted_name, &iq_bus_protocol, inverted, BUS(bus));
+}
 
 static DeviceState *iq_source_port_create_endpoint(QDevBusPort *base, Error **_errp) {
     IQSourcePort *port = container_of(base, IQSourcePort, parent);
@@ -29,6 +58,15 @@ static DeviceState *iq_source_port_create_endpoint(QDevBusPort *base, Error **_e
 void iq_source_port_init(IQSourcePort *port, DeviceState *dev, const char *name, IQSource *source) {
     port->source = source;
     qdev_init_bus_port(dev, &port->parent, name, TYPE_IQ_BUS, iq_source_port_create_endpoint);
+}
+
+void iq_source_port_add_pins(IQSourcePort *port, const char *i, const char *ix, const char *q, const char *qx) {
+    DeviceState *dev = port->parent.dev;
+    const char *pins[IQ_BUS_PINS] = { i, ix, q, qx };
+
+    for (int pin = 0; pin < IQ_BUS_PINS; pin++)
+        qdev_init_gpio_out_named(dev, &port->pins[pin], pins[pin], 1);
+    pin_group_add_port(dev, port->parent.name, &iq_bus_protocol, pins, port->parent.name);
 }
 
 bool iq_bus_has_source(const IQBus *bus) {

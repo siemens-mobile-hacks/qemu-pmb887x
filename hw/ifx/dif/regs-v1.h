@@ -133,7 +133,24 @@
 #define DIFv1_FSTAT_TXFFL               (0x3F << 8)      // Transmit FIFO Filling Level
 #define DIFv1_FSTAT_TXFFL_SHIFT         8
 
-#define DIFv1_UNK0                      0x40
+/* Write Hardware-Modified Control Register */
+#define DIFv1_WHBCON                    0x40
+#define DIFv1_WHBCON_CLRTE              (1 << 8)         // Clear Transmit Error Flag
+#define DIFv1_WHBCON_CLRTE_SHIFT        8
+#define DIFv1_WHBCON_CLRRE              (1 << 9)         // Clear Receive Error Flag
+#define DIFv1_WHBCON_CLRRE_SHIFT        9
+#define DIFv1_WHBCON_CLRPE              (1 << 10)        // Clear Phase Error Flag
+#define DIFv1_WHBCON_CLRPE_SHIFT        10
+#define DIFv1_WHBCON_CLRBE              (1 << 11)        // Clear Baud Rate Error Flag
+#define DIFv1_WHBCON_CLRBE_SHIFT        11
+#define DIFv1_WHBCON_SETTE              (1 << 12)        // Set Transmit Error Flag
+#define DIFv1_WHBCON_SETTE_SHIFT        12
+#define DIFv1_WHBCON_SETRE              (1 << 13)        // Set Receive Error Flag
+#define DIFv1_WHBCON_SETRE_SHIFT        13
+#define DIFv1_WHBCON_SETPE              (1 << 14)        // Set Phase Error Flag
+#define DIFv1_WHBCON_SETPE_SHIFT        14
+#define DIFv1_WHBCON_SETBE              (1 << 15)        // Set Baud Rate Error Flag
+#define DIFv1_WHBCON_SETBE_SHIFT        15
 
 #define DIFv1_UNK1                      0x44
 

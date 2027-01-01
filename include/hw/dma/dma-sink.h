@@ -23,6 +23,8 @@ struct DMAStreamState {
     bool is_dest_increment;
     uint32_t burst_bytes;
     bool is_device_flow_controller;
+    /* From a request to the end of its burst; 0 when it is served at once */
+    uint64_t request_ns;
     /* Valid only when the controller ends the transfer */
     uint32_t bursts_left;
 };

@@ -48,6 +48,18 @@ static bool aprofile_require_alignment(CPUARMState *env, int el, uint64_t sctlr)
     }
 
     /*
+     * Pre-v6 had a completely different model for unaligned accesses,
+     * which doesn't include taking unaligned faults for Device memory.
+     * v6 has the new model only when SCTLR.U is set. Later architecture
+     * versions repurpose the SCTLR bit for something else, so we mustn't
+     * test it except for actual v6 CPUs.
+     */
+    if (!arm_feature(env, ARM_FEATURE_V6) ||
+        (!arm_feature(env, ARM_FEATURE_V7) && !(sctlr & SCTLR_U))) {
+        return false;
+    }
+
+    /*
      * With VMSA, if translation is disabled, then the default memory type
      * is Device(-nGnRnE) instead of Normal, which requires that alignment
      * be enforced.  Since this affects all ram, it is most efficient
@@ -75,9 +87,10 @@ bool access_secure_reg(CPUARMState *env)
 }
 
 static CPUARMTBFlags rebuild_hflags_common(CPUARMState *env, int fp_el,
-                                           ARMMMUIdx mmu_idx,
-                                           CPUARMTBFlags flags)
+                                           ARMMMUIdx mmu_idx)
 {
+    CPUARMTBFlags flags = {};
+
     DP_TBFLAG_ANY(flags, FPEXC_EL, fp_el);
     DP_TBFLAG_ANY(flags, MMUIDX, arm_to_core_mmu_idx(mmu_idx));
 
@@ -88,28 +101,48 @@ static CPUARMTBFlags rebuild_hflags_common(CPUARMState *env, int fp_el,
     return flags;
 }
 
-static CPUARMTBFlags rebuild_hflags_common_32(CPUARMState *env, int fp_el,
-                                              ARMMMUIdx mmu_idx,
-                                              CPUARMTBFlags flags)
+static void rebuild_hflags_common_32(CPUARMTBFlags *flags, CPUARMState *env)
 {
     bool sctlr_b = arm_sctlr_b(env);
 
     if (sctlr_b) {
-        DP_TBFLAG_A32(flags, SCTLR__B, 1);
+        DP_TBFLAG_A32(*flags, SCTLR__B, 1);
     }
     if (arm_cpu_data_is_big_endian_a32(env, sctlr_b)) {
-        DP_TBFLAG_ANY(flags, BE_DATA, 1);
+        DP_TBFLAG_ANY(*flags, BE_DATA, 1);
     }
-    DP_TBFLAG_A32(flags, NS, !access_secure_reg(env));
+    DP_TBFLAG_A32(*flags, NS, !access_secure_reg(env));
+}
 
-    return rebuild_hflags_common(env, fp_el, mmu_idx, flags);
+static void rebuild_hflags_common_aprofile(CPUARMTBFlags *flags,
+                                           CPUARMState *env, int el,
+                                           uint64_t sctlr, bool il)
+{
+    if (il) {
+        DP_TBFLAG_ANY(*flags, PSTATE__IL, 1);
+    }
+    if (env->pstate & PSTATE_UINJ) {
+        DP_TBFLAG_ANY(*flags, PSTATE__UINJ, 1);
+    }
+    if (aprofile_require_alignment(env, el, sctlr)) {
+        DP_TBFLAG_ANY(*flags, ALIGN_MEM, 1);
+    }
+    if (arm_fgt_active(env, el)) {
+        DP_TBFLAG_ANY(*flags, FGT_ACTIVE, 1);
+        if (fgt_svc(env, el)) {
+            DP_TBFLAG_ANY(*flags, FGT_SVC, 1);
+        }
+    }
 }
 
 static CPUARMTBFlags rebuild_hflags_m32(CPUARMState *env, int fp_el,
                                         ARMMMUIdx mmu_idx)
 {
-    CPUARMTBFlags flags = {};
-    uint32_t ccr = env->v7m.ccr[env->v7m.secure];
+    CPUARMTBFlags flags = rebuild_hflags_common(env, fp_el, mmu_idx);
+    uint32_t ccr;
+
+    rebuild_hflags_common_32(&flags, env);
+    ccr = env->v7m.ccr[env->v7m.secure];
 
     /* Without HaveMainExt, CCR.UNALIGN_TRP is RES1. */
     if (ccr & R_V7M_CCR_UNALIGN_TRP_MASK) {
@@ -134,8 +167,7 @@ static CPUARMTBFlags rebuild_hflags_m32(CPUARMState *env, int fp_el,
     if (arm_feature(env, ARM_FEATURE_M_SECURITY) && env->v7m.secure) {
         DP_TBFLAG_M32(flags, SECURE, 1);
     }
-
-    return rebuild_hflags_common_32(env, fp_el, mmu_idx, flags);
+    return flags;
 }
 
 /* This corresponds to the ARM pseudocode function IsFullA64Enabled(). */
@@ -164,103 +196,117 @@ static bool sme_fa64(CPUARMState *env, int el)
     return true;
 }
 
-#ifdef CONFIG_TCG_WASM64
-/*
- * WASM PORT FAST PATH (removable): R5, the A32 rebuild of a pre-v6
- * A-profile core in two loads and a few bit tests.
- *
- * The features whose absence makes every question rebuild_hflags_a32()
- * asks answerable from two words of state.  An ARMv5 A-profile core with
- * an MMU - the pmb887x's ARM926EJ-S - has none of them.
- */
-#define HFLAGS_A32_FAST_FEATURES                                        \
-    ((1ULL << ARM_FEATURE_M) | (1ULL << ARM_FEATURE_AARCH64) |          \
-     (1ULL << ARM_FEATURE_EL2) | (1ULL << ARM_FEATURE_EL3) |            \
-     (1ULL << ARM_FEATURE_PMSA) | (1ULL << ARM_FEATURE_V6))
-
-/*
- * What each absent feature buys, in the order rebuild_hflags_a32() and
- * its two tails ask:
- *
- *   arm_sctlr(env, el)     no EL2/EL3 -> arm_mmu_idx_el(env, 0) is
- *                          ARMMMUIdx_E10_0, so el 0 and 1 both read
- *                          sctlr_el[1].  (A call, and for el 0 a nested
- *                          arm_mmu_idx_el.)
- *   aprofile_require_alignment  not PMSA, and arm_hcr_el2_eff() is 0
- *                          without EL2, so it is SCTLR.A || !SCTLR.M.
- *   VFPEN                  arm_el_is_aa64(env, 1) is false.
- *   HSTR_ACTIVE            arm_is_el2_enabled() is false.
- *   FGT_ACTIVE / FGT_SVC   aa64_fgt needs AArch64.
- *   SME_TRAP_NONSTREAMING  needs SVCR, i.e. AArch64.
- *   NS                     access_secure_reg() needs EL3, so NS is 1.
- *   FPEXC_EL               fp_exception_el() returns 0 before v6 (no
- *                          CPACR/CPTR to trap with).  (A call.)
- *   SS_ACTIVE              arm_singlestep_active() requires the debug
- *                          target EL to be AArch64, so it is always
- *                          false pre-v8 - as its own comment says.
- *                          (A call.)
- *   mmu_idx                el 0 -> E10_0; el 1 -> E10_1, or E10_1_PAN
- *                          if CPSR.PAN somehow got set (checked, not
- *                          assumed: it is one bit test).  (A call.)
- *   sctlr_b                !v6 implies !v7, so it is just SCTLR.B.
- *   BE_DATA                system mode ignores sctlr_b here; CPSR.E.
- *
- * Every mode change runs the rebuild.
- *
- * el > 1 cannot happen without EL2/EL3, but arm_current_el() decodes it
- * from CPSR, so take the generic path rather than trust the guest.
- */
-static inline __attribute__((always_inline))
-bool rebuild_hflags_a32_fast(CPUARMState *env, int el, CPUARMTBFlags *out)
+static int neon_exception_el(CPUARMState *env, int cur_el)
 {
-    CPUARMTBFlags flags = {};
-    uint64_t sctlr;
-    ARMMMUIdx mmu_idx;
+    /*
+     * Return the EL to trap to for A32 Neon specific traps
+     * (CPACR.ASEDIS and HCPTR.TASE). In the pseudocode these are
+     * checked in the same function as the more general trap bits that
+     * we handle in fp_exception_el(). Fortunately it is always the
+     * case that if the trap/enable bits specify taking an exception
+     * to different ELs for the Neon-specific insns and the general fp
+     * insns then the trap to the lower of the two ELs has priority,
+     * so we can calculate the two target ELs separately and pick the
+     * right destination later.  Compare AArch32_CheckAdvSIMDOrFPEnabled().
+     *
+     * CPACR doesn't exist before v6, but neither does Neon, so we can
+     * assume that if we're here testing this then the register exists.
+     * HCPTR always exists if EL2 is present.
+     */
+    uint64_t hcr_el2 = arm_hcr_el2_eff(env);
+    bool cpacr_asedis = FIELD_EX64(env->cp15.cpacr_el1, CPACR, ASEDIS);
+    bool hcptr_tase = FIELD_EX64(env->cp15.cptr_el[2], HCPTR, TASE);
+    bool have_aarch32_el3 =
+        arm_feature(env, ARM_FEATURE_EL3) && !arm_el_is_aa64(env, 3);
 
-    if ((env->features & HFLAGS_A32_FAST_FEATURES) || el > 1) {
+    if (!arm_feature(env, ARM_FEATURE_NEON_TRAPS)) {
+        /* This CPU doesn't implement the trap bits (Cortex-A8) */
+        return 0;
+    }
+
+    if (arm_feature(env, ARM_FEATURE_EL2) && arm_el_is_aa64(env, 2)) {
+        /*
+         * The AArch64 CPTR_EL2 has no equivalent to HCPTR.TASE; only
+         * an AArch32 EL2 can trap Neon specifically.
+         */
+        hcptr_tase = false;
+    }
+
+    /*
+     * We know we're in AArch32, but if this is EL0 and EL1 is AArch64
+     * then CPACR_EL1 applies rather than CPACR, and it doesn't have
+     * ASEDIS (instead using the same bit for TCPAC).
+     */
+    if (cur_el == 0 && arm_el_is_aa64(env, 1)) {
+        cpacr_asedis = false;
+    }
+
+    /* CPACR is ignored if E2H+TGE are both set */
+    if ((hcr_el2 & (HCR_E2H | HCR_TGE)) == (HCR_E2H | HCR_TGE)) {
+        cpacr_asedis = false;
+    }
+
+    /*
+     * NSACR.NSASEDIS makes the effective values of HCPTR.TASE and
+     * CPACR.ASEDIS be 1 in NonSecure state. NSACR has no
+     * effect unless EL3 exists and is AArch32.
+     */
+    if (have_aarch32_el3 && cur_el <= 2 && !arm_is_secure_below_el3(env)) {
+        if (FIELD_EX32(env->cp15.nsacr, NSACR, NSASEDIS)) {
+            cpacr_asedis = true;
+            hcptr_tase = true;
+        }
+    }
+
+    if (cpacr_asedis) {
+        if (have_aarch32_el3 && (cur_el == 3 || arm_is_secure_below_el3(env))) {
+            /* Trap from Secure PL0 or PL1 to Secure PL1 */
+            return 3;
+        }
+        if (cur_el <= 1) {
+            /* trap from EL0 or EL1 to EL1 */
+            return 1;
+        }
+    }
+
+    /* HCPTR.TASE traps to EL2, including for execution at EL2 */
+    if (hcptr_tase && cur_el <= 2) {
+        return 2;
+    }
+    return 0;
+}
+
+static bool arm_d32dis(CPUARMState *env, int cur_el)
+{
+    bool cpacr_d32dis = FIELD_EX64(env->cp15.cpacr_el1, CPACR, D32DIS);
+
+    if (!arm_feature(env, ARM_FEATURE_D32DIS)) {
         return false;
     }
 
-    sctlr = env->cp15.sctlr_el[1];
-
-    if (el == 0) {
-        mmu_idx = ARMMMUIdx_E10_0;
-    } else if (env->uncached_cpsr & CPSR_PAN) {
-        mmu_idx = ARMMMUIdx_E10_1_PAN;
-    } else {
-        mmu_idx = ARMMMUIdx_E10_1;
+    /* If NSACR.NSD32DIS is set, CPACR.D32DIS acts as 1 in NonSecure */
+    if ((arm_feature(env, ARM_FEATURE_EL3) && !arm_el_is_aa64(env, 3) &&
+         cur_el <= 2 && !arm_is_secure_below_el3(env))) {
+        if (FIELD_EX32(env->cp15.nsacr, NSACR, NSD32DIS)) {
+            cpacr_d32dis = true;
+        }
     }
-
-    if ((sctlr & SCTLR_A) || !(sctlr & SCTLR_M)) {
-        DP_TBFLAG_ANY(flags, ALIGN_MEM, 1);
-    }
-    if (env->uncached_cpsr & CPSR_IL) {
-        DP_TBFLAG_ANY(flags, PSTATE__IL, 1);
-    }
-    if (sctlr & SCTLR_B) {
-        DP_TBFLAG_A32(flags, SCTLR__B, 1);
-    }
-    if (env->uncached_cpsr & CPSR_E) {
-        DP_TBFLAG_ANY(flags, BE_DATA, 1);
-    }
-    DP_TBFLAG_A32(flags, NS, 1);
-    DP_TBFLAG_ANY(flags, MMUIDX, arm_to_core_mmu_idx(mmu_idx));
-
-    *out = flags;
-    return true;
+    return cpacr_d32dis;
 }
-#endif
 
 static CPUARMTBFlags rebuild_hflags_a32(CPUARMState *env, int fp_el,
                                         ARMMMUIdx mmu_idx)
 {
-    CPUARMTBFlags flags = {};
-    int el = arm_current_el(env);
-    uint64_t sctlr = arm_sctlr(env, el);
+    CPUARMTBFlags flags = rebuild_hflags_common(env, fp_el, mmu_idx);
+    int el;
+    uint64_t sctlr;
 
-    if (aprofile_require_alignment(env, el, sctlr)) {
-        DP_TBFLAG_ANY(flags, ALIGN_MEM, 1);
-    }
+    rebuild_hflags_common_32(&flags, env);
+
+    el = arm_current_el(env);
+    sctlr = arm_sctlr(env, el);
+    rebuild_hflags_common_aprofile(&flags, env, el, sctlr,
+                                   env->uncached_cpsr & CPSR_IL);
 
     if (arm_el_is_aa64(env, 1)) {
         DP_TBFLAG_A32(flags, VFPEN, 1);
@@ -269,17 +315,6 @@ static CPUARMTBFlags rebuild_hflags_a32(CPUARMState *env, int fp_el,
     if (el < 2 && env->cp15.hstr_el2 && arm_is_el2_enabled(env) &&
         (arm_hcr_el2_eff(env) & (HCR_E2H | HCR_TGE)) != (HCR_E2H | HCR_TGE)) {
         DP_TBFLAG_A32(flags, HSTR_ACTIVE, 1);
-    }
-
-    if (arm_fgt_active(env, el)) {
-        DP_TBFLAG_ANY(flags, FGT_ACTIVE, 1);
-        if (fgt_svc(env, el)) {
-            DP_TBFLAG_ANY(flags, FGT_SVC, 1);
-        }
-    }
-
-    if (env->uncached_cpsr & CPSR_IL) {
-        DP_TBFLAG_ANY(flags, PSTATE__IL, 1);
     }
 
     /*
@@ -296,7 +331,14 @@ static CPUARMTBFlags rebuild_hflags_a32(CPUARMState *env, int fp_el,
         DP_TBFLAG_A32(flags, SME_TRAP_NONSTREAMING, 1);
     }
 
-    return rebuild_hflags_common_32(env, fp_el, mmu_idx, flags);
+    DP_TBFLAG_A32(flags, NEONEXC_EL, neon_exception_el(env, el));
+
+    DP_TBFLAG_A32(flags, D32DIS, arm_d32dis(env, el));
+    if (arm_is_jazelle(env)) {
+        DP_TBFLAG_A32(flags, JAZELLE, 1);
+    }
+
+    return flags;
 }
 
 /*
@@ -365,16 +407,23 @@ static int fpmr_exception_el(CPUARMState *env, int el)
 static CPUARMTBFlags rebuild_hflags_a64(CPUARMState *env, int el, int fp_el,
                                         ARMMMUIdx mmu_idx)
 {
-    CPUARMTBFlags flags = {};
+    CPUARMTBFlags flags = rebuild_hflags_common(env, fp_el, mmu_idx);
     ARMMMUIdx stage1 = stage_1_mmu_idx(mmu_idx);
-    uint64_t tcr = regime_tcr(env, mmu_idx);
-    uint64_t hcr = arm_hcr_el2_eff(env);
-    uint64_t sctlr;
+    uint64_t sctlr = regime_sctlr(env, stage1);
+    uint64_t tcr, hcr;
     int tbii, tbid, mtx;
+
+    rebuild_hflags_common_aprofile(&flags, env, el, sctlr,
+                                   env->pstate & PSTATE_IL);
 
     DP_TBFLAG_ANY(flags, AARCH64_STATE, 1);
 
+    if (arm_cpu_data_is_big_endian_a64(el, sctlr)) {
+        DP_TBFLAG_ANY(flags, BE_DATA, 1);
+    }
+
     /* Get control bits for tagged addresses.  */
+    tcr = regime_tcr(env, mmu_idx);
     tbid = aa64_va_parameter_tbi(tcr, mmu_idx);
     tbii = tbid & ~aa64_va_parameter_tbid(tcr, mmu_idx);
     mtx = cpu_isar_feature(aa64_mte_mtx, env_archcpu(env)) ?
@@ -385,6 +434,7 @@ static CPUARMTBFlags rebuild_hflags_a64(CPUARMState *env, int el, int fp_el,
     DP_TBFLAG_A64(flags, TBID, tbid);
 
     /* E2H is used by both VHE and NV2. */
+    hcr = arm_hcr_el2_eff(env);
     if (hcr & HCR_E2H) {
         DP_TBFLAG_A64(flags, E2H, 1);
     }
@@ -433,16 +483,6 @@ static CPUARMTBFlags rebuild_hflags_a64(CPUARMState *env, int el, int fp_el,
                 DP_TBFLAG_A64(flags, ZT0EXC_EL, zt0_el);
             }
         }
-    }
-
-    sctlr = regime_sctlr(env, stage1);
-
-    if (aprofile_require_alignment(env, el, sctlr)) {
-        DP_TBFLAG_ANY(flags, ALIGN_MEM, 1);
-    }
-
-    if (arm_cpu_data_is_big_endian_a64(el, sctlr)) {
-        DP_TBFLAG_ANY(flags, BE_DATA, 1);
     }
 
     if (cpu_isar_feature(aa64_pauth, env_archcpu(env))) {
@@ -495,18 +535,9 @@ static CPUARMTBFlags rebuild_hflags_a64(CPUARMState *env, int el, int fp_el,
         }
     }
 
-    if (env->pstate & PSTATE_IL) {
-        DP_TBFLAG_ANY(flags, PSTATE__IL, 1);
-    }
-
-    if (arm_fgt_active(env, el)) {
-        DP_TBFLAG_ANY(flags, FGT_ACTIVE, 1);
-        if (FIELD_EX64(env->cp15.fgt_exec[FGTREG_HFGITR], HFGITR_EL2, ERET)) {
-            DP_TBFLAG_A64(flags, TRAP_ERET, 1);
-        }
-        if (fgt_svc(env, el)) {
-            DP_TBFLAG_ANY(flags, FGT_SVC, 1);
-        }
+    if (EX_TBFLAG_ANY(flags, FGT_ACTIVE) &&
+        FIELD_EX64(env->cp15.fgt_exec[FGTREG_HFGITR], HFGITR_EL2, ERET)) {
+        DP_TBFLAG_A64(flags, TRAP_ERET, 1);
     }
 
     /*
@@ -645,8 +676,7 @@ static CPUARMTBFlags rebuild_hflags_a64(CPUARMState *env, int el, int fp_el,
     if (cpu_isar_feature(aa64_fpmr, env_archcpu(env))) {
         DP_TBFLAG_A64(flags, FPMR_EL, fpmr_exception_el(env, el));
     }
-
-    return rebuild_hflags_common(env, fp_el, mmu_idx, flags);
+    return flags;
 }
 
 static CPUARMTBFlags rebuild_hflags_internal(CPUARMState *env)
@@ -662,6 +692,59 @@ static CPUARMTBFlags rebuild_hflags_internal(CPUARMState *env)
     } else {
         return rebuild_hflags_a32(env, fp_el, mmu_idx);
     }
+}
+
+/*
+ * Without these features the A32 hflags depend only on the EL, SCTLR and
+ * CPSR; assert_hflags_rebuild_correctly() checks the result.
+ */
+static bool rebuild_hflags_a32_pre_v6(CPUARMState *env, CPUARMTBFlags *out)
+{
+    uint64_t general_features =
+        (1ULL << ARM_FEATURE_M) | (1ULL << ARM_FEATURE_AARCH64) |
+        (1ULL << ARM_FEATURE_EL2) | (1ULL << ARM_FEATURE_EL3) |
+        (1ULL << ARM_FEATURE_PMSA) | (1ULL << ARM_FEATURE_V6);
+    uint64_t sctlr = env->cp15.sctlr_el[1];
+    uint32_t cpsr = env->uncached_cpsr;
+    CPUARMTBFlags flags = {};
+    ARMMMUIdx mmu_idx;
+    int el;
+
+    if (env->features & general_features) {
+        return false;
+    }
+    el = arm_current_el(env);
+    if (el > 1) {
+        return false;
+    }
+
+    if (el == 0) {
+        mmu_idx = ARMMMUIdx_E10_0;
+    } else if (cpsr & CPSR_PAN) {
+        mmu_idx = ARMMMUIdx_E10_1_PAN;
+    } else {
+        mmu_idx = ARMMMUIdx_E10_1;
+    }
+    if (sctlr & SCTLR_A) {
+        DP_TBFLAG_ANY(flags, ALIGN_MEM, 1);
+    }
+    if (cpsr & CPSR_IL) {
+        DP_TBFLAG_ANY(flags, PSTATE__IL, 1);
+    }
+    if (sctlr & SCTLR_B) {
+        DP_TBFLAG_A32(flags, SCTLR__B, 1);
+    }
+    if (cpsr & CPSR_E) {
+        DP_TBFLAG_ANY(flags, BE_DATA, 1);
+    }
+    if (arm_is_jazelle(env)) {
+        DP_TBFLAG_A32(flags, JAZELLE, 1);
+    }
+    DP_TBFLAG_A32(flags, NS, 1);
+    DP_TBFLAG_ANY(flags, MMUIDX, arm_to_core_mmu_idx(mmu_idx));
+
+    *out = flags;
+    return true;
 }
 
 /*
@@ -681,19 +764,6 @@ static void arm_set_hflags(CPUARMState *env, CPUARMTBFlags f)
 }
 
 #ifdef CONFIG_TCG_WASM64
-/* R5's entry: true if it set the flags, for a core without the features */
-static inline __attribute__((always_inline))
-bool w64_set_hflags_a32_fast(CPUARMState *env, int el)
-{
-    CPUARMTBFlags fast;
-
-    if (!rebuild_hflags_a32_fast(env, el, &fast)) {
-        return false;
-    }
-    arm_set_hflags(env, fast);
-    return true;
-}
-
 /*
  * The words of the wasm64 inline TB-lookup cache key (gen_goto_ptr
  * stamps or compares them without recomputing the TB flags):
@@ -706,7 +776,7 @@ bool arm_w64_lc_key(CPUState *cs, uint32_t key32[3])
 {
     CPUARMState *env = cpu_env(cs);
 
-    if (is_a64(env) || arm_feature(env, ARM_FEATURE_M) ||
+    if (is_a64(env) || arm_is_jazelle(env) || arm_feature(env, ARM_FEATURE_M) ||
         EX_TBFLAG_ANY(env->hflags, SS_ACTIVE)) {
         return false;
     }
@@ -763,12 +833,12 @@ void arm_w64_lc_key_layout(struct W64PccShape *sh)
 
 void arm_rebuild_hflags(CPUARMState *env)
 {
-#ifdef CONFIG_TCG_WASM64
-    if (w64_set_hflags_a32_fast(env, arm_current_el(env))) {
-        return;
+    CPUARMTBFlags flags;
+
+    if (!rebuild_hflags_a32_pre_v6(env, &flags)) {
+        flags = rebuild_hflags_internal(env);
     }
-#endif
-    arm_set_hflags(env, rebuild_hflags_internal(env));
+    arm_set_hflags(env, flags);
 }
 
 /*
@@ -799,11 +869,6 @@ void HELPER(rebuild_hflags_m32)(CPUARMState *env, int el)
 void HELPER(rebuild_hflags_a32_newel)(CPUARMState *env)
 {
     int el = arm_current_el(env);
-#ifdef CONFIG_TCG_WASM64
-    if (w64_set_hflags_a32_fast(env, el)) {
-        return;
-    }
-#endif
     int fp_el = fp_exception_el(env, el);
     ARMMMUIdx mmu_idx = arm_mmu_idx_el(env, el);
     arm_set_hflags(env, rebuild_hflags_a32(env, fp_el, mmu_idx));
@@ -811,11 +876,6 @@ void HELPER(rebuild_hflags_a32_newel)(CPUARMState *env)
 
 void HELPER(rebuild_hflags_a32)(CPUARMState *env, int el)
 {
-#ifdef CONFIG_TCG_WASM64
-    if (w64_set_hflags_a32_fast(env, el)) {
-        return;
-    }
-#endif
     int fp_el = fp_exception_el(env, el);
     ARMMMUIdx mmu_idx = arm_mmu_idx_el(env, el);
 
@@ -930,6 +990,11 @@ TCGTBCPUState arm_get_tb_cpu_state(CPUState *cs)
 
         DP_TBFLAG_AM32(flags, THUMB, env->thumb);
         DP_TBFLAG_AM32(flags, CONDEXEC, env->condexec_bits);
+        if (unlikely(EX_TBFLAG_A32(flags, JAZELLE))) {
+            DP_TBFLAG_A32(flags, JAZELLE_STACK, env->regs[5]);
+            flags.flags2 = deposit64(flags.flags2, 32, 32,
+                                     env->jazelle_tb_config_id);
+        }
     }
 
     /*

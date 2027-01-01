@@ -23,7 +23,6 @@
 #define QEMU_W64_LOW_H
 
 #define W64_LOW_INSNS   0x0100      /* wasm_guest_insns, 8 bytes */
-#define W64_LOW_EPOCH   0x0108      /* w64_evict_epoch, 4 bytes */
 #define W64_LOW_DSP     0x0400      /* the DSP runtime, its core's state first */
 #define W64_LOW_CPU     0x2800      /* the board's CPU object */
 

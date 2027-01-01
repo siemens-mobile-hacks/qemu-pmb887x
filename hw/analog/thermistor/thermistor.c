@@ -6,6 +6,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/analog/analog-wire.h"
 #include "qapi/error.h"
+#include "qapi/qapi-builtin-type-infos.h"
 #include "qapi/visitor.h"
 
 #define TYPE_THERMISTOR "thermistor"
@@ -71,8 +72,8 @@ static const Property thermistor_properties[] = {
 
 static void thermistor_class_init(ObjectClass *klass, const void *_data) {
     device_class_set_props(DEVICE_CLASS(klass), thermistor_properties);
-    object_class_property_add(klass, "temperature", "int32", thermistor_get_temperature, thermistor_set_temperature,
-        NULL, NULL);
+    object_class_property_add(klass, "temperature", "int32", &int32_type_info,
+        thermistor_get_temperature, thermistor_set_temperature, NULL, NULL);
 }
 
 static const TypeInfo thermistor_types[] = {

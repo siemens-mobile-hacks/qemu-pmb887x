@@ -1,0 +1,20 @@
+config C166_SOC
+    bool
+    select BASE_SOC
+    select I2C
+    select IFX_CAPCOM
+    select IFX_DSP
+    select IFX_TPU
+    select IFX_USART
+    select IFX_WIRING
+    select MEMORY_BUS
+    select PIN_GROUP
+    select SPLIT_IRQ
+    select UART_BUS
+
+config C166_TEST
+    bool
+    default y
+    depends on C166
+    select C166_SOC
+    select UART_CHARDEV

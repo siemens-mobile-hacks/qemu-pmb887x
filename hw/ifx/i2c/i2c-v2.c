@@ -16,9 +16,12 @@
 #define TYPE_IFX_I2C    "ifx-i2c-v2"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxI2c, IFX_I2C)
 
+#define I2C_ID_BASE 0xF057C000
 #define FIFO_IO_SIZE        0x3FFF
 #define FIFO_SIZE           8
-#define I2C_BYTE_SCL_PERIODS    9 /* Eight data bits and ACK. */
+#define I2C_DATA_SCL_PERIODS    8
+#define I2C_ACK_SCL_PERIODS     1
+#define I2C_BYTE_SCL_PERIODS    (I2C_DATA_SCL_PERIODS + I2C_ACK_SCL_PERIODS)
 
 #define FIFO_ICR_MASK       (I2Cv2_ICR_BREQ_INT | I2Cv2_ICR_LBREQ_INT | I2Cv2_ICR_SREQ_INT | I2Cv2_ICR_LSREQ_INT)
 
@@ -40,7 +43,7 @@ struct IfxI2c {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    uint32_t revision;
+    uint32_t module_id;
 
     I2CBus *bus;
     QEMUTimer *timer;
@@ -69,6 +72,7 @@ struct IfxI2c {
     uint32_t rx_bytes_in_fifo;
     bool rx_unbounded;
     bool rx_overflow_pending;
+    bool rx_nack_pending;
     bool rx_packet_done;
     IfxI2cState rx_next_state;
 
@@ -242,6 +246,7 @@ static void i2c_kernel_reset(IfxI2c *p, IfxI2cState new_state) {
     p->rx_bytes_in_fifo = 0;
     p->rx_unbounded = false;
     p->rx_overflow_pending = false;
+    p->rx_nack_pending = false;
     p->rx_packet_done = false;
     p->rx_next_state = I2C_STATE_NONE;
     p->enddctrl_end = false;
@@ -270,16 +275,30 @@ static uint32_t i2c_get_baud_rate_hz(IfxI2c *p) {
     return (kernel_clock_hz * inc) / scl_period_cycles_x_inc;
 }
 
+static uint32_t i2c_get_work_scl_periods(IfxI2c *p) {
+    if (p->rx_nack_pending)
+        return I2C_ACK_SCL_PERIODS;
+
+    bool is_first_data = p->state == I2C_STATE_MASTER_RX && !p->rx_packet_done && p->rx_total_bytes == 0;
+    bool is_end_requested = p->enddctrl_end || p->enddctrl_restart;
+    if (is_first_data && !is_end_requested)
+        return I2C_DATA_SCL_PERIODS;
+    return I2C_BYTE_SCL_PERIODS;
+}
+
 static int64_t i2c_get_work_delay_ns(IfxI2c *p) {
     uint32_t baud_rate_hz = i2c_get_baud_rate_hz(p);
 
     if (baud_rate_hz == 0)
         return 0;
 
-    return MAX(1, (int64_t) muldiv64_round_up(I2C_BYTE_SCL_PERIODS, NANOSECONDS_PER_SECOND, baud_rate_hz));
+    return MAX(1, (int64_t) muldiv64_round_up(i2c_get_work_scl_periods(p), NANOSECONDS_PER_SECOND, baud_rate_hz));
 }
 
 static void i2c_timer_schedule(IfxI2c *p) {
+    if (p->rx_nack_pending && timer_pending(p->timer))
+        return;
+
     int64_t work_delay_ns = i2c_get_work_delay_ns(p);
     p->transfer_pending = true;
     p->timer_remaining_ns = 0;
@@ -429,7 +448,7 @@ static void i2c_start_tx(IfxI2c *p) {
         return;
 
     if (p->state == I2C_STATE_MASTER_RX && p->rx_packet_done) {
-        if (!fifo32_is_empty(&p->fifo) || p->fifo_req)
+        if (!fifo32_is_empty(&p->fifo) || p->fifo_req || p->enddctrl_end)
             return;
 
         IfxI2cState next_state = p->rx_next_state;
@@ -452,11 +471,8 @@ static void i2c_start_tx(IfxI2c *p) {
 
 static void i2c_handle_enddctrl(IfxI2c *p, uint32_t value) {
     if (p->state == I2C_STATE_MASTER_RX && p->rx_packet_done) {
-        if ((value & I2Cv2_ENDDCTRL_SETEND) && p->rx_next_state == I2C_STATE_MASTER_RESTART) {
-            DEBUG_LOG(&p->dbg, "------ STOP ------\n");
-            i2c_end_transfer(p->bus);
-            p->rx_next_state = I2C_STATE_NONE;
-        }
+        if ((value & I2Cv2_ENDDCTRL_SETEND) && p->rx_next_state == I2C_STATE_MASTER_RESTART)
+            p->enddctrl_end = true;
         i2c_timer_schedule(p);
         return;
     }
@@ -529,6 +545,15 @@ static void i2c_receive_done(IfxI2c *p) {
     i2c_timer_schedule(p);
 }
 
+static void i2c_receive_stop(IfxI2c *p) {
+    ifx_srb_ext_set_isr(&p->srb_proto, I2Cv2_PIRQSS_TX_END);
+    DEBUG_LOG(&p->dbg, "------ STOP ------\n");
+    i2c_end_transfer(p->bus);
+    p->rx_next_state = I2C_STATE_NONE;
+    p->enddctrl_end = false;
+    i2c_timer_schedule(p);
+}
+
 static void i2c_work(IfxI2c *p) {
     if (!i2c_is_running(p))
         return;
@@ -581,11 +606,20 @@ static void i2c_work(IfxI2c *p) {
         }
     } else if (p->state == I2C_STATE_MASTER_RX) {
         if (p->rx_packet_done) {
+            if (p->enddctrl_end) {
+                i2c_receive_stop(p);
+                return;
+            }
             if (!p->fifo_req && p->rx_bytes_in_fifo) {
                 i2c_fifo_req(p);
                 return;
             }
             i2c_start_tx(p);
+            return;
+        }
+        if (p->rx_nack_pending) {
+            p->rx_nack_pending = false;
+            i2c_receive_done(p);
             return;
         }
         if (p->rx_overflow_pending) {
@@ -612,13 +646,10 @@ static void i2c_work(IfxI2c *p) {
         if (p->rx_overflow_pending)
             return;
 
+        p->rx_nack_pending = !p->rx_unbounded && p->rx_remaining == 0;
         i2c_fifo_req(p);
-        if ((p->fifocfg & I2Cv2_FIFOCFG_RXFC) == 0)
+        if (p->rx_nack_pending || (p->fifocfg & I2Cv2_FIFOCFG_RXFC) == 0)
             i2c_timer_schedule(p);
-
-        if (!p->rx_unbounded && p->rx_remaining == 0) {
-            i2c_receive_done(p);
-        }
     } else if (p->state == I2C_STATE_MASTER_RESTART) {
         if (p->enddctrl_end) {
             i2c_transfer_done(p);
@@ -639,7 +670,7 @@ static uint64_t i2c_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case I2Cv2_ID:
-            value = 0xF057C000 | p->revision;
+            value = p->module_id;
             break;
 
         case I2Cv2_RUNCTRL:
@@ -949,6 +980,7 @@ static void i2c_init(Object *obj) {
 
 static void i2c_realize(DeviceState *dev, Error **errp) {
     IfxI2c *p = IFX_I2C(dev);
+    g_assert((p->module_id & ~MOD_ID_REV) == I2C_ID_BASE);
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_i2cv2_debug_regs);
     ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
@@ -1013,7 +1045,7 @@ static void i2c_reset(DeviceState *dev) {
 }
 
 static const Property i2c_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxI2c, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxI2c, module_id, I2C_ID_BASE),
 };
 
 static void i2c_class_init(ObjectClass *klass, const void *data) {

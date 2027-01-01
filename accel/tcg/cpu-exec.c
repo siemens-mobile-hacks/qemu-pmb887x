@@ -24,6 +24,10 @@
 #include "hw/core/cpu.h"
 #include "accel/tcg/cpu-loop.h"
 #include "accel/tcg/memory-timing.h"
+#include "accel/tcg/nested-cpu.h"
+#ifdef CONFIG_TCG_WASM64
+#include "tcg/wasm64/wasm64.h"
+#endif
 #include "accel/tcg/cpu-ops.h"
 #include "accel/tcg/helper-retaddr.h"
 #include "trace.h"
@@ -33,6 +37,7 @@
 #include "exec/mmap-lock.h"
 #include "exec/translation-block.h"
 #include "tcg/tcg.h"
+#include "tcg/startup.h"
 #include "qemu/atomic.h"
 #include "qemu/rcu.h"
 #include "exec/log.h"
@@ -191,6 +196,22 @@ static bool tb_lookup_cmp(const void *p, const void *d)
              * is different for the new TB.  Therefore any exception raised
              * here by the faulting lookup is not premature.
              */
+#ifndef CONFIG_USER_ONLY
+            if (tb->is_page1_far) {
+                void *host;
+
+                /* The TB may leave before it reaches its far page */
+                phys_page1 = get_page_addr_code_hostp_nofault(
+                    desc->env, tb->page1_vaddr, &host);
+                return tb_phys_page1 == phys_page1;
+            }
+
+            /* One page with a ram_offset: its physical pages belong together */
+            if (((desc->page_addr0 ^ desc->s->pc) & ~TARGET_PAGE_MASK) &&
+                !(tb_phys_page1 & ~TARGET_PAGE_MASK)) {
+                return true;
+            }
+#endif
             virt_page1 = TARGET_PAGE_ALIGN(desc->s->pc);
 #ifdef CONFIG_TCG_WASM64
             if (unlikely(tb->w64_inl & W64_INL_VPAGE1)) {
@@ -216,6 +237,12 @@ static bool tb_lookup_cmp(const void *p, const void *d)
                 if ((fl & (TLB_INVALID_MASK | TLB_MMIO)) || host == NULL) {
                     return false;
                 }
+            }
+
+            /* One page with a ram_offset: its physical pages belong together */
+            if (((desc->page_addr0 ^ desc->s->pc) & ~TARGET_PAGE_MASK) &&
+                !(tb_phys_page1 & ~TARGET_PAGE_MASK)) {
+                return true;
             }
 #endif
             phys_page1 = get_page_addr_code(desc->env, virt_page1);
@@ -452,7 +479,7 @@ static inline uint32_t w64_pcc_hash(uint32_t pc)
 
 const struct W64PccShape *w64_pcc_shape(void)
 {
-    static struct W64PccShape shape;
+    static __thread struct W64PccShape shape;
 
     if (!shape.tab) {
         shape.mul = W64_PCC_MUL;
@@ -599,6 +626,13 @@ const void *HELPER(lookup_tb_ptr)(CPUArchState *env)
     TCGTBCPUState s;
 
     cpu->neg.can_do_io = true;
+    /* The inline cache reads ARM registers. A nested Teak CPU has
+     * its own TB key and a different environment layout. */
+    if (cpu_is_in_device(cpu)) {
+        TranslationBlock *tb = lookup_tb_for_ptr(cpu, &s);
+
+        return tb ? w64_dispatch_target(tb) : tcg_code_gen_epilogue;
+    }
     target = w64_pcc_get(cpu, gen, key, &pc);
     if (likely(target != NULL)) {
         return target;
@@ -613,9 +647,7 @@ const void *HELPER(lookup_tb_ptr)(CPUArchState *env)
 }
 
 static bool tb_lookup_link_can_reuse(CPUState *cpu,
-                                     const TranslationBlock *tb,
-                                     const TCGTBCPUState *s,
-                                     const TBLookupLink *link)
+                                     const TranslationBlock *tb)
 {
     if (!QTAILQ_EMPTY(&cpu->breakpoints)) {
         return false;
@@ -623,10 +655,7 @@ static bool tb_lookup_link_can_reuse(CPUState *cpu,
     if (qemu_loglevel_mask(CPU_LOG_TB_CPU | CPU_LOG_EXEC)) {
         return false;
     }
-    if (tb_cflags(tb) & CF_MEMORY_TIMING) {
-        return false;
-    }
-    return s->cs_base == link->cs_base;
+    return !(tb_cflags(tb) & CF_MEMORY_TIMING);
 }
 
 const void *HELPER(lookup_tb_ptr_link)(CPUArchState *env, void *opaque)
@@ -640,10 +669,11 @@ const void *HELPER(lookup_tb_ptr_link)(CPUArchState *env, void *opaque)
     if (tb == NULL) {
         return tcg_code_gen_epilogue;
     }
-    if (tb_lookup_link_can_reuse(cpu, tb, &s, link)) {
+    if (tb_lookup_link_can_reuse(cpu, tb)) {
         link->generation = generation;
         link->code = tb->tc.ptr;
         link->pc = s.pc;
+        link->cs_base = s.cs_base;
         link->flags = s.flags;
     }
     return tb->tc.ptr;
@@ -794,16 +824,16 @@ cpu_tb_exec(CPUState *cpu, TranslationBlock *itb, int *tb_exit)
                          last_tb->tc.ptr, pc, lookup_symbol(pc));
             }
         }
-    }
-
-    /*
-     * If gdb single-step, and we haven't raised another exception,
-     * raise a debug exception.  Single-step with another exception
-     * is handled in cpu_handle_exception.
-     */
-    if (unlikely(cpu_single_stepping(cpu)) && cpu->exception_index == -1) {
-        cpu->exception_index = EXCP_DEBUG;
-        cpu_loop_exit(cpu);
+    } else {
+        /*
+         * If gdb single-step, and we haven't raised another exception,
+         * raise a debug exception.  Single-step with another exception
+         * is handled in cpu_handle_exception.
+         */
+        if (unlikely(cpu_single_stepping(cpu)) && cpu->exception_index == -1) {
+            cpu->exception_index = EXCP_DEBUG;
+            cpu_loop_exit(cpu);
+        }
     }
 
     return last_tb;
@@ -885,7 +915,9 @@ void cpu_exec_step_atomic(CPUState *cpu)
         /* Execute in a serial context. */
         s.cflags &= ~CF_PARALLEL;
         /* After 1 insn, return and release the exclusive lock. */
-        s.cflags |= CF_NO_GOTO_TB | CF_NO_GOTO_PTR | 1;
+        s.cflags |= CF_NO_GOTO_TB | CF_NO_GOTO_PTR |
+                    CF_NOIRQ | CF_STEP_ATOMIC | 1;
+
         /*
          * No need to check_for_breakpoints here.
          * We only arrive in cpu_exec_step_atomic after beginning execution
@@ -1002,7 +1034,8 @@ static inline void tb_add_jump(TranslationBlock *tb, int n,
     qemu_spin_unlock(&tb_next->jmp_lock);
     tb_w64_inl_link_end(inl);
 
-    if (tcg_cross_page_links && ((tb->pc ^ tb_next->pc) & TARGET_PAGE_MASK)) {
+    if (tcg_cross_page_links && (((tb->pc ^ tb_next->pc) & TARGET_PAGE_MASK) ||
+                                 tb_next->is_page1_far)) {
         tb_record_cross_page_jump(tb, n);
     }
 
@@ -1015,23 +1048,28 @@ static inline void tb_add_jump(TranslationBlock *tb, int n,
     tb_w64_inl_link_end(inl);
 }
 
-static inline bool cpu_handle_halt(CPUState *cpu)
-{
 #ifndef CONFIG_USER_ONLY
-    if (cpu->halted) {
-        const TCGCPUOps *tcg_ops = cpu->cc->tcg_ops;
-        bool leave_halt = tcg_ops->cpu_exec_halt(cpu);
+static bool cpu_poll_while_halted(CPUState *cpu)
+{
+    const TCGCPUOps *tcg_ops = cpu->cc->tcg_ops;
 
-        if (!leave_halt) {
-            return true;
-        }
-
-        cpu->halted = 0;
+    if (tcg_ops->poll_during_halt) {
+        tcg_ops->poll_during_halt(cpu);
     }
-#endif /* !CONFIG_USER_ONLY */
 
-    return false;
+    if (!cpu_has_work(cpu)) {
+        return false;
+    }
+
+    if (tcg_ops->leaving_halt) {
+        tcg_ops->leaving_halt(cpu);
+    }
+
+    cpu->halted = 0; /* allow execution */
+
+    return true;
 }
+#endif /* !CONFIG_USER_ONLY */
 
 static inline void cpu_handle_debug_exception(CPUState *cpu)
 {
@@ -1049,7 +1087,7 @@ static inline void cpu_handle_debug_exception(CPUState *cpu)
     }
 }
 
-static inline bool cpu_handle_exception(CPUState *cpu, int *ret)
+static inline bool cpu_handle_exception(CPUState *cpu, int *excp)
 {
     if (cpu->exception_index < 0) {
 #ifndef CONFIG_USER_ONLY
@@ -1065,8 +1103,8 @@ static inline bool cpu_handle_exception(CPUState *cpu, int *ret)
 
     if (cpu->exception_index >= EXCP_INTERRUPT) {
         /* exit request from the cpu execution loop */
-        *ret = cpu->exception_index;
-        if (*ret == EXCP_DEBUG) {
+        *excp = cpu->exception_index;
+        if (*excp == EXCP_DEBUG) {
             cpu_handle_debug_exception(cpu);
         }
         cpu->exception_index = -1;
@@ -1082,7 +1120,7 @@ static inline bool cpu_handle_exception(CPUState *cpu, int *ret)
     if (tcg_ops->fake_user_interrupt) {
         tcg_ops->fake_user_interrupt(cpu);
     }
-    *ret = cpu->exception_index;
+    *excp = cpu->exception_index;
     cpu->exception_index = -1;
     return true;
 #else
@@ -1100,13 +1138,13 @@ static inline bool cpu_handle_exception(CPUState *cpu, int *ret)
              * raised when single-stepping so that GDB doesn't miss the
              * next instruction.
              */
-            *ret = EXCP_DEBUG;
+            *excp = EXCP_DEBUG;
             cpu_handle_debug_exception(cpu);
             return true;
         }
     } else if (!replay_has_interrupt()) {
         /* give a chance to iothread in replay mode */
-        *ret = EXCP_INTERRUPT;
+        *excp = EXCP_INTERRUPT;
         return true;
     }
 #endif
@@ -1246,6 +1284,7 @@ static inline bool cpu_handle_interrupt(CPUState *cpu,
         icount_exit_request(cpu) || cpu_cycle_budget_expired(cpu)) {
 #ifndef CONFIG_USER_ONLY
         if (cpu_cycle_budget_expired(cpu) && qemu_virtual_timers_on_vcpu &&
+            !cpu->device_cpu &&
             cpu->exception_index == -1 && tcg_vcpu_timers_continue_exec(cpu)) {
             *last_tb = NULL;
             return false;
@@ -1287,6 +1326,20 @@ static inline void cpu_loop_exec_tb(CPUState *cpu, TranslationBlock *tb,
         return;
     }
 
+    /* The TB does not fit, see DisasContextBase::fit_cycle_limit. */
+    if (tb_cflags(tb) & CF_COUNT_CYCLES) {
+        uint32_t end = cpu->neg.cycle_count + tb->cycles;
+
+        if ((int32_t)(cpu->cycle_limit_max - end) >= 0) {
+            cpu->neg.cycle_limit = end;
+        } else if (cpu->cycle_limit_exact) {
+            cpu->cflags_next_tb = curr_cflags(cpu) | 1;
+        } else {
+            cpu->exception_index = EXCP_CYCLE_LIMIT;
+        }
+        return;
+    }
+
     /* Instruction counter expired.  */
     assert(icount_enabled());
 #ifndef CONFIG_USER_ONLY
@@ -1315,10 +1368,10 @@ static inline void cpu_loop_exec_tb(CPUState *cpu, TranslationBlock *tb,
 static int __attribute__((noinline))
 cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
 {
-    int ret;
+    int excp;
 
     /* if an exception is pending, we execute it here */
-    while (!cpu_handle_exception(cpu, &ret)) {
+    while (!cpu_handle_exception(cpu, &excp)) {
         TranslationBlock *last_tb = NULL;
         int tb_exit = 0;
 
@@ -1423,7 +1476,7 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
             align_clocks(sc, cpu);
         }
     }
-    return ret;
+    return excp;
 }
 
 static int cpu_exec_setjmp(CPUState *cpu, SyncClocks *sc)
@@ -1438,15 +1491,20 @@ static int cpu_exec_setjmp(CPUState *cpu, SyncClocks *sc)
 
 int cpu_exec(CPUState *cpu)
 {
-    int ret;
+    int excp;
     SyncClocks sc = { 0 };
 
     /* replay_interrupt may need current_cpu */
     current_cpu = cpu;
 
-    if (cpu_handle_halt(cpu)) {
-        return EXCP_HALTED;
+#ifndef CONFIG_USER_ONLY
+    if (cpu->halted) {
+        if (!cpu_poll_while_halted(cpu)) {
+            return EXCP_HALTED;
+        }
+        assert(!cpu->halted);
     }
+#endif
 
     RCU_READ_LOCK_GUARD();
     cpu_exec_enter(cpu);
@@ -1459,21 +1517,126 @@ int cpu_exec(CPUState *cpu)
      */
     init_delay_params(&sc, cpu);
 
-    ret = cpu_exec_setjmp(cpu, &sc);
+    excp = cpu_exec_setjmp(cpu, &sc);
 
     cpu_exec_exit(cpu);
-    return ret;
+    return excp;
 }
+
+#ifndef CONFIG_USER_ONLY
+static bool cpu_nested_must_exit(CPUState *cpu, TranslationBlock **last_tb)
+{
+    if (cpu->cflags_next_tb != -1 && cpu->cflags_next_tb & CF_NOIRQ) {
+        return false;
+    }
+
+    qatomic_set_mb(&cpu->neg.icount_decr.u16.high, 0);
+    if (cpu_test_interrupt(cpu, ~0) &&
+        cpu->cc->tcg_ops->cpu_exec_interrupt(cpu, cpu->interrupt_request)) {
+        cpu->exception_index = -1;
+        *last_tb = NULL;
+    }
+    return qatomic_load_acquire(&cpu->exit_request) ||
+           cpu_cycle_budget_expired(cpu);
+}
+
+static void __attribute__((noinline)) cpu_exec_nested_loop(CPUState *cpu)
+{
+    TranslationBlock *last_tb = NULL;
+    int tb_exit = 0;
+
+    while (cpu->exception_index < 0 && !cpu_nested_must_exit(cpu, &last_tb)) {
+        TCGTBCPUState s = cpu->cc->tcg_ops->get_tb_cpu_state(cpu);
+        TranslationBlock *tb;
+
+        s.cflags = cpu->cflags_next_tb;
+        if (s.cflags == -1) {
+            s.cflags = curr_cflags(cpu);
+        } else {
+            cpu->cflags_next_tb = -1;
+        }
+
+        tb = tb_lookup(cpu, &s);
+        if (tb == NULL) {
+            tb = tb_gen_code(cpu, s);
+        }
+        if (tb_page_addr1(tb) != -1 && !tb->is_page1_far) {
+            last_tb = NULL;
+        }
+        if (last_tb) {
+            tb_add_jump(last_tb, tb_exit, tb);
+        }
+        cpu_loop_exec_tb(cpu, tb, s.pc, &last_tb, &tb_exit);
+    }
+}
+
+int cpu_exec_nested(CPUState *cpu)
+{
+    TCGContext *runner_ctx = tcg_ctx;
+    int excp;
+
+    g_assert(bql_locked() && qemu_cpu_is_self(cpu->runner));
+    process_queued_cpu_work(cpu);
+
+    RCU_READ_LOCK_GUARD();
+    tcg_ctx = cpu->own_tcg_ctx;
+#ifdef CONFIG_TCG_WASM64
+    W64ExecState runner_state = w64_exec_save();
+#endif
+    if (unlikely(sigsetjmp(cpu->jmp_env, 0) != 0)) {
+#ifdef CONFIG_TCG_WASM64
+        /* Only the nested execution unwound. The parent helper can
+         * still fault or resume an interpreted ARM TB. */
+        w64_exec_restore(runner_state);
+#endif
+        /* A TLB fault during translation leaves its pages locked. */
+        if (tcg_ctx->gen_tb) {
+            tb_unlock_pages(tcg_ctx->gen_tb);
+            tcg_ctx->gen_tb = NULL;
+        }
+        assert_no_pages_locked();
+    }
+    cpu_exec_nested_loop(cpu);
+    tcg_ctx = runner_ctx;
+
+    qatomic_set(&cpu->exit_request, false);
+    excp = cpu->exception_index;
+    cpu->exception_index = -1;
+    return excp;
+}
+
+void tcg_nested_cpu_init(CPUState *cpu)
+{
+    CPUState *runner = cpu->runner;
+    TCGContext *thread_ctx = tcg_ctx;
+
+    g_assert(runner->created && !runner->runner);
+    *cpu->thread = *runner->thread;
+    cpu->thread_id = runner->thread_id;
+    cpu->neg.can_do_io = true;
+    cpu->stopped = true;
+    if (!cpu->as) {
+        cpu_address_space_init(cpu, 0, "cpu-memory", cpu->memory);
+    }
+    tcg_cflags_set(cpu, (cpu->cluster_index << CF_CLUSTER_SHIFT) |
+                        CF_COUNT_CYCLES);
+
+    cpu->own_tcg_ctx = tcg_context_new_empty();
+    tcg_ctx = cpu->own_tcg_ctx;
+    cpu->cc->tcg_ops->initialize();
+    tcg_ctx = thread_ctx;
+    cpu->created = true;
+}
+#endif /* !CONFIG_USER_ONLY */
 
 bool tcg_exec_realizefn(CPUState *cpu, Error **errp)
 {
     static bool tcg_target_initialized;
 
-    if (!tcg_target_initialized) {
+    if (!tcg_target_initialized && !cpu_is_in_device(cpu)) {
         /* Check mandatory TCGCPUOps handlers */
         const TCGCPUOps *tcg_ops = cpu->cc->tcg_ops;
 #ifndef CONFIG_USER_ONLY
-        assert(tcg_ops->cpu_exec_halt);
         assert(tcg_ops->cpu_exec_interrupt);
         assert(tcg_ops->cpu_exec_reset);
         assert(tcg_ops->pointer_wrap);
@@ -1492,6 +1655,9 @@ bool tcg_exec_realizefn(CPUState *cpu, Error **errp)
     if (tcg_cross_page_links) {
         cpu->tcg_cflags &= ~CF_PCREL;
     }
+
+    /* Pick up one-insn-per-tb and -d nochain from the command line. */
+    tcg_update_cflags(cpu);
 
     cpu->tb_jmp_cache = g_new0(CPUJumpCache, 1);
     tlb_init(cpu);

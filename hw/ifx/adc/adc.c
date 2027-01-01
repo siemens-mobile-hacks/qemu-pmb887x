@@ -9,12 +9,13 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/analog/analog-wire.h"
 
-#include "hw/ifx/adc.h"
 #include "regs.h"
 #include "hw/ifx/mod.h"
 
+#define TYPE_IFX_ADC "ifx-adc"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxAdc, IFX_ADC)
 
+#define ADC_ID_BASE 0xF024C000
 #define ADC_ZERO_VALUE      0x800
 #define ADC_MAX_VALUE       0xFFF
 #define ADC_LSB_PER_VOLT    2075.0
@@ -66,7 +67,7 @@ struct IfxAdc {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    uint32_t revision;
+    uint32_t module_id;
 
     qemu_irq irq[2];
 
@@ -280,15 +281,16 @@ static void adc_timer_callback(void *opaque) {
     adc_complete_elapsed_samples(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 }
 
-void ifx_adc_set_trigger(DeviceState *dev, bool level, int64_t timestamp_ns) {
-    IfxAdc *p = IFX_ADC(dev);
+static void adc_handle_trigger(void *opaque, int _n, int level) {
+    IfxAdc *p = opaque;
     bool is_rising_edge = level && !p->is_triggered;
-    p->is_triggered = level;
+    p->is_triggered = level != 0;
     if (!is_rising_edge || !(p->con1 & ADC_CTRL_ENTRIG))
         return;
 
-    adc_complete_elapsed_samples(p, timestamp_ns);
-    adc_start_sequence(p, timestamp_ns);
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    adc_complete_elapsed_samples(p, now);
+    adc_start_sequence(p, now);
 }
 
 static void adc_write_ctrl(IfxAdc *p, uint32_t value) {
@@ -335,7 +337,7 @@ static uint64_t adc_io_read(void *opaque, hwaddr haddr, unsigned size) {
             break;
 
         case ADC_ID:
-            value = 0xF024C000 | p->revision;
+            value = p->module_id;
             break;
 
         case ADC_STAT:
@@ -436,6 +438,7 @@ static void adc_init(Object *obj) {
 
     for (size_t i = ADC_INPUT_M0; i < ADC_INPUT_COUNT; i++)
         p->wires[i] = analog_wire_init(DEVICE(obj), INPUT_NAMES[i]);
+    qdev_init_gpio_in_named(DEVICE(obj), adc_handle_trigger, "ADCTRIG", 1);
 }
 
 static void adc_reset(DeviceState *dev) {
@@ -462,6 +465,7 @@ static void adc_reset(DeviceState *dev) {
 
 static void adc_realize(DeviceState *dev, Error **errp) {
     IfxAdc *p = IFX_ADC(dev);
+    g_assert((p->module_id & ~MOD_ID_REV) == ADC_ID_BASE);
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_adc_debug_regs);
     ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
 
@@ -479,7 +483,7 @@ static void adc_unrealize(DeviceState *dev) {
 }
 
 static const Property adc_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxAdc, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxAdc, module_id, ADC_ID_BASE),
 };
 
 static void adc_class_init(ObjectClass *klass, const void *data) {

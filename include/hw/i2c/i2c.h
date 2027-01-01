@@ -36,10 +36,29 @@ struct I2CTargetClass {
     int (*event)(I2CTarget *target, enum i2c_event event);
 };
 
+enum I2CTargetPhase {
+    I2C_TARGET_IDLE,
+    I2C_TARGET_ADDRESS,
+    I2C_TARGET_WRITE,
+    I2C_TARGET_READ,
+};
+
+/* The state of a target that follows the levels of its lines. */
+typedef struct I2CTargetBitbang {
+    qemu_irq sda_output;
+    bool scl;
+    bool sda;
+    enum I2CTargetPhase phase;
+    bool is_addressed;
+    uint8_t bit;
+    uint8_t byte;
+} I2CTargetBitbang;
+
 struct I2CTargetPort {
     QDevBusPort parent;
     I2CTarget *target;
     const uint32_t *address;
+    I2CTargetBitbang bitbang;
 };
 
 #define TYPE_I2C_SLAVE "i2c-slave"
@@ -131,12 +150,17 @@ enum I2CPin {
 extern const PinProtocol i2c_pin_protocol;
 
 /*
- * Give the target port @port the input lines @scl and @sda and declare them
- * as its pin group, so the board connects the port through pin nets. The
- * bytes still travel on the I2C bus; the lines carry no state of their own.
+ * Give the target port @port the lines @scl and @sda and declare them as its
+ * pin group, so the board connects the port through pin nets. The bytes of an
+ * I2C controller travel on the I2C bus. The lines carry only the transfers
+ * that software makes with GPIO levels.
  */
 void i2c_target_port_add_pins(I2CTargetPort *port, const char *scl,
                               const char *sda);
+
+/* Create the lines of @port and decode the levels that software drives on them. */
+void i2c_target_bitbang_init(I2CTargetPort *port, const char *scl,
+                             const char *sda);
 int i2c_bus_busy(I2CBus *bus);
 
 /**

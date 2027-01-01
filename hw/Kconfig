@@ -7,6 +7,7 @@ source analog/Kconfig
 source audio/Kconfig
 source block/Kconfig
 source bluetooth/Kconfig
+source board/Kconfig
 source char/Kconfig
 source core/Kconfig
 source display/Kconfig
@@ -20,6 +21,7 @@ source i2c/Kconfig
 source i3c/Kconfig
 source ide/Kconfig
 source ifx/Kconfig
+source ifx16/Kconfig
 source input/Kconfig
 source intc/Kconfig
 source ipack/Kconfig
@@ -28,6 +30,7 @@ source isa/Kconfig
 source lcd/Kconfig
 source mem/Kconfig
 source misc/Kconfig
+source modem/Kconfig
 source net/Kconfig
 source nitro/Kconfig
 source nubus/Kconfig
@@ -37,6 +40,8 @@ source pci-bridge/Kconfig
 source pci-host/Kconfig
 source pci/Kconfig
 source pmic/Kconfig
+source power/Kconfig
+source qcom/Kconfig
 source remote/Kconfig
 source rtc/Kconfig
 source scsi/Kconfig
@@ -45,6 +50,7 @@ source sensor/Kconfig
 source smartcard/Kconfig
 source smbios/Kconfig
 source ssi/Kconfig
+source ti/Kconfig
 source timer/Kconfig
 source tpm/Kconfig
 source uefi/Kconfig

@@ -117,6 +117,17 @@ static const DebugRegField ssc_fstat_fields[] = {
     {"TXFFL",   SSC_FSTAT_TXFFL,    SSC_FSTAT_TXFFL_SHIFT,  NULL,   0},
 };
 
+static const DebugRegField ssc_whbcon_fields[] = {
+    {"CLRTE",   SSC_WHBCON_CLRTE,   SSC_WHBCON_CLRTE_SHIFT, NULL,   0},
+    {"CLRRE",   SSC_WHBCON_CLRRE,   SSC_WHBCON_CLRRE_SHIFT, NULL,   0},
+    {"CLRPE",   SSC_WHBCON_CLRPE,   SSC_WHBCON_CLRPE_SHIFT, NULL,   0},
+    {"CLRBE",   SSC_WHBCON_CLRBE,   SSC_WHBCON_CLRBE_SHIFT, NULL,   0},
+    {"SETTE",   SSC_WHBCON_SETTE,   SSC_WHBCON_SETTE_SHIFT, NULL,   0},
+    {"SETRE",   SSC_WHBCON_SETRE,   SSC_WHBCON_SETRE_SHIFT, NULL,   0},
+    {"SETPE",   SSC_WHBCON_SETPE,   SSC_WHBCON_SETPE_SHIFT, NULL,   0},
+    {"SETBE",   SSC_WHBCON_SETBE,   SSC_WHBCON_SETBE_SHIFT, NULL,   0},
+};
+
 static const DebugRegField ssc_imsc_fields[] = {
     {"TX",  SSC_IMSC_TX,    SSC_IMSC_TX_SHIFT,  NULL,   0},
     {"RX",  SSC_IMSC_RX,    SSC_IMSC_RX_SHIFT,  NULL,   0},
@@ -163,7 +174,7 @@ static const DebugReg ssc_regs[] = {
     {"RXFCON",  SSC_RXFCON, ssc_rxfcon_fields,  ARRAY_SIZE(ssc_rxfcon_fields)},
     {"TXFCON",  SSC_TXFCON, ssc_txfcon_fields,  ARRAY_SIZE(ssc_txfcon_fields)},
     {"FSTAT",   SSC_FSTAT,  ssc_fstat_fields,   ARRAY_SIZE(ssc_fstat_fields)},
-    {"UNK0",    SSC_UNK0,   NULL,               0},
+    {"WHBCON",  SSC_WHBCON, ssc_whbcon_fields,  ARRAY_SIZE(ssc_whbcon_fields)},
     {"UNK1",    SSC_UNK1,   NULL,               0},
     {"IMSC",    SSC_IMSC,   ssc_imsc_fields,    ARRAY_SIZE(ssc_imsc_fields)},
     {"RIS",     SSC_RIS,    ssc_ris_fields,     ARRAY_SIZE(ssc_ris_fields)},

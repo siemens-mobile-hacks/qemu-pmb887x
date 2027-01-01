@@ -27,7 +27,7 @@ static const uint8_t DEVICE_DESCRIPTOR[] = {
     18, USB_DT_DEVICE, 0x10, 1, 0, 0, 0, 8, 0x34, 0x12, 0x78, 0x56, 1, 0, 0, 0, 0, 1,
 };
 static const uint8_t CONFIG_DESCRIPTOR[] = {
-    9, USB_DT_CONFIG, 101, 0, 5, 1, 0, 0x80, 25,
+    9, USB_DT_CONFIG, 117, 0, 5, 1, 0, 0x80, 25,
     9, USB_DT_INTERFACE, 0, 0, 1, USB_CLASS_COMM, 2, 0, 0,
     5, USB_DT_CS_INTERFACE, 6, 0, 1,
     7, USB_DT_ENDPOINT, 0x87, USB_ENDPOINT_XFER_INT, 8, 0, 1,
@@ -37,6 +37,8 @@ static const uint8_t CONFIG_DESCRIPTOR[] = {
     9, USB_DT_INTERFACE, 2, 0, 1, USB_CLASS_COMM, 2, 1, 0,
     7, USB_DT_ENDPOINT, 0x83, USB_ENDPOINT_XFER_INT, 10, 0, 2,
     9, USB_DT_INTERFACE, 3, 0, 0, 0xff, 0, 0, 0,
+    9, USB_DT_INTERFACE, 3, 1, 1, 0xff, 0, 0, 0,
+    7, USB_DT_ENDPOINT, 0x04, USB_ENDPOINT_XFER_BULK, 8, 0, 0,
     9, USB_DT_INTERFACE, 4, 0, 2, USB_CLASS_CDC_DATA, 0, 0, 0,
     7, USB_DT_ENDPOINT, 0x81, USB_ENDPOINT_XFER_BULK, 8, 0, 0,
     7, USB_DT_ENDPOINT, 0x02, USB_ENDPOINT_XFER_BULK, 8, 0, 0,
@@ -63,6 +65,7 @@ struct TestDevice {
     unsigned cancellations;
     unsigned retries;
     unsigned writes;
+    unsigned alternate_writes;
     unsigned notifications;
     unsigned serial_requests;
     USBSlaveLink link;
@@ -80,6 +83,7 @@ struct TestDevice {
 typedef struct TestTransfer TestTransfer;
 struct TestTransfer {
     USBSlaveTransfer transfer;
+    USBSlaveHost *host;
     int status;
     unsigned completions;
 };
@@ -91,7 +95,7 @@ static int test_packet(void *opaque, USBSlavePacket *packet);
 
 static void test_transfer_cancel(void *opaque, uint8_t endpoint) {
     TestDevice *dev = opaque;
-    g_assert_cmphex(endpoint, ==, 0x81);
+    g_assert_true(endpoint == 0x81 || endpoint == 0x83 || endpoint == 0x04);
     dev->cancellations++;
 }
 
@@ -224,6 +228,11 @@ static int test_packet(void *opaque, USBSlavePacket *packet) {
         }
         return USB_RET_SUCCESS;
     }
+    if (packet->endpoint == 4) {
+        g_assert_cmpuint(packet->pid, ==, USB_TOKEN_OUT);
+        g_assert_false(packet->data1);
+        return dev->alternate_writes++ ? USB_RET_NAK : USB_RET_SUCCESS;
+    }
     g_assert_cmpuint(packet->endpoint, ==, 0);
     if (packet->pid == USB_TOKEN_SETUP) {
         g_assert_false(packet->data1);
@@ -328,17 +337,25 @@ static void test_port(void) {
     DeviceState *port = qdev_new(TYPE_USB_SLAVE_PORT);
     object_property_set_link(OBJECT(port), "host", host, &error_abort);
     qdev_realize(port, NULL, &error_abort);
-    qemu_irq power = qdev_get_gpio_in_named(port, "POWER", 0);
+    DeviceState *regulator = qdev_new(TYPE_TEST_USB_CONTROLLER);
+    PinSupply *power = pin_supply_new_source(regulator, "VUSB");
+    Object *owner = object_new(TYPE_CONTAINER);
+    PinNetList *nets = pin_net_list_new(owner, "nets");
+    PinNet *vusb = pin_net_list_get(nets, "VUSB");
+    qdev_realize(regulator, NULL, &error_abort);
+    pin_net_attach(vusb, regulator, "VUSB", 0, &error_abort);
+    pin_net_attach(vusb, port, "POWER", 0, &error_abort);
+    pin_net_list_realize(nets, &error_abort);
     qemu_irq pullup = qdev_get_gpio_in_named(port, "PULLUP", 0);
 
     usb_slave_bus_set_enabled(bus, true);
     g_assert_cmpint(dev.link, ==, USB_SLAVE_DISCONNECTED);
-    qemu_irq_lower(power);
+    pin_supply_set(power, 0);
     qdev_bus_port_bind(port, "DEVICE", usb, &error_abort);
     advance_ns(113000000);
     g_assert_cmpuint(dev.resets, ==, 0);
     qemu_irq_lower(pullup);
-    qemu_irq_raise(power);
+    pin_supply_set(power, 3100);
     advance_ns(113000000);
     g_assert_cmpuint(dev.resets, ==, 0);
     qemu_irq_raise(pullup);
@@ -376,6 +393,8 @@ static void test_port(void) {
     g_assert_false(dev.connected);
     object_unparent(OBJECT(port));
     object_unref(port);
+    object_unref(owner);
+    object_unref(regulator);
     object_unparent(OBJECT(controller));
     object_unref(controller);
     g_assert_true(user_creatable_del("usb-host", &error_abort));
@@ -590,6 +609,62 @@ static void test_invalid_config(void) {
     object_unref(dev.host);
 }
 
+static void test_complete_and_resubmit(USBSlaveTransfer *transfer, int status) {
+    test_complete(transfer, status);
+    g_assert_false(usb_slave_submit(container_of(transfer, TestTransfer, transfer)->host, transfer));
+}
+
+static void select_setting(TestDevice *dev, uint8_t recipient, uint8_t request, uint16_t value, uint16_t index) {
+    TestTransfer select = {
+        .transfer = {
+            .setup = {
+                .type = recipient,
+                .request = request,
+                .value = cpu_to_le16(value),
+                .index = cpu_to_le16(index),
+            },
+            .complete = test_complete,
+        },
+    };
+    g_assert_true(usb_slave_submit(dev->host, &select.transfer));
+    advance_ns(3000000);
+    g_assert_cmpuint(select.completions, ==, 1);
+    g_assert_cmpint(select.status, ==, USB_RET_SUCCESS);
+}
+
+static void test_alternate_setting(void) {
+    TestDevice dev = { 0 };
+    test_attach(&dev);
+    uint8_t data[] = "12345";
+    TestTransfer first = { .transfer = { .endpoint = 4, .data = data, .length = 5, .complete = test_complete } };
+    TestTransfer pending = first;
+    pending.host = dev.host;
+    pending.transfer.complete = test_complete_and_resubmit;
+    g_assert_false(usb_slave_submit(dev.host, &first.transfer));
+
+    select_setting(&dev, USB_RECIP_INTERFACE, USB_REQ_SET_INTERFACE, 1, 3);
+    g_assert_true(usb_slave_submit(dev.host, &first.transfer));
+    advance_ns(1000000);
+    g_assert_cmpuint(first.completions, ==, 1);
+    g_assert_cmpint(first.status, ==, USB_RET_SUCCESS);
+
+    select_setting(&dev, USB_RECIP_INTERFACE, USB_REQ_SET_INTERFACE, 1, 3);
+    g_assert_true(usb_slave_submit(dev.host, &pending.transfer));
+    select_setting(&dev, USB_RECIP_INTERFACE, USB_REQ_SET_INTERFACE, 0, 0x103);
+    g_assert_cmpuint(pending.completions, ==, 0);
+    select_setting(&dev, USB_RECIP_INTERFACE, USB_REQ_SET_INTERFACE, 0, 3);
+    g_assert_cmpuint(pending.completions, ==, 1);
+    g_assert_cmpint(pending.status, ==, USB_RET_IOERROR);
+    g_assert_cmpuint(dev.cancellations, ==, 1);
+    g_assert_false(usb_slave_submit(dev.host, &pending.transfer));
+
+    select_setting(&dev, USB_RECIP_INTERFACE, USB_REQ_SET_INTERFACE, 1, 3);
+    select_setting(&dev, USB_RECIP_DEVICE, USB_REQ_SET_CONFIGURATION, 1, 0);
+    g_assert_false(usb_slave_submit(dev.host, &pending.transfer));
+    usb_slave_unbind(dev.host);
+    object_unref(dev.host);
+}
+
 static int test_ioctl(Chardev *_chr, int cmd, void *arg) {
     g_assert_cmpint(cmd, ==, CHR_IOCTL_SERIAL_SET_TIOCM);
     modem_lines = *(int *) arg;
@@ -681,5 +756,6 @@ int main(int argc, char **argv) {
     g_test_add_func("/usb-slave/bt-cancel", test_bt_cancel);
     g_test_add_func("/usb-slave/reconnect", test_reconnect);
     g_test_add_func("/usb-slave/invalid-config", test_invalid_config);
+    g_test_add_func("/usb-slave/alternate-setting", test_alternate_setting);
     return g_test_run();
 }

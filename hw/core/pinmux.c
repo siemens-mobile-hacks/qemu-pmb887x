@@ -3,7 +3,6 @@
 
 #include "hw/core/clock.h"
 #include "hw/core/irq.h"
-#include "hw/core/pin-net.h"
 #include "hw/core/pinmux.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/split-irq.h"
@@ -30,6 +29,7 @@ struct PinPad {
     DeviceState parent_obj;
     char *name;
     qemu_irq pad;
+    PinNet *net;
     Clock *clock;
     GArray *functions;
     GPtrArray *outputs;
@@ -50,6 +50,16 @@ static PinPadFunction *pin_pad_find_output(PinPad *pad, int alt) {
         PinPadFunction *function = &g_array_index(pad->functions, PinPadFunction, i);
 
         if (function->has_output && function->alt == alt)
+            return function;
+    }
+    return NULL;
+}
+
+static PinPadFunction *pin_pad_find_input(PinPad *pad, int alt) {
+    for (guint i = 0; i < pad->functions->len; i++) {
+        PinPadFunction *function = &g_array_index(pad->functions, PinPadFunction, i);
+
+        if (function->input && function->alt == alt)
             return function;
     }
     return NULL;
@@ -162,32 +172,37 @@ bool pin_pad_add_function(
             object_get_typename(OBJECT(dev)), line, n, pad->name);
         return false;
     }
-    if (has_output && !qdev_has_gpio_out_named(dev, line, n)) {
-        bool clock_output = false;
-        Clock *clock = n == 0 ? qdev_find_clock(dev, line, &clock_output) : NULL;
+    bool has_gpio_output = has_output && qdev_has_gpio_out_named(dev, line, n);
+    bool is_clock_output = false;
+    Clock *clock = has_output && n == 0 ? qdev_find_clock(dev, line, &is_clock_output) : NULL;
 
-        if (!clock || !clock_output) {
-            error_setg(errp, "Device '%s' has no output GPIO line or clock '%s[%d]' for pad '%s'",
-                object_get_typename(OBJECT(dev)), line, n, pad->name);
-            return false;
-        }
+    if (has_output && !has_gpio_output && !is_clock_output) {
+        error_setg(errp, "Device '%s' has no output GPIO line or clock '%s[%d]' for pad '%s'",
+            object_get_typename(OBJECT(dev)), line, n, pad->name);
+        return false;
+    }
+    if (is_clock_output) {
         function.clock = clock_new(OBJECT(pad), "function-clock[*]");
         clock_set_source(function.clock, clock);
         clock_set_callback(function.clock, pin_pad_handle_function_clock, pad, ClockUpdate);
     }
     if (has_input)
         function.input = qdev_get_gpio_in_named(dev, line, n);
-    if (has_output && object_dynamic_cast(OBJECT(dev), TYPE_PIN_LEVEL_SOURCE))
+    if (object_dynamic_cast(OBJECT(dev), TYPE_PIN_LEVEL_SOURCE))
         function.level_source = PIN_LEVEL_SOURCE(dev);
     function.line = g_strdup(line);
     g_array_append_val(pad->functions, function);
-    if (has_output && !function.clock) {
+    if (has_gpio_output) {
         qemu_irq output = qemu_allocate_irq(pin_pad_handle_output, pad, pad->functions->len - 1);
 
         g_ptr_array_add(pad->outputs, output);
         split_irq_connect_gpio_out(dev, line, n, output);
     }
     return true;
+}
+
+bool pin_pad_has_output(PinPad *pad, int alt) {
+    return pin_pad_find_output(pad, alt) != NULL;
 }
 
 void pin_pad_select(PinPad *pad, const PinPadSelection *selection) {
@@ -215,18 +230,42 @@ void pin_pad_add_notifier(PinPad *pad, Notifier *notifier) {
     notifier_list_add(&pad->notifiers, notifier);
 }
 
-int pin_pad_get_level(PinPad *pad) {
+static int pin_pad_get_waveform_level(PinPad *pad) {
+    int64_t now_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     PinPadFunction *output = pin_pad_get_driving_output(pad);
 
     if (output && output->level_source) {
         PinLevelSourceClass *klass = PIN_LEVEL_SOURCE_GET_CLASS(output->level_source);
-        int level = klass->get_level(output->level_source, output->line, output->n,
-            qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+
+        return klass->get_level(output->level_source, output->line, output->n, now_ns);
+    }
+
+    if (pad->selection.output_enable)
+        return -1;
+
+    PinPadFunction *input = pin_pad_find_input(pad, pad->selection.input_alt);
+    if (input && input->level_source) {
+        PinLevelSourceClass *klass = PIN_LEVEL_SOURCE_GET_CLASS(input->level_source);
+        int level = klass->get_input_level ?
+            klass->get_input_level(input->level_source, input->line, input->n, now_ns) : -1;
 
         if (level >= 0)
             return level;
     }
-    return pad->net_level;
+    return pad->net ? pin_net_get_waveform_level(pad->net, now_ns) : -1;
+}
+
+int pin_pad_get_level(PinPad *pad) {
+    int level = pin_pad_get_waveform_level(pad);
+
+    return level >= 0 ? level : pad->net_level;
+}
+
+bool pin_pad_attach(PinPad *pad, PinNet *net, Error **errp) {
+    if (!pin_net_attach(net, DEVICE(pad), PIN_PAD_LINE, 0, errp))
+        return false;
+    pad->net = net;
+    return true;
 }
 
 PinPad *pin_pad_new(Object *owner, const char *name) {
@@ -268,11 +307,6 @@ static void pin_pad_finalize(Object *obj) {
 }
 
 static const TypeInfo pin_pad_types[] = {
-    {
-        .name = TYPE_PIN_LEVEL_SOURCE,
-        .parent = TYPE_INTERFACE,
-        .class_size = sizeof(PinLevelSourceClass),
-    },
     {
         .name = TYPE_PIN_PAD,
         .parent = TYPE_DEVICE,

@@ -8,7 +8,9 @@
 #ifndef XTENSA_CPU_PARAM_H
 #define XTENSA_CPU_PARAM_H
 
+#ifndef TARGET_PAGE_BITS_VARY
 #define TARGET_PAGE_BITS 12
+#endif
 #ifdef CONFIG_USER_ONLY
 #define TARGET_VIRT_ADDR_SPACE_BITS 30
 #else

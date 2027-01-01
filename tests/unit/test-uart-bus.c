@@ -46,7 +46,7 @@ static int64_t test_frame_ns(DeviceState *_dev) {
     return frame_ns;
 }
 
-static void test_start(DeviceState *_dev) {
+static void test_start(DeviceState *_dev, uint8_t _byte, int64_t _frame_end_ns) {
     starts++;
 }
 
@@ -249,13 +249,26 @@ static void test_port_flow(void) {
     g_assert_cmpmem(peer->received, peer->count, "AC", 2);
     g_assert_cmpmem(received, count, "ab", 2);
 
+    qdev_bus_port_set_flow(dev, "HCI", QDEV_BUS_PORT_FLOW_ALL | QDEV_BUS_PORT_FLOW_ECHO, &error_abort);
+    uart_bus_send(UART_BUS(bus), 'E', UART_BAUD_AUTO, 0);
+    g_assert_cmpmem(peer->received, peer->count, "ACE", 3);
+    g_assert_cmpmem(received, count, "abE", 3);
+
     qdev_bus_port_bind(dev, "HCI", NULL, &error_abort);
     uart_port_send(&peer->port, 'd', UART_BAUD_AUTO, 0);
-    g_assert_cmpmem(received, count, "ab", 2);
+    g_assert_cmpmem(received, count, "abE", 3);
     object_unparent(OBJECT(dev));
     object_unref(dev);
     object_unparent(OBJECT(controller));
     object_unref(controller);
+}
+
+static void test_baud_tolerance(void) {
+    g_assert_false(uart_is_baud_compatible(9499, 10000));
+    g_assert_true(uart_is_baud_compatible(9500, 10000));
+    g_assert_true(uart_is_baud_compatible(10500, 10000));
+    g_assert_false(uart_is_baud_compatible(10501, 10000));
+    g_assert_true(uart_is_baud_compatible(300, UART_BAUD_AUTO));
 }
 
 int main(int argc, char **argv) {
@@ -273,5 +286,6 @@ int main(int argc, char **argv) {
     qemu_add_opts(&qemu_chardev_opts);
     g_test_add_func("/uart/bridge", test_uart);
     g_test_add_func("/uart/port-flow", test_port_flow);
+    g_test_add_func("/uart/baud-tolerance", test_baud_tolerance);
     return g_test_run();
 }

@@ -15,19 +15,25 @@
 #include "accel/tcg/cpu-mmu-index.h"
 #include "exec/target_page.h"
 #include "exec/translator.h"
+#include "hw/core/cpu.h"
 #include "accel/tcg/memory-timing.h"
+#ifdef CONFIG_USER_ONLY
+#include "gdbstub/user.h"
+#endif
 #include "exec/plugin-gen.h"
 #include "tcg/tcg-op-common.h"
 #include "internal-common.h"
 #include "disas/disas.h"
 #include "tb-internal.h"
 
+#ifndef CONFIG_USER_ONLY
 static void set_can_do_io(DisasContextBase *db, bool val)
 {
     QEMU_BUILD_BUG_ON(sizeof_field(CPUState, neg.can_do_io) != 1);
     tcg_gen_st8_i32(tcg_constant_i32(val), tcg_env,
                     offsetof(CPUState, neg.can_do_io) - sizeof(CPUState));
 }
+#endif
 
 bool translator_io_start(DisasContextBase *db)
 {
@@ -42,7 +48,8 @@ bool translator_io_start(DisasContextBase *db)
 }
 
 static TCGOp *gen_tb_start(DisasContextBase *db, uint32_t cflags,
-                           TCGOp **count_cycles_op)
+                           TCGOp **count_cycles_op,
+                           TCGOp **cycle_limit_op)
 {
     TCGv_i32 count = NULL;
     TCGOp *icount_start_insn = NULL;
@@ -85,6 +92,7 @@ static TCGOp *gen_tb_start(DisasContextBase *db, uint32_t cflags,
     }
 
     *count_cycles_op = NULL;
+    *cycle_limit_op = NULL;
     if (cflags & CF_COUNT_CYCLES) {
         TCGv_i32 cycles = tcg_temp_new_i32();
 
@@ -97,6 +105,10 @@ static TCGOp *gen_tb_start(DisasContextBase *db, uint32_t cflags,
                                           sizeof(CPUState));
             tcg_gen_sub_i32(left, left, cycles);
             tcg_gen_brcondi_i32(TCG_COND_LE, left, 0, tcg_ctx->exitreq_label);
+            /* A TB with a fixed number of instructions is the last resort. */
+            if (db->fit_cycle_limit && !(cflags & CF_COUNT_MASK)) {
+                *cycle_limit_op = tcg_last_op();
+            }
         }
         /* Like the icount sub, the immediate is patched in gen_tb_end(). */
         tcg_gen_add_i32(cycles, cycles, tcg_constant_i32(0));
@@ -110,7 +122,8 @@ static TCGOp *gen_tb_start(DisasContextBase *db, uint32_t cflags,
 
 static void gen_tb_end(const TranslationBlock *tb, uint32_t cflags,
                        TCGOp *icount_start_insn, int num_insns,
-                       TCGOp *count_cycles_op, int num_cycles)
+                       TCGOp *count_cycles_op, TCGOp *cycle_limit_op,
+                       int num_cycles)
 {
     if (cflags & CF_USE_ICOUNT) {
         /*
@@ -124,6 +137,11 @@ static void gen_tb_end(const TranslationBlock *tb, uint32_t cflags,
         tcg_set_insn_param(count_cycles_op, 2,
                            tcgv_i32_arg(tcg_constant_i32(num_cycles)));
     }
+    if (cycle_limit_op) {
+        /* The TB exits when left <= num_cycles - 1. */
+        tcg_set_insn_param(cycle_limit_op, 1,
+                           tcgv_i32_arg(tcg_constant_i32(num_cycles - 1)));
+    }
 
     if (tcg_ctx->exitreq_label) {
         gen_set_label(tcg_ctx->exitreq_label);
@@ -134,6 +152,34 @@ static void gen_tb_end(const TranslationBlock *tb, uint32_t cflags,
 bool translator_is_same_page(const DisasContextBase *db, vaddr addr)
 {
     return ((addr ^ db->pc_first) & TARGET_PAGE_MASK) == 0;
+}
+
+/*
+ * Whether a direct jump may be chained to a destination outside the page
+ * the TB started in.
+ *
+ * In user-only mode there are no page tables.  Every mmap, mprotect and
+ * munmap goes through page_set_flags(), which calls tb_invalidate_phys_range()
+ * whenever a change in flags so warrants, and tb_phys_invalidate() unlinks
+ * incoming jumps.  A cross-page link is therefore broken whenever the
+ * destination page's permissions change.
+ *
+ * What the same-page rule also provides is that execution cannot enter a page
+ * without a TB lookup, and so without check_for_breakpoints(), which is what
+ * makes a breakpoint set after a block was translated take effect.  Nothing
+ * invalidates on breakpoint insertion, so a link established beforehand would
+ * jump straight over it.  In user-only mode breakpoints only ever come from
+ * gdb -- BP_CPU is g_assert_not_reached() there and the guest has no way to
+ * ask for one -- and gdb has to be requested with -g before the first block
+ * is translated, so a run that has no gdbstub can never acquire a breakpoint.
+ */
+static bool use_cross_page_goto_tb(void)
+{
+#ifdef CONFIG_USER_ONLY
+    return !gdb_may_set_breakpoints();
+#else
+    return false;
+#endif
 }
 
 void translator_count_cycles(DisasContextBase *db, uint32_t cycles,
@@ -152,6 +198,69 @@ void translator_count_cycles(DisasContextBase *db, uint32_t cycles,
     }
 }
 
+void translator_refund_cycles(uint32_t cycles)
+{
+    if (!cycles) {
+        return;
+    }
+
+    TCGv_i32 count = tcg_temp_new_i32();
+    intptr_t offset = offsetof(CPUState, neg.cycle_count) - sizeof(CPUState);
+
+    tcg_gen_ld_i32(count, tcg_env, offset);
+    tcg_gen_subi_i32(count, count, cycles);
+    tcg_gen_st_i32(count, tcg_env, offset);
+}
+
+/*
+ * The links to other pages are kept for the vCPU of the machine: a CPU of a
+ * device has its own address map and translates in its own thread.
+ */
+static bool translator_has_cross_page_links(void)
+{
+    return tcg_cross_page_links && !tcg_ctx->cpu->device_cpu;
+}
+
+bool translator_enter_far_page(CPUArchState *env, DisasContextBase *db,
+                               vaddr page)
+{
+#ifdef CONFIG_USER_ONLY
+    return false;
+#else
+    TranslationBlock *tb = db->tb;
+    tb_page_addr_t page1;
+    void *host;
+
+    if (tb->is_page1_far) {
+        return tb->page1_vaddr == page;
+    }
+    if (!translator_has_cross_page_links() || tb_page_addr0(tb) == -1 ||
+        db->host_addr[1] != NULL || db->plugin_enabled ||
+        !QTAILQ_EMPTY(&env_cpu(env)->breakpoints)) {
+        return false;
+    }
+    page1 = get_page_addr_code_hostp_nofault(env, page, &host);
+    if (page1 == -1) {
+        return false;
+    }
+    /* A translation restarted by tb_lock_page1() keeps the page locked */
+    if (tb_page_addr1(tb) != page1) {
+        if (tb_page_addr1(tb) != -1) {
+            return false;
+        }
+        tb_set_page_addr1(tb, page1);
+        tb_lock_page1(tb_page_addr0(tb), page1);
+    }
+    db->host_addr[1] = host;
+    tb->is_page1_far = true;
+    tb->page1_vaddr = page;
+    tb->page1_first = TARGET_PAGE_SIZE - 1;
+    tb->page1_last = 0;
+    tb_has_far_pages = true;
+    return true;
+#endif
+}
+
 bool translator_use_goto_tb(DisasContextBase *db, vaddr dest)
 {
     /* Suppress goto_tb if requested. */
@@ -160,7 +269,7 @@ bool translator_use_goto_tb(DisasContextBase *db, vaddr dest)
     }
 
     /* Check for the dest on the same page as the start of the TB.  */
-    if (translator_is_same_page(db, dest)) {
+    if (use_cross_page_goto_tb() || translator_is_same_page(db, dest)) {
         return true;
     }
 #ifdef CONFIG_TCG_WASM64
@@ -176,18 +285,21 @@ bool translator_use_goto_tb(DisasContextBase *db, vaddr dest)
         return true;
     }
 #endif
-    return tcg_cross_page_links &&
+    return translator_has_cross_page_links() &&
            !(tb_cflags(db->tb) & (CF_PCREL | CF_MEMORY_TIMING));
 }
 
 static GPtrArray *translator_lookup_links;
 
+bool translator_use_lookup_links(DisasContextBase *db)
+{
+    return translator_has_cross_page_links() &&
+           !(tb_cflags(db->tb) & (CF_PCREL | CF_MEMORY_TIMING | CF_NO_GOTO_TB));
+}
+
 TBLookupLink *translator_lookup_link_new(DisasContextBase *db)
 {
-    if (!tcg_cross_page_links) {
-        return NULL;
-    }
-    if (tb_cflags(db->tb) & (CF_PCREL | CF_MEMORY_TIMING | CF_NO_GOTO_TB)) {
+    if (!translator_use_lookup_links(db)) {
         return NULL;
     }
     if (translator_lookup_links == NULL) {
@@ -195,16 +307,40 @@ TBLookupLink *translator_lookup_link_new(DisasContextBase *db)
     }
 
     TBLookupLink *link = g_new0(TBLookupLink, 1);
-    link->cs_base = db->tb->cs_base;
     g_ptr_array_add(translator_lookup_links, link);
     return link;
 }
 
+void translator_return_link_push(DisasContextBase *db)
+{
+    if (translator_has_cross_page_links()) {
+        tcg_gen_return_link_push(translator_lookup_link_new(db));
+    }
+}
+
 void translator_lookup_links_reset(void)
 {
+    CPUState *cpu;
+
+    CPU_FOREACH(cpu) {
+        cpu->neg.return_link_top = 0;
+        memset(cpu->neg.return_links, 0, sizeof(cpu->neg.return_links));
+    }
     if (translator_lookup_links != NULL) {
         g_ptr_array_set_size(translator_lookup_links, 0);
     }
+}
+
+static vaddr translator_get_phys_page_end(const DisasContextBase *db)
+{
+    tb_page_addr_t page0 = tb_page_addr0(db->tb);
+    vaddr end;
+
+    if (page0 == -1 || !((page0 ^ db->pc_first) & ~TARGET_PAGE_MASK)) {
+        return -1;
+    }
+    end = db->pc_first + -(page0 | TARGET_PAGE_MASK);
+    return translator_is_same_page(db, end) ? end : -1;
 }
 
 void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
@@ -214,8 +350,11 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
     uint32_t cflags = tb_cflags(tb);
     TCGOp *icount_start_insn;
     TCGOp *count_cycles_op;
-    TCGOp *first_insn_start = NULL;
+    TCGOp *cycle_limit_op;
     bool plugin_enabled;
+#ifndef CONFIG_USER_ONLY
+    TCGOp *first_insn_start = NULL;
+#endif
 
     tcg_ctx->addr_type = addr_type;
 
@@ -223,11 +362,13 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
     db->tb = tb;
     db->pc_first = pc;
     db->pc_next = pc;
+    db->pc_second_page = -1;
     db->is_jmp = DISAS_NEXT;
     db->num_insns = 0;
     db->num_extra_cycles = 0;
     db->fetch_cycles = 0;
     db->fetch_line_count = 0;
+    db->fit_cycle_limit = false;
     db->max_insns = *max_insns;
     db->insn_start = NULL;
     db->fake_insn = false;
@@ -240,12 +381,16 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
     db->w64_page1 = (pc & TARGET_PAGE_MASK) + TARGET_PAGE_SIZE;
     db->w64_lin_end = 0;
 #endif
+    db->page0_end = pc;
+    db->phys_page_end = translator_get_phys_page_end(db);
+    tb->is_page1_far = false;
 
     ops->init_disas_context(db, cpu);
     tcg_debug_assert(db->is_jmp == DISAS_NEXT);  /* no early exit */
 
     /* Start translating.  */
-    icount_start_insn = gen_tb_start(db, cflags, &count_cycles_op);
+    icount_start_insn = gen_tb_start(db, cflags, &count_cycles_op,
+                                     &cycle_limit_op);
     ops->tb_start(db, cpu);
     tcg_debug_assert(db->is_jmp == DISAS_NEXT);  /* no early exit */
 
@@ -260,9 +405,11 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
         }
         ops->insn_start(db, cpu);
         db->insn_start = tcg_last_op();
+#ifndef CONFIG_USER_ONLY
         if (first_insn_start == NULL) {
             first_insn_start = db->insn_start;
         }
+#endif
         tcg_debug_assert(db->is_jmp == DISAS_NEXT);  /* no early exit */
 
         if (plugin_enabled) {
@@ -305,11 +452,12 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
 
     /* Emit code to exit the TB, as indicated by db->is_jmp.  */
     ops->tb_stop(db, cpu);
+    tb->cycles = db->num_insns + db->num_extra_cycles;
     tb->fetch_cycles = db->fetch_cycles;
     tb->fetch_line_count = db->fetch_line_count;
     tb->fetch_mark = tcg_memory_fetch_lines - tcg_memory_fetch_cache_lines - 1;
     gen_tb_end(tb, cflags, icount_start_insn, db->num_insns, count_cycles_op,
-               db->num_insns + db->num_extra_cycles);
+               cycle_limit_op, tb->cycles);
     if (cflags & CF_COUNT_CYCLES) {
         for (int i = 0; i < db->num_insns; i++) {
             tcg_ctx->gen_insn_cycles[i] = db->num_insns +
@@ -318,9 +466,14 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
         }
     }
 
+#ifndef CONFIG_USER_ONLY
     /*
      * Manage can_do_io for the translation block: set to false before
      * the first insn and set to true before the last insn.
+     *
+     * Nothing reads can_do_io in user-only builds.  There is no MMIO
+     * there, and every reader (cputlb.c, watchpoint.c, icount) is in
+     * system_ss, so skip the two stores per TB entirely.
      */
     if (db->num_insns == 1) {
         tcg_debug_assert(first_insn_start == db->insn_start);
@@ -332,10 +485,16 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
     tcg_ctx->emit_before_op = db->insn_start;
     set_can_do_io(db, true);
     tcg_ctx->emit_before_op = NULL;
+#endif
 
     /* May be used by disas_log or plugin callbacks. */
-    tb->size = db->pc_next - db->pc_first;
+    tb->size = (tb->is_page1_far ? db->page0_end : db->pc_next) - db->pc_first;
 #ifdef CONFIG_TCG_WASM64
+    /* An inlined call may depend on a non-adjacent virtual page.
+     * A flush of that page must also drop the caller's jump-cache entry. */
+    if (tb->w64_inl & W64_INL_VPAGE1) {
+        tb_has_far_pages = true;
+    }
     if (unlikely(db->w64_lin_end)) {
         tb->size = db->w64_lin_end - db->pc_first;
     }
@@ -363,6 +522,38 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
     }
 }
 
+/* The last insn of a TB crosses to the next physical page. */
+static void translator_enter_next_phys_page(TranslationBlock *tb)
+{
+    tb_page_addr_t page0 = tb_page_addr0(tb);
+    tb_page_addr_t page1 = (page0 & TARGET_PAGE_MASK) + TARGET_PAGE_SIZE;
+
+    /* A translation restarted by tb_lock_page1() keeps the page locked */
+    if (tb_page_addr1(tb) != page1) {
+        assert(tb_page_addr1(tb) == -1);
+        tb_set_page_addr1(tb, page1);
+        tb_lock_page1(page0, page1);
+    }
+}
+
+/*
+ * Whether the TB may be kept with code of its second page at @page1. With a
+ * ram_offset both pages must be parts of one range of RAM.
+ */
+static bool translator_can_enter_page1(DisasContextBase *db,
+                                       tb_page_addr_t page1)
+{
+    tb_page_addr_t page0 = tb_page_addr0(db->tb);
+
+    if (page1 == -1) {
+        return false;
+    }
+    if (!(((page0 ^ db->pc_first) | page1) & ~TARGET_PAGE_MASK)) {
+        return true;
+    }
+    return page1 == page0 + (db->pc_second_page - db->pc_first);
+}
+
 static bool translator_ld(CPUArchState *env, DisasContextBase *db,
                           void *dest, vaddr pc, size_t len)
 {
@@ -383,6 +574,23 @@ static bool translator_ld(CPUArchState *env, DisasContextBase *db,
 
     if (likely(((base ^ last) & TARGET_PAGE_MASK) == 0)) {
         /* Entire read is from the first page. */
+        if (unlikely(last >= db->phys_page_end)) {
+            translator_enter_next_phys_page(tb);
+        }
+        db->page0_end = MAX(db->page0_end, last + 1);
+        goto do_read;
+    }
+
+    if (tb->is_page1_far) {
+        vaddr page = tb->page1_vaddr;
+
+        /* A TB with a far page reads no code across a page boundary */
+        assert(((page ^ pc) & TARGET_PAGE_MASK) == 0);
+        assert(((page ^ last) & TARGET_PAGE_MASK) == 0);
+        tb->page1_first = MIN(tb->page1_first, pc - page);
+        tb->page1_last = MAX(tb->page1_last, last - page);
+        host = db->host_addr[1];
+        base = page;
         goto do_read;
     }
 
@@ -412,23 +620,24 @@ static bool translator_ld(CPUArchState *env, DisasContextBase *db,
     /*
      * The read must conclude on the second page and not extend to a third.
      *
-     * TODO: We could allow the two pages to be virtually discontiguous,
-     * since we already allow the two pages to be physically discontiguous.
-     * The only reasonable use case would be executing an insn at the end
-     * of the address space wrapping around to the beginning.  For that,
-     * we would need to know the current width of the address space.
-     * In the meantime, assert.
+     * TODO: This doesn't handle address space wraparound properly for
+     * multi-byte reads, as we don't know the size of the address space here.
+     * But if the target translator wraps pc to 0 itself, and issues aligned
+     * reads, then this can work.
      */
 #ifdef CONFIG_TCG_WASM64
     if (unlikely((pc & TARGET_PAGE_MASK) != db->w64_page1)) {
         return false;
     }
     base = db->w64_page1;
-#else
-    base = (base & TARGET_PAGE_MASK) + TARGET_PAGE_SIZE;
 #endif
-    assert(((base ^ pc) & TARGET_PAGE_MASK) == 0);
-    assert(((base ^ last) & TARGET_PAGE_MASK) == 0);
+    if (db->pc_second_page == -1) {
+        db->pc_second_page = pc & TARGET_PAGE_MASK;
+    } else {
+        assert((pc & TARGET_PAGE_MASK) == db->pc_second_page);
+    }
+    assert((last & TARGET_PAGE_MASK) == db->pc_second_page);
+    base = db->pc_second_page;
     host = db->host_addr[1];
 
     if (host == NULL) {
@@ -440,7 +649,7 @@ static bool translator_ld(CPUArchState *env, DisasContextBase *db,
          * If the second page is MMIO, treat as if the first page
          * was MMIO as well, so that we do not cache the TB.
          */
-        if (unlikely(new_page1 == -1)) {
+        if (unlikely(!translator_can_enter_page1(db, new_page1))) {
             tb_unlock_pages(tb);
             tb_set_page_addr0(tb, -1);
             /* Require that this be the final insn. */
@@ -506,29 +715,48 @@ static void record_save(DisasContextBase *db, vaddr pc,
 {
     int offset;
 
-    /* Do not record probes before the start of TB. */
-    if (pc < db->pc_first) {
-        return;
-    }
-
     /*
-     * In translator_access, we verified that pc is within 2 pages
-     * of pc_first, thus this will never overflow.
+     * In translator_ld, we verified that we touched no more than 2 pages,
+     * but we did not verify that they were virtually contiguous.
+     * Here, reimagine the two pages as virtually contiguous.
      */
-    offset = pc - db->pc_first;
+    if (likely(((db->pc_first ^ pc) & TARGET_PAGE_MASK) == 0)) {
+        /* first page */
+        /* Do not record probes before the start of TB. */
+        if (pc < db->pc_first) {
+            return;
+        }
+        offset = pc - db->pc_first;
+    } else {
+        int first_page_end_offset = -(db->pc_first | TARGET_PAGE_MASK);
+        /* An insn in I/O memory may be read in parts, one after the other. */
+        if (db->pc_second_page == -1) {
+            db->pc_second_page = pc & TARGET_PAGE_MASK;
+        }
+        assert((pc & TARGET_PAGE_MASK) == db->pc_second_page);
+        offset = pc - db->pc_second_page + first_page_end_offset;
+    }
 
     /*
      * Either the first or second page may be I/O.  If it is the second,
      * then the first byte we need to record will be at a non-zero offset.
      * In either case, we should not need to record but a single insn.
+     *
+     * A read may re-read bytes that are already recorded: a target may
+     * fetch a whole aligned word to decode an insn (e.g. riscv Ziccif),
+     * then probe the following insn, which lies within that same word.
+     * Such a read extends the record only by the bytes past its end.
      */
     if (db->record_len == 0) {
         db->record_start = offset;
         db->record_len = size;
     } else {
-        assert(offset == db->record_start + db->record_len);
-        assert(db->record_len + size <= sizeof(db->record));
-        db->record_len += size;
+        int end = offset - db->record_start + size;
+
+        assert(offset >= db->record_start);
+        assert(offset <= db->record_start + db->record_len);
+        assert(end <= sizeof(db->record));
+        db->record_len = MAX(db->record_len, end);
     }
 
     memcpy(db->record + (offset - db->record_start), from, size);

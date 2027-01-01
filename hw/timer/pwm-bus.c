@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
+#include "hw/core/irq.h"
+#include "hw/core/pin-net.h"
 #include "hw/timer/pwm-bus.h"
 
 #define TYPE_PWM_ENDPOINT "pwm-endpoint"
@@ -11,6 +13,7 @@ struct PWMBus {
     PWMSignal signal;
     void (*sinks_changed)(DeviceState *parent);
     qemu_irq line;
+    bool is_released;
 };
 
 struct PWMEndpoint {
@@ -90,7 +93,7 @@ bool pwm_bus_source_level(const PWMBus *bus, int64_t now_ns) {
 int pwm_bus_get_line_level(PinLevelSource *source, const char *line, int n, int64_t now_ns) {
     BusState *bus = qdev_get_child_bus(DEVICE(source), line);
 
-    if (n || !bus || !object_dynamic_cast(OBJECT(bus), TYPE_PWM_BUS))
+    if (n || !bus || !object_dynamic_cast(OBJECT(bus), TYPE_PWM_BUS) || PWM_BUS(bus)->is_released)
         return -1;
     return pwm_bus_source_level(PWM_BUS(bus), now_ns);
 }
@@ -120,6 +123,23 @@ static void pwm_bus_notify(PWMBus *bus, int64_t now_ns) {
     }
 }
 
+static void pwm_bus_update_line(PWMBus *bus) {
+    if (bus->is_released) {
+        qemu_set_irq(bus->line, PIN_NET_RELEASED);
+    } else {
+        bool is_high = !bus->signal.clock_hz && bus->signal.initial_level;
+        qemu_set_irq(bus->line, is_high ? PIN_NET_HIGH : PIN_NET_LOW);
+    }
+}
+
+void pwm_bus_set_released(PWMBus *bus, bool is_released) {
+    if (bus->is_released == is_released)
+        return;
+
+    bus->is_released = is_released;
+    pwm_bus_update_line(bus);
+}
+
 void pwm_bus_set(PWMBus *bus, const PWMSignal *signal, int64_t now_ns) {
     const PWMSignal *old = &bus->signal;
     if (old->initial_level == signal->initial_level && old->clock_hz == signal->clock_hz &&
@@ -131,6 +151,7 @@ void pwm_bus_set(PWMBus *bus, const PWMSignal *signal, int64_t now_ns) {
 
     bus->signal = *signal;
     pwm_bus_notify(bus, now_ns);
+    pwm_bus_update_line(bus);
 }
 
 static DeviceState *pwm_create_endpoint(QDevBusPort *base, Error **_errp) {

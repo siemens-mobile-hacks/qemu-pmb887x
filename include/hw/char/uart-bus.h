@@ -16,7 +16,7 @@ OBJECT_DECLARE_TYPE(UARTDevice, UARTDeviceClass, UART_DEVICE)
 struct UARTBus {
     BusState parent_obj;
     int64_t (*rx_frame_ns)(DeviceState *controller);
-    void (*rx_start)(DeviceState *controller);
+    void (*rx_start)(DeviceState *controller, uint8_t byte, int64_t frame_end_ns);
     void (*receive)(DeviceState *controller, uint8_t byte, uint32_t baud, int64_t frame_end_ns);
 };
 
@@ -31,7 +31,7 @@ struct UARTDeviceClass {
 };
 
 void uart_bus_accept_input(UARTBus *bus);
-void uart_start_frame(UARTDevice *dev);
+void uart_start_frame(UARTDevice *dev, uint8_t byte, int64_t frame_end_ns);
 void uart_send(UARTDevice *dev, uint8_t byte, uint32_t baud, int64_t frame_end_ns);
 void uart_bus_send(UARTBus *bus, uint8_t byte, uint32_t baud, int64_t frame_end_ns);
 
@@ -44,6 +44,18 @@ enum UARTPin {
 };
 
 extern const PinProtocol uart_pin_protocol;
+
+/* One line carries the data of both sides in turn. */
+enum UARTSingleWirePin {
+    UART_SINGLE_WIRE_PIN_CONTROLLER,
+    UART_SINGLE_WIRE_PIN_DEVICE,
+    UART_SINGLE_WIRE_PINS,
+};
+
+extern const PinProtocol uart_single_wire_pin_protocol;
+
+/* Whether a receiver set to @rx_baud reads the frames of a sender at @tx_baud. */
+bool uart_is_baud_compatible(uint32_t rx_baud, uint32_t tx_baud);
 
 /*
  * A UART port connects a device to a UART bus through a bus port. Bytes
@@ -64,5 +76,5 @@ struct UARTPort {
 };
 
 void uart_port_init(DeviceState *dev, UARTPort *port, const char *name, const UARTPortOps *ops);
-void uart_port_start_frame(UARTPort *port);
+void uart_port_start_frame(UARTPort *port, uint8_t byte, int64_t frame_end_ns);
 void uart_port_send(UARTPort *port, uint8_t byte, uint32_t baud, int64_t frame_end_ns);

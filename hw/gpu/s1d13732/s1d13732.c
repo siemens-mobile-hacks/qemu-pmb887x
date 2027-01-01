@@ -2,6 +2,7 @@
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
 #include "hw/core/irq.h"
+#include "hw/power/power-pin.h"
 #include "hw/ssi/ssi-port.h"
 #include "system/debug-channel.h"
 
@@ -80,6 +81,9 @@ struct S1D13732State {
     uint16_t trx_bits;
     uint16_t response;
     bool lcd_data_bypass;
+    PowerInput corevdd;
+    PowerInput hiovdd;
+    bool is_reset_low;
     bool reset_active;
 
     uint16_t regs[S1D13732_REG_COUNT];
@@ -355,16 +359,42 @@ static void s1d13732_reset(DeviceState *dev) {
     s1d13732_reset_state(S1D13732(dev), true);
 }
 
+static void s1d13732_update_reset(S1D13732State *s) {
+    bool reset_active = s->is_reset_low || !power_input_is_on(&s->corevdd) || !power_input_is_on(&s->hiovdd);
+
+    if (reset_active && !s->reset_active) {
+        DEBUG_LOG(&s->dbg, "reset!\n");
+        s1d13732_reset_state(s, true);
+    }
+    s->reset_active = reset_active;
+}
+
 static void s1d13732_reset_handler(void *opaque, int _n, int level) {
     S1D13732State *s = S1D13732(opaque);
 
-    if (level == 0) {
-        DEBUG_LOG(&s->dbg, "reset!\n");
-        s1d13732_reset_state(s, true);
-        s->reset_active = true;
-    } else {
-        s->reset_active = false;
-    }
+    s->is_reset_low = level == 0;
+    s1d13732_update_reset(s);
+}
+
+/* S1D13732 Product Brief: 1.5 V for the core and 1.85 or 2.85 V for the I/O, here with 10%. */
+static const PowerInputSpec s1d13732_corevdd = {
+    .name = "COREVDD",
+    .min_mv = 1350,
+    .max_mv = 1650,
+};
+
+static const PowerInputSpec s1d13732_hiovdd = {
+    .name = "HIOVDD",
+    .min_mv = 1665,
+    .max_mv = 3135,
+};
+
+static void s1d13732_handle_supply(PowerInput *input) {
+    S1D13732State *s = S1D13732(input->dev);
+
+    s1d13732_update_reset(s);
+    if (!power_input_is_on(input))
+        memset(s->sram, 0, sizeof(s->sram));
 }
 
 static void s1d13732_realize(DeviceState *dev, Error **_errp) {
@@ -397,6 +427,9 @@ static void s1d13732_init(Object *obj) {
     };
 
     s->bus = ssi_create_bus(DEVICE(obj), "LCD2");
+    s->reset_active = true;
+    power_input_init(&s->corevdd, DEVICE(obj), &s1d13732_corevdd, s1d13732_handle_supply);
+    power_input_init(&s->hiovdd, DEVICE(obj), &s1d13732_hiovdd, s1d13732_handle_supply);
     qdev_init_gpio_out_named(DEVICE(obj), &s->fpsck, "FPSCK", 1);
     qdev_init_gpio_out_named(DEVICE(obj), &s->fpso, "FPSO", 1);
     pin_group_add_bus(DEVICE(obj), "LCD2", &ssi_serial_pin_protocol, lcd_lines, BUS(s->bus));

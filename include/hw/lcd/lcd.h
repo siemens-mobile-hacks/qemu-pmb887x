@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #pragma once
 
+#include "qemu/timer.h"
 #include "hw/core/qdev.h"
+#include "hw/power/power-pin.h"
 #include "qapi-builtin-types.h"
 #include "qom/object.h"
 #include "hw/ssi/ssi-port.h"
@@ -43,6 +45,14 @@ enum LCDAddressMode {
     LCD_AM_VERTICAL,
 };
 
+typedef enum LCDOutput LCDOutput;
+
+enum LCDOutput {
+    LCD_OUTPUT_PICTURE,
+    LCD_OUTPUT_WHITE,
+    LCD_OUTPUT_OFF,
+};
+
 struct LCDRect {
     int x1;
     int y1;
@@ -69,6 +79,9 @@ struct LCDState {
     Fifo8 fifo;
     bool cd;
     bool read_active;
+    PowerInput vddio;
+    PowerInput vci;
+    bool is_reset_low;
     bool reset_active;
 
     uint32_t width;
@@ -118,6 +131,13 @@ struct LCDState {
     uint32_t ram_queue_head;
     uint32_t ram_queue_tail;
 
+    qemu_irq frame_sync_line;
+    QEMUTimer frame_sync_timer;
+    int64_t frame_ns;
+    int64_t frame_sync_ns;
+    int64_t frame_sync_deadline;
+    bool frame_sync_level;
+
     int buffer_x;
     int buffer_y;
 
@@ -137,6 +157,7 @@ struct LCDState {
 
     DisplaySurface *surface;
     QemuConsole *console;
+    LCDOutput output;
 
     bool invalidate;
 };
@@ -145,6 +166,8 @@ struct LCDClass {
     DeviceClass parent_class;
     const LCDGeometry *geometry;
     const DebugRegs *debug_regs;
+    const char *const *data_lines;
+    uint8_t data_lines_count;
     uint16_t cmd_width;
     uint16_t param_width;
     uint8_t gram_read_dummy_pixels;
@@ -160,7 +183,18 @@ struct LCDClass {
 void lcd_set_pixel_format(LCDState *lcd, LCDPixelFormat format);
 void lcd_set_output_bgr(LCDState *lcd, bool enabled);
 void lcd_set_transform(LCDState *lcd, bool flip_h_pins, bool flip_v_pins);
+/* What the glass shows. The GRAM keeps the picture while the output is white or off. */
+void lcd_set_output(LCDState *lcd, LCDOutput output);
 void lcd_set_ram_mode(LCDState *lcd, bool flag);
+uint32_t lcd_read_gram_pixel(LCDState *lcd);
+
+/*
+ * An output that is high for the first sync_ns after the last line of every frame, so that the host can write a
+ * picture between two refreshes. A frame_ns of 0 stops the refresh.
+ */
+void lcd_init_frame_sync(LCDState *lcd, const char *line);
+void lcd_set_frame_sync(LCDState *lcd, int64_t frame_ns, int64_t sync_ns);
+
 void lcd_set_addr_mode(LCDState *lcd, LCDAddressMode am, LCDCounterDirection ac_x, LCDCounterDirection ac_y);
 
 static inline bool lcd_get_cd(LCDState *lcd) {

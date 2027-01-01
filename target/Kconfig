@@ -1,6 +1,7 @@
 source alpha/Kconfig
 source arm/Kconfig
 source avr/Kconfig
+source c166/Kconfig
 source hppa/Kconfig
 source i386/Kconfig
 source loongarch/Kconfig
@@ -14,6 +15,7 @@ source rx/Kconfig
 source s390x/Kconfig
 source sh4/Kconfig
 source sparc/Kconfig
+source teak/Kconfig
 source tricore/Kconfig
 source xtensa/Kconfig
 source hexagon/Kconfig

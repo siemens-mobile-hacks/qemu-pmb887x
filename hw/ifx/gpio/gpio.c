@@ -13,13 +13,14 @@
 #define TYPE_IFX_GPIO   "ifx-gpio"
 OBJECT_DECLARE_SIMPLE_TYPE(IfxGpio, IFX_GPIO)
 
+#define GPIO_ID_BASE 0xF023C000
 #define GPIOS_COUNT ((GPIO_PIN113 - GPIO_PIN0) / 4 + 1)
 
 struct IfxGpio {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     DebugChannel dbg;
-    uint32_t revision;
+    uint32_t module_id;
 
     IfxClc clc;
     uint32_t pins[GPIOS_COUNT];
@@ -92,7 +93,7 @@ static uint64_t gpio_io_read(void *opaque, hwaddr haddr, unsigned _size) {
             break;
 
         case GPIO_ID:
-            value = 0xF023C000 | p->revision;
+            value = p->module_id;
             break;
 
         case GPIO_PIN0 ... GPIO_PIN113: {
@@ -197,6 +198,7 @@ static const char *gpio_debug_pin_suffix(const DebugChannel *ch, uint64_t offset
 
 static void gpio_realize(DeviceState *dev, Error **errp) {
     IfxGpio *p = IFX_GPIO(dev);
+    g_assert((p->module_id & ~MOD_ID_REV) == GPIO_ID_BASE);
     ifx_mod_debug_init(&p->dbg, dev, &p->mmio, &ifx_gpio_debug_regs);
     ifx_clc_guard_mmio(&p->clc, &p->dbg, &p->mmio, 0);
     p->dbg.get_reg_suffix = gpio_debug_pin_suffix;
@@ -215,7 +217,7 @@ static void gpio_realize(DeviceState *dev, Error **errp) {
 }
 
 static const Property gpio_properties[] = {
-    DEFINE_PROP_UINT32("revision", IfxGpio, revision, 0),
+    DEFINE_PROP_UINT32("module-id", IfxGpio, module_id, GPIO_ID_BASE),
     DEFINE_PROP_ARRAY("pin-names", IfxGpio, pin_names_count, pin_names, qdev_prop_string, char *),
     DEFINE_PROP_ARRAY("pin-reset", IfxGpio, pin_reset_count, pin_reset, qdev_prop_uint32, uint32_t),
 };

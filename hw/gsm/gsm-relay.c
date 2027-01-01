@@ -44,6 +44,7 @@
 #include "chardev/char-fe.h"
 #include "system/system.h"
 #include "hw/gsm/gsm-bts.h"
+#include "gsm-coding-internal.h"
 
 #define GSM_RELAY_TCH_TS 2           /* the TCH/F of a call */
 #define GSMTAP_CHANNEL_TCH_F 0x09
@@ -85,7 +86,7 @@ enum { VNB_MT_NONE, VNB_MT_PAGING, VNB_MT_DELIVERED, VNB_MT_FAILED };
 #define VNB_TR_N 16
 #define VNB_SP_N 64
 #define SP_HIGH 48                 /* downlink speech frames kept at most (pacing guard); above relay.py's lead of 40 */
-#define VNB_SP_BYTES 33
+#define VNB_SP_BYTES GSM_FR_FRAME_BYTES
 #define VNB_SU_N 32
 enum { VNB_CC_SETUP = 1, VNB_CC_ALERT, VNB_CC_CONNECT, VNB_CC_DISC };
 
@@ -176,13 +177,10 @@ typedef struct {
 /* ---------------- TCH/F ---------------- */
 
 typedef struct {
-    uint8_t pos[GSM_XCCH_CODED_BITS];         /* coded bit k -> burst bit (stealing flags skipped) */
     /* downlink */
     bool dl_valid;
     uint32_t dl_fn;                           /* first frame of the group in burst[] */
-    uint8_t prev_steal;
-    uint8_t burst[4][GSM_BURST_DATA_BITS];
-    uint8_t odd[4][GSM_BURST_DATA_BITS];
+    uint8_t burst[GSM_TCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS];
     bool sacch_valid;
     uint32_t sacch_fn;
     uint8_t sacch[GSM_XCCH_BLOCK_BURSTS][GSM_BURST_DATA_BITS];
@@ -468,7 +466,7 @@ static void vn_l3_mm_rr(VNet *n, const uint8_t *m, size_t len) {
         uint8_t acc[2 + GSM48_LAI_BYTES] = { GSM48_PD_MM, 0x02 };
         if (len > 9)
             vn_save_mi(n, &m[9], end);
-        gsm_bts_encode_lai(&acc[2]);
+        memcpy(&acc[2], n->bts->lai, GSM48_LAI_BYTES);
         n->mode = VN_LU;
         vn_queue(n, 0, acc, sizeof(acc));
         vn_queue(n, 0, VN_MM_INFO, sizeof(VN_MM_INFO));
@@ -1463,28 +1461,13 @@ static void br_poll(Bridge *b, VnBox *box, uint32_t now_ms) {
 
 /* ---------------- TCH/F ---------------- */
 
-/* GSM 05.03 table 2 (libosmocore gsm610_bitorder): d-bit k = codec frame bit GSM610_BITORDER[k] */
-static const uint16_t GSM610_BITORDER[GSM_TCHFS_BITS] = {
-    0, 47, 103, 159, 215, 1, 6, 12, 2, 7, 13, 17, 36, 92, 148, 204, 48, 104, 160, 216, 8, 22, 26, 37, 93, 149, 205,
-    38, 94, 150, 206, 39, 95, 151, 207, 40, 96, 152, 208, 49, 105, 161, 217, 3, 18, 30, 41, 97, 153, 209, 23, 27,
-    43, 99, 155, 211, 42, 98, 154, 210, 45, 101, 157, 213, 4, 9, 14, 33, 19, 24, 31, 44, 100, 156, 212, 50, 106, 162,
-    218, 53, 56, 59, 62, 65, 68, 71, 74, 77, 80, 83, 86, 89, 109, 112, 115, 118, 121, 124, 127, 130, 133, 136, 139,
-    142, 145, 165, 168, 171, 174, 177, 180, 183, 186, 189, 192, 195, 198, 201, 221, 224, 227, 230, 233, 236, 239,
-    242, 245, 248, 251, 254, 257, 46, 102, 158, 214, 51, 107, 163, 219, 54, 57, 60, 63, 66, 69, 72, 75, 78, 81, 84,
-    87, 90, 110, 113, 116, 119, 122, 125, 128, 131, 134, 137, 140, 143, 146, 166, 169, 172, 175, 178, 181, 184, 187,
-    190, 193, 196, 199, 202, 222, 225, 228, 231, 234, 237, 240, 243, 246, 249, 252, 255, 258, 5, 10, 15, 28, 32,
-    34, 35, 16, 20, 21, 25, 52, 108, 164, 220, 55, 58, 61, 64, 67, 70, 73, 76, 79, 82, 85, 88, 91, 111, 114, 117,
-    120, 123, 126, 129, 132, 135, 138, 141, 144, 147, 167, 170, 173, 176, 179, 182, 185, 188, 191, 194, 197, 200,
-    203, 223, 226, 229, 232, 235, 238, 241, 244, 247, 250, 253, 256, 259, 11, 29,
-};
-
 #define SP_PREFILL 16              /* frames in the ring before playing starts */
 
 /* the next downlink speech block: a frame of the far end from the ring (relay 'V'), else an all-zero block
  * (the phone's receiver takes it as a bad frame = silence) */
 static void vt_speech_code(VNet *n, uint8_t coded[GSM_XCCH_CODED_BITS]) {
     VnBox *b = &n->box;
-    uint8_t fill = (uint8_t) (b->sp_w - b->sp_r), d[GSM_TCHFS_BITS];
+    uint8_t fill = (uint8_t) (b->sp_w - b->sp_r), d[GSM_FR_SPEECH_BITS];
     const uint8_t *f;
 
     if (fill > VNB_SP_N) {
@@ -1501,26 +1484,18 @@ static void vt_speech_code(VNet *n, uint8_t coded[GSM_XCCH_CODED_BITS]) {
     }
     f = b->sp[b->sp_r % VNB_SP_N];
     b->sp_r = (uint8_t) (b->sp_r + 1);
-    for (int k = 0; k < GSM_TCHFS_BITS; k++)
+    for (int k = 0; k < GSM_FR_SPEECH_BITS; k++)
         d[k] = (f[k >> 3] >> (7 - (k & 7))) & 1;
-    gsm_tchfs_code_bits(d, coded);
+    gsm_tch_encode_bits(d, coded);
 }
 
 /* the phone's own speech (a good uplink frame) -> libgsm / RTP format into the su ring ('U' frames) */
-static void vt_speech_up(VNet *n, const uint8_t d[GSM_TCHFS_BITS]) {
+static void vt_speech_up(VNet *n, const GSMFrFrame *frame) {
     VnBox *b = &n->box;
-    uint8_t *o;
 
     if ((uint8_t) (b->su_w - b->su_r) >= VNB_SU_N)
         return;
-    o = b->su[b->su_w % VNB_SU_N];
-    memset(o, 0, VNB_SP_BYTES);
-    o[0] = 0xD0;
-    for (int k = 0; k < GSM_TCHFS_BITS; k++) {
-        unsigned j = 4 + GSM610_BITORDER[k];
-        if (d[k])
-            o[j >> 3] |= (uint8_t) (0x80 >> (j & 7));
-    }
+    memcpy(b->su[b->su_w % VNB_SU_N], frame->data, VNB_SP_BYTES);
     b->su_w = (uint8_t) (b->su_w + 1);
 }
 
@@ -1563,26 +1538,18 @@ static void vt_downlink(GSMRelay *r, uint32_t fn, GSMBurst *burst) {
     if (!v->dl_valid || v->dl_fn != fn - idx % 4) {
         /* a new 4-burst group: the even bits of the block starting here + the odd bits of the one before;
          * stealing flags hu (58) = this block, hl (57) = the one before (05.03 4.2) */
-        uint8_t coded[GSM_XCCH_CODED_BITS], blk[GSM_XCCH_BLOCK_BYTES];
-        bool steal = vn_facch_tx(n, blk);
+        uint8_t blk[GSM_XCCH_BLOCK_BYTES];
 
-        if (steal)
-            gsm_xcch_code_bits(blk, coded);
-        else
+        memcpy(v->burst, &v->burst[GSM_TCH_FS_HALF_BURSTS], sizeof(v->burst) / 2);
+        if (vn_facch_tx(n, blk)) {
+            gsm_facch_encode(blk, v->burst);
+        } else {
+            uint8_t coded[GSM_XCCH_CODED_BITS];
+
             vt_speech_code(n, coded);
-        memcpy(v->burst, v->odd, sizeof(v->burst));
-        for (uint32_t k = 0; k < GSM_XCCH_CODED_BITS; k++) {
-            uint32_t b = k & 7;
-            if (b < 4)
-                v->burst[b][v->pos[k]] = coded[k];
-            else
-                v->odd[b - 4][v->pos[k]] = coded[k];
+            gsm_tch_fs_interleave_half(coded, 0, false, v->burst);
+            gsm_tch_fs_interleave_half(coded, 1, false, &v->burst[GSM_TCH_FS_HALF_BURSTS]);
         }
-        for (uint32_t b = 0; b < 4; b++) {
-            v->burst[b][58] = steal;
-            v->burst[b][57] = v->prev_steal;
-        }
-        v->prev_steal = steal;
         v->dl_fn = fn - idx % 4;
         v->dl_valid = true;
     }
@@ -1615,40 +1582,33 @@ static void vt_uplink(GSMRelay *r, uint32_t fn, const GSMUplinkBurst *burst) {
         return;
     /* the block that started in the group before is complete */
     {
-        uint8_t soft[GSM_XCCH_CODED_BITS], blk[GSM_XCCH_BLOCK_BYTES], d[GSM_TCHFS_BITS];
-        unsigned flag = 0;
+        const uint8_t *soft[GSM_TCH_BLOCK_BURSTS];
+        uint8_t blk[GSM_XCCH_BLOCK_BYTES];
+        GSMFrFrame frame;
 
-        for (uint32_t k = 0; k < GSM_XCCH_CODED_BITS; k++) {
-            uint32_t b = k & 7;
-            soft[k] = b < 4 ? v->ul[1][b][v->pos[k]] : v->ul[0][b - 4][v->pos[k]];
+        for (size_t i = 0; i < GSM_TCH_FS_HALF_BURSTS; i++) {
+            soft[i] = v->ul[1][i];
+            soft[i + GSM_TCH_FS_HALF_BURSTS] = v->ul[0][i];
         }
-        for (uint32_t b = 0; b < 4; b++)
-            flag += v->ul[1][b][58] + v->ul[0][b][57];
-        if (flag >= 8 * 128) {
-            if (gsm_xcch_decode_bits(soft, blk)) {
-                v->ul_facch++;
-                gsm_bts_gsmtap(n->bts, true, GSM_RELAY_TCH_TS, fn, GSMTAP_CHANNEL_TCH_F, blk, sizeof(blk));
-                vn_rx(n, blk);
-            } else {
-                v->ul_bad++;
-            }
-        } else if (gsm_tchfs_decode_bits(soft, d)) {
+        switch (gsm_tch_decode(soft, &frame, blk)) {
+        case GSM_TCH_BLOCK_FACCH:
+            v->ul_facch++;
+            gsm_bts_gsmtap(n->bts, true, GSM_RELAY_TCH_TS, fn, GSMTAP_CHANNEL_TCH_F, blk, sizeof(blk));
+            vn_rx(n, blk);
+            break;
+        case GSM_TCH_BLOCK_SPEECH:
             v->ul_speech++;
-            vt_speech_up(n, d);
-        } else {
+            vt_speech_up(n, &frame);
+            break;
+        case GSM_TCH_BLOCK_BAD:
             v->ul_bad++;
+            break;
         }
     }
 }
 
 static void vt_start(GSMRelay *r) {
-    VTch *v = &r->tch;
-
-    memset(v, 0, sizeof(*v));
-    for (uint32_t k = 0; k < GSM_XCCH_CODED_BITS; k++) {
-        uint32_t bit = 2 * ((49 * k) % 57) + (k % 8) / 4;
-        v->pos[k] = (uint8_t) (bit < 57 ? bit : bit + 2);
-    }
+    memset(&r->tch, 0, sizeof(r->tch));
     vn_tch_start(&r->net);
 }
 

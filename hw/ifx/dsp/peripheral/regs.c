@@ -1,6 +1,31 @@
 #include "qemu/osdep.h"
 #include "regs.h"
 
+static const DebugRegField dsp_acs_ctrl_fields[] = {
+    { "ENABLE",     0x00000001, 0,  NULL,   0 },
+    { "DECISIONS",  0x00000002, 1,  NULL,   0 },
+};
+
+static const DebugReg dsp_acs_regs[] = {
+    { "CTRL",       0x0,    dsp_acs_ctrl_fields,    ARRAY_SIZE(dsp_acs_ctrl_fields) },
+    { "IN0",        0x1,    NULL,                   0 },
+    { "IN1",        0x2,    NULL,                   0 },
+    { "IN2",        0x3,    NULL,                   0 },
+    { "IN3",        0x4,    NULL,                   0 },
+    { "OUT2_INIT",  0x8,    NULL,                   0 },
+    { "OUT3_INIT",  0x9,    NULL,                   0 },
+    { "METRIC_B",   0xA,    NULL,                   0 },
+    { "PATH_A",     0xB,    NULL,                   0 },
+    { "PATH_B",     0xC,    NULL,                   0 },
+};
+
+const DebugRegs ifx_dsp_acs_debug_regs = {
+    .regs = dsp_acs_regs,
+    .count = ARRAY_SIZE(dsp_acs_regs),
+    .reg_size = 1,
+    .addr_digits = 4,
+};
+
 static const DebugRegField dsp_afev1_intptr_fields[] = {
     { "RXINTPTR",   0x0000003F, 0,  NULL,   0 },
     { "TXINTPTR",   0x00003F00, 8,  NULL,   0 },
@@ -202,6 +227,34 @@ const DebugRegs ifx_dsp_afev2_debug_regs = {
     .addr_digits = 4,
 };
 
+static const DebugRegField dsp_afev3_out_data_fields[] = {
+    { "VALUE",  0x0000FFFF, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_afev3_in_data_fields[] = {
+    { "VALUE",  0x0000FFFF, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_afev3_ctrl_fields[] = {
+    { "STOP",   0x00000001, 0,  NULL,   0 },
+    { "UNK1",   0x00000002, 1,  NULL,   0 },
+    { "UNK2",   0x00000004, 2,  NULL,   0 },
+    { "UNK3",   0x00000008, 3,  NULL,   0 },
+};
+
+static const DebugReg dsp_afev3_regs[] = {
+    { "OUT_DATA",   0x0,    dsp_afev3_out_data_fields,  ARRAY_SIZE(dsp_afev3_out_data_fields) },
+    { "IN_DATA",    0x1,    dsp_afev3_in_data_fields,   ARRAY_SIZE(dsp_afev3_in_data_fields) },
+    { "CTRL",       0x2,    dsp_afev3_ctrl_fields,      ARRAY_SIZE(dsp_afev3_ctrl_fields) },
+};
+
+const DebugRegs ifx_dsp_afev3_debug_regs = {
+    .regs = dsp_afev3_regs,
+    .count = ARRAY_SIZE(dsp_afev3_regs),
+    .reg_size = 1,
+    .addr_digits = 4,
+};
+
 static const DebugRegField dsp_baseband_ctrl_fields[] = {
     { "BB_STOP",    0x00000001, 0,  NULL,   0 },
     { "CORDICON",   0x00000002, 1,  NULL,   0 },
@@ -279,6 +332,80 @@ static const DebugReg dsp_baseband_regs[] = {
 const DebugRegs ifx_dsp_baseband_debug_regs = {
     .regs = dsp_baseband_regs,
     .count = ARRAY_SIZE(dsp_baseband_regs),
+    .reg_size = 1,
+    .addr_digits = 4,
+};
+
+static const DebugRegField dsp_basebandv2_ctrl_fields[] = {
+    { "RXON",   0x00000001, 0,  NULL,   0 },
+    { "EQON",   0x00000002, 1,  NULL,   0 },
+    { "FCON",   0x00000004, 2,  NULL,   0 },
+    { "MONON",  0x00000008, 3,  NULL,   0 },
+    { "SCON",   0x00000010, 4,  NULL,   0 },
+};
+
+static const DebugRegField dsp_basebandv2_wr_pointer_fields[] = {
+    { "VALUE",  0x00003FFF, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_basebandv2_eq_start_fields[] = {
+    { "VALUE",  0x00003FFF, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_basebandv2_eq_int_fields[] = {
+    { "VALUE",  0x00003FFF, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_basebandv2_eq_end_fields[] = {
+    { "VALUE",  0x00003FFF, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_basebandv2_fc_start_fields[] = {
+    { "VALUE",  0x00003FFF, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_basebandv2_fc_int_fields[] = {
+    { "VALUE",  0x00003FFF, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_basebandv2_fc_end_fields[] = {
+    { "VALUE",  0x00003FFF, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_basebandv2_mon_start_fields[] = {
+    { "VALUE",  0x00003FFF, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_basebandv2_mon_end_fields[] = {
+    { "VALUE",  0x00003FFF, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_basebandv2_sc_start_fields[] = {
+    { "VALUE",  0x00003FFF, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_basebandv2_sc_end_fields[] = {
+    { "VALUE",  0x00003FFF, 0,  NULL,   0 },
+};
+
+static const DebugReg dsp_basebandv2_regs[] = {
+    { "CTRL",       0x0,    dsp_basebandv2_ctrl_fields,         ARRAY_SIZE(dsp_basebandv2_ctrl_fields) },
+    { "WR_POINTER", 0x1,    dsp_basebandv2_wr_pointer_fields,   ARRAY_SIZE(dsp_basebandv2_wr_pointer_fields) },
+    { "EQ_START",   0x2,    dsp_basebandv2_eq_start_fields,     ARRAY_SIZE(dsp_basebandv2_eq_start_fields) },
+    { "EQ_INT",     0x3,    dsp_basebandv2_eq_int_fields,       ARRAY_SIZE(dsp_basebandv2_eq_int_fields) },
+    { "EQ_END",     0x4,    dsp_basebandv2_eq_end_fields,       ARRAY_SIZE(dsp_basebandv2_eq_end_fields) },
+    { "FC_START",   0x5,    dsp_basebandv2_fc_start_fields,     ARRAY_SIZE(dsp_basebandv2_fc_start_fields) },
+    { "FC_INT",     0x6,    dsp_basebandv2_fc_int_fields,       ARRAY_SIZE(dsp_basebandv2_fc_int_fields) },
+    { "FC_END",     0x7,    dsp_basebandv2_fc_end_fields,       ARRAY_SIZE(dsp_basebandv2_fc_end_fields) },
+    { "MON_START",  0x8,    dsp_basebandv2_mon_start_fields,    ARRAY_SIZE(dsp_basebandv2_mon_start_fields) },
+    { "MON_END",    0x9,    dsp_basebandv2_mon_end_fields,      ARRAY_SIZE(dsp_basebandv2_mon_end_fields) },
+    { "SC_START",   0xA,    dsp_basebandv2_sc_start_fields,     ARRAY_SIZE(dsp_basebandv2_sc_start_fields) },
+    { "SC_END",     0xB,    dsp_basebandv2_sc_end_fields,       ARRAY_SIZE(dsp_basebandv2_sc_end_fields) },
+};
+
+const DebugRegs ifx_dsp_basebandv2_debug_regs = {
+    .regs = dsp_basebandv2_regs,
+    .count = ARRAY_SIZE(dsp_basebandv2_regs),
     .reg_size = 1,
     .addr_digits = 4,
 };
@@ -492,6 +619,57 @@ const DebugRegs ifx_dsp_cipher_debug_regs = {
     .addr_digits = 4,
 };
 
+static const DebugRegField dsp_cipherv2_cstat_fields[] = {
+    { "CACT",   0x00000001, 0,  NULL,   0 },
+    { "A52",    0x00000002, 1,  NULL,   0 },
+};
+
+static const DebugRegField dsp_cipherv2_key0_fields[] = {
+    { "VALUE",  0x0000FFFF, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_cipherv2_key1_fields[] = {
+    { "VALUE",  0x0000FFFF, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_cipherv2_key2_fields[] = {
+    { "VALUE",  0x0000FFFF, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_cipherv2_key3_fields[] = {
+    { "VALUE",  0x0000FFFF, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_cipherv2_tmod26_fields[] = {
+    { "T26N",   0x0000001F, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_cipherv2_tmod51_fields[] = {
+    { "T51N",   0x0000003F, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_cipherv2_sfnum_fields[] = {
+    { "SFN",    0x000007FF, 0,  NULL,   0 },
+};
+
+static const DebugReg dsp_cipherv2_regs[] = {
+    { "CSTAT",  0x0,    dsp_cipherv2_cstat_fields,  ARRAY_SIZE(dsp_cipherv2_cstat_fields) },
+    { "KEY0",   0x1,    dsp_cipherv2_key0_fields,   ARRAY_SIZE(dsp_cipherv2_key0_fields) },
+    { "KEY1",   0x2,    dsp_cipherv2_key1_fields,   ARRAY_SIZE(dsp_cipherv2_key1_fields) },
+    { "KEY2",   0x3,    dsp_cipherv2_key2_fields,   ARRAY_SIZE(dsp_cipherv2_key2_fields) },
+    { "KEY3",   0x4,    dsp_cipherv2_key3_fields,   ARRAY_SIZE(dsp_cipherv2_key3_fields) },
+    { "TMOD26", 0x5,    dsp_cipherv2_tmod26_fields, ARRAY_SIZE(dsp_cipherv2_tmod26_fields) },
+    { "TMOD51", 0x6,    dsp_cipherv2_tmod51_fields, ARRAY_SIZE(dsp_cipherv2_tmod51_fields) },
+    { "SFNUM",  0x7,    dsp_cipherv2_sfnum_fields,  ARRAY_SIZE(dsp_cipherv2_sfnum_fields) },
+};
+
+const DebugRegs ifx_dsp_cipherv2_debug_regs = {
+    .regs = dsp_cipherv2_regs,
+    .count = ARRAY_SIZE(dsp_cipherv2_regs),
+    .reg_size = 1,
+    .addr_digits = 4,
+};
+
 static const DebugRegField dsp_dspv1_id_fields[] = {
     { "DSPID",  0x0000FFFF, 0,  NULL,   0 },
 };
@@ -578,6 +756,27 @@ static const DebugReg dsp_dspv2_regs[] = {
 const DebugRegs ifx_dsp_dspv2_debug_regs = {
     .regs = dsp_dspv2_regs,
     .count = ARRAY_SIZE(dsp_dspv2_regs),
+    .reg_size = 1,
+    .addr_digits = 4,
+};
+
+static const DebugRegField dsp_dspv3_ctrl_fields[] = {
+    { "DSPDIS", 0x00000001, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_dspv3_id_fields[] = {
+    { "DSPID",  0x0000FFFF, 0,  NULL,   0 },
+};
+
+static const DebugReg dsp_dspv3_regs[] = {
+    { "DEBUG",  0x0,    NULL,                   0 },
+    { "CTRL",   0x1,    dsp_dspv3_ctrl_fields,  ARRAY_SIZE(dsp_dspv3_ctrl_fields) },
+    { "ID",     0x2,    dsp_dspv3_id_fields,    ARRAY_SIZE(dsp_dspv3_id_fields) },
+};
+
+const DebugRegs ifx_dsp_dspv3_debug_regs = {
+    .regs = dsp_dspv3_regs,
+    .count = ARRAY_SIZE(dsp_dspv3_regs),
     .reg_size = 1,
     .addr_digits = 4,
 };
@@ -872,6 +1071,51 @@ static const DebugReg dsp_i2s_tx_regs[] = {
 const DebugRegs ifx_dsp_i2s_tx_debug_regs = {
     .regs = dsp_i2s_tx_regs,
     .count = ARRAY_SIZE(dsp_i2s_tx_regs),
+    .reg_size = 1,
+    .addr_digits = 4,
+};
+
+static const DebugRegField dsp_i2s_txv2_data0_fields[] = {
+    { "WRADDR", 0x0000001F, 0,  NULL,   0 },
+    { "RDADDR", 0x000003E0, 5,  NULL,   0 },
+};
+
+static const DebugRegField dsp_i2s_txv2_data1_fields[] = {
+    { "WRADDR", 0x0000001F, 0,  NULL,   0 },
+    { "RDADDR", 0x000003E0, 5,  NULL,   0 },
+};
+
+static const DebugRegValue dsp_i2s_txv2_ctrl_fields_period_values[] = {
+    { "CLOCKS_2368",    0x00000000 },
+    { "CLOCKS_2176",    0x00000004 },
+    { "CLOCKS_3264",    0x00000008 },
+};
+
+static const DebugRegValue dsp_i2s_txv2_ctrl_fields_div_values[] = {
+    { "DIV1",   0x00000000 },
+    { "DIV2",   0x00000010 },
+    { "DIV4",   0x00000020 },
+};
+
+static const DebugRegField dsp_i2s_txv2_ctrl_fields[] = {
+    { "I2SON",          0x00000001, 0,  NULL,                                   0 },
+    { "I2STXSTART",     0x00000002, 1,  NULL,                                   0 },
+    { "PERIOD",         0x0000000C, 2,  dsp_i2s_txv2_ctrl_fields_period_values, ARRAY_SIZE(dsp_i2s_txv2_ctrl_fields_period_values) },
+    { "DIV",            0x00000030, 4,  dsp_i2s_txv2_ctrl_fields_div_values,    ARRAY_SIZE(dsp_i2s_txv2_ctrl_fields_div_values) },
+    { "LEFT_ALIGNED",   0x00000040, 6,  NULL,                                   0 },
+    { "UNK7",           0x00000080, 7,  NULL,                                   0 },
+    { "INTLEVEL",       0x00000F00, 8,  NULL,                                   0 },
+};
+
+static const DebugReg dsp_i2s_txv2_regs[] = {
+    { "DATA0",  0x0,    dsp_i2s_txv2_data0_fields,  ARRAY_SIZE(dsp_i2s_txv2_data0_fields) },
+    { "DATA1",  0x1,    dsp_i2s_txv2_data1_fields,  ARRAY_SIZE(dsp_i2s_txv2_data1_fields) },
+    { "CTRL",   0x2,    dsp_i2s_txv2_ctrl_fields,   ARRAY_SIZE(dsp_i2s_txv2_ctrl_fields) },
+};
+
+const DebugRegs ifx_dsp_i2s_txv2_debug_regs = {
+    .regs = dsp_i2s_txv2_regs,
+    .count = ARRAY_SIZE(dsp_i2s_txv2_regs),
     .reg_size = 1,
     .addr_digits = 4,
 };
@@ -1187,6 +1431,191 @@ const DebugRegs ifx_dsp_interrupt_debug_regs = {
     .addr_digits = 4,
 };
 
+static const DebugRegField dsp_interruptv2_fint0_fields[] = {
+    { "MCU0",       0x00000001, 0,  NULL,   0 },
+    { "MCU1",       0x00000002, 1,  NULL,   0 },
+    { "MCU2",       0x00000004, 2,  NULL,   0 },
+    { "TXSTART",    0x00000020, 5,  NULL,   0 },
+    { "EQSTART",    0x00000040, 6,  NULL,   0 },
+    { "FCSTART",    0x00000080, 7,  NULL,   0 },
+    { "MONSTART",   0x00000100, 8,  NULL,   0 },
+    { "SCSTART",    0x00000200, 9,  NULL,   0 },
+    { "TXSTOP",     0x00000400, 10, NULL,   0 },
+    { "EQSTOP",     0x00000800, 11, NULL,   0 },
+    { "FCSTOP",     0x00001000, 12, NULL,   0 },
+    { "I2STX",      0x00004000, 14, NULL,   0 },
+};
+
+static const DebugRegField dsp_interruptv2_eint0_fields[] = {
+    { "MCU0",       0x00000001, 0,  NULL,   0 },
+    { "MCU1",       0x00000002, 1,  NULL,   0 },
+    { "MCU2",       0x00000004, 2,  NULL,   0 },
+    { "TXSTART",    0x00000020, 5,  NULL,   0 },
+    { "EQSTART",    0x00000040, 6,  NULL,   0 },
+    { "FCSTART",    0x00000080, 7,  NULL,   0 },
+    { "MONSTART",   0x00000100, 8,  NULL,   0 },
+    { "SCSTART",    0x00000200, 9,  NULL,   0 },
+    { "TXSTOP",     0x00000400, 10, NULL,   0 },
+    { "EQSTOP",     0x00000800, 11, NULL,   0 },
+    { "FCSTOP",     0x00001000, 12, NULL,   0 },
+    { "I2STX",      0x00004000, 14, NULL,   0 },
+};
+
+static const DebugRegField dsp_interruptv2_rint0_fields[] = {
+    { "MCU0",       0x00000001, 0,  NULL,   0 },
+    { "MCU1",       0x00000002, 1,  NULL,   0 },
+    { "MCU2",       0x00000004, 2,  NULL,   0 },
+    { "TXSTART",    0x00000020, 5,  NULL,   0 },
+    { "EQSTART",    0x00000040, 6,  NULL,   0 },
+    { "FCSTART",    0x00000080, 7,  NULL,   0 },
+    { "MONSTART",   0x00000100, 8,  NULL,   0 },
+    { "SCSTART",    0x00000200, 9,  NULL,   0 },
+    { "TXSTOP",     0x00000400, 10, NULL,   0 },
+    { "EQSTOP",     0x00000800, 11, NULL,   0 },
+    { "FCSTOP",     0x00001000, 12, NULL,   0 },
+    { "I2STX",      0x00004000, 14, NULL,   0 },
+};
+
+static const DebugRegField dsp_interruptv2_sint0_fields[] = {
+    { "MCU0",       0x00000001, 0,  NULL,   0 },
+    { "MCU1",       0x00000002, 1,  NULL,   0 },
+    { "MCU2",       0x00000004, 2,  NULL,   0 },
+    { "TXSTART",    0x00000020, 5,  NULL,   0 },
+    { "EQSTART",    0x00000040, 6,  NULL,   0 },
+    { "FCSTART",    0x00000080, 7,  NULL,   0 },
+    { "MONSTART",   0x00000100, 8,  NULL,   0 },
+    { "SCSTART",    0x00000200, 9,  NULL,   0 },
+    { "TXSTOP",     0x00000400, 10, NULL,   0 },
+    { "EQSTOP",     0x00000800, 11, NULL,   0 },
+    { "FCSTOP",     0x00001000, 12, NULL,   0 },
+    { "I2STX",      0x00004000, 14, NULL,   0 },
+};
+
+static const DebugRegField dsp_interruptv2_fint1_fields[] = {
+    { "MCU3",   0x00000001, 0,  NULL,   0 },
+    { "AFE",    0x00000002, 1,  NULL,   0 },
+    { "CIPH",   0x00000004, 2,  NULL,   0 },
+    { "MODU",   0x00000008, 3,  NULL,   0 },
+    { "TPU14",  0x00000010, 4,  NULL,   0 },
+    { "TMR10",  0x00000020, 5,  NULL,   0 },
+    { "TMR11",  0x00000040, 6,  NULL,   0 },
+    { "TMR2",   0x00000080, 7,  NULL,   0 },
+    { "TPU15",  0x00000200, 9,  NULL,   0 },
+};
+
+static const DebugRegField dsp_interruptv2_eint1_fields[] = {
+    { "MCU3",   0x00000001, 0,  NULL,   0 },
+    { "AFE",    0x00000002, 1,  NULL,   0 },
+    { "CIPH",   0x00000004, 2,  NULL,   0 },
+    { "MODU",   0x00000008, 3,  NULL,   0 },
+    { "TPU14",  0x00000010, 4,  NULL,   0 },
+    { "TMR10",  0x00000020, 5,  NULL,   0 },
+    { "TMR11",  0x00000040, 6,  NULL,   0 },
+    { "TMR2",   0x00000080, 7,  NULL,   0 },
+    { "TPU15",  0x00000200, 9,  NULL,   0 },
+};
+
+static const DebugRegField dsp_interruptv2_rint1_fields[] = {
+    { "MCU3",   0x00000001, 0,  NULL,   0 },
+    { "AFE",    0x00000002, 1,  NULL,   0 },
+    { "CIPH",   0x00000004, 2,  NULL,   0 },
+    { "MODU",   0x00000008, 3,  NULL,   0 },
+    { "TPU14",  0x00000010, 4,  NULL,   0 },
+    { "TMR10",  0x00000020, 5,  NULL,   0 },
+    { "TMR11",  0x00000040, 6,  NULL,   0 },
+    { "TMR2",   0x00000080, 7,  NULL,   0 },
+    { "TPU15",  0x00000200, 9,  NULL,   0 },
+};
+
+static const DebugRegField dsp_interruptv2_sint1_fields[] = {
+    { "MCU3",   0x00000001, 0,  NULL,   0 },
+    { "AFE",    0x00000002, 1,  NULL,   0 },
+    { "CIPH",   0x00000004, 2,  NULL,   0 },
+    { "MODU",   0x00000008, 3,  NULL,   0 },
+    { "TPU14",  0x00000010, 4,  NULL,   0 },
+    { "TMR10",  0x00000020, 5,  NULL,   0 },
+    { "TMR11",  0x00000040, 6,  NULL,   0 },
+    { "TMR2",   0x00000080, 7,  NULL,   0 },
+    { "TPU15",  0x00000200, 9,  NULL,   0 },
+};
+
+static const DebugRegField dsp_interruptv2_fint2_fields[] = {
+    { "EQPOS",      0x00000001, 0,  NULL,   0 },
+    { "FCPOS",      0x00000002, 1,  NULL,   0 },
+    { "SCFULL",     0x00000008, 3,  NULL,   0 },
+    { "EQDONE",     0x00000010, 4,  NULL,   0 },
+    { "FCDONE",     0x00000020, 5,  NULL,   0 },
+    { "ASC0A",      0x00000040, 6,  NULL,   0 },
+    { "ASC0B",      0x00000200, 9,  NULL,   0 },
+    { "MONDONE",    0x00002000, 13, NULL,   0 },
+    { "MON2DONE",   0x00004000, 14, NULL,   0 },
+};
+
+static const DebugRegField dsp_interruptv2_eint2_fields[] = {
+    { "EQPOS",      0x00000001, 0,  NULL,   0 },
+    { "FCPOS",      0x00000002, 1,  NULL,   0 },
+    { "SCFULL",     0x00000008, 3,  NULL,   0 },
+    { "EQDONE",     0x00000010, 4,  NULL,   0 },
+    { "FCDONE",     0x00000020, 5,  NULL,   0 },
+    { "ASC0A",      0x00000040, 6,  NULL,   0 },
+    { "ASC0B",      0x00000200, 9,  NULL,   0 },
+    { "MONDONE",    0x00002000, 13, NULL,   0 },
+    { "MON2DONE",   0x00004000, 14, NULL,   0 },
+};
+
+static const DebugRegField dsp_interruptv2_rint2_fields[] = {
+    { "EQPOS",      0x00000001, 0,  NULL,   0 },
+    { "FCPOS",      0x00000002, 1,  NULL,   0 },
+    { "SCFULL",     0x00000008, 3,  NULL,   0 },
+    { "EQDONE",     0x00000010, 4,  NULL,   0 },
+    { "FCDONE",     0x00000020, 5,  NULL,   0 },
+    { "ASC0A",      0x00000040, 6,  NULL,   0 },
+    { "ASC0B",      0x00000200, 9,  NULL,   0 },
+    { "MONDONE",    0x00002000, 13, NULL,   0 },
+    { "MON2DONE",   0x00004000, 14, NULL,   0 },
+};
+
+static const DebugRegField dsp_interruptv2_sint2_fields[] = {
+    { "EQPOS",      0x00000001, 0,  NULL,   0 },
+    { "FCPOS",      0x00000002, 1,  NULL,   0 },
+    { "SCFULL",     0x00000008, 3,  NULL,   0 },
+    { "EQDONE",     0x00000010, 4,  NULL,   0 },
+    { "FCDONE",     0x00000020, 5,  NULL,   0 },
+    { "ASC0A",      0x00000040, 6,  NULL,   0 },
+    { "ASC0B",      0x00000200, 9,  NULL,   0 },
+    { "MONDONE",    0x00002000, 13, NULL,   0 },
+    { "MON2DONE",   0x00004000, 14, NULL,   0 },
+};
+
+static const DebugRegField dsp_interruptv2_tomcu_fields[] = {
+    { "TOMCU0", 0x00000001, 0,  NULL,   0 },
+    { "TOMCU1", 0x00000002, 1,  NULL,   0 },
+    { "TOMCU2", 0x00000004, 2,  NULL,   0 },
+};
+
+static const DebugReg dsp_interruptv2_regs[] = {
+    { "FINT0",  0x0,    dsp_interruptv2_fint0_fields,   ARRAY_SIZE(dsp_interruptv2_fint0_fields) },
+    { "EINT0",  0x1,    dsp_interruptv2_eint0_fields,   ARRAY_SIZE(dsp_interruptv2_eint0_fields) },
+    { "RINT0",  0x2,    dsp_interruptv2_rint0_fields,   ARRAY_SIZE(dsp_interruptv2_rint0_fields) },
+    { "SINT0",  0x3,    dsp_interruptv2_sint0_fields,   ARRAY_SIZE(dsp_interruptv2_sint0_fields) },
+    { "FINT1",  0x4,    dsp_interruptv2_fint1_fields,   ARRAY_SIZE(dsp_interruptv2_fint1_fields) },
+    { "EINT1",  0x5,    dsp_interruptv2_eint1_fields,   ARRAY_SIZE(dsp_interruptv2_eint1_fields) },
+    { "RINT1",  0x6,    dsp_interruptv2_rint1_fields,   ARRAY_SIZE(dsp_interruptv2_rint1_fields) },
+    { "SINT1",  0x7,    dsp_interruptv2_sint1_fields,   ARRAY_SIZE(dsp_interruptv2_sint1_fields) },
+    { "FINT2",  0x8,    dsp_interruptv2_fint2_fields,   ARRAY_SIZE(dsp_interruptv2_fint2_fields) },
+    { "EINT2",  0x9,    dsp_interruptv2_eint2_fields,   ARRAY_SIZE(dsp_interruptv2_eint2_fields) },
+    { "RINT2",  0xA,    dsp_interruptv2_rint2_fields,   ARRAY_SIZE(dsp_interruptv2_rint2_fields) },
+    { "SINT2",  0xB,    dsp_interruptv2_sint2_fields,   ARRAY_SIZE(dsp_interruptv2_sint2_fields) },
+    { "TOMCU",  0xC,    dsp_interruptv2_tomcu_fields,   ARRAY_SIZE(dsp_interruptv2_tomcu_fields) },
+};
+
+const DebugRegs ifx_dsp_interruptv2_debug_regs = {
+    .regs = dsp_interruptv2_regs,
+    .count = ARRAY_SIZE(dsp_interruptv2_regs),
+    .reg_size = 1,
+    .addr_digits = 4,
+};
+
 static const DebugRegField dsp_mcs_cfsta_fields[] = {
     { "CF0",    0x00000001, 0,  NULL,   0 },
     { "CF1",    0x00000002, 1,  NULL,   0 },
@@ -1370,6 +1799,57 @@ const DebugRegs ifx_dsp_modulator_debug_regs = {
     .addr_digits = 4,
 };
 
+static const DebugRegField dsp_modulatorv2_ctrl_fields[] = {
+    { "IQSWAP", 0x00000001, 0,  NULL,   0 },
+    { "MSWACT", 0x00000100, 8,  NULL,   0 },
+};
+
+static const DebugRegField dsp_modulatorv2_stat_fields[] = {
+    { "MSTAT",  0x00000001, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_modulatorv2_int_addr_fields[] = {
+    { "MINT_ADDR",  0x000001FF, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_modulatorv2_oci_fields[] = {
+    { "VALUE",  0x000007FF, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_modulatorv2_ocq_fields[] = {
+    { "VALUE",  0x000007FF, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_modulatorv2_aci_fields[] = {
+    { "VALUE",  0x0000007F, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_modulatorv2_acq_fields[] = {
+    { "VALUE",  0x0000007F, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_modulatorv2_fc_fields[] = {
+    { "VALUE",  0x00000FFF, 0,  NULL,   0 },
+};
+
+static const DebugReg dsp_modulatorv2_regs[] = {
+    { "CTRL",       0x0,    dsp_modulatorv2_ctrl_fields,        ARRAY_SIZE(dsp_modulatorv2_ctrl_fields) },
+    { "STAT",       0x1,    dsp_modulatorv2_stat_fields,        ARRAY_SIZE(dsp_modulatorv2_stat_fields) },
+    { "INT_ADDR",   0x2,    dsp_modulatorv2_int_addr_fields,    ARRAY_SIZE(dsp_modulatorv2_int_addr_fields) },
+    { "OCI",        0x3,    dsp_modulatorv2_oci_fields,         ARRAY_SIZE(dsp_modulatorv2_oci_fields) },
+    { "OCQ",        0x4,    dsp_modulatorv2_ocq_fields,         ARRAY_SIZE(dsp_modulatorv2_ocq_fields) },
+    { "ACI",        0x5,    dsp_modulatorv2_aci_fields,         ARRAY_SIZE(dsp_modulatorv2_aci_fields) },
+    { "ACQ",        0x6,    dsp_modulatorv2_acq_fields,         ARRAY_SIZE(dsp_modulatorv2_acq_fields) },
+    { "FC",         0x7,    dsp_modulatorv2_fc_fields,          ARRAY_SIZE(dsp_modulatorv2_fc_fields) },
+};
+
+const DebugRegs ifx_dsp_modulatorv2_debug_regs = {
+    .regs = dsp_modulatorv2_regs,
+    .count = ARRAY_SIZE(dsp_modulatorv2_regs),
+    .reg_size = 1,
+    .addr_digits = 4,
+};
+
 static const DebugRegField dsp_ssc_con_fields[] = {
     { "BC",     0x0000000F, 0,  NULL,   0 },
     { "BM",     0x0000000F, 0,  NULL,   0 },
@@ -1510,6 +1990,48 @@ static const DebugReg dsp_timer2_regs[] = {
 const DebugRegs ifx_dsp_timer2_debug_regs = {
     .regs = dsp_timer2_regs,
     .count = ARRAY_SIZE(dsp_timer2_regs),
+    .reg_size = 1,
+    .addr_digits = 4,
+};
+
+static const DebugRegValue dsp_xbiu_ctrl_fields_instr_values[] = {
+    { "BYTE_WRITE", 0x00000002 },
+    { "WORD_WRITE", 0x00000004 },
+    { "WORD_READ",  0x00000006 },
+};
+
+static const DebugRegField dsp_xbiu_ctrl_fields[] = {
+    { "RQACK",  0x00000001, 0,  NULL,                               0 },
+    { "INSTR",  0x00000006, 1,  dsp_xbiu_ctrl_fields_instr_values,  ARRAY_SIZE(dsp_xbiu_ctrl_fields_instr_values) },
+};
+
+static const DebugRegField dsp_xbiu_sd_addrl_fields[] = {
+    { "ADDR",   0x0000FFFF, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_xbiu_sd_addrh_fields[] = {
+    { "ADDR",   0x000000FF, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_xbiu_data_r_fields[] = {
+    { "DATA",   0x0000FFFF, 0,  NULL,   0 },
+};
+
+static const DebugRegField dsp_xbiu_data_w_fields[] = {
+    { "DATA",   0x0000FFFF, 0,  NULL,   0 },
+};
+
+static const DebugReg dsp_xbiu_regs[] = {
+    { "CTRL",       0x0,    dsp_xbiu_ctrl_fields,       ARRAY_SIZE(dsp_xbiu_ctrl_fields) },
+    { "SD_ADDRL",   0x1,    dsp_xbiu_sd_addrl_fields,   ARRAY_SIZE(dsp_xbiu_sd_addrl_fields) },
+    { "SD_ADDRH",   0x2,    dsp_xbiu_sd_addrh_fields,   ARRAY_SIZE(dsp_xbiu_sd_addrh_fields) },
+    { "DATA_R",     0x3,    dsp_xbiu_data_r_fields,     ARRAY_SIZE(dsp_xbiu_data_r_fields) },
+    { "DATA_W",     0x3,    dsp_xbiu_data_w_fields,     ARRAY_SIZE(dsp_xbiu_data_w_fields) },
+};
+
+const DebugRegs ifx_dsp_xbiu_debug_regs = {
+    .regs = dsp_xbiu_regs,
+    .count = ARRAY_SIZE(dsp_xbiu_regs),
     .reg_size = 1,
     .addr_digits = 4,
 };

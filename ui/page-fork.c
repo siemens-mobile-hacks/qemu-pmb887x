@@ -33,7 +33,7 @@
  * counted it, reads or rewrites the file, and inserts it again by path.
  * Each runs as a bottom half under the BQL: the card leaves the sd-slot
  * (through the card assist when the page made one, which tells the
- * firmware: PMB887X-WEB FEATURE, hw/arm/pmb887x/card-assist.c), then the
+ * firmware: PMB887X-WEB FEATURE, hw/board/generic-board/card-assist.c), then the
  * drive "sd0" is closed; an insert opens the new image, then puts the card
  * back.
  */

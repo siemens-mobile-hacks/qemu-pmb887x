@@ -163,10 +163,9 @@ static void w64_sleb64(TCGContext *s, int64_t v)
 
 /* Branch hints of the TB being translated; reset at every
  * tcg_out_tb_start, so an aborted attempt leaks nothing into the batch
- * (w64_batch_member copies them at finalize).  Process-wide like the
- * batch and the recorder: one thread translates (wasm64.c). */
-static struct w64_hint *HINT;
-static uint32_t n_hint, cap_hint;
+ * (w64_batch_member copies them at finalize). */
+static __thread struct w64_hint *HINT;
+static __thread uint32_t n_hint, cap_hint;
 
 static void w64_hint_rec(TCGContext *s, bool likely, bool pcc_call)
 {
@@ -521,12 +520,11 @@ static void w64_emit_loop_head(TCGContext *s)
 /* depends on this being complete.                                     */
 /* ------------------------------------------------------------------ */
 
-/* process-wide: one thread translates (wasm64.c, the batch) */
 #define W64_IREC_MAX   (1 << 14)        /* words; a TB overflowing is bad */
 #define W64_IREC_LBL   512
 #define W64_IREC_FIX   1024
 
-static struct {
+static __thread struct {
     uint32_t code[W64_IREC_MAX];
     uint32_t n;
     bool bad;
@@ -2555,6 +2553,38 @@ static const TCGOutOpUnary outop_extrh_i64_i32 = {
     .out_rr = tgen_extrh_i64_i32,
 };
 
+static const TCGOutOpLea outop_lea = {
+    .base.static_constraint = C_NotImplemented,
+};
+
+static const TCGOutOpUnary outop_revbit8 = {
+    .base.static_constraint = C_NotImplemented,
+};
+
+static const TCGOutOpBswap outop_revbit32 = {
+    .base.static_constraint = C_NotImplemented,
+};
+
+static const TCGOutOpUnary outop_revbit64 = {
+    .base.static_constraint = C_NotImplemented,
+};
+
+static const TCGOutOpBinary outop_smax = {
+    .base.static_constraint = C_NotImplemented,
+};
+
+static const TCGOutOpBinary outop_smin = {
+    .base.static_constraint = C_NotImplemented,
+};
+
+static const TCGOutOpBinary outop_umax = {
+    .base.static_constraint = C_NotImplemented,
+};
+
+static const TCGOutOpBinary outop_umin = {
+    .base.static_constraint = C_NotImplemented,
+};
+
 static const TCGOutOpBinary outop_addco = {
     .base.static_constraint = C_NotImplemented,
 };
@@ -2627,7 +2657,11 @@ static void tcg_out_tb_start(TCGContext *s)
     /* descriptor */
     stl_p(s->code_buf + W64_DESC_FIDX, 0);
     stl_p(s->code_buf + W64_DESC_BATCH, 0);
-    stl_p(s->code_buf + W64_DESC_ICOUNT, s->gen_tb->icount);
+    /* Page telemetry and lockstep count only the phone CPU. The
+     * independent device workers must never update that counter. */
+    unsigned icount = s->tb_env && cpu_is_in_device(env_cpu((CPUArchState *)s->tb_env))
+                      ? 0 : s->gen_tb->icount;
+    stl_p(s->code_buf + W64_DESC_ICOUNT, icount);
     tidx = w64_alloc_tidx();
     stl_p(s->code_buf + W64_DESC_TIDX, tidx);
 
@@ -2646,18 +2680,16 @@ static void tcg_out_tb_start(TCGContext *s)
     w64_uleb32_p5(s, 0);                    /* i64: frame (patched) */
     w64_u8(s, 0x7e);
 
-    /*
-     * prologue: wasm_guest_insns += tb->icount, a plain read-modify-write
-     * because only this vCPU thread writes it
-     */
-    w64_const_addr(s, (uintptr_t)&wasm_guest_insns);
-    w64_u8(s, 0x29);  w64_memarg(s, 3, 0);            /* i64.load */
-    w64_const_i64(s, s->gen_tb->icount);
-    w64_u8(s, 0x7c);                                  /* i64.add */
-    w64_local_set(s, W64_L_SCR0);
-    w64_const_addr(s, (uintptr_t)&wasm_guest_insns);
-    w64_local_get(s, W64_L_SCR0);
-    w64_u8(s, 0x37);  w64_memarg(s, 3, 0);            /* i64.store */
+    if (icount) {
+        w64_const_addr(s, (uintptr_t)&wasm_guest_insns);
+        w64_u8(s, 0x29);  w64_memarg(s, 3, 0);            /* i64.load */
+        w64_const_i64(s, icount);
+        w64_u8(s, 0x7c);                                  /* i64.add */
+        w64_local_set(s, W64_L_SCR0);
+        w64_const_addr(s, (uintptr_t)&wasm_guest_insns);
+        w64_local_get(s, W64_L_SCR0);
+        w64_u8(s, 0x37);  w64_memarg(s, 3, 0);            /* i64.store */
+    }
 
     w64_emit_loop_head(s);
 }

@@ -81,6 +81,23 @@ bool xtensa_debug_check_breakpoint(CPUState *cs)
     return false;
 }
 
+vaddr xtensa_adjust_watchpoint_address(CPUState *cs, vaddr addr, int len)
+{
+    cpu_env(cs)->access_address = addr;
+    return addr;
+}
+
+bool xtensa_debug_check_watchpoint(CPUState *cs, CPUWatchpoint *wp)
+{
+    CPUXtensaState *env = cpu_env(cs);
+
+    if (xtensa_get_cintlevel(env) >= env->config->debug_level) {
+        return false;
+    }
+    return !env->config->dbreak_matches_access_start ||
+        env->access_address >= wp->vaddr;
+}
+
 static void set_dbreak(CPUXtensaState *env, unsigned i, uint32_t dbreaka,
         uint32_t dbreakc)
 {

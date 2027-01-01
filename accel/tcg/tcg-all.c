@@ -29,6 +29,7 @@
 #include "exec/icount.h"
 #include "tcg/startup.h"
 #include "qapi/error.h"
+#include "qapi/qapi-builtin-type-infos.h"
 #include "qemu/error-report.h"
 #include "qemu/accel.h"
 #include "qemu/atomic.h"
@@ -60,11 +61,11 @@ struct TCGState {
     int splitwx_enabled;
     unsigned long tb_size;
     bool vcpu_timers;
+    uint32_t vcpu_timers_bank;
+    uint32_t vcpu_timers_idle_lead;
 };
 typedef struct TCGState TCGState;
 
-/* vcpu-timers-bank (s) and vcpu-timers-idle-lead (us) */
-static uint32_t tcg_vcpu_timers_bank, tcg_vcpu_timers_idle_lead;
 /* PMB887X-WEB FEATURE (deterministic clock) */
 static bool tcg_vcpu_timers_deterministic;
 
@@ -161,8 +162,8 @@ static int tcg_init_machine(AccelState *as, MachineState *ms)
             return -EINVAL;
         }
         qemu_virtual_timers_on_vcpu = true;
-        cpu_clock_set_bank(tcg_vcpu_timers_bank * NANOSECONDS_PER_SECOND);
-        cpu_clock_set_idle_lead(tcg_vcpu_timers_idle_lead * SCALE_US);
+        cpu_clock_set_bank(s->vcpu_timers_bank * NANOSECONDS_PER_SECOND);
+        cpu_clock_set_idle_lead(s->vcpu_timers_idle_lead * SCALE_US);
         if (tcg_vcpu_timers_deterministic) {
             cpu_clock_set_deterministic();
             tcg_memory_timing_fetch_off();
@@ -178,7 +179,7 @@ static int tcg_init_machine(AccelState *as, MachineState *ms)
     }
 
     qemu_add_vm_change_state_handler(tcg_vm_change_state, NULL);
-    max_threads += MACHINE_GET_CLASS(ms)->tcg_auxiliary_threads;
+    max_threads += MACHINE_GET_CLASS(ms)->tcg_device_cpus;
 #endif
 
     tcg_allowed = true;
@@ -337,9 +338,9 @@ static void tcg_accel_class_init(ObjectClass *oc, const void *data)
                                   tcg_get_thread,
                                   tcg_set_thread);
 
-    object_class_property_add(oc, "tb-size", "int",
-        tcg_get_tb_size, tcg_set_tb_size,
-        NULL, NULL);
+    object_class_property_add(oc, "tb-size", "uint32", &uint32_type_info,
+                              tcg_get_tb_size, tcg_set_tb_size,
+                              NULL, NULL);
     object_class_property_set_description(oc, "tb-size",
         "TCG translation block cache size");
 
@@ -363,13 +364,13 @@ static void tcg_accel_class_init(ObjectClass *oc, const void *data)
         "loop");
 
     object_class_property_add_uint32_ptr(oc, "vcpu-timers-bank",
-        &tcg_vcpu_timers_bank, OBJ_PROP_FLAG_READWRITE);
+        offsetof(TCGState, vcpu_timers_bank), OBJ_PROP_FLAG_READWRITE);
     object_class_property_set_description(oc, "vcpu-timers-bank",
         "With vcpu-timers: for this many seconds of guest time, catch up "
         "on time lost to a slow host instead of dropping it");
 
     object_class_property_add_uint32_ptr(oc, "vcpu-timers-idle-lead",
-        &tcg_vcpu_timers_idle_lead, OBJ_PROP_FLAG_READWRITE);
+        offsetof(TCGState, vcpu_timers_idle_lead), OBJ_PROP_FLAG_READWRITE);
     object_class_property_set_description(oc, "vcpu-timers-idle-lead",
         "With vcpu-timers: while the guest waits for an interrupt, run its "
         "timers up to this many microseconds ahead of real time and sleep "

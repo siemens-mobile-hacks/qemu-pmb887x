@@ -204,6 +204,29 @@ static void test_rerun_order(void)
     assert_events("aaabaa", (int64_t[]) { 100, 110, 120, 125, 130, 140 });
 }
 
+/* An exact timer and its reruns see their own expiry though the vCPU overshot, an eager one does not */
+static void test_exact(void)
+{
+    TestTimer a, b;
+
+    test_reset();
+    test_timer_init(&a, 'a');
+    test_timer_init(&b, 'b');
+    timer_init_full(&a.timer, NULL, QEMU_CLOCK_VIRTUAL, SCALE_NS,
+                    QEMU_TIMER_ATTR_EXACT, test_timer_cb, &a);
+    a.arms[0] = (TestArm) { &a, 110 };
+    timer_mod_ns(&a.timer, 100);
+    timer_mod_ns(&b.timer, 120);
+    g_assert_cmpint(qemu_virtual_clock_cap, ==, 100);
+
+    test_clock_ns = 105;
+    qemu_clock_run_timers(QEMU_CLOCK_VIRTUAL);
+    a.arms[0].timer = NULL;
+    test_clock_ns = 125;
+    qemu_clock_run_timers(QEMU_CLOCK_VIRTUAL);
+    assert_events("aab", (int64_t[]) { 100, 110, 125 });
+}
+
 /* A timer armed for now after the vCPU overshot runs after the timers that expired before */
 static void test_due_after_expired(void)
 {
@@ -312,6 +335,7 @@ int main(int argc, char **argv)
     g_test_add_func("/timer-deferred/revoke-behind-eager", test_revoke_behind_eager);
     g_test_add_func("/timer-deferred/revoke-in-callback", test_revoke_in_callback);
     g_test_add_func("/timer-deferred/rerun-order", test_rerun_order);
+    g_test_add_func("/timer-deferred/exact", test_exact);
     g_test_add_func("/timer-deferred/due-after-expired", test_due_after_expired);
     g_test_add_func("/timer-deferred/clock-monotonic", test_clock_monotonic);
     g_test_add_func("/timer-deferred/due-order", test_due_order);

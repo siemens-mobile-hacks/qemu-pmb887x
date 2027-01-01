@@ -1,0 +1,95 @@
+#include "qemu/osdep.h"
+
+#include "hw/board/generic-board/startup.h"
+
+#include "hw/board/generic-board/board.h"
+#include "hw/board/generic-board/keyboard.h"
+#include "hw/board/generic-board/toml.h"
+#include "qapi/error.h"
+#include "qemu/error-report.h"
+#include "qemu/log.h"
+#include "qemu/timer.h"
+#include "ui/input.h"
+
+typedef struct startup_sequence_t startup_sequence_t;
+
+struct startup_sequence_t {
+	char *name;
+	QKeyCode keys[Q_KEY_CODE__MAX];
+	size_t keys_count;
+	uint32_t duration_ms;
+	QEMUTimer *activation_timer;
+	QEMUTimer *release_timer;
+};
+
+static startup_sequence_t startup_sequence;
+
+static void board_startup_release(void *opaque) {
+	startup_sequence_t *sequence = opaque;
+
+	for (size_t i = 0; i < sequence->keys_count; i++)
+		qemu_input_event_send_key_linux(NULL, qemu_input_map_qcode_to_linux[sequence->keys[i]], false);
+	qemu_log("Startup: %s deactivated\n", sequence->name);
+}
+
+static void board_startup_activate(void *opaque) {
+	startup_sequence_t *sequence = opaque;
+
+	for (size_t i = 0; i < sequence->keys_count; i++)
+		qemu_input_event_send_key_linux(NULL, qemu_input_map_qcode_to_linux[sequence->keys[i]], true);
+	timer_mod(sequence->release_timer, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + sequence->duration_ms);
+	qemu_log("Startup: %s activated\n", sequence->name);
+}
+
+void board_startup_init(void) {
+	board_t *board = board_get();
+	toml_datum_t startup = toml_table_get(board->config, TOML_TABLE, "startup", false);
+
+	if (startup.type == TOML_UNKNOWN)
+		return;
+
+	g_autofree char *requested_name = object_property_get_str(OBJECT(qdev_get_machine()), "startup", &error_fatal);
+	const char *scenario_name = requested_name[0] ? requested_name : "ONLINE";
+
+	toml_datum_t scenario = toml_table_get(startup, TOML_TABLE, scenario_name, true);
+	toml_datum_t keys = toml_table_get(scenario, TOML_ARRAY, "keys", true);
+
+	if (keys.u.arr.size == 0) {
+		qemu_log("Startup: %s\n", scenario_name);
+		return;
+	}
+
+	int duration_seconds = toml_table_get_int32(scenario, "duration", 0, true);
+	if ((size_t) keys.u.arr.size > ARRAY_SIZE(startup_sequence.keys)) {
+		error_report("Too many keys in startup scenario '%s'", scenario_name);
+		exit(EXIT_FAILURE);
+	}
+	if (duration_seconds <= 0 || duration_seconds > UINT32_MAX / 1000) {
+		error_report("Invalid duration in startup scenario '%s'", scenario_name);
+		exit(EXIT_FAILURE);
+	}
+
+	for (int i = 0; i < keys.u.arr.size; i++) {
+		const char *key_name = toml_array_get_string(keys, i, NULL, true);
+		QKeyCode qcode;
+
+		if (!board_find_keycode(key_name, &qcode)) {
+			error_report("Unknown key '%s' in startup scenario '%s'", key_name, scenario_name);
+			exit(EXIT_FAILURE);
+		}
+		for (size_t j = 0; j < startup_sequence.keys_count; j++) {
+			if (startup_sequence.keys[j] == qcode) {
+				error_report("Duplicate key '%s' in startup scenario '%s'", key_name, scenario_name);
+				exit(EXIT_FAILURE);
+			}
+		}
+		startup_sequence.keys[startup_sequence.keys_count++] = qcode;
+	}
+
+	startup_sequence.name = g_strdup(scenario_name);
+	startup_sequence.duration_ms = (uint32_t) duration_seconds * 1000;
+	startup_sequence.activation_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, board_startup_activate, &startup_sequence);
+	startup_sequence.release_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, board_startup_release, &startup_sequence);
+	timer_mod(startup_sequence.activation_timer, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL));
+	qemu_log("Startup: %s (%d s)\n", scenario_name, duration_seconds);
+}

@@ -52,6 +52,12 @@ bool mve_eci_check(DisasContext *s);
 void mve_update_eci(DisasContext *s);
 void mve_update_and_store_eci(DisasContext *s);
 bool mve_skip_vmov(DisasContext *s, int vn, int index, int size);
+void arm_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs);
+void gen_pc_plus_diff(DisasContext *s, TCGv_i32 var, int64_t diff);
+void gen_goto_tb(DisasContext *s, unsigned tb_slot_idx, int64_t diff);
+void gen_add_CC(TCGv_i32 dest, TCGv_i32 t0, TCGv_i32 t1);
+void gen_sub_CC(TCGv_i32 dest, TCGv_i32 t0, TCGv_i32 t1);
+void gen_sbc_CC(TCGv_i32 dest, TCGv_i32 t0, TCGv_i32 t1);
 
 static inline TCGv_i32 load_cpu_offset(int offset)
 {

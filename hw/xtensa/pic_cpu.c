@@ -109,6 +109,9 @@ void xtensa_irq_init(CPUXtensaState *env)
         env->ccount_base = env->sregs[CCOUNT];
         for (i = 0; i < env->config->nccompare; ++i) {
             env->ccompare[i].env = env;
+            if (env_archcpu(env)->device_ops) {
+                continue;
+            }
             env->ccompare[i].timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
                     xtensa_ccompare_cb, env->ccompare + i);
         }

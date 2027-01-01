@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "hw/core/irq.h"
+#include "hw/power/power-pin.h"
 #include "hw/ssi/ssi-port.h"
 #include "system/debug-channel.h"
 
@@ -25,6 +26,8 @@ struct S1D13716State {
     SSITargetPort ssi_port;
     DebugChannel dbg;
     SSIBus *bus;
+    PowerInput corevdd;
+    PowerInput hiovdd;
 
     uint8_t regs[S1D13716_REG_COUNT];
 
@@ -49,6 +52,8 @@ static uint32_t s1d13716_transfer(SSITarget *target, uint32_t in) {
     S1D13716State *s = (S1D13716State *)target;
     uint32_t response = 0;
 
+    if (!power_input_is_on(&s->corevdd) || !power_input_is_on(&s->hiovdd))
+        return 0;
     if (!s->cs_app && s->cs_lcd)
         return ssi_transfer(s->bus, in);
 
@@ -142,6 +147,32 @@ static void s1d13716_nreset_handler(void *opaque, int _n, int level) {
     s->cmd = 0;
 }
 
+/* S1D13715 Hardware Functional Specification, tables 6-1 and 6-2: the same supplies as in the S1D13716 brief. */
+static const PowerInputSpec s1d13716_corevdd = {
+    .name = "COREVDD",
+    .min_mv = 1650,
+    .max_mv = 1950,
+    .absolute_max_mv = 2500,
+};
+
+static const PowerInputSpec s1d13716_hiovdd = {
+    .name = "HIOVDD",
+    .min_mv = 2750,
+    .max_mv = 3250,
+    .absolute_max_mv = 4000,
+};
+
+static void s1d13716_handle_supply(PowerInput *input) {
+    S1D13716State *s = S1D13716(input->dev);
+
+    if (power_input_is_on(input))
+        return;
+    memset(s->regs, 0, sizeof(s->regs));
+    s->reg = 0;
+    s->wcycle = 0;
+    s->cmd = 0;
+}
+
 static void s1d13716_realize(DeviceState *dev, Error **_errp) {
     S1D13716State *s = S1D13716(dev);
 
@@ -168,6 +199,8 @@ static void s1d13716_init(Object *obj) {
     };
 
     s->bus = ssi_create_bus(DEVICE(obj), "LCD");
+    power_input_init(&s->corevdd, DEVICE(obj), &s1d13716_corevdd, s1d13716_handle_supply);
+    power_input_init(&s->hiovdd, DEVICE(obj), &s1d13716_hiovdd, s1d13716_handle_supply);
     qdev_init_gpio_out_named(DEVICE(obj), &s->lcdsclk_out, "LCDSCLK", 1);
     qdev_init_gpio_out_named(DEVICE(obj), &s->sdo_out, "SDO", 1);
     pin_group_add_bus(DEVICE(obj), "LCD", &ssi_serial_pin_protocol, lcd_lines, BUS(s->bus));

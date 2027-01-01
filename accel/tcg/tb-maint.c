@@ -61,6 +61,7 @@ typedef struct TBJump {
 } TBJump;
 
 bool tcg_cross_page_links;
+bool tb_has_far_pages;
 static QemuSpin tb_cross_page_jumps_lock;
 static GArray *tb_cross_page_jumps;
 
@@ -315,6 +316,9 @@ static inline void tb_page_span(const TranslationBlock *tb, unsigned n,
     }
     if (n == 0) {
         l = MIN(l, s | ~TARGET_PAGE_MASK);
+    } else if (tb->is_page1_far) {
+        s = tb_page_addr1(tb) + tb->page1_first;
+        l = tb_page_addr1(tb) + tb->page1_last;
     } else {
         s = tb_page_addr1(tb);
         l = s + (l & ~TARGET_PAGE_MASK);
@@ -966,7 +970,7 @@ void queue_tb_flush(CPUState *cs)
 {
     if (tcg_enabled()) {
         unsigned tb_flush_count = qatomic_read(&tb_ctx.tb_flush_count);
-        async_safe_run_on_cpu(cs, do_tb_flush,
+        async_safe_run_on_cpu(cs->runner ?: cs, do_tb_flush,
                               RUN_ON_CPU_HOST_INT(tb_flush_count));
     }
 }
@@ -1086,9 +1090,9 @@ static void tb_unlink_jump(TranslationBlock *orig, int n_orig)
     qemu_spin_unlock(&dest->jmp_lock);
 }
 
-void tb_unlink_cross_page_jumps(void)
+void tb_unlink_cross_page_jumps(CPUState *cpu)
 {
-    if (!tcg_cross_page_links) {
+    if (!tcg_cross_page_links || cpu->device_cpu) {
         return;
     }
 
@@ -1470,13 +1474,10 @@ tb_invalidate_phys_page_range__locked(CPUState *cpu,
     TranslationBlock *w64_cur = NULL;
     bool w64_cur_known = false, w64_resume = false;
 #endif
+    bool is_precise = retaddr && cpu && cpu->cc->tcg_ops->precise_smc;
 
     /* Range may not cross a page. */
     tcg_debug_assert(((start ^ last) & TARGET_PAGE_MASK) == 0);
-
-    if (retaddr && cpu && cpu->cc->tcg_ops->precise_smc) {
-        current_tb = tcg_tb_lookup(retaddr);
-    }
 
     /*
      * We remove all the TBs in the range [start, last].
@@ -1493,12 +1494,18 @@ tb_invalidate_phys_page_range__locked(CPUState *cpu,
         tb_last = tb_start + tb->size - 1;
         if (n == 0) {
             tb_last = MIN(tb_last, tb_start | ~TARGET_PAGE_MASK);
+        } else if (tb->is_page1_far) {
+            tb_start = tb_page_addr1(tb) + tb->page1_first;
+            tb_last = tb_page_addr1(tb) + tb->page1_last;
         } else {
             tb_start = tb_page_addr1(tb);
             tb_last = tb_start + (tb_last & ~TARGET_PAGE_MASK);
         }
 #endif
         if (!(tb_last < start || tb_start > last)) {
+            if (is_precise && !current_tb) {
+                current_tb = tcg_tb_lookup(retaddr);
+            }
             if (unlikely(current_tb == tb) &&
                 (tb_cflags(current_tb) & CF_COUNT_MASK) != 1) {
                 /*

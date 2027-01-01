@@ -39,7 +39,19 @@ typedef uint32_t w64_run_fn(uintptr_t env, uintptr_t sp, uintptr_t tp,
 /* Shared-chain-table index allocator: one index per translated TB,
  * recycled only at tb_flush (bounded by the live TB set; index 0 stays
  * unused so a zero/garbage read can never select a live entry). */
-static uint32_t w64_next_tidx = 1;
+static __thread uint32_t w64_next_tidx = 1;
+
+/* The JS funcref table is local to a worker. ATI's Xtensa processors
+ * run on their own workers with distinct TB clusters. The Teak CPU
+ * shares its ARM runner's worker. Match all translator and dispatcher
+ * storage to the lifetime of the corresponding table.
+ *
+ * A global TB flush (including one from the main loop) invalidates
+ * every worker. Retire old batches before allocating the worker's
+ * first TB in the new code buffer. No TB survives a flush. */
+static uint64_t w64_flush_generation;
+static __thread uint64_t w64_seen_generation;
+static void w64_batch_reset(void);
 
 uint32_t w64_alloc_tidx(void)
 {
@@ -56,6 +68,12 @@ uint32_t w64_alloc_tidx(void)
  */
 bool w64_tidx_left(void)
 {
+    uint64_t gen = qatomic_read(&w64_flush_generation);
+
+    if (unlikely(gen != w64_seen_generation)) {
+        w64_batch_reset();
+        w64_seen_generation = gen;
+    }
     return w64_next_tidx < W64_TIDX_N - 16;
 }
 
@@ -70,14 +88,8 @@ struct w64_member {
     uint8_t *body;          /* staged copy; freed when the batch lands */
 };
 
-/*
- * The open batch.  Like the rest of the batch state (the chain-table
- * indices, the landed batches, the interpreter records) it is
- * process-wide: one thread translates, the vCPU's, on which the DSP
- * translates too.  A tb_flush from another thread (loadvm) then resets
- * the batch the translator has open, not an empty one of its own.
- */
-static struct {
+/* The open batch for this worker. */
+static __thread struct {
     struct w64_type utype[W64_UMAX_TYPES];
     uint8_t n_utypes;
     struct w64_import uimp[W64_UMAX_IMPORTS];
@@ -108,9 +120,9 @@ struct w64_landed {
     uint32_t thunk;        /* the run thunk, to reach the rebinder */
     uint32_t rtidx;        /* the rebinder's chain-table index, 0 = none */
 };
-static struct w64_landed *w64_live_head, *w64_live_tail;
-static unsigned w64_live_n;
-static uint32_t w64_next_batch_id;
+static __thread struct w64_landed *w64_live_head, *w64_live_tail;
+static __thread unsigned w64_live_n;
+static __thread uint32_t w64_next_batch_id;
 
 #define W64_LIVE_MAX        6144
 
@@ -626,7 +638,7 @@ EM_JS(int, w64_rebind_wanted, (void), {
     return navigator.userAgent.indexOf('Firefox') >= 0 ? 1 : 0;
 });
 
-static int w64_rebind = -1;
+static __thread int w64_rebind = -1;
 
 static void w64_rebind_body(struct w64_mb *b, unsigned segment)
 {
@@ -920,7 +932,7 @@ static uint32_t w64_assemble_instantiate(uint32_t rtidx)
     return thunk;
 }
 
-uintptr_t w64_tb_env;
+__thread uintptr_t w64_tb_env;
 
 /* include/qemu/w64-low.h */
 extern char __global_base;
@@ -992,7 +1004,6 @@ static void w64_batch_evict_oldest(void)
     }
     l->next = NULL;
     w64_live_n--;
-    w64_evict_epoch++;
 
     for (m = 0; m < l->n_member; m++) {
         uint32_t *desc = (uint32_t *)(uintptr_t)l->tcptr[m];
@@ -1235,10 +1246,15 @@ static void w64_batch_close_pending(uintptr_t tcptr)
     abort();
 }
 
+void w64_batch_flush(void)
+{
+    qatomic_inc(&w64_flush_generation);
+}
+
 /* tb_flush teardown: drop every landed batch and the open batch's staged
  * bodies, clear the chain table and recycle the tidx space (the code
  * buffer — the descriptors — is freed by the caller). */
-void w64_batch_flush(void)
+static void w64_batch_reset(void)
 {
     unsigned m;
 
@@ -1257,7 +1273,7 @@ void w64_batch_flush(void)
 static uintptr_t QEMU_DISABLE_CFI w64_exec(CPUArchState *env, uintptr_t tb,
                                             uint8_t *frame)
 {
-    static uint32_t entries;
+    static __thread uint32_t entries;
 
     if (w64_rebind > 0 && (++entries & 0x3ff) == 0) {
         w64_rebind_poll();
@@ -1303,11 +1319,22 @@ static uintptr_t QEMU_DISABLE_CFI w64_exec(CPUArchState *env, uintptr_t tb,
     }
 }
 
+W64ExecState w64_exec_save(void)
+{
+    return (W64ExecState){ w64_tb_ptr, w64_exec_depth, w64_interp_active };
+}
+
+void w64_exec_restore(W64ExecState state)
+{
+    w64_tb_ptr = state.tb_ptr;
+    w64_exec_depth = state.depth;
+    w64_interp_unwound(state.interp_active);
+}
+
 /* cpu_loop_exit() longjmped out of every TB this thread was running. */
 void w64_exec_unwound(void)
 {
-    w64_exec_depth = 0;
-    w64_interp_unwound();
+    w64_exec_restore((W64ExecState){ 0 });
 }
 
 uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)

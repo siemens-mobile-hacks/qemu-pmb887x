@@ -1372,16 +1372,3 @@ static int w64_gen_set_psr(DisasContext *s, uint32_t mask, int spsr,
     s->w64_dynkey = true;
     return 0;
 }
-
-/*
- * After gen_helper_cpsr_write_eret(), with the new PC stored: continue
- * through goto_ptr, as the helper requests the next-TB-start exit for an
- * IRQ it unmasked.  Every exception return ends the TB: one that stayed
- * inside it would take such an IRQ only when something else next exits
- * to the loop, which the S75/EL71 GSM layer 1 notices and aborts on.
- */
-static void w64_eret_end_tb(DisasContext *s)
-{
-    s->base.is_jmp = DISAS_JUMP;
-    s->w64_dynkey = true;
-}

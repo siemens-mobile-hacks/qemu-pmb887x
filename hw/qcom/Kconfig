@@ -1,0 +1,19 @@
+config MSM6250_SOC
+    bool
+    depends on TCG && ARM
+    select ANALOG_WIRE
+    select AUDIO_ROUTER
+    select BASE_SOC
+    select GSM_A5
+    select GSM_CODING
+    select GSM_GEA
+    select GSM_IQ_BUS
+    select MEMORY_BUS
+    select OR_IRQ
+    select PINMUX
+    select PIN_GROUP
+    select PL172_MPMC
+    select SBI_BUS
+    select SPLIT_IRQ
+    select SSI
+    select UART_BUS

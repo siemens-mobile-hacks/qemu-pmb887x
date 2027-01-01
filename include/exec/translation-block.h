@@ -64,8 +64,8 @@ struct TranslationBlock {
      * x86: the original user, the Code Segment virtual base,
      * arm: an extension of tb->flags,
      * s390x: instruction data for EXECUTE,
-     * sparc: the next pc of the instruction queue (for delay slots).
-     * riscv: an extension of tb->flags,
+     * sparc: the next pc of the instruction queue (for delay slots),
+     * riscv: an extension of tb->flags.
      */
     uint64_t cs_base;
 
@@ -84,9 +84,10 @@ struct TranslationBlock {
 #define CF_NOIRQ         0x00010000 /* Generate an uninterruptible TB */
 #define CF_PCREL         0x00020000 /* Opcodes in TB are PC-relative */
 #define CF_BP_PAGE       0x00040000 /* Breakpoint present in code page */
-#define CF_COUNT_CYCLES  0x00080000 /* Count CPU cycles in neg.cycle_count */
+#define CF_STEP_ATOMIC   0x00080000 /* Running in cpu_exec_step_atomic */
 #define CF_MEMORY_TIMING 0x00700000 /* CF_COUNT_CYCLES memory timing class */
 #define CF_MEMORY_TIMING_SHIFT 20
+#define CF_COUNT_CYCLES  0x00800000 /* Count CPU cycles in neg.cycle_count */
 #define CF_CLUSTER_MASK  0xff000000 /* Top 8 bits are cluster ID */
 #define CF_CLUSTER_SHIFT 24
 
@@ -98,6 +99,9 @@ struct TranslationBlock {
     uint16_t size;
     uint16_t icount;
 
+    /* CF_COUNT_CYCLES: the cycles of the instructions. */
+    uint32_t cycles;
+
     /*
      * CF_COUNT_CYCLES: the cycles of entering this code from a cold I-cache,
      * its code lines, and tcg_memory_fetch_lines at its last lookup.
@@ -105,6 +109,17 @@ struct TranslationBlock {
     uint32_t fetch_cycles;
     uint32_t fetch_line_count;
     uint32_t fetch_mark;
+
+    /*
+     * With cross-page links, page_addr[1] may hold a page that is not the
+     * one after the first: the code of a call that the TB runs inline.  It
+     * is mapped at page1_vaddr, and the TB covers its bytes from
+     * page1_first to page1_last.
+     */
+    bool is_page1_far;
+    uint16_t page1_first;
+    uint16_t page1_last;
+    vaddr page1_vaddr;
 
     struct tb_tc tc;
 
@@ -272,13 +287,6 @@ static inline uintptr_t w64_ra_off(uintptr_t ra)
     return ra & ((1u << W64_RA_SHIFT) - 1);
 }
 
-/*
- * Bumped whenever an evicted batch clears the fidx of its descriptors.
- * WASM PORT FAST PATH (removable): at a fixed low address, for the DSP
- * blocks' chain test (qemu/w64-low.h); otherwise a uint32_t in wasm64.c.
- */
-#include "qemu/w64-low.h"
-#define w64_evict_epoch (*(uint32_t *)(uintptr_t)W64_LOW_EPOCH)
 /* Whether the code at @tc_ptr went with an evicted batch. */
 bool w64_tc_evicted(const void *tc_ptr);
 
@@ -289,7 +297,7 @@ bool w64_tc_evicted(const void *tc_ptr);
  * an env-relative one needs an explicit bounds check wherever V8 has no
  * trap handler (Android: v8 src/trap-handler/trap-handler.h).
  */
-extern uintptr_t w64_tb_env;
+extern __thread uintptr_t w64_tb_env;
 
 /*
  * The global pc-keyed next-TB cache (accel/tcg/cpu-exec.c) as the

@@ -1,6 +1,10 @@
 config IFX_MOD
     bool
 
+config IFX_WIRING
+    bool
+    select SPLIT_IRQ
+
 config IFX_ADC
     bool
     select IFX_MOD
@@ -12,6 +16,7 @@ config IFX_AFC
 config IFX_CAPCOM
     bool
     select IFX_MOD
+    select PWM_BUS
 
 config IFX_CGU
     bool
@@ -28,6 +33,7 @@ config IFX_DIF
 config IFX_EBU
     bool
     select IFX_MOD
+    select MEMORY_BUS
 
 config IFX_GPIO
     bool
@@ -59,6 +65,7 @@ config IFX_MMCI
 config IFX_MMICIF
     bool
     select IFX_MOD
+    select MEMORY_BUS
 
 config IFX_RTC
     bool
@@ -86,6 +93,8 @@ config IFX_STM
 
 config IFX_TPU
     bool
+    select IFX_ADC
+    select IFX_DSP
     select IFX_MOD
 
 config IFX_USART
@@ -106,12 +115,15 @@ config IFX_VIC
 
 config IFX_DSP
     bool
+    select TEAK
     select IFX_MOD
+    select IFX_WIRING
 
 config PMB887X_SOC
     bool
     depends on TCG && ARM
-    select SPLIT_IRQ
+    select BASE_SOC
+    select OR_IRQ
     select WIRED_AND
     select PIN_GROUP
     select IFX_ADC
@@ -140,4 +152,5 @@ config PMB887X_SOC
     select IFX_USB
     select IFX_USIF
     select IFX_VIC
+    select IFX_WIRING
     select PL080_DMAC

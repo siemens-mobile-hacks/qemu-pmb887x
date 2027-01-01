@@ -56,6 +56,12 @@ int64_t cpu_peek_clock(void);
 #define CPU_CLOCK_OWNER_LEAD_NS (200 * SCALE_US)
 #define CPU_CLOCK_OWNER_LAG_MAX_NS (100 * SCALE_MS)
 void cpu_clock_set_cpu_hz(uint64_t hz);
+/*
+ * cpu_clock_owner_stall: advance the clock of the calling vCPU by @ns of guest
+ * time in which it executes nothing. Only the vCPU thread that owns the clock
+ * is stalled, so it does nothing without "vcpu-timers".
+ */
+void cpu_clock_owner_stall(int64_t ns);
 void cpu_clock_set_owner(uint32_t *cycles, uint32_t *cycle_limit);
 int64_t cpu_clock_owner_position(void);
 void cpu_clock_owner_progress(bool idle);

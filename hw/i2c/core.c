@@ -138,10 +138,6 @@ const PinProtocol i2c_pin_protocol = {
     .roles_count = I2C_PINS,
 };
 
-static void i2c_target_port_handle_line(void *_opaque, int _n, int _level)
-{
-}
-
 void i2c_target_port_add_pins(I2CTargetPort *port, const char *scl,
                               const char *sda)
 {
@@ -151,8 +147,7 @@ void i2c_target_port_add_pins(I2CTargetPort *port, const char *scl,
         [I2C_PIN_SDA] = sda,
     };
 
-    qdev_init_gpio_in_named(dev, i2c_target_port_handle_line, scl, 1);
-    qdev_init_gpio_in_named(dev, i2c_target_port_handle_line, sda, 1);
+    i2c_target_bitbang_init(port, scl, sda);
     pin_group_add_port(dev, port->parent.name, &i2c_pin_protocol, lines,
                        port->parent.name);
 }

@@ -320,6 +320,18 @@ static void cpu_clock_deterministic_reach(int64_t time)
                          &timers_state.vm_clock_lock);
 }
 
+void cpu_clock_owner_stall(int64_t ns)
+{
+    uint64_t cycles;
+
+    if (!cpu_clock_owner) {
+        return;
+    }
+    cycles = MIN(muldiv64(ns, 1000, cpu_clock_cycle_ps), CPU_CLOCK_BUDGET_MAX);
+    qatomic_set(cpu_clock_owner_cycles,
+                qatomic_read(cpu_clock_owner_cycles) + cycles);
+}
+
 void cpu_clock_owner_progress(bool idle)
 {
     int64_t now;
@@ -739,9 +751,11 @@ void qemu_timer_notify_cb(void *opaque, QEMUClockType type)
     }
 
     if (qemu_virtual_timers_on_vcpu) {
-        if (cpu_clock_owner && qatomic_read(&current_cpu->running)) {
-            cpu_clock_owner_shorten_budget();
-        } else if (!qemu_in_vcpu_thread() && first_cpu) {
+        if (cpu_clock_owner) {
+            if (qatomic_read(&current_cpu->running)) {
+                cpu_clock_owner_shorten_budget();
+            }
+        } else if (first_cpu) {
             cpu_clock_owner_shorten_budget();
             cpu_clock_owner_wake();
             qemu_cond_broadcast(first_cpu->halt_cond);

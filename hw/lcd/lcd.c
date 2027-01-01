@@ -5,6 +5,7 @@
 #include "qemu/module.h"
 #include "qemu/error-report.h"
 #include "hw/core/hw-error.h"
+#include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/ssi/ssi.h"
 #include "qemu/atomic.h"
@@ -162,6 +163,14 @@ void lcd_set_transform(LCDState *lcd, bool flip_h_pins, bool flip_v_pins) {
 
     DEBUG_LOG(&lcd->dbg, "transform: %d deg, flip_h=%d, flip_v=%d\n", lcd->rotation, lcd->flip_horizontal,
         lcd->flip_vertical);
+}
+
+void lcd_set_output(LCDState *lcd, LCDOutput output) {
+    if (lcd->output == output)
+        return;
+
+    lcd->output = output;
+    lcd_invalidate_full(lcd);
 }
 
 static void lcd_mark_dirty(LCDState *lcd, const LCDRect *gram_rect) {
@@ -551,6 +560,14 @@ static inline LCDRect lcd_get_dirty_region(LCDState *lcd) {
     return dirty;
 }
 
+static void lcd_fill_shadow_surface(LCDState *lcd, const LCDRect *rect) {
+    uint16_t level = lcd->output == LCD_OUTPUT_WHITE ? UINT16_MAX : 0;
+    pixman_color_t color = { level, level, level, UINT16_MAX };
+    pixman_rectangle16_t area = { rect->x1, rect->y1, rect->x2 - rect->x1 + 1, rect->y2 - rect->y1 + 1 };
+
+    pixman_image_fill_rectangles(PIXMAN_OP_SRC, lcd->shadow_surface->image, &color, 1, &area);
+}
+
 static bool lcd_update_display(void *opaque) {
     LCDState *lcd = opaque;
     lcd_drain_ram_queue(lcd);
@@ -562,8 +579,10 @@ static bool lcd_update_display(void *opaque) {
     if (dirty.x1 > dirty.x2 || dirty.y1 > dirty.y2)
         return true;
 
-    if (lcd->shadow_surface) {
-        lcd_transform_rect(lcd, &dirty);
+    lcd_transform_rect(lcd, &dirty);
+    if (lcd->output != LCD_OUTPUT_PICTURE) {
+        lcd_fill_shadow_surface(lcd, &dirty);
+    } else {
         pixman_image_composite32(
             PIXMAN_OP_SRC,
             lcd->surface->image, /* src */
@@ -607,6 +626,14 @@ void lcd_set_ram_mode(LCDState *lcd, bool flag) {
     lcd->tmp_index = 0;
     lcd->gram_read_dummy_bytes = flag ? lcd->k->gram_read_dummy_pixels * lcd->byte_pp : 0;
     lcd_clear_fifo(lcd);
+}
+
+/* Return the GRAM pixel at the cursor as 0x00RRGGBB and advance the cursor. */
+uint32_t lcd_read_gram_pixel(LCDState *lcd) {
+    uint32_t pixel = lcd->gram[lcd->buffer_y * lcd->gram_width + lcd->buffer_x];
+
+    lcd_incr_px(lcd, &lcd->buffer_x, &lcd->buffer_y);
+    return pixel;
 }
 
 static uint32_t lcd_transfer_byte(LCDState *lcd, uint32_t data) {
@@ -655,9 +682,54 @@ static uint32_t lcd_transfer_byte(LCDState *lcd, uint32_t data) {
     return 0;
 }
 
+/* A 16-bit bus carries commands, parameters and register values on D7..0 and pixels on D15..0. */
+static uint32_t lcd_transfer_word(LCDState *lcd, uint32_t data) {
+    bool is_ram_selected = lcd->wr_state == LCD_WR_STATE_RAM && !lcd->cd;
+
+    if (lcd->k->data_lines_count <= 8 || !is_ram_selected)
+        return lcd_transfer_byte(lcd, data);
+
+    uint32_t high = lcd_transfer_byte(lcd, data >> 8);
+    return (high << 8) | lcd_transfer_byte(lcd, data);
+}
+
+static void lcd_schedule_frame_sync(LCDState *lcd) {
+    lcd->frame_sync_deadline += lcd->frame_sync_level ? lcd->frame_sync_ns : lcd->frame_ns - lcd->frame_sync_ns;
+    timer_mod(&lcd->frame_sync_timer, lcd->frame_sync_deadline);
+}
+
+static void lcd_toggle_frame_sync(void *opaque) {
+    LCDState *lcd = opaque;
+
+    lcd->frame_sync_level = !lcd->frame_sync_level;
+    qemu_set_irq(lcd->frame_sync_line, lcd->frame_sync_level);
+    lcd_schedule_frame_sync(lcd);
+}
+
+void lcd_init_frame_sync(LCDState *lcd, const char *line) {
+    qdev_init_gpio_out_named(DEVICE(lcd), &lcd->frame_sync_line, line, 1);
+    timer_init_ns(&lcd->frame_sync_timer, QEMU_CLOCK_VIRTUAL, lcd_toggle_frame_sync, lcd);
+}
+
+void lcd_set_frame_sync(LCDState *lcd, int64_t frame_ns, int64_t sync_ns) {
+    if (!lcd->frame_sync_line || (lcd->frame_ns == frame_ns && lcd->frame_sync_ns == sync_ns))
+        return;
+
+    lcd->frame_ns = frame_ns;
+    lcd->frame_sync_ns = sync_ns;
+    lcd->frame_sync_level = false;
+    qemu_irq_lower(lcd->frame_sync_line);
+    timer_del(&lcd->frame_sync_timer);
+    if (!frame_ns)
+        return;
+
+    lcd->frame_sync_deadline = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    lcd_schedule_frame_sync(lcd);
+}
+
 static uint32_t lcd_transfer(SSITarget *target, uint32_t data) {
     LCDState *lcd = LCD(OBJECT(target));
-    return lcd->selected ? lcd_transfer_byte(lcd, data) : 0;
+    return lcd->selected ? lcd_transfer_word(lcd, data) : 0;
 }
 
 static void lcd_transfer_block(SSITarget *target, const uint32_t *tx, uint32_t *rx, size_t count) {
@@ -667,7 +739,7 @@ static void lcd_transfer_block(SSITarget *target, const uint32_t *tx, uint32_t *
             memset(rx, 0, count * sizeof(*rx));
         return;
     }
-    if (lcd_is_writing_ram(lcd) && count <= LCD_RAM_QUEUE_SIZE) {
+    if (lcd->k->data_lines_count <= 8 && lcd_is_writing_ram(lcd) && count <= LCD_RAM_QUEUE_SIZE) {
         lcd_queue_ram_bytes(lcd, tx, count);
         if (rx)
             memset(rx, 0, count * sizeof(*rx));
@@ -675,7 +747,7 @@ static void lcd_transfer_block(SSITarget *target, const uint32_t *tx, uint32_t *
     }
 
     for (size_t i = 0; i < count; i++) {
-        uint32_t reply = lcd_transfer_byte(lcd, tx[i]);
+        uint32_t reply = lcd_transfer_word(lcd, tx[i]);
         if (rx)
             rx[i] = reply;
     }
@@ -728,6 +800,9 @@ static void lcd_handle_rd(void *opaque, int _n, int level) {
 static void lcd_handle_wr(void *_opaque, int _n, int _level) {
 }
 
+static void lcd_handle_data_line(void *_opaque, int _n, int _level) {
+}
+
 static void lcd_handle_cd(void *opaque, int _n, int level) {
     LCDState *lcd = LCD(opaque);
     bool old_cd = lcd->cd;
@@ -747,15 +822,49 @@ static void lcd_handle_cd(void *opaque, int _n, int level) {
         lcd_set_ram_mode(lcd, !lcd->cd);
 }
 
-static void lcd_handle_reset(void *opaque, int _n, int level) {
-    LCDState *lcd = LCD(opaque);
-    bool reset_active = level == 0;
-    lcd_drain_ram_queue(lcd);
+static void lcd_update_reset(LCDState *lcd) {
+    bool reset_active = lcd->is_reset_low || !power_input_is_on(&lcd->vddio) || !power_input_is_on(&lcd->vci);
 
+    lcd_drain_ram_queue(lcd);
     if (reset_active && !lcd->reset_active)
         lcd_reset_internal_state(lcd);
     lcd->reset_active = reset_active;
     DEBUG_LOG(&lcd->dbg, "reset: %s\n", reset_active ? "active" : "released");
+}
+
+static void lcd_handle_reset(void *opaque, int _n, int level) {
+    LCDState *lcd = LCD(opaque);
+
+    lcd->is_reset_low = level == 0;
+    lcd_update_reset(lcd);
+}
+
+/*
+ * The operating range of the SSD1286 (tables of section 13) and the lowest absolute maximum of the panel controllers
+ * with a public datasheet (S6B33B2).
+ */
+static const PowerInputSpec lcd_vddio = {
+    .name = "VDDIO",
+    .min_mv = 1650,
+    .max_mv = 3600,
+    .absolute_max_mv = 4000,
+};
+
+static const PowerInputSpec lcd_vci = {
+    .name = "VCI",
+    .min_mv = 2400,
+    .max_mv = 3600,
+    .absolute_max_mv = 4000,
+};
+
+static void lcd_handle_supply(PowerInput *input) {
+    LCDState *lcd = LCD(input->dev);
+
+    lcd_update_reset(lcd);
+    if (!power_input_is_on(input) && lcd->gram) {
+        memset(lcd->gram, 0, lcd->gram_width * lcd->gram_height * sizeof(lcd->gram[0]));
+        lcd_invalidate_full(lcd);
+    }
 }
 
 static void lcd_handle_cs(void *opaque, int _n, int level) {
@@ -764,7 +873,8 @@ static void lcd_handle_cs(void *opaque, int _n, int level) {
 
 static void lcd_init(Object *obj) {
     LCDState *lcd = LCD(obj);
-    const LCDGeometry *geometry = LCD_GET_CLASS(obj)->geometry;
+    LCDClass *k = LCD_GET_CLASS(obj);
+    const LCDGeometry *geometry = k->geometry;
     if (geometry) {
         lcd->width = geometry->width;
         lcd->height = geometry->height;
@@ -775,18 +885,25 @@ static void lcd_init(Object *obj) {
     }
 
     lcd->selected = true;
+    lcd->reset_active = true;
 
     DeviceState *dev = DEVICE(obj);
     qdev_init_gpio_in_named(dev, lcd_handle_rd, "RD", 1);
     qdev_init_gpio_in_named(dev, lcd_handle_wr, "WR", 1);
     qdev_init_gpio_in_named(dev, lcd_handle_cd, "CD", 1);
+    power_input_init(&lcd->vddio, dev, &lcd_vddio, lcd_handle_supply);
+    power_input_init(&lcd->vci, dev, &lcd_vci, lcd_handle_supply);
     qdev_init_gpio_in_named(dev, lcd_handle_reset, "RESET", 1);
     qdev_init_gpio_in_named(dev, lcd_handle_cs, "CS", 1);
 
-    static const char *const parallel_lines[SSI_PARALLEL_PINS] = {
+    const char *parallel_lines[SSI_PARALLEL_PINS] = {
         [SSI_PARALLEL_PIN_TARGET_WR] = "WR",
         [SSI_PARALLEL_PIN_TARGET_RD] = "RD",
     };
+    for (int i = 0; i < k->data_lines_count; i++) {
+        qdev_init_gpio_in_named(dev, lcd_handle_data_line, k->data_lines[i], 1);
+        parallel_lines[SSI_PARALLEL_PIN_TARGET_D0 + i] = k->data_lines[i];
+    }
     ssi_target_port_init(&lcd->ssi_port, dev, "SSI", SSI_TARGET(obj));
     ssi_target_port_add_serial_pins(&lcd->ssi_port, "SCLK", "SDI", "SDO");
     pin_group_add_port(dev, "SSI-parallel", &ssi_parallel_pin_protocol, parallel_lines, "SSI");
@@ -801,7 +918,6 @@ static void lcd_realize(DeviceState *d, Error **errp) {
         debug_channel_init_device(&lcd->dbg, DEVICE(d));
     }
     lcd->read_active = false;
-    lcd->reset_active = false;
 
     if (lcd->gram_width == 0)
         lcd->gram_width = lcd->width;

@@ -38,6 +38,9 @@ config REGISTER
 config SPLIT_IRQ
     bool
 
+config BASE_SOC
+    bool
+
 config PIN_NET
     bool
     select SPLIT_IRQ
@@ -52,9 +55,21 @@ config PIN_GROUP
 
 config MEMORY_BUS
     bool
+    select PIN_GROUP
 
 config AND_GATE
     bool
+    select PIN_NET
+    select POWER_PIN
+
+config TRISTATE_BUFFER
+    bool
+    select PIN_GROUP
+    select POWER_PIN
+
+config OSCILLATOR
+    bool
+    select POWER_PIN
 
 config EIF
     bool
