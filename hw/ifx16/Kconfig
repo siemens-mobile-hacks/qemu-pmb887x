@@ -5,6 +5,7 @@ config C166_SOC
     select IFX_CAPCOM
     select IFX_TPU
     select IFX_USART
+    select IFX_WIRING
     select MEMORY_BUS
     select PIN_GROUP
     select SPLIT_IRQ

@@ -503,7 +503,7 @@ static const C166ChipDedicatedPin pmb7850_dedicated_pins[] = {
     { "WR",         "EBU",  "WR" },
 };
 
-static const C166ChipProperty pmb7850_properties[] = {
+static const IfxProperty pmb7850_properties[] = {
     { "ASC0",       "whb",                  "off" },
     { "ASC0",       "baud-reload-read",     "off" },
     { "ASC1",       "whb",                  "off" },
@@ -512,11 +512,11 @@ static const C166ChipProperty pmb7850_properties[] = {
     { "CAPCOM2",    "timer-write-compare",  "on" },
 };
 
-static const C166ChipWire pmb7850_wires[] = {
-    { "PORT",   "OPEN_DRAIN",   6,  "I2C",      "SDA_OPEN_DRAIN",   0 },
-    { "ASC0",   "sysbus-irq",   2,  "SCU",      "EXB",              0 },
-    { "GPT",    "T6OFL",        0,  "CAPCOM1",  "T6OFL",            0 },
-    { "GPT",    "T6OFL",        0,  "CAPCOM2",  "T6OFL",            0 },
+static const IfxWire pmb7850_wires[] = {
+    { IFX_WIRE_CONNECT, "PORT", "OPEN_DRAIN",   6,  "I2C",      "SDA_OPEN_DRAIN",   0 },
+    { IFX_WIRE_CONNECT, "ASC0", "sysbus-irq",   2,  "SCU",      "EXB",              0 },
+    { IFX_WIRE_CONNECT, "GPT",  "T6OFL",        0,  "CAPCOM1",  "T6OFL",            0 },
+    { IFX_WIRE_CONNECT, "GPT",  "T6OFL",        0,  "CAPCOM2",  "T6OFL",            0 },
 };
 
 const C166Chip pmb7850_chip = {

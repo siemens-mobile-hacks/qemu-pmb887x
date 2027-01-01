@@ -3,6 +3,7 @@
 #define HW_IFX16_SOC_CHIP_H
 
 #include "hw/core/pinmux.h"
+#include "hw/ifx/wiring.h"
 
 /*
  * The position of a register in the register map of its module and its data address.
@@ -60,21 +61,6 @@ typedef struct C166ChipDedicatedPin {
     const char *line;
 } C166ChipDedicatedPin;
 
-typedef struct C166ChipProperty {
-    const char *module;
-    const char *name;
-    const char *value;
-} C166ChipProperty;
-
-typedef struct C166ChipWire {
-    const char *out_device;
-    const char *out_line;
-    int out_n;
-    const char *in_device;
-    const char *in_line;
-    int in_n;
-} C166ChipWire;
-
 typedef struct C166Chip {
     /* NULL when the machine has to choose the core. */
     const char *cpu_model;
@@ -90,9 +76,9 @@ typedef struct C166Chip {
     size_t gpios_count;
     const C166ChipDedicatedPin *dedicated_pins;
     size_t dedicated_pins_count;
-    const C166ChipProperty *properties;
+    const IfxProperty *properties;
     size_t properties_count;
-    const C166ChipWire *wires;
+    const IfxWire *wires;
     size_t wires_count;
     /* NULL without a boot ROM. */
     const uint8_t *brom;

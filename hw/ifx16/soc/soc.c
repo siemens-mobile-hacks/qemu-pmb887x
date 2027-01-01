@@ -240,8 +240,8 @@ static void soc_create_modules(C166Soc *soc) {
             qdev_prop_set_uint32(dev, "module-width", module->width);
     }
     for (size_t i = 0; i < chip->properties_count; i++) {
-        const C166ChipProperty *property = &chip->properties[i];
-        Object *module = OBJECT(soc_get_module(soc, property->module));
+        const IfxProperty *property = &chip->properties[i];
+        Object *module = OBJECT(soc_get_module(soc, property->device));
 
         object_property_parse(module, property->name, property->value, &error_abort);
     }
@@ -280,12 +280,9 @@ static void soc_connect_wires(C166Soc *soc) {
     const C166Chip *chip = C166_SOC_GET_CLASS(soc)->chip;
 
     for (size_t i = 0; i < chip->wires_count; i++) {
-        const C166ChipWire *wire = &chip->wires[i];
-        DeviceState *out = soc_get_module(soc, wire->out_device);
-        DeviceState *in = soc_get_module(soc, wire->in_device);
+        const IfxWire *wire = &chip->wires[i];
 
-        split_irq_connect_gpio_out(out, wire->out_line, wire->out_n,
-            qdev_get_gpio_in_named(in, wire->in_line, wire->in_n));
+        ifx_wiring_connect(wire, soc_get_module(soc, wire->out_device), soc_get_module(soc, wire->in_device));
     }
 }
 
