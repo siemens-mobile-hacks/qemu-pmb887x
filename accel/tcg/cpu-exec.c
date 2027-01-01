@@ -1001,6 +1001,20 @@ static inline void cpu_loop_exec_tb(CPUState *cpu, TranslationBlock *tb,
         return;
     }
 
+    /* The TB does not fit, see DisasContextBase::fit_cycle_limit. */
+    if (tb_cflags(tb) & CF_COUNT_CYCLES) {
+        uint32_t end = cpu->neg.cycle_count + tb->cycles;
+
+        if ((int32_t)(cpu->cycle_limit_max - end) >= 0) {
+            cpu->neg.cycle_limit = end;
+        } else if (cpu->cycle_limit_exact) {
+            cpu->cflags_next_tb = curr_cflags(cpu) | 1;
+        } else {
+            cpu->exception_index = EXCP_CYCLE_LIMIT;
+        }
+        return;
+    }
+
     /* Instruction counter expired.  */
     assert(icount_enabled());
 #ifndef CONFIG_USER_ONLY

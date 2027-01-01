@@ -79,6 +79,12 @@ struct DisasContextBase {
     /* CF_COUNT_CYCLES cycles and code lines of entering the TB from a cold I-cache. */
     uint32_t fetch_cycles;
     uint32_t fetch_line_count;
+    /*
+     * Set by init_disas_context: a TB runs only if all its CF_COUNT_CYCLES
+     * cycles fit into CPUState::neg.cycle_limit; otherwise
+     * CPUState::cycle_limit_max and cycle_limit_exact decide.
+     */
+    bool fit_cycle_limit;
     int max_insns;
     /* One past the last code byte translated on the first page. */
     vaddr page0_end;

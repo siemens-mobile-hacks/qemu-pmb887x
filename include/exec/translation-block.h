@@ -99,6 +99,9 @@ struct TranslationBlock {
     uint16_t size;
     uint16_t icount;
 
+    /* CF_COUNT_CYCLES: the cycles of the instructions. */
+    uint32_t cycles;
+
     /*
      * CF_COUNT_CYCLES: the cycles of entering this code from a cold I-cache,
      * its code lines, and tcg_memory_fetch_lines at its last lookup.

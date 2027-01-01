@@ -552,6 +552,14 @@ struct CPUState {
     unsigned singlestep_flags;
     int64_t icount_budget;
     int64_t icount_extra;
+    /*
+     * With DisasContextBase::fit_cycle_limit: a TB that does not fit into
+     * neg.cycle_limit still runs if it ends by cycle_limit_max.  Otherwise
+     * the CPU goes on with one instruction at a time (cycle_limit_exact) or
+     * leaves with EXCP_CYCLE_LIMIT.
+     */
+    uint32_t cycle_limit_max;
+    bool cycle_limit_exact;
     uint64_t random_seed;
     sigjmp_buf jmp_env;
 
