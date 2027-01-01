@@ -76,6 +76,7 @@ static uint8_t gsm_bts_ss_get_transaction_octet(const GSMBtsSs *ss) {
 void gsm_bts_ss_reset(GSMBtsConnection *connection) {
     connection->ss.is_active = false;
     connection->ss.service = GSM_BTS_USSD_NONE;
+    connection->ss.request = (GSMBtsServiceRequest) { 0 };
     timer_del(connection->ss.timer);
 }
 
@@ -87,38 +88,62 @@ static void gsm_bts_ss_start(GSMBtsConnection *connection, bool is_mobile_origin
     ss->transaction = transaction;
 }
 
-static void gsm_bts_ss_release(GSMBtsConnection *connection, const uint8_t *component, size_t component_length) {
+void gsm_bts_ss_release(GSMBtsConnection *connection, const uint8_t *component, size_t component_length) {
     gsm_bts_ss_send(connection, gsm_bts_ss_get_transaction_octet(&connection->ss), GSM_SS_RELEASE_COMPLETE, component,
         component_length);
     gsm_bts_ss_reset(connection);
     gsm_bts_mm_run_services(connection);
 }
 
-/* 24.090 5.1.1 and 5.2.1: a request or notification, in REGISTER when it starts the transaction. */
-void gsm_bts_ss_invoke(GSMBtsConnection *connection, GSMSsOperation operation, const char *text) {
+/* An operation of the cell, in REGISTER when it starts the transaction. */
+void gsm_bts_ss_start_operation(
+    GSMBtsConnection *connection,
+    GSMSsOperation operation,
+    const uint8_t *argument,
+    size_t length
+) {
     GSMBtsSs *ss = &connection->ss;
-    GSMUssdString string = gsm_bts_ss_encode_text(text);
     GSMSsMessage type = ss->is_active ? GSM_SS_FACILITY : GSM_SS_REGISTER;
     uint8_t component[GSM_LAPDM_MESSAGE_MAX];
 
     if (!ss->is_active)
         gsm_bts_ss_start(connection, false, SS_NETWORK_TRANSACTION);
-    size_t length = gsm_ss_put_invoke(component, ++ss->network_invoke_id, operation, &string);
-    gsm_bts_ss_send(connection, gsm_bts_ss_get_transaction_octet(ss), type, component, length);
+    size_t component_length = gsm_ss_put_invoke(component, ++ss->network_invoke_id, operation, argument, length);
+    gsm_bts_ss_send(connection, gsm_bts_ss_get_transaction_octet(ss), type, component, component_length);
     timer_mod(ss->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + SS_ANSWER_TIMEOUT_NS);
+}
+
+/* The result of the operation that started the transaction of the mobile. */
+void gsm_bts_ss_finish_operation(
+    GSMBtsConnection *connection,
+    GSMSsOperation operation,
+    const uint8_t *result,
+    size_t length
+) {
+    uint8_t component[GSM_LAPDM_MESSAGE_MAX];
+
+    gsm_bts_ss_release(connection, component,
+        gsm_ss_put_return_result(component, connection->ss.mobile_invoke_id, operation, result, length));
+}
+
+/* 24.090 5.1.1 and 5.2.1: a request or notification. */
+void gsm_bts_ss_invoke(GSMBtsConnection *connection, GSMSsOperation operation, const char *text) {
+    GSMUssdString string = gsm_bts_ss_encode_text(text);
+    uint8_t argument[GSM_SS_PARAMETER_MAX];
+
+    gsm_bts_ss_start_operation(connection, operation, argument, gsm_ss_put_ussd(argument, &string));
 }
 
 /* 24.090 5.1.1 and 6.1: RELEASE COMPLETE, with the result @text for a transaction of the mobile, which may be NULL. */
 void gsm_bts_ss_finish(GSMBtsConnection *connection, const char *text) {
-    uint8_t component[GSM_LAPDM_MESSAGE_MAX];
-    size_t length = 0;
+    uint8_t result[GSM_SS_PARAMETER_MAX];
 
-    if (text) {
-        GSMUssdString string = gsm_bts_ss_encode_text(text);
-        length = gsm_ss_put_return_result(component, connection->ss.mobile_invoke_id, GSM_SS_OP_PROCESS_USS_REQUEST,
-            &string);
+    if (!text) {
+        gsm_bts_ss_release(connection, NULL, 0);
+        return;
     }
-    gsm_bts_ss_release(connection, component, length);
+    GSMUssdString string = gsm_bts_ss_encode_text(text);
+    gsm_bts_ss_finish_operation(connection, GSM_SS_OP_PROCESS_USS_REQUEST, result, gsm_ss_put_ussd(result, &string));
 }
 
 void gsm_bts_ss_refuse(GSMBtsConnection *connection, GSMSsError error) {
@@ -174,12 +199,15 @@ static void gsm_bts_ss_handle_ussd_request(GSMBtsConnection *connection, const S
 /* 24.090 6.1: the mobile has one call independent transaction at a time; a second one gets USSD-Busy. */
 static void gsm_bts_ss_handle_register(GSMBtsConnection *connection, const uint8_t *message, size_t length) {
     uint8_t transaction = (message[0] >> GSM48_TI_SHIFT) & GSM48_TI_MASK;
+    const uint8_t *ies = &message[GSM48_L3_HEADER_BYTES];
+    size_t ies_length = length - GSM48_L3_HEADER_BYTES;
     GSMBtsSs *ss = &connection->ss;
-    const uint8_t *facility;
-    size_t facility_length;
+    const uint8_t *facility, *version;
+    size_t facility_length, version_length;
     SsInvoke invoke;
-    bool is_decoded = gsm_ss_find_facility(&message[GSM48_L3_HEADER_BYTES], length - GSM48_L3_HEADER_BYTES, &facility,
-        &facility_length) && gsm_bts_ss_decode_invoke(facility, facility_length, &invoke);
+    bool is_phase_2 = gsm_ss_find_ie(ies, ies_length, GSM_SS_IEI_VERSION, &version, &version_length);
+    bool is_decoded = gsm_ss_find_ie(ies, ies_length, GSM_SS_IEI_FACILITY, &facility, &facility_length) &&
+        gsm_bts_ss_decode_invoke(facility, facility_length, &invoke);
 
     if (ss->is_active) {
         uint8_t component[GSM_SS_FAILURE_COMPONENT_BYTES];
@@ -204,8 +232,14 @@ static void gsm_bts_ss_handle_register(GSMBtsConnection *connection, const uint8
         case GSM_SS_OP_ACTIVATE_SS:
         case GSM_SS_OP_DEACTIVATE_SS:
         case GSM_SS_OP_INTERROGATE_SS:
+            if (!gsm_bts_services_handle_request(connection, invoke.operation, invoke.parameters,
+                invoke.parameters_length, is_phase_2)) {
+                gsm_bts_ss_reject(connection, GSM_SS_PROBLEM_MISTYPED_PARAMETER);
+            }
+            break;
         case GSM_SS_OP_REGISTER_PASSWORD:
-            gsm_bts_ss_refuse(connection, GSM_SS_ERROR_FACILITY_NOT_SUPPORTED);
+            if (!gsm_bts_services_handle_password_request(connection, invoke.parameters, invoke.parameters_length))
+                gsm_bts_ss_reject(connection, GSM_SS_PROBLEM_MISTYPED_PARAMETER);
             break;
         default:
             gsm_bts_ss_reject(connection, GSM_SS_PROBLEM_UNRECOGNIZED_OPERATION);
@@ -213,10 +247,10 @@ static void gsm_bts_ss_handle_register(GSMBtsConnection *connection, const uint8
     }
 }
 
-/* The Return Result of a request carries the answer of the user, that of a notification is empty (24.090 5.2.1). */
+/* The answer to GetPassword is a NumericString, that to a USSD operation a USSD-String or nothing (24.090 5.2.1). */
 static void gsm_bts_ss_handle_return_result(GSMBtsConnection *connection, const uint8_t *content, size_t length) {
-    const uint8_t *sequence;
-    size_t sequence_length;
+    const uint8_t *sequence, *password = NULL;
+    size_t sequence_length, password_length;
     size_t offset = 0, sequence_offset = 0;
     uint8_t invoke_id, tag, operation;
     GSMUssdString string;
@@ -224,9 +258,16 @@ static void gsm_bts_ss_handle_return_result(GSMBtsConnection *connection, const 
     if (!gsm_ss_read_integer(content, length, &offset, GSM_SS_TAG_INTEGER, &invoke_id) ||
         invoke_id != connection->ss.network_invoke_id)
         return;
-    bool has_string = gsm_ss_read_tlv(content, length, &offset, &tag, &sequence, &sequence_length) &&
+    bool has_result = gsm_ss_read_tlv(content, length, &offset, &tag, &sequence, &sequence_length) &&
         tag == GSM_SS_TAG_SEQUENCE &&
-        gsm_ss_read_integer(sequence, sequence_length, &sequence_offset, GSM_SS_TAG_INTEGER, &operation) &&
+        gsm_ss_read_integer(sequence, sequence_length, &sequence_offset, GSM_SS_TAG_INTEGER, &operation);
+    if (connection->ss.request.operation) {
+        bool has_password = has_result && operation == GSM_SS_OP_GET_PASSWORD &&
+            gsm_ss_read_tlv(sequence, sequence_length, &sequence_offset, &tag, &password, &password_length);
+        gsm_bts_services_handle_password(connection, password, has_password ? password_length : 0);
+        return;
+    }
+    bool has_string = has_result &&
         gsm_ss_read_ussd(&sequence[sequence_offset], sequence_length - sequence_offset, &string);
     g_autofree char *text = has_string ? gsm_bts_ss_decode_text(&string) : NULL;
     gsm_bts_ussd_handle_reply(connection, text ? text : "");

@@ -49,10 +49,13 @@ bool gsm_ms_ussd_send(GSMMs *ms, uint8_t dcs, const uint8_t *string, size_t leng
         return false;
 
     GSMUssdString ussd = { .dcs = dcs, .length = length };
+    uint8_t parameter[GSM_SS_PARAMETER_MAX];
     memcpy(ussd.data, string, length);
+    size_t parameter_length = gsm_ss_put_ussd(parameter, &ussd);
     switch (ss->state) {
         case GSM_MS_SS_IDLE: {
-            component_length = gsm_ss_put_invoke(component, SS_MO_INVOKE_ID, GSM_SS_OP_PROCESS_USS_REQUEST, &ussd);
+            component_length = gsm_ss_put_invoke(component, SS_MO_INVOKE_ID, GSM_SS_OP_PROCESS_USS_REQUEST, parameter,
+                parameter_length);
             ss->is_mobile_originated = true;
             ss->transaction = SS_MO_TRANSACTION;
             ss->message_length = gsm_ms_ss_put_header(ms, ss->message, GSM_SS_REGISTER);
@@ -65,7 +68,8 @@ bool gsm_ms_ussd_send(GSMMs *ms, uint8_t dcs, const uint8_t *string, size_t leng
             return true;
         }
         case GSM_MS_SS_WAIT_USER:
-            component_length = gsm_ss_put_return_result(component, ss->invoke_id, GSM_SS_OP_USS_REQUEST, &ussd);
+            component_length = gsm_ss_put_return_result(component, ss->invoke_id, GSM_SS_OP_USS_REQUEST, parameter,
+                parameter_length);
             ss->state = GSM_MS_SS_WAIT_NETWORK;
             gsm_ms_ss_send(ms, GSM_SS_FACILITY, component, component_length);
             return true;
@@ -148,7 +152,7 @@ static void gsm_ms_ss_handle_invoke(GSMMs *ms, const uint8_t *content, size_t le
     uint8_t component[GSM_LAPDM_MESSAGE_MAX];
     ss->state = GSM_MS_SS_OPEN;
     gsm_ms_ss_send(ms, GSM_SS_FACILITY, component,
-        gsm_ss_put_return_result(component, invoke_id, GSM_SS_OP_USS_NOTIFY, NULL));
+        gsm_ss_put_return_result(component, invoke_id, GSM_SS_OP_USS_NOTIFY, NULL, 0));
     ms->ops->ussd(ms->opaque, GSM_MS_USSD_RESULT, ussd.dcs, ussd.data, ussd.length);
 }
 
@@ -230,7 +234,7 @@ static void gsm_ms_ss_handle_release(GSMMs *ms, const uint8_t *ies, size_t lengt
     const uint8_t *facility;
     size_t facility_length;
 
-    if (gsm_ss_find_facility(ies, length, &facility, &facility_length))
+    if (gsm_ss_find_ie(ies, length, GSM_SS_IEI_FACILITY, &facility, &facility_length))
         gsm_ms_ss_handle_facility(ms, facility, facility_length);
     bool is_answered = ms->ss.state != state;
     gsm_ms_ss_end(ms);
@@ -254,7 +258,9 @@ void gsm_ms_ss_handle_data(GSMMs *ms, const uint8_t *message, size_t length) {
             size_t facility_length;
             const uint8_t *ies = &message[GSM48_L3_HEADER_BYTES];
             size_t ies_length = length - GSM48_L3_HEADER_BYTES;
-            if (is_mobile_allocated || !gsm_ss_find_facility(ies, ies_length, &facility, &facility_length))
+            if (is_mobile_allocated)
+                return;
+            if (!gsm_ss_find_ie(ies, ies_length, GSM_SS_IEI_FACILITY, &facility, &facility_length))
                 return;
             if (ss->state != GSM_MS_SS_IDLE) {
                 gsm_ms_ss_refuse_register(ms, message[0], facility, facility_length);

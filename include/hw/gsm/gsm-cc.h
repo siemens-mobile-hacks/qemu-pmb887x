@@ -61,12 +61,14 @@ enum GSMCcMessage {
 enum GSMCcIei {
     GSM_CC_IEI_BEARER_CAPABILITY = 0x04,
     GSM_CC_IEI_CAUSE = 0x08,
+    GSM_CC_IEI_FACILITY = 0x1C,
     GSM_CC_IEI_PROGRESS_INDICATOR = 0x1E,
     GSM_CC_IEI_KEYPAD_FACILITY = 0x2C,
     GSM_CC_IEI_SIGNAL = 0x34,
     GSM_CC_IEI_CONNECTED_NUMBER = 0x4C,
     GSM_CC_IEI_CALLING_NUMBER = 0x5C,
     GSM_CC_IEI_CALLED_NUMBER = 0x5E,
+    GSM_CC_IEI_REDIRECTING_NUMBER = 0x74,
     GSM_CC_IEI_CLIR_SUPPRESSION = 0xA1,
     GSM_CC_IEI_CLIR_INVOCATION = 0xA2,
 };
@@ -85,6 +87,7 @@ enum GSMCcCause {
     GSM_CC_CAUSE_USER_BUSY = 17,
     GSM_CC_CAUSE_NO_USER_RESPONDING = 18,
     GSM_CC_CAUSE_NO_ANSWER = 19,
+    GSM_CC_CAUSE_CALL_REJECTED = 21,
     GSM_CC_CAUSE_DESTINATION_OUT_OF_ORDER = 27,
     GSM_CC_CAUSE_STATUS_RESPONSE = 30,
     GSM_CC_CAUSE_NO_CHANNEL = 34,
@@ -120,7 +123,7 @@ struct GSMCallNumber {
 
 /**
  * gsm_cc_find: return the value of the element @iei among the @length octets of @ies and store its length in
- * @value_length, NULL when it is absent.
+ * @value_length, NULL when it is absent. An element of one octet has no value: the pointer is to the element itself.
  */
 const uint8_t *gsm_cc_find(const uint8_t *ies, size_t length, GSMCcIei iei, size_t *value_length);
 
@@ -131,7 +134,7 @@ void gsm_cc_read_number(const uint8_t *value, size_t length, GSMCallNumber *numb
 
 /**
  * gsm_cc_put_number: write a party number element with its IEI to @ie, GSM_CC_NUMBER_IE_BYTES_MAX at most; returns
- * its length.
+ * its length. A withheld or an unknown number has a presentation indicator and no digits.
  */
 size_t gsm_cc_put_number(uint8_t *ie, GSMCcIei iei, const GSMCallNumber *number);
 

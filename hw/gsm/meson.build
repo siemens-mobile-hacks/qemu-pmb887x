@@ -43,6 +43,7 @@ system_ss.add(when: 'CONFIG_GSM_BTS', if_true: files(
   'bts/mm.c',
   'bts/ss.c',
   'bts/ussd.c',
+  'bts/services.c',
   'bts/sms.c',
   'bts/smsc.c',
   'bts/cc.c',

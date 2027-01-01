@@ -409,7 +409,13 @@ static void smsc_attempt(GSMBtsStoredMessage *message) {
 
     message->is_due = false;
     message->is_sending = true;
-    if (message->is_status_report || strcmp(message->destination, gsm_peer_get_number(bts->peer)) == 0) {
+    bool is_local = message->is_status_report ||
+        strcmp(message->destination, gsm_peer_get_number(bts->peer)) == 0;
+    if (is_local && gsm_bts_services_is_incoming_barred(bts, GSM_BTS_SERVICE_SMS)) {
+        smsc_handle_result(message, GSM_BTS_SMS_BARRED);
+        return;
+    }
+    if (is_local) {
         gsm_bts_sms_deliver(bts, &message->smsc, message->tpdu, message->tpdu_length, smsc_handle_local_result,
             message);
         return;
@@ -559,6 +565,10 @@ static void smsc_handle_relay_message(void *opaque, uint8_t type, const uint8_t 
         return;
     }
     relay->is_delivering = true;
+    if (gsm_bts_services_is_incoming_barred(relay->bts, GSM_BTS_SERVICE_SMS)) {
+        smsc_handle_relay_result(relay, GSM_BTS_SMS_BARRED);
+        return;
+    }
     smsc.length = data[0];
     memcpy(smsc.value, &data[1], smsc.length);
     gsm_bts_sms_deliver(relay->bts, &smsc, &data[1 + smsc.length], length - 1 - smsc.length, smsc_handle_relay_result,

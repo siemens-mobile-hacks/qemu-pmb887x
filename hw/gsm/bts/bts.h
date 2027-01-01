@@ -38,6 +38,11 @@ OBJECT_DECLARE_SIMPLE_TYPE(GSMBts, GSM_BTS)
 #define GSM_BTS_IMSI_DIGITS_MAX 15
 #define GSM_BTS_CONNECTIONS_MAX GSM_SDCCH8_SUBCHANNELS
 #define GSM_CHANNEL_DESCRIPTION_BYTES 3
+#define GSM48_MCC_DIGITS 3
+/* 29.002 17.7.4: Password. */
+#define GSM_BTS_PASSWORD_DIGITS 4
+/* A Facility element with NotifySS, a code and a status or notification. */
+#define GSM_BTS_NOTIFICATION_IE_BYTES 18
 /* 60 ms of speech smooth out the way between two emulators; more than 200 ms of delay are dropped. */
 #define GSM_BTS_SPEECH_PREFILL 3
 #define GSM_BTS_SPEECH_QUEUE 10
@@ -77,6 +82,13 @@ typedef struct GSMBtsSmsDelivery GSMBtsSmsDelivery;
 typedef struct GSMBtsSms GSMBtsSms;
 typedef struct GSMBtsStoredMessage GSMBtsStoredMessage;
 typedef enum GSMBtsCallState GSMBtsCallState;
+typedef enum GSMBtsForwardingCondition GSMBtsForwardingCondition;
+typedef enum GSMBtsBarring GSMBtsBarring;
+typedef enum GSMBtsServiceGroup GSMBtsServiceGroup;
+typedef enum GSMBtsForwardedParty GSMBtsForwardedParty;
+typedef struct GSMBtsForwarding GSMBtsForwarding;
+typedef struct GSMBtsServices GSMBtsServices;
+typedef struct GSMBtsServiceRequest GSMBtsServiceRequest;
 typedef struct GSMBtsTone GSMBtsTone;
 typedef struct GSMBtsCall GSMBtsCall;
 typedef struct GSMBtsSpeech GSMBtsSpeech;
@@ -187,6 +199,64 @@ struct GSMBtsSubscriber {
     bool is_attached;
 };
 
+/* 22.082: in the order in which an incoming call meets them. */
+enum GSMBtsForwardingCondition {
+    GSM_BTS_FORWARD_UNCONDITIONAL,
+    GSM_BTS_FORWARD_BUSY,
+    GSM_BTS_FORWARD_NO_REPLY,
+    GSM_BTS_FORWARD_NOT_REACHABLE,
+    GSM_BTS_FORWARDINGS,
+};
+
+/* 22.088: the barring programs. */
+enum GSMBtsBarring {
+    GSM_BTS_BAR_OUTGOING,
+    GSM_BTS_BAR_OUTGOING_INTERNATIONAL,
+    GSM_BTS_BAR_OUTGOING_EXCEPT_HOME,
+    GSM_BTS_BAR_INCOMING,
+    GSM_BTS_BAR_INCOMING_ROAMING,
+    GSM_BTS_BARRINGS,
+};
+
+/* The basic service groups of the cell, combined as flags. */
+enum GSMBtsServiceGroup {
+    GSM_BTS_SERVICE_SPEECH = 1 << 0,
+    GSM_BTS_SERVICE_SMS = 1 << 1,
+};
+
+/* 24.080 4.4.2: SS-Notification to the party that a forwarded call reaches or that made it. */
+enum GSMBtsForwardedParty {
+    GSM_BTS_FORWARDED_TO = 0x01,
+    GSM_BTS_FORWARDED_CALLER = 0x04,
+};
+
+struct GSMBtsForwarding {
+    bool is_registered;
+    bool is_active;
+    GSMCallNumber number;
+    uint8_t no_reply_seconds;
+};
+
+/*
+ * GSMBtsServices: the supplementary services of the subscriber, kept while the emulator runs.
+ * @barrings: the GSMBtsServiceGroup flags for which each program is active.
+ */
+struct GSMBtsServices {
+    GSMBtsForwarding forwardings[GSM_BTS_FORWARDINGS];
+    uint8_t barrings[GSM_BTS_BARRINGS];
+    char password[GSM_BTS_PASSWORD_DIGITS + 1];
+    uint8_t wrong_passwords;
+};
+
+/* GSMBtsServiceRequest: an operation that waits for a password; @guidance tells which one the cell asked for. */
+struct GSMBtsServiceRequest {
+    GSMSsOperation operation;
+    uint8_t code;
+    uint8_t groups;
+    uint8_t guidance;
+    char new_password[GSM_BTS_PASSWORD_DIGITS + 1];
+};
+
 /*
  * GSMBtsSs: the one call independent SS transaction of a connection (24.090); @timer waits for an answer.
  * @mobile_invoke_id: the operation that started a mobile originated transaction and gets its result at the end.
@@ -199,6 +269,7 @@ struct GSMBtsSs {
     uint8_t mobile_invoke_id;
     uint8_t network_invoke_id;
     GSMBtsUssdService service;
+    GSMBtsServiceRequest request;
     QEMUTimer *timer;
 };
 
@@ -209,12 +280,13 @@ enum GSMBtsSmsState {
     GSM_BTS_SMS_WAIT_RP_ACK,
 };
 
-/* The end of a delivery; after ABSENT and MEMORY_FULL a later attempt may succeed. Cells exchange these values. */
+/* 23.040 3.3.1: the end of a delivery; only REJECTED is permanent. Cells exchange these values. */
 enum GSMBtsSmsResult {
     GSM_BTS_SMS_DELIVERED,
     GSM_BTS_SMS_ABSENT,
     GSM_BTS_SMS_MEMORY_FULL,
     GSM_BTS_SMS_REJECTED,
+    GSM_BTS_SMS_BARRED,
 };
 
 /* GSMBtsSmsAddress: the value of an RP address (24.011 8.2.5.1). */
@@ -288,8 +360,13 @@ struct GSMBtsTone {
  * GSMBtsCall: the call of the subscriber, free in GSM_BTS_CALL_NULL.
  * @connection: NULL while the cell pages the mobile.
  * @session: the way to the cell of the other party, NULL for the echo and after that party left.
- * @number: the other party.
- * @timer: the wait of GSM_BTS_CALL_OFFERED, or T301, T303, T305, T308, T310 or T313, by @state.
+ * @number: the other party, the last one when the call was forwarded.
+ * @redirecting: the party that forwarded the call last, with the SS-Code @forwarding_code; empty for a direct call.
+ * @forwarding_count: how often the call of the mobile was forwarded.
+ * @is_withheld: the mobile does not show its number (24.081 2.1).
+ * @is_reached: the cell of the other party has answered.
+ * @timer: the wait of GSM_BTS_CALL_OFFERED, T301, T303, T305, T308, T310, T313 or the no reply condition timer, by
+ * @state.
  * @cause: the cause of the release under way.
  */
 struct GSMBtsCall {
@@ -299,6 +376,11 @@ struct GSMBtsCall {
     GSMBtsConnection *connection;
     GSMPeerSession *session;
     GSMCallNumber number;
+    GSMCallNumber redirecting;
+    uint8_t forwarding_code;
+    uint8_t forwarding_count;
+    bool is_withheld;
+    bool is_reached;
     QEMUTimer *timer;
     uint8_t cause;
     bool is_release_repeated;
@@ -405,6 +487,7 @@ struct GSMBts {
     GSMBtsTch tch;
     GSMBtsCall call;
     GSMBtsSubscriber subscriber;
+    GSMBtsServices services;
     uint8_t cksn;
     bool is_ussd_pending;
     QEMUTimer *ussd_timer;
@@ -534,6 +617,43 @@ void gsm_bts_ss_handle_message(GSMBtsConnection *connection, const uint8_t *mess
 void gsm_bts_ss_invoke(GSMBtsConnection *connection, GSMSsOperation operation, const char *text);
 void gsm_bts_ss_finish(GSMBtsConnection *connection, const char *text);
 void gsm_bts_ss_refuse(GSMBtsConnection *connection, GSMSsError error);
+void gsm_bts_ss_release(GSMBtsConnection *connection, const uint8_t *component, size_t component_length);
+void gsm_bts_ss_start_operation(
+    GSMBtsConnection *connection,
+    GSMSsOperation operation,
+    const uint8_t *argument,
+    size_t length
+);
+void gsm_bts_ss_finish_operation(
+    GSMBtsConnection *connection,
+    GSMSsOperation operation,
+    const uint8_t *result,
+    size_t length
+);
+
+/* services.c */
+void gsm_bts_services_init(GSMBts *bts);
+/* The two requests return false for an argument that is not coded as the standard says. */
+bool gsm_bts_services_handle_request(
+    GSMBtsConnection *connection,
+    GSMSsOperation operation,
+    const uint8_t *parameters,
+    size_t length,
+    bool is_phase_2
+);
+bool gsm_bts_services_handle_password_request(GSMBtsConnection *connection, const uint8_t *parameters, size_t length);
+void gsm_bts_services_handle_password(GSMBtsConnection *connection, const uint8_t *digits, size_t length);
+/* The number a call goes to under @condition, NULL when it is not forwarded. */
+const GSMCallNumber *gsm_bts_services_find_forwarding(const GSMBts *bts, GSMBtsForwardingCondition condition);
+uint8_t gsm_bts_services_get_forwarding_code(GSMBtsForwardingCondition condition);
+int64_t gsm_bts_services_get_no_reply_time(const GSMBts *bts);
+bool gsm_bts_services_is_call_barred(const GSMBts *bts, const GSMCallNumber *number);
+bool gsm_bts_services_is_message_barred(const GSMBts *bts);
+bool gsm_bts_services_is_incoming_barred(const GSMBts *bts, GSMBtsServiceGroup group);
+/* Each writes a Facility element of GSM_BTS_NOTIFICATION_IE_BYTES; the reminder has none without a forwarding. */
+size_t gsm_bts_services_put_forwarded(uint8_t *ie, uint8_t code, GSMBtsForwardedParty party);
+size_t gsm_bts_services_put_reminder(const GSMBts *bts, uint8_t *ie);
+size_t gsm_bts_services_put_barring(uint8_t *ie, GSMSsCode code);
 
 /* ussd.c */
 void gsm_bts_ussd_init(GSMBts *bts);

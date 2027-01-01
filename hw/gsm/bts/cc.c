@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "qemu/cutils.h"
 #include "hw/gsm/bts/bts.h"
 
 /* 24.008 table 11.4 gives T301 and T305 and leaves the others to the network. */
@@ -18,12 +19,17 @@
 #define KEYPAD_FACILITY_BYTES 2
 
 #define ECHO_NUMBER "600"
+/* 22.082 1.3: a network allows one to five forwardings of a call. */
+#define FORWARDINGS_MAX 5
 
 typedef enum PeerCallMessage PeerCallMessage;
+typedef struct PeerCallSetup PeerCallSetup;
+typedef struct PeerCallForward PeerCallForward;
 
 /*
- * The messages of a call between cells: SETUP carries the number of the caller, RELEASE a cause of 24.008 and SPEECH
- * a full rate frame, or nothing for a lost one.
+ * The messages of a call between cells: SETUP carries PeerCallSetup, FORWARD, which ends the session, PeerCallForward,
+ * RELEASE a cause of 24.008 and SPEECH a full rate frame, or nothing for a lost one. BARRED is the release of a call
+ * that the called subscriber has barred.
  */
 enum PeerCallMessage {
     PEER_CALL_SETUP = 1,
@@ -31,6 +37,21 @@ enum PeerCallMessage {
     PEER_CALL_CONNECT,
     PEER_CALL_RELEASE,
     PEER_CALL_SPEECH,
+    PEER_CALL_FORWARD,
+    PEER_CALL_BARRED,
+};
+
+/* PeerCallSetup: the texts end with a zero; @redirecting is empty and @forwarding_code zero for a direct call. */
+struct PeerCallSetup {
+    uint8_t is_withheld;
+    uint8_t forwarding_code;
+    char number[GSM_PEER_NUMBER_DIGITS_MAX + 1];
+    char redirecting[GSM_PEER_NUMBER_DIGITS_MAX + 1];
+};
+
+struct PeerCallForward {
+    uint8_t code;
+    char number[GSM_PEER_NUMBER_DIGITS_MAX + 1];
 };
 
 static void gsm_bts_cc_handle_peer_message(void *opaque, uint8_t type, const uint8_t *data, size_t length);
@@ -101,15 +122,60 @@ static void gsm_bts_cc_release_peer(GSMBtsCall *call, uint8_t cause) {
     call->session = NULL;
 }
 
+/* Sends the caller of @session to the number of a forwarding that is active for @condition. */
+static bool gsm_bts_cc_forward(const GSMBts *bts, GSMPeerSession *session, GSMBtsForwardingCondition condition) {
+    const GSMCallNumber *number = gsm_bts_services_find_forwarding(bts, condition);
+    PeerCallForward forward = { .code = gsm_bts_services_get_forwarding_code(condition) };
+
+    if (!number)
+        return false;
+    pstrcpy(forward.number, sizeof(forward.number), number->digits);
+    gsm_peer_send(session, PEER_CALL_FORWARD, (const uint8_t *) &forward, sizeof(forward));
+    gsm_peer_close(session);
+    return true;
+}
+
+/* 23.082: a call that the mobile has not answered goes on under @condition; any other one ends with @cause. */
+static void gsm_bts_cc_redirect_peer(GSMBtsCall *call, GSMBtsForwardingCondition condition, uint8_t cause) {
+    bool is_offered = call->state == GSM_BTS_CALL_OFFERED || call->state == GSM_BTS_CALL_PAGING ||
+        call->state == GSM_BTS_CALL_PRESENT || call->state == GSM_BTS_CALL_CONFIRMED ||
+        call->state == GSM_BTS_CALL_RECEIVED;
+
+    if (!call->session)
+        return;
+    if (is_offered && gsm_bts_cc_forward(container_of(call, GSMBts, call), call->session, condition)) {
+        call->session = NULL;
+    } else {
+        gsm_bts_cc_release_peer(call, cause);
+    }
+}
+
+/*
+ * 24.082 2.1.1: a mobile that answers the offered call with cause 17 before CONNECT is busy. 23.018: so is one that the
+ * cell still pages while it starts a call.
+ */
+static void gsm_bts_cc_leave_peer(GSMBtsCall *call, uint8_t cause) {
+    if (cause == GSM_CC_CAUSE_USER_BUSY) {
+        gsm_bts_cc_redirect_peer(call, GSM_BTS_FORWARD_BUSY, cause);
+    } else {
+        gsm_bts_cc_release_peer(call, cause);
+    }
+}
+
 static void gsm_bts_cc_clear(GSMBtsCall *call) {
     gsm_bts_cc_stop_timer(call, GSM_BTS_CALL_NULL);
     call->connection = NULL;
     call->tone.is_on = false;
+    call->redirecting = (GSMCallNumber) { 0 };
+    call->forwarding_code = 0;
+    call->forwarding_count = 0;
+    call->is_withheld = false;
+    call->is_reached = false;
 }
 
 /* 24.008 5.4.4.1.2: the network ends the call; the mobile answers DISCONNECT with RELEASE. */
-static void gsm_bts_cc_disconnect(GSMBtsCall *call, uint8_t cause) {
-    uint8_t ie[GSM_CC_CAUSE_BYTES];
+static void gsm_bts_cc_disconnect_with(GSMBtsCall *call, uint8_t cause, const uint8_t *facility, size_t length) {
+    uint8_t ies[CC_MESSAGE_MAX];
 
     switch (call->state) {
         case GSM_BTS_CALL_NULL:
@@ -121,13 +187,18 @@ static void gsm_bts_cc_disconnect(GSMBtsCall *call, uint8_t cause) {
             gsm_bts_cc_clear(call);
             break;
         default:
-            gsm_cc_encode_cause(ie, GSM_CC_LOCATION_LOCAL_NETWORK, cause);
-            gsm_bts_cc_send(call, GSM_CC_DISCONNECT, ie, sizeof(ie));
+            gsm_cc_encode_cause(ies, GSM_CC_LOCATION_LOCAL_NETWORK, cause);
+            memcpy(&ies[GSM_CC_CAUSE_BYTES], facility, length);
+            gsm_bts_cc_send(call, GSM_CC_DISCONNECT, ies, GSM_CC_CAUSE_BYTES + length);
             call->cause = cause;
             call->tone.is_on = false;
             gsm_bts_cc_set_state(call, GSM_BTS_CALL_DISCONNECT_INDICATION, T305_NS);
             break;
     }
+}
+
+static void gsm_bts_cc_disconnect(GSMBtsCall *call, uint8_t cause) {
+    gsm_bts_cc_disconnect_with(call, cause, (const uint8_t[]) { 0 }, 0);
 }
 
 static void gsm_bts_cc_repeat_release(GSMBtsCall *call) {
@@ -145,12 +216,15 @@ static void gsm_bts_cc_release(GSMBtsCall *call, uint8_t cause) {
     gsm_bts_cc_repeat_release(call);
 }
 
-/* 24.081 3.1: the number of the party that answers. */
+/* 24.081 3.1: the number of the party that answers. The reminder goes out here when there was no ALERTING. */
 static void gsm_bts_cc_connect_mobile(GSMBtsCall *call) {
-    uint8_t ie[GSM_CC_NUMBER_IE_BYTES_MAX];
-    size_t length = gsm_cc_put_number(ie, GSM_CC_IEI_CONNECTED_NUMBER, &call->number);
+    uint8_t ies[GSM_BTS_NOTIFICATION_IE_BYTES + GSM_CC_NUMBER_IE_BYTES_MAX];
+    size_t length = 0;
 
-    gsm_bts_cc_send(call, GSM_CC_CONNECT, ie, length);
+    if (call->state == GSM_BTS_CALL_PROCEEDING)
+        length = gsm_bts_services_put_reminder(call->connection->bts, ies);
+    length += gsm_cc_put_number(&ies[length], GSM_CC_IEI_CONNECTED_NUMBER, &call->number);
+    gsm_bts_cc_send(call, GSM_CC_CONNECT, ies, length);
     gsm_bts_cc_set_state(call, GSM_BTS_CALL_CONNECT_INDICATION, T313_NS);
 }
 
@@ -159,6 +233,7 @@ static void gsm_bts_cc_start_outgoing(GSMBtsCall *call) {
     GSMPeer *peer = call->connection->bts->peer;
     const char *digits = call->number.digits;
     const char *own_number = gsm_peer_get_number(peer);
+    PeerCallSetup setup = { .is_withheld = call->is_withheld, .forwarding_code = call->forwarding_code };
 
     if (strcmp(digits, ECHO_NUMBER) == 0) {
         gsm_bts_cc_connect_mobile(call);
@@ -172,13 +247,63 @@ static void gsm_bts_cc_start_outgoing(GSMBtsCall *call) {
         gsm_bts_cc_disconnect(call, GSM_CC_CAUSE_UNASSIGNED_NUMBER);
         return;
     }
+    if (!call->is_withheld)
+        pstrcpy(setup.number, sizeof(setup.number), own_number);
+    pstrcpy(setup.redirecting, sizeof(setup.redirecting), call->redirecting.digits);
+    call->is_reached = false;
     call->session = gsm_peer_open(peer, digits, GSM_PEER_CALL, &gsm_bts_cc_peer_ops, call);
-    gsm_peer_send(call->session, PEER_CALL_SETUP, (const uint8_t *) own_number, strlen(own_number));
+    gsm_peer_send(call->session, PEER_CALL_SETUP, (const uint8_t *) &setup, sizeof(setup));
+}
+
+/* A number from another cell, empty when it is not one. */
+static GSMCallNumber gsm_bts_cc_read_peer_number(const char text[GSM_PEER_NUMBER_DIGITS_MAX + 1]) {
+    GSMCallNumber number = { .type = GSM_CC_NUMBER_UNKNOWN };
+    size_t length = strnlen(text, GSM_PEER_NUMBER_DIGITS_MAX);
+
+    memcpy(number.digits, text, length);
+    if (strspn(number.digits, "0123456789") != length)
+        number.digits[0] = '\0';
+    return number;
+}
+
+/* 24.082 1.1.3: the cell of the caller tries the next number and tells its mobile about it. */
+static void gsm_bts_cc_follow_forwarding(GSMBtsCall *call, const uint8_t *data, size_t length) {
+    uint8_t facility[GSM_BTS_NOTIFICATION_IE_BYTES];
+    PeerCallForward forward;
+
+    gsm_peer_close(call->session);
+    call->session = NULL;
+    if (call->state != GSM_BTS_CALL_PROCEEDING && call->state != GSM_BTS_CALL_DELIVERED) {
+        gsm_bts_cc_disconnect(call, GSM_CC_CAUSE_TEMPORARY_FAILURE);
+        return;
+    }
+    if (length != sizeof(forward) || call->forwarding_count == FORWARDINGS_MAX) {
+        gsm_bts_cc_disconnect(call, GSM_CC_CAUSE_CALL_REJECTED);
+        return;
+    }
+    memcpy(&forward, data, sizeof(forward));
+    call->forwarding_count++;
+    call->forwarding_code = forward.code;
+    call->redirecting = call->number;
+    call->number = gsm_bts_cc_read_peer_number(forward.number);
+    length = gsm_bts_services_put_forwarded(facility, forward.code, GSM_BTS_FORWARDED_CALLER);
+    gsm_bts_cc_send(call, GSM_CC_FACILITY, &facility[1], length - 1);
+    gsm_bts_cc_start_outgoing(call);
+}
+
+/* 24.088 1.1: the network refuses a barred call and tells why. */
+static void gsm_bts_cc_refuse_barred(GSMBtsConnection *connection, uint8_t transaction_octet) {
+    uint8_t ies[1 + GSM_CC_CAUSE_BYTES + GSM_BTS_NOTIFICATION_IE_BYTES] = { GSM_CC_IEI_CAUSE };
+    size_t length = 1 + GSM_CC_CAUSE_BYTES;
+
+    gsm_cc_encode_cause(&ies[1], GSM_CC_LOCATION_LOCAL_NETWORK, GSM_CC_CAUSE_CALL_REJECTED);
+    length += gsm_bts_services_put_barring(&ies[length], GSM_SS_CODE_OUTGOING_BARRING);
+    gsm_bts_cc_send_to(connection, transaction_octet, GSM_CC_RELEASE_COMPLETE, ies, length);
 }
 
 /* 24.008 9.3.23.2: the bearer capability and the called number are mandatory for the network. */
 static bool gsm_bts_cc_decode_setup(GSMBtsCall *call, const uint8_t *ies, size_t length, uint8_t *cause) {
-    size_t bearer_length, number_length;
+    size_t bearer_length, number_length, clir_length;
     const uint8_t *bearer = gsm_cc_find(ies, length, GSM_CC_IEI_BEARER_CAPABILITY, &bearer_length);
     const uint8_t *number = gsm_cc_find(ies, length, GSM_CC_IEI_CALLED_NUMBER, &number_length);
 
@@ -191,6 +316,7 @@ static bool gsm_bts_cc_decode_setup(GSMBtsCall *call, const uint8_t *ies, size_t
         return false;
     }
     gsm_cc_read_number(number, number_length, &call->number);
+    call->is_withheld = gsm_cc_find(ies, length, GSM_CC_IEI_CLIR_INVOCATION, &clir_length) != NULL;
     return true;
 }
 
@@ -214,11 +340,15 @@ static void gsm_bts_cc_handle_setup(GSMBtsConnection *connection, const uint8_t 
         return;
     }
     if (call->state != GSM_BTS_CALL_NULL) {
-        gsm_bts_cc_release_peer(call, GSM_CC_CAUSE_USER_BUSY);
+        gsm_bts_cc_leave_peer(call, GSM_CC_CAUSE_USER_BUSY);
         gsm_bts_cc_clear(call);
     }
     if (!gsm_bts_cc_decode_setup(call, &message[GSM48_L3_HEADER_BYTES], length - GSM48_L3_HEADER_BYTES, &cause)) {
         gsm_bts_cc_send_release(connection, transaction_octet, GSM_CC_RELEASE_COMPLETE, cause);
+        return;
+    }
+    if (gsm_bts_services_is_call_barred(connection->bts, &call->number)) {
+        gsm_bts_cc_refuse_barred(connection, transaction_octet);
         return;
     }
     call->connection = connection;
@@ -229,16 +359,21 @@ static void gsm_bts_cc_handle_setup(GSMBtsConnection *connection, const uint8_t 
     gsm_bts_rr_assign_traffic(connection);
 }
 
-/* 24.008 5.2.2.1 and 9.3.23.1. */
+/* 24.008 5.2.2.1 and 9.3.23.1, 24.081 1.1, and 24.082 1.1.2 for a forwarded call. */
 void gsm_bts_cc_start_pending(GSMBtsConnection *connection) {
     static const uint8_t bearer[] = { GSM_CC_IEI_BEARER_CAPABILITY, 1, GSM_CC_BEARER_NETWORK_SPEECH };
     GSMBtsCall *call = &connection->bts->call;
-    uint8_t ies[sizeof(bearer) + GSM_CC_NUMBER_IE_BYTES_MAX];
+    uint8_t ies[CC_MESSAGE_MAX];
+    size_t length = sizeof(bearer);
 
     if (call->state != GSM_BTS_CALL_PAGING)
         return;
     memcpy(ies, bearer, sizeof(bearer));
-    size_t length = sizeof(bearer) + gsm_cc_put_number(&ies[sizeof(bearer)], GSM_CC_IEI_CALLING_NUMBER, &call->number);
+    if (call->forwarding_code)
+        length += gsm_bts_services_put_forwarded(&ies[length], call->forwarding_code, GSM_BTS_FORWARDED_TO);
+    length += gsm_cc_put_number(&ies[length], GSM_CC_IEI_CALLING_NUMBER, &call->number);
+    if (call->forwarding_code)
+        length += gsm_cc_put_number(&ies[length], GSM_CC_IEI_REDIRECTING_NUMBER, &call->redirecting);
     call->connection = connection;
     call->is_mobile_originated = false;
     call->transaction = CC_NETWORK_TRANSACTION;
@@ -257,7 +392,7 @@ bool gsm_bts_cc_is_active(const GSMBtsConnection *connection) {
 void gsm_bts_cc_fail_paging(GSMBts *bts) {
     if (!gsm_bts_cc_is_paging(bts))
         return;
-    gsm_bts_cc_release_peer(&bts->call, GSM_CC_CAUSE_DESTINATION_OUT_OF_ORDER);
+    gsm_bts_cc_redirect_peer(&bts->call, GSM_BTS_FORWARD_NOT_REACHABLE, GSM_CC_CAUSE_DESTINATION_OUT_OF_ORDER);
     gsm_bts_cc_clear(&bts->call);
 }
 
@@ -270,13 +405,14 @@ void gsm_bts_cc_reset(GSMBtsConnection *connection) {
     gsm_bts_cc_clear(call);
 }
 
+/* 23.082 4.2.1: without a traffic channel the mobile is not reachable. */
 void gsm_bts_cc_handle_assigned(GSMBtsConnection *connection, bool is_assigned) {
     GSMBtsCall *call = &connection->bts->call;
 
     if (call->connection != connection)
         return;
     if (!is_assigned) {
-        gsm_bts_cc_release_peer(call, GSM_CC_CAUSE_NO_CHANNEL);
+        gsm_bts_cc_redirect_peer(call, GSM_BTS_FORWARD_NOT_REACHABLE, GSM_CC_CAUSE_NO_CHANNEL);
         gsm_bts_cc_disconnect(call, GSM_CC_CAUSE_NO_CHANNEL);
     } else if (call->state == GSM_BTS_CALL_PROCEEDING) {
         gsm_bts_cc_start_outgoing(call);
@@ -299,7 +435,7 @@ static void gsm_bts_cc_handle_disconnect(GSMBtsCall *call, const uint8_t *ies, s
 
     if (call->state == GSM_BTS_CALL_RELEASE_REQUEST)
         return;
-    gsm_bts_cc_release_peer(call, cause);
+    gsm_bts_cc_leave_peer(call, cause);
     gsm_bts_cc_release(call, cause);
 }
 
@@ -309,7 +445,7 @@ static void gsm_bts_cc_handle_end(GSMBtsCall *call, bool is_release, const uint8
 
     if (is_release && call->state != GSM_BTS_CALL_RELEASE_REQUEST)
         gsm_bts_cc_send(call, GSM_CC_RELEASE_COMPLETE, NULL, 0);
-    gsm_bts_cc_release_peer(call, cause ? gsm_cc_decode_cause(cause, cause_length) : GSM_CC_CAUSE_NORMAL);
+    gsm_bts_cc_leave_peer(call, cause ? gsm_cc_decode_cause(cause, cause_length) : GSM_CC_CAUSE_NORMAL);
     gsm_bts_cc_clear(call);
 }
 
@@ -340,6 +476,18 @@ static void gsm_bts_cc_handle_start_dtmf(GSMBtsCall *call, const uint8_t *ies, s
     gsm_bts_cc_send(call, GSM_CC_START_DTMF_REJECT, reject, sizeof(reject));
 }
 
+/* 23.082 3.1: with CFNRy active the mobile rings for the no reply condition time only. */
+static void gsm_bts_cc_handle_alerting(GSMBtsCall *call) {
+    const GSMBts *bts = call->connection->bts;
+    bool is_forwarded = gsm_bts_services_find_forwarding(bts, GSM_BTS_FORWARD_NO_REPLY);
+
+    if (call->state != GSM_BTS_CALL_CONFIRMED)
+        return;
+    gsm_peer_send(call->session, PEER_CALL_ALERTING, NULL, 0);
+    gsm_bts_cc_set_state(call, GSM_BTS_CALL_RECEIVED,
+        is_forwarded ? gsm_bts_services_get_no_reply_time(bts) : T301_NS);
+}
+
 static void gsm_bts_cc_handle_call_message(GSMBtsCall *call, uint8_t type, const uint8_t *ies, size_t length) {
     switch (type) {
         case GSM_CC_CALL_CONFIRMED:
@@ -349,10 +497,7 @@ static void gsm_bts_cc_handle_call_message(GSMBtsCall *call, uint8_t type, const
             }
             break;
         case GSM_CC_ALERTING:
-            if (call->state == GSM_BTS_CALL_CONFIRMED) {
-                gsm_peer_send(call->session, PEER_CALL_ALERTING, NULL, 0);
-                gsm_bts_cc_set_state(call, GSM_BTS_CALL_RECEIVED, T301_NS);
-            }
+            gsm_bts_cc_handle_alerting(call);
             break;
         case GSM_CC_CONNECT:
             gsm_bts_cc_handle_connect(call);
@@ -445,29 +590,49 @@ static void gsm_bts_cc_handle_peer_speech(GSMBtsCall *call, const uint8_t *data,
     }
 }
 
-static void gsm_bts_cc_handle_peer_setup(GSMBtsCall *call, const uint8_t *digits, size_t length) {
-    if (call->state != GSM_BTS_CALL_OFFERED || length > GSM_PEER_NUMBER_DIGITS_MAX)
+static void gsm_bts_cc_handle_peer_setup(GSMBtsCall *call, const uint8_t *data, size_t length) {
+    PeerCallSetup setup;
+
+    if (call->state != GSM_BTS_CALL_OFFERED || length != sizeof(setup))
         return;
-    call->number = (GSMCallNumber) { .type = GSM_CC_NUMBER_UNKNOWN };
-    memcpy(call->number.digits, digits, length);
-    if (strspn(call->number.digits, "0123456789") != length)
-        call->number.digits[0] = '\0';
+    memcpy(&setup, data, sizeof(setup));
+    call->number = gsm_bts_cc_read_peer_number(setup.number);
+    call->number.is_withheld = setup.is_withheld;
+    call->redirecting = gsm_bts_cc_read_peer_number(setup.redirecting);
+    call->forwarding_code = setup.forwarding_code;
     gsm_bts_cc_stop_timer(call, GSM_BTS_CALL_PAGING);
     gsm_bts_mm_request_service(container_of(call, GSMBts, call));
+}
+
+static void gsm_bts_cc_handle_peer_alerting(GSMBtsCall *call) {
+    uint8_t reminder[GSM_BTS_NOTIFICATION_IE_BYTES];
+
+    if (call->state != GSM_BTS_CALL_PROCEEDING)
+        return;
+    gsm_bts_cc_send(call, GSM_CC_ALERTING, reminder,
+        gsm_bts_services_put_reminder(call->connection->bts, reminder));
+    gsm_bts_cc_stop_timer(call, GSM_BTS_CALL_DELIVERED);
+}
+
+static void gsm_bts_cc_handle_peer_barred(GSMBtsCall *call) {
+    uint8_t facility[GSM_BTS_NOTIFICATION_IE_BYTES];
+
+    gsm_peer_close(call->session);
+    call->session = NULL;
+    gsm_bts_cc_disconnect_with(call, GSM_CC_CAUSE_CALL_REJECTED, facility,
+        gsm_bts_services_put_barring(facility, GSM_SS_CODE_INCOMING_BARRING));
 }
 
 static void gsm_bts_cc_handle_peer_message(void *opaque, uint8_t type, const uint8_t *data, size_t length) {
     GSMBtsCall *call = opaque;
 
+    call->is_reached = true;
     switch (type) {
         case PEER_CALL_SETUP:
             gsm_bts_cc_handle_peer_setup(call, data, length);
             break;
         case PEER_CALL_ALERTING:
-            if (call->state == GSM_BTS_CALL_PROCEEDING) {
-                gsm_bts_cc_send(call, GSM_CC_ALERTING, NULL, 0);
-                gsm_bts_cc_stop_timer(call, GSM_BTS_CALL_DELIVERED);
-            }
+            gsm_bts_cc_handle_peer_alerting(call);
             break;
         case PEER_CALL_CONNECT:
             if (call->state == GSM_BTS_CALL_PROCEEDING || call->state == GSM_BTS_CALL_DELIVERED)
@@ -481,23 +646,40 @@ static void gsm_bts_cc_handle_peer_message(void *opaque, uint8_t type, const uin
         case PEER_CALL_SPEECH:
             gsm_bts_cc_handle_peer_speech(call, data, length);
             break;
+        case PEER_CALL_FORWARD:
+            gsm_bts_cc_follow_forwarding(call, data, length);
+            break;
+        case PEER_CALL_BARRED:
+            gsm_bts_cc_handle_peer_barred(call);
+            break;
     }
 }
 
 /* Before any answer the session is lost when no cell has the number. */
 static void gsm_bts_cc_handle_peer_closed(void *opaque) {
     GSMBtsCall *call = opaque;
-    bool is_unanswered = call->state == GSM_BTS_CALL_PROCEEDING;
 
     call->session = NULL;
-    gsm_bts_cc_disconnect(call, is_unanswered ? GSM_CC_CAUSE_UNASSIGNED_NUMBER : GSM_CC_CAUSE_TEMPORARY_FAILURE);
+    gsm_bts_cc_disconnect(call, call->is_reached ? GSM_CC_CAUSE_TEMPORARY_FAILURE : GSM_CC_CAUSE_UNASSIGNED_NUMBER);
 }
 
+/* 23.018 7.2.3.1 and 23.082: barring comes first, then the forwardings in the order of their conditions. */
 void gsm_bts_cc_handle_session(GSMBts *bts, GSMPeerSession *session) {
     GSMBtsCall *call = &bts->call;
     bool is_busy = call->state != GSM_BTS_CALL_NULL;
     uint8_t cause = is_busy ? GSM_CC_CAUSE_USER_BUSY : GSM_CC_CAUSE_DESTINATION_OUT_OF_ORDER;
 
+    if (gsm_bts_services_is_incoming_barred(bts, GSM_BTS_SERVICE_SPEECH)) {
+        gsm_peer_send(session, PEER_CALL_BARRED, NULL, 0);
+        gsm_peer_close(session);
+        return;
+    }
+    if (gsm_bts_cc_forward(bts, session, GSM_BTS_FORWARD_UNCONDITIONAL))
+        return;
+    if (!bts->subscriber.is_attached && gsm_bts_cc_forward(bts, session, GSM_BTS_FORWARD_NOT_REACHABLE))
+        return;
+    if (is_busy && gsm_bts_cc_forward(bts, session, GSM_BTS_FORWARD_BUSY))
+        return;
     if (is_busy || !bts->subscriber.is_attached) {
         gsm_peer_send(session, PEER_CALL_RELEASE, &cause, sizeof(cause));
         gsm_peer_close(session);
@@ -520,10 +702,12 @@ static void gsm_bts_cc_handle_timer(void *opaque) {
             break;
         case GSM_BTS_CALL_PRESENT:
         case GSM_BTS_CALL_CONFIRMED:
-        case GSM_BTS_CALL_RECEIVED:
         case GSM_BTS_CALL_CONNECT_INDICATION:
-            gsm_bts_cc_release_peer(call, call->state == GSM_BTS_CALL_RECEIVED ? GSM_CC_CAUSE_NO_ANSWER :
-                GSM_CC_CAUSE_NO_USER_RESPONDING);
+            gsm_bts_cc_release_peer(call, GSM_CC_CAUSE_NO_USER_RESPONDING);
+            gsm_bts_cc_disconnect(call, GSM_CC_CAUSE_TIMER_RECOVERY);
+            break;
+        case GSM_BTS_CALL_RECEIVED:
+            gsm_bts_cc_redirect_peer(call, GSM_BTS_FORWARD_NO_REPLY, GSM_CC_CAUSE_NO_ANSWER);
             gsm_bts_cc_disconnect(call, GSM_CC_CAUSE_TIMER_RECOVERY);
             break;
         case GSM_BTS_CALL_DISCONNECT_INDICATION:

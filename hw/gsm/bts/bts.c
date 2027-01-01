@@ -154,6 +154,7 @@ static void gsm_bts_complete(UserCreatable *uc, Error **errp) {
         return;
     gsm_bts_rr_init(bts);
     gsm_bts_cc_init(bts);
+    gsm_bts_services_init(bts);
     gsm_bts_ussd_init(bts);
     gsm_bts_smsc_init(bts);
     gsm_bts_gprs_init(bts);

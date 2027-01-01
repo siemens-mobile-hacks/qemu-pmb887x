@@ -239,6 +239,10 @@ static void gsm_bts_rp_handle_data(GSMBtsConnection *connection, const uint8_t *
         gsm_bts_rp_answer(connection, reference, GSM_RP_CAUSE_INVALID_MANDATORY_INFORMATION, NULL, 0);
         return;
     }
+    if (gsm_bts_services_is_message_barred(connection->bts)) {
+        gsm_bts_rp_answer(connection, reference, GSM_RP_CAUSE_CALL_BARRED, NULL, 0);
+        return;
+    }
     GSMRpCause cause = gsm_bts_smsc_submit(connection->bts, &smsc, tpdu, tpdu_length, report, &report_length);
     gsm_bts_rp_answer(connection, reference, cause, report, report_length);
 }

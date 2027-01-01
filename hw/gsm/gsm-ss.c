@@ -6,12 +6,12 @@
 #define BER_LENGTH_LONG_1 0x81
 #define BER_SHORT_LENGTH_MAX 127
 #define BER_HEADER_MAX_BYTES 3
-#define BER_INTEGER_BYTES 3
+#define BER_OCTET_BYTES 3
 #define IE_HEADER_BYTES 2
 #define USSD_DCS_BYTES 1
 #define USSD_CONTENT_MAX (2 * BER_HEADER_MAX_BYTES + USSD_DCS_BYTES + GSM_USSD_STRING_MAX)
-#define USSD_RESULT_MAX (BER_INTEGER_BYTES + BER_HEADER_MAX_BYTES + USSD_CONTENT_MAX)
-#define USSD_COMPONENT_CONTENT_MAX (BER_INTEGER_BYTES + BER_HEADER_MAX_BYTES + USSD_RESULT_MAX)
+#define RESULT_MAX (BER_OCTET_BYTES + GSM_SS_PARAMETER_MAX)
+#define COMPONENT_CONTENT_MAX (BER_OCTET_BYTES + BER_HEADER_MAX_BYTES + RESULT_MAX)
 
 size_t gsm_ss_put_ie(uint8_t *data, GSMSsIei iei, const uint8_t *value, size_t length) {
     assert(length <= UINT8_MAX);
@@ -21,24 +21,24 @@ size_t gsm_ss_put_ie(uint8_t *data, GSMSsIei iei, const uint8_t *value, size_t l
     return IE_HEADER_BYTES + length;
 }
 
-bool gsm_ss_find_facility(const uint8_t *ies, size_t length, const uint8_t **facility, size_t *facility_length) {
+bool gsm_ss_find_ie(const uint8_t *ies, size_t length, GSMSsIei iei, const uint8_t **value, size_t *value_length) {
     size_t offset = 0;
 
     while (offset + IE_HEADER_BYTES <= length) {
-        size_t value_length = ies[offset + 1];
-        if (offset + IE_HEADER_BYTES + value_length > length)
+        size_t size = ies[offset + 1];
+        if (offset + IE_HEADER_BYTES + size > length)
             return false;
-        if (ies[offset] == GSM_SS_IEI_FACILITY) {
-            *facility = &ies[offset + IE_HEADER_BYTES];
-            *facility_length = value_length;
+        if (ies[offset] == iei) {
+            *value = &ies[offset + IE_HEADER_BYTES];
+            *value_length = size;
             return true;
         }
-        offset += IE_HEADER_BYTES + value_length;
+        offset += IE_HEADER_BYTES + size;
     }
     return false;
 }
 
-static size_t gsm_ss_put_tlv(uint8_t *data, GSMSsTag tag, const uint8_t *value, size_t length) {
+size_t gsm_ss_put_tlv(uint8_t *data, uint8_t tag, const uint8_t *value, size_t length) {
     size_t size = 0;
 
     data[size++] = tag;
@@ -49,11 +49,11 @@ static size_t gsm_ss_put_tlv(uint8_t *data, GSMSsTag tag, const uint8_t *value, 
     return size + length;
 }
 
-static size_t gsm_ss_put_integer(uint8_t *data, GSMSsTag tag, uint8_t value) {
+size_t gsm_ss_put_octet(uint8_t *data, uint8_t tag, uint8_t value) {
     return gsm_ss_put_tlv(data, tag, &value, 1);
 }
 
-static size_t gsm_ss_put_ussd(uint8_t *data, const GSMUssdString *string) {
+size_t gsm_ss_put_ussd(uint8_t *data, const GSMUssdString *string) {
     uint8_t content[USSD_CONTENT_MAX];
     size_t length = gsm_ss_put_tlv(content, GSM_SS_TAG_OCTET_STRING, &string->dcs, USSD_DCS_BYTES);
 
@@ -66,14 +66,16 @@ size_t gsm_ss_put_invoke(
     uint8_t *component,
     uint8_t invoke_id,
     GSMSsOperation operation,
-    const GSMUssdString *string
+    const uint8_t *argument,
+    size_t length
 ) {
-    uint8_t content[USSD_COMPONENT_CONTENT_MAX];
-    size_t length = gsm_ss_put_integer(content, GSM_SS_TAG_INTEGER, invoke_id);
+    uint8_t content[COMPONENT_CONTENT_MAX];
+    size_t size = gsm_ss_put_octet(content, GSM_SS_TAG_INTEGER, invoke_id);
 
-    length += gsm_ss_put_integer(&content[length], GSM_SS_TAG_INTEGER, operation);
-    length += gsm_ss_put_ussd(&content[length], string);
-    return gsm_ss_put_tlv(component, GSM_SS_TAG_INVOKE, content, length);
+    assert(length <= GSM_SS_PARAMETER_MAX);
+    size += gsm_ss_put_octet(&content[size], GSM_SS_TAG_INTEGER, operation);
+    memcpy(&content[size], argument, length);
+    return gsm_ss_put_tlv(component, GSM_SS_TAG_INVOKE, content, size + length);
 }
 
 /* 24.080 Table 3.4. */
@@ -81,18 +83,20 @@ size_t gsm_ss_put_return_result(
     uint8_t *component,
     uint8_t invoke_id,
     GSMSsOperation operation,
-    const GSMUssdString *string
+    const uint8_t *result,
+    size_t length
 ) {
-    uint8_t content[USSD_COMPONENT_CONTENT_MAX];
-    size_t length = gsm_ss_put_integer(content, GSM_SS_TAG_INTEGER, invoke_id);
+    uint8_t content[COMPONENT_CONTENT_MAX];
+    size_t size = gsm_ss_put_octet(content, GSM_SS_TAG_INTEGER, invoke_id);
 
-    if (string) {
-        uint8_t result[USSD_RESULT_MAX];
-        size_t result_length = gsm_ss_put_integer(result, GSM_SS_TAG_INTEGER, operation);
-        result_length += gsm_ss_put_ussd(&result[result_length], string);
-        length += gsm_ss_put_tlv(&content[length], GSM_SS_TAG_SEQUENCE, result, result_length);
+    assert(length <= GSM_SS_PARAMETER_MAX);
+    if (length > 0) {
+        uint8_t sequence[RESULT_MAX];
+        size_t sequence_length = gsm_ss_put_octet(sequence, GSM_SS_TAG_INTEGER, operation);
+        memcpy(&sequence[sequence_length], result, length);
+        size += gsm_ss_put_tlv(&content[size], GSM_SS_TAG_SEQUENCE, sequence, sequence_length + length);
     }
-    return gsm_ss_put_tlv(component, GSM_SS_TAG_RETURN_RESULT, content, length);
+    return gsm_ss_put_tlv(component, GSM_SS_TAG_RETURN_RESULT, content, size);
 }
 
 static size_t gsm_ss_put_failure(
@@ -102,16 +106,25 @@ static size_t gsm_ss_put_failure(
     GSMSsTag code_tag,
     uint8_t code
 ) {
-    uint8_t content[2 * BER_INTEGER_BYTES];
-    size_t length = gsm_ss_put_integer(content, GSM_SS_TAG_INTEGER, invoke_id);
+    uint8_t content[2 * BER_OCTET_BYTES];
+    size_t length = gsm_ss_put_octet(content, GSM_SS_TAG_INTEGER, invoke_id);
 
-    length += gsm_ss_put_integer(&content[length], code_tag, code);
+    length += gsm_ss_put_octet(&content[length], code_tag, code);
     return gsm_ss_put_tlv(component, component_tag, content, length);
 }
 
 /* 24.080 Table 3.5. */
 size_t gsm_ss_put_return_error(uint8_t *component, uint8_t invoke_id, GSMSsError error) {
     return gsm_ss_put_failure(component, GSM_SS_TAG_RETURN_ERROR, invoke_id, GSM_SS_TAG_INTEGER, error);
+}
+
+size_t gsm_ss_put_password_failure(uint8_t *component, uint8_t invoke_id, uint8_t cause) {
+    uint8_t content[3 * BER_OCTET_BYTES];
+    size_t length = gsm_ss_put_octet(content, GSM_SS_TAG_INTEGER, invoke_id);
+
+    length += gsm_ss_put_octet(&content[length], GSM_SS_TAG_INTEGER, GSM_SS_ERROR_PASSWORD_REGISTRATION_FAILURE);
+    length += gsm_ss_put_octet(&content[length], GSM_SS_TAG_ENUMERATED, cause);
+    return gsm_ss_put_tlv(component, GSM_SS_TAG_RETURN_ERROR, content, length);
 }
 
 /* 24.080 Table 3.6. */

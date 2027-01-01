@@ -9,6 +9,9 @@
 #define CC_NUMBER_PRESENTATION_SHIFT 5
 #define CC_NUMBER_PRESENTATION_MASK 0x03
 #define CC_NUMBER_PRESENTATION_ALLOWED 0
+#define CC_NUMBER_PRESENTATION_RESTRICTED 1
+#define CC_NUMBER_NOT_AVAILABLE 2
+#define CC_NUMBER_NETWORK_PROVIDED 3
 #define CC_BCD_FILLER 0xF
 
 #define CC_CODING_MASK 0x60
@@ -18,6 +21,10 @@ const uint8_t *gsm_cc_find(const uint8_t *ies, size_t length, GSMCcIei iei, size
 
     while (offset < length) {
         if (ies[offset] & CC_IEI_ONE_OCTET) {
+            if (ies[offset] == iei) {
+                *value_length = 0;
+                return &ies[offset];
+            }
             offset++;
             continue;
         }
@@ -65,6 +72,13 @@ size_t gsm_cc_put_number(uint8_t *ie, GSMCcIei iei, const GSMCallNumber *number)
     size_t length = 1 + DIV_ROUND_UP(count, 2);
 
     ie[0] = iei;
+    if (number->is_withheld || !count) {
+        uint8_t presentation = number->is_withheld ? CC_NUMBER_PRESENTATION_RESTRICTED : CC_NUMBER_NOT_AVAILABLE;
+        ie[1] = 2;
+        ie[2] = number->type & ~GSM_CC_EXTENSION;
+        ie[3] = GSM_CC_EXTENSION | (presentation << CC_NUMBER_PRESENTATION_SHIFT) | CC_NUMBER_NETWORK_PROVIDED;
+        return 4;
+    }
     ie[1] = length;
     ie[2] = number->type;
     memset(&ie[3], 0xFF, length - 1);
