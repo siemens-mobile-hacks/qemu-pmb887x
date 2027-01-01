@@ -104,7 +104,7 @@ void gsm_bts_gsmtap(
     const uint8_t *data,
     size_t length
 ) {
-    uint8_t packet[sizeof(GSMTapHeader) + GSM_XCCH_BLOCK_BYTES];
+    uint8_t packet[sizeof(GSMTapHeader) + GSM_PDTCH_BLOCK_BYTES_MAX];
     GSMTapHeader *header = (GSMTapHeader *) packet;
 
     if (bts->gsmtap_fd < 0)

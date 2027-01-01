@@ -124,6 +124,10 @@ static void gsm_bts_complete(UserCreatable *uc, Error **errp) {
         return;
     }
 
+    if (bts->coding_scheme < 1 || bts->coding_scheme > GSM_BTS_CODING_SCHEMES) {
+        error_setg(errp, "gsm-bts: coding scheme %u, not 1 to %u", bts->coding_scheme, GSM_BTS_CODING_SCHEMES);
+        return;
+    }
     if (bts->ccch_timeslots < 1 || bts->ccch_timeslots > GSM_BTS_CCCH_TIMESLOTS_MAX) {
         error_setg(errp, "gsm-bts: %u CCCH timeslots, not 1 to %u", bts->ccch_timeslots, GSM_BTS_CCCH_TIMESLOTS_MAX);
         return;
@@ -249,12 +253,14 @@ static void gsm_bts_instance_init(Object *obj) {
     bts->arfcn = GSM_BTS_DEFAULT_ARFCN;
     bts->plmn = g_strdup(GSM_BTS_DEFAULT_PLMN);
     bts->ccch_timeslots = 1;
+    bts->coding_scheme = GSM_BTS_CODING_SCHEMES;
     bts->ki_text = g_strdup(GSM_TEST_ALGORITHM_DEFAULT_KI);
     object_property_add_uint16_ptr(obj, "arfcn", &bts->arfcn, OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint8_ptr(obj, "lu-reject-cause", &bts->lu_reject_cause, OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint8_ptr(obj, "attach-reject-cause", &bts->attach_reject_cause, OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint8_ptr(obj, "access-reject-count", &bts->access_reject_count, OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint8_ptr(obj, "ccch-timeslots", &bts->ccch_timeslots, OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint8_ptr(obj, "coding-scheme", &bts->coding_scheme, OBJ_PROP_FLAG_READWRITE);
 }
 
 static void gsm_bts_instance_finalize(Object *obj) {

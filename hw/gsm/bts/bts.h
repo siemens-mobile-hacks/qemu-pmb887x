@@ -39,6 +39,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(GSMBts, GSM_BTS)
 #define GSM_BTS_CONNECTIONS_MAX GSM_SDCCH8_SUBCHANNELS
 #define GSM_CHANNEL_DESCRIPTION_BYTES 3
 #define GSM48_MCC_DIGITS 3
+/* 45.003 5.1: CS-1 to CS-4. */
+#define GSM_BTS_CODING_SCHEMES 4
 /* 29.002 17.7.4: Password. */
 #define GSM_BTS_PASSWORD_DIGITS 4
 /* A Facility element with NotifySS, a code and a status or notification. */
@@ -470,6 +472,7 @@ struct GSMBts {
     uint8_t attach_reject_cause;
     uint8_t access_reject_count;
     uint8_t ccch_timeslots;
+    uint8_t coding_scheme;
     GsmBtsCipher cipher;
     char *ki_text;
     uint8_t ki[GSM_TEST_ALGORITHM_KI_SIZE];

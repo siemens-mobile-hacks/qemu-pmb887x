@@ -14,13 +14,12 @@
 
 #define RLC_SNS 128U
 #define RLC_WINDOW 64U
-#define RLC_DATA_BYTES 20U
 #define RLC_HEADER_BYTES 3U
 #define RLC_MAC_HEADER_OCTET 0
 #define RLC_TFI_OCTET 1
 #define RLC_BSN_OCTET 2
 #define RLC_TLLI_BYTES 4U
-#define RLC_MAX_CHUNKS (RLC_DATA_BYTES + 1)
+#define RLC_MAX_CHUNKS (GSM_PDTCH_BLOCK_BYTES_MAX - RLC_HEADER_BYTES)
 #define RLC_DOWNLINK_POLL_BLOCKS 8U
 #define RLC_UPLINK_ACK_BLOCKS 8U
 #define RLC_POLL_ATTEMPTS 8U
@@ -89,7 +88,6 @@
 #define RLCMAC_UPLINK_ACK_UPLINK_TFI 0U
 #define RLCMAC_GPRS 0U
 #define RLCMAC_NO_MESSAGE_ESCAPE 0U
-#define RLCMAC_CHANNEL_CODING_CS1 0U
 #define RLCMAC_TLLI_BLOCK_COMMANDED_CODING 1U
 #define RLCMAC_MAC_MODE_DYNAMIC 0U
 #define RLCMAC_RLC_MODE_ACKNOWLEDGED 0U
@@ -267,6 +265,7 @@ typedef enum GSMBtsAttachStep GSMBtsAttachStep;
 typedef struct GSMBtsArpPacket GSMBtsArpPacket;
 typedef struct GSMBtsLlcFrame GSMBtsLlcFrame;
 typedef struct GSMBtsRlcChunk GSMBtsRlcChunk;
+typedef struct GSMBtsRlcBlock GSMBtsRlcBlock;
 typedef struct GSMBtsUplinkTbf GSMBtsUplinkTbf;
 typedef struct GSMBtsDownlinkTbf GSMBtsDownlinkTbf;
 
@@ -322,6 +321,12 @@ struct GSMBtsRlcChunk {
     bool complete;
 };
 
+/* GSMBtsRlcBlock: an RLC/MAC block with the octet of its spare bits; @length, without that octet, tells the coding. */
+struct GSMBtsRlcBlock {
+    uint8_t data[GSM_PDTCH_BLOCK_BYTES_MAX];
+    size_t length;
+};
+
 struct GSMBtsUplinkTbf {
     bool active;
     uint32_t tlli;
@@ -329,7 +334,7 @@ struct GSMBtsUplinkTbf {
     uint8_t vq;
     uint8_t vr;
     bool received[RLC_SNS];
-    uint8_t blocks[RLC_SNS][GSM_XCCH_BLOCK_BYTES];
+    GSMBtsRlcBlock blocks[RLC_SNS];
     bool final_received;
     uint8_t final_bsn;
     bool final_acknowledged;
@@ -344,7 +349,7 @@ struct GSMBtsDownlinkTbf {
     uint8_t vs;
     uint8_t va;
     GSMBtsBlockState block_state[RLC_SNS];
-    uint8_t blocks[RLC_SNS][GSM_XCCH_BLOCK_BYTES];
+    GSMBtsRlcBlock blocks[RLC_SNS];
     bool final_sent;
     uint32_t blocks_since_poll;
     uint32_t unanswered_polls;
@@ -405,6 +410,9 @@ struct GSMBtsGprs {
     uint8_t sndcp_buffer[ETH_MTU];
     size_t sndcp_length;
 };
+
+/* 44.060 10.2, N2 plus the MAC header: the octets of an RLC/MAC block of CS-1 to CS-4, without the spare bits. */
+static const uint8_t RLC_BLOCK_BYTES[GSM_BTS_CODING_SCHEMES] = { 23, 33, 39, 53 };
 
 static const uint8_t GPRS_QOS[] = {
     (SM_QOS_DELAY_CLASS_4 << SM_QOS_DELAY_CLASS_SHIFT) | SM_QOS_RELIABILITY_UNACKNOWLEDGED_LLC,
@@ -1115,10 +1123,11 @@ void gsm_bts_gprs_handle_ethernet(GSMBts *bts, const uint8_t *frame, size_t size
 }
 
 static size_t rlc_uplink_decode_chunks(
-    const uint8_t block[GSM_XCCH_BLOCK_BYTES],
+    const GSMBtsRlcBlock *rlc_block,
     GSMBtsRlcChunk chunks[RLC_MAX_CHUNKS],
     size_t *chunk_count
 ) {
+    const uint8_t *block = rlc_block->data;
     bool last_block = ((block[RLC_MAC_HEADER_OCTET] >> RLC_UL_COUNTDOWN_SHIFT) & RLC_UL_COUNTDOWN_MASK) == 0;
     bool extension = block[RLC_BSN_OCTET] & RLC_EXTENSION;
     size_t offset = RLC_HEADER_BYTES;
@@ -1127,7 +1136,7 @@ static size_t rlc_uplink_decode_chunks(
     if (extension)
         chunks[(*chunk_count)++] = (GSMBtsRlcChunk) { .to_end = true, .complete = last_block };
 
-    while (!extension && offset < GSM_XCCH_BLOCK_BYTES) {
+    while (!extension && offset < rlc_block->length) {
         uint8_t li = block[offset] >> RLC_LI_SHIFT;
         bool more = block[offset] & RLC_LI_MORE;
 
@@ -1144,21 +1153,21 @@ static size_t rlc_uplink_decode_chunks(
     return offset;
 }
 
-static void rlc_uplink_deliver_block(GSMBts *bts, const uint8_t block[GSM_XCCH_BLOCK_BYTES]) {
+static void rlc_uplink_deliver_block(GSMBts *bts, const GSMBtsRlcBlock *block) {
     GSMBtsLlcFrame *llc = &bts->gprs->ul.llc;
     GSMBtsRlcChunk chunks[RLC_MAX_CHUNKS];
     size_t chunk_count;
     size_t offset = rlc_uplink_decode_chunks(block, chunks, &chunk_count);
 
-    if (block[RLC_TFI_OCTET] & RLC_UL_TLLI_INDICATOR)
+    if (block->data[RLC_TFI_OCTET] & RLC_UL_TLLI_INDICATOR)
         offset += RLC_TLLI_BYTES;
 
-    for (size_t i = 0; i < chunk_count && offset <= GSM_XCCH_BLOCK_BYTES; i++) {
-        size_t available = GSM_XCCH_BLOCK_BYTES - offset;
+    for (size_t i = 0; i < chunk_count && offset <= block->length; i++) {
+        size_t available = block->length - offset;
         size_t length = chunks[i].to_end ? available : MIN(chunks[i].length, available);
 
         if (llc->length + length <= sizeof(llc->data))
-            memcpy(&llc->data[llc->length], &block[offset], length);
+            memcpy(&llc->data[llc->length], &block->data[offset], length);
         llc->length += length;
         offset += length;
         if (chunks[i].complete) {
@@ -1183,21 +1192,22 @@ static bool rlc_uplink_is_complete(const GSMBtsUplinkTbf *ul) {
     return ul->final_received && ul->vq == rlc_mod(ul->final_bsn + 1);
 }
 
-static void rlc_uplink_learn_tlli(GSMBtsGprs *gprs, const uint8_t block[GSM_XCCH_BLOCK_BYTES]) {
+static void rlc_uplink_learn_tlli(GSMBtsGprs *gprs, const GSMBtsRlcBlock *block) {
     GSMBtsRlcChunk chunks[RLC_MAX_CHUNKS];
     size_t chunk_count;
     size_t offset = rlc_uplink_decode_chunks(block, chunks, &chunk_count);
 
-    if (offset + RLC_TLLI_BYTES > GSM_XCCH_BLOCK_BYTES)
+    if (offset + RLC_TLLI_BYTES > block->length)
         return;
 
-    gprs->ul.tlli = ldl_be_p(&block[offset]);
+    gprs->ul.tlli = ldl_be_p(&block->data[offset]);
     gprs->tlli = gprs->ul.tlli;
     gprs->tlli_valid = true;
     gprs->uplink_ack_pending = true;
 }
 
-static void rlc_uplink_handle_data(GSMBts *bts, const uint8_t block[GSM_XCCH_BLOCK_BYTES]) {
+static void rlc_uplink_handle_data(GSMBts *bts, const GSMBtsRlcBlock *rlc_block) {
+    const uint8_t *block = rlc_block->data;
     GSMBtsGprs *gprs = bts->gprs;
     GSMBtsUplinkTbf *ul = &gprs->ul;
     uint8_t tfi = (block[RLC_TFI_OCTET] >> RLC_TFI_SHIFT) & RLC_TFI_MASK;
@@ -1211,7 +1221,7 @@ static void rlc_uplink_handle_data(GSMBts *bts, const uint8_t block[GSM_XCCH_BLO
 
     ul->idle_blocks = 0;
     if ((block[RLC_TFI_OCTET] & RLC_UL_TLLI_INDICATOR) && !ul->tlli_acknowledged)
-        rlc_uplink_learn_tlli(gprs, block);
+        rlc_uplink_learn_tlli(gprs, rlc_block);
     if (countdown == 0) {
         ul->final_received = true;
         ul->final_bsn = bsn;
@@ -1222,11 +1232,11 @@ static void rlc_uplink_handle_data(GSMBts *bts, const uint8_t block[GSM_XCCH_BLO
         return;
 
     ul->received[bsn] = true;
-    memcpy(ul->blocks[bsn], block, GSM_XCCH_BLOCK_BYTES);
+    ul->blocks[bsn] = *rlc_block;
     if (rlc_mod(bsn - ul->vr) < RLC_WINDOW)
         ul->vr = rlc_mod(bsn + 1);
     while (ul->received[ul->vq] && ul->vq != ul->vr) {
-        rlc_uplink_deliver_block(bts, ul->blocks[ul->vq]);
+        rlc_uplink_deliver_block(bts, &ul->blocks[ul->vq]);
         ul->received[rlc_mod(ul->vq - RLC_WINDOW)] = false;
         ul->vq = rlc_mod(ul->vq + 1);
     }
@@ -1284,6 +1294,7 @@ static void rlcmac_put_global_tfi(GSMBitWriter *writer, uint8_t direction, uint8
 
 static void rlcmac_encode_uplink_ack(
     const GSMBtsGprs *gprs,
+    uint8_t coding_scheme,
     bool final,
     bool poll,
     uint8_t usf,
@@ -1296,7 +1307,7 @@ static void rlcmac_encode_uplink_ack(
     gsm_bit_writer_put(&writer, RLCMAC_UPLINK_ACK_UPLINK_TFI, RLCMAC_UPLINK_ACK_TFI_CHOICE_BITS);
     gsm_bit_writer_put(&writer, GPRS_UPLINK_TFI, RLCMAC_TFI_BITS);
     gsm_bit_writer_put(&writer, RLCMAC_GPRS, 1);
-    gsm_bit_writer_put(&writer, RLCMAC_CHANNEL_CODING_CS1, RLCMAC_CHANNEL_CODING_BITS);
+    gsm_bit_writer_put(&writer, coding_scheme - 1, RLCMAC_CHANNEL_CODING_BITS);
     rlcmac_put_uplink_ack_nack_description(&writer, &gprs->ul, final);
     gsm_bit_writer_put(&writer, gprs->tlli_valid, 1);
     if (gprs->tlli_valid)
@@ -1356,6 +1367,7 @@ static void rlcmac_encode_downlink_assignment(
 
 static void rlcmac_encode_uplink_assignment(
     const GSMBtsGprs *gprs,
+    uint8_t coding_scheme,
     uint16_t arfcn,
     uint8_t usf,
     uint8_t block[GSM_XCCH_BLOCK_BYTES]
@@ -1371,7 +1383,7 @@ static void rlcmac_encode_uplink_assignment(
         rlcmac_put_tlli(&writer, gprs->tlli);
     }
     gsm_bit_writer_put(&writer, RLCMAC_GPRS, 1);
-    gsm_bit_writer_put(&writer, RLCMAC_CHANNEL_CODING_CS1, RLCMAC_CHANNEL_CODING_BITS);
+    gsm_bit_writer_put(&writer, coding_scheme - 1, RLCMAC_CHANNEL_CODING_BITS);
     gsm_bit_writer_put(&writer, RLCMAC_TLLI_BLOCK_COMMANDED_CODING, 1);
     rlcmac_put_timing_advance(&writer);
     gsm_bit_writer_put(&writer, CSN_PRESENT, 1);
@@ -1432,6 +1444,7 @@ static GSMBitWriter gsm_bts_encode_packet_assignment(
 
 static void gsm_bts_encode_uplink_assignment(
     uint8_t block[GSM_XCCH_BLOCK_BYTES],
+    uint8_t coding_scheme,
     uint16_t arfcn,
     uint8_t ra,
     uint32_t frame_number
@@ -1445,7 +1458,7 @@ static void gsm_bts_encode_uplink_assignment(
     gsm_bit_writer_put(&rest, GPRS_USF, RLCMAC_USF_BITS);
     gsm_bit_writer_put(&rest, RLCMAC_USF_GRANULARITY_ONE_BLOCK, 1);
     gsm_bit_writer_put(&rest, CSN_ABSENT, 1);
-    gsm_bit_writer_put(&rest, RLCMAC_CHANNEL_CODING_CS1, RLCMAC_CHANNEL_CODING_BITS);
+    gsm_bit_writer_put(&rest, coding_scheme - 1, RLCMAC_CHANNEL_CODING_BITS);
     gsm_bit_writer_put(&rest, RLCMAC_TLLI_BLOCK_COMMANDED_CODING, 1);
     gsm_bit_writer_put(&rest, CSN_ABSENT, 1);
     gsm_bit_writer_put(&rest, RLCMAC_GAMMA, RLCMAC_GAMMA_BITS);
@@ -1505,7 +1518,7 @@ bool gsm_bts_gprs_handle_rach(GSMBts *bts, uint8_t ra, uint32_t frame_number) {
     switch (ra & RACH_PACKET_ACCESS_MASK) {
         case GSM_BTS_PACKET_ACCESS_ONE_PHASE:
             rlc_uplink_start(gprs);
-            gsm_bts_encode_uplink_assignment(message, bts->arfcn, ra, frame_number);
+            gsm_bts_encode_uplink_assignment(message, bts->coding_scheme, bts->arfcn, ra, frame_number);
             break;
         case GSM_BTS_PACKET_ACCESS_SINGLE_BLOCK: {
             uint32_t earliest_frame = gsm_bts_frame_number_add(frame_number, GPRS_SINGLE_BLOCK_DELAY_FRAMES);
@@ -1581,53 +1594,66 @@ bool gsm_bts_gprs_take_ccch_block(GSMBts *bts, uint32_t frame_number, uint8_t bl
     return true;
 }
 
-static bool rlc_downlink_take_new_block(GSMBtsGprs *gprs, uint8_t block[GSM_XCCH_BLOCK_BYTES], bool *final) {
+static void llc_dequeue(GSMBtsGprs *gprs) {
+    gprs->llc_offset = 0;
+    gprs->llc_head = (gprs->llc_head + 1) % LLC_QUEUE_SIZE;
+    gprs->llc_count--;
+}
+
+/*
+ * 44.060 9.1.11 and 10.4.14: the LLC frames follow each other without a gap, and a length indicator in front of the
+ * data ends each one that ends in the block. A frame that fills the block exactly has none at the end of the TBF;
+ * before another frame the indicator 0 takes an octet, and the last octet of the frame goes to the next block.
+ */
+static bool rlc_downlink_take_new_block(GSMBtsGprs *gprs, uint8_t coding_scheme, GSMBtsRlcBlock *block) {
+    uint8_t indicators[GSM_PDTCH_BLOCK_BYTES_MAX], data[GSM_PDTCH_BLOCK_BYTES_MAX];
+    size_t indicator_count = 0, data_length = 0;
+
     if (gprs->llc_count == 0)
         return false;
+    block->length = RLC_BLOCK_BYTES[coding_scheme - 1];
+    size_t space = block->length - RLC_HEADER_BYTES;
+    while (space > 0 && gprs->llc_count > 0) {
+        const GSMBtsLlcFrame *frame = &gprs->llc_queue[gprs->llc_head];
+        size_t remaining = frame->length - gprs->llc_offset;
+        bool is_boundary_moved = remaining == space && gprs->llc_count > 1;
+        bool has_indicator = remaining < space || is_boundary_moved;
+        size_t chunk = is_boundary_moved ? space - 1 : MIN(remaining, space);
 
-    const GSMBtsLlcFrame *frame = &gprs->llc_queue[gprs->llc_head];
-    size_t remaining = frame->length - gprs->llc_offset;
-    size_t offset = RLC_HEADER_BYTES;
-    size_t chunk;
-    bool extension = true;
-
-    memset(block, GSM_MACBLOCK_PADDING, GSM_XCCH_BLOCK_BYTES);
-    if (remaining < RLC_DATA_BYTES) {
-        block[offset++] = (remaining << RLC_LI_SHIFT) | RLC_EXTENSION;
-        extension = false;
-        chunk = remaining;
-    } else if (remaining == RLC_DATA_BYTES && gprs->llc_count == 1) {
-        chunk = remaining;
-    } else if (remaining == RLC_DATA_BYTES) {
-        block[offset++] = RLC_EXTENSION;
-        extension = false;
-        chunk = RLC_DATA_BYTES - 1;
-    } else {
-        chunk = RLC_DATA_BYTES;
+        if (indicator_count > 0)
+            indicators[indicator_count - 1] |= RLC_LI_MORE;
+        if (has_indicator) {
+            if (indicator_count > 0)
+                indicators[indicator_count - 1] &= ~RLC_EXTENSION;
+            indicators[indicator_count++] = ((is_boundary_moved ? 0 : chunk) << RLC_LI_SHIFT) | RLC_EXTENSION;
+        }
+        memcpy(&data[data_length], &frame->data[gprs->llc_offset], chunk);
+        data_length += chunk;
+        space -= chunk + has_indicator;
+        gprs->llc_offset += chunk;
+        if (gprs->llc_offset == frame->length)
+            llc_dequeue(gprs);
     }
 
-    memcpy(&block[offset], &frame->data[gprs->llc_offset], chunk);
-    gprs->llc_offset += chunk;
-    *final = false;
-    if (gprs->llc_offset == frame->length) {
-        gprs->llc_offset = 0;
-        gprs->llc_head = (gprs->llc_head + 1) % LLC_QUEUE_SIZE;
-        gprs->llc_count--;
-        *final = gprs->llc_count == 0;
-    }
-    block[RLC_TFI_OCTET] = (gprs->dl.tfi << RLC_TFI_SHIFT) | (*final ? RLC_DL_FINAL_BLOCK : 0);
-    block[RLC_BSN_OCTET] = (gprs->dl.vs << RLC_BSN_SHIFT) | (extension ? RLC_EXTENSION : 0);
+    bool is_final = gprs->llc_count == 0;
+    size_t data_offset = RLC_HEADER_BYTES + indicator_count;
+    memset(block->data, GSM_MACBLOCK_PADDING, block->length);
+    memset(&block->data[block->length], 0, sizeof(block->data) - block->length);
+    block->data[RLC_TFI_OCTET] = (gprs->dl.tfi << RLC_TFI_SHIFT) | (is_final ? RLC_DL_FINAL_BLOCK : 0);
+    block->data[RLC_BSN_OCTET] = (gprs->dl.vs << RLC_BSN_SHIFT) | (indicator_count ? 0 : RLC_EXTENSION);
+    memcpy(&block->data[RLC_HEADER_BYTES], indicators, indicator_count);
+    memcpy(&block->data[data_offset], data, data_length);
     return true;
 }
 
 static bool rlc_downlink_next_block(
     GSMBtsGprs *gprs,
+    uint8_t coding_scheme,
     uint32_t block_start,
-    uint8_t block[GSM_XCCH_BLOCK_BYTES],
+    GSMBtsRlcBlock *block,
     bool *want_poll
 ) {
     GSMBtsDownlinkTbf *dl = &gprs->dl;
-    bool final = false;
 
     if (dl->state == GSM_BTS_DL_IDLE)
         return false;
@@ -1637,9 +1663,9 @@ static bool rlc_downlink_next_block(
     for (uint8_t bsn = dl->va; bsn != dl->vs; bsn = rlc_mod(bsn + 1)) {
         if (dl->block_state[bsn] == GSM_BTS_BLOCK_NACKED) {
             dl->block_state[bsn] = GSM_BTS_BLOCK_SENT;
-            bool final_block = dl->blocks[bsn][RLC_TFI_OCTET] & RLC_DL_FINAL_BLOCK;
+            bool final_block = dl->blocks[bsn].data[RLC_TFI_OCTET] & RLC_DL_FINAL_BLOCK;
 
-            memcpy(block, dl->blocks[bsn], GSM_XCCH_BLOCK_BYTES);
+            *block = dl->blocks[bsn];
             *want_poll = final_block || ++dl->blocks_since_poll >= RLC_DOWNLINK_POLL_BLOCKS;
             return true;
         }
@@ -1647,18 +1673,20 @@ static bool rlc_downlink_next_block(
 
     uint8_t window = dl->state == GSM_BTS_DL_ACTIVE ? RLC_WINDOW : 1;
 
-    if (!dl->final_sent && rlc_mod(dl->vs - dl->va) < window && rlc_downlink_take_new_block(gprs, block, &final)) {
-        memcpy(dl->blocks[dl->vs], block, GSM_XCCH_BLOCK_BYTES);
+    if (!dl->final_sent && rlc_mod(dl->vs - dl->va) < window &&
+        rlc_downlink_take_new_block(gprs, coding_scheme, block)) {
+        dl->blocks[dl->vs] = *block;
         dl->block_state[dl->vs] = GSM_BTS_BLOCK_SENT;
         dl->vs = rlc_mod(dl->vs + 1);
-        dl->final_sent = final;
-        *want_poll = final || dl->state == GSM_BTS_DL_ASSIGNING || ++dl->blocks_since_poll >= RLC_DOWNLINK_POLL_BLOCKS;
+        dl->final_sent = block->data[RLC_TFI_OCTET] & RLC_DL_FINAL_BLOCK;
+        *want_poll = dl->final_sent || dl->state == GSM_BTS_DL_ASSIGNING ||
+            ++dl->blocks_since_poll >= RLC_DOWNLINK_POLL_BLOCKS;
         return true;
     }
 
     if (dl->va == dl->vs)
         return false;
-    memcpy(block, dl->blocks[dl->va], GSM_XCCH_BLOCK_BYTES);
+    *block = dl->blocks[dl->va];
     *want_poll = true;
     return true;
 }
@@ -1765,16 +1793,29 @@ static void rlcmac_handle_control(
     }
 }
 
+/* Wireshark tells the coding scheme by the length, which counts the octet with the spare bits. */
+static void gsm_bts_gprs_trace(
+    GSMBts *bts,
+    bool uplink,
+    uint32_t block_start,
+    uint8_t channel,
+    const GSMBtsRlcBlock *block
+) {
+    size_t length = block->length == GSM_XCCH_BLOCK_BYTES ? block->length : block->length + 1;
+
+    gsm_bts_gsmtap(bts, uplink, GSM_BTS_PDCH_TIMESLOT, 0, block_start, channel, block->data, length);
+}
+
 static void gsm_bts_gprs_handle_uplink_block(
     GSMBts *bts,
-    const uint8_t block[GSM_XCCH_BLOCK_BYTES],
+    const GSMBtsRlcBlock *block,
     uint32_t block_start
 ) {
     GSMBtsGprs *gprs = bts->gprs;
-    uint8_t payload_type = block[RLC_MAC_HEADER_OCTET] >> RLC_PAYLOAD_TYPE_SHIFT;
+    uint8_t payload_type = block->data[RLC_MAC_HEADER_OCTET] >> RLC_PAYLOAD_TYPE_SHIFT;
     uint8_t channel = payload_type == RLCMAC_PT_DATA ? GSMTAP_CHANNEL_PDTCH : GSMTAP_CHANNEL_PACCH;
 
-    gsm_bts_gsmtap(bts, true, GSM_BTS_PDCH_TIMESLOT, 0, block_start, channel, block, GSM_XCCH_BLOCK_BYTES);
+    gsm_bts_gprs_trace(bts, true, block_start, channel, block);
 
     GSMBtsPoll poll = GSM_BTS_POLL_NONE;
 
@@ -1788,7 +1829,8 @@ static void gsm_bts_gprs_handle_uplink_block(
             rlc_uplink_handle_data(bts, block);
             break;
         case RLCMAC_PT_CONTROL:
-            rlcmac_handle_control(bts, block, block_start, poll);
+            if (block->length == GSM_XCCH_BLOCK_BYTES)
+                rlcmac_handle_control(bts, block->data, block_start, poll);
             break;
     }
 }
@@ -1823,7 +1865,8 @@ static void gsm_bts_gprs_update_timers(GSMBts *bts, uint32_t block_start, uint8_
         rlc_downlink_start(gprs);
 }
 
-static uint8_t gsm_bts_gprs_transmit_block(GSMBts *bts, uint32_t block_start, uint8_t block[GSM_XCCH_BLOCK_BYTES]) {
+/* 44.060 10.3: control blocks use CS-1. */
+static uint8_t gsm_bts_gprs_transmit_block(GSMBts *bts, uint32_t block_start, GSMBtsRlcBlock *block) {
     GSMBtsGprs *gprs = bts->gprs;
     uint32_t next_uplink = pdch_next_block(block_start);
     bool uplink_reserved = (gprs->poll != GSM_BTS_POLL_NONE && gprs->poll_frame == next_uplink) ||
@@ -1841,32 +1884,33 @@ static uint8_t gsm_bts_gprs_transmit_block(GSMBts *bts, uint32_t block_start, ui
     GSMBtsPoll poll = GSM_BTS_POLL_NONE;
     bool want_poll = false;
 
+    block->length = GSM_XCCH_BLOCK_BYTES;
     if (gprs->uplink_assignment_pending) {
         gprs->uplink_assignment_pending = false;
-        rlcmac_encode_uplink_assignment(gprs, bts->arfcn, usf, block);
+        rlcmac_encode_uplink_assignment(gprs, bts->coding_scheme, bts->arfcn, usf, block->data);
     } else if (assign_downlink) {
         bool t3192_running = rlc_downlink_is_t3192_running(&gprs->dl, block_start);
 
         poll = GSM_BTS_POLL_DOWNLINK_ASSIGNMENT;
-        rlcmac_encode_downlink_assignment(gprs, bts->arfcn, t3192_running, usf, block);
+        rlcmac_encode_downlink_assignment(gprs, bts->arfcn, t3192_running, usf, block->data);
     } else if (acknowledge_uplink) {
         if (ul_final)
             poll = GSM_BTS_POLL_UPLINK_FINAL_ACK;
-        rlcmac_encode_uplink_ack(gprs, ul_final, ul_final, usf, block);
+        rlcmac_encode_uplink_ack(gprs, bts->coding_scheme, ul_final, ul_final, usf, block->data);
         gprs->uplink_ack_pending = false;
         gprs->ul.unacknowledged_blocks = 0;
         gprs->ul.tlli_acknowledged = gprs->tlli_valid;
         gprs->ul.final_acknowledged = ul_final;
-    } else if (rlc_downlink_next_block(gprs, block_start, block, &want_poll)) {
+    } else if (rlc_downlink_next_block(gprs, bts->coding_scheme, block_start, block, &want_poll)) {
         channel = GSMTAP_CHANNEL_PDTCH;
         if (want_poll && can_poll) {
             poll = GSM_BTS_POLL_DOWNLINK_DATA;
             gprs->dl.blocks_since_poll = 0;
         }
-        block[RLC_MAC_HEADER_OCTET] = (RLCMAC_PT_DATA << RLC_PAYLOAD_TYPE_SHIFT) |
+        block->data[RLC_MAC_HEADER_OCTET] = (RLCMAC_PT_DATA << RLC_PAYLOAD_TYPE_SHIFT) |
             ((poll != GSM_BTS_POLL_NONE) << RLC_DL_POLL_SHIFT) | usf;
     } else {
-        rlcmac_encode_dummy(usf, block);
+        rlcmac_encode_dummy(usf, block->data);
     }
 
     if (poll != GSM_BTS_POLL_NONE) {
@@ -1887,20 +1931,20 @@ void gsm_bts_gprs_downlink_burst(GSMBts *bts, uint32_t frame_number, GSMBurst *b
     }
 
     if (!cache->valid || cache->frame_number != block_start) {
-        uint8_t block[GSM_XCCH_BLOCK_BYTES];
-        uint8_t channel = gsm_bts_gprs_transmit_block(bts, block_start, block);
+        GSMBtsRlcBlock block;
+        uint8_t channel = gsm_bts_gprs_transmit_block(bts, block_start, &block);
 
-        gsm_xcch_encode(block, cache->data);
+        gsm_pdtch_encode(block.data, block.length, cache->data);
         cache->frame_number = block_start;
         cache->valid = true;
-        gsm_bts_gsmtap(bts, false, GSM_BTS_PDCH_TIMESLOT, 0, block_start, channel, block, sizeof(block));
+        gsm_bts_gprs_trace(bts, false, block_start, channel, &block);
     }
     gsm_normal_burst(burst, GSM_BTS_TSC, cache->data[burst_index]);
 }
 
 void gsm_bts_gprs_uplink_burst(GSMBts *bts, uint32_t frame_number, const GSMUplinkBurst *burst) {
     GSMBtsUplinkBlock *uplink = &bts->gprs->uplink;
-    uint8_t block[GSM_XCCH_BLOCK_BYTES];
+    GSMBtsRlcBlock block;
     uint32_t block_start;
     uint32_t burst_index;
     size_t start;
@@ -1917,10 +1961,9 @@ void gsm_bts_gprs_uplink_burst(GSMBts *bts, uint32_t frame_number, const GSMUpli
     gsm_uplink_normal_burst_data(burst, start, uplink->soft_bits[burst_index]);
     if (burst_index != GSM_XCCH_BLOCK_BURSTS - 1)
         return;
-    if (!gsm_xcch_decode(uplink->soft_bits, block))
-        return;
-
-    gsm_bts_gprs_handle_uplink_block(bts, block, block_start);
+    block.length = gsm_pdtch_decode(uplink->soft_bits, block.data);
+    if (block.length > 0)
+        gsm_bts_gprs_handle_uplink_block(bts, &block, block_start);
 }
 
 void gsm_bts_gprs_init(GSMBts *bts) {
