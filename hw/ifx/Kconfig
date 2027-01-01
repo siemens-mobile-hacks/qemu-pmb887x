@@ -1,6 +1,10 @@
 config IFX_MOD
     bool
 
+config IFX_WIRING
+    bool
+    select SPLIT_IRQ
+
 config IFX_ADC
     bool
     select IFX_MOD
@@ -119,7 +123,6 @@ config PMB887X_SOC
     depends on TCG && ARM
     select BASE_SOC
     select OR_IRQ
-    select SPLIT_IRQ
     select WIRED_AND
     select PIN_GROUP
     select IFX_ADC
@@ -148,4 +151,5 @@ config PMB887X_SOC
     select IFX_USB
     select IFX_USIF
     select IFX_VIC
+    select IFX_WIRING
     select PL080_DMAC

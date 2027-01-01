@@ -2,6 +2,7 @@
 #pragma once
 
 #include "qemu/osdep.h"
+#include "hw/ifx/wiring.h"
 
 #define PMB887X_GPIO_DIR_IN     (1 << 0)
 #define PMB887X_GPIO_DIR_OUT    (1 << 1)
@@ -13,19 +14,12 @@ typedef struct Pmb887xChipDma Pmb887xChipDma;
 typedef struct Pmb887xChipPad Pmb887xChipPad;
 typedef struct Pmb887xChipDedicatedPin Pmb887xChipDedicatedPin;
 typedef struct Pmb887xChipProperty Pmb887xChipProperty;
-typedef struct Pmb887xChipWire Pmb887xChipWire;
 typedef struct Pmb887xChipMmio Pmb887xChipMmio;
 
 enum Pmb887xGpioPull {
     PMB887X_GPIO_PULL_NONE,
     PMB887X_GPIO_PULL_UP,
     PMB887X_GPIO_PULL_DOWN,
-};
-
-enum Pmb887xChipWireKind {
-    PMB887X_CHIP_CONNECT,
-    PMB887X_CHIP_CLOCK,
-    PMB887X_CHIP_LINK,
 };
 
 struct Pmb887xChipGpioFunction {
@@ -75,17 +69,6 @@ struct Pmb887xChipProperty {
     const char *value;
 };
 
-/* For a LINK, out_line names the link property of out_device that points to in_device. */
-struct Pmb887xChipWire {
-    enum Pmb887xChipWireKind kind;
-    const char *out_device;
-    const char *out_line;
-    int out_n;
-    const char *in_device;
-    const char *in_line;
-    int in_n;
-};
-
 struct Pmb887xChipMmio {
     const char *module;
     int index;
@@ -117,7 +100,7 @@ struct Pmb887xChip {
     size_t irq_names_count;
     const Pmb887xChipProperty *properties;
     size_t properties_count;
-    const Pmb887xChipWire *wires;
+    const IfxWire *wires;
     size_t wires_count;
     const Pmb887xChipMmio *mmio;
     size_t mmio_count;

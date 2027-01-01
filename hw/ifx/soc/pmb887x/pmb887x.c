@@ -15,7 +15,6 @@
 #include "hw/core/pinmux.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
-#include "hw/core/split-irq.h"
 #include "hw/core/sysbus.h"
 #include "system/address-spaces.h"
 #include "system/cpu-timers.h"
@@ -102,18 +101,6 @@ static int soc_get_index(Pmb887xSoc *p, const char *name) {
 static DeviceState *soc_get_device(Pmb887xSoc *p, const char *name) {
     int index = soc_get_index(p, name);
     return index < 0 ? DEVICE(p->cpu) : p->modules[index];
-}
-
-static qemu_irq soc_get_gpio_in(DeviceState *dev, const char *name, int n) {
-    if (!qdev_has_gpio_in_named(dev, name, n))
-        hw_error("GPIO input '%s[%d]' not found in '%s'", name, n, object_get_typename(OBJECT(dev)));
-    return qdev_get_gpio_in_named(dev, name, n);
-}
-
-static void soc_connect_gpio_out(DeviceState *dev, const char *name, int n, qemu_irq input) {
-    if (!qdev_has_gpio_out_named(dev, name, n))
-        hw_error("GPIO output '%s[%d]' not found in '%s'", name, n, object_get_typename(OBJECT(dev)));
-    split_irq_connect_gpio_out(dev, name, n, input);
 }
 
 static void soc_cpu_clock_update(void *opaque, ClockEvent _event) {
@@ -260,23 +247,6 @@ static void soc_wire_module(Pmb887xSoc *p, const Pmb887xChipModule *mod, DeviceS
         sysbus_connect_irq(sbd, i, qdev_get_gpio_in(vic, mod->irqs[i]));
 }
 
-static void soc_wire(Pmb887xSoc *p, const Pmb887xChipWire *wire) {
-    DeviceState *out = soc_get_device(p, wire->out_device);
-    DeviceState *in = soc_get_device(p, wire->in_device);
-
-    switch (wire->kind) {
-        case PMB887X_CHIP_CONNECT:
-            soc_connect_gpio_out(out, wire->out_line, wire->out_n, soc_get_gpio_in(in, wire->in_line, wire->in_n));
-            break;
-        case PMB887X_CHIP_CLOCK:
-            qdev_connect_clock_in(in, wire->in_line, qdev_get_clock_out(out, wire->out_line));
-            break;
-        case PMB887X_CHIP_LINK:
-            object_property_set_link(OBJECT(out), wire->out_line, OBJECT(in), &error_abort);
-            break;
-    }
-}
-
 static void soc_configure_vic(Pmb887xSoc *p, DeviceState *vic) {
     const Pmb887xChip *chip = p->chip;
     QList *names = qlist_new();
@@ -357,16 +327,16 @@ static void soc_start_module(Pmb887xSoc *p, const char *name, DeviceState *dev) 
 }
 
 /* Clocks and links are made before the device they feed realizes, GPIO wires once both ends are realized. */
-static bool soc_wire_is_due(Pmb887xSoc *p, const Pmb887xChipWire *wire, int index, bool realized) {
+static bool soc_wire_is_due(Pmb887xSoc *p, const IfxWire *wire, int index, bool realized) {
     int out = soc_get_index(p, wire->out_device);
     int in = soc_get_index(p, wire->in_device);
 
     switch (wire->kind) {
-        case PMB887X_CHIP_CLOCK:
+        case IFX_WIRE_CLOCK:
             return !realized && in == index;
-        case PMB887X_CHIP_LINK:
+        case IFX_WIRE_LINK:
             return !realized && out == index;
-        case PMB887X_CHIP_CONNECT:
+        case IFX_WIRE_CONNECT:
             return realized && MAX(out, in) == index;
     }
     g_assert_not_reached();
@@ -376,8 +346,10 @@ static void soc_wire_due(Pmb887xSoc *p, int index, bool realized) {
     const Pmb887xChip *chip = p->chip;
 
     for (size_t i = 0; i < chip->wires_count; i++) {
-        if (soc_wire_is_due(p, &chip->wires[i], index, realized))
-            soc_wire(p, &chip->wires[i]);
+        const IfxWire *wire = &chip->wires[i];
+
+        if (soc_wire_is_due(p, wire, index, realized))
+            ifx_wiring_connect(wire, soc_get_device(p, wire->out_device), soc_get_device(p, wire->in_device));
     }
 }
 
@@ -458,7 +430,7 @@ static void soc_add_input_function(
     }
 
     if (!net->gate)
-        net->gate = soc_new_input_gate(soc_get_gpio_in(dev, fn->line, 0), net->pins, fn->pull);
+        net->gate = soc_new_input_gate(ifx_wiring_get_gpio_in(dev, fn->line, 0), net->pins, fn->pull);
     pin_pad_add_function(pad, fn->alt + 1, net->gate, NULL, net->connected++,
         PIN_PAD_INPUT, idle_level, &error_fatal);
 }

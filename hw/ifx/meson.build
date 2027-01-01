@@ -1,4 +1,5 @@
 system_ss.add(when: 'CONFIG_IFX_MOD', if_true: files('mod.c'))
+system_ss.add(when: 'CONFIG_IFX_WIRING', if_true: files('wiring.c'))
 system_ss.add(when: 'CONFIG_IFX_ADC', if_true: files('adc/adc.c', 'adc/regs.c'))
 system_ss.add(when: 'CONFIG_IFX_AFC', if_true: files('afc/afc.c', 'afc/regs.c'))
 system_ss.add(when: 'CONFIG_IFX_CAPCOM', if_true: files(
