@@ -209,8 +209,11 @@ enum GSMBtsPacketAccess {
 #define GMM_RAI_BYTES (GSM48_LAI_BYTES + 1U)
 #define SM_ACTIVATE_PDP_REQUEST 0x41U
 #define SM_ACTIVATE_PDP_ACCEPT 0x42U
+#define SM_ACTIVATE_PDP_REJECT 0x43U
 #define SM_DEACTIVATE_PDP_REQUEST 0x46U
 #define SM_DEACTIVATE_PDP_ACCEPT 0x47U
+/* 24.008 10.5.6.6. */
+#define SM_CAUSE_INSUFFICIENT_RESOURCES 26
 #define SM_REQUEST_NSAPI_OFFSET 2U
 #define SM_REQUEST_LLC_SAPI_OFFSET 3U
 #define SM_REQUEST_QOS_OFFSET 4U
@@ -408,6 +411,7 @@ struct GSMBtsGprs {
     uint8_t sres[GSM48_SRES_BYTES];
 
     bool pdp_active;
+    uint8_t pdp_transaction;
     uint8_t nsapi;
     uint8_t data_sapi;
     uint16_t npdu;
@@ -856,7 +860,16 @@ static void sm_handle_activate(GSMBts *bts, const uint8_t *message, size_t lengt
     if (length <= SM_REQUEST_QOS_OFFSET)
         return;
 
-    gprs->nsapi = message[SM_REQUEST_NSAPI_OFFSET] & SNDCP_NSAPI_MASK;
+    uint8_t nsapi = message[SM_REQUEST_NSAPI_OFFSET] & SNDCP_NSAPI_MASK;
+    bool is_same_context = nsapi == gprs->nsapi || message[0] == gprs->pdp_transaction;
+    if (gprs->pdp_active && !is_same_context) {
+        uint8_t reject[] = { message[0] ^ GSM48_TI_FLAG, SM_ACTIVATE_PDP_REJECT, SM_CAUSE_INSUFFICIENT_RESOURCES };
+
+        llc_send_ui(bts, LLC_SAPI_GMM, reject, sizeof(reject), true);
+        return;
+    }
+    gprs->nsapi = nsapi;
+    gprs->pdp_transaction = message[0];
     gprs->data_sapi = message[SM_REQUEST_LLC_SAPI_OFFSET] & LLC_SAPI_MASK;
     gprs->pdp_active = true;
     gprs->npdu = 0;
@@ -894,7 +907,8 @@ static void sm_handle(GSMBts *bts, const uint8_t *message, size_t length) {
         case SM_DEACTIVATE_PDP_REQUEST: {
             uint8_t accept[] = { message[0] ^ GSM48_TI_FLAG, SM_DEACTIVATE_PDP_ACCEPT };
 
-            bts->gprs->pdp_active = false;
+            if (message[0] == bts->gprs->pdp_transaction)
+                bts->gprs->pdp_active = false;
             llc_send_ui(bts, LLC_SAPI_GMM, accept, sizeof(accept), true);
             break;
         }
