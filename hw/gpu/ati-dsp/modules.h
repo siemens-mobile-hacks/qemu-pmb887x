@@ -124,6 +124,7 @@ struct AtiDspDebug {
     CPUState *cpu;
     AtiDspPmb *pmb;
     AddressSpace *chip_as;
+    uint8_t index;
     bool is_in_reset;
     uint32_t unk3c;
     uint32_t read_count;

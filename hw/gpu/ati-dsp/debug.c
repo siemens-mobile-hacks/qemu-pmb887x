@@ -2,6 +2,7 @@
 #include "qemu/osdep.h"
 #include "qemu/atomic.h"
 #include "hw/core/qdev-properties.h"
+#include "qapi/error.h"
 
 #include "debug-regs.h"
 #include "modules.h"
@@ -10,6 +11,9 @@
 #define UNK00_IDLE_VALUE 0x108
 #define UNK34_CONSTANT_BITS (1u << DEBUG_UNK34_UNK0_SHIFT)
 #define UNK3C_RESET_VALUE 0xFF000010
+
+/* Measured on a W2182: the instruction that a core in reset shows. */
+static const uint32_t RESET_INSTRUCTIONS[] = { 0xA6DE28, 0x122C68 };
 
 static uint32_t debug_get_pc(AtiDspDebug *debug) {
     if (qatomic_read(&debug->is_in_reset))
@@ -25,7 +29,7 @@ static uint32_t debug_get_fetch_address(AtiDspDebug *debug) {
 
 static uint32_t debug_get_instruction(AtiDspDebug *debug) {
     if (qatomic_read(&debug->is_in_reset))
-        return 0;
+        return RESET_INSTRUCTIONS[debug->index];
 
     uint32_t address = debug_get_fetch_address(debug);
     uint32_t instruction = address_space_ldl_le(debug->chip_as, address, MEMTXATTRS_UNSPECIFIED, NULL);
@@ -102,14 +106,19 @@ static void debug_init(Object *obj) {
     memory_region_enable_lockless_io(&debug->mmio);
 }
 
-static void debug_realize(DeviceState *dev, Error **_errp) {
+static void debug_realize(DeviceState *dev, Error **errp) {
     AtiDspDebug *debug = ATI_DSP_DEBUG(dev);
 
+    if (debug->index >= ARRAY_SIZE(RESET_INSTRUCTIONS)) {
+        error_setg(errp, "index %u is out of range", debug->index);
+        return;
+    }
     debug_channel_init_device_regs(&debug->dbg, dev, &ati_dsp_debug_debug_regs);
     debug_channel_attach_mr(&debug->dbg, &debug->mmio, 0);
 }
 
 static const Property debug_properties[] = {
+    DEFINE_PROP_UINT8("index", AtiDspDebug, index, 0),
     DEFINE_PROP_LINK("cpu", AtiDspDebug, cpu, TYPE_CPU, CPUState *),
     DEFINE_PROP_LINK("pmb", AtiDspDebug, pmb, TYPE_ATI_DSP_PMB, AtiDspPmb *),
 };

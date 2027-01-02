@@ -448,6 +448,7 @@ static bool dsp_realize_modules(AtiDsp *dsp, Error **errp) {
     };
 
     qdev_prop_set_uint8(DEVICE(&dsp->ctrl), "index", dsp->index);
+    qdev_prop_set_uint8(DEVICE(&dsp->debug), "index", dsp->index);
     object_property_set_link(OBJECT(&dsp->debug), "cpu", OBJECT(dsp->cpu), &error_abort);
     object_property_set_link(OBJECT(&dsp->debug), "pmb", OBJECT(&dsp->pmb), &error_abort);
     dsp->debug.chip_as = &dsp->chip_as;
