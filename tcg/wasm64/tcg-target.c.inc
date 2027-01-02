@@ -74,7 +74,15 @@ static __thread struct {
     uint16_t frame_local[W64_FRAME_WORDS];  /* 1 + local's ordinal, 0: none */
     uint16_t frame_ofs[W64_FRAME_WORDS];    /* offset / 4 of each ordinal */
     uint16_t n_frame;
+    size_t set_end;
+    int set_local;
     size_t frame_count_pos;
+    bool device;
+    /* WASM PORT FAST PATH (removable): compact the used register locals
+     * at finalization. Large bodies keep the original numbering. */
+    uint16_t local_ref[2048];
+    unsigned n_ref;
+    uint64_t used;
 
     /* fast_ofs whose mask and table $tmask/$ttab hold at this point of
      * the emission, -1: none (see w64_tlb_probe) */
@@ -262,23 +270,86 @@ static bool w64_rep_is64(TCGReg r)
     return r == TCG_AREG0 || r == TCG_REG_CALL_STACK || (W.rep >> r) & 1;
 }
 
+/* WASM PORT FAST PATH (removable): V8's baseline tier has to set up
+ * every declared local, even in a two-instruction TB. Keep the same
+ * five runs, trimming the unused slots from each. Never change the
+ * length of a LEB or the offset of a branch or helper call. */
+static void w64_local_index(TCGContext *s, unsigned l)
+{
+    if (l >= 3 && W.n_ref < ARRAY_SIZE(W.local_ref)) {
+        unsigned pos = s->code_ptr - s->code_buf;
+
+        if (pos > UINT16_MAX || l >= 128) {
+            W.n_ref = ARRAY_SIZE(W.local_ref);
+        } else {
+            W.local_ref[W.n_ref++] = pos;
+            if (l < W64_L_FRAME) {
+                W.used |= UINT64_C(1) << l;
+            }
+        }
+    }
+    w64_uleb(s, l);
+}
+
+static void w64_trim_locals(TCGContext *s)
+{
+    static const unsigned end[] = {
+        W64_L64(0), W64_L_SCR32, W64_L_SCR0, W64_L_TMASK, W64_L_FRAME
+    };
+    uint8_t *counts = s->code_buf + W.frame_count_pos - 2 * ARRAY_SIZE(end);
+    uint8_t map[W64_L_FRAME];
+    unsigned out = 3, slot = 3;
+
+    QEMU_BUILD_BUG_ON(W64_L_FRAME > 64);
+
+    if (W.n_ref == ARRAY_SIZE(W.local_ref)) {
+        return;
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(end); i++) {
+        unsigned start = out;
+
+        while (slot < end[i]) {
+            map[slot] = out;
+            out += (W.used >> slot) & 1;
+            slot++;
+        }
+        counts[2 * i] = out - start;
+    }
+    for (unsigned i = 0; i < W.n_ref; i++) {
+        uint8_t *ref = s->code_buf + W.local_ref[i];
+
+        *ref = *ref < W64_L_FRAME ? map[*ref] : *ref - W64_L_FRAME + out;
+    }
+}
+
 static void w64_local_get(TCGContext *s, int l)
 {
+    /* WASM PORT FAST PATH (removable): local.set followed immediately
+     * by a get of that local is exactly a tee, even in the interpreter's
+     * presence. Restrict the patch to a one-byte local index. */
+    if (l < 128 && W.set_local == l &&
+        W.set_end == (size_t)(s->code_ptr - s->code_buf)) {
+        s->code_ptr[-2] = 0x22;
+        W.set_local = -1;
+        return;
+    }
     w64_u8(s, 0x20);
-    w64_uleb(s, l);
+    w64_local_index(s, l);
 }
 
 static void w64_local_set(TCGContext *s, int l)
 {
     w64_u8(s, 0x21);
-    w64_uleb(s, l);
+    w64_local_index(s, l);
+    W.set_local = l;
+    W.set_end = s->code_ptr - s->code_buf;
 }
 
 /* local.set + local.get in one op: the value stays on the value stack. */
 static void w64_local_tee(TCGContext *s, int l)
 {
     w64_u8(s, 0x22);
-    w64_uleb(s, l);
+    w64_local_index(s, l);
 }
 
 /* Push TCG reg r as an i32 value (wrapping if held in the i64 local). */
@@ -1078,8 +1149,14 @@ static void w64_store(TCGContext *s, uint8_t opc, TCGType t, TCGReg val,
     int frame = w64_frame_local(base, ofs);
 
     if (frame >= 0) {
-        w64_get_i64(s, val);
-        w64_frame_truncate(s, align);
+        /* WASM PORT FAST PATH (removable): zero-extend the narrow
+         * view of a DSP spill even if the i64 has stale upper bits. */
+        if (align == 2 && W.device) {
+            w64_get_u32(s, val);
+        } else {
+            w64_get_i64(s, val);
+            w64_frame_truncate(s, align);
+        }
         w64_local_set(s, frame);
     } else if (w64_memarg_ofs(base, ofs)) {
         w64_get_addr(s, base);
@@ -2701,6 +2778,9 @@ static void tcg_out_tb_start(TCGContext *s)
         W.frame_local[W.frame_ofs[k]] = 0;
     }
     W.n_frame = 0;
+    W.n_ref = 0;
+    W.used = 0;
+    W.set_local = -1;
     n_hint = 0;
     w64_ir_reset(nlabels);
     w64_scan_labels(s);
@@ -2711,8 +2791,8 @@ static void tcg_out_tb_start(TCGContext *s)
     stl_p(s->code_buf + W64_DESC_BATCH, 0);
     /* Page telemetry and lockstep count only the phone CPU. The
      * independent device workers must never update that counter. */
-    unsigned icount = s->tb_env && cpu_is_in_device(env_cpu((CPUArchState *)s->tb_env))
-                      ? 0 : s->gen_tb->icount;
+    W.device = s->tb_env && cpu_is_in_device(env_cpu((CPUArchState *)s->tb_env));
+    unsigned icount = W.device ? 0 : s->gen_tb->icount;
     stl_p(s->code_buf + W64_DESC_ICOUNT, icount);
     tidx = w64_alloc_tidx();
     stl_p(s->code_buf + W64_DESC_TIDX, tidx);
@@ -2780,6 +2860,7 @@ static int tcg_out_tb_finalize(TCGContext *s)
         return -2;
     }
 
+    w64_trim_locals(s);
     /* patch the frame locals' count and the body-size LEB */
     w64_patch_uleb32_p5(s->code_buf + W.frame_count_pos, W.n_frame);
     body_total = s->code_ptr - (s->code_buf + W64_BODY_OFF);
