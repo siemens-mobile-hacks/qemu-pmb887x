@@ -23,5 +23,8 @@ DEF_HELPER_FLAGS_6(teak_tcg_alb_memory, 0, void, ptr, i32, i32, i32, i32, i32)
 DEF_HELPER_FLAGS_4(teak_tcg_alb_register, 0, void, ptr, i32, i32, i32)
 DEF_HELPER_FLAGS_4(teak_tcg_alb_value, 0, i32, ptr, i32, i32, i32)
 DEF_HELPER_FLAGS_3(teak_tcg_repeat_start, 0, void, ptr, i32, i32)
+#ifdef CONFIG_TCG_WASM64
+DEF_HELPER_FLAGS_5(w64_teak_repeat_store, 0, void, ptr, i32, i32, i32, i32)
+#endif
 DEF_HELPER_FLAGS_2(teak_tcg_block_repeat_complete, 0, void, ptr, i32)
 DEF_HELPER_FLAGS_3(teak_tcg_raise_invalid, 0, noreturn, ptr, i32, i32)

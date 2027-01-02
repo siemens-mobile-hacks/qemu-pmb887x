@@ -4199,6 +4199,26 @@ static void teak_gen_split_block_repeat_end(DisasContext *ctx, const TeakInsn *i
 static void teak_gen_repeat_start(DisasContext *ctx) {
     const TeakInsn *body = &ctx->instructions[ctx->instruction_count - 1];
 
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): a full accumulator always
+     * supplies its low word. A low-half MOV does so without touching
+     * FLM only when the translation key disables bus saturation. */
+    if (body->opcode == TEAK_OP_MOV_REGISTER_DATA_RN_STEP &&
+        (body->register_code == 24 || body->register_code == 25 ||
+         ((body->register_code == 26 || body->register_code == 27) &&
+          teak_block_mode.specialized && teak_block_mode.sat)) &&
+        body->step == TEAK_STEP_INCREASE &&
+        (body->disable_modulo || !teak_may_use_modulo(body->address_register))) {
+        gen_helper_w64_teak_repeat_store(
+            tcg_env, tcg_constant_i32(ctx->repeat_resume),
+            tcg_constant_i32(teak_get_cycles(body)),
+            tcg_constant_i32(body->register_code & 1),
+            tcg_constant_i32(body->address_register));
+        teak_mark_call(TEAK_TCG_CALL_NO_FLAG_READS | TEAK_TCG_CALL_NO_MODE_WRITES);
+        ctx->repeat = gen_new_label();
+        return;
+    }
+#endif
     gen_helper_teak_tcg_repeat_start(tcg_env, tcg_constant_i32(ctx->repeat_resume),
         tcg_constant_i32(teak_get_cycles(body)));
     teak_mark_call(TEAK_TCG_CALL_NO_FLAG_READS | TEAK_TCG_CALL_NO_MODE_WRITES | TEAK_TCG_CALL_NO_REGISTER_ACCESS);

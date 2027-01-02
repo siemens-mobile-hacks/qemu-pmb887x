@@ -880,6 +880,42 @@ void HELPER(teak_tcg_repeat_start)(void *opaque, uint32_t resumed, uint32_t iter
     cs->neg.cycle_count += (env->state.repc - env->repeat_stop_repc) * iteration_cycles;
 }
 
+#ifdef CONFIG_TCG_WASM64
+/* WASM PORT FAST PATH (removable): let Teak budget the repeat, then
+ * perform only the prefix of linear stores to mapped RAM. Leave the
+ * last iteration, all MMIO and repeat completion to the translator. */
+void HELPER(w64_teak_repeat_store)(void *opaque, uint32_t resumed,
+                                   uint32_t cycles, uint32_t source,
+                                   uint32_t reg)
+{
+    CPUTeakState *env = opaque;
+    TeakState *s = &env->state;
+    uint16_t value = s->a[source];
+
+    HELPER(teak_tcg_repeat_start)(env, resumed, cycles);
+    while (s->repc > env->repeat_stop_repc) {
+        uint16_t addr = s->r[reg];
+        uint16_t *page = env->data_map.write_pages[addr >> TEAK_DATA_PAGE_SHIFT];
+        unsigned offset = addr & (TEAK_DATA_PAGE_WORDS - 1);
+        unsigned n = MIN(TEAK_DATA_PAGE_WORDS - offset,
+                         s->repc - env->repeat_stop_repc);
+
+        if (!page) {
+            break;
+        }
+        if ((value >> 8) == (uint8_t)value) {
+            memset(page + offset, (uint8_t)value, n * sizeof(*page));
+        } else {
+            for (unsigned i = 0; i < n; i++) {
+                page[offset + i] = value;
+            }
+        }
+        s->r[reg] += n;
+        s->repc -= n;
+    }
+}
+#endif
+
 void HELPER(teak_tcg_block_repeat_complete)(void *opaque, uint32_t breaks) {
     TeakState *state = opaque;
 
