@@ -18,11 +18,14 @@
 #include "system/cpu-timers.h"
 #include "system/debug-channel.h"
 #include "system/reset.h"
+#include "system/runstate.h"
 
 #define ADDRESS_SPACE_SIZE (16 * MiB)
 #define SEGMENT_SIZE (64 * KiB)
 /* SYSCON.ROMS1 moves this part of the internal memory from the segment 0 to the segment 1. */
 #define ROM_BLOCK_SIZE (32 * KiB)
+/* The boot ROM loads the code from the serial port to this address and starts it there. */
+#define WAIT_FOR_SERIAL_BASE 0xFA00
 
 /* The internal registers and the RAM win over the X-Bus, which wins over the memory. */
 enum DataSpacePriority {
@@ -37,6 +40,9 @@ struct C166Soc {
 
     char *cpu_type;
     bool has_machine_memory;
+    bool wait_for_serial;
+    bool is_power_on_reset;
+    bool is_waiting_for_serial;
     Clock *fcpu;
     C166CPU *cpu;
     PinNetList *nets;
@@ -74,6 +80,13 @@ struct C166SocClass {
 };
 
 static const char *const C166_UARTS[] = { "ASC0", "ASC1", NULL };
+
+/* Waits for a start bit on the pin RXD of the ASC0. The reset starts the disabled watchdog again. */
+static const uint8_t WAIT_FOR_SERIAL_CODE[] = {
+    0xA5, 0x5A, 0xA5, 0xA5,     /* diswdt */
+    0x8A, 0xE8, 0xFE, 0x30,     /* jb     P7.3, the same instruction */
+    0xB7, 0x48, 0xB7, 0xB7,     /* srst */
+};
 
 MemoryRegion *c166_soc_get_internal(C166Soc *soc) {
     return &soc->cpu->internal;
@@ -430,12 +443,36 @@ static void soc_create_constants(C166Soc *soc) {
     }
 }
 
+/* The software reset of the waiting code must leave no trace, so the watchdog does not see it. */
+static void soc_handle_software_reset(void *opaque, int _n, int level) {
+    C166Soc *soc = opaque;
+
+    if (!soc->is_waiting_for_serial) {
+        qemu_set_irq(qdev_get_gpio_in_named(soc_get_module(soc, "WDT"), "SRST", 0), level);
+    } else if (level) {
+        qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+    }
+}
+
+static void soc_start_waiting_for_serial(void *opaque) {
+    C166Soc *soc = opaque;
+
+    soc->is_waiting_for_serial = soc->is_power_on_reset;
+    soc->is_power_on_reset = false;
+    if (!soc->is_waiting_for_serial)
+        return;
+
+    address_space_write(&address_space_memory, WAIT_FOR_SERIAL_BASE, MEMTXATTRS_UNSPECIFIED, WAIT_FOR_SERIAL_CODE,
+        sizeof(WAIT_FOR_SERIAL_CODE));
+    cpu_set_pc(CPU(soc->cpu), WAIT_FOR_SERIAL_BASE);
+}
+
 static void soc_connect_core(C166Soc *soc) {
     DeviceState *cpu = DEVICE(soc->cpu);
     DeviceState *itc = soc_get_module(soc, "ITC");
     DeviceState *pec = soc_get_module(soc, "PEC");
     DeviceState *wdt = soc_get_module(soc, "WDT");
-    static const char *const watchdog_signals[] = { "SRST", "SRVWDT", "DISWDT", "EINIT" };
+    static const char *const watchdog_signals[] = { "SRVWDT", "DISWDT", "EINIT" };
 
     object_property_set_link(OBJECT(cpu), "irq-controller", OBJECT(itc), &error_abort);
     object_property_set_link(OBJECT(itc), "cpu", OBJECT(cpu), &error_abort);
@@ -447,6 +484,7 @@ static void soc_connect_core(C166Soc *soc) {
         const char *signal = watchdog_signals[i];
         qdev_connect_gpio_out_named(cpu, signal, 0, qdev_get_gpio_in_named(wdt, signal, 0));
     }
+    qdev_connect_gpio_out_named(cpu, "SRST", 0, qemu_allocate_irq(soc_handle_software_reset, soc, 0));
     if (has_module(soc, "SCU"))
         split_irq_connect_gpio_out(cpu, "EINIT", 0, qdev_get_gpio_in_named(soc_get_module(soc, "SCU"), "EINIT", 0));
 }
@@ -521,6 +559,10 @@ static void soc_realize(DeviceState *dev, Error **errp) {
         error_setg(errp, "property 'cpu-type' must be set");
         return;
     }
+    if (soc->wait_for_serial && !C166_SOC_GET_CLASS(soc)->chip->brom) {
+        error_setg(errp, "'wait-for-serial' needs a chip with a boot ROM");
+        return;
+    }
 
     Object *cpu = object_new(soc->cpu_type);
     object_property_add_child(OBJECT(soc), "cpu", cpu);
@@ -540,6 +582,8 @@ static void soc_realize(DeviceState *dev, Error **errp) {
         return;
 
     qemu_register_resettable(cpu);
+    if (soc->wait_for_serial)
+        qemu_register_reset(soc_start_waiting_for_serial, soc);
     soc_create_constants(soc);
     if (!soc_realize_modules(soc, errp) || !soc_resolve_nets(soc, errp))
         return;
@@ -556,6 +600,8 @@ static void soc_set_nmi(void *opaque, int _n, int level) {
 static void soc_handle_reset_request(void *opaque, int _n, int level) {
     C166Soc *soc = opaque;
 
+    if (!level)
+        soc->is_power_on_reset = true;
     qemu_set_irq(soc->reset_request, level);
 }
 
@@ -575,6 +621,7 @@ static void soc_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
     const char *cpu_model = C166_SOC_GET_CLASS(soc)->chip->cpu_model;
 
+    soc->is_power_on_reset = true;
     if (cpu_model)
         soc->cpu_type = g_strdup_printf(C166_CPU_TYPE_NAME("%s"), cpu_model);
     for (size_t i = 0; i < ARRAY_SIZE(clocks); i++)
@@ -592,6 +639,7 @@ static void soc_init(Object *obj) {
 static const Property soc_properties[] = {
     DEFINE_PROP_STRING("cpu-type", C166Soc, cpu_type),
     DEFINE_PROP_BOOL("machine-memory", C166Soc, has_machine_memory, false),
+    DEFINE_PROP_BOOL("wait-for-serial", C166Soc, wait_for_serial, false),
 };
 
 static void soc_class_init(ObjectClass *oc, const void *_data) {
