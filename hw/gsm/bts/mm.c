@@ -3,6 +3,7 @@
 #include "qemu/bswap.h"
 #include "qemu/cutils.h"
 #include "hw/gsm/bts/bts.h"
+#include "hw/modem/charset.h"
 
 /* 24.008 table 11.2: T3250, T3260 and T3270 of the network; the classmark and ciphering steps of RR share them. */
 #define MM_NETWORK_TIMER_NS (12 * NANOSECONDS_PER_SECOND)
@@ -40,8 +41,26 @@
 /* 23.003 2.4: the two highest bits of a TMSI are 11 only for a P-TMSI. */
 #define TMSI_VALUE_MASK 0x3FFFFFFFU
 
+#define NETWORK_FULL_NAME "PMB887X emulator"
+#define NETWORK_SHORT_NAME "PMB887X"
+#define NETWORK_NAME_MAX 32
+
+/* 24.008 10.5.3.5a: the extension bit with the GSM default alphabet, and the spare bits of the last octet. */
+#define NETWORK_NAME_GSM7 0x80
+#define NETWORK_NAME_SPARE_BITS_MASK 0x07
+
+typedef enum MmInformationElement MmInformationElement;
 typedef enum MmCause MmCause;
 typedef struct MmIdentity MmIdentity;
+
+/* 24.008 9.2.15a. */
+enum MmInformationElement {
+    MM_INFORMATION_FULL_NAME = 0x43,
+    MM_INFORMATION_SHORT_NAME = 0x45,
+    MM_INFORMATION_TIME_ZONE = 0x46,
+    MM_INFORMATION_UNIVERSAL_TIME = 0x47,
+    MM_INFORMATION_DAYLIGHT_SAVING = 0x49,
+};
 
 /* 24.008 10.5.3.6. */
 enum MmCause {
@@ -196,6 +215,40 @@ static void gsm_bts_mm_handle_attached(GSMBts *bts, bool is_new) {
     gsm_bts_smsc_alert(bts);
 }
 
+static size_t gsm_bts_mm_encode_network_name(uint8_t *element, MmInformationElement iei, const char *name) {
+    gunichar characters[NETWORK_NAME_MAX];
+    uint8_t septets[NETWORK_NAME_MAX];
+    int count = charset_te_to_unicode(CHARSET_IRA, name, characters, ARRAY_SIZE(characters));
+    int septet_count = charset_unicode_to_gsm7(characters, count, septets, sizeof(septets));
+    size_t length = charset_pack_gsm7(septets, septet_count, 0, &element[3]);
+
+    element[0] = iei;
+    element[1] = 1 + length;
+    element[2] = NETWORK_NAME_GSM7 | ((length * 8 - septet_count * 7) & NETWORK_NAME_SPARE_BITS_MASK);
+    return 3 + length;
+}
+
+/* 24.008 4.3.6: the names of the network and its time. */
+static void gsm_bts_mm_send_information(GSMBtsConnection *connection) {
+    g_autoptr(GDateTime) now = g_date_time_new_now_local();
+    uint8_t timestamp[GSM_SMS_TIMESTAMP_BYTES];
+    uint8_t message[GSM_LAPDM_MESSAGE_MAX] = { GSM48_PD_MM, GSM48_MT_MM_INFORMATION };
+    size_t length = GSM48_L3_HEADER_BYTES;
+
+    gsm_bts_encode_timestamp(true, timestamp);
+    length += gsm_bts_mm_encode_network_name(&message[length], MM_INFORMATION_FULL_NAME, NETWORK_FULL_NAME);
+    length += gsm_bts_mm_encode_network_name(&message[length], MM_INFORMATION_SHORT_NAME, NETWORK_SHORT_NAME);
+    message[length++] = MM_INFORMATION_TIME_ZONE;
+    message[length++] = timestamp[GSM_SMS_TIMESTAMP_BYTES - 1];
+    message[length++] = MM_INFORMATION_UNIVERSAL_TIME;
+    memcpy(&message[length], timestamp, sizeof(timestamp));
+    length += sizeof(timestamp);
+    message[length++] = MM_INFORMATION_DAYLIGHT_SAVING;
+    message[length++] = 1;
+    message[length++] = g_date_time_is_daylight_savings(now);
+    gsm_bts_rr_send(connection, message, length);
+}
+
 /* 24.008 4.4.4.6 and 9.2.13: the accept carries a new TMSI, which the mobile confirms. */
 static void gsm_bts_mm_accept_location_update(GSMBtsConnection *connection) {
     GSMBts *bts = connection->bts;
@@ -217,6 +270,7 @@ static void gsm_bts_mm_accept_location_update(GSMBtsConnection *connection) {
     identity[2] = IDENTITY_TMSI_HEADER;
     stl_be_p(&identity[3], subscriber->new_tmsi);
     gsm_bts_rr_send(connection, accept, sizeof(accept));
+    gsm_bts_mm_send_information(connection);
     gsm_bts_mm_start_procedure(connection, GSM_BTS_MM_TMSI_REALLOCATION);
     gsm_bts_mm_handle_attached(bts, is_new);
 }

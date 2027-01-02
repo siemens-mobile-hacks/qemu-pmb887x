@@ -690,6 +690,8 @@ void gsm_bts_sms_handle_link(GSMBtsConnection *connection);
 void gsm_bts_sms_handle_message(GSMBtsConnection *connection, const uint8_t *message, size_t length);
 
 /* smsc.c */
+/* 23.040 9.2.3.11: the time of the host and its time zone; the time itself is local unless @is_universal. */
+void gsm_bts_encode_timestamp(bool is_universal, uint8_t timestamp[GSM_SMS_TIMESTAMP_BYTES]);
 void gsm_bts_smsc_init(GSMBts *bts);
 void gsm_bts_smsc_cleanup(GSMBts *bts);
 GSMRpCause gsm_bts_smsc_submit(

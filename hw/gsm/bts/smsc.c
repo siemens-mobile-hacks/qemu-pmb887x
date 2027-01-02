@@ -147,17 +147,17 @@ static int smsc_decode_semi_octets(uint8_t octet) {
     return tens > 9 || units > 9 ? -1 : (int) (tens * 10 + units);
 }
 
-/* 23.040 9.2.3.11. */
-static void smsc_encode_timestamp(uint8_t timestamp[GSM_SMS_TIMESTAMP_BYTES]) {
-    g_autoptr(GDateTime) now = g_date_time_new_now_local();
-    int quarters = g_date_time_get_utc_offset(now) / G_TIME_SPAN_SECOND / TIME_ZONE_QUARTER_S;
+void gsm_bts_encode_timestamp(bool is_universal, uint8_t timestamp[GSM_SMS_TIMESTAMP_BYTES]) {
+    g_autoptr(GDateTime) local = g_date_time_new_now_local();
+    g_autoptr(GDateTime) time = is_universal ? g_date_time_to_utc(local) : g_date_time_ref(local);
+    int quarters = g_date_time_get_utc_offset(local) / G_TIME_SPAN_SECOND / TIME_ZONE_QUARTER_S;
 
-    timestamp[0] = smsc_encode_semi_octets(g_date_time_get_year(now) % 100);
-    timestamp[1] = smsc_encode_semi_octets(g_date_time_get_month(now));
-    timestamp[2] = smsc_encode_semi_octets(g_date_time_get_day_of_month(now));
-    timestamp[3] = smsc_encode_semi_octets(g_date_time_get_hour(now));
-    timestamp[4] = smsc_encode_semi_octets(g_date_time_get_minute(now));
-    timestamp[5] = smsc_encode_semi_octets(g_date_time_get_second(now));
+    timestamp[0] = smsc_encode_semi_octets(g_date_time_get_year(time) % 100);
+    timestamp[1] = smsc_encode_semi_octets(g_date_time_get_month(time));
+    timestamp[2] = smsc_encode_semi_octets(g_date_time_get_day_of_month(time));
+    timestamp[3] = smsc_encode_semi_octets(g_date_time_get_hour(time));
+    timestamp[4] = smsc_encode_semi_octets(g_date_time_get_minute(time));
+    timestamp[5] = smsc_encode_semi_octets(g_date_time_get_second(time));
     timestamp[6] = smsc_encode_semi_octets(ABS(quarters)) | (quarters < 0 ? TIME_ZONE_NEGATIVE : 0);
 }
 
@@ -335,7 +335,7 @@ static GSMBtsStoredMessage *smsc_create_status_report(const GSMBtsStoredMessage 
     report->is_status_report = true;
     report->is_due = true;
     report->expiry_ms = qemu_clock_get_ms(QEMU_CLOCK_HOST) + DEFAULT_VALIDITY_MS;
-    smsc_encode_timestamp(report->timestamp);
+    gsm_bts_encode_timestamp(false, report->timestamp);
     smsc_put_octet(report, TP_MTI_STATUS_REPORT | TP_NO_MORE_MESSAGES);
     smsc_put_octet(report, message->reference);
     smsc_put(report, message->address, message->address_length);
@@ -530,7 +530,7 @@ GSMRpCause gsm_bts_smsc_submit(
 
     message->bts = bts;
     message->smsc = *smsc;
-    smsc_encode_timestamp(message->timestamp);
+    gsm_bts_encode_timestamp(false, message->timestamp);
     uint8_t failure_cause = smsc_accept(message, tpdu, length);
     if (failure_cause) {
         report[0] = TP_MTI_SUBMIT_REPORT;
