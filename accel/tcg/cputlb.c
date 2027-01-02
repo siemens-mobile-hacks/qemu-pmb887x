@@ -1301,11 +1301,19 @@ static void tlb_resolve_io_dispatch(CPUTLBEntryFull *full,
         if (ops->read) {
             full->io_rmask |= 1u << s;
         }
+#ifdef CONFIG_TCG_WASM64
+        /* WASM PORT FAST PATH (removable): a directly mapped section
+         * carries its own gate, checked at store time under the BQL.
+         * A subpage leaf could have a different gate from its container. */
+        if (ops->write && !mr->ioeventfd_nb &&
+            (!section->write_gate || section == full->section)) {
+#else
         /*
          * A write gate may close without a TLB flush: the direct call
          * would not see it, the stock path looks at every store.
          */
         if (ops->write && !mr->ioeventfd_nb && !section->write_gate) {
+#endif
             full->io_wmask |= 1u << s;
         }
     }
@@ -3305,6 +3313,16 @@ bool do_st_mmio_1p(CPUState *cpu, vaddr addr, uint64_t val,
 
     took_bql = bql_lock_mmio();
 
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): mirror do_st_mmio_leN, including
+     * its ordering with respect to revocation of deferred timers. */
+    if (unlikely(memory_region_section_discards_writes(full->section))) {
+        if (took_bql) {
+            bql_unlock_mmio();
+        }
+        return true;
+    }
+#endif
     qemu_clock_revoke_deferred();
     guard = full->io_guard;
     if (unlikely(guard && *guard)) {
