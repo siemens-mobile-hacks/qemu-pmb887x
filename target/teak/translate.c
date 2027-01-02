@@ -1037,6 +1037,12 @@ static TCGv_i32 teak_emit_register_read(const TeakInsn *instruction, uint8_t reg
     return value;
 }
 
+#ifdef CONFIG_TCG_WASM64
+/* WASM PORT FAST PATH (removable): Teak register reads and repeats. */
+static bool teak_is_accumulator_register(uint8_t register_code);
+static void w64_teak_mov_accumulator(TCGv_i32 value, uint8_t code);
+#endif
+
 static TCGv_i32 teak_emit_mov_register_read(const TeakInsn *instruction, uint8_t register_code) {
     TCGv_i32 value = tcg_temp_new_i32();
     int offset = teak_plain_register_offset(register_code);
@@ -1045,6 +1051,11 @@ static TCGv_i32 teak_emit_mov_register_read(const TeakInsn *instruction, uint8_t
         tcg_gen_movi_i32(value, teak_instruction_end(instruction));
     } else if (offset >= 0) {
         tcg_gen_ld16u_i32(value, tcg_env, offset);
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): MOV from an accumulator. */
+    } else if (teak_is_accumulator_register(register_code)) {
+        w64_teak_mov_accumulator(value, register_code);
+#endif
     } else {
         gen_helper_teak_tcg_mov_register_read(value, tcg_env, tcg_constant_i32(register_code));
         teak_mark_call(TEAK_TCG_CALL_NO_MODE_WRITES);
@@ -2685,8 +2696,13 @@ static void teak_emit_mov_accumulator_low_data_r7(const TeakInsn *instruction) {
     TCGv_i32 address = teak_emit_r7_address(instruction->memory_offset);
     TCGv_i32 value = tcg_temp_new_i32();
 
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): MOV of A0L/A1L via R7. */
+    w64_teak_mov_accumulator(value, 26 + instruction->accumulator_index);
+#else
     gen_helper_teak_tcg_mov_register_read(value, tcg_env, tcg_constant_i32(26 + instruction->accumulator_index));
     teak_mark_call(TEAK_TCG_CALL_NO_MODE_WRITES);
+#endif
     teak_emit_data_write(address, value);
 }
 
@@ -4176,6 +4192,11 @@ static void teak_gen_block_end(DisasContext *ctx, const TeakInsn *last) {
             break;
     }
 }
+
+#ifdef CONFIG_TCG_WASM64
+/* WASM PORT FAST PATH (removable): Teak register reads and repeats. */
+#include "w64-teak.c.inc"
+#endif
 
 static void teak_tr_init_disas_context(DisasContextBase *base, CPUState *cs) {
     DisasContext *ctx = container_of(base, DisasContext, base);
