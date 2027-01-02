@@ -1635,6 +1635,49 @@ static uint8_t w64_typecode_to_wasm(int tc)
     }
 }
 
+/* WASM PORT FAST PATH (removable): inline a mapped Teak data access.
+ * Map entries are 64-bit pointers into the same 32-bit linear memory.
+ * A null pointer leaves the existing call path intact. */
+static void w64_teak_mapped(TCGContext *s, uint32_t offset, bool store)
+{
+    int addr = w64_frame_local(TCG_REG_CALL_STACK, 8);
+
+    w64_local_get(s, addr);
+    w64_wrap_addr(s);
+    w64_const_i32(s, 8);
+    w64_u8(s, 0x76);                         /* i32.shr_u */
+    w64_const_i32(s, 3);
+    w64_u8(s, 0x74);                         /* i32.shl */
+    if (w64_tb_env) {
+        offset += w64_tb_env;
+    } else {
+        w64_local_get(s, w64_frame_local(TCG_REG_CALL_STACK, 0));
+        w64_wrap_addr(s);
+        w64_u8(s, 0x6a);                     /* i32.add */
+    }
+    w64_u8(s, 0x28);                         /* i32.load */
+    w64_memarg(s, 2, offset);
+    w64_local_tee(s, W64_L_SCR32);
+    w64_hint(s, true);
+    w64_u8(s, 0x04);                         /* if (page) */
+    w64_u8(s, store ? 0x40 : 0x7f);
+    w64_local_get(s, W64_L_SCR32);
+    w64_local_get(s, addr);
+    w64_wrap_addr(s);
+    w64_const_i32(s, 255);
+    w64_u8(s, 0x71);                         /* i32.and */
+    w64_const_i32(s, 1);
+    w64_u8(s, 0x74);                         /* i32.shl */
+    w64_u8(s, 0x6a);                         /* i32.add */
+    if (store) {
+        w64_local_get(s, w64_frame_local(TCG_REG_CALL_STACK, 16));
+        w64_wrap_addr(s);
+    }
+    w64_u8(s, store ? 0x3b : 0x2f);          /* i32.store16 / load16_u */
+    w64_memarg(s, 1, 0);
+    w64_u8(s, 0x05);                         /* else: original helper */
+}
+
 static void tcg_out_call(TCGContext *s, const tcg_insn_unit *target,
                          const TCGHelperInfo *info)
 {
@@ -1643,10 +1686,16 @@ static void tcg_out_call(TCGContext *s, const tcg_insn_unit *target,
     unsigned np = info->nr_in, i;
     uintptr_t ra = w64_pc(s);
     uint8_t uimp;
+    bool store = false;
+    uint32_t page = w64_teak_data_offset(target, &store);
 
     tcg_debug_assert(info->out_kind == TCG_CALL_RET_NORMAL);
     tcg_debug_assert(np <= ARRAY_SIZE(p));
+
     w64_ir_call(target, info, ra);
+    if (page) {
+        w64_teak_mapped(s, page, store);
+    }
 
     /* retaddr for GETPC()-using helpers */
     w64_local_get(s, W64_P_TP);
@@ -1678,6 +1727,9 @@ static void tcg_out_call(TCGContext *s, const tcg_insn_unit *target,
         w64_call(s, uimp);
     }
 
+    if (page) {
+        w64_u8(s, 0x0b);                     /* end if (page) */
+    }
     /* result -> oarg register (ret: 0 = i32, 1 = i64, 0xff = void) */
     if (ret == 1) {
         w64_set_i64(s, TCG_REG_R0);

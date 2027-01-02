@@ -327,6 +327,8 @@ struct W64PccShape {
     uint8_t key_size[3];    /* 4, or 1 for a bool */
 };
 
+/* WASM PORT FAST PATH (removable): a Teak data helper's page table. */
+uint32_t w64_teak_data_offset(const void *target, bool *store);
 const struct W64PccShape *w64_pcc_shape(void);
 /*
  * The target's half (ARM only: target/arm/tcg/hflags.c; wasm64 is linked

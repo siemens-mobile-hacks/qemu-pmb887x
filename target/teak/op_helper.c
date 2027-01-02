@@ -5,6 +5,9 @@
 #include "accel/tcg/cpu-loop.h"
 #include "exec/cpu-common.h"
 
+#ifdef CONFIG_TCG_WASM64
+#include "exec/translation-block.h"
+#endif
 #include "target/teak/cpu.h"
 #include "target/teak/internal.h"
 
@@ -760,6 +763,71 @@ void HELPER(teak_tcg_data_write_at)(
     teak_add_data_wait_cycles(env, address);
     teak_data_write(env, address, value);
 }
+
+#ifdef CONFIG_TCG_WASM64
+/* WASM PORT FAST PATH (removable): one call per Teak data access in
+ * the interpreter. The JIT inlines the mapped arm of these helpers. */
+QEMU_BUILD_BUG_ON(TEAK_DATA_PAGE_SHIFT != 8);
+QEMU_BUILD_BUG_ON(sizeof(uint16_t *) != 8);
+
+static inline uint32_t w64_teak_read(CPUTeakState *env, TeakDataSpace space,
+                                     uint32_t address, uint32_t pc, uint32_t left)
+{
+    const uint16_t *page = env->data_map.read_pages[space][address >> TEAK_DATA_PAGE_SHIFT];
+
+    return page ? page[address & (TEAK_DATA_PAGE_WORDS - 1)] :
+           HELPER(teak_tcg_data_read_at)(env, address, pc, left);
+}
+
+uint32_t HELPER(w64_teak_read_all)(void *opaque, uint32_t address,
+                                  uint32_t pc, uint32_t left)
+{
+    return w64_teak_read(opaque, TEAK_DATA_SPACE_ALL, address, pc, left);
+}
+
+uint32_t HELPER(w64_teak_read_xz)(void *opaque, uint32_t address,
+                                 uint32_t pc, uint32_t left)
+{
+    return w64_teak_read(opaque, TEAK_DATA_SPACE_XZ, address, pc, left);
+}
+
+uint32_t HELPER(w64_teak_read_y)(void *opaque, uint32_t address,
+                                uint32_t pc, uint32_t left)
+{
+    return w64_teak_read(opaque, TEAK_DATA_SPACE_Y, address, pc, left);
+}
+
+void HELPER(w64_teak_write)(void *opaque, uint32_t address, uint32_t value,
+                            uint32_t pc, uint32_t left)
+{
+    CPUTeakState *env = opaque;
+    uint16_t *page = env->data_map.write_pages[address >> TEAK_DATA_PAGE_SHIFT];
+
+    if (page) {
+        page[address & (TEAK_DATA_PAGE_WORDS - 1)] = value;
+    } else {
+        HELPER(teak_tcg_data_write_at)(env, address, value, pc, left);
+    }
+}
+
+uint32_t w64_teak_data_offset(const void *target, bool *store)
+{
+    if (target == HELPER(w64_teak_write)) {
+        *store = true;
+        return offsetof(CPUTeakState, data_map.write_pages);
+    }
+    if (target == HELPER(w64_teak_read_all)) {
+        return offsetof(CPUTeakState, data_map.read_pages[TEAK_DATA_SPACE_ALL]);
+    }
+    if (target == HELPER(w64_teak_read_xz)) {
+        return offsetof(CPUTeakState, data_map.read_pages[TEAK_DATA_SPACE_XZ]);
+    }
+    if (target == HELPER(w64_teak_read_y)) {
+        return offsetof(CPUTeakState, data_map.read_pages[TEAK_DATA_SPACE_Y]);
+    }
+    return 0;
+}
+#endif
 
 void HELPER(teak_tcg_alb_memory)(
     void *opaque,

@@ -165,6 +165,31 @@ static uint32_t teak_register_write_effects(uint8_t register_code) {
     return teak_is_status_register(register_code) ? 0 : TEAK_TCG_CALL_NO_MODE_WRITES;
 }
 
+#ifdef CONFIG_TCG_WASM64
+/* WASM PORT FAST PATH (removable): keep mapped accesses in the same
+ * TCG basic block, so live values need not spill at each RAM access. */
+static void teak_emit_data_read(TCGv_i32 result, TCGv_i32 address, TeakDataSpace space) {
+    switch (space) {
+    case TEAK_DATA_SPACE_ALL:
+        gen_helper_w64_teak_read_all(result, tcg_env, address, teak_memory_pc, teak_memory_cycles_left);
+        break;
+    case TEAK_DATA_SPACE_XZ:
+        gen_helper_w64_teak_read_xz(result, tcg_env, address, teak_memory_pc, teak_memory_cycles_left);
+        break;
+    case TEAK_DATA_SPACE_Y:
+        gen_helper_w64_teak_read_y(result, tcg_env, address, teak_memory_pc, teak_memory_cycles_left);
+        break;
+    default:
+        g_assert_not_reached();
+    }
+    teak_mark_call(TEAK_TCG_CALL_NO_FLAG_READS | TEAK_TCG_CALL_NO_MODE_WRITES | TEAK_TCG_CALL_NO_REGISTER_ACCESS);
+}
+
+static void teak_emit_data_write(TCGv_i32 address, TCGv_i32 value) {
+    gen_helper_w64_teak_write(tcg_env, address, value, teak_memory_pc, teak_memory_cycles_left);
+    teak_mark_call(TEAK_TCG_CALL_NO_FLAG_READS | TEAK_TCG_CALL_NO_MODE_WRITES | TEAK_TCG_CALL_NO_REGISTER_ACCESS);
+}
+#else
 static TCGv_ptr teak_emit_data_page(TCGv_i32 address, size_t table_offset) {
     TCGv_i32 entry_offset = tcg_temp_new_i32();
     TCGv_ptr entry = tcg_temp_new_ptr();
@@ -218,6 +243,7 @@ static void teak_emit_data_write(TCGv_i32 address, TCGv_i32 value) {
     teak_mark_call(TEAK_TCG_CALL_NO_FLAG_READS | TEAK_TCG_CALL_NO_MODE_WRITES | TEAK_TCG_CALL_NO_REGISTER_ACCESS);
     gen_set_label(done);
 }
+#endif
 
 static uint16_t teak_env_field_mask(const TCGOp *op, size_t size, const size_t *field_offsets, size_t field_count) {
     if (arg_temp(op->args[1]) != tcgv_ptr_temp(tcg_env))
