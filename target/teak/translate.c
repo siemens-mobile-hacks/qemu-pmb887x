@@ -3141,7 +3141,20 @@ static void teak_emit_alb_pc(const TeakInsn *instruction) {
     tcg_gen_st_i32(result, tcg_env, offsetof(TeakState, pc));
 }
 
+#ifdef CONFIG_TCG_WASM64
+/* WASM PORT FAST PATH (removable): ordinary words and accumulator
+ * halves have no register side effects. Keep full accumulators, PC,
+ * the shifted product and control words on the original path. */
+static bool w64_teak_alb(const TeakInsn *insn);
+#endif
+
 static void teak_emit_alb_register(const TeakInsn *instruction) {
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): inline plain ALB operands. */
+    if (w64_teak_alb(instruction)) {
+        return;
+    }
+#endif
     TCGv_i32 register_code = tcg_constant_i32(instruction->register_code);
     TCGv_i32 mask = tcg_constant_i32(instruction->expansion);
     TCGv_i32 operation = tcg_constant_i32(instruction->alb_operation);

@@ -69,3 +69,73 @@ static void w64_teak_repeat_begin(DisasContext *ctx)
         gen_set_label(ctx->repeat_block);
     }
 }
+
+/* ALB reads each selected half without saturation and preserves the
+ * other half and the four extension bits. See teak_alb_result(). */
+static bool w64_teak_alb(const TeakInsn *insn)
+{
+    uint8_t code = insn->register_code;
+    int reg = teak_plain_register_offset(code);
+    uint16_t mask = insn->expansion;
+    TCGv_i32 word, flag;
+    bool add = insn->alb_operation == TEAK_ALB_ADDV;
+
+    if (reg < 0 && !(code >= 16 && code <= 19) &&
+        !(code >= 26 && code <= 29)) {
+        return false;
+    }
+
+    word = teak_emit_register_read(insn, code);
+    flag = tcg_temp_new_i32();
+    switch (insn->alb_operation) {
+    case TEAK_ALB_TST0:
+    case TEAK_ALB_TST1:
+        tcg_gen_andi_i32(word, word, mask);
+        tcg_gen_setcondi_i32(TCG_COND_EQ, flag, word,
+                             insn->alb_operation == TEAK_ALB_TST0 ? 0 : mask);
+        tcg_gen_st8_i32(flag, tcg_env, offsetof(TeakState, fz));
+        return true;
+    case TEAK_ALB_SET:
+        tcg_gen_ori_i32(word, word, mask);
+        break;
+    case TEAK_ALB_RST:
+        tcg_gen_andi_i32(word, word, ~mask);
+        break;
+    case TEAK_ALB_CHNG:
+        tcg_gen_xori_i32(word, word, mask);
+        break;
+    case TEAK_ALB_ADDV:
+    case TEAK_ALB_CMPV:
+    case TEAK_ALB_SUBV:
+        tcg_gen_addi_i32(word, word, add ? mask : -mask);
+        /* A carry or a borrow puts the unsigned result above 0xffff. */
+        tcg_gen_setcondi_i32(TCG_COND_GTU, flag, word, UINT16_MAX);
+        tcg_gen_st8_i32(flag, tcg_env, offsetof(TeakState, fc0));
+        tcg_gen_ext16u_i32(word, word);
+        break;
+    default:
+        g_assert_not_reached();
+    }
+    tcg_gen_setcondi_i32(TCG_COND_EQ, flag, word, 0);
+    tcg_gen_st8_i32(flag, tcg_env, offsetof(TeakState, fz));
+    tcg_gen_shri_i32(flag, word, 15);
+    tcg_gen_st8_i32(flag, tcg_env, offsetof(TeakState, fm));
+    if (insn->alb_operation == TEAK_ALB_CMPV) {
+        return true;
+    }
+    if (reg >= 0) {
+        tcg_gen_st16_i32(word, tcg_env, reg);
+    } else {
+        size_t offset = teak_accumulator_register_offset(code);
+        int shift = code <= 17 || code >= 28 ? 16 : 0;
+        TCGv_i64 accum = tcg_temp_new_i64();
+        TCGv_i64 operand = tcg_temp_new_i64();
+
+        tcg_gen_ld_i64(accum, tcg_env, offset);
+        tcg_gen_extu_i32_i64(operand, word);
+        tcg_gen_deposit_i64(accum, accum, operand, shift, 16);
+        tcg_gen_sextract_i64(accum, accum, 0, TEAK_ACCUMULATOR_BITS);
+        tcg_gen_st_i64(accum, tcg_env, offset);
+    }
+    return true;
+}
