@@ -23,8 +23,8 @@
 #define QEMU_W64_LOW_H
 
 #define W64_LOW_INSNS   0x0100      /* wasm_guest_insns, 8 bytes */
-#define W64_LOW_DSP     0x0400      /* the DSP runtime, its core's state first */
-#define W64_LOW_CPU     0x2800      /* the board's CPU object */
+#define W64_LOW_DSP     0x0400      /* TeakCPU, including its data page tables */
+#define W64_LOW_CPU     0x3000      /* ARMCPU, with its registers below 16 KiB */
 
 /*
  * @size zeroed bytes at @at, one of the places above.  NULL when the place
