@@ -26,3 +26,24 @@ static void w64_teak_mov_accumulator(TCGv_i32 value, uint8_t code)
     tcg_gen_extrl_i64_i32(value, accumulator);
     tcg_gen_andi_i32(value, value, 0xffff);
 }
+
+/*
+ * An entire block-repeat body in one TB can branch to its own prologue.
+ * Place the label before gen_tb_start so every iteration still checks
+ * pending exits, tests the cycle budget and charges the block's cycles.
+ * A partial translation, resumed repeat or split fetch needs a new key.
+ */
+static void w64_teak_repeat_begin(DisasContext *ctx)
+{
+    DisasContextBase *base = &ctx->base;
+
+    if (ctx->ends_block_repeat && !ctx->fetch_split && !ctx->repeat_resume &&
+        !ctx->splits_block_repeat_end && !ctx->splits_delayed_return_slot &&
+        base->pc_first == teak_code_address(ctx->program_bank,
+                                            ctx->block_repeat_start) &&
+        !(tb_cflags(base->tb) & (CF_COUNT_MASK | CF_NOIRQ | CF_USE_ICOUNT)) &&
+        translator_use_goto_tb(base, base->pc_first)) {
+        ctx->repeat_block = gen_new_label();
+        gen_set_label(ctx->repeat_block);
+    }
+}

@@ -98,6 +98,10 @@ struct DisasContext {
     bool splits_delayed_return_slot;
 
     TCGLabel *repeat;
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): whole block-repeat back-edge. */
+    TCGLabel *repeat_block;
+#endif
     TCGLabel *main_loop_exit;
     TCGLabel *early_exits[TEAK_TCG_MAX_BLOCK_INSTRUCTIONS];
     TCGv_i32 delayed_target;
@@ -3959,7 +3963,17 @@ static void teak_gen_block_repeat_end(DisasContext *ctx) {
     /* The minimum block length is 2 words (TeakLite 4.41, bkrep <6>); hardware runs a one-word block lc times. */
     if (ctx->block_repeat_start == ctx->block_repeat_end)
         tcg_gen_brcondi_i32(TCG_COND_EQ, lc, 0, pop);
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): the caller has already excluded
+     * state_key_unknown. Keep interrupt-unmask checks on the stock path. */
+    if (ctx->repeat_block && !ctx->may_unmask_interrupts && !ctx->repeat) {
+        tcg_gen_br(ctx->repeat_block);
+    } else {
+        teak_gen_goto_pc(ctx, ctx->block_repeat_start);
+    }
+#else
     teak_gen_goto_pc(ctx, ctx->block_repeat_start);
+#endif
 
     gen_set_label(pop);
     teak_gen_block_repeat_pop(ctx, ctx->block_repeat_end + 1);
@@ -4230,6 +4244,10 @@ static void teak_tr_init_disas_context(DisasContextBase *base, CPUState *cs) {
     }
     base->max_insns = ctx->instruction_count;
     base->fit_cycle_limit = true;
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): before the TB prologue. */
+    w64_teak_repeat_begin(ctx);
+#endif
 }
 
 static void teak_tr_tb_start(DisasContextBase *_base, CPUState *_cs) {
