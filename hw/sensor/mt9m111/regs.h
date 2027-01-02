@@ -297,7 +297,7 @@
 #define MT9M111_OUTPUT_FORMAT_CTRL2_A_SWAP_C_Y_SHIFT        1
 #define MT9M111_OUTPUT_FORMAT_CTRL2_A_AVG_CHROMA            BIT(2)                   // Average two nearby chroma bytes
 #define MT9M111_OUTPUT_FORMAT_CTRL2_A_AVG_CHROMA_SHIFT      2
-#define MT9M111_OUTPUT_FORMAT_CTRL2_A_SHIFT_3_UP            BIT(3)                   // Shift the output 3 bits up
+#define MT9M111_OUTPUT_FORMAT_CTRL2_A_SHIFT_3_UP            BIT(3)                   // Shift the output 3 bits up, the upper bits are lost
 #define MT9M111_OUTPUT_FORMAT_CTRL2_A_SHIFT_3_UP_SHIFT      3
 #define MT9M111_OUTPUT_FORMAT_CTRL2_A_TST_RAMP              MAKE_64BIT_MASK(4, 2)    // Test ramp
 #define MT9M111_OUTPUT_FORMAT_CTRL2_A_TST_RAMP_SHIFT        4
@@ -319,7 +319,7 @@
 #define MT9M111_OUTPUT_FORMAT_CTRL2_A_BYPASS_IFP_SHIFT      10
 #define MT9M111_OUTPUT_FORMAT_CTRL2_A_BT656_CODES           BIT(11)                  // Embed BT.656 synchronization codes
 #define MT9M111_OUTPUT_FORMAT_CTRL2_A_BT656_CODES_SHIFT     11
-#define MT9M111_OUTPUT_FORMAT_CTRL2_A_PROCESSED_BAYER       BIT(14)                  // Processed Bayer output
+#define MT9M111_OUTPUT_FORMAT_CTRL2_A_PROCESSED_BAYER       BIT(14)                  // Processed Bayer output, one byte per pixel; needs RGB
 #define MT9M111_OUTPUT_FORMAT_CTRL2_A_PROCESSED_BAYER_SHIFT 14
 
 /* Lens correction parameter 1 */
@@ -330,7 +330,7 @@
 
 /* Test pattern generator */
 #define MT9M111_TPG_CTRL                                    0x148
-#define MT9M111_TPG_CTRL_TPG_SEL                            MAKE_64BIT_MASK(0, 3)    // Test pattern, 1-6 = flat areas of different brightness
+#define MT9M111_TPG_CTRL_TPG_SEL                            MAKE_64BIT_MASK(0, 3)    // Test pattern at the input of the image flow processor: 2-6 flat levels, 1 grows brighter down the frame
 #define MT9M111_TPG_CTRL_TPG_SEL_SHIFT                      0
 #define MT9M111_TPG_CTRL_TPG_SEL_OFF                        0x0
 #define MT9M111_TPG_CTRL_TPG_SEL_COLOR_BARS                 0x7
@@ -447,7 +447,7 @@
 #define MT9M111_OUTPUT_FORMAT_CTRL2_B_SWAP_C_Y_SHIFT        1
 #define MT9M111_OUTPUT_FORMAT_CTRL2_B_AVG_CHROMA            BIT(2)                   // Average two nearby chroma bytes
 #define MT9M111_OUTPUT_FORMAT_CTRL2_B_AVG_CHROMA_SHIFT      2
-#define MT9M111_OUTPUT_FORMAT_CTRL2_B_SHIFT_3_UP            BIT(3)                   // Shift the output 3 bits up
+#define MT9M111_OUTPUT_FORMAT_CTRL2_B_SHIFT_3_UP            BIT(3)                   // Shift the output 3 bits up, the upper bits are lost
 #define MT9M111_OUTPUT_FORMAT_CTRL2_B_SHIFT_3_UP_SHIFT      3
 #define MT9M111_OUTPUT_FORMAT_CTRL2_B_TST_RAMP              MAKE_64BIT_MASK(4, 2)    // Test ramp
 #define MT9M111_OUTPUT_FORMAT_CTRL2_B_TST_RAMP_SHIFT        4
@@ -469,7 +469,7 @@
 #define MT9M111_OUTPUT_FORMAT_CTRL2_B_BYPASS_IFP_SHIFT      10
 #define MT9M111_OUTPUT_FORMAT_CTRL2_B_BT656_CODES           BIT(11)                  // Embed BT.656 synchronization codes
 #define MT9M111_OUTPUT_FORMAT_CTRL2_B_BT656_CODES_SHIFT     11
-#define MT9M111_OUTPUT_FORMAT_CTRL2_B_PROCESSED_BAYER       BIT(14)                  // Processed Bayer output
+#define MT9M111_OUTPUT_FORMAT_CTRL2_B_PROCESSED_BAYER       BIT(14)                  // Processed Bayer output, one byte per pixel; needs RGB
 #define MT9M111_OUTPUT_FORMAT_CTRL2_B_PROCESSED_BAYER_SHIFT 14
 
 /* Horizontal pan, context B */
@@ -479,7 +479,7 @@
 #define MT9M111_REDUCER_XPAN_B_CENTERED                     BIT(14)                  // Origin in the middle of the frame
 #define MT9M111_REDUCER_XPAN_B_CENTERED_SHIFT               14
 
-/* Horizontal size of the zoom window, context B */
+/* Horizontal size of the zoom window in pixels of the full frame, also with skipping, context B */
 #define MT9M111_REDUCER_XZOOM_B                             0x1A0
 
 /* Horizontal output size, context B */
@@ -492,7 +492,7 @@
 #define MT9M111_REDUCER_YPAN_B_CENTERED                     BIT(14)                  // Origin in the middle of the frame
 #define MT9M111_REDUCER_YPAN_B_CENTERED_SHIFT               14
 
-/* Vertical size of the zoom window, context B */
+/* Vertical size of the zoom window in lines of the full frame, also with skipping, context B */
 #define MT9M111_REDUCER_YZOOM_B                             0x1A3
 
 /* Vertical output size, context B */
@@ -505,7 +505,7 @@
 #define MT9M111_REDUCER_XPAN_A_CENTERED                     BIT(14)                  // Origin in the middle of the frame
 #define MT9M111_REDUCER_XPAN_A_CENTERED_SHIFT               14
 
-/* Horizontal size of the zoom window, context A */
+/* Horizontal size of the zoom window in pixels of the full frame, also with skipping, context A */
 #define MT9M111_REDUCER_XZOOM_A                             0x1A6
 
 /* Horizontal output size, context A */
@@ -518,7 +518,7 @@
 #define MT9M111_REDUCER_YPAN_A_CENTERED                     BIT(14)                  // Origin in the middle of the frame
 #define MT9M111_REDUCER_YPAN_A_CENTERED_SHIFT               14
 
-/* Vertical size of the zoom window, context A */
+/* Vertical size of the zoom window in lines of the full frame, also with skipping, context A */
 #define MT9M111_REDUCER_YZOOM_A                             0x1A9
 
 /* Vertical output size, context A */
@@ -817,6 +817,8 @@
 
 /* Auto exposure parameter 3 */
 #define MT9M111_AUTO_EXPOSURE_3                             0x237
+#define MT9M111_AUTO_EXPOSURE_3_MAX_ZONES                   MAKE_64BIT_MASK(5, 5)    // Limit of the zones of AUTO_EXPOSURE_10
+#define MT9M111_AUTO_EXPOSURE_3_MAX_ZONES_SHIFT             5
 
 /* Auto exposure parameter 4 */
 #define MT9M111_AUTO_EXPOSURE_4                             0x238
@@ -839,16 +841,16 @@
 /* AWB parameter 13 */
 #define MT9M111_AWB_13                                      0x23E
 
-/* Auto exposure parameter 10 */
+/* Auto exposure parameter 10; exposure time in zones, SHUTTER_WIDTH is zones * AUTO_EXPOSURE_14 / 4 */
 #define MT9M111_AUTO_EXPOSURE_10                            0x23F
 
 /* Auto exposure parameter 11 */
 #define MT9M111_AUTO_EXPOSURE_11                            0x246
 
-/* Auto exposure parameter 12 */
+/* Auto exposure parameter 12; measured luma * 256 */
 #define MT9M111_AUTO_EXPOSURE_12                            0x24C
 
-/* Auto exposure parameter 13 */
+/* Auto exposure parameter 13; measured luma */
 #define MT9M111_AUTO_EXPOSURE_13                            0x24D
 
 /* Auto exposure parameter 14 */

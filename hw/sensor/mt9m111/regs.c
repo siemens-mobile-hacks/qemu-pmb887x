@@ -340,6 +340,10 @@ static const DebugRegField mt9m111_ae_speed_a_fields[] = {
     { "SPEED",          MT9M111_AE_SPEED_A_SPEED,           MT9M111_AE_SPEED_A_SPEED_SHIFT,         NULL,   0 },
 };
 
+static const DebugRegField mt9m111_auto_exposure_3_fields[] = {
+    { "MAX_ZONES",  MT9M111_AUTO_EXPOSURE_3_MAX_ZONES,  MT9M111_AUTO_EXPOSURE_3_MAX_ZONES_SHIFT,    NULL,   0 },
+};
+
 static const DebugRegField mt9m111_flicker_ctrl_fields[] = {
     { "MANUAL",         MT9M111_FLICKER_CTRL_MANUAL,        MT9M111_FLICKER_CTRL_MANUAL_SHIFT,          NULL,   0 },
     { "MANUAL_60HZ",    MT9M111_FLICKER_CTRL_MANUAL_60HZ,   MT9M111_FLICKER_CTRL_MANUAL_60HZ_SHIFT,     NULL,   0 },
@@ -562,7 +566,7 @@ static const DebugReg mt9m111_regs[] = {
     { "AWB_12",                     MT9M111_AWB_12,                     NULL,                                   0 },
     { "AUTO_EXPOSURE_1",            MT9M111_AUTO_EXPOSURE_1,            NULL,                                   0 },
     { "AUTO_EXPOSURE_2",            MT9M111_AUTO_EXPOSURE_2,            NULL,                                   0 },
-    { "AUTO_EXPOSURE_3",            MT9M111_AUTO_EXPOSURE_3,            NULL,                                   0 },
+    { "AUTO_EXPOSURE_3",            MT9M111_AUTO_EXPOSURE_3,            mt9m111_auto_exposure_3_fields,         ARRAY_SIZE(mt9m111_auto_exposure_3_fields) },
     { "AUTO_EXPOSURE_4",            MT9M111_AUTO_EXPOSURE_4,            NULL,                                   0 },
     { "AUTO_EXPOSURE_5",            MT9M111_AUTO_EXPOSURE_5,            NULL,                                   0 },
     { "AUTO_EXPOSURE_6",            MT9M111_AUTO_EXPOSURE_6,            NULL,                                   0 },
