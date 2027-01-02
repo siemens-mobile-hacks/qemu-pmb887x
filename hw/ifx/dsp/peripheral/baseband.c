@@ -69,6 +69,10 @@ struct IfxDspBaseband {
     int16_t filter_history_q[BASEBAND_FILTER_HISTORY_SIZE];
     uint64_t filter_next_input_sample;
     uint8_t filter_position;
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): zero suffix of the IQ history. */
+    uint8_t zero_samples;
+#endif
 };
 
 #define TYPE_IFX_DSP_BASEBAND "ifx-dsp-baseband"
@@ -132,10 +136,23 @@ static void baseband_filter_push(IfxDspBaseband *p, IQSample sample) {
     p->filter_history_i[mirror_position] = sample.i;
     p->filter_history_q[mirror_position] = sample.q;
     p->filter_position = (p->filter_position + 1U) % BASEBAND_FILTER_MAX_TAPS;
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): cap at the longest FIR window. */
+    p->zero_samples = (sample.i || sample.q) ? 0 :
+        MIN(p->zero_samples + 1U, BASEBAND_FILTER_MAX_TAPS);
+#endif
 }
 
 static IQSample baseband_filter_output(IfxDspBaseband *p, size_t half_length) {
     size_t taps = half_length * 2U + 1U;
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): samples still arrive on every
+     * clock edge. When both channels are zero over the full window,
+     * the sum is zero for any coefficients or scaling. */
+    if (p->zero_samples >= taps) {
+        return (IQSample) { 0, 0 };
+    }
+#endif
     size_t window_start = p->filter_position + BASEBAND_FILTER_MAX_TAPS - taps;
     const int16_t *window_i = &p->filter_history_i[window_start];
     const int16_t *window_q = &p->filter_history_q[window_start];
@@ -176,6 +193,10 @@ static void baseband_filter_reset(IfxDspBaseband *p) {
     memset(p->filter_history_q, 0, sizeof(p->filter_history_q));
     p->filter_next_input_sample = 0;
     p->filter_position = 0;
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): reset cleared both channels. */
+    p->zero_samples = BASEBAND_FILTER_MAX_TAPS;
+#endif
 }
 
 static void baseband_filter_advance(IfxDspBaseband *p, uint64_t target_input_sample) {
