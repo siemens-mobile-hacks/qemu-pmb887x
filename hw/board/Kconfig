@@ -80,6 +80,7 @@ config GENERIC_BOARD
     select S6B33B2
     select PCF8882
     select LH15KAH2
+    select LM15SGFNZ07
     select L2F50333T
     select L2F50126T
     select L2F50250

@@ -6,6 +6,7 @@ system_ss.add(when: 'CONFIG_SSD1286', if_true: files('ssd1286/ssd1286.c', 'ssd12
 system_ss.add(when: 'CONFIG_S6B33B2', if_true: files('s6b33b2/s6b33b2.c', 's6b33b2/regs.c'))
 system_ss.add(when: 'CONFIG_PCF8882', if_true: files('pcf8882/pcf8882.c', 'pcf8882/regs.c'))
 system_ss.add(when: 'CONFIG_LH15KAH2', if_true: files('lh15kah2/lh15kah2.c', 'lh15kah2/regs.c'))
+system_ss.add(when: 'CONFIG_LM15SGFNZ07', if_true: files('lm15sgfnz07/lm15sgfnz07.c', 'lm15sgfnz07/regs.c'))
 system_ss.add(when: 'CONFIG_L2F50333T', if_true: files('l2f50333t/l2f50333t.c'))
 system_ss.add(when: 'CONFIG_L2F50126T', if_true: files('l2f50126t/l2f50126t.c'))
 system_ss.add(when: 'CONFIG_L2F50250', if_true: files('l2f50250/l2f50250.c'))

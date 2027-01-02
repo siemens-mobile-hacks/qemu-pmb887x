@@ -32,6 +32,10 @@ config LH15KAH2
     bool
     select LCD
 
+config LM15SGFNZ07
+    bool
+    select LCD
+
 config L2F50333T
     bool
     select LCD
