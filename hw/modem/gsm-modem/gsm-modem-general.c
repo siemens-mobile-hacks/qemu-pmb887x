@@ -69,12 +69,12 @@ const char *gsm_modem_get_imei(GsmModem *s) {
     return s->imei ?: GSM_MODEM_DEFAULT_IMEI;
 }
 
-/* Without a network the modem is registered as soon as its SIM is ready and its radio on. */
+/* Without a network the modem is registered as soon as its SIM is ready; a stack still detaching starts again first. */
 bool gsm_modem_is_registered(GsmModem *s) {
     if (s->ms) {
         bool is_registered = s->network_registration == GSM_MS_REGISTRATION_HOME ||
             s->network_registration == GSM_MS_REGISTRATION_ROAMING;
-        return s->is_radio_on && is_registered;
+        return s->is_radio_on && !s->is_ms_starting && is_registered;
     }
     return s->sim.state == SIM_STATE_READY && s->functionality == 1;
 }
@@ -83,7 +83,7 @@ bool gsm_modem_is_registered(GsmModem *s) {
 static GSMMsRegistration gsm_modem_get_registration(GsmModem *s) {
     if (!s->ms)
         return gsm_modem_is_registered(s) ? GSM_MS_REGISTRATION_HOME : GSM_MS_REGISTRATION_IDLE;
-    return s->is_radio_on ? s->network_registration : GSM_MS_REGISTRATION_IDLE;
+    return s->is_radio_on && !s->is_ms_starting ? s->network_registration : GSM_MS_REGISTRATION_IDLE;
 }
 
 /* The LAC and cell identity of the serving cell, 0 without one. */

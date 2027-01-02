@@ -56,7 +56,7 @@ static bool gsm_modem_find_name(const char *const *names, size_t count, const ch
 /* 3GPP TS 27.007 section 10.1.20: <stat> of +CGREG, in the values the stack reports. */
 static GSMMsRegistration gsm_modem_get_gprs_registration(GsmModem *s) {
     if (s->ms)
-        return s->is_radio_on ? s->gprs_registration : GSM_MS_REGISTRATION_IDLE;
+        return s->is_radio_on && !s->is_ms_starting ? s->gprs_registration : GSM_MS_REGISTRATION_IDLE;
     return s->is_gprs_attached && gsm_modem_is_registered(s) ? GSM_MS_REGISTRATION_HOME : GSM_MS_REGISTRATION_IDLE;
 }
 
