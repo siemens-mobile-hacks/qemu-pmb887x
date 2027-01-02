@@ -6,6 +6,7 @@
 #include "ssc-kernel.h"
 
 #define SSC_CON_STATUS      (SSC_CON_EN | SSC_CON_MS)
+#define SSC_CON_ERRORS      (SSC_CON_TE | SSC_CON_RE | SSC_CON_PE | SSC_CON_BE)
 #define FIFO_SIZE           32
 #define PS_PER_S            1000000000000ULL
 
@@ -62,9 +63,16 @@ bool ifx_ssc_kernel_has_receive_request(IfxSscKernel *p) {
     return !is_fifo_enabled || is_transparent || ssc_is_rx_level_reached(p);
 }
 
-static void ssc_raise_error(IfxSscKernel *p, uint32_t flag) {
-    p->status |= flag;
-    p->klass->raise_event(p, SSC_EVENT_ERR);
+/* The enable bit of an error has the same position as its flag. */
+static void ssc_raise_error(IfxSscKernel *p, uint32_t flag, const char *reason) {
+    bool is_enabled = (p->con & flag) != 0;
+
+    if (is_enabled || p->has_masked_error_flags)
+        p->status |= flag;
+    if (is_enabled) {
+        DEBUG_LOG(&p->dbg, "%s\n", reason);
+        p->klass->raise_event(p, SSC_EVENT_ERR);
+    }
 }
 
 static void ssc_receive_word(IfxSscKernel *p, uint16_t value) {
@@ -72,10 +80,7 @@ static void ssc_receive_word(IfxSscKernel *p, uint16_t value) {
 
     if (fifo32_is_full(p->rx_fifo)) {
         fifo32_replace_last(p->rx_fifo, value);
-        if ((p->con & SSC_CON_REN)) {
-            DEBUG_LOG(&p->dbg, "RX FIFO overflow\n");
-            ssc_raise_error(p, SSC_CON_RE);
-        }
+        ssc_raise_error(p, SSC_CON_RE, "RX FIFO overflow");
     } else {
         fifo32_push(p->rx_fifo, value);
     }
@@ -169,10 +174,8 @@ static uint16_t ssc_read_fifo(IfxSscKernel *p) {
     bool is_fifo_enabled = (p->rxfcon & SSC_RXFCON_RXFEN) != 0;
 
     if (fifo32_is_empty(p->rx_fifo)) {
-        if (is_fifo_enabled && (p->con & SSC_CON_REN)) {
-            DEBUG_LOG(&p->dbg, "RX FIFO underflow\n");
-            ssc_raise_error(p, SSC_CON_RE);
-        }
+        if (is_fifo_enabled)
+            ssc_raise_error(p, SSC_CON_RE, "RX FIFO underflow");
         return is_fifo_enabled ? 0 : p->rb;
     }
 
@@ -215,10 +218,8 @@ static void ssc_write_fifo(IfxSscKernel *p) {
 
     if (fifo32_is_full(p->tx_fifo)) {
         fifo32_replace_last(p->tx_fifo, p->tb);
-        if (is_fifo_enabled && (p->con & SSC_CON_TEN)) {
-            DEBUG_LOG(&p->dbg, "TX FIFO overflow\n");
-            ssc_raise_error(p, SSC_CON_TE);
-        }
+        if (is_fifo_enabled)
+            ssc_raise_error(p, SSC_CON_TE, "TX FIFO overflow");
         return;
     }
 
@@ -298,7 +299,13 @@ bool ifx_ssc_kernel_write(IfxSscKernel *p, uint32_t offset, uint32_t value) {
             return true;
 
         case SSC_CON:
-            p->con = (p->con & SSC_CON_EN) ? ((p->con & ~SSC_CON_STATUS) | (value & SSC_CON_STATUS)) : value;
+            if ((p->con & SSC_CON_EN) == 0) {
+                p->con = value;
+            } else {
+                p->con = (p->con & ~SSC_CON_STATUS) | (value & SSC_CON_STATUS);
+                if (!p->has_whb)
+                    p->status = (p->status & ~SSC_CON_ERRORS) | (value & SSC_CON_ERRORS);
+            }
             ssc_update_state(p);
             return true;
 
@@ -454,6 +461,8 @@ void ifx_ssc_kernel_reset(IfxSscKernel *p) {
 
 static const Property ssc_properties[] = {
     DEFINE_PROP_UINT32("module-id", IfxSscKernel, module_id, SSC_ID_BASE),
+    DEFINE_PROP_BOOL("whb", IfxSscKernel, has_whb, false),
+    DEFINE_PROP_BOOL("masked-error-flags", IfxSscKernel, has_masked_error_flags, false),
 };
 
 static void ssc_class_init(ObjectClass *klass, const void *_data) {

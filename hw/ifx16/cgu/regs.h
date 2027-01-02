@@ -50,11 +50,16 @@
 #define CGU_MOD_CLK_ASC0_DIV1           0x1
 #define CGU_MOD_CLK_SSC                 (0x3 << 4)   // Clock of the SSC
 #define CGU_MOD_CLK_SSC_SHIFT           4
+#define CGU_MOD_CLK_SSC_DIV2            0x0
+#define CGU_MOD_CLK_SSC_DIV1_01         0x10
+#define CGU_MOD_CLK_SSC_DIV1_10         0x20
+#define CGU_MOD_CLK_SSC_DIV1_11         0x30
 #define CGU_MOD_CLK_CAPCOM              (0x3 << 6)   // Clock of the CAPCOM1 and the CAPCOM2
 #define CGU_MOD_CLK_CAPCOM_SHIFT        6
 #define CGU_MOD_CLK_CAPCOM_DIV4         0x0
 #define CGU_MOD_CLK_CAPCOM_DIV2         0x40
-#define CGU_MOD_CLK_CAPCOM_DIV1         0x80
+#define CGU_MOD_CLK_CAPCOM_DIV1_10      0x80
+#define CGU_MOD_CLK_CAPCOM_DIV1_11      0xC0
 #define CGU_MOD_CLK_GPT                 (1 << 9)     // Clock of the GPT
 #define CGU_MOD_CLK_GPT_SHIFT           9
 #define CGU_MOD_CLK_GPT_DIV4            0x0

@@ -40,10 +40,18 @@ static const DebugRegValue cgu_cgu_mod_clk_asc0_values[] = {
     {"DIV1",    CGU_MOD_CLK_ASC0_DIV1},
 };
 
+static const DebugRegValue cgu_cgu_mod_clk_ssc_values[] = {
+    {"DIV2",    CGU_MOD_CLK_SSC_DIV2},
+    {"DIV1_01", CGU_MOD_CLK_SSC_DIV1_01},
+    {"DIV1_10", CGU_MOD_CLK_SSC_DIV1_10},
+    {"DIV1_11", CGU_MOD_CLK_SSC_DIV1_11},
+};
+
 static const DebugRegValue cgu_cgu_mod_clk_capcom_values[] = {
     {"DIV4",    CGU_MOD_CLK_CAPCOM_DIV4},
     {"DIV2",    CGU_MOD_CLK_CAPCOM_DIV2},
-    {"DIV1",    CGU_MOD_CLK_CAPCOM_DIV1},
+    {"DIV1_10", CGU_MOD_CLK_CAPCOM_DIV1_10},
+    {"DIV1_11", CGU_MOD_CLK_CAPCOM_DIV1_11},
 };
 
 static const DebugRegValue cgu_cgu_mod_clk_gpt_values[] = {
@@ -53,7 +61,7 @@ static const DebugRegValue cgu_cgu_mod_clk_gpt_values[] = {
 
 static const DebugRegField cgu_mod_clk_fields[] = {
     {"ASC0",    CGU_MOD_CLK_ASC0,   CGU_MOD_CLK_ASC0_SHIFT,     cgu_cgu_mod_clk_asc0_values,    ARRAY_SIZE(cgu_cgu_mod_clk_asc0_values)},
-    {"SSC",     CGU_MOD_CLK_SSC,    CGU_MOD_CLK_SSC_SHIFT,      NULL,                           0},
+    {"SSC",     CGU_MOD_CLK_SSC,    CGU_MOD_CLK_SSC_SHIFT,      cgu_cgu_mod_clk_ssc_values,     ARRAY_SIZE(cgu_cgu_mod_clk_ssc_values)},
     {"CAPCOM",  CGU_MOD_CLK_CAPCOM, CGU_MOD_CLK_CAPCOM_SHIFT,   cgu_cgu_mod_clk_capcom_values,  ARRAY_SIZE(cgu_cgu_mod_clk_capcom_values)},
     {"GPT",     CGU_MOD_CLK_GPT,    CGU_MOD_CLK_GPT_SHIFT,      cgu_cgu_mod_clk_gpt_values,     ARRAY_SIZE(cgu_cgu_mod_clk_gpt_values)},
 };

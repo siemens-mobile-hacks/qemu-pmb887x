@@ -29,6 +29,10 @@ struct IfxSscKernel {
     MemoryRegion mmio;
     DebugChannel dbg;
     uint32_t module_id;
+    /* The Write Hardware Bits register exists: the error flags of CON change only through it. */
+    bool has_whb;
+    /* An error sets its flag even when its enable bit is clear. */
+    bool has_masked_error_flags;
 
     uint32_t pisel;
     uint32_t br;

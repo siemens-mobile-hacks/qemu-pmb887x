@@ -21,6 +21,7 @@ struct Pmb7850Cgu {
     Clock *modules;
     Clock *core;
     Clock *asc0;
+    Clock *ssc;
     Clock *capcom;
     Clock *gpt;
     Clock *dsp_core;
@@ -34,7 +35,7 @@ struct Pmb7850Cgu {
     uint16_t dsp_ctrl;
 };
 
-static const uint8_t capcom_dividers[] = { 4, 2, 1 };
+static const uint8_t capcom_dividers[] = { 4, 2, 1, 1 };
 
 static void cgu_update_dsp(Pmb7850Cgu *p, uint32_t module_hz) {
     bool is_from_pll = p->core_clk & CGU_CORE_CLK_DSP_PLL;
@@ -61,14 +62,11 @@ static void cgu_update(Pmb7850Cgu *p) {
 
     if (core_divider > 1)
         qemu_log_mask(LOG_UNIMP, "%s: unknown core divider %u\n", TYPE_PMB7850_CGU, core_divider);
-    if (capcom_selection >= ARRAY_SIZE(capcom_dividers)) {
-        qemu_log_mask(LOG_UNIMP, "%s: unknown CAPCOM clock %u\n", TYPE_PMB7850_CGU, capcom_selection);
-    } else {
-        clock_update(p->capcom, module_period * capcom_dividers[capcom_selection]);
-    }
     clock_update(p->modules, module_period);
     clock_update(p->core, core_divider ? core_period * 2 : core_period);
     clock_update(p->asc0, p->mod_clk & CGU_MOD_CLK_ASC0 ? module_period : module_period * 2);
+    clock_update(p->ssc, p->mod_clk & CGU_MOD_CLK_SSC ? module_period : module_period * 2);
+    clock_update(p->capcom, module_period * capcom_dividers[capcom_selection]);
     clock_update(p->gpt, p->mod_clk & CGU_MOD_CLK_GPT ? module_period : module_period * 4);
     cgu_update_dsp(p, module_hz);
 }
@@ -135,6 +133,7 @@ static void cgu_init(Object *obj) {
     p->modules = qdev_init_clock_out(dev, "FMODULE");
     p->core = qdev_init_clock_out(dev, "FCPU");
     p->asc0 = qdev_init_clock_out(dev, "FASC0");
+    p->ssc = qdev_init_clock_out(dev, "FSSC");
     p->capcom = qdev_init_clock_out(dev, "FCAPCOM");
     p->gpt = qdev_init_clock_out(dev, "FGPT");
     p->dsp_core = qdev_init_clock_out(dev, "FDSP");

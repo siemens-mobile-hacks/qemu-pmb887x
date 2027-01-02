@@ -26,6 +26,7 @@ system_ss.add(when: 'CONFIG_IFX_SIM', if_true: files('sim/sim.c', 'sim/regs.c'))
 system_ss.add(when: 'CONFIG_IFX_SSC', if_true: files(
   'ssc/regs.c',
   'ssc/ssc.c',
+  'ssc/ssc-direct.c',
   'ssc/ssc-kernel.c',
 ))
 system_ss.add(when: 'CONFIG_IFX_STM', if_true: files('stm/stm.c', 'stm/regs.c'))

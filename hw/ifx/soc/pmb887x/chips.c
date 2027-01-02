@@ -740,10 +740,12 @@ static const char *const pmb8876_irq_names[] = {
 };
 
 static const IfxProperty pmb8876_properties[] = {
-    { "USART0", "whb",              "on" },
-    { "USART0", "baud-reload-read", "on" },
-    { "USART1", "whb",              "on" },
-    { "USART1", "baud-reload-read", "on" },
+    { "USART0", "whb",                  "on" },
+    { "USART0", "baud-reload-read",     "on" },
+    { "USART1", "whb",                  "on" },
+    { "USART1", "baud-reload-read",     "on" },
+    { "SSC",    "whb",                  "on" },
+    { "SSC",    "masked-error-flags",   "off" },
 };
 
 static const IfxWire pmb8876_wires[] = {
@@ -1403,10 +1405,12 @@ static const char *const pmb8875_irq_names[] = {
 };
 
 static const IfxProperty pmb8875_properties[] = {
-    { "USART0", "whb",              "on" },
-    { "USART0", "baud-reload-read", "on" },
-    { "USART1", "whb",              "on" },
-    { "USART1", "baud-reload-read", "on" },
+    { "USART0", "whb",                  "on" },
+    { "USART0", "baud-reload-read",     "on" },
+    { "USART1", "whb",                  "on" },
+    { "USART1", "baud-reload-read",     "on" },
+    { "SSC",    "whb",                  "on" },
+    { "SSC",    "masked-error-flags",   "off" },
 };
 
 static const IfxWire pmb8875_wires[] = {

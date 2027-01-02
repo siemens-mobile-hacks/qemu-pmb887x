@@ -390,6 +390,16 @@ static const C166ChipMmio pmb7850_scu_mmio[] = {
 
 static const int pmb7850_scu_irqs[] = { 24, 25, 26, 27, 28, 29, 30, 31 };
 
+static const C166ChipMmio pmb7850_ssc_mmio[] = {
+    { 0x0008,   0xF044 },
+    { 0x0020,   0xF0B0 },
+    { 0x0024,   0xF0B2 },
+    { 0x0014,   0xF0B4 },
+    { 0x0010,   0xFFB2 },
+};
+
+static const int pmb7850_ssc_irqs[] = { 45, 46, 47 };
+
 static const C166ChipMmio pmb7850_tpu_mmio[] = {
     { 0x0008,   0xE008 },
     { 0x001C,   0xE020 },
@@ -447,6 +457,7 @@ static const C166ChipModule pmb7850_modules[] = {
     { "PEC",        "c166s-pec",            0x0000, 16, "",         pmb7850_pec_mmio,       ARRAY_SIZE(pmb7850_pec_mmio),       pmb7850_pec_irqs,       ARRAY_SIZE(pmb7850_pec_irqs) },
     { "PORT",       "pmb7850-port",         0x0000, 16, "",         pmb7850_port_mmio,      ARRAY_SIZE(pmb7850_port_mmio),      NULL,                   0 },
     { "SCU",        "c166-scu",             0x6101, 16, "",         pmb7850_scu_mmio,       ARRAY_SIZE(pmb7850_scu_mmio),       pmb7850_scu_irqs,       ARRAY_SIZE(pmb7850_scu_irqs) },
+    { "SSC",        "ifx-ssc-direct",       0x4503, 16, "FSSC",     pmb7850_ssc_mmio,       ARRAY_SIZE(pmb7850_ssc_mmio),       pmb7850_ssc_irqs,       ARRAY_SIZE(pmb7850_ssc_irqs) },
     { "TPU",        "ifx-tpu-direct",       0xAF01, 16, "FMODULE",  pmb7850_tpu_mmio,       ARRAY_SIZE(pmb7850_tpu_mmio),       pmb7850_tpu_irqs,       ARRAY_SIZE(pmb7850_tpu_irqs) },
     { "WDT",        "c166s-wdt",            0x0000, 16, "FCPU",     pmb7850_wdt_mmio,       ARRAY_SIZE(pmb7850_wdt_mmio),       NULL,                   0 },
     { "XBUS",       "c166-xbus",            0x0000, 16, "",         pmb7850_xbus_mmio,      ARRAY_SIZE(pmb7850_xbus_mmio),      NULL,                   0 },
@@ -454,6 +465,7 @@ static const C166ChipModule pmb7850_modules[] = {
 
 static const C166ChipPad pmb7850_pads[] = {
     { "P3_10" },
+    { "P3_11" },
     { "P4_1" },
     { "P4_5" },
     { "P4_6" },
@@ -462,8 +474,11 @@ static const C166ChipPad pmb7850_pads[] = {
     { "P6_13" },
     { "P7_3" },
     { "P7_4" },
+    { "P7_5" },
+    { "P7_7" },
     { "P7_10" },
     { "P8_2" },
+    { "P8_13" },
 };
 
 static const C166ChipGpioFunction pmb7850_gpios[] = {
@@ -474,6 +489,8 @@ static const C166ChipGpioFunction pmb7850_gpios[] = {
     { "P6_13",  1,  "I2C",  "SDA",      PIN_PAD_INPUT | PIN_PAD_OUTPUT },
     { "P7_3",   1,  "ASC0", "RXD",      PIN_PAD_INPUT },
     { "P7_4",   1,  "ASC0", "TXD",      PIN_PAD_OUTPUT },
+    { "P7_5",   1,  "SSC",  "SCLK",     PIN_PAD_OUTPUT },
+    { "P7_7",   1,  "SSC",  "MTSR",     PIN_PAD_OUTPUT },
     { "P8_2",   1,  "SCU",  "EXA6",     PIN_PAD_INPUT },
 };
 
@@ -534,6 +551,8 @@ static const IfxProperty pmb7850_properties[] = {
     { "ASC0",       "baud-reload-read",     "off" },
     { "ASC1",       "whb",                  "off" },
     { "ASC1",       "baud-reload-read",     "off" },
+    { "SSC",        "whb",                  "off" },
+    { "SSC",        "masked-error-flags",   "on" },
     { "CAPCOM1",    "timer-write-compare",  "on" },
     { "CAPCOM2",    "timer-write-compare",  "on" },
 };
