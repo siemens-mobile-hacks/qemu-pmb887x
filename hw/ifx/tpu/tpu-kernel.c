@@ -605,6 +605,31 @@ static void tpu_update_timer(IfxTpuKernel *p) {
     timer_mod(p->timer, p->next);
 }
 
+#ifdef CONFIG_TCG_WASM64
+/* WASM PORT FAST PATH (removable): between deadlines no frame, IRQ or
+ * latched event can fire. Advance to the same tick without rescanning
+ * them. Rearm as usual to retain the order of simultaneous timers. */
+static void w64_tpu_sync_access(IfxTpuKernel *p)
+{
+    if (p->enabled && p->freq && !p->clock_stopped &&
+        p->next >= 0 && p->timer->expire_time == p->next) {
+        int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+        if (now >= p->start && now < p->next) {
+            uint64_t ticks = muldiv64(now - p->start, p->counter_input_hz,
+                                      NANOSECONDS_PER_SECOND) /
+                             TPU_COUNTER_INPUT_DIVIDER;
+            if (ticks - p->start_ticks < tpu_get_ticks_to_next_frame(p)) {
+                tpu_advance_counters(p, ticks - p->start_ticks);
+                timer_mod(p->timer, p->next);
+                return;
+            }
+        }
+    }
+    tpu_update_timer(p);
+}
+#endif
+
 static void tpu_timer_callback(void *opaque) {
     tpu_update_timer(opaque);
 }
@@ -693,7 +718,12 @@ static uint32_t tpu_ram_read(IfxTpuKernel *p, uint32_t offset, unsigned size) {
 }
 
 void ifx_tpu_kernel_write_ram(IfxTpuKernel *p, uint32_t index, uint16_t value) {
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): no clock or event changes. */
+    w64_tpu_sync_access(p);
+#else
     tpu_update_timer(p);
+#endif
     p->ram[index] = index < TPU_RF_RAM_WORDS ? value & TPU_RF_RAM_WORD_MASK : value;
 }
 
@@ -769,7 +799,12 @@ uint32_t ifx_tpu_kernel_read(IfxTpuKernel *p, uint32_t offset, unsigned size) {
             break;
 
         case TPU_COUNTER:
+#ifdef CONFIG_TCG_WASM64
+            /* WASM PORT FAST PATH (removable): no clock or event changes. */
+            w64_tpu_sync_access(p);
+#else
             tpu_update_timer(p);
+#endif
             value = p->current_counter & TPU_COUNTER_VALUE;
             break;
 
@@ -929,6 +964,20 @@ void ifx_tpu_kernel_write(IfxTpuKernel *p, uint32_t offset, uint32_t value, unsi
 
         case TPU_RAM0 ... (TPU_RAM0 + TPU_RAM_SIZE - 1):
             tpu_ram_write(p, offset - TPU_RAM0, value, size);
+#ifdef CONFIG_TCG_WASM64
+            /* WASM PORT FAST PATH (removable): the RAM accessor has just
+             * synchronized and rearmed the active timer. The next event
+             * is latched. Clock and enable changes trigger their own
+             * updates, and a RAM store changes neither. Leave inactive
+             * reset, clock loads and due timers to the normal path. */
+            if (p->enabled && p->freq && !p->clock_stopped &&
+                (p->param & TPU_PARAM_TINI) &&
+                !(p->gsmclk3 & (TPU_GSMCLK3_INIT | TPU_GSMCLK3_LOAD)) &&
+                p->timer->expire_time == p->next &&
+                p->next > qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)) {
+                return;
+            }
+#endif
             break;
 
         default:

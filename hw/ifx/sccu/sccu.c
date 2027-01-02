@@ -304,7 +304,14 @@ void ifx_sccu_clc_set(IfxSccu *p, uint32_t value) {
 }
 
 static void sccu_sync_timer(QEMUTimer *timer, QEMUTimerCB *callback, IfxSccu *p) {
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): inline the pending and expiry
+     * checks for these three nanosecond timers on every SCCU poll. */
+    if (timer->expire_time < 0 ||
+        timer->expire_time > qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL))
+#else
     if (!timer_pending(timer) || !timer_expired(timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)))
+#endif
         return;
 
     timer_del(timer);
