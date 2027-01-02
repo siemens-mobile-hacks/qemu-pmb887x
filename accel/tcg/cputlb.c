@@ -1125,7 +1125,15 @@ void tlb_reset_dirty(CPUState *cpu, uintptr_t start, uintptr_t length)
     uint64_t mask = tlb_ram_range_mask(start, length);
 
     qemu_spin_lock(&cpu->neg.tlb.c.lock);
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): C7. A fill sets the mode's
+     * dirty bit. Only a full flush of that mode clears it, including
+     * its victims. Use the same lock and walk as the flush itself. */
+    for (MMUIdxMap work = cpu->neg.tlb.c.dirty; work; work &= work - 1) {
+        mmu_idx = ctz32(work);
+#else
     for (mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
+#endif
         CPUTLBDesc *desc = &cpu->neg.tlb.d[mmu_idx];
         CPUTLBDescFast *fast = cpu_tlb_fast(cpu, mmu_idx);
         unsigned int shift = tlb_ram_group_shift(fast);
