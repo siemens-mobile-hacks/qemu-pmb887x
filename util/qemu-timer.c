@@ -474,6 +474,13 @@ static void timer_del_locked(QEMUTimerList *timer_list, QEMUTimer *ts)
     QEMUTimer **pt, *t;
     bool is_after_eager = false;
 
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): only linked timers have a
+     * non-negative deadline, including due and rerun timers. */
+    if (ts->expire_time < 0) {
+        return;
+    }
+#endif
     ts->expire_time = -1;
     if (timer_del_due(timer_list, ts)) {
         return;
@@ -624,6 +631,32 @@ static void timer_mod_horizon_ns(QEMUTimer *ts, int64_t expire_time,
     }
 
     qemu_mutex_lock(&timer_list->active_timers_lock);
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): a pending virtual timer already
+     * last among ties would be reinserted in exactly the same position.
+     * Keep rearm notification for the head. A deferred prefix, replay,
+     * and timers being delivered take the normal path. */
+    if (qemu_virtual_timers_on_vcpu && is_virtual_timers_thread &&
+        timer_list == main_loop_tlg.tl[QEMU_CLOCK_VIRTUAL] &&
+        !running_timer_list && replay_mode == REPLAY_MODE_NONE &&
+        expire_time >= 0 && ts->expire_time == expire_time &&
+        ts->horizon_time == horizon_time &&
+        (!ts->next || ts->next->expire_time > expire_time) &&
+        timer_list->active_timers &&
+        timer_list->active_timers->horizon_time <=
+            timer_list->active_timers->expire_time) {
+        ts->is_lagging = is_lagging;
+        rearm = ts == timer_list->active_timers;
+        if (rearm) {
+            timerlist_publish_cap(timer_list);
+        }
+        qemu_mutex_unlock(&timer_list->active_timers_lock);
+        if (rearm) {
+            timerlist_rearm(timer_list);
+        }
+        return;
+    }
+#endif
     ts->horizon_time = horizon_time;
     ts->is_lagging = is_lagging;
     timer_del_locked(timer_list, ts);
