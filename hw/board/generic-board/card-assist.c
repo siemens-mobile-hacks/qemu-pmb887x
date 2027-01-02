@@ -93,6 +93,11 @@ uint32_t pmb887x_card_unmount_state;
 
 static CardAssist *ca;
 
+#ifdef CONFIG_TCG_WASM64
+/* WASM PORT FAST PATH (removable): corroborate ambiguous active timer heads. */
+static unsigned cd_created_count;
+#endif
+
 #define CA_LOG(...) do { \
 	if (ca && ca->debug) \
 		info_report("pmb887x-card-assist: " __VA_ARGS__); \
@@ -370,6 +375,9 @@ static bool cd_find(void) {
 
 	RCU_READ_LOCK_GUARD();
 	flatview_for_each_range(address_space_to_flatview(&address_space_memory), cd_scan_range, &sc);
+#ifdef CONFIG_TCG_WASM64
+	cd_created_count = sc.timers;
+#endif
 	cd.timer = sc.timer;
 	cd.routine = sc.routine;
 	cd.arg = sc.arg;
@@ -414,6 +422,10 @@ typedef struct {
 	int n;
 	uint8_t *found;			/* host pointer of the one outside pointer */
 	int hits;
+#ifdef CONFIG_TCG_WASM64
+	uint8_t *candidate;
+	int candidates;
+#endif
 } cd_list_t;
 
 static int cd_cmp(const void *a, const void *b) {
@@ -464,11 +476,49 @@ static bool cd_head_range(Int128 start, Int128 len, const MemoryRegion *mr,
 			continue;
 		l->hits++;
 		l->found = ram + o;
+#ifdef CONFIG_TCG_WASM64
+		/* WASM PORT FAST PATH (removable): the EL71 keeps the created
+		 * list pointer and timer count just before the active head. */
+		if (ldl_le_p(ram + o - 4) == cd_created_count) {
+			l->candidate = ram + o;
+			l->candidates++;
+		}
+#endif
 	}
 	return false;
 }
 
 static uint8_t *cd_head_ptr;	/* host pointer of TMD_Active_Timers_List */
+
+#ifdef CONFIG_TCG_WASM64
+/* WASM PORT FAST PATH (removable): stack copies can also point at active
+ * timers. Accept a unique matching count only if the adjacent pointer
+ * belongs to the full circular list of created timers, including CARDSRV.
+ * Start at the known card timer, never at a speculative pointer. */
+static bool cd_created_list_matches(CPUState *cs, uint32_t head) {
+	uint32_t v = cd.timer;
+	bool seen = false;
+
+	if (!head || !cd_created_count || cd_created_count > CD_MAX_MEMBERS)
+		return false;
+	for (unsigned i = 0; i < cd_created_count; i++) {
+		uint32_t id, self, next, back;
+
+		if (v > UINT32_MAX - NU_TIMER_SIZE ||
+				!cd_rd(cs, v + 12, &id) || id != NU_TIMER_ID ||
+				!cd_rd(cs, v + 56, &self) || self != v ||
+				!cd_rd(cs, v, &next) || !next || (next & 3) ||
+				next > UINT32_MAX - NU_TIMER_SIZE ||
+				!cd_rd(cs, next + 4, &back) || back != v)
+			return false;
+		seen |= v == head;
+		if (next == cd.timer)
+			return seen && i + 1 == cd_created_count;
+		v = next;
+	}
+	return false;
+}
+#endif
 
 static bool cd_find_head(CPUState *cs, uint32_t t) {
 	g_autofree cd_list_t *l = g_new0(cd_list_t, 1);
@@ -486,6 +536,15 @@ static bool cd_find_head(CPUState *cs, uint32_t t) {
 		flatview_for_each_range(address_space_to_flatview(&address_space_memory), cd_head_range, l);
 	}
 	CA_LOG("%d active timers, %d list head candidate(s)", l->n, l->hits);
+#ifdef CONFIG_TCG_WASM64
+	/* WASM PORT FAST PATH (removable): leave any residual ambiguity alone. */
+	if (l->hits > 1 && l->candidates == 1 &&
+			cd_created_list_matches(cs, ldl_le_p(l->candidate - 8))) {
+		CA_LOG("verified timer head against %u created timers", cd_created_count);
+		cd_head_ptr = l->candidate;
+		return true;
+	}
+#endif
 	if (l->hits != 1)
 		return cd_fail(11);
 	cd_head_ptr = l->found;
@@ -867,6 +926,10 @@ static void ca_set_debug(Object *obj, bool value, Error **errp) {
 static void ca_reset(void *opaque) {
 	if (cd.state != CD_IDLE)
 		cd_disarm(first_cpu);
+#ifdef CONFIG_TCG_WASM64
+	cd_head_ptr = NULL;
+	cd_created_count = 0;
+#endif
 	cd.state = CD_IDLE;
 	cd.want = CD_WANT_NONE;
 	cd.hide = false;
