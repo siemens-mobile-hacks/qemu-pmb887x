@@ -169,6 +169,8 @@ static void gsm_bts_complete(UserCreatable *uc, Error **errp) {
     gsm_bts_smsc_init(bts);
     gsm_bts_mmsc_init(bts);
     gsm_bts_nat_init(bts);
+    gsm_bts_wtp_init(bts);
+    gsm_bts_wsp_init(bts);
     gsm_bts_gprs_init(bts);
 }
 
@@ -284,6 +286,8 @@ static void gsm_bts_instance_finalize(Object *obj) {
 
     if (bts->peer)
         gsm_peer_free(bts->peer);
+    gsm_bts_wsp_cleanup(bts);
+    gsm_bts_wtp_cleanup(bts);
     gsm_bts_http_cleanup(bts);
     gsm_bts_gprs_cleanup(bts);
     gsm_bts_nat_cleanup(bts);

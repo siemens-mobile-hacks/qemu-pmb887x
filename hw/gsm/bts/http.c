@@ -16,6 +16,8 @@
 #define CONNECTIONS_MAX 64
 #define HEAD_MAX (16 * 1024)
 #define RELAY_BUFFER_MAX (64 * 1024)
+/* The longest response for the WAP gateway: no WSP client takes more. */
+#define FETCH_MAX (1024 * 1024)
 #define READ_CHUNK 4096
 #define HEAD_END "\r\n\r\n"
 #define MMS_CONTENT_TYPE "application/vnd.wap.mms-message"
@@ -58,7 +60,10 @@ struct HttpStream {
     bool is_shut;
 };
 
-/* HttpConnection: @input is the part of the request that is not handled yet. */
+/*
+ * HttpConnection: @input is the part of the request that is not handled yet. A request of the WAP gateway has no client
+ * channel; @done gets its response.
+ */
 struct HttpConnection {
     GSMBtsHttp *http;
     HttpState state;
@@ -67,6 +72,8 @@ struct HttpConnection {
     GByteArray *input;
     HttpRequest request;
     bool is_connecting;
+    GSMBtsHttpDone *done;
+    void *opaque;
     QTAILQ_ENTRY(HttpConnection) next;
 };
 
@@ -373,6 +380,19 @@ static bool http_write(HttpStream *stream) {
     return true;
 }
 
+static void http_finish_fetch(HttpConnection *connection, const GByteArray *response) {
+    GSMBtsHttpDone *done = connection->done;
+
+    connection->done = NULL;
+    done(connection->opaque, response);
+}
+
+static void http_lose(HttpConnection *connection) {
+    if (connection->done)
+        http_finish_fetch(connection, NULL);
+    http_release(connection);
+}
+
 static gboolean http_handle_ready(QIOChannel *_channel, GIOCondition condition, void *opaque) {
     HttpStream *stream = opaque;
     HttpConnection *connection = stream->connection;
@@ -387,7 +407,7 @@ static gboolean http_handle_ready(QIOChannel *_channel, GIOCondition condition, 
     if (is_alive) {
         http_advance(connection);
     } else {
-        http_release(connection);
+        http_lose(connection);
     }
     return G_SOURCE_REMOVE;
 }
@@ -402,7 +422,7 @@ static void http_watch(HttpStream *stream, bool wants_input) {
 }
 
 static bool http_is_finished(const HttpConnection *connection) {
-    bool is_sent = connection->client.output->len == 0;
+    bool is_sent = connection->done || connection->client.output->len == 0;
 
     switch (connection->state) {
         case HTTP_READING_HEAD:
@@ -429,15 +449,22 @@ static void http_advance(HttpConnection *connection) {
     if (connection->state == HTTP_READING_BODY && connection->input->len >= connection->request.content_length)
         http_handle_mms_request(connection);
     if (http_is_finished(connection)) {
+        if (connection->done)
+            http_finish_fetch(connection, connection->client.output);
         http_release(connection);
+        return;
+    }
+    if (connection->done && client->output->len >= FETCH_MAX) {
+        http_lose(connection);
         return;
     }
 
     bool is_reading = connection->state == HTTP_READING_HEAD || connection->state == HTTP_READING_BODY;
     bool is_relaying = connection->state == HTTP_RELAYING;
     bool can_send = is_reading || (is_relaying && server->output->len < RELAY_BUFFER_MAX);
-    bool can_receive = client->output->len < RELAY_BUFFER_MAX;
-    http_watch(client, !client->is_ended && can_send);
+    bool can_receive = connection->done || client->output->len < RELAY_BUFFER_MAX;
+    if (client->channel)
+        http_watch(client, !client->is_ended && can_send);
     if (!is_relaying)
         return;
     http_watch(server, !server->is_ended && can_receive);
@@ -449,7 +476,7 @@ static void http_advance(HttpConnection *connection) {
 
 static HttpConnection *http_create_connection(GSMBtsHttp *http) {
     if (http->connection_count >= CONNECTIONS_MAX)
-        http_release(QTAILQ_FIRST(&http->connections));
+        http_lose(QTAILQ_FIRST(&http->connections));
 
     HttpConnection *connection = g_new0(HttpConnection, 1);
     connection->http = http;
@@ -477,6 +504,27 @@ static gboolean http_handle_client(QIOChannel *_channel, GIOCondition _condition
     connection->client.channel = QIO_CHANNEL(socket);
     http_advance(connection);
     return G_SOURCE_CONTINUE;
+}
+
+void gsm_bts_http_fetch(GSMBts *bts, const GByteArray *request, GSMBtsHttpDone *done, void *opaque) {
+    HttpConnection *connection = http_create_connection(bts->http);
+
+    connection->done = done;
+    connection->opaque = opaque;
+    g_byte_array_append(connection->input, request->data, request->len);
+    http_advance(connection);
+}
+
+void gsm_bts_http_cancel(GSMBts *bts, void *opaque) {
+    HttpConnection *connection;
+
+    QTAILQ_FOREACH(connection, &bts->http->connections, next) {
+        if (connection->done && connection->opaque == opaque) {
+            connection->done = NULL;
+            http_release(connection);
+            return;
+        }
+    }
 }
 
 uint16_t gsm_bts_http_get_port(const GSMBts *bts) {
@@ -510,7 +558,7 @@ void gsm_bts_http_cleanup(GSMBts *bts) {
     if (!http)
         return;
     while (!QTAILQ_EMPTY(&http->connections))
-        http_release(QTAILQ_FIRST(&http->connections));
+        http_lose(QTAILQ_FIRST(&http->connections));
     if (http->watch)
         g_source_remove(http->watch);
     object_unref(OBJECT(http->listener));

@@ -11,6 +11,9 @@
 #define SLIRP_HOST_ADDRESS 0x0A000202U
 #define SLIRP_DNS_ADDRESS 0x0A000203U
 #define DNS_PORT 53
+/* WAP-259 appendix B: a WAP gateway without and with sessions. */
+#define WSP_PORT 9200
+#define WTP_WSP_PORT 9201
 
 #define NAT_ENTRIES 64
 #define IP_VERSION_4 0x45
@@ -41,8 +44,6 @@
 #define DNS_CLASS_IN 1
 #define DNS_QUESTION_POINTER (0xC000 | DNS_HEADER_BYTES)
 #define DNS_ANSWER_BYTES 16
-/* A query with one question of the longest name, and the answer. */
-#define DNS_MESSAGE_MAX (DNS_HEADER_BYTES + DNS_NAME_MAX + 2 * sizeof(uint16_t) + DNS_ANSWER_BYTES)
 #define DNS_TTL_S 60
 
 typedef struct NatEntry NatEntry;
@@ -242,30 +243,45 @@ static size_t dns_encode_answer(uint8_t *message, size_t question_end, uint16_t 
     return question_end + DNS_ANSWER_BYTES;
 }
 
-static void nat_send_dns_answer(GSMBts *bts, const NatPacket *query, const uint8_t *message, size_t length) {
-    uint8_t packet[sizeof(struct ip_header) + sizeof(udp_header) + DNS_MESSAGE_MAX] = { 0 };
+static GSMBtsUdpFlow nat_get_flow(const NatPacket *packet) {
+    return (GSMBtsUdpFlow) {
+        .mobile_address = ldl_be_p(&packet->ip->ip_src),
+        .mobile_port = packet->source_port,
+        .address = ldl_be_p(&packet->ip->ip_dst),
+        .port = packet->destination_port,
+    };
+}
+
+bool gsm_bts_udp_flow_is_equal(const GSMBtsUdpFlow *left, const GSMBtsUdpFlow *right) {
+    return left->mobile_address == right->mobile_address && left->mobile_port == right->mobile_port &&
+        left->address == right->address && left->port == right->port;
+}
+
+void gsm_bts_nat_send_udp(GSMBts *bts, const GSMBtsUdpFlow *flow, const uint8_t *data, size_t length) {
+    uint8_t packet[sizeof(struct ip_header) + sizeof(udp_header) + GSM_BTS_UDP_PAYLOAD_MAX] = { 0 };
     struct ip_header *ip = (struct ip_header *) packet;
     udp_header *udp = (udp_header *) &packet[sizeof(*ip)];
     size_t udp_length = sizeof(*udp) + length;
 
+    assert(length <= GSM_BTS_UDP_PAYLOAD_MAX);
     ip->ip_ver_len = IP_VERSION_4;
     stw_be_p(&ip->ip_len, sizeof(*ip) + udp_length);
     ip->ip_ttl = IP_DEFAULT_TTL;
     ip->ip_p = IP_PROTO_UDP;
-    ip->ip_src = query->ip->ip_dst;
-    ip->ip_dst = query->ip->ip_src;
+    stl_be_p(&ip->ip_src, flow->address);
+    stl_be_p(&ip->ip_dst, flow->mobile_address);
     stw_be_p(&ip->ip_sum, net_raw_checksum(packet, sizeof(*ip)));
-    stw_be_p(&udp->uh_sport, query->destination_port);
-    stw_be_p(&udp->uh_dport, query->source_port);
+    stw_be_p(&udp->uh_sport, flow->port);
+    stw_be_p(&udp->uh_dport, flow->mobile_port);
     stw_be_p(&udp->uh_ulen, udp_length);
-    memcpy(&packet[sizeof(*ip) + sizeof(*udp)], message, length);
+    memcpy(&packet[sizeof(*ip) + sizeof(*udp)], data, length);
     uint16_t checksum = net_checksum_tcpudp(udp_length, IP_PROTO_UDP, (uint8_t *) &ip->ip_src, (uint8_t *) udp);
     stw_be_p(&udp->uh_sum, checksum ? checksum : 0xFFFF);
     gsm_bts_gprs_send_ip(bts, packet, sizeof(*ip) + udp_length);
 }
 
 static bool nat_answer_dns(GSMBts *bts, const NatPacket *packet) {
-    uint8_t message[DNS_MESSAGE_MAX];
+    uint8_t message[DNS_HEADER_BYTES + DNS_NAME_MAX + 2 * sizeof(uint16_t) + DNS_ANSWER_BYTES];
     const uint8_t *query = &packet->transport[sizeof(udp_header)];
     char name[DNS_NAME_MAX + 1];
     uint16_t type;
@@ -274,8 +290,30 @@ static bool nat_answer_dns(GSMBts *bts, const NatPacket *packet) {
     if (question_end == 0 || !nat_is_service_name(name))
         return false;
     memcpy(message, query, question_end);
-    nat_send_dns_answer(bts, packet, message, dns_encode_answer(message, question_end, type));
+    GSMBtsUdpFlow flow = nat_get_flow(packet);
+    gsm_bts_nat_send_udp(bts, &flow, message, dns_encode_answer(message, question_end, type));
     return true;
+}
+
+static bool nat_handle_uplink_udp(GSMBts *bts, const NatPacket *packet) {
+    const uint8_t *data = &packet->transport[sizeof(udp_header)];
+    size_t length = packet->transport_length - sizeof(udp_header);
+    GSMBtsUdpFlow flow = nat_get_flow(packet);
+
+    switch (packet->destination_port) {
+        case DNS_PORT:
+            if (nat_answer_dns(bts, packet))
+                return true;
+            nat_redirect(bts->nat, packet, SLIRP_DNS_ADDRESS, DNS_PORT);
+            return false;
+        case WSP_PORT:
+            gsm_bts_wsp_handle_datagram(bts, &flow, data, length);
+            return true;
+        case WTP_WSP_PORT:
+            gsm_bts_wtp_handle_datagram(bts, &flow, data, length);
+            return true;
+    }
+    return false;
 }
 
 /* RFC 1122 3.2.2.6: the address of the services answers an echo; the exchange of addresses keeps the IP checksum. */
@@ -304,14 +342,8 @@ bool gsm_bts_nat_handle_uplink(GSMBts *bts, uint8_t *data, size_t length) {
         return true;
     if (!nat_decode(data, length, &packet))
         return false;
-    if (packet.ip->ip_p == IP_PROTO_UDP) {
-        if (packet.destination_port != DNS_PORT)
-            return false;
-        if (nat_answer_dns(bts, &packet))
-            return true;
-        nat_redirect(bts->nat, &packet, SLIRP_DNS_ADDRESS, DNS_PORT);
-        return false;
-    }
+    if (packet.ip->ip_p == IP_PROTO_UDP)
+        return nat_handle_uplink_udp(bts, &packet);
     if (nat_is_service_address(ldl_be_p(&packet.ip->ip_dst)))
         nat_redirect(bts->nat, &packet, SLIRP_HOST_ADDRESS, gsm_bts_http_get_port(bts));
     return false;

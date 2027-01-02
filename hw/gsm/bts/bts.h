@@ -45,6 +45,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(GSMBts, GSM_BTS)
 #define GSM_BTS_CODING_SCHEMES 4
 /* The longest message that the MMS center takes. */
 #define GSM_BTS_MMS_MAX (1024 * 1024)
+/* The user data that a UDP packet to the mobile carries without fragments. */
+#define GSM_BTS_UDP_PAYLOAD_MAX 1472
 /* 29.002 17.7.4: Password. */
 #define GSM_BTS_PASSWORD_DIGITS 4
 /* A Facility element with NotifySS, a code and a status or notification. */
@@ -104,6 +106,13 @@ typedef struct GSMBtsGprs GSMBtsGprs;
 typedef struct GSMBtsNat GSMBtsNat;
 typedef struct GSMBtsHttp GSMBtsHttp;
 typedef struct GSMBtsMmsc GSMBtsMmsc;
+typedef struct GSMBtsUdpFlow GSMBtsUdpFlow;
+typedef struct GSMBtsWtp GSMBtsWtp;
+typedef struct GSMBtsWtpTransaction GSMBtsWtpTransaction;
+typedef struct GSMBtsWsp GSMBtsWsp;
+typedef enum GSMBtsWtpClass GSMBtsWtpClass;
+/* @response: the whole HTTP response, NULL when there is none. */
+typedef void GSMBtsHttpDone(void *opaque, const GByteArray *response);
 
 struct QEMU_PACKED GSMSystemInformationHeader {
     uint8_t l2_pseudo_length;
@@ -458,6 +467,21 @@ struct GSMBtsConnection {
     GSMBtsSms sms;
 };
 
+/* WAP-224 4.2: without an acknowledgement, with one, and with a result. */
+enum GSMBtsWtpClass {
+    GSM_BTS_WTP_CLASS_0 = 0,
+    GSM_BTS_WTP_CLASS_1 = 1,
+    GSM_BTS_WTP_CLASS_2 = 2,
+};
+
+/* GSMBtsUdpFlow: the mobile and the server @address and @port that it talks to. */
+struct GSMBtsUdpFlow {
+    uint32_t mobile_address;
+    uint16_t mobile_port;
+    uint32_t address;
+    uint16_t port;
+};
+
 struct GSMBts {
     Object parent_obj;
 
@@ -512,6 +536,8 @@ struct GSMBts {
     GSMBtsNat *nat;
     GSMBtsHttp *http;
     GSMBtsMmsc *mmsc;
+    GSMBtsWtp *wtp;
+    GSMBtsWsp *wsp;
     uint8_t push_id;
     uint8_t datagram_reference;
 };
@@ -759,11 +785,16 @@ void gsm_bts_nat_cleanup(GSMBts *bts);
 bool gsm_bts_nat_handle_uplink(GSMBts *bts, uint8_t *data, size_t length);
 void gsm_bts_nat_handle_downlink(GSMBts *bts, uint8_t *data, size_t length);
 bool gsm_bts_nat_is_mmsc(const char *host);
+void gsm_bts_nat_send_udp(GSMBts *bts, const GSMBtsUdpFlow *flow, const uint8_t *data, size_t length);
+bool gsm_bts_udp_flow_is_equal(const GSMBtsUdpFlow *left, const GSMBtsUdpFlow *right);
 
 /* http.c */
 bool gsm_bts_http_init(GSMBts *bts, Error **errp);
 void gsm_bts_http_cleanup(GSMBts *bts);
 uint16_t gsm_bts_http_get_port(const GSMBts *bts);
+/* Passes @request to the proxy. @done may run before this function returns, and never after the cancel. */
+void gsm_bts_http_fetch(GSMBts *bts, const GByteArray *request, GSMBtsHttpDone *done, void *opaque);
+void gsm_bts_http_cancel(GSMBts *bts, void *opaque);
 
 /* mmsc.c */
 void gsm_bts_mmsc_init(GSMBts *bts);
@@ -773,7 +804,27 @@ void gsm_bts_mmsc_retrieve(GSMBts *bts, const char *path, GByteArray *answer);
 void gsm_bts_mmsc_retry(GSMBts *bts);
 void gsm_bts_mmsc_handle_session(GSMBts *bts, GSMPeerSession *session);
 
+/* wtp.c */
+void gsm_bts_wtp_init(GSMBts *bts);
+void gsm_bts_wtp_cleanup(GSMBts *bts);
+void gsm_bts_wtp_handle_datagram(GSMBts *bts, const GSMBtsUdpFlow *flow, const uint8_t *data, size_t length);
+GSMBts *gsm_bts_wtp_get_bts(const GSMBtsWtpTransaction *transaction);
+/* Each ends the work of the user on a class 2 transaction. */
+void gsm_bts_wtp_send_result(GSMBtsWtpTransaction *transaction, const GByteArray *result);
+void gsm_bts_wtp_abort(GSMBtsWtpTransaction *transaction, uint8_t reason);
+
 /* wsp.c */
+void gsm_bts_wsp_init(GSMBts *bts);
+void gsm_bts_wsp_cleanup(GSMBts *bts);
+void gsm_bts_wsp_handle_invoke(
+    GSMBtsWtpTransaction *transaction,
+    const GSMBtsUdpFlow *flow,
+    GSMBtsWtpClass class,
+    const uint8_t *pdu,
+    size_t length
+);
+void gsm_bts_wsp_handle_abort(GSMBtsWtpTransaction *transaction);
+void gsm_bts_wsp_handle_datagram(GSMBts *bts, const GSMBtsUdpFlow *flow, const uint8_t *data, size_t length);
 /* WAP-230 8.4.1.2: the first octet tells where a value ends; returns 0 when it does not end. */
 size_t gsm_bts_wsp_get_value_length(const uint8_t *data, size_t length);
 /* Skips the Value-length in front of a value. */
