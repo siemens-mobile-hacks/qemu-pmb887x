@@ -304,7 +304,7 @@ static void soc_connect_pads(C166Soc *soc) {
         const C166ChipGpioFunction *fn = &chip->gpios[i];
 
         pin_pad_add_function(soc_get_pad(soc, fn->pad), fn->function, soc_get_module(soc, fn->module), fn->line, 0,
-            fn->directions, -1, &error_fatal);
+            fn->directions, fn->idle_level, &error_fatal);
     }
     for (size_t i = 0; i < chip->pads_count; i++) {
         const char *name = chip->pads[i].name;

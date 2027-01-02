@@ -296,6 +296,14 @@ static const C166ChipMmio pmb7850_itc_mmio[] = {
     { 0x0042,   0xFF9E },
 };
 
+static const C166ChipMmio pmb7850_keypad_mmio[] = {
+    { 0x0008,   0xEF18 },
+    { 0x000A,   0xEF1A },
+    { 0x000C,   0xEF1C },
+};
+
+static const int pmb7850_keypad_irqs[] = { 55 };
+
 static const C166ChipMmio pmb7850_mcs_mmio[] = {
     { 0x0008,   0xEF32 },
     { 0x000A,   0xEF34 },
@@ -350,7 +358,9 @@ static const C166ChipMmio pmb7850_pec_mmio[] = {
 static const int pmb7850_pec_irqs[] = { 76 };
 
 static const C166ChipMmio pmb7850_port_mmio[] = {
+    { 0x009A,   0xF09A },
     { 0x009C,   0xF09C },
+    { 0x009E,   0xF09E },
     { 0x0024,   0xF124 },
     { 0x0026,   0xF126 },
     { 0x0028,   0xF128 },
@@ -453,6 +463,7 @@ static const C166ChipModule pmb7850_modules[] = {
     { "I2C",        "pmb7850-i2c",          0xA300, 16, "FMODULE",  pmb7850_i2c_mmio,       ARRAY_SIZE(pmb7850_i2c_mmio),       pmb7850_i2c_irqs,       ARRAY_SIZE(pmb7850_i2c_irqs) },
     { "INTR_EXT",   "c166-intr-ext",        0x0000, 16, "",         pmb7850_intr_ext_mmio,  ARRAY_SIZE(pmb7850_intr_ext_mmio),  pmb7850_intr_ext_irqs,  ARRAY_SIZE(pmb7850_intr_ext_irqs) },
     { "ITC",        "c166-itc",             0x0000, 16, "",         pmb7850_itc_mmio,       ARRAY_SIZE(pmb7850_itc_mmio),       NULL,                   0 },
+    { "KEYPAD",     "pmb7850-keypad",       0xA801, 16, "",         pmb7850_keypad_mmio,    ARRAY_SIZE(pmb7850_keypad_mmio),    pmb7850_keypad_irqs,    ARRAY_SIZE(pmb7850_keypad_irqs) },
     { "MCS",        "ifx-dsp-direct",       0xAA01, 16, "",         pmb7850_mcs_mmio,       ARRAY_SIZE(pmb7850_mcs_mmio),       NULL,                   0 },
     { "PEC",        "c166s-pec",            0x0000, 16, "",         pmb7850_pec_mmio,       ARRAY_SIZE(pmb7850_pec_mmio),       pmb7850_pec_irqs,       ARRAY_SIZE(pmb7850_pec_irqs) },
     { "PORT",       "pmb7850-port",         0x0000, 16, "",         pmb7850_port_mmio,      ARRAY_SIZE(pmb7850_port_mmio),      NULL,                   0 },
@@ -464,6 +475,16 @@ static const C166ChipModule pmb7850_modules[] = {
 };
 
 static const C166ChipPad pmb7850_pads[] = {
+    { "P3_0" },
+    { "P3_1" },
+    { "P3_2" },
+    { "P3_3" },
+    { "P3_4" },
+    { "P3_5" },
+    { "P3_6" },
+    { "P3_7" },
+    { "P3_8" },
+    { "P3_9" },
     { "P3_10" },
     { "P3_11" },
     { "P4_1" },
@@ -483,16 +504,26 @@ static const C166ChipPad pmb7850_pads[] = {
 };
 
 static const C166ChipGpioFunction pmb7850_gpios[] = {
-    { "P4_5",   3,  "MCS",  "I2S_TX",   PIN_PAD_OUTPUT },
-    { "P4_6",   3,  "MCS",  "I2S_CLK",  PIN_PAD_OUTPUT },
-    { "P4_7",   3,  "MCS",  "I2S_WA",   PIN_PAD_OUTPUT },
-    { "P6_12",  1,  "I2C",  "SCL",      PIN_PAD_INPUT | PIN_PAD_OUTPUT },
-    { "P6_13",  1,  "I2C",  "SDA",      PIN_PAD_INPUT | PIN_PAD_OUTPUT },
-    { "P7_3",   1,  "ASC0", "RXD",      PIN_PAD_INPUT },
-    { "P7_4",   1,  "ASC0", "TXD",      PIN_PAD_OUTPUT },
-    { "P7_5",   1,  "SSC",  "SCLK",     PIN_PAD_OUTPUT },
-    { "P7_7",   1,  "SSC",  "MTSR",     PIN_PAD_OUTPUT },
-    { "P8_2",   1,  "SCU",  "EXA6",     PIN_PAD_INPUT },
+    { "P3_0",   1,  "KEYPAD",   "OUT0",     PIN_PAD_OUTPUT,                 -1 },
+    { "P3_1",   1,  "KEYPAD",   "OUT1",     PIN_PAD_OUTPUT,                 -1 },
+    { "P3_2",   1,  "KEYPAD",   "OUT2",     PIN_PAD_OUTPUT,                 -1 },
+    { "P3_3",   1,  "KEYPAD",   "OUT3",     PIN_PAD_OUTPUT,                 -1 },
+    { "P3_4",   1,  "KEYPAD",   "OUT4",     PIN_PAD_OUTPUT,                 -1 },
+    { "P3_5",   1,  "KEYPAD",   "OUT5",     PIN_PAD_OUTPUT,                 -1 },
+    { "P3_6",   1,  "KEYPAD",   "IN0",      PIN_PAD_INPUT,                  1 },
+    { "P3_7",   1,  "KEYPAD",   "IN1",      PIN_PAD_INPUT,                  1 },
+    { "P3_8",   1,  "KEYPAD",   "IN2",      PIN_PAD_INPUT,                  1 },
+    { "P3_9",   1,  "KEYPAD",   "IN3",      PIN_PAD_INPUT,                  1 },
+    { "P4_5",   3,  "MCS",      "I2S_TX",   PIN_PAD_OUTPUT,                 -1 },
+    { "P4_6",   3,  "MCS",      "I2S_CLK",  PIN_PAD_OUTPUT,                 -1 },
+    { "P4_7",   3,  "MCS",      "I2S_WA",   PIN_PAD_OUTPUT,                 -1 },
+    { "P6_12",  1,  "I2C",      "SCL",      PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+    { "P6_13",  1,  "I2C",      "SDA",      PIN_PAD_INPUT | PIN_PAD_OUTPUT, -1 },
+    { "P7_3",   1,  "ASC0",     "RXD",      PIN_PAD_INPUT,                  -1 },
+    { "P7_4",   1,  "ASC0",     "TXD",      PIN_PAD_OUTPUT,                 -1 },
+    { "P7_5",   1,  "SSC",      "SCLK",     PIN_PAD_OUTPUT,                 -1 },
+    { "P7_7",   1,  "SSC",      "MTSR",     PIN_PAD_OUTPUT,                 -1 },
+    { "P8_2",   1,  "SCU",      "EXA6",     PIN_PAD_INPUT,                  -1 },
 };
 
 static const C166ChipDedicatedPin pmb7850_dedicated_pins[] = {
@@ -560,6 +591,7 @@ static const IfxProperty pmb7850_properties[] = {
 
 static const IfxWire pmb7850_wires[] = {
     { IFX_WIRE_CONNECT, "PORT",     "OPEN_DRAIN",       6,  "I2C",      "SDA_OPEN_DRAIN",   0 },
+    { IFX_WIRE_CONNECT, "CPU",      "EINIT",            0,  "PORT",     "EINIT",            0 },
     { IFX_WIRE_CONNECT, "ASC0",     "sysbus-irq",       2,  "SCU",      "EXB",              0 },
     { IFX_WIRE_CONNECT, "GPT",      "T6OFL",            0,  "CAPCOM1",  "T6OFL",            0 },
     { IFX_WIRE_CONNECT, "GPT",      "T6OFL",            0,  "CAPCOM2",  "T6OFL",            0 },

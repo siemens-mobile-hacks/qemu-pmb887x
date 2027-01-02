@@ -1,10 +1,26 @@
 #include "qemu/osdep.h"
 #include "regs.h"
 
+static const DebugRegField port_padie_fields[] = {
+    {"UNK0",    PORT_PADIE_UNK0,    PORT_PADIE_UNK0_SHIFT,  NULL,   0},
+    {"KP6",     PORT_PADIE_KP6,     PORT_PADIE_KP6_SHIFT,   NULL,   0},
+    {"KP7",     PORT_PADIE_KP7,     PORT_PADIE_KP7_SHIFT,   NULL,   0},
+    {"KP8",     PORT_PADIE_KP8,     PORT_PADIE_KP8_SHIFT,   NULL,   0},
+    {"KP9",     PORT_PADIE_KP9,     PORT_PADIE_KP9_SHIFT,   NULL,   0},
+};
+
 static const DebugRegField port_padod_fields[] = {
     {"UNK0",    PORT_PADOD_UNK0,    PORT_PADOD_UNK0_SHIFT,  NULL,   0},
     {"UNK5",    PORT_PADOD_UNK5,    PORT_PADOD_UNK5_SHIFT,  NULL,   0},
     {"SDA",     PORT_PADOD_SDA,     PORT_PADOD_SDA_SHIFT,   NULL,   0},
+};
+
+static const DebugRegField port_padpu_fields[] = {
+    {"KP6",     PORT_PADPU_KP6,     PORT_PADPU_KP6_SHIFT,   NULL,   0},
+    {"KP7",     PORT_PADPU_KP7,     PORT_PADPU_KP7_SHIFT,   NULL,   0},
+    {"KP8",     PORT_PADPU_KP8,     PORT_PADPU_KP8_SHIFT,   NULL,   0},
+    {"KP9",     PORT_PADPU_KP9,     PORT_PADPU_KP9_SHIFT,   NULL,   0},
+    {"P3_10",   PORT_PADPU_P3_10,   PORT_PADPU_P3_10_SHIFT, NULL,   0},
 };
 
 static const DebugReg port_regs[] = {
@@ -22,7 +38,9 @@ static const DebugReg port_regs[] = {
     {"P7ALT1",  PORT_P7ALT1,    NULL,               0},
     {"P8ALT0",  PORT_P8ALT0,    NULL,               0},
     {"P8ALT1",  PORT_P8ALT1,    NULL,               0},
+    {"PADIE",   PORT_PADIE,     port_padie_fields,  ARRAY_SIZE(port_padie_fields)},
     {"PADOD",   PORT_PADOD,     port_padod_fields,  ARRAY_SIZE(port_padod_fields)},
+    {"PADPU",   PORT_PADPU,     port_padpu_fields,  ARRAY_SIZE(port_padpu_fields)},
     {"P0L",     PORT_P0L,       NULL,               0},
     {"P0H",     PORT_P0H,       NULL,               0},
     {"P1L",     PORT_P1L,       NULL,               0},

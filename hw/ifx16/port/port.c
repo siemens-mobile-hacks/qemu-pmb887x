@@ -13,6 +13,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(Pmb7850Port, PMB7850_PORT)
 #define PORT_COUNT 9
 #define PORT_PINS 16
 #define PIN_COUNT (PORT_COUNT * PORT_PINS)
+#define PIN(port, bit) ((port) * PORT_PINS + (bit))
 
 /* The function 0 is the data register, the inputs of the modules see the pin with every function. */
 #define PORT_FUNCTION_DATA 0
@@ -20,6 +21,11 @@ OBJECT_DECLARE_SIMPLE_TYPE(Pmb7850Port, PMB7850_PORT)
 
 /* Measured after the boot ROM, which does not write the register: P6.12-P6.14 start with the function 1. */
 #define P6ALT0_RESET_VALUE 0x7000
+
+/* Measured: before EINIT the pull-ups do not depend on PADPU. */
+#define PULL_UPS_BEFORE_EINIT PORT_PADPU_P3_10
+
+#define PAD_CONTROL_PORT 3
 
 typedef struct PortState {
     uint16_t data;
@@ -36,22 +42,57 @@ struct Pmb7850Port {
     qemu_irq open_drain_outputs[PORT_PINS];
     PortState ports[PORT_COUNT];
     uint16_t open_drain;
+    uint16_t keypad_inputs;
+    uint16_t pull_ups;
+    bool is_init_ended;
 };
 
 static int port_get_function(const PortState *port, int bit) {
     return extract32(port->function[0], bit, 1) | (extract32(port->function[1], bit, 1) << 1);
 }
 
+static bool port_has_pull_up(const Pmb7850Port *p, int pin) {
+    uint16_t pull_ups = p->is_init_ended ? p->pull_ups : PULL_UPS_BEFORE_EINIT;
+
+    switch (pin) {
+        case PIN(3, 6):
+            return (pull_ups & PORT_PADPU_KP6) != 0;
+        case PIN(3, 7):
+            return (pull_ups & PORT_PADPU_KP7) != 0;
+        case PIN(3, 8):
+            return (pull_ups & PORT_PADPU_KP8) != 0;
+        case PIN(3, 9):
+            return (pull_ups & PORT_PADPU_KP9) != 0;
+        case PIN(3, 10):
+            return (pull_ups & PORT_PADPU_P3_10) != 0;
+    }
+    return false;
+}
+
+static bool port_is_module_input_enabled(const Pmb7850Port *p, int pin) {
+    switch (pin) {
+        case PIN(3, 6):
+            return (p->keypad_inputs & PORT_PADIE_KP6) != 0;
+        case PIN(3, 7):
+            return (p->keypad_inputs & PORT_PADIE_KP7) != 0;
+        case PIN(3, 8):
+            return (p->keypad_inputs & PORT_PADIE_KP8) != 0;
+        case PIN(3, 9):
+            return (p->keypad_inputs & PORT_PADIE_KP9) != 0;
+    }
+    return true;
+}
+
 static void port_update_pin(Pmb7850Port *p, int index, int bit) {
     const PortState *port = &p->ports[index];
-    int pin = index * PORT_PINS + bit;
+    int pin = PIN(index, bit);
     int function = port_get_function(port, bit);
     bool is_module_output = function != PORT_FUNCTION_DATA && pin_pad_has_output(p->pads[pin], function);
     PinPadSelection selection = {
-        .input_alt = PORT_FUNCTION_INPUT,
+        .input_alt = port_is_module_input_enabled(p, pin) ? PORT_FUNCTION_INPUT : PIN_PAD_NONE,
         .output_alt = function,
         .output_enable = is_module_output || extract32(port->direction, bit, 1),
-        .pull = PIN_PAD_PULL_NONE,
+        .pull = port_has_pull_up(p, pin) ? PIN_PAD_PULL_UP : PIN_PAD_PULL_NONE,
     };
 
     qemu_set_irq(p->data_outputs[pin], extract32(port->data, bit, 1));
@@ -70,13 +111,18 @@ static void port_update_pins(Pmb7850Port *p, int index, const PortState *previou
     }
 }
 
+static void port_update_all_pins(Pmb7850Port *p, int index) {
+    for (int bit = 0; bit < PORT_PINS; bit++)
+        port_update_pin(p, index, bit);
+}
+
 /* A pin with the direction of an output reads its latch, an input without a level reads as low. */
 static uint16_t port_read_pins(Pmb7850Port *p, int index) {
     const PortState *port = &p->ports[index];
     uint16_t levels = port->data & port->direction;
 
     for (int bit = 0; bit < PORT_PINS; bit++) {
-        if (!(port->direction & (1 << bit)) && pin_pad_get_level(p->pads[index * PORT_PINS + bit]) > 0)
+        if (!(port->direction & (1 << bit)) && pin_pad_get_level(p->pads[PIN(index, bit)]) > 0)
             levels |= 1 << bit;
     }
     return levels;
@@ -156,8 +202,15 @@ static void port_set_open_drain(Pmb7850Port *p, uint16_t value) {
 
 static uint32_t port_read(Ifx16Module *module, uint32_t offset) {
     Pmb7850Port *p = PMB7850_PORT(module);
-    if (offset == PORT_PADOD)
-        return p->open_drain;
+
+    switch (offset) {
+        case PORT_PADIE:
+            return p->keypad_inputs;
+        case PORT_PADOD:
+            return p->open_drain;
+        case PORT_PADPU:
+            return p->pull_ups;
+    }
 
     int data_port = find_data_port(offset);
     if (data_port >= 0)
@@ -169,9 +222,19 @@ static uint32_t port_read(Ifx16Module *module, uint32_t offset) {
 
 static void port_write(Ifx16Module *module, uint32_t offset, uint32_t value) {
     Pmb7850Port *p = PMB7850_PORT(module);
-    if (offset == PORT_PADOD) {
-        port_set_open_drain(p, value);
-        return;
+
+    switch (offset) {
+        case PORT_PADIE:
+            p->keypad_inputs = value;
+            port_update_all_pins(p, PAD_CONTROL_PORT);
+            return;
+        case PORT_PADOD:
+            port_set_open_drain(p, value);
+            return;
+        case PORT_PADPU:
+            p->pull_ups = value;
+            port_update_all_pins(p, PAD_CONTROL_PORT);
+            return;
     }
 
     int data_port = find_data_port(offset);
@@ -191,8 +254,17 @@ static void port_write(Ifx16Module *module, uint32_t offset, uint32_t value) {
 }
 
 static void port_update_all(Pmb7850Port *p) {
-    for (int pin = 0; pin < PIN_COUNT; pin++)
-        port_update_pin(p, pin / PORT_PINS, pin % PORT_PINS);
+    for (int index = 0; index < PORT_COUNT; index++)
+        port_update_all_pins(p, index);
+}
+
+static void port_end_of_init(void *opaque, int _n, int level) {
+    Pmb7850Port *p = opaque;
+
+    if (!level)
+        return;
+    p->is_init_ended = true;
+    port_update_all_pins(p, PAD_CONTROL_PORT);
 }
 
 static void port_reset_hold(Object *obj, ResetType _type) {
@@ -200,6 +272,9 @@ static void port_reset_hold(Object *obj, ResetType _type) {
 
     memset(p->ports, 0, sizeof(p->ports));
     p->ports[6].function[0] = P6ALT0_RESET_VALUE;
+    p->keypad_inputs = 0;
+    p->pull_ups = 0;
+    p->is_init_ended = false;
     port_set_open_drain(p, 0);
     port_update_all(p);
 }
@@ -225,6 +300,7 @@ static void port_init(Object *obj) {
 
     qdev_init_gpio_out_named(DEVICE(obj), p->data_outputs, "DATA", PIN_COUNT);
     qdev_init_gpio_out_named(DEVICE(obj), p->open_drain_outputs, "OPEN_DRAIN", PORT_PINS);
+    qdev_init_gpio_in_named(DEVICE(obj), port_end_of_init, "EINIT", 1);
 }
 
 static const VMStateDescription vmstate_port_state = {
@@ -241,12 +317,15 @@ static const VMStateDescription vmstate_port_state = {
 
 static const VMStateDescription vmstate_port = {
     .name = TYPE_PMB7850_PORT,
-    .version_id = 2,
-    .minimum_version_id = 2,
+    .version_id = 3,
+    .minimum_version_id = 3,
     .post_load = port_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_STRUCT_ARRAY(ports, Pmb7850Port, PORT_COUNT, 1, vmstate_port_state, PortState),
         VMSTATE_UINT16(open_drain, Pmb7850Port),
+        VMSTATE_UINT16(keypad_inputs, Pmb7850Port),
+        VMSTATE_UINT16(pull_ups, Pmb7850Port),
+        VMSTATE_BOOL(is_init_ended, Pmb7850Port),
         VMSTATE_END_OF_LIST()
     }
 };

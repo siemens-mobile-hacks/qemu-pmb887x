@@ -47,6 +47,19 @@
 /* Port P8 function selection, bit 1 */
 #define PORT_P8ALT1             0x36
 
+/* Inputs of the keypad module */
+#define PORT_PADIE              0x9A
+#define PORT_PADIE_UNK0         (0x1F << 0)
+#define PORT_PADIE_UNK0_SHIFT   0
+#define PORT_PADIE_KP6          (1 << 5)     // Input KP6
+#define PORT_PADIE_KP6_SHIFT    5
+#define PORT_PADIE_KP7          (1 << 6)     // Input KP7
+#define PORT_PADIE_KP7_SHIFT    6
+#define PORT_PADIE_KP8          (1 << 7)     // Input KP8
+#define PORT_PADIE_KP8_SHIFT    7
+#define PORT_PADIE_KP9          (1 << 8)     // Input KP9
+#define PORT_PADIE_KP9_SHIFT    8
+
 /* Open-drain outputs of the pads */
 #define PORT_PADOD              0x9C
 #define PORT_PADOD_UNK0         (0x1F << 0)
@@ -55,6 +68,19 @@
 #define PORT_PADOD_UNK5_SHIFT   5
 #define PORT_PADOD_SDA          (1 << 6)     // Open-drain output of SDA of the I2C
 #define PORT_PADOD_SDA_SHIFT    6
+
+/* Pull-ups of the pads */
+#define PORT_PADPU              0x9E
+#define PORT_PADPU_KP6          (1 << 0)     // Pull-up of KP6
+#define PORT_PADPU_KP6_SHIFT    0
+#define PORT_PADPU_KP7          (1 << 1)     // Pull-up of KP7
+#define PORT_PADPU_KP7_SHIFT    1
+#define PORT_PADPU_KP8          (1 << 2)     // Pull-up of KP8
+#define PORT_PADPU_KP8_SHIFT    2
+#define PORT_PADPU_KP9          (1 << 3)     // Pull-up of KP9
+#define PORT_PADPU_KP9_SHIFT    3
+#define PORT_PADPU_P3_10        (1 << 4)     // Pull-up of P3.10
+#define PORT_PADPU_P3_10_SHIFT  4
 
 /* Port P0 data, low byte */
 #define PORT_P0L                0xE00

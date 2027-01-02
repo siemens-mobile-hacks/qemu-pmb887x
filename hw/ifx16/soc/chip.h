@@ -53,6 +53,8 @@ typedef struct C166ChipGpioFunction {
     const char *module;
     const char *line;
     unsigned directions;
+    /* The level of a module input that is not connected to its pad, -1 without one. */
+    int idle_level;
 } C166ChipGpioFunction;
 
 typedef struct C166ChipDedicatedPin {
