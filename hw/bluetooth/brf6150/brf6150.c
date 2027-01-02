@@ -113,6 +113,9 @@ struct BRF6150State {
     QEMUTimer wake_timer;
     int64_t wake_deadline_ns;
     QEMUTimer boot_timer;
+#ifdef CONFIG_WASM_UI
+    int64_t gateway_deadline_us;
+#endif
     QEMUTimer tx_timer;
     int64_t tx_deadline_ns;
     QEMUTimer idle_timer;
@@ -1081,8 +1084,25 @@ static void brf6150_wake(void *opaque) {
     brf6150_schedule_tx(s, s->wake_deadline_ns);
 }
 
+static void brf6150_reset_controller(BRF6150State *s) {
+    if (!s->resetting && qemu_chr_fe_backend_open(&s->hci.chr)) {
+        HCICommand reset = { .type = HCI_COMMAND_PKT, .opcode = cpu_to_le16(HCI_OP_RESET) };
+        s->resetting = brf6150_send_hci(s, (const uint8_t *) &reset, offsetof(HCICommand, data));
+    }
+}
+
 static void brf6150_boot_complete(void *opaque) {
     BRF6150State *s = opaque;
+#ifdef CONFIG_WASM_UI
+    /* The page starts the WebSocket only after NSHUT_DOWN rises. Allow the
+     * controller to connect before firmware programs its address and name. */
+    int64_t now = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL);
+    if (now < s->gateway_deadline_us && !qemu_chr_fe_backend_open(&s->hci.chr)) {
+        timer_mod(&s->boot_timer, now + 5000);
+        return;
+    }
+    brf6150_reset_controller(s);
+#endif
     qemu_set_irq(s->txd, 1);
     qemu_set_irq(s->rts, 0);
     brf6150_schedule_tx(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
@@ -1112,6 +1132,18 @@ static void brf6150_power_off(BRF6150State *s) {
 static void brf6150_set_enabled(BRF6150State *s, bool enabled) {
     if (enabled && s->enabled)
         return;
+#ifdef CONFIG_WASM_UI
+    if (qemu_chr_fe_backend_connected(&s->hci.chr)) {
+        qemu_chr_fe_set_open(&s->hci.chr, enabled);
+        if (enabled) {
+            s->gateway_deadline_us = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + 500000;
+            /* A power cycle creates a fresh controller, so the previous
+             * controller's reset completion will never arrive. */
+            s->resetting = false;
+            s->address_set = false;
+        }
+    }
+#endif
     if (!enabled && s->enabled && qemu_chr_fe_backend_open(&s->hci.chr)) {
         GHashTableIter iter;
         gpointer key;
@@ -1127,10 +1159,10 @@ static void brf6150_set_enabled(BRF6150State *s, bool enabled) {
             brf6150_send_hci(s, (const uint8_t *) &disconnect, offsetof(HCICommand, data) + disconnect.length);
         }
     }
-    if ((enabled || s->enabled) && !s->resetting && qemu_chr_fe_backend_open(&s->hci.chr)) {
-        HCICommand reset = { .type = HCI_COMMAND_PKT, .opcode = cpu_to_le16(HCI_OP_RESET) };
-        s->resetting = brf6150_send_hci(s, (const uint8_t *) &reset, offsetof(HCICommand, data));
-    }
+#ifndef CONFIG_WASM_UI
+    if (enabled || s->enabled)
+        brf6150_reset_controller(s);
+#endif
     if (enabled) {
         s->enabled = true;
         timer_mod(&s->boot_timer, qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + BRF6150_BOOT_US);
@@ -1219,8 +1251,12 @@ static void brf6150_realize(DeviceState *dev, Error **_errp) {
     debug_channel_init_device_regs(&s->dbg, dev, &brf6150_debug_regs);
     qemu_guest_getrandom_nofail(s->address, sizeof(s->address));
     s->address[5] = 2;
-    if (qemu_chr_fe_backend_connected(&s->hci.chr))
+    if (qemu_chr_fe_backend_connected(&s->hci.chr)) {
         hci_transport_init(&s->hci, s, brf6150_remote_packet, brf6150_can_receive);
+#ifdef CONFIG_WASM_UI
+        qemu_chr_fe_set_open(&s->hci.chr, s->enabled);
+#endif
+    }
 }
 
 static void brf6150_unrealize(DeviceState *dev) {

@@ -24,6 +24,8 @@ struct SSITargetClass {
     InterfaceClass parent_class;
     uint32_t (*transfer)(SSITarget *target, uint32_t data);
     void (*transfer_block)(SSITarget *target, const uint32_t *tx, uint32_t *rx, size_t count);
+    /* WASM PORT FAST PATH (removable): D9, see ssi_transfer_bytes() */
+    void (*transfer_bytes)(SSITarget *target, const uint8_t *tx, size_t count);
 };
 
 typedef struct SSITargetPort SSITargetPort;

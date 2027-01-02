@@ -3,6 +3,7 @@
 
 #include "hw/audio/audio-input.h"
 #include "hw/core/pin-group.h"
+#include "hw/audio/page-mic.h"   /* PMB887X-WEB FEATURE (mic) */
 
 #define TYPE_AUDIO_INPUT_SOURCE_ENDPOINT "audio-input-source-endpoint"
 OBJECT_DECLARE_SIMPLE_TYPE(AudioInputSourceEndpoint, AUDIO_INPUT_SOURCE_ENDPOINT)
@@ -19,10 +20,17 @@ static const PinProtocol audio_input_protocol = {
     .roles = audio_input_roles,
     .roles_count = AUDIO_INPUT_PINS,
 };
+/* the page's samples: 8 kHz, at the microphone device's default -31 dB */
+#define PAGE_MIC_RATE_HZ 8000
+#define PAGE_MIC_GAIN_Q16 1847
 
 struct AudioInputBus {
     BusState parent_obj;
     uint32_t sample_rate_hz;
+    /* PMB887X-WEB FEATURE (mic) */
+    uint64_t page_mic_position;
+    uint32_t page_mic_phase;
+    int16_t page_mic_sample;
 };
 
 struct AudioInputSourceEndpoint {
@@ -100,6 +108,21 @@ static void audio_input_add(int16_t *frames, const int16_t *source, size_t frame
     }
 }
 
+/* PMB887X-WEB FEATURE (mic): each frame holds the latest of the page's samples */
+static void audio_input_add_page_mic(AudioInputBus *bus, int16_t *frames, size_t frame_count) {
+    if (!bus->sample_rate_hz || !pmb887x_mic_active()) {
+        return;
+    }
+    for (size_t i = 0; i < frame_count; i++) {
+        bus->page_mic_phase += PAGE_MIC_RATE_HZ;
+        while (bus->page_mic_phase >= bus->sample_rate_hz) {
+            bus->page_mic_phase -= bus->sample_rate_hz;
+            bus->page_mic_sample = (pmb887x_mic_read(&bus->page_mic_position) * PAGE_MIC_GAIN_Q16) >> 16;
+        }
+        audio_input_add(&frames[i], &bus->page_mic_sample, 1);
+    }
+}
+
 void audio_input_read(AudioInputBus *bus, int16_t *frames, size_t frame_count) {
     BusChild *kid;
 
@@ -116,6 +139,7 @@ void audio_input_read(AudioInputBus *bus, int16_t *frames, size_t frame_count) {
             done += count;
         }
     }
+    audio_input_add_page_mic(bus, frames, frame_count);
 }
 
 static void audio_input_source_endpoint_realize(DeviceState *dev, Error **_errp) {

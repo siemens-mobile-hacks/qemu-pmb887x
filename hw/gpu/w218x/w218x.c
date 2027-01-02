@@ -1899,6 +1899,10 @@ static void w218x_class_init(ObjectClass *klass, const void *_data) {
     device_class_set_legacy_reset(dc, w218x_reset);
     tc->transfer = w218x_lcd_bypass_transfer;
     tc->transfer_block = w218x_lcd_bypass_transfer_block;
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): D9 */
+    tc->transfer_bytes = w218x_lcd_bypass_transfer_bytes;
+#endif
     PIN_LEVEL_SOURCE_CLASS(klass)->get_level = w218x_gpio_get_waveform_level;
     w218x_audio_route_class_init(klass);
 }

@@ -9,6 +9,7 @@
 #include "hw/core/qdev-properties-system.h"
 #include "hw/sd/sd.h"
 #include "system/block-backend.h"
+#include "system/blockdev.h"
 #include "system/debug-channel.h"
 #include "profiles.h"
 #include "state.h"
@@ -1587,8 +1588,15 @@ static void sdmmc_unrealize(DeviceState *dev) {
     SdmmcCard *card = SDMMC_CARD(dev);
 
     sdmmc_wait_abort(card);
-    if (card->blk)
+    if (card->blk) {
         blk_drain(card->blk);
+        /* The slot can reopen this drive before the removed card's RCU
+         * callback runs. Release it here as release_drive() would at
+         * finalization, so eject and immediate reinsertion are ordered. */
+        blockdev_auto_del(card->blk);
+        blk_detach_dev(card->blk, dev);
+        card->blk = NULL;
+    }
     timer_free(card->delay_timer);
     g_free(card->saved.protected_groups);
     debug_channel_cleanup(&card->dbg);

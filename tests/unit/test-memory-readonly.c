@@ -248,6 +248,17 @@ static void test_cpu_toggle(void) {
     memory_listener_unregister(&listener);
 }
 
+/* no RAM mapping changes here, so no TLB flush either */
+static void test_cpu_rom_toggle(void) {
+    command = 0;
+    for (int value = 1; value <= 4; value++) {
+        bool discard = value % 2 == 0;
+        memory_region_set_discard_writes(&rom_window, discard);
+        run_on_cpu(first_cpu, write_rom_from_cpu, RUN_ON_CPU_HOST_INT(value));
+        g_assert_cmpint(command, ==, discard ? value - 1 : value);
+    }
+}
+
 static void test_write_boundary(void) {
     uint8_t bytes[] = { 0x11, 0x22 };
     data[ALIAS_BASE - 1] = 0;
@@ -343,6 +354,7 @@ int main(int argc, char **argv) {
     g_test_add_func("/memory/readonly/rom-window-boundary", test_rom_window_boundary);
     g_test_add_func("/memory/readonly/rom-window-toggle", test_rom_window_toggle);
     g_test_add_func("/memory/readonly/cpu-toggle", test_cpu_toggle);
+    g_test_add_func("/memory/readonly/cpu-toggle-rom", test_cpu_rom_toggle);
     g_test_add_func("/memory/readonly/mmio-root-alias", test_mmio_root_alias);
     return g_test_run();
 }

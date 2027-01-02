@@ -30,7 +30,7 @@ system_ss.add(when: 'CONFIG_GSM_MS', if_true: files(
   'ms/gprs/gmm.c',
   'ms/gprs/sm.c',
 ))
-system_ss.add(when: 'CONFIG_GSM_BTS', if_true: files('gsm-bts.c', 'gsm-bts-gprs.c'))
+system_ss.add(when: 'CONFIG_GSM_BTS', if_true: files('gsm-bts.c', 'gsm-bts-gprs.c', 'gsm-relay.c'))
 system_ss.add(when: 'CONFIG_GSM_OSMOTRX', if_true: files('gsm-osmotrx.c'))
 system_ss.add(when: 'CONFIG_GSM_CELLS', if_true: files('gsm-cells.c'))
 system_ss.add(when: 'CONFIG_BCM2141', if_true: files('bcm2141/bcm2141.c'))

@@ -97,8 +97,17 @@ ui_modules = {}
 # qapi/qom.json lists its object in every build
 system_ss.add(files('page-camera.c'))
 
+if host_os == 'emscripten'
+  wasm_ss = ss.source_set()
+  wasm_ss.add(when: [pixman], if_true: [files('page.c', 'page-fork.c', 'page-wasm.c')])
+  ui_modules += {'wasm' : wasm_ss}
+endif
+
 if config_host_data.get('CONFIG_PAGE_DISPLAY')
   system_ss.add(files('page.c', 'page-ipc.c'))
+  # PMB887X-WEB FEATURE: page-fork.c (this fork's card, mic, relay,
+  # ms-state) where the board is built
+  system_ss.add(when: 'CONFIG_PMB887X_SOC', if_true: files('page-fork.c'))
 endif
 
 if curses.found()

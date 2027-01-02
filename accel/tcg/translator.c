@@ -272,6 +272,19 @@ bool translator_use_goto_tb(DisasContextBase *db, vaddr dest)
     if (use_cross_page_goto_tb() || translator_is_same_page(db, dest)) {
         return true;
     }
+#ifdef CONFIG_TCG_WASM64
+    /*
+     * Or on the second page the TB has fetched from.  A TB with a second
+     * page is only chained into when that page is an inlined callee's
+     * (cpu-exec.c), and those chains are dropped at every TLB-flush site
+     * (tb_unlink_inlined), so the guard holds whichever page the branch
+     * comes from.
+     */
+    if ((dest & TARGET_PAGE_MASK) == db->w64_page1 &&
+        db->host_addr[1] != NULL) {
+        return true;
+    }
+#endif
     return translator_has_cross_page_links() &&
            !(tb_cflags(db->tb) & (CF_PCREL | CF_MEMORY_TIMING));
 }
@@ -364,6 +377,10 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
     db->record_start = 0;
     db->record_len = 0;
     db->code_mmuidx = cpu_mmu_index(cpu, true);
+#ifdef CONFIG_TCG_WASM64
+    db->w64_page1 = (pc & TARGET_PAGE_MASK) + TARGET_PAGE_SIZE;
+    db->w64_lin_end = 0;
+#endif
     db->page0_end = pc;
     db->phys_page_end = translator_get_phys_page_end(db);
     tb->is_page1_far = false;
@@ -471,11 +488,17 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
 #endif
 
     /* May be used by disas_log or plugin callbacks. */
-    if (tb->is_page1_far) {
-        tb->size = db->page0_end - db->pc_first;
-    } else {
-        tb->size = db->pc_next - db->pc_first;
+    tb->size = (tb->is_page1_far ? db->page0_end : db->pc_next) - db->pc_first;
+#ifdef CONFIG_TCG_WASM64
+    /* An inlined call may depend on a non-adjacent virtual page.
+     * A flush of that page must also drop the caller's jump-cache entry. */
+    if (tb->w64_inl & W64_INL_VPAGE1) {
+        tb_has_far_pages = true;
     }
+    if (unlikely(db->w64_lin_end)) {
+        tb->size = db->w64_lin_end - db->pc_first;
+    }
+#endif
     tb->icount = db->num_insns;
 
     if (plugin_enabled) {
@@ -577,6 +600,17 @@ static bool translator_ld(CPUArchState *env, DisasContextBase *db,
          * The unaligned read is never atomic.
          */
         size_t len0 = -(pc | TARGET_PAGE_MASK);
+#ifdef CONFIG_TCG_WASM64
+        /*
+         * A straddling read concludes on the *linear* next page, so it is
+         * translatable only while page 1 is still that page; an inlined
+         * callee may have taken it.
+         */
+        if (unlikely(db->w64_page1 !=
+                     (base & TARGET_PAGE_MASK) + TARGET_PAGE_SIZE)) {
+            return false;
+        }
+#endif
         memcpy(dest, host + (pc - base), len0);
         pc += len0;
         dest += len0;
@@ -591,6 +625,12 @@ static bool translator_ld(CPUArchState *env, DisasContextBase *db,
      * But if the target translator wraps pc to 0 itself, and issues aligned
      * reads, then this can work.
      */
+#ifdef CONFIG_TCG_WASM64
+    if (unlikely((pc & TARGET_PAGE_MASK) != db->w64_page1)) {
+        return false;
+    }
+    base = db->w64_page1;
+#endif
     if (db->pc_second_page == -1) {
         db->pc_second_page = pc & TARGET_PAGE_MASK;
     } else {

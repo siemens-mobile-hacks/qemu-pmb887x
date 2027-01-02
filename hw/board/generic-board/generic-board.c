@@ -356,6 +356,12 @@ static void machine_class_init(ObjectClass *oc, const void *data) {
 	mc->desc = "Generic board described by a TOML config";
 	mc->init = board_machine_init;
 	mc->tcg_device_cpus = 3;
+#ifdef CONFIG_TCG_WASM64
+	/* WASM PORT FAST PATH (removable): longer TBs. Match native page
+	 * boundaries in deterministic instruction comparisons. */
+	if (!getenv("W64_LOCKSTEP"))
+		mc->minimum_page_bits = 12;
+#endif
 	object_class_property_add_link(oc, "gsm-network", TYPE_GSM_NETWORK, offsetof(board_machine_t, gsm_network),
 		object_property_allow_set_link, OBJ_PROP_LINK_STRONG);
 	object_class_property_add_bool(oc, "quirks", machine_get_quirks, machine_set_quirks);

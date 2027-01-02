@@ -388,6 +388,23 @@ void w218x_lcd_bypass_transfer_block(SSITarget *target, const uint32_t *tx, uint
         memset(rx, 0, count * sizeof(*rx));
 }
 
+#ifdef CONFIG_TCG_WASM64
+/* WASM PORT FAST PATH (removable): D9. As in the word block handler,
+ * the host's byte lane reaches the panel only with DATA_BYTE_SWAP. */
+void w218x_lcd_bypass_transfer_bytes(SSITarget *target, const uint8_t *tx, size_t count) {
+    W218xState *s = W218X(target);
+
+    if (!lcd_bypass_is_selected(s))
+        return;
+    if (lcd_bypass_passes_dif(s)) {
+        ssi_transfer_bytes(s->lcd_pads.cli_bus, tx, count);
+    } else {
+        for (size_t i = 0; i < count; i++)
+            ssi_transfer(s->lcd_pads.cli_bus, s->lcd_pads.host_low_data);
+    }
+}
+#endif
+
 static void lcd_pads_handle_host_line(void *opaque, int _n, int level) {
     W218xBypassLine *line = opaque;
     W218xLcdPads *pads = &line->owner->lcd_pads;

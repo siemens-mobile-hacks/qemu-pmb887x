@@ -98,6 +98,10 @@ struct DisasContext {
     bool splits_delayed_return_slot;
 
     TCGLabel *repeat;
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): whole block-repeat back-edge. */
+    TCGLabel *repeat_block;
+#endif
     TCGLabel *main_loop_exit;
     TCGLabel *early_exits[TEAK_TCG_MAX_BLOCK_INSTRUCTIONS];
     TCGv_i32 delayed_target;
@@ -1037,6 +1041,12 @@ static TCGv_i32 teak_emit_register_read(const TeakInsn *instruction, uint8_t reg
     return value;
 }
 
+#ifdef CONFIG_TCG_WASM64
+/* WASM PORT FAST PATH (removable): Teak register reads and repeats. */
+static bool teak_is_accumulator_register(uint8_t register_code);
+static void w64_teak_mov_accumulator(TCGv_i32 value, uint8_t code);
+#endif
+
 static TCGv_i32 teak_emit_mov_register_read(const TeakInsn *instruction, uint8_t register_code) {
     TCGv_i32 value = tcg_temp_new_i32();
     int offset = teak_plain_register_offset(register_code);
@@ -1045,6 +1055,11 @@ static TCGv_i32 teak_emit_mov_register_read(const TeakInsn *instruction, uint8_t
         tcg_gen_movi_i32(value, teak_instruction_end(instruction));
     } else if (offset >= 0) {
         tcg_gen_ld16u_i32(value, tcg_env, offset);
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): MOV from an accumulator. */
+    } else if (teak_is_accumulator_register(register_code)) {
+        w64_teak_mov_accumulator(value, register_code);
+#endif
     } else {
         gen_helper_teak_tcg_mov_register_read(value, tcg_env, tcg_constant_i32(register_code));
         teak_mark_call(TEAK_TCG_CALL_NO_MODE_WRITES);
@@ -2685,8 +2700,13 @@ static void teak_emit_mov_accumulator_low_data_r7(const TeakInsn *instruction) {
     TCGv_i32 address = teak_emit_r7_address(instruction->memory_offset);
     TCGv_i32 value = tcg_temp_new_i32();
 
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): MOV of A0L/A1L via R7. */
+    w64_teak_mov_accumulator(value, 26 + instruction->accumulator_index);
+#else
     gen_helper_teak_tcg_mov_register_read(value, tcg_env, tcg_constant_i32(26 + instruction->accumulator_index));
     teak_mark_call(TEAK_TCG_CALL_NO_MODE_WRITES);
+#endif
     teak_emit_data_write(address, value);
 }
 
@@ -3943,7 +3963,17 @@ static void teak_gen_block_repeat_end(DisasContext *ctx) {
     /* The minimum block length is 2 words (TeakLite 4.41, bkrep <6>); hardware runs a one-word block lc times. */
     if (ctx->block_repeat_start == ctx->block_repeat_end)
         tcg_gen_brcondi_i32(TCG_COND_EQ, lc, 0, pop);
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): the caller has already excluded
+     * state_key_unknown. Keep interrupt-unmask checks on the stock path. */
+    if (ctx->repeat_block && !ctx->may_unmask_interrupts && !ctx->repeat) {
+        tcg_gen_br(ctx->repeat_block);
+    } else {
+        teak_gen_goto_pc(ctx, ctx->block_repeat_start);
+    }
+#else
     teak_gen_goto_pc(ctx, ctx->block_repeat_start);
+#endif
 
     gen_set_label(pop);
     teak_gen_block_repeat_pop(ctx, ctx->block_repeat_end + 1);
@@ -4177,6 +4207,11 @@ static void teak_gen_block_end(DisasContext *ctx, const TeakInsn *last) {
     }
 }
 
+#ifdef CONFIG_TCG_WASM64
+/* WASM PORT FAST PATH (removable): Teak register reads and repeats. */
+#include "w64-teak.c.inc"
+#endif
+
 static void teak_tr_init_disas_context(DisasContextBase *base, CPUState *cs) {
     DisasContext *ctx = container_of(base, DisasContext, base);
     uint32_t flags = base->tb->flags;
@@ -4209,6 +4244,10 @@ static void teak_tr_init_disas_context(DisasContextBase *base, CPUState *cs) {
     }
     base->max_insns = ctx->instruction_count;
     base->fit_cycle_limit = true;
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): before the TB prologue. */
+    w64_teak_repeat_begin(ctx);
+#endif
 }
 
 static void teak_tr_tb_start(DisasContextBase *_base, CPUState *_cs) {

@@ -45,17 +45,28 @@ OBJECT_DECLARE_SIMPLE_TYPE(SSITargetEndpoint, SSI_TARGET_ENDPOINT)
 struct SSITargetEndpoint {
     SSIPeripheral parent_obj;
     SSITarget *target;
+    SSITargetClass *klass;
 };
 
 static uint32_t ssi_target_endpoint_transfer(SSIPeripheral *dev, uint32_t data) {
-    SSITarget *target = SSI_TARGET_ENDPOINT(dev)->target;
+    /* WASM PORT FAST PATH (removable): D9, per display word, so no checked
+     * cast and no interface class lookup */
+    SSITargetEndpoint *endpoint = (SSITargetEndpoint *)dev;
 
-    return SSI_TARGET_GET_CLASS(target)->transfer(target, data);
+    return endpoint->klass->transfer(endpoint->target, data);
 }
 
 static void ssi_target_endpoint_transfer_block(SSIPeripheral *dev, const uint32_t *tx, uint32_t *rx, size_t count) {
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): D9. Use the same class cached
+     * when the port was attached as the single-word and byte paths. */
+    SSITargetEndpoint *endpoint = (SSITargetEndpoint *)dev;
+    SSITarget *target = endpoint->target;
+    SSITargetClass *tc = endpoint->klass;
+#else
     SSITarget *target = SSI_TARGET_ENDPOINT(dev)->target;
     SSITargetClass *tc = SSI_TARGET_GET_CLASS(target);
+#endif
 
     if (tc->transfer_block) {
         tc->transfer_block(target, tx, rx, count);
@@ -67,6 +78,18 @@ static void ssi_target_endpoint_transfer_block(SSIPeripheral *dev, const uint32_
         if (rx)
             rx[i] = reply;
     }
+}
+
+/* WASM PORT FAST PATH (removable): D9 */
+static void ssi_target_endpoint_transfer_bytes(SSIPeripheral *dev, const uint8_t *tx, size_t count) {
+    SSITargetEndpoint *endpoint = (SSITargetEndpoint *)dev;
+
+    if (endpoint->klass->transfer_bytes) {
+        endpoint->klass->transfer_bytes(endpoint->target, tx, count);
+        return;
+    }
+    for (size_t i = 0; i < count; i++)
+        endpoint->klass->transfer(endpoint->target, tx[i]);
 }
 
 static void ssi_target_endpoint_realize(SSIPeripheral *_dev, Error **_errp) {
@@ -85,6 +108,7 @@ static DeviceState *ssi_target_port_create_endpoint(QDevBusPort *base, Error **_
     DeviceState *dev = qdev_new(TYPE_SSI_TARGET_ENDPOINT);
 
     SSI_TARGET_ENDPOINT(dev)->target = port->target;
+    SSI_TARGET_ENDPOINT(dev)->klass = SSI_TARGET_GET_CLASS(port->target);
     qdev_prop_set_uint8(dev, "cs", ssi_target_port_get_free_cs((SSIBus *) base->bus));
     return dev;
 }
@@ -118,6 +142,7 @@ static void ssi_target_endpoint_class_init(ObjectClass *klass, const void *_data
     k->realize = ssi_target_endpoint_realize;
     k->transfer = ssi_target_endpoint_transfer;
     k->transfer_block = ssi_target_endpoint_transfer_block;
+    k->transfer_bytes = ssi_target_endpoint_transfer_bytes;
     k->cs_polarity = SSI_CS_NONE;
 }
 

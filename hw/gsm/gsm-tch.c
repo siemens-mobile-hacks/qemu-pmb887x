@@ -234,7 +234,7 @@ static void gsm_efr_parity(const uint8_t speech[GSM_EFR_SPEECH_BITS], uint8_t pa
 }
 
 /* 45.003 3.1.2: the bits d(0) to d(259) of a frame as coded bits. */
-static void gsm_tch_encode_bits(const uint8_t bits[GSM_FR_SPEECH_BITS], uint8_t coded[GSM_XCCH_CODED_BITS]) {
+void gsm_tch_encode_bits(const uint8_t bits[GSM_FR_SPEECH_BITS], uint8_t coded[GSM_XCCH_CODED_BITS]) {
     uint8_t uncoded[GSM_TCH_UNCODED_BITS];
 
     for (size_t k = 0; k < GSM_TCH_CLASS_1_BITS / 2; k++) {

@@ -10,6 +10,9 @@
 
 #define GSM_XCCH_CODED_BITS 456
 
+/* The page relay supplies speech in d-bit order. */
+void gsm_tch_encode_bits(const uint8_t bits[GSM_FR_SPEECH_BITS], uint8_t coded[GSM_XCCH_CODED_BITS]);
+
 #define GSM_CONV_MEMORY_MAX 6
 #define GSM_CONV_OUTPUTS_MAX 5
 

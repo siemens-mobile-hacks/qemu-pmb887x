@@ -47,7 +47,9 @@ struct S1D13716State {
 };
 
 static uint32_t s1d13716_transfer(SSITarget *target, uint32_t in) {
-    S1D13716State *s = S1D13716(OBJECT(target));
+    /* WASM PORT FAST PATH (removable): per transferred byte; only S1D13716
+     * targets have this transfer, so the checked cast is skipped */
+    S1D13716State *s = (S1D13716State *)target;
     uint32_t response = 0;
 
     if (!power_input_is_on(&s->corevdd) || !power_input_is_on(&s->hiovdd))
@@ -84,6 +86,36 @@ static uint32_t s1d13716_transfer(SSITarget *target, uint32_t in) {
     }
 
     return response;
+}
+
+/*
+ * WASM PORT FAST PATH (removable): pass-through is the display stream, so the
+ * whole block goes to the LCD.  Anything addressed to the chip's own
+ * registers goes word by word.
+ */
+static void s1d13716_transfer_block(SSITarget *target, const uint32_t *tx, uint32_t *rx, size_t count) {
+    S1D13716State *s = (S1D13716State *)target;
+
+    if (!s->cs_app && s->cs_lcd) {
+        ssi_transfer_block(s->bus, tx, rx, count);
+        return;
+    }
+    for (size_t i = 0; i < count; i++) {
+        uint32_t reply = s1d13716_transfer(target, tx[i]);
+        if (rx)
+            rx[i] = reply;
+    }
+}
+
+static void s1d13716_transfer_bytes(SSITarget *target, const uint8_t *tx, size_t count) {
+    S1D13716State *s = (S1D13716State *)target;
+
+    if (!s->cs_app && s->cs_lcd) {
+        ssi_transfer_bytes(s->bus, tx, count);
+        return;
+    }
+    for (size_t i = 0; i < count; i++)
+        s1d13716_transfer(target, tx[i]);
 }
 
 static void s1d13716_rs_handler(void *opaque, int _n, int level) {
@@ -183,6 +215,8 @@ static void s1d13716_class_init(ObjectClass *klass, const void *_data) {
     dc->realize = s1d13716_realize;
     dc->unrealize = s1d13716_unrealize;
     k->transfer = s1d13716_transfer;
+    k->transfer_block = s1d13716_transfer_block;
+    k->transfer_bytes = s1d13716_transfer_bytes;
 }
 
 static const TypeInfo s1d13716_info = {

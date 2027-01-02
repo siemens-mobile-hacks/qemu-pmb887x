@@ -34,6 +34,7 @@
 
 #include "exec/cputlb.h"
 #include "exec/page-protection.h"
+#include "exec/tb-flush.h"
 #include "exec/target_page.h"
 #include "exec/translation-block.h"
 #include "hw/core/qdev.h"
@@ -158,6 +159,8 @@ static void io_mem_init(void);
 static void memory_map_init(void);
 static void tcg_log_global_after_sync(MemoryListener *listener);
 static void tcg_commit(MemoryListener *listener);
+static void tcg_region_changed(MemoryListener *listener,
+                               MemoryRegionSection *section);
 static bool ram_is_cpr_compatible(RAMBlock *rb);
 
 /**
@@ -170,6 +173,23 @@ typedef struct CPUAddressSpace {
     CPUState *cpu;
     AddressSpace *as;
     MemoryListener tcg_as_listener;
+    /*
+     * Physical ranges changed by the topology commit(s) since the last
+     * executed TLB flush, accumulated by the tcg listener's
+     * region_add/region_del callbacks so tcg_commit can flush only the
+     * affected entries instead of the whole TLB (see tlb_flush_phys_ranges).
+     * pend_all collapses to "flush everything" (range overflow, or a
+     * FlatView variant was recycled and entries may point into it).
+     */
+    hwaddr pend_lo[32];
+    hwaddr pend_hi[32];
+    unsigned pend_n;
+    bool pend_all;
+    /* the last commit changed real topology (not just romd mode):
+     * the jump cache must be cleared too - it is virtual-pc-indexed
+     * and tlb_flush_phys_ranges never touches it, so a remap could
+     * otherwise execute a TB translated from the old mapping */
+    bool jmp_flush;
 } CPUAddressSpace;
 
 struct DirtyBitmapSnapshot {
@@ -829,6 +849,8 @@ void cpu_address_space_init(CPUState *cpu, int asidx,
     newas->as = as;
     if (tcg_enabled()) {
         newas->tcg_as_listener.log_global_after_sync = tcg_log_global_after_sync;
+        newas->tcg_as_listener.region_add = tcg_region_changed;
+        newas->tcg_as_listener.region_del = tcg_region_changed;
         newas->tcg_as_listener.commit = tcg_commit;
         newas->tcg_as_listener.name = "tcg";
         memory_listener_register(&newas->tcg_as_listener, as);
@@ -3100,6 +3122,34 @@ static bool subpage_accepts(void *opaque, hwaddr addr,
                                  len, is_write, attrs);
 }
 
+MemoryRegionSection *memory_region_subpage_leaf(MemoryRegion *mr, hwaddr offset,
+                                                unsigned *lo, unsigned *len)
+{
+    AddressSpaceDispatch *d;
+    subpage_t *subpage;
+    unsigned idx, a, b;
+    uint16_t sec;
+
+    if (!mr->subpage || offset >= TARGET_PAGE_SIZE) {
+        return NULL;
+    }
+    subpage = container_of(mr, subpage_t, iomem);
+    d = flatview_to_dispatch(subpage->fv);
+    idx = SUBPAGE_IDX(offset);
+    sec = subpage->sub_section[idx];
+
+    for (a = idx; a > 0 && subpage->sub_section[a - 1] == sec; a--) {
+        continue;
+    }
+    for (b = idx; b + 1 < TARGET_PAGE_SIZE && subpage->sub_section[b + 1] == sec;
+         b++) {
+        continue;
+    }
+    *lo = a;
+    *len = b - a + 1;
+    return &d->map.sections[sec];
+}
+
 static const MemoryRegionOps subpage_ops = {
     .read_with_attrs = subpage_read,
     .write_with_attrs = subpage_write,
@@ -3237,12 +3287,61 @@ static void tcg_log_global_after_sync(MemoryListener *listener)
     }
 }
 
-static void tcg_commit_cpu(CPUState *cpu, run_on_cpu_data data)
+/*
+ * Record a physical range whose mapping changed, for the selective
+ * flush at commit (both region_add and region_del count: an entry for
+ * either the old or the new mapping must go).
+ */
+static void tcg_region_changed(MemoryListener *listener,
+                                MemoryRegionSection *section)
 {
-    tlb_flush(cpu);
+    CPUAddressSpace *cpuas =
+        container_of(listener, CPUAddressSpace, tcg_as_listener);
+    Int128 sz = section->size;
+    hwaddr lo = section->offset_within_address_space;
+
+    if (cpuas->pend_all || int128_gethi(sz) || cpuas->pend_n == 32) {
+        cpuas->pend_all = true;
+        return;
+    }
+    cpuas->pend_lo[cpuas->pend_n] = lo;
+    cpuas->pend_hi[cpuas->pend_n] = lo + int128_getlo(sz);
+    cpuas->pend_n++;
 }
 
-static void tcg_queue_tlb_flush(CPUState *cpu)
+static void tcg_commit_cpu(CPUState *cpu, run_on_cpu_data data)
+{
+    CPUAddressSpace *cpuas = data.host_ptr;
+
+    if (!cpuas) {   /* address_space_flush_tlbs() */
+        tlb_flush(cpu);
+        return;
+    }
+
+    /*
+     * The topology of this AS changed.  Drop only the entries that
+     * translate into one of the changed ranges - a full tlb_flush()
+     * per commit would also discard every unrelated code/data
+     * translation and pay a page-table walk per page to get it back
+     * (ROM devices flip romd per flash command: tens of thousands of
+     * full TLB flushes per boot, each with a refill storm for the
+     * running code).
+     */
+    if (cpuas->pend_all) {
+        tlb_flush(cpu);
+    } else if (cpuas->pend_n) {
+        tlb_flush_phys_ranges(cpu, cpuas->pend_lo, cpuas->pend_hi,
+                              cpuas->pend_n);
+    }
+    if (cpuas->jmp_flush) {
+        tcg_flush_jmp_cache(cpu);
+        cpuas->jmp_flush = false;
+    }
+    cpuas->pend_n = 0;
+    cpuas->pend_all = false;
+}
+
+static void tcg_queue_tlb_flush(CPUState *cpu, CPUAddressSpace *cpuas)
 {
     /*
      * Queueing the work function will kick the cpu back to
@@ -3253,9 +3352,9 @@ static void tcg_queue_tlb_flush(CPUState *cpu)
      * all of the tcg machinery for run-on is initialized: thus halt_cond.
      */
     if (cpu->halt_cond) {
-        async_run_on_cpu(cpu, tcg_commit_cpu, RUN_ON_CPU_NULL);
+        async_run_on_cpu(cpu, tcg_commit_cpu, RUN_ON_CPU_HOST_PTR(cpuas));
     } else {
-        tcg_commit_cpu(cpu, RUN_ON_CPU_NULL);
+        tcg_commit_cpu(cpu, RUN_ON_CPU_HOST_PTR(cpuas));
     }
 }
 
@@ -3267,7 +3366,22 @@ static void tcg_commit(MemoryListener *listener)
     /* since each CPU stores ram addresses in its TLB cache, we must
        reset the modified entries */
     cpuas = container_of(listener, CPUAddressSpace, tcg_as_listener);
-    tcg_queue_tlb_flush(cpuas->cpu);
+
+    /*
+     * If a FlatView variant was recycled since the last flush, entries
+     * may point into its dispatch: those we cannot identify by range,
+     * so fall back to the full flush.  (Steady-state romd ping-pong
+     * never evicts from the variant stash - this triggers during the
+     * render-heavy boot phases only, where a full flush is what stock
+     * does anyway.)
+     */
+    if (memory_topology_views_recycled()) {
+        cpuas->pend_all = true;
+    }
+    if (memory_topology_commit_full()) {
+        cpuas->jmp_flush = true;
+    }
+    tcg_queue_tlb_flush(cpuas->cpu, cpuas);
 }
 
 void address_space_flush_tlbs(void)
@@ -3275,7 +3389,7 @@ void address_space_flush_tlbs(void)
     CPUState *cpu;
 
     CPU_FOREACH(cpu) {
-        tcg_queue_tlb_flush(cpu);
+        tcg_queue_tlb_flush(cpu, NULL);
     }
 }
 

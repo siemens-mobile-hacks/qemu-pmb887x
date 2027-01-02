@@ -24,6 +24,9 @@
 #include "chip.h"
 #include "timings/bus.h"
 #include "timings/memory.h"
+#ifdef CONFIG_TCG_WASM64
+#include "qemu/w64-low.h"
+#endif
 
 /* ARM926EJ-S TRM 2.3.2: write-back with lockdown format C, Harvard, 8 KB DCache, 4-way, 8-word lines */
 #define CTR_ICACHE_8K   0x1D112112
@@ -134,7 +137,17 @@ static void soc_init(Object *obj) {
     p->revision = chip->default_revision;
     memcpy(p->uid, chip->default_uid, sizeof(p->uid));
 
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): the CPU object at the bottom of memory (qemu/w64-low.h) */
+    Object *cpu = w64_low_place(W64_LOW_CPU, sizeof(ARMCPU));
+    if (cpu != NULL)
+        object_initialize(cpu, sizeof(ARMCPU), ARM_CPU_TYPE_NAME("arm926"));
+    else
+        cpu = object_new(ARM_CPU_TYPE_NAME("arm926"));
+    p->cpu = ARM_CPU(cpu);
+#else
     p->cpu = ARM_CPU(object_new(ARM_CPU_TYPE_NAME("arm926")));
+#endif
     object_property_add_child(obj, "cpu", OBJECT(p->cpu));
     object_unref(OBJECT(p->cpu));
 

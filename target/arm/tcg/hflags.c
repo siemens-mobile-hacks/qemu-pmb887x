@@ -747,11 +747,98 @@ static bool rebuild_hflags_a32_pre_v6(CPUARMState *env, CPUARMTBFlags *out)
     return true;
 }
 
+/*
+ * Every hflags assignment goes through here.  On the wasm64 backend the
+ * inline TB-lookup cache (gen_goto_ptr) covers hflags.flags per exit
+ * (statically or by comparing it) but not flags2, which is expected to
+ * stay put across a boot: a change of flags2 retires every slot.
+ */
+static void arm_set_hflags(CPUARMState *env, CPUARMTBFlags f)
+{
+#ifdef CONFIG_TCG_WASM64
+    if (f.flags2 != env->hflags.flags2) {
+        cpu_tb_key_gen_bump(env_cpu(env));
+    }
+#endif
+    env->hflags = f;
+}
+
+#ifdef CONFIG_TCG_WASM64
+/*
+ * The words of the wasm64 inline TB-lookup cache key (gen_goto_ptr
+ * stamps or compares them without recomputing the TB flags):
+ * hflags.flags, thumb and condexec_bits.  What is left of
+ * arm_get_tb_cpu_state's key is either covered by the cache generation
+ * (hflags.flags2, FPSCR.Len/Stride, FPEXC.EN — see cpu_tb_key_gen_bump)
+ * or excluded here (A64, M-profile, single-step: never cached).
+ */
+bool arm_w64_lc_key(CPUState *cs, uint32_t key32[3])
+{
+    CPUARMState *env = cpu_env(cs);
+
+    if (is_a64(env) || arm_is_jazelle(env) || arm_feature(env, ARM_FEATURE_M) ||
+        EX_TBFLAG_ANY(env->hflags, SS_ACTIVE)) {
+        return false;
+    }
+    key32[0] = env->hflags.flags;
+    key32[1] = env->thumb;
+    key32[2] = env->condexec_bits;
+    return true;
+}
+
+/*
+ * The same key with the PC, for the global next-TB cache: it is keyed on
+ * the *target* PC, so it has to read the PC without arm_get_tb_cpu_state
+ * — which is the call it exists to avoid.
+ */
+bool arm_w64_lc_key_pc(CPUState *cs, uint32_t key32[3], uint32_t *pc)
+{
+    CPUARMState *env = cpu_env(cs);
+
+    if (!arm_w64_lc_key(cs, key32)) {
+        return false;
+    }
+    *pc = env->regs[15];
+    return true;
+}
+
+/*
+ * The probe the wasm64 batch modules carry reads the key where the
+ * functions above do.  It does not repeat their refusals: A64 and
+ * M-profile never reach a goto_ptr exit that calls it, and SS_ACTIVE is
+ * a bit of hflags.flags, so a single-stepping CPU never matches an entry
+ * filled by a normal one.
+ */
+void arm_w64_lc_key_layout(struct W64PccShape *sh)
+{
+    QEMU_BUILD_BUG_ON(sizeof_field(CPUARMState, hflags.flags) != 4);
+    QEMU_BUILD_BUG_ON(sizeof_field(CPUARMState, thumb) != 1);
+    QEMU_BUILD_BUG_ON(sizeof_field(CPUARMState, condexec_bits) != 4);
+    QEMU_BUILD_BUG_ON(sizeof_field(CPUState, neg.tb_key_gen) != 4);
+    QEMU_BUILD_BUG_ON(sizeof_field(CPUState, cpu_index) != 4);
+
+    sh->env_pc = offsetof(CPUARMState, regs[15]);
+    sh->env_gen = (intptr_t)offsetof(ARMCPU, parent_obj.neg.tb_key_gen) -
+                  (intptr_t)offsetof(ARMCPU, env);
+    sh->env_cpu_index = (intptr_t)offsetof(ARMCPU, parent_obj.cpu_index) -
+                        (intptr_t)offsetof(ARMCPU, env);
+    sh->env_key[0] = offsetof(CPUARMState, hflags.flags);
+    sh->key_size[0] = 4;
+    sh->env_key[1] = offsetof(CPUARMState, thumb);
+    sh->key_size[1] = 1;
+    sh->env_key[2] = offsetof(CPUARMState, condexec_bits);
+    sh->key_size[2] = 4;
+}
+#endif
+
 void arm_rebuild_hflags(CPUARMState *env)
 {
-    if (!rebuild_hflags_a32_pre_v6(env, &env->hflags)) {
-        env->hflags = rebuild_hflags_internal(env);
+    CPUARMTBFlags flags;
+
+    if (!rebuild_hflags_a32_pre_v6(env, &flags)) {
+        flags = rebuild_hflags_internal(env);
     }
+    arm_set_hflags(env, flags);
 }
 
 /*
@@ -764,7 +851,7 @@ void HELPER(rebuild_hflags_m32_newel)(CPUARMState *env)
     int fp_el = fp_exception_el(env, el);
     ARMMMUIdx mmu_idx = arm_mmu_idx_el(env, el);
 
-    env->hflags = rebuild_hflags_m32(env, fp_el, mmu_idx);
+    arm_set_hflags(env, rebuild_hflags_m32(env, fp_el, mmu_idx));
 }
 
 void HELPER(rebuild_hflags_m32)(CPUARMState *env, int el)
@@ -772,7 +859,7 @@ void HELPER(rebuild_hflags_m32)(CPUARMState *env, int el)
     int fp_el = fp_exception_el(env, el);
     ARMMMUIdx mmu_idx = arm_mmu_idx_el(env, el);
 
-    env->hflags = rebuild_hflags_m32(env, fp_el, mmu_idx);
+    arm_set_hflags(env, rebuild_hflags_m32(env, fp_el, mmu_idx));
 }
 
 /*
@@ -784,7 +871,7 @@ void HELPER(rebuild_hflags_a32_newel)(CPUARMState *env)
     int el = arm_current_el(env);
     int fp_el = fp_exception_el(env, el);
     ARMMMUIdx mmu_idx = arm_mmu_idx_el(env, el);
-    env->hflags = rebuild_hflags_a32(env, fp_el, mmu_idx);
+    arm_set_hflags(env, rebuild_hflags_a32(env, fp_el, mmu_idx));
 }
 
 void HELPER(rebuild_hflags_a32)(CPUARMState *env, int el)
@@ -792,7 +879,7 @@ void HELPER(rebuild_hflags_a32)(CPUARMState *env, int el)
     int fp_el = fp_exception_el(env, el);
     ARMMMUIdx mmu_idx = arm_mmu_idx_el(env, el);
 
-    env->hflags = rebuild_hflags_a32(env, fp_el, mmu_idx);
+    arm_set_hflags(env, rebuild_hflags_a32(env, fp_el, mmu_idx));
 }
 
 void HELPER(rebuild_hflags_a64)(CPUARMState *env, int el)
@@ -800,7 +887,7 @@ void HELPER(rebuild_hflags_a64)(CPUARMState *env, int el)
     int fp_el = fp_exception_el(env, el);
     ARMMMUIdx mmu_idx = arm_mmu_idx_el(env, el);
 
-    env->hflags = rebuild_hflags_a64(env, el, fp_el, mmu_idx);
+    arm_set_hflags(env, rebuild_hflags_a64(env, el, fp_el, mmu_idx));
 }
 
 static void assert_hflags_rebuild_correctly(CPUARMState *env)

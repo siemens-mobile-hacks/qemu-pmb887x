@@ -2,6 +2,9 @@
 #include "qemu/osdep.h"
 #include "qapi/error.h"
 #include "qemu/bswap.h"
+#ifdef CONFIG_TCG_WASM64
+#include "qemu/w64-low.h"
+#endif
 #include "qemu/qemu-print.h"
 #include "accel/tcg/cpu-ops.h"
 #include "accel/tcg/nested-cpu.h"
@@ -295,7 +298,21 @@ static void teak_cpu_dump_state(CPUState *cs, FILE *f, int _flags) {
 }
 
 TeakCPU *teak_cpu_create(Object *parent, CPUState *runner, const TeakMemory *memory, Error **errp) {
+#ifdef CONFIG_TCG_WASM64
+    Object *obj = NULL;
+
+    /* WASM PORT FAST PATH (removable): fit both CPUs' hot registers in
+     * arm64 load offsets. Leave the ARM slot intact if Teak grows. */
+    if (sizeof(TeakCPU) <= W64_LOW_CPU - W64_LOW_DSP) {
+        obj = w64_low_place(W64_LOW_DSP, sizeof(TeakCPU));
+        if (obj) {
+            object_initialize(obj, sizeof(TeakCPU), TYPE_TEAK_CPU);
+        }
+    }
+    TeakCPU *cpu = TEAK_CPU(obj ? obj : object_new(TYPE_TEAK_CPU));
+#else
     TeakCPU *cpu = TEAK_CPU(object_new(TYPE_TEAK_CPU));
+#endif
 
     CPU(cpu)->runner = runner;
     cpu->env.memory = *memory;
