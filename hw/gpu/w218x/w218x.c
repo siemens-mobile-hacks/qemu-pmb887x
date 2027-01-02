@@ -146,7 +146,7 @@ static const MmResetValue MM_RESET_VALUES[] = {
     { W218X_SD_IO_CNTL, 0x1685A168 },
     { W218X_SD_STATUS, 0x00008081 },
     { W218X_MMREG_914, 0x000920F0 },
-    { W218X_MMREG_C00, 0x00442000 },
+    { W218X_IDCT_RUNS, 0x00442000 },
     { W218X_MMREG_C08, 0x00442000 },
     { W218X_JM_CONTROL, 0x00442000 },
     { W218X_MMREG_C18, 0x00442000 },
@@ -314,8 +314,8 @@ static uint32_t w218x_mm_read_register(W218xState *s, uint32_t offset) {
             value = s->mm[offset / 4] | w218x_dma_get_busy_memory(s);
             break;
 
-        case W218X_DMA_STATUS:
-            value = w218x_dma_read_status(s);
+        case W218X_DMA_TABLE_ADDR ... W218X_DMA_STALL_CNTL:
+            value = w218x_dma_read(s, offset);
             break;
 
         case W218X_CP_CSQ_CNTL:
@@ -350,6 +350,10 @@ static uint32_t w218x_mm_read_register(W218xState *s, uint32_t offset) {
         case W218X_CP_ME_RAM_DATAH:
         case W218X_CP_ME_RAM_DATAL:
             value = w218x_cp_read_ram(s, offset);
+            break;
+
+        case W218X_MMREG_884:
+            value = w218x_vip_read_table(s);
             break;
 
         case W218X_TIMER_COUNT:
@@ -395,6 +399,10 @@ static uint32_t w218x_mm_read_register(W218xState *s, uint32_t offset) {
         case W218X_RTDMA_VP_WR_DONE_FIFO:
             w218x_image_path_sync(s);
             value = w218x_rtdma_pop_done(s);
+            break;
+
+        case W218X_IDCT_PERF:
+            value = w218x_idct_read_counter(s);
             break;
 
         case W218X_JM_JPEG_CNT:
@@ -574,11 +582,14 @@ static void w218x_handle_int0b_discharged(void *opaque) {
     w218x_irq_update(opaque);
 }
 
-/* Measured on a W2182: these writes block the host. The registers repeat, but only RBBM_CNTL itself takes ones. */
-static bool w218x_is_blocking_write(uint32_t offset, uint32_t value) {
+/*
+ * Measured on a W2182: these writes of the host and the second one of the memory DMA block the host. The registers
+ * repeat, but only RBBM_CNTL itself takes ones.
+ */
+bool w218x_is_blocking_write(uint32_t offset, uint32_t value, bool is_host) {
     switch (offset % MM_COPY_BYTES) {
         case W218X_MMREG_150:
-            return (value & MMREG_150_BLOCKING_BITS) != 0;
+            return is_host && (value & MMREG_150_BLOCKING_BITS);
         case W218X_RBBM_CNTL:
             return offset != W218X_RBBM_CNTL && value;
         default:
@@ -598,8 +609,6 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
             ati_dsp_write(dsp, block_offset, value);
         return;
     }
-    if (is_complete && w218x_is_blocking_write(offset, value))
-        s->is_silent = true;
     if (!test_bit(offset / 4, s->mm_known))
         return;
 
@@ -613,6 +622,11 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
         case W218X_RTDMA_VIP_DONE_FIFO:
         case W218X_RTDMA_VP_WR_DONE_COUNT:
         case W218X_RTDMA_VP_WR_DONE_FIFO:
+        case W218X_MMREG_884:
+        case W218X_MMREG_888:
+        case W218X_MMREG_1E4:
+        case W218X_MMREG_1E8:
+        case W218X_MMREG_1F0:
             return;
 
         case W218X_GEN_INT_STATUS:
@@ -629,14 +643,10 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
             return;
 
         case W218X_GRAPHIC_DB_BUF_CNTL:
-            w218x_display_sync(s);
-            w218x_display_write_latch(s, offset, value);
-            w218x_display_update(s);
-            return;
-
         case W218X_OV1_DB_BUF_CNTL:
             w218x_display_sync(s);
             w218x_display_write_latch(s, offset, value);
+            w218x_display_update(s);
             return;
 
         case W218X_TFT_CLI_FRAME_START:
@@ -657,6 +667,26 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
         case W218X_DMA_TABLE_ADDR:
             if (is_complete)
                 w218x_dma_queue_table(s, value);
+            return;
+
+        case W218X_IDCT_RUNS:
+            if (is_complete)
+                w218x_idct_write_runs(s, value);
+            return;
+
+        case W218X_IDCT_LEVELS:
+            if (is_complete)
+                w218x_idct_write_levels(s, value);
+            return;
+
+        case W218X_IDCT_CONTROL:
+            if (is_complete)
+                w218x_idct_write_control(s, value);
+            return;
+
+        case W218X_IDCT_PERF:
+            if (is_complete)
+                w218x_idct_write_counter(s, value);
             return;
 
         case W218X_DMA_STATUS:
@@ -681,6 +711,11 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
 
         case W218X_VIP_FIFO_STATUS:
             s->mm[offset / 4] &= ~(value & W218X_VIP_FIFO_STATUS_OVERFLOW);
+            return;
+
+        case W218X_MMREG_878:
+            if (is_complete)
+                w218x_vip_write_table_control(s, value);
             return;
 
         case W218X_FLASH_START:
@@ -874,6 +909,14 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
             w218x_jpeg_write_table(s, value);
             break;
 
+        case W218X_LCD_BACKGROUND_COLOR:
+        case W218X_CURSOR1_CNTL ... W218X_CURSOR2_XY_OFFSET:
+        case W218X_GAMMA_CNTL ... W218X_GAMMA_SLOPE_BLUE:
+        case W218X_OV1_VIDEO_CNTL ... W218X_OV1_V_PITCH:
+        case W218X_OV1_ROTATE ... W218X_OV1_VIDEO_KEY:
+            w218x_layers_handle_write(s, offset);
+            break;
+
         case W218X_RTDMA_CNTL:
             s->mm[offset / 4] &= ~W218X_RTDMA_CNTL_START;
             if (value & W218X_RTDMA_CNTL_START)
@@ -946,6 +989,10 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
             w218x_flash_update(s);
             break;
 
+        case W218X_VIP_PORT_CONF:
+            w218x_vip_handle_port_write(s);
+            break;
+
         case W218X_SD_STATUS:
             w218x_sd_write_status(s, value);
             break;
@@ -966,7 +1013,9 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
         case W218X_GPIOC_CNTL1:
         case W218X_GPIO_FUNC1:
         case W218X_GPIO_FUNC2:
+        case W218X_MMREG_47C:
         case W218X_MMREG_480:
+        case W218X_MMREG_484:
         case W218X_MMREG_488:
         case W218X_MMREG_4A4:
         case W218X_GENLCD_CNTL3:
@@ -997,6 +1046,7 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
         case W218X_SCLK_CNTL:
         case W218X_PWRMGT_CNTL:
         case W218X_PWRMGT_CNTL_2:
+            w218x_clock_handle_pll2_write(s);
             w218x_power_handle_write(s, offset);
             w218x_clock_update(s);
             break;
@@ -1012,6 +1062,14 @@ void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_comp
 
         case W218X_I2C_PAD:
             w218x_i2c_update(s);
+            break;
+
+        case W218X_MMREG_1D4:
+        case W218X_MMREG_1D8:
+        case W218X_MMREG_1DC:
+        case W218X_MMREG_1E0:
+        case W218X_MMREG_1EC:
+            w218x_memory_update_counter(s, offset);
             break;
 
         case W218X_MEM_CNTL:
@@ -1304,9 +1362,13 @@ static void w218x_rectangle_set_param(W218xRectangle *rectangle, uint16_t value)
 }
 
 /* The last byte of a dword completes it. */
-static void w218x_count_ring_write(W218xState *s, uint32_t address, uint32_t bytes) {
-    if (s->cp.is_counting_host_writes && (address + bytes) % 4 == 0)
+static void w218x_count_write(W218xState *s, uint32_t address, uint32_t bytes) {
+    if ((address + bytes) % DWORD_BYTES != 0)
+        return;
+    if (s->cp.is_counting_host_writes)
         w218x_cp_count_host_write(s, address);
+    if (s->is_counting_accesses)
+        w218x_memory_count_access(s, address, true);
 }
 
 static void w218x_channel_write_data(W218xState *s, enum W218xChannelId id, uint16_t value) {
@@ -1325,23 +1387,26 @@ static void w218x_channel_write_data(W218xState *s, enum W218xChannelId id, uint
 
     if (s->bam == W218X_HOST_INDEX_BAM_BYTE || is_byte_selected) {
         w218x_write_byte(s, address, value >> ((address & 1) * 8));
-        w218x_count_ring_write(s, address, 1);
+        w218x_count_write(s, address, 1);
         w218x_channel_advance(s, id, 1);
         return;
     }
 
     bool is_high_half_first = w218x_is_high_half_first(s, W218X_CFG_CPU_DEFAULTS_PACK_WR_DATA);
     w218x_write_half(s, is_high_half_first ? address ^ 2 : address, value);
-    w218x_count_ring_write(s, address, 2);
+    w218x_count_write(s, address, 2);
     w218x_channel_advance(s, id, 2);
 }
 
 /*
- * Measured on a W2182: with this bit a read that puts another dword into the slot of the last one is never answered,
- * and neither is any later read. Writes go on.
+ * Measured on a W2182: with this bit a read of channel A that puts another dword into the slot of the last one is never
+ * answered, and neither is any later read of the channel. Writes go on.
  */
-static bool w218x_channel_is_invalidated(W218xState *s, const W218xReadBuffer *buffer, uint32_t dword_address) {
-    return (s->mm[W218X_CIF_READ_DBG / 4] & W218X_CIF_READ_DBG_EN_INVALIDATE_BY_DW_ADDR_CHANGED) &&
+static bool w218x_channel_is_invalidated(W218xState *s, enum W218xChannelId id, uint32_t dword_address) {
+    const W218xReadBuffer *buffer = &s->read_buffers[id];
+    uint32_t debug = s->mm[W218X_CIF_READ_DBG / 4];
+
+    return id == W218X_CHANNEL_A && (debug & W218X_CIF_READ_DBG_EN_INVALIDATE_BY_DW_ADDR_CHANGED) &&
         buffer->unread_slot == extract32(dword_address, 2, 1) && buffer->dword_address != dword_address;
 }
 
@@ -1353,12 +1418,15 @@ static bool w218x_channel_sample(W218xState *s, enum W218xChannelId id) {
     uint32_t slot = extract32(dword_address, 2, 1);
 
     w218x_check_held_blocks(s, address, false);
-    if (w218x_channel_is_invalidated(s, buffer, dword_address))
-        s->is_read_hung = true;
-    if (s->is_silent || s->is_read_hung)
+    if (w218x_channel_is_invalidated(s, id, dword_address))
+        buffer->is_hung = true;
+    if (s->is_silent || buffer->is_hung)
         return false;
-    if (!buffer->is_open || buffer->dword_address != dword_address)
+    if (!buffer->is_open || buffer->dword_address != dword_address) {
         buffer->dwords[slot] = w218x_read_dword(s, address);
+        if (s->is_counting_accesses)
+            w218x_memory_count_access(s, address, false);
+    }
     buffer->dword_address = dword_address;
     buffer->unread_slot = slot;
     buffer->is_open = true;
@@ -1419,13 +1487,15 @@ static void w218x_reset_registers(W218xState *s) {
     s->reference_base_ns = w218x_clock_get_ns(s);
     s->reference_base_ticks = 0;
     s->timer_base_tick = 0;
+    s->timer_stopped_phase = 0;
+    s->is_pll2_running = false;
+    s->is_counting_accesses = false;
     s->index = 0;
     s->bam = W218X_HOST_INDEX_BAM_DWORD;
     s->read_polls_left = READ_STATUS_POLLS;
     s->is_status_read_last = false;
     s->is_fetch_blocked = false;
     s->is_silent = s->is_silent_until_resetb;
-    s->is_read_hung = false;
     s->has_cp_reset = false;
     s->has_host_reset = false;
     s->held_resets = 0;
@@ -1439,6 +1509,7 @@ static void w218x_reset_registers(W218xState *s) {
     w218x_vip_reset(s);
     w218x_flash_reset(s);
     w218x_image_path_reset(s);
+    s->idct = (W218xIdct) { };
     w218x_audio_reset(s);
     w218x_sd_reset(s);
     w218x_layers_reset(s);
@@ -1541,12 +1612,14 @@ static bool w218x_poll_read_ready(W218xState *s) {
             return !is_selected || buffer->unread_slot == extract32(s->channel_address[i], 2, 1);
         }
     }
-    if (s->is_silent || s->is_read_hung || s->is_fetch_blocked)
+    if (s->is_silent || s->is_fetch_blocked)
         return false;
 
     for (int i = 0; i < W218X_CHANNELS; i++) {
         if (s->index != CHANNEL_CONFIGS[i].data_index)
             continue;
+        if (w218x_is_mm(s, s->channel_address[i]) && (w218x_command_fifo_holds_host(s) || w218x_dma_holds_host(s)))
+            return false;
         if (s->read_polls_left) {
             s->read_polls_left--;
             if (READ_STATUS_POLLS - s->read_polls_left == READ_SAMPLE_POLLS)

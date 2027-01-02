@@ -11,8 +11,6 @@
 #define SLOPE_BITS 3
 #define POINT_BITS 8
 #define POINTS_PER_REGISTER 4
-/* Measured on a W2182: the gamma input of a pixel in an RGB format has its two low bits set. */
-#define RGB_LOW_BITS 3
 
 /* The codes of GAMMA_SLOPE. */
 enum GammaSlope {
@@ -62,7 +60,7 @@ static void gamma_build_curve(W218xState *s, uint32_t channel) {
     }
 }
 
-void w218x_gamma_begin_frame(W218xState *s) {
+void w218x_gamma_update(W218xState *s) {
     s->layers.gamma_control = s->mm[W218X_GAMMA_CNTL / 4];
     if (!(s->layers.gamma_control & (W218X_GAMMA_CNTL_GRAPHIC_EN | W218X_GAMMA_CNTL_OV1_EN)))
         return;
@@ -70,10 +68,10 @@ void w218x_gamma_begin_frame(W218xState *s) {
         gamma_build_curve(s, channel);
 }
 
-void w218x_gamma_correct(W218xState *s, W218xColor *colors, uint32_t count, bool is_rgb) {
-    uint8_t low_bits = is_rgb ? RGB_LOW_BITS : 0;
-
+void w218x_gamma_correct(W218xState *s, W218xColor *colors, uint32_t count) {
     for (uint32_t i = 0; i < count; i++) {
+        uint8_t low_bits = colors[i].low_bits;
+
         colors[i] = (W218xColor) {
             .red = s->layers.gamma[0][colors[i].red | low_bits],
             .green = s->layers.gamma[1][colors[i].green | low_bits],

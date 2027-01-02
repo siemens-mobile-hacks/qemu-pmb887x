@@ -9,11 +9,13 @@
 
 #define SINGLE_COMMAND_FLAGS \
     (W218X_CLI_COMMAND_LENGTH_UNK22 | W218X_CLI_COMMAND_LENGTH_UNK29 | W218X_CLI_COMMAND_LENGTH_UNK31)
-#define RGB_FORMAT_SLOW BIT(2)
 #define WORD_BYTES 2
+#define RGB666_CHANNEL_BITS 6
 #define MEMORY_WORD_BYTES 4
 #define BUS_CYCLES_PER_WORD_MAX 3
 #define PHASES_PER_CYCLE 2
+
+typedef struct CliByteTimes CliByteTimes;
 
 /* Codes of CLI_PORT_CNTL.LCD_BUS_WIDTH that an 8-bit panel can use. */
 enum BusWidth {
@@ -29,17 +31,21 @@ enum RgbFormat {
     RGB_FORMAT_1555_TO_666 = 4,
 };
 
-/*
- * Measured on a W2182 at the reset clocks: the time from the last byte of a transfer to its end and the time of a byte
- * by LCD_BUS_WIDTH and RGB_FORMAT bit 2. LCD_BUS_WIDTH 0 and the pair (1, 1) are estimates.
- */
+/* Measured on a W2182 at the reset clocks: the time from the last byte of a transfer to its end. */
 #define TRANSFER_OVERHEAD_NS 96000
 
-static const uint16_t BYTE_TIMES_NS[4][2] = {
-    { 565, 1130 },
-    { 565, 1130 },
-    { 360, 720 },
-    { 250, 360 },
+struct CliByteTimes {
+    uint16_t packed_444_ns;
+    uint16_t rgb666_ns;
+    uint16_t other_ns;
+};
+
+/* Measured on a W2182 at the reset clocks, by LCD_BUS_WIDTH. */
+static const CliByteTimes BYTE_TIMES[] = {
+    { 565, 1150, 766 },
+    { 565, 1150, 766 },
+    { 360, 720, 486 },
+    { 250, 360, 250 },
 };
 
 static uint32_t cli_get_bus_width(W218xState *s) {
@@ -55,7 +61,16 @@ static uint32_t cli_get_rgb_format(W218xState *s) {
 }
 
 static int64_t cli_get_byte_ns(W218xState *s) {
-    return BYTE_TIMES_NS[cli_get_bus_width(s)][(cli_get_rgb_format(s) & RGB_FORMAT_SLOW) != 0];
+    const CliByteTimes *times = &BYTE_TIMES[cli_get_bus_width(s)];
+
+    switch (cli_get_rgb_format(s)) {
+        case RGB_FORMAT_PACKED_444:
+            return times->packed_444_ns;
+        case RGB_FORMAT_1555_TO_666:
+            return times->rgb666_ns;
+        default:
+            return times->other_ns;
+    }
 }
 
 static uint32_t cli_get_commands(W218xState *s) {
@@ -166,6 +181,13 @@ static uint16_t cli_read_data_word(uint32_t port, const uint8_t *memory, size_t 
     return (port & W218X_CLI_PORT_CNTL_DATA_SWAP_MODE1) ? bswap16(word) : word;
 }
 
+/* Measured on a W2182: on 16 lines a cycle has two RGB666 channels, and the 8-bit panel bus the low byte of them. */
+static size_t cli_pair_channels(uint32_t *channels, size_t count) {
+    for (size_t i = 0; i < count / 2; i++)
+        channels[i] = extract32((channels[i * 2] << RGB666_CHANNEL_BITS) | channels[i * 2 + 1], 0, 8);
+    return count / 2;
+}
+
 static size_t cli_encode_words(W218xState *s, const uint8_t *memory, size_t words, uint32_t *out) {
     uint32_t port = s->mm[W218X_CLI_PORT_CNTL / 4];
     enum RgbFormat format = cli_get_rgb_format(s);
@@ -177,7 +199,7 @@ static size_t cli_encode_words(W218xState *s, const uint8_t *memory, size_t word
 
         if (format == RGB_FORMAT_565)
             word = cli_arrange_rgb565(port, word);
-        if (is_wide) {
+        if (is_wide && format != RGB_FORMAT_1555_TO_666) {
             out[count++] = extract32(word, 0, 8);
             continue;
         }
@@ -206,6 +228,8 @@ static size_t cli_encode_words(W218xState *s, const uint8_t *memory, size_t word
                 break;
         }
     }
+    if (is_wide && format == RGB_FORMAT_1555_TO_666)
+        return cli_pair_channels(out, count);
     return count;
 }
 
@@ -213,7 +237,10 @@ static const uint8_t *cli_get_memory(W218xState *s, uint32_t address, uint32_t s
     return size ? w218x_get_memory(s, address, ROUND_UP(size, MEMORY_WORD_BYTES)) : NULL;
 }
 
-/* On 16 lines the 8-bit panel bus has the low byte of every halfword. */
+/*
+ * On 16 lines the 8-bit panel bus has the low byte of every halfword. Measured on a W2182: on 8 lines the last code of
+ * LCD_TYPE exchanges the bytes of every pair.
+ */
 static size_t cli_encode_commands(W218xState *s, uint32_t *out) {
     uint32_t port = s->mm[W218X_CLI_PORT_CNTL / 4];
     uint32_t size = cli_get_commands(s);
@@ -228,6 +255,8 @@ static size_t cli_encode_commands(W218xState *s, uint32_t *out) {
         swap |= 1;
     if (port & W218X_CLI_PORT_CNTL_COMMAND_SWAP_MODE2)
         swap |= 2;
+    if (step == 1 && (port & W218X_CLI_PORT_CNTL_LCD_TYPE) == W218X_CLI_PORT_CNTL_LCD_TYPE)
+        swap ^= 1;
     for (uint32_t i = 0; i < size; i += step)
         out[count++] = memory[i ^ swap];
     return count;

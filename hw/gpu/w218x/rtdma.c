@@ -93,6 +93,24 @@ bool w218x_rtdma_find_capture_buffer(W218xState *s, uint32_t *buffer) {
     return false;
 }
 
+/* A free buffer besides @buffer. */
+bool w218x_rtdma_has_free_buffer(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffer) {
+    for (uint32_t i = 0; i < W218X_RTDMA_BUFFERS; i++) {
+        if (i != buffer && !w218x_rtdma_is_busy(s, channel, i))
+            return true;
+    }
+    return false;
+}
+
+/* Measured on a W2182: only channel 0 remembers the buffers that it has filled after their release. */
+void w218x_rtdma_mark_unread(W218xState *s, uint32_t buffer) {
+    s->mm[W218X_RTDMA_VIP_BUF_STATUS / 4] |= BIT(buffer) << W218X_RTDMA_VIP_BUF_STATUS_UNREAD_SHIFT;
+}
+
+void w218x_rtdma_mark_read(W218xState *s, uint32_t buffer) {
+    s->mm[W218X_RTDMA_VIP_BUF_STATUS / 4] &= ~(BIT(buffer) << W218X_RTDMA_VIP_BUF_STATUS_UNREAD_SHIFT);
+}
+
 void w218x_rtdma_release_buffers(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffers) {
     *rtdma_get_busy_buffers(s, channel) &= ~(buffers & W218X_RTDMA_VIP_BUF_STATUS_BUSY);
 }
@@ -102,14 +120,13 @@ void w218x_rtdma_release_all(W218xState *s, enum W218xRtdmaChannel channel) {
     s->rtdma_has_filled[channel] = false;
 }
 
-/* Measured on a W2182: only channel 0 remembers the buffers that it has filled after their release. */
 void w218x_rtdma_mark_busy(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffer) {
     uint32_t *busy = rtdma_get_busy_buffers(s, channel);
     uint32_t config = w218x_rtdma_get_register(s, channel, W218X_RTDMA_VIP_BUF);
 
     *busy |= BIT(buffer);
     if (channel == W218X_RTDMA_VIP)
-        *busy |= BIT(buffer) << W218X_RTDMA_VIP_BUF_STATUS_UNK8_SHIFT;
+        w218x_rtdma_mark_unread(s, buffer);
     if (!s->rtdma_has_filled[channel])
         *busy |= (config & W218X_RTDMA_VIP_BUF_BUSY_INIT) >> W218X_RTDMA_VIP_BUF_BUSY_INIT_SHIFT;
     s->rtdma_has_filled[channel] = true;
@@ -208,7 +225,11 @@ void w218x_rtdma_publish_buffer(W218xState *s, enum W218xRtdmaChannel channel, u
 }
 
 void w218x_rtdma_acknowledge(W218xState *s, enum W218xRtdmaChannel channel, uint32_t value) {
-    *rtdma_get_status(s, channel) &= ~(value & STATUS_ACKNOWLEDGED);
+    uint32_t acknowledged = STATUS_ACKNOWLEDGED;
+
+    if (channel == W218X_RTDMA_VP_RD)
+        acknowledged |= W218X_RTDMA_VP_RD_STA_ACK_QUEUE_OVERFLOW;
+    *rtdma_get_status(s, channel) &= ~(value & acknowledged);
 }
 
 void w218x_rtdma_reset(W218xState *s, enum W218xRtdmaChannel channel) {

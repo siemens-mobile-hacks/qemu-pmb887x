@@ -508,9 +508,9 @@
 #define W218X_PLL_REF_FB_DIV_PLL_FB_DIV_FRAC_SHIFT                      16
 #define W218X_PLL_REF_FB_DIV_UNK19                                      BIT(19)                  // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_PLL_REF_FB_DIV_UNK19_SHIFT                                19
-#define W218X_PLL_REF_FB_DIV_PLL_RESET_TIME                             MAKE_64BIT_MASK(20, 4)   // Marvin map; writable on the W2182
+#define W218X_PLL_REF_FB_DIV_PLL_RESET_TIME                             MAKE_64BIT_MASK(20, 4)   // No effect on the frequency and the lock time (ati-clock-dividers)
 #define W218X_PLL_REF_FB_DIV_PLL_RESET_TIME_SHIFT                       20
-#define W218X_PLL_REF_FB_DIV_PLL_LOCK_TIME                              MAKE_64BIT_MASK(24, 8)   // Reference periods minus 1; also the length of the clock test while PLL2 runs (ati-clock)
+#define W218X_PLL_REF_FB_DIV_PLL_LOCK_TIME                              MAKE_64BIT_MASK(24, 8)   // CLK_TEST_CNTL.PLL_LOCKED rises 64 * (value + 1) reference periods after the reset or the power-down ends (ati-clock-dividers); also the length of the clock test while PLL2 runs in reference periods minus 1 (ati-clock)
 #define W218X_PLL_REF_FB_DIV_PLL_LOCK_TIME_SHIFT                        24
 
 /* PLL2 control */
@@ -617,7 +617,7 @@
 #define W218X_CLK_TEST_CNTL_TESTCLK_THROUGH_VCLKO_SHIFT                 10
 #define W218X_CLK_TEST_CNTL_UNK11                                       BIT(11)                  // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_CLK_TEST_CNTL_UNK11_SHIFT                                 11
-#define W218X_CLK_TEST_CNTL_PLL_LOCKED                                  BIT(12)                  // 1 while PLL2 is powered and out of its reset (ati-clock-dividers)
+#define W218X_CLK_TEST_CNTL_PLL_LOCKED                                  BIT(12)                  // 1 while PLL2 is powered and out of its reset, from PLL_REF_FB_DIV.PLL_LOCK_TIME on (ati-clock-dividers)
 #define W218X_CLK_TEST_CNTL_PLL_LOCKED_SHIFT                            12
 #define W218X_CLK_TEST_CNTL_UNK13                                       BIT(13)                  // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_CLK_TEST_CNTL_UNK13_SHIFT                                 13
@@ -640,7 +640,7 @@
 #define W218X_PWRMGT_CNTL_PWM_ENABLE_SHIFT                              0
 #define W218X_PWRMGT_CNTL_CG_DEBUG_PWM                                  BIT(1)                   // Marvin map; writable on the W2182
 #define W218X_PWRMGT_CNTL_CG_DEBUG_PWM_SHIFT                            1
-#define W218X_PWRMGT_CNTL_PWM_MODE_REQ                                  MAKE_64BIT_MASK(2, 2)    // Requested mode, reported in STATUS.SYSTEM_PWM_MODE: 0 Fast and 2 Turbo need PLL2, 1 Normal, 3 Suspend; after Turbo and Normal it starts only once PWM_ENABLE or PLL2 was off (ati-power-modes)
+#define W218X_PWRMGT_CNTL_PWM_MODE_REQ                                  MAKE_64BIT_MASK(2, 2)    // Requested mode, reported in STATUS.SYSTEM_PWM_MODE: 0 Fast and 2 Turbo need PLL2, Turbo starts through Fast, 1 Normal, 3 Suspend; after Turbo and Normal it starts only once PWM_ENABLE or PLL2 was off (ati-power-modes)
 #define W218X_PWRMGT_CNTL_PWM_MODE_REQ_SHIFT                            2
 #define W218X_PWRMGT_CNTL_PWM_MODE_REQ_FAST                             0x0
 #define W218X_PWRMGT_CNTL_PWM_MODE_REQ_NORMAL                           0x4
@@ -847,7 +847,7 @@
 #define W218X_PLL_32_I2S_REF_FB_DIV_UNK31                               BIT(31)                  // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_PLL_32_I2S_REF_FB_DIV_UNK31_SHIFT                         31
 
-/* PLL_32_I2S control, PLL_32_CNTL layout (W2282 TRM Figure 3.64); left off on the W2182 */
+/* PLL_32_I2S control, PLL_32_CNTL layout (W2282 TRM Figure 3.64); the output is reference * (feedback + 1) / (REF_DIV + 1) at every REF_DIV (ati-audio-loopback) */
 #define W218X_PLL_32_I2S_CNTL                                           0x00D4
 #define W218X_PLL_32_I2S_CNTL_PWDN                                      BIT(0)                   // Power down
 #define W218X_PLL_32_I2S_CNTL_PWDN_SHIFT                                0
@@ -1333,7 +1333,7 @@
 /* Function unknown. Reads 0x00000000 after power-up, writable bits 0xFFFFFFFF */
 #define W218X_MMREG_1A8                                                 0x01A8
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0x00FF00F3 */
+/* MC_PERF_MON_CNTL in the Marvin map with the same writable bits; the counters at 0x1B4 stay 0 with every operation and period */
 #define W218X_MMREG_1B0                                                 0x01B0
 
 /* Memory controller status */
@@ -1405,23 +1405,90 @@
 #define W218X_MMREG_1CC_UNK31                                           BIT(31)                  // 1 makes the SDRAM accesses faster (ati-memory)
 #define W218X_MMREG_1CC_UNK31_SHIFT                                     31
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0xFFFFFFFF */
+/* Function unknown; no effect on the access counters of MMREG_1D4 to MMREG_1EC */
 #define W218X_MMREG_1D0                                                 0x01D0
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0x873FFFFF */
+/* Counts the 32-bit writes of the host in a memory window in MMREG_1E4.COUNT_LO; writes of the DMA, the 2D engine and the media DSPs do not count (ati-memory) */
 #define W218X_MMREG_1D4                                                 0x01D4
+#define W218X_MMREG_1D4_FIRST                                           MAKE_64BIT_MASK(0, 22)   // First word of the window, address bits 23:2
+#define W218X_MMREG_1D4_FIRST_SHIFT                                     0
+#define W218X_MMREG_1D4_UNK22                                           MAKE_64BIT_MASK(22, 2)   // Reads 0 after writing ones or zeros
+#define W218X_MMREG_1D4_UNK22_SHIFT                                     22
+#define W218X_MMREG_1D4_SIZE                                            MAKE_64BIT_MASK(24, 3)   // The window has 1 KiB << SIZE
+#define W218X_MMREG_1D4_SIZE_SHIFT                                      24
+#define W218X_MMREG_1D4_UNK27                                           MAKE_64BIT_MASK(27, 4)   // Reads 0 after writing ones or zeros
+#define W218X_MMREG_1D4_UNK27_SHIFT                                     27
+#define W218X_MMREG_1D4_EN                                              BIT(31)                  // Count; 0 clears the counter
+#define W218X_MMREG_1D4_EN_SHIFT                                        31
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0x873FFFFF */
+/* Counts the 32-bit writes of the host in a memory window in MMREG_1E4.COUNT_HI; writes of the DMA, the 2D engine and the media DSPs do not count (ati-memory) */
 #define W218X_MMREG_1D8                                                 0x01D8
+#define W218X_MMREG_1D8_FIRST                                           MAKE_64BIT_MASK(0, 22)   // First word of the window, address bits 23:2
+#define W218X_MMREG_1D8_FIRST_SHIFT                                     0
+#define W218X_MMREG_1D8_UNK22                                           MAKE_64BIT_MASK(22, 2)   // Reads 0 after writing ones or zeros
+#define W218X_MMREG_1D8_UNK22_SHIFT                                     22
+#define W218X_MMREG_1D8_SIZE                                            MAKE_64BIT_MASK(24, 3)   // The window has 1 KiB << SIZE
+#define W218X_MMREG_1D8_SIZE_SHIFT                                      24
+#define W218X_MMREG_1D8_UNK27                                           MAKE_64BIT_MASK(27, 4)   // Reads 0 after writing ones or zeros
+#define W218X_MMREG_1D8_UNK27_SHIFT                                     27
+#define W218X_MMREG_1D8_EN                                              BIT(31)                  // Count; 0 clears the counter
+#define W218X_MMREG_1D8_EN_SHIFT                                        31
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0x873FFFFF */
+/* Counts the 32-bit writes of the host in a memory window in MMREG_1E8.COUNT_LO; writes of the DMA, the 2D engine and the media DSPs do not count (ati-memory) */
 #define W218X_MMREG_1DC                                                 0x01DC
+#define W218X_MMREG_1DC_FIRST                                           MAKE_64BIT_MASK(0, 22)   // First word of the window, address bits 23:2
+#define W218X_MMREG_1DC_FIRST_SHIFT                                     0
+#define W218X_MMREG_1DC_UNK22                                           MAKE_64BIT_MASK(22, 2)   // Reads 0 after writing ones or zeros
+#define W218X_MMREG_1DC_UNK22_SHIFT                                     22
+#define W218X_MMREG_1DC_SIZE                                            MAKE_64BIT_MASK(24, 3)   // The window has 1 KiB << SIZE
+#define W218X_MMREG_1DC_SIZE_SHIFT                                      24
+#define W218X_MMREG_1DC_UNK27                                           MAKE_64BIT_MASK(27, 4)   // Reads 0 after writing ones or zeros
+#define W218X_MMREG_1DC_UNK27_SHIFT                                     27
+#define W218X_MMREG_1DC_EN                                              BIT(31)                  // Count; 0 clears the counter
+#define W218X_MMREG_1DC_EN_SHIFT                                        31
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0x873FFFFF */
+/* Counts the 32-bit writes of the host in a memory window in MMREG_1E8.COUNT_HI; writes of the DMA, the 2D engine and the media DSPs do not count (ati-memory) */
 #define W218X_MMREG_1E0                                                 0x01E0
+#define W218X_MMREG_1E0_FIRST                                           MAKE_64BIT_MASK(0, 22)   // First word of the window, address bits 23:2
+#define W218X_MMREG_1E0_FIRST_SHIFT                                     0
+#define W218X_MMREG_1E0_UNK22                                           MAKE_64BIT_MASK(22, 2)   // Reads 0 after writing ones or zeros
+#define W218X_MMREG_1E0_UNK22_SHIFT                                     22
+#define W218X_MMREG_1E0_SIZE                                            MAKE_64BIT_MASK(24, 3)   // The window has 1 KiB << SIZE
+#define W218X_MMREG_1E0_SIZE_SHIFT                                      24
+#define W218X_MMREG_1E0_UNK27                                           MAKE_64BIT_MASK(27, 4)   // Reads 0 after writing ones or zeros
+#define W218X_MMREG_1E0_UNK27_SHIFT                                     27
+#define W218X_MMREG_1E0_EN                                              BIT(31)                  // Count; 0 clears the counter
+#define W218X_MMREG_1E0_EN_SHIFT                                        31
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0x873FFFFF */
+/* Access counters of MMREG_1D4 and MMREG_1D8, read only */
+#define W218X_MMREG_1E4                                                 0x01E4
+#define W218X_MMREG_1E4_COUNT_LO                                        MAKE_64BIT_MASK(0, 16)   // Wraps at 65536
+#define W218X_MMREG_1E4_COUNT_LO_SHIFT                                  0
+#define W218X_MMREG_1E4_COUNT_HI                                        MAKE_64BIT_MASK(16, 16)  // Wraps at 65536
+#define W218X_MMREG_1E4_COUNT_HI_SHIFT                                  16
+
+/* Access counters of MMREG_1DC and MMREG_1E0, read only */
+#define W218X_MMREG_1E8                                                 0x01E8
+#define W218X_MMREG_1E8_COUNT_LO                                        MAKE_64BIT_MASK(0, 16)   // Wraps at 65536
+#define W218X_MMREG_1E8_COUNT_LO_SHIFT                                  0
+#define W218X_MMREG_1E8_COUNT_HI                                        MAKE_64BIT_MASK(16, 16)  // Wraps at 65536
+#define W218X_MMREG_1E8_COUNT_HI_SHIFT                                  16
+
+/* Counts the 32-bit reads of the host in a memory window in MMREG_1F0, like MMREG_1D4 (ati-memory) */
 #define W218X_MMREG_1EC                                                 0x01EC
+#define W218X_MMREG_1EC_FIRST                                           MAKE_64BIT_MASK(0, 22)   // First word of the window, address bits 23:2
+#define W218X_MMREG_1EC_FIRST_SHIFT                                     0
+#define W218X_MMREG_1EC_UNK22                                           MAKE_64BIT_MASK(22, 2)   // Reads 0 after writing ones or zeros
+#define W218X_MMREG_1EC_UNK22_SHIFT                                     22
+#define W218X_MMREG_1EC_SIZE                                            MAKE_64BIT_MASK(24, 3)   // The window has 1 KiB << SIZE
+#define W218X_MMREG_1EC_SIZE_SHIFT                                      24
+#define W218X_MMREG_1EC_UNK27                                           MAKE_64BIT_MASK(27, 4)   // Reads 0 after writing ones or zeros
+#define W218X_MMREG_1EC_UNK27_SHIFT                                     27
+#define W218X_MMREG_1EC_EN                                              BIT(31)                  // Count; 0 clears the counter
+#define W218X_MMREG_1EC_EN_SHIFT                                        31
+
+/* Access counter of MMREG_1EC, read only */
+#define W218X_MMREG_1F0                                                 0x01F0
 
 /* External memory control, written after the SDRAM is ready */
 #define W218X_MMREG_1F4                                                 0x01F4
@@ -1644,7 +1711,7 @@
 #define W218X_CP_CSQ_CNTL_CSQ_CNT_INDIRECT_SHIFT                        8
 #define W218X_CP_CSQ_CNTL_UNK16                                         MAKE_64BIT_MASK(16, 12)  // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_CP_CSQ_CNTL_UNK16_SHIFT                                   16
-#define W218X_CP_CSQ_CNTL_CSQ_MODE                                      MAKE_64BIT_MASK(28, 4)   // Queue mode; OFF clears CP_RB_RPTR
+#define W218X_CP_CSQ_CNTL_CSQ_MODE                                      MAKE_64BIT_MASK(28, 4)   // Queue mode; OFF clears CP_RB_RPTR and drops the queued words; the 21 words already taken still execute (ati-cp-ring)
 #define W218X_CP_CSQ_CNTL_CSQ_MODE_SHIFT                                28
 #define W218X_CP_CSQ_CNTL_CSQ_MODE_OFF                                  0x0
 #define W218X_CP_CSQ_CNTL_CSQ_MODE_RING_INDIRECT                        0x80000000
@@ -1800,7 +1867,7 @@
 #define W218X_DMA_STATUS_CURRENT_TABLE_NUM_SHIFT                        12
 #define W218X_DMA_STATUS_UNK16                                          MAKE_64BIT_MASK(16, 4)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_DMA_STATUS_UNK16_SHIFT                                    16
-#define W218X_DMA_STATUS_ABORT_EN                                       BIT(20)                  // Stop the running copy
+#define W218X_DMA_STATUS_ABORT_EN                                       BIT(20)                  // Stop the running copy, drop the rest of its table and the queued tables; while it is set a new table waits and is dropped when the bit clears
 #define W218X_DMA_STATUS_ABORT_EN_SHIFT                                 20
 #define W218X_DMA_STATUS_ACTIVE                                         BIT(21)                  // A table is running or stalled
 #define W218X_DMA_STATUS_ACTIVE_SHIFT                                   21
@@ -2218,8 +2285,16 @@
 #define W218X_GPIO_FUNC2_UNK24                                          MAKE_64BIT_MASK(24, 8)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_GPIO_FUNC2_UNK24_SHIFT                                    24
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0x0000000F */
+/* Order of the LCD data lines for LCD_TYPE 0 to 3, on the TFT pads and in the TFT-CLI frames (ati-lcd-format) */
 #define W218X_MMREG_454                                                 0x0454
+#define W218X_MMREG_454_RED_REVERSE                                     BIT(0)                   // Line n of the six red lines carries bit 5 - n; a type with fewer bits loses the lines above its width
+#define W218X_MMREG_454_RED_REVERSE_SHIFT                               0
+#define W218X_MMREG_454_GREEN_REVERSE                                   BIT(1)                   // The same for green
+#define W218X_MMREG_454_GREEN_REVERSE_SHIFT                             1
+#define W218X_MMREG_454_BLUE_REVERSE                                    BIT(2)                   // The same for blue
+#define W218X_MMREG_454_BLUE_REVERSE_SHIFT                              2
+#define W218X_MMREG_454_SWAP_RED_BLUE                                   BIT(3)                   // Red and blue change places before the lines are reversed
+#define W218X_MMREG_454_SWAP_RED_BLUE_SHIFT                             3
 
 /* Straps; bits 27:24 are writable, writing 1 to bit 28 cuts the host off the chip (ati-reg-probe-bits) */
 #define W218X_STRAPS                                                    0x0458
@@ -2236,13 +2311,13 @@
 #define W218X_STRAPS_UNK29                                              MAKE_64BIT_MASK(29, 3)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_STRAPS_UNK29_SHIFT                                        29
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0x01FF07FF */
+/* Function unknown. No effect on the panel pads, the panel picture and the GPIO signals. Reads 0x00000000 after power-up, writable bits 0x01FF07FF */
 #define W218X_MMREG_45C                                                 0x045C
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0x01FF07FF */
+/* Function unknown. No effect on the panel pads, the panel picture and the GPIO signals. Reads 0x00000000 after power-up, writable bits 0x01FF07FF */
 #define W218X_MMREG_460                                                 0x0460
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0x01FF01FF */
+/* Function unknown. No effect on the panel pads, the panel picture and the GPIO signals. Reads 0x00000000 after power-up, writable bits 0x01FF01FF */
 #define W218X_MMREG_464                                                 0x0464
 
 /* Serial port of the TFT panel (SE CK on GPIO4, SE DO on GPIO5, function 1): three words of 16 bits, one bit per CRTC line, high bit first, two idle lines before every word (ati-panel-signals) */
@@ -2277,8 +2352,12 @@
 #define W218X_LCD_PAD_IE_UNK26                                          MAKE_64BIT_MASK(26, 6)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_LCD_PAD_IE_UNK26_SHIFT                                    26
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0x03FFFFFF */
+/* Second input enable of the LCD pads: a pad reads its level when its bit is set here or in LCD_PAD_IE (ati-lcd-pads) */
 #define W218X_MMREG_474                                                 0x0474
+#define W218X_MMREG_474_PADS                                            MAKE_64BIT_MASK(0, 26)   // Bits as in LCD_PAD_IE; REV has an input only here
+#define W218X_MMREG_474_PADS_SHIFT                                      0
+#define W218X_MMREG_474_UNK26                                           MAKE_64BIT_MASK(26, 6)   // Reads 0 after writing ones or zeros
+#define W218X_MMREG_474_UNK26_SHIFT                                     26
 
 /* LCD pad pull-ups, srmgpiov3 op 5; same bit per pad as LCD_PAD_IE */
 #define W218X_MMREG_478                                                 0x0478
@@ -2287,8 +2366,12 @@
 #define W218X_MMREG_478_UNK26                                           MAKE_64BIT_MASK(26, 6)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_MMREG_478_UNK26_SHIFT                                     26
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0x000FFFFF */
+/* Second input enable of GPIO0 to GPIO19: a pin reads its level when its bit is set here or in GIO_SCHMEN (ati-gpio-functions) */
 #define W218X_MMREG_47C                                                 0x047C
+#define W218X_MMREG_47C_INPUT_EN                                        MAKE_64BIT_MASK(0, 20)   // Bit n enables GPIO n
+#define W218X_MMREG_47C_INPUT_EN_SHIFT                                  0
+#define W218X_MMREG_47C_UNK20                                           MAKE_64BIT_MASK(20, 12)  // Reads 0 after writing ones or zeros
+#define W218X_MMREG_47C_UNK20_SHIFT                                     20
 
 /* GPIO 0-19 pull-ups, srmgpiov3 op 5 */
 #define W218X_MMREG_480                                                 0x0480
@@ -2297,8 +2380,12 @@
 #define W218X_MMREG_480_UNK20                                           MAKE_64BIT_MASK(20, 12)  // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_MMREG_480_UNK20_SHIFT                                     20
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0x0003FFFF */
+/* Second input enable of GPIO20 to GPIO37, like MMREG_47C (ati-gpio-functions) */
 #define W218X_MMREG_484                                                 0x0484
+#define W218X_MMREG_484_INPUT_EN                                        MAKE_64BIT_MASK(0, 18)   // Bit n enables GPIO 20 + n
+#define W218X_MMREG_484_INPUT_EN_SHIFT                                  0
+#define W218X_MMREG_484_UNK18                                           MAKE_64BIT_MASK(18, 14)  // Reads 0 after writing ones or zeros
+#define W218X_MMREG_484_UNK18_SHIFT                                     18
 
 /* GPIO 20-37 pull-ups, MMREG_480 layout */
 #define W218X_MMREG_488                                                 0x0488
@@ -2330,7 +2417,7 @@
 #define W218X_LCD_PAD_GPIO_UNK26                                        MAKE_64BIT_MASK(26, 6)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_LCD_PAD_GPIO_UNK26_SHIFT                                  26
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0x0000FFFF */
+/* Function unknown. No effect on the panel pads, the panel picture and the GPIO signals. Reads 0x00000000 after power-up, writable bits 0x0000FFFF */
 #define W218X_MMREG_4A0                                                 0x04A0
 
 /* Level override of GPIO2 and GPIO6; bits 5:0, 13:8 and 19:16 do not reach GPIO0-2, GPIO4-7, GPIO19 and GPIOC0 (ati-gpio-functions) */
@@ -2367,7 +2454,7 @@
 #define W218X_GRAPHIC_CNTL_EN_CRTC_SHIFT                                0
 #define W218X_GRAPHIC_CNTL_UNK1                                         BIT(1)                   // Set and cleared with bits 0 and 2 by ati_set_display_engine_active
 #define W218X_GRAPHIC_CNTL_UNK1_SHIFT                                   1
-#define W218X_GRAPHIC_CNTL_EN_GRAPHIC                                   BIT(2)                   // Graphic window enable (Marvin GRAPHIC_CTRL bit 12)
+#define W218X_GRAPHIC_CNTL_EN_GRAPHIC                                   BIT(2)                   // Graphic window enable (Marvin GRAPHIC_CTRL bit 12); without it the background shows, OV1_GRAPHIC_KEY hides nothing and the overlay blends with the background (ati-overlay-key)
 #define W218X_GRAPHIC_CNTL_EN_GRAPHIC_SHIFT                             2
 #define W218X_GRAPHIC_CNTL_UNK3                                         BIT(3)                   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_GRAPHIC_CNTL_UNK3_SHIFT                                   3
@@ -2418,12 +2505,12 @@
 /* Graphic surface address of buffer 2, bits 23:2 (ati-graphic) */
 #define W218X_GRAPHIC_BUF2_OFFSET                                       0x04C4
 
-/* Graphic buffer, 0 is GRAPHIC_OFFSET (ati-graphic) */
+/* Graphic buffer, 0 is GRAPHIC_OFFSET (ati-graphic); a write inside a frame takes effect with the next frame (ati-latch) */
 #define W218X_GRAPHIC_BUF_SELECT                                        0x04CC
 #define W218X_GRAPHIC_BUF_SELECT_BUF                                    MAKE_64BIT_MASK(0, 2)    // Buffer number; 3 shows buffer 0
 #define W218X_GRAPHIC_BUF_SELECT_BUF_SHIFT                              0
 
-/* Graphic register double buffering */
+/* Graphic register double buffering; without a request the graphic registers still take effect only at the start of a frame, LCD_BACKGROUND_COLOR and GAMMA_CNTL at once (ati-latch) */
 #define W218X_GRAPHIC_DB_BUF_CNTL                                       0x04D0
 #define W218X_GRAPHIC_DB_BUF_CNTL_EN_DB_BUF                             BIT(0)                   // Latch the graphic registers at the next frame (AHI ASIC_GRAPHIC_DB_BUF_CNTL__DB_BUF_EN)
 #define W218X_GRAPHIC_DB_BUF_CNTL_EN_DB_BUF_SHIFT                       0
@@ -2870,7 +2957,7 @@
 #define W218X_CRTC_DEFAULT_COUNT_UNK26                                  MAKE_64BIT_MASK(26, 6)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_CRTC_DEFAULT_COUNT_UNK26_SHIFT                            26
 
-/* Partial refresh, Marvin layout; the frames without refresh have no DCLK, LS, GS and GCLK (ati-panel-signals) */
+/* Partial refresh, Marvin layout; in the frames without refresh DCLK, LS, GS and GCLK keep their inactive level (ati-crtc-waveform) */
 #define W218X_REFRESH_CNTL                                              0x0554
 #define W218X_REFRESH_CNTL_REF_FRAME                                    MAKE_64BIT_MASK(0, 3)    // Refreshed frames of a cycle minus 1
 #define W218X_REFRESH_CNTL_REF_FRAME_SHIFT                              0
@@ -2892,10 +2979,10 @@
 #define W218X_CURSOR1_CNTL_EARLY_LINE                                   BIT(1)                   // With ENABLE: the window starts one line earlier (ati-cursor)
 #define W218X_CURSOR1_CNTL_EARLY_LINE_SHIFT                             1
 
-/* Address of the image, a multiple of 4; takes effect without a latch request */
+/* Address of the image, a multiple of 4; takes effect without a latch request, at the start of a frame */
 #define W218X_CURSOR1_OFFSET                                            0x055C
 
-/* Cursor 1 window, horizontal */
+/* Cursor 1 window, horizontal; counted from the first pixel of the scan, not of the graphic window (ati-cursor) */
 #define W218X_CURSOR1_H_POS                                             0x0560
 #define W218X_CURSOR1_H_POS_START                                       MAKE_64BIT_MASK(0, 11)   // First pixel
 #define W218X_CURSOR1_H_POS_START_SHIFT                                 0
@@ -2996,10 +3083,10 @@
 #define W218X_DISP_YUV_CNTL_UNK4                                        MAKE_64BIT_MASK(4, 28)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_DISP_YUV_CNTL_UNK4_SHIFT                                  4
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0x0000007F */
+/* Function unknown. No effect on the panel pads, the panel picture and the GPIO signals. Reads 0x00000000 after power-up, writable bits 0x0000007F */
 #define W218X_MMREG_594                                                 0x0594
 
-/* Gamma correction enables (W2294 TRM 3.10.3.4 GAMMA CTRL; ati-gamma) */
+/* Gamma correction enables (W2294 TRM 3.10.3.4 GAMMA CTRL; ati-gamma); it takes 8 bits per channel, the unscaled formats with fewer bits have the two low bits set */
 #define W218X_GAMMA_CNTL                                                0x0598
 #define W218X_GAMMA_CNTL_GRAPHIC_EN                                     BIT(0)                   // Graphics and background; set for rgbGammaSelect 2 and 3
 #define W218X_GAMMA_CNTL_GRAPHIC_EN_SHIFT                               0
@@ -3184,7 +3271,7 @@
 
 /* Display debug control */
 #define W218X_DISP_DEBUG                                                0x0604
-#define W218X_DISP_DEBUG_LAYERS_LATE                                    BIT(0)                   // First line black, then graphics 124 pixels ahead; overlay one line later and 128 pixels ahead (ati-display-debug)
+#define W218X_DISP_DEBUG_LAYERS_LATE                                    BIT(0)                   // First line black, then graphics 124 pixels ahead; overlay one line later and 128 pixels ahead, sometimes 256; with GRAPHIC_SKIP the first line stays and the graphics are 4194 pixels ahead (ati-display-debug)
 #define W218X_DISP_DEBUG_LAYERS_LATE_SHIFT                              0
 #define W218X_DISP_DEBUG_GRAPHIC_SKIP                                   BIT(1)                   // Graphics 102 pixels ahead (ati-display-debug)
 #define W218X_DISP_DEBUG_GRAPHIC_SKIP_SHIFT                             1
@@ -3192,9 +3279,9 @@
 #define W218X_DISP_DEBUG_OVERLAY_ALL_LINES_SHIFT                        2
 #define W218X_DISP_DEBUG_EN_VID_START_FIRST_LINE                        BIT(3)                   // Marvin map; no effect on graphics and overlay (ati-display-debug)
 #define W218X_DISP_DEBUG_EN_VID_START_FIRST_LINE_SHIFT                  3
-#define W218X_DISP_DEBUG_GRAPHIC_SKIP_WORD                              BIT(4)                   // Graphics 2 pixels ahead (ati-display-debug)
+#define W218X_DISP_DEBUG_GRAPHIC_SKIP_WORD                              BIT(4)                   // Graphics 2 pixels ahead; no effect with GRAPHIC_SKIP (ati-display-debug)
 #define W218X_DISP_DEBUG_GRAPHIC_SKIP_WORD_SHIFT                        4
-#define W218X_DISP_DEBUG_OVERLAY_EARLY_LINE                             BIT(5)                   // Overlay starts one line above its window and ends with it (ati-display-debug)
+#define W218X_DISP_DEBUG_OVERLAY_EARLY_LINE                             BIT(5)                   // Overlay starts one line above its window and ends with it; no effect with OVERLAY_ALL_LINES (ati-display-debug)
 #define W218X_DISP_DEBUG_OVERLAY_EARLY_LINE_SHIFT                       5
 #define W218X_DISP_DEBUG_UNK6                                           MAKE_64BIT_MASK(6, 2)    // No effect on graphics and overlay (ati-display-debug)
 #define W218X_DISP_DEBUG_UNK6_SHIFT                                     6
@@ -3215,7 +3302,7 @@
 #define W218X_DISP_DEBUG_DISP_RESV                                      MAKE_64BIT_MASK(19, 13)  // Marvin map; reads 0 after writes on the W2182
 #define W218X_DISP_DEBUG_DISP_RESV_SHIFT                                19
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0x0000FFFF */
+/* Function unknown. No effect on the panel pads, the panel picture and the GPIO signals. Reads 0x00000000 after power-up, writable bits 0x0000FFFF */
 #define W218X_MMREG_608                                                 0x0608
 
 /* Overlay 1 control (AHI ASIC_REG_OV1_VIDEO_CNTL) */
@@ -3246,7 +3333,7 @@
 #define W218X_OV1_VIDEO_CNTL_FORMAT_NV21                                0x330
 #define W218X_OV1_VIDEO_CNTL_UNK10                                      MAKE_64BIT_MASK(10, 2)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_OV1_VIDEO_CNTL_UNK10_SHIFT                                10
-#define W218X_OV1_VIDEO_CNTL_LINE_WORDS                                 MAKE_64BIT_MASK(12, 10)  // Line length in 32-bit words
+#define W218X_OV1_VIDEO_CNTL_LINE_WORDS                                 MAKE_64BIT_MASK(12, 10)  // Line length in 32-bit words. With SCALE_EN every output line adds this many words of its memory line to one stream, and the scaler takes a fixed number of pixels for a line: the last position + 2, rounded up to 8 for YUV and to 4 for the other formats; a word gives 4 pixels of the formats up to 8 bits, the 4-bit one takes them from its low half (ati-overlay-scale)
 #define W218X_OV1_VIDEO_CNTL_LINE_WORDS_SHIFT                           12
 #define W218X_OV1_VIDEO_CNTL_UNK22                                      MAKE_64BIT_MASK(22, 2)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_OV1_VIDEO_CNTL_UNK22_SHIFT                                22
@@ -3310,7 +3397,7 @@
 #define W218X_OV1_V_PITCH_UNK12                                         MAKE_64BIT_MASK(12, 20)  // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_OV1_V_PITCH_UNK12_SHIFT                                   12
 
-/* Overlay 1 buffer 0 Y plane address */
+/* Overlay 1 buffer 0 Y plane address; a write inside a frame takes effect with the next frame (ati-latch) */
 #define W218X_OV1_BUF0_Y_PNTR                                           0x0628
 #define W218X_OV1_BUF0_Y_PNTR_UNK0                                      MAKE_64BIT_MASK(0, 2)    // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_OV1_BUF0_Y_PNTR_UNK0_SHIFT                                0
@@ -3391,7 +3478,7 @@
 #define W218X_OV1_BUF2_V_PNTR_UNK24                                     MAKE_64BIT_MASK(24, 8)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_OV1_BUF2_V_PNTR_UNK24_SHIFT                               24
 
-/* Overlay 1 buffer without OV1_BUF_SOURCE.HARDWARE_SELECT */
+/* Overlay 1 buffer without OV1_BUF_SOURCE.HARDWARE_SELECT; a write inside a frame takes effect with the next frame (ati-latch) */
 #define W218X_OV1_BUF_SELECT                                            0x064C
 #define W218X_OV1_BUF_SELECT_BUF                                        MAKE_64BIT_MASK(0, 2)    // Buffer number
 #define W218X_OV1_BUF_SELECT_BUF_SHIFT                                  0
@@ -3400,13 +3487,13 @@
 
 /* Overlay 1 register double buffering */
 #define W218X_OV1_DB_BUF_CNTL                                           0x0650
-#define W218X_OV1_DB_BUF_CNTL_EN_DB_BUF                                 BIT(0)                   // Latch the overlay registers at the next frame; without it a request stays pending (ati-display)
+#define W218X_OV1_DB_BUF_CNTL_EN_DB_BUF                                 BIT(0)                   // Latch the overlay registers at the next frame; without it a request stays pending until a write sets the bit, with any groups (ati-display, ati-latch)
 #define W218X_OV1_DB_BUF_CNTL_EN_DB_BUF_SHIFT                           0
 #define W218X_OV1_DB_BUF_CNTL_UPDATE_DB_BUF_DONE                        BIT(1)                   // Latched overlay registers wait for the next frame
 #define W218X_OV1_DB_BUF_CNTL_UPDATE_DB_BUF_DONE_SHIFT                  1
 #define W218X_OV1_DB_BUF_CNTL_UNK2                                      MAKE_64BIT_MASK(2, 2)    // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_OV1_DB_BUF_CNTL_UNK2_SHIFT                                2
-#define W218X_OV1_DB_BUF_CNTL_DB_BUF_CNTL                               MAKE_64BIT_MASK(4, 10)   // Register groups that wait for a request; a group whose bit is 0 applies at once (ati-latch)
+#define W218X_OV1_DB_BUF_CNTL_DB_BUF_CNTL                               MAKE_64BIT_MASK(4, 10)   // Register groups that wait for a request; a group whose bit is 0 applies at once, also inside a frame, except for the buffer addresses (ati-latch)
 #define W218X_OV1_DB_BUF_CNTL_DB_BUF_CNTL_SHIFT                         4
 #define W218X_OV1_DB_BUF_CNTL_DB_BUF_CNTL_CNTL                          0x10
 #define W218X_OV1_DB_BUF_CNTL_DB_BUF_CNTL_WINDOW                        0x20
@@ -3423,7 +3510,7 @@
 
 /* Overlay 1 buffer selection (ati_overlay_configure) */
 #define W218X_OV1_BUF_SOURCE                                            0x0654
-#define W218X_OV1_BUF_SOURCE_HARDWARE_SELECT                            BIT(0)                   // Show the buffer that the RTDMA channel of SOURCE filled last instead of OV1_BUF_SELECT; the overlay takes a new number only when the parity of the channel image count differs from the one it took last; the buffer 3 shows as 0 (ati-overlay-buffers)
+#define W218X_OV1_BUF_SOURCE_HARDWARE_SELECT                            BIT(0)                   // Show the buffer that the RTDMA channel of SOURCE filled last instead of OV1_BUF_SELECT; the overlay takes a new number only when the parity of the channel image count differs from the one it took last; the buffer 3 shows as 0; an image dropped by SKIP_BUSY counts but keeps the number (ati-overlay-buffers)
 #define W218X_OV1_BUF_SOURCE_HARDWARE_SELECT_SHIFT                      0
 #define W218X_OV1_BUF_SOURCE_UNK1                                       BIT(1)                   // Writable, reset 0; no effect on the picture
 #define W218X_OV1_BUF_SOURCE_UNK1_SHIFT                                 1
@@ -3494,7 +3581,7 @@
 #define W218X_OV1_SRC_HEIGHT_UNK12                                      MAKE_64BIT_MASK(12, 20)  // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_OV1_SRC_HEIGHT_UNK12_SHIFT                                12
 
-/* Overlay 1 blending with the graphics (ati-overlay-key) */
+/* Overlay 1 blending with the graphics on 8 bits per channel; the formats with fewer bits have the two low bits set (ati-overlay-key) */
 #define W218X_OV1_BLEND_CNTL                                            0x0670
 #define W218X_OV1_BLEND_CNTL_BLEND_EN                                   BIT(0)                   // Blend the overlay with the graphics
 #define W218X_OV1_BLEND_CNTL_BLEND_EN_SHIFT                             0
@@ -3517,14 +3604,14 @@
 
 /* Graphics colour key: with GRAPHIC_KEY_EN overlay 1 shows where the graphics pixel matches */
 #define W218X_OV1_GRAPHIC_KEY                                           0x0674
-#define W218X_OV1_GRAPHIC_KEY_VALUE                                     MAKE_64BIT_MASK(0, 16)   // RGB565 pixel
+#define W218X_OV1_GRAPHIC_KEY_VALUE                                     MAKE_64BIT_MASK(0, 16)   // Pixel value as it is in memory, for every graphic format; the 4 and 8-bit formats have zeros above it (ati-overlay-key)
 #define W218X_OV1_GRAPHIC_KEY_VALUE_SHIFT                               0
 #define W218X_OV1_GRAPHIC_KEY_MASK                                      MAKE_64BIT_MASK(16, 16)  // Compared pixel bits
 #define W218X_OV1_GRAPHIC_KEY_MASK_SHIFT                                16
 
 /* Second graphics colour key, enabled by VIDEO_KEY_EN: blend only where it matches */
 #define W218X_OV1_VIDEO_KEY                                             0x0678
-#define W218X_OV1_VIDEO_KEY_VALUE                                       MAKE_64BIT_MASK(0, 16)   // Pixel value
+#define W218X_OV1_VIDEO_KEY_VALUE                                       MAKE_64BIT_MASK(0, 16)   // Pixel value as it is in memory, see OV1_GRAPHIC_KEY
 #define W218X_OV1_VIDEO_KEY_VALUE_SHIFT                                 0
 #define W218X_OV1_VIDEO_KEY_MASK                                        MAKE_64BIT_MASK(16, 16)  // Compared pixel bits
 #define W218X_OV1_VIDEO_KEY_MASK_SHIFT                                  16
@@ -3536,10 +3623,10 @@
 #define W218X_MMREG_67C_UNK1                                            MAKE_64BIT_MASK(1, 31)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_MMREG_67C_UNK1_SHIFT                                      1
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0x000001FF */
+/* Function unknown. No effect on the panel pads, the panel picture and the GPIO signals. Reads 0x00000000 after power-up, writable bits 0x000001FF */
 #define W218X_MMREG_750                                                 0x0750
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0x000001FF */
+/* Function unknown. No effect on the panel pads, the panel picture and the GPIO signals. Reads 0x00000000 after power-up, writable bits 0x000001FF */
 #define W218X_MMREG_754                                                 0x0754
 
 /* CLI command and data bytes */
@@ -3809,14 +3896,14 @@
 
 /* Command bytes sent before each TFT-CLI frame (property 0x40019); CPU transfers go without them */
 #define W218X_CLI_CMD_PREFIX                                            0x079C
-#define W218X_CLI_CMD_PREFIX_COUNT                                      MAKE_64BIT_MASK(0, 18)   // Prefix byte count; twice the item count in 16-bit mode
+#define W218X_CLI_CMD_PREFIX_COUNT                                      MAKE_64BIT_MASK(0, 18)   // Prefix byte count; above 8 the bytes repeat; an odd count on 16 lines repeats the prefix without end (ati-frame-prefix)
 #define W218X_CLI_CMD_PREFIX_COUNT_SHIFT                                0
 #define W218X_CLI_CMD_PREFIX_UNK18                                      MAKE_64BIT_MASK(18, 13)  // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_CLI_CMD_PREFIX_UNK18_SHIFT                                18
 #define W218X_CLI_CMD_PREFIX_ENABLE                                     BIT(31)                  // Set by the firmware together with a non-zero COUNT; COUNT alone sends the prefix (ati-frame-prefix)
 #define W218X_CLI_CMD_PREFIX_ENABLE_SHIFT                               31
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0x8003FFFF */
+/* Function unknown. No effect on the panel pads, the panel picture and the GPIO signals. Reads 0x00000000 after power-up, writable bits 0x8003FFFF */
 #define W218X_MMREG_7A0                                                 0x07A0
 
 /* TFT-CLI port configuration (firmware asictftcliv2.cpp); the firmware writes it with CLI register access enabled, but writes take effect without it (ati-cli) */
@@ -3848,7 +3935,7 @@
 #define W218X_TFT_CLI_PORT_CNTL                                         0x07A8
 #define W218X_TFT_CLI_PORT_CNTL_LCD_TYPE                                MAKE_64BIT_MASK(0, 2)    // OEM tftCliLCDType. 1 and 2 put the six bits of an RGB666 channel into the high bits of the byte (ati-tft-cli-waveform)
 #define W218X_TFT_CLI_PORT_CNTL_LCD_TYPE_SHIFT                          0
-#define W218X_TFT_CLI_PORT_CNTL_LCD_BUS_WIDTH                           MAKE_64BIT_MASK(2, 2)    // Bit 3 = 1; bit 2 = OEM tftCliDataBusWidth != 1. 0 and 1 give an 8-bit panel no byte (ati-tft-cli)
+#define W218X_TFT_CLI_PORT_CNTL_LCD_BUS_WIDTH                           MAKE_64BIT_MASK(2, 2)    // Bit 3 = 1; bit 2 = OEM tftCliDataBusWidth != 1. 0 and 1 give no strobe with data (ati-tft-cli)
 #define W218X_TFT_CLI_PORT_CNTL_LCD_BUS_WIDTH_SHIFT                     2
 #define W218X_TFT_CLI_PORT_CNTL_LCD_BUS_WIDTH_8BIT                      0x8
 #define W218X_TFT_CLI_PORT_CNTL_LCD_BUS_WIDTH_16BIT                     0xC
@@ -3941,7 +4028,7 @@
 #define W218X_CLI_CMD_PREFIX_TYPE_UNK0_SHIFT                            0
 #define W218X_CLI_CMD_PREFIX_TYPE_UNK2                                  MAKE_64BIT_MASK(2, 2)    // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_CLI_CMD_PREFIX_TYPE_UNK2_SHIFT                            2
-#define W218X_CLI_CMD_PREFIX_TYPE_DATA_ITEM                             MAKE_64BIT_MASK(4, 8)    // Item is data (AhiCliCommandData): one bit per byte in 8-bit mode, two bits per halfword in 16-bit mode
+#define W218X_CLI_CMD_PREFIX_TYPE_DATA_ITEM                             MAKE_64BIT_MASK(4, 8)    // Item is data (AhiCliCommandData): one bit per byte in 8-bit mode, on 16 lines the bit of the first byte of a pair counts (ati-frame-prefix)
 #define W218X_CLI_CMD_PREFIX_TYPE_DATA_ITEM_SHIFT                       4
 #define W218X_CLI_CMD_PREFIX_TYPE_UNK12                                 MAKE_64BIT_MASK(12, 8)   // Writable, reset 0x0
 #define W218X_CLI_CMD_PREFIX_TYPE_UNK12_SHIFT                           12
@@ -4088,7 +4175,7 @@
 #define W218X_VIP_CAPTURE_CONF_DECIMATION_KEEP_1_OF_2                   0x60
 #define W218X_VIP_CAPTURE_CONF_DECIMATION_KEEP_6_OF_7                   0x80
 #define W218X_VIP_CAPTURE_CONF_DECIMATION_KEEP_8_OF_9                   0xA0
-#define W218X_VIP_CAPTURE_CONF_SHORTEN_ODD_LINES                        BIT(8)                   // Every second line has only luma with BUF_MODE 1 and 2 (the first one with V_DECIMATION KEEP_2_OF_3), repeats the last 4 luma bytes of the line before with 3, is whole with 0 (ati-vip-port, ati-vip-window)
+#define W218X_VIP_CAPTURE_CONF_SHORTEN_ODD_LINES                        BIT(8)                   // 4:2:0 output: every second line that the decimation keeps, counted from the start of the frame, has only luma with BUF_MODE 1 and 2, repeats the last 4 luma bytes of the line before with 3, is whole with 0 (ati-vip-port, ati-vip-window)
 #define W218X_VIP_CAPTURE_CONF_SHORTEN_ODD_LINES_SHIFT                  8
 #define W218X_VIP_CAPTURE_CONF_FRAME_DECIMATION                         MAKE_64BIT_MASK(9, 2)    // One frame of 1, 2, 3 or 6 arrives (ati-vip-window)
 #define W218X_VIP_CAPTURE_CONF_FRAME_DECIMATION_SHIFT                   9
@@ -4224,27 +4311,27 @@
 #define W218X_CAMERA_CNTL_UNK18                                         MAKE_64BIT_MASK(18, 14)  // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_CAMERA_CNTL_UNK18_SHIFT                                   18
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0x00000003 */
+/* Function unknown. No effect on the captured picture. Reads 0x00000000 after power-up, writable bits 0x00000003 */
 #define W218X_MMREG_840                                                 0x0840
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0xFFFFFFFF */
+/* Function unknown. No effect on the captured picture. Reads 0x00000000 after power-up, writable bits 0xFFFFFFFF */
 #define W218X_MMREG_844                                                 0x0844
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0xFFFFFFFF */
+/* Function unknown. No effect on the captured picture. Reads 0x00000000 after power-up, writable bits 0xFFFFFFFF */
 #define W218X_MMREG_848                                                 0x0848
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0xFF0F03FF */
+/* Function unknown. No effect on the captured picture. Reads 0x00000000 after power-up, writable bits 0xFF0F03FF */
 #define W218X_MMREG_84C                                                 0x084C
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0x07FFFFFF */
+/* Function unknown. No effect on the captured picture. Reads 0x00000000 after power-up, writable bits 0x07FFFFFF */
 #define W218X_MMREG_850                                                 0x0850
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0x00FFFFFF */
+/* Function unknown. No effect on the captured picture. Reads 0x00000000 after power-up, writable bits 0x00FFFFFF */
 #define W218X_MMREG_854                                                 0x0854
 
 /* Camera flash start; reads 0 (ati-flash) */
 #define W218X_FLASH_START                                               0x0858
-#define W218X_FLASH_START_START                                         BIT(0)                   // Writing 1 starts the sequence; writing 0 does not stop it and cancels FLASH_CNTL.SINGLE, FLASH_CNTL.FLASH_RESET stops it
+#define W218X_FLASH_START_START                                         BIT(0)                   // A change from 0 to 1 applies FLASH_CNTL.SINGLE and makes a one-frame capture wait for the pulse; with 0 the enabled outputs flash every 2 frames of a capture; FLASH_CNTL.FLASH_RESET stops the sequence
 #define W218X_FLASH_START_START_SHIFT                                   0
 
 /* Camera flash controller (W2294 TRM section 3 flash control: VSYNC or FLASH_IN trigger, preflash and mainflash delays, pulse counts, frames to capture; FLASH_OUT on GPIO17, GPIO18 or GPIO3); OEM flashGpioPin, flashPinPolarity */
@@ -4313,19 +4400,46 @@
 #define W218X_FLASH_PULSE_COUNT_FLASH_PULSES                            MAKE_64BIT_MASK(8, 8)    // 0 gives no main flash; the firmware writes 1
 #define W218X_FLASH_PULSE_COUNT_FLASH_PULSES_SHIFT                      8
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0x80FF3F13 */
+/* Control of a 16-word table in the camera port; no field fills the table during a capture (ati-vip-window) */
 #define W218X_MMREG_878                                                 0x0878
+#define W218X_MMREG_878_UNK0                                            MAKE_64BIT_MASK(0, 2)    // Writable
+#define W218X_MMREG_878_UNK0_SHIFT                                      0
+#define W218X_MMREG_878_UNK2                                            MAKE_64BIT_MASK(2, 2)    // Reads 0 after writing ones or zeros
+#define W218X_MMREG_878_UNK2_SHIFT                                      2
+#define W218X_MMREG_878_INDEX_RESET                                     BIT(4)                   // A change from 0 to 1 clears MMREG_888.INDEX
+#define W218X_MMREG_878_INDEX_RESET_SHIFT                               4
+#define W218X_MMREG_878_UNK5                                            MAKE_64BIT_MASK(5, 3)    // Reads 0 after writing ones or zeros
+#define W218X_MMREG_878_UNK5_SHIFT                                      5
+#define W218X_MMREG_878_UNK8                                            MAKE_64BIT_MASK(8, 6)    // Writable
+#define W218X_MMREG_878_UNK8_SHIFT                                      8
+#define W218X_MMREG_878_UNK14                                           MAKE_64BIT_MASK(14, 2)   // Reads 0 after writing ones or zeros
+#define W218X_MMREG_878_UNK14_SHIFT                                     14
+#define W218X_MMREG_878_UNK16                                           MAKE_64BIT_MASK(16, 8)   // Writable
+#define W218X_MMREG_878_UNK16_SHIFT                                     16
+#define W218X_MMREG_878_UNK24                                           MAKE_64BIT_MASK(24, 7)   // Reads 0 after writing ones or zeros
+#define W218X_MMREG_878_UNK24_SHIFT                                     24
+#define W218X_MMREG_878_UNK31                                           BIT(31)                  // Writable
+#define W218X_MMREG_878_UNK31_SHIFT                                     31
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0x07FF07FF */
+/* Function unknown. No effect on the captured picture. Reads 0x00000000 after power-up, writable bits 0x07FF07FF */
 #define W218X_MMREG_87C                                                 0x087C
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0x07FF07FF */
+/* Function unknown. No effect on the captured picture. Reads 0x00000000 after power-up, writable bits 0x07FF07FF */
 #define W218X_MMREG_880                                                 0x0880
 
-/* Function unknown. Read only or locked, reads 0x01000000 after power-up */
-#define W218X_MMREG_888                                                 0x0888
+/* Data port of the table of MMREG_878; every read moves MMREG_888.INDEX on (ati-vip-window) */
+#define W218X_MMREG_884                                                 0x0884
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0x0FFFFFFF */
+/* Position of the table of MMREG_878, read only */
+#define W218X_MMREG_888                                                 0x0888
+#define W218X_MMREG_888_UNK0                                            MAKE_64BIT_MASK(0, 24)   // Reads 0
+#define W218X_MMREG_888_UNK0_SHIFT                                      0
+#define W218X_MMREG_888_INDEX                                           MAKE_64BIT_MASK(24, 4)   // Next word that MMREG_884 reads; a read moves it on and it wraps at 16
+#define W218X_MMREG_888_INDEX_SHIFT                                     24
+#define W218X_MMREG_888_UNK28                                           MAKE_64BIT_MASK(28, 4)   // Reads 0
+#define W218X_MMREG_888_UNK28_SHIFT                                     28
+
+/* Function unknown. No effect on the captured picture. Reads 0x00000000 after power-up, writable bits 0x0FFFFFFF */
 #define W218X_MMREG_88C                                                 0x088C
 
 /* Function unknown. Reads 0x00000000 after power-up, writable bits 0x0000FFFF */
@@ -4481,10 +4595,23 @@
 #define W218X_VCOD_PWR_CNTL_ENABLE1                                     BIT(24)                  // Reads 0; the media DSPs start and run alike with 0 and 1
 #define W218X_VCOD_PWR_CNTL_ENABLE1_SHIFT                               24
 
-/* No register of its own: reads return JM_CONTROL (ati-host reset table) */
-#define W218X_MMREG_C00                                                 0x0C00
-#define W218X_MMREG_C00_JM_CONTROL                                      MAKE_64BIT_MASK(0, 32)   // Reads JM_CONTROL
-#define W218X_MMREG_C00_JM_CONTROL_SHIFT                                0
+/* Zero runs of the next four coefficients; reads return JM_CONTROL (ati-motion-compensation) */
+#define W218X_IDCT_RUNS                                                 0x0C00
+#define W218X_IDCT_RUNS_RUNS_3                                          MAKE_64BIT_MASK(0, 8)    // Zero coefficients before level 3; 0xFF ends the block
+#define W218X_IDCT_RUNS_RUNS_3_SHIFT                                    0
+#define W218X_IDCT_RUNS_RUNS_2                                          MAKE_64BIT_MASK(8, 8)    // Zero coefficients before level 2; 0xFF ends the block
+#define W218X_IDCT_RUNS_RUNS_2_SHIFT                                    8
+#define W218X_IDCT_RUNS_RUNS_1                                          MAKE_64BIT_MASK(16, 8)   // Zero coefficients before level 1; 0xFF ends the block
+#define W218X_IDCT_RUNS_RUNS_1_SHIFT                                    16
+#define W218X_IDCT_RUNS_RUNS_0                                          MAKE_64BIT_MASK(24, 8)   // Zero coefficients before level 0; 0xFF ends the block, no levels follow when all four end it
+#define W218X_IDCT_RUNS_RUNS_0_SHIFT                                    24
+
+/* Levels of the last runs, two writes: levels 0 and 1, then 2 and 3 (ati-motion-compensation) */
+#define W218X_IDCT_LEVELS                                               0x0C04
+#define W218X_IDCT_LEVELS_LEVEL_HI                                      MAKE_64BIT_MASK(0, 16)   // Signed level 1 or 3
+#define W218X_IDCT_LEVELS_LEVEL_HI_SHIFT                                0
+#define W218X_IDCT_LEVELS_LEVEL_LO                                      MAKE_64BIT_MASK(16, 16)  // Signed level 0 or 2
+#define W218X_IDCT_LEVELS_LEVEL_LO_SHIFT                                16
 
 /* No register of its own: reads return JM_CONTROL (ati-host reset table) */
 #define W218X_MMREG_C08                                                 0x0C08
@@ -4593,7 +4720,7 @@
 #define W218X_DZ_CNTL_UNK9                                              MAKE_64BIT_MASK(9, 23)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_DZ_CNTL_UNK9_SHIFT                                        9
 
-/* Function unknown; the firmware writes 0x2A15 to bits 13:8 and 5:0 when it opens the JPEG codec; no effect on preview, encoder and coefficients (ati-image-path-control) */
+/* Function unknown; the firmware writes 0x2A15 to bits 13:8 and 5:0 when it opens the JPEG codec; no effect on preview, encoder, coefficients and IDCT */
 #define W218X_MMREG_C2C                                                 0x0C2C
 #define W218X_MMREG_C2C_UNK0                                            MAKE_64BIT_MASK(0, 6)    // From JPEG property 0x40000C02, default 0x15
 #define W218X_MMREG_C2C_UNK0_SHIFT                                      0
@@ -4604,32 +4731,62 @@
 #define W218X_MMREG_C2C_UNK14                                           MAKE_64BIT_MASK(14, 18)  // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_MMREG_C2C_UNK14_SHIFT                                     14
 
-/* Function unknown. Reads 0x00000000 after power-up, writable bits 0xFFFFFFFF; no effect on preview, encoder and coefficients (ati-image-path-control) */
+/* Function unknown. Reads 0x00000000 after power-up, writable bits 0xFFFFFFFF; no effect on preview, encoder, coefficients and IDCT */
 #define W218X_MMREG_C30                                                 0x0C30
 
-/* Function unknown. No effect on preview, encoder and coefficients (ati-image-path-control) */
-#define W218X_MMREG_C38                                                 0x0C38
-#define W218X_MMREG_C38_UNK0                                            MAKE_64BIT_MASK(0, 24)   // Reads 0 after writing ones or zeros (read only, write only or locked)
-#define W218X_MMREG_C38_UNK0_SHIFT                                      0
-#define W218X_MMREG_C38_UNK24                                           MAKE_64BIT_MASK(24, 3)   // Writable, reset 0
-#define W218X_MMREG_C38_UNK24_SHIFT                                     24
-#define W218X_MMREG_C38_UNK27                                           BIT(27)                  // Reads 0 after writing ones or zeros (read only, write only or locked)
-#define W218X_MMREG_C38_UNK27_SHIFT                                     27
-#define W218X_MMREG_C38_UNK28                                           MAKE_64BIT_MASK(28, 4)   // Writable, reset 0
-#define W218X_MMREG_C38_UNK28_SHIFT                                     28
+/* Performance counter of the IDCT */
+#define W218X_IDCT_PERF                                                 0x0C38
+#define W218X_IDCT_PERF_COUNT                                           MAKE_64BIT_MASK(0, 21)   // Counts with COUNT_EN; stays 0 with the types 3 to 7 (ati-motion-compensation)
+#define W218X_IDCT_PERF_COUNT_SHIFT                                     0
+#define W218X_IDCT_PERF_UNK21                                           MAKE_64BIT_MASK(21, 3)   // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_IDCT_PERF_UNK21_SHIFT                                     21
+#define W218X_IDCT_PERF_COUNT_TYPE                                      MAKE_64BIT_MASK(24, 3)   // 0 and 2: every clock, 1: clocks in which the IDCT works on a block or holds one that waits for the 2D engine (ati-motion-compensation)
+#define W218X_IDCT_PERF_COUNT_TYPE_SHIFT                                24
+#define W218X_IDCT_PERF_COUNT_RESET                                     BIT(27)                  // Clears COUNT
+#define W218X_IDCT_PERF_COUNT_RESET_SHIFT                               27
+#define W218X_IDCT_PERF_COUNT_EN                                        BIT(28)                  // Run the counter
+#define W218X_IDCT_PERF_COUNT_EN_SHIFT                                  28
+#define W218X_IDCT_PERF_TRANS                                           BIT(29)                  // Marvin map; no effect on preview, encoder, coefficients and IDCT
+#define W218X_IDCT_PERF_TRANS_SHIFT                                     29
+#define W218X_IDCT_PERF_DPMEM                                           BIT(30)                  // Marvin map; no effect on preview, encoder, coefficients and IDCT
+#define W218X_IDCT_PERF_DPMEM_SHIFT                                     30
+#define W218X_IDCT_PERF_BLMIN                                           BIT(31)                  // Blocks with few coefficients take fewer clocks: 25 with the DC level alone instead of 142; the pixels stay the same (ati-motion-compensation)
+#define W218X_IDCT_PERF_BLMIN_SHIFT                                     31
 
-/* Test control of the encoder */
-#define W218X_MMREG_C3C                                                 0x0C3C
-#define W218X_MMREG_C3C_UNK0                                            MAKE_64BIT_MASK(0, 7)    // Reads 0 after writing ones or zeros (read only, write only or locked)
-#define W218X_MMREG_C3C_UNK0_SHIFT                                      0
-#define W218X_MMREG_C3C_DCT_BYPASS                                      BIT(7)                   // 1: the quantizer gets the pixels in place of the DCT coefficients, in every encoder mode; the preview does not change (ati-image-path-control)
-#define W218X_MMREG_C3C_DCT_BYPASS_SHIFT                                7
-#define W218X_MMREG_C3C_UNK8                                            BIT(8)                   // Reads 0 after writing ones or zeros (read only, write only or locked)
-#define W218X_MMREG_C3C_UNK8_SHIFT                                      8
-#define W218X_MMREG_C3C_UNK9                                            BIT(9)                   // Writable, no effect on preview, encoder and coefficients (ati-image-path-control)
-#define W218X_MMREG_C3C_UNK9_SHIFT                                      9
-#define W218X_MMREG_C3C_UNK10                                           MAKE_64BIT_MASK(10, 22)  // Reads 0 after writing ones or zeros (read only, write only or locked)
-#define W218X_MMREG_C3C_UNK10_SHIFT                                     10
+/* Control of the IDCT; only bits 7 and 9 read back (ati-motion-compensation) */
+#define W218X_IDCT_CONTROL                                              0x0C3C
+#define W218X_IDCT_CONTROL_LUMA_RD_FORMAT                               MAKE_64BIT_MASK(0, 2)    // Line order of the four luma blocks
+#define W218X_IDCT_CONTROL_LUMA_RD_FORMAT_SHIFT                         0
+#define W218X_IDCT_CONTROL_LUMA_RD_FORMAT_FRAME                         0x0
+#define W218X_IDCT_CONTROL_LUMA_RD_FORMAT_SPLIT_FIELDS                  0x1
+#define W218X_IDCT_CONTROL_LUMA_RD_FORMAT_JOIN_FIELDS                   0x2
+#define W218X_IDCT_CONTROL_CHROMA_RD_FORMAT                             MAKE_64BIT_MASK(2, 2)    // Bit 0 puts the even lines of a chroma block before the odd ones, bit 1 has no effect
+#define W218X_IDCT_CONTROL_CHROMA_RD_FORMAT_SHIFT                       2
+#define W218X_IDCT_CONTROL_SCAN_PATTERN                                 BIT(4)                   // Order of the coefficients: 0 zigzag, 1 alternate vertical scan; with ALT_SCAN_HORIZONTAL the transposed zigzag
+#define W218X_IDCT_CONTROL_SCAN_PATTERN_SHIFT                           4
+#define W218X_IDCT_CONTROL_INTRA                                        BIT(5)                   // Add 128 to the result of IDCT_ONLY_IFRAME
+#define W218X_IDCT_CONTROL_INTRA_SHIFT                                  5
+#define W218X_IDCT_CONTROL_UNK6                                         BIT(6)                   // No effect
+#define W218X_IDCT_CONTROL_UNK6_SHIFT                                   6
+#define W218X_IDCT_CONTROL_DCT_BYPASS                                   BIT(7)                   // 1: the quantizer gets the pixels in place of the DCT coefficients, in every encoder mode; the preview does not change (ati-image-path-control); the IDCT gives the low bytes of the levels column by column
+#define W218X_IDCT_CONTROL_DCT_BYPASS_SHIFT                             7
+#define W218X_IDCT_CONTROL_SW_RESET                                     BIT(8)                   // Marvin map; no effect on the blocks written after it
+#define W218X_IDCT_CONTROL_SW_RESET_SHIFT                               8
+#define W218X_IDCT_CONTROL_CONSTREQ                                     BIT(9)                   // Every block is 0; no effect on preview, encoder and coefficients (ati-image-path-control)
+#define W218X_IDCT_CONTROL_CONSTREQ_SHIFT                               9
+#define W218X_IDCT_CONTROL_UNK10                                        BIT(10)                  // No effect
+#define W218X_IDCT_CONTROL_UNK10_SHIFT                                  10
+#define W218X_IDCT_CONTROL_ALT_SCAN                                     MAKE_64BIT_MASK(11, 2)   // Order of the coefficients in place of SCAN_PATTERN; 3 is the same as 1
+#define W218X_IDCT_CONTROL_ALT_SCAN_SHIFT                               11
+#define W218X_IDCT_CONTROL_ALT_SCAN_NONE                                0x0
+#define W218X_IDCT_CONTROL_ALT_SCAN_HORIZONTAL                          0x800
+#define W218X_IDCT_CONTROL_ALT_SCAN_COLUMNS                             0x1000
+#define W218X_IDCT_CONTROL_OUTPUT_MODE                                  MAKE_64BIT_MASK(13, 2)   // Marvin map; no effect on IDCT_ONLY_IFRAME
+#define W218X_IDCT_CONTROL_OUTPUT_MODE_SHIFT                            13
+#define W218X_IDCT_CONTROL_INTRA_BIAS_DIS                               BIT(15)                  // Marvin map; no effect without INTRA
+#define W218X_IDCT_CONTROL_INTRA_BIAS_DIS_SHIFT                         15
+#define W218X_IDCT_CONTROL_UNK16                                        MAKE_64BIT_MASK(16, 16)  // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_IDCT_CONTROL_UNK16_SHIFT                                  16
 
 /* No register of its own: reads return JM_CONTROL (ati-host reset table) */
 #define W218X_MMREG_C40                                                 0x0C40
@@ -4684,7 +4841,7 @@
 
 /* I2C transfer lengths */
 #define W218X_I2C_CNTL_1                                                0x0F0C
-#define W218X_I2C_CNTL_1_I2C_DATA_COUNT                                 MAKE_64BIT_MASK(0, 5)    // Data bytes, 1 to 15; 0 never ends, 16 to 18 work as 15
+#define W218X_I2C_CNTL_1_I2C_DATA_COUNT                                 MAKE_64BIT_MASK(0, 5)    // Data bytes, 1 to 15; 16 to 30 work as 15, 0 ends at once and 31 after the full time, both without a status bit (ati-i2c-limits)
 #define W218X_I2C_CNTL_1_I2C_DATA_COUNT_SHIFT                           0
 #define W218X_I2C_CNTL_1_UNK5                                           MAKE_64BIT_MASK(5, 3)    // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_I2C_CNTL_1_UNK5_SHIFT                                     5
@@ -4954,7 +5111,7 @@
 #define W218X_DSP0_PMB_ACCESS_DELAY_UNK30                               MAKE_64BIT_MASK(30, 2)   // Reads 0 after host writes of ones or zeros
 #define W218X_DSP0_PMB_ACCESS_DELAY_UNK30_SHIFT                         30
 
-/* A read returns the state and takes the semaphore; a write with bit 0 = 0 releases it */
+/* A read returns the state and takes the semaphore; a write with bit 0 of the value = 0 releases it, in any byte or halfword lane (ati-dsp-memory) */
 #define W218X_DSP0_SEMAPHORE(n)                                         (0x1080 + ((n) * 0x4))
 #define W218X_DSP0_SEMAPHORE_LOCKED                                     BIT(0)                   // The semaphore was already taken
 #define W218X_DSP0_SEMAPHORE_LOCKED_SHIFT                               0
@@ -5015,7 +5172,7 @@
 #define W218X_DSP0_DEBUG_UNK34_UNK0_SHIFT                               0
 #define W218X_DSP0_DEBUG_UNK34_UNK2                                     MAKE_64BIT_MASK(2, 6)    // Reads 0 after host writes of ones or zeros
 #define W218X_DSP0_DEBUG_UNK34_UNK2_SHIFT                               2
-#define W218X_DSP0_DEBUG_UNK34_READ_COUNT                               MAKE_64BIT_MASK(8, 3)    // Increments on every host read of this word, wrapping after 7
+#define W218X_DSP0_DEBUG_UNK34_READ_COUNT                               MAKE_64BIT_MASK(8, 3)    // Counts the reads of this word by the host and the DSP, wraps after 7 (ati-dsp-debug-registers)
 #define W218X_DSP0_DEBUG_UNK34_READ_COUNT_SHIFT                         8
 #define W218X_DSP0_DEBUG_UNK34_UNK11                                    BIT(11)                  // Reads 0 after host writes of ones or zeros
 #define W218X_DSP0_DEBUG_UNK34_UNK11_SHIFT                              11
@@ -5276,7 +5433,7 @@
 #define W218X_DSP1_PMB_ACCESS_DELAY_UNK30                               MAKE_64BIT_MASK(30, 2)   // Reads 0 after host writes of ones or zeros
 #define W218X_DSP1_PMB_ACCESS_DELAY_UNK30_SHIFT                         30
 
-/* A read returns the state and takes the semaphore; a write with bit 0 = 0 releases it */
+/* A read returns the state and takes the semaphore; a write with bit 0 of the value = 0 releases it, in any byte or halfword lane (ati-dsp-memory) */
 #define W218X_DSP1_SEMAPHORE(n)                                         (0x1280 + ((n) * 0x4))
 #define W218X_DSP1_SEMAPHORE_LOCKED                                     BIT(0)                   // The semaphore was already taken
 #define W218X_DSP1_SEMAPHORE_LOCKED_SHIFT                               0
@@ -5337,7 +5494,7 @@
 #define W218X_DSP1_DEBUG_UNK34_UNK0_SHIFT                               0
 #define W218X_DSP1_DEBUG_UNK34_UNK2                                     MAKE_64BIT_MASK(2, 6)    // Reads 0 after host writes of ones or zeros
 #define W218X_DSP1_DEBUG_UNK34_UNK2_SHIFT                               2
-#define W218X_DSP1_DEBUG_UNK34_READ_COUNT                               MAKE_64BIT_MASK(8, 3)    // Increments on every host read of this word, wrapping after 7
+#define W218X_DSP1_DEBUG_UNK34_READ_COUNT                               MAKE_64BIT_MASK(8, 3)    // Counts the reads of this word by the host and the DSP, wraps after 7 (ati-dsp-debug-registers)
 #define W218X_DSP1_DEBUG_UNK34_READ_COUNT_SHIFT                         8
 #define W218X_DSP1_DEBUG_UNK34_UNK11                                    BIT(11)                  // Reads 0 after host writes of ones or zeros
 #define W218X_DSP1_DEBUG_UNK34_UNK11_SHIFT                              11
@@ -5381,16 +5538,16 @@
 #define W218X_RTDMA_VIP_BUF_FLIP_SHIFT                                  10
 #define W218X_RTDMA_VIP_BUF_UNK11                                       MAKE_64BIT_MASK(11, 2)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_RTDMA_VIP_BUF_UNK11_SHIFT                                 11
-#define W218X_RTDMA_VIP_BUF_SKIP_BUSY                                   BIT(13)                  // Fill only buffers that are free in BUF_STATUS.BUSY; with all four busy the frame is dropped (ati-vip)
+#define W218X_RTDMA_VIP_BUF_SKIP_BUSY                                   BIT(13)                  // Fill only buffers that are free in BUF_STATUS.BUSY; with all of them busy the frame is dropped (ati-vip, ati-image-path-camera)
 #define W218X_RTDMA_VIP_BUF_SKIP_BUSY_SHIFT                             13
-#define W218X_RTDMA_VIP_BUF_UNK14                                       BIT(14)                  // No effect on a capture
-#define W218X_RTDMA_VIP_BUF_UNK14_SHIFT                                 14
+#define W218X_RTDMA_VIP_BUF_DROP_BUSY                                   BIT(14)                  // With SKIP_BUSY: write over the last buffer while the others are busy and publish it with the first frame that finds a free one (ati-image-path-camera)
+#define W218X_RTDMA_VIP_BUF_DROP_BUSY_SHIFT                             14
 #define W218X_RTDMA_VIP_BUF_BUSY_INIT                                   MAKE_64BIT_MASK(15, 4)   // Buffers that become busy with the first filled one; the firmware marks buffers 2 and 3
 #define W218X_RTDMA_VIP_BUF_BUSY_INIT_SHIFT                             15
 #define W218X_RTDMA_VIP_BUF_UNK19                                       MAKE_64BIT_MASK(19, 13)  // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_RTDMA_VIP_BUF_UNK19_SHIFT                                 19
 
-/* Buffer 0 Y plane address */
+/* Buffer 0 Y plane address; the channel takes all plane addresses when a capture starts (ati-vip-window) */
 #define W218X_RTDMA_VIP_BUF0_Y_PNTR                                     0x130C
 #define W218X_RTDMA_VIP_BUF0_Y_PNTR_PNTR                                MAKE_64BIT_MASK(0, 24)   // Marvin map; partly writable on the W2182
 #define W218X_RTDMA_VIP_BUF0_Y_PNTR_PNTR_SHIFT                          0
@@ -5494,7 +5651,7 @@
 
 /* Block count minus 1 */
 #define W218X_RTDMA_VIP_BLOCK_SIZE                                      0x1344
-#define W218X_RTDMA_VIP_BLOCK_SIZE_BLOCK_HSIZE                          MAKE_64BIT_MASK(0, 12)   // Pixels per block minus 1; any even block gives a right image, an odd one loses data (ati-vip-port)
+#define W218X_RTDMA_VIP_BLOCK_SIZE_BLOCK_HSIZE                          MAKE_64BIT_MASK(0, 12)   // Pixels per block minus 1; a block takes whole dwords of the stream for every plane, other sizes than multiples of the stream block lose data (ati-vip-port, ati-vip-window)
 #define W218X_RTDMA_VIP_BLOCK_SIZE_BLOCK_HSIZE_SHIFT                    0
 #define W218X_RTDMA_VIP_BLOCK_SIZE_UNK12                                MAKE_64BIT_MASK(12, 4)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_RTDMA_VIP_BLOCK_SIZE_UNK12_SHIFT                          12
@@ -5926,7 +6083,7 @@
 #define W218X_RTDMA_VP_RD_STA_ACK_BUF2_STA_SHIFT                        3
 #define W218X_RTDMA_VP_RD_STA_ACK_BUF3_STA                              BIT(4)                   // Buffer 3 finished
 #define W218X_RTDMA_VP_RD_STA_ACK_BUF3_STA_SHIFT                        4
-#define W218X_RTDMA_VP_RD_STA_ACK_INT_BUF                               MAKE_64BIT_MASK(5, 2)    // Buffer finished last
+#define W218X_RTDMA_VP_RD_STA_ACK_INT_BUF                               MAKE_64BIT_MASK(5, 2)    // Buffer finished last; may already name the next one when a camera frame ends during the image
 #define W218X_RTDMA_VP_RD_STA_ACK_INT_BUF_SHIFT                         5
 #define W218X_RTDMA_VP_RD_STA_ACK_INT_TAG                               BIT(7)                   // Marvin map; reads 0 after writes on the W2182
 #define W218X_RTDMA_VP_RD_STA_ACK_INT_TAG_SHIFT                         7
@@ -5934,8 +6091,10 @@
 #define W218X_RTDMA_VP_RD_STA_ACK_IDLE_SHIFT                            8
 #define W218X_RTDMA_VP_RD_STA_ACK_BUF_DONE                              BIT(9)                   // Set with the first buffer finished after the channel left IDLE; the next buffers of a running capture do not set it again (ati-image-path-camera)
 #define W218X_RTDMA_VP_RD_STA_ACK_BUF_DONE_SHIFT                        9
-#define W218X_RTDMA_VP_RD_STA_ACK_UNK10                                 MAKE_64BIT_MASK(10, 22)  // Reads 0 after writing ones or zeros (read only, write only or locked)
-#define W218X_RTDMA_VP_RD_STA_ACK_UNK10_SHIFT                           10
+#define W218X_RTDMA_VP_RD_STA_ACK_QUEUE_OVERFLOW                        BIT(10)                  // A camera buffer was lost: channel 2 keeps the one it reads and three waiting ones (ati-image-path-camera)
+#define W218X_RTDMA_VP_RD_STA_ACK_QUEUE_OVERFLOW_SHIFT                  10
+#define W218X_RTDMA_VP_RD_STA_ACK_UNK11                                 MAKE_64BIT_MASK(11, 21)  // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_RTDMA_VP_RD_STA_ACK_UNK11_SHIFT                           11
 
 /* Selects the digital zoom for channels 1 and 2: the firmware (dz_v2.cpp) writes 0x56 with DZ_CNTL.ENABLE and 0 without it; every other pair stops or mixes up the data (ati-image-path-sizes) */
 #define W218X_DZ_CHANNEL_SELECT                                         0x13EC
@@ -5968,12 +6127,12 @@
 
 /* VIP channel buffer ownership */
 #define W218X_RTDMA_VIP_BUF_STATUS                                      0x13F8
-#define W218X_RTDMA_VIP_BUF_STATUS_BUSY                                 MAKE_64BIT_MASK(0, 4)    // Buffer n is filled and not released; writing 1 releases it, writing RTDMA_VIP_BUF clears all (ati-vip)
+#define W218X_RTDMA_VIP_BUF_STATUS_BUSY                                 MAKE_64BIT_MASK(0, 4)    // Buffer n is filled and not released; writing 1 releases it, writing RTDMA_VIP_BUF or SOFT_RESET_JPEG clears all, SOFT_RESET_VIP none (ati-vip, ati-image-path-camera)
 #define W218X_RTDMA_VIP_BUF_STATUS_BUSY_SHIFT                           0
 #define W218X_RTDMA_VIP_BUF_STATUS_UNK4                                 MAKE_64BIT_MASK(4, 4)    // Reads 0
 #define W218X_RTDMA_VIP_BUF_STATUS_UNK4_SHIFT                           4
-#define W218X_RTDMA_VIP_BUF_STATUS_UNK8                                 MAKE_64BIT_MASK(8, 4)    // Buffers filled at least once; releasing them does not clear the bits
-#define W218X_RTDMA_VIP_BUF_STATUS_UNK8_SHIFT                           8
+#define W218X_RTDMA_VIP_BUF_STATUS_UNREAD                               MAKE_64BIT_MASK(8, 4)    // Buffer n is filled and channel 2 has not finished reading it; releasing it does not clear the bit (ati-image-path-camera)
+#define W218X_RTDMA_VIP_BUF_STATUS_UNREAD_SHIFT                         8
 #define W218X_RTDMA_VIP_BUF_STATUS_UNK12                                MAKE_64BIT_MASK(12, 20)  // Reads 0
 #define W218X_RTDMA_VIP_BUF_STATUS_UNK12_SHIFT                          12
 
@@ -6027,7 +6186,7 @@
 #define W218X_AUDIO_STATUS_UNK3_SHIFT                                   3
 #define W218X_AUDIO_STATUS_TX_DONE                                      BIT(4)                   // A transmit buffer ended
 #define W218X_AUDIO_STATUS_TX_DONE_SHIFT                                4
-#define W218X_AUDIO_STATUS_TX_UNDERRUN                                  BIT(5)                   // The transmit port had no word to send
+#define W218X_AUDIO_STATUS_TX_UNDERRUN                                  BIT(5)                   // The last buffer ended without a next one; not set for a port that never had a buffer or waits for a TIMED one (ati-audio-loopback)
 #define W218X_AUDIO_STATUS_TX_UNDERRUN_SHIFT                            5
 #define W218X_AUDIO_STATUS_TX_STOPPED                                   BIT(6)                   // The transmit port is off, read only
 #define W218X_AUDIO_STATUS_TX_STOPPED_SHIFT                             6
@@ -6086,9 +6245,9 @@
 #define W218X_I2S_CLOCK                                                 0x1D1C
 #define W218X_I2S_CLOCK_UNK0                                            BIT(0)                   // Writable, reset 0
 #define W218X_I2S_CLOCK_UNK0_SHIFT                                      0
-#define W218X_I2S_CLOCK_SWAP_BYTES                                      BIT(1)                   // Swap the bytes of every sample (ati-audio-loopback)
+#define W218X_I2S_CLOCK_SWAP_BYTES                                      BIT(1)                   // Reverse the bytes of every halfword of a buffer word, at every sample length (ati-audio-loopback)
 #define W218X_I2S_CLOCK_SWAP_BYTES_SHIFT                                1
-#define W218X_I2S_CLOCK_SWAP_CHANNELS                                   BIT(2)                   // Swap the samples of a buffer word (ati-audio-loopback)
+#define W218X_I2S_CLOCK_SWAP_CHANNELS                                   BIT(2)                   // Exchange the halfwords of a buffer word, at every sample length (ati-audio-loopback)
 #define W218X_I2S_CLOCK_SWAP_CHANNELS_SHIFT                             2
 #define W218X_I2S_CLOCK_UNK3                                            BIT(3)                   // Writable, reset 0
 #define W218X_I2S_CLOCK_UNK3_SHIFT                                      3
@@ -6138,7 +6297,7 @@
 #define W218X_PORT2_CLOCK                                               0x1D2C
 #define W218X_PORT2_CLOCK_UNK0                                          BIT(0)                   // Writable, reset 0
 #define W218X_PORT2_CLOCK_UNK0_SHIFT                                    0
-#define W218X_PORT2_CLOCK_SWAP_BYTES                                    BIT(1)                   // Swap the bytes of every sample
+#define W218X_PORT2_CLOCK_SWAP_BYTES                                    BIT(1)                   // Reverse the bytes of every halfword of a buffer word, at every sample length (ati-audio-loopback)
 #define W218X_PORT2_CLOCK_SWAP_BYTES_SHIFT                              1
 #define W218X_PORT2_CLOCK_SWAP_CHANNELS                                 BIT(2)                   // Left sample in bits 15:0; 0 puts it in bits 31:16
 #define W218X_PORT2_CLOCK_SWAP_CHANNELS_SHIFT                           2
@@ -6211,7 +6370,7 @@
 #define W218X_AUDIO_RX_DONE_FIFO_SIZE                                   MAKE_64BIT_MASK(16, 16)  // Received words - 1; equal to AUDIO_RX_BUF_SIZE.SIZE unless PARTIAL is set
 #define W218X_AUDIO_RX_DONE_FIFO_SIZE_SHIFT                             16
 
-/* TIMER_COUNT of the oldest AUDIO_RX_DONE_FIFO entry; reading it removes nothing */
+/* TIMER_COUNT at the start of the oldest buffer in AUDIO_RX_DONE_FIFO (ati-audio-ssi); reading it removes nothing */
 #define W218X_AUDIO_RX_DONE_TIME                                        0x1D4C
 
 /* Receive buffer counters; both wrap below 0 */
@@ -6609,7 +6768,7 @@
 /* Y of SRC2_X_Y (ati-2d-registers) */
 #define W218X_SRC2_Y                                                    0x2054
 
-/* Second source position; E2 scaling takes quarter pixels, start of the lower row of every pixel */
+/* Second source position, signed quarter pixels for MC2; E2 scaling takes quarter pixels, start of the lower row of every pixel */
 #define W218X_SRC2_X_Y                                                  0x2058
 #define W218X_SRC2_X_Y_SRC_Y                                            MAKE_64BIT_MASK(0, 14)   // Marvin map; reads 0 after writes on the W2182
 #define W218X_SRC2_X_Y_SRC_Y_SHIFT                                      0
@@ -6679,7 +6838,7 @@
 #define W218X_DP_GUI_MASTER_CNTL_GMC_SRC_DATATYPE_COLOR_SAME_AS_DST     0x3000
 #define W218X_DP_GUI_MASTER_CNTL_GMC_SRC_DATATYPE_SOLID_COLOR_BLT       0x4000
 #define W218X_DP_GUI_MASTER_CNTL_GMC_SRC_DATATYPE_4BPP                  0x5000
-#define W218X_DP_GUI_MASTER_CNTL_GMC_BYTE_PIX_ORDER                     BIT(15)                  // Mono pixels from the least significant bit
+#define W218X_DP_GUI_MASTER_CNTL_GMC_BYTE_PIX_ORDER                     BIT(15)                  // Mono pixels of a byte from the least significant bit, 0 from the most significant one (ati-2d-brush)
 #define W218X_DP_GUI_MASTER_CNTL_GMC_BYTE_PIX_ORDER_SHIFT               15
 #define W218X_DP_GUI_MASTER_CNTL_GMC_DEFAULT_SEL                        BIT(16)                  // Without GMC_DST_CLIPPING clip to DEFAULT2_SC_BOTTOM_RIGHT instead of DEFAULT_SC_BOTTOM_RIGHT (ati-2d-registers)
 #define W218X_DP_GUI_MASTER_CNTL_GMC_DEFAULT_SEL_SHIFT                  16
@@ -6806,68 +6965,68 @@
 #define W218X_DEFAULT2_SC_BOTTOM_RIGHT_UNK30                            MAKE_64BIT_MASK(30, 2)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_DEFAULT2_SC_BOTTOM_RIGHT_UNK30_SHIFT                      30
 
-/* Marvin map: reference surface 1 of the motion compensation; no copy or E2 operation reads it, whatever MVC_CNTL_START selects */
+/* Reference surface 1 of the motion compensation, index 0 of MVC_CNTL_START (ati-motion-compensation) */
 #define W218X_REF1_PITCH_OFFSET                                         0x20B8
-#define W218X_REF1_PITCH_OFFSET_OFFSET                                  MAKE_64BIT_MASK(0, 20)   // Marvin map; no effect
+#define W218X_REF1_PITCH_OFFSET_OFFSET                                  MAKE_64BIT_MASK(0, 20)   // Chip address bits 23:4
 #define W218X_REF1_PITCH_OFFSET_OFFSET_SHIFT                            0
 #define W218X_REF1_PITCH_OFFSET_UNK20                                   MAKE_64BIT_MASK(20, 2)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_REF1_PITCH_OFFSET_UNK20_SHIFT                             20
-#define W218X_REF1_PITCH_OFFSET_PITCH                                   MAKE_64BIT_MASK(22, 8)   // Marvin map; no effect
+#define W218X_REF1_PITCH_OFFSET_PITCH                                   MAKE_64BIT_MASK(22, 8)   // Bytes per line in units of 8
 #define W218X_REF1_PITCH_OFFSET_PITCH_SHIFT                             22
 #define W218X_REF1_PITCH_OFFSET_UNK30                                   MAKE_64BIT_MASK(30, 2)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_REF1_PITCH_OFFSET_UNK30_SHIFT                             30
 
-/* Marvin map: reference surface 2 of the motion compensation; no copy or E2 operation reads it, whatever MVC_CNTL_START selects */
+/* Reference surface 2 of the motion compensation, index 1 of MVC_CNTL_START (ati-motion-compensation) */
 #define W218X_REF2_PITCH_OFFSET                                         0x20BC
-#define W218X_REF2_PITCH_OFFSET_OFFSET                                  MAKE_64BIT_MASK(0, 20)   // Marvin map; no effect
+#define W218X_REF2_PITCH_OFFSET_OFFSET                                  MAKE_64BIT_MASK(0, 20)   // Chip address bits 23:4
 #define W218X_REF2_PITCH_OFFSET_OFFSET_SHIFT                            0
 #define W218X_REF2_PITCH_OFFSET_UNK20                                   MAKE_64BIT_MASK(20, 2)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_REF2_PITCH_OFFSET_UNK20_SHIFT                             20
-#define W218X_REF2_PITCH_OFFSET_PITCH                                   MAKE_64BIT_MASK(22, 8)   // Marvin map; no effect
+#define W218X_REF2_PITCH_OFFSET_PITCH                                   MAKE_64BIT_MASK(22, 8)   // Bytes per line in units of 8
 #define W218X_REF2_PITCH_OFFSET_PITCH_SHIFT                             22
 #define W218X_REF2_PITCH_OFFSET_UNK30                                   MAKE_64BIT_MASK(30, 2)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_REF2_PITCH_OFFSET_UNK30_SHIFT                             30
 
-/* Marvin map: reference surface 3 of the motion compensation; no copy or E2 operation reads it, whatever MVC_CNTL_START selects */
+/* Reference surface 3 of the motion compensation, index 2 of MVC_CNTL_START (ati-motion-compensation) */
 #define W218X_REF3_PITCH_OFFSET                                         0x20C0
-#define W218X_REF3_PITCH_OFFSET_OFFSET                                  MAKE_64BIT_MASK(0, 20)   // Marvin map; no effect
+#define W218X_REF3_PITCH_OFFSET_OFFSET                                  MAKE_64BIT_MASK(0, 20)   // Chip address bits 23:4
 #define W218X_REF3_PITCH_OFFSET_OFFSET_SHIFT                            0
 #define W218X_REF3_PITCH_OFFSET_UNK20                                   MAKE_64BIT_MASK(20, 2)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_REF3_PITCH_OFFSET_UNK20_SHIFT                             20
-#define W218X_REF3_PITCH_OFFSET_PITCH                                   MAKE_64BIT_MASK(22, 8)   // Marvin map; no effect
+#define W218X_REF3_PITCH_OFFSET_PITCH                                   MAKE_64BIT_MASK(22, 8)   // Bytes per line in units of 8
 #define W218X_REF3_PITCH_OFFSET_PITCH_SHIFT                             22
 #define W218X_REF3_PITCH_OFFSET_UNK30                                   MAKE_64BIT_MASK(30, 2)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_REF3_PITCH_OFFSET_UNK30_SHIFT                             30
 
-/* Marvin map: reference surface 4 of the motion compensation; no copy or E2 operation reads it, whatever MVC_CNTL_START selects */
+/* Reference surface 4 of the motion compensation, index 3 of MVC_CNTL_START (ati-motion-compensation) */
 #define W218X_REF4_PITCH_OFFSET                                         0x20C4
-#define W218X_REF4_PITCH_OFFSET_OFFSET                                  MAKE_64BIT_MASK(0, 20)   // Marvin map; no effect
+#define W218X_REF4_PITCH_OFFSET_OFFSET                                  MAKE_64BIT_MASK(0, 20)   // Chip address bits 23:4
 #define W218X_REF4_PITCH_OFFSET_OFFSET_SHIFT                            0
 #define W218X_REF4_PITCH_OFFSET_UNK20                                   MAKE_64BIT_MASK(20, 2)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_REF4_PITCH_OFFSET_UNK20_SHIFT                             20
-#define W218X_REF4_PITCH_OFFSET_PITCH                                   MAKE_64BIT_MASK(22, 8)   // Marvin map; no effect
+#define W218X_REF4_PITCH_OFFSET_PITCH                                   MAKE_64BIT_MASK(22, 8)   // Bytes per line in units of 8
 #define W218X_REF4_PITCH_OFFSET_PITCH_SHIFT                             22
 #define W218X_REF4_PITCH_OFFSET_UNK30                                   MAKE_64BIT_MASK(30, 2)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_REF4_PITCH_OFFSET_UNK30_SHIFT                             30
 
-/* Marvin map: reference surface 5 of the motion compensation; no copy or E2 operation reads it, whatever MVC_CNTL_START selects */
+/* Reference surface 5 of the motion compensation, index 4 of MVC_CNTL_START (ati-motion-compensation) */
 #define W218X_REF5_PITCH_OFFSET                                         0x20C8
-#define W218X_REF5_PITCH_OFFSET_OFFSET                                  MAKE_64BIT_MASK(0, 20)   // Marvin map; no effect
+#define W218X_REF5_PITCH_OFFSET_OFFSET                                  MAKE_64BIT_MASK(0, 20)   // Chip address bits 23:4
 #define W218X_REF5_PITCH_OFFSET_OFFSET_SHIFT                            0
 #define W218X_REF5_PITCH_OFFSET_UNK20                                   MAKE_64BIT_MASK(20, 2)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_REF5_PITCH_OFFSET_UNK20_SHIFT                             20
-#define W218X_REF5_PITCH_OFFSET_PITCH                                   MAKE_64BIT_MASK(22, 8)   // Marvin map; no effect
+#define W218X_REF5_PITCH_OFFSET_PITCH                                   MAKE_64BIT_MASK(22, 8)   // Bytes per line in units of 8
 #define W218X_REF5_PITCH_OFFSET_PITCH_SHIFT                             22
 #define W218X_REF5_PITCH_OFFSET_UNK30                                   MAKE_64BIT_MASK(30, 2)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_REF5_PITCH_OFFSET_UNK30_SHIFT                             30
 
-/* Marvin map: reference surface 6 of the motion compensation; no copy or E2 operation reads it, whatever MVC_CNTL_START selects */
+/* Reference surface 6 of the motion compensation, index 5 of MVC_CNTL_START (ati-motion-compensation) */
 #define W218X_REF6_PITCH_OFFSET                                         0x20CC
-#define W218X_REF6_PITCH_OFFSET_OFFSET                                  MAKE_64BIT_MASK(0, 20)   // Marvin map; no effect
+#define W218X_REF6_PITCH_OFFSET_OFFSET                                  MAKE_64BIT_MASK(0, 20)   // Chip address bits 23:4
 #define W218X_REF6_PITCH_OFFSET_OFFSET_SHIFT                            0
 #define W218X_REF6_PITCH_OFFSET_UNK20                                   MAKE_64BIT_MASK(20, 2)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_REF6_PITCH_OFFSET_UNK20_SHIFT                             20
-#define W218X_REF6_PITCH_OFFSET_PITCH                                   MAKE_64BIT_MASK(22, 8)   // Marvin map; no effect
+#define W218X_REF6_PITCH_OFFSET_PITCH                                   MAKE_64BIT_MASK(22, 8)   // Bytes per line in units of 8
 #define W218X_REF6_PITCH_OFFSET_PITCH_SHIFT                             22
 #define W218X_REF6_PITCH_OFFSET_UNK30                                   MAKE_64BIT_MASK(30, 2)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_REF6_PITCH_OFFSET_UNK30_SHIFT                             30
@@ -6912,7 +7071,7 @@
 #define W218X_DST_HEIGHT_WIDTH_8_DST_HEIGHT                             MAKE_64BIT_MASK(24, 8)   // Marvin map; reads 0 after writes on the W2182
 #define W218X_DST_HEIGHT_WIDTH_8_DST_HEIGHT_SHIFT                       24
 
-/* Source position, X in bits 31:16; E2 scaling takes quarter pixels */
+/* Source position, X in bits 31:16; E2 scaling takes quarter pixels; the motion compensation takes signed quarter pixels with bit 0 ignored */
 #define W218X_SRC_X_Y                                                   0x2190
 #define W218X_SRC_X_Y_SRC_Y                                             MAKE_64BIT_MASK(0, 14)   // Marvin map; reads 0 after writes on the W2182
 #define W218X_SRC_X_Y_SRC_Y_SHIFT                                       0
@@ -6996,7 +7155,7 @@
 #define W218X_SC_BOTTOM_RIGHT_UNK30                                     MAKE_64BIT_MASK(30, 2)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_SC_BOTTOM_RIGHT_UNK30_SHIFT                               30
 
-/* Source clip bottom right, exclusive; reads 0 */
+/* Source clip bottom right, exclusive; the last column and line of the motion compensation, which repeats them outside; reads 0 */
 #define W218X_SRC_SC_BOTTOM_RIGHT                                       0x21C4
 #define W218X_SRC_SC_BOTTOM_RIGHT_SC_RIGHT                              MAKE_64BIT_MASK(0, 14)   // Marvin map; reads 0 after writes on the W2182
 #define W218X_SRC_SC_BOTTOM_RIGHT_SC_RIGHT_SHIFT                        0
@@ -7035,18 +7194,20 @@
 #define W218X_DP_CNTL_DST_DIR_DST_X_DIR                                 BIT(31)                  // Marvin map; writable on the W2182
 #define W218X_DP_CNTL_DST_DIR_DST_X_DIR_SHIFT                           31
 
-/* Named motion compensation start in the Marvin map; does not start an operation, only loads the destination (ati-2d-registers) */
+/* Loads the destination and starts a motion compensation when E2_ARITHMETIC_CNTL.OPCODE is MC1 to IDCT_ONLY_IFRAME (ati-motion-compensation); starts no other operation (ati-2d-registers) */
 #define W218X_MVC_CNTL_START                                            0x21E0
-#define W218X_MVC_CNTL_START_MC_CNTL_SRC_1_INDEX                        MAKE_64BIT_MASK(0, 4)    // Marvin map; no effect on copies and E2 operations
+#define W218X_MVC_CNTL_START_MC_CNTL_SRC_1_INDEX                        MAKE_64BIT_MASK(0, 4)    // First source: 0 to 5 are REF1 to REF6, 6 is SRC_OFFSET, 7 is SRC2_OFFSET, bit 3 has no effect
 #define W218X_MVC_CNTL_START_MC_CNTL_SRC_1_INDEX_SHIFT                  0
 #define W218X_MVC_CNTL_START_MC_CNTL_DST_OFFSET                         MAKE_64BIT_MASK(4, 20)   // Written to DST_OFFSET in units of 16 bytes
 #define W218X_MVC_CNTL_START_MC_CNTL_DST_OFFSET_SHIFT                   4
-#define W218X_MVC_CNTL_START_MC_DST_PITCH_MUL                           MAKE_64BIT_MASK(24, 2)   // Written to MC_DST_PITCH_MUL of DST_PITCH
+#define W218X_MVC_CNTL_START_MC_DST_PITCH_MUL                           MAKE_64BIT_MASK(24, 2)   // Written to MC_DST_PITCH_MUL of DST_PITCH; 1 doubles the line step and the source clip of the motion compensation, 2 multiplies them by 4, 3 is the same as 0
 #define W218X_MVC_CNTL_START_MC_DST_PITCH_MUL_SHIFT                     24
-#define W218X_MVC_CNTL_START_MC_CNTL_SRC_2_INDEX                        MAKE_64BIT_MASK(26, 3)   // Marvin map; no effect on copies and E2 operations
+#define W218X_MVC_CNTL_START_MC_CNTL_SRC_2_INDEX                        MAKE_64BIT_MASK(26, 3)   // Second source of MC2 and MC2_IDCT, numbered like the first one
 #define W218X_MVC_CNTL_START_MC_CNTL_SRC_2_INDEX_SHIFT                  26
-#define W218X_MVC_CNTL_START_MC_CNTL_WIDTH_HEIGHT_SEL                   MAKE_64BIT_MASK(29, 3)   // Marvin map; no effect on copies and E2 operations
+#define W218X_MVC_CNTL_START_MC_CNTL_WIDTH_HEIGHT_SEL                   MAKE_64BIT_MASK(29, 3)   // Size of the motion compensation; 2 to 7 finish without output
 #define W218X_MVC_CNTL_START_MC_CNTL_WIDTH_HEIGHT_SEL_SHIFT             29
+#define W218X_MVC_CNTL_START_MC_CNTL_WIDTH_HEIGHT_SEL_SIZE_8X4          0x0
+#define W218X_MVC_CNTL_START_MC_CNTL_WIDTH_HEIGHT_SEL_SIZE_8X8          0x20000000
 
 /* E2 global alpha, one byte per channel (ati-2d) */
 #define W218X_GLOBAL_ALPHA                                              0x2210
@@ -7080,6 +7241,11 @@
 #define W218X_E2_ARITHMETIC_CNTL_OPCODE_SCALE_SRC2                      0x8
 #define W218X_E2_ARITHMETIC_CNTL_OPCODE_STRETCH_SRC2                    0x9
 #define W218X_E2_ARITHMETIC_CNTL_OPCODE_SRC1_4BPPCPYWEXP                0xA
+#define W218X_E2_ARITHMETIC_CNTL_OPCODE_MC1                             0xB
+#define W218X_E2_ARITHMETIC_CNTL_OPCODE_MC2                             0xC
+#define W218X_E2_ARITHMETIC_CNTL_OPCODE_MC1_IDCT                        0xD
+#define W218X_E2_ARITHMETIC_CNTL_OPCODE_MC2_IDCT                        0xE
+#define W218X_E2_ARITHMETIC_CNTL_OPCODE_IDCT_ONLY_IFRAME                0xF
 #define W218X_E2_ARITHMETIC_CNTL_OPCODE_DELTA                           0x10
 #define W218X_E2_ARITHMETIC_CNTL_SHIFTRIGHT                             MAKE_64BIT_MASK(5, 4)    // Arithmetic shift of the result by bits 2:0, to the right without SHIFT_LEFT; 6 shifts by 8, 7 is the OR of the shifts by 3, 5 and 8 (ati-e2-control)
 #define W218X_E2_ARITHMETIC_CNTL_SHIFTRIGHT_SHIFT                       5
@@ -7233,7 +7399,7 @@
 #define W218X_DP_DATATYPE_BRUSH_SIZE_64X64                              0x3000000
 #define W218X_DP_DATATYPE_UNK26                                         MAKE_64BIT_MASK(26, 4)   // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_DP_DATATYPE_UNK26_SHIFT                                   26
-#define W218X_DP_DATATYPE_DP_BYTE_PIX_ORDER                             BIT(30)                  // Mono pixels from the least significant bit
+#define W218X_DP_DATATYPE_DP_BYTE_PIX_ORDER                             BIT(30)                  // Mono pixels of a byte from the least significant bit, 0 from the most significant one (ati-2d-brush)
 #define W218X_DP_DATATYPE_DP_BYTE_PIX_ORDER_SHIFT                       30
 #define W218X_DP_DATATYPE_UNK31                                         BIT(31)                  // No effect on fills, copies, lines and E2 operations
 #define W218X_DP_DATATYPE_UNK31_SHIFT                                   31
@@ -7318,15 +7484,17 @@
 
 /* Wait conditions of the command FIFO; the register writes behind it wait in the FIFO */
 #define W218X_WAIT_UNTIL                                                0x2400
-#define W218X_WAIT_UNTIL_UNK0                                           MAKE_64BIT_MASK(0, 3)    // Reads 0 after writing ones or zeros (read only, write only or locked)
+#define W218X_WAIT_UNTIL_UNK0                                           MAKE_64BIT_MASK(0, 2)    // Reads 0 after writing ones or zeros (read only, write only or locked)
 #define W218X_WAIT_UNTIL_UNK0_SHIFT                                     0
-#define W218X_WAIT_UNTIL_WAIT_DB_BUF_UPDATE                             BIT(3)                   // Stall while a GRAPHIC_DB_BUF_CNTL update is pending; released by the frame that applies it (ati-display)
+#define W218X_WAIT_UNTIL_WAIT_OV1_DB_BUF_UPDATE                         BIT(2)                   // Stall until a frame applies an OV1_DB_BUF_CNTL update (ati-cp-ring)
+#define W218X_WAIT_UNTIL_WAIT_OV1_DB_BUF_UPDATE_SHIFT                   2
+#define W218X_WAIT_UNTIL_WAIT_DB_BUF_UPDATE                             BIT(3)                   // Stall while a GRAPHIC_DB_BUF_CNTL update is pending; released by the frame that applies it (ati-display); an OV1_DB_BUF_CNTL update does not release it (ati-cp-ring)
 #define W218X_WAIT_UNTIL_WAIT_DB_BUF_UPDATE_SHIFT                       3
-#define W218X_WAIT_UNTIL_WAIT_VSYNC                                     BIT(4)                   // Stall until the next frame ends (firmware ati_display_set_surface, AHI WAIT_UNTIL__WAIT_VSYNC)
+#define W218X_WAIT_UNTIL_WAIT_VSYNC                                     BIT(4)                   // Stall until a frame applies a GRAPHIC_DB_BUF_CNTL or OV1_DB_BUF_CNTL update; a plain frame does not release it (ati-cp-ring)
 #define W218X_WAIT_UNTIL_WAIT_VSYNC_SHIFT                               4
 #define W218X_WAIT_UNTIL_UNK5                                           BIT(5)                   // Stall until RTDMA channel 1 ends an image, as WAIT_RTDMA_VP_WRITE_IDLE (ati-cp-ring)
 #define W218X_WAIT_UNTIL_UNK5_SHIFT                                     5
-#define W218X_WAIT_UNTIL_WAIT_RTDMA_IDLE                                BIT(6)                   // Marvin map; reads 1 after writes on the W2182
+#define W218X_WAIT_UNTIL_WAIT_RTDMA_IDLE                                BIT(6)                   // Stall while the image path works (ati-cp-ring)
 #define W218X_WAIT_UNTIL_WAIT_RTDMA_IDLE_SHIFT                          6
 #define W218X_WAIT_UNTIL_WAIT_RTDMA_VIP_WRITE_IDLE                      BIT(7)                   // Stall until RTDMA channel 0 ends a camera frame (ati-cp-ring)
 #define W218X_WAIT_UNTIL_WAIT_RTDMA_VIP_WRITE_IDLE_SHIFT                7
@@ -7340,13 +7508,13 @@
 #define W218X_WAIT_UNTIL_UNK11_SHIFT                                    11
 #define W218X_WAIT_UNTIL_WAIT_2D_IDLE                                   BIT(14)                  // Stall until the 2D engine is idle
 #define W218X_WAIT_UNTIL_WAIT_2D_IDLE_SHIFT                             14
-#define W218X_WAIT_UNTIL_WAIT_3D_IDLECLEAN                              BIT(15)                  // Marvin map; reads 1 after writes on the W2182
+#define W218X_WAIT_UNTIL_WAIT_3D_IDLECLEAN                              BIT(15)                  // Marvin map; no wait (ati-cp-ring)
 #define W218X_WAIT_UNTIL_WAIT_3D_IDLECLEAN_SHIFT                        15
 #define W218X_WAIT_UNTIL_WAIT_2D_IDLECLEAN                              BIT(16)                  // Stall until the 2D engine is idle
 #define W218X_WAIT_UNTIL_WAIT_2D_IDLECLEAN_SHIFT                        16
 #define W218X_WAIT_UNTIL_UNK17                                          BIT(17)                  // Reads 1 after writing ones or zeros
 #define W218X_WAIT_UNTIL_UNK17_SHIFT                                    17
-#define W218X_WAIT_UNTIL_WAIT_BM_CLEAN                                  BIT(18)                  // Marvin map; reads 1 after writes on the W2182
+#define W218X_WAIT_UNTIL_WAIT_BM_CLEAN                                  BIT(18)                  // Marvin map; no wait (ati-cp-ring)
 #define W218X_WAIT_UNTIL_WAIT_BM_CLEAN_SHIFT                            18
 #define W218X_WAIT_UNTIL_UNK19                                          BIT(19)                  // Reads 1 after writing ones or zeros
 #define W218X_WAIT_UNTIL_UNK19_SHIFT                                    19

@@ -146,14 +146,15 @@ static void flash_handle_trigger(W218xState *s) {
     w218x_gpio_update(s);
 }
 
-void w218x_flash_handle_frame(W218xState *s) {
+/* Measured on a W2182: only the frames of a capture count. */
+void w218x_flash_handle_frame(W218xState *s, bool is_capturing) {
     W218xFlash *flash = &s->flash;
 
     if (flash->frames_to_capture) {
         flash->frames_to_capture--;
         flash->is_capture_held = flash->frames_to_capture != 0;
     }
-    if (!(s->mm[W218X_FLASH_CNTL / 4] & W218X_FLASH_CNTL_FLASH_IN_TRIGGER))
+    if (is_capturing && !(s->mm[W218X_FLASH_CNTL / 4] & W218X_FLASH_CNTL_FLASH_IN_TRIGGER))
         flash_handle_trigger(s);
 }
 
@@ -168,22 +169,50 @@ void w218x_flash_handle_input(W218xState *s, bool level) {
         flash_handle_trigger(s);
 }
 
-/* Measured on a W2182: a write of 0 keeps the sequence and only cancels SINGLE. */
-void w218x_flash_write_start(W218xState *s, uint32_t value) {
+static bool flash_has_output(W218xState *s) {
+    uint32_t enables = W218X_FLASH_CNTL_FLASH_OUT_GPIO3_EN | W218X_FLASH_CNTL_FLASH_OUT_GPIO17_EN |
+        W218X_FLASH_CNTL_FLASH_OUT_GPIO18_EN;
+
+    return (s->mm[W218X_FLASH_CNTL / 4] & enables) != 0;
+}
+
+/* Measured on a W2182: an enabled output flashes without a start too, then SINGLE has no effect. */
+static void flash_run_unstarted(W218xState *s) {
     W218xFlash *flash = &s->flash;
 
-    flash->is_started = (value & W218X_FLASH_START_START) != 0;
-    if (!flash->is_started || flash_is_in_reset(s))
+    if (flash->is_started || flash->is_running || !flash_has_output(s))
         return;
     flash->is_running = true;
     flash->trigger_edge = 0;
-    flash->is_capture_held = true;
+}
+
+/*
+ * Measured on a W2182: only a change from 0 to 1 starts a sequence and holds the capture. A write of 0 keeps the
+ * sequence, but cancels SINGLE and the hold.
+ */
+void w218x_flash_write_start(W218xState *s, uint32_t value) {
+    W218xFlash *flash = &s->flash;
+    bool is_started = (value & W218X_FLASH_START_START) != 0;
+
+    if (is_started == flash->is_started || flash_is_in_reset(s))
+        return;
+    flash->is_started = is_started;
+    flash->is_capture_held = is_started;
     flash->frames_to_capture = 0;
+    if (is_started) {
+        flash->is_running = true;
+        flash->trigger_edge = 0;
+    } else {
+        flash_run_unstarted(s);
+    }
 }
 
 void w218x_flash_update(W218xState *s) {
-    if (flash_is_in_reset(s))
+    if (flash_is_in_reset(s)) {
         w218x_flash_reset(s);
+    } else {
+        flash_run_unstarted(s);
+    }
     w218x_gpio_update(s);
 }
 

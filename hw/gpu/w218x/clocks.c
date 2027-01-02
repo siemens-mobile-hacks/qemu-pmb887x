@@ -27,8 +27,9 @@
 #define PLL_32_I2S_RUNNING W218X_PLL_32_I2S_REF_FB_DIV_UNK29
 #define PLL_32_I2S_STOP \
     (W218X_PLL_32_I2S_CNTL_PWDN | W218X_PLL_32_I2S_CNTL_RESET | (1u << W218X_PLL_32_I2S_CNTL_UNK8_SHIFT))
-/* Measured on a W2182: the PLL works with a reference divider of 3 and gives no clock with 10. */
-#define PLL_32_I2S_REF_DIV_MAX 9
+
+/* Measured on a W2182: the unit of PLL_LOCK_TIME in reference clocks. */
+#define PLL2_LOCK_UNIT 64
 
 #define PLL2_PVG_CODES 8
 #define PLL2_IOFFSET_CODES 4
@@ -63,12 +64,16 @@ static const uint8_t VCO_DACTAL_PERCENTS[] = { 0, 0, 0, 0, 100, 40, 0, 0, 100, 7
 /* Measured on a W2182: the fraction that PLL_FB_DIV_FRAC adds to the multiplier of PLL2, in 1/PLL2_FRACTION_UNITS. */
 static const uint8_t PLL2_FRACTIONS[] = { 0, 6, 4, 3, 0, 6, 8, 9 };
 
+int64_t w218x_clock_virtual_to_chip_ns(W218xState *s, int64_t virtual_ns) {
+    return MIN(virtual_ns, s->power.sleep_ns) - s->power.slept_ns;
+}
+
 int64_t w218x_clock_get_ns(W218xState *s) {
-    return MIN(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), s->power.sleep_ns) - s->power.slept_ns;
+    return w218x_clock_virtual_to_chip_ns(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 }
 
 int64_t w218x_clock_get_access_ns(W218xState *s) {
-    return MIN(tcg_device_cpu_get_access_ns(), s->power.sleep_ns) - s->power.slept_ns;
+    return w218x_clock_virtual_to_chip_ns(s, tcg_device_cpu_get_access_ns());
 }
 
 /* Measured on a W2182: while the PLL does not run, the chip runs from the crystal. */
@@ -95,7 +100,7 @@ uint32_t w218x_clock_get_audio_pll_hz(W218xState *s) {
 
     if ((s->mm[W218X_PLL_32_I2S_CNTL / 4] & PLL_32_I2S_STOP) || (div & PLL_32_I2S_RUNNING) != PLL_32_I2S_RUNNING)
         return 0;
-    return reference_div <= PLL_32_I2S_REF_DIV_MAX ? PLL_32_REF_HZ * feedback_div / reference_div : 0;
+    return PLL_32_REF_HZ * feedback_div / reference_div;
 }
 
 bool w218x_clock_is_pll2_running(W218xState *s) {
@@ -237,13 +242,33 @@ void w218x_clock_update_camera(W218xState *s) {
     clock_update_hz(s->vip0clko, is_enabled ? w218x_clock_get_vclk_hz(s) : 0);
 }
 
-/* The media DSPs run at SCLK. */
+/* The media DSPs run at SCLK, which Suspend stops. */
 void w218x_clock_update(W218xState *s) {
+    bool is_suspended = s->power.mode == W218X_POWER_SUSPEND;
+
     w218x_audio_update(s);
     w218x_display_update(s);
     w218x_gpio_update(s);
+    w218x_sd_update_clock(s);
+    w218x_idct_update_clock(s);
     w218x_clock_update_camera(s);
-    clock_update_hz(s->sclk, w218x_clock_get_system_hz(s));
+    clock_update_hz(s->sclk, is_suspended ? 0 : w218x_clock_get_system_hz(s));
+}
+
+void w218x_clock_handle_pll2_write(W218xState *s) {
+    bool is_running = w218x_clock_is_pll2_running(s);
+
+    if (is_running && !s->is_pll2_running)
+        s->pll2_start_ns = w218x_clock_get_ns(s);
+    s->is_pll2_running = is_running;
+}
+
+static bool clock_is_pll2_locked(W218xState *s) {
+    uint32_t lock_time = s->mm[W218X_PLL_REF_FB_DIV / 4] >> W218X_PLL_REF_FB_DIV_PLL_LOCK_TIME_SHIFT;
+    int64_t lock_ns =
+        muldiv64(PLL2_LOCK_UNIT * (lock_time + 1), NANOSECONDS_PER_SECOND, w218x_clock_get_reference_hz(s));
+
+    return s->is_pll2_running && w218x_clock_get_ns(s) >= s->pll2_start_ns + lock_ns;
 }
 
 /* Measured on a W2182: the inputs without a name in the register map carry the same clocks. */
@@ -289,19 +314,18 @@ void w218x_clock_test_write(W218xState *s, uint32_t value) {
     uint64_t tested_hz = (value & W218X_CLK_TEST_CNTL_UNK28) ? 0 : clock_get_tested_hz(s);
 
     s->clock_test_count = (tested_hz * window + reference_hz / 2) / reference_hz;
-    s->clock_test_done_ns =
-        qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + muldiv64(window, NANOSECONDS_PER_SECOND, reference_hz);
+    s->clock_test_done_ns = w218x_clock_get_ns(s) + muldiv64(window, NANOSECONDS_PER_SECOND, reference_hz);
 }
 
 static bool clock_has_test_result(W218xState *s) {
     bool is_started = (s->mm[W218X_CLK_TEST_CNTL / 4] & W218X_CLK_TEST_CNTL_START_CHECK_FREQ) != 0;
-    return is_started && qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) >= s->clock_test_done_ns;
+    return is_started && w218x_clock_get_ns(s) >= s->clock_test_done_ns;
 }
 
 uint32_t w218x_clock_test_read(W218xState *s) {
     uint32_t value = s->mm[W218X_CLK_TEST_CNTL / 4] | W218X_CLK_TEST_CNTL_PLL_32_LOCKED;
 
-    if (w218x_clock_is_pll2_running(s))
+    if (clock_is_pll2_locked(s))
         value |= W218X_CLK_TEST_CNTL_PLL_LOCKED;
     if (clock_has_test_result(s))
         value |= (s->clock_test_count & TEST_COUNT_MAX) << W218X_CLK_TEST_CNTL_TEST_COUNT_SHIFT;
@@ -332,9 +356,12 @@ void w218x_clock_sync_reference(W218xState *s) {
     s->reference_base_ns = w218x_clock_get_ns(s);
 }
 
+static bool timer_is_enabled(W218xState *s) {
+    return (s->mm[W218X_TIMER_CNTL / 4] & W218X_TIMER_CNTL_TIMER_EN) != 0;
+}
+
 static uint64_t timer_get_elapsed_ticks(W218xState *s, uint64_t tick) {
-    bool is_enabled = (s->mm[W218X_TIMER_CNTL / 4] & W218X_TIMER_CNTL_TIMER_EN) != 0;
-    return is_enabled && tick > s->timer_base_tick ? tick - s->timer_base_tick : 0;
+    return timer_is_enabled(s) && tick > s->timer_base_tick ? tick - s->timer_base_tick : 0;
 }
 
 uint32_t w218x_timer_get_count(W218xState *s, uint64_t tick) {
@@ -344,6 +371,9 @@ uint32_t w218x_timer_get_count(W218xState *s, uint64_t tick) {
 
 uint32_t w218x_timer_get_phase(W218xState *s) {
     uint64_t period_ticks = (uint64_t) s->mm[W218X_TIMER_PERIOD / 4] + 1;
+
+    if (!timer_is_enabled(s))
+        return s->timer_stopped_phase;
     return timer_get_elapsed_ticks(s, w218x_clock_get_reference_ticks(s)) % period_ticks;
 }
 
@@ -353,4 +383,5 @@ void w218x_timer_sync(W218xState *s) {
 
     s->mm[W218X_TIMER_COUNT / 4] = w218x_timer_get_count(s, now);
     s->timer_base_tick = now - phase;
+    s->timer_stopped_phase = phase;
 }

@@ -15,10 +15,13 @@
 #define GATE_FROM_CHIP BIT(6)
 #define GATE_TO_CHIP BIT(7)
 
-/* Measured on a W2182: the SSI receiver takes every bit of a 1.4112 MHz line 13 times. */
+/* Measured on a W2182: the fastest SSI receiver takes every bit of a 1.4112 MHz line 13 times. */
 #define SSI_SAMPLES_PER_BIT 13
+/* The bits that a receiver on the wrong clock edge takes before they change. */
+#define EARLY_EDGE_BITS 0x55555555
 
 #define SSI_FRAME_SLOTS_MAX 8
+#define SSI_WORD_SLOTS 2
 
 /* Measured on a W2182: the bits of AUDIO_PORT_FLAGS.PORT2_FLAGS act like these bits of the route on the own clock. */
 #define PORT2_FLAG_FMT31 (1u << W218X_AUDIO_PORT_FLAGS_PORT2_FLAGS_SHIFT)
@@ -429,7 +432,7 @@ static int route_get_host_out_delay(W218xState *s) {
     return (int) lines->host_out_format.data_delay - (int) source_delay;
 }
 
-/* Measured on a W2182: FMT31 inverts the bit clock of the transmitter; on the wrong edge no frame arrives intact. */
+/* Measured on a W2182: FMT31 inverts the bit clock of the transmitter. */
 static bool route_has_host_clock_edge(W218xState *s) {
     uint32_t route = s->audio.routes.to_host;
     bool is_clock_inverted = (route & W218X_AUDIO_PORT0_ROUTE_FMT31) != 0;
@@ -439,11 +442,22 @@ static bool route_has_host_clock_edge(W218xState *s) {
     return is_clock_inverted == s->audio.lines.host_out_format.is_clock_inverted;
 }
 
+/* Measured on a W2182: on the wrong edge every bit is one of its two neighbours at random; here they take turns. */
+static uint32_t route_take_wrong_edge(W218xAudioLines *lines, uint32_t frame) {
+    uint32_t early = route_shift_frame(&lines->host_edge_frame, frame, FRAME_BITS, FRAME_BITS - 1);
+
+    return (early & EARLY_EDGE_BITS) | (frame & ~EARLY_EDGE_BITS);
+}
+
 static void route_transmit_to_host(W218xState *s, uint32_t *frames, uint32_t count) {
+    uint32_t to_receiver = s->audio.routes.to_receiver;
     uint64_t frame_time = route_get_frame_time(s, s->audio.lines.host_out_format.sample_rate_hz);
+    uint64_t now = route_get_now(s);
     uint64_t transmitted[BURST_FRAMES];
 
-    w218x_audio_transmit(s, transmitted, count, route_get_now(s) - (count - 1) * frame_time, frame_time, HALF_BITS);
+    w218x_audio_transmit(s, transmitted, count, now - (count - 1) * frame_time, frame_time, HALF_BITS);
+    if (route_get_source(to_receiver) == AUDIO_SOURCE_TRANSMITTER && route_has_external_clock(to_receiver))
+        w218x_audio_receive(s, transmitted, count, now, frame_time, HALF_BITS);
     for (uint32_t i = 0; i < count; i++)
         frames[i] = route_mask_slots(s, transmitted[i]);
 }
@@ -460,9 +474,10 @@ static void route_read_i2s(W218xState *s, int16_t *samples, uint32_t count) {
         route_transmit_to_host(s, frames, count);
     for (uint32_t i = 0; i < count; i++) {
         uint32_t frame = is_transmitter_clocked ? frames[i] : route_pop_host_frame(lines);
-        uint64_t received = route_shift_frame(&lines->host_shift_frame, frame, FRAME_BITS, delay);
-        if (has_clock_edge)
-            route_unpack_frame(received, &samples[i * channels], channels);
+        uint32_t received = route_shift_frame(&lines->host_shift_frame, frame, FRAME_BITS, delay);
+        if (!has_clock_edge)
+            received = route_take_wrong_edge(lines, received);
+        route_unpack_frame(received, &samples[i * channels], channels);
     }
 }
 
@@ -488,26 +503,32 @@ static void route_read_ssi(W218xState *s, int16_t *samples, uint32_t count) {
     }
 }
 
+/* Measured on a W2182: without a divider a frame of one or two slots takes the clocks of one and carries a word. */
+static bool route_has_fast_ssi_frame(W218xState *s) {
+    return !(s->mm[W218X_I2S_DAC_CNTL / 4] & W218X_I2S_DAC_CNTL_CLK0_DIV) && route_get_slots(s) <= SSI_WORD_SLOTS;
+}
+
 uint32_t w218x_audio_route_get_ssi_frame_bits(W218xState *s) {
-    return route_get_slots(s) * HALF_BITS;
+    return route_has_fast_ssi_frame(s) ? HALF_BITS : route_get_slots(s) * HALF_BITS;
 }
 
 /*
  * Measured on a W2182: a word takes two slots in a row on both sides, and a receiver whose second slot is not in the
  * frame takes nothing.
  */
-void w218x_audio_route_send_ssi(W218xState *s, uint32_t word, uint64_t time) {
+void w218x_audio_route_send_ssi(W218xState *s, uint32_t word, uint64_t time, uint64_t frame_time) {
     uint32_t control = s->mm[W218X_SSI_CNTL / 4];
     uint32_t tx_slot = (control & W218X_SSI_CNTL_TX_SLOT) >> W218X_SSI_CNTL_TX_SLOT_SHIFT;
     uint32_t rx_slot = (control & W218X_SSI_CNTL_RX_SLOT) >> W218X_SSI_CNTL_RX_SLOT_SHIFT;
     uint32_t word_bits = route_get_ssi_word_bits(s);
+    uint32_t frame_slots = route_has_fast_ssi_frame(s) ? SSI_WORD_SLOTS : route_get_slots(s);
     uint16_t slots[SSI_FRAME_SLOTS_MAX + 1] = { };
 
-    if (rx_slot + 1 >= route_get_slots(s))
+    if (rx_slot + 1 >= frame_slots)
         return;
     slots[tx_slot] = extract32(word, HALF_BITS, word_bits);
     slots[tx_slot + 1] = extract32(word, 0, word_bits);
-    w218x_audio_receive_ssi(s, ((uint32_t) slots[rx_slot] << HALF_BITS) | slots[rx_slot + 1], time);
+    w218x_audio_receive_ssi(s, ((uint32_t) slots[rx_slot] << HALF_BITS) | slots[rx_slot + 1], time, frame_time);
 }
 
 static void route_read_frames(W218xState *s, int16_t *samples, uint32_t count) {
@@ -570,13 +591,15 @@ void w218x_audio_route_receive(
 void w218x_audio_route_receive_ssi(W218xState *s, uint32_t *words, uint32_t count) {
     W218xAudioLines *lines = &s->audio.lines;
     uint32_t frame = route_connects_ssi(s) ? lines->ssi_frame : 0;
+    uint32_t divider = (s->mm[W218X_I2S_DAC_CNTL / 4] & W218X_I2S_DAC_CNTL_CLK0_DIV) + 1;
+    uint32_t step = w218x_audio_route_get_ssi_frame_bits(s) / HALF_BITS * divider;
 
     for (uint32_t i = 0; i < count; i++) {
         words[i] = 0;
         for (int bit = 0; bit < FRAME_BITS; bit++) {
             uint32_t position = lines->ssi_phase / SSI_SAMPLES_PER_BIT;
             words[i] = (words[i] << 1) | extract32(frame, FRAME_BITS - 1 - position, 1);
-            lines->ssi_phase = (lines->ssi_phase + 1) % (FRAME_BITS * SSI_SAMPLES_PER_BIT);
+            lines->ssi_phase = (lines->ssi_phase + step) % (FRAME_BITS * SSI_SAMPLES_PER_BIT);
         }
     }
 }
@@ -593,6 +616,7 @@ void w218x_audio_route_reset(W218xState *s) {
 
     w218x_audio_route_apply(s);
     lines->host_shift_frame = 0;
+    lines->host_edge_frame = 0;
     lines->receiver_shift_frame = 0;
     lines->ssi_frame = 0;
     lines->ssi_phase = 0;

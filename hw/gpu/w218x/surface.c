@@ -9,6 +9,8 @@
 #define WORD_BYTES 4
 #define WORD_BITS 32
 #define PAIR_PIXELS 2
+/* Measured on a W2182: every format with fewer than 8 bits per channel, whatever its depth. */
+#define SHORT_CHANNEL_LOW_BITS 3
 #define PACKED_PAIR_BYTES 4
 /* The bytes of a plane that shares the queue of a layer. */
 #define LUMA_QUEUE_BYTES (W218X_LAYER_QUEUE_BYTES / 2)
@@ -116,8 +118,13 @@ bool w218x_surface_is_yuv(const W218xSurface *surface) {
     return surface_get_layout(surface)->chroma != CHROMA_NONE;
 }
 
-bool w218x_surface_is_rgb(const W218xSurface *surface) {
-    return surface->format >= FORMAT_RGB332 && surface->format <= FORMAT_RGB565;
+/* Measured on a W2182: the scaler takes only the low half of every word of 4 bpp pixels. */
+bool w218x_surface_is_scaled_from_half_words(const W218xSurface *surface) {
+    return surface->format == FORMAT_4BPP;
+}
+
+uint32_t w218x_surface_get_line_pixels(const W218xSurface *surface) {
+    return surface->line_bytes * 8 / surface_get_layout(surface)->pixel_bits;
 }
 
 uint32_t w218x_surface_get_line_bytes(const W218xSurface *surface, uint32_t pixels) {
@@ -361,6 +368,7 @@ static W218xColor expand_color(uint16_t pixel, uint32_t red_bits, uint32_t green
         .red = expand_channel(pixel, green_bits + blue_bits, red_bits),
         .green = expand_channel(pixel, blue_bits, green_bits),
         .blue = expand_channel(pixel, 0, blue_bits),
+        .low_bits = SHORT_CHANNEL_LOW_BITS,
     };
 }
 
@@ -379,7 +387,7 @@ static W218xColor decode_rgb(enum SurfaceFormat format, uint16_t pixel) {
     switch (format) {
         case FORMAT_4BPP: {
             uint8_t grey = expand_channel(pixel, 0, 4);
-            return (W218xColor) { grey, grey, grey };
+            return (W218xColor) { grey, grey, grey, SHORT_CHANNEL_LOW_BITS };
         }
         case FORMAT_8BPP:
             return (W218xColor) { pixel, pixel, pixel };
@@ -446,7 +454,7 @@ void w218x_surface_read_line(
             decode_rgb(surface->format, raw_pixel) :
             decode_yuv(layout, planes, x);
         if (surface->swaps_red_blue)
-            color = (W218xColor) { color.blue, color.green, color.red };
+            color = (W218xColor) { color.blue, color.green, color.red, color.low_bits };
         colors[x] = color;
         if (raw_pixels)
             raw_pixels[x] = raw_pixel;

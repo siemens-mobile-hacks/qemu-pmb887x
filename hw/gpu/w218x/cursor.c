@@ -19,6 +19,17 @@ enum CursorPixel {
     CURSOR_INVERT,
 };
 
+static W218xColor cursor_read_color(W218xState *s, uint32_t offset) {
+    return w218x_color_from_register(w218x_layers_get_register(s, offset));
+}
+
+void w218x_cursor_update_colors(W218xState *s) {
+    for (uint32_t i = 0; i < W218X_CURSORS; i++) {
+        s->layers.cursors[i].colors[0] = cursor_read_color(s, W218X_CURSOR1_COLOR0 + i * CURSOR_REGISTERS);
+        s->layers.cursors[i].colors[1] = cursor_read_color(s, W218X_CURSOR1_COLOR1 + i * CURSOR_REGISTERS);
+    }
+}
+
 static W218xCursor cursor_read_config(W218xState *s, uint32_t index) {
     uint32_t registers = index * CURSOR_REGISTERS;
     uint32_t control = w218x_layers_get_register(s, W218X_CURSOR1_CNTL + registers);
@@ -29,10 +40,6 @@ static W218xCursor cursor_read_config(W218xState *s, uint32_t index) {
         .address = QEMU_ALIGN_DOWN(w218x_layers_get_register(s, W218X_CURSOR1_OFFSET + registers), 4),
         .image_x = (image_position & W218X_CURSOR1_XY_OFFSET_X) >> W218X_CURSOR1_XY_OFFSET_X_SHIFT,
         .image_y = (image_position & W218X_CURSOR1_XY_OFFSET_Y) >> W218X_CURSOR1_XY_OFFSET_Y_SHIFT,
-        .colors = {
-            w218x_color_from_register(w218x_layers_get_register(s, W218X_CURSOR1_COLOR0 + registers)),
-            w218x_color_from_register(w218x_layers_get_register(s, W218X_CURSOR1_COLOR1 + registers)),
-        },
     };
 
     if (control & W218X_CURSOR1_CNTL_EARLY_LINE)
@@ -43,6 +50,7 @@ static W218xCursor cursor_read_config(W218xState *s, uint32_t index) {
 void w218x_cursor_begin_frame(W218xState *s) {
     for (uint32_t i = 0; i < W218X_CURSORS; i++)
         s->layers.cursors[i] = cursor_read_config(s, i);
+    w218x_cursor_update_colors(s);
 }
 
 static W218xColor cursor_apply_pixel(const W218xCursor *cursor, enum CursorPixel pixel, W218xColor below) {

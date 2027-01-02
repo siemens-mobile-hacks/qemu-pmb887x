@@ -773,7 +773,7 @@ static bool cp_is_halted(W218xState *s) {
 }
 
 static bool cp_has_packet(W218xState *s) {
-    return s->cp.is_in_packet || s->mm[W218X_CP_IB_BUFSZ / 4] != 0 || !cp_is_ring_empty(s);
+    return s->cp.is_in_packet || s->mm[W218X_CP_IB_BUFSZ / 4] != 0 || (cp_is_queue_enabled(s) && !cp_is_ring_empty(s));
 }
 
 /* A halted CP still takes the next packet from the queue and drops type 2 packets. */
@@ -802,24 +802,23 @@ void w218x_cp_run(W218xState *s, uint32_t clocks) {
     const W218xCpRegs first = cp->regs;
     enum Progress progress = PROGRESS_ADVANCED;
 
-    if (!cp->is_busy || cp->is_stuck)
+    if (!cp->is_busy)
         return;
 
     cp->units_left += clocks * CLOCK_UNITS;
     cp->has_progress = false;
     cp->is_polling = false;
-    /* A packet can switch the queue off. */
-    while (!cp->is_stuck && cp->units_left > 0 && progress != PROGRESS_STALLED && !cp->is_polling) {
+    while (cp->units_left > 0 && progress != PROGRESS_STALLED && !cp->is_polling) {
         progress = cp_advance_packet(s);
         cp->is_polling = cp->is_in_packet && progress == PROGRESS_ADVANCED && !cp->has_progress &&
             memcmp(&first, &cp->regs, sizeof(first)) == 0;
     }
 
-    if (!cp->is_stuck && !cp_has_packet(s)) {
+    if (!cp_has_packet(s)) {
         cp->is_busy = false;
         cp_write_back_read_pointer(s);
     }
-    if (cp->is_busy && !cp->is_stuck && progress != PROGRESS_STALLED && !cp->is_polling) {
+    if (cp->is_busy && progress != PROGRESS_STALLED && !cp->is_polling) {
         w218x_engine_kick(s);
     } else {
         cp->units_left = 0;
@@ -830,7 +829,7 @@ void w218x_cp_run(W218xState *s, uint32_t clocks) {
 void w218x_cp_kick(W218xState *s) {
     W218xCp *cp = &s->cp;
 
-    if (!cp_is_queue_enabled(s) || cp->is_stuck)
+    if (!cp_is_queue_enabled(s))
         return;
     cp_fetch_ring(s);
     cp_fetch_indirect(s);
@@ -862,13 +861,17 @@ static void cp_drop_input(W218xState *s) {
     w218x_cp_restart_ring(s);
     s->mm[W218X_CP_IB_BUFSZ / 4] = 0;
     s->cp.indirect_queue.count = 0;
+    s->cp.has_body_dword = false;
 }
 
-/* Measured on a W2182: a CP that loses its queue in the middle of the work runs no new ring until it is reset. */
+/*
+ * Measured on a W2182: a CP that loses its queue in the middle of a packet stays in it, and the first dwords of the
+ * next ring continue this packet.
+ */
 void w218x_cp_update_queue(W218xState *s) {
     if (!cp_is_queue_enabled(s)) {
         cp_drop_input(s);
-        s->cp.is_stuck = s->cp.is_busy;
+        w218x_engine_kick(s);
     }
     w218x_cp_update_write_counter(s);
     w218x_engine_update(s);
@@ -1033,11 +1036,9 @@ void w218x_cp_reset(W218xState *s) {
     cp->ring_queue = (W218xCpQueue) { };
     cp->indirect_queue = (W218xCpQueue) { };
     cp->is_in_packet = false;
-    cp->has_body_dword = false;
     cp->is_busy = false;
     cp->is_polling = false;
     cp->is_stepping = false;
-    cp->is_stuck = false;
     cp->is_output_blocked = false;
     cp->has_start_pointer = false;
     cp->units_left = 0;

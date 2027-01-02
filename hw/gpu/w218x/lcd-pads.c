@@ -214,7 +214,7 @@ uint32_t w218x_lcd_pads_read(W218xState *s) {
 
     uint32_t levels =
         (lcd_pads_get_driven_levels(s, port_levels) & outputs) | (s->lcd_pads.released_levels & ~outputs);
-    return levels & lcd_pads_from_inputs(s->mm[W218X_LCD_PAD_IE / 4]);
+    return levels & lcd_pads_from_inputs(s->mm[W218X_LCD_PAD_IE / 4] | s->mm[W218X_MMREG_474 / 4]);
 }
 
 static bool lcd_bypass_get_secondary_level(W218xState *s, uint32_t clibyp) {

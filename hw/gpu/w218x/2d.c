@@ -14,7 +14,10 @@
 #define PITCH_MASK 0x00003FF8
 /* The fields of the PITCH_OFFSET registers count 16 bytes and 16 pixels. */
 #define PITCH_OFFSET_UNIT 16
+#define REFERENCE_OFFSET_UNIT 16
+#define REFERENCE_PITCH_UNIT 8
 #define COORDINATE_BITS 14
+#define MOTION_BLOCK_SIZE 8
 #define BRUSH_PIXELS_MIN 8
 #define HALF_BITS 16
 
@@ -177,11 +180,8 @@ static void d2_decode_streams(W218xState *s, W218x2dOperation *op) {
 
     if (is_rop_repeated || d2_is_e2_sum(op))
         op->src_stream = d2_decode_stream(s, W218X_SRC_WIDTH, W218X_SRC_HEIGHT);
-    if (d2_is_e2_sum(op)) {
+    if (d2_is_e2_sum(op))
         op->src2_stream = d2_decode_stream(s, W218X_SRC2_WIDTH, W218X_SRC2_HEIGHT);
-        op->has_repeated_row_start =
-            (s->mm[W218X_E2_ARITHMETIC_CNTL / 4] & W218X_E2_ARITHMETIC_CNTL_AUTOINC) != 0;
-    }
 }
 
 static enum W218x2dE2Opcode d2_decode_e2_opcode(W218xState *s) {
@@ -230,6 +230,62 @@ static uint8_t d2_get_src_bits(const W218x2dOperation *op) {
     }
 }
 
+/* Measured on a W2182: bit 3 of the first index has no effect. */
+static W218x2dSurface d2_decode_reference(W218xState *s, const W218x2dOperation *op, uint32_t index) {
+    static const uint32_t REFERENCE_REGS[] = {
+        W218X_REF1_PITCH_OFFSET, W218X_REF2_PITCH_OFFSET, W218X_REF3_PITCH_OFFSET,
+        W218X_REF4_PITCH_OFFSET, W218X_REF5_PITCH_OFFSET, W218X_REF6_PITCH_OFFSET,
+    };
+
+    index %= ARRAY_SIZE(REFERENCE_REGS) + 2;
+    if (index == ARRAY_SIZE(REFERENCE_REGS))
+        return op->src;
+    if (index > ARRAY_SIZE(REFERENCE_REGS))
+        return op->src2;
+
+    uint32_t value = s->mm[REFERENCE_REGS[index] / 4];
+    return (W218x2dSurface) {
+        .offset = (value & W218X_REF1_PITCH_OFFSET_OFFSET) * REFERENCE_OFFSET_UNIT,
+        .pitch = ((value & W218X_REF1_PITCH_OFFSET_PITCH) >> W218X_REF1_PITCH_OFFSET_PITCH_SHIFT) *
+            REFERENCE_PITCH_UNIT,
+    };
+}
+
+/* Measured on a W2182: a multiplied picture of more than 2^13 pixels has a negative size. */
+static int d2_get_picture_edge(int edge, uint32_t multiplier) {
+    return sextract32(((edge + 1) << multiplier) - 1, 0, COORDINATE_BITS);
+}
+
+/* Motion compensation: the two sources are references with their vectors in quarter pixels. */
+static void d2_decode_motion(W218xState *s, W218x2dOperation *op) {
+    uint32_t start = s->mm[W218X_MVC_CNTL_START / 4];
+    uint32_t multiplier =
+        (s->mm[W218X_DST_PITCH / 4] & W218X_DST_PITCH_MC_DST_PITCH_MUL) >> W218X_DST_PITCH_MC_DST_PITCH_MUL_SHIFT;
+    uint32_t picture = s->mm[W218X_DEFAULT_SC_BOTTOM_RIGHT / 4];
+    bool is_clipped = op->src_clip_right != INT_MAX;
+    int right = is_clipped ? op->src_clip_right : d2_get_low_coordinate(picture);
+    int bottom = is_clipped ? op->src_clip_bottom : d2_get_high_coordinate(picture);
+    W218x2dSurface first = d2_decode_reference(s, op, extract32(start, 0, 4));
+    W218x2dSurface second = d2_decode_reference(s, op, start >> W218X_MVC_CNTL_START_MC_CNTL_SRC_2_INDEX_SHIFT);
+
+    first.x = op->src.x;
+    first.y = op->src.y;
+    second.x = op->src2.x;
+    second.y = op->src2.y;
+    op->src = first;
+    op->src2 = second;
+    op->picture_right = d2_get_picture_edge(right, multiplier);
+    op->picture_bottom = d2_get_picture_edge(bottom, multiplier);
+    op->src_clip_right = INT_MAX;
+    op->src_clip_bottom = INT_MAX;
+    op->dst.pitch <<= multiplier;
+    op->is_idct_used = op->e2_opcode >= E2_MC1_IDCT;
+}
+
+static bool d2_is_motion(const W218x2dOperation *op) {
+    return op->is_e2 && op->e2_opcode >= E2_MC1 && op->e2_opcode <= E2_IDCT_ONLY_IFRAME;
+}
+
 static W218x2dOperation d2_decode_operation(W218xState *s) {
     uint32_t gmc = s->mm[W218X_DP_GUI_MASTER_CNTL / 4];
     uint32_t datatype = s->mm[W218X_DP_DATATYPE / 4];
@@ -264,10 +320,14 @@ static W218x2dOperation d2_decode_operation(W218xState *s) {
     } else if (op.src_source == SOURCE_HOSTDATA_BIT || op.src_source == SOURCE_HOSTDATA_BYTE) {
         op.host_bits = op.src_bits;
     }
+    op.has_row_ramp = op.is_e2 && op.e2_opcode <= E2_DST_CSUBBLEND_SRC2 &&
+        (s->mm[W218X_E2_ARITHMETIC_CNTL / 4] & W218X_E2_ARITHMETIC_CNTL_AUTOINC);
     d2_decode_surfaces(s, &op);
     d2_decode_streams(s, &op);
     d2_decode_steps(s, &op);
     d2_decode_clips(s, &op);
+    if (d2_is_motion(&op))
+        d2_decode_motion(s, &op);
     return op;
 }
 
@@ -363,6 +423,7 @@ static void d2_start(W218xState *s, const W218x2dOperation *op) {
 
     d2->operation = *op;
     d2->operation.path = d2_get_path(op);
+    d2->operation.is_brush_used = d2_is_brush_used(op);
     d2->is_running = true;
     d2->pixel_units = d2_get_pixel_units(s, op);
     d2->padding_units = d2_count_padding_pixels(op) * d2->pixel_units;
@@ -386,6 +447,24 @@ static void d2_start_rectangle(W218xState *s) {
         op.clip_left = MAX(op.clip_left, ROUND_UP(is_x_forward ? op.dst.x : op.dst.x - width + 1, 2));
     op.line_pixels = is_major_x ? width : height;
     op.lines = is_major_x ? height : width;
+    d2_start(s, &op);
+}
+
+/* Measured on a W2182: the other sizes draw nothing. */
+static void d2_start_motion(W218xState *s) {
+    W218x2dOperation op = d2_decode_operation(s);
+
+    if (!d2_is_motion(&op))
+        return;
+    switch (s->mm[W218X_MVC_CNTL_START / 4] & W218X_MVC_CNTL_START_MC_CNTL_WIDTH_HEIGHT_SEL) {
+        case W218X_MVC_CNTL_START_MC_CNTL_WIDTH_HEIGHT_SEL_SIZE_8X4:
+            op.lines = MOTION_BLOCK_SIZE / 2;
+            break;
+        case W218X_MVC_CNTL_START_MC_CNTL_WIDTH_HEIGHT_SEL_SIZE_8X8:
+            op.lines = MOTION_BLOCK_SIZE;
+            break;
+    }
+    op.line_pixels = MOTION_BLOCK_SIZE;
     d2_start(s, &op);
 }
 
@@ -518,6 +597,7 @@ void w218x_2d_handle_write(W218xState *s, uint32_t offset, uint32_t value) {
             s->mm[W218X_DST_OFFSET / 4] = value & W218X_MVC_CNTL_START_MC_CNTL_DST_OFFSET;
             d2_copy_field(&s->mm[W218X_DST_PITCH / 4], W218X_DST_PITCH_MC_DST_PITCH_MUL, value,
                 W218X_MVC_CNTL_START_MC_DST_PITCH_MUL);
+            d2_start_motion(s);
             break;
 
         case W218X_DST_HEIGHT_Y:
@@ -599,9 +679,11 @@ void w218x_2d_run(W218xState *s, uint32_t clocks) {
             d2->latency_units -= units;
             d2->units_left -= units;
         } else if (op->line == op->lines) {
+            if (op->is_idct_used && op->lines)
+                w218x_idct_take_block(s);
             d2->is_running = false;
             w218x_command_fifo_advance(s);
-        } else if (op->host_bits && !d2_fetch_host_data(s)) {
+        } else if ((op->host_bits && !d2_fetch_host_data(s)) || (op->is_idct_used && !w218x_idct_has_block(s))) {
             is_starved = true;
         } else {
             int affordable_pixels = DIV_ROUND_UP(d2->units_left, d2->pixel_units);

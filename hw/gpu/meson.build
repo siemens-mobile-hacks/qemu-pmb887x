@@ -33,6 +33,7 @@ system_ss.add(when: 'CONFIG_W218X', if_true: files(
   'w218x/gamma.c',
   'w218x/gpio.c',
   'w218x/i2c.c',
+  'w218x/idct.c',
   'w218x/image-path.c',
   'w218x/jpeg.c',
   'w218x/layers.c',

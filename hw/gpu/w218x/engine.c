@@ -7,8 +7,8 @@
 #include "w218x.h"
 
 /*
- * The CP, the 2D engine and the memory DMA take turns. A turn must be shorter than the time to draw the host data of a
- * full FIFO.
+ * The CP, the IDCT, the 2D engine and the memory DMA take turns. A turn must be shorter than the time to draw the host
+ * data of a full FIFO.
  */
 #define TURN_CLOCKS 32
 #define TIMER_PERIOD_NS (50 * SCALE_US)
@@ -24,6 +24,7 @@ static void engine_advance(void *opaque) {
         engine->time_ns += turn_ns;
         qatomic_set(&engine->has_work, false);
         w218x_cp_run(s, TURN_CLOCKS);
+        w218x_idct_run(s, TURN_CLOCKS);
         w218x_2d_run(s, TURN_CLOCKS);
         w218x_dma_run(s, TURN_CLOCKS);
     }
@@ -38,7 +39,7 @@ static void engine_advance(void *opaque) {
     w218x_engine_update(s);
 }
 
-/* The CP, the 2D engine or the memory DMA can continue. */
+/* One of the units can continue. */
 void w218x_engine_kick(W218xState *s) {
     W218xEngine *engine = &s->engine;
     bool is_sleeping = !engine->has_work && !engine->is_advancing;
@@ -52,7 +53,7 @@ void w218x_engine_kick(W218xState *s) {
 
 /* An access of the host sees the state of its own time. */
 void w218x_engine_sync(W218xState *s) {
-    if (s->engine.has_work && !s->engine.is_advancing)
+    if (s->engine.has_work && !s->engine.is_advancing && s->power.mode != W218X_POWER_SUSPEND)
         engine_advance(s);
 }
 
@@ -60,6 +61,9 @@ void w218x_engine_sync(W218xState *s) {
 void w218x_engine_update(W218xState *s) {
     bool is_active = s->cp.is_busy || w218x_2d_is_busy(s) || s->command_fifo.count || s->command_fifo.wait_conditions;
     bool was_active = s->engine.is_active;
+    /* Measured on a W2182: a stalled DMA keeps the chip awake, WAIT_UNTIL does not. */
+    bool is_keeping_awake = (is_active && !s->command_fifo.wait_conditions) || s->dma.is_active;
+    bool was_keeping_awake = s->engine.is_keeping_awake;
     uint32_t *status = &s->mm[W218X_GEN_INT_STATUS / 4];
 
     if (!s->cp.is_busy)
@@ -69,8 +73,9 @@ void w218x_engine_update(W218xState *s) {
     if (w218x_cp_is_above_watermark(s))
         *status |= W218X_GEN_INT_STATUS_RB_WATERMARK_STAT;
     s->engine.is_active = is_active;
+    s->engine.is_keeping_awake = is_keeping_awake;
     w218x_irq_update(s);
-    if (is_active != was_active)
+    if (is_active != was_active || is_keeping_awake != was_keeping_awake)
         w218x_power_handle_engine(s);
 }
 
@@ -89,7 +94,7 @@ uint32_t w218x_engine_read_status(W218xState *s) {
         status |= W218X_RBBM_STATUS_CF_PIPE_BUSY;
     if (fifo->wait_conditions)
         status |= W218X_RBBM_STATUS_ENG_EV_BUSY;
-    if (s->image_path.is_processing)
+    if (s->image_path.is_processing || w218x_idct_is_busy(s))
         status |= W218X_RBBM_STATUS_JM_BUSY;
     return status;
 }
@@ -97,6 +102,7 @@ uint32_t w218x_engine_read_status(W218xState *s) {
 void w218x_engine_reset(W218xState *s) {
     qatomic_set(&s->engine.has_work, false);
     s->engine.is_active = false;
+    s->engine.is_keeping_awake = false;
     timer_del(&s->engine.timer);
     s->command_fifo.count = 0;
     s->command_fifo.wait_conditions = 0;

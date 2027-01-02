@@ -73,8 +73,19 @@ static void display_apply_latch(W218xState *s, uint32_t offset) {
         s->mm[offset / 4] &= ~W218X_GRAPHIC_DB_BUF_CNTL_UPDATE_DB_BUF_DONE;
 }
 
-static bool display_is_latch_pending(W218xState *s) {
-    return (s->mm[W218X_GRAPHIC_DB_BUF_CNTL / 4] & W218X_GRAPHIC_DB_BUF_CNTL_UPDATE_DB_BUF_DONE) != 0;
+static bool display_is_latch_pending(W218xState *s, uint32_t offset) {
+    return (s->mm[offset / 4] & W218X_GRAPHIC_DB_BUF_CNTL_UPDATE_DB_BUF_DONE) != 0;
+}
+
+/* The WAIT_UNTIL conditions that the next frame releases. */
+static uint32_t display_get_latch_conditions(W218xState *s) {
+    uint32_t conditions = 0;
+
+    if (display_is_latch_pending(s, W218X_GRAPHIC_DB_BUF_CNTL))
+        conditions |= W218X_WAIT_UNTIL_WAIT_DB_BUF_UPDATE | W218X_WAIT_UNTIL_WAIT_VSYNC;
+    if (display_is_latch_pending(s, W218X_OV1_DB_BUF_CNTL))
+        conditions |= W218X_WAIT_UNTIL_WAIT_OV1_DB_BUF_UPDATE | W218X_WAIT_UNTIL_WAIT_VSYNC;
+    return conditions;
 }
 
 static void display_raise_events(W218xState *s, uint32_t events) {
@@ -105,15 +116,14 @@ static void display_begin_port_frame(W218xState *s) {
 
 /* A frame takes the double-buffered registers with its first active line. */
 static void display_begin_active_lines(W218xState *s) {
-    bool was_latch_pending = display_is_latch_pending(s);
+    uint32_t conditions = display_get_latch_conditions(s);
 
     w218x_layers_begin_frame(s);
     if (s->scan.mode == W218X_SCAN_CONTINUOUS || (display_is_streaming(s) && !s->tft_cli.lines_left))
         display_begin_port_frame(s);
     display_apply_latch(s, W218X_GRAPHIC_DB_BUF_CNTL);
     display_apply_latch(s, W218X_OV1_DB_BUF_CNTL);
-    if (was_latch_pending && !display_is_latch_pending(s))
-        w218x_command_fifo_release(s, W218X_WAIT_UNTIL_WAIT_DB_BUF_UPDATE);
+    w218x_command_fifo_release(s, conditions & ~display_get_latch_conditions(s));
 }
 
 static void display_begin_line(W218xState *s) {
@@ -306,8 +316,7 @@ static void display_update_clocks(W218xState *s) {
 
 static bool display_is_event_awaited(W218xState *s) {
     uint32_t pending = s->mm[W218X_GEN_INT_STATUS / 4];
-    bool is_latch_awaited =
-        display_is_latch_pending(s) && (s->command_fifo.wait_conditions & W218X_WAIT_UNTIL_WAIT_DB_BUF_UPDATE);
+    bool is_latch_awaited = (s->command_fifo.wait_conditions & display_get_latch_conditions(s)) != 0;
 
     return is_latch_awaited || (s->mm[W218X_GEN_INT_CNTL / 4] & ~pending & CRTC_EVENTS) != 0;
 }

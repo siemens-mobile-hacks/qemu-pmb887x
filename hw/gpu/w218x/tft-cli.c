@@ -9,7 +9,7 @@
 #define CHANNEL_BITS 6
 #define PHASES_PER_CYCLE 2
 #define BUS_CYCLES_PER_PIXEL_MAX 3
-#define PREFIX_ITEMS_MAX 8
+#define PREFIX_BYTES 8
 /* Measured on a W2182: at this number of port clocks per bus cycle the pixel clock starts to lose pixels. */
 #define BUS_CYCLE_CLOCKS 5
 
@@ -189,6 +189,7 @@ static uint32_t *tft_cli_encode_line(W218xState *s, W218xLcdFormat *lcd_format, 
     w218x_layers_draw_line(s, first_line + line, colors, first_pixel + pixels);
     w218x_lcd_format_encode_line(
         s->mm[W218X_LCD_FORMAT / 4],
+        s->mm[W218X_MMREG_454 / 4],
         lcd_format,
         line,
         &colors[first_pixel],
@@ -217,17 +218,30 @@ static size_t tft_cli_get_line_capacity(W218xState *s, int64_t line_ns) {
     return clocks / BUS_CYCLE_CLOCKS;
 }
 
-/* The commands before a frame. On 16 lines an item is a halfword, and the 8-bit panel bus has its low byte. */
+static uint32_t tft_cli_get_prefix_bytes(W218xState *s) {
+    return s->mm[W218X_CLI_CMD_PREFIX / 4] & W218X_CLI_CMD_PREFIX_COUNT;
+}
+
+/* Measured on a W2182: on 16 lines an odd number of bytes repeats the prefix without end, and no image follows. */
+static bool tft_cli_has_endless_prefix(W218xState *s) {
+    return tft_cli_is_wide(s) && tft_cli_get_prefix_bytes(s) % 2 != 0;
+}
+
+/*
+ * The commands before a frame. Measured on a W2182: after the eighth byte they start again with the first one. On 16
+ * lines a strobe takes two bytes, and the 8-bit panel bus has the first one.
+ */
 static void tft_cli_send_prefix(W218xState *s) {
-    uint32_t count = MIN(s->mm[W218X_CLI_CMD_PREFIX / 4] & W218X_CLI_CMD_PREFIX_COUNT, PREFIX_ITEMS_MAX);
+    uint32_t count = tft_cli_get_prefix_bytes(s);
     uint64_t items = deposit64(s->mm[W218X_CLI_CMD_PREFIX_DATA0 / 4], 32, 32, s->mm[W218X_CLI_CMD_PREFIX_DATA1 / 4]);
     uint32_t data_items = (s->mm[W218X_CLI_CMD_PREFIX_TYPE / 4] & W218X_CLI_CMD_PREFIX_TYPE_DATA_ITEM) >>
         W218X_CLI_CMD_PREFIX_TYPE_DATA_ITEM_SHIFT;
 
     for (uint32_t i = 0; i < count; i += tft_cli_is_wide(s) ? 2 : 1) {
-        uint32_t byte = extract64(items, i * 8, 8);
+        uint32_t index = i % PREFIX_BYTES;
+        uint32_t byte = extract64(items, index * 8, 8);
 
-        w218x_lcd_pads_send(s, !(data_items & BIT(i)), &byte, 1);
+        w218x_lcd_pads_send(s, !(data_items & BIT(index)), &byte, 1);
     }
 }
 
@@ -248,6 +262,11 @@ void w218x_tft_cli_begin_frame(W218xState *s, uint32_t lines) {
 
 /* A line longer than its time on the bus loses the pixels at its end; a W2182 loses groups inside the line. */
 static void tft_cli_put_line(W218xState *s, uint32_t line, int64_t line_ns) {
+    if (tft_cli_has_endless_prefix(s)) {
+        tft_cli_send_prefix(s);
+        return;
+    }
+
     size_t cycles;
     g_autofree uint32_t *bytes = tft_cli_encode_line(s, &s->tft_cli.lcd_format, line, &cycles);
 
@@ -272,7 +291,7 @@ bool w218x_tft_cli_send_line(W218xState *s, uint32_t line, int64_t line_ns) {
 
 bool w218x_tft_cli_end_frame(W218xState *s) {
     s->tft_cli.lcd_format.frame++;
-    if (!tft_cli_has_bus(s) || s->tft_cli.is_overrun)
+    if (!tft_cli_has_bus(s) || tft_cli_has_endless_prefix(s) || s->tft_cli.is_overrun)
         return false;
     s->mm[W218X_GEN_INT_STATUS / 4] |= W218X_GEN_INT_STATUS_TFT_CLI_FRAME_STAT;
     w218x_irq_update(s);

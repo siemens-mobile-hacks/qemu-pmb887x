@@ -14,8 +14,8 @@
 #define COUNTER_MASK (W218X_AUDIO_QUEUE_ENTRIES - 1)
 #define BURST_FRAMES 16
 
-/* Measured on a W2182: the SSI receiver samples the line with this clock. */
-#define SSI_SAMPLE_HZ 18300000
+/* Measured on a W2182: a full ring loses this many words at once, and then the FIFO holds one less. */
+#define RX_BURST_WORDS 16
 
 /* Measured on a W2182: of the two-bit clock enables only the lower bit matters. */
 #define TX_CLOCK_ON (1u << W218X_AUDIO_CLK_CNTL_CLK0_ON_SHIFT)
@@ -121,8 +121,7 @@ static uint64_t audio_rx_get_frame_time(W218xState *s) {
         return 0;
     if (w218x_audio_is_ssi_enabled(s)) {
         bool is_clocked = s->mm[W218X_AUDIO_CLK_CNTL / 4] != 0;
-        uint64_t reference_hz = w218x_clock_get_reference_hz(s);
-        uint64_t word_ticks = (reference_hz * WORD_BITS + SSI_SAMPLE_HZ / 2) / SSI_SAMPLE_HZ;
+        uint64_t word_ticks = w218x_audio_route_get_ssi_frame_bits(s) * audio_get_divider0(s);
         return is_clocked ? word_ticks << W218X_AUDIO_TIME_BITS : 0;
     }
 
@@ -200,7 +199,8 @@ static void audio_rx_finish_buffer(W218xState *s, uint64_t time, uint32_t flags)
     rx->entries[entry] = rx->buffer | flags | ((rx->words - 1) << W218X_AUDIO_RX_DONE_FIFO_SIZE_SHIFT);
     if (rx->was_full)
         rx->entries[entry] |= W218X_AUDIO_RX_DONE_FIFO_OVERRUN;
-    rx->times[entry] = audio_get_timer_count(s, time);
+    rx->times[entry] = audio_get_timer_count(s, rx->buffer_time);
+    rx->buffer_time = time;
     rx->done = (rx->done + 1) & COUNTER_MASK;
     rx->busy = (rx->busy + 1) & COUNTER_MASK;
     rx->was_full = rx->busy == buffers;
@@ -210,12 +210,30 @@ static void audio_rx_finish_buffer(W218xState *s, uint64_t time, uint32_t flags)
     audio_rx_update_mute(s, true);
 }
 
-/* Stores @count words that ended at @time; a full ring drops them. */
+/* Measured on a W2182: the words after a full ring wait in the FIFO until the host releases a buffer. */
+static void audio_rx_hold_word(W218xAudioRx *rx, uint32_t word) {
+    if (rx->has_lost_burst && rx->held == RX_BURST_WORDS - 1) {
+        rx->events |= W218X_AUDIO_STATUS_RX_OVERRUN;
+        return;
+    }
+    rx->held_words[rx->held++] = word;
+    if (rx->held == RX_BURST_WORDS) {
+        rx->held = 0;
+        rx->has_lost_burst = true;
+        rx->events |= W218X_AUDIO_STATUS_RX_OVERRUN;
+    }
+}
+
+/* Stores @count words that ended at @time. Measured on a W2182: a buffer starts where the last one ended. */
 static void audio_rx_store(W218xState *s, const uint32_t *words, uint32_t count, uint64_t time, uint64_t word_time) {
     W218xAudioRx *rx = &s->audio.rx;
     uint32_t buffer_words = audio_rx_get_buffer_words(s);
     uint32_t base = s->mm[W218X_AUDIO_RX_BUF_ADDR / 4] & W218X_AUDIO_RX_BUF_ADDR_ADDR;
 
+    if (!rx->has_buffer_time) {
+        rx->has_buffer_time = true;
+        rx->buffer_time = time - count * word_time;
+    }
     while (count && !audio_rx_is_full(s)) {
         uint32_t size = MIN(count, buffer_words - MIN(rx->words, buffer_words - 1));
         uint32_t address = base + (rx->buffer * buffer_words + rx->words) * WORD_BYTES;
@@ -232,8 +250,22 @@ static void audio_rx_store(W218xState *s, const uint32_t *words, uint32_t count,
         if (rx->words >= buffer_words)
             audio_rx_finish_buffer(s, time - count * word_time, 0);
     }
+    for (uint32_t i = 0; i < count; i++)
+        audio_rx_hold_word(rx, words[i]);
+}
+
+static void audio_rx_store_held(W218xState *s, uint64_t now) {
+    W218xAudioRx *rx = &s->audio.rx;
+    uint32_t words[RX_BURST_WORDS];
+    uint32_t count = rx->held;
+
+    if (audio_rx_is_full(s))
+        return;
+    memcpy(words, rx->held_words, count * sizeof(*words));
+    rx->held = 0;
+    rx->has_lost_burst = false;
     if (count)
-        rx->events |= W218X_AUDIO_STATUS_RX_OVERRUN;
+        audio_rx_store(s, words, count, now, 0);
 }
 
 /* Both clock registers have the swap bits in one place. */
@@ -247,19 +279,20 @@ static uint32_t audio_swap_samples(uint32_t word, uint32_t layout) {
 
 /*
  * Measured on a W2182: the receiver keeps the top bits of a slot, right-aligned in the word. Only samples of 16 bits
- * share a word.
+ * share a word. The swaps act on the whole word at every length.
  */
 static uint32_t audio_rx_unpack_frame(W218xState *s, uint64_t frame, uint32_t slot_bits, uint32_t *words) {
     uint32_t sample_bits = audio_get_sample_bits(s->mm[W218X_PORT2_FORMAT / 4]);
+    uint32_t layout = s->mm[W218X_PORT2_CLOCK / 4];
     uint32_t left = extract64(frame, 2 * slot_bits - sample_bits, sample_bits);
     uint32_t right = extract64(frame, slot_bits - sample_bits, sample_bits);
 
     if (sample_bits == SHORT_SAMPLE_BITS) {
-        words[0] = audio_swap_samples((left << SHORT_SAMPLE_BITS) | right, s->mm[W218X_PORT2_CLOCK / 4]);
+        words[0] = audio_swap_samples((left << SHORT_SAMPLE_BITS) | right, layout);
         return 1;
     }
-    words[0] = left;
-    words[1] = right;
+    words[0] = audio_swap_samples(left, layout);
+    words[1] = audio_swap_samples(right, layout);
     return 2;
 }
 
@@ -289,9 +322,9 @@ void w218x_audio_receive(
     }
 }
 
-void w218x_audio_receive_ssi(W218xState *s, uint32_t word, uint64_t time) {
+void w218x_audio_receive_ssi(W218xState *s, uint32_t word, uint64_t time, uint64_t word_time) {
     if (s->audio.rx.is_enabled)
-        audio_rx_store(s, &word, 1, time, 0);
+        audio_rx_store(s, &word, 1, time, word_time);
 }
 
 static void audio_rx_clear(W218xAudioRx *rx) {
@@ -302,6 +335,8 @@ static void audio_rx_clear(W218xAudioRx *rx) {
     rx->was_full = false;
     rx->events = 0;
     rx->line_bits = 0;
+    rx->held = 0;
+    rx->has_lost_burst = false;
 }
 
 static void audio_rx_update_enable(W218xState *s, uint64_t now) {
@@ -316,8 +351,12 @@ static void audio_rx_update_enable(W218xState *s, uint64_t now) {
         rx->buffer = 0;
         rx->line_bits = 0;
     }
-    if (!is_enabled)
+    if (!is_enabled) {
         s->audio.lines.receiver_shift_frame = 0;
+        rx->has_buffer_time = false;
+        rx->held = 0;
+        rx->has_lost_burst = false;
+    }
     rx->is_enabled = is_enabled;
     audio_rx_update_mute(s, false);
 }
@@ -373,13 +412,12 @@ static bool audio_tx_start_buffer(W218xState *s, uint64_t time) {
     return true;
 }
 
+/* Measured on a W2182: only the end of the last buffer is an underrun, not the wait for the first or a timed one. */
 uint32_t w218x_audio_take_word(W218xState *s, uint64_t time) {
     W218xAudioTx *tx = &s->audio.tx;
 
-    if (!tx->is_playing && !audio_tx_start_buffer(s, time)) {
-        tx->events |= W218X_AUDIO_STATUS_TX_UNDERRUN;
+    if (!tx->is_playing && !audio_tx_start_buffer(s, time))
         return 0;
-    }
 
     audio_tx_fill_fifo(s);
     uint32_t word = tx->fifo[tx->position % W218X_AUDIO_FIFO_WORDS];
@@ -388,6 +426,8 @@ uint32_t w218x_audio_take_word(W218xState *s, uint64_t time) {
         tx->is_playing = false;
         tx->events |= W218X_AUDIO_STATUS_TX_DONE;
         audio_tx_fetch_next(s);
+        if (!tx->has_next)
+            tx->events |= W218X_AUDIO_STATUS_TX_UNDERRUN;
     }
     return tx->is_muted ? 0 : word;
 }
@@ -402,7 +442,7 @@ static uint32_t audio_tx_take_sample(W218xState *s, uint64_t time, uint32_t slot
     uint32_t sample;
 
     if (sample_bits > SHORT_SAMPLE_BITS) {
-        sample = w218x_audio_take_word(s, time);
+        sample = audio_swap_samples(w218x_audio_take_word(s, time), s->mm[W218X_I2S_CLOCK / 4]);
     } else if (tx->has_second_sample) {
         sample = tx->second_sample;
         tx->has_second_sample = false;
@@ -449,9 +489,12 @@ static void audio_tx_update_enable(W218xState *s) {
     audio_tx_fetch_next(s);
 }
 
-/* A full ring drops everything, so its receiver needs no samples until the host releases a buffer. */
+/* With a full ring and a full FIFO the receiver needs no samples until the host releases a buffer. */
 static bool audio_rx_is_taking(W218xState *s) {
-    return s->audio.rx.is_enabled && !audio_rx_is_full(s);
+    const W218xAudioRx *rx = &s->audio.rx;
+    bool is_fifo_full = rx->has_lost_burst && rx->held == RX_BURST_WORDS - 1;
+
+    return rx->is_enabled && !(audio_rx_is_full(s) && is_fifo_full);
 }
 
 static bool audio_tx_is_active(W218xState *s) {
@@ -469,7 +512,7 @@ static void audio_tx_send_ssi(W218xState *s, uint32_t count, uint64_t frame_time
     for (uint32_t i = 0; i < count; i++) {
         uint32_t word = w218x_audio_take_word(s, tx->time);
         tx->time += frame_time;
-        w218x_audio_route_send_ssi(s, word, tx->time);
+        w218x_audio_route_send_ssi(s, word, tx->time, frame_time);
     }
 }
 
@@ -501,7 +544,6 @@ static void audio_tx_sync(W218xState *s, uint64_t now) {
         if (!audio_tx_is_active(s)) {
             tx->time += count * frame_time;
             tx->line_frame = 0;
-            tx->events |= W218X_AUDIO_STATUS_TX_UNDERRUN;
             if (w218x_audio_route_feeds_receiver(s) && s->audio.rx.is_enabled)
                 s->audio.rx.events |= W218X_AUDIO_STATUS_RX_OVERRUN;
             return;
@@ -534,7 +576,7 @@ static void audio_rx_sample_line(W218xState *s, uint64_t now) {
     uint32_t slot_bits = audio_rx_get_slot_bits(s);
     uint32_t frame_bits = SLOTS_PER_FRAME * slot_bits;
 
-    while (rx->time + bit_time <= now && !audio_rx_is_full(s)) {
+    while (rx->time + bit_time <= now && audio_rx_is_taking(s)) {
         rx->time += bit_time;
         rx->line_frame = (rx->line_frame << 1) | audio_tx_get_line(s, rx->time);
         rx->line_bits++;
@@ -666,13 +708,16 @@ uint32_t w218x_audio_read(W218xState *s, uint32_t offset) {
     return 0;
 }
 
-static void audio_rx_write_control(W218xAudioRx *rx, uint32_t value) {
+static void audio_rx_write_control(W218xState *s, uint32_t value) {
+    W218xAudioRx *rx = &s->audio.rx;
+
     if (value & W218X_AUDIO_RX_CNTL_RELEASE)
         rx->busy = (rx->busy - 1) & COUNTER_MASK;
     if (value & W218X_AUDIO_RX_CNTL_RESET) {
         rx->busy = 0;
         rx->done = 0;
     }
+    audio_rx_store_held(s, audio_get_now(s));
 }
 
 static void audio_tx_queue_buffer(W218xAudioTx *tx, uint32_t value) {
@@ -700,7 +745,7 @@ void w218x_audio_write(W218xState *s, uint32_t offset, uint32_t value) {
             tx->events &= ~value;
             break;
         case W218X_AUDIO_RX_CNTL:
-            audio_rx_write_control(&s->audio.rx, value);
+            audio_rx_write_control(s, value);
             break;
         case W218X_AUDIO_TX_BUF_ADDR:
             audio_tx_queue_buffer(tx, value);

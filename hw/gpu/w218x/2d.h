@@ -63,6 +63,11 @@ enum W218x2dE2Opcode {
     E2_SCALE_SRC2 = 8,
     E2_STRETCH_SRC2 = 9,
     E2_SRC1_4BPP_EXPAND = 10,
+    E2_MC1 = 11,
+    E2_MC2 = 12,
+    E2_MC1_IDCT = 13,
+    E2_MC2_IDCT = 14,
+    E2_IDCT_ONLY_IFRAME = 15,
     E2_DELTA = 16,
 };
 
@@ -119,9 +124,11 @@ struct W218x2dOperation {
     bool is_line;
     bool is_lsb_first;
     bool is_brush_readable;
+    bool is_brush_used;
     bool is_src_bit_reversed;
     bool has_src2_surface;
-    bool has_repeated_row_start;
+    bool has_row_ramp;
+    bool is_idct_used;
     bool has_color_compare;
     bool is_write_disabled;
     W218x2dSurface dst;
@@ -138,6 +145,8 @@ struct W218x2dOperation {
     int clip_bottom;
     int src_clip_right;
     int src_clip_bottom;
+    int picture_right;
+    int picture_bottom;
     int line_delta_x;
     int line_delta_y;
     int line_pixels;
@@ -160,6 +169,7 @@ struct W218x2d {
     uint32_t host_shifter;
     uint8_t host_shifter_bits;
     uint8_t pen_bit;
+    uint32_t row_start_color;
 };
 
 #endif

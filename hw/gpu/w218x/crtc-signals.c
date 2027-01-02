@@ -10,8 +10,10 @@
 #define POSITION_BITS 11
 #define WINDOW_START_SHIFT W218X_CRTC_LS_LS_START_SHIFT
 #define WINDOW_END_SHIFT W218X_CRTC_LS_LS_END_SHIFT
-/* LCD_TYPE of the last panel with a clock that never stops. */
+/* LCD_TYPE of the last panel with a clock that never stops and of the first one with the clock of a passive panel. */
 #define LCD_TYPE_TFT_LAST 3
+#define LCD_TYPE_PASSIVE_FIRST 4
+#define PASSIVE_PULSES_MAX 3
 #define SS_DELAY_PIXELS 2
 #define FRAME_ADVANCE_PIXELS 2
 #define SERIAL_WORDS 3
@@ -24,7 +26,20 @@
 #define SERIAL_WORD3 0x8000
 #define SERIAL_DATA_SHIFT 2
 
+typedef struct ClockPulse ClockPulse;
+typedef struct PassiveClock PassiveClock;
 typedef struct RefreshState RefreshState;
+
+struct ClockPulse {
+    uint8_t start;
+    uint8_t length;
+};
+
+/* The pulses for a group of pixels, in half pixels from its start; they continue the group of the line before. */
+struct PassiveClock {
+    uint8_t group_half_pixels;
+    ClockPulse pulses[PASSIVE_PULSES_MAX];
+};
 
 /* The partial refresh cycle: the refreshed frames, then the skipped ones. @line counts the lines of the cycle. */
 struct RefreshState {
@@ -34,6 +49,16 @@ struct RefreshState {
     uint32_t line;
     uint32_t cycle_lines;
     uint32_t last_refreshed_frame_line;
+};
+
+/* Measured on a W2182, by LCD_TYPE. */
+static const PassiveClock PASSIVE_CLOCKS[] = {
+    { 8, { { 4, 1 }, { 6, 1 }, { 8, 1 } } },
+    { 32, { { 8, 8 }, { 20, 4 }, { 30, 4 } } },
+    { 16, { { 6, 2 }, { 12, 2 }, { 16, 2 } } },
+    { 32, { { 12, 4 }, { 22, 4 }, { 32, 6 } } },
+    { 8, { { 8, 4 } } },
+    { 16, { { 16, 8 } } },
 };
 
 static const uint8_t ECK_LINES[] = { 1, 2, 4, 5, 8, 1, 1, 1 };
@@ -94,12 +119,43 @@ static bool crtc_is_active(W218xState *s, const W218xCrtcPoint *point) {
         crtc_is_in_window(point->line, s->mm[W218X_ACTIVE_V_DISP / 4]);
 }
 
+/* A pulse belongs to the line with the pixel before it, and the clock has the delay of SS. */
+static bool crtc_get_passive_clock(W218xState *s, const W218xCrtcPoint *point, const PassiveClock *clock) {
+    uint32_t horizontal = s->mm[W218X_ACTIVE_H_DISP / 4];
+    uint32_t vertical = s->mm[W218X_ACTIVE_V_DISP / 4];
+    uint32_t first_pixel = extract32(horizontal, WINDOW_START_SHIFT, POSITION_BITS);
+    uint32_t end_pixel = extract32(horizontal, WINDOW_END_SHIFT, POSITION_BITS);
+    uint32_t line_half_pixels = end_pixel > first_pixel ? 2 * (end_pixel - first_pixel) : 0;
+    W218xCrtcPoint delayed = crtc_move_point(point, -SS_DELAY_PIXELS);
+
+    if (!crtc_is_in_window(delayed.line, vertical) || delayed.pixel < first_pixel)
+        return false;
+
+    uint32_t line = delayed.line - extract32(vertical, WINDOW_START_SHIFT, POSITION_BITS);
+    uint32_t position = 2 * (delayed.pixel - first_pixel) + (delayed.is_first_half ? 0 : 1);
+    for (int i = 0; i < PASSIVE_PULSES_MAX; i++) {
+        const ClockPulse *pulse = &clock->pulses[i];
+        uint32_t frame_position = line * line_half_pixels + position;
+        if (frame_position < pulse->start)
+            continue;
+        uint32_t elapsed = (frame_position - pulse->start) % clock->group_half_pixels;
+        if (elapsed < pulse->length && elapsed < position && position - elapsed <= line_half_pixels)
+            return true;
+    }
+    return false;
+}
+
 static bool crtc_get_dclk(W218xState *s, const W218xCrtcPoint *point, const RefreshState *refresh) {
     uint32_t type = s->mm[W218X_LCD_FORMAT / 4] & W218X_LCD_FORMAT_LCD_TYPE;
-    bool is_running = !refresh->is_skipped && (type <= LCD_TYPE_TFT_LAST || crtc_is_active(s, point));
     bool is_inverted = (s->mm[W218X_CRTC_DCLK / 4] & W218X_CRTC_DCLK_DCLK_POL) != 0;
+    bool is_high = false;
 
-    return (is_running && point->is_first_half) != is_inverted;
+    if (type <= LCD_TYPE_TFT_LAST) {
+        is_high = point->is_first_half;
+    } else if (type - LCD_TYPE_PASSIVE_FIRST < ARRAY_SIZE(PASSIVE_CLOCKS)) {
+        is_high = crtc_get_passive_clock(s, point, &PASSIVE_CLOCKS[type - LCD_TYPE_PASSIVE_FIRST]);
+    }
+    return (is_high && !refresh->is_skipped) != is_inverted;
 }
 
 static bool crtc_get_ss(W218xState *s, const W218xCrtcPoint *point) {
@@ -115,10 +171,18 @@ static bool crtc_get_ss(W218xState *s, const W218xCrtcPoint *point) {
     return crtc_is_active(s, &delayed) != is_inverted;
 }
 
-static bool crtc_get_line_signal(uint32_t control, uint32_t enable, uint32_t polarity, const W218xCrtcPoint *point) {
+static bool crtc_get_line_signal(
+    uint32_t control,
+    uint32_t enable,
+    uint32_t polarity,
+    const W218xCrtcPoint *point,
+    bool is_skipped
+) {
     if (!(control & enable))
         return false;
-    return crtc_is_in_window(point->pixel, control) != ((control & polarity) != 0);
+
+    bool is_high = !is_skipped && crtc_is_in_window(point->pixel, control);
+    return is_high != ((control & polarity) != 0);
 }
 
 static bool crtc_get_gs(W218xState *s, const W218xCrtcPoint *point, const RefreshState *refresh) {
@@ -253,18 +317,16 @@ W218xCrtcSignals w218x_crtc_get_signals(W218xState *s) {
         return w218x_crtc_get_idle_signals(s);
 
     RefreshState refresh = crtc_get_refresh_state(s, &point);
-    bool ls = crtc_get_line_signal(
-        s->mm[W218X_CRTC_LS / 4], W218X_CRTC_LS_LS_EN, W218X_CRTC_LS_LS_POL, &point);
-    bool gclk = crtc_get_line_signal(
-        s->mm[W218X_CRTC_GCLK / 4], W218X_CRTC_GCLK_GCLK_EN, W218X_CRTC_GCLK_GCLK_POL, &point);
     W218xCrtcSignals signals = {
         .dclk = crtc_get_dclk(s, &point, &refresh),
         .ss = crtc_get_ss(s, &point),
-        .ls = ls && !refresh.is_skipped,
+        .ls = crtc_get_line_signal(
+            s->mm[W218X_CRTC_LS / 4], W218X_CRTC_LS_LS_EN, W218X_CRTC_LS_LS_POL, &point, refresh.is_skipped),
         .gs = crtc_get_gs(s, &point, &refresh),
-        .gclk = gclk && !refresh.is_skipped,
+        .gclk = crtc_get_line_signal(
+            s->mm[W218X_CRTC_GCLK / 4], W218X_CRTC_GCLK_GCLK_EN, W218X_CRTC_GCLK_GCLK_POL, &point, refresh.is_skipped),
         .goe = crtc_get_line_signal(
-            s->mm[W218X_CRTC_GOE / 4], W218X_CRTC_GOE_GOE_EN, W218X_CRTC_GOE_GOE_POL, &point),
+            s->mm[W218X_CRTC_GOE / 4], W218X_CRTC_GOE_GOE_EN, W218X_CRTC_GOE_GOE_POL, &point, false),
         .frame = crtc_get_frame(s, &point),
         .ps1 = crtc_get_ps1(s, &point, &refresh),
         .rev = crtc_get_rev(s, &point),

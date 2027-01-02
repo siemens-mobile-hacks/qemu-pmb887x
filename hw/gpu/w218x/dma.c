@@ -32,14 +32,18 @@ static bool dma_is_stalled(W218xState *s) {
     return (control & W218X_DMA_STALL_CNTL_DMA_STALL_ENABLE) && !(control & STALL_MASK_RUNNING);
 }
 
+static bool dma_is_running(W218xState *s) {
+    return s->dma.is_active && !dma_is_stalled(s) && !(s->mm[W218X_DMA_STATUS / 4] & W218X_DMA_STATUS_ABORT_EN);
+}
+
 static void dma_start_table(W218xState *s) {
     W218xDma *dma = &s->dma;
 
     if (dma->is_active || !dma->queued_tables)
         return;
     s->mm[W218X_DMA_ACT_DSCRPTR / 4] = dma->tables[0];
-    dma->tables[0] = dma->tables[1];
     dma->queued_tables--;
+    memmove(&dma->tables[0], &dma->tables[1], dma->queued_tables * sizeof(dma->tables[0]));
     dma->is_active = true;
     dma->has_descriptor = false;
 }
@@ -74,6 +78,11 @@ static void dma_read_chunk(W218xState *s, uint8_t *chunk, uint32_t bytes) {
     }
 
     const uint8_t *memory = w218x_get_memory(s, address, MIN(bytes, window));
+    if (!memory && w218x_sd_has_address(s, address)) {
+        for (uint32_t i = 0; i < bytes; i += DWORD_BYTES)
+            stl_le_p(&chunk[i], w218x_sd_read(s, address + i % window));
+        return;
+    }
     if (!memory) {
         DEBUG_GUEST_ERROR(&s->dbg, "DMA reads unmapped address %08X\n", address);
         return;
@@ -88,13 +97,24 @@ static void dma_write_chunk(W218xState *s, const uint8_t *chunk, uint32_t bytes)
     uint32_t window = (command & W218X_DMA_COMMAND_DAIC) ? DWORD_BYTES : CHUNK_BYTES;
 
     if (command & W218X_DMA_COMMAND_DAS) {
-        for (uint32_t i = 0; i < bytes; i += DWORD_BYTES)
-            w218x_mm_write(s, (address + i % window) & REGISTER_MASK, ldl_le_p(&chunk[i]), true);
+        for (uint32_t i = 0; i < bytes; i += DWORD_BYTES) {
+            uint32_t offset = (address + i % window) & REGISTER_MASK;
+            uint32_t value = ldl_le_p(&chunk[i]);
+
+            if (w218x_is_blocking_write(offset, value, false))
+                s->is_silent = true;
+            w218x_mm_write(s, offset, value, true);
+        }
         return;
     }
 
     uint32_t written_bytes = MIN(bytes, window);
     uint8_t *memory = w218x_get_memory(s, address, written_bytes);
+    if (!memory && w218x_sd_has_address(s, address)) {
+        for (uint32_t i = 0; i < bytes; i += DWORD_BYTES)
+            w218x_sd_write(s, address + i % window, ldl_le_p(&chunk[i]), DWORD_BYTES);
+        return;
+    }
     if (!memory) {
         DEBUG_GUEST_ERROR(&s->dbg, "DMA writes to unmapped address %08X\n", address);
         return;
@@ -145,7 +165,7 @@ static void dma_finish_descriptor(W218xState *s) {
 void w218x_dma_run(W218xState *s, uint32_t clocks) {
     W218xDma *dma = &s->dma;
 
-    if (!dma->is_active || dma_is_stalled(s))
+    if (!dma_is_running(s))
         return;
 
     dma->clocks_left += clocks;
@@ -170,36 +190,64 @@ void w218x_dma_run(W218xState *s, uint32_t clocks) {
     }
 }
 
+/*
+ * Measured on a W2182: with a stopped DMA one table too many makes the registers of the DMA read 0 until a reset, a
+ * running one takes the table when it has a place. A table started under ABORT_EN waits.
+ */
 void w218x_dma_queue_table(W218xState *s, uint32_t address) {
     W218xDma *dma = &s->dma;
 
-    if (dma->queued_tables == W218X_DMA_TABLES) {
-        DEBUG_GUEST_ERROR(&s->dbg, "DMA queue overflow: table %08X\n", address);
+    if (dma->queued_tables >= W218X_DMA_TABLES && !dma_is_running(s)) {
+        DEBUG_GUEST_ERROR(&s->dbg, "DMA queue overflow without a running table\n");
+        w218x_dma_reset(s);
+        dma->is_blocked = true;
+        return;
+    }
+    if (dma->is_blocked || dma->queued_tables == ARRAY_SIZE(dma->tables)) {
+        DEBUG_GUEST_ERROR(&s->dbg, "DMA table %08X is lost\n", address);
         return;
     }
     dma->tables[dma->queued_tables++] = address & W218X_DMA_TABLE_ADDR_TABLE_ADDR;
     dma->last_table_number ^= 1;
     dma_start_table(s);
     w218x_engine_kick(s);
+    w218x_engine_update(s);
 }
 
+/* Measured on a W2182: both edges of ABORT_EN drop the tables, but not those that wait for the end of a stall. */
 void w218x_dma_write_status(W218xState *s, uint32_t value) {
-    s->mm[W218X_DMA_STATUS / 4] = value & STATUS_WRITABLE;
-    if (value & W218X_DMA_STATUS_ABORT_EN) {
+    uint32_t *status = &s->mm[W218X_DMA_STATUS / 4];
+    bool is_abort_changed = ((*status ^ value) & W218X_DMA_STATUS_ABORT_EN) != 0;
+
+    *status = value & STATUS_WRITABLE;
+    if (is_abort_changed && !dma_is_stalled(s)) {
         s->dma.is_active = false;
         s->dma.queued_tables = 0;
         s->dma.clocks_left = 0;
+        w218x_engine_update(s);
     }
+    w218x_engine_kick(s);
 }
 
-uint32_t w218x_dma_read_status(W218xState *s) {
+/* A table without a place waits in the CPU interface, and every later register access too. */
+bool w218x_dma_holds_host(W218xState *s) {
+    return s->dma.queued_tables > W218X_DMA_TABLES;
+}
+
+static uint32_t dma_read_status(W218xState *s) {
     const W218xDma *dma = &s->dma;
     uint32_t running_number = dma->last_table_number ^ (dma->queued_tables & 1);
 
-    return s->mm[W218X_DMA_STATUS / 4] | (W218X_DMA_TABLES - dma->queued_tables) |
+    return s->mm[W218X_DMA_STATUS / 4] | (W218X_DMA_TABLES - MIN(dma->queued_tables, W218X_DMA_TABLES)) |
         (dma->last_table_number << W218X_DMA_STATUS_LAST_TABLE_NUM_SHIFT) |
         (running_number << W218X_DMA_STATUS_CURRENT_TABLE_NUM_SHIFT) |
         (dma->is_active ? W218X_DMA_STATUS_ACTIVE : 0);
+}
+
+uint32_t w218x_dma_read(W218xState *s, uint32_t offset) {
+    if (s->dma.is_blocked)
+        return 0;
+    return offset == W218X_DMA_STATUS ? dma_read_status(s) : s->mm[offset / 4];
 }
 
 uint32_t w218x_dma_get_busy_units(W218xState *s) {

@@ -309,7 +309,7 @@ static void jpeg_encode_block(
     int coefficients[W218X_JPEG_COEFFICIENTS];
     int levels[W218X_JPEG_COEFFICIENTS];
 
-    if (s->mm[W218X_MMREG_C3C / 4] & W218X_MMREG_C3C_DCT_BYPASS) {
+    if (s->mm[W218X_IDCT_CONTROL / 4] & W218X_IDCT_CONTROL_DCT_BYPASS) {
         jpeg_bypass_transform(s, pixels, pitch, level_shift, coefficients);
     } else {
         jpeg_transform(s, pixels, pitch, level_shift, coefficients);

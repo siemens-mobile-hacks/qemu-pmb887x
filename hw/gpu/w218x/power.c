@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "qemu/atomic.h"
 #include "qemu/timer.h"
 
 #include "regs.h"
@@ -12,7 +13,10 @@
 
 /* Measured on a W2182: the fixed part of the delay between an access and the automatic Suspend. */
 #define AUTO_SUSPEND_CLOCKS 900
-/* Measured on a W2182: an access that changes the mode still reads the old one in STATUS; the time is an estimate. */
+/*
+ * Measured on a W2182: an access that changes the mode still reads the old one in STATUS, and Turbo starts with Fast. A
+ * write of another mode shows at once.
+ */
 #define REPORT_DELAY_CLOCKS 32
 
 #define WAKEUP_IGNORES_STATUS_PORT (1u << W218X_PWRMGT_CNTL_PWM_WAKEUP_COND_SHIFT)
@@ -73,7 +77,7 @@ static int64_t power_get_idle_end_ns(W218xState *s) {
     } else if (s->power.mode == W218X_POWER_NORMAL) {
         bool is_enabled = (control_2 & W218X_PWRMGT_CNTL_2_PWM_AUTO_SUSPEND_EN) != 0;
 
-        if (!is_enabled || (control_2 & W218X_PWRMGT_CNTL_2_KEEP_AWAKE) || s->engine.is_active)
+        if (!is_enabled || (control_2 & W218X_PWRMGT_CNTL_2_KEEP_AWAKE) || s->engine.is_keeping_awake)
             return INT64_MAX;
         clocks = (control_2 & W218X_PWRMGT_CNTL_2_PWM_BUSY_SUSPEND_TIMER) >>
             W218X_PWRMGT_CNTL_2_PWM_BUSY_SUSPEND_TIMER_SHIFT;
@@ -100,6 +104,44 @@ static void power_schedule(W218xState *s) {
     }
 }
 
+/* The work that Suspend holds: its next event and the time that it counts from. */
+static void power_init_held_works(W218xState *s) {
+    const W218xHeldWork works[W218X_HELD_WORKS] = {
+        { &s->engine.timer, &s->engine.time_ns },
+        { &s->image_path.timer, &s->image_path.mcu_end_ns },
+        { &s->cli.timer, &s->cli.start_ns },
+        { &s->flash.edge_timer, &s->flash.next_edge_ns },
+        { &s->i2c.timer },
+        { &s->sd.command_timer },
+        { &s->sd.card_timer },
+    };
+
+    memcpy(s->power.held_works, works, sizeof(works));
+}
+
+static void power_hold_works(W218xState *s) {
+    for (int i = 0; i < W218X_HELD_WORKS; i++) {
+        W218xHeldWork *work = &s->power.held_works[i];
+
+        work->is_held = timer_pending(work->timer);
+        work->event_ns = timer_expire_time_ns(work->timer);
+        timer_del(work->timer);
+    }
+}
+
+static void power_continue_works(W218xState *s, int64_t sleep_ns) {
+    for (int i = 0; i < W218X_HELD_WORKS; i++) {
+        W218xHeldWork *work = &s->power.held_works[i];
+
+        if (!work->is_held)
+            continue;
+        work->is_held = false;
+        if (work->start_ns)
+            qatomic_set(work->start_ns, *work->start_ns + sleep_ns);
+        timer_mod(work->timer, work->event_ns + sleep_ns);
+    }
+}
+
 /* @time_ns is in the past when the timer of an automatic change is late. */
 static void power_change_mode(W218xState *s, enum W218xPowerMode mode, int64_t time_ns) {
     W218xPower *power = &s->power;
@@ -112,13 +154,21 @@ static void power_change_mode(W218xState *s, enum W218xPowerMode mode, int64_t t
         return;
     DEBUG_LOG(&s->dbg, "power mode %d -> %d\n", power->mode, mode);
 
-    if (time_ns >= power->report_ns)
-        power->reported_mode = power->mode;
-    power->report_ns = time_ns + power_clocks_to_ns(s, REPORT_DELAY_CLOCKS);
-    if (power->mode == W218X_POWER_SUSPEND)
+    if (power->is_automatic) {
+        power->reported_mode = w218x_power_get_reported_mode(s);
+        power->report_ns = time_ns + power_clocks_to_ns(s, REPORT_DELAY_CLOCKS);
+    } else {
+        power->reported_mode = W218X_POWER_FAST;
+        power->report_ns = mode == W218X_POWER_TURBO ? time_ns + power_clocks_to_ns(s, REPORT_DELAY_CLOCKS) : 0;
+    }
+    if (power->mode == W218X_POWER_SUSPEND) {
         power->slept_ns += time_ns - power->sleep_ns;
-    if (mode == W218X_POWER_SUSPEND)
+        power_continue_works(s, time_ns - power->sleep_ns);
+    }
+    if (mode == W218X_POWER_SUSPEND) {
         power->sleep_ns = time_ns;
+        power_hold_works(s);
+    }
     power->mode = mode;
     power->activity_ns = time_ns;
     power_schedule(s);
@@ -212,8 +262,11 @@ void w218x_power_reset(W218xState *s) {
     power->activity_ns = 0;
     power->sleep_ns = INT64_MAX;
     power->slept_ns = 0;
+    for (int i = 0; i < W218X_HELD_WORKS; i++)
+        power->held_works[i].is_held = false;
 }
 
 void w218x_power_init(W218xState *s) {
     timer_init_ns(&s->power.timer, QEMU_CLOCK_VIRTUAL, power_handle_timer, s);
+    power_init_held_works(s);
 }

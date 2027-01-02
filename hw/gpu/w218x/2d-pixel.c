@@ -8,6 +8,8 @@
 
 #define BRUSH_MONO_ROW_BYTES_MIN 4
 #define PEN_BITS 32
+#define PEN_ALIGNMENT 16
+#define VECTOR_FRACTION_BITS 2
 
 #define ALPHA_MAX 15
 #define ALPHA_WEIGHT_BITS 4
@@ -78,6 +80,8 @@ struct Input {
  * have room above them for a multiplication by a weight.
  */
 static const struct PixelFormat PIXEL_FORMATS[] = {
+    /* Measured on a W2182: the results of 4 bpp operands are wider than a pixel. */
+    [DST_DATATYPE_4BPP] = { { }, 1, { { 0, 8 } } },
     [DST_DATATYPE_8BPP] = { { 0x00FF }, 1, { { 0, 8 } } },
     [DST_DATATYPE_ARGB1555] = { { 0x7C1F, 0x83E0 }, 4, { { 10, 5 }, { 5, 5 }, { 0, 5 }, { 15, 1 } } },
     [DST_DATATYPE_RGB565] = { { 0xF81F, 0x07E0 }, 3, { { 11, 5 }, { 5, 6 }, { 0, 5 } } },
@@ -86,12 +90,12 @@ static const struct PixelFormat PIXEL_FORMATS[] = {
 
 static uint8_t memory_read8(W218xState *s, uint32_t address) {
     const uint8_t *memory = w218x_get_memory(s, address, 1);
-    return memory ? *memory : 0;
+    return memory ? *memory : *w218x_get_unmapped_memory(s, address);
 }
 
 static uint16_t memory_read16(W218xState *s, uint32_t address) {
     const uint8_t *memory = w218x_get_memory(s, address, 2);
-    return memory ? lduw_le_p(memory) : 0;
+    return lduw_le_p(memory ? memory : w218x_get_unmapped_memory(s, address));
 }
 
 static uint32_t surface_get_index(const W218x2dSurface *surface, int x, int y) {
@@ -194,7 +198,7 @@ static struct Input brush_read(W218xState *s, int x, int y) {
             uint8_t pen_bit = s->d2.pen_bit % PEN_BITS;
 
             s->d2.pen_bit = pen_bit + 1;
-            return brush_read_mono(s, offset, pen_bit, op->brush - BRUSH_PEN_OPAQUE);
+            return brush_read_mono(s, QEMU_ALIGN_DOWN(offset, PEN_ALIGNMENT), pen_bit, op->brush - BRUSH_PEN_OPAQUE);
         }
 
         case BRUSH_COLOR: {
@@ -386,15 +390,9 @@ static int e2_shift(uint32_t control, int value) {
     return is_left ? value * (1 << code) : value >> code;
 }
 
-/* Measured on a W2182: DST_SIGNED always adds, and bit 3 of an 8 bit SRC1 makes it negative. */
-static int e2_sum(uint32_t control, enum W218x2dE2Opcode opcode, const struct Channel *channel, int src1, int src2) {
-    bool is_signed = control & W218X_E2_ARITHMETIC_CNTL_DST_SIGNED;
-
-    if (is_signed && channel->bits == 8 && (src1 & BIT(3)))
-        src1 -= 1 << 8;
-    if (opcode == E2_SRC1_SUB_SRC2 && !is_signed)
-        src1 = -src1;
-    return e2_shift(control, src2 + src1);
+/* Measured on a W2182: with DST_SIGNED this bit of an 8 bit operand makes it negative. */
+static int e2_get_signed(const struct Channel *channel, int value, int sign_bit) {
+    return channel->bits == 8 && (value & BIT(sign_bit)) ? value - (32 << sign_bit) : value;
 }
 
 static uint32_t e2_combine(W218xState *s, uint32_t src1, uint32_t src2, uint32_t destination) {
@@ -405,9 +403,8 @@ static uint32_t e2_combine(W218xState *s, uint32_t src1, uint32_t src2, uint32_t
     enum Blend dst_blend = (control & W218X_E2_ARITHMETIC_CNTL_DSTBLEND) >> W218X_E2_ARITHMETIC_CNTL_DSTBLEND_SHIFT;
     bool is_src_inverted = control & W218X_E2_ARITHMETIC_CNTL_SRCBLEND_INV;
     bool is_dst_inverted = control & W218X_E2_ARITHMETIC_CNTL_DSTBLEND_INV;
-    bool is_sum = op->e2_opcode == E2_SRC1_ADD_SRC2 || op->e2_opcode == E2_SRC1_SUB_SRC2;
-    bool is_saturated = (control & W218X_E2_ARITHMETIC_CNTL_CLAMP) ||
-        (is_sum && (control & W218X_E2_ARITHMETIC_CNTL_DST_SIGNED));
+    bool is_signed = control & W218X_E2_ARITHMETIC_CNTL_DST_SIGNED;
+    bool is_saturated = is_signed || (control & W218X_E2_ARITHMETIC_CNTL_CLAMP);
     uint32_t result = 0;
 
     for (int i = 0; i < format->channel_count; i++) {
@@ -419,28 +416,40 @@ static uint32_t e2_combine(W218xState *s, uint32_t src1, uint32_t src2, uint32_t
         int b = channel_get(channel, src2);
         int d = channel_get(channel, destination);
         /* Measured on a W2182: ARGB4444 takes the global alpha of its alpha channel only as a blend weight. */
-        int added_alpha = op->dst_datatype == DST_DATATYPE_ARGB4444 && i == CHANNEL_ALPHA ? 0 : alpha;
+        bool is_alpha_added = !op->has_row_ramp && !(op->dst_datatype == DST_DATATYPE_ARGB4444 && i == CHANNEL_ALPHA);
+        int added_alpha = is_alpha_added ? alpha : 0;
+        int weighted_destination = op->has_row_ramp ? 0 : d * (dst_factor + 1);
         int value = 0;
 
+        if (is_signed) {
+            added_alpha = e2_get_signed(channel, added_alpha, 3);
+            a = e2_get_signed(channel, a, 3);
+            weighted_destination = e2_get_signed(channel, weighted_destination, 7);
+        }
+
+        /* Measured on a W2182: with DST_SIGNED the subtractions add. */
         switch (op->e2_opcode) {
             case E2_GLOBAL_ALPHA_ADD_SRC2:
                 value = b + added_alpha;
                 break;
             case E2_GLOBAL_ALPHA_SUB_SRC2:
-                value = b - added_alpha;
+                value = is_signed ? b + added_alpha : b - added_alpha;
                 break;
             case E2_SRC1_ADD_SRC2:
+                value = e2_shift(control, b + a);
+                break;
             case E2_SRC1_SUB_SRC2:
-                value = e2_sum(control, op->e2_opcode, channel, a, b);
+                value = e2_shift(control, is_signed ? b + a : b - a);
                 break;
             case E2_DST_SADDBLEND_SRC2:
                 value = src_factor ? (b * (src_factor + 1) + d * (ALPHA_MAX - src_factor)) >> ALPHA_WEIGHT_BITS : d;
                 break;
             case E2_DST_CADDBLEND_SRC2:
-                value = (b * (src_factor + 1) + d * (dst_factor + 1)) >> ALPHA_WEIGHT_BITS;
+                value = (b * (src_factor + 1) + weighted_destination) >> ALPHA_WEIGHT_BITS;
                 break;
             case E2_DST_CSUBBLEND_SRC2:
-                value = (b * (src_factor + 1) - d * (dst_factor + 1)) >> ALPHA_WEIGHT_BITS;
+                value = b * (src_factor + 1) + (is_signed ? weighted_destination : -weighted_destination);
+                value >>= ALPHA_WEIGHT_BITS;
                 break;
             default:
                 break;
@@ -448,6 +457,22 @@ static uint32_t e2_combine(W218xState *s, uint32_t src1, uint32_t src2, uint32_t
         if (is_saturated)
             value = MIN(MAX(value, 0), (1 << channel->bits) - 1);
         result = channel_set(channel, result, value);
+    }
+    return result;
+}
+
+/* Measured on a W2182: with AUTOINC every pixel adds GLOBAL_ALPHA once more to the result of the first one. */
+static uint32_t e2_read_row_ramp(W218xState *s) {
+    const W218x2dOperation *op = &s->d2.operation;
+    const struct PixelFormat *format = &PIXEL_FORMATS[op->dst_datatype];
+    uint32_t result = 0;
+
+    for (int i = 0; i < format->channel_count; i++) {
+        const struct Channel *channel = &format->channels[i];
+        int first = channel_get(channel, s->d2.row_start_color);
+        int step = extract32(s->mm[W218X_GLOBAL_ALPHA / 4], i * 8, 8);
+
+        result = channel_set(channel, result, first + op->pixel * step);
     }
     return result;
 }
@@ -509,6 +534,40 @@ static uint32_t e2_delta(W218xState *s) {
     return memory_read8(s, op->src2.offset + index2) - memory_read8(s, op->src.offset + index1);
 }
 
+/* Measured on a W2182: bit 1 of a vector selects a half pixel, bit 0 has no effect, the edges of the picture repeat. */
+static int motion_read_prediction(W218xState *s, const W218x2dSurface *reference) {
+    const W218x2dOperation *op = &s->d2.operation;
+    int x = (reference->x >> VECTOR_FRACTION_BITS) + op->pixel;
+    int y = (reference->y >> VECTOR_FRACTION_BITS) + op->line;
+    int sum = 0;
+
+    for (int i = 0; i < 4; i++) {
+        int sample_x = x + (i % 2 ? extract32(reference->x, 1, 1) : 0);
+        int sample_y = y + (i / 2 ? extract32(reference->y, 1, 1) : 0);
+        sample_x = MIN(MAX(sample_x, 0), op->picture_right);
+        sample_y = MIN(MAX(sample_y, 0), op->picture_bottom);
+        sum += memory_read8(s, reference->offset + surface_get_index(reference, sample_x, sample_y));
+    }
+    return (sum + 2) >> 2;
+}
+
+static uint32_t motion_execute(W218xState *s) {
+    const W218x2dOperation *op = &s->d2.operation;
+    int value = 0;
+
+    if (op->e2_opcode == E2_IDCT_ONLY_IFRAME) {
+        value = w218x_idct_get_intra_bias(s);
+    } else {
+        value = motion_read_prediction(s, &op->src);
+        if (op->e2_opcode == E2_MC2 || op->e2_opcode == E2_MC2_IDCT)
+            value = (value + motion_read_prediction(s, &op->src2) + 1) >> 1;
+    }
+    if (op->is_idct_used)
+        value += w218x_idct_get_pixel(s, op->pixel % W218X_IDCT_BLOCK_SIZE, op->line % W218X_IDCT_BLOCK_SIZE);
+    value = e2_shift(s->mm[W218X_E2_ARITHMETIC_CNTL / 4], value);
+    return MIN(MAX(value, 0), UINT8_MAX);
+}
+
 static uint32_t e2_execute(W218xState *s, uint32_t src1, uint32_t src2, uint32_t destination) {
     switch (s->d2.operation.e2_opcode) {
         case E2_LF_SRC2:
@@ -517,13 +576,21 @@ static uint32_t e2_execute(W218xState *s, uint32_t src1, uint32_t src2, uint32_t
         case E2_STRETCH_SRC2:
             return e2_scale(s);
         case E2_SRC1_4BPP_EXPAND: {
+            if (s->d2.operation.dst_bits == 4)
+                return src1;
             uint32_t red_blue = extract32(src1, 2, 2);
             return (red_blue << 11) | (extract32(src1, 0, 4) << 5) | red_blue;
         }
+        case E2_MC1 ... E2_IDCT_ONLY_IFRAME:
+            return motion_execute(s);
         case E2_DELTA:
             return e2_delta(s);
         default:
-            return e2_combine(s, src1, src2, destination);
+            if (!s->d2.operation.has_row_ramp)
+                return e2_combine(s, src1, src2, destination);
+            if (s->d2.operation.pixel == 0)
+                s->d2.row_start_color = e2_combine(s, 0, src2, destination);
+            return e2_read_row_ramp(s);
     }
 }
 
@@ -560,7 +627,7 @@ static uint32_t source2_read(W218xState *s) {
     int x;
     int y;
 
-    source_get_offset(op, &op->src2_stream, op->has_repeated_row_start ? 0 : op->pixel, &x, &y);
+    source_get_offset(op, &op->src2_stream, op->has_row_ramp ? 0 : op->pixel, &x, &y);
     return surface_read(s, &op->src2, op->src2.x + x, op->src2.y + y);
 }
 
@@ -588,7 +655,10 @@ static void d2_draw_pixel(W218xState *s) {
     uint32_t host_value = op->host_bits ? host_data_read(d2) : 0;
     struct Input pattern = brush_read(s, x, y);
 
-    if (!d2_is_visible(op, x, y, src_x, src_y))
+    bool is_visible = d2_is_visible(op, x, y, src_x, src_y);
+    bool is_row_start_needed = op->has_row_ramp && op->pixel == 0;
+
+    if (!is_visible && !is_row_start_needed)
         return;
 
     struct Input source = { .color = s->mm[W218X_DP_SRC_FRGD_CLR / 4] };
@@ -601,14 +671,18 @@ static void d2_draw_pixel(W218xState *s) {
     uint32_t color;
 
     if (op->is_e2) {
-        uint32_t src1 = op->has_repeated_row_start ? 0 : source.color;
         uint32_t src2 = op->has_src2_surface ? source2_read(s) : pattern.color;
 
-        color = e2_execute(s, src1, src2, destination);
+        color = e2_execute(s, source.color, src2, destination);
+        /* Measured on a W2182: an odd pixel of 4 bpp takes bits 7:4 of the result. */
+        if (op->dst_bits == 4 && op->e2_opcode <= E2_DST_CSUBBLEND_SRC2 && (surface_get_index(&op->dst, x, y) & 1))
+            color >>= 4;
+        if (!is_visible)
+            return;
     } else if (op->is_rop4) {
         color = rop3_execute(host_value ? op->rop3 : op->rop4_bkgd, pattern.color, source.color, destination);
     } else {
-        if (pattern.is_transparent || source.is_transparent)
+        if ((op->is_brush_used && pattern.is_transparent) || source.is_transparent)
             return;
         color = rop3_execute(op->rop3, pattern.color, source.color, destination);
     }

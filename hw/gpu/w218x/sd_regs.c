@@ -1,10 +1,21 @@
 #include "qemu/osdep.h"
 #include "sd_regs.h"
 
+static const DebugRegValue w218x_sd_cmd_fields_mode_values[] = {
+    { "BY_INDEX",           W218X_SD_CMD_MODE_BY_INDEX },
+    { "SHORT_1",            W218X_SD_CMD_MODE_SHORT_1 },
+    { "SHORT_2",            W218X_SD_CMD_MODE_SHORT_2 },
+    { "NONE",               W218X_SD_CMD_MODE_NONE },
+    { "SHORT",              W218X_SD_CMD_MODE_SHORT },
+    { "SHORT_BUSY",         W218X_SD_CMD_MODE_SHORT_BUSY },
+    { "LONG",               W218X_SD_CMD_MODE_LONG },
+    { "SHORT_UNCHECKED",    W218X_SD_CMD_MODE_SHORT_UNCHECKED },
+};
+
 static const DebugRegField w218x_sd_cmd_fields[] = {
-    { "INDEX",  W218X_SD_CMD_INDEX, W218X_SD_CMD_INDEX_SHIFT,   NULL,   0 },
-    { "TYPE",   W218X_SD_CMD_TYPE,  W218X_SD_CMD_TYPE_SHIFT,    NULL,   0 },
-    { "MODE",   W218X_SD_CMD_MODE,  W218X_SD_CMD_MODE_SHIFT,    NULL,   0 },
+    { "INDEX",  W218X_SD_CMD_INDEX, W218X_SD_CMD_INDEX_SHIFT,   NULL,                               0 },
+    { "TYPE",   W218X_SD_CMD_TYPE,  W218X_SD_CMD_TYPE_SHIFT,    NULL,                               0 },
+    { "MODE",   W218X_SD_CMD_MODE,  W218X_SD_CMD_MODE_SHIFT,    w218x_sd_cmd_fields_mode_values,    ARRAY_SIZE(w218x_sd_cmd_fields_mode_values) },
 };
 
 static const DebugRegField w218x_sd_stop_fields[] = {

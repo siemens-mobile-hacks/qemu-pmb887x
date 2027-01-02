@@ -216,10 +216,19 @@ static void transfer_skip_outside(W218xState *s, W218xRtdmaTransfer *transfer) {
     }
 }
 
+/* Measured on a W2182: a block of channel 0 takes whole words from the camera for every plane and drops the rest. */
+static uint32_t transfer_get_padding(const W218xRtdmaTransfer *transfer, const PlaneBlock *block) {
+    if (transfer->channel != W218X_RTDMA_VIP || transfer_get_layout(transfer) == LAYOUT_PACKED)
+        return 0;
+    return ROUND_UP(block->line_bytes, WORD_BYTES) - block->line_bytes;
+}
+
 static void transfer_finish_run(W218xRtdmaTransfer *transfer, const PlaneBlock *block, uint32_t size) {
     transfer->column += size;
-    if (transfer->column == block->line_bytes)
-        transfer_advance_line(transfer, block);
+    if (transfer->column < block->line_bytes)
+        return;
+    transfer->padding = transfer_get_padding(transfer, block);
+    transfer_advance_line(transfer, block);
 }
 
 static void transfer_write_mirrored(
@@ -259,6 +268,13 @@ uint32_t w218x_rtdma_transfer_write(W218xState *s, W218xRtdmaTransfer *transfer,
     uint32_t done = 0;
 
     while (done < size && !transfer->is_done) {
+        if (transfer->padding) {
+            uint32_t dropped = MIN(transfer->padding, size - done);
+            transfer->padding -= dropped;
+            done += dropped;
+            continue;
+        }
+
         PlaneBlock block = transfer_get_plane_block(s, transfer);
         uint32_t x = transfer->block_x * block.line_bytes + transfer->column;
         uint32_t line_address = transfer_get_line_address(transfer, block.first_line + transfer->line, block.pitch);
@@ -279,6 +295,25 @@ uint32_t w218x_rtdma_transfer_write(W218xState *s, W218xRtdmaTransfer *transfer,
         transfer_skip_outside(s, transfer);
     }
     return done;
+}
+
+/*
+ * Measured on a W2182 with blocks of 7 and 9 pixels: channel 0 with an odd BLOCK_HSIZE writes the chroma of one block
+ * more at the end of a frame.
+ */
+void w218x_rtdma_transfer_finish(W218xState *s, W218xRtdmaTransfer *transfer) {
+    static const uint8_t no_data[WORD_BYTES];
+    uint32_t block_x = transfer->block_x;
+
+    if (transfer->config.block_width % 2 == 0 || transfer_get_layout(transfer) == LAYOUT_PACKED || transfer->is_done)
+        return;
+    if (transfer->plane == 0) {
+        transfer->plane = 1;
+        transfer->column = 0;
+    }
+    transfer->padding = 0;
+    while (!transfer->is_done && transfer->block_x == block_x && transfer->plane > 0)
+        w218x_rtdma_transfer_write(s, transfer, no_data, 1);
 }
 
 /* Measured on a W2182: a source block that crosses the end of its plane repeats the last word and the last line. */

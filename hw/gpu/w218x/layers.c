@@ -13,6 +13,7 @@
 #define LAYERS_LATE_BYTES 248
 #define GRAPHIC_SKIP_BYTES 204
 #define GRAPHIC_SKIP_WORD_BYTES 4
+#define GRAPHIC_SKIP_LATE_BYTES 8388
 
 QEMU_BUILD_BUG_ON((W218X_OV1_VIDEO_KEY - FIRST_REGISTER) / 4 + 1 != W218X_LAYER_REGISTERS);
 
@@ -77,9 +78,17 @@ W218xColor w218x_color_from_register(uint32_t value) {
 }
 
 /*
- * OV1_DB_BUF_CNTL has the layout of GRAPHIC_DB_BUF_CNTL. Measured on a W2182: a requested frame copies the registers of
- * all groups, but only the groups that are selected at a frame show their copy.
+ * OV1_DB_BUF_CNTL has the layout of GRAPHIC_DB_BUF_CNTL. Measured on a W2182: a selected group shows its copy, also
+ * without EN_DB_BUF as long as a request is pending.
  */
+static bool layers_is_group_held(W218xState *s, const LatchGroup *group) {
+    uint32_t latch = s->mm[group->latch / 4];
+    uint32_t active = W218X_GRAPHIC_DB_BUF_CNTL_EN_DB_BUF | W218X_GRAPHIC_DB_BUF_CNTL_UPDATE_DB_BUF_DONE;
+
+    return (latch & active) && (latch & group->group);
+}
+
+/* Measured on a W2182: a requested frame copies the registers of all groups. */
 static void layers_update_registers(W218xState *s) {
     W218xLayers *layers = &s->layers;
 
@@ -90,13 +99,20 @@ static void layers_update_registers(W218xState *s) {
         uint32_t index = (group->first - FIRST_REGISTER) / 4;
         size_t size = group->last - group->first + sizeof(uint32_t);
 
-        if (!(latch & W218X_GRAPHIC_DB_BUF_CNTL_EN_DB_BUF))
-            continue;
-        if (latch & W218X_GRAPHIC_DB_BUF_CNTL_UPDATE_DB_BUF_DONE)
+        if ((latch & W218X_GRAPHIC_DB_BUF_CNTL_EN_DB_BUF) && (latch & W218X_GRAPHIC_DB_BUF_CNTL_UPDATE_DB_BUF_DONE))
             memcpy(&layers->latched[index], &layers->registers[index], size);
-        if (latch & group->group)
+        if (layers_is_group_held(s, group))
             memcpy(&layers->registers[index], &layers->latched[index], size);
     }
+}
+
+static bool layers_is_register_held(W218xState *s, uint32_t offset) {
+    for (size_t i = 0; i < ARRAY_SIZE(LATCH_GROUPS); i++) {
+        const LatchGroup *group = &LATCH_GROUPS[i];
+        if (offset >= group->first && offset <= group->last)
+            return layers_is_group_held(s, group);
+    }
+    return false;
 }
 
 static uint32_t graphic_get_address(W218xState *s) {
@@ -114,12 +130,11 @@ static uint32_t graphic_get_address(W218xState *s) {
 }
 
 static uint32_t graphic_get_skipped_bytes(uint32_t debug) {
-    uint32_t bytes = 0;
+    bool is_late = (debug & W218X_DISP_DEBUG_LAYERS_LATE) != 0;
+    uint32_t bytes = is_late ? LAYERS_LATE_BYTES : 0;
 
-    if (debug & W218X_DISP_DEBUG_LAYERS_LATE)
-        bytes += LAYERS_LATE_BYTES;
     if (debug & W218X_DISP_DEBUG_GRAPHIC_SKIP)
-        bytes += GRAPHIC_SKIP_BYTES;
+        return is_late ? GRAPHIC_SKIP_LATE_BYTES : GRAPHIC_SKIP_BYTES;
     if (debug & W218X_DISP_DEBUG_GRAPHIC_SKIP_WORD)
         bytes += GRAPHIC_SKIP_WORD_BYTES;
     return bytes;
@@ -128,11 +143,13 @@ static uint32_t graphic_get_skipped_bytes(uint32_t debug) {
 static void graphic_begin_frame(W218xState *s) {
     uint32_t control = w218x_layers_get_register(s, W218X_GRAPHIC_CNTL);
     uint32_t pitch = w218x_layers_get_register(s, W218X_GRAPHIC_PITCH) & W218X_GRAPHIC_PITCH_GRAPHIC_PITCH;
+    uint32_t debug = s->mm[W218X_DISP_DEBUG / 4];
     W218xGraphic *graphic = &s->layers.graphic;
 
     *graphic = (W218xGraphic) {
+        .is_enabled = (control & W218X_GRAPHIC_CNTL_EN_GRAPHIC) != 0,
         .window = w218x_layers_get_window(s, W218X_GRAPHIC_H_DISP, W218X_GRAPHIC_V_DISP),
-        .loses_first_line = (s->mm[W218X_DISP_DEBUG / 4] & W218X_DISP_DEBUG_LAYERS_LATE) != 0,
+        .loses_first_line = (debug & W218X_DISP_DEBUG_LAYERS_LATE) && !(debug & W218X_DISP_DEBUG_GRAPHIC_SKIP),
         .surface = {
             .format = (control & W218X_GRAPHIC_CNTL_FORMAT) >> W218X_GRAPHIC_CNTL_FORMAT_SHIFT,
             .swaps_red_blue = (control & W218X_GRAPHIC_CNTL_SWAP_RED_BLUE) != 0,
@@ -142,7 +159,7 @@ static void graphic_begin_frame(W218xState *s) {
             .pointers = { graphic_get_address(s) },
             .pitches = { QEMU_ALIGN_DOWN(pitch, 4) },
             .line_bytes = ((control & W218X_GRAPHIC_CNTL_LINE_WORDS) >> W218X_GRAPHIC_CNTL_LINE_WORDS_SHIFT) * 4,
-            .skipped_bytes = graphic_get_skipped_bytes(s->mm[W218X_DISP_DEBUG / 4]),
+            .skipped_bytes = graphic_get_skipped_bytes(debug),
         },
     };
 
@@ -154,15 +171,51 @@ static void graphic_begin_frame(W218xState *s) {
         DEBUG_UNIMP(&s->dbg, "graphic format %u\n", graphic->surface.format);
 }
 
-void w218x_layers_begin_frame(W218xState *s) {
-    layers_update_registers(s);
-    w218x_gamma_begin_frame(s);
+static void layers_update_background(W218xState *s) {
     s->layers.background = w218x_color_from_register(s->mm[W218X_LCD_BACKGROUND_COLOR / 4]);
     if (s->layers.gamma_control & W218X_GAMMA_CNTL_GRAPHIC_EN)
-        w218x_gamma_correct(s, &s->layers.background, 1, false);
+        w218x_gamma_correct(s, &s->layers.background, 1);
+}
+
+void w218x_layers_begin_frame(W218xState *s) {
+    layers_update_registers(s);
+    w218x_gamma_update(s);
+    layers_update_background(s);
     graphic_begin_frame(s);
     w218x_overlay_begin_frame(s);
     w218x_cursor_begin_frame(s);
+}
+
+/* Measured on a W2182: these registers change the rest of the current frame, the others wait for the next one. */
+void w218x_layers_handle_write(W218xState *s, uint32_t offset) {
+    switch (offset) {
+        case W218X_LCD_BACKGROUND_COLOR:
+            layers_update_background(s);
+            break;
+
+        case W218X_GAMMA_CNTL ... W218X_GAMMA_SLOPE_BLUE:
+            w218x_gamma_update(s);
+            layers_update_background(s);
+            break;
+
+        case W218X_CURSOR1_COLOR0 ... W218X_CURSOR1_COLOR1:
+        case W218X_CURSOR2_COLOR0 ... W218X_CURSOR2_COLOR1:
+            s->layers.registers[(offset - FIRST_REGISTER) / 4] = s->mm[offset / 4];
+            w218x_cursor_update_colors(s);
+            break;
+
+        case W218X_OV1_VIDEO_CNTL ... W218X_OV1_V_PITCH:
+        case W218X_OV1_ROTATE ... W218X_OV1_VIDEO_KEY:
+            if (layers_is_register_held(s, offset))
+                break;
+            s->layers.registers[(offset - FIRST_REGISTER) / 4] = s->mm[offset / 4];
+            w218x_overlay_update_frame(s);
+            break;
+    }
+}
+
+static bool graphic_has_line(const W218xGraphic *graphic, int line) {
+    return graphic->is_enabled && line >= graphic->window.top && line < graphic->window.bottom;
 }
 
 static void graphic_draw(W218xState *s, int line, W218xColor *colors, uint16_t *keys, int count) {
@@ -170,7 +223,7 @@ static void graphic_draw(W218xState *s, int line, W218xColor *colors, uint16_t *
     const W218xWindow *window = &graphic->window;
     int end = MIN(window->right, count);
 
-    if (line < window->top || line >= window->bottom || window->left >= end)
+    if (!graphic_has_line(graphic, line) || window->left >= end)
         return;
 
     W218xColor *out = &colors[window->left];
@@ -186,7 +239,7 @@ static void graphic_draw(W218xState *s, int line, W218xColor *colors, uint16_t *
     }
     w218x_surface_read_line(s, &graphic->surface, line - window->top, pixels, out, &keys[window->left]);
     if (s->layers.gamma_control & W218X_GAMMA_CNTL_GRAPHIC_EN)
-        w218x_gamma_correct(s, out, pixels, w218x_surface_is_rgb(&graphic->surface));
+        w218x_gamma_correct(s, out, pixels);
 }
 
 void w218x_layers_draw_line(W218xState *s, int line, W218xColor *colors, int count) {

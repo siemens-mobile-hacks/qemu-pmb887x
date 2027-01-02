@@ -14,8 +14,11 @@
 /* Measured on a W2182, in SD clocks after the write of the command. */
 #define COMMAND_CLOCKS 56
 #define RESPONSE_TIMEOUT_CLOCKS 704
-/* An estimate: the bits of a short response. */
-#define RESPONSE_CLOCKS 48
+#define SHORT_RESPONSE_CLOCKS 104
+#define LONG_RESPONSE_CLOCKS 204
+#define BUSY_TIMEOUT_CLOCKS 8192
+
+#define RESPONSE_MASK 7
 
 #define DETECT_CLOCKS_SHIFT_MIN 10
 #define DETECT_AT_ONCE 0xF
@@ -50,10 +53,16 @@ enum SdCommandType {
     SD_TYPE_APPLICATION = 1,
 };
 
-/* The SD_CMD.MODE codes. The others are not measured and act like SD_MODE_BY_INDEX here. */
-enum SdCommandMode {
-    SD_MODE_BY_INDEX = 0,
-    SD_MODE_NO_RESPONSE = 3,
+/* The low bits of SD_CMD.MODE: the response that the core expects. */
+enum SdResponse {
+    SD_RESPONSE_BY_INDEX = 0,
+    SD_RESPONSE_SHORT_1 = 1,
+    SD_RESPONSE_SHORT_2 = 2,
+    SD_RESPONSE_NONE = 3,
+    SD_RESPONSE_SHORT = 4,
+    SD_RESPONSE_SHORT_BUSY = 5,
+    SD_RESPONSE_LONG = 6,
+    SD_RESPONSE_SHORT_UNCHECKED = 7,
 };
 
 struct SdResetValue {
@@ -98,11 +107,6 @@ void w218x_sd_update_interrupt(W218xState *s) {
     w218x_irq_update(s);
 }
 
-static int64_t sd_get_time_after(W218xState *s, uint64_t system_clocks) {
-    return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-        muldiv64(system_clocks, NANOSECONDS_PER_SECOND, w218x_clock_get_system_hz(s));
-}
-
 /* The system clocks in an SD clock, 0 while the core has no clock. */
 static uint32_t sd_get_clock_divider(W218xState *s) {
     uint32_t status = s->mm[W218X_SD_STATUS / 4];
@@ -117,30 +121,25 @@ static uint32_t sd_get_clock_divider(W218xState *s) {
     return is_power_of_2(div) ? div * 4 : 0;
 }
 
-static bool sd_command_has_response(uint32_t command) {
-    uint32_t mode = (command & W218X_SD_CMD_MODE) >> W218X_SD_CMD_MODE_SHIFT;
+static enum SdResponse sd_get_response(uint32_t command) {
+    uint32_t type = (command & W218X_SD_CMD_TYPE) >> W218X_SD_CMD_TYPE_SHIFT;
+    enum SdResponse response = (command >> W218X_SD_CMD_MODE_SHIFT) & RESPONSE_MASK;
 
+    if (response != SD_RESPONSE_BY_INDEX)
+        return response;
     switch (command & W218X_SD_CMD_INDEX) {
         case SD_GO_IDLE_STATE:
         case SD_SET_DSR:
         case SD_GO_INACTIVE_STATE:
-            return false;
-    }
-    return mode != SD_MODE_NO_RESPONSE;
-}
-
-static bool sd_response_has_index(uint32_t command) {
-    uint32_t type = (command & W218X_SD_CMD_TYPE) >> W218X_SD_CMD_TYPE_SHIFT;
-
-    switch (command & W218X_SD_CMD_INDEX) {
+            return SD_RESPONSE_NONE;
         case SD_ALL_SEND_CID:
         case SD_SEND_CSD:
         case SD_SEND_CID:
-            return false;
+            return SD_RESPONSE_LONG;
         case SD_APP_OP_COND:
-            return type != SD_TYPE_APPLICATION;
+            return type == SD_TYPE_APPLICATION ? SD_RESPONSE_SHORT_UNCHECKED : SD_RESPONSE_SHORT;
     }
-    return true;
+    return SD_RESPONSE_SHORT;
 }
 
 static bool sd_command_has_data(uint32_t command) {
@@ -154,10 +153,45 @@ static bool sd_command_has_data(uint32_t command) {
     return false;
 }
 
+/* Measured on a W2182: without a clock and with BYPASS_CORE a command never ends. */
+static uint32_t sd_get_clock_hz(W218xState *s) {
+    uint32_t divider = sd_get_clock_divider(s);
+
+    if (!divider || (s->mm[W218X_SD_DEBUG / 4] & W218X_SD_DEBUG_BYPASS_CORE))
+        return 0;
+    return w218x_clock_get_system_hz(s) / divider;
+}
+
+static void sd_run_command(W218xState *s, uint32_t clocks) {
+    W218xSd *sd = &s->sd;
+
+    sd->clocks_left = clocks;
+    sd->clock_hz = sd_get_clock_hz(s);
+    if (!sd->clock_hz) {
+        timer_del(&sd->command_timer);
+        return;
+    }
+    int64_t duration_ns = muldiv64(clocks, NANOSECONDS_PER_SECOND, sd->clock_hz);
+    timer_mod(&sd->command_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + duration_ns);
+}
+
+/* Measured on a W2182: a new clock counts for the rest of a running command. */
+void w218x_sd_update_clock(W218xState *s) {
+    W218xSd *sd = &s->sd;
+
+    if (!sd->is_busy || s->power.mode == W218X_POWER_SUSPEND || sd_get_clock_hz(s) == sd->clock_hz)
+        return;
+    if (sd->clock_hz) {
+        int64_t left_ns = timer_expire_time_ns(&sd->command_timer) - qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        sd->clocks_left = muldiv64(MAX(left_ns, 0), sd->clock_hz, NANOSECONDS_PER_SECOND);
+    }
+    sd_run_command(s, sd->clocks_left);
+}
+
 /* No card is ever there: a high CMD line is no response, a low one is a response of zeros. */
 static void sd_start_command(W218xState *s, uint32_t command) {
     W218xSd *sd = &s->sd;
-    uint32_t divider = sd_get_clock_divider(s);
+    enum SdResponse response = sd_get_response(command);
     uint32_t clocks = COMMAND_CLOCKS;
 
     if (!(sd->regs[W218X_SD_SOFT_RST / 4] & W218X_SD_SOFT_RST_SDRST))
@@ -172,22 +206,23 @@ static void sd_start_command(W218xState *s, uint32_t command) {
     sd->command_errors = 0;
     sd->regs[W218X_SD_CMD / 4] = command;
     sd->regs[W218X_SD_ERR_STS2 / 4] = 0;
-    if (sd_command_has_response(command)) {
-        if (sd->cmd_sample) {
-            clocks = RESPONSE_TIMEOUT_CLOCKS;
-            sd->command_errors = W218X_SD_INFO2_ERR_RESPONSE_TIMEOUT;
-        } else {
-            clocks += RESPONSE_CLOCKS;
-            sd->command_errors = W218X_SD_INFO2_ERR_END;
-            if (sd_response_has_index(command))
-                sd->command_errors |= W218X_SD_INFO2_ERR_INDEX;
+    if (response != SD_RESPONSE_NONE && sd->cmd_sample) {
+        clocks = RESPONSE_TIMEOUT_CLOCKS;
+        sd->command_errors = W218X_SD_INFO2_ERR_RESPONSE_TIMEOUT;
+    } else if (response == SD_RESPONSE_LONG) {
+        clocks = LONG_RESPONSE_CLOCKS;
+        sd->command_errors = W218X_SD_INFO2_ERR_END;
+    } else if (response != SD_RESPONSE_NONE) {
+        clocks = SHORT_RESPONSE_CLOCKS;
+        sd->command_errors = W218X_SD_INFO2_ERR_END;
+        if (response != SD_RESPONSE_SHORT_UNCHECKED)
+            sd->command_errors |= W218X_SD_INFO2_ERR_INDEX;
+        if (response == SD_RESPONSE_SHORT_BUSY && !sd->dat0_sample) {
+            clocks += BUSY_TIMEOUT_CLOCKS;
+            sd->command_errors |= W218X_SD_INFO2_ERR_DATA_TIMEOUT;
         }
     }
-
-    /* Measured on a W2182: such a command never ends. */
-    if (!divider || (s->mm[W218X_SD_DEBUG / 4] & W218X_SD_DEBUG_BYPASS_CORE))
-        return;
-    timer_mod(&sd->command_timer, sd_get_time_after(s, (uint64_t) clocks * divider));
+    sd_run_command(s, clocks);
 }
 
 static void sd_abort_command(W218xSd *sd) {
@@ -230,7 +265,10 @@ static void sd_start_card_detection(W218xState *s) {
         sd_accept_cd_level(s);
         return;
     }
-    timer_mod(&sd->card_timer, sd_get_time_after(s, 1ull << (DETECT_CLOCKS_SHIFT_MIN + detect_time)));
+
+    uint64_t clocks = 1ull << (DETECT_CLOCKS_SHIFT_MIN + detect_time);
+    int64_t duration_ns = muldiv64(clocks, NANOSECONDS_PER_SECOND, w218x_clock_get_system_hz(s));
+    timer_mod(&sd->card_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + duration_ns);
 }
 
 static void sd_handle_dat3_card(void *opaque) {
@@ -326,6 +364,7 @@ uint32_t w218x_sd_read_status(W218xState *s) {
 void w218x_sd_write_status(W218xState *s, uint32_t value) {
     if (value & W218X_SD_STATUS_CLR_W)
         s->sd.has_spare_status = false;
+    w218x_sd_update_clock(s);
 }
 
 static uint32_t sd_read_info1(const W218xSd *sd) {
@@ -402,6 +441,7 @@ static void sd_write_register(W218xState *s, uint32_t offset, uint32_t value) {
 
         case W218X_SD_CLK_CTRL:
             sd_sample_lines(sd);
+            w218x_sd_update_clock(s);
             break;
 
         case W218X_SD_OPTION:

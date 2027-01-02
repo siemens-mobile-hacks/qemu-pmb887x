@@ -9,8 +9,9 @@
 #define STEP_ONE (1 << STEP_BITS)
 #define WEIGHT_BITS 7
 #define WEIGHT_ONE (1 << WEIGHT_BITS)
-#define PANEL_CHANNEL_BITS 6
-#define PANEL_CHANNEL_MAX 63
+#define HALF_WORD_PIXELS 4
+#define STREAM_PIXELS 4
+#define STREAM_YUV_PIXELS 8
 #define CHROMA_FILTER_PIXELS 8
 #define LIMIT_MIN 16
 #define LUMA_MAX 235
@@ -92,11 +93,18 @@ static void overlay_apply_debug(W218xOverlayFrame *frame, uint32_t debug) {
     }
 }
 
-void w218x_overlay_begin_frame(W218xState *s) {
+/* Measured on a W2182: every line of a scaled overlay takes this many pixels from its source. */
+static uint32_t overlay_get_stream_pixels(const W218xOverlayFrame *frame) {
+    uint32_t group = w218x_surface_is_yuv(&frame->surface) ? STREAM_YUV_PIXELS : STREAM_PIXELS;
+    int pixels = MAX(frame->window.right - frame->window.left, 1);
+
+    return ROUND_UP(((pixels - 1) * frame->pixel_step >> STEP_BITS) + 2, group);
+}
+
+static void overlay_read_frame(W218xState *s) {
     W218xOverlayFrame *frame = &s->layers.overlay.frame;
     uint32_t control = w218x_layers_get_register(s, W218X_OV1_VIDEO_CNTL);
 
-    w218x_overlay_update_buffer(s);
     *frame = (W218xOverlayFrame) {
         .is_enabled = (control & W218X_OV1_VIDEO_CNTL_ENABLE) != 0,
         .control = control,
@@ -126,6 +134,7 @@ void w218x_overlay_begin_frame(W218xState *s) {
         frame->is_enabled = frame->is_enabled && frame->source_pixels && frame->source_lines;
         frame->surface.lines = frame->source_lines;
         frame->surface.step_bytes = frame->surface.line_bytes;
+        frame->stream_pixels = overlay_get_stream_pixels(frame);
     } else {
         frame->surface.lines = MAX(window->bottom - window->top, 0);
         frame->surface.step_bytes = w218x_surface_get_line_bytes(&frame->surface, MAX(window->right - window->left, 0));
@@ -133,10 +142,26 @@ void w218x_overlay_begin_frame(W218xState *s) {
     overlay_apply_debug(frame, s->mm[W218X_DISP_DEBUG / 4]);
 }
 
+void w218x_overlay_begin_frame(W218xState *s) {
+    w218x_overlay_update_buffer(s);
+    overlay_read_frame(s);
+}
+
+/* Measured on a W2182: the addresses and the buffer stay the same until the next frame. */
+void w218x_overlay_update_frame(W218xState *s) {
+    W218xSurface *surface = &s->layers.overlay.frame.surface;
+    uint32_t pointers[W218X_SURFACE_PLANES];
+
+    memcpy(pointers, surface->pointers, sizeof(pointers));
+    overlay_read_frame(s);
+    memcpy(surface->pointers, pointers, sizeof(pointers));
+}
+
 static uint8_t mix_channel(uint8_t first, uint8_t second, uint32_t weight) {
     return (first * (WEIGHT_ONE - weight) + second * weight) / WEIGHT_ONE;
 }
 
+/* Measured on a W2182: the scaler gives channels with all their bits. */
 static W218xColor mix_colors(W218xColor first, W218xColor second, uint32_t weight) {
     return (W218xColor) {
         .red = mix_channel(first.red, second.red, weight),
@@ -168,6 +193,67 @@ static ScalePosition overlay_get_line_position(const W218xOverlayFrame *frame, u
     return scale_get_position(line * step, frame->source_lines, true);
 }
 
+static void overlay_read_memory_line(
+    W218xState *s,
+    const W218xSurface *surface,
+    uint32_t line,
+    uint32_t first_pixel,
+    W218xColor *colors,
+    uint32_t count
+) {
+    bool has_half_words = w218x_surface_is_scaled_from_half_words(surface) && !surface->rotate;
+
+    if (!first_pixel && !has_half_words) {
+        w218x_surface_read_line(s, surface, line, count, colors, NULL);
+        return;
+    }
+
+    uint32_t memory_pixels = (first_pixel + count) * (has_half_words ? 2 : 1);
+    g_autofree W218xColor *memory_colors = g_new(W218xColor, memory_pixels);
+
+    w218x_surface_read_line(s, surface, line, memory_pixels, memory_colors, NULL);
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t column = first_pixel + i;
+        colors[i] = memory_colors[has_half_words ? column + QEMU_ALIGN_DOWN(column, HALF_WORD_PIXELS) : column];
+    }
+}
+
+/*
+ * Measured on a W2182: every line of the overlay adds LINE_WORDS words of its source line to a stream, and the scaler
+ * takes a number of pixels of its own from it.
+ */
+static void overlay_read_source_line(
+    W218xState *s,
+    const W218xOverlayFrame *frame,
+    uint32_t line,
+    bool is_second,
+    W218xColor *colors,
+    uint32_t count
+) {
+    const W218xSurface *surface = &frame->surface;
+    uint32_t added_pixels = w218x_surface_get_line_pixels(surface);
+
+    if (w218x_surface_is_scaled_from_half_words(surface))
+        added_pixels /= 2;
+    if (surface->rotate || !added_pixels) {
+        ScalePosition lines = overlay_get_line_position(frame, line);
+        overlay_read_memory_line(s, surface, is_second ? lines.second : lines.first, 0, colors, count);
+        return;
+    }
+
+    uint32_t position = line * frame->stream_pixels;
+    while (count) {
+        ScalePosition lines = overlay_get_line_position(frame, position / added_pixels);
+        uint32_t column = position % added_pixels;
+        uint32_t run = MIN(count, added_pixels - column);
+
+        overlay_read_memory_line(s, surface, is_second ? lines.second : lines.first, column, colors, run);
+        position += run;
+        colors += run;
+        count -= run;
+    }
+}
+
 static void overlay_read_scaled_line(
     W218xState *s,
     const W218xOverlayFrame *frame,
@@ -176,13 +262,13 @@ static void overlay_read_scaled_line(
     uint32_t count
 ) {
     bool is_interpolated = !(frame->scale_control & W218X_OV1_SCALE_CNTL_FILTER_HORZ);
-    ScalePosition lines = overlay_get_line_position(frame, line);
+    uint32_t line_weight = overlay_get_line_position(frame, line).weight;
     g_autofree W218xColor *first = g_new(W218xColor, frame->source_pixels);
-    g_autofree W218xColor *second = lines.weight ? g_new(W218xColor, frame->source_pixels) : NULL;
+    g_autofree W218xColor *second = line_weight ? g_new(W218xColor, frame->source_pixels) : NULL;
 
-    w218x_surface_read_line(s, &frame->surface, lines.first, frame->source_pixels, first, NULL);
+    overlay_read_source_line(s, frame, line, false, first, frame->source_pixels);
     if (second)
-        w218x_surface_read_line(s, &frame->surface, lines.second, frame->source_pixels, second, NULL);
+        overlay_read_source_line(s, frame, line, true, second, frame->source_pixels);
 
     for (uint32_t x = 0; x < count; x++) {
         ScalePosition pixels = scale_get_position(x * frame->pixel_step, frame->source_pixels, is_interpolated);
@@ -190,7 +276,7 @@ static void overlay_read_scaled_line(
         colors[x] = mix_colors(first[pixels.first], first[pixels.second], pixels.weight);
         if (second) {
             W218xColor below = mix_colors(second[pixels.first], second[pixels.second], pixels.weight);
-            colors[x] = mix_colors(colors[x], below, lines.weight);
+            colors[x] = mix_colors(colors[x], below, line_weight);
         }
     }
 }
@@ -253,7 +339,7 @@ static void overlay_read_line(
             colors[x] = convert_yuv(colors[x], frame->yuv_control);
     }
     if (s->layers.gamma_control & W218X_GAMMA_CNTL_OV1_EN)
-        w218x_gamma_correct(s, colors, count, w218x_surface_is_rgb(&frame->surface));
+        w218x_gamma_correct(s, colors, count);
 }
 
 static bool key_is_matched(uint32_t key, uint16_t graphic_pixel) {
@@ -263,42 +349,44 @@ static bool key_is_matched(uint32_t key, uint16_t graphic_pixel) {
     return !((graphic_pixel ^ value) & mask);
 }
 
-/* Measured on a W2182: the layers blend with the bits that the panel gets. */
 static uint8_t blend_channel(uint32_t blend, uint8_t graphic, uint8_t overlay) {
-    uint32_t below = graphic >> (8 - PANEL_CHANNEL_BITS);
-    uint32_t above = overlay >> (8 - PANEL_CHANNEL_BITS);
-    uint32_t result = above;
+    uint32_t graphic_quarters = (blend & W218X_OV1_BLEND_CNTL_GRAPHIC_QUARTER) ? 1 : 2;
+    uint32_t overlay_quarters = (blend & W218X_OV1_BLEND_CNTL_OV1_QUARTER) ? 1 : 2;
 
     switch (blend & W218X_OV1_BLEND_CNTL_MODE) {
         case W218X_OV1_BLEND_CNTL_MODE_AND:
-            result = below & above;
-            break;
+            return graphic & overlay;
         case W218X_OV1_BLEND_CNTL_MODE_OR:
-            result = below | above;
-            break;
+            return graphic | overlay;
         case W218X_OV1_BLEND_CNTL_MODE_INVERT:
-            result = above ^ PANEL_CHANNEL_MAX;
-            break;
-        case W218X_OV1_BLEND_CNTL_MODE_ALPHA:
-            if (!(blend & W218X_OV1_BLEND_CNTL_OPAQUE)) {
-                uint32_t below_quarters = (blend & W218X_OV1_BLEND_CNTL_GRAPHIC_QUARTER) ? 1 : 2;
-                uint32_t above_quarters = (blend & W218X_OV1_BLEND_CNTL_OV1_QUARTER) ? 1 : 2;
-                uint32_t rounding = below_quarters + above_quarters > 2 ? 2 : 1;
-                result = (below * below_quarters + above * above_quarters + rounding) / 4;
-            }
-            break;
+            return ~overlay;
+        default:
+            if (blend & W218X_OV1_BLEND_CNTL_OPAQUE)
+                return overlay;
+            return (graphic * graphic_quarters + overlay * overlay_quarters) / 4;
     }
-    return result << (8 - PANEL_CHANNEL_BITS);
 }
 
-/* Measured on a W2182: both keys compare the graphics; the video key selects the pixels that blend. */
+static W218xColor blend_colors(uint32_t blend, W218xColor graphic, W218xColor overlay) {
+    return (W218xColor) {
+        .red = blend_channel(blend, graphic.red | graphic.low_bits, overlay.red | overlay.low_bits),
+        .green = blend_channel(blend, graphic.green | graphic.low_bits, overlay.green | overlay.low_bits),
+        .blue = blend_channel(blend, graphic.blue | graphic.low_bits, overlay.blue | overlay.low_bits),
+    };
+}
+
+/*
+ * Measured on a W2182: both keys compare the graphics; the video key selects the pixels that blend. Without the
+ * graphics the graphic key has no effect.
+ */
 static W218xColor overlay_combine(
-    const W218xOverlayFrame *frame,
+    W218xState *s,
     W218xColor graphic,
     W218xColor overlay,
     uint16_t graphic_pixel
 ) {
-    bool has_graphic_key = (frame->control & W218X_OV1_VIDEO_CNTL_GRAPHIC_KEY_EN) != 0;
+    const W218xOverlayFrame *frame = &s->layers.overlay.frame;
+    bool has_graphic_key = s->layers.graphic.is_enabled && (frame->control & W218X_OV1_VIDEO_CNTL_GRAPHIC_KEY_EN) != 0;
     bool has_video_key = (frame->control & W218X_OV1_VIDEO_CNTL_VIDEO_KEY_EN) != 0;
 
     if (has_graphic_key && !key_is_matched(frame->graphic_key, graphic_pixel))
@@ -307,11 +395,7 @@ static W218xColor overlay_combine(
         return overlay;
     if (has_video_key && !key_is_matched(frame->video_key, graphic_pixel))
         return overlay;
-    return (W218xColor) {
-        .red = blend_channel(frame->blend, graphic.red, overlay.red),
-        .green = blend_channel(frame->blend, graphic.green, overlay.green),
-        .blue = blend_channel(frame->blend, graphic.blue, overlay.blue),
-    };
+    return blend_colors(frame->blend, graphic, overlay);
 }
 
 /* The window counts from the start of the graphics. */
@@ -328,7 +412,7 @@ void w218x_overlay_draw(W218xState *s, int line, W218xColor *colors, const uint1
     g_autofree W218xColor *overlay = g_new(W218xColor, pixels);
     overlay_read_line(s, frame, frame->first_source_line + window_line - window->top, overlay, pixels);
     for (int i = 0; i < pixels; i++)
-        colors[left + i] = overlay_combine(frame, colors[left + i], overlay[i], keys[left + i]);
+        colors[left + i] = overlay_combine(s, colors[left + i], overlay[i], keys[left + i]);
 }
 
 void w218x_overlay_end_frame(W218xState *s) {

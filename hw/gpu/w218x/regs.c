@@ -812,6 +812,56 @@ static const DebugRegField w218x_mmreg_1cc_fields[] = {
     { "UNK31",  W218X_MMREG_1CC_UNK31,  W218X_MMREG_1CC_UNK31_SHIFT,    NULL,   0 },
 };
 
+static const DebugRegField w218x_mmreg_1d4_fields[] = {
+    { "FIRST",  W218X_MMREG_1D4_FIRST,  W218X_MMREG_1D4_FIRST_SHIFT,    NULL,   0 },
+    { "UNK22",  W218X_MMREG_1D4_UNK22,  W218X_MMREG_1D4_UNK22_SHIFT,    NULL,   0 },
+    { "SIZE",   W218X_MMREG_1D4_SIZE,   W218X_MMREG_1D4_SIZE_SHIFT,     NULL,   0 },
+    { "UNK27",  W218X_MMREG_1D4_UNK27,  W218X_MMREG_1D4_UNK27_SHIFT,    NULL,   0 },
+    { "EN",     W218X_MMREG_1D4_EN,     W218X_MMREG_1D4_EN_SHIFT,       NULL,   0 },
+};
+
+static const DebugRegField w218x_mmreg_1d8_fields[] = {
+    { "FIRST",  W218X_MMREG_1D8_FIRST,  W218X_MMREG_1D8_FIRST_SHIFT,    NULL,   0 },
+    { "UNK22",  W218X_MMREG_1D8_UNK22,  W218X_MMREG_1D8_UNK22_SHIFT,    NULL,   0 },
+    { "SIZE",   W218X_MMREG_1D8_SIZE,   W218X_MMREG_1D8_SIZE_SHIFT,     NULL,   0 },
+    { "UNK27",  W218X_MMREG_1D8_UNK27,  W218X_MMREG_1D8_UNK27_SHIFT,    NULL,   0 },
+    { "EN",     W218X_MMREG_1D8_EN,     W218X_MMREG_1D8_EN_SHIFT,       NULL,   0 },
+};
+
+static const DebugRegField w218x_mmreg_1dc_fields[] = {
+    { "FIRST",  W218X_MMREG_1DC_FIRST,  W218X_MMREG_1DC_FIRST_SHIFT,    NULL,   0 },
+    { "UNK22",  W218X_MMREG_1DC_UNK22,  W218X_MMREG_1DC_UNK22_SHIFT,    NULL,   0 },
+    { "SIZE",   W218X_MMREG_1DC_SIZE,   W218X_MMREG_1DC_SIZE_SHIFT,     NULL,   0 },
+    { "UNK27",  W218X_MMREG_1DC_UNK27,  W218X_MMREG_1DC_UNK27_SHIFT,    NULL,   0 },
+    { "EN",     W218X_MMREG_1DC_EN,     W218X_MMREG_1DC_EN_SHIFT,       NULL,   0 },
+};
+
+static const DebugRegField w218x_mmreg_1e0_fields[] = {
+    { "FIRST",  W218X_MMREG_1E0_FIRST,  W218X_MMREG_1E0_FIRST_SHIFT,    NULL,   0 },
+    { "UNK22",  W218X_MMREG_1E0_UNK22,  W218X_MMREG_1E0_UNK22_SHIFT,    NULL,   0 },
+    { "SIZE",   W218X_MMREG_1E0_SIZE,   W218X_MMREG_1E0_SIZE_SHIFT,     NULL,   0 },
+    { "UNK27",  W218X_MMREG_1E0_UNK27,  W218X_MMREG_1E0_UNK27_SHIFT,    NULL,   0 },
+    { "EN",     W218X_MMREG_1E0_EN,     W218X_MMREG_1E0_EN_SHIFT,       NULL,   0 },
+};
+
+static const DebugRegField w218x_mmreg_1e4_fields[] = {
+    { "COUNT_LO",   W218X_MMREG_1E4_COUNT_LO,   W218X_MMREG_1E4_COUNT_LO_SHIFT, NULL,   0 },
+    { "COUNT_HI",   W218X_MMREG_1E4_COUNT_HI,   W218X_MMREG_1E4_COUNT_HI_SHIFT, NULL,   0 },
+};
+
+static const DebugRegField w218x_mmreg_1e8_fields[] = {
+    { "COUNT_LO",   W218X_MMREG_1E8_COUNT_LO,   W218X_MMREG_1E8_COUNT_LO_SHIFT, NULL,   0 },
+    { "COUNT_HI",   W218X_MMREG_1E8_COUNT_HI,   W218X_MMREG_1E8_COUNT_HI_SHIFT, NULL,   0 },
+};
+
+static const DebugRegField w218x_mmreg_1ec_fields[] = {
+    { "FIRST",  W218X_MMREG_1EC_FIRST,  W218X_MMREG_1EC_FIRST_SHIFT,    NULL,   0 },
+    { "UNK22",  W218X_MMREG_1EC_UNK22,  W218X_MMREG_1EC_UNK22_SHIFT,    NULL,   0 },
+    { "SIZE",   W218X_MMREG_1EC_SIZE,   W218X_MMREG_1EC_SIZE_SHIFT,     NULL,   0 },
+    { "UNK27",  W218X_MMREG_1EC_UNK27,  W218X_MMREG_1EC_UNK27_SHIFT,    NULL,   0 },
+    { "EN",     W218X_MMREG_1EC_EN,     W218X_MMREG_1EC_EN_SHIFT,       NULL,   0 },
+};
+
 static const DebugRegField w218x_mmreg_1f4_fields[] = {
     { "UNK0",   W218X_MMREG_1F4_UNK0,   W218X_MMREG_1F4_UNK0_SHIFT,     NULL,   0 },
     { "UNK4",   W218X_MMREG_1F4_UNK4,   W218X_MMREG_1F4_UNK4_SHIFT,     NULL,   0 },
@@ -1317,6 +1367,13 @@ static const DebugRegField w218x_gpio_func2_fields[] = {
     { "UNK24",          W218X_GPIO_FUNC2_UNK24,         W218X_GPIO_FUNC2_UNK24_SHIFT,       NULL,                                       0 },
 };
 
+static const DebugRegField w218x_mmreg_454_fields[] = {
+    { "RED_REVERSE",    W218X_MMREG_454_RED_REVERSE,    W218X_MMREG_454_RED_REVERSE_SHIFT,      NULL,   0 },
+    { "GREEN_REVERSE",  W218X_MMREG_454_GREEN_REVERSE,  W218X_MMREG_454_GREEN_REVERSE_SHIFT,    NULL,   0 },
+    { "BLUE_REVERSE",   W218X_MMREG_454_BLUE_REVERSE,   W218X_MMREG_454_BLUE_REVERSE_SHIFT,     NULL,   0 },
+    { "SWAP_RED_BLUE",  W218X_MMREG_454_SWAP_RED_BLUE,  W218X_MMREG_454_SWAP_RED_BLUE_SHIFT,    NULL,   0 },
+};
+
 static const DebugRegField w218x_straps_fields[] = {
     { "UNK0",       W218X_STRAPS_UNK0,      W218X_STRAPS_UNK0_SHIFT,        NULL,   0 },
     { "XCLK_SRC",   W218X_STRAPS_XCLK_SRC,  W218X_STRAPS_XCLK_SRC_SHIFT,    NULL,   0 },
@@ -1351,14 +1408,29 @@ static const DebugRegField w218x_lcd_pad_ie_fields[] = {
     { "UNK26",  W218X_LCD_PAD_IE_UNK26, W218X_LCD_PAD_IE_UNK26_SHIFT,   NULL,   0 },
 };
 
+static const DebugRegField w218x_mmreg_474_fields[] = {
+    { "PADS",   W218X_MMREG_474_PADS,   W218X_MMREG_474_PADS_SHIFT,     NULL,   0 },
+    { "UNK26",  W218X_MMREG_474_UNK26,  W218X_MMREG_474_UNK26_SHIFT,    NULL,   0 },
+};
+
 static const DebugRegField w218x_mmreg_478_fields[] = {
     { "PULL_UP_OFF",    W218X_MMREG_478_PULL_UP_OFF,    W218X_MMREG_478_PULL_UP_OFF_SHIFT,  NULL,   0 },
     { "UNK26",          W218X_MMREG_478_UNK26,          W218X_MMREG_478_UNK26_SHIFT,        NULL,   0 },
 };
 
+static const DebugRegField w218x_mmreg_47c_fields[] = {
+    { "INPUT_EN",   W218X_MMREG_47C_INPUT_EN,   W218X_MMREG_47C_INPUT_EN_SHIFT, NULL,   0 },
+    { "UNK20",      W218X_MMREG_47C_UNK20,      W218X_MMREG_47C_UNK20_SHIFT,    NULL,   0 },
+};
+
 static const DebugRegField w218x_mmreg_480_fields[] = {
     { "PULL_UP_OFF",    W218X_MMREG_480_PULL_UP_OFF,    W218X_MMREG_480_PULL_UP_OFF_SHIFT,  NULL,   0 },
     { "UNK20",          W218X_MMREG_480_UNK20,          W218X_MMREG_480_UNK20_SHIFT,        NULL,   0 },
+};
+
+static const DebugRegField w218x_mmreg_484_fields[] = {
+    { "INPUT_EN",   W218X_MMREG_484_INPUT_EN,   W218X_MMREG_484_INPUT_EN_SHIFT, NULL,   0 },
+    { "UNK18",      W218X_MMREG_484_UNK18,      W218X_MMREG_484_UNK18_SHIFT,    NULL,   0 },
 };
 
 static const DebugRegField w218x_mmreg_488_fields[] = {
@@ -2637,6 +2709,24 @@ static const DebugRegField w218x_flash_pulse_count_fields[] = {
     { "FLASH_PULSES",       W218X_FLASH_PULSE_COUNT_FLASH_PULSES,       W218X_FLASH_PULSE_COUNT_FLASH_PULSES_SHIFT,     NULL,   0 },
 };
 
+static const DebugRegField w218x_mmreg_878_fields[] = {
+    { "UNK0",           W218X_MMREG_878_UNK0,           W218X_MMREG_878_UNK0_SHIFT,         NULL,   0 },
+    { "UNK2",           W218X_MMREG_878_UNK2,           W218X_MMREG_878_UNK2_SHIFT,         NULL,   0 },
+    { "INDEX_RESET",    W218X_MMREG_878_INDEX_RESET,    W218X_MMREG_878_INDEX_RESET_SHIFT,  NULL,   0 },
+    { "UNK5",           W218X_MMREG_878_UNK5,           W218X_MMREG_878_UNK5_SHIFT,         NULL,   0 },
+    { "UNK8",           W218X_MMREG_878_UNK8,           W218X_MMREG_878_UNK8_SHIFT,         NULL,   0 },
+    { "UNK14",          W218X_MMREG_878_UNK14,          W218X_MMREG_878_UNK14_SHIFT,        NULL,   0 },
+    { "UNK16",          W218X_MMREG_878_UNK16,          W218X_MMREG_878_UNK16_SHIFT,        NULL,   0 },
+    { "UNK24",          W218X_MMREG_878_UNK24,          W218X_MMREG_878_UNK24_SHIFT,        NULL,   0 },
+    { "UNK31",          W218X_MMREG_878_UNK31,          W218X_MMREG_878_UNK31_SHIFT,        NULL,   0 },
+};
+
+static const DebugRegField w218x_mmreg_888_fields[] = {
+    { "UNK0",   W218X_MMREG_888_UNK0,   W218X_MMREG_888_UNK0_SHIFT,     NULL,   0 },
+    { "INDEX",  W218X_MMREG_888_INDEX,  W218X_MMREG_888_INDEX_SHIFT,    NULL,   0 },
+    { "UNK28",  W218X_MMREG_888_UNK28,  W218X_MMREG_888_UNK28_SHIFT,    NULL,   0 },
+};
+
 static const DebugRegField w218x_sd_io_cntl_fields[] = {
     { "SDCCLK_SRP",                     W218X_SD_IO_CNTL_SDCCLK_SRP,                    W218X_SD_IO_CNTL_SDCCLK_SRP_SHIFT,                      NULL,   0 },
     { "SDCCLK_SRN",                     W218X_SD_IO_CNTL_SDCCLK_SRN,                    W218X_SD_IO_CNTL_SDCCLK_SRN_SHIFT,                      NULL,   0 },
@@ -2720,8 +2810,16 @@ static const DebugRegField w218x_vcod_pwr_cntl_fields[] = {
     { "ENABLE1",    W218X_VCOD_PWR_CNTL_ENABLE1,    W218X_VCOD_PWR_CNTL_ENABLE1_SHIFT,      NULL,   0 },
 };
 
-static const DebugRegField w218x_mmreg_c00_fields[] = {
-    { "JM_CONTROL", W218X_MMREG_C00_JM_CONTROL, W218X_MMREG_C00_JM_CONTROL_SHIFT,   NULL,   0 },
+static const DebugRegField w218x_idct_runs_fields[] = {
+    { "RUNS_3", W218X_IDCT_RUNS_RUNS_3, W218X_IDCT_RUNS_RUNS_3_SHIFT,   NULL,   0 },
+    { "RUNS_2", W218X_IDCT_RUNS_RUNS_2, W218X_IDCT_RUNS_RUNS_2_SHIFT,   NULL,   0 },
+    { "RUNS_1", W218X_IDCT_RUNS_RUNS_1, W218X_IDCT_RUNS_RUNS_1_SHIFT,   NULL,   0 },
+    { "RUNS_0", W218X_IDCT_RUNS_RUNS_0, W218X_IDCT_RUNS_RUNS_0_SHIFT,   NULL,   0 },
+};
+
+static const DebugRegField w218x_idct_levels_fields[] = {
+    { "LEVEL_HI",   W218X_IDCT_LEVELS_LEVEL_HI, W218X_IDCT_LEVELS_LEVEL_HI_SHIFT,   NULL,   0 },
+    { "LEVEL_LO",   W218X_IDCT_LEVELS_LEVEL_LO, W218X_IDCT_LEVELS_LEVEL_LO_SHIFT,   NULL,   0 },
 };
 
 static const DebugRegField w218x_mmreg_c08_fields[] = {
@@ -2815,19 +2913,43 @@ static const DebugRegField w218x_mmreg_c2c_fields[] = {
     { "UNK14",  W218X_MMREG_C2C_UNK14,  W218X_MMREG_C2C_UNK14_SHIFT,    NULL,   0 },
 };
 
-static const DebugRegField w218x_mmreg_c38_fields[] = {
-    { "UNK0",   W218X_MMREG_C38_UNK0,   W218X_MMREG_C38_UNK0_SHIFT,     NULL,   0 },
-    { "UNK24",  W218X_MMREG_C38_UNK24,  W218X_MMREG_C38_UNK24_SHIFT,    NULL,   0 },
-    { "UNK27",  W218X_MMREG_C38_UNK27,  W218X_MMREG_C38_UNK27_SHIFT,    NULL,   0 },
-    { "UNK28",  W218X_MMREG_C38_UNK28,  W218X_MMREG_C38_UNK28_SHIFT,    NULL,   0 },
+static const DebugRegField w218x_idct_perf_fields[] = {
+    { "COUNT",          W218X_IDCT_PERF_COUNT,          W218X_IDCT_PERF_COUNT_SHIFT,        NULL,   0 },
+    { "UNK21",          W218X_IDCT_PERF_UNK21,          W218X_IDCT_PERF_UNK21_SHIFT,        NULL,   0 },
+    { "COUNT_TYPE",     W218X_IDCT_PERF_COUNT_TYPE,     W218X_IDCT_PERF_COUNT_TYPE_SHIFT,   NULL,   0 },
+    { "COUNT_RESET",    W218X_IDCT_PERF_COUNT_RESET,    W218X_IDCT_PERF_COUNT_RESET_SHIFT,  NULL,   0 },
+    { "COUNT_EN",       W218X_IDCT_PERF_COUNT_EN,       W218X_IDCT_PERF_COUNT_EN_SHIFT,     NULL,   0 },
+    { "TRANS",          W218X_IDCT_PERF_TRANS,          W218X_IDCT_PERF_TRANS_SHIFT,        NULL,   0 },
+    { "DPMEM",          W218X_IDCT_PERF_DPMEM,          W218X_IDCT_PERF_DPMEM_SHIFT,        NULL,   0 },
+    { "BLMIN",          W218X_IDCT_PERF_BLMIN,          W218X_IDCT_PERF_BLMIN_SHIFT,        NULL,   0 },
 };
 
-static const DebugRegField w218x_mmreg_c3c_fields[] = {
-    { "UNK0",       W218X_MMREG_C3C_UNK0,       W218X_MMREG_C3C_UNK0_SHIFT,         NULL,   0 },
-    { "DCT_BYPASS", W218X_MMREG_C3C_DCT_BYPASS, W218X_MMREG_C3C_DCT_BYPASS_SHIFT,   NULL,   0 },
-    { "UNK8",       W218X_MMREG_C3C_UNK8,       W218X_MMREG_C3C_UNK8_SHIFT,         NULL,   0 },
-    { "UNK9",       W218X_MMREG_C3C_UNK9,       W218X_MMREG_C3C_UNK9_SHIFT,         NULL,   0 },
-    { "UNK10",      W218X_MMREG_C3C_UNK10,      W218X_MMREG_C3C_UNK10_SHIFT,        NULL,   0 },
+static const DebugRegValue w218x_idct_control_fields_luma_rd_format_values[] = {
+    { "FRAME",          W218X_IDCT_CONTROL_LUMA_RD_FORMAT_FRAME },
+    { "SPLIT_FIELDS",   W218X_IDCT_CONTROL_LUMA_RD_FORMAT_SPLIT_FIELDS },
+    { "JOIN_FIELDS",    W218X_IDCT_CONTROL_LUMA_RD_FORMAT_JOIN_FIELDS },
+};
+
+static const DebugRegValue w218x_idct_control_fields_alt_scan_values[] = {
+    { "NONE",       W218X_IDCT_CONTROL_ALT_SCAN_NONE },
+    { "HORIZONTAL", W218X_IDCT_CONTROL_ALT_SCAN_HORIZONTAL },
+    { "COLUMNS",    W218X_IDCT_CONTROL_ALT_SCAN_COLUMNS },
+};
+
+static const DebugRegField w218x_idct_control_fields[] = {
+    { "LUMA_RD_FORMAT",     W218X_IDCT_CONTROL_LUMA_RD_FORMAT,      W218X_IDCT_CONTROL_LUMA_RD_FORMAT_SHIFT,    w218x_idct_control_fields_luma_rd_format_values,    ARRAY_SIZE(w218x_idct_control_fields_luma_rd_format_values) },
+    { "CHROMA_RD_FORMAT",   W218X_IDCT_CONTROL_CHROMA_RD_FORMAT,    W218X_IDCT_CONTROL_CHROMA_RD_FORMAT_SHIFT,  NULL,                                               0 },
+    { "SCAN_PATTERN",       W218X_IDCT_CONTROL_SCAN_PATTERN,        W218X_IDCT_CONTROL_SCAN_PATTERN_SHIFT,      NULL,                                               0 },
+    { "INTRA",              W218X_IDCT_CONTROL_INTRA,               W218X_IDCT_CONTROL_INTRA_SHIFT,             NULL,                                               0 },
+    { "UNK6",               W218X_IDCT_CONTROL_UNK6,                W218X_IDCT_CONTROL_UNK6_SHIFT,              NULL,                                               0 },
+    { "DCT_BYPASS",         W218X_IDCT_CONTROL_DCT_BYPASS,          W218X_IDCT_CONTROL_DCT_BYPASS_SHIFT,        NULL,                                               0 },
+    { "SW_RESET",           W218X_IDCT_CONTROL_SW_RESET,            W218X_IDCT_CONTROL_SW_RESET_SHIFT,          NULL,                                               0 },
+    { "CONSTREQ",           W218X_IDCT_CONTROL_CONSTREQ,            W218X_IDCT_CONTROL_CONSTREQ_SHIFT,          NULL,                                               0 },
+    { "UNK10",              W218X_IDCT_CONTROL_UNK10,               W218X_IDCT_CONTROL_UNK10_SHIFT,             NULL,                                               0 },
+    { "ALT_SCAN",           W218X_IDCT_CONTROL_ALT_SCAN,            W218X_IDCT_CONTROL_ALT_SCAN_SHIFT,          w218x_idct_control_fields_alt_scan_values,          ARRAY_SIZE(w218x_idct_control_fields_alt_scan_values) },
+    { "OUTPUT_MODE",        W218X_IDCT_CONTROL_OUTPUT_MODE,         W218X_IDCT_CONTROL_OUTPUT_MODE_SHIFT,       NULL,                                               0 },
+    { "INTRA_BIAS_DIS",     W218X_IDCT_CONTROL_INTRA_BIAS_DIS,      W218X_IDCT_CONTROL_INTRA_BIAS_DIS_SHIFT,    NULL,                                               0 },
+    { "UNK16",              W218X_IDCT_CONTROL_UNK16,               W218X_IDCT_CONTROL_UNK16_SHIFT,             NULL,                                               0 },
 };
 
 static const DebugRegField w218x_mmreg_c40_fields[] = {
@@ -3333,7 +3455,7 @@ static const DebugRegField w218x_rtdma_vip_buf_fields[] = {
     { "FLIP",           W218X_RTDMA_VIP_BUF_FLIP,           W218X_RTDMA_VIP_BUF_FLIP_SHIFT,             NULL,                                               0 },
     { "UNK11",          W218X_RTDMA_VIP_BUF_UNK11,          W218X_RTDMA_VIP_BUF_UNK11_SHIFT,            NULL,                                               0 },
     { "SKIP_BUSY",      W218X_RTDMA_VIP_BUF_SKIP_BUSY,      W218X_RTDMA_VIP_BUF_SKIP_BUSY_SHIFT,        NULL,                                               0 },
-    { "UNK14",          W218X_RTDMA_VIP_BUF_UNK14,          W218X_RTDMA_VIP_BUF_UNK14_SHIFT,            NULL,                                               0 },
+    { "DROP_BUSY",      W218X_RTDMA_VIP_BUF_DROP_BUSY,      W218X_RTDMA_VIP_BUF_DROP_BUSY_SHIFT,        NULL,                                               0 },
     { "BUSY_INIT",      W218X_RTDMA_VIP_BUF_BUSY_INIT,      W218X_RTDMA_VIP_BUF_BUSY_INIT_SHIFT,        NULL,                                               0 },
     { "UNK19",          W218X_RTDMA_VIP_BUF_UNK19,          W218X_RTDMA_VIP_BUF_UNK19_SHIFT,            NULL,                                               0 },
 };
@@ -3707,16 +3829,17 @@ static const DebugRegField w218x_rtdma_vp_rd_int_cntrl_fields[] = {
 };
 
 static const DebugRegField w218x_rtdma_vp_rd_sta_ack_fields[] = {
-    { "INT_STA",    W218X_RTDMA_VP_RD_STA_ACK_INT_STA,  W218X_RTDMA_VP_RD_STA_ACK_INT_STA_SHIFT,    NULL,   0 },
-    { "BUF0_STA",   W218X_RTDMA_VP_RD_STA_ACK_BUF0_STA, W218X_RTDMA_VP_RD_STA_ACK_BUF0_STA_SHIFT,   NULL,   0 },
-    { "BUF1_STA",   W218X_RTDMA_VP_RD_STA_ACK_BUF1_STA, W218X_RTDMA_VP_RD_STA_ACK_BUF1_STA_SHIFT,   NULL,   0 },
-    { "BUF2_STA",   W218X_RTDMA_VP_RD_STA_ACK_BUF2_STA, W218X_RTDMA_VP_RD_STA_ACK_BUF2_STA_SHIFT,   NULL,   0 },
-    { "BUF3_STA",   W218X_RTDMA_VP_RD_STA_ACK_BUF3_STA, W218X_RTDMA_VP_RD_STA_ACK_BUF3_STA_SHIFT,   NULL,   0 },
-    { "INT_BUF",    W218X_RTDMA_VP_RD_STA_ACK_INT_BUF,  W218X_RTDMA_VP_RD_STA_ACK_INT_BUF_SHIFT,    NULL,   0 },
-    { "INT_TAG",    W218X_RTDMA_VP_RD_STA_ACK_INT_TAG,  W218X_RTDMA_VP_RD_STA_ACK_INT_TAG_SHIFT,    NULL,   0 },
-    { "IDLE",       W218X_RTDMA_VP_RD_STA_ACK_IDLE,     W218X_RTDMA_VP_RD_STA_ACK_IDLE_SHIFT,       NULL,   0 },
-    { "BUF_DONE",   W218X_RTDMA_VP_RD_STA_ACK_BUF_DONE, W218X_RTDMA_VP_RD_STA_ACK_BUF_DONE_SHIFT,   NULL,   0 },
-    { "UNK10",      W218X_RTDMA_VP_RD_STA_ACK_UNK10,    W218X_RTDMA_VP_RD_STA_ACK_UNK10_SHIFT,      NULL,   0 },
+    { "INT_STA",        W218X_RTDMA_VP_RD_STA_ACK_INT_STA,          W218X_RTDMA_VP_RD_STA_ACK_INT_STA_SHIFT,        NULL,   0 },
+    { "BUF0_STA",       W218X_RTDMA_VP_RD_STA_ACK_BUF0_STA,         W218X_RTDMA_VP_RD_STA_ACK_BUF0_STA_SHIFT,       NULL,   0 },
+    { "BUF1_STA",       W218X_RTDMA_VP_RD_STA_ACK_BUF1_STA,         W218X_RTDMA_VP_RD_STA_ACK_BUF1_STA_SHIFT,       NULL,   0 },
+    { "BUF2_STA",       W218X_RTDMA_VP_RD_STA_ACK_BUF2_STA,         W218X_RTDMA_VP_RD_STA_ACK_BUF2_STA_SHIFT,       NULL,   0 },
+    { "BUF3_STA",       W218X_RTDMA_VP_RD_STA_ACK_BUF3_STA,         W218X_RTDMA_VP_RD_STA_ACK_BUF3_STA_SHIFT,       NULL,   0 },
+    { "INT_BUF",        W218X_RTDMA_VP_RD_STA_ACK_INT_BUF,          W218X_RTDMA_VP_RD_STA_ACK_INT_BUF_SHIFT,        NULL,   0 },
+    { "INT_TAG",        W218X_RTDMA_VP_RD_STA_ACK_INT_TAG,          W218X_RTDMA_VP_RD_STA_ACK_INT_TAG_SHIFT,        NULL,   0 },
+    { "IDLE",           W218X_RTDMA_VP_RD_STA_ACK_IDLE,             W218X_RTDMA_VP_RD_STA_ACK_IDLE_SHIFT,           NULL,   0 },
+    { "BUF_DONE",       W218X_RTDMA_VP_RD_STA_ACK_BUF_DONE,         W218X_RTDMA_VP_RD_STA_ACK_BUF_DONE_SHIFT,       NULL,   0 },
+    { "QUEUE_OVERFLOW", W218X_RTDMA_VP_RD_STA_ACK_QUEUE_OVERFLOW,   W218X_RTDMA_VP_RD_STA_ACK_QUEUE_OVERFLOW_SHIFT, NULL,   0 },
+    { "UNK11",          W218X_RTDMA_VP_RD_STA_ACK_UNK11,            W218X_RTDMA_VP_RD_STA_ACK_UNK11_SHIFT,          NULL,   0 },
 };
 
 static const DebugRegField w218x_dz_channel_select_fields[] = {
@@ -3739,10 +3862,10 @@ static const DebugRegField w218x_mmreg_13f4_fields[] = {
 };
 
 static const DebugRegField w218x_rtdma_vip_buf_status_fields[] = {
-    { "BUSY",   W218X_RTDMA_VIP_BUF_STATUS_BUSY,    W218X_RTDMA_VIP_BUF_STATUS_BUSY_SHIFT,  NULL,   0 },
-    { "UNK4",   W218X_RTDMA_VIP_BUF_STATUS_UNK4,    W218X_RTDMA_VIP_BUF_STATUS_UNK4_SHIFT,  NULL,   0 },
-    { "UNK8",   W218X_RTDMA_VIP_BUF_STATUS_UNK8,    W218X_RTDMA_VIP_BUF_STATUS_UNK8_SHIFT,  NULL,   0 },
-    { "UNK12",  W218X_RTDMA_VIP_BUF_STATUS_UNK12,   W218X_RTDMA_VIP_BUF_STATUS_UNK12_SHIFT, NULL,   0 },
+    { "BUSY",   W218X_RTDMA_VIP_BUF_STATUS_BUSY,    W218X_RTDMA_VIP_BUF_STATUS_BUSY_SHIFT,      NULL,   0 },
+    { "UNK4",   W218X_RTDMA_VIP_BUF_STATUS_UNK4,    W218X_RTDMA_VIP_BUF_STATUS_UNK4_SHIFT,      NULL,   0 },
+    { "UNREAD", W218X_RTDMA_VIP_BUF_STATUS_UNREAD,  W218X_RTDMA_VIP_BUF_STATUS_UNREAD_SHIFT,    NULL,   0 },
+    { "UNK12",  W218X_RTDMA_VIP_BUF_STATUS_UNK12,   W218X_RTDMA_VIP_BUF_STATUS_UNK12_SHIFT,     NULL,   0 },
 };
 
 static const DebugRegField w218x_rtdma_vip_done_count_fields[] = {
@@ -4404,12 +4527,17 @@ static const DebugRegField w218x_dp_cntl_dst_dir_fields[] = {
     { "DST_X_DIR",  W218X_DP_CNTL_DST_DIR_DST_X_DIR,    W218X_DP_CNTL_DST_DIR_DST_X_DIR_SHIFT,  NULL,   0 },
 };
 
+static const DebugRegValue w218x_mvc_cntl_start_fields_mc_cntl_width_height_sel_values[] = {
+    { "SIZE_8X4",   W218X_MVC_CNTL_START_MC_CNTL_WIDTH_HEIGHT_SEL_SIZE_8X4 },
+    { "SIZE_8X8",   W218X_MVC_CNTL_START_MC_CNTL_WIDTH_HEIGHT_SEL_SIZE_8X8 },
+};
+
 static const DebugRegField w218x_mvc_cntl_start_fields[] = {
-    { "MC_CNTL_SRC_1_INDEX",        W218X_MVC_CNTL_START_MC_CNTL_SRC_1_INDEX,       W218X_MVC_CNTL_START_MC_CNTL_SRC_1_INDEX_SHIFT,         NULL,   0 },
-    { "MC_CNTL_DST_OFFSET",         W218X_MVC_CNTL_START_MC_CNTL_DST_OFFSET,        W218X_MVC_CNTL_START_MC_CNTL_DST_OFFSET_SHIFT,          NULL,   0 },
-    { "MC_DST_PITCH_MUL",           W218X_MVC_CNTL_START_MC_DST_PITCH_MUL,          W218X_MVC_CNTL_START_MC_DST_PITCH_MUL_SHIFT,            NULL,   0 },
-    { "MC_CNTL_SRC_2_INDEX",        W218X_MVC_CNTL_START_MC_CNTL_SRC_2_INDEX,       W218X_MVC_CNTL_START_MC_CNTL_SRC_2_INDEX_SHIFT,         NULL,   0 },
-    { "MC_CNTL_WIDTH_HEIGHT_SEL",   W218X_MVC_CNTL_START_MC_CNTL_WIDTH_HEIGHT_SEL,  W218X_MVC_CNTL_START_MC_CNTL_WIDTH_HEIGHT_SEL_SHIFT,    NULL,   0 },
+    { "MC_CNTL_SRC_1_INDEX",        W218X_MVC_CNTL_START_MC_CNTL_SRC_1_INDEX,       W218X_MVC_CNTL_START_MC_CNTL_SRC_1_INDEX_SHIFT,         NULL,                                                           0 },
+    { "MC_CNTL_DST_OFFSET",         W218X_MVC_CNTL_START_MC_CNTL_DST_OFFSET,        W218X_MVC_CNTL_START_MC_CNTL_DST_OFFSET_SHIFT,          NULL,                                                           0 },
+    { "MC_DST_PITCH_MUL",           W218X_MVC_CNTL_START_MC_DST_PITCH_MUL,          W218X_MVC_CNTL_START_MC_DST_PITCH_MUL_SHIFT,            NULL,                                                           0 },
+    { "MC_CNTL_SRC_2_INDEX",        W218X_MVC_CNTL_START_MC_CNTL_SRC_2_INDEX,       W218X_MVC_CNTL_START_MC_CNTL_SRC_2_INDEX_SHIFT,         NULL,                                                           0 },
+    { "MC_CNTL_WIDTH_HEIGHT_SEL",   W218X_MVC_CNTL_START_MC_CNTL_WIDTH_HEIGHT_SEL,  W218X_MVC_CNTL_START_MC_CNTL_WIDTH_HEIGHT_SEL_SHIFT,    w218x_mvc_cntl_start_fields_mc_cntl_width_height_sel_values,    ARRAY_SIZE(w218x_mvc_cntl_start_fields_mc_cntl_width_height_sel_values) },
 };
 
 static const DebugRegField w218x_global_alpha_fields[] = {
@@ -4431,6 +4559,11 @@ static const DebugRegValue w218x_e2_arithmetic_cntl_fields_opcode_values[] = {
     { "SCALE_SRC2",         W218X_E2_ARITHMETIC_CNTL_OPCODE_SCALE_SRC2 },
     { "STRETCH_SRC2",       W218X_E2_ARITHMETIC_CNTL_OPCODE_STRETCH_SRC2 },
     { "SRC1_4BPPCPYWEXP",   W218X_E2_ARITHMETIC_CNTL_OPCODE_SRC1_4BPPCPYWEXP },
+    { "MC1",                W218X_E2_ARITHMETIC_CNTL_OPCODE_MC1 },
+    { "MC2",                W218X_E2_ARITHMETIC_CNTL_OPCODE_MC2 },
+    { "MC1_IDCT",           W218X_E2_ARITHMETIC_CNTL_OPCODE_MC1_IDCT },
+    { "MC2_IDCT",           W218X_E2_ARITHMETIC_CNTL_OPCODE_MC2_IDCT },
+    { "IDCT_ONLY_IFRAME",   W218X_E2_ARITHMETIC_CNTL_OPCODE_IDCT_ONLY_IFRAME },
     { "DELTA",              W218X_E2_ARITHMETIC_CNTL_OPCODE_DELTA },
 };
 
@@ -4637,6 +4770,7 @@ static const DebugRegField w218x_mmreg_23e8_fields[] = {
 
 static const DebugRegField w218x_wait_until_fields[] = {
     { "UNK0",                       W218X_WAIT_UNTIL_UNK0,                      W218X_WAIT_UNTIL_UNK0_SHIFT,                        NULL,   0 },
+    { "WAIT_OV1_DB_BUF_UPDATE",     W218X_WAIT_UNTIL_WAIT_OV1_DB_BUF_UPDATE,    W218X_WAIT_UNTIL_WAIT_OV1_DB_BUF_UPDATE_SHIFT,      NULL,   0 },
     { "WAIT_DB_BUF_UPDATE",         W218X_WAIT_UNTIL_WAIT_DB_BUF_UPDATE,        W218X_WAIT_UNTIL_WAIT_DB_BUF_UPDATE_SHIFT,          NULL,   0 },
     { "WAIT_VSYNC",                 W218X_WAIT_UNTIL_WAIT_VSYNC,                W218X_WAIT_UNTIL_WAIT_VSYNC_SHIFT,                  NULL,   0 },
     { "UNK5",                       W218X_WAIT_UNTIL_UNK5,                      W218X_WAIT_UNTIL_UNK5_SHIFT,                        NULL,   0 },
@@ -4733,11 +4867,14 @@ static const DebugReg w218x_regs[] = {
     { "MMREG_1C8",                      W218X_MMREG_1C8,                    w218x_mmreg_1c8_fields,                     ARRAY_SIZE(w218x_mmreg_1c8_fields) },
     { "MMREG_1CC",                      W218X_MMREG_1CC,                    w218x_mmreg_1cc_fields,                     ARRAY_SIZE(w218x_mmreg_1cc_fields) },
     { "MMREG_1D0",                      W218X_MMREG_1D0,                    NULL,                                       0 },
-    { "MMREG_1D4",                      W218X_MMREG_1D4,                    NULL,                                       0 },
-    { "MMREG_1D8",                      W218X_MMREG_1D8,                    NULL,                                       0 },
-    { "MMREG_1DC",                      W218X_MMREG_1DC,                    NULL,                                       0 },
-    { "MMREG_1E0",                      W218X_MMREG_1E0,                    NULL,                                       0 },
-    { "MMREG_1EC",                      W218X_MMREG_1EC,                    NULL,                                       0 },
+    { "MMREG_1D4",                      W218X_MMREG_1D4,                    w218x_mmreg_1d4_fields,                     ARRAY_SIZE(w218x_mmreg_1d4_fields) },
+    { "MMREG_1D8",                      W218X_MMREG_1D8,                    w218x_mmreg_1d8_fields,                     ARRAY_SIZE(w218x_mmreg_1d8_fields) },
+    { "MMREG_1DC",                      W218X_MMREG_1DC,                    w218x_mmreg_1dc_fields,                     ARRAY_SIZE(w218x_mmreg_1dc_fields) },
+    { "MMREG_1E0",                      W218X_MMREG_1E0,                    w218x_mmreg_1e0_fields,                     ARRAY_SIZE(w218x_mmreg_1e0_fields) },
+    { "MMREG_1E4",                      W218X_MMREG_1E4,                    w218x_mmreg_1e4_fields,                     ARRAY_SIZE(w218x_mmreg_1e4_fields) },
+    { "MMREG_1E8",                      W218X_MMREG_1E8,                    w218x_mmreg_1e8_fields,                     ARRAY_SIZE(w218x_mmreg_1e8_fields) },
+    { "MMREG_1EC",                      W218X_MMREG_1EC,                    w218x_mmreg_1ec_fields,                     ARRAY_SIZE(w218x_mmreg_1ec_fields) },
+    { "MMREG_1F0",                      W218X_MMREG_1F0,                    NULL,                                       0 },
     { "MMREG_1F4",                      W218X_MMREG_1F4,                    w218x_mmreg_1f4_fields,                     ARRAY_SIZE(w218x_mmreg_1f4_fields) },
     { "MMREG_1F8",                      W218X_MMREG_1F8,                    w218x_mmreg_1f8_fields,                     ARRAY_SIZE(w218x_mmreg_1f8_fields) },
     { "GEN_INT_CNTL",                   W218X_GEN_INT_CNTL,                 w218x_gen_int_cntl_fields,                  ARRAY_SIZE(w218x_gen_int_cntl_fields) },
@@ -4795,7 +4932,7 @@ static const DebugReg w218x_regs[] = {
     { "GPIO_CNTL8",                     W218X_GPIO_CNTL8,                   w218x_gpio_cntl8_fields,                    ARRAY_SIZE(w218x_gpio_cntl8_fields) },
     { "GPIO_FUNC1",                     W218X_GPIO_FUNC1,                   w218x_gpio_func1_fields,                    ARRAY_SIZE(w218x_gpio_func1_fields) },
     { "GPIO_FUNC2",                     W218X_GPIO_FUNC2,                   w218x_gpio_func2_fields,                    ARRAY_SIZE(w218x_gpio_func2_fields) },
-    { "MMREG_454",                      W218X_MMREG_454,                    NULL,                                       0 },
+    { "MMREG_454",                      W218X_MMREG_454,                    w218x_mmreg_454_fields,                     ARRAY_SIZE(w218x_mmreg_454_fields) },
     { "STRAPS",                         W218X_STRAPS,                       w218x_straps_fields,                        ARRAY_SIZE(w218x_straps_fields) },
     { "MMREG_45C",                      W218X_MMREG_45C,                    NULL,                                       0 },
     { "MMREG_460",                      W218X_MMREG_460,                    NULL,                                       0 },
@@ -4803,11 +4940,11 @@ static const DebugReg w218x_regs[] = {
     { "MMREG_468",                      W218X_MMREG_468,                    w218x_mmreg_468_fields,                     ARRAY_SIZE(w218x_mmreg_468_fields) },
     { "RGB6_CNTL",                      W218X_RGB6_CNTL,                    w218x_rgb6_cntl_fields,                     ARRAY_SIZE(w218x_rgb6_cntl_fields) },
     { "LCD_PAD_IE",                     W218X_LCD_PAD_IE,                   w218x_lcd_pad_ie_fields,                    ARRAY_SIZE(w218x_lcd_pad_ie_fields) },
-    { "MMREG_474",                      W218X_MMREG_474,                    NULL,                                       0 },
+    { "MMREG_474",                      W218X_MMREG_474,                    w218x_mmreg_474_fields,                     ARRAY_SIZE(w218x_mmreg_474_fields) },
     { "MMREG_478",                      W218X_MMREG_478,                    w218x_mmreg_478_fields,                     ARRAY_SIZE(w218x_mmreg_478_fields) },
-    { "MMREG_47C",                      W218X_MMREG_47C,                    NULL,                                       0 },
+    { "MMREG_47C",                      W218X_MMREG_47C,                    w218x_mmreg_47c_fields,                     ARRAY_SIZE(w218x_mmreg_47c_fields) },
     { "MMREG_480",                      W218X_MMREG_480,                    w218x_mmreg_480_fields,                     ARRAY_SIZE(w218x_mmreg_480_fields) },
-    { "MMREG_484",                      W218X_MMREG_484,                    NULL,                                       0 },
+    { "MMREG_484",                      W218X_MMREG_484,                    w218x_mmreg_484_fields,                     ARRAY_SIZE(w218x_mmreg_484_fields) },
     { "MMREG_488",                      W218X_MMREG_488,                    w218x_mmreg_488_fields,                     ARRAY_SIZE(w218x_mmreg_488_fields) },
     { "LCD_PAD_OUT",                    W218X_LCD_PAD_OUT,                  w218x_lcd_pad_out_fields,                   ARRAY_SIZE(w218x_lcd_pad_out_fields) },
     { "LCD_PAD_IN",                     W218X_LCD_PAD_IN,                   w218x_lcd_pad_in_fields,                    ARRAY_SIZE(w218x_lcd_pad_in_fields) },
@@ -4972,10 +5109,11 @@ static const DebugReg w218x_regs[] = {
     { "FLASH_PULSE",                    W218X_FLASH_PULSE,                  w218x_flash_pulse_fields,                   ARRAY_SIZE(w218x_flash_pulse_fields) },
     { "FLASH_DELAY",                    W218X_FLASH_DELAY,                  w218x_flash_delay_fields,                   ARRAY_SIZE(w218x_flash_delay_fields) },
     { "FLASH_PULSE_COUNT",              W218X_FLASH_PULSE_COUNT,            w218x_flash_pulse_count_fields,             ARRAY_SIZE(w218x_flash_pulse_count_fields) },
-    { "MMREG_878",                      W218X_MMREG_878,                    NULL,                                       0 },
+    { "MMREG_878",                      W218X_MMREG_878,                    w218x_mmreg_878_fields,                     ARRAY_SIZE(w218x_mmreg_878_fields) },
     { "MMREG_87C",                      W218X_MMREG_87C,                    NULL,                                       0 },
     { "MMREG_880",                      W218X_MMREG_880,                    NULL,                                       0 },
-    { "MMREG_888",                      W218X_MMREG_888,                    NULL,                                       0 },
+    { "MMREG_884",                      W218X_MMREG_884,                    NULL,                                       0 },
+    { "MMREG_888",                      W218X_MMREG_888,                    w218x_mmreg_888_fields,                     ARRAY_SIZE(w218x_mmreg_888_fields) },
     { "MMREG_88C",                      W218X_MMREG_88C,                    NULL,                                       0 },
     { "MMREG_890",                      W218X_MMREG_890,                    NULL,                                       0 },
     { "MMREG_894",                      W218X_MMREG_894,                    NULL,                                       0 },
@@ -4986,7 +5124,8 @@ static const DebugReg w218x_regs[] = {
     { "SD_STATUS",                      W218X_SD_STATUS,                    w218x_sd_status_fields,                     ARRAY_SIZE(w218x_sd_status_fields) },
     { "MMREG_914",                      W218X_MMREG_914,                    w218x_mmreg_914_fields,                     ARRAY_SIZE(w218x_mmreg_914_fields) },
     { "VCOD_PWR_CNTL",                  W218X_VCOD_PWR_CNTL,                w218x_vcod_pwr_cntl_fields,                 ARRAY_SIZE(w218x_vcod_pwr_cntl_fields) },
-    { "MMREG_C00",                      W218X_MMREG_C00,                    w218x_mmreg_c00_fields,                     ARRAY_SIZE(w218x_mmreg_c00_fields) },
+    { "IDCT_RUNS",                      W218X_IDCT_RUNS,                    w218x_idct_runs_fields,                     ARRAY_SIZE(w218x_idct_runs_fields) },
+    { "IDCT_LEVELS",                    W218X_IDCT_LEVELS,                  w218x_idct_levels_fields,                   ARRAY_SIZE(w218x_idct_levels_fields) },
     { "MMREG_C08",                      W218X_MMREG_C08,                    w218x_mmreg_c08_fields,                     ARRAY_SIZE(w218x_mmreg_c08_fields) },
     { "JM_CONTROL",                     W218X_JM_CONTROL,                   w218x_jm_control_fields,                    ARRAY_SIZE(w218x_jm_control_fields) },
     { "JM_QTABLE",                      W218X_JM_QTABLE,                    w218x_jm_qtable_fields,                     ARRAY_SIZE(w218x_jm_qtable_fields) },
@@ -4997,8 +5136,8 @@ static const DebugReg w218x_regs[] = {
     { "DZ_CNTL",                        W218X_DZ_CNTL,                      w218x_dz_cntl_fields,                       ARRAY_SIZE(w218x_dz_cntl_fields) },
     { "MMREG_C2C",                      W218X_MMREG_C2C,                    w218x_mmreg_c2c_fields,                     ARRAY_SIZE(w218x_mmreg_c2c_fields) },
     { "MMREG_C30",                      W218X_MMREG_C30,                    NULL,                                       0 },
-    { "MMREG_C38",                      W218X_MMREG_C38,                    w218x_mmreg_c38_fields,                     ARRAY_SIZE(w218x_mmreg_c38_fields) },
-    { "MMREG_C3C",                      W218X_MMREG_C3C,                    w218x_mmreg_c3c_fields,                     ARRAY_SIZE(w218x_mmreg_c3c_fields) },
+    { "IDCT_PERF",                      W218X_IDCT_PERF,                    w218x_idct_perf_fields,                     ARRAY_SIZE(w218x_idct_perf_fields) },
+    { "IDCT_CONTROL",                   W218X_IDCT_CONTROL,                 w218x_idct_control_fields,                  ARRAY_SIZE(w218x_idct_control_fields) },
     { "MMREG_C40",                      W218X_MMREG_C40,                    w218x_mmreg_c40_fields,                     ARRAY_SIZE(w218x_mmreg_c40_fields) },
     { "MMREG_C48",                      W218X_MMREG_C48,                    w218x_mmreg_c48_fields,                     ARRAY_SIZE(w218x_mmreg_c48_fields) },
     { "MMREG_C50",                      W218X_MMREG_C50,                    w218x_mmreg_c50_fields,                     ARRAY_SIZE(w218x_mmreg_c50_fields) },

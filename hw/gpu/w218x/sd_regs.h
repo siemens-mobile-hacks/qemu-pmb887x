@@ -11,8 +11,16 @@
 #define W218X_SD_CMD_INDEX_SHIFT                    0
 #define W218X_SD_CMD_TYPE                           MAKE_64BIT_MASK(6, 2)    // 1: application command
 #define W218X_SD_CMD_TYPE_SHIFT                     6
-#define W218X_SD_CMD_MODE                           MAKE_64BIT_MASK(8, 8)    // Response and data mode, 0 takes them from the index
+#define W218X_SD_CMD_MODE                           MAKE_64BIT_MASK(8, 8)    // Response and data mode (ati-sd)
 #define W218X_SD_CMD_MODE_SHIFT                     8
+#define W218X_SD_CMD_MODE_BY_INDEX                  0x0
+#define W218X_SD_CMD_MODE_SHORT_1                   0x100
+#define W218X_SD_CMD_MODE_SHORT_2                   0x200
+#define W218X_SD_CMD_MODE_NONE                      0x300
+#define W218X_SD_CMD_MODE_SHORT                     0x400
+#define W218X_SD_CMD_MODE_SHORT_BUSY                0x500
+#define W218X_SD_CMD_MODE_LONG                      0x600
+#define W218X_SD_CMD_MODE_SHORT_UNCHECKED           0x700
 
 /* Card port, reset 0x100 */
 #define W218X_SD_PORTSEL                            0x004

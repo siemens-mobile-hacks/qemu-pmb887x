@@ -249,9 +249,11 @@ static bool path_is_row_ready(const W218xImagePath *path) {
         MIN(row_end, path->source.config.lines) <= path_get_ready_end_line(path);
 }
 
-static void path_drop_first_segment(W218xImagePath *path) {
-    W218xRtdmaTransfer *source = &path->source;
+static void path_drop_first_segment(W218xState *s) {
+    W218xRtdmaTransfer *source = &s->image_path.source;
 
+    if (s->image_path.is_following_vip)
+        w218x_rtdma_mark_read(s, source->segments[0].buffer);
     source->segment_count--;
     memmove(&source->segments[0], &source->segments[1], source->segment_count * sizeof(source->segments[0]));
 }
@@ -280,7 +282,7 @@ static void path_finish_plane(W218xState *s) {
 
     do {
         last_buffer = path->source.segments[0].buffer;
-        path_drop_first_segment(path);
+        path_drop_first_segment(s);
     } while (path->source.segment_count && path->source.segments[0].first_line);
     w218x_rtdma_publish_buffer(s, W218X_RTDMA_VP_RD, last_buffer);
 
@@ -293,12 +295,14 @@ static void path_finish_plane(W218xState *s) {
     path_set_output_idle(s);
 }
 
-static void path_drop_read_segments(W218xImagePath *path) {
+static void path_drop_read_segments(W218xState *s) {
+    W218xImagePath *path = &s->image_path;
+
     while (path->source.segment_count) {
         const W218xRtdmaSegment *segment = &path->source.segments[0];
         if (segment->first_line + segment->lines > path_get_row_line(path))
             return;
-        path_drop_first_segment(path);
+        path_drop_first_segment(s);
     }
 }
 
@@ -358,7 +362,7 @@ static void path_process_mcu(W218xState *s) {
     if (path->source.is_done) {
         path_finish_plane(s);
     } else {
-        path_drop_read_segments(path);
+        path_drop_read_segments(s);
     }
 }
 
@@ -397,7 +401,7 @@ static void path_run(W218xState *s, int64_t start_ns) {
 bool w218x_image_path_is_due(W218xState *s) {
     W218xImagePath *path = &s->image_path;
 
-    return qatomic_load_acquire(&path->is_processing) &&
+    return s->power.mode != W218X_POWER_SUSPEND && qatomic_load_acquire(&path->is_processing) &&
         qatomic_load_acquire(&path->mcu_end_ns) <= qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 }
 
@@ -427,7 +431,10 @@ static void path_handle_timer(void *opaque) {
         return;
     path->has_finished_image = false;
     path_schedule(s);
-    w218x_command_fifo_release(s, W218X_WAIT_UNTIL_WAIT_RTDMA_VP_WRITE_IDLE | W218X_WAIT_UNTIL_UNK5);
+    uint32_t conditions = W218X_WAIT_UNTIL_WAIT_RTDMA_VP_WRITE_IDLE | W218X_WAIT_UNTIL_UNK5;
+    if (!path->is_processing)
+        conditions |= W218X_WAIT_UNTIL_WAIT_RTDMA_IDLE;
+    w218x_command_fifo_release(s, conditions);
 }
 
 static void path_add_lines(W218xImagePath *path, uint32_t buffer, uint32_t lines) {
@@ -569,7 +576,7 @@ void w218x_image_path_handle_vip_buffer(W218xState *s, uint32_t buffer) {
         return;
     w218x_image_path_sync(s);
     if (path->source.segment_count == W218X_RTDMA_SEGMENTS) {
-        DEBUG_LOG(&s->dbg, "image path is too slow for the camera, buffer %u is lost\n", buffer);
+        s->mm[W218X_RTDMA_VP_RD_STA_ACK / 4] |= W218X_RTDMA_VP_RD_STA_ACK_QUEUE_OVERFLOW;
         return;
     }
     path_add_lines(path, buffer, path_get_lines_per_buffer(path));
@@ -586,6 +593,7 @@ void w218x_image_path_reset_codec(W218xState *s) {
     }
     path->mcu = 0;
     w218x_jpeg_reset_stream(s);
+    w218x_idct_reset(s);
 }
 
 void w218x_image_path_reset(W218xState *s) {
@@ -595,8 +603,10 @@ void w218x_image_path_reset(W218xState *s) {
     s->image_path.has_held_image = false;
     s->image_path.mcu = 0;
     w218x_jpeg_reset(s);
+    w218x_idct_reset(s);
     w218x_rtdma_reset(s, W218X_RTDMA_VP_WR);
     w218x_rtdma_reset(s, W218X_RTDMA_VP_RD);
+    w218x_rtdma_release_all(s, W218X_RTDMA_VIP);
     w218x_rtdma_reset_counters(s);
 }
 

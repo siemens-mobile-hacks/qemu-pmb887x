@@ -21,6 +21,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(W218xState, W218X)
 #define W218X_MM_SIZE 0x10000
 #define W218X_MM_COUNT (W218X_MM_SIZE / 4)
 #define W218X_SRAM_SIZE 0x20000
+#define W218X_SRAM_BLOCKS 2
 #define W218X_SRAM_BLOCK_SIZE 0x10000
 #define W218X_RTDMA_BUFFERS 4
 #define W218X_SDRAM_SIZE 0x200000
@@ -31,6 +32,11 @@ OBJECT_DECLARE_SIMPLE_TYPE(W218xState, W218X)
 #define W218X_CP_CALL_DEPTH 2
 #define W218X_CP_QUEUE_DWORDS 16
 #define W218X_DMA_TABLES 2
+#define W218X_DMA_WAITING_TABLES 10
+#define W218X_IDCT_BLOCK_SIZE 8
+#define W218X_IDCT_COEFFICIENTS (W218X_IDCT_BLOCK_SIZE * W218X_IDCT_BLOCK_SIZE)
+#define W218X_IDCT_BLOCKS 18
+#define W218X_HELD_WORKS 7
 #define W218X_COMMAND_FIFO_ENTRIES 16
 #define W218X_HOST_FIFO_ENTRIES 18
 #define W218X_I2C_FIFO_BYTES 16
@@ -39,7 +45,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(W218xState, W218X)
 #define W218X_JPEG_COEFFICIENTS 64
 #define W218X_JPEG_BURST_BYTES 16
 #define W218X_RTDMA_PLANES 3
-#define W218X_RTDMA_SEGMENTS 8
+/* Channel 2 keeps the camera buffer that it reads and three waiting ones. */
+#define W218X_RTDMA_SEGMENTS 4
 #define W218X_MCU_PIXELS 16
 #define W218X_MCU_CHROMAS 2
 #define W218X_OVERLAY_BUFFERS 3
@@ -140,7 +147,9 @@ typedef struct W218xFlash W218xFlash;
 typedef struct W218xGpio W218xGpio;
 typedef struct W218xGpioPin W218xGpioPin;
 typedef struct W218xGraphic W218xGraphic;
+typedef struct W218xHeldWork W218xHeldWork;
 typedef struct W218xI2c W218xI2c;
+typedef struct W218xIdct W218xIdct;
 typedef struct W218xImagePath W218xImagePath;
 typedef struct W218xImagePathConfig W218xImagePathConfig;
 typedef struct W218xJpeg W218xJpeg;
@@ -189,6 +198,7 @@ struct W218xReadBuffer {
     bool is_unread;
     bool is_open;
     bool is_high_half;
+    bool is_hung;
 };
 
 /* Where the registers of the memory controller put the SRAM and the SDRAM in the address space of the chip. */
@@ -371,7 +381,7 @@ struct W218xCpQueue {
 
 /*
  * The queues feed the body dwords of a packet one by one into body_dword, also while the CP is halted. A start pointer
- * replaces the read pointer of the ring when the CP reads the ring next. A stuck CP waits for a reset.
+ * replaces the read pointer of the ring when the CP reads the ring next.
  */
 struct W218xCp {
     int units_left;
@@ -385,7 +395,6 @@ struct W218xCp {
     bool has_progress;
     bool is_polling;
     bool is_stepping;
-    bool is_stuck;
     bool is_output_blocked;
     uint32_t body_left;
     uint32_t body_dword;
@@ -419,6 +428,7 @@ struct W218xEngine {
     QEMUTimer timer;
     int64_t time_ns;
     bool is_active;
+    bool is_keeping_awake;
     bool is_advancing;
     bool has_work;
 };
@@ -426,10 +436,11 @@ struct W218xEngine {
 /* The memory DMA. The queue holds the tables behind the running one. */
 struct W218xDma {
     int clocks_left;
-    uint32_t tables[W218X_DMA_TABLES];
+    uint32_t tables[W218X_DMA_TABLES + W218X_DMA_WAITING_TABLES];
     uint32_t queued_tables;
     uint32_t last_table_number;
     bool is_active;
+    bool is_blocked;
     bool has_descriptor;
 };
 
@@ -439,6 +450,14 @@ enum W218xPowerMode {
     W218X_POWER_NORMAL,
     W218X_POWER_TURBO,
     W218X_POWER_SUSPEND,
+};
+
+/* A block whose next event comes with @timer; its event_ns is kept here during Suspend. */
+struct W218xHeldWork {
+    QEMUTimer *timer;
+    int64_t *start_ns;
+    int64_t event_ns;
+    bool is_held;
 };
 
 /*
@@ -456,6 +475,7 @@ struct W218xPower {
     int64_t activity_ns;
     int64_t sleep_ns;
     int64_t slept_ns;
+    W218xHeldWork held_works[W218X_HELD_WORKS];
 };
 
 /* A blocked transfer waits for a free bus, a stuck one ends only with the time limit or a reset. */
@@ -498,6 +518,9 @@ struct W218xSd {
     QEMUTimer card_timer;
     QEMUTimer dat3_timer;
     uint32_t command_errors;
+    /* The SD clock that the command timer counts, and the clocks left when it last changed. */
+    uint32_t clock_hz;
+    uint32_t clocks_left;
     bool is_busy;
     bool has_card;
     bool has_dat3_card;
@@ -529,6 +552,11 @@ struct W218xAudioRx {
     uint32_t busy;
     uint32_t done;
     uint32_t read_index;
+    bool has_buffer_time;
+    uint64_t buffer_time;
+    bool has_lost_burst;
+    uint32_t held;
+    uint32_t held_words[W218X_AUDIO_FIFO_WORDS];
     uint32_t entries[W218X_AUDIO_QUEUE_ENTRIES];
     uint32_t times[W218X_AUDIO_QUEUE_ENTRIES];
 };
@@ -593,6 +621,7 @@ struct W218xAudioLines {
     uint32_t host_frames_start;
     uint32_t host_frames_count;
     uint64_t host_shift_frame;
+    uint64_t host_edge_frame;
     uint64_t receiver_shift_frame;
     uint32_t slot;
     uint32_t ssi_frame;
@@ -642,6 +671,7 @@ struct W218xRtdmaTransfer {
     uint32_t plane;
     uint32_t line;
     uint32_t column;
+    uint32_t padding;
     bool is_done;
     bool is_discarded;
     bool has_lost_data;
@@ -675,6 +705,9 @@ struct W218xVip {
     uint8_t last_luma[4];
     uint32_t fifo[W218X_VIP_FIFO_DWORDS];
     uint32_t buffer;
+    uint32_t pointers[W218X_RTDMA_BUFFERS][W218X_RTDMA_PLANES];
+    bool has_held_frame;
+    uint32_t held_buffer;
     bool is_buffer_open;
     uint32_t written_bytes;
     W218xRtdmaTransfer transfer;
@@ -724,6 +757,26 @@ struct W218xZoomInput {
     uint32_t control;
     uint32_t pixels;
     uint32_t end_line;
+};
+
+/*
+ * The levels of the block that the host writes, and the decoded blocks by their number. The 2D engine takes a block
+ * when its clocks are over; the lines of a taken block are still needed for the rest of its macroblock.
+ */
+struct W218xIdct {
+    uint32_t control;
+    uint32_t runs;
+    uint8_t runs_left;
+    uint32_t position;
+    int16_t levels[W218X_IDCT_COEFFICIENTS];
+    int32_t blocks[W218X_IDCT_BLOCKS][W218X_IDCT_COEFFICIENTS];
+    uint8_t block_clocks[W218X_IDCT_BLOCKS];
+    uint32_t received_blocks;
+    uint32_t finished_blocks;
+    uint32_t taken_blocks;
+    uint32_t count;
+    int64_t count_start_ns;
+    uint32_t count_clock_hz;
 };
 
 /* The JPEG encoder: its quantizer tables, the bits of the next byte and the bytes of the next burst. */
@@ -780,11 +833,16 @@ struct W218xImagePath {
     uint32_t held_buffer;
 };
 
-/* A layer in a YUV format has Y in red, U in green and V in blue until its conversion. */
+/*
+ * A layer in a YUV format has Y in red, U in green and V in blue until its conversion.
+ * low_bits are the bits of a channel that the pixel format does not have. The chip sets them for the gamma correction,
+ * the blending and the modulation of the panel port.
+ */
 struct W218xColor {
     uint8_t red;
     uint8_t green;
     uint8_t blue;
+    uint8_t low_bits;
 };
 
 static inline uint8_t w218x_expand_channel_5_to_6(uint8_t value) {
@@ -818,6 +876,7 @@ struct W218xSurface {
 };
 
 struct W218xGraphic {
+    bool is_enabled;
     W218xWindow window;
     W218xSurface surface;
     bool loses_first_line;
@@ -845,6 +904,7 @@ struct W218xOverlayFrame {
     uint32_t line_step;
     uint32_t source_pixels;
     uint32_t source_lines;
+    uint32_t stream_pixels;
     uint32_t graphic_key;
     uint32_t video_key;
     uint32_t blend;
@@ -891,6 +951,7 @@ struct W218xState {
     W218xFlash flash;
     W218xImagePath image_path;
     W218xJpeg jpeg;
+    W218xIdct idct;
     W218xI2c i2c;
     W218xAudio audio;
     W218xSd sd;
@@ -929,7 +990,6 @@ struct W218xState {
     /* A silent chip answers no memory and register access; its configuration space still works. */
     bool is_silent;
     bool is_silent_until_resetb;
-    bool is_read_hung;
     bool has_cp_reset;
     bool has_host_reset;
     uint32_t held_resets;
@@ -939,11 +999,15 @@ struct W218xState {
     uint32_t mm[W218X_MM_COUNT];
     uint32_t active_cif_cntl;
     unsigned long *mm_known;
+    bool is_counting_accesses;
     uint32_t clock_test_count;
     int64_t clock_test_done_ns;
     int64_t reference_base_ns;
     uint64_t reference_base_ticks;
     uint64_t timer_base_tick;
+    uint32_t timer_stopped_phase;
+    bool is_pll2_running;
+    int64_t pll2_start_ns;
     bool sdram_started;
     bool sdram_is_32bit;
     bool sdram_is_cfg24;
@@ -951,6 +1015,9 @@ struct W218xState {
 
     /* The address space of the chip, which the media DSPs access directly */
     MemoryRegion memory;
+    MemoryRegion memory_map_region;
+    MemoryRegion sram_blocks[W218X_SRAM_BLOCKS];
+    MemoryRegion sdram_linear;
     MemoryRegion sram_region;
     MemoryRegion sdram_region;
     uint8_t *sram;
@@ -963,6 +1030,7 @@ struct W218xState {
 };
 
 uint32_t w218x_mm_read(W218xState *s, uint32_t offset);
+bool w218x_is_blocking_write(uint32_t offset, uint32_t value, bool is_host);
 void w218x_mm_write(W218xState *s, uint32_t offset, uint32_t value, bool is_complete);
 void w218x_irq_update(W218xState *s);
 
@@ -971,6 +1039,9 @@ void w218x_memory_update(W218xState *s);
 uint8_t *w218x_get_memory(W218xState *s, uint32_t address, uint32_t size);
 /* Measured on a W2182: reads outside of the memories give the start of the SRAM. */
 const uint8_t *w218x_get_unmapped_memory(W218xState *s, uint32_t address);
+/* The counters of the host accesses in the windows of MMREG_1D4 to MMREG_1EC. */
+void w218x_memory_update_counter(W218xState *s, uint32_t offset);
+void w218x_memory_count_access(W218xState *s, uint32_t address, bool is_write);
 /* Must follow every write through a pointer of w218x_get_memory(): the media DSPs execute code from this memory. */
 void w218x_memory_written(W218xState *s, const uint8_t *memory, uint32_t size);
 void w218x_memory_clear(W218xState *s);
@@ -979,6 +1050,7 @@ bool w218x_memory_realize(W218xState *s, Error **errp);
 void w218x_memory_init(W218xState *s);
 
 bool w218x_command_fifo_is_full(W218xState *s);
+bool w218x_command_fifo_holds_host(W218xState *s);
 void w218x_command_fifo_write(W218xState *s, uint32_t offset, uint32_t value);
 void w218x_command_fifo_write_host(W218xState *s, uint32_t offset, uint32_t value, bool is_complete);
 void w218x_command_fifo_wait(W218xState *s, uint32_t conditions);
@@ -1021,10 +1093,11 @@ void w218x_cp_write_ram(W218xState *s, uint32_t value);
 void w218x_cp_run(W218xState *s, uint32_t clocks);
 void w218x_cp_reset(W218xState *s);
 
+bool w218x_dma_holds_host(W218xState *s);
 void w218x_dma_run(W218xState *s, uint32_t clocks);
 void w218x_dma_queue_table(W218xState *s, uint32_t address);
 void w218x_dma_write_status(W218xState *s, uint32_t value);
-uint32_t w218x_dma_read_status(W218xState *s);
+uint32_t w218x_dma_read(W218xState *s, uint32_t offset);
 /* The busy flags in CP_STAT and MC_STATUS. */
 uint32_t w218x_dma_get_busy_units(W218xState *s);
 uint32_t w218x_dma_get_busy_memory(W218xState *s);
@@ -1040,7 +1113,8 @@ enum W218xPowerMode w218x_power_get_reported_mode(W218xState *s);
 void w218x_power_reset(W218xState *s);
 void w218x_power_init(W218xState *s);
 
-/* The guest time without the time in Suspend. */
+/* The time of the chip, which stands still in Suspend. */
+int64_t w218x_clock_virtual_to_chip_ns(W218xState *s, int64_t virtual_ns);
 int64_t w218x_clock_get_ns(W218xState *s);
 /* The time of the running register access; a media DSP executes behind the virtual clock. */
 int64_t w218x_clock_get_access_ns(W218xState *s);
@@ -1055,6 +1129,7 @@ uint32_t w218x_clock_get_panel_port_hz(W218xState *s);
 /* 0 while the source of the pixel clock is stopped. */
 uint32_t w218x_clock_get_pixel_hz(W218xState *s);
 void w218x_clock_update_camera(W218xState *s);
+void w218x_clock_handle_pll2_write(W218xState *s);
 void w218x_clock_test_write(W218xState *s, uint32_t value);
 uint32_t w218x_clock_test_read(W218xState *s);
 uint32_t w218x_clock_test_read_status(W218xState *s);
@@ -1096,6 +1171,7 @@ void w218x_lcd_format_start(W218xLcdFormat *format);
 /* Turns the colours of the active line @line into words of the 18 port lines; @control is LCD_FORMAT. */
 void w218x_lcd_format_encode_line(
     uint32_t control,
+    uint32_t line_order,
     W218xLcdFormat *format,
     uint32_t line,
     const W218xColor *colors,
@@ -1116,7 +1192,8 @@ bool w218x_tft_cli_sample_bus(W218xState *s, W218xBusSample *sample);
 /* False for a code that shows the queue instead of reading the memory. */
 bool w218x_surface_has_format(const W218xSurface *surface);
 bool w218x_surface_is_yuv(const W218xSurface *surface);
-bool w218x_surface_is_rgb(const W218xSurface *surface);
+bool w218x_surface_is_scaled_from_half_words(const W218xSurface *surface);
+uint32_t w218x_surface_get_line_pixels(const W218xSurface *surface);
 /* The bytes of the first plane that @pixels take, in whole words. */
 uint32_t w218x_surface_get_line_bytes(const W218xSurface *surface, uint32_t pixels);
 /* Reads the first @count pixels of a layer line; @raw_pixels can be NULL. */
@@ -1133,6 +1210,7 @@ void w218x_surface_fill_queue(W218xState *s, const W218xSurface *surface, uint8_
 
 /* Applies the requested latches and takes the registers that the frame shows. */
 void w218x_layers_begin_frame(W218xState *s);
+void w218x_layers_handle_write(W218xState *s, uint32_t offset);
 /* Draws the pixels from 0 to @count of the CRTC line @line. */
 void w218x_layers_draw_line(W218xState *s, int line, W218xColor *colors, int count);
 /* The register of a layer in the current frame. */
@@ -1141,15 +1219,17 @@ W218xWindow w218x_layers_get_window(W218xState *s, uint32_t horizontal_offset, u
 void w218x_layers_reset(W218xState *s);
 W218xColor w218x_color_from_register(uint32_t value);
 
-void w218x_gamma_begin_frame(W218xState *s);
-void w218x_gamma_correct(W218xState *s, W218xColor *colors, uint32_t count, bool is_rgb);
+void w218x_gamma_update(W218xState *s);
+void w218x_gamma_correct(W218xState *s, W218xColor *colors, uint32_t count);
 
 void w218x_cursor_begin_frame(W218xState *s);
+void w218x_cursor_update_colors(W218xState *s);
 void w218x_cursor_draw(W218xState *s, int line, W218xColor *colors, int count);
 
 /* After a change of the image counts. */
 void w218x_overlay_update_buffer(W218xState *s);
 void w218x_overlay_begin_frame(W218xState *s);
+void w218x_overlay_update_frame(W218xState *s);
 /* Combines the overlay with the graphics in @colors; @keys are the pixels of the graphics before their conversion. */
 void w218x_overlay_draw(W218xState *s, int line, W218xColor *colors, const uint16_t *keys, int count);
 void w218x_overlay_end_frame(W218xState *s);
@@ -1170,6 +1250,9 @@ W218xRtdmaConfig w218x_rtdma_read_config(W218xState *s, enum W218xRtdmaChannel c
 /* Moves @buffer to the first free one from there on; false, with @buffer unchanged, if the frame is dropped. */
 bool w218x_rtdma_find_capture_buffer(W218xState *s, uint32_t *buffer);
 void w218x_rtdma_release_buffers(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffers);
+bool w218x_rtdma_has_free_buffer(W218xState *s, enum W218xRtdmaChannel channel, uint32_t buffer);
+void w218x_rtdma_mark_unread(W218xState *s, uint32_t buffer);
+void w218x_rtdma_mark_read(W218xState *s, uint32_t buffer);
 /* A new channel configuration releases every buffer and applies its BUSY_INIT to the first filled one. */
 void w218x_rtdma_release_all(W218xState *s, enum W218xRtdmaChannel channel);
 /* Removes the oldest finished buffer of the write channel. */
@@ -1183,6 +1266,7 @@ void w218x_rtdma_transfer_start(
     enum W218xRtdmaChannel channel,
     const W218xRtdmaConfig *config
 );
+void w218x_rtdma_transfer_finish(W218xState *s, W218xRtdmaTransfer *transfer);
 /* Return the bytes moved, less than @size when the planes end. */
 uint32_t w218x_rtdma_transfer_write(W218xState *s, W218xRtdmaTransfer *transfer, const uint8_t *data, uint32_t size);
 uint32_t w218x_rtdma_transfer_read(W218xState *s, W218xRtdmaTransfer *transfer, uint8_t *data, uint32_t size);
@@ -1199,12 +1283,16 @@ void w218x_rtdma_transfer_read_line(
 void w218x_rtdma_transfer_advance_block(W218xRtdmaTransfer *transfer);
 
 void w218x_vip_write_capture_control(W218xState *s, uint32_t value);
+/* A frame that lost its input goes on when the input returns. */
+void w218x_vip_handle_port_write(W218xState *s);
+void w218x_vip_write_table_control(W218xState *s, uint32_t value);
+uint32_t w218x_vip_read_table(W218xState *s);
 void w218x_vip_reset(W218xState *s);
 void w218x_vip_init(W218xState *s);
 
 void w218x_flash_write_start(W218xState *s, uint32_t value);
 void w218x_flash_update(W218xState *s);
-void w218x_flash_handle_frame(W218xState *s);
+void w218x_flash_handle_frame(W218xState *s, bool is_capturing);
 void w218x_flash_handle_input(W218xState *s, bool level);
 /* Puts the flash outputs over the @levels that @group drives. */
 uint32_t w218x_flash_override_levels(W218xState *s, enum W218xGpioGroup group, uint32_t levels);
@@ -1239,6 +1327,20 @@ bool w218x_jpeg_finish_image(W218xState *s);
 void w218x_jpeg_reset_stream(W218xState *s);
 void w218x_jpeg_reset(W218xState *s);
 
+void w218x_idct_write_runs(W218xState *s, uint32_t value);
+void w218x_idct_write_levels(W218xState *s, uint32_t value);
+void w218x_idct_write_control(W218xState *s, uint32_t value);
+void w218x_idct_write_counter(W218xState *s, uint32_t value);
+uint32_t w218x_idct_read_counter(W218xState *s);
+void w218x_idct_update_clock(W218xState *s);
+bool w218x_idct_has_block(W218xState *s);
+bool w218x_idct_is_busy(W218xState *s);
+int w218x_idct_get_pixel(W218xState *s, int x, int y);
+int w218x_idct_get_intra_bias(W218xState *s);
+void w218x_idct_take_block(W218xState *s);
+void w218x_idct_run(W218xState *s, uint32_t clocks);
+void w218x_idct_reset(W218xState *s);
+
 void w218x_cli_trigger(W218xState *s);
 /* An RTDMA image is complete in @buffer. */
 void w218x_cli_handle_image(W218xState *s, uint32_t buffer);
@@ -1270,6 +1372,7 @@ uint32_t w218x_sd_read_status(W218xState *s);
 void w218x_sd_write_status(W218xState *s, uint32_t value);
 /* Applies the pulls of the pins. */
 void w218x_sd_update_pins(W218xState *s);
+void w218x_sd_update_clock(W218xState *s);
 /* Sets SD_INT while the core has an unmasked event. */
 void w218x_sd_update_interrupt(W218xState *s);
 void w218x_sd_reset_core(W218xState *s);
@@ -1292,7 +1395,7 @@ void w218x_audio_receive(
     uint64_t frame_time,
     uint32_t slot_bits
 );
-void w218x_audio_receive_ssi(W218xState *s, uint32_t word, uint64_t time);
+void w218x_audio_receive_ssi(W218xState *s, uint32_t word, uint64_t time, uint64_t word_time);
 /* Makes @count frames that start at @time; an idle transmitter sends zeros. */
 void w218x_audio_transmit(
     W218xState *s,
@@ -1348,7 +1451,7 @@ void w218x_audio_route_send(
 );
 uint32_t w218x_audio_route_get_ssi_frame_bits(W218xState *s);
 /* Sends the @word of the SSI frame that ended at @time on the clock of the transmitter. */
-void w218x_audio_route_send_ssi(W218xState *s, uint32_t word, uint64_t time);
+void w218x_audio_route_send_ssi(W218xState *s, uint32_t word, uint64_t time, uint64_t frame_time);
 void w218x_audio_route_reset(W218xState *s);
 void w218x_audio_route_init(W218xState *s);
 void w218x_audio_route_class_init(ObjectClass *klass);

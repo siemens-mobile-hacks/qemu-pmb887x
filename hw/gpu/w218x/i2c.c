@@ -7,8 +7,9 @@
 
 #define STATUS_BITS (W218X_I2C_CNTL_0_I2C_DONE | W218X_I2C_CNTL_0_I2C_NACK | W218X_I2C_CNTL_0_I2C_HALT)
 #define COMMAND_BITS (W218X_I2C_CNTL_0_I2C_SOFT_RST | STATUS_BITS)
-/* Measured on a W2182: a larger count reads as many bytes as this one. */
+/* Measured on a W2182: a larger count moves as many bytes as this one, and the largest one ends without a status. */
 #define DATA_COUNT_MAX 15
+#define DATA_COUNT_WITHOUT_STATUS 31
 /* Measured on a W2182: bit 2 of I2C_ADDR_COUNT changes nothing. */
 #define ADDRESS_COUNT_MASK 3
 
@@ -33,8 +34,12 @@ static uint32_t i2c_get_address_bytes(W218xState *s) {
     return (counts >> W218X_I2C_CNTL_1_I2C_ADDR_COUNT_SHIFT) & ADDRESS_COUNT_MASK;
 }
 
+static uint32_t i2c_get_data_count(W218xState *s) {
+    return s->mm[W218X_I2C_CNTL_1 / 4] & W218X_I2C_CNTL_1_I2C_DATA_COUNT;
+}
+
 static uint32_t i2c_get_data_bytes(W218xState *s) {
-    return MIN(s->mm[W218X_I2C_CNTL_1 / 4] & W218X_I2C_CNTL_1_I2C_DATA_COUNT, DATA_COUNT_MAX);
+    return MIN(i2c_get_data_count(s), DATA_COUNT_MAX);
 }
 
 static uint32_t i2c_get_prescale_low(W218xState *s) {
@@ -94,11 +99,25 @@ static bool i2c_is_bus_free(W218xState *s) {
     return s->i2c.scl_level && s->i2c.sda_level;
 }
 
-static bool i2c_can_transfer(W218xState *s) {
-    if (i2c_get_prescale_low(s) < PRESCALE_HALF_MIN || i2c_get_prescale_high(s) < PRESCALE_HALF_MIN)
-        return false;
-    /* Measured on a W2182: without data bytes the transfer never ends. */
-    return i2c_get_data_bytes(s) != 0;
+static void i2c_finish(W218xState *s) {
+    W218xI2c *i2c = &s->i2c;
+    uint32_t *control = &s->mm[W218X_I2C_CNTL_0 / 4];
+    uint32_t status = i2c->result;
+
+    if ((*control & W218X_I2C_CNTL_0_I2C_STOP) || i2c->result != W218X_I2C_CNTL_0_I2C_DONE)
+        i2c_end_transfer(i2c->bus);
+    if (i2c_get_data_count(s) == DATA_COUNT_WITHOUT_STATUS)
+        status &= ~W218X_I2C_CNTL_0_I2C_DONE;
+    i2c->state = W218X_I2C_IDLE;
+    i2c->write_index = 0;
+    i2c->read_index = 0;
+    *control = (*control & ~W218X_I2C_CNTL_0_I2C_GO) | status;
+    i2c->result = 0;
+    /* Measured on a W2182: a disabled I2C_DATA interrupt does not reach the status. */
+    if (s->mm[W218X_GEN_INT_CNTL / 4] & W218X_GEN_INT_CNTL_I2C_DATA_INT_EN) {
+        s->mm[W218X_GEN_INT_STATUS / 4] |= W218X_GEN_INT_STATUS_I2C_DATA_STAT;
+        w218x_irq_update(s);
+    }
 }
 
 static void i2c_start(W218xState *s) {
@@ -107,8 +126,13 @@ static void i2c_start(W218xState *s) {
     timer_del(&s->i2c.timer);
     s->i2c.bytes_done = 0;
     s->i2c.is_aborted = false;
-    if (!i2c_can_transfer(s)) {
+    if (i2c_get_prescale_low(s) < PRESCALE_HALF_MIN || i2c_get_prescale_high(s) < PRESCALE_HALF_MIN) {
         s->i2c.state = W218X_I2C_STUCK;
+        return;
+    }
+    /* Measured on a W2182: a transfer without data bytes ends at once without a status. */
+    if (!i2c_get_data_count(s)) {
+        i2c_finish(s);
         return;
     }
     s->i2c.state = W218X_I2C_RUNNING;
@@ -142,24 +166,6 @@ static void i2c_schedule_end(W218xState *s, uint32_t result) {
 
     s->i2c.result = result;
     i2c_schedule(s, END_PHASES + (has_stop ? STOP_PHASES : 0));
-}
-
-static void i2c_finish(W218xState *s) {
-    W218xI2c *i2c = &s->i2c;
-    uint32_t *control = &s->mm[W218X_I2C_CNTL_0 / 4];
-
-    if ((*control & W218X_I2C_CNTL_0_I2C_STOP) || i2c->result != W218X_I2C_CNTL_0_I2C_DONE)
-        i2c_end_transfer(i2c->bus);
-    i2c->state = W218X_I2C_IDLE;
-    i2c->write_index = 0;
-    i2c->read_index = 0;
-    *control = (*control & ~W218X_I2C_CNTL_0_I2C_GO) | i2c->result;
-    i2c->result = 0;
-    /* Measured on a W2182: a disabled I2C_DATA interrupt does not reach the status. */
-    if (s->mm[W218X_GEN_INT_CNTL / 4] & W218X_GEN_INT_CNTL_I2C_DATA_INT_EN) {
-        s->mm[W218X_GEN_INT_STATUS / 4] |= W218X_GEN_INT_STATUS_I2C_DATA_STAT;
-        w218x_irq_update(s);
-    }
 }
 
 static bool i2c_send_byte(W218xState *s, uint8_t value) {
@@ -230,6 +236,9 @@ void w218x_i2c_write_control(W218xState *s, uint32_t value) {
         value &= ~W218X_I2C_CNTL_0_I2C_GO;
         s->i2c.is_aborted = true;
     }
+    /* Measured on a W2182: an old status stops the next transfer. */
+    if (status & (W218X_I2C_CNTL_0_I2C_DONE | W218X_I2C_CNTL_0_I2C_NACK))
+        value &= ~W218X_I2C_CNTL_0_I2C_GO;
     *control = (value & ~COMMAND_BITS) | status;
     /* Measured on a W2182: the chip goes silent. */
     if ((value & W218X_I2C_CNTL_0_I2C_GO) && (s->held_resets & W218X_RBBM_SOFT_RESET_SOFT_RESET_I2C)) {
