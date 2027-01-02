@@ -1358,6 +1358,10 @@ void w218x_lcd_pads_update(W218xState *s);
 uint32_t w218x_lcd_pads_read(W218xState *s);
 void w218x_lcd_pads_send(W218xState *s, bool is_command, const uint32_t *bytes, size_t count);
 bool w218x_lcd_is_bypassed(W218xState *s);
+#ifdef CONFIG_TCG_WASM64
+/* WASM PORT FAST PATH (removable): D9 */
+void w218x_lcd_bypass_transfer_bytes(SSITarget *target, const uint8_t *tx, size_t count);
+#endif
 uint32_t w218x_lcd_bypass_transfer(SSITarget *target, uint32_t data);
 void w218x_lcd_bypass_transfer_block(SSITarget *target, const uint32_t *tx, uint32_t *rx, size_t count);
 

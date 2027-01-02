@@ -57,8 +57,16 @@ static uint32_t ssi_target_endpoint_transfer(SSIPeripheral *dev, uint32_t data) 
 }
 
 static void ssi_target_endpoint_transfer_block(SSIPeripheral *dev, const uint32_t *tx, uint32_t *rx, size_t count) {
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): D9. Use the same class cached
+     * when the port was attached as the single-word and byte paths. */
+    SSITargetEndpoint *endpoint = (SSITargetEndpoint *)dev;
+    SSITarget *target = endpoint->target;
+    SSITargetClass *tc = endpoint->klass;
+#else
     SSITarget *target = SSI_TARGET_ENDPOINT(dev)->target;
     SSITargetClass *tc = SSI_TARGET_GET_CLASS(target);
+#endif
 
     if (tc->transfer_block) {
         tc->transfer_block(target, tx, rx, count);
