@@ -2167,8 +2167,19 @@ static void teak_emit_product_shift(TCGv_i64 result, TCGv_i64 product, uint8_t s
 static TCGv_i64 teak_emit_shifted_product(void) {
     TCGv_i32 extension = tcg_temp_new_i32();
     TCGv_i64 product = tcg_temp_new_i64();
-    TCGv_i64 extension64 = tcg_temp_new_i64();
     TCGv_i64 result = tcg_temp_new_i64();
+#ifdef CONFIG_TCG_WASM64
+    /* WASM PORT FAST PATH (removable): use the producer's i32 type so
+     * the forwarder can reuse the last multiply. The extension bit
+     * fills every bit above the low word, including the sign. */
+    TCGv_i32 low = tcg_temp_new_i32();
+
+    tcg_gen_ld_i32(low, tcg_env, offsetof(TeakState, p[0]));
+    tcg_gen_ld8u_i32(extension, tcg_env, offsetof(TeakState, product_extension[0]));
+    tcg_gen_neg_i32(extension, extension);
+    tcg_gen_concat_i32_i64(product, low, extension);
+#else
+    TCGv_i64 extension64 = tcg_temp_new_i64();
 
     tcg_gen_ld32u_i64(product, tcg_env, offsetof(TeakState, p[0]));
     tcg_gen_ld8u_i32(extension, tcg_env, offsetof(TeakState, product_extension[0]));
@@ -2177,6 +2188,7 @@ static TCGv_i64 teak_emit_shifted_product(void) {
     tcg_gen_or_i64(product, product, extension64);
     tcg_gen_shli_i64(product, product, TEAK_ACCUMULATOR_HOST_SHIFT);
     tcg_gen_sari_i64(product, product, TEAK_ACCUMULATOR_HOST_SHIFT);
+#endif
     if (teak_block_mode.specialized) {
         teak_emit_product_shift(result, product, teak_block_mode.product_shift);
         return result;

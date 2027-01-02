@@ -80,6 +80,16 @@ void teak_update_modulo_steps(TeakState *state) {
         int16_t step = sextract32(i < 4 ? state->stepi : state->stepj, 0, 7);
         bool enabled = (state->modulo_enable & BIT(i)) != 0;
 
+#ifdef CONFIG_TCG_WASM64
+        /* WASM PORT FAST PATH (removable): disabled steps have no
+         * dependence on the step or modulo registers. A disabled
+         * increment alone has both the full mask and no boundary. */
+        const TeakModuloStep *inc = &state->modulo_steps[i][TEAK_STEP_INCREASE - 1];
+        if (!enabled && inc->mask == UINT16_MAX &&
+            inc->boundary == UINT16_MAX + 1U) {
+            continue;
+        }
+#endif
         state->modulo_steps[i][TEAK_STEP_INCREASE - 1] = teak_modulo_step(modulo, 1, enabled);
         state->modulo_steps[i][TEAK_STEP_DECREASE - 1] = teak_modulo_step(modulo, -1, enabled);
         state->modulo_steps[i][TEAK_STEP_PLUS_STEP - 1] = teak_modulo_step(modulo, step, enabled);
