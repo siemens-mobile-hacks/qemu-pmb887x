@@ -228,6 +228,8 @@ static void gsm_peer_write_session(void *opaque) {
         gsm_peer_free_session(session);
     } else {
         qemu_set_fd_handler(session->fd, gsm_peer_read_session, NULL, session);
+        if (session->ops && session->ops->writable)
+            session->ops->writable(session->opaque);
     }
 }
 

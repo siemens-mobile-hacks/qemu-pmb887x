@@ -20,6 +20,7 @@ typedef enum GSMPeerService GSMPeerService;
 enum GSMPeerService {
     GSM_PEER_SMS = 1,
     GSM_PEER_CALL = 2,
+    GSM_PEER_MMS = 3,
 };
 
 /**
@@ -35,10 +36,12 @@ struct GSMPeerOps {
 
 /**
  * GSMPeerSessionOps: the events of a session, never raised from inside a call of this API.
+ * @writable: all messages so far went out; optional, for data that does not fit the queue.
  * @closed: the peer is gone, or no cell has the number; the session is no longer valid.
  */
 struct GSMPeerSessionOps {
     void (*received)(void *opaque, uint8_t type, const uint8_t *data, size_t length);
+    void (*writable)(void *opaque);
     void (*closed)(void *opaque);
 };
 

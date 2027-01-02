@@ -1305,6 +1305,10 @@
 #     directions, 1 for CS-1 to 4 for CS-4 (3GPP TS 45.003 5.1)
 #     (default: 4)
 #
+# @provisioning: whether a new subscriber gets the settings for
+#     Internet and MMS in a short message (OMA Client Provisioning
+#     1.1) (default: false)
+#
 # @cipher: authentication and ciphering; packet data uses the
 #     strongest of GEA3, GEA2 and GEA1 the mobile has (default: off)
 #
@@ -1326,6 +1330,7 @@
             '*access-reject-count': 'uint8',
             '*ccch-timeslots': 'uint8',
             '*coding-scheme': 'uint8',
+            '*provisioning': 'bool',
             '*cipher': 'GsmBtsCipher',
             '*ki': 'str' } }
 

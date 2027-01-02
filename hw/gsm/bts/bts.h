@@ -43,6 +43,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(GSMBts, GSM_BTS)
 #define GSM_BTS_SGSN_RELEASE_99 1
 /* 45.003 5.1: CS-1 to CS-4. */
 #define GSM_BTS_CODING_SCHEMES 4
+/* The longest message that the MMS center takes. */
+#define GSM_BTS_MMS_MAX (1024 * 1024)
 /* 29.002 17.7.4: Password. */
 #define GSM_BTS_PASSWORD_DIGITS 4
 /* A Facility element with NotifySS, a code and a status or notification. */
@@ -99,6 +101,9 @@ typedef struct GSMBtsSpeech GSMBtsSpeech;
 typedef struct GSMBtsTch GSMBtsTch;
 typedef void GSMBtsSmsDone(void *opaque, GSMBtsSmsResult result);
 typedef struct GSMBtsGprs GSMBtsGprs;
+typedef struct GSMBtsNat GSMBtsNat;
+typedef struct GSMBtsHttp GSMBtsHttp;
+typedef struct GSMBtsMmsc GSMBtsMmsc;
 
 struct QEMU_PACKED GSMSystemInformationHeader {
     uint8_t l2_pseudo_length;
@@ -475,6 +480,7 @@ struct GSMBts {
     uint8_t access_reject_count;
     uint8_t ccch_timeslots;
     uint8_t coding_scheme;
+    bool sends_provisioning;
     GsmBtsCipher cipher;
     char *ki_text;
     uint8_t ki[GSM_TEST_ALGORITHM_KI_SIZE];
@@ -503,6 +509,11 @@ struct GSMBts {
     QEMUTimer *smsc_timer;
 
     GSMBtsGprs *gprs;
+    GSMBtsNat *nat;
+    GSMBtsHttp *http;
+    GSMBtsMmsc *mmsc;
+    uint8_t push_id;
+    uint8_t datagram_reference;
 };
 
 /* bts.c */
@@ -705,6 +716,14 @@ GSMRpCause gsm_bts_smsc_submit(
 void gsm_bts_smsc_retry(GSMBts *bts);
 void gsm_bts_smsc_alert(GSMBts *bts);
 void gsm_bts_smsc_handle_session(GSMBts *bts, GSMPeerSession *session);
+/* WAP-259 6.3: sends a WDP datagram to the mobile of this cell; false when the service centre is full. */
+bool gsm_bts_smsc_send_datagram(
+    GSMBts *bts,
+    uint16_t destination_port,
+    uint16_t source_port,
+    const uint8_t *data,
+    size_t length
+);
 
 /* cc.c */
 void gsm_bts_cc_init(GSMBts *bts);
@@ -731,3 +750,35 @@ bool gsm_bts_gprs_handle_rach(GSMBts *bts, uint8_t ra, uint32_t frame_number);
 void gsm_bts_gprs_downlink_burst(GSMBts *bts, uint32_t frame_number, GSMBurst *burst);
 void gsm_bts_gprs_uplink_burst(GSMBts *bts, uint32_t frame_number, const GSMUplinkBurst *burst);
 void gsm_bts_gprs_handle_ethernet(GSMBts *bts, const uint8_t *frame, size_t size);
+void gsm_bts_gprs_send_ip(GSMBts *bts, const uint8_t *packet, size_t length);
+
+/* nat.c */
+void gsm_bts_nat_init(GSMBts *bts);
+void gsm_bts_nat_cleanup(GSMBts *bts);
+/* Both change the packet in place; the uplink one returns true when the cell has answered it. */
+bool gsm_bts_nat_handle_uplink(GSMBts *bts, uint8_t *data, size_t length);
+void gsm_bts_nat_handle_downlink(GSMBts *bts, uint8_t *data, size_t length);
+bool gsm_bts_nat_is_mmsc(const char *host);
+
+/* http.c */
+bool gsm_bts_http_init(GSMBts *bts, Error **errp);
+void gsm_bts_http_cleanup(GSMBts *bts);
+uint16_t gsm_bts_http_get_port(const GSMBts *bts);
+
+/* mmsc.c */
+void gsm_bts_mmsc_init(GSMBts *bts);
+void gsm_bts_mmsc_cleanup(GSMBts *bts);
+void gsm_bts_mmsc_handle_pdu(GSMBts *bts, const uint8_t *data, size_t length, GByteArray *answer);
+void gsm_bts_mmsc_retrieve(GSMBts *bts, const char *path, GByteArray *answer);
+void gsm_bts_mmsc_retry(GSMBts *bts);
+void gsm_bts_mmsc_handle_session(GSMBts *bts, GSMPeerSession *session);
+
+/* wsp.c */
+/* WAP-230 8.4.1.2: the first octet tells where a value ends; returns 0 when it does not end. */
+size_t gsm_bts_wsp_get_value_length(const uint8_t *data, size_t length);
+/* Skips the Value-length in front of a value. */
+const uint8_t *gsm_bts_wsp_get_contents(const uint8_t *value, size_t *length);
+
+/* push.c */
+bool gsm_bts_push_send_mms(GSMBts *bts, const uint8_t *pdu, size_t length);
+void gsm_bts_push_send_provisioning(GSMBts *bts);

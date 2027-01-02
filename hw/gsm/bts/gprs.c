@@ -950,16 +950,19 @@ static void sndcp_handle_unitdata(GSMBts *bts, const uint8_t *pdu, size_t length
     if (more)
         return;
 
-    sndcp_deliver(bts, gprs->sndcp_buffer, gprs->sndcp_length);
+    if (!gsm_bts_nat_handle_uplink(bts, gprs->sndcp_buffer, gprs->sndcp_length))
+        sndcp_deliver(bts, gprs->sndcp_buffer, gprs->sndcp_length);
     gprs->sndcp_length = 0;
 }
 
-static void sndcp_send(GSMBts *bts, const uint8_t *packet, size_t length) {
+void gsm_bts_gprs_send_ip(GSMBts *bts, const uint8_t *packet, size_t length) {
     GSMBtsGprs *gprs = bts->gprs;
     uint16_t npdu = gprs->npdu;
     uint8_t segment = 0;
     size_t offset = 0;
 
+    if (!gprs->pdp_active)
+        return;
     gprs->npdu = (npdu + 1) & SNDCP_NPDU_MASK;
     while (offset < length) {
         uint8_t pdu[LLC_N201_U];
@@ -1108,19 +1111,19 @@ static void gsm_bts_handle_arp(GSMBts *bts, const struct eth_header *header, con
 
 static void gsm_bts_handle_ipv4(GSMBts *bts, const uint8_t *packet, size_t size) {
     const struct ip_header *ip = (const struct ip_header *) packet;
-    size_t ip_length;
+    uint8_t translated[ETH_MTU];
 
-    if (!bts->gprs->pdp_active)
-        return;
     if (size < sizeof(*ip))
         return;
     if (memcmp(&ip->ip_dst, GPRS_MS_ADDRESS, sizeof(GPRS_MS_ADDRESS)) != 0)
         return;
-    ip_length = lduw_be_p(&ip->ip_len);
-    if (ip_length > size)
+    size_t length = lduw_be_p(&ip->ip_len);
+    if (length > size || length > sizeof(translated))
         return;
 
-    sndcp_send(bts, packet, ip_length);
+    memcpy(translated, packet, length);
+    gsm_bts_nat_handle_downlink(bts, translated, length);
+    gsm_bts_gprs_send_ip(bts, translated, length);
 }
 
 void gsm_bts_gprs_handle_ethernet(GSMBts *bts, const uint8_t *frame, size_t size) {

@@ -211,6 +211,8 @@ static void gsm_bts_mm_handle_attached(GSMBts *bts, bool is_new) {
     if (is_new) {
         snprintf(number, sizeof(number), "%" PRIu64, g_ascii_strtoull(digits, NULL, 10));
         gsm_peer_claim(bts->peer, bts->number ? bts->number : number);
+        if (bts->sends_provisioning)
+            gsm_bts_push_send_provisioning(bts);
     }
     gsm_bts_smsc_alert(bts);
 }

@@ -95,12 +95,16 @@ static void gsm_bts_handle_peer_session(void *opaque, GSMPeerSession *session, G
         case GSM_PEER_CALL:
             gsm_bts_cc_handle_session(opaque, session);
             return;
+        case GSM_PEER_MMS:
+            gsm_bts_mmsc_handle_session(opaque, session);
+            return;
     }
     gsm_peer_close(session);
 }
 
 static void gsm_bts_handle_peer_announced(void *opaque) {
     gsm_bts_smsc_retry(opaque);
+    gsm_bts_mmsc_retry(opaque);
 }
 
 static const GSMPeerOps gsm_bts_peer_ops = {
@@ -156,11 +160,15 @@ static void gsm_bts_complete(UserCreatable *uc, Error **errp) {
     bts->peer = gsm_peer_new(bts->lan, &gsm_bts_peer_ops, bts, errp);
     if (!bts->peer)
         return;
+    if (!gsm_bts_http_init(bts, errp))
+        return;
     gsm_bts_rr_init(bts);
     gsm_bts_cc_init(bts);
     gsm_bts_services_init(bts);
     gsm_bts_ussd_init(bts);
     gsm_bts_smsc_init(bts);
+    gsm_bts_mmsc_init(bts);
+    gsm_bts_nat_init(bts);
     gsm_bts_gprs_init(bts);
 }
 
@@ -246,6 +254,14 @@ static void gsm_bts_set_pcs1900(Object *obj, bool value, Error **_errp) {
     GSM_BTS(obj)->pcs1900 = value;
 }
 
+static bool gsm_bts_get_provisioning(Object *obj, Error **_errp) {
+    return GSM_BTS(obj)->sends_provisioning;
+}
+
+static void gsm_bts_set_provisioning(Object *obj, bool value, Error **_errp) {
+    GSM_BTS(obj)->sends_provisioning = value;
+}
+
 static void gsm_bts_instance_init(Object *obj) {
     GSMBts *bts = GSM_BTS(obj);
 
@@ -268,7 +284,10 @@ static void gsm_bts_instance_finalize(Object *obj) {
 
     if (bts->peer)
         gsm_peer_free(bts->peer);
+    gsm_bts_http_cleanup(bts);
     gsm_bts_gprs_cleanup(bts);
+    gsm_bts_nat_cleanup(bts);
+    gsm_bts_mmsc_cleanup(bts);
     gsm_bts_smsc_cleanup(bts);
     gsm_bts_ussd_cleanup(bts);
     gsm_bts_cc_cleanup(bts);
@@ -303,6 +322,7 @@ static void gsm_bts_class_init(ObjectClass *klass, const void *_data) {
         gsm_bts_get_cipher, gsm_bts_set_cipher);
     object_class_property_add_str(klass, "ki", gsm_bts_get_ki, gsm_bts_set_ki);
     object_class_property_add_bool(klass, "pcs1900", gsm_bts_get_pcs1900, gsm_bts_set_pcs1900);
+    object_class_property_add_bool(klass, "provisioning", gsm_bts_get_provisioning, gsm_bts_set_provisioning);
 }
 
 static const TypeInfo gsm_bts_info = {

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "qemu/cutils.h"
 #include "hw/gsm/bts/bts.h"
 
 /* The messages of a session between cells: the RP address and the TPDU, then the result. */
@@ -28,6 +29,19 @@
 
 #define TP_USER_DATA_MAX 140
 #define TP_USER_DATA_SEPTETS_MAX 160
+
+/* 23.040 9.2.2.1 and 23.038 section 4: a message of 8 bit data that starts with a header. */
+#define TP_USER_DATA_HEADER 0x40
+#define TP_DCS_8BIT 0x04
+
+/* 23.040 9.2.3.24.1 and 9.2.3.24.4: the information elements for 8 bit concatenation and 16 bit ports. */
+#define UDH_CONCATENATION 0x00
+#define UDH_CONCATENATION_BYTES 5
+#define UDH_PORTS 0x05
+#define UDH_PORTS_BYTES 6
+#define DATAGRAM_PART_MAX (TP_USER_DATA_MAX - 1 - UDH_PORTS_BYTES - UDH_CONCATENATION_BYTES)
+#define DATAGRAM_PARTS_MAX 255
+#define DATAGRAM_ORIGINATOR "1234"
 
 /* 23.040 9.2.3.12.3. */
 #define TP_VP_EXTENSION 0x80
@@ -102,7 +116,8 @@ struct SmsSubmit {
 
 /*
  * GSMBtsStoredMessage: a message in the service centre.
- * @destination: the number of the recipient; a status report goes to the subscriber of this cell instead.
+ * @is_local: a message of the centre itself for the subscriber of this cell, whose number may still change.
+ * @destination: the number of the recipient, empty with @is_local.
  * @address, @reference, @timestamp: TP-DA, TP-MR and TP-SCTS for the status report.
  * @expiry_ms: the end of the validity period on QEMU_CLOCK_HOST.
  * @is_due: an attempt to deliver it is to be made; @is_sending while one is under way, over @session to another cell.
@@ -110,7 +125,7 @@ struct SmsSubmit {
 struct GSMBtsStoredMessage {
     GSMBts *bts;
     GSMBtsSmsAddress smsc;
-    bool is_status_report;
+    bool is_local;
     char destination[GSM_PEER_NUMBER_DIGITS_MAX + 1];
     uint8_t address[TP_ADDRESS_HEADER_BYTES + TP_ADDRESS_DIGITS_MAX / 2];
     size_t address_length;
@@ -332,7 +347,7 @@ static GSMBtsStoredMessage *smsc_create_status_report(const GSMBtsStoredMessage 
 
     report->bts = message->bts;
     report->smsc = message->smsc;
-    report->is_status_report = true;
+    report->is_local = true;
     report->is_due = true;
     report->expiry_ms = qemu_clock_get_ms(QEMU_CLOCK_HOST) + DEFAULT_VALIDITY_MS;
     gsm_bts_encode_timestamp(false, report->timestamp);
@@ -409,7 +424,7 @@ static void smsc_attempt(GSMBtsStoredMessage *message) {
 
     message->is_due = false;
     message->is_sending = true;
-    bool is_local = message->is_status_report ||
+    bool is_local = message->is_local ||
         strcmp(message->destination, gsm_peer_get_number(bts->peer)) == 0;
     if (is_local && gsm_bts_services_is_incoming_barred(bts, GSM_BTS_SERVICE_SMS)) {
         smsc_handle_result(message, GSM_BTS_SMS_BARRED);
@@ -484,7 +499,7 @@ static bool smsc_is_duplicate(const GSMBtsStoredMessage *message) {
     const GSMBtsStoredMessage *other;
 
     QTAILQ_FOREACH(other, &message->bts->sms_messages, next) {
-        if (!other->is_status_report && other->reference == message->reference &&
+        if (!other->is_local && other->reference == message->reference &&
             strcmp(other->destination, message->destination) == 0)
             return true;
     }
@@ -543,6 +558,65 @@ GSMRpCause gsm_bts_smsc_submit(
     smsc_store(g_steal_pointer(&message));
     timer_mod(bts->smsc_timer, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL));
     return GSM_RP_CAUSE_NONE;
+}
+
+static void smsc_store_datagram_part(
+    GSMBts *bts,
+    const uint8_t *header,
+    size_t header_length,
+    const uint8_t *data,
+    size_t length,
+    bool is_last
+) {
+    static const GSMBtsSmsAddress smsc = { .value = { 0x91, 0x21, 0x43 }, .length = 3 };
+    GSMBtsStoredMessage *message = g_new0(GSMBtsStoredMessage, 1);
+    uint8_t originator[TP_ADDRESS_HEADER_BYTES + TP_ADDRESS_DIGITS_MAX / 2];
+    size_t originator_length = smsc_encode_number(originator, DATAGRAM_ORIGINATOR);
+
+    message->bts = bts;
+    message->smsc = smsc;
+    message->is_local = true;
+    message->is_due = true;
+    message->expiry_ms = qemu_clock_get_ms(QEMU_CLOCK_HOST) + DEFAULT_VALIDITY_MS;
+    gsm_bts_encode_timestamp(false, message->timestamp);
+    smsc_put_octet(message, TP_USER_DATA_HEADER | (is_last ? TP_NO_MORE_MESSAGES : 0));
+    smsc_put(message, originator, originator_length);
+    smsc_put_octet(message, 0);
+    smsc_put_octet(message, TP_DCS_8BIT);
+    smsc_put(message, message->timestamp, sizeof(message->timestamp));
+    smsc_put_octet(message, 1 + header_length + length);
+    smsc_put_octet(message, header_length);
+    smsc_put(message, header, header_length);
+    smsc_put(message, data, length);
+    smsc_store(message);
+}
+
+bool gsm_bts_smsc_send_datagram(
+    GSMBts *bts,
+    uint16_t destination_port,
+    uint16_t source_port,
+    const uint8_t *data,
+    size_t length
+) {
+    bool is_concatenated = length > DATAGRAM_PART_MAX + UDH_CONCATENATION_BYTES;
+    size_t parts = is_concatenated ? DIV_ROUND_UP(length, DATAGRAM_PART_MAX) : 1;
+    size_t part_length = is_concatenated ? DATAGRAM_PART_MAX : length;
+    uint8_t header[UDH_PORTS_BYTES + UDH_CONCATENATION_BYTES] = {
+        UDH_PORTS, UDH_PORTS_BYTES - 2,
+        destination_port >> 8, destination_port & 0xFF, source_port >> 8, source_port & 0xFF,
+        UDH_CONCATENATION, UDH_CONCATENATION_BYTES - 2, ++bts->datagram_reference, parts,
+    };
+
+    if (parts > DATAGRAM_PARTS_MAX || bts->sms_message_count + parts > MESSAGES_MAX)
+        return false;
+    for (size_t i = 0; i < parts; i++) {
+        size_t offset = i * part_length;
+        header[sizeof(header) - 1] = i + 1;
+        smsc_store_datagram_part(bts, header, is_concatenated ? sizeof(header) : UDH_PORTS_BYTES, &data[offset],
+            MIN(part_length, length - offset), i + 1 == parts);
+    }
+    timer_mod(bts->smsc_timer, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL));
+    return true;
 }
 
 static void smsc_handle_relay_result(void *opaque, GSMBtsSmsResult result) {
