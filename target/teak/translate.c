@@ -83,6 +83,7 @@ struct DisasContext {
     vaddr fetch_end;
 
     bool lp;
+    bool block_repeat_in_bank;
     uint8_t bcn;
     uint16_t block_repeat_start;
     uint16_t block_repeat_end;
@@ -1227,8 +1228,21 @@ static void teak_emit_repeat_register(const TeakInsn *instruction) {
     teak_emit_repeat(teak_emit_register_read(instruction, instruction->register_code));
 }
 
-static void teak_emit_block_repeat(const TeakInsn *instruction, TCGv_i32 count, uint8_t level) {
-    uint8_t bcn = (level + 1) & TEAK_BLOCK_REPEAT_COUNTER_MASK;
+/*
+ * The core also compares the program page with the one of the loop (TeakLite 4.41, 5.7.3). Code outside the banks is on
+ * page 0.
+ */
+static uint32_t teak_block_repeat_banks(const DisasContext *ctx, const TeakInsn *instruction) {
+    uint32_t bank_base = ctx->env->memory.program_bank_base;
+    uint32_t page = teak_instruction_end(instruction) < bank_base ? 0 : ctx->program_bank;
+
+    if (instruction->branch_target >= bank_base)
+        return BIT(page);
+    return page == 0 ? UINT32_MAX : 0;
+}
+
+static void teak_emit_block_repeat(const DisasContext *ctx, const TeakInsn *instruction, TCGv_i32 count) {
+    uint8_t bcn = (ctx->bcn + 1) & TEAK_BLOCK_REPEAT_COUNTER_MASK;
     uint8_t slot = teak_block_repeat_slot(bcn);
 
     bool stores_addresses = bcn != 0 && bcn <= TEAK_BLOCK_REPEAT_LEVELS;
@@ -1237,6 +1251,8 @@ static void teak_emit_block_repeat(const TeakInsn *instruction, TCGv_i32 count, 
             offsetof(TeakState, block_repeat_start) + slot * sizeof(uint32_t));
         tcg_gen_st_i32(tcg_constant_i32(instruction->branch_target), tcg_env,
             offsetof(TeakState, block_repeat_end) + slot * sizeof(uint32_t));
+        tcg_gen_st_i32(tcg_constant_i32(teak_block_repeat_banks(ctx, instruction)), tcg_env,
+            offsetof(TeakState, block_repeat_banks) + slot * sizeof(uint32_t));
     }
     tcg_gen_st16_i32(count, tcg_env,
         offsetof(TeakState, block_repeat_lc) + slot * sizeof(uint16_t));
@@ -1244,8 +1260,8 @@ static void teak_emit_block_repeat(const TeakInsn *instruction, TCGv_i32 count, 
     tcg_gen_st8_i32(tcg_constant_i32(bcn), tcg_env, offsetof(TeakState, bcn));
 }
 
-static void teak_emit_block_repeat_register(const TeakInsn *instruction, uint8_t level) {
-    teak_emit_block_repeat(instruction, teak_emit_register_read(instruction, instruction->register_code), level);
+static void teak_emit_block_repeat_register(const DisasContext *ctx, const TeakInsn *instruction) {
+    teak_emit_block_repeat(ctx, instruction, teak_emit_register_read(instruction, instruction->register_code));
 }
 
 static void teak_emit_break(void) {
@@ -3211,7 +3227,7 @@ static void teak_emit_mov_register_special(const TeakInsn *instruction) {
     teak_mark_call(TEAK_TCG_CALL_NO_MODE_WRITES);
 }
 
-static void teak_emit_instruction(const TeakInsn *instruction, uint8_t block_repeat_level) {
+static void teak_emit_instruction(const DisasContext *ctx, const TeakInsn *instruction) {
     switch (instruction->opcode) {
         case TEAK_OP_NOP:
             break;
@@ -3479,10 +3495,10 @@ static void teak_emit_instruction(const TeakInsn *instruction, uint8_t block_rep
             teak_emit_repeat_register(instruction);
             break;
         case TEAK_OP_BLOCK_REPEAT_IMMEDIATE:
-            teak_emit_block_repeat(instruction, tcg_constant_i32(instruction->immediate), block_repeat_level);
+            teak_emit_block_repeat(ctx, instruction, tcg_constant_i32(instruction->immediate));
             break;
         case TEAK_OP_BLOCK_REPEAT_REGISTER:
-            teak_emit_block_repeat_register(instruction, block_repeat_level);
+            teak_emit_block_repeat_register(ctx, instruction);
             break;
         case TEAK_OP_BREAK:
             teak_emit_break();
@@ -3656,7 +3672,9 @@ static bool teak_block_repeat_setup_is_valid(const DisasContext *ctx, const Teak
 }
 
 static bool teak_block_repeat_body_is_valid(const DisasContext *ctx, const TeakInsn *instruction) {
-    if (!ctx->lp || instruction->address < ctx->block_repeat_start || instruction->address > ctx->block_repeat_end)
+    if (!ctx->block_repeat_in_bank)
+        return true;
+    if (instruction->address < ctx->block_repeat_start || instruction->address > ctx->block_repeat_end)
         return true;
     if (!teak_is_repeat(instruction) && !teak_is_block_repeat(instruction))
         return true;
@@ -3756,7 +3774,7 @@ static bool teak_decode_block(DisasContext *ctx, uint16_t pc, size_t max_instruc
          * The last block repeat address must be the second word of a two-word instruction (TeakLite 4.41, bkrep <3>).
          * When it is the first word, hardware still loops and fetches the second word from the loop start.
          */
-        if (ctx->lp && instruction->words == 2 && instruction->address == ctx->block_repeat_end) {
+        if (ctx->block_repeat_in_bank && instruction->words == 2 && instruction->address == ctx->block_repeat_end) {
             ctx->splits_block_repeat_end = true;
             return true;
         }
@@ -3774,7 +3792,7 @@ static bool teak_decode_block(DisasContext *ctx, uint16_t pc, size_t max_instruc
             return true;
         if (teak_is_block_repeat(instruction) || instruction->opcode == TEAK_OP_BREAK)
             return true;
-        if (ctx->lp && address == (uint16_t) (ctx->block_repeat_end + 1))
+        if (ctx->block_repeat_in_bank && address == (uint16_t) (ctx->block_repeat_end + 1))
             return true;
         if (movd_next_fetched)
             return true;
@@ -3800,7 +3818,7 @@ static bool teak_decode_block(DisasContext *ctx, uint16_t pc, size_t max_instruc
 static bool teak_block_reaches_repeat_end(const DisasContext *ctx) {
     const TeakInsn *last = &ctx->instructions[ctx->instruction_count - 1];
 
-    return ctx->lp && last->address + last->words - 1 == ctx->block_repeat_end;
+    return ctx->block_repeat_in_bank && last->address + last->words - 1 == ctx->block_repeat_end;
 }
 
 static void teak_check_mode_writes(DisasContext *ctx) {
@@ -3864,7 +3882,7 @@ static void teak_gen_goto_pc(DisasContext *ctx, uint16_t pc) {
     tcg_gen_exit_tb(ctx->base.tb, slot);
 }
 
-static void teak_gen_lookup(DisasContext *ctx, TCGv_i32 pc, TCGv_i64 cs_base, uint32_t flags, bool is_return) {
+static void teak_gen_lookup(DisasContext *ctx, TCGv_i32 pc, TCGv_i64 cs_base, TCGv_i32 flags, bool is_return) {
     TBLookupLink *link = is_return ? NULL : translator_lookup_link_new(&ctx->base);
 
     if (link == NULL && !(is_return && translator_use_lookup_links(&ctx->base))) {
@@ -3878,9 +3896,9 @@ static void teak_gen_lookup(DisasContext *ctx, TCGv_i32 pc, TCGv_i64 cs_base, ui
     tcg_gen_shli_i64(address, address, 1);
     tcg_gen_ori_i64(address, address, teak_code_address(ctx->program_bank, 0));
     if (is_return) {
-        tcg_gen_return_lookup_and_goto_ptr(address, cs_base, tcg_constant_i32(flags));
+        tcg_gen_return_lookup_and_goto_ptr(address, cs_base, flags);
     } else {
-        tcg_gen_linked_lookup_and_goto_ptr(link, address, cs_base, tcg_constant_i32(flags));
+        tcg_gen_linked_lookup_and_goto_ptr(link, address, cs_base, flags);
     }
 }
 
@@ -3900,7 +3918,7 @@ static void teak_gen_goto_register(DisasContext *ctx, TCGv_i32 pc, bool is_retur
         return;
     }
     teak_gen_lookup(ctx, pc, tcg_constant_i64(ctx->base.tb->cs_base & UINT32_MAX),
-        teak_block_flags(ctx, ctx->lp, ctx->bcn), is_return);
+        tcg_constant_i32(teak_block_flags(ctx, ctx->lp, ctx->bcn)), is_return);
 }
 
 static void teak_gen_block_repeat_pop(DisasContext *ctx, uint16_t pc) {
@@ -3922,13 +3940,18 @@ static void teak_gen_block_repeat_pop(DisasContext *ctx, uint16_t pc) {
     size_t address_offset = teak_block_repeat_slot(bcn) * sizeof(uint32_t);
     TCGv_i32 start = tcg_temp_new_i32();
     TCGv_i32 end = tcg_temp_new_i32();
+    TCGv_i32 flags = tcg_temp_new_i32();
     TCGv_i64 cs_base = tcg_temp_new_i64();
 
+    tcg_gen_ld_i32(flags, tcg_env, offsetof(TeakState, block_repeat_banks) + address_offset);
+    tcg_gen_shri_i32(flags, flags, ctx->program_bank);
+    tcg_gen_deposit_i32(flags, tcg_constant_i32(teak_block_flags(ctx, true, bcn)), flags,
+        R_TEAK_TB_FLAGS_BLOCK_REPEAT_IN_BANK_SHIFT, R_TEAK_TB_FLAGS_BLOCK_REPEAT_IN_BANK_LENGTH);
     tcg_gen_ld_i32(start, tcg_env, offsetof(TeakState, block_repeat_start) + address_offset);
     tcg_gen_ld_i32(end, tcg_env, offsetof(TeakState, block_repeat_end) + address_offset);
     tcg_gen_deposit_i32(end, end, start, 16, 16);
     tcg_gen_extu_i32_i64(cs_base, end);
-    teak_gen_lookup(ctx, tcg_constant_i32(pc), cs_base, teak_block_flags(ctx, true, bcn), false);
+    teak_gen_lookup(ctx, tcg_constant_i32(pc), cs_base, flags, false);
 }
 
 static void teak_gen_block_repeat_end(DisasContext *ctx) {
@@ -4092,7 +4115,7 @@ static void teak_gen_split_block_repeat_end(DisasContext *ctx, const TeakInsn *i
         teak_gen_control_transfer(ctx, instruction);
         return;
     }
-    teak_emit_instruction(instruction, ctx->bcn);
+    teak_emit_instruction(ctx, instruction);
     teak_check_mode_writes(ctx);
     teak_emit_break();
     if (teak_is_loop_control(instruction)) {
@@ -4185,6 +4208,7 @@ static void teak_tr_init_disas_context(DisasContextBase *base, CPUState *cs) {
     ctx->env = cpu_env(cs);
     ctx->program_bank = base->pc_first >> TEAK_CODE_BANK_SHIFT;
     ctx->lp = FIELD_EX32(flags, TEAK_TB_FLAGS, LP);
+    ctx->block_repeat_in_bank = FIELD_EX32(flags, TEAK_TB_FLAGS, BLOCK_REPEAT_IN_BANK);
     ctx->bcn = FIELD_EX32(flags, TEAK_TB_FLAGS, BCN);
     ctx->block_repeat_start = FIELD_EX64(cs_base, TEAK_TB_CS_BASE, BLOCK_REPEAT_START);
     ctx->block_repeat_end = FIELD_EX64(cs_base, TEAK_TB_CS_BASE, BLOCK_REPEAT_END);
@@ -4261,7 +4285,7 @@ static void teak_tr_translate_insn(DisasContextBase *base, CPUState *_cs) {
 
     bool completes_break = instruction->opcode == TEAK_OP_BREAK && ctx->ends_block_repeat;
     if (!completes_break)
-        teak_emit_instruction(instruction, ctx->bcn);
+        teak_emit_instruction(ctx, instruction);
     teak_check_mode_writes(ctx);
     if (teak_is_block_repeat_state_write(instruction))
         ctx->state_key_unknown = true;

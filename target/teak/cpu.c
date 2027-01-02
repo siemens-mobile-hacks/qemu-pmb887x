@@ -222,7 +222,9 @@ static TCGTBCPUState teak_cpu_get_tb_cpu_state(CPUState *cs) {
     flags = FIELD_DP32(flags, TEAK_TB_FLAGS, FETCH_SPLIT, state->fetch_split_pending);
     if (state->lp) {
         uint8_t slot = teak_block_repeat_slot(state->bcn);
+        bool in_bank = (state->block_repeat_banks[slot] & BIT(env->program_bank)) != 0;
 
+        flags = FIELD_DP32(flags, TEAK_TB_FLAGS, BLOCK_REPEAT_IN_BANK, in_bank);
         cs_base = FIELD_DP64(cs_base, TEAK_TB_CS_BASE, BLOCK_REPEAT_END, state->block_repeat_end[slot]);
         cs_base = FIELD_DP64(cs_base, TEAK_TB_CS_BASE, BLOCK_REPEAT_START, state->block_repeat_start[slot]);
     }

@@ -34,6 +34,7 @@ FIELD(TEAK_TB_FLAGS, LP, 10, 1)
 FIELD(TEAK_TB_FLAGS, BCN, 11, 3)
 FIELD(TEAK_TB_FLAGS, REPEAT_ACTIVE, 14, 1)
 FIELD(TEAK_TB_FLAGS, FETCH_SPLIT, 15, 1)
+FIELD(TEAK_TB_FLAGS, BLOCK_REPEAT_IN_BANK, 16, 1)
 
 FIELD(TEAK_TB_CS_BASE, BLOCK_REPEAT_END, 0, 16)
 FIELD(TEAK_TB_CS_BASE, BLOCK_REPEAT_START, 16, 16)
@@ -117,6 +118,7 @@ struct TeakState {
     uint32_t interrupt_lines;
     uint32_t block_repeat_start[TEAK_BLOCK_REPEAT_LEVELS];
     uint32_t block_repeat_end[TEAK_BLOCK_REPEAT_LEVELS];
+    uint32_t block_repeat_banks[TEAK_BLOCK_REPEAT_LEVELS];
     uint32_t suspended_repeat_pc;
     uint16_t r[8];
     uint16_t x[2];
