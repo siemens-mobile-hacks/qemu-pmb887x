@@ -23,7 +23,7 @@ system_ss.add(when: 'CONFIG_IFX_RTC', if_true: files('rtc/rtc.c', 'rtc/regs.c'))
 system_ss.add(when: 'CONFIG_IFX_SCCU', if_true: files('sccu/sccu.c', 'sccu/regs.c'))
 system_ss.add(when: 'CONFIG_IFX_SCU', if_true: files('scu/scu.c', 'scu/regs-v1.c', 'scu/regs-v2.c'))
 system_ss.add(when: 'CONFIG_IFX_SIM', if_true: files('sim/sim.c', 'sim/regs.c'))
-system_ss.add(when: 'CONFIG_IFX_SSC', if_true: files('ssc/ssc.c', 'ssc/regs.c'))
+system_ss.add(when: 'CONFIG_IFX_SSC', if_true: files('ssc/ssc-kernel.c', 'ssc/regs.c'))
 system_ss.add(when: 'CONFIG_IFX_STM', if_true: files('stm/stm.c', 'stm/regs.c'))
 system_ss.add(when: 'CONFIG_IFX_TPU', if_true: files(
   'tpu/regs.c',
