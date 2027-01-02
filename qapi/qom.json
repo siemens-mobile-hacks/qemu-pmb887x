@@ -1515,6 +1515,7 @@
     'usb-slave-virtual',
     'usb-virtual-serial',
     { 'name': 'videodev-image', 'if': 'CONFIG_PNG' },
+    'videodev-page',
     { 'name': 'videodev-video', 'if': 'CONFIG_GSTREAMER' },
     { 'name': 'videodev-webcam', 'if': 'CONFIG_GSTREAMER' },
     { 'name': 'x-remote-object', 'features': [ 'unstable' ] },

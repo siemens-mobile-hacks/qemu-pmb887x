@@ -16,6 +16,7 @@ are useful for making QEMU interoperate with other software.
    dbus-vnc
    live-block-operations
    nbd
+   page-protocol
    parallels
    prl-xml
    qcow2

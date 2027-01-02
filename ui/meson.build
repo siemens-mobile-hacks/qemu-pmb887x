@@ -94,6 +94,13 @@ system_ss.add(when: vnc, if_true: files('vnc-system.c'), if_false: files('vnc-st
 
 ui_modules = {}
 
+# qapi/qom.json lists its object in every build
+system_ss.add(files('page-camera.c'))
+
+if config_host_data.get('CONFIG_PAGE_DISPLAY')
+  system_ss.add(files('page.c', 'page-ipc.c'))
+endif
+
 if curses.found()
   curses_ss = ss.source_set()
   curses_ss.add(when: [curses, iconv], if_true: [files('curses.c'), pixman])

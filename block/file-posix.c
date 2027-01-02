@@ -47,10 +47,13 @@
 #include <sys/ioctl.h>
 #endif
 
-#if defined(__APPLE__) && (__MACH__) && defined(HAVE_HOST_BLOCK_DEVICE)
-#include <paths.h>
+#if defined(__APPLE__) && (__MACH__)
 #include <sys/param.h>
 #include <sys/mount.h>
+#endif
+
+#if defined(__APPLE__) && (__MACH__) && defined(HAVE_HOST_BLOCK_DEVICE)
+#include <paths.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/IOBSD.h>
 #include <IOKit/storage/IOMediaBSDClient.h>
@@ -428,7 +431,10 @@ static void raw_probe_alignment(BlockDriverState *bs, int fd, Error **errp)
     bs->bl.request_alignment = 0;
     s->buf_align = 0;
 
-#if defined(__linux__) && defined(STATX_DIOALIGN)
+    /* Android's kernel headers define STATX_DIOALIGN even when bionic
+     * does not expose statx() at the selected minimum API level. */
+#if defined(__linux__) && defined(STATX_DIOALIGN) && \
+    (!defined(__ANDROID__) || __ANDROID_API__ >= 30)
     struct statx stx;
 
     /*
@@ -441,7 +447,7 @@ static void raw_probe_alignment(BlockDriverState *bs, int fd, Error **errp)
         bs->bl.request_alignment = stx.stx_dio_offset_align;
         s->buf_align = stx.stx_dio_mem_align;
     }
-#endif /* defined(__linux__) && defined(STATX_DIOALIGN) */
+#endif
 
 #ifdef __linux__
     if (!bs->bl.request_alignment) {
