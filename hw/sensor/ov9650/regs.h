@@ -224,6 +224,12 @@
 
 /* Line buffer test option */
 #define OV9650_TSLB                     0x3A
+#define OV9650_TSLB_SEQUENCE            MAKE_64BIT_MASK(2, 2)    // Output sequence
+#define OV9650_TSLB_SEQUENCE_SHIFT      2
+#define OV9650_TSLB_SEQUENCE_YUYV       0x0
+#define OV9650_TSLB_SEQUENCE_YVYU       0x4
+#define OV9650_TSLB_SEQUENCE_VYUY       0x8
+#define OV9650_TSLB_SEQUENCE_UYVY       0xC
 
 /* Common control 11 */
 #define OV9650_COM11                    0x3B

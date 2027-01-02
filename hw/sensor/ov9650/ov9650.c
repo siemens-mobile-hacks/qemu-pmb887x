@@ -36,6 +36,7 @@ typedef struct OV9650RenderParams OV9650RenderParams;
 
 struct OV9650RenderParams {
     bool is_color_bar;
+    uint32_t sequence;
 };
 
 struct OV9650State {
@@ -125,39 +126,47 @@ static void ov9650_get_signals(OV9650State *s, uint32_t xclk_hz, CameraSignals *
     };
 }
 
+static void ov9650_write_pair(uint32_t sequence, uint8_t first_y, uint8_t second_y, uint8_t cb, uint8_t cr, uint8_t *out) {
+    bool is_luma_first = sequence == OV9650_TSLB_SEQUENCE_YUYV || sequence == OV9650_TSLB_SEQUENCE_YVYU;
+    bool is_cb_first = sequence == OV9650_TSLB_SEQUENCE_YUYV || sequence == OV9650_TSLB_SEQUENCE_UYVY;
+    uint8_t *luma = &out[is_luma_first ? 0 : 1];
+    uint8_t *chroma = &out[is_luma_first ? 1 : 0];
+
+    luma[0] = first_y;
+    luma[2] = second_y;
+    chroma[0] = is_cb_first ? cb : cr;
+    chroma[2] = is_cb_first ? cr : cb;
+}
+
 static uint8_t ov9650_rgb_to_y(const uint8_t *rgb) {
     return (77 * rgb[0] + 150 * rgb[1] + 29 * rgb[2]) >> 8;
 }
 
 /* ITU-R BT.601 full-range YCbCr; a pair carries the mean chroma of its two pixels. */
-static void ov9650_render_scene(const uint8_t *rgb, uint8_t *frame) {
+static void ov9650_render_scene(const uint8_t *rgb, uint32_t sequence, uint8_t *frame) {
     for (uint32_t i = 0; i < OV9650_SXGA_WIDTH * OV9650_SXGA_HEIGHT; i += 2) {
         const uint8_t *first = &rgb[i * VIDEODEV_RGB_BYTES];
         const uint8_t *second = &first[VIDEODEV_RGB_BYTES];
         int r = first[0] + second[0];
         int g = first[1] + second[1];
         int b = first[2] + second[2];
+        uint8_t cb = 128 + ((-43 * r - 85 * g + 128 * b) >> 9);
+        uint8_t cr = 128 + ((128 * r - 107 * g - 21 * b) >> 9);
         uint8_t *pair = &frame[i * OV9650_YUV_PCLK_PER_PIXEL];
-        pair[0] = ov9650_rgb_to_y(first);
-        pair[1] = 128 + ((-43 * r - 85 * g + 128 * b) >> 9);
-        pair[2] = ov9650_rgb_to_y(second);
-        pair[3] = 128 + ((128 * r - 107 * g - 21 * b) >> 9);
+        ov9650_write_pair(sequence, ov9650_rgb_to_y(first), ov9650_rgb_to_y(second), cb, cr, pair);
     }
 }
 
-static void ov9650_render_uniform(bool is_color_bar, uint8_t *frame) {
+static void ov9650_render_uniform(const OV9650RenderParams *params, uint8_t *frame) {
     uint32_t line_bytes = OV9650_SXGA_WIDTH * OV9650_YUV_PCLK_PER_PIXEL;
     uint32_t bar_width = OV9650_SXGA_WIDTH / OV9650_BAR_COUNT;
 
     for (uint32_t x = 0; x < OV9650_SXGA_WIDTH; x += 2) {
         OV9650Color color = { OV9650_BLACK_Y, OV9650_ZERO_CHROMA, OV9650_ZERO_CHROMA };
-        if (is_color_bar)
+        if (params->is_color_bar)
             color = OV9650_COLOR_BARS[x / bar_width];
         uint8_t *pair = &frame[x * OV9650_YUV_PCLK_PER_PIXEL];
-        pair[0] = color.y;
-        pair[1] = color.cb;
-        pair[2] = color.y;
-        pair[3] = color.cr;
+        ov9650_write_pair(params->sequence, color.y, color.y, color.cb, color.cr, pair);
     }
     for (uint32_t y = 1; y < OV9650_SXGA_HEIGHT; y++)
         memcpy(&frame[y * line_bytes], frame, line_bytes);
@@ -169,15 +178,18 @@ static GBytes *ov9650_render_frame(GBytes *scene, const void *opaque) {
     uint8_t *frame = g_malloc(size);
 
     if (scene && !params->is_color_bar) {
-        ov9650_render_scene(g_bytes_get_data(scene, NULL), frame);
+        ov9650_render_scene(g_bytes_get_data(scene, NULL), params->sequence, frame);
     } else {
-        ov9650_render_uniform(params->is_color_bar, frame);
+        ov9650_render_uniform(params, frame);
     }
     return g_bytes_new_take(frame, size);
 }
 
 static void ov9650_request_render(OV9650State *s) {
-    OV9650RenderParams params = { .is_color_bar = (s->regs[OV9650_COM23] & OV9650_COM23_COLOR_BAR) != 0 };
+    OV9650RenderParams params = {
+        .is_color_bar = (s->regs[OV9650_COM23] & OV9650_COM23_COLOR_BAR) != 0,
+        .sequence = s->regs[OV9650_TSLB] & OV9650_TSLB_SEQUENCE,
+    };
 
     camera_renderer_request(&s->renderer, s->scene, &params);
 }
@@ -255,7 +267,7 @@ static void ov9650_write(OV9650State *s, uint8_t reg, uint8_t value) {
         return;
     }
     s->regs[reg] = value;
-    if (reg == OV9650_COM23)
+    if (reg == OV9650_COM23 || reg == OV9650_TSLB)
         ov9650_request_render(s);
 }
 

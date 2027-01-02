@@ -70,9 +70,9 @@ static const DebugRegValue cif_cif_input_config_vsync_pol_values[] = {
 };
 
 static const DebugRegValue cif_cif_input_config_order_values[] = {
-    {"YCBYCR",  CIF_INPUT_CONFIG_ORDER_YCBYCR},
-    {"YCRYCB",  CIF_INPUT_CONFIG_ORDER_YCRYCB},
     {"CBYCRY",  CIF_INPUT_CONFIG_ORDER_CBYCRY},
+    {"CRYCBY",  CIF_INPUT_CONFIG_ORDER_CRYCBY},
+    {"YCBYCR",  CIF_INPUT_CONFIG_ORDER_YCBYCR},
 };
 
 static const DebugRegValue cif_cif_input_config_mode_values[] = {
@@ -87,7 +87,7 @@ static const DebugRegField cif_input_config_fields[] = {
     {"UNK4",        CIF_INPUT_CONFIG_UNK4,          CIF_INPUT_CONFIG_UNK4_SHIFT,        NULL,                                   0},
     {"ORDER",       CIF_INPUT_CONFIG_ORDER,         CIF_INPUT_CONFIG_ORDER_SHIFT,       cif_cif_input_config_order_values,      ARRAY_SIZE(cif_cif_input_config_order_values)},
     {"MODE",        CIF_INPUT_CONFIG_MODE,          CIF_INPUT_CONFIG_MODE_SHIFT,        cif_cif_input_config_mode_values,       ARRAY_SIZE(cif_cif_input_config_mode_values)},
-    {"CBCR_FIRST",  CIF_INPUT_CONFIG_CBCR_FIRST,    CIF_INPUT_CONFIG_CBCR_FIRST_SHIFT,  NULL,                                   0},
+    {"SWAP_C_Y",    CIF_INPUT_CONFIG_SWAP_C_Y,      CIF_INPUT_CONFIG_SWAP_C_Y_SHIFT,    NULL,                                   0},
     {"SYNC_PCLK",   CIF_INPUT_CONFIG_SYNC_PCLK,     CIF_INPUT_CONFIG_SYNC_PCLK_SHIFT,   NULL,                                   0},
 };
 

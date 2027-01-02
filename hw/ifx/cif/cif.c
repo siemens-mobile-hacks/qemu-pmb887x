@@ -31,6 +31,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(IfxCif, IFX_CIF)
 #define CIF_THROUGHPUT_PCLK_FACTOR  3
 #define CIF_BYTES_PER_PIXEL     2
 #define CIF_YCBCR444_BYTES      4
+#define CIF_SCALER_LINE_PIXELS  352
+/* Measured at a 12 MHz PCLK and a 52 MHz bus clock: 160 columns keep up, 320 columns overrun. */
+#define CIF_UNSCALED_PLANAR_PIXELS  160
 
 typedef struct CifJob CifJob;
 typedef struct CifColor CifColor;
@@ -52,7 +55,7 @@ struct CifJob {
     bool has_lines;
     bool is_blank;
     bool is_chroma_swapped;
-    bool is_byte_shifted;
+    bool is_luma_first;
     bool is_chroma_filtered;
     uint32_t buf_y;
     uint32_t buf_cb;
@@ -67,6 +70,7 @@ struct CifJob {
     uint32_t vscale;
     uint32_t out_width;
     uint32_t out_height;
+    uint32_t valid_width;
     uint32_t lines_per_mbl;
     uint32_t written_lines;
     uint32_t throughput;
@@ -112,6 +116,8 @@ struct IfxCif {
     bool is_busy;
     bool is_stop_requested;
     bool is_job_active;
+    int64_t job_remaining_ns;
+    int64_t clock_stop_ns;
     CifJob job;
     uint8_t *line_buffer;
     size_t line_buffer_size;
@@ -147,7 +153,7 @@ static int64_t cif_frame_end_ns(const CifJob *job) {
 }
 
 static CifColor cif_sample(const CifJob *job, uint32_t out_x, uint32_t out_y) {
-    if (job->is_blank)
+    if (job->is_blank || out_x >= job->valid_width)
         return (CifColor) { CIF_BLANK_Y, CIF_BLANK_C, CIF_BLANK_C };
 
     uint32_t width = job->signals.active_width;
@@ -156,9 +162,8 @@ static CifColor cif_sample(const CifJob *job, uint32_t out_x, uint32_t out_y) {
     const uint8_t *row = &job->data[line * width * CIF_BYTES_PER_PIXEL];
     const uint8_t *pair = &row[(column & ~1U) * CIF_BYTES_PER_PIXEL];
 
-    /* Bytes of a pair as YCbYCr; a byte phase shift reads them as CbYCrY. */
-    uint32_t y_index = job->is_byte_shifted ? 1 : 0;
-    uint32_t c_index = job->is_byte_shifted ? 0 : 1;
+    uint32_t y_index = job->is_luma_first ? 0 : 1;
+    uint32_t c_index = job->is_luma_first ? 1 : 0;
     uint32_t cb_index = job->is_chroma_swapped ? c_index + 2 : c_index;
     uint32_t cr_index = job->is_chroma_swapped ? c_index : c_index + 2;
     CifColor color = {
@@ -375,9 +380,12 @@ static uint32_t cif_get_lines_per_mbl(uint32_t format) {
     }
 }
 
+static bool cif_format_is_planar(uint32_t format) {
+    return format == CIF_CTRL_FORMAT_PLANAR420 || format == CIF_CTRL_FORMAT_UNK5;
+}
+
 static bool cif_planes_match_format(uint32_t format, uint32_t planes) {
-    bool is_planar = format == CIF_CTRL_FORMAT_PLANAR420 || format == CIF_CTRL_FORMAT_UNK5;
-    if (is_planar)
+    if (cif_format_is_planar(format))
         return planes != CIF_CTRL_PLANES_ONE;
     return planes != CIF_CTRL_PLANES_THREE;
 }
@@ -394,6 +402,7 @@ static void cif_latch_geometry(IfxCif *p, CifJob *job) {
     job->hscale = is_scaled && p->hscale != 0 ? p->hscale : 1U << CIF_SCALE_FRACTION_BITS;
     job->vscale = is_scaled && p->vscale != 0 ? p->vscale : 1U << CIF_SCALE_FRACTION_BITS;
     job->out_width = p->out_width0;
+    job->valid_width = is_scaled ? MIN(job->out_width, CIF_SCALER_LINE_PIXELS) : job->out_width;
     /* A partial last output line is still produced: 960 lines at VSCALE (32 << 22) / 960 give 32 lines. */
     job->out_height = DIV_ROUND_UP((uint64_t) job->win_h * job->vscale, 1U << CIF_SCALE_FRACTION_BITS);
 }
@@ -424,7 +433,7 @@ static void cif_start_job(IfxCif *p, int64_t start_ns) {
     uint32_t output_format = has_output ? format : CIF_CTRL_FORMAT_NONE;
     bool is_href_low = (p->input_config & CIF_INPUT_CONFIG_HREF_POL) == CIF_INPUT_CONFIG_HREF_POL_LOW;
     uint32_t order = p->input_config & CIF_INPUT_CONFIG_ORDER;
-    bool is_cbcr_first = (p->input_config & CIF_INPUT_CONFIG_CBCR_FIRST) != 0;
+    bool is_luma_swapped = (p->input_config & CIF_INPUT_CONFIG_SWAP_C_Y) != 0;
     uint32_t clock_hz = ifx_clc_get_hz(&p->clc);
     uint64_t pclk_hz = p->source.pclk_hz;
 
@@ -438,8 +447,8 @@ static void cif_start_job(IfxCif *p, int64_t start_ns) {
         .is_y_only = (p->ctrl & CIF_CTRL_Y_ONLY) != 0,
         .has_lines = input_mode != 0,
         .is_blank = is_href_low != p->source.is_href_low,
-        .is_chroma_swapped = order == CIF_INPUT_CONFIG_ORDER_YCRYCB,
-        .is_byte_shifted = (order == CIF_INPUT_CONFIG_ORDER_CBYCRY) != is_cbcr_first,
+        .is_chroma_swapped = order == CIF_INPUT_CONFIG_ORDER_CRYCBY,
+        .is_luma_first = (order == CIF_INPUT_CONFIG_ORDER_YCBYCR) != is_luma_swapped,
         .is_chroma_filtered = (p->input_config & CIF_INPUT_CONFIG_CHROMA_FLT) != 0,
         .buf_y = p->buf_y,
         .buf_cb = p->buf_cb,
@@ -454,7 +463,9 @@ static void cif_start_job(IfxCif *p, int64_t start_ns) {
 
     uint32_t scaled_width = ((uint64_t) job->win_w * job->hscale) >> CIF_SCALE_FRACTION_BITS;
     bool is_line_too_long = job->out_width < scaled_width;
-    job->has_overrun = input_mode == 0 || is_line_too_long || !cif_planes_match_format(format, planes);
+    bool is_unscaled_planar = cif_format_is_planar(format) && (p->ctrl & CIF_CTRL_SCALE_EN) == 0;
+    bool is_too_fast = is_unscaled_planar && job->out_width > CIF_UNSCALED_PLANAR_PIXELS;
+    job->has_overrun = input_mode == 0 || is_line_too_long || is_too_fast || !cif_planes_match_format(format, planes);
 
     p->is_job_active = true;
     timer_mod(p->timer, cif_next_event_ns(job));
@@ -468,6 +479,10 @@ static void cif_handle_frame(void *opaque, const CameraFrame *frame) {
     p->source = frame->signals;
     p->source_data = frame->data;
     p->source_start_ns = now;
+    if (p->is_job_active) {
+        p->job.signals = frame->signals;
+        p->job.data = frame->data;
+    }
     if (p->is_busy && !p->is_job_active && cif_sees_frame(p, &frame->signals))
         cif_start_job(p, now);
 }
@@ -477,7 +492,20 @@ static void cif_handle_source_stop(void *opaque) {
 
     p->has_source = false;
     p->is_job_active = false;
+    p->job_remaining_ns = 0;
     timer_del(p->timer);
+}
+
+static void cif_handle_clock(void *opaque) {
+    IfxCif *p = opaque;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    if (ifx_clc_get_hz(&p->clc) == 0) {
+        p->clock_stop_ns = now;
+        ifx_clc_pause_timer(p->timer, &p->job_remaining_ns);
+    } else if (ifx_clc_resume_timer(p->timer, &p->job_remaining_ns)) {
+        p->job.start_ns += now - p->clock_stop_ns;
+    }
 }
 
 static const CameraReceiverOps cif_camera_ops = {
@@ -803,6 +831,7 @@ static void cif_init(Object *obj) {
     DeviceState *dev = DEVICE(obj);
 
     ifx_clc_init(&p->clc, dev);
+    ifx_clc_set_callback(&p->clc, cif_handle_clock, p);
     ifx_clc_set_flags(&p->clc, IFX_CLC_GATE_ON_RMC | IFX_CLC_ABORT_READ_WHEN_OFF);
     memory_region_init_io(&p->mmio, obj, &cif_io_ops, p, TYPE_IFX_CIF, CIF_IO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &p->mmio);
@@ -816,6 +845,7 @@ static void cif_reset(DeviceState *dev) {
     IfxCif *p = IFX_CIF(dev);
 
     timer_del(p->timer);
+    p->job_remaining_ns = 0;
     ifx_clc_set(&p->clc, MOD_CLC_DISR);
     /* Power-on CLC reads DISR | DISS, unlike a later write of DISR with RMC = 0. */
     p->clc.value |= MOD_CLC_DISS;

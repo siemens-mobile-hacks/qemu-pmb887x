@@ -72,14 +72,14 @@
 #define CIF_INPUT_CONFIG_UNK4_SHIFT         4
 #define CIF_INPUT_CONFIG_ORDER              (0x3 << 5)       // YCbCr byte order
 #define CIF_INPUT_CONFIG_ORDER_SHIFT        5
-#define CIF_INPUT_CONFIG_ORDER_YCBYCR       0x0
-#define CIF_INPUT_CONFIG_ORDER_YCRYCB       0x20
-#define CIF_INPUT_CONFIG_ORDER_CBYCRY       0x40
+#define CIF_INPUT_CONFIG_ORDER_CBYCRY       0x0
+#define CIF_INPUT_CONFIG_ORDER_CRYCBY       0x20
+#define CIF_INPUT_CONFIG_ORDER_YCBYCR       0x40
 #define CIF_INPUT_CONFIG_MODE               (0x3 << 7)       // Input mode
 #define CIF_INPUT_CONFIG_MODE_SHIFT         7
 #define CIF_INPUT_CONFIG_MODE_YUV           0x100
-#define CIF_INPUT_CONFIG_CBCR_FIRST         (1 << 9)         // Take the first byte of a pair as chroma
-#define CIF_INPUT_CONFIG_CBCR_FIRST_SHIFT   9
+#define CIF_INPUT_CONFIG_SWAP_C_Y           (1 << 9)         // Swap the luma and the chroma bytes of ORDER
+#define CIF_INPUT_CONFIG_SWAP_C_Y_SHIFT     9
 #define CIF_INPUT_CONFIG_SYNC_PCLK          (1 << 10)        // Sample HREF/VSYNC with PCLK (0: with the module clock)
 #define CIF_INPUT_CONFIG_SYNC_PCLK_SHIFT    10
 

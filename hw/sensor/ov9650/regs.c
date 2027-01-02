@@ -50,6 +50,17 @@ static const DebugRegField ov9650_exhch_fields[] = {
     { "DUMMY",      OV9650_EXHCH_DUMMY,         OV9650_EXHCH_DUMMY_SHIFT,       NULL,   0 },
 };
 
+static const DebugRegValue ov9650_tslb_fields_sequence_values[] = {
+    { "YUYV",   OV9650_TSLB_SEQUENCE_YUYV },
+    { "YVYU",   OV9650_TSLB_SEQUENCE_YVYU },
+    { "VYUY",   OV9650_TSLB_SEQUENCE_VYUY },
+    { "UYVY",   OV9650_TSLB_SEQUENCE_UYVY },
+};
+
+static const DebugRegField ov9650_tslb_fields[] = {
+    { "SEQUENCE",   OV9650_TSLB_SEQUENCE,   OV9650_TSLB_SEQUENCE_SHIFT, ov9650_tslb_fields_sequence_values, ARRAY_SIZE(ov9650_tslb_fields_sequence_values) },
+};
+
 static const DebugRegField ov9650_com23_fields[] = {
     { "COLOR_GAIN", OV9650_COM23_COLOR_GAIN,    OV9650_COM23_COLOR_GAIN_SHIFT,  NULL,   0 },
     { "COLOR_BAR",  OV9650_COM23_COLOR_BAR,     OV9650_COM23_COLOR_BAR_SHIFT,   NULL,   0 },
@@ -113,7 +124,7 @@ static const DebugReg ov9650_regs[] = {
     { "ADC",    OV9650_ADC,     NULL,                   0 },
     { "ACOM",   OV9650_ACOM,    NULL,                   0 },
     { "OFON",   OV9650_OFON,    NULL,                   0 },
-    { "TSLB",   OV9650_TSLB,    NULL,                   0 },
+    { "TSLB",   OV9650_TSLB,    ov9650_tslb_fields,     ARRAY_SIZE(ov9650_tslb_fields) },
     { "COM11",  OV9650_COM11,   NULL,                   0 },
     { "COM12",  OV9650_COM12,   NULL,                   0 },
     { "COM13",  OV9650_COM13,   NULL,                   0 },
